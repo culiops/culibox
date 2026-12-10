@@ -3605,7 +3605,11 @@
   #ask-modal .lib-help { margin: 6px 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
   #ask-modal .lib-help.err { color: var(--red); }
   #ask-modal.lib-check { width: 560px; max-width: calc(100vw - 40px); }
-  #ask-modal.lib-check #ask-extra { min-height: 0; overflow-y: auto; } /* an add holds up to 20 skills: the list scrolls inside the card (#ask-modal clips) */
+  /* An add holds up to 20 skills. As the info card does (app.css), .dlg-body is a clipping column inside the dialog's own 88vh cap: the
+     list (#ask-extra) takes what is left and is the one scroller, the buttons row (inside .dlg-body) keeps its height and stays in view. */
+  #ask-modal.lib-check .dlg-body { display: flex; flex-direction: column; overflow: hidden; }
+  #ask-modal.lib-check #ask-extra { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  #ask-modal.lib-check .ask-actions { flex: none; }
   #ask-modal .lib-where { margin: 0; padding: 0 0 var(--sp-3); font-family: var(--font-mono); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--fg); overflow-wrap: anywhere; }
   #ask-modal .lib-kvs { padding: var(--sp-3) 0; border-top: 1px solid var(--line); row-gap: var(--sp-2); grid-template-columns: 110px minmax(0, 1fr); }
   #ask-modal .lib-kvs .lib-warn { color: var(--amber); }

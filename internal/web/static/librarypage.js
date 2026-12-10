@@ -281,6 +281,15 @@ async function libpRemove(entry) {
   await loadLibrary();
 }
 
+// libpScrollTop: a card that opens scrolled up is unreadable: askDialog's focus (Cancel, in step 2) scrolls a long list to the button
+// row. After the dialog is asked, the list and its body go back to the top.
+function libpScrollTop() {
+  const list = document.getElementById("ask-extra");
+  if (!list) return;
+  list.scrollTop = 0;
+  if (list.parentNode) list.parentNode.scrollTop = 0;
+}
+
 // libpGate: the dialog's OK is off while the typed text is empty.
 function libpGate(ok, input) {
   const sync = () => { ok.disabled = String(input.value).trim() === ""; };
@@ -414,6 +423,7 @@ async function libpSkillStep(res) {
     });
     ok = document.getElementById("ask-ok");
     sync();
+    libpScrollTop();
     const r = await asked;
     settled = true;
     if (viewing) {
@@ -449,6 +459,7 @@ async function libpMcpStep(res) {
     const input = document.getElementById("ask-input");
     const ok = document.getElementById("ask-ok");
     if (input && ok) libpGate(ok, input);
+    libpScrollTop();
     const r = await asked;
     if (r.outcome !== "confirm") return "cancel";
     name = String(r.value).trim();

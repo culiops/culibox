@@ -45,6 +45,7 @@ function page(over) {
   const modal = doc.createElement("dialog");
   modal.id = "ask-modal"; modal.open = false; byId["ask-modal"] = modal;
   const askBody = doc.createElement("div");
+  const askExtra = doc.createElement("div"); askExtra.id = "ask-extra"; askBody.appendChild(askExtra); byId["ask-extra"] = askExtra;
   const askInput = doc.createElement("input"); askInput.id = "ask-input"; askBody.appendChild(askInput); byId["ask-input"] = askInput;
   const askOk = doc.createElement("button"); askOk.id = "ask-ok"; byId["ask-ok"] = askOk;
   const addBtn = doc.createElement("button"); addBtn.id = "set-act-library"; addBtn.textContent = "Add from somewhere else…"; byId["set-act-library"] = addBtn;
@@ -56,6 +57,7 @@ function page(over) {
     askDialog: (opts) => new Promise((resolve) => {
       askInput.value = opts.input ? (opts.value || "") : ""; askInput.oninput = null; askOk.disabled = false; askOk.textContent = opts.confirmLabel || "OK";
       modal.open = true;
+      askExtra.scrollTop = 760; askBody.scrollTop = 760; // what focusing Cancel does to a long card
       const a = { opts, resolve: (v) => { modal.open = false; resolve(v); }, input: askInput, ok: askOk };
       current = a; box.asks.push(a);
     }),
@@ -69,7 +71,7 @@ function page(over) {
   box.globalThis = box;
   const ctx = vm.createContext(box);
   for (const f of ["accessmodel.js", "librarymodel.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
-  return { box, doc, byId, modal, body: byId["library-body"], err: byId["library-err"], lex: (name) => vm.runInContext(name, ctx) };
+  return { box, doc, byId, modal, askExtra, askBody, body: byId["library-body"], err: byId["library-err"], lex: (name) => vm.runInContext(name, ctx) };
 }
 
 const classes = (n) => n.className.split(/\s+/).filter(Boolean);
@@ -1077,5 +1079,49 @@ test("every removal refusal shows the server's own words in #library-err and doe
     await flow;
     assert.strictEqual(p.err.textContent, words, code);
     assert.deepStrictEqual(L.calls.map((c) => c[1]), ["DELETE"], code + ": no reload");
+  }
+});
+
+// The long step 2 (Playwright check of the merged branch, 15 skills).
+test("a step 2 opens at the top: the focus scroll of askDialog is undone on the list and on the body", async () => {
+  for (const check of [CHECK_MANY, CHECK_SKILL, CHECK_MCP]) {
+    const p = page({ api: libApi({ "POST /api/library/check": check }).api });
+    const flow = p.lex("libpAddStart")();
+    answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+    const ask = await asks(p, 2);
+    assert.strictEqual(p.askExtra.scrollTop, 0, check.kind + ": the list is at its top");
+    assert.strictEqual(p.askBody.scrollTop, 0, check.kind + ": the body is at its top");
+    answer(ask, "cancel");
+    await flow;
+  }
+});
+
+test("a step 2 that comes back from View opens at the top too", async () => {
+  const p = page({ api: libApi({ "POST /api/library/check": CHECK_SKILL }).api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  const s2 = await asks(p, 2);
+  kvsRows(s2.opts.extra[1])[1].view.click();
+  answer(await asks(p, 3), "confirm");
+  await asks(p, 4);
+  assert.strictEqual(p.askExtra.scrollTop, 0);
+  assert.strictEqual(p.askBody.scrollTop, 0);
+  answer(last(p), "cancel");
+  await flow;
+});
+
+test("desktop.css: in the lib-check card only, .dlg-body is a clipping column, #ask-extra is the one scroller and the buttons keep their height", () => {
+  const body = decls(DESK, "#ask-modal.lib-check .dlg-body");
+  assert.strictEqual(body.get("display"), "flex");
+  assert.strictEqual(body.get("flex-direction"), "column");
+  assert.strictEqual(body.get("overflow"), "hidden");
+  const extra = decls(DESK, "#ask-modal.lib-check #ask-extra");
+  assert.strictEqual(extra.get("flex"), "1 1 auto");
+  assert.strictEqual(extra.get("min-height"), "0");
+  assert.strictEqual(extra.get("overflow-y"), "auto");
+  assert.strictEqual(decls(DESK, "#ask-modal.lib-check .ask-actions").get("flex"), "none");
+  // The same recipe as the app.css info card (the dialog's own 88vh cap bounds .dlg-body), and every selector names .lib-check.
+  for (const sel of ["#ask-modal.lib-check .dlg-body", "#ask-modal.lib-check #ask-extra", "#ask-modal.lib-check .ask-actions"]) {
+    assert.ok(DESK.indexOf(sel + " {") > DESK.indexOf("@media (min-width: 701px)"), sel + " is in the desktop block");
   }
 });
