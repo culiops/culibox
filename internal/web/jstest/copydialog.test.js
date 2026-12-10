@@ -874,7 +874,7 @@ async function vmLineDialog(o, vmAnswer, on) {
 const shareBtns = (lines) => Array.from(lines.children).filter((n) => n.tag === "button");
 
 test("the box VM line gets a Share this folder… link under it: add card for a refused folder, no card for a pending one", async () => {
-  for (const [state, want] of [["not_shared", { path: "~/box-clones", mode: "rw" }], ["read_only", { path: "~/box-clones", mode: "rw" }], ["pending", { path: "" }]]) {
+  for (const [state, want] of [["not_shared", { path: "~/box-clones", mode: "rw" }], ["pending", { path: "" }]]) {
     const { pg, lines, done } = await vmLineDialog({}, { ok: false, state, folder: "~/box-clones" });
     const kids = Array.from(lines.children);
     const btns = shareBtns(lines);
@@ -885,6 +885,19 @@ test("the box VM line gets a Share this folder… link under it: add card for a 
     await pg.settle();
     assert.deepStrictEqual(pg.closed, ["cancel"], state + ": the ask closes as cancel");
     assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.opened)), [["vmfolder", Object.assign({}, want, { from: "" })]], state);
+    pg.asks[0].resolve({ outcome: "cancel", value: "" });
+    await done;
+  }
+});
+
+// #424 host review: a read-only VM folder's line says to pick a location outside it; a button there would open an add card that
+// switches the user's read-only share to read & write. The sentence stays, with no button, in New session and in Restart.
+test("the box VM line for a read-only folder has no Share this folder… button, only its sentence", async () => {
+  for (const o of [{}, { beforeShare: () => {} }]) {
+    const { pg, lines, done } = await vmLineDialog(o, { ok: false, state: "read_only", folder: "~/code" });
+    assert.strictEqual(shareBtns(lines).length, 0, "no button");
+    assert.ok(Array.from(lines.children).some((n) => n.tag === "p" && n.textContent === cdVMLine({ ok: false, state: "read_only", folder: "~/code" })), "the sentence stays");
+    assert.deepStrictEqual(pg.opened, []);
     pg.asks[0].resolve({ outcome: "cancel", value: "" });
     await done;
   }
