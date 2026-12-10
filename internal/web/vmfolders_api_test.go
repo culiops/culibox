@@ -7,7 +7,9 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -320,10 +322,10 @@ func TestVMFolderCheckStates(t *testing.T) {
 		ro    bool
 		want  string
 	}{
-		{"shared", false, `{"read_only":false,"state":"shared"}`},
-		{"shared", true, `{"read_only":true,"state":"shared"}`},
-		{"pending", false, `{"read_only":false,"state":"pending"}`},
-		{"not_shared", false, `{"read_only":false,"state":"not_shared"}`},
+		{"shared", false, `{"folder":"/Users/a/notes","read_only":false,"state":"shared"}`},
+		{"shared", true, `{"folder":"/Users/a/notes","read_only":true,"state":"shared"}`},
+		{"pending", false, `{"folder":"/Users/a/notes","read_only":false,"state":"pending"}`},
+		{"not_shared", false, `{"folder":"/Users/a/notes","read_only":false,"state":"not_shared"}`},
 	} {
 		f.checkSt, f.checkRO = c.state, c.ro
 		w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/Users/a/notes", "", "", credCookie))
@@ -337,6 +339,31 @@ func TestVMFolderCheckStates(t *testing.T) {
 	// a bearer may read, as it may read the folder view
 	if w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/Users/a/notes", "", "", credBearer)); w.Code != 200 {
 		t.Errorf("bearer read: %d", w.Code)
+	}
+}
+
+// A readable path can be a file: the reply names the folder to share (the path itself when it is a folder or does not exist yet,
+// else its parent), so "Share this folder..." never fills the add card with a file path the card refuses (#428).
+func TestVMFolderCheckNamesTheFolderToShare(t *testing.T) {
+	s, f := vmSrv()
+	f.checkSt = "not_shared"
+	dir := t.TempDir()
+	file := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "not-yet")
+	for _, c := range []struct{ path, folder string }{
+		{dir, dir}, {file, dir}, {missing, missing},
+	} {
+		w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path="+url.QueryEscape(c.path), "", "", credCookie))
+		var got struct {
+			Folder string `json:"folder"`
+			State  string `json:"state"`
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Folder != c.folder || got.State != "not_shared" {
+			t.Errorf("%s: %d %s, want folder %s", c.path, w.Code, w.Body, c.folder)
+		}
 	}
 }
 

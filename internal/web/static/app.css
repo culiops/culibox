@@ -3182,6 +3182,11 @@
     .vmrp-lines:empty { display: none; }
     .vmrp-line { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--warn-fg); overflow-wrap: anywhere; }
     .vmrp-line + .vmrp-line { margin-top: 10px; }
+    /* Its link (Share this folder… / Open VM folders): the kit's ghost button is muted and indented 8px, and sat flush above the next row. It reads as the other
+       inline links do (the accent), starts where its sentence starts and leaves a gap below. `.vmrp-lines .btn.vm-share-link` is (0,3,0): it must beat the kit's
+       `.btn-sm` padding and `.btn-ghost` colour (0,1,0 and 0,2,0 on hover), which load after this file. */
+    .vmrp-lines .btn.vm-share-link { color: var(--accent); padding: 0; margin-bottom: 8px; }
+    .vmrp-lines .btn.vm-share-link:hover { color: var(--fg); }
     /* The rail row's link (steerrail.js kvRow, "Open Access", #424): the last block inside the row's value, right-aligned like it, so the row keeps the label
        beside the value. `.kv .v .btn.kv-home` is (0,4,0): the kit's .btn / .btn-sm (0,1,0, loaded after this file) set display, centring, no-wrap and min-height. */
     .kv .v .btn.kv-home { display: flex; margin-left: auto; justify-content: flex-end; height: auto; min-height: 0; padding: 0; border: 0; text-align: right; white-space: normal; }

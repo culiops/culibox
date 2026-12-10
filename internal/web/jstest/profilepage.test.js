@@ -3352,7 +3352,7 @@ test("a stored readable path that is pending: the pending sentence, and the link
   edit(t, "access");
   await settle();
   assert.deepStrictEqual(vmLines(t).map((l) => byCls(l, "vmrp-t")[0].textContent), [DOCS_PATH + " was added to the box VM folders but not applied yet, so a box can’t read it."]);
-  byText(vmLines(t)[0], "button", "Share this folder…")[0].click();
+  byText(vmLines(t)[0], "button", "Open VM folders")[0].click();
   assert.deepStrictEqual(JSON.parse(JSON.stringify(t.links)), [["vmfolder", { path: "", from: "settings" }]]);
 });
 

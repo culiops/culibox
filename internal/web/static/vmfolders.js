@@ -32,7 +32,8 @@ function vmShareLinkFor(path, mode, from, opts) {
   if (globalThis.vmFoldersOn !== true || typeof safetyHomeLink !== "function") return null;
   const ctx = { path: String(path || ""), from };
   if (mode) ctx.mode = mode;
-  return safetyHomeLink("Share this folder…", "vmfolder", ctx, Object.assign({ cls: "vm-share-link" }, opts));
+  const o = Object.assign({ cls: "vm-share-link" }, opts);
+  return safetyHomeLink(o.label || "Share this folder…", "vmfolder", ctx, o); // o.label: a link that only opens the list is named for that
 }
 
 // vmShareLink: the same for the box VM's answer about one folder, {ok, state, folder}. A refused folder is added read & write (a copy
@@ -50,33 +51,40 @@ function vmShareLink(vm, from, opts) {
 
 const VMRP_DEBOUNCE_MS = 400;
 const VMRP_TAIL = ", so a box can’t read it.";
-const vmrpCache = new Map(); // path -> Promise of "shared" | "pending" | "not_shared" | null (a failure is dropped, not kept)
+const vmrpCache = new Map(); // path -> Promise of {state: "shared" | "pending" | "not_shared", folder} | null (a failure is dropped, not kept)
 
-// vmrpForget: the VM folders list changed (vmfSetView), so what the VM sees may have too.
+// vmrpForget: what the VM sees may have changed (the VM folders list changed, vmfSetView; a terminal or an Apply shared a folder; an
+// editor is shown again), so the answers are asked for again.
 function vmrpForget() { vmrpCache.clear(); }
 
-// vmrpState(path): the VM's state for one path, or null when nothing can be said (off a Mac, not an absolute path, the check failed).
-function vmrpState(path) {
+// vmrpCheck(path): the VM's answer for one path, {state, folder}, or null when nothing can be said (off a Mac, not an absolute path, the
+// check failed). folder: what to share for it: the path itself when it is a folder, else its parent (a readable path can be a file).
+function vmrpCheck(path) {
   const p = String(path == null ? "" : path).trim();
   if (globalThis.vmFoldersOn !== true || p.charAt(0) !== "/" || typeof api !== "function") return Promise.resolve(null);
   let hit = vmrpCache.get(p);
   if (!hit) {
     hit = Promise.resolve()
       .then(() => api("/api/vm-folders/check?path=" + encodeURIComponent(p)))
-      .then((r) => (r && (r.state === "shared" || r.state === "pending" || r.state === "not_shared") ? r.state : null), () => null);
+      .then((r) => (r && (r.state === "shared" || r.state === "pending" || r.state === "not_shared")
+        ? { state: r.state, folder: typeof r.folder === "string" && r.folder.charAt(0) === "/" ? r.folder : p } : null), () => null);
     vmrpCache.set(p, hit);
     hit.then((st) => { if (st === null && vmrpCache.get(p) === hit) vmrpCache.delete(p); });
   }
   return hit;
 }
 
-// vmrpLine(path, state): the line for one path, or null when the VM can read it (or nothing is known). A pending path is listed
-// already, so its link opens the list and leaves the add card shut (its fix is Apply); a not_shared one fills the card, read only.
-function vmrpLine(path, state) {
+// vmrpState(path): the state alone.
+function vmrpState(path) { return vmrpCheck(path).then((r) => (r ? r.state : null)); }
+
+// vmrpLine(path, state, folder): the line for one path, or null when the VM can read it (or nothing is known). A pending path is listed
+// already, so its link opens the list and leaves the add card shut (its fix is Apply); a not_shared one fills the card with the folder to
+// share (the path itself unless it is a file), read only.
+function vmrpLine(path, state, folder) {
   if (state !== "not_shared" && state !== "pending") return null;
   const line = vmfEl("p", "vmrp-line");
   line.appendChild(vmfEl("span", "vmrp-t", vmNotSharedText(path, state) + VMRP_TAIL)); // textContent: a path is user input
-  const link = state === "pending" ? vmShareLinkFor("", "", "settings") : vmShareLinkFor(path, "ro", "settings");
+  const link = state === "pending" ? vmShareLinkFor("", "", "settings", { label: "Open VM folders" }) : vmShareLinkFor(folder || path, "ro", "settings");
   if (link) line.appendChild(link);
   return line;
 }
@@ -87,9 +95,9 @@ function vmrpLine(path, state) {
 function vmrpMount(host) {
   let seq = 0, timer = null;
   const draw = async (paths, mine) => {
-    const states = await Promise.all(paths.map(vmrpState));
+    const answers = await Promise.all(paths.map(vmrpCheck));
     if (mine !== seq) return;
-    host.replaceChildren(...paths.map((p, i) => vmrpLine(p, states[i])).filter(Boolean));
+    host.replaceChildren(...paths.map((p, i) => (answers[i] ? vmrpLine(p, answers[i].state, answers[i].folder) : null)).filter(Boolean));
   };
   return {
     set(paths, delay) {
@@ -369,7 +377,11 @@ async function vmfUseInProject(path) {
   path = String(path || "");
   if (path === "" || typeof askDialog !== "function") return "unavailable";
   const all = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
-  const names = all.filter((p) => p && p.runtime === "box" && p.editable !== false && p.name).map((p) => String(p.name));
+  const boxed = all.filter((p) => p && p.runtime === "box" && p.editable !== false && p.name);
+  // The nav's order (pfGroups): projects A-Z, then templates; the first is preselected, so a template (Desk) must not lead.
+  const home = typeof window !== "undefined" && window && window.HOME_DIR ? window.HOME_DIR : "";
+  const groups = typeof pfGroups === "function" ? pfGroups(boxed, home) : { projects: boxed, templates: [] };
+  const names = groups.projects.concat(groups.templates).map((p) => String(p.name));
   const title = "Use " + path + " in a project";
   // No boxed project: a line and no footer (Esc or the X close it). Nothing can be confirmed, so nothing opens.
   if (!names.length) {
@@ -1044,5 +1056,5 @@ globalThis.vmfApplyOpen = vmfApplyOpen;
 globalThis.vmfApplyChanged = vmfApplyChanged;
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { vmrpMount, vmrpState, vmrpLine, vmrpForget, VMRP_DEBOUNCE_MS, vmfUsesText, VMF_HELP_TWO_STEPS, vmfPhoneModel, vmfFootModel, vmNotSharedText, vmShareLink, vmShareLinkFor, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
+  module.exports = { vmrpMount, vmrpState, vmrpCheck, vmrpLine, vmrpForget, VMRP_DEBOUNCE_MS, vmfUsesText, VMF_HELP_TWO_STEPS, vmfPhoneModel, vmfFootModel, vmNotSharedText, vmShareLink, vmShareLinkFor, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
 }

@@ -178,6 +178,18 @@ test("the Share this folder… link sits on its own line, left-aligned and wrapp
   assert.notStrictEqual(declared(phone, sel, "display"), "none", "the phone shows it too");
 });
 
+// #428 Playwright pass: the link under a readable path was a muted ghost button, indented 8 px against its sentence and flush against the
+// checkbox below it. It wears the accent of the other inline links, starts where the sentence starts, and leaves a gap below.
+test("the link under a readable path the VM cannot see has the accent colour, no indent and a gap below", () => {
+  const app = stripComments(read("app.css"));
+  const sel = ".vmrp-lines .btn.vm-share-link";
+  assert.strictEqual(declared(app, sel, "color"), "var(--accent)");
+  assert.strictEqual(declared(app, sel, "padding"), "0");
+  assert.strictEqual(declared(app, sel, "margin-bottom"), "8px", "a gap under it");
+  assert.strictEqual(declared(app, sel + ":hover", "color"), "var(--fg)", "the kit's ghost hover colour still shows");
+  assert.notStrictEqual(declared(phone, sel, "display"), "none");
+});
+
 // The cascade, not just the text: index.html loads app.css, then kit.css, then phone.css, then desktop.css. The kit's `.btn` / `.btn-sm` /
 // `.btn-ghost` (0,1,0) set display, justify-content, white-space, min-height and padding, so a rule that re-sets them for a kit button used as a
 // text link has to be heavier than 0,1,0 whatever file it sits in (a rule of the same weight in an earlier file loses; #424 review).
@@ -208,6 +220,7 @@ test("every rule that restyles a kit button as an inline link is heavier than th
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home"],
     [desk, "#vmfolders .vmf-tbl .btn.vmf-use"], // #428: "Use in a project…" in the VM folders table
+    [app, ".vmrp-lines .btn.vm-share-link"], // #428: the link under a readable path the box VM cannot see
   ];
   for (const [css, sel] of places) {
     assert.ok(ruleBodies(css, sel).length > 0, sel + " has a rule");

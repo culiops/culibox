@@ -257,11 +257,14 @@ function ctxEditor(over) {
   ta.scrollIntoView = (o) => { ta.scrolled = o; };
   const fired = [];
   ta.addEventListener("input", (e) => fired.push(e));
-  const calls = { edit: [], put: 0 };
+  const calls = { edit: [], put: 0, open: [] };
   const box = {
     Promise, console, Event: class { constructor(type, o) { this.type = type; Object.assign(this, o); } },
-    $: (id) => (id === "pf-context" ? ta : null),
+    $: (id) => (id === "pf-context" ? ta : id === "settings-modal" ? { classList: { contains: (c) => c === "editing" && box.editing === true } } : null),
+    // The editor on the phone: which project it shows (selectedProfile, with the modal's .editing) and whether it holds unsaved edits.
+    selectedProfile: "", pfFormDirty: false, editing: false,
     editProfile: async (n) => { calls.edit.push(n); if (box.fill !== undefined) ta.value = box.fill; return box.loaded !== false; },
+    openSettings: (t) => { calls.open.push(t); },
     api: async () => { calls.put++; },
   };
   Object.assign(box, over || {});
@@ -320,6 +323,54 @@ test("pfPhoneAddFolder: the editor did not load, or its readable paths box is di
   assert.deepStrictEqual(blank.calls.edit, []);
 });
 
+// The "Use in a project…" of a project the phone editor already shows must not refill it from the server: that wiped what was typed
+// (#428 final review). The live box gets the line, the editor is brought to the front, and nothing is fetched.
+test("pfPhoneAddFolder: the project the editor already shows keeps its unsaved edits; the line is added to the live box", async () => {
+  const e = ctxEditor({ selectedProfile: "work", editing: true, pfFormDirty: true });
+  e.box.fill = "SERVER VALUE";
+  e.ta.value = "/typed/unsaved";
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "added");
+  assert.strictEqual(e.ta.value, "/typed/unsaved\n/Users/me/notes");
+  assert.deepStrictEqual(e.calls.edit, [], "no editProfile: no refill from the server");
+  assert.deepStrictEqual(e.calls.open, ["manage"], "the editor is brought to the front");
+  assert.strictEqual(e.fired.length, 1);
+  assert.strictEqual(e.calls.put, 0);
+  // Asked twice for one path, or for a path typed by hand: the second is present, and the first line is still there.
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "present");
+  assert.strictEqual(e.ta.value, "/typed/unsaved\n/Users/me/notes");
+  assert.strictEqual(await e.run("work", "/Users/me/more"), "added");
+  assert.strictEqual(e.ta.value, "/typed/unsaved\n/Users/me/notes\n/Users/me/more", "a second pick keeps the first unsaved line");
+  assert.deepStrictEqual(e.calls.edit, []);
+});
+
+test("pfPhoneAddFolder: another project with unsaved edits open is refused, and nothing is replaced", async () => {
+  const e = ctxEditor({ selectedProfile: "other", editing: true, pfFormDirty: true });
+  e.box.fill = "SERVER VALUE";
+  e.ta.value = "/typed/unsaved";
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "refused");
+  assert.strictEqual(e.ta.value, "/typed/unsaved");
+  assert.deepStrictEqual(e.calls.edit, []);
+  assert.strictEqual(e.fired.length, 0);
+  // An unsaved new project (no name yet) holds edits too.
+  const draft = ctxEditor({ selectedProfile: "", editing: true, pfFormDirty: true });
+  draft.ta.value = "/typed";
+  assert.strictEqual(await draft.run("work", "/Users/me/notes"), "refused");
+  assert.deepStrictEqual(draft.calls.edit, []);
+});
+
+test("pfPhoneAddFolder: another project with nothing unsaved, or no editor open, loads the project as before", async () => {
+  const clean = ctxEditor({ selectedProfile: "other", editing: true, pfFormDirty: false });
+  clean.box.fill = "/a";
+  assert.strictEqual(await clean.run("work", "/Users/me/notes"), "added");
+  assert.deepStrictEqual(clean.calls.edit, ["work"]);
+  assert.strictEqual(clean.ta.value, "/a\n/Users/me/notes");
+  // The list is showing (no .editing): a stale dirty flag from an editor that is gone does not refuse.
+  const list = ctxEditor({ selectedProfile: "work", editing: false, pfFormDirty: true });
+  list.box.fill = "/a";
+  assert.strictEqual(await list.run("work", "/Users/me/notes"), "added");
+  assert.deepStrictEqual(list.calls.edit, ["work"]);
+});
+
 // ---- the phone's readable-path lines (#428) ---------------------------------------------------------------
 
 // The #pf-context textarea and its #pf-context-vm host, with the real vmfolders.js (vmrpMount) and profileform.js (the parser Save reads).
@@ -345,7 +396,7 @@ function ctxVMPage(over) {
   vm.runInContext(fnSrc("profileform.js", "contextPathsFromText") + "\n" + fnSrc("app.js", "pfContextVMSync"), ctx);
   const lines = () => walkAll(host, (n) => n.className.split(" ").includes("vmrp-line")).map((n) => n.textContent);
   const flush = async () => { for (const t of box.timers.splice(0)) if (!t.gone) await t.fn(); await tick(); await tick(); };
-  return { box, ta, host, lines, flush, sync: (edit) => vm.runInContext("pfContextVMSync", ctx)(edit) };
+  return { box, ta, host, lines, flush, sync: (edit, fresh) => vm.runInContext("pfContextVMSync", ctx)(edit, fresh) };
 }
 
 test("phone readable paths: one line per path the VM cannot see, in the box's order; none for a shared one; relative lines are skipped", async () => {
@@ -356,7 +407,7 @@ test("phone readable paths: one line per path the VM cannot see, in the box's or
   await tick(); await tick();
   assert.deepStrictEqual(e.lines(), [
     "/Users/me/a is not shared with the box VM, so a box can’t read it.Share this folder…",
-    "/Users/me/c was added to the box VM folders but not applied yet, so a box can’t read it.Share this folder…",
+    "/Users/me/c was added to the box VM folders but not applied yet, so a box can’t read it.Open VM folders",
   ]);
   assert.deepStrictEqual(e.box.gets.sort(), ["/Users/me/a", "/Users/me/b", "/Users/me/c"], "each absolute path asked once");
   assert.deepStrictEqual(e.box.ctxs, [["vmfolder", "/Users/me/a", "ro"], ["vmfolder", "", undefined]]);
@@ -397,10 +448,38 @@ test("phone readable paths: a path with markup is text; fillForm and the box's i
     assert.strictEqual(e.lines()[0], "/x/<img src=x onerror=alert(1)> is not shared with the box VM, so a box can’t read it.Share this folder…");
     assert.strictEqual(walkAll(e.host, (n) => n.tag === "img").length, 0);
     const app = read("app.js");
-    assert.match(fnSrc("app.js", "fillForm"), /\$\("pf-context"\)\.value = contextPathsToText\(p\.context_paths\);\n\s*pfContextVMSync\(false\);/);
+    assert.match(fnSrc("app.js", "fillForm"), /\$\("pf-context"\)\.value = contextPathsToText\(p\.context_paths\);\n\s*pfContextVMSync\(false, true\);/);
     assert.match(app, /\$\("pf-context"\)\.addEventListener\("input", \(\) => pfContextVMSync\(true\)\);/);
     assert.match(read("index.html"), /<p class="warnbox tiny" id="pf-context-warn"[^>]*><\/p>\s*<div id="pf-context-vm" class="vmrp-lines"><\/div>/);
   });
+});
+
+// A folder shared from a terminal, or an Apply, changes the VM's answer without the VM folders view changing: the check cache is dropped
+// whenever the editor fills (fillForm), the Settings editor is shown again (openSettings "manage") or the project page shows a project
+// (pfvShow), and the line is asked again (#428 final review).
+test("phone readable paths: a fresh sync asks the check again, a plain one is answered from the cache", async () => {
+  const e = ctxVMPage();
+  e.box.answers = { "/Users/me/a": { state: "not_shared" } };
+  e.ta.value = "/Users/me/a";
+  e.sync(false);
+  await tick(); await tick();
+  assert.strictEqual(e.lines().length, 1);
+  e.box.answers["/Users/me/a"] = { state: "shared" }; // shared from a terminal meanwhile
+  e.sync(false);
+  await tick(); await tick();
+  assert.strictEqual(e.lines().length, 1, "still the cached answer");
+  assert.strictEqual(e.box.gets.length, 1);
+  e.sync(false, true);
+  await tick(); await tick();
+  assert.deepStrictEqual(e.lines(), [], "the editor shown again asks again: now shared");
+  assert.strictEqual(e.box.gets.length, 2);
+});
+
+test("the editor, the Settings tab and the project page each drop the check cache when they show a project", () => {
+  assert.match(fnSrc("app.js", "fillForm"), /pfContextVMSync\(false, true\)/);
+  assert.match(fnSrc("shell.js", "openSettings"), /pfContextVMSync\(false, true\)/);
+  const show = fnSrc("profilepage.js", "pfvShow");
+  assert.match(show.slice(0, show.indexOf("const gen = pfvPageGen")), /vmrpForget\(\)/, "before any early return");
 });
 
 // ---- accAllowOpen on the phone ----------------------------------------------------------------------------

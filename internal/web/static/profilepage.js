@@ -932,6 +932,8 @@ function pfvDrawErrors() {
 // profile has been read, the block opens again with what was typed (pfvRestoreKept).
 async function pfvShow(name) {
   if (!pfvOnPage()) return;
+  // The page shows a project: what the box VM can read may have changed since the lines under its readable paths were last asked (#428).
+  if (typeof vmrpForget === "function") vmrpForget();
   // The Profiles tab selected again (no profile named) leaves the New profile page as it is, with what was typed.
   if (!name && pfvState.page) return;
   const gen = pfvPageGen;

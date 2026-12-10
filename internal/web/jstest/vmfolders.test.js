@@ -297,7 +297,7 @@ test("VM folders lock keeps its name", () => {
   const doc = { createElement: (t) => new Node(t), createElementNS: (_ns, t) => new Node(t) };
   const ctx = vm.createContext({ document: doc, console });
   const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "spawnpreview.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   const lock = new vm.Script("vmfLock()").runInContext(ctx);
   assert.strictEqual(lock.getAttribute("data-icon"), "lock");
   assert.strictEqual(lock.getAttribute("role"), "img");
@@ -316,7 +316,7 @@ test("failed card: the terminal line and its Copy follow the job's command, else
   const copied = [];
   const ctx = vm.createContext({ document: doc, console, copyText: (s) => copied.push(s) });
   const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "spawnpreview.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   ctx.job = { state: "failed", error: "… run `culibox box setup -recreate -force` (…)", detail: "The full error is in the CuliBox log.", command: "culibox box setup -recreate -force" };
   const shrink = new vm.Script("vmfFailExtras(job)").runInContext(ctx);
   assert.strictEqual(shrink.querySelector(".vmf-cmd code").textContent, "culibox box setup -recreate -force");
@@ -451,7 +451,7 @@ function vmfPage(extra) {
   const calls = [];
   const ctx = vm.createContext(Object.assign({ document: doc, console, useCalls: calls }, extra || {}));
   const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "spawnpreview.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   // vmfolders.js declares vmfUseInProject itself (#428); a test that passes its own stand-in gets it back after the load.
   if (extra && extra.vmfUseInProject) ctx.vmfUseInProject = extra.vmfUseInProject;
   return { ctx, calls };
@@ -527,8 +527,8 @@ function usePage(over) {
     asks, toasts, opened, window: { innerWidth: 1280 }, Promise,
     mobileActive: (w) => w <= 700,
     profiles: [
-      { name: "ops", runtime: "box", editable: true }, { name: "<b>hostile</b>", runtime: "box" }, { name: "laptop-only", runtime: "host", editable: true },
-      { name: "claude", runtime: "box", editable: false },
+      { name: "ops", runtime: "box", editable: true, default_cwd: "/work/ops" }, { name: "<b>hostile</b>", runtime: "box", default_cwd: "/work/h" },
+      { name: "laptop-only", runtime: "host", editable: true, default_cwd: "/work/l" }, { name: "claude", runtime: "box", editable: false },
     ],
     askDialog: async (opts) => {
       asks.push(opts);
@@ -554,10 +554,26 @@ test("#428 Use in a project: the select lists the boxed, editable projects by na
   const sel = selects(o);
   assert.strictEqual(sel.length, 1);
   const opts = sel[0].children.filter((c) => c.tag === "option");
-  assert.deepStrictEqual(opts.map((c) => c.textContent), ["ops", "<b>hostile</b>"], "boxed and editable only");
-  assert.deepStrictEqual(opts.map((c) => c.value), ["ops", "<b>hostile</b>"]);
+  assert.deepStrictEqual(opts.map((c) => c.textContent), ["<b>hostile</b>", "ops"], "boxed and editable only, A-Z");
+  assert.deepStrictEqual(opts.map((c) => c.value), ["<b>hostile</b>", "ops"]);
   assert.strictEqual((o.extra || []).flatMap((n) => walk(n, (x) => x.tag === "b")).length, 0, "no markup from a name: the dialog's own nodes hold none");
-  assert.deepStrictEqual(u.box.opened, [["desk", "ops", "/Users/me/<i>notes</i>"]], "the first project is the one selected when the user changes nothing");
+  assert.deepStrictEqual(u.box.opened, [["desk", "<b>hostile</b>", "/Users/me/<i>notes</i>"]], "the first project is the one selected when the user changes nothing");
+});
+
+test("#428 Use in a project: the select is ordered like the nav, projects A-Z then templates, so Desk is never the preselected one", async () => {
+  const u = usePage({
+    profiles: [
+      { name: "Desk", runtime: "box", desk: true, editable: true },
+      { name: "tpl", runtime: "box", editable: true },
+      { name: "zeta", runtime: "box", editable: true, default_cwd: "/work/zeta" },
+      { name: "alpha", runtime: "box", editable: true, default_cwd: "/work/alpha" },
+      { name: "copy", runtime: "box", editable: true, clone_of: "/work/orig" },
+    ],
+  });
+  await u.run("/Users/me/notes");
+  const opts = selects(u.box.asks[0])[0].children.filter((c) => c.tag === "option");
+  assert.deepStrictEqual(opts.map((c) => c.value), ["alpha", "copy", "zeta", "Desk", "tpl"]);
+  assert.deepStrictEqual(u.box.opened, [["desk", "alpha", "/Users/me/notes"]]);
 });
 
 test("#428 Use in a project: the pick, not the first, is opened; desktop and phone", async () => {
@@ -651,7 +667,7 @@ test("#428 readable line: not_shared and pending draw the #424 sentence and Shar
   await p.settle();
   assert.deepStrictEqual(lineTexts(host), [
     "/Users/me/a is not shared with the box VM, so a box can’t read it.|Share this folder…",
-    "/Users/me/b was added to the box VM folders but not applied yet, so a box can’t read it.|Share this folder…",
+    "/Users/me/b was added to the box VM folders but not applied yet, so a box can’t read it.|Open VM folders",
   ]);
   // not_shared: the add card filled in, read only (a readable path is never writable); pending: already listed, so the list only.
   assert.deepStrictEqual(p.box.ctxs.map((c) => [c[1], c[2].path, c[2].mode, c[2].from]), [["vmfolder", "/Users/me/a", "ro", "settings"], ["vmfolder", "", undefined, "settings"]]);
@@ -727,4 +743,28 @@ test("#428 readable line: the cache is dropped when the VM folders list changes;
   m.set(["/Users/me/<img src=x onerror=alert(1)>"], 0);
   await p.settle();
   assert.deepStrictEqual(lineTexts(host), [], "a new list: asked again, now shared");
+});
+
+test("#428 readable line: a file path offers its folder; a pending path's link is labelled for what it opens", async () => {
+  const p = rpPage();
+  p.box.answers = {
+    "/Users/me/docs/todo.md": { state: "not_shared", folder: "/Users/me/docs" },
+    "/Users/me/dir": { state: "not_shared", folder: "/Users/me/dir" },
+    "/Users/me/old": { state: "not_shared" }, // an older server: no folder, the path itself
+    "/Users/me/p": { state: "pending", folder: "/Users/me" },
+  };
+  const host = new Node("div", p.ctx.document);
+  p.mount(host).set(["/Users/me/docs/todo.md", "/Users/me/dir", "/Users/me/old", "/Users/me/p"], 0);
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host).map((l) => l.split("|")[0]), [
+    "/Users/me/docs/todo.md is not shared with the box VM, so a box can’t read it.", // the sentence names the path the user typed
+    "/Users/me/dir is not shared with the box VM, so a box can’t read it.",
+    "/Users/me/old is not shared with the box VM, so a box can’t read it.",
+    "/Users/me/p was added to the box VM folders but not applied yet, so a box can’t read it.",
+  ]);
+  assert.deepStrictEqual(p.box.ctxs.map((c) => [c[0], c[2].path, c[2].mode]), [
+    ["Share this folder…", "/Users/me/docs", "ro"], ["Share this folder…", "/Users/me/dir", "ro"], ["Share this folder…", "/Users/me/old", "ro"], ["Open VM folders", "", undefined],
+  ]);
+  // vmrpState still answers the state alone.
+  assert.strictEqual(await new vm.Script("vmrpState").runInContext(p.ctx)("/Users/me/docs/todo.md"), "not_shared");
 });

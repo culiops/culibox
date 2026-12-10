@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -128,8 +129,12 @@ func (s *Server) handleVMFolders(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleVMFolderCheck serves GET /api/vm-folders/check?path=<abs>: whether a
-// box could use the path today. A read like the folder view, so a bearer may
-// ask; it names nothing the view does not already show.
+// box could use the path today, and the folder to share when it is not (the
+// path itself when it is a folder or does not exist yet, else its parent: a
+// readable path can be a file). A read like the folder view, so a bearer may
+// ask. It is not limited to what the view shows: for any absolute path it
+// resolves symlinks, so a caller can learn whether a path links into a shared
+// folder, and whether it is a file.
 func (s *Server) handleVMFolderCheck(w http.ResponseWriter, r *http.Request) {
 	if s.VMFolders == nil {
 		writeErr(w, http.StatusNotFound, "not found")
@@ -150,7 +155,11 @@ func (s *Server) handleVMFolderCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "could not check the path")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"state": state, "read_only": ro})
+	folder := p
+	if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+		folder = filepath.Dir(p)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"state": state, "read_only": ro, "folder": folder})
 }
 
 // handleVMFoldersApply serves /api/vm-folders/apply (POST start, GET last job).
