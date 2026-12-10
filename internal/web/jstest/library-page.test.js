@@ -203,7 +203,7 @@ test("the buttons are named for their row, View is ghost and Remove… is the da
   assert.deepStrictEqual(classes(skills[1].act.children[0]), ["ent-act"]);
 });
 
-test("the foot line is drawn only when the host is present, and says 1 skill / 1 MCP server in the singular", async () => {
+test("the foot line is drawn only when the host is present (counts it cannot read are 0), and says 1 skill / 1 MCP server in the singular", async () => {
   const foot = (b) => b.children.filter((n) => classes(n).includes("lib-foot"));
   const p = page();
   await p.lex("loadLibrary")();
@@ -219,6 +219,13 @@ test("the foot line is drawn only when the host is present, and says 1 skill / 1
   await zero.lex("loadLibrary")();
   assert.match(foot(zero.body)[0].textContent, /: 0 skills, 2 MCP servers\.$/);
 
+  // A host object with no usable counts (a missing, null or non-numeric field) reads as zero, never "undefined" or "NaN".
+  for (const host of [{}, { skills: "x", mcp: null }]) {
+    const bare = page({ api: async () => ({ entries: ENTRIES, host }) });
+    await bare.lex("loadLibrary")();
+    assert.match(foot(bare.body)[0].textContent, /: 0 skills, 0 MCP servers\.$/, JSON.stringify(host));
+  }
+  assert.strictEqual(page().lex("libpHostLine")({}).endsWith(": 0 skills, 0 MCP servers."), true);
   for (const view of [{ entries: ENTRIES }, { entries: ENTRIES, host: null }]) {
     const none = page({ api: async () => view });
     await none.lex("loadLibrary")();
@@ -1015,6 +1022,32 @@ test("step 1 opens nothing and touches nothing when another dialog is already op
   assert.deepStrictEqual(p.box.apiCalls, []);
 });
 
+test("step 2 (skills or an MCP server) opens nothing and touches nothing when another dialog is already open", async () => {
+  for (const [fn, res] of [["libpSkillStep", CHECK_MANY], ["libpMcpStep", CHECK_MCP]]) {
+    const p = page({ api: libApi().api });
+    const other = p.byId["ask-input"];
+    const marker = () => {};
+    other.oninput = marker;
+    p.byId["ask-ok"].disabled = false;
+    p.modal.open = true;
+    p.box.askDialog = (opts) => { p.box.asks.push({ opts }); return Promise.resolve({ outcome: "cancel", value: "" }); };
+    assert.strictEqual(await p.lex(fn)(res), "cancel", fn);
+    assert.strictEqual(p.box.asks.length, 0, fn + ": no dialog was asked for");
+    assert.strictEqual(other.oninput, marker, fn + ": the other dialog's input handler is untouched");
+    assert.strictEqual(p.byId["ask-ok"].disabled, false, fn + ": the other dialog's OK is untouched");
+  }
+});
+
+test("step 2 for an MCP server whose name prefill is empty titles itself with the host, not 'Add  to the library?'", async () => {
+  const p = page({ api: libApi().api });
+  const flow = p.lex("libpMcpStep")(Object.assign({}, CHECK_MCP, { name: "" }));
+  const ask = await asks(p, 1);
+  assert.ok(ask.opts.title.includes("mcp.example-kb.com"), ask.opts.title);
+  assert.ok(!/  /.test(ask.opts.title), "no double space: " + JSON.stringify(ask.opts.title));
+  answer(ask, "cancel");
+  await flow;
+});
+
 // A partial add (R16) and every removal refusal.
 const withBody = (err, body) => Object.assign(err, { body });
 
@@ -1145,6 +1178,31 @@ test("View shows every invisible or direction-changing character as a marker, te
   const plain = "# Title\n\tindented, café, 日本語, 🙂, \u00A0 and \u2028\n";
   assert.strictEqual(show(plain), plain, "newline, tab and visible text pass through");
   assert.strictEqual(show(""), "");
+});
+
+// L2b: the rest of the invisible class. Every Unicode format character (Cf), the variation selectors and the Hangul fillers are
+// marked too; a CRLF line end is not a hidden character, a lone carriage return still is.
+test("View also marks the other format characters, variation selectors and Hangul fillers", () => {
+  const p = page();
+  const show = p.lex("libpShowHidden");
+  const mark = (cp) => "\u27E6U+" + cp.toString(16).toUpperCase().padStart(4, "0") + "\u27E7";
+  const cps = [
+    0x00AD, 0x180E, 0x2061, 0x2062, 0x2063, 0x2064, 0x206A, 0x206F, 0xFFF9, 0xFFFA, 0xFFFB, 0xE0001, // Cf
+    0xFE00, 0xFE0F, 0xE0100, 0xE01EF, // variation selectors
+    0x115F, 0x1160, 0x3164, 0xFFA0, // Hangul fillers
+  ];
+  for (const cp of cps) assert.strictEqual(show("a" + String.fromCodePoint(cp) + "b"), "a" + mark(cp) + "b", "U+" + cp.toString(16));
+  assert.strictEqual(show("a\tb\nc"), "a\tb\nc", "tab and newline stay unmarked");
+  assert.strictEqual(show("caf\u00E9 \u65E5\u672C\u8A9E \uD55C\uAE00 \u{1F642}"), "caf\u00E9 \u65E5\u672C\u8A9E \uD55C\uAE00 \u{1F642}", "visible text, Hangul syllables and emoji pass through");
+});
+
+test("View: a CRLF line end is not marked, a lone carriage return still is", () => {
+  const p = page();
+  const show = p.lex("libpShowHidden");
+  assert.strictEqual(show("---\r\nname: x\r\n---\r\n"), "---\r\nname: x\r\n---\r\n", "CRLF unmarked");
+  assert.strictEqual(show("a\rb"), "a\u27E6U+000D\u27E7b", "a lone CR");
+  assert.strictEqual(show("a\r"), "a\u27E6U+000D\u27E7", "a CR at the very end");
+  assert.strictEqual(show("a\r\r\nb"), "a\u27E6U+000D\u27E7\r\nb", "only the CR that is not before the newline is marked");
 });
 
 test("the file dialog's pre holds the marked text; an error line is not changed", () => {

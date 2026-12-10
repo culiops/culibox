@@ -1386,7 +1386,12 @@ function pfvKeepEdits() {
 function pfvRestoreKept() {
   const k = pfvKept;
   pfvKept = null;
-  for (const e of k.edits) pfvState.edits[e.id] = pfvNewEdit(e.id, e.repair, e);
+  for (const e of k.edits) {
+    pfvState.edits[e.id] = pfvNewEdit(e.id, e.repair, e);
+    // An editor that reads something when it opens reads it again here: the form comes back drawn from what was typed, not asked.
+    const ed = PFV_EDITORS[e.id];
+    if (ed && typeof ed.restored === "function") ed.restored();
+  }
   pfvState.openBlock = k.openBlock;
   pfvState.doc = k.doc;
   pfvState.errors = [];

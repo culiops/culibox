@@ -238,10 +238,12 @@ async function libpFetchText(url) {
   return { text: await res.text() };
 }
 
-// libpHidden: a character the reader cannot see or that changes how text reads: Unicode tag characters, zero-width and
-// bidi controls, C0/C1 controls other than newline and tab. View shows each one as a marker built from its code point, so a
-// skill cannot hide an instruction from the review. Text only; the stored file is not changed.
-const libpHidden = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu;
+// libpHidden: a character the reader cannot see or that changes how text reads: every Unicode format character (\p{Cf}: tag
+// characters, zero-width, bidi and invisible-operator controls, soft hyphen), variation selectors, the Hangul fillers that draw
+// blank, and the C0/C1 controls other than newline and tab. A carriage return directly before a newline is a CRLF line end and
+// is not marked; a lone one is. View shows each one as a marker built from its code point, so a skill cannot hide an instruction
+// from the review. Text only; the stored file is not changed.
+const libpHidden = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F]|\r(?!\n)|\p{Cf}|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
 function libpShowHidden(text) {
   return String(text).replace(libpHidden, (ch) => "\u27E6U+" + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0") + "\u27E7");
 }
@@ -305,6 +307,13 @@ function libpGate(ok, input) {
   sync();
 }
 
+// libpBusy: another dialog is open. askDialog holds one at a time and answers a cancel at once when one is open; a step that
+// went on anyway would let its ok-button sync or input gate touch that dialog's #ask-ok and #ask-input.
+function libpBusy() {
+  const open = document.getElementById("ask-modal");
+  return !!(open && open.open);
+}
+
 // libpAskAddress: step 1. The help line sits under the input (askDialog has no slot there) and leaves with the dialog; after a
 // refusal the server's words take its place. -> {outcome, value}
 async function libpAskAddress(address, note) {
@@ -315,8 +324,7 @@ async function libpAskAddress(address, note) {
   if (address !== "") opts.value = address;
   // askDialog answers a cancel at once when another dialog is open (it holds one at a time): then this call opened nothing, and
   // its help line and gate must not touch that dialog's #ask-input.
-  const open = document.getElementById("ask-modal");
-  if (open && open.open) return { outcome: "cancel", value: "" };
+  if (libpBusy()) return { outcome: "cancel", value: "" };
   const asked = askDialog(opts);
   const input = document.getElementById("ask-input");
   const ok = document.getElementById("ask-ok");
@@ -425,6 +433,7 @@ async function libpSkillStep(res) {
       }
       nodes.push(block);
     }
+    if (libpBusy()) return "cancel"; // opens nothing: sync() and the scroll below must not touch another dialog
     const asked = askDialog({
       title: many ? LIB_ADD_SKILLS_TITLE : LIB_STEP2_TITLE(skills[0].name), body: "", extra: nodes, notes: [[LIB_NOTE_SKILL]],
       confirmLabel: many ? LIB_ADD_SKILLS_BTN(ticked.size) : LIB_ADD_CONFIRM, cancelLabel: "Cancel", focusCancel: true, wide: true, cls: "lib-check",
@@ -460,8 +469,9 @@ async function libpMcpStep(res) {
     libpKv(kvs, "Token", "none needed");
     const nodes = [where, kvs];
     if (note) nodes.push(libpHelp(note, true));
+    if (libpBusy()) return "cancel"; // opens nothing: the gate below must not touch another dialog's input
     const asked = askDialog({
-      title: LIB_STEP2_TITLE(libpStr(res.name)), body: "", extra: nodes, notes: [[LIB_NOTE_MCP]], input: true, label: LIB_NAME_LABEL, value: name,
+      title: LIB_STEP2_TITLE(libpStr(res.name) || libpStr(res.host)), body: "", extra: nodes, notes: [[LIB_NOTE_MCP]], input: true, label: LIB_NAME_LABEL, value: name,
       confirmLabel: LIB_ADD_CONFIRM, cancelLabel: "Cancel", wide: true, cls: "lib-check",
     });
     const input = document.getElementById("ask-input");

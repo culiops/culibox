@@ -266,6 +266,12 @@ test("dropsRow: a coded skill drop reads in mcpLineText's words, grouped with th
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "skill", name: "", code: "image" }] }), null, "no name: no line");
 });
 
+test("dropsRow: a coded MCP drop names its provider, as the Access tab does (R4)", () => {
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [SENTRY_DROP] }).v, "sentry \u2014 needs a Sentry token");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "sentry", code: "token_choice", provider: "Sentry" }] }).v, "sentry \u2014 choose which Sentry token it uses");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "sentry", code: "credential" }] }).v, "sentry \u2014 needs a token", "no provider: the generic line");
+});
+
 test("dropsRow: a skill drop with no code is the old grouped text; a skill and an MCP drop sharing a reason stay apart", () => {
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [SKILL_IMAGE] }).v, "x \u2014 not available in this box");
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "skill", name: "a", reason: "r" }, { kind: "skill", name: "b", reason: "r" }] }).v, "a, b \u2014 r");

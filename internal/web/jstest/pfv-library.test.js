@@ -287,6 +287,18 @@ test("opening the Library editor asks for the library again, even with a list at
   assert.strictEqual(t.box.libGets.length, n + 1);
 });
 
+test("a kept Library edit asks for the library again when it comes back, as opening the editor does", async () => {
+  const t = await openEdit();
+  await tick();
+  toggle(entOf(t, "docs-kb"), false); // a change: the page keeps it when it is closed by force
+  const n = t.box.libGets.length;
+  assert.strictEqual(t.box.pageLeaveHook("force"), true);
+  await t.box.pfvShow();
+  await tick();
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), ["library"], "the edit came back");
+  assert.strictEqual(t.box.libGets.length, n + 1, "and the list was asked for again");
+});
+
 // --- D3b: the editor ------------------------------------------------------------------------------------------------
 
 test("D3b: the form is the mock's: group labels, a tick per entry, descriptions, mono hosts, the script chip, the footer note", async () => {

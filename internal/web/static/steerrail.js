@@ -254,7 +254,7 @@ function dropsRow(s, opts) {
   for (const d of drops) {
     if (isCoded(d)) {
       coded++;
-      const it = { name: d.name, host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code };
+      const it = { name: d.name, host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "" };
       groups.set("\u0001" + groups.size, { line: am.mcpLineText(it, d.code === "not_allowed" && it.host !== "" && am.accListed(prof, it.host)) });
       continue;
     }
