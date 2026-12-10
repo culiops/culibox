@@ -779,3 +779,107 @@ func TestCloneOverrideWordsMatchTheClonePackage(t *testing.T) {
 		}
 	}
 }
+
+// TestDescribeRecordedAnswers pins the words of each answer #427 records, from
+// the detail its writer gives (cmd/culibox, internal/web), and that a shape the
+// writer does not write falls back to the plain "<kind> <name> <action>" line.
+func TestDescribeRecordedAnswers(t *testing.T) {
+	const tip = "fedcba987654"
+	for _, c := range []struct {
+		name                         string
+		action, kind, rowName, actor string
+		detail, want                 string
+	}{
+		{"fetch", "clone_fetch", "clone", "proj", "cli", "0123456789ab.." + tip + " box/x",
+			"Fetched box/x of proj from the terminal (0123456789ab.." + tip + ")"},
+		{"fetch, new ref", "clone_fetch", "clone", "proj", "cli", "none.." + tip + " box/a/b",
+			"Fetched box/a/b of proj from the terminal (none.." + tip + ")"},
+		{"fetch, cut name", "clone_fetch", "clone", "proj", "cli", "none.." + tip + " box/long-na…",
+			"Fetched box/long-na… of proj from the terminal (none.." + tip + ")"},
+		{"fetch, bad tip", "clone_fetch", "clone", "proj", "cli", "none..zz box/x", "clone proj clone fetch"},
+		{"fetch, not box", "clone_fetch", "clone", "proj", "cli", "none.." + tip + " main", "clone proj clone fetch"},
+		{"override from the CLI", "clone_override", "clone", "proj", "cli", "0123456789ab.." + tip + " overwrite box/x",
+			"Allowed box/x of proj home over a refusal (overwrite) · 0123456789ab.." + tip},
+
+		{"vm add rw", "vm_folder_added", "vm", "~/notes", "web", "rw", "Added ~/notes to the box VM folders (read and write)"},
+		{"vm add ro", "vm_folder_added", "vm", "~/notes", "cli", "ro", "Added ~/notes to the box VM folders (read only)"},
+		{"vm mode", "vm_folder_mode", "vm", "~/notes", "web", "ro", "Changed ~/notes in the box VM folders to read only"},
+		{"vm remove", "vm_folder_removed", "vm", "~/notes", "web", "rw", "Removed ~/notes from the box VM folders (it was read and write)"},
+		{"vm add, unknown mode", "vm_folder_added", "vm", "~/notes", "web", "xx", "vm ~/notes vm folder added"},
+		{"vm apply, none", "vm_folders_applied", "vm", "box-vm", "web", "ended 0 sessions",
+			"Restarted the box VM to apply its folders; ended no sessions"},
+		{"vm apply, one", "vm_folders_applied", "vm", "box-vm", "web", "ended 1 session: ops",
+			"Restarted the box VM to apply its folders; ended 1 session: ops"},
+		{"vm apply, old plural", "vm_folders_applied", "vm", "box-vm", "web", "ended 1 sessions: ops",
+			"Restarted the box VM to apply its folders; ended 1 session: ops"},
+		{"vm apply, two", "vm_folders_applied", "vm", "box-vm", "cli", "ended 2 sessions: a, b",
+			"Restarted the box VM to apply its folders; ended 2 sessions: a, b"},
+		{"vm apply, malformed", "vm_folders_applied", "vm", "box-vm", "web", "ended many", "vm box-vm vm folders applied"},
+
+		{"host ack, keeps and drops", "host_bindings_ack", "session", "work", "web", "work-3 · keeps: AWS,GitHub · drops: context paths",
+			"Started work-3 on Host with its AWS and GitHub bindings as defaults; dropped context paths"},
+		{"host ack, one keep", "host_bindings_ack", "session", "work", "web", "work-5 · keeps: token",
+			"Started work-5 on Host with its token binding as defaults"},
+		{"host ack, three keeps", "host_bindings_ack", "session", "work", "web", "w-1 · keeps: AWS,GitHub,token",
+			"Started w-1 on Host with its AWS, GitHub and token bindings as defaults"},
+		{"host ack, drops only", "host_bindings_ack", "session", "work", "bearer", `work-4 · drops: context paths,"x" option`,
+			`Started work-4 on Host; dropped context paths, "x" option`},
+		{"host ack, escaped id", "host_bindings_ack", "session", "a b", "web", "a%20b-2 · keeps: AWS",
+			"Started a b-2 on Host with its AWS binding as defaults"},
+		{"host ack, no lists", "host_bindings_ack", "session", "work", "web", "work-3", "session work host bindings ack"},
+
+		{"host login", "host_login", "session", "claude", "web", "claude-2 · account work",
+			"Logged in on this machine for account work (session claude-2)"},
+		{"host login, malformed", "host_login", "session", "claude", "web", "claude-2", "session claude host login"},
+
+		{"end, both", "session_end_not_home", "session", "w", "web", "w-9 · 2 branches not home, 3 files not committed",
+			"Ended w-9 with 2 branches not home, 3 files not committed"},
+		{"end, singular", "session_end_not_home", "session", "w", "web", "w-9 · 1 branch not home, 1 file not committed",
+			"Ended w-9 with 1 branch not home, 1 file not committed"},
+		{"end, old plural", "session_end_not_home", "session", "w", "web", "w-9 · 1 branches not home, 1 files not committed",
+			"Ended w-9 with 1 branch not home, 1 file not committed"},
+		{"end, files only", "session_end_not_home", "session", "w", "web", "w-9 · 0 branches not home, 1 file not committed",
+			"Ended w-9 with 1 file not committed"},
+		{"end, a floor", "session_end_not_home", "session", "w", "cli", "w-9 · 1 branch not home, 40+ files not committed",
+			"Ended w-9 with 1 branch not home, 40+ files not committed"},
+		{"end, a floor of one", "session_end_not_home", "session", "w", "cli", "w-9 · 0 branches not home, 1+ files not committed",
+			"Ended w-9 with 1+ files not committed"},
+		{"end, malformed", "session_end_not_home", "session", "w", "web", "w-9 · lots not home", "session w session end not home"},
+
+		{"link open", "link_answer", "link", "github.com", "web", "open", "Opened a link to github.com"},
+		{"link warned", "link_answer", "link", "github.com", "web", "open-warned", "Opened a link to github.com (warned)"},
+		{"link cancel", "link_answer", "link", "github.com", "web", "cancel", "Cancelled a link to github.com"},
+		{"link, unknown answer", "link_answer", "link", "github.com", "web", "maybe", "link github.com link answer"},
+		{"link cut", "link_answer_cut", "link", "", "culibox", "9880 answers not recorded",
+			"Dropped 9880 link answers in that hour (the hourly limit)"},
+		{"link cut, one", "link_answer_cut", "link", "", "culibox", "1 answer not recorded",
+			"Dropped 1 link answer in that hour (the hourly limit)"},
+		{"link cut, old plural", "link_answer_cut", "link", "", "culibox", "1 answers not recorded",
+			"Dropped 1 link answer in that hour (the hourly limit)"},
+		{"link cut, malformed", "link_answer_cut", "link", "", "culibox", "some", "link link answer cut"},
+
+		// The same action under another kind keeps the generic line.
+		{"fetch, other kind", "clone_fetch", "token", "n", "web", "none.." + tip + " box/x", "token n clone fetch"},
+		{"login, other kind", "host_login", "token", "n", "web", "a · account b", "token n host login"},
+	} {
+		ev := describe(rawRow{src: srcCred, a: c.action, b: c.kind, c: c.rowName, d: c.actor, e: c.detail})
+		if ev.What != c.want || ev.Kind != KindSettings {
+			t.Errorf("%s: What = %q kind %q, want %q", c.name, ev.What, ev.Kind, c.want)
+		}
+		if joined := joinParts(ev.Parts); ev.Parts != nil && joined != ev.What {
+			t.Errorf("%s: parts spell %q, not %q", c.name, joined, ev.What)
+		}
+	}
+	// The terminal's rows show who wrote them as recorded; the page's, as "you".
+	if ev := describe(rawRow{src: srcCred, a: "vm_folder_added", b: "vm", c: "~/n", d: "web", e: "ro"}); ev.Actor != "you" {
+		t.Errorf("web actor = %q", ev.Actor)
+	}
+	if ev := describe(rawRow{src: srcCred, a: "clone_fetch", b: "clone", c: "p", d: "cli", e: "none..fedcba987654 box/x"}); ev.Actor != "cli" {
+		t.Errorf("cli actor = %q", ev.Actor)
+	}
+	// An id and a folder are identifiers; the words around them are not.
+	ev := describe(rawRow{src: srcCred, a: "session_end_not_home", b: "session", c: "w", d: "web", e: "w-9 · 1 branch not home"})
+	if len(ev.Parts) != 3 || ev.Parts[1].Text != "w-9" || !ev.Parts[1].ID {
+		t.Errorf("parts = %+v", ev.Parts)
+	}
+}

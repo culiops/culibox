@@ -63,13 +63,21 @@ func (a spawnAudit) RecordSessionEndNotHome(r session.SessionEndRecord) error {
 }
 
 func sessionEndDetail(r session.SessionEndRecord) string {
-	d := spawnEnvID(r.SessionID) + " · " + strconv.Itoa(r.Branches) + " branches not home"
+	branches := "branches"
+	if r.Branches == 1 {
+		branches = "branch"
+	}
+	d := spawnEnvID(r.SessionID) + " · " + strconv.Itoa(r.Branches) + " " + branches + " not home"
 	if r.Uncommitted > 0 {
 		n := strconv.Itoa(r.Uncommitted)
 		if r.UncommittedCut {
 			n += "+"
 		}
-		d += ", " + n + " files not committed"
+		files := "files"
+		if r.Uncommitted == 1 && !r.UncommittedCut {
+			files = "file"
+		}
+		d += ", " + n + " " + files + " not committed"
 	}
 	return d
 }

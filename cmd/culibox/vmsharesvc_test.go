@@ -981,6 +981,9 @@ func TestEndedDetail(t *testing.T) {
 	if got := endedDetail(nil); got != "ended 0 sessions" {
 		t.Errorf("none: %q", got)
 	}
+	if got := endedDetail([]string{"ops"}); got != "ended 1 session: ops" {
+		t.Errorf("one: %q", got)
+	}
 	if got := endedDetail([]string{"a", "b c"}); got != "ended 2 sessions: a, b c" {
 		t.Errorf("two: %q", got)
 	}
@@ -1019,7 +1022,7 @@ func TestLayerApplyAuditedBeforeTheVMIsTouched(t *testing.T) {
 	if _, err := svc.Apply("cli"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []vmAuditRow{{"vm_folders_applied", "box-vm", "ended 1 sessions: ops", "cli"}}; !slices.Equal(rec.got(), want) {
+	if want := []vmAuditRow{{"vm_folders_applied", "box-vm", "ended 1 session: ops", "cli"}}; !slices.Equal(rec.got(), want) {
 		t.Fatalf("rows %+v, want %+v", rec.got(), want)
 	}
 	waitJob(t, svc)

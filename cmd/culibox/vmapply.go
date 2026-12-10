@@ -170,7 +170,7 @@ func (s *vmShareSvc) Apply(actor string) (web.VMApply, error) {
 	s.nextID++
 	now := time.Now()
 	s.job = &web.VMApply{ID: s.nextID, State: "running", StartedMs: now.UnixMilli(), Steps: []web.VMApplyStep{
-		{Name: "stop", State: "running", Sub: endedLine(s.ctl.RunningBoxed())},
+		{Name: "stop", State: "running", Sub: endedLine(ended)},
 		{Name: "start", State: "waiting", Sub: subStart},
 		{Name: "check", State: "waiting", Sub: subCheck},
 	}}
@@ -186,7 +186,11 @@ func (s *vmShareSvc) Apply(actor string) (web.VMApply, error) {
 // ends and which ("ended 2 sessions: a, b"), cut to the store's 200 bytes on a
 // character boundary. The ids are CuliBox's own session names.
 func endedDetail(ids []string) string {
-	d := fmt.Sprintf("ended %d sessions", len(ids))
+	noun := "sessions"
+	if len(ids) == 1 {
+		noun = "session"
+	}
+	d := fmt.Sprintf("ended %d %s", len(ids), noun)
 	if len(ids) == 0 {
 		return d
 	}

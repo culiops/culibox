@@ -66,8 +66,8 @@ func TestSpawnAuditNewRows(t *testing.T) {
 		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "work-5 · keeps: token"},
 		{Action: "host_login", Kind: "session", Name: "claude", Actor: "web", Detail: "claude-2 · account work"},
 		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "web", Detail: "w-9 · 2 branches not home, 3 files not committed"},
-		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "cli", Detail: "w-9 · 1 branches not home, 40+ files not committed"},
-		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "web", Detail: "w-9 · 0 branches not home, 1 files not committed"},
+		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "cli", Detail: "w-9 · 1 branch not home, 40+ files not committed"},
+		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "web", Detail: "w-9 · 0 branches not home, 1 file not committed"},
 	}
 	if len(c.got) != len(want) {
 		t.Fatalf("rows = %+v", c.got)

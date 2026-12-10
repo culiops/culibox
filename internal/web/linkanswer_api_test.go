@@ -261,3 +261,12 @@ func TestLinkAnswerRecordFailureIsNotTheCallers(t *testing.T) {
 		t.Fatalf("no recorder: %d", c)
 	}
 }
+
+func TestLinkAnswerCutRowSingular(t *testing.T) {
+	for n, want := range map[int]string{1: "1 answer not recorded", 2: "2 answers not recorded"} {
+		w := &linkAnswerWindow{dropped: n}
+		if got := w.cutRow().Detail; got != want {
+			t.Errorf("%d: %q, want %q", n, got, want)
+		}
+	}
+}

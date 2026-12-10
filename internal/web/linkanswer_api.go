@@ -79,7 +79,11 @@ type linkAnswerWindow struct {
 func (w *linkAnswerWindow) cutRow() broker.CredEvent {
 	n := w.dropped
 	w.dropped = 0
-	return broker.CredEvent{Action: linkAnswerCutAction, Kind: linkAnswerKind, Actor: linkAnswerCutActor, Detail: strconv.Itoa(n) + " answers not recorded"}
+	noun := "answers"
+	if n == 1 {
+		noun = "answer"
+	}
+	return broker.CredEvent{Action: linkAnswerCutAction, Kind: linkAnswerKind, Actor: linkAnswerCutActor, Detail: strconv.Itoa(n) + " " + noun + " not recorded"}
 }
 
 // take returns the rows to write for one answer: nothing, the answer's row,
