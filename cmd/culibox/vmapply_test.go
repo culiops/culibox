@@ -38,7 +38,7 @@ func shortenApplyTimeouts(t *testing.T, job, check time.Duration) {
 
 func realSvc(t *testing.T, l *boxLayer) *vmShareSvc {
 	t.Helper()
-	f := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, "", noSessionInfo)
+	f := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, "", noSessionInfo, func(string, string, string, string) error { return nil })
 	svc, ok := f.(*vmShareSvc)
 	if !ok {
 		t.Fatalf("bootVMFolders returned %T", f)
@@ -92,7 +92,7 @@ func TestLayerApplyCheckFailureCopy(t *testing.T) {
 	l, fc, _ := applyLayer(t)
 	fc.mounts = ""
 	svc := realSvc(t, l)
-	if _, err := svc.Apply(); err != nil {
+	if _, err := svc.Apply("web"); err != nil {
 		t.Fatal(err)
 	}
 	j := waitJob(t, svc)
@@ -115,7 +115,7 @@ func TestLayerApplyStopFailureCopy(t *testing.T) {
 	l, fc, _ := applyLayer(t)
 	fc.hang = true // `colima status` never answers
 	svc := realSvc(t, l)
-	if _, err := svc.Apply(); err != nil {
+	if _, err := svc.Apply("web"); err != nil {
 		t.Fatal(err)
 	}
 	j := waitJob(t, svc)
@@ -135,7 +135,7 @@ func TestLayerApplyHangingCheckEndsFailed(t *testing.T) {
 			fc.hangSSH = kind
 			svc := realSvc(t, l)
 			start := time.Now()
-			if _, err := svc.Apply(); err != nil {
+			if _, err := svc.Apply("web"); err != nil {
 				t.Fatal(err)
 			}
 			j := waitJob(t, svc)
@@ -154,7 +154,7 @@ func TestApplyingIsTrueBeforeApplyReturns(t *testing.T) {
 	l, fc, _ := applyLayer(t)
 	fc.hangSSH = "iptables" // keeps the job alive for the assertion
 	svc := realSvc(t, l)
-	if _, err := svc.Apply(); err != nil {
+	if _, err := svc.Apply("web"); err != nil {
 		t.Fatal(err)
 	}
 	if !l.ctl.Applying() {

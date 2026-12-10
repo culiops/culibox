@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -61,11 +62,16 @@ func newCLIShareSvc(ctx context.Context, cfg config.Config, l *boxLayer) (*vmSha
 	vc := l.vm.Config()
 	profiles := func() []vmshares.Profile { return vmProfiles(cfg, merged) }
 	ctl := newLayerVMControl(l, cliBoxSessions(ctx, l))
+	// audit.db opens on the first row, so a list or a first run that writes
+	// none creates nothing; the CLI's answers are recorded as "cli".
+	audit := &lazyAudit{path: filepath.Join(l.dataDir, "audit.db")}
 	svc, err := newVMShareSvc(l.dataDir, vmshares.Env{Home: vc.Home, DataRoot: vc.Root, Fold: vc.Fold, Protected: l.protected}, ctl, profiles, reg.List,
-		func() []string { return vmMemoryDirs(bundleSourceOf(cfg), profiles()) }, nil)
+		func() []string { return vmMemoryDirs(bundleSourceOf(cfg), profiles()) }, vmAuditOf(audit), nil)
 	if err != nil {
+		audit.Close()
 		return nil, err
 	}
+	svc.closeAudit = audit.Close
 	ctl.jobRunning = svc.jobRunning
 	return svc, nil
 }
@@ -77,13 +83,14 @@ func boxShareVM(ctx context.Context, a cliArgs, cfg config.Config, l *boxLayer, 
 		fmt.Fprintf(w, "FAIL box VM folders: %v\n", err)
 		return 1
 	}
+	defer svc.Close()
 	switch a.ShareAction {
 	case "add":
 		mode := string(vmshares.RW)
 		if a.ReadOnly {
 			mode = string(vmshares.RO)
 		}
-		v, res, err := svc.Add(a.SharePath, mode, false)
+		v, res, err := svc.Add(a.SharePath, mode, false, vmActorCLI)
 		switch {
 		case err != nil:
 			fmt.Fprintf(w, "refusing: %v\n", err)
@@ -97,10 +104,10 @@ func boxShareVM(ctx context.Context, a cliArgs, cfg config.Config, l *boxLayer, 
 		path, err := vmshares.Expand(a.SharePath, svc.env.Home)
 		var v web.VMFoldersView
 		if err == nil {
-			v, err = svc.Remove(path)
+			v, err = svc.Remove(path, vmActorCLI)
 			if errors.Is(err, vmshares.ErrNotListed) {
 				// The list holds symlink-resolved paths.
-				v, err = svc.Remove(vmshares.Resolve(path))
+				v, err = svc.Remove(vmshares.Resolve(path), vmActorCLI)
 			}
 		}
 		if err != nil {
@@ -168,7 +175,7 @@ func applyShares(ctx context.Context, force bool, svc *vmShareSvc, l *boxLayer, 
 			return 1
 		}
 	}
-	if _, err := svc.Apply(); err != nil {
+	if _, err := svc.Apply(vmActorCLI); err != nil {
 		fmt.Fprintf(w, "refusing: %v\n", err)
 		return 1
 	}

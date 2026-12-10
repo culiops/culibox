@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	boximage "github.com/culiops/culibox/docker/culibox"
 	"github.com/culiops/culibox/internal/box"
@@ -19,6 +22,32 @@ import (
 	"github.com/culiops/culibox/internal/vmshares"
 	"github.com/culiops/culibox/internal/web"
 )
+
+// vmAuditRec is the folder service's audit hook in a test: it keeps each row,
+// and refuses with err when set.
+type vmAuditRec struct {
+	mu   sync.Mutex
+	rows []vmAuditRow
+	err  error
+}
+
+type vmAuditRow struct{ action, name, detail, actor string }
+
+func (a *vmAuditRec) fn(action, name, detail, actor string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.err != nil {
+		return a.err
+	}
+	a.rows = append(a.rows, vmAuditRow{action, name, detail, actor})
+	return nil
+}
+
+func (a *vmAuditRec) got() []vmAuditRow {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]vmAuditRow{}, a.rows...)
+}
 
 type fakeVMControl struct {
 	mu        sync.Mutex
@@ -35,6 +64,7 @@ type fakeVMControl struct {
 	hold      chan struct{} // Apply blocks on it when set
 	lockHeld  bool          // another process holds the apply lock
 	steps     chan string
+	applies   int // ctl.Apply calls: the restarts that began
 }
 
 func (f *fakeVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
@@ -58,6 +88,9 @@ func (f *fakeVMControl) Applying() bool         { return f.applying }
 func (f *fakeVMControl) VMRunning() bool        { return f.running }
 func (f *fakeVMControl) ApplyLockHeld() bool    { return f.lockHeld }
 func (f *fakeVMControl) Apply(ctx context.Context, step func(name, state, sub string)) error {
+	f.mu.Lock()
+	f.applies++
+	f.mu.Unlock()
 	step("stop", "running", "")
 	if f.hold != nil {
 		<-f.hold
@@ -79,6 +112,7 @@ type svcFixture struct {
 	env       vmshares.Env
 	ctl       *fakeVMControl
 	profiles  []vmshares.Profile
+	audit     *vmAuditRec
 }
 
 func newSvcFixture(t *testing.T) *svcFixture {
@@ -92,12 +126,12 @@ func newSvcFixture(t *testing.T) *svcFixture {
 		}
 	}
 	home, data = vmshares.Resolve(home), vmshares.Resolve(data)
-	return &svcFixture{dir: data, home: home, env: vmshares.Env{Home: home, DataRoot: filepath.Join(data, "root"), Fold: true}, ctl: &fakeVMControl{}}
+	return &svcFixture{dir: data, home: home, env: vmshares.Env{Home: home, DataRoot: filepath.Join(data, "root"), Fold: true}, ctl: &fakeVMControl{}, audit: &vmAuditRec{}}
 }
 
 func (f *svcFixture) svc(t *testing.T) *vmShareSvc {
 	t.Helper()
-	s, err := newVMShareSvc(f.dir, f.env, f.ctl, func() []vmshares.Profile { return f.profiles }, func() []string { return nil }, nil, t.Logf)
+	s, err := newVMShareSvc(f.dir, f.env, f.ctl, func() []vmshares.Profile { return f.profiles }, func() []string { return nil }, nil, f.audit.fn, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,10 +176,10 @@ func TestViewStates(t *testing.T) {
 		t.Fatalf("applied: %+v %v", v, err)
 	}
 	// pending: b added, a removed
-	if _, err := s.Remove(a); err != nil {
+	if _, err := s.Remove(a, "web"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Add(b, "ro", false); err != nil {
+	if _, _, err := s.Add(b, "ro", false, "web"); err != nil {
 		t.Fatal(err)
 	}
 	v, _ = s.View()
@@ -159,7 +193,7 @@ func TestViewStates(t *testing.T) {
 	if pend[a] != "removed" || pend[b] != "added" {
 		t.Fatalf("markers %v", pend)
 	}
-	v, _ = s.SetMode(b, "rw")
+	v, _ = s.SetMode(b, "rw", "web")
 	if v.Added != 1 {
 		t.Fatalf("%+v", v)
 	}
@@ -201,11 +235,11 @@ func TestAddDryRunCoveredNoWrite(t *testing.T) {
 	if err := os.Chtimes(file, old, old); err != nil {
 		t.Fatal(err)
 	}
-	_, res, err := s.Add(filepath.Join(a, "sub"), "ro", false)
+	_, res, err := s.Add(filepath.Join(a, "sub"), "ro", false, "web")
 	if err != nil || res.CoveredBy != a {
 		t.Fatalf("covered: %+v %v", res, err)
 	}
-	_, res, err = s.Add(f.sub(t, "c"), "rw", true)
+	_, res, err = s.Add(f.sub(t, "c"), "rw", true, "web")
 	if err != nil || len(s.Listed()) != 1 {
 		t.Fatalf("dry run changed the list: %v %v", s.Listed(), err)
 	}
@@ -225,13 +259,13 @@ func TestWritesRefusedWhileListCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := f.svc(t)
-	if _, _, err := s.Add(f.sub(t, "a"), "rw", false); !errors.Is(err, web.ErrListCorrupt) {
+	if _, _, err := s.Add(f.sub(t, "a"), "rw", false, "web"); !errors.Is(err, web.ErrListCorrupt) {
 		t.Fatalf("add: %v", err)
 	}
-	if _, err := s.Remove("/x"); !errors.Is(err, web.ErrListCorrupt) {
+	if _, err := s.Remove("/x", "web"); !errors.Is(err, web.ErrListCorrupt) {
 		t.Fatalf("remove: %v", err)
 	}
-	if _, err := s.Apply(); !errors.Is(err, web.ErrListCorrupt) {
+	if _, err := s.Apply("web"); !errors.Is(err, web.ErrListCorrupt) {
 		t.Fatalf("apply: %v", err)
 	}
 	if b, _ := os.ReadFile(file); string(b) != "{nope" {
@@ -259,14 +293,14 @@ func TestApplyRefusesSecondRun(t *testing.T) {
 	f.ctl.hold = make(chan struct{})
 	f.ctl.names = []string{"a", "b"}
 	s := f.svc(t)
-	j, err := s.Apply()
+	j, err := s.Apply("web")
 	if err != nil || j.State != "running" || j.Steps[0].Sub != "a and b ended" {
 		t.Fatalf("%+v %v", j, err)
 	}
-	if _, err := s.Apply(); !errors.Is(err, web.ErrApplyRunning) {
+	if _, err := s.Apply("web"); !errors.Is(err, web.ErrApplyRunning) {
 		t.Fatalf("second: %v", err)
 	}
-	if _, _, err := s.Add(f.sub(t, "z"), "rw", false); !errors.Is(err, web.ErrApplyRunning) {
+	if _, _, err := s.Add(f.sub(t, "z"), "rw", false, "web"); !errors.Is(err, web.ErrApplyRunning) {
 		t.Fatalf("write during job: %v", err)
 	}
 	close(f.ctl.hold)
@@ -274,7 +308,7 @@ func TestApplyRefusesSecondRun(t *testing.T) {
 		t.Fatalf("%+v", j)
 	}
 	f.ctl.notSetUp = true
-	if _, err := s.Apply(); !errors.Is(err, web.ErrVMNotSetUp) {
+	if _, err := s.Apply("web"); !errors.Is(err, web.ErrVMNotSetUp) {
 		t.Fatalf("not set up: %v", err)
 	}
 }
@@ -283,7 +317,7 @@ func TestApplyJobStepsAndFailure(t *testing.T) {
 	f := newSvcFixture(t)
 	f.ctl.failStart = boxvm.ErrStartTimeout
 	s := f.svc(t)
-	if _, err := s.Apply(); err != nil {
+	if _, err := s.Apply("web"); err != nil {
 		t.Fatal(err)
 	}
 	j := waitJob(t, s)
@@ -298,7 +332,7 @@ func TestApplyJobStepsAndFailure(t *testing.T) {
 		t.Fatalf("sub %q", j.Steps[0].Sub)
 	}
 	f.ctl.failStart = errors.New("boom")
-	if _, err := s.Apply(); err != nil {
+	if _, err := s.Apply("web"); err != nil {
 		t.Fatal(err)
 	}
 	if j = waitJob(t, s); j.ID != 2 || j.Error != "The VM did not start." || j.Detail != web.VMApplyDetail || j.Raw != "boom" {
@@ -433,7 +467,7 @@ func TestFailedJobForgottenOnceVMRunsWithTheList(t *testing.T) {
 	f := newSvcFixture(t)
 	f.ctl.failStart = boxvm.ErrStartTimeout
 	s := f.svc(t)
-	if _, err := s.Apply(); err != nil {
+	if _, err := s.Apply("web"); err != nil {
 		t.Fatal(err)
 	}
 	waitJob(t, s)
@@ -449,7 +483,7 @@ func TestFailedJobForgottenOnceVMRunsWithTheList(t *testing.T) {
 	}
 	// Running but the list differs: still reported.
 	f.ctl.running = true
-	if _, _, err := s.Add(f.sub(t, "z"), "rw", false); err != nil {
+	if _, _, err := s.Add(f.sub(t, "z"), "rw", false, "web"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := s.ApplyStatus(); !ok {
@@ -461,7 +495,7 @@ func TestRunningJobCarriesServerElapsed(t *testing.T) {
 	f := newSvcFixture(t)
 	f.ctl.hold = make(chan struct{})
 	s := f.svc(t)
-	if _, err := s.Apply(); err != nil {
+	if _, err := s.Apply("web"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(20 * time.Millisecond)
@@ -480,11 +514,11 @@ func TestSvcReloadsAListChangedByAnotherProcess(t *testing.T) {
 	f := newSvcFixture(t)
 	x, y := f.sub(t, "x"), f.sub(t, "y")
 	serve := f.svc(t)
-	if _, _, err := serve.Add(x, "rw", false); err != nil {
+	if _, _, err := serve.Add(x, "rw", false, "web"); err != nil {
 		t.Fatal(err)
 	}
 	cli := f.svc(t)
-	if _, err := cli.Remove(x); err != nil {
+	if _, err := cli.Remove(x, "web"); err != nil {
 		t.Fatal(err)
 	}
 	v, err := serve.View()
@@ -496,7 +530,7 @@ func TestSvcReloadsAListChangedByAnotherProcess(t *testing.T) {
 			t.Fatalf("the daemon still lists %s after the CLI removed it: %+v", x, v.Rows)
 		}
 	}
-	if _, _, err := serve.Add(y, "rw", false); err != nil {
+	if _, _, err := serve.Add(y, "rw", false, "web"); err != nil {
 		t.Fatal(err)
 	}
 	list, _, err := vmshares.Load(f.dir)
@@ -516,7 +550,7 @@ func TestSvcApplyRefusedWhileAnotherProcessApplies(t *testing.T) {
 	f := newSvcFixture(t)
 	s := f.svc(t)
 	f.ctl.lockHeld = true
-	_, err := s.Apply()
+	_, err := s.Apply("web")
 	if !errors.Is(err, web.ErrApplyRunning) || err.Error() != "another CuliBox is applying the box VM's folder list; try again when it finishes" {
 		t.Fatalf("Apply = %v", err)
 	}
@@ -534,7 +568,7 @@ func TestBootVMFoldersFailureServesAStub(t *testing.T) {
 		t.Fatal(err) // a directory where the list file goes: Load fails, not as corrupt
 	}
 	vf := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, "",
-		func() []session.Info { return nil })
+		func() []session.Info { return nil }, nil)
 	if vf == nil {
 		t.Fatal("no VM folders page after a boot failure")
 	}
@@ -542,16 +576,16 @@ func TestBootVMFoldersFailureServesAStub(t *testing.T) {
 	if err != nil || v.State != "not_set_up" || !strings.Contains(v.ListError, "is a directory") || v.Rows == nil || v.RunningBoxed == nil {
 		t.Fatalf("View = %+v, %v", v, err)
 	}
-	if _, _, err := vf.Add("/x", "rw", false); err == nil || err.Error() != v.ListError {
+	if _, _, err := vf.Add("/x", "rw", false, "web"); err == nil || err.Error() != v.ListError {
 		t.Errorf("Add = %v, want the boot error", err)
 	}
-	if _, err := vf.SetMode("/x", "ro"); err == nil || err.Error() != v.ListError {
+	if _, err := vf.SetMode("/x", "ro", "web"); err == nil || err.Error() != v.ListError {
 		t.Errorf("SetMode = %v", err)
 	}
-	if _, err := vf.Remove("/x"); err == nil || err.Error() != v.ListError {
+	if _, err := vf.Remove("/x", "web"); err == nil || err.Error() != v.ListError {
 		t.Errorf("Remove = %v", err)
 	}
-	if _, err := vf.Apply(); err == nil || err.Error() != v.ListError {
+	if _, err := vf.Apply("web"); err == nil || err.Error() != v.ListError {
 		t.Errorf("Apply = %v", err)
 	}
 	if _, ok := vf.ApplyStatus(); ok {
@@ -569,7 +603,7 @@ func TestApplyChecksTheListAgainBeforeItReachesTheVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := f.svc(t)
-	if _, _, err := s.Add(link, "rw", false); err != nil {
+	if _, _, err := s.Add(link, "rw", false, "web"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(link); err != nil {
@@ -579,7 +613,7 @@ func TestApplyChecksTheListAgainBeforeItReachesTheVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.ctl.listed = nil
-	if _, err := s.Apply(); !errors.Is(err, web.ErrSharesChanged) {
+	if _, err := s.Apply("web"); !errors.Is(err, web.ErrSharesChanged) {
 		t.Fatalf("Apply = %v, want ErrSharesChanged", err)
 	}
 	if f.ctl.listed != nil {
@@ -595,7 +629,7 @@ func TestApplyChecksTheListAgainBeforeItReachesTheVM(t *testing.T) {
 	if err := os.Symlink(code, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Apply(); err != nil {
+	if _, err := s.Apply("web"); err != nil {
 		t.Fatalf("an unchanged list must apply: %v", err)
 	}
 	waitJob(t, s)
@@ -611,10 +645,10 @@ func TestApplyHandsTheVMTheKeysTheRecheckResolved(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := f.svc(t)
-	if _, _, err := s.Add(link, "rw", false); err != nil {
+	if _, _, err := s.Add(link, "rw", false, "web"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Apply(); err != nil {
+	if _, err := s.Apply("web"); err != nil {
 		t.Fatal(err)
 	}
 	waitJob(t, s)
@@ -633,7 +667,7 @@ func TestShareAddedBeforeFirstSetupIsInTheFirstBootList(t *testing.T) {
 	f.ctl.notSetUp = true // a fresh Mac: no VM yet
 
 	initSvc := f.svc(t) // init's service: derives and saves the first list
-	covered, err := initSvc.AddWorkspace(ws)
+	covered, err := initSvc.AddWorkspace(ws, "cli")
 	if err != nil {
 		t.Fatalf("add: %v", err)
 	}
@@ -662,7 +696,7 @@ func TestShareAddedBeforeFirstSetupIsInTheFirstBootList(t *testing.T) {
 	before := len(setupSvc.Listed())
 	rerun := f.svc(t)
 	stamp := statShares(f.dir)
-	covered, err = rerun.AddWorkspace(ws)
+	covered, err = rerun.AddWorkspace(ws, "cli")
 	if err != nil || covered == "" {
 		t.Fatalf("re-run add must find the folder covered: %q %v", covered, err)
 	}
@@ -695,12 +729,12 @@ func TestAddCopyParentListsItReadWriteButNeverWidensAReadOnlyEntry(t *testing.T)
 	f.ctl.notSetUp = true
 	parent := filepath.Join(f.home, "box-clones")
 	s := f.svc(t)
-	covered, err := s.AddCopyParent(parent)
+	covered, err := s.AddCopyParent(parent, "cli")
 	if err != nil || covered != "" || !listHas(s.Listed(), parent) {
 		t.Fatalf("first add: covered=%q err=%v list=%+v", covered, err, s.Listed())
 	}
 	stamp := statShares(f.dir)
-	if covered, err = s.AddCopyParent(parent); err != nil || covered == "" || statShares(f.dir) != stamp {
+	if covered, err = s.AddCopyParent(parent, "cli"); err != nil || covered == "" || statShares(f.dir) != stamp {
 		t.Fatalf("second add must find it listed and write nothing: covered=%q err=%v", covered, err)
 	}
 
@@ -710,10 +744,10 @@ func TestAddCopyParentListsItReadWriteButNeverWidensAReadOnlyEntry(t *testing.T)
 	gp := filepath.Join(g.home, "box-clones")
 	copyDir := g.sub(t, "box-clones/work")
 	s = g.svc(t)
-	if _, _, err := s.Add(copyDir, string(vmshares.RW), false); err != nil {
+	if _, _, err := s.Add(copyDir, string(vmshares.RW), false, "web"); err != nil {
 		t.Fatal(err)
 	}
-	if covered, err := s.AddCopyParent(gp); err != nil || covered != "" || len(s.Listed()) != 1 || !listHas(s.Listed(), gp) {
+	if covered, err := s.AddCopyParent(gp, "cli"); err != nil || covered != "" || len(s.Listed()) != 1 || !listHas(s.Listed(), gp) {
 		t.Fatalf("a rw copy inside: covered=%q err=%v list=%+v", covered, err, s.Listed())
 	}
 
@@ -723,11 +757,11 @@ func TestAddCopyParentListsItReadWriteButNeverWidensAReadOnlyEntry(t *testing.T)
 	hp := filepath.Join(h.home, "box-clones")
 	orig := h.sub(t, "box-clones/original")
 	s = h.svc(t)
-	if _, _, err := s.Add(orig, string(vmshares.RO), false); err != nil {
+	if _, _, err := s.Add(orig, string(vmshares.RO), false, "web"); err != nil {
 		t.Fatal(err)
 	}
 	before, stamp := s.Listed(), statShares(h.dir)
-	_, err = s.AddCopyParent(hp)
+	_, err = s.AddCopyParent(hp, "cli")
 	if err == nil || !strings.Contains(err.Error(), "~/box-clones/original") || !strings.Contains(err.Error(), "read") {
 		t.Fatalf("a read-only entry inside must refuse, naming it: %v", err)
 	}
@@ -740,11 +774,11 @@ func TestAddCopyParentListsItReadWriteButNeverWidensAReadOnlyEntry(t *testing.T)
 	r.ctl.notSetUp = true
 	rp := r.sub(t, "box-clones")
 	s = r.svc(t)
-	if _, _, err := s.Add(rp, string(vmshares.RO), false); err != nil {
+	if _, _, err := s.Add(rp, string(vmshares.RO), false, "web"); err != nil {
 		t.Fatal(err)
 	}
 	stamp = statShares(r.dir)
-	if _, err := s.AddCopyParent(rp); err == nil || !strings.Contains(err.Error(), "read-only") || statShares(r.dir) != stamp || s.Listed()[0].Mode != vmshares.RO {
+	if _, err := s.AddCopyParent(rp, "cli"); err == nil || !strings.Contains(err.Error(), "read-only") || statShares(r.dir) != stamp || s.Listed()[0].Mode != vmshares.RO {
 		t.Fatalf("a read-only entry for the folder itself must stay read-only: %v %+v", err, s.Listed())
 	}
 
@@ -753,11 +787,11 @@ func TestAddCopyParentListsItReadWriteButNeverWidensAReadOnlyEntry(t *testing.T)
 	k.ctl.notSetUp = true
 	outer := k.sub(t, "stuff")
 	s = k.svc(t)
-	if _, _, err := s.Add(outer, string(vmshares.RO), false); err != nil {
+	if _, _, err := s.Add(outer, string(vmshares.RO), false, "web"); err != nil {
 		t.Fatal(err)
 	}
 	stamp = statShares(k.dir)
-	if _, err := s.AddCopyParent(filepath.Join(outer, "box-clones")); err == nil || statShares(k.dir) != stamp {
+	if _, err := s.AddCopyParent(filepath.Join(outer, "box-clones"), "cli"); err == nil || statShares(k.dir) != stamp {
 		t.Fatalf("a read & write folder inside a read-only one must refuse: %v", err)
 	}
 }
@@ -772,13 +806,13 @@ func TestAddWorkspaceListsOnceAndSkipsACoveredFolder(t *testing.T) {
 	if listHas(s.Listed(), ws) {
 		t.Fatal("setup: the derived list must not hold the workspace")
 	}
-	covered, err := s.AddWorkspace(ws)
+	covered, err := s.AddWorkspace(ws, "cli")
 	if err != nil || covered != "" || !listHas(s.Listed(), ws) {
 		t.Fatalf("first add: covered=%q err=%v list=%+v", covered, err, s.Listed())
 	}
 	n := len(s.Listed())
 	stamp := statShares(f.dir)
-	covered, err = s.AddWorkspace(ws)
+	covered, err = s.AddWorkspace(ws, "cli")
 	if err != nil || covered == "" || len(s.Listed()) != n || statShares(f.dir) != stamp {
 		t.Fatalf("second add: covered=%q err=%v list=%+v", covered, err, s.Listed())
 	}
@@ -786,13 +820,230 @@ func TestAddWorkspaceListsOnceAndSkipsACoveredFolder(t *testing.T) {
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if covered, err = s.AddWorkspace(sub); err != nil || covered == "" {
+	if covered, err = s.AddWorkspace(sub, "cli"); err != nil || covered == "" {
 		t.Fatalf("a folder inside a listed one is covered: covered=%q err=%v", covered, err)
 	}
-	if _, err := s.SetMode(ws, string(vmshares.RO)); err != nil {
+	if _, err := s.SetMode(ws, string(vmshares.RO), "web"); err != nil {
 		t.Fatal(err)
 	}
-	if covered, err = s.AddWorkspace(ws); err != nil || covered != "" || !listHas(s.Listed(), ws) {
+	if covered, err = s.AddWorkspace(ws, "cli"); err != nil || covered != "" || !listHas(s.Listed(), ws) {
 		t.Fatalf("a read-only entry must become read & write: covered=%q err=%v list=%+v", covered, err, s.Listed())
+	}
+}
+
+// #427: every answer that changes the folder list writes its row, in the
+// asker's name, before the file is written.
+func TestFolderChangesWriteAuditRows(t *testing.T) {
+	f := newSvcFixture(t)
+	a, b := f.sub(t, "a"), f.sub(t, "b")
+	s := f.svc(t)
+	if _, _, err := s.Add(a, "rw", false, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Add(b, "ro", false, "bearer"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetMode(b, "rw", "web"); err != nil {
+		t.Fatal(err)
+	}
+	// Adding a listed folder again is a mode change, and the row says so.
+	if _, _, err := s.Add(b, "ro", false, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Remove(a, "web"); err != nil {
+		t.Fatal(err)
+	}
+	// No row: a dry run, an add a listed folder already covers.
+	if _, _, err := s.Add(f.sub(t, "c"), "rw", true, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, res, err := s.Add(filepath.Join(b, "sub"), "ro", false, "web"); err != nil || res.CoveredBy == "" {
+		t.Fatalf("covered add: %+v %v", res, err)
+	}
+	want := []vmAuditRow{
+		{"vm_folder_added", "~/a", "rw", "web"},
+		{"vm_folder_added", "~/b", "ro", "bearer"},
+		{"vm_folder_mode", "~/b", "rw", "web"},
+		{"vm_folder_mode", "~/b", "ro", "cli"},
+		{"vm_folder_removed", "~/a", "rw", "web"},
+	}
+	if got := f.audit.got(); !slices.Equal(got, want) {
+		t.Fatalf("rows:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// #427: the first list is CuliBox building the narrowest list from the user's
+// profiles, not an answer: no row, and an audit store that cannot write does
+// not stop it.
+func TestFirstDeriveWritesNoAuditRow(t *testing.T) {
+	f := newSvcFixture(t)
+	f.profiles = []vmshares.Profile{{Name: "p", Workspace: f.sub(t, "a")}}
+	f.audit.err = errors.New("audit.db is read-only")
+	s := f.svc(t)
+	if len(s.Listed()) != 1 || len(f.audit.got()) != 0 {
+		t.Fatalf("listed %+v, rows %+v", s.Listed(), f.audit.got())
+	}
+}
+
+// #427: a row that cannot be written refuses the change; the list file, the
+// service's list and the VM's pending list stay as they were. With no audit
+// hook at all the answer is the same.
+func TestFolderChangeRefusedWhenTheRowCannotBeWritten(t *testing.T) {
+	f := newSvcFixture(t)
+	a, b := f.sub(t, "a"), f.sub(t, "b")
+	f.profiles = []vmshares.Profile{{Name: "p", Workspace: a}}
+	s := f.svc(t)
+	listFile := filepath.Join(f.dir, vmshares.FileName)
+	before, err := os.ReadFile(listFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := statShares(f.dir)
+	listedBefore := slices.Clone(f.ctl.listed)
+	for _, kind := range []string{"failing", "nil"} {
+		if kind == "failing" {
+			f.audit.err = errors.New("audit.db is read-only")
+		} else {
+			s.audit = nil
+		}
+		for name, run := range map[string]func() error{
+			"add":        func() error { _, _, err := s.Add(b, "rw", false, "web"); return err },
+			"mode":       func() error { _, err := s.SetMode(a, "ro", "web"); return err },
+			"remove":     func() error { _, err := s.Remove(a, "web"); return err },
+			"workspace":  func() error { _, err := s.AddWorkspace(b, "cli"); return err },
+			"copyparent": func() error { _, err := s.AddCopyParent(b, "cli"); return err },
+		} {
+			err := run()
+			if !errors.Is(err, web.ErrNotRecorded) || errors.Is(err, web.ErrApplyNotRecorded) {
+				t.Errorf("%s/%s: err = %v, want web.ErrNotRecorded", kind, name, err)
+			}
+			after, _ := os.ReadFile(listFile)
+			if !bytes.Equal(before, after) || statShares(f.dir) != stamp {
+				t.Errorf("%s/%s changed vm-shares.json", kind, name)
+			}
+			if got := s.Listed(); len(got) != 1 || got[0].Path != a || got[0].Mode != vmshares.RW {
+				t.Errorf("%s/%s changed the list: %+v", kind, name, got)
+			}
+			if !slices.Equal(f.ctl.listed, listedBefore) {
+				t.Errorf("%s/%s handed the VM a new list: %+v", kind, name, f.ctl.listed)
+			}
+		}
+	}
+	if len(f.audit.got()) != 0 {
+		t.Errorf("rows were written: %+v", f.audit.got())
+	}
+	// Once the audit store works again the same answer goes through.
+	f.audit.err = nil
+	s.audit = f.audit.fn
+	if _, _, err := s.Add(b, "rw", false, "web"); err != nil || len(f.audit.got()) != 1 {
+		t.Fatalf("after the store recovers: %v, rows %+v", err, f.audit.got())
+	}
+}
+
+// #427: Apply writes its row, naming the sessions the restart ends, before the
+// restart; a row that cannot be written leaves no job and no restart.
+func TestApplyWritesItsRowBeforeTheRestart(t *testing.T) {
+	f := newSvcFixture(t)
+	f.ctl.names = []string{"alpha", "beta"}
+	f.ctl.hold = make(chan struct{})
+	s := f.svc(t)
+	if _, err := s.Apply("web"); err != nil {
+		t.Fatal(err)
+	}
+	// The job is held inside ctl.Apply, and the row is already there.
+	want := []vmAuditRow{{"vm_folders_applied", "box-vm", "ended 2 sessions: alpha, beta", "web"}}
+	if got := f.audit.got(); !slices.Equal(got, want) {
+		t.Fatalf("rows %+v, want %+v", got, want)
+	}
+	close(f.ctl.hold)
+	waitJob(t, s)
+
+	f2 := newSvcFixture(t)
+	f2.ctl.names = []string{"alpha"}
+	s2 := f2.svc(t)
+	f2.audit.err = errors.New("audit.db is read-only")
+	if _, err := s2.Apply("cli"); !errors.Is(err, web.ErrApplyNotRecorded) {
+		t.Fatalf("err = %v, want web.ErrApplyNotRecorded", err)
+	}
+	if _, ok := s2.ApplyStatus(); ok || f2.ctl.applies != 0 {
+		t.Fatalf("a refused apply left a job (%v) or restarted (%d)", ok, f2.ctl.applies)
+	}
+	s2.audit = nil
+	if _, err := s2.Apply("cli"); !errors.Is(err, web.ErrApplyNotRecorded) {
+		t.Fatalf("nil hook: err = %v", err)
+	}
+	if f2.ctl.applies != 0 {
+		t.Fatal("restarted with no audit hook")
+	}
+}
+
+func TestEndedDetail(t *testing.T) {
+	if got := endedDetail(nil); got != "ended 0 sessions" {
+		t.Errorf("none: %q", got)
+	}
+	if got := endedDetail([]string{"a", "b c"}); got != "ended 2 sessions: a, b c" {
+		t.Errorf("two: %q", got)
+	}
+	var many []string
+	for i := 0; i < 40; i++ {
+		many = append(many, strings.Repeat("é", 10)) // 2-byte characters: the cut must not split one
+	}
+	got := endedDetail(many)
+	if len(got) > 200 || !utf8.ValidString(got) || !strings.HasSuffix(got, "…") || !strings.HasPrefix(got, "ended 40 sessions: ") {
+		t.Errorf("cut: %d bytes %q", len(got), got)
+	}
+}
+
+// #427: the real layer: a row that cannot be written stops the apply before
+// the VM is touched (no colima call at all), and a written one names the boxes.
+func TestLayerApplyAuditedBeforeTheVMIsTouched(t *testing.T) {
+	l, fc, _ := applyLayer(t)
+	sessions := func() []session.Info {
+		return []session.Info{{Name: "ops", Runtime: "box"}, {Name: "gone", Runtime: "box", Exited: true}, {Name: "host", Runtime: "host"}}
+	}
+	f := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, "", sessions, nil)
+	svc := f.(*vmShareSvc)
+	callsBefore := len(fc.calls)
+	if _, err := svc.Apply("web"); !errors.Is(err, web.ErrApplyNotRecorded) {
+		t.Fatalf("no audit sink: err = %v", err)
+	}
+	rec := &vmAuditRec{err: errors.New("audit.db is read-only")}
+	svc.audit = rec.fn
+	if _, err := svc.Apply("web"); !errors.Is(err, web.ErrApplyNotRecorded) {
+		t.Fatalf("failing audit: err = %v", err)
+	}
+	if len(fc.calls) != callsBefore || l.ctl.Applying() {
+		t.Fatalf("the VM was touched: %q", fc.calls[callsBefore:])
+	}
+	rec.err = nil
+	if _, err := svc.Apply("cli"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []vmAuditRow{{"vm_folders_applied", "box-vm", "ended 1 sessions: ops", "cli"}}; !slices.Equal(rec.got(), want) {
+		t.Fatalf("rows %+v, want %+v", rec.got(), want)
+	}
+	waitJob(t, svc)
+}
+
+// #427: the CLI's audit hook is the lazy opener: audit.db is created by the
+// first row (a machine that never had one), and one that cannot be opened
+// refuses the change.
+func TestVMAuditOfCreatesAuditDBAndRefusesWhenItCannotOpen(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.db")
+	rec := &lazyAudit{path: path}
+	defer rec.Close()
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("audit.db existed before the first row")
+	}
+	if err := vmAuditOf(rec)("vm_folder_added", "~/a", "rw", "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the first row did not create audit.db: %v", err)
+	}
+	bad := &lazyAudit{path: filepath.Join(dir, "no-such-dir", "audit.db")}
+	if err := vmAuditOf(bad)("vm_folder_added", "~/a", "rw", "cli"); err == nil {
+		t.Fatal("a row that cannot be written returned nil")
 	}
 }

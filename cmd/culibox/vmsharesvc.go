@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/session"
@@ -54,6 +55,10 @@ type vmShareSvc struct {
 	env     vmshares.Env
 	ctl     vmControl
 	logf    func(string, ...any)
+	// audit writes the row for a list change or an Apply before it happens
+	// (#427). nil refuses every change and Apply, as clone.MergeRequest.Audit
+	// does: a change that cannot be recorded does not happen.
+	audit vmAuditFunc
 
 	mu      sync.Mutex
 	list    []vmshares.Share
@@ -65,6 +70,16 @@ type vmShareSvc struct {
 
 	profiles func() []vmshares.Profile
 	recorded func() []string
+
+	closeAudit func() error // the CLI's own audit.db handle; nil in the daemon
+}
+
+// Close releases what the service itself opened: the CLI's audit.db handle.
+func (s *vmShareSvc) Close() error {
+	if s.closeAudit == nil {
+		return nil
+	}
+	return s.closeAudit()
 }
 
 var _ web.VMFolders = (*vmShareSvc)(nil)
@@ -73,11 +88,11 @@ var _ web.VMFolders = (*vmShareSvc)(nil)
 // (the narrowest list that keeps today's profiles working). A damaged file is
 // never overwritten: the service reports it and refuses every write and apply.
 // memoryDirs may be nil.
-func newVMShareSvc(dataDir string, env vmshares.Env, ctl vmControl, profiles func() []vmshares.Profile, recorded func() []string, memoryDirs func() []string, logf func(string, ...any)) (*vmShareSvc, error) {
+func newVMShareSvc(dataDir string, env vmshares.Env, ctl vmControl, profiles func() []vmshares.Profile, recorded func() []string, memoryDirs func() []string, audit vmAuditFunc, logf func(string, ...any)) (*vmShareSvc, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	s := &vmShareSvc{dataDir: dataDir, env: env, ctl: ctl, logf: logf, profiles: profiles, recorded: recorded}
+	s := &vmShareSvc{dataDir: dataDir, env: env, ctl: ctl, logf: logf, audit: audit, profiles: profiles, recorded: recorded}
 	list, exists, err := vmshares.Load(dataDir)
 	switch {
 	case errors.Is(err, vmshares.ErrCorrupt):
@@ -94,6 +109,9 @@ func newVMShareSvc(dataDir string, env vmshares.Env, ctl vmControl, profiles fun
 		}
 		s.list = out
 	default:
+		// No audit row for this first list: CuliBox builds it from the profiles
+		// the user already made, so it is not an answer the user gave. It is
+		// also the narrowest list, the one that keeps today's profiles working.
 		in := vmshares.DeriveInput{Profiles: profiles(), Env: env}
 		if recorded != nil {
 			in.Recorded = recorded()
@@ -177,9 +195,83 @@ func (s *vmShareSvc) Listed() []vmshares.Share {
 
 func (s *vmShareSvc) running() bool { return s.job != nil && s.job.State == "running" }
 
-// write checks that the list may change, runs change on a copy, and saves and
-// hands over the result. nothing-to-write results (a covered add) skip the save.
-func (s *vmShareSvc) write(change func(list []vmshares.Share) ([]vmshares.Share, bool, error)) error {
+// vmAuditFunc records one answer about the box VM's folders: action, the
+// folder's display name (or box-vm for an apply), a short detail, and who asked.
+// It must return before the change it names happens.
+type vmAuditFunc func(action, name, detail, actor string) error
+
+// The audit rows of the folder list (kind "vm").
+const (
+	vmActAdded   = "vm_folder_added"
+	vmActMode    = "vm_folder_mode"
+	vmActRemoved = "vm_folder_removed"
+	vmActApplied = "vm_folders_applied"
+	vmApplyName  = "box-vm"
+	vmDetailMax  = 200 // the audit store's cap on a detail, in bytes
+)
+
+// vmActorCLI is who the audit names for a `culibox box share` command and for
+// `culibox init`.
+const vmActorCLI = "cli"
+
+// vmAuditKind is the kind of every folder-list row in the credential audit.
+const vmAuditKind = "vm"
+
+// vmAuditOf adapts a credential-audit recorder (the lazy audit.db opener) to
+// the hook the folder service calls before every change and apply.
+func vmAuditOf(rec interface {
+	RecordCred(broker.CredEvent) error
+}) vmAuditFunc {
+	return func(action, name, detail, actor string) error {
+		return rec.RecordCred(broker.CredEvent{Action: action, Kind: vmAuditKind, Name: name, Actor: actor, Detail: detail})
+	}
+}
+
+// vmEvent is the audit row a list change owes: set by the change when it will
+// write, nil when it writes nothing (a dry run, a covered add).
+type vmEvent struct{ action, name, detail string }
+
+// record writes the row, or refuses when there is no audit sink or it fails.
+// The cause goes to the log; the caller gets the web.ErrNotRecorded sentinel
+// (base) wrapped with it. The caller holds s.mu.
+func (s *vmShareSvc) record(base error, action, name, detail, actor string) error {
+	err := errors.New("no audit store")
+	if s.audit != nil {
+		err = s.audit(action, name, detail, actor)
+	}
+	if err == nil {
+		return nil
+	}
+	s.logf("box VM folders: not recording %s %s: %v", action, name, err)
+	return &notRecordedError{base: base, cause: err}
+}
+
+// notRecordedError is web.ErrNotRecorded / ErrApplyNotRecorded with the cause
+// the log and the CLI carry (the page shows only the base sentence).
+type notRecordedError struct{ base, cause error }
+
+func (e *notRecordedError) Error() string { return e.base.Error() + " (" + e.cause.Error() + ")" }
+func (e *notRecordedError) Unwrap() error { return e.base }
+
+// shareName is a listed folder as the audit names it: its display form, the
+// listed spelling when path matches an entry of list.
+func (s *vmShareSvc) shareName(list []vmshares.Share, path string) string {
+	want := s.key(path)
+	for _, e := range list {
+		if s.key(e.Path) == want {
+			path = e.Path
+			break
+		}
+	}
+	return vmshares.Display(path, s.env.Home)
+}
+
+// write checks that the list may change, runs change on a copy, writes the
+// audit row change returned (as actor, before anything is saved: a row that
+// cannot be written refuses the change and leaves the file alone), then saves
+// and hands over the result. A change with no row (a covered add, a dry run)
+// writes and saves nothing.
+func (s *vmShareSvc) write(actor string, change func(list []vmshares.Share) ([]vmshares.Share, *vmEvent, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reload()
@@ -189,8 +281,11 @@ func (s *vmShareSvc) write(change func(list []vmshares.Share) ([]vmshares.Share,
 	if s.running() {
 		return web.ErrApplyRunning
 	}
-	next, changed, err := change(append([]vmshares.Share{}, s.list...))
-	if err != nil || !changed {
+	next, ev, err := change(append([]vmshares.Share{}, s.list...))
+	if err != nil || ev == nil {
+		return err
+	}
+	if err := s.record(web.ErrNotRecorded, ev.action, ev.name, ev.detail, actor); err != nil {
 		return err
 	}
 	if err := vmshares.Save(s.dataDir, next); err != nil {
@@ -210,7 +305,7 @@ func parseMode(m string) (vmshares.Mode, error) {
 	return "", web.ErrVMBadMode
 }
 
-func (s *vmShareSvc) Add(typed, mode string, dryRun bool) (web.VMFoldersView, web.VMAddResult, error) {
+func (s *vmShareSvc) Add(typed, mode string, dryRun bool, actor string) (web.VMFoldersView, web.VMAddResult, error) {
 	var res web.VMAddResult
 	m, err := parseMode(mode)
 	if err != nil {
@@ -220,16 +315,19 @@ func (s *vmShareSvc) Add(typed, mode string, dryRun bool) (web.VMFoldersView, we
 	if err != nil {
 		return web.VMFoldersView{}, res, err
 	}
-	err = s.write(func(list []vmshares.Share) ([]vmshares.Share, bool, error) {
+	err = s.write(actor, func(list []vmshares.Share) ([]vmshares.Share, *vmEvent, error) {
 		out, err := vmshares.Add(list, vmshares.Share{Path: p, Mode: m}, s.env)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		res = web.VMAddResult{CoveredBy: out.CoveredBy, Absorbed: out.Absorbed}
 		if res.Absorbed == nil {
 			res.Absorbed = []string{}
 		}
-		return out.List, !dryRun && out.CoveredBy == "", nil
+		if dryRun || out.CoveredBy != "" {
+			return out.List, nil, nil
+		}
+		return out.List, s.addEvent(list, p, m), nil
 	})
 	if err != nil {
 		return web.VMFoldersView{}, res, err
@@ -243,7 +341,7 @@ func (s *vmShareSvc) Add(typed, mode string, dryRun bool) (web.VMFoldersView, we
 // writes nothing: a re-run of `culibox init` must not rewrite the list, and
 // vmshares.Add treats a folder that is already listed as a mode change, not as
 // "covered".
-func (s *vmShareSvc) AddWorkspace(typed string) (string, error) {
+func (s *vmShareSvc) AddWorkspace(typed, actor string) (string, error) {
 	p, err := vmshares.Expand(typed, s.env.Home)
 	if err != nil {
 		return "", err
@@ -254,7 +352,7 @@ func (s *vmShareSvc) AddWorkspace(typed string) (string, error) {
 			return e.Path, nil
 		}
 	}
-	_, res, err := s.Add(p, string(vmshares.RW), false)
+	_, res, err := s.Add(p, string(vmshares.RW), false, actor)
 	return res.CoveredBy, err
 }
 
@@ -266,7 +364,7 @@ func (s *vmShareSvc) AddWorkspace(typed string) (string, error) {
 // listed read-only (an original, a context path or a memory folder kept
 // there), which a read & write share around it would let the box VM write (the
 // case vmshares.Derive skips for a copy kept beside its original).
-func (s *vmShareSvc) AddCopyParent(typed string) (string, error) {
+func (s *vmShareSvc) AddCopyParent(typed, actor string) (string, error) {
 	p, err := vmshares.Expand(typed, s.env.Home)
 	if err != nil {
 		return "", err
@@ -278,37 +376,55 @@ func (s *vmShareSvc) AddCopyParent(typed string) (string, error) {
 		}
 	}
 	covered := ""
-	err = s.write(func(list []vmshares.Share) ([]vmshares.Share, bool, error) {
+	err = s.write(actor, func(list []vmshares.Share) ([]vmshares.Share, *vmEvent, error) {
 		for _, e := range list {
 			if e.Mode == vmshares.RO && s.key(e.Path) == want {
-				return nil, false, fmt.Errorf("%s is shared read-only; switch it to read & write in Settings › VM folders if copies should go there", vmshares.Display(e.Path, s.env.Home))
+				return nil, nil, fmt.Errorf("%s is shared read-only; switch it to read & write in Settings › VM folders if copies should go there", vmshares.Display(e.Path, s.env.Home))
 			}
 		}
 		out, err := vmshares.Add(list, vmshares.Share{Path: p, Mode: vmshares.RW}, s.env)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		for _, a := range out.Absorbed {
 			for _, e := range list {
 				if e.Path == a && e.Mode == vmshares.RO {
-					return nil, false, fmt.Errorf("%s holds %s, which the box VM may only read", vmshares.Display(p, s.env.Home), vmshares.Display(a, s.env.Home))
+					return nil, nil, fmt.Errorf("%s holds %s, which the box VM may only read", vmshares.Display(p, s.env.Home), vmshares.Display(a, s.env.Home))
 				}
 			}
 		}
 		covered = out.CoveredBy
-		return out.List, covered == "", nil
+		if covered != "" {
+			return out.List, nil, nil
+		}
+		return out.List, s.addEvent(list, p, vmshares.RW), nil
 	})
 	return covered, err
 }
 
-func (s *vmShareSvc) SetMode(path, mode string) (web.VMFoldersView, error) {
+// addEvent is the row for adding p in mode m to list: vmshares.Add treats a
+// folder that is already listed as a mode change, and the row says so.
+func (s *vmShareSvc) addEvent(list []vmshares.Share, p string, m vmshares.Mode) *vmEvent {
+	want := s.key(p)
+	for _, e := range list {
+		if s.key(e.Path) == want {
+			return &vmEvent{vmActMode, s.shareName(list, p), string(m)}
+		}
+	}
+	return &vmEvent{vmActAdded, vmshares.Display(p, s.env.Home), string(m)}
+}
+
+func (s *vmShareSvc) SetMode(path, mode, actor string) (web.VMFoldersView, error) {
 	m, err := parseMode(mode)
 	if err != nil {
 		return web.VMFoldersView{}, err
 	}
-	err = s.write(func(list []vmshares.Share) ([]vmshares.Share, bool, error) {
+	err = s.write(actor, func(list []vmshares.Share) ([]vmshares.Share, *vmEvent, error) {
 		out, err := vmshares.SetMode(list, path, m, s.env)
-		return out, err == nil, err
+		if err != nil {
+			return nil, nil, err
+		}
+		return out, &vmEvent{vmActMode, s.shareName(list, path), string(m)}, nil
 	})
 	if err != nil {
 		return web.VMFoldersView{}, err
@@ -316,15 +432,30 @@ func (s *vmShareSvc) SetMode(path, mode string) (web.VMFoldersView, error) {
 	return s.View()
 }
 
-func (s *vmShareSvc) Remove(path string) (web.VMFoldersView, error) {
-	err := s.write(func(list []vmshares.Share) ([]vmshares.Share, bool, error) {
+func (s *vmShareSvc) Remove(path, actor string) (web.VMFoldersView, error) {
+	err := s.write(actor, func(list []vmshares.Share) ([]vmshares.Share, *vmEvent, error) {
 		out, err := vmshares.Remove(list, path, s.env.Fold)
-		return out, err == nil, err
+		if err != nil {
+			return nil, nil, err
+		}
+		// The detail is the mode the folder had: what the VM stops seeing.
+		return out, &vmEvent{vmActRemoved, s.shareName(list, path), s.modeOf(list, path)}, nil
 	})
 	if err != nil {
 		return web.VMFoldersView{}, err
 	}
 	return s.View()
+}
+
+// modeOf is the listed mode of path, "" when it is not listed.
+func (s *vmShareSvc) modeOf(list []vmshares.Share, path string) string {
+	want := s.key(path)
+	for _, e := range list {
+		if s.key(e.Path) == want {
+			return string(e.Mode)
+		}
+	}
+	return ""
 }
 
 func (s *vmShareSvc) key(p string) string {
@@ -475,7 +606,7 @@ func vmMemoryDirs(memRoot string, profiles []vmshares.Profile) []string {
 // bootVMFolders builds the folder service on macOS and logs the whole-home
 // warning; nil (never a typed nil) without a VM. A failure to build is logged and
 // leaves the VM with the list bootShares read.
-func bootVMFolders(layer *boxLayer, cfg config.Config, all func() []config.AgentConfig, recorded func() []string, memRoot string, sessions func() []session.Info) web.VMFolders {
+func bootVMFolders(layer *boxLayer, cfg config.Config, all func() []config.AgentConfig, recorded func() []string, memRoot string, sessions func() []session.Info, audit vmAuditFunc) web.VMFolders {
 	if layer == nil || layer.vm == nil {
 		return nil
 	}
@@ -483,7 +614,7 @@ func bootVMFolders(layer *boxLayer, cfg config.Config, all func() []config.Agent
 	ctl := newLayerVMControl(layer, sessions)
 	profiles := func() []vmshares.Profile { return vmProfiles(cfg, all()) }
 	svc, err := newVMShareSvc(layer.dataDir, vmshares.Env{Home: vc.Home, DataRoot: vc.Root, Fold: vc.Fold, Protected: layer.protected}, ctl, profiles, recorded,
-		func() []string { return vmMemoryDirs(memRoot, profiles()) }, log.Printf)
+		func() []string { return vmMemoryDirs(memRoot, profiles()) }, audit, log.Printf)
 	if err != nil {
 		log.Printf("box VM folders: %v; the folder list cannot be managed from here", err)
 		// Every share refusal points to Settings › VM folders: keep the page,
@@ -512,14 +643,16 @@ func (b brokenVMFolders) View() (web.VMFoldersView, error) {
 		RunningBoxed: []string{}, DataRoot: b.dataRoot}, nil
 }
 
-func (b brokenVMFolders) Add(string, string, bool) (web.VMFoldersView, web.VMAddResult, error) {
+func (b brokenVMFolders) Add(string, string, bool, string) (web.VMFoldersView, web.VMAddResult, error) {
 	return web.VMFoldersView{}, web.VMAddResult{}, b.err
 }
 
-func (b brokenVMFolders) SetMode(string, string) (web.VMFoldersView, error) {
+func (b brokenVMFolders) SetMode(string, string, string) (web.VMFoldersView, error) {
 	return web.VMFoldersView{}, b.err
 }
 
-func (b brokenVMFolders) Remove(string) (web.VMFoldersView, error) { return web.VMFoldersView{}, b.err }
-func (b brokenVMFolders) Apply() (web.VMApply, error)              { return web.VMApply{}, b.err }
-func (b brokenVMFolders) ApplyStatus() (web.VMApply, bool)         { return web.VMApply{}, false }
+func (b brokenVMFolders) Remove(string, string) (web.VMFoldersView, error) {
+	return web.VMFoldersView{}, b.err
+}
+func (b brokenVMFolders) Apply(string) (web.VMApply, error) { return web.VMApply{}, b.err }
+func (b brokenVMFolders) ApplyStatus() (web.VMApply, bool)  { return web.VMApply{}, false }

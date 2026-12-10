@@ -48,6 +48,12 @@ func writeVMErr(w http.ResponseWriter, err error) {
 		body(http.StatusBadRequest, "refused")
 	case errors.As(err, &con):
 		body(http.StatusBadRequest, "rw_in_ro")
+	case errors.Is(err, ErrNotRecorded):
+		log.Printf("box VM folders: %v", err)
+		writeErrCode(w, http.StatusInternalServerError, ErrNotRecorded.Error(), "not_recorded")
+	case errors.Is(err, ErrApplyNotRecorded):
+		log.Printf("box VM folders: %v", err)
+		writeErrCode(w, http.StatusInternalServerError, ErrApplyNotRecorded.Error(), "not_recorded")
 	case errors.Is(err, ErrApplyRunning):
 		writeErrCode(w, http.StatusConflict, err.Error(), "apply_running")
 	case errors.Is(err, ErrSharesChanged):
@@ -95,7 +101,7 @@ func (s *Server) handleVMFolders(w http.ResponseWriter, r *http.Request) {
 		if !decodeVMBody(w, r, &req) {
 			return
 		}
-		v, res, err := s.VMFolders.Add(req.Path, req.Mode, req.DryRun)
+		v, res, err := s.VMFolders.Add(req.Path, req.Mode, req.DryRun, spawnActor(r))
 		if err != nil {
 			writeVMErr(w, err)
 			return
@@ -109,14 +115,14 @@ func (s *Server) handleVMFolders(w http.ResponseWriter, r *http.Request) {
 		if !decodeVMBody(w, r, &req) {
 			return
 		}
-		v, err := s.VMFolders.SetMode(req.Path, req.Mode)
+		v, err := s.VMFolders.SetMode(req.Path, req.Mode, spawnActor(r))
 		if err != nil {
 			writeVMErr(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, v)
 	case http.MethodDelete:
-		v, err := s.VMFolders.Remove(r.URL.Query().Get("path"))
+		v, err := s.VMFolders.Remove(r.URL.Query().Get("path"), spawnActor(r))
 		if err != nil {
 			writeVMErr(w, err)
 			return
@@ -145,7 +151,7 @@ func (s *Server) handleVMFoldersApply(w http.ResponseWriter, r *http.Request) {
 		if !vmFoldersBrowserOnly(w, r) {
 			return
 		}
-		j, err := s.VMFolders.Apply()
+		j, err := s.VMFolders.Apply(spawnActor(r))
 		if err != nil {
 			writeVMErr(w, err)
 			return

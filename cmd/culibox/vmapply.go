@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/session"
@@ -129,7 +131,7 @@ func (errApplyElsewhere) Is(target error) bool {
 
 // Apply starts the background job that restarts the VM with the saved list. It
 // returns the job as it starts; the page polls ApplyStatus.
-func (s *vmShareSvc) Apply() (web.VMApply, error) {
+func (s *vmShareSvc) Apply(actor string) (web.VMApply, error) {
 	s.mu.Lock()
 	s.reload()
 	if s.corrupt != nil {
@@ -153,6 +155,13 @@ func (s *vmShareSvc) Apply() (web.VMApply, error) {
 		s.mu.Unlock()
 		return web.VMApply{}, web.ErrVMNotSetUp
 	}
+	// The restart ends the live boxed sessions: the row names them, and is
+	// written before anything is handed to the VM or stopped (#427).
+	ended := s.ctl.RunningBoxed()
+	if err := s.record(web.ErrApplyNotRecorded, vmActApplied, vmApplyName, endedDetail(ended), actor); err != nil {
+		s.mu.Unlock()
+		return web.VMApply{}, err
+	}
 	if rs, ok := s.ctl.(resolvedLister); ok {
 		rs.SetListedResolved(resolved) // the paths the re-check resolved, not resolved again
 	} else {
@@ -171,6 +180,25 @@ func (s *vmShareSvc) Apply() (web.VMApply, error) {
 	s.mu.Unlock()
 	go s.runJob(context.WithoutCancel(context.Background()), id)
 	return out, nil
+}
+
+// endedDetail is the audit detail of an apply: how many sessions the restart
+// ends and which ("ended 2 sessions: a, b"), cut to the store's 200 bytes on a
+// character boundary. The ids are CuliBox's own session names.
+func endedDetail(ids []string) string {
+	d := fmt.Sprintf("ended %d sessions", len(ids))
+	if len(ids) == 0 {
+		return d
+	}
+	d += ": " + strings.Join(ids, ", ")
+	if len(d) <= vmDetailMax {
+		return d
+	}
+	cut := vmDetailMax - len("…")
+	for cut > 0 && !utf8.RuneStart(d[cut]) {
+		cut--
+	}
+	return d[:cut] + "…"
 }
 
 // recheckList runs the list through the same rules as at load, on the folders

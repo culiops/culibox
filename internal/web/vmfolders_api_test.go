@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,20 +23,31 @@ type fakeVMFolders struct {
 	job      *VMApply
 	gotDry   bool
 	adds     int
+	actors   []string // the actor of each change and apply, in order
 }
 
 func (f *fakeVMFolders) View() (VMFoldersView, error) {
 	return VMFoldersView{State: "applied", Rows: []VMFolderRow{}, RunningBoxed: []string{}}, nil
 }
-func (f *fakeVMFolders) Add(p, m string, dry bool) (VMFoldersView, VMAddResult, error) {
+func (f *fakeVMFolders) Add(p, m string, dry bool, actor string) (VMFoldersView, VMAddResult, error) {
 	f.adds++
+	f.actors = append(f.actors, actor)
 	f.gotDry = dry
 	v, _ := f.View()
 	return v, f.addRes, f.addErr
 }
-func (f *fakeVMFolders) SetMode(p, m string) (VMFoldersView, error) { return f.View() }
-func (f *fakeVMFolders) Remove(p string) (VMFoldersView, error)     { return f.View() }
-func (f *fakeVMFolders) Apply() (VMApply, error)                    { return VMApply{ID: 1, State: "running"}, f.applyErr }
+func (f *fakeVMFolders) SetMode(p, m, actor string) (VMFoldersView, error) {
+	f.actors = append(f.actors, actor)
+	return f.View()
+}
+func (f *fakeVMFolders) Remove(p, actor string) (VMFoldersView, error) {
+	f.actors = append(f.actors, actor)
+	return f.View()
+}
+func (f *fakeVMFolders) Apply(actor string) (VMApply, error) {
+	f.actors = append(f.actors, actor)
+	return VMApply{ID: 1, State: "running"}, f.applyErr
+}
 func (f *fakeVMFolders) ApplyStatus() (VMApply, bool) {
 	if f.job == nil {
 		return VMApply{}, false
@@ -302,5 +314,37 @@ func TestVMFoldersUnknownErrorIsFixedCopy(t *testing.T) {
 	w = do(s.handleVMFoldersApply, vmReq("POST", "/api/vm-folders/apply", "", "http://"+host, credCookie))
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "/home/me") {
 		t.Errorf("apply: %d %s", w.Code, w.Body)
+	}
+}
+
+// #427: the handler names the browser as the actor of every change and of Apply.
+func TestVMFoldersHandlersPassTheActor(t *testing.T) {
+	s, f := vmSrv()
+	do(s.handleVMFolders, vmReq("POST", "/api/vm-folders", `{"path":"~/a","mode":"rw"}`, "http://"+host, credCookie))
+	do(s.handleVMFolders, vmReq("PATCH", "/api/vm-folders", `{"path":"~/a","mode":"ro"}`, "http://"+host, credCookie))
+	do(s.handleVMFolders, vmReq("DELETE", "/api/vm-folders?path=~/a", "", "http://"+host, credCookie))
+	do(s.handleVMFoldersApply, vmReq("POST", "/api/vm-folders/apply", "", "http://"+host, credCookie))
+	if want := []string{"web", "web", "web", "web"}; !slices.Equal(f.actors, want) {
+		t.Fatalf("actors = %v, want %v", f.actors, want)
+	}
+}
+
+// #427: a change whose audit row could not be written answers 500 with the
+// sentence, and the log (not the page) carries the cause.
+func TestVMFoldersNotRecordedIsAFixedSentence(t *testing.T) {
+	s, f := vmSrv()
+	f.addErr = fmt.Errorf("%w: audit store: disk I/O error at /data/audit.db", ErrNotRecorded)
+	w := do(s.handleVMFolders, vmReq("POST", "/api/vm-folders", `{"path":"~/a","mode":"rw"}`, "http://"+host, credCookie))
+	var b map[string]string
+	json.Unmarshal(w.Body.Bytes(), &b)
+	if w.Code != 500 || b["code"] != "not_recorded" || b["error"] != "Could not record the change, so the list is unchanged." {
+		t.Fatalf("add: %d %s", w.Code, w.Body)
+	}
+	f.applyErr = fmt.Errorf("%w: audit store: disk I/O error at /data/audit.db", ErrApplyNotRecorded)
+	w = do(s.handleVMFoldersApply, vmReq("POST", "/api/vm-folders/apply", "", "http://"+host, credCookie))
+	b = nil
+	json.Unmarshal(w.Body.Bytes(), &b)
+	if w.Code != 500 || b["code"] != "not_recorded" || b["error"] != "Could not record the change, so the VM was not restarted." {
+		t.Fatalf("apply: %d %s", w.Code, w.Body)
 	}
 }

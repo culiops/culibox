@@ -45,8 +45,8 @@ type DeskVM interface {
 	// out; the caller treats it as "busy".
 	LiveFolders(ctx context.Context) ([]string, error)
 	// ShareAndApply lists path as a read & write VM folder and starts the apply
-	// that restarts the VM.
-	ShareAndApply(path string) (VMApply, error)
+	// that restarts the VM, both audited in actor's name (#427).
+	ShareAndApply(path, actor string) (VMApply, error)
 }
 
 const (
@@ -235,7 +235,7 @@ func (s *Server) handleDeskCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	v := s.statusOf(made)
 	if s.DeskVM != nil && needsShare {
-		job, err := s.DeskVM.ShareAndApply(made.Path)
+		job, err := s.DeskVM.ShareAndApply(made.Path, spawnActor(r))
 		if err != nil {
 			// Desk stays: the next click retries the share (NeedsShare is still true).
 			log.Printf("desk: sharing %s with the box VM: %v", made.Path, err)
@@ -251,6 +251,10 @@ func (s *Server) handleDeskCreate(w http.ResponseWriter, r *http.Request) {
 // service's own text where it is safe to show, else fixed copy.
 func deskShareReason(err error) string {
 	switch {
+	case errors.Is(err, ErrNotRecorded):
+		return ErrNotRecorded.Error()
+	case errors.Is(err, ErrApplyNotRecorded):
+		return ErrApplyNotRecorded.Error()
 	case errors.Is(err, ErrApplyRunning), errors.Is(err, ErrListCorrupt), errors.Is(err, ErrVMNotSetUp), errors.Is(err, ErrSharesChanged):
 		return err.Error() + "."
 	}

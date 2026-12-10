@@ -64,7 +64,7 @@ func (v *deskVM) LiveFolders(context.Context) ([]string, error) {
 	v.log("boxes")
 	return v.boxes, v.boxesErr
 }
-func (v *deskVM) ShareAndApply(p string) (VMApply, error) {
+func (v *deskVM) ShareAndApply(p, actor string) (VMApply, error) {
 	v.log("share " + p)
 	if v.shareErr != nil {
 		return VMApply{}, v.shareErr

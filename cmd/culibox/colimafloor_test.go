@@ -121,7 +121,7 @@ func TestApplyFailedCardOffersTheCommandItsSentenceNames(t *testing.T) {
 			l, fc, _ := applyLayer(t)
 			fc.startErr = c.err
 			svc := realSvc(t, l)
-			if _, err := svc.Apply(); err != nil {
+			if _, err := svc.Apply("web"); err != nil {
 				t.Fatal(err)
 			}
 			j := waitJob(t, svc)
