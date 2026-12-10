@@ -214,6 +214,25 @@ test("#runtime-warn: a not-shared folder says it in vmNotSharedText's words and 
   }
 });
 
+// #424 host review: a folder shared read-only answers code "not_shared" with vm_shared true (the VM sees it; a box cannot write it). It is
+// not "not shared": like the desktop's line (wsCheckLine, which needs vm_shared false), the warning says the folder's own reason and
+// draws no button, since an add card for that listed folder with Read & write picked would switch the user's read-only share with no
+// note. On the desktop the line under the Workspace field still says it once.
+test("#runtime-warn: a read-only VM folder keeps its own reason and gets no Share this folder…", () => {
+  const ro = UNSEEN({ vm_shared: true, box: { ok: false, reason: "~/w is shared read-only with the box VM, but a workspace needs read & write", code: "not_shared" } });
+  for (const [desktop, clone] of [[false, false], [true, true]]) {
+    const p = warnPage({ seg: "box", boxable: false, check: ro, mac: true, desktop, clone });
+    p.ctx.updateRuntimeWarning();
+    assert.strictEqual(p.warn.hidden, false);
+    assert.strictEqual(p.warn.children.filter((c) => c.tag === "button").length, 0, "no button: desktop=" + desktop);
+    assert.strictEqual(p.warn.textContent, "\u26a0 ~/w cannot be boxed \u2014 it is your home folder. Pick a project root, or choose host deliberately.", "the folder's own reason, not the not-shared sentence");
+    assert.deepStrictEqual(p.log, []);
+  }
+  const once = warnPage({ seg: "box", boxable: false, check: ro, mac: true, desktop: true });
+  once.ctx.updateRuntimeWarning();
+  assert.strictEqual(once.warn.hidden, true, "the desktop's line says it; the warning does not repeat it");
+});
+
 test("#runtime-warn: the link shares the repo top the check named, not the typed subfolder", () => {
   const p = warnPage({ seg: "box", boxable: false, check: UNSEEN({ add_root_path: "/home/u" + "/w-repo" }), mac: true, desktop: false });
   p.ctx.updateRuntimeWarning();

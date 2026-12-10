@@ -34,9 +34,11 @@ function vmShareLinkFor(path, mode, from, opts) {
 }
 
 // vmShareLink: the same for the box VM's answer about one folder, {ok, state, folder}. A refused folder is added read & write (a copy
-// needs it); a pending one is already listed, so its link opens the list and leaves the add card shut (its fix is Apply).
+// needs it); a pending one is already listed, so its link opens the list and leaves the add card shut (its fix is Apply). A
+// read-only one gets no button: the user listed it read-only, its line says to pick a location outside it, and an add card for it
+// with Read & write picked would switch that share at the next Apply with no note (#424 host review).
 function vmShareLink(vm, from, opts) {
-  if (!vm || vm.ok !== false) return null;
+  if (!vm || vm.ok !== false || vm.state === "read_only") return null;
   const folder = String(vm.folder || "");
   return vm.state === "pending" ? vmShareLinkFor("", "", from, opts) : vmShareLinkFor(folder, "rw", from, opts);
 }
