@@ -30,8 +30,9 @@ function literals(src) {
 // A literal is shown to a person when it holds a space or opens with a capital: the rest is a class name, a tag, a key or a path.
 const shown = (s) => /[A-Za-z]/.test(s) && !/^\/api\//.test(s) && !/^https?:\/\//.test(s) && (/\s/.test(s) || /^[A-Z]/.test(s));
 
-// Proper nouns and names that stay capitalised inside a sentence (the design's list; Websites and Library are block names).
-const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Websites", "Library", "API", "AWS", "GitHub"]);
+// Proper nouns that stay capitalised inside a sentence: the brief's list plus Websites (the block's name). "Library" is not one: the
+// design's words say "the library" in lowercase mid-sentence, and the block or tab name only ever opens a line.
+const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Websites"]);
 
 // capitalised: the words of a literal that are capitalised where a sentence does not start. A segment starts at the literal's start and
 // after ". ", "? ", "! ", an em dash or the middle dot the row values use ("MCP grafana · Skills pre-flight").
@@ -101,7 +102,8 @@ test("(a) the Library text of index.html is sentence case", () => {
 });
 
 test("(a) the check itself: it flags a Title Case word and a sentence that opens lowercase", () => {
-  assert.deepStrictEqual(capitalised("Add To Library"), ["To", "Library"].filter((w) => !PROPER.has(w)));
+  assert.deepStrictEqual(capitalised("Add To Library"), ["To", "Library"]);
+  assert.deepStrictEqual(capitalised("Not in the Library."), ["Library"]);
   assert.deepStrictEqual(capitalised("Removing it turns it off. It is on in: Grafana"), []);
   assert.deepStrictEqual(capitalised("MCP grafana · Skills pre-flight"), []);
   assert.deepStrictEqual(capitalised("Add a Skill"), ["Skill"]);
