@@ -259,14 +259,31 @@ function vmfRemoveCopy(row) {
 }
 
 // vmfCheckFrom(outcome, rows): the add card's dry-run result, as vmfAddState reads it. outcome is {ok:true, result} from a 200 or
-// {ok:false, code, error} from a refusal; rows are the view's rows (the covering folder's display and mode are found there).
+// {ok:false, code, error} from a refusal; rows are the view's rows (the covering folder's display and mode are found there). The
+// dry run saves nothing, so its rows are the list as it is: a listed folder the add would take in (result.absorbed) is found there,
+// and the read-only ones go in absorbedRO, in the server's order. A path not in the rows has no known mode and is left out.
 function vmfCheckFrom(outcome, rows) {
   if (!outcome) return null;
   if (!outcome.ok) return { kind: "error", code: outcome.code || "", error: outcome.error || "" };
+  const find = (p) => (rows || []).find((r) => String(r.path).toLowerCase() === String(p).toLowerCase());
   const by = outcome.result && outcome.result.covered_by;
-  if (!by) return { kind: "ok" };
-  const hit = (rows || []).find((r) => String(r.path).toLowerCase() === String(by).toLowerCase());
+  if (!by) {
+    const absorbedRO = [];
+    for (const p of (outcome.result && outcome.result.absorbed) || []) {
+      const hit = find(p);
+      if (hit && hit.mode === "ro") absorbedRO.push(hit.display || hit.path);
+    }
+    return absorbedRO.length ? { kind: "ok", absorbedRO } : { kind: "ok" };
+  }
+  const hit = find(by);
   return { kind: "covered", display: hit ? hit.display || hit.path : by, mode: hit ? hit.mode : "rw" };
+}
+
+// vmfAbsorbNote(typed, names): adding typed read & write takes in these read-only folders, so boxes can change them once applied.
+function vmfAbsorbNote(typed, names) {
+  const code = names.map((n) => "`" + n + "`");
+  const list = code.length === 1 ? code[0] : code.slice(0, -1).join(", ") + " and " + code[code.length - 1];
+  return "Adding `" + typed + "` read & write also lets boxes change " + list + ", which " + (code.length === 1 ? "is" : "are") + " read only now.";
 }
 
 // vmfErrorText(check): the sentence under the field. The server's rw_in_ro text ("A needs write access but B is shared read-only;
@@ -281,7 +298,10 @@ function vmfErrorText(check) {
 }
 
 // vmfAddState(input, mode, check): the add card's field message and button. An empty field has nothing to add. A refusal is
-// red under the field; a folder a listed one already covers is a muted note and nothing to add; only that one disables Add.
+// red under the field; a folder a listed one already covers is a muted note and nothing to add; only that one disables Add. A
+// read & write add that takes in a read-only folder names it in the note and leaves Add on: which folders a box may change is the
+// user's call, made here with its consequence in view (host review 2026-12-10). The mode is read here, not from the check, so the
+// note follows the mode cards at once.
 function vmfAddState(input, mode, check) {
   const empty = String(input || "").trim() === "";
   const s = { invalid: false, error: "", note: "", addDisabled: empty };
@@ -290,6 +310,8 @@ function vmfAddState(input, mode, check) {
   if (check.kind === "covered") {
     s.note = "Already covered by `" + check.display + "`, which boxes can " + (check.mode === "ro" ? "read" : "read and write") + ". Nothing to add.";
     s.addDisabled = true;
+  } else if (mode === "rw" && check.absorbedRO && check.absorbedRO.length) {
+    s.note = vmfAbsorbNote(String(input).trim(), check.absorbedRO);
   }
   return s;
 }

@@ -139,6 +139,33 @@ test("vmfAddState: already covered is a muted note, not an error, and disables A
   assert.strictEqual(vmfCheckFrom(null, []), null);
 });
 
+// A read & write add of a parent takes in the listed folders under it (vmshares.Add's absorbed), so a read-only one under it
+// becomes writable for boxes once applied. The user's own sharing is theirs to decide (CLAUDE.md "Security has a usability cost"
+// point 3), so the card says so where the choice is made and Add stays enabled; nothing switches silently (host review 2026-12-10).
+test("vmfAddState: a read & write add that takes in a read-only folder says which one becomes writable", () => {
+  const rows = APPLIED.rows.concat([row("/notes/team", { mode: "ro" })]);
+  const one = vmfCheckFrom({ ok: true, result: { covered_by: "", absorbed: ["/Users/me/notes/runbooks"] } }, rows);
+  assert.deepStrictEqual(one, { kind: "ok", absorbedRO: ["~/notes/runbooks"] });
+  assert.deepStrictEqual(vmfAddState("~/notes", "rw", one),
+    { invalid: false, error: "", note: "Adding `~/notes` read & write also lets boxes change `~/notes/runbooks`, which is read only now.", addDisabled: false });
+  assert.strictEqual(vmfAddState("~/notes", "ro", one).note, "", "a read-only add widens nothing");
+
+  const two = vmfCheckFrom({ ok: true, result: { covered_by: "", absorbed: ["/users/me/notes/TEAM", "/Users/me/notes/runbooks"] } }, rows);
+  assert.deepStrictEqual(two.absorbedRO, ["~/notes/team", "~/notes/runbooks"], "case-folded match, in the server's order");
+  assert.strictEqual(vmfAddState(" ~/notes ", "rw", two).note,
+    "Adding `~/notes` read & write also lets boxes change `~/notes/team` and `~/notes/runbooks`, which are read only now.");
+  const three = { kind: "ok", absorbedRO: ["~/a/x", "~/a/y", "~/a/z"] };
+  assert.strictEqual(vmfAddState("~/a", "rw", three).note,
+    "Adding `~/a` read & write also lets boxes change `~/a/x`, `~/a/y` and `~/a/z`, which are read only now.");
+
+  // A read & write folder taken in changes nothing; an absorbed path missing from the rows is named as the server sent it.
+  const rwOnly = vmfCheckFrom({ ok: true, result: { covered_by: "", absorbed: ["/Users/me/code/infra"] } }, rows);
+  assert.deepStrictEqual(rwOnly, { kind: "ok" });
+  assert.strictEqual(vmfAddState("~/code", "rw", rwOnly).note, "");
+  const unknown = vmfCheckFrom({ ok: true, result: { covered_by: "", absorbed: ["/Users/me/gone"] } }, rows);
+  assert.deepStrictEqual(unknown, { kind: "ok" }, "a path not in the rows has no known mode: the server's Add decides, no guess");
+});
+
 test("the help line: the default, and M9.9b for an add that comes from a refused New session", () => {
   assert.strictEqual(vmfAddHelp(""), "A folder on this Mac. Not your whole home, and not a folder that holds keys, like `~/.ssh`, `~/.aws` or `~/Library`.");
   assert.strictEqual(vmfAddHelp("spawn"), "From New session: a box couldn’t use this folder because the box VM can’t see it. After you add it, Apply restarts the VM; New session then opens again with what you typed.");
