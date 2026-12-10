@@ -484,6 +484,8 @@ function openSettings(tab, group) {
   // The page is open now (selectSettingsTab ran before it was), so the profile overview can draw, and so can the
   // page head of the others (settingshead.js draws nothing until the dialog is the page).
   if ((tab || "manage") === "manage" && typeof pfvShow === "function") pfvShow();
+  // The phone's editor, shown again: the lines under its readable paths are asked afresh (a folder may have been shared meanwhile, #428).
+  if ((tab || "manage") === "manage" && typeof pfContextVMSync === "function") pfContextVMSync(false, true);
   if (typeof paintSettingsHead === "function") paintSettingsHead(tab || "manage");
   // shell.js loads before app.js, so initNotifyToggle may not exist yet on the
   // very first paint — guard it. Reopening Settings must reflect a permission

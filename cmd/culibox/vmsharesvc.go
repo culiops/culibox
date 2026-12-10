@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
@@ -509,7 +510,11 @@ func (s *vmShareSvc) View() (web.VMFoldersView, error) {
 		if used == nil {
 			used = []string{}
 		}
-		return web.VMFolderRow{Path: r.Path, Display: r.Display, Mode: string(r.Mode), Origin: r.Origin, UsedBy: used, Running: n, Pending: pending}
+		uses := make([]web.VMFolderUse, 0, len(r.Uses))
+		for _, u := range r.Uses {
+			uses = append(uses, web.VMFolderUse{Profile: u.Profile, As: u.As})
+		}
+		return web.VMFolderRow{Path: r.Path, Display: r.Display, Mode: string(r.Mode), Origin: r.Origin, UsedBy: used, Uses: uses, Running: n, Pending: pending}
 	}
 	describe := func(l []vmshares.Share) []vmshares.Row {
 		return vmshares.Describe(l, profiles, recorded, s.env.Home, s.env.Fold)
@@ -574,6 +579,49 @@ func (s *vmShareSvc) View() (web.VMFoldersView, error) {
 		}
 	}
 	return v, nil
+}
+
+// Check says whether a box start could use path today, by the rule a start
+// uses (box.ShareView.Check over what the VM has applied and what the user
+// listed): "shared", "pending" (listed, not applied yet) or "not_shared".
+// readOnly is true for a shared path the VM mounts read-only. A damaged list
+// counts for nothing, as in View. The path must be absolute.
+func (s *vmShareSvc) Check(path string) (string, bool, error) {
+	if !filepath.IsAbs(path) {
+		return "", false, &vmshares.Refused{Path: path, Kind: vmshares.KindRelative, Reason: "the path must be absolute"}
+	}
+	s.mu.Lock()
+	s.reload()
+	list := append([]vmshares.Share{}, s.list...)
+	corrupt := s.corrupt
+	s.mu.Unlock()
+	applied, _, _, err := s.ctl.Applied()
+	if err != nil {
+		return "", false, err
+	}
+	v := box.ShareView{Home: s.env.Home, Fold: s.env.Fold}
+	for _, a := range applied {
+		v.Applied = append(v.Applied, box.VMShare{Path: a.Path, Writable: a.Mode == vmshares.RW})
+	}
+	if corrupt == nil {
+		for _, l := range list {
+			v.Listed = append(v.Listed, box.VMShare{Path: l.Path, Writable: l.Mode == vmshares.RW})
+		}
+	}
+	abs := vmshares.Resolve(path)
+	var ns *box.NotSharedError
+	if err := v.Check(abs, false); !errors.As(err, &ns) {
+		if err != nil {
+			return "", false, err
+		}
+		// Shared: read-only when no applied folder over it is writable.
+		ro := errors.As(v.Check(abs, true), &ns) && ns.ReadOnly
+		return "shared", ro, nil
+	}
+	if ns.Pending {
+		return "pending", false, nil
+	}
+	return "not_shared", false, nil
 }
 
 // vmProfiles maps the merged profiles to what shares care about: boxed ones only.
@@ -654,5 +702,6 @@ func (b brokenVMFolders) SetMode(string, string, string) (web.VMFoldersView, err
 func (b brokenVMFolders) Remove(string, string) (web.VMFoldersView, error) {
 	return web.VMFoldersView{}, b.err
 }
-func (b brokenVMFolders) Apply(string) (web.VMApply, error) { return web.VMApply{}, b.err }
-func (b brokenVMFolders) ApplyStatus() (web.VMApply, bool)  { return web.VMApply{}, false }
+func (b brokenVMFolders) Check(string) (string, bool, error) { return "", false, b.err }
+func (b brokenVMFolders) Apply(string) (web.VMApply, error)  { return web.VMApply{}, b.err }
+func (b brokenVMFolders) ApplyStatus() (web.VMApply, bool)   { return web.VMApply{}, false }

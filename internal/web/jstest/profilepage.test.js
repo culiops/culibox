@@ -144,7 +144,7 @@ function page(over) {
     profiles: PROFILES.slice(), profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: OPTION_DEFS,
     accountsCache: [{ name: "work" }], acctChoices: ACCT.acctChoices, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
-    withPending: PENDING.withPending, branchGets: [], bringPosts: [], choices: [], branches: { repo: "/r", base: "main", branches: [], on_base: [] }, toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [],
+    withPending: PENDING.withPending, vmChecks: [], branchGets: [], bringPosts: [], choices: [], branches: { repo: "/r", base: "main", branches: [], on_base: [] }, toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [],
     awscEntries: [{ name: "prod-read", prod: true, write_capable: true, account_id: "222222222222", region: "eu-west-1" }, { name: "staging-read", account_id: "111111111111", region: "eu-west-1" }],
     stEntries: [{ name: "grafana-prod", prod: true, env: ["GRAFANA_SERVICE_ACCOUNT_TOKEN"], hosts: [{ host: "grafana.acme.example.com", port: 443 }] }],
     pfCredsView: { store: { initialized: true, locked: false }, aws: [] },
@@ -161,6 +161,8 @@ function page(over) {
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/branches$/.test(p)) { box.branchGets.push(p); if (box.branchesFail) throw box.branchesFail; return box.branches; }
       // The folder check (the Folder block's "· git repo"): the test's own answer, null unless it gives one, and not a call these tests count.
       if (method === "GET" && p.startsWith("/api/workspace/check?")) { box.wsCheckGets.push(p); return box.wsCheck ? box.wsCheck(p) : null; }
+      // The box VM's answer for a readable path (#428): the test's own, an error when it gives none, and not a call these tests count.
+      if (method === "GET" && p.startsWith("/api/vm-folders/check?")) { box.vmChecks.push(decodeURIComponent(p.split("path=")[1])); if (!box.vmCheck) throw new Error("no check"); return box.vmCheck(decodeURIComponent(p.split("path=")[1])); }
       // The copy location's free-space estimate (the box VM's #383 answer): the test's own, and not a call these tests count.
       if (method === "POST" && p === "/api/clone/estimate") { box.estimates.push(JSON.parse(opt.body)); return box.estimateReply || {}; }
       // What the project's box reached (keephosts.js): the test's own answer (none to keep by default), and not a call these tests count.
@@ -3309,6 +3311,187 @@ test("pfvAllowHost: the host is a value of the input, never markup", async () =>
   const t = cloudPage();
   await t.box.pfvAllowHost("aws-ops", "<img src=x onerror=alert(1)>.example.com");
   assert.strictEqual(field(t, "domain:2").value, "<img src=x onerror=alert(1)>.example.com");
+  assert.strictEqual(t.els["pfv-in"].all((n) => n.tag === "img").length, 0);
+});
+
+// --- #428: pfvAddFolder, the VM folders page's "Use in a project…" --------------------------------------------------------
+
+test("pfvAddFolder opens Settings on the project's Also reachable with the path in a new unsaved Folder row; nothing is saved until Save", async () => {
+  const t = cloudPage();
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "added");
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("openSettings")), ["openSettings:manage"]);
+  assert.strictEqual(t.run("pfvState").name, "aws-ops");
+  assert.strictEqual(t.run("pfvState").openBlock, "access");
+  const folders = rowsOf(t, "access").filter((r) => texts(r, "pfv-k")[0] === "Folder");
+  assert.strictEqual(folders.length, 2, "the one it has and the new one");
+  const at = field(t, "folder:1");
+  assert.strictEqual(at.value, "/Users/me/notes");
+  assert.strictEqual(Node.focused, at, "the new row has the keyboard");
+  assert.strictEqual(unsavedNote(t).hidden, false, "a filled row is a pending change");
+  assert.strictEqual(t.box.puts.length, 0, "nothing is saved by opening it");
+  assert.strictEqual(await saveBlock(t, "access"), true);
+  assert.deepStrictEqual(t.box.puts[0].context_paths, ["/home/you/other-repo/docs", "/Users/me/notes"]);
+});
+
+test("pfvAddFolder from another project shows the asked one first", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("infra-terraform");
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "added");
+  assert.strictEqual(t.run("pfvState").name, "aws-ops");
+  assert.strictEqual(field(t, "folder:1").value, "/Users/me/notes");
+});
+
+test("pfvAddFolder is refused, and nothing is overwritten, while a block holds unsaved changes", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  byText(rowFor(t, "access", "AWS", "staging-read"), "button", "Remove")[0].click();
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "refused");
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), ["access"], "the other block was not replaced");
+  assert.ok(rowFor(t, "access", "AWS", "staging-read").className.includes("pfv-removed"), "the pending removal is still there");
+  assert.strictEqual(t.run("pfvState").edits.access.nudge, true, "the page's own refusal shows");
+  const u = cloudPage();
+  await u.box.pfvShow("aws-ops");
+  clickBtn(blockOf(u, "access"), "+ Add access");
+  optBtn(u, "access", "Folder").click();
+  field(u, "folder:1").value = "/typed/by/hand"; field(u, "folder:1").oninput();
+  assert.strictEqual(await u.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "refused");
+  assert.strictEqual(field(u, "folder:1").value, "/typed/by/hand", "the edit is kept");
+  assert.strictEqual(field(u, "folder:2"), undefined, "no row added");
+  assert.strictEqual(u.box.puts.length, 0);
+});
+
+test("pfvAddFolder: a path the project already lists adds no second row; a project that cannot be edited is refused", async () => {
+  const t = cloudPage();
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/home/you/other-repo/docs"), "present");
+  assert.strictEqual(t.run("pfvState").openBlock, "access");
+  assert.strictEqual(field(t, "folder:1"), undefined);
+  assert.strictEqual(unsavedNote(t).hidden, true);
+  const r = cloudPage();
+  assert.strictEqual(await r.box.pfvAddFolder("claude", "/Users/me/notes"), "refused", "the built-in project is read-only");
+  assert.strictEqual(r.box.puts.length, 0);
+  assert.strictEqual(await r.box.pfvAddFolder("", "/Users/me/notes"), "refused");
+  assert.strictEqual(await r.box.pfvAddFolder("aws-ops", "  "), "refused");
+});
+
+test("pfvAddFolder: the path is a value of the input, never markup", async () => {
+  const t = cloudPage();
+  await t.box.pfvAddFolder("aws-ops", "/Users/me/<img src=x onerror=alert(1)>");
+  assert.strictEqual(field(t, "folder:1").value, "/Users/me/<img src=x onerror=alert(1)>");
+  assert.strictEqual(t.els["pfv-in"].all((n) => n.tag === "img").length, 0);
+});
+
+// --- #428: a readable path the box VM cannot see says so under its row ----------------------------------------------------------
+
+// A page on a Mac whose VM answers per path; the timers are the test's (the 400 ms pause after an edit).
+function vmPage(answers, over) {
+  const timers = [];
+  const t = cloudPage(Object.assign({
+    vmFoldersOn: true,
+    vmCheck: (p) => (answers[p] instanceof Error ? (() => { throw answers[p]; })() : answers[p] || { state: "shared", read_only: false }),
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].gone = true; },
+  }, over));
+  t.timers = timers;
+  t.pause = async () => { for (const x of timers.splice(0)) if (!x.gone) await x.fn(); await settle(); await settle(); };
+  // The link's home is safetyhome.js's (its own tests); here it is what the link was asked to open.
+  t.links = t.box.__links = [];
+  t.run("openSafetyHome = async (state, ctx) => { __links.push([state, ctx]); return true; }");
+  return t;
+}
+const vmLines = (t) => byCls(blockOf(t, "access"), "vmrp-line");
+const DOCS_PATH = "/home/you/other-repo/docs";
+
+test("a stored readable path the VM cannot see: the #424 sentence and Share this folder… under its row, read only", async () => {
+  const t = vmPage({ [DOCS_PATH]: { state: "not_shared", read_only: false } });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  const row = rowFor(t, "access", "Folder", DOCS_PATH);
+  assert.deepStrictEqual(byCls(row, "vmrp-line").map((l) => l.textContent), [DOCS_PATH + " is not shared with the box VM, so a box can’t read it.Share this folder…"]);
+  byText(row, "button", "Share this folder…")[0].click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.links)), [["vmfolder", { path: DOCS_PATH, mode: "ro", from: "settings" }]]);
+});
+
+test("a stored readable path that is pending: the pending sentence, and the link opens the list with no add card", async () => {
+  const t = vmPage({ [DOCS_PATH]: { state: "pending", read_only: false } });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  assert.deepStrictEqual(vmLines(t).map((l) => byCls(l, "vmrp-t")[0].textContent), [DOCS_PATH + " was added to the box VM folders but not applied yet, so a box can’t read it."]);
+  byText(vmLines(t)[0], "button", "Open VM folders")[0].click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.links)), [["vmfolder", { path: "", from: "settings" }]]);
+});
+
+test("a readable path the VM sees draws no line; neither does a Linux page, and Linux asks nothing", async () => {
+  const t = vmPage({});
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  assert.deepStrictEqual(t.box.vmChecks, [DOCS_PATH], "asked once");
+  assert.strictEqual(vmLines(t).length, 0);
+  const l = vmPage({ [DOCS_PATH]: { state: "not_shared" } }, { vmFoldersOn: false });
+  await l.box.pfvShow("aws-ops");
+  edit(l, "access");
+  await settle();
+  assert.deepStrictEqual(l.box.vmChecks, []);
+  assert.strictEqual(vmLines(l).length, 0);
+});
+
+test("a check that fails draws nothing, no error and does not stop the form", async () => {
+  const t = vmPage({ [DOCS_PATH]: new Error("VM busy") });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  assert.strictEqual(vmLines(t).length, 0);
+  assert.deepStrictEqual(byCls(blockOf(t, "access"), "pfv-ferr").map((n) => n.textContent), []);
+  assert.deepStrictEqual(t.box.toasts, []);
+  assert.ok(rowFor(t, "access", "Folder", DOCS_PATH), "the row is still drawn");
+});
+
+test("a folder being added: asked 400 ms after the last keystroke, not before; the old line goes at once; a relative path is not asked", async () => {
+  const NEW = "/Users/me/notes";
+  const t = vmPage({ [NEW]: { state: "not_shared" } });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  clickBtn(blockOf(t, "access"), "+ Add access");
+  optBtn(t, "access", "Folder").click();
+  await t.pause();
+  t.box.vmChecks.length = 0;
+  const type = (v) => { field(t, "folder:1").value = v; field(t, "folder:1").oninput(); };
+  type("/Users/me/not");
+  type(NEW);
+  assert.deepStrictEqual(t.timers.map((x) => x.ms), [400, 400]);
+  assert.deepStrictEqual(t.box.vmChecks, [], "nothing asked while typing");
+  await t.pause();
+  assert.deepStrictEqual(t.box.vmChecks, [NEW], "only the last text is asked");
+  assert.deepStrictEqual(vmLines(t).map((l) => byCls(l, "vmrp-t")[0].textContent), [NEW + " is not shared with the box VM, so a box can’t read it."]);
+  type(NEW + "x");
+  assert.strictEqual(vmLines(t).length, 0, "the line was for other text");
+  type("relative/dir");
+  await t.pause();
+  assert.deepStrictEqual(t.box.vmChecks, [NEW], "a relative path is never asked");
+  type(NEW);
+  await t.pause();
+  assert.deepStrictEqual(t.box.vmChecks, [NEW], "the same path again comes from the cache");
+  assert.strictEqual(vmLines(t).length, 1);
+});
+
+test("a folder added from the VM folders page (Use in a project…) is checked when its row is drawn", async () => {
+  const t = vmPage({ "/Users/me/notes": { state: "not_shared" } });
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "added");
+  await t.pause();
+  assert.deepStrictEqual(vmLines(t).map((l) => byCls(l, "vmrp-t")[0].textContent), ["/Users/me/notes is not shared with the box VM, so a box can’t read it."]);
+});
+
+test("a readable path with markup is drawn as text in the line", async () => {
+  const bad = "/Users/me/<img src=x onerror=alert(1)>";
+  const t = vmPage({ [bad]: { state: "not_shared" } }, {});
+  t.box.docs["aws-ops"] = Object.assign({}, CLOUD_DOC, { context_paths: [bad] });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  assert.deepStrictEqual(vmLines(t).map((l) => byCls(l, "vmrp-t")[0].textContent), [bad + " is not shared with the box VM, so a box can’t read it."]);
   assert.strictEqual(t.els["pfv-in"].all((n) => n.tag === "img").length, 0);
 });
 

@@ -5553,6 +5553,9 @@ let pfStoredRuntime = "";
 // row cannot speak for: replyable (replyableToSend) and imports_off
 // (importsOffToSend) are written back as stored when their row is not usable.
 let pfLoaded = null;
+// pfFormSnapshot: what readForm() gave for the form as fillForm last filled it (null when it could not be read). pfFormIsDirty compares the
+// form with it, so any change counts, whatever made it (typing, a pick, a row's ×, AWS Remove), not only the ones that fire an event.
+let pfFormSnapshot = null;
 // The work mode and copy directory the loaded profile was saved with, for the
 // "switching never deletes the copy" note (wmSwitchNote). Set by fillForm.
 let pfSavedMode = "folder";
@@ -5606,6 +5609,7 @@ function fillForm(p) {
   $("pf-copy-err").hidden = true;
   renderPfOptions(p.options || {});
   $("pf-context").value = contextPathsToText(p.context_paths);
+  pfContextVMSync(false, true);
   $("pf-context-warn").hidden = true;
   $("pf-egress-allow").value = egressAllowToText(p.egress_allow);
   $("pf-egress-open").checked = !!p.egress_open;
@@ -5630,6 +5634,18 @@ function fillForm(p) {
   syncPfReplyable();
   syncEditorActions();
   refreshPfImports();
+  pfFormSnapshot = pfFormSig(); // last: the form shows what it was given
+}
+// pfFormSig: the form as readForm reads it, as text; null when it cannot be read (an incomplete form).
+function pfFormSig() {
+  try { return JSON.stringify(readForm()); } catch (e) { return null; }
+}
+// pfFormIsDirty: the editor holds something nobody saved. An unsaved new or duplicated project (no saved name) always does; a saved project
+// does when the form no longer reads as it did when it was filled, or cannot be read at all.
+function pfFormIsDirty() {
+  if (selectedProfile === "") return true;
+  const now = pfFormSig();
+  return now === null || now !== pfFormSnapshot;
 }
 // syncEditorActions is the single place that decides what the editor may do,
 // so a dimmed button and the reason it is dimmed can never disagree. .off is
@@ -6283,6 +6299,44 @@ async function pfPhoneAllowHost(name, host) {
   if (present) return "present";
   return "added";
 }
+// pfContextVMSync(edit): the lines under the readable paths box about paths the box VM cannot see (#428, vmfolders.js vmrpMount), one per
+// path, drawn into #pf-context-vm. Only on a Mac. edit: the box was typed in, so the check waits for a pause; otherwise it runs at once.
+// fresh: the editor is being shown (filled, or shown again), so what the VM saw before is not trusted: the cached answers are dropped.
+function pfContextVMSync(edit, fresh) {
+  const host = $("pf-context-vm"), box = $("pf-context");
+  if (!host || !box || typeof vmrpMount !== "function") return;
+  if (fresh === true && typeof vmrpForget === "function") vmrpForget();
+  if (!host.vmrp) host.vmrp = vmrpMount(host);
+  host.vmrp.set(contextPathsFromText(box.value), edit ? VMRP_DEBOUNCE_MS : 0);
+}
+// pfPhoneAddFolder: the phone's "Use in a project…" (#428, as pfvAddFolder on the desktop page): the project's editor with <path> added as
+// a new line of its readable host paths. Nothing is saved: the line sits in the box and the user's Save writes it. Answers "added",
+// "present" (a line already holds the path: the box is left as it is) or "unavailable" (the editor did not load, or its readable paths
+// box cannot be edited). The project the editor already shows is not loaded again (that refills the form from the server and wipes what
+// was typed): the line is added to the live box. Another project with unsaved edits open is "refused" (the edits stay); one with none is loaded.
+async function pfPhoneAddFolder(name, path) {
+  path = typeof path === "string" ? path.trim() : "";
+  if (!name || path === "") return "unavailable";
+  const editing = $("settings-modal").classList.contains("editing");
+  if (editing && selectedProfile === name) {
+    if (typeof openSettings === "function") openSettings("manage"); // the editor may be behind another Settings tab
+  } else {
+    if (editing && pfFormIsDirty()) return "refused";
+    if (!(await editProfile(name))) return "unavailable";
+  }
+  const box = $("pf-context");
+  if (!box || box.disabled) return "unavailable";
+  // The parser Save reads the box with, so what Save would keep is what "present" means.
+  const present = contextPathsFromText(box.value).includes(path);
+  if (!present) {
+    const base = String(box.value).replace(/\s+$/, "");
+    box.value = base === "" ? path : base + "\n" + path;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "center" });
+  box.focus();
+  return present ? "present" : "added";
+}
 async function deleteProfile(name) {
   // Desk (#397) cannot be deleted: its button is Reset, which drops its stored changes and shows it again.
   const view = profiles.find((p) => p.name === name);
@@ -6364,6 +6418,7 @@ function renderProfileList() {
   if (typeof dkPaint === "function") dkPaint();
 }
 $("pf-save").addEventListener("click", saveProfile);
+$("pf-context").addEventListener("input", () => pfContextVMSync(true));
 // newProfile() also runs once at boot (below) to seed the editor pane with a
 // blank form before any profile is loaded — that call must NOT drill into the
 // mobile editor view, so the class is added here, at the actual button press,

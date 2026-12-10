@@ -12,10 +12,10 @@ const row = (p, o) => Object.assign({ path: "/Users/me" + p, display: "~" + p, m
 const APPLIED = {
   state: "applied", added: 0, removed: 0, switched: 0, data_root: "~/.local/share/agent-box", running_boxed: ["culibox"], apply: null, list_error: "",
   rows: [
-    row("/code/culibox", { origin: "Workspace of profile culibox; culibox-clone copies it", used_by: ["culibox", "culibox-clone"] }),
+    row("/code/culibox", { origin: "Workspace of profile culibox; culibox-clone copies it", used_by: ["culibox", "culibox-clone"], uses: [{ profile: "culibox", as: "workspace" }, { profile: "culibox-clone", as: "original" }] }),
     row("/code/infra", { origin: "A boxed session ran here; no profile uses it", running: 1 }),
-    row("/box-clones", { origin: "Where culibox-clone keeps its copies", used_by: ["culibox-clone"] }),
-    row("/notes/runbooks", { mode: "ro", origin: "Context path of profile ops", used_by: ["ops"] }),
+    row("/box-clones", { origin: "Where culibox-clone keeps its copies", used_by: ["culibox-clone"], uses: [{ profile: "culibox-clone", as: "copies" }] }),
+    row("/notes/runbooks", { mode: "ro", origin: "Context path of profile ops", used_by: ["ops"], uses: [{ profile: "ops", as: "readable" }] }),
   ],
 };
 
@@ -36,10 +36,10 @@ test("M9.1 applied: strip with a dot, 4 rows then the data row, count 4, the hel
   assert.strictEqual(m.headAddDisabled, false);
 });
 
-test("used by: profile names, else the running sessions, else No profile (empty, painted muted)", () => {
+test("used by: each use with its kind, else the running sessions, else In no box yet (#428)", () => {
   const m = vmfModel(APPLIED);
-  assert.deepStrictEqual(m.rows.slice(0, 4).map((r) => r.usedText), ["culibox, culibox-clone", "1 running session", "culibox-clone", "ops"]);
-  assert.strictEqual(vmfModel({ state: "applied", rows: [row("/x", { running: 3 }), row("/y")] }).rows.map((r) => r.usedText).slice(0, 2).join("|"), "3 running sessions|");
+  assert.deepStrictEqual(m.rows.slice(0, 4).map((r) => r.usedText), ["Workspace of culibox · Original of culibox-clone", "1 running session", "Copies of culibox-clone kept here", "Readable path of ops"]);
+  assert.strictEqual(vmfModel({ state: "applied", rows: [row("/x", { running: 3 }), row("/y")] }).rows.map((r) => r.usedText).slice(0, 2).join("|"), "3 running sessions|In no box yet");
   assert.deepStrictEqual(m.rows.map((r) => r.seg).slice(0, 4), ["rw", "rw", "rw", "ro"]);
 });
 
@@ -197,7 +197,7 @@ test("phone M9.1: a card per folder with path, origin, Used by, a two-way switch
   assert.strictEqual(a.display, "~/code/culibox");
   assert.strictEqual(a.origin, "Workspace of profile culibox; culibox-clone copies it");
   assert.strictEqual(a.usedLabel, "Used by");
-  assert.strictEqual(a.usedText, "culibox, culibox-clone");
+  assert.strictEqual(a.usedText, "Workspace of culibox · Original of culibox-clone");
   assert.deepStrictEqual(a.seg, { value: "rw", items: [["rw", "Read & write"], ["ro", "Read only"]] });
   assert.strictEqual(a.action, "Remove");
   assert.strictEqual(b.usedText, "1 running session");
@@ -206,7 +206,7 @@ test("phone M9.1: a card per folder with path, origin, Used by, a two-way switch
   assert.strictEqual(data.seg, null);
   assert.strictEqual(data.action, "");
   assert.strictEqual(data.modeText, "Set by CuliBox");
-  assert.strictEqual(m.rows.filter((r) => r.usedText === "").length, 0, "an empty Used by is the muted No profile");
+  assert.strictEqual(m.rows.filter((r) => r.usedText === "").length, 0, "every row says something in Used by");
 });
 
 test("phone M9.3: the removed-pending row shows its chip, plain text and Undo; the armed question is the M9.5 text", () => {
@@ -297,7 +297,7 @@ test("VM folders lock keeps its name", () => {
   const doc = { createElement: (t) => new Node(t), createElementNS: (_ns, t) => new Node(t) };
   const ctx = vm.createContext({ document: doc, console });
   const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "spawnpreview.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   const lock = new vm.Script("vmfLock()").runInContext(ctx);
   assert.strictEqual(lock.getAttribute("data-icon"), "lock");
   assert.strictEqual(lock.getAttribute("role"), "img");
@@ -316,7 +316,7 @@ test("failed card: the terminal line and its Copy follow the job's command, else
   const copied = [];
   const ctx = vm.createContext({ document: doc, console, copyText: (s) => copied.push(s) });
   const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "spawnpreview.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   ctx.job = { state: "failed", error: "… run `culibox box setup -recreate -force` (…)", detail: "The full error is in the CuliBox log.", command: "culibox box setup -recreate -force" };
   const shrink = new vm.Script("vmfFailExtras(job)").runInContext(ctx);
   assert.strictEqual(shrink.querySelector(".vmf-cmd code").textContent, "culibox box setup -recreate -force");
@@ -394,4 +394,377 @@ test("the callers' accessors fall back to the plain sentence when vmfolders.js i
     ctx.vmNotSharedText = (p, s) => "global:" + p + ":" + s; // with it loaded, the one source wins
     assert.strictEqual(ctx[name]("~/a", "pending"), "global:~/a:pending", file);
   }
+});
+
+// #428: a row says which projects use the folder and how; a row in no box says so and offers "Use in a project…".
+const { vmfUsesText, VMF_HELP_TWO_STEPS } = require("../static/vmfolders.js");
+
+test("#428 vmfUsesText: each use with its kind, joined by ·; none says In no box yet; the data row never does", () => {
+  const u = (as, profile) => ({ profile, as });
+  assert.strictEqual(vmfUsesText({ uses: [u("workspace", "culibox")] }), "Workspace of culibox");
+  assert.strictEqual(vmfUsesText({ uses: [u("copies", "culibox-clone")] }), "Copies of culibox-clone kept here");
+  assert.strictEqual(vmfUsesText({ uses: [u("readable", "ops")] }), "Readable path of ops");
+  assert.strictEqual(vmfUsesText({ uses: [u("original", "web")] }), "Original of web");
+  assert.strictEqual(vmfUsesText({ uses: [u("workspace", "a"), u("readable", "b"), u("copies", "c")] }), "Workspace of a · Readable path of b · Copies of c kept here");
+  assert.strictEqual(vmfUsesText({ uses: [] }), "In no box yet");
+  assert.strictEqual(vmfUsesText({}), "In no box yet");
+  assert.strictEqual(vmfUsesText({ data: true, uses: [] }), "Every box", "the data row has its own words, never In no box yet");
+  assert.strictEqual(vmfUsesText({ uses: [{ profile: "x", as: "something-new" }] }), "Used by x", "an unknown kind still names the project");
+});
+
+test("#428 model: a row in no box says In no box yet and carries noBox; a used row and the data row do not", () => {
+  const view = {
+    state: "applied",
+    rows: [
+      row("/code/culibox", { used_by: ["culibox"], uses: [{ profile: "culibox", as: "workspace" }] }),
+      row("/code/new", { uses: [] }),
+      row("/code/two", { used_by: ["a", "b"], uses: [{ profile: "a", as: "workspace" }, { profile: "b", as: "readable" }] }),
+      row("/gone", { uses: [], pending: "removed" }),
+    ],
+  };
+  const m = vmfModel(view);
+  assert.deepStrictEqual(m.rows.map((r) => r.usedText), ["Workspace of culibox", "In no box yet", "Workspace of a · Readable path of b", "In no box yet", "Every box"]);
+  assert.deepStrictEqual(m.rows.map((r) => !!r.noBox), [false, true, false, false, false], "a folder being removed gets no offer; the data row neither");
+  assert.strictEqual(m.rows[4].data, true);
+  assert.strictEqual(m.rows[4].usedText, "Every box");
+  const p = vmfPhoneModel(m);
+  assert.deepStrictEqual(p.rows.map((r) => r.usedText), m.rows.map((r) => r.usedText));
+  assert.deepStrictEqual(p.rows.map((r) => !!r.noBox), [false, true, false, false, false]);
+});
+
+test("#428 model: a boxed session running there still reads as running sessions (it is in a box), with the offer", () => {
+  const m = vmfModel({ state: "applied", rows: [row("/x", { uses: [], running: 2 })] });
+  assert.strictEqual(m.rows[0].usedText, "2 running sessions");
+  assert.strictEqual(m.rows[0].noBox, true);
+});
+
+test("#428 Add card line text", () => {
+  assert.strictEqual(VMF_HELP_TWO_STEPS, "The box VM seeing a folder does not put it in a box: a project uses it as its workspace or a readable path.");
+});
+
+function vmfPage(extra) {
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createElementNS = (_ns, t) => new Node(t, doc);
+  doc.createTextNode = (t) => { const n = new Node("#text", doc); n.own = String(t); return n; };
+  doc.getElementById = () => null; // no settings modal: the phone's list is drawn when asked
+  const calls = [];
+  const ctx = vm.createContext(Object.assign({ document: doc, console, useCalls: calls }, extra || {}));
+  const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "spawnpreview.js", "vmfolders.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  // vmfolders.js declares vmfUseInProject itself (#428); a test that passes its own stand-in gets it back after the load.
+  if (extra && extra.vmfUseInProject) ctx.vmfUseInProject = extra.vmfUseInProject;
+  return { ctx, calls };
+}
+const walk = (n, f, out = []) => { if (f(n)) out.push(n); for (const c of n.children || []) walk(c, f, out); return out; };
+const useBtns = (n) => walk(n, (x) => x.tag === "button" && x.textContent === "Use in a project…");
+
+test("#428 desktop row: the button only on a row in no box; its click calls vmfUseInProject(path); a missing function is a no-op", () => {
+  const { ctx, calls } = vmfPage({ vmfUseInProject: (p) => calls.push(p) });
+  const m = new vm.Script("vmfModel").runInContext(ctx)({ state: "applied", rows: [row("/code/new", { uses: [] }), row("/code/culibox", { uses: [{ profile: "culibox", as: "workspace" }] })] });
+  const rowEl = new vm.Script("vmfRowEl").runInContext(ctx);
+  const a = rowEl(m.rows[0], false), b = rowEl(m.rows[1], false), d = rowEl(m.rows[2], false);
+  assert.strictEqual(useBtns(a).length, 1);
+  assert.strictEqual(useBtns(b).length, 0);
+  assert.strictEqual(useBtns(d).length, 0, "the data row");
+  assert.ok(walk(a, (x) => x.textContent === "In no box yet").length > 0);
+  useBtns(a)[0].onclick();
+  assert.deepStrictEqual(calls, ["/Users/me/code/new"]);
+  const bare = vmfPage();
+  const rb = new vm.Script("vmfRowEl").runInContext(bare.ctx)(m.rows[0], false);
+  assert.doesNotThrow(() => useBtns(rb)[0].onclick());
+});
+
+test("#428 phone row: the same button and text", () => {
+  const { ctx, calls } = vmfPage({ vmfUseInProject: (p) => calls.push(p) });
+  const m = vmfPhoneModel(new vm.Script("vmfModel").runInContext(ctx)({ state: "applied", rows: [row("/code/new", { uses: [] }), row("/code/culibox", { uses: [{ profile: "culibox", as: "workspace" }] })] }));
+  const prow = new vm.Script("vmfPhoneRow").runInContext(ctx);
+  const a = prow(m.rows[0], false), b = prow(m.rows[1], false);
+  assert.strictEqual(useBtns(a).length, 1);
+  assert.strictEqual(useBtns(b).length, 0);
+  assert.ok(walk(a, (x) => x.textContent === "In no box yet").length > 0);
+  useBtns(a)[0].onclick();
+  assert.deepStrictEqual(calls, ["/Users/me/code/new"]);
+});
+
+// Drives vmfBuildCard itself: the line is drawn inside the mode fieldset, on the page and on the phone.
+for (const phone of [false, true]) {
+  test("#428 Add card (" + (phone ? "phone" : "desktop") + ") draws the two-steps line under the mode cards", () => {
+    const { ctx } = vmfPage();
+    const slot = new Node("div", ctx.document);
+    ctx.document.getElementById = (id) => id === "vmf-card-slot" ? slot : id === "settings-modal" && !phone ? { classList: { contains: (c) => c === "as-page" } } : null;
+    ctx.document.querySelector = () => null;
+    const mk = ctx.document.createElement;
+    ctx.document.createElement = (t) => Object.assign(mk(t), { addEventListener() {} });
+    new vm.Script('vmfBuildCard("", "rw", "")').runInContext(ctx);
+    const fsets = walk(slot, (x) => x.tag === "fieldset" && /\bvmf-modes\b/.test(x.className));
+    assert.strictEqual(fsets.length, 1);
+    const ps = walk(fsets[0], (x) => x.tag === "p" && /\bvmf-twosteps\b/.test(x.className));
+    assert.strictEqual(ps.length, 1);
+    assert.strictEqual(ps[0].textContent, VMF_HELP_TWO_STEPS);
+    assert.ok(fsets[0].children.indexOf(ps[0]) > fsets[0].children.findIndex((c) => /\bvmf-optrow\b/.test(c.className)), "after the mode cards");
+  });
+}
+
+test("#428 a running-sessions row is not muted; In no box yet is; the button's name starts with its words", () => {
+  const { ctx } = vmfPage();
+  const m = new vm.Script("vmfModel").runInContext(ctx)({ state: "applied", rows: [row("/a", { uses: [], running: 2 }), row("/b", { uses: [] })] });
+  const rowEl = new vm.Script("vmfRowEl").runInContext(ctx);
+  const cellOf = (el) => walk(el, (x) => x.tag === "td")[2];
+  assert.doesNotMatch(cellOf(rowEl(m.rows[0], false)).className, /muted/);
+  assert.match(cellOf(rowEl(m.rows[1], false)).className, /muted/);
+  const b = useBtns(rowEl(m.rows[1], false))[0];
+  assert.strictEqual(b.getAttribute("aria-label"), "Use in a project: ~/b");
+  assert.ok(b.getAttribute("aria-label").startsWith(b.textContent.replace("…", "")));
+});
+
+// ---- #428 Use in a project…: the dialog and what follows it ---------------------------------------------------
+
+// A page that runs the real vmfUseInProject with stand-ins for the ask, the two openers and the toast. `answer(opts, sel)` plays the user.
+function usePage(over) {
+  const asks = [], toasts = [], opened = [];
+  const box = Object.assign({
+    asks, toasts, opened, window: { innerWidth: 1280 }, Promise,
+    mobileActive: (w) => w <= 700,
+    profiles: [
+      { name: "ops", runtime: "box", editable: true, default_cwd: "/work/ops" }, { name: "<b>hostile</b>", runtime: "box", default_cwd: "/work/h" },
+      { name: "laptop-only", runtime: "host", editable: true, default_cwd: "/work/l" }, { name: "claude", runtime: "box", editable: false },
+    ],
+    askDialog: async (opts) => {
+      asks.push(opts);
+      const sel = (opts.extra || []).flatMap((n) => walk(n, (x) => x.tag === "select"))[0];
+      if (box.pick && sel) sel.value = box.pick;
+      return { outcome: box.outcome || "confirm", value: "" };
+    },
+    pfvAddFolder: async (n, p) => { opened.push(["desk", n, p]); return box.said || "added"; },
+    pfPhoneAddFolder: async (n, p) => { opened.push(["phone", n, p]); return box.said || "added"; },
+    showToast: (m, o) => toasts.push([m, !!(o && o.error)]),
+  }, over || {});
+  const { ctx } = vmfPage(box);
+  return { box, ctx, run: (p) => new vm.Script("vmfUseInProject").runInContext(ctx)(p) };
+}
+const selects = (opts) => (opts.extra || []).flatMap((n) => walk(n, (x) => x.tag === "select"));
+
+test("#428 Use in a project: the select lists the boxed, editable projects by name, as text; confirm is Open project", async () => {
+  const u = usePage();
+  await u.run("/Users/me/<i>notes</i>");
+  const o = u.box.asks[0];
+  assert.strictEqual(o.title, "Use /Users/me/<i>notes</i> in a project");
+  assert.strictEqual(o.confirmLabel, "Open project");
+  const sel = selects(o);
+  assert.strictEqual(sel.length, 1);
+  const opts = sel[0].children.filter((c) => c.tag === "option");
+  assert.deepStrictEqual(opts.map((c) => c.textContent), ["<b>hostile</b>", "ops"], "boxed and editable only, A-Z");
+  assert.deepStrictEqual(opts.map((c) => c.value), ["<b>hostile</b>", "ops"]);
+  assert.strictEqual((o.extra || []).flatMap((n) => walk(n, (x) => x.tag === "b")).length, 0, "no markup from a name: the dialog's own nodes hold none");
+  assert.deepStrictEqual(u.box.opened, [["desk", "<b>hostile</b>", "/Users/me/<i>notes</i>"]], "the first project is the one selected when the user changes nothing");
+});
+
+test("#428 Use in a project: the select is ordered like the nav, projects A-Z then templates, so Desk is never the preselected one", async () => {
+  const u = usePage({
+    profiles: [
+      { name: "Desk", runtime: "box", desk: true, editable: true },
+      { name: "tpl", runtime: "box", editable: true },
+      { name: "zeta", runtime: "box", editable: true, default_cwd: "/work/zeta" },
+      { name: "alpha", runtime: "box", editable: true, default_cwd: "/work/alpha" },
+      { name: "copy", runtime: "box", editable: true, clone_of: "/work/orig" },
+    ],
+  });
+  await u.run("/Users/me/notes");
+  const opts = selects(u.box.asks[0])[0].children.filter((c) => c.tag === "option");
+  assert.deepStrictEqual(opts.map((c) => c.value), ["alpha", "copy", "zeta", "Desk", "tpl"]);
+  assert.deepStrictEqual(u.box.opened, [["desk", "alpha", "/Users/me/notes"]]);
+});
+
+test("#428 Use in a project: the pick, not the first, is opened; desktop and phone", async () => {
+  const d = usePage({ pick: "<b>hostile</b>" });
+  assert.strictEqual(await d.run("/Users/me/notes"), "added");
+  assert.deepStrictEqual(d.box.opened, [["desk", "<b>hostile</b>", "/Users/me/notes"]]);
+  const p = usePage({ pick: "ops", window: { innerWidth: 390 } });
+  assert.strictEqual(await p.run("/Users/me/notes"), "added");
+  assert.deepStrictEqual(p.box.opened, [["phone", "ops", "/Users/me/notes"]]);
+  assert.deepStrictEqual(p.box.toasts, [], "added needs no word: the new line is on screen");
+});
+
+test("#428 Use in a project: no boxed project says so, draws no select and opens nothing", async () => {
+  const u = usePage({ profiles: [{ name: "laptop-only", runtime: "host", editable: true }] });
+  assert.strictEqual(await u.run("/Users/me/notes"), "none");
+  const o = u.box.asks[0];
+  assert.strictEqual(selects(o).length, 0);
+  const text = (o.extra || []).map((n) => n.textContent).join("|");
+  assert.ok(text.includes("No project runs in a box yet."), text);
+  assert.strictEqual(o.footless, true, "no footer: there is nothing to confirm");
+  assert.strictEqual(o.confirmLabel, undefined, "no OK button");
+  assert.deepStrictEqual(u.box.opened, []);
+});
+
+test("#428 Use in a project: cancel opens nothing; a path-less call asks nothing", async () => {
+  const u = usePage({ outcome: "cancel" });
+  assert.strictEqual(await u.run("/Users/me/notes"), "cancel");
+  assert.deepStrictEqual(u.box.opened, []);
+  assert.strictEqual(await u.run(""), "unavailable");
+  assert.strictEqual(u.box.asks.length, 1);
+});
+
+test("#428 Use in a project: present, refused and unavailable are said; a throw is an error toast", async () => {
+  const say = async (said) => { const u = usePage({ said, pick: "ops" }); await u.run("/Users/me/notes"); return u.box.toasts; };
+  assert.deepStrictEqual(await say("present"), [["/Users/me/notes is already a readable path of ops. Save it there if it is not saved yet.", false]]);
+  assert.deepStrictEqual(await say("refused"), [["Settings holds unsaved changes. Save or discard them, then open it again.", false]]);
+  assert.deepStrictEqual(await say("unavailable"), [["Could not open the project ops here.", false]]);
+  const t = usePage({ pick: "ops", pfvAddFolder: async () => { throw new Error("boom"); } });
+  await t.run("/Users/me/notes");
+  assert.deepStrictEqual(t.box.toasts, [["boom", true]]);
+});
+
+test("#428 Use in a project: the opener runs after the ask has closed (the ask resolved first)", async () => {
+  const order = [];
+  const u = usePage({
+    askDialog: async () => { order.push("ask"); await Promise.resolve(); order.push("closed"); return { outcome: "confirm", value: "" }; },
+    pfvAddFolder: async () => { order.push("open"); return "added"; },
+  });
+  await u.run("/Users/me/notes");
+  assert.deepStrictEqual(order, ["ask", "closed", "open"]);
+});
+
+// ---- #428: the readable-path line (vmrpMount) -------------------------------------------------------------------------------
+
+// A page with a mocked /api/vm-folders/check, a stand-in safetyHomeLink that records what it was given, and timers the test runs.
+function rpPage(over) {
+  const box = { vmFoldersOn: true, gets: [], timers: [], links: [], answers: {}, ctxs: [] };
+  box.globalThis = box;
+  Object.assign(box, {
+    api: async (p) => {
+      box.gets.push(p);
+      const path = decodeURIComponent(p.split("path=")[1]);
+      const a = box.answers[path];
+      if (a instanceof Error) throw a;
+      return a === undefined ? { state: "shared", read_only: false } : a;
+    },
+    setTimeout: (fn, ms) => { box.timers.push({ fn, ms }); return box.timers.length; },
+    clearTimeout: (id) => { if (box.timers[id - 1]) box.timers[id - 1].gone = true; },
+    safetyHomeLink: (label, state, ctx, o) => {
+      box.ctxs.push([label, state, ctx, o && o.cls]);
+      const b = new Node("button", box.document);
+      b.textContent = label;
+      return b;
+    },
+  }, over || {});
+  const t = vmfPage(box);
+  box.document = t.ctx.document;
+  const mount = (host) => new vm.Script("vmrpMount").runInContext(t.ctx)(host || new Node("div", t.ctx.document));
+  // The timers a test runs: the debounce ones that were set and not cleared.
+  const flush = async () => { for (const tm of box.timers.splice(0)) if (!tm.gone) await tm.fn(); await new Promise((r) => setImmediate(r)); };
+  const settle = () => new Promise((r) => setImmediate(r));
+  return { ctx: t.ctx, box, mount, flush, settle };
+}
+const lineTexts = (host) => walk(host, (x) => x.className.split(" ").includes("vmrp-line")).map((p) => p.children.map((c) => c.textContent).join("|"));
+
+test("#428 readable line: not_shared and pending draw the #424 sentence and Share this folder…; shared and anything else draw nothing", async () => {
+  const p = rpPage();
+  p.box.answers = { "/Users/me/a": { state: "not_shared" }, "/Users/me/b": { state: "pending" }, "/Users/me/c": { state: "shared" }, "/Users/me/d": { state: "weird" } };
+  const host = new Node("div", p.ctx.document);
+  p.mount(host).set(["/Users/me/a", "/Users/me/b", "/Users/me/c", "/Users/me/d"], 0);
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host), [
+    "/Users/me/a is not shared with the box VM, so a box can’t read it.|Share this folder…",
+    "/Users/me/b was added to the box VM folders but not applied yet, so a box can’t read it.|Open VM folders",
+  ]);
+  // not_shared: the add card filled in, read only (a readable path is never writable); pending: already listed, so the list only.
+  assert.deepStrictEqual(p.box.ctxs.map((c) => [c[1], c[2].path, c[2].mode, c[2].from]), [["vmfolder", "/Users/me/a", "ro", "settings"], ["vmfolder", "", undefined, "settings"]]);
+});
+
+test("#428 readable line: nothing is asked off a Mac, for a relative or blank path, or twice for one path; a failed check draws nothing and is asked again", async () => {
+  const off = rpPage({ vmFoldersOn: false });
+  const h0 = new Node("div", off.ctx.document);
+  off.mount(h0).set(["/Users/me/a"], 0);
+  await off.settle();
+  assert.deepStrictEqual(off.box.gets, []);
+  assert.deepStrictEqual(lineTexts(h0), []);
+  const p = rpPage();
+  p.box.answers = { "/Users/me/a": { state: "not_shared" }, "/Users/me/bad": new Error("boom"), "/Users/me/null": null };
+  const host = new Node("div", p.ctx.document);
+  const m = p.mount(host);
+  m.set(["relative/path", "", "  ", "~/home", "/Users/me/a", "/Users/me/a"], 0);
+  await p.settle();
+  assert.deepStrictEqual(p.box.gets, ["/api/vm-folders/check?path=%2FUsers%2Fme%2Fa"], "one request, for the one absolute path");
+  m.set(["/Users/me/a"], 0);
+  await p.settle();
+  assert.strictEqual(p.box.gets.length, 1, "the answer is cached per path");
+  m.set(["/Users/me/bad", "/Users/me/null"], 0);
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host), [], "a failed or empty check draws nothing and shows no error");
+  m.set(["/Users/me/bad"], 0);
+  await p.settle();
+  assert.strictEqual(p.box.gets.filter((g) => g.includes("bad")).length, 2, "a failure is not kept");
+});
+
+test("#428 readable line: an edit waits 400 ms, clears the old line at once, and a stale answer never paints", async () => {
+  const p = rpPage();
+  p.box.answers = { "/Users/me/a": { state: "not_shared" }, "/Users/me/b": { state: "pending" } };
+  const host = new Node("div", p.ctx.document);
+  const m = p.mount(host);
+  m.set(["/Users/me/a"], 0);
+  await p.settle();
+  assert.strictEqual(lineTexts(host).length, 1);
+  m.set(["/Users/me/b"], 400);
+  assert.deepStrictEqual(lineTexts(host), [], "the line for the old text is gone before the new answer");
+  assert.deepStrictEqual(p.box.timers.map((t) => t.ms), [400]);
+  assert.strictEqual(p.box.gets.length, 1, "nothing asked until the pause ends");
+  m.set(["/Users/me/a"], 400);
+  assert.strictEqual(p.box.timers[0].gone, true, "typing again restarts the wait");
+  await p.flush();
+  assert.strictEqual(lineTexts(host).length, 1);
+  assert.ok(lineTexts(host)[0].startsWith("/Users/me/a is not shared"));
+  // A slow answer for text that is no longer there.
+  let release;
+  p.ctx.api = (u) => new Promise((r) => { release = () => r({ state: "not_shared" }); p.box.gets.push(u); });
+  m.set(["/Users/me/slow"], 0);
+  await p.settle();
+  m.set([], 0);
+  release();
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host), []);
+});
+
+test("#428 readable line: the cache is dropped when the VM folders list changes; a path is text, never markup", async () => {
+  const p = rpPage();
+  p.box.answers = { "/Users/me/<img src=x onerror=alert(1)>": { state: "not_shared" } };
+  const host = new Node("div", p.ctx.document);
+  const m = p.mount(host);
+  m.set(["/Users/me/<img src=x onerror=alert(1)>"], 0);
+  await p.settle();
+  assert.strictEqual(lineTexts(host)[0].split("|")[0], "/Users/me/<img src=x onerror=alert(1)> is not shared with the box VM, so a box can’t read it.");
+  assert.strictEqual(walk(host, (x) => x.tag === "img").length, 0);
+  p.box.answers["/Users/me/<img src=x onerror=alert(1)>"] = { state: "shared" };
+  m.set(["/Users/me/<img src=x onerror=alert(1)>"], 0);
+  await p.settle();
+  assert.strictEqual(lineTexts(host).length, 1, "still the cached answer");
+  new vm.Script("vmfSetView").runInContext(p.ctx)({ state: "applied", rows: [] });
+  m.set(["/Users/me/<img src=x onerror=alert(1)>"], 0);
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host), [], "a new list: asked again, now shared");
+});
+
+test("#428 readable line: a file path offers its folder; a pending path's link is labelled for what it opens", async () => {
+  const p = rpPage();
+  p.box.answers = {
+    "/Users/me/docs/todo.md": { state: "not_shared", folder: "/Users/me/docs" },
+    "/Users/me/dir": { state: "not_shared", folder: "/Users/me/dir" },
+    "/Users/me/old": { state: "not_shared" }, // an older server: no folder, the path itself
+    "/Users/me/p": { state: "pending", folder: "/Users/me" },
+  };
+  const host = new Node("div", p.ctx.document);
+  p.mount(host).set(["/Users/me/docs/todo.md", "/Users/me/dir", "/Users/me/old", "/Users/me/p"], 0);
+  await p.settle();
+  assert.deepStrictEqual(lineTexts(host).map((l) => l.split("|")[0]), [
+    "/Users/me/docs/todo.md is not shared with the box VM, so a box can’t read it.", // the sentence names the path the user typed
+    "/Users/me/dir is not shared with the box VM, so a box can’t read it.",
+    "/Users/me/old is not shared with the box VM, so a box can’t read it.",
+    "/Users/me/p was added to the box VM folders but not applied yet, so a box can’t read it.",
+  ]);
+  assert.deepStrictEqual(p.box.ctxs.map((c) => [c[0], c[2].path, c[2].mode]), [
+    ["Share this folder…", "/Users/me/docs", "ro"], ["Share this folder…", "/Users/me/dir", "ro"], ["Share this folder…", "/Users/me/old", "ro"], ["Open VM folders", "", undefined],
+  ]);
+  // vmrpState still answers the state alone.
+  assert.strictEqual(await new vm.Script("vmrpState").runInContext(p.ctx)("/Users/me/docs/todo.md"), "not_shared");
 });

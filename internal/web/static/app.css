@@ -1301,6 +1301,9 @@
     #ask-modal.info .ask-actions { flex: none; }
     #ask-modal.info #ask-cancel { display: none; }
     #ask-modal #ask-input { width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border); padding: 6px 8px; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+    /* Use in a project… (#428): the project <select>, one tap tall at least, full width. */
+    #ask-modal .vmf-pick-label { display: block; margin: 12px 0 6px; font-size: 12px; color: var(--muted); }
+    #ask-modal .vmf-pick { display: block; width: 100%; box-sizing: border-box; min-height: var(--tap); background: var(--bg); color: var(--fg); border: 1px solid var(--border); padding: 6px 8px; font-size: 13px; }
     .ask-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
     /* The footer's "Esc to cancel" is a desktop line (desktop.css shows it); the phone has no Esc. */
     #ask-hint { display: none; }
@@ -3047,6 +3050,7 @@
       #settings-modal:not(.as-page) #vmfolders .vmf-opt.is-on { background: var(--sel-soft); border-color: var(--accent); }
       #settings-modal:not(.as-page) #vmfolders .vmf-opt > input { grid-row: 1 / span 2; margin: 3px 0 0; }
       #settings-modal:not(.as-page) #vmfolders .vmf-opt-d { grid-column: 2; }
+      #settings-modal:not(.as-page) #vmfolders .vmf-twosteps { margin: 0; }
       #settings-modal:not(.as-page) #vmfolders .vmf-add-foot { display: flex; flex-direction: column; gap: 8px; }
       #settings-modal:not(.as-page) #vmfolders .vmf-add-foot .btn { width: 100%; }
       #settings-modal:not(.as-page) #vmfolders .vmf-add-foot .vmf-hint { order: -1; }
@@ -3183,6 +3187,16 @@
        `.btn.vm-share-link` (0,2,0): a lone `.vm-share-link` would lose to kit.css `.btn` at the same weight. The phone's --h-sm is already the tap floor. */
     .btn.vm-share-link { display: flex; width: fit-content; max-width: 100%; margin-top: 4px; justify-content: flex-start; text-align: left; white-space: normal; }
     #runtime-warn .btn.vm-share-link { margin-top: 0; }
+    /* A readable path the box VM cannot see (vmfolders.js vmrpMount, #428): under the desktop Folder row's field and under the phone's readable paths box, one
+       line per path: the sentence in the warning colour, then the Share this folder… button above (its own rule). Empty, the host takes no room. */
+    .vmrp-lines:empty { display: none; }
+    .vmrp-line { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--warn-fg); overflow-wrap: anywhere; }
+    .vmrp-line + .vmrp-line { margin-top: 10px; }
+    /* Its link (Share this folder… / Open VM folders): the kit's ghost button is muted and indented 8px, and sat flush above the next row. It reads as the other
+       inline links do (the accent), starts where its sentence starts and leaves a gap below. `.vmrp-lines .btn.vm-share-link` is (0,3,0): it must beat the kit's
+       `.btn-sm` padding and `.btn-ghost` colour (0,1,0 and 0,2,0 on hover), which load after this file. */
+    .vmrp-lines .btn.vm-share-link { color: var(--accent); padding: 0; margin-bottom: 8px; }
+    .vmrp-lines .btn.vm-share-link:hover { color: var(--fg); }
     /* The rail row's link (steerrail.js kvRow, "Open Access", #424): the last block inside the row's value, right-aligned like it, so the row keeps the label
        beside the value. `.kv .v .btn.kv-home` is (0,4,0): the kit's .btn / .btn-sm (0,1,0, loaded after this file) set display, centring, no-wrap and min-height. */
     .kv .v .btn.kv-home { display: flex; margin-left: auto; justify-content: flex-end; height: auto; min-height: 0; padding: 0; border: 0; text-align: right; white-space: normal; }

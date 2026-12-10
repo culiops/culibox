@@ -247,6 +247,241 @@ test("pfPhoneAllowHost: the editor did not load, or its websites box is disabled
   assert.deepStrictEqual(blank.calls.edit, []);
 });
 
+// ---- pfPhoneAddFolder (#428) ------------------------------------------------------------------------------
+
+function ctxEditor(over) {
+  const doc = { activeElement: null };
+  const ta = new EvNode("textarea", doc);
+  ta.value = "";
+  ta.scrolled = null;
+  ta.scrollIntoView = (o) => { ta.scrolled = o; };
+  const fired = [];
+  ta.addEventListener("input", (e) => fired.push(e));
+  const calls = { edit: [], put: 0, open: [] };
+  const box = {
+    Promise, console, Event: class { constructor(type, o) { this.type = type; Object.assign(this, o); } },
+    $: (id) => (id === "pf-context" ? ta : id === "settings-modal" ? { classList: { contains: (c) => c === "editing" && box.editing === true } } : null),
+    // The editor on the phone: which project it shows (selectedProfile, with the modal's .editing) and whether it holds unsaved edits.
+    selectedProfile: "", pfFormDirty: false, editing: false, pfFormIsDirty: () => box.pfFormDirty === true, // the real one is run in phone-editor-dirty.test.js
+    editProfile: async (n) => { calls.edit.push(n); if (box.fill !== undefined) ta.value = box.fill; return box.loaded !== false; },
+    openSettings: (t) => { calls.open.push(t); },
+    api: async () => { calls.put++; },
+  };
+  Object.assign(box, over || {});
+  const ctx = vm.createContext(box);
+  vm.runInContext(fnSrc("profileform.js", "contextPathsFromText") + "\n" + fnSrc("app.js", "pfPhoneAddFolder"), ctx);
+  return { box, ta, fired, calls, run: (n, p) => vm.runInContext("pfPhoneAddFolder", ctx)(n, p) };
+}
+
+test("pfPhoneAddFolder appends the path as one new line of the readable paths, unsaved, and fires input", async () => {
+  const e = ctxEditor();
+  e.box.fill = "/home/you/docs\n";
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "added");
+  assert.strictEqual(e.ta.value, "/home/you/docs\n/Users/me/notes");
+  assert.strictEqual(e.fired.length, 1);
+  assert.strictEqual(e.fired[0].bubbles, true);
+  assert.deepStrictEqual(e.calls.edit, ["work"]);
+  assert.strictEqual(e.calls.put, 0, "nothing is saved");
+  assert.strictEqual(JSON.stringify(e.ta.scrolled), JSON.stringify({ block: "center" }));
+  assert.strictEqual(e.ta.doc.activeElement, e.ta);
+  const empty = ctxEditor();
+  empty.box.fill = "";
+  await empty.run("work", "/Users/me/notes");
+  assert.strictEqual(empty.ta.value, "/Users/me/notes");
+  const bare = ctxEditor();
+  bare.box.fill = "/a\n/b";
+  await bare.run("work", "/Users/me/notes");
+  assert.strictEqual(bare.ta.value, "/a\n/b\n/Users/me/notes");
+});
+
+test("pfPhoneAddFolder: a path already on a line is present, and nothing changes", async () => {
+  const e = ctxEditor();
+  e.box.fill = "/a\n  /Users/me/notes \n";
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "present");
+  assert.strictEqual(e.ta.value, "/a\n  /Users/me/notes \n");
+  assert.strictEqual(e.fired.length, 0);
+  assert.strictEqual(e.ta.doc.activeElement, e.ta);
+  const sub = ctxEditor();
+  sub.box.fill = "/Users/me/notes/deeper";
+  assert.strictEqual(await sub.run("work", "/Users/me/notes"), "added", "a longer path is another path");
+});
+
+test("pfPhoneAddFolder: the editor did not load, or its readable paths box is disabled: unavailable", async () => {
+  const no = ctxEditor();
+  no.box.loaded = false;
+  no.box.fill = "/a";
+  assert.strictEqual(await no.run("work", "/Users/me/notes"), "unavailable");
+  assert.strictEqual(no.fired.length, 0);
+  const off = ctxEditor();
+  off.ta.disabled = true;
+  off.box.fill = "/a";
+  assert.strictEqual(await off.run("work", "/Users/me/notes"), "unavailable");
+  assert.strictEqual(off.ta.value, "/a");
+  const blank = ctxEditor();
+  assert.strictEqual(await blank.run("", "/Users/me/notes"), "unavailable");
+  assert.strictEqual(await blank.run("work", "  "), "unavailable");
+  assert.deepStrictEqual(blank.calls.edit, []);
+});
+
+// The "Use in a project…" of a project the phone editor already shows must not refill it from the server: that wiped what was typed
+// (#428 final review). The live box gets the line, the editor is brought to the front, and nothing is fetched.
+test("pfPhoneAddFolder: the project the editor already shows keeps its unsaved edits; the line is added to the live box", async () => {
+  const e = ctxEditor({ selectedProfile: "work", editing: true, pfFormDirty: true });
+  e.box.fill = "SERVER VALUE";
+  e.ta.value = "/typed/unsaved";
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "added");
+  assert.strictEqual(e.ta.value, "/typed/unsaved\n/Users/me/notes");
+  assert.deepStrictEqual(e.calls.edit, [], "no editProfile: no refill from the server");
+  assert.deepStrictEqual(e.calls.open, ["manage"], "the editor is brought to the front");
+  assert.strictEqual(e.fired.length, 1);
+  assert.strictEqual(e.calls.put, 0);
+  // Asked twice for one path, or for a path typed by hand: the second is present, and the first line is still there.
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "present");
+  assert.strictEqual(e.ta.value, "/typed/unsaved\n/Users/me/notes");
+  assert.strictEqual(await e.run("work", "/Users/me/more"), "added");
+  assert.strictEqual(e.ta.value, "/typed/unsaved\n/Users/me/notes\n/Users/me/more", "a second pick keeps the first unsaved line");
+  assert.deepStrictEqual(e.calls.edit, []);
+});
+
+test("pfPhoneAddFolder: another project with unsaved edits open is refused, and nothing is replaced", async () => {
+  const e = ctxEditor({ selectedProfile: "other", editing: true, pfFormDirty: true });
+  e.box.fill = "SERVER VALUE";
+  e.ta.value = "/typed/unsaved";
+  assert.strictEqual(await e.run("work", "/Users/me/notes"), "refused");
+  assert.strictEqual(e.ta.value, "/typed/unsaved");
+  assert.deepStrictEqual(e.calls.edit, []);
+  assert.strictEqual(e.fired.length, 0);
+  // An unsaved new project (no name yet) holds edits too.
+  const draft = ctxEditor({ selectedProfile: "", editing: true, pfFormDirty: true });
+  draft.ta.value = "/typed";
+  assert.strictEqual(await draft.run("work", "/Users/me/notes"), "refused");
+  assert.deepStrictEqual(draft.calls.edit, []);
+});
+
+test("pfPhoneAddFolder: another project with nothing unsaved, or no editor open, loads the project as before", async () => {
+  const clean = ctxEditor({ selectedProfile: "other", editing: true, pfFormDirty: false });
+  clean.box.fill = "/a";
+  assert.strictEqual(await clean.run("work", "/Users/me/notes"), "added");
+  assert.deepStrictEqual(clean.calls.edit, ["work"]);
+  assert.strictEqual(clean.ta.value, "/a\n/Users/me/notes");
+  // The list is showing (no .editing): a stale dirty flag from an editor that is gone does not refuse.
+  const list = ctxEditor({ selectedProfile: "work", editing: false, pfFormDirty: true });
+  list.box.fill = "/a";
+  assert.strictEqual(await list.run("work", "/Users/me/notes"), "added");
+  assert.deepStrictEqual(list.calls.edit, ["work"]);
+});
+
+// ---- the phone's readable-path lines (#428) ---------------------------------------------------------------
+
+// The #pf-context textarea and its #pf-context-vm host, with the real vmfolders.js (vmrpMount) and profileform.js (the parser Save reads).
+const walkAll = (n, f, out = []) => { for (const c of n.children || []) { if (f(c)) out.push(c); walkAll(c, f, out); } return out; };
+function ctxVMPage(over) {
+  const doc = { activeElement: null };
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const ta = new EvNode("textarea", doc);
+  const host = new Node("div", doc);
+  const box = Object.assign({
+    document: doc, console, Promise, Array, Map, Set, encodeURIComponent, decodeURIComponent,
+    vmFoldersOn: true, gets: [], timers: [], answers: {}, ctxs: [],
+    $: (id) => (id === "pf-context" ? ta : id === "pf-context-vm" ? host : null),
+    api: async (p) => { box.gets.push(decodeURIComponent(p.split("path=")[1])); return box.answers[decodeURIComponent(p.split("path=")[1])] || { state: "shared" }; },
+    setTimeout: (fn, ms) => { box.timers.push({ fn, ms }); return box.timers.length; },
+    clearTimeout: (id) => { if (box.timers[id - 1]) box.timers[id - 1].gone = true; },
+    safetyHomeLink: (label, state, ctx) => { box.ctxs.push([state, ctx.path, ctx.mode]); const b = new Node("button", doc); b.textContent = label; return b; },
+  }, over || {});
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  new vm.Script(read("vmfolders.js"), { filename: "vmfolders.js" }).runInContext(ctx);
+  vm.runInContext(fnSrc("profileform.js", "contextPathsFromText") + "\n" + fnSrc("app.js", "pfContextVMSync"), ctx);
+  const lines = () => walkAll(host, (n) => n.className.split(" ").includes("vmrp-line")).map((n) => n.textContent);
+  const flush = async () => { for (const t of box.timers.splice(0)) if (!t.gone) await t.fn(); await tick(); await tick(); };
+  return { box, ta, host, lines, flush, sync: (edit, fresh) => vm.runInContext("pfContextVMSync", ctx)(edit, fresh) };
+}
+
+test("phone readable paths: one line per path the VM cannot see, in the box's order; none for a shared one; relative lines are skipped", async () => {
+  const e = ctxVMPage();
+  e.box.answers = { "/Users/me/a": { state: "not_shared" }, "/Users/me/c": { state: "pending" } };
+  e.ta.value = "/Users/me/a\n/Users/me/b\n  \nrelative/dir\n/Users/me/c\n/Users/me/a\n";
+  e.sync(false);
+  await tick(); await tick();
+  assert.deepStrictEqual(e.lines(), [
+    "/Users/me/a is not shared with the box VM, so a box can’t read it.Share this folder…",
+    "/Users/me/c was added to the box VM folders but not applied yet, so a box can’t read it.Open VM folders",
+  ]);
+  assert.deepStrictEqual(e.box.gets.sort(), ["/Users/me/a", "/Users/me/b", "/Users/me/c"], "each absolute path asked once");
+  assert.deepStrictEqual(e.box.ctxs, [["vmfolder", "/Users/me/a", "ro"], ["vmfolder", "", undefined]]);
+});
+
+test("phone readable paths: an edit waits 400 ms; the lines go at once; a Linux page, or a failed check, draws nothing", async () => {
+  const e = ctxVMPage();
+  e.box.answers = { "/Users/me/a": { state: "not_shared" } };
+  e.ta.value = "/Users/me/a";
+  e.sync(false);
+  await tick(); await tick();
+  assert.strictEqual(e.lines().length, 1);
+  e.ta.value = "/Users/me/a\n/Users/me/new";
+  e.sync(true);
+  assert.deepStrictEqual(e.lines(), [], "the lines were for the old text");
+  assert.deepStrictEqual(e.box.timers.map((t) => t.ms), [400]);
+  await e.flush();
+  assert.strictEqual(e.lines().length, 1);
+  const off = ctxVMPage({ vmFoldersOn: false });
+  off.ta.value = "/Users/me/a";
+  off.sync(false);
+  await tick();
+  assert.deepStrictEqual(off.box.gets, []);
+  assert.deepStrictEqual(off.lines(), []);
+  const bad = ctxVMPage({ api: async () => { throw new Error("busy"); } });
+  bad.ta.value = "/Users/me/a";
+  bad.sync(false);
+  await tick(); await tick();
+  assert.deepStrictEqual(bad.lines(), []);
+});
+
+test("phone readable paths: a path with markup is text; fillForm and the box's input event both run the sync; the host is in the page", () => {
+  const e = ctxVMPage();
+  e.box.answers = { "/x/<img src=x onerror=alert(1)>": { state: "not_shared" } };
+  e.ta.value = "/x/<img src=x onerror=alert(1)>";
+  e.sync(false);
+  return tick().then(tick).then(() => {
+    assert.strictEqual(e.lines()[0], "/x/<img src=x onerror=alert(1)> is not shared with the box VM, so a box can’t read it.Share this folder…");
+    assert.strictEqual(walkAll(e.host, (n) => n.tag === "img").length, 0);
+    const app = read("app.js");
+    assert.match(fnSrc("app.js", "fillForm"), /\$\("pf-context"\)\.value = contextPathsToText\(p\.context_paths\);\n\s*pfContextVMSync\(false, true\);/);
+    assert.match(app, /\$\("pf-context"\)\.addEventListener\("input", \(\) => pfContextVMSync\(true\)\);/);
+    assert.match(read("index.html"), /<p class="warnbox tiny" id="pf-context-warn"[^>]*><\/p>\s*<div id="pf-context-vm" class="vmrp-lines"><\/div>/);
+  });
+});
+
+// A folder shared from a terminal, or an Apply, changes the VM's answer without the VM folders view changing: the check cache is dropped
+// whenever the editor fills (fillForm), the Settings editor is shown again (openSettings "manage") or the project page shows a project
+// (pfvShow), and the line is asked again (#428 final review).
+test("phone readable paths: a fresh sync asks the check again, a plain one is answered from the cache", async () => {
+  const e = ctxVMPage();
+  e.box.answers = { "/Users/me/a": { state: "not_shared" } };
+  e.ta.value = "/Users/me/a";
+  e.sync(false);
+  await tick(); await tick();
+  assert.strictEqual(e.lines().length, 1);
+  e.box.answers["/Users/me/a"] = { state: "shared" }; // shared from a terminal meanwhile
+  e.sync(false);
+  await tick(); await tick();
+  assert.strictEqual(e.lines().length, 1, "still the cached answer");
+  assert.strictEqual(e.box.gets.length, 1);
+  e.sync(false, true);
+  await tick(); await tick();
+  assert.deepStrictEqual(e.lines(), [], "the editor shown again asks again: now shared");
+  assert.strictEqual(e.box.gets.length, 2);
+});
+
+test("the editor, the Settings tab and the project page each drop the check cache when they show a project", () => {
+  assert.match(fnSrc("app.js", "fillForm"), /pfContextVMSync\(false, true\)/);
+  assert.match(fnSrc("shell.js", "openSettings"), /pfContextVMSync\(false, true\)/);
+  const show = fnSrc("profilepage.js", "pfvShow");
+  assert.match(show.slice(0, show.indexOf("const gen = pfvPageGen")), /vmrpForget\(\)/, "before any early return");
+});
+
 // ---- accAllowOpen on the phone ----------------------------------------------------------------------------
 
 function allowPage(over) {

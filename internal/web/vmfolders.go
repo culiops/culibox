@@ -13,8 +13,18 @@ type VMFolderRow struct {
 	Mode    string   `json:"mode"`
 	Origin  string   `json:"origin"`
 	UsedBy  []string `json:"used_by"`
-	Running int      `json:"running"`
-	Pending string   `json:"pending"`
+	// Uses says how each boxed project uses the folder (a project twice when
+	// it uses it two ways); UsedBy stays for older pages.
+	Uses    []VMFolderUse `json:"uses"`
+	Running int           `json:"running"`
+	Pending string        `json:"pending"`
+}
+
+// VMFolderUse is one way a boxed project uses a folder. As is "workspace",
+// "copies", "readable" or "original".
+type VMFolderUse struct {
+	Profile string `json:"profile"`
+	As      string `json:"as"`
 }
 
 // VMFoldersView is the page. State is "applied", "pending", "whole_home" (the VM
@@ -76,6 +86,10 @@ type VMFolders interface {
 	Add(typed, mode string, dryRun bool, actor string) (VMFoldersView, VMAddResult, error)
 	SetMode(path, mode, actor string) (VMFoldersView, error)
 	Remove(path, actor string) (VMFoldersView, error)
+	// Check says whether a box start could use the absolute path: state is
+	// "shared", "pending" (listed, not applied yet) or "not_shared"; readOnly
+	// is true for a shared path the VM mounts read-only.
+	Check(path string) (state string, readOnly bool, err error)
 	Apply(actor string) (VMApply, error)
 	ApplyStatus() (VMApply, bool)
 }
