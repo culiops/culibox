@@ -4,7 +4,8 @@
 // the project page and New session draw, and the problem lines under a ticked entry. No DOM here. The inputs are what
 // GET /api/library returns (entries), GET /api/meta (static_tokens as tokensMeta) and the project's own view (draft).
 //
-// Classic script: names from accessmodel.js are browser globals loaded before this one; under node they are required.
+// Classic script: names from accessmodel.js are read by bare name behind a typeof guard (they are globals in the browser, where
+// that file loads first); only under node, where the file is a module, are they required.
 
 // Every [Qn] word lives in one const so it can change in one place (rule R12).
 // Q3: more than one token of a provider is bound and none is chosen.
@@ -19,9 +20,15 @@ const LIB_NO_PROJECT = "no project";
 const LIB_ACTION_CREDENTIAL = "Add access";
 const LIB_ACTION_WEBSITES = "Add to Websites";
 
-// libDep: a function defined by another page script (a global in the browser), or its export when run under node.
-function libDep(name, file) {
-  return typeof globalThis[name] === "function" ? globalThis[name] : require(file)[name];
+// libHolds / libListed: accessmodel.js' accHoldsCredentials and accListed. A bare name behind typeof, so a context with no
+// require (the page) works; the require is a node-only fallback.
+function libHolds(p) {
+  if (typeof accHoldsCredentials === "function") return accHoldsCredentials(p);
+  return typeof module !== "undefined" && module.exports ? require("./accessmodel.js").accHoldsCredentials(p) : false;
+}
+function libListed(p, host) {
+  if (typeof accListed === "function") return accListed(p, host);
+  return typeof module !== "undefined" && module.exports ? require("./accessmodel.js").accListed(p, host) : false;
 }
 
 const libStr = (v) => (typeof v === "string" ? v : "");
@@ -38,7 +45,7 @@ function libScriptChip(n) {
 // libUrlHost: the host of an address, "" when it is not one.
 function libUrlHost(u) {
   const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(libStr(u));
-  return m ? m[1].replace(/^.*@/, "") : "";
+  return m ? m[1].replace(/^.*@/, "").replace(/:\d+$/, "") : "";
 }
 
 // libRowSub: the line under a name: its description, else where it lives (the repository without https://, or the address's
@@ -112,12 +119,26 @@ function libAttention(n) {
   return n === 1 ? "1 needs attention" : n + " need attention";
 }
 
+// libTokenHosts: the hosts the project's bound tokens reach on 443 (the meta's `hosts`), as spawnpreview.js' reachWebsites
+// counts them: a token ticked in an unsaved draft is not in binding_hosts yet.
+function libTokenHosts(p, tokensMeta) {
+  const bound = libList(p.tokens);
+  const out = [];
+  for (const t of Array.isArray(tokensMeta) ? tokensMeta : []) {
+    if (!t || !bound.includes(t.name)) continue;
+    for (const h of Array.isArray(t.hosts) ? t.hosts : []) {
+      if (h && libStr(h.host) !== "" && (!(Number(h.port) > 0) || Number(h.port) === 443)) out.push(h.host);
+    }
+  }
+  return out;
+}
+
 // libProblems: what stops a ticked entry from loading in a box of this project, as lines to draw under its tick. A line with
 // an action has a button that fixes it; token_choice has none (the select under the tick is the fix).
 //   entry        an /api/library entry
 //   draft        the project as the page has it (its view, or the form's draft): tokens (names), egress_allow, binding_hosts and
 //                the credential fields accHoldsCredentials reads; plus `token`, the token chosen for this entry ("" when none)
-//   tokensMeta   /api/meta static_tokens: [{name, provider, label}]
+//   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port}]}]
 //   -> [] | [{code: "credential" | "token_choice" | "not_allowed", text, action?, host?}]
 function libProblems(entry, draft, tokensMeta) {
   if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
@@ -140,8 +161,8 @@ function libProblems(entry, draft, tokensMeta) {
   }
   if (src.type === "url") {
     const host = libStr(src.host) || libUrlHost(src.url);
-    if (host === "" || !libDep("accHoldsCredentials", "./accessmodel.js")(p)) return [];
-    if (libDep("accListed", "./accessmodel.js")(p, host) || libList(p.binding_hosts).includes(host)) return [];
+    if (host === "" || !libHolds(p)) return [];
+    if (libListed(p, host) || libList(p.binding_hosts).includes(host) || libTokenHosts(p, tokensMeta).includes(host)) return [];
     return [{ code: "not_allowed", host, text: host + " is not in this project's websites, so a box cannot reach it.", action: LIB_ACTION_WEBSITES }];
   }
   return [];

@@ -142,6 +142,32 @@ test("libProblems: a remote host the project does not list", () => {
   assert.deepStrictEqual(libProblems(DOCS, proj({ aws_connections: [], tokens: ["grafana"] }), TMETA), want, "a token counts as a credential");
 });
 
+test("libProblems: a host a bound token reaches counts as listed, also in an unsaved draft", () => {
+  const meta = TMETA.concat([{ name: "kb-token", provider: "other", label: "Other", hosts: [{ host: "mcp.example-kb.com", port: 443 }, { host: "x.example.com", port: 8443 }] }]);
+  const tick = proj({ tokens: ["kb-token"], binding_hosts: [] });
+  assert.deepStrictEqual(libProblems(DOCS, tick, meta), []);
+  assert.deepStrictEqual(libProblems(DOCS, proj({ tokens: [] , aws_connections: ["sandbox"] }), meta).map((p) => p.code), ["not_allowed"], "a token that is not bound adds nothing");
+  const other = Object.assign({}, DOCS, { source: { type: "url", url: "https://x.example.com/mcp", host: "x.example.com" } });
+  assert.deepStrictEqual(libProblems(other, tick, meta).map((p) => p.code), ["not_allowed"], "a token host on another port is not reachable over 443");
+});
+
+test("libProblems: an address with a port names its host without the port", () => {
+  const e = { name: "kb", kind: "mcp", origin: "added", source: { type: "url", url: "https://mcp.example-kb.com:443/mcp" }, version: {}, on_in: [] };
+  assert.strictEqual(libProblems(e, proj(), TMETA)[0].host, "mcp.example-kb.com");
+  assert.strictEqual(libRowsFor([e], "mcp")[0].sub, "mcp.example-kb.com");
+  assert.deepStrictEqual(libProblems(e, proj({ egress_allow: ["mcp.example-kb.com"] }), TMETA), []);
+});
+
+test("the model works in a context with no require and no module (the page)", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const ctx = vm.createContext({});
+  for (const f of ["accessmodel.js", "librarymodel.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", f), "utf8"), ctx, { filename: f });
+  const out = vm.runInContext(`JSON.stringify([libRowsFor(${JSON.stringify(ENTRIES)}, "mcp").length, libProblems(${JSON.stringify(DOCS)}, ${JSON.stringify(proj())}, []).map((p) => p.code), libProblems(${JSON.stringify(DOCS)}, ${JSON.stringify(proj({ egress_allow: ["mcp.example-kb.com"] }))}, []).length, mcpLineText({name: "a", code: "image"}, false)])`, ctx);
+  assert.deepStrictEqual(JSON.parse(out), [5, ["not_allowed"], 0, "a \u2014 not available in this box"]);
+});
+
 test("libPhoneProblemText", () => {
   assert.strictEqual(libPhoneProblemText({ code: "credential", text: "Needs a Sentry token in this project.", action: "Add access" }), "Needs a Sentry token in this project.");
   assert.strictEqual(libPhoneProblemText({ code: "not_allowed", host: "mcp.example-kb.com", text: "x", action: "Add to Websites" }), "mcp.example-kb.com is not in this project's websites.");

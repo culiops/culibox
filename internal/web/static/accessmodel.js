@@ -124,7 +124,8 @@ function mcpLineText(it, listed) {
 // a credential, the editor can take the host, it does not list it yet, and the server said the host can be allowed. A project
 // the editor cannot take a host for gets the #388 note instead; an unknown one (the session's project was deleted) gets neither
 // Allow nor a note, as there is no project to fix. null when no item carries a code.
-//   -> null | { lines: [{ name, host, port, code, text, allow, listed, shared }], note }
+//   -> null | { lines: [{ name, host, port, code, provider, text, allow, listed, shared }], note }
+//   provider: the drop's provider label ("Sentry"), "" when it names none; the credential and token_choice lines use it.
 function mcpLeftOutLines(items, p, project) {
   const raw = Array.isArray(items) ? items : [];
   const qualifies = accHoldsCredentials(p);
