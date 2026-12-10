@@ -70,20 +70,6 @@ function dockApi() {
   return typeof normalizeDock === "function" ? { normalizeDock } : require("./shelldock.js");
 }
 
-// storedDock → the dock written for a live cell, or null when there is nothing to
-// write. `taken` holds the terminal ids already placed (tabs everywhere, docks of
-// earlier cells): an id appears once in the snapshot, and a tab wins over a dock.
-// A dock needs a terminal tab in its own cell to hang off.
-function storedDock(dock, hasTerminal, taken) {
-  if (!hasTerminal) return null;
-  const d = dockApi().normalizeDock(dock);
-  if (!d) return null;
-  const ids = d.ids.filter((id) => !taken.has(id));
-  if (!ids.length) return null;
-  ids.forEach((id) => taken.add(id));
-  return Object.assign(d, { ids, active: ids.includes(d.active) ? d.active : ids[0] });
-}
-
 // storedTab → the entry written for a live tab, or null if it cannot be restored.
 function storedTab(t) {
   if (!t) return null;
@@ -108,8 +94,6 @@ function storedTab(t) {
 function serializeLayout(model) {
   const cells = [];
   const newIndex = new Map(); // live cell -> index in the snapshot
-  const pairs = [];           // [live cell, its entry]
-  const taken = new Set();    // terminal ids placed as tabs
   for (const c of model.cells || []) {
     // Keep the live tabs, not their stored form: the active index is found by
     // identity against the objects the grid holds.
@@ -117,19 +101,13 @@ function serializeLayout(model) {
     if (!kept.length) continue;
     const active = Math.max(0, kept.indexOf(c.activeTab));
     newIndex.set(c, cells.length);
-    const entry = { tabs: kept.map(storedTab), active };
-    cells.push(entry);
-    pairs.push([c, entry]);
-    for (const t of entry.tabs) if (!t.path) taken.add(t.id);
+    cells.push({ tabs: kept.map(storedTab), active });
   }
   if (!cells.length) return null;
-  // Docks go in after every tab is known, so a tab in a later cell still beats a
-  // dock id in an earlier one.
-  for (const [c, entry] of pairs) {
-    if (!c.dock) continue;
-    const dock = storedDock(c.dock, entry.tabs.some((t) => !t.path), taken);
-    if (dock) entry.dock = dock;
-  }
+  // No dock: since #431 a shell dock is the state of its parent session, kept
+  // under its own key (shelldock.js), so this whole-grid snapshot, which every
+  // page of the origin writes, can never undo one. reconcileLayout still reads
+  // the `dock` a snapshot from before that holds; tabs.js moves it to the parents.
   return {
     v: LAYOUT_V,
     cap: clampCap(model.cap),
@@ -197,7 +175,9 @@ function reconcileLayout(saved, sessions) {
     raw.push(c.dock);
   });
   if (!cells.length) return null;
-  // Docks come second: every tab of every cell has claimed its id by now, so an
+  // Docks come second. Only a snapshot from before #431 holds one (a pane's dock;
+  // tabs.js moves its shells to their parents' states, keptFromLegacy). Every tab
+  // of every cell has claimed its id by now, so an
   // id in both a dock and a tab — even a tab in a later cell — stays a tab. A
   // dock survives only with a running shell in it and a running terminal tab in
   // its cell to hang off; anything else in `dock` is garbage and is dropped.

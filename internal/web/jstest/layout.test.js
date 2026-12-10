@@ -363,7 +363,7 @@ test("reconcile drops a duplicate box viewer and ignores a box field that is not
   ]);
 });
 
-// ---- shell dock ----
+// ---- shell dock in a snapshot written before #431 (read once, then moved to the parent sessions: shelldock-cell.test.js) ----
 const dockCell = (ids, dock, active) => Object.assign(cell(ids, active), { dock });
 const dk = (ids, extra) => Object.assign({ placement: "below", ids, active: ids[0] || null, ratio: 0.4 }, extra || {});
 
@@ -443,27 +443,11 @@ test("a v0.2.0 snapshot (no dock anywhere) round-trips unchanged", () => {
   assert.deepStrictEqual(serializeLayout({ cells, focused: cells[1], maximized: null, cap: 4 }), v020);
 });
 
-test("serializeLayout stores a cell's dock", () => {
+test("serializeLayout writes no dock (#431): a dock is its parent session's state, stored under its own key", () => {
+  // A live pane object of today still answers `dock` (the front session's); none of it goes in the snapshot, so the
+  // whole-grid snapshot another page writes can never undo a session's dock.
   const c = { tabs: [{ kind: "terminal", id: "p" }], dock: dk(["s1", "s2"], { placement: "right", active: "s2", ratio: 0.55 }) };
   c.activeTab = c.tabs[0];
   const s = serializeLayout({ cells: [c], focused: c, maximized: null, cap: 4 });
-  assert.deepStrictEqual(s.cells[0].dock, { placement: "right", ids: ["s1", "s2"], active: "s2", ratio: 0.55 });
-});
-
-test("serializeLayout omits an empty dock, and a dock on a cell with no terminal", () => {
-  const a = { tabs: [{ kind: "terminal", id: "p" }], dock: dk([]) };
-  const b = { tabs: [{ kind: "viewer", path: "/x" }], dock: dk(["s1"]) };
-  for (const c of [a, b]) c.activeTab = c.tabs[0];
-  const s = serializeLayout({ cells: [a, b], focused: a, maximized: null, cap: 4 });
-  assert.ok(!("dock" in s.cells[0]));
-  assert.ok(!("dock" in s.cells[1]));
-});
-
-test("serializeLayout does not store a dock id that is also a tab, and a dock round-trips", () => {
-  const c = { tabs: [{ kind: "terminal", id: "p" }, { kind: "terminal", id: "s1" }], dock: dk(["s1", "s2"]) };
-  c.activeTab = c.tabs[0];
-  const s = serializeLayout({ cells: [c], focused: c, maximized: null, cap: 4 });
-  assert.deepStrictEqual(s.cells[0].dock, { placement: "below", ids: ["s2"], active: "s2", ratio: 0.4 });
-  const plan = reconcileLayout(JSON.parse(JSON.stringify(s)), live("p", "s1", "s2"));
-  assert.deepStrictEqual(plan.cells[0].dock, s.cells[0].dock);
+  assert.deepStrictEqual(s.cells, [{ tabs: [{ id: "p" }], active: 0 }]);
 });

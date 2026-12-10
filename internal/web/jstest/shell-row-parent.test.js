@@ -146,7 +146,8 @@ test("one pane, a page with unsaved changes: one ask, then Discard shows B with 
   const asks = dirtyPage(w);
   w.reveal("bsh");
   assert.strictEqual(asks.n, 1, "asked once");
-  assert.deepStrictEqual(w.shown(), { main: "c", shell: "bsh" }, "nothing moves behind the question");
+  // C in front draws no dock: B's shell is B's (#431), never drawn under C.
+  assert.deepStrictEqual(w.shown(), { main: "c", shell: null }, "nothing moves behind the question");
   asks.discard();
   await tick();
   assert.strictEqual(w.p.run("pageNow"), null, "the page is shut");

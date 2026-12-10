@@ -132,9 +132,9 @@ test("trigger buttons hand themselves to the action instead of a disabled/finall
   // The icon-sized buttons (dock "+" in an overflow:hidden strip, flex:none
   // "+sh") pass a short label so they do not grow into a sentence; "+ Shell"
   // keeps the default "Starting shell…".
-  assert.match(tabs, /spawnShellIn\(this, this\.dock \? this\.dock\.placement : "below", add, "…"\)/);
+  assert.match(tabs, /spawnShellIn\(this, "dock", add, "…"\)/);
   assert.match(tabs, /spawnShellIn\(this, undefined, sh, "…"\)/);
-  assert.match(tabs, /spawnShellIn\(this, this\.dock \? this\.dock\.placement : "below", sh\)/);
+  assert.match(tabs, /spawnShellIn\(this, "dock", sh\)/);
   assert.ok(!/(add|sh)\.disabled = (true|false)/.test(tabs), "no ad-hoc guards on the + Shell buttons");
 });
 
