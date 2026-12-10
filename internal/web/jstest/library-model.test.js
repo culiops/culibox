@@ -5,7 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
-  LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM,
+  LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_PROBLEM,
 } = require("../static/librarymodel.js");
 const { mcpLineText, mcpLeftOutLines, accessModel } = require("../static/accessmodel.js");
 const { dropsRow } = require("../static/steerrail.js");
@@ -117,8 +117,9 @@ test("libProblems: more than one bound token of the provider asks for a choice",
   const two = proj({ tokens: ["sentry-prod", "sentry-dev"] });
   assert.deepStrictEqual(libProblems(SENTRY, two, TMETA), [{ code: "token_choice", text: "This project has more than one Sentry token. Choose one." }]);
   assert.deepStrictEqual(libProblems(SENTRY, Object.assign({}, two, { token: "sentry-dev" }), TMETA), []);
-  // a saved choice the project no longer binds is a missing token, never a silent pick
-  assert.deepStrictEqual(libProblems(SENTRY, Object.assign({}, proj({ tokens: ["sentry-prod"] }), { token: "sentry-dev" }), TMETA).map((p) => p.code), ["credential"]);
+  // a saved choice the project no longer binds is never a silent pick: with one token of the provider left the user chooses again
+  assert.deepStrictEqual(libProblems(SENTRY, Object.assign({}, proj({ tokens: ["sentry-prod"] }), { token: "sentry-dev" }), TMETA), [{ code: "token_choice", text: "The chosen Sentry token is no longer in this project. Choose one." }]);
+  assert.deepStrictEqual(libProblems(SENTRY, Object.assign({}, proj({ tokens: [] }), { token: "sentry-dev" }), TMETA).map((p) => p.code), ["credential"], "no token of the provider: Add access");
   assert.deepStrictEqual(libProblems(SENTRY, Object.assign({}, proj({ tokens: ["sentry-prod"] }), { token: "sentry-prod" }), TMETA), []);
   assert.strictEqual(LIB_TOKEN_LABEL, "Token");
   assert.strictEqual(LIB_TOKEN_CHOICE_PROBLEM("Sentry"), "This project has more than one Sentry token. Choose one.");
@@ -268,4 +269,15 @@ test("dropsRow: a coded skill drop reads in mcpLineText's words, grouped with th
 test("dropsRow: a skill drop with no code is the old grouped text; a skill and an MCP drop sharing a reason stay apart", () => {
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [SKILL_IMAGE] }).v, "x \u2014 not available in this box");
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "skill", name: "a", reason: "r" }, { kind: "skill", name: "b", reason: "r" }] }).v, "a, b \u2014 r");
+});
+
+test("libProblems: stale saved token, by how many tokens of the provider are bound", () => {
+  const stale = (tokens) => Object.assign({}, proj({ tokens }), { token: "sentry-old" });
+  assert.strictEqual(LIB_TOKEN_STALE_PROBLEM("Sentry"), "The chosen Sentry token is no longer in this project. Choose one.");
+  assert.deepStrictEqual(libProblems(SENTRY, stale(["sentry-prod"]), TMETA), [{ code: "token_choice", text: "The chosen Sentry token is no longer in this project. Choose one." }], "one candidate: the stale line");
+  assert.deepStrictEqual(libProblems(SENTRY, stale(["sentry-prod", "sentry-dev"]), TMETA), [{ code: "token_choice", text: "This project has more than one Sentry token. Choose one." }], "two or more: the R4 line");
+  assert.deepStrictEqual(libProblems(SENTRY, stale([]), TMETA).map((p) => p.code), ["credential"], "none: credential as before");
+  assert.deepStrictEqual(libProblems(SENTRY, proj({ tokens: ["sentry-prod"] }), TMETA), [], "no saved choice and one token: that token is used");
+  // The phone shows the line only (no select, no action).
+  assert.strictEqual(libPhoneProblemText(libProblems(SENTRY, stale(["sentry-prod"]), TMETA)[0]), "The chosen Sentry token is no longer in this project. Choose one.");
 });

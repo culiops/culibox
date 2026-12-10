@@ -636,3 +636,38 @@ test("D3a: a pick the library lacks counts as needing attention and its name sti
   await tick();
   assert.deepStrictEqual(arows(block(t, "library")), [["Skills", "pre-flight", []]]);
 });
+
+test("a saved token that is no longer bound: with one token left the select shows (to choose again), with none it does not", async () => {
+  const withDoc = (tokens, token) => ({ docs: { "infra-prod": doc({ tokens, library: [{ kind: "mcp", name: "sentry", token }] }) }, profiles: [row({ tokens })] });
+  // One sentry token bound, the saved choice is another: the stale line, no link, and a select to choose again.
+  const t = await openEdit(withDoc(["grafana", "sentry-a"], "sentry-gone"));
+  let e = entOf(t, "sentry");
+  assert.deepStrictEqual(texts(e, "lib-need"), ["The chosen Sentry token is no longer in this project. Choose one."]);
+  assert.strictEqual(e.all((n) => n.tag === "button").length, 0);
+  const sel = e.all((n) => n.tag === "select")[0];
+  assert.ok(sel, "the select is there");
+  assert.strictEqual(sel.value, "", "the stale choice is not shown as a pick");
+  assert.deepStrictEqual(sel.children.filter((o) => o.value !== "").map((o) => o.value), ["sentry-a"]);
+  sel.value = "sentry-a";
+  sel.onchange();
+  e = entOf(t, "sentry");
+  assert.deepStrictEqual(texts(e, "lib-need"), []);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "sentry", token: "sentry-a" }]);
+  // Two bound, a stale choice: the R4 line and the select.
+  const two = await openEdit(withDoc(["grafana", "sentry-a", "sentry-b"], "sentry-gone"));
+  assert.deepStrictEqual(texts(entOf(two, "sentry"), "lib-need"), ["This project has more than one Sentry token. Choose one."]);
+  assert.strictEqual(entOf(two, "sentry").all((n) => n.tag === "select").length, 1);
+  // None bound: Add access, no select.
+  const none = await openEdit(withDoc(["grafana"], "sentry-gone"));
+  assert.deepStrictEqual(texts(entOf(none, "sentry"), "lib-need"), ["Needs a Sentry token in this project. Add access"]);
+  assert.strictEqual(entOf(none, "sentry").all((n) => n.tag === "select").length, 0);
+  // One bound and a valid saved choice, or none saved: nothing to choose.
+  const ok = await openEdit(withDoc(["grafana", "sentry-a"], "sentry-a"));
+  assert.strictEqual(entOf(ok, "sentry").all((n) => n.tag === "select").length, 0);
+});
+
+test("the read view counts a pick with a stale token choice as needing attention", async () => {
+  const t = await show({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a"], library: [{ kind: "mcp", name: "sentry", token: "sentry-gone" }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a"] })] });
+  assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "sentry", ["1 needs attention"]]]);
+});

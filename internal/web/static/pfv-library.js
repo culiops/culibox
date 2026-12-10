@@ -200,7 +200,8 @@ function pflEntry(rec, c, e, row, off) {
     ent.append(line);
   }
   const cands = pflCands(e, c);
-  if (cands.length > 1) ent.append(pflTokenSelect(rec, e, pick, cands));
+  // The select: two or more tokens of the provider are bound, or the saved choice is no longer bound while one is (to choose again).
+  if (cands.length > 1 || (cands.length === 1 && typeof pick.token === "string" && pick.token !== "" && !cands.includes(pick.token))) ent.append(pflTokenSelect(rec, e, pick, cands));
   return ent;
 }
 

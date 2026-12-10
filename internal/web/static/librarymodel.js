@@ -11,6 +11,8 @@
 // Q3: more than one token of a provider is bound and none is chosen.
 const LIB_TOKEN_LABEL = "Token";
 const LIB_TOKEN_CHOICE_PROBLEM = (label) => "This project has more than one " + label + " token. Choose one.";
+// Q3: a saved choice whose token the project no longer binds, while another token of the provider is bound (never a silent pick).
+const LIB_TOKEN_STALE_PROBLEM = (label) => "The chosen " + label + " token is no longer in this project. Choose one.";
 
 const LIB_FROM_SHIPPED = "CuliBox";
 const LIB_FROM_ADDED = "Added by you";
@@ -160,11 +162,11 @@ function libProblems(entry, draft, tokensMeta) {
     const cands = meta.filter((t) => t && t.provider === provider && bound.includes(t.name)).map((t) => t.name);
     const chosen = libStr(p.token);
     const needs = { code: "credential", text: libNeedsToken(label), action: LIB_ACTION_CREDENTIAL };
-    // A saved choice that is no longer bound: one candidate left is used as is; several are a choice to make again.
+    // A saved choice that is no longer bound while a token of the provider is: the user chooses again, never a silent pick.
     if (chosen !== "" && cands.includes(chosen)) return [];
-    if (cands.length === 1) return chosen === "" ? [] : [needs];
-    if (cands.length > 1) return [{ code: "token_choice", text: LIB_TOKEN_CHOICE_PROBLEM(label) }];
-    return [needs];
+    if (cands.length === 0) return [needs];
+    if (cands.length === 1) return chosen === "" ? [] : [{ code: "token_choice", text: LIB_TOKEN_STALE_PROBLEM(label) }];
+    return [{ code: "token_choice", text: LIB_TOKEN_CHOICE_PROBLEM(label) }];
   }
   if (src.type === "url") {
     const host = libStr(src.host) || libUrlHost(src.url);
@@ -185,6 +187,6 @@ function libPhoneProblemText(p) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
-    LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM,
+    LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_PROBLEM,
   };
 }
