@@ -44,6 +44,9 @@ const (
 	reasonCaseClash  = "it contains two files whose names differ only in capital letters"
 	reasonAttributes = "it contains a .gitattributes file"
 	reasonGitRefused = "it contains a file or folder name that git does not allow"
+	// reasonCommit is for a browse address whose ref is a commit id
+	// (controller ruling on Q13 for 1a).
+	reasonCommit = "it names a commit, not a branch or a tag"
 )
 
 // Limits bound one check of a skill repository.
@@ -423,9 +426,11 @@ func (r *fetchRun) pickRef(ctx context.Context, a Address) (refPick, error) {
 
 // browseRef splits a browse address's remainder ("<ref>/<path>") at its
 // longest prefix that is a branch or a tag (a branch first, as the host's
-// tree page does). A remainder that starts with no ref finds no skill: a
-// commit id is not fetched, since a host such as github.com serves any
-// commit of a fork network through the parent's address.
+// tree page does). A remainder whose first part is a full commit id (and no
+// branch or tag) is refused, never fetched: a host such as github.com serves
+// any commit of a fork network through the parent's address, so its content
+// could show under the wrong repository's name. Any other remainder that
+// starts with no ref finds no skill.
 func browseRef(rem string, heads, tags []remoteRef) (refPick, error) {
 	find := func(refs []remoteRef, prefix, name string) (remoteRef, bool) {
 		for _, x := range refs {
@@ -443,6 +448,9 @@ func browseRef(rem string, heads, tags []remoteRef) (refPick, error) {
 		if t, ok := find(tags, "refs/tags/", name); ok {
 			return refPick{ref: t.name, sha: t.sha, tag: name, path: folder, follows: Follows{Kind: "ref", Name: name}}, nil
 		}
+	}
+	if first, _, _ := strings.Cut(rem, "/"); commitRE.MatchString(strings.ToLower(first)) {
+		return refPick{}, refuseUnsafe(reasonCommit)
 	}
 	return refPick{}, refuseNoSkill()
 }

@@ -291,6 +291,37 @@ func TestFetchBrowseRefWithSlash(t *testing.T) {
 	wantFetchRefusal(t, f, err, "no_skill", NoSkillText)
 }
 
+// A browse address whose ref is a commit id is refused with its own reason
+// (controller ruling): github.com serves any commit of a fork network through
+// the parent's address, so its content could show under the wrong name. A
+// branch whose name looks like a commit id is still a branch.
+func TestFetchRefusesBrowseCommit(t *testing.T) {
+	fx := newFixture(t, "main")
+	fx.write("skills/a/SKILL.md", skillMD("a", "x"), 0o644)
+	c := fx.commit("one")
+	f := newFetcher(t, fx)
+	for _, ref := range []string{c, strings.ToUpper(c)} {
+		a := Address{Raw: "https://github.com/o/r/tree/" + ref + "/skills/a", Host: "github.com",
+			Repo: "https://github.com/o/r", Browse: true, Ref: ref, Path: "skills/a"}
+		_, err := f.Skills(context.Background(), a)
+		wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(reasonCommit))
+		if want := "CuliBox did not add this: it names a commit, not a branch or a tag."; err.Error() != want {
+			t.Fatalf("text %q, want %q", err.Error(), want)
+		}
+	}
+
+	fx.git("branch", c)
+	a := Address{Raw: "https://github.com/o/r/tree/" + c + "/skills/a", Host: "github.com",
+		Repo: "https://github.com/o/r", Browse: true, Ref: c, Path: "skills/a"}
+	found, err := f.Skills(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.Follows != (Follows{Kind: "ref", Name: c}) {
+		t.Fatalf("follows %+v, want the branch named %s", found.Follows, c)
+	}
+}
+
 func TestFetchRefusesSymlink(t *testing.T) {
 	t.Run("link in a skill", func(t *testing.T) {
 		fx := newFixture(t, "main")
