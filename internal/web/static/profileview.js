@@ -252,10 +252,6 @@ function pfvAgentBlock(view, doc, a, edit, defs, host, accounts, boxLogin) {
   return b;
 }
 
-// The desktop row for a branch over the 512 MiB cap: neither Bring work home now nor a fetch can take it, so it names no action
-// of theirs (the phone's Settings form keeps notHomeFix's text).
-const PFV_TOO_LARGE_FIX = "Too large to bring home (over 512 MiB). Make the branch smaller in the box, then try again.";
-
 // pfvWorkspaceBlock: the folder the sessions work in. A private copy lists the
 // folder it copies, where the copy lives and, as today's profile form does, the
 // branches that did not come home with their reason and fix.
@@ -295,7 +291,7 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
       const act = action(b);
       rows.push(pfvRow("Not home", b.branch || "", {
         sub: b.detail || "", scope: reason(b), act, cmd: command(name, nh.base, b),
-        fix: act === "bringhome" ? "" : b.reason === "too-large" ? PFV_TOO_LARGE_FIX : fix(name, nh.base, b),
+        fix: act === "bringhome" ? "" : fix(name, nh.base, b),
       }));
     }
     const label = pfvDep("notHomeLabel", "./workhome.js")(nh);

@@ -118,7 +118,36 @@ test("vmfolder is off without vm folders", async () => {
   assert.deepStrictEqual(off.log.calls, []);
   const on = page();
   assert.strictEqual(await on.ctx.openSafetyHome("vmfolder", { path: "/x", from: "spawn" }), true);
-  assert.deepStrictEqual(on.log.calls, [["openSettings", "vmfolders"], ["openVMFoldersAdd", "/x", "rw", "spawn"]]);
+  assert.deepStrictEqual(on.log.calls, [["openSettings", "vmfolders"], ["openVMFoldersAdd", "/x", "rw", "spawn"]], "Settings is opened here, then the add card");
+});
+
+// The reviewer's probe: #vmfolders is only ever hidden by selectSettingsTab and stays un-hidden after Settings is closed, so
+// openVMFoldersAdd (which opens Settings only for a hidden panel) would build the card inside a closed dialog. Settings is opened here.
+test("vmfolder with a path always opens Settings first, even when #vmfolders is still un-hidden from an earlier visit", async () => {
+  for (const hidden of [false, true]) {
+    const pg = page();
+    pg.byId.vmfolders = Object.assign(new Node("div", pg.doc), { hidden });
+    assert.strictEqual(await pg.ctx.openSafetyHome("vmfolder", { path: "/x", from: "spawn" }), true, "hidden=" + hidden);
+    assert.deepStrictEqual(pg.log.calls, [["openSettings", "vmfolders"], ["openVMFoldersAdd", "/x", "rw", "spawn"]], "hidden=" + hidden);
+  }
+});
+
+test("vmfolder with a path waits for the unsaved-changes answer (Discard opens, Keep editing opens nothing), panel un-hidden or not", async () => {
+  for (const hidden of [false, true]) {
+    let answer;
+    const pg = page({ settingsLeave: () => new Promise((r) => { answer = r; }) });
+    pg.byId.vmfolders = Object.assign(new Node("div", pg.doc), { hidden });
+    const done = pg.ctx.openSafetyHome("vmfolder", { path: "/x", from: "spawn" });
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(pg.log.calls, [], "nothing opens while the question is open (hidden=" + hidden + ")");
+    answer(true);
+    assert.strictEqual(await done, true);
+    assert.deepStrictEqual(pg.log.calls, [["openSettings", "vmfolders"], ["openVMFoldersAdd", "/x", "rw", "spawn"]]);
+    const keep = page({ settingsLeave: async () => false });
+    keep.byId.vmfolders = Object.assign(new Node("div", keep.doc), { hidden });
+    assert.strictEqual(await keep.ctx.openSafetyHome("vmfolder", { path: "/x" }), false);
+    assert.deepStrictEqual(keep.log.calls, [], "keep editing: nothing opens");
+  }
 });
 
 test("vmfolder without a path only opens the section", async () => {
@@ -160,12 +189,28 @@ test("unknown state or throwing helper resolves false", async () => {
   assert.strictEqual(await pg.ctx.openSafetyHome("flagged"), false);
 });
 
-test("safetyHomeLink inside an ask closes it as cancel first", async () => {
+// askFake: a dialog like the real one: close(v) sets returnValue and fires "close" as a LATER task (the browser queues the event).
+function askFake(pg, order) {
+  const ask = new Node("dialog", pg.doc);
+  const ls = [];
+  ask.open = true;
+  ask.addEventListener = (t, fn, o) => { if (t === "close") ls.push([fn, !!(o && o.once)]); };
+  ask.close = (v) => {
+    order.push("close:" + v);
+    ask.open = false;
+    setImmediate(() => {
+      order.push("event");
+      for (const l of ls.slice()) { if (l[1]) ls.splice(ls.indexOf(l), 1); l[0](); }
+    });
+  };
+  pg.byId["ask-modal"] = ask;
+  return ask;
+}
+
+test("safetyHomeLink inside an ask closes it as cancel first, and opens the home only after the close event", async () => {
   const pg = page();
   const order = [];
-  const ask = new Node("dialog", pg.doc);
-  ask.close = (v) => { order.push("close:" + v); };
-  pg.byId["ask-modal"] = ask;
+  askFake(pg, order);
   pg.ctx.openHandback = () => { order.push("open"); };
   const b = pg.ctx.safetyHomeLink("see", "flagged", { sel: {} }, { inAsk: true, cls: "x", title: "t" });
   assert.strictEqual(b.tag, "button");
@@ -173,9 +218,23 @@ test("safetyHomeLink inside an ask closes it as cancel first", async () => {
   assert.strictEqual(b.title, "t");
   let stopped = false;
   b.onclick({ stopPropagation() { stopped = true; } });
+  assert.deepStrictEqual(order, ["close:cancel"], "the opener has not run before the close event");
+  await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(stopped, true);
-  assert.deepStrictEqual(order, ["close:cancel", "open"]);
+  assert.deepStrictEqual(order, ["close:cancel", "event", "open"]);
+});
+
+test("an in-ask link whose dialog is already closed opens the home at once", async () => {
+  const pg = page();
+  const order = [];
+  const ask = askFake(pg, order);
+  ask.open = false;
+  pg.ctx.openHandback = () => { order.push("open"); };
+  pg.ctx.safetyHomeLink("see", "flagged", { sel: {} }, { inAsk: true }).onclick({});
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(order, ["open"], "no close, no wait for an event that never comes");
 });
 
 test("safetyHomeLink label with markup is text", () => {

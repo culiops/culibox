@@ -44,7 +44,7 @@ func TestSuggestCopyDir(t *testing.T) {
 func TestWriteSpawnErrNeedsCopy(t *testing.T) {
 	rec := httptest.NewRecorder()
 	err := &box.NeedsCopyError{Repo: "/h/code/app", Inside: true, LFS: true}
-	writeSpawnErr(rec, nil, "work", "/h", err)
+	writeSpawnErr(rec, cookieReq(), nil, "work", "/h", err)
 	var b map[string]any
 	if e := json.Unmarshal(rec.Body.Bytes(), &b); e != nil {
 		t.Fatal(e)
@@ -327,7 +327,7 @@ func TestWriteSpawnErrNeedsCopyFlagsTheHomeRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, nil, "work", link, &box.NeedsCopyError{Repo: real, Inside: true})
+	writeSpawnErr(rec, cookieReq(), nil, "work", link, &box.NeedsCopyError{Repo: real, Inside: true})
 	var b map[string]any
 	if e := json.Unmarshal(rec.Body.Bytes(), &b); e != nil {
 		t.Fatal(e)
@@ -632,7 +632,7 @@ func mainRepoFixture(t *testing.T, mainRel, wtRel string) (main, wt string) {
 func needsCopyBody(t *testing.T, err error) map[string]any {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, nil, "work", "/h", err)
+	writeSpawnErr(rec, cookieReq(), nil, "work", "/h", err)
 	var b map[string]any
 	if e := json.Unmarshal(rec.Body.Bytes(), &b); e != nil {
 		t.Fatal(e)

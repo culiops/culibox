@@ -120,6 +120,7 @@ const WHY_FIELD = "the JSON field or an internal source tag, never shown";
 const WHY_AWS = "the AWS CLI's own profile (the AWS config file), not a CuliBox profile";
 const WHY_CMD = "a command line or placeholder the user pastes, naming the culibox CLI's profile argument or the AWS CLI's flag";
 const ALLOW = [
+  ["spawnform.js", "#dockers-seccomp-profile", "the anchor of Docker's own seccomp profile heading in docs/STORE.md: Docker's word, in a link"],
   ["accesstab.js", "/api/profiles/", WHY_API],
   ["analytics.js", /^profile$/, WHY_FIELD],
   ["analytics.js", "box \u00b7 {profile}", "the {profile} placeholder of the usage label template, filled from the row's profile field"],
@@ -139,6 +140,7 @@ const ALLOW = [
   ["credentials.js", "Not an SSO profile", WHY_AWS],
   ["credentials.js", "SSO profile incomplete", WHY_AWS],
   ["credentials.js", "Profile not found", WHY_AWS],
+  ["credentials.js", "the identity of AWS profile ", WHY_AWS],
   ["credentials.js", "source_profile in config.json", WHY_AWS],
   ["credentials.js", "Change profile", WHY_AWS],
   ["credentials.js", "This profile can't list roles", WHY_AWS],

@@ -391,6 +391,17 @@ test("dropsRow: each coded mcp line reads as mcpLineText does, and the row carri
   assert.strictEqual(row.wrap, true);
 });
 
+test("dropsRow: a host the session's project lists since it began reads allowed now, as on the Access tab (#424)", () => {
+  const coded = { kind: "mcp", name: "kb", reason: "r", host: "mcp.example-kb.com", code: "not_allowed" };
+  const keep = globalThis.profiles;
+  globalThis.profiles = [{ name: "other", egress_allow: [] }, { name: "work", egress_allow: ["*.example-kb.com"] }];
+  try {
+    assert.strictEqual(dropsRow({ id: "s1", agent: "work", bundle_drops: [coded] }).v, "kb \u2014 mcp.example-kb.com is allowed now; back in the next session");
+    assert.strictEqual(dropsRow({ id: "s1", agent: "other", bundle_drops: [coded] }).v, "kb \u2014 mcp.example-kb.com is not allowed");
+    assert.strictEqual(dropsRow({ id: "s1", agent: "gone", bundle_drops: [coded] }).v, "kb \u2014 mcp.example-kb.com is not allowed", "a deleted project");
+  } finally { if (keep === undefined) delete globalThis.profiles; else globalThis.profiles = keep; }
+});
+
 test("dropsRow: drops that are not coded mcp lines keep today's row and get no link (#424)", () => {
   const s = { id: "s1", bundle_drops: [drop("settings", "hooks", "r1"), drop("mcp", "stdio", "command x does not exist inside the box image"), drop("skill", "a", "r2")] };
   assert.deepStrictEqual(dropsRow(s), { k: "left out", v: "hooks \u2014 r1; stdio \u2014 command x does not exist inside the box image; a \u2014 r2", wrap: true });
@@ -399,7 +410,7 @@ test("dropsRow: drops that are not coded mcp lines keep today's row and get no l
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [coded, drop("skill", "a", "r2")] }).home.ctx.sid, "s1");
 });
 
-test("kvRow with a home: the row ends with the safety-home button for that state; a host name with markup stays text (#424)", () => {
+test("kvRow with a home: the value ends with the safety-home button for that state; a host name with markup stays text (#424)", () => {
   const { Node, Text } = require("./fakedom.js");
   const doc = {};
   doc.createElement = (t) => new Node(t, doc);
@@ -410,8 +421,8 @@ test("kvRow with a home: the row ends with the safety-home button for that state
     const evil = "<img src=x onerror=1>";
     const row = dropsRow({ id: "s9", bundle_drops: [{ kind: "mcp", name: "'" + evil + "'", reason: "r", host: evil, code: "not_allowed" }] });
     const el = kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home);
-    assert.strictEqual(el.children.length, 3, "key, value, link");
-    const link = el.children[2];
+    assert.strictEqual(el.children.length, 2, "key and value: the link is inside the value, so the row keeps label beside value");
+    const link = el.children[1].children[el.children[1].children.length - 1];
     assert.strictEqual(link.tag, "button");
     assert.strictEqual(link.textContent, "Open Access");
     assert.ok(link.className.split(/\s+/).includes("safety-home"));
@@ -665,6 +676,45 @@ test("guardRow: null without dropped guards; otherwise a wrapping warn row namin
     "Replaced on the host while this box runs, so no longer read-only in it: CLAUDE.md, .mcp.json. An agent here can change them. End this box's sessions to get a fresh box.");
 });
 
+test("guardRow: a boxed session's row also carries the End this box's sessions… control; a Host session's does not (#425)", () => {
+  assert.deepStrictEqual(guardRow({ box: "ab-box-0123", guard_dropped: ["CLAUDE.md"] }).end, { label: "End this box's sessions…", box: "ab-box-0123" });
+  assert.strictEqual(guardRow({ guard_dropped: ["CLAUDE.md"] }).end, undefined);
+  assert.strictEqual(guardRow({ box: "", guard_dropped: ["CLAUDE.md"] }).end, undefined);
+  assert.strictEqual("end" in guardRow({ guard_dropped: ["CLAUDE.md"] }), false, "the row without a box is exactly what it was");
+});
+
+test("kvRow with an end control: a button after the value that hands the box name to the page's confirm; none without (#425)", () => {
+  const { Node, Text } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const keep = globalThis.document, keepEnd = globalThis.endBoxSessions;
+  globalThis.document = doc;
+  const calls = [];
+  globalThis.endBoxSessions = (b) => calls.push(b);
+  try {
+    const row = guardRow({ box: "ab-box-0123", guard_dropped: ["<img src=x onerror=1>"] });
+    const el = kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home, row.end);
+    // Placed like the #424 home link: inside the value, under its words, so the row stays label beside value.
+    assert.strictEqual(el.children.length, 2, "key, value");
+    const val = el.children[1];
+    const b = val.children[val.children.length - 1];
+    assert.strictEqual(b.tag, "button");
+    assert.strictEqual(b.textContent, "End this box's sessions…");
+    assert.ok(b.className.split(/\s+/).includes("btn"));
+    assert.ok(b.className.split(/\s+/).includes("kv-home"), "the safety-home link's look and place");
+    assert.ok(!el.className.split(/\s+/).includes("has-home"), "no row-level wrap class (#424 removed it)");
+    b.onclick({});
+    assert.deepStrictEqual(calls, ["ab-box-0123"]);
+    const all = (n, out = []) => { out.push(n); n.children.forEach((c) => all(c, out)); return out; };
+    assert.ok(!all(el).some((n) => n.tag === "img"));
+    assert.strictEqual(kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home).children.length, 2, "no end: the two spans");
+  } finally {
+    if (keep === undefined) delete globalThis.document; else globalThis.document = keep;
+    if (keepEnd === undefined) delete globalThis.endBoxSessions; else globalThis.endBoxSessions = keepEnd;
+  }
+});
+
 test("guardRow: the row sits in the rail's extra rows (#400)", () => {
   const rail = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/steerrail.js"), "utf8");
   assert.match(rail, /lockedRow\(s\), guardRow\(s\), cloneRow\(s\)\]/);
@@ -677,4 +727,32 @@ test("hostOwnLoginRow: host only, the kinds as text (#375)", () => {
   assert.equal(hostOwnLoginRow({ runtime: "box", host_own_login: ["github"] }), null);
   assert.equal(hostOwnLoginRow({ runtime: "host" }), null);
   assert.equal(hostOwnLoginRow(null), null);
+});
+
+test("kvRow without safetyhome.js (no global and no require, as in a browser where it failed to load): the row draws, with no link and no throw", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const { Node: FakeNode } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new FakeNode(t, doc);
+  doc.createTextNode = (t) => { const x = new FakeNode("#text", doc); x.own = String(t); return x; };
+  const ctx = vm.createContext({ document: doc });
+  new vm.Script(fs.readFileSync(require("node:path").join(__dirname, "..", "static", "steerrail.js"), "utf8"), { filename: "steerrail.js" }).runInContext(ctx);
+  const find = (n, cls) => (n.className && String(n.className).includes(cls) ? [n] : []).concat(...(n.children || []).map((c) => find(c, cls)));
+  const row = ctx.kvRow("left out", "kb is not allowed", true, undefined, "", undefined, { label: "Open Access", state: "mcp", ctx: { sid: "s1" } });
+  assert.strictEqual(row.children.length, 2, "the label and the value, as ever");
+  assert.strictEqual(row.children[1].textContent, "kb is not allowed");
+  assert.strictEqual(find(row, "kv-home").length, 0);
+});
+
+test("dropsRow: a coded mcp drop with no name is skipped, never shown as undefined (#424)", () => {
+  const coded = { kind: "mcp", reason: "r", host: "h.example.com", code: "http" };
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [coded] }), null, "only nameless coded drops: no row");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "", code: "http", reason: "r" }] }), null);
+  const row = dropsRow({ id: "s1", bundle_drops: [coded, drop("skill", "a", "r2")] });
+  assert.strictEqual(row.v, "a — r2");
+  assert.ok(!/undefined/.test(row.v));
+  assert.strictEqual(row.home, undefined, "no coded line drawn, so no link");
+  const named = dropsRow({ id: "s1", bundle_drops: [coded, Object.assign({}, coded, { name: "kb" })] });
+  assert.ok(named.v.startsWith("kb") && !/undefined/.test(named.v));
 });

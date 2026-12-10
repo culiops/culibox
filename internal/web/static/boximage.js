@@ -81,6 +81,7 @@ function biWantRows(r) {
 // A dismissal does not count: the link brings a dismissed banner back.
 function biBannerAction(r) {
   const model = typeof imageBannerModel === "function" ? imageBannerModel : require("./imagebanner.js").imageBannerModel;
+  // imageBannerModel(report, job, dismissedWant, closedJobId, lost): no job, nothing dismissed or closed, contact not lost.
   const m = model(r, null, null, null, false);
   return !!m && m.kind === "update" && m.explicit !== true;
 }
@@ -167,8 +168,8 @@ function biRow(row) {
   div.appendChild(biEl("span", "bi-l", row.label));
   const val = biEl("span", "bi-v");
   if (row.home) {
-    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
-    val.appendChild(link(row.home.label, row.home.state, row.home.ctx, { title: "Open the box image banner" }));
+    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof module !== "undefined" && module.exports ? require("./safetyhome.js").safetyHomeLink : null;
+    if (link) val.appendChild(link(row.home.label, row.home.state, row.home.ctx, { title: "Open the box image banner" }));
   } else {
     val.appendChild(biValue(row));
   }

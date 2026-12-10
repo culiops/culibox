@@ -3370,10 +3370,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			if errors.Is(err, box.ErrUnboxableWorkspace) || errors.Is(err, box.ErrBoxUnavailable) || errors.Is(err, box.ErrWorkspaceHeld) {
 				return nil, err
 			}
-			// Name the way out: a silent failure here is what makes people
-			// disable containment entirely.
-			return nil, fmt.Errorf("session: starting box for %q: %w (spawn with runtime %q to run on the host instead)",
-				spec.Cwd, err, config.RuntimeHost)
+			// The cause only, no way out: this text reaches the page's start-failed dialog (#425), whose one
+			// step is Report it. A hint to start on Host would be a second step, push the user off
+			// containment, and be wrong for a clone.
+			return nil, fmt.Errorf("session: starting box for %q: %w", spec.Cwd, err)
 		}
 		if heldBrokerBox != "" && name != heldBrokerBox {
 			// Fail closed: the socket mounted into this box was prepared for another

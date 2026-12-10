@@ -578,3 +578,29 @@ test("footer link buttons are inline-flex nowrap with a 6px glyph gap, and the r
   assert.match(css, /@container \(max-width: 239px\) \{ #side-foot \.side-links \.ui-icon \{ display: none; \} \}/);
   assert.match(rule("#side-foot .side-links button[hidden]"), /display: none;/);
 });
+
+// The real chain, not a stubbed sessionNotHomeLine: paintCompactRow -> notHomeRowLine -> sessionNotHomeLine -> workhome.js. The line comes
+// from the session's own return (return.not_home is a LIST of {branch, reason, ...}, not a count) or, with no return that ran, from the
+// project's not_home view ({branches: [...]}) found by s.agent in `profiles`; it needs s.clone_of and a row that is not nested.
+test("a clone row's not-home line is drawn from a session's return.not_home or its project's not_home, through the real helpers (#424)", () => {
+  const nh = [{ branch: "feat", reason: "not-ff" }, { branch: "old", reason: "checked-out" }];
+  const real = {
+    sessionNotHomeLine: (s) => WH.sessionNotHome(s, real.profiles.find((x) => x.name === s.agent)),
+    profiles: [], wmCopyLine: () => "Private copy of ~/x",
+  };
+  const draw = (s, profiles, nested) => { real.profiles = profiles || []; return paintRow(s, { nested, ctx: Object.assign({}, real) }); };
+  const base = { id: "c", name: "c", clone_of: "/r", agent: "proj" };
+  const own = draw({ ...base, return: { not_home: nh } });
+  assert.equal(nhLine(own).textContent, "2 branches not home", "the session's own return");
+  assert.match(nhLine(own).className, /\bnh-line\b/);
+  const prof = draw(base, [{ name: "proj", not_home: { branches: nh, uncommitted: 3 } }]);
+  assert.equal(nhLine(prof).textContent, "2 branches not home · 3 files not committed", "the project's view when no return ran");
+  const skipped = draw({ ...base, return: { skipped: true, not_home: [] } }, [{ name: "proj", not_home: { branches: nh } }]);
+  assert.equal(nhLine(skipped).textContent, "2 branches not home", "a skipped return does not hide the project's state");
+  assert.ok(prof.li.title.split("\n").includes(nhLine(prof).textContent));
+  // What draws nothing: no clone_of, a nested shell, a profile the page does not list, a return whose not_home is not a list.
+  assert.equal(nhLine(draw({ ...base, clone_of: "" }, [{ name: "proj", not_home: { branches: nh } }])), undefined);
+  assert.equal(nhLine(draw({ ...base, return: { not_home: nh } }, [], true)), undefined, "nested");
+  assert.equal(nhLine(draw(base, [{ name: "other", not_home: { branches: nh } }])), undefined, "agent does not match a listed project");
+  assert.equal(nhLine(draw({ ...base, return: { not_home: 2 } })), undefined, "a count is not a list of branches");
+});

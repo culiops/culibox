@@ -77,16 +77,37 @@ test("fix: each reason, with and without -base", () => {
   assert.strictEqual(f("master", "off"), "`culibox clone fetch -base master work feat`");
   assert.strictEqual(f("main", "not-ff"), "`culibox clone fetch work feat` overwrites box/feat");
   assert.strictEqual(f("master", "not-ff"), "`culibox clone fetch -base master work feat` overwrites box/feat");
-  assert.strictEqual(f("main", "checked-out"), "switch your repo off box/feat; it comes home at the next exit or spawn");
   assert.strictEqual(f("main", "refused"),
     "rebase it in the box onto origin/main; or, after checking it, `culibox clone fetch -allow-old-history work feat`");
   assert.strictEqual(f("master", "refused"),
     "rebase it in the box onto origin/master; or, after checking it, `culibox clone fetch -allow-old-history -base master work feat`");
-  assert.strictEqual(f("main", "name"), "rename the branch in the box");
-  for (const reason of ["too-large", "deferred", "failed"]) {
+  for (const reason of ["deferred", "failed"]) {
     assert.strictEqual(f("main", reason), 'use "Bring work home now", or `culibox clone fetch work feat`');
     assert.strictEqual(f("master", reason), 'use "Bring work home now", or `culibox clone fetch -base master work feat`');
   }
+});
+
+test("fix: too-large, checked-out and name say the one thing to do, the same at both widths (#425)", () => {
+  const big = "Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now.";
+  const name = "Rename the branch in the box: letters, digits and . _ / -, starting with a letter or digit.";
+  for (const desktop of [true, false, undefined]) {
+    for (const base of ["main", "master", ""]) {
+      assert.strictEqual(notHomeFix("work", base, { branch: "feat", reason: "too-large" }, desktop), big);
+      assert.strictEqual(notHomeFix("work", base, { branch: "feat", reason: "name" }, desktop), name);
+      assert.strictEqual(notHomeFix("work", base, { branch: "feat", reason: "checked-out", detail: "box/feat is checked out in /home/you/work/k; not moved" }, desktop),
+        "Switch the worktree at /home/you/work/k to another branch, then Bring work home now.");
+    }
+  }
+  assert.ok(!/clone fetch/.test(notHomeFix("work", "main", { branch: "feat", reason: "too-large" }, false)), "the phone no longer offers a fetch that fails again");
+});
+
+test("fix: checked-out reads the path from the detail and falls back to your repo when it does not parse", () => {
+  const f = (detail) => notHomeFix("work", "main", { branch: "feat", reason: "checked-out", detail });
+  assert.strictEqual(f("box/feat is checked out in /a b/c; d; not moved"), "Switch the worktree at /a b/c; d to another branch, then Bring work home now.");
+  assert.strictEqual(f("box/feat is checked out in <img src=x>; not moved"), "Switch the worktree at <img src=x> to another branch, then Bring work home now.", "the path is plain text");
+  const fallback = "Switch your repo to another branch, then Bring work home now.";
+  for (const d of [undefined, null, "", "checked out at /home/you/work/k", "box/feat is checked out in ; not moved", "box/feat is checked out in /x", 7]) assert.strictEqual(f(d), fallback, String(d));
+  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "checked-out" }), fallback);
 });
 
 test("fix: an unknown reason gets the generic fix", () => {
@@ -576,7 +597,12 @@ test("notHomeBring: one button whenever a plain return can bring any branch, a n
   assert.strictEqual(w.notHomeBring(nh("off", "deferred", "not-ff")), true, "the return only fast-forwards: it cannot overwrite the not-ff branch");
   assert.strictEqual(w.notHomeBring(nh("failed", "refused")), true);
   assert.strictEqual(w.notHomeBring(nh("not-ff")), false, "nothing a button could bring");
-  assert.strictEqual(w.notHomeBring(nh("refused", "too-large", "checked-out", "name")), false);
+  assert.strictEqual(w.notHomeBring(nh("refused")), false);
+  for (const r of ["too-large", "checked-out", "name"]) {
+    assert.strictEqual(w.notHomeBring(nh(r)), true, r + ": its fix text ends with Bring work home now, so the button is there");
+    assert.strictEqual(w.notHomeAction({ branch: "b", reason: r }), "", r + ": no button on its own row");
+  }
+  assert.strictEqual(w.notHomeBring(nh("not-ff", "refused", "checked-out")), true);
   assert.strictEqual(w.notHomeBring([]), false);
   assert.strictEqual(w.notHomeBring(null), false);
 });

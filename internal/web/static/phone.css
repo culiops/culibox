@@ -293,6 +293,10 @@
     display: flex; align-items: center; justify-content: flex-start; box-sizing: border-box; width: 100%; min-height: var(--tap); height: auto; padding: 0; border: 0; background: transparent;
     text-align: left; font-family: inherit; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); white-space: normal; overflow-wrap: anywhere;
   }
+  /* The project editor's "N files flagged for your review" button (#346): app.css draws it as a text link with min-height 0, which on the
+     phone left it 17px tall. It keeps that look and gets the 44px floor (the editor's Bring work home now and the merge row's Review are
+     kit .btn-sm buttons, which already take --h-sm = --tap, and nothing in app.css shortens them). */
+  #pf-nothome .pf-flagged { min-height: var(--tap); }
 
   /* --- Task 13: the remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
   /* New session: the name and workspace fields are plain inputs (app.css gives them 32px). */

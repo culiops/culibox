@@ -37,7 +37,7 @@ type nextBody struct {
 func spawnErrBody(t *testing.T, svc SessionService, err error) (int, nextBody) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, svc, "claude", "", err)
+	writeSpawnErr(rec, cookieReq(), svc, "claude", "", err)
 	var b nextBody
 	if e := json.Unmarshal(rec.Body.Bytes(), &b); e != nil {
 		t.Fatalf("body %q: %v", rec.Body, e)

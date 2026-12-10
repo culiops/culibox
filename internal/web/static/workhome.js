@@ -119,11 +119,17 @@ function notHomeCommand(profile, base, nh) {
   }
 }
 
-// notHomeBring: whether the profile page draws one "Bring work home now" for these not-home branches: some
-// branch is one a plain return can bring. The button's return only fast-forwards (the server never overwrites a
-// host box/<branch>), so a not-ff branch beside it stays not home and keeps its typed command.
+// notHomeBring: whether the page draws one "Bring work home now" for these not-home branches: some branch is
+// one a plain return can bring, or one whose fix text ends "then Bring work home now" (too-large, checked-out,
+// name: after the person acts a plain fast-forward return is the next step, and the server decides again, so the
+// same reason comes back if nothing changed). The button's return only fast-forwards (the server never overwrites
+// a host box/<branch>), so a not-ff branch beside it stays not home and keeps its typed command. Those three have
+// no button of their own row (notHomeAction ""): the one button is the page's.
 function notHomeBring(branches) {
-  return (Array.isArray(branches) ? branches : []).some((b) => notHomeAction(b) === "bringhome");
+  return (Array.isArray(branches) ? branches : []).some((b) => {
+    const r = b && b.reason;
+    return notHomeAction(b) === "bringhome" || r === "too-large" || r === "checked-out" || r === "name";
+  });
 }
 
 // notHomeNotFF: the branches of session s's private copy whose box/<branch> the host has moved on (reason not-ff),
@@ -182,18 +188,31 @@ function notHomeOverwriteAsk(branches) {
   };
 }
 
-// notHomeFix: the action for nh's reason. Commands are backticked; -base is
-// shown only when the base is not main (an empty base means main).
-function notHomeFix(profile, base, nh, desktop) {
+// checkedOutPath: the worktree path in a checked-out entry's detail, "box/<b> is checked out in <path>; not
+// moved" (internal/clone refuseCheckedOut); "" when the detail is not that shape.
+function checkedOutPath(detail) {
+  const m = typeof detail === "string" ? /^box\/\S* is checked out in (.+); not moved$/.exec(detail) : null;
+  return m ? m[1] : "";
+}
+
+// notHomeFix: the action for nh's reason, the same at every width. Commands are backticked; -base is
+// shown only when the base is not main (an empty base means main). The too-large, checked-out and name texts
+// are what the person does: neither Bring work home now nor a fetch can move such a branch, and CuliBox does
+// not switch a branch in your repo (that is your work tree). The detail's path is plain text for the caller.
+function notHomeFix(profile, base, nh) {
   const branch = (nh && nh.branch) || "";
   const pull = "`" + notHomeFetch(profile, base, branch, "") + "`";
   switch (nh && nh.reason) {
     case "off": return pull;
     case "not-ff": return pull + " overwrites box/" + branch;
-    case "checked-out": return "switch your repo off box/" + branch + "; it comes home at the next exit or " + (desktop ? "start" : "spawn");
+    case "too-large": return "Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now.";
+    case "checked-out": {
+      const path = checkedOutPath(nh.detail);
+      return (path ? "Switch the worktree at " + path : "Switch your repo") + " to another branch, then Bring work home now.";
+    }
     case "refused":
       return "rebase it in the box onto origin/" + (base || "main") + "; or, after checking it, `" + notHomeCommand(profile, base, nh) + "`";
-    case "name": return "rename the branch in the box";
+    case "name": return "Rename the branch in the box: letters, digits and . _ / -, starting with a letter or digit.";
     default: return 'use "Bring work home now", or ' + pull;
   }
 }

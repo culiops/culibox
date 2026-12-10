@@ -237,18 +237,22 @@ function dropsRow(s, opts) {
   if (!all || !all.length) return null;
   const skip = !!(opts && opts.skipCoded);
   const isCoded = (d) => !!d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "";
-  const drops = skip ? all.filter((d) => !isCoded(d)) : all;
+  // A coded MCP drop with no name has no line to draw (mcpLeftOutLines skips it too): it is left out here, never shown as "undefined".
+  const nameless = (d) => isCoded(d) && (typeof d.name !== "string" || d.name === "");
+  const drops = (skip ? all.filter((d) => !isCoded(d)) : all).filter((d) => !nameless(d));
   if (!drops.length) return null;
   // A coded MCP drop is one line of its own in the Access tab's words (#424: one source, mcpLineText); every other drop is grouped
   // by kind + reason. The coded lines come first-seen with the groups, in the order their drops appear.
-  const mcpLine = typeof mcpLineText === "function" ? mcpLineText : require("./accessmodel.js").mcpLineText;
+  const am = typeof mcpLineText === "function" ? { mcpLineText, accListed } : require("./accessmodel.js");
+  // The session's project, when the page has it: a host it lists since the session began reads "allowed now", as on the Access tab.
+  const prof = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles.find((p) => p && p.name === s.agent) || null : null;
   const groups = new Map();
   let coded = 0;
   for (const d of drops) {
     if (isCoded(d)) {
       coded++;
-      const it = { name: String(d.name), host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code };
-      groups.set("\u0001" + groups.size, { line: mcpLine(it, false) });
+      const it = { name: d.name, host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code };
+      groups.set("\u0001" + groups.size, { line: am.mcpLineText(it, d.code === "not_allowed" && it.host !== "" && am.accListed(prof, it.host)) });
       continue;
     }
     const key = d.kind + "\u0000" + d.reason;
@@ -297,12 +301,16 @@ function lockedRow(s) {
 // guardRow: the rail's "guard" row for a boxed session whose box lost a guarded file's read-only mount because the file was
 // replaced on the host while the box runs (Info.guard_dropped, Linux #400). A warn chip: the agent can now change the file.
 // null without any. The names are file names the server derived; they are only ever put in a string rendered with textContent.
+// A boxed session's row also carries `end` {label, box}: kvRow draws it as the End this box's sessions… button (#425); a Host session
+// has no box, so its row is the line alone.
 function guardRow(s) {
   const files = s && s.guard_dropped;
   if (!files || !files.length) return null;
-  return { k: "guard", v: "Replaced on the host while this box runs, so no longer read-only in it: " + files.join(", ") +
+  const row = { k: "guard", v: "Replaced on the host while this box runs, so no longer read-only in it: " + files.join(", ") +
     ". An agent here can change " + (files.length > 1 ? "them" : "it") + ". End this box's sessions to get a fresh box.",
   wrap: true, chip: "v warn" };
+  if (typeof s.box === "string" && s.box) row.end = { label: "End this box's sessions…", box: s.box };
+  return row;
 }
 
 // cloneParts: what a clone-mode session's refresh state says, as plain strings.
@@ -631,7 +639,7 @@ function renderSteerFacts(s) {
   const f = ctxFill(usage);
   const key = [s.id, meta.name, meta.activity,
     meta.tier ? meta.tier.label + ":" + meta.tier.cls + ":" + meta.tier.title : "",
-    meta.rows.map((r) => r.k + "=" + r.v + (r.title ? "@" + r.title : "") + (r.home ? "#" + r.home.state : "")).join(","), f.pct, f.used, f.max, s.claude ? 1 : 0, ctxEmptyNote(s, usage), usage && usage.postCompact ? 1 : 0,
+    meta.rows.map((r) => r.k + "=" + r.v + (r.title ? "@" + r.title : "") + (r.home ? "#" + r.home.state : "") + (r.end ? "!" + r.end.box : "")).join(","), f.pct, f.used, f.max, s.claude ? 1 : 0, ctxEmptyNote(s, usage), usage && usage.postCompact ? 1 : 0,
     (s.aws && s.aws.elevated_until) || "", JSON.stringify(s.aws || null), JSON.stringify(s.github || null),
     JSON.stringify(s.aws_connections || null)].join("|");
   if (key === steerFactsKey) return;
@@ -662,7 +670,7 @@ function renderSteerFacts(s) {
     if (meta.tier.title) b.title = meta.tier.title;
     hrow.appendChild(b);
   }
-  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc, r.home))));
+  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc, r.home, r.end))));
 
   // 2 — how full the window is. Drawn only when there is a number to draw.
   ctx.replaceChildren(railTitle("Context window"));
@@ -756,8 +764,9 @@ function connRowEl(s, r) {
 // docs: {text, path}, a citation inside v. Its first occurrence is drawn as a link to the docs (docslinks.js), the rest of v as text. A
 // docs whose text is not in v changes nothing. The link is class docs-cite, not docs-link: on the phone it keeps its words and is not a
 // link (the phone gets no docs links), so the sentence around it still reads.
-// home: {label, state, ctx}, a safetyHomeLink (safetyhome.js) that ends the row: the row's one way to the state's home (#424).
-function kvRow(k, v, wrap, chip, title, docs, home) {
+// home: {label, state, ctx}, a safetyHomeLink (safetyhome.js) that ends the row's value: the row's one way to the state's home (#424).
+// end: {box}, the dropped guard's End this box's sessions… button (#425), placed like home: a block under the value's words.
+function kvRow(k, v, wrap, chip, title, docs, home, end) {
   const row = document.createElement("div");
   row.className = wrap ? "kv wrap" : "kv";
   const a = document.createElement("span");
@@ -778,9 +787,17 @@ function kvRow(k, v, wrap, chip, title, docs, home) {
   b.title = title || v;
   row.append(a, b);
   if (home) {
-    row.className += " has-home";
-    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : require("./safetyhome.js").safetyHomeLink;
-    row.appendChild(link(home.label, home.state, home.ctx, { cls: "kv-home", title: home.title || "" }));
+    // Inside the value, as a block under its words, so the row stays label beside value and the link never takes a line of its own beside the label.
+    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof module !== "undefined" && module.exports ? require("./safetyhome.js").safetyHomeLink : null;
+    if (link) b.appendChild(link(home.label, home.state, home.ctx, { cls: "kv-home", title: home.title || "" }));
+  }
+  if (end && end.box) {
+    const mk = typeof endBoxButton === "function" ? endBoxButton : typeof module !== "undefined" && module.exports ? require("./resline.js").endBoxButton : null;
+    const btn = mk ? mk(end.box) : null;
+    if (btn) {
+      btn.className += " btn-ghost kv-home"; // the same look and place as the safety-home link: inside the value, under its words
+      b.appendChild(btn);
+    }
   }
   return row;
 }
