@@ -1,0 +1,141 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func libProfile(runtime string, picks ...LibraryPick) AgentConfig {
+	return AgentConfig{Name: "p", Bin: "claude", Runtime: runtime, Library: picks}
+}
+
+func TestValidateLibrary(t *testing.T) {
+	many := make([]LibraryPick, MaxLibraryPicks+1)
+	for i := range many {
+		many[i] = LibraryPick{Kind: "skill", Name: fmt.Sprintf("s%d", i)}
+	}
+	cases := []struct {
+		name    string
+		a       AgentConfig
+		field   string // "" = valid
+		wantMsg string
+	}{
+		{"valid list", libProfile(RuntimeBox,
+			LibraryPick{Kind: "mcp", Name: "sentry", Token: "sentry-prod"},
+			LibraryPick{Kind: "mcp", Name: "grafana"},
+			LibraryPick{Kind: "skill", Name: "pre-flight"},
+			LibraryPick{Kind: "skill", Name: "sentry"}), "", ""},
+		{"empty list needs no runtime", libProfile(""), "", ""},
+		{"64 picks", libProfile(RuntimeBox, many[:MaxLibraryPicks]...), "", ""},
+		{"bad kind", libProfile(RuntimeBox, LibraryPick{Kind: "plugin", Name: "x"}), "library[0]", "kind"},
+		{"empty kind", libProfile(RuntimeBox, LibraryPick{Name: "x"}), "library[0]", "kind"},
+		{"bad name", libProfile(RuntimeBox, LibraryPick{Kind: "skill", Name: "Bad Name"}), "library[0]", "name"},
+		{"duplicate", libProfile(RuntimeBox,
+			LibraryPick{Kind: "skill", Name: "a"}, LibraryPick{Kind: "skill", Name: "a"}), "library[1]", "twice"},
+		{"65 picks", libProfile(RuntimeBox, many...), "library", "at most 64"},
+		{"token on a skill", libProfile(RuntimeBox, LibraryPick{Kind: "skill", Name: "a", Token: "t"}), "library[0]", "token"},
+		{"bad token name", libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "a", Token: "Bad_Token"}), "library[0]", "token"},
+		{"host runtime", libProfile(RuntimeHost, LibraryPick{Kind: "skill", Name: "a"}), "library", "runtime: box"},
+		{"unset runtime", libProfile("", LibraryPick{Kind: "skill", Name: "a"}), "library", "runtime: box"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateLibrary(tc.a)
+			if tc.field == "" {
+				if err != nil {
+					t.Fatalf("validateLibrary = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("validateLibrary = nil, want an error")
+			}
+			var fe *FieldError
+			if !errors.As(err, &fe) || fe.Path != tc.field {
+				t.Fatalf("error %v: field = %+v, want %q", err, fe, tc.field)
+			}
+			if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("error %q does not mention %q", err, tc.wantMsg)
+			}
+		})
+	}
+}
+
+// The list is part of every validation path a profile takes.
+func TestValidateProfileAndConfigRunLibraryCheck(t *testing.T) {
+	bad := libProfile(RuntimeBox, LibraryPick{Kind: "plugin", Name: "x"})
+	if err := ValidateProfile(bad, nil); err == nil || !strings.Contains(err.Error(), "library") {
+		t.Fatalf("ValidateProfile = %v, want a library refusal", err)
+	}
+	if err := ValidateProfile(libProfile(RuntimeBox, LibraryPick{Kind: "skill", Name: "ok"}), nil); err != nil {
+		t.Fatalf("ValidateProfile on a valid list = %v", err)
+	}
+	c := Config{BindAddr: "127.0.0.1:7777", Agents: []AgentConfig{bad}}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "library") {
+		t.Fatalf("Validate = %v, want a library refusal", err)
+	}
+	// config.json validation checks the shape only: an unknown name is not its question.
+	c = Config{BindAddr: "127.0.0.1:7777", Agents: []AgentConfig{libProfile(RuntimeBox, LibraryPick{Kind: "skill", Name: "not-in-library"})}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Validate with an unknown but well-formed entry = %v, want nil", err)
+	}
+	if _, err := c.ValidateTolerating(func(UndefinedRefError) bool { return true }); err != nil {
+		t.Fatalf("ValidateTolerating = %v", err)
+	}
+}
+
+func TestCheckLibraryUnknownEntry(t *testing.T) {
+	known := func(kind, name string) bool { return kind == "mcp" && name == "grafana" }
+	a := libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "grafana"}, LibraryPick{Kind: "skill", Name: "nope"})
+	err := CheckLibrary(a, known)
+	var ur *UndefinedRefError
+	if !errors.As(err, &ur) {
+		t.Fatalf("CheckLibrary = %v, want an UndefinedRefError", err)
+	}
+	if ur.Kind != RefLibrary || ur.Name != "skill/nope" {
+		t.Fatalf("ref = %+v, want {library skill/nope}", ur)
+	}
+	var fe *FieldError
+	if !errors.As(err, &fe) || fe.Path != "library[1]" {
+		t.Fatalf("field = %+v, want library[1]", fe)
+	}
+	if !strings.Contains(err.Error(), "skill/nope") {
+		t.Fatalf("error %q does not name the entry", err)
+	}
+	if err := CheckLibrary(libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "grafana"}), known); err != nil {
+		t.Fatalf("a known entry = %v", err)
+	}
+	if err := CheckLibrary(libProfile(RuntimeBox), known); err != nil {
+		t.Fatalf("an empty list = %v", err)
+	}
+}
+
+func TestLibraryPickJSON(t *testing.T) {
+	in := `{"kind":"mcp","name":"sentry","token":"sentry-prod"}`
+	var p LibraryPick
+	if err := json.Unmarshal([]byte(in), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p != (LibraryPick{Kind: "mcp", Name: "sentry", Token: "sentry-prod"}) {
+		t.Fatalf("decoded %+v", p)
+	}
+	out, _ := json.Marshal(p)
+	if string(out) != in {
+		t.Fatalf("round trip = %s, want %s", out, in)
+	}
+	out, _ = json.Marshal(LibraryPick{Kind: "skill", Name: "x"})
+	if string(out) != `{"kind":"skill","name":"x"}` {
+		t.Fatalf("an empty token must be omitted: %s", out)
+	}
+	out, _ = json.Marshal(AgentConfig{Name: "p", Bin: "b"})
+	if strings.Contains(string(out), "library") {
+		t.Fatalf("an empty list must be omitted: %s", out)
+	}
+	out, _ = json.Marshal(AgentConfig{Name: "p", Bin: "b", Library: []LibraryPick{{Kind: "skill", Name: "x"}}})
+	if !strings.Contains(string(out), `"library":[{"kind":"skill","name":"x"}]`) {
+		t.Fatalf("list not encoded: %s", out)
+	}
+}

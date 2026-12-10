@@ -160,6 +160,12 @@ type AgentConfig struct {
 	// without a credential binding: an unbound box is already open.
 	EgressAllow []string `json:"egress_allow,omitempty"`
 	EgressOpen  bool     `json:"egress_open,omitempty"`
+
+	// Library lists the Library entries (MCP servers and skills) this profile
+	// turns on. Provider-neutral: a pick names an entry, never an agent.
+	// Boxed profiles only. The list grants things and restricts nothing, so it
+	// needs no store format bump.
+	Library []LibraryPick `json:"library,omitempty"`
 }
 
 // errBoxOnlyHost refuses a profile that is locked to the box and asks for the host.
@@ -460,6 +466,7 @@ const (
 	RefAWS       = "aws"
 	RefGitHubApp = "github_app"
 	RefToken     = "token"
+	RefLibrary   = "library"
 )
 
 // UndefinedRefError is a profile naming a credential entry no list defines. It
@@ -624,6 +631,13 @@ func (c Config) validateInto(tolerate func(UndefinedRefError) bool, tolerated *[
 		if err := validateTokens(a); err != nil {
 			return fmt.Errorf("config: agent %q: %w", a.Name, err)
 		}
+		// Shape only: whether an entry is in the Library is CheckLibrary's
+		// question, asked where the Library is (the web save), so a config.json
+		// that names an entry the Library lacks still boots (the session leaves
+		// it out with a reason).
+		if err := validateLibrary(a); err != nil {
+			return fmt.Errorf("config: agent %q: %w", a.Name, err)
+		}
 		if err := CheckCredentialRefs(a, c, optDefs); err != nil {
 			var ur *UndefinedRefError
 			if tolerate == nil || !errors.As(err, &ur) || !tolerate(*ur) {
@@ -740,6 +754,9 @@ func ValidateProfile(a AgentConfig, optDefs map[string]OptionDef) error {
 		return fmt.Errorf("profile %q: %w", a.Name, err)
 	}
 	if err := validateTokens(a); err != nil {
+		return fmt.Errorf("profile %q: %w", a.Name, err)
+	}
+	if err := validateLibrary(a); err != nil {
 		return fmt.Errorf("profile %q: %w", a.Name, err)
 	}
 	if err := validateEgressPolicy(a); err != nil {

@@ -1423,3 +1423,76 @@ func TestProfileViewBindingHostsKeepGitHubHostsWithoutAGitHubBinding(t *testing.
 		t.Fatalf("GitHub binding: binding_hosts = %v, want the GitHub hosts left to the binding", b)
 	}
 }
+
+func TestProfileViewCarriesLibrary(t *testing.T) {
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, newFakeStore(), func([]config.AgentConfig) {})
+	s := &Server{Profiles: pm}
+	for _, body := range []string{
+		`{"name":"with","bin":"claude","runtime":"box","library":[{"kind":"mcp","name":"sentry","token":"sentry-prod"},{"kind":"skill","name":"pre-flight"}]}`,
+		`{"name":"without","bin":"claude","runtime":"box"}`,
+	} {
+		rec := httptest.NewRecorder()
+		s.handleProfiles(rec, httptest.NewRequest("POST", "/api/profiles", strings.NewReader(body)))
+		if rec.Code != 201 {
+			t.Fatalf("save %s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	views := map[string]ProfileView{}
+	for _, v := range pm.Views() {
+		views[v.Name] = v
+	}
+	want := []config.LibraryPick{{Kind: "mcp", Name: "sentry", Token: "sentry-prod"}, {Kind: "skill", Name: "pre-flight"}}
+	if got := views["with"].Library; !reflect.DeepEqual(got, want) {
+		t.Fatalf("with: Library = %+v, want %+v", got, want)
+	}
+	if got := views["without"].Library; got == nil || len(got) != 0 {
+		t.Fatalf("without: Library = %#v, want a non-nil empty list", got)
+	}
+	// On the wire: the list route says "library", [] when empty. The single route
+	// is the editable profile document (config.AgentConfig), where an empty list
+	// is omitted like every other empty field; a page reads absent as [].
+	rec := httptest.NewRecorder()
+	s.handleProfiles(rec, httptest.NewRequest("GET", "/api/profiles", nil))
+	if !strings.Contains(rec.Body.String(), `"library":[]`) || !strings.Contains(rec.Body.String(), `"library":[{"kind":"mcp","name":"sentry","token":"sentry-prod"}`) {
+		t.Fatalf("GET /api/profiles = %s", rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	s.handleProfile(rec, httptest.NewRequest("GET", "/api/profiles/without", nil))
+	if strings.Contains(rec.Body.String(), `"library"`) {
+		t.Fatalf("GET /api/profiles/without = %s", rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	s.handleProfile(rec, httptest.NewRequest("GET", "/api/profiles/with", nil))
+	if !strings.Contains(rec.Body.String(), `"library":[{"kind":"mcp","name":"sentry","token":"sentry-prod"},{"kind":"skill","name":"pre-flight"}]`) {
+		t.Fatalf("GET /api/profiles/with = %s", rec.Body)
+	}
+}
+
+func TestProfileSaveRefusesUnknownLibraryEntry(t *testing.T) {
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, newFakeStore(), func([]config.AgentConfig) {})
+	s := &Server{Profiles: pm}
+	body := `{"name":"p","bin":"claude","runtime":"box","library":[{"kind":"skill","name":"nope"}]}`
+
+	// Until the library is wired, the save checks shape only.
+	rec := httptest.NewRecorder()
+	s.handleProfiles(rec, httptest.NewRequest("POST", "/api/profiles", strings.NewReader(body)))
+	if rec.Code != 201 {
+		t.Fatalf("without a library wired the save checks shape only, got %d %s", rec.Code, rec.Body)
+	}
+
+	pm.SetLibraryKnown(func(kind, name string) bool { return kind == "skill" && name == "pre-flight" })
+	rec = httptest.NewRecorder()
+	s.handleProfiles(rec, httptest.NewRequest("POST", "/api/profiles", strings.NewReader(strings.Replace(body, `"p"`, `"q"`, 1))))
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "skill/nope") {
+		t.Fatalf("an unknown entry must be a 400 naming it, got %d %s", rec.Code, rec.Body)
+	}
+	if _, ok := pm.Get("q"); ok {
+		t.Fatal("a refused save must not store the profile")
+	}
+	ok := `{"name":"q","bin":"claude","runtime":"box","library":[{"kind":"skill","name":"pre-flight"}]}`
+	rec = httptest.NewRecorder()
+	s.handleProfiles(rec, httptest.NewRequest("POST", "/api/profiles", strings.NewReader(ok)))
+	if rec.Code != 201 {
+		t.Fatalf("a known entry should save, got %d %s", rec.Code, rec.Body)
+	}
+}

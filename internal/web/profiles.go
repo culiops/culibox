@@ -105,6 +105,9 @@ type ProfileView struct {
 	GitHubWrite bool     `json:"github_write,omitempty"`
 	GitHubPAT   bool     `json:"github_pat,omitempty"`
 	Tokens      []string `json:"tokens,omitempty"`
+	// Library is the Library entries the project turns on; never nil, so the
+	// wire says [] for a project with none.
+	Library []config.LibraryPick `json:"library"`
 	// Secrets are the names of the profile's own secrets (never a value or a
 	// source), and EgressOpen its egress_open switch: with the bindings above
 	// they say a session can reach more than its folder, which the one-click
@@ -262,6 +265,11 @@ type ProfileManager struct {
 	// wired at boot, so a profile cannot be saved naming an entry that does
 	// not exist. nil = none defined.
 	tokens []config.StaticToken
+	// libraryKnown reports whether the Library holds an entry of a kind and
+	// name, so a profile cannot be saved turning on an entry that does not
+	// exist. nil = the Library is not wired (tests): Save checks the list's
+	// shape only.
+	libraryKnown func(kind, name string) bool
 	// awsConns are the instance's aws_connections (config.AWSConnections),
 	// wired at boot, so a profile cannot be saved naming a connection that does
 	// not exist. nil = none defined.
@@ -414,6 +422,23 @@ func (m *ProfileManager) SetStaticTokens(entries []config.StaticToken) {
 	m.mu.Lock()
 	m.tokens = cp
 	m.mu.Unlock()
+}
+
+// SetLibraryKnown installs the Library's existence check, which Save runs on a
+// profile's library list. Not wired = no existence check.
+func (m *ProfileManager) SetLibraryKnown(known func(kind, name string) bool) {
+	m.mu.Lock()
+	m.libraryKnown = known
+	m.mu.Unlock()
+}
+
+// libraryPicks copies a library list for a view; a profile without one gets an
+// empty list, never nil.
+func libraryPicks(l []config.LibraryPick) []config.LibraryPick {
+	if len(l) == 0 {
+		return []config.LibraryPick{}
+	}
+	return slices.Clone(l)
 }
 
 // SetGitHubApps installs the instance's GitHub App connections, which Save
@@ -939,6 +964,7 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			LegacyBypassKey: config.LegacyBypassKey(m.optDefs, a),
 			Bin:             a.Bin,
 			Tokens:          slices.Clone(a.Tokens),
+			Library:         libraryPicks(a.Library),
 			Secrets:         slices.Clone(a.Secrets),
 			EgressOpen:      a.EgressOpen,
 			// A boxed spawn has egress when it is bound or egress is mandatory
@@ -1187,6 +1213,11 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	}
 	if err := config.CheckTokens(p, m.tokens, m.optDefs); err != nil {
 		return "", fmt.Errorf("profile %q: %w", p.Name, err)
+	}
+	if m.libraryKnown != nil {
+		if err := config.CheckLibrary(p, m.libraryKnown); err != nil {
+			return "", fmt.Errorf("profile %q: %w", p.Name, err)
+		}
 	}
 	if err := config.CheckAWSConnections(p, m.awsConns); err != nil {
 		return "", fmt.Errorf("profile %q: %w", p.Name, err)
