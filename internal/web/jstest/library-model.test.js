@@ -1,0 +1,175 @@
+"use strict";
+// librarymodel.js: the Library page's pure model (rows, counts, problems) and the three left-out line codes in accessmodel.js.
+// The fixture is the mock's (docs/handover/box/2026-12-10-library-mockups/inject.js:20-31): the D1 cell texts must equal it.
+const test = require("node:test");
+const assert = require("node:assert");
+const {
+  libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+  LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM,
+} = require("../static/librarymodel.js");
+const { mcpLineText, mcpLeftOutLines } = require("../static/accessmodel.js");
+
+// What GET /api/library returns for the mock's rows.
+const shipped = (name, description, label, extra) => Object.assign({
+  name, kind: "mcp", origin: "shipped", description, source: { type: "image" }, version: { label }, scripts: 0, extra: [], on_in: [],
+}, extra);
+const ENTRIES = [
+  shipped("grafana", "Dashboards, metrics and logs from your Grafana", "2.3.0", { provider: "grafana", provider_label: "Grafana", on_in: ["infra-prod", "culipulse"] }),
+  shipped("sentry", "Errors and issues from Sentry", "0.49.0", { provider: "sentry", provider_label: "Sentry", on_in: ["culipulse"] }),
+  shipped("atlassian", "Jira issues and Confluence pages", "0.23.1", { provider: "atlassian", provider_label: "Atlassian" }),
+  shipped("playwright", "A browser the agent can drive", "0.0.83", { every_box: true }),
+  { name: "docs-kb", kind: "mcp", origin: "added", source: { type: "url", url: "https://mcp.example-kb.com/mcp", host: "mcp.example-kb.com" }, version: {}, scripts: 0, extra: [], on_in: ["infra-prod"] },
+  { name: "pre-flight", kind: "skill", origin: "shipped", description: "Assess the risk of a production change before applying it", source: { type: "image" }, version: { commit: "3f9c2ab1d0e5" }, scripts: 0, extra: [], on_in: ["infra-prod"] },
+  { name: "terraform-review", kind: "skill", origin: "added", source: { type: "git", repo: "https://github.com/example-org/agent-skills", path: "skills/terraform-review" }, version: { commit: "a1b2c3d4e5f6" }, scripts: 0, extra: [], on_in: ["infra-prod"] },
+  { name: "incident-notes", kind: "skill", origin: "added", source: { type: "git", repo: "https://github.com/example-org/agent-skills", path: "skills/incident-notes" }, version: { commit: "a1b2c3d4e5f6" }, scripts: 1, extra: [], on_in: [] },
+];
+
+const ROW = (o) => Object.assign({ chip: "", subMono: false, versionMono: false, versionMuted: false, onMuted: false, actions: [] }, o);
+
+test("libRowsFor: the MCP table equals the mock's D1 cells", () => {
+  assert.deepStrictEqual(libRowsFor(ENTRIES, "mcp"), [
+    ROW({ name: "grafana", sub: "Dashboards, metrics and logs from your Grafana", from: "CuliBox", version: "2.3.0", on: "infra-prod, culipulse" }),
+    ROW({ name: "sentry", sub: "Errors and issues from Sentry", from: "CuliBox", version: "0.49.0", on: "culipulse" }),
+    ROW({ name: "atlassian", sub: "Jira issues and Confluence pages", from: "CuliBox", version: "0.23.1", on: "no project", onMuted: true }),
+    ROW({ name: "playwright", sub: "A browser the agent can drive", from: "CuliBox", version: "0.0.83", on: "every box" }),
+    ROW({ name: "docs-kb", sub: "mcp.example-kb.com", subMono: true, from: "Added by you", version: "live service", versionMuted: true, on: "infra-prod", actions: ["remove"] }),
+  ]);
+});
+
+test("libRowsFor: the skills table equals the mock's D1 cells", () => {
+  assert.deepStrictEqual(libRowsFor(ENTRIES, "skill"), [
+    ROW({ name: "pre-flight", sub: "Assess the risk of a production change before applying it", from: "CuliBox", version: "3f9c2ab", versionMono: true, on: "infra-prod" }),
+    ROW({ name: "terraform-review", sub: "github.com/example-org/agent-skills", subMono: true, from: "Added by you", version: "a1b2c3d", versionMono: true, on: "infra-prod", actions: ["view", "remove"] }),
+    ROW({ name: "incident-notes", sub: "github.com/example-org/agent-skills", subMono: true, chip: "runs 1 script", from: "Added by you", version: "a1b2c3d", versionMono: true, on: "no project", onMuted: true, actions: ["view", "remove"] }),
+  ]);
+});
+
+test("libRowsFor: odd input draws nothing wrong", () => {
+  assert.deepStrictEqual(libRowsFor(undefined, "mcp"), []);
+  assert.deepStrictEqual(libRowsFor(null, "skill"), []);
+  assert.deepStrictEqual(libRowsFor([null, 3, { kind: "mcp" }], "mcp"), [], "an entry with no name is not a row");
+  assert.deepStrictEqual(libRowsFor(ENTRIES, "plugin"), []);
+  // a description wins over the repository; no description and no source says nothing
+  const bare = libRowsFor([{ name: "x", kind: "skill", origin: "added", version: {}, on_in: [] }], "skill")[0];
+  assert.strictEqual(bare.sub, "");
+  assert.strictEqual(bare.version, "");
+  // a url with no host field falls back to the url's own host
+  const u = libRowsFor([{ name: "kb", kind: "mcp", origin: "added", source: { type: "url", url: "https://mcp.example-kb.com/mcp" }, version: {}, on_in: [] }], "mcp")[0];
+  assert.strictEqual(u.sub, "mcp.example-kb.com");
+  assert.strictEqual(u.subMono, true);
+  // every_box wins over on_in; two scripts say so
+  const eb = libRowsFor([{ name: "p", kind: "mcp", origin: "shipped", every_box: true, on_in: ["a"], version: { label: "1" }, scripts: 0 }], "mcp")[0];
+  assert.strictEqual(eb.on, "every box");
+  assert.strictEqual(libRowsFor([{ name: "s", kind: "skill", origin: "added", scripts: 2, version: {}, on_in: [] }], "skill")[0].chip, "runs 2 scripts");
+});
+
+test("libScriptChip", () => {
+  assert.strictEqual(libScriptChip(1), "runs 1 script");
+  assert.strictEqual(libScriptChip(2), "runs 2 scripts");
+  assert.strictEqual(libScriptChip(12), "runs 12 scripts");
+  assert.strictEqual(libScriptChip(0), "");
+  assert.strictEqual(libScriptChip(undefined), "");
+  assert.strictEqual(libScriptChip(-1), "");
+});
+
+test("libCount: a zero kind is omitted; both zero is empty", () => {
+  const T = [[1, 0, "library: 1 MCP server"], [0, 2, "library: 2 skills"], [1, 2, "library: 1 MCP server, 2 skills"], [2, 1, "library: 2 MCP servers, 1 skill"], [0, 0, ""]];
+  for (const [m, s, want] of T) assert.strictEqual(libCount(m, s), want, m + "/" + s);
+  // the preview's name lists work as well as counts
+  assert.strictEqual(libCount(["grafana"], ["a", "b"]), "library: 1 MCP server, 2 skills");
+  assert.strictEqual(libCount(undefined, undefined), "");
+});
+
+test("libReachValue: the New session row's words", () => {
+  assert.strictEqual(libReachValue(["grafana"], ["pre-flight", "terraform-review"]), "MCP grafana · Skills pre-flight, terraform-review");
+  assert.strictEqual(libReachValue(["grafana", "sentry"], []), "MCP grafana, sentry");
+  assert.strictEqual(libReachValue([], ["pre-flight"]), "Skills pre-flight");
+  assert.strictEqual(libReachValue([], []), "");
+  assert.strictEqual(libReachValue(undefined, undefined), "");
+});
+
+test("libAttention", () => {
+  assert.strictEqual(libAttention(1), "1 needs attention");
+  assert.strictEqual(libAttention(2), "2 need attention");
+  assert.strictEqual(libAttention(0), "");
+});
+
+// ---- libProblems
+const SENTRY = ENTRIES[1];
+const GRAFANA = ENTRIES[0];
+const DOCS = ENTRIES[4];
+const TMETA = [
+  { name: "sentry-prod", provider: "sentry", label: "Sentry" },
+  { name: "sentry-dev", provider: "sentry", label: "Sentry" },
+  { name: "grafana", provider: "grafana", label: "Grafana" },
+];
+const proj = (over) => Object.assign({ name: "infra-prod", tokens: [], egress_allow: [], binding_hosts: [], aws_connections: ["sandbox"] }, over);
+
+test("libProblems: a provider entry needs a bound token of that provider", () => {
+  assert.deepStrictEqual(libProblems(SENTRY, proj({ tokens: [] }), TMETA), [{ code: "credential", text: "Needs a Sentry token in this project.", action: "Add access" }]);
+  assert.deepStrictEqual(libProblems(SENTRY, proj({ tokens: ["grafana"] }), TMETA), [{ code: "credential", text: "Needs a Sentry token in this project.", action: "Add access" }], "a token of another provider does not count");
+  assert.deepStrictEqual(libProblems(SENTRY, proj({ tokens: ["sentry-prod"] }), TMETA), []);
+  assert.deepStrictEqual(libProblems(GRAFANA, proj({ tokens: ["grafana"] }), TMETA), []);
+});
+
+test("libProblems: more than one bound token of the provider asks for a choice", () => {
+  const two = proj({ tokens: ["sentry-prod", "sentry-dev"] });
+  assert.deepStrictEqual(libProblems(SENTRY, two, TMETA), [{ code: "token_choice", text: "This project has more than one Sentry token. Choose one." }]);
+  assert.deepStrictEqual(libProblems(SENTRY, Object.assign({}, two, { token: "sentry-dev" }), TMETA), []);
+  // a saved choice the project no longer binds is a missing token, never a silent pick
+  assert.deepStrictEqual(libProblems(SENTRY, Object.assign({}, proj({ tokens: ["sentry-prod"] }), { token: "sentry-dev" }), TMETA).map((p) => p.code), ["credential"]);
+  assert.deepStrictEqual(libProblems(SENTRY, Object.assign({}, proj({ tokens: ["sentry-prod"] }), { token: "sentry-prod" }), TMETA), []);
+  assert.strictEqual(LIB_TOKEN_LABEL, "Token");
+  assert.strictEqual(LIB_TOKEN_CHOICE_PROBLEM("Sentry"), "This project has more than one Sentry token. Choose one.");
+});
+
+test("libProblems: no meta knows no provider; a bad entry says nothing", () => {
+  assert.deepStrictEqual(libProblems(SENTRY, proj({ tokens: ["sentry-prod"] }), undefined).map((p) => p.code), ["credential"]);
+  assert.deepStrictEqual(libProblems(null, proj(), TMETA), []);
+  assert.deepStrictEqual(libProblems(ENTRIES[5], proj(), TMETA), [], "a skill has no problem line");
+  assert.deepStrictEqual(libProblems(ENTRIES[3], proj(), TMETA), [], "playwright needs nothing");
+});
+
+test("libProblems: a remote host the project does not list", () => {
+  const want = [{ code: "not_allowed", host: "mcp.example-kb.com", text: "mcp.example-kb.com is not in this project's websites, so a box cannot reach it.", action: "Add to Websites" }];
+  assert.deepStrictEqual(libProblems(DOCS, proj(), TMETA), want);
+  assert.deepStrictEqual(libProblems(DOCS, proj({ egress_allow: ["mcp.example-kb.com"] }), TMETA), [], "listed");
+  assert.deepStrictEqual(libProblems(DOCS, proj({ egress_allow: ["*.example-kb.com"] }), TMETA), [], "listed by a wildcard");
+  assert.deepStrictEqual(libProblems(DOCS, proj({ binding_hosts: ["mcp.example-kb.com"] }), TMETA), [], "listed through a binding");
+  assert.deepStrictEqual(libProblems(DOCS, proj({ egress_allow: ["other.example.com"], binding_hosts: ["x.example.com"] }), TMETA), want);
+  const unbound = { name: "bare", tokens: [], egress_allow: [], aws_connections: [], github_owners: [] };
+  assert.deepStrictEqual(libProblems(DOCS, unbound, TMETA), [], "a project with no credentials has no websites to add to");
+  assert.deepStrictEqual(libProblems(DOCS, proj({ aws_connections: [], tokens: ["grafana"] }), TMETA), want, "a token counts as a credential");
+});
+
+test("libPhoneProblemText", () => {
+  assert.strictEqual(libPhoneProblemText({ code: "credential", text: "Needs a Sentry token in this project.", action: "Add access" }), "Needs a Sentry token in this project.");
+  assert.strictEqual(libPhoneProblemText({ code: "not_allowed", host: "mcp.example-kb.com", text: "x", action: "Add to Websites" }), "mcp.example-kb.com is not in this project's websites.");
+  assert.strictEqual(libPhoneProblemText({ code: "token_choice", text: "This project has more than one Sentry token. Choose one." }), "This project has more than one Sentry token. Choose one.");
+  assert.strictEqual(libPhoneProblemText(null), "");
+});
+
+// ---- the left-out lines
+test("mcpLineText: credential, token_choice and image", () => {
+  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "credential", provider: "Sentry" }, false), "sentry — needs a Sentry token");
+  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "credential" }, false), "sentry — needs a token");
+  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "token_choice", provider: "Sentry" }, false), "sentry — choose which Sentry token it uses");
+  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "token_choice" }, false), "sentry — choose which token it uses");
+  assert.strictEqual(mcpLineText({ name: "docs-kb", host: "", code: "image" }, false), "docs-kb — not available in this box");
+});
+
+test("mcpLeftOutLines passes the provider to the line", () => {
+  const m = mcpLeftOutLines([
+    { kind: "mcp", name: "sentry", code: "credential", provider: "Sentry" },
+    { kind: "mcp", name: "grafana", code: "token_choice", provider: "Grafana" },
+    { kind: "mcp", name: "x", code: "image" },
+  ], { name: "work", editable: true }, "work");
+  assert.deepStrictEqual(m.lines.map((l) => l.text), [
+    "sentry — needs a Sentry token",
+    "grafana — choose which Grafana token it uses",
+    "x — not available in this box",
+  ]);
+  assert.deepStrictEqual(m.lines.map((l) => l.allow), [false, false, false]);
+  assert.strictEqual(m.lines[0].provider, "Sentry");
+  assert.strictEqual(m.note, "");
+});

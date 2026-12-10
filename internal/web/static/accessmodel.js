@@ -96,6 +96,9 @@ function mcpLeftOutWord(n) {
   return n === 1 ? "1 MCP server left out" : n + " MCP servers left out";
 }
 
+// Q3: the left-out line when more than one token of the provider is bound and none is chosen (one place for the words).
+const ACC_TOKEN_CHOICE_LINE = (provider) => "choose which " + (provider ? provider + " " : "") + "token it uses";
+
 // mcpLineText: one left-out server's line (spec 409 section 6). A host the project lists since the session started reads
 // "allowed now": the session's own MCP config does not change live, so it is back in the next one.
 function mcpLineText(it, listed) {
@@ -108,6 +111,9 @@ function mcpLineText(it, listed) {
     case "port": return name + " \u2014 " + host + " uses port " + it.port + "; a box connects on port 443 only";
     case "local": return name + " \u2014 " + host + " is a local or IP address; a box cannot reach it";
     case "bad_url": return name + " \u2014 its url is not valid";
+    case "credential": return name + " \u2014 needs a " + (it.provider ? it.provider + " " : "") + "token";
+    case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider);
+    case "image": return name + " \u2014 not available in this box";
     default: return name + " \u2014 not available in this box"; // a code this page does not know (a newer server)
   }
 }
@@ -126,9 +132,9 @@ function mcpLeftOutLines(items, p, project) {
   const lines = raw.filter((d) => d && (d.kind === undefined || d.kind === "mcp") && typeof d.name === "string" && d.name !== "" && typeof d.code === "string" && d.code !== "").map((d) => {
     const host = typeof d.host === "string" ? d.host : "";
     const listed = d.code === "not_allowed" && host !== "" && accListed(p, host);
-    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code };
+    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "" };
     return {
-      name: it.name, host, port: it.port, code: it.code, text: mcpLineText(it, listed), listed,
+      name: it.name, host, port: it.port, code: it.code, provider: it.provider, text: mcpLineText(it, listed), listed,
       allow: can && !listed && d.code === "not_allowed" && d.allowable === true && host !== "", shared: host !== "" && accSharedHost(host),
     };
   });
