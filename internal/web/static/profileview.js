@@ -568,7 +568,7 @@ function pfvLibDraft(view, doc, token) {
 // pfvLibraryBlock: the Library block (design section 5, mock D3a), a box project's only. x.library is {entries, tokens}: the library's
 // entries (GET /api/library) and /api/meta's static_tokens; without it the page has no Library and neither has the model. The rows are
 // the names of what is turned on (the project's own picks, so a name the library has lost still shows), MCP then Skills, a kind with
-// none left out; on the MCP row the count of picks libProblems says cannot load as things stand (only picks whose entry is known).
+// none left out; on the MCP row (the Skills row when no MCP server is on) the count of picks that need attention: the library lacks the entry, or libProblems says it cannot load as things stand.
 // Nothing on is one line, PFV_LIB_NOTHING_ON.
 function pfvLibraryBlock(x, view, doc, edit) {
   const lib = x.library && typeof x.library === "object" ? x.library : null;
@@ -579,13 +579,16 @@ function pfvLibraryBlock(x, view, doc, edit) {
   const problems = pfvDep("libProblems", "./librarymodel.js");
   const attention = pfvDep("libAttention", "./librarymodel.js");
   const names = (kind) => picks.filter((p) => p.kind === kind).map((p) => p.name);
+  // A pick counts when the library lacks its entry (entries known: a list not read yet counts nothing) or when libProblems says it cannot load.
   const attn = picks.filter((p) => {
-    const e = p.kind === "mcp" ? entries.find((q) => q && q.kind === "mcp" && q.name === p.name) : null;
-    return !!e && problems(e, pfvLibDraft(view, doc, p.token), tokens).length > 0;
+    const e = entries.find((q) => q && q.kind === p.kind && q.name === p.name);
+    if (!e) return entries.length > 0;
+    return p.kind === "mcp" && problems(e, pfvLibDraft(view, doc, p.token), tokens).length > 0;
   }).length;
+  // The count sits under the MCP names, or under the Skills when no MCP server is on.
   const rows = [];
   if (names("mcp").length) rows.push({ kind: "MCP", line: names("mcp").join(", "), attn: attention(attn) });
-  if (names("skill").length) rows.push({ kind: "Skills", line: names("skill").join(", "), attn: "" });
+  if (names("skill").length) rows.push({ kind: "Skills", line: names("skill").join(", "), attn: names("mcp").length ? "" : attention(attn) });
   return { id: "library", label: "Library", edit, add: "", lines: rows.length ? [] : [PFV_LIB_NOTHING_ON], rows, count: rows.length, note: "" };
 }
 

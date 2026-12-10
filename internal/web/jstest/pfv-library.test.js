@@ -603,3 +603,21 @@ test("the editor says 'Loading the library…' while the first answer is out", a
   assert.deepStrictEqual(texts(block(t, "library"), "pfv-hint"), []);
   assert.strictEqual(ents(t).length, 7);
 });
+
+test("D3a: a pick the library lacks counts as needing attention and its name still shows", async () => {
+  const lacks = (name) => ENTRIES.filter((e) => e.name !== name);
+  // grafana ok, sentry needs a token (1), docs-kb missing from the library (2).
+  let t = await show({ libEntries: lacks("docs-kb") });
+  assert.deepStrictEqual(arows(block(t, "library"))[0], ["MCP", "grafana, sentry, docs-kb", ["2 need attention"]]);
+  // Only grafana left: one missing MCP pick.
+  t = await show({ libEntries: lacks("grafana"), docs: { "infra-prod": doc({ library: [{ kind: "mcp", name: "grafana" }, { kind: "skill", name: "pre-flight" }] }) } });
+  assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "grafana", ["1 needs attention"]], ["Skills", "pre-flight", []]]);
+  // A missing skill counts too, under the Skills row when no MCP server is on.
+  t = await show({ libEntries: lacks("pre-flight"), docs: { "infra-prod": doc({ library: [{ kind: "skill", name: "pre-flight" }] }) } });
+  assert.deepStrictEqual(arows(block(t, "library")), [["Skills", "pre-flight", ["1 needs attention"]]]);
+  // The library not read yet: nothing is counted.
+  t = page({ libFail: new Error("boom"), docs: { "infra-prod": doc({ library: [{ kind: "skill", name: "pre-flight" }] }) } });
+  await t.box.pfvShow("infra-prod");
+  await tick();
+  assert.deepStrictEqual(arows(block(t, "library")), [["Skills", "pre-flight", []]]);
+});
