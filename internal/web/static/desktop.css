@@ -4088,6 +4088,22 @@
   #page-host > #settings-modal.as-page #pfv .pfv-check input:checked::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--on-fill); border-width: 0 2px 2px 0; transform: rotate(45deg); }
   #page-host > #settings-modal.as-page #pfv .pfv-check-t { display: block; }
   #page-host > #settings-modal.as-page #pfv .pfv-check-d { display: block; font-size: var(--t-sm); color: var(--muted); }
+  /* Library block (D3a, D3b; pfv-library.js). The group labels and the lists sit straight in the form; an entry is its tick, then under it
+     the amber line of what stops it from loading (its link is the .pfv-link look above at 12px) and, with two tokens of its provider
+     bound, the choice of token. A link that waits (unsaved ticks) is aria-disabled with its reason in its title: the one disabled look (#169) dims it. */
+  #page-host > #settings-modal.as-page #pfv .lib-grp { margin: 0; font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .lib-grp + .lib-list { margin-top: 6px; }
+  #page-host > #settings-modal.as-page #pfv .lib-list { display: grid; gap: 10px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-form > .lib-list + .lib-grp { margin-top: 18px; }
+  #page-host > #settings-modal.as-page #pfv .lib-ent { display: grid; gap: 2px; }
+  #page-host > #settings-modal.as-page #pfv .lib-need { display: block; margin: 0 0 0 22px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--amber); }
+  #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link { font-size: var(--t-sm); padding: 0 2px; }
+  #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link[aria-disabled="true"]:hover { text-decoration: none; }
+  #page-host > #settings-modal.as-page #pfv .lib-attn { margin: 2px 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 400; color: var(--amber); }
+  #page-host > #settings-modal.as-page #pfv .lib-chip { margin-left: 6px; vertical-align: 1px; font-family: var(--font-ui); }
+  #page-host > #settings-modal.as-page #pfv .lib-tok { display: flex; align-items: center; gap: 8px; margin: 2px 0 0 22px; }
+  #page-host > #settings-modal.as-page #pfv .lib-tok-l { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page #pfv .lib-tok .pfv-ctl { width: auto; min-width: 180px; height: 28px; }
   #page-host > #settings-modal.as-page #pfv .pfv-consq { max-width: 440px; margin-top: 12px; font-size: var(--t-md); }
   /* The critical-rm in-place warning (app.css .warnbox: danger tokens), set in the page's measure and type. */
   #page-host > #settings-modal.as-page #pfv .warnbox { max-width: 440px; margin-top: 8px; font-size: var(--t-sm); line-height: var(--lh-sm); border-radius: var(--r-ctl); overflow-wrap: anywhere; }

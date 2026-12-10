@@ -79,6 +79,7 @@ const PFE_FIELD_BLOCK = new Map([
   ["runtime", "folder"], ["default_cwd", "folder"], ["clone_of", "folder"],
   ["aws", "access"], ["aws_connections", "access"], ["github", "access"], ["tokens", "access"],
   ["context_paths", "access"], ["egress_allow", "access"], ["egress_open", "access"],
+  ["library", "library"],
   ["account", "login"],
   ["box_only", "more"], ["bin", "more"], ["clone_share", "more"], ["clone_no_auto_return", "more"], ["clone_merge_home", "more"],
   ["base", "more"], ["args", "more"], ["env", "more"], ["secrets", "more"], ["replyable", "more"], ["imports_off", "more"],
@@ -276,6 +277,11 @@ const PFE_MERGE = {
     if (v.cloud && typeof v.cloud === "object") PFE_MERGE.cloud(out, v.cloud, doc);
     if (v.reachable && typeof v.reachable === "object") PFE_MERGE.reachable(out, v.reachable, doc);
     if (v.network && typeof v.network === "object") PFE_MERGE.network(out, v.network, doc);
+  },
+
+  // library: the Library picks (pfv-library.js), [{kind, name, token?}]; an empty list takes the key away. A token goes only on an MCP pick.
+  library(out, v) {
+    if (pfeHas(v, "library")) pfeSet(out, "library", pfeDep("pfvLibPicks", "./profileview.js")(v.library));
   },
 
   // login: the Claude login (the agent merge's account; nothing else of the agent is the block's).

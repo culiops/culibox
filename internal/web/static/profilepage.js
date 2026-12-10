@@ -64,7 +64,7 @@ let pfvRefs = { unsaved: null, edit: {}, saved: [], more: null };
 let pfvSavedTimer = null;
 const PFV_SAVED_MS = 2000;
 
-const PFV_EDIT_LABEL = { folder: "Edit folder", access: "Edit access", login: "Edit Claude login", more: "Edit more settings" };
+const PFV_EDIT_LABEL = { folder: "Edit folder", access: "Edit access", library: "Edit library", login: "Edit Claude login", more: "Edit more settings" };
 // The Advanced rows whose value is machine text (the rest are words).
 const PFV_MONO_KINDS = ["Arguments", "Environment", "Secrets", "Starting environment"];
 // The word a row's kind column shows when it is not the kind itself: a domain row is a "Website" (spec §6 words table, F12). The kind
@@ -158,6 +158,8 @@ function pfvInputs() {
     git: pfvGitNow(),
     cloneUnavailable: typeof cloneUnavailable === "string" ? cloneUnavailable : "",
     replies: globalThis.repliesEnabled === true && !!pfvState.view && profOffersReplies(pfvState.view),
+    // The Library block's inputs (pfv-library.js): the library's entries, fetched once when the Library tab has not loaded them.
+    library: typeof pflInput === "function" ? pflInput() : undefined,
   };
 }
 
@@ -736,7 +738,7 @@ function pfvDrawBlock(b, known) {
   if (rec) return pfvDrawEditBlock(b, rec, known);
   const sec = pfvMk("section", "pfv-block");
   sec.dataset.block = b.id;
-  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : pfvDrawBody(b, known);
+  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : pfvDrawBody(b, known);
   sec.append(pfvDrawLabel(b), body, pfvDrawAct(b));
   return sec;
 }

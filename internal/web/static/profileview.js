@@ -24,6 +24,8 @@ function pfvDep(name, file) {
 }
 
 const PFV_CONFIG_NOTE = "Defined in config.json. Duplicate it to change it.";
+// Q2: the Library block when nothing is turned on (rule R12: the one place this word lives).
+const PFV_LIB_NOTHING_ON = "Nothing turned on";
 const PFV_MISSING = "Not found in Credentials";
 // The options the Agent block shows; any other option that is set is Advanced.
 // Kept in step with profileedit.js PFE_AGENT_OPTIONS (the keys the Agent block's form owns); a test pins that they agree.
@@ -536,6 +538,57 @@ function pfvDetailView(o) {
   return { header: { name: view.name || doc.name || "", tier, readOnly, source: view.source || "" }, blocks };
 }
 
+// pfvLibPicks: a project's `library` as picks, [{kind: "mcp" | "skill", name, token?}] in its own order. A token is kept only on an MCP
+// pick and only when it is a name; anything that is not a pick of a known kind, or that repeats one, is left out.
+function pfvLibPicks(v) {
+  const out = [];
+  for (const p of Array.isArray(v) ? v : []) {
+    if (!p || typeof p !== "object" || (p.kind !== "mcp" && p.kind !== "skill") || typeof p.name !== "string" || p.name === "") continue;
+    if (out.some((q) => q.kind === p.kind && q.name === p.name)) continue;
+    const pick = { kind: p.kind, name: p.name };
+    if (p.kind === "mcp" && typeof p.token === "string" && p.token !== "") pick.token = p.token;
+    out.push(pick);
+  }
+  return out;
+}
+
+// pfvLibDraft: the project as librarymodel.js libProblems reads it (its `draft`): the tokens, websites and credential fields of the
+// stored project, the hosts its bindings reach (the list row's binding_hosts), and `token`, the token chosen for the pick ("" for none).
+function pfvLibDraft(view, doc, token) {
+  const v = view && typeof view === "object" ? view : {};
+  const d = doc && typeof doc === "object" ? doc : {};
+  const owners = pfvList(v.github_owners).length ? pfvList(v.github_owners)
+    : pfvList((d.github && Array.isArray(d.github.owners) ? d.github.owners : []).map((o) => (o && typeof o === "object" ? o.owner : "")));
+  return {
+    tokens: pfvList(d.tokens), aws_connections: pfvList(d.aws_connections), aws_inline: d.aws && typeof d.aws === "object" ? d.aws : v.aws_inline,
+    github_owners: owners, egress_allow: pfvList(d.egress_allow), binding_hosts: pfvList(v.binding_hosts), token: typeof token === "string" ? token : "",
+  };
+}
+
+// pfvLibraryBlock: the Library block (design section 5, mock D3a), a box project's only. x.library is {entries, tokens}: the library's
+// entries (GET /api/library) and /api/meta's static_tokens; without it the page has no Library and neither has the model. The rows are
+// the names of what is turned on (the project's own picks, so a name the library has lost still shows), MCP then Skills, a kind with
+// none left out; on the MCP row the count of picks libProblems says cannot load as things stand (only picks whose entry is known).
+// Nothing on is one line, PFV_LIB_NOTHING_ON.
+function pfvLibraryBlock(x, view, doc, edit) {
+  const lib = x.library && typeof x.library === "object" ? x.library : null;
+  if (!lib) return null;
+  const picks = pfvLibPicks(doc.library);
+  const entries = Array.isArray(lib.entries) ? lib.entries : [];
+  const tokens = Array.isArray(lib.tokens) ? lib.tokens : [];
+  const problems = pfvDep("libProblems", "./librarymodel.js");
+  const attention = pfvDep("libAttention", "./librarymodel.js");
+  const names = (kind) => picks.filter((p) => p.kind === kind).map((p) => p.name);
+  const attn = picks.filter((p) => {
+    const e = p.kind === "mcp" ? entries.find((q) => q && q.kind === "mcp" && q.name === p.name) : null;
+    return !!e && problems(e, pfvLibDraft(view, doc, p.token), tokens).length > 0;
+  }).length;
+  const rows = [];
+  if (names("mcp").length) rows.push({ kind: "MCP", line: names("mcp").join(", "), attn: attention(attn) });
+  if (names("skill").length) rows.push({ kind: "Skills", line: names("skill").join(", "), attn: "" });
+  return { id: "library", label: "Library", edit, add: "", lines: rows.length ? [] : [PFV_LIB_NOTHING_ON], rows, count: rows.length, note: "" };
+}
+
 // pfvReadView: the project page (spec §8), as data.
 //   o.view                 the profile's ProfileView (GET /api/profiles)
 //   o.doc                  the stored profile (GET /api/profiles/{name})
@@ -561,7 +614,8 @@ function pfvDetailView(o) {
 //           shows it ("" for a template); tier the stored tier every save writes (pfvTierOf), never drawn as a chip.
 //   note    the quiet line of a profile defined in config.json (or Desk's), else ""
 //   came    the project has a private copy: the page has a Came home tab
-//   blocks  [folder, access, login, more], every profile, each {id, label, lines, rows, edit, add, count, note}:
+//   blocks  [folder, access, library, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
+//           given x.library (pfvLibraryBlock):
 //     folder  lines: "<folder> · git repo", "New session opens on: …", then what boxes on this machine allow (tone "error", toneAt:
 //             the red line); rows: the Not home and Merge rows of a private copy, notHome {label, title, name, bring} or null,
 //             flagged {text, sel} or null
@@ -618,6 +672,8 @@ function pfvReadView(o) {
     : { id: "login", label: "Claude login", edit: false, add: "", lines: ["Not used: " + (a.bin || "this agent") + " does not sign in to Claude"], rows: [], count: 0, note: "" };
 
   const moreRows = pfvMoreRows(view, doc, a, x);
+  const library = tier === "box" ? pfvLibraryBlock(x, view, doc, edit) : null;
+
   const more = {
     id: "more", label: "More settings", edit, add: "", rows: moreRows, count: moreRows.length, note: "",
     lines: [pfvMoreSummary(Object.assign({}, view, { clone_of: cloneOf }), { replies: x.replies === true })],
@@ -627,13 +683,13 @@ function pfvReadView(o) {
     header: { name: view.name || doc.name || "", folder: folder ? short(folder) : "", tier, readOnly, source: view.source || "", ...(desk ? { desk: true } : {}) },
     note: readOnly ? PFV_CONFIG_NOTE : desk ? pfvDep("dkLockModel", "./desk.js")(view).note : "",
     came: cloneOf !== "",
-    blocks: [folderBlock, access, login, more],
+    blocks: [folderBlock, access, ...(library ? [library] : []), login, more],
   };
 }
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     pfvReadView, pfvDetailView, pfvWebsitesLine, pfvLoginLine, pfvLoginParts, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable,
-    pfvRefusedWithoutBox, pfvDaemonRefuses,
+    pfvRefusedWithoutBox, pfvDaemonRefuses, pfvLibPicks, pfvLibDraft,
   };
 }
