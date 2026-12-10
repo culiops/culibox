@@ -1,0 +1,163 @@
+package library
+
+import (
+	"net/url"
+	"strings"
+
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/egress"
+)
+
+// maxAddressBytes caps the one address a user types.
+const maxAddressBytes = 2048
+
+// Texts of a refusal that are not a reach reason. Each is one constant so the
+// founder can change it in one place.
+const (
+	// SecretInAddressText is [Q4]: a proposal waiting on the founder.
+	SecretInAddressText = "This address carries a password or a token. Remove it and try again."
+	// AddressNotValidText is for an address that is empty, too long, or whose
+	// folder part points outside the repository. A proposal like [Q4].
+	AddressNotValidText = "This address is not valid. Check it and try again."
+)
+
+// Refusal is a refused add, with the code the API sends and the words the
+// user reads. Its Text never holds a part of the address beyond a host and a
+// port.
+type Refusal struct{ Code, Text string }
+
+func (r *Refusal) Error() string { return r.Text }
+
+// Address is the one https address a user typed, after the first check.
+type Address struct {
+	Raw  string // the trimmed input
+	Host string // normalised host name
+	// Repo is the address a git fetch starts from: https://<host><path>, a
+	// trailing ".git" and slash trimmed, query and fragment dropped. For a
+	// browse address it is the repository part only.
+	Repo string
+	// Browse is true for a github.com or gitlab.com "tree" address. Ref is the
+	// first segment after "tree" and Path the rest, both with percent-encoding
+	// undone. A ref can hold slashes, so the split is a guess: Remainder gives
+	// the whole text for the fetch to split against the real refs.
+	Browse    bool
+	Ref, Path string
+}
+
+// Remainder is everything after "tree/" in a browse address (Ref and Path
+// joined), the text to split against the repository's real refs.
+func (a Address) Remainder() string {
+	if a.Path == "" {
+		return a.Ref
+	}
+	return a.Ref + "/" + a.Path
+}
+
+func reachRefusal(code, host string, port int) *Refusal {
+	return &Refusal{Code: "reach", Text: bundle.ReachReason(code, host, port)}
+}
+
+var (
+	errNotValid = &Refusal{Code: "bad_address", Text: AddressNotValidText}
+	errSecret   = &Refusal{Code: "secret_in_address", Text: SecretInAddressText}
+)
+
+// ParseAddress is the first check on an address, made before any request:
+// size, secrets, the #409 reach rule (https, port 443, a public name), and the
+// shape of a browse address. The error is always a *Refusal.
+func ParseAddress(raw string) (Address, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > maxAddressBytes {
+		return Address{}, errNotValid
+	}
+	for _, r := range raw {
+		if r <= ' ' || r == 0x7f {
+			return Address{}, reachRefusal(egress.MCPBadURL, "", 0)
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return Address{}, reachRefusal(egress.MCPBadURL, "", 0)
+	}
+	// Secrets first: a refusal must not echo a part of the address, and this
+	// one names none. The percent-decoded form is checked too, so an encoded
+	// token shape is seen.
+	if _, ok := bundle.URLCredential(raw); ok {
+		return Address{}, errSecret
+	}
+	if dec, derr := url.PathUnescape(raw); derr == nil && dec != raw {
+		// A NUL or other control character hidden in an escape is no address.
+		if strings.ContainsFunc(dec, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+			return Address{}, errNotValid
+		}
+		if _, ok := bundle.URLCredential(dec); ok {
+			return Address{}, errSecret
+		}
+	}
+	// Empty bindings: only the lexical checks of #409 apply (bad url, http,
+	// local, port). Whether a host is allowed is not asked here.
+	v := egress.MCPReach(config.Bindings{}, raw)
+	switch v.Code {
+	case egress.MCPBadURL, egress.MCPHTTP, egress.MCPLocal, egress.MCPPort:
+		return Address{}, reachRefusal(v.Code, v.Host, v.Port)
+	}
+	a := Address{Raw: raw, Host: v.Host}
+	segs := addrSegments(u.EscapedPath())
+	repoSegs := segs
+	switch a.Host {
+	case "github.com":
+		if len(segs) >= 4 && segs[2] == "tree" {
+			repoSegs, a.Browse = segs[:2], true
+			segs = segs[3:]
+		}
+	case "gitlab.com":
+		for i := 2; i+2 < len(segs); i++ {
+			if segs[i] == "-" && segs[i+1] == "tree" {
+				repoSegs, a.Browse = segs[:i], true
+				segs = segs[i+2:]
+				break
+			}
+		}
+	}
+	if a.Browse {
+		rem, derr := url.PathUnescape(strings.Join(segs, "/"))
+		if derr != nil || badRemainder(rem) {
+			return Address{}, errNotValid
+		}
+		a.Ref, a.Path, _ = strings.Cut(rem, "/")
+	}
+	a.Repo = "https://" + a.Host
+	if len(repoSegs) > 0 {
+		a.Repo += "/" + strings.Join(repoSegs, "/")
+	}
+	a.Repo = strings.TrimSuffix(a.Repo, ".git")
+	return a, nil
+}
+
+// addrSegments splits an escaped url path into segments, dropping empty ones (a
+// trailing or doubled slash). The segments stay escaped.
+func addrSegments(p string) []string {
+	var out []string
+	for _, s := range strings.Split(p, "/") {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// badRemainder reports a decoded browse remainder (ref and folder) that could
+// point outside the skill folder or into git's own data: "..", a ".git"
+// component in any case, a backslash, a NUL.
+func badRemainder(s string) bool {
+	if strings.ContainsAny(s, "\\\x00") || strings.Contains(s, "..") {
+		return true
+	}
+	for _, c := range strings.Split(s, "/") {
+		if strings.EqualFold(c, ".git") {
+			return true
+		}
+	}
+	return false
+}

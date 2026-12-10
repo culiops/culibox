@@ -301,6 +301,18 @@ func wordsCredential(s string) (string, bool) {
 	return "", false
 }
 
+// URLCredential is urlCredential for callers outside the package (the
+// Library's address check). The string names the part that carries the
+// credential ("userinfo (user:password@)"), never its value.
+func URLCredential(raw string) (string, bool) { return urlCredential(raw) }
+
+// ReachReason is the words for one reach refusal (leaveout.go), for a caller
+// that checks one url before any request: the same text a left-out server shows.
+// code is a ReachVerdict.Code; host is the name only, never the url.
+func ReachReason(code, host string, port int) string {
+	return leftOutReason(ReachVerdict{Host: host, Port: port, Code: code})
+}
+
 var (
 	alnumRun   = regexp.MustCompile(`[A-Za-z0-9]{20,}`)
 	base64Like = regexp.MustCompile(`^[A-Za-z0-9_-]{24,}$`)

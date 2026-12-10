@@ -134,3 +134,48 @@ func TestMissingCommandReasonWithholdsOddNames(t *testing.T) {
 		}
 	}
 }
+
+// URLCredential is the exported face of the url rule: it names the part that
+// carries a credential, never the value.
+func TestURLCredentialExported(t *testing.T) {
+	for _, u := range []string{
+		"https://zz-literal-u:zz-literal-p@x.example.com/mcp",
+		"https://zz-literal-u@x.example.com/mcp",
+		"https://x.example.com/mcp?api_key=zz-literal-1",
+		"https://x.example.com/mcp#access_token=zz-literal-2",
+		"https://x.example.com/ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+		"  https://x.example.com/mcp?token=zz-literal-3  ",
+	} {
+		what, ok := URLCredential(u)
+		if !ok || what == "" {
+			t.Errorf("URLCredential(%q) = %q, %v; want a named part", u, what, ok)
+		}
+		if strings.Contains(what, "zz-literal") {
+			t.Errorf("URLCredential(%q) names the value: %q", u, what)
+		}
+	}
+	for _, u := range []string{"https://mcp.example.com/mcp", "https://github.com/o/r/tree/main/skills/a"} {
+		if what, ok := URLCredential(u); ok {
+			t.Errorf("URLCredential(%q) = %q, true; want a pass", u, what)
+		}
+	}
+}
+
+// ReachReason is the one place the refusal words for a reach code live: the
+// Library's address check reuses them instead of copying.
+func TestReachReasonMatchesLeaveOut(t *testing.T) {
+	for _, v := range []ReachVerdict{
+		{Host: "x.example.com", Port: 8443, Code: "port"},
+		{Host: "x.example.com", Code: "http"},
+		{Host: "10.0.0.1", Port: 443, Code: "local"},
+		{Code: "bad_url"},
+	} {
+		_, left := LeaveOut(map[string]any{"s": map[string]any{"url": "https://x"}}, func(string) ReachVerdict { return v })
+		if len(left) != 1 {
+			t.Fatalf("%+v: left=%+v", v, left)
+		}
+		if got := ReachReason(v.Code, v.Host, v.Port); got != left[0].Reason {
+			t.Errorf("ReachReason(%+v) = %q, LeaveOut says %q", v, got, left[0].Reason)
+		}
+	}
+}
