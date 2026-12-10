@@ -599,7 +599,7 @@ func TestServeConnectStopsWithContext(t *testing.T) {
 	}
 }
 
-func TestPinnedNoPortInCONNECTTarget(t *testing.T) {
+func TestServeConnectNoPortInTarget(t *testing.T) {
 	f := &fakeNet{addrs: []netip.Addr{pinPublic}}
 	addr, _, _ := connectProxy(t, f.dialer(nil), 1<<20)
 	c, err := net.Dial("tcp", addr)
@@ -610,5 +610,213 @@ func TestPinnedNoPortInCONNECTTarget(t *testing.T) {
 	io.WriteString(c, "CONNECT example.com HTTP/1.1\r\nHost: example.com\r\n\r\n")
 	if got := statusLine(t, c); !strings.HasPrefix(got, "HTTP/1.1 403") {
 		t.Fatalf("status = %q", got)
+	}
+}
+
+func TestServeConnectHeaderCap(t *testing.T) {
+	f := &fakeNet{addrs: []netip.Addr{pinPublic}}
+	addr, _, _ := connectProxy(t, f.dialer(nil), 1<<20)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	go func() {
+		// 4 MiB of one header value: far past the cap, never ends the headers.
+		io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nX-Pad: ")
+		chunk := []byte(strings.Repeat("a", 32<<10))
+		for i := 0; i < 128; i++ {
+			c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err := c.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	if got := statusLine(t, c); !strings.HasPrefix(got, "HTTP/1.1 431") {
+		t.Fatalf("status = %q, want 431", got)
+	}
+	// the proxy closed its side: reading to the end terminates
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.Copy(io.Discard, c); err != nil && !errors.Is(err, net.ErrClosed) {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatal("the connection stayed open")
+		}
+	}
+	if f.dialN.Load() != 0 {
+		t.Fatal("Dial called")
+	}
+}
+
+func TestServeConnectHeaderUnderCapStillForwardsEarlyBytes(t *testing.T) {
+	echo := echoServer(t)
+	f := &fakeNet{addrs: []netip.Addr{pinPublic}, target: echo}
+	addr, _, _ := connectProxy(t, f.dialer(nil), 1<<20)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// payload sent in the same write as the headers
+	io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\nearly")
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 0, 256)
+	tmp := make([]byte, 256)
+	for !strings.HasSuffix(string(buf), "early") {
+		n, err := c.Read(tmp)
+		buf = append(buf, tmp[:n]...)
+		if err != nil {
+			t.Fatalf("read: %v (got %q)", err, buf)
+		}
+	}
+}
+
+func echoServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { io.Copy(c, c); c.Close() }()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestServeConnectIdleTunnelEnds(t *testing.T) {
+	old := connectIdle
+	connectIdle = 300 * time.Millisecond
+	t.Cleanup(func() { connectIdle = old })
+	f := &fakeNet{addrs: []netip.Addr{pinPublic}, target: echoServer(t)}
+	addr, _, _ := connectProxy(t, f.dialer(nil), 1<<20)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+	if got := statusLine(t, c); !strings.HasPrefix(got, "HTTP/1.1 200") {
+		t.Fatalf("status = %q", got)
+	}
+	start := time.Now()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, err := c.Read(make([]byte, 1)) // nothing is sent: the proxy must end the tunnel
+	if n != 0 || err == nil {
+		t.Fatalf("read = %d, %v", n, err)
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Fatal("the idle tunnel was not closed")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("closed after %v", d)
+	}
+}
+
+func TestServeConnectActiveTunnelSurvivesIdleWindow(t *testing.T) {
+	old := connectIdle
+	connectIdle = 400 * time.Millisecond
+	t.Cleanup(func() { connectIdle = old })
+	f := &fakeNet{addrs: []netip.Addr{pinPublic}, target: echoServer(t)}
+	addr, _, _ := connectProxy(t, f.dialer(nil), 1<<20)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+	if got := statusLine(t, c); !strings.HasPrefix(got, "HTTP/1.1 200") {
+		t.Fatalf("status = %q", got)
+	}
+	for i := 0; i < 4; i++ { // 4 x 200 ms > one idle window, but never idle that long
+		time.Sleep(200 * time.Millisecond)
+		io.WriteString(c, "x")
+		b := make([]byte, 1)
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := io.ReadFull(c, b); err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+	}
+}
+
+type failingListener struct {
+	net.Listener
+	closed atomic.Bool
+}
+
+func (l *failingListener) Accept() (net.Conn, error) { return nil, errors.New("accept broke") }
+func (l *failingListener) Close() error {
+	l.closed.Store(true)
+	return l.Listener.Close()
+}
+
+func TestServeConnectAcceptFailureReturnsAndClosesListener(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := &failingListener{Listener: inner}
+	f := &fakeNet{addrs: []netip.Addr{pinPublic}}
+	ch := make(chan error, 1)
+	go func() { ch <- ServeConnect(context.Background(), ln, pinnedHost, 443, f.dialer(nil), 1<<20) }()
+	select {
+	case err := <-ch:
+		if err == nil || !strings.Contains(err.Error(), "accept broke") || errors.Is(err, ErrTooLarge) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeConnect did not return after Accept failed")
+	}
+	if !ln.closed.Load() {
+		t.Fatal("the listener was left open")
+	}
+}
+
+func TestServeConnectContextEndClosesOpenTunnel(t *testing.T) {
+	f := &fakeNet{addrs: []netip.Addr{pinPublic}, target: echoServer(t)}
+	addr, done, cancel := connectProxy(t, f.dialer(nil), 1<<20)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+	if got := statusLine(t, c); !strings.HasPrefix(got, "HTTP/1.1 200") {
+		t.Fatalf("status = %q", got)
+	}
+	io.WriteString(c, "hi")
+	b := make([]byte, 2)
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(c, b); err != nil {
+		t.Fatal(err)
+	}
+	cancel() // the client is idle, the tunnel is open
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeConnect did not return with an open idle tunnel")
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, err = c.Read(b)
+	var ne net.Error
+	if err == nil || (errors.As(err, &ne) && ne.Timeout()) {
+		t.Fatalf("the tunnel stayed open: %v", err)
+	}
+}
+
+func TestPinnedClientIdleConnTimeout(t *testing.T) {
+	c := PinnedClient(pinnedHost, PinnedDialer{}, time.Second)
+	if got := c.Transport.(*http.Transport).IdleConnTimeout; got <= 0 || got > time.Minute {
+		t.Fatalf("IdleConnTimeout = %v", got)
 	}
 }

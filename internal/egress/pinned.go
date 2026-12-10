@@ -28,9 +28,24 @@ var ErrTooLarge = errors.New("transfer is too large")
 
 var errBadHost = errors.New("not a public host name")
 
-// connectHeaderTimeout bounds how long a client of ServeConnect may take to
-// send its CONNECT request.
-const connectHeaderTimeout = 10 * time.Second
+const (
+	// connectHeaderTimeout bounds how long a client of ServeConnect may take to
+	// send its CONNECT request.
+	connectHeaderTimeout = 10 * time.Second
+	// connectMaxHeader caps the CONNECT request line and headers, as the main
+	// proxy does (8 KiB).
+	connectMaxHeader = 8 << 10
+	// clientIdleConnTimeout is how long PinnedClient keeps an idle keep-alive
+	// connection to the remote.
+	clientIdleConnTimeout = 30 * time.Second
+)
+
+// connectIdle is how long a tunnel of ServeConnect may carry no byte in either
+// direction before it is closed. The fetch it serves is capped at 60 s by its
+// caller, so two minutes is already generous for a quiet server (a pack being
+// built) and still ends a stalled peer without waiting for the caller's ctx. A
+// variable so a test can shorten it.
+var connectIdle = 2 * time.Minute
 
 // PinnedDialer resolves a name once, keeps only addresses a public dial may use
 // and dials exactly those, so the name cannot be re-resolved to a private
@@ -131,6 +146,7 @@ func PinnedClient(host string, d PinnedDialer, timeout time.Duration) *http.Clie
 			return c, err
 		},
 		ForceAttemptHTTP2: true,
+		IdleConnTimeout:   clientIdleConnTimeout,
 	}
 	return &http.Client{
 		Transport: tr,
@@ -146,7 +162,10 @@ func PinnedClient(host string, d PinnedDialer, timeout time.Duration) *http.Clie
 // anything else, including an address or another port. It dials through d,
 // splices bytes, and counts both directions together: once more than maxBytes
 // have moved, every tunnel is closed, the listener stops, and ServeConnect
-// returns ErrTooLarge. It returns nil when ctx ends. It owns ln and closes it.
+// returns ErrTooLarge. A tunnel with no traffic for connectIdle is closed. It
+// returns nil when ctx ends, and the error when ln stops accepting; either way
+// ln and every tunnel are closed. The caller bounds ctx (the fetch passes its
+// 60 s limit); ServeConnect has no overall deadline of its own.
 func ServeConnect(ctx context.Context, ln net.Listener, host string, port int, d PinnedDialer, maxBytes int64) error {
 	name, ok := hostmatch.Normalize(host)
 	if !ok || port < 1 || port > 65535 {
@@ -161,12 +180,14 @@ func ServeConnect(ctx context.Context, ln net.Listener, host string, port int, d
 	defer cancel()
 	s.ctx = runCtx
 
+	acceptErr := make(chan error, 1)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		for {
 			c, err := ln.Accept()
 			if err != nil {
+				acceptErr <- err
 				return
 			}
 			s.wg.Add(1)
@@ -179,6 +200,8 @@ func ServeConnect(ctx context.Context, ln net.Listener, host string, port int, d
 	case <-ctx.Done():
 	case <-s.over:
 		result = ErrTooLarge
+	case err := <-acceptErr:
+		result = fmt.Errorf("accepting connections: %w", err)
 	}
 	cancel()
 	ln.Close()
@@ -216,6 +239,12 @@ func (s *connectServer) track(c net.Conn) bool {
 	return true
 }
 
+func (s *connectServer) untrack(c net.Conn) {
+	s.mu.Lock()
+	delete(s.conns, c)
+	s.mu.Unlock()
+}
+
 func (s *connectServer) closeAll() {
 	s.mu.Lock()
 	s.done = true
@@ -231,17 +260,25 @@ const (
 	rawConnected = "HTTP/1.1 200 Connection Established\r\n\r\n"
 	rawForbidden = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
 	rawBadGate   = "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+	rawTooBig    = "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
 )
 
 func (s *connectServer) handle(c net.Conn) {
 	if !s.track(c) {
 		return
 	}
-	defer c.Close()
+	defer func() { s.untrack(c); c.Close() }()
 	c.SetReadDeadline(time.Now().Add(connectHeaderTimeout))
-	br := bufio.NewReaderSize(c, 4<<10)
+	// Only the first connectMaxHeader bytes are ever read through br, so a
+	// client cannot grow the request line or headers past it; whatever it sent
+	// behind the headers inside that window stays in br and is forwarded.
+	lr := &io.LimitedReader{R: c, N: connectMaxHeader}
+	br := bufio.NewReaderSize(lr, 4<<10)
 	req, err := http.ReadRequest(br)
 	if err != nil {
+		if lr.N <= 0 {
+			io.WriteString(c, rawTooBig)
+		}
 		return
 	}
 	c.SetReadDeadline(time.Time{})
@@ -258,7 +295,7 @@ func (s *connectServer) handle(c net.Conn) {
 		}
 		return
 	}
-	defer up.Close()
+	defer func() { s.untrack(up); up.Close() }()
 	if !s.track(up) {
 		return
 	}
@@ -275,10 +312,12 @@ func (s *connectServer) handle(c net.Conn) {
 			return
 		}
 	}
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); s.copy(up, c) }()
-	go func() { defer wg.Done(); s.copy(c, up) }()
+	go func() { defer wg.Done(); s.copy(up, c, &last) }()
+	go func() { defer wg.Done(); s.copy(c, up, &last) }()
 	wg.Wait()
 }
 
@@ -307,25 +346,40 @@ func (s *connectServer) count(n int64) bool {
 
 // copy moves bytes src to dst until EOF or error, counting each chunk before it
 // is forwarded (a chunk that passes the cap is dropped), then ends both sides.
-func (s *connectServer) copy(dst, src net.Conn) {
+// last is the tunnel's activity time, shared by both directions: a direction
+// keeps waiting while the other one moves, and when neither has for connectIdle
+// both ends are closed.
+func (s *connectServer) copy(dst, src net.Conn, last *atomic.Int64) {
 	buf := make([]byte, 32<<10)
+	clean := false
 	for {
+		src.SetReadDeadline(time.Now().Add(connectIdle))
 		n, err := src.Read(buf)
 		if n > 0 {
+			last.Store(time.Now().UnixNano())
 			if !s.count(int64(n)) {
 				break
 			}
+			dst.SetWriteDeadline(time.Now().Add(connectIdle))
 			if _, werr := dst.Write(buf[:n]); werr != nil {
 				break
 			}
 		}
 		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() && time.Since(time.Unix(0, last.Load())) < connectIdle {
+				continue // the other direction moved
+			}
+			clean = errors.Is(err, io.EOF)
 			break
 		}
 	}
-	if tc, ok := dst.(*net.TCPConn); ok {
+	// A clean end of one direction is a half-close; a stall, a cut or a failed
+	// write closes both so the other direction cannot wait on a dead tunnel.
+	if tc, ok := dst.(*net.TCPConn); ok && clean {
 		tc.CloseWrite()
 		return
 	}
 	dst.Close()
+	src.Close()
 }
