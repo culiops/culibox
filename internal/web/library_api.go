@@ -45,6 +45,8 @@ const (
 	// libNotSavedFmt takes the project's name. Draft words; no text of the
 	// failed save is in it (that goes to the log).
 	libNotSavedFmt = "CuliBox could not turn this off in %s. Open that project, fix what it shows and save it, then remove this again."
+	// libChangedFmt takes the project's name (code project_changed). Draft words.
+	libChangedFmt = "%s changed while CuliBox was turning this off. Try again."
 
 	// libraryCheckTimeout bounds one POST /api/library/check: the probe and the
 	// fetch inside it are each bounded too, this is the whole request.
@@ -314,6 +316,13 @@ func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k l
 	}
 	switch {
 	case idx < 0:
+		// An unreadable library.json leaves no added entries to find, which
+		// would read as "not in the library". The store answers its own refusal
+		// first, so ask it: it says newer or damaged, or not found.
+		if err := s.Library.Remove(k, name, storeActor); err != nil && !errors.Is(err, library.ErrNotFound) {
+			writeLibraryErr(w, "remove", err, nil)
+			return
+		}
 		writeErrCode(w, http.StatusNotFound, libNotFoundMsg, "not_found")
 		return
 	case list[idx].Origin == library.OriginShipped:
@@ -331,6 +340,12 @@ func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k l
 			log.Printf("library: turn off %s/%s: %v", k, name, err)
 			writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libNotSavedFmt, "%s", pe.Project, 1),
 				"code": "project_not_saved", "projects": []string{pe.Project}})
+			return
+		}
+		var ch *LibraryProjectChanged
+		if errors.As(err, &ch) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libChangedFmt, "%s", ch.Project, 1),
+				"code": "project_changed", "projects": []string{ch.Project}})
 			return
 		}
 		if err != nil {

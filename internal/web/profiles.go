@@ -1123,7 +1123,9 @@ func (m *ProfileManager) LibraryOn() map[string][]string {
 var ErrLibraryInConfig = errors.New("a config.json project turns this library entry on")
 
 // LibraryProjectError: TurnOffLibrary could not save a project without the
-// entry. Cause is save's own error, for the log only (it can name a path).
+// entry because the project fails a check of its own (the user can open it and
+// fix what it shows). Cause is save's own error, for the log only (it can name
+// a path). A store or audit failure is not this: it comes back as it is.
 type LibraryProjectError struct {
 	Project string
 	Cause   error
@@ -1135,6 +1137,14 @@ func (e *LibraryProjectError) Error() string {
 
 func (e *LibraryProjectError) Unwrap() error { return e.Cause }
 
+// LibraryProjectChanged: a project kept changing while TurnOffLibrary tried to
+// save it without the entry (it was read again once). Trying again may work.
+type LibraryProjectChanged struct{ Project string }
+
+func (e *LibraryProjectChanged) Error() string {
+	return fmt.Sprintf("library: project %s changed while the entry was being turned off", e.Project)
+}
+
 // errLibraryProjectMoved: the project changed between the snapshot TurnOffLibrary
 // saved from and the write.
 var errLibraryProjectMoved = errors.New("the project changed while it was being saved")
@@ -1144,9 +1154,10 @@ var errLibraryProjectMoved = errors.New("the project changed while it was being 
 // each change is audited and a failed row stops it). A config.json project
 // with no stored override that names the entry cannot be changed here: nothing
 // is saved, and its names come back (sorted) with ErrLibraryInConfig. A project
-// that cannot be saved (its own checks, or a concurrent edit that stays in the
-// way after one retry) stops the loop with a *LibraryProjectError naming it;
-// the projects already saved stay off.
+// that cannot be saved stops the loop, and the projects already saved stay off:
+// a failed check of its own is a *LibraryProjectError, a concurrent edit that
+// stays in the way after one retry a *LibraryProjectChanged, and a store or
+// audit failure (*storeFailure) comes back as it is.
 func (m *ProfileManager) TurnOffLibrary(kind, name string) (inConfig []string, err error) {
 	has := func(l []config.LibraryPick) bool {
 		return slices.ContainsFunc(l, func(p config.LibraryPick) bool { return p.Kind == kind && p.Name == name })
@@ -1170,7 +1181,14 @@ func (m *ProfileManager) TurnOffLibrary(kind, name string) (inConfig []string, e
 	}
 	sort.Strings(stored)
 	for _, project := range stored {
-		if err := m.turnOffIn(project, kind, name, has); err != nil {
+		err := m.turnOffIn(project, kind, name, has)
+		switch {
+		case err == nil:
+		case errors.Is(err, errLibraryProjectMoved):
+			return nil, &LibraryProjectChanged{Project: project}
+		case isStoreFailure(err):
+			return nil, fmt.Errorf("library: turning %s/%s off in %s: %w", kind, name, project, err)
+		default:
 			return nil, &LibraryProjectError{Project: project, Cause: err}
 		}
 	}

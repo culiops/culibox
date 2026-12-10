@@ -644,8 +644,9 @@ func TestTurnOffLibraryKeepsAConcurrentEdit(t *testing.T) {
 			return nil
 		})
 		in, err := g.pm.TurnOffLibrary("skill", "pre-flight")
+		var ch *LibraryProjectChanged
 		var pe *LibraryProjectError
-		if in != nil || !errors.As(err, &pe) || pe.Project != "p" {
+		if in != nil || !errors.As(err, &ch) || ch.Project != "p" || errors.As(err, &pe) {
 			t.Fatalf("TurnOffLibrary = %v, %v", in, err)
 		}
 		if p := mustGet(t, g.pm, "p"); len(p.Library) != 1 || !slices.Equal(p.Args, []string{"--edit-2"}) {
@@ -657,6 +658,73 @@ func TestTurnOffLibraryKeepsAConcurrentEdit(t *testing.T) {
 	})
 }
 
+// A project that keeps changing under the removal is not one the user must fix:
+// its own code and words, "try again".
+func TestLibraryAPIRemoveProjectChangedPersistently(t *testing.T) {
+	g := newLibRig(t)
+	g.withStore(t, "docs-kb")
+	pick := config.LibraryPick{Kind: "mcp", Name: "docs-kb"}
+	if _, err := g.pm.Create(config.AgentConfig{Name: "busy", Bin: "claude", Runtime: config.RuntimeBox, ContextPaths: []string{"/x"}, Library: []config.LibraryPick{pick}}); err != nil {
+		t.Fatal(err)
+	}
+	i := 0
+	g.pm.SetContextCheck(func(string) error {
+		i++
+		p := g.fs.m["busy"]
+		p.Args = []string{fmt.Sprint("--edit-", i)}
+		g.fs.m["busy"] = p
+		return nil
+	})
+	w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
+	var body struct {
+		Error    string   `json:"error"`
+		Code     string   `json:"code"`
+		Projects []string `json:"projects"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 409 || body.Code != "project_changed" || !slices.Equal(body.Projects, []string{"busy"}) ||
+		body.Error != "busy changed while CuliBox was turning this off. Try again." {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if _, ok := g.lib.st.Get(library.KindMCP, "docs-kb"); !ok {
+		t.Fatal("the entry was removed")
+	}
+}
+
+// A library.json this build cannot read leaves no added entries to find; the
+// removal answers the file's own code, never "not in the library".
+func TestLibraryAPIRemoveWithAnUnreadableLibraryFile(t *testing.T) {
+	quietLog(t)
+	for _, c := range []struct{ name, file, code string }{
+		{"newer", `{"version":99,"entries":[]}`, "library_newer"},
+		{"damaged", `{not json`, "library_damaged"},
+	} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(dir+"/library", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+"/library/"+library.FileName, []byte(c.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := library.Open(dir, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{Library: realLibrary{st, library.NewService(st, library.Fetcher{}, nil, dir, nil)}}
+		w := do(s.handleLibrarySub, storeReq("DELETE", "/api/library/entries/skill/anything", "", "http://"+host, credCookie))
+		if code, _ := libErr(t, w); w.Code != 409 || code != c.code {
+			t.Errorf("%s: %d %s", c.name, w.Code, w.Body)
+		}
+		// A shipped entry is still the shipped answer.
+		w = do(s.handleLibrarySub, storeReq("DELETE", "/api/library/entries/mcp/grafana", "", "http://"+host, credCookie))
+		if code, _ := libErr(t, w); w.Code != 403 || code != "shipped" {
+			t.Errorf("%s shipped: %d %s", c.name, w.Code, w.Body)
+		}
+	}
+}
+
 // A failed audit row stops the removal before the entry goes.
 func TestLibraryAPIRemoveStopsWhenAProjectSaveFails(t *testing.T) {
 	g := newLibRig(t)
@@ -665,7 +733,9 @@ func TestLibraryAPIRemoveStopsWhenAProjectSaveFails(t *testing.T) {
 	g.rec.err = errors.New("audit store: disk full at /var/lib/x")
 	g.rec.events = nil
 	w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
-	if code, msg := libErr(t, w); w.Code != 409 || code != "project_not_saved" || !strings.Contains(msg, "in a-proj.") || strings.Contains(w.Body.String(), "/var") {
+	// An audit failure is no fault of the project: the generic line, not "open
+	// that project and fix it".
+	if code, msg := libErr(t, w); w.Code != 500 || code != "failed" || msg != libFailedMsg || strings.Contains(w.Body.String(), "/var") {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	if _, ok := g.lib.st.Get(library.KindMCP, "docs-kb"); !ok {
