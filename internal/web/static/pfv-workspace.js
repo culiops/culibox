@@ -230,7 +230,8 @@ function pfwVMLine(vm) {
   return vm && vm.ok === false && typeof cdVMLine === "function" ? cdVMLine(vm) : "";
 }
 
-// pfwVMShare: "Share this folder…" for that line, from Settings (null off a Mac, or when the VM can use the folder).
+// pfwVMShare: "Share this folder…" for that line, from Settings (null off a Mac, when the VM can use the folder, or for a read-only
+// VM folder, whose line says to pick a location outside it: vmShareLink, #424 host review).
 function pfwVMShare(vm) {
   return vm && vm.ok === false && typeof vmShareLink === "function" ? vmShareLink(vm, "settings") : null;
 }

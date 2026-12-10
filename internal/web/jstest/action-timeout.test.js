@@ -385,6 +385,21 @@ test("Restart: a not_shared refusal keeps the server's sentence and links to the
   assert.deepStrictEqual(t.opened, [["vmfolder", { path: "~/work/<x>", mode: "rw" }]]);
 });
 
+// #424 host review: a refused folder that is already listed (shared read-only, or added and not applied) opens the VM folders list, never
+// an add card: the card would preselect a mode for a listed folder, and Add would switch that share with no note.
+test("Restart: a read-only or pending folder's link opens the VM folders list, never an add card", async () => {
+  for (const body of [
+    { error: "~/proj is shared read-only with the box VM", code: "not_shared", path: "~/proj", pending: false, read_only: true, need_write: true },
+    { error: "~/notes was added to the box VM folders but not applied yet", code: "not_shared", path: "~/notes", pending: true, read_only: false, need_write: false },
+  ]) {
+    const t = restartRefusal(body);
+    await t.run();
+    assert.strictEqual(t.toasts[0][0], "Restart failed: " + body.error, "the server's sentence");
+    t.toasts[0][1].link.run();
+    assert.deepStrictEqual(t.opened, [["vmfolder", { path: "" }]], body.path);
+  }
+});
+
 test("Restart: a context-path refusal (need_write false) opens the card read only; off a Mac, or another refusal, no link", async () => {
   const ro = restartRefusal({ error: "e", code: "not_shared", path: "~/notes", need_write: false });
   await ro.run();

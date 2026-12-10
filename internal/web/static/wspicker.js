@@ -100,14 +100,19 @@ function wsCheckLine(check, tier) {
   if (c.would_add) {
     text = "Starting here also lets CuliBox's Files, git and search open " + where + (where !== path ? " (the repo this folder is in)" : "") + ".";
   }
+  // A folder listed in the VM folders and not applied yet (vm_pending) says so; its button opens the list (listOnly), never an add card
+  // that would preselect a mode for a listed folder (#424 host review).
+  const pending = unseen && c.vm_pending === true;
   if (unseen) {
-    text += (text ? " " : "") + wsVMWords(where, "not_shared") + ", so git status and boxes won't work there.";
+    text += (text ? " " : "") + wsVMWords(where, pending ? "pending" : "not_shared") + ", so git status and boxes won't work there.";
   } else if (boxBad) {
     const why = String((c.box && c.box.reason) || "").trim();
     if (why) text += (text ? " " : "") + why + (/[.!?]$/.test(why) ? "" : ".");
   }
   if (text === "") return none;
-  return { kind: boxBad ? "warn" : "info", text, share: unseen };
+  const out = { kind: boxBad ? "warn" : "info", text, share: unseen };
+  if (pending) out.listOnly = true;
+  return out;
 }
 
 // wsCheckBlock: why Start must wait for this answer, "" when it need not: the box tier is chosen and the box

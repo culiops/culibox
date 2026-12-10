@@ -220,6 +220,7 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 		refused = wsroots.Refusal(addRoot, wsroots.Env{Home: resolvedOrClean(s.Home), DataDir: resolvedOrClean(s.DataDir)})
 	}
 	reason, code, bad := unboxableCwdCode(path, s.Home, s.Protected, s.Shares)
+	vmShared, vmPending := s.vmShared(addRoot)
 	if bad && code == "" {
 		code = "unboxable"
 	}
@@ -244,7 +245,8 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 		"add_root_path": addRoot,
 		"refused":       refused,
 		"box":           map[string]any{"ok": !bad, "reason": reason, "code": code},
-		"vm_shared":     s.vmShared(addRoot),
+		"vm_shared":     vmShared,
+		"vm_pending":    vmPending, // listed in the VM folders, not applied yet: the page opens the list, not an add card (#424)
 		"git_repo":      shape.Repo,
 		"git_worktree":  shape.Worktree,
 		"git_inside":    shape.Inside,
@@ -255,16 +257,23 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 // vmShared reports whether the box VM can see p: always true without a VM
-// (Linux), else p must lie inside a folder the running VM shares.
-func (s *Server) vmShared(p string) bool {
+// (Linux), else p must lie inside a folder the running VM shares. pending: it
+// cannot, but p lies inside a folder listed and not applied yet, so its fix is
+// Apply, not an add (an add card for a listed folder is a mode change).
+func (s *Server) vmShared(p string) (shared, pending bool) {
 	if s.Shares == nil {
-		return true
+		return true, false
 	}
 	v, err := s.Shares()
 	if err != nil {
-		return false
+		return false, false
 	}
-	return v.Check(p, false) == nil
+	err = v.Check(p, false)
+	if err == nil {
+		return true, false
+	}
+	var ns *box.NotSharedError
+	return false, errors.As(err, &ns) && ns.Pending
 }
 
 // rootAdd is the "root" member of the 201 body of POST /api/sessions: whether

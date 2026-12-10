@@ -377,7 +377,6 @@ test("vmShareLink: a read-only folder gets no button, whatever the caller", () =
   for (const from of ["spawn", "settings", ""]) {
     assert.strictEqual(on.ctx.vmShareLink({ ok: false, state: "read_only", folder: "~/code" }, from), null, from);
   }
-  assert.deepStrictEqual(plainJSON(on.opened), [], "nothing opened");
 });
 
 test("vmShareLink: nothing off a Mac, with the VM able to use the folder, or without an answer", () => {

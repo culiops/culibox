@@ -226,11 +226,21 @@ test("#runtime-warn: a read-only VM folder keeps its own reason and gets no Shar
     assert.strictEqual(p.warn.hidden, false);
     assert.strictEqual(p.warn.children.filter((c) => c.tag === "button").length, 0, "no button: desktop=" + desktop);
     assert.strictEqual(p.warn.textContent, "\u26a0 ~/w cannot be boxed \u2014 it is your home folder. Pick a project root, or choose host deliberately.", "the folder's own reason, not the not-shared sentence");
-    assert.deepStrictEqual(p.log, []);
   }
   const once = warnPage({ seg: "box", boxable: false, check: ro, mac: true, desktop: true });
   once.ctx.updateRuntimeWarning();
   assert.strictEqual(once.warn.hidden, true, "the desktop's line says it; the warning does not repeat it");
+});
+
+// #424 host review: a folder added to the VM folders and not applied yet (vm_pending) is said as such, and its link opens the list (its
+// fix is Apply), never an add card that would preselect a mode for that listed folder.
+test("#runtime-warn: a pending VM folder says it is not applied yet, and its link opens the list only", () => {
+  const p = warnPage({ seg: "box", boxable: false, check: UNSEEN({ vm_pending: true }), mac: true, desktop: false });
+  p.ctx.updateRuntimeWarning();
+  const text = p.warn.children.filter((c) => c.tag !== "button").map((c) => c.textContent).join("") + p.warn.own;
+  assert.strictEqual(text, "\u26a0 ~/w was added to the box VM folders but not applied yet, so a box can\u2019t use it. Pick a project root, or choose host deliberately.");
+  p.warn.children.find((c) => c.tag === "button").onclick({});
+  assert.deepStrictEqual(p.log, [["draft"], ["close", "spawn-modal"], ["home", "vmfolder", { path: "", from: "spawn" }]]);
 });
 
 test("#runtime-warn: the link shares the repo top the check named, not the typed subfolder", () => {

@@ -358,6 +358,41 @@ test("submit: the not_shared refusal keeps the form for the share button; only t
   assert.match(submit, /const closeSpawn = \(\) => \{\n\s+closeDialog\("spawn-modal"\);\n\s+\$\("sess-name"\)\.value = "";\n\s+\$\("spawn-prompt"\)\.value = "";/);
 });
 
+// #424 host review: the Start refusal's Share this folder… opens the add card only for a folder that is not listed. One shared read-only, or
+// added and not applied, opens the VM folders list: an add card would preselect a mode for that listed folder and Add would switch it.
+function notSharedPage() {
+  const { Text } = require("./fakedom.js");
+  class SNode extends Node { append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); } } // a browser's append takes text
+  const document = { createElement: (t) => new SNode(t, document) };
+  const els = { "spawn-notshared": new Node("div", document), "spawn-ws-input": new Node("input", document), "spawn-ws-row": new Node("div", document) };
+  const log = [];
+  const sf = require("../static/spawnform.js");
+  const ctx = vm.createContext({
+    document, $: (id) => els[id] || null, spawnNotSharedLine: sf.spawnNotSharedLine, spawnVMWords: sf.spawnVMWords, SPAWN_NOT_SHARED_TAIL: sf.SPAWN_NOT_SHARED_TAIL,
+    spawnShareMode: sf.spawnShareMode, spawnShareDraftSave: () => log.push("draft"), closeDialog: (id) => log.push("close:" + id),
+    openSettings: (p) => log.push("settings:" + p), openVMFoldersAdd: (...a) => log.push(["add", ...a]),
+  });
+  vm.runInContext(fnSource(APP, "showSpawnNotShared"), ctx);
+  const click = () => els["spawn-notshared"].children.find((c) => c.tag === "button").onclick();
+  return { ctx, log, click };
+}
+
+test("Start refusal: Share this folder… opens the add card for an unlisted folder, and only the list for a read-only or pending one", () => {
+  const plain = notSharedPage();
+  plain.ctx.showSpawnNotShared({ error: "e", code: "not_shared", path: "~/work/api", pending: false, read_only: false, need_write: true });
+  plain.click();
+  assert.deepStrictEqual(plain.log, ["draft", "close:spawn-modal", "settings:vmfolders", ["add", "~/work/api", "rw", "spawn"]]);
+  for (const body of [
+    { error: "~/proj is shared read-only with the box VM", code: "not_shared", path: "~/proj", pending: false, read_only: true, need_write: true },
+    { error: "~/notes was added to the box VM folders but not applied yet", code: "not_shared", path: "~/notes", pending: true, read_only: false, need_write: false },
+  ]) {
+    const p = notSharedPage();
+    p.ctx.showSpawnNotShared(body);
+    p.click();
+    assert.deepStrictEqual(p.log, ["draft", "close:spawn-modal", "settings:vmfolders"], body.path + ": the list, no add card");
+  }
+});
+
 test("restart: a box_unavailable refusal is said in the page's plain words", () => {
   const fn = APP.slice(APP.indexOf("async function restartSessionRun"), APP.indexOf("restartedByMe.add(s.id)"));
   assert.match(fn, /spawnRefusedBoxUnavailable\(res\.status, code\)[\s\S]*spawnBoxRefusalLine\(\{ message: msg,/);
