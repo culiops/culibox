@@ -579,11 +579,19 @@ function lgTrustNode(v) {
   return { node: wrap, main, subs };
 }
 
-// lgDialog asks and resolves to {confirmed, trust, subdomains}. askDialog answers "cancel" when another question is already open
+// lgAskBusy: another question is on screen, so askDialog will answer "cancel" for a dialog the user never saw (shell.js askIsBusy).
+function lgAskBusy() {
+  if (typeof askIsBusy !== "function" || typeof document === "undefined" || typeof document.getElementById !== "function") return false;
+  const d = document.getElementById("ask-modal");
+  return !!d && askIsBusy(d.open);
+}
+
+// lgDialog asks and resolves to {confirmed, trust, subdomains, answer}. answer is what the user gave, for the audit (#427):
+// "open", "open-warned" or "cancel"; "" when no dialog was shown to them (busy, or a failure), which is not an answer. askDialog answers "cancel" when another question is already open
 // (askIsBusy), and any failure here is a no: a link never opens without an answer. The boxes are read after the dialog closes,
 // from the nodes this call made, so a later ask replacing the card's contents cannot change them.
 async function lgDialog(v) {
-  const no = { confirmed: false, trust: false, subdomains: false };
+  const no = { confirmed: false, trust: false, subdomains: false, answer: "" };
   if (typeof askDialog !== "function") return no;
   const warned = v.warnings.length > 0;
   const nodes = [lgUrlNode(v)];
@@ -603,6 +611,7 @@ async function lgDialog(v) {
   }
   if (warned) nodes.push(lgEl("p", "lk-note", "This link cannot be trusted: " + v.why + ". " + LG_NOTICE));
   let ans;
+  const shown = !lgAskBusy();
   try {
     ans = await askDialog({
       title: "Open this link?", cls: warned ? "lk-ask-warn" : "lk-ask", confirmLabel: warned ? "Open anyway" : "Open",
@@ -611,9 +620,21 @@ async function lgDialog(v) {
   } catch (_) {
     return no;
   }
-  if (!ans || ans.outcome !== "confirm") return no;
+  if (!ans || ans.outcome !== "confirm") return shown && ans ? { ...no, answer: "cancel" } : no;
   const trust = !!(boxes && boxes.main.checked);
-  return { confirmed: true, trust, subdomains: trust && !!boxes.subs.checked };
+  return { confirmed: true, trust, subdomains: trust && !!boxes.subs.checked, answer: warned ? "open-warned" : "open" };
+}
+
+// lgRecordAnswer tells the server which way the user answered the dialog (#427): the host only, never the URL, and never waited
+// for. Best-effort: a failure here changes nothing for the user. A host the server would refuse (an IPv6 literal) is not sent.
+function lgRecordAnswer(host, answer) {
+  if (!answer || !/^[a-z0-9._-]+$/.test(host)) return;
+  try {
+    const p = fetch("/api/link-answer", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ host, answer }),
+    });
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch (_) {}
 }
 
 // --- the gate -------------------------------------------------------------------------------------------------------------------
@@ -644,8 +665,12 @@ async function openAgentLink(raw, ctx) {
   }
   lgLoadTrust();
   const ans = await lgDialog(v);
-  if (!ans.confirmed) return false;
+  if (!ans.confirmed) {
+    lgRecordAnswer(v.host, ans.answer);
+    return false;
+  }
   lgOpen(v);
+  lgRecordAnswer(v.host, ans.answer);
   if (ans.trust) {
     try {
       await lgAddTrust(v.host, ans.subdomains);

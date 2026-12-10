@@ -22,7 +22,12 @@ func vmFoldersBrowserOnly(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func decodeVMBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, vmFoldersBodyMax))
+	return decodeBodyMax(w, r, v, vmFoldersBodyMax)
+}
+
+// decodeBodyMax is decodeVMBody with the byte cap as a parameter.
+func decodeBodyMax(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request")
 		return false

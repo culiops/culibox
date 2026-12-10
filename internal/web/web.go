@@ -269,7 +269,9 @@ type Server struct {
 	SecretSources []config.SecretSource
 	CredAWS       AWSCredService
 	CredAudit     CredRecorder
-	credLimit     callLimiter
+	// linkAnswers bounds the link-answer audit rows (#427); the zero value works.
+	linkAnswers linkAnswerWindow
+	credLimit   callLimiter
 	// CredGitHub lists the repositories a GitHub App's installation reaches
 	// (the "Choose from GitHub" route): nil when no broker is running, never
 	// a typed nil. ghLimit is its own 10/min budget, apart from AWS's.
@@ -545,6 +547,7 @@ func (s *Server) Handler() http.Handler {
 	if s.LinkTrust != nil {
 		protected.HandleFunc("/api/link-trust", s.handleLinkTrust)
 	}
+	protected.HandleFunc("/api/link-answer", s.handleLinkAnswer)
 	protected.HandleFunc("/api/fs/list", s.handleFsList)
 	protected.HandleFunc("/api/fs/read", s.handleFsRead)
 	protected.HandleFunc("/api/fs/search", s.handleFsSearch)
