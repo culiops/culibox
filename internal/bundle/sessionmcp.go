@@ -326,32 +326,22 @@ func (p *Provider) HostHasSkill(name string) bool {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return false
 	}
-	return holdsRegularFile(filepath.Join(p.m.opts.Source, "skills", name), 0)
+	return p.m.holdsRegularFile(filepath.Join(p.m.opts.Source, "skills", name))
 }
 
 // holdsRegularFile reports whether path, a link followed, is or holds a regular
-// file, within walkAllowed's link depth.
-func holdsRegularFile(path string, depth int) bool {
-	if depth > maxLinkDepth {
-		return false
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	if !fi.IsDir() {
-		return fi.Mode().IsRegular()
-	}
-	ents, err := os.ReadDir(path)
-	if err != nil {
-		return false
-	}
-	for _, e := range ents {
-		if holdsRegularFile(filepath.Join(path, e.Name()), depth+1) {
-			return true
+// file. It reads the tree with the bundle's own walk (walkAllowed), so it has
+// the same link depth cap, visited set and refusal of a link to an enclosing
+// tree: a link loop cannot fan out and the answer matches what a bundle copies.
+func (m *Manager) holdsRegularFile(path string) bool {
+	found := false
+	_ = m.walkAllowed(path, "", 0, map[string]bool{}, func(_ string, fi os.FileInfo) error {
+		if fi.Mode().IsRegular() {
+			found = true
 		}
-	}
-	return false
+		return nil
+	}, nil)
+	return found
 }
 
 // A config that carries the user's personal servers must never be readable from

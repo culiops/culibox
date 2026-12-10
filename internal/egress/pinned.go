@@ -312,6 +312,9 @@ func (s *connectServer) handle(c net.Conn) {
 		if !s.count(int64(len(pre))) {
 			return
 		}
+		// A server that never reads must not hold this goroutine: the copy
+		// loops set their own deadlines only after this point.
+		up.SetWriteDeadline(time.Now().Add(connectIdle))
 		if _, err := up.Write(pre); err != nil {
 			return
 		}

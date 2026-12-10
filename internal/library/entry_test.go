@@ -66,6 +66,11 @@ func TestEntryValidate(t *testing.T) {
 			e.Source = Source{Type: "url", URL: "http://example.com/mcp"}
 			e.Version = Version{}
 		}, true},
+		{"url with userinfo", func(e *Entry) {
+			e.Kind = KindMCP
+			e.Source = Source{Type: "url", URL: "https://user:pw@example.com/mcp"}
+			e.Version = Version{}
+		}, true},
 		{"empty url", func(e *Entry) {
 			e.Kind = KindMCP
 			e.Source = Source{Type: "url"}
@@ -154,9 +159,25 @@ func TestEntryJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"first_seen", "checked_at", "0001-01-01", `"version"`, `"needs"`} {
-		if strings.Contains(string(zb), k) {
-			t.Errorf("%s present in %s", k, zb)
+	if strings.Contains(string(zb), "0001-01-01") {
+		t.Errorf("a zero time was written in %s", zb)
+	}
+	var zm map[string]any
+	if err := json.Unmarshal(zb, &zm); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"version", "needs"} {
+		if _, ok := zm[k]; ok {
+			t.Errorf("key %q present in %s", k, zb)
+		}
+	}
+	zu, ok := zm["update"].(map[string]any)
+	if !ok {
+		t.Fatalf("update missing or not an object in %s", zb)
+	}
+	for _, k := range []string{"first_seen", "checked_at"} {
+		if _, ok := zu[k]; ok {
+			t.Errorf("key update.%s present in %s", k, zb)
 		}
 	}
 
@@ -167,16 +188,16 @@ func TestEntryJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{`"update"`, `"previous"`} {
-		if strings.Contains(string(b), k) {
-			t.Errorf("%s present in %s", k, b)
-		}
-	}
-	// Tag names are as fixed by the contract.
 	var m map[string]any
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
+	for _, k := range []string{"update", "previous"} {
+		if _, ok := m[k]; ok {
+			t.Errorf("key %q present in %s", k, b)
+		}
+	}
+	// Tag names are as fixed by the contract.
 	for _, k := range []string{"name", "kind", "origin", "description", "source", "version", "needs", "every_box", "added"} {
 		if _, ok := m[k]; !ok {
 			t.Errorf("key %q missing in %s", k, b)

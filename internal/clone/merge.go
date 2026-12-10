@@ -625,8 +625,8 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 		hardened("-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-stat", "-q", m.to)...)
 	if err != nil {
 		_ = r.Audit("clone_merge_home_failed", detail)
-		// ExecGit names the first argument ("-c" of hardenFlags) in its error.
-		res := m.result(MergeFailed, "git merge: "+strings.TrimPrefix(err.Error(), "git -c: "), nil)
+		// ExecGit names the subcommand ("merge", past the -c pairs of hardenFlags) in its error.
+		res := m.result(MergeFailed, "git merge: "+strings.TrimPrefix(err.Error(), "git merge: "), nil)
 		res.Attempted = true
 		return res
 	}

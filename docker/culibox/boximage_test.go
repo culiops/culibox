@@ -2298,8 +2298,13 @@ func TestLibraryShippedVersionsMatchTheImage(t *testing.T) {
 			runs += in + "\n"
 		}
 	}
+	// A command counts as a word of the RUN lines: a longer name that only
+	// contains it does not.
+	words := strings.FieldsFunc(runs, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-')
+	})
 	for _, cmd := range library.ShippedCommands() {
-		if !regexp.MustCompile(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(cmd) + `($|[^A-Za-z0-9_-])`).MatchString(runs) {
+		if !slices.Contains(words, cmd) {
 			t.Errorf("shipped command %q appears in no RUN line of the Dockerfile", cmd)
 		}
 	}

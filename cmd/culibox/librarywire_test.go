@@ -366,7 +366,11 @@ func TestLibraryPreviewFunc(t *testing.T) {
 func TestNewLibraryWithoutGitKeepsTheRest(t *testing.T) {
 	t.Setenv("PATH", "")
 	data := t.TempDir()
-	st, svc, sess, err := newLibrary(data, t.TempDir(), nil, nil)
+	var st *library.Store
+	var svc *library.Service
+	var sess library.Sessions
+	var err error
+	logs := captureLog(t, func() { st, svc, sess, err = newLibrary(data, t.TempDir(), nil, nil) })
 	if err != nil || st == nil || svc == nil || sess.Root == "" {
 		t.Fatalf("newLibrary = %v, %v, %v", st, svc, err)
 	}
@@ -380,10 +384,40 @@ func TestNewLibraryWithoutGitKeepsTheRest(t *testing.T) {
 	if !libraryKnown(st)("mcp", "grafana") || st.LoadErr() != nil {
 		t.Error("the store is not intact")
 	}
-	// The fetch is off: with a public repository address the probe would reach
-	// the network, so the answer is read from the library's own tests; here the
-	// service must still be one the web layer can call without a panic.
+	// The fetch is off, and the host log says so: with a public repository
+	// address the probe would reach the network, so the answer (ErrFetchOff) is
+	// read from the library's own tests; here the service must still be one the
+	// web layer can call without a panic.
+	if !strings.Contains(logs, "adding skills from a repository is off") {
+		t.Errorf("the log does not say the fetch is off: %q", logs)
+	}
 	if _, err := svc.Check(context.Background(), "http://not-https.example.com/x"); err == nil {
 		t.Error("an http address was accepted")
+	}
+}
+
+// A <data>/library/tmp that is a file, not a folder, turns off the same part
+// and nothing else: the store and the service still come up, the log says why.
+func TestNewLibraryWithABadTmpKeepsTheRest(t *testing.T) {
+	data := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(data, library.DirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, library.DirName, libraryTmpDir), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var st *library.Store
+	var svc *library.Service
+	var sess library.Sessions
+	var err error
+	logs := captureLog(t, func() { st, svc, sess, err = newLibrary(data, t.TempDir(), nil, nil) })
+	if err != nil || st == nil || svc == nil || sess.Root == "" {
+		t.Fatalf("newLibrary = %v, %v, %v", st, svc, err)
+	}
+	if !libraryKnown(st)("mcp", "grafana") || st.LoadErr() != nil {
+		t.Error("the store is not intact")
+	}
+	if !strings.Contains(logs, "adding skills from a repository is off") || !strings.Contains(logs, "not a real folder") {
+		t.Errorf("the log does not say why the fetch is off: %q", logs)
 	}
 }

@@ -160,8 +160,10 @@ func (s Sessions) End(boxName, sessionID string) {
 // its box name, with Library content or not: a running box's container
 // bind-mounts its folder, and one made again later would not show in it. A
 // link or a name that is not a box's is left alone. It is for startup, after
-// the box layer's Reconcile has stopped every box with no live session; a
-// spawn running meanwhile could lose its folder.
+// the session Reconcile has adopted the live sessions (the box layer's own
+// Reconcile, which stops idle boxes, runs later: on Linux before the server takes a spawn); a
+// spawn running meanwhile could lose its folder. A box still running that this
+// pass could not stop keeps bind-mounting a folder removed here.
 func (s Sessions) Sweep(live map[string]map[string]bool) error {
 	root, err := s.openRoot(false)
 	if errors.Is(err, fs.ErrNotExist) {

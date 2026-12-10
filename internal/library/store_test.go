@@ -639,7 +639,7 @@ func TestStoreLeavesOutAReservedRowAndKeepsItInTheFile(t *testing.T) {
 	if g, _ := s.Get(KindMCP, "grafana"); g.Origin != OriginShipped {
 		t.Errorf("grafana = %+v", g)
 	}
-	// Writes work, and the row is still in the file, byte for byte.
+	// Writes work, and the row is still in the file as it was written.
 	if err := s.Add(mcpEntry("other-kb"), "", "a"); err != nil {
 		t.Fatal(err)
 	}

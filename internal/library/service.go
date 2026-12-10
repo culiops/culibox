@@ -219,7 +219,12 @@ func (s *Service) Check(ctx context.Context, address string) (CheckResult, error
 	if err != nil {
 		return CheckResult{}, err
 	}
-	kind, err := s.probe(ctx, a, s.client(a.Host))
+	hc := s.client(a.Host)
+	kind, err := s.probe(ctx, a, hc)
+	if hc != nil {
+		// The client is this check's own: its keep-alive connections end with the probe, not after their idle timeout.
+		hc.CloseIdleConnections()
+	}
 	if err != nil {
 		return CheckResult{}, failure(ctx, err)
 	}

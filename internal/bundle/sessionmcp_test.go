@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
@@ -787,4 +788,34 @@ func TestHostHasSkillFollowsWhatTheBundleCarries(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("with a bundle") // the bundle's own skills/ folder answers, as Grant.HasSkill does
+}
+
+// A link loop or a link to an enclosing tree is not followed: the walk shares
+// walkAllowed's visited set and refusal, so the answer is "no file" at once and
+// does not fan out over the loop.
+func TestHostHasSkillDoesNotFollowLoopsOrEnclosingLinks(t *testing.T) {
+	m, _, _ := urlServersManager(t, `{"mcpServers":{}}`, imageFacts(`{"mcpServers":{}}`))
+	skills := filepath.Join(m.opts.Source, "skills")
+	loop := filepath.Join(skills, "loop")
+	if err := os.MkdirAll(loop, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"a", "b", "c", "d", "e", "f"} {
+		if err := os.Symlink(loop, filepath.Join(loop, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Dir(m.opts.Source), filepath.Join(skills, "up")); err != nil {
+		t.Fatal(err)
+	}
+	p := NewProvider(m)
+	start := time.Now()
+	for _, n := range []string{"loop", "up"} {
+		if p.HostHasSkill(n) {
+			t.Errorf("HostHasSkill(%q) = true", n)
+		}
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("the walk took %v: a link loop fans out", d)
+	}
 }

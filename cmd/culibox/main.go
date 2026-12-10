@@ -899,9 +899,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		log.Printf("session reconcile: %v (continuing; some sessions may not have been recovered)", err)
 	}
 	// The per-box Library folders no live boxed session uses are removed now,
-	// after Reconcile (which stopped every box with no live session). Every live
-	// boxed session counts, Library content or not: a running box's container
-	// mounts its folder.
+	// after the session Reconcile (which only adopts). The box layer's own
+	// Reconcile, which stops the boxes with no live session, runs later
+	// (bootReconcileAndSweep), still before the server takes a spawn on Linux;
+	// on macOS with the VM stopped the first boxed spawn removes idle boxes
+	// before it wraps. Every live boxed session counts, Library content or not:
+	// a running box's container mounts its folder.
 	if libStore != nil {
 		if err := libSessions.Sweep(libraryLive(mgr.LiveSessionBoxes())); err != nil {
 			log.Printf("library sessions sweep: %v", err)

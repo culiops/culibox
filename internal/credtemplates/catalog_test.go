@@ -293,12 +293,14 @@ func TestAtlassianRejectsBadInput(t *testing.T) {
 	ok := "https://acme.atlassian.net"
 	long := strings.Repeat("a", 251) + "@b.c"
 	for name, f := range map[string]map[string]string{
-		"http":         {"url": "http://acme.atlassian.net", "email": "a@b.c"},
-		"empty url":    {"url": "", "email": "a@b.c"},
-		"path":         {"url": ok + "/wiki", "email": "a@b.c"},
-		"user info":    {"url": "https://u:p@acme.atlassian.net", "email": "a@b.c"},
-		"port":         {"url": ok + ":8443", "email": "a@b.c"},
-		"query":        {"url": ok + "/?x=1", "email": "a@b.c"},
+		"http":      {"url": "http://acme.atlassian.net", "email": "a@b.c"},
+		"empty url": {"url": "", "email": "a@b.c"},
+		"path":      {"url": ok + "/wiki", "email": "a@b.c"},
+		"user info": {"url": "https://u:p@acme.atlassian.net", "email": "a@b.c"},
+		"port":      {"url": ok + ":8443", "email": "a@b.c"},
+		"query":     {"url": ok + "/?x=1", "email": "a@b.c"},
+		// buildAtlassian lets an address literal through; Build refuses it
+		// afterwards, when it checks every egress host is a DNS name.
 		"ip":           {"url": "https://10.0.0.5", "email": "a@b.c"},
 		"empty email":  {"url": ok, "email": ""},
 		"blank email":  {"url": ok, "email": "   "},

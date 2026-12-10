@@ -384,6 +384,7 @@ func TestLibraryAPICheckRefusalCodes(t *testing.T) {
 	for _, e := range []error{
 		errors.New("open /home/agent/.local/share/culibox/library/staging/x: permission denied"),
 		context.DeadlineExceeded, context.Canceled,
+		library.ErrFetchOff, // a host without git: the same line, the cause only in the log
 	} {
 		g.lib.checkErr = e
 		w := g.call("POST", "/api/library/check", `{"address":"https://example.com"}`)

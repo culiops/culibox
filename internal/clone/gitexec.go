@@ -196,10 +196,7 @@ func (g ExecGit) RunStdin(ctx context.Context, dir string, env []string, stdin i
 	out := &capBuffer{max: maxGitStdout}
 	errb := &capBuffer{max: maxGitStderr}
 	cmd.Stdout, cmd.Stderr = out, errb
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
-	}
+	sub := gitSubcommand(args)
 	err := cmd.Run()
 	if g.OwnGroup {
 		endGroup(cmd)
@@ -211,6 +208,20 @@ func (g ExecGit) RunStdin(ctx context.Context, dir string, env []string, stdin i
 		return nil, fmt.Errorf("git %s: output larger than %d bytes", sub, maxGitStdout)
 	}
 	return out.buf.Bytes(), nil
+}
+
+// gitSubcommand is the name an error gives the git command: the first argument
+// after any leading "-c key=value" and "-C dir" pairs, so a hardened command
+// reads "git merge: ..." and not "git -c: ...".
+func gitSubcommand(args []string) string {
+	i := 0
+	for i+1 < len(args) && (args[i] == "-c" || args[i] == "-C") {
+		i += 2
+	}
+	if i < len(args) {
+		return args[i]
+	}
+	return ""
 }
 
 // Stream is RunStdin with stdout going to the caller's writer as git writes it.
@@ -236,10 +247,7 @@ func (g ExecGit) Stream(ctx context.Context, dir string, env []string, stdin io.
 	sw := &stopWriter{w: stdout, stop: cancel}
 	errb := &capBuffer{max: maxGitStderr}
 	cmd.Stdout, cmd.Stderr = sw, errb
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
-	}
+	sub := gitSubcommand(args)
 	err := cmd.Run()
 	if g.OwnGroup {
 		endGroup(cmd)

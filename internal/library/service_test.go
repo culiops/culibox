@@ -843,7 +843,6 @@ func TestServiceCheckRefusesAFolderThatIsNotAFetchFolder(t *testing.T) {
 	}
 }
 
-// A relative data dir and TmpRoot work the same: both are made absolute once.
 // The store's own folders are refused as a TmpRoot whatever their case: on a
 // case-insensitive volume "Versions" is "versions".
 func TestServiceRelInLibraryBlockedNamesIgnoreCase(t *testing.T) {
@@ -861,6 +860,7 @@ func TestServiceRelInLibraryBlockedNamesIgnoreCase(t *testing.T) {
 	}
 }
 
+// A relative data dir and TmpRoot work the same: both are made absolute once.
 func TestServiceRelativePaths(t *testing.T) {
 	st := newTestStore(t)
 	wd, _ := os.Getwd()
@@ -1081,9 +1081,42 @@ func TestCheckWithTheFetchOff(t *testing.T) {
 	if _, err := (Fetcher{Git: nil}).Skills(context.Background(), Address{Host: "github.com"}); !errors.Is(err, ErrFetchOff) {
 		t.Errorf("no git: %v", err)
 	}
+	if got := e.stagingNames(t); len(got) != 0 {
+		t.Errorf("a check with the fetch off staged %v", got)
+	}
 	e.kind = KindMCP
 	res, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
 	if err != nil || res.Kind != KindMCP {
 		t.Fatalf("MCP check = %+v, %v", res, err)
+	}
+}
+
+// closeCounter is a transport that counts CloseIdleConnections.
+type closeCounter struct{ closed int }
+
+func (c *closeCounter) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("not used")
+}
+func (c *closeCounter) CloseIdleConnections() { c.closed++ }
+
+// Each check builds its own probe client, and its keep-alive connections end
+// with the probe, whether it answered or failed.
+func TestCheckClosesTheProbeClientsIdleConnections(t *testing.T) {
+	e := newSvcEnv(t)
+	tr := &closeCounter{}
+	e.Service.client = func(string) *http.Client { return &http.Client{Transport: tr} }
+	e.kind = KindMCP
+	if _, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if tr.closed != 1 {
+		t.Errorf("after an answered probe: CloseIdleConnections called %d times, want 1", tr.closed)
+	}
+	e.probeErr = errors.New("unreachable")
+	if _, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp"); err == nil {
+		t.Fatal("a failed probe was accepted")
+	}
+	if tr.closed != 2 {
+		t.Errorf("after a failed probe: %d calls, want 2", tr.closed)
 	}
 }

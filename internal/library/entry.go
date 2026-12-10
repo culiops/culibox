@@ -156,8 +156,8 @@ func (e Entry) Validate() error {
 	switch e.Source.Type {
 	case "url":
 		u, err := url.Parse(e.Source.URL)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
-			return errors.New("library: a url source must be an https:// address")
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+			return errors.New("library: a url source must be an https:// address with no user name or password")
 		}
 	case "git":
 		if !commitRE.MatchString(e.Version.Commit) {

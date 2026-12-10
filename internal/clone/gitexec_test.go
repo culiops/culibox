@@ -252,3 +252,27 @@ func TestOwnGroupCancelAfterExitIsProcessDone(t *testing.T) {
 		t.Fatalf("Cancel after exit = %v, want os.ErrProcessDone", err)
 	}
 }
+
+// An error names the git subcommand, not the "-c" of the hardening pairs in
+// front of it, for Run and for Stream.
+func TestExecGitErrorNamesTheSubcommand(t *testing.T) {
+	g := ExecGit{Bin: "git"}
+	if p, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	} else {
+		g.Bin = p
+	}
+	_, err := g.Run(context.Background(), t.TempDir(), CleanEnv(), "-c", "core.fsmonitor=false", "-c", "a.b=c", "nosuch-subcommand")
+	if err == nil || !strings.HasPrefix(err.Error(), "git nosuch-subcommand: ") {
+		t.Errorf("Run error = %v", err)
+	}
+	err = g.Stream(context.Background(), t.TempDir(), CleanEnv(), nil, io.Discard, "-c", "a.b=c", "nosuch-subcommand")
+	if err == nil || !strings.HasPrefix(err.Error(), "git nosuch-subcommand: ") {
+		t.Errorf("Stream error = %v", err)
+	}
+	for args, want := range map[string]string{"": "", "status": "status", "-c a=b log": "log", "-c a=b -c c=d merge x": "merge", "-c": "-c"} {
+		if got := gitSubcommand(strings.Fields(args)); got != want {
+			t.Errorf("gitSubcommand(%q) = %q, want %q", args, got, want)
+		}
+	}
+}

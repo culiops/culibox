@@ -689,6 +689,69 @@ func TestServeConnectHeaderUnderCapStillForwardsEarlyBytes(t *testing.T) {
 	}
 }
 
+// deadlineConn records the order of SetWriteDeadline and Write calls.
+type deadlineConn struct {
+	net.Conn
+	mu  sync.Mutex
+	log []string
+}
+
+func (d *deadlineConn) SetWriteDeadline(t time.Time) error {
+	d.mu.Lock()
+	d.log = append(d.log, "deadline")
+	d.mu.Unlock()
+	return d.Conn.SetWriteDeadline(t)
+}
+
+func (d *deadlineConn) Write(b []byte) (int, error) {
+	d.mu.Lock()
+	d.log = append(d.log, "write:"+string(b))
+	d.mu.Unlock()
+	return d.Conn.Write(b)
+}
+
+func TestServeConnectEarlyBytesAreWrittenUnderADeadline(t *testing.T) {
+	echo := echoServer(t)
+	f := &fakeNet{addrs: []netip.Addr{pinPublic}, target: echo}
+	d := f.dialer(nil)
+	var up *deadlineConn
+	var upMu sync.Mutex
+	d.Dial = func(ctx context.Context, a netip.AddrPort) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, "tcp", echo)
+		if err != nil {
+			return nil, err
+		}
+		upMu.Lock()
+		defer upMu.Unlock()
+		up = &deadlineConn{Conn: c}
+		return up, nil
+	}
+	addr, _, _ := connectProxy(t, d, 1<<20)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\nearly")
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 0, 256)
+	tmp := make([]byte, 256)
+	for !strings.HasSuffix(string(buf), "early") {
+		n, err := c.Read(tmp)
+		buf = append(buf, tmp[:n]...)
+		if err != nil {
+			t.Fatalf("read: %v (got %q)", err, buf)
+		}
+	}
+	upMu.Lock()
+	defer upMu.Unlock()
+	up.mu.Lock()
+	defer up.mu.Unlock()
+	if len(up.log) < 2 || up.log[0] != "deadline" || up.log[1] != "write:early" {
+		t.Fatalf("the early bytes were not written right after a write deadline: %v", up.log)
+	}
+}
+
 func echoServer(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

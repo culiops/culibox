@@ -39,7 +39,7 @@ var scriptExts = map[string]bool{
 	".jar": true, ".exe": true, ".bin": true, ".so": true, ".dylib": true, ".wasm": true, ".go": true,
 }
 
-var headerKeyRE = regexp.MustCompile(`^([A-Za-z0-9_-]+)[ \t]*:`)
+var headerKeyRE = regexp.MustCompile(`^([A-Za-z0-9_-]+)[ \t]*:([ \t]|$)`)
 
 // BuildInventory lists every file under dir with its size, sha256 and
 // executable bit, sorted by slash path, so two versions of a skill compare
@@ -207,7 +207,8 @@ func frontMatterExtra(b []byte) ([]string, error) {
 //   - the closing "---" must come within headerMaxLines lines;
 //   - every line between is blank, a "#" comment, indented (a nested value or
 //     a continuation), a "- " item, or a plain key (letters, digits, "_", "-",
-//     then optional spaces or tabs, then ":"). A key before the first plain
+//     then optional spaces or tabs, then ":" and a space, a tab or the end of
+//     the line: "name:value" is not a key). A key before the first plain
 //     key, i.e. an indented or "- " line while no top-level key was seen,
 //     is unreadable, since the whole block would be indented.
 func frontMatter(b []byte) (map[string]string, error) {

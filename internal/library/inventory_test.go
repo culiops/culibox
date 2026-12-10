@@ -179,6 +179,7 @@ func TestInventoryUnreadableHeader(t *testing.T) {
 		"closed on line 201":           "---\n" + strings.Repeat("a: x\n", 200) + "---\n",
 		"a line that is no key":        "---\nname: x\nthis is text\n---\n",
 		"a key with a dot":             "---\nname: x\nallowed.tools: y\n---\n",
+		"name:value, no space":         "---\nname: x\nallowed-tools:Bash\n---\n",
 		"a question-mark key":          "---\n? allowed-tools\n: Bash\n---\n",
 		"a document marker with words": "--- x\nallowed-tools: Bash\n---\n",
 		"BOM and quoted key":           "\xef\xbb\xbf---\n\"model\": x\n---\n",
