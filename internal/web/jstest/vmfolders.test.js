@@ -158,7 +158,7 @@ test("vmfAddState: a read & write add that takes in a read-only folder says whic
   assert.strictEqual(vmfAddState("~/a", "rw", three).note,
     "Adding `~/a` read & write also lets boxes change `~/a/x`, `~/a/y` and `~/a/z`, which are read only now.");
 
-  // A read & write folder taken in changes nothing; an absorbed path missing from the rows is named as the server sent it.
+  // A read & write folder taken in changes nothing; an absorbed path missing from the rows has no known mode and is left out.
   const rwOnly = vmfCheckFrom({ ok: true, result: { covered_by: "", absorbed: ["/Users/me/code/infra"] } }, rows);
   assert.deepStrictEqual(rwOnly, { kind: "ok" });
   assert.strictEqual(vmfAddState("~/code", "rw", rwOnly).note, "");
@@ -541,6 +541,30 @@ for (const phone of [false, true]) {
     assert.ok(fsets[0].children.indexOf(ps[0]) > fsets[0].children.findIndex((c) => /\bvmf-optrow\b/.test(c.className)), "after the mode cards");
   });
 }
+
+// A Browse pick sets the field in code (no input event), so the card must drop the last path's dry-run answer itself: else, until
+// the new answer, the note names the read-only folders of the path before (host review 2026-12-10).
+test("Add card (desktop): a Browse pick drops the last path's answer, so its note never names another path's folders", () => {
+  const { ctx } = vmfPage();
+  const slot = new Node("div", ctx.document);
+  ctx.document.getElementById = (id) => id === "vmf-card-slot" ? slot : id === "settings-modal" ? { classList: { contains: (c) => c === "as-page" } } : null;
+  ctx.document.querySelector = () => null;
+  const mk = ctx.document.createElement;
+  ctx.document.createElement = (t) => Object.assign(mk(t), { addEventListener() {} });
+  let picker = null;
+  ctx.createWsPicker = (o) => { picker = o; return { set: (v) => { o.input.value = v; }, isOpen: () => false }; };
+  ctx.setTimeout = () => 0;
+  ctx.clearTimeout = () => {};
+  new vm.Script('vmfBuildCard("~/a", "rw", "")').runInContext(ctx);
+  assert.ok(picker, "the desktop card uses the picker");
+  const run = (src) => new vm.Script(src).runInContext(ctx);
+  run('vmfCard.check = { kind: "ok", absorbedRO: ["~/a/x"] }; vmfCardSync();');
+  assert.match(run("vmfCard.els.msg.textContent"), /~\/a\/x/, "the note for ~/a");
+  picker.input.value = "~/b";
+  picker.onPick();
+  assert.strictEqual(run("vmfCard.check"), null, "the answer for ~/a is dropped");
+  assert.doesNotMatch(run("vmfCard.els.msg.textContent"), /~\/a\/x/);
+});
 
 test("#428 a running-sessions row is not muted; In no box yet is; the button's name starts with its words", () => {
   const { ctx } = vmfPage();

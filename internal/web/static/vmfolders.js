@@ -911,7 +911,7 @@ function vmfBuildCard(path, mode, from) {
     vmfCard.picker = createWsPicker({
       input, list, keepEsc: true, reanchor: true,
       openOnFocus: () => false, openOnClick: () => false, openOnType: () => false, // on demand only: Browse… opens the list, so no idle caption sits over the field message
-      onPick: () => { vmfCardSync(); vmfCardCheck(); },
+      onPick: () => { vmfCard.check = null; vmfCardSync(); vmfCardCheck(); }, // a pick sets the field in code: drop the last path's answer, as the input listener does
       onNote: () => {},
     });
     vmfCard.picker.set(path || "");
