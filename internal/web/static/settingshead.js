@@ -31,6 +31,12 @@ function settingsHeadSpec(tab, info) {
         desc: "Cloud accounts and tokens a project can use in a box. Projects pick from this list.",
         action: { id: "set-act-creds", label: "Add credential", menu: true },
       };
+    case "library":
+      return {
+        title: "Library",
+        desc: "MCP servers and skills an agent can use in a box. Each project turns on the ones it needs.",
+        action: { id: "set-act-library", label: "Add from somewhere else…" },
+      };
     case "tokens":
       return {
         title: "Device tokens",
@@ -79,6 +85,7 @@ function settingsHeadSpec(tab, info) {
 const SETTINGS_HEAD_RUN = {
   "set-act-accounts": () => acctNew(),
   "set-act-tokens": () => createToken(),
+  "set-act-library": () => libpAddStart(),
   "set-act-vmfolders": () => openVMFoldersAdd("", "rw", ""),
   "set-act-wsroots": () => openWsRootsAdd(""),
   "set-act-settings": () => { const b = document.getElementById("fs-reset"); if (b) b.click(); },

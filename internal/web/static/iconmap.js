@@ -135,6 +135,7 @@ function emptyState(kind) {
 const ICON_SETTINGS_TAB = iconMapOf({
   manage: "id-card", accounts: "circle-user-round", creds: "key-round", vmfolders: "hard-drive", wsroots: "folders",
   tokens: "monitor-smartphone", settings: "sliders-horizontal", linktrust: "link", about: "info", health: "activity",
+  library: "book-open",
 });
 
 // The agent account row's provider mark by its declared `provider` (G2 13; Go account.ProviderClaude). A provider with no

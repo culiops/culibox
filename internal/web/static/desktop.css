@@ -2305,6 +2305,9 @@
   }
   #page-host > #settings-modal.as-page > #settings-tabs .pg-group:nth-of-type(1) { order: 1; padding-top: 4px; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="manage"] { order: 2; }
+  /* Library (design 2026-12-10 §5) is the Projects tab's neighbour: it shares order 2, and its place after #pf-navlist in index.html puts
+     it below the project list. */
+  #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="library"] { order: 2; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="accounts"] { order: 3; }
   #page-host > #settings-modal.as-page > #settings-tabs .pg-group:nth-of-type(2) { order: 4; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="creds"] { order: 5; }
@@ -2952,18 +2955,18 @@
   /* One kit card per provider (§B4 `section.card.m2-sec`: the kit's .card is --panel and --r-card), its table clipped to the corners.
      The fill and radius are written here and the node does not carry `.card` (final review): app.css's `.card` is the phone's amber
      session card, which would style a page node left behind when the window crosses to a phone. */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec { gap: 0; overflow: hidden; background: var(--panel); border-radius: var(--r-card); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec, #page-host > #settings-modal.as-page #library .ctab-sec { gap: 0; overflow: hidden; background: var(--panel); border-radius: var(--r-card); }
   /* The captions of the page's credential flows ("Provider", "Profiles on this host", a token's details) and a narrow page's card
      headers: app.css draws every .sec-h as 10.5px UPPERCASE with .09em tracking, and only the table headers (below) and the drawer
      reset that, so these still shouted (final review). Sentence case at the label size and weight the drawer's rule uses; the
      table headers' own, heavier rule below wins where it names the same property. */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .sec-h { font-size: var(--t-md); font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--fg); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .sec-h, #page-host > #settings-modal.as-page #library .sec-h { font-size: var(--t-md); font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--fg); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .sec-h .count { font-weight: 400; color: var(--muted); }
   /* Its head (§B4 `.card-head`): the title (13/20 600) and the count chip 12px beside it, 12px 16px, a hairline under it. */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec > .sec-h { min-height: 0; flex-wrap: nowrap; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: var(--t-md); letter-spacing: 0; text-transform: none; color: var(--fg); }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec > .sec-h > h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec > .sec-h, #page-host > #settings-modal.as-page #library .ctab-sec > .sec-h { min-height: 0; flex-wrap: nowrap; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: var(--t-md); letter-spacing: 0; text-transform: none; color: var(--fg); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec > .sec-h > h2, #page-host > #settings-modal.as-page #library .ctab-sec > .sec-h > h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   /* The kind glyph that leads a section head (16px) or the edit heading (#168 G1): a 6px gap to the title, as the frames draw it. */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .sec-h .ui-icon { margin-right: 6px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .sec-h .ui-icon, #page-host > #settings-modal.as-page #library .sec-h .ui-icon { margin-right: 6px; }
   /* An empty section's line sits under the head's hairline; a token provider's note is under its table (§B4 `.m2-secnote`:
      12/18 muted, 8px 16px 10px, a hairline above); Legacy secrets' note is above its table with the hairline below it. A <p>
      has the UA's 1em margin (12px at 12px type) that the frame does not draw, so these lines set their own: none. */
@@ -2973,15 +2976,15 @@
   /* The table is the kit's .tbl (the head cells are its th: 32px, 12/500 --muted, sentence case, a hairline under; §B4), so
      only the rows are set here: 7px above and below, the first cell 16px in and the last 12px, wrapping between words
      (the shares below are narrow). */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab td { height: auto; padding-top: 7px; padding-bottom: 7px; vertical-align: top; line-height: var(--lh-md); white-space: normal; overflow-wrap: anywhere; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab th:first-child, #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab td:first-child { padding-left: 16px; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab th:last-child, #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab td:last-child { padding-right: 12px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab td, #page-host > #settings-modal.as-page #library .ctab td { height: auto; padding-top: 7px; padding-bottom: 7px; vertical-align: top; line-height: var(--lh-md); white-space: normal; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab th:first-child, #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab td:first-child, #page-host > #settings-modal.as-page #library .ctab th:first-child, #page-host > #settings-modal.as-page #library .ctab td:first-child { padding-left: 16px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab th:last-child, #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab td:last-child, #page-host > #settings-modal.as-page #library .ctab th:last-child, #page-host > #settings-modal.as-page #library .ctab td:last-child { padding-right: 12px; }
   /* An entry is one <tbody>: no kit row hairline inside it (its warning or confirmation hangs under the row), one above
      the next entry. Legacy secrets' rows are one tbody and keep the kit's. */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab tbody.crow td { border-bottom: 0; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab tbody.crow td, #page-host > #settings-modal.as-page #library .ctab tbody.crow td { border-bottom: 0; }
   /* Names break between words, never inside one ("Missin/g"). */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-main { overflow-wrap: break-word; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-nm { display: inline-block; max-width: 100%; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-main, #page-host > #settings-modal.as-page #library .ctab .c-main { overflow-wrap: break-word; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-nm, #page-host > #settings-modal.as-page #library .ctab .c-nm { display: inline-block; max-width: 100%; }
   /* AWS sizes its columns to content, so its name must be allowed to wrap: a nowrap
      name held its column open past the section's box (a 30-character one cut Delete
      off at 1240px, a 60-character one scrolled the page). It breaks at hyphens first,
@@ -2998,9 +3001,9 @@
   /* The GitHub and token tables share one set of column starts (pg-2), and the head cells and the rows one colgroup
      (G16: credTable draws the <col>s, these are their shares). AWS has its own columns and keeps the automatic layout.
      Every width is a share of the table: fixed px columns starved Used by to 0px below a ~1150px window. */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec:not([data-group="aws"]) .ctab { table-layout: fixed; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec:not([data-group="aws"]) .ctab, #page-host > #settings-modal.as-page #library .ctab-sec:not([data-group="aws"]) .ctab { table-layout: fixed; }
   /* Headers wrap between words in the share-sized columns: "Env · agent may reach" ran over Status below ~1250px. */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec:not([data-group="aws"]) .ctab th { white-space: normal; overflow-wrap: normal; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec:not([data-group="aws"]) .ctab th, #page-host > #settings-modal.as-page #library .ctab-sec:not([data-group="aws"]) .ctab th { white-space: normal; overflow-wrap: normal; }
   /* Token 19.5, Env 26, Status 14.5, Used by 23, Actions 17: the five are the whole table. Env's 12px mono host (F06) takes two
      lines at the page's real widths (the 820px column cap, 12px cell padding: a 189px box at 1440, 161px at 1280), broken
      after a dot (credMonoSub), never overflowing; Status holds "environment" (77px) at 1280 and at the floor; a smaller
@@ -3014,24 +3017,24 @@
      canvas source's 45 / 55, whose colgroup style is lost in the render and in the PNG (gate 4, C5). */
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec[data-group="legacy"] .ctab col:nth-child(1) { width: 50%; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab-sec[data-group="legacy"] .ctab col:nth-child(2) { width: 50%; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab tbody.crow + tbody.crow > tr:first-child > td { border-top: 1px solid var(--line); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab tbody.crow + tbody.crow > tr:first-child > td, #page-host > #settings-modal.as-page #library .ctab tbody.crow + tbody.crow > tr:first-child > td { border-top: 1px solid var(--line); }
   /* Machine text is 12/18 mono (§B4 `.mono.t-sm`: the line is 18px, not the 20px a .c-main inherits); the sub-line under it is 12/18 muted (the role and host
      ones are mono too). */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-main.mono { font-size: var(--t-sm); line-height: var(--lh-sm); }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-sub { margin-top: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-sub.mono { font-size: var(--t-sm); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-main.mono, #page-host > #settings-modal.as-page #library .ctab .c-main.mono { font-size: var(--t-sm); line-height: var(--lh-sm); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-sub, #page-host > #settings-modal.as-page #library .ctab .c-sub { margin-top: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-sub.mono, #page-host > #settings-modal.as-page #library .ctab .c-sub.mono { font-size: var(--t-sm); }
   /* PROD (red) and "from config.json" (neutral) are the kit's chips, 6px after the name, in the UI face: a chip inside a mono line would inherit the
      mono one (the frame's Inter chip is 42.67px wide, the mono one 38.5px). */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-main > * + .chip { margin-left: 6px; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-main .chip { font-family: var(--font-ui); }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-main > * + .chip, #page-host > #settings-modal.as-page #library .ctab .c-main > * + .chip { margin-left: 6px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .c-main .chip, #page-host > #settings-modal.as-page #library .ctab .c-main .chip { font-family: var(--font-ui); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .pv.ok { color: var(--ok); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .pv.ok::before { content: "✓ "; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .pv.warn { color: var(--amber); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .pv.bad { color: var(--red); }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab tr.danger > td:first-child { box-shadow: inset 2px 0 0 var(--red); }
   /* The actions cell (§B4 `td.num > .m2-acts`): right-aligned, 5px above and below, the buttons 4px apart. */
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-act { width: 1%; padding-top: 5px; padding-bottom: 5px; text-align: right; white-space: nowrap; }
-  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ent-act { justify-content: flex-end; gap: 4px; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ctab-act, #page-host > #settings-modal.as-page #library .ctab .ctab-act { width: 1%; padding-top: 5px; padding-bottom: 5px; text-align: right; white-space: nowrap; }
+  #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ctab .ent-act, #page-host > #settings-modal.as-page #library .ctab .ent-act { justify-content: flex-end; gap: 4px; }
   /* "Use in project…" (credentials.js credUsePanel): the button under the Used by text, and the panel under the row (or in the card). */
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .c-act { margin-top: 4px; }
   #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .cred-use { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; border: 1px solid var(--accent); background: var(--sel-soft); border-radius: var(--r-ctl); padding: 12px 14px; font-size: var(--t-sm); line-height: var(--lh-sm); }
@@ -3069,6 +3072,23 @@
     #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ent-act { align-self: stretch; }
     #page-host > #settings-modal.as-page :is(#creds, #cred-drawer) .ent-act .btn { flex: 1; }
   }
+
+  /* Settings > Library (mock D1, librarypage.js): the Credentials table skin above (its rules also name #library), plus what app.css
+     gives only #creds (the body's column, the card's flex column, the row's button group) and the Library's own columns: Name 30,
+     From 15.5, Version 12.5, On in 22, Actions 20 (the sub-line under a name is a description, so it takes more room than a token's).
+     From and Version never wrap; a repository sub-line breaks after a "/" (librarypage.js). */
+  #page-host > #settings-modal.as-page #library-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  #page-host > #settings-modal.as-page #library .sec { display: flex; flex-direction: column; min-width: 0; }
+  #page-host > #settings-modal.as-page #library .ent-act { display: flex; align-self: start; }
+  #page-host > #settings-modal.as-page #library .ent-act:empty { display: none; }
+  #page-host > #settings-modal.as-page #library .ctab col:nth-child(1) { width: 30%; }
+  #page-host > #settings-modal.as-page #library .ctab col:nth-child(2) { width: 15.5%; }
+  #page-host > #settings-modal.as-page #library .ctab col:nth-child(3) { width: 12.5%; }
+  #page-host > #settings-modal.as-page #library .ctab col:nth-child(4) { width: 22%; }
+  #page-host > #settings-modal.as-page #library .ctab col:nth-child(5) { width: 20%; }
+  #page-host > #settings-modal.as-page #library .ctab td:nth-child(2), #page-host > #settings-modal.as-page #library .ctab td:nth-child(3) { white-space: nowrap; }
+  #page-host > #settings-modal.as-page #library .ctab .c-sub .chip { margin-left: 6px; font-family: var(--font-ui); vertical-align: 1px; }
+  #page-host > #settings-modal.as-page #library .lib-foot { margin: 0; padding: 4px 2px 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
 
   /* --- Audit page (UI plan 5, #175; frame M3.3, digest-design §B1-§B5, §B9) ----- */
   /* The page is the kit's: .page-head, .toolbar, .seg, .input, .kpi-row, .tbl and .btn draw it, so its markup

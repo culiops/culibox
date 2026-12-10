@@ -375,6 +375,7 @@
       <span class="pg-group" role="presentation">App</span>
       <button type="button" class="t on" data-tab="manage" role="tab" aria-selected="true" aria-controls="manage"><svg data-uicon="id-card" width="15" height="15" aria-hidden="true"></svg>Projects</button>
       <div id="pf-navlist" role="group" aria-label="Projects and templates"></div>
+      <button type="button" class="t" data-tab="library" role="tab" aria-selected="false" aria-controls="library"><svg data-uicon="book-open" width="15" height="15" aria-hidden="true"></svg>Library</button>
       <button type="button" class="t" data-tab="creds" role="tab" aria-selected="false" aria-controls="creds"><svg data-uicon="key-round" width="15" height="15" aria-hidden="true"></svg>Credentials</button>
       <button type="button" class="t" data-tab="vmfolders" role="tab" aria-selected="false" aria-controls="vmfolders" hidden><svg data-uicon="hard-drive" width="15" height="15" aria-hidden="true"></svg>VM folders</button>
       <button type="button" class="t" data-tab="wsroots" role="tab" aria-selected="false" aria-controls="wsroots"><svg data-uicon="folders" width="15" height="15" aria-hidden="true"></svg>Workspace roots</button>
@@ -672,6 +673,12 @@
       <div class="set-head"></div>
       <div id="creds-body"></div>
       <div class="dlg-err" id="creds-err"></div>
+    </div>
+
+    <div class="dbd pad" id="library" role="tabpanel" hidden>
+      <div class="set-head"></div>
+      <div id="library-body"></div>
+      <div class="dlg-err" id="library-err"></div>
     </div>
 
     <div class="dbd pad" id="vmfolders" role="tabpanel" hidden>
@@ -1031,6 +1038,7 @@
   <script src="/linktrust.js"></script>
   <script src="/store.js"></script>
   <script src="/credentials.js"></script>
+  <script src="/librarypage.js"></script>
   <script src="/sessionrow.js"></script>
   <script src="/reconcile.js"></script>
   <script src="/attention.js"></script>

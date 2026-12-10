@@ -335,4 +335,7 @@
   .plist-grp { padding: 14px 15px 6px; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
   /* The keep-websites question (kit.css .keep-panel) under AWS connections, when the first credential asks it. */
   #pf-keep { margin-top: 12px; }
+  /* Settings > Library (librarypage.js) is a desktop page: the phone has no Library tab (design 2026-12-10 section 5, the phone sees a project's
+     Library block only). */
+  #settings-tabs .t[data-tab="library"] { display: none; }
 }
