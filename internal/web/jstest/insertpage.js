@@ -48,7 +48,9 @@ function makeNodeClass(doc) {
   };
 }
 
-function page(over) {
+// opts.before: more files to load just ahead of tabs.js (layout.js, for a test that saves and restores the grid: tabs.js
+// reads the stored layout as it loads). Pass a `localStorage` and the timers in `over` for that.
+function page(over, opts) {
   const doc = { hidden: false, activeElement: null };
   const DNode = makeNodeClass(doc);
   doc.body = new DNode("body");
@@ -60,6 +62,7 @@ function page(over) {
   drawer.hidden = true; // the Files dock starts closed
   doc.getElementById = (id) => els[id] || null;
   doc.addEventListener = () => {};
+  doc.querySelectorAll = (sel) => doc.body.querySelectorAll(sel); // applyCap paints the layout buttons it finds (none here)
 
   // The phone's stylesheet, as far as it decides whether a terminal has a box (app.css, max-width 700px): the Files and Sessions
   // screens hide #grid; on the Terminal screen every cell but the focused one is display:none; the dock is never drawn.
@@ -110,7 +113,8 @@ function page(over) {
   ctx.__send = (id, t) => { (st.sent[id] = st.sent[id] || []).push(t); return true; };
   ctx.__focus = (id) => { st.focused.push(id); };
 
-  for (const f of ["mobileshell.js", "shelldock.js", "paneview.js", "pagehost.js", "tabs.js", "editorref.js", "insertvisible.js", "insertdecision.js"]) load(src(f), f);
+  const before = (opts && opts.before) || [];
+  for (const f of ["mobileshell.js", "shelldock.js", "paneview.js", "pagehost.js", ...before, "tabs.js", "editorref.js", "insertvisible.js", "insertdecision.js"]) load(src(f), f);
   // The header and the dock's bar are markup; the tree and the rail follow focus, which is not what is asked here.
   load(`
     Cell.prototype.renderBar = function () {};

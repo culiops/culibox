@@ -2423,6 +2423,7 @@ async function restartSessionRun(s) {
   restartedByMe.add(s.id); // the mark ends when a poll sees this id live again
   const ns = await res.json();
   const wasDocked = !!dockHolding(s.id) && !mobileActive(window.innerWidth); // a docked shell comes back docked
+  shellDockRename(s.id, ns.id); // a restarted parent keeps its dock's side, size and Hide (#431)
   closeTerminal(s.id);
   await refreshSessions();
   if (!(wasDocked && dockShellBesideParent(ns))) openTerminal(ns.id, ns.name);
@@ -9262,7 +9263,8 @@ async function killSession(id, batch) {
 // link from that session server-side (one path for desktop and mobile, so the
 // parent link exists everywhere). placement: "below" | "right" docks it in the
 // pane holding its parent, "own" gives it a pane; mobile opens it as a tab,
-// exactly as before docks existed (shellSpawnRoute).
+// exactly as before docks existed (shellSpawnRoute). "dock" docks at the side the
+// parent session's dock already has, "below" for its first one (#431).
 // Per-cell (not global) in-flight guard: a double click on one window is ignored,
 // but +sh on another window still works instead of dying silently.
 const shellSpawning = new WeakSet();
@@ -9275,7 +9277,7 @@ const shellSpawning = new WeakSet();
 // label: the text the trigger shows while pending. Icon-sized buttons (the dock
 // "+", the "+sh" chip) pass "…" so they do not grow into a sentence; if a re-render
 // detaches the trigger, the wait is a toast, which always reads "Starting shell…".
-async function spawnShellIn(cell, placement = "below", trigger, label = "Starting shell…") {
+async function spawnShellIn(cell, placement = "dock", trigger, label = "Starting shell…") {
   if (!window.shellProfile || !cell || shellSpawning.has(cell)) return;
   if (closePageHolds(() => spawnShellIn(cell, placement, trigger, label))) return;
   if (trigger) return withPending(trigger, label, () => spawnShellRun(cell, placement, false), "Starting shell…");
@@ -9320,14 +9322,17 @@ async function spawnShellRun(cell, placement, toastWait) {
       openTerminal(s.id, s.name, route === "own" ? { newPane: true } : undefined);
       return;
     }
+    // "dock" names no side: the session's dock keeps its own (#431). Only a
+    // named side (+ Shell right) sets it.
+    const side = route === "dock" ? null : route;
     // The server answers with the real parent (a shell's own target is
     // flattened to its parent). No pane holds it (e.g. "+ Shell" in a shell's
     // own pane whose agent is closed): open the parent and dock beside it, as a
     // sidebar click does, so a dock's host is always the shell's parent.
-    if (dockShellBesideParent(s, route)) return;
+    if (dockShellBesideParent(s, side)) return;
     revealShell(s.id);
     const host = dockHolding(s.id);
-    if (host) host.setDockPlacement(route);
+    if (host && side) host.setDockPlacement(side);
     else if (!terminalTabFor(s.id)) openTerminal(s.id, s.name); // not in the list yet: never leave it unshown
   } catch (e) {
     // 403 / 404 / 409 carry the server's sentence ("no shell profile").
@@ -9353,8 +9358,9 @@ function revealShell(id) {
   const s = lastSessions.find((x) => x.id === id);
   if (!s) return;
   const parent = s.parent_id ? lastSessions.find((p) => p.id === s.parent_id) || null : null;
-  // `active`: revealPlan brings the parent's tab to the front when another tab is in front of it (the dock is the pane's).
-  const model = { cells: cells.map((c) => ({ tabs: c.tabs, dock: c.dock, active: c.activeTab })) };
+  // `active`: revealPlan brings the parent's tab to the front when another tab is in front of it (a dock is drawn only
+  // under its parent).
+  const model = paneShellModel();
   const plan = revealPlan(model, s.id, parent, mobileActive(window.innerWidth));
   if (plan === "open-parent") openTerminal(parent.id, parent.name);
   if (plan === "open" || !dockShellBesideParent(s)) openTerminal(s.id, s.name);
@@ -9543,6 +9549,8 @@ loadOptionDefs().then(newProfile);
     // The dock's stored tabs are read here, now that the list says which sessions
     // exist (and never on the give-up path above, which therefore never writes them).
     dockRestore(sessions);
+    // The shell docks' states too (#431), before the grid that docks them.
+    shellDocksRestore(sessions);
     restoreLayout(sessions);
     // A dock that was open comes back open, on the focused pane: known only now.
     dockReopen();
@@ -9673,6 +9681,9 @@ if (typeof mobileMediaQuery === "function" && window.matchMedia) {
     // set on the live xterm objects (pane tabs and docked shells), nothing is rebuilt. Before
     // renderGrid, which may build terminals of its own: this call has dropped the cache, so they read the tokens fresh.
     if (typeof applyTermThemeAll === "function") applyTermThemeAll();
+    // Back at desktop width, every open session docks its shells again, a kept
+    // one the phone opened as a tab included (#431). A no-op on the phone.
+    if (typeof dockAllLinkedShells === "function") dockAllLinkedShells(lastSessions);
     if (typeof renderGrid === "function") renderGrid();
     // The tree's git badges are a button on a desktop and a plain mark on a phone (gitstatus.js gitMarkRow). A status is
     // watch-driven (no poll), so nothing else would rebuild them on the crossing.
@@ -9882,14 +9893,15 @@ bindShortcut("ui.regionNext", (e, ctx) => {
   return cycleRegion(!!e.shiftKey);
 });
 
-// Ctrl+Shift+` -> + Shell below, in the focused window. With no visible focused
-// cell it is not ours: false leaves the key alone. A held key over a visible
-// cell is swallowed (true) so it is not typed into the terminal, but must not
-// start a shell per repeat.
+// Ctrl+Shift+` -> + Shell, docked in the focused window at the side its
+// session's dock already has ("below" for a first dock: #431, it never flips a
+// Right dock). With no visible focused cell it is not ours: false leaves the key
+// alone. A held key over a visible cell is swallowed (true) so it is not typed
+// into the terminal, but must not start a shell per repeat.
 bindShortcut("shell.below", (e) => {
   if (!cellVisible(focusedCell)) return false; // before the repeat check: a hidden cell answers the same held or not
   if (e.repeat) return true;
-  spawnShellIn(focusedCell, "below");
+  spawnShellIn(focusedCell, "dock");
   return true;
 });
 

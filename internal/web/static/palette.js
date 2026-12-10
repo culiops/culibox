@@ -199,13 +199,15 @@ function paletteShellCommands(mac, desktop, act) {
 }
 
 // paletteShellSpawn: the "+ Shell" entries. Desktop names the three places a
-// shell can go (spawnShellIn's placements); the shortcut docks below. Mobile
-// draws no dock, so it keeps its one v0.2.0 entry.
+// shell can go (spawnShellIn's placements). "+ Shell below" is the shortcut's:
+// it docks at the side the session's dock already has, below for a first dock,
+// and never flips a Right dock (#431). Mobile draws no dock, so it keeps its one
+// v0.2.0 entry.
 function paletteShellSpawn(mac, desktop, spawn) {
   const below = palReg().shortcutHint("shell.below", mac);
-  if (!desktop) return [{ kind: "new", label: "New shell here", hint: below, run: () => spawn("below") }];
+  if (!desktop) return [{ kind: "new", label: "New shell here", hint: below, run: () => spawn("dock") }];
   return [
-    { kind: "new", label: "+ Shell below", hint: below, run: () => spawn("below") },
+    { kind: "new", label: "+ Shell below", hint: below, run: () => spawn("dock") },
     { kind: "new", label: "+ Shell right", hint: "", run: () => spawn("right") },
     { kind: "new", label: "+ Shell in own pane", hint: "", run: () => spawn("own") },
   ];

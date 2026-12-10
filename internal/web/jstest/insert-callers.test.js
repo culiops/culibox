@@ -81,7 +81,7 @@ const STATES = [
   ["another pane maximized", (p) => { p.maximize(p.cb); return p.ta; }, /maximized/],
   ["an inactive stacked tab", (p) => { p.names({ a: "alpha", b: "beta", c: "gamma" }); p.cb.addTab(p.term("c", "gamma")); return p.tb; }, /background tab/],
   ["behind a file viewer tab", (p) => { p.cb.addTab(p.viewer("/w/f.go")); return p.tb; }, /behind a file tab/],
-  ["a hidden docked shell", (p) => { p.names({ a: "alpha", b: "beta", sh: "shell 1" }); const sh = p.ca.dockShell("sh", "shell 1"); p.ca.hideDock(); return sh; }, /hidden with its dock/],
+  ["a hidden docked shell", (p) => { p.names({ a: "alpha", b: "beta", sh: "shell 1" }); const sh = p.ca.dockShell("sh", "shell 1", "a"); p.ca.hideDock(); return sh; }, /hidden with its dock/],
   ["a page view open", (p) => { p.openPage("settings-modal"); return p.ta; }, /Settings is open/],
   ["the browser tab in the background", (p) => { p.doc.hidden = true; return p.ta; }, /background/],
   ["a pane collapsed to nothing", (p) => { p.ca.el.rect = { width: 0, height: 0 }; return p.ta; }, /not on screen/],
@@ -166,8 +166,8 @@ test("the phone's Files screen: the tree's and the palette's insert are refused 
 const PHONE_STATES = [
   ["Files screen", (p) => { p.phone("files"); return p.tb; }],
   ["Sessions screen", (p) => { p.phone("sessions"); return p.tb; }],
-  ["a docked shell, shown", (p) => { p.names({ a: "alpha", b: "beta", sh: "shell 1" }); const sh = p.cb.dockShell("sh", "shell 1"); p.phone("terminal"); return sh; }],
-  ["a docked shell, hidden", (p) => { p.names({ a: "alpha", b: "beta", sh: "shell 1" }); const sh = p.cb.dockShell("sh", "shell 1"); p.cb.hideDock(); p.phone("terminal"); return sh; }],
+  ["a docked shell, shown", (p) => { p.names({ a: "alpha", b: "beta", sh: "shell 1" }); const sh = p.cb.dockShell("sh", "shell 1", "b"); p.phone("terminal"); return sh; }],
+  ["a docked shell, hidden", (p) => { p.names({ a: "alpha", b: "beta", sh: "shell 1" }); const sh = p.cb.dockShell("sh", "shell 1", "b"); p.cb.hideDock(); p.phone("terminal"); return sh; }],
   ["an inactive stacked tab", (p) => { p.names({ a: "alpha", b: "beta", c: "gamma" }); p.cb.addTab(p.term("c", "gamma")); p.phone("terminal"); return p.tb; }],
   ["a pane that is not the focused cell", (p) => { p.phone("terminal"); return p.ta; }],
   ["a viewer tab in front", (p) => { p.cb.addTab(p.viewer("/w/f.go")); p.phone("terminal"); return p.tb; }],
@@ -296,7 +296,7 @@ for (const [what, make, why] of PINNED_REFUSALS) {
 test("a shell docked in A's pane and focused still gets the path while the tree is pinned to A", () => {
   const p = pinnedToA();
   p.names({ a: "alpha", b: "beta", sh: "shell 1" });
-  const sh = p.ca.dockShell("sh", "shell 1"); // focuses the shell in A's pane
+  const sh = p.ca.dockShell("sh", "shell 1", "a"); // focuses the shell in A's pane
   p.focus(p.ca);
   assert.strictEqual(p.ctx.focusedTerminal(), sh, "the keyboard is in A's dock");
   treeInsert(p);
@@ -312,7 +312,7 @@ test("a shell docked in A's pane and focused still gets the path while the tree 
 test("a docked shell of A's pane is judged like any terminal: hidden by Full mode, the pinned tree refuses it too", () => {
   const p = pinnedToA();
   p.names({ a: "alpha", b: "beta", sh: "shell 1" });
-  p.ca.dockShell("sh", "shell 1");
+  p.ca.dockShell("sh", "shell 1", "a");
   p.focus(p.ca);
   p.full(true);
   treeInsert(p);

@@ -115,6 +115,73 @@ function saveLayoutNow() {
 // page with nothing new to say writes nothing — while covering scroll.
 window.addEventListener("pagehide", () => { if (unsaved) saveLayoutNow(); });
 
+// --- shell docks: one state per parent session (#431; shelldock.js) ----------
+// shellDocks maps a parent session's id to its dock state ({placement, ratio,
+// active, hidden, ids, closed}). It is page-wide, not per pane: a pane draws the
+// state of the session in its front tab (Cell.dock), so a shell is never drawn
+// under another session and side and size follow the session through every
+// move, close and reload. Browser only, under its own key: a write replaces just
+// the sessions this page changed (shellDocksText), so two pages of the origin
+// never undo each other's settings for different sessions.
+let shellDocks = new Map();
+const shellDocksDirty = new Set();
+let shellDocksLoaded = false; // nothing is written before shellDocksRestore has read what is stored
+let shellDocksTimer = null;
+
+function shellDockOf(pid) {
+  return (pid && shellDocks.get(pid)) || null;
+}
+
+// shellDockPut records a session's new state (null forgets it) and schedules one
+// write. A state equal to the one held is no change and writes nothing.
+function shellDockPut(pid, st) {
+  if (!pid) return;
+  const was = shellDocks.get(pid);
+  if (st ? was && JSON.stringify(st) === JSON.stringify(was) : !was) return;
+  if (st) shellDocks.set(pid, st); else shellDocks.delete(pid);
+  shellDocksDirty.add(pid);
+  shellDocksSaveSoon();
+}
+
+function shellDocksSaveSoon() {
+  if (shellDocksLoaded && !shellDocksTimer && shellDocksDirty.size) shellDocksTimer = setTimeout(shellDocksSaveNow, 200);
+}
+
+function shellDocksSaveNow() {
+  if (shellDocksTimer) { clearTimeout(shellDocksTimer); shellDocksTimer = null; }
+  if (!shellDocksLoaded || !shellDocksDirty.size) return;
+  writeShellDocks(shellDocksText(readShellDocks(), shellDocks, shellDocksDirty));
+  shellDocksDirty.clear();
+}
+
+// shellDocksRestore reads the stored states once the session list is known
+// (restoreBoot, before restoreLayout): parseShellDocks drops what belongs to a
+// session that is gone, and that prune is this page's change to write. A state
+// the page already holds (set before the list came in) is kept. A boot that gave
+// up on the list never calls this, so it never writes.
+function shellDocksRestore(sessions) {
+  const raw = readShellDocks();
+  const stored = storedKeptMap(raw);
+  const parsed = parseShellDocks(raw, sessions);
+  for (const pid of Object.keys(stored)) {
+    if (!parsed.has(pid) || JSON.stringify(parsed.get(pid)) !== JSON.stringify(stored[pid])) shellDocksDirty.add(pid);
+  }
+  for (const [pid, st] of parsed) if (!shellDocks.has(pid)) shellDocks.set(pid, st);
+  shellDocksLoaded = true;
+  shellDocksSaveSoon();
+}
+
+// shellDockRename: a restarted session comes back under a new id; its dock state
+// goes with it (unless the new id somehow has one already).
+function shellDockRename(from, to) {
+  const st = shellDockOf(from);
+  if (!st || !to || from === to) return;
+  if (!shellDockOf(to)) shellDockPut(to, st);
+  shellDockPut(from, null);
+}
+
+window.addEventListener("pagehide", () => { if (shellDocksDirty.size) shellDocksSaveNow(); });
+
 // gridCols → columns/rows the grid uses, derived from the live cell count.
 function gridCols() { return Math.min(Math.max(cells.length, 1), 4); }
 
@@ -172,16 +239,15 @@ class Cell {
     // The write-access banner under the header (elevbanner.js), null with no window open
     // and always null on a phone. Sits right after .cell-bar, so ahead of the ask strip.
     this._elev = null;
-    // Companion-shell dock (spec 5.5): shells docked below or right of this
-    // pane. `dock` is shelldock.js's pure model ({placement, ids, active,
-    // ratio}, null when there is none), dockTabs the live TerminalTab of each
-    // docked id. A docked shell is attached HERE and nowhere else: never also in
-    // this.tabs, never in another cell (dockShell moves, it never re-attaches).
-    this.dock = null;
+    // Companion-shell dock (spec 5.5): shells docked below or right of their
+    // parent session. The dock belongs to that session, not to this pane (#431):
+    // `dock` (a getter, below) is the state of the session in the front tab.
+    // dockTabs holds the live TerminalTab of every shell docked under any parent
+    // that is a tab here. A docked shell is attached HERE and nowhere else: never
+    // also in this.tabs, never in another cell (dockShell moves, it never
+    // re-attaches).
     this.dockTabs = new Map();
-    this._dockHidden = false; // Hide: out of view, tabs and sockets kept (page-local)
     this._dockFocus = false;  // the last press in this pane landed in the dock
-    this._dockPrefs = null;   // placement + ratio of the last dock, for the next one
     this._dockEl = null;
     this._dockBarKey = "";
     // Pane view (spec 5.7, 5.8; paneview.js): "terminal", or Activity / Access
@@ -243,10 +309,10 @@ class Cell {
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
     tab.dispose?.();
-    // A dock hangs off a terminal in its own pane. With the last one closed, its
-    // views close too, as when the pane itself is closed; the shells keep running
-    // and are reachable from the sidebar (layout.js drops such a dock the same way).
-    if (!this.tabs.some((t) => t.kind === "terminal")) this._dropDock();
+    // A dock hangs off its parent's tab: with that tab closed, its shells' views
+    // close too (the shells keep running, and the session keeps its dock state for
+    // the next time it opens).
+    this._dropOrphanShells();
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
@@ -278,9 +344,9 @@ class Cell {
     if (i < 0) return;
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
-    // Same rule as closeTab: no terminal left, no dock. A caller that wants the
-    // dock to follow the tab (moveToOwnPane) moves it first.
-    if (!this.tabs.some((t) => t.kind === "terminal")) this._dropDock();
+    // Same rule as closeTab: the parent gone, its shells' views go. A caller that
+    // wants them to follow the tab (moveToOwnPane) moves them first.
+    this._dropOrphanShells();
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
@@ -305,12 +371,14 @@ class Cell {
     // desktop.css stacks ("below") or sets side by side ("right"). Its splitter
     // rides inside it, so the one rule `.dock { display: none }` in app.css
     // leaves a mobile body exactly what it was: the tab alone.
-    const shell = this._shownShell();
+    // Only the front tab's session's dock: a shell is never drawn under another.
+    const d = this.dock;
+    const shell = d && !d.hidden ? this.dockTabs.get(d.active) || null : null;
     const dockOn = !!shell;
-    this.body.classList.toggle("dock-below", dockOn && this.dock.placement === "below");
-    this.body.classList.toggle("dock-right", dockOn && this.dock.placement === "right");
+    this.body.classList.toggle("dock-below", dockOn && d.placement === "below");
+    this.body.classList.toggle("dock-right", dockOn && d.placement === "right");
     if (dockOn) {
-      this.body.style.setProperty("--dock-ratio", String(this.dock.ratio));
+      this.body.style.setProperty("--dock-ratio", String(d.ratio));
       this._renderDock(shell);
       this.body.replaceChildren(main, this._dockEl);
     } else {
@@ -420,15 +488,43 @@ class Cell {
   }
 
   // --- companion-shell dock ------------------------------------------------
-  // The public dock API (Task 7 builds on it): dockShell, activateShell,
-  // undockShell, detachShell, removeShell, setDockPlacement, setDockRatio,
-  // hideDock, dockTabFor, focusedShell. Every one keeps the rule that a shell
-  // id is attached in exactly one TerminalTab on the page.
+  // The public dock API: dockShell, activateShell, undockShell, detachShell,
+  // removeShell, setDockPlacement, setDockRatio, hideDock, dockTabFor,
+  // focusedShell and dockLinkedShells. Every one keeps the rule that a shell id
+  // is attached in exactly one TerminalTab on the page.
+  //
+  // A dock belongs to its PARENT SESSION (#431). Its side, size, active shell,
+  // Hide and shell list are that session's state (shellDocks, page-wide), and a
+  // pane draws the state of the session in its front tab. The shells of a parent
+  // behind another tab stay attached here, as that parent's own tab does, and are
+  // simply not drawn. Each docked tab carries its parent's id (_dockOf).
+
+  // dock → what this pane draws: {placement, ratio, hidden, ids, active} of the
+  // session in the front tab, `ids` being its shells attached here in tab order.
+  // null when the front tab is not a terminal, or has no shell docked here.
+  get dock() {
+    const t = this.activeTab;
+    return t && t.kind === "terminal" ? this._dockOfParent(t.id) : null;
+  }
+
+  _dockOfParent(pid) {
+    const st = shellDockOf(pid);
+    if (!st) return null;
+    const ids = st.ids.filter((id) => { const t = this.dockTabs.get(id); return !!t && t._dockOf === pid; });
+    if (!ids.length) return null;
+    return { placement: st.placement, ratio: st.ratio, hidden: st.hidden, ids, active: ids.includes(st.active) ? st.active : ids[0] };
+  }
+
+  // _parentTab(pid) → this pane's terminal tab for that session, or null.
+  _parentTab(pid) {
+    return (pid && this.tabs.find((t) => t.kind === "terminal" && t.id === pid)) || null;
+  }
 
   // _shownShell → the docked TerminalTab on screen, or null (no dock, or hidden).
   _shownShell() {
-    if (!this.dock || this._dockHidden) return null;
-    return this.dockTabs.get(this.dock.active) || null;
+    const d = this.dock;
+    if (!d || d.hidden) return null;
+    return this.dockTabs.get(d.active) || null;
   }
 
   // dockTabFor(id) → the TerminalTab docked here for that session, or null.
@@ -461,117 +557,127 @@ class Cell {
     if (typeof syncSelectedRow === "function") syncSelectedRow();
   }
 
-  // _adoptShell files a live tab in the dock, without rendering. The base dock
-  // (placement + ratio) is the one already here, else `base`, else the last one
-  // this pane had, else newDock's.
-  _adoptShell(tab, base) {
+  // _adoptShell files a live tab in the dock of parent `pid`, without rendering
+  // and without touching the session's state: the caller says what it means.
+  _adoptShell(tab, pid) {
     tab.onUpdate = () => this.syncDockBar();
+    tab._dockOf = pid;
     this.dockTabs.set(tab.id, tab);
-    const start = this.dock || base || (this._dockPrefs && Object.assign(newDock(), this._dockPrefs)) || null;
-    this.dock = dockAdd(start, tab.id);
   }
 
-  // dockShell(id, name) docks a session in this pane, shows it with the
-  // keyboard (activateShell) and returns its TerminalTab. The single way a shell enters a dock: it never builds a second
-  // TerminalTab for a session already open. One docked here is only activated;
-  // one open in another pane (its tab or its dock) is MOVED, socket intact; one
-  // that is a tab of this very pane stays that tab and is activated (it may be
-  // the terminal the dock would hang off). The caller decides where (placeShell).
-  dockShell(id, name) {
+  // dockShell(id, name, pid) docks shell `id` under its parent `pid` (a tab of
+  // this pane; looked up in the session list when not given), shows it with the
+  // keyboard (activateShell) and returns its TerminalTab. The single way a shell
+  // enters a dock by hand: it never builds a second TerminalTab for a session
+  // already open. One docked here is only activated; one open in another pane
+  // (its tab or its dock) is MOVED, socket intact; one that is a tab of this very
+  // pane stays that tab and is activated. The caller decides where (placeShell).
+  dockShell(id, name, pid) {
     if (this.dockTabs.has(id)) { this.activateShell(id); return this.dockTabs.get(id); }
     const own = this.tabs.find((t) => t.kind === "terminal" && t.id === id);
     if (own) { this.activate(own); return own; }
+    // A shell with no parent known has no dock to belong to: nothing is attached
+    // where it would never be drawn (the callers always name the parent).
+    const parent = pid || shellParentId(id);
+    if (!parent || !this._parentTab(parent)) return null;
     const tab = takeTerminalTab(id) || new TerminalTab(id, name);
-    this._adoptShell(tab);
+    this._adoptShell(tab, parent);
+    shellDockPut(parent, keptJoin(shellDockOf(parent), id));
     // Shown, focused and saved exactly as a click on its strip tab would.
     this.activateShell(id);
     if (typeof syncSelectedRow === "function") syncSelectedRow();
     return tab;
   }
 
-  // activateShell(id) shows that docked shell (un-hiding the dock) and gives it
-  // the keyboard and focusedTerminal(). false when it is not docked here.
+  // activateShell(id) shows that docked shell (un-hiding its dock) and gives it
+  // the keyboard and focusedTerminal(). A dock is drawn only under its parent, so
+  // the parent's tab comes to the front first. false when it is not docked here.
   activateShell(id) {
     const tab = this.dockTabs.get(id);
     if (!tab) return false;
-    this.dock = dockAdd(this.dock, id);
-    this._dockHidden = false;
+    const pid = tab._dockOf;
+    const parent = this._parentTab(pid);
+    if (!parent) return false; // never the keyboard for a shell that cannot be drawn here
+    if (this.activeTab !== parent) this.activate(parent);
+    shellDockPut(pid, Object.assign(keptJoin(shellDockOf(pid), id), { hidden: false }));
     this._dockFocus = true;
     this.renderBody();
     tab.onShow?.(); // fit + keyboard
     this._fitDock();
     if (this === focusedCell) this._dockFocusMoved();
-    scheduleSaveLayout();
     return true;
   }
 
-  // detachShell(id) takes a shell out of the dock WITHOUT ending its view: the
-  // tab comes back with its socket open, for a caller that re-homes it (own
-  // pane, undock). null when it is not docked here. The emptied dock goes, and
-  // its placement and ratio are kept for this pane's next one.
+  // detachShell(id) takes a shell out of this pane's dock WITHOUT ending its view:
+  // the tab comes back with its socket open, for a caller that re-homes it (own
+  // pane, undock, another pane). null when it is not docked here. The session's
+  // dock state is not touched: each caller says what the move means.
   detachShell(id) {
     const tab = this.dockTabs.get(id);
     if (!tab) return null;
     this.dockTabs.delete(id);
     tab.onUpdate = null;
-    const before = this.dock;
-    this.dock = dockRemove(this.dock, id);
-    if (!this.dock) {
-      this._dockPrefs = { placement: before.placement, ratio: before.ratio };
-      this._dockHidden = false;
-    }
+    delete tab._dockOf;
     const wasFocus = this._dockFocus;
     if (!this._shownShell()) this._dockFocus = false;
     this.renderBody();
     this._fitDock();
-    scheduleSaveLayout();
     if (wasFocus && this === focusedCell) this._dockFocusMoved();
     return tab;
   }
 
-  // removeShell(id) closes a docked shell's view (its socket closes; the
-  // session keeps running, like closing a tab). Used for a killed or ended shell.
-  removeShell(id) {
+  // removeShell(id, closed) closes a docked shell's view (its socket closes; the
+  // session keeps running, like closing a tab) and takes it out of its session's
+  // dock. `closed`: the user closed it from the dock, so the parent's next opening
+  // does not dock it again (an ended or killed shell is simply gone).
+  removeShell(id, closed) {
+    const t = this.dockTabs.get(id);
+    const pid = t && t._dockOf;
     const tab = this.detachShell(id);
-    if (tab) tab.dispose?.();
+    if (!tab) return;
+    tab.dispose?.();
+    shellDockPut(pid, keptLeave(shellDockOf(pid), id, !!closed));
   }
 
   // undockShell(id) turns a docked shell into an ordinary tab of this pane, the
-  // active one (the v0.2.0 shape: mobile opens it this way). The same tab
-  // object, so nothing re-attaches. Returns it, or null when not docked here.
+  // active one: the phone, which draws no dock, opens it this way. The same tab
+  // object, so nothing re-attaches. Its session still keeps it in the dock, so a
+  // desktop width docks it again (dockLinkedShells). Returns it, or null.
   undockShell(id) {
     const tab = this.detachShell(id);
     if (tab) this.addTab(tab);
     return tab;
   }
 
+  // _frontState(patch): changes the state of the session whose dock is drawn.
+  _frontState(patch) {
+    const pid = this.activeTab.id;
+    shellDockPut(pid, Object.assign({}, shellDockOf(pid), patch));
+  }
+
   // setDockPlacement("below" | "right"): anything else is "below" (shelldock.js).
   setDockPlacement(p) {
     if (!this.dock) return;
-    this.dock = dockSetPlacement(this.dock, p);
-    this._dockHidden = false;
+    this._frontState({ placement: dockPlacementOf(p), hidden: false });
     this.renderBody();
     this._fitDock();
-    scheduleSaveLayout();
   }
 
   // setDockRatio(r): the dock's share of the pane, clamped to what the splitter
   // can draw. The splitter calls it once, when the drag ends.
   setDockRatio(r) {
     if (!this.dock) return;
-    this.dock = Object.assign({}, this.dock, { ratio: clampDockRatio(r) });
+    this._frontState({ ratio: clampDockRatio(r) });
     this.body.style.setProperty("--dock-ratio", String(this.dock.ratio));
     this._fitDock();
-    markLayoutUnsaved();
-    scheduleSaveLayout();
   }
 
   // hideDock takes the dock out of view. The shells keep running AND keep
   // their tabs and sockets here, so the sidebar row (openTerminal) brings the
-  // dock back without a second attach. Page-local: a reload shows it again.
+  // dock back without a second attach. Kept with the session's state.
   hideDock() {
     if (!this.dock) return;
-    this._dockHidden = true;
+    this._frontState({ hidden: true });
     const wasFocus = this._dockFocus;
     this._dockFocus = false;
     this.renderBody();
@@ -580,42 +686,71 @@ class Cell {
     if (typeof syncSelectedRow === "function") syncSelectedRow();
   }
 
-  // _restoreDock rebuilds a reconciled snapshot's dock (layout.js has already
-  // dropped ids that are gone or open as tabs). Placement, ratio and the
-  // active shell come back exactly as stored.
-  _restoreDock(d, nameOf) {
-    for (const id of d.ids) this._adoptShell(new TerminalTab(id, nameOf.get(id)));
-    this.dock = { placement: d.placement, ids: d.ids.slice(), active: d.active, ratio: d.ratio };
+  // dockLinkedShells(pid) docks the shells of parent `pid`, a tab of this pane
+  // that has just come in (opened, restored, or the window widened past the
+  // phone's breakpoint): keptMembers, its kept shells then its other running
+  // linked ones, minus those closed from the dock. A shell open elsewhere as a tab
+  // of its own (own pane) stays there; a kept one the phone showed as a tab is
+  // taken back, socket intact. Desktop only: the phone draws no dock and attaches
+  // none. The session keeps its side, size, Hide and active shell.
+  dockLinkedShells(pid, sessions) {
+    if (typeof mobileActive === "function" && mobileActive(window.innerWidth)) return;
+    if (!this._parentTab(pid)) return;
+    const list = sessions || lastSessions || [];
+    const st = shellDockOf(pid);
+    const kept = st ? st.ids : [];
+    const members = keptMembers(st, pid, list);
+    let added = false;
+    for (const id of members) {
+      if (this.dockTabs.has(id)) continue;
+      let tab = null;
+      if (terminalTabFor(id)) {
+        if (!kept.includes(id) || dockHolding(id)) continue; // open as a tab of its own: it stays where it is
+        tab = takeTerminalTab(id);
+      } else {
+        const s = list.find((x) => x && x.id === id);
+        tab = new TerminalTab(id, (s && s.name) || id);
+      }
+      if (!tab) continue;
+      this._adoptShell(tab, pid);
+      added = true;
+    }
+    const here = (id) => { const t = this.dockTabs.get(id); return !!t && t._dockOf === pid; };
+    const ids = kept.concat(members.filter((id) => !kept.includes(id))).filter(here);
+    if (!ids.length && !st) return;
+    const base = st || newKept();
+    shellDockPut(pid, Object.assign({}, base, { ids, active: ids.includes(base.active) ? base.active : ids[0] || null }));
+    if (added && this.activeTab && this.activeTab.id === pid) { this.renderBody(); this._fitDock(); }
   }
 
-  // _moveDockTo hands this pane's whole dock to another (applyCap folding a
-  // pane, a parent moved to a pane of its own). Tabs are carried, never
-  // disposed. The receiver keeps its own active shell and placement if it has
-  // a dock already.
-  _moveDockTo(other) {
-    if (!this.dock) return;
-    const had = !!other.dock;
-    const keepActive = had ? other.dock.active : this.dock.active;
-    const base = { placement: this.dock.placement, ids: [], active: null, ratio: this.dock.ratio };
-    for (const id of this.dock.ids) {
-      const t = this.dockTabs.get(id);
-      if (t) other._adoptShell(t, base);
+  // _moveShellsTo(other, pid) hands the docked shells of parent `pid` (of every
+  // parent, for null) to another pane: applyCap folding a pane, a parent moved to
+  // a pane of its own. Tabs are carried, never disposed; the state is the
+  // session's and goes nowhere.
+  _moveShellsTo(other, pid) {
+    for (const [id, t] of [...this.dockTabs]) {
+      if (pid != null && t._dockOf !== pid) continue;
+      this.dockTabs.delete(id);
+      other._adoptShell(t, t._dockOf);
     }
-    if (other.dock) other.dock = dockAdd(other.dock, keepActive);
-    if (!had) other._dockHidden = this._dockHidden; // a hidden dock stays hidden
-    this.dockTabs = new Map();
-    this.dock = null;
-    this._dockHidden = false;
-    this._dockFocus = false;
+    if (!this._shownShell()) this._dockFocus = false;
+  }
+
+  // _dropOrphanShells closes the views of docked shells whose parent is no longer
+  // a tab here (sockets close, sessions keep running, the state stays).
+  _dropOrphanShells() {
+    for (const [id, t] of [...this.dockTabs]) {
+      if (this._parentTab(t._dockOf)) continue;
+      this.dockTabs.delete(id);
+      t.dispose?.();
+    }
+    if (!this._shownShell()) this._dockFocus = false;
   }
 
   // _dropDock closes every docked view (sockets close, sessions keep running).
   _dropDock() {
-    if (!this.dock && !this.dockTabs.size) return;
     for (const t of this.dockTabs.values()) t.dispose?.();
     this.dockTabs = new Map();
-    this.dock = null;
-    this._dockHidden = false;
     this._dockFocus = false;
   }
 
@@ -642,7 +777,7 @@ class Cell {
     if (!this._dockEl) this._buildDock();
     this._renderDockBar(shell);
     if (this._dockBody.firstChild !== shell.el) this._dockBody.replaceChildren(shell.el);
-    const right = this.dock.placement === "right";
+    const right = (this.dock || {}).placement === "right";
     this._dockSplit.setAttribute("aria-orientation", right ? "vertical" : "horizontal");
   }
 
@@ -696,17 +831,18 @@ class Cell {
   _dockBarModel(shell) {
     const list = lastSessions || [];
     const find = (id) => list.find((x) => x.id === id) || null;
-    const tabs = this.dock.ids.map((id) => {
+    const d = this.dock;
+    const tabs = d.ids.map((id) => {
       const s = find(id);
       const t = this.dockTabs.get(id);
       const st = t && t.status() !== "connected" ? t.status() : "";
-      return { id, label: s ? shellLabel(s, list) : (t && t.name) || "shell", on: id === this.dock.active, st };
+      return { id, label: s ? shellLabel(s, list) : (t && t.name) || "shell", on: id === d.active, st };
     });
     const s = find(shell.id);
     const chip = s && typeof deskContainmentChip === "function"
       ? deskContainmentChip(s, typeof boxRuntime === "string" ? boxRuntime : "") : null;
     const cwd = (s && s.cwd) || shell.cwd || "";
-    return { tabs, chip, cwd, placement: this.dock.placement, canAdd: !!window.shellProfile };
+    return { tabs, chip, cwd, placement: d.placement, canAdd: !!window.shellProfile };
   }
 
   // _renderDockBar paints the shell bar (spec 5.5; sl-1.png, v5-3.png): the
@@ -746,7 +882,7 @@ class Cell {
       add.setAttribute("aria-label", add.title);
       add.onclick = (e) => {
         e.stopPropagation();
-        spawnShellIn(this, this.dock ? this.dock.placement : "below", add, "…");
+        spawnShellIn(this, "dock", add, "…"); // the session's side: "+" never moves its dock
       };
       strip.append(dot, add);
     }
@@ -1116,8 +1252,9 @@ class Cell {
     sh.hidden = !window.shellProfile; // no detected shell → no quick shell
     sh.onclick = (e) => {
       e.stopPropagation();
-      // Joins an open dock where it is: the button never flips Right to Below.
-      spawnShellIn(this, this.dock ? this.dock.placement : "below", sh);
+      // Docks at the session's kept side ("below" only for its first dock): the
+      // button never flips Right to Below.
+      spawnShellIn(this, "dock", sh);
     };
     side.append(sh);
     // A narrow header keeps ONE control, ⋯, always in the flow: Maximize and
@@ -1364,6 +1501,32 @@ function dockHolding(id) {
   return cells.find((c) => c.dockTabs.has(id)) || null;
 }
 
+// shellParentId(id) → the session a shell is a companion of (the server's
+// parent_id), or null.
+function shellParentId(id) {
+  const s = (lastSessions || []).find((x) => x && x.id === id);
+  return (s && s.parent_id) || null;
+}
+
+// paneShellModel: the grid as shelldock.js's placeShell / revealPlan read it.
+// `dock.ids` is every shell docked in the pane, under any of its parents: a
+// shell attached there is open there, drawn or not.
+function paneShellModel() {
+  return { cells: cells.map((c) => ({ tabs: c.tabs, dock: { ids: [...c.dockTabs.keys()] }, active: c.activeTab })) };
+}
+
+// dockAllLinkedShells docks the shells of every session open in a pane
+// (Cell.dockLinkedShells): after a restore, and when the window widens past the
+// phone's breakpoint (app.js), where a kept shell the phone opened as a tab goes
+// back into its dock. A no-op on the phone.
+function dockAllLinkedShells(sessions) {
+  for (const c of cells.slice()) {
+    for (const t of c.tabs.slice()) {
+      if (t.kind === "terminal" && cells.includes(c) && c.tabs.includes(t)) c.dockLinkedShells(t.id, sessions);
+    }
+  }
+}
+
 // buildSSODoneLine: the line a pane keeps after this tab finished an AWS sign-in
 // (F63): the toast's own words, which are the part to act on (tell the agent to
 // retry), and the kit's ghost close (the x glyph). role="status" so it is read once as it appears,
@@ -1581,7 +1744,12 @@ function openPaneView(sid, kind) {
   // Held (the page is asking about unsaved changes): true, "handled", so a caller's own fallback (open the terminal) does
   // not also run; the view opens once the page is shut, on Discard.
   if (closePageHolds(() => openPaneView(sid, kind))) return true;
-  const model = () => ({ cells: cells.map((c) => ({ term: (cellTerminal(c) || {}).id || null, tabs: c.tabs, dock: c.dock })) });
+  // A docked shell's view is its parent's (#431: the dock is the parent's): the
+  // parent's tab is found, and brought to the front below.
+  const dh = sid != null ? dockHolding(sid) : null;
+  const under = dh && dh.dockTabFor(sid)._dockOf;
+  if (under) sid = under;
+  const model = () => ({ cells: cells.map((c) => ({ term: (cellTerminal(c) || {}).id || null, tabs: c.tabs, dock: { ids: [...c.dockTabs.keys()] } })) });
   let at = paneViewTarget(model(), sid, cells.indexOf(focusedCell));
   if (!at && sid != null) {
     const s = (lastSessions || []).find((x) => x.id === sid);
@@ -1752,7 +1920,7 @@ function applyCap(n) {
     const extra = cells.pop();
     const keep = cells[cells.length - 1];
     for (const t of extra.tabs) { t.onUpdate = () => keep.renderBar(); keep.tabs.push(t); }
-    extra._moveDockTo(keep); // docked shells fold in with their pane, sockets intact
+    extra._moveShellsTo(keep, null); // docked shells fold in with their parents, sockets intact
     if (!keep.activeTab && keep.tabs.length) keep.activeTab = keep.tabs[0];
     if (maximized === extra) maximized = null;
     if (focusedCell === extra) setFocusedCellRaw(keep);
@@ -1801,7 +1969,7 @@ function openTerminal(id, name, opts) {
   opts = opts || {};
   // One terminal, one place: a docked shell is already attached, in its dock.
   // placeShell finds where (a dock or a tab: those never share an id).
-  const at = placeShell({ cells: cells.map((c) => ({ tabs: c.tabs, dock: c.dock })) }, id, null);
+  const at = placeShell(paneShellModel(), id, null);
   const dc = at.action === "activate" ? cells[at.cellIndex] : null;
   if (dc && dc.dockTabs.has(id)) {
     if (typeof mobileActive === "function" && mobileActive(window.innerWidth)) {
@@ -1843,6 +2011,20 @@ function openTerminal(id, name, opts) {
   else cell = focusedCell;                                              // capped → stack as a tab
   setFocusedCell(cell);
   cell.addTab(new TerminalTab(id, name));
+  // A parent that comes in brings its dock: its running shells, at its kept side
+  // and size (desktop; a no-op on the phone). A shell the phone opens as a tab
+  // stays in its parent's dock, so a desktop width docks it again; one a desktop
+  // opens as a tab of its own (Open in new pane, own pane) leaves it, so nothing
+  // takes it back. A kept shell that is a pane tab is therefore always the phone's.
+  cell.dockLinkedShells(id);
+  const pid = shellParentId(id);
+  if (pid) {
+    // The phone changes nothing else that is kept: the dock's active shell stays
+    // the one the desktop had (keptJoin would make this one active).
+    const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
+    const st0 = shellDockOf(pid);
+    shellDockPut(pid, phone ? Object.assign(keptJoin(st0, id), { active: (st0 && st0.active) || id }) : keptLeave(st0, id));
+  }
   renderGrid();
   refreshSessions();
   if (typeof mobileActive === "function" && typeof setMobileScreen === "function" && mobileActive(window.innerWidth)) setMobileScreen("terminal");
@@ -1857,12 +2039,15 @@ function dockShellBesideParent(s, placement) {
   // The shell docks beside a pane a page would hide. Held: true ("shown"), so the callers' fallback does not also run; after
   // Discard it docks, or, with no pane holding the parent, opens the shell as a session of its own (every caller's fallback).
   if (closePageHolds(() => { if (!dockShellBesideParent(s, placement)) openTerminal(s.id, s.name); })) return true;
-  const at = placeShell({ cells: cells.map((c) => ({ tabs: c.tabs, dock: c.dock })) }, s.id, s.parent_id || null);
+  const at = placeShell(paneShellModel(), s.id, s.parent_id || null);
   if (at.action === "own") return false;
   if (at.action === "activate") { openTerminal(s.id, s.name); return true; }
   const c = cells[at.cellIndex];
+  // A dock hangs only under its parent's tab: a pane without it cannot take the
+  // shell, and the caller's own fallback (open it as a session) must run.
+  if (!c._parentTab(s.parent_id)) return false;
   setFocusedCell(c);
-  c.dockShell(s.id, s.name);
+  c.dockShell(s.id, s.name, s.parent_id);
   if (placement) c.setDockPlacement(placement);
   return true;
 }
@@ -1899,11 +2084,14 @@ function moveToOwnPane(from, tab) {
   const cell = new Cell();
   cells.push(cell);
   if (docked) {
-    from.detachShell(tab.id); // out of the dock, socket open
+    // Out of the dock, socket open, and out of its session's dock: a pane of its
+    // own was asked for, so the parent's next opening leaves it there.
+    const pid = tab._dockOf;
+    from.detachShell(tab.id);
+    shellDockPut(pid, keptLeave(shellDockOf(pid), tab.id));
   } else {
-    // The dock hangs off a terminal of its pane: if this tab is the last one
-    // there, the dock moves with it instead of closing.
-    if (from.dock && !from.tabs.some((t) => t !== tab && t.kind === "terminal")) from._moveDockTo(cell);
+    // A parent's docked shells go where it goes.
+    from._moveShellsTo(cell, tab.id);
     from.detachTab(tab);
   }
   cell.addTab(tab); // re-points tab.onUpdate at its new cell
@@ -2073,7 +2261,7 @@ function closeTabEverywhere(tab) {
   if (tab && typeof dockHasViewer === "function" && dockHasViewer(tab)) { dockCloseViewer(tab); return; }
   for (const c of cells) {
     if (c.tabs.includes(tab)) { c.closeTab(tab); return; }
-    if (tab && c.dockTabFor(tab.id) === tab) { c.removeShell(tab.id); return; }
+    if (tab && c.dockTabFor(tab.id) === tab) { c.removeShell(tab.id, true); return; } // closed by the user: stays closed
   }
 }
 
@@ -2133,6 +2321,11 @@ function applyPlan(plan, sessions) {
   cells = [];
   setFocusedCellRaw(null);
   maximized = null;
+  // A snapshot from before #431 held each pane's dock: its shells go to their own
+  // parents' states (keptFromLegacy), for a parent that has none yet. A shell of a
+  // parent that has ended goes nowhere.
+  const legacy = keptFromLegacy(plan.cells.map((pc) => pc.dock).filter(Boolean), sessions);
+  for (const [pid, st] of legacy) if (!shellDockOf(pid)) shellDockPut(pid, st);
   for (const pc of plan.cells) {
     const cell = new Cell();
     cells.push(cell);
@@ -2144,9 +2337,6 @@ function applyPlan(plan, sessions) {
       if (t.path) cell.addTab(new ViewerTab(t.path, { scroll: t.scroll, restored: true, box: t.box }));
       else cell.addTab(new TerminalTab(t.id, nameOf.get(t.id)));
     }
-    // A stored dock id becomes a TerminalTab in the dock, never a pane tab:
-    // reconcileLayout already removed every id that is gone or open as a tab.
-    if (pc.dock) cell._restoreDock(pc.dock, nameOf);
     cell.activate(cell.tabs[pc.active] || cell.tabs[0]);
   }
   // applyCap first: it is what collapses extra panes if a snapshot ever holds
@@ -2156,11 +2346,15 @@ function applyPlan(plan, sessions) {
   // applyCap parks focus on the last cell, so clear it first: setFocusedCell
   // early-returns on an unchanged cell, and that would skip the tree sync.
   const target = cells[plan.focused] || cells[0];
+  const max = plan.maximized == null ? null : cells[plan.maximized];
   setFocusedCellRaw(null);
   setFocusedCell(target);
-  target.activeTab?.onShow?.(); // fit + keyboard focus land on the restored pane
-  const max = plan.maximized == null ? null : cells[plan.maximized];
-  if (max) toggleMax(max);
+  // Every restored session docks its shells (desktop). A kept shell the phone
+  // left as a pane tab goes back into its dock, which may empty and remove its
+  // pane: the focus and maximized pane above are references, not indexes.
+  dockAllLinkedShells(sessions);
+  (cells.includes(target) ? target : focusedCell)?.activeTab?.onShow?.(); // fit + keyboard focus land on the restored pane
+  if (max && cells.includes(max)) toggleMax(max);
 }
 
 // restoreLayout replays the boot snapshot against the live session list. Called

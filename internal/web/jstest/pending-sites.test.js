@@ -74,7 +74,7 @@ test("restartSession: a trigger gets withPending, no trigger gets a toast cleare
 
 test("spawnShellIn: a trigger gets withPending, no trigger gets a toast over the shell call only", () => {
   const src = read("app.js");
-  assert.match(src, /async function spawnShellIn\(cell, placement = "below", trigger, label = "Starting shell…"\)/);
+  assert.match(src, /async function spawnShellIn\(cell, placement = "dock", trigger, label = "Starting shell…"\)/);
   assert.match(body(src, "spawnShellIn"), /withPending\(trigger, label,/);
   const run = body(src, "spawnShellRun");
   const start = run.indexOf('pendingToast("Starting shell…")');
@@ -132,9 +132,9 @@ test("trigger buttons hand themselves to the action instead of a disabled/finall
   // The icon-sized buttons (dock "+" in an overflow:hidden strip, flex:none
   // "+sh") pass a short label so they do not grow into a sentence; "+ Shell"
   // keeps the default "Starting shell…".
-  assert.match(tabs, /spawnShellIn\(this, this\.dock \? this\.dock\.placement : "below", add, "…"\)/);
+  assert.match(tabs, /spawnShellIn\(this, "dock", add, "…"\)/);
   assert.match(tabs, /spawnShellIn\(this, undefined, sh, "…"\)/);
-  assert.match(tabs, /spawnShellIn\(this, this\.dock \? this\.dock\.placement : "below", sh\)/);
+  assert.match(tabs, /spawnShellIn\(this, "dock", sh\)/);
   assert.ok(!/(add|sh)\.disabled = (true|false)/.test(tabs), "no ad-hoc guards on the + Shell buttons");
 });
 

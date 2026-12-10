@@ -160,7 +160,7 @@ test("paletteCommands offers every desktop shell command it builds (Next that ne
   assert.match(body, /nextNeeds: /);
 });
 
-test("paletteShellSpawn: desktop offers + Shell below (the shortcut), right and own pane", () => {
+test("paletteShellSpawn: desktop offers + Shell below (the shortcut: the session's kept side, #431), right and own pane", () => {
   const { paletteShellSpawn } = require("../static/palette.js");
   const asked = [];
   const cmds = paletteShellSpawn(false, true, (p) => asked.push(p));
@@ -168,7 +168,7 @@ test("paletteShellSpawn: desktop offers + Shell below (the shortcut), right and 
   assert.deepEqual(cmds.map((c) => c.hint), ["Ctrl+Shift+`", "", ""]);
   assert.equal(paletteShellSpawn(true, true, () => {})[0].hint, "⌃⇧`");
   for (const c of cmds) { assert.equal(c.kind, "new"); c.run(); }
-  assert.deepEqual(asked, ["below", "right", "own"]);
+  assert.deepEqual(asked, ["dock", "right", "own"], "+ Shell below never flips a Right dock: it asks for the session's side");
 });
 
 test("paletteShellSpawn: mobile keeps the one v0.2.0 entry", () => {
@@ -177,7 +177,7 @@ test("paletteShellSpawn: mobile keeps the one v0.2.0 entry", () => {
   const cmds = paletteShellSpawn(false, false, (p) => asked.push(p));
   assert.deepEqual(cmds.map((c) => [c.label, c.hint]), [["New shell here", "Ctrl+Shift+`"]]);
   cmds[0].run();
-  assert.deepEqual(asked, ["below"]);
+  assert.deepEqual(asked, ["dock"]); // the phone opens it as a tab whatever is asked (shellSpawnRoute)
 });
 
 test("palSessionRun: a nested shell is revealed beside its parent, any other session opened", () => {

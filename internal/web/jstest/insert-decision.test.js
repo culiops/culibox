@@ -73,7 +73,7 @@ test("a terminal that is the active tab of a pane on screen is visible, focused 
 test("a shell showing in its pane's dock is visible", () => {
   const p = twoPanes();
   p.names({ a: "alpha", b: "beta", sh: "shell 1" });
-  const sh = p.ca.dockShell("sh", "shell 1");
+  const sh = p.ca.dockShell("sh", "shell 1", "a");
   assert.strictEqual(p.ca._shownShell(), sh, "the real dock shows it");
   assert.deepStrictEqual(p.decide(sh), OK);
 });
@@ -95,7 +95,7 @@ test("an open Files dock that is not in Full mode leaves the panes visible (it i
 test("Full mode: the dock covers the pane area, forced or chosen, and text for a pane tab or a docked shell is refused", () => {
   const p = twoPanes();
   p.names({ a: "alpha", b: "beta", sh: "shell 1" });
-  const sh = p.ca.dockShell("sh", "shell 1");
+  const sh = p.ca.dockShell("sh", "shell 1", "a");
   p.full(true);
   const why = "alpha's terminal is covered by the dock in Full mode; show the terminal first";
   assert.deepStrictEqual(p.decide(p.ta), refused(why));
@@ -110,7 +110,7 @@ test("Full mode: the dock covers the pane area, forced or chosen, and text for a
 test("a pane's Activity or Access view hides its terminal, not the shell docked beside it", () => {
   const p = twoPanes();
   p.names({ a: "alpha", b: "beta", sh: "shell 1" });
-  const sh = p.ca.dockShell("sh", "shell 1");
+  const sh = p.ca.dockShell("sh", "shell 1", "a");
   p.ca.setView("activity");
   assert.strictEqual(p.ca.view, "activity", "the real Cell took the view");
   assert.deepStrictEqual(p.decide(p.ta), refused("alpha's pane is showing Activity, not the terminal; show the terminal first"));
@@ -125,7 +125,7 @@ test("a pane's Activity or Access view hides its terminal, not the shell docked 
 test("another pane maximized detaches this one: only the maximized pane's terminal is visible", () => {
   const p = twoPanes();
   p.names({ a: "alpha", b: "beta", sh: "shell 1" });
-  const sh = p.ca.dockShell("sh", "shell 1");
+  const sh = p.ca.dockShell("sh", "shell 1", "a");
   p.maximize(p.cb);
   assert.strictEqual(p.ca.el.isConnected, false, "the real renderGrid took pane A out of the document");
   assert.deepStrictEqual(p.decide(p.ta), refused("alpha's pane is hidden while another pane is maximized; show it first"));
@@ -160,8 +160,8 @@ test("a terminal behind a file viewer tab is not visible (cellTerminal still nam
 test("a hidden docked shell is not visible, and neither is a docked shell that another shell has replaced", () => {
   const p = twoPanes();
   p.names({ a: "alpha", b: "beta", sh: "shell 1", sh2: "shell 2" });
-  const sh = p.ca.dockShell("sh", "shell 1");
-  const sh2 = p.ca.dockShell("sh2", "shell 2");
+  const sh = p.ca.dockShell("sh", "shell 1", "a");
+  const sh2 = p.ca.dockShell("sh2", "shell 2", "a");
   assert.strictEqual(p.ca._shownShell(), sh2);
   assert.deepStrictEqual(p.decide(sh), refused("shell 1 is not the shell showing in its dock; show it first"));
   assert.deepStrictEqual(p.decide(sh2), OK);
@@ -176,7 +176,7 @@ test("a hidden docked shell is not visible, and neither is a docked shell that a
 test("a page view (Settings, Analytics, Audit) covers the panes and the dock", () => {
   const p = twoPanes();
   p.names({ a: "alpha", b: "beta", sh: "shell 1" });
-  const sh = p.ca.dockShell("sh", "shell 1");
+  const sh = p.ca.dockShell("sh", "shell 1", "a");
   for (const [id, label] of [["settings-modal", "Settings"], ["analytics-modal", "Analytics"], ["audit-page", "Audit"]]) {
     p.openPage(id);
     assert.strictEqual(p.ctx.currentPage(), id, "pagehost.js's own answer");
@@ -230,7 +230,7 @@ test("a terminal moved between a tab and a dock is judged where it is now", () =
   p.cb.addTab(tx);
   p.cb.activate(p.tb);
   assert.strictEqual(p.decide(tx).ok, false, "a background tab of B's pane");
-  const docked = p.ca.dockShell("x", "xray"); // moves the same TerminalTab into A's dock (takeTerminalTab)
+  const docked = p.ca.dockShell("x", "xray", "a"); // moves the same TerminalTab into A's dock (takeTerminalTab)
   assert.strictEqual(docked, tx);
   assert.strictEqual(p.ctx.terminalTabFor("x"), tx);
   assert.deepStrictEqual(p.decide(tx), OK, "now the shell showing in A's dock");
@@ -271,7 +271,7 @@ test("on the phone's Terminal screen a pane that is not the focused cell is disp
 test("a shell docked in a pane is never drawn on the phone: refused, shown or not", () => {
   const p = twoPanes();
   p.names({ a: "alpha", b: "beta", sh: "shell 1" });
-  const sh = p.cb.dockShell("sh", "shell 1");
+  const sh = p.cb.dockShell("sh", "shell 1", "b");
   p.phone("terminal");
   assert.strictEqual(p.cb._shownShell(), sh, "the real dock model says it is showing");
   assert.deepStrictEqual(p.decide(sh), refused("shell 1's terminal is not on screen; show it first"));

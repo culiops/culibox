@@ -86,9 +86,9 @@ async function scenarios(t, call, reached) {
 test("tabs.js openTerminal acts on the answer of closePage", async () => {
   const built = [];
   const t = world([["tabs.js", "openTerminal"]], {
-    placeShell: () => ({ action: "own" }), cells: [], cap: 4, focusedCell: null,
+    placeShell: () => ({ action: "own" }), paneShellModel: () => ({ cells: [] }), shellParentId: () => null, cells: [], cap: 4, focusedCell: null,
     ensureFirstCell() {}, setFocusedCell() {}, renderGrid() {}, refreshSessions() {}, showToast() {},
-    Cell: class { constructor() { this.tabs = []; } addTab() {} },
+    Cell: class { constructor() { this.tabs = []; } addTab() {} dockLinkedShells() {} },
     TerminalTab: class { constructor(id) { built.push(id); } },
   });
   await scenarios(t, () => t.box.openTerminal("s1", "one"), () => built.length);
@@ -119,9 +119,9 @@ test("tabs.js applyCap acts on the answer of closePage", async () => {
 
 test("tabs.js openPaneView acts on the answer of closePage; a held view answers true so no caller falls back to opening the terminal", async () => {
   const views = [];
-  const cell = { tabs: [{ kind: "terminal", id: "s1" }], dock: null, activate() {}, setView: (k) => views.push(k) };
+  const cell = { tabs: [{ kind: "terminal", id: "s1" }], dockTabs: new Map(), activate() {}, setView: (k) => views.push(k) };
   const t = world([["tabs.js", "openPaneView"]], {
-    mobileActive: () => false, cells: [cell], focusedCell: cell, lastSessions: [],
+    mobileActive: () => false, cells: [cell], focusedCell: cell, lastSessions: [], dockHolding: () => null,
     paneViewTarget: () => ({ cellIndex: 0, sid: "s1" }), cellTerminal: (c) => c.tabs[0], setFocusedCell() {}, openTerminal() { throw new Error("must not open"); },
   });
   await scenarios(t, () => t.box.openPaneView("s1", "access"), () => views.length);
@@ -137,10 +137,10 @@ test("tabs.js openPaneView acts on the answer of closePage; a held view answers 
 test("tabs.js dockShellBesideParent acts on the answer of closePage; held answers true, and Discard falls back to opening the shell", async () => {
   const docked = [];
   const opened = [];
-  const cell = { dockShell: (id) => docked.push(id), setDockPlacement() {} };
+  const cell = { dockShell: (id) => docked.push(id), setDockPlacement() {}, _parentTab: () => ({ id: "p1" }) };
   const plan = { action: "dock" };
   const t = world([["tabs.js", "dockShellBesideParent"]], {
-    placeShell: () => plan, cells: [cell], setFocusedCell() {}, openTerminal: (id) => opened.push(id),
+    placeShell: () => plan, paneShellModel: () => ({ cells: [] }), cells: [cell], setFocusedCell() {}, openTerminal: (id) => opened.push(id),
   });
   plan.cellIndex = 0;
   await scenarios(t, () => t.box.dockShellBesideParent({ id: "sh1", name: "sh", parent_id: "p1" }), () => docked.length);
