@@ -254,6 +254,23 @@ test("dockShell and activateShell refuse a parent that is not a tab of the pane:
   assert.strictEqual(w.run("focusedTerminal()").id, "a", "the keyboard stays with the session on screen");
 });
 
+test("a running shell something else is showing (attached) and this browser never docked is not taken over; its row docks it", () => {
+  const w = boot(storage(), { over: { as3: { attached: true } } });
+  w.open("a");
+  assert.deepStrictEqual(w.shown().ids, ["as1", "as2"], "as3 stays with the page or phone that shows it");
+  assert.strictEqual(w.tab("as3"), null);
+  w.reveal("as3"); // the user asks for it here: docked, and kept from now on
+  assert.deepStrictEqual(w.shown(), { main: "a", shell: "as3", side: "below", ratio: 0.4, ids: A });
+});
+
+test("dockShellBesideParent says false when the pane cannot take the shell, so its caller's fallback runs", () => {
+  const w = boot(storage(), { over: { bs1: null } });
+  w.open("a");
+  w.run("placeShell = () => ({ action: 'dock', cellIndex: 0 });"); // a pane that does not hold the parent
+  assert.strictEqual(w.run('dockShellBesideParent({ id: "zz", name: "zz", parent_id: "b" })'), false);
+  assert.strictEqual(w.tab("zz"), null);
+});
+
 test("the dock's Own pane takes the shell out of the session's dock; reopening the parent leaves it in its pane", () => {
   const w = boot(storage(), { cap: 4 });
   w.open("a");

@@ -137,7 +137,7 @@ test("tabs.js openPaneView acts on the answer of closePage; a held view answers 
 test("tabs.js dockShellBesideParent acts on the answer of closePage; held answers true, and Discard falls back to opening the shell", async () => {
   const docked = [];
   const opened = [];
-  const cell = { dockShell: (id) => docked.push(id), setDockPlacement() {} };
+  const cell = { dockShell: (id) => docked.push(id), setDockPlacement() {}, _parentTab: () => ({ id: "p1" }) };
   const plan = { action: "dock" };
   const t = world([["tabs.js", "dockShellBesideParent"]], {
     placeShell: () => plan, paneShellModel: () => ({ cells: [] }), cells: [cell], setFocusedCell() {}, openTerminal: (id) => opened.push(id),

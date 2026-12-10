@@ -2040,6 +2040,9 @@ function dockShellBesideParent(s, placement) {
   if (at.action === "own") return false;
   if (at.action === "activate") { openTerminal(s.id, s.name); return true; }
   const c = cells[at.cellIndex];
+  // A dock hangs only under its parent's tab: a pane without it cannot take the
+  // shell, and the caller's own fallback (open it as a session) must run.
+  if (!c._parentTab(s.parent_id)) return false;
   setFocusedCell(c);
   c.dockShell(s.id, s.name, s.parent_id);
   if (placement) c.setDockPlacement(placement);
