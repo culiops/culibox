@@ -294,6 +294,24 @@ func TestPinnedClientNoRedirect(t *testing.T) {
 	}
 }
 
+func TestPinnedClientCapsResponseHeaders(t *testing.T) {
+	c, _, _ := pinnedServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			w.Header().Set("X-Filler", strings.Repeat("a", 128<<10))
+		}
+		io.WriteString(w, "ok")
+	}))
+	resp, err := c.Get("https://example.com/small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp, err = c.Get("https://example.com/big"); err == nil {
+		resp.Body.Close()
+		t.Fatal("a 128 KiB header block was accepted")
+	}
+}
+
 func TestPinnedClientRefusesOtherHost(t *testing.T) {
 	c, f, _ := pinnedServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("a request reached the server")

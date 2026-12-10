@@ -103,6 +103,9 @@ func gitHandler(w http.ResponseWriter, r *http.Request) bool {
 
 func TestProbeGit(t *testing.T) {
 	c, _ := probeEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/o/r.git/info/refs" {
+			t.Errorf("asked %q: a typed .git stays and a trailing slash goes", r.URL.Path)
+		}
 		if !gitHandler(w, r) {
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
 		}
@@ -309,8 +312,10 @@ func TestProbeNothing(t *testing.T) {
 }
 
 func TestProbePrivateAddressRefused(t *testing.T) {
+	var resolves atomic.Int32
 	d := egress.PinnedDialer{
 		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			resolves.Add(1)
 			return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
 		},
 		HostAddrs: func() ([]netip.Addr, error) { return nil, nil },
@@ -322,6 +327,9 @@ func TestProbePrivateAddressRefused(t *testing.T) {
 	c := egress.PinnedClient(probeHost, d, 5*time.Second)
 	_, err := Probe(context.Background(), probeAddr(t, "https://example.com/o/r"), c)
 	wantRefusal(t, err, "private_address", bundle.ReachReason(egress.MCPLocal, probeHost, 0))
+	if n := resolves.Load(); n != 1 {
+		t.Fatalf("resolved %d times, want 1: a private address ends the probe", n)
+	}
 	if !strings.Contains(err.Error(), "is a local or IP address; a box cannot reach it") {
 		t.Fatalf("text = %q", err.Error())
 	}
@@ -335,6 +343,109 @@ func TestProbeOtherNetworkErrorIsNotFound(t *testing.T) {
 	c := egress.PinnedClient(probeHost, d, 5*time.Second)
 	_, err := Probe(context.Background(), probeAddr(t, "https://example.com/o/r"), c)
 	wantRefusal(t, err, "not_found", NotFoundText)
+}
+
+// A host that never accepts a connection is asked once, not once per step.
+func TestProbeDeadHostIsAskedOnce(t *testing.T) {
+	var dials atomic.Int32
+	d := egress.PinnedDialer{
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+		HostAddrs: func() ([]netip.Addr, error) { return nil, nil },
+		Dial: func(context.Context, netip.AddrPort) (net.Conn, error) {
+			dials.Add(1)
+			return nil, errors.New("connection refused")
+		},
+	}
+	c := egress.PinnedClient(probeHost, d, 5*time.Second)
+	_, err := Probe(context.Background(), probeAddr(t, "https://example.com/mcp"), c)
+	wantRefusal(t, err, "not_found", NotFoundText)
+	if n := dials.Load(); n != 1 {
+		t.Fatalf("dialed %d times, want 1", n)
+	}
+}
+
+// A host that connected and then answered the GET with a reset still gets the
+// MCP request.
+func TestProbeResetAfterConnectFallsThrough(t *testing.T) {
+	var gets, posts atomic.Int32
+	c, _ := probeEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			gets.Add(1)
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+			return
+		}
+		posts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, initResult)
+	}))
+	k, err := Probe(context.Background(), probeAddr(t, "https://example.com/mcp"), c)
+	if err != nil || k != KindMCP {
+		t.Fatalf("kind, err = %q, %v", k, err)
+	}
+	if gets.Load() != 1 || posts.Load() != 1 {
+		t.Fatalf("gets, posts = %d, %d, want 1, 1", gets.Load(), posts.Load())
+	}
+}
+
+// On github.com and gitlab.com a 404 means a private repository only at the
+// path of a repository; at any other path it is nothing, and the MCP request
+// still goes out.
+func TestProbeNotFoundIsPrivateOnlyAtARepositoryPath(t *testing.T) {
+	cases := []struct {
+		host, addr, code string
+	}{
+		{"github.com", "https://github.com/o/r", "private_repo"},
+		{"github.com", "https://github.com/o/r.git", "private_repo"},
+		{"github.com", "https://github.com/o/r/tree/main/skills/x", "private_repo"},
+		{"github.com", "https://github.com/o/r/blob/main/skills/x/SKILL.md", "not_found"},
+		{"github.com", "https://github.com/o", "not_found"},
+		{"github.com", "https://github.com/o/r/issues", "not_found"},
+		{"gitlab.com", "https://gitlab.com/g/r", "private_repo"},
+		{"gitlab.com", "https://gitlab.com/g/sub/r.git", "private_repo"},
+		{"gitlab.com", "https://gitlab.com/g/r/-/tree/main/skills/x", "private_repo"},
+		{"gitlab.com", "https://gitlab.com/g/r/-/blob/main/x/SKILL.md", "not_found"},
+		{"gitlab.com", "https://gitlab.com/g", "not_found"},
+		{"gitlab.com", "https://gitlab.com/api/v4/mcp", "needs_sign_in"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.addr, func(t *testing.T) {
+			var posts atomic.Int32
+			c, _ := probeEnvHost(t, tc.host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+					if strings.Contains(r.URL.Path, "/mcp") {
+						w.Header().Set("WWW-Authenticate", "Bearer")
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+				}
+				http.NotFound(w, r)
+			}))
+			_, err := Probe(context.Background(), probeAddr(t, tc.addr), c)
+			var r *Refusal
+			if !errors.As(err, &r) || r.Code != tc.code {
+				t.Fatalf("err = %v, want code %s", err, tc.code)
+			}
+			if tc.code == "private_repo" && posts.Load() != 0 {
+				t.Fatal("a POST followed the private-repository answer")
+			}
+			if tc.code != "private_repo" && posts.Load() != 1 {
+				t.Fatalf("posts = %d, want the one initialize", posts.Load())
+			}
+		})
+	}
+}
+
+// Every refusal is its own value.
+func TestProbeRefusalsAreFresh(t *testing.T) {
+	c, _ := probeEnv(t, http.NotFoundHandler())
+	_, e1 := Probe(context.Background(), probeAddr(t, "https://example.com/mcp"), c)
+	e1.(*Refusal).Text = "changed"
+	_, e2 := Probe(context.Background(), probeAddr(t, "https://example.com/mcp"), c)
+	wantRefusal(t, e2, "not_found", NotFoundText)
 }
 
 func TestProbeBodyCap(t *testing.T) {

@@ -38,6 +38,8 @@ const (
 	// clientIdleConnTimeout is how long PinnedClient keeps an idle keep-alive
 	// connection to the remote.
 	clientIdleConnTimeout = 30 * time.Second
+	// clientMaxHeaderBytes caps the response headers PinnedClient reads.
+	clientMaxHeaderBytes = 64 << 10
 )
 
 // connectIdle is how long a tunnel of ServeConnect may carry no byte in either
@@ -147,6 +149,8 @@ func PinnedClient(host string, d PinnedDialer, timeout time.Duration) *http.Clie
 		},
 		ForceAttemptHTTP2: true,
 		IdleConnTimeout:   clientIdleConnTimeout,
+		// A remote cannot make the client buffer more than this of headers.
+		MaxResponseHeaderBytes: clientMaxHeaderBytes,
 	}
 	return &http.Client{
 		Transport: tr,

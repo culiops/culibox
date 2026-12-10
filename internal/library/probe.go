@@ -9,9 +9,11 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/bundle"
@@ -44,10 +46,15 @@ const (
 var probeInitialize = []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` +
 	probeProtocol + `","capabilities":{},"clientInfo":{"name":"culibox","version":"` + probeClientVersion + `"}}}`)
 
+// Each refusal is a fresh value, so a caller that changes one cannot change the
+// next.
+func errPrivateRepo() *Refusal { return &Refusal{Code: "private_repo", Text: PrivateRepoText} }
+func errSignIn() *Refusal      { return &Refusal{Code: "needs_sign_in", Text: NeedsSignInText} }
+func errNotFound() *Refusal    { return &Refusal{Code: "not_found", Text: NotFoundText} }
+
 var (
-	errPrivateRepo = &Refusal{Code: "private_repo", Text: PrivateRepoText}
-	errSignIn      = &Refusal{Code: "needs_sign_in", Text: NeedsSignInText}
-	errNotFound    = &Refusal{Code: "not_found", Text: NotFoundText}
+	basicChallenge  = regexp.MustCompile(`(?i)(^|,)\s*basic(\s|,|$)`)
+	bearerChallenge = regexp.MustCompile(`(?i)(^|,)\s*bearer(\s|,|$)`)
 )
 
 // Probe asks what answers at the address: a git repository (KindSkill) or an
@@ -63,8 +70,9 @@ func Probe(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 	if stop := probeStop(ctx, a, err); stop != nil {
 		return "", stop
 	}
-	// The git step found nothing (or the host did not answer a GET): the same
-	// address may still be an MCP server.
+	// The host answered the git step with something else (or reset the
+	// connection after it was made): the same address may still be an MCP
+	// server. A host that never accepted a connection ended the probe above.
 	k, err = probeMCP(ctx, a, c)
 	if k != "" {
 		return k, nil
@@ -72,7 +80,7 @@ func Probe(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 	if stop := probeStop(ctx, a, err); stop != nil {
 		return "", stop
 	}
-	return "", errNotFound
+	return "", errNotFound()
 }
 
 // probeStop is the error that ends the probe after a step: a cancelled ctx as
@@ -98,17 +106,29 @@ func probeStop(ctx context.Context, a Address, err error) error {
 }
 
 // probeGit is the git step. It returns KindSkill for a repository, a *Refusal
-// for a private one, a transport error as it is, and ("", nil) for anything
-// else.
+// for a private one or for a host that never accepted a connection, a private
+// address error as it is, and ("", nil) for anything else (the host answered,
+// so the MCP step may still find a server).
 func probeGit(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeStepTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gitProbeURL(a), nil)
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
+	base := gitRepoURL(a)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/info/refs?service=git-upload-pack", nil)
 	if err != nil {
 		return "", err
 	}
 	resp, err := c.Do(req)
 	if err != nil {
+		// No connection was made: a second request to the same host would wait
+		// as long again, so the probe ends here. A private address and a
+		// cancelled ctx keep their own answers (probeStop).
+		if !connected.Load() && !errors.Is(err, egress.ErrPrivateAddress) {
+			return "", errNotFound()
+		}
 		return "", err
 	}
 	defer resp.Body.Close()
@@ -120,31 +140,53 @@ func probeGit(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 			return KindSkill, nil
 		}
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-		if hasChallenge(resp.Header, "Basic") ||
-			(resp.StatusCode == http.StatusNotFound && (a.Host == "github.com" || a.Host == "gitlab.com")) {
-			return "", errPrivateRepo
+		if hasChallenge(resp.Header, basicChallenge) ||
+			(resp.StatusCode == http.StatusNotFound && isRepoPath(a.Host, base)) {
+			return "", errPrivateRepo()
 		}
 	}
 	return "", nil
 }
 
-// gitProbeURL is the repository address plus /info/refs. A browse address
-// uses its repository part; any other uses what was typed without a query,
-// fragment or trailing slash.
-func gitProbeURL(a Address) string {
-	base := a.Repo
-	if !a.Browse {
-		base = a.Raw
-		if u, err := url.Parse(base); err == nil {
-			u.RawQuery, u.Fragment, u.RawFragment = "", "", ""
-			base = u.String()
+// gitRepoURL is the address the git step asks, and the one the fetch of Task 9
+// starts from: Address.Repo for a browse address, else Address.Raw as typed (a
+// typed ".git" stays) without a trailing slash.
+func gitRepoURL(a Address) string {
+	if a.Browse {
+		return a.Repo
+	}
+	return strings.TrimRight(a.Raw, "/")
+}
+
+// isRepoPath reports that base, a repository address on host, has exactly the
+// path of a repository on github.com (/owner/repo) or gitlab.com (/group/.../
+// repo, at least two segments, not a "-" route and not under /api). Only there
+// is a 404 how a private repository answers; on any other path of these hosts
+// (a file link, an organisation page, an API route) it is just "nothing here".
+func isRepoPath(host, base string) bool {
+	if host != "github.com" && host != "gitlab.com" {
+		return false
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	segs := addrSegments(u.EscapedPath())
+	if len(segs) < 2 {
+		return false
+	}
+	if host == "github.com" {
+		return len(segs) == 2
+	}
+	if segs[0] == "api" {
+		return false
+	}
+	for _, s := range segs {
+		if s == "-" {
+			return false
 		}
-		base = strings.TrimRight(base, "/")
 	}
-	if base == "" {
-		base = strings.TrimRight(a.Raw, "/")
-	}
-	return base + "/info/refs?service=git-upload-pack"
+	return true
 }
 
 // probeMCP is the MCP step: one initialize, no credentials. It returns KindMCP
@@ -166,8 +208,8 @@ func probeMCP(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
-		if hasChallenge(resp.Header, "Bearer") {
-			return "", errSignIn
+		if hasChallenge(resp.Header, bearerChallenge) {
+			return "", errSignIn()
 		}
 		return "", nil
 	case http.StatusOK:
@@ -220,9 +262,8 @@ func isInitializeResult(doc []byte) bool {
 	return m.JSONRPC == "2.0" && m.Result != nil && m.Result.ProtocolVersion != ""
 }
 
-// hasChallenge reports a WWW-Authenticate header offering the scheme.
-func hasChallenge(h http.Header, scheme string) bool {
-	re := regexp.MustCompile(`(?i)(^|,)\s*` + regexp.QuoteMeta(scheme) + `(\s|,|$)`)
+// hasChallenge reports a WWW-Authenticate header offering the scheme re names.
+func hasChallenge(h http.Header, re *regexp.Regexp) bool {
 	for _, v := range h.Values("WWW-Authenticate") {
 		if re.MatchString(v) {
 			return true
