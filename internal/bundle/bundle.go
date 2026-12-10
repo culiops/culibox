@@ -94,6 +94,9 @@ type Drop struct {
 	Port      int    `json:"port,omitempty"`
 	Code      string `json:"code,omitempty"`
 	Allowable bool   `json:"allowable,omitempty"`
+	// Provider is set only on a Library entry left out for its token: the
+	// provider's label ("Sentry"), never a value.
+	Provider string `json:"provider,omitempty"`
 }
 
 // Lock is the manifest: a hash per file plus everything dropped and why.

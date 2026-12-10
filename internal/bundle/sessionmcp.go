@@ -49,6 +49,15 @@ type SessionMCP struct {
 	LeftOut int
 }
 
+// LibServer is one MCP server a project's Library picks give a session. Probe is
+// the program to look up in the image ("" for a url server, which needs none).
+type LibServer struct {
+	Name   string
+	Entry  string // the Library entry it comes from
+	Probe  string
+	Server map[string]any
+}
+
 // ComposeSessionMCP merges the three server sources with the precedence image >
 // entry > host. user is the host servers the bundle kept (nil for an account
 // that does not inherit them); image is the image's own.
@@ -64,11 +73,46 @@ type SessionMCP struct {
 //
 // The result holds no value: an entry server is the launcher and its argv.
 func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, drops []Drop, entries []EntryServer, launcher string) (map[string]any, []Drop) {
-	out := make(map[string]any, len(user)+len(entries)+len(image))
+	return ComposeWithLibrary(user, image, resolves, drops, entries, nil, launcher)
+}
+
+// ComposeWithLibrary is ComposeSessionMCP with the project's Library servers as
+// a fourth source. Precedence, highest first: image, token entry, Library, host.
+// A Library server replaces a host server of its name (the host's own drop row
+// goes; one row says "replaced by the library's <name>"); a token entry or an
+// image server replaces a Library server the same way an entry replaces a host
+// one. A Library stdio server is left out, coded CodeImage, when a probe was run
+// and the image lacks launcher or its Probe program, or when launcher is empty.
+func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, drops []Drop, entries []EntryServer, lib []LibServer, launcher string) (map[string]any, []Drop) {
+	out := make(map[string]any, len(user)+len(lib)+len(entries)+len(image))
 	for k, v := range user {
 		out[k] = v
 	}
 	drops = slices.Clone(drops)
+	for _, l := range lib {
+		if l.Probe != "" && (launcher == "" || resolves != nil && (!resolves[launcher] || !resolves[l.Probe])) {
+			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Code: CodeImage, Reason: ReasonNotInBox})
+			continue
+		}
+		if _, ok := image[l.Name]; ok {
+			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Reason: "replaced by the image's " + l.Name})
+			continue
+		}
+		replaced := out[l.Name] != nil
+		kept := drops[:0:0]
+		for _, d := range drops {
+			if d.Kind == "mcp" && d.Name == l.Name && l.Name != "*" {
+				replaced = true
+				continue
+			}
+			kept = append(kept, d)
+		}
+		drops = kept
+		out[l.Name] = l.Server
+		if replaced {
+			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Reason: "replaced by the library's " + l.Name})
+		}
+	}
 	for _, e := range entries {
 		switch {
 		case resolves != nil && !resolves[launcher]:
