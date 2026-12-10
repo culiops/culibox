@@ -407,6 +407,21 @@ test("phone width: a shell of an open parent opened as a new tab is docked when 
   assert.deepStrictEqual(w.shown(), { main: "a", shell: "as3", side: "below", ratio: 0.4, ids: ["as3", "as1", "as2"] });
 });
 
+test("phone width: opening a kept shell as a new tab changes nothing kept, the active shell included (Playwright O1)", () => {
+  const w = boot(storage());
+  w.open("a");
+  w.cell().activateShell("as3"); // as3 is the session's active shell
+  const c = w.cell();
+  c.closeTab(c.tabs.find((t) => t.id === "a")); // the shells' views close; the state stays
+  w.phone();
+  w.open("a");
+  w.open("as2"); // a new tab on the phone
+  w.desktop();
+  w.open("a");
+  assert.deepStrictEqual(w.shown(), { main: "a", shell: "as3", side: "below", ratio: 0.4, ids: A },
+    "back at desktop width the dock is as it was: as3 in front, as2 docked again");
+});
+
 // ---- AC 6, table row 5: an ended parent ----
 
 test("the parent ended, reload: its shells are never docked under the pane's other session", () => {

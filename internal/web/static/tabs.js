@@ -2019,8 +2019,11 @@ function openTerminal(id, name, opts) {
   cell.dockLinkedShells(id);
   const pid = shellParentId(id);
   if (pid) {
+    // The phone changes nothing else that is kept: the dock's active shell stays
+    // the one the desktop had (keptJoin would make this one active).
     const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
-    shellDockPut(pid, phone ? keptJoin(shellDockOf(pid), id) : keptLeave(shellDockOf(pid), id));
+    const st0 = shellDockOf(pid);
+    shellDockPut(pid, phone ? Object.assign(keptJoin(st0, id), { active: (st0 && st0.active) || id }) : keptLeave(st0, id));
   }
   renderGrid();
   refreshSessions();
