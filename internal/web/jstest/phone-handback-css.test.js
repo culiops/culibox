@@ -272,3 +272,15 @@ test("the desktop Branches and Flagged rows get the grid's 10px above them when 
   // The Merge row (clone_merge_home on) is the first row there too and sat flush under the red copy-location text.
   assert.match(js, /function pfvDrawRow[\s\S]*?r\.kind === "Merge" \? " pfv-home-row" : ""/);
 });
+
+test("phone.css and desktop.css style the Changes section (#426): rows that wrap and shrink, the file path keeps the 44 px button", () => {
+  for (const css of [phone, desk]) {
+    for (const sel of ["#handback-modal .hb-changes", "#handback-modal .hb-chg-h", "#handback-modal .hb-commit", "#handback-modal .hb-chg", "#handback-modal .hb-cid", "#handback-modal .hb-csub", "#handback-modal .hb-chg-st", "#handback-modal .hb-chg-empty", "#handback-modal .hb-chg-cut"]) {
+      assert.ok(ruleBodies(css, sel).length > 0, sel);
+    }
+    assert.strictEqual(declared(css, "#handback-modal .hb-csub", "min-width"), "0");
+    assert.strictEqual(declared(css, "#handback-modal .hb-chg .hb-path", "min-width"), "0");
+  }
+  assert.strictEqual(declared(phone, "#handback-modal .hb-open", "min-height"), "var(--tap)", "a changed file is a button with the tap floor");
+  assert.strictEqual(declared(phone, "#handback-modal .hb-csub", "overflow-wrap"), "anywhere");
+});

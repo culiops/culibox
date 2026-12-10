@@ -282,6 +282,16 @@
   #handback-modal .hb-host-more { margin: 0 0 10px; }
   #handback-modal .hb-host-wait, #handback-modal .hb-host-empty, #handback-modal .hb-host-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-host-err { margin: 0 0 10px; font-size: var(--t-sm); color: var(--red); overflow-wrap: anywhere; }
+  /* Changes (#426): the branch's commits and files. A file's path is the same .hb-open button (44px floor); the status word sits beside it. */
+  #handback-modal .hb-changes { min-width: 0; margin: 0 0 12px; }
+  #handback-modal .hb-chg-h { margin: 10px 0 6px; font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
+  #handback-modal .hb-commit, #handback-modal .hb-chg { display: flex; align-items: baseline; gap: 4px 10px; min-width: 0; padding: 4px 10px; border-left: 2px solid var(--line); overflow-wrap: anywhere; }
+  #handback-modal .hb-chg { align-items: center; padding: 0 10px; }
+  #handback-modal .hb-cid { flex: none; font: var(--t-xs)/1.4 var(--font-mono); color: var(--muted); }
+  #handback-modal .hb-csub { flex: 1 1 auto; min-width: 0; font-size: var(--t-sm); color: var(--fg); overflow-wrap: anywhere; }
+  #handback-modal .hb-chg-st { flex: none; width: 7em; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-chg .hb-path { flex: 1 1 auto; min-width: 0; }
+  #handback-modal .hb-chg-empty, #handback-modal .hb-chg-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
   /* The session row's flagged line (a button that reads as a sub-line, in the warning tone; desktop.css draws it for the desktop). The
      kit's `#sessions .drow .sub` keeps one line with an ellipsis; this one wraps, so its whole text can be read, and is the 44px floor tall. */
   #sessions .drow .sub.hb-line {

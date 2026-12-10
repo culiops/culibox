@@ -209,6 +209,51 @@ function hostFileRows(hf) {
   return out;
 }
 
+// --- what a branch changes (#426) ----------------------------------------------------------------
+// The server (GET /api/clone-review/changes) lists the commits of base..box/<b> (newest first, at most 200) and every changed
+// file (at most 2000), each list with a cut flag. Subjects are sanitized text and paths are raw: both reach the page as text.
+
+const CHANGES_TITLE = "Changes";
+const CHANGES_SHOW = 20;
+const CHANGES_STATUS_TEXT = { A: "added", M: "modified", D: "deleted", T: "type changed" };
+
+// changesStatusText: one status letter in words. A letter this script does not know (a newer daemon) is "changed".
+function changesStatusText(s) {
+  return typeof s === "string" && Object.prototype.hasOwnProperty.call(CHANGES_STATUS_TEXT, s) ? CHANGES_STATUS_TEXT[s] : "changed";
+}
+
+function changesPlural(n, one, many) {
+  return n + (n === 1 ? one : many);
+}
+
+// changesModel: the section's body from the answer. error: the server's sentence or one of ours (never an empty list);
+// commits / files: {head, shown, rest, moreText, cut, empty}: the heading with the count, the first 20 rows, the others (folded
+// behind moreText), the sentence for a cut list and the sentence for an empty one ("" unless it is empty). A commit row is
+// {id (8 characters), subject}; a file row is {path, status (the letter), statusText}.
+function changesModel(ch) {
+  const v = ch && typeof ch === "object" ? ch : {};
+  const base = typeof v.base === "string" && v.base ? v.base : "the base branch";
+  const error = typeof v.error === "string" ? v.error : "";
+  const out = { base, error, commits: null, files: null };
+  if (error) return out;
+  const commits = (Array.isArray(v.commits) ? v.commits : [])
+    .filter((c) => c && typeof c === "object" && typeof c.id === "string" && c.id !== "")
+    .map((c) => ({ id: c.id.slice(0, 8), subject: typeof c.subject === "string" ? c.subject : "" }));
+  const files = (Array.isArray(v.files) ? v.files : [])
+    .filter((f) => f && typeof f === "object" && typeof f.path === "string" && f.path !== "")
+    .map((f) => ({ path: f.path, status: typeof f.status === "string" ? f.status : "", statusText: changesStatusText(f.status) }));
+  const part = (rows, head, cutText, emptyText, isCut) => ({
+    head, shown: rows.slice(0, CHANGES_SHOW), rest: rows.slice(CHANGES_SHOW),
+    moreText: rows.length > CHANGES_SHOW ? "and " + (rows.length - CHANGES_SHOW) + " more" : "",
+    cut: isCut ? cutText : "", empty: rows.length ? "" : emptyText,
+  });
+  out.commits = part(commits, changesPlural(commits.length, " commit", " commits") + " not on " + base,
+    "The newest " + commits.length + " commits are listed; more are not.", "No commits that are not on " + base + ".", v.commits_cut === true);
+  out.files = part(files, changesPlural(files.length, " file", " files") + " changed",
+    "The first " + files.length + " files are listed; more are not.", "No changed files.", v.files_cut === true);
+  return out;
+}
+
 // --- scripts a box only edited (#420) ------------------------------------------------------------
 // Scripts main already has that the box changed without making them new or executable are not flags; the review lists them
 // here so the user can still open each one's change. The server sends {rows: [path], count, error?}: rows are raw paths (at most
@@ -405,5 +450,5 @@ function handbackDue(lastAt, now, minMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { HANDBACK_LEAD, HANDBACK_CUT_SHORT, HANDBACK_REASON, handbackReasonText, EDITED_TITLE, EDITED_SUBLINE, editedRows, HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackKeptText, hostRunCountText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
+  module.exports = { CHANGES_TITLE, CHANGES_SHOW, changesStatusText, changesModel, HANDBACK_LEAD, HANDBACK_CUT_SHORT, HANDBACK_REASON, handbackReasonText, EDITED_TITLE, EDITED_SUBLINE, editedRows, HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackKeptText, hostRunCountText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
 }

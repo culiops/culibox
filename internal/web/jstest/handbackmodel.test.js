@@ -378,3 +378,22 @@ test("hostRunCountText: the title and a number, with the not-checked forms; the 
   assert.strictEqual(hb.hostRunCountText(0, true), "Runs on the host by itself: not checked");
   assert.ok(hb.hostRunCountText(1).startsWith(hb.HOSTFILE_TITLE + ": "));
 });
+
+test("changesModel: counts, short ids, status words, folds, cut and empty sentences; an error has no lists (#426)", () => {
+  const m = hb.changesModel({ base: "dev", commits: [{ id: "0123456789", subject: "s" }, null, { id: "", subject: "x" }], commits_cut: true, files: [{ path: "a", status: "A" }, { path: "", status: "M" }, { path: "b", status: "Q" }], files_cut: false });
+  assert.deepStrictEqual(m.commits.shown, [{ id: "01234567", subject: "s" }]);
+  assert.strictEqual(m.commits.head, "1 commit not on dev");
+  assert.strictEqual(m.commits.cut, "The newest 1 commits are listed; more are not.");
+  assert.deepStrictEqual(m.files.shown.map((f) => f.statusText), ["added", "changed"], "an unknown letter is 'changed'");
+  assert.strictEqual(m.files.cut, "");
+  assert.strictEqual(m.files.head, "2 files changed");
+  const e = hb.changesModel({});
+  assert.strictEqual(e.commits.empty, "No commits that are not on the base branch.");
+  assert.strictEqual(e.files.empty, "No changed files.");
+  const err = hb.changesModel({ error: "no" });
+  assert.strictEqual(err.error, "no");
+  assert.strictEqual(err.commits, null);
+  const big = hb.changesModel({ files: Array.from({ length: 2000 }, (_, i) => ({ path: "f" + i, status: "M" })) });
+  assert.strictEqual(big.files.shown.length, 20);
+  assert.strictEqual(big.files.moreText, "and 1980 more");
+});

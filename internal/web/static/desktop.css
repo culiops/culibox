@@ -3469,6 +3469,15 @@
   #handback-modal .hb-host-more .hb-list { margin: 8px 0 0; }
   #handback-modal .hb-host-wait, #handback-modal .hb-host-empty, #handback-modal .hb-host-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-host-err { margin: 0 0 10px; font-size: var(--t-sm); color: var(--red); overflow-wrap: anywhere; }
+  /* Changes (#426): a branch's commits and changed files, first in the panel at a branch. Neutral rows: these are the work, not flags. */
+  #handback-modal .hb-changes { margin: 0 0 12px; }
+  #handback-modal .hb-chg-h { margin: 10px 0 6px; font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
+  #handback-modal .hb-commit, #handback-modal .hb-chg { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 3px 10px; border-left: 2px solid var(--line); overflow-wrap: anywhere; }
+  #handback-modal .hb-cid { flex: none; font: var(--t-xs)/1.4 var(--font-mono); color: var(--muted); }
+  #handback-modal .hb-csub { flex: 1 1 auto; min-width: 0; font-size: var(--t-sm); color: var(--fg); }
+  #handback-modal .hb-chg-st { flex: none; width: 7.5em; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-chg .hb-path { flex: 1 1 auto; min-width: 0; }
+  #handback-modal .hb-chg-empty, #handback-modal .hb-chg-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
   /* The session row's line: a button that reads as a sub-line, in the warning tone. */
   #sessions .drow .sub.hb-line {
     display: block; width: 100%; padding: 0; border: 0; background: transparent; text-align: left; font-family: inherit;

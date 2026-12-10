@@ -166,6 +166,7 @@ const ALLOW = [
   ["elevation.js", "profile not in the AWS config", WHY_AWS],
   ["fsops.js", "/api/profiles/", WHY_API],
   ["handbackview.js", "/api/clone-review?profile=", WHY_API],
+  ["handbackview.js", "/api/clone-review/changes?profile=", WHY_API],
   ["keephosts.js", "/api/profiles/", WHY_API],
   ["keptview.js", "/api/profiles/", WHY_API],
   ["mdsafe.js", "color-profile", "an SVG element name"],

@@ -929,7 +929,7 @@ test("U5: a private copy has the tabs Settings · Came home (N); the Came home t
   assert.deepStrictEqual(texts(sec, "pfv-came-flag"), ["1 file flagged for your review"]);
   const opened = [];
   t.box.openHandback = (sel) => opened.push(sel);
-  byText(sec, "button", "Review")[0].click();
+  byText(sec, "button", "Review flags")[0].click();
   assert.deepStrictEqual(opened, ["r1"]);
   byText(sec, "button", "Copy review command")[0].click();
   assert.deepStrictEqual(byText(sec, "button", "Delete 1…").length, 1, "the merged line has its Delete button");

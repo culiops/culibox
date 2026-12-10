@@ -219,7 +219,7 @@ function cameHomeHostLine(r, h) {
 }
 
 // cameHomeDraw: the section for a model. hooks: onCopy(text) for the copy buttons, onDelete(entries, button) for Delete, onReview(record)
-// for a row's Review link and onReviewBranch(row) for the edited-scripts link; hooks.profile and hooks.of name the project and its
+// for a row's flag-review link, onReviewChanges(row) for Review changes and onReviewBranch(row) for the edited-scripts link; hooks.profile and hooks.of name the project and its
 // repo for the host-run link. Pure drawing: no fetch here.
 function cameHomeDraw(model, hooks) {
   const h = hooks || {};
@@ -235,7 +235,10 @@ function cameHomeDraw(model, hooks) {
     if (r.flaggedText) text.append(cameHomeMk("span", "pfv-came-flag", r.flaggedText));
     if (r.edited && r.edited.text) text.append(cameHomeBtn(r.edited.text, "pfv-link pfv-came-edited", "Review the " + cameHomePlural(r.edited.n, " script", " scripts") + " " + r.name + " edited", () => h.onReviewBranch && h.onReviewBranch(r)));
     const acts = cameHomeMk("span", "pfv-came-acts");
-    if (r.record) acts.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReview && h.onReview(r.record)));
+    // Review changes is first on every waiting row (#426): the branch's commits and changed files in the panel, one click. The
+    // flag button is a different panel (the record's flags and Mark reviewed), so it keeps its place and says what it opens.
+    acts.append(cameHomeBtn("Review changes", "btn btn-sm", "Review the changes of " + r.name, () => h.onReviewChanges && h.onReviewChanges(r)));
+    if (r.record) acts.append(cameHomeBtn("Review flags", "pfv-link", "Review the flagged files of " + r.name, () => h.onReview && h.onReview(r.record)));
     if (r.review) acts.append(cameHomeBtn("Copy review command", "btn btn-ghost btn-sm", "Copy the review command for " + r.name, () => h.onCopy && h.onCopy(r.review)));
     line.append(text, acts);
     row.append(line);
@@ -309,6 +312,8 @@ function cameHomePaint(host) {
     onCopy: cameHomeCopy,
     onDelete: (entries, btn) => cameHomeDelete(name, entries, btn),
     onReview: (record) => openHandback(record),
+    // Review changes: the panel at the branch (its commits and files first), a row with a record included.
+    onReviewChanges: (r) => openHandback({ profile: name, branch: r.branch, of: cameHomeRepo() }),
     // A branch with a hand-back record opens that record (its panel reads the files by record); one without
     // opens the panel at the profile and branch.
     onReviewBranch: (r) => openHandback(r.record ? r.record : { profile: name, branch: r.branch, of: cameHomeRepo() }),
