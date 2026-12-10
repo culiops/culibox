@@ -129,7 +129,9 @@ func uidemoBuild(realHome string) web.VMFolders {
 	svc, err := newVMShareSvc(data, vmshares.Env{Home: home, DataRoot: root,
 		Protected: []box.ProtectedDir{box.ConfigDirProtected(filepath.Join(data, "config"))}},
 		ctl, func() []vmshares.Profile { return profiles },
-		func() []string { return []string{h("code/infra")} }, func() []string { return nil }, log.Printf)
+		func() []string { return []string{h("code/infra")} }, func() []string { return nil },
+		func(string, string, string, string) error { return nil }, // a demo writes no audit.db
+		log.Printf)
 	if err != nil {
 		log.Printf("uidemo: %v", err)
 		return nil

@@ -349,6 +349,14 @@ const (
 	// env and secrets, and whether it got an account token (#414 D6), on Box
 	// and on Host. Names only, never a value.
 	CredSpawnEnv = "spawn_env"
+	// CredHostBindingsAck records the confirmation of a Host start that keeps
+	// its profile's bindings as default credentials and/or drops box setup (#427).
+	CredHostBindingsAck = "host_bindings_ack"
+	// CredHostLogin records a login session on this machine, on Host (#427).
+	CredHostLogin = "host_login"
+	// CredSessionEndNotHome records the end of a clone session while work was
+	// not home (#427). Best-effort: it never blocks the end.
+	CredSessionEndNotHome = "session_end_not_home"
 )
 
 // maxCredDetail bounds a credential event's detail in bytes.

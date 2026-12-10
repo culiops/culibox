@@ -2162,9 +2162,15 @@ function sessionWorkHome(s) {
 }
 
 // toastReturnSuffix: the spawn toast's tail for the return that ran before the
-// spawn. "" when it has nothing to say.
+// spawn. "" when it has nothing to say. A not-home set already announced stays out of it (#424), and one it announces is
+// marked seen, so the profile load and the next return stay silent for that set.
 function toastReturnSuffix(s) {
-  const t = returnToastText(s.agent, s.clone && s.clone.return);
+  const ret = s.clone && s.clone.return;
+  const stored = notHomeSeenRead();
+  const t = returnToastText(s.agent, ret, false, new Set(stored || []));
+  const sig = notHomeAnnounceSig(s.agent, ret);
+  // With no stored list there is nothing to add to: the next load seeds it whole.
+  if (sig && stored && !stored.includes(sig)) notHomeSeenWrite(stored.concat(sig));
   return t ? " \u00b7 " + t : "";
 }
 
@@ -2172,7 +2178,7 @@ function toastReturnSuffix(s) {
 // clones of this folder's repo said before the session started (profile names
 // are text in the toast, never markup). "" when it has nothing to say.
 function toastHostReturnSuffix(s) {
-  const t = hostReturnToast(s.host_return);
+  const t = hostReturnToast(s.host_return, new Set(notHomeSeenRead() || []));
   return t ? " \u00b7 " + t : "";
 }
 
@@ -2184,10 +2190,19 @@ function toastKeptSuffix(s) {
 }
 
 // sessionNotHomeLine: the clone session row's not-home line ("1 branch not home ·
-// 3 files not committed"), or "" for none. The rows put it FIRST in their line
-// (notHomePrefix): both clip it, and a clipped line keeps its start.
+// 3 files not committed"), or "" for none.
 function sessionNotHomeLine(s) {
   return sessionNotHome(s, profiles.find((x) => x.name === s.agent));
+}
+
+// notHomeRowLine: the session row's own line for work not home (#424), or null for none. A button, like handbackLine: it opens the
+// project's Branches (the home of this state), not the terminal. The caller leaves a nested shell out. The title keeps one line per
+// branch (the reasons); every string is text.
+function notHomeRowLine(s) {
+  const text = sessionNotHomeLine(s);
+  if (!text) return null;
+  const why = notHomeTitle(sessionNotHomeState(s, profiles.find((x) => x.name === s.agent)));
+  return safetyHomeLink(text, "nothome", { profile: s.agent }, { cls: "sub nh-line", title: (why ? why + "\n" : "") + "Open this project's Branches" });
 }
 
 // markHostNotHomeSeen: the Host spawn toast just announced these clones' not-home
@@ -2196,7 +2211,7 @@ function sessionNotHomeLine(s) {
 function markHostNotHomeSeen(hostReturn) {
   const sigs = notHomeHostSigs(hostReturn);
   const stored = sigs.length ? notHomeSeenRead() : null;
-  if (stored) notHomeSeenWrite(stored.concat(sigs));
+  if (stored) notHomeSeenWrite(stored.concat(sigs.filter((x) => !stored.includes(x))));
 }
 
 // What the last sessions poll showed, for returnNews: seen is null until the
@@ -2206,13 +2221,19 @@ let returnsSeen = null;
 let returnsCloneIds = [];
 // noteReturns: the sessions poll's return handling, a thin caller of returnNews.
 function noteReturns(sessions) {
-  const n = returnNews(returnsSeen, returnsCloneIds, sessions);
+  const n = returnNews(returnsSeen, returnsCloneIds, sessions, new Set(notHomeSeenRead() || []));
   returnsSeen = n.seen;
   returnsCloneIds = n.cloneIds;
   n.toasts.forEach((t, i) => {
     const ids = n.links[i] || [];
+    const nh = n.nhLinks[i] || "";
+    const mg = n.mergeLinks[i] || null;
     // Files flagged for review (#346): the toast opens the review; the pending list is read again for the sidebar entry.
+    // One link per toast, in this order (#424): the flagged review, then the review a merge refusal's reason is in, then the
+    // project's Branches when the toast carries a not-home count.
     if (ids.length) handbackToast(t, ids);
+    else if (mg) showToast(t, { link: { label: "Review", run: () => openSafetyHome(mg.state, mg.ctx) } });
+    else if (nh) showToast(t, { link: { label: "Open", run: () => openSafetyHome("nothome", { profile: nh }) } });
     else showToast(t);
   });
   if (n.links.some((l) => l.length)) handbackRefresh();
@@ -2220,7 +2241,7 @@ function noteReturns(sessions) {
   const inPlaceNew = handbackOnSessions(sessions);
   // With no stored list there is nothing to add to: the next load seeds it whole.
   const stored = n.sigs.length ? notHomeSeenRead() : null;
-  if (stored) notHomeSeenWrite(stored.concat(n.sigs));
+  if (stored) notHomeSeenWrite(stored.concat(n.sigs.filter((x) => !stored.includes(x))));
   if (n.refetch || inPlaceNew) refreshProfilesQuiet();
 }
 
@@ -2261,7 +2282,16 @@ function notHomeToasts() {
   const seen = notHomeSeenRead();
   const news = notHomeNews(seen || [], profiles);
   // First load with nothing stored (or no storage) only records what is there.
-  if (seen !== null) for (const t of news.toasts) showToast(t);
+  // The toast's link opens a merge refusal's review panel, else that project's Branches row (#424).
+  if (seen !== null) {
+    news.toasts.forEach((t, i) => {
+      const profile = news.profiles[i] || "";
+      const mg = news.merges[i] || null;
+      if (mg) showToast(t, { link: { label: "Review", run: () => openSafetyHome(mg.state, mg.ctx) } });
+      else if (profile) showToast(t, { link: { label: "Open", run: () => openSafetyHome("nothome", { profile }) } });
+      else showToast(t);
+    });
+  }
   notHomeSeenWrite(news.seen);
 }
 
@@ -2365,7 +2395,27 @@ async function restartSessionRun(s) {
     const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || dkRestartNamed(res.status, code)) && msg;
     // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep is the server's next step, when there is one.
     const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
-    showToast(named ? "Restart failed: " + shown : actionFailText("restart", res.status), { error: true });
+    const toastOpts = { error: true };
+    // A folder the box VM cannot see (a Mac only): the toast, on the desktop, opens Settings > VM folders with the refused folder
+    // in the add card, as the New session refusal's button does (#424). The phone ignores a toast link. A folder already listed
+    // (shared read-only, or added and not applied) opens the list only: an add card would preselect a mode for it, and Add would
+    // switch the user's share with no note (#424 host review).
+    if (spawnRefusedNotShared(res.status, code) && globalThis.vmFoldersOn === true) {
+      const listed = body.read_only === true || body.pending === true;
+      toastOpts.link = { label: "Share this folder…", run: () => openSafetyHome("vmfolder", listed ? { path: "" } : { path: body.path || "", mode: spawnShareMode(body) }) };
+    }
+    // The server's next step (#425), desktop: the toast's one link (Try again, End N sessions…, Set up box…, How to turn it back on, Copy,
+    // Report it…). restart_serve has no link: the config banner's restart words end the sentence. An existing link (Share this folder…) wins.
+    let toastMsg = shown;
+    if (named && res.status === 400) {
+      if (spawnNextKind(body) === "restart_serve") toastMsg = spawnRestartRefusalLine(shown, await spawnRestartCommand());
+      const ctl = spawnNextControl(body);
+      if (ctl && !toastOpts.link) {
+        const deps = spawnNextDeps({ inDialog: false, inFlight: () => false, resubmit: () => { restartSession(s); } });
+        toastOpts.link = ctl.act === "link" ? { label: ctl.label, run: () => window.open(ctl.href, "_blank", "noopener,noreferrer") } : { label: ctl.label, run: () => spawnNextRun(ctl, deps) };
+      }
+    }
+    showToast(named ? "Restart failed: " + toastMsg : actionFailText("restart", res.status), toastOpts);
     if (res.status === 423) refreshStore();
     await refreshSessions();
     return;
@@ -2883,9 +2933,9 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
   const aws = awsBadge(s, nowMs);
   if (aws) facts.push("AWS: " + aws.title);
   if (s.clone_of) facts.push(wmCopyLine(s.clone_of, window.HOME_DIR) + sessionWorkHome(s));
-  // Work that has not come home: a prefix of the sub-line below (no chip: the row keeps one) and a line of the tooltip.
-  const nh = s.clone_of && !li.classList.contains("nested") ? sessionNotHomeLine(s) : "";
-  if (nh) facts.push(nh);
+  // Work that has not come home: a line of its own under the sub-line (no chip: the row keeps one) and a line of the tooltip.
+  const nhl = s.clone_of && !li.classList.contains("nested") ? notHomeRowLine(s) : null;
+  if (nhl) facts.push(nhl.textContent);
   li.title = facts.join("\n");
   // No per-session cost on the row (the M1 frames draw none; founder 2026-11-08): the pane
   // header's meta and Analytics show it.
@@ -2914,14 +2964,10 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
   }
   sname.appendChild(kb); // on the name line, after the chip
   // A nested shell has no sub-line: it has no summary and no ask to show.
-  let sub = li.classList.contains("nested") ? { text: "" } : rowSubline(s, conn);
-  // An ask or sign-in (amber) stays first and whole: what blocks the session outranks the count, which the tooltip still carries.
-  const withNh = !!nh && !sub.amber;
-  if (withNh) sub = { ...sub, text: notHomePrefix(nh, sub.text) };
+  const sub = li.classList.contains("nested") ? { text: "" } : rowSubline(s, conn);
   if (sub.text) {
     const d = document.createElement("div");
     d.className = sub.amber ? "sub amber" : "sub";
-    if (withNh) d.title = sub.text; // the sub-line clips: its whole text is the tooltip
     if (sub.mono) {
       // An ask: "Asks to run" and the tool call after it, the call in mono (machine text, frame m1-1).
       const m = document.createElement("span");
@@ -2930,13 +2976,15 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
       d.append(sub.lead, m);
     } else d.textContent = sub.text;
     // A stopped row's help (or why its reopen failed) is the hover text, set as a title, never as markup.
-    if (sub.title) d.title = withNh ? d.title + "\n" + sub.title : sub.title;
+    if (sub.title) d.title = sub.title;
     // The name button is the keyboard path; the sub-line is the same action for
     // a pointer (spec 7: it replaces the old summary-to-peek click). An SSO
     // sign-in line opens the session's Access view instead, where sign-in lives.
     d.onclick = () => { if (sub.view === "access" && openPaneView(s.id, "access")) return; openTerminal(s.id, s.name); };
     grow.appendChild(d);
   }
+  // Work that has not come home (#424): its own line, whether or not the sub-line above is amber. It opens the project's Branches.
+  if (nhl) grow.appendChild(nhl);
   // Its CPU and memory, then the box's memory-cap and OOM warnings (#130, resline.js). The phone keeps only the guard
   // warning (#400): it comes from the session record, so it needs no poll.
   if (typeof resRowEls === "function") grow.append(...(phone ? resRowEls(s, { guardOnly: true }) : resRowEls(s)));
@@ -5508,6 +5556,9 @@ let pfStoredRuntime = "";
 // row cannot speak for: replyable (replyableToSend) and imports_off
 // (importsOffToSend) are written back as stored when their row is not usable.
 let pfLoaded = null;
+// pfFormSnapshot: what readForm() gave for the form as fillForm last filled it (null when it could not be read). pfFormIsDirty compares the
+// form with it, so any change counts, whatever made it (typing, a pick, a row's ×, AWS Remove), not only the ones that fire an event.
+let pfFormSnapshot = null;
 // The work mode and copy directory the loaded profile was saved with, for the
 // "switching never deletes the copy" note (wmSwitchNote). Set by fillForm.
 let pfSavedMode = "folder";
@@ -5561,6 +5612,7 @@ function fillForm(p) {
   $("pf-copy-err").hidden = true;
   renderPfOptions(p.options || {});
   $("pf-context").value = contextPathsToText(p.context_paths);
+  pfContextVMSync(false, true);
   $("pf-context-warn").hidden = true;
   $("pf-egress-allow").value = egressAllowToText(p.egress_allow);
   $("pf-egress-open").checked = !!p.egress_open;
@@ -5585,6 +5637,18 @@ function fillForm(p) {
   syncPfReplyable();
   syncEditorActions();
   refreshPfImports();
+  pfFormSnapshot = pfFormSig(); // last: the form shows what it was given
+}
+// pfFormSig: the form as readForm reads it, as text; null when it cannot be read (an incomplete form).
+function pfFormSig() {
+  try { return JSON.stringify(readForm()); } catch (e) { return null; }
+}
+// pfFormIsDirty: the editor holds something nobody saved. An unsaved new or duplicated project (no saved name) always does; a saved project
+// does when the form no longer reads as it did when it was filled, or cannot be read at all.
+function pfFormIsDirty() {
+  if (selectedProfile === "") return true;
+  const now = pfFormSig();
+  return now === null || now !== pfFormSnapshot;
 }
 // syncEditorActions is the single place that decides what the editor may do,
 // so a dimmed button and the reason it is dimmed can never disagree. .off is
@@ -5755,16 +5819,42 @@ function renderPfNotHome(name) {
     why.className = "pf-nh-why";
     why.textContent = notHomeReasonText(b);
     row.appendChild(why);
-    if (b.detail) {
+    if (notHomeDetail(b)) {
       const d = document.createElement("span");
       d.className = "pf-nh-detail";
-      d.textContent = b.detail;
+      d.textContent = notHomeDetail(b);
       row.appendChild(d);
     }
-    const fix = document.createElement("span");
-    fix.className = "pf-nh-fix mut";
-    fix.textContent = notHomeFix(name, nh.base, b, !mobileActive(window.innerWidth));
-    row.appendChild(fix);
+    const fixText = notHomeFix(name, nh.base, b);
+    if (fixText) {
+      const fix = document.createElement("span");
+      fix.className = "pf-nh-fix mut";
+      fix.textContent = fixText;
+      row.appendChild(fix);
+    }
+    // not-ff and an overridable refusal: the row's own button asks first, then runs the return with this one override (#426).
+    const overLabel = notHomeOverrideLabel(b);
+    if (overLabel) {
+      const own = document.createElement("button");
+      own.type = "button";
+      own.className = "btn btn-sm pf-nh-own";
+      own.textContent = overLabel;
+      own.onclick = () => cameHomeOverride(name, b, own);
+      row.appendChild(own);
+    }
+    rows.push(row);
+  }
+  // This block is the project's home for work not home on the phone and in the modal (#424): the one action sits here, the same
+  // fast-forward-only return the project page's button starts. Drawn when a plain return can bring some branch.
+  if (nh && notHomeBring(nh.branches)) {
+    const row = document.createElement("div");
+    row.className = "pf-nh-row pf-nh-bring";
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn btn-sm pf-nh-act";
+    go.textContent = "Bring work home now";
+    go.onclick = () => cameHomeBringHome(name, go);
+    row.appendChild(go);
     rows.push(row);
   }
   if (!rows.length && nh && nh.error) {
@@ -5791,6 +5881,9 @@ function renderPfNotHome(name) {
       d.append(...pathBreakNodes(lastText, document));
       row.appendChild(d);
     }
+    // A refusal whose reason has a panel (files flagged for review, files host tools run by themselves) opens it (#424).
+    const home = mergeHomeTarget(last, name, view);
+    if (home) row.appendChild(safetyHomeLink("Review", home.state, home.ctx, { cls: "pf-nh-home", title: "Open the files this refusal names" }));
     rows.unshift(row);
   }
   // Files in the copy that no commit has: they do not come home, so the editor says so beside the branches.
@@ -5801,9 +5894,9 @@ function renderPfNotHome(name) {
     row.textContent = uncText;
     rows.push(row);
   }
-  // Files flagged for review (#346): the count opens the review of this profile's records.
+  // Files flagged for review (#346): the count opens the review of this profile's records, at every width (#424).
   const flText = handbackCountText(view && view.flagged);
-  if (flText && !mobileActive(window.innerWidth)) {
+  if (flText) {
     const row = document.createElement("div");
     row.className = "pf-nh-row";
     const open = document.createElement("button");
@@ -6209,6 +6302,44 @@ async function pfPhoneAllowHost(name, host) {
   if (present) return "present";
   return "added";
 }
+// pfContextVMSync(edit): the lines under the readable paths box about paths the box VM cannot see (#428, vmfolders.js vmrpMount), one per
+// path, drawn into #pf-context-vm. Only on a Mac. edit: the box was typed in, so the check waits for a pause; otherwise it runs at once.
+// fresh: the editor is being shown (filled, or shown again), so what the VM saw before is not trusted: the cached answers are dropped.
+function pfContextVMSync(edit, fresh) {
+  const host = $("pf-context-vm"), box = $("pf-context");
+  if (!host || !box || typeof vmrpMount !== "function") return;
+  if (fresh === true && typeof vmrpForget === "function") vmrpForget();
+  if (!host.vmrp) host.vmrp = vmrpMount(host);
+  host.vmrp.set(contextPathsFromText(box.value), edit ? VMRP_DEBOUNCE_MS : 0);
+}
+// pfPhoneAddFolder: the phone's "Use in a project…" (#428, as pfvAddFolder on the desktop page): the project's editor with <path> added as
+// a new line of its readable host paths. Nothing is saved: the line sits in the box and the user's Save writes it. Answers "added",
+// "present" (a line already holds the path: the box is left as it is) or "unavailable" (the editor did not load, or its readable paths
+// box cannot be edited). The project the editor already shows is not loaded again (that refills the form from the server and wipes what
+// was typed): the line is added to the live box. Another project with unsaved edits open is "refused" (the edits stay); one with none is loaded.
+async function pfPhoneAddFolder(name, path) {
+  path = typeof path === "string" ? path.trim() : "";
+  if (!name || path === "") return "unavailable";
+  const editing = $("settings-modal").classList.contains("editing");
+  if (editing && selectedProfile === name) {
+    if (typeof openSettings === "function") openSettings("manage"); // the editor may be behind another Settings tab
+  } else {
+    if (editing && pfFormIsDirty()) return "refused";
+    if (!(await editProfile(name))) return "unavailable";
+  }
+  const box = $("pf-context");
+  if (!box || box.disabled) return "unavailable";
+  // The parser Save reads the box with, so what Save would keep is what "present" means.
+  const present = contextPathsFromText(box.value).includes(path);
+  if (!present) {
+    const base = String(box.value).replace(/\s+$/, "");
+    box.value = base === "" ? path : base + "\n" + path;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "center" });
+  box.focus();
+  return present ? "present" : "added";
+}
 async function deleteProfile(name) {
   // Desk (#397) cannot be deleted: its button is Reset, which drops its stored changes and shows it again.
   const view = profiles.find((p) => p.name === name);
@@ -6290,6 +6421,7 @@ function renderProfileList() {
   if (typeof dkPaint === "function") dkPaint();
 }
 $("pf-save").addEventListener("click", saveProfile);
+$("pf-context").addEventListener("input", () => pfContextVMSync(true));
 // newProfile() also runs once at boot (below) to seed the editor pane with a
 // blank form before any profile is loaded — that call must NOT drill into the
 // mobile editor view, so the class is added here, at the actual button press,
@@ -6471,6 +6603,7 @@ function setSpawnWsCheck(check) {
   renderTierPick(); // a git folder turns Box · in place off and the clone card into the conversion (the check carries git_repo)
   paintSpawnAcctHint(); // the account line reads the card that call just pre-selected (spawnWhere)
   paintSpawnWsCheck();
+  paintRuntimeWarn(); // a folder the box VM cannot see is known from this answer (#424)
   updateTierExplain(); // the phone's box line names the copy of the repo it found
   renderSpawnReach(); // the check answer arrives after the first paint: the reach box names the copy of the repo it found
   syncSpawnGate();
@@ -6497,11 +6630,12 @@ function paintSpawnWsCheck() {
     btn.type = "button";
     btn.className = "btn btn-sm";
     btn.textContent = "Share this folder…";
+    const listOnly = line.listOnly === true; // listed and not applied: its fix is Apply, and an add card would be a mode change (#424)
     btn.onclick = () => {
       spawnShareDraftSave(); // the form comes back when the Apply that follows is done (#387)
       closeDialog("spawn-modal");
       openSettings("vmfolders");
-      openVMFoldersAdd(share, "rw", "spawn");
+      if (!listOnly) openVMFoldersAdd(share, "rw", "spawn");
     };
     kids.push(btn);
   }
@@ -6525,7 +6659,7 @@ function showSpawnNotShared(body) {
   else {
     const code = document.createElement("code");
     code.textContent = b.path || "";
-    line.append(code, SPAWN_NOT_SHARED_TAIL);
+    line.append(code, spawnVMWords("", "not_shared") + SPAWN_NOT_SHARED_TAIL);
   }
   const btn = document.createElement("button");
   btn.type = "button";
@@ -6536,7 +6670,9 @@ function showSpawnNotShared(body) {
     spawnShareDraftSave();
     closeDialog("spawn-modal");
     openSettings("vmfolders");
-    openVMFoldersAdd(b.path || "", spawnShareMode(b), "spawn");
+    // A folder already listed (shared read-only, or added and not applied) gets the list only: an add card would preselect a mode
+    // for it, and Add would switch the user's share with no note (#424 host review). Its fix is a row in the list, or Apply.
+    if (b.read_only !== true && b.pending !== true) openVMFoldersAdd(b.path || "", spawnShareMode(b), "spawn");
   };
   box.replaceChildren(line, btn);
   box.hidden = false;
@@ -6548,6 +6684,161 @@ function hideSpawnNotShared() {
   const row = $("spawn-ws-row");
   if (row) row.classList.remove("ns-on");
   if (input) { input.classList.remove("is-invalid"); input.removeAttribute("aria-invalid"); }
+}
+
+// ---- the next step a refused start carries (#425) -------------------------------------------------------------------------------
+// A refusal's body says {error, code, next: {kind, ...}}; spawnform.js turns it into one control (spawnNextControl). The dialog draws
+// it after the refusal's line in #spawn-err; a Restart refusal gives the desktop toast the same control as its link. Every string from
+// the server or a box (the sentence, the command, the session names) reaches the page by textContent.
+
+// The row holding the dialog's control, while there is one: the next Start clears it with the line it belongs to.
+let spawnNextRow = null;
+let spawnRefusalShown = ""; // the line as shown (a restart_serve line is longer than the sentence spawnUnavailMsg holds): what the next Start clears
+let spawnRefusalSeq = 0; // a restart_serve line is completed after a fetch; a newer refusal or a new Start ends the older one
+
+// spawnRestartCommand: the command that restarts this serve, from /api/config-state (the config banner's own source). "" for a
+// hand-run serve, and when the answer does not come: the line then says the hand-run words.
+async function spawnRestartCommand() {
+  try {
+    const st = await api("/api/config-state", { timeoutMs: 4000 });
+    return st && typeof st.restart === "string" ? st.restart : "";
+  } catch (_) { return ""; }
+}
+
+// spawnNextCopy: copies a command, and says whether it worked.
+function spawnNextCopy(text) {
+  copyText(text, (ok) => showToast(ok ? "Command copied" : "Could not copy. Select the command and copy it.", { error: !ok }));
+}
+
+// spawnNextEndList: the sessions the confirm lists, one line each, as text.
+function spawnNextEndList(names) {
+  const ul = document.createElement("ul");
+  ul.className = "spawn-end-list";
+  for (const n of names) {
+    const li = document.createElement("li");
+    li.textContent = n;
+    ul.appendChild(li);
+  }
+  return ul;
+}
+
+// askEndSessions(opts): the End sessions confirm (spawnEndConfirm's options): the names are drawn as a list of text, never markup.
+function askEndSessions(opts) {
+  return askChoice(Object.assign({}, opts, { names: undefined, wide: false, extra: spawnNextEndList(opts.names || []) }));
+}
+
+// endBoxSessions(box): the "End this box's sessions…" button of a dropped-guard warning (#425; resline.js, steerrail.js). The live sessions
+// of that box in the page's list, one confirm naming them (Cancel has focus), then each ends: one that ended meanwhile is not an error. Nothing is
+// started: the next start gets a fresh box. A box with no live session (the list moved on), or a second press while this runs, does nothing.
+let endBoxBusy = false;
+async function endBoxSessions(box) {
+  if (endBoxBusy) return false;
+  const list = boxSessionsOf({ box }, lastSessions);
+  if (!list.length) return false;
+  endBoxBusy = true;
+  try {
+    if ((await askEndSessions(spawnEndConfirm(list, "End sessions"))) !== "confirm") return false;
+    await killSessions(list.map((x) => x.id), { skipGone: true });
+    return true;
+  } finally { endBoxBusy = false; }
+}
+
+// spawnNextDeps(o): what spawnNextRun calls. o.resubmit starts the refused thing again; o.inFlight says one is under way; o.inDialog is
+// the New session dialog, which gives way to a page that shows a progress or a setting (the draft of the first message is kept).
+function spawnNextDeps(o) {
+  const inDialog = o.inDialog === true;
+  return {
+    inFlight: o.inFlight,
+    ask: askEndSessions,
+    kill: (ids) => killSessions(ids, { skipGone: true }), // one that ended meanwhile is not an error: the goal is met
+    resubmit: o.resubmit,
+    // The image banner's own confirm and job. Its progress shows in the banner, behind a modal: the dialog closes once a job runs.
+    setupImage: async () => {
+      await imageBannerSetup();
+      if (inDialog && typeof imageBannerJob !== "undefined" && imageBannerJob && imageBannerJob.state === "running") {
+        spawnPromptDraft = $("spawn-prompt").value;
+        closeDialog("spawn-modal");
+      }
+    },
+    // Settings > VM folders, where Apply is; the New session form comes back filled in after the Apply (the share draft, #387).
+    openFolders: async () => {
+      if (inDialog) spawnShareDraftSave();
+      if ((await openSafetyHome("vmfolder", {})) && inDialog) closeDialog("spawn-modal");
+    },
+    report: () => openBugReport(),
+    copy: spawnNextCopy,
+  };
+}
+
+// spawnNextButton(ctl, run): the control as a kit button (a link for the doc). `run` is awaited; the button stays off while it runs and,
+// when a start is in flight after it (Try again, End and start), until that start ends (spawnNextEnable).
+function spawnNextButton(ctl, run) {
+  if (ctl.act === "link") {
+    const a = document.createElement("a");
+    a.className = "btn btn-sm";
+    a.href = ctl.href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = ctl.label;
+    return a;
+  }
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn btn-sm";
+  b.textContent = ctl.label;
+  b.onclick = async () => {
+    b.disabled = true;
+    try { await run(ctl); } finally { if (!spawnBusy) b.disabled = false; }
+  };
+  return b;
+}
+
+// spawnNextEnable: a start ended: its control (still on the line when the start left it alone) can be pressed again.
+function spawnNextEnable() {
+  if (spawnNextRow && spawnNextRow.isConnected) for (const b of spawnNextRow.querySelectorAll("button")) b.disabled = false;
+}
+
+// spawnNextClear: a new Start begins; the control goes with the line it belonged to.
+function spawnNextClear() {
+  spawnRefusalSeq++;
+  const err = $("spawn-err");
+  // The line is still the one this file drew (a control after it only adds text): a note someone else wrote there is not ours to clear.
+  if (spawnRefusalShown !== "" && err && err.textContent.startsWith(spawnRefusalShown)) setDialogError("spawn-modal", "");
+  spawnRefusalShown = "";
+  spawnNextRow = null;
+}
+
+// spawnShowRefusal(line, body): the dialog's error line, then the one control the refusal's `next` names. restart_serve has no
+// button: the line gets the config banner's restart words (and a Copy for the command, which only copies).
+function spawnShowRefusal(line, body) {
+  const seq = ++spawnRefusalSeq;
+  spawnNextRow = null;
+  spawnRefusalShown = String(line == null ? "" : line);
+  setDialogError("spawn-modal", line);
+  const err = $("spawn-err");
+  if (!err) return;
+  const draw = (ctl) => {
+    const row = document.createElement("div");
+    row.className = "spawn-next";
+    row.appendChild(spawnNextButton(ctl, (c) => spawnNextRun(c, spawnNextDeps({
+      inDialog: true,
+      inFlight: () => spawnBusy,
+      resubmit: () => { const f = $("spawn"); if (typeof f.requestSubmit === "function") f.requestSubmit(); else f.dispatchEvent(new Event("submit", { cancelable: true })); },
+    }))));
+    err.appendChild(row);
+    spawnNextRow = row;
+  };
+  if (spawnNextKind(body) === "restart_serve") {
+    spawnRestartCommand().then((cmd) => {
+      if (seq !== spawnRefusalSeq || err.textContent !== line) return; // a newer line is on the screen
+      spawnRefusalShown = spawnRestartRefusalLine(line, cmd);
+      setDialogError("spawn-modal", spawnRefusalShown);
+      if (cmd) draw({ label: "Copy", act: "copy", command: cmd });
+    });
+    return;
+  }
+  const ctl = spawnNextControl(body);
+  if (ctl) draw(ctl);
 }
 
 // spawnWsCaption: the steady-state line under the field: the plain "N project roots · type to filter · ↵ to pick", with
@@ -7287,6 +7578,27 @@ function updateRuntimeWarning() {
   syncSpawnVMFilter(); // a box lists only shared folders; a host session lists them all
   updateSpawnBoxOwned();
   paintSpawnWsCheck(); // the line follows the tier and the clone card
+  paintRuntimeWarn();
+}
+
+// spawnShareLink: "Share this folder…" for New session's own lines (vmfolders.js vmShareLinkFor, a Mac only): the form is kept and
+// New session closes first, as the start refusal's button does (#387), then Settings > VM folders opens: with the add card filled in
+// for a path, or only the list for "" (a folder already listed, #424 host review).
+function spawnShareLink(path) {
+  const link = vmShareLinkFor(path, path ? "rw" : "", "spawn"); // no path: the list only (vmShareLinkFor)
+  if (!link) return null;
+  const go = link.onclick;
+  link.onclick = (e) => { spawnShareDraftSave(); closeDialog("spawn-modal"); go(e); };
+  return link;
+}
+
+// paintRuntimeWarn: #runtime-warn itself. Also repainted when the workspace check answers (setSpawnWsCheck), because a folder the
+// box VM cannot see is known from that answer's machine-readable code (box.code "not_shared"), never from the reason's English:
+// then the warning says it in vmfolders.js's words and offers Share this folder… (#424). Any other reason stays the server's, and so
+// does a folder shared read-only (code "not_shared" with vm_shared true, as the desktop's wsCheckLine reads it): the user listed it
+// read-only, and a Share link would open an add card that switches it to read & write with no note (#424 host review). vm_shared is
+// false for a folder listed and not applied yet too; vm_pending tells that one apart, and its link opens the list only.
+function paintRuntimeWarn() {
   const seg = $("runtime-seg"), warn = $("runtime-warn");
   if (!seg || !warn) return;
   if (drawerDesktop() && metaLoaded && !boxRuntime) {
@@ -7308,7 +7620,24 @@ function updateRuntimeWarning() {
   const reason = known ? (!known.boxable && known.reason) : (cwd ? unboxableCwdReason(cwd, window.HOME_DIR || "") : null);
   if (reason) {
     const label = known ? known.label : shortPath(cwd);
-    warn.textContent = "⚠ " + label + " cannot be boxed — " + reason + ". Pick a project root, or choose host deliberately.";
+    // The check is of this folder (its answer for another one is not this warning's), and says the box VM cannot see it.
+    const chk = spawnWsCheck;
+    const unseen = !!chk && chk.path === cwd && !!chk.box && chk.box.code === "not_shared";
+    if (unseen && spawnWsCheckOn()) {
+      // The desktop's line under the Workspace field (paintSpawnWsCheck) already says it, with its own Share this folder…: one
+      // sentence per dialog (#424, founder 2026-12-10). The phone has no such line, so this warning says it there.
+      warn.hidden = true;
+      return;
+    }
+    if (unseen && chk.vm_shared === false) {
+      // A folder listed and not applied yet (vm_pending) says so, and its link opens the list: its fix is Apply (#424 host review).
+      const pending = chk.vm_pending === true;
+      warn.textContent = "⚠ " + spawnVMWords(label, pending ? "pending" : "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
+      const link = spawnShareLink(pending ? "" : chk.add_root_path || chk.path);
+      if (link) warn.append(link);
+    } else {
+      warn.textContent = "⚠ " + label + " cannot be boxed — " + reason + ". Pick a project root, or choose host deliberately.";
+    }
     warn.hidden = false;
   } else {
     warn.hidden = true;
@@ -7838,19 +8167,30 @@ async function spawnCopyRefusal() {
   return null;
 }
 
+// spawnOpenFolderPicker: the New session folder field, focused with its list open, for "Choose another folder" (#425). The dialog that asked
+// has closed by now, so nothing is open over the field.
+function spawnOpenFolderPicker() {
+  const input = $("spawn-ws-input");
+  if (!input) return;
+  input.focus();
+  if (spawnWsPicker) spawnWsPicker.open();
+}
+
 // spawnNeedsCopy: a git folder reached Start (the cards knew, or the server refused with needs_copy, #371): Start makes, uses or converts
 // the project (#414 spec 7), with no private-copy dialog only when the line under the cards said so before Start (R26: the line on
 // screen is the plan's, tierStartLineShown; the phone draws it under its seg, R28) and no check needs the user. The submit's one way in,
 // for the card path and the needs_copy retry alike. Resolves
 // copyDialogRun's answer ({dir}, {dir, profile} or {dir, profile, rev, created}: the folder the session starts in, and the project
-// when it is not the one in the form), or null (the user backed out, or chose Host: the card then shows Host and Start is theirs to
-// press). The workspace becomes the repo, which is what a copy setup of the project is for.
+// when it is not the one in the form), or null (the user backed out, chose Host: the card then shows Host and Start is theirs to
+// press; or chose a folder: the New session folder is set, or its picker opened, and Start is theirs to press). The workspace becomes the repo, which is what a copy setup of the project is for.
 async function spawnNeedsCopy(refusal) {
   const prof = currentProfile();
   const home = window.HOME_DIR || "";
   // useOk on the phone too (R28): when the dialog asks (no line on screen, or a stale one), a project already copying this repo is a Use
   // button, so a phone Start is never left with only a new project for it.
-  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: true, shown: tierStartLineShown() });
+  const r = await copyDialogRun(refusal, { profileName: $("agent").value, profile: prof, home, hostOk: tierHostState(prof).ok, useOk: true, folderOk: true, shown: tierStartLineShown(),
+    // The box VM line's "Share this folder…": the form is kept and New session closes, as the start refusal's button does (#387, #424).
+    beforeShare: () => { spawnShareDraftSave(); closeDialog("spawn-modal"); } });
   if (!r) return null;
   if (r.use) {
     // A copy that already exists: the dialog only picks it, the way the user's own pick in the form would (the change event). The
@@ -7862,6 +8202,17 @@ async function spawnNeedsCopy(refusal) {
       onSpawnCwdChanged();
     }
     syncSpawnPreview();
+    return null;
+  }
+  // The dialog closed first, then this runs: the folder the way a pick sets it (the picker re-reads its check), and the user presses Start.
+  if (r.folder) {
+    setSpawnCwd(r.folder, "");
+    onSpawnCwdChanged();
+    syncSpawnPreview();
+    return null;
+  }
+  if (r.choose) {
+    spawnOpenFolderPicker();
     return null;
   }
   if (r.host) {
@@ -7998,6 +8349,7 @@ $("spawn").addEventListener("submit", async (ev) => {
   // A Keychain refusal left on the line by the previous try is stale now; any
   // other note there (profiles could not be refreshed) is not ours to clear.
   if (spawnUnavailMsg && $("spawn-err").textContent === spawnUnavailMsg) setDialogError("spawn-modal", "");
+  spawnNextClear(); // a refusal's line with its next-step control (#425) goes the same way
   spawnUnavailMsg = "";
   // The POST returns only once the session exists (#36): say it is working.
   const prog = $("spawn-progress");
@@ -8080,15 +8432,20 @@ $("spawn").addEventListener("submit", async (ev) => {
       // The containment refusal (no box layer, the daemon went away since the page loaded, egress control down, ...): the
       // dialog stays open with the form as it was (name, first message, workspace, options) and the line says why in plain
       // words; the server's sentence is shown as it is when the page has nothing plainer. The phone too: its raw sentence never reaches a toast.
+      // The server's `next` (#425) is the one control after the line: Try again, End N sessions…, Set up box…, and so on.
       spawnUnavailMsg = spawnBoxRefusalLine({ message: e.message, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep });
-      setDialogError("spawn-modal", spawnUnavailMsg);
+      spawnShowRefusal(spawnUnavailMsg, e.body);
       refreshBoxMeta().then(syncSpawnPreview); // the reason may have changed since the page loaded; the block follows it
+    } else if (spawnRefusedFailed(e.status, e.code)) {
+      // The generic failure (#425): the server's scrubbed reason stays in the dialog, on the phone too, and Report it… is the step.
+      spawnUnavailMsg = spawnFailedLine(e.message);
+      spawnShowRefusal(spawnUnavailMsg, e.body);
     } else if (spawnRefusedNamesInput(e.status, e.code) && drawerDesktop()) {
       // A refusal about the folder, account or program the user chose (a copy folder, a profile setting a box cannot honour, an
       // account with no token, a program that is not installed): the dialog stays open with the form as it was so the choice can
       // change. The phone keeps its toast (F4).
       spawnUnavailMsg = spawnInputRefusalLine(e.code, e.message);
-      setDialogError("spawn-modal", spawnUnavailMsg);
+      spawnShowRefusal(spawnUnavailMsg, e.body); // a tagged one (a context-mount change) carries its step too (#425)
     } else {
       closeSpawn();
       spawnPromptDraft = draft; // reopening New session restores it
@@ -8103,6 +8460,7 @@ $("spawn").addEventListener("submit", async (ev) => {
     prog.hidden = true;
     spawnBusy = false;
     btnIdle();
+    spawnNextEnable(); // the refusal's control, if the start left it on the line, can be pressed again
     syncSpawnGate(); // the button is live again: a blocked profile reads blocked
   }
 });
@@ -8815,9 +9173,9 @@ async function confirmKill(id, name) {
   const nh = session && session.clone_of ? sessionNotHomeLine(session) : "";
   if (!mobile && !endNeedsAsk(session, shells.length, nh)) { await killSessions([id]); return; }
   const outcome = await askChoice(mobile || shellSession || isNestedShell(session, lastSessions)
-    ? killDialogOpts(name, id, shells.length)
+    ? killDialogOpts(name, id, shells.length, { notHome: nh, profile: session && session.agent })
     : killDialogDeskOpts(name, id, shells.map((s) => shellLabel(s, lastSessions)), session && session.cwd ? shortPath(session.cwd) : "",
-      { exited: !!(session && session.exited), notHome: nh }));
+      { exited: !!(session && session.exited), notHome: nh, profile: session && session.agent }));
   // "End session only" leaves the shells running as top-level rows (the parent
   // is gone, so nothing nests them any more).
   const ids = killIdsFor(outcome, id, shells);
@@ -8829,8 +9187,10 @@ async function confirmKill(id, name) {
 // toast. Every step is killSession's: `batch` only swaps its own toast for a collector. Each id is marked
 // ended-by-me up front, so the poll that lands while the parent's DELETE is still running cannot announce
 // "Ended" for a shell this tab is also ending. The phone keeps one toast per session.
-async function killSessions(ids) {
-  if (ids.length < 2 || mobileActive(window.innerWidth)) { for (const sid of ids) await killSession(sid); return; }
+// opts.skipGone: an id the server no longer knows (404) is done, not a failure: the goal (it is not running) is met (#425 End sessions).
+async function killSessions(ids, opts) {
+  const skipGone = !!(opts && opts.skipGone);
+  if (ids.length < 2 || mobileActive(window.innerWidth)) { for (const sid of ids) await killSession(sid, skipGone ? { skipGone: true } : undefined); return; }
   const labels = new Map(ids.map((sid) => {
     const s = (lastSessions || []).find((x) => x.id === sid);
     return [sid, (s ? shellLabel(s, lastSessions) : "") || sid];
@@ -8839,9 +9199,9 @@ async function killSessions(ids) {
   for (const sid of ids) if (!killing.has(sid)) endedMark(endedByMe, sid, now);
   const done = pendingToast("Ending " + shellEndList(ids.map((sid) => labels.get(sid))) + "…");
   const items = [];
-  const batch = { collect: (sid) => (result) => items.push({ sid, result }) };
+  const batch = { skipGone, collect: (sid) => (result) => items.push({ sid, result }) };
   for (const sid of ids) await killSession(sid, batch);
-  const ok = items.filter((i) => !i.result.opts.error);
+  const ok = items.filter((i) => !i.result.opts.error && !i.result.opts.gone);
   const bad = items.filter((i) => i.result.opts.error);
   if (ok.length) {
     done({ msg: "Ended " + shellEndList(ok.map((i) => labels.get(i.sid))), opts: { desktopOnly: true } });
@@ -8853,6 +9213,8 @@ async function killSessions(ids) {
   for (const i of bad) showToast(i.result.msg, i.result.opts);
 }
 
+// batch: {collect(id) -> done(result), skipGone}. skipGone works without a collector too (a single id): a 404 then ends the pending toast
+// and says nothing.
 async function killSession(id, batch) {
   if (killing.has(id)) return; // already tearing down: ignore repeat clicks
   killing.add(id);
@@ -8865,7 +9227,7 @@ async function killSession(id, batch) {
   // gets "End failed: <raw>" only, since the row leaving says it ended.
   const sess = (lastSessions || []).find((s) => s.id === id);
   const name = (sess && (sess.name || sess.id)) || id;
-  const done = batch ? batch.collect(id) : pendingToast("Ending " + name + "…");
+  const done = batch && batch.collect ? batch.collect(id) : pendingToast("Ending " + name + "…");
   let failure = null;
   let result = { msg: "Ended " + name, opts: { desktopOnly: true } };
   try {
@@ -8876,7 +9238,7 @@ async function killSession(id, batch) {
     const f = toastFailText("end " + name, e);
     result = { msg: "End failed: " + e.message, opts: { error: true, human: f.text, detail: f.detail } };
     // End all on the stopped banner (stoppedbanner.js) asks to skip an id that is already gone: a 404 is then done, not a failure.
-    if (batch && batch.skipGone && e && e.status === 404) { failure = null; result = { msg: "", opts: { gone: true } }; }
+    if (batch && batch.skipGone && e && e.status === 404) { failure = null; result = batch.collect ? { msg: "", opts: { gone: true } } : null; }
   } finally {
     done(result);
   }

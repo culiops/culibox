@@ -1316,8 +1316,8 @@ func (m *Manager) Wrap(ctx context.Context, cwd, sessionID string, key BoxKey, a
 	// repointed since, the name differs, and a box created now would carry
 	// another box's directory and be taken for that box.
 	if key.Expect != "" && name != key.Expect {
-		return nil, nil, "", fmt.Errorf("%w: the box for %s is %s, not %s, which this spawn's broker access was prepared for (the workspace path changed in between); not starting",
-			ErrBoxUnavailable, cwd, name, key.Expect)
+		return nil, nil, "", WithNext(fmt.Errorf("%w: the box for %s is %s, not %s, which this spawn's broker access was prepared for (the workspace path changed in between); not starting",
+			ErrBoxUnavailable, cwd, name, key.Expect), NextRetry)
 	}
 	if err := m.checkBrokerMount(name, extraRO); err != nil {
 		return nil, nil, "", err
@@ -1515,9 +1515,9 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		if e.Network == "" || e.Verify == nil {
 			m.rearmIfIdle(name)
 			if bound {
-				return fmt.Errorf("%w: egress control is not running, so a box with AWS access cannot start", ErrBoxUnavailable)
+				return WithNext(fmt.Errorf("%w: egress control is not running, so a box with AWS access cannot start", ErrBoxUnavailable), NextRestartServe)
 			}
-			return fmt.Errorf("%w: egress control is not running, so this box cannot start", ErrBoxUnavailable)
+			return WithNext(fmt.Errorf("%w: egress control is not running, so this box cannot start", ErrBoxUnavailable), NextRestartServe)
 		}
 		verify = e.Verify
 	}
@@ -1636,8 +1636,8 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 			m.mu.Unlock()
 			if live > 0 {
 				m.rearmIfIdle(name) // no-op while sessions are live
-				return fmt.Errorf("%w: box %s was started before egress control (or failed its egress check) and still runs %d session(s); end them, then spawn again",
-					ErrBoxUnavailable, name, live)
+				return liveSessions(name, live, "box %s was started before egress control (or failed its egress check) and still runs %d session(s); end them, then spawn again",
+					name, live)
 			}
 			// Idle: nothing to lose. Remove it and recreate it on the egress network.
 			if stopErr := m.opts.Client.Stop(ctx, name); stopErr != nil {
@@ -1680,7 +1680,7 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		if _, err := m.settledRuntime(ctx); err != nil {
 			m.rearmIfIdle(name)
 			log.Printf("box: %s: could not read docker's runtimes: %v", name, err)
-			return fmt.Errorf("%w: could not read which isolation runtime Docker offers, so no box is created on a guess; try again once Docker answers, or run `culibox doctor`", ErrBoxUnavailable)
+			return WithNext(fmt.Errorf("%w: could not read which isolation runtime Docker offers, so no box is created on a guess; try again once Docker answers, or run `culibox doctor`", ErrBoxUnavailable), NextRetry)
 		}
 		var bundle string
 		if !m.opts.ExtraCA.Empty() {
@@ -1950,8 +1950,8 @@ func (m *Manager) reuseMounts(ctx context.Context, name, cwd string, have []stri
 		if len(required) == 0 {
 			return StateRunning, nil
 		}
-		return StateRunning, fmt.Errorf("%w: box %s was started without %s, which this session needs, and still runs %d session(s); end them, then spawn again",
-			ErrBoxUnavailable, name, strings.Join(required, ", "), live)
+		return StateRunning, liveSessions(name, live, "box %s was started without %s, which this session needs, and still runs %d session(s); end them, then spawn again",
+			name, strings.Join(required, ", "), live)
 	}
 	if err := m.removeIdle(ctx, name); err != nil {
 		return StateRunning, fmt.Errorf("box: removing idle %s to recreate it with this session's mounts: %w", name, err)
@@ -2046,8 +2046,8 @@ func (m *Manager) reuseBrokerDir(ctx context.Context, name string, extraRO []Mou
 	live := m.active[name]
 	m.mu.Unlock()
 	if live > 0 {
-		return StateRunning, fmt.Errorf("%w: box %s mounts a broker socket directory that is not its own and still runs %d session(s); end them, then spawn again",
-			ErrBoxUnavailable, name, live)
+		return StateRunning, liveSessions(name, live, "box %s mounts a broker socket directory that is not its own and still runs %d session(s); end them, then spawn again",
+			name, live)
 	}
 	if err := m.removeIdle(ctx, name); err != nil {
 		return StateRunning, fmt.Errorf("box: removing idle %s to recreate it with its own broker socket directory: %w", name, err)
@@ -2069,8 +2069,8 @@ func (m *Manager) reuseCA(ctx context.Context, name, label string) (State, error
 	live := m.active[name]
 	m.mu.Unlock()
 	if live > 0 {
-		return StateRunning, fmt.Errorf("%w: box %s started with a different CA set (extra_ca_certs changed) and still runs %d session(s); end them, then spawn again (macOS: or run `culibox box stop`)",
-			ErrBoxUnavailable, name, live)
+		return StateRunning, liveSessions(name, live, "box %s started with a different CA set (extra_ca_certs changed) and still runs %d session(s); end them, then spawn again (macOS: or run `culibox box stop`)",
+			name, live)
 	}
 	if err := m.removeIdle(ctx, name); err != nil {
 		return StateRunning, fmt.Errorf("box: removing idle %s to recreate it with the current CA set: %w", name, err)
@@ -2125,7 +2125,7 @@ func (m *Manager) reuseRecord(ctx context.Context, name string, labels BoxLabels
 func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bool) error {
 	boxes, err := m.opts.Client.ListBoxes(ctx, LabelInstance) // the key alone: every instance
 	if err != nil {
-		return fmt.Errorf("%w: listing boxes for the workspace check: %v", ErrBoxUnavailable, err)
+		return WithNext(fmt.Errorf("%w: listing boxes for the workspace check: %v", ErrBoxUnavailable, err), NextRetry)
 	}
 	for _, b := range boxes {
 		if b.Name == name || !holdsWorkspace(b.State) {
@@ -2688,8 +2688,8 @@ func (m *Manager) markGuardsChecked(name string) {
 func (m *Manager) removeMismatched(ctx context.Context, name string) (State, error) {
 	m.unverify(name)
 	if err := m.opts.Client.Stop(ctx, name); err != nil {
-		return StateRunning, fmt.Errorf("%w: box %s failed a mount check and could not be removed: %v; it is not reused and is removed again on the next spawn",
-			ErrBoxUnavailable, name, err)
+		return StateRunning, WithNext(fmt.Errorf("%w: box %s failed a mount check and could not be removed: %v; it is not reused and is removed again on the next spawn",
+			ErrBoxUnavailable, name, err), NextRetry)
 	}
 	m.boxGone(name)
 	return StateMissing, nil

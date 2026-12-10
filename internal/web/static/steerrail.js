@@ -236,16 +236,34 @@ function dropsRow(s, opts) {
   const all = s && s.bundle_drops;
   if (!all || !all.length) return null;
   const skip = !!(opts && opts.skipCoded);
-  const drops = skip ? all.filter((d) => !(d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "")) : all;
+  const isCoded = (d) => !!d && d.kind === "mcp" && typeof d.code === "string" && d.code !== "";
+  // A coded MCP drop with no name has no line to draw (mcpLeftOutLines skips it too): it is left out here, never shown as "undefined".
+  const nameless = (d) => isCoded(d) && (typeof d.name !== "string" || d.name === "");
+  const drops = (skip ? all.filter((d) => !isCoded(d)) : all).filter((d) => !nameless(d));
   if (!drops.length) return null;
+  // A coded MCP drop is one line of its own in the Access tab's words (#424: one source, mcpLineText); every other drop is grouped
+  // by kind + reason. The coded lines come first-seen with the groups, in the order their drops appear.
+  const am = typeof mcpLineText === "function" ? { mcpLineText, accListed } : require("./accessmodel.js");
+  // The session's project, when the page has it: a host it lists since the session began reads "allowed now", as on the Access tab.
+  const prof = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles.find((p) => p && p.name === s.agent) || null : null;
   const groups = new Map();
+  let coded = 0;
   for (const d of drops) {
+    if (isCoded(d)) {
+      coded++;
+      const it = { name: d.name, host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code };
+      groups.set("\u0001" + groups.size, { line: am.mcpLineText(it, d.code === "not_allowed" && it.host !== "" && am.accListed(prof, it.host)) });
+      continue;
+    }
     const key = d.kind + "\u0000" + d.reason;
     if (!groups.has(key)) groups.set(key, { reason: d.reason, labels: [] });
     groups.get(key).labels.push(dropLabel(d));
   }
-  const v = [...groups.values()].map((g) => g.labels.join(", ") + " \u2014 " + g.reason).join("; ");
-  return { k: "left out", v, wrap: true };
+  const v = [...groups.values()].map((g) => (g.line !== undefined ? g.line : g.labels.join(", ") + " \u2014 " + g.reason)).join("; ");
+  const row = { k: "left out", v, wrap: true };
+  // The row ends with a link to the Access tab, where the same servers are lines with Allow (#424). Only when it draws coded lines.
+  if (coded > 0 && s.id) row.home = { label: "Open Access", state: "mcp", ctx: { sid: s.id } };
+  return row;
 }
 
 // hostDroppedRow: the Access tab's row for a host session that ran without what its profile's box setup carries: context paths and box-only settings, and its bindings when node was missing (Info.host_dropped, #359, #360).
@@ -283,12 +301,16 @@ function lockedRow(s) {
 // guardRow: the rail's "guard" row for a boxed session whose box lost a guarded file's read-only mount because the file was
 // replaced on the host while the box runs (Info.guard_dropped, Linux #400). A warn chip: the agent can now change the file.
 // null without any. The names are file names the server derived; they are only ever put in a string rendered with textContent.
+// A boxed session's row also carries `end` {label, box}: kvRow draws it as the End this box's sessions… button (#425); a Host session
+// has no box, so its row is the line alone.
 function guardRow(s) {
   const files = s && s.guard_dropped;
   if (!files || !files.length) return null;
-  return { k: "guard", v: "Replaced on the host while this box runs, so no longer read-only in it: " + files.join(", ") +
+  const row = { k: "guard", v: "Replaced on the host while this box runs, so no longer read-only in it: " + files.join(", ") +
     ". An agent here can change " + (files.length > 1 ? "them" : "it") + ". End this box's sessions to get a fresh box.",
   wrap: true, chip: "v warn" };
+  if (typeof s.box === "string" && s.box) row.end = { label: "End this box's sessions…", box: s.box };
+  return row;
 }
 
 // cloneParts: what a clone-mode session's refresh state says, as plain strings.
@@ -298,8 +320,8 @@ function guardRow(s) {
 // `warn` clauses want attention; `info` clauses are a status line. `unsent`,
 // `skipped` and `refreshed` are the same clauses as in `info`, kept apart so the
 // toast can pick the one that matters most.
-function cloneClauses(c, profile) {
-  const out = { warn: [], info: [], unsent: "", skipped: "", refreshed: "" };
+function cloneClauses(c) {
+  const out = { warn: [], info: [], unsent: "", unsentBranch: false, skipped: "", refreshed: "" };
   if (!c) return out;
   const b = c.base || "main";
   const br = c.branch;
@@ -310,7 +332,7 @@ function cloneClauses(c, profile) {
   if (c.rewritten && (stale.length || !c.refreshed)) {
     out.warn.push("Host " + b + " was rewritten since this clone last saw it. " +
       (stale.length ? "Branches " + stale.join(", ") + " still carry the old history" : "Branches may carry the old history") +
-      ": rebase them onto origin/" + b + ", or start the clone over before `clone fetch` (docs/CLONE-MODE.md, \"Starting a clone over\").");
+      ": rebase them onto origin/" + b + ", or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\").");
   } else if (c.rewritten) {
     out.info.push("host " + b + " was rewritten earlier; no branch here carries the old history");
   }
@@ -319,19 +341,18 @@ function cloneClauses(c, profile) {
     // mean the box is on older code.
     out.warn.push(c.refreshed ? "Clone refreshed, but " + c.error + "." : "Clone not refreshed: " + c.error + "; the box is on older code.");
   }
-  // No recreate action exists: the manual route is in docs/CLONE-MODE.md. The
-  // -allow-old-history flag widens what comes home, so the clause keeps "after
-  // you have checked it".
+  // No recreate action exists: the manual route is in docs/CLONE-MODE.md. Bringing a refused history home widens what comes home, so
+  // the clause keeps "after you have checked it". The button is on the project's Branches (#426), so no command is typed.
   if (c.unverified) {
-    out.warn.push("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home with `culibox clone fetch -allow-old-history " +
-      (profile || "<profile>") + " <branch>` after you have checked it, move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
+    out.warn.push("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home from the project's Branches after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
   }
   if (c.head_in_host === false && !c.rewritten) {
     if (!br) out.unsent = "detached HEAD: commits not sent to host";
     else {
       const n = Number(c.ahead) || 0;
       out.unsent = "branch " + br + ": " + (n > 0 ? n + " commit" + (n === 1 ? "" : "s") : "commits") +
-        " not sent to host (`culibox clone fetch " + (b === "main" ? "" : "-base " + b + " ") + profile + " " + br + "`)";
+        " not sent to host";
+      out.unsentBranch = true;
     }
     out.info.push(out.unsent);
   }
@@ -359,26 +380,29 @@ function cloneClauses(c, profile) {
   return out;
 }
 
-function cloneParts(c, profile) {
-  const o = cloneClauses(c, profile);
+function cloneParts(c) {
+  const o = cloneClauses(c);
   return { warn: o.warn, info: o.info };
 }
 
 // cloneLevel: the severity of a session's clone state, null when it has none.
 function cloneLevel(c) {
   if (!c) return null;
-  return cloneClauses(c, "").warn.length ? "warn" : "info";
+  return cloneClauses(c).warn.length ? "warn" : "info";
 }
 
 // CLONE_DOC: the citation cloneClauses prints and the page it is in the docs (kvRow draws the text as a link to it).
 const CLONE_DOC = { text: 'docs/CLONE-MODE.md, "Starting a clone over"', path: "docs/CLONE-MODE.md#starting-a-clone-over" };
 
+const BRING_HOME_LABEL = "Bring work home now";
+
 // cloneRow: the rail's "clone" row, one wrapping line. null without s.clone.
-// `s.agent` is the profile name used in the `clone fetch` hint.
+// A branch with commits not sent to host carries `bring` ({label}): kvRow draws the session's Bring work home now button under the words,
+// where the typed `clone fetch` command used to be (#426). A detached HEAD names no branch the button could bring, so it has none.
 function cloneRow(s) {
   const c = s && s.clone;
   if (!c) return null;
-  const p = cloneParts(c, s.agent);
+  const p = cloneParts(c);
   const v = [...p.warn, ...p.info].join(" \u00b7 ");
   return {
     k: "clone",
@@ -386,6 +410,7 @@ function cloneRow(s) {
     wrap: true,
     chip: p.warn.length ? "v warn" : undefined,
     title: "In the box, `git fetch origin` refreshes origin/" + (c.base || "main") + " at any time.",
+    ...(cloneClauses(c).unsentBranch ? { bring: { label: BRING_HOME_LABEL } } : {}),
     // The citation in the sentence is a link on the desktop (kvRow); the toast keeps it as plain text.
     ...(v.includes(CLONE_DOC.text) ? { doc: { ...CLONE_DOC } } : {}),
   };
@@ -397,7 +422,7 @@ function cloneRow(s) {
 function toastCloneSuffix(s) {
   const c = s && s.clone;
   if (!c) return "";
-  const o = cloneClauses(c, s.agent);
+  const o = cloneClauses(c);
   if (o.warn.length) return " \u00b7 " + o.warn[0];
   const first = o.unsent || o.skipped || o.refreshed;
   return first ? " \u00b7 clone: " + first : "";
@@ -617,7 +642,7 @@ function renderSteerFacts(s) {
   const f = ctxFill(usage);
   const key = [s.id, meta.name, meta.activity,
     meta.tier ? meta.tier.label + ":" + meta.tier.cls + ":" + meta.tier.title : "",
-    meta.rows.map((r) => r.k + "=" + r.v + (r.title ? "@" + r.title : "")).join(","), f.pct, f.used, f.max, s.claude ? 1 : 0, ctxEmptyNote(s, usage), usage && usage.postCompact ? 1 : 0,
+    meta.rows.map((r) => r.k + "=" + r.v + (r.title ? "@" + r.title : "") + (r.home ? "#" + r.home.state : "") + (r.end ? "!" + r.end.box : "")).join(","), f.pct, f.used, f.max, s.claude ? 1 : 0, ctxEmptyNote(s, usage), usage && usage.postCompact ? 1 : 0,
     (s.aws && s.aws.elevated_until) || "", JSON.stringify(s.aws || null), JSON.stringify(s.github || null),
     JSON.stringify(s.aws_connections || null)].join("|");
   if (key === steerFactsKey) return;
@@ -648,7 +673,7 @@ function renderSteerFacts(s) {
     if (meta.tier.title) b.title = meta.tier.title;
     hrow.appendChild(b);
   }
-  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc))));
+  head.replaceChildren(hrow, ...meta.rows.map((r) => (r.kind ? connRowEl(s, r) : kvRow(r.k, r.v, r.wrap, r.chip, r.title, r.doc, r.home, r.end, r.bring ? () => bringHomeNow(s) : null))));
 
   // 2 — how full the window is. Drawn only when there is a number to draw.
   ctx.replaceChildren(railTitle("Context window"));
@@ -742,7 +767,9 @@ function connRowEl(s, r) {
 // docs: {text, path}, a citation inside v. Its first occurrence is drawn as a link to the docs (docslinks.js), the rest of v as text. A
 // docs whose text is not in v changes nothing. The link is class docs-cite, not docs-link: on the phone it keeps its words and is not a
 // link (the phone gets no docs links), so the sentence around it still reads.
-function kvRow(k, v, wrap, chip, title, docs) {
+// home: {label, state, ctx}, a safetyHomeLink (safetyhome.js) that ends the row's value: the row's one way to the state's home (#424).
+// end: {box}, the dropped guard's End this box's sessions… button (#425), placed like home: a block under the value's words.
+function kvRow(k, v, wrap, chip, title, docs, home, end, bring) {
   const row = document.createElement("div");
   row.className = wrap ? "kv wrap" : "kv";
   const a = document.createElement("span");
@@ -762,6 +789,31 @@ function kvRow(k, v, wrap, chip, title, docs) {
   }
   b.title = title || v;
   row.append(a, b);
+  if (home) {
+    // Inside the value, as a block under its words, so the row stays label beside value and the link never takes a line of its own beside the label.
+    const link = typeof safetyHomeLink === "function" ? safetyHomeLink : typeof module !== "undefined" && module.exports ? require("./safetyhome.js").safetyHomeLink : null;
+    if (link) b.appendChild(link(home.label, home.state, home.ctx, { cls: "kv-home", title: home.title || "" }));
+  }
+  if (end && end.box) {
+    const mk = typeof endBoxButton === "function" ? endBoxButton : typeof module !== "undefined" && module.exports ? require("./resline.js").endBoxButton : null;
+    const btn = mk ? mk(end.box) : null;
+    if (btn) {
+      btn.className += " btn-ghost kv-home"; // the same look and place as the safety-home link: inside the value, under its words
+      b.appendChild(btn);
+    }
+  }
+  if (typeof bring === "function") {
+    // Bring work home now (#426): the same place and look as the End this box button; the press is the page's, with the session in hand.
+    const btn = document.createElement("button");
+    btn.setAttribute("type", "button");
+    btn.className = "btn btn-sm btn-ghost kv-home";
+    btn.textContent = BRING_HOME_LABEL;
+    btn.onclick = (e) => {
+      if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      bring();
+    };
+    b.appendChild(btn);
+  }
   return row;
 }
 

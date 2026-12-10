@@ -453,7 +453,7 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
   assert.strictEqual(noLayer.lines.length, 4);
 });
 
-test("U5: a plain return's branches carry no fix text, a not-ff beside them keeps its command, and too-large names no action of the button's", () => {
+test("U5: a plain return's branches carry no fix text, a not-ff beside them has its own Overwrite, and too-large names no action of the button's", () => {
   const mk = (branches) => {
     const nh = { base: "main", branches };
     const view = { name: "gitops-clone", editable: true, source: "runtime", runtime: "box", bin: "claude", claude: true, default_cwd: "/home/you/box-clones/k", clone_of: "/home/you/work/k", auto_return: true, not_home: nh };
@@ -462,15 +462,23 @@ test("U5: a plain return's branches carry no fix text, a not-ff beside them keep
   const rowsOf = (ws) => ws.rows.filter((r) => r.kind === "Not home");
   const mixed = mk([{ branch: "a", reason: "off" }, { branch: "b", reason: "deferred" }, { branch: "c", reason: "not-ff" }]);
   assert.strictEqual(mixed.notHome.bring, true, "the button is drawn even with a not-ff row");
-  assert.deepStrictEqual(rowsOf(mixed).map((r) => [r.act, r.fix === ""]), [["bringhome", true], ["bringhome", true], ["command", false]]);
-  assert.strictEqual(rowsOf(mixed)[2].cmd, "culibox clone fetch gitops-clone c");
-  assert.match(rowsOf(mixed)[2].fix, /overwrites box\/c$/);
+  assert.deepStrictEqual(rowsOf(mixed).map((r) => [r.act, r.fix === ""]), [["bringhome", true], ["bringhome", true], ["overwrite", true]]);
+  assert.strictEqual(rowsOf(mixed)[2].over, "Overwrite box/c\u2026");
+  assert.deepStrictEqual(rowsOf(mixed)[2].nh, { branch: "c", reason: "not-ff" }, "the entry rides along for the confirm");
+  assert.ok(!("cmd" in rowsOf(mixed)[2]), "no typed command on the row");
+  const refused = rowsOf(mk([{ branch: "r", reason: "refused", overridable: true }, { branch: "q", reason: "refused" }]));
+  assert.deepStrictEqual(refused.map((r) => [r.act, r.over, r.fix]), [
+    ["oldhistory", "Bring home anyway\u2026", "Rebase it in the box onto origin/main, or bring it home anyway after checking it."],
+    ["", "", "Rebase it in the box onto origin/main."],
+  ]);
+  assert.strictEqual(mk([{ branch: "r", reason: "refused", overridable: true }]).notHome.bring, false, "an override is not the plain return's button");
   const big = rowsOf(mk([{ branch: "t", reason: "too-large" }]))[0];
   assert.strictEqual(big.act, "");
-  assert.strictEqual(big.fix, "Too large to bring home (over 512 MiB). Make the branch smaller in the box, then try again.");
-  assert.ok(!/Bring work home now|culibox clone fetch/.test(big.fix), "both fail at the cap");
-  assert.strictEqual(notHomeFix("gitops-clone", "main", { branch: "t", reason: "too-large" }), 'use "Bring work home now", or `culibox clone fetch gitops-clone t`', "the shared (phone) text is unchanged");
+  assert.strictEqual(big.fix, "Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now.");
+  assert.ok(!/culibox clone fetch/.test(big.fix), "a fetch fails at the cap too");
+  assert.strictEqual(notHomeFix("gitops-clone", "main", { branch: "t", reason: "too-large" }, false), big.fix, "the phone says the same");
   assert.strictEqual(mk([{ branch: "c", reason: "not-ff" }]).notHome.bring, false, "nothing a button could bring");
+  for (const reason of ["too-large", "checked-out", "name"]) assert.strictEqual(mk([{ branch: "c", reason }]).notHome.bring, true, reason + ": its fix text points at Bring work home now");
 });
 
 test("private copy workspace lists not-home branches with today's reason text", () => {
@@ -499,14 +507,16 @@ test("private copy workspace lists not-home branches with today's reason text", 
   assert.strictEqual(a.scope, notHomeReasonText(notHome.branches[0]));
   assert.strictEqual(a.scope, "box/fix-drift on the host has commits this branch lacks");
   assert.strictEqual(a.fix, notHomeFix("gitops-clone", "master", notHome.branches[0]));
-  assert.strictEqual(a.fix, "`culibox clone fetch -base master gitops-clone fix-drift` overwrites box/fix-drift");
+  assert.strictEqual(a.fix, "", "the button is the action: no command");
   assert.strictEqual(b.scope, "box/bump-ingress-chart is checked out in your repo, so it did not move");
-  assert.strictEqual(b.fix, "switch your repo off box/bump-ingress-chart; it comes home at the next exit or spawn");
+  assert.strictEqual(b.fix, "Switch your repo to another branch, then Bring work home now.", "this detail does not name a worktree path, so it falls back");
   assert.strictEqual(b.sub, "checked out at /home/you/work/k8s-gitops", "the server's detail rides along as today's form shows it");
-  assert.deepStrictEqual(ws.notHome, { label: notHomeLabel(notHome), title: notHomeTitle(notHome), name: "gitops-clone", bring: false });
-  assert.deepStrictEqual([a.act, b.act], ["command", ""], "not-ff keeps a typed command; a branch checked out has no action");
-  assert.strictEqual(a.cmd, "culibox clone fetch -base master gitops-clone fix-drift");
-  assert.strictEqual(b.cmd, "");
+  const withLead = pfvDetailView({ view: { ...view, not_home: { ...notHome, branches: [{ branch: "r", reason: "refused", detail: "clone fetch: refusing r: no shared history." }] } },
+    doc: { name: "gitops-clone", bin: "claude", clone_of: view.clone_of, clone_share: ["CLAUDE.md"], default_cwd: view.default_cwd }, meta, creds, boxRuntime: "runc", bundleImports: true, defs });
+  assert.strictEqual(byId(withLead, "workspace").rows[2].sub, "refusing r: no shared history.", "the CLI's lead is not shown on the row (#426)");
+  assert.deepStrictEqual(ws.notHome, { label: notHomeLabel(notHome), title: notHomeTitle(notHome), name: "gitops-clone", bring: true });
+  assert.deepStrictEqual([a.act, b.act], ["overwrite", ""], "not-ff has its own button; a branch checked out has no action");
+  assert.deepStrictEqual([a.over, b.over], ["Overwrite box/fix-drift\u2026", ""]);
   assert.strictEqual(ws.notHome.label, "2 branches not home");
   // The page's Folder block carries the Not home rows and the chip.
   const folder = byId(pfvReadView({ view, doc: { name: "gitops-clone", bin: "claude", clone_of: view.clone_of, clone_share: ["CLAUDE.md"], default_cwd: view.default_cwd }, meta, creds, boxRuntime: "runc", bundleImports: true, defs }), "folder");
@@ -810,6 +820,23 @@ test("Agent read rows: the older bypass bool reads as Bypass only when true, wit
   assert.deepStrictEqual(byId(noBypass, "advanced").rows.map((r) => [r.kind, r.name]), [["Skip permissions", "On"]]);
   assert.deepStrictEqual(byId(pmRead({ skip_permissions_legacy: false }, { defs: noBypassDefs }), "agent").rows, []);
   assert.deepStrictEqual(byId(pmRead({ skip_permissions_legacy: true, permission_mode: "plan" }, { defs: noBypassDefs }), "agent").rows.map((r) => r.name), ["Plan"], "a set mode wins");
+});
+
+test("pfvDetailView: the Merge row of a refused merge carries the target of its panel (#424)", () => {
+  const mk = (merge) => {
+    const view = { name: "m", editable: true, source: "runtime", runtime: "box", bin: "claude", claude: true, default_cwd: "/home/you/box-clones/r", clone_of: "/home/you/work/r",
+      auto_return: true, network: "allowlist", merge_home: true, not_home: { at: "2026-12-09T10:00:00Z", merge } };
+    const doc = { name: "m", bin: "claude", clone_of: view.clone_of, default_cwd: view.default_cwd };
+    return byId(pfvDetailView({ view, doc, meta, creds, boxRuntime: "runc", bundleImports: true, defs }), "workspace").rows.find((r) => r.kind === "Merge");
+  };
+  const m = (reason, more) => ({ at: "t", branch: "main", to: "c1", merged: false, reason, paths: ["x"], ...more });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(mk(m("flagged")).home)), { label: "Review", state: "flagged", ctx: { sel: { cloneOf: "/home/you/work/r" } } });
+  for (const reason of ["guarded", "filter"]) {
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(mk(m(reason)).home)), { label: "Review", state: "hostrun", ctx: { profile: "m", branch: "main", of: "/home/you/work/r" } }, reason);
+  }
+  for (const reason of ["dirty", "diverged", "moved", "failed", "detached"]) assert.strictEqual(mk(m(reason)).home, undefined, reason);
+  assert.strictEqual(mk({ at: "t", branch: "main", merged: true, commits: 1, files: 1 }).home, undefined);
+  assert.strictEqual(mk(m("guarded", { branch: '<img src=x>"' })).home.ctx.branch, '<img src=x>"', "the branch is data");
 });
 
 test("pfvReadView: the Folder block carries the flagged-files link only while the profile has flagged files (#346)", () => {

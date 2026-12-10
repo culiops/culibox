@@ -86,22 +86,16 @@ function notHomeTitle(st) {
   return lines.join("\n");
 }
 
-// notHomeFetch: the typed command that fetches one box branch by hand. -base is shown only when the
-// base is not main (an empty base means main); flags is "" or "-allow-old-history ". The fix text and
-// the copyable command both come from here, so they cannot drift.
-function notHomeFetch(profile, base, branch, flags) {
-  const B = base && base !== "main" ? "-base " + base + " " : "";
-  return "culibox clone fetch " + flags + B + profile + " " + branch;
-}
-
-// notHomeAction: what the profile page offers for nh. "bringhome": the Bring work home button
-// (off, deferred, failed and a reason a newer server added). "command": a typed command to copy;
-// overriding a host branch or old history stays a human decision. "": nothing a click or a command
-// can do (the 512 MiB cap, a branch checked out in the repo, a bad name): the fix text says what to do.
+// notHomeAction: what the profile page offers for nh. "bringhome": the Bring work home now button
+// (off, deferred, failed and a reason a newer server added). "overwrite": the row's own Overwrite box/<b>…
+// button (not-ff). "oldhistory": the row's own Bring home anyway… button, only for a refusal the server says an
+// override can let through (`overridable`). Both ask first and name no typed command (#426). "": nothing a click
+// can do (the 512 MiB cap, a branch checked out in the repo, a bad name, a refusal no flag overrides): the fix
+// text says what to do.
 function notHomeAction(nh) {
   switch (nh && nh.reason) {
-    case "not-ff":
-    case "refused": return "command";
+    case "not-ff": return "overwrite";
+    case "refused": return nh.overridable === true ? "oldhistory" : "";
     case "too-large":
     case "checked-out":
     case "name": return "";
@@ -109,21 +103,46 @@ function notHomeAction(nh) {
   }
 }
 
-// notHomeCommand: the command inside notHomeFix's backticks for a "command" reason, "" otherwise.
-function notHomeCommand(profile, base, nh) {
-  const branch = (nh && nh.branch) || "";
-  switch (nh && nh.reason) {
-    case "not-ff": return notHomeFetch(profile, base, branch, "");
-    case "refused": return notHomeFetch(profile, base, branch, "-allow-old-history ");
+// notHomeOverride: the override word the server takes for nh's row button ("overwrite", "old-history"), "" for a row
+// with no such button.
+function notHomeOverride(nh) {
+  switch (notHomeAction(nh)) {
+    case "overwrite": return "overwrite";
+    case "oldhistory": return "old-history";
     default: return "";
   }
 }
 
-// notHomeBring: whether the profile page draws one "Bring work home now" for these not-home branches: some
-// branch is one a plain return can bring. The button's return only fast-forwards (the server never overwrites a
-// host box/<branch>), so a not-ff branch beside it stays not home and keeps its typed command.
+// notHomeOverrideLabel: the row button's words, "" for a row with none. The branch is box-written: text only.
+function notHomeOverrideLabel(nh) {
+  const b = (nh && nh.branch) || "";
+  switch (notHomeAction(nh)) {
+    case "overwrite": return "Overwrite box/" + b + "\u2026";
+    case "oldhistory": return "Bring home anyway\u2026";
+    default: return "";
+  }
+}
+
+// notHomeOverrideAsk: the askChoice options for nh's row button, null for a row with none. One source for both pages.
+function notHomeOverrideAsk(nh) {
+  switch (notHomeAction(nh)) {
+    case "overwrite": return notHomeOverwriteAsk([nh.branch], true);
+    case "oldhistory": return notHomeOldHistoryAsk(nh);
+    default: return null;
+  }
+}
+
+// notHomeBring: whether the page draws one "Bring work home now" for these not-home branches: some branch is
+// one a plain return can bring, or one whose fix text ends "then Bring work home now" (too-large, checked-out,
+// name: after the person acts a plain fast-forward return is the next step, and the server decides again, so the
+// same reason comes back if nothing changed). The button's return only fast-forwards (the server never overwrites
+// a host box/<branch>), so a not-ff branch beside it stays not home and has its own Overwrite button. Those three have
+// no button of their own row (notHomeAction ""): the one button is the page's.
 function notHomeBring(branches) {
-  return (Array.isArray(branches) ? branches : []).some((b) => notHomeAction(b) === "bringhome");
+  return (Array.isArray(branches) ? branches : []).some((b) => {
+    const r = b && b.reason;
+    return notHomeAction(b) === "bringhome" || r === "too-large" || r === "checked-out" || r === "name";
+  });
 }
 
 // notHomeNotFF: the branches of session s's private copy whose box/<branch> the host has moved on (reason not-ff),
@@ -160,41 +179,78 @@ function notHomeNotFF(s, profile) {
 // notHomeOverwriteAsk: the askChoice options for overwriting the not-ff branches (notHomeNotFF, never empty).
 // "confirm" overwrites them, "alt" keeps them and brings the rest home, "cancel" does nothing. Branch names are
 // box-written: plain text here, which askDialog sets as text. Cancel has the focus everywhere: the host's
-// commits on an overwritten branch are then reachable only from git's reflog.
-function notHomeOverwriteAsk(branches) {
+// commits on an overwritten branch are then reachable only from git's reflog. rowOnly (a row's own Overwrite
+// button, one branch): no "Keep it", the row has nothing to keep and the rest of the list is not in this click.
+function notHomeOverwriteAsk(branches, rowOnly) {
   const names = (Array.isArray(branches) ? branches : []).map((b) => "box/" + b);
   const list = names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
   const one = names.length === 1;
-  return {
+  const keep = one
+    ? " Keep it leaves " + names[0] + " as it is and brings the other branches home."
+    : " Keep them leaves them as they are and brings the other branches home.";
+  const opts = {
     title: one ? "Overwrite " + names[0] + "?" : "Overwrite " + names.length + " branches?",
     body: one
       ? list + " on the host has commits the box's " + branches[0] + " lacks."
       : list + " on the host have commits the box's branches lack.",
-    notes: [[one
-      ? "Overwrite replaces " + names[0] + " on the host with the box's " + branches[0] + "; the host's commits are then only in git's reflog. " +
-        "Keep it leaves " + names[0] + " as it is and brings the other branches home."
-      : "Overwrite replaces those branches on the host with the box's branches; the host's commits are then only in git's reflog. " +
-        "Keep them leaves them as they are and brings the other branches home."]],
+    notes: [[(one
+      ? "Overwrite replaces " + names[0] + " on the host with the box's " + branches[0] + "; the host's commits are then only in git's reflog."
+      : "Overwrite replaces those branches on the host with the box's branches; the host's commits are then only in git's reflog.") + (rowOnly ? "" : keep)]],
     confirmLabel: "Overwrite",
-    altLabel: one ? "Keep it" : "Keep them",
+    danger: true,
+    focusCancel: true,
+  };
+  if (!rowOnly) opts.altLabel = one ? "Keep it" : "Keep them";
+  return opts;
+}
+
+// notHomeDetail: the host's reason for one not-home entry as a row shows it: the entry's detail without the "clone fetch: " lead
+// the CLI's sentence starts with (the page names no command, #426). Text only; "" when there is none. One helper for the desktop and
+// the phone rows and for the Bring home anyway confirm.
+function notHomeDetail(nh) {
+  return typeof (nh && nh.detail) === "string" ? nh.detail.replace(/^clone fetch: /, "") : "";
+}
+
+// notHomeOldHistoryAsk: the askChoice options for bringing one refused branch home anyway (nh, a refused entry the server
+// marked overridable). The host's reason is the entry's detail, text only, without the "clone fetch:" lead the CLI's
+// sentence starts with and its closing full stop (the body adds its own). Cancel has the focus.
+function notHomeOldHistoryAsk(nh) {
+  const b = (nh && nh.branch) || "";
+  const why = notHomeDetail(nh).replace(/\.$/, "");
+  return {
+    title: "Bring box/" + b + " home anyway?",
+    body: "The host refused its history" + (why ? ": " + why : "") + ".",
+    notes: [["Bringing it home imports history the host has not seen, for example commits a host rewrite removed. Review box/" + b + " before any merge or push."]],
+    confirmLabel: "Bring it home",
     danger: true,
     focusCancel: true,
   };
 }
 
-// notHomeFix: the action for nh's reason. Commands are backticked; -base is
-// shown only when the base is not main (an empty base means main).
-function notHomeFix(profile, base, nh, desktop) {
-  const branch = (nh && nh.branch) || "";
-  const pull = "`" + notHomeFetch(profile, base, branch, "") + "`";
+// checkedOutPath: the worktree path in a checked-out entry's detail, "box/<b> is checked out in <path>; not
+// moved" (internal/clone refuseCheckedOut); "" when the detail is not that shape.
+function checkedOutPath(detail) {
+  const m = typeof detail === "string" ? /^box\/\S* is checked out in (.+); not moved$/.exec(detail) : null;
+  return m ? m[1] : "";
+}
+
+// notHomeFix: the action for nh's reason, the same at every width. No reason names a typed command: a not-ff or
+// refused branch has its own button (notHomeAction), every other one that a return can retry has Bring work home now
+// (#426). The too-large, checked-out and name texts are what the person does: neither Bring work home now nor a fetch can move such a branch, and CuliBox does
+// not switch a branch in your repo (that is your work tree). The detail's path is plain text for the caller.
+function notHomeFix(profile, base, nh) {
   switch (nh && nh.reason) {
-    case "off": return pull;
-    case "not-ff": return pull + " overwrites box/" + branch;
-    case "checked-out": return "switch your repo off box/" + branch + "; it comes home at the next exit or " + (desktop ? "start" : "spawn");
+    case "off": return "Use Bring work home now.";
+    case "not-ff": return ""; // the row's reason line says it and its Overwrite button is the action
+    case "too-large": return "Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now.";
+    case "checked-out": {
+      const path = checkedOutPath(nh.detail);
+      return (path ? "Switch the worktree at " + path : "Switch your repo") + " to another branch, then Bring work home now.";
+    }
     case "refused":
-      return "rebase it in the box onto origin/" + (base || "main") + "; or, after checking it, `" + notHomeCommand(profile, base, nh) + "`";
-    case "name": return "rename the branch in the box";
-    default: return 'use "Bring work home now", or ' + pull;
+      return "Rebase it in the box onto origin/" + (base || "main") + (nh.overridable === true ? ", or bring it home anyway after checking it." : ".");
+    case "name": return "Rename the branch in the box: letters, digits and . _ / -, starting with a letter or digit.";
+    default: return "Use Bring work home now."; // deferred, failed, a reason a newer server added: the button is there at both widths
   }
 }
 
@@ -229,6 +285,7 @@ function mergeReasonText(m) {
     case "flagged": return "it has files flagged for review: " + mergePathsText(m);
     case "filter": return "it changes files that use a git filter (such as Git LFS): " + mergePathsText(m);
     case "moved": return x + " moved while it was checked; it is tried again on the next return";
+    case "override": return "it came home over a refusal; review box/" + x + " and merge it by hand";
     case "failed": return (m.attempted ? "git refused: " : "could not merge: ") + (m.detail || "");
     default: return "it was not merged";
   }
@@ -268,6 +325,20 @@ function mergeRefused(m) {
   return !!m && !m.merged && typeof m.reason === "string" && m.reason !== "";
 }
 
+// mergeHomeTarget: where a refused merge's reason has its home (#424): {state, ctx} for openSafetyHome, or null when the reason
+// has no panel of its own. "flagged" opens the flagged files of the project's copy; "guarded", "filter" and "override" (it
+// came home over a refusal, #426) open the review of the refused branch. view is the project (its repo), name the project's name. The branch is the
+// merge result's (a host branch name, so also the box/ branch's): text from a box, data in ctx.
+function mergeHomeTarget(m, name, view) {
+  if (!mergeRefused(m)) return null;
+  const v = view || {};
+  if (m.reason === "flagged") return { state: "flagged", ctx: { sel: workHomeHb("handbackProfileSel")(v) } };
+  if ((m.reason === "guarded" || m.reason === "filter" || m.reason === "override") && typeof m.branch === "string" && m.branch !== "") {
+    return { state: "hostrun", ctx: { profile: name, branch: m.branch, of: typeof v.clone_of === "string" ? v.clone_of : "" } };
+  }
+  return null;
+}
+
 // mergeSig: the announce-once key of a refusal: the profile, the commit it tried and why it was refused, so a repeated
 // refusal of the same tip is news once, and a new tip or a new reason is news again.
 function mergeSig(profile, m) {
@@ -300,8 +371,9 @@ function mergeLastLine(m, fmt) {
 // flagged: not-home state lives on the profile and the sidebar, so a turn that
 // changes nothing never repeats it. A host return (before a Host spawn) adds
 // the files not committed. A merge result (#370) adds its part: the merge, or the refusal, which a caller that has
-// announced it already leaves out (quietMerge).
-function returnToastText(profile, sum, quietMerge) {
+// announced it already leaves out (quietMerge). nhKnown (#424): a Set of the not-home sigs already announced; a set in it is
+// left out of the line (the profile's Branches row is its home), so one set is announced once and a changed set again.
+function returnToastText(profile, sum, quietMerge, nhKnown) {
   if (!sum) return "";
   if (sum.skipped) {
     if (sum.trigger !== "host") return "";
@@ -312,7 +384,9 @@ function returnToastText(profile, sum, quietMerge) {
   const parts = [];
   if (home.length) parts.push(home.join(", ") + " came home");
   const idle = sum.trigger === "idle";
-  if (notHome.length && !idle) parts.push(notHome.length === 1 ? "1 branch not home" : notHome.length + " branches not home");
+  if (notHome.length && !idle && !(nhKnown && nhKnown.has(notHomeSig(profile, { branches: notHome })))) {
+    parts.push(notHomeLabel({ branches: notHome }));
+  }
   if (sum.trigger === "host") {
     const unc = uncommittedLabel(sum.uncommitted, sum.uncommitted_cut);
     if (unc) parts.push(unc);
@@ -334,9 +408,9 @@ function returnToastText(profile, sum, quietMerge) {
 // hostReturnToast: what bringing home the clones of a Host session's repo said,
 // one part per clone that has something to say, "" when none does. Each summary
 // carries its own profile name.
-function hostReturnToast(list) {
+function hostReturnToast(list, nhKnown) {
   if (!Array.isArray(list)) return "";
-  return list.map((sum) => returnToastText(sum && sum.profile, sum)).filter(Boolean).join(" \u00b7 ");
+  return list.map((sum) => returnToastText(sum && sum.profile, sum, false, nhKnown)).filter(Boolean).join(" \u00b7 ");
 }
 
 // returnSig: the dedupe key for one session's last return.
@@ -352,11 +426,11 @@ function notHomeSig(name, st) {
   return name + "@" + list.map((b) => ((b && b.branch) || "") + ":" + ((b && b.reason) || "")).sort().join(",");
 }
 
-// notHomePrefix: the not-home line as the first part of a row's meta or sub-line
-// (a clipped line keeps its start, so the count is what stays readable). Either
-// part may be empty: the other stands alone.
-function notHomePrefix(line, rest) {
-  return line && rest ? line + " \u00b7 " + rest : line || rest || "";
+// notHomeAnnounceSig: the notHomeSig of the not-home set a return announces in its toast (#424), or "" when it announces none:
+// a skipped return says nothing, an idle one omits not-home, and a return with no branches left behind has no set to name.
+function notHomeAnnounceSig(profile, sum) {
+  if (!sum || sum.skipped || sum.trigger === "idle" || notHomeCount({ branches: sum.not_home }) === 0) return "";
+  return notHomeSig(profile, { branches: sum.not_home });
 }
 
 // notHomeHostSigs: the notHomeSig of every clone whose not-home set the Host spawn
@@ -375,43 +449,55 @@ function notHomeHostSigs(list) {
   return out;
 }
 
-// sessionNotHome: the not-home line for a clone session's sidebar row. The
-// session's own latest return speaks when it ran (not skipped); otherwise the
-// profile's last state does. "" for a session that is not a private copy.
-function sessionNotHome(s, profile) {
-  if (!s || !s.clone_of) return "";
+// sessionNotHomeState: the not-home state behind a clone session's row (the shape notHomeLine and notHomeTitle read), or null
+// for a session that is not a private copy. The session's own latest return speaks when it ran (not skipped); otherwise the
+// profile's last state does.
+function sessionNotHomeState(s, profile) {
+  if (!s || !s.clone_of) return null;
   const r = s.return;
-  if (r && !r.skipped) {
-    return notHomeLine({ branches: r.not_home, error: r.error, uncommitted: r.uncommitted, uncommitted_cut: r.uncommitted_cut });
-  }
-  return notHomeLine(profile && profile.not_home);
+  if (r && !r.skipped) return { branches: r.not_home, error: r.error, uncommitted: r.uncommitted, uncommitted_cut: r.uncommitted_cut };
+  return (profile && profile.not_home) || null;
+}
+
+// sessionNotHome: the not-home line for a clone session's sidebar row. "" for a session that is not a private copy.
+function sessionNotHome(s, profile) {
+  return notHomeLine(sessionNotHomeState(s, profile));
 }
 
 // notHomeNews: a toast for each profile whose last return left branches behind
-// and whose sig is not in seen. seen comes back pruned to the profiles that are
+// and whose sig is not in seen (profiles runs in step with toasts: the profile name when the toast carries the
+// not-home count, else ""; merges too: the mergeHomeTarget of a refusal the toast names, else null). seen comes back pruned to the profiles that are
 // still not home, so it cannot grow without bound; the input is not changed.
 function notHomeNews(seen, profiles) {
   const known = new Set(Array.isArray(seen) ? seen : []);
   const toasts = [];
+  const profs = [];
+  const merges = [];
   const next = [];
   for (const p of Array.isArray(profiles) ? profiles : []) {
     if (!p) continue;
     const parts = [];
+    let carries = false;
+    let mergeLink = null;
     if (notHomeCount(p.not_home) > 0) {
       const sig = notHomeSig(p.name, p.not_home);
       next.push(sig);
-      if (!known.has(sig)) parts.push(notHomeLabel(p.not_home));
+      if (!known.has(sig)) { parts.push(notHomeLabel(p.not_home)); carries = true; }
     }
     // A refused merge (#370) is news once per (tip, reason), with or without branches left behind.
     const m = p.not_home && p.not_home.merge;
     if (mergeRefused(m)) {
       const sig = mergeSig(p.name, m);
       next.push(sig);
-      if (!known.has(sig)) parts.push(mergeToastPart(m));
+      if (!known.has(sig)) { parts.push(mergeToastPart(m)); mergeLink = mergeHomeTarget(m, p.name, p); }
     }
-    if (parts.length) toasts.push(p.name + ": " + parts.join(" \u00b7 "));
+    if (parts.length) {
+      toasts.push(p.name + ": " + parts.join(" \u00b7 "));
+      profs.push(carries ? p.name : ""); // the profile whose Branches row the toast's link opens (#424)
+      merges.push(mergeLink); // the review panel a refusal in the toast has its reason in, if it has one (#424)
+    }
   }
-  return { toasts, seen: next };
+  return { toasts, profiles: profs, merges, seen: next };
 }
 
 // returnNews: what one sessions poll means for returns. seen is the array of
@@ -420,11 +506,12 @@ function notHomeNews(seen, profiles) {
 // toasts to show, the PROFILE sigs (notHomeSig of the return's not-home set; none
 // for an idle return, whose toast omits not-home) to mark seen for
 // notHomeNews so the same return is not announced twice, the next seen/cloneIds
-// to keep (links runs in step with toasts: the hand-back record ids each one opens, often none),
+// to keep (links runs in step with toasts: the hand-back record ids each one opens, often none; nhLinks too: the profile
+// whose not-home count the toast carries, else ""; mergeLinks too: the mergeHomeTarget of a refusal the toast names, else null; nhKnown is the Set of not-home sigs already announced, #424),
 // and whether the profile list needs a refresh: a new return landed or
 // a clone session left the list (a kill). seen is pruned to the sessions still
 // listed, so it cannot grow. Inputs are not changed.
-function returnNews(seen, cloneIds, sessions) {
+function returnNews(seen, cloneIds, sessions, nhKnown) {
   const list = Array.isArray(sessions) ? sessions : [];
   const nextClones = list.filter((s) => s && s.clone_of).map((s) => s.id);
   const nextSeen = list.filter((s) => s && s.return).map((s) => returnSig(s.id, s.return.at));
@@ -432,10 +519,13 @@ function returnNews(seen, cloneIds, sessions) {
   // return sigs (and goes with the session), so the same refusal on the next return is silent.
   const refusals = list.filter((s) => s && s.return && mergeRefused(s.return.merge)).map((s) => mergeSig(s.agent, s.return.merge));
   for (const sig of refusals) if (!nextSeen.includes(sig)) nextSeen.push(sig);
-  if (!Array.isArray(seen)) return { toasts: [], links: [], sigs: [], seen: nextSeen, cloneIds: nextClones, refetch: false };
+  if (!Array.isArray(seen)) return { toasts: [], links: [], nhLinks: [], mergeLinks: [], sigs: [], seen: nextSeen, cloneIds: nextClones, refetch: false };
   const known = new Set(seen);
+  const nhSeen = new Set(nhKnown || []);
   const toasts = [];
   const links = [];
+  const nhLinks = [];
+  const mergeLinks = [];
   const sigs = [];
   let fresh = false;
   for (const s of list) {
@@ -443,14 +533,22 @@ function returnNews(seen, cloneIds, sessions) {
     fresh = true;
     const refused = mergeRefused(s.return.merge);
     const msig = refused ? mergeSig(s.agent, s.return.merge) : "";
-    const text = returnToastText(s.agent, s.return, refused && known.has(msig));
+    const text = returnToastText(s.agent, s.return, refused && known.has(msig), nhSeen);
+    const nhSig = notHomeSig(s.agent, { branches: s.return.not_home });
+    const annSig = notHomeAnnounceSig(s.agent, s.return);
+    const nhNew = annSig !== "" && !nhSeen.has(annSig);
     if (text) {
       toasts.push(text);
       links.push(workHomeHb("handbackNoteIds")(s.return.flagged)); // the records the toast opens, if any
+      nhLinks.push(nhNew ? s.agent : ""); // the profile whose Branches row the toast opens, if it carries the count
+      // the review panel for a refusal the toast names (a refusal already announced is left out of the text): the session's own
+      // project and copy, since the profile list is not read here
+      mergeLinks.push(refused && !known.has(msig) ? mergeHomeTarget(s.return.merge, s.agent, { clone_of: s.clone_of }) : null);
     }
+    if (nhNew) nhSeen.add(annSig); // two sessions of one profile with one set in one poll: one toast
     // An idle toast omits not-home, so it must not mark the set seen: the next
     // profile poll announces a set first found by an idle return, once.
-    if (s.return.trigger !== "idle") sigs.push(notHomeSig(s.agent, { branches: s.return.not_home }));
+    if (s.return.trigger !== "idle") sigs.push(nhSig);
     // The merge refusal is in the toast on every trigger, so the profile load must find it seen.
     if (refused) {
       sigs.push(msig);
@@ -459,9 +557,9 @@ function returnNews(seen, cloneIds, sessions) {
   }
   const now = new Set(nextClones);
   const left = (Array.isArray(cloneIds) ? cloneIds : []).some((id) => !now.has(id));
-  return { toasts, links, sigs, seen: nextSeen, cloneIds: nextClones, refetch: fresh || left };
+  return { toasts, links, nhLinks, mergeLinks, sigs, seen: nextSeen, cloneIds: nextClones, refetch: fresh || left };
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeCommand, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, pathBreakParts, pathBreakNodes };
+  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeDetail, notHomeAction, notHomeOverride, notHomeOverrideLabel, notHomeOverrideAsk, notHomeOldHistoryAsk, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, mergeHomeTarget, pathBreakParts, pathBreakNodes };
 }

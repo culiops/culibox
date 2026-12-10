@@ -282,12 +282,31 @@
   #handback-modal .hb-host-more { margin: 0 0 10px; }
   #handback-modal .hb-host-wait, #handback-modal .hb-host-empty, #handback-modal .hb-host-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-host-err { margin: 0 0 10px; font-size: var(--t-sm); color: var(--red); overflow-wrap: anywhere; }
+  /* Changes (#426): the branch's commits and files. A file's path is the same .hb-open button (44px floor); the status word sits beside it. */
+  #handback-modal .hb-changes { min-width: 0; margin: 0 0 12px; }
+  #handback-modal .hb-chg-h { margin: 10px 0 6px; font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
+  #handback-modal .hb-commit, #handback-modal .hb-chg { display: flex; align-items: baseline; gap: 4px 10px; min-width: 0; padding: 4px 10px; border-left: 2px solid var(--line); overflow-wrap: anywhere; }
+  #handback-modal .hb-chg { align-items: center; padding: 0 10px; }
+  #handback-modal .hb-cid { flex: none; font: var(--t-xs)/1.4 var(--font-mono); color: var(--muted); }
+  #handback-modal .hb-csub { flex: 1 1 auto; min-width: 0; font-size: var(--t-sm); color: var(--fg); overflow-wrap: anywhere; }
+  #handback-modal .hb-chg-st { flex: none; width: 7em; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-chg .hb-path { flex: 1 1 auto; min-width: 0; }
+  #handback-modal .hb-chg-empty, #handback-modal .hb-chg-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
   /* The session row's flagged line (a button that reads as a sub-line, in the warning tone; desktop.css draws it for the desktop). The
      kit's `#sessions .drow .sub` keeps one line with an ellipsis; this one wraps, so its whole text can be read, and is the 44px floor tall. */
   #sessions .drow .sub.hb-line {
     display: flex; align-items: center; box-sizing: border-box; width: 100%; min-height: var(--tap); padding: 0; border: 0; background: transparent;
     text-align: left; font-family: inherit; color: var(--warn-fg); white-space: normal; overflow-wrap: anywhere;
   }
+  /* The row's not-home line (#424): the same button-as-sub-line; it wraps so the whole count reads, and is the 44px floor tall. */
+  #sessions .drow .sub.nh-line {
+    display: flex; align-items: center; justify-content: flex-start; box-sizing: border-box; width: 100%; min-height: var(--tap); height: auto; padding: 0; border: 0; background: transparent;
+    text-align: left; font-family: inherit; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); white-space: normal; overflow-wrap: anywhere;
+  }
+  /* The project editor's "N files flagged for your review" button (#346): app.css draws it as a text link with min-height 0, which on the
+     phone left it 17px tall. It keeps that look and gets the 44px floor (the editor's Bring work home now and the merge row's Review are
+     kit .btn-sm buttons, which already take --h-sm = --tap, and nothing in app.css shortens them). */
+  #pf-nothome .pf-flagged { min-height: var(--tap); }
 
   /* --- Task 13: the remaining tap-floor offenders (the sweep of New session, Settings and the viewer menu) --- */
   /* New session: the name and workspace fields are plain inputs (app.css gives them 32px). */

@@ -281,6 +281,53 @@ func (c *cloneReview) File(ctx context.Context, sel web.CloneReviewSel, path str
 	return web.CloneReviewFile{BranchFile: bf, Repo: t.of, Profile: t.profile, Base: base, Tip: web.ShortCommit(tip)}, err
 }
 
+// Changes lists the commits and every changed file of the branch against the
+// base (#426): what the review panel shows first. Bounded by the clone package
+// (200 commits, 2000 files, cut flags set); nothing is cached, it is one log and
+// one diff-tree. A state the user can read (no base branch, a list that could
+// not be made) is the error the way File words it; an unknown branch is not found.
+func (c *cloneReview) Changes(ctx context.Context, sel web.CloneReviewSel) (web.CloneReviewChanges, error) {
+	t, err := c.resolve(sel)
+	if err != nil {
+		return web.CloneReviewChanges{}, err
+	}
+	g, err := c.git(t.of)
+	if err != nil {
+		var unavailable *web.CameHomeUnavailable
+		if errors.As(err, &unavailable) {
+			return web.CloneReviewChanges{}, err
+		}
+		return web.CloneReviewChanges{}, &web.CameHomeUnavailable{Reason: clone.Sanitize(err.Error())}
+	}
+	base, baseSha, err := clone.BaseBranch(ctx, g, t.of)
+	if err != nil {
+		return web.CloneReviewChanges{}, err
+	}
+	if base == "" {
+		return web.CloneReviewChanges{}, &web.CameHomeUnavailable{Reason: errNoBase(t.of)}
+	}
+	tip, err := clone.BoxBranchTip(ctx, g, t.of, t.name)
+	if err != nil {
+		return web.CloneReviewChanges{}, err
+	}
+	if tip == "" {
+		return web.CloneReviewChanges{}, web.ErrCloneReviewNotFound
+	}
+	bc, err := clone.ListBranchChanges(ctx, g, t.of, baseSha, tip)
+	if err != nil {
+		return web.CloneReviewChanges{}, err
+	}
+	out := web.CloneReviewChanges{Base: base, CommitsCut: bc.CommitsCut, FilesCut: bc.FilesCut,
+		Commits: make([]web.CloneChangeCommit, 0, len(bc.Commits)), Files: make([]web.CloneChangeFile, 0, len(bc.Files))}
+	for _, cm := range bc.Commits {
+		out.Commits = append(out.Commits, web.CloneChangeCommit{ID: cm.ID, Subject: cm.Subject})
+	}
+	for _, f := range bc.Files {
+		out.Files = append(out.Files, web.CloneChangeFile{Path: f.Path, Status: f.Status})
+	}
+	return out, nil
+}
+
 // hostFiles is the list for commits base..tip of the repo, from the cache while
 // it is fresh and keyed by both commit ids. The list is made from the commit
 // ids, not the ref names, so a branch that moves while it runs cannot put new

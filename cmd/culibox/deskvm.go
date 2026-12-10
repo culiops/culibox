@@ -11,8 +11,8 @@ import (
 
 // deskShares is the part of the VM folder service Desk uses: *vmShareSvc.
 type deskShares interface {
-	AddWorkspace(typed string) (string, error)
-	Apply() (web.VMApply, error)
+	AddWorkspace(typed, actor string) (string, error)
+	Apply(actor string) (web.VMApply, error)
 }
 
 // errDeskNoShares: the folder service could not be built at boot (see
@@ -67,12 +67,12 @@ func (v *deskVM) LiveFolders(ctx context.Context) ([]string, error) {
 
 // ShareAndApply lists path as a read & write VM folder (nothing is written when
 // a listed folder already covers it) and starts the apply that restarts the VM.
-func (v *deskVM) ShareAndApply(path string) (web.VMApply, error) {
+func (v *deskVM) ShareAndApply(path, actor string) (web.VMApply, error) {
 	if v.shares == nil {
 		return web.VMApply{}, errDeskNoShares
 	}
-	if _, err := v.shares.AddWorkspace(path); err != nil {
+	if _, err := v.shares.AddWorkspace(path, actor); err != nil {
 		return web.VMApply{}, err
 	}
-	return v.shares.Apply()
+	return v.shares.Apply(actor)
 }

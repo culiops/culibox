@@ -39,6 +39,24 @@ type fakeAWSSvc struct {
 	gateExp time.Time
 	gated   []config.AWSConnection
 	onGate  func()
+
+	// The signer lookup behind a denied check: signer is answered, signerErr fails it, signerCalls counts it.
+	signer      string
+	signerErr   error
+	signerCalls []string
+	signerSlow  bool // blocks until the context ends
+}
+
+func (f *fakeAWSSvc) SignerARN(ctx context.Context, profile, region string) (string, error) {
+	f.mu.Lock()
+	f.signerCalls = append(f.signerCalls, profile+"/"+region)
+	slow, arn, err := f.signerSlow, f.signer, f.signerErr
+	f.mu.Unlock()
+	if slow {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return arn, err
 }
 
 func (f *fakeAWSSvc) runGate(c config.AWSConnection) (awsprobe.GateResult, time.Time) {
@@ -1117,5 +1135,76 @@ func TestAWSSavePassRolePrefix(t *testing.T) {
 	}
 	if el := a.fx.file(t).AWSConnections[0].Elevate; el.PassRolePrefix != "lab-" {
 		t.Fatalf("a refused save changed the file: %+v", el)
+	}
+}
+
+// A role that does not trust the signer: the check names who the signer is, so the page can word the request for the
+// admin (#425). Only on assume=denied, only when the lookup answers.
+func TestCheckDeniedNamesTheSigner(t *testing.T) {
+	a := newAWSRoutes(t)
+	at := time.Now()
+	const arn = "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Dev_abc/ann"
+	a.svc.signer = arn
+
+	a.svc.check = awsprobe.Fail(awsprobe.ReasonAssumeDenied, at)
+	_, body, _ := a.call("POST", pathAWS+"/check", checkBody)
+	if body["assume"] != "denied" || body["signer_arn"] != arn {
+		t.Fatalf("denied: %v", body)
+	}
+	if got := a.svc.signerCalls; len(got) != 1 || got[0] != "p/us-east-1" {
+		t.Fatalf("the lookup uses the check's profile and region: %v", got)
+	}
+
+	// The lookup fails: the field is absent, the verdict is unchanged.
+	a.svc.signerErr = errors.New("sts: no credentials")
+	_, body, _ = a.call("POST", pathAWS+"/check", checkBody)
+	if _, has := body["signer_arn"]; has || body["assume"] != "denied" {
+		t.Fatalf("lookup error: %v", body)
+	}
+
+	// An empty answer is no answer.
+	a.svc.signerErr, a.svc.signer = nil, ""
+	_, body, _ = a.call("POST", pathAWS+"/check", checkBody)
+	if _, has := body["signer_arn"]; has {
+		t.Fatalf("empty ARN: %v", body)
+	}
+
+	// Never looked up for any other verdict.
+	a.svc.signer = arn
+	n := len(a.svc.signerCalls)
+	for _, res := range []awsprobe.Result{
+		{State: awsprobe.NoneFound},
+		{State: awsprobe.Writes, Actions: []string{"s3:PutObject"}},
+		awsprobe.Fail(awsprobe.ReasonSSOExpired, at),
+		awsprobe.Fail(awsprobe.ReasonTimeout, at),
+		awsprobe.Fail(awsprobe.ReasonError, at),
+		awsprobe.Fail(awsprobe.ReasonSimulateDenied, at),
+	} {
+		a.svc.check = res
+		_, body, _ = a.call("POST", pathAWS+"/check", checkBody)
+		if _, has := body["signer_arn"]; has {
+			t.Errorf("%s: signer_arn sent: %v", res.Reason, body)
+		}
+	}
+	if len(a.svc.signerCalls) != n {
+		t.Fatalf("the signer was looked up for a verdict that is not denied: %v", a.svc.signerCalls[n:])
+	}
+}
+
+// A lookup that hangs is cut at its own bound and the check still answers.
+func TestCheckSignerLookupIsBounded(t *testing.T) {
+	old := signerLookupTimeout
+	signerLookupTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { signerLookupTimeout = old })
+	a := newAWSRoutes(t)
+	a.svc.check = awsprobe.Fail(awsprobe.ReasonAssumeDenied, time.Now())
+	a.svc.signerSlow = true
+	start := time.Now()
+	_, body, _ := a.call("POST", pathAWS+"/check", checkBody)
+	if _, has := body["signer_arn"]; has || body["assume"] != "denied" {
+		t.Fatalf("%v", body)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("the check waited %v for the lookup", time.Since(start))
 	}
 }

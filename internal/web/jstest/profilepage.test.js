@@ -144,7 +144,7 @@ function page(over) {
     profiles: PROFILES.slice(), profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: OPTION_DEFS,
     accountsCache: [{ name: "work" }], acctChoices: ACCT.acctChoices, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
-    withPending: PENDING.withPending, branchGets: [], branches: { repo: "/r", base: "main", branches: [], on_base: [] }, toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [],
+    withPending: PENDING.withPending, vmChecks: [], branchGets: [], bringPosts: [], choices: [], branches: { repo: "/r", base: "main", branches: [], on_base: [] }, toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [],
     awscEntries: [{ name: "prod-read", prod: true, write_capable: true, account_id: "222222222222", region: "eu-west-1" }, { name: "staging-read", account_id: "111111111111", region: "eu-west-1" }],
     stEntries: [{ name: "grafana-prod", prod: true, env: ["GRAFANA_SERVICE_ACCOUNT_TOKEN"], hosts: [{ host: "grafana.acme.example.com", port: 443 }] }],
     pfCredsView: { store: { initialized: true, locked: false }, aws: [] },
@@ -161,6 +161,8 @@ function page(over) {
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/branches$/.test(p)) { box.branchGets.push(p); if (box.branchesFail) throw box.branchesFail; return box.branches; }
       // The folder check (the Folder block's "· git repo"): the test's own answer, null unless it gives one, and not a call these tests count.
       if (method === "GET" && p.startsWith("/api/workspace/check?")) { box.wsCheckGets.push(p); return box.wsCheck ? box.wsCheck(p) : null; }
+      // The box VM's answer for a readable path (#428): the test's own, an error when it gives none, and not a call these tests count.
+      if (method === "GET" && p.startsWith("/api/vm-folders/check?")) { box.vmChecks.push(decodeURIComponent(p.split("path=")[1])); if (!box.vmCheck) throw new Error("no check"); return box.vmCheck(decodeURIComponent(p.split("path=")[1])); }
       // The copy location's free-space estimate (the box VM's #383 answer): the test's own, and not a call these tests count.
       if (method === "POST" && p === "/api/clone/estimate") { box.estimates.push(JSON.parse(opt.body)); return box.estimateReply || {}; }
       // What the project's box reached (keephosts.js): the test's own answer (none to keep by default), and not a call these tests count.
@@ -168,6 +170,11 @@ function page(over) {
         box.keepPosts.push({ path: p, body: JSON.parse(opt.body) });
         if (box.keepFail) throw box.keepFail;
         return box.keepReply;
+      }
+      // A not-home row's own button (#426): the body it sent, and the test's own refusal.
+      if (method === "POST" && /^\/api\/profiles\/[^/]+\/bring-home$/.test(p) && (box.bringFail || (opt && opt.body))) {
+        box.bringPosts.push(opt && opt.body ? JSON.parse(opt.body) : null);
+        if (box.bringFail) throw box.bringFail;
       }
       calls.push(method + " " + p);
       if (box.apiFail) throw box.apiFail;
@@ -207,6 +214,8 @@ function page(over) {
     },
     openSettings: (tab) => { calls.push("openSettings:" + tab); },
     loadProfiles: async () => { calls.push("loadProfiles"); box.profiles = box.profiles.filter((p) => !box.gone || p.name !== box.gone); return true; },
+    refreshProfilesQuiet: async () => { calls.push("GET /api/profiles"); },
+    askChoice: async (o) => { box.choices.push(o); return box.choiceAnswer || "confirm"; },
     askConfirm: async (o) => { calls.push("confirm:" + o.title + ":" + (o.danger ? "danger" : "")); box.asked.push(o); return box.confirmAnswer !== false; },
     openSpawnDialog: (n) => { calls.push("spawn:" + n); },
     setDialogError: (id, m) => { calls.push("error:" + m); },
@@ -217,11 +226,11 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "tier.js", "profileform.js", "tierpick.js", "copydialog.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
+  for (const f of ["icons.js", "iconmap.js", "svgicon.js", "kitmenu.js", "fsops.js", "handbackmodel.js", "workhome.js", "workmode.js", "sessionrow.js", "spawnpreview.js", "spawnform.js", "boxlogin.js", "tier.js", "profileform.js", "tierpick.js", "copydialog.js", "vmfolders.js", "importsmodel.js", "envrows.js", "profileview.js", "profileedit.js", "settingshead.js"]) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   return { box, els, calls, doc, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 
@@ -769,7 +778,8 @@ test("a private copy shows its branches that did not come home in the Workspace 
   assert.strictEqual(byCls(ws, "pfv-nh-chip")[0].getAttribute("title").split("\n").length, 2, "the chip's title is notHomeTitle");
   assert.strictEqual(byCls(ws, "pfv-nh-row").length, 2);
   assert.deepStrictEqual(texts(ws, "pfv-nh-why")[0], "box/fix-drift on the host has commits this branch lacks");
-  assert.match(texts(ws, "pfv-nh-fix")[0], /overwrites box\/fix-drift$/);
+  assert.deepStrictEqual(texts(ws, "pfv-nh-fix"), ["Switch your repo to another branch, then Bring work home now."], "the not-ff row has a button, not a fix line");
+  assert.deepStrictEqual(texts(ws, "pfv-nh-own"), ["Overwrite box/fix-drift\u2026"]);
 });
 
 // A private copy's page, drawn: the profile row carries clone_of and not_home; the document is the minimal one.
@@ -808,32 +818,91 @@ test("U5: a refused Bring work home says why, as an error toast", async () => {
   assert.deepStrictEqual(t.box.toasts, [["Bring work home failed: already bringing this profile's work home", "error"]]);
 });
 
-test("U5: a not-ff row beside plain ones keeps its Copy command, and the one button is still drawn", async () => {
+test("U5: a not-ff row beside plain ones has its own Overwrite button, and the one button is still drawn (#426)", async () => {
   const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "a", reason: "off" }, { branch: "b", reason: "deferred" }, { branch: "c", reason: "not-ff" }] });
   assert.strictEqual(byText(ws, "button", BRING).length, 1, "the return only fast-forwards, so it cannot overwrite box/c");
   const rows = byCls(ws, "pfv-nh-row");
   assert.strictEqual(rows.length, 3);
-  assert.deepStrictEqual(rows.map((r) => texts(r, "pfv-nh-fix").length), [0, 0, 1]);
-  assert.match(texts(rows[2], "pfv-nh-fix")[0], /overwrites box\/c$/);
-  const copy = byText(rows[2], "button", "Copy command");
-  assert.strictEqual(copy.length, 1);
-  await copy[0].click();
-  assert.deepStrictEqual(t.box.copied, ["culibox clone fetch gitops-clone c"]);
-  assert.deepStrictEqual(t.box.toasts, [["Command copied", ""]]);
-  assert.strictEqual(byText(ws, "button", "Copy command").length, 1, "only the override row has a copy button");
+  assert.deepStrictEqual(rows.map((r) => texts(r, "pfv-nh-fix").length), [0, 0, 0], "no typed command anywhere");
+  assert.strictEqual(byText(ws, "button", "Copy command").length, 0);
+  const own = byText(rows[2], "button", "Overwrite box/c\u2026");
+  assert.strictEqual(own.length, 1);
+  assert.ok(hasCls("btn")(own[0]) && hasCls("btn-sm")(own[0]) && hasCls("pfv-nh-own")(own[0]));
+  assert.strictEqual(byCls(ws, "pfv-nh-own").length, 1, "only the not-ff row has one");
+  assert.ok(!/culibox clone fetch|allow-old-history/.test(ws.textContent), "the page shows no typed command or flag");
 });
 
-test("U5: a branch over the size cap has plain text and neither button nor command", async () => {
+test("#426: Overwrite asks once with Cancel focused, then posts that one branch with the word overwrite and says what Bring work home now says", async () => {
+  const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "<i>x", reason: "not-ff" }] });
+  const own = byText(ws, "button", "Overwrite box/<i>x\u2026")[0];
+  assert.ok(own, "the branch is in the label as text");
+  assert.ok(ws.all((n) => n.tag === "i").length === 0, "no element made from the name");
+  t.calls.length = 0;
+  await own.click();
+  assert.strictEqual(t.box.choices.length, 1);
+  const ask = t.box.choices[0];
+  assert.deepStrictEqual([ask.title, ask.confirmLabel, ask.danger, ask.focusCancel, "altLabel" in ask], ["Overwrite box/<i>x?", "Overwrite", true, true, false]);
+  assert.deepStrictEqual(t.box.bringPosts, [{ branch: "<i>x", override: "overwrite" }]);
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("POST ")), ["POST /api/profiles/gitops-clone/bring-home"]);
+  assert.deepStrictEqual(t.box.toasts, [["Bringing work home\u2026", ""]]);
+  assert.strictEqual(t.box.branchGets.length, 2, "the list is read again after the return started");
+});
+
+test("#426: Cancel in the confirm sends nothing", async () => {
+  const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "c", reason: "not-ff" }, { branch: "r", reason: "refused", overridable: true }] });
+  t.box.choiceAnswer = "cancel";
+  for (const b of byCls(ws, "pfv-nh-own")) await b.click();
+  assert.strictEqual(t.box.choices.length, 2);
+  assert.deepStrictEqual(t.box.bringPosts, []);
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("POST ")), []);
+  assert.deepStrictEqual(t.box.toasts, []);
+});
+
+test("#426: a refusal the flag can override has Bring home anyway, one line of words and no flag; one it cannot has neither", async () => {
+  const detail = "clone fetch: refusing r: it carries commit abc123 that /w had but no branch there reaches any more (history rewritten away, or a branch you deleted). In the box: git rebase origin/main.";
+  const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "r", reason: "refused", overridable: true, detail }, { branch: "q", reason: "refused", detail: "clone fetch: refusing q: no shared history" }] });
+  const rows = byCls(ws, "pfv-nh-row");
+  assert.deepStrictEqual(texts(rows[0], "pfv-nh-fix"), ["Rebase it in the box onto origin/main, or bring it home anyway after checking it."]);
+  assert.deepStrictEqual(texts(rows[1], "pfv-nh-fix"), ["Rebase it in the box onto origin/main."]);
+  assert.deepStrictEqual(rows.map((r) => byCls(r, "pfv-nh-own").map((b) => b.textContent)), [["Bring home anyway\u2026"], []]);
+  assert.strictEqual(byText(ws, "button", BRING).length, 0, "nothing a plain return could bring");
+  assert.strictEqual(byText(ws, "button", "Copy command").length, 0);
+  assert.ok(!/allow-old-history|culibox clone fetch/.test(ws.textContent));
+  await byCls(rows[0], "pfv-nh-own")[0].click();
+  const ask = t.box.choices[0];
+  assert.deepStrictEqual([ask.title, ask.confirmLabel, ask.danger, ask.focusCancel], ["Bring box/r home anyway?", "Bring it home", true, true]);
+  assert.ok(ask.body.startsWith("The host refused its history: refusing r: it carries commit abc123"), ask.body);
+  assert.deepStrictEqual(t.box.bringPosts, [{ branch: "r", override: "old-history" }]);
+});
+
+test("#426: a stale answer says the list changed, reads the profile and the list again, and shows no failure", async () => {
+  const { t, ws } = await cloneShow({ base: "main", branches: [{ branch: "c", reason: "not-ff" }] });
+  t.box.bringFail = Object.assign(new Error("box/c is no longer not-ff; the list is up to date now"), { status: 409, code: "stale" });
+  const before = t.box.branchGets.length;
+  t.calls.length = 0;
+  await byCls(ws, "pfv-nh-own")[0].click();
+  assert.deepStrictEqual(t.box.toasts, [["The list changed; it is up to date now.", ""]]);
+  assert.strictEqual(t.box.branchGets.length, before + 1, "the list is read again");
+  assert.ok(t.calls.includes("GET /api/profiles"), "the profile list is read again: " + t.calls.join(" | "));
+  // Any other refusal is an error toast.
+  t.box.toasts.length = 0;
+  t.box.bringFail = Object.assign(new Error("already bringing this profile's work home"), { status: 409, code: "busy" });
+  await byCls(t.els["pfv-in"], "pfv-nh-own")[0].click();
+  assert.deepStrictEqual(t.box.toasts, [["Bring work home failed: already bringing this profile's work home", "error"]]);
+});
+
+test("U5: a branch over the size cap has plain text, the one Bring work home now its text points at, and no command", async () => {
   const { ws } = await cloneShow({ base: "main", branches: [{ branch: "t", reason: "too-large" }] });
+  assert.strictEqual(byText(ws, "button", BRING).length, 1);
+  assert.strictEqual(byText(ws, "button", "Copy command").length, 0);
+  assert.deepStrictEqual(texts(ws, "pfv-nh-fix"), ["Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now."]);
+});
+
+test("U5: an overridable refusal that is the only thing not home has its own button and no Bring work home now (#426)", async () => {
+  const { ws } = await cloneShow({ base: "dev", branches: [{ branch: "r", reason: "refused", overridable: true }] });
   assert.strictEqual(byText(ws, "button", BRING).length, 0);
   assert.strictEqual(byText(ws, "button", "Copy command").length, 0);
-  assert.deepStrictEqual(texts(ws, "pfv-nh-fix"), ["Too large to bring home (over 512 MiB). Make the branch smaller in the box, then try again."]);
-});
-
-test("U5: an override that is the only thing not home keeps its command with Copy, and no button", async () => {
-  const { ws } = await cloneShow({ base: "dev", branches: [{ branch: "r", reason: "refused" }] });
-  assert.strictEqual(byText(ws, "button", BRING).length, 0);
-  assert.strictEqual(byText(ws, "button", "Copy command").length, 1);
+  assert.strictEqual(byText(ws, "button", "Bring home anyway\u2026").length, 1);
 });
 
 test("U5: a private copy has the tabs Settings · Came home (N); the Came home tab holds Came home then Kept from boxes, from GET .../branches", async () => {
@@ -859,10 +928,10 @@ test("U5: a private copy has the tabs Settings · Came home (N); the Came home t
   assert.deepStrictEqual(texts(sec, "pfv-sheet-h"), ["Came home"]);
   assert.deepStrictEqual(texts(sec, "pfv-came-name"), ["box/feat"]);
   assert.deepStrictEqual(texts(sec, "pfv-came-meta"), ["2 commits not on main"]);
-  assert.deepStrictEqual(texts(sec, "pfv-came-flag"), ["1 file flagged"]);
+  assert.deepStrictEqual(texts(sec, "pfv-came-flag"), ["1 file flagged for your review"]);
   const opened = [];
   t.box.openHandback = (sel) => opened.push(sel);
-  byText(sec, "button", "Review")[0].click();
+  byText(sec, "button", "Review flags")[0].click();
   assert.deepStrictEqual(opened, ["r1"]);
   byText(sec, "button", "Copy review command")[0].click();
   assert.deepStrictEqual(byText(sec, "button", "Delete 1…").length, 1, "the merged line has its Delete button");
@@ -1837,6 +1906,71 @@ test("the copy location says when the box VM cannot give a box that folder (#383
   await settle();
   const okRow = byCls(blockOf(ok, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Copy location");
   assert.deepStrictEqual(texts(okRow, "pfv-asub"), []);
+});
+
+// #424: the box VM line is said by vmNotSharedText and carries "Share this folder…" (a Mac only), from "settings", in More settings'
+// Copy location row and under the field in edit. The link sits after the sentence, never inside it.
+test("the copy location's box VM line has a Share this folder… link in More settings and under the field in edit; none off a Mac", async () => {
+  const vm = { ok: false, state: "not_shared", folder: "/srv/<clones>" };
+  const mk = async (on) => {
+    const t = clonePage({ estimateReply: { free_bytes: 1, enough: true, vm } });
+    if (on) t.box.vmFoldersOn = true;
+    t.box.docs["gitops-clone"] = Object.assign({}, CLONE_DOC, { default_cwd: "/srv/<clones>/k8s-gitops" });
+    t.box.profiles = t.box.profiles.map((p) => (p.name === "gitops-clone" ? Object.assign({}, p, { default_cwd: "/srv/<clones>/k8s-gitops" }) : p));
+    t.box.openVMFoldersAdd = (...a) => t.calls.push(["add", ...a]); // the script declared the real one over the stub
+    await t.box.pfvShow("gitops-clone");
+    clickBtn(blockOf(t, "more"), "Show");
+    await settle();
+    return t;
+  };
+  const t = await mk(true);
+  const row = byCls(blockOf(t, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Copy location");
+  const line = t.run("cdVMLine")(vm);
+  assert.ok(line.startsWith(t.run("vmNotSharedText")("/srv/<clones>", "not_shared")), "the one source's words");
+  assert.ok(texts(row, "pfv-asub").includes(line), "the sentence alone in its span");
+  const btns = byText(row, "button", "Share this folder…");
+  assert.strictEqual(btns.length, 1);
+  btns[0].click();
+  await settle();
+  assert.deepStrictEqual(t.calls.filter((c) => Array.isArray(c)), [["add", "/srv/<clones>", "rw", "settings"]]);
+  assert.ok(t.calls.includes("openSettings:vmfolders"), "Settings is opened by the opener itself, whatever state #vmfolders was left in");
+  // under the field in edit
+  t.calls.length = 0;
+  edit(t, "more");
+  await settle();
+  const under = byText(blockOf(t, "more"), "button", "Share this folder…");
+  assert.strictEqual(under.length, 1, "one link under the field, redrawn not stacked");
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-vmline").filter(Boolean), [line]);
+  under[0].click();
+  await settle();
+  assert.deepStrictEqual(t.calls.filter((c) => Array.isArray(c)), [["add", "/srv/<clones>", "rw", "settings"]]);
+  // off a Mac: the sentence stays, no link
+  const off = await mk(false);
+  const offRow = byCls(blockOf(off, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Copy location");
+  assert.ok(texts(offRow, "pfv-asub").includes(line));
+  assert.strictEqual(byText(blockOf(off, "more"), "button", "Share this folder…").length, 0);
+});
+
+// #424 host review: a copy location inside a read-only VM folder gets its sentence ("Pick a location outside it") and no button, in
+// More settings and under the field in edit: the button would open an add card that switches the user's read-only share to read & write.
+test("the copy location's box VM line for a read-only folder has no Share this folder… button, in More settings or in edit", async () => {
+  const vm = { ok: false, state: "read_only", folder: "/srv/clones" };
+  const t = clonePage({ estimateReply: { free_bytes: 1, enough: true, vm } });
+  t.box.vmFoldersOn = true;
+  t.box.docs["gitops-clone"] = Object.assign({}, CLONE_DOC, { default_cwd: "/srv/clones/k8s-gitops" });
+  t.box.profiles = t.box.profiles.map((p) => (p.name === "gitops-clone" ? Object.assign({}, p, { default_cwd: "/srv/clones/k8s-gitops" }) : p));
+  t.box.openVMFoldersAdd = (...a) => t.calls.push(["add", ...a]);
+  await t.box.pfvShow("gitops-clone");
+  clickBtn(blockOf(t, "more"), "Show");
+  await settle();
+  const line = t.run("cdVMLine")(vm);
+  const row = byCls(blockOf(t, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Copy location");
+  assert.ok(texts(row, "pfv-asub").includes(line), "the sentence stays");
+  assert.strictEqual(byText(row, "button", "Share this folder…").length, 0, "no button in More settings");
+  edit(t, "more");
+  await settle();
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-vmline").filter(Boolean), [line], "the sentence under the field");
+  assert.strictEqual(byText(blockOf(t, "more"), "button", "Share this folder…").length, 0, "no button under the field");
 });
 
 test("Desk (#397): its folder is fixed (read-only in Folder, no private-copy part in More), its credentials too (Access draws folders and websites only)", async () => {
@@ -3199,6 +3333,187 @@ test("pfvAllowHost: the host is a value of the input, never markup", async () =>
   const t = cloudPage();
   await t.box.pfvAllowHost("aws-ops", "<img src=x onerror=alert(1)>.example.com");
   assert.strictEqual(field(t, "domain:2").value, "<img src=x onerror=alert(1)>.example.com");
+  assert.strictEqual(t.els["pfv-in"].all((n) => n.tag === "img").length, 0);
+});
+
+// --- #428: pfvAddFolder, the VM folders page's "Use in a project…" --------------------------------------------------------
+
+test("pfvAddFolder opens Settings on the project's Also reachable with the path in a new unsaved Folder row; nothing is saved until Save", async () => {
+  const t = cloudPage();
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "added");
+  assert.deepStrictEqual(t.calls.filter((c) => c.startsWith("openSettings")), ["openSettings:manage"]);
+  assert.strictEqual(t.run("pfvState").name, "aws-ops");
+  assert.strictEqual(t.run("pfvState").openBlock, "access");
+  const folders = rowsOf(t, "access").filter((r) => texts(r, "pfv-k")[0] === "Folder");
+  assert.strictEqual(folders.length, 2, "the one it has and the new one");
+  const at = field(t, "folder:1");
+  assert.strictEqual(at.value, "/Users/me/notes");
+  assert.strictEqual(Node.focused, at, "the new row has the keyboard");
+  assert.strictEqual(unsavedNote(t).hidden, false, "a filled row is a pending change");
+  assert.strictEqual(t.box.puts.length, 0, "nothing is saved by opening it");
+  assert.strictEqual(await saveBlock(t, "access"), true);
+  assert.deepStrictEqual(t.box.puts[0].context_paths, ["/home/you/other-repo/docs", "/Users/me/notes"]);
+});
+
+test("pfvAddFolder from another project shows the asked one first", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("infra-terraform");
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "added");
+  assert.strictEqual(t.run("pfvState").name, "aws-ops");
+  assert.strictEqual(field(t, "folder:1").value, "/Users/me/notes");
+});
+
+test("pfvAddFolder is refused, and nothing is overwritten, while a block holds unsaved changes", async () => {
+  const t = cloudPage();
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  byText(rowFor(t, "access", "AWS", "staging-read"), "button", "Remove")[0].click();
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "refused");
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), ["access"], "the other block was not replaced");
+  assert.ok(rowFor(t, "access", "AWS", "staging-read").className.includes("pfv-removed"), "the pending removal is still there");
+  assert.strictEqual(t.run("pfvState").edits.access.nudge, true, "the page's own refusal shows");
+  const u = cloudPage();
+  await u.box.pfvShow("aws-ops");
+  clickBtn(blockOf(u, "access"), "+ Add access");
+  optBtn(u, "access", "Folder").click();
+  field(u, "folder:1").value = "/typed/by/hand"; field(u, "folder:1").oninput();
+  assert.strictEqual(await u.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "refused");
+  assert.strictEqual(field(u, "folder:1").value, "/typed/by/hand", "the edit is kept");
+  assert.strictEqual(field(u, "folder:2"), undefined, "no row added");
+  assert.strictEqual(u.box.puts.length, 0);
+});
+
+test("pfvAddFolder: a path the project already lists adds no second row; a project that cannot be edited is refused", async () => {
+  const t = cloudPage();
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/home/you/other-repo/docs"), "present");
+  assert.strictEqual(t.run("pfvState").openBlock, "access");
+  assert.strictEqual(field(t, "folder:1"), undefined);
+  assert.strictEqual(unsavedNote(t).hidden, true);
+  const r = cloudPage();
+  assert.strictEqual(await r.box.pfvAddFolder("claude", "/Users/me/notes"), "refused", "the built-in project is read-only");
+  assert.strictEqual(r.box.puts.length, 0);
+  assert.strictEqual(await r.box.pfvAddFolder("", "/Users/me/notes"), "refused");
+  assert.strictEqual(await r.box.pfvAddFolder("aws-ops", "  "), "refused");
+});
+
+test("pfvAddFolder: the path is a value of the input, never markup", async () => {
+  const t = cloudPage();
+  await t.box.pfvAddFolder("aws-ops", "/Users/me/<img src=x onerror=alert(1)>");
+  assert.strictEqual(field(t, "folder:1").value, "/Users/me/<img src=x onerror=alert(1)>");
+  assert.strictEqual(t.els["pfv-in"].all((n) => n.tag === "img").length, 0);
+});
+
+// --- #428: a readable path the box VM cannot see says so under its row ----------------------------------------------------------
+
+// A page on a Mac whose VM answers per path; the timers are the test's (the 400 ms pause after an edit).
+function vmPage(answers, over) {
+  const timers = [];
+  const t = cloudPage(Object.assign({
+    vmFoldersOn: true,
+    vmCheck: (p) => (answers[p] instanceof Error ? (() => { throw answers[p]; })() : answers[p] || { state: "shared", read_only: false }),
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].gone = true; },
+  }, over));
+  t.timers = timers;
+  t.pause = async () => { for (const x of timers.splice(0)) if (!x.gone) await x.fn(); await settle(); await settle(); };
+  // The link's home is safetyhome.js's (its own tests); here it is what the link was asked to open.
+  t.links = t.box.__links = [];
+  t.run("openSafetyHome = async (state, ctx) => { __links.push([state, ctx]); return true; }");
+  return t;
+}
+const vmLines = (t) => byCls(blockOf(t, "access"), "vmrp-line");
+const DOCS_PATH = "/home/you/other-repo/docs";
+
+test("a stored readable path the VM cannot see: the #424 sentence and Share this folder… under its row, read only", async () => {
+  const t = vmPage({ [DOCS_PATH]: { state: "not_shared", read_only: false } });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  const row = rowFor(t, "access", "Folder", DOCS_PATH);
+  assert.deepStrictEqual(byCls(row, "vmrp-line").map((l) => l.textContent), [DOCS_PATH + " is not shared with the box VM, so a box can’t read it.Share this folder…"]);
+  byText(row, "button", "Share this folder…")[0].click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.links)), [["vmfolder", { path: DOCS_PATH, mode: "ro", from: "settings" }]]);
+});
+
+test("a stored readable path that is pending: the pending sentence, and the link opens the list with no add card", async () => {
+  const t = vmPage({ [DOCS_PATH]: { state: "pending", read_only: false } });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  assert.deepStrictEqual(vmLines(t).map((l) => byCls(l, "vmrp-t")[0].textContent), [DOCS_PATH + " was added to the box VM folders but not applied yet, so a box can’t read it."]);
+  byText(vmLines(t)[0], "button", "Open VM folders")[0].click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.links)), [["vmfolder", { path: "", from: "settings" }]]);
+});
+
+test("a readable path the VM sees draws no line; neither does a Linux page, and Linux asks nothing", async () => {
+  const t = vmPage({});
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  assert.deepStrictEqual(t.box.vmChecks, [DOCS_PATH], "asked once");
+  assert.strictEqual(vmLines(t).length, 0);
+  const l = vmPage({ [DOCS_PATH]: { state: "not_shared" } }, { vmFoldersOn: false });
+  await l.box.pfvShow("aws-ops");
+  edit(l, "access");
+  await settle();
+  assert.deepStrictEqual(l.box.vmChecks, []);
+  assert.strictEqual(vmLines(l).length, 0);
+});
+
+test("a check that fails draws nothing, no error and does not stop the form", async () => {
+  const t = vmPage({ [DOCS_PATH]: new Error("VM busy") });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  assert.strictEqual(vmLines(t).length, 0);
+  assert.deepStrictEqual(byCls(blockOf(t, "access"), "pfv-ferr").map((n) => n.textContent), []);
+  assert.deepStrictEqual(t.box.toasts, []);
+  assert.ok(rowFor(t, "access", "Folder", DOCS_PATH), "the row is still drawn");
+});
+
+test("a folder being added: asked 400 ms after the last keystroke, not before; the old line goes at once; a relative path is not asked", async () => {
+  const NEW = "/Users/me/notes";
+  const t = vmPage({ [NEW]: { state: "not_shared" } });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  clickBtn(blockOf(t, "access"), "+ Add access");
+  optBtn(t, "access", "Folder").click();
+  await t.pause();
+  t.box.vmChecks.length = 0;
+  const type = (v) => { field(t, "folder:1").value = v; field(t, "folder:1").oninput(); };
+  type("/Users/me/not");
+  type(NEW);
+  assert.deepStrictEqual(t.timers.map((x) => x.ms), [400, 400]);
+  assert.deepStrictEqual(t.box.vmChecks, [], "nothing asked while typing");
+  await t.pause();
+  assert.deepStrictEqual(t.box.vmChecks, [NEW], "only the last text is asked");
+  assert.deepStrictEqual(vmLines(t).map((l) => byCls(l, "vmrp-t")[0].textContent), [NEW + " is not shared with the box VM, so a box can’t read it."]);
+  type(NEW + "x");
+  assert.strictEqual(vmLines(t).length, 0, "the line was for other text");
+  type("relative/dir");
+  await t.pause();
+  assert.deepStrictEqual(t.box.vmChecks, [NEW], "a relative path is never asked");
+  type(NEW);
+  await t.pause();
+  assert.deepStrictEqual(t.box.vmChecks, [NEW], "the same path again comes from the cache");
+  assert.strictEqual(vmLines(t).length, 1);
+});
+
+test("a folder added from the VM folders page (Use in a project…) is checked when its row is drawn", async () => {
+  const t = vmPage({ "/Users/me/notes": { state: "not_shared" } });
+  assert.strictEqual(await t.box.pfvAddFolder("aws-ops", "/Users/me/notes"), "added");
+  await t.pause();
+  assert.deepStrictEqual(vmLines(t).map((l) => byCls(l, "vmrp-t")[0].textContent), ["/Users/me/notes is not shared with the box VM, so a box can’t read it."]);
+});
+
+test("a readable path with markup is drawn as text in the line", async () => {
+  const bad = "/Users/me/<img src=x onerror=alert(1)>";
+  const t = vmPage({ [bad]: { state: "not_shared" } }, {});
+  t.box.docs["aws-ops"] = Object.assign({}, CLOUD_DOC, { context_paths: [bad] });
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  await settle();
+  assert.deepStrictEqual(vmLines(t).map((l) => byCls(l, "vmrp-t")[0].textContent), [bad + " is not shared with the box VM, so a box can’t read it."]);
   assert.strictEqual(t.els["pfv-in"].all((n) => n.tag === "img").length, 0);
 });
 
@@ -8742,4 +9057,38 @@ test("F12: the phone editor's websites field is labelled in website words", () =
   const m = /<label class="flab" for="pf-egress-allow">([^<]*)<\/label>/.exec(html);
   assert.ok(m, "the phone editor's websites label");
   assert.strictEqual(m[1], "Extra websites this box may reach (one per line, exact or *.suffix)");
+});
+
+// #424: a refused merge's Merge row has a Review link to the panel its reason is in.
+test("the Settings Merge row of a refused merge draws Review, which opens the flagged files or the host-run files of that branch", async () => {
+  for (const [reason, state, want] of [["flagged", "flagged", { cloneOf: "/home/you/work/k8s-gitops" }], ["guarded", "hostrun", { profile: "gitops-clone", branch: "main", of: "/home/you/work/k8s-gitops" }], ["filter", "hostrun", { profile: "gitops-clone", branch: "main", of: "/home/you/work/k8s-gitops" }]]) {
+    const merge = { at: "2026-12-09T10:00:00Z", branch: "main", to: "c1", reason, paths: ["a/<b>.sh"], merged: false };
+    const prof = view("gitops-clone", { default_cwd: "/home/you/box-clones/k8s-gitops", clone_of: "/home/you/work/k8s-gitops", auto_return: true, merge_home: true, not_home: { at: "2026-12-09T10:00:00Z", merge } });
+    const t = page({ profiles: [prof] });
+    const opened = [];
+    t.box.openHandback = (sel) => opened.push(sel);
+    const real = t.box.api;
+    t.box.api = async (p, o) => (p === "/api/profiles/gitops-clone" ? { name: "gitops-clone", bin: "claude", runtime: "box" } : real(p, o));
+    await t.box.pfvShow("gitops-clone");
+    const ws = byCls(t.els["pfv-in"], "pfv-block").find((b) => b.dataset.block === "folder");
+    const links = byCls(ws, "safety-home").filter((b) => b.textContent === "Review");
+    assert.strictEqual(links.length, 1, reason);
+    assert.match(links[0].className, /\bbtn-ghost\b/);
+    assert.match(links[0].className, /\bpfv-merge-home\b/);
+    links[0].click();
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(opened)), [want], reason);
+    assert.ok(byCls(ws, "pfv-rsub").some((n) => n.textContent.includes("a/<b>.sh")), "the path stays text in the sub-line");
+  }
+});
+
+test("the Settings Merge row has no Review for a merge that happened or a refusal with no panel of its own", async () => {
+  for (const merge of [{ at: "t", branch: "main", merged: true, commits: 1, files: 1 }, { at: "t", branch: "main", to: "c1", reason: "dirty", merged: false }]) {
+    const prof = view("gitops-clone", { default_cwd: "/home/you/box-clones/k8s-gitops", clone_of: "/home/you/work/k8s-gitops", auto_return: true, merge_home: true, not_home: { at: "t", merge } });
+    const t = page({ profiles: [prof] });
+    const real = t.box.api;
+    t.box.api = async (p, o) => (p === "/api/profiles/gitops-clone" ? { name: "gitops-clone", bin: "claude", runtime: "box" } : real(p, o));
+    await t.box.pfvShow("gitops-clone");
+    const ws = byCls(t.els["pfv-in"], "pfv-block").find((b) => b.dataset.block === "folder");
+    assert.strictEqual(byCls(ws, "safety-home").length, 0);
+  }
 });

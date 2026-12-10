@@ -90,6 +90,16 @@ type ReturnRequest struct {
 	// MergeAudit writes the audit row MergeHome needs before it moves the host's
 	// checked-out branch; nil means no row can be written and nothing is merged.
 	MergeAudit func(action, detail string) error
+	// AllowOldHistory names the branches (as in Overwrite) whose known stale or
+	// unverified history may come home anyway (FetchRequest.AllowOldHistory):
+	// the user was shown the refusal and confirmed. They still only
+	// fast-forward. It takes effect only with BeforeOverride set, so an
+	// override from this list is never unrecorded. Ignored by ReturnDry.
+	AllowOldHistory []string
+	// BeforeOverride is every fetch's FetchRequest.BeforeOverride: it records
+	// an override (an Overwrite branch over another tip, an AllowOldHistory
+	// check) before the ref moves; an error leaves that branch where it was.
+	BeforeOverride func(Override) error
 }
 
 type ReturnResult struct {
@@ -100,6 +110,9 @@ type ReturnResult struct {
 	Warnings []string                   // FetchResult.Warnings of the branches that came, "box/<b>: " prefixed
 	Handback map[string]handback.Report // what each branch that came brings that needs a look, keyed "box/<b>"
 	Error    string                     // listing or host checks failed; NotHome is then the previous state's
+	// overrides are the marks this run wrote (AddOverrideMark) before an
+	// override moved a box ref; the state keeps them with the earlier ones.
+	overrides []OverrideMark
 	// Uncommitted is how many files the clone's work tree has changed or untracked
 	// (every untracked file counts), from the same container; nil when the listing
 	// did not say: an image that predates it, a status that failed or ran past its
@@ -174,8 +187,17 @@ func returnPrecheck(r ReturnRequest) string {
 func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list lister) ReturnResult {
 	res := ReturnResult{At: time.Now()}
 	var prev ReturnState
+	// stateErr: a state file is there but cannot be read. Its marks (the tips
+	// that came home over a refusal) are then unknown, so merge-home does not
+	// run and the file is not rewritten: a state built from nothing would
+	// erase them. No file at all is not an error.
+	var stateErr error
 	if r.DataDir != "" {
-		if st, ok, err := ReadReturnState(r.DataDir, r.Clone.Dir); err == nil && ok {
+		st, ok, err := ReadReturnState(r.DataDir, r.Clone.Dir)
+		switch {
+		case err != nil:
+			stateErr = err
+		case ok:
 			prev = st
 		}
 	}
@@ -195,14 +217,46 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 		slices.Sort(res.Home)
 		slices.SortFunc(res.NotHome, func(a, b NotHome) int { return strings.Compare(a.Branch, b.Branch) })
 	}
+	// The tips that came home over a refusal, earlier runs' and this one's.
+	known := slices.Concat(prev.Overrides, res.overrides)
+	marks := slices.Clone(known)
 	// Merging home runs after every automatic pass that could check the clone,
 	// also when nothing moved: a refusal (a dirty tree) may have cleared since.
+	// It never merges a marked tip by itself; the marks the checked-out branch
+	// now has (merged by hand) are dropped first.
 	if r.Clone.MergeHome && r.Mode == ReturnAuto && res.Error == "" && res.Base != "" {
-		res.Merge = MergeHome(ctx, g, MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips})
+		if stateErr != nil {
+			res.Merge = &MergeResult{At: time.Now(), Reason: MergeFailed,
+				Detail: sanitizeN("cannot read what came home over a refusal: "+stateErr.Error(), maxErrRunes)}
+		} else {
+			marks = keepOverrides(ctx, g, r.Clone.Of, marks)
+			mr := MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips, Overrides: marks}
+			if r.DataDir != "" {
+				// Another process (the CLI's fetch) may mark a tip while this run
+				// goes on, before it moves box/X: the marks are read again after
+				// box/X was read. What it added joins known, so the final write
+				// does not bring back a mark keepOverrides drops.
+				mr.MarksNow = func() ([]OverrideMark, error) {
+					cur, _, err := ReadReturnState(r.DataDir, r.Clone.Dir)
+					if err != nil {
+						return nil, err
+					}
+					added := marksNotIn(cur.Overrides, known)
+					known = append(known, added...)
+					marks = slices.Concat(marks, keepOverrides(ctx, g, r.Clone.Of, added))
+					return marks, nil
+				}
+			}
+			res.Merge = MergeHome(ctx, g, mr)
+		}
 	}
-	if r.DataDir != "" {
+	if r.DataDir != "" && stateErr != nil {
+		res.Warnings = append(res.Warnings, "could not record what is not home: the return state cannot be read, so it was left as it was: "+
+			sanitizeN(stateErr.Error(), maxErrRunes))
+	}
+	if r.DataDir != "" && stateErr == nil {
 		st := ReturnState{At: res.At, Base: res.Base, NotHome: res.NotHome, Error: res.Error,
-			Uncommitted: res.Uncommitted, UncommittedCut: res.UncommittedCut}
+			Uncommitted: res.Uncommitted, UncommittedCut: res.UncommittedCut, Overrides: marks}
 		switch {
 		case res.Merge != nil:
 			m := *res.Merge
@@ -211,7 +265,7 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 		case r.Clone.MergeHome && prev.Merge != nil && prev.Merge.Merged:
 			st.Merge = prev.Merge // a merge stays the last word until something else is said
 		}
-		if err := WriteReturnState(r.DataDir, r.Clone.Dir, st); err != nil {
+		if err := writeReturnStateKeepingMarks(r.DataDir, r.Clone.Dir, st, known); err != nil {
 			res.Warnings = append(res.Warnings, "could not record what is not home: "+sanitizeN(err.Error(), maxErrRunes))
 		}
 	}
@@ -307,8 +361,16 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		return
 	}
 
-	// 3. Bring them. A branch that was refused for a reason that waits on a
-	// person goes last, so it cannot use up the attempts of the others.
+	// 3. Bring them. A branch a person named for an override (an Overwrite of
+	// a forced run, an AllowOldHistory with a hook to record it) goes first,
+	// so neither the attempt cap nor the run's time budget can defer the one
+	// branch the click was for. A branch that was refused for a reason that
+	// waits on a person goes last, so it cannot use up the attempts of the
+	// others.
+	named := func(b string) bool {
+		return r.Mode == ReturnForced && slices.Contains(r.Overwrite, b) ||
+			r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b)
+	}
 	waits := func(b string) bool {
 		for _, n := range prev.NotHome {
 			if n.Branch == b {
@@ -317,15 +379,36 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		}
 		return false
 	}
-	slices.SortStableFunc(todo, func(a, b string) int {
-		switch wa, wb := waits(a), waits(b); {
-		case wa == wb:
+	rank := func(b string) int {
+		switch {
+		case named(b):
 			return 0
-		case wa:
-			return 1
+		case waits(b):
+			return 2
 		}
-		return -1
-	})
+		return 1
+	}
+	slices.SortStableFunc(todo, func(a, b string) int { return rank(a) - rank(b) })
+	// An override is recorded twice before its ref moves: the caller's row
+	// (BeforeOverride), then a mark in the return state, so merge-home never
+	// merges that tip by itself. Either failing moves nothing.
+	var before func(Override) error
+	if r.BeforeOverride != nil {
+		before = func(o Override) error {
+			if err := r.BeforeOverride(o); err != nil {
+				return err
+			}
+			if r.DataDir == "" {
+				return errors.New("no data dir to mark the tip in")
+			}
+			mk := OverrideMark{Branch: o.Branch, Tip: o.New, At: time.Now()}
+			if err := AddOverrideMark(r.DataDir, r.Clone.Dir, mk); err != nil {
+				return fmt.Errorf("cannot mark the tip in the return state: %w", err)
+			}
+			res.overrides = append(res.overrides, mk)
+			return nil
+		}
+	}
 	attempts := 0
 	for _, b := range todo {
 		if ctx.Err() != nil {
@@ -340,8 +423,11 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 		fr, err := Fetch(ctx, g, d, FetchRequest{
 			Clone: r.Clone, Branch: b, Base: bb, Image: r.Image, Instance: r.Instance, TempDir: r.TempDir,
 			Home: r.Home, Protected: r.Protected, DataDir: r.DataDir,
+			// Only with a hook to record it: an old-history override is never unrecorded.
+			AllowOldHistory:  r.BeforeOverride != nil && slices.Contains(r.AllowOldHistory, b),
 			FastForwardOnly:  !(r.Mode == ReturnForced && slices.Contains(r.Overwrite, b)),
 			RefuseCheckedOut: true,
+			BeforeOverride:   before,
 		})
 		var refusal *Refusal
 		switch {
@@ -354,7 +440,8 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 			continue
 		case errors.As(err, &refusal):
 			if refusal.Reason != reasonEmpty { // nothing to fetch: already home
-				notHome(b, refusal.Reason, sanitizeN(err.Error(), maxErrRunes))
+				res.NotHome = append(res.NotHome, NotHome{Branch: b, Reason: refusal.Reason, Detail: sanitizeN(refusal.Detail(), maxErrRunes),
+					Overridable: refusal.Overridable})
 			}
 			continue
 		default:

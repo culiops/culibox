@@ -370,6 +370,7 @@ function page(over) {
         if (server.getStatus) return { ok: false, status: server.getStatus, statusText: "Bad", json: async () => ({ error: "no" }) };
         return { ok: true, status: 200, statusText: "OK", json: async () => answer };
       }
+      if (url === "/api/link-answer") { events.push("answer"); return { ok: true, status: 204, statusText: "No Content", json: async () => ({}) }; }
       events.push(method.toLowerCase());
       if (server.failPost) return { ok: false, status: server.failPost.status, statusText: "Bad", json: async () => ({ error: server.failPost.error }) };
       const b = JSON.parse(init.body);
@@ -725,7 +726,7 @@ test("the box on Open: the link opens first, then POST {host, subdomains} as JSO
   user(p, { trust: true });
   await p.open("https://docs.example.org/a", { source: "terminal" });
   await tick();
-  const posts = p.server.calls.filter((c) => c.method === "POST");
+  const posts = p.server.calls.filter((c) => c.method === "POST" && c.url === "/api/link-trust");
   assert.strictEqual(posts.length, 1);
   assert.strictEqual(posts[0].url, "/api/link-trust");
   assert.deepStrictEqual(plain(posts[0].body), { host: "docs.example.org", subdomains: false });
@@ -744,7 +745,7 @@ test("the box with subdomains ticked sends subdomains true", async () => {
   await p.ready();
   user(p, { trust: true, subs: true });
   await p.open("https://docs.example.org/a", { source: "terminal" });
-  const post = p.server.calls.find((c) => c.method === "POST");
+  const post = p.server.calls.find((c) => c.method === "POST" && c.url === "/api/link-trust");
   assert.deepStrictEqual(plain(post.body), { host: "docs.example.org", subdomains: true });
 });
 
@@ -753,7 +754,7 @@ test("a ticked subdomain row is ignored while the main box is unticked", async (
   await p.ready();
   user(p, { subs: true });
   await p.open("https://docs.example.org/a", { source: "terminal" });
-  assert.strictEqual(p.server.calls.filter((c) => c.method === "POST").length, 0);
+  assert.strictEqual(p.server.calls.filter((c) => c.method === "POST" && c.url === "/api/link-trust").length, 0);
 });
 
 test("on Cancel the box is ignored: nothing opens, nothing is saved", async () => {
@@ -763,7 +764,7 @@ test("on Cancel the box is ignored: nothing opens, nothing is saved", async () =
   assert.strictEqual(await p.open("https://docs.example.org/a", { source: "terminal" }), false);
   await tick();
   assert.strictEqual(p.opened.length, 0);
-  assert.strictEqual(p.server.calls.filter((c) => c.method === "POST").length, 0);
+  assert.strictEqual(p.server.calls.filter((c) => c.method === "POST" && c.url === "/api/link-trust").length, 0);
 });
 
 test("the checkbox is not offered, so nothing is saved, on a warned Open anyway", async () => {
@@ -772,7 +773,7 @@ test("the checkbox is not offered, so nothing is saved, on a warned Open anyway"
   user(p, { outcome: "confirm" });
   await p.open("https://docs.example.org:8443/a", { source: "terminal" });
   assert.strictEqual(p.opened.length, 1);
-  assert.strictEqual(p.server.calls.filter((c) => c.method === "POST").length, 0);
+  assert.strictEqual(p.server.calls.filter((c) => c.method === "POST" && c.url === "/api/link-trust").length, 0);
 });
 
 test("a failed save toasts after the link opened", async () => {
@@ -1011,4 +1012,126 @@ test("the dialog is built with textContent only: hostile text stays text", async
   for (const n of [].concat(a.extra)) walk(n, (x) => { if (x.tag) tags.add(x.tag); });
   assert.ok(![...tags].some((t) => /^(img|script|b|iframe|a)$/.test(t)), [...tags].join());
   assert.ok(textOf(a).includes("<script>x</script>"));
+});
+
+// ---- link answers (#427): the dialog's answer is posted by host, fire-and-forget --------------------------------------------------
+
+const answerPosts = (p) => p.server.calls.filter((c) => c.method === "POST" && c.url === "/api/link-answer");
+
+test("link answer: Open posts the host and 'open', never the URL, after the link opened", async () => {
+  const p = page();
+  await p.ready();
+  p.events.length = 0;
+  user(p, {});
+  await p.open("https://docs.example.org/a/b?token=abc#frag", { source: "terminal" });
+  await tick();
+  const posts = answerPosts(p);
+  assert.strictEqual(posts.length, 1);
+  assert.deepStrictEqual(plain(posts[0].body), { host: "docs.example.org", answer: "open" });
+  assert.strictEqual(posts[0].init.headers["Content-Type"], "application/json");
+  assert.strictEqual(posts[0].init.credentials, "same-origin");
+  assert.ok(!posts[0].init.body.includes("token") && !posts[0].init.body.includes("/a/b"), posts[0].init.body);
+  assert.ok(p.events.indexOf("open") >= 0 && p.events.indexOf("open") < p.events.indexOf("answer"), "window.open before the POST: " + p.events);
+  assert.strictEqual(p.opened.length, 1);
+});
+
+test("link answer: Open anyway on a warned link posts 'open-warned'; Cancel posts 'cancel' and opens nothing", async () => {
+  const w = page();
+  await w.ready();
+  user(w, {});
+  await w.open("https://xn--gthub-zsa.com/x", { source: "terminal" });
+  await tick();
+  assert.ok(w.asks[0].confirmLabel === "Open anyway", "the link was warned");
+  assert.deepStrictEqual(plain(answerPosts(w).map((c) => c.body)), [{ host: "xn--gthub-zsa.com", answer: "open-warned" }]);
+
+  const c = page();
+  await c.ready();
+  user(c, { outcome: "cancel" });
+  assert.strictEqual(await c.open("https://docs.example.org/a", { source: "terminal" }), false);
+  await tick();
+  assert.deepStrictEqual(plain(answerPosts(c).map((x) => x.body)), [{ host: "docs.example.org", answer: "cancel" }]);
+  assert.strictEqual(c.opened.length, 0);
+});
+
+test("link answer: a warned link with a port posts the bare host, never the port", async () => {
+  const p = page();
+  await p.ready();
+  user(p, {});
+  await p.open("https://docs.example.org:8443/a?token=abc", { source: "terminal" });
+  await tick();
+  assert.ok(p.asks[0].confirmLabel === "Open anyway", "the port warned the link");
+  assert.deepStrictEqual(plain(answerPosts(p).map((c) => c.body)), [{ host: "docs.example.org", answer: "open-warned" }]);
+  assert.ok(!answerPosts(p)[0].init.body.includes("8443"), answerPosts(p)[0].init.body);
+});
+
+test("link answer: a trusted host that skipped the dialog, a refused scheme and a dialog that never showed post nothing", async () => {
+  const t = page({ hosts: [{ host: "docs.example.org", subdomains: false }] });
+  await t.ready();
+  await t.open("https://docs.example.org/a", { source: "terminal" });
+  await tick();
+  assert.strictEqual(t.asks.length, 0);
+  assert.strictEqual(answerPosts(t).length, 0, "a skipped dialog is not an answer");
+
+  const s = page();
+  await s.ready();
+  assert.strictEqual(await s.open("file:///etc/passwd", { source: "terminal" }), false);
+  await tick();
+  assert.strictEqual(answerPosts(s).length, 0);
+
+  // askDialog throwing: no answer was given
+  const x = page();
+  await x.ready();
+  x.askDialog = async () => { throw new Error("boom"); };
+  assert.strictEqual(await x.open("https://docs.example.org/a", { source: "terminal" }), false);
+  await tick();
+  assert.strictEqual(answerPosts(x).length, 0);
+
+  // another question already open: askDialog answers cancel for a dialog the user never saw
+  const b = page();
+  await b.ready();
+  b.document.getElementById = (id) => (id === "ask-modal" ? { open: true } : null);
+  b.askIsBusy = (open) => open === true;
+  assert.strictEqual(await b.open("https://docs.example.org/a", { source: "terminal" }), false);
+  await tick();
+  assert.strictEqual(answerPosts(b).length, 0, "a busy refusal is not the user's answer");
+});
+
+test("link answer: the post is not awaited and its failures are swallowed; the link still opens", async () => {
+  const p = page();
+  await p.ready();
+  user(p, {});
+  const realFetch = p.fetch;
+  let release;
+  const held = new Promise((r) => { release = r; });
+  p.fetch = (url, init) => (url === "/api/link-answer" ? held.then(() => { throw new Error("offline"); }) : realFetch(url, init));
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    // the answer POST never settles until released: openAgentLink must still resolve true
+    const r = await Promise.race([p.open("https://docs.example.org/a", { source: "terminal" }), new Promise((res) => setTimeout(() => res("hung"), 500))]);
+    assert.strictEqual(r, true);
+    assert.strictEqual(p.opened.length, 1);
+    release();
+    await tick();
+    await tick();
+    assert.deepStrictEqual(unhandled, []);
+  } finally { process.off("unhandledRejection", onUnhandled); }
+  // a fetch that throws synchronously is swallowed too
+  const q = page();
+  await q.ready();
+  user(q, {});
+  const qf = q.fetch;
+  q.fetch = (url, init) => { if (url === "/api/link-answer") throw new Error("sync"); return qf(url, init); };
+  assert.strictEqual(await q.open("https://docs.example.org/a", { source: "terminal" }), true);
+});
+
+test("link answer: a host the server would refuse (an IPv6 literal) is not posted", async () => {
+  const p = page();
+  await p.ready();
+  user(p, {});
+  await p.open("http://[2001:db8::1]/x", { source: "terminal" });
+  await tick();
+  assert.strictEqual(p.asks.length, 1);
+  assert.strictEqual(answerPosts(p).length, 0);
 });

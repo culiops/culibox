@@ -31,6 +31,69 @@ type fakeSpawnAudit struct {
 	envRecs []SpawnEnvRecord
 	envErr  error
 	onEnv   func(SpawnEnvRecord)
+
+	// #427: the Host ack, Host login and end-with-work-not-home rows.
+	acks     []HostAckRecord
+	ackErr   error
+	logins   []HostLoginRecord
+	loginErr error
+	ends     []SessionEndRecord
+	endErr   error
+	onEnd    func(SessionEndRecord) // runs at each end write (outside the lock), before the row is kept
+}
+
+func (f *fakeSpawnAudit) RecordHostAck(r HostAckRecord) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ackErr != nil {
+		return f.ackErr
+	}
+	f.acks = append(f.acks, r)
+	return nil
+}
+
+func (f *fakeSpawnAudit) RecordHostLogin(r HostLoginRecord) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.loginErr != nil {
+		return f.loginErr
+	}
+	f.logins = append(f.logins, r)
+	return nil
+}
+
+func (f *fakeSpawnAudit) RecordSessionEndNotHome(r SessionEndRecord) error {
+	f.mu.Lock()
+	hook := f.onEnd
+	f.mu.Unlock()
+	if hook != nil {
+		hook(r)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.endErr != nil {
+		return f.endErr
+	}
+	f.ends = append(f.ends, r)
+	return nil
+}
+
+func (f *fakeSpawnAudit) ackRecords() []HostAckRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.acks)
+}
+
+func (f *fakeSpawnAudit) loginRecords() []HostLoginRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.logins)
+}
+
+func (f *fakeSpawnAudit) endRecords() []SessionEndRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.ends)
 }
 
 func (f *fakeSpawnAudit) RecordHostOwnLogin(r HostOwnLoginRecord) error {
@@ -437,6 +500,7 @@ func TestHostOwnLoginAuditFailureRefusesSpawn(t *testing.T) {
 func TestHostOwnLoginWithoutAuditorIsRefused(t *testing.T) {
 	l, _ := hostBoundLauncher(t, envDumpArgv)
 	h := newDropsHarness(t, l)
+	h.m.SetSpawnAudit(nil) // the harness installs one; the host_bindings_ack row refuses first (it wraps ErrSpawnAudit)
 	_, err := h.m.Spawn(ownSpec(t, launcher.OwnLoginGitHub))
 	if !errors.Is(err, ErrSpawnAudit) {
 		t.Fatalf("err = %v, want ErrSpawnAudit", err)
@@ -765,6 +829,7 @@ func TestHostOwnLoginDefaultAuditFailureRefuses(t *testing.T) {
 	// No auditor at all: refused the same way.
 	l2, _ := hostBoundLauncher(t, envDumpArgv)
 	h2 := newDropsHarness(t, l2)
+	h2.m.SetSpawnAudit(nil)
 	h2.m.SetOwnLogins(func() []string { return []string{launcher.OwnLoginGitHub} })
 	if _, err := h2.m.Spawn(defaultSpec(t)); !errors.Is(err, ErrSpawnAudit) {
 		t.Fatalf("without an auditor: err = %v, want ErrSpawnAudit", err)

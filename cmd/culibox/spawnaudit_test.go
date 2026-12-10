@@ -42,6 +42,59 @@ func TestSpawnAuditWritesOneCredRow(t *testing.T) {
 	}
 }
 
+// #427: the three new rows and their detail.
+func TestSpawnAuditNewRows(t *testing.T) {
+	c := &captureCred{}
+	a := spawnAudit{rec: c}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(a.RecordHostAck(session.HostAckRecord{SessionID: "work-3", Profile: "work", Actor: "web",
+		Keeps: []string{"AWS", "GitHub"}, Drops: []string{"context paths"}}))
+	must(a.RecordHostAck(session.HostAckRecord{SessionID: "work-4", Profile: "work", Actor: "bearer", Drops: []string{"context paths", `"x" option`}}))
+	must(a.RecordHostAck(session.HostAckRecord{SessionID: "work-5", Profile: "work", Actor: "web", Keeps: []string{"token"}}))
+	must(a.RecordHostLogin(session.HostLoginRecord{SessionID: "claude-2", Profile: "claude", Account: "work", Actor: "web"}))
+	must(a.RecordSessionEndNotHome(session.SessionEndRecord{SessionID: "w-9", Profile: "w", Actor: "web", Branches: 2, Uncommitted: 3}))
+	must(a.RecordSessionEndNotHome(session.SessionEndRecord{SessionID: "w-9", Profile: "w", Actor: "cli", Branches: 1, Uncommitted: 40, UncommittedCut: true}))
+	must(a.RecordSessionEndNotHome(session.SessionEndRecord{SessionID: "w-9", Profile: "w", Actor: "web", Uncommitted: 1}))
+	want := []broker.CredEvent{
+		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "work-3 · keeps: AWS,GitHub · drops: context paths"},
+		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "bearer", Detail: `work-4 · drops: context paths,"x" option`},
+		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "work-5 · keeps: token"},
+		{Action: "host_login", Kind: "session", Name: "claude", Actor: "web", Detail: "claude-2 · account work"},
+		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "web", Detail: "w-9 · 2 branches not home, 3 files not committed"},
+		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "cli", Detail: "w-9 · 1 branch not home, 40+ files not committed"},
+		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "web", Detail: "w-9 · 0 branches not home, 1 file not committed"},
+	}
+	if len(c.got) != len(want) {
+		t.Fatalf("rows = %+v", c.got)
+	}
+	for i := range want {
+		if c.got[i] != want[i] {
+			t.Errorf("row %d = %+v, want %+v", i, c.got[i], want[i])
+		}
+	}
+	boom := errors.New("audit down")
+	bad := spawnAudit{rec: &captureCred{err: boom}}
+	if bad.RecordHostAck(session.HostAckRecord{}) != boom || bad.RecordHostLogin(session.HostLoginRecord{}) != boom ||
+		bad.RecordSessionEndNotHome(session.SessionEndRecord{}) != boom {
+		t.Fatal("a recorder error must come back as it is")
+	}
+}
+
+// The session id is escaped and bounded, so a profile name never forges a field.
+func TestSpawnAuditNewRowsEscapeTheSessionID(t *testing.T) {
+	c := &captureCred{}
+	id := "a · keeps: AWS-1"
+	_ = spawnAudit{rec: c}.RecordHostLogin(session.HostLoginRecord{SessionID: id, Account: "x"})
+	if got := c.got[0].Detail; strings.Contains(got[:strings.Index(got, " · account")], " ") {
+		t.Fatalf("detail %q holds a raw space in the id", got)
+	}
+}
+
 // forty is VAR_NAME_1 … VAR_NAME_40 with the given prefix.
 func forty(prefix string) []string {
 	out := make([]string, 40)

@@ -13,10 +13,12 @@
 const CD_NOT_SEE = "The box will not see " + (typeof tierLeaves === "function" ? tierLeaves : require("./tierpick.js").tierLeaves)("or") + ".";
 const CD_LFS = "Git LFS files arrive as pointer files.";
 const CD_NO_DISK = "Not enough free disk";
-const CD_HOME = "This folder is inside the git repo at your home directory. Pick Host, or move the folder out of that repo.";
+const CD_HOME = "A folder inside the git repo at your home directory cannot be copied. Pick a project folder with its own git repo.";
 const CD_HOME_UNKNOWN = "CuliBox could not tell whether this repo is your home directory. Pick Host, or update CuliBox.";
 const CD_BODY = "The agent works on its own copy of the repo. Your files and checked-out branch are not touched. About 10 seconds after each agent turn, CuliBox adds or updates box/<branch> branches in your repo's .git for you to review. It does not merge them unless you turn that on in the project.";
 const CD_WORKTREE = "A linked git worktree cannot be boxed or copied.";
+// What to do when the server did not find the worktree's main checkout (New session only; Restart has no folder to change).
+const CD_WORKTREE_PICK = "Pick the folder that holds the repo's .git directory.";
 const CD_ACK_LABEL = "The .git folder here existed before any box ran in this folder.";
 // CD_NAME_MAX: the longest name a profile made here gets. Inferred (not measured here) from abduco/socketpath.go: on darwin the
 // session socket is /tmp/agent-box-<uid>-<8 hex>/abduco/<user>/<name>-<n>@<host>, 103 bytes in all, and a 25-character host
@@ -50,6 +52,14 @@ function cdSizeLine(est) {
   return "Copy " + (est.partial ? "≥" : "≈") + " " + cdFmt(total) + free;
 }
 
+// cdVMWords: vmfolders.js's vmNotSharedText (the one source, #424). It loads after this file, so it is read at call time; a page where
+// it did not load (or a test without it, which has no require either) still gets the plain sentence instead of a throw.
+function cdVMWords(path, state) {
+  if (typeof vmNotSharedText === "function") return vmNotSharedText(path, state);
+  if (typeof exports === "object" && exports !== null) return require("./vmfolders.js").vmNotSharedText(path, state);
+  return String(path == null ? "" : path) + " is not shared with the box VM";
+}
+
 // cdVMLine: the box VM's answer for the copy location (the estimate's `vm`, on a Mac only, #383) when a box could not write a
 // copy there: the folder the server named and the one step that fixes it. The save would be refused for the same reason, so the
 // dialog says it before Start, not after.
@@ -57,11 +67,11 @@ function cdVMLine(vm) {
   const f = String((vm && vm.folder) || "");
   switch (vm && vm.state) {
     case "pending":
-      return f + " was added to the box VM folders but not applied yet. Apply it in Settings › VM folders (this restarts the box VM).";
+      return cdVMWords(f, "pending") + ". Apply it in Settings › VM folders (this restarts the box VM).";
     case "read_only":
-      return f + " is a read-only box VM folder, and a copy needs read & write. Pick a location outside it.";
+      return cdVMWords(f, "read_only") + ", and a copy needs read & write. Pick a location outside it.";
     default:
-      return f + " is not shared with the box VM, so a box can’t use a copy there. Add it read & write in Settings › VM folders and apply (this restarts the box VM).";
+      return cdVMWords(f, "not_shared") + ", so a box can’t use a copy there. Add it read & write in Settings › VM folders and apply (this restarts the box VM).";
   }
 }
 
@@ -249,7 +259,7 @@ function cdRollbackOK(err) {
 //   refusal  the needs_copy body ({error, repo, suggested, worktree, inside, lfs}) or cdRefusalFromCheck's likeness
 //   estimate POST /api/clone/estimate's answer, null while it is out or when it was refused (ctx.estimateError says why)
 //   profile  the profile that would be converted (a ProfileView)
-//   ctx      {home, ackAsked, estimateError, profileName, shellProfile, newName, repoProfiles, mode, conns}; home only expands a ~ in
+//   ctx      {home, folderOk (New session: a refusal that cannot be copied gets folderStep/mainRepo), ackAsked, estimateError, profileName, shellProfile, newName, repoProfiles, mode, conns}; home only expands a ~ in
 //            the profile's own folder; profileName is the profile the save changes (the profile's own name when absent); shellProfile
 //            is the one + Shell starts (window.shellProfile), which is never changed; newName is the name of the new profile made
 //            when this one must stay as it is, repoProfiles the profiles that already copy this repo; mode is cdStartPlan's ("convert"
@@ -270,12 +280,25 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   const name = c.profileName || p.name || "";
   const m = {
     repo: r.repo || "", suggested: r.suggested || "", body: CD_BODY, lines: [], canConvert: false,
-    needsAck: !!c.ackAsked, worktreeOnly: !!r.worktree, hostOnly: false, loading: false, newProfile: "", already: [],
+    needsAck: !!c.ackAsked, worktreeOnly: !!r.worktree, hostOnly: false, loading: false, newProfile: "", already: [], vmLine: "", vmShare: null,
+    mainRepo: "", folderStep: "",
   };
+  // folderStep (New session only, c.folderOk): the one way forward that is not Host. "main": the server found the worktree's main checkout
+  // (r.main_repo, a path on this machine, never the worktree itself), the button fills the folder with it. "choose": the folder field is
+  // opened for the user. "" for Restart, which has no folder to change, and for a verdict the page cannot read (an older server).
   if (r.worktree) {
     m.hostOnly = true;
     m.body = "";
     m.lines = [r.error || CD_WORKTREE];
+    if (c.folderOk === true) {
+      if (typeof r.main_repo === "string" && r.main_repo.charAt(0) === "/" && r.main_repo !== r.repo) {
+        m.folderStep = "main";
+        m.mainRepo = r.main_repo;
+      } else {
+        m.folderStep = "choose";
+        m.lines.push(CD_WORKTREE_PICK);
+      }
+    }
     return m;
   }
   // A repo at ~ (a dotfiles repo) would copy the whole home directory. Only the server knows (git_home); no flag, no conversion.
@@ -283,6 +306,7 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
     m.hostOnly = true;
     m.body = "";
     m.lines = [r.git_home === true ? CD_HOME : CD_HOME_UNKNOWN];
+    if (r.git_home === true && c.folderOk === true) m.folderStep = "choose";
     return m;
   }
   const est = estimate || null;
@@ -290,7 +314,11 @@ function copyDialogModel(refusal, estimate, profile, ctx) {
   const vmRefused = !!est && !!est.vm && est.vm.ok === false;
   if (est) {
     m.lines.push(cdSizeLine(est));
-    if (vmRefused) m.lines.push(cdVMLine(est.vm));
+    if (vmRefused) {
+      m.vmLine = cdVMLine(est.vm);
+      m.vmShare = est.vm; // the dialog draws "Share this folder…" under that line (a Mac only)
+      m.lines.push(m.vmLine);
+    }
     if (est.enough === false) m.lines.push(CD_NO_DISK);
   } else if (c.estimateError) {
     m.lines.push(String(c.estimateError));
@@ -340,6 +368,7 @@ function cdRefusalFromCheck(check) {
     suggested: typeof check.suggested === "string" ? check.suggested : "",
     worktree: check.git_worktree === true, inside: check.git_inside === true, lfs: check.git_lfs === true,
     git_home: typeof check.git_home === "boolean" ? check.git_home : undefined,
+    ...(typeof check.main_repo === "string" && check.main_repo !== "" ? { main_repo: check.main_repo } : {}),
   };
 }
 
@@ -523,6 +552,9 @@ async function cdMeasure(repo, dir, sizes) {
 
 // copyDialogAsk: the conversion dialog once. o = {profile, profileName, home, dir, ackAsked, note, hostOk, sizes}. Resolves
 // {outcome: "confirm"|"host"|"cancel"|"use", dir, ack}. "host" only for a folder nothing here can convert, when Host is on offer.
+// o.folderOk (New session's; Restart passes none): a folder that cannot be copied (a linked worktree, the home repo) gets a button
+// that changes the New session folder: "Use the main repo <path>" (answers {outcome: "main", dir}) or "Choose another folder" (answers
+// {outcome: "choose"}). The button closes the dialog as a cancel, and the caller acts on the answer once the dialog is gone.
 // o.useOk (New session's, on the desktop and the phone; Restart passes none): the profiles already copying this repo are Use buttons,
 // not a plain line; a press closes the dialog and answers {outcome: "use", profile}.
 // The estimate is read for the location in the field, again 400 ms after it is edited; Start stays off until it says the copy fits.
@@ -536,7 +568,7 @@ async function copyDialogAsk(refusal, o) {
   const profile = o.profile || {};
   const sizes = o.sizes instanceof Map ? o.sizes : new Map();
   const shellProfile = typeof window !== "undefined" && window && typeof window.shellProfile === "string" ? window.shellProfile : "";
-  const ctx = { home: o.home || "", ackAsked: !!o.ackAsked, estimateError: "", profileName: o.profileName || "", shellProfile,
+  const ctx = { home: o.home || "", ackAsked: !!o.ackAsked, folderOk: o.folderOk === true, estimateError: "", profileName: o.profileName || "", shellProfile,
     newName: o.newName || "", repoProfiles: Array.isArray(o.repoProfiles) ? o.repoProfiles : [], mode: o.mode || "", conns: o.conns };
   let est = null;
   const first = copyDialogModel(refusal, null, profile, ctx);
@@ -565,6 +597,22 @@ async function copyDialogAsk(refusal, o) {
     }
     nodes.push(useBox);
   }
+  // A step that changes the New session folder (folderOk only), drawn once: the refusal does not change while the dialog is open. The path
+  // is the button's text (textContent), whatever it holds.
+  let step = null;
+  if (first.folderStep !== "") {
+    const stepBox = cdEl("div", "cd-step");
+    const b = cdEl("button", "btn btn-sm", first.folderStep === "main" ? "Use the main repo " + first.mainRepo : "Choose another folder");
+    b.type = "button";
+    if (first.folderStep === "main") b.title = first.mainRepo;
+    b.addEventListener("click", () => {
+      step = first.folderStep === "main" ? { outcome: "main", dir: first.mainRepo, value: "" } : { outcome: "choose", dir: "", value: "" };
+      const cancel = document.getElementById("ask-cancel");
+      if (cancel) cancel.click();
+    });
+    stepBox.append(b);
+    nodes.push(stepBox);
+  }
   // The note (a refused save, the server's question) only when there is one: an empty warning strip reads as a broken warning.
   if (o.note) {
     const note = cdEl("div", "lk-warn");
@@ -579,7 +627,23 @@ async function copyDialogAsk(refusal, o) {
   const draw = () => {
     const m = copyDialogModel(refusal, est, profile, ctx);
     const plain = cdAlreadyLine(m.already);
-    const kids = m.lines.filter((t) => !(useNames.length > 0 && t === plain)).map((t) => cdEl("p", "lk-meta", t));
+    const kids = [];
+    for (const t of m.lines) {
+      if (useNames.length > 0 && t === plain) continue;
+      kids.push(cdEl("p", "lk-meta", t));
+      // "Share this folder…" right under the box VM's line. In New session the form is kept first (beforeShare, as the start refusal's
+      // button does); the link then closes this dialog as a cancel and opens Settings > VM folders. Not drawn off a Mac.
+      if (m.vmShare && t === m.vmLine && typeof vmShareLink === "function") {
+        const link = vmShareLink(m.vmShare, typeof o.beforeShare === "function" ? "spawn" : "", { inAsk: true });
+        if (link) {
+          if (typeof o.beforeShare === "function") {
+            const go = link.onclick;
+            link.onclick = (e) => { o.beforeShare(); go(e); };
+          }
+          kids.push(link);
+        }
+      }
+    }
     if (m.loading) kids.push(cdEl("p", "lk-meta", "Measuring the copy…"));
     lines.replaceChildren(...kids);
     if (!first.hostOnly && ok()) ok().disabled = !(m.canConvert && (!ack || ack.input.checked));
@@ -650,6 +714,7 @@ async function copyDialogAsk(refusal, o) {
   if (inflight) inflight.abort();
   if (field) field.removeEventListener("input", onInput);
   if (picked !== "") return { outcome: "use", dir: "", ack: false, profile: picked };
+  if (step) return { outcome: step.outcome, dir: step.dir, ack: false };
   if (hostOffer && r.outcome === "confirm") return { outcome: "host", dir: "", ack: false };
   if (first.hostOnly || r.outcome !== "confirm") return { outcome: "cancel", dir: "", ack: false };
   return { outcome: "confirm", dir: String(r.value || "").trim(), ack: !!(ack && ack.input.checked) };
@@ -667,7 +732,9 @@ async function copyDialogAsk(refusal, o) {
 // with no dialog once the copy is measured and none of the dialog's checks needs the user (cdNeedsDialog); after one quiet try, every
 // later turn asks. Otherwise (no line on screen; a stale line; Restart, which sends none) every plan asks, and use reads as
 // choose.
-// o = {profileName, profile, home, hostOk, useOk, shown}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
+// {folder: path} when they pressed Use the main repo and {choose: true} for Choose another folder (o.folderOk; nothing is saved; the
+// caller changes the New session folder). o = {profileName, profile, home, hostOk, useOk, folderOk, shown, beforeShare}; o.profile is the ProfileView (editable, source, runtime, default_cwd).
+// o.beforeShare (New session's): run before the box VM line's Share link closes the dialog (keep the form, close New session).
 async function copyDialogRun(refusal, o) {
   let ackAsked = false;
   let note = "";
@@ -699,11 +766,13 @@ async function copyDialogRun(refusal, o) {
     if (!r) {
       mayQuiet = false; // a Start the user was asked about never goes on without asking again
       r = await copyDialogAsk(refusal, {
-        profile: targetProfile, profileName: target, home: o.home, hostOk: o.hostOk, useOk: o.useOk === true, dir: dir || (convert ? plan.dir : ""), ackAsked, note, sizes,
-        newName, newDir, repoProfiles: convert ? [] : plan.already, mode: convert ? "convert" : "make", conns,
+        profile: targetProfile, profileName: target, home: o.home, hostOk: o.hostOk, useOk: o.useOk === true, folderOk: o.folderOk === true, dir: dir || (convert ? plan.dir : ""), ackAsked, note, sizes,
+        newName, newDir, repoProfiles: convert ? [] : plan.already, mode: convert ? "convert" : "make", conns, beforeShare: o.beforeShare,
       });
     }
     if (r.outcome === "host") return { host: true };
+    if (r.outcome === "main" && typeof r.dir === "string" && r.dir !== "") return { folder: r.dir };
+    if (r.outcome === "choose") return { choose: true };
     if (r.outcome === "use" && typeof r.profile === "string" && r.profile !== "") return { use: r.profile };
     if (r.outcome !== "confirm") return null;
     dir = r.dir;
@@ -738,6 +807,6 @@ if (typeof module !== "undefined" && module.exports) {
     copyDialogModel, cdEstimateBody, cdMergeFree, cdVMLine, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
     cdKeepsProfile, pfNewName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
     cdStartPlan, cdNeedsDialog, cdRollbackOK, cdRollback, cdTilde, cdMeasure, cdQuietStart,
-    CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
+    CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_WORKTREE_PICK, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
   };
 }

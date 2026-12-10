@@ -204,6 +204,14 @@ func settingsParts(r rawRow) []Part {
 			return p
 		}
 	}
+	if r.b == cloneKind && r.a == cloneOverrideAction {
+		if p := cloneOverrideParts(r); p != nil {
+			return p
+		}
+	}
+	if p := answerParts(r); p != nil {
+		return p
+	}
 	kind, action := words(r.b), words(r.a)
 	if r.c == "" {
 		return compact(txt(joinNonEmpty(kind, action)))
@@ -243,7 +251,86 @@ const (
 	cloneKind               = "clone"
 	cloneDeleteAction       = "clone_delete_box_branch"
 	cloneDeleteFailedAction = "clone_delete_box_branch_failed"
+	// cloneOverrideAction is a bring-home from the page or the session menu
+	// past a refusal (#426: an overwrite of a box/<b> the host moved on, or a
+	// refused history), written before the ref moves (cmd/culibox overrideAudit).
+	cloneOverrideAction = "clone_override"
 )
+
+// cloneOverrideWords are the words of an override row's what (clone.Override
+// .What), in plain words; TestCloneOverrideWordsMatchTheClonePackage pins the
+// keys to the clone package's.
+var cloneOverrideWords = map[string]string{
+	"overwrite":          "overwrite",
+	"no-base-branch":     "no base branch",
+	"unverified-history": "unverified history",
+	"stale-ancestor":     "stale ancestor",
+	"rewritten-away":     "rewritten away",
+}
+
+// cloneOverrideParts: "Allowed box/<b> of <profile> home over a refusal
+// (<what>) · <old12|none>..<new12>", read from the detail "<old12|none>..<new12>
+// <what> box/<b>". The row is written before the ref moves and a
+// compare-and-swap may still refuse it, so the line says what was allowed,
+// never that it moved. The name is last, so the detail's bound can cut only
+// it: a name ending in the cut mark "…" is shown cut. nil when the row is not
+// in that shape (a word not on the list, a bad tip), so the caller falls back
+// to the plain line.
+func cloneOverrideParts(r rawRow) []Part {
+	if r.c == "" {
+		return nil
+	}
+	span, rest, ok := strings.Cut(r.e, " ")
+	what, name, ok2 := strings.Cut(rest, " ")
+	old, tip, ok3 := strings.Cut(span, "..")
+	whole, _ := strings.CutSuffix(name, "…")
+	if !ok || !ok2 || !ok3 || !cloneBoxName(whole) || !hex12(tip) || (old != "none" && !hex12(old)) || what == "" {
+		return nil
+	}
+	var words []string
+	for _, w := range strings.Split(what, ",") {
+		plain, known := cloneOverrideWords[w]
+		if !known {
+			return nil
+		}
+		words = append(words, plain)
+	}
+	from := ident(old)
+	if old == "none" {
+		from = txt(old)
+	}
+	return []Part{txt("Allowed "), ident(name), txt(" of "), ident(r.c),
+		txt(" home over a refusal (" + strings.Join(words, ", ") + ") · "), from, txt(".."), ident(tip)}
+}
+
+// hex12 is a commit id cut to 12 lowercase hex digits.
+func hex12(s string) bool {
+	if len(s) != 12 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// cloneBoxName is "box/<name>" with a name of the characters a branch name
+// may hold (clone.ValidBranch's set).
+func cloneBoxName(s string) bool {
+	if !strings.HasPrefix(s, "box/") || len(s) == len("box/") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '/', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 // cloneDeleteParts: "box/<name> deleted from <profile> · tip <12 hex>" for a
 // delete row, read from its detail "<tip> box/<name> <clone_of>" (the repo path
@@ -264,18 +351,11 @@ func cloneDeleteParts(r rawRow) []Part {
 	}
 	tip, rest, ok := strings.Cut(r.e, " ")
 	name, repo, ok2 := strings.Cut(rest, " ")
-	if !ok || !ok2 || repo == "" || (len(tip) != 40 && len(tip) != 64) || !strings.HasPrefix(name, "box/") || len(name) == len("box/") {
+	if !ok || !ok2 || repo == "" || (len(tip) != 40 && len(tip) != 64) || !cloneBoxName(name) {
 		return nil
 	}
 	for i := 0; i < len(tip); i++ {
 		if c := tip[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return nil
-		}
-	}
-	for i := 0; i < len(name); i++ {
-		switch c := name[i]; {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '/', c == '-':
-		default:
 			return nil
 		}
 	}
@@ -571,4 +651,249 @@ func sizeMB(b int64) string {
 		return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
 	}
 	return fmt.Sprintf("%d MB", (b+oneMB/2)/oneMB)
+}
+
+// The cred_audit rows of the answers #427 records, besides the clone override
+// and the Host own login above: actions, and the kinds they are written under.
+const (
+	cloneFetchAction        = "clone_fetch"
+	vmKind                  = "vm"
+	vmFolderAddedAction     = "vm_folder_added"
+	vmFolderModeAction      = "vm_folder_mode"
+	vmFolderRemovedAction   = "vm_folder_removed"
+	vmFoldersAppliedAction  = "vm_folders_applied"
+	hostBindingsAckAction   = "host_bindings_ack"
+	hostLoginAction         = "host_login"
+	sessionEndNotHomeAction = "session_end_not_home"
+	linkKind                = "link"
+	linkAnswerAction        = "link_answer"
+	linkAnswerCutAction     = "link_answer_cut"
+)
+
+// answerParts words the rows of the answers #427 records, each from the shape
+// its writer gives the detail. nil when the row is not one of them or not in
+// the shape its writer writes (a row of an older build, a cut detail), so the
+// caller falls back to the plain "<kind> <name> <action>" line.
+func answerParts(r rawRow) []Part {
+	switch {
+	case r.b == cloneKind && r.a == cloneFetchAction:
+		return cloneFetchParts(r)
+	case r.b == vmKind:
+		return vmFolderParts(r)
+	case r.b == sessionKind:
+		switch r.a {
+		case hostBindingsAckAction:
+			return hostAckParts(r)
+		case hostLoginAction:
+			return hostLoginParts(r)
+		case sessionEndNotHomeAction:
+			return sessionEndParts(r)
+		}
+	case r.b == linkKind:
+		switch r.a {
+		case linkAnswerAction:
+			return linkAnswerParts(r)
+		case linkAnswerCutAction:
+			return linkAnswerCutParts(r)
+		}
+	}
+	return nil
+}
+
+// cloneFetchParts: "Fetched box/<b> of <profile> from the terminal
+// (<old12|none>..<new12>)", read from the detail "<old12|none>..<new12>
+// box/<b>" (cmd/culibox moveDetail). A name ending in the cut mark is shown cut.
+func cloneFetchParts(r rawRow) []Part {
+	span, name, ok := strings.Cut(r.e, " ")
+	old, tip, ok2 := strings.Cut(span, "..")
+	whole, _ := strings.CutSuffix(name, "…")
+	if r.c == "" || !ok || !ok2 || !cloneBoxName(whole) || !hex12(tip) || (old != "none" && !hex12(old)) {
+		return nil
+	}
+	from := ident(old)
+	if old == "none" {
+		from = txt(old)
+	}
+	return []Part{txt("Fetched "), ident(name), txt(" of "), ident(r.c), txt(" from the terminal ("), from, txt(".."), ident(tip), txt(")")}
+}
+
+// vmModeWords are the modes of a folder (vmshares.Mode) in plain words.
+var vmModeWords = map[string]string{"rw": "read and write", "ro": "read only"}
+
+// vmFolderParts: the box VM's folder list. The name is the folder as the page
+// shows it ("~/notes"), the detail its mode (for a removal, the mode it had);
+// an apply has the name "box-vm" and the detail "ended N session(s)[: a, b]".
+func vmFolderParts(r rawRow) []Part {
+	if r.a == vmFoldersAppliedAction {
+		return vmAppliedParts(r)
+	}
+	mode, ok := vmModeWords[r.e]
+	if r.c == "" || !ok {
+		return nil
+	}
+	switch r.a {
+	case vmFolderAddedAction:
+		return []Part{txt("Added "), ident(r.c), txt(" to the box VM folders (" + mode + ")")}
+	case vmFolderModeAction:
+		return []Part{txt("Changed "), ident(r.c), txt(" in the box VM folders to " + mode)}
+	case vmFolderRemovedAction:
+		return []Part{txt("Removed "), ident(r.c), txt(" from the box VM folders (it was " + mode + ")")}
+	}
+	return nil
+}
+
+// vmAppliedParts: "Restarted the box VM to apply its folders; ended 2
+// sessions: a, b". The count reads "1 session" or "1 sessions" (rows written
+// before the singular was fixed).
+func vmAppliedParts(r rawRow) []Part {
+	head, names, hasNames := strings.Cut(r.e, ": ")
+	num, noun, ok := strings.Cut(strings.TrimPrefix(head, "ended "), " ")
+	n, err := strconv.Atoi(num)
+	if !strings.HasPrefix(head, "ended ") || !ok || err != nil || n < 0 || (noun != "session" && noun != "sessions") {
+		return nil
+	}
+	if n == 0 {
+		return []Part{txt("Restarted the box VM to apply its folders; ended no sessions")}
+	}
+	p := []Part{txt("Restarted the box VM to apply its folders; ended " + strconv.Itoa(n) + " " + plural(int64(n), "session", "sessions"))}
+	if hasNames && names != "" {
+		p = append(p, txt(": "), ident(names))
+	}
+	return p
+}
+
+// sessionIDAndRest splits a session row's detail "<escaped id> · <rest>" and
+// shows the id decoded (cmd/culibox spawnEnvID escapes it, so it holds no
+// space). An id that does not decode is shown as written.
+func sessionIDAndRest(detail string) (id, rest string, ok bool) {
+	id, rest, ok = strings.Cut(detail, " · ")
+	if !ok || id == "" {
+		return "", "", false
+	}
+	if dec, err := url.PathUnescape(id); err == nil {
+		id = dec
+	}
+	return id, rest, true
+}
+
+// hostAckParts: "Started <id> on Host with its AWS and GitHub bindings as
+// defaults; dropped context paths", from "<id> · keeps: AWS,GitHub · drops:
+// context paths". It words the acknowledgement of a start, not a click: a
+// Restart of a Host session writes it too.
+func hostAckParts(r rawRow) []Part {
+	id, rest, ok := sessionIDAndRest(r.e)
+	if !ok {
+		return nil
+	}
+	var keeps, drops string
+	if k, found := strings.CutPrefix(rest, "keeps: "); found {
+		keeps, drops, _ = strings.Cut(k, " · drops: ")
+	} else if d, found := strings.CutPrefix(rest, "drops: "); found {
+		drops = d
+	} else {
+		return nil
+	}
+	p := []Part{txt("Started "), ident(id), txt(" on Host")}
+	if keeps != "" {
+		kinds := strings.Split(keeps, ",")
+		p = append(p, txt(" with its "+joinWords(kinds)+" "+plural(int64(len(kinds)), "binding", "bindings")+" as defaults"))
+	}
+	if drops != "" {
+		p = append(p, txt("; dropped "+strings.ReplaceAll(drops, ",", ", ")))
+	}
+	return mergeText(p)
+}
+
+// joinWords is "a", "a and b" or "a, b and c".
+func joinWords(w []string) string {
+	if len(w) < 2 {
+		return strings.Join(w, "")
+	}
+	return strings.Join(w[:len(w)-1], ", ") + " and " + w[len(w)-1]
+}
+
+// hostLoginParts: "Logged in on this machine for account <name> (session
+// <id>)", from "<id> · account <name>".
+func hostLoginParts(r rawRow) []Part {
+	id, rest, ok := sessionIDAndRest(r.e)
+	acct, found := strings.CutPrefix(rest, "account ")
+	if !ok || !found || acct == "" {
+		return nil
+	}
+	return []Part{txt("Logged in on this machine for account "), ident(acct), txt(" (session "), ident(id), txt(")")}
+}
+
+// sessionEndParts: "Ended <id> with 1 branch not home, 3 files not
+// committed", from "<id> · N branch(es) not home[, M[+] file(s) not
+// committed]". A 0 branches part is left out; both singular and plural forms
+// are read (rows written before the singular was fixed).
+func sessionEndParts(r rawRow) []Part {
+	id, rest, ok := sessionIDAndRest(r.e)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, item := range strings.Split(rest, ", ") {
+		num, tail, found := strings.Cut(item, " ")
+		count, plus := strings.CutSuffix(num, "+")
+		n, err := strconv.Atoi(count)
+		if !found || err != nil || n < 0 {
+			return nil
+		}
+		switch tail {
+		case "branch not home", "branches not home":
+			if n == 0 {
+				continue
+			}
+			out = append(out, strconv.Itoa(n)+" "+plural(int64(n), "branch not home", "branches not home"))
+		case "file not committed", "files not committed":
+			word := "files not committed"
+			if n == 1 && !plus {
+				word = "file not committed"
+			}
+			out = append(out, count+plusIf(plus)+" "+word)
+		default:
+			return nil
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return []Part{txt("Ended "), ident(id), txt(" with " + strings.Join(out, ", "))}
+}
+
+func plusIf(b bool) string {
+	if b {
+		return "+"
+	}
+	return ""
+}
+
+// linkAnswerParts: "Opened a link to github.com", "Opened a link to
+// github.com (warned)" or "Cancelled a link to github.com". The name is the
+// host only (the writer refuses anything else), never the link.
+func linkAnswerParts(r rawRow) []Part {
+	if r.c == "" {
+		return nil
+	}
+	switch r.e {
+	case "open":
+		return []Part{txt("Opened a link to "), ident(r.c)}
+	case "open-warned":
+		return []Part{txt("Opened a link to "), ident(r.c), txt(" (warned)")}
+	case "cancel":
+		return []Part{txt("Cancelled a link to "), ident(r.c)}
+	}
+	return nil
+}
+
+// linkAnswerCutParts: "Dropped 5 link answers in that hour (the hourly limit)",
+// from "5 answers not recorded" ("1 answer not recorded" for one).
+func linkAnswerCutParts(r rawRow) []Part {
+	num, noun, ok := strings.Cut(r.e, " ")
+	n, err := strconv.Atoi(num)
+	if !ok || err != nil || n < 1 || (noun != "answers not recorded" && noun != "answer not recorded") {
+		return nil
+	}
+	return []Part{txt("Dropped " + num + " link " + plural(int64(n), "answer", "answers") + " in that hour (the hourly limit)")}
 }

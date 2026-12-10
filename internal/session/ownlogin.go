@@ -117,12 +117,41 @@ type SpawnEnvRecord struct {
 	AccountToken                    bool
 }
 
-// SpawnAudit writes the audit rows of a spawn: host_own_login and spawn_env.
-// Both are called before the process starts; an error refuses the spawn, except
-// a spawn_env row of env names only (auditSpawnEnv).
+// HostAckRecord is what a Host start that confirmed its bindings and drops asks
+// to have audited (#427): who, which profile, what the run keeps as its default
+// credentials (Keeps, the binding kinds: "AWS", "GitHub", "token") and what it
+// drops (Drops, short noun phrases from config.HostDrops).
+type HostAckRecord struct {
+	SessionID, Profile, Actor string
+	Keeps, Drops              []string
+}
+
+// HostLoginRecord is what a login session on this machine (spec.Login on a
+// non-default account, on Host) asks to have audited (#427).
+type HostLoginRecord struct {
+	SessionID, Profile, Account, Actor string
+}
+
+// SessionEndRecord is what ending a clone session with work not home asks to
+// have audited (#427): how many branches are not home, and how many files in
+// the work tree no commit has (UncommittedCut: the count is a floor).
+type SessionEndRecord struct {
+	SessionID, Profile, Actor string
+	Branches, Uncommitted     int
+	UncommittedCut            bool
+}
+
+// SpawnAudit writes the audit rows of a spawn: host_bindings_ack, host_login,
+// host_own_login and spawn_env. All four are called before the process starts;
+// an error refuses the spawn, except a spawn_env row of env names only
+// (auditSpawnEnv). RecordSessionEndNotHome is called by Kill from its own goroutine
+// and is best-effort: an error is logged and the end never waits on it.
 type SpawnAudit interface {
+	RecordHostAck(HostAckRecord) error
+	RecordHostLogin(HostLoginRecord) error
 	RecordHostOwnLogin(HostOwnLoginRecord) error
 	RecordSpawnEnv(SpawnEnvRecord) error
+	RecordSessionEndNotHome(SessionEndRecord) error
 }
 
 // ErrSpawnAudit refuses a Host spawn that uses this machine's login when its
@@ -136,6 +165,21 @@ var ErrSpawnAudit = errors.New("CuliBox could not audit this Host session's use 
 // for a Box start.
 var ErrSpawnEnvAudit error = &spawnAuditError{
 	msg:  "CuliBox could not audit which secrets this session gets, so it was not started; retry shortly",
+	base: ErrSpawnAudit,
+}
+
+// ErrHostAckAudit refuses a Host start whose confirmation (host_bindings_ack)
+// cannot be written (or no auditor is wired): nothing is started. It wraps
+// ErrSpawnAudit and has words of its own: the own-login text would be wrong.
+var ErrHostAckAudit error = &spawnAuditError{
+	msg:  "CuliBox could not record that you confirmed this Host start, so it was not started; retry shortly",
+	base: ErrSpawnAudit,
+}
+
+// ErrHostLoginAudit refuses a login on this machine whose host_login row cannot
+// be written (or no auditor is wired): nothing is started.
+var ErrHostLoginAudit error = &spawnAuditError{
+	msg:  "CuliBox could not record this login on this machine, so it was not started; retry shortly",
 	base: ErrSpawnAudit,
 }
 
@@ -169,6 +213,37 @@ func (m *Manager) auditHostOwnLogin(r HostOwnLoginRecord) error {
 	if err := a.RecordHostOwnLogin(r); err != nil {
 		log.Printf("session %s: host_own_login audit: %v", r.SessionID, err)
 		return ErrSpawnAudit
+	}
+	return nil
+}
+
+// auditHostAck writes the host_bindings_ack row (#427). Fail closed: no row, no
+// start.
+func (m *Manager) auditHostAck(r HostAckRecord) error {
+	m.mu.Lock()
+	a := m.spawnAudit
+	m.mu.Unlock()
+	if a == nil {
+		return ErrHostAckAudit
+	}
+	if err := a.RecordHostAck(r); err != nil {
+		log.Printf("session %s: host_bindings_ack audit: %v", r.SessionID, err)
+		return ErrHostAckAudit
+	}
+	return nil
+}
+
+// auditHostLogin writes the host_login row (#427). Fail closed.
+func (m *Manager) auditHostLogin(r HostLoginRecord) error {
+	m.mu.Lock()
+	a := m.spawnAudit
+	m.mu.Unlock()
+	if a == nil {
+		return ErrHostLoginAudit
+	}
+	if err := a.RecordHostLogin(r); err != nil {
+		log.Printf("session %s: host_login audit: %v", r.SessionID, err)
+		return ErrHostLoginAudit
 	}
 	return nil
 }

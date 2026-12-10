@@ -146,7 +146,7 @@ func TestDeskVMShareAndApplyListsThenApplies(t *testing.T) {
 	home := otherDir(t) // outside the layer's home and data root, which are one folder here
 	desk := filepath.Join(home, "culibox")
 	v := newDeskVM(l, svc)
-	job, err := v.ShareAndApply(desk)
+	job, err := v.ShareAndApply(desk, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestDeskVMShareAndApplyListsThenApplies(t *testing.T) {
 func TestDeskVMShareAndApplyWithABrokenFolderService(t *testing.T) {
 	l, _, _ := darwinLayer(t, false)
 	v := newDeskVM(l, brokenVMFolders{err: fmt.Errorf("damaged")})
-	if _, err := v.ShareAndApply("/Users/a/culibox"); err == nil || err != errDeskNoShares {
+	if _, err := v.ShareAndApply("/Users/a/culibox", "web"); err == nil || err != errDeskNoShares {
 		t.Fatalf("err = %v", err)
 	}
 }

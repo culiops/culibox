@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -304,5 +305,138 @@ func TestCleanReturnStateMerge(t *testing.T) {
 	}
 	if len([]rune(m.Detail)) > maxErrRunes || len([]rune(m.Paths[1])) > maxErrRunes {
 		t.Errorf("long strings not capped: %d %d", len(m.Detail), len(m.Paths[1]))
+	}
+}
+
+// Overridable survives the state file, which is what the page and the
+// bring-home route read; false is left out of the file.
+func TestReturnStateKeepsOverridable(t *testing.T) {
+	dd, dir := t.TempDir(), "/some/clone"
+	in := ReturnState{At: time.Now().UTC(), NotHome: []NotHome{
+		{Branch: "a", Reason: ReasonRefused, Detail: "stale", Overridable: true},
+		{Branch: "b", Reason: ReasonRefused, Detail: "no shared history"},
+	}}
+	if err := WriteReturnState(dd, dir, in); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := ReadReturnState(dd, dir)
+	if err != nil || !ok || len(got.NotHome) != 2 || got.NotHome[0] != in.NotHome[0] || got.NotHome[1] != in.NotHome[1] {
+		t.Fatalf("got %+v, %v, %v; want %+v", got.NotHome, ok, err, in.NotHome)
+	}
+	raw, err := os.ReadFile(filepath.Join(dd, returnStateDir, mustStateName(t, dir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(raw), `"overridable":true`); n != 1 || strings.Contains(string(raw), `"overridable":false`) {
+		t.Errorf("state file %s: want one \"overridable\":true and no false", raw)
+	}
+	// ForgetNotHome keeps it on the entries it leaves.
+	if err := ForgetNotHome(dd, dir, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := ReadReturnState(dd, dir); len(got.NotHome) != 1 || !got.NotHome[0].Overridable {
+		t.Errorf("after ForgetNotHome: %+v", got.NotHome)
+	}
+}
+
+// The override marks (#426): kept through a round trip, ForgetNotHome and a
+// mark added under the lock; bounded to the newest maxOverrideMarks; a tip that
+// is not a full commit id is dropped (it is never handed to git); one tip is
+// kept once, with its newest time.
+func TestReturnStateOverrideMarks(t *testing.T) {
+	dd, dir := t.TempDir(), "/some/clone"
+	at := time.Date(2026, 12, 9, 1, 2, 3, 0, time.UTC)
+	in := ReturnState{At: at, Base: "main", NotHome: []NotHome{{Branch: "a", Reason: ReasonNotFF}, {Branch: "b", Reason: ReasonOff}},
+		Overrides: []OverrideMark{{Branch: "feat", Tip: shaN(1), At: at}}}
+	if err := WriteReturnState(dd, dir, in); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := ReadReturnState(dd, dir)
+	if err != nil || len(got.Overrides) != 1 || got.Overrides[0] != in.Overrides[0] {
+		t.Fatalf("round trip: %+v, %v", got.Overrides, err)
+	}
+	// A mark added under the lock keeps everything else as it was, the time too.
+	later := at.Add(time.Hour)
+	if err := AddOverrideMark(dd, dir, OverrideMark{Branch: "fix", Tip: shaN(2), At: later}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ = ReadReturnState(dd, dir)
+	if want := []OverrideMark{{Branch: "feat", Tip: shaN(1), At: at}, {Branch: "fix", Tip: shaN(2), At: later}}; !slices.Equal(got.Overrides, want) {
+		t.Fatalf("after add: %+v, want %+v", got.Overrides, want)
+	}
+	if !got.At.Equal(at) || len(got.NotHome) != 2 || got.Base != "main" {
+		t.Fatalf("adding a mark changed the rest: %+v", got)
+	}
+	// ForgetNotHome keeps them.
+	if err := ForgetNotHome(dd, dir, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = ReadReturnState(dd, dir); len(got.Overrides) != 2 || len(got.NotHome) != 1 {
+		t.Fatalf("after forget: %+v", got)
+	}
+	// The same tip again: one entry, at its newest time and branch.
+	if err := AddOverrideMark(dd, dir, OverrideMark{Branch: "feat2", Tip: shaN(1), At: later.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ = ReadReturnState(dd, dir)
+	if want := []OverrideMark{{Branch: "fix", Tip: shaN(2), At: later}, {Branch: "feat2", Tip: shaN(1), At: later.Add(time.Hour)}}; !slices.Equal(got.Overrides, want) {
+		t.Fatalf("same tip twice: %+v, want %+v", got.Overrides, want)
+	}
+	// No state file yet: the mark makes one.
+	other := "/another/clone"
+	if err := AddOverrideMark(dd, other, OverrideMark{Branch: "x", Tip: shaN(3), At: at}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := ReadReturnState(dd, other); err != nil || !ok || len(got.Overrides) != 1 {
+		t.Fatalf("new file: %+v %v %v", got, ok, err)
+	}
+	// A tip that is not a full commit id is refused when added and dropped when read.
+	if err := AddOverrideMark(dd, other, OverrideMark{Branch: "x", Tip: "-all", At: at}); err == nil {
+		t.Fatal("a mark with a tip that is not a commit id was added")
+	}
+	var many []OverrideMark
+	for i := range maxOverrideMarks + 5 {
+		many = append(many, OverrideMark{Branch: fmt.Sprintf("b%02d", i), Tip: shaN(100 + i), At: at.Add(time.Duration(i) * time.Minute)})
+	}
+	many = append(many, OverrideMark{Branch: "bad", Tip: "--output=/tmp/x", At: at}, OverrideMark{Branch: "short", Tip: "abc123", At: at},
+		OverrideMark{Branch: "upper", Tip: strings.ToUpper(shaN(9)), At: at}, OverrideMark{Branch: "sha256", Tip: strings.Repeat("ab", 32), At: at})
+	cl := cleanReturnState(ReturnState{Overrides: many})
+	if len(cl.Overrides) != maxOverrideMarks {
+		t.Fatalf("%d marks kept, want %d", len(cl.Overrides), maxOverrideMarks)
+	}
+	if last := cl.Overrides[len(cl.Overrides)-1]; last.Tip != strings.Repeat("ab", 32) {
+		t.Fatalf("the newest mark (a sha-256 id) was not kept: %+v", last)
+	}
+	for _, m := range cl.Overrides {
+		if !shaRE.MatchString(m.Tip) || m.Branch == "b00" {
+			t.Fatalf("kept %+v: an invalid tip, or an oldest mark past the bound", m)
+		}
+	}
+}
+
+// The bound fits the file: maxOverrideMarks marks with the longest names next
+// to maxNotHome long entries write and read back with every mark kept (the
+// writer gives up not-home entries first).
+func TestReturnStateOverrideMarksFitTheCap(t *testing.T) {
+	dd, dir := t.TempDir(), "/some/clone"
+	at := time.Date(2026, 12, 10, 1, 2, 3, 0, time.UTC)
+	var st ReturnState
+	for i := range maxOverrideMarks {
+		st.Overrides = append(st.Overrides, OverrideMark{Branch: fmt.Sprintf("%03d", i) + strings.Repeat("b", maxBranchLen-3),
+			Tip: strings.Repeat(fmt.Sprintf("%02x", i%256), 32), At: at})
+	}
+	for i := range maxNotHome {
+		st.NotHome = append(st.NotHome, NotHome{Branch: fmt.Sprintf("%03d", i) + strings.Repeat("n", maxBranchLen-3), Reason: ReasonRefused,
+			Detail: strings.Repeat("é", 200)})
+	}
+	if maxOverrideMarks < 100 {
+		t.Fatalf("maxOverrideMarks = %d, want at least 100", maxOverrideMarks)
+	}
+	if err := WriteReturnState(dd, dir, st); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := ReadReturnState(dd, dir)
+	if err != nil || !ok || len(got.Overrides) != maxOverrideMarks {
+		t.Fatalf("%d marks read back (%v %v), want %d", len(got.Overrides), ok, err, maxOverrideMarks)
 	}
 }

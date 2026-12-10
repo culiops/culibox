@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
@@ -1300,5 +1301,268 @@ func TestCameHomeDeleteRefusesALinkedBoxFolder(t *testing.T) {
 	}
 	if d.git(t, "rev-parse", "--verify", "refs/heads/feature") == "" || !d.has(t, "m1") {
 		t.Fatal("a ref was deleted")
+	}
+}
+
+// overrideState writes the clone's return state with the given not-home rows,
+// so the profile page's override is checked against it.
+func (f *cameHomeFix) overrideState(t *testing.T, nh ...clone.NotHome) {
+	t.Helper()
+	if f.c.hooks.dataDir == "" {
+		f.c.hooks.dataDir = t.TempDir()
+	}
+	if err := clone.WriteReturnState(f.c.hooks.dataDir, f.cl.Dir, clone.ReturnState{At: time.Now(), Base: "main", NotHome: nh}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The override runs only while the return state still lists the branch the
+// way the page drew it: not-ff for overwrite, refused and overridable for old
+// history. Anything else is stale: nothing is audited, nothing runs, and the
+// profile is not left busy.
+func TestCameHomeBringHomeOverrideStale(t *testing.T) {
+	notFF := clone.NotHome{Branch: "feat", Reason: clone.ReasonNotFF, Detail: "d"}
+	refusedO := clone.NotHome{Branch: "feat", Reason: clone.ReasonRefused, Detail: "d", Overridable: true}
+	refused := clone.NotHome{Branch: "feat", Reason: clone.ReasonRefused, Detail: "shares no history"}
+	for _, c := range []struct {
+		name  string
+		state []clone.NotHome // nil: no state file at all
+		none  bool
+		word  string
+	}{
+		{"no state", nil, true, web.CameHomeOverwrite},
+		{"not listed", []clone.NotHome{{Branch: "other", Reason: clone.ReasonNotFF}}, false, web.CameHomeOverwrite},
+		{"listed with nothing", []clone.NotHome{}, false, web.CameHomeOldHistory},
+		{"overwrite of a refused", []clone.NotHome{refusedO}, false, web.CameHomeOverwrite},
+		{"overwrite of a checked-out", []clone.NotHome{{Branch: "feat", Reason: clone.ReasonCheckedOut}}, false, web.CameHomeOverwrite},
+		{"old history of a not-ff", []clone.NotHome{notFF}, false, web.CameHomeOldHistory},
+		{"old history the flag cannot override", []clone.NotHome{refused}, false, web.CameHomeOldHistory},
+		{"old history of a failed", []clone.NotHome{{Branch: "feat", Reason: clone.ReasonFailed, Overridable: true}}, false, web.CameHomeOldHistory},
+		{"another branch's row", []clone.NotHome{{Branch: "feat-2", Reason: clone.ReasonNotFF}, {Branch: "fea", Reason: clone.ReasonNotFF}}, false, web.CameHomeOverwrite},
+		{"a word the service does not know", []clone.NotHome{notFF, refusedO}, false, "force"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newCameHomeFix(t, "")
+			if c.none {
+				f.c.hooks.dataDir = t.TempDir()
+			} else {
+				f.overrideState(t, c.state...)
+			}
+			err := f.c.BringHomeOverride("cl", "web", web.CameHomeOverride{Branch: "feat", Override: c.word})
+			var stale *web.CameHomeStale
+			if !errors.As(err, &stale) || stale.Branch != "feat" || stale.Override != c.word {
+				t.Fatalf("err = %v, want stale for feat/%s", err, c.word)
+			}
+			if len(f.audits) != 0 || f.retCount() != 0 {
+				t.Fatalf("a stale override audited %d / ran %d", len(f.audits), f.retCount())
+			}
+			// Not left busy: a plain bring-home starts.
+			if err := f.c.BringHome("cl", "web"); err != nil {
+				t.Fatalf("after a stale answer: %v", err)
+			}
+			waitFor(t, "the return", func() bool { return f.retCount() == 1 })
+		})
+	}
+
+	// A name ValidBranch refuses is never matched, even against a row that
+	// holds it (a "name" row keeps the sanitized name).
+	f0 := newCameHomeFix(t, "")
+	f0.overrideState(t, clone.NotHome{Branch: "-x", Reason: clone.ReasonNotFF})
+	if err := f0.c.BringHomeOverride("cl", "web", web.CameHomeOverride{Branch: "-x", Override: web.CameHomeOverwrite}); err == nil || f0.retCount() != 0 {
+		t.Fatalf("invalid name: %v, rets %d", err, f0.retCount())
+	}
+
+	// No data dir (no state can be read) is stale too, never a forced run.
+	f := newCameHomeFix(t, "")
+	err := f.c.BringHomeOverride("cl", "web", web.CameHomeOverride{Branch: "feat", Override: web.CameHomeOverwrite})
+	var stale *web.CameHomeStale
+	if !errors.As(err, &stale) || f.retCount() != 0 || len(f.audits) != 0 {
+		t.Fatalf("no data dir: %v, rets %d audits %d", err, f.retCount(), len(f.audits))
+	}
+
+	// A state that cannot be read refuses; nothing runs.
+	f = newCameHomeFix(t, "")
+	f.overrideState(t, notFF)
+	matches, _ := filepath.Glob(filepath.Join(f.c.hooks.dataDir, "*", "*.json"))
+	if len(matches) != 1 {
+		t.Fatalf("state files %v, want one", matches)
+	}
+	if err := os.WriteFile(matches[0], []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = f.c.BringHomeOverride("cl", "web", web.CameHomeOverride{Branch: "feat", Override: web.CameHomeOverwrite})
+	var un *web.CameHomeUnavailable
+	if !errors.As(err, &un) || f.retCount() != 0 || len(f.audits) != 0 {
+		t.Fatalf("unreadable state: %v, rets %d audits %d", err, f.retCount(), len(f.audits))
+	}
+}
+
+// A matching override is today's bring-home with the one override: the
+// clone_bring_home row first, then a run that names only that branch, forced
+// (so it does not merge home in this run), in the asker's name.
+func TestCameHomeBringHomeOverrideRuns(t *testing.T) {
+	for _, c := range []struct {
+		word  string
+		state clone.NotHome
+		want  session.ReturnOpts
+	}{
+		{web.CameHomeOverwrite, clone.NotHome{Branch: "feat", Reason: clone.ReasonNotFF},
+			session.ReturnOpts{Trigger: session.ReturnNowFastForward, Overwrite: []string{"feat"}, Actor: "web"}},
+		{web.CameHomeOldHistory, clone.NotHome{Branch: "feat", Reason: clone.ReasonRefused, Overridable: true},
+			session.ReturnOpts{Trigger: session.ReturnNowFastForward, AllowOldHistory: []string{"feat"}, Actor: "web"}},
+	} {
+		t.Run(c.word, func(t *testing.T) {
+			f := newCameHomeFix(t, "")
+			f.overrideState(t, clone.NotHome{Branch: "other", Reason: clone.ReasonNotFF}, c.state)
+			if err := f.c.BringHomeOverride("cl", "web", web.CameHomeOverride{Branch: "feat", Override: c.word}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the return", func() bool { return f.retCount() == 1 })
+			want := broker.CredEvent{Action: "clone_bring_home", Kind: "clone", Name: "cl", Actor: "web", Detail: "now"}
+			if len(f.audits) != 1 || f.audits[0] != want {
+				t.Fatalf("audits %+v, want [%+v]", f.audits, want)
+			}
+			if !reflect.DeepEqual(f.order, []string{"audit", "ret"}) {
+				t.Fatalf("order %v: the audit must come before the return", f.order)
+			}
+			if !reflect.DeepEqual(f.rets[0], c.want) {
+				t.Fatalf("opts %+v, want %+v", f.rets[0], c.want)
+			}
+			if got := returnModeFor(f.cl, f.rets[0]); got != clone.ReturnForced {
+				t.Fatalf("mode %v, want forced: only the named branch overrides and nothing merges home in this run", got)
+			}
+		})
+	}
+}
+
+func TestCameHomeBringHomeOverrideAuditsFirstAndRefusesWithoutAudit(t *testing.T) {
+	f := newCameHomeFix(t, "")
+	f.overrideState(t, clone.NotHome{Branch: "feat", Reason: clone.ReasonNotFF})
+	o := web.CameHomeOverride{Branch: "feat", Override: web.CameHomeOverwrite}
+	f.c.hooks.audit = nil
+	if err := f.c.BringHomeOverride("cl", "web", o); err == nil {
+		t.Fatal("no audit sink: the override started anyway")
+	}
+	f.c.hooks.audit = func(broker.CredEvent) error { return errors.New("db locked") }
+	if err := f.c.BringHomeOverride("cl", "web", o); err == nil {
+		t.Fatal("audit error: the override started anyway")
+	}
+	if f.retCount() != 0 {
+		t.Fatalf("the return ran without an audit: %d", f.retCount())
+	}
+	// Neither left the profile busy.
+	f.c.hooks.audit = func(broker.CredEvent) error { return nil }
+	if err := f.c.BringHomeOverride("cl", "web", o); err != nil {
+		t.Fatalf("after refused attempts: %v", err)
+	}
+	waitFor(t, "the return", func() bool { return f.retCount() == 1 })
+}
+
+// Two clicks on the button: the second is refused while the first runs, with
+// no second row; the plain bring-home and the override share the one flag.
+func TestCameHomeBringHomeOverrideOneAtATime(t *testing.T) {
+	f := newCameHomeFix(t, "")
+	f.overrideState(t, clone.NotHome{Branch: "feat", Reason: clone.ReasonNotFF})
+	o := web.CameHomeOverride{Branch: "feat", Override: web.CameHomeOverwrite}
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	f.c.ret = func(context.Context, config.Clone, session.ReturnOpts) session.ReturnSummary {
+		started <- struct{}{}
+		<-release
+		return session.ReturnSummary{}
+	}
+	if err := f.c.BringHomeOverride("cl", "web", o); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := f.c.BringHomeOverride("cl", "web", o); !errors.Is(err, web.ErrCameHomeBusy) {
+		t.Fatalf("second click = %v, want busy", err)
+	}
+	if err := f.c.BringHome("cl", "web"); !errors.Is(err, web.ErrCameHomeBusy) {
+		t.Fatalf("a plain bring-home beside it = %v, want busy", err)
+	}
+	if len(f.audits) != 1 {
+		t.Fatalf("a refused click was audited: %d rows", len(f.audits))
+	}
+	close(release)
+	waitFor(t, "the return to end", func() bool {
+		v, _ := f.c.Branches(context.Background(), "cl")
+		return !v.Returning
+	})
+	select {
+	case <-started:
+		t.Fatal("a second run started")
+	default:
+	}
+}
+
+// Through the real ReturnWork: the run the page starts reaches the clone layer
+// forced, with only the named branch to override and a BeforeOverride that
+// writes clone_override in the asker's name before anything moves.
+func TestCameHomeBringHomeOverrideRowThroughReturnWork(t *testing.T) {
+	f := newCameHomeFix(t, "")
+	f.overrideState(t, clone.NotHome{Branch: "feat", Reason: clone.ReasonNotFF})
+	h := f.c.hooks
+	h.listBoxes = func(context.Context) ([]box.BoxInfo, error) { return nil, nil }
+	h.image = "img:1"
+	var reqs []clone.ReturnRequest
+	var hookErr error
+	h.ret = func(_ context.Context, _ clone.Git, _ clone.Docker, r clone.ReturnRequest) clone.ReturnResult {
+		f.mu.Lock()
+		reqs = append(reqs, r)
+		f.mu.Unlock()
+		if r.BeforeOverride != nil {
+			hookErr = r.BeforeOverride(clone.Override{Branch: "feat", Old: tipA, New: tipB, What: clone.OverrideOverwrite})
+		}
+		return clone.ReturnResult{}
+	}
+	f.c.ret = h.ReturnWork
+	if err := f.c.BringHomeOverride("cl", "web", web.CameHomeOverride{Branch: "feat", Override: web.CameHomeOverwrite}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the return", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(reqs) == 1
+	})
+	waitFor(t, "the return to end", func() bool {
+		v, _ := f.c.Branches(context.Background(), "cl")
+		return !v.Returning
+	})
+	r := reqs[0]
+	if r.Mode != clone.ReturnForced || !slices.Equal(r.Overwrite, []string{"feat"}) || len(r.AllowOldHistory) != 0 || r.BeforeOverride == nil {
+		t.Fatalf("request mode %v overwrite %q allow %q hook %v", r.Mode, r.Overwrite, r.AllowOldHistory, r.BeforeOverride != nil)
+	}
+	if hookErr != nil {
+		t.Fatalf("BeforeOverride = %v", hookErr)
+	}
+	want := []broker.CredEvent{
+		{Action: "clone_bring_home", Kind: "clone", Name: "cl", Actor: "web", Detail: "now"},
+		{Action: "clone_override", Kind: "clone", Name: "cl", Actor: "web", Detail: "aaaaaaaaaaaa..bbbbbbbbbbbb overwrite box/feat"},
+	}
+	if !reflect.DeepEqual(f.audits, want) {
+		t.Fatalf("audits\n%+v\nwant\n%+v", f.audits, want)
+	}
+}
+
+// #424: Came home and `clone fetch` print the same review command, built by
+// one helper: the repo path and the base..ref range each quoted once.
+func TestReviewCommandOneFormat(t *testing.T) {
+	got := reviewCommand("/r it", "main", "box/x")
+	want := "git -C " + shellQuote("/r it") + " log -p " + shellQuote("main..box/x")
+	if got != want {
+		t.Errorf("reviewCommand = %q, want %q", got, want)
+	}
+	if !strings.HasPrefix(got, "git -C ") {
+		t.Errorf("reviewCommand = %q, want a git -C command", got)
+	}
+	// A ref with a shell metacharacter is quoted in the range, not left bare.
+	if g := reviewCommand("/r", "main", "box/a b"); g != "git -C /r log -p "+shellQuote("main..box/a b") {
+		t.Errorf("reviewCommand with a space = %q", g)
+	}
+	// A repo path with a single quote and a dollar sign: the quote is closed, escaped and reopened, and the $ stays inside quotes
+	// (no expansion). Written out literally so the test does not lean on shellQuote itself.
+	if g, w := reviewCommand("/r/it's $HOME", "main", "box/x"), `git -C '/r/it'\''s $HOME' log -p main..box/x`; g != w {
+		t.Errorf("reviewCommand with ' and $ = %q, want %q", g, w)
 	}
 }

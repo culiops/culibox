@@ -818,6 +818,12 @@ func TestEgressVerifyDarwinRefusalHintsRecreateOnlyWhenDrifted(t *testing.T) {
 		if got := strings.Contains(err.Error(), hint); got != tc.want {
 			t.Errorf("%s: hint present = %v, want %v: %v", name, got, tc.want, err)
 		}
+		// The hint's command is for the user to copy, never run by a button (#389).
+		if tc.want {
+			wantNext(t, err, box.NextCopy, "culibox box setup -recreate")
+		} else {
+			wantNoNext(t, err)
+		}
 	}
 }
 

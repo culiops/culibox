@@ -373,6 +373,7 @@ type checkResp struct {
 		Code   string `json:"code"`
 	} `json:"box"`
 	VMShared    bool   `json:"vm_shared"`
+	VMPending   bool   `json:"vm_pending"`
 	GitRepo     string `json:"git_repo"`
 	GitWorktree bool   `json:"git_worktree"`
 	GitInside   bool   `json:"git_inside"`
@@ -518,6 +519,30 @@ func TestWorkspaceCheckBoxShareCode(t *testing.T) {
 	c = decodeCheck(t, g.check(shared))
 	if !c.Box.OK || c.Box.Code != "" || !c.VMShared {
 		t.Fatalf("a shared folder: %+v", c)
+	}
+	if c = decodeCheck(t, g.check(out)); c.VMPending {
+		t.Fatalf("an unlisted folder is not pending: %+v", c)
+	}
+}
+
+// A folder added to the VM folders and not applied yet is not shared either,
+// but it is listed: vm_pending says so, so the page opens the list (its fix is
+// Apply) instead of an add card that would preselect a mode for a listed
+// folder (#424 host review).
+func TestWorkspaceCheckVMPending(t *testing.T) {
+	g := newRootsAPIRig(t)
+	pend := realTemp(t)
+	ro := realTemp(t)
+	g.s.Shares = func() (box.ShareView, error) {
+		return box.ShareView{Applied: []box.VMShare{{Path: ro}}, Listed: []box.VMShare{{Path: pend}, {Path: ro}}}, nil
+	}
+	c := decodeCheck(t, g.check(pend))
+	if c.VMShared || !c.VMPending || c.Box.OK || c.Box.Code != "not_shared" {
+		t.Fatalf("a pending folder: %+v", c)
+	}
+	c = decodeCheck(t, g.check(ro))
+	if !c.VMShared || c.VMPending || c.Box.OK || c.Box.Code != "not_shared" {
+		t.Fatalf("a read-only folder: seen, not pending, refused for a box: %+v", c)
 	}
 }
 
@@ -722,5 +747,106 @@ func TestWorkspaceCheckGitHomeAndSuggested(t *testing.T) {
 	// No repo, no suggestion.
 	if c = decodeCheck(t, g.check(realTemp(t))); c.Suggested != "" || c.GitHome {
 		t.Fatalf("a plain folder: %+v", c)
+	}
+}
+
+// The pre-check names the main checkout of a linked worktree, when it is near, so the page can offer it (#425).
+func TestWorkspaceCheckMainRepo(t *testing.T) {
+	g := newRootsAPIRig(t)
+	get := func(p string) map[string]any {
+		t.Helper()
+		var raw map[string]any
+		if err := json.Unmarshal(g.check(p).Body.Bytes(), &raw); err != nil || raw["path"] == nil {
+			t.Fatalf("check %s: %v %v", p, err, raw)
+		}
+		return raw
+	}
+	main, wt := mainRepoFixture(t, "main", "wt")
+	raw := get(wt)
+	if raw["main_repo"] != main {
+		t.Fatalf("a worktree beside its main: main_repo = %v, want %s", raw["main_repo"], main)
+	}
+	// A folder inside the worktree names it as well.
+	sub := filepath.Join(wt, "pkg")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if raw = get(sub); raw["main_repo"] != main {
+		t.Fatalf("a folder inside the worktree: main_repo = %v", raw["main_repo"])
+	}
+	// The main checkout itself, and a worktree whose main is far away: a real answer, no field.
+	_, far := mainRepoFixture(t, "a/b/main", "wt")
+	for name, p := range map[string]string{"main": main, "far": far} {
+		raw = get(p)
+		if _, has := raw["main_repo"]; has {
+			t.Errorf("%s: main_repo = %v, want none", name, raw["main_repo"])
+		}
+		if raw["git_repo"] != p || raw["is_dir"] != true || raw["git_worktree"] != (name == "far") {
+			t.Errorf("%s: the check did not answer for the folder: %v", name, raw)
+		}
+	}
+}
+
+// The main checkout that is the git repo at the home directory is never copied: offering it would lead to another
+// refusal, so the field is left out (#425).
+func TestMainRepoSkipsTheHomeRepo(t *testing.T) {
+	main, wt := mainRepoFixture(t, "main", "wt")
+	if got := mainRepoOf("", wt); got != main {
+		t.Fatalf("no home: %q, want %s", got, main)
+	}
+	if got := mainRepoOf(filepath.Dir(main), wt); got != main {
+		t.Fatalf("home elsewhere: %q, want %s", got, main)
+	}
+	if got := mainRepoOf(main, wt); got != "" {
+		t.Fatalf("main is home: %q, want none", got)
+	}
+	// Through both surfaces.
+	g := newRootsAPIRig(t)
+	g.s.Home = main
+	var raw map[string]any
+	if err := json.Unmarshal(g.check(wt).Body.Bytes(), &raw); err != nil || raw["git_worktree"] != true {
+		t.Fatalf("%v %v", err, raw)
+	}
+	if _, has := raw["main_repo"]; has {
+		t.Fatalf("check offers the home repo: %v", raw)
+	}
+	rec := httptest.NewRecorder()
+	writeSpawnErr(rec, cookieReq(), nil, "work", main, &box.NeedsCopyError{Repo: wt, Worktree: true})
+	var b map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || b["code"] != "needs_copy" {
+		t.Fatalf("%v %s", err, rec.Body)
+	}
+	if _, has := b["main_repo"]; has {
+		t.Fatalf("needs_copy offers the home repo: %v", b)
+	}
+}
+
+// main_repo names a folder the caller did not give, so an API token never gets it (docs/SECURITY.md: the check
+// never lists what a folder holds); the signed-in browser does, on the check and on a needs_copy refusal (#425).
+func TestMainRepoOnlyToTheBrowser(t *testing.T) {
+	main, wt := mainRepoFixture(t, "main", "wt")
+	g := newRootsAPIRig(t)
+	for _, c := range []struct {
+		name string
+		kind credKind
+		want bool
+	}{{"cookie", credCookie, true}, {"bearer", credBearer, false}} {
+		w := do(g.s.handleWorkspaceCheck, storeReq("GET", "/api/workspace/check?path="+url.QueryEscape(wt), "", "", c.kind))
+		var raw map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || raw["git_worktree"] != true {
+			t.Fatalf("%s check: %v %v", c.name, err, raw)
+		}
+		if got, has := raw["main_repo"]; has != c.want || (c.want && got != main) {
+			t.Errorf("%s check: main_repo = %v (present %v), want present %v", c.name, got, has, c.want)
+		}
+		rec := httptest.NewRecorder()
+		writeSpawnErr(rec, storeReq("POST", "/api/sessions", "", "", c.kind), nil, "work", "/h", &box.NeedsCopyError{Repo: wt, Worktree: true})
+		var b map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || b["code"] != "needs_copy" {
+			t.Fatalf("%s spawn: %v %s", c.name, err, rec.Body)
+		}
+		if got, has := b["main_repo"]; has != c.want || (c.want && got != main) {
+			t.Errorf("%s needs_copy: main_repo = %v (present %v), want present %v", c.name, got, has, c.want)
+		}
 	}
 }

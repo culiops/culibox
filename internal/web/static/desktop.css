@@ -1657,6 +1657,10 @@
   .ac-cell { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-3) var(--sp-4); min-width: 0; overflow-wrap: anywhere; }
   .ac-cell + .ac-cell { border-left: 1px solid var(--line); }
   .ac-home { margin-top: var(--sp-2); }
+  /* The Cloned from line's not-home link (#424): a kit ghost button that reads as the text line it replaced, so it wraps in the value column. */
+  .ac-kvs .ac-nh { display: inline; height: auto; min-height: 0; padding: 0; border: 0; text-align: left; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere;
+    color: var(--fg); font-weight: var(--w-semibold); }
+  .ac-kvs .ac-nh:hover { color: var(--fg); }
   /* #388: the hosts the proxy refused, under the four cells. A row is the host, its count and Allow…; the confirm hangs under its
      row inline (no modal), the keyboard starts on Cancel. */
   .ac-refused { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); min-width: 0; }
@@ -2465,6 +2469,10 @@
   #vmfolders .vmf-tbl td.num { padding-top: 6px; padding-bottom: 6px; }
   #vmfolders .vmf-path { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   #vmfolders .vmf-origin { margin-top: 1px; }
+  /* #428: "Use in a project…" under the "In no box yet" text. #vmfolders makes this heavier than kit.css .btn / .btn-sm (0,1,0), which
+     app.css (loaded first) cannot do alone. */
+  #vmfolders .vmf-tbl .btn.vmf-use { margin-top: 4px; margin-left: -8px; max-width: 100%; white-space: normal; text-align: left; }
+  #vmfolders .vmf-twosteps { margin: 4px 0 0; }
   #vmfolders .vmf-lock { flex: none; color: var(--muted); }
   #vmfolders .vmf-removed .vmf-path .mono { color: var(--muted); }
   #vmfolders .vmf-seg { display: inline-flex; max-width: 100%; }
@@ -3465,12 +3473,27 @@
   #handback-modal .hb-host-more .hb-list { margin: 8px 0 0; }
   #handback-modal .hb-host-wait, #handback-modal .hb-host-empty, #handback-modal .hb-host-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-host-err { margin: 0 0 10px; font-size: var(--t-sm); color: var(--red); overflow-wrap: anywhere; }
+  /* Changes (#426): a branch's commits and changed files, first in the panel at a branch. Neutral rows: these are the work, not flags. */
+  #handback-modal .hb-changes { margin: 0 0 12px; }
+  #handback-modal .hb-chg-h { margin: 10px 0 6px; font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
+  #handback-modal .hb-commit, #handback-modal .hb-chg { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 3px 10px; border-left: 2px solid var(--line); overflow-wrap: anywhere; }
+  #handback-modal .hb-cid { flex: none; font: var(--t-xs)/1.4 var(--font-mono); color: var(--muted); }
+  #handback-modal .hb-csub { flex: 1 1 auto; min-width: 0; font-size: var(--t-sm); color: var(--fg); }
+  #handback-modal .hb-chg-st { flex: none; width: 7.5em; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-chg .hb-path { flex: 1 1 auto; min-width: 0; }
+  #handback-modal .hb-chg-empty, #handback-modal .hb-chg-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
   /* The session row's line: a button that reads as a sub-line, in the warning tone. */
   #sessions .drow .sub.hb-line {
     display: block; width: 100%; padding: 0; border: 0; background: transparent; text-align: left; font-family: inherit;
     color: var(--warn-fg);
   }
   #sessions .drow .sub.hb-line:hover { text-decoration: underline; }
+  /* The row's not-home line (#424): the same button-as-sub-line, in the sub-line's own tone (it is a count, not a warning). */
+  #sessions .drow .sub.nh-line {
+    display: block; width: 100%; height: auto; min-height: 0; padding: 0; border: 0; background: transparent; text-align: left; font-family: inherit;
+    font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #sessions .drow .sub.nh-line:hover { text-decoration: underline; }
 
   /* Ask / confirm / prompt dialog (shell.js askDialog), frame M5.2 (#173): a plain card, the title as the
      head, the body, and a footer that carries the "Esc to cancel" hint and the buttons. The box frame is hidden. */
@@ -3580,6 +3603,13 @@
      --t-sm and wraps wherever it must (a 120-character workspace stays inside the card). */
   #ask-modal .ask-para { margin: var(--sp-4) 0 0; font-size: var(--t-md); line-height: var(--lh-md); color: var(--muted); overflow-wrap: anywhere; }
   #ask-modal .ask-para .mono { font-size: var(--t-sm); }
+  /* Use in a project… (#428, vmfolders.js): the project <select> is the prompt field's twin, under a muted label. */
+  #ask-modal .vmf-pick-label { display: block; margin: var(--sp-4) 0 6px; font-size: var(--t-sm); color: var(--muted); }
+  #ask-modal .vmf-pick {
+    display: block; width: 100%; box-sizing: border-box; height: var(--h-lg); padding: 0 10px; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--faint); border-radius: var(--r-ctl); font-family: var(--font-ui); font-size: var(--t-md);
+  }
+  #ask-modal .vmf-pick:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 
   /* Open this link? (#348, opts.cls "lk-ask" for a clean link, "lk-ask-warn" with any warning; linkgate.js).
      Never "link": that is the kit's accent-blue link text. A 520px card (it comes after .wide, which the gate also turns off): the link in a mono box with its host in bold, a muted meta line, one
@@ -3850,6 +3880,10 @@
   #page-host > #settings-modal.as-page #pfv .pfv-came-err { color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-host { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px; font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-host-t { color: var(--warn-fg); }
+  /* The host-run line is one link to the panel (#424): a kit ghost button that reads as the text line it replaced, so it is as tall as
+     the text, left-aligned, and wraps when the column is narrow. */
+  #page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home { flex: 0 1 auto; min-height: 0; height: auto; padding: 0; border: 0; justify-content: flex-start; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home:hover { background: none; text-decoration: underline; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-host-err { color: var(--red); overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .pfv-came-hf { padding: 0; border: 0; background: transparent; font: var(--t-sm)/1.4 var(--font-mono); color: var(--fg); cursor: pointer; text-align: left; max-width: 100%; overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: var(--faint); }
   #page-host > #settings-modal.as-page #pfv .pfv-came-same { font-size: var(--t-md); color: var(--muted); }
@@ -3886,6 +3920,9 @@
   #page-host > #settings-modal.as-page #pfv .pfv-rows { display: grid; gap: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 196px; column-gap: 16px; align-items: start; }
   #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 4; grid-row: 1; }
+  /* The Branches and Flagged rows (#424) can be the first row under a block's own lines (the Folder block's red copy-location text):
+     the grid's 10px gap only separates rows from each other, so that first row gets the same 10px above it. */
+  #page-host > #settings-modal.as-page #pfv .pfv-rows > .pfv-home-row:first-child { margin-top: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-k { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   /* The kind column is 72px: a 14px glyph, 6px, and the longest word (Domain, GitHub). A kind word with no glyph is indented the glyph's 20px, so every
      word in the card starts on one line (#168 G1). The glyph is drawn only from a row's declared kindId. */
@@ -3893,6 +3930,8 @@
   #page-host > #settings-modal.as-page #pfv .pfv-k .ui-icon { margin-right: 6px; }
   #page-host > #settings-modal.as-page #pfv .pfv-k:not(.has-ic) { padding-left: 20px; }
   #page-host > #settings-modal.as-page #pfv .pfv-id { min-width: 0; }
+  /* A row's link to the panel its state is in (the Merge row's Review, #424): on its own line under the sub-line, as wide as its word. */
+  #page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home { display: flex; width: fit-content; margin-top: 4px; }
   #page-host > #settings-modal.as-page #pfv .pfv-nm { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-weight: 500; line-height: 20px; }
   #page-host > #settings-modal.as-page #pfv .pfv-rsub { font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
   #page-host > #settings-modal.as-page #pfv .pfv-scope { font-size: var(--t-sm); line-height: var(--lh-sm); }
@@ -3923,6 +3962,8 @@
   #page-host > #settings-modal.as-page #pfv .pfv-nh-detail { font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-act { justify-self: start; }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-row .btn { justify-self: start; margin-top: 4px; }
+  /* The row's own Overwrite / Bring home anyway button (#426): a long branch name wraps inside it; the kit's height floor stays. */
+  #page-host > #settings-modal.as-page #pfv .pfv-nh-own { white-space: normal; overflow-wrap: anywhere; text-align: left; }
 
   /* More settings (§B2, Advanced in the mockup): a normal block, the last of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
      --muted, 400, in the label's column); with nothing set the helper is its value, with something set the list of what is. */

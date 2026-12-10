@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -39,6 +40,9 @@ type NotHome struct {
 	Branch string `json:"branch"`
 	Reason string `json:"reason"`
 	Detail string `json:"detail,omitempty"` // sanitized, <= 200 runes
+	// Overridable: a refused history that ReturnRequest.AllowOldHistory would
+	// let through (Refusal.Overridable), so the page may offer to bring it home anyway.
+	Overridable bool `json:"overridable,omitempty"`
 }
 
 type ReturnState struct {
@@ -55,6 +59,68 @@ type ReturnState struct {
 	// Merge is the last result of merging into the checked-out branch; absent
 	// when the profile never opted in or the last word was "nothing to do".
 	Merge *MergeResult `json:"merge,omitempty"`
+	// Overrides are the tips that came home over a refusal, oldest first, at
+	// most maxOverrideMarks: merge-home never merges them by itself.
+	Overrides []OverrideMark `json:"overrides,omitempty"`
+}
+
+// maxOverrideMarks bounds the override marks a clone's state keeps: the newest.
+// That many with the longest names fit the file's cap (the writer gives up
+// not-home entries first, and a write over the cap fails, closed).
+const maxOverrideMarks = 100
+
+// OverrideMark is a tip that came home over a refusal (#426): an override (an
+// overwrite of a box/<b> the host moved on, or a refused history let through)
+// moved refs/heads/box/<Branch> to Tip. It is written before the ref moves.
+// MergeHome never merges a box/X whose tip is, or descends from, a marked tip
+// the host's X does not contain: the user reviews it and merges it by hand.
+// The mark goes once the host's checked-out branch contains its tip, its
+// commit is gone, or newer marks push it out.
+type OverrideMark struct {
+	Branch string    `json:"branch"`
+	Tip    string    `json:"tip"` // a full commit id; anything else is dropped
+	At     time.Time `json:"at"`
+}
+
+// AddOverrideMark adds m to cloneDir's state under the state's lock, keeping the
+// rest of the state as it was (its time too: what is not home did not change).
+// With no state yet it makes one. A tip that is not a full commit id is an error.
+func AddOverrideMark(dataDir, cloneDir string, m OverrideMark) error {
+	if !shaRE.MatchString(m.Tip) {
+		return fmt.Errorf("override mark: %q is not a commit id", sanitize(m.Tip))
+	}
+	name, err := returnStateName(cloneDir)
+	if err != nil {
+		return err
+	}
+	dir, unlock, err := lockReturnState(dataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, _, err := readReturnStateIn(dir, name)
+	if err != nil {
+		return err
+	}
+	st.Overrides = append(st.Overrides, m)
+	return writeReturnStateIn(dir, name, st)
+}
+
+// cleanOverrides keeps the marks whose tip is a full commit id (only those are
+// ever handed to git), one per tip (the last), the newest maxOverrideMarks,
+// with the branch sanitized.
+func cleanOverrides(in []OverrideMark) []OverrideMark {
+	var out []OverrideMark
+	for i, m := range in {
+		if !shaRE.MatchString(m.Tip) || slices.ContainsFunc(in[i+1:], func(n OverrideMark) bool { return n.Tip == m.Tip }) {
+			continue
+		}
+		out = append(out, OverrideMark{Branch: sanitize(m.Branch), Tip: m.Tip, At: m.At})
+	}
+	if len(out) > maxOverrideMarks {
+		out = out[len(out)-maxOverrideMarks:]
+	}
+	return out
 }
 
 // ReadReturnState reads the state of cloneDir. ok is false when there is no
@@ -94,6 +160,44 @@ func WriteReturnState(dataDir, cloneDir string, st ReturnState) error {
 		return err
 	}
 	defer unlock()
+	return writeReturnStateIn(dir, name, st)
+}
+
+// marksNotIn is the marks of in whose tip none of known has: what another
+// process marked since known was read.
+func marksNotIn(in, known []OverrideMark) []OverrideMark {
+	var out []OverrideMark
+	for _, m := range in {
+		if shaRE.MatchString(m.Tip) && !slices.ContainsFunc(known, func(k OverrideMark) bool { return k.Tip == m.Tip }) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// writeReturnStateKeepingMarks replaces the state of cloneDir with st as a
+// read-modify-write under the state's lock. A run builds st from a read made
+// when it started; the CLI's fetch may have marked a tip since (AddOverrideMark
+// is its own locked write), and a plain replace would erase that mark and let
+// merge-home merge the tip unreviewed. So the marks on disk that are not in
+// known (the marks the run saw: the ones it dropped stay dropped) are added to
+// st's. A state on disk that cannot be read is left as it was, with an error:
+// the marks in it are unknown.
+func writeReturnStateKeepingMarks(dataDir, cloneDir string, st ReturnState, known []OverrideMark) error {
+	name, err := returnStateName(cloneDir)
+	if err != nil {
+		return err
+	}
+	dir, unlock, err := lockReturnState(dataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cur, _, err := readReturnStateIn(dir, name)
+	if err != nil {
+		return fmt.Errorf("the return state changed and cannot be read: %w", err)
+	}
+	st.Overrides = slices.Concat(st.Overrides, marksNotIn(cur.Overrides, known))
 	return writeReturnStateIn(dir, name, st)
 }
 
@@ -206,13 +310,14 @@ func readReturnStateIn(dir *os.Root, name string) (ReturnState, bool, error) {
 // (the file is host-owned, but the strings began as box text) and the entries
 // capped.
 func cleanReturnState(st ReturnState) ReturnState {
+	st.Overrides = cleanOverrides(st.Overrides)
 	st.Base = sanitize(st.Base)
 	st.Error = sanitize(st.Error)
 	if len(st.NotHome) > maxNotHome {
 		st.NotHome = st.NotHome[:maxNotHome]
 	}
 	for i, n := range st.NotHome {
-		st.NotHome[i] = NotHome{Branch: sanitize(n.Branch), Reason: sanitize(n.Reason), Detail: sanitize(n.Detail)}
+		st.NotHome[i] = NotHome{Branch: sanitize(n.Branch), Reason: sanitize(n.Reason), Detail: sanitize(n.Detail), Overridable: n.Overridable}
 	}
 	if m := st.Merge; m != nil {
 		c := *m

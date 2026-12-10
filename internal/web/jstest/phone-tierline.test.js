@@ -148,22 +148,29 @@ test("updateTierExplain never writes innerHTML: the lines reach the box as text"
 
 // ---- #runtime-warn: the Host sentence is gone; the unboxable-folder line stays ----------------------------------------------
 
-function warnPage({ seg = "box", cwd = "/home/u/w", boxable = true } = {}) {
+function warnPage({ seg = "box", cwd = "/home/u/w", boxable = true, check = null, mac = false, desktop = true, clone = false } = {}) {
   const document = { createElement: (t) => new Node(t, document), createTextNode: (t) => new Text(t) };
   const warn = new Node("div", document);
   warn.id = "runtime-warn";
   warn.hidden = false;
   const segEl = new Node("div", document);
   const ctx = vm.createContext({
-    document, console, boxRuntime: "runc", metaLoaded: true, workspacesCache: [], drawerDesktop: () => true,
+    document, console, boxRuntime: "runc", metaLoaded: true, workspacesCache: [], drawerDesktop: () => desktop, spawnWsCheck: check, SPAWN_NOT_SHARED_TAIL: require("../static/spawnform.js").SPAWN_NOT_SHARED_TAIL, spawnVMWords: require("../static/spawnform.js").spawnVMWords,
     syncSpawnPreview() {}, updateTierExplain() {}, syncSpawnVMFilter() {}, updateSpawnBoxOwned() {}, paintSpawnWsCheck() {},
     window: { HOME_DIR: "/home/u" }, shortPath: (p) => p.replace("/home/u", "~"), getCwd: () => cwd,
-    spawnWhere: () => ({ runtime: seg }),
+    spawnWhere: () => (clone ? { runtime: seg, clone: { name: "c" } } : { runtime: seg }),
     unboxableCwdReason: () => (boxable ? null : "it is your home folder"),
     $: (id) => (id === "runtime-warn" ? warn : id === "runtime-seg" ? segEl : null),
   });
-  vm.runInContext(fnSource(APP, "updateRuntimeWarning"), ctx);
-  return { ctx, warn };
+  vm.runInContext(fnSource(APP, "updateRuntimeWarning") + "\n" + fnSource(APP, "paintRuntimeWarn") + "\n" + fnSource(APP, "spawnShareLink") + "\n" + fnSource(APP, "spawnWsCheckOn"), ctx);
+  // The Share link is vmfolders.js's over safetyhome.js's button; the home it opens is recorded.
+  vm.runInContext(read("safetyhome.js") + "\n" + read("vmfolders.js"), ctx);
+  const log = [];
+  ctx.openSafetyHome = async (...a) => { log.push(["home", ...JSON.parse(JSON.stringify(a))]); return true; };
+  ctx.spawnShareDraftSave = () => log.push(["draft"]);
+  ctx.closeDialog = (id) => log.push(["close", id]);
+  if (mac) ctx.vmFoldersOn = true;
+  return { ctx, warn, log };
 }
 
 test("#runtime-warn never says 'Runs on your host': on Host it is hidden", () => {
@@ -187,6 +194,106 @@ test("#runtime-warn keeps the unboxable-folder line on Box", () => {
   const ok = warnPage({ seg: "box", boxable: true });
   ok.ctx.updateRuntimeWarning();
   assert.strictEqual(ok.warn.hidden, true);
+});
+
+// #424: a folder the box VM cannot see (check.box.code "not_shared": the machine-readable code, never the English reason) is said in the
+// one source's words and offers Share this folder… (the same draft-then-close as the line before Start); other reasons stay as they were.
+const UNSEEN = (over) => Object.assign({ path: "/home/u/w", add_root_path: "/home/u/w", vm_shared: false, box: { ok: false, reason: "not shared with the box VM: add it in Settings › VM folders", code: "not_shared" } }, over);
+
+test("#runtime-warn: a not-shared folder says it in vmNotSharedText's words and offers Share this folder…, on a Mac phone and with the clone card", () => {
+  for (const [desktop, clone] of [[false, false], [true, true]]) {
+    const p = warnPage({ seg: "box", boxable: false, check: UNSEEN(), mac: true, desktop, clone });
+    p.ctx.updateRuntimeWarning();
+    assert.strictEqual(p.warn.hidden, false);
+    const text = p.warn.children.filter((c) => c.tag !== "button").map((c) => c.textContent).join("") + p.warn.own;
+    assert.strictEqual(text, "\u26a0 ~/w is not shared with the box VM, so a box can\u2019t use it. Pick a project root, or choose host deliberately.", "desktop=" + desktop + " clone=" + clone);
+    const btns = p.warn.children.filter((c) => c.tag === "button");
+    assert.deepStrictEqual(btns.map((b) => b.textContent), ["Share this folder\u2026"]);
+    btns[0].onclick({});
+    assert.deepStrictEqual(p.log, [["draft"], ["close", "spawn-modal"], ["home", "vmfolder", { path: "/home/u/w", mode: "rw", from: "spawn" }]]);
+  }
+});
+
+// #424 host review: a folder shared read-only answers code "not_shared" with vm_shared true (the VM sees it; a box cannot write it). It is
+// not "not shared": like the desktop's line (wsCheckLine, which needs vm_shared false), the warning says the folder's own reason and
+// draws no button, since an add card for that listed folder with Read & write picked would switch the user's read-only share with no
+// note. On the desktop the line under the Workspace field still says it once.
+test("#runtime-warn: a read-only VM folder keeps its own reason and gets no Share this folder…", () => {
+  const ro = UNSEEN({ vm_shared: true, box: { ok: false, reason: "~/w is shared read-only with the box VM, but a workspace needs read & write", code: "not_shared" } });
+  for (const [desktop, clone] of [[false, false], [true, true]]) {
+    const p = warnPage({ seg: "box", boxable: false, check: ro, mac: true, desktop, clone });
+    p.ctx.updateRuntimeWarning();
+    assert.strictEqual(p.warn.hidden, false);
+    assert.strictEqual(p.warn.children.filter((c) => c.tag === "button").length, 0, "no button: desktop=" + desktop);
+    assert.strictEqual(p.warn.textContent, "\u26a0 ~/w cannot be boxed \u2014 it is your home folder. Pick a project root, or choose host deliberately.", "the folder's own reason, not the not-shared sentence");
+  }
+  const once = warnPage({ seg: "box", boxable: false, check: ro, mac: true, desktop: true });
+  once.ctx.updateRuntimeWarning();
+  assert.strictEqual(once.warn.hidden, true, "the desktop's line says it; the warning does not repeat it");
+});
+
+// #424 host review: a folder added to the VM folders and not applied yet (vm_pending) is said as such, and its link opens the list (its
+// fix is Apply), never an add card that would preselect a mode for that listed folder.
+test("#runtime-warn: a pending VM folder says it is not applied yet, and its link opens the list only", () => {
+  const p = warnPage({ seg: "box", boxable: false, check: UNSEEN({ vm_pending: true }), mac: true, desktop: false });
+  p.ctx.updateRuntimeWarning();
+  const text = p.warn.children.filter((c) => c.tag !== "button").map((c) => c.textContent).join("") + p.warn.own;
+  assert.strictEqual(text, "\u26a0 ~/w was added to the box VM folders but not applied yet, so a box can\u2019t use it. Pick a project root, or choose host deliberately.");
+  p.warn.children.find((c) => c.tag === "button").onclick({});
+  assert.deepStrictEqual(p.log, [["draft"], ["close", "spawn-modal"], ["home", "vmfolder", { path: "", from: "spawn" }]]);
+});
+
+test("#runtime-warn: the link shares the repo top the check named, not the typed subfolder", () => {
+  const p = warnPage({ seg: "box", boxable: false, check: UNSEEN({ add_root_path: "/home/u" + "/w-repo" }), mac: true, desktop: false });
+  p.ctx.updateRuntimeWarning();
+  p.warn.children.find((c) => c.tag === "button").onclick({});
+  assert.deepStrictEqual(p.log[2], ["home", "vmfolder", { path: "/home/u/w-repo", mode: "rw", from: "spawn" }]);
+});
+
+test("#runtime-warn: no link off a Mac, for another reason, for another folder's check, or when the folder is fine", () => {
+  const off = warnPage({ seg: "box", boxable: false, check: UNSEEN(), mac: false, desktop: false });
+  off.ctx.updateRuntimeWarning();
+  assert.strictEqual(off.warn.children.filter((c) => c.tag === "button").length, 0);
+  assert.match(off.warn.textContent, /^\u26a0 ~\/w is not shared with the box VM/, "the sentence is the same without the link");
+  for (const check of [null, UNSEEN({ box: { ok: false, reason: "it is your home folder", code: "unboxable" } }), UNSEEN({ path: "/home/u/other", add_root_path: "/home/u/other" })]) {
+    const p = warnPage({ seg: "box", boxable: false, check, mac: true });
+    p.ctx.updateRuntimeWarning();
+    assert.strictEqual(p.warn.children.filter((c) => c.tag === "button").length, 0);
+    assert.strictEqual(p.warn.textContent, "\u26a0 ~/w cannot be boxed \u2014 it is your home folder. Pick a project root, or choose host deliberately.", "the server's reason stays");
+  }
+  const fine = warnPage({ seg: "box", boxable: true, check: UNSEEN(), mac: true });
+  fine.ctx.updateRuntimeWarning();
+  assert.strictEqual(fine.warn.hidden, true);
+});
+
+test("#runtime-warn: a hostile folder name is text, in the sentence and in the link's path", () => {
+  const cwd = "/home/u/<img src=x onerror=1>";
+  const p = warnPage({ seg: "box", cwd, boxable: false, check: UNSEEN({ path: cwd, add_root_path: cwd }), mac: true, desktop: false });
+  p.ctx.updateRuntimeWarning();
+  assert.ok(p.warn.children.every((c) => c.tag === "button" || c.tag === "#text" || c instanceof Text), "no element made from the name");
+  assert.ok(p.warn.textContent.includes("<img src=x onerror=1> is not shared with the box VM"));
+});
+
+// Founder 2026-12-10 (#424 call 3): the desktop says a not-shared folder once. Its line under the Workspace field (wsCheckLine, painted
+// by paintSpawnWsCheck while spawnWsCheckOn) carries the sentence and Share this folder…, so #runtime-warn stays hidden for it.
+test("#runtime-warn: on the desktop a not-shared folder is said once, by the line under the Workspace field", () => {
+  const p = warnPage({ seg: "box", boxable: false, check: UNSEEN(), mac: true, desktop: true });
+  p.warn.textContent = "stale";
+  p.ctx.updateRuntimeWarning();
+  assert.strictEqual(p.warn.hidden, true, "the warning does not repeat the line");
+  const line = require("../static/wspicker.js").wsCheckLine(UNSEEN({ exists: true, is_dir: true }), "box");
+  assert.strictEqual(line.share, true, "the line keeps Share this folder…");
+  assert.strictEqual((line.text.match(/is not shared with the box VM/g) || []).length, 1, "and says the sentence once");
+  // Another reason on the desktop is still this warning's.
+  const other = warnPage({ seg: "box", boxable: false, check: UNSEEN({ box: { ok: false, reason: "it is your home folder", code: "unboxable" } }), mac: true, desktop: true });
+  other.ctx.updateRuntimeWarning();
+  assert.strictEqual(other.warn.hidden, false);
+  assert.match(other.warn.textContent, /cannot be boxed/);
+});
+
+test("a check answer repaints #runtime-warn (the link must not wait for the next keystroke)", () => {
+  assert.match(fnSource(APP, "setSpawnWsCheck"), /paintRuntimeWarn\(\)/);
+  assert.match(fnSource(APP, "updateRuntimeWarning"), /paintRuntimeWarn\(\)/);
 });
 
 test("the phone check feeds only the tier line and the reach box (R2)", () => {

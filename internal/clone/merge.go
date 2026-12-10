@@ -33,6 +33,7 @@ const (
 	MergeFilter   = "filter"   // a path the commits change has a git filter attribute
 	MergeMoved    = "moved"    // X changed while it was being checked
 	MergeFailed   = "failed"   // a git call failed, the audit failed, or git refused the merge
+	MergeOverride = "override" // box/X carries a tip that came home over a refusal (#426) X does not have
 )
 
 // MergeResult is what one MergeHome call did or why it did not.
@@ -65,6 +66,15 @@ type MergeRequest struct {
 	// fetch` too, so only a box/X at this clone's tip for X is merged: another
 	// profile's work (or a manual fetch) never is. A missing entry merges nothing.
 	CloneTips map[string]string
+	// Overrides are the tips that came home over a refusal (ReturnState
+	// .Overrides): a box/X that is, or descends from, one X does not contain
+	// is refused (MergeOverride), whatever else holds.
+	Overrides []OverrideMark
+	// MarksNow, when set, is called once after box/X has been read, and its
+	// marks replace Overrides for the check. Another process (the CLI's fetch)
+	// writes its mark before it moves box/X, so marks read after box/X was
+	// read include the mark of any tip box/X has. An error refuses the merge.
+	MarksNow func() ([]OverrideMark, error)
 }
 
 // MergeDenyNames are file names, matched case-insensitively against the
@@ -333,6 +343,103 @@ func (m *merger) isAncestor(a, b string) (bool, error) {
 	return false, err
 }
 
+// overrideHeld is the MergeOverride refusal when box/X (m.to) is, or descends
+// from, a marked tip that X (m.from) does not contain; nil when none is. A mark
+// whose tip is not a commit id is never handed to git, and one whose commit is
+// gone cannot be in box/X's history. A git failure refuses (fail closed).
+func (m *merger) overrideHeld(marks []OverrideMark) *MergeResult {
+	for _, mk := range marks {
+		if !shaRE.MatchString(mk.Tip) {
+			continue
+		}
+		there, err := hasCommit(m.ctx, m.g, m.of, mk.Tip)
+		if err != nil {
+			return m.failed("cannot check what came home over a refusal", err)
+		}
+		if !there {
+			continue
+		}
+		carried, err := strictAncestor(m.ctx, m.g, m.of, mk.Tip, m.to)
+		if err != nil {
+			return m.failed("cannot check what came home over a refusal", err)
+		}
+		if !carried {
+			continue
+		}
+		has, err := strictAncestor(m.ctx, m.g, m.of, mk.Tip, m.from)
+		if err != nil {
+			return m.failed("cannot check what came home over a refusal", err)
+		}
+		if !has {
+			return m.result(MergeOverride, fmt.Sprintf("it carries commit %s that came home over a refusal on box/%s",
+				mk.Tip[:12], mk.Branch), nil)
+		}
+	}
+	return nil
+}
+
+// keepOverrides is marks without the ones that no longer hold anything back:
+// those whose own X (the mark's branch, by the same-name rule) is the branch
+// checked out in of and contains the tip (the user merged it by hand), and
+// those whose commit is gone. Another checked-out branch that has the tip
+// (box/X itself, a branch made at it) is not a merge and drops nothing; a
+// mark kept for an X that has it holds nothing back there (overrideHeld). A
+// mark is kept when it cannot be told (a detached HEAD, a git failure):
+// keeping one only holds a merge back. A mark whose tip is not a commit id is
+// dropped without asking git.
+func keepOverrides(ctx context.Context, g Git, of string, marks []OverrideMark) []OverrideMark {
+	if len(marks) == 0 {
+		return marks
+	}
+	out, err := boxRefRun(ctx, g, of, "symbolic-ref", "-q", "HEAD")
+	head, onBranch := strings.CutPrefix(strings.TrimSpace(string(out)), "refs/heads/")
+	if err != nil || !onBranch || head == "" {
+		head = "" // detached, or git cannot say: only a gone commit is dropped
+	}
+	var kept []OverrideMark
+	for _, mk := range marks {
+		if !shaRE.MatchString(mk.Tip) {
+			continue
+		}
+		there, err := hasCommit(ctx, g, of, mk.Tip)
+		if err == nil && !there {
+			continue
+		}
+		if err == nil && head != "" && mk.Branch == head {
+			if has, err := strictAncestor(ctx, g, of, mk.Tip, "refs/heads/"+head); err == nil && has {
+				continue
+			}
+		}
+		kept = append(kept, mk)
+	}
+	return kept
+}
+
+// hasCommit reports whether id (a full commit id) names a commit in of.
+func hasCommit(ctx context.Context, g Git, of, id string) (bool, error) {
+	if _, err := boxRefRun(ctx, g, of, "rev-parse", "--verify", "-q", id+"^{commit}"); err != nil {
+		if code, ok := exitCode(err); ok && code == 1 {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// strictAncestor reports whether commit a is an ancestor of (or equal to) b in
+// of, read with no replace refs, no grafts and no commit-graph (boxRefRun), so
+// neither can hide a marked tip in box/X's history.
+func strictAncestor(ctx context.Context, g Git, of, a, b string) (bool, error) {
+	_, err := boxRefRun(ctx, g, of, "merge-base", "--is-ancestor", a, b)
+	if err == nil {
+		return true, nil
+	}
+	if code, ok := exitCode(err); ok && code == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
 func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	// 1. The checked-out branch.
 	x, err := m.headBranch()
@@ -376,6 +483,18 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 		return m.failed("cannot compare "+x+" and box/"+x, err)
 	} else if !ahead {
 		return m.result(MergeDiverged, x+" and box/"+x+" both have commits the other lacks", nil)
+	}
+
+	// 2b. A tip that came home over a refusal (#426) is never merged by itself:
+	// the user was told to review it first, so it waits until X has it.
+	marks := r.Overrides
+	if r.MarksNow != nil {
+		if marks, err = r.MarksNow(); err != nil {
+			return m.failed("cannot read what came home over a refusal", err)
+		}
+	}
+	if res := m.overrideHeld(marks); res != nil {
+		return res
 	}
 
 	// A merge git refused for this same range is retried at most every 30 min,

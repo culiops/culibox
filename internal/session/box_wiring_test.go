@@ -654,6 +654,23 @@ func TestBoxUnavailableFromWrapPassesThroughUnwrapped(t *testing.T) {
 	}
 }
 
+// A box start that fails for a cause nothing classifies keeps the cause and adds no way out: the text now
+// reaches the page through the generic spawn_failed reason, and the page's one step is "Report it" (#425). A
+// hint to start on Host would be a second step, push the user off containment, and be wrong for a clone.
+func TestUnclassifiedBoxStartFailureNamesNoHostWayOut(t *testing.T) {
+	m, boxes := managerWithBoxes(t, []string{"sh", "-c", "sleep 30"})
+	boxes.wrapErr = errors.New("box: starting x: docker run failed")
+	_, err := m.Spawn(launcher.SpawnSpec{Agent: "bash", Runtime: config.RuntimeBox})
+	if err == nil || !errors.Is(err, boxes.wrapErr) || !strings.Contains(err.Error(), "docker run failed") {
+		t.Fatalf("want the cause kept, got %v", err)
+	}
+	for _, bad := range []string{"spawn with runtime", "host instead", "on the host"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Fatalf("%q in %q: no way out through Host", bad, err)
+		}
+	}
+}
+
 // The sweep judges a box by what the registry says is still running: a boxed
 // session counts until it exits, a host session never does.
 func TestLiveBoxCountsCountsOnlyUnexitedBoxedSessions(t *testing.T) {

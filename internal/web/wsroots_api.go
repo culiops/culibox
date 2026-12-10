@@ -220,6 +220,7 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 		refused = wsroots.Refusal(addRoot, wsroots.Env{Home: resolvedOrClean(s.Home), DataDir: resolvedOrClean(s.DataDir)})
 	}
 	reason, code, bad := unboxableCwdCode(path, s.Home, s.Protected, s.Shares)
+	vmShared, vmPending := s.vmShared(addRoot)
 	if bad && code == "" {
 		code = "unboxable"
 	}
@@ -235,7 +236,7 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 			suggested = suggestCopyDir(s.Home, r.URL.Query().Get("profile"), shape.Repo)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"path":          path,
 		"exists":        exists,
 		"is_dir":        isDir,
@@ -244,27 +245,60 @@ func (s *Server) handleWorkspaceCheck(w http.ResponseWriter, r *http.Request) {
 		"add_root_path": addRoot,
 		"refused":       refused,
 		"box":           map[string]any{"ok": !bad, "reason": reason, "code": code},
-		"vm_shared":     s.vmShared(addRoot),
+		"vm_shared":     vmShared,
+		"vm_pending":    vmPending, // listed in the VM folders, not applied yet: the page opens the list, not an add card (#424)
 		"git_repo":      shape.Repo,
 		"git_worktree":  shape.Worktree,
 		"git_inside":    shape.Inside,
 		"git_home":      gitIsHome(s.Home, shape.Repo),
 		"git_lfs":       shape.LFS, // New session says the repo's LFS files arrive as pointer files (#414)
 		"suggested":     suggested,
-	})
+	}
+	if shape.Worktree && credKindOf(r) == credCookie { // the signed-in browser only: a token's answer never lists what a folder holds
+		if m := mainRepoOf(s.Home, shape.Repo); m != "" {
+			resp["main_repo"] = m // the page offers it as the folder (#425)
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// mainRepoOf is the main checkout of the linked worktree rooted at wt, for the page to offer as the folder (#425).
+// It is gitrepo.WorkspaceRoot's own answer, so it holds only when the main checkout sits near the worktree and the
+// gitdir walk follows no link; "" when it is the worktree itself (the main is not found), has no .git directory, or is
+// the git repo at the home directory (never copied, so offering it would only lead to another refusal).
+func mainRepoOf(home, wt string) string {
+	wt = gitrepo.Normalize(wt)
+	if r, ok := gitrepo.Locate(wt); !ok || !r.Linked || r.Top != wt {
+		return "" // not the root of a linked worktree
+	}
+	m := gitrepo.WorkspaceRoot(wt)
+	if m == "" || m == wt {
+		return ""
+	}
+	if fi, err := os.Lstat(filepath.Join(m, ".git")); err != nil || !fi.IsDir() || gitIsHome(home, m) {
+		return ""
+	}
+	return m
 }
 
 // vmShared reports whether the box VM can see p: always true without a VM
-// (Linux), else p must lie inside a folder the running VM shares.
-func (s *Server) vmShared(p string) bool {
+// (Linux), else p must lie inside a folder the running VM shares. pending: it
+// cannot, but p lies inside a folder listed and not applied yet, so its fix is
+// Apply, not an add (an add card for a listed folder is a mode change).
+func (s *Server) vmShared(p string) (shared, pending bool) {
 	if s.Shares == nil {
-		return true
+		return true, false
 	}
 	v, err := s.Shares()
 	if err != nil {
-		return false
+		return false, false
 	}
-	return v.Check(p, false) == nil
+	err = v.Check(p, false)
+	if err == nil {
+		return true, false
+	}
+	var ns *box.NotSharedError
+	return false, errors.As(err, &ns) && ns.Pending
 }
 
 // rootAdd is the "root" member of the 201 body of POST /api/sessions: whether

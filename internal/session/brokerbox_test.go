@@ -133,6 +133,9 @@ func TestBoundSpawnAbortsWhenWrapUsesAnotherBox(t *testing.T) {
 	if !strings.Contains(err.Error(), "ab-box-other") || !strings.Contains(err.Error(), "ab-box-test") {
 		t.Fatalf("the refusal must name both boxes: %v", err)
 	}
+	if n, _, ok := box.NextOf(err); !ok || n != box.NextRetry {
+		t.Fatalf("NextOf = %q, %v; want retry", n, ok)
+	}
 	if _, releases, _ := boxes.counts(); releases != 1 {
 		t.Fatalf("the box layer's release count = %d, want 1 (Wrap's box)", releases)
 	}

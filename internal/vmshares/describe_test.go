@@ -68,3 +68,56 @@ func TestDescribeSeveralCopiersUsePluralVerb(t *testing.T) {
 		t.Errorf("origin = %q, want %q", rows[0].Origin, want)
 	}
 }
+
+func TestDescribeUsesEachKind(t *testing.T) {
+	env := testEnv(t, false)
+	j := func(r string) string { return filepath.Join(env.Home, r) }
+	profiles := []Profile{
+		{Name: "ws", Workspace: j("code/x")},
+		{Name: "cp", Clone: true, CloneOf: j("elsewhere/y"), Workspace: j("code/copies/cp")},
+		{Name: "orig", Clone: true, CloneOf: j("code/o"), Workspace: j("far/orig")},
+		{Name: "rd", Workspace: j("other/z"), ContextPaths: []string{j("code/docs/a"), j("code/docs/b")}},
+		{Name: "none", Workspace: j("other/q")},
+	}
+	list := []Share{{Path: j("code"), Mode: RW}}
+	rows := Describe(list, profiles, nil, env.Home, false)
+	want := []Use{{"cp", "copies"}, {"orig", "original"}, {"rd", "readable"}, {"ws", "workspace"}}
+	if !reflect.DeepEqual(rows[0].Uses, want) {
+		t.Fatalf("uses = %+v, want %+v", rows[0].Uses, want)
+	}
+	if !reflect.DeepEqual(rows[0].UsedBy, []string{"cp", "orig", "rd", "ws"}) {
+		t.Errorf("used_by changed: %v", rows[0].UsedBy)
+	}
+}
+
+func TestDescribeUsesOneProjectTwoWays(t *testing.T) {
+	env := testEnv(t, false)
+	j := func(r string) string { return filepath.Join(env.Home, r) }
+	profiles := []Profile{{Name: "p", Workspace: j("code/x"), ContextPaths: []string{j("code/docs")}}}
+	rows := Describe([]Share{{Path: j("code"), Mode: RW}}, profiles, nil, env.Home, false)
+	want := []Use{{"p", "workspace"}, {"p", "readable"}}
+	if !reflect.DeepEqual(rows[0].Uses, want) {
+		t.Fatalf("uses = %+v", rows[0].Uses)
+	}
+}
+
+func TestDescribeUsesEmptyWhenNoProfileUsesIt(t *testing.T) {
+	env := testEnv(t, false)
+	rows := Describe([]Share{{Path: filepath.Join(env.Home, "mine"), Mode: RO}}, nil, nil, env.Home, false)
+	if rows[0].Uses == nil || len(rows[0].Uses) != 0 {
+		t.Fatalf("uses = %#v, want empty non-nil", rows[0].Uses)
+	}
+}
+
+func TestDescribeUsesFoldAndTrailingSlash(t *testing.T) {
+	env := testEnv(t, true)
+	profiles := []Profile{{Name: "p", Workspace: "/Users/a/Notes/"}}
+	rows := Describe([]Share{{Path: "/Users/a/notes", Mode: RW}}, profiles, nil, env.Home, true)
+	if want := []Use{{"p", "workspace"}}; !reflect.DeepEqual(rows[0].Uses, want) {
+		t.Fatalf("fold: %+v", rows[0].Uses)
+	}
+	rows = Describe([]Share{{Path: "/Users/a/notes", Mode: RW}}, profiles, nil, env.Home, false)
+	if len(rows[0].Uses) != 0 {
+		t.Fatalf("no fold must not match: %+v", rows[0].Uses)
+	}
+}

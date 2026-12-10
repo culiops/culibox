@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
@@ -958,7 +959,7 @@ func TestFetchRefusesStaleHistory(t *testing.T) {
 func TestFetchAllowOldHistoryOverridesStale(t *testing.T) {
 	x := newFetchFx(t)
 	old := x.rewriteHostMain()
-	x.req.AllowOldHistory = true
+	x.req.AllowOldHistory, x.req.FromCLI = true, true
 	res, err := x.fetch()
 	if err != nil {
 		t.Fatal(err)
@@ -1014,7 +1015,7 @@ func TestFetchRefusesUnverifiedRecord(t *testing.T) {
 		x.noBoxRef("feat")
 
 		// The flag lets it through, loudly.
-		x.req.AllowOldHistory = true
+		x.req.AllowOldHistory, x.req.FromCLI = true, true
 		res, err := x.fetch()
 		if err != nil {
 			t.Fatalf("%s with -allow-old-history: %v", tc.name, err)
@@ -1488,7 +1489,7 @@ func TestFetchPrunedRecordedTipStillCaught(t *testing.T) {
 func TestFetchAllowOldHistoryOverridesRewrittenAway(t *testing.T) {
 	x := newFetchFx(t)
 	y := x.hostRewrittenAway()
-	x.req.AllowOldHistory = true
+	x.req.AllowOldHistory, x.req.FromCLI = true, true
 	res, err := x.fetch()
 	if err != nil {
 		t.Fatal(err)
@@ -1937,5 +1938,764 @@ func TestFetchAllowsRetryAfterRefusal(t *testing.T) {
 	}
 	if got, _ := x.ofRev("refs/heads/box/feat"); got != x.cloneTip() {
 		t.Errorf("box/feat = %s, want %s", got, x.cloneTip())
+	}
+}
+
+// overridable reports whether err is a *Refusal and, if so, its Overridable.
+func overridable(err error) (isRefusal, over bool) {
+	var r *Refusal
+	if !errors.As(err, &r) {
+		return false, false
+	}
+	return true, r.Overridable
+}
+
+// Refusal.Overridable is true exactly where AllowOldHistory lets the fetch
+// through (spec §1 step 7): the page offers "Bring home anyway" only there.
+func TestFetchRefusalOverridableFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		setup     func(t *testing.T, x *fetchFx) Git
+		refusal   bool // a *Refusal at all (a check that cannot run is a plain error)
+		overrides bool
+	}{
+		{"no base branch", func(t *testing.T, x *fetchFx) Git {
+			fixtureGit(t, x.of, "branch", "-m", "main", "trunk")
+			x.req.Base = "trunk"
+			return x.rec
+		}, true, true},
+		{"no base record", func(t *testing.T, x *fetchFx) Git {
+			p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.Remove(p)
+			return x.rec
+		}, true, true},
+		{"unverified record", func(t *testing.T, x *fetchFx) Git {
+			p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tip, _ := x.ofRev("refs/heads/main")
+			os.WriteFile(p, []byte("unverified\n"+tip+"\n"), 0o600)
+			return x.rec
+		}, true, true},
+		{"corrupt record", func(t *testing.T, x *fetchFx) Git {
+			p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.WriteFile(p, []byte("not a sha\n"), 0o600)
+			return x.rec
+		}, true, true},
+		{"no data dir", func(t *testing.T, x *fetchFx) Git { x.req.DataDir = ""; return x.rec }, true, true},
+		{"stale ancestor", func(t *testing.T, x *fetchFx) Git { x.rewriteHostMain(); return x.rec }, true, true},
+		{"rewritten away", func(t *testing.T, x *fetchFx) Git { x.hostRewrittenAway(); return x.rec }, true, true},
+		{"no shared history", func(t *testing.T, x *fetchFx) Git {
+			x.inClone("checkout", "-q", "--orphan", "orphan")
+			x.inClone("commit", "-q", "-m", "unrelated root")
+			x.req.Branch = "orphan"
+			return x.rec
+		}, true, false},
+		{"strict index-pack", func(t *testing.T, x *fetchFx) Git { breakTip(t, x); return x.rec }, true, false},
+		{"check cannot run", func(t *testing.T, x *fetchFx) Git {
+			x.rewriteHostMain()
+			return &hookGit{g: x.rec, fail: func(sub string) error {
+				if sub == "rev-list" {
+					return errors.New("git rev-list: output larger than 16777216 bytes")
+				}
+				return nil
+			}}
+		}, false, false},
+		{"too large", func(t *testing.T, x *fetchFx) Git {
+			old := maxBundleBytes
+			maxBundleBytes = 16
+			t.Cleanup(func() { maxBundleBytes = old })
+			return x.rec
+		}, true, false},
+		{"not fast-forward", func(t *testing.T, x *fetchFx) Git {
+			if _, err := x.fetch(); err != nil {
+				t.Fatal(err)
+			}
+			x.inClone("reset", "-q", "--hard", "main")
+			x.commitInClone("other.txt", "x", "other")
+			x.req.FastForwardOnly = true
+			return x.rec
+		}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newFetchFx(t)
+			g := tc.setup(t, x)
+			_, err := Fetch(context.Background(), g, x.dock, x.req)
+			if err == nil {
+				t.Fatal("no refusal")
+			}
+			isRefusal, over := overridable(err)
+			if isRefusal != tc.refusal || over != tc.overrides {
+				t.Errorf("err = %v: refusal %v overridable %v, want %v %v", err, isRefusal, over, tc.refusal, tc.overrides)
+			}
+		})
+	}
+}
+
+// overrideRec is a BeforeOverride that records each call and what
+// box/<Branch> held in clone_of when it ran.
+type overrideRec struct {
+	x      *fetchFx
+	calls  []Override
+	refAt  []string
+	err    error  // returned by every call
+	during func() // runs inside the call, after it is recorded
+}
+
+func (o *overrideRec) hook(ov Override) error {
+	got, _ := o.x.ofRev("refs/heads/box/" + ov.Branch)
+	o.calls = append(o.calls, ov)
+	o.refAt = append(o.refAt, got)
+	if o.during != nil {
+		o.during()
+	}
+	return o.err
+}
+
+// updateRefs is the argv (after the hardening flags) of every update-ref of ref
+// the fetch ran.
+func (x *fetchFx) updateRefs(ref string) [][]string {
+	var out [][]string
+	for _, c := range x.rec.calls {
+		i := slices.Index(c.args, "update-ref")
+		if i >= 0 && slices.Contains(c.args, ref) {
+			out = append(out, c.args[i:])
+		}
+	}
+	return out
+}
+
+// divergedFx has box/feat on the host (first) and a clone feat that no longer
+// descends from it: only a forced update takes it.
+func divergedFx(t *testing.T) (*fetchFx, string) {
+	t.Helper()
+	x, first := ffOnlyFx(t)
+	x.inClone("reset", "-q", "--hard", "main")
+	x.commitInClone("other.txt", "x", "other")
+	x.req.FastForwardOnly, x.req.RefuseCheckedOut = false, true
+	x.rec.reset()
+	return x, first
+}
+
+func TestFetchBeforeOverrideOnForcedOverwrite(t *testing.T) {
+	x, first := divergedFx(t)
+	o := &overrideRec{x: x}
+	x.req.BeforeOverride = o.hook
+	if _, err := x.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	tip := x.cloneTip()
+	want := Override{Branch: "feat", Old: first, New: tip, What: "overwrite"}
+	if len(o.calls) != 1 || o.calls[0] != want {
+		t.Fatalf("BeforeOverride calls = %+v, want one %+v", o.calls, want)
+	}
+	if o.refAt[0] != first {
+		t.Errorf("box/feat was %s when BeforeOverride ran, want the old %s (called before the move)", o.refAt[0], first)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != tip {
+		t.Errorf("box/feat = %s, want %s", got, tip)
+	}
+	// The move is a compare-and-swap on the old value the call was given, and
+	// touches box/feat itself, never a ref it might point to.
+	ups := x.updateRefs("refs/heads/box/feat")
+	if wantArgs := []string{"update-ref", "--no-deref", "refs/heads/box/feat", tip, first}; len(ups) != 1 || !slices.Equal(ups[0], wantArgs) {
+		t.Errorf("update-ref calls = %q, want one %q", ups, wantArgs)
+	}
+	// The override path's own reads and update are hardened too, with no replace refs.
+	for _, c := range x.rec.calls {
+		if !slices.Equal(c.args[:min(len(c.args), len(hardenedPrefix))], hardenedPrefix) {
+			t.Errorf("git %v does not start with %v", c.args, hardenedPrefix)
+		}
+		if slices.Contains(c.args, "--no-deref") && !slices.Contains(c.env, "GIT_NO_REPLACE_OBJECTS=1") {
+			t.Errorf("the compare-and-swap runs with replace refs on: env %q", c.env)
+		}
+	}
+	if q := x.quarantineRefs(); q != "" {
+		t.Errorf("quarantine refs left: %q", q)
+	}
+
+	// A forced update over any other tip is recorded as an overwrite, also one
+	// that happens to descend from it (the request was to overwrite).
+	x, first = ffOnlyFx(t)
+	x.req.FastForwardOnly, x.req.RefuseCheckedOut = false, true
+	o = &overrideRec{x: x}
+	x.req.BeforeOverride = o.hook
+	if _, err := x.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	if want := (Override{Branch: "feat", Old: first, New: x.cloneTip(), What: "overwrite"}); len(o.calls) != 1 || o.calls[0] != want {
+		t.Fatalf("forced fast-forward: BeforeOverride calls = %+v, want one %+v", o.calls, want)
+	}
+
+	// Overwrite and an overridden history check in one update: one call naming both.
+	x, first = divergedFx(t)
+	x.rewriteHostMain()
+	x.req.AllowOldHistory = true
+	o = &overrideRec{x: x}
+	x.req.BeforeOverride = o.hook
+	if _, err := x.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	// The dropped host tip is both a stale recorded base and a commit no host branch reaches.
+	if len(o.calls) != 1 || o.calls[0].What != "overwrite,stale-ancestor,rewritten-away" || o.calls[0].Old != first {
+		t.Fatalf("BeforeOverride calls = %+v, want one overwrite,stale-ancestor,rewritten-away from %s", o.calls, first)
+	}
+}
+
+// A fast-forward, a new ref and an update to the tip it already holds override
+// nothing: no call. A refusal never calls it either.
+func TestFetchBeforeOverrideNotOnFastForward(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) *fetchFx
+	}{
+		{"fast-forward only advancing", func(t *testing.T) *fetchFx { x, _ := ffOnlyFx(t); return x }},
+		{"fast-forward only new ref", func(t *testing.T) *fetchFx {
+			x := newFetchFx(t)
+			x.req.FastForwardOnly = true
+			return x
+		}},
+		{"forced new ref", func(t *testing.T) *fetchFx {
+			x := newFetchFx(t)
+			x.req.RefuseCheckedOut = true
+			return x
+		}},
+		{"forced same tip", func(t *testing.T) *fetchFx {
+			x := newFetchFx(t)
+			if _, err := x.fetch(); err != nil {
+				t.Fatal(err)
+			}
+			x.req.RefuseCheckedOut = true
+			return x
+		}},
+		{"forced with the flag and nothing to override", func(t *testing.T) *fetchFx {
+			x := newFetchFx(t)
+			x.req.RefuseCheckedOut, x.req.AllowOldHistory = true, true
+			return x
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := tc.setup(t)
+			o := &overrideRec{x: x}
+			x.req.BeforeOverride = o.hook
+			if _, err := x.fetch(); err != nil {
+				t.Fatal(err)
+			}
+			if len(o.calls) != 0 {
+				t.Errorf("BeforeOverride called %+v", o.calls)
+			}
+			if got, _ := x.ofRev("refs/heads/box/feat"); got != x.cloneTip() {
+				t.Errorf("box/feat = %s, want %s", got, x.cloneTip())
+			}
+		})
+	}
+
+	// Fast-forward only and diverged: refused before any call.
+	x, first := ffOnlyFx(t)
+	x.inClone("reset", "-q", "--hard", "main")
+	x.commitInClone("other.txt", "x", "other")
+	o := &overrideRec{x: x}
+	x.req.BeforeOverride = o.hook
+	_, err := x.fetch()
+	wantReason(t, err, ReasonNotFF)
+	if len(o.calls) != 0 {
+		t.Errorf("BeforeOverride called on a refusal: %+v", o.calls)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != first {
+		t.Errorf("box/feat = %s, want it unchanged at %s", got, first)
+	}
+}
+
+// No record, no move: an error from BeforeOverride refuses and leaves the ref.
+func TestFetchBeforeOverrideErrorLeavesRef(t *testing.T) {
+	noStore := errors.New("no audit store")
+
+	x, first := divergedFx(t)
+	x.req.BeforeOverride = (&overrideRec{x: x, err: noStore}).hook
+	_, err := x.fetch()
+	wantReason(t, err, ReasonFailed)
+	if !strings.Contains(err.Error(), "the override could not be recorded, so nothing moved") || !errors.Is(err, noStore) {
+		t.Errorf("err = %v, want the could-not-be-recorded refusal wrapping the hook's error", err)
+	}
+	if isRefusal, over := overridable(err); !isRefusal || over {
+		t.Errorf("an unrecorded override is not something the flag overrides (overridable %v)", over)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != first {
+		t.Errorf("box/feat = %s, want it unchanged at %s", got, first)
+	}
+	if ups := x.updateRefs("refs/heads/box/feat"); len(ups) != 0 {
+		t.Errorf("update-ref ran after the hook failed: %q", ups)
+	}
+	if q := x.quarantineRefs(); q != "" {
+		t.Errorf("quarantine refs left: %q", q)
+	}
+	x.tempEmpty()
+
+	// The same for a history check the flag overrides: no box/feat appears.
+	x = newFetchFx(t)
+	x.rewriteHostMain()
+	x.req.AllowOldHistory, x.req.FastForwardOnly = true, true
+	x.req.BeforeOverride = (&overrideRec{x: x, err: noStore}).hook
+	_, err = x.fetch()
+	wantReason(t, err, ReasonFailed)
+	x.noBoxRef("feat")
+}
+
+// The host moves box/<b> after the override is recorded: the compare-and-swap
+// refuses, and the ref keeps what the host put there.
+func TestFetchOverrideCASRefusesMovedRef(t *testing.T) {
+	x, first := divergedFx(t)
+	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	o := &overrideRec{x: x, during: func() { fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer) }}
+	x.req.BeforeOverride = o.hook
+	_, err := x.fetch()
+	wantReason(t, err, ReasonNotFF)
+	if len(o.calls) != 1 || o.calls[0].Old != first {
+		t.Fatalf("BeforeOverride calls = %+v, want one from %s", o.calls, first)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != racer {
+		t.Errorf("box/feat = %s, want the host's %s", got, racer)
+	}
+	if q := x.quarantineRefs(); q != "" {
+		t.Errorf("quarantine refs left: %q", q)
+	}
+
+	// No box/<b> when the override was recorded: one that appears since is not overwritten.
+	x = newFetchFx(t)
+	x.rewriteHostMain()
+	x.req.AllowOldHistory, x.req.FastForwardOnly = true, true
+	racer = strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	o = &overrideRec{x: x, during: func() { fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer) }}
+	x.req.BeforeOverride = o.hook
+	_, err = x.fetch()
+	wantReason(t, err, ReasonNotFF)
+	if len(o.calls) != 1 || o.calls[0].Old != "" {
+		t.Fatalf("BeforeOverride calls = %+v, want one with no old tip", o.calls)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != racer {
+		t.Errorf("box/feat = %s, want the host's %s", got, racer)
+	}
+}
+
+// AllowOldHistory with BeforeOverride: each overridden check is named, once,
+// and the update still only fast-forwards.
+func TestFetchAllowOldHistoryCallsBeforeOverride(t *testing.T) {
+	recPath := func(x *fetchFx) string {
+		p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(x *fetchFx)
+		what  string
+	}{
+		// The dropped host tip is a stale recorded base and also no longer reached by a host branch.
+		{"stale ancestor", func(x *fetchFx) { x.rewriteHostMain() }, "stale-ancestor,rewritten-away"},
+		{"rewritten away", func(x *fetchFx) { x.hostRewrittenAway() }, "rewritten-away"},
+		{"no base record", func(x *fetchFx) { os.Remove(recPath(x)) }, "unverified-history"},
+		{"no base branch and no record", func(x *fetchFx) {
+			fixtureGit(x.t, x.of, "branch", "-m", "main", "trunk")
+			x.req.Base = "trunk"
+			os.Remove(recPath(x))
+		}, "no-base-branch,unverified-history"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newFetchFx(t)
+			tc.setup(x)
+			x.req.AllowOldHistory, x.req.FastForwardOnly = true, true
+			o := &overrideRec{x: x}
+			x.req.BeforeOverride = o.hook
+			res, err := x.fetch()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tip := x.cloneTip()
+			want := Override{Branch: "feat", Old: "", New: tip, What: tc.what}
+			if len(o.calls) != 1 || o.calls[0] != want {
+				t.Fatalf("BeforeOverride calls = %+v, want one %+v", o.calls, want)
+			}
+			if o.refAt[0] != "" {
+				t.Errorf("box/feat was %s when BeforeOverride ran, want none", o.refAt[0])
+			}
+			if got, _ := x.ofRev("refs/heads/box/feat"); got != tip {
+				t.Errorf("box/feat = %s, want %s", got, tip)
+			}
+			zero := strings.Repeat("0", len(tip))
+			if ups := x.updateRefs("refs/heads/box/feat"); len(ups) != 1 || !slices.Equal(ups[0], []string{"update-ref", "--no-deref", "refs/heads/box/feat", tip, zero}) {
+				t.Errorf("update-ref calls = %q, want one compare-and-swap on the zero id", ups)
+			}
+			// Still loud, but the page's user typed no flag: the warning names none.
+			if len(res.Warnings) == 0 || !strings.HasPrefix(res.Warnings[0], "the history check was overridden (") ||
+				!strings.HasSuffix(res.Warnings[0], "; review box/feat before any merge or push") {
+				t.Errorf("Warnings = %q", res.Warnings)
+			}
+		})
+	}
+
+	// Overridden history over a box/feat the new tip does not descend from:
+	// still not-ff, and nothing was recorded.
+	x, first := ffOnlyFx(t)
+	x.inClone("reset", "-q", "--hard", "main")
+	x.commitInClone("other.txt", "x", "other")
+	x.rewriteHostMain()
+	x.req.AllowOldHistory = true
+	o := &overrideRec{x: x}
+	x.req.BeforeOverride = o.hook
+	_, err := x.fetch()
+	wantReason(t, err, ReasonNotFF)
+	if len(o.calls) != 0 {
+		t.Errorf("BeforeOverride called on a not-ff refusal: %+v", o.calls)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != first {
+		t.Errorf("box/feat = %s, want it unchanged at %s", got, first)
+	}
+}
+
+// A refs folder on the way to box/<b> that is a link makes box/<b> another
+// branch (measured, git 2.39.5: with refs/heads/box -> ".", an update of
+// refs/heads/box/feat, --no-deref or not, moves the host's own feat). Every
+// update the daemon makes refuses it before any record or move; the CLI's forced
+// update is unchanged.
+func TestFetchRefusesALinkedBoxRefsFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(x *fetchFx, o *overrideRec)
+	}{
+		{"fast-forward only", func(x *fetchFx, o *overrideRec) { x.req.FastForwardOnly = true }},
+		{"page overwrite", func(x *fetchFx, o *overrideRec) {
+			x.req.RefuseCheckedOut, x.req.BeforeOverride = true, o.hook
+		}},
+		{"page old history", func(x *fetchFx, o *overrideRec) {
+			p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil {
+				x.t.Fatal(err)
+			}
+			os.Remove(p)
+			x.req.FastForwardOnly, x.req.AllowOldHistory, x.req.BeforeOverride = true, true, o.hook
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newFetchFx(t)
+			fixtureGit(t, x.of, "branch", "feat", "main")
+			hostFeat, err := x.ofRev("refs/heads/feat")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustSymlink(t, ".", filepath.Join(x.of, ".git", "refs", "heads", "box"))
+			o := &overrideRec{x: x}
+			tc.set(x, o)
+			_, err = x.fetch()
+			wantReason(t, err, ReasonFailed)
+			if !strings.Contains(err.Error(), "box/feat not moved: a refs folder of "+x.of+" is a link") {
+				t.Errorf("err = %v, want the linked-folder refusal", err)
+			}
+			if got, _ := x.ofRev("refs/heads/feat"); got != hostFeat {
+				t.Errorf("the host's feat = %s, want it unchanged at %s", got, hostFeat)
+			}
+			if len(o.calls) != 0 {
+				t.Errorf("BeforeOverride called for a refused update: %+v", o.calls)
+			}
+		})
+	}
+}
+
+// A host-made symbolic ref at box/<b> is refused, never followed: an update
+// through box/main -> refs/heads/main would move the host's own main.
+func TestFetchRefusesASymrefBoxRef(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(x *fetchFx, o *overrideRec)
+	}{
+		{"fast-forward only", func(x *fetchFx, o *overrideRec) { x.req.FastForwardOnly = true }},
+		{"page overwrite", func(x *fetchFx, o *overrideRec) {
+			x.req.RefuseCheckedOut, x.req.BeforeOverride = true, o.hook
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newReturnFx(t) // the clone's main is one commit ahead of the host's
+			x.req.Branch = "main"
+			hostMain, err := x.ofRev("refs/heads/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixtureGit(t, x.of, "symbolic-ref", "refs/heads/box/main", "refs/heads/main")
+			o := &overrideRec{x: x}
+			tc.set(x, o)
+			_, err = x.fetch()
+			wantReason(t, err, ReasonFailed)
+			if !strings.Contains(err.Error(), "box/main on the host is a symbolic ref, not a plain branch; not moved") {
+				t.Errorf("err = %v, want the symbolic-ref refusal", err)
+			}
+			if got, _ := x.ofRev("refs/heads/main"); got != hostMain {
+				t.Errorf("the host's main = %s, want it unchanged at %s", got, hostMain)
+			}
+			if got := strings.TrimSpace(gitIn(t, x.of, "", "symbolic-ref", "refs/heads/box/main")); got != "refs/heads/main" {
+				t.Errorf("box/main is now %q, want the symbolic ref left as it was", got)
+			}
+			if len(o.calls) != 0 {
+				t.Errorf("BeforeOverride called for a refused update: %+v", o.calls)
+			}
+		})
+	}
+}
+
+// Every update-ref the fast-forward path runs leaves symbolic refs alone and
+// runs with no replace refs or grafts.
+func TestFetchFastForwardOnlyUpdateIsNoDerefAndHardened(t *testing.T) {
+	x, first := ffOnlyFx(t)
+	x.rec.reset()
+	if _, err := x.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	ups := x.updateRefs("refs/heads/box/feat")
+	if want := []string{"update-ref", "--no-deref", "refs/heads/box/feat", x.cloneTip(), first}; len(ups) != 1 || !slices.Equal(ups[0], want) {
+		t.Errorf("update-ref calls = %q, want one %q", ups, want)
+	}
+	for _, c := range x.rec.calls {
+		if slices.Contains(c.args, "--no-deref") && (!slices.Contains(c.env, "GIT_NO_REPLACE_OBJECTS=1") || !slices.Contains(c.env, "GIT_GRAFT_FILE=/nonexistent/grafts")) {
+			t.Errorf("the update runs with replace refs or grafts on: env %q", c.env)
+		}
+	}
+}
+
+// The result names the tip the ref holds now and the one it held before, on
+// the paths that read it (the CLI's audit row is made from them).
+func TestFetchResultNamesTheMove(t *testing.T) {
+	x, first := divergedFx(t)
+	x.req.BeforeOverride = (&overrideRec{x: x}).hook
+	res, err := x.fetch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Old != first || res.Tip != x.cloneTip() {
+		t.Errorf("Old, Tip = %s, %s; want %s, %s", res.Old, res.Tip, first, x.cloneTip())
+	}
+
+	x = newFetchFx(t)
+	x.req.BeforeOverride = func(Override) error { return nil }
+	res, err = x.fetch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Old != "" || res.Tip != x.cloneTip() {
+		t.Errorf("a new ref: Old, Tip = %q, %s; want none, %s", res.Old, res.Tip, x.cloneTip())
+	}
+}
+
+// The CLI's hook (CLIBeforeOverride), with the real Fetch: a plain re-fetch is
+// not an override, so a record that cannot be written changes nothing, whether
+// it fast-forwards or overwrites; no clone_override record is asked for and no
+// mark is left.
+func TestFetchCLIPlainRefetchIsNotAnOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) *fetchFx
+	}{
+		{"fast-forward", func(t *testing.T) *fetchFx {
+			x, _ := ffOnlyFx(t)
+			x.req.FastForwardOnly = false
+			return x
+		}},
+		{"not a fast-forward", func(t *testing.T) *fetchFx { x, _ := divergedFx(t); x.req.RefuseCheckedOut = false; return x }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := tc.setup(t)
+			asked := 0
+			x.req.BeforeOverride = CLIBeforeOverride(x.req.DataDir, x.req.Clone.Dir, func(Override) error {
+				asked++
+				return errors.New("audit.db is not writable")
+			})
+			if _, err := x.fetch(); err != nil {
+				t.Fatal(err)
+			}
+			if asked != 0 {
+				t.Errorf("a plain re-fetch asked for a clone_override record %d times", asked)
+			}
+			if got, _ := x.ofRev("refs/heads/box/feat"); got != x.cloneTip() {
+				t.Errorf("box/feat = %s, want the new tip %s", got, x.cloneTip())
+			}
+			if st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); err != nil || len(st.Overrides) != 0 {
+				t.Errorf("marks = %+v (%v), want none", st.Overrides, err)
+			}
+		})
+	}
+}
+
+// The CLI's warning names its flag also with the CLI's hook; the page's
+// (BeforeOverride, no FromCLI) names none.
+func TestFetchOverrideWarningNamesTheFlagOnlyForTheCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fromCLI bool
+		prefix  string
+	}{
+		{"cli", true, "-allow-old-history: the history check was overridden ("},
+		{"page", false, "the history check was overridden ("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newFetchFx(t)
+			x.rewriteHostMain()
+			x.req.AllowOldHistory, x.req.FromCLI = true, tc.fromCLI
+			x.req.BeforeOverride = CLIBeforeOverride(x.req.DataDir, x.req.Clone.Dir, func(Override) error { return nil })
+			res, err := x.fetch()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Warnings) == 0 || !strings.HasPrefix(res.Warnings[0], tc.prefix) {
+				t.Fatalf("Warnings = %q, want the prefix %q", res.Warnings, tc.prefix)
+			}
+		})
+	}
+}
+
+// An override past a history check is recorded and marked first; with no record
+// nothing moves and nothing is marked.
+func TestFetchCLIHistoryOverrideIsRecordedAndMarked(t *testing.T) {
+	x, first := divergedFx(t)
+	x.rewriteHostMain()
+	x.req.AllowOldHistory, x.req.RefuseCheckedOut = true, false
+	var got []Override
+	x.req.BeforeOverride = CLIBeforeOverride(x.req.DataDir, x.req.Clone.Dir, func(o Override) error {
+		got = append(got, o)
+		return errors.New("audit.db is not writable")
+	})
+	if _, err := x.fetch(); err == nil {
+		t.Fatal("an override that cannot be recorded moved")
+	}
+	if now, _ := x.ofRev("refs/heads/box/feat"); now != first || len(got) != 1 {
+		t.Fatalf("box/feat = %s (want %s), records asked = %d", now, first, len(got))
+	}
+	if st, _, _ := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); len(st.Overrides) != 0 {
+		t.Fatalf("a refused override left marks: %+v", st.Overrides)
+	}
+
+	x.req.BeforeOverride = CLIBeforeOverride(x.req.DataDir, x.req.Clone.Dir, func(Override) error { return nil })
+	if _, err := x.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || len(st.Overrides) != 1 || st.Overrides[0].Tip != x.cloneTip() {
+		t.Fatalf("marks = %+v (%v), want one for the moved tip", st.Overrides, err)
+	}
+}
+
+// A mark added after box/X was read (before the CLI moves its ref) still holds
+// the merge back: merge-home reads the marks again after it read box/X.
+func TestMergeHomeReadsMarksAfterBoxBranch(t *testing.T) {
+	x := newReturnFx(t)
+	tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
+	before := x.hostTip("main")
+	marked := false
+	g := &argGit{g: x.rec, after: func(args []string) {
+		if !marked && slices.Contains(args, "refs/heads/box/main^{commit}") {
+			marked = true
+			if err := AddOverrideMark(x.req.DataDir, x.req.Clone.Dir, OverrideMark{Branch: "main", Tip: tip, At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	res := Return(context.Background(), g, x.dock, x.mergeReq(ReturnAuto, &auditRec{}))
+	if !marked {
+		t.Fatal("the mark was never added")
+	}
+	if res.Merge == nil || res.Merge.Reason != MergeOverride || x.hostTip("main") != before {
+		t.Fatalf("Merge = %+v, host main moved: %v; want refused: override", res.Merge, x.hostTip("main") != before)
+	}
+}
+
+// argGit calls after with each git call's argv once it ran.
+type argGit struct {
+	g     StdinGit
+	after func(args []string)
+}
+
+func (a *argGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	return a.RunStdin(ctx, dir, env, nil, args...)
+}
+
+func (a *argGit) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	out, err := a.g.RunStdin(ctx, dir, env, stdin, args...)
+	a.after(args)
+	return out, err
+}
+
+// The page shows a refusal's Detail beside a button, so no sentence of it tells a person to type -allow-old-history;
+// the CLI's Error() keeps the flag (#426).
+func TestRefusalDetailHasNoTypedFlag(t *testing.T) {
+	var refs []*Refusal
+	x := newFetchFx(t)
+	y := x.hostRewrittenAway()
+	_, err := x.fetch()
+	var r *Refusal
+	if !errors.As(err, &r) {
+		t.Fatalf("rewritten-away: err = %v, want a Refusal", err)
+	}
+	refs = append(refs, r)
+	x = newFetchFx(t)
+	p, perr := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	os.Remove(p)
+	_, err = x.fetch()
+	r = nil
+	if !errors.As(err, &r) {
+		t.Fatalf("unverified: err = %v, want a Refusal", err)
+	}
+	refs = append(refs, r)
+	for i, r := range refs {
+		if !strings.Contains(r.Error(), "-allow-old-history") {
+			t.Errorf("%d: the CLI text lost its flag: %q", i, r.Error())
+		}
+		if d := r.Detail(); d == "" || strings.Contains(d, "allow-old-history") {
+			t.Errorf("%d: Detail() = %q, want text with no typed flag", i, d)
+		}
+	}
+	// A not-ff row has an Overwrite button beside it and a stale-ancestor row a short confirm body: neither Detail()
+	// tells a person to type `culibox clone fetch`, and the CLI's Error() text is unchanged.
+	ff, _ := ffOnlyFx(t)
+	ff.inClone("reset", "-q", "--hard", "main")
+	ff.commitInClone("other.txt", "x", "other")
+	_, err = ff.fetch()
+	var nf *Refusal
+	if !errors.As(err, &nf) || nf.Reason != ReasonNotFF {
+		t.Fatalf("not-ff: err = %v, want a not-ff Refusal", err)
+	}
+	if !strings.Contains(nf.Error(), "culibox clone fetch overwrites it") {
+		t.Errorf("not-ff: the CLI text changed: %q", nf.Error())
+	}
+	if d := nf.Detail(); d != "box/feat on the host has commits feat lacks; not overwritten" {
+		t.Errorf("not-ff Detail() = %q, want the sentence without the typed command", d)
+	}
+	st := newFetchFx(t)
+	st.rewriteHostMain()
+	_, err = st.fetch()
+	var sr *Refusal
+	if !errors.As(err, &sr) {
+		t.Fatalf("stale: err = %v, want a Refusal", err)
+	}
+	if d := sr.Detail(); utf8.RuneCountInString(d) > 200 || strings.Contains(d, "culibox") || strings.Contains(d, "git gc") ||
+		!strings.Contains(d, "no longer has") || !strings.Contains(d, "git rebase origin/main") {
+		t.Errorf("stale Detail() = %q (%d runes), want one short sentence with the box-side fix", d, utf8.RuneCountInString(d))
+	}
+	if d := refs[0].Detail(); !strings.Contains(d, y[:12]) || !strings.HasSuffix(d, "git rebase origin/main.") {
+		t.Errorf("rewritten-away Detail() = %q", d)
+	}
+	if d := refs[1].Detail(); !strings.HasSuffix(d, "(docs/CLONE-MODE.md, \"Starting a clone over\")") {
+		t.Errorf("unverified Detail() = %q", d)
+	}
+	var plain *Refusal
+	if err := refused(ReasonName, errors.New("x")); !errors.As(err, &plain) || plain.Detail() != "x" {
+		t.Errorf("a refusal with no plain text: Detail() = %q, want its Error()", plain.Detail())
 	}
 }

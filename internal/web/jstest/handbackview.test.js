@@ -20,7 +20,7 @@ function page(over) {
   doc.createElement = (t) => new Node(t, doc);
   doc.createTextNode = (t) => { const n = new Node("#text", doc); n.own = String(t); return n; };
   const log = { api: [], bodies: [], dialogs: [], errors: [], toasts: [], copies: [], opened: [], deadlines: [], refreshed: 0, profiles: 0 };
-  const state = { records: [], width: 1280, fail: null, review: null };
+  const state = { records: [], width: 1280, fail: null, review: null, changes: { base: "main", commits: [], commits_cut: false, files: [], files_cut: false } };
   const ctx = vm.createContext({
     document: doc, window: { get innerWidth() { return state.width; } }, Date, Set, Promise, setTimeout, clearTimeout, encodeURIComponent,
     mobileActive: (w) => w <= 700,
@@ -30,6 +30,7 @@ function page(over) {
       log.api.push([p, o && o.method || "GET"]);
       log.bodies.push(o && o.body);
       if (state.fail && state.fail.when(p, o)) throw typeof state.fail.err === "function" ? state.fail.err(p, o) : state.fail.err;
+      if (p.startsWith("/api/clone-review/changes")) return typeof state.changes === "function" ? state.changes(p) : state.changes;
       if (p.startsWith("/api/clone-review")) return typeof state.review === "function" ? state.review(p) : state.review;
       return p === "/api/handback" ? { records: state.records } : null;
     },
@@ -226,7 +227,7 @@ test("the sidebar entry shows only while something is pending, in the model's wo
   pg.state.records = [REC({ flags: [flag("x", ["archive"]), flag("y", ["archive"])] })];
   await pg.ctx.handbackRefresh();
   assert.strictEqual(pg.byId["side-flagged"].hidden, false);
-  assert.strictEqual(pg.byId["side-flagged"].textContent, "2 flagged for your review");
+  assert.strictEqual(pg.byId["side-flagged"].textContent, "2 files flagged for your review");
   pg.state.records = [];
   await pg.ctx.handbackRefresh();
   assert.strictEqual(pg.byId["side-flagged"].hidden, true);
@@ -353,6 +354,178 @@ test("noteReturns: a flagged return toasts with a link; the others are plain toa
     ["poll"],
     ["profiles"], // a clone return refreshes the badges (as before)
   ]);
+});
+
+// #424: a toast that carries a not-home count opens the project's Branches; the flagged Review link wins; the stored set is passed in.
+test("noteReturns: a not-home toast links Open to the project's Branches; flagged wins; the stored set is passed to returnNews", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function noteReturns\(sessions\) \{[\s\S]*?\n\}\n/.exec(src);
+  const wh = require("../static/workhome.js");
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const run = (stored, sessions) => {
+    const calls = [];
+    const ctx = vm.createContext(Object.assign({}, wh, {
+      returnsSeen: [], returnsCloneIds: [],
+      showToast: (t, o) => calls.push(["toast", t, o]),
+      handbackToast: (t, ids) => calls.push(["link", t, ids]),
+      handbackOnSessions: () => false, handbackRefresh: () => {},
+      notHomeSeenRead: () => stored, notHomeSeenWrite: () => {}, refreshProfilesQuiet: () => {},
+      openSafetyHome: async (st, c) => { calls.push(["home", st, c]); return true; },
+    }));
+    new vm.Script(m[0] + "\nglobalThis.noteReturns = noteReturns;").runInContext(ctx);
+    ctx.noteReturns(sessions);
+    return { calls, ctx };
+  };
+  const ses = (more) => [{ id: "s1", agent: "p", clone_of: "/r", return: Object.assign({ trigger: "exit", at: "t1", home: [], not_home: nh }, more) }];
+  const a = run(null, ses());
+  assert.strictEqual(a.calls[0][1], "p: 1 branch not home");
+  assert.strictEqual(a.calls[0][2].link.label, "Open");
+  a.calls[0][2].link.run();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(a.calls[1])), ["home", "nothome", { profile: "p" }]);
+  // The stored set is passed in: the same set is silent, a changed one speaks.
+  const sig = wh.notHomeSig("p", { branches: nh });
+  assert.deepStrictEqual(run([sig], ses()).calls, []);
+  assert.strictEqual(run([sig], ses({ not_home: [{ branch: "a", reason: "off" }] })).calls.length, 1);
+  // Flagged files: the Review link wins, no second link.
+  const f = run(null, ses({ flagged: [{ id: "h1", count: 1 }] }));
+  assert.strictEqual(f.calls[0][0], "link");
+  assert.strictEqual(f.calls.filter((c) => c[0] === "toast").length, 0);
+  // A return with nothing not home stays a plain toast.
+  const plain = run(null, ses({ not_home: [], home: ["x"] }));
+  assert.strictEqual(plain.calls[0][2], undefined);
+});
+
+// #424: a merge refusal's toast opens the panel that holds its reason; precedence is flagged Review > merge Review > not-home Open.
+test("noteReturns: a merge-refusal toast links Review to the panel of its reason, between the flagged Review and the not-home Open", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function noteReturns\(sessions\) \{[\s\S]*?\n\}\n/.exec(src);
+  const wh = require("../static/workhome.js");
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const run = (sessions) => {
+    const calls = [];
+    const ctx = vm.createContext(Object.assign({}, wh, {
+      returnsSeen: [], returnsCloneIds: [],
+      showToast: (t, o) => calls.push(["toast", t, o]),
+      handbackToast: (t, ids) => calls.push(["link", t, ids]),
+      handbackOnSessions: () => false, handbackRefresh: () => {},
+      notHomeSeenRead: () => null, notHomeSeenWrite: () => {}, refreshProfilesQuiet: () => {},
+      openSafetyHome: async (st, c) => { calls.push(["home", st, c]); return true; },
+    }));
+    new vm.Script(m[0] + "\nglobalThis.noteReturns = noteReturns;").runInContext(ctx);
+    ctx.noteReturns(sessions);
+    return calls;
+  };
+  const ses = (more) => [{ id: "s1", agent: "p", clone_of: "/r", return: Object.assign({ trigger: "exit", at: "t1", home: ["x"] }, more) }];
+  const refusal = (reason) => ({ merge: { at: "t1", branch: "feat", to: "c1", reason, paths: ["a"], merged: false } });
+  const f = run(ses(refusal("flagged")));
+  assert.strictEqual(f[0][0], "toast");
+  assert.strictEqual(f[0][2].link.label, "Review");
+  f[0][2].link.run();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(f[1])), ["home", "flagged", { sel: { cloneOf: "/r" } }]);
+  const g = run(ses(refusal("guarded")));
+  g[0][2].link.run();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(g[1])), ["home", "hostrun", { profile: "p", branch: "feat", of: "/r" }]);
+  // the merge Review beats the not-home Open; the flagged-ids Review beats both
+  const both = run(ses(Object.assign({ not_home: nh }, refusal("guarded"))));
+  assert.strictEqual(both[0][2].link.label, "Review");
+  both[0][2].link.run();
+  assert.strictEqual(both[1][1], "hostrun");
+  const top = run(ses(Object.assign({ not_home: nh, flagged: [{ id: "h1", count: 1 }] }, refusal("guarded"))));
+  assert.strictEqual(top[0][0], "link");
+  assert.strictEqual(top.filter((c) => c[0] === "toast").length, 0);
+  // a refusal with no panel of its own: the not-home Open as before, else a plain toast
+  assert.strictEqual(run(ses(Object.assign({ not_home: nh }, refusal("dirty"))))[0][2].link.label, "Open");
+  assert.strictEqual(run(ses(refusal("dirty")))[0][2], undefined);
+});
+
+test("notHomeToasts: a refusal toast gets the Review link of its panel, which beats the Open link", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function notHomeToasts\(\) \{[\s\S]*?\n\}\n/.exec(src);
+  const wh = require("../static/workhome.js");
+  const calls = [];
+  const merge = { at: "A", branch: "main", to: "c1", reason: "flagged", paths: ["a"], merged: false };
+  const ctx = vm.createContext(Object.assign({}, wh, {
+    profiles: [
+      { name: "p", clone_of: "/r", not_home: { branches: [{ branch: "a", reason: "off" }], merge } },
+      { name: "q", clone_of: "/s", not_home: { merge: Object.assign({}, merge, { reason: "filter" }) } },
+      { name: "r", not_home: { merge: Object.assign({}, merge, { reason: "dirty" }) } },
+    ],
+    notHomeSeenRead: () => [], notHomeSeenWrite: () => {},
+    showToast: (t, o) => calls.push([t, o]),
+    openSafetyHome: async (st, c) => { calls.push(["home", st, c]); return true; },
+  }));
+  new vm.Script(m[0] + "\nglobalThis.notHomeToasts = notHomeToasts;").runInContext(ctx);
+  ctx.notHomeToasts();
+  const toasts = calls.filter((c) => c[0] !== "home");
+  assert.strictEqual(toasts.length, 3);
+  assert.strictEqual(toasts[0][1].link.label, "Review");
+  toasts[0][1].link.run();
+  toasts[1][1].link.run();
+  assert.strictEqual(toasts[1][1].link.label, "Review");
+  assert.strictEqual(toasts[2][1], undefined, "a refusal with no panel and no count is a plain toast");
+  const homes = calls.filter((c) => c[0] === "home").map((c) => JSON.parse(JSON.stringify(c)));
+  assert.deepStrictEqual(homes, [["home", "flagged", { sel: { cloneOf: "/r" } }], ["home", "hostrun", { profile: "q", branch: "main", of: "/s" }]]);
+});
+
+test("the spawn toast's return suffix leaves out an announced set and marks the one it announces", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function toastReturnSuffix\(s\) \{[\s\S]*?\n\}\n/.exec(src);
+  assert.ok(m, "toastReturnSuffix found");
+  const wh = require("../static/workhome.js");
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const run = (stored, ret) => {
+    const writes = [];
+    const ctx = vm.createContext(Object.assign({}, wh, { notHomeSeenRead: () => stored, notHomeSeenWrite: (l) => writes.push(l) }));
+    new vm.Script(m[0] + "\nglobalThis.f = toastReturnSuffix;").runInContext(ctx);
+    return { text: ctx.f({ agent: "p", clone: { return: ret } }), writes: JSON.parse(JSON.stringify(writes)) };
+  };
+  const ret = { trigger: "host", home: ["b"], not_home: nh };
+  const sig = wh.notHomeSig("p", { branches: nh });
+  const first = run(["x@"], ret);
+  assert.strictEqual(first.text, " \u00b7 p: b came home \u00b7 1 branch not home");
+  assert.deepStrictEqual(first.writes, [["x@", sig]]);
+  const again = run(["x@", sig], ret);
+  assert.strictEqual(again.text, " \u00b7 p: b came home");
+  assert.deepStrictEqual(again.writes, []);
+  assert.deepStrictEqual(run(null, ret).writes, [], "no stored list: the next load seeds it whole");
+  assert.deepStrictEqual(run(["x@"], { trigger: "idle", home: [], not_home: nh }).writes, [], "an idle return marks nothing");
+});
+
+test("noteReturns: the stored list gets each sig once", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function noteReturns\(sessions\) \{[\s\S]*?\n\}\n/.exec(src);
+  const wh = require("../static/workhome.js");
+  const writes = [];
+  const ctx = vm.createContext(Object.assign({}, wh, {
+    returnsSeen: [], returnsCloneIds: [], showToast: () => {}, handbackToast: () => {}, handbackRefresh: () => {},
+    handbackOnSessions: () => false, refreshProfilesQuiet: () => {},
+    notHomeSeenRead: () => ["x@", wh.notHomeSig("p", { branches: [] })], notHomeSeenWrite: (l) => writes.push(l),
+    openSafetyHome: async () => true,
+  }));
+  new vm.Script(m[0] + "\nglobalThis.noteReturns = noteReturns;").runInContext(ctx);
+  // A return with no branches left behind marks the empty-set sig, which the list already holds.
+  ctx.noteReturns([{ id: "s1", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t1", home: ["b"], not_home: [] } }]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(writes)), [["x@", wh.notHomeSig("p", { branches: [] })]]);
+});
+
+test("notHomeToasts: each profile-load toast gets the same Open link; a refusal-only toast has none", () => {
+  const src = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const m = /function notHomeToasts\(\) \{[\s\S]*?\n\}\n/.exec(src);
+  assert.ok(m, "notHomeToasts found");
+  const wh = require("../static/workhome.js");
+  const calls = [];
+  const ctx = vm.createContext(Object.assign({}, wh, {
+    profiles: [{ name: "p", not_home: { branches: [{ branch: "a", reason: "off" }] } }],
+    notHomeSeenRead: () => [], notHomeSeenWrite: () => {},
+    showToast: (t, o) => calls.push([t, o]),
+    openSafetyHome: async (st, c) => { calls.push(["home", st, c]); return true; },
+  }));
+  new vm.Script(m[0] + "\nglobalThis.notHomeToasts = notHomeToasts;").runInContext(ctx);
+  ctx.notHomeToasts();
+  assert.strictEqual(calls[0][0], "p: 1 branch not home");
+  assert.strictEqual(calls[0][1].link.label, "Open");
+  calls[0][1].link.run();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[1])), ["home", "nothome", { profile: "p" }]);
 });
 
 // Item 12: the profile badge counts flags from an in-place scan too, so a new in-place note refreshes the profiles.
@@ -506,7 +679,7 @@ test("a single {profile, branch} selection still says its title, subline and foo
   await pg.ctx.openHandback({ profile: "p", branch: "feat" });
   await tick();
   const body = pg.byId["hb-body"];
-  assert.strictEqual(body.querySelectorAll(".hb-host-h").length, 1);
+  assert.deepStrictEqual(body.querySelectorAll(".hb-host-h").map((h) => h.textContent), ["Changes", "Runs on the host by itself"]);
   assert.strictEqual(body.querySelectorAll(".hb-host-sub").length, 1);
   assert.strictEqual(body.querySelectorAll(".hb-foot").length, 1);
 });
@@ -518,7 +691,7 @@ test("a {profile, branch} selection opens the panel with the section for that br
   await pg.ctx.openHandback({ profile: "p q", branch: "feat/x y" });
   await tick();
   assert.deepStrictEqual(pg.log.dialogs, ["handback-modal"]);
-  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p%20q&branch=feat%2Fx%20y", "GET"]]);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review/changes?profile=p%20q&branch=feat%2Fx%20y", "GET"], ["/api/clone-review?profile=p%20q&branch=feat%2Fx%20y", "GET"]]);
   const body = pg.byId["hb-body"];
   assert.strictEqual(body.querySelectorAll(".hb-rec").length, 1);
   assert.strictEqual(body.querySelector(".hb-head").textContent, "box/feat/x y");
@@ -526,6 +699,133 @@ test("a {profile, branch} selection opens the panel with the section for that br
   assert.strictEqual(body.querySelectorAll(".hb-reviewed").length, 0, "nothing to mark reviewed");
   assert.strictEqual(body.querySelectorAll(".hb-file").length, 0);
   assert.doesNotMatch(body.textContent, FORBIDDEN);
+});
+
+// --- the Changes section (#426): what the branch changes, first in the panel at a branch --------------------------------
+
+const CH = (commits, files, more) => Object.assign({ base: "main", commits, commits_cut: false, files, files_cut: false }, more);
+const cm = (id, subject) => ({ id, subject });
+const fl = (path, status) => ({ path, status: status || "M" });
+
+test("the panel at a branch reads the branch's changes first and draws its commits and files above the host-run section", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("CLAUDE.md", "agent")]);
+  pg.state.changes = CH([cm("0123456789abcdef", "Fix the thing"), cm("fedcba9876543210", "Add the other")], [fl("a/b.go", "M"), fl("new.txt", "A"), fl("gone.md", "D")]);
+  await pg.ctx.openHandback({ profile: "p q", branch: "feat/x", of: "/r" });
+  await tick();
+  assert.strictEqual(pg.log.api[0][0], "/api/clone-review/changes?profile=p%20q&branch=feat%2Fx", "the first read, by profile and branch");
+  const body = pg.byId["hb-body"];
+  const secs = body.querySelector(".hb-rec").children.filter((c) => c.tag === "section");
+  assert.ok(secs[0].className.split(" ").includes("hb-changes"), "Changes is the first section");
+  assert.ok(secs[1].className.split(" ").includes("hb-host"), "then the host-run section");
+  assert.strictEqual(secs[0].querySelector(".hb-host-h").textContent, "Changes");
+  const heads = secs[0].querySelectorAll(".hb-chg-h").map((h) => h.textContent);
+  assert.deepStrictEqual(heads, ["2 commits not on main", "3 files changed"]);
+  assert.deepStrictEqual(secs[0].querySelectorAll(".hb-cid").map((n) => n.textContent), ["01234567", "fedcba98"], "ids are short");
+  assert.deepStrictEqual(secs[0].querySelectorAll(".hb-csub").map((n) => n.textContent), ["Fix the thing", "Add the other"]);
+  assert.deepStrictEqual(secs[0].querySelectorAll(".hb-chg-st").map((n) => n.textContent), ["modified", "added", "deleted"]);
+  assert.deepStrictEqual(secs[0].querySelectorAll("button.hb-open").map((n) => n.textContent), ["a/b.go", "new.txt", "gone.md"]);
+});
+
+test("a changed file opens the read-only viewer at that path, with the base the review named and the way back", async () => {
+  const pg = page();
+  pg.state.review = HF([]);
+  pg.state.changes = CH([], [fl("src/<b>.go")]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat", of: "/r" });
+  await tick();
+  pg.byId["hb-body"].querySelector(".hb-changes button.hb-open").click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.log.opened)), [{ profile: "p", of: "/r", branch: "feat", base: "main", path: "src/<b>.go", back: { profile: "p", branch: "feat" } }]);
+});
+
+test("a changed file clicked before the answers arrive still opens, and the changes answer fills in the base", async () => {
+  const pg = page();
+  let release;
+  pg.state.changes = () => new Promise((r) => { release = () => r(CH([], [fl("a")], { base: "dev" })); });
+  pg.state.review = HF([], { base: "" });
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  assert.match(pg.byId["hb-body"].querySelector(".hb-changes").textContent, /Loading the changes/);
+  release();
+  await tick();
+  pg.byId["hb-body"].querySelector(".hb-changes button.hb-open").click();
+  assert.strictEqual(pg.log.opened[0].base, "dev");
+});
+
+test("commit subjects and paths are text: an <img> stays characters, invisible and direction characters are marked", async () => {
+  const pg = page();
+  const evil = "<img src=x onerror=alert(1)>";
+  const bidi = "docs/CLAUDE\u202E.md\u{E0041}";
+  pg.state.review = HF([]);
+  pg.state.changes = CH([cm("abc", evil), cm("def", "trick\u202Esubject")], [fl(evil), fl(bidi)]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-changes");
+  assert.strictEqual(sec.querySelectorAll("img").length, 0, "no element made from a box string");
+  assert.strictEqual(sec.querySelectorAll(".hb-csub")[0].textContent, evil);
+  assert.deepStrictEqual(sec.querySelectorAll(".hb-csub")[1].querySelectorAll(".inv-mark").map((m) => m.textContent), ["<U+202E>"]);
+  const btns = sec.querySelectorAll("button.hb-open");
+  assert.strictEqual(btns[0].textContent, evil);
+  assert.deepStrictEqual(btns.map((b) => Object.keys(b.attrs)), [[], []], "no box string in an attribute");
+  assert.deepStrictEqual(btns[1].querySelectorAll(".inv-mark").map((m) => m.textContent), ["<U+202E>", "<U+E0041>"]);
+  btns[1].click();
+  assert.strictEqual(pg.log.opened[0].path, bidi, "the click keeps the real path");
+});
+
+test("a cut commit list and a cut file list say so; a long list folds after 20 rows", async () => {
+  const pg = page();
+  pg.state.review = HF([]);
+  const commits = []; for (let i = 0; i < 200; i++) commits.push(cm("c" + i, "s" + i));
+  const files = []; for (let i = 0; i < 25; i++) files.push(fl("f" + i));
+  pg.state.changes = CH(commits, files, { commits_cut: true, files_cut: true });
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-changes");
+  assert.deepStrictEqual(sec.querySelectorAll(".hb-chg-h").map((h) => h.textContent), ["200 commits not on main", "25 files changed"]);
+  assert.deepStrictEqual(sec.querySelectorAll(".hb-chg-cut").map((n) => n.textContent), ["The newest 200 commits are listed; more are not.", "The first 25 files are listed; more are not."]);
+  const folds = sec.querySelectorAll("details.hb-host-more");
+  assert.deepStrictEqual(folds.map((d) => d.querySelector("summary").textContent), ["and 180 more", "and 5 more"]);
+  assert.strictEqual(sec.querySelectorAll("button.hb-open").length, 25, "every listed file is a button, folded or not");
+});
+
+test("no commits and no files say so; a failed request is its sentence, not an empty list", async () => {
+  const pg = page();
+  pg.state.review = HF([]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  const sec = pg.byId["hb-body"].querySelector(".hb-changes");
+  assert.deepStrictEqual(sec.querySelectorAll(".hb-chg-empty").map((n) => n.textContent), ["No commits that are not on main.", "No changed files."]);
+  const bad = page();
+  bad.state.review = HF([]);
+  bad.state.fail = { when: (p) => p.startsWith("/api/clone-review/changes"), err: Object.assign(new Error("not found"), { status: 404 }) };
+  await bad.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  const s2 = bad.byId["hb-body"].querySelector(".hb-changes");
+  assert.strictEqual(s2.querySelector(".hb-host-err").textContent, "Could not list the changes: not found");
+  assert.strictEqual(s2.querySelectorAll(".hb-chg-empty").length, 0, "an error is never painted as nothing");
+  assert.ok(bad.byId["hb-body"].querySelector(".hb-host"), "the host-run section still loads");
+});
+
+test("the several-branch panel (the phone's line) lists host-run files only: no changes request per branch", async () => {
+  const pg = page();
+  pg.state.review = HF([hfr("a")]);
+  await pg.ctx.openHandback({ profile: "p", branches: ["a", "b"] });
+  await tick();
+  assert.strictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review/changes")).length, 0);
+  assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-changes").length, 0);
+});
+
+test("the changes request waits for the server's 30 s, and a record's panel does not read the changes", async () => {
+  const pg = page();
+  pg.state.review = HF([]);
+  await pg.ctx.openHandback({ profile: "p", branch: "feat" });
+  await tick();
+  assert.ok(pg.log.deadlines.includes(35000), "the server's 30 s plus a margin to read its sentence");
+  const rec = page();
+  rec.state.records = [CLONE()];
+  rec.state.review = HF([]);
+  await rec.ctx.openHandback();
+  await tick();
+  assert.strictEqual(rec.log.api.filter((a) => a[0].startsWith("/api/clone-review/changes")).length, 0, "no profile to ask by");
 });
 
 test("a branch selection reads the review without the pending list, and a newer open wins over a slow one", async () => {
@@ -690,7 +990,7 @@ test("the review request waits longer than the server's 20 s", async () => {
   await pg.ctx.openHandback({ profile: "p", branch: "feat" });
   await tick();
   const waits = pg.log.deadlines.filter((ms) => ms > 8000);
-  assert.deepStrictEqual(waits, [25000, 25000]);
+  assert.deepStrictEqual(waits, [25000, 35000, 25000], "the record's review, then the branch's changes (30 s server) and its review");
 });
 
 test("a path with invisible or direction-changing characters is shown with markers in every row that lists it", async () => {
@@ -746,7 +1046,7 @@ test("handbackHostRunLine: a button whose text is set with textContent, even for
   const body = pg.byId["hb-body"];
   assert.strictEqual(body.querySelector(".hb-head").textContent, "box/" + evil, "the branch name is text in the heading");
   assert.strictEqual(body.querySelector(".hb-head").children.length, 0);
-  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p1&branch=" + encodeURIComponent(evil), "GET"]]);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review/changes?profile=p1&branch=" + encodeURIComponent(evil), "GET"], ["/api/clone-review?profile=p1&branch=" + encodeURIComponent(evil), "GET"]]);
   assert.strictEqual(pg.log.api.filter((a) => a[0] === "/api/handback").length, 0, "no record is needed");
   // Its rows open the viewer for that branch, and the repo the row knew is passed on.
   openBtn(body.querySelector(".hb-hf")).click();
@@ -787,7 +1087,7 @@ test("a branches selection with an empty or non-string entry is not a branch sel
   await pg.ctx.openHandback({ profile: "p", branch: "feat" });
   await tick();
   assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-hf").length, 1);
-  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review?profile=p&branch=feat", "GET"]]);
+  assert.deepStrictEqual(pg.log.api.filter((a) => a[0].startsWith("/api/clone-review")), [["/api/clone-review/changes?profile=p&branch=feat", "GET"], ["/api/clone-review?profile=p&branch=feat", "GET"]]);
 });
 
 // --- #420: why the panel lists files, and the scripts a box only edited ---------------------------

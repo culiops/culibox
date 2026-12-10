@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -92,6 +94,7 @@ type argLog struct {
 	clone.ExecGit
 	mu    sync.Mutex
 	calls [][]string
+	envs  [][]string // the whole environment of each Run, in call order
 }
 
 func (a *argLog) note(args []string) {
@@ -102,6 +105,9 @@ func (a *argLog) note(args []string) {
 
 func (a *argLog) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
 	a.note(args)
+	a.mu.Lock()
+	a.envs = append(a.envs, append([]string{}, env...))
+	a.mu.Unlock()
 	return a.ExecGit.Run(ctx, dir, env, args...)
 }
 
@@ -780,5 +786,280 @@ func TestCloneReviewEditedCached(t *testing.T) {
 	v, _ = f.c.Review(context.Background(), sel)
 	if v.Edited == nil || v.Edited.Error != "" || n != 2 {
 		t.Fatalf("second: %+v calls %d", v.Edited, n)
+	}
+}
+
+// fastImport feeds a fast-import stream to the repo's git.
+func (r *reviewRepo) fastImport(stream string) {
+	r.t.Helper()
+	cmd := exec.Command(r.bin, "fast-import", "--quiet")
+	cmd.Dir = r.of
+	cmd.Env = []string{"HOME=" + r.t.TempDir(), "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null"}
+	cmd.Stdin = strings.NewReader(stream)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		r.t.Fatalf("fast-import: %v\n%s", err, out)
+	}
+}
+
+// manyBranch makes refs/heads/box/<name> of commits commits off main, each adding
+// perCommit files (named f<commit>-<n>.txt), the first commit's subject
+// first. The commits are not run through the working tree, so 5000 are quick.
+func (r *reviewRepo) manyBranch(name string, commits, perCommit int, first string) {
+	r.t.Helper()
+	var b strings.Builder
+	for i := 0; i < commits; i++ {
+		msg := "commit " + strconv.Itoa(i)
+		if i == 0 && first != "" {
+			msg = first
+		}
+		fmt.Fprintf(&b, "commit refs/heads/box/%s\ncommitter t <t@example.com> %d +0000\ndata %d\n%s\n", name, 1700000000+i, len(msg), msg)
+		if i == 0 {
+			b.WriteString("from refs/heads/main\n")
+		}
+		for n := 0; n < perCommit; n++ {
+			fmt.Fprintf(&b, "M 100644 inline f%d-%d.txt\ndata 2\nx\n", i, n)
+		}
+		b.WriteString("\n")
+	}
+	r.fastImport(b.String())
+}
+
+func changesOf(t *testing.T, f *reviewFix, branch string) web.CloneReviewChanges {
+	t.Helper()
+	v, err := f.c.Changes(context.Background(), web.CloneReviewSel{Profile: "cl", Branch: branch})
+	if err != nil {
+		t.Fatalf("Changes(%q): %v", branch, err)
+	}
+	return v
+}
+
+func TestCloneReviewChangesOfARealBranch(t *testing.T) {
+	r := newReviewRepo(t)
+	r.write("gone.txt", "bye\n")
+	r.git("commit", "-q", "-m", "more base")
+	r.boxBranch("b", map[string]string{"new.txt": "n\n", "a.txt": "changed\n"})
+	r.git("checkout", "-q", "box/b")
+	r.git("rm", "-q", "gone.txt")
+	r.git("commit", "-q", "-m", "second\n\nbody line that is not the subject")
+	r.git("checkout", "-q", "main")
+	f := newReviewFix(t, r)
+	v := changesOf(t, f, "b")
+	if v.Base != "main" || v.CommitsCut || v.FilesCut {
+		t.Fatalf("view %+v", v)
+	}
+	if len(v.Commits) != 2 || v.Commits[0].Subject != "second" || v.Commits[1].Subject != "box" || len(v.Commits[0].ID) != 40 {
+		t.Errorf("commits (newest first, subject only) = %+v", v.Commits)
+	}
+	got := map[string]string{}
+	for _, f := range v.Files {
+		got[f.Path] = f.Status
+	}
+	if len(got) != 3 || got["new.txt"] != "A" || got["a.txt"] != "M" || got["gone.txt"] != "D" {
+		t.Errorf("files = %v, want new.txt A, a.txt M, gone.txt D", got)
+	}
+	// The base is main as it is now: a commit main has and the branch lacks is not the branch's.
+	r.write("late.txt", "l\n")
+	r.git("commit", "-q", "-m", "main moved")
+	v = changesOf(t, f, "b")
+	for _, f := range v.Files {
+		if f.Path == "late.txt" {
+			t.Errorf("a file only main has is listed: %+v", v.Files)
+		}
+	}
+	// Every listed file opens in the viewer (the same list ReadBranchFile reads from).
+	for _, cf := range v.Files {
+		if _, err := f.c.File(context.Background(), web.CloneReviewSel{Profile: "cl", Branch: "b"}, cf.Path); err != nil {
+			t.Errorf("%s does not open: %v", cf.Path, err)
+		}
+	}
+}
+
+func TestCloneReviewChangesBounds(t *testing.T) {
+	r := newReviewRepo(t)
+	r.manyBranch("big", 250, 9, "")    // 250 commits, 2250 files
+	r.manyBranch("exact", 200, 10, "") // exactly the caps: not cut
+	r.manyBranch("over1", 201, 10, "") // one commit and 10 files over
+	f := newReviewFix(t, r)
+
+	v := changesOf(t, f, "big")
+	if len(v.Commits) != 200 || !v.CommitsCut || len(v.Files) != 2000 || !v.FilesCut {
+		t.Fatalf("big: %d commits cut=%v, %d files cut=%v", len(v.Commits), v.CommitsCut, len(v.Files), v.FilesCut)
+	}
+	if v.Commits[0].Subject != "commit 249" {
+		t.Errorf("newest first, cut at the oldest: %+v", v.Commits[0])
+	}
+	v = changesOf(t, f, "exact")
+	if len(v.Commits) != 200 || v.CommitsCut || len(v.Files) != 2000 || v.FilesCut {
+		t.Fatalf("exact: %d commits cut=%v, %d files cut=%v; a branch at the cap is not cut", len(v.Commits), v.CommitsCut, len(v.Files), v.FilesCut)
+	}
+	v = changesOf(t, f, "over1")
+	if len(v.Commits) != 200 || !v.CommitsCut || len(v.Files) != 2000 || !v.FilesCut {
+		t.Fatalf("over1: %d commits cut=%v, %d files cut=%v", len(v.Commits), v.CommitsCut, len(v.Files), v.FilesCut)
+	}
+}
+
+func TestCloneReviewChangesHostileText(t *testing.T) {
+	r := newReviewRepo(t)
+	long := strings.Repeat("é", 300)
+	subject := "<img src=x onerror=alert(1)> ‮evil\x1b[31m " + long
+	longPath := strings.Repeat(strings.Repeat("d", 200)+"/", 21) + "x.txt" // over 4096 bytes, 21 levels
+	// Few levels, long names: a git with a tree-depth limit (core.maxTreeDepth, git 2.43 on the host) refuses a deep path
+	// before CuliBox sees it, so a deep one tests git, not the 4096-byte cut (#426 host review).
+	if len(longPath) <= 4096 || strings.Count(longPath, "/") > 64 {
+		t.Fatalf("longPath: %d bytes, %d levels; want over 4096 bytes in at most 64 levels", len(longPath), strings.Count(longPath, "/"))
+	}
+	stream := "commit refs/heads/box/h\ncommitter t <t@example.com> 1700000000 +0000\n" +
+		fmt.Sprintf("data %d\n%s\n", len(subject), subject) + "from refs/heads/main\n" +
+		"M 100644 inline \":000000 000000 aaaa bbbb A\"\ndata 2\nx\n" + // a path shaped like a raw change line
+		"M 100644 inline sp ace/<b>.txt\ndata 2\nx\n" +
+		"M 100644 inline " + longPath + "\ndata 2\nx\n\n"
+	r.fastImport(stream)
+	f := newReviewFix(t, r)
+	v := changesOf(t, f, "h")
+	if len(v.Commits) != 1 {
+		t.Fatalf("commits %+v", v.Commits)
+	}
+	s := v.Commits[0].Subject
+	if strings.ContainsAny(s, "\x1b‮") || !strings.Contains(s, "<img src=x onerror=alert(1)>") || len([]rune(s)) != 200 {
+		t.Errorf("subject = %q (runes %d): control and bidi characters must be marked, text kept, 200 runes", s, len([]rune(s)))
+	}
+	paths := map[string]bool{}
+	for _, cf := range v.Files {
+		paths[cf.Path] = true
+		if len(cf.Path) > 4096 {
+			t.Errorf("a path over 4096 bytes was listed")
+		}
+	}
+	if !paths[":000000 000000 aaaa bbbb A"] || !paths["sp ace/<b>.txt"] || len(v.Files) != 2 || !v.FilesCut {
+		t.Errorf("files = %+v cut=%v, want the two openable paths and a cut flag for the too-long one", v.Files, v.FilesCut)
+	}
+}
+
+func TestCloneReviewChangesUnknownAndNotBox(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{"x.txt": "x\n"})
+	r.git("branch", "plain", "box/b") // a branch that is not box/*
+	f := newReviewFix(t, r)
+	ctx := context.Background()
+	for _, b := range []string{"missing", "main", "plain"} {
+		if _, err := f.c.Changes(ctx, web.CloneReviewSel{Profile: "cl", Branch: b}); !errors.Is(err, web.ErrCloneReviewNotFound) {
+			t.Errorf("branch %q: %v, want not found (only refs/heads/box/* is read)", b, err)
+		}
+	}
+	if _, err := f.c.Changes(ctx, web.CloneReviewSel{Profile: "other", Branch: "b"}); !errors.Is(err, web.ErrCameHomeNotClone) {
+		t.Errorf("not a clone profile: %v", err)
+	}
+	f.git.calls = nil
+	for _, b := range []string{"--output=x", "../x", "a b", "-x", "b:c", "refs/../x", strings.Repeat("a", 300), "x\n"} {
+		if _, err := f.c.Changes(ctx, web.CloneReviewSel{Profile: "cl", Branch: b}); !errors.Is(err, web.ErrCloneReviewBadInput) {
+			t.Errorf("branch %q: %v, want bad input", b, err)
+		}
+	}
+	if len(f.git.calls) != 0 {
+		t.Errorf("an invalid branch name reached git: %v", f.git.calls)
+	}
+	// A repo with no main or master says so, in words the page can show.
+	r2 := newReviewRepo(t)
+	r2.git("branch", "-m", "main", "trunk")
+	f2 := newReviewFix(t, r2)
+	var unavailable *web.CameHomeUnavailable
+	if _, err := f2.c.Changes(ctx, web.CloneReviewSel{Profile: "cl", Branch: "b"}); !errors.As(err, &unavailable) {
+		t.Errorf("no base branch: %v, want CameHomeUnavailable", err)
+	}
+}
+
+// Every git call of the changes read is the hardened runner of the other review
+// reads: hardenFlags first, no commit graph, no replace refs, no grafts, an
+// empty transport list, never a signature check or a diff/text program.
+func TestCloneReviewChangesUsesTheHardenedRunner(t *testing.T) {
+	r := newReviewRepo(t)
+	r.boxBranch("b", map[string]string{"x.txt": "x\n"})
+	f := newReviewFix(t, r)
+	f.git.calls, f.git.envs = nil, nil
+	changesOf(t, f, "b")
+	if len(f.git.calls) < 4 || len(f.git.calls) != len(f.git.envs) {
+		t.Fatalf("calls %d envs %d", len(f.git.calls), len(f.git.envs))
+	}
+	seen := map[string]bool{}
+	for i, c := range f.git.calls {
+		joined := strings.Join(c, " ")
+		for _, want := range []string{"core.hooksPath=/dev/null", "core.fsmonitor=false", "log.showSignature=false", "protocol.allow=never"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("call %v lacks -c %s", c, want)
+			}
+		}
+		if strings.Contains(joined, "--show-signature") && !strings.Contains(joined, "--no-show-signature") {
+			t.Errorf("call %v asks for signatures", c)
+		}
+		// The ref lookups (shared with the sibling reads) run on CleanEnv; the three
+		// reads of history run with no replace refs and no grafts as well.
+		env := f.git.envs[i]
+		if !slices.Contains(env, "GIT_ALLOW_PROTOCOL=") {
+			t.Errorf("call %v env has no empty transport list: %v", c, env)
+		}
+		if !slices.Contains(c, "rev-parse") && (!slices.Contains(env, "GIT_NO_REPLACE_OBJECTS=1") || !slices.Contains(env, "GIT_GRAFT_FILE=/nonexistent/grafts")) {
+			t.Errorf("call %v reads history with replace refs or grafts on: %v", c, env)
+		}
+		for j, a := range c {
+			if a == "log" || a == "diff-tree" {
+				seen[a] = true
+				if !slices.Contains(c[j:], "--no-ext-diff") || !slices.Contains(c[j:], "--no-textconv") {
+					t.Errorf("%v may run a diff or text program", c)
+				}
+				if !strings.Contains(joined, "core.commitGraph=false") {
+					t.Errorf("%v reads a commit graph", c)
+				}
+			}
+		}
+	}
+	if !seen["log"] || !seen["diff-tree"] {
+		t.Errorf("the changes read did not run log and diff-tree: %v", f.git.calls)
+	}
+}
+
+// A repo that says log.showSignature=true with a gpg.program of its own never
+// has that program run by the changes read, even over a commit with a signature
+// header (the control shows plain `git log` does run it).
+func TestCloneReviewChangesNeverRunsRepoProgram(t *testing.T) {
+	r := newReviewRepo(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	prog := filepath.Join(t.TempDir(), "gpg.sh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho ran >> "+marker+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.boxBranch("b", map[string]string{"x.txt": "x\n"})
+	tree := r.git("rev-parse", "box/b^{tree}")
+	parent := r.git("rev-parse", "main")
+	obj := "tree " + tree + "\nparent " + parent + "\nauthor t <t@example.com> 1700000000 +0000\ncommitter t <t@example.com> 1700000000 +0000\n" +
+		"gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned one\n"
+	cmd := exec.Command(r.bin, "hash-object", "-t", "commit", "-w", "--stdin")
+	cmd.Dir = r.of
+	cmd.Stdin = strings.NewReader(obj)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hash-object: %v %s", err, out)
+	}
+	r.git("update-ref", "refs/heads/box/b", strings.TrimSpace(string(out)))
+	r.git("config", "log.showSignature", "true")
+	r.git("config", "gpg.program", prog)
+	r.git("config", "core.fsmonitor", prog)
+	r.git("config", "core.hooksPath", filepath.Dir(prog))
+	r.git("config", "diff.external", prog)
+	r.git("config", "log.mailmap", "true")
+
+	r.git("log", "-1", "refs/heads/box/b") // control: the repo's own config runs the program
+	if _, err := os.Stat(marker); err != nil {
+		t.Skipf("this git does not run gpg.program for log.showSignature: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	f := newReviewFix(t, r)
+	v := changesOf(t, f, "b")
+	if len(v.Commits) != 1 || v.Commits[0].Subject != "signed one" || len(v.Files) != 1 {
+		t.Fatalf("view %+v", v)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a program set in the repo's config ran during the changes read")
 	}
 }

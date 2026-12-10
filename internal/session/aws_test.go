@@ -836,6 +836,9 @@ func TestBoundSpawnRefusedWithoutEgress(t *testing.T) {
 	if !strings.Contains(err.Error(), "egress control is not running") {
 		t.Fatalf("err = %v, want the egress refusal", err)
 	}
+	if n, _, ok := box.NextOf(err); !ok || n != box.NextRestartServe {
+		t.Fatalf("NextOf = %q, %v; want restart_serve", n, ok)
+	}
 	// The UI shows only ErrBoxUnavailable-class refusals verbatim; any other
 	// error becomes "could not start session" with no hint.
 	if !errors.Is(err, box.ErrBoxUnavailable) {
@@ -1019,6 +1022,9 @@ func TestUnboundBoxedSpawnRefusedWithoutEgress(t *testing.T) {
 	}
 	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "egress control is not running") {
 		t.Fatalf("err = %v, want an ErrBoxUnavailable egress refusal", err)
+	}
+	if n, _, ok := box.NextOf(err); !ok || n != box.NextRestartServe {
+		t.Fatalf("NextOf = %q, %v; want restart_serve", n, ok)
 	}
 	if boxes.prepares != 0 || boxes.wraps != 0 {
 		t.Fatalf("refused spawn touched the box layer: prepares=%d wraps=%d", boxes.prepares, boxes.wraps)

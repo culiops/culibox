@@ -450,7 +450,8 @@ function pfvDrawRow(r, known, err, o) {
   // in o): the project is not saved as Box, so saving the domain also makes New session open on Box, and the line says that.
   const off = o && typeof o.off === "boolean" ? o.off : r.off === true;
   const needsBox = (o && o.needsBox === true) || r.needsBox === true;
-  const row = pfvMk("div", off ? "pfv-row pfv-off" : "pfv-row");
+  // The Merge row (#424) is a Folder-block row like Branches: pfv-home-row gives it the same first-row spacing (desktop.css).
+  const row = pfvMk("div", (off ? "pfv-row pfv-off" : "pfv-row") + (r.kind === "Merge" ? " pfv-home-row" : ""));
   // The old-style AWS setting is an AWS row named for what it is (the kind column is 72px, 52px in a narrow container: "Old-style AWS" would wrap
   // in three lines); the binding's own label is its sub-line.
   const old = r.kind === "Old-style AWS";
@@ -480,12 +481,16 @@ function pfvDrawRow(r, known, err, o) {
     s.append(...(r.soft === true ? pathBreakNodes(sub, document) : pfvMonoNodes(sub, known)));
     id.append(s);
   }
+  // A row whose state has a home of its own (a refused merge, #424): one link to it.
+  if (r.home) id.append(safetyHomeLink(r.home.label, r.home.state, r.home.ctx, { cls: "pfv-merge-home", title: "Open the files this refusal names" }));
   if (r.kind === "Domain" && (off || needsBox)) id.append(pfvMk("p", "pfv-hint", off ? PFV_DOMAIN_NO_EFFECT : PFV_DOMAIN_NEEDS_BOX));
   if (err) {
     const words = pfvMk("p", "pfv-ferr", err);
     if (o && typeof o.bad === "function") o.bad(words);
     id.append(words);
   }
+  // o.line: a node the caller draws under the row's words (a readable path's line about the box VM, #428).
+  if (o && o.line) id.append(o.line);
   row.append(id, pfvDrawScope(r, known, o));
   return row;
 }
@@ -493,14 +498,14 @@ function pfvDrawRow(r, known, err, o) {
 // pfvDrawBranches: the branches that did not come home, today's chip and per-branch
 // rows (amber, as the old list and form paint them) inside the Folder block.
 function pfvDrawBranches(notHome, rows) {
-  const row = pfvMk("div", "pfv-row");
+  const row = pfvMk("div", "pfv-row pfv-home-row");
   row.append(pfvMk("span", "pfv-k", "Branches"));
   const box = pfvMk("div", "pfv-nhome");
   const chip = pfvMk("span", "pfv-nh-chip", notHome.label);
   if (notHome.title) chip.setAttribute("title", notHome.title);
   box.append(chip);
   // One button brings every branch a plain return can. It only fast-forwards: a branch the host moved on stays not home
-  // (not-ff) and keeps its typed command below.
+  // (not-ff) and has its own Overwrite button below.
   if (notHome.bring) {
     const go = pfvMk("button", "btn btn-sm pfv-nh-act", "Bring work home now");
     go.type = "button";
@@ -511,12 +516,13 @@ function pfvDrawBranches(notHome, rows) {
     const nr = pfvMk("div", "pfv-nh-row");
     nr.append(pfvMk("span", "pfv-nh-why", r.scope));
     if (r.fix) nr.append(pfvMk("span", "pfv-nh-fix", r.fix));
-    if (r.act === "command" && r.cmd) {
-      const copy = pfvMk("button", "btn btn-ghost btn-sm", "Copy command");
-      copy.type = "button";
-      copy.setAttribute("aria-label", "Copy the command for box/" + r.name);
-      copy.onclick = () => cameHomeCopy(r.cmd);
-      nr.append(copy);
+    // not-ff and an overridable refusal: the row's own button asks first (cameHomeOverride, camehome.js), then starts the
+    // return with this one override. The label names a box-written branch: text only.
+    if (r.over) {
+      const go = pfvMk("button", "btn btn-sm pfv-nh-own", r.over);
+      go.type = "button";
+      go.onclick = () => cameHomeOverride(notHome.name, r.nh, go);
+      nr.append(go);
     }
     if (r.sub) nr.append(pfvMk("span", "pfv-nh-detail", r.sub));
     box.append(nr);
@@ -527,7 +533,7 @@ function pfvDrawBranches(notHome, rows) {
 
 // pfvDrawFlagged: "N files flagged for your review" (#346), a link that opens the review panel for this profile.
 function pfvDrawFlagged(f) {
-  const row = pfvMk("div", "pfv-row");
+  const row = pfvMk("div", "pfv-row pfv-home-row");
   row.append(pfvMk("span", "pfv-k", "Flagged"));
   const link = pfvDrawLink(f.text, "pfv-flagged");
   link.onclick = () => openHandback(f.sel);
@@ -653,8 +659,13 @@ function pfvDrawMore(b, known) {
     if (r.sub) dd.append(pfvMk("span", "pfv-asub", r.sub));
     // The box VM cannot give a box this copy location (#383, a Mac only).
     if (r.kind === "Copy location") {
-      const vm = pfwVMLine(pfwCopyVM(pfvState.doc && pfvState.doc.clone_of, r.copyDir, pfvRefreshMore));
-      if (vm) dd.append(pfvMk("span", "pfv-asub pfv-red", vm));
+      const ans = pfwCopyVM(pfvState.doc && pfvState.doc.clone_of, r.copyDir, pfvRefreshMore);
+      const vm = pfwVMLine(ans);
+      if (vm) {
+        dd.append(pfvMk("span", "pfv-asub pfv-red", vm));
+        const share = pfwVMShare(ans);
+        if (share) dd.append(share);
+      }
     }
     const row = pfvMk("div", "pfv-arow");
     row.append(pfvMk("dt", "pfv-ak", r.kind), dd);
@@ -922,6 +933,8 @@ function pfvDrawErrors() {
 // profile has been read, the block opens again with what was typed (pfvRestoreKept).
 async function pfvShow(name) {
   if (!pfvOnPage()) return;
+  // The page shows a project: what the box VM can read may have changed since the lines under its readable paths were last asked (#428).
+  if (typeof vmrpForget === "function") vmrpForget();
   // The Profiles tab selected again (no profile named) leaves the New profile page as it is, with what was typed.
   if (!name && pfvState.page) return;
   const gen = pfvPageGen;
@@ -1420,7 +1433,30 @@ async function pfvSwitch(name) {
 // "unavailable" (not the desktop page, or the profile did not load).
 async function pfvAllowHost(name, host) {
   host = typeof host === "string" ? host.trim() : "";
-  if (!name || host === "") return "refused";
+  if (host === "") return "refused";
+  const rec = await pfvOpenAccessFor(name);
+  if (typeof rec === "string") return rec;
+  if (rec.values && pfcLive(rec.values.domains).some((e) => e.host.trim() === host)) return "present";
+  return pfvAddRow("access", { kind: "domain", host }) ? "added" : "refused";
+}
+
+// pfvAddFolder: the VM folders page's "Use in a project…" (#428), the same for a readable path: Settings on the project's Access block
+// with a new, unsaved Folder row holding `path`. Nothing is saved. Answers as pfvAllowHost does: "added", "present" (the project lists
+// the path already), "refused" or "unavailable".
+async function pfvAddFolder(name, path) {
+  path = typeof path === "string" ? path.trim() : "";
+  if (path === "") return "refused";
+  const rec = await pfvOpenAccessFor(name);
+  if (typeof rec === "string") return rec;
+  if (rec.values && pfcLive(rec.values.folders).some((e) => e.path.trim() === path)) return "present";
+  return pfvAddRow("access", { kind: "folder", path }) ? "added" : "refused";
+}
+
+// pfvOpenAccessFor: Settings on `name`'s Access block, open for a new row (the part pfvAllowHost and pfvAddFolder share). The block's
+// record when it is ready; else the answer to give: "refused" (no name, the project cannot be edited, or an open block holds
+// changes: the page's own refusal shows and nothing is replaced) or "unavailable" (not the desktop page, or the project did not load).
+async function pfvOpenAccessFor(name) {
+  if (!name) return "refused";
   if (typeof openSettings === "function") openSettings("manage");
   if (!pfvOnPage()) return "unavailable";
   if (name !== pfvState.name) {
@@ -1438,9 +1474,7 @@ async function pfvAllowHost(name, host) {
   // The Settings tab is where the block is.
   if (pfvState.tab !== "settings" && !pfvSetTab("settings")) return "refused";
   if (!pfvOpenBlock("access")) return "refused";
-  const rec = pfvState.edits.access;
-  if (rec && rec.values && pfcLive(rec.values.domains).some((e) => e.host.trim() === host)) return "present";
-  return pfvAddRow("access", { kind: "domain", host }) ? "added" : "refused";
+  return pfvState.edits.access || "refused";
 }
 
 // pfvTabLeave: another Settings tab (shell.js settingsLeave). Profiles itself is not leaving.

@@ -37,3 +37,10 @@ func LoadOpts() []func(*awsconfig.LoadOptions) error {
 	}
 	return opts
 }
+
+// ProfileLoadOpts are the LoadDefaultConfig options that load one host profile in a region: the shared files
+// (LoadOpts), the named profile, the region. It is the one load the broker's mint and the signer lookup of a denied
+// check both make, so the identity a check names is the identity that was denied.
+func ProfileLoadOpts(profile, region string) []func(*awsconfig.LoadOptions) error {
+	return append(LoadOpts(), awsconfig.WithSharedConfigProfile(profile), awsconfig.WithRegion(region))
+}

@@ -162,7 +162,7 @@ context and never edits `~/.ssh/config`.
 `box setup` runs once: it creates the VM, pulls the release's published image into it (or builds natively when the pull fails, with a source build, or when `box_image` is `culiops/culibox:base`) and checks containment. Before it pulls, it checks the image's build provenance on the Mac itself, and a failed check stops `box setup`: it does not build instead ([Build provenance](BOX-IMAGE.md#build-provenance)). `doctor` then shows the "boxed tier", "box image" and "containment" lines.
 
 - `box setup` also cleans up the VM's Docker: it removes old box images a registry can supply again and the image it replaced (an instance pinned to that image's dated tag from a config `box setup` cannot see needs `box setup -rebuild` and its `box_image` updated to the new dated tag), and lists the other unused local builds with their sizes. `box setup -prune-local` removes ALL the listed ones, `-no-prune` keeps everything. The `docker image rm` lines it prints carry the VM's `--host` and `--config`, quoted for the shell, because the plain `docker` CLI on the Mac is not the VM's. Each data folder has its own VM (in `<data folder>/vm`). Every config that uses that data folder runs its boxes in that VM, including a `-config` file without `data_dir`. `box setup` reads only the configs in the places [INSTALL](INSTALL.md#from-source-manual) names, so it never removes a local build on its own.
-- The VM starts on the first boxed spawn (expect 20–30 s) and keeps running.
+- The VM starts on the first boxed spawn (expect 20–30 s) and keeps running. If it does not start or does not answer in time, the refused start keeps its reason on New session and offers **Try again**, which starts it once more. CuliBox's log has the cause, and `culibox box status` and `culibox doctor` show the VM.
   `culibox box stop` frees its memory (default all your Mac's cores and half
   its RAM in whole GiB, at least 4 GiB; `box_vm_cpus`, `box_vm_memory_gib` in
   config.json; `culibox init` instead proposes a smaller size, half the cores
@@ -248,6 +248,22 @@ boxed sessions have already run in.
 - Manage it in Settings › VM folders, or with `culibox box share list`,
   `add <dir> [-ro]`, `rm <dir>` and `apply [-force]`. A change is saved at
   once but reaches the VM only when you apply it.
+  A folder change or Apply is refused when its audit row cannot be written, and then
+  nothing changes.
+- Wherever CuliBox says a folder is not shared with the box VM, it says it in the same words
+  ("`<folder>` is not shared with the box VM") and offers **Share this folder…**, which opens
+  Settings › VM folders (with the folder filled in, read & write, except for a folder already
+  listed but not applied, where the list opens with no card). That is the line under Workspace
+  in New session and the warning under it, the private-copy dialog's location line (New session
+  keeps your form first, as above), the project page's Folder and More settings copy location, and
+  the toast of a refused Restart. Adding the folder and applying stay your clicks.
+- When a start is refused because the VM's folders do not match the folder list, the refusal offers **Open VM folders**, which opens Settings › VM folders where **Apply** is. `culibox doctor` shows the same mismatch ("box VM folders").
+- The VM seeing a folder and a box seeing it are two steps. A VM folder is not in a box until a
+  project uses it as its workspace, a copy location, a readable path or a clone original. Each row in
+  Settings › VM folders names its uses ("Workspace of X", "Copies of X kept here", "Readable path of X",
+  "Original of X") or says "In no box yet", with **Use in a project…**: pick a boxed project and its
+  readable paths open with the folder filled in, unsaved. The Add card says the same. In a project's
+  readable paths, a path the VM cannot see shows the not-shared sentence and **Share this folder…**.
 - Applying stops the VM, rewrites its folder settings and starts it again. It
   takes about 20 seconds, ends running boxes (so it refuses while any run,
   unless you use `-force`; it also refuses when the VM reads as not running,
@@ -376,7 +392,7 @@ These limits are the same as on Linux and are not configurable.
 - A box that fails its egress check is removed and recreated on the egress
   network when it is idle. If it still runs sessions, the next spawn into it is
   refused ("started before egress control (or failed its egress check)") until you
-  end them.
+  end them: the refusal offers **End N sessions…**, with one confirm.
 - A tool that ignores `HTTPS_PROXY` cannot connect, by design: there is no
   direct route to fall back on. A connection that fails with a timeout, not a
   clear error, is usually such a tool.

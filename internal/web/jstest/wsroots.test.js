@@ -66,7 +66,8 @@ function page(over) {
   Object.assign(box, over || {});
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["wspicker.js", "wsroots.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["wspicker.js", "vmfolders.js", "wsroots.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  box.openVMFoldersAdd = (p, mode, from) => box.vmAdds.push([p, mode, from]); // vmfolders.js (wsCheckLine's words) declared the real one
   // The real factory is a function declaration, so it lands on the context and is replaced here, after it, by the stub.
   box.createWsPicker = (o) => {
     box.picker = { opts: o, set: (v) => { box.picker.value = v; o.input.value = v; }, destroy() { box.picker.gone = true; }, open() {}, isOpen: () => false };
@@ -242,6 +243,33 @@ test("a Mac row outside the VM shares carries the share button, which opens the 
   assert.strictEqual(share.length, 1, "one row: home is never offered, an unavailable root has nothing to share");
   share[0].click();
   assert.deepStrictEqual(p.box.vmAdds, [["/srv/api", "rw", "wsroots"]]);
+});
+
+// #424 host review: a root added to the VM folders and not applied yet (vm_pending) is listed; its button opens the list (its fix is
+// Apply), never an add card that would preselect a mode for that listed folder. The add card's line does the same.
+test("a pending VM folder: the row's share button and the add card's opens the VM folders list, never an add card", async () => {
+  const opened = [];
+  const p = page({ vmFoldersOn: true, openSettings: (x) => opened.push(x) });
+  p.server.check["/srv/api"] = { path: "/srv/api", exists: true, is_dir: true, vm_shared: false, vm_pending: true };
+  p.box.wsrSetView(view());
+  await tick(); await tick();
+  const share = btns(p.body).filter((b) => b.textContent === "Share this folder…");
+  assert.strictEqual(share.length, 1);
+  share[0].click();
+  assert.deepStrictEqual([p.box.vmAdds, opened], [[], ["vmfolders"]], "the row: the list only");
+  const st = p.box.wsrAddState(Object.assign({}, CHECK, { vm_shared: false, vm_pending: true }));
+  assert.strictEqual(st.line.text, "Starting here also lets CuliBox's Files, git and search open /srv/api (the repo this folder is in). /srv/api was added to the box VM folders but not applied yet, so git status and boxes won't work there.");
+  assert.strictEqual(st.line.listOnly, true, "the add card's button opens the list too");
+  p.box.wsrSetView(view());
+  p.box.openWsRootsAdd("");
+  const shareIn = () => card(p).msg.children.find((c) => c.tag === "button" && c.textContent === "Share this folder…");
+  p.box.picker.opts.onCheck(Object.assign({}, CHECK, { vm_shared: false, vm_pending: true }));
+  opened.length = 0;
+  shareIn().click();
+  assert.deepStrictEqual([p.box.vmAdds, opened], [[], ["vmfolders"]], "the add card: the list only");
+  p.box.picker.opts.onCheck(Object.assign({}, CHECK, { vm_shared: false }));
+  shareIn().click();
+  assert.deepStrictEqual(p.box.vmAdds, [["/srv/api", "rw", "wsroots"]], "an unlisted folder still gets the add card");
 });
 
 test("without a VM (Linux) there is no share button and no per-row check", async () => {

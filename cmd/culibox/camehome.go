@@ -120,7 +120,6 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		return v, nil
 	}
 	v.Base, v.Skipped, v.Cut, v.OnBaseCut = res.Base, res.Skipped, res.CutAhead, res.CutMerged
-	of := shellQuote(cl.Of)
 
 	// What each branch flagged for review: the records a return left for this
 	// repo. A record names its branch as the host sees it, box/<name>.
@@ -204,7 +203,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 			Edited:    edited[b.Name],
 			Branch:    b.Name,
 			Ahead:     b.Ahead,
-			Review:    "git -C " + of + " log -p " + shellQuote(res.Base+"..box/"+b.Name),
+			Review:    reviewCommand(cl.Of, res.Base, "box/"+b.Name),
 		}
 		if r, ok := flags["box/"+b.Name]; ok {
 			row.Flagged, row.Record = len(r.Flags), r.ID
@@ -226,6 +225,28 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 // box/<b>. The return is audited before it starts; with no audit sink nothing
 // starts (fail closed, as mergeAudit does).
 func (c *cameHome) BringHome(profile, actor string) error {
+	return c.start(profile, actor, nil)
+}
+
+// BringHomeOverride is BringHome with the one override a not-home row offers
+// (#426). Only o's branch name and word come from the page: the return state is
+// read again here, and o must match it (overwrite: the branch is listed not-ff;
+// old-history: it is listed refused and overridable), else *web.CameHomeStale
+// and nothing is audited or started. The run is forced (returnModeFor: no
+// merge-home in this run, and the tip is marked so no later run merges it by
+// itself) and may override that branch only, every other branch only fast-forwards, and every
+// check of Fetch runs again on a fresh bundle; the override is audited
+// (clone_override, in actor's name) right before the ref moves and is a
+// compare-and-swap on the tip the row names (overrideAudit, clone.Fetch).
+func (c *cameHome) BringHomeOverride(profile, actor string, o web.CameHomeOverride) error {
+	return c.start(profile, actor, &o)
+}
+
+// start is BringHome, and BringHomeOverride when o is set. Order: the clone and
+// its copy, the repo guard, busy (taken before anything is read or audited, so
+// two clicks cannot both pass), the override's re-read of the return state,
+// the clone_bring_home row, then the run.
+func (c *cameHome) start(profile, actor string, o *web.CameHomeOverride) error {
 	cl, err := c.cloneOf(profile)
 	if err != nil {
 		return err
@@ -252,6 +273,18 @@ func (c *cameHome) BringHome(profile, actor string) error {
 		delete(c.returning, profile)
 		c.mu.Unlock()
 	}
+	opts := session.ReturnOpts{Trigger: session.ReturnNowFastForward, Actor: actor}
+	if o != nil {
+		if err := c.overrideHolds(cl, *o); err != nil {
+			done()
+			return err
+		}
+		if o.Override == web.CameHomeOverwrite {
+			opts.Overwrite = []string{o.Branch}
+		} else {
+			opts.AllowOldHistory = []string{o.Branch}
+		}
+	}
 	if c.hooks.audit == nil {
 		done()
 		return errors.New("no audit store")
@@ -263,10 +296,43 @@ func (c *cameHome) BringHome(profile, actor string) error {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), session.BackgroundReturnTimeout)
 		defer cancel()
-		sum := c.ret(ctx, cl, session.ReturnOpts{Trigger: session.ReturnNowFastForward})
+		sum := c.ret(ctx, cl, opts)
 		c.finish(profile, sum)
 	}()
 	return nil
+}
+
+// overrideHolds reads cl's return state again and reports whether it still
+// lists o's branch the way o's word needs: not-ff for an overwrite, refused
+// and overridable for an old history. A state that is missing or no longer
+// matches is *web.CameHomeStale; one that cannot be read refuses.
+func (c *cameHome) overrideHolds(cl config.Clone, o web.CameHomeOverride) error {
+	stale := &web.CameHomeStale{Branch: o.Branch, Override: o.Override}
+	// The route checked the name; a state row can hold a sanitized name
+	// ValidBranch refuses (reason "name"), which is never one to override.
+	if clone.ValidBranch(o.Branch) != nil || c.hooks.dataDir == "" {
+		return stale
+	}
+	st, ok, err := clone.ReadReturnState(c.hooks.dataDir, cl.Dir)
+	if err != nil {
+		log.Printf("came home: the return state of %q could not be read: %v", cl.Profile, err)
+		return &web.CameHomeUnavailable{Reason: "cannot read what is not home: " + clone.Sanitize(err.Error())}
+	}
+	if !ok {
+		return stale
+	}
+	for _, n := range st.NotHome {
+		if n.Branch != o.Branch {
+			continue
+		}
+		switch {
+		case o.Override == web.CameHomeOverwrite && n.Reason == clone.ReasonNotFF,
+			o.Override == web.CameHomeOldHistory && n.Reason == clone.ReasonRefused && n.Overridable:
+			return nil
+		}
+		return stale
+	}
+	return stale
 }
 
 // DeleteBranches deletes the box/* branches of the profile's repo that the page
@@ -413,3 +479,9 @@ func (c *cameHome) finish(profile string, sum session.ReturnSummary) {
 }
 
 var _ web.CameHomeService = (*cameHome)(nil)
+
+// reviewCommand is the one review command both Came home and `clone fetch`
+// print (#424): the repo and the base..ref range, each shell-quoted.
+func reviewCommand(of, base, ref string) string {
+	return "git -C " + shellQuote(of) + " log -p " + shellQuote(base+".."+ref)
+}

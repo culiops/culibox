@@ -2,7 +2,7 @@
 // workhome.js: the wording for where a private copy's work goes and what is not home.
 const test = require("node:test");
 const assert = require("node:assert");
-const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, sessionNotHome, notHomePrefix, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine } = require("../static/workhome.js");
+const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeHomeTarget } = require("../static/workhome.js");
 
 const ON = " · work comes home as box/* branches";
 const OFF = " · work stays in the copy (auto-return off)";
@@ -73,33 +73,56 @@ test("reason text: a box-derived branch name is passed through verbatim", () => 
 
 test("fix: each reason, with and without -base", () => {
   const f = (base, reason) => notHomeFix("work", base, { branch: "feat", reason });
-  assert.strictEqual(f("main", "off"), "`culibox clone fetch work feat`");
-  assert.strictEqual(f("master", "off"), "`culibox clone fetch -base master work feat`");
-  assert.strictEqual(f("main", "not-ff"), "`culibox clone fetch work feat` overwrites box/feat");
-  assert.strictEqual(f("master", "not-ff"), "`culibox clone fetch -base master work feat` overwrites box/feat");
-  assert.strictEqual(f("main", "checked-out"), "switch your repo off box/feat; it comes home at the next exit or spawn");
-  assert.strictEqual(f("main", "refused"),
-    "rebase it in the box onto origin/main; or, after checking it, `culibox clone fetch -allow-old-history work feat`");
-  assert.strictEqual(f("master", "refused"),
-    "rebase it in the box onto origin/master; or, after checking it, `culibox clone fetch -allow-old-history -base master work feat`");
-  assert.strictEqual(f("main", "name"), "rename the branch in the box");
-  for (const reason of ["too-large", "deferred", "failed"]) {
-    assert.strictEqual(f("main", reason), 'use "Bring work home now", or `culibox clone fetch work feat`');
-    assert.strictEqual(f("master", reason), 'use "Bring work home now", or `culibox clone fetch -base master work feat`');
+  // #426: off, deferred, failed (and a reason a newer server adds) have the Bring work home now button at both widths: no typed command.
+  assert.strictEqual(f("main", "off"), "Use Bring work home now.");
+  assert.strictEqual(f("master", "off"), "Use Bring work home now.");
+  // #426: a not-ff or refused branch has a button, so its fix names no typed command or flag.
+  assert.strictEqual(f("main", "not-ff"), "");
+  assert.strictEqual(f("master", "not-ff"), "");
+  assert.strictEqual(f("main", "refused"), "Rebase it in the box onto origin/main.", "a refusal no flag overrides: only the rebase");
+  assert.strictEqual(f("master", "refused"), "Rebase it in the box onto origin/master.");
+  const ov = (base) => notHomeFix("work", base, { branch: "feat", reason: "refused", overridable: true });
+  assert.strictEqual(ov("main"), "Rebase it in the box onto origin/main, or bring it home anyway after checking it.");
+  assert.strictEqual(ov("master"), "Rebase it in the box onto origin/master, or bring it home anyway after checking it.");
+  for (const r of ["not-ff", "refused"]) for (const o of [true, undefined]) assert.ok(!/clone fetch|allow-old-history|`/.test(notHomeFix("work", "dev", { branch: "feat", reason: r, overridable: o })), r + " names no command");
+  for (const reason of ["deferred", "failed"]) {
+    assert.strictEqual(f("main", reason), "Use Bring work home now.");
+    assert.strictEqual(f("master", reason), "Use Bring work home now.");
+    assert.ok(!/clone fetch|`/.test(f("master", reason)), reason + " names no command");
   }
 });
 
+test("fix: too-large, checked-out and name say the one thing to do, the same at both widths (#425)", () => {
+  const big = "Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now.";
+  const name = "Rename the branch in the box: letters, digits and . _ / -, starting with a letter or digit.";
+  for (const desktop of [true, false, undefined]) {
+    for (const base of ["main", "master", ""]) {
+      assert.strictEqual(notHomeFix("work", base, { branch: "feat", reason: "too-large" }, desktop), big);
+      assert.strictEqual(notHomeFix("work", base, { branch: "feat", reason: "name" }, desktop), name);
+      assert.strictEqual(notHomeFix("work", base, { branch: "feat", reason: "checked-out", detail: "box/feat is checked out in /home/you/work/k; not moved" }, desktop),
+        "Switch the worktree at /home/you/work/k to another branch, then Bring work home now.");
+    }
+  }
+  assert.ok(!/clone fetch/.test(notHomeFix("work", "main", { branch: "feat", reason: "too-large" }, false)), "the phone no longer offers a fetch that fails again");
+});
+
+test("fix: checked-out reads the path from the detail and falls back to your repo when it does not parse", () => {
+  const f = (detail) => notHomeFix("work", "main", { branch: "feat", reason: "checked-out", detail });
+  assert.strictEqual(f("box/feat is checked out in /a b/c; d; not moved"), "Switch the worktree at /a b/c; d to another branch, then Bring work home now.");
+  assert.strictEqual(f("box/feat is checked out in <img src=x>; not moved"), "Switch the worktree at <img src=x> to another branch, then Bring work home now.", "the path is plain text");
+  const fallback = "Switch your repo to another branch, then Bring work home now.";
+  for (const d of [undefined, null, "", "checked out at /home/you/work/k", "box/feat is checked out in ; not moved", "box/feat is checked out in /x", 7]) assert.strictEqual(f(d), fallback, String(d));
+  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "checked-out" }), fallback);
+});
+
 test("fix: an unknown reason gets the generic fix", () => {
-  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "bogus" }),
-    'use "Bring work home now", or `culibox clone fetch work feat`');
-  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "constructor" }),
-    'use "Bring work home now", or `culibox clone fetch work feat`');
+  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "bogus" }), "Use Bring work home now.");
+  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "constructor" }), "Use Bring work home now.");
 });
 
 test("fix: an empty base is treated as main", () => {
-  assert.strictEqual(notHomeFix("work", "", { branch: "feat", reason: "off" }), "`culibox clone fetch work feat`");
-  assert.strictEqual(notHomeFix("work", undefined, { branch: "feat", reason: "refused" }),
-    "rebase it in the box onto origin/main; or, after checking it, `culibox clone fetch -allow-old-history work feat`");
+  assert.strictEqual(notHomeFix("work", "", { branch: "feat", reason: "off" }), "Use Bring work home now.");
+  assert.strictEqual(notHomeFix("work", undefined, { branch: "feat", reason: "refused" }), "Rebase it in the box onto origin/main.");
 });
 
 test("toast: nothing to say gives empty", () => {
@@ -144,15 +167,15 @@ test("sig: name at at", () => {
 test("news: one toast for a new sig, none for the same sig again", () => {
   const profiles = [{ name: "p", not_home: { at: "A", branches: [{ branch: "feat", reason: "off" }] } }];
   const first = notHomeNews([], profiles);
-  assert.deepStrictEqual(first, { toasts: ["p: 1 branch not home"], seen: ["p@feat:off"] });
+  assert.deepStrictEqual(first, { toasts: ["p: 1 branch not home"], profiles: ["p"], merges: [null], seen: ["p@feat:off"] });
   const again = notHomeNews(first.seen, profiles);
-  assert.deepStrictEqual(again, { toasts: [], seen: ["p@feat:off"] });
+  assert.deepStrictEqual(again, { toasts: [], profiles: [], merges: [], seen: ["p@feat:off"] });
 });
 
 test("news: a different not-home set toasts again", () => {
   const seen = ["p@feat:off"];
   const profiles = [{ name: "p", not_home: { at: "B", branches: [{ branch: "a", reason: "off" }, { branch: "b", reason: "not-ff" }] } }];
-  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["p: 2 branches not home"], seen: ["p@a:off,b:not-ff"] });
+  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["p: 2 branches not home"], profiles: ["p"], merges: [null], seen: ["p@a:off,b:not-ff"] });
 });
 
 test("notHomeSig: a missing branch or reason is empty, never the word undefined", () => {
@@ -166,7 +189,7 @@ test("news: no toast for a profile with no branches, even with an error", () => 
     { name: "b", not_home: { at: "A", branches: [], error: "could not check" } },
     { name: "c" },
   ];
-  assert.deepStrictEqual(notHomeNews([], profiles), { toasts: [], seen: [] });
+  assert.deepStrictEqual(notHomeNews([], profiles), { toasts: [], profiles: [], merges: [], seen: [] });
 });
 
 test("news: seen is pruned to the sigs still not home, and the input is not mutated", () => {
@@ -175,7 +198,7 @@ test("news: seen is pruned to the sigs still not home, and the input is not muta
     { name: "p", not_home: { at: "A", branches: [{ branch: "feat", reason: "off" }] } },
     { name: "q", not_home: { at: "C", branches: [{ branch: "x", reason: "off" }] } },
   ];
-  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["q: 1 branch not home"], seen: ["p@feat:off", "q@x:off"] });
+  assert.deepStrictEqual(notHomeNews(seen, profiles), { toasts: ["q: 1 branch not home"], profiles: ["q"], merges: [null], seen: ["p@feat:off", "q@x:off"] });
   assert.deepStrictEqual(seen, ["gone@x:off", "p@feat:off"]);
 });
 
@@ -400,14 +423,6 @@ test("sessionNotHome: the session's own latest return wins, else the profile; no
   assert.strictEqual(sessionNotHome(null, prof), "");
 });
 
-test("notHomePrefix: the line first, joined with a middle dot; either part alone when the other is empty", () => {
-  assert.strictEqual(notHomePrefix("1 branch not home", "demo-clone · Private copy of ~/x"), "1 branch not home · demo-clone · Private copy of ~/x");
-  assert.strictEqual(notHomePrefix("1 branch not home", ""), "1 branch not home");
-  assert.strictEqual(notHomePrefix("", "summary"), "summary");
-  assert.strictEqual(notHomePrefix("", ""), "");
-  assert.strictEqual(notHomePrefix(undefined, undefined), "");
-});
-
 test("notHomeHostSigs: one sig per announced not-home set, so the profile load does not announce it again", () => {
   const nh = [{ branch: "feat", reason: "off" }];
   const list = [
@@ -444,6 +459,8 @@ test("merge toast parts: each refusal reason has its exact words", () => {
   assert.strictEqual(part("flagged", { paths: ["run.sh"] }), "box/main not merged into main: it has files flagged for review: run.sh");
   assert.strictEqual(part("filter", { paths: ["big.bin"] }), "box/main not merged into main: it changes files that use a git filter (such as Git LFS): big.bin");
   assert.strictEqual(part("moved"), "box/main not merged into main: main moved while it was checked; it is tried again on the next return");
+  assert.strictEqual(part("override", { detail: "it carries commit 0123456789ab that came home over a refusal on box/main" }),
+    "box/main not merged into main: it came home over a refusal; review box/main and merge it by hand");
   assert.strictEqual(part("failed", { attempted: true, detail: "untracked file in the way" }), "box/main not merged into main: git refused: untracked file in the way");
   assert.strictEqual(part("failed", { detail: "cannot check git attributes: x" }), "box/main not merged into main: could not merge: cannot check git attributes: x");
   assert.strictEqual(mergeReasonText(MG({ reason: "dirty" })), "main has uncommitted changes");
@@ -504,7 +521,7 @@ test("merge refusal from the profile load: once per (to, reason), also with noth
   assert.deepStrictEqual(moved.seen, ["p|c2|dirty"], "pruned to the current one");
   // A merged state, or none, announces nothing and prunes.
   const ok = notHomeNews(moved.seen, [{ name: "p", not_home: { at: "D", merge: MG({ merged: true, commits: 1, files: 1 }) } }]);
-  assert.deepStrictEqual(ok, { toasts: [], seen: [] });
+  assert.deepStrictEqual(ok, { toasts: [], profiles: [], merges: [], seen: [] });
 });
 
 test("the session toast and the profile load do not both announce one refusal", () => {
@@ -559,21 +576,41 @@ test("pathBreakNodes: text nodes with a wbr after each slash, the text itself un
 // U5: the profile page's not-home hints become actions.
 const w = require("../static/workhome.js");
 
-test("notHomeAction: a plain return is a button, an override stays a typed command, the rest has none", () => {
+test("notHomeAction: a plain return is a button, not-ff and an overridable refusal have their own, the rest has none (#426)", () => {
   for (const r of ["off", "deferred", "failed", "new-reason"]) assert.strictEqual(w.notHomeAction({ reason: r }), "bringhome", r);
-  for (const r of ["not-ff", "refused"]) assert.strictEqual(w.notHomeAction({ reason: r }), "command", r);
+  assert.strictEqual(w.notHomeAction({ reason: "not-ff" }), "overwrite");
+  assert.strictEqual(w.notHomeAction({ reason: "not-ff", overridable: true }), "overwrite");
+  assert.strictEqual(w.notHomeAction({ reason: "refused", overridable: true }), "oldhistory");
+  assert.strictEqual(w.notHomeAction({ reason: "refused" }), "", "a refusal the flag cannot override has no button");
+  assert.strictEqual(w.notHomeAction({ reason: "refused", overridable: "yes" }), "", "only the boolean true counts");
   // too-large is the 512 MiB cap: a button can only fail again, so it keeps its fix text.
   for (const r of ["too-large", "checked-out", "name"]) assert.strictEqual(w.notHomeAction({ reason: r }), "", r);
   assert.strictEqual(w.notHomeAction(null), "bringhome", "no row: the unknown case");
 });
 
-test("notHomeCommand: the command inside notHomeFix's backticks, with -base only off main", () => {
-  assert.strictEqual(w.notHomeCommand("p", "main", { branch: "b", reason: "not-ff" }), "culibox clone fetch p b");
-  assert.strictEqual(w.notHomeCommand("p", "", { branch: "b", reason: "not-ff" }), "culibox clone fetch p b");
-  assert.strictEqual(w.notHomeCommand("p", "dev", { branch: "b", reason: "refused" }), "culibox clone fetch -allow-old-history -base dev p b");
-  assert.ok(w.notHomeFix("p", "dev", { branch: "b", reason: "refused" }, true).includes("`" + w.notHomeCommand("p", "dev", { branch: "b", reason: "refused" }) + "`"));
-  assert.ok(w.notHomeFix("p", "main", { branch: "b", reason: "not-ff" }, true).startsWith("`" + w.notHomeCommand("p", "main", { branch: "b", reason: "not-ff" }) + "`"));
-  for (const r of ["off", "deferred", "failed", "too-large", "checked-out", "name", "x"]) assert.strictEqual(w.notHomeCommand("p", "main", { branch: "b", reason: r }), "", r);
+test("the row button's word, label and confirm come from one place (#426)", () => {
+  const nf = { branch: "feat", reason: "not-ff" }, rf = { branch: "<i>x", reason: "refused", overridable: true, detail: "clone fetch: refusing <i>x: it carries commit abc that /r had." };
+  assert.deepStrictEqual([w.notHomeOverride(nf), w.notHomeOverride(rf), w.notHomeOverride({ reason: "refused" }), w.notHomeOverride({ reason: "off" })], ["overwrite", "old-history", "", ""]);
+  assert.deepStrictEqual([w.notHomeOverrideLabel(nf), w.notHomeOverrideLabel(rf), w.notHomeOverrideLabel({ reason: "refused" })], ["Overwrite box/feat\u2026", "Bring home anyway\u2026", ""]);
+  assert.strictEqual(w.notHomeOverrideAsk({ reason: "off", branch: "a" }), null);
+  assert.strictEqual(w.notHomeOverrideAsk({ reason: "refused", branch: "a" }), null);
+  // Overwrite: the session menu's words (one source), with no "Keep it": the row has nothing to keep.
+  const ow = w.notHomeOverrideAsk(nf);
+  const menu = w.notHomeOverwriteAsk(["feat"]);
+  assert.deepStrictEqual([ow.title, ow.body, ow.confirmLabel, ow.danger, ow.focusCancel], [menu.title, menu.body, menu.confirmLabel, true, true]);
+  assert.strictEqual(ow.title, "Overwrite box/feat?");
+  assert.strictEqual(ow.body, "box/feat on the host has commits the box's feat lacks.");
+  assert.ok(!("altLabel" in ow), "no Keep it");
+  assert.ok(menu.altLabel === "Keep it" && /Keep it leaves/.test(menu.notes[0][0]), "the session menu keeps its Keep it");
+  assert.strictEqual(ow.notes[0][0], "Overwrite replaces box/feat on the host with the box's feat; the host's commits are then only in git's reflog.");
+  // Bring home anyway: the host's reason as text, Cancel focused.
+  const old = w.notHomeOverrideAsk(rf);
+  assert.strictEqual(old.title, "Bring box/<i>x home anyway?");
+  assert.strictEqual(old.body, "The host refused its history: refusing <i>x: it carries commit abc that /r had.");
+  assert.strictEqual(old.notes[0][0], "Bringing it home imports history the host has not seen, for example commits a host rewrite removed. Review box/<i>x before any merge or push.");
+  assert.deepStrictEqual([old.confirmLabel, old.danger, old.focusCancel, "altLabel" in old], ["Bring it home", true, true, false]);
+  assert.strictEqual(w.notHomeOldHistoryAsk({ branch: "b" }).body, "The host refused its history.", "no detail: no colon");
+  assert.ok(!/allow-old-history|clone fetch/.test(JSON.stringify([ow, old])), "no typed command in either confirm");
 });
 
 test("notHomeBring: one button whenever a plain return can bring any branch, a not-ff beside it included", () => {
@@ -582,7 +619,12 @@ test("notHomeBring: one button whenever a plain return can bring any branch, a n
   assert.strictEqual(w.notHomeBring(nh("off", "deferred", "not-ff")), true, "the return only fast-forwards: it cannot overwrite the not-ff branch");
   assert.strictEqual(w.notHomeBring(nh("failed", "refused")), true);
   assert.strictEqual(w.notHomeBring(nh("not-ff")), false, "nothing a button could bring");
-  assert.strictEqual(w.notHomeBring(nh("refused", "too-large", "checked-out", "name")), false);
+  assert.strictEqual(w.notHomeBring(nh("refused")), false);
+  for (const r of ["too-large", "checked-out", "name"]) {
+    assert.strictEqual(w.notHomeBring(nh(r)), true, r + ": its fix text ends with Bring work home now, so the button is there");
+    assert.strictEqual(w.notHomeAction({ branch: "b", reason: r }), "", r + ": no button on its own row");
+  }
+  assert.strictEqual(w.notHomeBring(nh("not-ff", "refused", "checked-out")), true);
   assert.strictEqual(w.notHomeBring([]), false);
   assert.strictEqual(w.notHomeBring(null), false);
 });
@@ -656,4 +698,159 @@ test("notHomeOverwriteAsk: names every branch it would overwrite, says where the
   assert.strictEqual(w.notHomeOverwriteAsk(["a", "b", "c"]).body, "box/a, box/b and box/c on the host have commits the box's branches lack.");
   // Branch names are box-written text: the opts carry them as plain strings (askDialog sets textContent).
   assert.ok(w.notHomeOverwriteAsk(["<img src=x>"]).body.startsWith("box/<img src=x> on the host"));
+});
+
+// --- A not-home set is announced once (#424) ---------------------------------------------------------
+
+test("returnToastText leaves out a not-home set already announced", () => {
+  const nhKnown = new Set([notHomeSig("p", { branches: [{ branch: "a", reason: "not-ff" }] })]);
+  const sum = { trigger: "exit", home: ["b"], not_home: [{ branch: "a", reason: "not-ff" }] };
+  assert.strictEqual(returnToastText("p", sum, false, nhKnown), "p: b came home");
+  assert.strictEqual(returnToastText("p", { trigger: "exit", home: [], not_home: sum.not_home }, false, nhKnown), "");
+});
+
+test("returnToastText announces a changed set", () => {
+  const nhKnown = new Set([notHomeSig("p", { branches: [{ branch: "a", reason: "not-ff" }] })]);
+  const t = returnToastText("p", { trigger: "exit", home: ["b"], not_home: [{ branch: "a", reason: "refused" }] }, false, nhKnown);
+  assert.ok(t.includes("1 branch not home"), t);
+  const two = returnToastText("p", { trigger: "exit", home: [], not_home: [{ branch: "a", reason: "not-ff" }, { branch: "c", reason: "off" }] }, false, nhKnown);
+  assert.strictEqual(two, "p: 2 branches not home");
+});
+
+test("returnNews marks and links", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const first = returnNews(null, [], [{ id: "s1", agent: "p", clone_of: "/r" }, { id: "s2", agent: "q", clone_of: "/r" }]);
+  const list = [
+    { id: "s1", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t1", home: [], not_home: nh } },
+    { id: "s2", agent: "q", clone_of: "/r", return: { trigger: "idle", at: "t2", home: ["x"], not_home: nh } },
+  ];
+  const n = returnNews(first.seen, first.cloneIds, list);
+  assert.deepStrictEqual(n.toasts, ["p: 1 branch not home", "q: x came home"]);
+  assert.deepStrictEqual(n.sigs, [notHomeSig("p", { branches: nh })], "an idle return marks nothing");
+  assert.deepStrictEqual(n.nhLinks, ["p", ""]);
+});
+
+test("returnNews: a set already known is silent, links nothing; a flagged-only toast has no not-home link", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const first = returnNews(null, [], [{ id: "s1", agent: "p", clone_of: "/r" }]);
+  const list = [{ id: "s1", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t1", home: ["b"], not_home: nh } }];
+  const known = new Set([notHomeSig("p", { branches: nh })]);
+  const n = returnNews(first.seen, first.cloneIds, list, known);
+  assert.deepStrictEqual(n.toasts, ["p: b came home"]);
+  assert.deepStrictEqual(n.nhLinks, [""]);
+  assert.strictEqual(known.size, 1, "the caller's set is not changed");
+});
+
+test("returnNews: two sessions of one profile with the same set announce it once", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const first = returnNews(null, [], []);
+  const list = [
+    { id: "s1", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t1", home: [], not_home: nh } },
+    { id: "s2", agent: "p", clone_of: "/r", return: { trigger: "exit", at: "t2", home: ["z"], not_home: nh } },
+  ];
+  const n = returnNews(first.seen, first.cloneIds, list);
+  assert.deepStrictEqual(n.toasts, ["p: 1 branch not home", "p: z came home"]);
+  assert.deepStrictEqual(n.nhLinks, ["p", ""]);
+});
+
+test("hostReturnToast passes the known set", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  const sum = { trigger: "host", profile: "p", home: ["box/x"], not_home: nh };
+  assert.strictEqual(hostReturnToast([sum]), "p: box/x came home · 1 branch not home");
+  const known = new Set([notHomeSig("p", { branches: nh })]);
+  assert.strictEqual(hostReturnToast([sum], known), "p: box/x came home");
+});
+
+test("notHomeNews: profiles runs in step with toasts, naming the profile whose toast carries a not-home count", () => {
+  const nh = { branches: [{ branch: "a", reason: "not-ff" }] };
+  const n = notHomeNews([], [{ name: "p", not_home: nh }, { name: "q", not_home: { branches: [], merge: { merged: false, reason: "dirty", branch: "main", tip: "t" } } }]);
+  assert.strictEqual(n.profiles.length, n.toasts.length);
+  assert.deepStrictEqual(n.profiles, ["p", ""], "a refusal-only toast has no not-home count to open");
+  const seenAll = notHomeNews([notHomeSig("p", nh)], [{ name: "p", not_home: nh }]);
+  assert.deepStrictEqual(seenAll.toasts, []);
+  assert.deepStrictEqual(seenAll.profiles, []);
+});
+
+test("notHomeAnnounceSig: the sig of the set a return announces, empty when it announces none", () => {
+  const nh = [{ branch: "a", reason: "not-ff" }];
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit", not_home: nh }), notHomeSig("p", { branches: nh }));
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "host", not_home: nh }), notHomeSig("p", { branches: nh }));
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "idle", not_home: nh }), "", "an idle return omits not-home");
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit", skipped: "off", not_home: nh }), "", "a skipped return says nothing");
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit", not_home: [] }), "");
+  assert.strictEqual(notHomeAnnounceSig("p", { trigger: "exit" }), "");
+  assert.strictEqual(notHomeAnnounceSig("p", null), "");
+});
+
+test("sessionNotHomeState: the session's own return when it ran, else the profile's state; null for a non-clone (#424)", () => {
+  const prof = { not_home: { branches: [{ branch: "p" }] } };
+  assert.strictEqual(sessionNotHomeState({}, prof), null);
+  assert.strictEqual(sessionNotHomeState({ clone_of: "/r" }, prof), prof.not_home);
+  assert.strictEqual(sessionNotHomeState({ clone_of: "/r", return: { skipped: true } }, undefined), null);
+  const st = sessionNotHomeState({ clone_of: "/r", return: { not_home: [{ branch: "r" }], uncommitted: 2 } }, prof);
+  assert.deepStrictEqual(st.branches, [{ branch: "r" }]);
+  assert.strictEqual(st.uncommitted, 2);
+  assert.strictEqual(sessionNotHome({ clone_of: "/r", return: { not_home: [{ branch: "r" }], uncommitted: 2 } }, prof), "1 branch not home \u00b7 2 files not committed");
+});
+
+// --- a refused merge opens the review panel that holds the reason (#424) ------------------------------------------
+
+test("mergeHomeTarget: flagged opens the flagged files of the project, guarded, filter and override the review of that branch, the rest nothing", () => {
+  const view = { name: "p", clone_of: "/r", default_cwd: "/c" };
+  assert.deepStrictEqual(mergeHomeTarget(MG({ reason: "flagged", paths: ["x"] }), "p", view), { state: "flagged", ctx: { sel: { cloneOf: "/r" } } });
+  for (const reason of ["guarded", "filter", "override"]) {
+    assert.deepStrictEqual(mergeHomeTarget(MG({ reason, paths: ["x"] }), "p", view), { state: "hostrun", ctx: { profile: "p", branch: "main", of: "/r" } }, reason);
+  }
+  for (const reason of ["detached", "diverged", "dirty", "moved", "failed", "from-a-newer-server"]) assert.strictEqual(mergeHomeTarget(MG({ reason }), "p", view), null, reason);
+  assert.strictEqual(mergeHomeTarget(MG({ merged: true, commits: 1 }), "p", view), null, "a merge that happened has nothing to review");
+  assert.strictEqual(mergeHomeTarget(null, "p", view), null);
+  assert.strictEqual(mergeHomeTarget(MG({ reason: "guarded" }), "p", { name: "p" }).ctx.of, "", "a profile without a repo says so");
+  assert.strictEqual(mergeHomeTarget(MG({ reason: "guarded", branch: "" }), "p", view), null, "no branch to open");
+  const evil = '<img src=x onerror=1>"';
+  assert.strictEqual(mergeHomeTarget(MG({ reason: "guarded", branch: evil }), "p", view).ctx.branch, evil, "data, not markup");
+});
+
+test("notHomeNews: a refusal toast that can open its panel carries the target; a set already seen, or another reason, does not", () => {
+  const prof = (reason, extra) => [{ name: "p", clone_of: "/r", not_home: { at: "A", merge: MG(Object.assign({ reason, paths: ["a"] }, extra)) } }];
+  const n = notHomeNews([], prof("flagged"));
+  assert.strictEqual(n.toasts.length, 1);
+  assert.deepStrictEqual(n.merges, [{ state: "flagged", ctx: { sel: { cloneOf: "/r" } } }]);
+  assert.deepStrictEqual(notHomeNews([], prof("guarded")).merges, [{ state: "hostrun", ctx: { profile: "p", branch: "main", of: "/r" } }]);
+  assert.deepStrictEqual(notHomeNews([], prof("dirty")).merges, [null], "a reason with no panel has no link");
+  assert.deepStrictEqual(notHomeNews([mergeSig("p", MG({ reason: "flagged" }))], prof("flagged")).toasts, [], "seen: no toast");
+  // not-home count beside the refusal: both parts stay, the profile for the Open link is still reported
+  const both = notHomeNews([], [{ name: "p", clone_of: "/r", not_home: { at: "A", branches: [{ branch: "a", reason: "off" }], merge: MG({ reason: "flagged", paths: ["a"] }) } }]);
+  assert.deepStrictEqual(both.profiles, ["p"]);
+  assert.strictEqual(both.merges[0].state, "flagged");
+  // a count-only toast: no merge target
+  assert.deepStrictEqual(notHomeNews([], [{ name: "p", not_home: { at: "A", branches: [{ branch: "a", reason: "off" }] } }]).merges, [null]);
+});
+
+test("returnNews: a return whose toast says the merge refusal carries the target, for the session's project and copy", () => {
+  const ses = (merge, more) => [{ id: "s1", agent: "p", clone_of: "/r", return: Object.assign({ trigger: "exit", at: "t1", home: ["x"], merge }, more) }];
+  const first = returnNews(null, [], [{ id: "s1", agent: "p", clone_of: "/r" }]);
+  const a = returnNews(first.seen, first.cloneIds, ses(MG({ reason: "flagged", paths: ["a"] })));
+  assert.deepStrictEqual(a.mergeLinks, [{ state: "flagged", ctx: { sel: { cloneOf: "/r" } } }]);
+  const g = returnNews(first.seen, first.cloneIds, ses(MG({ reason: "filter", paths: ["a"] })));
+  assert.deepStrictEqual(g.mergeLinks, [{ state: "hostrun", ctx: { profile: "p", branch: "main", of: "/r" } }]);
+  // the same refusal on the next return is left out of the toast, so it has no link either
+  const b = returnNews(a.seen, a.cloneIds, ses(MG({ at: "t2", reason: "flagged", paths: ["a"] }), { at: "t2" }));
+  assert.deepStrictEqual(b.toasts, ["p: x came home"]);
+  assert.deepStrictEqual(b.mergeLinks, [null]);
+  // a merge that happened, or one with another reason, has none
+  assert.deepStrictEqual(returnNews(first.seen, first.cloneIds, ses(MG({ merged: true, commits: 1, files: 1 }))).mergeLinks, [null]);
+  assert.deepStrictEqual(returnNews(first.seen, first.cloneIds, ses(MG({ reason: "dirty" }))).mergeLinks, [null]);
+  assert.deepStrictEqual(returnNews(null, [], ses(MG({ reason: "flagged" }))).mergeLinks, [], "the seeding poll has no toasts");
+});
+
+test("notHomeDetail: the host's reason as the row shows it, without the CLI's \"clone fetch: \" lead; text and shape otherwise untouched (#426)", () => {
+  const w = require("../static/workhome.js");
+  assert.strictEqual(w.notHomeDetail({ detail: "clone fetch: refusing r: no shared history." }), "refusing r: no shared history.");
+  assert.strictEqual(w.notHomeDetail({ detail: "checked out at /w" }), "checked out at /w");
+  assert.strictEqual(w.notHomeDetail({ detail: "has clone fetch: inside" }), "has clone fetch: inside", "only the lead");
+  assert.strictEqual(w.notHomeDetail({}), "");
+  assert.strictEqual(w.notHomeDetail(null), "");
+  assert.strictEqual(w.notHomeDetail({ detail: 7 }), "");
+  // The confirm builds on it: lead and closing full stop gone.
+  assert.strictEqual(w.notHomeOldHistoryAsk({ branch: "b", detail: "clone fetch: refusing b: x." }).body, "The host refused its history: refusing b: x.");
 });

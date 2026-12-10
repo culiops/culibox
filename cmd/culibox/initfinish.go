@@ -534,7 +534,8 @@ func initCopyAdd(cfg config.Config, cfgFiles []string, dataDir, dir, home, goos 
 	if err != nil {
 		return "", err
 	}
-	return svc.AddCopyParent(dir)
+	defer svc.Close()
+	return svc.AddCopyParent(dir, vmActorCLI)
 }
 
 // sameFolder is true for two spellings of one folder: the same path, a case
@@ -846,7 +847,8 @@ func initShareAdd(cfg config.Config, cfgFiles []string, dataDir, path, home, goo
 	if err != nil {
 		return "", err
 	}
-	return svc.AddWorkspace(path)
+	defer svc.Close()
+	return svc.AddWorkspace(path, vmActorCLI)
 }
 
 // initShareState is whether the box VM has the workspace: "applied" when a
@@ -866,6 +868,7 @@ func initShareState(cfg config.Config, cfgFiles []string, dataDir, workspace, ho
 	if err != nil {
 		return "", err
 	}
+	defer svc.Close()
 	if svc.corrupt != nil {
 		return "", svc.corrupt
 	}

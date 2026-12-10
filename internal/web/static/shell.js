@@ -484,6 +484,8 @@ function openSettings(tab, group) {
   // The page is open now (selectSettingsTab ran before it was), so the profile overview can draw, and so can the
   // page head of the others (settingshead.js draws nothing until the dialog is the page).
   if ((tab || "manage") === "manage" && typeof pfvShow === "function") pfvShow();
+  // The phone's editor, shown again: the lines under its readable paths are asked afresh (a folder may have been shared meanwhile, #428).
+  if ((tab || "manage") === "manage" && typeof pfContextVMSync === "function") pfContextVMSync(false, true);
   if (typeof paintSettingsHead === "function") paintSettingsHead(tab || "manage");
   // shell.js loads before app.js, so initNotifyToggle may not exist yet on the
   // very first paint — guard it. Reopening Settings must reflect a permission
@@ -916,13 +918,15 @@ function askDialog(opts) {
   document.getElementById("ask-body").textContent = opts.body || "";
   // Optional nodes under the body (the host switch lists what it removes), then opts.notes as muted paragraphs.
   // Reset on every ask, like the cancel label. The card widens for opts.extra (a list needs the room) unless
-  // opts.wide says otherwise; notes are prose and keep the card's width.
+  // opts.wide says otherwise; notes are prose and keep the card's width. opts.tail: nodes drawn after the notes (the End
+  // dialogs' link to the project's Branches, right under the "Not home yet" note); it widens the card like extra does.
   const extra = document.getElementById("ask-extra");
   if (extra) {
     const nodes = Array.isArray(opts.extra) ? opts.extra : opts.extra ? [opts.extra] : [];
-    extra.replaceChildren(...nodes, ...askNoteNodes(opts.notes));
+    const tail = Array.isArray(opts.tail) ? opts.tail : opts.tail ? [opts.tail] : [];
+    extra.replaceChildren(...nodes, ...askNoteNodes(opts.notes), ...tail);
     extra.hidden = !extra.children.length;
-    d.classList.toggle("wide", opts.wide === undefined ? nodes.length > 0 : !!opts.wide);
+    d.classList.toggle("wide", opts.wide === undefined ? nodes.length + tail.length > 0 : !!opts.wide);
   }
   // One class for this ask only (the End session card is .end), and the footer's "Esc to cancel": an info
   // dialog has no Cancel to name. footless drops the footer for this ask; Esc and the X still close it.

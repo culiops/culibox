@@ -252,10 +252,6 @@ function pfvAgentBlock(view, doc, a, edit, defs, host, accounts, boxLogin) {
   return b;
 }
 
-// The desktop row for a branch over the 512 MiB cap: neither Bring work home now nor a fetch can take it, so it names no action
-// of theirs (the phone's Settings form keeps notHomeFix's text).
-const PFV_TOO_LARGE_FIX = "Too large to bring home (over 512 MiB). Make the branch smaller in the box, then try again.";
-
 // pfvWorkspaceBlock: the folder the sessions work in. A private copy lists the
 // folder it copies, where the copy lives and, as today's profile form does, the
 // branches that did not come home with their reason and fix.
@@ -278,22 +274,24 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
     if (mergeNote) {
       const last = view.not_home && view.not_home.merge;
       const when = (at) => { const d = new Date(at); return Number.isNaN(d.getTime()) ? String(at || "") : d.toLocaleString(); };
-      rows.push(pfvRow("Merge", mergeNote, { sub: pfvDep("mergeLastLine", "./workhome.js")(last, when), soft: true }));
+      // A refusal whose reason has a panel carries its target: the row draws Review for it (#424).
+      const target = pfvDep("mergeHomeTarget", "./workhome.js")(last, view.name || doc.name || "", view);
+      rows.push(pfvRow("Merge", mergeNote, { sub: pfvDep("mergeLastLine", "./workhome.js")(last, when), soft: true, home: target ? { label: "Review", state: target.state, ctx: target.ctx } : undefined }));
     }
     const share = pfvList(pfvField(view, doc, "clone_share"));
     if (cwd) rows.push(pfvRow("Copy", short(cwd), { sub: share.length ? "Shares " + share.join(", ") + " from the original, read only" : "", scope: "Read and write" }));
     const nh = view.not_home;
     const branches = nh && Array.isArray(nh.branches) ? nh.branches : [];
     const reason = pfvDep("notHomeReasonText", "./workhome.js"), fix = pfvDep("notHomeFix", "./workhome.js");
-    const action = pfvDep("notHomeAction", "./workhome.js"), command = pfvDep("notHomeCommand", "./workhome.js");
+    const detail = pfvDep("notHomeDetail", "./workhome.js"), action = pfvDep("notHomeAction", "./workhome.js"), overLabel = pfvDep("notHomeOverrideLabel", "./workhome.js");
     const name = view.name || doc.name || "";
     // One button brings every "bringhome" branch home, so those rows carry no fix text of their own.
     bring = pfvDep("notHomeBring", "./workhome.js")(branches);
     for (const b of branches) {
       const act = action(b);
       rows.push(pfvRow("Not home", b.branch || "", {
-        sub: b.detail || "", scope: reason(b), act, cmd: command(name, nh.base, b),
-        fix: act === "bringhome" ? "" : b.reason === "too-large" ? PFV_TOO_LARGE_FIX : fix(name, nh.base, b),
+        sub: detail(b), scope: reason(b), act, over: overLabel(b), nh: b,
+        fix: act === "bringhome" ? "" : fix(name, nh.base, b),
       }));
     }
     const label = pfvDep("notHomeLabel", "./workhome.js")(nh);

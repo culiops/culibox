@@ -308,7 +308,8 @@ test("submit: a blocked Spawn never posts and says why; the containment refusal 
   assert.ok(branch > 0 && branch < toast, "the dialog branch comes before the toast fallback");
   const arm = submit.slice(branch, submit.indexOf("} else {", branch));
   assert.match(arm, /spawnUnavailMsg = spawnBoxRefusalLine\(/);
-  assert.match(arm, /setDialogError\("spawn-modal", spawnUnavailMsg\)/, "the stale line is cleared on the next try like the Keychain one");
+  assert.match(arm, /spawnShowRefusal\(spawnUnavailMsg, e\.body\)/, "the line, and the server's one next step after it (#425)");
+  assert.match(submit, /spawnNextClear\(\)/, "the stale line and its control are cleared on the next try like the Keychain one");
   assert.ok(!arm.includes("closeSpawn()") && !arm.includes("showToast"), "the dialog and its form (name, first message, workspace) stay as they were");
   // A daemon-down block is not final: the meta is re-read first, and only a block that survives it refuses (a stale
   // "Docker is not running" must not trap the user once Docker is back). No layer is not re-read: boot decided that.
@@ -335,7 +336,7 @@ test("submit: a refusal that names your input stays in the dialog on the desktop
   const arm = submit.slice(submit.indexOf("spawnRefusedNamesInput(e.status, e.code)"), submit.indexOf("} else {", submit.indexOf("spawnRefusedNamesInput(e.status, e.code)")));
   assert.ok(arm.length > 0, "the arm exists");
   assert.match(arm, /drawerDesktop\(\)/, "the phone keeps its toast for these (F4: no new phone behaviour)");
-  assert.match(arm, /setDialogError\("spawn-modal", spawnUnavailMsg\)/);
+  assert.match(arm, /spawnShowRefusal\(spawnUnavailMsg, e\.body\)/);
   assert.match(arm, /spawnInputRefusalLine\(e\.code, e\.message\)/);
   assert.ok(!arm.includes("closeSpawn()") && !arm.includes("showToast"));
   assert.ok(submit.indexOf("spawnRefusedNamesInput(") < submit.indexOf('showToast("Spawn failed: "'), "before the toast fallback");
@@ -358,6 +359,41 @@ test("submit: the not_shared refusal keeps the form for the share button; only t
   assert.match(submit, /const closeSpawn = \(\) => \{\n\s+closeDialog\("spawn-modal"\);\n\s+\$\("sess-name"\)\.value = "";\n\s+\$\("spawn-prompt"\)\.value = "";/);
 });
 
+// #424 host review: the Start refusal's Share this folder… opens the add card only for a folder that is not listed. One shared read-only, or
+// added and not applied, opens the VM folders list: an add card would preselect a mode for that listed folder and Add would switch it.
+function notSharedPage() {
+  const { Text } = require("./fakedom.js");
+  class SNode extends Node { append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); } } // a browser's append takes text
+  const document = { createElement: (t) => new SNode(t, document) };
+  const els = { "spawn-notshared": new Node("div", document), "spawn-ws-input": new Node("input", document), "spawn-ws-row": new Node("div", document) };
+  const log = [];
+  const sf = require("../static/spawnform.js");
+  const ctx = vm.createContext({
+    document, $: (id) => els[id] || null, spawnNotSharedLine: sf.spawnNotSharedLine, spawnVMWords: sf.spawnVMWords, SPAWN_NOT_SHARED_TAIL: sf.SPAWN_NOT_SHARED_TAIL,
+    spawnShareMode: sf.spawnShareMode, spawnShareDraftSave: () => log.push("draft"), closeDialog: (id) => log.push("close:" + id),
+    openSettings: (p) => log.push("settings:" + p), openVMFoldersAdd: (...a) => log.push(["add", ...a]),
+  });
+  vm.runInContext(fnSource(APP, "showSpawnNotShared"), ctx);
+  const click = () => els["spawn-notshared"].children.find((c) => c.tag === "button").onclick();
+  return { ctx, log, click };
+}
+
+test("Start refusal: Share this folder… opens the add card for an unlisted folder, and only the list for a read-only or pending one", () => {
+  const plain = notSharedPage();
+  plain.ctx.showSpawnNotShared({ error: "e", code: "not_shared", path: "~/work/api", pending: false, read_only: false, need_write: true });
+  plain.click();
+  assert.deepStrictEqual(plain.log, ["draft", "close:spawn-modal", "settings:vmfolders", ["add", "~/work/api", "rw", "spawn"]]);
+  for (const body of [
+    { error: "~/proj is shared read-only with the box VM", code: "not_shared", path: "~/proj", pending: false, read_only: true, need_write: true },
+    { error: "~/notes was added to the box VM folders but not applied yet", code: "not_shared", path: "~/notes", pending: true, read_only: false, need_write: false },
+  ]) {
+    const p = notSharedPage();
+    p.ctx.showSpawnNotShared(body);
+    p.click();
+    assert.deepStrictEqual(p.log, ["draft", "close:spawn-modal", "settings:vmfolders"], body.path + ": the list, no add card");
+  }
+});
+
 test("restart: a box_unavailable refusal is said in the page's plain words", () => {
   const fn = APP.slice(APP.indexOf("async function restartSessionRun"), APP.indexOf("restartedByMe.add(s.id)"));
   assert.match(fn, /spawnRefusedBoxUnavailable\(res\.status, code\)[\s\S]*spawnBoxRefusalLine\(\{ message: msg,/);
@@ -366,7 +402,7 @@ test("restart: a box_unavailable refusal is said in the page's plain words", () 
 test("the dialog has the block, above the fields, and the no-layer red 'cannot be boxed' warning is not drawn on the desktop", () => {
   assert.match(HTML, /<div class="span2" id="spawn-nobox" role="status" hidden><\/div>/);
   assert.ok(HTML.indexOf('id="spawn-nobox"') < HTML.indexOf('id="spawn-ws-row"'));
-  const warn = fnSource(APP, "updateRuntimeWarning");
+  const warn = fnSource(APP, "paintRuntimeWarn"); // updateRuntimeWarning's own paint (also run when the workspace check answers)
   assert.match(warn, /drawerDesktop\(\) && metaLoaded && !boxRuntime[\s\S]*warn\.hidden = true;[\s\S]*return;/);
   assert.ok(warn.indexOf("drawerDesktop() && metaLoaded && !boxRuntime") < warn.indexOf("cannot be boxed"));
   const panel = fnSource(read("spawnpanel.js"), "renderSpawnReach");
@@ -520,4 +556,17 @@ test("the tried record is its own key: not the last spawn, not the recent list",
     vm.runInContext('const SPAWN_TRIED_KEY = "k";\n' + load + "\nthis.v = loadSpawnTried();", c);
     assert.strictEqual(c.v, "", JSON.stringify(bad));
   }
+});
+
+// #425: the generic failure and every kept refusal keep the dialog open with their reason and the one next step.
+test("submit: spawn_failed stays in the dialog (phone too) with its reason; a kept refusal draws its next step too", () => {
+  const branch = submit.indexOf("spawnRefusedFailed(e.status, e.code)");
+  const kept = submit.indexOf("spawnRefusedNamesInput(e.status, e.code) && drawerDesktop()");
+  const toast = submit.indexOf('showToast("Spawn failed: "');
+  assert.ok(branch > 0 && branch < kept && kept < toast, "spawn_failed has its own arm before the desktop-only kept arm and the toast");
+  const arm = submit.slice(branch, kept);
+  assert.match(arm, /spawnUnavailMsg = spawnFailedLine\(e\.message\)[\s\S]*spawnShowRefusal\(spawnUnavailMsg, e\.body\)/);
+  assert.ok(!arm.includes("closeSpawn()") && !arm.includes("showToast") && !arm.includes("drawerDesktop"), "no close, no toast, no desktop-only gate");
+  assert.match(submit.slice(kept, toast), /spawnShowRefusal\(spawnUnavailMsg, e\.body\)/);
+  assert.match(submit.slice(submit.indexOf("} finally {")), /spawnNextEnable\(\)/, "the control is pressable again when the start ends");
 });

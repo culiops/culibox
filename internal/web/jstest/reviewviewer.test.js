@@ -350,7 +350,7 @@ test("a layout snapshot never stores a review tab (it would come back as a host 
 // --- openReviewFile -----------------------------------------------------------------------------------------------
 
 function openerPage(over) {
-  const log = { built: [], screens: [], dialogs: [], activated: [], focused: [], chips: 0, grids: 0, held: 0, readers: 0, loads: 0 };
+  const log = { built: [], screens: [], dialogs: [], closed: [], activated: [], focused: [], chips: 0, grids: 0, held: 0, readers: 0, loads: 0 };
   const cells = [];
   const mk = () => ({ tabs: [], addTab(t) { this.tabs.push(t); }, activate(t) { log.activated.push(t); } });
   const cell = mk();
@@ -364,7 +364,7 @@ function openerPage(over) {
   const ctx = vm.createContext(Object.assign({
     cells, ViewerTab, rvKey: (q) => "view:review:" + q.path, rvHeaderText: () => "",
     focusedCellOrCreate: () => cell, setFocusedCell: (c) => log.focused.push(c), renderGrid: () => { log.grids++; },
-    closeDialogFromUI: (id) => log.dialogs.push(id), closePageHolds: () => false,
+    closeDialogFromUI: (id) => log.dialogs.push(id), closeDialog: (id) => log.closed.push(id), closePageHolds: () => false,
     mobileActive: () => false, setMobileScreen: (s) => log.screens.push(s), renderMobileChips: () => { log.chips++; },
     window: { innerWidth: 1280 },
   }, over || {}));
@@ -394,6 +394,19 @@ test("openReviewFile on a phone switches to the Terminal screen like openFile an
   assert.deepStrictEqual(p.log.screens, ["terminal"]);
   assert.strictEqual(p.log.chips, 1);
   assert.strictEqual(p.cell.tabs.length, 1);
+});
+
+// The phone's Settings is a modal in the top layer: a viewer tab opened behind it is never seen. It closes first (its form
+// stays as it is: closing a dialog does not reset the profile editor), the desktop page is closePageHolds' business.
+test("openReviewFile on a phone closes the Settings modal so the viewer is on screen; desktop does not touch it", () => {
+  const p = openerPage({ mobileActive: () => true });
+  p.ctx.openReviewFile(Q);
+  assert.deepStrictEqual(p.log.closed, ["settings-modal"]);
+  assert.strictEqual(p.cell.tabs.length, 1);
+  assert.deepStrictEqual(p.log.screens, ["terminal"]);
+  const d = openerPage();
+  d.ctx.openReviewFile(Q);
+  assert.deepStrictEqual(d.log.closed, [], "a desktop page is closed by closePageHolds, not here");
 });
 
 test("a second click on the same branch and path focuses the open tab and keeps its way back current", () => {

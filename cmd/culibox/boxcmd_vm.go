@@ -215,6 +215,7 @@ func boxSetupVM(ctx context.Context, a cliArgs, cfg config.Config, l *boxLayer, 
 		fmt.Fprintf(w, "FAIL box VM folders: %v\n", err)
 		return 1
 	}
+	defer svc.Close()
 	if svc.corrupt != nil {
 		fmt.Fprintf(w, "FAIL box VM folders: %v\n", svc.corrupt)
 		return 1

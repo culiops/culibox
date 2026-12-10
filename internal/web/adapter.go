@@ -18,6 +18,9 @@ type ManagerService struct{ M *session.Manager }
 
 func (a ManagerService) List() []session.Info { return a.M.List() }
 
+// SessionsInBox is the live sessions of the named box, oldest first (see sessionsInBox).
+func (a ManagerService) SessionsInBox(box string) []BoxSession { return sessionsInBox(a.M.List(), box) }
+
 func (a ManagerService) MarkSeen() { a.M.MarkSeen() }
 
 func (a ManagerService) Spawn(spec launcher.SpawnSpec) (session.Info, error) {
@@ -28,7 +31,7 @@ func (a ManagerService) Spawn(spec launcher.SpawnSpec) (session.Info, error) {
 	return sess.Info(), nil
 }
 
-func (a ManagerService) Kill(id string) error { return a.M.Kill(id) }
+func (a ManagerService) Kill(id, actor string) error { return a.M.KillAs(id, actor) }
 
 func (a ManagerService) Rename(id, name string) error { return a.M.Rename(id, name) }
 
@@ -76,8 +79,8 @@ func (a ManagerService) ReopenStopped(actor string) (int, error) { return a.M.Re
 
 func (a ManagerService) ReopenState() session.ReopenStatus { return a.M.ReopenState() }
 
-func (a ManagerService) BringHome(id string, overwrite []string) error {
-	return a.M.BringHome(id, overwrite)
+func (a ManagerService) BringHome(id string, overwrite []string, actor string) error {
+	return a.M.BringHome(id, overwrite, actor)
 }
 
 // awsRecentRows is how many audit rows a status reply carries. Fixed, not a

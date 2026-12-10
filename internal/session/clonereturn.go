@@ -58,10 +58,19 @@ type ReturnOpts struct {
 	// Like RefreshOpts.LiveSession, the hooks call it only after taking the
 	// per-clone lock. nil means false.
 	LiveSession func() bool
-	// Overwrite is, for a ReturnNow, the branches whose box/<b> the user
-	// confirmed overwriting by name; every other branch only fast-forwards.
-	// Ignored by the other triggers.
+	// Overwrite is, for a ReturnNow or a ReturnNowFastForward, the branches
+	// whose box/<b> the user confirmed overwriting by name; every other branch
+	// only fast-forwards. Ignored by the other triggers.
 	Overwrite []string
+	// AllowOldHistory is, for a ReturnNowFastForward, the branch whose refused
+	// history the user confirmed bringing home anyway (the profile page's
+	// "Bring home anyway"); it still only fast-forwards. Ignored by the other
+	// triggers.
+	AllowOldHistory []string
+	// Actor is who asked for this return, as the web names them (spawnActor):
+	// every override it makes is audited in their name before the ref moves.
+	// "" for a return no one asked for, which may not override anything.
+	Actor string
 	// HostRunPrev is the bare names of the branches the session's last return
 	// listed host-run files for (ReturnSummary.HostRun), so this return lists
 	// them again even when it brings nothing home: the phone's line stays while
@@ -75,6 +84,9 @@ type NotHomeBranch struct {
 	Branch string `json:"branch"`
 	Reason string `json:"reason"`
 	Detail string `json:"detail,omitempty"`
+	// Overridable: a refused history the page may offer to bring home anyway
+	// (clone.NotHome.Overridable).
+	Overridable bool `json:"overridable,omitempty"`
 }
 
 // MergeNote is the last automatic merge of a returned box/X into the host's
@@ -227,13 +239,14 @@ func (m *Manager) cloneLive(dir string, except *Session) func() bool {
 // when the profile still names this session's clone, never on the strength of a
 // stale spawn-time snapshot.
 func (m *Manager) returnWork(sess *Session, trigger string) {
-	m.returnWorkTimeout(sess, trigger, nil, cloneExitReturnTimeout)
+	m.returnWorkTimeout(sess, trigger, nil, "", cloneExitReturnTimeout)
 }
 
 // returnWorkTimeout is returnWork with the return's time limit chosen by the
 // caller: exit and "now" use cloneExitReturnTimeout, idle a shorter one.
-// overwrite is ReturnOpts.Overwrite (a "now" return's confirmed branches).
-func (m *Manager) returnWorkTimeout(sess *Session, trigger string, overwrite []string, timeout time.Duration) {
+// overwrite is ReturnOpts.Overwrite (a "now" return's confirmed branches) and
+// actor ReturnOpts.Actor (who confirmed them).
+func (m *Manager) returnWorkTimeout(sess *Session, trigger string, overwrite []string, actor string, timeout time.Duration) {
 	m.mu.Lock()
 	h := m.clone
 	m.mu.Unlock()
@@ -263,7 +276,7 @@ func (m *Manager) returnWorkTimeout(sess *Session, trigger string, overwrite []s
 	for _, n := range prev {
 		prevNames = append(prevNames, n.Branch)
 	}
-	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess), Overwrite: overwrite, HostRunPrev: prevNames})
+	sum := h.ReturnWork(ctx, *cl, ReturnOpts{Trigger: trigger, LiveSession: m.cloneLive(cl.Dir, sess), Overwrite: overwrite, Actor: actor, HostRunPrev: prevNames})
 	if sum.Skipped != "" || sum.Error != "" {
 		// A return that did not run (or could not read the repo) says nothing about the branches it did not look at.
 		sum.HostRun = prev
@@ -292,7 +305,9 @@ func (s *Session) setReturn(r *ReturnSummary) {
 // overwrite names the branches whose box/<b> the user confirmed overwriting
 // (the menu names each one the host moved on); every other branch only
 // fast-forwards, so a box/<b> the host moved since is kept and reported not-ff.
-func (m *Manager) BringHome(id string, overwrite []string) error {
+// actor is who asked (the web's spawnActor): an overwrite is audited in their
+// name before the ref moves.
+func (m *Manager) BringHome(id string, overwrite []string, actor string) error {
 	overwrite = slices.Clone(overwrite) // the return runs after the caller has moved on
 	m.mu.Lock()
 	s, ok := m.sessions[id]
@@ -317,7 +332,88 @@ func (m *Manager) BringHome(id string, overwrite []string) error {
 			s.returning = false
 			s.mu.Unlock()
 		}()
-		m.returnWorkTimeout(s, ReturnNow, overwrite, cloneExitReturnTimeout)
+		m.returnWorkTimeout(s, ReturnNow, overwrite, actor, cloneExitReturnTimeout)
 	}()
 	return nil
+}
+
+// notHomeReader is the optional half of CloneHooks that answers a clone
+// profile's last return state (cmd/culibox's hooks implement it). Without it the
+// end-of-session row reads only the session's own return.
+type notHomeReader interface {
+	NotHome(config.Clone) *NotHomeState
+}
+
+// endNotHome is what a clone session leaves behind when it ends: branches not
+// home and files no commit has. It reads the session's last return when that
+// return ran, else the profile's state (the session never returned, or its
+// last return was skipped or failed and says nothing). Never waits for a return
+// that is running: s.ret is the last one finished. zero means nothing to say.
+func (m *Manager) endNotHome(s *Session) (branches, uncommitted int, cut bool) {
+	s.mu.Lock()
+	ret := s.ret.copy()
+	s.mu.Unlock()
+	if ret != nil && ret.Skipped == "" && ret.Error == "" {
+		return len(ret.NotHome), derefInt(ret.Uncommitted), ret.UncommittedCut
+	}
+	m.mu.Lock()
+	h := m.clone
+	m.mu.Unlock()
+	nr, ok := h.(notHomeReader)
+	if !ok {
+		return 0, 0, false
+	}
+	cr, ok := m.launcher.(CloneResolver)
+	if !ok {
+		return 0, 0, false
+	}
+	cl, err := cr.CloneFor(s.Agent)
+	if err != nil || cl == nil {
+		return 0, 0, false
+	}
+	st := nr.NotHome(*cl)
+	if st == nil {
+		return 0, 0, false
+	}
+	return len(st.Branches), derefInt(st.Uncommitted), st.UncommittedCut
+}
+
+func derefInt(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+// auditEndNotHome writes the session_end_not_home row (#427) for a clone
+// session being ended with work not home. The counts are read now; the write is
+// best-effort and off the end's path: an error is logged, no auditor means no
+// row, and the end never waits on the store.
+func (m *Manager) auditEndNotHome(s *Session, actor string) {
+	if s.Runtime != config.RuntimeBox || s.CloneOf == "" {
+		return
+	}
+	branches, uncommitted, cut := m.endNotHome(s)
+	if branches == 0 && uncommitted == 0 {
+		return
+	}
+	m.mu.Lock()
+	a := m.spawnAudit
+	m.mu.Unlock()
+	if a == nil {
+		return
+	}
+	if actor == "" {
+		actor = "culibox"
+	}
+	// The counts above are what the user saw and are read now; the write goes on
+	// in its own goroutine, so a locked audit.db (SQLite's busy timeout) never
+	// delays the end.
+	rec := SessionEndRecord{SessionID: s.ID, Profile: s.Agent, Actor: actor,
+		Branches: branches, Uncommitted: uncommitted, UncommittedCut: cut}
+	go func() {
+		if err := a.RecordSessionEndNotHome(rec); err != nil {
+			log.Printf("session %s: session_end_not_home audit: %v; ended anyway", rec.SessionID, err)
+		}
+	}()
 }

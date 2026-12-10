@@ -15,6 +15,7 @@ import (
 	"github.com/culiops/culibox/internal/abduco"
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretstore"
@@ -22,31 +23,31 @@ import (
 )
 
 type mockSvc struct {
-	list            []session.Info
-	getOK           bool
-	killed          string
-	spawnInfo       session.Info
-	spawnErr        error
-	spawnedCwd      string
-	spawnedOptions  map[string]any
-	spawnedRuntime  string
-	spawnedAccount  string
-	spawnedLogin    bool
-	renamedID       string
-	renamedName     string
-	renameErr       error
-	usage           session.Usage
-	usageOK         bool
-	attr            session.Attribution
-	attrOK          bool
-	peek            session.Peek
-	peekOK          bool
-	setReplyableID  string
-	setReplyableV   bool
-	setReplyableErr error
-	sendMessageID   string
-	sendMessageV    string
-	sendMessageErr  error
+	list             []session.Info
+	getOK            bool
+	killed, killedBy string
+	spawnInfo        session.Info
+	spawnErr         error
+	spawnedCwd       string
+	spawnedOptions   map[string]any
+	spawnedRuntime   string
+	spawnedAccount   string
+	spawnedLogin     bool
+	renamedID        string
+	renamedName      string
+	renameErr        error
+	usage            session.Usage
+	usageOK          bool
+	attr             session.Attribution
+	attrOK           bool
+	peek             session.Peek
+	peekOK           bool
+	setReplyableID   string
+	setReplyableV    bool
+	setReplyableErr  error
+	sendMessageID    string
+	sendMessageV     string
+	sendMessageErr   error
 
 	spawnedPrompt    string
 	spawnedReplyable *bool
@@ -65,6 +66,7 @@ type mockSvc struct {
 	restartErr       error
 	bringHomeID      string
 	bringHomeOver    []string
+	bringHomeActor   string
 	bringHomeErr     error
 	boxOut           map[string]string // session id -> box output dir (boxed sessions only)
 	markSeenCalls    int
@@ -189,7 +191,7 @@ func TestAPI_SpawnAccountRefusalsAreShown(t *testing.T) {
 	}
 }
 
-func (m *mockSvc) Kill(id string) error { m.killed = id; return nil }
+func (m *mockSvc) Kill(id, actor string) error { m.killed, m.killedBy = id, actor; return nil }
 func (m *mockSvc) Get(id string) (session.Info, bool) {
 	return session.Info{ID: id, Name: m.renamedName, Agent: m.getAgent}, m.getOK
 }
@@ -231,9 +233,10 @@ func (m *mockSvc) ReopenStopped(actor string) (int, error) {
 	m.reopenActor = actor
 	return m.reopenN, m.reopenErr
 }
+func (m *mockSvc) SessionsInBox(string) []BoxSession { return nil }
 func (m *mockSvc) ReopenState() session.ReopenStatus { return m.reopenState }
-func (m *mockSvc) BringHome(id string, overwrite []string) error {
-	m.bringHomeID, m.bringHomeOver = id, overwrite
+func (m *mockSvc) BringHome(id string, overwrite []string, actor string) error {
+	m.bringHomeID, m.bringHomeOver, m.bringHomeActor = id, overwrite, actor
 	return m.bringHomeErr
 }
 
@@ -817,26 +820,32 @@ func TestSpawnPromptRefusalsAreShown(t *testing.T) {
 	}
 }
 
-// TestSpawnErrHidesDetailByDefault is writeSpawnErr's hide-the-detail branch:
-// the one a regression could silently defeat by switching to err.Error(),
-// leaking a secret name, a binary path, or the box-start cwd into the 400
-// body. Pins the body to EXACTLY the generic message, not just "doesn't
-// contain the secret" (a partial leak would still pass a looser check).
-func TestSpawnErrHidesDetailByDefault(t *testing.T) {
-	leaky := errors.New(`launcher: resolving secret "DB_PASSWORD": open /etc/agent-box/secrets/db: permission denied`)
-	a := &API{Sessions: &mockSvc{spawnErr: leaky}}
+// assertGenericSpawnFailure pins the generic start failure's whole body (#425) against a literal: the code,
+// the next step and the reason text. A listing row keeps the fixed sentence instead
+// (TestSessionsListReopenErrorIsDisplaySafe).
+func assertGenericSpawnFailure(t *testing.T, body, wantReason string) {
+	t.Helper()
+	want, _ := json.Marshal(map[string]any{
+		"error": "could not start the session: " + wantReason, "code": "spawn_failed",
+		"next": map[string]string{"kind": "report"}})
+	if body != string(want)+"\n" {
+		t.Fatalf("body = %q, want exactly %q", body, want)
+	}
+}
+
+// leakyGeneric is an unclassified failure: Scrub does not touch it, so the answer shows it whole.
+const leakyGeneric = `launcher: open /etc/agent-box/secrets/db: permission denied`
+
+// TestSpawnErrGenericBody is writeSpawnErr's generic branch. Since #425 it answers the error's reason (Scrub'd,
+// one line, bounded) with code spawn_failed and next report; the full error still goes to the log first.
+func TestSpawnErrGenericBody(t *testing.T) {
+	a := &API{Sessions: &mockSvc{spawnErr: errors.New(leakyGeneric)}}
 	rec := httptest.NewRecorder()
 	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/w"}`))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code %d want 400", rec.Code)
 	}
-	if !strings.HasPrefix(spawnFailedMsg, "could not start session") {
-		t.Fatalf("spawnFailedMsg = %q, must keep the prefix other tests and the page match", spawnFailedMsg)
-	}
-	want, _ := json.Marshal(map[string]string{"error": spawnFailedMsg})
-	if got := rec.Body.String(); got != string(want)+"\n" {
-		t.Fatalf("body = %q, want exactly the generic message — no secret name, path, or detail", got)
-	}
+	assertGenericSpawnFailure(t, rec.Body.String(), leakyGeneric)
 }
 
 // TestSpawnErrShowsFixedReasons: four failure classes whose reason is safe to
@@ -906,8 +915,8 @@ func TestSpawnErrCodesUserInputRefusals(t *testing.T) {
 			t.Errorf("%s: %d code=%q error=%q", tc.name, rec.Code, got.Code, got.Error)
 		}
 	}
-	// A held workspace and the generic failure keep no code.
-	for _, err := range []error{fmt.Errorf("x: %w", box.ErrWorkspaceHeld), errors.New("boom")} {
+	// A held workspace keeps no code (the generic failure has spawn_failed since #425).
+	for _, err := range []error{fmt.Errorf("x: %w", box.ErrWorkspaceHeld)} {
 		a := &API{Sessions: &mockSvc{spawnErr: err}}
 		rec := httptest.NewRecorder()
 		a.handleSessions(rec, postReq("/api/sessions", `{"agent":"claude","cwd":"/w"}`))
@@ -957,7 +966,7 @@ func TestAPI_HostBlockedSpawnShowsReason(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("body %s: %v", rec.Body, err)
 	}
-	if !strings.Contains(got.Error, "this project is set to never run on Host") || strings.Contains(got.Error, "could not start session") {
+	if !strings.Contains(got.Error, "this project is set to never run on Host") || strings.Contains(got.Error, "could not start the session") {
 		t.Fatalf("error = %q, want the reason and not the generic message", got.Error)
 	}
 	if m.spawnedRuntime != "host" {
@@ -1062,24 +1071,17 @@ func TestSpawnErrShowsWorkspaceHeld(t *testing.T) {
 	}
 }
 
-// TestRestartErrHidesDetailByDefault: /restart's unrecognised-error branch
+// TestRestartErrGenericBody: /restart's unrecognised-error branch
 // also goes through writeSpawnErr (see the brief's "(restart <id>)" agent
-// label) — same hide-the-detail contract applies there too.
-func TestRestartErrHidesDetailByDefault(t *testing.T) {
-	leaky := errors.New(`launcher: resolving secret "DB_PASSWORD": open /etc/agent-box/secrets/db: permission denied`)
-	a := &API{Sessions: &mockSvc{restartErr: leaky}}
+// label) — the same generic body applies there too.
+func TestRestartErrGenericBody(t *testing.T) {
+	a := &API{Sessions: &mockSvc{restartErr: errors.New(leakyGeneric)}}
 	rec := httptest.NewRecorder()
 	a.handleSession(rec, postReq("/api/sessions/claude-3/restart", ""))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code %d want 400", rec.Code)
 	}
-	if !strings.HasPrefix(spawnFailedMsg, "could not start session") {
-		t.Fatalf("spawnFailedMsg = %q, must keep the prefix other tests and the page match", spawnFailedMsg)
-	}
-	want, _ := json.Marshal(map[string]string{"error": spawnFailedMsg})
-	if got := rec.Body.String(); got != string(want)+"\n" {
-		t.Fatalf("body = %q, want exactly the generic message — no secret name, path, or detail", got)
-	}
+	assertGenericSpawnFailure(t, rec.Body.String(), leakyGeneric)
 }
 
 // TestRestartErrShowsUnboxableWorkspace: the same actionable exception on the
@@ -1261,6 +1263,18 @@ func TestBringHomeEndpoint(t *testing.T) {
 	if svc.bringHomeOver != nil {
 		t.Fatalf("no body: overwrite %q, want none (fast-forward only)", svc.bringHomeOver)
 	}
+	// Who asked reaches the session: an overwrite it confirms is audited in
+	// their name (the page's cookie is "web", an API token "bearer").
+	if svc.bringHomeActor != "web" {
+		t.Fatalf("actor %q, want web", svc.bringHomeActor)
+	}
+	bearer := &mockSvc{}
+	req := postReq("/api/sessions/claude-3/bring-home", `{"overwrite":["feat"]}`)
+	rec = httptest.NewRecorder()
+	(&API{Sessions: bearer}).handleSession(rec, req.WithContext(context.WithValue(req.Context(), credKindKey, credBearer)))
+	if rec.Code != http.StatusAccepted || bearer.bringHomeActor != broker.CredBearer || !slices.Equal(bearer.bringHomeOver, []string{"feat"}) {
+		t.Fatalf("bearer: code %d actor %q overwrite %q", rec.Code, bearer.bringHomeActor, bearer.bringHomeOver)
+	}
 	for _, c := range []struct {
 		err  error
 		code int
@@ -1328,7 +1342,7 @@ func TestBringHomeEndpointOverwrite(t *testing.T) {
 // like ErrUnboxableWorkspace, instead of the generic message.
 func TestSpawnErrShowsBoxUnavailableMessage(t *testing.T) {
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: run culibox box setup", box.ErrBoxUnavailable))
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("%w: run culibox box setup", box.ErrBoxUnavailable))
 	if !strings.Contains(rec.Body.String(), "culibox box setup") {
 		t.Fatalf("the remedy must reach the user: %s", rec.Body.String())
 	}
@@ -1340,7 +1354,7 @@ func TestSpawnErrShowsBoxUnavailableMessage(t *testing.T) {
 func TestSpawnErrBoxUnavailableHasACode(t *testing.T) {
 	msg := "boxes are not available: Docker was not found when CuliBox started. Install Docker Engine, run `culibox box setup`, then restart CuliBox: stop `culibox serve` (Ctrl+C) and start it again. To run this session without a box, start it on Host (not contained)."
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg))
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
 	}
@@ -1353,17 +1367,17 @@ func TestSpawnErrBoxUnavailableHasACode(t *testing.T) {
 	}
 	// Wrapped deeper (clone creation, SSO checks, the daemon probe): the same code.
 	rec = httptest.NewRecorder()
-	writeSpawnErr(rec, "claude", "", fmt.Errorf("spawn: %w", fmt.Errorf("%w: Docker is not running", box.ErrBoxUnavailable)))
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("spawn: %w", fmt.Errorf("%w: Docker is not running", box.ErrBoxUnavailable)))
 	if !strings.Contains(rec.Body.String(), `"code":"box_unavailable"`) {
 		t.Fatalf("a wrapped refusal lost its code: %s", rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: /c is inside the clone", box.ErrBoxOwned))
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("%w: /c is inside the clone", box.ErrBoxOwned))
 	if strings.Contains(rec.Body.String(), `"box_unavailable"`) || !strings.Contains(rec.Body.String(), `"code":"box_owned"`) {
 		t.Fatalf("a box-owned refusal has its own code, not the containment one: %s", rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	writeSpawnErr(rec, "claude", "", box.ErrVMRestarting)
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", box.ErrVMRestarting)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"vm_restarting"`) {
 		t.Fatalf("vm restarting changed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1373,7 +1387,7 @@ func TestSpawnErrBoxUnavailableHasACode(t *testing.T) {
 // is shown as a 400 with its message.
 func TestWriteSpawnErrShowsBoxOwned(t *testing.T) {
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: /c/clone is inside the clone /c/clone of a clone-mode profile", box.ErrBoxOwned))
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("%w: /c/clone is inside the clone /c/clone of a clone-mode profile", box.ErrBoxOwned))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("code = %d, want 400", rec.Code)
 	}
@@ -1386,7 +1400,7 @@ func TestWriteSpawnErrShowsBoxOwned(t *testing.T) {
 // value), so it is shown as a 400 with its message, not "could not start session".
 func TestWriteSpawnErrShowsUnresolvedSecret(t *testing.T) {
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, "claude", "", fmt.Errorf("%w: \"MY_TOKEN\" is a Stored value", launcher.ErrSecretUnresolved))
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("%w: \"MY_TOKEN\" is a Stored value", launcher.ErrSecretUnresolved))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "MY_TOKEN") {
 		t.Fatalf("the reason must reach the user: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1759,9 +1773,41 @@ func TestAPI_SpawnActorFromCredential(t *testing.T) {
 	}
 }
 
+// #427: the Host confirmation and login rows have their own sentences, the same 503.
+func TestWriteSpawnErrHostAckAndLoginAuditHaveOwnWords(t *testing.T) {
+	for _, want := range []error{session.ErrHostAckAudit, session.ErrHostLoginAudit} {
+		rec := httptest.NewRecorder()
+		writeSpawnErr(rec, cookieReq(), nil, "p", "", fmt.Errorf("x: %w", want))
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusServiceUnavailable || body["code"] != "audit_unavailable" || body["error"] != want.Error() ||
+			body["error"] == session.ErrSpawnAudit.Error() {
+			t.Fatalf("%v: got %d %v", want, rec.Code, body)
+		}
+	}
+}
+
+// #427: ending a session names who asked (the page's cookie is "web", an API token "bearer").
+func TestDeleteSessionPassesTheActor(t *testing.T) {
+	for _, tc := range []struct {
+		kind credKind
+		want string
+	}{{credCookie, "web"}, {credBearer, broker.CredBearer}} {
+		svc := &mockSvc{getOK: true}
+		req := httptest.NewRequest("DELETE", "/api/sessions/bash-1", nil)
+		rec := httptest.NewRecorder()
+		(&API{Sessions: svc}).handleSession(rec, req.WithContext(context.WithValue(req.Context(), credKindKey, tc.kind)))
+		if rec.Code != 204 || svc.killed != "bash-1" || svc.killedBy != tc.want {
+			t.Errorf("kind %v: code %d killed %q by %q, want by %q", tc.kind, rec.Code, svc.killed, svc.killedBy, tc.want)
+		}
+	}
+}
+
 func TestWriteSpawnErrAuditUnavailableIs503(t *testing.T) {
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, "p", "", fmt.Errorf("x: %w", session.ErrSpawnAudit))
+	writeSpawnErr(rec, cookieReq(), nil, "p", "", fmt.Errorf("x: %w", session.ErrSpawnAudit))
 	var body map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -1806,7 +1852,7 @@ func TestWriteSpawnErrDesk(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			writeSpawnErr(rec, "desk", "", c.err)
+			writeSpawnErr(rec, cookieReq(), nil, "desk", "", c.err)
 			if rec.Code != c.status {
 				t.Fatalf("status = %d, want %d", rec.Code, c.status)
 			}
@@ -1833,7 +1879,7 @@ func TestWriteSpawnErrDeskUsesTheErrorText(t *testing.T) {
 		t.Fatalf("Prepare = %v", err)
 	}
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, "desk", "", err)
+	writeSpawnErr(rec, cookieReq(), nil, "desk", "", err)
 	var got map[string]string
 	if jerr := json.Unmarshal(rec.Body.Bytes(), &got); jerr != nil {
 		t.Fatal(jerr)
@@ -1860,6 +1906,9 @@ func TestSessionsListMarksSeenForBrowserOnly(t *testing.T) {
 		if rec.Code != 200 || svc.markSeenCalls != c.want {
 			t.Fatalf("cred %v: code %d, MarkSeen called %d times, want %d", c.kind, rec.Code, svc.markSeenCalls, c.want)
 		}
+		if !strings.Contains(rec.Body.String(), "bash-1") {
+			t.Fatalf("cred %v: the list was not served: %s", c.kind, rec.Body)
+		}
 	}
 }
 
@@ -1867,7 +1916,7 @@ func TestSessionsListMarksSeenForBrowserOnly(t *testing.T) {
 // its own words, not the Host own-login text, with the same status and code.
 func TestWriteSpawnErrSpawnEnvAuditIs503(t *testing.T) {
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, "p", "", fmt.Errorf("x: %w", session.ErrSpawnEnvAudit))
+	writeSpawnErr(rec, cookieReq(), nil, "p", "", fmt.Errorf("x: %w", session.ErrSpawnEnvAudit))
 	var body map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)

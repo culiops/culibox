@@ -7,7 +7,10 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,20 +25,39 @@ type fakeVMFolders struct {
 	job      *VMApply
 	gotDry   bool
 	adds     int
+	actors   []string // the actor of each change and apply, in order
+	checkSt  string
+	checkRO  bool
+	checkErr error
+	checked  []string
 }
 
 func (f *fakeVMFolders) View() (VMFoldersView, error) {
 	return VMFoldersView{State: "applied", Rows: []VMFolderRow{}, RunningBoxed: []string{}}, nil
 }
-func (f *fakeVMFolders) Add(p, m string, dry bool) (VMFoldersView, VMAddResult, error) {
+func (f *fakeVMFolders) Add(p, m string, dry bool, actor string) (VMFoldersView, VMAddResult, error) {
 	f.adds++
+	f.actors = append(f.actors, actor)
 	f.gotDry = dry
 	v, _ := f.View()
 	return v, f.addRes, f.addErr
 }
-func (f *fakeVMFolders) SetMode(p, m string) (VMFoldersView, error) { return f.View() }
-func (f *fakeVMFolders) Remove(p string) (VMFoldersView, error)     { return f.View() }
-func (f *fakeVMFolders) Apply() (VMApply, error)                    { return VMApply{ID: 1, State: "running"}, f.applyErr }
+func (f *fakeVMFolders) SetMode(p, m, actor string) (VMFoldersView, error) {
+	f.actors = append(f.actors, actor)
+	return f.View()
+}
+func (f *fakeVMFolders) Remove(p, actor string) (VMFoldersView, error) {
+	f.actors = append(f.actors, actor)
+	return f.View()
+}
+func (f *fakeVMFolders) Apply(actor string) (VMApply, error) {
+	f.actors = append(f.actors, actor)
+	return VMApply{ID: 1, State: "running"}, f.applyErr
+}
+func (f *fakeVMFolders) Check(p string) (string, bool, error) {
+	f.checked = append(f.checked, p)
+	return f.checkSt, f.checkRO, f.checkErr
+}
 func (f *fakeVMFolders) ApplyStatus() (VMApply, bool) {
 	if f.job == nil {
 		return VMApply{}, false
@@ -234,7 +256,7 @@ func TestMetaVMFoldersFlag(t *testing.T) {
 func TestSpawnErrNotSharedShape(t *testing.T) {
 	rec := httptest.NewRecorder()
 	err := fmt.Errorf("spawn: %w", &box.NotSharedError{Dir: "/Users/u/code/x", Pending: true, Home: "/Users/u"})
-	writeSpawnErr(rec, "claude", "", err)
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", err)
 	var b map[string]any
 	json.Unmarshal(rec.Body.Bytes(), &b)
 	if rec.Code != 400 || b["code"] != "not_shared" || b["path"] != "~/code/x" || b["pending"] != true || b["read_only"] != false {
@@ -247,7 +269,7 @@ func TestSpawnErrNotSharedShape(t *testing.T) {
 
 func TestSpawnErrVMRestarting(t *testing.T) {
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, "claude", "", fmt.Errorf("x: %w", box.ErrVMRestarting))
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", fmt.Errorf("x: %w", box.ErrVMRestarting))
 	if rec.Code != 503 || !strings.Contains(rec.Body.String(), `"code":"vm_restarting"`) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
@@ -258,7 +280,7 @@ func TestSpawnErrVMRestarting(t *testing.T) {
 func TestSpawnErrNotSharedNeedWrite(t *testing.T) {
 	for _, need := range []bool{false, true} {
 		rec := httptest.NewRecorder()
-		writeSpawnErr(rec, "claude", "", &box.NotSharedError{Dir: "/Users/u/orig", NeedWrite: need, Home: "/Users/u"})
+		writeSpawnErr(rec, cookieReq(), nil, "claude", "", &box.NotSharedError{Dir: "/Users/u/orig", NeedWrite: need, Home: "/Users/u"})
 		var b map[string]any
 		json.Unmarshal(rec.Body.Bytes(), &b)
 		if b["need_write"] != need {
@@ -302,5 +324,145 @@ func TestVMFoldersUnknownErrorIsFixedCopy(t *testing.T) {
 	w = do(s.handleVMFoldersApply, vmReq("POST", "/api/vm-folders/apply", "", "http://"+host, credCookie))
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "/home/me") {
 		t.Errorf("apply: %d %s", w.Code, w.Body)
+	}
+}
+
+// #427: the handler names the browser as the actor of every change and of Apply.
+func TestVMFoldersHandlersPassTheActor(t *testing.T) {
+	s, f := vmSrv()
+	do(s.handleVMFolders, vmReq("POST", "/api/vm-folders", `{"path":"~/a","mode":"rw"}`, "http://"+host, credCookie))
+	do(s.handleVMFolders, vmReq("PATCH", "/api/vm-folders", `{"path":"~/a","mode":"ro"}`, "http://"+host, credCookie))
+	do(s.handleVMFolders, vmReq("DELETE", "/api/vm-folders?path=~/a", "", "http://"+host, credCookie))
+	do(s.handleVMFoldersApply, vmReq("POST", "/api/vm-folders/apply", "", "http://"+host, credCookie))
+	if want := []string{"web", "web", "web", "web"}; !slices.Equal(f.actors, want) {
+		t.Fatalf("actors = %v, want %v", f.actors, want)
+	}
+}
+
+// #427: a change whose audit row could not be written answers 500 with the
+// sentence; the cause stays out of the page (the service logs it once).
+func TestVMFoldersNotRecordedIsAFixedSentence(t *testing.T) {
+	s, f := vmSrv()
+	f.addErr = fmt.Errorf("%w: audit store: disk I/O error at /data/audit.db", ErrNotRecorded)
+	w := do(s.handleVMFolders, vmReq("POST", "/api/vm-folders", `{"path":"~/a","mode":"rw"}`, "http://"+host, credCookie))
+	var b map[string]string
+	json.Unmarshal(w.Body.Bytes(), &b)
+	if w.Code != 500 || b["code"] != "not_recorded" || b["error"] != "Could not record the change, so the list is unchanged." {
+		t.Fatalf("add: %d %s", w.Code, w.Body)
+	}
+	f.applyErr = fmt.Errorf("%w: audit store: disk I/O error at /data/audit.db", ErrApplyNotRecorded)
+	w = do(s.handleVMFoldersApply, vmReq("POST", "/api/vm-folders/apply", "", "http://"+host, credCookie))
+	b = nil
+	json.Unmarshal(w.Body.Bytes(), &b)
+	if w.Code != 500 || b["code"] != "not_recorded" || b["error"] != "Could not record the change, so the VM was not restarted." {
+		t.Fatalf("apply: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestVMFolderCheckStates(t *testing.T) {
+	s, f := vmSrv()
+	for _, c := range []struct {
+		state string
+		ro    bool
+		want  string
+	}{
+		{"shared", false, `{"folder":"/Users/a/notes","read_only":false,"state":"shared"}`},
+		{"shared", true, `{"folder":"/Users/a/notes","read_only":true,"state":"shared"}`},
+		{"pending", false, `{"folder":"/Users/a/notes","read_only":false,"state":"pending"}`},
+		{"not_shared", false, `{"folder":"/Users/a/notes","read_only":false,"state":"not_shared"}`},
+	} {
+		f.checkSt, f.checkRO = c.state, c.ro
+		w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/Users/a/notes", "", "", credCookie))
+		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != c.want {
+			t.Errorf("%s/%v: %d %s", c.state, c.ro, w.Code, w.Body)
+		}
+	}
+	if len(f.checked) != 4 || f.checked[0] != "/Users/a/notes" {
+		t.Errorf("service saw %v", f.checked)
+	}
+	// a bearer may read, as it may read the folder view
+	if w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/Users/a/notes", "", "", credBearer)); w.Code != 200 {
+		t.Errorf("bearer read: %d", w.Code)
+	}
+}
+
+// A readable path can be a file: the reply names the folder to share (the path itself when it is a folder or does not exist yet,
+// else its parent), so "Share this folder..." never fills the add card with a file path the card refuses (#428).
+func TestVMFolderCheckNamesTheFolderToShare(t *testing.T) {
+	s, f := vmSrv()
+	f.checkSt = "not_shared"
+	dir := t.TempDir()
+	file := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "not-yet")
+	for _, c := range []struct{ path, folder string }{
+		{dir, dir}, {file, dir}, {missing, missing},
+	} {
+		w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path="+url.QueryEscape(c.path), "", "", credCookie))
+		var got struct {
+			Folder string `json:"folder"`
+			State  string `json:"state"`
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Folder != c.folder || got.State != "not_shared" {
+			t.Errorf("%s: %d %s, want folder %s", c.path, w.Code, w.Body, c.folder)
+		}
+	}
+}
+
+func TestVMFolderCheckRefusesWhatIsNotAnAbsolutePath(t *testing.T) {
+	s, f := vmSrv()
+	for _, q := range []string{"", "?path=", "?path=notes", "?path=~/notes", "?path=../x"} {
+		w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check"+q, "", "", credCookie))
+		if w.Code != 400 {
+			t.Errorf("%q: %d %s", q, w.Code, w.Body)
+		}
+	}
+	if len(f.checked) != 0 {
+		t.Errorf("a refused path reached the service: %v", f.checked)
+	}
+	if w := do(s.handleVMFolderCheck, vmReq("POST", "/api/vm-folders/check?path=/a", "", "http://"+host, credCookie)); w.Code != 405 {
+		t.Errorf("POST: %d", w.Code)
+	}
+}
+
+func TestVMFolderCheckServiceFailureIsFixedText(t *testing.T) {
+	s, f := vmSrv()
+	f.checkErr = errors.New("colima: open /Users/a/.colima/default/colima.yaml: boom")
+	w := do(s.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/Users/a/notes", "", "", credCookie))
+	if w.Code != 500 || strings.Contains(w.Body.String(), "colima") || strings.Contains(w.Body.String(), "/Users/a/.colima") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+func TestVMFolderCheckRouteOnlyWithService(t *testing.T) {
+	get := func(s *Server, tok string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/api/vm-folders/check?path=/a/b", nil)
+		r.Host = "example.com"
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w
+	}
+	with, tok := routedServer(t)
+	with.VMFolders = &fakeVMFolders{checkSt: "not_shared"}
+	if w := get(with, tok); w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"not_shared"`) {
+		t.Fatalf("with a service: %d %s", w.Code, w.Body)
+	}
+	without, tok := routedServer(t)
+	if w := get(without, tok); w.Code != 404 {
+		t.Fatalf("Linux: no VM folders, no check route: %d %s", w.Code, w.Body)
+	}
+	direct := &Server{}
+	if w := do(direct.handleVMFolderCheck, vmReq("GET", "/api/vm-folders/check?path=/a", "", "", credCookie)); w.Code != 404 {
+		t.Fatalf("handler without a service: %d", w.Code)
+	}
+}
+
+func TestVMFolderRowUsesJSON(t *testing.T) {
+	b, _ := json.Marshal(VMFolderRow{Path: "/a", Uses: []VMFolderUse{{Profile: "p", As: "readable"}}})
+	if !strings.Contains(string(b), `"uses":[{"profile":"p","as":"readable"}]`) {
+		t.Fatalf("%s", b)
 	}
 }

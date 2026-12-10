@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -68,6 +70,9 @@ type cloneEnv struct {
 	req  clone.FetchRequest
 	res  clone.FetchResult
 	err  error
+	// during runs inside the stub fetch, where the real Fetch would call
+	// r.BeforeOverride; its error is the fetch's, as a refused override is.
+	during func(r clone.FetchRequest) error
 }
 
 func newCloneEnv(t *testing.T, stored []config.AgentConfig, seeds []config.AgentConfig) *cloneEnv {
@@ -87,6 +92,11 @@ func newCloneEnv(t *testing.T, stored []config.AgentConfig, seeds []config.Agent
 	oldFetch, oldBack := cloneFetch, cloneBackends
 	cloneFetch = func(_ context.Context, _ clone.Git, _ clone.Docker, r clone.FetchRequest) (clone.FetchResult, error) {
 		e.req = r
+		if e.during != nil {
+			if err := e.during(r); err != nil {
+				return clone.FetchResult{}, err
+			}
+		}
 		return e.res, e.err
 	}
 	cloneBackends = func(config.Config, string, string, string, []box.ProtectedDir) (clone.Git, clone.Docker, error) {
@@ -195,7 +205,7 @@ func TestRunCloneOutput(t *testing.T) {
 		"  abc1234 add thing\n" +
 		"  def5678 fix thing\n" +
 		"WARN: 1 commit carries an attribution trailer\n" +
-		"review: git -C /src/r log -p main..box/feat/x; merge per your review policy\n" +
+		"review: " + reviewCommand("/src/r", "main", "box/feat/x") + "; merge per your review policy\n" +
 		"Nothing flagged. This is not a malware scan.\n"
 	if rc != 0 || out != want {
 		t.Fatalf("rc=%d\ngot:\n%s\nwant:\n%s", rc, out, want)
@@ -644,5 +654,187 @@ func TestCloneFetchForgetFailureIsOnlyAWarning(t *testing.T) {
 	rc, out := runCloneArgs(e, "p", "feat", "main")
 	if rc != 0 || !strings.Contains(out, "WARN: could not clear") {
 		t.Fatalf("rc=%d out=%q; want success with a WARN line", rc, out)
+	}
+}
+
+// auditRow is one cred_audit row as the CLI wrote it.
+type auditRow struct{ action, kind, name, actor, detail string }
+
+func credRows(t *testing.T, data string) []auditRow {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(data, "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rs, err := db.Query(`SELECT action, kind, name, actor, detail FROM cred_audit ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rs.Close()
+	var out []auditRow
+	for rs.Next() {
+		var r auditRow
+		if err := rs.Scan(&r.action, &r.kind, &r.name, &r.actor, &r.detail); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+const (
+	tipOld = "1111111111111111111111111111111111111111"
+	tipNew = "2222222222222222222222222222222222222222"
+)
+
+// An unwritable audit.db: a directory where the file goes.
+func breakAudit(t *testing.T, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(data, "audit.db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A plain fetch writes one clone_fetch row (audit.db did not exist yet), in the
+// name of the CLI, with the move it made and no more.
+func TestCloneFetchWritesARow(t *testing.T) {
+	e := newCloneEnv(t, nil, []config.AgentConfig{cloneProfile("p", "/src/r", "/clones/r")})
+	e.res = clone.FetchResult{Ref: "refs/heads/box/feat", Old: tipOld, Tip: tipNew}
+	if _, err := os.Stat(filepath.Join(e.data, "audit.db")); err == nil {
+		t.Fatal("audit.db exists before the fetch")
+	}
+	rc, out := runCloneArgs(e, "p", "feat", "main")
+	if rc != 0 || strings.Contains(out, "WARN:") {
+		t.Fatalf("rc=%d out=%q", rc, out)
+	}
+	want := []auditRow{{"clone_fetch", "clone", "p", "cli", "111111111111..222222222222 box/feat"}}
+	if got := credRows(t, e.data); !slices.Equal(got, want) {
+		t.Fatalf("rows = %+v, want %+v", got, want)
+	}
+
+	// A branch that was not there before reads as "none".
+	e.res = clone.FetchResult{Ref: "refs/heads/box/new", Tip: tipNew}
+	if rc, _ := runCloneArgs(e, "p", "new", "main"); rc != 0 {
+		t.Fatal("second fetch failed")
+	}
+	got := credRows(t, e.data)
+	if len(got) != 2 || got[1].detail != "none..222222222222 box/new" {
+		t.Fatalf("rows = %+v", got)
+	}
+}
+
+// A row that cannot be written is said, and the fetch is still home.
+func TestCloneFetchRowFailureIsOnlyAWarning(t *testing.T) {
+	e := newCloneEnv(t, nil, []config.AgentConfig{cloneProfile("p", "/src/r", "/clones/r")})
+	e.res = clone.FetchResult{Ref: "refs/heads/box/feat", Old: tipOld, Tip: tipNew}
+	breakAudit(t, e.data)
+	rc, out := runCloneArgs(e, "p", "feat", "main")
+	if rc != 0 || !strings.Contains(out, "WARN: could not record the fetch in the audit log") || !strings.Contains(out, "fetched box/feat") {
+		t.Fatalf("rc=%d out=%q; want success with a WARN line", rc, out)
+	}
+}
+
+// An override is recorded before it happens, and its tip is marked so that
+// merge-home never merges it by itself; the fetch row follows the move.
+func TestCloneFetchOverrideRowThenMark(t *testing.T) {
+	e := newCloneEnv(t, nil, []config.AgentConfig{cloneProfile("p", "/src/r", "/clones/r")})
+	e.res = clone.FetchResult{Ref: "refs/heads/box/feat", Old: tipOld, Tip: tipNew}
+	var seen []auditRow
+	var marksAtCall int
+	e.during = func(r clone.FetchRequest) error {
+		if r.BeforeOverride == nil {
+			t.Error("the CLI fetch has no BeforeOverride")
+			return nil
+		}
+		if err := r.BeforeOverride(clone.Override{Branch: "feat", Old: tipOld, New: tipNew, What: "overwrite,stale-ancestor"}); err != nil {
+			return err
+		}
+		seen = credRows(t, e.data) // the row is there before the ref moves
+		if st, ok, _ := clone.ReadReturnState(e.data, "/clones/r"); ok {
+			marksAtCall = len(st.Overrides)
+		}
+		return nil
+	}
+	rc, out := runCloneArgs(e, "p", "feat", "main")
+	if rc != 0 || strings.Contains(out, "WARN:") {
+		t.Fatalf("rc=%d out=%q", rc, out)
+	}
+	wantOverride := auditRow{"clone_override", "clone", "p", "cli", "111111111111..222222222222 overwrite,stale-ancestor box/feat"}
+	if len(seen) != 1 || seen[0] != wantOverride {
+		t.Fatalf("rows when the ref was about to move = %+v, want only %+v", seen, wantOverride)
+	}
+	if marksAtCall != 1 {
+		t.Fatalf("marks when the ref was about to move = %d, want 1", marksAtCall)
+	}
+	got := credRows(t, e.data)
+	if len(got) != 2 || got[0] != wantOverride || got[1].action != "clone_fetch" || got[1].actor != "cli" {
+		t.Fatalf("rows = %+v", got)
+	}
+	st, ok, err := clone.ReadReturnState(e.data, "/clones/r")
+	if err != nil || !ok || len(st.Overrides) != 1 || st.Overrides[0].Tip != tipNew || st.Overrides[0].Branch != "feat" {
+		t.Fatalf("return state = %+v ok=%v err=%v; want one mark for the new tip", st, ok, err)
+	}
+}
+
+// With no audit row an override does not happen: the fetch fails, says why,
+// and nothing is marked or recorded as fetched.
+func TestCloneFetchOverrideWithoutARowRefuses(t *testing.T) {
+	e := newCloneEnv(t, nil, []config.AgentConfig{cloneProfile("p", "/src/r", "/clones/r")})
+	e.res = clone.FetchResult{Ref: "refs/heads/box/feat", Old: tipOld, Tip: tipNew}
+	breakAudit(t, e.data)
+	var hookErr error
+	e.during = func(r clone.FetchRequest) error {
+		hookErr = r.BeforeOverride(clone.Override{Branch: "feat", Old: tipOld, New: tipNew, What: "overwrite,stale-ancestor"})
+		return hookErr // Fetch refuses with it, and nothing moves
+	}
+	rc, out := runCloneArgs(e, "p", "feat", "main")
+	if hookErr == nil || rc != 1 || strings.Contains(out, "fetched ") {
+		t.Fatalf("hookErr=%v rc=%d out=%q", hookErr, rc, out)
+	}
+	if _, ok, _ := clone.ReadReturnState(e.data, "/clones/r"); ok {
+		t.Error("a refused override left a state behind")
+	}
+}
+
+// A plain re-fetch (what reaches the hook is only "overwrite") is not an
+// override: with an audit.db that cannot be written it still goes, with no mark
+// and a WARN for the row after the move.
+func TestCloneFetchPlainRefetchWithBrokenAuditStillMoves(t *testing.T) {
+	e := newCloneEnv(t, nil, []config.AgentConfig{cloneProfile("p", "/src/r", "/clones/r")})
+	e.res = clone.FetchResult{Ref: "refs/heads/box/feat", Old: tipOld, Tip: tipNew}
+	breakAudit(t, e.data)
+	e.during = func(r clone.FetchRequest) error {
+		return r.BeforeOverride(clone.Override{Branch: "feat", Old: tipOld, New: tipNew, What: "overwrite"})
+	}
+	rc, out := runCloneArgs(e, "p", "feat", "main")
+	if rc != 0 || !strings.Contains(out, "fetched box/feat") || !strings.Contains(out, "WARN: could not record the fetch in the audit log") {
+		t.Fatalf("rc=%d out=%q", rc, out)
+	}
+	if _, ok, _ := clone.ReadReturnState(e.data, "/clones/r"); ok {
+		t.Error("a plain re-fetch left a mark")
+	}
+}
+
+// A tip that cannot be marked is not moved either, though its row was written.
+func TestCloneFetchOverrideWithoutAMarkRefuses(t *testing.T) {
+	e := newCloneEnv(t, nil, []config.AgentConfig{cloneProfile("p", "/src/r", "/clones/r")})
+	if err := clone.WriteReturnState(e.data, "/clones/r", clone.ReturnState{}); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(filepath.Join(e.data, "clone-return"))
+	for _, en := range ents {
+		if strings.HasSuffix(en.Name(), ".json") {
+			os.WriteFile(filepath.Join(e.data, "clone-return", en.Name()), []byte("{broken"), 0o600)
+		}
+	}
+	var hookErr error
+	e.during = func(r clone.FetchRequest) error {
+		hookErr = r.BeforeOverride(clone.Override{Branch: "feat", Old: tipOld, New: tipNew, What: "overwrite,stale-ancestor"})
+		return hookErr
+	}
+	rc, _ := runCloneArgs(e, "p", "feat", "main")
+	if hookErr == nil || !strings.Contains(hookErr.Error(), "mark") || rc != 1 {
+		t.Fatalf("hookErr=%v rc=%d; want the override refused for want of a mark", hookErr, rc)
 	}
 }

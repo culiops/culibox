@@ -11,7 +11,109 @@
 const VMF_HELPER = "Changes take effect when the box VM restarts. A folder that does not exist yet can be listed; boxes see it once you create it.";
 const VMF_HELP_DEFAULT = "A folder on this Mac. Not your whole home, and not a folder that holds keys, like `~/.ssh`, `~/.aws` or `~/Library`.";
 const VMF_HELP_SPAWN = "From New session: a box couldn’t use this folder because the box VM can’t see it. After you add it, Apply restarts the VM; New session then opens again with what you typed.";
+// The Add card's reminder (#428): the VM seeing a folder is step one; a project using it is step two.
+const VMF_HELP_TWO_STEPS = "The box VM seeing a folder does not put it in a box: a project uses it as its workspace or a readable path.";
 const VMF_DEBOUNCE_MS = 250;
+
+// vmNotSharedText: the one sentence for a folder the box VM cannot use (#424), by state: "not_shared" (the default), "pending" (listed,
+// not applied yet) or "read_only". The path is the caller's own spelling (quoted, ~-form, or "" when it draws the path as code and
+// wants the phrase after it). No trailing period: each place adds its own tail.
+function vmNotSharedText(path, state) {
+  const p = String(path == null ? "" : path);
+  if (state === "pending") return p + " was added to the box VM folders but not applied yet";
+  if (state === "read_only") return p + " is a read-only box VM folder";
+  return p + " is not shared with the box VM";
+}
+
+// vmShareLinkFor: the "Share this folder…" button (safetyhome.js, "vmfolder"). null off a Mac (vmFoldersOn is the page's own meta
+// flag) or when safetyhome.js did not load. An empty path opens Settings > VM folders without the add card. from: where it was
+// pressed ("spawn", "settings"): the card's help line.
+function vmShareLinkFor(path, mode, from, opts) {
+  if (globalThis.vmFoldersOn !== true || typeof safetyHomeLink !== "function") return null;
+  const ctx = { path: String(path || ""), from };
+  if (mode) ctx.mode = mode;
+  const o = Object.assign({ cls: "vm-share-link" }, opts);
+  return safetyHomeLink(o.label || "Share this folder…", "vmfolder", ctx, o); // o.label: a link that only opens the list is named for that
+}
+
+// vmShareLink: the same for the box VM's answer about one folder, {ok, state, folder}. A refused folder is added read & write (a copy
+// needs it); a pending one is already listed, so its link opens the list and leaves the add card shut (its fix is Apply). A
+// read-only one gets no button: the user listed it read-only, its line says to pick a location outside it, and an add card for it
+// with Read & write picked would switch that share at the next Apply with no note (#424 host review).
+function vmShareLink(vm, from, opts) {
+  if (!vm || vm.ok !== false || vm.state === "read_only") return null;
+  const folder = String(vm.folder || "");
+  return vm.state === "pending" ? vmShareLinkFor("", "", from, opts) : vmShareLinkFor(folder, "rw", from, opts);
+}
+
+// ---- a readable path the box VM cannot see (#428) --------------------------------------------------------------------------
+// The project form's readable paths (the desktop Folder rows, the phone's textarea) ask GET /api/vm-folders/check for each absolute
+// path, only on a Mac (vmFoldersOn; Linux has no such route), and say so under a path the VM cannot see, with the one way on:
+// Share this folder…. The save-time refusal still guards, so a check that fails or is slow draws nothing and shows no error.
+
+const VMRP_DEBOUNCE_MS = 400;
+const VMRP_TAIL = ", so a box can’t read it.";
+const vmrpCache = new Map(); // path -> Promise of {state: "shared" | "pending" | "not_shared", folder} | null (a failure is dropped, not kept)
+
+// vmrpForget: what the VM sees may have changed (the VM folders list changed, vmfSetView; a terminal or an Apply shared a folder; an
+// editor is shown again), so the answers are asked for again.
+function vmrpForget() { vmrpCache.clear(); }
+
+// vmrpCheck(path): the VM's answer for one path, {state, folder}, or null when nothing can be said (off a Mac, not an absolute path, the
+// check failed). folder: what to share for it: the path itself when it is a folder, else its parent (a readable path can be a file).
+function vmrpCheck(path) {
+  const p = String(path == null ? "" : path).trim();
+  if (globalThis.vmFoldersOn !== true || p.charAt(0) !== "/" || typeof api !== "function") return Promise.resolve(null);
+  let hit = vmrpCache.get(p);
+  if (!hit) {
+    hit = Promise.resolve()
+      .then(() => api("/api/vm-folders/check?path=" + encodeURIComponent(p)))
+      .then((r) => (r && (r.state === "shared" || r.state === "pending" || r.state === "not_shared")
+        ? { state: r.state, folder: typeof r.folder === "string" && r.folder.charAt(0) === "/" ? r.folder : p } : null), () => null);
+    vmrpCache.set(p, hit);
+    hit.then((st) => { if (st === null && vmrpCache.get(p) === hit) vmrpCache.delete(p); });
+  }
+  return hit;
+}
+
+// vmrpState(path): the state alone.
+function vmrpState(path) { return vmrpCheck(path).then((r) => (r ? r.state : null)); }
+
+// vmrpLine(path, state, folder): the line for one path, or null when the VM can read it (or nothing is known). A pending path is listed
+// already, so its link opens the list and leaves the add card shut (its fix is Apply); a not_shared one fills the card with the folder to
+// share (the path itself unless it is a file), read only.
+function vmrpLine(path, state, folder) {
+  if (state !== "not_shared" && state !== "pending") return null;
+  const line = vmfEl("p", "vmrp-line");
+  line.appendChild(vmfEl("span", "vmrp-t", vmNotSharedText(path, state) + VMRP_TAIL)); // textContent: a path is user input
+  const link = state === "pending" ? vmShareLinkFor("", "", "settings", { label: "Open VM folders" }) : vmShareLinkFor(folder || path, "ro", "settings");
+  if (link) line.appendChild(link);
+  return line;
+}
+
+// vmrpMount(host): draws the lines for a list of paths into `host`. set(paths, delay): the old lines go at once (they were for other
+// text); after `delay` ms (an edit waits for a pause) each absolute path is checked and the lines that apply are drawn, one per path,
+// in the order given. An answer that arrives after a newer set() is dropped.
+function vmrpMount(host) {
+  let seq = 0, timer = null;
+  const draw = async (paths, mine) => {
+    const answers = await Promise.all(paths.map(vmrpCheck));
+    if (mine !== seq) return;
+    host.replaceChildren(...paths.map((p, i) => (answers[i] ? vmrpLine(p, answers[i].state, answers[i].folder) : null)).filter(Boolean));
+  };
+  return {
+    set(paths, delay) {
+      const mine = ++seq;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      host.replaceChildren();
+      if (globalThis.vmFoldersOn !== true) return;
+      const list = [...new Set((paths || []).map((p) => String(p == null ? "" : p).trim()).filter((p) => p.charAt(0) === "/"))];
+      if (!list.length) return;
+      if (delay > 0) timer = setTimeout(() => { timer = null; draw(list, mine); }, delay);
+      else draw(list, mine);
+    },
+  };
+}
 
 // vmfNames: "a", "a and b", "a, b and c".
 function vmfNames(list) {
@@ -49,10 +151,23 @@ function vmfPendingNote(view) {
   return "Applying restarts the box VM, about 20 s. " + tail;
 }
 
-function vmfUsedBy(r) {
-  if (r.used_by && r.used_by.length) return r.used_by.join(", ");
-  if (r.running > 0) return vmfPlural(r.running, "running session", "running sessions");
-  return "";
+// vmfUsesText(row): how the projects use a folder (#428), from the server's `uses` ([{profile, as}]): "Workspace of X", "Copies of Y
+// kept here", "Readable path of Z", "Original of W", joined by " · ". None: "In no box yet" (the VM sees the folder, no project puts it
+// in a box). The CuliBox data row is every box's, never "in no box".
+function vmfUsesText(row) {
+  const r = row || {};
+  if (r.data) return "Every box";
+  const how = { workspace: "Workspace of ", copies: "Copies of ", readable: "Readable path of ", original: "Original of " };
+  const tail = { copies: " kept here" };
+  const parts = (Array.isArray(r.uses) ? r.uses : []).map((u) => (how[u.as] || "Used by ") + u.profile + (tail[u.as] || ""));
+  return parts.length ? parts.join(" · ") : "In no box yet";
+}
+
+// vmfUsedText(r): the Used by cell. A folder no project uses but a boxed session is running in still names the sessions.
+function vmfUsedText(r) {
+  const none = !(Array.isArray(r.uses) && r.uses.length);
+  if (none && r.running > 0) return vmfPlural(r.running, "running session", "running sessions");
+  return vmfUsesText(r);
 }
 
 // vmfModel(view): everything the page draws, as data. rows ends with the fixed CuliBox data row (data: true); count is the
@@ -74,7 +189,8 @@ function vmfModel(view, cardOpen) {
       seg: removed ? null : r.mode,
       modeText: r.mode === "ro" ? "Read only" : "Read & write",
       usedBy: used, running: r.running || 0,
-      usedText: vmfUsedBy(r),
+      usedText: vmfUsedText(r),
+      noBox: !removed && !(Array.isArray(r.uses) && r.uses.length), // offers "Use in a project…"
       action: removed ? "Undo" : "Remove",
     };
   });
@@ -112,7 +228,6 @@ function vmfModel(view, cardOpen) {
 function vmfPhoneModel(m) {
   const rows = m.rows.map((r) => Object.assign({}, r, {
     usedLabel: "Used by",
-    usedText: r.usedText || (r.data ? "" : "No project"),
     seg: r.seg ? { value: r.seg, items: [["rw", "Read & write"], ["ro", "Read only"]] } : null,
     action: r.data ? "" : r.action,
   }));
@@ -247,6 +362,68 @@ function vmfSeg(row, locked) {
   return seg;
 }
 
+// "Use in a project…" on a row in no box (#428): the project picker is vmfUseInProject (profile page flow). A missing function is a no-op.
+function vmfUseBtn(row, cls) {
+  const b = vmfBtn("Use in a project…", cls, () => { if (typeof vmfUseInProject === "function") vmfUseInProject(row.path); });
+  b.setAttribute("aria-label", "Use in a project: " + row.display); // starts with the visible words
+  b.dataset.vmfUse = row.path;
+  return b;
+}
+
+// vmfUseInProject(path): the project picker behind "Use in a project…" (#428). An ask with the boxed projects (the ones that can take a
+// readable path: runtime "box", not a read-only built-in) and "Open project"; then the project's readable host paths open with `path`
+// filled in as a new, unsaved line. Nothing is saved: the user reads the line and saves the project. The ask is closed before the editor
+// opens (#424: nothing navigates while a dialog is up). Answers "cancel", "none" (no project runs in a box), or the opener's own
+// "added" / "present" / "refused" / "unavailable"; the last three are also said in a toast.
+async function vmfUseInProject(path) {
+  path = String(path || "");
+  if (path === "" || typeof askDialog !== "function") return "unavailable";
+  const all = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
+  const boxed = all.filter((p) => p && p.runtime === "box" && p.editable !== false && p.name);
+  // The nav's order (pfGroups): projects A-Z, then templates; the first is preselected, so a template (Desk) must not lead.
+  const home = typeof window !== "undefined" && window && window.HOME_DIR ? window.HOME_DIR : "";
+  const groups = typeof pfGroups === "function" ? pfGroups(boxed, home) : { projects: boxed, templates: [] };
+  const names = groups.projects.concat(groups.templates).map((p) => String(p.name));
+  const title = "Use " + path + " in a project";
+  // No boxed project: a line and no footer (Esc or the X close it). Nothing can be confirmed, so nothing opens.
+  if (!names.length) {
+    await askDialog({ title, body: "", extra: [vmfEl("p", "ask-para", "No project runs in a box yet.")], footless: true });
+    return "none";
+  }
+  const label = vmfEl("label", "ask-para vmf-pick-label", "Project");
+  const sel = vmfEl("select", "fld vmf-pick");
+  sel.id = "vmf-pick";
+  label.htmlFor = "vmf-pick";
+  for (const n of names) {
+    const o = vmfEl("option", "", n); // textContent: a project's name is text
+    o.value = n;
+    sel.appendChild(o);
+  }
+  sel.value = names[0];
+  const r = await askDialog({
+    title, body: "Its readable host paths open with this folder filled in. Nothing is saved until you save the project.",
+    extra: [label, sel], confirmLabel: "Open project",
+  });
+  if (r.outcome !== "confirm") return "cancel";
+  const name = names.includes(sel.value) ? sel.value : names[0];
+  const phone = typeof mobileActive === "function" && typeof window !== "undefined" && mobileActive(window.innerWidth);
+  const open = phone && typeof pfPhoneAddFolder === "function" ? pfPhoneAddFolder : typeof pfvAddFolder === "function" ? pfvAddFolder : null;
+  if (!open) { if (typeof showToast === "function") showToast("The project page is not available here.", { error: true }); return "unavailable"; }
+  try {
+    const said = await open(name, path);
+    // "added" needs no word: the new line is on screen. The others would otherwise be silent.
+    if (typeof showToast === "function") {
+      if (said === "present") showToast(path + " is already a readable path of " + name + ". Save it there if it is not saved yet.");
+      else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
+      else if (said === "unavailable") showToast("Could not open the project " + name + " here.");
+    }
+    return said;
+  } catch (e) {
+    if (typeof showToast === "function") showToast(e && e.message ? e.message : "Could not open the project.", { error: true });
+    return "unavailable";
+  }
+}
+
 function vmfRowEl(row, locked) {
   const tr = vmfRole(vmfEl("tr", row.removed ? "vmf-removed" : ""), "row");
   const td = (cls) => vmfRole(vmfEl("td", cls), "cell");
@@ -259,8 +436,9 @@ function vmfRowEl(row, locked) {
   const mode = td(row.data || row.removed ? "muted" : "");
   if (row.seg) mode.appendChild(vmfSeg(row, locked));
   else mode.textContent = row.modeText;
-  const used = td(row.usedText ? "" : "muted");
-  used.textContent = row.usedText || "No project";
+  const used = td(row.usedText === "In no box yet" ? "muted" : ""); // "2 running sessions" is a fact, not muted
+  used.appendChild(vmfEl("div", "", row.usedText));
+  if (row.noBox) used.appendChild(vmfUseBtn(row, "btn btn-ghost btn-sm vmf-use"));
   const act = td("num");
   if (!row.data) {
     const b = vmfBtn(row.action, "btn btn-ghost btn-sm", () => (row.removed ? vmfSave(() => vmfAdd(row.path, row.mode), row.path) : vmfRemoveClick(row)));
@@ -435,9 +613,10 @@ function vmfPhoneRow(r, locked) {
   if (r.chip) line.appendChild(vmfEl("span", "hint vmf-pchip", r.chip));
   li.append(line, vmfRich(vmfEl("div", "hint vmf-origin"), r.origin));
   const used = vmfEl("div", "vmf-pused");
-  used.append(vmfEl("span", "hint", r.usedLabel), vmfEl("span", r.usedText === "No project" ? "hint" : "", r.usedText));
+  used.append(vmfEl("span", "hint", r.usedLabel), vmfEl("span", r.usedText === "In no box yet" ? "hint" : "", r.usedText));
   if (r.seg) li.append(used, vmfSeg(r, locked));
   else li.append(used, vmfEl("div", "hint", r.modeText));
+  if (r.noBox) li.appendChild(vmfUseBtn(r, "btn"));
   if (r.action) {
     const b = vmfBtn(r.action === "Remove" ? "Remove…" : r.action, "btn" + (r.action === "Remove" ? " dgr" : ""), () => (r.removed ? vmfSave(() => vmfAdd(r.path, r.mode), r.path) : vmfRemoveClick(r)));
     b.setAttribute("aria-label", r.action + " " + r.display);
@@ -487,6 +666,7 @@ function vmfSyncHead() {
 
 function vmfSetView(v) {
   vmfView = v;
+  vmrpForget();
   if (vmfArmed && !(v.rows || []).some((r) => r.path === vmfArmed && r.pending !== "removed")) vmfArmed = "";
   vmfPaint();
 }
@@ -693,6 +873,7 @@ function vmfBuildCard(path, mode, from) {
   const opts = vmfEl("div", "vmf-optrow");
   opts.append(rw, ro);
   fs.appendChild(opts);
+  fs.appendChild(vmfEl("p", (phone ? "hint" : "t-sm muted") + " vmf-twosteps", VMF_HELP_TWO_STEPS));
   form.append(field, fs);
   body.appendChild(form);
 
@@ -877,5 +1058,5 @@ globalThis.vmfApplyOpen = vmfApplyOpen;
 globalThis.vmfApplyChanged = vmfApplyChanged;
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { vmfPhoneModel, vmfFootModel, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
+  module.exports = { vmrpMount, vmrpState, vmrpCheck, vmrpLine, vmrpForget, VMRP_DEBOUNCE_MS, vmfUsesText, VMF_HELP_TWO_STEPS, vmfPhoneModel, vmfFootModel, vmNotSharedText, vmShareLink, vmShareLinkFor, vmfModel, vmfAddState, vmfCheckFrom, vmfRemoveCopy, vmfAddHelp, vmfNames, VMF_HELPER, VMF_HELP_DEFAULT, VMF_HELP_SPAWN };
 }

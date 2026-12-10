@@ -6,12 +6,13 @@
 // list: no diff viewer and no merge control (merging stays the user's, or the clone_merge_home opt-in's). The model and the copy are pure; the drawing and the
 // fetches follow (keptview.js has the same shape). Every string that came from a repo, a box or the
 // server goes on the page as a text node, never as markup: this file has no innerHTML. The only
-// commands the page offers to copy are the server's shell-quoted `review` and the client's notHomeCommand. Top-level names are cameHome-prefixed: the page scripts share one scope.
+// commands the page offers to copy are the server's shell-quoted `review`. Top-level names are cameHome-prefixed: the page scripts share one scope.
 // Classic script: api, showToast, withPending, askConfirm, copyText, openHandback, refreshProfilesQuiet and the
 // profiles list are page globals.
 
 const CAME_HOME_TITLE = "Came home";
 const CAME_HOME_RETURNING = "Bringing work home…";
+const CAME_HOME_STALE = "The list changed; it is up to date now.";
 const CAME_HOME_CUT = "Showing the first 50.";
 const CAME_HOME_MERGED_CUT = "Showing the first 500; the rest show after these are deleted.";
 const CAME_HOME_POLL_MS = 3000;
@@ -41,22 +42,24 @@ function cameHomeLastText(last) {
 
 const cameHomePlural = (n, one, many) => n + (n === 1 ? one : many);
 
-// A row names this many of the files host tools run by themselves; "Review" opens the rest (#405).
-const CAME_HOME_HOST_PATHS = 3;
+// cameHomeHb: a function of handbackmodel.js, the one source of the words about flagged and host-run files (#424). The page
+// loads that file first; a node test of this file alone requires it.
+function cameHomeHb(name) {
+  return typeof globalThis[name] === "function" ? globalThis[name] : require("./handbackmodel.js")[name];
+}
 
 // cameHomeHostModel: a branch's host_files ({rows, count, error?}) as the row's second line, or null when
 // there is nothing to say (no files and no error). An error is the server's sentence: a list that could not
-// be made is not an empty list. The paths are plain strings.
+// be made is not an empty list. The line is one link to the panel, which lists the files (#424): the words are the shared ones.
 function cameHomeHostModel(hf) {
   if (!hf || typeof hf !== "object") return null;
   const error = typeof hf.error === "string" ? hf.error : "";
-  if (error) return { text: "", paths: [], error };
-  const paths = (Array.isArray(hf.rows) ? hf.rows : [])
-    .filter((r) => r && typeof r === "object" && typeof r.path === "string" && r.path !== "")
-    .map((r) => r.path);
-  const count = Math.max(typeof hf.count === "number" && hf.count > 0 ? Math.floor(hf.count) : 0, paths.length);
+  if (error) return { text: "", error };
+  const listed = (Array.isArray(hf.rows) ? hf.rows : [])
+    .filter((r) => r && typeof r === "object" && typeof r.path === "string" && r.path !== "").length;
+  const count = Math.max(typeof hf.count === "number" && hf.count > 0 ? Math.floor(hf.count) : 0, listed);
   if (count === 0) return null;
-  return { text: "Runs on the host by itself: " + count, paths: paths.slice(0, CAME_HOME_HOST_PATHS), error: "" };
+  return { text: cameHomeHb("hostRunCountText")(count, false), error: "" };
 }
 
 // CAME_HOME_WORKTREES_UNKNOWN: said instead of the kept sentence when the server could not read the worktrees.
@@ -99,7 +102,7 @@ function cameHomeOnBase(d, base) {
     }
     const parts = [];
     if (checkedOut) parts.push(cameHomePlural(checkedOut, " is", " are") + " checked out");
-    if (flagged) parts.push(cameHomePlural(flagged, " has", " have") + " files flagged for review");
+    if (flagged) parts.push(cameHomeHb("handbackKeptText")(flagged));
     mergedModel = {
       text: cameHomePlural(merged.length, " box/* branch is", " box/* branches are") + " merged into " + base + ".",
       count: deletable.length,
@@ -150,7 +153,7 @@ function cameHomeModel(d) {
       record: typeof b.record === "string" ? b.record : "",
       name: "box/" + b.branch,
       aheadText: cameHomePlural(ahead, " commit", " commits") + " not on " + base,
-      flaggedText: flagged > 0 ? cameHomePlural(flagged, " file", " files") + " flagged" : "",
+      flaggedText: cameHomeHb("handbackCountText")(flagged),
       host: cameHomeHostModel(b.host_files),
       edited: cameHomeEditedModel(b.edited),
     });
@@ -201,32 +204,23 @@ function cameHomeCopy(text) {
   copyText(text, (ok) => showToast(ok ? "Command copied" : "Could not copy. Select the command and copy it.", { error: !ok }));
 }
 
-// cameHomeHostLine: "Runs on the host by itself: N", up to 3 path buttons (data-hf-path; the path is the
-// button's plain text; one click opens it in the viewer) and Review, which opens the panel at this branch, or the
-// server's error sentence. A branch with a hand-back record has no Review here: the row's own Review opens that record,
-// whose panel has this list too.
+// cameHomeHostLine: the row's host-run line: "Runs on the host by itself: N" as one link that opens the panel at this branch
+// (the files and the way to open each are there, #424), or the server's error sentence. h.profile and h.of name the project and
+// the repo the branch is in.
 function cameHomeHostLine(r, h) {
   const line = cameHomeMk("div", "pfv-came-host");
   if (r.host.error) {
     line.append(cameHomeMk("span", "pfv-came-host-err", r.host.error));
     return line;
   }
-  line.append(cameHomeMk("span", "pfv-came-host-t", r.host.text));
-  for (const p of r.host.paths) {
-    const b = icSet(cameHomeMk("button", "pfv-came-hf"), p);
-    b.type = "button";
-    b.dataset.hfPath = p;
-    b.title = icText(p);
-    b.onclick = () => h.onOpenFile && h.onOpenFile(r, p);
-    line.append(b);
-  }
-  if (!r.record) line.append(cameHomeBtn("Review", "pfv-link", "Review the files of " + r.name + " that run on the host by themselves", () => h.onReviewBranch && h.onReviewBranch(r)));
+  line.append(safetyHomeLink(r.host.text, "hostrun", { profile: h.profile || "", branch: r.branch, of: h.of || "" },
+    { cls: "pfv-came-host-t", title: "Open the files of " + r.name + " that run on the host by themselves" }));
   return line;
 }
 
 // cameHomeDraw: the section for a model. hooks: onCopy(text) for the copy buttons, onDelete(entries, button) for Delete, onReview(record)
-// for a row's Review link, onReviewBranch(row) for the host-files line's Review and onOpenFile(row, path) for a path
-// button. Pure drawing: no fetch here.
+// for a row's flag-review link, onReviewChanges(row) for Review changes and onReviewBranch(row) for the edited-scripts link; hooks.profile and hooks.of name the project and its
+// repo for the host-run link. Pure drawing: no fetch here.
 function cameHomeDraw(model, hooks) {
   const h = hooks || {};
   const sec = cameHomeMk("div", "pfv-came-sec");
@@ -241,7 +235,10 @@ function cameHomeDraw(model, hooks) {
     if (r.flaggedText) text.append(cameHomeMk("span", "pfv-came-flag", r.flaggedText));
     if (r.edited && r.edited.text) text.append(cameHomeBtn(r.edited.text, "pfv-link pfv-came-edited", "Review the " + cameHomePlural(r.edited.n, " script", " scripts") + " " + r.name + " edited", () => h.onReviewBranch && h.onReviewBranch(r)));
     const acts = cameHomeMk("span", "pfv-came-acts");
-    if (r.record) acts.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReview && h.onReview(r.record)));
+    // Review changes is first on every waiting row (#426): the branch's commits and changed files in the panel, one click. The
+    // flag button is a different panel (the record's flags and Mark reviewed), so it keeps its place and says what it opens.
+    acts.append(cameHomeBtn("Review changes", "btn btn-sm", "Review the changes of " + r.name, () => h.onReviewChanges && h.onReviewChanges(r)));
+    if (r.record) acts.append(cameHomeBtn("Review flags", "pfv-link", "Review the flagged files of " + r.name, () => h.onReview && h.onReview(r.record)));
     if (r.review) acts.append(cameHomeBtn("Copy review command", "btn btn-ghost btn-sm", "Copy the review command for " + r.name, () => h.onCopy && h.onCopy(r.review)));
     line.append(text, acts);
     row.append(line);
@@ -249,10 +246,7 @@ function cameHomeDraw(model, hooks) {
     if (r.edited && r.edited.error) {
       const eline = cameHomeMk("div", "pfv-came-host");
       eline.append(cameHomeMk("span", "pfv-came-host-err", r.edited.error));
-      // A row with no record has no Review link of its own: this one is its way into the panel, where the error is said again.
-      // Not when the host-run line already carries one (it opens the same panel).
-      const hostReview = r.host && !r.host.error;
-      if (!r.record && !hostReview) eline.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReviewBranch && h.onReviewBranch(r)));
+      // The words alone: every row has Review changes (#426), which opens the panel where the error is said again.
       row.append(eline);
     }
     card.append(row);
@@ -315,13 +309,15 @@ function cameHomePaint(host) {
     onCopy: cameHomeCopy,
     onDelete: (entries, btn) => cameHomeDelete(name, entries, btn),
     onReview: (record) => openHandback(record),
+    // Review changes: the panel at the branch (its commits and files first), a row with a record included.
+    onReviewChanges: (r) => openHandback({ profile: name, branch: r.branch, of: cameHomeRepo() }),
     // A branch with a hand-back record opens that record (its panel reads the files by record); one without
     // opens the panel at the profile and branch.
     onReviewBranch: (r) => openHandback(r.record ? r.record : { profile: name, branch: r.branch, of: cameHomeRepo() }),
-    // A path opens in the read-only viewer, asked for by profile and branch (it needs no record). "Back to review"
-    // returns to the record's panel when the branch has one, else to the branch's.
-    // `of` is the repo the branch is in: two copies of different repos both have box/main, and the viewer tab is keyed by repo too.
-    onOpenFile: (r, path) => openReviewFile({ profile: name, of: cameHomeRepo(), branch: r.branch, base: r.base, path, back: r.record ? r.record : { profile: name, branch: r.branch, of: cameHomeRepo() } }),
+    // The host-run link opens the panel for this project and branch; `of` is the repo the branch is in (two copies of different
+    // repos both have box/main).
+    profile: name,
+    of: cameHomeRepo(),
   }));
 }
 
@@ -392,12 +388,26 @@ function cameHomeSchedule(name) {
 }
 
 // cameHomeBringHome: start the return for a private copy ("Bring work home now"). The server answers
-// 202 once it is running, or says why it will not (not a copy, already running, clone mode off).
-function cameHomeBringHome(name, btn) {
+// 202 once it is running, or says why it will not (not a copy, already running, clone mode off). over is
+// optional, {branch, override} with override "overwrite" or "old-history" (a not-home row's own button, #426): the
+// body then names that one branch and word, and the server decides again from its own state. A 409 "stale" is the
+// row's reason having changed since the page drew it: nothing ran, the profile and the list are read again.
+function cameHomeBringHome(name, btn, over) {
   const run = async () => {
     try {
-      await api("/api/profiles/" + encodeURIComponent(name) + "/bring-home", { method: "POST" });
+      const opts = { method: "POST" };
+      if (over && over.branch && over.override) {
+        opts.headers = { "Content-Type": "application/json" };
+        opts.body = JSON.stringify({ branch: over.branch, override: over.override });
+      }
+      await api("/api/profiles/" + encodeURIComponent(name) + "/bring-home", opts);
     } catch (e) {
+      if (e && e.status === 409 && e.code === "stale") {
+        showToast(CAME_HOME_STALE);
+        if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
+        await cameHomeReload(name);
+        return;
+      }
       showToast("Bring work home failed: " + (e && e.message ? e.message : "unknown error"), { error: true });
       return;
     }
@@ -407,6 +417,23 @@ function cameHomeBringHome(name, btn) {
     if (!(cameHomeState.data && cameHomeState.data.returning) && typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
   };
   return btn ? withPending(btn, "Starting…", run) : run();
+}
+
+// cameHomeOverride: a not-home row's own button (Overwrite box/<b>…, Bring home anyway…). One confirm (Cancel has the
+// focus), then the return runs with this branch's one override. nh is the not-home entry the page drew; a row with no
+// override (nothing to ask) does nothing. Words come from workhome.js, the one source for both pages.
+async function cameHomeOverride(name, nh, btn) {
+  const ask = notHomeOverrideAsk(nh);
+  const word = notHomeOverride(nh);
+  if (!ask || !word) return;
+  // The button is off while the confirm is open, so a second press cannot stack a second one; it is back before the return starts
+  // (cameHomeBringHome's own pending state takes over then) and after Cancel.
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  let outcome;
+  try { outcome = await askChoice(ask); } finally { if (btn) btn.disabled = false; }
+  if (outcome !== "confirm") return;
+  return cameHomeBringHome(name, btn, { branch: nh.branch, override: word });
 }
 
 // cameHomeKeptText: " · 2 kept: box/x moved, box/y is checked out" for the answer's kept list, "" when none. The

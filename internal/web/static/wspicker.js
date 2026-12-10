@@ -64,6 +64,14 @@
 
 const WSP_DEBOUNCE_MS = 120, WSP_FETCH_MS = 4000, WSP_CHECK_MS = 250;
 
+// wsVMWords: vmfolders.js's vmNotSharedText (the one source, #424). It loads after this file, so it is read at call time; a page where
+// it did not load (or a test without it, which has no require either) still gets the plain sentence instead of a throw.
+function wsVMWords(path, state) {
+  if (typeof vmNotSharedText === "function") return vmNotSharedText(path, state);
+  if (typeof exports === "object" && exports !== null) return require("./vmfolders.js").vmNotSharedText(path, state);
+  return String(path == null ? "" : path) + " is not shared with the box VM";
+}
+
 // wsCheckLine: the ONE line under the Workspace field from a /api/workspace/check answer (spec 6.4), and `tier`
 // ("box" or "host"), the tier the session would run on. {kind: "none"|"info"|"warn"|"error", text, share}: share asks the
 // caller for the "Share this folder…" button (the box VM cannot see add_root_path). In order:
@@ -92,14 +100,19 @@ function wsCheckLine(check, tier) {
   if (c.would_add) {
     text = "Starting here also lets CuliBox's Files, git and search open " + where + (where !== path ? " (the repo this folder is in)" : "") + ".";
   }
+  // A folder listed in the VM folders and not applied yet (vm_pending) says so; its button opens the list (listOnly), never an add card
+  // that would preselect a mode for a listed folder (#424 host review).
+  const pending = unseen && c.vm_pending === true;
   if (unseen) {
-    text += (text ? " " : "") + "The box VM can't see " + where + ", so git status and boxes won't work there.";
+    text += (text ? " " : "") + wsVMWords(where, pending ? "pending" : "not_shared") + ", so git status and boxes won't work there.";
   } else if (boxBad) {
     const why = String((c.box && c.box.reason) || "").trim();
     if (why) text += (text ? " " : "") + why + (/[.!?]$/.test(why) ? "" : ".");
   }
   if (text === "") return none;
-  return { kind: boxBad ? "warn" : "info", text, share: unseen };
+  const out = { kind: boxBad ? "warn" : "info", text, share: unseen };
+  if (pending) out.listOnly = true;
+  return out;
 }
 
 // wsCheckBlock: why Start must wait for this answer, "" when it need not: the box tier is chosen and the box

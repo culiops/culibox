@@ -11,6 +11,7 @@ const vm = require("node:vm");
 const { toastFailText } = require("../static/toaststack.js");
 const nm = require("../static/notifymodel.js");
 const { notHomeNotFF, notHomeOverwriteAsk } = require("../static/workhome.js");
+const { spawnNextKind, spawnNextControl, spawnRestartRefusalLine } = require("../static/spawnform.js");
 const { withDeadline, actionTimeoutError, ACTION_TIMEOUT_MS, ACTION_SLOW_TIMEOUT_MS } = require("../static/deadline.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -152,6 +153,9 @@ function page(over) {
     spawnRefusedUnavailable: () => false, refreshStore() {},
     profiles: [], notHomeNotFF, notHomeOverwriteAsk,
     askChoice: async (opts) => { out.asked = (out.asked || []).concat([opts]); return out.answer || "cancel"; },
+    // #425: a Restart refusal's next step (the real pure functions; the page's helpers that touch the DOM or the network are stubs)
+    spawnNextKind, spawnNextControl, spawnRestartRefusalLine, spawnRestartCommand: async () => "", spawnNextDeps: (o) => o,
+    spawnNextRun: async (ctl, deps) => { out.ran = (out.ran || []).concat([[ctl.act, deps]]); }, restartSession: () => {}, window: { open() {} },
   }, over));
   const src = [DEADLINE, fnSrc("api"), fnSrc("apiRun"), fnSrc("postSessionAction"), fnSrc("showActionTimeout"), fnSrc("actionSubject"),
     fnSrc("killSession"), fnSrc("restartSessionRun"), fnSrc("interruptSession"), fnSrc("bringHomeNow")].join("\n");
@@ -354,4 +358,104 @@ test("the actions are wired to their bounds", () => {
   assert.match(fnSrc("postSessionAction"), /ms = ACTION_TIMEOUT_MS/);
   const html = read("index.html");
   assert.ok(html.indexOf('<script src="/deadline.js"></script>') > 0 && html.indexOf('<script src="/deadline.js"></script>') < html.indexOf('<script src="/app.js"></script>'));
+});
+
+// #424: a Restart refused with not_shared keeps the server's sentence; on a Mac the toast also offers Share this folder… (desktop only: showToast
+// ignores a link on the phone) with the refused path from the body.
+function restartRefusal(body, over) {
+  const toasts = [];
+  const opened = [];
+  const r = page(Object.assign({
+    vmFoldersOn: true, spawnRefusedNeedsCopy: () => false, spawnRefusedBoxUnavailable: () => false,
+    spawnRefusedNotShared: (s, c) => s === 400 && c === "not_shared", spawnShareMode: (b) => (b && b.need_write === false ? "ro" : "rw"),
+    showToast: (msg, opts) => toasts.push([msg, opts]), openSafetyHome: async (...a) => { opened.push(JSON.parse(JSON.stringify(a))); return true; },
+  }, over));
+  return { ...r, toasts, opened, run: async () => {
+    const done = r.ctx.restartSessionRun({ id: "s1", name: "docs" });
+    await tick();
+    r.hang.calls[0].answer({ ok: false, status: 400, statusText: "x", headers: { get: () => "" }, json: async () => body });
+    await done;
+  } };
+}
+
+test("Restart: a not_shared refusal keeps the server's sentence and links to the VM folders home with the refused path", async () => {
+  const t = restartRefusal({ error: "~/work/<x> is not shared with the box VM", code: "not_shared", path: "~/work/<x>", pending: false, read_only: false, need_write: true });
+  await t.run();
+  assert.strictEqual(t.toasts.length, 1);
+  assert.strictEqual(t.toasts[0][0], "Restart failed: ~/work/<x> is not shared with the box VM");
+  assert.strictEqual(t.toasts[0][1].error, true);
+  assert.strictEqual(t.toasts[0][1].link.label, "Share this folder…");
+  t.toasts[0][1].link.run();
+  assert.deepStrictEqual(t.opened, [["vmfolder", { path: "~/work/<x>", mode: "rw" }]]);
+});
+
+// #424 host review: a refused folder that is already listed (shared read-only, or added and not applied) opens the VM folders list, never
+// an add card: the card would preselect a mode for a listed folder, and Add would switch that share with no note.
+test("Restart: a read-only or pending folder's link opens the VM folders list, never an add card", async () => {
+  for (const body of [
+    { error: "~/proj is shared read-only with the box VM", code: "not_shared", path: "~/proj", pending: false, read_only: true, need_write: true },
+    { error: "~/notes was added to the box VM folders but not applied yet", code: "not_shared", path: "~/notes", pending: true, read_only: false, need_write: false },
+  ]) {
+    const t = restartRefusal(body);
+    await t.run();
+    assert.strictEqual(t.toasts[0][0], "Restart failed: " + body.error, "the server's sentence");
+    t.toasts[0][1].link.run();
+    assert.deepStrictEqual(t.opened, [["vmfolder", { path: "" }]], body.path);
+  }
+});
+
+test("Restart: a context-path refusal (need_write false) opens the card read only; off a Mac, or another refusal, no link", async () => {
+  const ro = restartRefusal({ error: "e", code: "not_shared", path: "~/notes", need_write: false });
+  await ro.run();
+  ro.toasts[0][1].link.run();
+  assert.deepStrictEqual(ro.opened, [["vmfolder", { path: "~/notes", mode: "ro" }]]);
+  const off = restartRefusal({ error: "e", code: "not_shared", path: "~/notes" }, { vmFoldersOn: false });
+  await off.run();
+  assert.strictEqual(off.toasts[0][1].link, undefined);
+  assert.strictEqual(off.toasts[0][1].error, true);
+  const other = restartRefusal({ error: "nope", code: "unboxable_workspace" });
+  await other.run();
+  assert.strictEqual(other.toasts[0][1].link, undefined);
+});
+
+const BOXG = { metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "" }; // the page's box globals the refusal line reads
+// #425: a Restart the box layer refused carries its next step: the desktop toast's one link; restart_serve has none and ends the sentence
+// with the config banner's restart words.
+test("Restart: a refusal's next step is the toast's one link (Try again, End N sessions…, How to turn it back on)", async () => {
+  const r = restartRefusal({ error: "box b still runs 2 sessions; end them", code: "box_unavailable", next: { kind: "end_sessions", sessions: [{ id: "a", name: "one" }, { id: "b", name: "two" }] } },
+    { ...BOXG, spawnRefusedBoxUnavailable: (s, c) => s === 400 && c === "box_unavailable", spawnBoxRefusalLine: (o) => o.message });
+  await r.run();
+  assert.strictEqual(r.toasts[0][0], "Restart failed: box b still runs 2 sessions; end them");
+  assert.strictEqual(r.toasts[0][1].link.label, "End 2 sessions…");
+  await r.toasts[0][1].link.run();
+  assert.strictEqual(r.out.ran[0][0], "end_sessions");
+  const retry = restartRefusal({ error: "the box changed", code: "box_unavailable", next: { kind: "retry" } },
+    { ...BOXG, spawnRefusedBoxUnavailable: (s, c) => s === 400 && c === "box_unavailable", spawnBoxRefusalLine: (o) => o.message });
+  await retry.run();
+  assert.strictEqual(retry.toasts[0][1].link.label, "Try again");
+  const doc = restartRefusal({ error: "seccomp is off", code: "box_unavailable", next: { kind: "seccomp_doc" } },
+    { ...BOXG, spawnRefusedBoxUnavailable: (s, c) => s === 400 && c === "box_unavailable", spawnBoxRefusalLine: (o) => o.message });
+  await doc.run();
+  assert.strictEqual(doc.toasts[0][1].link.label, "How to turn it back on");
+});
+
+test("Restart: restart_serve has no link; its sentence ends with the restart words", async () => {
+  const mk = (cmd) => restartRefusal({ error: "Egress control is not running.", code: "box_unavailable", next: { kind: "restart_serve" } },
+    { ...BOXG, spawnRefusedBoxUnavailable: (s, c) => s === 400 && c === "box_unavailable", spawnBoxRefusalLine: (o) => o.message, spawnRestartCommand: async () => cmd });
+  const a = mk("culibox service restart");
+  await a.run();
+  assert.strictEqual(a.toasts[0][0], "Restart failed: Egress control is not running. Restart: culibox service restart");
+  assert.strictEqual(a.toasts[0][1].link, undefined);
+  const b = mk("");
+  await b.run();
+  assert.strictEqual(b.toasts[0][0], "Restart failed: Egress control is not running. Stop the running culibox serve and start it again.");
+});
+
+test("Restart: Share this folder… wins over a next step, and a refusal with no next has no link", async () => {
+  const both = restartRefusal({ error: "e", code: "not_shared", path: "~/n", next: { kind: "retry" } });
+  await both.run();
+  assert.strictEqual(both.toasts[0][1].link.label, "Share this folder…");
+  const none = restartRefusal({ error: "nope", code: "box_unavailable" }, { ...BOXG, spawnRefusedBoxUnavailable: () => true, spawnBoxRefusalLine: (o) => o.message });
+  await none.run();
+  assert.strictEqual(none.toasts[0][1].link, undefined);
 });

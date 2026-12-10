@@ -128,7 +128,7 @@ function lineWorld(state) {
     $: (id) => (id === "spawn-ws-check" ? el : null),
     document: { createElement: (t) => new Node(t) },
     drawerDesktop: () => true,
-    renderTierPick: () => {}, paintSpawnAcctHint: () => {}, renderSpawnReach: () => {}, /* the check answer repaints the reach box (C-L4) */ updateTierExplain: () => {}, /* and the phone's box line (R2) */ /* the account line reads the card renderTierPick pre-selects (#384) */ // setSpawnWsCheck redraws the cards: a git folder turns Box · in place off
+    renderTierPick: () => {}, paintRuntimeWarn: () => {}, paintSpawnAcctHint: () => {}, renderSpawnReach: () => {}, /* the check answer repaints the reach box (C-L4) */ updateTierExplain: () => {}, /* and the phone's box line (R2) */ /* the account line reads the card renderTierPick pre-selects (#384) */ // setSpawnWsCheck redraws the cards: a git folder turns Box · in place off
     spawnWhere: () => ({ runtime: "box", clone: false }),
     spawnCurrentTier: () => "box",
     syncSpawnGate: () => calls.push("gate"),
@@ -138,7 +138,9 @@ function lineWorld(state) {
     openVMFoldersAdd: (...a) => calls.push(["add", ...a]),
   }, state));
   vm.runInContext("var spawnWsCheck = null;", box);
-  vm.runInContext(wsp.slice(wsp.indexOf("function wsCheckLine"), wsp.indexOf("function createWsPicker")), box);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "vmfolders.js"), "utf8"), box); // wsCheckLine says the sentence through vmNotSharedText (#424)
+  box.openVMFoldersAdd = (...a) => calls.push(["add", ...a]); // the script declared the real one over the stub
+  vm.runInContext(wsp.slice(wsp.indexOf("function wsVMWords"), wsp.indexOf("function createWsPicker")), box);
   return { el, box, calls };
 }
 const text = (el) => el.children.filter((c) => c.tag === "span").map((c) => c.textContent).join("");
@@ -173,7 +175,7 @@ test("an unshared folder on the box tier: the line warns, Start is blocked, and 
   const t = lineWorld({});
   t.box.setSpawnWsCheck(unseen);
   assert.strictEqual(t.el.className, "spawn-ws-check ck-warn");
-  assert.match(t.box.spawnWsCheckBlock(), /The box VM can't see \/srv\/x, so git status and boxes won't work there\.$/);
+  assert.match(t.box.spawnWsCheckBlock(), /\/srv\/x is not shared with the box VM, so git status and boxes won't work there\.$/);
   const btn = t.el.children.find((c) => c.tag === "button");
   assert.ok(btn && btn.textContent === "Share this folder…");
   t.calls.length = 0;
@@ -184,6 +186,20 @@ test("an unshared folder on the box tier: the line warns, Start is blocked, and 
   host.box.setSpawnWsCheck(unseen);
   assert.strictEqual(host.box.spawnWsCheckBlock(), "");
   assert.strictEqual(host.el.className, "spawn-ws-check ck-info");
+});
+
+// #424 host review: a folder added to the VM folders and not applied yet (vm_pending) is listed: the line says so, and the button opens
+// the list (its fix is Apply), never an add card that would preselect a mode for that listed folder.
+test("a pending VM folder on the box tier: the line says it is not applied yet, and the button opens the list only", () => {
+  const pend = chk({ path: "/srv/x/api", add_root_path: "/srv/x", vm_shared: false, vm_pending: true, box: { ok: false, reason: "pending", code: "not_shared" } });
+  const t = lineWorld({});
+  t.box.setSpawnWsCheck(pend);
+  assert.strictEqual(text(t.el), "Starting here also lets CuliBox's Files, git and search open /srv/x (the repo this folder is in). /srv/x was added to the box VM folders but not applied yet, so git status and boxes won't work there.");
+  const btn = t.el.children.find((c) => c.tag === "button");
+  assert.ok(btn && btn.textContent === "Share this folder…");
+  t.calls.length = 0;
+  btn.onclick();
+  assert.deepStrictEqual(t.calls, ["draft", ["close", "spawn-modal"], ["settings", "vmfolders"]], "the list, no add card");
 });
 
 test("syncSpawnGate: the workspace line's block disables Start with its text, without asking the box daemon again", () => {

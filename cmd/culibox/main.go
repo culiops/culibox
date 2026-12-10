@@ -960,7 +960,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	pm.SetEgressAll(layer != nil)
 	vmShares := layer.sharesFunc() // the box VM's live folder list; nil without a VM
 	pm.SetShares(vmShares)
-	vmFolders := bootVMFolders(layer, cfg, pm.All, boxedReg.List, bundleSrc, mgr.List)
+	vmFolders := bootVMFolders(layer, cfg, pm.All, boxedReg.List, bundleSrc, mgr.List, vmAuditOf(storeAudit))
 	if vmFolders == nil && uidemoVMFolders != nil {
 		vmFolders = uidemoVMFolders(home) // nil unless a `-tags uidemo` build asks for it
 	}

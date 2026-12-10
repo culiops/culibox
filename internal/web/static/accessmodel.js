@@ -397,7 +397,7 @@ function accessModel(o) {
   const hostDropped = accDep("hostDroppedRow", "./steerrail.js")(s);
   const hostOwnLogin = accDep("hostOwnLoginRow", "./steerrail.js")(s);
   const cloneParts = accDep("cloneParts", "./steerrail.js");
-  const cp = s.clone ? cloneParts(s.clone, s.agent) : { warn: [], info: [] };
+  const cp = s.clone ? cloneParts(s.clone) : { warn: [], info: [] };
   const containment = {
     tier,
     workspace: s.cwd || "",
@@ -539,5 +539,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLeftOutLines, mcpLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
+  module.exports = { accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
 }

@@ -2,6 +2,7 @@ package clone
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -470,6 +471,59 @@ func TestReturnCapsAttempts(t *testing.T) {
 	}
 }
 
+// The branch a person named for an override (an Overwrite of a forced run, an
+// AllowOldHistory with a hook to record it) is tried first: a click is never
+// answered "deferred" because the branch waited behind the attempt cap, as a
+// refused branch otherwise does.
+func TestReturnNamedOverrideGoesFirst(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(*ReturnRequest)
+		want string // the named branch, home
+	}{
+		{"overwrite", func(r *ReturnRequest) { r.Mode, r.Overwrite = ReturnForced, []string{"b01"} }, "box/b01"},
+		{"old-history", func(r *ReturnRequest) { r.Mode, r.AllowOldHistory = ReturnForced, []string{"b02"} }, "box/b02"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newFetchFx(t)
+			manyBranches(x, 25)
+			err := WriteReturnState(x.req.DataDir, x.req.Clone.Dir, ReturnState{At: time.Now(), NotHome: []NotHome{
+				{Branch: "b01", Reason: ReasonNotFF}, {Branch: "b02", Reason: ReasonRefused, Overridable: true}, {Branch: "b03", Reason: ReasonCheckedOut},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := x.retReq(ReturnAuto)
+			req.BeforeOverride = func(Override) error { return nil }
+			c.set(&req)
+			res := Return(context.Background(), x.rec, x.dock, req)
+			if !slices.Contains(res.Home, c.want) {
+				t.Errorf("Home = %q, want the named %s brought (NotHome %q)", res.Home, c.want, branchesOf(res.NotHome))
+			}
+			if len(res.Home) != maxReturnAttempts {
+				t.Errorf("%d branches home, want %d", len(res.Home), maxReturnAttempts)
+			}
+		})
+	}
+
+	// The run's time budget: the named branch is the first fetch, so a deadline
+	// after one fetch defers the others, not it.
+	x := newReturnFx(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := &cancelGit{recGit: x.rec, cancel: cancel, match: func(a []string) bool { return slices.Contains(a, "--no-show-signature") }}
+	req := x.retReq(ReturnForced)
+	req.Overwrite = []string{"main"}
+	req.BeforeOverride = func(Override) error { return nil }
+	res := Return(ctx, g, x.dock, req)
+	if want := []string{"box/main"}; !slices.Equal(res.Home, want) {
+		t.Errorf("Home = %q, want %q", res.Home, want)
+	}
+	if want := []string{"feat:deferred"}; !slices.Equal(branchesOf(res.NotHome), want) {
+		t.Errorf("NotHome = %q, want %q", branchesOf(res.NotHome), want)
+	}
+}
+
 // cancelGit cancels the run's context right after a host git call that
 // matches, like a deadline that falls between two branches.
 type cancelGit struct {
@@ -591,8 +645,9 @@ func TestReturnNeverRunsHostGitInTheClone(t *testing.T) {
 			if !slices.Equal(c.env, fileOnlyEnv()) {
 				t.Errorf("the bundle import %v: env = %v, want fileOnlyEnv()", c.args, c.env)
 			}
-		} else if !slices.Equal(c.env, clean) && !slices.Equal(c.env, append(slices.Clone(clean), "GIT_NO_REPLACE_OBJECTS=1")) {
-			t.Errorf("git %v: env is neither CleanEnv() nor CleanEnv()+GIT_NO_REPLACE_OBJECTS=1", c.args)
+		} else if !slices.Equal(c.env, clean) && !slices.Equal(c.env, append(slices.Clone(clean), "GIT_NO_REPLACE_OBJECTS=1")) &&
+			!slices.Equal(c.env, deleteEnv()) { // the box/<b> update: no replace refs, no grafts
+			t.Errorf("git %v: env is neither CleanEnv() nor CleanEnv()+GIT_NO_REPLACE_OBJECTS=1 nor deleteEnv()", c.args)
 		}
 		if !slices.Contains(c.args, "core.hooksPath=/dev/null") || !slices.Contains(c.args, "core.fsmonitor=false") {
 			t.Errorf("git %v is not hardened", c.args)
@@ -993,5 +1048,400 @@ func TestReturnAutoKeepsADivergedBoxRefAndMovesTheRest(t *testing.T) {
 	}
 	if got, err := x.ofRev("refs/heads/box/main"); err != nil || got == "" {
 		t.Errorf("the fast-forwardable branch did not come home: %q, %v", got, err)
+	}
+}
+
+// AllowOldHistory lets through only the branches it names, still fast-forward
+// only, and only with BeforeOverride set: an override is never unrecorded. The
+// refusals it leaves keep Overridable, in the result and the state.
+func TestReturnAllowOldHistoryOnlyNamedBranch(t *testing.T) {
+	setup := func(t *testing.T) *fetchFx {
+		x := newReturnFx(t)
+		x.rewriteHostMain() // the clone's feat and main both carry the dropped host tip
+		return x
+	}
+	find := func(nh []NotHome, b string) (NotHome, bool) {
+		for _, n := range nh {
+			if n.Branch == b {
+				return n, true
+			}
+		}
+		return NotHome{}, false
+	}
+
+	x := setup(t)
+	var calls []Override
+	req := x.retReq(ReturnAuto)
+	req.AllowOldHistory = []string{"feat"}
+	req.BeforeOverride = func(o Override) error { calls = append(calls, o); return nil }
+	res := Return(context.Background(), x.rec, x.dock, req)
+	if res.Error != "" {
+		t.Fatalf("Error = %q", res.Error)
+	}
+	if !slices.Contains(res.Home, "box/feat") || slices.Contains(res.Home, "box/main") {
+		t.Errorf("Home = %q, want box/feat and not box/main", res.Home)
+	}
+	if len(calls) != 1 || calls[0].Branch != "feat" || calls[0].Old != "" || !strings.Contains(calls[0].What, "stale-ancestor") {
+		t.Errorf("BeforeOverride calls = %+v, want one for feat naming stale-ancestor", calls)
+	}
+	m, ok := find(res.NotHome, "main")
+	if !ok || m.Reason != ReasonRefused || !m.Overridable {
+		t.Errorf("main = %+v (listed %v), want refused and overridable", m, ok)
+	}
+	st, ok, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || !ok || !slices.Equal(st.NotHome, res.NotHome) {
+		t.Errorf("state = %+v, %v, %v; want NotHome %+v", st, ok, err, res.NotHome)
+	}
+
+	// Without BeforeOverride the list is ignored: nothing comes home unrecorded.
+	x = setup(t)
+	req = x.retReq(ReturnAuto)
+	req.AllowOldHistory = []string{"feat"}
+	res = Return(context.Background(), x.rec, x.dock, req)
+	if f, ok := find(res.NotHome, "feat"); !ok || f.Reason != ReasonRefused || !f.Overridable {
+		t.Errorf("feat = %+v (listed %v), want still refused (overridable)", f, ok)
+	} else if f.Detail == "" || strings.Contains(f.Detail, "allow-old-history") {
+		t.Errorf("feat detail = %q, want a sentence with no typed flag (the page shows it beside a button)", f.Detail)
+	}
+	if _, err := x.ofRev("refs/heads/box/feat"); err == nil {
+		t.Error("box/feat came home with AllowOldHistory but no BeforeOverride")
+	}
+
+	// Named, but the host's box/feat has commits the box lacks: fast-forward
+	// only still refuses it, and nothing is recorded.
+	x = setup(t)
+	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
+	calls = nil
+	req = x.retReq(ReturnForced)
+	req.AllowOldHistory = []string{"feat"}
+	req.BeforeOverride = func(o Override) error { calls = append(calls, o); return nil }
+	res = Return(context.Background(), x.rec, x.dock, req)
+	if f, ok := find(res.NotHome, "feat"); !ok || f.Reason != ReasonNotFF || f.Overridable {
+		t.Errorf("feat = %+v (listed %v), want not-ff and not overridable", f, ok)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != racer {
+		t.Errorf("box/feat = %s, want the host's %s kept", got, racer)
+	}
+	if len(calls) != 0 {
+		t.Errorf("BeforeOverride calls = %+v, want none", calls)
+	}
+
+	// A refusal of the recording itself: not home, failed, nothing moved.
+	x = setup(t)
+	req = x.retReq(ReturnAuto)
+	req.AllowOldHistory = []string{"feat"}
+	req.BeforeOverride = func(Override) error { return errors.New("no audit store") }
+	res = Return(context.Background(), x.rec, x.dock, req)
+	if f, ok := find(res.NotHome, "feat"); !ok || f.Reason != ReasonFailed || !strings.Contains(f.Detail, "the override could not be recorded, so nothing moved") {
+		t.Errorf("feat = %+v (listed %v), want failed: could not be recorded", f, ok)
+	}
+	if _, err := x.ofRev("refs/heads/box/feat"); err == nil {
+		t.Error("box/feat moved although the override was not recorded")
+	}
+}
+
+// The session menu's Overwrite goes through the same BeforeOverride.
+func TestReturnForcedOverwriteCallsBeforeOverride(t *testing.T) {
+	x := newReturnFx(t)
+	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
+	var calls []Override
+	req := x.retReq(ReturnForced)
+	req.Overwrite = []string{"feat"}
+	req.BeforeOverride = func(o Override) error { calls = append(calls, o); return nil }
+	res := Return(context.Background(), x.rec, x.dock, req)
+	if want := []string{"box/feat", "box/main"}; !slices.Equal(res.Home, want) || len(res.NotHome) != 0 {
+		t.Errorf("result = %+v", res)
+	}
+	tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/feat"))
+	if want := (Override{Branch: "feat", Old: racer, New: tip, What: "overwrite"}); len(calls) != 1 || calls[0] != want {
+		t.Errorf("BeforeOverride calls = %+v, want one %+v", calls, want)
+	}
+}
+
+// A tip that came home over a refusal (#426) is marked in the return state, and
+// merge-home never merges it by itself: not at the next automatic pass, not
+// once the box puts a commit on top, until the user merges it by hand; then the
+// mark is dropped and merge-home works again.
+func TestReturnOverrideTipNeverMergedByItself(t *testing.T) {
+	x := newReturnFx(t)
+	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", racer)
+	before := x.hostTip("main")
+
+	// The override: box/main overwritten from the page.
+	a := &auditRec{}
+	req := x.mergeReq(ReturnForced, a)
+	req.Overwrite = []string{"main"}
+	req.BeforeOverride = func(Override) error { return nil }
+	res := Return(context.Background(), x.rec, x.dock, req)
+	tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
+	if got, _ := x.ofRev("refs/heads/box/main"); got != tip || res.Merge != nil {
+		t.Fatalf("box/main = %s (want %s), Merge %+v", got, tip, res.Merge)
+	}
+	st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || len(st.Overrides) != 1 || st.Overrides[0].Branch != "main" || st.Overrides[0].Tip != tip || st.Overrides[0].At.IsZero() {
+		t.Fatalf("state marks = %+v (%v), want one for main at %s", st.Overrides, err, tip)
+	}
+
+	// The next automatic pass: refused, nothing merged, nothing audited.
+	res = Return(context.Background(), x.rec, x.dock, x.mergeReq(ReturnAuto, a))
+	if res.Merge == nil || res.Merge.Reason != MergeOverride || res.Merge.Merged {
+		t.Fatalf("Merge = %+v, want refused: override", res.Merge)
+	}
+	if x.hostTip("main") != before || len(a.calls) != 0 {
+		t.Fatalf("host main moved or audited: %q", a.calls)
+	}
+	if st, _, _ := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); st.Merge == nil || st.Merge.Reason != MergeOverride || len(st.Overrides) != 1 {
+		t.Fatalf("state = %+v, want the refusal recorded and the mark kept", st)
+	}
+
+	// A later tip on top of it comes home by fast-forward, and is not merged either.
+	x.commitInClone("later.txt", "l", "later")
+	res = Return(context.Background(), x.rec, x.dock, x.mergeReq(ReturnAuto, a))
+	later := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
+	if got, _ := x.ofRev("refs/heads/box/main"); got != later {
+		t.Fatalf("box/main = %s, want the later %s", got, later)
+	}
+	if res.Merge == nil || res.Merge.Reason != MergeOverride || x.hostTip("main") != before {
+		t.Fatalf("Merge = %+v, host main moved: %v", res.Merge, x.hostTip("main") != before)
+	}
+
+	// The user merges the overridden tip by hand: the mark goes, and the later
+	// commit merges as any other would.
+	fixtureGit(t, x.of, "merge", "-q", "--ff-only", tip)
+	res = Return(context.Background(), x.rec, x.dock, x.mergeReq(ReturnAuto, a))
+	if res.Merge == nil || !res.Merge.Merged || x.hostTip("main") != later {
+		t.Fatalf("Merge = %+v, host main %s; want merged to %s", res.Merge, x.hostTip("main"), later)
+	}
+	if st, _, _ := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); len(st.Overrides) != 0 {
+		t.Fatalf("marks = %+v, want none once main has the tip", st.Overrides)
+	}
+}
+
+// A plain fast-forward return leaves no mark, and its merge-home is today's.
+func TestReturnPlainReturnLeavesNoMark(t *testing.T) {
+	x := newReturnFx(t)
+	a := &auditRec{}
+	req := x.mergeReq(ReturnAuto, a)
+	req.BeforeOverride = func(Override) error { t.Error("a plain return asked for an override"); return nil }
+	res := Return(context.Background(), x.rec, x.dock, req)
+	if res.Merge == nil || !res.Merge.Merged {
+		t.Fatalf("Merge = %+v, want merged", res.Merge)
+	}
+	if st, _, _ := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); len(st.Overrides) != 0 {
+		t.Fatalf("marks = %+v, want none", st.Overrides)
+	}
+}
+
+// The mark is written before the ref moves: one that cannot be written refuses
+// the override (failed, nothing moved), like an audit row that cannot be.
+func TestReturnOverrideMarkFailClosed(t *testing.T) {
+	x := newReturnFx(t)
+	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
+	// The state's folder is a file: no mark (and no state) can be written.
+	if err := os.WriteFile(filepath.Join(x.req.DataDir, returnStateDir), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	req := x.retReq(ReturnForced)
+	req.Overwrite = []string{"feat"}
+	req.BeforeOverride = func(Override) error { calls++; return nil }
+	res := Return(context.Background(), x.rec, x.dock, req)
+	var feat NotHome
+	for _, n := range res.NotHome {
+		if n.Branch == "feat" {
+			feat = n
+		}
+	}
+	if feat.Reason != ReasonFailed || !strings.Contains(feat.Detail, "the override could not be recorded, so nothing moved") {
+		t.Fatalf("feat = %+v, want failed: could not be recorded", feat)
+	}
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != racer {
+		t.Fatalf("box/feat = %s, want the host's %s kept", got, racer)
+	}
+	if calls != 1 {
+		t.Fatalf("BeforeOverride called %d times, want once", calls)
+	}
+
+	// No data dir at all: the same. (Without one the history is unverified, so
+	// the branch is also named for old history, to reach the update.)
+	x = newReturnFx(t)
+	racer = strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
+	req = x.retReq(ReturnForced)
+	req.DataDir = ""
+	req.Overwrite, req.AllowOldHistory = []string{"feat"}, []string{"feat"}
+	calls = 0
+	req.BeforeOverride = func(Override) error { calls++; return nil }
+	res = Return(context.Background(), x.rec, x.dock, req)
+	if got, _ := x.ofRev("refs/heads/box/feat"); got != racer || slices.Contains(res.Home, "box/feat") || calls != 1 {
+		t.Fatalf("box/feat = %s, Home %q, %d hook calls: moved with nowhere to mark it", got, res.Home, calls)
+	}
+	for _, n := range res.NotHome {
+		if n.Branch == "feat" && !strings.Contains(n.Detail, "the override could not be recorded, so nothing moved") {
+			t.Fatalf("feat = %+v, want failed: could not be recorded", n)
+		}
+	}
+}
+
+// A return state that cannot be read (#426 re-review): merge-home does not run
+// (a failed result says why), and the file is left as it was, so the marks it
+// holds are neither ignored nor erased. The reviewer's repro: overwrite box/main
+// from the page, make the state file unreadable, run an automatic pass.
+func TestReturnUnreadableStateNeverMergesAnOverriddenTip(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		break_ func(t *testing.T, path string) (restore func())
+	}{
+		{"mode 000", func(t *testing.T, path string) func() {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a mode 000 file")
+			}
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if err := os.Chmod(path, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+		{"not json", func(t *testing.T, path string) func() {
+			good, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if raw, _ := os.ReadFile(path); string(raw) != "{not json" {
+					t.Errorf("the unreadable state was rewritten: %q", raw)
+				}
+				if err := os.WriteFile(path, good, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newReturnFx(t)
+			racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+			fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", racer)
+			before := x.hostTip("main")
+			a := &auditRec{}
+			req := x.mergeReq(ReturnForced, a)
+			req.Overwrite = []string{"main"}
+			req.BeforeOverride = func(Override) error { return nil }
+			Return(context.Background(), x.rec, x.dock, req)
+			tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
+			if got, _ := x.ofRev("refs/heads/box/main"); got != tip {
+				t.Fatalf("box/main = %s, want the overwritten %s", got, tip)
+			}
+
+			path := filepath.Join(x.req.DataDir, returnStateDir, mustStateName(t, x.req.Clone.Dir))
+			restore := c.break_(t, path)
+			res := Return(context.Background(), x.rec, x.dock, x.mergeReq(ReturnAuto, a))
+			restore()
+			if res.Merge == nil || res.Merge.Merged || res.Merge.Reason != MergeFailed ||
+				!strings.Contains(res.Merge.Detail, "cannot read what came home over a refusal") {
+				t.Fatalf("Merge = %+v, want failed: cannot read what came home over a refusal", res.Merge)
+			}
+			if x.hostTip("main") != before || len(a.calls) != 0 {
+				t.Fatalf("host main moved (%v) or audited %q", x.hostTip("main") != before, a.calls)
+			}
+			if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "could not record what is not home") }) {
+				t.Errorf("Warnings = %q, want the state left unwritten said", res.Warnings)
+			}
+			st, ok, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil || !ok || len(st.Overrides) != 1 || st.Overrides[0].Tip != tip {
+				t.Fatalf("marks after the perms are back = %+v (%v %v), want the one for %s", st.Overrides, ok, err, tip)
+			}
+			// Readable again: still refused by the mark itself.
+			res = Return(context.Background(), x.rec, x.dock, x.mergeReq(ReturnAuto, a))
+			if res.Merge == nil || res.Merge.Reason != MergeOverride || x.hostTip("main") != before {
+				t.Fatalf("Merge = %+v, want override", res.Merge)
+			}
+		})
+	}
+}
+
+// A tip that another process (the CLI's fetch) marks while a return runs is
+// not lost to that return's final write, and merge-home, which runs after the
+// mark landed, holds it back.
+func TestReturnKeepsAMarkAddedWhileItRuns(t *testing.T) {
+	x := newReturnFx(t)
+	tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
+	before := x.hostTip("main")
+	marked := false
+	g := &hookGit{g: x.rec, fail: func(sub string) error {
+		if sub == "update-ref" && !marked {
+			marked = true
+			if err := AddOverrideMark(x.req.DataDir, x.req.Clone.Dir, OverrideMark{Branch: "main", Tip: tip, At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}}
+	a := &auditRec{}
+	res := Return(context.Background(), g, x.dock, x.mergeReq(ReturnAuto, a))
+	if !marked {
+		t.Fatal("the mark was never added mid-run")
+	}
+	if res.Merge == nil || res.Merge.Reason != MergeOverride || res.Merge.Merged || x.hostTip("main") != before {
+		t.Fatalf("Merge = %+v, host main moved: %v; want refused: override", res.Merge, x.hostTip("main") != before)
+	}
+	st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || len(st.Overrides) != 1 || st.Overrides[0].Tip != tip {
+		t.Fatalf("marks after the run = %+v (%v), want the one added mid-run", st.Overrides, err)
+	}
+}
+
+// Same without merge-home: the final write alone must not erase the mark.
+func TestReturnFinalWriteKeepsAMarkAddedWhileItRuns(t *testing.T) {
+	x := newReturnFx(t)
+	gone := strings.Repeat("ab", 20) // a commit the host never had: keepOverrides would drop it, so only the final write is tested
+	marked := false
+	g := &hookGit{g: x.rec, fail: func(sub string) error {
+		if sub == "update-ref" && !marked {
+			marked = true
+			if err := AddOverrideMark(x.req.DataDir, x.req.Clone.Dir, OverrideMark{Branch: "other", Tip: gone, At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}}
+	Return(context.Background(), g, x.dock, x.retReq(ReturnAuto))
+	st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || len(st.Overrides) != 1 || st.Overrides[0].Tip != gone {
+		t.Fatalf("marks after the run = %+v (%v), want the one added mid-run", st.Overrides, err)
+	}
+}
+
+// A mark seen mid-run that keepOverrides drops (its commit is gone) stays
+// dropped: the final write does not bring it back from the disk.
+func TestReturnMarkSeenMidRunAndDroppedStaysDropped(t *testing.T) {
+	x := newReturnFx(t)
+	gone := strings.Repeat("cd", 20)
+	marked := false
+	g := &hookGit{g: x.rec, fail: func(sub string) error {
+		if sub == "update-ref" && !marked {
+			marked = true
+			if err := AddOverrideMark(x.req.DataDir, x.req.Clone.Dir, OverrideMark{Branch: "other", Tip: gone, At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}}
+	res := Return(context.Background(), g, x.dock, x.mergeReq(ReturnAuto, &auditRec{}))
+	// (The wrapped git cannot inspect the range, so the merge itself is not the point.)
+	if !marked || res.Merge == nil || res.Merge.Reason == MergeOverride {
+		t.Fatalf("marked=%v Merge=%+v; want no override refusal", marked, res.Merge)
+	}
+	if st, _, _ := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); len(st.Overrides) != 0 {
+		t.Fatalf("marks = %+v, want the gone one dropped", st.Overrides)
 	}
 }

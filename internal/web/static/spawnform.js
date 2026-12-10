@@ -483,11 +483,121 @@ function spawnRefusedBoxUnavailable(status, code) {
 // open on them with the form as it was, so the choice can be changed (Task 1 of batch C put these codes on the server's 400s;
 // "unboxable_workspace" covers every refusal that wraps ErrUnboxableWorkspace, the profile settings ones included; "desk_guides_workspace"
 // is a folder inside Desk's guides, which CuliBox replaces, #397).
-const SPAWN_KEPT_CODES = ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found", "desk_guides_workspace"];
+// "spawn_failed" (#425) is the generic start failure: its scrubbed reason stays on the dialog's line, with Report it as the step.
+const SPAWN_KEPT_CODES = ["box_owned", "unboxable_workspace", "account_no_token", "bin_not_found", "desk_guides_workspace", "spawn_failed"];
 
 // spawnRefusedNamesInput: a 400 carrying one of SPAWN_KEPT_CODES.
 function spawnRefusedNamesInput(status, code) {
   return status === 400 && SPAWN_KEPT_CODES.includes(code);
+}
+
+// spawnRefusedFailed: the generic start failure (HTTP 400, code "spawn_failed", #425). The server's error is "could not start the
+// session: <reason>", the reason already scrubbed and bounded. The dialog stays open with that line, on the phone too.
+function spawnRefusedFailed(status, code) {
+  return status === 400 && code === "spawn_failed";
+}
+
+// spawnFailedLine(message): the sentence for a spawn_failed refusal, first letter up. Text only, whatever it holds.
+function spawnFailedLine(message) {
+  const m = String(message == null ? "" : message).trim();
+  return m === "" ? "Could not start the session." : m.charAt(0).toUpperCase() + m.slice(1);
+}
+
+// The next step a refused start carries (#425): body.next = {kind, sessions?, command?}. spawnNextControl(body) is the one control the page
+// draws after the refusal's line: {label, act, ...what act needs}, or null when there is nothing to press. No kind restarts CuliBox or the
+// box VM or runs a destructive box setup (founder rule, #389): those stay a line with a Copy button (kind "copy") or the restart words
+// (kind "restart_serve", which has no control: the line itself is the step, spawnRestartRefusalLine).
+// The seccomp section of docs/STORE.md, on the same repo and branch as the other doc links (credentials.js AWS_AGENT_ROLE_DOC).
+const SPAWN_SECCOMP_DOC = "https://github.com/culiops/culibox/blob/main/docs/STORE.md#dockers-seccomp-profile";
+const SPAWN_NEXT_MAX_SESSIONS = 20;
+
+function spawnNextSessions(next) {
+  const list = Array.isArray(next.sessions) ? next.sessions : [];
+  const out = [];
+  for (const s of list) {
+    if (!s || typeof s !== "object" || typeof s.id !== "string" || s.id === "") continue;
+    out.push({ id: s.id, name: typeof s.name === "string" && s.name !== "" ? s.name : s.id });
+    if (out.length >= SPAWN_NEXT_MAX_SESSIONS) break;
+  }
+  return out;
+}
+
+function spawnNextControl(body) {
+  const next = body && typeof body === "object" && body.next && typeof body.next === "object" ? body.next : null;
+  if (!next) return null;
+  switch (next.kind) {
+    case "end_sessions": {
+      const sessions = spawnNextSessions(next);
+      // No live session to list (they ended since the refusal): the sentence and Try again, never an empty End.
+      if (!sessions.length) return { label: "Try again", act: "retry" };
+      return { label: "End " + sessions.length + (sessions.length === 1 ? " session…" : " sessions…"), act: "end_sessions", sessions };
+    }
+    case "retry": return { label: "Try again", act: "retry" };
+    case "setup_image": return { label: "Set up box…", act: "setup_image" };
+    case "vm_folders": return { label: "Open VM folders", act: "vm_folders" };
+    case "seccomp_doc": return { label: "How to turn it back on", act: "link", href: SPAWN_SECCOMP_DOC };
+    case "copy": return typeof next.command === "string" && next.command.trim() !== "" ? { label: "Copy", act: "copy", command: next.command } : null;
+    case "report": return { label: "Report it…", act: "report" };
+    default: return null; // restart_serve (a line, not a button) and any kind this page does not know
+  }
+}
+
+// spawnNextKind(body): the kind the refusal carries, "" for none.
+function spawnNextKind(body) {
+  return body && typeof body === "object" && body.next && typeof body.next === "object" && typeof body.next.kind === "string" ? body.next.kind : "";
+}
+
+// spawnRestartRefusalLine(message, restart): the refusal's sentence, then the config banner's own restart words (configbanner.js, the one
+// source: "Restart: <command>" or the hand-run sentence). configbanner.js loads after this file, so it is read at call time.
+function spawnRestartRefusalLine(message, restart) {
+  let words = "Stop the running culibox serve and start it again.";
+  if (typeof configBannerRestartText === "function") words = configBannerRestartText(restart);
+  else if (typeof require === "function") words = require("./configbanner.js").configBannerRestartText(restart);
+  const m = String(message == null ? "" : message).trim();
+  return m === "" ? words : m + " " + words;
+}
+
+// spawnEndConfirm(sessions): the End sessions confirm (askChoice options). The names are for the page to draw as text; danger and
+// focusCancel make Enter cancel (#425: ending an agent is not undoable, the Cancel button has focus). confirmLabel is the confirm button's
+// word: "End and start" when a start follows, "End sessions" for the dropped-guard button, which only ends them.
+function spawnEndConfirm(sessions, confirmLabel) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const n = list.length;
+  return {
+    title: "End " + n + (n === 1 ? " session?" : " sessions?"),
+    body: "Their agents stop now; files in their workspaces are not touched.",
+    names: list.map((s) => String((s && (s.name || s.id)) || "")),
+    confirmLabel: confirmLabel || "End and start",
+    danger: true,
+    focusCancel: true,
+  };
+}
+
+// spawnNextRun(ctl, deps): what pressing the control does. One at a time: a press while one runs, or while a start is in flight
+// (deps.inFlight), does nothing, so Try again never sends two starts. deps: ask(opts) -> outcome, kill(ids), resubmit(), setupImage(),
+// openFolders(), report(), copy(text). End sessions confirms once, ends the list (an id that is gone already, a 404, costs nothing:
+// the rest still end), then starts again once: the server checks everything again and says so if it still refuses.
+let spawnNextBusy = false;
+async function spawnNextRun(ctl, deps) {
+  if (!ctl || spawnNextBusy || (deps.inFlight && deps.inFlight())) return false;
+  spawnNextBusy = true;
+  try {
+    switch (ctl.act) {
+      case "retry": deps.resubmit(); return true;
+      case "end_sessions": {
+        const opts = spawnEndConfirm(ctl.sessions);
+        if ((await deps.ask(opts)) !== "confirm") return false;
+        try { await deps.kill(ctl.sessions.map((s) => s.id)); } catch (_) { /* the start below asks the server again */ }
+        deps.resubmit();
+        return true;
+      }
+      case "setup_image": await deps.setupImage(); return true;
+      case "vm_folders": await deps.openFolders(); return true;
+      case "report": await deps.report(); return true;
+      case "copy": deps.copy(ctl.command); return true;
+      default: return false;
+    }
+  } finally { spawnNextBusy = false; }
 }
 
 // The box_owned refusal's server text carries a path and talks about host tools; the page says it in plain words.
@@ -501,15 +611,24 @@ function spawnInputRefusalLine(code, message) {
 }
 
 // The M9.9 sentence, after the folder's path (the path itself is drawn as code).
-const SPAWN_NOT_SHARED_TAIL = " is not shared with the box VM, so a box can’t use it.";
+// The words before it are the one source's (vmfolders.js vmNotSharedText, #424); vmfolders.js loads after this file, so it is read at call time.
+const SPAWN_NOT_SHARED_TAIL = ", so a box can’t use it.";
 const SPAWN_VM_SEES_HELP = "The list offers only folders the box VM can see.";
+
+// spawnVMWords: vmfolders.js's vmNotSharedText (the one source, #424). It loads after this file, so it is read at call time; a page where
+// it did not load (or a test without it, which has no require either) still gets the plain sentence instead of a throw.
+function spawnVMWords(path, state) {
+  if (typeof vmNotSharedText === "function") return vmNotSharedText(path, state);
+  if (typeof exports === "object" && exports !== null) return require("./vmfolders.js").vmNotSharedText(path, state);
+  return String(path == null ? "" : path) + " is not shared with the box VM";
+}
 
 // spawnNotSharedLine(body): the field error for a not_shared refusal body ({error, path, pending, read_only}). The plain case is
 // the M9.9 sentence built from the path; a folder that is only pending, or shared read-only, gets the server's own sentence.
 function spawnNotSharedLine(body) {
   const b = body || {};
   if ((b.pending === true || b.read_only === true) && b.error) return String(b.error);
-  return String(b.path || "") + SPAWN_NOT_SHARED_TAIL;
+  return spawnVMWords(String(b.path || ""), "not_shared") + SPAWN_NOT_SHARED_TAIL;
 }
 
 // vmShareFilter(view): the picker's folder filter on a Mac, from GET /api/vm-folders. Returns null (no filtering; the server still
@@ -559,7 +678,7 @@ function spawnProgressText(seconds, runtime) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, SPAWN_BOX_OWNED_LINE, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
+    spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, spawnRefusedFailed, spawnFailedLine, spawnNextControl, spawnNextKind, spawnRestartRefusalLine, spawnEndConfirm, spawnNextRun, SPAWN_SECCOMP_DOC, SPAWN_BOX_OWNED_LINE, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, spawnVMWords, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
     SPAWN_NOT_SHARED_TAIL, SPAWN_VM_SEES_HELP, BYPASS_OPTION_KEY, isClaudeBinName, promptFieldVisible, repliesFieldVisible, bypassWarningShown,
     runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel, spawnFootHint,
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,

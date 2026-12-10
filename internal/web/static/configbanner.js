@@ -15,6 +15,7 @@ const CONFIG_BANNER_POLL_MS = 60000;
 const CONFIG_BANNER_NAMES = 8;
 const CONFIG_BANNER_BODY = "These settings apply after a restart. Agent sessions keep running across it.";
 const CONFIG_BANNER_HAND = "Stop the running culibox serve and start it again.";
+const CONFIG_BANNER_RESTART_LABEL = "Restart: ";
 
 let configBannerTimer = null;
 let configBannerState = null;
@@ -57,11 +58,17 @@ function configBannerRestartLine(model) {
     const cmd = document.createElement("code");
     cmd.className = "cfg-cmd";
     cmd.textContent = model.restart;
-    line.append(document.createTextNode("Restart: "), cmd);
+    line.append(document.createTextNode(CONFIG_BANNER_RESTART_LABEL), cmd);
   } else {
     line.textContent = CONFIG_BANNER_HAND;
   }
   return line;
+}
+
+// configBannerRestartText(restart): the same line as one string, for a place that shows the words and not the banner (a refused
+// start that needs a restart, #425): "Restart: <command>", or the hand-run sentence when there is no command.
+function configBannerRestartText(restart) {
+  return typeof restart === "string" && restart !== "" ? CONFIG_BANNER_RESTART_LABEL + restart : CONFIG_BANNER_HAND;
 }
 
 // configBannerCopy(model): the Copy button for the restart command, or null when there is none to copy.
@@ -185,5 +192,5 @@ function configBannerStart() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { configBannerModel, paintConfigBanner, configBannerStart };
+  module.exports = { configBannerModel, configBannerRestartText, paintConfigBanner, configBannerStart };
 }

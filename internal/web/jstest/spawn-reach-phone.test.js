@@ -445,7 +445,7 @@ test("renderSpawnReach on Box · clone with a git repo checked and no copy yet p
 test("setSpawnWsCheck repaints the reach box from the check answer (C-L4), through renderSpawnReach only", () => {
   const seen = [];
   const ctx = vm.createContext({
-    spawnWsCheck: null, renderTierPick() {}, paintSpawnAcctHint() {}, paintSpawnWsCheck() {}, updateTierExplain() {}, syncSpawnGate() {},
+    spawnWsCheck: null, renderTierPick() {}, paintSpawnAcctHint() {}, paintSpawnWsCheck() {}, paintRuntimeWarn() {}, updateTierExplain() {}, syncSpawnGate() {},
     renderSpawnReach: () => seen.push(ctx.spawnWsCheck),
     syncSpawnPreview: () => seen.push("whole preview"),
   });

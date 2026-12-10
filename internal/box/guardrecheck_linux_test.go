@@ -74,6 +74,7 @@ func TestAGuardRefusedBoxThatStillCannotBeRemovedRefusesTheSpawn(t *testing.T) {
 	if !errors.Is(err, ErrBoxUnavailable) || !strings.Contains(err.Error(), "could not be removed") {
 		t.Fatalf("err = %v, want the spawn refused because the box could not be removed", err)
 	}
+	wantNext(t, err, NextRetry, "")
 	if f.runs() != 1 {
 		t.Fatalf("runs = %d, want the refused box not reused and no new one created over it", f.runs())
 	}

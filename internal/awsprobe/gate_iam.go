@@ -267,3 +267,15 @@ func (g iamGate) Simulate(ctx context.Context, roleARN string, actions []string)
 	}
 	return out, nil
 }
+
+// SourceCallerARN is who the host profile is: sts:GetCallerIdentity with the credentials the profile resolves to, the
+// same load (awshost.ProfileLoadOpts) the broker's mint makes for that profile. It is the identity a role's trust
+// policy has to name when an assume is denied (#425). The caller bounds it with ctx; an error says only that the
+// identity is unknown.
+func SourceCallerARN(ctx context.Context, sourceProfile, region string) (string, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awshost.ProfileLoadOpts(sourceProfile, region)...)
+	if err != nil {
+		return "", fmt.Errorf("load AWS config for the signer: %w", err)
+	}
+	return iamGate{sts: sts.NewFromConfig(cfg)}.CallerARN(ctx)
+}

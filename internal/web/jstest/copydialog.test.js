@@ -7,7 +7,7 @@ const {
   copyDialogModel, cdEstimateBody, cdMergeFree, cdChangesLine, cdRefusalFromCheck, cdSavedDoc, cdIsInplaceHistory, cdSaveWithAck, cdSaveWithAcks, cdIsMergeHomeAck, cdMergeHomeDialog, cdSizeLine,
   cdVMLine, cdKeepsProfile, pfNewName, cdNewProfileDir, cdNewProfileDoc, cdNewProfileLine, cdAlreadyLine, cdAlreadyLead,
   cdStartPlan, cdNeedsDialog, cdRollbackOK, cdTilde, cdQuietStart,
-  CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
+  CD_NOT_SEE, CD_LFS, CD_NO_DISK, CD_HOME, CD_HOME_UNKNOWN, CD_WORKTREE_PICK, CD_ACK_LABEL, CD_BODY, CD_NAME_MAX,
 } = require("../static/copydialog.js");
 
 const MB = 1 << 20;
@@ -41,6 +41,45 @@ test("a linked worktree: the refusal text, no conversion, Host only", () => {
   assert.deepStrictEqual(m.lines, ["this folder is a linked git worktree"]);
 });
 
+test("a linked worktree with the main repo found: the reason, and the main repo as the folder to use (New session only)", () => {
+  const wt = { ...refusal, repo: "/home/u/repo-wt", worktree: true, error: "this folder is a linked git worktree", main_repo: "/home/u/repo" };
+  const m = copyDialogModel(wt, est, plain, { home, folderOk: true });
+  assert.strictEqual(m.folderStep, "main");
+  assert.strictEqual(m.mainRepo, "/home/u/repo");
+  assert.deepStrictEqual(m.lines, ["this folder is a linked git worktree"], "no second sentence: the button says it");
+  assert.strictEqual(m.canConvert, false);
+  // Restart has no folder to change: the text as before, no step.
+  const r = copyDialogModel(wt, est, plain, { home });
+  assert.strictEqual(r.folderStep, "");
+  assert.strictEqual(r.mainRepo, "");
+  assert.deepStrictEqual(r.lines, ["this folder is a linked git worktree"]);
+});
+
+test("a linked worktree whose main repo the server did not find: say which folder to pick, and offer to choose one", () => {
+  const wt = { ...refusal, worktree: true, error: "this folder is a linked git worktree" };
+  const m = copyDialogModel(wt, est, plain, { home, folderOk: true });
+  assert.strictEqual(m.folderStep, "choose");
+  assert.strictEqual(m.mainRepo, "");
+  assert.deepStrictEqual(m.lines, ["this folder is a linked git worktree", CD_WORKTREE_PICK]);
+  assert.strictEqual(CD_WORKTREE_PICK, "Pick the folder that holds the repo's .git directory.");
+  assert.deepStrictEqual(copyDialogModel(wt, est, plain, { home }).lines, ["this folder is a linked git worktree"], "Restart: no step");
+  // A main_repo that is not a path (or is the worktree itself) is not offered.
+  for (const bad of ["", null, 5, "relative/x", wt.repo]) {
+    assert.strictEqual(copyDialogModel({ ...wt, main_repo: bad }, est, plain, { home, folderOk: true }).folderStep, "choose", String(bad));
+  }
+});
+
+test("a folder in the home repo: the new sentence, and a way to choose another folder (New session only); an unknown verdict adds none", () => {
+  const h = { ...refusal, git_home: true, inside: true };
+  assert.strictEqual(copyDialogModel(h, est, plain, { home, folderOk: true }).folderStep, "choose");
+  assert.strictEqual(copyDialogModel(h, est, plain, { home }).folderStep, "");
+  assert.deepStrictEqual(copyDialogModel(h, est, plain, { home, folderOk: true }).lines, [CD_HOME]);
+  const old = { ...refusal };
+  delete old.git_home;
+  assert.strictEqual(copyDialogModel(old, est, plain, { home, folderOk: true }).folderStep, "");
+  assert.strictEqual(copyDialogModel(refusal, est, plain, { home, folderOk: true }).folderStep, "", "a copyable repo has no step");
+});
+
 test("LFS from the refusal or from the estimate adds the pointer-file line", () => {
   assert.ok(copyDialogModel({ ...refusal, lfs: true }, est, plain, { home }).lines.includes(CD_LFS));
   assert.ok(copyDialogModel(refusal, { ...est, lfs: true }, plain, { home }).lines.includes(CD_LFS));
@@ -60,7 +99,7 @@ test("the server's git_home verdict decides: a home repo is never converted, wha
   assert.strictEqual(m.canConvert, false);
   assert.strictEqual(m.hostOnly, true);
   assert.deepStrictEqual(m.lines, [CD_HOME]);
-  assert.strictEqual(CD_HOME, "This folder is inside the git repo at your home directory. Pick Host, or move the folder out of that repo.");
+  assert.strictEqual(CD_HOME, "A folder inside the git repo at your home directory cannot be copied. Pick a project folder with its own git repo.");
   // The same with a home the page has not loaded (or a symlinked one): the page's own comparison is not consulted.
   assert.strictEqual(copyDialogModel({ ...refusal, git_home: true }, est, plain, { home: "" }).canConvert, false);
   assert.strictEqual(copyDialogModel({ ...refusal, git_home: true, repo: "/elsewhere/real-home" }, est, plain, { home }).canConvert, false);
@@ -247,6 +286,8 @@ test("cdRefusalFromCheck: a workspace check of a git folder as the refusal the d
   const chk = { git_repo: "/home/u/repo", git_worktree: true, git_inside: true, git_home: false, suggested: "/home/u/box-clones/claude" };
   assert.deepStrictEqual(cdRefusalFromCheck(chk), { error: "", code: "needs_copy", repo: "/home/u/repo", suggested: "/home/u/box-clones/claude", worktree: true, inside: true, lfs: false, git_home: false });
   assert.strictEqual(cdRefusalFromCheck({ ...chk, git_home: true }).git_home, true);
+  assert.strictEqual(cdRefusalFromCheck({ ...chk, main_repo: "/home/u/main" }).main_repo, "/home/u/main", "the check's main_repo (#425)");
+  assert.ok(!("main_repo" in cdRefusalFromCheck({ ...chk, main_repo: 7 })), "a main_repo that is not a string is dropped");
   // An older server's check has neither: no suggestion, and no home verdict, so the model will not convert.
   const old = cdRefusalFromCheck({ git_repo: "/home/u/repo" });
   assert.strictEqual(old.suggested, "");
@@ -575,6 +616,10 @@ function cdPage(over) {
   const calls = []; // every api request: {path, body, signal, resolve, reject}
   const asks = []; // every askDialog: {opts, resolve}
   const timers = []; // every setTimeout: {fn, ms, cleared}
+  const opened = []; // every openSafetyHome call
+  const closed = []; // every outcome the ask dialog was closed with
+  // close() answers like a <dialog>: not open any more, and the "close" event fires as a LATER task (what a link in the ask waits for).
+  els["ask-modal"].close = (v) => { closed.push(v); els["ask-modal"].open = false; setImmediate(() => els["ask-modal"].dispatchEvent({ type: "close" })); };
   const box = {
     console, document: doc, window: { shellProfile: "" }, AbortController,
     humanBytes: (n) => n + " B",
@@ -595,11 +640,14 @@ function cdPage(over) {
   vm.runInContext(fs.readFileSync(path.join(STATIC, "docslinks.js"), "utf8"), ctx);
   vm.runInContext(fs.readFileSync(path.join(STATIC, "tierpick.js"), "utf8"), ctx); // loads before copydialog.js: tierLeaves (#387)
   vm.runInContext(fs.readFileSync(path.join(STATIC, "copydialog.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "vmfolders.js"), "utf8"), ctx); // the box VM sentence and the Share link (#424)
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "safetyhome.js"), "utf8"), ctx);
+  ctx.openSafetyHome = async (...a) => { opened.push(a); return true; }; // after the load: the script declares the real one
   // fire: the pending, uncleared timers of `ms` (the 400 ms edit debounce), as if that time had passed.
   const fire = (ms) => timers.filter((t) => !t.cleared && t.ms === ms).forEach((t) => { t.cleared = true; t.fn(); });
   const settle = () => new Promise((r) => setImmediate(r));
   const edit = (v) => { els["ask-input"].value = v; els["ask-input"].dispatchEvent({ type: "input" }); };
-  return { box, ctx, els, calls, asks, fire, settle, edit };
+  return { box, ctx, els, calls, asks, fire, settle, edit, opened, closed };
 }
 
 test("the dialog measures the repo once, then asks only for the free space on a location edit, aborting the request still out", async () => {
@@ -808,6 +856,139 @@ test("the dialog shows the box VM line under the size as soon as the estimate sa
   await pg.settle();
   assert.ok(!Array.from(lines.children).map((n) => n.textContent).includes(VM_NOT_SHARED));
   assert.strictEqual(pg.els["ask-ok"].disabled, false);
+  pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await done;
+});
+
+// #424: the VM line carries "Share this folder…" (a Mac only) right under it. In New session the spawn draft is kept first (beforeShare);
+// in Restart the dialog just closes (outcome "cancel": it ends and deletes nothing) and the home opens.
+async function vmLineDialog(o, vmAnswer, on) {
+  const pg = cdPage(on === false ? {} : { vmFoldersOn: true });
+  const done = pg.box.copyDialogAsk(refusal, Object.assign({ profile: plain, profileName: "claude", home }, o));
+  pg.els["ask-modal"].open = true; // the ask is showing: its link closes it and waits for the close event
+  const lines = pg.asks[0].opts.extra.find((n) => n.className === "cd-lines");
+  pg.calls[0].resolve({ ...est, vm: vmAnswer });
+  await pg.settle();
+  return { pg, lines, done };
+}
+const shareBtns = (lines) => Array.from(lines.children).filter((n) => n.tag === "button");
+
+test("the box VM line gets a Share this folder… link under it: add card for a refused folder, no card for a pending one", async () => {
+  for (const [state, want] of [["not_shared", { path: "~/box-clones", mode: "rw" }], ["pending", { path: "" }]]) {
+    const { pg, lines, done } = await vmLineDialog({}, { ok: false, state, folder: "~/box-clones" });
+    const kids = Array.from(lines.children);
+    const btns = shareBtns(lines);
+    assert.strictEqual(btns.length, 1, state);
+    assert.strictEqual(btns[0].textContent, "Share this folder…");
+    assert.strictEqual(kids.indexOf(btns[0]), kids.findIndex((n) => /box VM/.test(n.textContent) && n.tag === "p") + 1, state + ": right under the sentence");
+    btns[0].onclick({});
+    await pg.settle();
+    assert.deepStrictEqual(pg.closed, ["cancel"], state + ": the ask closes as cancel");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(pg.opened)), [["vmfolder", Object.assign({}, want, { from: "" })]], state);
+    pg.asks[0].resolve({ outcome: "cancel", value: "" });
+    await done;
+  }
+});
+
+// #424 host review: a read-only VM folder's line says to pick a location outside it; a button there would open an add card that
+// switches the user's read-only share to read & write. The sentence stays, with no button, in New session and in Restart.
+test("the box VM line for a read-only folder has no Share this folder… button, only its sentence", async () => {
+  for (const o of [{}, { beforeShare: () => {} }]) {
+    const { pg, lines, done } = await vmLineDialog(o, { ok: false, state: "read_only", folder: "~/code" });
+    assert.strictEqual(shareBtns(lines).length, 0, "no button");
+    assert.ok(Array.from(lines.children).some((n) => n.tag === "p" && n.textContent === cdVMLine({ ok: false, state: "read_only", folder: "~/code" })), "the sentence stays");
+    pg.asks[0].resolve({ outcome: "cancel", value: "" });
+    await done;
+  }
+});
+
+test("New session's copy dialog keeps the spawn draft before the link opens the home; Restart's has no such step", async () => {
+  const order = [];
+  const { pg, lines, done } = await vmLineDialog({ beforeShare: () => order.push("draft") }, { ok: false, state: "not_shared", folder: "~/a" });
+  pg.ctx.openSafetyHome = async (...a) => { order.push("home:" + a[1].from); return true; };
+  const real = pg.els["ask-modal"].close;
+  pg.els["ask-modal"].close = (v) => { order.push("close:" + v); real(v); };
+  shareBtns(lines)[0].onclick({});
+  assert.deepStrictEqual(order, ["draft", "close:cancel"], "the home waits for the dialog's close event");
+  await pg.settle();
+  await pg.settle();
+  assert.deepStrictEqual(order, ["draft", "close:cancel", "home:spawn"], "draft first, then the dialog closes, then the home; from names New session");
+  pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await done;
+});
+
+test("the box VM link: no button off a Mac, none when the VM can use the folder; a path with markup is text", async () => {
+  const off = await vmLineDialog({}, { ok: false, state: "not_shared", folder: "~/a" }, false);
+  assert.strictEqual(shareBtns(off.lines).length, 0);
+  assert.ok(Array.from(off.lines.children).some((n) => /is not shared with the box VM/.test(n.textContent)), "the sentence stays");
+  off.pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await off.done;
+  const ok = await vmLineDialog({}, { ok: true });
+  assert.strictEqual(shareBtns(ok.lines).length, 0);
+  ok.pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await ok.done;
+  const hostile = await vmLineDialog({}, { ok: false, state: "not_shared", folder: "/a/<img src=x onerror=1>" });
+  const p = Array.from(hostile.lines.children).find((n) => /is not shared/.test(n.textContent));
+  assert.ok(p.textContent.startsWith("/a/<img src=x onerror=1> is not shared with the box VM"));
+  assert.ok(Array.from(hostile.lines.children).every((n) => n.tag === "p" || n.tag === "button"), "no element made from the path");
+  hostile.pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  await hostile.done;
+});
+
+test("the VM sentences all start with vmNotSharedText (the one source)", () => {
+  const { vmNotSharedText } = require("../static/vmfolders.js");
+  for (const state of ["not_shared", "pending", "read_only"]) {
+    assert.ok(cdVMLine({ ok: false, state, folder: "/a/<b>" }).startsWith(vmNotSharedText("/a/<b>", state)), state);
+  }
+});
+
+// --- the private-copy dialog's way forward (#425) -------------------------------------------------------------------------------
+function stepButtons(pg) {
+  return pg.asks[0].opts.extra.flatMap((n) => [n, ...cdAll(n)]).filter((n) => (n.tagName || n.tag) === "button");
+}
+const wtRefusal = { ...refusal, repo: "/home/u/repo-wt", worktree: true, error: "this folder is a linked git worktree", main_repo: "/home/u/repo" };
+
+test("a worktree with its main repo: a Use the main repo <path> button; pressing it closes the dialog and answers main with that path", async () => {
+  const pg = cdPage();
+  pg.els["ask-cancel"].onclick = () => pg.asks[0].resolve({ outcome: "cancel", value: "" });
+  const done = pg.box.copyDialogAsk(wtRefusal, { profile: plain, profileName: "claude", home, folderOk: true, hostOk: true });
+  assert.strictEqual(pg.calls.length, 0, "nothing to measure for a worktree");
+  const b = stepButtons(pg);
+  assert.deepStrictEqual(Array.from(b, (x) => x.textContent), ["Use the main repo /home/u/repo"]);
+  assert.strictEqual(pg.asks[0].opts.confirmLabel, "Use Host", "Host stays as the alternative");
+  b[0].dispatchEvent({ type: "click" });
+  const got = await done;
+  assert.deepStrictEqual([got.outcome, got.dir], ["main", "/home/u/repo"]);
+});
+
+test("a worktree without main_repo, or a home repo: the sentence and a Choose another folder button; pressing it answers choose", async () => {
+  for (const r of [{ ...wtRefusal, main_repo: undefined }, { ...refusal, git_home: true, inside: true }]) {
+    const pg = cdPage();
+    pg.els["ask-cancel"].onclick = () => pg.asks[0].resolve({ outcome: "cancel", value: "" });
+    const done = pg.box.copyDialogAsk(r, { profile: plain, profileName: "claude", home, folderOk: true });
+    const b = stepButtons(pg);
+    assert.deepStrictEqual(Array.from(b, (x) => x.textContent), ["Choose another folder"]);
+    b[0].dispatchEvent({ type: "click" });
+    assert.strictEqual((await done).outcome, "choose");
+  }
+});
+
+test("Restart (no folderOk): no step button, whatever the refusal carries, and a close is only a cancel", async () => {
+  for (const r of [wtRefusal, { ...refusal, git_home: true }]) {
+    const pg = cdPage();
+    const done = pg.box.copyDialogAsk(r, { profile: plain, profileName: "claude", home });
+    assert.strictEqual(stepButtons(pg).length, 0);
+    pg.asks[0].resolve({ outcome: "cancel", value: "" });
+    assert.strictEqual((await done).outcome, "cancel");
+  }
+});
+
+test("the main repo's path is text, never markup", async () => {
+  const pg = cdPage();
+  const done = pg.box.copyDialogAsk({ ...wtRefusal, main_repo: "/a/<img src=x onerror=1>" }, { profile: plain, profileName: "claude", home, folderOk: true });
+  const b = stepButtons(pg);
+  assert.strictEqual(b[0].textContent, "Use the main repo /a/<img src=x onerror=1>");
+  assert.ok(pg.asks[0].opts.extra.flatMap((n) => [n, ...cdAll(n)]).every((n) => !n.tag || ["div", "p", "button", "span", "a", "label"].includes(n.tag)), "no element made from the path");
   pg.asks[0].resolve({ outcome: "cancel", value: "" });
   await done;
 });

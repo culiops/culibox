@@ -3137,6 +3137,66 @@ test("T7 Trust missing: the desktop names the permission set and the principal; 
   assert.ok(!ph.opts.host.textContent.includes("sso_permission_sets"));
 });
 
+test("#425 Trust missing: both widths get Copy request for the admin, with the role ARN and the right principal", async () => {
+  const REQ = (who) => "Please let " + who + " assume\nthe role " + ROLE_ACCT + "agentbox-agent for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
+    "sts:SetSourceIdentity for that principal, and that principal needs permission to call sts:AssumeRole on the role. CuliBox does not need write access through this role.";
+  const sso = "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*";
+  const SIGNER = "arn:aws:sts::210987654321:assumed-role/AWSReservedSSO_AdministratorAccess_0123456789abcdef/ana";
+  const askBtn = (host) => host.querySelectorAll("button").filter((b) => b.textContent === "Copy request for the admin");
+  for (const asPage of [true, false]) {
+    const w = await findRolesPage(asPage);
+    const copied = [];
+    w.p.box.copyText = (t, done) => { copied.push(t); done(true); };
+    w.row.assume = "denied";
+    vmEval(w.p, "awsPaintRes(awsFlow.rows[0])");
+    assert.strictEqual(askBtn(w.opts.host).length, 1, "one button, asPage=" + asPage);
+    askBtn(w.opts.host)[0].onclick();
+    assert.deepStrictEqual(copied, [REQ(asPage ? sso : "the identity of AWS profile corp")], "no signer_arn: pattern on the desktop, profile on the phone");
+    w.row.signerArn = SIGNER;
+    vmEval(w.p, "awsPaintRes(awsFlow.rows[0])");
+    assert.strictEqual(askBtn(w.opts.host).length, 1);
+    askBtn(w.opts.host)[0].onclick();
+    assert.strictEqual(copied[1], REQ(sso), "the server's SSO session reads as the permission-set pattern, on both widths");
+    if (!asPage) {
+      assert.ok(w.opts.host.textContent.includes(vmEval(w.p, "CRED_TRUST_HELP")), "the phone keeps today's sentence");
+      assert.ok(!w.opts.host.textContent.includes("sso_permission_sets"));
+    } else {
+      assert.ok(w.opts.host.textContent.includes('add "AdministratorAccess" to sso_permission_sets'), "the permission-set sentence stays");
+    }
+  }
+});
+
+test("#425 Trust missing: a copy that fails says Could not copy on the button", async () => {
+  const w = await findRolesPage(true);
+  w.p.box.copyText = (_t, done) => done(false);
+  w.row.assume = "denied";
+  vmEval(w.p, "awsPaintRes(awsFlow.rows[0])");
+  const btn = () => w.opts.host.querySelectorAll("button").find((b) => b.textContent === "Copy request for the admin" || b.textContent === "Could not copy" || b.textContent === "Request copied");
+  btn().onclick();
+  assert.strictEqual(btn().textContent, "Could not copy");
+  w.p.box.copyText = (_t, done) => done(true);
+  btn().onclick();
+  assert.strictEqual(btn().textContent, "Request copied");
+});
+
+test("#425 Trust missing: the check answer's signer_arn reaches the row; other verdicts draw no request button", async () => {
+  const w = await findRolesPage(true);
+  w.p.box.reply = (path) => (path === "/api/credentials/aws/check" ? { assume: "denied", reason: "assume_denied", signer_arn: "arn:aws:sts::210987654321:assumed-role/X/ana" } : {});
+  await vmEval(w.p, "awsCheckRow(awsFlow.rows[0])");
+  await settle();
+  assert.strictEqual(vmEval(w.p, "awsFlow.rows[0].signerArn"), "arn:aws:sts::210987654321:assumed-role/X/ana");
+  const n = () => w.opts.host.querySelectorAll("button").filter((b) => b.textContent === "Copy request for the admin").length;
+  assert.strictEqual(n(), 1);
+  w.p.box.reply = (path) => (path === "/api/credentials/aws/check" ? { assume: "ok", verdict: "none_found" } : {});
+  await vmEval(w.p, "awsCheckRow(awsFlow.rows[0])");
+  await settle();
+  assert.strictEqual(vmEval(w.p, "awsFlow.rows[0].signerArn"), "", "a new answer clears the old signer");
+  assert.strictEqual(n(), 0);
+  w.row.assume = "sso_expired";
+  vmEval(w.p, "awsPaintRes(awsFlow.rows[0])");
+  assert.strictEqual(n(), 0);
+});
+
 test("the roles note's agent-role link carries the app's link class", async () => {
   const p = page({ tab: true });
   const { opts } = hostOpts();

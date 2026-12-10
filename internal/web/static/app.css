@@ -303,6 +303,15 @@
     .spawn-unlock[hidden] { display: none; }
     .spawn-notshared { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; min-width: 0; }
     .spawn-notshared[hidden] { display: none; }
+    /* #425: the control after a refused start's line. Heavier than the kit's .btn (0,1,0), which app.css loads before; the label may wrap. */
+    #spawn-err .spawn-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+    #spawn-err .spawn-next .btn { white-space: normal; text-align: left; justify-content: flex-start; max-width: 100%; text-decoration: none; }
+    /* #425: the private-copy dialog's way forward (Use the main repo <path>, Choose another folder). Heavier than the kit's .btn (0,1,0), which
+       app.css loads before; the path may be long, so the label wraps. No height: the kit's (the phone's tap floor) stays. */
+    #ask-modal .cd-step { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    #ask-modal .cd-step .btn { white-space: normal; text-align: left; justify-content: flex-start; max-width: 100%; overflow-wrap: anywhere; }
+    /* The End sessions confirm's list: names as text, wrapped, scrolling when long. */
+    #ask-modal .spawn-end-list { margin: 8px 0 0; padding: 0 0 0 20px; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; font-size: 13px; }
     .spawn-ns-line { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
     .spawn-owned { margin-top: 6px; color: var(--danger); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
     .spawn-owned[hidden] { display: none; }
@@ -1292,6 +1301,9 @@
     #ask-modal.info .ask-actions { flex: none; }
     #ask-modal.info #ask-cancel { display: none; }
     #ask-modal #ask-input { width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border); padding: 6px 8px; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+    /* Use in a project… (#428): the project <select>, one tap tall at least, full width. */
+    #ask-modal .vmf-pick-label { display: block; margin: 12px 0 6px; font-size: 12px; color: var(--muted); }
+    #ask-modal .vmf-pick { display: block; width: 100%; box-sizing: border-box; min-height: var(--tap); background: var(--bg); color: var(--fg); border: 1px solid var(--border); padding: 6px 8px; font-size: 13px; }
     .ask-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
     /* The footer's "Esc to cancel" is a desktop line (desktop.css shows it); the phone has no Esc. */
     #ask-hint { display: none; }
@@ -1594,8 +1606,13 @@
     #pf-nothome .pf-nh-fix { font-family: var(--font-mono, monospace); font-size: 11.5px; }
     #pf-nothome .pf-nh-why { color: var(--fg); }
     #pf-nothome .pf-nh-detail { color: var(--muted); }
-    /* "N files flagged for your review" (#346), a link into the review panel; added on the desktop only. */
-    #pf-nothome .pf-flagged { align-self: flex-start; padding: 0; background: none; border: 0; cursor: pointer; color: var(--warn-fg); text-align: left; font: inherit; }
+    #pf-nothome .pf-nh-bring { border-left: 0; background: none; padding: 0; }
+    #pf-nothome .pf-nh-act { align-self: flex-start; }
+    #pf-nothome .pf-nh-own { align-self: flex-start; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+    /* The merge row's Review (#424), a kit ghost button on its own line under the refusal. */
+    #pf-nothome .pf-nh-home { align-self: flex-start; margin-top: 4px; }
+    /* "N files flagged for your review" (#346), a link into the review panel, drawn at every width; it wraps (a long count must not overflow 390 px). */
+    #pf-nothome .pf-flagged { align-self: flex-start; padding: 0; background: none; border: 0; cursor: pointer; color: var(--warn-fg); text-align: left; font: inherit; white-space: normal; justify-content: flex-start; min-height: 0; }
     #pf-nothome .pf-flagged:hover { text-decoration: underline; }
     .pf-autoreturn { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; text-transform: none; letter-spacing: 0; }
     /* The merge switch (#370) while automatic return is off: the label dims with its box, as the profile page's form does. */
@@ -3033,6 +3050,7 @@
       #settings-modal:not(.as-page) #vmfolders .vmf-opt.is-on { background: var(--sel-soft); border-color: var(--accent); }
       #settings-modal:not(.as-page) #vmfolders .vmf-opt > input { grid-row: 1 / span 2; margin: 3px 0 0; }
       #settings-modal:not(.as-page) #vmfolders .vmf-opt-d { grid-column: 2; }
+      #settings-modal:not(.as-page) #vmfolders .vmf-twosteps { margin: 0; }
       #settings-modal:not(.as-page) #vmfolders .vmf-add-foot { display: flex; flex-direction: column; gap: 8px; }
       #settings-modal:not(.as-page) #vmfolders .vmf-add-foot .btn { width: 100%; }
       #settings-modal:not(.as-page) #vmfolders .vmf-add-foot .vmf-hint { order: -1; }
@@ -3162,3 +3180,23 @@
     #desk-modal #desk-path-row[hidden], #desk-modal #desk-progress[hidden] { display: none; }
     #desk-modal #desk-path { width: 100%; }
     #desk-modal #desk-progress { margin: 0 0 8px; }
+    /* The "→ home" link every safety state shows (safetyhome.js, #424): a kit ghost button that keeps its size beside the line it answers. */
+    .safety-home { flex: none; }
+    /* "Share this folder…" under a sentence about a folder the box VM cannot see (vmfolders.js vmShareLink, #424): the kit's centred, no-wrap
+       button on its own line, as wide as its word, left-aligned, wrapping when the column is narrow. app.css loads before kit.css, so the selector is
+       `.btn.vm-share-link` (0,2,0): a lone `.vm-share-link` would lose to kit.css `.btn` at the same weight. The phone's --h-sm is already the tap floor. */
+    .btn.vm-share-link { display: flex; width: fit-content; max-width: 100%; margin-top: 4px; justify-content: flex-start; text-align: left; white-space: normal; }
+    #runtime-warn .btn.vm-share-link { margin-top: 0; }
+    /* A readable path the box VM cannot see (vmfolders.js vmrpMount, #428): under the desktop Folder row's field and under the phone's readable paths box, one
+       line per path: the sentence in the warning colour, then the Share this folder… button above (its own rule). Empty, the host takes no room. */
+    .vmrp-lines:empty { display: none; }
+    .vmrp-line { margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--warn-fg); overflow-wrap: anywhere; }
+    .vmrp-line + .vmrp-line { margin-top: 10px; }
+    /* Its link (Share this folder… / Open VM folders): the kit's ghost button is muted and indented 8px, and sat flush above the next row. It reads as the other
+       inline links do (the accent), starts where its sentence starts and leaves a gap below. `.vmrp-lines .btn.vm-share-link` is (0,3,0): it must beat the kit's
+       `.btn-sm` padding and `.btn-ghost` colour (0,1,0 and 0,2,0 on hover), which load after this file. */
+    .vmrp-lines .btn.vm-share-link { color: var(--accent); padding: 0; margin-bottom: 8px; }
+    .vmrp-lines .btn.vm-share-link:hover { color: var(--fg); }
+    /* The rail row's link (steerrail.js kvRow, "Open Access", #424): the last block inside the row's value, right-aligned like it, so the row keeps the label
+       beside the value. `.kv .v .btn.kv-home` is (0,4,0): the kit's .btn / .btn-sm (0,1,0, loaded after this file) set display, centring, no-wrap and min-height. */
+    .kv .v .btn.kv-home { display: flex; margin-left: auto; justify-content: flex-end; height: auto; min-height: 0; padding: 0; border: 0; text-align: right; white-space: normal; }

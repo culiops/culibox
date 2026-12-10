@@ -373,9 +373,72 @@ test("dropsRow(s, {skipCoded}): leaves out the mcp rows that carry a reason code
   const stdio = drop("mcp", "local-stdio", "command x does not exist inside the box image");
   const s = { bundle_drops: [coded, stdio, { kind: "settings", name: "env", reason: "r2", code: "x" }] };
   assert.strictEqual(dropsRow(s, { skipCoded: true }).v, "local-stdio \u2014 command x does not exist inside the box image; env \u2014 r2", "only kind mcp with a code is skipped");
-  assert.strictEqual(dropsRow(s).v, "kb \u2014 r1; local-stdio \u2014 command x does not exist inside the box image; env \u2014 r2");
+  assert.strictEqual(dropsRow(s).v, "kb \u2014 mcp.example-kb.com is not allowed; local-stdio \u2014 command x does not exist inside the box image; env \u2014 r2");
   assert.strictEqual(dropsRow({ bundle_drops: [coded] }, { skipCoded: true }), null, "nothing left after the skip: no row");
-  assert.strictEqual(dropsRow({ bundle_drops: [coded] }, {}).v, "kb \u2014 r1");
+  assert.strictEqual(dropsRow({ bundle_drops: [coded] }, {}).v, "kb \u2014 mcp.example-kb.com is not allowed");
+});
+
+// #424: a left-out MCP server's line is the Access tab's own words (accessmodel.js mcpLineText), and the row ends with a link to that tab.
+test("dropsRow: each coded mcp line reads as mcpLineText does, and the row carries the Open Access link with the session id (#424)", () => {
+  const { mcpLineText } = require("../static/accessmodel.js");
+  const mk = (code, extra) => Object.assign({ kind: "mcp", name: "kb", reason: "old reason words", host: "mcp.example-kb.com", code }, extra);
+  const drops = [mk("not_allowed"), mk("http", { name: "web" }), mk("port", { name: "p", port: 8443 }), mk("local", { name: "loc", host: "10.0.0.1" }), mk("bad_url", { name: "bad" }), mk("brand_new", { name: "nw" })];
+  const row = dropsRow({ id: "s1", bundle_drops: drops });
+  assert.strictEqual(row.v, drops.map((d) => mcpLineText({ name: d.name, host: d.host, port: Number(d.port) || 0, code: d.code }, false)).join("; "));
+  assert.ok(!/old reason words/.test(row.v), "the drop's own reason is not the words");
+  assert.deepStrictEqual(row.home, { label: "Open Access", state: "mcp", ctx: { sid: "s1" } });
+  assert.strictEqual(row.k, "left out");
+  assert.strictEqual(row.wrap, true);
+});
+
+test("dropsRow: a host the session's project lists since it began reads allowed now, as on the Access tab (#424)", () => {
+  const coded = { kind: "mcp", name: "kb", reason: "r", host: "mcp.example-kb.com", code: "not_allowed" };
+  const keep = globalThis.profiles;
+  globalThis.profiles = [{ name: "other", egress_allow: [] }, { name: "work", egress_allow: ["*.example-kb.com"] }];
+  try {
+    assert.strictEqual(dropsRow({ id: "s1", agent: "work", bundle_drops: [coded] }).v, "kb \u2014 mcp.example-kb.com is allowed now; back in the next session");
+    assert.strictEqual(dropsRow({ id: "s1", agent: "other", bundle_drops: [coded] }).v, "kb \u2014 mcp.example-kb.com is not allowed");
+    assert.strictEqual(dropsRow({ id: "s1", agent: "gone", bundle_drops: [coded] }).v, "kb \u2014 mcp.example-kb.com is not allowed", "a deleted project");
+  } finally { if (keep === undefined) delete globalThis.profiles; else globalThis.profiles = keep; }
+});
+
+test("dropsRow: drops that are not coded mcp lines keep today's row and get no link (#424)", () => {
+  const s = { id: "s1", bundle_drops: [drop("settings", "hooks", "r1"), drop("mcp", "stdio", "command x does not exist inside the box image"), drop("skill", "a", "r2")] };
+  assert.deepStrictEqual(dropsRow(s), { k: "left out", v: "hooks \u2014 r1; stdio \u2014 command x does not exist inside the box image; a \u2014 r2", wrap: true });
+  const coded = { kind: "mcp", name: "kb", reason: "r", host: "h.example.com", code: "http" };
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [coded, drop("skill", "a", "r2")] }, { skipCoded: true }).home, undefined, "the Access tab draws its own lines and needs no link to itself");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [coded, drop("skill", "a", "r2")] }).home.ctx.sid, "s1");
+});
+
+test("kvRow with a home: the value ends with the safety-home button for that state; a host name with markup stays text (#424)", () => {
+  const { Node, Text } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const keep = globalThis.document;
+  globalThis.document = doc;
+  try {
+    const evil = "<img src=x onerror=1>";
+    const row = dropsRow({ id: "s9", bundle_drops: [{ kind: "mcp", name: "'" + evil + "'", reason: "r", host: evil, code: "not_allowed" }] });
+    const el = kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home);
+    assert.strictEqual(el.children.length, 2, "key and value: the link is inside the value, so the row keeps label beside value");
+    const link = el.children[1].children[el.children[1].children.length - 1];
+    assert.strictEqual(link.tag, "button");
+    assert.strictEqual(link.textContent, "Open Access");
+    assert.ok(link.className.split(/\s+/).includes("safety-home"));
+    assert.ok(el.children[1].textContent.includes(evil), "the host is text in the value");
+    const all = (n, out = []) => { out.push(n); n.children.forEach((c) => all(c, out)); return out; };
+    assert.ok(!all(el).some((n) => n.tag === "img"), "no element made from a host name");
+    assert.strictEqual(kvRow("k", "v", true).children.length, 2, "no home: the two spans it always was");
+    // the link is safetyHomeLink("Open Access", "mcp", {sid}): same arguments through the page's global
+    const calls = [];
+    const keepLink = globalThis.safetyHomeLink;
+    globalThis.safetyHomeLink = (label, state, ctx, opts) => { calls.push([label, state, ctx, opts]); return doc.createElement("button"); };
+    try { kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home); } finally { if (keepLink === undefined) delete globalThis.safetyHomeLink; else globalThis.safetyHomeLink = keepLink; }
+    assert.deepStrictEqual(calls.map((c) => c.slice(0, 3)), [["Open Access", "mcp", { sid: "s9" }]]);
+  } finally {
+    if (keep === undefined) delete globalThis.document; else globalThis.document = keep;
+  }
 });
 
 // N3: the steer rail's token rows. Only names, outcomes and times: the payload
@@ -468,16 +531,23 @@ test("kvRow with a doc: the text before, a link with doc.text, the text after; e
   }
 });
 
-test("cloneRow: unsent work names the fetch command; detached has none", () => {
+test("cloneRow: unsent work says so in words, no typed command, and carries the Bring work home now button; detached has none (#426)", () => {
   const r = cloneRow({ agent: "ab", clone: { refreshed: true, head_in_host: false, branch: "feat", ahead: 2 } });
-  assert.ok(r.v.includes("branch feat: 2 commits not sent to host (`culibox clone fetch ab feat`)"));
+  assert.ok(r.v.includes("branch feat: 2 commits not sent to host"));
+  assert.ok(!/clone fetch|culibox|`/.test(r.v), r.v);
+  assert.deepStrictEqual(r.bring, { label: "Bring work home now" });
   const one = cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "feat", ahead: 1 } });
   assert.ok(one.v.includes("1 commit not sent"));
   const zero = cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "feat", ahead: 0 } });
-  assert.ok(zero.v.includes("branch feat: commits not sent to host (`culibox clone fetch ab feat`)"));
+  assert.ok(zero.v.includes("branch feat: commits not sent to host") && !zero.v.includes("`"));
+  assert.ok(zero.bring && one.bring);
   const d = cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "" } });
   assert.ok(d.v.includes("detached HEAD: commits not sent to host"));
   assert.ok(!d.v.includes("clone fetch"));
+  assert.strictEqual(d.bring, undefined, "a detached HEAD is no branch the button can bring");
+  assert.strictEqual(cloneRow({ agent: "ab", clone: { refreshed: true, head_in_host: true, branch: "feat" } }).bring, undefined);
+  // A rewritten host base suppresses the unsent clause, and the button with it.
+  assert.strictEqual(cloneRow({ agent: "ab", clone: { rewritten: true, refreshed: false, head_in_host: false, branch: "feat", ahead: 1 } }).bring, undefined);
   // Unknown (absent) is not "unsent".
   assert.ok(!cloneRow({ agent: "ab", clone: { refreshed: true, branch: "feat" } }).v.includes("not sent"));
 });
@@ -485,10 +555,10 @@ test("cloneRow: unsent work names the fetch command; detached has none", () => {
 test("cloneRow: rewritten is a warning naming stale branches, or 'may carry'", () => {
   const r = cloneRow({ clone: { rewritten: true, refreshed: true, base: "main", stale_branches: ["a", "b"] } });
   assert.strictEqual(r.chip, "v warn");
-  assert.ok(r.v.startsWith("Host main was rewritten since this clone last saw it. Branches a, b still carry the old history: rebase them onto origin/main, or start the clone over before `clone fetch` (docs/CLONE-MODE.md, \"Starting a clone over\")."));
+  assert.ok(r.v.startsWith("Host main was rewritten since this clone last saw it. Branches a, b still carry the old history: rebase them onto origin/main, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\")."));
   const m = cloneRow({ clone: { rewritten: true, refreshed: false, base: "main", stale_branches: [] } });
   assert.strictEqual(m.chip, "v warn");
-  assert.ok(m.v.includes("Branches may carry the old history: rebase them onto origin/main, or start the clone over before `clone fetch` (docs/CLONE-MODE.md, \"Starting a clone over\")."));
+  assert.ok(m.v.includes("Branches may carry the old history: rebase them onto origin/main, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\")."));
   assert.strictEqual(cloneLevel({ rewritten: true, refreshed: false }), "warn");
 });
 
@@ -508,14 +578,11 @@ test("cloneRow: master base is used in every clause", () => {
   assert.ok(r.v.includes("feat is 2 behind master"));
   assert.ok(!r.v.includes("main"));
   assert.ok(r.title.includes("origin/master"));
-  // The fetch hint carries -base (flags before positionals) off the default branch only.
+  // No clause carries a typed command, whatever the base (#426).
   const u = cloneRow({ agent: "ab", clone: { base: "master", head_in_host: false, branch: "feat", ahead: 1 } });
-  assert.ok(u.v.includes("`culibox clone fetch -base master ab feat`"));
+  assert.ok(u.v.includes("branch feat: 1 commit not sent to host"));
+  assert.ok(!/clone fetch|-base|culibox/.test(u.v), u.v);
   assert.ok(!u.v.includes("main"));
-  const um = cloneRow({ agent: "ab", clone: { base: "main", head_in_host: false, branch: "feat", ahead: 1 } });
-  assert.ok(um.v.includes("`culibox clone fetch ab feat`"));
-  assert.ok(!um.v.includes("-base"));
-  assert.ok(!cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "feat", ahead: 1 } }).v.includes("-base"));
   // A missing or garbled ff_count drops the "(+N)" instead of printing undefined.
   assert.strictEqual(cloneRow({ clone: { refreshed: true, base: "main", ff_from: "aaaaaaaaaa", ff_to: "bbbbbbbbbb" } }).v, "main updated aaaaaaa..bbbbbbb");
   assert.ok(!cloneRow({ clone: { refreshed: true, ff_from: "aaaaaaaaaa", ff_to: "bbbbbbbbbb", ff_count: "x" } }).v.includes("+"));
@@ -533,10 +600,8 @@ test("cloneRow: error and unverified are warnings", () => {
   const r = cloneRow({ clone: { error: "x", unverified: true } });
   assert.strictEqual(r.chip, "v warn");
   assert.ok(r.v.includes("Clone not refreshed: x; the box is on older code."));
-  assert.ok(r.v.includes("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home with `culibox clone fetch -allow-old-history <profile> <branch>` after you have checked it, move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\")."));
-  // With a profile, the command names it.
-  const p = cloneRow({ agent: "ab", clone: { unverified: true } });
-  assert.ok(p.v.includes("`culibox clone fetch -allow-old-history ab <branch>` after you have checked it"));
+  assert.ok(r.v.includes("This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home from the project's Branches after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\")."));
+  assert.ok(!/clone fetch|allow-old-history|culibox/.test(cloneRow({ agent: "ab", clone: { unverified: true } }).v));
 });
 
 test("cloneParts: no clause says a bare 'recreate'; each dead end points at Starting a clone over", () => {
@@ -568,8 +633,8 @@ test("toastCloneSuffix: one warn clause, else one short info clause", () => {
   // The spawn toast still carries exactly one clause. The unverified one is long
   // for a toast; Task 13 row 11 looks at it.
   assert.strictEqual(toastCloneSuffix({ agent: "ab", clone: { unverified: true } }),
-    " \u00b7 This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home with `culibox clone fetch -allow-old-history ab <branch>` after you have checked it, move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
-  assert.strictEqual(toastCloneSuffix(s), " \u00b7 clone: branch f: 1 commit not sent to host (`culibox clone fetch ab f`)");
+    " \u00b7 This clone's history is unverified (made before refresh tracking). To clear it: end its sessions, bring each branch home from the project's Branches after you have checked it (Bring home anyway\u2026 where the host refuses its history), move the clone folder aside, then start a new session. CuliBox makes a fresh copy (docs/CLONE-MODE.md, \"Starting a clone over\").");
+  assert.strictEqual(toastCloneSuffix(s), " \u00b7 clone: branch f: 1 commit not sent to host");
   assert.strictEqual(toastCloneSuffix({ clone: { skipped: "in-use" } }), " \u00b7 clone: not refreshed: another session is using this clone");
   assert.strictEqual(toastCloneSuffix({ clone: { refreshed: true, base: "main" } }), " \u00b7 clone: up to date with host main");
   assert.strictEqual(toastCloneSuffix({ clone: {} }), "");
@@ -613,6 +678,79 @@ test("guardRow: null without dropped guards; otherwise a wrapping warn row namin
     "Replaced on the host while this box runs, so no longer read-only in it: CLAUDE.md, .mcp.json. An agent here can change them. End this box's sessions to get a fresh box.");
 });
 
+test("guardRow: a boxed session's row also carries the End this box's sessions… control; a Host session's does not (#425)", () => {
+  assert.deepStrictEqual(guardRow({ box: "ab-box-0123", guard_dropped: ["CLAUDE.md"] }).end, { label: "End this box's sessions…", box: "ab-box-0123" });
+  assert.strictEqual(guardRow({ guard_dropped: ["CLAUDE.md"] }).end, undefined);
+  assert.strictEqual(guardRow({ box: "", guard_dropped: ["CLAUDE.md"] }).end, undefined);
+  assert.strictEqual("end" in guardRow({ guard_dropped: ["CLAUDE.md"] }), false, "the row without a box is exactly what it was");
+});
+
+test("kvRow with an end control: a button after the value that hands the box name to the page's confirm; none without (#425)", () => {
+  const { Node, Text } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const keep = globalThis.document, keepEnd = globalThis.endBoxSessions;
+  globalThis.document = doc;
+  const calls = [];
+  globalThis.endBoxSessions = (b) => calls.push(b);
+  try {
+    const row = guardRow({ box: "ab-box-0123", guard_dropped: ["<img src=x onerror=1>"] });
+    const el = kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home, row.end);
+    // Placed like the #424 home link: inside the value, under its words, so the row stays label beside value.
+    assert.strictEqual(el.children.length, 2, "key, value");
+    const val = el.children[1];
+    const b = val.children[val.children.length - 1];
+    assert.strictEqual(b.tag, "button");
+    assert.strictEqual(b.textContent, "End this box's sessions…");
+    assert.ok(b.className.split(/\s+/).includes("btn"));
+    assert.ok(b.className.split(/\s+/).includes("kv-home"), "the safety-home link's look and place");
+    assert.ok(!el.className.split(/\s+/).includes("has-home"), "no row-level wrap class (#424 removed it)");
+    b.onclick({});
+    assert.deepStrictEqual(calls, ["ab-box-0123"]);
+    const all = (n, out = []) => { out.push(n); n.children.forEach((c) => all(c, out)); return out; };
+    assert.ok(!all(el).some((n) => n.tag === "img"));
+    assert.strictEqual(kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home).children.length, 2, "no end: the two spans");
+  } finally {
+    if (keep === undefined) delete globalThis.document; else globalThis.document = keep;
+    if (keepEnd === undefined) delete globalThis.endBoxSessions; else globalThis.endBoxSessions = keepEnd;
+  }
+});
+
+test("kvRow with a bring control: a Bring work home now button inside the value, handing the press to the page; none without (#426)", () => {
+  const { Node, Text } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  const keep = globalThis.document;
+  globalThis.document = doc;
+  const calls = [];
+  try {
+    const row = cloneRow({ agent: "ab", clone: { head_in_host: false, branch: "<img src=x onerror=1>", ahead: 2 } });
+    const el = kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc, row.home, row.end, () => calls.push("run"));
+    assert.strictEqual(el.children.length, 2, "key, value");
+    const val = el.children[1];
+    const b = val.children[val.children.length - 1];
+    assert.strictEqual(b.tag, "button");
+    assert.strictEqual(b.textContent, "Bring work home now");
+    const cls = b.className.split(/\s+/);
+    assert.ok(cls.includes("btn") && cls.includes("btn-ghost") && cls.includes("kv-home"), "the same look and place as the End this box button");
+    b.onclick({});
+    assert.deepStrictEqual(calls, ["run"]);
+    const all = (n, out = []) => { out.push(n); n.children.forEach((c) => all(c, out)); return out; };
+    assert.ok(!all(el).some((n) => n.tag === "img"));
+    assert.strictEqual(kvRow(row.k, row.v, row.wrap, row.chip, row.title, row.doc).children[1].children.length, 0, "no run function: no button");
+  } finally {
+    if (keep === undefined) delete globalThis.document; else globalThis.document = keep;
+  }
+});
+
+test("the rail hands a bring row's press to the session's bringHomeNow (#426)", () => {
+  const rail = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/steerrail.js"), "utf8");
+  assert.match(rail, /kvRow\(r\.k, r\.v, r\.wrap, r\.chip, r\.title, r\.doc, r\.home, r\.end, r\.bring \? \(\) => bringHomeNow\(s\) : null\)/);
+  assert.ok(!/clone fetch|allow-old-history/.test(rail.replace(/\/\/.*$/gm, "")), "no typed clone command in the rail's strings");
+});
+
 test("guardRow: the row sits in the rail's extra rows (#400)", () => {
   const rail = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/steerrail.js"), "utf8");
   assert.match(rail, /lockedRow\(s\), guardRow\(s\), cloneRow\(s\)\]/);
@@ -625,4 +763,32 @@ test("hostOwnLoginRow: host only, the kinds as text (#375)", () => {
   assert.equal(hostOwnLoginRow({ runtime: "box", host_own_login: ["github"] }), null);
   assert.equal(hostOwnLoginRow({ runtime: "host" }), null);
   assert.equal(hostOwnLoginRow(null), null);
+});
+
+test("kvRow without safetyhome.js (no global and no require, as in a browser where it failed to load): the row draws, with no link and no throw", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const { Node: FakeNode } = require("./fakedom.js");
+  const doc = {};
+  doc.createElement = (t) => new FakeNode(t, doc);
+  doc.createTextNode = (t) => { const x = new FakeNode("#text", doc); x.own = String(t); return x; };
+  const ctx = vm.createContext({ document: doc });
+  new vm.Script(fs.readFileSync(require("node:path").join(__dirname, "..", "static", "steerrail.js"), "utf8"), { filename: "steerrail.js" }).runInContext(ctx);
+  const find = (n, cls) => (n.className && String(n.className).includes(cls) ? [n] : []).concat(...(n.children || []).map((c) => find(c, cls)));
+  const row = ctx.kvRow("left out", "kb is not allowed", true, undefined, "", undefined, { label: "Open Access", state: "mcp", ctx: { sid: "s1" } });
+  assert.strictEqual(row.children.length, 2, "the label and the value, as ever");
+  assert.strictEqual(row.children[1].textContent, "kb is not allowed");
+  assert.strictEqual(find(row, "kv-home").length, 0);
+});
+
+test("dropsRow: a coded mcp drop with no name is skipped, never shown as undefined (#424)", () => {
+  const coded = { kind: "mcp", reason: "r", host: "h.example.com", code: "http" };
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [coded] }), null, "only nameless coded drops: no row");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "", code: "http", reason: "r" }] }), null);
+  const row = dropsRow({ id: "s1", bundle_drops: [coded, drop("skill", "a", "r2")] });
+  assert.strictEqual(row.v, "a — r2");
+  assert.ok(!/undefined/.test(row.v));
+  assert.strictEqual(row.home, undefined, "no coded line drawn, so no link");
+  const named = dropsRow({ id: "s1", bundle_drops: [coded, Object.assign({}, coded, { name: "kb" })] });
+  assert.ok(named.v.startsWith("kb") && !/undefined/.test(named.v));
 });

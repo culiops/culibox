@@ -18,6 +18,7 @@ import (
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/bugreport"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/health"
@@ -34,7 +35,7 @@ type SessionService interface {
 	// of ended rows restored at start; see session.Manager.MarkSeen).
 	MarkSeen()
 	Spawn(launcher.SpawnSpec) (session.Info, error)
-	Kill(id string) error
+	Kill(id, actor string) error
 	Rename(id, name string) error
 	Get(id string) (session.Info, bool)
 	UsageFor(id string) (session.Usage, bool)
@@ -57,8 +58,50 @@ type SessionService interface {
 	ReopenState() session.ReopenStatus
 	// BringHome starts a "now" return of a clone session's work; it returns at
 	// once (see session.Manager.BringHome). overwrite is the branches whose
-	// box/<branch> the user confirmed overwriting.
-	BringHome(id string, overwrite []string) error
+	// box/<branch> the user confirmed overwriting; actor is who asked
+	// (spawnActor), in whose name each overwrite is audited before it happens.
+	BringHome(id string, overwrite []string, actor string) error
+	// SessionsInBox is the live (not exited) sessions running in the named box,
+	// oldest first, at most maxBoxSessions. A refused start names the box that
+	// refused; the page offers to end these (#425).
+	SessionsInBox(box string) []BoxSession
+}
+
+// BoxSession names a live session of a box in a refusal's next step.
+type BoxSession struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// maxBoxSessions bounds the sessions a refusal lists.
+const maxBoxSessions = 20
+
+// sessionsInBox filters a session list to the live ones of box, oldest start
+// first (ties by id), at most maxBoxSessions. An empty box name matches none.
+func sessionsInBox(list []session.Info, box string) []BoxSession {
+	if box == "" {
+		return nil
+	}
+	var in []session.Info
+	for _, s := range list {
+		if s.Box == box && !s.Exited {
+			in = append(in, s)
+		}
+	}
+	slices.SortStableFunc(in, func(a, b session.Info) int {
+		if c := a.Created.Compare(b.Created); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	if len(in) > maxBoxSessions {
+		in = in[:maxBoxSessions]
+	}
+	out := make([]BoxSession, len(in))
+	for i, s := range in {
+		out[i] = BoxSession{ID: s.ID, Name: s.Name}
+	}
+	return out
 }
 
 // API holds the HTTP handlers for sessions.
@@ -155,34 +198,93 @@ var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // more classes whose reason is safe to show get a fixed sentence that names no
 // path, binary, account or profile (an unknown profile, a program that is not
 // installed, an account with no token, a session socket path that is too long).
-// Anything else stays generic, points at the log, and the detail goes to the
-// server log only. None of these messages carries the prompt text.
+// Anything else is the generic failure: 400, code spawn_failed, next "report", and
+// the error's own reason after "could not start the session: ", folded to one line,
+// run through bugreport.Scrub and cut to 300 runes (spawnReason). The full error
+// goes to the server log first; only a listing row keeps the fixed sentence
+// spawnFailedMsg. None of these messages carries the prompt text.
 // The refusals that name the user's own input (box_owned, unboxable_workspace,
 // account_no_token, bin_not_found) also carry a code, so the New session dialog
 // can keep them on its own line. unboxable_workspace covers every refusal
 // wrapped in box.ErrUnboxableWorkspace, profile settings and Host bindings included.
-func writeSpawnErr(w http.ResponseWriter, agent, home string, err error) {
+func writeSpawnErr(w http.ResponseWriter, r *http.Request, svc SessionService, agent, home string, err error) {
 	log.Printf("spawn agent=%q: %v", agent, err)
 	status, msg, code := classifySpawnErr(err)
+	var body map[string]any
 	switch code {
 	case "not_shared":
 		var ns *box.NotSharedError
 		errors.As(err, &ns)
-		writeJSON(w, status, map[string]any{"error": msg, "code": code,
-			"path": vmDisplay(ns.Dir, ns.Home), "pending": ns.Pending, "read_only": ns.ReadOnly, "need_write": ns.NeedWrite})
+		body = map[string]any{"error": msg, "code": code,
+			"path": vmDisplay(ns.Dir, ns.Home), "pending": ns.Pending, "read_only": ns.ReadOnly, "need_write": ns.NeedWrite}
 	case "needs_copy":
 		// A git repo boxes as a private copy (#371): the page opens its conversion
 		// dialog from this.
 		var nc *box.NeedsCopyError
 		errors.As(err, &nc)
-		writeJSON(w, status, map[string]any{"error": msg, "code": code,
+		body = map[string]any{"error": msg, "code": code,
 			"repo": nc.Repo, "suggested": suggestCopyDir(home, agent, nc.Repo),
-			"worktree": nc.Worktree, "inside": nc.Inside, "lfs": nc.LFS, "git_home": gitIsHome(home, nc.Repo)})
+			"worktree": nc.Worktree, "inside": nc.Inside, "lfs": nc.LFS, "git_home": gitIsHome(home, nc.Repo)}
+		if nc.Worktree && credKindOf(r) == credCookie { // the signed-in browser only: a token's answer names no folder it was not given
+			if m := mainRepoOf(home, nc.Repo); m != "" {
+				body["main_repo"] = m // the page offers it as the folder (#425)
+			}
+		}
+	case spawnFailedCode:
+		// The one class whose text is not fixed: the error's own reason, after the full error went to the log
+		// above. Scrubbed, on one line, bounded; the page shows it as text and offers a bug report.
+		body = map[string]any{"error": spawnFailedPrefix + spawnReason(err), "code": code}
 	case "":
-		writeErr(w, status, msg)
+		body = map[string]any{"error": msg}
 	default:
-		writeErrCode(w, status, msg, code)
+		body = map[string]any{"error": msg, "code": code}
 	}
+	if next := nextOf(svc, err); next != nil {
+		body["next"] = next // a tagged refusal's own step beats report
+	} else if code == spawnFailedCode {
+		body["next"] = map[string]any{"kind": "report"}
+	}
+	writeJSON(w, status, body)
+}
+
+// nextOf is the "next" object of a refusal the box layer tagged (#425), whatever code the refusal classifies
+// to; nil for an untagged one. end_sessions lists the live sessions of the box that refused, and becomes
+// retry when none are left (they ended since the refusal): the page then offers Try again, never an empty End.
+func nextOf(svc SessionService, err error) map[string]any {
+	kind, cmd, ok := box.NextOf(err)
+	if !ok {
+		return nil
+	}
+	next := map[string]any{"kind": string(kind)}
+	switch kind {
+	case box.NextCopy:
+		next["command"] = cmd
+	case box.NextEndSessions:
+		var sessions []BoxSession
+		var le *box.LiveSessionsError
+		if svc != nil && errors.As(err, &le) {
+			sessions = svc.SessionsInBox(le.Box)
+		}
+		if len(sessions) == 0 {
+			next["kind"] = string(box.NextRetry)
+		} else {
+			next["sessions"] = sessions
+		}
+	}
+	return next
+}
+
+// spawnReason is the reason of a start that failed for a cause nothing classifies: the error text through
+// every run of whitespace folded to one space so it is one line, then bugreport.Scrub (tokens, bearer headers,
+// AWS keys, secret= pairs, URL userinfo, account ids), cut to maxSpawnReason runes. Folding comes first: Scrub
+// matches an AWS secret key only on a line that mentions aws or a secret, so a key on the next line would
+// survive it, and the fold would then join the two.
+func spawnReason(err error) string {
+	r := []rune(bugreport.Scrub(strings.Join(strings.Fields(err.Error()), " ")))
+	if len(r) > maxSpawnReason {
+		r = r[:maxSpawnReason]
+	}
+	return string(r)
 }
 
 // withReopenText fills the row's reopen_error with the display-safe sentence for
@@ -249,6 +351,12 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 		// Nothing was started: the spawn_env row of a start that passes a secret could not be written (#414 D6).
 		// Before ErrSpawnAudit, which it wraps: its own words, the same status and code.
 		return http.StatusServiceUnavailable, session.ErrSpawnEnvAudit.Error(), "audit_unavailable"
+	case errors.Is(err, session.ErrHostAckAudit):
+		// Nothing was started: the row that records the Host start's confirmation could not be written (#427).
+		return http.StatusServiceUnavailable, session.ErrHostAckAudit.Error(), "audit_unavailable"
+	case errors.Is(err, session.ErrHostLoginAudit):
+		// Nothing was started: the row that records a login on this machine could not be written (#427).
+		return http.StatusServiceUnavailable, session.ErrHostLoginAudit.Error(), "audit_unavailable"
 	case errors.Is(err, session.ErrSpawnAudit):
 		// Nothing was started: the audit row of a Host session on this machine's login could not be written.
 		return http.StatusServiceUnavailable, session.ErrSpawnAudit.Error(), "audit_unavailable"
@@ -284,11 +392,19 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 		// Fixed: the wrapped error holds the session id and the byte counts.
 		return http.StatusBadRequest, abduco.ErrSocketPathTooLong.Error(), ""
 	}
-	return http.StatusBadRequest, spawnFailedMsg, ""
+	return http.StatusBadRequest, spawnFailedMsg, spawnFailedCode
 }
 
-// spawnFailedMsg is the generic spawn refusal: the reason is in the server log.
-// The prefix is matched by tests and kept stable.
+// spawnFailedCode marks the generic spawn failure. writeSpawnErr answers it with the scrubbed reason
+// (spawnFailedPrefix + the reason, at most maxSpawnReason runes); spawnFailedMsg is what a listing row keeps,
+// so a reason that stays in the log is never listed.
+const (
+	spawnFailedCode   = "spawn_failed"
+	spawnFailedPrefix = "could not start the session: "
+	maxSpawnReason    = 300
+)
+
+// spawnFailedMsg is the generic spawn refusal as a listing row shows it: the reason is in the server log.
 const spawnFailedMsg = "could not start session; the reason is in CuliBox's log (the terminal running culibox serve, or service.log in the data root)"
 
 // unknownAgentMsg is the spawn refusal for a profile that is gone, for example
@@ -400,9 +516,9 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		// Name is a free-form display label (blank → working-dir default), so a
 		// spawn no longer fails on the name.
-		// The generic message hides most refusals; a refusal that is actionable
-		// and names only what the caller just supplied (an unboxable workspace,
-		// a rejected first message) is shown instead — see writeSpawnErr.
+		// A refusal that is actionable and names only what the caller just supplied
+		// (an unboxable workspace, a rejected first message) is shown as it is; any
+		// other failure answers its scrubbed reason with code spawn_failed — see writeSpawnErr.
 		spec := launcher.SpawnSpec{
 			Agent: req.Agent, Name: req.Name, Cwd: cwd, Options: req.Options, Runtime: req.Runtime,
 			Prompt: req.Prompt, Replyable: req.Replyable, Account: req.Account, Login: req.Login, Clone: req.Clone,
@@ -410,7 +526,7 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		info, err := a.Sessions.Spawn(spec)
 		if err != nil {
-			writeSpawnErr(w, req.Agent, a.Home, err)
+			writeSpawnErr(w, r, a.Sessions, req.Agent, a.Home, err)
 			return
 		}
 		// A rejected override must not look accepted: say which were dropped.
@@ -494,7 +610,7 @@ func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID 
 	spec.Actor = spawnActor(r)
 	info, err := a.Sessions.Spawn(spec)
 	if err != nil {
-		writeSpawnErr(w, shell, a.Home, err)
+		writeSpawnErr(w, r, a.Sessions, shell, a.Home, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, info)
@@ -519,7 +635,7 @@ func (a *API) handleReopenStopped(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, session.ErrReopenRunning):
 			writeErrCode(w, http.StatusConflict, err.Error(), "reopen_running")
 		default:
-			writeSpawnErr(w, "(reopen stopped)", a.Home, err)
+			writeSpawnErr(w, r, a.Sessions, "(reopen stopped)", a.Home, err)
 		}
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -831,7 +947,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			if info, ok := a.Sessions.Get(sid); ok && info.Agent != "" {
 				agent = info.Agent
 			}
-			writeSpawnErr(w, agent, a.Home, err)
+			writeSpawnErr(w, r, a.Sessions, agent, a.Home, err)
 		}
 		return
 	}
@@ -839,7 +955,8 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 	// return and answer 202 at once; the result lands on the session's return state.
 	// The optional body {"overwrite": [branch, ...]} names the branches whose
 	// box/<branch> the user confirmed overwriting; every other branch only
-	// fast-forwards.
+	// fast-forwards. Each overwrite is audited (clone_override, in the name of
+	// who asked) before the ref moves, and refused when it cannot be.
 	if sid, ok := strings.CutSuffix(id, "/bring-home"); ok {
 		if !checkMutationGuard(w, r) {
 			return
@@ -848,7 +965,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		switch err := a.Sessions.BringHome(sid, overwrite); {
+		switch err := a.Sessions.BringHome(sid, overwrite, spawnActor(r)); {
 		case err == nil:
 			writeJSON(w, http.StatusAccepted, map[string]bool{"started": true})
 		case errors.Is(err, session.ErrNoSession):
@@ -870,7 +987,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "no such session")
 			return
 		}
-		if err := a.Sessions.Kill(id); err != nil {
+		if err := a.Sessions.Kill(id, spawnActor(r)); err != nil {
 			if errors.Is(err, session.ErrNotFound) { // pruned between Get and Kill
 				writeErr(w, http.StatusNotFound, "no such session")
 				return

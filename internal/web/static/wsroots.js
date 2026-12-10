@@ -195,8 +195,11 @@ async function wsrShareOffers(rows, cells) {
     } catch (_) { /* no answer: no button */ }
     const cell = cells.get(r.path);
     if (mine !== wsrPaintSeq || !c || !cell || !c.exists || !c.is_dir || c.vm_shared !== false) return;
+    // A root listed in the VM folders and not applied yet (vm_pending): the list, whose fix is Apply; an add card would be a mode change (#424).
+    const pending = c.vm_pending === true;
     const b = wsrBtn("Share this folder…", "btn btn-sm", () => {
-      if (typeof openVMFoldersAdd === "function") openVMFoldersAdd(r.path, "rw", "wsroots");
+      if (pending) { if (typeof openSettings === "function") openSettings("vmfolders"); }
+      else if (typeof openVMFoldersAdd === "function") openVMFoldersAdd(r.path, "rw", "wsroots");
     });
     b.setAttribute("aria-label", "Share " + r.path + " with the box VM");
     b.dataset.wsrShare = r.path;
@@ -267,8 +270,10 @@ function wsrCardSync() {
   if (line.text) msg.appendChild(wsrEl("span", "", line.text));
   if (line.share) {
     const path = (c.check && (c.check.add_root_path || c.check.path)) || "";
+    const listOnly = line.listOnly === true; // listed and not applied: the list, never an add card (#424)
     msg.appendChild(wsrBtn("Share this folder…", "btn btn-sm wsr-share", () => {
-      if (typeof openVMFoldersAdd === "function") openVMFoldersAdd(path, "rw", "wsroots");
+      if (listOnly) { if (typeof openSettings === "function") openSettings("vmfolders"); }
+      else if (typeof openVMFoldersAdd === "function") openVMFoldersAdd(path, "rw", "wsroots");
     }));
   }
   if (line.kind === "error") msg.setAttribute("role", "alert"); else msg.removeAttribute("role");

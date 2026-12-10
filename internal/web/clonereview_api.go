@@ -57,6 +57,34 @@ type CloneReviewService interface {
 	// File opens one changed path of the branch; ErrCloneReviewNotFound when the
 	// branch does not change it.
 	File(ctx context.Context, sel CloneReviewSel, path string) (CloneReviewFile, error)
+	// Changes lists the commits and changed files of base..box/<b> (#426), bounded;
+	// ErrCloneReviewNotFound when the branch does not exist.
+	Changes(ctx context.Context, sel CloneReviewSel) (CloneReviewChanges, error)
+}
+
+// CloneReviewChanges is what a box branch changes against the base: its commits
+// (newest first, at most 200) and every changed file (at most 2000), with a cut
+// flag each when more was left out (#426). Subject is sanitized text, Path is raw
+// (the file route takes it back), Status is one of A, M, D, T. Both lists are []
+// on the wire, never null.
+type CloneReviewChanges struct {
+	Base       string              `json:"base"`
+	Commits    []CloneChangeCommit `json:"commits"`
+	CommitsCut bool                `json:"commits_cut"`
+	Files      []CloneChangeFile   `json:"files"`
+	FilesCut   bool                `json:"files_cut"`
+}
+
+// CloneChangeCommit is one commit of a branch's change.
+type CloneChangeCommit struct {
+	ID      string `json:"id"`
+	Subject string `json:"subject"`
+}
+
+// CloneChangeFile is one changed path of a branch.
+type CloneChangeFile struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
 }
 
 // CloneReviewFile is one file's change plus where it was read: the repo (clone_of),
@@ -96,6 +124,8 @@ const (
 //
 //	GET /api/clone-review?profile=<name>&branch=<b>  (or ?record=<id>)
 //	    -> {profile, branch, base, rows:[{path,kind}], more, error?}
+//	GET /api/clone-review/changes?<same>
+//	    -> {base, commits:[{id,subject}], commits_cut, files:[{path,status}], files_cut}
 //	GET /api/clone-review/file?<same>&path=<repo path>
 //	    -> {kind:"text", diff, truncated}
 //	     | {kind:"binary"|"symlink"|"gitlink", size?, sha256?, mode?, exec?, target?, note?}
@@ -106,9 +136,11 @@ const (
 // user's repo on every call, so it is for this page's own signed-in browser
 // session, with the same same-origin check as the came-home list.
 func (s *Server) handleCloneReview(w http.ResponseWriter, r *http.Request) {
-	var file bool
+	var file, changes bool
 	switch r.URL.Path {
 	case "/api/clone-review":
+	case "/api/clone-review/changes":
+		changes = true
 	case "/api/clone-review/file":
 		file = true
 	default:
@@ -141,6 +173,25 @@ func (s *Server) handleCloneReview(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), cloneReviewTimeout)
 	defer cancel()
+	if changes {
+		v, err := s.CloneReview.Changes(ctx, sel)
+		if cloneReviewRefused(w, err) {
+			return
+		}
+		if err != nil {
+			log.Printf("clone review: changes %+v: %v", sel, err)
+			writeErr(w, http.StatusInternalServerError, "could not list the changes")
+			return
+		}
+		if v.Commits == nil {
+			v.Commits = []CloneChangeCommit{}
+		}
+		if v.Files == nil {
+			v.Files = []CloneChangeFile{}
+		}
+		writeJSON(w, http.StatusOK, v)
+		return
+	}
 	if !file {
 		v, err := s.CloneReview.Review(ctx, sel)
 		if cloneReviewRefused(w, err) {

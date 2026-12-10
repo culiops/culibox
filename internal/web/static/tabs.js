@@ -1988,6 +1988,9 @@ function openReviewFile(q) {
   // A full-page screen (Settings: the profile page lists what came home) hides the panes; it goes first.
   if (typeof closePageHolds === "function" && closePageHolds(() => openReviewFile(q))) return;
   if (typeof closeDialogFromUI === "function") closeDialogFromUI("handback-modal");
+  // On a phone Settings is a modal in the top layer, so a viewer tab opened behind it is never seen. It closes first; its form is
+  // left as it is (a closed dialog keeps its unsaved edits, and Settings opens on the same screen again).
+  if (typeof mobileActive === "function" && mobileActive(window.innerWidth) && typeof closeDialog === "function") closeDialog("settings-modal");
   const id = rvKey(q);
   let tab = null;
   let reused = false;

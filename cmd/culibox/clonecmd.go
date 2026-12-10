@@ -14,6 +14,7 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxedws"
 	"github.com/culiops/culibox/internal/boxvm"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/extraca"
@@ -162,6 +163,10 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 	// this the process dies at once and leaves up to 512 MiB under clone-fetch.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// audit.db is opened by the first row, so a machine that has none yet gets
+	// it here (the `culibox store` pattern).
+	audit := &lazyAudit{path: filepath.Join(dataDir, "audit.db")}
+	defer audit.Close()
 	res, err := cloneFetch(ctx, g, d, clone.FetchRequest{
 		Clone:     *c,
 		Branch:    a.Branch,
@@ -174,12 +179,23 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 
 		DataDir:         dataDir,
 		AllowOldHistory: a.AllowOldHistory,
+		FromCLI:         true,
+		BeforeOverride:  cliOverride(audit, dataDir, c.Dir, p.Name),
 	})
+	// What moved is recorded whenever the ref did, also when a later step failed.
+	var auditWarn string
+	if res.Ref != "" {
+		if rerr := audit.RecordCred(broker.CredEvent{Action: "clone_fetch", Kind: "clone", Name: p.Name, Actor: cliActor,
+			Detail: moveDetail(res.Old, res.Tip, a.Branch)}); rerr != nil {
+			auditWarn = fmt.Sprintf("WARN: could not record the fetch in the audit log: %s\n", clone.Sanitize(rerr.Error()))
+		}
+	}
 	hb := newHandbackHooks(dataDir, nil)
 	if err != nil {
 		if res.Ref != "" {
 			// The ref moved and a later step failed: the branch is home, so what it
 			// flagged is shown before the failure.
+			io.WriteString(w, auditWarn)
 			reportFlags(w, hb, c.Of, a.Branch, strings.TrimPrefix(res.Ref, "refs/heads/"), res.Handback)
 		}
 		return fail("%v", err)
@@ -195,12 +211,36 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 	for _, warn := range res.Warnings {
 		fmt.Fprintf(w, "WARN: %s\n", warn)
 	}
+	io.WriteString(w, auditWarn)
 	if forgetErr != nil {
 		fmt.Fprintf(w, "WARN: could not clear %s from the not-home list: %s\n", a.Branch, clone.Sanitize(forgetErr.Error()))
 	}
-	fmt.Fprintf(w, "review: git -C %s log -p %s..%s; merge per your review policy\n", shellQuote(c.Of), a.Base, ref)
+	fmt.Fprintf(w, "review: %s; merge per your review policy\n", reviewCommand(c.Of, a.Base, ref))
 	reportFlags(w, hb, c.Of, a.Branch, ref, res.Handback)
 	return 0
+}
+
+// cliActor is the audit actor of a row a command line wrote.
+const cliActor = "cli"
+
+// cliOverride is the CLI fetch's BeforeOverride (clone.CLIBeforeOverride): an
+// override past a history check gets its clone_override row, then a mark of its
+// tip; a plain re-fetch is not one and gets only the clone_fetch row after the
+// move.
+func cliOverride(audit *lazyAudit, dataDir, cloneDir, profile string) func(clone.Override) error {
+	return clone.CLIBeforeOverride(dataDir, cloneDir, func(o clone.Override) error {
+		return audit.RecordCred(broker.CredEvent{Action: "clone_override", Kind: "clone", Name: profile, Actor: cliActor, Detail: overrideDetail(o)})
+	})
+}
+
+// moveDetail is a clone_fetch row's detail, "<old12|none>..<new12> box/<b>":
+// the sibling of the override row, the name last so the store's cap can only
+// cut the name (a branch name may be 200 bytes).
+func moveDetail(old, tip, branch string) string {
+	if old == "" {
+		old = "none"
+	}
+	return sha12(old) + ".." + sha12(tip) + " box/" + branch
 }
 
 // reportFlags records what a fetched branch flagged for review, the same record

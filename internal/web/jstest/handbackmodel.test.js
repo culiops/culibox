@@ -92,9 +92,11 @@ test("handbackNoteText: a count, a cut-short scan that never reads as nothing fl
 test("handbackPending, handbackSidebarText: only records with flags or a cut-short note count", () => {
   const rs = [rec([flag("a", ["archive"]), flag("b", ["archive"])]), rec([], { id: "b".repeat(32), truncated: "cut" }), rec([], { id: "c".repeat(32) })];
   assert.strictEqual(hb.handbackPending(rs).length, 2);
-  assert.strictEqual(hb.handbackSidebarText(rs), "2 flagged for your review");
-  assert.strictEqual(hb.handbackSidebarText([rs[0]].slice(0, 1).map((r) => Object.assign({}, r, { flags: [flag("a", ["archive"])] }))), "1 flagged for your review");
-  assert.strictEqual(hb.handbackSidebarText([rs[1]]), "1 flagged for your review", "a cut-short record alone still counts as one");
+  assert.strictEqual(hb.handbackSidebarText(rs), "2 files flagged for your review");
+  assert.strictEqual(hb.handbackSidebarText([rs[0]].slice(0, 1).map((r) => Object.assign({}, r, { flags: [flag("a", ["archive"])] }))), "1 file flagged for your review");
+  assert.strictEqual(hb.handbackSidebarText([rs[1]]), hb.HANDBACK_CUT_SHORT, "a cut-short record alone is not counted as a file");
+  assert.strictEqual(hb.handbackSidebarText([rs[1], rs[1]]), hb.HANDBACK_CUT_SHORT, "two cut-short records: still no file count");
+  assert.strictEqual(hb.handbackSidebarText([rs[0], rs[1]]), "2 files flagged for your review", "files flagged count files, not records");
   assert.strictEqual(hb.handbackSidebarText([rs[2]]), "");
   assert.strictEqual(hb.handbackSidebarText(null), "");
 });
@@ -356,4 +358,50 @@ test("editedRows: null when absent or empty, rows split at 20, an error is a sen
   assert.strictEqual(err.count, 0);
   assert.deepStrictEqual(err.shown, []);
   assert.strictEqual(hb.editedRows({ rows: [1, "", null, "ok.sh"], count: 4 }).shown.length, 1, "only non-empty strings are paths");
+});
+
+// #424: one source for the words each place says.
+test("the sidebar footer says what handbackCountText says for its number (one source)", () => {
+  const rs = [rec([flag("a", ["archive"]), flag("b", ["archive"]), flag("c", ["archive"])])];
+  assert.strictEqual(hb.handbackSidebarText(rs), hb.handbackCountText(3));
+});
+
+test("handbackKeptText: the Came home merged line's flagged part, singular and plural", () => {
+  assert.strictEqual(hb.handbackKeptText(1), "1 has files flagged for review");
+  assert.strictEqual(hb.handbackKeptText(3), "3 have files flagged for review");
+});
+
+test("hostRunCountText: the title and a number, with the not-checked forms; the phone row model uses it", () => {
+  assert.strictEqual(hb.hostRunCountText(2, false), "Runs on the host by itself: 2");
+  assert.strictEqual(hb.hostRunCountText(2), "Runs on the host by itself: 2");
+  assert.strictEqual(hb.hostRunCountText(2, true), "Runs on the host by itself: 2, not all checked");
+  assert.strictEqual(hb.hostRunCountText(0, true), "Runs on the host by itself: not checked");
+  assert.ok(hb.hostRunCountText(1).startsWith(hb.HOSTFILE_TITLE + ": "));
+});
+
+test("changesModel: counts, short ids, status words, folds, cut and empty sentences; an error has no lists (#426)", () => {
+  const m = hb.changesModel({ base: "dev", commits: [{ id: "0123456789", subject: "s" }, null, { id: "", subject: "x" }], commits_cut: true, files: [{ path: "a", status: "A" }, { path: "", status: "M" }, { path: "b", status: "Q" }], files_cut: false });
+  assert.deepStrictEqual(m.commits.shown, [{ id: "01234567", subject: "s" }]);
+  assert.strictEqual(m.commits.head, "1 commit not on dev");
+  assert.strictEqual(m.commits.cut, "The newest 1 commit is listed; more are not.");
+  assert.deepStrictEqual(m.files.shown.map((f) => f.statusText), ["added", "changed"], "an unknown letter is 'changed'");
+  assert.strictEqual(m.files.cut, "");
+  assert.strictEqual(m.files.head, "2 files changed");
+  const e = hb.changesModel({});
+  assert.strictEqual(e.commits.empty, "No commits that are not on the base branch.");
+  assert.strictEqual(e.files.empty, "No changed files.");
+  const err = hb.changesModel({ error: "no" });
+  assert.strictEqual(err.error, "no");
+  assert.strictEqual(err.commits, null);
+  const big = hb.changesModel({ files: Array.from({ length: 2000 }, (_, i) => ({ path: "f" + i, status: "M" })) });
+  assert.strictEqual(big.files.shown.length, 20);
+  assert.strictEqual(big.files.moreText, "and 1980 more");
+});
+
+test("changesModel: a cut list says how many are shown with the right plural (#426)", () => {
+  const cut = (n) => hb.changesModel({ base: "main", commits: Array.from({ length: n }, (_, i) => ({ id: "a".repeat(40), subject: "s" + i })), commits_cut: true, files: [{ path: "a", status: "M" }], files_cut: true });
+  assert.strictEqual(cut(1).commits.cut, "The newest 1 commit is listed; more are not.");
+  assert.strictEqual(cut(200).commits.cut, "The newest 200 commits are listed; more are not.");
+  assert.strictEqual(cut(1).files.cut, "The first 1 file is listed; more are not.");
+  assert.strictEqual(hb.changesModel({ base: "main", files: [{ path: "a" }, { path: "b" }], files_cut: true }).files.cut, "The first 2 files are listed; more are not.");
 });

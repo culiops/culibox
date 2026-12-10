@@ -13,8 +13,18 @@ type VMFolderRow struct {
 	Mode    string   `json:"mode"`
 	Origin  string   `json:"origin"`
 	UsedBy  []string `json:"used_by"`
-	Running int      `json:"running"`
-	Pending string   `json:"pending"`
+	// Uses says how each boxed project uses the folder (a project twice when
+	// it uses it two ways); UsedBy stays for older pages.
+	Uses    []VMFolderUse `json:"uses"`
+	Running int           `json:"running"`
+	Pending string        `json:"pending"`
+}
+
+// VMFolderUse is one way a boxed project uses a folder. As is "workspace",
+// "copies", "readable" or "original".
+type VMFolderUse struct {
+	Profile string `json:"profile"`
+	As      string `json:"as"`
 }
 
 // VMFoldersView is the page. State is "applied", "pending", "whole_home" (the VM
@@ -68,20 +78,31 @@ type VMAddResult struct {
 	Absorbed  []string `json:"absorbed"`
 }
 
-// VMFolders is the folder service the handlers call.
+// VMFolders is the folder service the handlers call. Every change and Apply
+// names its actor (spawnActor on the web): the service writes the audit row in
+// that name before the change happens (#427).
 type VMFolders interface {
 	View() (VMFoldersView, error)
-	Add(typed, mode string, dryRun bool) (VMFoldersView, VMAddResult, error)
-	SetMode(path, mode string) (VMFoldersView, error)
-	Remove(path string) (VMFoldersView, error)
-	Apply() (VMApply, error)
+	Add(typed, mode string, dryRun bool, actor string) (VMFoldersView, VMAddResult, error)
+	SetMode(path, mode, actor string) (VMFoldersView, error)
+	Remove(path, actor string) (VMFoldersView, error)
+	// Check says whether a box start could use the absolute path: state is
+	// "shared", "pending" (listed, not applied yet) or "not_shared"; readOnly
+	// is true for a shared path the VM mounts read-only.
+	Check(path string) (state string, readOnly bool, err error)
+	Apply(actor string) (VMApply, error)
 	ApplyStatus() (VMApply, bool)
 }
 
 var (
-	ErrApplyRunning  = errors.New("the VM is already restarting to apply its folders")
-	ErrVMNotSetUp    = errors.New("the box VM is not set up; run `culibox box setup`")
-	ErrListCorrupt   = errors.New("the folder list file is damaged; fix or delete vm-shares.json")
-	ErrVMBadMode     = errors.New("the mode must be rw or ro")
-	ErrSharesChanged = errors.New("a shared folder changed on disk since it was added and is no longer allowed; check Settings › VM folders")
+	ErrApplyRunning = errors.New("the VM is already restarting to apply its folders")
+	ErrVMNotSetUp   = errors.New("the box VM is not set up; run `culibox box setup`")
+	ErrListCorrupt  = errors.New("the folder list file is damaged; fix or delete vm-shares.json")
+	ErrVMBadMode    = errors.New("the mode must be rw or ro")
+	// ErrNotRecorded: the audit row for a folder change could not be written,
+	// so the list was left alone (#427). ErrApplyNotRecorded is the same for
+	// Apply: the VM was not restarted.
+	ErrNotRecorded      = errors.New("Could not record the change, so the list is unchanged.")
+	ErrApplyNotRecorded = errors.New("Could not record the change, so the VM was not restarted.")
+	ErrSharesChanged    = errors.New("a shared folder changed on disk since it was added and is no longer allowed; check Settings › VM folders")
 )

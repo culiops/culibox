@@ -15,6 +15,8 @@ func TestScrubPatterns(t *testing.T) {
 		{"asia", "key ASIAIOSFODNN7EXAMPLE end", "key [redacted] end"},
 		{"bearer", "got Bearer abc.def-ghi here", "got Bearer [redacted] here"},
 		{"slack", "tok xoxb-1-2-abc done", "tok [redacted] done"},
+		{"anthropic api key", "key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123_-456 end", "key [redacted] end"},
+		{"anthropic oauth token", "tok sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 end", "tok [redacted] end"},
 		{"password kv", "login password=hunter2 failed", "login password=[redacted] failed"},
 		{"api_key colon", "API_KEY: s3cr3t", "API_KEY: [redacted]"},
 		{"mixed-case key", "MyApiKey=abc123 ok", "MyApiKey=[redacted] ok"},

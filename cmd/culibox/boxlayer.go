@@ -404,7 +404,7 @@ func (l *boxLayer) prepareLinux(ctx context.Context) error {
 		return nil
 	}
 	if msg := linuxImageRefusal(l.image, st); msg != "" {
-		return fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg)
+		return imageNext(fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg), l.image)
 	}
 	return nil
 }
@@ -425,6 +425,18 @@ func linuxImageRefusal(image string, st boximage.ImageState) string {
 	return "The box image is not on this machine: run `culibox box setup` (the box image is about 4 GB)."
 }
 
+// imageNext tags an image refusal with the setup step, except for a local
+// pinned (dated) box_image: CuliBox never builds, rebuilds or pulls it, so its
+// refusal keeps its config line and has no setup button. A remote ref is
+// checked as remote even when its tag is dated (CheckFor says `box setup` pulls
+// it), so it keeps the setup step.
+func imageNext(err error, image string) error {
+	if boximage.IsDated(image) && !boximage.IsRemote(image) {
+		return err
+	}
+	return box.WithNext(err, box.NextSetupImage)
+}
+
 // prepare readies the VM for a boxed spawn: started (lazily), and holding an
 // image this daemon can run. It runs outside the manager's operation lock.
 //
@@ -442,8 +454,8 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 	vcancel()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return fmt.Errorf("%w: the box VM did not answer within %s; check `culibox box status`",
-				box.ErrBoxUnavailable, prepareVMTimeout)
+			return box.WithNext(fmt.Errorf("%w: the box VM did not answer within %s; check `culibox box status`",
+				box.ErrBoxUnavailable, prepareVMTimeout), box.NextRetry)
 		}
 		if errors.Is(err, boxvm.ErrStartFailed) {
 			// colima's own lines go to the log only; the browser gets a CuliBox
@@ -452,11 +464,16 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 			// sentence does not say it is colima's.
 			log.Printf("box VM: %v", err)
 			if errors.Is(err, boxvm.ErrVMDiskShrink) {
-				return fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrVMDiskShrink)
+				// A destructive fix CuliBox never runs for the user (#389).
+				return box.WithNextCommand(fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrVMDiskShrink), "culibox box setup -recreate -force")
 			}
-			return fmt.Errorf("%w: the box VM did not start (CuliBox's log has the reason); check `culibox box status` and `culibox doctor`", box.ErrBoxUnavailable)
+			return box.WithNext(fmt.Errorf("%w: the box VM did not start (CuliBox's log has the reason); check `culibox box status` and `culibox doctor`", box.ErrBoxUnavailable), box.NextRetry)
 		}
-		return fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
+		refusal := fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
+		if errors.Is(err, boxvm.ErrNotSetUp) {
+			return box.WithNext(refusal, box.NextSetupImage)
+		}
+		return refusal
 	}
 	if started {
 		// Every box in a freshly started VM is a leftover from before it
@@ -471,10 +488,10 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 			// The error carries its own fix (upgrade colima, recreate); doctor
 			// would only repeat it (#368).
 			log.Printf("box VM folders: %v", err)
-			return fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrColimaCacheMount)
+			return box.WithNextCommand(fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrColimaCacheMount), "brew upgrade colima")
 		}
 		if err != nil {
-			return fmt.Errorf("%w: the box VM's folders do not match its folder list (%v); run `culibox doctor`", box.ErrBoxUnavailable, err)
+			return box.WithNext(fmt.Errorf("%w: the box VM's folders do not match its folder list (%v); run `culibox doctor`", box.ErrBoxUnavailable, err), box.NextVMFolders)
 		}
 	}
 	ictx, cancel := context.WithTimeout(ctx, imageCheckTimeout)
@@ -490,7 +507,7 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 	}
 	// A stale image (older Dockerfile) only warns in doctor and still runs.
 	if fatal, msg := st.CheckFor(l.image, arch); fatal {
-		return fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg)
+		return imageNext(fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg), l.image)
 	}
 	return nil
 }
@@ -580,7 +597,13 @@ func (l *boxLayer) egressVerify(svc *egress.Service) func(ctx context.Context, n
 			err = boxvm.ProbeLoopbackBound(ctx, l.execNode(name))
 		}
 		if err != nil {
-			return fmt.Errorf("%w: %v%s", box.ErrBoxUnavailable, err, l.recreateHint())
+			hint := l.recreateHint()
+			refusal := fmt.Errorf("%w: %v%s", box.ErrBoxUnavailable, err, hint)
+			if hint != "" {
+				// A destructive fix CuliBox never runs for the user (#389).
+				return box.WithNextCommand(refusal, "culibox box setup -recreate")
+			}
+			return refusal
 		}
 		return nil
 	}

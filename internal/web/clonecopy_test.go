@@ -44,7 +44,7 @@ func TestSuggestCopyDir(t *testing.T) {
 func TestWriteSpawnErrNeedsCopy(t *testing.T) {
 	rec := httptest.NewRecorder()
 	err := &box.NeedsCopyError{Repo: "/h/code/app", Inside: true, LFS: true}
-	writeSpawnErr(rec, "work", "/h", err)
+	writeSpawnErr(rec, cookieReq(), nil, "work", "/h", err)
 	var b map[string]any
 	if e := json.Unmarshal(rec.Body.Bytes(), &b); e != nil {
 		t.Fatal(e)
@@ -327,7 +327,7 @@ func TestWriteSpawnErrNeedsCopyFlagsTheHomeRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	writeSpawnErr(rec, "work", link, &box.NeedsCopyError{Repo: real, Inside: true})
+	writeSpawnErr(rec, cookieReq(), nil, "work", link, &box.NeedsCopyError{Repo: real, Inside: true})
 	var b map[string]any
 	if e := json.Unmarshal(rec.Body.Bytes(), &b); e != nil {
 		t.Fatal(e)
@@ -610,5 +610,71 @@ func TestTrackedSharesRouteOnlyWhenWired(t *testing.T) {
 	s.CloneTrackedShares = nil
 	if rec := get(s.Handler(), "cookie"); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), `"tracked"`) {
 		t.Errorf("unwired: %d %s; want %d and no such route", rec.Code, rec.Body, http.StatusNotFound)
+	}
+}
+
+// mainRepoFixture is a main checkout and a linked worktree of it: <base>/main holds .git and
+// <base>/main/.git/worktrees/wt names the worktree at <wtParent>/wt.
+func mainRepoFixture(t *testing.T, mainRel, wtRel string) (main, wt string) {
+	t.Helper()
+	base := realTemp(t)
+	main, wt = filepath.Join(base, mainRel), filepath.Join(base, wtRel)
+	gd := filepath.Join(main, ".git", "worktrees", "wt")
+	for _, d := range []string{gd, wt} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(wt, ".git"), "gitdir: "+gd+"\n")
+	return main, wt
+}
+
+func needsCopyBody(t *testing.T, err error) map[string]any {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	writeSpawnErr(rec, cookieReq(), nil, "work", "/h", err)
+	var b map[string]any
+	if e := json.Unmarshal(rec.Body.Bytes(), &b); e != nil {
+		t.Fatal(e)
+	}
+	return b
+}
+
+// A linked worktree refusal names the main checkout when it is near (#425): the page offers it as the folder.
+func TestNeedsCopyNamesTheMainRepoOfAWorktree(t *testing.T) {
+	main, wt := mainRepoFixture(t, "main", "wt") // siblings
+	b := needsCopyBody(t, &box.NeedsCopyError{Repo: wt, Worktree: true})
+	if b["main_repo"] != main {
+		t.Fatalf("main_repo = %v, want %s (body %v)", b["main_repo"], main, b)
+	}
+	// A folder inside the worktree names it too.
+	b = needsCopyBody(t, &box.NeedsCopyError{Repo: wt, Worktree: true, Inside: true})
+	if b["main_repo"] != main {
+		t.Fatalf("inside: main_repo = %v, want %s", b["main_repo"], main)
+	}
+	// A worktree inside its main checkout.
+	main, wt = mainRepoFixture(t, "main", "main/.claude/wt")
+	if b = needsCopyBody(t, &box.NeedsCopyError{Repo: wt, Worktree: true}); b["main_repo"] != main {
+		t.Fatalf("nested: main_repo = %v, want %s", b["main_repo"], main)
+	}
+}
+
+// No field when there is no main repo to offer: a main checkout, a plain repo, or a worktree whose main is not near it
+// (WorkspaceRoot then answers the worktree itself).
+func TestNeedsCopyOmitsMainRepoWhenNone(t *testing.T) {
+	_, far := mainRepoFixture(t, "a/b/main", "wt")
+	repo := realTemp(t)
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"far main":      &box.NeedsCopyError{Repo: far, Worktree: true},
+		"not worktree":  &box.NeedsCopyError{Repo: repo},
+		"missing":       &box.NeedsCopyError{Repo: filepath.Join(repo, "nope"), Worktree: true},
+		"worktree flag": &box.NeedsCopyError{Repo: repo, Worktree: true}, // a main checkout is not offered as its own main
+	} {
+		if b := needsCopyBody(t, err); b["main_repo"] != nil {
+			t.Errorf("%s: main_repo = %v, want none", name, b["main_repo"])
+		}
 	}
 }

@@ -70,7 +70,7 @@ function stoppedReopenFailText(status, msg) {
   return "Reopen failed (" + status + ").";
 }
 
-// stoppedNotHomeItems(sessions, ids, lineOf): the stopped clones among `ids` with work not home, as { name, line }.
+// stoppedNotHomeItems(sessions, ids, lineOf): the stopped clones among `ids` with work not home, as { name, line, profile }.
 // lineOf is the page's sessionNotHomeLine (the one confirmKill uses).
 function stoppedNotHomeItems(sessions, ids, lineOf) {
   const want = new Set(ids || []);
@@ -78,7 +78,7 @@ function stoppedNotHomeItems(sessions, ids, lineOf) {
   for (const s of Array.isArray(sessions) ? sessions : []) {
     if (!s || !want.has(s.id) || !s.clone_of) continue;
     const line = lineOf(s);
-    if (line) out.push({ name: s.name || s.id, line });
+    if (line) out.push({ name: s.name || s.id, line, profile: s.agent });
   }
   return out;
 }
@@ -90,13 +90,20 @@ function stoppedEndAllOpts(count, notHome) {
   const items = notHome || [];
   const one = count === 1;
   const q = "End " + count + (one ? " stopped session?" : " stopped sessions?");
-  return {
+  const opts = {
     title: q,
     body: one ? "Its conversation stays on disk and /resume can still open it." : "Their conversations stay on disk and /resume can still open them.",
     notes: items.map((it) => [(items.length > 1 ? it.name + ": " : "") + note(it.line)]),
     confirmLabel: "End all",
     danger: true,
   };
+  // One link per clone with work not home (#424): each closes this question and opens that clone's project Branches.
+  if (items.length) {
+    const link = typeof notHomeAskLink === "function" ? notHomeAskLink : typeof module !== "undefined" && module.exports ? require("./shellnest.js").notHomeAskLink : () => null;
+    const links = items.map((it) => link(items.length > 1 ? "Open " + it.name + " Branches" : "Open Branches", it.profile)).filter(Boolean);
+    if (links.length) opts.tail = links;
+  }
+  return opts;
 }
 
 // paintStoppedBanner(slot, model, handlers, running, ending, phone): the banner for a model, or an empty hidden slot for null.

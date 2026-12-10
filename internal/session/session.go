@@ -825,6 +825,9 @@ type Info struct {
 	ReplyReady *bool  `json:"reply_ready,omitempty"`
 	Name       string `json:"name"`              // mutable display label (id is the stable key)
 	Runtime    string `json:"runtime,omitempty"` // box | host
+	// Box is the container name of a boxed session ("" on the host tier). A refused start names the box it
+	// ran into, and the page ends the sessions listed under that name (#425).
+	Box string `json:"box,omitempty"`
 	// ParentID is the session this one is a companion shell of ("" = top-level).
 	ParentID string `json:"parent_id,omitempty"`
 	// Options are the per-spawn option overrides this session started with
@@ -1738,7 +1741,7 @@ func (s *Session) Info() Info {
 	if s.status != statusDetached {
 		activity = activityOf(s.exited, s.exitCodeKnown, s.exitCode, s.lastActivityAt, time.Now(), idleThreshold, s.agentKind, s.submitted)
 	}
-	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: s.Account, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
+	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, Box: s.Box, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: s.Account, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
 	if s.stopped {
 		in.Stopped = true
 		t := s.stoppedAt
@@ -2407,6 +2410,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	// spawn that has not given it is refused with the list. Gate order: lock,
 	// the spawn's own box-only option, then the guardrail and drops.
 	var hostDropped, hostGuard []string
+	var ackKeeps, ackDrops []string // what the caller confirmed: audited (#427) once every refusal is behind us
 	if runtime != config.RuntimeBox {
 		if hr, ok := m.launcher.(HostBlockResolver); ok {
 			reason, err := hr.HostBlockFor(spec.Agent)
@@ -2442,6 +2446,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				return nil, hostAckRefusal(spec.Agent, guard, drops)
 			}
 			hostDropped, hostGuard = drops, guard
+			ackDrops = slices.Clone(drops)
+			for _, g := range guard {
+				ackKeeps = append(ackKeeps, strings.TrimSuffix(g, " binding"))
+			}
 		}
 	}
 	// A launcher that lists drops decides here what the host run lacks, so the
@@ -2622,13 +2630,13 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		if runtime == config.RuntimeBox && eg == nil {
 			// ErrBoxUnavailable: a containment refusal the UI shows verbatim.
-			return nil, fmt.Errorf("%w: profile %q has %s but egress control is not running, so it cannot spawn",
-				box.ErrBoxUnavailable, spec.Agent, kind)
+			return nil, box.WithNext(fmt.Errorf("%w: profile %q has %s but egress control is not running, so it cannot spawn",
+				box.ErrBoxUnavailable, spec.Agent, kind), box.NextRestartServe)
 		}
 	} else if needEgress && eg == nil {
 		// Fail closed before Prepare: a box with no proxy in front of it would
 		// have the open network the egress control exists to close.
-		return nil, fmt.Errorf("%w: egress control is not running, so no box can start", box.ErrBoxUnavailable)
+		return nil, box.WithNext(fmt.Errorf("%w: egress control is not running, so no box can start", box.ErrBoxUnavailable), box.NextRestartServe)
 	}
 
 	// A clone profile runs only in a box, only in its own clone. Refused before
@@ -3367,17 +3375,17 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			if errors.Is(err, box.ErrUnboxableWorkspace) || errors.Is(err, box.ErrBoxUnavailable) || errors.Is(err, box.ErrWorkspaceHeld) {
 				return nil, err
 			}
-			// Name the way out: a silent failure here is what makes people
-			// disable containment entirely.
-			return nil, fmt.Errorf("session: starting box for %q: %w (spawn with runtime %q to run on the host instead)",
-				spec.Cwd, err, config.RuntimeHost)
+			// The cause only, no way out: this text reaches the page's start-failed dialog (#425), whose one
+			// step is Report it. A hint to start on Host would be a second step, push the user off
+			// containment, and be wrong for a clone.
+			return nil, fmt.Errorf("session: starting box for %q: %w", spec.Cwd, err)
 		}
 		if heldBrokerBox != "" && name != heldBrokerBox {
 			// Fail closed: the socket mounted into this box was prepared for another
 			// box's name. Give back what Wrap took (the defer gives back the socket).
 			m.releaseBoxNamed(name)
-			return nil, fmt.Errorf("%w: spawn %s: box %s is not %s, the box its broker access was prepared for; not starting",
-				box.ErrBoxUnavailable, spec.Agent, name, heldBrokerBox)
+			return nil, box.WithNext(fmt.Errorf("%w: spawn %s: box %s is not %s, the box its broker access was prepared for; not starting",
+				box.ErrBoxUnavailable, spec.Agent, name, heldBrokerBox), box.NextRetry)
 		}
 		argv, env, boxName = wrapped, wrappedEnv, name
 		wsPath = spawnWorkspace(boxes, spec.Cwd, key, name)
@@ -3504,6 +3512,20 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 
 	if len(hostDropped) > 0 {
 		log.Printf("session %s: host run of profile %q without %s", id, spec.Agent, config.JoinKinds(hostDropped))
+	}
+	// #427: the answers that unlock a Host start are rows before the process
+	// exists, and a failed write refuses the start (the deferred cleanup releases
+	// the Host socket): the confirmation of what the run keeps and drops, and a
+	// login on this machine.
+	if len(ackKeeps) > 0 || len(ackDrops) > 0 {
+		if err := m.auditHostAck(HostAckRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Keeps: ackKeeps, Drops: ackDrops}); err != nil {
+			return nil, err
+		}
+	}
+	if spec.Login && !acct.IsDefault && runtime != config.RuntimeBox {
+		if err := m.auditHostLogin(HostLoginRecord{SessionID: id, Profile: spec.Agent, Account: acct.Name, Actor: ownActor}); err != nil {
+			return nil, err
+		}
 	}
 	if len(own) > 0 {
 		log.Printf("session %s: host run of profile %q uses this machine's login for %s", id, spec.Agent, config.JoinKinds(own))
@@ -4561,13 +4583,20 @@ func (m *Manager) DetachAll() int {
 // server (TERM→KILL inside the adapter) and we finalize DIRECTLY — never waiting
 // on `done`, so a `detached` session (which has no live reaper) cannot hang the
 // call. Without one, we signal the process group and wait as before.
-func (m *Manager) Kill(id string) error {
+func (m *Manager) Kill(id string) error { return m.KillAs(id, "culibox") }
+
+// KillAs is Kill for a caller that has a name: actor goes on the
+// session_end_not_home row (#427) when the session is a clone's and work is not
+// home. The counts are read before anything is touched; the row is written
+// best-effort in a goroutine, so ending never waits on the store or fails on it.
+func (m *Manager) KillAs(id, actor string) error {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
 	m.mu.Unlock()
 	if !ok {
 		return ErrNotFound
 	}
+	m.auditEndNotHome(s, actor)
 	// Signals do not cross `docker exec`: killing the host-side client leaves the
 	// agent running inside a box that other sessions keep alive. Reach the real
 	// process first, then tear down the host side.
