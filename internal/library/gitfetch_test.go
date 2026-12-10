@@ -640,6 +640,36 @@ func TestFetchSkillDiscovery(t *testing.T) {
 	}
 }
 
+// The skill's name comes from the same reading of SKILL.md's header as its
+// Extra settings (frontMatter, shared with BuildInventory): a BOM and spaces
+// after the "---" lines are tolerated, CRLF line ends too; a header that
+// cannot be read gives no name, so the folder name is used (and the
+// inventory then refuses the check).
+func TestFetchHeaderNameSharesTheInventoryParser(t *testing.T) {
+	fx := newFixture(t, "main")
+	fx.write("skills/bom/SKILL.md", "\xef\xbb\xbf---\nname: bom-name\n---\nbody\n", 0o644)
+	fx.write("skills/crlf/SKILL.md", "--- \r\nname: crlf-name\r\n---\t\r\nbody\r\n", 0o644)
+	fx.write("skills/lone-cr/SKILL.md", "---\nname: hidden\rname: shown\n---\n", 0o644)
+	fx.commit("one")
+	f := newFetcher(t, fx)
+	found, err := f.Skills(context.Background(), plainAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range found.Skills {
+		got = append(got, s.Name+"@"+s.Path)
+	}
+	slices.Sort(got)
+	want := []string{"bom-name@skills/bom", "crlf-name@skills/crlf", "lone-cr@skills/lone-cr"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("skills = %v, want %v", got, want)
+	}
+	if _, err := frontMatterExtra([]byte("---\nname: hidden\rname: shown\n---\n")); err == nil {
+		t.Fatal("the inventory reads the lone-\\r header: the folder-name fallback is not what it refuses")
+	}
+}
+
 func TestFetchNoSkill(t *testing.T) {
 	fx := newFixture(t, "main")
 	fx.write("README.md", "no skills\n", 0o644)

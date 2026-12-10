@@ -176,10 +176,30 @@ const reasonSkillHeader = "its SKILL.md header could not be read"
 var errHeaderUnreadable = errors.New("library: the SKILL.md header could not be read")
 
 // frontMatterExtra is the sorted top-level keys of a SKILL.md header other
-// than name and description. A SKILL.md that does not start with a line "---"
-// has no header and no keys. One that does must have a header that is read
-// with certainty, or the answer is errHeaderUnreadable (fail closed, so a
-// quoted key, a flow mapping or an odd spelling never hides a setting):
+// than name and description, as frontMatter reads them.
+func frontMatterExtra(b []byte) ([]string, error) {
+	fields, err := frontMatter(b)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for k := range fields {
+		if k != "name" && k != "description" {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// frontMatter is the one reading of a SKILL.md header, shared by the
+// inventory (its Extra settings) and the fetch (the skill's name, headerName):
+// each top-level key with the text after its ":", spaces and tabs trimmed (a
+// key given twice keeps its last value). A SKILL.md that does not start with
+// a line "---" has no header: an empty map. One that does must have a header
+// that is read with certainty, or the answer is errHeaderUnreadable (fail
+// closed, so a quoted key, a flow mapping or an odd spelling never hides a
+// setting):
 //   - a UTF-8 BOM before the first line, and spaces or tabs after either "---"
 //     line, are tolerated;
 //   - one trailing "\r" per line is a CRLF line end; any other "\r" in a header
@@ -190,11 +210,11 @@ var errHeaderUnreadable = errors.New("library: the SKILL.md header could not be 
 //     then optional spaces or tabs, then ":"). A key before the first plain
 //     key, i.e. an indented or "- " line while no top-level key was seen,
 //     is unreadable, since the whole block would be indented.
-func frontMatterExtra(b []byte) ([]string, error) {
-	out := []string{}
+func frontMatter(b []byte) (map[string]string, error) {
+	fields := map[string]string{}
 	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 	if !bytes.HasPrefix(b, []byte("---")) {
-		return out, nil
+		return fields, nil
 	}
 	lines := strings.SplitN(string(b), "\n", headerMaxLines+2)
 	delim := func(l string) bool { return strings.TrimRight(l, " \t") == "---" }
@@ -209,27 +229,20 @@ func frontMatterExtra(b []byte) ([]string, error) {
 		if len(b) > 3 && b[3] != '-' {
 			return nil, errHeaderUnreadable // "--- x": a document marker with text
 		}
-		return out, nil // "----": a rule, not a header
+		return fields, nil // "----": a rule, not a header
 	}
-	seen := map[string]bool{}
 	for i := 1; i < len(lines) && i <= headerMaxLines; i++ {
 		l := strings.TrimSuffix(lines[i], "\r")
 		if strings.Contains(l, "\r") {
 			return nil, errHeaderUnreadable
 		}
 		if delim(l) {
-			for k := range seen {
-				if k != "name" && k != "description" {
-					out = append(out, k)
-				}
-			}
-			sort.Strings(out)
-			return out, nil
+			return fields, nil
 		}
 		switch {
 		case strings.TrimSpace(l) == "" || strings.HasPrefix(l, "#"):
 		case l[0] == ' ' || l[0] == '\t' || l == "-" || strings.HasPrefix(l, "- "):
-			if len(seen) == 0 {
+			if len(fields) == 0 {
 				return nil, errHeaderUnreadable
 			}
 		default:
@@ -237,7 +250,7 @@ func frontMatterExtra(b []byte) ([]string, error) {
 			if m == nil {
 				return nil, errHeaderUnreadable
 			}
-			seen[m[1]] = true
+			fields[m[1]] = strings.Trim(l[len(m[0]):], " \t")
 		}
 	}
 	return nil, errHeaderUnreadable

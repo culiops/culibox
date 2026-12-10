@@ -876,29 +876,20 @@ func (r *fetchRun) skillName(ctx context.Context, s skillDir, a Address) (string
 	return path.Base(strings.TrimSuffix(GitURL(a), ".git")), nil
 }
 
-// headerName is the name: line of a SKILL.md front matter (between a first
-// line "---" and the next "---", within headerMaxLines), unquoted. An
-// unterminated header has none.
+// headerName is the name in a SKILL.md header, unquoted, read by frontMatter
+// (the same reading the inventory takes its Extra settings from). A header
+// that cannot be read, or has no name, gives none: the folder name is used,
+// and BuildInventory then refuses an unreadable header.
 func headerName(b []byte) (string, bool) {
-	lines := strings.SplitN(string(b), "\n", headerMaxLines+2)
-	if len(lines) == 0 || strings.TrimRight(lines[0], "\r") != "---" {
+	fields, err := frontMatter(b)
+	if err != nil {
 		return "", false
 	}
-	name, found := "", false
-	for i := 1; i < len(lines) && i <= headerMaxLines; i++ {
-		l := strings.TrimRight(lines[i], "\r")
-		if l == "---" {
-			return name, found
-		}
-		if v, ok := strings.CutPrefix(l, "name:"); ok {
-			v = strings.TrimSpace(v)
-			if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
-				v = v[1 : len(v)-1]
-			}
-			name, found = v, v != ""
-		}
+	v := fields["name"]
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+		v = v[1 : len(v)-1]
 	}
-	return "", false
+	return v, v != ""
 }
 
 // stage writes every kept skill's files into dir/<name>/, as blobs, through an
