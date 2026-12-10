@@ -363,11 +363,21 @@ test("vmShareLink: a Share this folder… button per refused state, drawn only o
   b.onclick({});
   await Promise.resolve();
   assert.deepStrictEqual(plainJSON(on.opened), [["vmfolder", { path: "/a/<b>", mode: "rw", from: "settings" }]]);
-  // read-only is shared read & write the same way; pending has its fix in Apply, so the link only opens the home (no add card)
+  // pending has its fix in Apply, so the link only opens the home (no add card)
   on.opened.length = 0;
-  on.ctx.vmShareLink({ ok: false, state: "read_only", folder: "~/code" }, "spawn").onclick({});
   on.ctx.vmShareLink({ ok: false, state: "pending", folder: "~/code" }, "spawn").onclick({});
-  assert.deepStrictEqual(plainJSON(on.opened), [["vmfolder", { path: "~/code", mode: "rw", from: "spawn" }], ["vmfolder", { path: "", from: "spawn" }]]);
+  assert.deepStrictEqual(plainJSON(on.opened), [["vmfolder", { path: "", from: "spawn" }]]);
+});
+
+// #424 host review: a read-only VM folder is one the user listed read-only on purpose. Its line says to pick a location outside
+// it, so no button sits under it: an add card for that folder with Read & write picked would switch the user's share to read &
+// write at the next Apply with no note (vmshares.Add treats a listed path as a mode change). Nothing preselects a listed folder's mode change.
+test("vmShareLink: a read-only folder gets no button, whatever the caller", () => {
+  const on = sharePage(true);
+  for (const from of ["spawn", "settings", ""]) {
+    assert.strictEqual(on.ctx.vmShareLink({ ok: false, state: "read_only", folder: "~/code" }, from), null, from);
+  }
+  assert.deepStrictEqual(plainJSON(on.opened), [], "nothing opened");
 });
 
 test("vmShareLink: nothing off a Mac, with the VM able to use the folder, or without an answer", () => {

@@ -1884,6 +1884,29 @@ test("the copy location's box VM line has a Share this folder… link in More se
   assert.strictEqual(byText(blockOf(off, "more"), "button", "Share this folder…").length, 0);
 });
 
+// #424 host review: a copy location inside a read-only VM folder gets its sentence ("Pick a location outside it") and no button, in
+// More settings and under the field in edit: the button would open an add card that switches the user's read-only share to read & write.
+test("the copy location's box VM line for a read-only folder has no Share this folder… button, in More settings or in edit", async () => {
+  const vm = { ok: false, state: "read_only", folder: "/srv/clones" };
+  const t = clonePage({ estimateReply: { free_bytes: 1, enough: true, vm } });
+  t.box.vmFoldersOn = true;
+  t.box.docs["gitops-clone"] = Object.assign({}, CLONE_DOC, { default_cwd: "/srv/clones/k8s-gitops" });
+  t.box.profiles = t.box.profiles.map((p) => (p.name === "gitops-clone" ? Object.assign({}, p, { default_cwd: "/srv/clones/k8s-gitops" }) : p));
+  t.box.openVMFoldersAdd = (...a) => t.calls.push(["add", ...a]);
+  await t.box.pfvShow("gitops-clone");
+  clickBtn(blockOf(t, "more"), "Show");
+  await settle();
+  const line = t.run("cdVMLine")(vm);
+  const row = byCls(blockOf(t, "more"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Copy location");
+  assert.ok(texts(row, "pfv-asub").includes(line), "the sentence stays");
+  assert.strictEqual(byText(row, "button", "Share this folder…").length, 0, "no button in More settings");
+  edit(t, "more");
+  await settle();
+  assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-vmline").filter(Boolean), [line], "the sentence under the field");
+  assert.strictEqual(byText(blockOf(t, "more"), "button", "Share this folder…").length, 0, "no button under the field");
+  assert.deepStrictEqual(t.calls.filter((c) => Array.isArray(c)), []);
+});
+
 test("Desk (#397): its folder is fixed (read-only in Folder, no private-copy part in More), its credentials too (Access draws folders and websites only)", async () => {
   const deskView = view("desk", { desk: true, source: "builtin", default_cwd: "/home/you/culibox", locked: ["default_cwd", "clone_of", "aws", "aws_connections", "github", "tokens", "secrets"] });
   const t = page({ profiles: PROFILES.concat([deskView]) });
