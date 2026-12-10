@@ -367,15 +367,72 @@ func TestSpawnLibraryUnboundRemote(t *testing.T) {
 // A bound project whose websites do not list the remote server's host: it is
 // left out, coded, and is not in the session's config.
 func TestSpawnLibraryReachLeftOut(t *testing.T) {
-	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("mcp", "docs-kb")}, grafanaTok(t))
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(),
+		[]config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb")}, grafanaTok(t))
 	s := r.spawn(t, "")
-	want := bundle.Drop{Kind: "mcp", Name: "docs-kb", Reason: "docs-kb.example.com is not allowed",
-		Host: "docs-kb.example.com", Port: 443, Code: "not_allowed", Allowable: true}
-	if !slices.Contains(s.BundleDrops, want) {
+	if !slices.Contains(s.BundleDrops, docsKBDrop) {
 		t.Fatalf("drops = %+v", s.BundleDrops)
 	}
-	if doc := r.readLibDoc(t, s.ID); doc["docs-kb"] != nil {
+	if doc := r.readLibDoc(t, s.ID); doc["docs-kb"] != nil || doc["grafana"] == nil {
 		t.Fatalf("doc = %v", doc)
+	}
+}
+
+var docsKBDrop = bundle.Drop{Kind: "mcp", Name: "docs-kb", Reason: "docs-kb.example.com is not allowed",
+	Host: "docs-kb.example.com", Port: 443, Code: "not_allowed", Allowable: true}
+
+// When no Library server survives the composition (the reach check, the
+// probe), the session keeps the no-Library args and config; only the drops
+// say what was left out.
+func TestSpawnLibraryAllServersDroppedKeepsTheArgs(t *testing.T) {
+	base := libManager(t, "claude", account.DefaultResolved(""), libBundles(), nil, grafanaTok(t), sentryTok(t))
+	base.spawn(t, "")
+
+	b := libBundles()
+	b.libResolves["sentry-mcp"] = false
+	r := libManager(t, "claude", account.DefaultResolved(""), b,
+		[]config.LibraryPick{pick("mcp", "docs-kb"), pick("mcp", "sentry")}, grafanaTok(t), sentryTok(t))
+	s := r.spawn(t, "")
+	if !slices.Equal(r.boxes.lastArgv, base.boxes.lastArgv) {
+		t.Fatalf("argv = %q\nwant %q", r.boxes.lastArgv, base.boxes.lastArgv)
+	}
+	if want := []bundle.Drop{docsKBDrop, notInThisBox("mcp", "sentry")}; !slices.Equal(s.BundleDrops, want) {
+		t.Fatalf("drops = %+v\nwant %+v", s.BundleDrops, want)
+	}
+	if got := r.boxFolderEntries(t); len(got) != 0 {
+		t.Fatalf("written: %q", got)
+	}
+}
+
+// In a box without the Library mount, a server the reach check refuses keeps
+// that actionable line; the others are not available in this box.
+func TestSpawnLibraryFallbackKeepsTheReachLine(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(),
+		[]config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb")}, grafanaTok(t))
+	r.boxes.liveWithout = true
+	s := r.spawn(t, "")
+	if want := []bundle.Drop{notInThisBox("mcp", "grafana"), docsKBDrop}; !slices.Equal(s.BundleDrops, want) {
+		t.Fatalf("drops = %+v\nwant %+v", s.BundleDrops, want)
+	}
+	if argAfter(r.boxes.lastArgv, "--mcp-config") != "/opt/agent-bundle/mcp.json" || len(r.boxFolderEntries(t)) != 0 {
+		t.Fatalf("argv %q, folder %q", r.boxes.lastArgv, r.boxFolderEntries(t))
+	}
+}
+
+// When the bundle could not be built for an inheriting account, a reused box
+// may still carry an older host skills mount, so a name clash cannot be ruled
+// out: every Library skill is left out (fail closed).
+func TestSpawnLibrarySkillsLeftOutWhenTheBundleFailed(t *testing.T) {
+	b := libBundles()
+	b.err = errors.New("bundle build failed")
+	r := libManager(t, "claude", account.DefaultResolved(""), b, []config.LibraryPick{pick("skill", "tf-review")})
+	r.addSkill(t, "tf-review")
+	s := r.spawn(t, "")
+	if !slices.Contains(s.BundleDrops, notInThisBox("skill", "tf-review")) || slices.Contains(r.boxes.lastArgv, "--add-dir") {
+		t.Fatalf("drops %+v, argv %q", s.BundleDrops, r.boxes.lastArgv)
+	}
+	if got := r.boxFolderEntries(t); len(got) != 0 {
+		t.Fatalf("written: %q", got)
 	}
 }
 
@@ -559,7 +616,7 @@ func TestSpawnLibraryOwnsTheConfigInABoxWithoutTheSessionMCPMount(t *testing.T) 
 	if argAfter(r.boxes.lastArgv, "--mcp-config") != libDir(s.ID)+"/mcp.json" {
 		t.Fatalf("argv = %q", r.boxes.lastArgv)
 	}
-	if mt := sessionMCPMount(r.boxes); mt != nil && !mt.Optional {
+	if mt := sessionMCPMount(r.boxes); mt == nil || !mt.Optional {
 		t.Fatalf("session MCP mount = %+v", mt)
 	}
 	if !slices.Contains(s.BundleDrops, kbDrop) {

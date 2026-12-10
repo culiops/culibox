@@ -130,7 +130,7 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 		}
 		if err != nil {
 			log.Printf("library: box %s session %s: skill %q left out: %v", boxName, sessionID, sk.Name, err)
-			left = append(left, notInBox(KindSkill, sk.Name))
+			left = append(left, NotInBox(KindSkill, sk.Name))
 		}
 	}
 	if err := root.Rename(tmp, sessionID); err != nil {
@@ -155,11 +155,13 @@ func (s Sessions) End(boxName, sessionID string) {
 }
 
 // Sweep removes every session folder that is not live (live[box][id]), temp
-// folders a crash left included, then each box folder left empty. A link or a
-// name that is not a box's is left alone. It is for startup, after the box
-// layer's Reconcile has stopped every box with no live session: a box that
-// still runs keeps its mount of a folder removed here and would not see one
-// made again, and a spawn running meanwhile could lose its folder.
+// folders a crash left included, then the folder of each box with nothing left
+// in it and no live session at all. live must list EVERY live boxed session by
+// its box name, with Library content or not: a running box's container
+// bind-mounts its folder, and one made again later would not show in it. A
+// link or a name that is not a box's is left alone. It is for startup, after
+// the box layer's Reconcile has stopped every box with no live session; a
+// spawn running meanwhile could lose its folder.
 func (s Sessions) Sweep(live map[string]map[string]bool) error {
 	root, err := s.openRoot(false)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -201,13 +203,23 @@ func (s Sessions) Sweep(live map[string]map[string]bool) error {
 			}
 		}
 		br.Close()
-		if kept == 0 {
+		if kept == 0 && !anyLive(live[name]) {
 			if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				errs = append(errs, err)
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// anyLive reports whether a box's live list holds a live session.
+func anyLive(ids map[string]bool) bool {
+	for _, v := range ids {
+		if v {
+			return true
+		}
+	}
+	return false
 }
 
 // validSkillsDir is a relative slash path inside a session's folder that is

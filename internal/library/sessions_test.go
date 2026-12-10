@@ -483,3 +483,35 @@ func TestResolveGivesTheInventoryToCopy(t *testing.T) {
 		t.Fatalf("skills = %+v", got.Skills)
 	}
 }
+
+// A running box keeps its folder: Sweep removes a box folder only when no
+// session of that box is live, with a Library folder or not. The container's
+// bind mount names that folder; one made again later would not show in it.
+func TestSessionsSweepKeepsARunningBoxsFolder(t *testing.T) {
+	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
+	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BoxMount(testBox2); err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]map[string]bool{testBox: {"bash-4": true}, testBox2: {"claude-9": true}}
+	if err := s.Sweep(live); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []string{testBox, testBox2} {
+		if st, err := os.Lstat(filepath.Join(s.Root, b)); err != nil || !st.IsDir() {
+			t.Fatalf("the folder of running box %s went: %v", b, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "claude-1")); !os.IsNotExist(err) {
+		t.Fatalf("an ended session's folder stayed: %v", err)
+	}
+	// A box listed with no live session is not running.
+	if err := s.Sweep(map[string]map[string]bool{testBox: {"bash-4": false}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(s.Root, testBox)); !os.IsNotExist(err) {
+		t.Fatalf("a box with no live session kept its folder: %v", err)
+	}
+}

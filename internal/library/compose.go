@@ -89,10 +89,13 @@ func (s *SessionSet) resolveSkill(e Entry, versionDir func(Kind, string, string)
 			return
 		}
 	}
-	s.Drops = append(s.Drops, notInBox(KindSkill, e.Name))
+	s.Drops = append(s.Drops, NotInBox(KindSkill, e.Name))
 }
 
-func notInBox(k Kind, name string) bundle.Drop {
+// NotInBox is the drop for an entry a session cannot get in its box: the
+// image lacks the program, the skill's copy is gone or fails its check, or the
+// box cannot show the session's Library folder.
+func NotInBox(k Kind, name string) bundle.Drop {
 	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeImage, Reason: bundle.ReasonNotInBox}
 }
 
@@ -108,7 +111,7 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 	if e.Needs.Provider == "" {
 		// A stdio server with no credential has no token to start through; the
 		// table holds none, and a launch without a token is not built here.
-		s.Drops = append(s.Drops, notInBox(KindMCP, e.Name))
+		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
 		return
 	}
 	label := e.Needs.ProviderLabel
@@ -156,7 +159,7 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 	}
 	args, ok := launchArgs(e, token)
 	if !ok {
-		s.Drops = append(s.Drops, notInBox(KindMCP, e.Name))
+		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
 		return
 	}
 	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name, Probe: e.Source.Command,

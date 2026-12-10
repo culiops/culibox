@@ -1,7 +1,9 @@
 package session
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -69,9 +71,15 @@ func (l *libSession) content() bool { return l.doc != nil || len(l.skills) > 0 }
 // The servers compose as boxMCP composes (the bundle's for an inheriting
 // account, the token entries', the image's, a bound box's reach check), with
 // the Library's as one more source, into a config of the session's own; never
-// into a file shared by binding. A skill whose name the host bundle also
-// carries is left out for an inheriting account: the agent would list both
-// (design section 12 item 3c, R7).
+// into a file shared by binding. The session switches to that config only when
+// at least one Library server survives the composition (the probe, the reach
+// check, a token entry's or the image's server of its name); else its args stay
+// the no-Library ones and only the drops say what was left out.
+//
+// A skill whose name the host bundle also carries is left out for an inheriting
+// account: the agent would list both (design section 12 item 3c, R7). When the
+// bundle failed for such an account, a reused box may still carry an older host
+// skills mount, so no clash can be ruled out and every Library skill is left out.
 func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindings, bundles Bundles, grant *bundle.Grant,
 	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan) *libSession {
 	if h == nil {
@@ -89,41 +97,58 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	}
 	set := h.Resolve(picks, bs, boxEntryLauncher)
 	l := &libSession{pending: bundle.BoxLibraryDir + "/.pending-" + strings.ToLower(rand.Text()), skillsDir: layout.LibrarySkills}
-	// own is the Library's own lines, true in any box; given has one line per
-	// entry the session gets, for the fallback.
+	// own is the Library's own lines, true in any box. mcpLines and skillLines
+	// are the fallback's: per entry the session gets, "not available in this
+	// box", and for a server the composition left out, its own coded line.
 	own := slices.Clone(set.Drops)
-	var givenMCP, givenSkills []bundle.Drop
+	var mcpLines, skillLines []bundle.Drop
 	for _, sk := range set.Skills {
 		switch {
-		case layout.LibraryFlags == nil:
-			own = append(own, libNotInBox(library.KindSkill, sk.Name))
+		case layout.LibraryFlags == nil, includeUser && bundleFailed:
+			own = append(own, library.NotInBox(library.KindSkill, sk.Name))
 		case includeUser && grant != nil && grant.HasSkill(sk.Name):
 			own = append(own, library.HostSkillClash(sk.Name))
 		default:
 			l.skills = append(l.skills, sk)
-			givenSkills = append(givenSkills, libNotInBox(library.KindSkill, sk.Name))
+			skillLines = append(skillLines, library.NotInBox(library.KindSkill, sk.Name))
 		}
 	}
 	if len(set.MCP) > 0 {
 		var err error = errNoMCPFlag
 		var doc []byte
 		var d []bundle.Drop
+		var kept map[string]bool
 		if takes {
-			doc, d, err = composeLibraryMCP(bundles, !bundleFailed, grant, includeUser, bs, grantDrops, set.MCP)
-		}
-		for _, s := range set.MCP {
-			if err != nil {
-				own = append(own, libNotInBox(library.KindMCP, s.Name))
-			} else {
-				givenMCP = append(givenMCP, libNotInBox(library.KindMCP, s.Name))
+			if doc, d, err = composeLibraryMCP(bundles, !bundleFailed, grant, includeUser, bs, grantDrops, set.MCP); err == nil {
+				kept, err = libServersKept(doc, set.MCP)
 			}
 		}
 		if err != nil && takes {
 			// err is not printed: a decode error can quote the user's MCP config.
 			log.Printf("spawn %s: could not compose the library's MCP servers; they are left out", agent)
 		}
-		if err == nil {
+		var left []bundle.Drop // the composition's coded lines for the servers it left out
+		anyKept := false
+		for _, s := range set.MCP {
+			switch {
+			case err != nil:
+				own = append(own, library.NotInBox(library.KindMCP, s.Name))
+			case kept[s.Name]:
+				anyKept = true
+				mcpLines = append(mcpLines, library.NotInBox(library.KindMCP, s.Name))
+			default:
+				for _, x := range d {
+					if x.Kind == string(library.KindMCP) && x.Name == s.Name && x.Code != "" && !slices.Contains(plain.drops, x) {
+						left = append(left, x)
+						mcpLines = append(mcpLines, x)
+					}
+				}
+			}
+		}
+		if anyKept {
 			l.doc, l.mcpDrops = doc, d
+		} else {
+			own, mcpLines = append(own, left...), nil
 		}
 	}
 	var dirFlags []string
@@ -132,14 +157,33 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	}
 	l.args, l.fb = libArgs(plain.args, path.Join(l.pending, library.SessionMCPName), l.doc != nil, dirFlags)
 	l.own = own
-	l.fb.lines = slices.Concat(own, givenMCP, givenSkills)
+	l.fb.lines = slices.Concat(own, mcpLines, skillLines)
 	return l
 }
 
 var errNoMCPFlag = errors.New("the agent takes no MCP config")
 
-func libNotInBox(k library.Kind, name string) bundle.Drop {
-	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeImage, Reason: bundle.ReasonNotInBox}
+// libServersKept reports, per Library server, whether the composed config doc
+// holds it as the Library gave it: not left out by the probe or the reach
+// check, and not replaced by a token entry's or the image's server of its name.
+func libServersKept(doc []byte, lib []bundle.LibServer) (map[string]bool, error) {
+	var d struct {
+		MCPServers map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(doc, &d); err != nil {
+		return nil, err
+	}
+	kept := make(map[string]bool, len(lib))
+	for _, s := range lib {
+		got, ok := d.MCPServers[s.Name]
+		if !ok {
+			continue
+		}
+		a, aerr := json.Marshal(got)
+		b, berr := json.Marshal(s.Server)
+		kept[s.Name] = aerr == nil && berr == nil && bytes.Equal(a, b)
+	}
+	return kept, nil
 }
 
 // composeLibraryMCP composes a Library session's MCP config the way boxMCP
