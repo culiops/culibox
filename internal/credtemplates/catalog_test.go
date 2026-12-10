@@ -275,6 +275,20 @@ func TestAtlassianBuilds(t *testing.T) {
 	}
 }
 
+func TestAtlassianLabels(t *testing.T) {
+	for _, tpl := range All() {
+		if tpl.ID != "atlassian" {
+			continue
+		}
+		if len(tpl.Fields) != 2 || tpl.Fields[0].Label != "Site address (https://your-site.atlassian.net)" ||
+			tpl.Fields[1].Label != "Email" || !slices.Equal(tpl.Values, []string{"API token"}) {
+			t.Errorf("labels: %+v %v", tpl.Fields, tpl.Values)
+		}
+		return
+	}
+	t.Fatal("no atlassian template")
+}
+
 func TestAtlassianRejectsBadInput(t *testing.T) {
 	ok := "https://acme.atlassian.net"
 	long := strings.Repeat("a", 251) + "@b.c"

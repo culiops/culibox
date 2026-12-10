@@ -66,11 +66,10 @@ var (
 )
 
 // The words of the Atlassian template the founder may change (design section 23
-// Q9, ruling R9). The example address https://your-site.atlassian.net is not
-// part of the label: Field has no placeholder member, and the form already
-// shows "https://" in an empty url field.
+// Q9, ruling R9). The example sits in the label, as in the other templates:
+// Field has no placeholder member.
 const (
-	atlassianSiteLabel  = "Site address"
+	atlassianSiteLabel  = "Site address (https://your-site.atlassian.net)"
 	atlassianEmailLabel = "Email"
 	atlassianValueLabel = "API token"
 )
