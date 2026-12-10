@@ -74,7 +74,7 @@ test("restartSession: a trigger gets withPending, no trigger gets a toast cleare
 
 test("spawnShellIn: a trigger gets withPending, no trigger gets a toast over the shell call only", () => {
   const src = read("app.js");
-  assert.match(src, /async function spawnShellIn\(cell, placement = "below", trigger, label = "Starting shell…"\)/);
+  assert.match(src, /async function spawnShellIn\(cell, placement = "dock", trigger, label = "Starting shell…"\)/);
   assert.match(body(src, "spawnShellIn"), /withPending\(trigger, label,/);
   const run = body(src, "spawnShellRun");
   const start = run.indexOf('pendingToast("Starting shell…")');

@@ -579,7 +579,7 @@ class Cell {
     // A shell with no parent known has no dock to belong to: nothing is attached
     // where it would never be drawn (the callers always name the parent).
     const parent = pid || shellParentId(id);
-    if (!parent) return null;
+    if (!parent || !this._parentTab(parent)) return null;
     const tab = takeTerminalTab(id) || new TerminalTab(id, name);
     this._adoptShell(tab, parent);
     shellDockPut(parent, keptJoin(shellDockOf(parent), id));
@@ -597,7 +597,8 @@ class Cell {
     if (!tab) return false;
     const pid = tab._dockOf;
     const parent = this._parentTab(pid);
-    if (parent && this.activeTab !== parent) this.activate(parent);
+    if (!parent) return false; // never the keyboard for a shell that cannot be drawn here
+    if (this.activeTab !== parent) this.activate(parent);
     shellDockPut(pid, Object.assign(keptJoin(shellDockOf(pid), id), { hidden: false }));
     this._dockFocus = true;
     this.renderBody();
@@ -2011,11 +2012,16 @@ function openTerminal(id, name, opts) {
   setFocusedCell(cell);
   cell.addTab(new TerminalTab(id, name));
   // A parent that comes in brings its dock: its running shells, at its kept side
-  // and size (desktop; a no-op on the phone). A shell of a session that the phone
-  // opens as a tab stays in its parent's dock, so a desktop width docks it.
+  // and size (desktop; a no-op on the phone). A shell the phone opens as a tab
+  // stays in its parent's dock, so a desktop width docks it again; one a desktop
+  // opens as a tab of its own (Open in new pane, own pane) leaves it, so nothing
+  // takes it back. A kept shell that is a pane tab is therefore always the phone's.
   cell.dockLinkedShells(id);
   const pid = shellParentId(id);
-  if (pid && typeof mobileActive === "function" && mobileActive(window.innerWidth)) shellDockPut(pid, keptJoin(shellDockOf(pid), id));
+  if (pid) {
+    const phone = typeof mobileActive === "function" && mobileActive(window.innerWidth);
+    shellDockPut(pid, phone ? keptJoin(shellDockOf(pid), id) : keptLeave(shellDockOf(pid), id));
+  }
   renderGrid();
   refreshSessions();
   if (typeof mobileActive === "function" && typeof setMobileScreen === "function" && mobileActive(window.innerWidth)) setMobileScreen("terminal");

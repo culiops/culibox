@@ -228,6 +228,32 @@ test("a shell open in a pane of its own stays there when its parent opens", () =
   assert.deepStrictEqual(w.shown(own), { main: "as1", shell: null, side: null, ratio: null, ids: [] });
 });
 
+test("a kept shell opened in a pane of its own (Open in new pane) stays there when its parent opens again (review #1)", () => {
+  const w = boot(storage(), { cap: 4 });
+  w.open("a"); // docks as1..as3: all three are kept
+  const c = w.cell();
+  c.closeTab(c.tabs.find((t) => t.id === "a"));
+  w.open("as1", { newPane: true });
+  const own = w.cell();
+  w.open("a");
+  assert.deepStrictEqual(w.shown().ids, ["as2", "as3"]);
+  assert.ok(w.run("cells").includes(own), "its pane is still there");
+  assert.deepStrictEqual(w.shown(own).main, "as1");
+  w.desktop(); // nor does a desktop-width pass take it
+  assert.deepStrictEqual(w.shown(own).main, "as1");
+});
+
+test("dockShell and activateShell refuse a parent that is not a tab of the pane: nothing attached where it is never drawn", () => {
+  const w = boot(storage(), { over: { bs1: null } });
+  w.open("a");
+  const c = w.cell();
+  assert.strictEqual(c.dockShell("bs1x", "bs1x", "b"), null, "b is not a tab here");
+  assert.strictEqual(w.tab("bs1x"), null);
+  c._adoptShell(w.p.term("stray"), "b"); // a stray docked tab whose parent is elsewhere
+  assert.strictEqual(c.activateShell("stray"), false);
+  assert.strictEqual(w.run("focusedTerminal()").id, "a", "the keyboard stays with the session on screen");
+});
+
 test("the dock's Own pane takes the shell out of the session's dock; reopening the parent leaves it in its pane", () => {
   const w = boot(storage(), { cap: 4 });
   w.open("a");
@@ -271,6 +297,29 @@ test("Ctrl+Shift+backtick (\"dock\") with a Right dock adds the shell to the rig
   w.open("b");
   await spawn("dock");
   assert.deepStrictEqual(w.shown(), { main: "b", shell: "b-new2", side: "below", ratio: 0.4, ids: ["b-new2"] });
+});
+
+test("spawnShellIn with no side named (the phone's +sh, any caller) docks at the kept side", async () => {
+  const w = boot(storage());
+  spawner(w);
+  w.open("a");
+  w.cell().setDockPlacement("right");
+  await w.run("spawnShellIn(focusedCell)");
+  assert.strictEqual(w.shown().side, "right");
+});
+
+test("app.js wiring: boot reads the dock states before the grid; a widened window docks again; a restart keeps the state", () => {
+  const app = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+  const at = app.indexOf("(async function restoreBoot(");
+  const boot2 = app.slice(at, app.indexOf("\n})();\n", at));
+  assert.ok(boot2.indexOf("shellDocksRestore(sessions)") > 0 && boot2.indexOf("shellDocksRestore(sessions)") < boot2.indexOf("restoreLayout(sessions)"),
+    "the states are read before the grid that docks them");
+  const listener = app.slice(app.indexOf("window.matchMedia(mobileMediaQuery()).addEventListener"), app.indexOf("\n});\n", app.indexOf("window.matchMedia(mobileMediaQuery()).addEventListener")));
+  assert.ok(listener.indexOf("dockAllLinkedShells(lastSessions)") > 0, "the breakpoint crossing docks again");
+  assert.ok(listener.indexOf("dockAllLinkedShells(") < listener.indexOf("renderGrid()"), "before the grid is laid out");
+  const restart = fnSource("app.js", "restartSessionRun");
+  assert.ok(restart.indexOf("shellDockRename(s.id, ns.id)") > 0 && restart.indexOf("shellDockRename(s.id, ns.id)") < restart.indexOf("closeTerminal(s.id)"),
+    "the state moves to the new id before the old tab closes");
 });
 
 test("\"+ Shell right\" still sets the side it names", async () => {

@@ -173,9 +173,11 @@ function normalizeKept(raw) {
 
 // keptJoin: shell `id` is in the dock (appended when new) and is the active one;
 // a closed mark on it goes. `st` may be null: nothing kept yet. Returns a new state.
+// The live list is never trimmed (a shell dropped from it would stay attached and
+// never be drawn); normalizeKept bounds the stored copy.
 function keptJoin(st, id) {
   const s = st || newKept();
-  const ids = s.ids.includes(id) ? s.ids.slice() : s.ids.concat([id]).slice(-SHELL_DOCK_MAX);
+  const ids = s.ids.includes(id) ? s.ids.slice() : s.ids.concat([id]);
   return Object.assign({}, s, { ids, active: id, closed: s.closed.filter((x) => x !== id) });
 }
 
@@ -199,13 +201,20 @@ function shellRuns(s) {
 // keptMembers: the shells that dock beside parent `pid` when it opens. The kept
 // ids that still run and are linked to it (the server's parent_id), in kept
 // order, then its other running linked shells in session-list order. A shell
-// closed from the dock is skipped.
+// closed from the dock is skipped, and so is one this browser never docked that
+// something else is showing (`attached`: another page, the phone): docking it
+// would take it over, since a session has one viewer.
 function keptMembers(st, pid, sessions) {
   const linked = [];
-  for (const s of sessions || []) if (s && typeof s.id === "string" && s.parent_id === pid && shellRuns(s)) linked.push(s.id);
+  const busy = new Set();
+  for (const s of sessions || []) {
+    if (!s || typeof s.id !== "string" || s.parent_id !== pid || !shellRuns(s)) continue;
+    linked.push(s.id);
+    if (s.attached === true) busy.add(s.id);
+  }
   const first = st ? st.ids.filter((id) => linked.includes(id)) : [];
   const closed = st ? st.closed : [];
-  return first.concat(linked.filter((id) => !first.includes(id) && !closed.includes(id)));
+  return first.concat(linked.filter((id) => !first.includes(id) && !closed.includes(id) && !busy.has(id)));
 }
 
 // storedKeptMap: the stored text's map of parent id -> raw entry, or an empty

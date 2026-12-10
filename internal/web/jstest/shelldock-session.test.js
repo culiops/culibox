@@ -46,6 +46,14 @@ test("keptJoin: a new shell is appended and active; one already there is only ac
   assert.deepStrictEqual(s0.ids, ["a", "b"], "the input is left alone");
 });
 
+test("keptJoin never trims the live state: a 21st shell keeps all 21 (only what is stored is trimmed)", () => {
+  let k = null;
+  for (let i = 0; i < 21; i++) k = d.keptJoin(k, "x" + i);
+  assert.strictEqual(k.ids.length, 21, "a shell dropped here would stay attached and never be drawn");
+  assert.strictEqual(k.ids[0], "x0");
+  assert.strictEqual(d.normalizeKept(k).ids.length, 20, "the stored copy is bounded");
+});
+
 test("keptLeave: the shell goes, active moves left (else right), side and size stay; `closed` marks it", () => {
   const s0 = st({ placement: "right", ratio: 0.6, ids: ["a", "b", "c"], active: "b" });
   assert.deepStrictEqual(d.keptLeave(s0, "b"), st({ placement: "right", ratio: 0.6, ids: ["a", "c"], active: "a" }));
@@ -71,6 +79,12 @@ test("keptMembers: the kept shells first, in their order, then the parent's othe
   assert.deepStrictEqual(d.keptMembers(null, "q", list), ["s7"]);
   assert.deepStrictEqual(d.keptMembers(null, "nobody", list), []);
   assert.deepStrictEqual(d.keptMembers(null, "p", null), []);
+});
+
+test("keptMembers: a shell another page or device is showing, that this browser never docked, is left there", () => {
+  const list = [sess("p"), sess("s1", { parent_id: "p", attached: true }), sess("s2", { parent_id: "p", attached: true }), sess("s3", { parent_id: "p" })];
+  assert.deepStrictEqual(d.keptMembers(null, "p", list), ["s3"], "attached elsewhere and never kept: not taken over");
+  assert.deepStrictEqual(d.keptMembers(st({ ids: ["s2"] }), "p", list), ["s2", "s3"], "kept here: docked again, as before #431");
 });
 
 test("parseShellDocks: a stored map, pruned to listed parents and listed shells; garbage boots empty", () => {
