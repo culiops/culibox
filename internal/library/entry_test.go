@@ -148,6 +148,18 @@ func TestEntryJSONRoundTrip(t *testing.T) {
 		t.Fatalf("round trip changed the entry:\n got %+v\nwant %+v", got, e)
 	}
 
+	// A zero time or empty struct is omitted, not written as 0001-01-01 or {}.
+	z := Entry{Name: "x", Kind: KindSkill, Origin: OriginAdded, Update: &Update{Candidate: "c"}}
+	zb, err := json.Marshal(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"first_seen", "checked_at", "0001-01-01", `"version"`, `"needs"`} {
+		if strings.Contains(string(zb), k) {
+			t.Errorf("%s present in %s", k, zb)
+		}
+	}
+
 	// A nil Update and Previous are omitted.
 	e.Update = nil
 	e.Previous = nil

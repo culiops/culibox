@@ -47,9 +47,9 @@ type Entry struct {
 	Origin      string   `json:"origin"`
 	Description string   `json:"description,omitempty"`
 	Source      Source   `json:"source"`
-	Version     Version  `json:"version,omitempty"`
+	Version     Version  `json:"version,omitzero"`
 	Previous    *Version `json:"previous,omitempty"`
-	Needs       Needs    `json:"needs,omitempty"`
+	Needs       Needs    `json:"needs,omitzero"`
 	EveryBox    bool     `json:"every_box,omitempty"`
 	Added       *Added   `json:"added,omitempty"`
 	Update      *Update  `json:"update,omitempty"`
@@ -126,9 +126,9 @@ type Added struct {
 type Update struct {
 	Candidate     string    `json:"candidate,omitempty"`
 	CandidateTag  string    `json:"candidate_tag,omitempty"`
-	FirstSeen     time.Time `json:"first_seen,omitempty"`
+	FirstSeen     time.Time `json:"first_seen,omitzero"`
 	SourceChanged bool      `json:"source_changed,omitempty"`
-	CheckedAt     time.Time `json:"checked_at,omitempty"`
+	CheckedAt     time.Time `json:"checked_at,omitzero"`
 }
 
 // Validate checks the entry's shape. It does not check uniqueness or reserved

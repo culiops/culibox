@@ -17,7 +17,7 @@ func categoryOf(top string, isDir bool) string {
 		return "boxstate.other"
 	case top == "accounts" || top == "accounts.json":
 		return "accounts"
-	case top == "bundle" || top == "bundle.imports":
+	case top == "bundle" || top == "bundle.imports" || (isDir && (top == "library" || top == "library-sessions")):
 		return "bundle"
 	case top == "store":
 		return "store"

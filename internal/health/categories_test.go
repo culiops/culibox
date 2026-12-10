@@ -80,3 +80,17 @@ func TestCategoryOfRelUsesTopLevelOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestCategoryOfLibrary(t *testing.T) {
+	for _, name := range []string{"library", "library-sessions"} {
+		if got := categoryOf(name, true); got != "bundle" {
+			t.Errorf("categoryOf(%q, dir) = %q, want bundle", name, got)
+		}
+		if got := categoryOfRel(name+"/versions/skill/x/files/SKILL.md", false); got != "bundle" {
+			t.Errorf("categoryOfRel under %q = %q, want bundle", name, got)
+		}
+	}
+	if got := categoryOf("library", false); got != "other" {
+		t.Errorf("a file named library = %q, want other", got)
+	}
+}
