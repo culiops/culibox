@@ -764,8 +764,10 @@ func TestDescribeCloneOverride(t *testing.T) {
 	}
 }
 
-// The override words the Audit page reads are exactly the clone package's
-// Override.What words: a word renamed or added there fails here.
+// The override words the Audit page reads are the clone package's
+// Override.What words: one renamed there no longer compiles here, and one
+// missing from the map fails. A word added to the clone package must be added
+// to this list by hand; nothing catches it here.
 func TestCloneOverrideWordsMatchTheClonePackage(t *testing.T) {
 	want := []string{clone.OverrideOverwrite, clone.OverrideNoBase, clone.OverrideUnverified, clone.OverrideStaleAncestor, clone.OverrideRewrittenAway}
 	if len(cloneOverrideWords) != len(want) {

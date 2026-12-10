@@ -187,8 +187,17 @@ func returnPrecheck(r ReturnRequest) string {
 func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list lister) ReturnResult {
 	res := ReturnResult{At: time.Now()}
 	var prev ReturnState
+	// stateErr: a state file is there but cannot be read. Its marks (the tips
+	// that came home over a refusal) are then unknown, so merge-home does not
+	// run and the file is not rewritten: a state built from nothing would
+	// erase them. No file at all is not an error.
+	var stateErr error
 	if r.DataDir != "" {
-		if st, ok, err := ReadReturnState(r.DataDir, r.Clone.Dir); err == nil && ok {
+		st, ok, err := ReadReturnState(r.DataDir, r.Clone.Dir)
+		switch {
+		case err != nil:
+			stateErr = err
+		case ok:
 			prev = st
 		}
 	}
@@ -215,11 +224,20 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 	// It never merges a marked tip by itself; the marks the checked-out branch
 	// now has (merged by hand) are dropped first.
 	if r.Clone.MergeHome && r.Mode == ReturnAuto && res.Error == "" && res.Base != "" {
-		marks = keepOverrides(ctx, g, r.Clone.Of, marks)
-		res.Merge = MergeHome(ctx, g, MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips,
-			Overrides: marks})
+		if stateErr != nil {
+			res.Merge = &MergeResult{At: time.Now(), Reason: MergeFailed,
+				Detail: sanitizeN("cannot read what came home over a refusal: "+stateErr.Error(), maxErrRunes)}
+		} else {
+			marks = keepOverrides(ctx, g, r.Clone.Of, marks)
+			res.Merge = MergeHome(ctx, g, MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips,
+				Overrides: marks})
+		}
 	}
-	if r.DataDir != "" {
+	if r.DataDir != "" && stateErr != nil {
+		res.Warnings = append(res.Warnings, "could not record what is not home: the return state cannot be read, so it was left as it was: "+
+			sanitizeN(stateErr.Error(), maxErrRunes))
+	}
+	if r.DataDir != "" && stateErr == nil {
 		st := ReturnState{At: res.At, Base: res.Base, NotHome: res.NotHome, Error: res.Error,
 			Uncommitted: res.Uncommitted, UncommittedCut: res.UncommittedCut, Overrides: marks}
 		switch {

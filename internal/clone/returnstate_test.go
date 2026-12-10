@@ -413,3 +413,30 @@ func TestReturnStateOverrideMarks(t *testing.T) {
 		}
 	}
 }
+
+// The bound fits the file: maxOverrideMarks marks with the longest names next
+// to maxNotHome long entries write and read back with every mark kept (the
+// writer gives up not-home entries first).
+func TestReturnStateOverrideMarksFitTheCap(t *testing.T) {
+	dd, dir := t.TempDir(), "/some/clone"
+	at := time.Date(2026, 12, 10, 1, 2, 3, 0, time.UTC)
+	var st ReturnState
+	for i := range maxOverrideMarks {
+		st.Overrides = append(st.Overrides, OverrideMark{Branch: fmt.Sprintf("%03d", i) + strings.Repeat("b", maxBranchLen-3),
+			Tip: strings.Repeat(fmt.Sprintf("%02x", i%256), 32), At: at})
+	}
+	for i := range maxNotHome {
+		st.NotHome = append(st.NotHome, NotHome{Branch: fmt.Sprintf("%03d", i) + strings.Repeat("n", maxBranchLen-3), Reason: ReasonRefused,
+			Detail: strings.Repeat("é", 200)})
+	}
+	if maxOverrideMarks < 100 {
+		t.Fatalf("maxOverrideMarks = %d, want at least 100", maxOverrideMarks)
+	}
+	if err := WriteReturnState(dd, dir, st); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := ReadReturnState(dd, dir)
+	if err != nil || !ok || len(got.Overrides) != maxOverrideMarks {
+		t.Fatalf("%d marks read back (%v %v), want %d", len(got.Overrides), ok, err, maxOverrideMarks)
+	}
+}

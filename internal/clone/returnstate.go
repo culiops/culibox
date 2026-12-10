@@ -65,7 +65,9 @@ type ReturnState struct {
 }
 
 // maxOverrideMarks bounds the override marks a clone's state keeps: the newest.
-const maxOverrideMarks = 20
+// That many with the longest names fit the file's cap (the writer gives up
+// not-home entries first, and a write over the cap fails, closed).
+const maxOverrideMarks = 100
 
 // OverrideMark is a tip that came home over a refusal (#426): an override (an
 // overwrite of a box/<b> the host moved on, or a refused history let through)

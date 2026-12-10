@@ -1284,3 +1284,85 @@ func TestReturnOverrideMarkFailClosed(t *testing.T) {
 		}
 	}
 }
+
+// A return state that cannot be read (#426 re-review): merge-home does not run
+// (a failed result says why), and the file is left as it was, so the marks it
+// holds are neither ignored nor erased. The reviewer's repro: overwrite box/main
+// from the page, make the state file unreadable, run an automatic pass.
+func TestReturnUnreadableStateNeverMergesAnOverriddenTip(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		break_ func(t *testing.T, path string) (restore func())
+	}{
+		{"mode 000", func(t *testing.T, path string) func() {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a mode 000 file")
+			}
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if err := os.Chmod(path, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+		{"not json", func(t *testing.T, path string) func() {
+			good, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				if raw, _ := os.ReadFile(path); string(raw) != "{not json" {
+					t.Errorf("the unreadable state was rewritten: %q", raw)
+				}
+				if err := os.WriteFile(path, good, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			x := newReturnFx(t)
+			racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
+			fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", racer)
+			before := x.hostTip("main")
+			a := &auditRec{}
+			req := x.mergeReq(ReturnForced, a)
+			req.Overwrite = []string{"main"}
+			req.BeforeOverride = func(Override) error { return nil }
+			Return(context.Background(), x.rec, x.dock, req)
+			tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
+			if got, _ := x.ofRev("refs/heads/box/main"); got != tip {
+				t.Fatalf("box/main = %s, want the overwritten %s", got, tip)
+			}
+
+			path := filepath.Join(x.req.DataDir, returnStateDir, mustStateName(t, x.req.Clone.Dir))
+			restore := c.break_(t, path)
+			res := Return(context.Background(), x.rec, x.dock, x.mergeReq(ReturnAuto, a))
+			restore()
+			if res.Merge == nil || res.Merge.Merged || res.Merge.Reason != MergeFailed ||
+				!strings.Contains(res.Merge.Detail, "cannot read what came home over a refusal") {
+				t.Fatalf("Merge = %+v, want failed: cannot read what came home over a refusal", res.Merge)
+			}
+			if x.hostTip("main") != before || len(a.calls) != 0 {
+				t.Fatalf("host main moved (%v) or audited %q", x.hostTip("main") != before, a.calls)
+			}
+			if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "could not record what is not home") }) {
+				t.Errorf("Warnings = %q, want the state left unwritten said", res.Warnings)
+			}
+			st, ok, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+			if err != nil || !ok || len(st.Overrides) != 1 || st.Overrides[0].Tip != tip {
+				t.Fatalf("marks after the perms are back = %+v (%v %v), want the one for %s", st.Overrides, ok, err, tip)
+			}
+			// Readable again: still refused by the mark itself.
+			res = Return(context.Background(), x.rec, x.dock, x.mergeReq(ReturnAuto, a))
+			if res.Merge == nil || res.Merge.Reason != MergeOverride || x.hostTip("main") != before {
+				t.Fatalf("Merge = %+v, want override", res.Merge)
+			}
+		})
+	}
+}
