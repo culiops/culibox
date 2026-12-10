@@ -179,6 +179,7 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 
 		DataDir:         dataDir,
 		AllowOldHistory: a.AllowOldHistory,
+		FromCLI:         true,
 		BeforeOverride:  cliOverride(audit, dataDir, c.Dir, p.Name),
 	})
 	// What moved is recorded whenever the ref did, also when a later step failed.

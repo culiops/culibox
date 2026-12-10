@@ -248,6 +248,8 @@ boxed sessions have already run in.
 - Manage it in Settings › VM folders, or with `culibox box share list`,
   `add <dir> [-ro]`, `rm <dir>` and `apply [-force]`. A change is saved at
   once but reaches the VM only when you apply it.
+  A folder change or Apply is refused when its audit row cannot be written, and then
+  nothing changes.
 - Wherever CuliBox says a folder is not shared with the box VM, it says it in the same words
   ("`<folder>` is not shared with the box VM") and offers **Share this folder…**, which opens
   Settings › VM folders (with the folder filled in, read & write, except for a folder already
