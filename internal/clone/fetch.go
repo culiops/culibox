@@ -249,9 +249,20 @@ type Refusal struct {
 	// branch, an unverified base record, a stale ancestor, a commit rewritten
 	// away). A refusal the flag cannot override is false.
 	Overridable bool
+	// Plain is the same sentence without the typed-flag hint, for the page, which offers a button and must not tell
+	// a person to type -allow-old-history. Empty: Error() has no such hint.
+	Plain string
 }
 
 func (r *Refusal) Error() string { return r.Err.Error() }
+
+// Detail is what the page and the return state show: Plain, else Error().
+func (r *Refusal) Detail() string {
+	if r.Plain != "" {
+		return r.Plain
+	}
+	return r.Err.Error()
+}
 func (r *Refusal) Unwrap() error { return r.Err }
 
 // reasonEmpty is "nothing to fetch": the branch is already home. Return never records it.
@@ -260,8 +271,9 @@ const reasonEmpty = "empty"
 func refused(reason string, err error) error { return &Refusal{Reason: reason, Err: err} }
 
 // refusedHistory is a ReasonRefused refusal that AllowOldHistory overrides.
-func refusedHistory(err error) error {
-	return &Refusal{Reason: ReasonRefused, Err: err, Overridable: true}
+// plain is err's text without the typed-flag hint ("" when err has none).
+func refusedHistory(err error, plain string) error {
+	return &Refusal{Reason: ReasonRefused, Err: err, Overridable: true, Plain: plain}
 }
 
 // FetchResult is what came home.
@@ -458,7 +470,7 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	var checks []string     // the same, as Override.What words
 	if bb == "" {
 		if !r.AllowOldHistory {
-			return res, refusedHistory(fmt.Errorf("clone fetch: cannot check %s against host history: %s has no main or master branch", r.Branch, c.Of))
+			return res, refusedHistory(fmt.Errorf("clone fetch: cannot check %s against host history: %s has no main or master branch", r.Branch, c.Of), "")
 		}
 		overridden = append(overridden, c.Of+" has no main or master branch to check against")
 		checks = append(checks, OverrideNoBase)
@@ -487,12 +499,13 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	}
 	if unverified != "" {
 		if !r.AllowOldHistory {
-			msg := fmt.Sprintf("clone fetch: this clone's history is unverified (created before refresh tracking); "+
-				"start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\"), or pass -allow-old-history once you have checked %s", r.Branch)
+			const lead = "clone fetch: this clone's history is unverified (created before refresh tracking); start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\")"
+			msg, plain := lead+fmt.Sprintf(", or pass -allow-old-history once you have checked %s", r.Branch), lead
 			if recErr != nil {
 				msg += " (" + unverified + ")"
+				plain += " (" + unverified + ")"
 			}
-			return res, refusedHistory(errors.New(msg))
+			return res, refusedHistory(errors.New(msg), plain)
 		}
 		overridden = append(overridden, unverified)
 		checks = append(checks, OverrideUnverified)
@@ -655,7 +668,8 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 			if !r.AllowOldHistory {
 				return res, refusedHistory(fmt.Errorf("clone fetch: refusing %s: it carries history host %s no longer has (recorded tip %s is an ancestor of %s). "+
 					"In the box: git rebase origin/%s, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\"). The refused objects stay unreachable in %s until git gc; "+
-					"a push sends only reachable objects, so do not point a ref at them.", r.Branch, bb, hit[:12], r.Branch, bb, c.Of))
+					"a push sends only reachable objects, so do not point a ref at them.", r.Branch, bb, hit[:12], r.Branch, bb, c.Of),
+					fmt.Sprintf("clone fetch: refusing %s: it carries history host %s no longer has. In the box: git rebase origin/%s, or start the clone over.", r.Branch, bb, bb))
 			}
 			overridden = append(overridden, fmt.Sprintf("recorded tip %s of host %s is an ancestor of %s", hit[:12], bb, r.Branch))
 			checks = append(checks, OverrideStaleAncestor)
@@ -674,7 +688,8 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 		if !r.AllowOldHistory {
 			return res, refusedHistory(fmt.Errorf("clone fetch: refusing %s: it carries commit %s that %s had but no branch there reaches any more "+
 				"(history rewritten away, or a branch you deleted). In the box: git rebase origin/%s. After review: -allow-old-history",
-				r.Branch, hit[:12], c.Of, rebase))
+				r.Branch, hit[:12], c.Of, rebase), fmt.Sprintf("clone fetch: refusing %s: it carries commit %s that %s had but no branch there reaches any more "+
+				"(history rewritten away, or a branch you deleted). In the box: git rebase origin/%s.", r.Branch, hit[:12], c.Of, rebase))
 		}
 		overridden = append(overridden, fmt.Sprintf("commit %s of %s is no longer reached by any branch there", hit[:12], c.Of))
 		checks = append(checks, OverrideRewrittenAway)
@@ -1007,7 +1022,9 @@ func readBoxRef(ctx context.Context, g Git, of, branch, ref string) (string, err
 
 // notFF is the refusal of an update that may only fast-forward box/<branch>.
 func notFF(branch string) error {
-	return refused(ReasonNotFF, fmt.Errorf("box/%s on the host has commits %s lacks; not overwritten (culibox clone fetch overwrites it)", branch, branch))
+	// The page has an Overwrite button beside this row, so its Detail is the sentence without the typed command.
+	return &Refusal{Reason: ReasonNotFF, Plain: fmt.Sprintf("box/%s on the host has commits %s lacks; not overwritten", branch, branch),
+		Err: fmt.Errorf("box/%s on the host has commits %s lacks; not overwritten (culibox clone fetch overwrites it)", branch, branch)}
 }
 
 // refuseNotFF is notFF when tip does not descend from old (merge-base's exit 1),

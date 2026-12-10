@@ -308,7 +308,8 @@ test("submit: a blocked Spawn never posts and says why; the containment refusal 
   assert.ok(branch > 0 && branch < toast, "the dialog branch comes before the toast fallback");
   const arm = submit.slice(branch, submit.indexOf("} else {", branch));
   assert.match(arm, /spawnUnavailMsg = spawnBoxRefusalLine\(/);
-  assert.match(arm, /setDialogError\("spawn-modal", spawnUnavailMsg\)/, "the stale line is cleared on the next try like the Keychain one");
+  assert.match(arm, /spawnShowRefusal\(spawnUnavailMsg, e\.body\)/, "the line, and the server's one next step after it (#425)");
+  assert.match(submit, /spawnNextClear\(\)/, "the stale line and its control are cleared on the next try like the Keychain one");
   assert.ok(!arm.includes("closeSpawn()") && !arm.includes("showToast"), "the dialog and its form (name, first message, workspace) stay as they were");
   // A daemon-down block is not final: the meta is re-read first, and only a block that survives it refuses (a stale
   // "Docker is not running" must not trap the user once Docker is back). No layer is not re-read: boot decided that.
@@ -335,7 +336,7 @@ test("submit: a refusal that names your input stays in the dialog on the desktop
   const arm = submit.slice(submit.indexOf("spawnRefusedNamesInput(e.status, e.code)"), submit.indexOf("} else {", submit.indexOf("spawnRefusedNamesInput(e.status, e.code)")));
   assert.ok(arm.length > 0, "the arm exists");
   assert.match(arm, /drawerDesktop\(\)/, "the phone keeps its toast for these (F4: no new phone behaviour)");
-  assert.match(arm, /setDialogError\("spawn-modal", spawnUnavailMsg\)/);
+  assert.match(arm, /spawnShowRefusal\(spawnUnavailMsg, e\.body\)/);
   assert.match(arm, /spawnInputRefusalLine\(e\.code, e\.message\)/);
   assert.ok(!arm.includes("closeSpawn()") && !arm.includes("showToast"));
   assert.ok(submit.indexOf("spawnRefusedNamesInput(") < submit.indexOf('showToast("Spawn failed: "'), "before the toast fallback");
@@ -520,4 +521,17 @@ test("the tried record is its own key: not the last spawn, not the recent list",
     vm.runInContext('const SPAWN_TRIED_KEY = "k";\n' + load + "\nthis.v = loadSpawnTried();", c);
     assert.strictEqual(c.v, "", JSON.stringify(bad));
   }
+});
+
+// #425: the generic failure and every kept refusal keep the dialog open with their reason and the one next step.
+test("submit: spawn_failed stays in the dialog (phone too) with its reason; a kept refusal draws its next step too", () => {
+  const branch = submit.indexOf("spawnRefusedFailed(e.status, e.code)");
+  const kept = submit.indexOf("spawnRefusedNamesInput(e.status, e.code) && drawerDesktop()");
+  const toast = submit.indexOf('showToast("Spawn failed: "');
+  assert.ok(branch > 0 && branch < kept && kept < toast, "spawn_failed has its own arm before the desktop-only kept arm and the toast");
+  const arm = submit.slice(branch, kept);
+  assert.match(arm, /spawnUnavailMsg = spawnFailedLine\(e\.message\)[\s\S]*spawnShowRefusal\(spawnUnavailMsg, e\.body\)/);
+  assert.ok(!arm.includes("closeSpawn()") && !arm.includes("showToast") && !arm.includes("drawerDesktop"), "no close, no toast, no desktop-only gate");
+  assert.match(submit.slice(kept, toast), /spawnShowRefusal\(spawnUnavailMsg, e\.body\)/);
+  assert.match(submit.slice(submit.indexOf("} finally {")), /spawnNextEnable\(\)/, "the control is pressable again when the start ends");
 });

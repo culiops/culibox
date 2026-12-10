@@ -214,7 +214,7 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 	if forgetErr != nil {
 		fmt.Fprintf(w, "WARN: could not clear %s from the not-home list: %s\n", a.Branch, clone.Sanitize(forgetErr.Error()))
 	}
-	fmt.Fprintf(w, "review: git -C %s log -p %s..%s; merge per your review policy\n", shellQuote(c.Of), a.Base, ref)
+	fmt.Fprintf(w, "review: %s; merge per your review policy\n", reviewCommand(c.Of, a.Base, ref))
 	reportFlags(w, hb, c.Of, a.Branch, ref, res.Handback)
 	return 0
 }

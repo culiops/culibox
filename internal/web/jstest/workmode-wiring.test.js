@@ -187,7 +187,7 @@ test("work-home text from box and server stays text: no innerHTML in the new ren
   for (const fn of ["renderPfNotHome", "noteReturns", "bringHomeNow", "sessionWorkHome", "toastReturnSuffix", "toastHostReturnSuffix", "sessionNotHomeLine", "markHostNotHomeSeen"]) {
     assert.doesNotMatch(body(app, fn), /innerHTML|insertAdjacentHTML/, fn);
   }
-  assert.match(body(app, "renderPfNotHome"), /d\.textContent = b\.detail/, "nh.detail shows beside the reason");
+  assert.match(body(app, "renderPfNotHome"), /d\.textContent = notHomeDetail\(b\)/, "nh.detail shows beside the reason");
 });
 
 test("a session with no profile gets no work-home suffix; the spawn line and the rows call workHomeSuffix", () => {
@@ -323,10 +323,31 @@ for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {
   });
 }
 
-test("renderPfNotHome: no button when no branch is one a plain return can bring (a typed command or nothing), or when there is no branch (#424)", () => {
+// #425: the too-large, checked-out and name texts end "then Bring work home now", so the one button is drawn for them, at both widths.
+for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {
+  test("renderPfNotHome (" + label + "): a list of only too-large, checked-out and name draws the one Bring work home now (#425)", () => {
+    for (const reason of ["too-large", "checked-out", "name"]) {
+      const view = { name: "p", not_home: { at: "2026-12-09T10:00:00Z", branches: [{ branch: "a", reason, detail: "box/a is checked out in /w; not moved" }] } };
+      const calls = [];
+      const g = Object.assign({ profiles: [view], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), mobileActive: () => phone,
+        cameHomeBringHome: (...a) => calls.push(a) }, wh);
+      const { fn, $ } = harness(["renderPfNotHome"], g);
+      fn.renderPfNotHome("p");
+      const acts = [];
+      const walk = (n) => { if (n && n.children) { if (/\bpf-nh-act\b/.test(n.className || "")) acts.push(n); n.children.forEach(walk); } };
+      walk($("pf-nothome"));
+      assert.strictEqual(acts.length, 1, reason);
+      assert.strictEqual(acts[0].textContent, "Bring work home now");
+      acts[0].onclick();
+      assert.deepStrictEqual(calls, [["p", acts[0]]], reason);
+    }
+  });
+}
+
+test("renderPfNotHome: no Bring work home now when only an override or no branch is left (#424, #426)", () => {
   const mk = (branches) => ({ name: "p", not_home: { at: "2026-12-09T10:00:00Z", branches, error: branches.length ? undefined : "git said no" } });
-  for (const branches of [[{ branch: "a", reason: "not-ff" }], [{ branch: "a", reason: "too-large" }], []]) {
-    const g = Object.assign({ profiles: [mk(branches)], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), cameHomeBringHome() {} }, wh);
+  for (const branches of [[{ branch: "a", reason: "not-ff" }], [{ branch: "a", reason: "refused" }], [{ branch: "a", reason: "refused", overridable: true }], []]) {
+    const g = Object.assign({ profiles: [mk(branches)], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), cameHomeBringHome() {}, cameHomeOverride() {} }, wh);
     const { fn, $ } = harness(["renderPfNotHome"], g);
     fn.renderPfNotHome("p");
     const acts = [];
@@ -335,6 +356,39 @@ test("renderPfNotHome: no button when no branch is one a plain return can bring 
     assert.strictEqual(acts.length, 0, JSON.stringify(branches));
   }
 });
+
+// #426: a not-ff or overridable refused branch has its own button where it is listed, at both widths; no typed command or flag.
+for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {
+  test("renderPfNotHome (" + label + "): not-ff has Overwrite box/<b>\u2026, an overridable refusal Bring home anyway\u2026, a plain one neither; each starts the confirm (#426)", () => {
+    const detail = "clone fetch: refusing r: it carries commit abc that /w had. In the box: git rebase origin/main.";
+    const view = { name: "p", not_home: { at: "2026-12-09T10:00:00Z", base: "main", branches: [
+      { branch: "<i>x", reason: "not-ff" }, { branch: "r", reason: "refused", overridable: true, detail }, { branch: "q", reason: "refused", detail: "clone fetch: refusing q: no shared history" }] } };
+    const calls = [];
+    const g = Object.assign({ profiles: [view], handbackCountText: () => "", openHandback: () => {}, handbackProfileSel: () => ({}), mobileActive: () => phone,
+      cameHomeBringHome() {}, cameHomeOverride: (...a) => calls.push(a) }, wh);
+    const { fn, $ } = harness(["renderPfNotHome"], g);
+    fn.renderPfNotHome("p");
+    const rows = $("pf-nothome").children;
+    const btns = [];
+    const walk = (n) => { if (n && n.children) { if (n.tag === "button") btns.push(n); n.children.forEach(walk); } };
+    rows.forEach(walk);
+    assert.deepStrictEqual(btns.map((b) => b.textContent), ["Overwrite box/<i>x\u2026", "Bring home anyway\u2026"], "no Bring work home now, no Copy command");
+    for (const b of btns) {
+      assert.match(b.className, /\bbtn\b/); assert.match(b.className, /\bbtn-sm\b/); assert.match(b.className, /\bpf-nh-own\b/);
+      assert.strictEqual(b.type, "button");
+    }
+    const text = rows.map((r) => r.textContent).join("\n");
+    assert.ok(!/clone fetch|allow-old-history|culibox/.test(text), "the words name no command or flag, and the detail has lost the CLI's \"clone fetch: \" lead");
+    assert.ok(text.includes("refusing r: it carries commit abc that /w had. In the box: git rebase origin/main.") && text.includes("refusing q: no shared history"));
+    assert.ok(text.includes("Rebase it in the box onto origin/main, or bring it home anyway after checking it."));
+    assert.ok(text.includes("Rebase it in the box onto origin/main.\n") || text.endsWith("Rebase it in the box onto origin/main."));
+    btns[0].onclick();
+    btns[1].onclick();
+    assert.deepStrictEqual(calls, [["p", view.not_home.branches[0], btns[0]], ["p", view.not_home.branches[1], btns[1]]]);
+    const el = $("pf-nothome").children[0];
+    assert.ok(!el.children.some((c) => c.tag === "img"), "the branch is text");
+  });
+}
 
 // #424: the editor's flagged button is drawn at every width, and a refused merge's row has the Review link to its panel.
 for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {

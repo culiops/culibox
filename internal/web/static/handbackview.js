@@ -295,6 +295,79 @@ function hbHostSection(url, nav, shared) {
   return sec;
 }
 
+// HB_CHANGES_MS: how long the panel waits for one branch's changes: the server's 30 s plus a margin to read its sentence.
+const HB_CHANGES_MS = 35000;
+
+// hbChangeRows: a list of rows in the panel's usual shape: the first 20, the rest behind a <details> ("and N more").
+function hbChangeRows(part, row) {
+  const kids = [];
+  const ul = hbEl("ul", "hb-list");
+  for (const r of part.shown) ul.appendChild(row(r));
+  if (part.shown.length) kids.push(ul);
+  if (part.rest.length) {
+    const d = hbEl("details", "hb-host-more");
+    d.appendChild(hbEl("summary", "hb-gsum", part.moreText));
+    const more = hbEl("ul", "hb-list");
+    for (const r of part.rest) more.appendChild(row(r));
+    d.appendChild(more);
+    kids.push(d);
+  }
+  return kids;
+}
+
+// hbChangesPaint: the Changes section's body for what the server answered (or for a failed request). A subject and a path are
+// text, with the viewer's marking of invisible and direction characters; a path is the button that opens that file's diff.
+function hbChangesPaint(box, ch, nav) {
+  const m = changesModel(ch);
+  if (m.error) { box.replaceChildren(hbEl("p", "hb-host-err", m.error)); return; }
+  const kids = [];
+  const sub = (part, rowFn) => {
+    kids.push(hbEl("h5", "hb-chg-h", part.head));
+    if (part.empty) { kids.push(hbEl("p", "hb-chg-empty", part.empty)); return; }
+    kids.push(...hbChangeRows(part, rowFn));
+    if (part.cut) kids.push(hbEl("p", "hb-chg-cut", part.cut));
+  };
+  sub(m.commits, (c) => {
+    const li = hbEl("li", "hb-commit");
+    li.appendChild(hbEl("span", "hb-cid", c.id));
+    li.appendChild(icSet(hbEl("span", "hb-csub"), c.subject));
+    return li;
+  });
+  sub(m.files, (f) => {
+    const li = hbEl("li", "hb-chg");
+    li.appendChild(hbEl("span", "hb-chg-st", f.statusText));
+    li.appendChild(hbPathCell(f.path, nav));
+    return li;
+  });
+  box.replaceChildren(...kids);
+}
+
+// hbChangesLoad: fetch one branch's changes and paint them into box. A failed request is a sentence naming the failure. The answer's
+// base is kept in nav for a file that opens before the host-run answer has come (that answer, when it has one, wins).
+async function hbChangesLoad(url, box, nav) {
+  let ch;
+  try {
+    ch = await api(url, { signal: typeof deadlineSignal === "function" ? deadlineSignal(HB_CHANGES_MS) : undefined });
+  } catch (e) {
+    ch = { error: "Could not list the changes: " + ((e && e.message) || "unknown error") };
+  }
+  if (!ch || typeof ch !== "object") ch = { error: "Could not list the changes: no answer." };
+  if (nav && !nav.q.base && typeof ch.base === "string" && ch.base) nav.q.base = ch.base;
+  hbChangesPaint(box, ch, nav);
+}
+
+// hbChangesSection: "Changes" for one branch: its commits and every changed file, first in the panel at a branch. Shows a loading
+// line until the answer arrives.
+function hbChangesSection(url, nav) {
+  const sec = hbEl("section", "hb-changes");
+  sec.appendChild(hbEl("h4", "hb-host-h", CHANGES_TITLE));
+  const box = hbEl("div", "hb-chg-body");
+  box.appendChild(hbEl("p", "hb-host-wait", "Loading the changes…"));
+  sec.appendChild(box);
+  hbChangesLoad(url, box, nav);
+  return sec;
+}
+
 // hbIsBranchSel: a {profile, branch} selection (a came-home row with no hand-back record).
 function hbIsBranchSel(sel) {
   return !!sel && typeof sel === "object" && !Array.isArray(sel) && typeof sel.profile === "string" && typeof sel.branch === "string" && sel.profile !== "" && sel.branch !== "";
@@ -320,7 +393,10 @@ function hbBranchSection(sel, back, shared) {
   const sec = hbEl("section", "hb-rec hb-branch");
   sec.appendChild(hbEl("h3", "hb-head", "box/" + sel.branch));
   const nav = { q: { profile: sel.profile, of: typeof sel.of === "string" ? sel.of : "", branch: sel.branch, base: "" }, back: back || { profile: sel.profile, branch: sel.branch } };
-  sec.appendChild(hbHostSection("/api/clone-review?profile=" + encodeURIComponent(sel.profile) + "&branch=" + encodeURIComponent(sel.branch), nav, shared));
+  const br = "&branch=" + encodeURIComponent(sel.branch);
+  // The commits and files come first (#426), for the one-branch panel; the several-branch panel lists host-run files only.
+  if (!shared) sec.appendChild(hbChangesSection("/api/clone-review/changes?profile=" + encodeURIComponent(sel.profile) + br, nav));
+  sec.appendChild(hbHostSection("/api/clone-review?profile=" + encodeURIComponent(sel.profile) + br, nav, shared));
   if (!shared) sec.appendChild(hbEl("p", "hint hb-foot", HANDBACK_NOT_A_SCAN));
   return sec;
 }

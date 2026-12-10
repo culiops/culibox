@@ -1100,6 +1100,8 @@ func TestReturnAllowOldHistoryOnlyNamedBranch(t *testing.T) {
 	res = Return(context.Background(), x.rec, x.dock, req)
 	if f, ok := find(res.NotHome, "feat"); !ok || f.Reason != ReasonRefused || !f.Overridable {
 		t.Errorf("feat = %+v (listed %v), want still refused (overridable)", f, ok)
+	} else if f.Detail == "" || strings.Contains(f.Detail, "allow-old-history") {
+		t.Errorf("feat detail = %q, want a sentence with no typed flag (the page shows it beside a button)", f.Detail)
 	}
 	if _, err := x.ofRev("refs/heads/box/feat"); err == nil {
 		t.Error("box/feat came home with AllowOldHistory but no BeforeOverride")

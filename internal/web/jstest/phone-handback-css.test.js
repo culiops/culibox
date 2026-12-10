@@ -122,6 +122,10 @@ test("the Access tab's not-home link wraps in the value column like the text lin
   assert.strictEqual(declared(desk, sel, "text-align"), "left");
   assert.strictEqual(declared(desk, sel, "justify-content"), "flex-start");
   assert.strictEqual(declared(desk, sel, "padding"), "0");
+  // The kit's ghost colour (muted) and .btn weight (500) beat .w-600, so the line keeps its prominence here.
+  assert.strictEqual(declared(desk, sel, "color"), "var(--fg)");
+  assert.strictEqual(declared(desk, sel, "font-weight"), "var(--w-semibold)");
+  assert.strictEqual(declared(desk, sel + ":hover", "color"), "var(--fg)");
   assert.match(fs.readFileSync(path.join(STATIC, "accesstab.js"), "utf8"), /cls: "t-sm w-600 ac-nh"/);
 });
 
@@ -198,11 +202,16 @@ test("specificity helper: counts ids, classes and elements", () => {
 
 test("every rule that restyles a kit button as an inline link is heavier than the kit's .btn (0,1,0), in the file's own cascade position", () => {
   const app = stripComments(read("app.css"));
+  const kit = stripComments(read("kit.css"));
   const places = [
-    [app, ".btn.vm-share-link"], [app, "#runtime-warn .btn.vm-share-link"], [app, ".kv .btn.kv-home"], [app, "#pf-nothome .pf-flagged"],
+    [app, ".btn.vm-share-link"], [app, "#runtime-warn .btn.vm-share-link"], [app, ".kv .v .btn.kv-home"], [app, "#pf-nothome .pf-flagged"],
     [desk, ".ac-kvs .ac-nh"], [desk, "#sessions .drow .sub.nh-line"], [phone, "#sessions .drow .sub.nh-line"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home"],
+    [app, "#pf-nothome .pf-nh-own"], // #426: the phone editor's Overwrite / Bring home anyway button wraps a long branch name
+    [desk, "#page-host > #settings-modal.as-page #pfv .pfv-nh-own"], // and the desktop page's
+    [app, "#spawn-err .spawn-next .btn"], // #425: the refused start's next-step control
+    [kit, "#sessions .drow .hl-cap .btn.hl-end-box"], // #425: the dropped guard's End this box's sessions… button (kit.css loads after app.css)
   ];
   for (const [css, sel] of places) {
     assert.ok(ruleBodies(css, sel).length > 0, sel + " has a rule");
@@ -212,4 +221,69 @@ test("every rule that restyles a kit button as an inline link is heavier than th
   assert.strictEqual(ruleBodies(app, ".vm-share-link").length, 0);
   const html = read("index.html");
   assert.ok(html.indexOf('href="/app.css"') < html.indexOf('href="/kit.css"'), "app.css is the earlier sheet: why the weight matters");
+});
+
+test("the dropped guard's End this box's sessions… button keeps the kit's height: on the phone that is the 44px tap floor (#425)", () => {
+  const kit = stripComments(read("kit.css"));
+  const sel = "#sessions .drow .hl-cap .btn.hl-end-box";
+  assert.ok(ruleBodies(kit, sel).length > 0);
+  for (const prop of ["height", "min-height", "max-height", "padding"]) assert.strictEqual(declared(kit, sel, prop), null, prop + " is the kit's");
+  assert.strictEqual(declared(phone, ":root", "--h-sm"), "var(--tap)", "phone.css sets the kit's small control height to the tap floor");
+  assert.notStrictEqual(declared(phone, sel, "display"), "none", "the phone shows it too");
+});
+
+test("the private-copy dialog's step buttons beat the kit's .btn, wrap their long path and keep the kit's height (#425)", () => {
+  const app = stripComments(read("app.css"));
+  const sel = "#ask-modal .cd-step .btn";
+  assert.ok(ruleBodies(app, sel).length > 0);
+  assert.ok(heavier(specificity(sel), [0, 1, 0]));
+  assert.strictEqual(declared(app, sel, "white-space"), "normal");
+  assert.strictEqual(declared(app, sel, "overflow-wrap"), "anywhere");
+  for (const prop of ["height", "min-height", "max-height"]) assert.strictEqual(declared(app, sel, prop), null, prop + " is the kit's (the phone's tap floor)");
+});
+
+// Playwright pass at 42502235: the project editor's flagged button was 17 px tall on the phone (app.css min-height 0), and the desktop
+// Branches row sat tight under the Folder block's copy-location text.
+test("the project editor's flagged button wears the phone's 44px floor; its other buttons are kit .btn-sm and nothing shortens them", () => {
+  const app = stripComments(read("app.css"));
+  assert.strictEqual(declared(app, "#pf-nothome .pf-flagged", "min-height"), "0", "app.css keeps the desktop look");
+  assert.strictEqual(declared(phone, "#pf-nothome .pf-flagged", "min-height"), "var(--tap)");
+  assert.ok(phone.indexOf("#pf-nothome .pf-flagged") > phone.indexOf("@media"), "inside phone.css's one block");
+  // phone.css loads after app.css, so the equal-specificity phone rule wins.
+  const html = read("index.html");
+  assert.ok(html.indexOf('href="/app.css"') < html.indexOf('href="/phone.css"'));
+  const js = read("app.js");
+  assert.match(js, /go\.className = "btn btn-sm pf-nh-act"/);
+  assert.match(read("kit.css"), /\.btn-sm \{ min-height: var\(--h-sm\)/);
+  assert.match(phone, /--h-sm: var\(--tap\)/);
+  assert.match(js, /own\.className = "btn btn-sm pf-nh-own"/);
+  assert.match(read("profilepage.js"), /pfvMk\("button", "btn btn-sm pfv-nh-own"/);
+  for (const sel of ["#pf-nothome .pf-nh-act", "#pf-nothome .pf-nh-home", "#pf-nothome .pf-nh-own", "#page-host > #settings-modal.as-page #pfv .pfv-nh-own"]) {
+    for (const css of [app, desk, phone]) {
+      for (const prop of ["height", "min-height", "max-height"]) assert.strictEqual(declared(css, sel, prop), null, sel + " " + prop);
+    }
+  }
+});
+
+test("the desktop Branches and Flagged rows get the grid's 10px above them when they are the first row under a block's lines", () => {
+  const sel = "#page-host > #settings-modal.as-page #pfv .pfv-rows > .pfv-home-row:first-child";
+  assert.strictEqual(declared(desk, sel, "margin-top"), "10px");
+  assert.strictEqual(declared(desk, "#page-host > #settings-modal.as-page #pfv .pfv-rows", "gap"), "10px", "the same 10px the rows already keep between each other");
+  const js = read("profilepage.js");
+  assert.match(js, /function pfvDrawBranches[\s\S]*?pfvMk\("div", "pfv-row pfv-home-row"\)/);
+  assert.match(js, /function pfvDrawFlagged[\s\S]*?pfvMk\("div", "pfv-row pfv-home-row"\)/);
+  // The Merge row (clone_merge_home on) is the first row there too and sat flush under the red copy-location text.
+  assert.match(js, /function pfvDrawRow[\s\S]*?r\.kind === "Merge" \? " pfv-home-row" : ""/);
+});
+
+test("phone.css and desktop.css style the Changes section (#426): rows that wrap and shrink, the file path keeps the 44 px button", () => {
+  for (const css of [phone, desk]) {
+    for (const sel of ["#handback-modal .hb-changes", "#handback-modal .hb-chg-h", "#handback-modal .hb-commit", "#handback-modal .hb-chg", "#handback-modal .hb-cid", "#handback-modal .hb-csub", "#handback-modal .hb-chg-st", "#handback-modal .hb-chg-empty", "#handback-modal .hb-chg-cut"]) {
+      assert.ok(ruleBodies(css, sel).length > 0, sel);
+    }
+    assert.strictEqual(declared(css, "#handback-modal .hb-csub", "min-width"), "0");
+    assert.strictEqual(declared(css, "#handback-modal .hb-chg .hb-path", "min-width"), "0");
+  }
+  assert.strictEqual(declared(phone, "#handback-modal .hb-open", "min-height"), "var(--tap)", "a changed file is a button with the tap floor");
+  assert.strictEqual(declared(phone, "#handback-modal .hb-csub", "overflow-wrap"), "anywhere");
 });

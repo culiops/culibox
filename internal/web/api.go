@@ -207,7 +207,7 @@ var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // account_no_token, bin_not_found) also carry a code, so the New session dialog
 // can keep them on its own line. unboxable_workspace covers every refusal
 // wrapped in box.ErrUnboxableWorkspace, profile settings and Host bindings included.
-func writeSpawnErr(w http.ResponseWriter, svc SessionService, agent, home string, err error) {
+func writeSpawnErr(w http.ResponseWriter, r *http.Request, svc SessionService, agent, home string, err error) {
 	log.Printf("spawn agent=%q: %v", agent, err)
 	status, msg, code := classifySpawnErr(err)
 	var body map[string]any
@@ -225,7 +225,7 @@ func writeSpawnErr(w http.ResponseWriter, svc SessionService, agent, home string
 		body = map[string]any{"error": msg, "code": code,
 			"repo": nc.Repo, "suggested": suggestCopyDir(home, agent, nc.Repo),
 			"worktree": nc.Worktree, "inside": nc.Inside, "lfs": nc.LFS, "git_home": gitIsHome(home, nc.Repo)}
-		if nc.Worktree {
+		if nc.Worktree && credKindOf(r) == credCookie { // the signed-in browser only: a token's answer names no folder it was not given
 			if m := mainRepoOf(home, nc.Repo); m != "" {
 				body["main_repo"] = m // the page offers it as the folder (#425)
 			}
@@ -526,7 +526,7 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		info, err := a.Sessions.Spawn(spec)
 		if err != nil {
-			writeSpawnErr(w, a.Sessions, req.Agent, a.Home, err)
+			writeSpawnErr(w, r, a.Sessions, req.Agent, a.Home, err)
 			return
 		}
 		// A rejected override must not look accepted: say which were dropped.
@@ -610,7 +610,7 @@ func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID 
 	spec.Actor = spawnActor(r)
 	info, err := a.Sessions.Spawn(spec)
 	if err != nil {
-		writeSpawnErr(w, a.Sessions, shell, a.Home, err)
+		writeSpawnErr(w, r, a.Sessions, shell, a.Home, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, info)
@@ -635,7 +635,7 @@ func (a *API) handleReopenStopped(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, session.ErrReopenRunning):
 			writeErrCode(w, http.StatusConflict, err.Error(), "reopen_running")
 		default:
-			writeSpawnErr(w, a.Sessions, "(reopen stopped)", a.Home, err)
+			writeSpawnErr(w, r, a.Sessions, "(reopen stopped)", a.Home, err)
 		}
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -947,7 +947,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			if info, ok := a.Sessions.Get(sid); ok && info.Agent != "" {
 				agent = info.Agent
 			}
-			writeSpawnErr(w, a.Sessions, agent, a.Home, err)
+			writeSpawnErr(w, r, a.Sessions, agent, a.Home, err)
 		}
 		return
 	}

@@ -11,6 +11,7 @@ const vm = require("node:vm");
 const { toastFailText } = require("../static/toaststack.js");
 const nm = require("../static/notifymodel.js");
 const { notHomeNotFF, notHomeOverwriteAsk } = require("../static/workhome.js");
+const { spawnNextKind, spawnNextControl, spawnRestartRefusalLine } = require("../static/spawnform.js");
 const { withDeadline, actionTimeoutError, ACTION_TIMEOUT_MS, ACTION_SLOW_TIMEOUT_MS } = require("../static/deadline.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -152,6 +153,9 @@ function page(over) {
     spawnRefusedUnavailable: () => false, refreshStore() {},
     profiles: [], notHomeNotFF, notHomeOverwriteAsk,
     askChoice: async (opts) => { out.asked = (out.asked || []).concat([opts]); return out.answer || "cancel"; },
+    // #425: a Restart refusal's next step (the real pure functions; the page's helpers that touch the DOM or the network are stubs)
+    spawnNextKind, spawnNextControl, spawnRestartRefusalLine, spawnRestartCommand: async () => "", spawnNextDeps: (o) => o,
+    spawnNextRun: async (ctl, deps) => { out.ran = (out.ran || []).concat([[ctl.act, deps]]); }, restartSession: () => {}, window: { open() {} },
   }, over));
   const src = [DEADLINE, fnSrc("api"), fnSrc("apiRun"), fnSrc("postSessionAction"), fnSrc("showActionTimeout"), fnSrc("actionSubject"),
     fnSrc("killSession"), fnSrc("restartSessionRun"), fnSrc("interruptSession"), fnSrc("bringHomeNow")].join("\n");
@@ -397,4 +401,46 @@ test("Restart: a context-path refusal (need_write false) opens the card read onl
   const other = restartRefusal({ error: "nope", code: "unboxable_workspace" });
   await other.run();
   assert.strictEqual(other.toasts[0][1].link, undefined);
+});
+
+const BOXG = { metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "" }; // the page's box globals the refusal line reads
+// #425: a Restart the box layer refused carries its next step: the desktop toast's one link; restart_serve has none and ends the sentence
+// with the config banner's restart words.
+test("Restart: a refusal's next step is the toast's one link (Try again, End N sessions…, How to turn it back on)", async () => {
+  const r = restartRefusal({ error: "box b still runs 2 sessions; end them", code: "box_unavailable", next: { kind: "end_sessions", sessions: [{ id: "a", name: "one" }, { id: "b", name: "two" }] } },
+    { ...BOXG, spawnRefusedBoxUnavailable: (s, c) => s === 400 && c === "box_unavailable", spawnBoxRefusalLine: (o) => o.message });
+  await r.run();
+  assert.strictEqual(r.toasts[0][0], "Restart failed: box b still runs 2 sessions; end them");
+  assert.strictEqual(r.toasts[0][1].link.label, "End 2 sessions…");
+  await r.toasts[0][1].link.run();
+  assert.strictEqual(r.out.ran[0][0], "end_sessions");
+  const retry = restartRefusal({ error: "the box changed", code: "box_unavailable", next: { kind: "retry" } },
+    { ...BOXG, spawnRefusedBoxUnavailable: (s, c) => s === 400 && c === "box_unavailable", spawnBoxRefusalLine: (o) => o.message });
+  await retry.run();
+  assert.strictEqual(retry.toasts[0][1].link.label, "Try again");
+  const doc = restartRefusal({ error: "seccomp is off", code: "box_unavailable", next: { kind: "seccomp_doc" } },
+    { ...BOXG, spawnRefusedBoxUnavailable: (s, c) => s === 400 && c === "box_unavailable", spawnBoxRefusalLine: (o) => o.message });
+  await doc.run();
+  assert.strictEqual(doc.toasts[0][1].link.label, "How to turn it back on");
+});
+
+test("Restart: restart_serve has no link; its sentence ends with the restart words", async () => {
+  const mk = (cmd) => restartRefusal({ error: "Egress control is not running.", code: "box_unavailable", next: { kind: "restart_serve" } },
+    { ...BOXG, spawnRefusedBoxUnavailable: (s, c) => s === 400 && c === "box_unavailable", spawnBoxRefusalLine: (o) => o.message, spawnRestartCommand: async () => cmd });
+  const a = mk("culibox service restart");
+  await a.run();
+  assert.strictEqual(a.toasts[0][0], "Restart failed: Egress control is not running. Restart: culibox service restart");
+  assert.strictEqual(a.toasts[0][1].link, undefined);
+  const b = mk("");
+  await b.run();
+  assert.strictEqual(b.toasts[0][0], "Restart failed: Egress control is not running. Stop the running culibox serve and start it again.");
+});
+
+test("Restart: Share this folder… wins over a next step, and a refusal with no next has no link", async () => {
+  const both = restartRefusal({ error: "e", code: "not_shared", path: "~/n", next: { kind: "retry" } });
+  await both.run();
+  assert.strictEqual(both.toasts[0][1].link.label, "Share this folder…");
+  const none = restartRefusal({ error: "nope", code: "box_unavailable" }, { ...BOXG, spawnRefusedBoxUnavailable: () => true, spawnBoxRefusalLine: (o) => o.message });
+  await none.run();
+  assert.strictEqual(none.toasts[0][1].link, undefined);
 });

@@ -415,3 +415,7 @@ func TestStoreUnlockUnavailable(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
+
+// cookieReq and bearerReq are the request a spawn answer is written for: the signed-in browser and an API token.
+func cookieReq() *http.Request { return storeReq("POST", "/api/sessions", "", "", credCookie) }
+func bearerReq() *http.Request { return storeReq("POST", "/api/sessions", "", "", credBearer) }

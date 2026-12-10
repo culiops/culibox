@@ -6,12 +6,13 @@
 // list: no diff viewer and no merge control (merging stays the user's, or the clone_merge_home opt-in's). The model and the copy are pure; the drawing and the
 // fetches follow (keptview.js has the same shape). Every string that came from a repo, a box or the
 // server goes on the page as a text node, never as markup: this file has no innerHTML. The only
-// commands the page offers to copy are the server's shell-quoted `review` and the client's notHomeCommand. Top-level names are cameHome-prefixed: the page scripts share one scope.
+// commands the page offers to copy are the server's shell-quoted `review`. Top-level names are cameHome-prefixed: the page scripts share one scope.
 // Classic script: api, showToast, withPending, askConfirm, copyText, openHandback, refreshProfilesQuiet and the
 // profiles list are page globals.
 
 const CAME_HOME_TITLE = "Came home";
 const CAME_HOME_RETURNING = "Bringing work home…";
+const CAME_HOME_STALE = "The list changed; it is up to date now.";
 const CAME_HOME_CUT = "Showing the first 50.";
 const CAME_HOME_MERGED_CUT = "Showing the first 500; the rest show after these are deleted.";
 const CAME_HOME_POLL_MS = 3000;
@@ -218,7 +219,7 @@ function cameHomeHostLine(r, h) {
 }
 
 // cameHomeDraw: the section for a model. hooks: onCopy(text) for the copy buttons, onDelete(entries, button) for Delete, onReview(record)
-// for a row's Review link and onReviewBranch(row) for the edited-scripts link; hooks.profile and hooks.of name the project and its
+// for a row's flag-review link, onReviewChanges(row) for Review changes and onReviewBranch(row) for the edited-scripts link; hooks.profile and hooks.of name the project and its
 // repo for the host-run link. Pure drawing: no fetch here.
 function cameHomeDraw(model, hooks) {
   const h = hooks || {};
@@ -234,7 +235,10 @@ function cameHomeDraw(model, hooks) {
     if (r.flaggedText) text.append(cameHomeMk("span", "pfv-came-flag", r.flaggedText));
     if (r.edited && r.edited.text) text.append(cameHomeBtn(r.edited.text, "pfv-link pfv-came-edited", "Review the " + cameHomePlural(r.edited.n, " script", " scripts") + " " + r.name + " edited", () => h.onReviewBranch && h.onReviewBranch(r)));
     const acts = cameHomeMk("span", "pfv-came-acts");
-    if (r.record) acts.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReview && h.onReview(r.record)));
+    // Review changes is first on every waiting row (#426): the branch's commits and changed files in the panel, one click. The
+    // flag button is a different panel (the record's flags and Mark reviewed), so it keeps its place and says what it opens.
+    acts.append(cameHomeBtn("Review changes", "btn btn-sm", "Review the changes of " + r.name, () => h.onReviewChanges && h.onReviewChanges(r)));
+    if (r.record) acts.append(cameHomeBtn("Review flags", "pfv-link", "Review the flagged files of " + r.name, () => h.onReview && h.onReview(r.record)));
     if (r.review) acts.append(cameHomeBtn("Copy review command", "btn btn-ghost btn-sm", "Copy the review command for " + r.name, () => h.onCopy && h.onCopy(r.review)));
     line.append(text, acts);
     row.append(line);
@@ -242,10 +246,7 @@ function cameHomeDraw(model, hooks) {
     if (r.edited && r.edited.error) {
       const eline = cameHomeMk("div", "pfv-came-host");
       eline.append(cameHomeMk("span", "pfv-came-host-err", r.edited.error));
-      // A row with no record has no Review link of its own: this one is its way into the panel, where the error is said again.
-      // Not when the host-run line already carries one (it opens the same panel).
-      const hostReview = r.host && !r.host.error;
-      if (!r.record && !hostReview) eline.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReviewBranch && h.onReviewBranch(r)));
+      // The words alone: every row has Review changes (#426), which opens the panel where the error is said again.
       row.append(eline);
     }
     card.append(row);
@@ -308,6 +309,8 @@ function cameHomePaint(host) {
     onCopy: cameHomeCopy,
     onDelete: (entries, btn) => cameHomeDelete(name, entries, btn),
     onReview: (record) => openHandback(record),
+    // Review changes: the panel at the branch (its commits and files first), a row with a record included.
+    onReviewChanges: (r) => openHandback({ profile: name, branch: r.branch, of: cameHomeRepo() }),
     // A branch with a hand-back record opens that record (its panel reads the files by record); one without
     // opens the panel at the profile and branch.
     onReviewBranch: (r) => openHandback(r.record ? r.record : { profile: name, branch: r.branch, of: cameHomeRepo() }),
@@ -385,12 +388,26 @@ function cameHomeSchedule(name) {
 }
 
 // cameHomeBringHome: start the return for a private copy ("Bring work home now"). The server answers
-// 202 once it is running, or says why it will not (not a copy, already running, clone mode off).
-function cameHomeBringHome(name, btn) {
+// 202 once it is running, or says why it will not (not a copy, already running, clone mode off). over is
+// optional, {branch, override} with override "overwrite" or "old-history" (a not-home row's own button, #426): the
+// body then names that one branch and word, and the server decides again from its own state. A 409 "stale" is the
+// row's reason having changed since the page drew it: nothing ran, the profile and the list are read again.
+function cameHomeBringHome(name, btn, over) {
   const run = async () => {
     try {
-      await api("/api/profiles/" + encodeURIComponent(name) + "/bring-home", { method: "POST" });
+      const opts = { method: "POST" };
+      if (over && over.branch && over.override) {
+        opts.headers = { "Content-Type": "application/json" };
+        opts.body = JSON.stringify({ branch: over.branch, override: over.override });
+      }
+      await api("/api/profiles/" + encodeURIComponent(name) + "/bring-home", opts);
     } catch (e) {
+      if (e && e.status === 409 && e.code === "stale") {
+        showToast(CAME_HOME_STALE);
+        if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
+        await cameHomeReload(name);
+        return;
+      }
       showToast("Bring work home failed: " + (e && e.message ? e.message : "unknown error"), { error: true });
       return;
     }
@@ -400,6 +417,23 @@ function cameHomeBringHome(name, btn) {
     if (!(cameHomeState.data && cameHomeState.data.returning) && typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
   };
   return btn ? withPending(btn, "Starting…", run) : run();
+}
+
+// cameHomeOverride: a not-home row's own button (Overwrite box/<b>…, Bring home anyway…). One confirm (Cancel has the
+// focus), then the return runs with this branch's one override. nh is the not-home entry the page drew; a row with no
+// override (nothing to ask) does nothing. Words come from workhome.js, the one source for both pages.
+async function cameHomeOverride(name, nh, btn) {
+  const ask = notHomeOverrideAsk(nh);
+  const word = notHomeOverride(nh);
+  if (!ask || !word) return;
+  // The button is off while the confirm is open, so a second press cannot stack a second one; it is back before the return starts
+  // (cameHomeBringHome's own pending state takes over then) and after Cancel.
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  let outcome;
+  try { outcome = await askChoice(ask); } finally { if (btn) btn.disabled = false; }
+  if (outcome !== "confirm") return;
+  return cameHomeBringHome(name, btn, { branch: nh.branch, override: word });
 }
 
 // cameHomeKeptText: " · 2 kept: box/x moved, box/y is checked out" for the answer's kept list, "" when none. The

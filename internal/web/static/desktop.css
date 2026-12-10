@@ -1658,7 +1658,9 @@
   .ac-cell + .ac-cell { border-left: 1px solid var(--line); }
   .ac-home { margin-top: var(--sp-2); }
   /* The Cloned from line's not-home link (#424): a kit ghost button that reads as the text line it replaced, so it wraps in the value column. */
-  .ac-kvs .ac-nh { display: inline; height: auto; min-height: 0; padding: 0; border: 0; text-align: left; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; }
+  .ac-kvs .ac-nh { display: inline; height: auto; min-height: 0; padding: 0; border: 0; text-align: left; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere;
+    color: var(--fg); font-weight: var(--w-semibold); }
+  .ac-kvs .ac-nh:hover { color: var(--fg); }
   /* #388: the hosts the proxy refused, under the four cells. A row is the host, its count and Allow…; the confirm hangs under its
      row inline (no modal), the keyboard starts on Cancel. */
   .ac-refused { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--line); min-width: 0; }
@@ -3467,6 +3469,15 @@
   #handback-modal .hb-host-more .hb-list { margin: 8px 0 0; }
   #handback-modal .hb-host-wait, #handback-modal .hb-host-empty, #handback-modal .hb-host-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
   #handback-modal .hb-host-err { margin: 0 0 10px; font-size: var(--t-sm); color: var(--red); overflow-wrap: anywhere; }
+  /* Changes (#426): a branch's commits and changed files, first in the panel at a branch. Neutral rows: these are the work, not flags. */
+  #handback-modal .hb-changes { margin: 0 0 12px; }
+  #handback-modal .hb-chg-h { margin: 10px 0 6px; font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
+  #handback-modal .hb-commit, #handback-modal .hb-chg { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 3px 10px; border-left: 2px solid var(--line); overflow-wrap: anywhere; }
+  #handback-modal .hb-cid { flex: none; font: var(--t-xs)/1.4 var(--font-mono); color: var(--muted); }
+  #handback-modal .hb-csub { flex: 1 1 auto; min-width: 0; font-size: var(--t-sm); color: var(--fg); }
+  #handback-modal .hb-chg-st { flex: none; width: 7.5em; font-size: var(--t-sm); color: var(--muted); }
+  #handback-modal .hb-chg .hb-path { flex: 1 1 auto; min-width: 0; }
+  #handback-modal .hb-chg-empty, #handback-modal .hb-chg-cut { margin: 0 0 10px; font-size: var(--t-sm); color: var(--muted); }
   /* The session row's line: a button that reads as a sub-line, in the warning tone. */
   #sessions .drow .sub.hb-line {
     display: block; width: 100%; padding: 0; border: 0; background: transparent; text-align: left; font-family: inherit;
@@ -3898,6 +3909,9 @@
   #page-host > #settings-modal.as-page #pfv .pfv-rows { display: grid; gap: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 196px; column-gap: 16px; align-items: start; }
   #page-host > #settings-modal.as-page #pfv .pfv-row > .pfv-rmbtn { grid-column: 4; grid-row: 1; }
+  /* The Branches and Flagged rows (#424) can be the first row under a block's own lines (the Folder block's red copy-location text):
+     the grid's 10px gap only separates rows from each other, so that first row gets the same 10px above it. */
+  #page-host > #settings-modal.as-page #pfv .pfv-rows > .pfv-home-row:first-child { margin-top: 10px; }
   #page-host > #settings-modal.as-page #pfv .pfv-k { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   /* The kind column is 72px: a 14px glyph, 6px, and the longest word (Domain, GitHub). A kind word with no glyph is indented the glyph's 20px, so every
      word in the card starts on one line (#168 G1). The glyph is drawn only from a row's declared kindId. */
@@ -3937,6 +3951,8 @@
   #page-host > #settings-modal.as-page #pfv .pfv-nh-detail { font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-act { justify-self: start; }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-row .btn { justify-self: start; margin-top: 4px; }
+  /* The row's own Overwrite / Bring home anyway button (#426): a long branch name wraps inside it; the kit's height floor stays. */
+  #page-host > #settings-modal.as-page #pfv .pfv-nh-own { white-space: normal; overflow-wrap: anywhere; text-align: left; }
 
   /* More settings (§B2, Advanced in the mockup): a normal block, the last of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
      --muted, 400, in the label's column); with nothing set the helper is its value, with something set the list of what is. */

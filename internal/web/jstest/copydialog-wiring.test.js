@@ -445,9 +445,9 @@ test("Use <profile> leaves the form as picking that profile would; a used or con
 
 test("spawnNeedsCopy asks for Use buttons on the desktop and the phone (R28) and adopts the profile without starting; Restart asks for none", () => {
   const app = read("app.js");
-  assert.match(fnSource(app, "spawnNeedsCopy"), /hostOk: tierHostState\(prof\)\.ok, useOk: true, shown: tierStartLineShown\(\)/);
+  assert.match(fnSource(app, "spawnNeedsCopy"), /hostOk: tierHostState\(prof\)\.ok, useOk: true, folderOk: true, shown: tierStartLineShown\(\)/);
   assert.match(fnSource(app, "spawnNeedsCopy"), /if \(r\.use\) \{\s*(?:\/\/[^\n]*\s*)*spawnAdoptProfile\(r\.use, true\);/);
-  assert.doesNotMatch(fnSource(app, "restartNeedsCopy"), /useOk/);
+  assert.doesNotMatch(fnSource(app, "restartNeedsCopy"), /useOk|folderOk/);
 });
 
 // --- Start makes, uses or converts the project with no dialog (Task 13, #414 spec 7) ---------------------------------------------
@@ -760,6 +760,8 @@ function submitPage(o) {
       opts.onCreated({ id: "s1" });
       return { id: "s1" };
     },
+    // #425: the refusal's next-step control is drawn by app.js's own helpers (spawnshowrefusal.test.js runs them); here they only record the line
+    spawnShowRefusal: (line) => { if (line) log.push(["error", line]); }, spawnNextClear() {}, spawnNextEnable() {},
     dkSpawnErrKind: () => "", spawnBoxRefusalLine: (x) => x.message, syncSpawnPreview() {}, toastFailText: () => ({ text: "", detail: "" }),
     showToast: (m) => log.push(["toast", m]), startVMApplyPoll() {},
     spawnAdoptProfile: (name) => { log.push(["adopt", name]); sel.value = name; },
@@ -945,4 +947,48 @@ test("spawnNeedsCopy hands copyDialogRun the share step (draft, then close New s
   assert.match(spawn, /beforeShare: \(\) => \{ spawnShareDraftSave\(\); closeDialog\("spawn-modal"\); \}/);
   const restart = app.slice(app.indexOf("async function restartNeedsCopy"), app.indexOf("async function restartNeedsCopy") + 600);
   assert.doesNotMatch(restart, /beforeShare/);
+});
+
+// --- #425: a folder that cannot be copied offers a folder that can ------------------------------------------------------------------
+test("copyDialogRun: the dialog's main and choose answers come back as {folder} and {choose}, with nothing saved; folderOk is passed on", async () => {
+  const asked = [];
+  for (const [ans, want] of [[{ outcome: "main", dir: "/home/u/repo" }, { folder: "/home/u/repo" }], [{ outcome: "choose", dir: "" }, { choose: true }]]) {
+    const t = world({});
+    t.box.record = (a) => { asked.push(a); return ans; };
+    t.run("copyDialogAsk = async (r, a) => record(a);");
+    const wt = { ...refusal, repo: "/home/u/repo-wt", worktree: true, main_repo: "/home/u/repo" };
+    const r = await t.run("copyDialogRun(" + JSON.stringify(wt) + ", " + JSON.stringify(Object.assign({ folderOk: true }, o)) + ")");
+    assert.strictEqual(JSON.stringify(r), JSON.stringify(want));
+    assert.strictEqual(t.calls.length, 0, "no read, no POST");
+  }
+  assert.ok(asked.every((a) => a.folderOk === true));
+  const t = world({});
+  t.box.record = (a) => { asked.push(a); return { outcome: "cancel", dir: "", ack: false }; };
+  t.run("copyDialogAsk = async (r, a) => record(a);");
+  await t.run("copyDialogRun(" + JSON.stringify(refusal) + ", " + JSON.stringify(o) + ")");
+  assert.strictEqual(asked[asked.length - 1].folderOk, false, "Restart passes none");
+});
+
+test("spawnNeedsCopy: Use the main repo fills the New session folder as the picker does and re-reads the check; Choose another folder opens the picker; both end the try", async () => {
+  const mk = (answer) => {
+    const log = [];
+    const box = {
+      $: (id) => (id === "agent" ? { value: "claude" } : id === "spawn-ws-input" ? { focus: () => log.push("focus") } : null),
+      window: { HOME_DIR: "/home/u" }, spawnWsPicker: { open: () => log.push("open") },
+      currentProfile: () => ({ name: "claude" }), tierHostState: () => ({ ok: true }), tierStartLineShown: () => "",
+      drawerDesktop: () => true, tierSamePath: (a, b) => a === b, getCwd: () => "/home/u/repo-wt",
+      setSpawnCwd: (p, s) => log.push("cwd:" + p + ":" + s), onSpawnCwdChanged: () => log.push("changed"), syncSpawnPreview: () => log.push("preview"),
+      copyDialogRun: async (ref, opts) => { log.push("folderOk:" + opts.folderOk); return answer; },
+      spawnShareDraftSave() {}, closeDialog() {},
+    };
+    const ctx = vm.createContext(box);
+    vm.runInContext(["spawnOpenFolderPicker", "spawnNeedsCopy"].map((n) => fnSource(read("app.js"), n)).join("\n"), ctx);
+    return { log, go: () => vm.runInContext("spawnNeedsCopy(" + JSON.stringify({ repo: "/home/u/repo-wt" }) + ")", ctx) };
+  };
+  const main = mk({ folder: "/home/u/repo" });
+  assert.strictEqual(await main.go(), null);
+  assert.deepStrictEqual(main.log, ["folderOk:true", "cwd:/home/u/repo:", "changed", "preview"]);
+  const choose = mk({ choose: true });
+  assert.strictEqual(await choose.go(), null);
+  assert.deepStrictEqual(choose.log, ["folderOk:true", "focus", "open"]);
 });

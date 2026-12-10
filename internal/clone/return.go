@@ -440,7 +440,7 @@ func returnBranches(ctx context.Context, g Git, d Docker, r ReturnRequest, prev 
 			continue
 		case errors.As(err, &refusal):
 			if refusal.Reason != reasonEmpty { // nothing to fetch: already home
-				res.NotHome = append(res.NotHome, NotHome{Branch: b, Reason: refusal.Reason, Detail: sanitizeN(err.Error(), maxErrRunes),
+				res.NotHome = append(res.NotHome, NotHome{Branch: b, Reason: refusal.Reason, Detail: sanitizeN(refusal.Detail(), maxErrRunes),
 					Overridable: refusal.Overridable})
 			}
 			continue

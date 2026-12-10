@@ -864,6 +864,42 @@ function awsGateView(gate) {
   return out;
 }
 
+const AWS_PRINCIPAL_ARN_RE = /^arn:aws[a-z-]*:(iam|sts)::[0-9]{12}:[A-Za-z0-9+=,.@_\/:-]{1,512}$/;
+const AWS_ROLE_ARN_RE = /^arn:aws[a-z-]*:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_\/-]{1,512}$/;
+
+// awsSignerPrincipal: the signer ARN the server read, as a principal a trust policy can name. An IAM user or role is
+// used as it is. An SSO session (assumed-role/AWSReservedSSO_<permission set>_<hash>/<session>) becomes the permission-set
+// pattern, in the signer's account, with the permission set in the role name (the page's only when the name has no hash); the
+// session name never travels. Any other assumed role is named as a role plus its IAM ARN and the session. "" for
+// anything else (root, a federated user, a malformed ARN), so the page's own pattern or the profile applies.
+function awsSignerPrincipal(arn, permissionSet) {
+  const a = String(arn == null ? "" : arn);
+  if (/^arn:aws[a-z-]*:iam::[0-9]{12}:(user|role)\/[A-Za-z0-9+=,.@_\/-]{1,512}$/.test(a)) return a;
+  const m = /^arn:(aws[a-z-]*):sts::([0-9]{12}):assumed-role\/([A-Za-z0-9+=,.@_-]{1,64})\/([A-Za-z0-9+=,.@_-]{2,64})$/.exec(a);
+  if (!m) return "";
+  const [, part, acct, role] = m;
+  const sso = /^AWSReservedSSO_(.+?)(_[0-9a-f]{16})?$/.exec(role);
+  if (sso) {
+    // The signer ARN is what the credentials really are: its permission set wins when the hash proves the name's shape;
+    // without the hash the page's permission set is the better reading.
+    const ps = sso[2] || !AWS_PERMSET_RE.test(permissionSet || "") ? sso[1] : permissionSet;
+    if (AWS_PERMSET_RE.test(ps)) return "arn:" + part + ":iam::" + acct + ":role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_" + ps + "_*";
+  }
+  return "the role " + role + " in account " + acct + " (its IAM ARN is arn:" + part + ":iam::" + acct + ":role/" + role + ", plus its path if it has one; this session was " + a + ")";
+}
+
+// awsTrustRequest: what the account admin is asked to do for a denied assume, ready to copy (spec F of #425). The
+// principal is the signer ARN the server read, else the SSO pattern the page names, else the signing profile; "" when
+// the view lacks the role or any of those, so no button is drawn. It holds ARNs and a profile name, never a secret.
+function awsTrustRequest(view) {
+  const v = view || {};
+  const filled = v.principal && !v.principal.includes("<account>"); // a pattern with its account unknown is not a request to send
+  const who = awsSignerPrincipal(v.signerArn, v.permissionSet) || (filled ? v.principal : "") || (v.profile ? "the identity of AWS profile " + v.profile : "");
+  if (!who || !v.roleArn) return "";
+  return "Please let " + who + " assume\nthe role " + v.roleArn + " for read-only use by CuliBox: its trust policy needs to allow sts:AssumeRole and\n" +
+    "sts:SetSourceIdentity for that principal, and that principal needs permission to call sts:AssumeRole on the role. CuliBox does not need write access through this role.";
+}
+
 const CRED_TRUST_HELP = "The role does not trust the signer. Ask the account admin for a role without write access that trusts CuliBox's signing identity; CuliBox does not create it.";
 
 // awsCheckView: how a check answer reads on a row. badge/text describe the
@@ -871,9 +907,9 @@ const CRED_TRUST_HELP = "The role does not trust the signer. Ask the account adm
 // probe; actions and needsAck are for a "writes" verdict. An "error" assume also
 // covers a probe that assumed fine and then could not finish, so it never claims
 // the assume failed.
-function awsCheckView(res, signer) {
+function awsCheckView(res, signer, ask) {
   const r = res || {};
-  const out = { assume: r.assume || "", badge: "", text: "", tone: "warn", verdict: null, actions: [], needsAck: false, signIn: false, principal: "" };
+  const out = { assume: r.assume || "", badge: "", text: "", tone: "warn", verdict: null, actions: [], needsAck: false, signIn: false, principal: "", permissionSet: "", signerArn: "", roleArn: "", profile: "", request: "" };
   switch (r.assume) {
     case "ok":
       out.tone = "ok";
@@ -888,10 +924,16 @@ function awsCheckView(res, signer) {
       out.text = CRED_TRUST_HELP;
       if (signer && AWS_PERMSET_RE.test(signer.permissionSet || "")) {
         const ps = signer.permissionSet;
+        out.permissionSet = ps;
         out.text = "The role does not let " + ps + " assume it. If you made it with the agent-role module, add \"" + ps + "\" to sso_permission_sets, then plan and apply again. " +
           ps + " itself must also allow sts:AssumeRole and sts:SetSourceIdentity on the role. CuliBox changes neither.";
         out.principal = "arn:aws:iam::" + (/^[0-9]{12}$/.test(signer.account || "") ? signer.account : "<account>") + ":role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_" + ps + "_*";
       }
+      // What the admin is asked: only ARNs and a plain profile name reach the request, whatever the server or ~/.aws/config said.
+      out.signerArn = AWS_PRINCIPAL_ARN_RE.test(r.signer_arn || "") ? r.signer_arn : "";
+      if (ask && AWS_ROLE_ARN_RE.test(ask.roleArn || "")) out.roleArn = ask.roleArn;
+      if (ask && AWS_PROFILE_NAME_RE.test(ask.profile || "")) out.profile = ask.profile;
+      out.request = awsTrustRequest(out);
       break;
     case "sso_expired":
       out.badge = "SSO expired";
@@ -1141,7 +1183,7 @@ if (typeof module !== "undefined" && module.exports) {
     awsConnName, awsRowFromProfile, rowSaveState, awsSplitList, awsRoleARN, awsConnFromRow, awsCheckView, awsErrText,
     AWS_REGIONS, awsRegionSuggest, awsProfileSuggest,
     awsGateView, awsAckBody, awsModeText, awsHoursFromExpiry, awsDataReadName, awsRowStateFor,
-    awsRolesShown, awsAgentRolePick, awsWriteRolePick, awsIsWriteRole, awsRolesNote, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
+    awsRolesShown, awsAgentRolePick, awsWriteRolePick, awsIsWriteRole, awsRolesNote, awsSignerOf, awsAgentRoleCommand, CRED_TRUST_HELP, awsTrustRequest, awsSignerPrincipal, AWS_AGENT_ROLE_DOC, awsFootNote, awsFootReasons, setDisabledReason,
     CRED_D4, CRED_N3, CRED_FILE_BAD, CRED_D4_REMEDY,
     GH_ROUTE_CHOICES, GH_PAT_SUGGESTION, ghPatValueWarning, GH_APP_HELP, credDeleteText, credColumnCount,
     CRED_TABLE_MIN_WIDTH, credTablesAt, credSignIn, credClock,
@@ -2473,7 +2515,7 @@ function awsField(row, key, label, opts) {
 // awsInvalidate: the role, its signing profile or the region changed, so the
 // earlier check no longer describes this row.
 function awsInvalidate(row) {
-  row.assume = null; row.verdict = null; row.actions = []; row.reason = ""; row.reasonText = ""; row.acked = false;
+  row.assume = null; row.verdict = null; row.actions = []; row.reason = ""; row.reasonText = ""; row.signerArn = ""; row.acked = false;
   row.gate = null; row.hours = 0; row.fullAck = false; row.ackStale = false;
   row.err = ""; row.signIn = "";
   awsPaintModeNote(row);
@@ -2803,8 +2845,8 @@ function awsPaintRes(row) {
     }
   } else if (row.assume) {
     // The permission set is named on the desktop page only; the phone's Trust missing keeps the general sentence.
-    const v = awsCheckView({ assume: row.assume, verdict: row.verdict, actions: row.actions, reason: row.reason, reason_text: row.reasonText },
-      credPageMode() ? awsSignerOf(awsFlow && awsFlow.profiles, row) : null);
+    const v = awsCheckView({ assume: row.assume, verdict: row.verdict, actions: row.actions, reason: row.reason, reason_text: row.reasonText, signer_arn: row.signerArn },
+      credPageMode() ? awsSignerOf(awsFlow && awsFlow.profiles, row) : null, { roleArn: row.role_arn, profile: row.source_profile });
     if (v.assume === "ok") {
       if (awsFlow && awsFlow.opts && awsFlow.opts.head && !v.needsAck && v.verdict.cls === "ok") {
         // The drawer's one line, as the mockup draws it: "Assume worked. No broad write access found". A row with an elevate role
@@ -2828,11 +2870,24 @@ function awsPaintRes(row) {
         pl.append(awsEl("span", null, "Trusted principal needed: "), awsEl("code", "cmd", v.principal));
         nodes.push(pl);
       }
+      if (v.request) nodes.push(awsTrustRequestNode(v.request));
     }
   }
   if (needSignIn) nodes.push(awsSignInNode(row));
   row.res.replaceChildren(...nodes);
   if (row.el) row.el.classList.toggle("danger", row.mode === "sso_direct" ? !!row.gate && row.gate.state === "not_read_only" : row.assume === "ok" && row.verdict === "writes");
+}
+
+// awsTrustRequestNode: the Copy button for the admin request, at both widths. The words stay out of the row; the toast is the label.
+function awsTrustRequestNode(request) {
+  const label = "Copy request for the admin";
+  const cp = awsBtn(label, "btn-sm", () => copyText(request, (ok) => {
+    cp.textContent = ok ? "Request copied" : "Could not copy";
+    setTimeout(() => { cp.textContent = label; }, 1500);
+  }));
+  const l = awsEl("div", "l");
+  l.appendChild(cp);
+  return l;
 }
 
 // awsGateBoxEmpty: the sign-in prompt carries its own "SSO expired" badge, so a
@@ -3177,6 +3232,7 @@ async function awsCheckRow(row) {
     row.actions = res.actions || [];
     row.reason = res.reason || "";
     row.reasonText = res.reason_text || "";
+    row.signerArn = res.signer_arn || "";
     row.acked = false;
   } catch (e) {
     if (awsFlow !== f) return false;

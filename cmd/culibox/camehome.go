@@ -120,7 +120,6 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 		return v, nil
 	}
 	v.Base, v.Skipped, v.Cut, v.OnBaseCut = res.Base, res.Skipped, res.CutAhead, res.CutMerged
-	of := shellQuote(cl.Of)
 
 	// What each branch flagged for review: the records a return left for this
 	// repo. A record names its branch as the host sees it, box/<name>.
@@ -204,7 +203,7 @@ func (c *cameHome) Branches(ctx context.Context, profile string) (web.CameHomeVi
 			Edited:    edited[b.Name],
 			Branch:    b.Name,
 			Ahead:     b.Ahead,
-			Review:    "git -C " + of + " log -p " + shellQuote(res.Base+"..box/"+b.Name),
+			Review:    reviewCommand(cl.Of, res.Base, "box/"+b.Name),
 		}
 		if r, ok := flags["box/"+b.Name]; ok {
 			row.Flagged, row.Record = len(r.Flags), r.ID
@@ -480,3 +479,9 @@ func (c *cameHome) finish(profile string, sum session.ReturnSummary) {
 }
 
 var _ web.CameHomeService = (*cameHome)(nil)
+
+// reviewCommand is the one review command both Came home and `clone fetch`
+// print (#424): the repo and the base..ref range, each shell-quoted.
+func reviewCommand(of, base, ref string) string {
+	return "git -C " + shellQuote(of) + " log -p " + shellQuote(base+".."+ref)
+}

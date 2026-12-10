@@ -535,13 +535,14 @@ function withDoc(run) {
   global.document = doc;
   try { return run(); } finally { delete global.document; }
 }
-const linkOf = (o) => (o.extra || [])[0];
+const linkOf = (o) => (o.tail || [])[0];
 
 test("killDialogOpts (#424): work not home adds the not-home note and an Open Branches link that closes the ask first", () => {
   withDoc(() => {
     const o = n.killDialogOpts("s", "id", 0, { notHome: "1 branch not home", profile: "p" });
     assert.deepStrictEqual(plain(o.notes), [n.notHomeNote("1 branch not home")]);
-    assert.strictEqual(o.extra.length, 1);
+    assert.strictEqual(o.tail.length, 1);
+    assert.ok(!("extra" in o), "the link is drawn after the notes (opts.tail), not before them");
     assert.strictEqual(linkOf(o).textContent, "Open Branches");
     assert.match(linkOf(o).className, /\bsafety-home\b/);
     // The rest of the dialog is today's, word for word.
@@ -557,7 +558,7 @@ test("killDialogOpts (#424): with shells the same note and link; without `more`,
     assert.strictEqual(linkOf(w).textContent, "Open Branches");
     assert.deepStrictEqual(plain(n.killDialogOpts("s", "id", 2)), plain(n.killDialogOpts("s", "id", 2, { notHome: "", profile: "p" })));
     assert.deepStrictEqual(Object.keys(n.killDialogOpts("s", "id", 0)), ["title", "body", "confirmLabel", "danger"]);
-    assert.ok(!("extra" in n.killDialogOpts("s", "id", 0, { notHome: "", profile: "p" })));
+    assert.ok(!("tail" in n.killDialogOpts("s", "id", 0, { notHome: "", profile: "p" })));
   });
 });
 
@@ -565,9 +566,10 @@ test("killDialogDeskOpts (#424): the not-home note gets the same link; none with
   withDoc(() => {
     const o = n.killDialogDeskOpts("agent-box", "p", ["shell 1"], "~/x", { exited: false, notHome: "2 branches not home", profile: "proj" });
     assert.strictEqual(linkOf(o).textContent, "Open Branches");
-    assert.strictEqual(o.extra.length, 1);
+    assert.strictEqual(o.tail.length, 1);
+    assert.ok(!("extra" in o));
     const none = n.killDialogDeskOpts("agent-box", "p", [], "~/x", { exited: false, notHome: "", profile: "proj" });
-    assert.ok(!("extra" in none));
+    assert.ok(!("extra" in none) && !("tail" in none));
   });
 });
 
@@ -575,7 +577,7 @@ test("the End dialogs' link opens the project, and closes the ask with cancel fi
   const doc = {};
   doc.createElement = (t) => new FakeNode(t, doc);
   const closed = [];
-  doc.getElementById = (id) => (id === "ask-modal" ? { close: (v) => closed.push(v) } : null);
+  doc.getElementById = (id) => (id === "ask-modal" ? { open: true, addEventListener(t, fn) { this.fn = fn; }, close(v) { closed.push(v); setImmediate(() => this.fn()); } } : null);
   global.document = doc;
   const opened = [];
   Object.assign(global, { openSettings() {}, pfvOnPage: () => false, pfvSwitch: async () => true, pfvSetTab: () => true, editProfile: async (p) => { opened.push(p); return true; } });
@@ -595,7 +597,39 @@ test("confirmKill (#424): the phone's End dialog gets the not-home note and the 
     assert.strictEqual(t.asked.length, 1, String(width));
     const o = t.asked[0];
     assert.match(JSON.stringify(o.notes), /Not home yet: 2 branches not home/, String(width));
-    assert.strictEqual(o.extra.length, 1);
-    assert.strictEqual(o.extra[0].textContent, "Open Branches");
+    assert.strictEqual(o.tail.length, 1);
+    assert.strictEqual(o.tail[0].textContent, "Open Branches");
   }
+});
+
+test("the End dialogs without safetyhome.js (no global, no require, as in a browser where it failed to load): the note stays, no link, no throw", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const ctx = vm.createContext({});
+  new vm.Script(fs.readFileSync(require("node:path").join(__dirname, "..", "static", "shellnest.js"), "utf8"), { filename: "shellnest.js" }).runInContext(ctx);
+  assert.strictEqual(ctx.notHomeAskLink("Open Branches", "p"), null);
+  for (const shells of [[], ["shell 1"]]) {
+    const o = ctx.killDialogDeskOpts("agent-box", "p", shells, "~/x", { exited: false, notHome: "2 branches not home", profile: "p" });
+    assert.match(JSON.stringify(o.notes), /Not home yet: 2 branches not home/);
+    assert.ok(!("tail" in o) && !("extra" in o));
+  }
+  const phone = ctx.killDialogOpts("s", "id", 0, { notHome: "1 branch not home", profile: "p" });
+  assert.match(JSON.stringify(phone.notes), /Not home yet/);
+  assert.ok(!("tail" in phone));
+});
+
+test("a page with the editor's AMD require (Monaco loaded) and no module: the link fallbacks do not call require", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const read = (f) => fs.readFileSync(require("node:path").join(__dirname, "..", "static", f), "utf8");
+  let required = 0;
+  const ctx = vm.createContext({ tierLeaves: () => "x", require: () => { required++; throw new Error("AMD require called"); } });
+  for (const f of ["shellnest.js", "stoppedbanner.js", "boximage.js", "copydialog.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  assert.strictEqual(ctx.notHomeAskLink("Open Branches", "p"), null);
+  const o = ctx.killDialogDeskOpts("agent-box", "p", [], "~/x", { exited: false, notHome: "1 branch not home", profile: "p" });
+  assert.ok(!("tail" in o));
+  const e = ctx.stoppedEndAllOpts(1, [{ name: "api", line: "1 branch not home", profile: "p1" }]);
+  assert.ok(!("tail" in e));
+  assert.match(ctx.cdVMWords("/a", "not_shared"), /is not shared with the box VM/);
+  assert.strictEqual(required, 0);
 });

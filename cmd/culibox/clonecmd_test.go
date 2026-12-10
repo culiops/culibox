@@ -205,7 +205,7 @@ func TestRunCloneOutput(t *testing.T) {
 		"  abc1234 add thing\n" +
 		"  def5678 fix thing\n" +
 		"WARN: 1 commit carries an attribution trailer\n" +
-		"review: git -C /src/r log -p main..box/feat/x; merge per your review policy\n" +
+		"review: " + reviewCommand("/src/r", "main", "box/feat/x") + "; merge per your review policy\n" +
 		"Nothing flagged. This is not a malware scan.\n"
 	if rc != 0 || out != want {
 		t.Fatalf("rc=%d\ngot:\n%s\nwant:\n%s", rc, out, want)

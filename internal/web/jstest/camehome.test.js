@@ -159,7 +159,7 @@ function load(over) {
   }, over);
   g.window = g;
   const ctx = vm.createContext(g);
-  vm.runInContext(fs.readFileSync(path.join(STATIC, "handbackmodel.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "safetyhome.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeDelete, cameHomeState, cameHomeDraw, cameHomeModel, cameHomeCount };", ctx);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "workhome.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "handbackmodel.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "safetyhome.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeOverride, cameHomeDelete, cameHomeState, cameHomeDraw, cameHomeModel, cameHomeCount };", ctx);
   return Object.assign(ctx.__c, { g, root });
 }
 const tick = () => new Promise((r) => setImmediate(r));
@@ -178,16 +178,53 @@ test("cameHomeHost: draws through textContent only, no merge control, and each c
   assert.ok(all.every((n) => n.tag !== "img" && n.tag !== "script"), "no element was made from a branch name");
   assert.ok(host.textContent.includes("box/" + evil), "the name is on the page as characters");
   const labels = buttons(host).map((b) => b.textContent);
-  assert.deepStrictEqual(labels, ["Review", "Copy review command", "Copy review command", "Delete 1…"]);
+  assert.deepStrictEqual(labels, ["Review changes", "Review flags", "Copy review command", "Review changes", "Copy review command", "Delete 1…"]);
   assert.ok(!labels.some((l) => /merge|prune/i.test(l)), "no merge control and no prune command");
   assert.ok(!all.some((n) => n.tag === "a"), "no link out");
-  buttons(host)[1].onclick();
   buttons(host)[2].onclick();
+  buttons(host)[4].onclick();
   assert.deepStrictEqual(c.g.copied, [d.branches[0].review, d.branches[1].review]);
   assert.deepStrictEqual(c.g.toasts, [["Command copied", ""], ["Command copied", ""]]);
-  buttons(host)[0].onclick();
-  assert.deepStrictEqual(c.g.opened, ["r1"], "Review opens the hand-back record");
+  buttons(host)[1].onclick();
+  assert.deepStrictEqual(c.g.opened, ["r1"], "Review flags opens the hand-back record");
   assert.ok(!host.textContent.includes("git refuses any branch"), "the prune hint is gone");
+});
+
+test("every waiting row has Review changes first, then the ghost Copy review command; it opens the panel at that branch (#426)", async () => {
+  const d = D();
+  d.branches.push({ branch: "plain", ahead: 1, review: "git -C /r log -p main..box/plain", record: "" });
+  d.branches.push({ branch: "norev", ahead: 1, review: "", record: "" });
+  const c = load({ api: async () => d });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const rows = cls(host, "pfv-came-row");
+  assert.strictEqual(rows.length, 3);
+  for (const row of rows) {
+    const b = buttons(row);
+    assert.strictEqual(b[0].textContent, "Review changes", "first on the row");
+    assert.ok(/\bbtn\b/.test(b[0].className) && !/ghost/.test(b[0].className), "the row's main control");
+    assert.strictEqual(b.filter((x) => x.textContent === "Review changes").length, 1, "once");
+  }
+  assert.strictEqual(buttons(rows[1]).map((x) => x.textContent).join("|"), "Review changes|Copy review command");
+  assert.ok(/\bbtn-ghost\b/.test(buttons(rows[1])[1].className), "the copy command is the second choice, ghost");
+  assert.deepStrictEqual(buttons(rows[2]).map((x) => x.textContent), ["Review changes"], "no command, no copy button, still a review");
+  assert.strictEqual(buttons(rows[1])[0].attrs["aria-label"], "Review the changes of box/plain");
+  buttons(rows[1])[0].onclick();
+  buttons(rows[0])[0].onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened)), [{ profile: "p", branch: "plain", of: "/r" }, { profile: "p", branch: "feat", of: "/r" }], "the panel at the branch, also for a row with a record");
+});
+
+test("a row with a hand-back record keeps one flag button, named for what it opens, apart from Review changes", async () => {
+  const c = load({ api: async () => D() });
+  const host = mount(c, "p");
+  await c.cameHomeReload("p");
+  const row = cls(host, "pfv-came-row")[0];
+  const names = buttons(row).map((b) => b.textContent);
+  assert.deepStrictEqual(names, ["Review changes", "Review flags", "Copy review command"]);
+  assert.strictEqual(buttons(row)[1].attrs["aria-label"], "Review the flagged files of box/feat");
+  buttons(row)[0].onclick();
+  buttons(row)[1].onclick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened)), [{ profile: "p", branch: "feat", of: "/r" }, "r1"], "different panels: the branch's changes, and the record's flags with Mark reviewed");
 });
 
 test("the merged line, its kept sentence and the same-changes line are drawn, with a button only for deletable branches", async () => {
@@ -322,7 +359,7 @@ test("a copy that fails says what to do, as an error", async () => {
   const c = load({ api: async () => D(), copyText(t, done) { done(false); } });
   const host = mount(c, "p");
   await c.cameHomeReload("p");
-  buttons(host)[1].onclick();
+  buttons(host).find((b) => b.textContent === "Copy review command").onclick();
   assert.deepStrictEqual(c.g.toasts, [["Could not copy. Select the command and copy it.", "error"]]);
 });
 
@@ -390,7 +427,7 @@ test("the row's host line is one link 'Runs on the host by itself: N' that opens
   assert.ok(!/Runs on the host by itself: 0/.test(host.textContent));
   // a branch that has a hand-back record: its flag Review is the row's own; the host line is the same one link
   const rows = cls(host, "pfv-came-row");
-  const flagReview = buttons(rows[3]).filter((b) => b.textContent === "Review");
+  const flagReview = buttons(rows[3]).filter((b) => b.textContent === "Review flags");
   assert.strictEqual(flagReview.length, 1, "the row's flag Review stays, once");
   flagReview[0].onclick();
   assert.strictEqual(c.g.opened[1], "rec9");
@@ -413,7 +450,7 @@ test("a row with host files keeps its other buttons; the text never says safe or
   const c = load({ api: async () => dHF(HFB({ rows: [{ path: "a", kind: "agent" }], count: 1 })) });
   const host = mount(c, "p");
   await c.cameHomeReload("p");
-  assert.deepStrictEqual(buttons(host).map((b) => b.textContent), ["Copy review command", "Runs on the host by itself: 1"]);
+  assert.deepStrictEqual(buttons(host).map((b) => b.textContent), ["Review changes", "Copy review command", "Runs on the host by itself: 1"]);
   assert.doesNotMatch(host.textContent, /\b(clean|safe|no threats)\b/i);
 });
 
@@ -522,6 +559,70 @@ test("cameHomeBringHome: POST, a toast, then the list again; a refusal is an err
   assert.deepStrictEqual(c2.g.toasts, [["Bring work home failed: already bringing this profile's work home", "error"]]);
 });
 
+test("cameHomeBringHome with an override posts that one branch and word as JSON; a plain call still sends no body (#426)", async () => {
+  const calls = [];
+  const c = load({ api: async (u, o) => { calls.push([o && o.method || "GET", u, o && o.body, o && o.headers && JSON.stringify(o.headers)]); return o ? { started: true } : D(); } });
+  mount(c, "p");
+  await c.cameHomeBringHome("p", null, { branch: "<i>x", override: "old-history" });
+  assert.deepStrictEqual(calls[0], ["POST", "/api/profiles/p/bring-home", JSON.stringify({ branch: "<i>x", override: "old-history" }), '{"Content-Type":"application/json"}']);
+  assert.deepStrictEqual(c.g.toasts, [["Bringing work home\u2026", ""]]);
+  calls.length = 0;
+  await c.cameHomeBringHome("p", null);
+  assert.deepStrictEqual(calls[0], ["POST", "/api/profiles/p/bring-home", undefined, undefined]);
+});
+
+test("cameHomeBringHome: a stale 409 toasts that the list changed, reads the profile and the list again, and is not a failure (#426)", async () => {
+  const calls = [];
+  const c = load({ api: async (u, o) => { calls.push([o && o.method || "GET", u]); if (o) throw Object.assign(new Error("box/b is no longer not-ff"), { status: 409, code: "stale" }); return D(); } });
+  mount(c, "p");
+  await c.cameHomeBringHome("p", null, { branch: "b", override: "overwrite" });
+  assert.deepStrictEqual(c.g.toasts, [["The list changed; it is up to date now.", ""]]);
+  assert.strictEqual(c.g.quiet, 1, "the profile list is read again");
+  assert.deepStrictEqual(calls, [["POST", "/api/profiles/p/bring-home"], ["GET", "/api/profiles/p/branches"]]);
+  // Another 409 (not stale) is an error toast and reads nothing.
+  const c2 = load({ api: async (u, o) => { if (o) throw Object.assign(new Error("already bringing this profile's work home"), { status: 409, code: "busy" }); return D(); } });
+  await c2.cameHomeBringHome("p", null, { branch: "b", override: "overwrite" });
+  assert.deepStrictEqual(c2.g.toasts, [["Bring work home failed: already bringing this profile's work home", "error"]]);
+  assert.strictEqual(c2.g.quiet, 0);
+});
+
+test("cameHomeOverride: one confirm; only OK posts; a row with no override asks nothing (#426)", async () => {
+  const asked = [], posts = [];
+  const mk = (answer) => load({ askChoice: async (o) => { asked.push(o); return answer; }, api: async (u, o) => { if (o) { posts.push(JSON.parse(o.body)); return { started: true }; } return D(); } });
+  let c = mk("cancel");
+  mount(c, "p");
+  await c.cameHomeOverride("p", { branch: "feat", reason: "not-ff" }, null);
+  assert.strictEqual(asked.length, 1);
+  assert.deepStrictEqual([asked[0].title, asked[0].danger, asked[0].focusCancel], ["Overwrite box/feat?", true, true]);
+  assert.deepStrictEqual(posts, []);
+  c = mk("confirm");
+  mount(c, "p");
+  await c.cameHomeOverride("p", { branch: "feat", reason: "not-ff" }, null);
+  await c.cameHomeOverride("p", { branch: "r", reason: "refused", overridable: true, detail: "d" }, null);
+  assert.deepStrictEqual(posts, [{ branch: "feat", override: "overwrite" }, { branch: "r", override: "old-history" }]);
+  asked.length = 0; posts.length = 0;
+  await c.cameHomeOverride("p", { branch: "q", reason: "refused" }, null);
+  await c.cameHomeOverride("p", { branch: "o", reason: "off" }, null);
+  assert.deepStrictEqual([asked.length, posts.length], [0, 0]);
+});
+
+test("cameHomeOverride: the row's button is off while its confirm is open and back after Cancel; a second press meanwhile asks nothing (#426)", async () => {
+  let release, asked = 0;
+  const c = load({ askChoice: () => { asked++; return new Promise((r) => { release = r; }); }, api: async () => D() });
+  mount(c, "p");
+  const btn = { disabled: false };
+  const p1 = c.cameHomeOverride("p", { branch: "feat", reason: "not-ff" }, btn);
+  assert.strictEqual(btn.disabled, true, "off while the confirm is open");
+  await c.cameHomeOverride("p", { branch: "feat", reason: "not-ff" }, btn);
+  assert.strictEqual(asked, 1, "no second confirm");
+  release("cancel");
+  await p1;
+  assert.strictEqual(btn.disabled, false, "back after Cancel");
+  // A row with no override leaves its button alone.
+  await c.cameHomeOverride("p", { branch: "q", reason: "refused" }, btn);
+  assert.strictEqual(btn.disabled, false);
+});
+
 test("camehome.js has no innerHTML and index.html loads it before keptview.js and profilepage.js", () => {
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(SRC.replace(/\/\/.*$/gm, "")), "no markup from a string");
   const html = fs.readFileSync(path.join(STATIC, "index.html"), "utf8");
@@ -601,32 +702,24 @@ test("an edited error shows as a line under the row, never as a count", async ()
   assert.ok(!/ 0 scripts/.test(host.textContent));
 });
 
-test("an edited error on a row with no record has a Review link into the panel; a row with a record does not repeat it", async () => {
+test("an edited error line is the words alone: Review changes is the row's one way into the panel, with or without a record (#426)", async () => {
   const d = dHF([
     ED({ count: 0, error: "Could not tell which scripts were only edited." }),
     ED({ count: 0, error: "Could not tell which scripts were only edited." }, { branch: "rec", record: "rec7" }),
+    ED({ count: 0, error: "Could not tell which scripts were only edited." }, { branch: "hr", host_files: { count: 1, rows: [{ path: "CLAUDE.md", kind: "agent" }] } }),
   ]);
   const c = load({ api: async () => d });
   const host = mount(c, "p");
   await c.cameHomeReload("p");
   const rows = cls(host, "pfv-came-row");
-  const link = cls(cls(rows[0], "pfv-came-host")[0], "pfv-link");
-  assert.strictEqual(link.length, 1);
-  assert.strictEqual(link[0].textContent, "Review");
-  assert.strictEqual(link[0].attrs["aria-label"], "Review box/feat");
-  link[0].onclick();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened.at(-1))), { profile: "p", branch: "feat", of: "/r" });
-  assert.strictEqual(cls(cls(rows[1], "pfv-came-host")[0], "pfv-link").length, 0, "its Review is the row's own");
-});
-
-test("a row with no record, a host-run line and an edited error shows one way into the panel, not two", async () => {
-  const c = load({ api: async () => dHF(ED({ count: 0, error: "Could not tell which scripts were only edited." }, { host_files: { count: 1, rows: [{ path: "CLAUDE.md", kind: "agent" }] } })) });
-  const host = mount(c, "p");
-  await c.cameHomeReload("p");
-  const row = cls(host, "pfv-came-row")[0];
-  assert.strictEqual(cls(row, "safety-home").length, 1, "the host-run line is there and is the row's one way into the panel");
-  assert.strictEqual(cls(row, "pfv-link").length, 0, "no second Review for the same panel");
-  assert.ok(host.textContent.includes("Could not tell which scripts were only edited."));
+  for (const r of rows) {
+    const errLine = cls(r, "pfv-came-host").find((x) => cls(x, "pfv-came-host-err").length);
+    assert.ok(errLine, "the error is said");
+    assert.strictEqual(cls(errLine, "pfv-link").length, 0, "no second control for the panel Review changes already opens");
+    assert.strictEqual(cls(errLine, "pfv-came-host-err")[0].textContent, "Could not tell which scripts were only edited.");
+  }
+  assert.strictEqual(cls(rows[0], "pfv-link").length, 0, "a row with no record has no other Review link");
+  assert.strictEqual(cls(rows[0], "btn").filter((b) => b.textContent === "Review changes").length, 1);
 });
 
 test("nothing deleted: the toast says so, not 'Deleted 0'", async () => {
