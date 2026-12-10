@@ -182,6 +182,8 @@ var errHeaderUnreadable = errors.New("library: the SKILL.md header could not be 
 // quoted key, a flow mapping or an odd spelling never hides a setting):
 //   - a UTF-8 BOM before the first line, and spaces or tabs after either "---"
 //     line, are tolerated;
+//   - one trailing "\r" per line is a CRLF line end; any other "\r" in a header
+//     line (the opening and closing lines included) is unreadable;
 //   - the closing "---" must come within headerMaxLines lines;
 //   - every line between is blank, a "#" comment, indented (a nested value or
 //     a continuation), a "- " item, or a plain key (letters, digits, "_", "-",
@@ -195,7 +197,14 @@ func frontMatterExtra(b []byte) ([]string, error) {
 		return out, nil
 	}
 	lines := strings.SplitN(string(b), "\n", headerMaxLines+2)
-	delim := func(l string) bool { return strings.TrimRight(l, "\r \t") == "---" }
+	delim := func(l string) bool { return strings.TrimRight(l, " \t") == "---" }
+	// One trailing "\r" per line is a CRLF line end. Any other "\r" is a line
+	// break for a YAML parser that splits on it, so a header line that still
+	// holds one hides a key from this reader: unreadable.
+	lines[0] = strings.TrimSuffix(lines[0], "\r")
+	if strings.Contains(lines[0], "\r") {
+		return nil, errHeaderUnreadable
+	}
 	if !delim(lines[0]) {
 		if len(b) > 3 && b[3] != '-' {
 			return nil, errHeaderUnreadable // "--- x": a document marker with text
@@ -204,7 +213,10 @@ func frontMatterExtra(b []byte) ([]string, error) {
 	}
 	seen := map[string]bool{}
 	for i := 1; i < len(lines) && i <= headerMaxLines; i++ {
-		l := strings.TrimRight(lines[i], "\r")
+		l := strings.TrimSuffix(lines[i], "\r")
+		if strings.Contains(l, "\r") {
+			return nil, errHeaderUnreadable
+		}
 		if delim(l) {
 			for k := range seen {
 				if k != "name" && k != "description" {

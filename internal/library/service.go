@@ -313,9 +313,13 @@ func (s *Service) relInLibrary(dir string) (string, bool) {
 		return "", false
 	}
 	rel = filepath.ToSlash(rel)
-	switch top, _, _ := strings.Cut(rel, "/"); top {
-	case "versions", stagingDir, FileName:
-		return "", false
+	// Compared without case: a case-insensitive volume (macOS) would alias
+	// "Versions" to "versions".
+	top, _, _ := strings.Cut(rel, "/")
+	for _, blocked := range []string{"versions", stagingDir, FileName} {
+		if strings.EqualFold(top, blocked) {
+			return "", false
+		}
 	}
 	return path.Join(rel, filepath.Base(abs)), true
 }
@@ -442,7 +446,7 @@ func storeErr(kind Kind, name string, err error) error {
 // Add adds what the user ticked from a check and deletes the check. Every
 // skill pick becomes an entry (the staged files move into the store), an MCP
 // pick one entry named p.Name. A refusal is a *Refusal (name_reserved,
-// name_taken, too_many, bad_address, no_skill); a check that is gone is
+// name_taken, too_many, bad_name, no_skill); a check that is gone is
 // ErrCheckExpired. When a refusal comes before anything was added, the check
 // stays so the user can choose again.
 func (s *Service) Add(checkID string, p AddPick, actor string) ([]Entry, error) {

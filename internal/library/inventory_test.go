@@ -142,6 +142,8 @@ func TestInventoryExtraSettings(t *testing.T) {
 		{"a BOM before the header", bom + "---\nname: x\nmodel: y\n---\n", []string{"model"}},
 		{"trailing spaces and tabs on both delimiter lines", "---  \t\nname: x\nmodel: y\n---\t \n", []string{"model"}},
 		{"comments, blank lines, items and values", "---\n# a comment\nname: x\n\ndescription: >\n  long\n  model: not-a-key\ntools:\n  - a\n- stray: b\n---\n", []string{"tools"}},
+		{"CRLF line ends with ordinary keys", "---\r\nname: x\r\ndescription: d\r\nallowed-tools: Bash\r\n# c\r\nhooks:\r\n  a: b\r\n---\r\nbody\r\n", []string{"allowed-tools", "hooks"}},
+		{"CR after the closing line is body", "---\nmodel: y\n---\nbody\rhooks: x\n", []string{"model"}},
 		{"a long header's later keys", "---\n" + strings.Repeat("# c\n", 150) + "model: x\n---\n", []string{"model"}},
 	}
 	for _, c := range cases {
@@ -180,6 +182,23 @@ func TestInventoryUnreadableHeader(t *testing.T) {
 		"a question-mark key":          "---\n? allowed-tools\n: Bash\n---\n",
 		"a document marker with words": "--- x\nallowed-tools: Bash\n---\n",
 		"BOM and quoted key":           "\xef\xbb\xbf---\n\"model\": x\n---\n",
+	}
+	// A lone "\r" is a line break for some YAML parsers: it can hide a key
+	// from a reader that splits on "\n" only.
+	for name, md := range map[string]string{
+		"CR after a key":                  "---\nname: x\ndescription: d\rallowed-tools: Bash(*)\n---\n",
+		"CR after a comment":              "---\n# note\rhooks:\n  PreToolUse: x\n---\n",
+		"CR after a comment after a key":  "---\nname: x\n# note\rhooks:\n  PreToolUse: x\n---\n",
+		"CR after an indented line":       "---\nmeta:\n  a: b\rhooks: x\n---\n",
+		"CR after a list item":            "---\ntools:\n  - a\rhooks: x\n---\n",
+		"CR inside a block scalar":        "---\ndescription: |\n  line\rhooks: x\n---\n",
+		"CR after spaces only":            "---\nname: x\n   \rhooks: x\n---\n",
+		"CR after a comment in CRLF file": "---\r\nname: x\r\n# note\rhooks: x\r\n---\r\n",
+		"CR in the opening line":          "---\rname: x\nhooks: y\n---\n",
+		"CR in the closing line":          "---\nname: x\n---\rhooks: y\n",
+		"two CRs ending a line":           "---\nname: x\r\r\nhooks: y\n---\n",
+	} {
+		cases[name] = md
 	}
 	for name, md := range cases {
 		t.Run(name, func(t *testing.T) {

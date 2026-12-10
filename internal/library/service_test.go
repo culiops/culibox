@@ -844,6 +844,23 @@ func TestServiceCheckRefusesAFolderThatIsNotAFetchFolder(t *testing.T) {
 }
 
 // A relative data dir and TmpRoot work the same: both are made absolute once.
+// The store's own folders are refused as a TmpRoot whatever their case: on a
+// case-insensitive volume "Versions" is "versions".
+func TestServiceRelInLibraryBlockedNamesIgnoreCase(t *testing.T) {
+	st := newTestStore(t)
+	lib := filepath.Join(st.data, DirName)
+	for _, top := range []string{"versions", "Versions", "VERSIONS", "staging", "Staging", "STAGING", "library.json", "Library.JSON"} {
+		svc := NewService(st.Store, Fetcher{TmpRoot: filepath.Join(lib, top)}, nil, st.data, nil)
+		if rel, ok := svc.relInLibrary(filepath.Join(lib, top, "found-x")); ok {
+			t.Errorf("TmpRoot %s accepted: %s", top, rel)
+		}
+	}
+	svc := NewService(st.Store, Fetcher{TmpRoot: filepath.Join(lib, "tmp")}, nil, st.data, nil)
+	if rel, ok := svc.relInLibrary(filepath.Join(lib, "tmp", "found-x")); !ok || rel != "tmp/found-x" {
+		t.Errorf("the normal TmpRoot: %q, %v", rel, ok)
+	}
+}
+
 func TestServiceRelativePaths(t *testing.T) {
 	st := newTestStore(t)
 	wd, _ := os.Getwd()
