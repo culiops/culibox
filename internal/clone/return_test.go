@@ -1418,3 +1418,28 @@ func TestReturnFinalWriteKeepsAMarkAddedWhileItRuns(t *testing.T) {
 		t.Fatalf("marks after the run = %+v (%v), want the one added mid-run", st.Overrides, err)
 	}
 }
+
+// A mark seen mid-run that keepOverrides drops (its commit is gone) stays
+// dropped: the final write does not bring it back from the disk.
+func TestReturnMarkSeenMidRunAndDroppedStaysDropped(t *testing.T) {
+	x := newReturnFx(t)
+	gone := strings.Repeat("cd", 20)
+	marked := false
+	g := &hookGit{g: x.rec, fail: func(sub string) error {
+		if sub == "update-ref" && !marked {
+			marked = true
+			if err := AddOverrideMark(x.req.DataDir, x.req.Clone.Dir, OverrideMark{Branch: "other", Tip: gone, At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}}
+	res := Return(context.Background(), g, x.dock, x.mergeReq(ReturnAuto, &auditRec{}))
+	// (The wrapped git cannot inspect the range, so the merge itself is not the point.)
+	if !marked || res.Merge == nil || res.Merge.Reason == MergeOverride {
+		t.Fatalf("marked=%v Merge=%+v; want no override refusal", marked, res.Merge)
+	}
+	if st, _, _ := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); len(st.Overrides) != 0 {
+		t.Fatalf("marks = %+v, want the gone one dropped", st.Overrides)
+	}
+}

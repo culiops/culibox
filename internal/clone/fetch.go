@@ -198,6 +198,30 @@ type FetchRequest struct {
 	BeforeOverride func(Override) error
 }
 
+// CLIBeforeOverride is the BeforeOverride of `culibox clone fetch`. The CLI
+// forces every update, so a plain re-fetch of a branch that moved on (a
+// fast-forward too) reaches the hook as an Override whose What is only
+// OverrideOverwrite; that is the user's own command, not a guard overridden, and
+// is left to the audit row written after the move (best effort), with no mark.
+// An override that carries a history check is recorded first with record and
+// then marked in cloneDir's return state, so merge-home never merges that tip by
+// itself; either failing is an error and nothing moves.
+func CLIBeforeOverride(dataDir, cloneDir string, record func(Override) error) func(Override) error {
+	return func(o Override) error {
+		if o.What == OverrideOverwrite {
+			return nil
+		}
+		if err := record(o); err != nil {
+			return err
+		}
+		mk := OverrideMark{Branch: o.Branch, Tip: o.New, At: time.Now()}
+		if err := AddOverrideMark(dataDir, cloneDir, mk); err != nil {
+			return fmt.Errorf("cannot mark the tip in the return state: %w", err)
+		}
+		return nil
+	}
+}
+
 // Override is one ref update that goes past a guard, as BeforeOverride is told
 // of it before it happens.
 type Override struct {
@@ -657,10 +681,11 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	}
 
 	// 7c. Checked: box/<branch> takes the tip; the deferred delete drops the
-	// quarantine ref. Forced, except for auto-return. With BeforeOverride set,
-	// an update that may override (forced, or past a history check) is
-	// recorded first and is a compare-and-swap; without it (the CLI) every
-	// update is today's.
+	// quarantine ref. Forced, except for auto-return. With BeforeOverride set
+	// (the page, and the CLI through CLIBeforeOverride), an update that may
+	// override (forced, or past a history check) reads box/<branch> first, is
+	// handed to the hook and is a compare-and-swap that refuses a symbolic or
+	// linked ref; without it every update is a bare forced update-ref.
 	ref := "refs/heads/box/" + r.Branch
 	var old string
 	switch {

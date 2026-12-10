@@ -785,19 +785,34 @@ func TestCloneFetchOverrideWithoutARowRefuses(t *testing.T) {
 	breakAudit(t, e.data)
 	var hookErr error
 	e.during = func(r clone.FetchRequest) error {
-		hookErr = r.BeforeOverride(clone.Override{Branch: "feat", Old: tipOld, New: tipNew, What: "overwrite"})
-		// Fetch's own wording for an override that could not be recorded.
-		if hookErr != nil {
-			return errors.New("clone fetch: box/feat: the override could not be recorded, so nothing moved (" + hookErr.Error() + ")")
-		}
-		return nil
+		hookErr = r.BeforeOverride(clone.Override{Branch: "feat", Old: tipOld, New: tipNew, What: "overwrite,stale-ancestor"})
+		return hookErr // Fetch refuses with it, and nothing moves
 	}
 	rc, out := runCloneArgs(e, "p", "feat", "main")
-	if hookErr == nil || rc != 1 || !strings.Contains(out, "could not be recorded, so nothing moved") || strings.Contains(out, "fetched ") {
+	if hookErr == nil || rc != 1 || strings.Contains(out, "fetched ") {
 		t.Fatalf("hookErr=%v rc=%d out=%q", hookErr, rc, out)
 	}
 	if _, ok, _ := clone.ReadReturnState(e.data, "/clones/r"); ok {
 		t.Error("a refused override left a state behind")
+	}
+}
+
+// A plain re-fetch (what reaches the hook is only "overwrite") is not an
+// override: with an audit.db that cannot be written it still goes, with no mark
+// and a WARN for the row after the move.
+func TestCloneFetchPlainRefetchWithBrokenAuditStillMoves(t *testing.T) {
+	e := newCloneEnv(t, nil, []config.AgentConfig{cloneProfile("p", "/src/r", "/clones/r")})
+	e.res = clone.FetchResult{Ref: "refs/heads/box/feat", Old: tipOld, Tip: tipNew}
+	breakAudit(t, e.data)
+	e.during = func(r clone.FetchRequest) error {
+		return r.BeforeOverride(clone.Override{Branch: "feat", Old: tipOld, New: tipNew, What: "overwrite"})
+	}
+	rc, out := runCloneArgs(e, "p", "feat", "main")
+	if rc != 0 || !strings.Contains(out, "fetched box/feat") || !strings.Contains(out, "WARN: could not record the fetch in the audit log") {
+		t.Fatalf("rc=%d out=%q", rc, out)
+	}
+	if _, ok, _ := clone.ReadReturnState(e.data, "/clones/r"); ok {
+		t.Error("a plain re-fetch left a mark")
 	}
 }
 
@@ -815,7 +830,7 @@ func TestCloneFetchOverrideWithoutAMarkRefuses(t *testing.T) {
 	}
 	var hookErr error
 	e.during = func(r clone.FetchRequest) error {
-		hookErr = r.BeforeOverride(clone.Override{Branch: "feat", Old: tipOld, New: tipNew, What: "overwrite"})
+		hookErr = r.BeforeOverride(clone.Override{Branch: "feat", Old: tipOld, New: tipNew, What: "overwrite,stale-ancestor"})
 		return hookErr
 	}
 	rc, _ := runCloneArgs(e, "p", "feat", "main")

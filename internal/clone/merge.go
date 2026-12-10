@@ -70,6 +70,11 @@ type MergeRequest struct {
 	// .Overrides): a box/X that is, or descends from, one X does not contain
 	// is refused (MergeOverride), whatever else holds.
 	Overrides []OverrideMark
+	// MarksNow, when set, is called once after box/X has been read, and its
+	// marks replace Overrides for the check. Another process (the CLI's fetch)
+	// writes its mark before it moves box/X, so marks read after box/X was
+	// read include the mark of any tip box/X has. An error refuses the merge.
+	MarksNow func() ([]OverrideMark, error)
 }
 
 // MergeDenyNames are file names, matched case-insensitively against the
@@ -482,7 +487,13 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 
 	// 2b. A tip that came home over a refusal (#426) is never merged by itself:
 	// the user was told to review it first, so it waits until X has it.
-	if res := m.overrideHeld(r.Overrides); res != nil {
+	marks := r.Overrides
+	if r.MarksNow != nil {
+		if marks, err = r.MarksNow(); err != nil {
+			return m.failed("cannot read what came home over a refusal", err)
+		}
+	}
+	if res := m.overrideHeld(marks); res != nil {
 		return res
 	}
 

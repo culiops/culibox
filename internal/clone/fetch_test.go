@@ -2490,3 +2490,113 @@ func TestFetchResultNamesTheMove(t *testing.T) {
 		t.Errorf("a new ref: Old, Tip = %q, %s; want none, %s", res.Old, res.Tip, x.cloneTip())
 	}
 }
+
+// The CLI's hook (CLIBeforeOverride), with the real Fetch: a plain re-fetch is
+// not an override, so a record that cannot be written changes nothing, whether
+// it fast-forwards or overwrites; no clone_override record is asked for and no
+// mark is left.
+func TestFetchCLIPlainRefetchIsNotAnOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) *fetchFx
+	}{
+		{"fast-forward", func(t *testing.T) *fetchFx {
+			x, _ := ffOnlyFx(t)
+			x.req.FastForwardOnly = false
+			return x
+		}},
+		{"not a fast-forward", func(t *testing.T) *fetchFx { x, _ := divergedFx(t); x.req.RefuseCheckedOut = false; return x }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := tc.setup(t)
+			asked := 0
+			x.req.BeforeOverride = CLIBeforeOverride(x.req.DataDir, x.req.Clone.Dir, func(Override) error {
+				asked++
+				return errors.New("audit.db is not writable")
+			})
+			if _, err := x.fetch(); err != nil {
+				t.Fatal(err)
+			}
+			if asked != 0 {
+				t.Errorf("a plain re-fetch asked for a clone_override record %d times", asked)
+			}
+			if got, _ := x.ofRev("refs/heads/box/feat"); got != x.cloneTip() {
+				t.Errorf("box/feat = %s, want the new tip %s", got, x.cloneTip())
+			}
+			if st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); err != nil || len(st.Overrides) != 0 {
+				t.Errorf("marks = %+v (%v), want none", st.Overrides, err)
+			}
+		})
+	}
+}
+
+// An override past a history check is recorded and marked first; with no record
+// nothing moves and nothing is marked.
+func TestFetchCLIHistoryOverrideIsRecordedAndMarked(t *testing.T) {
+	x, first := divergedFx(t)
+	x.rewriteHostMain()
+	x.req.AllowOldHistory, x.req.RefuseCheckedOut = true, false
+	var got []Override
+	x.req.BeforeOverride = CLIBeforeOverride(x.req.DataDir, x.req.Clone.Dir, func(o Override) error {
+		got = append(got, o)
+		return errors.New("audit.db is not writable")
+	})
+	if _, err := x.fetch(); err == nil {
+		t.Fatal("an override that cannot be recorded moved")
+	}
+	if now, _ := x.ofRev("refs/heads/box/feat"); now != first || len(got) != 1 {
+		t.Fatalf("box/feat = %s (want %s), records asked = %d", now, first, len(got))
+	}
+	if st, _, _ := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); len(st.Overrides) != 0 {
+		t.Fatalf("a refused override left marks: %+v", st.Overrides)
+	}
+
+	x.req.BeforeOverride = CLIBeforeOverride(x.req.DataDir, x.req.Clone.Dir, func(Override) error { return nil })
+	if _, err := x.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || len(st.Overrides) != 1 || st.Overrides[0].Tip != x.cloneTip() {
+		t.Fatalf("marks = %+v (%v), want one for the moved tip", st.Overrides, err)
+	}
+}
+
+// A mark added after box/X was read (before the CLI moves its ref) still holds
+// the merge back: merge-home reads the marks again after it read box/X.
+func TestMergeHomeReadsMarksAfterBoxBranch(t *testing.T) {
+	x := newReturnFx(t)
+	tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
+	before := x.hostTip("main")
+	marked := false
+	g := &argGit{g: x.rec, after: func(args []string) {
+		if !marked && slices.Contains(args, "refs/heads/box/main^{commit}") {
+			marked = true
+			if err := AddOverrideMark(x.req.DataDir, x.req.Clone.Dir, OverrideMark{Branch: "main", Tip: tip, At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+		}
+	}}
+	res := Return(context.Background(), g, x.dock, x.mergeReq(ReturnAuto, &auditRec{}))
+	if !marked {
+		t.Fatal("the mark was never added")
+	}
+	if res.Merge == nil || res.Merge.Reason != MergeOverride || x.hostTip("main") != before {
+		t.Fatalf("Merge = %+v, host main moved: %v; want refused: override", res.Merge, x.hostTip("main") != before)
+	}
+}
+
+// argGit calls after with each git call's argv once it ran.
+type argGit struct {
+	g     StdinGit
+	after func(args []string)
+}
+
+func (a *argGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	return a.RunStdin(ctx, dir, env, nil, args...)
+}
+
+func (a *argGit) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	out, err := a.g.RunStdin(ctx, dir, env, stdin, args...)
+	a.after(args)
+	return out, err
+}

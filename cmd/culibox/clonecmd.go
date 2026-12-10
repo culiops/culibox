@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxedws"
@@ -223,21 +222,14 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 // cliActor is the audit actor of a row a command line wrote.
 const cliActor = "cli"
 
-// cliOverride is the CLI fetch's BeforeOverride: the override's clone_override
-// row first, then a mark of its tip in the return state so merge-home never
-// merges that tip by itself. Either failing is an error, and the ref does not
-// move: an override that cannot be recorded is not made.
+// cliOverride is the CLI fetch's BeforeOverride (clone.CLIBeforeOverride): an
+// override past a history check gets its clone_override row, then a mark of its
+// tip; a plain re-fetch is not one and gets only the clone_fetch row after the
+// move.
 func cliOverride(audit *lazyAudit, dataDir, cloneDir, profile string) func(clone.Override) error {
-	return func(o clone.Override) error {
-		if err := audit.RecordCred(broker.CredEvent{Action: "clone_override", Kind: "clone", Name: profile, Actor: cliActor, Detail: overrideDetail(o)}); err != nil {
-			return err
-		}
-		mk := clone.OverrideMark{Branch: o.Branch, Tip: o.New, At: time.Now()}
-		if err := clone.AddOverrideMark(dataDir, cloneDir, mk); err != nil {
-			return fmt.Errorf("cannot mark the tip in the return state: %w", err)
-		}
-		return nil
-	}
+	return clone.CLIBeforeOverride(dataDir, cloneDir, func(o clone.Override) error {
+		return audit.RecordCred(broker.CredEvent{Action: "clone_override", Kind: "clone", Name: profile, Actor: cliActor, Detail: overrideDetail(o)})
+	})
 }
 
 // moveDetail is a clone_fetch row's detail, "<old12|none>..<new12> box/<b>":

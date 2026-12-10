@@ -229,21 +229,25 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 			res.Merge = &MergeResult{At: time.Now(), Reason: MergeFailed,
 				Detail: sanitizeN("cannot read what came home over a refusal: "+stateErr.Error(), maxErrRunes)}
 		} else {
-			// Another process (the CLI's fetch) may have marked a tip since the
-			// state was read at the start: merge-home must hold that one back too.
+			marks = keepOverrides(ctx, g, r.Clone.Of, marks)
+			mr := MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips, Overrides: marks}
 			if r.DataDir != "" {
-				if cur, _, err := ReadReturnState(r.DataDir, r.Clone.Dir); err != nil {
-					res.Merge = &MergeResult{At: time.Now(), Reason: MergeFailed,
-						Detail: sanitizeN("cannot read what came home over a refusal: "+err.Error(), maxErrRunes)}
-				} else {
-					marks = slices.Concat(marks, marksNotIn(cur.Overrides, known))
+				// Another process (the CLI's fetch) may mark a tip while this run
+				// goes on, before it moves box/X: the marks are read again after
+				// box/X was read. What it added joins known, so the final write
+				// does not bring back a mark keepOverrides drops.
+				mr.MarksNow = func() ([]OverrideMark, error) {
+					cur, _, err := ReadReturnState(r.DataDir, r.Clone.Dir)
+					if err != nil {
+						return nil, err
+					}
+					added := marksNotIn(cur.Overrides, known)
+					known = append(known, added...)
+					marks = slices.Concat(marks, keepOverrides(ctx, g, r.Clone.Of, added))
+					return marks, nil
 				}
 			}
-		}
-		if res.Merge == nil {
-			marks = keepOverrides(ctx, g, r.Clone.Of, marks)
-			res.Merge = MergeHome(ctx, g, MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips,
-				Overrides: marks})
+			res.Merge = MergeHome(ctx, g, mr)
 		}
 	}
 	if r.DataDir != "" && stateErr != nil {
