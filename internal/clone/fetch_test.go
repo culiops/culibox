@@ -2466,3 +2466,27 @@ func TestFetchFastForwardOnlyUpdateIsNoDerefAndHardened(t *testing.T) {
 		}
 	}
 }
+
+// The result names the tip the ref holds now and the one it held before, on
+// the paths that read it (the CLI's audit row is made from them).
+func TestFetchResultNamesTheMove(t *testing.T) {
+	x, first := divergedFx(t)
+	x.req.BeforeOverride = (&overrideRec{x: x}).hook
+	res, err := x.fetch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Old != first || res.Tip != x.cloneTip() {
+		t.Errorf("Old, Tip = %s, %s; want %s, %s", res.Old, res.Tip, first, x.cloneTip())
+	}
+
+	x = newFetchFx(t)
+	x.req.BeforeOverride = func(Override) error { return nil }
+	res, err = x.fetch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Old != "" || res.Tip != x.cloneTip() {
+		t.Errorf("a new ref: Old, Tip = %q, %s; want none, %s", res.Old, res.Tip, x.cloneTip())
+	}
+}

@@ -1366,3 +1366,55 @@ func TestReturnUnreadableStateNeverMergesAnOverriddenTip(t *testing.T) {
 		})
 	}
 }
+
+// A tip that another process (the CLI's fetch) marks while a return runs is
+// not lost to that return's final write, and merge-home, which runs after the
+// mark landed, holds it back.
+func TestReturnKeepsAMarkAddedWhileItRuns(t *testing.T) {
+	x := newReturnFx(t)
+	tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
+	before := x.hostTip("main")
+	marked := false
+	g := &hookGit{g: x.rec, fail: func(sub string) error {
+		if sub == "update-ref" && !marked {
+			marked = true
+			if err := AddOverrideMark(x.req.DataDir, x.req.Clone.Dir, OverrideMark{Branch: "main", Tip: tip, At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}}
+	a := &auditRec{}
+	res := Return(context.Background(), g, x.dock, x.mergeReq(ReturnAuto, a))
+	if !marked {
+		t.Fatal("the mark was never added mid-run")
+	}
+	if res.Merge == nil || res.Merge.Reason != MergeOverride || res.Merge.Merged || x.hostTip("main") != before {
+		t.Fatalf("Merge = %+v, host main moved: %v; want refused: override", res.Merge, x.hostTip("main") != before)
+	}
+	st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || len(st.Overrides) != 1 || st.Overrides[0].Tip != tip {
+		t.Fatalf("marks after the run = %+v (%v), want the one added mid-run", st.Overrides, err)
+	}
+}
+
+// Same without merge-home: the final write alone must not erase the mark.
+func TestReturnFinalWriteKeepsAMarkAddedWhileItRuns(t *testing.T) {
+	x := newReturnFx(t)
+	gone := strings.Repeat("ab", 20) // a commit the host never had: keepOverrides would drop it, so only the final write is tested
+	marked := false
+	g := &hookGit{g: x.rec, fail: func(sub string) error {
+		if sub == "update-ref" && !marked {
+			marked = true
+			if err := AddOverrideMark(x.req.DataDir, x.req.Clone.Dir, OverrideMark{Branch: "other", Tip: gone, At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}}
+	Return(context.Background(), g, x.dock, x.retReq(ReturnAuto))
+	st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir)
+	if err != nil || len(st.Overrides) != 1 || st.Overrides[0].Tip != gone {
+		t.Fatalf("marks after the run = %+v (%v), want the one added mid-run", st.Overrides, err)
+	}
+}

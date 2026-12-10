@@ -218,7 +218,8 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 		slices.SortFunc(res.NotHome, func(a, b NotHome) int { return strings.Compare(a.Branch, b.Branch) })
 	}
 	// The tips that came home over a refusal, earlier runs' and this one's.
-	marks := slices.Concat(prev.Overrides, res.overrides)
+	known := slices.Concat(prev.Overrides, res.overrides)
+	marks := slices.Clone(known)
 	// Merging home runs after every automatic pass that could check the clone,
 	// also when nothing moved: a refusal (a dirty tree) may have cleared since.
 	// It never merges a marked tip by itself; the marks the checked-out branch
@@ -228,6 +229,18 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 			res.Merge = &MergeResult{At: time.Now(), Reason: MergeFailed,
 				Detail: sanitizeN("cannot read what came home over a refusal: "+stateErr.Error(), maxErrRunes)}
 		} else {
+			// Another process (the CLI's fetch) may have marked a tip since the
+			// state was read at the start: merge-home must hold that one back too.
+			if r.DataDir != "" {
+				if cur, _, err := ReadReturnState(r.DataDir, r.Clone.Dir); err != nil {
+					res.Merge = &MergeResult{At: time.Now(), Reason: MergeFailed,
+						Detail: sanitizeN("cannot read what came home over a refusal: "+err.Error(), maxErrRunes)}
+				} else {
+					marks = slices.Concat(marks, marksNotIn(cur.Overrides, known))
+				}
+			}
+		}
+		if res.Merge == nil {
 			marks = keepOverrides(ctx, g, r.Clone.Of, marks)
 			res.Merge = MergeHome(ctx, g, MergeRequest{Of: r.Clone.Of, Home: r.Home, Prev: prev.Merge, Audit: r.MergeAudit, CloneTips: tips,
 				Overrides: marks})
@@ -248,7 +261,7 @@ func returnWith(ctx context.Context, g Git, d Docker, r ReturnRequest, list list
 		case r.Clone.MergeHome && prev.Merge != nil && prev.Merge.Merged:
 			st.Merge = prev.Merge // a merge stays the last word until something else is said
 		}
-		if err := WriteReturnState(r.DataDir, r.Clone.Dir, st); err != nil {
+		if err := writeReturnStateKeepingMarks(r.DataDir, r.Clone.Dir, st, known); err != nil {
 			res.Warnings = append(res.Warnings, "could not record what is not home: "+sanitizeN(err.Error(), maxErrRunes))
 		}
 	}

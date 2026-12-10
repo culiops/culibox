@@ -242,8 +242,13 @@ func refusedHistory(err error) error {
 
 // FetchResult is what came home.
 type FetchResult struct {
-	Ref      string // refs/heads/box/<Branch> in clone_of
-	BaseSHA  string
+	Ref     string // refs/heads/box/<Branch> in clone_of
+	BaseSHA string
+	// Tip is the commit box/<Branch> holds now, and Old what it held before the
+	// move ("" when it did not exist), once the ref moved on a path that reads
+	// it (a fast-forward-only update, or any update with a BeforeOverride). The
+	// CLI's audit row names them.
+	Tip, Old string
 	Commits  []string // "<hash> <subject>", newest first, sanitized
 	Warnings []string
 	// Handback is what the branch's blobs hold that the user should look at
@@ -657,13 +662,14 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	// recorded first and is a compare-and-swap; without it (the CLI) every
 	// update is today's.
 	ref := "refs/heads/box/" + r.Branch
+	var old string
 	switch {
 	case r.BeforeOverride != nil && (!r.FastForwardOnly || len(checks) > 0):
-		if err := overrideRef(ctx, g, c.Of, r.Branch, ref, tip, r.FastForwardOnly, r.FastForwardOnly || r.RefuseCheckedOut, checks, r.BeforeOverride); err != nil {
+		if old, err = overrideRef(ctx, g, c.Of, r.Branch, ref, tip, r.FastForwardOnly, r.FastForwardOnly || r.RefuseCheckedOut, checks, r.BeforeOverride); err != nil {
 			return res, err
 		}
 	case r.FastForwardOnly:
-		if err := fastForwardRef(ctx, g, c.Of, r.Branch, ref, tip); err != nil {
+		if old, err = fastForwardRef(ctx, g, c.Of, r.Branch, ref, tip); err != nil {
 			return res, err
 		}
 	default:
@@ -676,7 +682,7 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 			return res, fmt.Errorf("clone fetch: %w", err)
 		}
 	}
-	res = FetchResult{Ref: ref, BaseSHA: base}
+	res = FetchResult{Ref: ref, BaseSHA: base, Tip: tip, Old: old}
 	// Inspecting what came home never fails the fetch, and runs on every exit
 	// from here on (a later step failing does not unmove the ref). It is a
 	// defer so that it runs once, after steps 8 and 9, whatever they return.
@@ -1001,29 +1007,29 @@ func refuseNotFF(ctx context.Context, g Git, of, branch, old, tip string) error 
 // value read here as its old value, so a ref that moved since is refused, not
 // overwritten, and --no-deref, so it moves ref itself and never a branch a
 // symbolic ref names (readBoxRef also refuses one, and a linked refs folder).
-func fastForwardRef(ctx context.Context, g Git, of, branch, ref, tip string) error {
+func fastForwardRef(ctx context.Context, g Git, of, branch, ref, tip string) (string, error) {
 	old, err := readBoxRef(ctx, g, of, branch, ref)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := refuseCheckedOut(ctx, g, of, branch, ref); err != nil {
-		return err
+		return "", err
 	}
 	if err := refuseNotFF(ctx, g, of, branch, old, tip); err != nil {
-		return err
+		return "", err
 	}
 	// old == "" tells update-ref the ref must not exist yet.
 	if _, err := boxRefRun(ctx, g, of, "update-ref", "--no-deref", ref, tip, old); err != nil {
 		if ctx.Err() != nil {
-			return gitFail(ctx, err)
+			return "", gitFail(ctx, err)
 		}
 		// If the ref no longer holds what was read, another writer won.
 		if now, rerr := readBoxRef(ctx, g, of, branch, ref); rerr == nil && now != old {
-			return notFF(branch)
+			return "", notFF(branch)
 		}
-		return gitFail(ctx, err)
+		return "", gitFail(ctx, err)
 	}
-	return nil
+	return old, nil
 }
 
 // overrideTxTimeout bounds the update once BeforeOverride has recorded it, and
@@ -1042,28 +1048,28 @@ const overrideTxTimeout = 10 * time.Second
 // no ref): the compare-and-swap moves ref only from the value before was given,
 // and only ref itself, never a branch it points to. A ref that changed since the
 // read is a not-ff refusal.
-func overrideRef(ctx context.Context, g Git, of, branch, ref, tip string, ffOnly, refuseCO bool, checks []string, before func(Override) error) error {
+func overrideRef(ctx context.Context, g Git, of, branch, ref, tip string, ffOnly, refuseCO bool, checks []string, before func(Override) error) (string, error) {
 	old, err := readBoxRef(ctx, g, of, branch, ref)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if refuseCO {
 		if err := refuseCheckedOut(ctx, g, of, branch, ref); err != nil {
-			return err
+			return "", err
 		}
 	}
 	what := slices.Clone(checks)
 	switch {
 	case ffOnly:
 		if err := refuseNotFF(ctx, g, of, branch, old, tip); err != nil {
-			return err
+			return "", err
 		}
 	case old != "" && old != tip:
 		what = append([]string{OverrideOverwrite}, what...)
 	}
 	if len(what) > 0 {
 		if err := before(Override{Branch: branch, Old: old, New: tip, What: strings.Join(what, ",")}); err != nil {
-			return &Refusal{Reason: ReasonFailed, Err: fmt.Errorf("clone fetch: box/%s: the override could not be recorded, so nothing moved (%w)", branch, err)}
+			return "", &Refusal{Reason: ReasonFailed, Err: fmt.Errorf("clone fetch: box/%s: the override could not be recorded, so nothing moved (%w)", branch, err)}
 		}
 	}
 
@@ -1077,9 +1083,9 @@ func overrideRef(ctx context.Context, g Git, of, branch, ref, tip string, ffOnly
 		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), overrideTxTimeout)
 		defer rcancel()
 		if now, rerr := readBoxRef(rctx, g, of, branch, ref); rerr == nil && now != old {
-			return refused(ReasonNotFF, fmt.Errorf("box/%s on the host changed while it was being brought home; not moved", branch))
+			return "", refused(ReasonNotFF, fmt.Errorf("box/%s on the host changed while it was being brought home; not moved", branch))
 		}
-		return gitFail(tctx, err)
+		return "", gitFail(tctx, err)
 	}
-	return nil
+	return old, nil
 }

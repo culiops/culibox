@@ -163,6 +163,44 @@ func WriteReturnState(dataDir, cloneDir string, st ReturnState) error {
 	return writeReturnStateIn(dir, name, st)
 }
 
+// marksNotIn is the marks of in whose tip none of known has: what another
+// process marked since known was read.
+func marksNotIn(in, known []OverrideMark) []OverrideMark {
+	var out []OverrideMark
+	for _, m := range in {
+		if shaRE.MatchString(m.Tip) && !slices.ContainsFunc(known, func(k OverrideMark) bool { return k.Tip == m.Tip }) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// writeReturnStateKeepingMarks replaces the state of cloneDir with st as a
+// read-modify-write under the state's lock. A run builds st from a read made
+// when it started; the CLI's fetch may have marked a tip since (AddOverrideMark
+// is its own locked write), and a plain replace would erase that mark and let
+// merge-home merge the tip unreviewed. So the marks on disk that are not in
+// known (the marks the run saw: the ones it dropped stay dropped) are added to
+// st's. A state on disk that cannot be read is left as it was, with an error:
+// the marks in it are unknown.
+func writeReturnStateKeepingMarks(dataDir, cloneDir string, st ReturnState, known []OverrideMark) error {
+	name, err := returnStateName(cloneDir)
+	if err != nil {
+		return err
+	}
+	dir, unlock, err := lockReturnState(dataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cur, _, err := readReturnStateIn(dir, name)
+	if err != nil {
+		return fmt.Errorf("the return state changed and cannot be read: %w", err)
+	}
+	st.Overrides = slices.Concat(st.Overrides, marksNotIn(cur.Overrides, known))
+	return writeReturnStateIn(dir, name, st)
+}
+
 // ForgetNotHome drops one branch's entry, leaving the rest of the state as it
 // was, except its time, which becomes now: a session's older return that still
 // lists the branch must lose to this state, which no longer does. A branch that
