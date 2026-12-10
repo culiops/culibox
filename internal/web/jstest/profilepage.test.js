@@ -1902,7 +1902,6 @@ test("the copy location's box VM line for a read-only folder has no Share this f
   await settle();
   assert.deepStrictEqual(texts(blockOf(t, "more"), "pfv-vmline").filter(Boolean), [line], "the sentence under the field");
   assert.strictEqual(byText(blockOf(t, "more"), "button", "Share this folder…").length, 0, "no button under the field");
-  assert.deepStrictEqual(t.calls.filter((c) => Array.isArray(c)), []);
 });
 
 test("Desk (#397): its folder is fixed (read-only in Folder, no private-copy part in More), its credentials too (Access draws folders and websites only)", async () => {

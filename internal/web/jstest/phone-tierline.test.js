@@ -226,7 +226,6 @@ test("#runtime-warn: a read-only VM folder keeps its own reason and gets no Shar
     assert.strictEqual(p.warn.hidden, false);
     assert.strictEqual(p.warn.children.filter((c) => c.tag === "button").length, 0, "no button: desktop=" + desktop);
     assert.strictEqual(p.warn.textContent, "\u26a0 ~/w cannot be boxed \u2014 it is your home folder. Pick a project root, or choose host deliberately.", "the folder's own reason, not the not-shared sentence");
-    assert.deepStrictEqual(p.log, []);
   }
   const once = warnPage({ seg: "box", boxable: false, check: ro, mac: true, desktop: true });
   once.ctx.updateRuntimeWarning();

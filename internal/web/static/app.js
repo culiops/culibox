@@ -2397,9 +2397,12 @@ async function restartSessionRun(s) {
     const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
     const toastOpts = { error: true };
     // A folder the box VM cannot see (a Mac only): the toast, on the desktop, opens Settings > VM folders with the refused folder
-    // in the add card, as the New session refusal's button does (#424). The phone ignores a toast link.
+    // in the add card, as the New session refusal's button does (#424). The phone ignores a toast link. A folder already listed
+    // (shared read-only, or added and not applied) opens the list only: an add card would preselect a mode for it, and Add would
+    // switch the user's share with no note (#424 host review).
     if (spawnRefusedNotShared(res.status, code) && globalThis.vmFoldersOn === true) {
-      toastOpts.link = { label: "Share this folder…", run: () => openSafetyHome("vmfolder", { path: body.path || "", mode: spawnShareMode(body) }) };
+      const listed = body.read_only === true || body.pending === true;
+      toastOpts.link = { label: "Share this folder…", run: () => openSafetyHome("vmfolder", listed ? { path: "" } : { path: body.path || "", mode: spawnShareMode(body) }) };
     }
     showToast(named ? "Restart failed: " + shown : actionFailText("restart", res.status), toastOpts);
     if (res.status === 423) refreshStore();
@@ -6587,7 +6590,9 @@ function showSpawnNotShared(body) {
     spawnShareDraftSave();
     closeDialog("spawn-modal");
     openSettings("vmfolders");
-    openVMFoldersAdd(b.path || "", spawnShareMode(b), "spawn");
+    // A folder already listed (shared read-only, or added and not applied) gets the list only: an add card would preselect a mode
+    // for it, and Add would switch the user's share with no note (#424 host review). Its fix is a row in the list, or Apply.
+    if (b.read_only !== true && b.pending !== true) openVMFoldersAdd(b.path || "", spawnShareMode(b), "spawn");
   };
   box.replaceChildren(line, btn);
   box.hidden = false;
