@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -227,5 +228,27 @@ func TestExecGitOwnGroupLeavesNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A group Cancel for a git that has already exited says so
+// (os.ErrProcessDone, as the standard library's own Cancel does), so Wait
+// never reports the context's error for a git that finished on its own.
+func TestOwnGroupCancelAfterExitIsProcessDone(t *testing.T) {
+	g, err := NewExecGit()
+	if err != nil {
+		t.Skip("no git on PATH")
+	}
+	cmd := exec.CommandContext(context.Background(), g.Bin, "--version")
+	cmd.Env = CleanEnv()
+	ownGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmd.Process.Wait(); err != nil { // reaped: the group is gone
+		t.Fatal(err)
+	}
+	if err := cmd.Cancel(); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("Cancel after exit = %v, want os.ErrProcessDone", err)
 	}
 }

@@ -772,7 +772,7 @@ func TestFetchIgnoresReplaceAndGrafts(t *testing.T) {
 		plainSees = runGitT(t, dir, nil, "cat-file", "blob", orig+":skills/a/SKILL.md")
 	}}
 	f := newFetcher(t, fx)
-	f.Git = g
+	f.Git, f.testAnyGit = g, true
 	found, err := f.Skills(context.Background(), plainAddr)
 	if err != nil {
 		t.Fatal(err)
@@ -934,7 +934,7 @@ func proxyOf(t *testing.T, args []string) string {
 func TestFetchEnvIsHardened(t *testing.T) {
 	t.Run("production", func(t *testing.T) {
 		rec := &recGit{real: execGit(t), fail: func(sub string) bool { return sub == "ls-remote" }}
-		f := Fetcher{Git: rec, TmpRoot: filepath.Join(t.TempDir(), "tmp"), Dialer: noNetwork(), Limits: DefaultLimits()}
+		f := Fetcher{Git: rec, TmpRoot: filepath.Join(t.TempDir(), "tmp"), Dialer: noNetwork(), Limits: DefaultLimits(), testAnyGit: true}
 		if _, err := f.Skills(context.Background(), plainAddr); !errors.Is(err, errRecorded) {
 			t.Fatalf("err = %v, want the recorder's", err)
 		}
@@ -961,7 +961,7 @@ func TestFetchEnvIsHardened(t *testing.T) {
 		fx.commit("one")
 		rec := &recGit{real: execGit(t), fail: func(string) bool { return false }}
 		f := newFetcher(t, fx)
-		f.Git = rec
+		f.Git, f.testAnyGit = rec, true
 		if _, err := f.Skills(context.Background(), plainAddr); err != nil {
 			t.Fatal(err)
 		}
@@ -1008,7 +1008,7 @@ func TestFetchURLRule(t *testing.T) {
 			t.Fatalf("%s: %v", raw, err)
 		}
 		rec := &recGit{real: execGit(t), fail: func(sub string) bool { return sub == "ls-remote" }}
-		f := Fetcher{Git: rec, TmpRoot: filepath.Join(t.TempDir(), "tmp"), Dialer: noNetwork(), Limits: DefaultLimits()}
+		f := Fetcher{Git: rec, TmpRoot: filepath.Join(t.TempDir(), "tmp"), Dialer: noNetwork(), Limits: DefaultLimits(), testAnyGit: true}
 		f.Skills(context.Background(), a)
 		var got string
 		for _, c := range rec.calls {
@@ -1113,7 +1113,7 @@ func TestFetchRefMovedRefused(t *testing.T) {
 		}
 	}}
 	f := newFetcher(t, fx)
-	f.Git = g
+	f.Git, f.testAnyGit = g, true
 	_, err := f.Skills(context.Background(), plainAddr)
 	if !errors.Is(err, errRefMoved) {
 		t.Fatalf("err = %v, want errRefMoved", err)
@@ -1130,7 +1130,7 @@ func TestFetchTempRemoved(t *testing.T) {
 	f := newFetcher(t, fx)
 	var repo string
 	rec := &recGit{real: execGit(t), fail: func(string) bool { return false }}
-	f.Git = rec
+	f.Git, f.testAnyGit = rec, true
 	found, err := f.Skills(context.Background(), plainAddr)
 	if err != nil {
 		t.Fatal(err)
@@ -1246,6 +1246,45 @@ func TestFetchSkillDirsLinear(t *testing.T) {
 	}
 }
 
+// The fetch runs only the real git, whose whole process group it can kill: a
+// wrapper or another Git is refused before anything runs (fail closed), unless
+// a test allows it. A clone.ExecGit works by value and by pointer.
+func TestFetchRefusesAGitItCannotKillAsAGroup(t *testing.T) {
+	fx := newFixture(t, "main")
+	fx.write("skills/a/SKILL.md", skillMD("a", "x"), 0o644)
+	fx.commit("one")
+	for name, g := range map[string]clone.Git{
+		"embedding wrapper": hookGit{ExecGit: execGit(t), before: func(string, []string) {}},
+		"recorder":          &recGit{real: execGit(t), fail: func(string) bool { return false }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFetcher(t, fx)
+			f.Git = g
+			_, err := f.Skills(context.Background(), plainAddr)
+			var r *Refusal
+			if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), "process group") {
+				t.Fatalf("err = %v, want the plain process-group error", err)
+			}
+			if rec, ok := g.(*recGit); ok && len(rec.calls) != 0 {
+				t.Fatalf("git ran %d times before the refusal", len(rec.calls))
+			}
+			if left := tmpEntries(t, f.TmpRoot); len(left) != 0 {
+				t.Fatalf("TmpRoot holds %v", left)
+			}
+		})
+	}
+	eg := execGit(t)
+	for name, g := range map[string]clone.Git{"value": eg, "pointer": &eg} {
+		t.Run(name, func(t *testing.T) {
+			f := newFetcher(t, fx)
+			f.Git = g
+			if _, err := f.Skills(context.Background(), plainAddr); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestDefaultLimits(t *testing.T) {
 	got := DefaultLimits()
 	want := Limits{SkillFiles: 200, SkillBytes: 4 << 20, FileBytes: 1 << 20, AddSkills: 20,
@@ -1313,7 +1352,7 @@ func TestFetchOutputCaps(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := Fetcher{Git: scriptGit{run: okRun, stream: stream}, TmpRoot: filepath.Join(t.TempDir(), "tmp"),
+			f := Fetcher{Git: scriptGit{run: okRun, stream: stream}, TmpRoot: filepath.Join(t.TempDir(), "tmp"), testAnyGit: true,
 				Dialer: noNetwork(), Limits: lim}
 			_, err := f.Skills(context.Background(), plainAddr)
 			wantFetchRefusal(t, f, err, "too_large", text)

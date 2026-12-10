@@ -107,9 +107,9 @@ const (
 // new bare repository under TmpRoot; nothing from the repository is checked
 // out or run, and only regular files inside a skill folder are read, as blobs.
 type Fetcher struct {
-	// Git must also be a clone.StreamGit. A clone.ExecGit (the real git) is
-	// run with OwnGroup: everything a git call starts dies with it. Another
-	// Git (a test's) is used as it is.
+	// Git must be a clone.ExecGit (or a pointer to one): it is run with
+	// OwnGroup, so everything a git call starts dies with it. Any other Git,
+	// a wrapper included, is refused, unless a test sets testAnyGit.
 	Git clone.Git
 	// TmpRoot is the folder the fetch works in (<data>/library/tmp), inside
 	// the Library's root so the store can move a staged skill with
@@ -122,6 +122,8 @@ type Fetcher struct {
 	// variables set over fetchEnv (the file transport).
 	testURL func(Address) string
 	testEnv []string
+	// testAnyGit lets a test run the fetch through a fake or wrapping Git.
+	testAnyGit bool
 }
 
 // Found is what a fetch read. Dir/<Name>/ holds each skill's files; Dir is
@@ -144,6 +146,9 @@ type FoundSkill struct {
 // errRefMoved is a ref that pointed elsewhere when it was fetched than when it
 // was listed.
 var errRefMoved = errors.New("library: the repository changed while it was read; try again")
+
+// errNotGroupGit refuses a Git the fetch cannot run in its own process group.
+var errNotGroupGit = errors.New("library: the fetch runs only clone.ExecGit, whose whole process group it can kill")
 
 // errOverCap is what a capped writer returns to stop git.
 var errOverCap = errors.New("library: git printed more than the limit")
@@ -264,6 +269,13 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 		c := *g
 		c.OwnGroup = true
 		sg = c
+	default:
+		// Fail closed: a wrapper (even one embedding ExecGit) would run git
+		// without the process group, and a crafted pack's index-pack could
+		// outlive the fetch.
+		if !f.testAnyGit {
+			return Found{}, errNotGroupGit
+		}
 	}
 	if f.TmpRoot == "" || a.Host == "" {
 		return Found{}, errors.New("library: the fetch needs a temp folder and a host")

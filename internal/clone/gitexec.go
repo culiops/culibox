@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -257,11 +258,20 @@ func (g ExecGit) Stream(ctx context.Context, dir string, env []string, stdin io.
 // whole group. Setpgid and kill(-pgid) mean the same on Linux and macOS.
 func ownGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// ESRCH: no member is left, git has already exited. Saying so
+	// (os.ErrProcessDone, as the standard library's default Cancel does)
+	// keeps Wait from reporting the context's error for a git that finished
+	// on its own.
 	cmd.Cancel = func() error {
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, syscall.ESRCH):
+			return os.ErrProcessDone
+		default:
 			return cmd.Process.Kill()
 		}
-		return nil
 	}
 }
 
