@@ -741,16 +741,43 @@ const maxProfileDetail = 200
 // not all fit it stops at a whole name and ends with ", and N more" (or reads
 // "N fields" when not even one fits with that tail).
 func fieldList(names []string) string {
-	if all := strings.Join(names, ", "); len(all) <= maxProfileDetail {
+	return boundedList(names, maxProfileDetail, "fields")
+}
+
+// boundedList joins names with ", " in at most max bytes. When they do not all
+// fit it stops at a whole name and ends with ", and N more" (or reads "N
+// <noun>" when not even one fits with that tail).
+func boundedList(names []string, max int, noun string) string {
+	if all := strings.Join(names, ", "); len(all) <= max {
 		return all
 	}
 	for k := len(names) - 1; k > 0; k-- {
 		s := strings.Join(names[:k], ", ") + fmt.Sprintf(", and %d more", len(names)-k)
-		if len(s) <= maxProfileDetail {
+		if len(s) <= max {
 			return s
 		}
 	}
-	return fmt.Sprintf("%d fields", len(names))
+	return fmt.Sprintf("%d %s", len(names), noun)
+}
+
+// libraryAuditAction is the cred_audit action of a change to the Library list
+// of a project (kind "profile"). Its detail is the list after the change.
+const libraryAuditAction = "library"
+
+// libraryAuditDetail is "on: <kind>/<name>, ..." for the entries a project
+// turns on after a change, sorted, bounded like fieldList; "on: nothing" for
+// none. Names only: a token choice is not listed.
+func libraryAuditDetail(l []config.LibraryPick) string {
+	if len(l) == 0 {
+		return "on: nothing"
+	}
+	names := make([]string, len(l))
+	for i, p := range l {
+		names[i] = p.Kind + "/" + p.Name
+	}
+	sort.Strings(names)
+	const lead = "on: "
+	return lead + boundedList(names, maxProfileDetail-len(lead), "entries")
 }
 
 // SetContextCheck installs the save-time check of one context_paths entry. Call
@@ -1073,6 +1100,71 @@ func (m *ProfileManager) All() []config.AgentConfig {
 	return m.merged()
 }
 
+// LibraryOn maps each Library entry ("<kind>/<name>") to the sorted names of
+// the projects that turn it on, the config.json ones included.
+func (m *ProfileManager) LibraryOn() map[string][]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string][]string{}
+	for _, p := range m.merged() {
+		for _, pick := range p.Library {
+			k := pick.Kind + "/" + pick.Name
+			out[k] = append(out[k], p.Name)
+		}
+	}
+	for _, names := range out {
+		sort.Strings(names)
+	}
+	return out
+}
+
+// ErrLibraryInConfig: TurnOffLibrary found config.json projects that name the
+// entry; only the file can change them.
+var ErrLibraryInConfig = errors.New("a config.json project turns this library entry on")
+
+// TurnOffLibrary prepares the removal of a Library entry: it saves every
+// stored project that turns the entry on without it (the normal save path, so
+// each change is audited and a failed row stops it). A config.json project
+// with no stored override that names the entry cannot be changed here: nothing
+// is saved, and its names come back (sorted) with ErrLibraryInConfig. A save
+// that fails stops the loop; the projects already saved stay off.
+func (m *ProfileManager) TurnOffLibrary(kind, name string) (inConfig []string, err error) {
+	has := func(l []config.LibraryPick) bool {
+		return slices.ContainsFunc(l, func(p config.LibraryPick) bool { return p.Kind == kind && p.Name == name })
+	}
+	m.mu.Lock()
+	for _, seed := range m.seedOrder {
+		if _, over := m.store.Get(seed); !over && has(m.seeds[seed].Library) {
+			inConfig = append(inConfig, seed)
+		}
+	}
+	var stored []config.AgentConfig
+	for _, p := range m.store.List() {
+		if has(p.Library) {
+			stored = append(stored, p)
+		}
+	}
+	m.mu.Unlock()
+	if len(inConfig) > 0 {
+		sort.Strings(inConfig)
+		return inConfig, ErrLibraryInConfig
+	}
+	sort.Slice(stored, func(i, j int) bool { return stored[i].Name < stored[j].Name })
+	for _, p := range stored {
+		var keep []config.LibraryPick
+		for _, pick := range p.Library {
+			if pick.Kind != kind || pick.Name != name {
+				keep = append(keep, pick)
+			}
+		}
+		p.Library = keep
+		if _, err := m.save(p, SaveOpts{}, nil); err != nil {
+			return nil, fmt.Errorf("library: turning %s/%s off in %s: %w", kind, name, p.Name, err)
+		}
+	}
+	return nil, nil
+}
+
 // RefsTo returns, sorted, the names of the profiles (seed or runtime) that bind
 // the credential entry kind/name. Kinds are the credfile ones: an AWS
 // connection by aws_connections; a GitHub App by a github owner's app; a static
@@ -1250,6 +1342,11 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	}
 	if err := m.recordLocked(action, p.Name, detail); err != nil {
 		return "", err
+	}
+	if !slices.Equal(cur.Library, p.Library) {
+		if err := m.recordLocked(libraryAuditAction, p.Name, libraryAuditDetail(p.Library)); err != nil {
+			return "", err
+		}
 	}
 	if err := m.store.Save(p); err != nil {
 		return "", profileStoreErr(err)

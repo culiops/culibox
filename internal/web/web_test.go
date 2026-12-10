@@ -15,6 +15,7 @@ import (
 	"github.com/culiops/culibox/internal/auth"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/linktrust"
 )
 
@@ -63,6 +64,7 @@ func TestWSRouteRejectsAnonAcceptsCred(t *testing.T) {
 func TestProtectedRoutesGatedAndRegistered(t *testing.T) {
 	s := &Server{AllowedHosts: []string{"example.com"}, API: &API{Sessions: &mockSvc{}}, Terminal: http.NotFoundHandler(),
 		LinkTrust: linktrust.NewService(t.TempDir(), nil, nil),
+		Library:   &fakeLibrary{fileErr: library.ErrNotFound, stagedErr: library.ErrCheckExpired},
 		Profiles:  NewProfileManager(nil, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})}
 	ck := issueCookie(t, s)
 	h := s.Handler()
@@ -107,6 +109,15 @@ func TestProtectedRoutesGatedAndRegistered(t *testing.T) {
 		{"GET", "/api/link-trust", http.StatusOK},
 		{"POST", "/api/link-trust", http.StatusForbidden}, // no same-origin header: browserOnly
 		{"PUT", "/api/link-trust", http.StatusForbidden},
+		{"GET", "/api/library", http.StatusOK},
+		{"POST", "/api/library", http.StatusMethodNotAllowed},
+		{"POST", "/api/library/check", http.StatusForbidden}, // no same-origin header: browserOnly
+		{"GET", "/api/library/check", http.StatusMethodNotAllowed},
+		{"POST", "/api/library/add", http.StatusForbidden},
+		{"DELETE", "/api/library/entries/skill/x", http.StatusForbidden},
+		{"GET", "/api/library/entries/skill/x/file?path=SKILL.md", http.StatusNotFound}, // the fake has no such file
+		{"GET", "/api/library/check/c1/file?path=x/SKILL.md", http.StatusGone},          // a cookie GET passes the gate; the fake's check is gone
+		{"GET", "/api/library/nope", http.StatusNotFound},
 	} {
 		rec = httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(probe.method, probe.path, nil))

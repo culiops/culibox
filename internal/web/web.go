@@ -187,6 +187,13 @@ type Server struct {
 	// the confirm dialog (#348). Nil → no /api/link-trust route.
 	LinkTrust LinkTrust
 
+	// Library is the CuliBox Library behind /api/library. Nil → no library
+	// routes. Never a typed nil.
+	Library LibraryService
+	// LibraryHost counts the skills and MCP servers the host's own agent setup
+	// holds; ok false (no bundle yet) leaves "host" out of GET /api/library.
+	LibraryHost func() (skills, mcp int, ok bool)
+
 	// ScratchDirs are candidate Claude Code temp folders (claude-<uid>), from
 	// ScratchCandidates. The fs API reads an accepted one read-only.
 	ScratchDirs []string
@@ -378,6 +385,10 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/clone-review/", s.handleCloneReview)
 	protected.HandleFunc("/api/profiles", s.handleProfiles)
 	protected.HandleFunc("/api/profiles/", s.handleProfile)
+	if s.Library != nil {
+		protected.HandleFunc("/api/library", s.handleLibrary)
+		protected.HandleFunc("/api/library/", s.handleLibrarySub)
+	}
 	if s.CloneEstimate != nil {
 		protected.HandleFunc("/api/clone/estimate", s.handleCloneEstimate)
 	}

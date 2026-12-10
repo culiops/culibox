@@ -1,0 +1,427 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/library"
+)
+
+// LibraryService is the Library as the web layer sees it. The wiring in
+// cmd/culibox puts a *library.Store (List, Remove) and a *library.Service
+// (Check, Add, File, StagedFile) behind it.
+type LibraryService interface {
+	List() []library.Entry
+	Check(ctx context.Context, address string) (library.CheckResult, error)
+	Add(checkID string, p library.AddPick, actor string) ([]library.Entry, error)
+	Remove(k library.Kind, name, actor string) error
+	File(k library.Kind, name, rel string) ([]byte, error)
+	StagedFile(checkID, rel string) ([]byte, error)
+}
+
+const (
+	libBrowserOnlyMsg = "changing the library needs this page's signed-in browser session"
+
+	// Words of the errors this file writes besides a refusal's own text. Each
+	// is one constant so the founder can change it in one place.
+	libFailedMsg       = "Could not do that. The full error is in the CuliBox log."
+	libExpiredMsg      = "This check has expired. Check the address again."
+	libBadPathMsg      = "That file cannot be shown."
+	libFileTooBigMsg   = "This file is too large to show here."
+	libShippedMsg      = "This comes with CuliBox and cannot be removed."
+	libNotFoundMsg     = "That is not in the library."
+	libNewerFileMsg    = "library.json was written by a newer CuliBox. Update CuliBox to change the library."
+	libDamagedFileMsg  = "The library file is damaged, so the library cannot be changed. Fix or delete library.json in CuliBox's data folder."
+	libInConfigOneFmt  = "%s is set in config.json and uses this. Remove it there first."
+	libInConfigManyFmt = "%s are set in config.json and use this. Remove it there first."
+
+	// libraryCheckTimeout bounds one POST /api/library/check: the probe and the
+	// fetch inside it are each bounded too, this is the whole request.
+	libraryCheckTimeout = 90 * time.Second
+	// libraryBodyMax is the cap of a request body (the same 64 KiB the profile
+	// API takes).
+	libraryBodyMax = 64 << 10
+
+	libraryKind = "library"
+)
+
+// libraryMaxDetail is the audit's bound on a detail (broker's maxCredDetail).
+const libraryMaxDetail = 200
+
+// LibraryAudit adapts a credential-audit recorder to the AuditFunc the Library
+// store calls before every add and remove: kind "library", the name as
+// "<kind>/<name>", and "<source> @ <version>" as the detail. The source is the
+// repository (without "https://") and the skill's path, or the host of an MCP
+// server's address; the version the short commit (and the tag), or "live
+// service". The detail is cut to fit 200 bytes at the source, never the version.
+func LibraryAudit(rec CredRecorder) library.AuditFunc {
+	return func(action string, e library.Entry, actor string) error {
+		return rec.RecordCred(broker.CredEvent{Action: action, Kind: libraryKind,
+			Name: string(e.Kind) + "/" + e.Name, Actor: actor, Detail: libraryAuditSource(e)})
+	}
+}
+
+func libraryAuditSource(e library.Entry) string {
+	var src, ver string
+	switch e.Source.Type {
+	case "git":
+		src = strings.TrimPrefix(e.Source.Repo, "https://")
+		if e.Source.Path != "" {
+			src += " " + e.Source.Path
+		}
+		if c := e.Version.Commit; c != "" {
+			ver = c[:min(len(c), 7)]
+		}
+		if e.Version.Tag != "" {
+			ver += " (" + e.Version.Tag + ")"
+		}
+	default:
+		src = libraryURLHost(e.Source.URL)
+		ver = "live service"
+	}
+	if ver == "" {
+		ver = "live service"
+	}
+	tail := " @ " + ver
+	room := max(libraryMaxDetail-len(tail), 0)
+	if len(src) > room {
+		src = src[:room]
+		for !utf8.ValidString(src) {
+			src = src[:len(src)-1]
+		}
+	}
+	return src + tail
+}
+
+// libraryURLHost is the host of an address ("" when it is not one).
+func libraryURLHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// Views of the entries on the wire (the API contract in the plan).
+type libraryEntryView struct {
+	Name          string             `json:"name"`
+	Kind          library.Kind       `json:"kind"`
+	Origin        string             `json:"origin"`
+	Description   string             `json:"description,omitempty"`
+	Source        librarySourceView  `json:"source"`
+	Version       libraryVersionView `json:"version"`
+	Provider      string             `json:"provider,omitempty"`
+	ProviderLabel string             `json:"provider_label,omitempty"`
+	EveryBox      bool               `json:"every_box,omitempty"`
+	Scripts       int                `json:"scripts"`
+	Extra         []string           `json:"extra"`
+	OnIn          []string           `json:"on_in"`
+}
+
+type librarySourceView struct {
+	Type    string           `json:"type"`
+	Repo    string           `json:"repo,omitempty"`
+	Path    string           `json:"path,omitempty"`
+	URL     string           `json:"url,omitempty"`
+	Host    string           `json:"host,omitempty"`
+	Follows *library.Follows `json:"follows,omitempty"`
+}
+
+// libraryVersionView always marshals as an object, "{}" for an entry with no
+// version (an added MCP server): the stored Version drops out when empty.
+type libraryVersionView struct {
+	Label  string `json:"label,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Tag    string `json:"tag,omitempty"`
+}
+
+func libraryView(e library.Entry, onIn []string) libraryEntryView {
+	v := libraryEntryView{Name: e.Name, Kind: e.Kind, Origin: e.Origin, Description: e.Description,
+		Source:   librarySourceView{Type: e.Source.Type, Repo: e.Source.Repo, Path: e.Source.Path, URL: e.Source.URL, Follows: e.Source.Follows},
+		Version:  libraryVersionView{Label: e.Version.Label, Commit: e.Version.Commit, Tag: e.Version.Tag},
+		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, EveryBox: e.EveryBox,
+		Extra: []string{}, OnIn: []string{}}
+	if e.Source.URL != "" {
+		v.Source.Host = libraryURLHost(e.Source.URL)
+	}
+	if inv := e.Version.Inventory; inv != nil {
+		v.Scripts = len(inv.Scripts)
+		v.Extra = append(v.Extra, inv.Extra...)
+	}
+	v.OnIn = append(v.OnIn, onIn...)
+	return v
+}
+
+// libraryListView is the reply of GET /api/library.
+func (s *Server) libraryListView() map[string]any {
+	var on map[string][]string
+	if s.Profiles != nil {
+		on = s.Profiles.LibraryOn()
+	}
+	entries := s.Library.List()
+	rows := make([]libraryEntryView, 0, len(entries))
+	for _, e := range entries {
+		rows = append(rows, libraryView(e, on[string(e.Kind)+"/"+e.Name]))
+	}
+	out := map[string]any{"entries": rows}
+	if s.LibraryHost != nil {
+		if skills, mcp, ok := s.LibraryHost(); ok {
+			out["host"] = map[string]int{"skills": skills, "mcp": mcp}
+		}
+	}
+	return out
+}
+
+// libraryRoute splits the path after /api/library/ into its segments.
+func libraryRoute(path string) []string {
+	rest := strings.TrimPrefix(path, "/api/library/")
+	if rest == "" {
+		return nil
+	}
+	return strings.Split(rest, "/")
+}
+
+func libraryNotAllowed(w http.ResponseWriter, allow string) {
+	w.Header().Set("Allow", allow)
+	writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
+// handleLibrary serves GET /api/library.
+func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		libraryNotAllowed(w, "GET")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.libraryListView())
+}
+
+// handleLibrarySub serves everything below /api/library/.
+func (s *Server) handleLibrarySub(w http.ResponseWriter, r *http.Request) {
+	seg := libraryRoute(r.URL.Path)
+	switch {
+	case len(seg) == 1 && seg[0] == "check":
+		s.handleLibraryCheck(w, r)
+	case len(seg) == 1 && seg[0] == "add":
+		s.handleLibraryAdd(w, r)
+	case len(seg) == 3 && seg[0] == "check" && seg[2] == "file" && seg[1] != "":
+		s.handleLibraryStagedFile(w, r, seg[1])
+	case len(seg) == 3 && seg[0] == "entries" && libraryEntryRef(seg[1], seg[2]):
+		s.handleLibraryRemove(w, r, library.Kind(seg[1]), seg[2])
+	case len(seg) == 4 && seg[0] == "entries" && seg[3] == "file" && libraryEntryRef(seg[1], seg[2]):
+		s.handleLibraryFile(w, r, library.Kind(seg[1]), seg[2])
+	default:
+		writeErr(w, http.StatusNotFound, "not found")
+	}
+}
+
+func libraryEntryRef(kind, name string) bool {
+	return library.Kind(kind).Known() && library.ValidName(name)
+}
+
+func (s *Server) handleLibraryCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		libraryNotAllowed(w, "POST")
+		return
+	}
+	if !browserOnly(w, r, libBrowserOnlyMsg) {
+		return
+	}
+	var req struct {
+		Address string `json:"address"`
+	}
+	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
+	defer cancel()
+	res, err := s.Library.Check(ctx, req.Address)
+	if err != nil {
+		writeLibraryErr(w, "check", err, nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		libraryNotAllowed(w, "POST")
+		return
+	}
+	if !browserOnly(w, r, libBrowserOnlyMsg) {
+		return
+	}
+	var req struct {
+		Check  string   `json:"check"`
+		Skills []string `json:"skills"`
+		Name   string   `json:"name"`
+	}
+	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
+		return
+	}
+	if req.Check == "" {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	added, err := s.Library.Add(req.Check, library.AddPick{Skills: req.Skills, Name: req.Name}, storeActor)
+	if err != nil {
+		writeLibraryErr(w, "add", err, added)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"added": libraryAdded(added)})
+}
+
+type libraryAddedView struct {
+	Kind library.Kind `json:"kind"`
+	Name string       `json:"name"`
+}
+
+func libraryAdded(es []library.Entry) []libraryAddedView {
+	out := make([]libraryAddedView, 0, len(es))
+	for _, e := range es {
+		out = append(out, libraryAddedView{Kind: e.Kind, Name: e.Name})
+	}
+	return out
+}
+
+// handleLibraryRemove: a shipped entry is refused; the projects that turn it
+// on lose it first (an audited save each); a config.json project that names it
+// makes the removal refuse with nothing changed; then the entry goes.
+func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k library.Kind, name string) {
+	if r.Method != http.MethodDelete {
+		libraryNotAllowed(w, "DELETE")
+		return
+	}
+	if !browserOnly(w, r, libBrowserOnlyMsg) {
+		return
+	}
+	idx := -1
+	list := s.Library.List()
+	for i, e := range list {
+		if e.Kind == k && e.Name == name {
+			idx = i
+		}
+	}
+	switch {
+	case idx < 0:
+		writeErrCode(w, http.StatusNotFound, libNotFoundMsg, "not_found")
+		return
+	case list[idx].Origin == library.OriginShipped:
+		writeErrCode(w, http.StatusForbidden, libShippedMsg, "shipped")
+		return
+	}
+	if s.Profiles != nil {
+		inConfig, err := s.Profiles.TurnOffLibrary(string(k), name)
+		if len(inConfig) > 0 {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": libInConfigText(inConfig), "code": "library_in_config", "projects": inConfig})
+			return
+		}
+		if err != nil {
+			log.Printf("library: turn off %s/%s: %v", k, name, err)
+			writeErrCode(w, http.StatusInternalServerError, libFailedMsg, "failed")
+			return
+		}
+	}
+	if err := s.Library.Remove(k, name, storeActor); err != nil {
+		writeLibraryErr(w, "remove", err, nil)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func libInConfigText(projects []string) string {
+	if len(projects) == 1 {
+		return strings.Replace(libInConfigOneFmt, "%s", projects[0], 1)
+	}
+	return strings.Replace(libInConfigManyFmt, "%s", strings.Join(projects, ", "), 1)
+}
+
+func (s *Server) handleLibraryFile(w http.ResponseWriter, r *http.Request, k library.Kind, name string) {
+	if r.Method != http.MethodGet {
+		libraryNotAllowed(w, "GET")
+		return
+	}
+	b, err := s.Library.File(k, name, r.URL.Query().Get("path"))
+	if err != nil {
+		writeLibraryErr(w, "file", err, nil)
+		return
+	}
+	writeLibraryText(w, b)
+}
+
+// handleLibraryStagedFile shows a file of a checked repository. Only the
+// page's own browser session may: the check holds a stranger's files. It is a
+// GET, and a browser sends no Origin on a same-origin GET (see sameOrigin), so
+// the gate is a cookie credential plus sameOrigin, not browserOnly's strict
+// Origin match.
+func (s *Server) handleLibraryStagedFile(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodGet {
+		libraryNotAllowed(w, "GET")
+		return
+	}
+	if credKindOf(r) != credCookie || !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, libBrowserOnlyMsg)
+		return
+	}
+	b, err := s.Library.StagedFile(id, r.URL.Query().Get("path"))
+	if err != nil {
+		writeLibraryErr(w, "staged file", err, nil)
+		return
+	}
+	writeLibraryText(w, b)
+}
+
+// writeLibraryText sends a library file as plain text. nosniff keeps a browser
+// from reading a script or a page out of it.
+func writeLibraryText(w http.ResponseWriter, b []byte) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+}
+
+// writeLibraryErr maps a service error to the coded reply the page acts on.
+// A refusal carries its own words; a name clash (name_taken, name_reserved,
+// bad_name) is a 409 and every other refusal a 422. Anything else (a store or
+// disk error, a deadline) gets one fixed line: the text can name a path, so it
+// goes to the log only. added, from a partly done add, is sent along (an extra
+// "added" member) so the page can tell what is in the library already.
+func writeLibraryErr(w http.ResponseWriter, op string, err error, added []library.Entry) {
+	status, code, msg := http.StatusInternalServerError, "failed", libFailedMsg
+	var ref *library.Refusal
+	switch {
+	case errors.As(err, &ref):
+		status, code, msg = http.StatusUnprocessableEntity, ref.Code, ref.Text
+		switch ref.Code {
+		case "name_taken", "name_reserved", "bad_name":
+			status = http.StatusConflict
+		}
+	case errors.Is(err, library.ErrCheckExpired):
+		status, code, msg = http.StatusGone, "check_expired", libExpiredMsg
+	case errors.Is(err, library.ErrBadPath):
+		status, code, msg = http.StatusBadRequest, "bad_path", libBadPathMsg
+	case errors.Is(err, library.ErrNotFound):
+		status, code, msg = http.StatusNotFound, "not_found", libNotFoundMsg
+	case errors.Is(err, library.ErrFileTooLarge):
+		status, code, msg = http.StatusRequestEntityTooLarge, "file_too_large", libFileTooBigMsg
+	case errors.Is(err, library.ErrShipped):
+		status, code, msg = http.StatusForbidden, "shipped", libShippedMsg
+	case errors.Is(err, library.ErrNewerFile):
+		status, code, msg = http.StatusConflict, "library_newer", libNewerFileMsg
+	case errors.Is(err, library.ErrCorrupt):
+		status, code, msg = http.StatusConflict, "library_damaged", libDamagedFileMsg
+	default:
+		log.Printf("library: %s: %v", op, err)
+	}
+	body := map[string]any{"error": msg, "code": code}
+	if len(added) > 0 {
+		body["added"] = libraryAdded(added)
+	}
+	writeJSON(w, status, body)
+}

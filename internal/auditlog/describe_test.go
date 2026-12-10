@@ -883,3 +883,52 @@ func TestDescribeRecordedAnswers(t *testing.T) {
 		t.Errorf("parts = %+v", ev.Parts)
 	}
 }
+
+// TestDescribeLibraryRows pins the lines of the Library's rows: an entry added
+// or removed (kind library) and a project's Library list changing (action
+// library on kind profile). Rows are written as the web layer writes them.
+func TestDescribeLibraryRows(t *testing.T) {
+	s := newSeeder(t)
+	for i, row := range [][5]string{
+		{"created", "library", "skill/pre-flight", "web", "github.com/o/r skills/pre-flight @ a1b2c3d (v1.2.0)"},
+		{"created", "library", "mcp/docs-kb", "web", "docs.example.com @ live service"},
+		{"deleted", "library", "skill/pre-flight", "bearer", "github.com/o/r skills/pre-flight @ a1b2c3d"},
+		{"library", "profile", "infra-prod", "web", "on: mcp/grafana, skill/pre-flight"},
+		{"library", "profile", "infra-dev", "web", "on: nothing"},
+		{"library", "token", "other", "web", "on: kept off the page"},
+	} {
+		if _, err := s.raw.Exec(`INSERT INTO cred_audit (ts, action, kind, name, actor, detail) VALUES (?, ?, ?, ?, ?, ?)`,
+			1_800_000_001+i, row[0], row[1], row[2], row[3], row[4]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.open().Query(Query{From: 1_800_000_000, To: 1_800_000_010, Limit: 10})
+	if err != nil || len(p.Events) != 6 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	// Newest first.
+	want := []struct{ what, actor string }{
+		{"token other library", "you"},
+		{"Library of infra-dev changed · on: nothing", "you"},
+		{"Library of infra-prod changed · on: mcp/grafana, skill/pre-flight", "you"},
+		{"Removed from the library: skill/pre-flight · github.com/o/r skills/pre-flight @ a1b2c3d", "API token"},
+		{"Added to the library: mcp/docs-kb · docs.example.com @ live service", "you"},
+		{"Added to the library: skill/pre-flight · github.com/o/r skills/pre-flight @ a1b2c3d (v1.2.0)", "you"},
+	}
+	for i, w := range want {
+		e := p.Events[i]
+		if e.What != w.what || e.Actor != w.actor || e.Kind != KindSettings {
+			t.Errorf("event %d = %q by %q kind %q, want %q by %q", i, e.What, e.Actor, e.Kind, w.what, w.actor)
+		}
+	}
+	if parts := p.Events[2].Parts; len(parts) != 4 || !parts[1].ID || parts[1].Text != "infra-prod" {
+		t.Errorf("parts = %+v", parts)
+	}
+	if parts := p.Events[5].Parts; len(parts) != 3 || !parts[1].ID || parts[1].Text != "skill/pre-flight" {
+		t.Errorf("parts = %+v", parts)
+	}
+	// A row without a detail has no trailing dot.
+	if got := describe(rawRow{src: srcCred, a: "created", b: "library", c: "mcp/x", d: "web"}); got.What != "Added to the library: mcp/x" {
+		t.Errorf("no detail: %q", got.What)
+	}
+}

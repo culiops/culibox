@@ -18,7 +18,7 @@ import (
 //	credential: a=provider b=entry c=subject d=account_id e=role_arn f=outcome n1=elevated n2=repos n3=sso_direct
 //	approval:   a=action   b=entry c=account_id d=profile e=reason f=cred n1=minutes
 //	egress:     a=host     b=outcome            n1=port n2=bytes_down n3=suppressed
-//	cred:       a=action b=kind c=name d=actor e=detail (shown for a profile row only)
+//	cred:       a=action b=kind c=name d=actor e=detail (shown for a profile or library row only)
 //	store:      a=action b=actor c=detail
 type rawRow struct {
 	ts, id           int64
@@ -195,6 +195,9 @@ func settingsParts(r rawRow) []Part {
 		if p := spawnEnvParts(r.e); p != nil {
 			return p
 		}
+	}
+	if p := libraryParts(r); p != nil {
+		return p
 	}
 	if r.a == handbackReviewedAction && (r.b == "clone" || r.b == "in-place") {
 		return compact(txt("Marked reviewed: " + r.e))
@@ -534,6 +537,38 @@ func hostOwnLoginParts(r rawRow) []Part {
 
 // profileKind is the cred_audit kind of a profile change (web.profileKind).
 const profileKind = "profile"
+
+// libraryKind is the cred_audit kind of a Library entry added or removed
+// (web.LibraryAudit); name is "<kind>/<name>" and detail "<source> @
+// <version>". libraryAction is the action of a project's Library list changing
+// (kind profile, web.libraryAuditAction); detail is "on: <kind>/<name>, ...".
+const (
+	libraryKind   = "library"
+	libraryAction = "library"
+)
+
+// libraryParts: "Added to the library: skill/pre-flight · github.com/o/r
+// skills/x @ a1b2c3d", "Removed from the library: ...", and "Library of <project>
+// changed · on: mcp/grafana". nil for any other row. The detail is a source and a
+// version, or entry names: no value and no secret (an address that holds one is
+// refused before it is stored).
+func libraryParts(r rawRow) []Part {
+	var p []Part
+	switch {
+	case r.b == libraryKind && r.a == "created":
+		p = []Part{txt("Added to the library: "), ident(r.c)}
+	case r.b == libraryKind && r.a == "deleted":
+		p = []Part{txt("Removed from the library: "), ident(r.c)}
+	case r.b == profileKind && r.a == libraryAction:
+		p = []Part{txt("Library of "), ident(r.c), txt(" changed")}
+	default:
+		return nil
+	}
+	if r.e != "" {
+		p = append(p, txt(" · "+r.e))
+	}
+	return compact(p...)
+}
 
 // storeParts: "encrypted store <action>" and, when the row has one, " · <detail>".
 // Only a value set or removed, and their _failed outcomes, carry an identifier
