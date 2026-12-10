@@ -902,7 +902,12 @@ func TestCloneReviewChangesHostileText(t *testing.T) {
 	r := newReviewRepo(t)
 	long := strings.Repeat("é", 300)
 	subject := "<img src=x onerror=alert(1)> ‮evil\x1b[31m " + long
-	longPath := strings.Repeat("d/", 2100) + "x.txt" // over 4096 bytes
+	longPath := strings.Repeat(strings.Repeat("d", 200)+"/", 21) + "x.txt" // over 4096 bytes, 21 levels
+	// Few levels, long names: a git with a tree-depth limit (core.maxTreeDepth, git 2.43 on the host) refuses a deep path
+	// before CuliBox sees it, so a deep one tests git, not the 4096-byte cut (#426 host review).
+	if len(longPath) <= 4096 || strings.Count(longPath, "/") > 64 {
+		t.Fatalf("longPath: %d bytes, %d levels; want over 4096 bytes in at most 64 levels", len(longPath), strings.Count(longPath, "/"))
+	}
 	stream := "commit refs/heads/box/h\ncommitter t <t@example.com> 1700000000 +0000\n" +
 		fmt.Sprintf("data %d\n%s\n", len(subject), subject) + "from refs/heads/main\n" +
 		"M 100644 inline \":000000 000000 aaaa bbbb A\"\ndata 2\nx\n" + // a path shaped like a raw change line
