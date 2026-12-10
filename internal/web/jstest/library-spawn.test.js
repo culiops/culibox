@@ -83,6 +83,20 @@ test("reachLeftOut keeps a server's host and port: the same name and code on two
   assert.strictEqual(reachLeftOut([{ name: "s", code: "credential" }, { name: "s", code: "credential", host: "", port: 0, provider: "" }], null).length, 1, "missing is empty");
 });
 
+test("reachLeftOut: a server the library replaces (its name is in the loaded mcp list) is not listed from today's preview; a library entry that is itself left out stays", () => {
+  const today = [{ name: "grafana", host: "mcp.mine.example.com", port: 443, code: "not_allowed", allowable: true }, { name: "docs-kb", host: "mcp.example-kb.com", port: 443, code: "not_allowed" }];
+  const names = (r) => (r ? r.map((x) => x.name) : r);
+  assert.deepStrictEqual(names(reachLeftOut(today, { mcp: ["grafana"], skills: [], left_out: [] })), ["docs-kb"], "the user's grafana is replaced by the library's, so it is not shown");
+  assert.strictEqual(reachLeftOut(today.slice(0, 1), { mcp: ["grafana"], skills: [], left_out: [] }), null, "and not counted: nothing left");
+  // the library's grafana is itself left out (not in the loaded list): both rows stay
+  const both = reachLeftOut(today, { mcp: [], skills: [], left_out: [{ name: "grafana", kind: "mcp", code: "credential", provider: "Grafana" }] });
+  assert.deepStrictEqual(names(both), ["grafana", "docs-kb", "grafana"]);
+  // the library's own left-out rows are never filtered by the loaded list
+  assert.deepStrictEqual(names(reachLeftOut(null, { mcp: ["x"], left_out: [{ name: "x", code: "image" }] })), ["x"]);
+  const x = input({ mcpRows: reachLeftOut(today, { mcp: ["grafana"], skills: [], left_out: [] }), library: { mcp: ["grafana"], skills: [], left_out: [] } });
+  assert.ok(text(reachSummary(x)).endsWith("1 MCP server left out"), text(reachSummary(x)));
+});
+
 test("reachLeftOut: skill-kind entries are not MCP lines; a missing kind is an MCP server (an older server)", () => {
   const lib = { left_out: [{ name: "pf", kind: "skill", code: "host_skill" }, { name: "g", kind: "mcp", code: "image" }, { name: "h", code: "image" }] };
   assert.deepStrictEqual(reachLeftOut(null, lib).map((r) => r.name), ["g", "h"]);

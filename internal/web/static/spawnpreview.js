@@ -615,11 +615,15 @@ function reachLibrary(x) {
 // reachLeftOut: the New session's left-out MCP rows: what the project's own preview left out today, then the library preview's
 // left_out (a credential, a token choice, an entry the image lacks) when it is an MCP server (a missing kind is one: an older server;
 // skill-kind entries are the Library row's lines, reachLibrary). One row per server, reason, host, port and provider; null when none.
+// A server of the project's own that the library replaces (its name is in the preview's loaded mcp list) is neither shown nor
+// counted: the spawn uses the library's, so "not allowed" for the user's would be wrong. A library entry that is itself left out stays.
 function reachLeftOut(rows, library) {
   const seen = new Set();
   const out = [];
   const lib = library && Array.isArray(library.left_out) ? library.left_out : [];
-  for (const r of (Array.isArray(rows) ? rows : []).concat(lib)) {
+  const loaded = new Set(library && Array.isArray(library.mcp) ? library.mcp : []);
+  const own = (Array.isArray(rows) ? rows : []).filter((r) => !(r && typeof r === "object" && loaded.has(r.name)));
+  for (const r of own.concat(lib)) {
     if (!r || typeof r !== "object") continue;
     if (r.kind === "skill") continue;
     const key = [r.name, r.code, r.host || "", r.port || "", r.provider || ""].join("\u0000");
