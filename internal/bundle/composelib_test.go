@@ -83,14 +83,21 @@ func TestComposeWithLibraryKeepsHostDropsOfOthers(t *testing.T) {
 	}
 }
 
-func TestComposeSessionMCPUnchanged(t *testing.T) {
-	user := map[string]any{"grafana": map[string]any{"command": "old"}, "keep": map[string]any{"command": "npx"}}
-	image := map[string]any{"playwright": map[string]any{"command": "p"}}
-	e := []EntryServer{grafanaServer()}
-	g1, d1 := ComposeSessionMCP(user, image, nil, nil, e, "agentbox-env")
-	g2, d2 := ComposeWithLibrary(user, image, nil, nil, e, nil, "agentbox-env")
-	if !reflect.DeepEqual(g1, g2) || !reflect.DeepEqual(d1, d2) {
-		t.Fatalf("ComposeSessionMCP differs from ComposeWithLibrary(nil): %v %v / %v %v", g1, d1, g2, d2)
+// ComposeSessionMCP delegates to ComposeWithLibrary with no Library servers; the
+// guard that its behaviour is unchanged is the whole of sessionmcp_test.go
+// (TestComposePrecedence, TestComposeProbe, TestComposeServerShape and the
+// SessionMCP tests), which this change leaves as they were.
+
+func TestComposeImageReplacesLibraryAndEntryOnce(t *testing.T) {
+	image := map[string]any{"x": map[string]any{"command": "image"}}
+	e := []EntryServer{{Server: "x", Entry: "tok-x", Command: "mcp-x", Args: []string{"tok-x", "--", "mcp-x"}}}
+	got, drops := ComposeWithLibrary(nil, image, nil, nil, e, []LibServer{libServer("x", "mcp-x")}, "agentbox-env")
+	if got["x"].(map[string]any)["command"] != "image" {
+		t.Fatalf("x = %v", got["x"])
+	}
+	want := []Drop{{Kind: "mcp", Name: "x", Reason: "replaced by the image's x"}}
+	if !reflect.DeepEqual(drops, want) {
+		t.Fatalf("drops = %+v, want one", drops)
 	}
 }
 
@@ -109,6 +116,12 @@ func TestComposeLibraryProbe(t *testing.T) {
 	t.Run("missing launcher", func(t *testing.T) {
 		got, drops := ComposeWithLibrary(nil, nil, map[string]bool{"mcp-x": true}, nil,
 			nil, []LibServer{libServer("x", "mcp-x")}, "agentbox-env")
+		if _, ok := got["x"]; ok || !reflect.DeepEqual(drops, want) {
+			t.Fatalf("got %v drops %+v", got, drops)
+		}
+	})
+	t.Run("empty launcher", func(t *testing.T) {
+		got, drops := ComposeWithLibrary(nil, nil, nil, nil, nil, []LibServer{libServer("x", "mcp-x")}, "")
 		if _, ok := got["x"]; ok || !reflect.DeepEqual(drops, want) {
 			t.Fatalf("got %v drops %+v", got, drops)
 		}

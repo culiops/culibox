@@ -114,16 +114,26 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 		label = e.Needs.Provider
 	}
 	var candidates []string
+	byName := map[string]config.StaticToken{}
 	for _, t := range bound {
 		if t.Provider == e.Needs.Provider && !slices.Contains(candidates, t.Name) {
 			candidates = append(candidates, t.Name)
+			byName[t.Name] = t
 		}
 	}
+	choose := bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeTokenChoice,
+		Provider: label, Reason: fmt.Sprintf(ReasonTokenChoiceFmt, label)}
 	var token string
 	switch {
 	case p.Token != "":
 		if !slices.Contains(candidates, p.Token) {
-			s.Drops = append(s.Drops, credentialDrop(e.Name, label))
+			// A saved choice that no longer matches: with a token of the provider
+			// bound the user must choose again; CuliBox never picks one for them.
+			if len(candidates) > 0 {
+				s.Drops = append(s.Drops, choose)
+			} else {
+				s.Drops = append(s.Drops, credentialDrop(e.Name, label))
+			}
 			return
 		}
 		token = p.Token
@@ -133,8 +143,13 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 		s.Drops = append(s.Drops, credentialDrop(e.Name, label))
 		return
 	default:
-		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeTokenChoice,
-			Provider: label, Reason: fmt.Sprintf(ReasonTokenChoiceFmt, label)})
+		s.Drops = append(s.Drops, choose)
+		return
+	}
+	if !tokenProvides(byName[token], e.Needs.Vars) {
+		// The token has none of the variables the server reads for some name:
+		// starting it would hand the server an empty value.
+		s.Drops = append(s.Drops, credentialDrop(e.Name, label))
 		return
 	}
 	args, ok := launchArgs(e, token)
@@ -144,6 +159,25 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 	}
 	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name, Probe: e.Source.Command,
 		Server: map[string]any{"type": "stdio", "command": launcher, "args": args}})
+}
+
+// tokenProvides reports whether, for every mapping, the token declares at least
+// one of the variables the mapping can read (secret env names or config_env
+// names; never values).
+func tokenProvides(t config.StaticToken, vars []VarMap) bool {
+	for _, m := range vars {
+		ok := false
+		for _, f := range m.From {
+			if _, has := t.ConfigEnv[f]; has || slices.Contains(t.Env, f) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func credentialDrop(name, label string) bundle.Drop {

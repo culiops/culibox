@@ -76,6 +76,16 @@ func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, dro
 	return ComposeWithLibrary(user, image, resolves, drops, entries, nil, launcher)
 }
 
+// appendOnce adds d unless an identical drop is already there: a Library server
+// and a token entry of one name are both replaced by the image's, and that is
+// one fact.
+func appendOnce(drops []Drop, d Drop) []Drop {
+	if slices.Contains(drops, d) {
+		return drops
+	}
+	return append(drops, d)
+}
+
 // ComposeWithLibrary is ComposeSessionMCP with the project's Library servers as
 // a fourth source. Precedence, highest first: image, token entry, Library, host.
 // A Library server replaces a host server of its name (the host's own drop row
@@ -83,6 +93,7 @@ func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, dro
 // image server replaces a Library server the same way an entry replaces a host
 // one. A Library stdio server is left out, coded CodeImage, when a probe was run
 // and the image lacks launcher or its Probe program, or when launcher is empty.
+// launcher must be the value library.Resolve built the servers with.
 func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, drops []Drop, entries []EntryServer, lib []LibServer, launcher string) (map[string]any, []Drop) {
 	out := make(map[string]any, len(user)+len(lib)+len(entries)+len(image))
 	for k, v := range user {
@@ -95,7 +106,7 @@ func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, dr
 			continue
 		}
 		if _, ok := image[l.Name]; ok {
-			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Reason: "replaced by the image's " + l.Name})
+			drops = appendOnce(drops, Drop{Kind: "mcp", Name: l.Name, Reason: "replaced by the image's " + l.Name})
 			continue
 		}
 		replaced := out[l.Name] != nil
@@ -125,7 +136,7 @@ func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, dr
 			continue
 		}
 		if _, ok := image[e.Server]; ok {
-			drops = append(drops, Drop{Kind: "mcp", Name: e.Server, Reason: "replaced by the image's " + e.Server})
+			drops = appendOnce(drops, Drop{Kind: "mcp", Name: e.Server, Reason: "replaced by the image's " + e.Server})
 			continue
 		}
 		// A host server of this name, kept or dropped, is replaced. Its own drop
