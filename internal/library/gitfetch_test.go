@@ -2,9 +2,14 @@ package library
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
+	"crypto/sha1"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net"
 	"net/netip"
@@ -12,10 +17,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/egress"
@@ -300,7 +308,7 @@ func TestFetchRefusesBrowseCommit(t *testing.T) {
 	fx.write("skills/a/SKILL.md", skillMD("a", "x"), 0o644)
 	c := fx.commit("one")
 	f := newFetcher(t, fx)
-	for _, ref := range []string{c, strings.ToUpper(c)} {
+	for _, ref := range []string{c, strings.ToUpper(c), c[:7], strings.ToUpper(c[:12])} {
 		a := Address{Raw: "https://github.com/o/r/tree/" + ref + "/skills/a", Host: "github.com",
 			Repo: "https://github.com/o/r", Browse: true, Ref: ref, Path: "skills/a"}
 		_, err := f.Skills(context.Background(), a)
@@ -905,7 +913,7 @@ func wantFetchFlags(proxy string) []string {
 		"-c", "http.proxy=" + proxy, "-c", "http.sslVerify=true", "-c", "credential.helper=",
 		"-c", "core.askPass=", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
 		"-c", "transfer.bundleURI=false", "-c", "fetch.bundleURI=", "-c", "log.showSignature=false",
-		"-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
+		"-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", "-c", "pack.threads=1",
 	}
 }
 
@@ -1169,11 +1177,416 @@ func TestFetchHonoursContext(t *testing.T) {
 	}
 }
 
+// A Limits with some fields set keeps those and takes the rest from
+// DefaultLimits; a zero or negative field is unset.
+func TestFetchLimitsFillEachField(t *testing.T) {
+	d := DefaultLimits()
+	got := Limits{FileBytes: 10, ListTime: time.Second, AddBytes: -1}.withDefaults()
+	want := d
+	want.FileBytes, want.ListTime = 10, time.Second
+	if got != want {
+		t.Fatalf("withDefaults = %+v, want %+v", got, want)
+	}
+	if (Limits{}).withDefaults() != d {
+		t.Fatal("an empty Limits is not DefaultLimits")
+	}
+
+	// And the fetch uses it: one file limit set, the rest default.
+	fx := newFixture(t, "main")
+	fx.write("skills/a/SKILL.md", skillMD("a", "x"), 0o644)
+	fx.write("skills/a/notes.txt", strings.Repeat("n", 100), 0o644)
+	fx.commit("one")
+	f := newFetcher(t, fx)
+	f.Limits = Limits{FileBytes: 64 << 10}
+	if _, err := f.Skills(context.Background(), plainAddr); err != nil {
+		t.Fatalf("a fetch with one limit set: %v", err)
+	}
+	f.Limits = Limits{FileBytes: 50}
+	f.TmpRoot = filepath.Join(t.TempDir(), "tmp")
+	_, err := f.Skills(context.Background(), plainAddr)
+	wantFetchRefusal(t, f, err, "too_large", fmt.Sprintf(TooLargeFormat, d.SkillFiles, int64(50)>>20))
+}
+
+// The skill scan is linear and bounded: 200,000 sibling skill folders (they
+// fit every byte cap: about 486 KB of pack, 15 MB of ls-tree) take far under
+// a second, where the old pairwise scan took about 15 minutes; with the real
+// limit the scan stops at the 21st outermost folder; a cancelled ctx stops it.
+func TestFetchSkillDirsLinear(t *testing.T) {
+	const n = 200000
+	tree := make([]treeEntry, 0, n+n/2)
+	for i := range n {
+		tree = append(tree, treeEntry{mode: "100644", typ: "blob", path: fmt.Sprintf("s/x%06d/SKILL.md", i)})
+	}
+	for i := range n / 2 { // folders inside the first ones, at the depth limit
+		tree = append(tree, treeEntry{mode: "100644", typ: "blob", path: fmt.Sprintf("s/x%06d/a/b/SKILL.md", i)})
+	}
+	unbounded := DefaultLimits()
+	unbounded.AddSkills = 1 << 40
+	start := time.Now()
+	dirs, err := findSkillDirs(context.Background(), tree, "", unbounded)
+	took := time.Since(start)
+	if err != nil || len(dirs) != n {
+		t.Fatalf("found %d (%v), want %d", len(dirs), err, n)
+	}
+	t.Logf("%d candidates in %v", len(tree), took)
+	if took > 3*time.Second { // slack for -race and a loaded box; quadratic is minutes
+		t.Fatalf("the scan took %v", took)
+	}
+
+	_, err = findSkillDirs(context.Background(), tree, "", DefaultLimits())
+	var r *Refusal
+	if !errors.As(err, &r) || r.Code != "too_large" {
+		t.Fatalf("err = %v, want too_large past %d skills", err, DefaultLimits().AddSkills)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := findSkillDirs(ctx, tree, "", unbounded); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the cancelled ctx", err)
+	}
+}
+
 func TestDefaultLimits(t *testing.T) {
 	got := DefaultLimits()
 	want := Limits{SkillFiles: 200, SkillBytes: 4 << 20, FileBytes: 1 << 20, AddSkills: 20,
 		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60e9, ListTime: 15e9}
 	if got != want {
 		t.Fatalf("DefaultLimits() = %+v, want %+v", got, want)
+	}
+}
+
+// scriptGit is a fake git whose answers come from the test, per subcommand.
+// A stream answer writes through w and returns w's error, as ExecGit.Stream
+// does when the reader stops git.
+type scriptGit struct {
+	run    func(ctx context.Context, sub string) ([]byte, error)
+	stream func(ctx context.Context, sub string, w io.Writer) error
+}
+
+func (g scriptGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	return g.run(ctx, subcommand(args))
+}
+
+func (g scriptGit) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, w io.Writer, args ...string) error {
+	return g.stream(ctx, subcommand(args), w)
+}
+
+const fakeSHA = "0123456789abcdef0123456789abcdef01234567"
+
+// floodLines writes line n times (or until w refuses) and returns w's error.
+func floodLines(w io.Writer, line string, n int) error {
+	b := []byte(line)
+	for range n {
+		if _, err := w.Write(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestFetchOutputCaps(t *testing.T) {
+	lim := DefaultLimits()
+	text := fmt.Sprintf(TooLargeFormat, lim.AddSkills*lim.SkillFiles, lim.FetchBytes>>20)
+	okRun := func(ctx context.Context, sub string) ([]byte, error) {
+		if sub == "rev-parse" {
+			return []byte(fakeSHA + "\n"), nil
+		}
+		return nil, nil
+	}
+	tag := fakeSHA + "\trefs/tags/v1.0.0\n"
+	for name, stream := range map[string]func(ctx context.Context, sub string, w io.Writer) error{
+		// 6,000 lines of 200 bytes: past 1 MiB, under 10,000 lines.
+		"ls-remote bytes": func(_ context.Context, sub string, w io.Writer) error {
+			return floodLines(w, fakeSHA+"\trefs/tags/"+strings.Repeat("x", 148)+"\n", 6000)
+		},
+		// 10,001 lines of 61 bytes: past 10,000 lines, under 1 MiB.
+		"ls-remote lines": func(_ context.Context, sub string, w io.Writer) error {
+			return floodLines(w, fakeSHA+"\trefs/tags/t1234567890\n", 10001)
+		},
+		// The listing of the fetched commit past 16 MiB.
+		"ls-tree bytes": func(_ context.Context, sub string, w io.Writer) error {
+			if sub == "ls-remote" {
+				_, err := io.WriteString(w, tag)
+				return err
+			}
+			return floodLines(w, "100644 blob "+fakeSHA+"      1\tf/"+strings.Repeat("y", 200)+"\x00", 80000)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := Fetcher{Git: scriptGit{run: okRun, stream: stream}, TmpRoot: filepath.Join(t.TempDir(), "tmp"),
+				Dialer: noNetwork(), Limits: lim}
+			_, err := f.Skills(context.Background(), plainAddr)
+			wantFetchRefusal(t, f, err, "too_large", text)
+		})
+	}
+}
+
+// The proxy's byte cap is the refusal too_large: a fake remote that floods the
+// tunnel, reached through a pipe, never the network.
+func TestFetchProxyCapIsTooLarge(t *testing.T) {
+	d := egress.PinnedDialer{
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+		},
+		Dial: func(context.Context, netip.AddrPort) (net.Conn, error) {
+			client, remote := net.Pipe()
+			go func() {
+				defer remote.Close()
+				chunk := bytes.Repeat([]byte{0x16}, 64<<10)
+				for {
+					if _, err := remote.Write(chunk); err != nil {
+						return
+					}
+				}
+			}()
+			return client, nil
+		},
+		HostAddrs: func() ([]netip.Addr, error) { return nil, nil },
+	}
+	f := Fetcher{Git: execGit(t), TmpRoot: filepath.Join(t.TempDir(), "tmp"), Dialer: d,
+		Limits: Limits{FetchBytes: 16 << 10}}
+	_, err := f.Skills(context.Background(), plainAddr)
+	lim := f.Limits.withDefaults()
+	wantFetchRefusal(t, f, err, "too_large", fmt.Sprintf(TooLargeFormat, lim.AddSkills*lim.SkillFiles, lim.FetchBytes>>20))
+}
+
+// procsUnder lists live processes (Linux /proc) whose working folder or
+// command line names one of dirs, as "pid cwd: cmdline", with their pids.
+func procsUnder(dirs ...string) (found []string, pids []int) {
+	ents, _ := os.ReadDir("/proc")
+	for _, e := range ents {
+		var pid int
+		if _, err := fmt.Sscanf(e.Name(), "%d", &pid); err != nil || pid == os.Getpid() {
+			continue
+		}
+		cwd, _ := os.Readlink(filepath.Join("/proc", e.Name(), "cwd"))
+		cmd, _ := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		line := string(bytes.ReplaceAll(cmd, []byte{0}, []byte{' '}))
+		for _, d := range dirs {
+			if strings.HasPrefix(cwd, d) || strings.Contains(line, d) {
+				found = append(found, fmt.Sprintf("%d %s: %s", pid, cwd, line))
+				pids = append(pids, pid)
+				break
+			}
+		}
+	}
+	return found, pids
+}
+
+// killUnder kills the processes procsUnder finds: only ever this test's own
+// git processes, found by its own temp folders.
+func killUnder(dirs ...string) {
+	_, pids := procsUnder(dirs...)
+	for _, pid := range pids {
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
+// waitGone polls until no process is under dirs, for at most d, and returns
+// what is left.
+func waitGone(d time.Duration, dirs ...string) []string {
+	deadline := time.Now().Add(d)
+	for {
+		left, _ := procsUnder(dirs...)
+		if len(left) == 0 || time.Now().After(deadline) {
+			return left
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A git that is really running (blocked on a CONNECT the dialer never
+// answers) is ended by ListTime, long before FetchTime.
+func TestFetchListTimeEndsARunningGit(t *testing.T) {
+	d := egress.PinnedDialer{
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+		},
+		Dial: func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+		HostAddrs: func() ([]netip.Addr, error) { return nil, nil },
+	}
+	tmp := filepath.Join(t.TempDir(), "tmp")
+	t.Cleanup(func() { killUnder(tmp) })
+	f := Fetcher{Git: execGit(t), TmpRoot: tmp, Dialer: d, Limits: Limits{ListTime: 300 * time.Millisecond}}
+	start := time.Now()
+	_, err := f.Skills(context.Background(), plainAddr)
+	took := time.Since(start)
+	if err == nil {
+		t.Fatal("a listing that never answered succeeded")
+	}
+	if took < 300*time.Millisecond || took > 5*time.Second {
+		t.Fatalf("Skills returned after %v, want about ListTime (300ms)", took)
+	}
+	if runtime.GOOS == "linux" {
+		if left := waitGone(time.Second, tmp); len(left) > 0 {
+			t.Fatalf("still running after Skills returned: %v", left)
+		}
+	}
+}
+
+// deltaBombPack writes into gitDir a pack of one 64 KiB base blob and n
+// REF_DELTA blobs, each a few hundred bytes of copy instructions that resolve
+// to 33-39 MiB (under GIT_ALLOC_LIMIT), and its .idx, written here with
+// made-up ids for the deltas, so the fixture never resolves a delta. It
+// returns the base id and the delta ids (made up; a client that resolves the
+// deltas gets other ids, too late).
+func deltaBombPack(t *testing.T, gitDir string, n int) (string, []string) {
+	t.Helper()
+	type obj struct {
+		id  [20]byte
+		off uint32
+		crc uint32
+	}
+	var pack bytes.Buffer
+	pack.WriteString("PACK")
+	binary.Write(&pack, binary.BigEndian, uint32(2))
+	binary.Write(&pack, binary.BigEndian, uint32(n+1))
+	header := func(typ, size int) []byte {
+		b := []byte{byte(typ<<4 | size&0x0f)}
+		for size >>= 4; size > 0; size >>= 7 {
+			b[len(b)-1] |= 0x80
+			b = append(b, byte(size&0x7f))
+		}
+		return b
+	}
+	varint := func(v int) []byte {
+		var b []byte
+		for {
+			c := byte(v & 0x7f)
+			if v >>= 7; v == 0 {
+				return append(b, c)
+			}
+			b = append(b, c|0x80)
+		}
+	}
+	var objs []obj
+	add := func(id [20]byte, typ, size int, extra, payload []byte) {
+		var z bytes.Buffer
+		zw := zlib.NewWriter(&z)
+		zw.Write(payload)
+		zw.Close()
+		entry := append(append(header(typ, size), extra...), z.Bytes()...)
+		objs = append(objs, obj{id: id, off: uint32(pack.Len()), crc: crc32.ChecksumIEEE(entry)})
+		pack.Write(entry)
+	}
+	base := bytes.Repeat([]byte("delta bomb base\n"), 4096) // 65536 bytes
+	baseID := sha1.Sum(append([]byte(fmt.Sprintf("blob %d\x00", len(base))), base...))
+	add(baseID, 3, len(base), nil, base)
+	var ids []string
+	for i := range n {
+		k := 600 - i // copies of 64 KiB: 0x80 alone copies offset 0, size 0x10000
+		delta := append(append(varint(len(base)), varint(k<<16)...), bytes.Repeat([]byte{0x80}, k)...)
+		id := sha1.Sum([]byte(fmt.Sprintf("made-up delta %d", i)))
+		add(id, 7, len(delta), baseID[:], delta)
+		ids = append(ids, hex.EncodeToString(id[:]))
+	}
+	sum := sha1.Sum(pack.Bytes())
+	pack.Write(sum[:])
+
+	slices.SortFunc(objs, func(a, b obj) int { return bytes.Compare(a.id[:], b.id[:]) })
+	var idx bytes.Buffer
+	idx.WriteString("\xfftOc")
+	binary.Write(&idx, binary.BigEndian, uint32(2))
+	for b := range 256 {
+		c := 0
+		for _, o := range objs {
+			if int(o.id[0]) <= b {
+				c++
+			}
+		}
+		binary.Write(&idx, binary.BigEndian, uint32(c))
+	}
+	for _, o := range objs {
+		idx.Write(o.id[:])
+	}
+	for _, o := range objs {
+		binary.Write(&idx, binary.BigEndian, o.crc)
+	}
+	for _, o := range objs {
+		binary.Write(&idx, binary.BigEndian, o.off)
+	}
+	idx.Write(sum[:])
+	isum := sha1.Sum(idx.Bytes())
+	idx.Write(isum[:])
+
+	name := filepath.Join(gitDir, "objects", "pack", "pack-"+hex.EncodeToString(sum[:]))
+	if err := os.WriteFile(name+".pack", pack.Bytes(), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name+".idx", idx.Bytes(), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(baseID[:]), ids
+}
+
+// A crafted pack keeps git's own children (index-pack, and upload-pack for a
+// local URL) busy long after FetchTime. When the fetch ends, its whole
+// process group goes: nothing runs in or names the fetch's folders, or the
+// fixture's, once Skills has returned.
+func TestFetchKillsGitsWholeProcessGroup(t *testing.T) {
+	fx := newFixture(t, "main")
+	fx.write("skills/a/SKILL.md", skillMD("a", "x"), 0o644)
+	fx.git("add", "-A")
+	base, deltas := deltaBombPack(t, filepath.Join(fx.dir, ".git"), 110)
+	fx.index("100644", base, "data/base")
+	for i, id := range deltas {
+		fx.index("100644", id, fmt.Sprintf("data/d%03d", i))
+	}
+	fx.commitIndex("bomb")
+
+	f := newFetcher(t, fx)
+	f.Limits.FetchTime = 2 * time.Second
+	watch := []string{f.TmpRoot, fx.dir}
+	t.Cleanup(func() { killUnder(watch...) })
+
+	// Watch for the busy child while the fetch runs, so the test shows the
+	// trap is live.
+	var mu sync.Mutex
+	sawBusy := false
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+			left, _ := procsUnder(f.TmpRoot)
+			for _, p := range left {
+				if strings.Contains(p, "index-pack") || strings.Contains(p, "unpack-objects") {
+					mu.Lock()
+					sawBusy = true
+					mu.Unlock()
+				}
+			}
+		}
+	}()
+	start := time.Now()
+	_, err := f.Skills(context.Background(), plainAddr)
+	took := time.Since(start)
+	close(stop)
+	<-done
+	if err == nil {
+		t.Fatal("the crafted fetch succeeded")
+	}
+	if took < f.Limits.FetchTime || took > f.Limits.FetchTime+5*time.Second {
+		t.Fatalf("Skills returned after %v, want about FetchTime (%v): %v", took, f.Limits.FetchTime, err)
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("the process check reads /proc; on macOS the same Setpgid and kill(-pgid) run, checked by the Mac row")
+	}
+	mu.Lock()
+	busy := sawBusy
+	mu.Unlock()
+	if !busy {
+		t.Fatal("no index-pack or unpack-objects was seen during the fetch: the test proves nothing")
+	}
+	if left := waitGone(time.Second, watch...); len(left) > 0 {
+		t.Fatalf("still running after Skills returned:\n%s", strings.Join(left, "\n"))
 	}
 }

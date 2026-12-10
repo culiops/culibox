@@ -64,6 +64,27 @@ func DefaultLimits() Limits {
 		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60 * time.Second, ListTime: 15 * time.Second}
 }
 
+// withDefaults is l with every field that is not positive taken from
+// DefaultLimits, so a caller that sets one limit keeps the others.
+func (l Limits) withDefaults() Limits {
+	d := DefaultLimits()
+	for _, p := range []struct{ v, def *int64 }{
+		{&l.SkillFiles, &d.SkillFiles}, {&l.SkillBytes, &d.SkillBytes}, {&l.FileBytes, &d.FileBytes},
+		{&l.AddSkills, &d.AddSkills}, {&l.AddBytes, &d.AddBytes}, {&l.FetchBytes, &d.FetchBytes},
+	} {
+		if *p.v <= 0 {
+			*p.v = *p.def
+		}
+	}
+	if l.FetchTime <= 0 {
+		l.FetchTime = d.FetchTime
+	}
+	if l.ListTime <= 0 {
+		l.ListTime = d.ListTime
+	}
+	return l
+}
+
 const (
 	// listMaxBytes and listMaxLines cap what one ls-remote may print.
 	listMaxBytes = 1 << 20
@@ -86,7 +107,10 @@ const (
 // new bare repository under TmpRoot; nothing from the repository is checked
 // out or run, and only regular files inside a skill folder are read, as blobs.
 type Fetcher struct {
-	Git clone.Git // must also be a clone.StreamGit
+	// Git must also be a clone.StreamGit. A clone.ExecGit (the real git) is
+	// run with OwnGroup: everything a git call starts dies with it. Another
+	// Git (a test's) is used as it is.
+	Git clone.Git
 	// TmpRoot is the folder the fetch works in (<data>/library/tmp), inside
 	// the Library's root so the store can move a staged skill with
 	// os.Root.Rename. Never the system temp folder.
@@ -185,7 +209,9 @@ func setEnv(env []string, kv string) []string {
 // (and through proxy, the fetch's own one-host CONNECT proxy, which dials only
 // public addresses of the address's host); no redirect, credential, prompt,
 // submodule or bundle URI; no signature program; every received object
-// checked by fsck. Command-line config beats the fetch repository's own.
+// checked by fsck; one thread for index-pack, so a crafted pack takes one
+// core, not all of them. Command-line config beats the fetch repository's
+// own.
 func fetchFlags(proxy string) []string {
 	return []string{
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null",
@@ -194,7 +220,7 @@ func fetchFlags(proxy string) []string {
 		"-c", "http.proxy=" + proxy, "-c", "http.sslVerify=true", "-c", "credential.helper=",
 		"-c", "core.askPass=", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
 		"-c", "transfer.bundleURI=false", "-c", "fetch.bundleURI=", "-c", "log.showSignature=false",
-		"-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
+		"-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", "-c", "pack.threads=1",
 	}
 }
 
@@ -230,13 +256,19 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 	if !ok {
 		return Found{}, errors.New("library: the fetch needs a git that can stream")
 	}
+	switch g := f.Git.(type) {
+	case clone.ExecGit:
+		g.OwnGroup = true
+		sg = g
+	case *clone.ExecGit:
+		c := *g
+		c.OwnGroup = true
+		sg = c
+	}
 	if f.TmpRoot == "" || a.Host == "" {
 		return Found{}, errors.New("library: the fetch needs a temp folder and a host")
 	}
-	lim := f.Limits
-	if lim == (Limits{}) {
-		lim = DefaultLimits()
-	}
+	lim := f.Limits.withDefaults()
 	ctx, cancel := context.WithTimeout(ctx, lim.FetchTime)
 	defer cancel()
 
@@ -426,8 +458,8 @@ func (r *fetchRun) pickRef(ctx context.Context, a Address) (refPick, error) {
 
 // browseRef splits a browse address's remainder ("<ref>/<path>") at its
 // longest prefix that is a branch or a tag (a branch first, as the host's
-// tree page does). A remainder whose first part is a full commit id (and no
-// branch or tag) is refused, never fetched: a host such as github.com serves
+// tree page does). A remainder whose first part looks like a commit id, full
+// or abbreviated (and is no branch or tag), is refused, never fetched: a host such as github.com serves
 // any commit of a fork network through the parent's address, so its content
 // could show under the wrong repository's name. Any other remainder that
 // starts with no ref finds no skill.
@@ -449,7 +481,7 @@ func browseRef(rem string, heads, tags []remoteRef) (refPick, error) {
 			return refPick{ref: t.name, sha: t.sha, tag: name, path: folder, follows: Follows{Kind: "ref", Name: name}}, nil
 		}
 	}
-	if first, _, _ := strings.Cut(rem, "/"); commitRE.MatchString(strings.ToLower(first)) {
+	if first, _, _ := strings.Cut(rem, "/"); commitLikeRE.MatchString(first) {
 		return refPick{}, refuseUnsafe(reasonCommit)
 	}
 	return refPick{}, refuseNoSkill()
@@ -511,6 +543,10 @@ func validRef(name, prefix string) bool {
 	}
 	return true
 }
+
+// commitLikeRE is a full or abbreviated commit id, as a browse address can
+// name one.
+var commitLikeRE = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 
 var releaseTagRE = regexp.MustCompile(`^v?([0-9]+)\.([0-9]+)\.([0-9]+)$`)
 
@@ -594,10 +630,15 @@ type skillDir struct {
 // chooseSkills finds the skill folders below base, refuses the whole check if
 // any of them holds an unsafe shape or passes a limit, names them, and keeps
 // those with a valid name no other skill shares.
+//
+// One bad folder refuses the whole check, including folders that would not
+// have been offered (controller ruling, recorded for the founder): it is the
+// safer rule, the refusal names the reason, and a user who wants the good
+// skills can point a browse address at one of their folders.
 func (r *fetchRun) chooseSkills(ctx context.Context, tree []treeEntry, base string, a Address) ([]skillDir, error) {
-	dirs := findSkillDirs(tree, base)
-	if int64(len(dirs)) > r.lim.AddSkills {
-		return nil, refuseTooLarge(r.lim.AddSkills*r.lim.SkillFiles, r.lim.AddBytes)
+	dirs, err := findSkillDirs(ctx, tree, base, r.lim)
+	if err != nil {
+		return nil, err
 	}
 	var skills []skillDir
 	for _, d := range dirs {
@@ -650,10 +691,22 @@ func (r *fetchRun) chooseSkills(ctx context.Context, tree []treeEntry, base stri
 // findSkillDirs lists the folders at most skillMaxDepth below base that hold
 // an entry named SKILL.md (exact case, any mode: a linked SKILL.md is a skill
 // the shape check then refuses). A folder inside another skill folder is part
-// of that skill: the outermost wins.
-func findSkillDirs(tree []treeEntry, base string) []string {
-	var cands []string
-	for _, e := range tree {
+// of that skill: the outermost wins. More than lim.AddSkills outermost folders
+// is too_large, said as soon as the next one is found. Linear in the tree:
+// each candidate looks up at most skillMaxDepth folders above it in the set of
+// folders already taken (outermost first), and ctx is checked as it goes.
+func findSkillDirs(ctx context.Context, tree []treeEntry, base string, lim Limits) ([]string, error) {
+	type cand struct {
+		rel   string // relative to base, "." for base itself
+		depth int
+	}
+	var cands []cand
+	for i, e := range tree {
+		if i%4096 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		rel, ok := relTo(e.path, base)
 		if !ok || path.Base(rel) != "SKILL.md" {
 			continue
@@ -663,33 +716,40 @@ func findSkillDirs(tree []treeEntry, base string) []string {
 		if d != "." {
 			depth = strings.Count(d, "/") + 1
 		}
-		if depth > skillMaxDepth {
-			continue
+		if depth <= skillMaxDepth {
+			cands = append(cands, cand{d, depth})
 		}
-		cands = append(cands, joinRepo(base, d))
 	}
-	// Outermost first: fewer slashes, and "" (the top) before any folder.
+	// Outermost first, so a folder is only ever inside one taken before it.
 	sort.Slice(cands, func(i, j int) bool {
-		di, dj := strings.Count(cands[i], "/"), strings.Count(cands[j], "/")
-		if di != dj {
-			return di < dj
+		if cands[i].depth != cands[j].depth {
+			return cands[i].depth < cands[j].depth
 		}
-		return cands[i] < cands[j]
+		return cands[i].rel < cands[j].rel
 	})
+	taken := map[string]bool{}
 	var out []string
-	for _, c := range cands {
-		inside := false
-		for _, o := range out {
-			if _, ok := relTo(c, o); ok || c == o {
-				inside = true
-				break
+	for i, c := range cands {
+		if i%4096 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 		}
-		if !inside {
-			out = append(out, c)
+		inside := taken["."]
+		for p := c.rel; !inside && p != "." && strings.Contains(p, "/"); {
+			p = path.Dir(p)
+			inside = taken[p]
+		}
+		if inside || taken[c.rel] {
+			continue
+		}
+		taken[c.rel] = true
+		out = append(out, joinRepo(base, c.rel))
+		if int64(len(out)) > lim.AddSkills {
+			return nil, refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.AddBytes)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // relTo is p relative to the folder dir ("" for the top), and whether p is
