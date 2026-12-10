@@ -43,6 +43,7 @@ import (
 	"github.com/culiops/culibox/internal/hostlogin"
 	"github.com/culiops/culibox/internal/instancelock"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/linktrust"
 	"github.com/culiops/culibox/internal/logring"
 	"github.com/culiops/culibox/internal/secretchain"
@@ -698,6 +699,32 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		seccompProbe = probe
 	}
 
+	// The Library (Settings > Library): the store, the check/add service and the
+	// per-session folders. The store's reserved MCP names include the image's
+	// servers, read from the last bundle once there is one (bundleProv is set
+	// below, after the bundle manager is built).
+	var bundleProv *bundle.Provider
+	libStateRoot := dataDir
+	if layer != nil {
+		libStateRoot = layer.stateRoot
+	}
+	libStore, libSvc, libSessions, libErr := newLibrary(dataDir, libStateRoot, web.LibraryAudit(storeAudit), func() []string {
+		if bundleProv == nil {
+			return nil
+		}
+		return bundleProv.ImageServers()
+	})
+	var stopLibrarySweep func()
+	if libErr != nil {
+		// A store that cannot open leaves the Library off: no routes, and a
+		// spawn gets no Library content (only the start note's second sentence).
+		log.Printf("library disabled (%v); boxed sessions will run without library content", libErr)
+		libStore, libSvc = nil, nil
+	} else {
+		libraryBootSweep(libStore, libSvc, dataDir, log.Printf)
+		stopLibrarySweep = startLibrarySweep(libSvc, librarySweepEvery)
+	}
+
 	// Config bundle: what a boxed agent is allowed to see of the user's config.
 	// bundleSrc stays empty with the bundle off or no layer; clone mode reads it
 	// below as the memory root.
@@ -708,6 +735,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// bundle manager was built: a nil *bundle.Provider assigned to the interface
 	// would not be nil, and the preview would call through it.
 	var mcpPreview session.MCPPreviewer
+	// libPreviewSrc is the Library preview's view of the bundle: set only with
+	// the bundle manager (never a typed nil).
+	var libPreviewSrc session.LibraryPreviewer
 	if src := bundleSourceOf(cfg); layer != nil && src != "" {
 		bundleSrc = src
 		// Root is under the layer's state root: on macOS the symlink-resolved
@@ -720,7 +750,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			Prober:  layer.prober(cfg.BoxImageOrDefault()),
 			// Probed with the user's MCP commands, so a token entry's server is
 			// only offered to a session when the image can run it.
-			EntryCommands: entryMCPCommands(cfg.StaticTokens),
+			// The Library's shipped servers (and agentbox-env, which launches
+			// them) are probed too; this changes the bundle's hash once.
+			EntryCommands: bundleEntryCommands(cfg.StaticTokens),
 			// CLAUDE.md imports may not come from agent-box's own data, state
 			// or config files.
 			ImportDeny: importDenyDirs(dataDir, layer.stateRoot, cfgFiles, profilesPathFor(cfg, dataDir)),
@@ -731,10 +763,19 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			prov := bundle.NewProvider(bm)
 			mgr.SetBundles(prov)
 			mcpPreview = prov
+			bundleProv = prov
+			libPreviewSrc = prov
 			bundleImports = bm.Imports
 			bundles = bm
 			log.Printf("config bundle source: %s", src)
 		}
+	}
+
+	// The spawn's Library hooks, next to the bundle's. Nil store: no hooks.
+	var libHooks session.LibraryHooks
+	if libStore != nil {
+		libHooks = library.SpawnHooks{Store: libStore, Folders: libSessions}
+		mgr.SetLibrary(libHooks)
 	}
 
 	// Clone mode (Linux and macOS). The profile list is read through the
@@ -857,6 +898,15 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if err := mgr.Reconcile(); err != nil {
 		log.Printf("session reconcile: %v (continuing; some sessions may not have been recovered)", err)
 	}
+	// The per-box Library folders no live boxed session uses are removed now,
+	// after Reconcile (which stopped every box with no live session). Every live
+	// boxed session counts, Library content or not: a running box's container
+	// mounts its folder.
+	if libStore != nil {
+		if err := libSessions.Sweep(libraryLive(mgr.LiveSessionBoxes())); err != nil {
+			log.Printf("library sessions sweep: %v", err)
+		}
+	}
 	// Seed the boxed-workspace record from what exists now, until a seed
 	// completes (a docker listing failure is retried next start). AFTER
 	// Reconcile, so retained boxed sessions are in the Manager, and BEFORE
@@ -933,6 +983,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// #330: who changed which fields of which profile, and when, in the same
 	// audit as credential edits; a row that cannot be written stops the change.
 	pm.SetAudit(storeAudit)
+	if libStore != nil {
+		pm.SetLibraryKnown(libraryKnown(libStore)) // a save names only entries the Library has
+	}
 	// What CuliBox added itself is "builtin" in the profile list; config.json's own
 	// agents are "config" (#15). Derived every boot, never written to a file.
 	pm.SetBuiltin(builtinProfileNames(doctorIn.Source, cfg.Agents, agents))
@@ -1134,6 +1187,14 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 
 		Version: version,
 		Commit:  buildCommit(),
+	}
+	// The Library routes exist only with a store; nil leaves them unregistered.
+	if libStore != nil {
+		srv.Library = libraryService{st: libStore, svc: libSvc}
+		if bundleProv != nil {
+			srv.LibraryHost = bundleProv.HostCounts
+		}
+		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc)
 	}
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {
@@ -1343,6 +1404,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		StopImageCheck:  stopImageCheck,
 		StopUpdateCheck: stopUpdateCheck,
 		StopGuardCheck:  stopGuardCheck,
+		StopLibrary:     stopLibrarySweep,
 		StopEgress:      stopEgress,
 		StopBroker:      stopBroker,
 		ShutdownHTTP: func(ctx context.Context) error {

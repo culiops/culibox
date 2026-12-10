@@ -1,0 +1,380 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/session"
+	"github.com/culiops/culibox/internal/web"
+)
+
+var _ web.LibraryService = libraryService{}
+
+func needGit(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git on PATH")
+	}
+}
+
+func writeLibFile(t *testing.T, dataDir, body string) {
+	t.Helper()
+	d := filepath.Join(dataDir, library.DirName)
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, library.FileName), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewLibraryWiring(t *testing.T) {
+	needGit(t)
+	data, state := t.TempDir(), t.TempDir()
+	st, svc, sess, err := newLibrary(data, state, nil, func() []string { return []string{"browser-tools"} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st == nil || svc == nil {
+		t.Fatal("store or service is nil")
+	}
+	if want := filepath.Join(state, "library-sessions"); sess.Root != want {
+		t.Errorf("Sessions.Root = %q, want %q", sess.Root, want)
+	}
+	// The fetch folder is made, under the data dir and not under the system temp.
+	tmp := filepath.Join(data, "library", "tmp")
+	if fi, err := os.Lstat(tmp); err != nil || !fi.IsDir() {
+		t.Fatalf("fetch folder %s: %v", tmp, err)
+	}
+	if !strings.HasPrefix(tmp, data) {
+		t.Errorf("tmp root %q is not under the data dir", tmp)
+	}
+	// The image's servers are reserved names.
+	reserved := strings.Join(st.Reserved(), ",")
+	for _, n := range []string{"browser-tools", "grafana"} {
+		if !strings.Contains(reserved, n) {
+			t.Errorf("%q is not reserved: %s", n, reserved)
+		}
+	}
+	// What the store lists includes the shipped entries.
+	if len(libraryService{st, svc}.List()) == 0 {
+		t.Error("no shipped entries listed")
+	}
+}
+
+// The store opens on an absolute data dir even when given a relative one.
+func TestNewLibraryMakesTheDataDirAbsolute(t *testing.T) {
+	needGit(t)
+	base := t.TempDir()
+	t.Chdir(base)
+	if _, _, _, err := newLibrary("rel-data", base, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "rel-data", "library", "tmp")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A library.json from a newer CuliBox does not stop the wiring: the store
+// lists the shipped entries and refuses writes, and the boot logs why once.
+func TestNewLibraryNewerFileReadsOnly(t *testing.T) {
+	needGit(t)
+	data := t.TempDir()
+	writeLibFile(t, data, `{"version":99,"entries":[]}`)
+	st, svc, _, err := newLibrary(data, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	libraryBootSweep(st, svc, data, func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) })
+	if len(lines) != 1 || !strings.Contains(lines[0], "newer CuliBox") {
+		t.Fatalf("log lines = %q", lines)
+	}
+	if !libraryKnown(st)("mcp", "grafana") {
+		t.Error("shipped entry unknown")
+	}
+	// The wiring's web adapter answers the refusal.
+	if err := (libraryService{st, svc}).LoadErr(); err == nil {
+		t.Error("LoadErr is nil")
+	}
+}
+
+// A store that cannot open is an error from newLibrary: the caller leaves
+// srv.Library nil and the spawn without hooks.
+func TestNewLibraryFailsWhenTheFolderIsAFile(t *testing.T) {
+	needGit(t)
+	data := t.TempDir()
+	if err := os.WriteFile(filepath.Join(data, library.DirName), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st, svc, _, err := newLibrary(data, t.TempDir(), nil, nil); err == nil || st != nil || svc != nil {
+		t.Fatalf("newLibrary = %v, %v, %v", st, svc, err)
+	}
+}
+
+func TestClearLibraryTmp(t *testing.T) {
+	needGit(t)
+	data := t.TempDir()
+	if _, _, _, err := newLibrary(data, t.TempDir(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	lib := filepath.Join(data, "library")
+	tmp := filepath.Join(lib, "tmp")
+	outside := t.TempDir()
+	keep := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"fetch-123/objects", "found-456/skill"} {
+		if err := os.MkdirAll(filepath.Join(tmp, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, d, "f"), []byte("x"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(tmp, "found-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "other"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearLibraryTmp(lib); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"fetch-123", "found-456", "found-link"} {
+		if _, err := os.Lstat(filepath.Join(tmp, gone)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there (%v)", gone, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(tmp, "other")); err != nil {
+		t.Errorf("an unrelated file was removed: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("a link's target was removed: %v", err)
+	}
+}
+
+// A link where the folder belongs is refused and followed nowhere.
+func TestClearLibraryTmpRefusesALink(t *testing.T) {
+	lib := t.TempDir()
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "fetch-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(lib, "tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearLibraryTmp(lib); err == nil {
+		t.Error("a linked tmp folder was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "fetch-1")); err != nil {
+		t.Errorf("the link's target was touched: %v", err)
+	}
+	if err := ensureLibraryTmp(lib); err == nil {
+		t.Error("ensureLibraryTmp accepted a link")
+	}
+}
+
+// Boot: the leftovers of an earlier run go, the version folder no entry owns
+// goes, and every left-out row is logged.
+func TestLibraryBootSweep(t *testing.T) {
+	needGit(t)
+	data := t.TempDir()
+	writeLibFile(t, data, `{"version":1,"entries":[{"name":"grafana","kind":"mcp","origin":"added","source":{"type":"url","url":"https://a.example.com"}}]}`)
+	st, svc, _, err := newLibrary(data, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.LeftOut()) != 1 || st.LoadErr() != nil {
+		t.Fatalf("the store left out %v, LoadErr %v", st.LeftOut(), st.LoadErr())
+	}
+	lib := filepath.Join(data, "library")
+	orphan := filepath.Join(lib, "versions", "skill", "ghost", "abc")
+	if err := os.MkdirAll(orphan, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(lib, "tmp", "found-old")
+	if err := os.MkdirAll(left, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	libraryBootSweep(st, svc, data, func(f string, a ...any) { fmt.Fprintf(&buf, f+"\n", a...) })
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Errorf("orphan version folder is still there: %v", err)
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("fetch leftover is still there: %v", err)
+	}
+	if !strings.Contains(buf.String(), "library: grafana is now a name CuliBox uses") {
+		t.Errorf("log = %q", buf.String())
+	}
+}
+
+type countSweep struct{ n atomic.Int64 }
+
+func (c *countSweep) Sweep() { c.n.Add(1) }
+
+// The timer sweeps, and after stop it sweeps no more and its goroutine is gone.
+func TestStartLibrarySweepStops(t *testing.T) {
+	c := &countSweep{}
+	stop := startLibrarySweep(c, 5*time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for c.n.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if c.n.Load() < 2 {
+		t.Fatal("the timer never swept")
+	}
+	stop()
+	at := c.n.Load()
+	time.Sleep(60 * time.Millisecond)
+	if c.n.Load() != at {
+		t.Errorf("swept after stop: %d -> %d", at, c.n.Load())
+	}
+	stop() // twice is harmless
+}
+
+// awaitShutdown runs StopLibrary.
+func TestAwaitShutdownStopsTheLibrarySweep(t *testing.T) {
+	var steps []string
+	stop := make(chan os.Signal, 1)
+	stop <- syscall.SIGTERM
+	awaitShutdown(stop, shutdownSteps{
+		DetachAll:     func() int { return 0 },
+		StopAnalytics: func() {},
+		StopLibrary:   func() { steps = append(steps, "library") },
+		ShutdownHTTP:  func(context.Context) error { steps = append(steps, "http"); return nil },
+	}, func(string, ...any) {})
+	if got := strings.Join(steps, ","); got != "library,http" {
+		t.Errorf("steps = %s", got)
+	}
+}
+
+func TestLibraryLiveListsEveryBoxedSession(t *testing.T) {
+	got := libraryLive(map[string]string{"s1": "ab-box-aaaaaaaaaaaa", "s2": "ab-box-aaaaaaaaaaaa", "s3": "ab-box-bbbbbbbbbbbb", "host": ""})
+	if len(got) != 2 || !got["ab-box-aaaaaaaaaaaa"]["s1"] || !got["ab-box-aaaaaaaaaaaa"]["s2"] || !got["ab-box-bbbbbbbbbbbb"]["s3"] {
+		t.Fatalf("libraryLive = %v", got)
+	}
+}
+
+// The boot sweep keeps the folder of every live boxed session's box, whether
+// or not the session has Library content, and removes the folder of a box with
+// no live session.
+func TestLibrarySweepKeepsLiveBoxFolders(t *testing.T) {
+	needGit(t)
+	data, state := t.TempDir(), t.TempDir()
+	_, _, sess, err := newLibrary(data, state, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveBox, deadBox := "ab-box-0123456789ab", "ab-box-ba9876543210"
+	for _, b := range []string{liveBox, deadBox} {
+		if _, err := sess.BoxMount(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A live session with no folder of its own (no Library content), and a stale
+	// session folder of the live box.
+	if err := os.Mkdir(filepath.Join(sess.Root, liveBox, "stale"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Sweep(libraryLive(map[string]string{"live-1": liveBox, "host-1": ""})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(sess.Root, liveBox)); err != nil {
+		t.Errorf("a live box's folder was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sess.Root, liveBox, "stale")); !os.IsNotExist(err) {
+		t.Errorf("a stale session folder stayed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sess.Root, deadBox)); !os.IsNotExist(err) {
+		t.Errorf("a dead box's folder stayed: %v", err)
+	}
+}
+
+// The bundle probes the Library's shipped programs and the launcher that runs
+// them, with or without token entries, once each.
+func TestBundleEntryCommands(t *testing.T) {
+	has := func(cmds []string, c string) int {
+		n := 0
+		for _, x := range cmds {
+			if x == c {
+				n++
+			}
+		}
+		return n
+	}
+	for _, ts := range [][]config.StaticToken{nil, {{Name: "t", MCP: &config.TokenMCP{Command: "mcp-x"}}}} {
+		cmds := bundleEntryCommands(ts)
+		if has(cmds, bundle.EntryLauncher) != 1 {
+			t.Errorf("%v: launcher count %d", cmds, has(cmds, bundle.EntryLauncher))
+		}
+		for _, c := range library.ShippedCommands() {
+			if has(cmds, c) != 1 {
+				t.Errorf("%v: %s count %d", cmds, c, has(cmds, c))
+			}
+		}
+		if len(ts) > 0 && has(cmds, "mcp-x") != 1 {
+			t.Errorf("%v: the token entry's command is missing", cmds)
+		}
+	}
+}
+
+func TestLibraryKnown(t *testing.T) {
+	needGit(t)
+	st, _, _, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := libraryKnown(st)
+	if !known("mcp", "grafana") || known("mcp", "nope") || known("skill", "grafana") {
+		t.Error("libraryKnown")
+	}
+}
+
+type fakeLibHooks struct {
+	picks []config.LibraryPick
+	bs    config.Bindings
+	set   library.SessionSet
+}
+
+func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ string) library.SessionSet {
+	f.picks, f.bs = p, bs
+	return f.set
+}
+func (f *fakeLibHooks) Sessions() library.Sessions { return library.Sessions{} }
+
+// The preview resolves the project's picks with its draft bindings; with the
+// bundle off its source is a nil interface.
+func TestLibraryPreviewFunc(t *testing.T) {
+	h := &fakeLibHooks{set: library.SessionSet{Skills: []library.SkillCopy{{Name: "pre-flight"}}}}
+	var drafted config.AgentConfig
+	bs := config.Bindings{Tokens: []config.StaticToken{{Name: "tok"}}}
+	var src session.LibraryPreviewer // the bundle is off: a nil interface
+	f := libraryPreviewFunc(func(p config.AgentConfig) config.Bindings { drafted = p; return bs }, h, src)
+	p := config.AgentConfig{Name: "p", Bin: "claude", Library: []config.LibraryPick{{Kind: "skill", Name: "pre-flight"}}}
+	pv, err := f("p", account.Resolved{IsDefault: true}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drafted.Name != "p" || len(h.picks) != 1 || h.picks[0].Name != "pre-flight" || len(h.bs.Tokens) != 1 {
+		t.Errorf("drafted %q, picks %v, bindings %v", drafted.Name, h.picks, h.bs)
+	}
+	if len(pv.Skills) != 1 || pv.Skills[0] != "pre-flight" {
+		t.Errorf("preview = %+v", pv)
+	}
+}

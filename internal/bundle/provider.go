@@ -1,8 +1,10 @@
 package bundle
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/culiops/culibox/internal/box"
@@ -148,6 +150,21 @@ func validImportBox(p string) bool {
 // boxHome mirrors the box package's home path. Duplicated rather than imported
 // as a constant so the dependency stays one-way.
 const boxHome = "/home/agent"
+
+// ImageServers names the MCP servers the box image declares, from the last
+// bundle's image-mcp.json, sorted. None before a bundle exists or when its file
+// cannot be read. It never builds or probes.
+func (p *Provider) ImageServers() []string {
+	dir := p.m.lastDir()
+	if dir == "" {
+		return nil
+	}
+	image, err := readServers(filepath.Join(dir, imageMCPName))
+	if err != nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(image))
+}
 
 // HostCounts is how much of the user's own setup the last bundle carries: the
 // skill folders under its skills/ and the servers in its mcp.json that the

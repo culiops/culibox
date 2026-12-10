@@ -20,6 +20,9 @@ import (
 // (Check, Add, File, StagedFile) behind it.
 type LibraryService interface {
 	List() []library.Entry
+	// LoadErr is why the store refuses writes (library.ErrNewerFile or
+	// library.ErrCorrupt), or nil. It never changes anything.
+	LoadErr() error
 	Check(ctx context.Context, address string) (library.CheckResult, error)
 	Add(checkID string, p library.AddPick, actor string) ([]library.Entry, error)
 	Remove(k library.Kind, name, actor string) error
@@ -317,9 +320,10 @@ func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k l
 	switch {
 	case idx < 0:
 		// An unreadable library.json leaves no added entries to find, which
-		// would read as "not in the library". The store answers its own refusal
-		// first, so ask it: it says newer or damaged, or not found.
-		if err := s.Library.Remove(k, name, storeActor); err != nil && !errors.Is(err, library.ErrNotFound) {
+		// would read as "not in the library": answer the file's own code. Ask
+		// LoadErr, never Remove: a Remove here could take out an entry a
+		// concurrent Add just put in, with no TurnOffLibrary before it.
+		if err := s.Library.LoadErr(); err != nil {
 			writeLibraryErr(w, "remove", err, nil)
 			return
 		}

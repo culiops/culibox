@@ -31,6 +31,7 @@ type fakeLibrary struct {
 	st    *library.Store
 
 	entries []library.Entry
+	loadErr error
 
 	checkRes library.CheckResult
 	checkErr error
@@ -66,6 +67,14 @@ func (f *fakeLibrary) List() []library.Entry {
 		return f.st.List()
 	}
 	return f.entries
+}
+
+func (f *fakeLibrary) LoadErr() error {
+	f.note("loaderr")
+	if f.st != nil {
+		return f.st.LoadErr()
+	}
+	return f.loadErr
 }
 
 func (f *fakeLibrary) Check(ctx context.Context, address string) (library.CheckResult, error) {
@@ -693,6 +702,35 @@ func TestLibraryAPIRemoveProjectChangedPersistently(t *testing.T) {
 	}
 }
 
+// An entry that is not listed is never probed with the mutating Remove: a Add
+// that lands between the list and the probe would lose its entry with no
+// project turned off first. The answer comes from LoadErr, else 404.
+func TestLibraryAPIRemoveOfAnUnlistedEntryNeverCallsRemove(t *testing.T) {
+	quietLog(t)
+	for _, c := range []struct {
+		name    string
+		loadErr error
+		status  int
+		code    string
+	}{
+		{"absent", nil, 404, "not_found"},
+		{"newer", library.ErrNewerFile, 409, "library_newer"},
+		{"damaged", library.ErrCorrupt, 409, "library_damaged"},
+	} {
+		f := &fakeLibrary{loadErr: c.loadErr}
+		s := &Server{Library: f}
+		w := do(s.handleLibrarySub, storeReq("DELETE", "/api/library/entries/skill/ghost", "", "http://"+host, credCookie))
+		if code, _ := libErr(t, w); w.Code != c.status || code != c.code {
+			t.Errorf("%s: %d %s", c.name, w.Code, w.Body)
+		}
+		for _, call := range f.called() {
+			if strings.HasPrefix(call, "remove ") {
+				t.Errorf("%s: called %q for an entry that is not listed", c.name, call)
+			}
+		}
+	}
+}
+
 // A library.json this build cannot read leaves no added entries to find; the
 // removal answers the file's own code, never "not in the library".
 func TestLibraryAPIRemoveWithAnUnreadableLibraryFile(t *testing.T) {
@@ -843,6 +881,7 @@ type realLibrary struct {
 }
 
 func (r realLibrary) List() []library.Entry { return r.st.List() }
+func (r realLibrary) LoadErr() error        { return r.st.LoadErr() }
 func (r realLibrary) Check(ctx context.Context, a string) (library.CheckResult, error) {
 	return r.svc.Check(ctx, a)
 }

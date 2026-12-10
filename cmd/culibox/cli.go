@@ -370,6 +370,9 @@ type shutdownSteps struct {
 	// the host's files only, so its order among the others does not matter. Nil
 	// when it does not run (not Linux, or no containment).
 	StopGuardCheck func()
+	// StopLibrary cancels the Library's timed sweep of expired checks and waits
+	// for it. Nil when the Library did not open.
+	StopLibrary func()
 	// StopEgress stops the egress proxy (waiting for every tunnel to be audited)
 	// and closes its audit store. Nil when egress control is not running. It runs
 	// before the broker: a tunnel in flight is not worth keeping once we drain.
@@ -435,6 +438,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopGuardCheck != nil {
 		s.StopGuardCheck()
+	}
+	if s.StopLibrary != nil {
+		s.StopLibrary()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

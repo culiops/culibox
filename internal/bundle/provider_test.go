@@ -219,3 +219,20 @@ func TestGrantHasSkill(t *testing.T) {
 		t.Fatal("a grant without a dir has a skill")
 	}
 }
+
+// ImageServers names the image's own servers from the last bundle, and none
+// before a bundle exists.
+func TestProviderImageServers(t *testing.T) {
+	m, _, _ := urlServersManager(t, `{"mcpServers":{"a":{"url":"https://a.example.com/"}}}`,
+		imageFacts(`{"mcpServers":{"playwright":{"command":"playwright-mcp"},"browser":{"command":"b"}}}`))
+	p := NewProvider(m)
+	if got := p.ImageServers(); got != nil {
+		t.Fatalf("no bundle yet: %v", got)
+	}
+	if _, err := m.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p.ImageServers(), ","); got != "browser,playwright" {
+		t.Fatalf("ImageServers = %q", got)
+	}
+}
