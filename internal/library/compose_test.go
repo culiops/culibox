@@ -334,6 +334,25 @@ func TestResolveTokenWithoutTheServersVariables(t *testing.T) {
 			t.Fatalf("got %+v", got)
 		}
 	})
+	t.Run("the wanted name itself counts, in env or config_env", func(t *testing.T) {
+		e := Entry{Name: "wants", Kind: KindMCP, Origin: OriginShipped,
+			Source: Source{Type: "image", Command: "wants-mcp"},
+			Needs:  Needs{Provider: "p", ProviderLabel: "P", Vars: []VarMap{{Want: "W_TOKEN", From: []string{"W_OTHER"}}}}}
+		picks := []config.LibraryPick{mcpPick("wants", "")}
+		own := tok("t", "p", "W_TOKEN")
+		cfg := tok("t", "p")
+		cfg.ConfigEnv = map[string]string{"W_TOKEN": "x"}
+		for name, tk := range map[string]config.StaticToken{"env": own, "config_env": cfg} {
+			got := Resolve([]Entry{e}, picks, []config.StaticToken{tk}, noVersions, "agentbox-env")
+			if len(got.MCP) != 1 || len(got.Drops) != 0 {
+				t.Fatalf("%s: got %+v", name, got)
+			}
+		}
+		got := Resolve([]Entry{e}, picks, []config.StaticToken{tok("t", "p", "UNRELATED")}, noVersions, "agentbox-env")
+		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeCredential {
+			t.Fatalf("unrelated: got %+v", got)
+		}
+	})
 	t.Run("a template-made token passes", func(t *testing.T) {
 		got := Resolve(entries, pick, []config.StaticToken{tok("s", "sentry", "SENTRY_AUTH_TOKEN")}, noVersions, "agentbox-env")
 		if len(got.MCP) != 1 || len(got.Drops) != 0 {

@@ -3131,7 +3131,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			}
 			// The Library's part closes the note for every boxed spawn. Which
 			// entries loaded is only known at the box step, so the note is set
-			// here with none named and completed there (setLibraryNote).
+			// here with none named and completed there (setStartNote).
 			noteParts = guide
 			noteValue = strings.Join(append(slices.Clone(guide), libraryGuidance(nil, nil)), " ")
 			spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", noteValue)

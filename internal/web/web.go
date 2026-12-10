@@ -193,6 +193,11 @@ type Server struct {
 	// LibraryHost counts the skills and MCP servers the host's own agent setup
 	// holds; ok false (no bundle yet) leaves "host" out of GET /api/library.
 	LibraryHost func() (skills, mcp int, ok bool)
+	// LibraryPreview answers what a box session of a saved project would do with
+	// its Library entries (GET /api/profiles/{name}/library): the wiring calls
+	// session.PreviewLibrary with the project's picks and draft bindings. Nil →
+	// the route answers empty lists.
+	LibraryPreview func(name string, acct account.Resolved, p config.AgentConfig) (session.LibraryPreview, error)
 
 	// ScratchDirs are candidate Claude Code temp folders (claude-<uid>), from
 	// ScratchCandidates. The fs API reads an accepted one read-only.

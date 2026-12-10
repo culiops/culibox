@@ -1,6 +1,7 @@
 package bundle
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/culiops/culibox/internal/box"
 )
@@ -235,18 +237,15 @@ func (p *Provider) SessionMCPLib(g *Grant, includeUser bool, drops []Drop, entri
 	return SessionMCP{Doc: doc, Key: key, Drops: drops, LeftOut: leftOut}, nil
 }
 
-// PreviewMCP answers which remote servers a session would leave out, without
-// building or probing anything: the user's servers are read fresh from the host
-// file (a url server needs no probe), the image's from the last bundle Ensure
-// returned. Before any Ensure, or when that dir is gone, the image holds none.
-// The result holds only coded drops.
-func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Reach) ([]Drop, error) {
-	var user map[string]any
+// previewSources reads what a preview composes from, never building or probing:
+// the user's servers fresh from the host file (a url server needs no probe),
+// the image's and the entries' probe from the last bundle Ensure returned.
+// Before any Ensure, or when that dir is gone, the image holds none.
+func (p *Provider) previewSources(includeUser bool) (user, image map[string]any, resolves map[string]bool) {
 	if includeUser {
 		user, _ = filterMCPSource(readMCPSource(p.m.opts.MCPFile), DenyAllProber{})
 	}
-	image := map[string]any{}
-	var resolves map[string]bool // the last build's probe of the entries' commands, as SessionMCP uses
+	image = map[string]any{}
 	if dir := p.m.lastDir(); dir != "" {
 		if got, err := readServers(filepath.Join(dir, imageMCPName)); err == nil {
 			image = got
@@ -258,9 +257,67 @@ func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Rea
 	for n := range image {
 		delete(user, n)
 	}
+	return user, image, resolves
+}
+
+// PreviewMCP answers which remote servers a session would leave out, without
+// building or probing anything (see previewSources). The result holds only
+// coded drops.
+func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Reach) ([]Drop, error) {
+	user, image, resolves := p.previewSources(includeUser)
 	servers, _ := ComposeSessionMCP(user, image, resolves, nil, entries, EntryLauncher)
 	_, left := LeaveOut(servers, reach)
 	return left, nil
+}
+
+// LibraryLoaded returns, in lib's order, the names of the Library servers the
+// composed servers hold exactly as the Library gave them: not left out by the
+// probe or the reach check, and not replaced by a token entry's or the image's
+// server of their name.
+func LibraryLoaded(servers map[string]any, lib []LibServer) []string {
+	var out []string
+	for _, l := range lib {
+		got, ok := servers[l.Name]
+		if !ok {
+			continue
+		}
+		a, aerr := json.Marshal(got)
+		b, berr := json.Marshal(l.Server)
+		if aerr == nil && berr == nil && bytes.Equal(a, b) && !slices.Contains(out, l.Name) {
+			out = append(out, l.Name)
+		}
+	}
+	return out
+}
+
+// PreviewLibraryMCP is PreviewMCP with a project's Library servers as one more
+// source: it composes with ComposeWithLibrary, as SessionMCPLib does, and
+// leaves out what reach refuses, without building or probing anything. loaded
+// is the names of the Library servers the session's config would hold as the
+// Library gave them; drops is every drop of the composition and the reach check
+// (the coded ones and the replaced-by rows), so the caller keeps what it needs.
+// A nil reach keeps everything.
+func (p *Provider) PreviewLibraryMCP(includeUser bool, entries []EntryServer, lib []LibServer, reach Reach) (loaded []string, drops []Drop) {
+	user, image, resolves := p.previewSources(includeUser)
+	servers, drops := ComposeWithLibrary(user, image, resolves, nil, entries, lib, EntryLauncher)
+	if reach != nil {
+		var left []Drop
+		servers, left = LeaveOut(servers, reach)
+		drops = append(drops, left...)
+	}
+	return LibraryLoaded(servers, lib), drops
+}
+
+// HostHasSkill reports whether the user's own skills folder carries a skill
+// folder of this name, which the bundle would copy and the agent would list: the
+// answer for the host-skill clash (design section 12 item 3c) before any spawn.
+// A name that is not one plain path element has none.
+func (p *Provider) HostHasSkill(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(p.m.opts.Source, "skills", name))
+	return err == nil
 }
 
 // A config that carries the user's personal servers must never be readable from

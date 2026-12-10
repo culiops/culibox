@@ -1,0 +1,316 @@
+package session
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/config"
+)
+
+// lacking is a prober that resolves every command but the ones named.
+type lacking map[string]bool
+
+func (l lacking) Resolves(cmds []string) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range cmds {
+		out[c] = !l[c]
+	}
+	return out
+}
+
+// libEntryCmds are the programs the Library's servers run through the image:
+// what the bundle's probe is asked about, so a server whose program the image
+// lacks is left out as the real wiring leaves it.
+var libEntryCmds = []string{"agentbox-env", "mcp-grafana", "sentry-mcp", "mcp-atlassian"}
+
+// previewRig is a boxed manager over the real bundle provider and the real
+// Library resolver: what a spawn does and what the preview says are both read
+// from it.
+type previewRig struct {
+	libRig
+	prov    *bundle.Provider
+	hostDir string // the host's own config dir, which the bundle copies
+	probe   *countingImageProbe
+}
+
+func newPreviewRig(t *testing.T, bin string, acct account.Resolved, missing []string, picks []config.LibraryPick, tokens ...config.StaticToken) previewRig {
+	t.Helper()
+	dir := t.TempDir()
+	src := filepath.Join(dir, ".claude")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mcpFile := filepath.Join(dir, ".claude.json")
+	if err := os.WriteFile(mcpFile, []byte(`{"mcpServers":{"mine":{"command":"npx","args":["mine"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probe := &countingImageProbe{everythingResolves: everythingResolves{}}
+	bm, err := bundle.New(bundle.Options{Source: src, Root: filepath.Join(dir, "bundle"), MCPFile: mcpFile,
+		Prober: &lackingProbe{countingImageProbe: probe, lacks: lacking(setOf(missing))}, EntryCommands: libEntryCmds})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := libManager(t, bin, acct, nil, picks, tokens...)
+	prov := bundle.NewProvider(bm)
+	r.m.SetBundles(prov)
+	return previewRig{libRig: r, prov: prov, hostDir: src, probe: probe}
+}
+
+func setOf(names []string) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range names {
+		out[n] = true
+	}
+	return out
+}
+
+// lackingProbe is countingImageProbe whose image lacks some commands.
+type lackingProbe struct {
+	*countingImageProbe
+	lacks lacking
+}
+
+func (p *lackingProbe) Probe(id string, cmds []string) (bundle.ImageFacts, error) {
+	return bundle.ImageFacts{Resolves: p.lacks.Resolves(cmds)}, nil
+}
+
+func (p *lackingProbe) Resolves(cmds []string) map[string]bool { return p.lacks.Resolves(cmds) }
+
+func (r previewRig) hostSkill(t *testing.T, name string) {
+	t.Helper()
+	dir := filepath.Join(r.hostDir, "skills", name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\n---\nHost.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type previewRow struct {
+	kind, name, code, host, provider string
+	port                             int
+	allowable                        bool
+}
+
+func previewRows(ds []bundle.Drop) []previewRow {
+	var out []previewRow
+	for _, d := range ds {
+		out = append(out, previewRow{d.Kind, d.Name, d.Code, d.Host, d.Provider, d.Port, d.Allowable})
+	}
+	slices.SortFunc(out, func(a, b previewRow) int { return strings.Compare(a.kind+"/"+a.name, b.kind+"/"+b.name) })
+	return out
+}
+
+// spawnSaw is what the spawn did with the Library picks: the servers its config
+// holds that the Library gave, the skills it copied, and the coded drops of the
+// Library's own entries.
+func (r previewRig) spawnSaw(t *testing.T, s *Session, picks []config.LibraryPick) (mcp, skills []string, drops []bundle.Drop) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(r.folder(s.ID), "mcp.json")); err == nil {
+		for n := range r.readLibDoc(t, s.ID) {
+			if slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == "mcp" && p.Name == n }) {
+				mcp = append(mcp, n)
+			}
+		}
+	}
+	if ents, err := os.ReadDir(filepath.Join(r.folder(s.ID), ".claude", "skills")); err == nil {
+		for _, e := range ents {
+			skills = append(skills, e.Name())
+		}
+	}
+	slices.Sort(mcp)
+	slices.Sort(skills)
+	for _, d := range codedDrops(s.BundleDrops) {
+		if slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == d.Kind && p.Name == d.Name }) {
+			drops = append(drops, d)
+		}
+	}
+	return mcp, skills, drops
+}
+
+// The preview says what the spawn does: the Library entries a session loads,
+// and the coded reasons for those it leaves out. The cases are the spawn's own:
+// the reach check, a missing token, a token to choose, a program the image
+// lacks, an entry the Library lost, a host skill of the same name, a token entry
+// of the server's name.
+func TestPreviewLibraryEqualsSpawn(t *testing.T) {
+	custom := grafanaEntry()
+	custom.MCP.Args = []string{"--disable-docs"} // its server of the name is not the Library's
+	grafana2 := templateToken(t, "grafana", "grafana-two", map[string]string{"url": "https://g2.example.com"})
+	for _, tc := range []struct {
+		name      string
+		bin       string
+		acct      account.Resolved
+		missing   []string
+		picks     []config.LibraryPick
+		tokens    []config.StaticToken
+		skills    []string // Library skills (added to the Library)
+		host      []string // host skills
+		wantMCP   []string
+		wantSkill []string
+		wantCodes map[string]string // kind/name -> code
+	}{
+		{name: "reach, credential, unknown entry", bin: "claude", acct: account.DefaultResolved(""),
+			picks:     []config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb"), pick("mcp", "sentry"), pick("mcp", "ghost")},
+			tokens:    []config.StaticToken{grafanaTok(t)},
+			wantMCP:   []string{"grafana"},
+			wantCodes: map[string]string{"mcp/docs-kb": "not_allowed", "mcp/sentry": "credential", "mcp/ghost": "not_in_library"}},
+		{name: "a token entry's server of the name replaces the Library's: not loaded, not coded", bin: "claude", acct: account.DefaultResolved(""),
+			picks:     []config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb")},
+			tokens:    []config.StaticToken{custom},
+			wantCodes: map[string]string{"mcp/docs-kb": "not_allowed"}},
+		{name: "an unbound project has no reach check", bin: "claude", acct: account.DefaultResolved(""),
+			picks:   []config.LibraryPick{pick("mcp", "docs-kb")},
+			wantMCP: []string{"docs-kb"}},
+		{name: "the image lacks the program", bin: "claude", acct: account.DefaultResolved(""), missing: []string{"sentry-mcp"},
+			picks:     []config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "sentry")},
+			tokens:    []config.StaticToken{grafanaTok(t), sentryTok(t)},
+			wantMCP:   []string{"grafana"},
+			wantCodes: map[string]string{"mcp/sentry": "image"}},
+		{name: "two tokens of the provider", bin: "claude", acct: account.DefaultResolved(""),
+			picks:     []config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb")},
+			tokens:    []config.StaticToken{grafanaTok(t), grafana2},
+			wantCodes: map[string]string{"mcp/grafana": "token_choice", "mcp/docs-kb": "not_allowed"}},
+		{name: "a host skill of the name wins for an inheriting account", bin: "claude", acct: account.DefaultResolved(""),
+			picks:     []config.LibraryPick{pick("skill", "tf-review"), pick("skill", "other")},
+			skills:    []string{"tf-review", "other"},
+			host:      []string{"tf-review"},
+			wantSkill: []string{"other"},
+			wantCodes: map[string]string{"skill/tf-review": "host_skill"}},
+		{name: "a skill and a server together", bin: "claude", acct: account.DefaultResolved(""),
+			picks:     []config.LibraryPick{pick("skill", "other"), pick("mcp", "docs-kb"), pick("skill", "gone")},
+			skills:    []string{"other"},
+			wantMCP:   []string{"docs-kb"},
+			wantSkill: []string{"other"},
+			wantCodes: map[string]string{"skill/gone": "not_in_library"}},
+		{name: "an account that does not inherit has no clash", bin: "claude", acct: workAccount(false),
+			picks:     []config.LibraryPick{pick("skill", "tf-review")},
+			skills:    []string{"tf-review"},
+			host:      []string{"tf-review"},
+			wantSkill: []string{"tf-review"}},
+		{name: "an agent with no Library part", bin: "bash", acct: account.DefaultResolved(""),
+			picks: []config.LibraryPick{pick("mcp", "docs-kb")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPreviewRig(t, tc.bin, tc.acct, tc.missing, tc.picks, tc.tokens...)
+			for _, n := range tc.skills {
+				r.addSkill(t, n)
+			}
+			for _, n := range tc.host {
+				r.hostSkill(t, n)
+			}
+			s := r.spawn(t, "")
+			gotMCP, gotSkills, gotDrops := r.spawnSaw(t, s, tc.picks)
+			if tc.bin == "bash" {
+				gotDrops = nil
+			}
+			pv, err := PreviewLibrary(r.prov, r.lib, tc.bin, tc.acct, s.Bindings(), tc.picks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(pv.MCP, gotMCP) || !slices.Equal(pv.Skills, gotSkills) {
+				t.Fatalf("preview loads mcp %v skills %v; the spawn loaded mcp %v skills %v", pv.MCP, pv.Skills, gotMCP, gotSkills)
+			}
+			if a, b := previewRows(pv.LeftOut), previewRows(gotDrops); !slices.Equal(a, b) {
+				t.Fatalf("preview left out %+v\nspawn left out   %+v", a, b)
+			}
+			// The expectations themselves, so two empty answers cannot agree by accident.
+			if !slices.Equal(slices.Sorted(slices.Values(pv.MCP)), tc.wantMCP) || !slices.Equal(pv.Skills, tc.wantSkill) {
+				t.Fatalf("preview loads mcp %v skills %v; want %v and %v", pv.MCP, pv.Skills, tc.wantMCP, tc.wantSkill)
+			}
+			got := map[string]string{}
+			for _, d := range pv.LeftOut {
+				got[d.Kind+"/"+d.Name] = d.Code
+				if d.Kind == "" || d.Code == "" {
+					t.Fatalf("a left-out row without kind or code: %+v", d)
+				}
+			}
+			if len(tc.wantCodes) != len(got) {
+				t.Fatalf("left out %v, want %v", got, tc.wantCodes)
+			}
+			for k, v := range tc.wantCodes {
+				if got[k] != v {
+					t.Fatalf("left out %v, want %v", got, tc.wantCodes)
+				}
+			}
+		})
+	}
+}
+
+// The reach row carries what the screens need to offer "Add to Websites", and a
+// credential row names the provider.
+func TestPreviewLibraryRowsCarryTheirFacts(t *testing.T) {
+	picks := []config.LibraryPick{pick("mcp", "docs-kb"), pick("mcp", "sentry")}
+	r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
+	r.spawn(t, "")
+	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []bundle.Drop{
+		{Kind: "mcp", Name: "sentry", Code: bundle.CodeCredential, Provider: "Sentry", Reason: "needs a Sentry token"},
+		docsKBDrop,
+	}
+	if !slices.Equal(pv.LeftOut, want) {
+		t.Fatalf("left out %+v\nwant %+v", pv.LeftOut, want)
+	}
+}
+
+// The preview builds, probes and writes nothing: after one spawn built the
+// bundle, any number of previews leave the image lookups, the Library folder
+// and the box's folder as they were.
+func TestPreviewLibraryNeverProbes(t *testing.T) {
+	picks := []config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb"), pick("skill", "tf-review")}
+	r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
+	r.addSkill(t, "tf-review")
+	s := r.spawn(t, "")
+	ids := r.probe.ids.Load()
+	before := r.boxFolderEntries(t)
+	for range 3 {
+		if _, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := r.probe.ids.Load(); n != ids {
+		t.Fatalf("image lookups went from %d to %d", ids, n)
+	}
+	if after := r.boxFolderEntries(t); !slices.Equal(before, after) {
+		t.Fatalf("the box's Library folder went from %q to %q", before, after)
+	}
+	// Before any bundle was built, a preview builds none either.
+	fresh := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
+	if _, err := PreviewLibrary(fresh.prov, fresh.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks); err != nil {
+		t.Fatal(err)
+	}
+	if n := fresh.probe.ids.Load(); n != 0 {
+		t.Fatalf("a preview built the bundle (%d image lookups)", n)
+	}
+	if got := fresh.boxFolderEntries(t); len(got) != 0 {
+		t.Fatalf("a preview wrote %q", got)
+	}
+}
+
+// With the bundle off the preview composes the Library alone, as the spawn
+// does: no image, no host skills, no probe.
+func TestPreviewLibraryWithoutABundle(t *testing.T) {
+	picks := []config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb")}
+	r := libManager(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
+	s := r.spawn(t, "")
+	pv, err := PreviewLibrary(nil, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcp := []string{}
+	for n := range r.readLibDoc(t, s.ID) {
+		mcp = append(mcp, n)
+	}
+	if !slices.Equal(pv.MCP, mcp) || len(pv.LeftOut) != 1 || pv.LeftOut[0] != docsKBDrop {
+		t.Fatalf("preview %+v; the spawn's config holds %v", pv, mcp)
+	}
+}

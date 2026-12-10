@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,6 +72,20 @@ func TestComposePrecedence(t *testing.T) {
 		}
 		if in[0].Name != "grafana" || len(in) != 2 {
 			t.Fatalf("the caller's drops were modified: %+v", in)
+		}
+	})
+
+	t.Run("a host server, token entries and an image server of one name: one row", func(t *testing.T) {
+		host := map[string]any{"playwright": map[string]any{"command": "host-playwright"}}
+		a := EntryServer{Server: "playwright", Entry: "pw-a", Command: "mcp-pw", Args: []string{"pw-a", "--", "mcp-pw"}}
+		b := EntryServer{Server: "playwright", Entry: "pw-b", Command: "mcp-pw", Args: []string{"pw-b", "--", "mcp-pw"}}
+		got, drops := ComposeSessionMCP(host, image, nil, nil, []EntryServer{a, b}, "agentbox-env")
+		want := []Drop{{Kind: "mcp", Name: "playwright", Reason: "replaced by the image's playwright"}}
+		if !reflect.DeepEqual(drops, want) {
+			t.Fatalf("drops = %+v", drops)
+		}
+		if got["playwright"].(map[string]any)["command"] != "playwright-mcp" {
+			t.Fatalf("playwright = %v", got["playwright"])
 		}
 	})
 
@@ -632,5 +647,101 @@ func TestSessionMCPFromGrantUsesItsBundle(t *testing.T) {
 	}
 	if fresh, err := p.SessionMCP(nil, true, nil, []EntryServer{grafanaServer()}, nil); err != nil || fresh.Key == g.Hash+"-u" {
 		t.Fatalf("without a grant the new source was not built: key %q, %v", fresh.Key, err)
+	}
+}
+
+// A bundle with two skill folders, user servers a and b and the image's
+// playwright: the host's own setup, as the Library page counts it.
+func TestHostCounts(t *testing.T) {
+	user := `{"mcpServers":{"a":{"url":"https://a.example.com/"},"b":{"url":"https://b.example.com/"}}}`
+	m, _, _ := urlServersManager(t, user, imageFacts(`{"mcpServers":{"playwright":{"command":"playwright-mcp"}}}`))
+	for _, n := range []string{"one", "two"} {
+		dir := filepath.Join(m.opts.Source, "skills", n)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+n+"\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := NewProvider(m)
+	if s, mcp, ok := p.HostCounts(); ok || s != 0 || mcp != 0 {
+		t.Fatalf("no bundle yet: %d %d %v", s, mcp, ok)
+	}
+	if _, err := m.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if s, mcp, ok := p.HostCounts(); !ok || s != 2 || mcp != 2 {
+		t.Fatalf("HostCounts = %d, %d, %v; want 2, 2, true", s, mcp, ok)
+	}
+	if !p.HostHasSkill("one") || p.HostHasSkill("three") || p.HostHasSkill("../one") || p.HostHasSkill("") {
+		t.Fatal("HostHasSkill")
+	}
+}
+
+func libURL(name, host string) LibServer {
+	return LibServer{Name: name, Entry: name, Server: map[string]any{"type": "http", "url": "https://" + host + "/mcp"}}
+}
+
+func libStdio(name, probe string) LibServer {
+	return LibServer{Name: name, Entry: name, Probe: probe,
+		Server: map[string]any{"type": "stdio", "command": EntryLauncher, "args": []string{"tok", "--", probe}}}
+}
+
+// The preview composes what SessionMCPLib composes, from the last bundle and
+// the host file, and never builds or probes.
+func TestPreviewLibraryMCPNeverProbes(t *testing.T) {
+	user := `{"mcpServers":{"u-remote":{"url":"https://u.example.com/"}}}`
+	m, probe, _ := urlServersManager(t, user, imageFacts(`{"mcpServers":{"img":{"url":"https://img.example.net/"}}}`))
+	p := NewProvider(m)
+	refuse := reachRefusing("docs.example.com")
+	lib := []LibServer{libURL("docs", "docs.example.com"), libURL("wiki", "wiki.example.com"), libStdio("sen", "sentry-mcp")}
+
+	loaded, drops := p.PreviewLibraryMCP(true, nil, lib, refuse)
+	if !reflect.DeepEqual(loaded, []string{"wiki", "sen"}) || probe.probes != 0 {
+		t.Fatalf("before Ensure: loaded %v drops %+v probes %d", loaded, drops, probe.probes)
+	}
+	var coded []Drop
+	for _, d := range drops {
+		if d.Code != "" {
+			coded = append(coded, d)
+		}
+	}
+	if len(coded) != 1 || coded[0].Name != "docs" || coded[0].Code != "not_allowed" || coded[0].Host != "docs.example.com" || !coded[0].Allowable {
+		t.Fatalf("coded drops = %+v", coded)
+	}
+
+	// The probe of an Ensure that does not resolve sentry-mcp: the same
+	// composition SessionMCPLib makes leaves it out, coded image.
+	probe.facts.Resolves = map[string]bool{"agentbox-env": true, "mcp-wiki": true}
+	m.opts.EntryCommands = []string{"agentbox-env", "sentry-mcp", "mcp-wiki"}
+	if _, err := m.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	probes := probe.probes
+	loaded, drops = p.PreviewLibraryMCP(true, nil, lib, refuse)
+	if !reflect.DeepEqual(loaded, []string{"wiki"}) || probe.probes != probes {
+		t.Fatalf("after Ensure: loaded %v drops %+v probes %d (was %d)", loaded, drops, probe.probes, probes)
+	}
+	if !slices.Contains(drops, Drop{Kind: "mcp", Name: "sen", Code: CodeImage, Reason: ReasonNotInBox}) {
+		t.Fatalf("drops = %+v", drops)
+	}
+	sm, err := p.SessionMCPLib(nil, true, nil, nil, lib, refuse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sm.Drops, drops) || strings.Contains(string(sm.Doc), `"sen"`) || !strings.Contains(string(sm.Doc), `"wiki"`) {
+		t.Fatalf("session disagrees: %+v\n%s", sm.Drops, sm.Doc)
+	}
+
+	// A token entry of the Library server's name replaces it: not loaded, and
+	// no coded row (the replacement is one uncoded line).
+	e := EntryServer{Server: "wiki", Entry: "wiki-tok", Command: "mcp-wiki", Args: []string{"wiki-tok", "--", "mcp-wiki"}}
+	loaded, drops = p.PreviewLibraryMCP(true, []EntryServer{e}, lib[:2], nil)
+	if !reflect.DeepEqual(loaded, []string{"docs"}) {
+		t.Fatalf("loaded %v drops %+v", loaded, drops)
+	}
+	if got, want := previewNames(drops), []string{"wiki"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("drops = %+v", drops)
 	}
 }

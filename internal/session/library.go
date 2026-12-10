@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
@@ -410,4 +411,97 @@ func (m *Manager) endLibrary(boxName, id string) {
 	if h != nil && boxName != "" {
 		h.Sessions().End(boxName, id)
 	}
+}
+
+// LibraryPreview is what a project's next boxed session would do with its
+// Library picks: the entries it would load, by name, and the coded drops (the
+// reasons the user can act on) for those it would leave out. An entry replaced
+// by a token entry's or the image's server of its name is neither: that row is
+// uncoded and shows nowhere in New session.
+type LibraryPreview struct {
+	MCP, Skills []string
+	LeftOut     []bundle.Drop
+}
+
+// LibraryPreviewer is what the preview reads of the bundle provider: it never
+// builds or probes.
+type LibraryPreviewer interface {
+	PreviewLibraryMCP(includeUser bool, entries []bundle.EntryServer, lib []bundle.LibServer, reach bundle.Reach) (loaded []string, drops []bundle.Drop)
+	// HostHasSkill: the user's own skills folder carries a skill of this name.
+	HostHasSkill(name string) bool
+}
+
+// PreviewLibrary is what libraryPlan decides for a session of bin, account acct
+// and bindings bs with these picks, for a box that can show the session's
+// Library folder, without writing or probing anything (design section 6.3). It
+// resolves the picks as the spawn does, composes the servers as boxMCP and the
+// spawn do (token entries, the image's, a bound box's reach check, the programs
+// the last bundle's probe found), and leaves a skill out when the host's own
+// copy wins for an inheriting account. Left out for a box that was started
+// without the Library mount, for a bundle that fails to build and for a skill
+// whose copy fails its check are known only to the spawn. src is nil with the
+// bundle off. Only coded drops are in LeftOut; a Library server's drops come
+// from its own name, never the user's other servers'.
+func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct account.Resolved, bs config.Bindings, picks []config.LibraryPick) (LibraryPreview, error) {
+	var out LibraryPreview
+	takes := takesMCPConfig(bin)
+	layout, _ := bundle.LayoutFor(bin)
+	if lib == nil || len(picks) == 0 || (!takes && layout.LibraryFlags == nil) {
+		return out, nil
+	}
+	includeUser := acct.IsDefault || acct.InheritPersonal
+	set := lib.Resolve(picks, bs, boxEntryLauncher)
+	left := slices.Clone(set.Drops)
+	for _, sk := range set.Skills {
+		switch {
+		case layout.LibraryFlags == nil:
+			left = append(left, library.NotInBox(library.KindSkill, sk.Name))
+		case includeUser && src != nil && src.HostHasSkill(sk.Name):
+			left = append(left, library.HostSkillClash(sk.Name))
+		default:
+			out.Skills = append(out.Skills, sk.Name)
+		}
+	}
+	if len(set.MCP) > 0 {
+		var loaded []string
+		var drops []bundle.Drop
+		if takes {
+			entries, _ := tokenServers(bs, nil)
+			var reach bundle.Reach
+			if bs.Any() {
+				reach = mcpReach(bs)
+			}
+			if src != nil {
+				loaded, drops = src.PreviewLibraryMCP(includeUser, entries, set.MCP, reach)
+			} else {
+				servers, d := bundle.ComposeWithLibrary(nil, nil, nil, nil, entries, set.MCP, boxEntryLauncher)
+				if reach != nil {
+					var refused []bundle.Drop
+					servers, refused = bundle.LeaveOut(servers, reach)
+					d = append(d, refused...)
+				}
+				loaded, drops = bundle.LibraryLoaded(servers, set.MCP), d
+			}
+		}
+		for _, s := range set.MCP {
+			switch {
+			case !takes:
+				left = append(left, library.NotInBox(library.KindMCP, s.Name))
+			case slices.Contains(loaded, s.Name):
+				out.MCP = append(out.MCP, s.Name)
+			default:
+				for _, d := range drops {
+					if d.Kind == string(library.KindMCP) && d.Name == s.Name && d.Code != "" {
+						left = append(left, d)
+					}
+				}
+			}
+		}
+	}
+	for _, d := range left {
+		if d.Code != "" {
+			out.LeftOut = append(out.LeftOut, d)
+		}
+	}
+	return out, nil
 }

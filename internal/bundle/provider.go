@@ -148,3 +148,35 @@ func validImportBox(p string) bool {
 // boxHome mirrors the box package's home path. Duplicated rather than imported
 // as a constant so the dependency stays one-way.
 const boxHome = "/home/agent"
+
+// HostCounts is how much of the user's own setup the last bundle carries: the
+// skill folders under its skills/ and the servers in its mcp.json that the
+// image does not declare itself (the merged file holds both). ok is false with
+// no bundle yet, or when its files cannot be read. It never builds or probes.
+func (p *Provider) HostCounts() (skills, mcp int, ok bool) {
+	dir := p.m.lastDir()
+	if dir == "" {
+		return 0, 0, false
+	}
+	merged, err := readServers(filepath.Join(dir, mcpName))
+	if err != nil {
+		return 0, 0, false
+	}
+	image, err := readServers(filepath.Join(dir, imageMCPName))
+	if err != nil {
+		return 0, 0, false
+	}
+	for n := range merged {
+		if _, own := image[n]; !own {
+			mcp++
+		}
+	}
+	if ents, err := os.ReadDir(filepath.Join(dir, "skills")); err == nil {
+		for _, e := range ents {
+			if e.IsDir() {
+				skills++
+			}
+		}
+	}
+	return skills, mcp, true
+}

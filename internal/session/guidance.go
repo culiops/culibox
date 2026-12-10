@@ -219,6 +219,9 @@ func libraryGuidance(mcp, skills []string) string {
 	return "From the CuliBox library for this project: " + strings.Join(parts, "; ") + ". " + libraryAsk
 }
 
+// validLibraryNames is names without the ones that break the entry-name rule
+// (library.ValidName), in order: only a name CuliBox itself accepted may be
+// written into the system prompt.
 func validLibraryNames(names []string) []string {
 	var out []string
 	for _, n := range names {

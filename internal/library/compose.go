@@ -167,12 +167,13 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 }
 
 // tokenProvides reports whether, for every mapping, the token declares at least
-// one of the variables the mapping can read (secret env names or config_env
-// names; never values).
+// one of the variables the mapping can read: the name the server wants itself
+// (the launch script keeps it when set) or one of From (secret env names or
+// config_env names; never values).
 func tokenProvides(t config.StaticToken, vars []VarMap) bool {
 	for _, m := range vars {
 		ok := false
-		for _, f := range m.From {
+		for _, f := range append([]string{m.Want}, m.From...) {
 			if _, has := t.ConfigEnv[f]; has || slices.Contains(t.Env, f) {
 				ok = true
 				break

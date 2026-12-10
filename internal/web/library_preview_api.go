@@ -1,0 +1,93 @@
+package web
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/session"
+)
+
+// profileLibraryRoute splits <profile>/library. A profile name has no "/", so
+// it cannot be mistaken for one.
+func profileLibraryRoute(p string) (profile string, ok bool) {
+	profile, found := strings.CutSuffix(p, "/library")
+	return profile, found && profile != "" && !strings.Contains(profile, "/")
+}
+
+// libraryLeftOutView is one Library entry a session would leave out. It is
+// built field by field from the drop: never the drop itself (its reason text is
+// for the session line) and never a url.
+type libraryLeftOutView struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Code      string `json:"code"`
+	Host      string `json:"host,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	Allowable bool   `json:"allowable,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+}
+
+// libraryPreviewView is the reply of GET /api/profiles/{name}/library.
+type libraryPreviewView struct {
+	MCP     []string             `json:"mcp"`
+	Skills  []string             `json:"skills"`
+	LeftOut []libraryLeftOutView `json:"left_out"`
+}
+
+// handleProfileLibrary is GET /api/profiles/{name}/library?account=<account>:
+// what a box session of the saved project would do with its Library entries:
+// the servers and skills that load, and the coded reasons for those left out
+// (design section 6.3). It answers what a Box start of the project would do,
+// the same question as the MCP left-out preview, and never probes or writes.
+// Empty lists when no previewer is wired. The account defaults to the
+// project's own. An error never echoes its text. Same auth and CSRF guard as
+// every profile route.
+func (s *Server) handleProfileLibrary(w http.ResponseWriter, r *http.Request, profile string) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	p, ok := s.Profiles.Get(profile)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "no such profile")
+		return
+	}
+	name := r.URL.Query().Get("account")
+	if name == "" {
+		name = p.Account
+	}
+	acct, err := s.Profiles.resolveAccount(name)
+	if errors.Is(err, account.ErrUnknown) {
+		writeErr(w, http.StatusBadRequest, "unknown account")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not resolve the account")
+		return
+	}
+	var pv session.LibraryPreview
+	if s.LibraryPreview != nil {
+		if pv, err = s.LibraryPreview(profile, acct, p); err != nil {
+			writeErr(w, http.StatusInternalServerError, "could not read the library")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, newLibraryPreviewView(pv))
+}
+
+func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
+	out := libraryPreviewView{MCP: []string{}, Skills: []string{}, LeftOut: []libraryLeftOutView{}}
+	out.MCP = append(out.MCP, pv.MCP...)
+	out.Skills = append(out.Skills, pv.Skills...)
+	for _, d := range pv.LeftOut {
+		if d.Code == "" {
+			continue
+		}
+		out.LeftOut = append(out.LeftOut, libraryLeftOutView{Name: d.Name, Kind: d.Kind, Code: d.Code,
+			Host: d.Host, Port: d.Port, Allowable: d.Allowable, Provider: d.Provider})
+	}
+	return out
+}

@@ -85,6 +85,10 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		s.handleMCPLeftOut(w, r, base)
 		return
 	}
+	if base, ok := profileLibraryRoute(name); ok {
+		s.handleProfileLibrary(w, r, base)
+		return
+	}
 	if name == "" {
 		writeErr(w, http.StatusBadRequest, "name required")
 		return

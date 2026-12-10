@@ -436,6 +436,43 @@ func TestSpawnLibrarySkillsLeftOutWhenTheBundleFailed(t *testing.T) {
 	}
 }
 
+// When the session's folder cannot be written (here a non-empty folder is
+// already where it would be placed), the session starts as it would with no
+// Library: its flags are the no-Library ones, nothing is left behind, each entry
+// is "not available in this box", and the start note names none of them.
+func TestSpawnLibraryFolderWriteFailureFallsBack(t *testing.T) {
+	picks := []config.LibraryPick{pick("mcp", "docs-kb"), pick("skill", "tf-review")}
+	base := libManager(t, "claude", account.DefaultResolved(""), libBundles(), nil)
+	base.spawn(t, "hello")
+
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), picks)
+	r.addSkill(t, "tf-review")
+	if _, err := r.lib.sessions.BoxMount(libBoxName); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(r.folder("plain-1"), "in-the-way")
+	if err := os.MkdirAll(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := r.spawn(t, "hello")
+	if !slices.Equal(r.boxes.lastArgv, base.boxes.lastArgv) {
+		t.Fatalf("argv = %q\nwant %q", r.boxes.lastArgv, base.boxes.lastArgv)
+	}
+	if want := []bundle.Drop{notInThisBox("mcp", "docs-kb"), notInThisBox("skill", "tf-review")}; !slices.Equal(s.BundleDrops, want) {
+		t.Fatalf("drops = %+v\nwant %+v", s.BundleDrops, want)
+	}
+	note := argAfter(r.boxes.lastArgv, "--append-system-prompt")
+	if note != libraryAsk || strings.Contains(note, "docs-kb") || strings.Contains(note, "tf-review") {
+		t.Fatalf("the start note names an entry that did not load: %q", note)
+	}
+	if got := r.boxFolderEntries(t); !slices.Equal(got, []string{"plain-1"}) {
+		t.Fatalf("the box's folder holds %q: a temporary folder was left behind", got)
+	}
+	if _, err := os.Stat(blocker); err != nil {
+		t.Fatalf("the folder that was in the way was touched: %v", err)
+	}
+}
+
 // The mounts are the box's: every boxed spawn asks for the Library mount,
 // a shell's and an agent's, with picks or without.
 func TestSpawnEveryBoxAsksTheLibraryMount(t *testing.T) {

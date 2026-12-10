@@ -1,0 +1,115 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/session"
+)
+
+// libraryPreviewServer has a project "lib" on account "own" that names two
+// Library picks, and a previewer that records its arguments and answers pv.
+func libraryPreviewServer(t *testing.T, pv session.LibraryPreview, calls *[]string) *Server {
+	t.Helper()
+	pm := NewProfileManager([]config.AgentConfig{
+		{Name: "lib", Bin: "claude", Runtime: config.RuntimeBox, Account: "own",
+			Library: []config.LibraryPick{{Kind: "mcp", Name: "grafana"}, {Kind: "skill", Name: "pre-flight"}}},
+	}, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	pm.SetAccounts(fakeAccountsWeb{
+		"inherit": {Account: account.Account{Name: "inherit", Provider: account.ProviderClaude, InheritPersonal: true}},
+		"own":     {Account: account.Account{Name: "own", Provider: account.ProviderClaude}},
+	})
+	return &Server{AllowedHosts: []string{"example.com"}, API: &API{Sessions: &mockSvc{}}, Terminal: http.NotFoundHandler(), Profiles: pm,
+		LibraryPreview: func(name string, acct account.Resolved, p config.AgentConfig) (session.LibraryPreview, error) {
+			*calls = append(*calls, name+"|"+acct.Name+"|"+p.Library[0].Name)
+			return pv, nil
+		}}
+}
+
+func TestProfileLibraryPreview(t *testing.T) {
+	t.Run("shape", func(t *testing.T) {
+		secret := "secret https://x/mcp?token=S3CRET"
+		pv := session.LibraryPreview{MCP: []string{"grafana"}, Skills: []string{"pre-flight"}, LeftOut: []bundle.Drop{
+			{Kind: "mcp", Name: "docs-kb", Reason: secret, Host: "docs.example.com", Port: 443, Code: "not_allowed", Allowable: true},
+			{Kind: "mcp", Name: "sentry", Reason: secret, Code: "credential", Provider: "Sentry"},
+			{Kind: "skill", Name: "tf-review", Reason: secret, Code: "host_skill"},
+			{Kind: "mcp", Name: "uncoded", Reason: "replaced by token entry x"},
+		}}
+		var calls []string
+		s := libraryPreviewServer(t, pv, &calls)
+		rec := mcpLeftOutGet(s, "lib/library")
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "S3CRET") {
+			t.Fatalf("status %d body %q", rec.Code, rec.Body)
+		}
+		want := `{"mcp":["grafana"],"skills":["pre-flight"],"left_out":[` +
+			`{"name":"docs-kb","kind":"mcp","code":"not_allowed","host":"docs.example.com","port":443,"allowable":true},` +
+			`{"name":"sentry","kind":"mcp","code":"credential","provider":"Sentry"},` +
+			`{"name":"tf-review","kind":"skill","code":"host_skill"}]}`
+		if got := strings.TrimSpace(rec.Body.String()); got != want {
+			t.Fatalf("body\n%s\nwant\n%s", got, want)
+		}
+		if len(calls) != 1 || calls[0] != "lib|own|grafana" {
+			t.Fatalf("the previewer was called with %q; want the project's own account and picks", calls)
+		}
+	})
+	t.Run("the account asked for wins", func(t *testing.T) {
+		var calls []string
+		s := libraryPreviewServer(t, session.LibraryPreview{}, &calls)
+		if rec := mcpLeftOutGet(s, "lib/library?account=inherit"); rec.Code != http.StatusOK || len(calls) != 1 || calls[0] != "lib|inherit|grafana" {
+			t.Fatalf("status %d calls %q", rec.Code, calls)
+		}
+	})
+	t.Run("nothing to say is empty lists, not null", func(t *testing.T) {
+		var calls []string
+		s := libraryPreviewServer(t, session.LibraryPreview{}, &calls)
+		var doc map[string]json.RawMessage
+		rec := mcpLeftOutGet(s, "lib/library")
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil ||
+			string(doc["mcp"]) != "[]" || string(doc["skills"]) != "[]" || string(doc["left_out"]) != "[]" {
+			t.Fatalf("body %q: %v", rec.Body, err)
+		}
+	})
+	t.Run("no previewer wired", func(t *testing.T) {
+		s := mcpLeftOutAPI(t, nil)
+		rec := mcpLeftOutGet(s, "p/library")
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"mcp":[],"skills":[],"left_out":[]}` {
+			t.Fatalf("status %d body %q", rec.Code, rec.Body)
+		}
+	})
+	t.Run("unknown project", func(t *testing.T) {
+		s := mcpLeftOutAPI(t, nil)
+		if rec := mcpLeftOutGet(s, "nosuch/library"); rec.Code != http.StatusNotFound {
+			t.Fatalf("status %d", rec.Code)
+		}
+	})
+	t.Run("unknown account", func(t *testing.T) {
+		var calls []string
+		s := libraryPreviewServer(t, session.LibraryPreview{}, &calls)
+		rec := mcpLeftOutGet(s, "lib/library?account=nosuch")
+		if rec.Code != http.StatusBadRequest || len(calls) != 0 {
+			t.Fatalf("status %d calls %q", rec.Code, calls)
+		}
+	})
+	t.Run("only GET", func(t *testing.T) {
+		s := mcpLeftOutAPI(t, nil)
+		rec := httptest.NewRecorder()
+		s.handleProfile(rec, httptest.NewRequest("POST", "/api/profiles/p/library", strings.NewReader("{}")))
+		if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodGet {
+			t.Fatalf("status %d allow %q", rec.Code, rec.Header().Get("Allow"))
+		}
+	})
+	t.Run("a project named library is still a project", func(t *testing.T) {
+		if _, ok := profileLibraryRoute("library"); ok {
+			t.Fatal("library alone is a project name")
+		}
+		if _, ok := profileLibraryRoute("a/b/library"); ok {
+			t.Fatal("a path with a slash in the name is not the route")
+		}
+	})
+}
