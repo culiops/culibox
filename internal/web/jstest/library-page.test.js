@@ -1012,3 +1012,70 @@ test("step 1 opens nothing and touches nothing when another dialog is already op
   assert.strictEqual(p.box.asks.length, 0, "no dialog was asked for");
   assert.deepStrictEqual(p.box.apiCalls, []);
 });
+
+// A partial add (R16) and every removal refusal.
+const withBody = (err, body) => Object.assign(err, { body });
+
+test("a partial add (the error carries added) reloads the list before the words, and goes back to step 1: the same check is not offered again", async () => {
+  const words = "pre-flight could not be saved. 1 of 2 skills was added.";
+  const err = withBody(refusal(words, "store_failed", 500), { error: words, code: "store_failed", added: [{ kind: "skill", name: "incident-notes" }] });
+  const L = libApi({ "POST /api/library/check": CHECK_MANY, "POST /api/library/add": err });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  answer(await asks(p, 2), "confirm");
+  const again = await asks(p, 3);
+  assert.deepStrictEqual(L.calls.map((c) => c.slice(0, 2)), [["/api/library/check", "POST"], ["/api/library/add", "POST"], ["/api/library", "GET"]], "the list was read again, in this order");
+  assert.strictEqual(again.opts.title, "Add from somewhere else", "step 1, not step 2 of the spent check");
+  assert.strictEqual(again.opts.value, "https://github.com/o/r");
+  const kids = again.input.parent.children;
+  assert.strictEqual(kids[kids.indexOf(again.input) + 1].className, "lib-help err");
+  assert.strictEqual(kids[kids.indexOf(again.input) + 1].textContent, words);
+  assert.strictEqual(p.body.children.length, 3, "the page was painted from the reload");
+  answer(again, "cancel");
+  await flow;
+});
+
+test("a partial add of an MCP name error also reloads and goes back to step 1 (a name word never reopens a spent check)", async () => {
+  const err = withBody(refusal("Saved in part.", "name_taken", 409), { added: [{ kind: "mcp", name: "x" }] });
+  const L = libApi({ "POST /api/library/check": CHECK_MCP, "POST /api/library/add": err });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://mcp.example-kb.com/mcp");
+  answer(await asks(p, 2), "confirm", "docs-kb");
+  const again = await asks(p, 3);
+  assert.strictEqual(again.opts.title, "Add from somewhere else");
+  assert.ok(L.calls.some((c) => c[0] === "/api/library" && c[1] === "GET"));
+  answer(again, "cancel");
+  await flow;
+});
+
+test("an add error with an empty or absent added list does not reload", async () => {
+  for (const body of [{ added: [] }, {}, null]) {
+    const L = libApi({ "POST /api/library/check": CHECK_SKILL, "POST /api/library/add": withBody(refusal("No.", "too_many", 400), body) });
+    const p = page({ api: L.api });
+    const flow = p.lex("libpAddStart")();
+    answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+    answer(await asks(p, 2), "confirm");
+    answer(await asks(p, 3), "cancel");
+    await flow;
+    assert.deepStrictEqual(L.calls.map((c) => c[0]), ["/api/library/check", "/api/library/add"]);
+  }
+});
+
+test("every removal refusal shows the server's own words in #library-err and does not reload (library_in_config, project_not_saved, library_newer)", async () => {
+  for (const [code, words] of [
+    ["library_in_config", "infra-prod and culipulse are set in config.json and use this. Remove them there first."],
+    ["project_not_saved", "infra-prod could not be saved without this entry. Nothing was removed."],
+    ["library_newer", "The library was written by a newer CuliBox."],
+  ]) {
+    const err = withBody(refusal(words, code, 409), { error: words, code, projects: ["infra-prod"] });
+    const L = libApi({ "DELETE /api/library/entries/skill/terraform-review": err });
+    const p = page({ api: L.api });
+    const flow = p.lex("libpRemove")({ name: "terraform-review", kind: "skill", on_in: ["infra-prod"] });
+    answer(await asks(p, 1), "confirm");
+    await flow;
+    assert.strictEqual(p.err.textContent, words, code);
+    assert.deepStrictEqual(L.calls.map((c) => c[1]), ["DELETE"], code + ": no reload");
+  }
+});

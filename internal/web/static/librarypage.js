@@ -346,6 +346,16 @@ function libpSkillRows(kvs, sk, view) {
 // name can differ from its repository folder), then the path within the skill folder.
 const libpCheckFile = (sk, file) => sk.name + "/" + file;
 
+// libpPartial: an add error that carries "added": some entries did go in before it failed (the answer's own status and code, R16).
+const libpPartial = (e) => !!(e && e.body && Array.isArray(e.body.added) && e.body.added.length);
+
+// libpAddFailed: what an add error leads to: back to step 1 with the server's words. After a partial add the list is read again first
+// (what went in is on the page), and the check is gone on the server, so the same check is not offered again.
+async function libpAddFailed(e) {
+  if (libpPartial(e)) await loadLibrary();
+  return { again: e.message };
+}
+
 // libpSkillStep: step 2 for a repository of skills. A View closes the dialog, shows the files, and asks again with the ticks kept.
 // -> "cancel" | "added" | {again: words} (back to step 1 with these words)
 async function libpSkillStep(res) {
@@ -414,7 +424,7 @@ async function libpSkillStep(res) {
     try {
       await api("/api/library/add", libpPost({ check: res.check, skills: skills.filter((s) => ticked.has(s.name)).map((s) => s.name) }));
     } catch (e) {
-      return { again: e.message };
+      return libpAddFailed(e);
     }
     return "added";
   }
@@ -445,8 +455,8 @@ async function libpMcpStep(res) {
     try {
       await api("/api/library/add", libpPost({ check: res.check, name }));
     } catch (e) {
-      if (e.code === "name_taken" || e.code === "name_reserved" || e.code === "bad_name") { note = e.message; continue; }
-      return { again: e.message };
+      if (!libpPartial(e) && (e.code === "name_taken" || e.code === "name_reserved" || e.code === "bad_name")) { note = e.message; continue; }
+      return libpAddFailed(e);
     }
     return "added";
   }
