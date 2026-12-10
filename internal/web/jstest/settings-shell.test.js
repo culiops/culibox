@@ -551,7 +551,7 @@ test("the first sentence of the accounts hint is the lead", () => {
 });
 
 // Library tab, design 2026-12-10 §5: ten pages now (the nine, and Library), and ten slots.
-test("each of the nine pages starts with one empty .set-head slot", () => {
+test("each of the ten pages (HEAD_PAGES, Library included) starts with one empty .set-head slot", () => {
   for (const id of HEAD_PAGES) {
     const m = new RegExp('<div class="dbd pad" id="' + id + '"[^>]*>\\s*<div class="set-head"></div>').exec(HTML);
     assert.ok(m, "#" + id + " has the slot as its first child, empty (the phone's DOM carries nothing the head would draw)");

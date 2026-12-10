@@ -3597,6 +3597,28 @@
   #ask-modal.wide { width: 500px; max-width: calc(100vw - 40px); }
   /* End session (opts.cls "end"): the frame's 480px card. */
   #ask-modal.end { width: 480px; max-width: calc(100vw - 40px); }
+  /* Library add dialogs (D2a, D2b, librarypage.js). Step 1 is the 500px .wide card with a muted help line under the input (the server's
+     words replace it in the red tone); step 2 (opts.cls "lib-check") is 560px: the where line in mono, then the rows in a 110px label
+     grid (amber for what asks for attention, View as a link beside the value), and for several skills a tick per skill with its own rows.
+     A file view (opts.cls "lib-file", an info card with one Back button) is 720px; the files scroll inside #ask-extra. These follow
+     #ask-modal.wide and .info so their widths win. */
+  #ask-modal .lib-help { margin: 6px 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #ask-modal .lib-help.err { color: var(--red); }
+  #ask-modal.lib-check { width: 560px; max-width: calc(100vw - 40px); }
+  #ask-modal .lib-where { margin: 0; padding: 0 0 var(--sp-3); font-family: var(--font-mono); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--fg); overflow-wrap: anywhere; }
+  #ask-modal .lib-kvs { padding: var(--sp-3) 0; border-top: 1px solid var(--line); row-gap: var(--sp-2); grid-template-columns: 110px minmax(0, 1fr); }
+  #ask-modal .lib-kvs .lib-warn { color: var(--amber); }
+  #ask-modal .lib-kvs .link { font: inherit; margin-left: 6px; }
+  #ask-modal .lib-skill { padding-top: var(--sp-3); border-top: 1px solid var(--line); }
+  #ask-modal .lib-skill .lib-kvs { padding: var(--sp-2) 0 0 22px; border-top: 0; }
+  #ask-modal .lib-skill .pfv-check { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+  #ask-modal .lib-skill .pfv-check input { margin: 0; accent-color: var(--accent); }
+  #ask-modal .lib-skill .pfv-check-d { flex: 1 0 100%; padding-left: 22px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #ask-modal.lib-file { width: 720px; max-width: calc(100vw - 40px); }
+  #ask-modal.lib-file #ask-extra { min-height: 0; overflow-y: auto; }
+  #ask-modal .lib-file-path { margin: var(--sp-3) 0 var(--sp-1); font-family: var(--font-mono); font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
+  #ask-modal .lib-file-path:first-child { margin-top: 0; }
+  #ask-modal .lib-file-text { margin: 0; padding: var(--sp-3); background: var(--bg); border-radius: var(--r-ctl); font: var(--t-sm)/var(--lh-sm) var(--font-mono); white-space: pre; overflow-x: auto; }
   /* Keyboard shortcuts (opts.cls "keys", F29, frame M5.3): the 880px card of two columns of key chips. It comes after
      #ask-modal.info's 560px so it wins. A footless ask has no footer to keep on screen, so on a short window the
      list scrolls (the dialog's own 88vh cap bounds .dlg-body, which clips). Labels are --t-md sans; the chips are the

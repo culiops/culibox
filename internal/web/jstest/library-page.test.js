@@ -39,8 +39,28 @@ function page(over) {
   doc.createTextNode = (t) => new Text(t);
   const byId = {};
   for (const id of ["library-body", "library-err"]) { const n = doc.createElement("div"); n.id = id; byId[id] = n; }
+  // The ask dialog (shell.js askDialog) as far as the Library's flows touch it: #ask-modal (open, close), #ask-input inside
+  // #ask-extra's sibling box, #ask-ok, and the page head's Add button. Each askDialog call is recorded in box.asks with the
+  // promise's resolver; a test answers it with answer(ask, outcome, value).
+  const modal = doc.createElement("dialog");
+  modal.id = "ask-modal"; modal.open = false; byId["ask-modal"] = modal;
+  const askBody = doc.createElement("div");
+  const askInput = doc.createElement("input"); askInput.id = "ask-input"; askBody.appendChild(askInput); byId["ask-input"] = askInput;
+  const askOk = doc.createElement("button"); askOk.id = "ask-ok"; byId["ask-ok"] = askOk;
+  const addBtn = doc.createElement("button"); addBtn.id = "set-act-library"; addBtn.textContent = "Add from somewhere else…"; byId["set-act-library"] = addBtn;
   doc.getElementById = (id) => byId[id] || null;
+  let current = null;
+  modal.close = (v) => { if (current) { const c = current; current = null; modal.open = false; c.resolve({ outcome: v === "confirm" ? "confirm" : "cancel", value: askInput.value }); } };
   const box = Object.assign({
+    asks: [], fetches: [], pendings: [],
+    askDialog: (opts) => new Promise((resolve) => {
+      askInput.value = opts.input ? (opts.value || "") : ""; askInput.oninput = null; askOk.disabled = false; askOk.textContent = opts.confirmLabel || "OK";
+      modal.open = true;
+      const a = { opts, resolve, input: askInput, ok: askOk };
+      current = a; box.asks.push(a);
+    }),
+    withPending: (el, label, fn) => { box.pendings.push({ el, label }); return fn(); },
+    fetch: async (url, init) => { box.fetches.push([url, init]); return { ok: true, status: 200, text: async () => "file text of " + url, json: async () => ({}) }; },
     document: doc, console, Promise, Number, Array, String, Object, Math, JSON,
     apiCalls: [], pending: [],
     api: async (p) => { box.apiCalls.push(p); return VIEW; },
@@ -49,7 +69,7 @@ function page(over) {
   box.globalThis = box;
   const ctx = vm.createContext(box);
   for (const f of ["accessmodel.js", "librarymodel.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
-  return { box, doc, body: byId["library-body"], err: byId["library-err"], lex: (name) => vm.runInContext(name, ctx) };
+  return { box, doc, byId, modal, body: byId["library-body"], err: byId["library-err"], lex: (name) => vm.runInContext(name, ctx) };
 }
 
 const classes = (n) => n.className.split(/\s+/).filter(Boolean);
@@ -179,12 +199,6 @@ test("the buttons are named for their row, View is ghost and Remove… is the da
   // The action cell is .ctab-act > .ent-act.
   assert.deepStrictEqual(classes(skills[1].act), ["ctab-act"]);
   assert.deepStrictEqual(classes(skills[1].act.children[0]), ["ent-act"]);
-});
-
-test("the stubs for the add, view and remove flows exist (Task 19 fills them) and do nothing", () => {
-  const p = page();
-  for (const f of ["libpAddStart", "libpView", "libpRemove"]) assert.strictEqual(typeof p.lex(f), "function", f);
-  assert.doesNotThrow(() => { p.lex("libpAddStart")(); p.lex("libpView")({ name: "x" }); p.lex("libpRemove")({ name: "x" }); });
 });
 
 test("the foot line is drawn only when the host is present, and says 1 skill / 1 MCP server in the singular", async () => {
@@ -356,7 +370,7 @@ test("desktop.css: Library sits second in the nav, after the project list and be
   assert.strictEqual(decls(DESK, P + ' > #settings-tabs .t[data-tab="library"]').get("order"), "2");
 });
 
-test("desktop.css: every table-skin rule of Credentials that the Library's DOM uses names #library too, with the same declarations", () => {
+test("desktop.css: every table-skin rule of Credentials that the Library's DOM uses has #library in its selector list", () => {
   const D = P + " :is(#creds, #cred-drawer) ";
   const used = [
     ".ctab-sec", ".sec-h", ".ctab-sec > .sec-h", ".ctab-sec > .sec-h > h2", ".sec-h .ui-icon", ".ctab td", ".ctab th:first-child", ".ctab td:first-child",
@@ -369,7 +383,7 @@ test("desktop.css: every table-skin rule of Credentials that the Library's DOM u
     const r = rules.find((x) => x.selectors.includes(D + suffix));
     assert.ok(r, "the Credentials rule for " + suffix);
     assert.ok(r.selectors.includes(P + " #library " + suffix), "#library is in the selector list of " + suffix);
-    // Same specificity as the Credentials selector: one id (#library) in place of the :is() (an id), nothing added.
+    // The list holds the Credentials selector and the #library one at least.
     assert.ok(r.selectors.length >= 2);
   }
   // Credentials' own widths are not borrowed: the Library has its own.
@@ -416,4 +430,518 @@ test("the page keeps no hand-written word of a model cell: it draws what libRows
   await p.lex("loadLibrary")();
   const rows = p.body.querySelectorAll("tbody.crow").map((tb) => tb.children[0].children.slice(0, 4).map((td) => td.textContent));
   assert.deepStrictEqual(rows, [["mcp-x", "F", "V", "O"], ["skill-x", "F", "V", "O"]]);
+});
+
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Task 19: the add, view and remove dialogs (mocks D2a, D2b).
+
+const CHECK_SKILL = {
+  check: "c1", kind: "skill", where: "github.com/example-org/agent-skills · skills/incident-notes · a1b2c3d", commit: "a1b2c3d4e5f6",
+  skills: [{ name: "incident-notes", path: "skills/incident-notes", files: 2, lines: 84, instructions: ["SKILL.md"], scripts: ["scripts/collect.sh"], extra: [], taken: false }],
+};
+const CHECK_MCP = { check: "c2", kind: "mcp", url: "https://mcp.example-kb.com/mcp", host: "mcp.example-kb.com", name: "example-kb" };
+const CHECK_MANY = {
+  check: "c3", kind: "skill", where: "github.com/example-org/agent-skills · a1b2c3d",
+  skills: [
+    { name: "incident-notes", path: "skills/incident-notes", files: 2, lines: 84, instructions: ["SKILL.md"], scripts: ["scripts/collect.sh"], extra: [], taken: false },
+    { name: "terraform-review", path: "skills/terraform-review", files: 1, lines: 30, instructions: ["SKILL.md", "CHECKS.md"], scripts: [], extra: ["allowed-tools"], taken: false },
+    { name: "pre-flight", path: "skills/pre-flight", files: 1, lines: 12, instructions: ["SKILL.md"], scripts: [], extra: [], taken: true },
+  ],
+};
+
+// A page whose api records [path, method, body] and answers like the server: check -> the given answer (or throws it), add -> 201,
+// delete -> 204, the list -> VIEW.
+function libApi(answers) {
+  const calls = [];
+  const api = async (p, o) => {
+    const method = (o && o.method) || "GET";
+    calls.push([p, method, o && o.body ? JSON.parse(o.body) : undefined]);
+    const a = answers && answers[method + " " + p];
+    if (a instanceof Error) throw a;
+    if (a !== undefined) return a;
+    if (p === "/api/library/add") return { added: [] };
+    if (method === "DELETE") return null;
+    return VIEW;
+  };
+  return { api, calls };
+}
+const refusal = (msg, code, status) => Object.assign(new Error(msg), { code, status: status || 400 });
+// answer: resolve the ask a flow is waiting on.
+function answer(ask, outcome, value) {
+  if (value !== undefined) ask.input.value = value;
+  ask.ok.disabled = false;
+  ask.resolve({ outcome, value: ask.input.value });
+}
+// Objects made inside the page's vm context are not of this realm: compare their JSON.
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const last = (p) => p.box.asks[p.box.asks.length - 1];
+// Wait until n asks were made (the flow runs on promises).
+async function asks(p, n) { for (let i = 0; i < 20 && p.box.asks.length < n; i++) await tick(); assert.strictEqual(p.box.asks.length, n); return last(p); }
+const kvsRows = (kvs) => {
+  const out = [];
+  for (let i = 0; i < kvs.children.length; i += 2) {
+    const v = kvs.children[i + 1];
+    out.push({ label: kvs.children[i].textContent, value: ownText(v), warn: classes(v).includes("lib-warn"), view: v.querySelector("button.link") });
+  }
+  return out;
+};
+
+test("step 1 asks for the address as D2a: the real askDialog options, the help line under the input, gone when it closes", async () => {
+  const L = libApi();
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  const ask = await asks(p, 1);
+  assert.deepStrictEqual(plain(ask.opts), {
+    title: "Add from somewhere else", input: true, label: "Where is it?", placeholder: "https://github.com/owner/repo or https://mcp.example.com/mcp",
+    confirmLabel: "Check", cancelLabel: "Cancel", wide: true,
+  });
+  const parent = ask.input.parent;
+  const help = parent.children[parent.children.indexOf(ask.input) + 1];
+  assert.strictEqual(help.tag, "p");
+  assert.strictEqual(help.className, "lib-help");
+  assert.strictEqual(help.textContent, "A git repository that holds skills, or the address of an MCP server.");
+  answer(ask, "cancel");
+  await flow;
+  assert.strictEqual(parent.children.includes(help), false, "the help line leaves with the dialog");
+  assert.deepStrictEqual(L.calls, [], "Cancel asks the server nothing");
+});
+
+test("step 1: Check is off while the address is empty; Cancel and an empty answer never reach the server", async () => {
+  const L = libApi();
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  const ask = await asks(p, 1);
+  assert.strictEqual(ask.ok.disabled, true, "nothing typed yet");
+  ask.input.value = "  ";
+  ask.input.oninput();
+  assert.strictEqual(ask.ok.disabled, true);
+  ask.input.value = "https://github.com/o/r";
+  ask.input.oninput();
+  assert.strictEqual(ask.ok.disabled, false);
+  answer(ask, "cancel");
+  await flow;
+  assert.deepStrictEqual(L.calls, []);
+});
+
+test("Check posts the trimmed address to /api/library/check behind withPending with the Checking… line, on the page's Add button", async () => {
+  const L = libApi({ "POST /api/library/check": CHECK_MCP });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "  https://mcp.example-kb.com/mcp  ");
+  await asks(p, 2);
+  assert.deepStrictEqual(L.calls, [["/api/library/check", "POST", { address: "https://mcp.example-kb.com/mcp" }]]);
+  assert.deepStrictEqual(p.box.pendings.map((x) => [x.el === p.byId["set-act-library"], x.label]), [[true, "Checking…"]]);
+  answer(last(p), "cancel");
+  await flow;
+});
+
+test("a refusal reopens step 1 with the typed address and the server's words in place of the help line (lib-help err)", async () => {
+  const L = libApi({ "POST /api/library/check": refusal("No skill was found at this address. A skill is a folder with a SKILL.md file.", "no_skill") });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/empty");
+  const again = await asks(p, 2);
+  assert.strictEqual(again.opts.title, "Add from somewhere else");
+  assert.strictEqual(again.opts.value, "https://github.com/o/empty", "the typed address is back in the field");
+  const kids = again.input.parent.children;
+  const help = kids[kids.indexOf(again.input) + 1];
+  assert.strictEqual(help.className, "lib-help err");
+  assert.strictEqual(help.textContent, "No skill was found at this address. A skill is a folder with a SKILL.md file.");
+  assert.strictEqual(kids.filter((n) => classes(n).includes("lib-help")).length, 1, "the error replaces the help line, it does not stack");
+  answer(again, "cancel");
+  await flow;
+});
+
+test("step 2 for one skill is D2b: title, where line, the rows without Websites and Token, the note, Cancel focused", async () => {
+  const L = libApi({ "POST /api/library/check": CHECK_SKILL });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/example-org/agent-skills/tree/main/skills/incident-notes");
+  const ask = await asks(p, 2);
+  const o = ask.opts;
+  assert.strictEqual(o.title, "Add incident-notes to the library?");
+  assert.strictEqual(o.cls, "lib-check");
+  assert.strictEqual(o.focusCancel, true);
+  assert.strictEqual(o.wide, true);
+  assert.strictEqual(o.confirmLabel, "Add to library");
+  assert.strictEqual(o.cancelLabel, "Cancel");
+  assert.strictEqual(o.input, undefined, "a skill has no name field");
+  assert.deepStrictEqual(plain(o.notes), [["CuliBox keeps this exact version and never updates it by itself. It starts turned off in every project."]]);
+  const [where, kvs] = o.extra;
+  assert.strictEqual(where.tag, "p");
+  assert.strictEqual(where.className, "lib-where");
+  assert.strictEqual(where.textContent, "github.com/example-org/agent-skills · skills/incident-notes · a1b2c3d");
+  assert.strictEqual(kvs.className, "ac-kvs lib-kvs");
+  const rows = kvsRows(kvs);
+  assert.deepStrictEqual(rows.map((r) => [r.label, r.value, r.warn, !!r.view]), [
+    ["Kind", "Skill", false, false],
+    ["Instructions", "1 file, 84 lines", false, true],
+    ["Scripts", "1 script the agent can run: scripts/collect.sh", true, true],
+  ]);
+  assert.strictEqual(rows[1].view.textContent, "View");
+  assert.strictEqual(rows[1].view.type, "button");
+  assert.deepStrictEqual(kvs.children[0].className, "t-sm muted");
+  assert.deepStrictEqual(kvs.children[1].className, "t-md");
+  assert.strictEqual(kvs.children[5].className, "t-md lib-warn");
+  answer(ask, "cancel");
+  await flow;
+  assert.strictEqual(L.calls.length, 1, "Cancel adds nothing");
+});
+
+test("step 2 words per count: plural files and scripts, Scripts none (not amber, no View), Extra settings only when present", async () => {
+  const sk = { name: "x", path: "skills/x", files: 5, lines: 9, instructions: ["SKILL.md", "B.md"], scripts: ["a.sh", "b.py"], extra: ["allowed-tools", "hooks"], taken: false };
+  const none = { name: "y", path: "y", files: 1, lines: 3, instructions: ["SKILL.md"], scripts: [], extra: [], taken: false };
+  for (const [skill, want] of [
+    [sk, [["Kind", "Skill", false, false], ["Instructions", "2 files, 9 lines", false, true], ["Scripts", "2 scripts the agent can run: a.sh, b.py", true, true], ["Extra settings", "allowed-tools, hooks", true, true]]],
+    [none, [["Kind", "Skill", false, false], ["Instructions", "1 file, 3 lines", false, true], ["Scripts", "none", false, false]]],
+  ]) {
+    const p = page({ api: libApi({ "POST /api/library/check": { check: "c", kind: "skill", where: "w", skills: [skill] } }).api });
+    const flow = p.lex("libpAddStart")();
+    answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+    const ask = await asks(p, 2);
+    assert.deepStrictEqual(kvsRows(ask.opts.extra[1]).map((r) => [r.label, r.value, r.warn, !!r.view]), want);
+    answer(ask, "cancel");
+    await flow;
+  }
+});
+
+test("Add to library posts the check id and the skill, then reloads the page's list", async () => {
+  const L = libApi({ "POST /api/library/check": CHECK_SKILL });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  answer(await asks(p, 2), "confirm");
+  await flow;
+  assert.deepStrictEqual(L.calls.map((c) => c.slice(0, 2)), [["/api/library/check", "POST"], ["/api/library/add", "POST"], ["/api/library", "GET"]]);
+  assert.deepStrictEqual(L.calls[1][2], { check: "c1", skills: ["incident-notes"] });
+  assert.strictEqual(p.body.children.length, 3, "the list was painted again");
+});
+
+test("several skills: title Add skills to the library?, a tick per skill (a taken one off and disabled with its line), Add N skills follows the ticks, only ticked names are sent", async () => {
+  const L = libApi({ "POST /api/library/check": CHECK_MANY });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  const ask = await asks(p, 2);
+  assert.strictEqual(ask.opts.title, "Add skills to the library?");
+  assert.strictEqual(ask.opts.confirmLabel, "Add 2 skills");
+  assert.strictEqual(ask.opts.focusCancel, true);
+  assert.strictEqual(ask.opts.cls, "lib-check");
+  const root = p.doc.createElement("div");
+  for (const n of ask.opts.extra) root.appendChild(n);
+  const labels = root.querySelectorAll("label.pfv-check");
+  assert.strictEqual(labels.length, 3);
+  const box = (l) => l.querySelector("input");
+  assert.deepStrictEqual(labels.map((l) => [box(l).type, box(l).checked, box(l).disabled]), [["checkbox", true, false], ["checkbox", true, false], ["checkbox", false, true]]);
+  assert.deepStrictEqual(labels.map((l) => l.querySelector("span.pfv-check-t").textContent), ["incident-notes", "terraform-review", "pre-flight"]);
+  assert.match(root.textContent, /The library already has an entry named pre-flight\./);
+  assert.doesNotMatch(root.textContent, /named incident-notes/);
+  // Each skill's own rows follow its tick.
+  const rows = root.querySelectorAll("div.lib-kvs").map(kvsRows);
+  assert.deepStrictEqual(rows[0].map((r) => r.label), ["Kind"]);
+  assert.deepStrictEqual(rows.slice(1).map((r) => r.map((x) => x.label)), [["Instructions", "Scripts"], ["Instructions", "Scripts", "Extra settings"]]);
+  // Unticking terraform-review: the button follows.
+  box(labels[1]).checked = false;
+  box(labels[1]).onchange();
+  assert.strictEqual(ask.ok.textContent, "Add 1 skill");
+  assert.strictEqual(ask.ok.disabled, false);
+  box(labels[0]).checked = false;
+  box(labels[0]).onchange();
+  assert.strictEqual(ask.ok.disabled, true, "nothing ticked: nothing to add");
+  box(labels[0]).checked = true;
+  box(labels[0]).onchange();
+  box(labels[1]).checked = true;
+  box(labels[1]).onchange();
+  assert.strictEqual(ask.ok.textContent, "Add 2 skills");
+  box(labels[1]).checked = false;
+  box(labels[1]).onchange();
+  answer(ask, "confirm");
+  await flow;
+  assert.deepStrictEqual(L.calls.find((c) => c[0] === "/api/library/add")[2], { check: "c3", skills: ["incident-notes"] });
+});
+
+test("step 2 for an MCP server: the address, a Name field with the prefill, Kind, Websites and Token rows, the live-service note", async () => {
+  const L = libApi({ "POST /api/library/check": CHECK_MCP });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://mcp.example-kb.com/mcp");
+  const ask = await asks(p, 2);
+  const o = ask.opts;
+  assert.strictEqual(o.title, "Add example-kb to the library?");
+  assert.strictEqual(o.cls, "lib-check");
+  assert.strictEqual(o.wide, true);
+  assert.strictEqual(o.input, true);
+  assert.strictEqual(o.label, "Name");
+  assert.strictEqual(o.value, "example-kb");
+  assert.strictEqual(o.confirmLabel, "Add to library");
+  assert.strictEqual(o.cancelLabel, "Cancel");
+  assert.deepStrictEqual(plain(o.notes), [["This is a live service: its owner can change what it offers at any time. It starts turned off in every project."]]);
+  assert.strictEqual(o.extra[0].className, "lib-where");
+  assert.strictEqual(o.extra[0].textContent, "https://mcp.example-kb.com/mcp");
+  assert.deepStrictEqual(kvsRows(o.extra[1]).map((r) => [r.label, r.value, r.warn, !!r.view]), [
+    ["Kind", "MCP server", false, false], ["Websites", "mcp.example-kb.com", false, false], ["Token", "none needed", false, false],
+  ]);
+  answer(ask, "confirm", "docs-kb");
+  await flow;
+  assert.deepStrictEqual(L.calls.find((c) => c[0] === "/api/library/add")[2], { check: "c2", name: "docs-kb" });
+});
+
+test("an MCP name refusal reopens step 2 with the typed name and the server's words; a second try can succeed", async () => {
+  let n = 0;
+  const L = libApi();
+  const inner = L.api;
+  const api = async (path, o) => {
+    if (path === "/api/library/check") return CHECK_MCP;
+    if (path === "/api/library/add" && ++n === 1) { L.calls.push([path, "POST", JSON.parse(o.body)]); throw refusal("The library already has an entry named grafana.", "name_taken", 409); }
+    return inner(path, o);
+  };
+  const p = page({ api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://mcp.example-kb.com/mcp");
+  answer(await asks(p, 2), "confirm", "grafana");
+  const again = await asks(p, 3);
+  assert.strictEqual(again.opts.title, "Add example-kb to the library?");
+  assert.strictEqual(again.opts.value, "grafana", "the refused name stays in the field");
+  const err = again.opts.extra.find((x) => classes(x).includes("lib-help"));
+  assert.strictEqual(err.className, "lib-help err");
+  assert.strictEqual(err.textContent, "The library already has an entry named grafana.");
+  answer(again, "confirm", "kb-docs");
+  await flow;
+  assert.deepStrictEqual(L.calls.filter((c) => c[0] === "/api/library/add").map((c) => c[2].name), ["grafana", "kb-docs"]);
+});
+
+test("an expired check sends the user back to step 1 with the server's words and the address", async () => {
+  const L = libApi({ "POST /api/library/check": CHECK_SKILL, "POST /api/library/add": refusal("This check has expired. Check the address again.", "check_expired", 410) });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  answer(await asks(p, 2), "confirm");
+  const again = await asks(p, 3);
+  assert.strictEqual(again.opts.title, "Add from somewhere else");
+  assert.strictEqual(again.opts.value, "https://github.com/o/r");
+  const kids = again.input.parent.children;
+  assert.strictEqual(kids[kids.indexOf(again.input) + 1].textContent, "This check has expired. Check the address again.");
+  answer(again, "cancel");
+  await flow;
+});
+
+test("a second Add from somewhere else while one is open does not open a second dialog", async () => {
+  const p = page({ api: libApi().api });
+  const flow = p.lex("libpAddStart")();
+  await asks(p, 1);
+  await p.lex("libpAddStart")();
+  assert.strictEqual(p.box.asks.length, 1);
+  answer(last(p), "cancel");
+  await flow;
+});
+
+test("View in step 2 fetches the file of the check, shows it in a pre.mono with one Back button, and Back returns to the same step 2 (ticks kept)", async () => {
+  const L = libApi({ "POST /api/library/check": CHECK_MANY });
+  const p = page({ api: L.api });
+  p.box.fetch = async (url, init) => { p.box.fetches.push([url, init]); return { ok: true, status: 200, text: async () => "# Terraform review\nline two\n", json: async () => ({}) }; };
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  const s2 = await asks(p, 2);
+  const root = p.doc.createElement("div");
+  for (const n of s2.opts.extra) root.appendChild(n);
+  const labels = root.querySelectorAll("label.pfv-check");
+  labels[0].querySelector("input").checked = false;
+  labels[0].querySelector("input").onchange();
+  const tf = root.querySelectorAll("div.lib-kvs").map(kvsRows)[2];
+  tf[0].view.click(); // terraform-review's Instructions: SKILL.md and CHECKS.md
+  const v = await asks(p, 3);
+  assert.deepStrictEqual(p.box.fetches.map((f) => f[0]), [
+    "/api/library/check/c3/file?path=" + encodeURIComponent("skills/terraform-review/SKILL.md"),
+    "/api/library/check/c3/file?path=" + encodeURIComponent("skills/terraform-review/CHECKS.md"),
+  ]);
+  assert.strictEqual(v.opts.title, "terraform-review");
+  assert.strictEqual(v.opts.confirmLabel, "Back");
+  assert.strictEqual(v.opts.info, true, "one button: Cancel is hidden for an info dialog");
+  assert.strictEqual(v.opts.cls, "lib-file");
+  const holder = p.doc.createElement("div");
+  for (const n of v.opts.extra) holder.appendChild(n);
+  const pres = holder.querySelectorAll("pre.mono");
+  assert.deepStrictEqual(pres.map((x) => x.textContent), ["# Terraform review\nline two\n", "# Terraform review\nline two\n"]);
+  assert.deepStrictEqual(holder.querySelectorAll("p.lib-file-path").map((x) => x.textContent), ["SKILL.md", "CHECKS.md"]);
+  answer(v, "confirm");
+  const back = await asks(p, 4);
+  assert.strictEqual(back.opts.title, "Add skills to the library?");
+  assert.strictEqual(back.opts.confirmLabel, "Add 1 skill", "the ticks survived the round trip (incident-notes was unticked)");
+  const root2 = p.doc.createElement("div");
+  for (const n of back.opts.extra) root2.appendChild(n);
+  assert.deepStrictEqual(root2.querySelectorAll("label.pfv-check").map((l) => l.querySelector("input").checked), [false, true, false]);
+  answer(back, "cancel");
+  await flow;
+});
+
+test("View in step 2: the Scripts button views the script paths, Extra settings views SKILL.md, a one-skill repository at its root uses the bare path", async () => {
+  const root = { check: "c9", kind: "skill", where: "w", skills: [{ name: "r", path: "", files: 2, lines: 5, instructions: ["SKILL.md"], scripts: ["scripts/a.sh"], extra: ["hooks"], taken: false }] };
+  const p = page({ api: libApi({ "POST /api/library/check": root }).api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  const s2 = await asks(p, 2);
+  kvsRows(s2.opts.extra[1])[2].view.click();
+  const v1 = await asks(p, 3);
+  answer(v1, "confirm");
+  const s2b = await asks(p, 4);
+  kvsRows(s2b.opts.extra[1])[3].view.click();
+  const v2 = await asks(p, 5);
+  answer(v2, "confirm");
+  await asks(p, 6);
+  assert.deepStrictEqual(p.box.fetches.map((f) => f[0]), ["/api/library/check/c9/file?path=scripts%2Fa.sh", "/api/library/check/c9/file?path=SKILL.md"]);
+  answer(last(p), "cancel");
+  await flow;
+});
+
+test("View shows a fetch refusal in the dialog in place of the file text, and Back still returns", async () => {
+  const p = page({ api: libApi({ "POST /api/library/check": CHECK_SKILL }).api });
+  p.box.fetch = async (url) => { p.box.fetches.push([url]); return { ok: false, status: 404, text: async () => "", json: async () => ({ error: "That file is no longer here." }) }; };
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  const s2 = await asks(p, 2);
+  kvsRows(s2.opts.extra[1])[1].view.click();
+  const v = await asks(p, 3);
+  const holder = p.doc.createElement("div");
+  for (const n of v.opts.extra) holder.appendChild(n);
+  assert.strictEqual(holder.querySelectorAll("pre.mono").length, 0);
+  assert.strictEqual(holder.querySelector("p.lib-help").className, "lib-help err");
+  assert.strictEqual(holder.querySelector("p.lib-help").textContent, "That file is no longer here.");
+  answer(v, "confirm");
+  await asks(p, 4);
+  answer(last(p), "cancel");
+  await flow;
+});
+
+test("the View button is pending while the file loads (withPending, Loading…)", async () => {
+  const p = page({ api: libApi({ "POST /api/library/check": CHECK_SKILL }).api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  const s2 = await asks(p, 2);
+  const view = kvsRows(s2.opts.extra[1])[1].view;
+  p.box.pendings.length = 0;
+  view.click();
+  await asks(p, 3);
+  assert.deepStrictEqual(p.box.pendings.map((x) => [x.el === view, x.label]), [[true, "Loading…"]]);
+  answer(last(p), "confirm");
+  await asks(p, 4);
+  answer(last(p), "cancel");
+  await flow;
+});
+
+test("a row's View opens SKILL.md of that entry from /api/library/entries/skill/<name>/file and Back closes it", async () => {
+  const p = page();
+  await p.lex("loadLibrary")();
+  const [view] = rowsOf(p.body.children[1])[1].actions;
+  view.click();
+  const v = await asks(p, 1);
+  assert.deepStrictEqual(p.box.fetches.map((f) => f[0]), ["/api/library/entries/skill/terraform-review/file?path=SKILL.md"]);
+  assert.strictEqual(v.opts.title, "terraform-review");
+  assert.strictEqual(v.opts.confirmLabel, "Back");
+  assert.strictEqual(v.opts.info, true);
+  const holder = p.doc.createElement("div");
+  for (const n of v.opts.extra) holder.appendChild(n);
+  assert.strictEqual(holder.querySelector("pre.mono").textContent, "file text of /api/library/entries/skill/terraform-review/file?path=SKILL.md");
+  answer(v, "confirm");
+  await tick();
+  assert.strictEqual(p.box.asks.length, 1, "Back from a row's View opens nothing else");
+});
+
+test("Remove… asks as the design says (danger, Cancel and Remove, the projects it is on) and DELETEs, then reloads", async () => {
+  const L = libApi();
+  const p = page({ api: L.api });
+  await p.lex("loadLibrary")();
+  L.calls.length = 0;
+  const tf = ENTRIES.find((e) => e.name === "terraform-review");
+  const flow = p.lex("libpRemove")(tf);
+  const ask = await asks(p, 1);
+  assert.deepStrictEqual(plain(ask.opts), {
+    danger: true, title: "Remove terraform-review from the library?", body: "It is on in: infra-prod. Removing it turns it off there for new sessions.", confirmLabel: "Remove",
+  });
+  answer(ask, "confirm");
+  await flow;
+  assert.deepStrictEqual(L.calls.map((c) => c.slice(0, 2)), [["/api/library/entries/skill/terraform-review", "DELETE"], ["/api/library", "GET"]]);
+});
+
+test("Remove: several projects are listed in order; an entry no project uses says so; the MCP kind is in the path", async () => {
+  const L = libApi();
+  const p = page({ api: L.api });
+  const two = p.lex("libpRemove")({ name: "docs-kb", kind: "mcp", on_in: ["infra-prod", "culipulse"] });
+  const a = await asks(p, 1);
+  assert.strictEqual(a.opts.body, "It is on in: infra-prod, culipulse. Removing it turns it off there for new sessions.");
+  answer(a, "confirm");
+  await two;
+  assert.strictEqual(L.calls[0][0], "/api/library/entries/mcp/docs-kb");
+  const none = p.lex("libpRemove")({ name: "incident-notes", kind: "skill", on_in: [] });
+  const b = await asks(p, 2);
+  assert.strictEqual(b.opts.body, "No project uses it.");
+  assert.strictEqual(b.opts.title, "Remove incident-notes from the library?");
+  answer(b, "cancel");
+  await none;
+  assert.strictEqual(L.calls.filter((c) => c[1] === "DELETE").length, 1, "Cancel deletes nothing");
+  const noList = p.lex("libpRemove")({ name: "k", kind: "skill" });
+  assert.strictEqual((await asks(p, 3)).opts.body, "No project uses it.", "no on_in at all");
+  answer(last(p), "cancel");
+  await noList;
+});
+
+test("a refused Remove (library_in_config) shows the server's words in #library-err and does not reload", async () => {
+  const words = "infra-prod is set in config.json and uses this. Remove it there first.";
+  const L = libApi({ "DELETE /api/library/entries/skill/terraform-review": refusal(words, "library_in_config", 409) });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpRemove")({ name: "terraform-review", kind: "skill", on_in: ["infra-prod"] });
+  answer(await asks(p, 1), "confirm");
+  await flow;
+  assert.strictEqual(p.err.textContent, words);
+  assert.deepStrictEqual(L.calls.map((c) => c[1]), ["DELETE"]);
+});
+
+test("a name is encoded in every path the flows build", async () => {
+  const L = libApi();
+  const p = page({ api: L.api });
+  const flow = p.lex("libpRemove")({ name: "a b/c", kind: "skill", on_in: [] });
+  answer(await asks(p, 1), "confirm");
+  await flow;
+  assert.strictEqual(L.calls[0][0], "/api/library/entries/skill/a%20b%2Fc");
+});
+
+test("the dialogs' source: no querySelectorAll(...).find, no fake-DOM .parent, and every [Qn] string sits once in one constant", () => {
+  const src = read("librarypage.js");
+  assert.doesNotMatch(src, /querySelectorAll\([^)]*\)\s*\.find\(/);
+  assert.doesNotMatch(src, /\.parent\b(?!Node|Element)/);
+  for (const [word, why] of [
+    ["Checking…", "Q2"], ["Add skills to the library?", "Q2"], ["Back", "Q2"], ["No project uses it.", "Q2"],
+    ["It is on in: ", "Q2"], ["Removing it turns it off there for new sessions.", "Q2"],
+    ["This is a live service: its owner can change what it offers at any time. It starts turned off in every project.", "Q1"],
+    ["The library already has an entry named ", "Q5"],
+  ]) {
+    assert.strictEqual(src.split(word).length - 1, 1, why + " string " + JSON.stringify(word) + " appears in one place");
+  }
+});
+
+test("the chip of a row with no sub-line still draws, in its own .c-sub (a script-holding entry with no description or source)", async () => {
+  const bare = { name: "odd", kind: "skill", origin: "added", source: { type: "git" }, version: { commit: "abcdef1234" }, scripts: 2, extra: [], on_in: [] };
+  const p = page({ api: async () => ({ entries: [bare] }) });
+  await p.lex("loadLibrary")();
+  const td = rowsOf(p.body.children[1])[0].act.parent.children[0];
+  assert.deepStrictEqual(classes(td.children[1]), ["c-sub"]);
+  assert.strictEqual(td.children[1].querySelector("span.chip").textContent, "runs 2 scripts");
+  assert.strictEqual(td.children[1].children.length, 1, "nothing but the chip");
+});
+
+test("desktop.css: the add dialogs' rules (D2a/D2b) sit in the desktop block after .wide and .info, with the mock's widths and grid", () => {
+  assert.strictEqual(decls(DESK, "#ask-modal.lib-check").get("width"), "560px");
+  assert.strictEqual(decls(DESK, "#ask-modal.lib-file").get("width"), "720px");
+  assert.strictEqual(decls(DESK, "#ask-modal .lib-kvs").get("grid-template-columns"), "110px minmax(0, 1fr)");
+  assert.strictEqual(decls(DESK, "#ask-modal .lib-kvs .lib-warn").get("color"), "var(--amber)");
+  assert.strictEqual(decls(DESK, "#ask-modal .lib-kvs .link").get("margin-left"), "6px");
+  assert.strictEqual(decls(DESK, "#ask-modal .lib-help").get("color"), "var(--muted)");
+  assert.strictEqual(decls(DESK, "#ask-modal .lib-help.err").get("color"), "var(--red)");
+  assert.ok(decls(DESK, "#ask-modal .lib-where").get("font-family").includes("mono"));
+  const open = DESK.indexOf("@media (min-width: 701px)");
+  for (const sel of ["#ask-modal.lib-check {", "#ask-modal.lib-file {"]) {
+    const at = DESK.indexOf(sel);
+    assert.ok(at > DESK.indexOf("#ask-modal.wide {") && at > DESK.indexOf("#ask-modal.info {") && at > open, sel + " comes after .wide and .info, inside the desktop block");
+  }
+  assert.strictEqual((DESK.match(/@media \(min-width: 701px\)/g) || []).length, 1);
 });

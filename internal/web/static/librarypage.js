@@ -5,7 +5,9 @@
 // rows librarymodel.js computes (libRowsFor: every cell's words live there, not here). The DOM is Credentials' own shape
 // (credSecHead, credCellNode, credTable) built here, so desktop.css's table skin reaches it; no Credentials function is called.
 //
-// The add, view and remove flows are Task 19's: libpAddStart, libpView and libpRemove below are marked stubs it fills in.
+// The add, view and remove flows (mocks D2a, D2b) are below the loader: libpAddStart (step 1 asks for an address, step 2 shows what
+// the check found), libpView (a file as plain text) and libpRemove. All of them are shell.js's askDialog; a View inside step 2 closes
+// that dialog, shows the file, and asks step 2 again with its state kept (askDialog holds one dialog at a time).
 // The tab is desktop-only (phone.css hides its button); there is no phone layout of this page.
 
 // What the last GET /api/library returned: the entries, and the host counts ({skills, mcp}) or null when no bundle.
@@ -61,13 +63,13 @@ function libpCell(o) {
   return td;
 }
 
-// libpActionButton: View (a ghost button) or Remove… (the danger one), each named for its row. The handlers are Task 19's.
+// libpActionButton: View (a ghost button) or Remove… (the danger one), each named for its row.
 function libpActionButton(action, entry) {
   const remove = action === "remove";
   const b = libpEl("button", remove ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm", remove ? "Remove…" : "View");
   b.type = "button";
   b.setAttribute("aria-label", (remove ? "Remove " : "View ") + entry.name);
-  b.onclick = () => (remove ? libpRemove(entry) : libpView(entry));
+  b.onclick = () => (remove ? libpRemove(entry) : libpView(entry, b));
   return b;
 }
 
@@ -175,12 +177,316 @@ async function loadLibrary() {
   renderLibrary(view);
 }
 
-// STUB (Task 19): the Add from somewhere else… flow (the page head's one action).
-function libpAddStart() {}
-// STUB (Task 19): the View dialog of an added skill (its files as plain text, with Back).
-function libpView(entry) { void entry; }
-// STUB (Task 19): the Remove dialog of an added entry.
-function libpRemove(entry) { void entry; }
+// ---------------------------------------------------------------------------------------------------------------------------
+// The add, view and remove dialogs.
+
+// The words. Each [Qn] string (proposals waiting on the founder, rule R12) is one constant, so it changes in one place.
+const LIB_CHECKING = "Checking…"; // Q2: the pending line while an address is checked
+const LIB_ADD_SKILLS_TITLE = "Add skills to the library?"; // Q2: several skills in one repository
+const LIB_ADD_SKILLS_BTN = (n) => "Add " + n + (n === 1 ? " skill" : " skills"); // Q2
+const LIB_SCRIPTS_NONE = "none"; // Q2
+const LIB_BACK = "Back"; // Q2: closes a file view, back to the dialog it came from
+const LIB_REMOVE_TITLE = (name) => "Remove " + name + " from the library?"; // Q2
+const LIB_REMOVE_ON = (projects) => "It is on in: " + projects.join(", ") + ". Removing it turns it off there for new sessions."; // Q2
+const LIB_REMOVE_NONE = "No project uses it."; // Q2
+const LIB_NOTE_MCP = "This is a live service: its owner can change what it offers at any time. It starts turned off in every project."; // Q1
+const LIB_TAKEN = (name) => "The library already has an entry named " + name + "."; // Q5: a skill whose name is taken, unticked
+
+// The rest of the dialogs' words (the design's and the mocks').
+const LIB_ADD_TITLE = "Add from somewhere else";
+const LIB_ADD_LABEL = "Where is it?";
+const LIB_ADD_PLACEHOLDER = "https://github.com/owner/repo or https://mcp.example.com/mcp";
+const LIB_ADD_HELP = "A git repository that holds skills, or the address of an MCP server.";
+const LIB_ADD_CHECK = "Check";
+const LIB_ADD_CONFIRM = "Add to library";
+const LIB_STEP2_TITLE = (name) => "Add " + name + " to the library?";
+const LIB_NOTE_SKILL = "CuliBox keeps this exact version and never updates it by itself. It starts turned off in every project.";
+const LIB_NAME_LABEL = "Name";
+const LIB_LOADING = "Loading…";
+const LIB_FILE_FAIL = "Could not read this file.";
+const LIB_BAD_ANSWER = "CuliBox could not read the answer to this check. Try again.";
+
+// libpPost: the options of a JSON POST.
+const libpPost = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const libpNames = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : []);
+
+// libpHelp: the line under an input or a dialog's rows. `err` draws the server's words in the error tone.
+function libpHelp(text, err) {
+  return libpEl("p", err ? "lib-help err" : "lib-help", text);
+}
+
+// libpCloseAsk: close the open ask dialog as a cancel (a View inside step 2 leaves it to show the file).
+function libpCloseAsk() {
+  const d = document.getElementById("ask-modal");
+  if (d && typeof d.close === "function") d.close("cancel");
+}
+
+// libpFetchText: GET a file as plain text. -> {text} | {err}
+async function libpFetchText(url) {
+  let res;
+  try {
+    res = await fetch(url);
+  } catch (e) {
+    return { err: (e && e.message) || LIB_FILE_FAIL };
+  }
+  if (!res.ok) {
+    let msg = "";
+    try { const b = await res.json(); msg = b && typeof b.error === "string" ? b.error : ""; } catch (_) { /* a body that is not JSON */ }
+    if (res.status === 401 && typeof sysNoteSignedOut === "function") sysNoteSignedOut();
+    return { err: msg || res.statusText || LIB_FILE_FAIL };
+  }
+  return { text: await res.text() };
+}
+
+// libpFileDialog: files as plain text, one pre.mono each under its path, and one button that goes back. An info dialog has no Cancel.
+//   items: [{path, text} | {path, err}]
+function libpFileDialog(title, items) {
+  const nodes = [];
+  for (const it of items) {
+    nodes.push(libpEl("p", "lib-file-path mono", it.path));
+    nodes.push(it.err !== undefined ? libpHelp(it.err, true) : libpEl("pre", "mono lib-file-text", it.text));
+  }
+  return askDialog({ title, info: true, cls: "lib-file", extra: nodes, confirmLabel: LIB_BACK });
+}
+
+// libpViewFiles: fetch each path (urlFor builds the URL) and show them; resolves when the dialog is closed. `btn` shows the pending
+// line while the files load.
+async function libpViewFiles(title, paths, urlFor, btn) {
+  const load = () => Promise.all(paths.map(async (path) => Object.assign({ path }, await libpFetchText(urlFor(path)))));
+  const items = btn ? await withPending(btn, LIB_LOADING, load) : await load();
+  return libpFileDialog(title, items);
+}
+
+// The View of an added skill's row: its SKILL.md, from the stored copy.
+async function libpView(entry, btn) {
+  if (!entry || entry.kind !== "skill" || typeof entry.name !== "string") return;
+  const base = "/api/library/entries/skill/" + encodeURIComponent(entry.name) + "/file?path=";
+  await libpViewFiles(entry.name, ["SKILL.md"], (path) => base + encodeURIComponent(path), btn);
+}
+
+// libpRemove: the Remove dialog of an added entry. A refusal (an entry a config.json project names, 409 library_in_config) says its
+// words under the page; the list is read again after a removal.
+async function libpRemove(entry) {
+  if (!entry || typeof entry.name !== "string" || typeof entry.kind !== "string") return;
+  const on = libpNames(entry.on_in);
+  const r = await askDialog({ danger: true, title: LIB_REMOVE_TITLE(entry.name), body: on.length ? LIB_REMOVE_ON(on) : LIB_REMOVE_NONE, confirmLabel: "Remove" });
+  if (r.outcome !== "confirm") return;
+  setLibraryErr("");
+  try {
+    await api("/api/library/entries/" + encodeURIComponent(entry.kind) + "/" + encodeURIComponent(entry.name), { method: "DELETE" });
+  } catch (e) {
+    setLibraryErr(e.message);
+    return;
+  }
+  await loadLibrary();
+}
+
+// libpGate: the dialog's OK is off while the typed text is empty.
+function libpGate(ok, input) {
+  const sync = () => { ok.disabled = String(input.value).trim() === ""; };
+  input.oninput = sync;
+  sync();
+}
+
+// libpAskAddress: step 1. The help line sits under the input (askDialog has no slot there) and leaves with the dialog; after a
+// refusal the server's words take its place. -> {outcome, value}
+async function libpAskAddress(address, note) {
+  const opts = {
+    title: LIB_ADD_TITLE, input: true, label: LIB_ADD_LABEL, placeholder: LIB_ADD_PLACEHOLDER,
+    confirmLabel: LIB_ADD_CHECK, cancelLabel: "Cancel", wide: true,
+  };
+  if (address !== "") opts.value = address;
+  const asked = askDialog(opts);
+  const input = document.getElementById("ask-input");
+  const ok = document.getElementById("ask-ok");
+  const help = libpHelp(note || LIB_ADD_HELP, !!note);
+  if (input) {
+    input.after(help);
+    if (ok) libpGate(ok, input);
+  }
+  const r = await asked;
+  help.remove();
+  return r;
+}
+
+// libpKv: one row of the step 2 grid: the label, the value (amber when it asks for attention) and an optional View.
+function libpKv(kvs, label, value, o) {
+  const opt = o || {};
+  kvs.appendChild(libpEl("span", "t-sm muted", label));
+  const v = libpEl("span", "t-md" + (opt.warn ? " lib-warn" : ""));
+  v.appendChild(document.createTextNode(value));
+  if (opt.view) {
+    const b = libpEl("button", "link", "View");
+    b.type = "button";
+    b.onclick = () => opt.view(b);
+    v.appendChild(b);
+  }
+  kvs.appendChild(v);
+}
+
+const libpPlural = (n, one, many) => n + " " + (n === 1 ? one : many);
+
+// libpSkillRows: the rows a skill adds to the step 2 grid (a skill declares no websites and no token: design 6.2). `view(paths, btn)`
+// shows files of this skill.
+function libpSkillRows(kvs, sk, view) {
+  const instr = libpNames(sk.instructions);
+  const scripts = libpNames(sk.scripts);
+  const extra = libpNames(sk.extra);
+  libpKv(kvs, "Instructions", libpPlural(instr.length, "file", "files") + ", " + libpPlural(Number(sk.lines) || 0, "line", "lines"), { view: (b) => view(instr, b) });
+  if (scripts.length) libpKv(kvs, "Scripts", libpPlural(scripts.length, "script", "scripts") + " the agent can run: " + scripts.join(", "), { warn: true, view: (b) => view(scripts, b) });
+  else libpKv(kvs, "Scripts", LIB_SCRIPTS_NONE);
+  if (extra.length) libpKv(kvs, "Extra settings", extra.join(", "), { warn: true, view: (b) => view(["SKILL.md"], b) });
+}
+
+// libpCheckFile: the path a skill's file has in the check's staged copy: the skill's folder in the repository, then the file.
+const libpCheckFile = (sk, file) => (typeof sk.path === "string" && sk.path !== "" && sk.path !== "." ? sk.path.replace(/\/+$/, "") + "/" : "") + file;
+
+// libpSkillStep: step 2 for a repository of skills. A View closes the dialog, shows the files, and asks again with the ticks kept.
+// -> "cancel" | "added" | {again: words} (back to step 1 with these words)
+async function libpSkillStep(res) {
+  const skills = res.skills.filter((s) => s && typeof s === "object" && typeof s.name === "string");
+  const many = skills.length > 1;
+  const ticked = new Set(skills.filter((s) => !s.taken).map((s) => s.name));
+  for (;;) {
+    let viewing = null;
+    let settled = false;
+    let ok = null;
+    const sync = () => {
+      if (!ok) return;
+      ok.disabled = ticked.size === 0;
+      if (many) ok.textContent = LIB_ADD_SKILLS_BTN(ticked.size);
+    };
+    const viewOf = (sk) => async (files, btn) => {
+      const items = await withPending(btn, LIB_LOADING, () => Promise.all(files.map(async (f) => {
+        const path = libpCheckFile(sk, f);
+        return Object.assign({ path: f }, await libpFetchText("/api/library/check/" + encodeURIComponent(res.check) + "/file?path=" + encodeURIComponent(path)));
+      })));
+      if (settled) return; // the dialog was closed while the files loaded
+      viewing = { title: sk.name, items };
+      libpCloseAsk();
+    };
+    const nodes = [libpEl("p", "lib-where", libpStr(res.where))];
+    const top = libpEl("div", "ac-kvs lib-kvs");
+    libpKv(top, "Kind", "Skill");
+    nodes.push(top);
+    for (const sk of skills) {
+      if (!many && !sk.taken) {
+        libpSkillRows(top, sk, viewOf(sk));
+        continue;
+      }
+      const block = libpEl("div", "lib-skill");
+      const label = libpEl("label", "pfv-check");
+      const box = libpEl("input");
+      box.type = "checkbox";
+      box.checked = ticked.has(sk.name);
+      box.disabled = !!sk.taken;
+      box.onchange = () => { if (box.checked) ticked.add(sk.name); else ticked.delete(sk.name); sync(); };
+      label.append(box, libpEl("span", "pfv-check-t", sk.name));
+      block.appendChild(label);
+      if (sk.taken) {
+        label.appendChild(libpEl("span", "pfv-check-d", LIB_TAKEN(sk.name)));
+      } else {
+        const kvs = libpEl("div", "ac-kvs lib-kvs");
+        libpSkillRows(kvs, sk, viewOf(sk));
+        block.appendChild(kvs);
+      }
+      nodes.push(block);
+    }
+    const asked = askDialog({
+      title: many ? LIB_ADD_SKILLS_TITLE : LIB_STEP2_TITLE(skills[0].name), body: "", extra: nodes, notes: [[LIB_NOTE_SKILL]],
+      confirmLabel: many ? LIB_ADD_SKILLS_BTN(ticked.size) : LIB_ADD_CONFIRM, cancelLabel: "Cancel", focusCancel: true, wide: true, cls: "lib-check",
+    });
+    ok = document.getElementById("ask-ok");
+    sync();
+    const r = await asked;
+    settled = true;
+    if (viewing) {
+      await libpFileDialog(viewing.title, viewing.items);
+      continue;
+    }
+    if (r.outcome !== "confirm") return "cancel";
+    try {
+      await api("/api/library/add", libpPost({ check: res.check, skills: skills.filter((s) => ticked.has(s.name)).map((s) => s.name) }));
+    } catch (e) {
+      return { again: e.message };
+    }
+    return "added";
+  }
+}
+
+// libpMcpStep: step 2 for an MCP server: the Name field takes the host's name; a name refusal asks again with the server's words.
+async function libpMcpStep(res) {
+  let name = libpStr(res.name);
+  let note = "";
+  for (;;) {
+    const where = libpEl("p", "lib-where", libpStr(res.url));
+    const kvs = libpEl("div", "ac-kvs lib-kvs");
+    libpKv(kvs, "Kind", "MCP server");
+    libpKv(kvs, "Websites", libpStr(res.host));
+    libpKv(kvs, "Token", "none needed");
+    const nodes = [where, kvs];
+    if (note) nodes.push(libpHelp(note, true));
+    const asked = askDialog({
+      title: LIB_STEP2_TITLE(libpStr(res.name)), body: "", extra: nodes, notes: [[LIB_NOTE_MCP]], input: true, label: LIB_NAME_LABEL, value: name,
+      confirmLabel: LIB_ADD_CONFIRM, cancelLabel: "Cancel", wide: true, cls: "lib-check",
+    });
+    const input = document.getElementById("ask-input");
+    const ok = document.getElementById("ask-ok");
+    if (input && ok) libpGate(ok, input);
+    const r = await asked;
+    if (r.outcome !== "confirm") return "cancel";
+    name = String(r.value).trim();
+    try {
+      await api("/api/library/add", libpPost({ check: res.check, name }));
+    } catch (e) {
+      if (e.code === "name_taken" || e.code === "name_reserved") { note = e.message; continue; }
+      return { again: e.message };
+    }
+    return "added";
+  }
+}
+
+const libpStr = (v) => (typeof v === "string" ? v : "");
+
+// One Add from somewhere else at a time: its dialogs follow each other, and the page's button is pending between them.
+let libpAdding = false;
+
+// libpAddStart: the page head's one action. Step 1 asks for an address; a refusal asks again with the typed address; step 2 shows
+// what the check found (skills or an MCP server); adding reloads the list.
+async function libpAddStart() {
+  if (libpAdding) return;
+  libpAdding = true;
+  try {
+    let address = "";
+    let note = "";
+    for (;;) {
+      const r = await libpAskAddress(address, note);
+      if (r.outcome !== "confirm") return;
+      address = String(r.value).trim();
+      // The page's Add button carries the pending line (the dialog is closed while the server checks).
+      const btn = document.getElementById("set-act-library") || document.createElement("span");
+      let res;
+      try {
+        res = await withPending(btn, LIB_CHECKING, () => api("/api/library/check", libpPost({ address })));
+      } catch (e) {
+        note = e.message;
+        continue;
+      }
+      let out;
+      if (res && res.kind === "mcp") out = await libpMcpStep(res);
+      else if (res && Array.isArray(res.skills) && res.skills.length) out = await libpSkillStep(res);
+      else out = { again: LIB_BAD_ANSWER };
+      if (out === "cancel") return;
+      if (out === "added") {
+        await loadLibrary();
+        return;
+      }
+      note = out.again;
+    }
+  } finally {
+    libpAdding = false;
+  }
+}
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { libpHostLine, LIB_COLUMNS, LIB_GROUPS };
