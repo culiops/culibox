@@ -254,7 +254,8 @@ test("the project editor's flagged button wears the phone's 44px floor; its othe
   assert.match(js, /go\.className = "btn btn-sm pf-nh-act"/);
   assert.match(read("kit.css"), /\.btn-sm \{ min-height: var\(--h-sm\)/);
   assert.match(phone, /--h-sm: var\(--tap\)/);
-  for (const sel of ["#pf-nothome .pf-nh-act", "#pf-nothome .pf-nh-home"]) {
+  assert.match(js, /own\.className = "btn btn-sm pf-nh-own"/);
+  for (const sel of ["#pf-nothome .pf-nh-act", "#pf-nothome .pf-nh-home", "#pf-nothome .pf-nh-own"]) {
     for (const css of [app, desk, phone]) {
       for (const prop of ["height", "min-height", "max-height"]) assert.strictEqual(declared(css, sel, prop), null, sel + " " + prop);
     }

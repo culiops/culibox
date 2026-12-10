@@ -6,12 +6,13 @@
 // list: no diff viewer and no merge control (merging stays the user's, or the clone_merge_home opt-in's). The model and the copy are pure; the drawing and the
 // fetches follow (keptview.js has the same shape). Every string that came from a repo, a box or the
 // server goes on the page as a text node, never as markup: this file has no innerHTML. The only
-// commands the page offers to copy are the server's shell-quoted `review` and the client's notHomeCommand. Top-level names are cameHome-prefixed: the page scripts share one scope.
+// commands the page offers to copy are the server's shell-quoted `review`. Top-level names are cameHome-prefixed: the page scripts share one scope.
 // Classic script: api, showToast, withPending, askConfirm, copyText, openHandback, refreshProfilesQuiet and the
 // profiles list are page globals.
 
 const CAME_HOME_TITLE = "Came home";
 const CAME_HOME_RETURNING = "Bringing work home…";
+const CAME_HOME_STALE = "The list changed; it is up to date now.";
 const CAME_HOME_CUT = "Showing the first 50.";
 const CAME_HOME_MERGED_CUT = "Showing the first 500; the rest show after these are deleted.";
 const CAME_HOME_POLL_MS = 3000;
@@ -385,12 +386,26 @@ function cameHomeSchedule(name) {
 }
 
 // cameHomeBringHome: start the return for a private copy ("Bring work home now"). The server answers
-// 202 once it is running, or says why it will not (not a copy, already running, clone mode off).
-function cameHomeBringHome(name, btn) {
+// 202 once it is running, or says why it will not (not a copy, already running, clone mode off). over is
+// optional, {branch, override} with override "overwrite" or "old-history" (a not-home row's own button, #426): the
+// body then names that one branch and word, and the server decides again from its own state. A 409 "stale" is the
+// row's reason having changed since the page drew it: nothing ran, the profile and the list are read again.
+function cameHomeBringHome(name, btn, over) {
   const run = async () => {
     try {
-      await api("/api/profiles/" + encodeURIComponent(name) + "/bring-home", { method: "POST" });
+      const opts = { method: "POST" };
+      if (over && over.branch && over.override) {
+        opts.headers = { "Content-Type": "application/json" };
+        opts.body = JSON.stringify({ branch: over.branch, override: over.override });
+      }
+      await api("/api/profiles/" + encodeURIComponent(name) + "/bring-home", opts);
     } catch (e) {
+      if (e && e.status === 409 && e.code === "stale") {
+        showToast(CAME_HOME_STALE);
+        if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
+        await cameHomeReload(name);
+        return;
+      }
       showToast("Bring work home failed: " + (e && e.message ? e.message : "unknown error"), { error: true });
       return;
     }
@@ -400,6 +415,17 @@ function cameHomeBringHome(name, btn) {
     if (!(cameHomeState.data && cameHomeState.data.returning) && typeof refreshProfilesQuiet === "function") refreshProfilesQuiet();
   };
   return btn ? withPending(btn, "Starting…", run) : run();
+}
+
+// cameHomeOverride: a not-home row's own button (Overwrite box/<b>…, Bring home anyway…). One confirm (Cancel has the
+// focus), then the return runs with this branch's one override. nh is the not-home entry the page drew; a row with no
+// override (nothing to ask) does nothing. Words come from workhome.js, the one source for both pages.
+async function cameHomeOverride(name, nh, btn) {
+  const ask = notHomeOverrideAsk(nh);
+  const word = notHomeOverride(nh);
+  if (!ask || !word) return;
+  if ((await askChoice(ask)) !== "confirm") return;
+  return cameHomeBringHome(name, btn, { branch: nh.branch, override: word });
 }
 
 // cameHomeKeptText: " · 2 kept: box/x moved, box/y is checked out" for the answer's kept list, "" when none. The

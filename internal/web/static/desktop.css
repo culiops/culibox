@@ -3942,6 +3942,8 @@
   #page-host > #settings-modal.as-page #pfv .pfv-nh-detail { font-size: var(--t-sm); }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-act { justify-self: start; }
   #page-host > #settings-modal.as-page #pfv .pfv-nh-row .btn { justify-self: start; margin-top: 4px; }
+  /* The row's own Overwrite / Bring home anyway button (#426): a long branch name wraps inside it; the kit's height floor stays. */
+  #page-host > #settings-modal.as-page #pfv .pfv-nh-own { white-space: normal; overflow-wrap: anywhere; text-align: left; }
 
   /* More settings (§B2, Advanced in the mockup): a normal block, the last of the card, with no collapse. Its label carries the count under the name (§A2 `.m2-advst`: 12/18,
      --muted, 400, in the label's column); with nothing set the helper is its value, with something set the list of what is. */

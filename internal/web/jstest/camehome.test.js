@@ -159,7 +159,7 @@ function load(over) {
   }, over);
   g.window = g;
   const ctx = vm.createContext(g);
-  vm.runInContext(fs.readFileSync(path.join(STATIC, "handbackmodel.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "safetyhome.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeDelete, cameHomeState, cameHomeDraw, cameHomeModel, cameHomeCount };", ctx);
+  vm.runInContext(fs.readFileSync(path.join(STATIC, "workhome.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "handbackmodel.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "safetyhome.js"), "utf8") + "\n" + fs.readFileSync(path.join(STATIC, "invisiblechars.js"), "utf8") + "\n" + SRC + "\n;this.__c = { cameHomeHost, cameHomeReload, cameHomeBringHome, cameHomeOverride, cameHomeDelete, cameHomeState, cameHomeDraw, cameHomeModel, cameHomeCount };", ctx);
   return Object.assign(ctx.__c, { g, root });
 }
 const tick = () => new Promise((r) => setImmediate(r));
@@ -520,6 +520,53 @@ test("cameHomeBringHome: POST, a toast, then the list again; a refusal is an err
   const c2 = load({ api: async (u, o) => { if (o) throw new Error("already bringing this profile's work home"); return D(); } });
   await c2.cameHomeBringHome("p", null);
   assert.deepStrictEqual(c2.g.toasts, [["Bring work home failed: already bringing this profile's work home", "error"]]);
+});
+
+test("cameHomeBringHome with an override posts that one branch and word as JSON; a plain call still sends no body (#426)", async () => {
+  const calls = [];
+  const c = load({ api: async (u, o) => { calls.push([o && o.method || "GET", u, o && o.body, o && o.headers && JSON.stringify(o.headers)]); return o ? { started: true } : D(); } });
+  mount(c, "p");
+  await c.cameHomeBringHome("p", null, { branch: "<i>x", override: "old-history" });
+  assert.deepStrictEqual(calls[0], ["POST", "/api/profiles/p/bring-home", JSON.stringify({ branch: "<i>x", override: "old-history" }), '{"Content-Type":"application/json"}']);
+  assert.deepStrictEqual(c.g.toasts, [["Bringing work home\u2026", ""]]);
+  calls.length = 0;
+  await c.cameHomeBringHome("p", null);
+  assert.deepStrictEqual(calls[0], ["POST", "/api/profiles/p/bring-home", undefined, undefined]);
+});
+
+test("cameHomeBringHome: a stale 409 toasts that the list changed, reads the profile and the list again, and is not a failure (#426)", async () => {
+  const calls = [];
+  const c = load({ api: async (u, o) => { calls.push([o && o.method || "GET", u]); if (o) throw Object.assign(new Error("box/b is no longer not-ff"), { status: 409, code: "stale" }); return D(); } });
+  mount(c, "p");
+  await c.cameHomeBringHome("p", null, { branch: "b", override: "overwrite" });
+  assert.deepStrictEqual(c.g.toasts, [["The list changed; it is up to date now.", ""]]);
+  assert.strictEqual(c.g.quiet, 1, "the profile list is read again");
+  assert.deepStrictEqual(calls, [["POST", "/api/profiles/p/bring-home"], ["GET", "/api/profiles/p/branches"]]);
+  // Another 409 (not stale) is an error toast and reads nothing.
+  const c2 = load({ api: async (u, o) => { if (o) throw Object.assign(new Error("already bringing this profile's work home"), { status: 409, code: "busy" }); return D(); } });
+  await c2.cameHomeBringHome("p", null, { branch: "b", override: "overwrite" });
+  assert.deepStrictEqual(c2.g.toasts, [["Bring work home failed: already bringing this profile's work home", "error"]]);
+  assert.strictEqual(c2.g.quiet, 0);
+});
+
+test("cameHomeOverride: one confirm; only OK posts; a row with no override asks nothing (#426)", async () => {
+  const asked = [], posts = [];
+  const mk = (answer) => load({ askChoice: async (o) => { asked.push(o); return answer; }, api: async (u, o) => { if (o) { posts.push(JSON.parse(o.body)); return { started: true }; } return D(); } });
+  let c = mk("cancel");
+  mount(c, "p");
+  await c.cameHomeOverride("p", { branch: "feat", reason: "not-ff" }, null);
+  assert.strictEqual(asked.length, 1);
+  assert.deepStrictEqual([asked[0].title, asked[0].danger, asked[0].focusCancel], ["Overwrite box/feat?", true, true]);
+  assert.deepStrictEqual(posts, []);
+  c = mk("confirm");
+  mount(c, "p");
+  await c.cameHomeOverride("p", { branch: "feat", reason: "not-ff" }, null);
+  await c.cameHomeOverride("p", { branch: "r", reason: "refused", overridable: true, detail: "d" }, null);
+  assert.deepStrictEqual(posts, [{ branch: "feat", override: "overwrite" }, { branch: "r", override: "old-history" }]);
+  asked.length = 0; posts.length = 0;
+  await c.cameHomeOverride("p", { branch: "q", reason: "refused" }, null);
+  await c.cameHomeOverride("p", { branch: "o", reason: "off" }, null);
+  assert.deepStrictEqual([asked.length, posts.length], [0, 0]);
 });
 
 test("camehome.js has no innerHTML and index.html loads it before keptview.js and profilepage.js", () => {

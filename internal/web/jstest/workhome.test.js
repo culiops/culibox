@@ -75,12 +75,15 @@ test("fix: each reason, with and without -base", () => {
   const f = (base, reason) => notHomeFix("work", base, { branch: "feat", reason });
   assert.strictEqual(f("main", "off"), "`culibox clone fetch work feat`");
   assert.strictEqual(f("master", "off"), "`culibox clone fetch -base master work feat`");
-  assert.strictEqual(f("main", "not-ff"), "`culibox clone fetch work feat` overwrites box/feat");
-  assert.strictEqual(f("master", "not-ff"), "`culibox clone fetch -base master work feat` overwrites box/feat");
-  assert.strictEqual(f("main", "refused"),
-    "rebase it in the box onto origin/main; or, after checking it, `culibox clone fetch -allow-old-history work feat`");
-  assert.strictEqual(f("master", "refused"),
-    "rebase it in the box onto origin/master; or, after checking it, `culibox clone fetch -allow-old-history -base master work feat`");
+  // #426: a not-ff or refused branch has a button, so its fix names no typed command or flag.
+  assert.strictEqual(f("main", "not-ff"), "");
+  assert.strictEqual(f("master", "not-ff"), "");
+  assert.strictEqual(f("main", "refused"), "Rebase it in the box onto origin/main.", "a refusal no flag overrides: only the rebase");
+  assert.strictEqual(f("master", "refused"), "Rebase it in the box onto origin/master.");
+  const ov = (base) => notHomeFix("work", base, { branch: "feat", reason: "refused", overridable: true });
+  assert.strictEqual(ov("main"), "Rebase it in the box onto origin/main, or bring it home anyway after checking it.");
+  assert.strictEqual(ov("master"), "Rebase it in the box onto origin/master, or bring it home anyway after checking it.");
+  for (const r of ["not-ff", "refused"]) for (const o of [true, undefined]) assert.ok(!/clone fetch|allow-old-history|`/.test(notHomeFix("work", "dev", { branch: "feat", reason: r, overridable: o })), r + " names no command");
   for (const reason of ["deferred", "failed"]) {
     assert.strictEqual(f("main", reason), 'use "Bring work home now", or `culibox clone fetch work feat`');
     assert.strictEqual(f("master", reason), 'use "Bring work home now", or `culibox clone fetch -base master work feat`');
@@ -119,8 +122,7 @@ test("fix: an unknown reason gets the generic fix", () => {
 
 test("fix: an empty base is treated as main", () => {
   assert.strictEqual(notHomeFix("work", "", { branch: "feat", reason: "off" }), "`culibox clone fetch work feat`");
-  assert.strictEqual(notHomeFix("work", undefined, { branch: "feat", reason: "refused" }),
-    "rebase it in the box onto origin/main; or, after checking it, `culibox clone fetch -allow-old-history work feat`");
+  assert.strictEqual(notHomeFix("work", undefined, { branch: "feat", reason: "refused" }), "Rebase it in the box onto origin/main.");
 });
 
 test("toast: nothing to say gives empty", () => {
@@ -574,21 +576,41 @@ test("pathBreakNodes: text nodes with a wbr after each slash, the text itself un
 // U5: the profile page's not-home hints become actions.
 const w = require("../static/workhome.js");
 
-test("notHomeAction: a plain return is a button, an override stays a typed command, the rest has none", () => {
+test("notHomeAction: a plain return is a button, not-ff and an overridable refusal have their own, the rest has none (#426)", () => {
   for (const r of ["off", "deferred", "failed", "new-reason"]) assert.strictEqual(w.notHomeAction({ reason: r }), "bringhome", r);
-  for (const r of ["not-ff", "refused"]) assert.strictEqual(w.notHomeAction({ reason: r }), "command", r);
+  assert.strictEqual(w.notHomeAction({ reason: "not-ff" }), "overwrite");
+  assert.strictEqual(w.notHomeAction({ reason: "not-ff", overridable: true }), "overwrite");
+  assert.strictEqual(w.notHomeAction({ reason: "refused", overridable: true }), "oldhistory");
+  assert.strictEqual(w.notHomeAction({ reason: "refused" }), "", "a refusal the flag cannot override has no button");
+  assert.strictEqual(w.notHomeAction({ reason: "refused", overridable: "yes" }), "", "only the boolean true counts");
   // too-large is the 512 MiB cap: a button can only fail again, so it keeps its fix text.
   for (const r of ["too-large", "checked-out", "name"]) assert.strictEqual(w.notHomeAction({ reason: r }), "", r);
   assert.strictEqual(w.notHomeAction(null), "bringhome", "no row: the unknown case");
 });
 
-test("notHomeCommand: the command inside notHomeFix's backticks, with -base only off main", () => {
-  assert.strictEqual(w.notHomeCommand("p", "main", { branch: "b", reason: "not-ff" }), "culibox clone fetch p b");
-  assert.strictEqual(w.notHomeCommand("p", "", { branch: "b", reason: "not-ff" }), "culibox clone fetch p b");
-  assert.strictEqual(w.notHomeCommand("p", "dev", { branch: "b", reason: "refused" }), "culibox clone fetch -allow-old-history -base dev p b");
-  assert.ok(w.notHomeFix("p", "dev", { branch: "b", reason: "refused" }, true).includes("`" + w.notHomeCommand("p", "dev", { branch: "b", reason: "refused" }) + "`"));
-  assert.ok(w.notHomeFix("p", "main", { branch: "b", reason: "not-ff" }, true).startsWith("`" + w.notHomeCommand("p", "main", { branch: "b", reason: "not-ff" }) + "`"));
-  for (const r of ["off", "deferred", "failed", "too-large", "checked-out", "name", "x"]) assert.strictEqual(w.notHomeCommand("p", "main", { branch: "b", reason: r }), "", r);
+test("the row button's word, label and confirm come from one place (#426)", () => {
+  const nf = { branch: "feat", reason: "not-ff" }, rf = { branch: "<i>x", reason: "refused", overridable: true, detail: "clone fetch: refusing <i>x: it carries commit abc that /r had." };
+  assert.deepStrictEqual([w.notHomeOverride(nf), w.notHomeOverride(rf), w.notHomeOverride({ reason: "refused" }), w.notHomeOverride({ reason: "off" })], ["overwrite", "old-history", "", ""]);
+  assert.deepStrictEqual([w.notHomeOverrideLabel(nf), w.notHomeOverrideLabel(rf), w.notHomeOverrideLabel({ reason: "refused" })], ["Overwrite box/feat\u2026", "Bring home anyway\u2026", ""]);
+  assert.strictEqual(w.notHomeOverrideAsk({ reason: "off", branch: "a" }), null);
+  assert.strictEqual(w.notHomeOverrideAsk({ reason: "refused", branch: "a" }), null);
+  // Overwrite: the session menu's words (one source), with no "Keep it": the row has nothing to keep.
+  const ow = w.notHomeOverrideAsk(nf);
+  const menu = w.notHomeOverwriteAsk(["feat"]);
+  assert.deepStrictEqual([ow.title, ow.body, ow.confirmLabel, ow.danger, ow.focusCancel], [menu.title, menu.body, menu.confirmLabel, true, true]);
+  assert.strictEqual(ow.title, "Overwrite box/feat?");
+  assert.strictEqual(ow.body, "box/feat on the host has commits the box's feat lacks.");
+  assert.ok(!("altLabel" in ow), "no Keep it");
+  assert.ok(menu.altLabel === "Keep it" && /Keep it leaves/.test(menu.notes[0][0]), "the session menu keeps its Keep it");
+  assert.strictEqual(ow.notes[0][0], "Overwrite replaces box/feat on the host with the box's feat; the host's commits are then only in git's reflog.");
+  // Bring home anyway: the host's reason as text, Cancel focused.
+  const old = w.notHomeOverrideAsk(rf);
+  assert.strictEqual(old.title, "Bring box/<i>x home anyway?");
+  assert.strictEqual(old.body, "The host refused its history: refusing <i>x: it carries commit abc that /r had.");
+  assert.strictEqual(old.notes[0][0], "Bringing it home imports history the host has not seen, for example commits a host rewrite removed. Review box/<i>x before any merge or push.");
+  assert.deepStrictEqual([old.confirmLabel, old.danger, old.focusCancel, "altLabel" in old], ["Bring it home", true, true, false]);
+  assert.strictEqual(w.notHomeOldHistoryAsk({ branch: "b" }).body, "The host refused its history.", "no detail: no colon");
+  assert.ok(!/allow-old-history|clone fetch/.test(JSON.stringify([ow, old])), "no typed command in either confirm");
 });
 
 test("notHomeBring: one button whenever a plain return can bring any branch, a not-ff beside it included", () => {

@@ -2466,3 +2466,47 @@ func TestFetchFastForwardOnlyUpdateIsNoDerefAndHardened(t *testing.T) {
 		}
 	}
 }
+
+// The page shows a refusal's Detail beside a button, so no sentence of it tells a person to type -allow-old-history;
+// the CLI's Error() keeps the flag (#426).
+func TestRefusalDetailHasNoTypedFlag(t *testing.T) {
+	var refs []*Refusal
+	x := newFetchFx(t)
+	y := x.hostRewrittenAway()
+	_, err := x.fetch()
+	var r *Refusal
+	if !errors.As(err, &r) {
+		t.Fatalf("rewritten-away: err = %v, want a Refusal", err)
+	}
+	refs = append(refs, r)
+	x = newFetchFx(t)
+	p, perr := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	os.Remove(p)
+	_, err = x.fetch()
+	r = nil
+	if !errors.As(err, &r) {
+		t.Fatalf("unverified: err = %v, want a Refusal", err)
+	}
+	refs = append(refs, r)
+	for i, r := range refs {
+		if !strings.Contains(r.Error(), "-allow-old-history") {
+			t.Errorf("%d: the CLI text lost its flag: %q", i, r.Error())
+		}
+		if d := r.Detail(); d == "" || strings.Contains(d, "allow-old-history") {
+			t.Errorf("%d: Detail() = %q, want text with no typed flag", i, d)
+		}
+	}
+	if d := refs[0].Detail(); !strings.Contains(d, y[:12]) || !strings.HasSuffix(d, "git rebase origin/main.") {
+		t.Errorf("rewritten-away Detail() = %q", d)
+	}
+	if d := refs[1].Detail(); !strings.HasSuffix(d, "(docs/CLONE-MODE.md, \"Starting a clone over\")") {
+		t.Errorf("unverified Detail() = %q", d)
+	}
+	var plain *Refusal
+	if err := refused(ReasonName, errors.New("x")); !errors.As(err, &plain) || plain.Detail() != "x" {
+		t.Errorf("a refusal with no plain text: Detail() = %q, want its Error()", plain.Detail())
+	}
+}

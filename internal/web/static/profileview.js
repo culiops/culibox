@@ -283,14 +283,14 @@ function pfvWorkspaceBlock(view, doc, host, edit) {
     const nh = view.not_home;
     const branches = nh && Array.isArray(nh.branches) ? nh.branches : [];
     const reason = pfvDep("notHomeReasonText", "./workhome.js"), fix = pfvDep("notHomeFix", "./workhome.js");
-    const action = pfvDep("notHomeAction", "./workhome.js"), command = pfvDep("notHomeCommand", "./workhome.js");
+    const action = pfvDep("notHomeAction", "./workhome.js"), overLabel = pfvDep("notHomeOverrideLabel", "./workhome.js");
     const name = view.name || doc.name || "";
     // One button brings every "bringhome" branch home, so those rows carry no fix text of their own.
     bring = pfvDep("notHomeBring", "./workhome.js")(branches);
     for (const b of branches) {
       const act = action(b);
       rows.push(pfvRow("Not home", b.branch || "", {
-        sub: b.detail || "", scope: reason(b), act, cmd: command(name, nh.base, b),
+        sub: b.detail || "", scope: reason(b), act, over: overLabel(b), nh: b,
         fix: act === "bringhome" ? "" : fix(name, nh.base, b),
       }));
     }

@@ -5806,10 +5806,23 @@ function renderPfNotHome(name) {
       d.textContent = b.detail;
       row.appendChild(d);
     }
-    const fix = document.createElement("span");
-    fix.className = "pf-nh-fix mut";
-    fix.textContent = notHomeFix(name, nh.base, b);
-    row.appendChild(fix);
+    const fixText = notHomeFix(name, nh.base, b);
+    if (fixText) {
+      const fix = document.createElement("span");
+      fix.className = "pf-nh-fix mut";
+      fix.textContent = fixText;
+      row.appendChild(fix);
+    }
+    // not-ff and an overridable refusal: the row's own button asks first, then runs the return with this one override (#426).
+    const overLabel = notHomeOverrideLabel(b);
+    if (overLabel) {
+      const own = document.createElement("button");
+      own.type = "button";
+      own.className = "btn btn-sm pf-nh-own";
+      own.textContent = overLabel;
+      own.onclick = () => cameHomeOverride(name, b, own);
+      row.appendChild(own);
+    }
     rows.push(row);
   }
   // This block is the project's home for work not home on the phone and in the modal (#424): the one action sits here, the same

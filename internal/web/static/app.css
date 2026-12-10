@@ -1605,6 +1605,7 @@
     #pf-nothome .pf-nh-detail { color: var(--muted); }
     #pf-nothome .pf-nh-bring { border-left: 0; background: none; padding: 0; }
     #pf-nothome .pf-nh-act { align-self: flex-start; }
+    #pf-nothome .pf-nh-own { align-self: flex-start; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
     /* The merge row's Review (#424), a kit ghost button on its own line under the refusal. */
     #pf-nothome .pf-nh-home { align-self: flex-start; margin-top: 4px; }
     /* "N files flagged for your review" (#346), a link into the review panel, drawn at every width; it wraps (a long count must not overflow 390 px). */

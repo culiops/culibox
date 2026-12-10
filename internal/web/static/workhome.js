@@ -94,14 +94,16 @@ function notHomeFetch(profile, base, branch, flags) {
   return "culibox clone fetch " + flags + B + profile + " " + branch;
 }
 
-// notHomeAction: what the profile page offers for nh. "bringhome": the Bring work home button
-// (off, deferred, failed and a reason a newer server added). "command": a typed command to copy;
-// overriding a host branch or old history stays a human decision. "": nothing a click or a command
-// can do (the 512 MiB cap, a branch checked out in the repo, a bad name): the fix text says what to do.
+// notHomeAction: what the profile page offers for nh. "bringhome": the Bring work home now button
+// (off, deferred, failed and a reason a newer server added). "overwrite": the row's own Overwrite box/<b>…
+// button (not-ff). "oldhistory": the row's own Bring home anyway… button, only for a refusal the server says an
+// override can let through (`overridable`). Both ask first and name no typed command (#426). "": nothing a click
+// can do (the 512 MiB cap, a branch checked out in the repo, a bad name, a refusal no flag overrides): the fix
+// text says what to do.
 function notHomeAction(nh) {
   switch (nh && nh.reason) {
-    case "not-ff":
-    case "refused": return "command";
+    case "not-ff": return "overwrite";
+    case "refused": return nh.overridable === true ? "oldhistory" : "";
     case "too-large":
     case "checked-out":
     case "name": return "";
@@ -109,13 +111,32 @@ function notHomeAction(nh) {
   }
 }
 
-// notHomeCommand: the command inside notHomeFix's backticks for a "command" reason, "" otherwise.
-function notHomeCommand(profile, base, nh) {
-  const branch = (nh && nh.branch) || "";
-  switch (nh && nh.reason) {
-    case "not-ff": return notHomeFetch(profile, base, branch, "");
-    case "refused": return notHomeFetch(profile, base, branch, "-allow-old-history ");
+// notHomeOverride: the override word the server takes for nh's row button ("overwrite", "old-history"), "" for a row
+// with no such button.
+function notHomeOverride(nh) {
+  switch (notHomeAction(nh)) {
+    case "overwrite": return "overwrite";
+    case "oldhistory": return "old-history";
     default: return "";
+  }
+}
+
+// notHomeOverrideLabel: the row button's words, "" for a row with none. The branch is box-written: text only.
+function notHomeOverrideLabel(nh) {
+  const b = (nh && nh.branch) || "";
+  switch (notHomeAction(nh)) {
+    case "overwrite": return "Overwrite box/" + b + "\u2026";
+    case "oldhistory": return "Bring home anyway\u2026";
+    default: return "";
+  }
+}
+
+// notHomeOverrideAsk: the askChoice options for nh's row button, null for a row with none. One source for both pages.
+function notHomeOverrideAsk(nh) {
+  switch (notHomeAction(nh)) {
+    case "overwrite": return notHomeOverwriteAsk([nh.branch], true);
+    case "oldhistory": return notHomeOldHistoryAsk(nh);
+    default: return null;
   }
 }
 
@@ -123,7 +144,7 @@ function notHomeCommand(profile, base, nh) {
 // one a plain return can bring, or one whose fix text ends "then Bring work home now" (too-large, checked-out,
 // name: after the person acts a plain fast-forward return is the next step, and the server decides again, so the
 // same reason comes back if nothing changed). The button's return only fast-forwards (the server never overwrites
-// a host box/<branch>), so a not-ff branch beside it stays not home and keeps its typed command. Those three have
+// a host box/<branch>), so a not-ff branch beside it stays not home and has its own Overwrite button. Those three have
 // no button of their own row (notHomeAction ""): the one button is the page's.
 function notHomeBring(branches) {
   return (Array.isArray(branches) ? branches : []).some((b) => {
@@ -166,23 +187,42 @@ function notHomeNotFF(s, profile) {
 // notHomeOverwriteAsk: the askChoice options for overwriting the not-ff branches (notHomeNotFF, never empty).
 // "confirm" overwrites them, "alt" keeps them and brings the rest home, "cancel" does nothing. Branch names are
 // box-written: plain text here, which askDialog sets as text. Cancel has the focus everywhere: the host's
-// commits on an overwritten branch are then reachable only from git's reflog.
-function notHomeOverwriteAsk(branches) {
+// commits on an overwritten branch are then reachable only from git's reflog. rowOnly (a row's own Overwrite
+// button, one branch): no "Keep it", the row has nothing to keep and the rest of the list is not in this click.
+function notHomeOverwriteAsk(branches, rowOnly) {
   const names = (Array.isArray(branches) ? branches : []).map((b) => "box/" + b);
   const list = names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
   const one = names.length === 1;
-  return {
+  const keep = one
+    ? " Keep it leaves " + names[0] + " as it is and brings the other branches home."
+    : " Keep them leaves them as they are and brings the other branches home.";
+  const opts = {
     title: one ? "Overwrite " + names[0] + "?" : "Overwrite " + names.length + " branches?",
     body: one
       ? list + " on the host has commits the box's " + branches[0] + " lacks."
       : list + " on the host have commits the box's branches lack.",
-    notes: [[one
-      ? "Overwrite replaces " + names[0] + " on the host with the box's " + branches[0] + "; the host's commits are then only in git's reflog. " +
-        "Keep it leaves " + names[0] + " as it is and brings the other branches home."
-      : "Overwrite replaces those branches on the host with the box's branches; the host's commits are then only in git's reflog. " +
-        "Keep them leaves them as they are and brings the other branches home."]],
+    notes: [[(one
+      ? "Overwrite replaces " + names[0] + " on the host with the box's " + branches[0] + "; the host's commits are then only in git's reflog."
+      : "Overwrite replaces those branches on the host with the box's branches; the host's commits are then only in git's reflog.") + (rowOnly ? "" : keep)]],
     confirmLabel: "Overwrite",
-    altLabel: one ? "Keep it" : "Keep them",
+    danger: true,
+    focusCancel: true,
+  };
+  if (!rowOnly) opts.altLabel = one ? "Keep it" : "Keep them";
+  return opts;
+}
+
+// notHomeOldHistoryAsk: the askChoice options for bringing one refused branch home anyway (nh, a refused entry the server
+// marked overridable). The host's reason is the entry's detail, text only, without the "clone fetch:" lead the CLI's
+// sentence starts with and its closing full stop (the body adds its own). Cancel has the focus.
+function notHomeOldHistoryAsk(nh) {
+  const b = (nh && nh.branch) || "";
+  const why = typeof (nh && nh.detail) === "string" ? nh.detail.replace(/^clone fetch: /, "").replace(/\.$/, "") : "";
+  return {
+    title: "Bring box/" + b + " home anyway?",
+    body: "The host refused its history" + (why ? ": " + why : "") + ".",
+    notes: [["Bringing it home imports history the host has not seen, for example commits a host rewrite removed. Review box/" + b + " before any merge or push."]],
+    confirmLabel: "Bring it home",
     danger: true,
     focusCancel: true,
   };
@@ -196,7 +236,8 @@ function checkedOutPath(detail) {
 }
 
 // notHomeFix: the action for nh's reason, the same at every width. Commands are backticked; -base is
-// shown only when the base is not main (an empty base means main). The too-large, checked-out and name texts
+// shown only when the base is not main (an empty base means main). A not-ff or refused branch names no command: its
+// button (notHomeAction) is the action. The too-large, checked-out and name texts
 // are what the person does: neither Bring work home now nor a fetch can move such a branch, and CuliBox does
 // not switch a branch in your repo (that is your work tree). The detail's path is plain text for the caller.
 function notHomeFix(profile, base, nh) {
@@ -204,14 +245,14 @@ function notHomeFix(profile, base, nh) {
   const pull = "`" + notHomeFetch(profile, base, branch, "") + "`";
   switch (nh && nh.reason) {
     case "off": return pull;
-    case "not-ff": return pull + " overwrites box/" + branch;
+    case "not-ff": return ""; // the row's reason line says it and its Overwrite button is the action
     case "too-large": return "Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now.";
     case "checked-out": {
       const path = checkedOutPath(nh.detail);
       return (path ? "Switch the worktree at " + path : "Switch your repo") + " to another branch, then Bring work home now.";
     }
     case "refused":
-      return "rebase it in the box onto origin/" + (base || "main") + "; or, after checking it, `" + notHomeCommand(profile, base, nh) + "`";
+      return "Rebase it in the box onto origin/" + (base || "main") + (nh.overridable === true ? ", or bring it home anyway after checking it." : ".");
     case "name": return "Rename the branch in the box: letters, digits and . _ / -, starting with a letter or digit.";
     default: return 'use "Bring work home now", or ' + pull;
   }
@@ -524,5 +565,5 @@ function returnNews(seen, cloneIds, sessions, nhKnown) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeCommand, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, mergeHomeTarget, pathBreakParts, pathBreakNodes };
+  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeOverride, notHomeOverrideLabel, notHomeOverrideAsk, notHomeOldHistoryAsk, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, mergeHomeTarget, pathBreakParts, pathBreakNodes };
 }

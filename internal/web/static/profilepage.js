@@ -503,7 +503,7 @@ function pfvDrawBranches(notHome, rows) {
   if (notHome.title) chip.setAttribute("title", notHome.title);
   box.append(chip);
   // One button brings every branch a plain return can. It only fast-forwards: a branch the host moved on stays not home
-  // (not-ff) and keeps its typed command below.
+  // (not-ff) and has its own Overwrite button below.
   if (notHome.bring) {
     const go = pfvMk("button", "btn btn-sm pfv-nh-act", "Bring work home now");
     go.type = "button";
@@ -514,12 +514,13 @@ function pfvDrawBranches(notHome, rows) {
     const nr = pfvMk("div", "pfv-nh-row");
     nr.append(pfvMk("span", "pfv-nh-why", r.scope));
     if (r.fix) nr.append(pfvMk("span", "pfv-nh-fix", r.fix));
-    if (r.act === "command" && r.cmd) {
-      const copy = pfvMk("button", "btn btn-ghost btn-sm", "Copy command");
-      copy.type = "button";
-      copy.setAttribute("aria-label", "Copy the command for box/" + r.name);
-      copy.onclick = () => cameHomeCopy(r.cmd);
-      nr.append(copy);
+    // not-ff and an overridable refusal: the row's own button asks first (cameHomeOverride, camehome.js), then starts the
+    // return with this one override. The label names a box-written branch: text only.
+    if (r.over) {
+      const go = pfvMk("button", "btn btn-sm pfv-nh-own", r.over);
+      go.type = "button";
+      go.onclick = () => cameHomeOverride(notHome.name, r.nh, go);
+      nr.append(go);
     }
     if (r.sub) nr.append(pfvMk("span", "pfv-nh-detail", r.sub));
     box.append(nr);
