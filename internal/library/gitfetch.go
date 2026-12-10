@@ -220,7 +220,9 @@ func setEnv(env []string, kv string) []string {
 // public addresses of the address's host); no redirect, credential, prompt,
 // submodule or bundle URI; no signature program; every received object
 // checked by fsck; one thread for index-pack, so a crafted pack takes one
-// core, not all of them. Command-line config beats the fetch repository's
+// core, not all of them; a received pack is always kept as a pack (an unpack
+// limit of 1), never exploded into loose objects, so the disk it takes stays
+// within the transfer cap on any git. Command-line config beats the fetch repository's
 // own.
 func fetchFlags(proxy string) []string {
 	return []string{
@@ -231,6 +233,7 @@ func fetchFlags(proxy string) []string {
 		"-c", "core.askPass=", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
 		"-c", "transfer.bundleURI=false", "-c", "fetch.bundleURI=", "-c", "log.showSignature=false",
 		"-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", "-c", "pack.threads=1",
+		"-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1",
 	}
 }
 

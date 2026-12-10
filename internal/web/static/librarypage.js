@@ -238,13 +238,21 @@ async function libpFetchText(url) {
   return { text: await res.text() };
 }
 
+// libpHidden: a character the reader cannot see or that changes how text reads: Unicode tag characters, zero-width and
+// bidi controls, C0/C1 controls other than newline and tab. View shows each one as a marker built from its code point, so a
+// skill cannot hide an instruction from the review. Text only; the stored file is not changed.
+const libpHidden = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu;
+function libpShowHidden(text) {
+  return String(text).replace(libpHidden, (ch) => "\u27E6U+" + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0") + "\u27E7");
+}
+
 // libpFileDialog: files as plain text, one pre.mono each under its path, and one button that goes back. An info dialog has no Cancel.
 //   items: [{path, text} | {path, err}]
 function libpFileDialog(title, items) {
   const nodes = [];
   for (const it of items) {
     nodes.push(libpEl("p", "lib-file-path mono", it.path));
-    nodes.push(it.err !== undefined ? libpHelp(it.err, true) : libpEl("pre", "mono lib-file-text", it.text));
+    nodes.push(it.err !== undefined ? libpHelp(it.err, true) : libpEl("pre", "mono lib-file-text", libpShowHidden(it.text)));
   }
   return askDialog({ title, info: true, cls: "lib-file", extra: nodes, confirmLabel: LIB_BACK });
 }

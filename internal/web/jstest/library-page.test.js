@@ -1125,3 +1125,34 @@ test("desktop.css: in the lib-check card only, .dlg-body is a clipping column, #
     assert.ok(DESK.indexOf(sel + " {") > DESK.indexOf("@media (min-width: 701px)"), sel + " is in the desktop block");
   }
 });
+
+// Security review L2: a skill's text can hold characters the reader cannot see (ASCII smuggling, bidi overrides, zero-width).
+// View shows each as a marker built from its code point, as text only, and keeps newline, tab and ordinary text (non-ASCII too).
+test("View shows every invisible or direction-changing character as a marker, text only", () => {
+  const p = page();
+  const show = p.lex("libpShowHidden");
+  const cases = {
+    "tag characters": ["a\u{E0041}\u{E007F}b", "a⟦U+E0041⟧⟦U+E007F⟧b"],
+    "tag block start": ["\u{E0000}", "⟦U+E0000⟧"],
+    "zero width": ["x\u200B\u200C\u200D\u2060\uFEFFy", "x⟦U+200B⟧⟦U+200C⟧⟦U+200D⟧⟦U+2060⟧⟦U+FEFF⟧y"],
+    "bidi embeddings and overrides": ["\u202A\u202B\u202C\u202D\u202E", "⟦U+202A⟧⟦U+202B⟧⟦U+202C⟧⟦U+202D⟧⟦U+202E⟧"],
+    "bidi isolates": ["\u2066\u2067\u2068\u2069", "⟦U+2066⟧⟦U+2067⟧⟦U+2068⟧⟦U+2069⟧"],
+    "direction marks": ["\u200E\u200F\u061C", "⟦U+200E⟧⟦U+200F⟧⟦U+061C⟧"],
+    "C0 controls": ["\u0000\u0001\r\u001B\u007F", "⟦U+0000⟧⟦U+0001⟧⟦U+000D⟧⟦U+001B⟧⟦U+007F⟧"],
+    "C1 controls": ["\u0080\u0085\u009F", "⟦U+0080⟧⟦U+0085⟧⟦U+009F⟧"],
+  };
+  for (const [name, [raw, want]] of Object.entries(cases)) assert.strictEqual(show(raw), want, name);
+  const plain = "# Title\n\tindented, café, 日本語, 🙂, \u00A0 and \u2028\n";
+  assert.strictEqual(show(plain), plain, "newline, tab and visible text pass through");
+  assert.strictEqual(show(""), "");
+});
+
+test("the file dialog's pre holds the marked text; an error line is not changed", () => {
+  const p = page();
+  const v = p.lex("libpFileDialog")("t", [{ path: "SKILL.md", text: "do\u202Eit\u{E0041}" }, { path: "B.md", err: "no file" }]);
+  void v;
+  const ask = p.box.asks[0];
+  const holder = p.doc.createElement("div");
+  for (const n of ask.opts.extra) holder.appendChild(n);
+  assert.deepStrictEqual(holder.querySelectorAll("pre.mono").map((x) => x.textContent), ["do⟦U+202E⟧it⟦U+E0041⟧"]);
+});

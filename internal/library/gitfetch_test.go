@@ -944,6 +944,7 @@ func wantFetchFlags(proxy string) []string {
 		"-c", "core.askPass=", "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
 		"-c", "transfer.bundleURI=false", "-c", "fetch.bundleURI=", "-c", "log.showSignature=false",
 		"-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", "-c", "pack.threads=1",
+		"-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1",
 	}
 }
 

@@ -406,3 +406,34 @@ func TestParseAddressRefusalsAreFresh(t *testing.T) {
 		t.Error("the same not-valid *Refusal was returned twice")
 	}
 }
+
+// An address is ASCII only (security review L3): a raw non-ASCII byte in the
+// host, path or query is refused with the not-valid words before any request;
+// an international host is typed as punycode, which still works.
+func TestParseAddressRefusesNonASCII(t *testing.T) {
+	for name, addr := range map[string]string{
+		"path":         "https://example.com/café/mcp",
+		"query":        "https://example.com/mcp?x=é",
+		"host":         "https://b\u00FCcher.example/mcp",
+		"bidi":         "https://example.com/mcp\u202E/x",
+		"zero width":   "https://example.com/m\u200Bcp",
+		"c1 control":   "https://example.com/m\u0085cp",
+		"tag char":     "https://example.com/\U000E0041",
+		"raw 0xff":     "https://example.com/\xff",
+		"fragment":     "https://example.com/mcp#é",
+		"github skill": "https://github.com/o/r/tree/main/skills/café",
+	} {
+		_, err := ParseAddress(addr)
+		r := refusal(t, err)
+		if r.Code != "bad_address" || r.Text != AddressNotValidText {
+			t.Errorf("%s: got %q %q", name, r.Code, r.Text)
+		}
+	}
+	a, err := ParseAddress("https://xn--bcher-kva.example/mcp")
+	if err != nil {
+		t.Fatalf("punycode host refused: %v", err)
+	}
+	if a.Host != "xn--bcher-kva.example" {
+		t.Errorf("host = %q", a.Host)
+	}
+}

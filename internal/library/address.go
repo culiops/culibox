@@ -75,6 +75,14 @@ func ParseAddress(raw string) (Address, error) {
 	if raw == "" || len(raw) > maxAddressBytes {
 		return Address{}, errNotValid()
 	}
+	// ASCII only: a raw non-ASCII byte could hide a bidi override, a
+	// zero-width or a C1 control in a stored, displayed address. An
+	// international host is typed as punycode (xn--...).
+	for i := 0; i < len(raw); i++ {
+		if raw[i] >= 0x80 {
+			return Address{}, errNotValid()
+		}
+	}
 	for _, r := range raw {
 		if r <= ' ' || r == 0x7f {
 			return Address{}, reachRefusal(egress.MCPBadURL, "", 0)
