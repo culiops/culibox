@@ -3059,6 +3059,8 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	var mcpPlan boxMCPPlan  // boxed only: the MCP config decision, read again at the box check (C7)
 	var lib *libSession     // boxed only: the session's Library part, nil when none
 	var libHooks LibraryHooks
+	var noteParts []string // boxed only: the start note's parts before the Library's, which the box step completes
+	var noteValue string   // the note as it stands in spec.ExtraArgs; "" when the agent takes none
 	if runtime == config.RuntimeBox {
 		m.mu.Lock()
 		bundles := m.bundles
@@ -3127,9 +3129,12 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			if s := credGuidance(bs); s != "" {
 				guide = append(guide, s)
 			}
-			if len(guide) > 0 {
-				spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", strings.Join(guide, " "))
-			}
+			// The Library's part closes the note for every boxed spawn. Which
+			// entries loaded is only known at the box step, so the note is set
+			// here with none named and completed there (setLibraryNote).
+			noteParts = guide
+			noteValue = strings.Join(append(slices.Clone(guide), libraryGuidance(nil, nil)), " ")
+			spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", noteValue)
 		}
 	}
 	// Desk can run on the host (its tier is the user's): such a session is told
@@ -3263,6 +3268,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				return nil, err
 			}
 			argv, bundleDrops, libOwnsMCP, libLines = got.argv, got.drops, got.ownsMCP, got.lines
+			if noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0) {
+				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidance(got.mcp, got.skills)), " "))
+			}
 			if got.mount != nil {
 				mounts = append(slices.Clip(mounts), *got.mount)
 			}

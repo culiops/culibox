@@ -663,7 +663,7 @@ func TestSpawnDeskOnHostIsToldItIsNotContained(t *testing.T) {
 	if !strings.Contains(deskHostGuidance, "not in a CuliBox box") {
 		t.Fatalf("the line does not say so: %q", deskHostGuidance)
 	}
-	if got := run(config.RuntimeBox, dp); slices.Contains(got, "--append-system-prompt") {
+	if got := run(config.RuntimeBox, dp); slices.Contains(got, deskHostGuidance) {
 		t.Fatalf("boxed Desk ExtraArgs = %q", got)
 	}
 	if got := run(config.RuntimeHost, other); slices.Contains(got, "--append-system-prompt") {

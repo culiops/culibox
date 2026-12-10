@@ -70,8 +70,12 @@ func spawnTok(t *testing.T, m *Manager) *Session {
 // tokNote is the credential note a boxed claude bound to these token entries
 // (and nothing else) gets as the last flag: once, after the MCP flags.
 func tokNote(entries ...config.StaticToken) []string {
-	return []string{"--append-system-prompt", credGuidance(config.Bindings{Tokens: entries})}
+	return []string{"--append-system-prompt", credGuidance(config.Bindings{Tokens: entries}) + " " + libraryAsk}
 }
+
+// libNote is the note a boxed claude with no credentials and no Library entries
+// gets as the last flag: only the Library's second sentence.
+var libNote = []string{"--append-system-prompt", libraryAsk}
 
 func argAfter(argv []string, flag string) string {
 	if i := slices.Index(argv, flag); i >= 0 && i+1 < len(argv) {
@@ -215,7 +219,7 @@ func TestSpawnTokenMCPFlags(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = m.Kill(s.ID) })
-		if got := boxes.lastArgv[len(boxes.lastArgv)-len(bundleFlags):]; !slices.Equal(got, bundleFlags) {
+		if got, want := argvTail(boxes.lastArgv, len(bundleFlags)+len(libNote)), append(slices.Clone(bundleFlags), libNote...); !slices.Equal(got, want) {
 			t.Fatalf("argv tail = %q", got)
 		}
 		if b.smcpCalls != 0 || len(hooks.mcpKeys) != 0 {

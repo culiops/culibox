@@ -55,6 +55,7 @@ type libSession struct {
 	skillsDir string              // where the layout wants skills in the folder
 	doc       []byte              // the session's MCP config; nil without a Library server
 	mcpDrops  []bundle.Drop       // with doc, its drops, which stand for boxMCP's
+	mcpKept   []string            // with doc, the Library servers it holds as the Library gave them
 	own       []bundle.Drop       // the Library's own lines, true in any box
 	fb        libFallback         // what a box that cannot show the folder gets instead
 }
@@ -127,7 +128,8 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 			// err is not printed: a decode error can quote the user's MCP config.
 			log.Printf("spawn %s: could not compose the library's MCP servers; they are left out", agent)
 		}
-		var left []bundle.Drop // the composition's coded lines for the servers it left out
+		var left []bundle.Drop // the composition's lines for the servers it left out
+		var keptNames []string
 		anyKept := false
 		for _, s := range set.MCP {
 			switch {
@@ -135,10 +137,14 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 				own = append(own, library.NotInBox(library.KindMCP, s.Name))
 			case kept[s.Name]:
 				anyKept = true
+				keptNames = append(keptNames, s.Name)
 				mcpLines = append(mcpLines, library.NotInBox(library.KindMCP, s.Name))
 			default:
 				for _, x := range d {
-					if x.Kind == string(library.KindMCP) && x.Name == s.Name && x.Code != "" && !slices.Contains(plain.drops, x) {
+					// Every row for the pick that boxMCP's own drops lack, the
+					// uncoded "replaced by token entry" one too: a replaced item
+					// is recorded as a drop (design 6.3).
+					if x.Kind == string(library.KindMCP) && x.Name == s.Name && !slices.Contains(plain.drops, x) {
 						left = append(left, x)
 						mcpLines = append(mcpLines, x)
 					}
@@ -146,7 +152,7 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 			}
 		}
 		if anyKept {
-			l.doc, l.mcpDrops = doc, d
+			l.doc, l.mcpDrops, l.mcpKept = doc, d, keptNames
 		} else {
 			own, mcpLines = append(own, left...), nil
 		}
@@ -286,6 +292,10 @@ type libAtBox struct {
 	lines   []bundle.Drop
 	ownsMCP bool // the session's MCP config is the one in its Library folder
 	written bool // the session's folder was written (End removes it)
+	// mcp and skills are the Library entries the session really has: the servers
+	// its config holds and the skills that were copied. Empty with the fallback
+	// and when nothing loaded. They name what the start note says (guidance.go).
+	mcp, skills []string
 }
 
 var errNoBoxName = errors.New("its box has no name")
@@ -349,6 +359,15 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 		}
 		out.drops = slices.Concat(drops, out.lines)
 		out.ownsMCP, out.written = l.doc != nil, true
+		if l.doc != nil {
+			out.mcp = slices.Clone(l.mcpKept)
+		}
+		for _, sk := range l.skills {
+			gone := slices.ContainsFunc(left, func(d bundle.Drop) bool { return d.Name == sk.Name })
+			if !gone && !slices.Contains(out.skills, sk.Name) {
+				out.skills = append(out.skills, sk.Name)
+			}
+		}
 	}
 	if slices.ContainsFunc(out.argv, func(a string) bool { return strings.Contains(a, l.pending) }) {
 		return out, fmt.Errorf("spawn %s: the agent command does not carry the library flags as they were given; not starting", agent)
