@@ -86,14 +86,6 @@ function notHomeTitle(st) {
   return lines.join("\n");
 }
 
-// notHomeFetch: the typed command that fetches one box branch by hand. -base is shown only when the
-// base is not main (an empty base means main); flags is "" or "-allow-old-history ". The fix text and
-// the copyable command both come from here, so they cannot drift.
-function notHomeFetch(profile, base, branch, flags) {
-  const B = base && base !== "main" ? "-base " + base + " " : "";
-  return "culibox clone fetch " + flags + B + profile + " " + branch;
-}
-
 // notHomeAction: what the profile page offers for nh. "bringhome": the Bring work home now button
 // (off, deferred, failed and a reason a newer server added). "overwrite": the row's own Overwrite box/<b>…
 // button (not-ff). "oldhistory": the row's own Bring home anyway… button, only for a refusal the server says an
@@ -242,16 +234,13 @@ function checkedOutPath(detail) {
   return m ? m[1] : "";
 }
 
-// notHomeFix: the action for nh's reason, the same at every width. Commands are backticked; -base is
-// shown only when the base is not main (an empty base means main). A not-ff or refused branch names no command: its
-// button (notHomeAction) is the action. The too-large, checked-out and name texts
-// are what the person does: neither Bring work home now nor a fetch can move such a branch, and CuliBox does
+// notHomeFix: the action for nh's reason, the same at every width. No reason names a typed command: a not-ff or
+// refused branch has its own button (notHomeAction), every other one that a return can retry has Bring work home now
+// (#426). The too-large, checked-out and name texts are what the person does: neither Bring work home now nor a fetch can move such a branch, and CuliBox does
 // not switch a branch in your repo (that is your work tree). The detail's path is plain text for the caller.
 function notHomeFix(profile, base, nh) {
-  const branch = (nh && nh.branch) || "";
-  const pull = "`" + notHomeFetch(profile, base, branch, "") + "`";
   switch (nh && nh.reason) {
-    case "off": return pull;
+    case "off": return "Use Bring work home now.";
     case "not-ff": return ""; // the row's reason line says it and its Overwrite button is the action
     case "too-large": return "Over 512 MiB. Make the branch smaller in the box (drop large files from its commits), then Bring work home now.";
     case "checked-out": {
@@ -261,7 +250,7 @@ function notHomeFix(profile, base, nh) {
     case "refused":
       return "Rebase it in the box onto origin/" + (base || "main") + (nh.overridable === true ? ", or bring it home anyway after checking it." : ".");
     case "name": return "Rename the branch in the box: letters, digits and . _ / -, starting with a letter or digit.";
-    default: return 'use "Bring work home now", or ' + pull;
+    default: return "Use Bring work home now."; // deferred, failed, a reason a newer server added: the button is there at both widths
   }
 }
 

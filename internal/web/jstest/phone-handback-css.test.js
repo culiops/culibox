@@ -208,6 +208,8 @@ test("every rule that restyles a kit button as an inline link is heavier than th
     [desk, ".ac-kvs .ac-nh"], [desk, "#sessions .drow .sub.nh-line"], [phone, "#sessions .drow .sub.nh-line"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-came-host .safety-home"],
     [desk, "#page-host > #settings-modal.as-page #pfv .pfv-id .pfv-merge-home"],
+    [app, "#pf-nothome .pf-nh-own"], // #426: the phone editor's Overwrite / Bring home anyway button wraps a long branch name
+    [desk, "#page-host > #settings-modal.as-page #pfv .pfv-nh-own"], // and the desktop page's
     [app, "#spawn-err .spawn-next .btn"], // #425: the refused start's next-step control
     [kit, "#sessions .drow .hl-cap .btn.hl-end-box"], // #425: the dropped guard's End this box's sessions… button (kit.css loads after app.css)
   ];
@@ -255,7 +257,8 @@ test("the project editor's flagged button wears the phone's 44px floor; its othe
   assert.match(read("kit.css"), /\.btn-sm \{ min-height: var\(--h-sm\)/);
   assert.match(phone, /--h-sm: var\(--tap\)/);
   assert.match(js, /own\.className = "btn btn-sm pf-nh-own"/);
-  for (const sel of ["#pf-nothome .pf-nh-act", "#pf-nothome .pf-nh-home", "#pf-nothome .pf-nh-own"]) {
+  assert.match(read("profilepage.js"), /pfvMk\("button", "btn btn-sm pfv-nh-own"/);
+  for (const sel of ["#pf-nothome .pf-nh-act", "#pf-nothome .pf-nh-home", "#pf-nothome .pf-nh-own", "#page-host > #settings-modal.as-page #pfv .pfv-nh-own"]) {
     for (const css of [app, desk, phone]) {
       for (const prop of ["height", "min-height", "max-height"]) assert.strictEqual(declared(css, sel, prop), null, sel + " " + prop);
     }

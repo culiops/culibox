@@ -639,7 +639,8 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 			if !r.AllowOldHistory {
 				return res, refusedHistory(fmt.Errorf("clone fetch: refusing %s: it carries history host %s no longer has (recorded tip %s is an ancestor of %s). "+
 					"In the box: git rebase origin/%s, or start the clone over (docs/CLONE-MODE.md, \"Starting a clone over\"). The refused objects stay unreachable in %s until git gc; "+
-					"a push sends only reachable objects, so do not point a ref at them.", r.Branch, bb, hit[:12], r.Branch, bb, c.Of), "")
+					"a push sends only reachable objects, so do not point a ref at them.", r.Branch, bb, hit[:12], r.Branch, bb, c.Of),
+					fmt.Sprintf("clone fetch: refusing %s: it carries history host %s no longer has. In the box: git rebase origin/%s, or start the clone over.", r.Branch, bb, bb))
 			}
 			overridden = append(overridden, fmt.Sprintf("recorded tip %s of host %s is an ancestor of %s", hit[:12], bb, r.Branch))
 			checks = append(checks, OverrideStaleAncestor)
@@ -990,7 +991,9 @@ func readBoxRef(ctx context.Context, g Git, of, branch, ref string) (string, err
 
 // notFF is the refusal of an update that may only fast-forward box/<branch>.
 func notFF(branch string) error {
-	return refused(ReasonNotFF, fmt.Errorf("box/%s on the host has commits %s lacks; not overwritten (culibox clone fetch overwrites it)", branch, branch))
+	// The page has an Overwrite button beside this row, so its Detail is the sentence without the typed command.
+	return &Refusal{Reason: ReasonNotFF, Plain: fmt.Sprintf("box/%s on the host has commits %s lacks; not overwritten", branch, branch),
+		Err: fmt.Errorf("box/%s on the host has commits %s lacks; not overwritten (culibox clone fetch overwrites it)", branch, branch)}
 }
 
 // refuseNotFF is notFF when tip does not descend from old (merge-base's exit 1),

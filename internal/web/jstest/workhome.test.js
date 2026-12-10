@@ -73,8 +73,9 @@ test("reason text: a box-derived branch name is passed through verbatim", () => 
 
 test("fix: each reason, with and without -base", () => {
   const f = (base, reason) => notHomeFix("work", base, { branch: "feat", reason });
-  assert.strictEqual(f("main", "off"), "`culibox clone fetch work feat`");
-  assert.strictEqual(f("master", "off"), "`culibox clone fetch -base master work feat`");
+  // #426: off, deferred, failed (and a reason a newer server adds) have the Bring work home now button at both widths: no typed command.
+  assert.strictEqual(f("main", "off"), "Use Bring work home now.");
+  assert.strictEqual(f("master", "off"), "Use Bring work home now.");
   // #426: a not-ff or refused branch has a button, so its fix names no typed command or flag.
   assert.strictEqual(f("main", "not-ff"), "");
   assert.strictEqual(f("master", "not-ff"), "");
@@ -85,8 +86,9 @@ test("fix: each reason, with and without -base", () => {
   assert.strictEqual(ov("master"), "Rebase it in the box onto origin/master, or bring it home anyway after checking it.");
   for (const r of ["not-ff", "refused"]) for (const o of [true, undefined]) assert.ok(!/clone fetch|allow-old-history|`/.test(notHomeFix("work", "dev", { branch: "feat", reason: r, overridable: o })), r + " names no command");
   for (const reason of ["deferred", "failed"]) {
-    assert.strictEqual(f("main", reason), 'use "Bring work home now", or `culibox clone fetch work feat`');
-    assert.strictEqual(f("master", reason), 'use "Bring work home now", or `culibox clone fetch -base master work feat`');
+    assert.strictEqual(f("main", reason), "Use Bring work home now.");
+    assert.strictEqual(f("master", reason), "Use Bring work home now.");
+    assert.ok(!/clone fetch|`/.test(f("master", reason)), reason + " names no command");
   }
 });
 
@@ -114,14 +116,12 @@ test("fix: checked-out reads the path from the detail and falls back to your rep
 });
 
 test("fix: an unknown reason gets the generic fix", () => {
-  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "bogus" }),
-    'use "Bring work home now", or `culibox clone fetch work feat`');
-  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "constructor" }),
-    'use "Bring work home now", or `culibox clone fetch work feat`');
+  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "bogus" }), "Use Bring work home now.");
+  assert.strictEqual(notHomeFix("work", "main", { branch: "feat", reason: "constructor" }), "Use Bring work home now.");
 });
 
 test("fix: an empty base is treated as main", () => {
-  assert.strictEqual(notHomeFix("work", "", { branch: "feat", reason: "off" }), "`culibox clone fetch work feat`");
+  assert.strictEqual(notHomeFix("work", "", { branch: "feat", reason: "off" }), "Use Bring work home now.");
   assert.strictEqual(notHomeFix("work", undefined, { branch: "feat", reason: "refused" }), "Rebase it in the box onto origin/main.");
 });
 

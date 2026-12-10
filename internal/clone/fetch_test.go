@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
@@ -2498,6 +2499,33 @@ func TestRefusalDetailHasNoTypedFlag(t *testing.T) {
 		if d := r.Detail(); d == "" || strings.Contains(d, "allow-old-history") {
 			t.Errorf("%d: Detail() = %q, want text with no typed flag", i, d)
 		}
+	}
+	// A not-ff row has an Overwrite button beside it and a stale-ancestor row a short confirm body: neither Detail()
+	// tells a person to type `culibox clone fetch`, and the CLI's Error() text is unchanged.
+	ff, _ := ffOnlyFx(t)
+	ff.inClone("reset", "-q", "--hard", "main")
+	ff.commitInClone("other.txt", "x", "other")
+	_, err = ff.fetch()
+	var nf *Refusal
+	if !errors.As(err, &nf) || nf.Reason != ReasonNotFF {
+		t.Fatalf("not-ff: err = %v, want a not-ff Refusal", err)
+	}
+	if !strings.Contains(nf.Error(), "culibox clone fetch overwrites it") {
+		t.Errorf("not-ff: the CLI text changed: %q", nf.Error())
+	}
+	if d := nf.Detail(); d != "box/feat on the host has commits feat lacks; not overwritten" {
+		t.Errorf("not-ff Detail() = %q, want the sentence without the typed command", d)
+	}
+	st := newFetchFx(t)
+	st.rewriteHostMain()
+	_, err = st.fetch()
+	var sr *Refusal
+	if !errors.As(err, &sr) {
+		t.Fatalf("stale: err = %v, want a Refusal", err)
+	}
+	if d := sr.Detail(); utf8.RuneCountInString(d) > 200 || strings.Contains(d, "culibox") || strings.Contains(d, "git gc") ||
+		!strings.Contains(d, "no longer has") || !strings.Contains(d, "git rebase origin/main") {
+		t.Errorf("stale Detail() = %q (%d runes), want one short sentence with the box-side fix", d, utf8.RuneCountInString(d))
 	}
 	if d := refs[0].Detail(); !strings.Contains(d, y[:12]) || !strings.HasSuffix(d, "git rebase origin/main.") {
 		t.Errorf("rewritten-away Detail() = %q", d)
