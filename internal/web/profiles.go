@@ -1122,12 +1122,31 @@ func (m *ProfileManager) LibraryOn() map[string][]string {
 // entry; only the file can change them.
 var ErrLibraryInConfig = errors.New("a config.json project turns this library entry on")
 
+// LibraryProjectError: TurnOffLibrary could not save a project without the
+// entry. Cause is save's own error, for the log only (it can name a path).
+type LibraryProjectError struct {
+	Project string
+	Cause   error
+}
+
+func (e *LibraryProjectError) Error() string {
+	return fmt.Sprintf("library: could not save project %s without the entry: %v", e.Project, e.Cause)
+}
+
+func (e *LibraryProjectError) Unwrap() error { return e.Cause }
+
+// errLibraryProjectMoved: the project changed between the snapshot TurnOffLibrary
+// saved from and the write.
+var errLibraryProjectMoved = errors.New("the project changed while it was being saved")
+
 // TurnOffLibrary prepares the removal of a Library entry: it saves every
 // stored project that turns the entry on without it (the normal save path, so
 // each change is audited and a failed row stops it). A config.json project
 // with no stored override that names the entry cannot be changed here: nothing
-// is saved, and its names come back (sorted) with ErrLibraryInConfig. A save
-// that fails stops the loop; the projects already saved stay off.
+// is saved, and its names come back (sorted) with ErrLibraryInConfig. A project
+// that cannot be saved (its own checks, or a concurrent edit that stays in the
+// way after one retry) stops the loop with a *LibraryProjectError naming it;
+// the projects already saved stay off.
 func (m *ProfileManager) TurnOffLibrary(kind, name string) (inConfig []string, err error) {
 	has := func(l []config.LibraryPick) bool {
 		return slices.ContainsFunc(l, func(p config.LibraryPick) bool { return p.Kind == kind && p.Name == name })
@@ -1138,10 +1157,10 @@ func (m *ProfileManager) TurnOffLibrary(kind, name string) (inConfig []string, e
 			inConfig = append(inConfig, seed)
 		}
 	}
-	var stored []config.AgentConfig
+	var stored []string
 	for _, p := range m.store.List() {
 		if has(p.Library) {
-			stored = append(stored, p)
+			stored = append(stored, p.Name)
 		}
 	}
 	m.mu.Unlock()
@@ -1149,8 +1168,29 @@ func (m *ProfileManager) TurnOffLibrary(kind, name string) (inConfig []string, e
 		sort.Strings(inConfig)
 		return inConfig, ErrLibraryInConfig
 	}
-	sort.Slice(stored, func(i, j int) bool { return stored[i].Name < stored[j].Name })
-	for _, p := range stored {
+	sort.Strings(stored)
+	for _, project := range stored {
+		if err := m.turnOffIn(project, kind, name, has); err != nil {
+			return nil, &LibraryProjectError{Project: project, Cause: err}
+		}
+	}
+	return nil, nil
+}
+
+// turnOffIn saves one stored project without the entry. The save carries a
+// guard that the project is still what was read, so an edit made meanwhile is
+// not overwritten; on a mismatch it reads again and tries once more.
+func (m *ProfileManager) turnOffIn(project, kind, name string, has func([]config.LibraryPick) bool) error {
+	var err error
+	for range 2 {
+		m.mu.Lock()
+		p, ok := m.store.Get(project)
+		cur, _ := m.getLocked(project)
+		m.mu.Unlock()
+		if !ok || !has(p.Library) {
+			return nil // gone or already off: nothing to do
+		}
+		rev := profileRev(cur)
 		var keep []config.LibraryPick
 		for _, pick := range p.Library {
 			if pick.Kind != kind || pick.Name != name {
@@ -1158,11 +1198,17 @@ func (m *ProfileManager) TurnOffLibrary(kind, name string) (inConfig []string, e
 			}
 		}
 		p.Library = keep
-		if _, err := m.save(p, SaveOpts{}, nil); err != nil {
-			return nil, fmt.Errorf("library: turning %s/%s off in %s: %w", kind, name, p.Name, err)
+		guard := func() error {
+			if now, ok := m.getLocked(project); !ok || profileRev(now) != rev {
+				return errLibraryProjectMoved
+			}
+			return nil
+		}
+		if _, err = m.save(p, SaveOpts{}, guard); !errors.Is(err, errLibraryProjectMoved) {
+			return err
 		}
 	}
-	return nil, nil
+	return err
 }
 
 // RefsTo returns, sorted, the names of the profiles (seed or runtime) that bind

@@ -42,6 +42,9 @@ type fakeLibrary struct {
 	addPick  library.AddPick
 
 	removeErr error
+	// dropOnRemoveErr: Remove takes the entry out of entries and then answers
+	// removeErr (the store's "index written, files not deleted").
+	dropOnRemoveErr bool
 
 	file       []byte
 	fileErr    error
@@ -81,6 +84,9 @@ func (f *fakeLibrary) Remove(k library.Kind, name, actor string) error {
 	f.note("remove " + string(k) + "/" + name)
 	if f.st != nil {
 		return f.st.Remove(k, name, actor)
+	}
+	if f.dropOnRemoveErr {
+		f.entries = slices.DeleteFunc(slices.Clone(f.entries), func(e library.Entry) bool { return e.Kind == k && e.Name == name })
 	}
 	return f.removeErr
 }
@@ -539,6 +545,118 @@ func TestLibraryAPIRemoveRefusedByConfigProject(t *testing.T) {
 	}
 }
 
+// A project that cannot be saved for a reason of its own (its context folder is
+// gone, say) stops the removal and is named; nothing of the failed save's text
+// reaches the body, and the entry stays.
+func TestLibraryAPIRemoveNamesTheProjectItCouldNotSave(t *testing.T) {
+	g := newLibRig(t)
+	g.withStore(t, "docs-kb")
+	pick := config.LibraryPick{Kind: "mcp", Name: "docs-kb"}
+	g.project(t, "a-ok", pick)
+	if _, err := g.pm.Create(config.AgentConfig{Name: "b-bad", Bin: "claude", Runtime: config.RuntimeBox,
+		ContextPaths: []string{"/srv/gone-folder"}, Library: []config.LibraryPick{pick}}); err != nil {
+		t.Fatal(err)
+	}
+	g.project(t, "c-later", pick)
+	g.pm.SetContextCheck(func(path string) error { return fmt.Errorf("stat %s: no such file or directory", path) })
+	g.rec.events = nil
+
+	w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
+	var body struct {
+		Error    string   `json:"error"`
+		Code     string   `json:"code"`
+		Projects []string `json:"projects"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 409 || body.Code != "project_not_saved" || !slices.Equal(body.Projects, []string{"b-bad"}) ||
+		body.Error != "CuliBox could not turn this off in b-bad. Open that project, fix what it shows and save it, then remove this again." {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "gone-folder") || strings.Contains(w.Body.String(), "no such file") {
+		t.Fatalf("the failed save's text is in the body: %s", w.Body)
+	}
+	if _, ok := g.lib.st.Get(library.KindMCP, "docs-kb"); !ok {
+		t.Fatal("the entry was removed although a project still uses it")
+	}
+	if p, _ := g.pm.Get("a-ok"); len(p.Library) != 0 {
+		t.Fatalf("the project before it should be off: %+v", p.Library)
+	}
+	if p, _ := g.pm.Get("c-later"); len(p.Library) != 1 {
+		t.Fatalf("the loop went on past the failure: %+v", p.Library)
+	}
+	if n := len(g.rec.events); n != 2 || g.rec.events[0].Name != "a-ok" || g.rec.events[1].Name != "a-ok" {
+		t.Fatalf("rows: %+v", g.rec.events)
+	}
+	// Once the project can be saved, the removal goes through.
+	g.pm.SetContextCheck(nil)
+	if w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", ""); w.Code != 204 {
+		t.Fatalf("second try: %d %s", w.Code, w.Body)
+	}
+}
+
+// An edit made to a project while TurnOffLibrary saves it is not overwritten:
+// the save is guarded by the revision it read, tried again once from a fresh
+// read, and then refused naming the project.
+func TestTurnOffLibraryKeepsAConcurrentEdit(t *testing.T) {
+	pick := config.LibraryPick{Kind: "skill", Name: "pre-flight"}
+	setup := func(t *testing.T) (*libRig, func(edit func(p *config.AgentConfig))) {
+		g := newLibRig(t)
+		if _, err := g.pm.Create(config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox,
+			ContextPaths: []string{"/x"}, Library: []config.LibraryPick{pick}}); err != nil {
+			t.Fatal(err)
+		}
+		return g, func(edit func(p *config.AgentConfig)) {
+			p := g.fs.m["p"]
+			edit(&p)
+			g.fs.m["p"] = p
+		}
+	}
+
+	t.Run("one edit meanwhile: read again, keep both", func(t *testing.T) {
+		g, edit := setup(t)
+		n := 0
+		g.pm.SetContextCheck(func(string) error { // runs inside the save, before its guard
+			if n++; n == 1 {
+				edit(func(p *config.AgentConfig) { p.Args = []string{"--edited-meanwhile"} })
+			}
+			return nil
+		})
+		if in, err := g.pm.TurnOffLibrary("skill", "pre-flight"); in != nil || err != nil {
+			t.Fatalf("TurnOffLibrary = %v, %v", in, err)
+		}
+		p := mustGet(t, g.pm, "p")
+		if len(p.Library) != 0 || !slices.Equal(p.Args, []string{"--edited-meanwhile"}) {
+			t.Fatalf("lib %+v args %v: the edit was lost or the pick stayed", p.Library, p.Args)
+		}
+		if n != 2 {
+			t.Fatalf("saved %d times, want 2 (one retry)", n)
+		}
+	})
+
+	t.Run("edits keep coming: refused naming the project", func(t *testing.T) {
+		g, edit := setup(t)
+		i := 0
+		g.pm.SetContextCheck(func(string) error {
+			i++
+			edit(func(p *config.AgentConfig) { p.Args = []string{fmt.Sprint("--edit-", i)} })
+			return nil
+		})
+		in, err := g.pm.TurnOffLibrary("skill", "pre-flight")
+		var pe *LibraryProjectError
+		if in != nil || !errors.As(err, &pe) || pe.Project != "p" {
+			t.Fatalf("TurnOffLibrary = %v, %v", in, err)
+		}
+		if p := mustGet(t, g.pm, "p"); len(p.Library) != 1 || !slices.Equal(p.Args, []string{"--edit-2"}) {
+			t.Fatalf("the project was written over: %+v", p)
+		}
+		if i != 2 {
+			t.Fatalf("tried %d times, want 2", i)
+		}
+	})
+}
+
 // A failed audit row stops the removal before the entry goes.
 func TestLibraryAPIRemoveStopsWhenAProjectSaveFails(t *testing.T) {
 	g := newLibRig(t)
@@ -547,7 +665,7 @@ func TestLibraryAPIRemoveStopsWhenAProjectSaveFails(t *testing.T) {
 	g.rec.err = errors.New("audit store: disk full at /var/lib/x")
 	g.rec.events = nil
 	w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
-	if code, msg := libErr(t, w); w.Code != 500 || code != "failed" || msg != libFailedMsg || strings.Contains(w.Body.String(), "/var") {
+	if code, msg := libErr(t, w); w.Code != 409 || code != "project_not_saved" || !strings.Contains(msg, "in a-proj.") || strings.Contains(w.Body.String(), "/var") {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	if _, ok := g.lib.st.Get(library.KindMCP, "docs-kb"); !ok {
@@ -581,9 +699,16 @@ func TestLibraryAPIRemoveShipped(t *testing.T) {
 	if w := g.call("DELETE", "/api/library/entries/skill/x", ""); w.Code != 403 {
 		t.Fatalf("ErrShipped from Remove: %d", w.Code)
 	}
-	g.lib.removeErr = errors.New("library: removed skill x but could not delete its files: unlinkat /home/agent/y: busy")
+	g.lib.removeErr = errors.New("library: could not write the index: open /home/agent/y: busy")
 	if w := g.call("DELETE", "/api/library/entries/skill/x", ""); w.Code != 500 || strings.Contains(w.Body.String(), "/home") {
 		t.Fatalf("generic error from Remove: %d %s", w.Code, w.Body)
+	}
+	// The index was written (the entry is gone, its row audited) and only the
+	// files could not be deleted: the removal happened, so 204.
+	g.lib.removeErr = errors.New("library: removed skill x but could not delete its files: unlinkat /home/agent/y: busy")
+	g.lib.dropOnRemoveErr = true
+	if w := g.call("DELETE", "/api/library/entries/skill/x", ""); w.Code != 204 || w.Body.Len() != 0 {
+		t.Fatalf("entry gone, files left: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -594,8 +719,11 @@ func TestLibraryAPIFileCaps(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != string(g.lib.file) || g.lib.filePath != "SKILL.md" {
 		t.Fatalf("%d %q path %q", w.Code, w.Body, g.lib.filePath)
 	}
-	if ct := w.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
-		t.Fatalf("headers %v", w.Header())
+	for _, h := range [][2]string{{"Content-Type", "text/plain; charset=utf-8"}, {"X-Content-Type-Options", "nosniff"},
+		{"Content-Security-Policy", "sandbox"}, {"Cache-Control", "no-store"}} {
+		if w.Header().Get(h[0]) != h[1] {
+			t.Fatalf("%s = %q, want %q (headers %v)", h[0], w.Header().Get(h[0]), h[1], w.Header())
+		}
 	}
 	// No query path at all goes to the service as "" (which refuses it).
 	g.lib.fileErr = library.ErrBadPath
@@ -630,8 +758,9 @@ func TestLibraryAPIFileCaps(t *testing.T) {
 	// A same-origin browser GET sends no Origin: the staged file still opens.
 	g.lib.stagedErr, g.lib.staged = nil, []byte("hello")
 	w = do(g.s.handleLibrarySub, storeReq("GET", "/api/library/check/c1/file?path=x/SKILL.md", "", "", credCookie))
-	if w.Code != 200 || w.Body.String() != "hello" || g.lib.stagedPath != "x/SKILL.md" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
-		t.Fatalf("%d %q path %q", w.Code, w.Body, g.lib.stagedPath)
+	if w.Code != 200 || w.Body.String() != "hello" || g.lib.stagedPath != "x/SKILL.md" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		w.Header().Get("Content-Security-Policy") != "sandbox" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("%d %q path %q headers %v", w.Code, w.Body, g.lib.stagedPath, w.Header())
 	}
 }
 

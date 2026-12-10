@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -41,6 +42,9 @@ const (
 	libDamagedFileMsg  = "The library file is damaged, so the library cannot be changed. Fix or delete library.json in CuliBox's data folder."
 	libInConfigOneFmt  = "%s is set in config.json and uses this. Remove it there first."
 	libInConfigManyFmt = "%s are set in config.json and use this. Remove it there first."
+	// libNotSavedFmt takes the project's name. Draft words; no text of the
+	// failed save is in it (that goes to the log).
+	libNotSavedFmt = "CuliBox could not turn this off in %s. Open that project, fix what it shows and save it, then remove this again."
 
 	// libraryCheckTimeout bounds one POST /api/library/check: the probe and the
 	// fetch inside it are each bounded too, this is the whole request.
@@ -322,6 +326,13 @@ func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k l
 			writeJSON(w, http.StatusConflict, map[string]any{"error": libInConfigText(inConfig), "code": "library_in_config", "projects": inConfig})
 			return
 		}
+		var pe *LibraryProjectError
+		if errors.As(err, &pe) {
+			log.Printf("library: turn off %s/%s: %v", k, name, err)
+			writeJSON(w, http.StatusConflict, map[string]any{"error": strings.Replace(libNotSavedFmt, "%s", pe.Project, 1),
+				"code": "project_not_saved", "projects": []string{pe.Project}})
+			return
+		}
 		if err != nil {
 			log.Printf("library: turn off %s/%s: %v", k, name, err)
 			writeErrCode(w, http.StatusInternalServerError, libFailedMsg, "failed")
@@ -329,10 +340,22 @@ func (s *Server) handleLibraryRemove(w http.ResponseWriter, r *http.Request, k l
 		}
 	}
 	if err := s.Library.Remove(k, name, storeActor); err != nil {
+		// The store writes the index first and deletes the files after: when the
+		// entry is gone (its row audited) only the files are left behind, which
+		// is not the user's to act on. Log it and answer as for a removal.
+		if !libraryHas(s.Library, k, name) {
+			log.Printf("library: remove %s/%s: entry removed, but: %v", k, name, err)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		writeLibraryErr(w, "remove", err, nil)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func libraryHas(l LibraryService, k library.Kind, name string) bool {
+	return slices.ContainsFunc(l.List(), func(e library.Entry) bool { return e.Kind == k && e.Name == name })
 }
 
 func libInConfigText(projects []string) string {
@@ -382,6 +405,8 @@ func (s *Server) handleLibraryStagedFile(w http.ResponseWriter, r *http.Request,
 func writeLibraryText(w http.ResponseWriter, b []byte) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
 }
