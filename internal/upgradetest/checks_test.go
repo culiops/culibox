@@ -224,3 +224,25 @@ func TestSessionIDsRuleAllowsOnlyGrowth(t *testing.T) {
 		t.Fatal("a mode change was allowed")
 	}
 }
+
+func TestAllowRulesAllowTheLibraryFolders(t *testing.T) {
+	rules := DiffOptions{Rules: AllowRules("r", nil)}
+	after := Snapshot{
+		"r/library":     {Type: "dir", Mode: 0o700},
+		"r/library/tmp": {Type: "dir", Mode: 0o700},
+	}
+	if got := Diff(Snapshot{}, after, rules); len(got) != 0 {
+		t.Errorf("the Library folders were reported: %v", got)
+	}
+	// Only the two folders are expected: an entry in them, or a file in their
+	// place, is still a change.
+	for name, snap := range map[string]Snapshot{
+		"a file named library": {"r/library": *entryOf("x")},
+		"library.json":         {"r/library/library.json": *entryOf("{}")},
+		"a file in tmp":        {"r/library/tmp/x": *entryOf("x")},
+	} {
+		if got := Diff(Snapshot{}, snap, rules); len(got) == 0 {
+			t.Errorf("%s was allowed", name)
+		}
+	}
+}
