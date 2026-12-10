@@ -4587,8 +4587,8 @@ func (m *Manager) Kill(id string) error { return m.KillAs(id, "culibox") }
 
 // KillAs is Kill for a caller that has a name: actor goes on the
 // session_end_not_home row (#427) when the session is a clone's and work is not
-// home. The row is best-effort and written before anything is touched; ending
-// never waits on it beyond the store's own busy timeout, and never fails on it.
+// home. The counts are read before anything is touched; the row is written
+// best-effort in a goroutine, so ending never waits on the store or fails on it.
 func (m *Manager) KillAs(id, actor string) error {
 	m.mu.Lock()
 	s, ok := m.sessions[id]

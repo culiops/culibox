@@ -201,24 +201,60 @@ func endHarness(t *testing.T, hooks CloneHooks) (*Manager, *Session, *fakeSpawnA
 
 func two(n int) *int { return &n }
 
-func TestEndWithWorkNotHomeWritesRowBeforeTheKill(t *testing.T) {
+// waitEnds waits for the session_end_not_home rows, which are written off the
+// end's own path, and returns them.
+func (f *fakeSpawnAudit) waitEnds(t *testing.T, n int) []SessionEndRecord {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if got := f.endRecords(); len(got) >= n || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestEndWithWorkNotHomeWritesTheRow(t *testing.T) {
 	m, s, fa := endHarness(t, &fakeCloneHooks{})
 	s.setReturn(&ReturnSummary{Trigger: "idle", NotHome: []NotHomeBranch{{Branch: "a"}, {Branch: "b"}}, Uncommitted: two(3)})
-	var present bool
-	fa.onEnd = func(SessionEndRecord) { _, present = m.Get(s.ID) }
 	if err := m.KillAs(s.ID, "bearer"); err != nil {
 		t.Fatal(err)
 	}
-	got := fa.endRecords()
+	got := fa.waitEnds(t, 1)
 	want := SessionEndRecord{SessionID: s.ID, Profile: "clone", Actor: "bearer", Branches: 2, Uncommitted: 3}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("end rows = %+v, want [%+v]", got, want)
 	}
-	if !present {
-		t.Fatal("the row was written after the session was gone")
+	if _, ok := m.Get(s.ID); ok {
+		t.Fatal("session still there after Kill")
+	}
+}
+
+// A locked audit.db never delays the end: the row is written off the end's
+// path, and still lands (with the counts read before the kill) once it frees.
+func TestEndDoesNotWaitOnTheAuditStore(t *testing.T) {
+	m, s, fa := endHarness(t, &fakeCloneHooks{})
+	s.setReturn(&ReturnSummary{Trigger: "idle", NotHome: []NotHomeBranch{{Branch: "a"}}, Uncommitted: two(1)})
+	release := make(chan struct{})
+	fa.onEnd = func(SessionEndRecord) { <-release }
+	done := make(chan error, 1)
+	go func() { done <- m.KillAs(s.ID, "web") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("End waited on the audit store")
 	}
 	if _, ok := m.Get(s.ID); ok {
 		t.Fatal("session still there after Kill")
+	}
+	close(release)
+	got := fa.waitEnds(t, 1)
+	if len(got) != 1 || got[0].Branches != 1 || got[0].Uncommitted != 1 {
+		t.Fatalf("end rows = %+v", got)
 	}
 }
 
@@ -228,7 +264,7 @@ func TestEndWithUncommittedFilesOnlyIsRecorded(t *testing.T) {
 	if err := m.KillAs(s.ID, "web"); err != nil {
 		t.Fatal(err)
 	}
-	got := fa.endRecords()
+	got := fa.waitEnds(t, 1)
 	if len(got) != 1 || got[0].Branches != 0 || got[0].Uncommitted != 4 || !got[0].UncommittedCut {
 		t.Fatalf("end rows = %+v", got)
 	}
@@ -266,7 +302,7 @@ func TestEndFallsBackToTheProfileState(t *testing.T) {
 	if err := m.KillAs(s.ID, "web"); err != nil {
 		t.Fatal(err)
 	}
-	got := fa.endRecords()
+	got := fa.waitEnds(t, 1)
 	if len(got) != 1 || got[0].Branches != 1 || got[0].Uncommitted != 2 {
 		t.Fatalf("end rows = %+v", got)
 	}
@@ -329,7 +365,7 @@ func TestEndDuringARunningReturnUsesTheLastKnownLine(t *testing.T) {
 		t.Fatal("Kill waited for the running return")
 	}
 	close(hooks.retHold)
-	got := fa.endRecords()
+	got := fa.waitEnds(t, 1)
 	if len(got) != 1 || got[0].Branches != 1 {
 		t.Fatalf("end rows = %+v, want one naming 1 branch", got)
 	}

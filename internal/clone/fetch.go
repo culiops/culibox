@@ -172,6 +172,7 @@ type FetchRequest struct {
 
 	DataDir         string // the host data dir that holds the clone's base record
 	AllowOldHistory bool   // -allow-old-history: let a known stale or unverified history through, loudly
+	FromCLI         bool   // the request is `culibox clone fetch`: its override warning names the flag the user typed
 
 	// FastForwardOnly is auto-return only: box/<Branch> is created, or moved
 	// forward, and never overwritten or moved while checked out. False is the
@@ -732,10 +733,11 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 		logEdited(res.Handback, ref, "return")
 	}()
 	if len(overridden) > 0 {
-		// The CLI's user typed the flag; the page's user pressed a button and typed none.
-		flag := "-allow-old-history: "
-		if r.BeforeOverride != nil {
-			flag = ""
+		// The CLI's user typed the flag (FromCLI, whatever hook it has); the
+		// page's user pressed a button and typed none.
+		flag := ""
+		if r.FromCLI {
+			flag = "-allow-old-history: "
 		}
 		res.Warnings = append([]string{fmt.Sprintf("%sthe history check was overridden (%s); review box/%s before any merge or push",
 			flag, strings.Join(overridden, "; "), r.Branch)}, res.Warnings...)

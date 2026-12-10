@@ -386,8 +386,9 @@ func derefInt(p *int) int {
 }
 
 // auditEndNotHome writes the session_end_not_home row (#427) for a clone
-// session being ended with work not home. Best-effort: an error is logged, and
-// no auditor means no row; the end goes on either way.
+// session being ended with work not home. The counts are read now; the write is
+// best-effort and off the end's path: an error is logged, no auditor means no
+// row, and the end never waits on the store.
 func (m *Manager) auditEndNotHome(s *Session, actor string) {
 	if s.Runtime != config.RuntimeBox || s.CloneOf == "" {
 		return
@@ -405,8 +406,14 @@ func (m *Manager) auditEndNotHome(s *Session, actor string) {
 	if actor == "" {
 		actor = "culibox"
 	}
-	if err := a.RecordSessionEndNotHome(SessionEndRecord{SessionID: s.ID, Profile: s.Agent, Actor: actor,
-		Branches: branches, Uncommitted: uncommitted, UncommittedCut: cut}); err != nil {
-		log.Printf("session %s: session_end_not_home audit: %v; ending it anyway", s.ID, err)
-	}
+	// The counts above are what the user saw and are read now; the write goes on
+	// in its own goroutine, so a locked audit.db (SQLite's busy timeout) never
+	// delays the end.
+	rec := SessionEndRecord{SessionID: s.ID, Profile: s.Agent, Actor: actor,
+		Branches: branches, Uncommitted: uncommitted, UncommittedCut: cut}
+	go func() {
+		if err := a.RecordSessionEndNotHome(rec); err != nil {
+			log.Printf("session %s: session_end_not_home audit: %v; ended anyway", rec.SessionID, err)
+		}
+	}()
 }

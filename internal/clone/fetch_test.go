@@ -959,7 +959,7 @@ func TestFetchRefusesStaleHistory(t *testing.T) {
 func TestFetchAllowOldHistoryOverridesStale(t *testing.T) {
 	x := newFetchFx(t)
 	old := x.rewriteHostMain()
-	x.req.AllowOldHistory = true
+	x.req.AllowOldHistory, x.req.FromCLI = true, true
 	res, err := x.fetch()
 	if err != nil {
 		t.Fatal(err)
@@ -1015,7 +1015,7 @@ func TestFetchRefusesUnverifiedRecord(t *testing.T) {
 		x.noBoxRef("feat")
 
 		// The flag lets it through, loudly.
-		x.req.AllowOldHistory = true
+		x.req.AllowOldHistory, x.req.FromCLI = true, true
 		res, err := x.fetch()
 		if err != nil {
 			t.Fatalf("%s with -allow-old-history: %v", tc.name, err)
@@ -1489,7 +1489,7 @@ func TestFetchPrunedRecordedTipStillCaught(t *testing.T) {
 func TestFetchAllowOldHistoryOverridesRewrittenAway(t *testing.T) {
 	x := newFetchFx(t)
 	y := x.hostRewrittenAway()
-	x.req.AllowOldHistory = true
+	x.req.AllowOldHistory, x.req.FromCLI = true, true
 	res, err := x.fetch()
 	if err != nil {
 		t.Fatal(err)
@@ -2526,6 +2526,33 @@ func TestFetchCLIPlainRefetchIsNotAnOverride(t *testing.T) {
 			}
 			if st, _, err := ReadReturnState(x.req.DataDir, x.req.Clone.Dir); err != nil || len(st.Overrides) != 0 {
 				t.Errorf("marks = %+v (%v), want none", st.Overrides, err)
+			}
+		})
+	}
+}
+
+// The CLI's warning names its flag also with the CLI's hook; the page's
+// (BeforeOverride, no FromCLI) names none.
+func TestFetchOverrideWarningNamesTheFlagOnlyForTheCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fromCLI bool
+		prefix  string
+	}{
+		{"cli", true, "-allow-old-history: the history check was overridden ("},
+		{"page", false, "the history check was overridden ("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newFetchFx(t)
+			x.rewriteHostMain()
+			x.req.AllowOldHistory, x.req.FromCLI = true, tc.fromCLI
+			x.req.BeforeOverride = CLIBeforeOverride(x.req.DataDir, x.req.Clone.Dir, func(Override) error { return nil })
+			res, err := x.fetch()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Warnings) == 0 || !strings.HasPrefix(res.Warnings[0], tc.prefix) {
+				t.Fatalf("Warnings = %q, want the prefix %q", res.Warnings, tc.prefix)
 			}
 		})
 	}
