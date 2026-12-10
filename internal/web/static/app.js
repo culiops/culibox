@@ -6551,11 +6551,12 @@ function paintSpawnWsCheck() {
     btn.type = "button";
     btn.className = "btn btn-sm";
     btn.textContent = "Share this folder…";
+    const listOnly = line.listOnly === true; // listed and not applied: its fix is Apply, and an add card would be a mode change (#424)
     btn.onclick = () => {
       spawnShareDraftSave(); // the form comes back when the Apply that follows is done (#387)
       closeDialog("spawn-modal");
       openSettings("vmfolders");
-      openVMFoldersAdd(share, "rw", "spawn");
+      if (!listOnly) openVMFoldersAdd(share, "rw", "spawn");
     };
     kids.push(btn);
   }
@@ -7349,7 +7350,7 @@ function updateRuntimeWarning() {
 // spawnShareLink: "Share this folder…" for New session's own lines (vmfolders.js vmShareLinkFor, a Mac only): the form is kept and
 // New session closes first, as the start refusal's button does (#387), then Settings > VM folders opens with the add card filled in.
 function spawnShareLink(path) {
-  const link = vmShareLinkFor(path, "rw", "spawn");
+  const link = vmShareLinkFor(path, path ? "rw" : "", "spawn"); // no path: the list only (vmShareLinkFor)
   if (!link) return null;
   const go = link.onclick;
   link.onclick = (e) => { spawnShareDraftSave(); closeDialog("spawn-modal"); go(e); };
@@ -7360,7 +7361,8 @@ function spawnShareLink(path) {
 // box VM cannot see is known from that answer's machine-readable code (box.code "not_shared"), never from the reason's English:
 // then the warning says it in vmfolders.js's words and offers Share this folder… (#424). Any other reason stays the server's, and so
 // does a folder shared read-only (code "not_shared" with vm_shared true, as the desktop's wsCheckLine reads it): the user listed it
-// read-only, and a Share link would open an add card that switches it to read & write with no note (#424 host review).
+// read-only, and a Share link would open an add card that switches it to read & write with no note (#424 host review). vm_shared is
+// false for a folder listed and not applied yet too; vm_pending tells that one apart, and its link opens the list only.
 function paintRuntimeWarn() {
   const seg = $("runtime-seg"), warn = $("runtime-warn");
   if (!seg || !warn) return;
@@ -7393,8 +7395,10 @@ function paintRuntimeWarn() {
       return;
     }
     if (unseen && chk.vm_shared === false) {
-      warn.textContent = "⚠ " + spawnVMWords(label, "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
-      const link = spawnShareLink(chk.add_root_path || chk.path);
+      // A folder listed and not applied yet (vm_pending) says so, and its link opens the list: its fix is Apply (#424 host review).
+      const pending = chk.vm_pending === true;
+      warn.textContent = "⚠ " + spawnVMWords(label, pending ? "pending" : "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
+      const link = spawnShareLink(pending ? "" : chk.add_root_path || chk.path);
       if (link) warn.append(link);
     } else {
       warn.textContent = "⚠ " + label + " cannot be boxed — " + reason + ". Pick a project root, or choose host deliberately.";
