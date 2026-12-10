@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,10 +32,12 @@ const (
 	NameReservedFormat = "%s is a name CuliBox uses. Choose another."
 	// NameTakenFormat is [Q5]; it takes the name.
 	NameTakenFormat = "The library already has an entry named %s."
-	// BadNameText is for a name that does not match NamePattern.
+	// BadNameText is for a name that does not match NamePattern (code bad_name).
 	BadNameText = "A name can use lowercase letters, digits, - and _, must start with a letter or digit, and can be up to 63 characters long."
-	// TooManyFormat takes the most entries of one kind the library holds.
-	TooManyFormat = "The library already holds the most entries it can keep (%d). Remove one first."
+	// TooManyFormat takes the most added entries one kind holds and the kind's
+	// plural ("skills", "MCP servers"). It is true whether the library is
+	// full or this add would pass the limit.
+	TooManyFormat = "The library can keep at most %d added %s. Remove some and try again."
 	// NothingPickedText is for an add that names no skill.
 	NothingPickedText = "Tick at least one skill to add."
 	// NotInCheckText is for a pick that is not in the check.
@@ -76,7 +79,21 @@ type CheckResult struct {
 	Skills  []CheckSkill `json:"skills,omitempty"`
 	URL     string       `json:"url,omitempty"`
 	Host    string       `json:"host,omitempty"`
-	Name    string       `json:"name,omitempty"`
+	Name    string       `json:"name,omitempty"` // MCP only; see MarshalJSON
+}
+
+// MarshalJSON sends "name" for an MCP result even when it is empty (no usable
+// prefill), and never for a skill result.
+func (r CheckResult) MarshalJSON() ([]byte, error) {
+	type plain CheckResult
+	w := struct {
+		plain
+		Name *string `json:"name,omitempty"`
+	}{plain: plain(r)}
+	if r.Kind == KindMCP {
+		w.Name = &r.Name
+	}
+	return json.Marshal(w)
 }
 
 // CheckSkill is one skill of a check result.
@@ -128,6 +145,7 @@ type Service struct {
 	f       Fetcher
 	client  func(host string) *http.Client
 	libDir  string
+	tmpRoot string // absolute; "" when unset
 	now     func() time.Time
 	probe   func(ctx context.Context, a Address, c *http.Client) (Kind, error)
 	skills  func(ctx context.Context, a Address) (Found, error)
@@ -145,8 +163,17 @@ func NewService(st *Store, f Fetcher, client func(host string) *http.Client, dat
 	if now == nil {
 		now = time.Now
 	}
-	s := &Service{st: st, f: f, client: client, libDir: filepath.Join(dataDir, DirName), now: now,
+	lib, err := filepath.Abs(filepath.Join(dataDir, DirName))
+	if err != nil {
+		lib = filepath.Join(dataDir, DirName)
+	}
+	s := &Service{st: st, f: f, client: client, libDir: lib, now: now,
 		checks: map[string]*check{}, randSrc: rand.Reader}
+	if f.TmpRoot != "" {
+		if abs, err := filepath.Abs(f.TmpRoot); err == nil {
+			s.tmpRoot = abs
+		}
+	}
 	if s.client == nil {
 		d := f.Dialer
 		s.client = func(host string) *http.Client { return egress.PinnedClient(host, d, probeClientTimeout) }
@@ -253,6 +280,9 @@ func (s *Service) stageSkills(ctx context.Context, a Address, c *check) error {
 		inv, err := BuildInventory(filepath.Join(found.Dir, sk.Name))
 		if err != nil {
 			s.removeRel(rel)
+			if errors.Is(err, errHeaderUnreadable) {
+				return refuseUnsafe(reasonSkillHeader)
+			}
 			return refuseUnsafe(reasonOddFile)
 		}
 		c.skills = append(c.skills, stagedSkill{name: sk.Name, path: sk.Path, inv: inv})
@@ -266,13 +296,19 @@ func (s *Service) stageSkills(ctx context.Context, a Address, c *check) error {
 }
 
 // relInLibrary is dir as a slash path under <data>/library, for a folder the
-// fetch made (never under versions/ or staging/).
+// fetch made: it must be a direct child of the fetch's TmpRoot, and TmpRoot a
+// folder inside the library that is not versions/, staging/ or library.json
+// (so the rename into staging stays inside one filesystem and never touches
+// the store).
 func (s *Service) relInLibrary(dir string) (string, bool) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
+	if s.tmpRoot == "" {
 		return "", false
 	}
-	rel, err := filepath.Rel(s.libDir, abs)
+	abs, err := filepath.Abs(dir)
+	if err != nil || filepath.Dir(abs) != s.tmpRoot {
+		return "", false
+	}
+	rel, err := filepath.Rel(s.libDir, s.tmpRoot)
 	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", false
 	}
@@ -281,7 +317,7 @@ func (s *Service) relInLibrary(dir string) (string, bool) {
 	case "versions", stagingDir, FileName:
 		return "", false
 	}
-	return rel, true
+	return path.Join(rel, filepath.Base(abs)), true
 }
 
 func (s *Service) moveToStaging(rel, id string) error {
@@ -382,15 +418,23 @@ func refuseTaken(name string) *Refusal {
 
 func refuseBadPick(code, text string) *Refusal { return &Refusal{Code: code, Text: text} }
 
+func refuseTooMany(k Kind) *Refusal {
+	word := "skills"
+	if k == KindMCP {
+		word = "MCP servers"
+	}
+	return &Refusal{Code: "too_many", Text: fmt.Sprintf(TooManyFormat, MaxPerKind, word)}
+}
+
 // storeErr turns a store refusal into the refusal the API sends.
-func storeErr(name string, err error) error {
+func storeErr(kind Kind, name string, err error) error {
 	switch {
 	case errors.Is(err, ErrReserved):
 		return refuseReserved(name)
 	case errors.Is(err, ErrNameTaken):
 		return refuseTaken(name)
 	case errors.Is(err, ErrTooMany):
-		return &Refusal{Code: "too_many", Text: fmt.Sprintf(TooManyFormat, MaxPerKind)}
+		return refuseTooMany(kind)
 	}
 	return err
 }
@@ -420,7 +464,7 @@ func (s *Service) Add(checkID string, p AddPick, actor string) ([]Entry, error) 
 
 func (s *Service) addMCP(c *check, p AddPick, actor string) ([]Entry, error) {
 	if !ValidName(p.Name) {
-		return nil, refuseBadPick("bad_address", BadNameText)
+		return nil, refuseBadPick("bad_name", BadNameText)
 	}
 	if slices.Contains(s.st.Reserved(), p.Name) {
 		return nil, refuseReserved(p.Name)
@@ -431,7 +475,7 @@ func (s *Service) addMCP(c *check, p AddPick, actor string) ([]Entry, error) {
 	e := Entry{Name: p.Name, Kind: KindMCP, Origin: OriginAdded,
 		Source: Source{Type: "url", URL: c.url}, Needs: Needs{Hosts: []string{c.host}}}
 	if err := s.st.Add(e, "", actor); err != nil {
-		return nil, storeErr(p.Name, err)
+		return nil, storeErr(KindMCP, p.Name, err)
 	}
 	delete(s.checks, c.id)
 	added, _ := s.st.Get(KindMCP, p.Name)
@@ -464,7 +508,7 @@ func (s *Service) addSkills(c *check, p AddPick, actor string) ([]Entry, error) 
 		}
 	}
 	if have+len(picks) > MaxPerKind {
-		return nil, storeErr("", ErrTooMany)
+		return nil, refuseTooMany(KindSkill)
 	}
 	// What moves into the store is what the user was shown: a staged folder
 	// whose listing changed since the check is refused.
@@ -491,7 +535,7 @@ func (s *Service) addSkills(c *check, p AddPick, actor string) ([]Entry, error) 
 				// the check cannot be used again.
 				s.dropLocked(c)
 			}
-			return added, storeErr(sk.name, err)
+			return added, storeErr(KindSkill, sk.name, err)
 		}
 		got, _ := s.st.Get(KindSkill, sk.name)
 		added = append(added, got)

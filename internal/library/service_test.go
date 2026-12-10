@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -32,9 +34,20 @@ type svcEnv struct {
 
 const testCommit = "0123456789abcdef0123456789abcdef01234567"
 
-func newSvcEnv(t *testing.T) *svcEnv {
+func newSvcEnv(t *testing.T) *svcEnv { return newSvcEnvAudit(t, nil) }
+
+// newSvcEnvAudit is newSvcEnv with the store's audit hook replaced (the rows
+// are then not recorded).
+func newSvcEnvAudit(t *testing.T, audit AuditFunc) *svcEnv {
 	t.Helper()
 	st := newTestStore(t)
+	if audit != nil {
+		s, err := Open(st.data, audit, func() time.Time { return fixedNow })
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Store = s
+	}
 	now := fixedNow
 	e := &svcEnv{st: st, lib: filepath.Join(st.data, DirName), now: &now, hosts: new([]string), probed: new([]Address),
 		kind: KindSkill, follows: Follows{Kind: "tag", Name: "v1.2.0"}}
@@ -153,6 +166,7 @@ func TestServiceCheckSkill(t *testing.T) {
 	if err := e.st.Add(be, filepath.Join(pre, "beta"), "tester"); err != nil {
 		t.Fatal(err)
 	}
+	os.Remove(pre) // Add moved beta out; the empty folder is the test's
 
 	res, err := e.Check(context.Background(), "https://github.com/o/r")
 	if err != nil {
@@ -190,13 +204,10 @@ func TestServiceCheckSkill(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.lib, "staging", res.Check, "alpha", "scripts", "run.sh")); err != nil {
 		t.Error(err)
 	}
-	if got := e.tmpNames(t); len(got) != 1 || !strings.HasPrefix(got[0], "pre-") {
-		// pre- was moved into the store by Add; only nothing of found- may stay.
-		for _, n := range got {
-			if strings.HasPrefix(n, "found-") {
-				t.Errorf("the fetch's folder %s is still in tmp", n)
-			}
-		}
+	// The fetch's folder was moved to staging and the earlier one into the
+	// store, so nothing is left in tmp.
+	if got := e.tmpNames(t); len(got) != 0 {
+		t.Errorf("tmp still holds %v", got)
 	}
 	// The JSON shape of the API contract: slices are arrays, never null.
 	b, _ := json.Marshal(res.Skills[2])
@@ -592,7 +603,7 @@ func TestServiceAddReservedName(t *testing.T) {
 	}
 	// A name that is not valid, and one that is taken.
 	for _, name := range []string{"", "Docs", "-x", strings.Repeat("a", 64)} {
-		if r := refusalOf(t, func() error { _, err := e.Add(res.Check, AddPick{Name: name}, "u"); return err }()); r.Code != "bad_address" {
+		if r := refusalOf(t, func() error { _, err := e.Add(res.Check, AddPick{Name: name}, "u"); return err }()); r.Code != "bad_name" {
 			t.Errorf("name %q: refusal = %+v", name, r)
 		}
 	}
@@ -620,8 +631,234 @@ func TestServiceAddTooMany(t *testing.T) {
 	}
 	res, _ := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
 	_, err := e.Add(res.Check, AddPick{Name: "one-more"}, "u")
-	if r := refusalOf(t, err); r.Code != "too_many" {
+	if r := refusalOf(t, err); r.Code != "too_many" || r.Text != "The library can keep at most 64 added MCP servers. Remove some and try again." {
 		t.Errorf("refusal = %+v", r)
+	}
+}
+
+// addSkillsToStore puts n skills named s00, s01, ... into the store.
+func (e *svcEnv) addSkillsToStore(t *testing.T, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("s%02d", i)
+		dir := e.makeDir(t, "pre-", map[string]map[string]string{name: {"SKILL.md": "x\n"}})
+		inv, err := BuildInventory(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		en := skillEntry(name, 'c')
+		en.Version.Inventory = &inv
+		if err := e.st.Add(en, filepath.Join(dir, name), "u"); err != nil {
+			t.Fatal(i, err)
+		}
+		os.RemoveAll(dir)
+	}
+}
+
+func (e *svcEnv) skillCount() int {
+	n := 0
+	for _, en := range e.st.List() {
+		if en.Kind == KindSkill && en.Origin == OriginAdded {
+			n++
+		}
+	}
+	return n
+}
+
+// An add that would pass the limit is refused before the first pick is added:
+// without the service's own count, the store would take the first and refuse
+// the second, leaving half an add.
+func TestServiceAddSkillsLimitIsCheckedBeforeAnyPick(t *testing.T) {
+	for _, c := range []struct{ have, pick int }{{62, 3}, {63, 2}} {
+		e := newSvcEnv(t)
+		e.skills = threeSkills()
+		e.paths = map[string]string{}
+		e.addSkillsToStore(t, c.have)
+		res, err := e.Check(context.Background(), "https://github.com/o/r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		picks := []string{"alpha", "beta", "gamma"}[:c.pick]
+		_, err = e.Add(res.Check, AddPick{Skills: picks}, "u")
+		r := refusalOf(t, err)
+		if r.Code != "too_many" || r.Text != "The library can keep at most 64 added skills. Remove some and try again." {
+			t.Errorf("%d+%d: refusal = %+v", c.have, c.pick, r)
+		}
+		if n := e.skillCount(); n != c.have {
+			t.Errorf("%d+%d: the store holds %d skills after the refusal, want %d (nothing added)", c.have, c.pick, n, c.have)
+		}
+		// The check is usable: what fits can still be added.
+		if _, err := e.Add(res.Check, AddPick{Skills: picks[:64-c.have]}, "u"); err != nil {
+			t.Errorf("%d+%d: the fitting picks: %v", c.have, c.pick, err)
+		}
+		if n := e.skillCount(); n != 64 {
+			t.Errorf("%d+%d: %d skills, want 64", c.have, c.pick, n)
+		}
+	}
+}
+
+// The second Store.Add fails after the first went through: the entries added
+// so far come back with the error, and the check is dropped.
+func TestServiceAddPartialReturnsWhatWasAdded(t *testing.T) {
+	creates := 0
+	boom := errors.New("audit row failed")
+	e := newSvcEnvAudit(t, func(action string, _ Entry, _ string) error {
+		if action == "created" {
+			if creates++; creates == 2 {
+				return boom
+			}
+		}
+		return nil
+	})
+	e.skills = threeSkills()
+	e.paths = map[string]string{}
+	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := e.Add(res.Check, AddPick{Skills: []string{"alpha", "beta"}}, "u")
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the audit error", err)
+	}
+	if len(added) != 1 || added[0].Name != "alpha" {
+		t.Fatalf("added = %+v, want alpha only", added)
+	}
+	if _, ok := e.st.Get(KindSkill, "alpha"); !ok {
+		t.Error("alpha is not in the store")
+	}
+	if _, ok := e.st.Get(KindSkill, "beta"); ok {
+		t.Error("beta was added")
+	}
+	if n := e.stagingNames(t); len(n) != 0 {
+		t.Errorf("the dropped check keeps its files: %v", n)
+	}
+	if _, err := e.Add(res.Check, AddPick{Skills: []string{"beta"}}, "u"); !errors.Is(err, ErrCheckExpired) {
+		t.Errorf("the check after a partial add: %v", err)
+	}
+}
+
+func TestServiceCheckRefusesAnUnreadableHeader(t *testing.T) {
+	e := newSvcEnv(t)
+	e.skills = threeSkills()
+	e.skills["beta"] = map[string]string{"SKILL.md": "---\nname: beta\n\"allowed-tools\": Bash\n---\n"}
+	e.paths = map[string]string{}
+	_, err := e.Check(context.Background(), "https://github.com/o/r")
+	r := refusalOf(t, err)
+	if r.Code != "unsafe_content" || r.Text != "CuliBox did not add this: its SKILL.md header could not be read." {
+		t.Fatalf("refusal = %+v", r)
+	}
+	if n := e.stagingNames(t); len(n) != 0 {
+		t.Errorf("staging = %v: one unreadable skill refuses the whole check", n)
+	}
+	if n := e.tmpNames(t); len(n) != 0 {
+		t.Errorf("tmp = %v", n)
+	}
+}
+
+// "name" is always in an MCP result (empty when the host gives no usable
+// prefill) and never in a skill result.
+func TestServiceCheckMCPResultAlwaysCarriesAName(t *testing.T) {
+	e := newSvcEnv(t)
+	e.kind = KindMCP
+	// Every host the address rules let through gives a prefill, so the empty
+	// case is built directly.
+	res := e.Service.result(Address{}, &check{id: "i", kind: KindMCP, url: "https://x.example.com/mcp", host: "x.example.com"})
+	b, _ := json.Marshal(res)
+	if !strings.Contains(string(b), `"name":""`) {
+		t.Errorf("MCP result JSON = %s", b)
+	}
+	res, _ = e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	if b, _ = json.Marshal(res); !strings.Contains(string(b), `"name":"example-kb"`) {
+		t.Errorf("MCP result JSON = %s", b)
+	}
+	e.kind = KindSkill
+	e.skills = map[string]map[string]string{"x": {"SKILL.md": "x\n"}}
+	e.paths = map[string]string{}
+	res, _ = e.Check(context.Background(), "https://github.com/o/r")
+	b, _ = json.Marshal(res)
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := m["name"]; has {
+		t.Errorf("skill result JSON = %s", b)
+	}
+}
+
+// The fetch's folder must be a direct child of the TmpRoot the service was
+// given, and that TmpRoot a folder of the library that is not the store's.
+func TestServiceCheckRefusesAFolderThatIsNotAFetchFolder(t *testing.T) {
+	cases := []struct {
+		name    string
+		tmpRoot func(lib string) string
+		dir     func(lib string) string
+	}{
+		{"directly in the library", func(lib string) string { return filepath.Join(lib, "tmp") }, func(lib string) string { return filepath.Join(lib, "found-x") }},
+		{"nested below tmp", func(lib string) string { return filepath.Join(lib, "tmp") }, func(lib string) string { return filepath.Join(lib, "tmp", "sub", "found-x") }},
+		{"beside tmp", func(lib string) string { return filepath.Join(lib, "tmp") }, func(lib string) string { return filepath.Join(lib, "other", "found-x") }},
+		{"a staged check", func(lib string) string { return filepath.Join(lib, "tmp") }, func(lib string) string { return filepath.Join(lib, "staging", "found-x") }},
+		{"a version folder", func(lib string) string { return filepath.Join(lib, "tmp") }, func(lib string) string { return filepath.Join(lib, "versions", "found-x") }},
+		{"TmpRoot is versions", func(lib string) string { return filepath.Join(lib, "versions") }, func(lib string) string { return filepath.Join(lib, "versions", "found-x") }},
+		{"TmpRoot is staging", func(lib string) string { return filepath.Join(lib, "staging") }, func(lib string) string { return filepath.Join(lib, "staging", "found-x") }},
+		{"TmpRoot is the library", func(lib string) string { return lib }, func(lib string) string { return filepath.Join(lib, "found-x") }},
+		{"TmpRoot outside the library", func(string) string { return t.TempDir() }, nil},
+		{"TmpRoot unset", func(string) string { return "" }, func(lib string) string { return filepath.Join(lib, "tmp", "found-x") }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			st := newTestStore(t)
+			lib := filepath.Join(st.data, DirName)
+			tmpRoot := c.tmpRoot(lib)
+			dir := filepath.Join(tmpRoot, "found-x")
+			if c.dir != nil {
+				dir = c.dir(lib)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, "x"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "x", "SKILL.md"), []byte("x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			svc := NewService(st.Store, Fetcher{TmpRoot: tmpRoot}, func(string) *http.Client { return nil }, st.data, nil)
+			svc.probe = func(context.Context, Address, *http.Client) (Kind, error) { return KindSkill, nil }
+			svc.skills = func(_ context.Context, a Address) (Found, error) {
+				return Found{Repo: GitURL(a), Commit: testCommit, Dir: dir, Skills: []FoundSkill{{Name: "x"}}}, nil
+			}
+			_, err := svc.Check(context.Background(), "https://github.com/o/r")
+			if r := refusalOf(t, err); r.Code != "not_found" {
+				t.Fatalf("refusal = %+v", r)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "x", "SKILL.md")); err != nil {
+				t.Errorf("the folder was touched: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(lib, "staging")); err == nil {
+				ents, _ := os.ReadDir(filepath.Join(lib, "staging"))
+				for _, e := range ents {
+					if len(e.Name()) == 32 {
+						t.Errorf("staged %s", e.Name())
+					}
+				}
+			}
+		})
+	}
+}
+
+// A relative data dir and TmpRoot work the same: both are made absolute once.
+func TestServiceRelativePaths(t *testing.T) {
+	st := newTestStore(t)
+	wd, _ := os.Getwd()
+	rel, err := filepath.Rel(wd, st.data)
+	if err != nil {
+		t.Skip("no relative path to the test folder")
+	}
+	svc := NewService(st.Store, Fetcher{TmpRoot: filepath.Join(rel, DirName, "tmp")}, func(string) *http.Client { return nil }, rel, nil)
+	e := &svcEnv{Service: svc, st: st, lib: filepath.Join(st.data, DirName), skills: map[string]map[string]string{"x": {"SKILL.md": "x\n"}}, paths: map[string]string{}}
+	svc.probe = func(context.Context, Address, *http.Client) (Kind, error) { return KindSkill, nil }
+	svc.skills = func(_ context.Context, a Address) (Found, error) {
+		return Found{Repo: GitURL(a), Commit: testCommit, Dir: e.makeDir(t, "found-", e.skills), Skills: []FoundSkill{{Name: "x"}}}, nil
+	}
+	if _, err := svc.Check(context.Background(), "https://github.com/o/r"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -651,9 +888,6 @@ func TestServiceStagedFileRefusesEscape(t *testing.T) {
 	if err := os.Symlink(filepath.Join(staged, "gamma"), filepath.Join(staged, "alpha", "gammalink")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.lib, "library.json.bait"), []byte("bait"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	for _, rel := range []string{
 		"../x", "alpha/../../x", "alpha/../beta/SKILL.md", "/etc/passwd", "/alpha/SKILL.md", "alpha//SKILL.md", "alpha/./SKILL.md",
 		"alpha/..", "..", "", "alpha\\SKILL.md", "alpha/SKILL.md\x00",
@@ -679,6 +913,32 @@ func TestServiceStagedFileRefusesEscape(t *testing.T) {
 	b, err := e.StagedFile(res.Check, "alpha/docs/more.md")
 	if err != nil || string(b) != "a\nb\n" {
 		t.Errorf("a normal file: %q, %v", b, err)
+	}
+}
+
+// A FIFO planted in a staged folder is refused without being opened (an open
+// would block).
+func TestServiceStagedFileRefusesASpecialFile(t *testing.T) {
+	e := newSvcEnv(t)
+	e.skills = threeSkills()
+	e.paths = map[string]string{}
+	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(e.lib, "staging", res.Check, "beta", "pipe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("no FIFOs here: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := e.StagedFile(res.Check, "beta/pipe"); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrBadPath) {
+			t.Errorf("a FIFO: %v, want ErrBadPath", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("StagedFile blocked on a FIFO")
 	}
 }
 

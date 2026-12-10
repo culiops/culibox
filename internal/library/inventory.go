@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -40,7 +39,7 @@ var scriptExts = map[string]bool{
 	".jar": true, ".exe": true, ".bin": true, ".so": true, ".dylib": true, ".wasm": true, ".go": true,
 }
 
-var headerKeyRE = regexp.MustCompile(`^([A-Za-z0-9_-]+):`)
+var headerKeyRE = regexp.MustCompile(`^([A-Za-z0-9_-]+)[ \t]*:`)
 
 // BuildInventory lists every file under dir with its size, sha256 and
 // executable bit, sorted by slash path, so two versions of a skill compare
@@ -114,7 +113,9 @@ func BuildInventory(dir string) (Inventory, error) {
 	}
 	sort.Slice(inv.Files, func(i, j int) bool { return inv.Files[i].Path < inv.Files[j].Path })
 	sort.Strings(inv.Scripts)
-	inv.Extra = frontMatterExtra(skillMD)
+	if inv.Extra, err = frontMatterExtra(skillMD); err != nil {
+		return Inventory{}, err
+	}
 	return inv, nil
 }
 
@@ -164,31 +165,68 @@ func countLines(b []byte) int {
 	return n
 }
 
+// reasonSkillHeader is the plain reason (for UnsafeFormat, [Q6]) when a
+// SKILL.md header cannot be read with certainty. A proposal waiting on the
+// founder, in one constant.
+const reasonSkillHeader = "its SKILL.md header could not be read"
+
+// errHeaderUnreadable is what BuildInventory returns for a SKILL.md whose
+// front matter is not in the plain shape frontMatterExtra can read. A header
+// that cannot be read is never reported as "no extra settings".
+var errHeaderUnreadable = errors.New("library: the SKILL.md header could not be read")
+
 // frontMatterExtra is the sorted top-level keys of a SKILL.md header other
-// than name and description. The header is the lines between a first line
-// "---" and the next "---", within headerMaxLines; with no such header, or one
-// that is not closed, there are none.
-func frontMatterExtra(b []byte) []string {
+// than name and description. A SKILL.md that does not start with a line "---"
+// has no header and no keys. One that does must have a header that is read
+// with certainty, or the answer is errHeaderUnreadable (fail closed, so a
+// quoted key, a flow mapping or an odd spelling never hides a setting):
+//   - a UTF-8 BOM before the first line, and spaces or tabs after either "---"
+//     line, are tolerated;
+//   - the closing "---" must come within headerMaxLines lines;
+//   - every line between is blank, a "#" comment, indented (a nested value or
+//     a continuation), a "- " item, or a plain key (letters, digits, "_", "-",
+//     then optional spaces or tabs, then ":"). A key before the first plain
+//     key, i.e. an indented or "- " line while no top-level key was seen,
+//     is unreadable, since the whole block would be indented.
+func frontMatterExtra(b []byte) ([]string, error) {
 	out := []string{}
-	lines := strings.SplitN(string(b), "\n", headerMaxLines+2)
-	if len(lines) == 0 || strings.TrimRight(lines[0], "\r") != "---" {
-		return out
+	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	if !bytes.HasPrefix(b, []byte("---")) {
+		return out, nil
 	}
-	var keys []string
+	lines := strings.SplitN(string(b), "\n", headerMaxLines+2)
+	delim := func(l string) bool { return strings.TrimRight(l, "\r \t") == "---" }
+	if !delim(lines[0]) {
+		if len(b) > 3 && b[3] != '-' {
+			return nil, errHeaderUnreadable // "--- x": a document marker with text
+		}
+		return out, nil // "----": a rule, not a header
+	}
+	seen := map[string]bool{}
 	for i := 1; i < len(lines) && i <= headerMaxLines; i++ {
 		l := strings.TrimRight(lines[i], "\r")
-		if l == "---" {
-			for _, k := range keys {
-				if k != "name" && k != "description" && !slices.Contains(out, k) {
+		if delim(l) {
+			for k := range seen {
+				if k != "name" && k != "description" {
 					out = append(out, k)
 				}
 			}
 			sort.Strings(out)
-			return out
+			return out, nil
 		}
-		if m := headerKeyRE.FindStringSubmatch(l); m != nil {
-			keys = append(keys, m[1])
+		switch {
+		case strings.TrimSpace(l) == "" || strings.HasPrefix(l, "#"):
+		case l[0] == ' ' || l[0] == '\t' || l == "-" || strings.HasPrefix(l, "- "):
+			if len(seen) == 0 {
+				return nil, errHeaderUnreadable
+			}
+		default:
+			m := headerKeyRE.FindStringSubmatch(l)
+			if m == nil {
+				return nil, errHeaderUnreadable
+			}
+			seen[m[1]] = true
 		}
 	}
-	return []string{}
+	return nil, errHeaderUnreadable
 }

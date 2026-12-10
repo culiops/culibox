@@ -1,10 +1,10 @@
 package library
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -124,6 +124,7 @@ func TestInventoryRefusesLinks(t *testing.T) {
 }
 
 func TestInventoryExtraSettings(t *testing.T) {
+	bom := "\xef\xbb\xbf"
 	cases := []struct {
 		name, md string
 		want     []string
@@ -131,13 +132,17 @@ func TestInventoryExtraSettings(t *testing.T) {
 		{"three settings, sorted", "---\nname: x\ndescription: d\nmodel: opus\nallowed-tools: Bash\nhooks:\n  a: b\n---\nbody\n", []string{"allowed-tools", "hooks", "model"}},
 		{"name and description only", "---\nname: x\ndescription: d\n---\n", []string{}},
 		{"no front matter", "# Title\nallowed-tools: Bash\n", []string{}},
-		{"unterminated header", "---\nname: x\nallowed-tools: Bash\n", []string{}},
+		{"a rule on the first line is not a header", "----\nallowed-tools: Bash\n", []string{}},
 		{"a nested key is not top level", "---\nname: x\nmeta:\n  allowed-tools: Bash\n---\n", []string{"meta"}},
 		{"a key after the header is not counted", "---\nname: x\n---\nmodel: opus\n", []string{}},
 		{"CRLF", "---\r\nname: x\r\nmodel: y\r\n---\r\n", []string{"model"}},
-		{"closing line past 200 lines", "---\n" + strings.Repeat("model: x\n", 250) + "---\n", []string{}},
 		{"closing line is the 200th after the opening", "---\n" + strings.Repeat("a: x\n", 199) + "---\n", []string{"a"}},
 		{"a repeated key once", "---\nmodel: a\nmodel: b\n---\n", []string{"model"}},
+		{"space before the colon counts", "---\nname: x\nallowed-tools : Bash\nhooks\t: y\n---\n", []string{"allowed-tools", "hooks"}},
+		{"a BOM before the header", bom + "---\nname: x\nmodel: y\n---\n", []string{"model"}},
+		{"trailing spaces and tabs on both delimiter lines", "---  \t\nname: x\nmodel: y\n---\t \n", []string{"model"}},
+		{"comments, blank lines, items and values", "---\n# a comment\nname: x\n\ndescription: >\n  long\n  model: not-a-key\ntools:\n  - a\n- stray: b\n---\n", []string{"tools"}},
+		{"a long header's later keys", "---\n" + strings.Repeat("# c\n", 150) + "model: x\n---\n", []string{"model"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -151,9 +156,38 @@ func TestInventoryExtraSettings(t *testing.T) {
 		})
 	}
 	// The header of another .md file is not read.
-	inv, err := BuildInventory(writeTree(t, map[string]string{"SKILL.md": "---\nname: x\n---\n", "other.md": "---\nmodel: x\n---\n"}))
-	if err != nil || !slices.Equal(inv.Extra, []string{}) {
+	inv, err := BuildInventory(writeTree(t, map[string]string{"SKILL.md": "---\nname: x\n---\n", "other.md": "---\n{model: x}\n---\n"}))
+	if err != nil || len(inv.Extra) != 0 {
 		t.Fatalf("Extra = %#v, err %v", inv.Extra, err)
+	}
+}
+
+// A header that cannot be read with certainty is refused, never reported as
+// "no extra settings".
+func TestInventoryUnreadableHeader(t *testing.T) {
+	cases := map[string]string{
+		"quoted key":                   "---\nname: x\n\"allowed-tools\": Bash\n---\n",
+		"single-quoted key":            "---\nname: x\n'hooks':\n  a: b\n---\n",
+		"flow mapping":                 "---\n{name: x, allowed-tools: Bash}\n---\n",
+		"flow mapping after a key":     "---\nname: x\n{hooks: y}\n---\n",
+		"an indented header block":     "---\n  name: x\n  allowed-tools: Bash\n---\n",
+		"a sequence at the top":        "---\n- a\n- b\n---\n",
+		"unterminated":                 "---\nname: x\nmodel: y\n",
+		"closed after line 200":        "---\n" + strings.Repeat("model: x\n", 250) + "---\n",
+		"closed on line 201":           "---\n" + strings.Repeat("a: x\n", 200) + "---\n",
+		"a line that is no key":        "---\nname: x\nthis is text\n---\n",
+		"a key with a dot":             "---\nname: x\nallowed.tools: y\n---\n",
+		"a question-mark key":          "---\n? allowed-tools\n: Bash\n---\n",
+		"a document marker with words": "--- x\nallowed-tools: Bash\n---\n",
+		"BOM and quoted key":           "\xef\xbb\xbf---\n\"model\": x\n---\n",
+	}
+	for name, md := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := BuildInventory(writeTree(t, map[string]string{"SKILL.md": md}))
+			if !errors.Is(err, errHeaderUnreadable) {
+				t.Fatalf("err = %v, want errHeaderUnreadable", err)
+			}
+		})
 	}
 }
 
