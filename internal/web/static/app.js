@@ -7353,7 +7353,9 @@ function spawnShareLink(path) {
 
 // paintRuntimeWarn: #runtime-warn itself. Also repainted when the workspace check answers (setSpawnWsCheck), because a folder the
 // box VM cannot see is known from that answer's machine-readable code (box.code "not_shared"), never from the reason's English:
-// then the warning says it in vmfolders.js's words and offers Share this folder… (#424). Any other reason stays the server's.
+// then the warning says it in vmfolders.js's words and offers Share this folder… (#424). Any other reason stays the server's, and so
+// does a folder shared read-only (code "not_shared" with vm_shared true, as the desktop's wsCheckLine reads it): the user listed it
+// read-only, and a Share link would open an add card that switches it to read & write with no note (#424 host review).
 function paintRuntimeWarn() {
   const seg = $("runtime-seg"), warn = $("runtime-warn");
   if (!seg || !warn) return;
@@ -7385,7 +7387,7 @@ function paintRuntimeWarn() {
       warn.hidden = true;
       return;
     }
-    if (unseen) {
+    if (unseen && chk.vm_shared === false) {
       warn.textContent = "⚠ " + spawnVMWords(label, "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
       const link = spawnShareLink(chk.add_root_path || chk.path);
       if (link) warn.append(link);
