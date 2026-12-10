@@ -247,20 +247,70 @@ test("the problem lines follow the form: a token ticked in Tokens, or a website 
   assert.strictEqual(row(p, "grafana"), before);
 });
 
-test("a Host project (the seg on Host) and a locked template have the block disabled, the picks kept; Box turns it back on", async () => {
+test("a Host project keeps the block on, like Tokens and Websites; a tick saves it as Box, no picks stays Host", async () => {
   const p = page();
   p.open("host");
   await p.flush();
   const boxes = () => p.$("pf-lib-list").querySelectorAll("input");
   assert.ok(boxes().length > 0);
-  assert.ok(boxes().every((b) => b.disabled), "off for a project that is not on Box");
-  assert.deepStrictEqual(lib(p), [{ kind: "skill", name: "pre-flight" }]);
+  assert.ok(boxes().every((b) => !b.disabled), "on for a Host project");
+  // The stored pick is a library entry: readForm sends Box, as it does for a token or a website.
+  assert.strictEqual(p.run("readForm()").runtime, "box");
+  tickRow(p, "pre-flight", false);
+  assert.strictEqual(lib(p), undefined);
+  assert.strictEqual(p.run("readForm()").runtime, "host", "no picks: Host stays Host");
+  tickRow(p, "atlassian", true);
+  assert.strictEqual(p.run("readForm()").runtime, "box", "a tick moves a Host project to Box on save");
+  assert.deepStrictEqual(lib(p), [{ kind: "mcp", name: "atlassian" }]);
+  // The same for a Host project that held nothing.
+  const q = page({ stored: Object.assign({}, STORED, { bare: Object.assign({}, STORED.bare, { runtime: "host" }) }) });
+  q.open("bare");
+  await q.flush();
+  assert.strictEqual(q.run("readForm()").runtime, "host");
+  tickRow(q, "pre-flight", true);
+  assert.strictEqual(q.run("readForm()").runtime, "box");
+  assert.match(q.run('pfMovedLine(pfBoxReasons(readForm()))'), /^New session now opens on Box, because this project has library entries\./);
+});
+
+test("a locked project (a built-in template) has the block disabled, the picks kept", async () => {
+  const locked = Object.assign({}, STORED, { tpl: Object.assign({}, STORED.work, { name: "tpl", editable: false }) });
+  const p = page({ stored: locked });
+  p.box.profiles = PROFILES.concat([{ name: "tpl", editable: false, runtime: "box" }]);
+  p.open("tpl");
+  await p.flush();
+  p.run("syncEditorActions()");
+  const boxes = p.$("pf-lib-list").querySelectorAll("input");
+  assert.ok(boxes.length > 0 && boxes.every((b) => b.disabled), "off for a locked project");
+  assert.strictEqual(lib(p).length, 5);
   p.open("work");
   await p.flush();
-  assert.ok(boxes().every((b) => !b.disabled), "on for a Box project");
-  const host = p.$("pf-runtime").querySelectorAll("button").find((b) => b.dataset.segvalue === "host");
-  host.dispatchEvent({ type: "click" });
-  assert.ok(boxes().every((b) => b.disabled), "the seg moved to Host: off");
+  assert.ok(p.$("pf-lib-list").querySelectorAll("input").every((b) => !b.disabled));
+});
+
+test("a list that loaded empty still draws the saved picks as Not in the library; a retry in flight says Loading, not the stale failure", async () => {
+  const p = page({ entries: [{ name: "x", kind: "mcp", every_box: true, source: { type: "image" } }] });
+  p.open("work");
+  await p.flush();
+  assert.ok(rows(p).includes("[x] pre-flight -- Not in the library."), rows(p).join("\n"));
+  assert.strictEqual(lib(p).length, 5);
+  // A failed ask, then the retry (forced past the wait): the failure text is not shown while it is in flight.
+  const f = page({ fail: "boom" });
+  f.open("work");
+  await f.flush();
+  assert.match(f.$("pf-lib-list").textContent, /Could not load the library: boom/);
+  f.run("pflFailedAt = 0");
+  f.run('renderLibPicker({ library: [{ kind: "skill", name: "pre-flight" }] })');
+  assert.strictEqual(f.$("pf-lib-list").textContent, "Loading the library…");
+  await f.flush();
+  assert.match(f.$("pf-lib-list").textContent, /Could not load the library: boom/);
+});
+
+test("a rejected ask redraws nothing and throws nothing", async () => {
+  const p = page();
+  p.box.pflLoad = () => Promise.reject(new Error("x"));
+  p.open("work");
+  await p.flush();
+  assert.strictEqual(lib(p).length, 5);
 });
 
 test("phone.css: #pf-lib-block rules (the P1 ones, with the scoped .chip restore) sit inside the one phone media block", () => {

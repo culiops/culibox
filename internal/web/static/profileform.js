@@ -153,9 +153,10 @@ const PF_REASON_FOLDERS = "folders it can read";
 const PF_REASON_WEBSITES = "websites";
 const PF_REASON_COPY = "a private copy";
 const PF_REASON_OPTIONS = "box-only options";
+const PF_REASON_LIBRARY = "library entries";
 
 // pfBoxReasons: why the profile as it will be sent needs a box, one word per kind: credentials (an AWS binding or connection, GitHub,
-// tokens), folders it can read, websites (egress_allow or egress_open), a private copy, box-only options (the lock).
+// tokens), folders it can read, websites (egress_allow or egress_open), a private copy, box-only options (the lock), library entries (the Library block's picks).
 // [] when it holds none. An empty list, a false switch and a blank string hold nothing; an object counts as held (profileNeedsBox).
 function pfBoxReasons(doc) {
   const x = doc && typeof doc === "object" ? doc : {};
@@ -167,6 +168,7 @@ function pfBoxReasons(doc) {
   if (listed("egress_allow") || x.egress_open === true) out.push(PF_REASON_WEBSITES);
   if (typeof x.clone_of === "string" && x.clone_of.trim() !== "") out.push(PF_REASON_COPY);
   if (x.box_only === true) out.push(PF_REASON_OPTIONS);
+  if (listed("library")) out.push(PF_REASON_LIBRARY);
   return out;
 }
 

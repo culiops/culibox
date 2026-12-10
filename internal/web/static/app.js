@@ -5412,24 +5412,23 @@ function renderLibPicker(p) {
   // The first draw asks (pflLoad: cached once there is a list); the answer redraws the rows from the picks the form holds by then.
   const ask = typeof pflLoad === "function" ? pflLoad(false) : null;
   pfLibLoading = !!ask;
-  if (ask) ask.then(() => { if (seq === pfLibSeq) { pfLibLoading = false; drawLibPicker(); } });
+  if (ask) ask.then(() => { if (seq === pfLibSeq) { pfLibLoading = false; drawLibPicker(); } }, () => {});
   drawLibPicker();
 }
 function drawLibPicker() {
   const host = $("pf-lib-list");
   host.replaceChildren();
   pfLibRows = [];
-  const entries = (typeof pflEntries === "function" ? pflEntries() : []).filter((e) => e && typeof e === "object" && typeof e.name === "string");
-  if (!entries.length) {
-    // No list yet: the loader's own words, the picks kept untouched.
-    const fail = typeof pflErr === "string" && pflErr !== "" ? PFL_LOAD_FAIL(pflErr) : "";
-    const line = fail || (pfLibLoading ? PFL_LOADING : "");
-    if (line) {
-      const d = document.createElement("span");
-      d.className = "tiny mut pf-st-line";
-      d.textContent = line;
-      host.append(d);
-    }
+  if (typeof pflEntries !== "function") return; // no library loader on this page
+  const entries = pflEntries().filter((e) => e && typeof e === "object" && typeof e.name === "string");
+  // Only while the list is being asked for, or after a failed ask, is there nothing to draw but a line (the picks stay in pfLibPicks).
+  // A list that loaded empty still draws the saved picks, each "Not in the library.".
+  const fail = !entries.length && typeof pflErr === "string" && pflErr !== "" ? PFL_LOAD_FAIL(pflErr) : "";
+  if (!entries.length && (pfLibLoading || fail)) {
+    const d = document.createElement("span");
+    d.className = "tiny mut pf-st-line";
+    d.textContent = pfLibLoading ? PFL_LOADING : fail; // a retry in flight is "Loading", not the failure it follows
+    host.append(d);
     return;
   }
   for (const [kind, title] of [["mcp", PFL_MCP_GROUP], ["skill", PFL_SKILL_GROUP]]) {
@@ -5474,11 +5473,12 @@ function drawLibRow(r, chip, fixed) {
   pfLibRows.push(Object.assign(r, { cb, text, line: null, fixed: fixed || "" }));
   return lab;
 }
-// syncLibBlock: display only, safe on every input event (syncPfMode): the block is off for a locked template and for a project the seg
-// shows on Host (a library entry runs in a box); and each ticked MCP row shows what stops it from loading as the form stands now.
+// syncLibBlock: display only, safe on every input event (syncPfMode): the block is off for a locked template only, like Tokens and
+// Websites (a Host project is offered it: the save that ticks an entry moves the project to Box, readForm and pfAutoBox); and each ticked
+// MCP row shows what stops it from loading as the form stands now.
 function syncLibBlock() {
   const view = profiles.find((x) => x.name === selectedProfileName()) || null;
-  const off = editorState(view).locked || segValue($("pf-runtime")) !== "box";
+  const off = editorState(view).locked;
   const inline = awsInlineToSend(pfInlineAws, pfAwsRemoved);
   const base = {
     tokens: readStTicked(), aws_connections: readAwscTicked(), aws_inline: inline || null,
