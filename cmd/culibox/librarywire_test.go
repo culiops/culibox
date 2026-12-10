@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -23,13 +22,6 @@ import (
 
 var _ web.LibraryService = libraryService{}
 
-func needGit(t *testing.T) {
-	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("no git on PATH")
-	}
-}
-
 func writeLibFile(t *testing.T, dataDir, body string) {
 	t.Helper()
 	d := filepath.Join(dataDir, library.DirName)
@@ -42,7 +34,6 @@ func writeLibFile(t *testing.T, dataDir, body string) {
 }
 
 func TestNewLibraryWiring(t *testing.T) {
-	needGit(t)
 	data, state := t.TempDir(), t.TempDir()
 	st, svc, sess, err := newLibrary(data, state, nil, func() []string { return []string{"browser-tools"} })
 	if err != nil {
@@ -54,13 +45,10 @@ func TestNewLibraryWiring(t *testing.T) {
 	if want := filepath.Join(state, "library-sessions"); sess.Root != want {
 		t.Errorf("Sessions.Root = %q, want %q", sess.Root, want)
 	}
-	// The fetch folder is made, under the data dir and not under the system temp.
+	// The fetch folder is made inside the library folder, under the data dir.
 	tmp := filepath.Join(data, "library", "tmp")
 	if fi, err := os.Lstat(tmp); err != nil || !fi.IsDir() {
 		t.Fatalf("fetch folder %s: %v", tmp, err)
-	}
-	if !strings.HasPrefix(tmp, data) {
-		t.Errorf("tmp root %q is not under the data dir", tmp)
 	}
 	// The image's servers are reserved names.
 	reserved := strings.Join(st.Reserved(), ",")
@@ -77,7 +65,6 @@ func TestNewLibraryWiring(t *testing.T) {
 
 // The store opens on an absolute data dir even when given a relative one.
 func TestNewLibraryMakesTheDataDirAbsolute(t *testing.T) {
-	needGit(t)
 	base := t.TempDir()
 	t.Chdir(base)
 	if _, _, _, err := newLibrary("rel-data", base, nil, nil); err != nil {
@@ -91,7 +78,6 @@ func TestNewLibraryMakesTheDataDirAbsolute(t *testing.T) {
 // A library.json from a newer CuliBox does not stop the wiring: the store
 // lists the shipped entries and refuses writes, and the boot logs why once.
 func TestNewLibraryNewerFileReadsOnly(t *testing.T) {
-	needGit(t)
 	data := t.TempDir()
 	writeLibFile(t, data, `{"version":99,"entries":[]}`)
 	st, svc, _, err := newLibrary(data, t.TempDir(), nil, nil)
@@ -115,7 +101,6 @@ func TestNewLibraryNewerFileReadsOnly(t *testing.T) {
 // A store that cannot open is an error from newLibrary: the caller leaves
 // srv.Library nil and the spawn without hooks.
 func TestNewLibraryFailsWhenTheFolderIsAFile(t *testing.T) {
-	needGit(t)
 	data := t.TempDir()
 	if err := os.WriteFile(filepath.Join(data, library.DirName), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -126,7 +111,6 @@ func TestNewLibraryFailsWhenTheFolderIsAFile(t *testing.T) {
 }
 
 func TestClearLibraryTmp(t *testing.T) {
-	needGit(t)
 	data := t.TempDir()
 	if _, _, _, err := newLibrary(data, t.TempDir(), nil, nil); err != nil {
 		t.Fatal(err)
@@ -192,7 +176,6 @@ func TestClearLibraryTmpRefusesALink(t *testing.T) {
 // Boot: the leftovers of an earlier run go, the version folder no entry owns
 // goes, and every left-out row is logged.
 func TestLibraryBootSweep(t *testing.T) {
-	needGit(t)
 	data := t.TempDir()
 	writeLibFile(t, data, `{"version":1,"entries":[{"name":"grafana","kind":"mcp","origin":"added","source":{"type":"url","url":"https://a.example.com"}}]}`)
 	st, svc, _, err := newLibrary(data, t.TempDir(), nil, nil)
@@ -275,7 +258,6 @@ func TestLibraryLiveListsEveryBoxedSession(t *testing.T) {
 // or not the session has Library content, and removes the folder of a box with
 // no live session.
 func TestLibrarySweepKeepsLiveBoxFolders(t *testing.T) {
-	needGit(t)
 	data, state := t.TempDir(), t.TempDir()
 	_, _, sess, err := newLibrary(data, state, nil, nil)
 	if err != nil {
@@ -335,7 +317,6 @@ func TestBundleEntryCommands(t *testing.T) {
 }
 
 func TestLibraryKnown(t *testing.T) {
-	needGit(t)
 	st, _, _, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -376,5 +357,33 @@ func TestLibraryPreviewFunc(t *testing.T) {
 	}
 	if len(pv.Skills) != 1 || pv.Skills[0] != "pre-flight" {
 		t.Errorf("preview = %+v", pv)
+	}
+}
+
+// A host without git turns off only adding skills from a repository: the
+// store, the shipped entries and the service stay, and a repository check
+// answers the generic failure (the web layer's line), not "not found".
+func TestNewLibraryWithoutGitKeepsTheRest(t *testing.T) {
+	t.Setenv("PATH", "")
+	data := t.TempDir()
+	st, svc, sess, err := newLibrary(data, t.TempDir(), nil, nil)
+	if err != nil || st == nil || svc == nil || sess.Root == "" {
+		t.Fatalf("newLibrary = %v, %v, %v", st, svc, err)
+	}
+	var shipped []string
+	for _, e := range (libraryService{st, svc}).List() {
+		shipped = append(shipped, string(e.Kind)+"/"+e.Name)
+	}
+	if !strings.Contains(strings.Join(shipped, ","), "mcp/grafana") {
+		t.Errorf("shipped entries = %v", shipped)
+	}
+	if !libraryKnown(st)("mcp", "grafana") || st.LoadErr() != nil {
+		t.Error("the store is not intact")
+	}
+	// The fetch is off: with a public repository address the probe would reach
+	// the network, so the answer is read from the library's own tests; here the
+	// service must still be one the web layer can call without a panic.
+	if _, err := svc.Check(context.Background(), "http://not-https.example.com/x"); err == nil {
+		t.Error("an http address was accepted")
 	}
 }

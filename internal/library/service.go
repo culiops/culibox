@@ -201,6 +201,9 @@ func failure(ctx context.Context, err error) error {
 	if errors.As(err, &ref) {
 		return ref
 	}
+	if errors.Is(err, ErrFetchOff) {
+		return err // not "no repository answered": the web layer's generic line, the cause in the log
+	}
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}
@@ -209,7 +212,7 @@ func failure(ctx context.Context, err error) error {
 
 // Check runs the address through the address rules, the probe and (for a git
 // repository) the hardened fetch, and stages the result for 15 minutes. Every
-// refusal is a *Refusal; a ctx the caller ended gives its own error.
+// refusal is a *Refusal; a ctx the caller ended gives its own error, and a host with the fetch off gives ErrFetchOff.
 func (s *Service) Check(ctx context.Context, address string) (CheckResult, error) {
 	s.Sweep()
 	a, err := ParseAddress(address)

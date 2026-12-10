@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +35,8 @@ const (
 // the service and the per-session folders' root. imageServers names the MCP
 // servers the box image declares (their names are reserved); nil names none.
 // The fetcher runs the host git (a real clone.ExecGit: the library refuses any
-// other) in <data>/library/tmp, which is made here, and dials through the
+// other) in <data>/library/tmp, which is made here (with no git or no such folder
+// the fetch is off, logged once, and the rest of the Library works), and dials through the
 // public-address pinned dialer. A library.json this build cannot read does not
 // fail it: the store lists the shipped entries and refuses writes (LoadErr).
 func newLibrary(dataDir, stateRoot string, audit library.AuditFunc, imageServers func() []string) (*library.Store, *library.Service, library.Sessions, error) {
@@ -49,15 +51,21 @@ func newLibrary(dataDir, stateRoot string, audit library.AuditFunc, imageServers
 	if imageServers != nil {
 		st.SetImageServers(imageServers)
 	}
-	git, err := clone.NewExecGit()
-	if err != nil {
-		return nil, nil, library.Sessions{}, err
-	}
+	// A host without git, or a fetch folder that cannot be made, turns off only
+	// adding skills from a repository (Fetcher.Skills answers ErrFetchOff):
+	// the store, the shipped entries, saved picks, MCP adds and the preview stay.
+	f := library.Fetcher{Dialer: egress.PinnedDialer{}}
 	tmp := filepath.Join(abs, library.DirName, libraryTmpDir)
-	if err := ensureLibraryTmp(filepath.Join(abs, library.DirName)); err != nil {
-		return nil, nil, library.Sessions{}, err
+	git, gitErr := clone.NewExecGit()
+	tmpErr := ensureLibraryTmp(filepath.Join(abs, library.DirName))
+	switch {
+	case gitErr != nil:
+		log.Printf("library: adding skills from a repository is off: %v", gitErr)
+	case tmpErr != nil:
+		log.Printf("library: adding skills from a repository is off: %v", tmpErr)
+	default:
+		f.Git, f.TmpRoot = git, tmp
 	}
-	f := library.Fetcher{Git: git, TmpRoot: tmp, Dialer: egress.PinnedDialer{}}
 	svc := library.NewService(st, f, nil, abs, nil)
 	return st, svc, library.Sessions{Root: filepath.Join(stateRoot, librarySessionsDir)}, nil
 }

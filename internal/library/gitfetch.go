@@ -147,6 +147,11 @@ type FoundSkill struct {
 // was listed.
 var errRefMoved = errors.New("library: the repository changed while it was read; try again")
 
+// ErrFetchOff is what Fetcher.Skills answers when the fetch has no git or no
+// temp folder (a host without git): adding skills from a repository is off, and
+// nothing else is. Service.Check passes it through unchanged.
+var ErrFetchOff = errors.New("library: adding skills from a repository is off: this host has no usable git or fetch folder")
+
 // errNotGroupGit refuses a Git the fetch cannot run in its own process group.
 var errNotGroupGit = errors.New("library: the fetch runs only clone.ExecGit, whose whole process group it can kill")
 
@@ -257,6 +262,9 @@ func (r *fetchRun) stream(ctx context.Context, w io.Writer, args ...string) erro
 // a *Refusal and leaves nothing behind; any other failure is a plain error and
 // leaves nothing behind either.
 func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error) {
+	if f.Git == nil || f.TmpRoot == "" {
+		return Found{}, ErrFetchOff
+	}
 	sg, ok := f.Git.(clone.StreamGit)
 	if !ok {
 		return Found{}, errors.New("library: the fetch needs a git that can stream")

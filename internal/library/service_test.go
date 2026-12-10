@@ -1066,3 +1066,24 @@ func TestServiceSweep(t *testing.T) {
 		t.Errorf("staging = %v, want empty", got)
 	}
 }
+
+// A host without git: the fetch answers ErrFetchOff, Check passes it through
+// (not the "no repository answered" refusal), nothing is staged, and an MCP
+// check is not affected.
+func TestCheckWithTheFetchOff(t *testing.T) {
+	e := newSvcEnv(t)
+	e.Service.skills = Fetcher{TmpRoot: filepath.Join(e.lib, "tmp")}.Skills // Git is nil
+	_, err := e.Check(context.Background(), "https://github.com/o/r")
+	var ref *Refusal
+	if !errors.Is(err, ErrFetchOff) || errors.As(err, &ref) {
+		t.Fatalf("Check = %v, want ErrFetchOff and no refusal", err)
+	}
+	if _, err := (Fetcher{Git: nil}).Skills(context.Background(), Address{Host: "github.com"}); !errors.Is(err, ErrFetchOff) {
+		t.Errorf("no git: %v", err)
+	}
+	e.kind = KindMCP
+	res, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	if err != nil || res.Kind != KindMCP {
+		t.Fatalf("MCP check = %+v, %v", res, err)
+	}
+}
