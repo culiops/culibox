@@ -445,7 +445,7 @@ const CHECK_MANY = {
   check: "c3", kind: "skill", where: "github.com/example-org/agent-skills · a1b2c3d",
   skills: [
     { name: "incident-notes", path: "skills/incident-notes", files: 2, lines: 84, instructions: ["SKILL.md"], scripts: ["scripts/collect.sh"], extra: [], taken: false },
-    { name: "terraform-review", path: "skills/terraform-review", files: 1, lines: 30, instructions: ["SKILL.md", "CHECKS.md"], scripts: [], extra: ["allowed-tools"], taken: false },
+    { name: "terraform-review", path: "skills/tf-review-folder", files: 1, lines: 30, instructions: ["SKILL.md", "CHECKS.md"], scripts: [], extra: ["allowed-tools"], taken: false },
     { name: "pre-flight", path: "skills/pre-flight", files: 1, lines: 12, instructions: ["SKILL.md"], scripts: [], extra: [], taken: true },
   ],
 };
@@ -752,8 +752,8 @@ test("View in step 2 fetches the file of the check, shows it in a pre.mono with 
   tf[0].view.click(); // terraform-review's Instructions: SKILL.md and CHECKS.md
   const v = await asks(p, 3);
   assert.deepStrictEqual(p.box.fetches.map((f) => f[0]), [
-    "/api/library/check/c3/file?path=" + encodeURIComponent("skills/terraform-review/SKILL.md"),
-    "/api/library/check/c3/file?path=" + encodeURIComponent("skills/terraform-review/CHECKS.md"),
+    "/api/library/check/c3/file?path=" + encodeURIComponent("terraform-review/SKILL.md"),
+    "/api/library/check/c3/file?path=" + encodeURIComponent("terraform-review/CHECKS.md"),
   ]);
   assert.strictEqual(v.opts.title, "terraform-review");
   assert.strictEqual(v.opts.confirmLabel, "Back");
@@ -775,7 +775,7 @@ test("View in step 2 fetches the file of the check, shows it in a pre.mono with 
   await flow;
 });
 
-test("View in step 2: the Scripts button views the script paths, Extra settings views SKILL.md, a one-skill repository at its root uses the bare path", async () => {
+test("View in step 2: the Scripts button views the script paths, Extra settings views SKILL.md, the path is the skill's name, not its folder (a root skill too)", async () => {
   const root = { check: "c9", kind: "skill", where: "w", skills: [{ name: "r", path: "", files: 2, lines: 5, instructions: ["SKILL.md"], scripts: ["scripts/a.sh"], extra: ["hooks"], taken: false }] };
   const p = page({ api: libApi({ "POST /api/library/check": root }).api });
   const flow = p.lex("libpAddStart")();
@@ -789,7 +789,7 @@ test("View in step 2: the Scripts button views the script paths, Extra settings 
   const v2 = await asks(p, 5);
   answer(v2, "confirm");
   await asks(p, 6);
-  assert.deepStrictEqual(p.box.fetches.map((f) => f[0]), ["/api/library/check/c9/file?path=scripts%2Fa.sh", "/api/library/check/c9/file?path=SKILL.md"]);
+  assert.deepStrictEqual(p.box.fetches.map((f) => f[0]), ["/api/library/check/c9/file?path=r%2Fscripts%2Fa.sh", "/api/library/check/c9/file?path=r%2FSKILL.md"]);
   answer(last(p), "cancel");
   await flow;
 });

@@ -338,8 +338,9 @@ function libpSkillRows(kvs, sk, view) {
   if (extra.length) libpKv(kvs, "Extra settings", extra.join(", "), { warn: true, view: (b) => view(["SKILL.md"], b) });
 }
 
-// libpCheckFile: the path a skill's file has in the check's staged copy: the skill's folder in the repository, then the file.
-const libpCheckFile = (sk, file) => (typeof sk.path === "string" && sk.path !== "" && sk.path !== "." ? sk.path.replace(/\/+$/, "") + "/" : "") + file;
+// libpCheckFile: the path of a skill's file in a check: the skill's name (the engine stages each skill under <check>/<name>/, and the
+// name can differ from its repository folder), then the path within the skill folder.
+const libpCheckFile = (sk, file) => sk.name + "/" + file;
 
 // libpSkillStep: step 2 for a repository of skills. A View closes the dialog, shows the files, and asks again with the ticks kept.
 // -> "cancel" | "added" | {again: words} (back to step 1 with these words)
