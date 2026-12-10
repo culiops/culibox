@@ -345,6 +345,47 @@ func TestProbeOtherNetworkErrorIsNotFound(t *testing.T) {
 	wantRefusal(t, err, "not_found", NotFoundText)
 }
 
+// A query or a fragment on a plain address is not part of the repository
+// address: the probe asks the repository path and finds a skill repository.
+func TestProbeGitDropsQueryAndFragment(t *testing.T) {
+	for _, raw := range []string{
+		"https://github.com/o/r#readme",
+		"https://github.com/o/r?tab=readme",
+		"https://github.com/o/r/?tab=readme#top",
+		"https://github.com/o/r.git?",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			want := "/o/r/info/refs"
+			if strings.Contains(raw, ".git") {
+				want = "/o/r.git/info/refs"
+			}
+			c, _ := probeEnvHost(t, "github.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != want || r.URL.RawQuery != "service=git-upload-pack" {
+					t.Errorf("asked %q?%q, want %s?service=git-upload-pack", r.URL.Path, r.URL.RawQuery, want)
+				}
+				gitHandler(w, r)
+			}))
+			k, err := Probe(context.Background(), probeAddr(t, raw), c)
+			if err != nil || k != KindSkill {
+				t.Fatalf("kind, err = %q, %v", k, err)
+			}
+		})
+	}
+}
+
+func TestGitURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://example.com/o/r.git/":                "https://example.com/o/r.git",
+		"https://example.com/o/r#x":                   "https://example.com/o/r",
+		"https://example.com/o/r?a=b":                 "https://example.com/o/r",
+		"https://github.com/o/r/tree/main/skills/x?a": "https://github.com/o/r",
+	} {
+		if got := GitURL(probeAddr(t, raw)); got != want {
+			t.Errorf("GitURL(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
 // A host that never accepts a connection is asked once, not once per step.
 func TestProbeDeadHostIsAskedOnce(t *testing.T) {
 	var dials atomic.Int32

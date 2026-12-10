@@ -116,7 +116,7 @@ func probeGit(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 	})
-	base := gitRepoURL(a)
+	base := GitURL(a)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/info/refs?service=git-upload-pack", nil)
 	if err != nil {
 		return "", err
@@ -148,14 +148,21 @@ func probeGit(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 	return "", nil
 }
 
-// gitRepoURL is the address the git step asks, and the one the fetch of Task 9
-// starts from: Address.Repo for a browse address, else Address.Raw as typed (a
-// typed ".git" stays) without a trailing slash.
-func gitRepoURL(a Address) string {
+// GitURL is the repository address a git request starts from, for the probe
+// here and the fetch of Task 9: Address.Repo for a browse address, else
+// Address.Raw as typed with its query and fragment dropped (scheme, host and
+// path; a typed ".git" stays) and trailing slashes trimmed. The MCP request
+// keeps using Raw.
+func GitURL(a Address) string {
 	if a.Browse {
 		return a.Repo
 	}
-	return strings.TrimRight(a.Raw, "/")
+	base := a.Raw
+	if u, err := url.Parse(base); err == nil {
+		u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = "", false, "", ""
+		base = u.String()
+	}
+	return strings.TrimRight(base, "/")
 }
 
 // isRepoPath reports that base, a repository address on host, has exactly the
