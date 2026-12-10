@@ -56,7 +56,7 @@ function page(over) {
     askDialog: (opts) => new Promise((resolve) => {
       askInput.value = opts.input ? (opts.value || "") : ""; askInput.oninput = null; askOk.disabled = false; askOk.textContent = opts.confirmLabel || "OK";
       modal.open = true;
-      const a = { opts, resolve, input: askInput, ok: askOk };
+      const a = { opts, resolve: (v) => { modal.open = false; resolve(v); }, input: askInput, ok: askOk };
       current = a; box.asks.push(a);
     }),
     withPending: (el, label, fn) => { box.pendings.push({ el, label }); return fn(); },
@@ -944,4 +944,44 @@ test("desktop.css: the add dialogs' rules (D2a/D2b) sit in the desktop block aft
     assert.ok(at > DESK.indexOf("#ask-modal.wide {") && at > DESK.indexOf("#ask-modal.info {") && at > open, sel + " comes after .wide and .info, inside the desktop block");
   }
   assert.strictEqual((DESK.match(/@media \(min-width: 701px\)/g) || []).length, 1);
+});
+
+// Fix round 1 of the Task 19 review.
+test("desktop.css: the many-skill step 2 scrolls inside the card (min-height 0, overflow-y auto), inside the desktop block", () => {
+  const d = decls(DESK, "#ask-modal.lib-check #ask-extra");
+  assert.strictEqual(d.get("min-height"), "0");
+  assert.strictEqual(d.get("overflow-y"), "auto");
+  const at = DESK.indexOf("#ask-modal.lib-check #ask-extra {");
+  assert.ok(at > DESK.indexOf("@media (min-width: 701px)"));
+  assert.ok(decls(DESK, "#ask-modal").get("overflow") === "hidden", "the card clips, which is why the list must scroll itself");
+});
+
+test("a check answer whose skills are all unusable goes back to step 1 with words, and throws nothing", async () => {
+  const L = libApi({ "POST /api/library/check": { check: "c", kind: "skill", where: "w", skills: [null, {}, { path: "x" }] } });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  const again = await asks(p, 2);
+  assert.strictEqual(again.opts.title, "Add from somewhere else");
+  const kids = again.input.parent.children;
+  assert.strictEqual(kids[kids.indexOf(again.input) + 1].className, "lib-help err");
+  answer(again, "cancel");
+  await flow;
+  assert.deepStrictEqual(L.calls.map((c) => c[0]), ["/api/library/check"]);
+});
+
+test("step 1 opens nothing and touches nothing when another dialog is already open", async () => {
+  const p = page({ api: libApi().api });
+  // The other dialog's own input, with its own oninput.
+  const other = p.byId["ask-input"];
+  const mine = () => other.parent.children.filter((n) => classes(n).includes("lib-help")).length;
+  const marker = () => {};
+  other.oninput = marker;
+  p.modal.open = true;
+  p.box.askDialog = (opts) => { p.box.asks.push({ opts }); return Promise.resolve({ outcome: "cancel", value: "" }); }; // the real answer of a busy askDialog
+  await p.lex("libpAddStart")();
+  assert.strictEqual(mine(), 0, "no help line under the other dialog's input");
+  assert.strictEqual(other.oninput, marker, "the other dialog's input handler is untouched");
+  assert.strictEqual(p.box.asks.length, 0, "no dialog was asked for");
+  assert.deepStrictEqual(p.box.apiCalls, []);
 });

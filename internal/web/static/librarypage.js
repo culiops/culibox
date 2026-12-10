@@ -296,6 +296,10 @@ async function libpAskAddress(address, note) {
     confirmLabel: LIB_ADD_CHECK, cancelLabel: "Cancel", wide: true,
   };
   if (address !== "") opts.value = address;
+  // askDialog answers a cancel at once when another dialog is open (it holds one at a time): then this call opened nothing, and
+  // its help line and gate must not touch that dialog's #ask-input.
+  const open = document.getElementById("ask-modal");
+  if (open && open.open) return { outcome: "cancel", value: "" };
   const asked = askDialog(opts);
   const input = document.getElementById("ask-input");
   const ok = document.getElementById("ask-ok");
@@ -346,6 +350,7 @@ const libpCheckFile = (sk, file) => sk.name + "/" + file;
 // -> "cancel" | "added" | {again: words} (back to step 1 with these words)
 async function libpSkillStep(res) {
   const skills = res.skills.filter((s) => s && typeof s === "object" && typeof s.name === "string");
+  if (!skills.length) return { again: LIB_BAD_ANSWER }; // an answer whose entries are all unusable: nothing to ask about
   const many = skills.length > 1;
   const ticked = new Set(skills.filter((s) => !s.taken).map((s) => s.name));
   for (;;) {
