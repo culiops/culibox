@@ -246,21 +246,30 @@ test("the Library tab's entries are used when it has loaded them: no second fetc
   assert.deepStrictEqual(arows(block(t, "library"))[0], ["MCP", "grafana, sentry, docs-kb", ["2 need attention"]]);
 });
 
-test("a failed fetch leaves the page drawn, does not loop, and is tried again at the next draw", async () => {
+test("a failed fetch leaves the page drawn and does not loop; opening the editor asks again", async () => {
   const t = page({ libFail: new Error("boom") });
   await t.box.pfvShow("infra-prod");
   await tick();
   assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "grafana, sentry, docs-kb", []], ["Skills", "pre-flight, terraform-review", []]]);
   const tried = t.box.libGets.length;
   assert.ok(tried >= 1);
-  await tick();
-  await tick();
-  assert.strictEqual(t.box.libGets.length, tried, "a failure does not redraw, so it does not ask again by itself");
-  t.box.libFail = null;
   t.box.pfvRender();
   await tick();
-  assert.strictEqual(t.box.libGets.length, tried + 1);
-  assert.deepStrictEqual(arows(block(t, "library"))[0][2], ["2 need attention"]);
+  await tick();
+  assert.strictEqual(t.box.libGets.length, tried, "a draw does not ask again just after a failure");
+  t.box.libFail = null;
+  assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+  await tick();
+  assert.strictEqual(t.box.libGets.length, tried + 1, "the editor asks");
+  assert.strictEqual(entOf(t, "sentry") !== undefined, true);
+});
+
+test("opening the Library editor asks for the library again, even with a list at hand", async () => {
+  const t = await show();
+  const n = t.box.libGets.length;
+  assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+  await tick();
+  assert.strictEqual(t.box.libGets.length, n + 1);
 });
 
 // --- D3b: the editor ------------------------------------------------------------------------------------------------
@@ -305,7 +314,8 @@ test("unticking sentry removes its amber line; ticking atlassian adds its own", 
   assert.strictEqual(byCls(entOf(t, "sentry"), "lib-need").length, 0, "a line belongs to a ticked entry");
   assert.deepStrictEqual(texts(block(t, "library"), "pfv-st-dirty"), ["Unsaved changes"]);
   toggle(entOf(t, "atlassian"), true);
-  assert.match(texts(entOf(t, "atlassian"), "lib-need")[0], /^Needs an? Atlassian token in this project\. Add access$/);
+  assert.strictEqual(texts(entOf(t, "atlassian"), "lib-need")[0], "Needs an Atlassian token in this project. Add access");
+  assert.strictEqual(texts(entOf(t, "sentry"), "lib-need").length, 0, "sentry was unticked");
 });
 
 test("an untouched form is not 'changed', and untick then tick again is no change either", async () => {
@@ -389,11 +399,75 @@ test("unticking everything removes the library key", async () => {
   assert.ok(!("library" in t.box.puts[0]), JSON.stringify(t.box.puts[0]));
 });
 
-test("a pick the library no longer has is dropped at save, not sent to be refused", async () => {
-  const t = await openEdit({ docs: { "infra-prod": doc({ library: PICKS.concat([{ kind: "skill", name: "gone" }]) }) } });
+const STALE_PICKS = [{ kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", token: "sentry-a" }, { kind: "skill", name: "pre-flight" }];
+const without = (name) => ENTRIES.filter((e) => e.name !== name);
+
+test("a stale list at hand is replaced when the editor opens: the pick is an ordinary row and Save keeps it with its token", async () => {
+  const t = page({ libEntries: ENTRIES, docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a"], library: STALE_PICKS }) } });
+  // What the page knew before another browser added sentry: no sentry in its list.
+  t.run("libState = { entries: " + JSON.stringify(without("sentry")) + ", host: null }");
+  await t.box.pfvShow("infra-prod");
+  await tick();
+  assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+  await tick();
+  assert.deepStrictEqual(texts(entOf(t, "sentry"), "lib-need"), []);
+  assert.ok(entOf(t, "sentry").all((n) => n.tag === "select").length === 0, "one token: no select");
   toggle(entOf(t, "atlassian"), true);
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
-  assert.ok(!t.box.puts[0].library.some((p) => p.name === "gone"));
+  assert.deepStrictEqual(t.box.puts[0].library, STALE_PICKS.concat([{ kind: "mcp", name: "atlassian" }]));
+});
+
+test("a pick whose entry the library lacks is drawn ticked with 'Not in the library.'; Save keeps it; unticking removes it", async () => {
+  const t = await openEdit({ libEntries: without("sentry"), docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a"], library: STALE_PICKS }) } });
+  await tick();
+  const e = entOf(t, "sentry");
+  assert.ok(e, "a row for it");
+  assert.strictEqual(tickOf(e).checked, true);
+  assert.deepStrictEqual(texts(e, "lib-need"), ["Not in the library."]);
+  assert.strictEqual(e.all((n) => n.tag === "button").length, 0, "no link: nothing to add");
+  assert.strictEqual(t.run("PFL_NOT_IN_LIBRARY"), "Not in the library.");
+  // Untouched, a save of another change keeps the pick and its token.
+  toggle(entOf(t, "atlassian"), true);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, STALE_PICKS.concat([{ kind: "mcp", name: "atlassian" }]));
+  // Unticking it takes it away (a fresh editor on the saved project).
+  assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+  await tick();
+  toggle(entOf(t, "sentry"), false);
+  assert.strictEqual(entOf(t, "sentry"), undefined, "the row goes");
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[1].library.map((p) => p.name), ["grafana", "pre-flight", "atlassian"]);
+});
+
+test("a skill the library lacks is drawn under Skills the same way", async () => {
+  const t = await openEdit({ libEntries: without("terraform-review") });
+  await tick();
+  assert.deepStrictEqual(texts(entOf(t, "terraform-review"), "lib-need"), ["Not in the library."]);
+  assert.strictEqual(byCls(block(t, "library"), "lib-grp").length, 2);
+});
+
+test("when the library cannot be read, every stored pick is still in the PUT after a tick and Save", async () => {
+  const t = page({ libFail: new Error("boom") });
+  t.run("libState = { entries: " + JSON.stringify(without("docs-kb")) + ", host: null }");
+  await t.box.pfvShow("infra-prod");
+  await tick();
+  assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+  await tick();
+  // The old list is kept: atlassian can be ticked, and docs-kb (not in that list) is drawn as a pick to untick, not lost.
+  toggle(entOf(t, "atlassian"), true);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, PICKS.concat([{ kind: "mcp", name: "atlassian" }]));
+});
+
+test("with no list at all the editor says why: 'Could not load the library: <error>', not Loading forever", async () => {
+  const t = page({ libFail: new Error("boom") });
+  await t.box.pfvShow("infra-prod");
+  await tick();
+  assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+  await tick();
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-ferr"), ["Could not load the library: boom"]);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-hint"), []);
+  assert.strictEqual(t.run("pfvState.edits.library.values.picks.length"), PICKS.length);
 });
 
 test("saving another block keeps the library as stored", async () => {
@@ -505,4 +579,27 @@ test("pfvReadView: the block needs the library input and a box project; the rows
   assert.ok(!pfvReadView(input({ view: row({ runtime: "host" }), doc: doc({ runtime: "host" }) })).blocks.some((b) => b.id === "library"));
   // Entries not known yet: the names are there and nothing is counted.
   assert.strictEqual(pfvReadView(input({ library: { entries: [], tokens: [] } })).blocks.find((b) => b.id === "library").rows[0].attn, "");
+});
+
+// --- the host switch clears the library -----------------------------------------------------------------------------------
+
+test("switching to Host: the picks are listed in the confirm's removals and the library key goes", () => {
+  const { pfvHostRemovals, pfvToHost } = require("../static/profileedit.js");
+  const d = doc({ tokens: ["grafana"] });
+  assert.deepStrictEqual(pfvHostRemovals(d), [{ kind: "Tokens", names: ["grafana"] }, { kind: "Library", names: PICKS.map((p) => p.name) }]);
+  assert.ok(!("library" in pfvToHost(d)));
+  assert.deepStrictEqual(pfvHostRemovals(doc({ library: undefined })).filter((r) => r.kind === "Library"), []);
+});
+
+test("the editor says 'Loading the library…' while the first answer is out", async () => {
+  let release;
+  const t = page({ api: async (p) => { if (p === "/api/library") { await new Promise((r) => { release = r; }); return { entries: ENTRIES, host: null }; } if (/kept$/.test(p)) return { stores: [] }; if (/branches$/.test(p)) return { repo: "/r", base: "main", branches: [], on_base: [] }; if (/^\/api\/profiles\/infra-prod$/.test(p)) return doc(); return null; } });
+  await t.box.pfvShow("infra-prod");
+  assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-hint"), ["Loading the library…"]);
+  release();
+  await tick();
+  await tick();
+  assert.deepStrictEqual(texts(block(t, "library"), "pfv-hint"), []);
+  assert.strictEqual(ents(t).length, 7);
 });

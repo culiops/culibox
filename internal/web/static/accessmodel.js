@@ -99,6 +99,9 @@ function mcpLeftOutWord(n) {
 // Q3: the left-out line when more than one token of the provider is bound and none is chosen (one place for the words).
 const ACC_TOKEN_CHOICE_LINE = (provider) => "choose which " + (provider ? provider + " " : "") + "token it uses";
 
+// accArticle: "a" or "an" for the word that follows it ("a Sentry token", "an Atlassian token"): an before a vowel letter.
+const accArticle = (word) => (/^[aeiou]/i.test(String(word || "")) ? "an" : "a");
+
 // mcpLineText: one left-out server's line (spec 409 section 6). A host the project lists since the session started reads
 // "allowed now": the session's own MCP config does not change live, so it is back in the next one.
 function mcpLineText(it, listed) {
@@ -111,7 +114,7 @@ function mcpLineText(it, listed) {
     case "port": return name + " \u2014 " + host + " uses port " + it.port + "; a box connects on port 443 only";
     case "local": return name + " \u2014 " + host + " is a local or IP address; a box cannot reach it";
     case "bad_url": return name + " \u2014 its url is not valid";
-    case "credential": return name + " \u2014 needs a " + (it.provider ? it.provider + " " : "") + "token";
+    case "credential": return name + " \u2014 needs " + (it.provider ? accArticle(it.provider) + " " + it.provider : "a") + " token";
     case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider);
     case "image": return name + " \u2014 not available in this box";
     default: return name + " \u2014 not available in this box"; // a code this page does not know (a newer server)
@@ -546,5 +549,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
+  module.exports = { accArticle, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
 }

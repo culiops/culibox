@@ -199,3 +199,23 @@ test("mcpLeftOutLines passes the provider to the line", () => {
   assert.strictEqual(m.lines[0].provider, "Sentry");
   assert.strictEqual(m.note, "");
 });
+
+test("libProblems: a saved choice that is no longer bound while two or more candidates remain asks for the choice again", () => {
+  const three = proj({ tokens: ["sentry-prod", "sentry-dev", "sentry-old"] });
+  const meta = TMETA.concat([{ name: "sentry-old", provider: "sentry", label: "Sentry" }]);
+  const gone = Object.assign({}, proj({ tokens: ["sentry-prod", "sentry-dev"] }), { token: "sentry-old" });
+  assert.deepStrictEqual(libProblems(SENTRY, gone, meta), [{ code: "token_choice", text: "This project has more than one Sentry token. Choose one." }]);
+  assert.deepStrictEqual(libProblems(SENTRY, Object.assign({}, three, { token: "sentry-old" }), meta), [], "still bound: a choice");
+});
+
+test("a or an before the provider: Sentry gets a, Atlassian gets an, in the problem line and in the left-out line", () => {
+  const ATL = ENTRIES[2];
+  const meta = [{ name: "atl", provider: "atlassian", label: "Atlassian" }];
+  assert.strictEqual(libProblems(SENTRY, proj({ tokens: [] }), TMETA)[0].text, "Needs a Sentry token in this project.");
+  assert.strictEqual(libProblems(ATL, proj({ tokens: [] }), meta)[0].text, "Needs an Atlassian token in this project.");
+  assert.strictEqual(libPhoneProblemText(libProblems(ATL, proj({ tokens: [] }), meta)[0]), "Needs an Atlassian token in this project.");
+  assert.strictEqual(mcpLineText({ name: "atlassian", host: "", code: "credential", provider: "Atlassian" }, false), "atlassian — needs an Atlassian token");
+  assert.strictEqual(mcpLineText({ name: "atlassian", host: "", code: "credential", provider: "atlassian" }, false), "atlassian — needs an atlassian token");
+  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "credential", provider: "Sentry" }, false), "sentry — needs a Sentry token");
+  assert.strictEqual(mcpLeftOutLines([{ name: "atlassian", code: "credential", provider: "Atlassian" }], { name: "p" }, "p").lines[0].text, "atlassian — needs an Atlassian token");
+});

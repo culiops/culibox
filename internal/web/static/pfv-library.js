@@ -26,27 +26,47 @@ const PFL_SKILL_GROUP = "Skills";
 // Q11: the footer line. A library change reaches new sessions only.
 const PFL_NOTE = "A library change reaches new sessions only.";
 const PFL_LOADING = "Loading the library…";
+// The Library tab's words for a failed load (librarypage.js loadLibrary), here when the editor has no entries to draw.
+const PFL_LOAD_FAIL = (msg) => "Could not load the library: " + msg;
+// A pick whose entry the library does not list: drawn ticked with this line so the user can untick it. It is never dropped for the user.
+const PFL_NOT_IN_LIBRARY = "Not in the library.";
+// A failed ask is tried again by a draw only after this long (opening the editor always asks): a redraw that shows the failure must not ask again.
+const PFL_RETRY_MS = 10000;
 
-// The library's entries, for a project page that loads before the Library tab was ever opened: asked for once (GET /api/library), kept
-// here, and not used at all while the Library tab has its own (libState, librarypage.js). A failed ask is forgotten, so the next draw
-// asks again; it does not redraw, so a library that cannot be read is not asked for in a loop.
+// The library's entries, for a project page that loads before the Library tab was ever opened: asked for (GET /api/library) on the first
+// draw and again every time the Library editor opens (another browser may have added an entry since), kept here, and used in place of
+// the Library tab's own list (libState, librarypage.js) once there is one. A failed ask keeps the list it has and remembers its words
+// (pflErr) for the editor; automatic asks wait PFL_RETRY_MS after a failure.
 let pflAsk = null;
 let pflCache = [];
+let pflErr = "";
+let pflFailedAt = 0;
 
 function pflEntries() {
-  if (typeof libState !== "undefined" && libState && Array.isArray(libState.entries) && libState.entries.length) return libState.entries;
-  return pflCache;
+  if (pflCache.length) return pflCache;
+  return typeof libState !== "undefined" && libState && Array.isArray(libState.entries) ? libState.entries : [];
 }
 
-function pflLoad() {
-  if (pflAsk || typeof api !== "function" || (typeof libState !== "undefined" && libState && Array.isArray(libState.entries) && libState.entries.length)) return;
+// pflLoad: ask for the entries. force: the editor opened, ask even if there is a list. Else only when there is none and the last ask did
+// not fail just now.
+function pflLoad(force) {
+  if (pflAsk || typeof api !== "function") return;
+  if (!force && (pflEntries().length || (pflFailedAt && Date.now() - pflFailedAt < PFL_RETRY_MS))) return;
   pflAsk = api("/api/library").then((v) => {
+    pflAsk = null;
     pflCache = v && Array.isArray(v.entries) ? v.entries.filter((e) => e && typeof e === "object") : [];
+    pflErr = "";
+    pflFailedAt = 0;
     pflLanded();
-  }, () => { pflAsk = null; });
+  }, (e) => {
+    pflAsk = null;
+    pflErr = e && e.message ? String(e.message) : "";
+    pflFailedAt = Date.now();
+    pflLanded();
+  });
 }
 
-// pflLanded: the entries arrived. An open Library form is drawn again (it kept focus where it was); else the page is, if it changed.
+// pflLanded: an answer arrived (or failed). An open Library form is drawn again (it keeps focus where it was); else the page is, if it changed.
 function pflLanded() {
   if (typeof pfvState === "undefined") return;
   const rec = pfvState.edits.library;
@@ -60,7 +80,7 @@ function pflLanded() {
 
 // pflInput: what pfvReadView reads for the block (profilepage.js pfvInputs): the entries and the tokens' meta. JSON-able: pfvKey stringifies it.
 function pflInput() {
-  pflLoad();
+  pflLoad(false);
   const tokens = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
   return { entries: pflEntries(), tokens: tokens.filter((t) => t && typeof t === "object").map((t) => ({ name: t.name, provider: t.provider, label: t.label, hosts: t.hosts })) };
 }
@@ -85,6 +105,8 @@ function pflDrawRead(b, known) {
 // --- the editor --------------------------------------------------------------------------------------------------------
 
 function pflValues(c) {
+  // The editor opens: the library may have changed since it was read. The form draws what it has and again when the answer lands.
+  pflLoad(true);
   return { picks: pfvLibPicks(c.doc.library) };
 }
 
@@ -174,30 +196,47 @@ function pflEntry(rec, c, e, row, off) {
   return ent;
 }
 
-// pflGroup: a group label and its list of entries.
+// pflGone: a pick of this kind whose entry the library does not list, as a row: ticked, its name, the amber line, no link.
+function pflGone(rec, p) {
+  const key = "library:" + p.kind + ":" + p.name;
+  const ent = pfvMk("div", "lib-ent");
+  const lab = pfvMk("label", "pfv-check");
+  const cb = pfvMk("input");
+  cb.type = "checkbox";
+  cb.checked = true;
+  cb.onchange = () => { pflTick(rec, p, false); pfvChanged(rec, key); };
+  pfvReg(rec, key, cb);
+  const t = pfvMk("span", "pfv-check-t");
+  t.append(pfvMk("span", "pfv-nm", p.name));
+  lab.append(cb, t);
+  ent.append(lab, pfvMk("span", "lib-need", PFL_NOT_IN_LIBRARY));
+  return ent;
+}
+
+// pflGroup: a group label and its list of entries, then the picks of the kind the library lacks.
 function pflGroup(rec, c, kind, title, entries, off) {
   const list = entries.filter((e) => e.kind === kind);
-  if (!list.length) return [];
+  const gone = rec.values.picks.filter((p) => p.kind === kind && !pflEntries().some((e) => e && e.kind === kind && e.name === p.name));
+  if (!list.length && !gone.length) return [];
   const rows = new Map(libRowsFor(list, kind).map((r) => [r.name, r]));
   const out = pfvMk("div", "lib-list");
-  out.append(...list.filter((e) => rows.has(e.name)).map((e) => pflEntry(rec, c, e, rows.get(e.name), off)));
+  out.append(...list.filter((e) => rows.has(e.name)).map((e) => pflEntry(rec, c, e, rows.get(e.name), off)), ...gone.map((p) => pflGone(rec, p)));
   return [pfvMk("p", "lib-grp", title), out];
 }
 
 function pflDraw(rec, c) {
   const all = pflEntries();
-  if (!all.length) return [pfvMk("p", "pfv-hint", PFL_LOADING)];
+  if (!all.length) return [pflErr ? pfvMk("p", "pfv-ferr", PFL_LOAD_FAIL(pflErr)) : pfvMk("p", "pfv-hint", PFL_LOADING)];
   const entries = all.filter((e) => e && typeof e === "object" && e.every_box !== true && typeof e.name === "string");
   // Links wait while this block holds a change (decided here, at each draw: a tick redraws the form).
   const off = pfvEditDirty(rec);
   return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off)];
 }
 
-// pflMerge: the values pfvMergeBlock is given. A pick the library no longer has is left out (the save would be refused for it, and there
-// is no tick to remove it with); while the entries are not known nothing is dropped. Each pick keeps its token.
+// pflMerge: the values pfvMergeBlock is given: every pick the user did not untick, each with its token. A pick the library lacks is not
+// dropped here (the list may be stale); it is drawn ticked (pflGone) and the user unticks it.
 function pflMerge(rec) {
-  const known = pflEntries();
-  return { library: rec.values.picks.filter((p) => known.length === 0 || known.some((e) => e && e.kind === p.kind && e.name === p.name)).map((p) => Object.assign({}, p)) };
+  return { library: rec.values.picks.map((p) => Object.assign({}, p)) };
 }
 
 pfvRegisterEditor("library", {

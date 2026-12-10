@@ -31,6 +31,14 @@ function libListed(p, host) {
   return typeof module !== "undefined" && module.exports ? require("./accessmodel.js").accListed(p, host) : false;
 }
 
+// libArticle: accessmodel.js' accArticle ("a" / "an"), a bare name behind typeof (see libHolds).
+function libArticle(word) {
+  if (typeof accArticle === "function") return accArticle(word);
+  return typeof module !== "undefined" && module.exports ? require("./accessmodel.js").accArticle(word) : "a";
+}
+// libNeedsToken: the credential problem line, "Needs a Sentry token in this project."
+const libNeedsToken = (label) => "Needs " + libArticle(label) + " " + label + " token in this project.";
+
 const libStr = (v) => (typeof v === "string" ? v : "");
 const libList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : []);
 // libN: a count given as a number or as the list it counts.
@@ -151,13 +159,12 @@ function libProblems(entry, draft, tokensMeta) {
     const meta = Array.isArray(tokensMeta) ? tokensMeta : [];
     const cands = meta.filter((t) => t && t.provider === provider && bound.includes(t.name)).map((t) => t.name);
     const chosen = libStr(p.token);
-    if (chosen !== "") {
-      if (cands.includes(chosen)) return [];
-      return [{ code: "credential", text: "Needs a " + label + " token in this project.", action: LIB_ACTION_CREDENTIAL }];
-    }
-    if (cands.length === 1) return [];
+    const needs = { code: "credential", text: libNeedsToken(label), action: LIB_ACTION_CREDENTIAL };
+    // A saved choice that is no longer bound: one candidate left is used as is; several are a choice to make again.
+    if (chosen !== "" && cands.includes(chosen)) return [];
+    if (cands.length === 1) return chosen === "" ? [] : [needs];
     if (cands.length > 1) return [{ code: "token_choice", text: LIB_TOKEN_CHOICE_PROBLEM(label) }];
-    return [{ code: "credential", text: "Needs a " + label + " token in this project.", action: LIB_ACTION_CREDENTIAL }];
+    return [needs];
   }
   if (src.type === "url") {
     const host = libStr(src.host) || libUrlHost(src.url);
