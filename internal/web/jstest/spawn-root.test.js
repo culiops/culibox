@@ -188,6 +188,20 @@ test("an unshared folder on the box tier: the line warns, Start is blocked, and 
   assert.strictEqual(host.el.className, "spawn-ws-check ck-info");
 });
 
+// #424 host review: a folder added to the VM folders and not applied yet (vm_pending) is listed: the line says so, and the button opens
+// the list (its fix is Apply), never an add card that would preselect a mode for that listed folder.
+test("a pending VM folder on the box tier: the line says it is not applied yet, and the button opens the list only", () => {
+  const pend = chk({ path: "/srv/x/api", add_root_path: "/srv/x", vm_shared: false, vm_pending: true, box: { ok: false, reason: "pending", code: "not_shared" } });
+  const t = lineWorld({});
+  t.box.setSpawnWsCheck(pend);
+  assert.strictEqual(text(t.el), "Starting here also lets CuliBox's Files, git and search open /srv/x (the repo this folder is in). /srv/x was added to the box VM folders but not applied yet, so git status and boxes won't work there.");
+  const btn = t.el.children.find((c) => c.tag === "button");
+  assert.ok(btn && btn.textContent === "Share this folder…");
+  t.calls.length = 0;
+  btn.onclick();
+  assert.deepStrictEqual(t.calls, ["draft", ["close", "spawn-modal"], ["settings", "vmfolders"]], "the list, no add card");
+});
+
 test("syncSpawnGate: the workspace line's block disables Start with its text, without asking the box daemon again", () => {
   const el = new Node("div");
   const go = { disabled: false, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } };

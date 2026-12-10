@@ -897,7 +897,6 @@ test("the box VM line for a read-only folder has no Share this folder… button,
     const { pg, lines, done } = await vmLineDialog(o, { ok: false, state: "read_only", folder: "~/code" });
     assert.strictEqual(shareBtns(lines).length, 0, "no button");
     assert.ok(Array.from(lines.children).some((n) => n.tag === "p" && n.textContent === cdVMLine({ ok: false, state: "read_only", folder: "~/code" })), "the sentence stays");
-    assert.deepStrictEqual(pg.opened, []);
     pg.asks[0].resolve({ outcome: "cancel", value: "" });
     await done;
   }

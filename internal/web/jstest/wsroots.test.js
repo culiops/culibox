@@ -245,6 +245,23 @@ test("a Mac row outside the VM shares carries the share button, which opens the 
   assert.deepStrictEqual(p.box.vmAdds, [["/srv/api", "rw", "wsroots"]]);
 });
 
+// #424 host review: a root added to the VM folders and not applied yet (vm_pending) is listed; its button opens the list (its fix is
+// Apply), never an add card that would preselect a mode for that listed folder. The add card's line does the same.
+test("a pending VM folder: the row's share button and the add card's opens the VM folders list, never an add card", async () => {
+  const opened = [];
+  const p = page({ vmFoldersOn: true, openSettings: (x) => opened.push(x) });
+  p.server.check["/srv/api"] = { path: "/srv/api", exists: true, is_dir: true, vm_shared: false, vm_pending: true };
+  p.box.wsrSetView(view());
+  await tick(); await tick();
+  const share = btns(p.body).filter((b) => b.textContent === "Share this folder…");
+  assert.strictEqual(share.length, 1);
+  share[0].click();
+  assert.deepStrictEqual([p.box.vmAdds, opened], [[], ["vmfolders"]], "the row: the list only");
+  const st = p.box.wsrAddState(Object.assign({}, CHECK, { vm_shared: false, vm_pending: true }));
+  assert.strictEqual(st.line.text, "Starting here also lets CuliBox's Files, git and search open /srv/api (the repo this folder is in). /srv/api was added to the box VM folders but not applied yet, so git status and boxes won't work there.");
+  assert.strictEqual(st.line.listOnly, true, "the add card's button opens the list too");
+});
+
 test("without a VM (Linux) there is no share button and no per-row check", async () => {
   const p = page();
   p.box.wsrSetView(view());

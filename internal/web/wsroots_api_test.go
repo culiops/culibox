@@ -373,6 +373,7 @@ type checkResp struct {
 		Code   string `json:"code"`
 	} `json:"box"`
 	VMShared    bool   `json:"vm_shared"`
+	VMPending   bool   `json:"vm_pending"`
 	GitRepo     string `json:"git_repo"`
 	GitWorktree bool   `json:"git_worktree"`
 	GitInside   bool   `json:"git_inside"`
@@ -518,6 +519,30 @@ func TestWorkspaceCheckBoxShareCode(t *testing.T) {
 	c = decodeCheck(t, g.check(shared))
 	if !c.Box.OK || c.Box.Code != "" || !c.VMShared {
 		t.Fatalf("a shared folder: %+v", c)
+	}
+	if c = decodeCheck(t, g.check(out)); c.VMPending {
+		t.Fatalf("an unlisted folder is not pending: %+v", c)
+	}
+}
+
+// A folder added to the VM folders and not applied yet is not shared either,
+// but it is listed: vm_pending says so, so the page opens the list (its fix is
+// Apply) instead of an add card that would preselect a mode for a listed
+// folder (#424 host review).
+func TestWorkspaceCheckVMPending(t *testing.T) {
+	g := newRootsAPIRig(t)
+	pend := realTemp(t)
+	ro := realTemp(t)
+	g.s.Shares = func() (box.ShareView, error) {
+		return box.ShareView{Applied: []box.VMShare{{Path: ro}}, Listed: []box.VMShare{{Path: pend}, {Path: ro}}}, nil
+	}
+	c := decodeCheck(t, g.check(pend))
+	if c.VMShared || !c.VMPending || c.Box.OK || c.Box.Code != "not_shared" {
+		t.Fatalf("a pending folder: %+v", c)
+	}
+	c = decodeCheck(t, g.check(ro))
+	if !c.VMShared || c.VMPending || c.Box.OK || c.Box.Code != "not_shared" {
+		t.Fatalf("a read-only folder: seen, not pending, refused for a box: %+v", c)
 	}
 }
 
