@@ -7582,7 +7582,8 @@ function updateRuntimeWarning() {
 }
 
 // spawnShareLink: "Share this folder…" for New session's own lines (vmfolders.js vmShareLinkFor, a Mac only): the form is kept and
-// New session closes first, as the start refusal's button does (#387), then Settings > VM folders opens with the add card filled in.
+// New session closes first, as the start refusal's button does (#387), then Settings > VM folders opens: with the add card filled in
+// for a path, or only the list for "" (a folder already listed, #424 host review).
 function spawnShareLink(path) {
   const link = vmShareLinkFor(path, path ? "rw" : "", "spawn"); // no path: the list only (vmShareLinkFor)
   if (!link) return null;
