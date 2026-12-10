@@ -147,15 +147,18 @@ function runtimeToSend(seg, stored, boxAvailable, profile) {
 
 // --- #414: a box-only item moves a Host or unset project to Box in the same save ---------------------------------
 // The words for what a box holds that the host tier does not: pfBoxReasons gives them for a stored profile (the raw AgentConfig as
-// it will be sent), pfHostLock for the profile's list row (ProfileView). Both give the same words in the same fixed order.
+// it will be sent), pfHostLock for the profile's list row (ProfileView). Both give the same words in the same fixed order (library entries aside, below).
+// pfHostLock has no library branch: a stored project with library picks is always Box (the picks are a box-only item and a Host save drops them),
+// so a Host row never has any to name; pfBoxReasons does name them, as it reads the form before it is saved.
 const PF_REASON_CREDENTIALS = "credentials";
 const PF_REASON_FOLDERS = "folders it can read";
 const PF_REASON_WEBSITES = "websites";
 const PF_REASON_COPY = "a private copy";
 const PF_REASON_OPTIONS = "box-only options";
+const PF_REASON_LIBRARY = "library entries";
 
 // pfBoxReasons: why the profile as it will be sent needs a box, one word per kind: credentials (an AWS binding or connection, GitHub,
-// tokens), folders it can read, websites (egress_allow or egress_open), a private copy, box-only options (the lock).
+// tokens), folders it can read, websites (egress_allow or egress_open), a private copy, box-only options (the lock), library entries (the Library block's picks).
 // [] when it holds none. An empty list, a false switch and a blank string hold nothing; an object counts as held (profileNeedsBox).
 function pfBoxReasons(doc) {
   const x = doc && typeof doc === "object" ? doc : {};
@@ -167,6 +170,7 @@ function pfBoxReasons(doc) {
   if (listed("egress_allow") || x.egress_open === true) out.push(PF_REASON_WEBSITES);
   if (typeof x.clone_of === "string" && x.clone_of.trim() !== "") out.push(PF_REASON_COPY);
   if (x.box_only === true) out.push(PF_REASON_OPTIONS);
+  if (listed("library")) out.push(PF_REASON_LIBRARY);
   return out;
 }
 

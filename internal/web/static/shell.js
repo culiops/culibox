@@ -534,6 +534,7 @@ function selectSettingsTab(name) {
   if (name !== "health" && typeof healthLeave === "function") healthLeave();
   if (name === "accounts" && typeof loadAccounts === "function") loadAccounts();
   if (name === "creds" && typeof loadCredentials === "function") loadCredentials();
+  if (name === "library" && typeof loadLibrary === "function") loadLibrary();
   if (name === "vmfolders" && typeof loadVMFolders === "function") loadVMFolders();
   if (name === "wsroots" && typeof loadWsRoots === "function") loadWsRoots();
   if (name === "linktrust" && typeof loadLinkTrust === "function") loadLinkTrust();

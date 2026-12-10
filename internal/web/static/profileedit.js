@@ -69,7 +69,7 @@ const PFE_WORKSPACE_KEYS = ["default_cwd", "clone_of", "clone_share", "clone_no_
 
 // What a box gives that the host tier cannot hold: the server refuses each of
 // these on host (config/aws.go, awsconn.go, clone.go, the egress checks).
-const PFE_BOX_ONLY = ["aws_connections", "aws", "github", "tokens", "context_paths", "egress_allow", "egress_open"];
+const PFE_BOX_ONLY = ["aws_connections", "aws", "github", "tokens", "context_paths", "egress_allow", "egress_open", "library"];
 
 // The first key of each path the server's save refusals name (config.FieldError),
 // and the block of the project page that edits it (spec §8: Folder, Access, Claude login, More settings). `options.<key>` and
@@ -79,6 +79,7 @@ const PFE_FIELD_BLOCK = new Map([
   ["runtime", "folder"], ["default_cwd", "folder"], ["clone_of", "folder"],
   ["aws", "access"], ["aws_connections", "access"], ["github", "access"], ["tokens", "access"],
   ["context_paths", "access"], ["egress_allow", "access"], ["egress_open", "access"],
+  ["library", "library"],
   ["account", "login"],
   ["box_only", "more"], ["bin", "more"], ["clone_share", "more"], ["clone_no_auto_return", "more"], ["clone_merge_home", "more"],
   ["base", "more"], ["args", "more"], ["env", "more"], ["secrets", "more"], ["replyable", "more"], ["imports_off", "more"],
@@ -89,7 +90,7 @@ const PFE_FIELD_BLOCK = new Map([
 const PFE_HOST_KIND = new Map([
   ["aws", "Old-style AWS"], ["aws_connections", "AWS connections"], ["github", "GitHub"], ["tokens", "Tokens"],
   ["context_paths", "Folders it can read"], ["egress_allow", "Websites"], ["egress_open", "Websites"],
-  ["box_only", "Never run on Host"],
+  ["library", "Library"], ["box_only", "Never run on Host"],
 ]);
 
 const PFE_STALE_TEXT = "This project changed elsewhere";
@@ -278,6 +279,11 @@ const PFE_MERGE = {
     if (v.network && typeof v.network === "object") PFE_MERGE.network(out, v.network, doc);
   },
 
+  // library: the Library picks (pfv-library.js), [{kind, name, token?}]; an empty list takes the key away. A token goes only on an MCP pick.
+  library(out, v) {
+    if (pfeHas(v, "library")) pfeSet(out, "library", pfeDep("pfvLibPicks", "./profileview.js")(v.library));
+  },
+
   // login: the Claude login (the agent merge's account; nothing else of the agent is the block's).
   login(out, v, doc) {
     if (pfeHas(v, "account")) PFE_MERGE.agent(out, { account: v.account }, doc);
@@ -382,6 +388,8 @@ function pfvHostRemovals(doc) {
   const domains = pfeNames(d.egress_allow);
   if (domains.length) out.push({ kind: PFE_HOST_KIND.get("egress_allow"), names: domains });
   if (d.egress_open === true) out.push({ kind: PFE_HOST_KIND.get("egress_open"), names: [] });
+  const picks = pfeNames(pfeDep("pfvLibPicks", "./profileview.js")(d.library).map((q) => q.name));
+  if (picks.length) out.push({ kind: PFE_HOST_KIND.get("library"), names: picks });
   if (d.box_only === true) out.push({ kind: PFE_HOST_KIND.get("box_only"), names: [] });
   return out;
 }

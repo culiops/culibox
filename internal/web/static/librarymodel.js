@@ -1,0 +1,192 @@
+"use strict";
+
+// The Library page's pure model (design section 5): the rows of the two tables in Settings > Library, the counts and words
+// the project page and New session draw, and the problem lines under a ticked entry. No DOM here. The inputs are what
+// GET /api/library returns (entries), GET /api/meta (static_tokens as tokensMeta) and the project's own view (draft).
+//
+// Classic script: names from accessmodel.js are read by bare name behind a typeof guard (they are globals in the browser, where
+// that file loads first); only under node, where the file is a module, are they required.
+
+// Every [Qn] word lives in one const so it can change in one place (rule R12).
+// Q3: more than one token of a provider is bound and none is chosen.
+const LIB_TOKEN_LABEL = "Token";
+const LIB_TOKEN_CHOICE_PROBLEM = (label) => "This project has more than one " + label + " token. Choose one.";
+// Q3: a saved choice whose token the project no longer binds, while another token of the provider is bound (never a silent pick).
+const LIB_TOKEN_STALE_PROBLEM = (label) => "The chosen " + label + " token is no longer in this project. Choose one.";
+
+const LIB_FROM_SHIPPED = "CuliBox";
+const LIB_FROM_ADDED = "Added by you";
+const LIB_LIVE_SERVICE = "live service";
+const LIB_EVERY_BOX = "every box";
+const LIB_NO_PROJECT = "no project";
+const LIB_ACTION_CREDENTIAL = "Add access";
+const LIB_ACTION_WEBSITES = "Add to Websites";
+
+// libHolds / libListed: accessmodel.js' accHoldsCredentials and accListed. A bare name behind typeof, so a context with no
+// require (the page) works; the require is a node-only fallback.
+function libHolds(p) {
+  if (typeof accHoldsCredentials === "function") return accHoldsCredentials(p);
+  return typeof module !== "undefined" && module.exports ? require("./accessmodel.js").accHoldsCredentials(p) : false;
+}
+function libListed(p, host) {
+  if (typeof accListed === "function") return accListed(p, host);
+  return typeof module !== "undefined" && module.exports ? require("./accessmodel.js").accListed(p, host) : false;
+}
+
+// libArticle: accessmodel.js' accArticle ("a" / "an"), a bare name behind typeof (see libHolds).
+function libArticle(word) {
+  if (typeof accArticle === "function") return accArticle(word);
+  return typeof module !== "undefined" && module.exports ? require("./accessmodel.js").accArticle(word) : "a";
+}
+// libNeedsToken: the credential problem line, "Needs a Sentry token in this project."
+const libNeedsToken = (label) => "Needs " + libArticle(label) + " " + label + " token in this project.";
+
+const libStr = (v) => (typeof v === "string" ? v : "");
+const libList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : []);
+// libN: a count given as a number or as the list it counts.
+const libN = (v) => (Array.isArray(v) ? v.length : Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+
+// libScriptChip: the chip a skill that holds scripts carries wherever it appears; "" for none.
+function libScriptChip(n) {
+  if (!(n > 0)) return "";
+  return n === 1 ? "runs 1 script" : "runs " + n + " scripts";
+}
+
+// libUrlHost: the host of an address, "" when it is not one.
+function libUrlHost(u) {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(libStr(u));
+  return m ? m[1].replace(/^.*@/, "").replace(/:\d+$/, "") : "";
+}
+
+// libRowSub: the line under a name: its description, else where it lives (the repository without https://, or the address's
+// host), in the mono face. -> {sub, subMono}
+function libRowSub(e) {
+  const desc = libStr(e.description);
+  if (desc !== "") return { sub: desc, subMono: false };
+  const src = e.source && typeof e.source === "object" ? e.source : {};
+  const repo = libStr(src.repo).replace(/^https:\/\//, "");
+  if (repo !== "") return { sub: repo, subMono: true };
+  const host = libStr(src.host) || libUrlHost(src.url);
+  if (host !== "") return { sub: host, subMono: true };
+  return { sub: "", subMono: false };
+}
+
+// libRowVersion: the Version cell. A shipped label as is; a commit as its 7 characters (mono); a live service says so, muted,
+// because a running service cannot be pinned.
+function libRowVersion(e) {
+  const v = e.version && typeof e.version === "object" ? e.version : {};
+  const src = e.source && typeof e.source === "object" ? e.source : {};
+  if (src.type === "url") return { version: LIB_LIVE_SERVICE, versionMono: false, versionMuted: true };
+  if (libStr(v.label) !== "") return { version: v.label, versionMono: false, versionMuted: false };
+  if (libStr(v.commit) !== "") return { version: v.commit.slice(0, 7), versionMono: true, versionMuted: false };
+  return { version: "", versionMono: false, versionMuted: false };
+}
+
+// libRowsFor: the rows of one table, in the entries' order.
+//   entries: the /api/library entries; kind: "mcp" | "skill"
+//   -> [{name, sub, subMono, chip, from, version, versionMono, versionMuted, on, onMuted, actions}]
+function libRowsFor(entries, kind) {
+  const list = Array.isArray(entries) ? entries : [];
+  return list.filter((e) => e && typeof e === "object" && e.kind === kind && libStr(e.name) !== "").map((e) => {
+    const shipped = e.origin === "shipped";
+    const onIn = libList(e.on_in);
+    let on = LIB_NO_PROJECT;
+    let onMuted = true;
+    if (e.every_box === true) { on = LIB_EVERY_BOX; onMuted = false; }
+    else if (onIn.length) { on = onIn.join(", "); onMuted = false; }
+    let actions = [];
+    if (!shipped) actions = kind === "skill" ? ["view", "remove"] : ["remove"];
+    return Object.assign({ name: e.name }, libRowSub(e), {
+      chip: libScriptChip(Number(e.scripts)), from: shipped ? LIB_FROM_SHIPPED : LIB_FROM_ADDED,
+    }, libRowVersion(e), { on, onMuted, actions });
+  });
+}
+
+// libCount: the New session summary part, "library: 1 MCP server, 2 skills" (a zero kind left out); "" when both are zero.
+// Each argument is a count or the list of names it counts.
+function libCount(mcp, skills) {
+  const m = libN(mcp);
+  const s = libN(skills);
+  const parts = [];
+  if (m > 0) parts.push(m + (m === 1 ? " MCP server" : " MCP servers"));
+  if (s > 0) parts.push(s + (s === 1 ? " skill" : " skills"));
+  return parts.length ? "library: " + parts.join(", ") : "";
+}
+
+// libReachValue: the New session Library row, "MCP grafana · Skills pre-flight, terraform-review"; "" when nothing is on.
+function libReachValue(mcp, skills) {
+  const m = libList(mcp);
+  const s = libList(skills);
+  const parts = [];
+  if (m.length) parts.push("MCP " + m.join(", "));
+  if (s.length) parts.push("Skills " + s.join(", "));
+  return parts.join(" · ");
+}
+
+// libAttention: the amber count on the project page's read view.
+function libAttention(n) {
+  if (!(n > 0)) return "";
+  return n === 1 ? "1 needs attention" : n + " need attention";
+}
+
+// libTokenHosts: the hosts the project's bound tokens reach on 443 (the meta's `hosts`), as spawnpreview.js' reachWebsites
+// counts them: a token ticked in an unsaved draft is not in binding_hosts yet.
+function libTokenHosts(p, tokensMeta) {
+  const bound = libList(p.tokens);
+  const out = [];
+  for (const t of Array.isArray(tokensMeta) ? tokensMeta : []) {
+    if (!t || !bound.includes(t.name)) continue;
+    for (const h of Array.isArray(t.hosts) ? t.hosts : []) {
+      if (h && libStr(h.host) !== "" && (!(Number(h.port) > 0) || Number(h.port) === 443)) out.push(h.host);
+    }
+  }
+  return out;
+}
+
+// libProblems: what stops a ticked entry from loading in a box of this project, as lines to draw under its tick. A line with
+// an action has a button that fixes it; token_choice has none (the select under the tick is the fix).
+//   entry        an /api/library entry
+//   draft        the project as the page has it (its view, or the form's draft): tokens (names), egress_allow, binding_hosts and
+//                the credential fields accHoldsCredentials reads; plus `token`, the token chosen for this entry ("" when none)
+//   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port}]}]
+//   -> [] | [{code: "credential" | "token_choice" | "not_allowed", text, action?, host?}]
+function libProblems(entry, draft, tokensMeta) {
+  if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
+  const p = draft && typeof draft === "object" ? draft : {};
+  const src = entry.source && typeof entry.source === "object" ? entry.source : {};
+  const provider = libStr(entry.provider);
+  if (provider !== "") {
+    const label = libStr(entry.provider_label) || provider;
+    const bound = libList(p.tokens);
+    const meta = Array.isArray(tokensMeta) ? tokensMeta : [];
+    const cands = meta.filter((t) => t && t.provider === provider && bound.includes(t.name)).map((t) => t.name);
+    const chosen = libStr(p.token);
+    const needs = { code: "credential", text: libNeedsToken(label), action: LIB_ACTION_CREDENTIAL };
+    // A saved choice that is no longer bound while a token of the provider is: the user chooses again, never a silent pick.
+    if (chosen !== "" && cands.includes(chosen)) return [];
+    if (cands.length === 0) return [needs];
+    if (cands.length === 1) return chosen === "" ? [] : [{ code: "token_choice", text: LIB_TOKEN_STALE_PROBLEM(label) }];
+    return [{ code: "token_choice", text: LIB_TOKEN_CHOICE_PROBLEM(label) }];
+  }
+  if (src.type === "url") {
+    const host = libStr(src.host) || libUrlHost(src.url);
+    if (host === "" || !libHolds(p)) return [];
+    if (libListed(p, host) || libList(p.binding_hosts).includes(host) || libTokenHosts(p, tokensMeta).includes(host)) return [];
+    return [{ code: "not_allowed", host, text: host + " is not in this project's websites, so a box cannot reach it.", action: LIB_ACTION_WEBSITES }];
+  }
+  return [];
+}
+
+// libPhoneProblemText: the shorter words the phone editor shows (no action buttons there).
+function libPhoneProblemText(p) {
+  if (!p || typeof p !== "object") return "";
+  if (p.code === "not_allowed") return libStr(p.host) + " is not in this project's websites.";
+  return libStr(p.text);
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+    LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_PROBLEM,
+  };
+}

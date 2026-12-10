@@ -220,6 +220,11 @@ test("the nav order: Trusted hosts (#348) sits after Appearance and before About
   const orders = ["manage", "accounts", "creds", "vmfolders", "wsroots", "tokens", "settings", "linktrust", "about"].map(o);
   assert.strictEqual(new Set(orders).size, orders.length, "no two tabs share an order");
   assert.ok(orders.every((n) => n >= 2 && n <= 12));
+  // Library tab, design 2026-12-10 §5: Library shares Projects' order 2 (and #pf-navlist's); index.html puts its button after #pf-navlist, so it
+  // sits below the project list and before Agent accounts (3). Its own order is not unique by design.
+  assert.strictEqual(o("library"), 2);
+  assert.strictEqual(o("library"), o("manage"));
+  assert.ok(o("library") < o("accounts"));
 });
 
 test("Sign out… is a neutral nav item at the nav foot, desktop only", () => {
@@ -425,7 +430,7 @@ function makeDom({ page = true, version = "CuliBox v0.24.2 · commit abc1234", a
   const root = el("body");
   const dlg = root.appendChild(el("dialog", "settings-modal", page ? "as-page" : ""));
   const panels = {};
-  for (const id of ["manage", "creds", "settings", "tokens", "accounts", "about", "vmfolders", "wsroots", "linktrust", "health"]) {
+  for (const id of ["manage", "creds", "settings", "tokens", "accounts", "about", "vmfolders", "wsroots", "linktrust", "health", "library"]) { // library: Library tab, design 2026-12-10 §5
     panels[id] = dlg.appendChild(el("div", id, "dbd"));
     if (id !== "manage") panels[id].appendChild(el("div", null, "set-head"));
   }
@@ -459,8 +464,8 @@ function makeDom({ page = true, version = "CuliBox v0.24.2 · commit abc1234", a
   return { ctx, dlg, panels, calls, hint, ver, reset, doc, slot: (tab) => panels[tab].children[0] };
 }
 
-const HEAD_TABS = ["creds", "tokens", "settings", "accounts", "about", "vmfolders", "wsroots"];
-// Every page that has a head: the seven above (each with its one action), and Trusted hosts (#348) and Health (#256),
+const HEAD_TABS = ["creds", "tokens", "settings", "accounts", "about", "vmfolders", "wsroots", "library"]; // library: Library tab, design 2026-12-10 §5
+// Every page that has a head: the eight above (each with its one action), and Trusted hosts (#348) and Health (#256),
 // which have none.
 const HEAD_PAGES = [...HEAD_TABS, "linktrust", "health"];
 const INFO = { version: "CuliBox v0.24.2 · commit abc1234", accountsLead: ACCOUNTS_LEAD };
@@ -545,11 +550,12 @@ test("the first sentence of the accounts hint is the lead", () => {
   assert.deepStrictEqual(accountsLead(undefined), { lead: "", rest: "" });
 });
 
-test("each of the nine pages starts with one empty .set-head slot", () => {
+// Library tab, design 2026-12-10 §5: ten pages now (the nine, and Library), and ten slots.
+test("each of the ten pages (HEAD_PAGES, Library included) starts with one empty .set-head slot", () => {
   for (const id of HEAD_PAGES) {
     const m = new RegExp('<div class="dbd pad" id="' + id + '"[^>]*>\\s*<div class="set-head"></div>').exec(HTML);
     assert.ok(m, "#" + id + " has the slot as its first child, empty (the phone's DOM carries nothing the head would draw)");
-    assert.strictEqual((HTML.match(/class="set-head"/g) || []).length, 9, "nine slots, none on Profiles");
+    assert.strictEqual((HTML.match(/class="set-head"/g) || []).length, 10, "ten slots, none on Profiles");
   }
   assert.doesNotMatch(HTML.slice(HTML.indexOf('id="manage"'), HTML.indexOf('id="pfv"')), /set-head/);
 });

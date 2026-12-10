@@ -597,6 +597,43 @@ function reachMCP(x) {
   return spawnDep("mcpLeftOutLines", "./accessmodel.js")(x.mcpRows, p, p ? p.name : "");
 }
 
+// reachLibrary: what the Library adds to a Box start (Task 21), as the preview /api/profiles/<name>/library answered, or null: on Host
+// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, left_out}.
+// R14: its skill-kind left_out entries are drawn under the Library row (`lines`, accessmodel.js' mcpLeftOutLines model, never an Allow).
+function reachLibrary(x) {
+  const l = x.library && typeof x.library === "object" ? x.library : null;
+  if (x.tier === "host" || !l) return null;
+  const names = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === "string" && n !== "") : []);
+  const mcp = names(l.mcp);
+  const skills = names(l.skills);
+  // mcpLeftOutLines takes MCP items; a skill entry's kind is dropped so its code and name give the line.
+  const out = (Array.isArray(l.left_out) ? l.left_out : []).filter((e) => e && e.kind === "skill").map((e) => Object.assign({}, e, { kind: undefined }));
+  const lines = out.length ? spawnDep("mcpLeftOutLines", "./accessmodel.js")(out, null, "") : null;
+  return mcp.length || skills.length || lines ? { mcp, skills, lines } : null;
+}
+
+// reachLeftOut: the New session's left-out MCP rows: what the project's own preview left out today, then the library preview's
+// left_out (a credential, a token choice, an entry the image lacks) when it is an MCP server (a missing kind is one: an older server;
+// skill-kind entries are the Library row's lines, reachLibrary). One row per server, reason, host, port and provider; null when none.
+// A server of the project's own that the library replaces (its name is in the preview's loaded mcp list) is neither shown nor
+// counted: the spawn uses the library's, so "not allowed" for the user's would be wrong. A library entry that is itself left out stays.
+function reachLeftOut(rows, library) {
+  const seen = new Set();
+  const out = [];
+  const lib = library && Array.isArray(library.left_out) ? library.left_out : [];
+  const loaded = new Set(library && Array.isArray(library.mcp) ? library.mcp : []);
+  const own = (Array.isArray(rows) ? rows : []).filter((r) => !(r && typeof r === "object" && loaded.has(r.name)));
+  for (const r of own.concat(lib)) {
+    if (!r || typeof r !== "object") continue;
+    if (r.kind === "skill") continue;
+    const key = [r.name, r.code, r.host || "", r.port || "", r.provider || ""].join("\u0000");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out.length ? out : null;
+}
+
 // reachSummary: the one line the box shows while closed, as parts (spec §7): the AWS connections (a full-access one in the danger
 // tone, "AWS prod-admin (full access)"), GitHub, each token, "N folders it can read", and the websites it can reach. The caller
 // draws the title before and the chevron after. o is reachModel's input, plus ownLogin as reachRows reads it: on Host, a kind
@@ -604,7 +641,8 @@ function reachMCP(x) {
 // public website" for an open box, else "built-in list" plus the project's own websites and its tokens' hosts as "+ N"; a profile
 // that says nothing about its network adds no websites part. R16: what needs the user is in the line too, in amber ("warn"): an AWS
 // connection whose sign-in does ("AWS staging-read (sign-in: expired)", x.creds read at x.nowMs as reachRows does) and, last, the
-// locked store. A Box start that would leave remote MCP servers out says so in amber, after the websites (#409).
+// locked store. A Box start that adds Library entries says so after the websites ("library: 1 MCP server, 2 skills"), and one that
+// would leave remote MCP servers out says so in amber after that (#409).
 // -> [{t, tone?: "danger" | "warn"}]
 function reachSummary(o) {
   const x = reachInput(o);
@@ -635,6 +673,12 @@ function reachSummary(o) {
   } else if (m.network) {
     const n = reachWebsites(m, x).length;
     out.push({ t: "websites: built-in list" + (n ? " + " + n : "") });
+  }
+  const lib = reachLibrary(x);
+  if (lib) {
+    const added = spawnDep("libCount", "./librarymodel.js")(lib.mcp, lib.skills);
+    if (added) out.push({ t: added });
+    if (lib.lines) out.push({ t: spawnDep("skillLeftOutWord", "./accessmodel.js")(lib.lines.lines.length), tone: "warn" });
   }
   const mcp = reachMCP(x);
   if (mcp) out.push({ t: spawnDep("mcpLeftOutWord", "./accessmodel.js")(mcp.lines.length), tone: "warn" });
@@ -728,6 +772,14 @@ function reachRows(o) {
   else if (m.network && m.network.open) rows.push({ k: "Websites", id: "websites", v: "any public website" });
   else if (m.network) rows.push({ k: "Websites", id: "websites", v: "built-in list" + (sites.length ? " + " + sites.join(", ") : "") });
   else if (sites.length) rows.push({ k: "Websites", id: "websites", v: sites.join(", ") }); // no posture known (an old view): the list alone
+
+  // Task 21: what the Library adds to this Box start, right after Websites.
+  const lib = reachLibrary(x);
+  if (lib) {
+    const row = { k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills) };
+    if (lib.lines) row.libLines = lib.lines; // R14: the skills it left out, one line each under the value
+    rows.push(row);
+  }
 
   // #409: the remote MCP servers this Box start leaves out, one line each (the row is closed with the box; it does not need you).
   const mcp = reachMCP(x);
@@ -964,5 +1016,5 @@ function spawnNamePlaceholder(cwd) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profHasAgentLogin, profHasAgentOptions, profOffersReplies, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnShareHint, shareRemoveBody, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
+  module.exports = { reachLeftOut, OWN_LOGIN_YOURS, OWN_LOGIN_PROJECT, OWN_LOGIN_NO_PUSH, OWN_LOGIN_ONCE, OWN_LOGIN_VALUE, ownLoginChoices, ownLoginDefault, reachNeedsYou, spawnIsShellProfile, profHasAgentLogin, profHasAgentOptions, profOffersReplies, profileTouchLine, profileKind, PF_PROJECTS, PF_TEMPLATES, pfSamePath, pfFolder, pfKind, pfGroups, REACH_TITLE, reachSummary, reachRows, reachSignIn, reachModel, pickSpawnProfile, pickSpawnCwd, spawnCwdChoice, spawnCwdReselect, spawnGroupHolds, spawnBoxOwnedHit, spawnBoxOwnedLine, spawnWsNoteFor, spawnAcctHint, spawnShareHint, shareRemoveBody, spawnNamePlaceholder, spawnHotkeyAction, spawnStoreLocked, spawnTierOf, ghReachValue, spawnNeedsBox, spawnBoxGate, spawnPhoneGate, spawnReachNeedsBox, spawnBoxRefusalLine };
 }

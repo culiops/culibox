@@ -1,0 +1,509 @@
+"use strict";
+
+// Settings > Library (design 2026-12-10 section 5, mock D1): the MCP servers and skills an agent can use in a box, as the same
+// two-table page Credentials draws. loadLibrary fetches GET /api/library and paints `section.sec.ctab-sec` per kind from the
+// rows librarymodel.js computes (libRowsFor: every cell's words live there, not here). The DOM is Credentials' own shape
+// (credSecHead, credCellNode, credTable) built here, so desktop.css's table skin reaches it; no Credentials function is called.
+//
+// The add, view and remove flows (mocks D2a, D2b) are below the loader: libpAddStart (step 1 asks for an address, step 2 shows what
+// the check found), libpView (a file as plain text) and libpRemove. All of them are shell.js's askDialog; a View inside step 2 closes
+// that dialog, shows the file, and asks step 2 again with its state kept (askDialog holds one dialog at a time).
+// The tab is desktop-only (phone.css hides its button); there is no phone layout of this page.
+
+// What the last GET /api/library returned: the entries, and the host counts ({skills, mcp}) or null when no bundle.
+let libState = { entries: [], host: null };
+// Each load takes a number; only the newest paints, so a slow earlier answer cannot overwrite a later one.
+let libLoadSeq = 0;
+
+const LIB_COLUMNS = ["Name", "From", "Version", "On in", ""];
+// The two tables: data-group, the title, the glyph (icons.js), and the entry kind libRowsFor takes.
+const LIB_GROUPS = [
+  { key: "mcp", title: "MCP servers", glyph: "server", kind: "mcp" },
+  { key: "skills", title: "Skills", glyph: "puzzle", kind: "skill" },
+];
+
+function libpEl(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+// libpMonoSub: a machine value's sub-line. Where its column is too narrow it breaks after a "/" rather than inside a word: a
+// <wbr> after each slash gives the line those places first. The text is unchanged.
+function libpMonoSub(text, mono) {
+  const d = libpEl("div", mono ? "c-sub mono" : "c-sub");
+  const segs = String(text).split("/");
+  segs.forEach((s, i) => {
+    const last = i === segs.length - 1;
+    d.appendChild(document.createTextNode(last ? s : s + "/"));
+    if (!last) d.appendChild(document.createElement("wbr"));
+  });
+  return d;
+}
+
+// libpCell: one cell, as credCellNode draws one: the main text in .c-main (mono when it is a machine word), a muted cell for
+// a state with nothing to say ("no project"), and an optional sub-line that may end in the chip.
+//   o: {text, mono, muted, sub, subMono, chip}
+function libpCell(o) {
+  const td = libpEl("td", o.muted ? "muted" : "");
+  const main = libpEl("div", "c-main" + (o.mono ? " mono" : ""));
+  main.appendChild(libpEl("span", "c-nm", o.text));
+  td.appendChild(main);
+  if (o.sub) {
+    const sub = libpMonoSub(o.sub, o.subMono);
+    if (o.chip) sub.appendChild(libpEl("span", "chip chip-needs", o.chip));
+    td.appendChild(sub);
+  } else if (o.chip) {
+    // A chip with no sub-line still sits in a .c-sub, so it takes the same place and gap.
+    const sub = libpEl("div", "c-sub");
+    sub.appendChild(libpEl("span", "chip chip-needs", o.chip));
+    td.appendChild(sub);
+  }
+  return td;
+}
+
+// libpActionButton: View (a ghost button) or Remove… (the danger one), each named for its row.
+function libpActionButton(action, entry) {
+  const remove = action === "remove";
+  const b = libpEl("button", remove ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm", remove ? "Remove…" : "View");
+  b.type = "button";
+  b.setAttribute("aria-label", (remove ? "Remove " : "View ") + entry.name);
+  b.onclick = () => (remove ? libpRemove(entry) : libpView(entry, b));
+  return b;
+}
+
+// libpEntryOf: the API entry a row was made from (rows carry cells, not the entry).
+function libpEntryOf(kind, name) {
+  return libState.entries.find((e) => e && e.kind === kind && e.name === name) || { kind, name };
+}
+
+// libpRow: one <tbody class="crow"> per entry, its five cells.
+function libpRow(r, kind) {
+  const tb = libpEl("tbody", "crow");
+  const tr = libpEl("tr");
+  tr.appendChild(libpCell({ text: r.name, mono: true, sub: r.sub, subMono: r.subMono, chip: r.chip }));
+  tr.appendChild(libpCell({ text: r.from }));
+  tr.appendChild(libpCell({ text: r.version, mono: r.versionMono, muted: r.versionMuted }));
+  tr.appendChild(libpCell({ text: r.on, muted: r.onMuted }));
+  const act = libpEl("td", "ctab-act");
+  const wrap = libpEl("div", "ent-act");
+  const entry = libpEntryOf(kind, r.name);
+  for (const a of r.actions) wrap.appendChild(libpActionButton(a, entry));
+  act.appendChild(wrap);
+  tr.appendChild(act);
+  tb.appendChild(tr);
+  return tb;
+}
+
+// libpTable: the group's table with one colgroup for the head and every row (desktop.css writes the column shares on it).
+function libpTable(rows, kind) {
+  const table = libpEl("table", "ctab tbl");
+  const cols = libpEl("colgroup");
+  for (let i = 0; i < LIB_COLUMNS.length; i++) cols.appendChild(libpEl("col"));
+  table.appendChild(cols);
+  const tr = libpEl("tr");
+  for (const h of LIB_COLUMNS) {
+    const th = libpEl("th", null, h);
+    // The actions column has no heading to see; a screen reader still needs a name.
+    if (!h) th.appendChild(libpEl("span", "sr-only", "Actions"));
+    tr.appendChild(th);
+  }
+  table.appendChild(libpEl("thead")).appendChild(tr);
+  for (const r of rows) table.appendChild(libpRow(r, kind));
+  return table;
+}
+
+// libpSection: one card: the head (the glyph, the title, the count chip) and its table, as credSecHead and credSection.
+function libpSection(g, rows) {
+  const sec = libpEl("section", "sec ctab-sec");
+  sec.dataset.group = g.key;
+  sec.setAttribute("aria-label", g.title);
+  const h = libpEl("div", "sec-h card-head");
+  const title = libpEl("h2", "t-md w-600");
+  title.appendChild(uiIcon(g.glyph, { size: 16 }));
+  title.appendChild(document.createTextNode(g.title));
+  h.append(title, libpEl("span", "chip tnum", String(rows.length)));
+  sec.append(h, libpTable(rows, g.kind));
+  return sec;
+}
+
+// libpHostLine: the foot line: what the machine's own agent setup adds to a box of the default account. "" with no host counts.
+function libpHostLine(host) {
+  if (!host || typeof host !== "object") return "";
+  const n = (v) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+  const skills = n(host.skills);
+  const mcp = n(host.mcp);
+  return "Your own Claude setup on this machine also reaches boxes of the default agent account: " +
+    skills + (skills === 1 ? " skill, " : " skills, ") + mcp + (mcp === 1 ? " MCP server." : " MCP servers.");
+}
+
+// renderLibrary: paint the page from GET /api/library's answer.
+function renderLibrary(view) {
+  const v = view && typeof view === "object" ? view : {};
+  libState = {
+    entries: Array.isArray(v.entries) ? v.entries.filter((e) => e && typeof e === "object") : [],
+    host: v.host && typeof v.host === "object" ? { skills: v.host.skills, mcp: v.host.mcp } : null,
+  };
+  const body = document.getElementById("library-body");
+  if (!body) return;
+  const nodes = LIB_GROUPS.map((g) => libpSection(g, libRowsFor(libState.entries, g.kind)));
+  const line = libpHostLine(libState.host);
+  if (line) nodes.push(libpEl("p", "lib-foot", line));
+  body.replaceChildren(...nodes);
+}
+
+function setLibraryErr(msg) {
+  const el = document.getElementById("library-err");
+  if (el) el.textContent = msg || "";
+}
+
+// loadLibrary: the tab's loader (shell.js selectSettingsTab calls it whenever the tab is shown). A failed fetch leaves what is
+// drawn and says why under it.
+async function loadLibrary() {
+  const seq = ++libLoadSeq;
+  setLibraryErr("");
+  const done = pendingRegion(document.getElementById("library-body"), "Loading the library…");
+  let view;
+  try {
+    view = await api("/api/library");
+  } catch (e) {
+    if (seq === libLoadSeq) setLibraryErr("Could not load the library: " + e.message);
+    return;
+  } finally {
+    done();
+  }
+  if (seq !== libLoadSeq) return;
+  renderLibrary(view);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The add, view and remove dialogs.
+
+// The words. Each [Qn] string (proposals waiting on the founder, rule R12) is one constant, so it changes in one place.
+const LIB_CHECKING = "Checking…"; // Q2: the pending line while an address is checked
+const LIB_ADD_SKILLS_TITLE = "Add skills to the library?"; // Q2: several skills in one repository
+const LIB_ADD_SKILLS_BTN = (n) => "Add " + n + (n === 1 ? " skill" : " skills"); // Q2
+const LIB_SCRIPTS_NONE = "none"; // Q2
+const LIB_BACK = "Back"; // Q2: closes a file view, back to the dialog it came from
+const LIB_REMOVE_TITLE = (name) => "Remove " + name + " from the library?"; // Q2
+const LIB_REMOVE_ON = (projects) => "It is on in: " + projects.join(", ") + ". Removing it turns it off there for new sessions."; // Q2
+const LIB_REMOVE_NONE = "No project uses it."; // Q2
+const LIB_NOTE_MCP = "This is a live service: its owner can change what it offers at any time. It starts turned off in every project."; // Q1
+const LIB_TAKEN = (name) => "The library already has an entry named " + name + "."; // Q5: a skill whose name is taken, unticked
+
+// The rest of the dialogs' words (the design's and the mocks').
+const LIB_ADD_TITLE = "Add from somewhere else";
+const LIB_ADD_LABEL = "Where is it?";
+const LIB_ADD_PLACEHOLDER = "https://github.com/owner/repo or https://mcp.example.com/mcp";
+const LIB_ADD_HELP = "A git repository that holds skills, or the address of an MCP server.";
+const LIB_ADD_CHECK = "Check";
+const LIB_ADD_CONFIRM = "Add to library";
+const LIB_STEP2_TITLE = (name) => "Add " + name + " to the library?";
+const LIB_NOTE_SKILL = "CuliBox keeps this exact version and never updates it by itself. It starts turned off in every project.";
+const LIB_NAME_LABEL = "Name";
+const LIB_LOADING = "Loading…";
+const LIB_FILE_FAIL = "Could not read this file.";
+const LIB_BAD_ANSWER = "CuliBox could not read the answer to this check. Try again.";
+
+// libpPost: the options of a JSON POST.
+const libpPost = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const libpNames = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : []);
+
+// libpHelp: the line under an input or a dialog's rows. `err` draws the server's words in the error tone.
+function libpHelp(text, err) {
+  return libpEl("p", err ? "lib-help err" : "lib-help", text);
+}
+
+// libpCloseAsk: close the open ask dialog as a cancel (a View inside step 2 leaves it to show the file).
+function libpCloseAsk() {
+  const d = document.getElementById("ask-modal");
+  if (d && typeof d.close === "function") d.close("cancel");
+}
+
+// libpFetchText: GET a file as plain text. -> {text} | {err}
+async function libpFetchText(url) {
+  let res;
+  try {
+    res = await fetch(url);
+  } catch (e) {
+    return { err: (e && e.message) || LIB_FILE_FAIL };
+  }
+  if (!res.ok) {
+    let msg = "";
+    try { const b = await res.json(); msg = b && typeof b.error === "string" ? b.error : ""; } catch (_) { /* a body that is not JSON */ }
+    if (res.status === 401 && typeof sysNoteSignedOut === "function") sysNoteSignedOut();
+    return { err: msg || res.statusText || LIB_FILE_FAIL };
+  }
+  return { text: await res.text() };
+}
+
+// libpFileDialog: files as plain text, one pre.mono each under its path, and one button that goes back. An info dialog has no Cancel.
+//   items: [{path, text} | {path, err}]
+function libpFileDialog(title, items) {
+  const nodes = [];
+  for (const it of items) {
+    nodes.push(libpEl("p", "lib-file-path mono", it.path));
+    nodes.push(it.err !== undefined ? libpHelp(it.err, true) : libpEl("pre", "mono lib-file-text", it.text));
+  }
+  return askDialog({ title, info: true, cls: "lib-file", extra: nodes, confirmLabel: LIB_BACK });
+}
+
+// libpViewFiles: fetch each path (urlFor builds the URL) and show them; resolves when the dialog is closed. `btn` shows the pending
+// line while the files load.
+async function libpViewFiles(title, paths, urlFor, btn) {
+  const load = () => Promise.all(paths.map(async (path) => Object.assign({ path }, await libpFetchText(urlFor(path)))));
+  const items = btn ? await withPending(btn, LIB_LOADING, load) : await load();
+  return libpFileDialog(title, items);
+}
+
+// The View of an added skill's row: its SKILL.md, from the stored copy.
+async function libpView(entry, btn) {
+  if (!entry || entry.kind !== "skill" || typeof entry.name !== "string") return;
+  const base = "/api/library/entries/skill/" + encodeURIComponent(entry.name) + "/file?path=";
+  await libpViewFiles(entry.name, ["SKILL.md"], (path) => base + encodeURIComponent(path), btn);
+}
+
+// libpRemove: the Remove dialog of an added entry. A refusal (an entry a config.json project names, 409 library_in_config) says its
+// words under the page; the list is read again after a removal.
+async function libpRemove(entry) {
+  if (!entry || typeof entry.name !== "string" || typeof entry.kind !== "string") return;
+  const on = libpNames(entry.on_in);
+  const r = await askDialog({ danger: true, title: LIB_REMOVE_TITLE(entry.name), body: on.length ? LIB_REMOVE_ON(on) : LIB_REMOVE_NONE, confirmLabel: "Remove" });
+  if (r.outcome !== "confirm") return;
+  setLibraryErr("");
+  try {
+    await api("/api/library/entries/" + encodeURIComponent(entry.kind) + "/" + encodeURIComponent(entry.name), { method: "DELETE" });
+  } catch (e) {
+    setLibraryErr(e.message);
+    return;
+  }
+  await loadLibrary();
+}
+
+// libpGate: the dialog's OK is off while the typed text is empty.
+function libpGate(ok, input) {
+  const sync = () => { ok.disabled = String(input.value).trim() === ""; };
+  input.oninput = sync;
+  sync();
+}
+
+// libpAskAddress: step 1. The help line sits under the input (askDialog has no slot there) and leaves with the dialog; after a
+// refusal the server's words take its place. -> {outcome, value}
+async function libpAskAddress(address, note) {
+  const opts = {
+    title: LIB_ADD_TITLE, input: true, label: LIB_ADD_LABEL, placeholder: LIB_ADD_PLACEHOLDER,
+    confirmLabel: LIB_ADD_CHECK, cancelLabel: "Cancel", wide: true,
+  };
+  if (address !== "") opts.value = address;
+  // askDialog answers a cancel at once when another dialog is open (it holds one at a time): then this call opened nothing, and
+  // its help line and gate must not touch that dialog's #ask-input.
+  const open = document.getElementById("ask-modal");
+  if (open && open.open) return { outcome: "cancel", value: "" };
+  const asked = askDialog(opts);
+  const input = document.getElementById("ask-input");
+  const ok = document.getElementById("ask-ok");
+  const help = libpHelp(note || LIB_ADD_HELP, !!note);
+  if (input) {
+    input.after(help);
+    if (ok) libpGate(ok, input);
+  }
+  const r = await asked;
+  help.remove();
+  return r;
+}
+
+// libpKv: one row of the step 2 grid: the label, the value (amber when it asks for attention) and an optional View.
+function libpKv(kvs, label, value, o) {
+  const opt = o || {};
+  kvs.appendChild(libpEl("span", "t-sm muted", label));
+  const v = libpEl("span", "t-md" + (opt.warn ? " lib-warn" : ""));
+  v.appendChild(document.createTextNode(value));
+  if (opt.view) {
+    const b = libpEl("button", "link", "View");
+    b.type = "button";
+    b.onclick = () => opt.view(b);
+    v.appendChild(b);
+  }
+  kvs.appendChild(v);
+}
+
+const libpPlural = (n, one, many) => n + " " + (n === 1 ? one : many);
+
+// libpSkillRows: the rows a skill adds to the step 2 grid (a skill declares no websites and no token: design 6.2). `view(paths, btn)`
+// shows files of this skill.
+function libpSkillRows(kvs, sk, view) {
+  const instr = libpNames(sk.instructions);
+  const scripts = libpNames(sk.scripts);
+  const extra = libpNames(sk.extra);
+  libpKv(kvs, "Instructions", libpPlural(instr.length, "file", "files") + ", " + libpPlural(Number(sk.lines) || 0, "line", "lines"), { view: (b) => view(instr, b) });
+  if (scripts.length) libpKv(kvs, "Scripts", libpPlural(scripts.length, "script", "scripts") + " the agent can run: " + scripts.join(", "), { warn: true, view: (b) => view(scripts, b) });
+  else libpKv(kvs, "Scripts", LIB_SCRIPTS_NONE);
+  if (extra.length) libpKv(kvs, "Extra settings", extra.join(", "), { warn: true, view: (b) => view(["SKILL.md"], b) });
+}
+
+// libpCheckFile: the path of a skill's file in a check: the skill's name (the engine stages each skill under <check>/<name>/, and the
+// name can differ from its repository folder), then the path within the skill folder.
+const libpCheckFile = (sk, file) => sk.name + "/" + file;
+
+// libpPartial: an add error that carries "added": some entries did go in before it failed (the answer's own status and code, R16).
+const libpPartial = (e) => !!(e && e.body && Array.isArray(e.body.added) && e.body.added.length);
+
+// libpAddFailed: what an add error leads to: back to step 1 with the server's words. After a partial add the list is read again first
+// (what went in is on the page), and the check is gone on the server, so the same check is not offered again.
+async function libpAddFailed(e) {
+  if (libpPartial(e)) await loadLibrary();
+  return { again: e.message };
+}
+
+// libpSkillStep: step 2 for a repository of skills. A View closes the dialog, shows the files, and asks again with the ticks kept.
+// -> "cancel" | "added" | {again: words} (back to step 1 with these words)
+async function libpSkillStep(res) {
+  const skills = res.skills.filter((s) => s && typeof s === "object" && typeof s.name === "string");
+  if (!skills.length) return { again: LIB_BAD_ANSWER }; // an answer whose entries are all unusable: nothing to ask about
+  const many = skills.length > 1;
+  const ticked = new Set(skills.filter((s) => !s.taken).map((s) => s.name));
+  for (;;) {
+    let viewing = null;
+    let settled = false;
+    let ok = null;
+    const sync = () => {
+      if (!ok) return;
+      ok.disabled = ticked.size === 0;
+      if (many) ok.textContent = LIB_ADD_SKILLS_BTN(ticked.size);
+    };
+    const viewOf = (sk) => async (files, btn) => {
+      const items = await withPending(btn, LIB_LOADING, () => Promise.all(files.map(async (f) => {
+        const path = libpCheckFile(sk, f);
+        return Object.assign({ path: f }, await libpFetchText("/api/library/check/" + encodeURIComponent(res.check) + "/file?path=" + encodeURIComponent(path)));
+      })));
+      if (settled) return; // the dialog was closed while the files loaded
+      viewing = { title: sk.name, items };
+      libpCloseAsk();
+    };
+    const nodes = [libpEl("p", "lib-where", libpStr(res.where))];
+    const top = libpEl("div", "ac-kvs lib-kvs");
+    libpKv(top, "Kind", "Skill");
+    nodes.push(top);
+    for (const sk of skills) {
+      if (!many && !sk.taken) {
+        libpSkillRows(top, sk, viewOf(sk));
+        continue;
+      }
+      const block = libpEl("div", "lib-skill");
+      const label = libpEl("label", "pfv-check");
+      const box = libpEl("input");
+      box.type = "checkbox";
+      box.checked = ticked.has(sk.name);
+      box.disabled = !!sk.taken;
+      box.onchange = () => { if (box.checked) ticked.add(sk.name); else ticked.delete(sk.name); sync(); };
+      label.append(box, libpEl("span", "pfv-check-t", sk.name));
+      block.appendChild(label);
+      if (sk.taken) {
+        label.appendChild(libpEl("span", "pfv-check-d", LIB_TAKEN(sk.name)));
+      } else {
+        const kvs = libpEl("div", "ac-kvs lib-kvs");
+        libpSkillRows(kvs, sk, viewOf(sk));
+        block.appendChild(kvs);
+      }
+      nodes.push(block);
+    }
+    const asked = askDialog({
+      title: many ? LIB_ADD_SKILLS_TITLE : LIB_STEP2_TITLE(skills[0].name), body: "", extra: nodes, notes: [[LIB_NOTE_SKILL]],
+      confirmLabel: many ? LIB_ADD_SKILLS_BTN(ticked.size) : LIB_ADD_CONFIRM, cancelLabel: "Cancel", focusCancel: true, wide: true, cls: "lib-check",
+    });
+    ok = document.getElementById("ask-ok");
+    sync();
+    const r = await asked;
+    settled = true;
+    if (viewing) {
+      await libpFileDialog(viewing.title, viewing.items);
+      continue;
+    }
+    if (r.outcome !== "confirm") return "cancel";
+    try {
+      await api("/api/library/add", libpPost({ check: res.check, skills: skills.filter((s) => ticked.has(s.name)).map((s) => s.name) }));
+    } catch (e) {
+      return libpAddFailed(e);
+    }
+    return "added";
+  }
+}
+
+// libpMcpStep: step 2 for an MCP server: the Name field takes the host's name; a name refusal (taken, reserved or bad_name: R15) asks again with the server's words.
+async function libpMcpStep(res) {
+  let name = libpStr(res.name);
+  let note = "";
+  for (;;) {
+    const where = libpEl("p", "lib-where", libpStr(res.url));
+    const kvs = libpEl("div", "ac-kvs lib-kvs");
+    libpKv(kvs, "Kind", "MCP server");
+    libpKv(kvs, "Websites", libpStr(res.host));
+    libpKv(kvs, "Token", "none needed");
+    const nodes = [where, kvs];
+    if (note) nodes.push(libpHelp(note, true));
+    const asked = askDialog({
+      title: LIB_STEP2_TITLE(libpStr(res.name)), body: "", extra: nodes, notes: [[LIB_NOTE_MCP]], input: true, label: LIB_NAME_LABEL, value: name,
+      confirmLabel: LIB_ADD_CONFIRM, cancelLabel: "Cancel", wide: true, cls: "lib-check",
+    });
+    const input = document.getElementById("ask-input");
+    const ok = document.getElementById("ask-ok");
+    if (input && ok) libpGate(ok, input);
+    const r = await asked;
+    if (r.outcome !== "confirm") return "cancel";
+    name = String(r.value).trim();
+    try {
+      await api("/api/library/add", libpPost({ check: res.check, name }));
+    } catch (e) {
+      if (!libpPartial(e) && (e.code === "name_taken" || e.code === "name_reserved" || e.code === "bad_name")) { note = e.message; continue; }
+      return libpAddFailed(e);
+    }
+    return "added";
+  }
+}
+
+const libpStr = (v) => (typeof v === "string" ? v : "");
+
+// One Add from somewhere else at a time: its dialogs follow each other, and the page's button is pending between them.
+let libpAdding = false;
+
+// libpAddStart: the page head's one action. Step 1 asks for an address; a refusal asks again with the typed address; step 2 shows
+// what the check found (skills or an MCP server); adding reloads the list.
+async function libpAddStart() {
+  if (libpAdding) return;
+  libpAdding = true;
+  try {
+    let address = "";
+    let note = "";
+    for (;;) {
+      const r = await libpAskAddress(address, note);
+      if (r.outcome !== "confirm") return;
+      address = String(r.value).trim();
+      // The page's Add button carries the pending line (the dialog is closed while the server checks).
+      const btn = document.getElementById("set-act-library") || document.createElement("span");
+      let res;
+      try {
+        res = await withPending(btn, LIB_CHECKING, () => api("/api/library/check", libpPost({ address })));
+      } catch (e) {
+        note = e.message;
+        continue;
+      }
+      let out;
+      if (res && res.kind === "mcp") out = await libpMcpStep(res);
+      else if (res && Array.isArray(res.skills) && res.skills.length) out = await libpSkillStep(res);
+      else out = { again: LIB_BAD_ANSWER };
+      if (out === "cancel") return;
+      if (out === "added") {
+        await loadLibrary();
+        return;
+      }
+      note = out.again;
+    }
+  } finally {
+    libpAdding = false;
+  }
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { libpHostLine, LIB_COLUMNS, LIB_GROUPS };
+}

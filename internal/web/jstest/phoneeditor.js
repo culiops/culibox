@@ -98,12 +98,12 @@ function slice(start, end) {
 
 // The static scripts the editor reads, in page order. They run with no module system, as the page runs them.
 const SCRIPTS = ["fsops.js", "accounts.js", "envrows.js", "workhome.js", "handbackmodel.js", "workmode.js", "importsmodel.js", "tier.js", "spawnpreview.js",
-  "profileform.js", "accessmodel.js", "keephosts.js", "desk.js"];
+  "profileform.js", "accessmodel.js", "keephosts.js", "desk.js", "librarymodel.js"];
 // app.js's editor, cut out by name.
 const APP_FNS = ["buildSeg", "renderPfRuntime", "syncPfHostLock", "selectedProfileName", "renderProfileList", "renderGhOwners", "readGhRows", "renderGhPerms",
   "readGhPerms", "syncGhWriteWarn", "renderStPicker", "readStTicked", "renderAwscPicker", "readAwscTicked", "paintPfAws", "closePfAwsConfirm",
   "syncPfAwsAck", "fillForm", "syncEditorActions", "pfMode", "syncPfMode", "pfDeskLock", "paintPfMerge", "readForm", "pfSaveError", "pfMovedNote", "saveProfile",
-  "pfKeepAsk", "paintPfKeep", "pfContextVMSync", "pfFormSig", "pfFormIsDirty", "pfPhoneAddFolder", "ghField"];
+  "pfKeepAsk", "paintPfKeep", "pfContextVMSync", "pfFormSig", "pfFormIsDirty", "pfPhoneAddFolder", "ghField", "renderLibPicker", "drawLibPicker", "drawLibRow", "syncLibBlock"];
 
 // editorPage: the editor over a fake page. o.profiles: the /api/profiles rows; o.stored: name -> the GET /api/profiles/<name> doc;
 // o.keep: the keep-hosts reply (or a function of the body it was asked with); o.awsc: /api/meta's aws_connections. Every request is
@@ -132,7 +132,7 @@ function editorPage(o) {
     profiles: opts.profiles || [], selectedProfile: "", metaLoaded: true, boxRuntime: "runc", cloneUnavailable: "",
     awscEntries: opts.awsc || [], stEntries: [], ghApps: [], optionDefs: [],
     pfStoredRuntime: "", pfLoaded: null, pfInlineAws: null, pfAwsRemoved: false, pfAwsBusy: false, pfAwsDone: "", pfLoadedGh: null,
-    pfEnvRows: [], pfSavedMode: "folder", pfSavedCopyDir: "", pfMergeAckRepo: "", pfFormSnapshot: null, pfKeep: null, pfKeepSig: "", ghRowSeq: 0,
+    pfEnvRows: [], pfLibPicks: [], pfLibRows: [], pfLibSeq: 0, pfLibLoading: false, pfSavedMode: "folder", pfSavedCopyDir: "", pfMergeAckRepo: "", pfFormSnapshot: null, pfKeep: null, pfKeepSig: "", ghRowSeq: 0,
     PF_LOCK_TEXT: JSON.parse(/const PF_LOCK_TEXT = ("[^"]*");/.exec(APP)[1]),
     accountsCache: [], repliesEnabled: false, pfSchema: { get: () => "s1" },
     setDialogError: (id, msg) => { said.push(msg || ""); },

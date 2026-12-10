@@ -49,7 +49,8 @@ test("the nav carries the three group labels, as presentation-only spans", () =>
 test("the old profile form keeps the phone's fields and has no desktop-only node", () => {
   const ped = HTML.slice(HTML.indexOf('<div class="ped">'), HTML.indexOf('<div class="dbd pad" id="settings"'));
   assert.match(ped, /^<div class="ped">\s*<div class="lockbar" id="pf-lock" hidden>/);
-  for (const id of ["pf-name-col", "pf-bin-col", "pf-base-col", "pf-cwd-col", "pf-args-row", "pf-options", "pf-replyable-row", "pf-env-block"]) {
+  // pf-lib-block: the Library block, design 2026-12-10 section 5 (mock P1), after Websites.
+  for (const id of ["pf-name-col", "pf-bin-col", "pf-base-col", "pf-cwd-col", "pf-args-row", "pf-options", "pf-replyable-row", "pf-env-block", "pf-lib-block"]) {
     assert.match(ped, new RegExp('id="' + id + '"'), id);
   }
   // The Can touch box, the section heads and the Advanced fold were drawn on the desktop page only (base CSS hid them on a phone).
@@ -144,9 +145,10 @@ test("the meta reads set bundleImports and boxUnavailableReason beside boxRuntim
 // The profile overview (Task 5): the read view replaces the form and the profile
 // list on the desktop page, so its two nodes sit where the page needs them, and
 // the base sheet hides them for a phone (the modal keeps today's form).
+// Library tab, design 2026-12-10 §5: the Library tab button now sits between #pf-navlist and Credentials.
 test("#pf-navlist follows the Projects tab", () => {
   const tabs = /<div class="tabs" id="settings-tabs"[\s\S]*?<button type="button" class="t" data-tab="creds"/.exec(HTML)[0];
-  assert.match(tabs, /data-tab="manage"[^>]*>(?:<svg[^>]*><\/svg>)?Projects<\/button>\s*<div id="pf-navlist" role="group" aria-label="Projects and templates"><\/div>\s*<button type="button" class="t" data-tab="creds"/);
+  assert.match(tabs, /data-tab="manage"[^>]*>(?:<svg[^>]*><\/svg>)?Projects<\/button>\s*<div id="pf-navlist" role="group" aria-label="Projects and templates"><\/div>\s*<button type="button" class="t" data-tab="library"[^>]*>(?:<svg[^>]*><\/svg>)?Library<\/button>\s*<button type="button" class="t" data-tab="creds"/);
 });
 
 test("#pfv is inside #manage", () => {

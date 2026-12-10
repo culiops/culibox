@@ -13,7 +13,7 @@ class Node extends FakeNode {
   append(...cs) { super.append(...cs.map((c) => (typeof c === "string" ? new Text(c) : c))); }
 }
 const { copyDialogModel, cdRefusalFromCheck } = require("../static/copydialog.js");
-const { reachRows, reachSummary, reachNeedsYou, REACH_TITLE, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
+const { reachRows, reachSummary, reachLeftOut, reachNeedsYou, REACH_TITLE, spawnBoxGate, spawnReachNeedsBox, spawnStoreLocked } = require("../static/spawnpreview.js");
 const { accHoldsCredentials } = require("../static/accessmodel.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -160,6 +160,7 @@ function page(over) {
     iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
     spawnBoxGate, spawnReachNeedsBox, REACH_TITLE, reachNeedsYou,
     accHoldsCredentials, spawnMCPFetch: () => null, // the left-out MCP preview (#409): a test that wants it gives its own
+    spawnLibFetch: () => null, reachLeftOut, // the library preview (Task 21): a test that wants it gives its own
     reachSummary: (o) => { summaries.push(o); return reachSummary(o); },
     reachRows: (o) => { calls.push(o); return reachRows(o); },
   }, over));
