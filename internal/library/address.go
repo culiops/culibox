@@ -204,12 +204,19 @@ func addrSegments(p string) []string {
 }
 
 // badRemainder reports a decoded browse remainder (ref and folder) that could
-// point outside the skill folder or into git's own data: a backslash or NUL; an
+// point outside the skill folder or into git's own data: a backslash; a control or non-ASCII byte; an
 // empty component (so no absolute path, no "//"); a "." or ".." component; a
 // ".git" component in any case, also with trailing dots or spaces.
 func badRemainder(s string) bool {
-	if strings.ContainsAny(s, "\\\x00") {
+	if strings.ContainsAny(s, "\\") {
 		return true
+	}
+	// ASCII printable only, as the tree walk requires: no NUL or other control,
+	// and no non-ASCII byte (zero-width and bidi characters, C1 controls).
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return true
+		}
 	}
 	for _, c := range strings.Split(s, "/") {
 		if c == "" || c == "." || c == ".." || strings.EqualFold(strings.TrimRight(c, " ."), ".git") {

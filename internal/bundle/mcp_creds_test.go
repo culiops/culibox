@@ -185,7 +185,7 @@ func TestReachReasonMatchesLeaveOut(t *testing.T) {
 func TestURLCredentialShapesWithoutRandomPath(t *testing.T) {
 	name := "https://github.com/SomeOrg/Claude-Skills-Collection2025/tree/main/My-Awesome-Skill-Pack-2024"
 	if _, ok := URLCredentialShapes(name, true); !ok {
-		t.Skip("the heuristic no longer flags this name")
+		t.Errorf("sample %q is no longer flagged by the heuristic; pick one it flags", name)
 	}
 	if what, ok := URLCredentialShapes(name, false); ok {
 		t.Errorf("URLCredentialShapes(%q, false) = %q, true", name, what)
