@@ -1196,6 +1196,21 @@ test("View also marks the other format characters, variation selectors and Hangu
   assert.strictEqual(show("caf\u00E9 \u65E5\u672C\u8A9E \uD55C\uAE00 \u{1F642}"), "caf\u00E9 \u65E5\u672C\u8A9E \uD55C\uAE00 \u{1F642}", "visible text, Hangul syllables and emoji pass through");
 });
 
+// An emoji's own presentation selector is not hidden text: one U+FE0E or U+FE0F right after an emoji-type character stays unmarked.
+test("View leaves an emoji's own presentation selector alone and marks every other variation selector", () => {
+  const p = page();
+  const show = p.lex("libpShowHidden");
+  for (const e of ["\u26A0\uFE0F", "\u2714\uFE0F", "\u2764\uFE0F", "\u2764\uFE0E"]) assert.strictEqual(show(e), e, "unmarked: " + JSON.stringify(e));
+  assert.strictEqual(show("a\uFE0F"), "a\u27E6U+FE0F\u27E7", "after a letter");
+  assert.strictEqual(show("a\uFE0E"), "a\u27E6U+FE0E\u27E7", "after a letter, text selector");
+  assert.strictEqual(show("\u26A0\uFE0F\uFE0F"), "\u26A0\uFE0F\u27E6U+FE0F\u27E7", "a second selector after the first");
+  assert.strictEqual(show("\u26A0\uFE0F\uFE0E"), "\u26A0\uFE0F\u27E6U+FE0E\u27E7", "a run of different selectors");
+  assert.strictEqual(show("\u26A0\uFE00"), "\u26A0\u27E6U+FE00\u27E7", "only FE0E and FE0F are an emoji's own");
+  assert.strictEqual(show("\u26A0\u{E0100}"), "\u26A0\u27E6U+E0100\u27E7", "the supplementary selectors are marked after an emoji too");
+  assert.strictEqual(show("\uFE0F"), "\u27E6U+FE0F\u27E7", "at the start");
+  assert.strictEqual(show("\u{1F642}\uFE0F ok"), "\u{1F642}\uFE0F ok");
+});
+
 test("View: a CRLF line end is not marked, a lone carriage return still is", () => {
   const p = page();
   const show = p.lex("libpShowHidden");

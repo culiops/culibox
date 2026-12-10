@@ -240,12 +240,17 @@ async function libpFetchText(url) {
 
 // libpHidden: a character the reader cannot see or that changes how text reads: every Unicode format character (\p{Cf}: tag
 // characters, zero-width, bidi and invisible-operator controls, soft hyphen), variation selectors, the Hangul fillers that draw
-// blank, and the C0/C1 controls other than newline and tab. A carriage return directly before a newline is a CRLF line end and
+// blank, and the C0/C1 controls other than newline and tab. A variation selector is marked, except one U+FE0E or U+FE0F directly
+// after an emoji-type character (\p{Extended_Pictographic}): that is the emoji's own presentation selector and hides nothing; a
+// second selector after it, or one after any other character, is marked. A carriage return directly before a newline is a CRLF line end and
 // is not marked; a lone one is. View shows each one as a marker built from its code point, so a skill cannot hide an instruction
 // from the review. Text only; the stored file is not changed.
-const libpHidden = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F]|\r(?!\n)|\p{Cf}|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+const libpHidden = /\p{Extended_Pictographic}[\uFE0E\uFE0F]?|[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u115F\u1160\u3164\uFFA0\uFE00-\uFE0F]|\r(?!\n)|\p{Cf}|[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+// The pattern's first branch takes an emoji-type character with the one selector that follows it, and the replacer hands that
+// back as it was (no lookbehind: page scripts run on browsers without it); the selector's own run would otherwise be marked.
+const libpEmoji = /^\p{Extended_Pictographic}/u;
 function libpShowHidden(text) {
-  return String(text).replace(libpHidden, (ch) => "\u27E6U+" + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0") + "\u27E7");
+  return String(text).replace(libpHidden, (ch) => libpEmoji.test(ch) ? ch : "\u27E6U+" + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0") + "\u27E7");
 }
 
 // libpFileDialog: files as plain text, one pre.mono each under its path, and one button that goes back. An info dialog has no Cancel.
