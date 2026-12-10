@@ -49,7 +49,8 @@ test("the nav carries the three group labels, as presentation-only spans", () =>
 test("the old profile form keeps the phone's fields and has no desktop-only node", () => {
   const ped = HTML.slice(HTML.indexOf('<div class="ped">'), HTML.indexOf('<div class="dbd pad" id="settings"'));
   assert.match(ped, /^<div class="ped">\s*<div class="lockbar" id="pf-lock" hidden>/);
-  for (const id of ["pf-name-col", "pf-bin-col", "pf-base-col", "pf-cwd-col", "pf-args-row", "pf-options", "pf-replyable-row", "pf-env-block"]) {
+  // pf-lib-block: the Library block, design 2026-12-10 section 5 (mock P1), after Websites.
+  for (const id of ["pf-name-col", "pf-bin-col", "pf-base-col", "pf-cwd-col", "pf-args-row", "pf-options", "pf-replyable-row", "pf-env-block", "pf-lib-block"]) {
     assert.match(ped, new RegExp('id="' + id + '"'), id);
   }
   // The Can touch box, the section heads and the Advanced fold were drawn on the desktop page only (base CSS hid them on a phone).

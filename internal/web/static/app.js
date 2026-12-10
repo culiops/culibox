@@ -5388,6 +5388,127 @@ function readStTicked() {
   return [...$("pf-st-list").querySelectorAll("input[data-token]")].filter((cb) => cb.checked).map((cb) => cb.dataset.token);
 }
 
+// --- the Library block of the profile editor (design 2026-12-10 section 5, mock P1) -----------------------------------
+// One tick per library entry, MCP servers then Skills, the entries pfv-library.js's loader holds (shared: one GET /api/library, cached).
+// pfLibPicks is the project's library as the form holds it, [{kind, name, token?}]: readForm sends it, so a pick whose row is not drawn
+// (the list is still loading, the block is off, the library no longer lists the entry) and a saved token are kept; a tick adds a pick
+// with no token, an untick takes the pick and its token away. The phone has no token select (a choice is made on the project page).
+// Under a ticked MCP entry the words libProblems gives for it (libPhoneProblemText, no links) follow the form: syncLibBlock re-reads them.
+let pfLibPicks = [];
+let pfLibRows = []; // [{entry | null, kind, name, cb, text, line}] of the rows drawn
+let pfLibSeq = 0;
+let pfLibLoading = false;
+function renderLibPicker(p) {
+  const picks = [];
+  for (const q of Array.isArray(p && p.library) ? p.library : []) {
+    if (!q || typeof q !== "object" || (q.kind !== "mcp" && q.kind !== "skill") || typeof q.name !== "string" || q.name === "") continue;
+    if (picks.some((x) => x.kind === q.kind && x.name === q.name)) continue;
+    const pick = { kind: q.kind, name: q.name };
+    if (q.kind === "mcp" && typeof q.token === "string" && q.token !== "") pick.token = q.token;
+    picks.push(pick);
+  }
+  pfLibPicks = picks;
+  const seq = ++pfLibSeq;
+  // The first draw asks (pflLoad: cached once there is a list); the answer redraws the rows from the picks the form holds by then.
+  const ask = typeof pflLoad === "function" ? pflLoad(false) : null;
+  pfLibLoading = !!ask;
+  if (ask) ask.then(() => { if (seq === pfLibSeq) { pfLibLoading = false; drawLibPicker(); } });
+  drawLibPicker();
+}
+function drawLibPicker() {
+  const host = $("pf-lib-list");
+  host.replaceChildren();
+  pfLibRows = [];
+  const entries = (typeof pflEntries === "function" ? pflEntries() : []).filter((e) => e && typeof e === "object" && typeof e.name === "string");
+  if (!entries.length) {
+    // No list yet: the loader's own words, the picks kept untouched.
+    const fail = typeof pflErr === "string" && pflErr !== "" ? PFL_LOAD_FAIL(pflErr) : "";
+    const line = fail || (pfLibLoading ? PFL_LOADING : "");
+    if (line) {
+      const d = document.createElement("span");
+      d.className = "tiny mut pf-st-line";
+      d.textContent = line;
+      host.append(d);
+    }
+    return;
+  }
+  for (const [kind, title] of [["mcp", PFL_MCP_GROUP], ["skill", PFL_SKILL_GROUP]]) {
+    // Every box's own entries (playwright) are always on: no tick.
+    const list = entries.filter((e) => e.kind === kind && e.every_box !== true);
+    const gone = pfLibPicks.filter((q) => q.kind === kind && !entries.some((e) => e.kind === kind && e.name === q.name));
+    if (!list.length && !gone.length) continue;
+    const head = document.createElement("span");
+    head.className = "tiny mut pf-st-group";
+    head.textContent = title;
+    host.append(head);
+    const chips = new Map(libRowsFor(list, kind).map((r) => [r.name, r.chip]));
+    for (const e of list) host.append(drawLibRow({ entry: e, kind, name: e.name }, chips.get(e.name) || ""));
+    // A pick the library lacks is never dropped here (the list may be stale): drawn ticked, with PFL_NOT_IN_LIBRARY; the user unticks it.
+    for (const q of gone) host.append(drawLibRow({ entry: null, kind, name: q.name }, "", PFL_NOT_IN_LIBRARY));
+  }
+  syncLibBlock();
+}
+function drawLibRow(r, chip, fixed) {
+  const lab = document.createElement("label");
+  lab.className = "pf-check";
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = pfLibPicks.some((q) => q.kind === r.kind && q.name === r.name);
+  cb.addEventListener("change", () => {
+    pfLibPicks = pfLibPicks.filter((q) => !(q.kind === r.kind && q.name === r.name));
+    if (cb.checked) pfLibPicks.push({ kind: r.kind, name: r.name });
+    syncLibBlock();
+  });
+  const text = document.createElement("span");
+  text.className = "pf-st-text";
+  const nm = document.createElement("span");
+  nm.textContent = r.name;
+  text.append(nm);
+  if (chip) {
+    const c = document.createElement("span");
+    c.className = "chip chip-needs lib-chip";
+    c.textContent = chip;
+    text.append(c);
+  }
+  lab.append(cb, text);
+  pfLibRows.push(Object.assign(r, { cb, text, line: null, fixed: fixed || "" }));
+  return lab;
+}
+// syncLibBlock: display only, safe on every input event (syncPfMode): the block is off for a locked template and for a project the seg
+// shows on Host (a library entry runs in a box); and each ticked MCP row shows what stops it from loading as the form stands now.
+function syncLibBlock() {
+  const view = profiles.find((x) => x.name === selectedProfileName()) || null;
+  const off = editorState(view).locked || segValue($("pf-runtime")) !== "box";
+  const inline = awsInlineToSend(pfInlineAws, pfAwsRemoved);
+  const base = {
+    tokens: readStTicked(), aws_connections: readAwscTicked(), aws_inline: inline || null,
+    github_owners: readGhRows().map((o) => o.owner).filter(Boolean),
+    egress_allow: $("pf-net-block").hidden ? [] : egressAllowFromText($("pf-egress-allow").value),
+    binding_hosts: view && Array.isArray(view.binding_hosts) ? view.binding_hosts : [],
+  };
+  for (const r of pfLibRows) {
+    r.cb.classList.toggle("off", off);
+    r.cb.disabled = off;
+    const pick = pfLibPicks.find((q) => q.kind === r.kind && q.name === r.name);
+    let want = "";
+    if (pick && r.fixed) want = r.fixed;
+    else if (pick && r.entry && r.entry.kind === "mcp") {
+      const probs = libProblems(r.entry, Object.assign({ token: pick.token || "" }, base), stEntries);
+      want = probs.length ? libPhoneProblemText(probs[0]) : "";
+    }
+    if (want === "") {
+      if (r.line) { r.line.remove(); r.line = null; }
+    } else if (!r.line) {
+      r.line = document.createElement("span");
+      r.line.className = "tiny pf-st-line lib-need";
+      r.line.textContent = want;
+      r.text.append(r.line);
+    } else if (r.line.textContent !== want) {
+      r.line.textContent = want;
+    }
+  }
+}
+
 // --- the AWS connections block of the profile editor (#155) ---------------
 // renderAwscPicker draws one checkbox per connection, plus one for each ticked
 // name the instance no longer defines (shown as "(not defined)"), so a save
@@ -5635,6 +5756,7 @@ function fillForm(p) {
   $("pf-st-err").hidden = true;
   renderAwscPicker(Array.isArray(p.aws_connections) ? p.aws_connections : []);
   $("pf-awsc-err").hidden = true;
+  renderLibPicker(p);
   syncPfReplyable();
   syncEditorActions();
   refreshPfImports();
@@ -5741,7 +5863,7 @@ function syncEditorActions() {
     f.disabled = aws.disabled;
   }
   // Last but one: the lock loop above re-enabled every radio, and this is the pass that
-  // knows the tier, the instance and the lock together.
+  // knows the tier, the instance and the lock together. (It also closes the Library block for a project that is not on Box: syncLibBlock.)
   syncPfMode();
   // Last: the keep-websites question decides whether Save is on screen (its two buttons are the save while it lists websites).
   paintPfKeep();
@@ -5783,6 +5905,7 @@ function syncPfMode() {
   const ghBinding = ghBindingFromForm({ owners: readGhRows(), permissions: readGhPerms() });
   $("pf-copy-gh").hidden = st.copyDisabled || !wmNeedsGitHubHint(mode, ghBinding, readStTicked(), stEntries);
   pfDeskLock(view); // after the radios above: Desk's work mode stays fixed
+  syncLibBlock(); // after syncEditorActions' lock loop re-enabled every checkbox: the Library block is off for a non-box project
 }
 // pfDeskLock: the built-in Desk (#397) is editable but for the fields it fixes: their controls are disabled and #pf-lock says so.
 // Last in every pass that re-enables controls (syncEditorActions, syncPfMode).
@@ -5941,6 +6064,9 @@ function readForm() {
   if (gh) p.github = gh;
   const tokens = stTokensToSend(readStTicked());
   if (tokens) p.tokens = tokens;
+  // Every pick the user did not untick, each with its saved token (the phone has no select to change it). Sorted: the order a tick was
+  // made in is not a change (pfFormIsDirty reads this text).
+  if (pfLibPicks.length) p.library = pfLibPicks.map((q) => Object.assign({}, q)).sort((a, b) => (a.kind + "/" + a.name < b.kind + "/" + b.name ? -1 : 1));
   // Only when a connection is ticked: no key keeps a legacy profile's JSON as it was.
   const conns = awscToSend(readAwscTicked());
   if (conns) p.aws_connections = conns;

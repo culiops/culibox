@@ -49,9 +49,12 @@ function pflEntries() {
 
 // pflLoad: ask for the entries. force: the editor opened, ask even if there is a list. Else only when there is none and the last ask did
 // not fail just now.
+// It returns the ask in flight (resolved once the answer was taken in and pflLanded ran), or null when nothing was asked: the phone
+// editor (app.js renderLibPicker) draws its own rows when it settles.
 function pflLoad(force) {
-  if (pflAsk || typeof api !== "function") return;
-  if (!force && (pflEntries().length || (pflFailedAt && Date.now() - pflFailedAt < PFL_RETRY_MS))) return;
+  if (pflAsk) return pflAsk;
+  if (typeof api !== "function") return null;
+  if (!force && (pflEntries().length || (pflFailedAt && Date.now() - pflFailedAt < PFL_RETRY_MS))) return null;
   pflAsk = api("/api/library").then((v) => {
     pflAsk = null;
     pflCache = v && Array.isArray(v.entries) ? v.entries.filter((e) => e && typeof e === "object") : [];
@@ -64,6 +67,7 @@ function pflLoad(force) {
     pflFailedAt = Date.now();
     pflLanded();
   });
+  return pflAsk;
 }
 
 // pflLanded: an answer arrived (or failed). An open Library form is drawn again (it keeps focus where it was); else the page is, if it changed.
