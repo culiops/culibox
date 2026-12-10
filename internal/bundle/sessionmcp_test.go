@@ -745,3 +745,46 @@ func TestPreviewLibraryMCPNeverProbes(t *testing.T) {
 		t.Fatalf("drops = %+v", drops)
 	}
 }
+
+// A host skill counts for the clash only when the bundle would carry it: the
+// bundle copies regular files, so an empty folder or a broken link has none.
+func TestHostHasSkillFollowsWhatTheBundleCarries(t *testing.T) {
+	m, _, _ := urlServersManager(t, `{"mcpServers":{}}`, imageFacts(`{"mcpServers":{}}`))
+	skills := filepath.Join(m.opts.Source, "skills")
+	write := func(rel, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(skills, rel)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(skills, rel), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("real/SKILL.md", "x")
+	write("nested/sub/deep/SKILL.md", "x")
+	write("shared/SKILL.md", "x")
+	if err := os.Symlink(filepath.Join(skills, "shared"), filepath.Join(skills, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(skills, "nowhere"), filepath.Join(skills, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(skills, "empty", "inner"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"real": true, "nested": true, "linked": true, "broken": false, "empty": false, "absent": false}
+	p := NewProvider(m)
+	check := func(when string) {
+		t.Helper()
+		for n, w := range want {
+			if got := p.HostHasSkill(n); got != w {
+				t.Fatalf("%s: HostHasSkill(%q) = %v, want %v", when, n, got, w)
+			}
+		}
+	}
+	check("before a bundle")
+	if _, err := m.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	check("with a bundle") // the bundle's own skills/ folder answers, as Grant.HasSkill does
+}

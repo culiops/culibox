@@ -174,6 +174,9 @@ func tokenProvides(t config.StaticToken, vars []VarMap) bool {
 	for _, m := range vars {
 		ok := false
 		for _, f := range append([]string{m.Want}, m.From...) {
+			if f == "" {
+				continue // an empty Want names nothing the token could hold
+			}
 			if _, has := t.ConfigEnv[f]; has || slices.Contains(t.Env, f) {
 				ok = true
 				break

@@ -166,6 +166,21 @@ func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, dr
 	return out, drops
 }
 
+// ComposeLibraryReach is ComposeWithLibrary followed by the reach check: the one
+// composition every Library session config and every preview of it goes through.
+// The refused servers are out of the result and each is a coded drop appended to
+// drops; leftOut counts them. A nil reach keeps everything.
+func ComposeLibraryReach(user, image map[string]any, resolves map[string]bool, drops []Drop, entries []EntryServer, lib []LibServer, launcher string, reach Reach) (servers map[string]any, all []Drop, leftOut int) {
+	servers, all = ComposeWithLibrary(user, image, resolves, drops, entries, lib, launcher)
+	if reach != nil {
+		var left []Drop
+		servers, left = LeaveOut(servers, reach)
+		all = append(all, left...)
+		leftOut = len(left)
+	}
+	return servers, all, leftOut
+}
+
 // SessionMCP builds the MCP config for one boxed session: the shared bundle's
 // servers (only when includeUser: the account gate), the entry servers and the
 // image's. drops is what the caller already holds (the bundle grant's). The Key
@@ -218,14 +233,7 @@ func (p *Provider) SessionMCPLib(g *Grant, includeUser bool, drops []Drop, entri
 			delete(user, n)
 		}
 	}
-	servers, drops := ComposeWithLibrary(user, image, resolves, drops, entries, lib, EntryLauncher)
-	var leftOut int
-	if reach != nil {
-		var left []Drop
-		servers, left = LeaveOut(servers, reach)
-		drops = append(drops, left...)
-		leftOut = len(left)
-	}
+	servers, drops, leftOut := ComposeLibraryReach(user, image, resolves, drops, entries, lib, EntryLauncher, reach)
 	doc, err := marshalMCPDoc(servers)
 	if err != nil {
 		return SessionMCP{}, err
@@ -299,25 +307,51 @@ func LibraryLoaded(servers map[string]any, lib []LibServer) []string {
 // A nil reach keeps everything.
 func (p *Provider) PreviewLibraryMCP(includeUser bool, entries []EntryServer, lib []LibServer, reach Reach) (loaded []string, drops []Drop) {
 	user, image, resolves := p.previewSources(includeUser)
-	servers, drops := ComposeWithLibrary(user, image, resolves, nil, entries, lib, EntryLauncher)
-	if reach != nil {
-		var left []Drop
-		servers, left = LeaveOut(servers, reach)
-		drops = append(drops, left...)
-	}
+	servers, drops, _ := ComposeLibraryReach(user, image, resolves, nil, entries, lib, EntryLauncher, reach)
 	return LibraryLoaded(servers, lib), drops
 }
 
-// HostHasSkill reports whether the user's own skills folder carries a skill
-// folder of this name, which the bundle would copy and the agent would list: the
-// answer for the host-skill clash (design section 12 item 3c) before any spawn.
-// A name that is not one plain path element has none.
+// HostHasSkill reports whether the spawn would find a host skill of this name in
+// the bundle (Grant.HasSkill): the answer for the host-skill clash (design
+// section 12 item 3c) before a spawn. The bundle carries only the regular files
+// walkAllowed reaches, so a skill folder counts only when one is there. With a
+// last bundle, its skills/<name> is the answer; before any bundle, the user's
+// own folder is read the way the bundle would: a link followed, a directory
+// required, at least one regular file in it. A name that is not one plain path
+// element has none.
 func (p *Provider) HostHasSkill(name string) bool {
+	if dir := p.m.lastDir(); dir != "" {
+		return Grant{Dir: dir}.HasSkill(name)
+	}
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return false
 	}
-	_, err := os.Lstat(filepath.Join(p.m.opts.Source, "skills", name))
-	return err == nil
+	return holdsRegularFile(filepath.Join(p.m.opts.Source, "skills", name), 0)
+}
+
+// holdsRegularFile reports whether path, a link followed, is or holds a regular
+// file, within walkAllowed's link depth.
+func holdsRegularFile(path string, depth int) bool {
+	if depth > maxLinkDepth {
+		return false
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if !fi.IsDir() {
+		return fi.Mode().IsRegular()
+	}
+	ents, err := os.ReadDir(path)
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		if holdsRegularFile(filepath.Join(path, e.Name()), depth+1) {
+			return true
+		}
+	}
+	return false
 }
 
 // A config that carries the user's personal servers must never be readable from

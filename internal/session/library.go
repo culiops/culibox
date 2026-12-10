@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -181,14 +180,8 @@ func libServersKept(doc []byte, lib []bundle.LibServer) (map[string]bool, error)
 		return nil, err
 	}
 	kept := make(map[string]bool, len(lib))
-	for _, s := range lib {
-		got, ok := d.MCPServers[s.Name]
-		if !ok {
-			continue
-		}
-		a, aerr := json.Marshal(got)
-		b, berr := json.Marshal(s.Server)
-		kept[s.Name] = aerr == nil && berr == nil && bytes.Equal(a, b)
+	for _, n := range bundle.LibraryLoaded(d.MCPServers, lib) {
+		kept[n] = true
 	}
 	return kept, nil
 }
@@ -209,12 +202,7 @@ func composeLibraryMCP(bundles Bundles, haveBundle bool, grant *bundle.Grant, in
 		sm, err := bundles.SessionMCPLib(grant, includeUser, tdrops, entries, lib, reach)
 		return sm.Doc, sm.Drops, err
 	}
-	servers, drops := bundle.ComposeWithLibrary(nil, nil, nil, tdrops, entries, lib, boxEntryLauncher)
-	if reach != nil {
-		var left []bundle.Drop
-		servers, left = bundle.LeaveOut(servers, reach)
-		drops = append(drops, left...)
-	}
+	servers, drops, _ := bundle.ComposeLibraryReach(nil, nil, nil, tdrops, entries, lib, boxEntryLauncher, reach)
 	doc, err := bundle.MarshalSessionMCP(servers)
 	return doc, drops, err
 }
@@ -474,12 +462,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 			if src != nil {
 				loaded, drops = src.PreviewLibraryMCP(includeUser, entries, set.MCP, reach)
 			} else {
-				servers, d := bundle.ComposeWithLibrary(nil, nil, nil, nil, entries, set.MCP, boxEntryLauncher)
-				if reach != nil {
-					var refused []bundle.Drop
-					servers, refused = bundle.LeaveOut(servers, reach)
-					d = append(d, refused...)
-				}
+				servers, d, _ := bundle.ComposeLibraryReach(nil, nil, nil, nil, entries, set.MCP, boxEntryLauncher, reach)
 				loaded, drops = bundle.LibraryLoaded(servers, set.MCP), d
 			}
 		}

@@ -348,6 +348,16 @@ func TestResolveTokenWithoutTheServersVariables(t *testing.T) {
 				t.Fatalf("%s: got %+v", name, got)
 			}
 		}
+		// An empty Want is no name: a token holding a variable called "" (or an
+		// empty config_env key) does not satisfy a mapping through it.
+		noWant := Entry{Name: "nowant", Kind: KindMCP, Origin: OriginShipped,
+			Source: Source{Type: "image", Command: "nowant-mcp"},
+			Needs:  Needs{Provider: "p", ProviderLabel: "P", Vars: []VarMap{{Want: "", From: []string{"W_OTHER"}}}}}
+		blank := tok("t", "p", "")
+		blank.ConfigEnv = map[string]string{"": "x"}
+		if !tokenProvides(tok("t", "p", "W_OTHER"), noWant.Needs.Vars) || tokenProvides(blank, noWant.Needs.Vars) {
+			t.Fatal("an empty Want must be skipped, the From names still count")
+		}
 		got := Resolve([]Entry{e}, picks, []config.StaticToken{tok("t", "p", "UNRELATED")}, noVersions, "agentbox-env")
 		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeCredential {
 			t.Fatalf("unrelated: got %+v", got)
