@@ -288,7 +288,7 @@ test("a locked project (a built-in template) has the block disabled, the picks k
 });
 
 test("a list that loaded empty still draws the saved picks as Not in the library; a retry in flight says Loading, not the stale failure", async () => {
-  const p = page({ entries: [{ name: "x", kind: "mcp", every_box: true, source: { type: "image" } }] });
+  const p = page({ entries: [] });
   p.open("work");
   await p.flush();
   assert.ok(rows(p).includes("[x] pre-flight -- Not in the library."), rows(p).join("\n"));

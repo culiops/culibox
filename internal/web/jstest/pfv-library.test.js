@@ -129,7 +129,7 @@ function page(over) {
     refreshCredLists: async () => {},
     api: async (p, opt) => {
       const method = (opt && opt.method) || "GET";
-      if (method === "GET" && p === "/api/library") { box.libGets.push(p); if (box.libFail) throw box.libFail; return { entries: box.libEntries || ENTRIES, host: null }; }
+      if (method === "GET" && p === "/api/library") { box.libGets.push(p); if (box.libGets.length > 25) return new Promise(() => {}); /* a re-ask loop stops here, so a test fails instead of hanging */ if (box.libFail) throw box.libFail; return { entries: box.libEntries || ENTRIES, host: null }; }
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/kept$/.test(p)) return { stores: [] };
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/branches$/.test(p)) return { repo: "/r", base: "main", branches: [], on_base: [] };
       if (method === "GET" && p.startsWith("/api/workspace/check?")) return null;
@@ -235,6 +235,21 @@ test("the library is fetched once when the Library tab never loaded it, and the 
   t.box.pfvRender();
   await tick();
   assert.strictEqual(t.box.libGets.length, 1, "cached: not asked again");
+});
+
+test("a library that loaded empty is cached like any other: a draw does not ask again; opening the editor still does", async () => {
+  const t = page({ libEntries: [] });
+  await t.box.pfvShow("infra-prod");
+  await tick();
+  assert.strictEqual(t.box.libGets.length, 1, "asked once, on the first draw");
+  t.box.pfvRender();
+  await t.box.pfvShow("infra-prod");
+  await tick();
+  await tick();
+  assert.strictEqual(t.box.libGets.length, 1, "an empty answer is an answer: not asked on every draw");
+  assert.strictEqual(t.box.pfvOpenBlock("library"), true);
+  await tick();
+  assert.strictEqual(t.box.libGets.length, 2, "opening the editor always asks");
 });
 
 test("the Library tab's entries are used when it has loaded them: no second fetch", async () => {

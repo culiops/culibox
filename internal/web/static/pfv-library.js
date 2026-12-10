@@ -39,6 +39,9 @@ const PFL_RETRY_MS = 10000;
 // (pflErr) for the editor; automatic asks wait PFL_RETRY_MS after a failure.
 let pflAsk = null;
 let pflCache = [];
+// pflLoaded: an answer came, however short. The cache guard keys on this, not on the list's length: a library that loaded empty
+// would otherwise be asked for again by every draw, and each answer redraws.
+let pflLoaded = false;
 let pflErr = "";
 let pflFailedAt = 0;
 
@@ -54,10 +57,11 @@ function pflEntries() {
 function pflLoad(force) {
   if (pflAsk) return pflAsk;
   if (typeof api !== "function") return null;
-  if (!force && (pflEntries().length || (pflFailedAt && Date.now() - pflFailedAt < PFL_RETRY_MS))) return null;
+  if (!force && (pflLoaded || pflEntries().length || (pflFailedAt && Date.now() - pflFailedAt < PFL_RETRY_MS))) return null;
   pflAsk = api("/api/library").then((v) => {
     pflAsk = null;
     pflCache = v && Array.isArray(v.entries) ? v.entries.filter((e) => e && typeof e === "object") : [];
+    pflLoaded = true;
     pflErr = "";
     pflFailedAt = 0;
     pflLanded();

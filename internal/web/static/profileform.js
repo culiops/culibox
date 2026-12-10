@@ -147,7 +147,9 @@ function runtimeToSend(seg, stored, boxAvailable, profile) {
 
 // --- #414: a box-only item moves a Host or unset project to Box in the same save ---------------------------------
 // The words for what a box holds that the host tier does not: pfBoxReasons gives them for a stored profile (the raw AgentConfig as
-// it will be sent), pfHostLock for the profile's list row (ProfileView). Both give the same words in the same fixed order.
+// it will be sent), pfHostLock for the profile's list row (ProfileView). Both give the same words in the same fixed order (library entries aside, below).
+// pfHostLock has no library branch: a stored project with library picks is always Box (the picks are a box-only item and a Host save drops them),
+// so a Host row never has any to name; pfBoxReasons does name them, as it reads the form before it is saved.
 const PF_REASON_CREDENTIALS = "credentials";
 const PF_REASON_FOLDERS = "folders it can read";
 const PF_REASON_WEBSITES = "websites";

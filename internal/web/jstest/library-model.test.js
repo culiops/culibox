@@ -7,7 +7,8 @@ const {
   libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
   LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM,
 } = require("../static/librarymodel.js");
-const { mcpLineText, mcpLeftOutLines } = require("../static/accessmodel.js");
+const { mcpLineText, mcpLeftOutLines, accessModel } = require("../static/accessmodel.js");
+const { dropsRow } = require("../static/steerrail.js");
 
 // What GET /api/library returns for the mock's rows.
 const shipped = (name, description, label, extra) => Object.assign({
@@ -218,4 +219,53 @@ test("a or an before the provider: Sentry gets a, Atlassian gets an, in the prob
   assert.strictEqual(mcpLineText({ name: "atlassian", host: "", code: "credential", provider: "atlassian" }, false), "atlassian — needs an atlassian token");
   assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "credential", provider: "Sentry" }, false), "sentry — needs a Sentry token");
   assert.strictEqual(mcpLeftOutLines([{ name: "atlassian", code: "credential", provider: "Atlassian" }], { name: "p" }, "p").lines[0].text, "atlassian — needs an Atlassian token");
+});
+
+// ---- Task 23 (R14): a session's bundle_drops carry the Library's drops as kind mcp / skill -------------------------------
+
+const SENTRY_DROP = { kind: "mcp", name: "sentry", reason: "r", code: "credential", provider: "Sentry" };
+const KB_DROP = { kind: "mcp", name: "docs-kb", reason: "r", host: "mcp.example-kb.com", port: 443, code: "not_allowed", allowable: true };
+const SKILL_IMAGE = { kind: "skill", name: "x", code: "image", reason: "not available in this box" };
+const WORK = { name: "work", editable: true, runtime: "box", aws_connections: ["staging-read"], egress_allow: [] };
+const leftOutModel = (drops, over) => accessModel({
+  session: Object.assign({ id: "s1", agent: "work", cwd: "/w", runtime: "box", created: "2026-12-10T10:00:00Z", bundle_drops: drops }, over),
+  meta: { profile: WORK }, nowMs: Date.parse("2026-12-10T12:00:00Z"),
+});
+
+test("accessModel: a credential drop and a not_allowed drop are both MCP lines, the provider label in the first", () => {
+  const m = leftOutModel([SENTRY_DROP, KB_DROP]).containment;
+  assert.deepStrictEqual(m.mcp.lines.map((l) => l.text), ["sentry \u2014 needs a Sentry token", "docs-kb \u2014 mcp.example-kb.com is not allowed"]);
+  assert.strictEqual(m.mcp.lines[0].provider, "Sentry");
+  assert.strictEqual(m.mcp.lines[1].allow, true);
+  assert.strictEqual(m.dropped, null, "nothing is left for the old text");
+});
+
+test("accessModel: a skill drop with a code is no MCP line; its words come from the left-out row, none of them undefined", () => {
+  for (const [code, words] of [["image", "x \u2014 not available in this box"], ["host_skill", "x \u2014 your own Claude setup has a skill with this name"], ["not_in_library", "x \u2014 is not in the library"]]) {
+    const alone = leftOutModel([{ kind: "skill", name: "x", code }]).containment;
+    assert.strictEqual(alone.mcp, null, code + ": a skill alone makes no MCP lines");
+    assert.strictEqual(alone.dropped.v, words);
+    const mixed = leftOutModel([SENTRY_DROP, { kind: "skill", name: "x", code }]).containment;
+    assert.strictEqual(mixed.mcp.lines.length, 1, code + ": counted as one MCP server, not two");
+    assert.deepStrictEqual(mixed.mcp.lines.map((l) => l.name), ["sentry"]);
+    assert.strictEqual(mixed.dropped.v, words, "the skill keeps its words after the lines");
+  }
+});
+
+test("accessModel: a skill drop without a code keeps the reason text, as before", () => {
+  const m = leftOutModel([SENTRY_DROP, { kind: "skill", name: "x", reason: "not copied" }]).containment;
+  assert.strictEqual(m.dropped.v, "x \u2014 not copied");
+  assert.strictEqual(leftOutModel([SKILL_IMAGE]).containment.dropped.v, "x \u2014 not available in this box");
+});
+
+test("dropsRow: a coded skill drop reads in mcpLineText's words, grouped with the rest, and never opens the Access link", () => {
+  const row = dropsRow({ id: "s1", bundle_drops: [{ kind: "settings", name: "hooks", reason: "not copied" }, { kind: "skill", name: "x", code: "host_skill" }, { kind: "skill", name: "y", code: "not_in_library" }] });
+  assert.strictEqual(row.v, "hooks \u2014 not copied; x \u2014 your own Claude setup has a skill with this name; y \u2014 is not in the library");
+  assert.strictEqual(row.home, undefined, "a skill line has no Allow: no link to the Access tab");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "skill", name: "", code: "image" }] }), null, "no name: no line");
+});
+
+test("dropsRow: a skill drop with no code is the old grouped text; a skill and an MCP drop sharing a reason stay apart", () => {
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [SKILL_IMAGE] }).v, "x \u2014 not available in this box");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "skill", name: "a", reason: "r" }, { kind: "skill", name: "b", reason: "r" }] }).v, "a, b \u2014 r");
 });
