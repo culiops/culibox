@@ -7613,6 +7613,12 @@ function paintRuntimeWarn() {
     // The check is of this folder (its answer for another one is not this warning's), and says the box VM cannot see it.
     const chk = spawnWsCheck;
     const unseen = !!chk && chk.path === cwd && !!chk.box && chk.box.code === "not_shared";
+    if (unseen && spawnWsCheckOn()) {
+      // The desktop's line under the Workspace field (paintSpawnWsCheck) already says it, with its own Share this folder…: one
+      // sentence per dialog (#424, founder 2026-12-10). The phone has no such line, so this warning says it there.
+      warn.hidden = true;
+      return;
+    }
     if (unseen) {
       warn.textContent = "⚠ " + spawnVMWords(label, "not_shared") + SPAWN_NOT_SHARED_TAIL + " Pick a project root, or choose host deliberately.";
       const link = spawnShareLink(chk.add_root_path || chk.path);
