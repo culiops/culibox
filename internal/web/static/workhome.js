@@ -212,12 +212,19 @@ function notHomeOverwriteAsk(branches, rowOnly) {
   return opts;
 }
 
+// notHomeDetail: the host's reason for one not-home entry as a row shows it: the entry's detail without the "clone fetch: " lead
+// the CLI's sentence starts with (the page names no command, #426). Text only; "" when there is none. One helper for the desktop and
+// the phone rows and for the Bring home anyway confirm.
+function notHomeDetail(nh) {
+  return typeof (nh && nh.detail) === "string" ? nh.detail.replace(/^clone fetch: /, "") : "";
+}
+
 // notHomeOldHistoryAsk: the askChoice options for bringing one refused branch home anyway (nh, a refused entry the server
 // marked overridable). The host's reason is the entry's detail, text only, without the "clone fetch:" lead the CLI's
 // sentence starts with and its closing full stop (the body adds its own). Cancel has the focus.
 function notHomeOldHistoryAsk(nh) {
   const b = (nh && nh.branch) || "";
-  const why = typeof (nh && nh.detail) === "string" ? nh.detail.replace(/^clone fetch: /, "").replace(/\.$/, "") : "";
+  const why = notHomeDetail(nh).replace(/\.$/, "");
   return {
     title: "Bring box/" + b + " home anyway?",
     body: "The host refused its history" + (why ? ": " + why : "") + ".",
@@ -565,5 +572,5 @@ function returnNews(seen, cloneIds, sessions, nhKnown) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeAction, notHomeOverride, notHomeOverrideLabel, notHomeOverrideAsk, notHomeOldHistoryAsk, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, mergeHomeTarget, pathBreakParts, pathBreakNodes };
+  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeDetail, notHomeAction, notHomeOverride, notHomeOverrideLabel, notHomeOverrideAsk, notHomeOldHistoryAsk, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, mergeHomeTarget, pathBreakParts, pathBreakNodes };
 }

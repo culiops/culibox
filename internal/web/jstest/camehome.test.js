@@ -606,6 +606,23 @@ test("cameHomeOverride: one confirm; only OK posts; a row with no override asks 
   assert.deepStrictEqual([asked.length, posts.length], [0, 0]);
 });
 
+test("cameHomeOverride: the row's button is off while its confirm is open and back after Cancel; a second press meanwhile asks nothing (#426)", async () => {
+  let release, asked = 0;
+  const c = load({ askChoice: () => { asked++; return new Promise((r) => { release = r; }); }, api: async () => D() });
+  mount(c, "p");
+  const btn = { disabled: false };
+  const p1 = c.cameHomeOverride("p", { branch: "feat", reason: "not-ff" }, btn);
+  assert.strictEqual(btn.disabled, true, "off while the confirm is open");
+  await c.cameHomeOverride("p", { branch: "feat", reason: "not-ff" }, btn);
+  assert.strictEqual(asked, 1, "no second confirm");
+  release("cancel");
+  await p1;
+  assert.strictEqual(btn.disabled, false, "back after Cancel");
+  // A row with no override leaves its button alone.
+  await c.cameHomeOverride("p", { branch: "q", reason: "refused" }, btn);
+  assert.strictEqual(btn.disabled, false);
+});
+
 test("camehome.js has no innerHTML and index.html loads it before keptview.js and profilepage.js", () => {
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML/.test(SRC.replace(/\/\/.*$/gm, "")), "no markup from a string");
   const html = fs.readFileSync(path.join(STATIC, "index.html"), "utf8");
@@ -685,32 +702,24 @@ test("an edited error shows as a line under the row, never as a count", async ()
   assert.ok(!/ 0 scripts/.test(host.textContent));
 });
 
-test("an edited error on a row with no record has a Review link into the panel; a row with a record does not repeat it", async () => {
+test("an edited error line is the words alone: Review changes is the row's one way into the panel, with or without a record (#426)", async () => {
   const d = dHF([
     ED({ count: 0, error: "Could not tell which scripts were only edited." }),
     ED({ count: 0, error: "Could not tell which scripts were only edited." }, { branch: "rec", record: "rec7" }),
+    ED({ count: 0, error: "Could not tell which scripts were only edited." }, { branch: "hr", host_files: { count: 1, rows: [{ path: "CLAUDE.md", kind: "agent" }] } }),
   ]);
   const c = load({ api: async () => d });
   const host = mount(c, "p");
   await c.cameHomeReload("p");
   const rows = cls(host, "pfv-came-row");
-  const link = cls(cls(rows[0], "pfv-came-host")[0], "pfv-link");
-  assert.strictEqual(link.length, 1);
-  assert.strictEqual(link[0].textContent, "Review");
-  assert.strictEqual(link[0].attrs["aria-label"], "Review box/feat");
-  link[0].onclick();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.g.opened.at(-1))), { profile: "p", branch: "feat", of: "/r" });
-  assert.strictEqual(cls(cls(rows[1], "pfv-came-host")[0], "pfv-link").length, 0, "its Review is the row's own");
-});
-
-test("a row with no record, a host-run line and an edited error shows one way into the panel, not two", async () => {
-  const c = load({ api: async () => dHF(ED({ count: 0, error: "Could not tell which scripts were only edited." }, { host_files: { count: 1, rows: [{ path: "CLAUDE.md", kind: "agent" }] } })) });
-  const host = mount(c, "p");
-  await c.cameHomeReload("p");
-  const row = cls(host, "pfv-came-row")[0];
-  assert.strictEqual(cls(row, "safety-home").length, 1, "the host-run line is there and is the row's one way into the panel");
-  assert.strictEqual(cls(row, "pfv-link").length, 0, "no second Review for the same panel");
-  assert.ok(host.textContent.includes("Could not tell which scripts were only edited."));
+  for (const r of rows) {
+    const errLine = cls(r, "pfv-came-host").find((x) => cls(x, "pfv-came-host-err").length);
+    assert.ok(errLine, "the error is said");
+    assert.strictEqual(cls(errLine, "pfv-link").length, 0, "no second control for the panel Review changes already opens");
+    assert.strictEqual(cls(errLine, "pfv-came-host-err")[0].textContent, "Could not tell which scripts were only edited.");
+  }
+  assert.strictEqual(cls(rows[0], "pfv-link").length, 0, "a row with no record has no other Review link");
+  assert.strictEqual(cls(rows[0], "btn").filter((b) => b.textContent === "Review changes").length, 1);
 });
 
 test("nothing deleted: the toast says so, not 'Deleted 0'", async () => {

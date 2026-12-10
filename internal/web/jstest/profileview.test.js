@@ -511,6 +511,9 @@ test("private copy workspace lists not-home branches with today's reason text", 
   assert.strictEqual(b.scope, "box/bump-ingress-chart is checked out in your repo, so it did not move");
   assert.strictEqual(b.fix, "Switch your repo to another branch, then Bring work home now.", "this detail does not name a worktree path, so it falls back");
   assert.strictEqual(b.sub, "checked out at /home/you/work/k8s-gitops", "the server's detail rides along as today's form shows it");
+  const withLead = pfvDetailView({ view: { ...view, not_home: { ...notHome, branches: [{ branch: "r", reason: "refused", detail: "clone fetch: refusing r: no shared history." }] } },
+    doc: { name: "gitops-clone", bin: "claude", clone_of: view.clone_of, clone_share: ["CLAUDE.md"], default_cwd: view.default_cwd }, meta, creds, boxRuntime: "runc", bundleImports: true, defs });
+  assert.strictEqual(byId(withLead, "workspace").rows[2].sub, "refusing r: no shared history.", "the CLI's lead is not shown on the row (#426)");
   assert.deepStrictEqual(ws.notHome, { label: notHomeLabel(notHome), title: notHomeTitle(notHome), name: "gitops-clone", bring: true });
   assert.deepStrictEqual([a.act, b.act], ["overwrite", ""], "not-ff has its own button; a branch checked out has no action");
   assert.deepStrictEqual([a.over, b.over], ["Overwrite box/fix-drift\u2026", ""]);

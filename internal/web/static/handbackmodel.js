@@ -248,9 +248,9 @@ function changesModel(ch) {
     cut: isCut ? cutText : "", empty: rows.length ? "" : emptyText,
   });
   out.commits = part(commits, changesPlural(commits.length, " commit", " commits") + " not on " + base,
-    "The newest " + commits.length + " commits are listed; more are not.", "No commits that are not on " + base + ".", v.commits_cut === true);
+    "The newest " + changesPlural(commits.length, " commit", " commits") + (commits.length === 1 ? " is" : " are") + " listed; more are not.", "No commits that are not on " + base + ".", v.commits_cut === true);
   out.files = part(files, changesPlural(files.length, " file", " files") + " changed",
-    "The first " + files.length + " files are listed; more are not.", "No changed files.", v.files_cut === true);
+    "The first " + changesPlural(files.length, " file", " files") + (files.length === 1 ? " is" : " are") + " listed; more are not.", "No changed files.", v.files_cut === true);
   return out;
 }
 

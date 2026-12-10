@@ -246,10 +246,7 @@ function cameHomeDraw(model, hooks) {
     if (r.edited && r.edited.error) {
       const eline = cameHomeMk("div", "pfv-came-host");
       eline.append(cameHomeMk("span", "pfv-came-host-err", r.edited.error));
-      // A row with no record has no Review link of its own: this one is its way into the panel, where the error is said again.
-      // Not when the host-run line already carries one (it opens the same panel).
-      const hostReview = r.host && !r.host.error;
-      if (!r.record && !hostReview) eline.append(cameHomeBtn("Review", "pfv-link", "Review " + r.name, () => h.onReviewBranch && h.onReviewBranch(r)));
+      // The words alone: every row has Review changes (#426), which opens the panel where the error is said again.
       row.append(eline);
     }
     card.append(row);
@@ -429,7 +426,13 @@ async function cameHomeOverride(name, nh, btn) {
   const ask = notHomeOverrideAsk(nh);
   const word = notHomeOverride(nh);
   if (!ask || !word) return;
-  if ((await askChoice(ask)) !== "confirm") return;
+  // The button is off while the confirm is open, so a second press cannot stack a second one; it is back before the return starts
+  // (cameHomeBringHome's own pending state takes over then) and after Cancel.
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
+  let outcome;
+  try { outcome = await askChoice(ask); } finally { if (btn) btn.disabled = false; }
+  if (outcome !== "confirm") return;
   return cameHomeBringHome(name, btn, { branch: nh.branch, override: word });
 }
 

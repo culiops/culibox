@@ -187,7 +187,7 @@ test("work-home text from box and server stays text: no innerHTML in the new ren
   for (const fn of ["renderPfNotHome", "noteReturns", "bringHomeNow", "sessionWorkHome", "toastReturnSuffix", "toastHostReturnSuffix", "sessionNotHomeLine", "markHostNotHomeSeen"]) {
     assert.doesNotMatch(body(app, fn), /innerHTML|insertAdjacentHTML/, fn);
   }
-  assert.match(body(app, "renderPfNotHome"), /d\.textContent = b\.detail/, "nh.detail shows beside the reason");
+  assert.match(body(app, "renderPfNotHome"), /d\.textContent = notHomeDetail\(b\)/, "nh.detail shows beside the reason");
 });
 
 test("a session with no profile gets no work-home suffix; the spawn line and the rows call workHomeSuffix", () => {
@@ -378,7 +378,8 @@ for (const [label, phone] of [["phone", true], ["desktop modal", false]]) {
       assert.strictEqual(b.type, "button");
     }
     const text = rows.map((r) => r.textContent).join("\n");
-    assert.ok(!/clone fetch|allow-old-history|culibox/.test(text.replace(detail, "").replace("clone fetch: refusing q: no shared history", "")), "the words name no command or flag");
+    assert.ok(!/clone fetch|allow-old-history|culibox/.test(text), "the words name no command or flag, and the detail has lost the CLI's \"clone fetch: \" lead");
+    assert.ok(text.includes("refusing r: it carries commit abc that /w had. In the box: git rebase origin/main.") && text.includes("refusing q: no shared history"));
     assert.ok(text.includes("Rebase it in the box onto origin/main, or bring it home anyway after checking it."));
     assert.ok(text.includes("Rebase it in the box onto origin/main.\n") || text.endsWith("Rebase it in the box onto origin/main."));
     btns[0].onclick();

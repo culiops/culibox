@@ -842,3 +842,15 @@ test("returnNews: a return whose toast says the merge refusal carries the target
   assert.deepStrictEqual(returnNews(first.seen, first.cloneIds, ses(MG({ reason: "dirty" }))).mergeLinks, [null]);
   assert.deepStrictEqual(returnNews(null, [], ses(MG({ reason: "flagged" }))).mergeLinks, [], "the seeding poll has no toasts");
 });
+
+test("notHomeDetail: the host's reason as the row shows it, without the CLI's \"clone fetch: \" lead; text and shape otherwise untouched (#426)", () => {
+  const w = require("../static/workhome.js");
+  assert.strictEqual(w.notHomeDetail({ detail: "clone fetch: refusing r: no shared history." }), "refusing r: no shared history.");
+  assert.strictEqual(w.notHomeDetail({ detail: "checked out at /w" }), "checked out at /w");
+  assert.strictEqual(w.notHomeDetail({ detail: "has clone fetch: inside" }), "has clone fetch: inside", "only the lead");
+  assert.strictEqual(w.notHomeDetail({}), "");
+  assert.strictEqual(w.notHomeDetail(null), "");
+  assert.strictEqual(w.notHomeDetail({ detail: 7 }), "");
+  // The confirm builds on it: lead and closing full stop gone.
+  assert.strictEqual(w.notHomeOldHistoryAsk({ branch: "b", detail: "clone fetch: refusing b: x." }).body, "The host refused its history: refusing b: x.");
+});

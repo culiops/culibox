@@ -5800,10 +5800,10 @@ function renderPfNotHome(name) {
     why.className = "pf-nh-why";
     why.textContent = notHomeReasonText(b);
     row.appendChild(why);
-    if (b.detail) {
+    if (notHomeDetail(b)) {
       const d = document.createElement("span");
       d.className = "pf-nh-detail";
-      d.textContent = b.detail;
+      d.textContent = notHomeDetail(b);
       row.appendChild(d);
     }
     const fixText = notHomeFix(name, nh.base, b);

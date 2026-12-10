@@ -383,7 +383,7 @@ test("changesModel: counts, short ids, status words, folds, cut and empty senten
   const m = hb.changesModel({ base: "dev", commits: [{ id: "0123456789", subject: "s" }, null, { id: "", subject: "x" }], commits_cut: true, files: [{ path: "a", status: "A" }, { path: "", status: "M" }, { path: "b", status: "Q" }], files_cut: false });
   assert.deepStrictEqual(m.commits.shown, [{ id: "01234567", subject: "s" }]);
   assert.strictEqual(m.commits.head, "1 commit not on dev");
-  assert.strictEqual(m.commits.cut, "The newest 1 commits are listed; more are not.");
+  assert.strictEqual(m.commits.cut, "The newest 1 commit is listed; more are not.");
   assert.deepStrictEqual(m.files.shown.map((f) => f.statusText), ["added", "changed"], "an unknown letter is 'changed'");
   assert.strictEqual(m.files.cut, "");
   assert.strictEqual(m.files.head, "2 files changed");
@@ -396,4 +396,12 @@ test("changesModel: counts, short ids, status words, folds, cut and empty senten
   const big = hb.changesModel({ files: Array.from({ length: 2000 }, (_, i) => ({ path: "f" + i, status: "M" })) });
   assert.strictEqual(big.files.shown.length, 20);
   assert.strictEqual(big.files.moreText, "and 1980 more");
+});
+
+test("changesModel: a cut list says how many are shown with the right plural (#426)", () => {
+  const cut = (n) => hb.changesModel({ base: "main", commits: Array.from({ length: n }, (_, i) => ({ id: "a".repeat(40), subject: "s" + i })), commits_cut: true, files: [{ path: "a", status: "M" }], files_cut: true });
+  assert.strictEqual(cut(1).commits.cut, "The newest 1 commit is listed; more are not.");
+  assert.strictEqual(cut(200).commits.cut, "The newest 200 commits are listed; more are not.");
+  assert.strictEqual(cut(1).files.cut, "The first 1 file is listed; more are not.");
+  assert.strictEqual(hb.changesModel({ base: "main", files: [{ path: "a" }, { path: "b" }], files_cut: true }).files.cut, "The first 2 files are listed; more are not.");
 });
