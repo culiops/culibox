@@ -255,6 +255,12 @@ boxed sessions have already run in.
   in New session and the warning under it, the private-copy dialog's location line (New session
   keeps your form first, as above), the project page's Folder and More settings copy location, and
   the toast of a refused Restart. Adding the folder and applying stay your clicks.
+- The VM seeing a folder and a box seeing it are two steps. A VM folder is not in a box until a
+  project uses it as its workspace, a copy location, a readable path or a clone original. Each row in
+  Settings › VM folders names its uses ("Workspace of X", "Copies of X kept here", "Readable path of X",
+  "Original of X") or says "In no box yet", with **Use in a project…**: pick a boxed project and its
+  readable paths open with the folder filled in, unsaved. The Add card says the same. In a project's
+  readable paths, a path the VM cannot see shows the not-shared sentence and **Share this folder…**.
 - Applying stops the VM, rewrites its folder settings and starts it again. It
   takes about 20 seconds, ends running boxes (so it refuses while any run,
   unless you use `-force`; it also refuses when the VM reads as not running,
