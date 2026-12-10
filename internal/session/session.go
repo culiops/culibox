@@ -756,6 +756,10 @@ type Bundles interface {
 	// a coded drop, counted in LeftOut. g is the spawn's grant from For (nil:
 	// none), whose bundle it composes from instead of ensuring it again.
 	SessionMCP(g *bundle.Grant, includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, reach bundle.Reach) (bundle.SessionMCP, error)
+	// SessionMCPLib is SessionMCP with the project's Library servers as one
+	// more source. Its document is one session's own (no Key): it goes to the
+	// session's Library folder, never to a file shared by key.
+	SessionMCPLib(g *bundle.Grant, includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, lib []bundle.LibServer, reach bundle.Reach) (bundle.SessionMCP, error)
 	// SessionMCPMount and WriteSessionMCP carry a session config that holds the
 	// user's personal servers (includeUser). It must not go in the binding dir,
 	// which every account's box with that binding mounts, so it has a directory
@@ -1995,6 +1999,7 @@ type Manager struct {
 	boxes     Boxes         // nil = containment unavailable; every spawn is host tier
 	noBoxNext func() string // next step for a boxed spawn with no box layer; nil or "" = the doctor fallback
 	bundles   Bundles       // nil = boxed sessions run without user config
+	library   LibraryHooks  // nil = no box mounts the Library and no session gets Library content
 	broker    BrokerHooks   // nil = credential broker not running; bound profiles are refused
 	// hostBudget and hostGrace override hostReturnBudget and hostReturnGrace
 	// (tests only; zero means the default).
@@ -3052,9 +3057,12 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	var bundleDrops []bundle.Drop
 	var grant *bundle.Grant // the bundle For granted this spawn, nil when none
 	var mcpPlan boxMCPPlan  // boxed only: the MCP config decision, read again at the box check (C7)
+	var lib *libSession     // boxed only: the session's Library part, nil when none
+	var libHooks LibraryHooks
 	if runtime == config.RuntimeBox {
 		m.mu.Lock()
 		bundles := m.bundles
+		libHooks = m.library
 		m.mu.Unlock()
 		// A non-default account gets the personal config only when it opted in:
 		// the bundle carries the default login's skills and MCP servers. The
@@ -3092,11 +3100,17 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		if err != nil {
 			return nil, err
 		}
+		// The project's Library entries: plan stays as it is (the fallback for a
+		// box that cannot show the session's Library folder goes back to it).
+		lib = m.libraryPlan(libHooks, spec.Agent, bin, bs, bundles, grant, includeUser, bundleFailed, bundleDrops, plan)
 		mcpPlan = plan
 		if mcpPlan.mount != nil {
 			mounts = append(slices.Clip(mounts), *mcpPlan.mount)
 		}
 		spec.ExtraArgs, bundleDrops = mcpPlan.args, mcpPlan.drops
+		if lib != nil {
+			spec.ExtraArgs = lib.args // its drops are decided at the box below
+		}
 		if mcpPlan.fallback == nil {
 			// Else said after the box check below, which may keep them in.
 			logLeftOut(spec.Agent, bundleDrops)
@@ -3159,7 +3173,13 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	// rule as heldBrokerBox: every way out before publication gives it back and
 	// removes the dir; after that the session's end does.
 	heldHost := false
+	// libFolder is the box whose Library folder this spawn wrote for it; the
+	// same rule: every way out before publication removes the folder.
+	var libFolder string
 	defer func() {
+		if libFolder != "" && !started {
+			m.endLibrary(libFolder, id)
+		}
 		if watched && !started {
 			brk.Forget(id)
 		}
@@ -3202,7 +3222,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		var bm []box.Mount
 		var benv, penv []string
-		var plannedBox string // the box this bound spawn's broker socket is prepared for
+		var plannedBox string // the box this spawn's broker socket and Library folder are prepared for
 		if bs.Any() {
 			// The box's name is its key's hash, so the key is completed first and
 			// the name asked for here, before the broker mount is built. Wrap must
@@ -3224,7 +3244,41 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			// symlink on the path flipped in between): a box made with the mounts
 			// prepared for another box would be taken for that box.
 			key.Expect = plannedBox
-			if fb := mcpPlan.fallback; fb != nil {
+		} else if libHooks != nil {
+			// The Library folder is the box's too, so an unbound spawn names its
+			// box the same way. A workspace that cannot be named only leaves the
+			// Library out here: Wrap words that refusal as it always has.
+			if name, err := boxes.BoxName(spec.Cwd, key); err == nil {
+				plannedBox, key.Expect = name, name
+			}
+		}
+		libOwnsMCP := false        // the session's MCP config is the one in its Library folder
+		var libLines []bundle.Drop // the Library's drops, after the MCP ones
+		if libHooks != nil {
+			got, err := libraryAtBox(libHooks, lib, boxes, plannedBox, id, spec.Agent, argv, bundleDrops)
+			if got.written {
+				libFolder = plannedBox
+			}
+			if err != nil {
+				return nil, err
+			}
+			argv, bundleDrops, libOwnsMCP, libLines = got.argv, got.drops, got.ownsMCP, got.lines
+			if got.mount != nil {
+				mounts = append(slices.Clip(mounts), *got.mount)
+			}
+			if libOwnsMCP {
+				// The session-MCP mount serves the box's other sessions only.
+				mounts = libOptional(mounts)
+			}
+		}
+		if bs.Any() {
+			if libOwnsMCP {
+				// #409 C7 is about the session-MCP config, which this session does
+				// not use: its config, drops and mounts stay as decided above.
+				if mcpPlan.fallback != nil {
+					logLeftOut(spec.Agent, mcpPlan.drops)
+				}
+			} else if fb := mcpPlan.fallback; fb != nil {
 				// #409 C7: the mount is required only for the left-out servers. A
 				// live box started without it would refuse this spawn, so the
 				// session keeps the bundle's config, servers and all, as before
@@ -3232,7 +3286,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				if lc, ok := boxes.(LiveMountChecker); ok && lc.LiveWithout(plannedBox, bundle.BoxSessionMCPDir) {
 					argv = fb.apply(argv)
 					mounts = slices.DeleteFunc(slices.Clone(mounts), func(mt box.Mount) bool { return mt.Box == bundle.BoxSessionMCPDir })
-					bundleDrops = fb.drops
+					bundleDrops = slices.Concat(fb.drops, libLines)
 					log.Printf("spawn %s: box %s was started without the session MCP mount; %d remote MCP server(s) its websites list refuses stay in this session until the box is recreated", spec.Agent, plannedBox, fb.n)
 				} else {
 					logLeftOut(spec.Agent, bundleDrops)
@@ -3751,8 +3805,9 @@ func workspaceRootOfMeta(md sessionMeta, meta map[string]sessionMeta) string {
 }
 
 // boxEntryLauncher is the command a box's token MCP server runs: the box
-// image's agentbox-env.
-const boxEntryLauncher = "agentbox-env"
+// image's agentbox-env. A Library server is resolved and composed with the
+// same one.
+const boxEntryLauncher = bundle.EntryLauncher
 
 // tokenServers is the MCP servers the bound token entries declare, in entry
 // order, and drops with one row added for each entry whose server cannot be
@@ -4098,6 +4153,7 @@ func (m *Manager) releaseSessionBox(s *Session) {
 		m.sessionEndedInBox(s)
 		m.releaseBoxNamed(s.Box)
 		m.brokerReleaseBox(s)
+		m.endLibrary(s.Box, s.ID)
 	})
 }
 

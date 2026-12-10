@@ -467,7 +467,7 @@ func TestSessionMCPNilReachIsToday(t *testing.T) {
 	for n := range image {
 		delete(user, n)
 	}
-	servers, drops := ComposeSessionMCP(user, image, built.Lock.EntryResolves, nil, entries, entryLauncher)
+	servers, drops := ComposeSessionMCP(user, image, built.Lock.EntryResolves, nil, entries, EntryLauncher)
 	want, _ := marshalMCPDoc(servers)
 	if string(got.Doc) != string(want) || got.LeftOut != 0 || !reflect.DeepEqual(got.Drops, drops) {
 		t.Fatalf("doc %s\nwant %s", got.Doc, want)

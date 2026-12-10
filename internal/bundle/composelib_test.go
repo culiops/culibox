@@ -1,6 +1,7 @@
 package bundle
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -139,4 +140,99 @@ func TestComposeLibraryProbe(t *testing.T) {
 			t.Fatalf("got %v drops %+v", got, drops)
 		}
 	})
+}
+
+// libServers is what library.Resolve builds for a grafana and a sentry pick and
+// one remote server, all with the one launcher.
+func libServers() []LibServer {
+	return []LibServer{
+		{Name: "grafana", Entry: "grafana", Probe: "mcp-grafana",
+			Server: map[string]any{"type": "stdio", "command": EntryLauncher, "args": []string{"grafana-tok", "--", "mcp-grafana"}}},
+		{Name: "sentry", Entry: "sentry", Probe: "sentry-mcp",
+			Server: map[string]any{"type": "stdio", "command": EntryLauncher, "args": []string{"sentry-tok", "--", "sentry-mcp"}}},
+		{Name: "docs-kb", Entry: "docs-kb",
+			Server: map[string]any{"type": "http", "url": "https://docs-kb.example.com/mcp"}},
+	}
+}
+
+// SessionMCPLib composes the Library servers from the grant's bundle and its
+// probe: a stdio server whose program the probe did not find is left out as
+// image ("not available in this box", kind mcp), one it found composes, a url
+// server needs no probe, and the reach check leaves out what the box cannot
+// reach. The document has no Key: it is one session's, never a file shared by
+// key, and the shared writer refuses it.
+func TestSessionMCPLib(t *testing.T) {
+	// sentry-mcp was asked and not found; mcp-grafana was found.
+	m, _ := entryManager(t, map[string]bool{"npx": true, "agentbox-env": true, "mcp-grafana": true, "sentry-mcp": false},
+		[]string{"agentbox-env", "mcp-grafana", "sentry-mcp"})
+	p := NewProvider(m)
+	type doc struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	read := func(t *testing.T, b []byte) doc {
+		t.Helper()
+		var d doc
+		if err := json.Unmarshal(b, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
+	got, err := p.SessionMCPLib(nil, true, nil, nil, libServers(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := read(t, got.Doc)
+	if d.MCPServers["grafana"]["command"] != EntryLauncher || d.MCPServers["docs-kb"]["url"] != "https://docs-kb.example.com/mcp" ||
+		d.MCPServers["mine"] == nil || d.MCPServers["cbm"] == nil || d.MCPServers["sentry"] != nil {
+		t.Fatalf("doc = %s", got.Doc)
+	}
+	want := []Drop{
+		{Kind: "mcp", Name: "grafana", Reason: "replaced by the library's grafana"},
+		{Kind: "mcp", Name: "sentry", Code: CodeImage, Reason: ReasonNotInBox},
+	}
+	if !reflect.DeepEqual(got.Drops, want) {
+		t.Fatalf("drops = %+v", got.Drops)
+	}
+	if got.Key != "" {
+		t.Fatalf("a Library document has key %q", got.Key)
+	}
+	if _, err := p.WriteSessionMCP("deadbeef", got.Key, got.Doc); err == nil {
+		t.Fatal("the shared writer took a Library document")
+	}
+
+	// A non-inheriting account: the image's servers and the Library's, never the host's.
+	solo, err := p.SessionMCPLib(nil, false, nil, nil, libServers(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = read(t, solo.Doc)
+	if d.MCPServers["mine"] != nil || d.MCPServers["cbm"] == nil || d.MCPServers["grafana"] == nil || d.MCPServers["docs-kb"] == nil {
+		t.Fatalf("non-inheriting doc = %s", solo.Doc)
+	}
+
+	// The reach check leaves out the remote Library server, coded.
+	left, err := p.SessionMCPLib(nil, false, nil, nil, libServers(), reachRefusing("docs-kb.example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d = read(t, left.Doc); d.MCPServers["docs-kb"] != nil || left.LeftOut != 1 {
+		t.Fatalf("doc = %s, left out %d", left.Doc, left.LeftOut)
+	}
+	if n := len(left.Drops); n == 0 || left.Drops[n-1].Code != "not_allowed" || left.Drops[n-1].Name != "docs-kb" || left.Drops[n-1].Kind != "mcp" {
+		t.Fatalf("drops = %+v", left.Drops)
+	}
+
+	// SessionMCP is SessionMCPLib without a Library: today's key and document.
+	plain, err := p.SessionMCP(nil, true, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	none, err := p.SessionMCPLib(nil, true, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Key == "" || plain.Key != none.Key || string(plain.Doc) != string(none.Doc) {
+		t.Fatalf("SessionMCP %q vs SessionMCPLib(nil) %q", plain.Key, none.Key)
+	}
 }

@@ -198,3 +198,24 @@ func TestProviderGrantCarriesPluginsAndLockDrops(t *testing.T) {
 		}
 	}
 }
+
+// HasSkill answers from the grant's own bundle dir: a skill folder the host
+// bundle carries, by name, and nothing for a grant without a dir.
+func TestGrantHasSkill(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "skills", "check-deck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g := Grant{Dir: dir}
+	if !g.HasSkill("check-deck") {
+		t.Fatal("the bundle's skill is not seen")
+	}
+	for _, n := range []string{"other", "", ".", "..", "../skills/check-deck", "check-deck/x"} {
+		if g.HasSkill(n) {
+			t.Fatalf("HasSkill(%q) = true", n)
+		}
+	}
+	if (Grant{}).HasSkill("check-deck") {
+		t.Fatal("a grant without a dir has a skill")
+	}
+}

@@ -26,9 +26,11 @@ const (
 
 var sessionMCPKeyRe = regexp.MustCompile(`^[0-9a-z-]{1,64}$`)
 
-// entryLauncher is the in-box command that fetches an entry's token and runs the
-// real server with it: the generated config names it and never a value.
-const entryLauncher = "agentbox-env"
+// EntryLauncher is the in-box command that fetches an entry's token and runs the
+// real server with it: the generated config names it and never a value. It is
+// the one launcher a box session's servers are composed with, a token entry's
+// and a Library server's alike (library.Resolve is given the same value).
+const EntryLauncher = "agentbox-env"
 
 // EntryServer is one box-side MCP server a bound token entry declares.
 type EntryServer struct {
@@ -68,7 +70,7 @@ type LibServer struct {
 // replaces a host server of the same name, and that is recorded as a drop; an
 // image server replaces an entry of the same name, the same way.
 //
-// launcher is the command an entry server runs: entryLauncher in a box, the
+// launcher is the command an entry server runs: EntryLauncher in a box, the
 // session's own shim (an absolute path) on Host, where nothing is probed.
 //
 // The result holds no value: an entry server is the launcher and its argv.
@@ -128,7 +130,7 @@ func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, dr
 		switch {
 		case resolves != nil && !resolves[launcher]:
 			drops = append(drops, Drop{Kind: "mcp", Name: e.Server,
-				Reason: "the box image has no " + entryLauncher + "; update box_image"})
+				Reason: "the box image has no " + EntryLauncher + "; update box_image"})
 			continue
 		case resolves != nil && !resolves[e.Command]:
 			drops = append(drops, Drop{Kind: "mcp", Name: e.Server,
@@ -178,6 +180,16 @@ func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, dr
 // bundle once and its flags and session config come from one bundle; without
 // one the bundle is ensured here.
 func (p *Provider) SessionMCP(g *Grant, includeUser bool, drops []Drop, entries []EntryServer, reach Reach) (SessionMCP, error) {
+	return p.SessionMCPLib(g, includeUser, drops, entries, nil, reach)
+}
+
+// SessionMCPLib is SessionMCP with a project's Library servers as one more
+// source (ComposeWithLibrary, with EntryLauncher and the grant's probe of the
+// Library programs). A document that was given a Library server has no Key: it
+// is one session's own (written to that session's folder by the library
+// package), never a file shared by key, which WriteSessionMCP and the binding
+// dir's writer refuse without one. With lib nil it is SessionMCP exactly.
+func (p *Provider) SessionMCPLib(g *Grant, includeUser bool, drops []Drop, entries []EntryServer, lib []LibServer, reach Reach) (SessionMCP, error) {
 	var dir, hash string
 	var resolves map[string]bool
 	if g != nil && g.Dir != "" {
@@ -204,7 +216,7 @@ func (p *Provider) SessionMCP(g *Grant, includeUser bool, drops []Drop, entries 
 			delete(user, n)
 		}
 	}
-	servers, drops := ComposeSessionMCP(user, image, resolves, drops, entries, entryLauncher)
+	servers, drops := ComposeWithLibrary(user, image, resolves, drops, entries, lib, EntryLauncher)
 	var leftOut int
 	if reach != nil {
 		var left []Drop
@@ -216,7 +228,11 @@ func (p *Provider) SessionMCP(g *Grant, includeUser bool, drops []Drop, entries 
 	if err != nil {
 		return SessionMCP{}, err
 	}
-	return SessionMCP{Doc: doc, Key: hash + suffix, Drops: drops, LeftOut: leftOut}, nil
+	key := hash + suffix
+	if len(lib) > 0 {
+		key = ""
+	}
+	return SessionMCP{Doc: doc, Key: key, Drops: drops, LeftOut: leftOut}, nil
 }
 
 // PreviewMCP answers which remote servers a session would leave out, without
@@ -242,7 +258,7 @@ func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Rea
 	for n := range image {
 		delete(user, n)
 	}
-	servers, _ := ComposeSessionMCP(user, image, resolves, nil, entries, entryLauncher)
+	servers, _ := ComposeSessionMCP(user, image, resolves, nil, entries, EntryLauncher)
 	_, left := LeaveOut(servers, reach)
 	return left, nil
 }

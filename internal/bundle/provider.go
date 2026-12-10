@@ -129,6 +129,17 @@ func (p *Provider) For(bin string, withImports bool) (Grant, error) {
 		Dir: built.Dir, EntryResolves: built.Lock.EntryResolves}, nil
 }
 
+// HasSkill reports whether the grant's bundle carries a host skill folder of
+// this name (skills/<name>, which the layout mounts as the agent's own skills).
+// A grant without a dir, or a name that is not one plain path element, has none.
+func (g Grant) HasSkill(name string) bool {
+	if g.Dir == "" || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(g.Dir, "skills", name))
+	return err == nil
+}
+
 // validImportBox is an absolute, clean in-box path that is not the root.
 func validImportBox(p string) bool {
 	return p != "/" && filepath.IsAbs(p) && filepath.Clean(p) == p

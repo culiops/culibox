@@ -62,3 +62,21 @@ func TestMountsSkipAbsentSources(t *testing.T) {
 		t.Fatalf("wrong mount target: %+v", got[1])
 	}
 }
+
+// The claude layout hands a session's Library folder to the agent with
+// --add-dir: a read-only <dir>/.claude/skills/<name>/SKILL.md given that way
+// loads (measured in Task 0, design section 12 item 3b). Both the flag and the
+// skills folder are the layout's, never the session layer's.
+func TestClaudeLayoutLibraryFlags(t *testing.T) {
+	l, ok := LayoutFor("/usr/local/bin/claude")
+	if !ok || l.LibraryFlags == nil {
+		t.Fatal("the claude layout has no Library flags")
+	}
+	dir := BoxLibraryDir + "/claude-3"
+	if got := l.LibraryFlags(dir); strings.Join(got, "\x00") != "--add-dir\x00"+dir {
+		t.Fatalf("flags = %q", got)
+	}
+	if BoxLibraryDir != "/opt/agent-library" || l.LibrarySkills != ".claude/skills" {
+		t.Fatalf("dir %q skills %q", BoxLibraryDir, l.LibrarySkills)
+	}
+}

@@ -21,10 +21,12 @@ const (
 	ReasonTokenChoiceFmt = "choose which %s token it uses"
 )
 
-// SkillCopy is one skill the session gets: its name and the read-only folder of
-// the stored version.
+// SkillCopy is one skill the session gets: its name, the read-only folder of
+// the stored version, and that version's inventory, which the copy into the
+// session's folder is checked against file by file (Sessions.Write).
 type SkillCopy struct {
 	Name, Dir string
+	Inventory *Inventory
 }
 
 // SessionSet is what a project's Library picks give one session.
@@ -83,7 +85,7 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 func (s *SessionSet) resolveSkill(e Entry, versionDir func(Kind, string, string) (string, error)) {
 	if versionDir != nil {
 		if dir, err := versionDir(KindSkill, e.Name, e.Version.Commit); err == nil {
-			s.Skills = append(s.Skills, SkillCopy{Name: e.Name, Dir: dir})
+			s.Skills = append(s.Skills, SkillCopy{Name: e.Name, Dir: dir, Inventory: e.Version.Inventory})
 			return
 		}
 	}
