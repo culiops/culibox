@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/hostmatch"
@@ -64,6 +65,16 @@ var (
 	pagerdutyRegions = []Option{{"us", "US"}, {"eu", "EU"}}
 )
 
+// The words of the Atlassian template the founder may change (design section 23
+// Q9, ruling R9). The example address https://your-site.atlassian.net is not
+// part of the label: Field has no placeholder member, and the form already
+// shows "https://" in an empty url field.
+const (
+	atlassianSiteLabel  = "Site address"
+	atlassianEmailLabel = "Email"
+	atlassianValueLabel = "API token"
+)
+
 // catalog is in tile order.
 //
 // Docs checked per template:
@@ -90,6 +101,12 @@ var (
 //   - API hosts api.pagerduty.com / api.eu.pagerduty.com:
 //     https://support.pagerduty.com/docs/service-regions
 //
+// atlassian (Atlassian Cloud, one API token for Jira and Confluence on the same
+// site; Server and Data Center installs use "other")
+//   - JIRA_URL, JIRA_USERNAME, JIRA_API_TOKEN, CONFLUENCE_URL (the site plus
+//     /wiki), CONFLUENCE_USERNAME, CONFLUENCE_API_TOKEN: read by mcp-atlassian
+//     0.23.1, measured in Library 1a Task 0 (design section 12 item 5b)
+//
 // github-pat
 //   - GH_TOKEN (applies to github.com): https://cli.github.com/manual/gh_help_environment
 //     api.github.com is the REST host, github.com the git host.
@@ -105,6 +122,11 @@ var catalog = []Template{
 		Fields: []Field{{Key: "site", Label: "Site", Kind: "select", Options: datadogSites}}},
 	{ID: "pagerduty", Provider: "pagerduty", Label: "PagerDuty", Group: "tokens", Values: []string{"User API token"},
 		Fields: []Field{{Key: "region", Label: "Service region", Kind: "select", Options: pagerdutyRegions}}},
+	{ID: "atlassian", Provider: "atlassian", Label: "Atlassian", Group: "tokens", Values: []string{atlassianValueLabel},
+		Fields: []Field{
+			{Key: "url", Label: atlassianSiteLabel, Kind: "url"},
+			{Key: "email", Label: atlassianEmailLabel, Kind: "text"},
+		}},
 	{ID: "github-pat", Provider: "github", Label: "GitHub personal access token", Group: "github", Values: []string{"Personal access token"}},
 	{ID: "other", Provider: "other", Label: "Other", Group: "tokens", Values: []string{"Token"},
 		Fields: []Field{
@@ -174,6 +196,8 @@ func Build(id, name, label string, prod bool, fields map[string]string) ([]confi
 		out, err = buildDatadog(base, name, fields)
 	case "pagerduty":
 		out, err = buildPagerDuty(base, name, fields)
+	case "atlassian":
+		out, err = buildAtlassian(base, name, fields)
 	case "github-pat":
 		e := base
 		e.Name, e.Env = name, []string{"GH_TOKEN"}
@@ -247,6 +271,48 @@ func buildGrafana(base config.StaticToken, name string, f map[string]string) ([]
 	e.ConfigEnv = map[string]string{"GRAFANA_URL": u}
 	e.Egress = []config.TokenEgress{{Host: h, Port: port}}
 	return one(e, "Grafana"), nil
+}
+
+// buildAtlassian makes the one entry that covers Jira and Confluence on an
+// Atlassian Cloud site: the same API token is read from both variables, and the
+// Confluence address is the site plus /wiki.
+func buildAtlassian(base config.StaticToken, name string, f map[string]string) ([]config.StaticToken, error) {
+	h, port, site, err := httpsBase(f["url"])
+	if err != nil {
+		return nil, fmt.Errorf("site address: %w", err)
+	}
+	if port != 0 || site != "https://"+h {
+		return nil, errors.New("site address: use the plain address, such as https://your-site.atlassian.net")
+	}
+	email, err := singleLineEmail(f["email"])
+	if err != nil {
+		return nil, fmt.Errorf("email: %w", err)
+	}
+	e := base
+	e.Name, e.Env = name, []string{"JIRA_API_TOKEN", "CONFLUENCE_API_TOKEN"}
+	e.ConfigEnv = map[string]string{
+		"JIRA_URL": site, "JIRA_USERNAME": email,
+		"CONFLUENCE_URL": site + "/wiki", "CONFLUENCE_USERNAME": email,
+	}
+	e.Egress = []config.TokenEgress{{Host: h}}
+	return one(e, "Atlassian"), nil
+}
+
+// singleLineEmail trims s and accepts one line of at most 254 bytes with
+// exactly one "@" and no white space or control character.
+func singleLineEmail(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", errors.New("required")
+	}
+	if len(s) > 254 {
+		return "", errors.New("too long")
+	}
+	if strings.Count(s, "@") != 1 || strings.HasPrefix(s, "@") || strings.HasSuffix(s, "@") ||
+		strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "", errors.New("must be an email address on one line")
+	}
+	return s, nil
 }
 
 func buildDatadog(base config.StaticToken, name string, f map[string]string) ([]config.StaticToken, error) {

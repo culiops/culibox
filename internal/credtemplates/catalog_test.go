@@ -2,6 +2,7 @@ package credtemplates
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/culiops/culibox/internal/config"
@@ -13,6 +14,7 @@ var sample = map[string]map[string]string{
 	"grafana":    {"url": "https://acme.grafana.net"},
 	"datadog":    {"site": "datadoghq.eu"},
 	"pagerduty":  {"region": "eu"},
+	"atlassian":  {"url": "https://acme.atlassian.net", "email": "a@b.c"},
 	"github-pat": {},
 	"other":      {"provider": "acme", "env": "ACME_TOKEN, ACME_ORG", "hosts": "api.acme.example, eu.acme.example:8443"},
 }
@@ -237,6 +239,63 @@ func TestBuildRejectsBadInput(t *testing.T) {
 	for _, c := range cases {
 		if _, err := Build(c.id, "n", "", false, c.fields); err == nil {
 			t.Errorf("%s %v: no error", c.id, c.fields)
+		}
+	}
+}
+
+func TestAtlassianBuilds(t *testing.T) {
+	got, err := Build("atlassian", "atl", "", false, map[string]string{"url": "https://Acme.Atlassian.net/", "email": " a@b.c "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d entries", len(got))
+	}
+	e := got[0]
+	if e.Provider != "atlassian" || e.Template != "atlassian" || e.Name != "atl" || e.Label != "Atlassian" {
+		t.Errorf("identity: %+v", e)
+	}
+	if !slices.Equal(e.Env, []string{"JIRA_API_TOKEN", "CONFLUENCE_API_TOKEN"}) {
+		t.Errorf("env: %v", e.Env)
+	}
+	want := map[string]string{
+		"JIRA_URL": "https://acme.atlassian.net", "JIRA_USERNAME": "a@b.c",
+		"CONFLUENCE_URL": "https://acme.atlassian.net/wiki", "CONFLUENCE_USERNAME": "a@b.c",
+	}
+	if len(e.ConfigEnv) != len(want) {
+		t.Errorf("config_env: %v", e.ConfigEnv)
+	}
+	for k, v := range want {
+		if e.ConfigEnv[k] != v {
+			t.Errorf("config_env[%s] = %q, want %q", k, e.ConfigEnv[k], v)
+		}
+	}
+	if len(e.Egress) != 1 || e.Egress[0].Host != "acme.atlassian.net" || e.Egress[0].Port != 0 {
+		t.Errorf("egress: %+v", e.Egress)
+	}
+}
+
+func TestAtlassianRejectsBadInput(t *testing.T) {
+	ok := "https://acme.atlassian.net"
+	long := strings.Repeat("a", 251) + "@b.c"
+	for name, f := range map[string]map[string]string{
+		"http":         {"url": "http://acme.atlassian.net", "email": "a@b.c"},
+		"empty url":    {"url": "", "email": "a@b.c"},
+		"path":         {"url": ok + "/wiki", "email": "a@b.c"},
+		"user info":    {"url": "https://u:p@acme.atlassian.net", "email": "a@b.c"},
+		"port":         {"url": ok + ":8443", "email": "a@b.c"},
+		"query":        {"url": ok + "/?x=1", "email": "a@b.c"},
+		"ip":           {"url": "https://10.0.0.5", "email": "a@b.c"},
+		"empty email":  {"url": ok, "email": ""},
+		"blank email":  {"url": ok, "email": "   "},
+		"newline":      {"url": ok, "email": "a@b.c\nx@y.z"},
+		"no at":        {"url": ok, "email": "abc"},
+		"two at":       {"url": ok, "email": "a@b@c"},
+		"too long":     {"url": ok, "email": long},
+		"missing keys": {},
+	} {
+		if _, err := Build("atlassian", "atl", "", false, f); err == nil {
+			t.Errorf("%s: no error", name)
 		}
 	}
 }
