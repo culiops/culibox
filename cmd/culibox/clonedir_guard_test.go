@@ -38,6 +38,7 @@ var removeAllSites = map[string]int{
 	"internal/selfupgrade/installfiles.go": 1, // a stale upgrade work dir beside the binary: exact .<binary>-upgrade- prefix, Lstat a real directory (never a link), older than 24 h
 	"internal/library/store.go":            1, // library version folders under <data>/library (versions/<kind>/<name>), through an os.Root on it, from a validated entry name, never a clone dir
 	"internal/library/gitfetch.go":         1, // a skill fetch's own folders (fetch-*, found-*), each made by os.MkdirTemp in this call under <data>/library/tmp and removed through an os.Root on that folder by its base name, never a clone dir
+	"internal/library/service.go":          1, // a staged check's folder (staging/<32 hex id>) or the fetch's own found-* folder, both under <data>/library, removed through an os.Root on it by a path built from a generated id or from a folder that must lie inside <data>/library (never versions/ or staging/ itself); never a clone dir
 }
 
 func TestNothingRemovesACloneDir(t *testing.T) {
