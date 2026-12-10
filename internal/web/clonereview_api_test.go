@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/clone"
 )
@@ -20,6 +21,8 @@ type fakeCloneReview struct {
 	reviews []CloneReviewSel
 	files   []CloneReviewSel
 	paths   []string
+	changes CloneReviewChanges
+	asked   []CloneReviewSel
 }
 
 func (f *fakeCloneReview) Review(_ context.Context, sel CloneReviewSel) (CloneReviewView, error) {
@@ -35,6 +38,13 @@ func (f *fakeCloneReview) File(_ context.Context, sel CloneReviewSel, path strin
 	f.files = append(f.files, sel)
 	f.paths = append(f.paths, path)
 	return f.file, f.err
+}
+
+func (f *fakeCloneReview) Changes(_ context.Context, sel CloneReviewSel) (CloneReviewChanges, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, sel)
+	return f.changes, f.err
 }
 
 func cloneReviewSrv(svc CloneReviewService) *Server {
@@ -61,7 +71,7 @@ func crGet(s *Server, route string, query string) (int, string) {
 func TestCloneReviewNeedsTheBrowserSession(t *testing.T) {
 	f := &fakeCloneReview{}
 	s := cloneReviewSrv(f)
-	for _, route := range []string{"/api/clone-review", "/api/clone-review/file"} {
+	for _, route := range []string{"/api/clone-review", "/api/clone-review/file", "/api/clone-review/changes"} {
 		p := route + "?" + q("profile", "cl", "branch", "b", "path", "x")
 		if w := do(s.handleCloneReview, storeReq("GET", p, "", "", credBearer)); w.Code != 403 {
 			t.Fatalf("%s bearer: %d %s", route, w.Code, w.Body)
@@ -73,7 +83,7 @@ func TestCloneReviewNeedsTheBrowserSession(t *testing.T) {
 			t.Fatalf("%s POST: %d allow %q", route, w.Code, w.Header().Get("Allow"))
 		}
 	}
-	if len(f.reviews)+len(f.files) != 0 {
+	if len(f.reviews)+len(f.files)+len(f.asked) != 0 {
 		t.Fatalf("a refused request reached the service: %v %v", f.reviews, f.files)
 	}
 	if code, _ := crGet(cloneReviewSrv(nil), "/api/clone-review", q("profile", "cl", "branch", "b")); code != 404 {
@@ -272,4 +282,105 @@ func TestCloneReviewViewEditedRowsNeverNull(t *testing.T) {
 	if strings.Contains(body, `"edited"`) {
 		t.Fatalf("edited present with none read: %s", body)
 	}
+}
+
+// The changes route answers the shape the page reads: both lists are [] on the
+// wire, never null; a path and a subject go out as the service gave them; the
+// selection is the sibling route's (profile and branch, or a record).
+func TestCloneReviewChangesShape(t *testing.T) {
+	f := &fakeCloneReview{changes: CloneReviewChanges{Base: "main"}}
+	s := cloneReviewSrv(f)
+	code, body := crGet(s, "/api/clone-review/changes", q("profile", "cl", "branch", "b"))
+	if code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if want := `{"base":"main","commits":[],"commits_cut":false,"files":[],"files_cut":false}`; strings.TrimSpace(body) != want {
+		t.Fatalf("empty shape: %s, want %s", body, want)
+	}
+	if len(f.asked) != 1 || f.asked[0] != (CloneReviewSel{Profile: "cl", Branch: "b"}) {
+		t.Fatalf("selection = %+v", f.asked)
+	}
+	if len(f.reviews)+len(f.files) != 0 {
+		t.Fatalf("the changes route called another read: %v %v", f.reviews, f.files)
+	}
+	f.changes = CloneReviewChanges{Base: "master",
+		Commits:    []CloneChangeCommit{{ID: "abc", Subject: "<img src=x onerror=alert(1)>"}},
+		CommitsCut: true,
+		Files:      []CloneChangeFile{{Path: "a b/<x>.go", Status: "M"}},
+		FilesCut:   true}
+	_, body = crGet(s, "/api/clone-review/changes", q("record", "r1"))
+	var got CloneReviewChanges
+	if err := json.Unmarshal([]byte(body), &got); err != nil || got.Base != "master" || !got.CommitsCut || !got.FilesCut ||
+		len(got.Commits) != 1 || got.Commits[0].Subject != "<img src=x onerror=alert(1)>" ||
+		len(got.Files) != 1 || got.Files[0] != (CloneChangeFile{Path: "a b/<x>.go", Status: "M"}) {
+		t.Fatalf("answer: %s (%v)", body, err)
+	}
+	if got := f.asked[len(f.asked)-1]; got != (CloneReviewSel{Record: "r1"}) {
+		t.Fatalf("selection = %+v", got)
+	}
+}
+
+func TestCloneReviewChangesErrors(t *testing.T) {
+	f := &fakeCloneReview{}
+	s := cloneReviewSrv(f)
+	for name, query := range map[string]string{
+		"nothing":      "",
+		"profile only": q("profile", "cl"),
+		"both forms":   q("record", "r", "profile", "cl", "branch", "b"),
+		"repeated":     q("profile", "cl", "branch", "b") + "&branch=c",
+		"long":         q("profile", "cl", "branch", strings.Repeat("a", 513)),
+	} {
+		if code, body := crGet(s, "/api/clone-review/changes", query); code != 400 {
+			t.Errorf("%s: %d %s, want 400", name, code, body)
+		}
+	}
+	if code, _ := crGet(s, "/api/clone-review/changes", q("profile", "nope", "branch", "b")); code != 404 {
+		t.Errorf("unknown profile: %d, want 404", code)
+	}
+	if len(f.asked) != 0 {
+		t.Fatalf("a bad selection reached the service: %v", f.asked)
+	}
+	if code, _ := crGet(cloneReviewSrv(nil), "/api/clone-review/changes", q("profile", "cl", "branch", "b")); code != 404 {
+		t.Errorf("no service: %d, want 404", code)
+	}
+	for err, want := range map[error]int{
+		ErrCloneReviewNotFound:                   404,
+		ErrCloneReviewBadInput:                   400,
+		ErrCameHomeNotClone:                      409,
+		&CameHomeUnavailable{Reason: "no git"}:   503,
+		errors.New("secret path /home/x failed"): 500,
+	} {
+		f.err = err
+		code, body := crGet(s, "/api/clone-review/changes", q("profile", "cl", "branch", "b"))
+		if code != want {
+			t.Errorf("%v: %d %s, want %d", err, code, body, want)
+		}
+		if want == 500 && strings.Contains(body, "/home/x") {
+			t.Errorf("an internal error text reached the client: %s", body)
+		}
+	}
+}
+
+// The changes read is bounded by the same 30 s as its siblings.
+func TestCloneReviewChangesHasATimeout(t *testing.T) {
+	var dl time.Time
+	var ok bool
+	f := &deadlineCloneReview{fakeCloneReview: &fakeCloneReview{}, seen: func(ctx context.Context) { dl, ok = ctx.Deadline() }}
+	start := time.Now()
+	if code, body := crGet(cloneReviewSrv(f), "/api/clone-review/changes", q("profile", "cl", "branch", "b")); code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if !ok || dl.Sub(start) > cloneReviewTimeout+time.Second || dl.Sub(start) < cloneReviewTimeout-time.Second {
+		t.Errorf("deadline %v (set %v), want about %v out", dl.Sub(start), ok, cloneReviewTimeout)
+	}
+}
+
+type deadlineCloneReview struct {
+	*fakeCloneReview
+	seen func(context.Context)
+}
+
+func (d *deadlineCloneReview) Changes(ctx context.Context, sel CloneReviewSel) (CloneReviewChanges, error) {
+	d.seen(ctx)
+	return d.fakeCloneReview.Changes(ctx, sel)
 }
