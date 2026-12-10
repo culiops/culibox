@@ -49,21 +49,7 @@ var shipped = []Entry{
 func Shipped() []Entry {
 	out := make([]Entry, len(shipped))
 	for i, e := range shipped {
-		e.Source.Args = append([]string(nil), e.Source.Args...)
-		if e.Source.Follows != nil {
-			f := *e.Source.Follows
-			e.Source.Follows = &f
-		}
-		e.Needs.Hosts = append([]string(nil), e.Needs.Hosts...)
-		if e.Needs.Vars != nil {
-			vars := make([]VarMap, len(e.Needs.Vars))
-			for j, v := range e.Needs.Vars {
-				v.From = append([]string(nil), v.From...)
-				vars[j] = v
-			}
-			e.Needs.Vars = vars
-		}
-		out[i] = e
+		out[i] = e.clone()
 	}
 	return out
 }

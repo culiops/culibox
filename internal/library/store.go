@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/culiops/culibox/internal/datacompat"
@@ -63,9 +65,11 @@ func (e newerError) Is(target error) bool { return target == ErrNewerFile }
 // "deleted"), the entry and the actor. A failed row aborts the write.
 type AuditFunc func(action string, e Entry, actor string) error
 
+// fileFormat keeps each row as raw JSON so a row this build leaves out is
+// written back exactly as it was read.
 type fileFormat struct {
-	Version int     `json:"version"`
-	Entries []Entry `json:"entries"`
+	Version int               `json:"version"`
+	Entries []json.RawMessage `json:"entries"`
 }
 
 // Store is the host-side Library under <data>/library. Shipped entries come
@@ -79,7 +83,9 @@ type Store struct {
 	audit        AuditFunc
 	now          func() time.Time
 	imageServers func() []string
-	added        []Entry // sorted by kind, then name
+	added        []Entry           // sorted by kind, then name
+	kept         []json.RawMessage // rows left out of added, written back untouched
+	leftOut      []string
 	loadErr      error
 }
 
@@ -107,7 +113,7 @@ func Open(dataDir string, audit AuditFunc, now func() time.Time) (*Store, error)
 		return nil, err
 	}
 	defer root.Close()
-	s.added, s.loadErr = s.load(root)
+	s.added, s.kept, s.leftOut, s.loadErr = s.load(root)
 	return s, nil
 }
 
@@ -126,54 +132,74 @@ func (s *Store) LoadErr() error {
 	return s.loadErr
 }
 
-func (s *Store) load(root *os.Root) ([]Entry, error) {
+// LeftOut says, one line each, which rows of library.json this build did not
+// load and why. They stay in the file.
+func (s *Store) LeftOut() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.leftOut)
+}
+
+func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, leftOut []string, err error) {
 	file := filepath.Join(s.dir, FileName)
 	f, err := root.Open(FileName)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil, nil
 		}
-		return nil, fmt.Errorf("%w: %s: %v", ErrCorrupt, file, err)
+		return nil, nil, nil, fmt.Errorf("%w: %s: %v", ErrCorrupt, file, err)
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil || len(b) > maxFileBytes {
-		return nil, fmt.Errorf("%w: %s: unreadable or too large", ErrCorrupt, file)
+		return nil, nil, nil, fmt.Errorf("%w: %s: unreadable or too large", ErrCorrupt, file)
 	}
 	// Probe the version before the typed decode: a newer CuliBox may have
 	// changed the other fields' types, and that must read as "newer".
 	var probe struct{ Version int }
 	if json.Unmarshal(b, &probe) == nil && probe.Version > FormatVersion {
-		return nil, newerError{datacompat.Newer(file, fmt.Sprintf("version %d, this build understands %d", probe.Version, FormatVersion))}
+		return nil, nil, nil, newerError{datacompat.Newer(file, fmt.Sprintf("version %d, this build understands %d", probe.Version, FormatVersion))}
 	}
 	corrupt := func(why string) error { return fmt.Errorf("%w: %s: %s", ErrCorrupt, file, why) }
 	var ff fileFormat
 	if err := json.Unmarshal(b, &ff); err != nil {
-		return nil, corrupt(err.Error())
+		return nil, nil, nil, corrupt(err.Error())
 	}
 	if ff.Version != FormatVersion {
-		return nil, corrupt(fmt.Sprintf("unknown version %d", ff.Version))
+		return nil, nil, nil, corrupt(fmt.Sprintf("unknown version %d", ff.Version))
 	}
 	seen := map[[2]string]bool{}
 	perKind := map[Kind]int{}
-	for _, e := range ff.Entries {
+	for _, raw := range ff.Entries {
+		var e Entry
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return nil, nil, nil, corrupt(err.Error())
+		}
 		if err := e.Validate(); err != nil {
-			return nil, corrupt(err.Error())
+			return nil, nil, nil, corrupt(err.Error())
 		}
 		if e.Origin != OriginAdded {
-			return nil, corrupt(fmt.Sprintf("%s %q is not an added entry", e.Kind, e.Name))
+			return nil, nil, nil, corrupt(fmt.Sprintf("%s %q is not an added entry", e.Kind, e.Name))
+		}
+		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) {
+			// A later CuliBox started to use this name. The row is not loaded
+			// and not dropped: it stays in the file for the user to sort out.
+			kept = append(kept, raw)
+			leftOut = append(leftOut, e.Name+" is now a name CuliBox uses")
+			continue
 		}
 		k := [2]string{string(e.Kind), e.Name}
-		if seen[k] || (e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name)) {
-			return nil, corrupt(fmt.Sprintf("%s %q is listed twice or is reserved", e.Kind, e.Name))
+		if seen[k] {
+			return nil, nil, nil, corrupt(fmt.Sprintf("%s %q is listed twice", e.Kind, e.Name))
 		}
 		seen[k] = true
 		if perKind[e.Kind]++; perKind[e.Kind] > MaxPerKind {
-			return nil, corrupt("too many " + string(e.Kind) + " entries")
+			return nil, nil, nil, corrupt("too many " + string(e.Kind) + " entries")
 		}
+		entries = append(entries, e)
 	}
-	sortEntries(ff.Entries)
-	return ff.Entries, nil
+	sortEntries(entries)
+	return entries, kept, leftOut, nil
 }
 
 func sortEntries(es []Entry) {
@@ -297,8 +323,17 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 	if n >= MaxPerKind {
 		return fmt.Errorf("%w: %s (limit %d)", ErrTooMany, e.Kind, MaxPerKind)
 	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var stagedRel string
 	if e.Kind == KindSkill {
-		if err := checkStaged(filesDir); err != nil {
+		if stagedRel, err = s.stagedRel(filesDir); err != nil {
+			return err
+		}
+		if err := checkStaged(root, stagedRel); err != nil {
 			return err
 		}
 	}
@@ -308,14 +343,9 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return err
 		}
 	}
-	root, err := os.OpenRoot(s.dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
 	var undo func()
 	if e.Kind == KindSkill {
-		if undo, err = s.placeSkill(root, e, filesDir); err != nil {
+		if undo, err = s.placeSkill(root, e, stagedRel); err != nil {
 			return err
 		}
 	}
@@ -439,38 +469,90 @@ func removeVersions(root *os.Root, k Kind, name string) error {
 	if _, err := realDirs(root, path.Dir(rel)); err != nil {
 		return err
 	}
+	return removeRel(root, rel)
+}
+
+// removeRel is the one deletion of the store: rel and everything below it,
+// inside the Root. A link at rel is removed as a link and never followed.
+func removeRel(root *os.Root, rel string) error {
 	if err := root.RemoveAll(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
 }
 
-// checkStaged refuses a staged folder that is not a real folder or holds
-// anything but real folders and regular files. It reads only.
-func checkStaged(dir string) error {
-	st, err := os.Lstat(dir)
+// stagedRel is where filesDir is under <data>/library, as a slash path. A
+// staged folder must be inside the Library folder (Task 10 stages under
+// staging/, the fetch under tmp/), so that every step below goes through the
+// Root; one outside it, or inside versions/, is refused with nothing touched.
+func (s *Store) stagedRel(filesDir string) (string, error) {
+	abs, err := filepath.Abs(filesDir)
 	if err != nil {
-		return fmt.Errorf("library: staged folder: %w", err)
+		return "", err
 	}
-	if st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
-		return errors.New("library: the staged files are not a real folder")
+	rel, err := filepath.Rel(s.dir, abs)
+	if err != nil || filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("library: the staged files must be inside %s", s.dir)
 	}
-	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if t := d.Type(); !t.IsRegular() && !t.IsDir() {
+	rel = filepath.ToSlash(rel)
+	if top := splitPath(rel)[0]; top == "versions" || top == FileName {
+		return "", fmt.Errorf("library: the staged files cannot be inside %s", top)
+	}
+	return rel, nil
+}
+
+// checkStaged refuses a staged folder that is not a real folder, or that holds
+// anything but real folders and regular files with one link each (a symlink, a
+// hard link, a device, a pipe). It reads only, through the Root, and opens
+// nothing but folders.
+func checkStaged(root *os.Root, rel string) error {
+	ok, err := realDirs(root, rel)
+	if err != nil {
+		return fmt.Errorf("library: the staged files: %w", err)
+	}
+	if !ok {
+		return errors.New("library: the staged files are not there")
+	}
+	return checkStagedDir(root, rel)
+}
+
+func checkStagedDir(root *os.Root, rel string) error {
+	d, err := root.Open(rel)
+	if err != nil {
+		return err
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return err
+	}
+	for _, ent := range ents {
+		p := path.Join(rel, ent.Name())
+		switch t := ent.Type(); {
+		case t.IsDir():
+			if err := checkStagedDir(root, p); err != nil {
+				return err
+			}
+		case t.IsRegular():
+			st, err := root.Lstat(p)
+			if err != nil {
+				return err
+			}
+			if sys, ok := st.Sys().(*syscall.Stat_t); ok && uint64(sys.Nlink) > 1 {
+				return fmt.Errorf("library: the staged files hold a hard link: %s", p)
+			}
+		default:
 			return fmt.Errorf("library: the staged files hold something that is not a file or folder: %s", p)
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // placeSkill moves the staged folder to versions/skill/<name>/<commit>/files,
 // sets the modes, and writes inventory.json. The folder of this name can only
 // be an orphan (the entry did not exist), so it is cleared first. undo puts
 // the staged folder back and clears what was made.
-func (s *Store) placeSkill(root *os.Root, e Entry, filesDir string) (undo func(), err error) {
+func (s *Store) placeSkill(root *os.Root, e Entry, stagedRel string) (undo func(), err error) {
 	if err := removeVersions(root, KindSkill, e.Name); err != nil {
 		return nil, err
 	}
@@ -488,11 +570,11 @@ func (s *Store) placeSkill(root *os.Root, e Entry, filesDir string) (undo func()
 	moved := false
 	undo = func() {
 		if moved {
-			_ = os.Rename(filepath.Join(s.dir, filepath.FromSlash(rel), "files"), filesDir)
+			_ = root.Rename(path.Join(rel, "files"), stagedRel)
 		}
 		_ = removeVersions(root, KindSkill, e.Name)
 	}
-	if err := os.Rename(filesDir, filepath.Join(s.dir, filepath.FromSlash(rel), "files")); err != nil {
+	if err := root.Rename(stagedRel, path.Join(rel, "files")); err != nil {
 		undo()
 		return nil, fmt.Errorf("library: moving the staged files in: %w", err)
 	}
@@ -558,7 +640,16 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if entries == nil {
 		entries = []Entry{}
 	}
-	b, err := json.Marshal(fileFormat{Version: FormatVersion, Entries: entries})
+	rows := make([]json.RawMessage, 0, len(entries)+len(s.kept))
+	for _, e := range entries {
+		b, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, b)
+	}
+	rows = append(rows, s.kept...)
+	b, err := json.Marshal(fileFormat{Version: FormatVersion, Entries: rows})
 	if err != nil {
 		return err
 	}
@@ -636,4 +727,79 @@ func (v Version) clone() Version {
 		v.Inventory = &inv
 	}
 	return v
+}
+
+// SweepVersions removes version folders no loaded entry references: a
+// versions/<kind>/<name> of no entry, a commit folder that is neither the
+// entry's current nor its previous version, and a link or file where a folder
+// belongs (removed as itself, never followed). It is cleanup after a failed
+// removal and is not audited. It refuses to run when library.json was not
+// loaded, since then nothing says what is live. Kind folders this build does
+// not know are left alone.
+func (s *Store) SweepVersions() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return s.loadErr
+	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if ok, err := realDirs(root, "versions"); err != nil || !ok {
+		return err
+	}
+	live := map[[2]string][]string{}
+	for _, e := range s.added {
+		commits := []string{e.Version.Commit}
+		if e.Previous != nil {
+			commits = append(commits, e.Previous.Commit)
+		}
+		live[[2]string{string(e.Kind), e.Name}] = commits
+	}
+	var errs []error
+	list := func(rel string) []fs.DirEntry {
+		d, err := root.Open(rel)
+		if err != nil {
+			errs = append(errs, err)
+			return nil
+		}
+		defer d.Close()
+		ents, err := d.ReadDir(-1)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		return ents
+	}
+	remove := func(rel string) {
+		if err := removeRel(root, rel); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, kd := range list("versions") {
+		k := Kind(kd.Name())
+		if !k.Known() {
+			continue
+		}
+		kRel := path.Join("versions", kd.Name())
+		if !kd.IsDir() {
+			remove(kRel)
+			continue
+		}
+		for _, nd := range list(kRel) {
+			nRel := path.Join(kRel, nd.Name())
+			commits, isLive := live[[2]string{kd.Name(), nd.Name()}]
+			if !isLive || !nd.IsDir() {
+				remove(nRel)
+				continue
+			}
+			for _, cd := range list(nRel) {
+				if !cd.IsDir() || !slices.Contains(commits, cd.Name()) {
+					remove(path.Join(nRel, cd.Name()))
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
 }

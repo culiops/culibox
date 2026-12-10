@@ -60,10 +60,14 @@ func mcpEntry(name string) Entry {
 	}
 }
 
-// stage makes a staged folder under the data dir, outside <data>/library.
+// stage makes a staged folder under <data>/library/staging, where Task 10 stages.
 func (ts testStore) stage(t *testing.T, id string) string {
 	t.Helper()
-	dir := filepath.Join(ts.data, "staging", id)
+	return ts.stageIn(t, filepath.Join(ts.data, DirName, "staging", id))
+}
+
+func (ts testStore) stageIn(t *testing.T, dir string) string {
+	t.Helper()
 	for p, mode := range map[string]os.FileMode{"SKILL.md": 0o644, "scripts/a.sh": 0o755} {
 		full := filepath.Join(dir, p)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -389,7 +393,6 @@ func TestStoreDamagedFileIsNeverRewritten(t *testing.T) {
 		"version zero":  `{"entries":[]}`,
 		"shipped row":   `{"version":1,"entries":[{"name":"x","kind":"mcp","origin":"shipped","source":{"type":"image"}}]}`,
 		"duplicate row": `{"version":1,"entries":[{"name":"x","kind":"mcp","origin":"added","source":{"type":"url","url":"https://a.example.com"}},{"name":"x","kind":"mcp","origin":"added","source":{"type":"url","url":"https://b.example.com"}}]}`,
-		"reserved name": `{"version":1,"entries":[{"name":"grafana","kind":"mcp","origin":"added","source":{"type":"url","url":"https://a.example.com"}}]}`,
 	} {
 		if err := os.WriteFile(filepath.Join(lib, FileName), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -542,5 +545,225 @@ func TestStoreOrphanVersionsAreClearedOnAdd(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "old")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("an orphan file survived: %v", err)
+	}
+}
+
+func TestStoreRefusesStagedOutsideTheLibrary(t *testing.T) {
+	ts := newTestStore(t)
+	for name, dir := range map[string]string{
+		"outside the library": ts.stageIn(t, filepath.Join(ts.data, "staging", "o")),
+		"the library itself":  filepath.Join(ts.data, DirName),
+		"above the library":   ts.data,
+		"in versions":         ts.stageIn(t, filepath.Join(ts.data, DirName, "versions", "skill", "s")),
+		"a relative escape":   filepath.Join(ts.data, DirName, "staging", "..", "..", "staging", "o"),
+	} {
+		if err := ts.Add(skillEntry("s", 'a'), dir, "a"); err == nil {
+			t.Errorf("%s: Add succeeded", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(ts.data, "staging", "o", "SKILL.md")); err != nil {
+		t.Errorf("the outside folder was touched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ts.data, DirName, "versions", "skill", "s", "SKILL.md")); err != nil {
+		t.Errorf("the versions folder was touched: %v", err)
+	}
+	if len(*ts.rows) != 0 || len(ts.List()) != 4 {
+		t.Errorf("a refused add changed state: %v", *ts.rows)
+	}
+	// A symlinked folder inside the library is refused as well.
+	real := ts.stageIn(t, filepath.Join(ts.data, "real"))
+	if err := os.Symlink(real, filepath.Join(ts.data, DirName, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Add(skillEntry("s", 'a'), filepath.Join(ts.data, DirName, "link"), "a"); err == nil {
+		t.Error("a symlinked staged folder was accepted")
+	}
+}
+
+func TestStoreRefusesHardLinksInStagedFiles(t *testing.T) {
+	ts := newTestStore(t)
+	dir := ts.stage(t, "h")
+	if err := os.Link(filepath.Join(dir, "SKILL.md"), filepath.Join(dir, "scripts", "copy.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Add(skillEntry("s", 'a'), dir, "a"); err == nil || !strings.Contains(err.Error(), "hard link") {
+		t.Errorf("Add = %v, want a hard link refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "scripts", "copy.md")); err != nil {
+		t.Errorf("staged folder was touched: %v", err)
+	}
+	if len(*ts.rows) != 0 {
+		t.Errorf("audit rows: %v", *ts.rows)
+	}
+	// A link made outside the staged folder counts too.
+	dir2 := ts.stage(t, "h2")
+	if err := os.Link(filepath.Join(dir2, "SKILL.md"), filepath.Join(ts.data, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Add(skillEntry("s", 'a'), dir2, "a"); err == nil {
+		t.Error("a file linked from outside was accepted")
+	}
+}
+
+func TestStoreLeavesOutAReservedRowAndKeepsItInTheFile(t *testing.T) {
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	row := `{"name":"grafana","kind":"mcp","origin":"added","source":{"type":"url","url":"https://a.example.com"},"future_field":7}`
+	body := `{"version":1,"entries":[` + row + `,{"name":"docs-kb","kind":"mcp","origin":"added","source":{"type":"url","url":"https://d.example.com"}}]}`
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.LoadErr() != nil {
+		t.Fatalf("LoadErr = %v", s.LoadErr())
+	}
+	if got := s.LeftOut(); !reflect.DeepEqual(got, []string{"grafana is now a name CuliBox uses"}) {
+		t.Errorf("LeftOut = %v", got)
+	}
+	// The shipped grafana is the one listed, and docs-kb loaded.
+	var added []string
+	for _, e := range s.List() {
+		if e.Origin == OriginAdded {
+			added = append(added, e.Name)
+		}
+	}
+	if !reflect.DeepEqual(added, []string{"docs-kb"}) {
+		t.Errorf("added = %v", added)
+	}
+	if g, _ := s.Get(KindMCP, "grafana"); g.Origin != OriginShipped {
+		t.Errorf("grafana = %+v", g)
+	}
+	// Writes work, and the row is still in the file, byte for byte.
+	if err := s.Add(mcpEntry("other-kb"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove(KindMCP, "docs-kb", "a"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(lib, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), row) {
+		t.Errorf("the left-out row was dropped or changed: %s", b)
+	}
+	s2, err := Open(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s2.Get(KindMCP, "other-kb"); !ok || len(s2.LeftOut()) != 1 {
+		t.Errorf("reopened: LeftOut %v", s2.LeftOut())
+	}
+	// The same name twice is still damage.
+	dup := `{"version":1,"entries":[` + row + `,` + row + `,{"name":"x","kind":"mcp","origin":"added","source":{"type":"url","url":"https://a.example.com"}},{"name":"x","kind":"mcp","origin":"added","source":{"type":"url","url":"https://b.example.com"}}]}`
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(dup), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s3, _ := Open(data, nil, nil); !errors.Is(s3.LoadErr(), ErrCorrupt) {
+		t.Errorf("duplicate x: LoadErr = %v", s3.LoadErr())
+	}
+}
+
+func TestStoreSweepVersions(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.SweepVersions(); err != nil {
+		t.Fatalf("sweep with no versions folder: %v", err)
+	}
+	if err := ts.Add(skillEntry("live", 'a'), ts.stage(t, "a"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	vk := filepath.Join(ts.data, DirName, "versions", "skill")
+	mk := func(parts ...string) string {
+		p := filepath.Join(append([]string{vk}, parts...)...)
+		if err := os.MkdirAll(filepath.Join(p, "files"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	orphanName := mk("gone", commitOf('a'))
+	staleCommit := mk("live", commitOf('b'))
+	mcpDir := filepath.Join(ts.data, DirName, "versions", "mcp", "kb")
+	if err := os.MkdirAll(mcpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unknownKind := filepath.Join(ts.data, DirName, "versions", "plugin", "p")
+	if err := os.MkdirAll(unknownKind, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "keep"), []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(vk, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(vk, "live", commitOf('c'))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vk, "stray-file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ts.SweepVersions(); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{orphanName, filepath.Dir(orphanName), staleCommit, mcpDir,
+		filepath.Join(vk, "linked"), filepath.Join(vk, "live", commitOf('c')), filepath.Join(vk, "stray-file")} {
+		if _, err := os.Lstat(gone); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s survived the sweep: %v", gone, err)
+		}
+	}
+	if _, err := ts.VersionDir(KindSkill, "live", commitOf('a')); err != nil {
+		t.Errorf("the live version was swept: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
+		t.Errorf("the sweep followed a symlink: %v", err)
+	}
+	if _, err := os.Stat(unknownKind); err != nil {
+		t.Errorf("an unknown kind folder was swept: %v", err)
+	}
+	if got := len(*ts.rows); got != 1 {
+		t.Errorf("the sweep wrote an audit row: %v", *ts.rows)
+	}
+
+	// A versions folder that is a link is refused, and followed nowhere.
+	if err := os.RemoveAll(filepath.Join(ts.data, DirName, "versions")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(ts.data, DirName, "versions")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.SweepVersions(); err == nil {
+		t.Error("the sweep accepted a symlinked versions folder")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
+		t.Errorf("the sweep followed the versions link: %v", err)
+	}
+}
+
+func TestStoreSweepRefusesWhenTheFileIsNotLoaded(t *testing.T) {
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(filepath.Join(lib, "versions", "skill", "x", commitOf('a'), "files"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SweepVersions(); !errors.Is(err, ErrNewerFile) {
+		t.Errorf("SweepVersions = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(lib, "versions", "skill", "x", commitOf('a'))); err != nil {
+		t.Errorf("a version was swept without a loaded list: %v", err)
 	}
 }
