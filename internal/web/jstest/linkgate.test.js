@@ -1053,6 +1053,17 @@ test("link answer: Open anyway on a warned link posts 'open-warned'; Cancel post
   assert.strictEqual(c.opened.length, 0);
 });
 
+test("link answer: a warned link with a port posts the bare host, never the port", async () => {
+  const p = page();
+  await p.ready();
+  user(p, {});
+  await p.open("https://docs.example.org:8443/a?token=abc", { source: "terminal" });
+  await tick();
+  assert.ok(p.asks[0].confirmLabel === "Open anyway", "the port warned the link");
+  assert.deepStrictEqual(plain(answerPosts(p).map((c) => c.body)), [{ host: "docs.example.org", answer: "open-warned" }]);
+  assert.ok(!answerPosts(p)[0].init.body.includes("8443"), answerPosts(p)[0].init.body);
+});
+
 test("link answer: a trusted host that skipped the dialog, a refused scheme and a dialog that never showed post nothing", async () => {
   const t = page({ hosts: [{ host: "docs.example.org", subdomains: false }] });
   await t.ready();

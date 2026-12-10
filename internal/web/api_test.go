@@ -1777,7 +1777,7 @@ func TestAPI_SpawnActorFromCredential(t *testing.T) {
 func TestWriteSpawnErrHostAckAndLoginAuditHaveOwnWords(t *testing.T) {
 	for _, want := range []error{session.ErrHostAckAudit, session.ErrHostLoginAudit} {
 		rec := httptest.NewRecorder()
-		writeSpawnErr(rec, nil, "p", "", fmt.Errorf("x: %w", want))
+		writeSpawnErr(rec, cookieReq(), nil, "p", "", fmt.Errorf("x: %w", want))
 		var body map[string]string
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
@@ -1897,7 +1897,7 @@ func TestSessionsListMarksSeenForBrowserOnly(t *testing.T) {
 		kind credKind
 		want int
 	}{{credCookie, 1}, {credBearer, 0}, {credNone, 0}} {
-		svc := &mockSvc{getOK: true}
+		svc := &mockSvc{list: []session.Info{{ID: "bash-1"}}}
 		a := &API{Sessions: svc}
 		r := httptest.NewRequest("GET", "/api/sessions", nil)
 		r = r.WithContext(context.WithValue(r.Context(), credKindKey, c.kind))
@@ -1905,6 +1905,9 @@ func TestSessionsListMarksSeenForBrowserOnly(t *testing.T) {
 		a.handleSessions(rec, r)
 		if rec.Code != 200 || svc.markSeenCalls != c.want {
 			t.Fatalf("cred %v: code %d, MarkSeen called %d times, want %d", c.kind, rec.Code, svc.markSeenCalls, c.want)
+		}
+		if !strings.Contains(rec.Body.String(), "bash-1") {
+			t.Fatalf("cred %v: the list was not served: %s", c.kind, rec.Body)
 		}
 	}
 }

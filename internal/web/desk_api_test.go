@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -753,6 +754,28 @@ func TestDeskCreateElsewhereWhileOursIsRefusedBeforeTheVMAndTheAudit(t *testing.
 		}
 		if _, err := os.Stat(b); !os.IsNotExist(err) {
 			t.Fatalf("%s: second folder made (%v)", name, err)
+		}
+	}
+}
+
+// deskShareReason keeps the audit refusals to their fixed sentences (the cause
+// carries a data-dir path), says the service's own words for the known refusals
+// and sends anything else to the log.
+func TestDeskShareReason(t *testing.T) {
+	cause := errors.New("audit store: disk I/O error at /data/audit.db")
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"not recorded", fmt.Errorf("%w: %v", ErrNotRecorded, cause), ErrNotRecorded.Error()},
+		{"apply not recorded", fmt.Errorf("%w: %v", ErrApplyNotRecorded, cause), ErrApplyNotRecorded.Error()},
+		{"apply running", ErrApplyRunning, ErrApplyRunning.Error() + "."},
+		{"unknown", cause, "the full error is in the CuliBox log."},
+	} {
+		got := deskShareReason(c.err)
+		if got != c.want || strings.Contains(got, "/data") {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }

@@ -194,7 +194,8 @@ type FetchRequest struct {
 	// With it set, every update that may override is a compare-and-swap on the
 	// Old it was given (update-ref --no-deref, the zero id for none), so a host
 	// change between the call and the move refuses instead of overwriting work
-	// nobody saw. Nil is the CLI: today's updates, with no record here.
+	// nobody saw. Nil records nothing and marks nothing; the CLI sets it too
+	// (CLIBeforeOverride), so its history-check overrides are recorded and marked.
 	BeforeOverride func(Override) error
 }
 

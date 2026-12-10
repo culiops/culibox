@@ -37,6 +37,24 @@ func TestHostAckWritesItsRowBeforeTheStart(t *testing.T) {
 	}
 }
 
+// A profile with bindings and nothing to drop still writes its ack: Keeps set,
+// Drops empty.
+func TestHostAckGuardrailOnly(t *testing.T) {
+	l := boundDropsLauncher([]string{"sh", "-c", "sleep 30"}, config.RuntimeBox)
+	l.drops = nil
+	h := ownLoginHarness(t, l)
+	fa := auditOf(h)
+	s, err := h.m.Spawn(hostAckSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+	got := fa.ackRecords()
+	if len(got) != 1 || !slices.Equal(got[0].Keeps, []string{"AWS", "GitHub", "token"}) || len(got[0].Drops) != 0 {
+		t.Fatalf("ack rows = %+v, want one with keeps AWS, GitHub, token and no drops", got)
+	}
+}
+
 func TestHostAckActorDefaultsToWeb(t *testing.T) {
 	h, fa := hostAckHarness(t)
 	s, err := h.m.Spawn(hostAckSpec(t))

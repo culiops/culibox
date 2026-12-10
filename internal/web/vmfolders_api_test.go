@@ -330,7 +330,7 @@ func TestVMFoldersHandlersPassTheActor(t *testing.T) {
 }
 
 // #427: a change whose audit row could not be written answers 500 with the
-// sentence, and the log (not the page) carries the cause.
+// sentence; the cause stays out of the page (the service logs it once).
 func TestVMFoldersNotRecordedIsAFixedSentence(t *testing.T) {
 	s, f := vmSrv()
 	f.addErr = fmt.Errorf("%w: audit store: disk I/O error at /data/audit.db", ErrNotRecorded)

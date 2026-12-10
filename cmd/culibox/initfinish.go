@@ -868,6 +868,7 @@ func initShareState(cfg config.Config, cfgFiles []string, dataDir, workspace, ho
 	if err != nil {
 		return "", err
 	}
+	defer svc.Close()
 	if svc.corrupt != nil {
 		return "", svc.corrupt
 	}

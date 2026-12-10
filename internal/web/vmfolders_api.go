@@ -26,8 +26,8 @@ func decodeVMBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 // decodeBodyMax is decodeVMBody with the byte cap as a parameter.
-func decodeBodyMax(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
+func decodeBodyMax(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request")
 		return false
@@ -54,10 +54,10 @@ func writeVMErr(w http.ResponseWriter, err error) {
 	case errors.As(err, &con):
 		body(http.StatusBadRequest, "rw_in_ro")
 	case errors.Is(err, ErrNotRecorded):
-		log.Printf("box VM folders: %v", err)
+		// The service logged the cause once (vmShareSvc.record).
 		writeErrCode(w, http.StatusInternalServerError, ErrNotRecorded.Error(), "not_recorded")
 	case errors.Is(err, ErrApplyNotRecorded):
-		log.Printf("box VM folders: %v", err)
+		// The service logged the cause once (vmShareSvc.record).
 		writeErrCode(w, http.StatusInternalServerError, ErrApplyNotRecorded.Error(), "not_recorded")
 	case errors.Is(err, ErrApplyRunning):
 		writeErrCode(w, http.StatusConflict, err.Error(), "apply_running")
