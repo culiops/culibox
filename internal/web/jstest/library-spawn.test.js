@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { reachRows, reachSummary, reachLeftOut } = require("../static/spawnpreview.js");
+const { mcpLineText, mcpLeftOutLines, skillLeftOutWord } = require("../static/accessmodel.js");
 
 const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
@@ -68,6 +69,84 @@ test("Host gets neither the Library row nor the summary part", () => {
   assert.strictEqual(row(reachRows(x), "library"), undefined);
   assert.strictEqual(row(reachRows(x), "mcp"), undefined);
   assert.ok(!text(reachSummary(x)).includes("library"));
+});
+
+test("reachLeftOut keeps a server's host and port: the same name and code on two hosts shows both, and a library entry is never hidden behind a same-name row", () => {
+  const two = reachLeftOut([{ name: "kb", host: "a.example.com", port: 443, code: "not_allowed" }, { name: "kb", host: "b.example.com", port: 443, code: "not_allowed" }], null);
+  assert.deepStrictEqual(two.map((r) => r.host), ["a.example.com", "b.example.com"]);
+  const ports = reachLeftOut([{ name: "kb", host: "a.example.com", port: 80, code: "port" }, { name: "kb", host: "a.example.com", port: 8080, code: "port" }], null);
+  assert.strictEqual(ports.length, 2);
+  const hidden = reachLeftOut([{ name: "kb", host: "a.example.com", code: "not_allowed" }], { left_out: [{ name: "kb", host: "b.example.com", code: "not_allowed", allowable: true }] });
+  assert.deepStrictEqual(hidden.map((r) => r.host), ["a.example.com", "b.example.com"]);
+  assert.strictEqual(reachLeftOut([{ name: "s", code: "credential", provider: "Sentry" }, { name: "s", code: "credential", provider: "Sentry" }], null).length, 1, "an identical row is one line");
+  assert.strictEqual(reachLeftOut([{ name: "s", code: "credential", provider: "Sentry" }, { name: "s", code: "credential", provider: "Other" }], null).length, 2);
+  assert.strictEqual(reachLeftOut([{ name: "s", code: "credential" }, { name: "s", code: "credential", host: "", port: 0, provider: "" }], null).length, 1, "missing is empty");
+});
+
+test("reachLeftOut: skill-kind entries are not MCP lines; a missing kind is an MCP server (an older server)", () => {
+  const lib = { left_out: [{ name: "pf", kind: "skill", code: "host_skill" }, { name: "g", kind: "mcp", code: "image" }, { name: "h", code: "image" }] };
+  assert.deepStrictEqual(reachLeftOut(null, lib).map((r) => r.name), ["g", "h"]);
+});
+
+test("R14 words: host_skill and not_in_library lines; the skill left-out word", () => {
+  assert.strictEqual(mcpLineText({ name: "pf", code: "host_skill" }), "pf \u2014 your own Claude setup has a skill with this name");
+  assert.strictEqual(mcpLineText({ name: "pf", code: "not_in_library" }), "pf \u2014 is not in the library");
+  assert.strictEqual(skillLeftOutWord(1), "1 skill left out");
+  assert.strictEqual(skillLeftOutWord(3), "3 skills left out");
+});
+
+const SKILLS_OUT = [{ name: "pre-flight", kind: "skill", code: "host_skill" }, { name: "old-one", kind: "skill", code: "not_in_library" }];
+const withSkills = (over) => input(Object.assign({ library: { mcp: ["grafana"], skills: ["terraform-review"], left_out: LIB.left_out.map((e) => Object.assign({ kind: "mcp" }, e)).concat(SKILLS_OUT) } }, over || {}));
+
+test("R14: skill-kind lines sit under the Library row, and the summary says N skills left out; the MCP row and word keep MCP lines only", () => {
+  const x = withSkills();
+  x.mcpRows = reachLeftOut(TODAY, x.library);
+  const rows = reachRows(x);
+  const lib = row(rows, "library");
+  assert.strictEqual(lib.v, "MCP grafana · Skills terraform-review");
+  assert.deepStrictEqual(lib.libLines.lines.map((l) => l.text), ["pre-flight \u2014 your own Claude setup has a skill with this name", "old-one \u2014 is not in the library"]);
+  assert.deepStrictEqual(lib.libLines.lines.map((l) => l.allow), [false, false]);
+  assert.deepStrictEqual(row(rows, "mcp").mcp.lines.map((l) => l.name), ["docs-kb", "sentry"], "no skill in the MCP row");
+  assert.strictEqual(text(reachSummary(x)), "AWS sandbox · token grafana · websites: built-in list + 1 · library: 1 MCP server, 1 skill · 2 skills left out · 2 MCP servers left out");
+  const sk = reachSummary(x).find((p) => p.t === "2 skills left out");
+  assert.strictEqual(sk.tone, "warn");
+  const one = withSkills({ library: { mcp: [], skills: [], left_out: [SKILLS_OUT[0]] } });
+  one.mcpRows = null;
+  assert.ok(text(reachSummary(one)).endsWith("1 skill left out"));
+  assert.strictEqual(row(reachRows(one), "library").v, "", "only skills left out: the row holds the lines alone");
+  assert.strictEqual(row(reachRows(one), "mcp"), undefined);
+});
+
+test("R14: a Host start gets no skill lines", () => {
+  const x = withSkills({ tier: "host" });
+  assert.strictEqual(row(reachRows(x), "library"), undefined);
+  assert.ok(!text(reachSummary(x)).includes("skill"));
+});
+
+test("a skill-kind left_out reaches the Library row through renderSpawnReach", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.renderSpawnReach();
+  replies[0].resolve({ mcp: [], skills: [], left_out: SKILLS_OUT });
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library").libLines.lines.length, 2);
+  assert.ok(partsText(p).endsWith("2 skills left out"));
+  assert.strictEqual(row(p.last().rows, "mcp"), undefined, "skill lines do not make an MCP row");
+});
+
+test("the phone (innerWidth 390) gets the same Library row and summary part as the desktop", async () => {
+  const got = [];
+  for (const width of [1280, 390]) {
+    const replies = [];
+    const p = page(replies, { window: { innerWidth: width } });
+    p.ctx.renderSpawnReach();
+    replies[0].resolve(LIB);
+    await tick();
+    got.push({ lib: row(p.last().rows, "library"), part: p.last().parts.map((x) => x.t).find((t) => /^library:/.test(t)) });
+  }
+  assert.strictEqual(got[1].lib.v, "MCP grafana \u00b7 Skills pre-flight, terraform-review");
+  assert.strictEqual(got[1].part, "library: 1 MCP server, 2 skills");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(got[1])), JSON.parse(JSON.stringify(got[0])));
 });
 
 test("reachLeftOut: today's rows then the preview's left_out, one line per server and reason; either side alone; nothing is null", () => {
@@ -221,4 +300,35 @@ test("spawnMCPReset also forgets the library answer (app.js calls only spawnMCPR
   vm.runInContext(read("spawnpanel.js").match(/^const spawnMCP = .*$/m)[0] + "\n" + src, ctx);
   vm.runInContext("spawnMCPReset()", ctx);
   assert.strictEqual(ctx.reset, true);
+});
+
+test("paintReachRows draws the Library value, then its skill lines through accMCPLines with no Allow, and the MCP row keeps its own", () => {
+  const box = new Node("div");
+  box.querySelectorAll = () => [];
+  const drawn = [];
+  const el = () => {
+    const n = new Node("x");
+    n.classList = { add() {} };
+    n.setAttribute = () => {};
+    return n;
+  };
+  const ctx = vm.createContext({
+    console, Object, Array, Set, String,
+    document: { createElement: (t) => Object.assign(el(), { tag: t }), createTextNode: (t) => Object.assign(new Node("#text"), { textContent: t }) },
+    iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"),
+    spawnPanelOn: () => false, spawnSSO: new Set(), closeDialog() {}, renderSpawnReach() {}, spawnMCP: { asked: null },
+    accMCPLines: (m, project) => { const n = new Node("div"); n.className = "mcp-lines"; drawn.push({ lines: m.lines.map((l) => l.text), project }); return n; },
+  });
+  vm.runInContext(fnSrc("spawnpanel.js", "spawnPanelEl") + "\n" + fnSrc("spawnpanel.js", "paintReachRows"), ctx);
+  const x = withSkills();
+  x.mcpRows = reachLeftOut(TODAY, x.library);
+  ctx.paintReachRows(box, reachRows(x), {});
+  const grid = box.children[0];
+  const lib = grid.children.find((r) => r.children[0].children.some((c) => c.textContent === "Library" || c.tag === "#text" && c.textContent === "Library"));
+  assert.ok(lib, "the Library row is drawn");
+  const v = lib.children[1];
+  assert.strictEqual(v.children[0].textContent, "MCP grafana · Skills terraform-review");
+  assert.strictEqual(v.children[1].className, "mcp-lines");
+  assert.deepStrictEqual(drawn.map((d) => d.lines.length), [2, 2], "the Library's two skill lines, then the MCP row's two");
+  assert.ok(drawn[0].lines[0].includes("your own Claude setup has a skill with this name"));
 });

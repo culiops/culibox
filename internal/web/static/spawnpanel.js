@@ -648,8 +648,13 @@ function paintReachRows(box, rows, opts) {
       k.append(uiIcon(glyph, { size: 14 }));
     }
     k.append(r.k);
-    const v = r.mcp ? spawnPanelEl("div", "sr-v") : value(r, "sr-v");
+    const v = r.mcp || r.libLines ? spawnPanelEl("div", "sr-v") : value(r, "sr-v");
     if (r.mcp) v.appendChild(accMCPLines(r.mcp, r.project || "", mcpAsk));
+    // R14: the Library row's value, then the skills it left out one line each in the MCP lines' style (no Allow, so no confirm).
+    if (r.libLines) {
+      if (r.v) v.appendChild(value(r, ""));
+      v.appendChild(accMCPLines(r.libLines, "", mcpAsk));
+    }
     if (r.signin) v.append(...signInNodes(r.signin));
     row.append(k, v);
     grid.append(row);

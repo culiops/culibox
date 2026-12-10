@@ -599,24 +599,30 @@ function reachMCP(x) {
 
 // reachLibrary: what the Library adds to a Box start (Task 21), as the preview /api/profiles/<name>/library answered, or null: on Host
 // nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, left_out}.
+// R14: its skill-kind left_out entries are drawn under the Library row (`lines`, accessmodel.js' mcpLeftOutLines model, never an Allow).
 function reachLibrary(x) {
   const l = x.library && typeof x.library === "object" ? x.library : null;
   if (x.tier === "host" || !l) return null;
   const names = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === "string" && n !== "") : []);
   const mcp = names(l.mcp);
   const skills = names(l.skills);
-  return mcp.length || skills.length ? { mcp, skills } : null;
+  // mcpLeftOutLines takes MCP items; a skill entry's kind is dropped so its code and name give the line.
+  const out = (Array.isArray(l.left_out) ? l.left_out : []).filter((e) => e && e.kind === "skill").map((e) => Object.assign({}, e, { kind: undefined }));
+  const lines = out.length ? spawnDep("mcpLeftOutLines", "./accessmodel.js")(out, null, "") : null;
+  return mcp.length || skills.length || lines ? { mcp, skills, lines } : null;
 }
 
 // reachLeftOut: the New session's left-out MCP rows: what the project's own preview left out today, then the library preview's
-// left_out (a credential, a token choice, an entry the image lacks), one row per server and reason. null when there are none.
+// left_out (a credential, a token choice, an entry the image lacks) when it is an MCP server (a missing kind is one: an older server;
+// skill-kind entries are the Library row's lines, reachLibrary). One row per server, reason, host, port and provider; null when none.
 function reachLeftOut(rows, library) {
   const seen = new Set();
   const out = [];
   const lib = library && Array.isArray(library.left_out) ? library.left_out : [];
   for (const r of (Array.isArray(rows) ? rows : []).concat(lib)) {
     if (!r || typeof r !== "object") continue;
-    const key = r.name + "\u0000" + r.code;
+    if (r.kind === "skill") continue;
+    const key = [r.name, r.code, r.host || "", r.port || "", r.provider || ""].join("\u0000");
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(r);
@@ -665,7 +671,11 @@ function reachSummary(o) {
     out.push({ t: "websites: built-in list" + (n ? " + " + n : "") });
   }
   const lib = reachLibrary(x);
-  if (lib) out.push({ t: spawnDep("libCount", "./librarymodel.js")(lib.mcp, lib.skills) });
+  if (lib) {
+    const added = spawnDep("libCount", "./librarymodel.js")(lib.mcp, lib.skills);
+    if (added) out.push({ t: added });
+    if (lib.lines) out.push({ t: spawnDep("skillLeftOutWord", "./accessmodel.js")(lib.lines.lines.length), tone: "warn" });
+  }
   const mcp = reachMCP(x);
   if (mcp) out.push({ t: spawnDep("mcpLeftOutWord", "./accessmodel.js")(mcp.lines.length), tone: "warn" });
   // R16: the locked store is the Store row's "needs you", last, in amber.
@@ -761,7 +771,11 @@ function reachRows(o) {
 
   // Task 21: what the Library adds to this Box start, right after Websites.
   const lib = reachLibrary(x);
-  if (lib) rows.push({ k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills) });
+  if (lib) {
+    const row = { k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills) };
+    if (lib.lines) row.libLines = lib.lines; // R14: the skills it left out, one line each under the value
+    rows.push(row);
+  }
 
   // #409: the remote MCP servers this Box start leaves out, one line each (the row is closed with the box; it does not need you).
   const mcp = reachMCP(x);
