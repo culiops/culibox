@@ -415,6 +415,7 @@ const spawnMCP = { key: "", rows: null, asked: null, retried: [], seq: 0 };
 
 // spawnMCPReset: a fresh open of the dialog forgets the last answer and the open confirm.
 function spawnMCPReset() {
+  if (typeof spawnLibReset === "function") spawnLibReset(); // the library preview (Task 21) is forgotten with it
   spawnMCP.key = "";
   spawnMCP.rows = null;
   spawnMCP.asked = null;
@@ -450,6 +451,48 @@ function spawnMCPFetch(p, account) {
       return;
     }
     spawnMCP.rows = rows;
+    renderSpawnReach();
+  })();
+  return null;
+}
+
+// The Library preview of a Box start (Task 21): what the project's Library picks add to the session and what they leave out, as
+// GET /api/profiles/<name>/library answers. The same once-per-pair read as the MCP preview above: `rows` is the reply, an object
+// {mcp, skills, left_out}, once the reply for `key` is in; a failed or malformed read leaves it null (the box keeps today's rows
+// and draws no Library row, and the dialog is never touched), `retried` holds the pairs asked again, `seq` voids stale replies.
+const spawnLib = { key: "", rows: null, retried: [], seq: 0 };
+
+// spawnLibReset: a fresh open of the dialog forgets the last answer.
+function spawnLibReset() {
+  spawnLib.key = "";
+  spawnLib.rows = null;
+  spawnLib.retried = [];
+  spawnLib.seq++;
+}
+
+// spawnLibFetch: the preview known now for the project and account on screen, or null while there is none. The URL and the rules
+// are spawnMCPFetch's: one read per pair, the latest read alone acts on its reply, one retry per pair after a failure.
+function spawnLibFetch(p, account) {
+  const key = p.name + "\u0000" + account;
+  if (spawnLib.key === key) return spawnLib.rows;
+  spawnLib.key = key;
+  spawnLib.rows = null;
+  const seq = ++spawnLib.seq;
+  (async () => {
+    let v = null;
+    try {
+      v = await api("/api/profiles/" + encodeURIComponent(p.name) + "/library" + (account ? "?account=" + encodeURIComponent(account) : ""), { signal: deadlineSignal(5000) });
+    } catch (_) { /* no answer: no Library row */ }
+    if (spawnLib.seq !== seq || spawnLib.key !== key) return;
+    const ok = v && typeof v === "object" && !Array.isArray(v) && (Array.isArray(v.mcp) || Array.isArray(v.skills) || Array.isArray(v.left_out));
+    if (!ok) {
+      if (!spawnLib.retried.includes(key)) {
+        spawnLib.retried.push(key);
+        spawnLib.key = "";
+      }
+      return;
+    }
+    spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], left_out: Array.isArray(v.left_out) ? v.left_out : [] };
     renderSpawnReach();
   })();
   return null;
@@ -496,13 +539,18 @@ function renderSpawnReach() {
   const tier = spawnCurrentTier();
   // #409: a Box start of a project that holds a credential (whatever runtime it is saved with) asks which remote MCP servers it would leave out; Host never does.
   // p is always a saved project: tierPlannedProfile answers only one in the list, so a Start that makes a project asks for the Template it copies.
-  const mcpRows = tier !== "host" && accHoldsCredentials(p) ? spawnMCPFetch(p, acct) : null;
+  const mcpToday = tier !== "host" && accHoldsCredentials(p) ? spawnMCPFetch(p, acct) : null;
+  // Task 21: a Box start also asks which Library entries the project adds and which it leaves out (any project, bound or not); the
+  // left-out ones join the MCP row's lines.
+  const library = tier !== "host" ? spawnLibFetch(p, acct) : null;
+  const mcpRows = reachLeftOut(mcpToday, library);
   const input = {
     profile: p,
     chosen: acct, // the account on screen names the row; the profile keeps its own pin for what the login rule can know (#384)
     accounts: accountsCache,
     tier,
     mcpRows,
+    library,
     clone: phoneRepo || used ? true : w.clone,
     copyOf: phoneRepo ? shortPath(phoneRepo) : copyOf,
     cwd: shortPath(cwd),
