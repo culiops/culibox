@@ -612,6 +612,9 @@ func TestMCPRouteLiveChecks(t *testing.T) {
 			if l := conn.next(t); l != `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}` {
 				t.Fatalf("before the change: %q", l)
 			}
+			// The first row is written just after its reply: wait for it, so
+			// the refusal's row cannot come first.
+			waitRows(t, e.rec, 1)
 			c.change(e)
 			conn.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}`)
 			want := rpcErr("2", c.text)
