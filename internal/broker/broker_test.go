@@ -61,6 +61,18 @@ type memRec struct {
 	appr    []ApprovalRow
 	apprErr error
 	recErr  error // fails every Record while set
+	mcp     []MCPRow
+	mcpErr  error // fails every RecordMCP while set
+}
+
+func (m *memRec) RecordMCP(r MCPRow) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.mcpErr != nil {
+		return m.mcpErr
+	}
+	m.mcp = append(m.mcp, r)
+	return nil
 }
 
 // snapshot is a copy of the rows recorded so far, read under the lock: a

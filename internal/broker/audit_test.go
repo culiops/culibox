@@ -1069,3 +1069,142 @@ func TestNormalizeProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordMCP(t *testing.T) {
+	a, err := OpenAudit(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	var _ MCPRecorder = a
+	t0 := time.Unix(1_800_000_000, 0)
+	if err := a.RecordMCP(MCPRow{Time: t0, SessionID: "claude-3", Profile: "work", Entry: "linear", Host: "mcp.linear.app",
+		Outcome: "mcp_upstream_status", BytesUp: 120, BytesDown: 4096, Duration: 1534 * time.Millisecond, Status: 502}); err != nil {
+		t.Fatal(err)
+	}
+	// Negative counts (a caller's arithmetic slip) never reach the table, and a
+	// multi-line or oversized text field is one bounded line.
+	if err := a.RecordMCP(MCPRow{Time: t0, Entry: "e\nf", Host: strings.Repeat("h", 2000), Outcome: "mcp_ok",
+		BytesUp: -1, BytesDown: -2, Duration: -time.Second, Status: -3}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := a.db.Query(`SELECT ts, session_id, profile, entry, host, bytes_up, bytes_down, duration_ms, status, outcome
+		FROM mcp_audit ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type got struct {
+		ts                                     int64
+		session, profile, entry, host, outcome string
+		up, down, ms, status                   int64
+	}
+	var all []got
+	for rows.Next() {
+		var g got
+		if err := rows.Scan(&g.ts, &g.session, &g.profile, &g.entry, &g.host, &g.up, &g.down, &g.ms, &g.status, &g.outcome); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, g)
+	}
+	if len(all) != 2 {
+		t.Fatalf("rows: %+v", all)
+	}
+	want := got{ts: t0.Unix(), session: "claude-3", profile: "work", entry: "linear", host: "mcp.linear.app",
+		outcome: "mcp_upstream_status", up: 120, down: 4096, ms: 1534, status: 502}
+	if all[0] != want {
+		t.Fatalf("row 0 = %+v, want %+v", all[0], want)
+	}
+	if g := all[1]; g.entry != "e f" || len(g.host) > maxErrLen+len("…") || g.up != 0 || g.down != 0 || g.ms != 0 || g.status != 0 {
+		t.Fatalf("row 1 not bounded: %+v", g)
+	}
+}
+
+// design §17.3: the record of an exchange holds no tool name, method, argument,
+// header, token or result. The columns are pinned by name, so adding one needs
+// this test to change in review.
+func TestRecordMCPHasNoPayloadColumns(t *testing.T) {
+	a, err := OpenAudit(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	rows, err := a.db.Query(`SELECT name FROM pragma_table_info('mcp_audit') ORDER BY cid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		cols = append(cols, c)
+	}
+	want := []string{"id", "ts", "session_id", "profile", "entry", "host", "bytes_up", "bytes_down", "duration_ms", "status", "outcome"}
+	if !slices.Equal(cols, want) {
+		t.Fatalf("mcp_audit columns = %v, want %v", cols, want)
+	}
+	// The Go row is pinned the same way: nothing in it can carry a payload.
+	var fields []string
+	rt := reflect.TypeOf(MCPRow{})
+	for i := 0; i < rt.NumField(); i++ {
+		fields = append(fields, rt.Field(i).Name)
+	}
+	wantFields := []string{"Time", "SessionID", "Profile", "Entry", "Host", "Outcome", "BytesUp", "BytesDown", "Duration", "Status"}
+	if !slices.Equal(fields, wantFields) {
+		t.Fatalf("MCPRow fields = %v, want %v", fields, wantFields)
+	}
+}
+
+// An older build opens an audit.db this build wrote: it never names mcp_audit,
+// so the table is ignored. The table is added by CREATE TABLE IF NOT EXISTS, so
+// opening again, or opening an older file, changes nothing else.
+func TestOpenAddsMCPAuditToAnOldStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(m3aSchema + `INSERT INTO credential_audit (ts, session_id, outcome) VALUES (1, 'old-1', 'minted')`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	for range 2 { // the second open is a no-op
+		a, err := OpenAudit(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.RecordMCP(MCPRow{Time: time.Unix(2, 0), Outcome: "mcp_ok"}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := a.ForSession("old-1", 10)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("old row lost: %+v %v", rows, err)
+		}
+		a.Close()
+	}
+}
+
+// The broker takes the MCP recorder from the caller's recorder, before the tier
+// wrap hides it; a recorder without RecordMCP leaves it nil (the route answers
+// 404).
+func TestNewTakesTheMCPRecorderBeforeTheTierWrap(t *testing.T) {
+	rec := &memRec{}
+	b := New([]byte("k"), nil, nil, rec)
+	if b.mcpRec == nil {
+		t.Fatal("memRec implements RecordMCP: the broker should hold it")
+	}
+	if err := b.mcpRec.RecordMCP(MCPRow{Outcome: "mcp_ok"}); err != nil || len(rec.mcp) != 1 {
+		t.Fatalf("not the caller's recorder: %v %+v", err, rec.mcp)
+	}
+	if b := New([]byte("k"), nil, nil, plainRec{}); b.mcpRec != nil {
+		t.Fatal("a recorder without RecordMCP must leave the MCP recorder nil")
+	}
+}
+
+// plainRec is a Recorder that stores nothing else.
+type plainRec struct{}
+
+func (plainRec) Record(Row) error { return nil }

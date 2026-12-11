@@ -1,5 +1,6 @@
-// Package auditlog reads the five audit tables that live in <data_dir>/audit.db
-// (credential_audit, approval_audit, egress_audit, cred_audit, store_audit) as
+// Package auditlog reads the six audit tables that live in <data_dir>/audit.db
+// (credential_audit, approval_audit, egress_audit, cred_audit, store_audit,
+// mcp_audit) as
 // one time-ordered event stream: bounded, keyset-paginated, read-only.
 //
 // Every query uses `?` parameters only; table and column names are constants in
@@ -102,7 +103,7 @@ type Summary struct {
 }
 
 var (
-	cursorRE  = regexp.MustCompile(`^\d{1,12}\.[1-5]\.\d{1,19}$`)
+	cursorRE  = regexp.MustCompile(`^\d{1,12}\.[1-6]\.\d{1,19}$`)
 	sessionRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
 )
 
@@ -138,6 +139,7 @@ func (r *Reader) Close() error { return r.db.Close() }
 
 // Per-table rank in the cursor and the outer ORDER BY.
 const (
+	srcMCP        = 6
 	srcCredential = 5
 	srcApproval   = 4
 	srcEgress     = 3
@@ -170,6 +172,9 @@ var (
 		"'', action, kind, name, actor, detail, '', 0, 0, 0", false, ""}
 	tStore = table{srcStore, "store_audit",
 		"'', action, actor, detail, '', '', '', 0, 0, 0", false, ""}
+	// tMCP is read as a credential-kind row: an exchange is a use of a token.
+	tMCP = table{srcMCP, "mcp_audit",
+		"session_id, entry, host, outcome, '', '', '', bytes_up + bytes_down, duration_ms, status", true, ""}
 )
 
 // tablesFor lists the tables (with their per-table WHERE) a filter includes.
@@ -179,9 +184,9 @@ func tablesFor(filter string) ([]table, error) {
 	elev.filter = "action NOT IN " + signinActions
 	switch filter {
 	case "":
-		return []table{tCredential, tApproval, tEgress, tCred, tStore}, nil
+		return []table{tCredential, tApproval, tEgress, tCred, tStore, tMCP}, nil
 	case "credentials":
-		return []table{tCredential, signin}, nil
+		return []table{tCredential, signin, tMCP}, nil
 	case "elevations":
 		return []table{elev}, nil
 	case "egress":

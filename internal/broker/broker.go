@@ -166,6 +166,7 @@ type Broker struct {
 	after      func(time.Duration, func()) stopper
 	claimCheck func(sessionID string) error
 	appr       ApprovalRecorder // nil when rec cannot store approvals: every grant is refused
+	mcpRec     MCPRecorder      // nil when rec cannot store MCP exchange rows: the MCP route answers 404
 
 	// SSO expiry (sso.go); guarded by mu.
 	srcKeys map[string]string    // source profile -> its sourceKey, read once
@@ -256,6 +257,7 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 	b.baseCtx, b.baseCancel = context.WithCancel(context.Background())
 	b.started = b.now()
 	b.appr, _ = rec.(ApprovalRecorder)
+	b.mcpRec, _ = rec.(MCPRecorder)
 	b.rec = tierRecorder{Recorder: rec, lookup: lookup} // after appr: the approval recorder is the caller's own
 	return b
 }

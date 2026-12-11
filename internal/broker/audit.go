@@ -201,6 +201,20 @@ CREATE TABLE IF NOT EXISTS cred_audit (
   detail TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_cred_ts ON cred_audit(ts);
+CREATE TABLE IF NOT EXISTS mcp_audit (
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  profile TEXT NOT NULL DEFAULT '',
+  entry TEXT NOT NULL DEFAULT '',
+  host TEXT NOT NULL DEFAULT '',
+  bytes_up INTEGER NOT NULL DEFAULT 0,
+  bytes_down INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  status INTEGER NOT NULL DEFAULT 0,
+  outcome TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_ts ON mcp_audit(ts);
 `
 
 // Audit is the SQLite-backed credential audit log (<data_dir>/audit.db).
@@ -358,6 +372,37 @@ const (
 	// not home (#427). Best-effort: it never blocks the end.
 	CredSessionEndNotHome = "session_end_not_home"
 )
+
+// MCPRow is one forwarded MCP exchange (a request line from a box to a Library
+// server and its reply). It holds who, which entry and host, how much moved,
+// how long it took and how it ended: never a token value, a header, a method,
+// a tool name, an argument or a result (design §17.3). Outcome is one of the
+// mcpfwd.Outcome* words; Status is the upstream HTTP status when the server
+// answered (0 when it did not).
+type MCPRow struct {
+	Time                                     time.Time
+	SessionID, Profile, Entry, Host, Outcome string
+	BytesUp, BytesDown                       int64
+	Duration                                 time.Duration
+	Status                                   int
+}
+
+// MCPRecorder is what the MCP route writes its exchange rows through. The
+// broker takes it from the caller's recorder before the tier wrap, like the
+// ApprovalRecorder; a recorder that cannot store them leaves the route off.
+type MCPRecorder interface{ RecordMCP(MCPRow) error }
+
+// RecordMCP appends one exchange row. Times are unix seconds, the duration is
+// whole milliseconds; the text fields are one line and bounded. The error is
+// returned so the caller can end its stream when a row cannot be written.
+func (a *Audit) RecordMCP(r MCPRow) error {
+	_, err := a.db.Exec(`INSERT INTO mcp_audit
+		(ts, session_id, profile, entry, host, bytes_up, bytes_down, duration_ms, status, outcome)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		r.Time.Unix(), sanitize(r.SessionID), sanitize(r.Profile), sanitize(r.Entry), sanitize(r.Host),
+		max(r.BytesUp, 0), max(r.BytesDown, 0), max(r.Duration.Milliseconds(), 0), max(r.Status, 0), sanitize(r.Outcome))
+	return err
+}
 
 // maxCredDetail bounds a credential event's detail in bytes.
 const maxCredDetail = 200
