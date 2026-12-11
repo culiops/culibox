@@ -586,18 +586,50 @@ class TerminalTab {
     // cwd (resolveTermPath). A plain `cd` inside the checkout does not move the base.
     // Guarded like the other cross-file collaborators in this file: without it a
     // missing /links.js would throw on every hover, not merely lose the feature.
+    //
+    // A relative token (`app.js`, `docs/plan`, `src/a.go`) links only once the server
+    // has found a file for it (resolver, termresolve.js), so xterm's callback waits
+    // for the answer. Absolute, `~/` and `../` tokens and URLs never wait. If the
+    // server cannot answer, shape (a) links as it always did and (b)/(c) do not.
+    this.resolver = typeof TermResolver === "function" ? new TermResolver() : null;
     if (this.term.registerLinkProvider && typeof linksForRow === "function") {
       this.term.registerLinkProvider({
         provideLinks: (y, cb) => {
-          const links = linksForRow(this.term, y).map((l) => ({
-            range: l.range,
-            text: l.text,
-            activate: () => {
-              if (l.kind === "url") openTerminalUrl(l.text, this.name);
-              else this.openClickedPath(l.text, { line: l.line, col: l.col });
-            },
-          }));
-          cb(links.length ? links : undefined);
+          const all = linksForRow(this.term, y);
+          const mk = (l, result) => {
+            const link = {
+              range: l.range,
+              text: l.text,
+              activate: () => {
+                if (l.kind === "url") openTerminalUrl(l.text, this.name);
+                else this.openClickedPath(l.text, { line: l.line, col: l.col });
+              },
+            };
+            // For the click (Task 9): the token the server was asked about and its answer.
+            if (result) { link.token = l.text; link.result = result; }
+            return link;
+          };
+          const done = (list) => cb(list.length ? list : undefined);
+          // Without the resolver every path links as it always did.
+          const ask = this.resolver ? all.filter((l) => l.kind !== "url" && l.resolve === true) : [];
+          if (!ask.length) return done(all.map((l) => mk(l)));
+          const base = this.linkBase();
+          const kept = all.filter((l) => !ask.includes(l));
+          // No base yet: a relative token has nothing to be found against.
+          if (!base) return done(kept.map((l) => mk(l)));
+          // A token past the server's limit is never sent: shape (a) falls back to
+          // today's behaviour, the others (which links.js does not even produce) are dropped.
+          const tokens = ask.filter((l) => TermResolver.sendable(l.text)).map((l) => l.text);
+          this.resolver.lookup(base, tokens).then(({ ok, results }) => {
+            const out = [];
+            for (const l of all) {
+              if (!ask.includes(l)) { out.push(mk(l)); continue; }
+              const res = results.get(l.text);
+              if (res && res.candidates.length) out.push(mk(l, res));
+              else if (l.shape === "a" && (!ok || !TermResolver.sendable(l.text))) out.push(mk(l));
+            }
+            done(out);
+          });
         },
       });
     }
@@ -678,6 +710,13 @@ class TerminalTab {
     // A top-level function declaration in a classic script IS a window property.
     else if (c.kind === "box") { if (typeof window.openBoxFile === "function") window.openBoxFile(this.id, c.path, opts); }
     else if (typeof showToast === "function") showToast("This file is inside the box only — just /tmp/playwright-mcp is shared out");
+  }
+  // linkBase: the directory a relative token in the output is looked for under: where
+  // the agent works now (a worktree it entered), else the spawn cwd. "" until
+  // /api/sessions has answered, and when it holds nothing absolute.
+  linkBase() {
+    const b = this.agentCwd || this.cwd;
+    return b && b.startsWith("/") ? b : "";
   }
   resolvePath(tok) { return resolveTermPath(tok, this.cwd, this.agentCwd, window.HOME_DIR); }
 

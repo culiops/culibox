@@ -168,6 +168,10 @@ function addBareCandidates(text, out) {
     while (j < taken && out[j].end <= s) j++;
     if (j < taken && out[j].start < e) continue;
     if (s < lastEnd) continue; // the digits of a suffix just read
+    // `~user/foo`, `$HOME/bin/tool`, `@scope/pkg`: the run is the tail of a home
+    // directory, a variable or a package scope, not a path to look for. Shape (a)
+    // is untouched.
+    if (s > 0 && "~$@".indexOf(text[s - 1]) >= 0) continue;
     // A trailing dot is the sentence's, not the name's (`see main.go.`).
     while (e > s && text.charCodeAt(e - 1) === 46) e--;
     if (e <= s) continue;
@@ -246,7 +250,6 @@ function scanLinks(text) {
   out.sort((a, b) => a.start - b.start);
   return out;
 }
-
 
 // The browser is never on the same machine as the terminal: this console is
 // reached over Tailscale, so a `localhost:3030` printed by a dev server points at

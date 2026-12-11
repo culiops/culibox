@@ -524,6 +524,16 @@ test("a token longer than the resolver accepts is not a shape b or c candidate",
   assert.deepStrictEqual(shaped("a/" + "b".repeat(600)), []);
 });
 
+test("shapes b and c skip a run right after ~, $ or @ (a home dir, a variable, a package scope)", () => {
+  assert.deepStrictEqual(shaped("~user/foo"), []);
+  assert.deepStrictEqual(shaped("$HOME/bin/tool"), []);
+  assert.deepStrictEqual(shaped("@scope/pkg"), []);
+  assert.deepStrictEqual(shaped("$FILE.md"), []);
+  assert.deepStrictEqual(shaped("see @scope/pkg and docs/guide"), [["docs/guide", "c", undefined]]);
+  // Shape (a) is unchanged: the run still links as it always did.
+  assert.deepStrictEqual(kinds("$HOME/bin/tool.sh"), ["path:HOME/bin/tool.sh"]);
+});
+
 // Every new shape is found by plain JS over a run of word characters, not by a
 // lookahead, so none of these may cost more than a linear scan.
 test("the new shapes stay linear on crafted lines", () => {
