@@ -81,8 +81,8 @@ var errLineSlow = errors.New("the box did not finish a line in time")
 // errGraceOver ends the exchanges still running CloseGrace after the body ended.
 var errGraceOver = errors.New("close grace over")
 
-// errPanicked ends a stream whose exchange panicked and whose answer to it, or
-// its row, panicked too.
+// errPanicked ends a stream whose reader panicked, or whose exchange panicked
+// and whose answer to it, or its row, panicked too.
 var errPanicked = errors.New("an exchange stopped on an internal error")
 
 // streamReadBuffer is how much of the body is buffered before a line is copied out.
@@ -122,7 +122,18 @@ func Stream(ctx context.Context, body io.Reader, w io.Writer, flush func() error
 	defer func() { close(beat); <-beatDone }()
 
 	readDone := make(chan error, 1)
-	go func() { readDone <- s.read(body) }()
+	go func() {
+		// A panic while reading (a bug in CuliBox, on bytes from the box) ends
+		// this stream, not culibox serve: read's own defer gives back the line
+		// budget it holds, and the exchanges in flight are cancelled.
+		defer func() {
+			if recover() != nil {
+				log.Printf("mcp: the stream to %s stopped reading on an internal error at %s; the stream ends", host, panicSite())
+				readDone <- errPanicked
+			}
+		}()
+		readDone <- s.read(body)
+	}()
 
 	select {
 	case err := <-readDone:

@@ -1245,3 +1245,57 @@ func TestStreamExchangePanicTwiceEndsStream(t *testing.T) {
 		t.Fatalf("the log holds the panic value: %q", logs.String())
 	}
 }
+
+// panicReader gives first, then panics on the next Read, as a bug on the read
+// path would.
+type panicReader struct {
+	first []byte
+	reads int
+}
+
+func (p *panicReader) Read(b []byte) (int, error) {
+	if p.reads++; p.reads == 1 {
+		return copy(b, p.first), nil
+	}
+	panic("injected in the read: " + testToken)
+}
+
+// A panic in the stream's reader ends that stream with errPanicked, not the
+// process: the line budget of the half-read line and of the line in flight and
+// the exchange's place are given back, and the log names no payload.
+func TestStreamReaderPanicEndsStream(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	var s sink
+	var r recs
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	cfg := testConfig()
+	cfg.Places, cfg.Key = NewPlaces(1, 1), "box"
+	cfg.Lines = NewBudget(2*maxLine, 2*maxLine)
+	// A whole line (an exchange), then the start of a second one, which holds
+	// a line's reservation when the next read panics.
+	body := &panicReader{first: []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"secret-tool"}}` + "\n" + `{"jsonrpc":"2.0","id":2,`)}
+	err := Stream(context.Background(), body, &s, s.flush, cfg, upOf(e.up), r.rec)
+	if !errors.Is(err, errPanicked) {
+		t.Fatalf("Stream = %v, want the internal-error end", err)
+	}
+	if h := cfg.Lines.Held(); h != 0 {
+		t.Fatalf("line budget held %d after the stream", h)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := cfg.Places.Acquire(ctx, "other"); err != nil {
+		t.Fatalf("the exchange's place was not given back: %v", err)
+	}
+	got := logs.String()
+	if !strings.Contains(got, "stopped reading on an internal error") || !strings.Contains(got, testHost) || !strings.Contains(got, "mcpfwd.") {
+		t.Fatalf("log %q", got)
+	}
+	for _, payload := range []string{"injected", "secret-tool", "tools/call", testToken} {
+		if strings.Contains(got, payload) {
+			t.Fatalf("the log holds %q: %q", payload, got)
+		}
+	}
+}
