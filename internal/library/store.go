@@ -184,8 +184,8 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 	seen := map[[2]string]bool{}
 	perKind := map[Kind]int{}
 	for _, raw := range ff.Entries {
-		var e Entry
-		if err := json.Unmarshal(raw, &e); err != nil {
+		e, updateDropped, err := decodeRow(raw)
+		if err != nil {
 			return nil, nil, nil, corrupt(err.Error())
 		}
 		if err := e.Validate(); err != nil {
@@ -210,13 +210,55 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 			return nil, nil, nil, corrupt("too many " + string(e.Kind) + " entries")
 		}
 		var damaged string
-		if e, damaged = sanitizeUpdate(e); damaged != "" {
+		if e, damaged = sanitizeUpdate(e); damaged == "" && updateDropped {
+			damaged = updateDamagedLine(e.Name)
+		}
+		if damaged != "" {
 			leftOut = append(leftOut, damaged)
 		}
 		entries = append(entries, e)
 	}
 	sortEntries(entries)
 	return entries, kept, leftOut, nil
+}
+
+// decodeRow decodes one row of library.json. A row whose update bookkeeping
+// alone does not decode (a member of the wrong JSON type, a date that does
+// not parse) loads without it, and updateDropped says so: the bookkeeping
+// starts again (a wait restarts, which fails closed) and the store stays
+// writable. Any other decode error is the row's, as slice 1a treats it
+// (ErrCorrupt for the file).
+func decodeRow(raw json.RawMessage) (e Entry, updateDropped bool, err error) {
+	if err = json.Unmarshal(raw, &e); err == nil {
+		return e, false, nil
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return Entry{}, false, err
+	}
+	found := false
+	for k := range m {
+		// encoding/json matches a member name to the field in any case.
+		if strings.EqualFold(k, "update") {
+			delete(m, k)
+			found = true
+		}
+	}
+	if !found {
+		return Entry{}, false, err
+	}
+	b, merr := json.Marshal(m)
+	var again Entry
+	if merr != nil || json.Unmarshal(b, &again) != nil {
+		return Entry{}, false, err
+	}
+	return again, true, nil
+}
+
+// updateDamagedLine is the LeftOut line of a row whose update bookkeeping
+// was dropped or repaired at load.
+func updateDamagedLine(name string) string {
+	return name + ": update bookkeeping was damaged and starts again"
 }
 
 // badSighting is a sighting that cannot be read: a commit that is not a full
@@ -265,7 +307,7 @@ func sanitizeUpdate(e Entry) (Entry, string) {
 	if !changed {
 		return e, ""
 	}
-	return e, e.Name + ": update bookkeeping was damaged and starts again"
+	return e, updateDamagedLine(e.Name)
 }
 
 func sortEntries(es []Entry) {

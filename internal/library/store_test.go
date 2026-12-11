@@ -904,6 +904,95 @@ func TestUpdateFieldsUnderBothFormats(t *testing.T) {
 	})
 }
 
+// Update bookkeeping of the wrong JSON type is dropped for that row alone,
+// with the same LeftOut line as damaged values, and the store stays
+// writable; a 1a field of the wrong type still makes the file damaged.
+func TestStoreLoadDropsUpdateOfTheWrongType(t *testing.T) {
+	const reason = "x: update bookkeeping was damaged and starts again"
+	base := func() Entry {
+		e := skillEntry("x", 'a')
+		e.Added = &Added{At: fixedNow, By: "web"}
+		e.Version.Seen = fixedNow
+		e.Previous = &Version{Commit: commitOf('b'), Seen: fixedNow}
+		e.Update = fullUpdate(fixedNow)
+		e.Update.Candidate = commitOf('c')
+		e.Update.Ready.Commit = commitOf('c')
+		e.Update.Sightings[0].Commit = commitOf('c')
+		e.Update.Sightings[1].Commit = commitOf('e')
+		return e
+	}
+	damaged := func(t *testing.T, change func(m map[string]any)) string {
+		t.Helper()
+		var m map[string]any
+		if err := json.Unmarshal([]byte(rowOf(t, base())), &m); err != nil {
+			t.Fatal(err)
+		}
+		change(m)
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	upd := func(m map[string]any) map[string]any { return m["update"].(map[string]any) }
+	for name, change := range map[string]func(m map[string]any){
+		"a date that does not parse":           func(m map[string]any) { upd(m)["first_seen"] = "2026-13-45T00:00:00Z" },
+		"a string where a list is expected":    func(m map[string]any) { upd(m)["sightings"] = "v1.1.0" },
+		"a number where an object is expected": func(m map[string]any) { upd(m)["ready"] = 5 },
+		"the whole update a number":            func(m map[string]any) { m["update"] = 7 },
+		"a list where a string is expected":    func(m map[string]any) { upd(m)["candidate"] = []any{"x"} },
+		"the update key in another letter case": func(m map[string]any) {
+			m["Update"] = m["update"]
+			delete(m, "update")
+			upd2 := m["Update"].(map[string]any)
+			upd2["review"] = "yes"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, data := openRaw(t, `{"version":1,"entries":[`+damaged(t, change)+`,`+rowOf(t, mcpEntry("docs-kb"))+`]}`)
+			if s.LoadErr() != nil {
+				t.Fatalf("LoadErr = %v, want a writable store", s.LoadErr())
+			}
+			if got := s.LeftOut(); !reflect.DeepEqual(got, []string{reason}) {
+				t.Errorf("LeftOut = %v", got)
+			}
+			want := base()
+			want.Update = nil
+			if got, ok := s.Get(KindSkill, "x"); !ok || !reflect.DeepEqual(got, want) {
+				t.Fatalf("loaded %+v\nwant %+v", got, want)
+			}
+			if _, ok := s.Get(KindMCP, "docs-kb"); !ok {
+				t.Fatal("the other row was not loaded")
+			}
+			if err := s.Add(mcpEntry("other-kb"), "", "web"); err != nil {
+				t.Fatalf("the store is not writable: %v", err)
+			}
+			s2, err := Open(data, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := s2.Get(KindSkill, "x"); s2.LoadErr() != nil || len(s2.LeftOut()) != 0 || !reflect.DeepEqual(got, want) {
+				t.Fatalf("after a write: LoadErr %v LeftOut %v\n got %+v", s2.LoadErr(), s2.LeftOut(), got)
+			}
+		})
+	}
+	// A slice 1a field of the wrong type keeps 1a's answer: the file is
+	// damaged and writes are refused.
+	for name, change := range map[string]func(m map[string]any){
+		"a version that is a number":          func(m map[string]any) { m["version"] = 5 },
+		"a previous version that is a string": func(m map[string]any) { m["previous"] = "x" },
+		"an add date that does not parse":     func(m map[string]any) { m["added"].(map[string]any)["at"] = "yesterday" },
+		"1a damage beside update damage":      func(m map[string]any) { m["version"] = 5; upd(m)["ready"] = 5 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := openRaw(t, `{"version":1,"entries":[`+damaged(t, change)+`]}`)
+			if !errors.Is(s.LoadErr(), ErrCorrupt) {
+				t.Fatalf("LoadErr = %v, want ErrCorrupt", s.LoadErr())
+			}
+		})
+	}
+}
+
 func TestStoreLoadSanitisesUpdate(t *testing.T) {
 	const reason = "x: update bookkeeping was damaged and starts again"
 	cases := []struct {
