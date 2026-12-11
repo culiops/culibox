@@ -196,10 +196,56 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		if perKind[e.Kind]++; perKind[e.Kind] > MaxPerKind {
 			return nil, nil, nil, corrupt("too many " + string(e.Kind) + " entries")
 		}
+		var damaged string
+		if e, damaged = sanitizeUpdate(e); damaged != "" {
+			leftOut = append(leftOut, damaged)
+		}
 		entries = append(entries, e)
 	}
 	sortEntries(entries)
 	return entries, kept, leftOut, nil
+}
+
+func badSighting(sg Sighting) bool { return !commitRE.MatchString(sg.Commit) }
+
+// sanitizeUpdate drops the update bookkeeping of e that cannot be trusted, so
+// it starts again: a wait restarts, which fails closed. It never makes the
+// store read-only: only damage of the fields slice 1a validates does. The
+// whole Update goes when a commit in it is not a full commit id, when Ready
+// has no inventory or is not the candidate, or when it holds more than
+// MaxSightings sightings; a sighting with a bad commit goes alone; a Previous
+// with a bad commit goes. The second result is the LeftOut line, or "".
+func sanitizeUpdate(e Entry) (Entry, string) {
+	changed := false
+	if e.Previous != nil && !commitRE.MatchString(e.Previous.Commit) {
+		e.Previous = nil
+		changed = true
+	}
+	if u := e.Update; u != nil {
+		bad := (u.Candidate != "" && !commitRE.MatchString(u.Candidate)) ||
+			(u.WentBackFrom != "" && !commitRE.MatchString(u.WentBackFrom)) ||
+			len(u.Sightings) > MaxSightings
+		if r := u.Ready; r != nil {
+			bad = bad || !commitRE.MatchString(r.Commit) || r.Inventory == nil || r.Commit != u.Candidate
+		}
+		if bad {
+			e.Update = nil
+			changed = true
+		} else if slices.ContainsFunc(u.Sightings, badSighting) {
+			// Do not write through the pointer: it came from the decode.
+			c := *u
+			c.Sightings = slices.DeleteFunc(slices.Clone(u.Sightings), badSighting)
+			if len(c.Sightings) == 0 {
+				c.Sightings = nil
+			}
+			e.Update = &c
+			changed = true
+		}
+	}
+	if !changed {
+		return e, ""
+	}
+	return e, e.Name + ": update bookkeeping was damaged and starts again"
 }
 
 func sortEntries(es []Entry) {
@@ -338,6 +384,9 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 		}
 	}
 	e.Added = &Added{At: s.now(), By: actor}
+	if e.Source.Type == "git" {
+		e.Version.Seen, e.Version.Since = e.Added.At, e.Added.At
+	}
 	if s.audit != nil {
 		if err := s.audit("created", e, actor); err != nil {
 			return err
@@ -713,6 +762,11 @@ func (e Entry) clone() Entry {
 	}
 	if e.Update != nil {
 		u := *e.Update
+		if u.Ready != nil {
+			r := u.Ready.clone()
+			u.Ready = &r
+		}
+		u.Sightings = slices.Clone(u.Sightings)
 		e.Update = &u
 	}
 	return e
