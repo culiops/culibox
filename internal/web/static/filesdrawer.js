@@ -747,7 +747,9 @@ async function drawerLoadChanged(sid) {
 // The debounce + AbortController are the directory picker's pattern.
 
 const DRAWER_GO_DEBOUNCE_MS = 150, DRAWER_GO_FETCH_MS = 4000;
-let drawerGoSeq = 0, drawerGoTimer = null, drawerGoAbort = null;
+// The resolver answers within 1.5 s (spec 5.1); a pick waits no longer than that for the other versions of its file.
+const DRAWER_GO_DIFFER_MS = 1500;
+let drawerGoSeq = 0, drawerGoTimer = null, drawerGoAbort = null, drawerGoChoosing = false;
 let drawerGoRows = [], drawerGoActive = -1;
 
 function drawerGoStop() {
@@ -787,8 +789,9 @@ function drawerGoPosition() {
   list.style.width = Math.round(w) + "px";
 }
 
-// drawerGoRender: rows are {label, hint, path}; `note` (no rows, or the search
-// failed) is one muted line that is not an option, so arrows and Enter skip it.
+// drawerGoRender: rows are {label, hint, path} (goRows: a resolver row also carries line, col, from, differ); a heading row
+// ({heading, label}) and `note` (no rows, or the search failed) are muted lines that are not options, so arrows and Enter
+// skip them.
 function drawerGoRender(rows, note) {
   const list = drawerEl("drawer-goto-list");
   const input = drawerEl("drawer-goto-in");
@@ -797,6 +800,13 @@ function drawerGoRender(rows, note) {
   input.removeAttribute("aria-activedescendant");
   const els = rows.map((r, i) => {
     const el = document.createElement("div");
+    if (r.heading) {
+      el.className = "ft-note";
+      el.id = "drawer-goto-opt-" + i;
+      el.setAttribute("role", "presentation");
+      el.textContent = r.label;
+      return el;
+    }
     el.className = "ft-opt";
     el.id = "drawer-goto-opt-" + i;
     el.setAttribute("role", "option");
@@ -834,22 +844,51 @@ function drawerGoMove(delta) {
   if (!list || !input || !n) return;
   const was = list.children[drawerGoActive];
   if (was) was.setAttribute("aria-selected", "false");
-  drawerGoActive = drawerGoActive < 0 ? (delta > 0 ? 0 : n - 1) : (drawerGoActive + delta + n) % n;
+  const to = goStep(drawerGoRows, drawerGoActive, delta);
+  if (to < 0) return;
+  drawerGoActive = to;
   const el = list.children[drawerGoActive];
   el.setAttribute("aria-selected", "true");
   input.setAttribute("aria-activedescendant", el.id);
   el.scrollIntoView({ block: "nearest" });
 }
 
-// drawerGoChoose opens hit `i` through drawerShowFile, as a tab (a preview one: a
-// pick is a look, a double-click on the tab keeps it).
-function drawerGoChoose(i) {
+// drawerGoChoose opens row `i` through drawerShowFile, as a tab (a preview one: a
+// pick is a look, a double-click on the tab keeps it). A resolver row passes what
+// the resolver knew (line, from, differ), as a terminal link click does. A fuzzy
+// row asks the resolver first for the other checkouts' different versions of its
+// file; that ask is bounded and optional: without an answer it opens without them.
+async function drawerGoChoose(i) {
   const r = drawerGoRows[i];
-  if (!r) return;
-  if (!drawerShowFile(r.path)) return;
+  if (!r || !r.path || drawerGoChoosing) return;
+  let differ = r.differ;
+  if (!r.exact) {
+    drawerGoChoosing = true;
+    try { differ = await drawerGoDiffer(r.path); } finally { drawerGoChoosing = false; }
+    if (drawerGoRows[i] !== r) return; // the list changed or closed while the ask was out: nobody is waiting on this pick
+  }
+  if (!drawerShowFile(r.path, { line: r.line, col: r.col, from: r.from, differ })) return;
   drawerGoReset();
   const input = drawerEl("drawer-goto-in");
   if (input) input.blur();
+}
+
+// drawerGoDiffer: the different versions of file `p` that other checkouts hold (the resolver, asked under p's folder for
+// p's name), each with the file's repository-relative path; undefined on any failure.
+async function drawerGoDiffer(p) {
+  const cut = p.lastIndexOf("/");
+  if (cut <= 0) return undefined;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), DRAWER_GO_DIFFER_MS);
+  try {
+    const data = await fsResolve(p.slice(0, cut), [p.slice(cut + 1)], true, ac.signal);
+    const res = data && Array.isArray(data.results) ? data.results[0] : null;
+    const cands = res && Array.isArray(res.candidates) ? res.candidates : [];
+    for (const c of cands) {
+      if (c && c.path === p && Array.isArray(c.differ) && c.differ.length) return c.differ.map((x) => Object.assign({}, x, { rel: c.rel }));
+    }
+  } catch (_) { /* no answer: open without the line */ } finally { clearTimeout(timer); }
+  return undefined;
 }
 
 async function drawerGoSearch(q, seq) {
@@ -857,23 +896,41 @@ async function drawerGoSearch(q, seq) {
   drawerGoAbort = ac;
   const timer = setTimeout(() => ac.abort(), DRAWER_GO_FETCH_MS);
   const root = typeof ftRoot === "function" ? ftRoot() : "";
+  // A pasted path or file name is also put to the server's resolver (base = the tree root), in parallel with the fuzzy
+  // search, under the same bound. Its failure is not shown: the fuzzy rows stand alone.
+  const at = goSplitLine(q);
+  const resolve = root && goWantsResolve(q) ? goResolve(root, at.token, ac.signal) : Promise.resolve([]);
   let data = null, failed = false;
-  try {
-    const res = await fetch(goToFileURL(q, root), { signal: ac.signal });
-    if (res.ok) data = await res.json();
-    else failed = true;
-  } catch (_) {
-    failed = true; // offline, timed out, or aborted by a newer query (guarded below)
-  } finally { clearTimeout(timer); }
+  const fuzzy = (async () => {
+    try {
+      const res = await fetch(goToFileURL(q, root), { signal: ac.signal });
+      if (res.ok) data = await res.json();
+      else failed = true;
+    } catch (_) {
+      failed = true; // offline, timed out, or aborted by a newer query (guarded below)
+    }
+  })();
+  const cands = await resolve;
+  await fuzzy;
+  clearTimeout(timer);
   if (seq !== drawerGoSeq) return;
   drawerGoAbort = null;
-  if (failed || !data) { drawerGoRender([], "file search unavailable"); return; }
-  const rows = hitsUnderRoot(data.results || [], root).map((h) => {
-    const rel = relativeTo(root, h.path);
-    const cut = rel.lastIndexOf("/");
-    return { label: cut >= 0 ? rel.slice(cut + 1) : rel, hint: cut >= 0 ? rel.slice(0, cut) : "", path: h.path };
-  });
+  const rows = goRows(cands, failed || !data ? [] : data.results || [], root, at);
+  if (!rows.length && (failed || !data)) { drawerGoRender([], "file search unavailable"); return; }
   drawerGoRender(rows, rows.length ? "" : data.truncated ? "no match yet, the index is still filling" : "no matching files");
+}
+
+// goResolve: the resolver's candidates for one token under `base`, each marked with the answer's `elsewhere` (goRows); []
+// on any failure.
+async function goResolve(base, token, signal) {
+  try {
+    const data = await fsResolve(base, [token], true, signal);
+    const res = data && Array.isArray(data.results) ? data.results[0] : null;
+    const cands = res && Array.isArray(res.candidates) ? res.candidates : [];
+    return cands.filter((c) => !!c).map((c) => Object.assign({}, c, { elsewhere: res.elsewhere === true }));
+  } catch (_) {
+    return [];
+  }
 }
 
 function drawerGoInput() {
@@ -901,7 +958,8 @@ function drawerGoKey(e) {
   } else if (e.key === "Enter") {
     e.preventDefault();
     if (!drawerGoRows.length) return;
-    drawerGoChoose(drawerGoActive >= 0 ? drawerGoActive : 0);
+    const at = drawerGoActive >= 0 ? drawerGoActive : goStep(drawerGoRows, -1, 1);
+    if (at >= 0) drawerGoChoose(at);
   } else if (e.key === "Escape") {
     e.preventDefault();
     e.stopPropagation(); // clears the query; the drawer itself stays
