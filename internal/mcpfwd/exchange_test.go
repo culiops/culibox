@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -455,14 +456,14 @@ func TestExchangeUpstreamErrors(t *testing.T) {
 		}))
 		res, lines := collect(t, e.up, &State{}, toolsCall)
 		wantOutcome(t, res, OutcomeUpstreamStatus, 200)
-		wantLines(t, lines, errText("7", "example.com answered HTTP 200."))
+		wantLines(t, lines, errText("7", "example.com sent a reply CuliBox could not read."))
 		e = newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"a":`+body)
 		}))
 		res, lines = collect(t, e.up, &State{}, toolsCall)
 		wantOutcome(t, res, OutcomeUpstreamStatus, 200)
-		wantLines(t, lines, errText("7", "example.com answered HTTP 200."))
+		wantLines(t, lines, errText("7", "example.com sent a reply CuliBox could not read."))
 	})
 
 	t.Run("event stream ends before the answer", func(t *testing.T) {
@@ -472,7 +473,7 @@ func TestExchangeUpstreamErrors(t *testing.T) {
 		}))
 		res, lines := collect(t, e.up, &State{}, toolsCall)
 		wantOutcome(t, res, OutcomeUpstreamStatus, 200)
-		wantLines(t, lines, `{"jsonrpc":"2.0","method":"notifications/progress"}`, errText("7", "example.com answered HTTP 200."))
+		wantLines(t, lines, `{"jsonrpc":"2.0","method":"notifications/progress"}`, errText("7", "example.com ended the reply without an answer."))
 	})
 
 	t.Run("a 404 for another session id keeps the new one", func(t *testing.T) {
@@ -571,7 +572,7 @@ func TestExchangeRefusesPrivateAnswer(t *testing.T) {
 		u := Upstream{URL: testURL + "?q=secret", Host: testHost, Token: []byte(testToken), Client: clientFor(t, testHost, d, nil)}
 		res, lines := collect(t, u, &State{}, toolsCall)
 		wantOutcome(t, res, OutcomeUpstreamStatus, 0)
-		wantLines(t, lines, errText("7", "example.com answered HTTP 0."))
+		wantLines(t, lines, errText("7", "CuliBox could not connect to example.com."))
 	})
 }
 
@@ -603,7 +604,7 @@ func TestExchangeOnlyEntryHost(t *testing.T) {
 		u := Upstream{URL: raw, Host: testHost, Token: []byte(testToken), Client: c}
 		res, lines := collect(t, u, &State{}, toolsCall)
 		wantOutcome(t, res, OutcomeUpstreamStatus, 0)
-		wantLines(t, lines, errText("7", "example.com answered HTTP 0."))
+		wantLines(t, lines, errText("7", "CuliBox could not send this message to example.com."))
 	}
 	if resolves.Load() != 0 || dials.Load() != 0 {
 		t.Fatalf("resolved %d, dialed %d", resolves.Load(), dials.Load())
@@ -650,30 +651,36 @@ func TestExchangeIgnoresEnvProxy(t *testing.T) {
 }
 
 // gzipJSON is a gzip body that inflates to a JSON reply of n bytes.
-func gzipJSON(t *testing.T, n int) []byte {
+func gzipJSON(t *testing.T, n int, fill string) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	zw, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
-	io.WriteString(zw, `{"jsonrpc":"2.0","id":7,"result":"`)
-	chunk := bytes.Repeat([]byte("a"), 1<<20)
+	open, end := `{"jsonrpc":"2.0","id":7,"result":"`, `"}`
+	if fill == " " {
+		open, end = `{"jsonrpc":"2.0","id":7,"result":`, `1}`
+	}
+	io.WriteString(zw, open)
+	chunk := bytes.Repeat([]byte(fill), 1<<20)
 	for i := 0; i < n>>20; i++ {
 		zw.Write(chunk)
 	}
-	io.WriteString(zw, `"}`)
+	io.WriteString(zw, end)
 	zw.Close()
 	return b.Bytes()
 }
 
 func TestExchangeReplyCaps(t *testing.T) {
-	tooLarge := errText("7", "the reply from example.com is too large (limit 16 MB).")
+	replyTooLarge := errText("7", "the reply from example.com is too large (limit 16 MB).")
+	msgTooLarge := errText("7", "A message in the reply from example.com is too large (limit 4 MB).")
 	// slack is what the transport and TLS may read ahead of the reader.
 	const slack = 1 << 20
 	big := strings.Repeat("a", 1<<20)
+	head := `{"jsonrpc":"2.0","id":7,"result":"`
 
-	t.Run("20 MiB JSON", func(t *testing.T) {
+	t.Run("20 MiB JSON line", func(t *testing.T) {
 		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":"`)
+			io.WriteString(w, head)
 			for i := 0; i < 20; i++ {
 				if _, err := io.WriteString(w, big); err != nil {
 					return
@@ -683,36 +690,82 @@ func TestExchangeReplyCaps(t *testing.T) {
 		}))
 		res, lines := collect(t, e.up, &State{}, toolsCall)
 		wantOutcome(t, res, OutcomeTooLarge, 200)
-		wantLines(t, lines, tooLarge)
+		wantLines(t, lines, msgTooLarge)
+		// It stops at the 4 MiB line cap, long before the 16 MiB reply cap.
+		if res.BytesDown > maxEvent+2*readChunk || e.wire.Load() > maxEvent+slack {
+			t.Fatalf("read %d, wire %d", res.BytesDown, e.wire.Load())
+		}
+	})
+
+	t.Run("15 MiB JSON line", func(t *testing.T) {
+		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, head+strings.Repeat(big, 15)+`"}`)
+		}))
+		res, lines := collect(t, e.up, &State{}, toolsCall)
+		wantOutcome(t, res, OutcomeTooLarge, 200)
+		wantLines(t, lines, msgTooLarge)
+	})
+
+	t.Run("JSON line at 4 MiB and one byte over", func(t *testing.T) {
+		for _, n := range []int{maxEvent, maxEvent + 1} {
+			// Pretty-printed: the body is longer than the line it compacts to.
+			reply := "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 7,\n  \"result\": \"" +
+				strings.Repeat("a", n-len(`{"jsonrpc":"2.0","id":7,"result":""}`)) + "\"\n}\n"
+			e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, reply)
+			}))
+			res, lines := collect(t, e.up, &State{}, toolsCall)
+			if n == maxEvent {
+				wantOutcome(t, res, OutcomeOK, 200)
+				if len(lines) != 1 || len(lines[0]) != maxEvent {
+					t.Fatalf("%d lines, first %d bytes", len(lines), len(lines[0]))
+				}
+				continue
+			}
+			wantOutcome(t, res, OutcomeTooLarge, 200)
+			wantLines(t, lines, msgTooLarge)
+		}
+	})
+
+	t.Run("20 MiB of whitespace", func(t *testing.T) {
+		pad := strings.Repeat(" ", 1<<20)
+		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":`)
+			for i := 0; i < 20; i++ {
+				if _, err := io.WriteString(w, pad); err != nil {
+					return
+				}
+			}
+			io.WriteString(w, `1}`)
+		}))
+		res, lines := collect(t, e.up, &State{}, toolsCall)
+		wantOutcome(t, res, OutcomeTooLarge, 200)
+		wantLines(t, lines, replyTooLarge)
 		if res.BytesDown > maxReply+1 || e.wire.Load() > maxReply+slack {
 			t.Fatalf("read %d, wire %d", res.BytesDown, e.wire.Load())
 		}
 	})
 
-	t.Run("JSON under the cap", func(t *testing.T) {
-		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":"`+strings.Repeat(big, 15)+`"}`)
-		}))
-		res, lines := collect(t, e.up, &State{}, toolsCall)
-		wantOutcome(t, res, OutcomeOK, 200)
-		if len(lines) != 1 || len(lines[0]) < 15<<20 {
-			t.Fatalf("%d lines", len(lines))
-		}
-	})
-
 	t.Run("gzip bomb", func(t *testing.T) {
-		bomb := gzipJSON(t, 64<<20)
-		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Content-Encoding", "gzip")
-			w.Write(bomb)
-		}))
-		res, lines := collect(t, e.up, &State{}, toolsCall)
-		wantOutcome(t, res, OutcomeTooLarge, 200)
-		wantLines(t, lines, tooLarge)
-		if res.BytesDown > maxReply+1 {
-			t.Fatalf("inflated %d", res.BytesDown)
+		for _, c := range []struct {
+			fill string
+			want string
+		}{{"a", msgTooLarge}, {" ", replyTooLarge}} {
+			bomb := gzipJSON(t, 64<<20, c.fill)
+			e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Write(bomb)
+			}))
+			res, lines := collect(t, e.up, &State{}, toolsCall)
+			wantOutcome(t, res, OutcomeTooLarge, 200)
+			wantLines(t, lines, c.want)
+			if res.BytesDown > maxReply+1 {
+				t.Fatalf("inflated %d", res.BytesDown)
+			}
 		}
 	})
 
@@ -734,7 +787,7 @@ func TestExchangeReplyCaps(t *testing.T) {
 			return nil
 		})
 		wantOutcome(t, res, OutcomeTooLarge, 200)
-		if last != tooLarge || n < 2 {
+		if last != replyTooLarge || n < 2 {
 			t.Fatalf("after %d lines the last is %.80q", n, last)
 		}
 		if res.BytesDown > maxReply+1 || e.wire.Load() > maxReply+slack {
@@ -743,27 +796,29 @@ func TestExchangeReplyCaps(t *testing.T) {
 	})
 
 	t.Run("5 MiB event", func(t *testing.T) {
-		for _, oneLine := range []bool{true, false} {
+		for _, shape := range []string{"one data line", "many data lines", "long comment"} {
 			e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
-				if oneLine {
+				switch shape {
+				case "one data line":
 					io.WriteString(w, "data: \""+strings.Repeat(big, 5)+"\"\n\n")
-					return
-				}
-				// Many short data lines that add up past the cap.
-				io.WriteString(w, "data: [\n")
-				for i := 0; i < 5*1024; i++ {
-					if _, err := io.WriteString(w, "data: \""+strings.Repeat("b", 1020)+"\",\n"); err != nil {
-						return
+				case "many data lines":
+					io.WriteString(w, "data: [\n")
+					for i := 0; i < 5*1024; i++ {
+						if _, err := io.WriteString(w, "data: \""+strings.Repeat("b", 1020)+"\",\n"); err != nil {
+							return
+						}
 					}
+					io.WriteString(w, "data: 0]\n\n")
+				case "long comment":
+					io.WriteString(w, ": "+strings.Repeat(big, 5)+"\n\n")
 				}
-				io.WriteString(w, "data: 0]\n\n")
 			}))
 			res, lines := collect(t, e.up, &State{}, toolsCall)
 			wantOutcome(t, res, OutcomeTooLarge, 200)
-			wantLines(t, lines, tooLarge)
+			wantLines(t, lines, msgTooLarge)
 			if e.wire.Load() > maxEvent+2*slack {
-				t.Fatalf("one line=%v: wire %d", oneLine, e.wire.Load())
+				t.Fatalf("%s: wire %d", shape, e.wire.Load())
 			}
 		}
 	})
@@ -783,11 +838,55 @@ func TestExchangeReplyCaps(t *testing.T) {
 		res, lines := collect(t, e.up, &State{}, toolsCall)
 		wantOutcome(t, res, OutcomeTimeout, 200)
 		wantLines(t, lines, `{"jsonrpc":"2.0","method":"notifications/progress"}`,
-			errText("7", "example.com did not answer within 15 minutes."))
+			errText("7", "example.com sent nothing for 5 minutes."))
 		if time.Since(start) > 5*time.Second {
 			t.Fatalf("took %v", time.Since(start))
 		}
 	})
+}
+
+// The memory one exchange allocates for a 4 MiB reply line stays a small
+// multiple of it: no second copy of the line per step (read, compact, look,
+// reflection check).
+func TestExchangeReplyAllocs(t *testing.T) {
+	const size = maxEvent - 64
+	answer := `{"jsonrpc":"2.0","id":7,"result":"` + strings.Repeat("a", size) + `"}`
+	escaped := `{"jsonrpc":"2.0","id":7,"result":"` + strings.Repeat("a", size-8) + `A\/\n"}`
+	for _, c := range []struct {
+		name, body string
+		sse        bool
+	}{
+		{"event", "data: " + answer + "\n\n", true},
+		{"event with escapes", "data: " + escaped + "\n\n", true},
+		{"json", answer, false},
+		{"json with escapes", escaped, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			msg, _ := inspect([]byte(toolsCall))
+			got := 0
+			x := &exchange{u: Upstream{Token: []byte(testToken)}, host: testHost, st: &State{}, ids: msg.ids, pending: msg.ids,
+				emit: func(b []byte) error { got = len(b); return nil }}
+			stopped := func(bool) (string, bool) { return "", false }
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			var out string
+			if c.sse {
+				out = x.readSSE(strings.NewReader(c.body), stopped)
+			} else {
+				out = x.readJSON(strings.NewReader(c.body), -1, stopped)
+			}
+			runtime.ReadMemStats(&after)
+			if out != OutcomeOK || got < size {
+				t.Fatalf("outcome %q, emitted %d bytes", out, got)
+			}
+			alloc := after.TotalAlloc - before.TotalAlloc
+			t.Logf("%s: %.1f MiB allocated for a %.1f MiB line", c.name, float64(alloc)/(1<<20), float64(size)/(1<<20))
+			if alloc > 4*maxEvent {
+				t.Fatalf("allocated %d bytes for a %d byte line", alloc, size)
+			}
+		})
+	}
 }
 
 func TestExchangeTimeoutAndCancel(t *testing.T) {
@@ -887,12 +986,12 @@ func TestExchangeHeaderInjection(t *testing.T) {
 	for _, l := range lines {
 		res, got := collect(t, e.up, &State{}, l)
 		wantOutcome(t, res, OutcomeBadLine, 0)
-		wantLines(t, got, errText("3", "this message is not valid JSON-RPC."))
+		wantLines(t, got, errText("3", "This message cannot be sent to example.com: a name in it is not allowed."))
 	}
 	// The same through a version learned from initialize.
 	res, got := collect(t, e.up, &State{version: "2026-07-28"}, `{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{"name":"a\r\nb"}}`)
 	wantOutcome(t, res, OutcomeBadLine, 0)
-	wantLines(t, got, errText(`"x"`, "this message is not valid JSON-RPC."))
+	wantLines(t, got, errText(`"x"`, "This message cannot be sent to example.com: a name in it is not allowed."))
 	if hits.Load() != 0 {
 		t.Fatalf("%d requests went upstream", hits.Load())
 	}
@@ -904,7 +1003,7 @@ func TestExchangeHeaderInjection(t *testing.T) {
 func TestExchangeBadLine(t *testing.T) {
 	var hits atomic.Int64
 	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
-	bad := errText("1", "this message is not valid JSON-RPC.")
+	tooLarge := errText("1", "This message is too large (limit 4 MB).")
 	cases := []struct {
 		line string
 		want []string
@@ -914,7 +1013,7 @@ func TestExchangeBadLine(t *testing.T) {
 		{`"a string"`, nil},
 		{`42`, nil},
 		{``, nil},
-		{`{"jsonrpc":"2.0","id":1,"method":"x","params":{"p":"` + strings.Repeat("z", maxLine) + `"}}`, []string{bad}},
+		{`{"jsonrpc":"2.0","id":1,"method":"x","params":{"p":"` + strings.Repeat("z", maxLine) + `"}}`, []string{tooLarge}},
 		{`{"jsonrpc":"2.0","method":"x","params":{"p":"` + strings.Repeat("z", maxLine) + `"}}`, nil},
 	}
 	for _, c := range cases {
@@ -1046,4 +1145,214 @@ func TestExchangeConcurrentState(t *testing.T) {
 	if st.SessionID() != "s-1" || st.Version() != "2025-11-25" {
 		t.Fatalf("state = %q, %q", st.SessionID(), st.Version())
 	}
+}
+
+// A 2025-11-25 priming event (an id and empty data) and an event whose data
+// is only whitespace are skipped; the answer after them goes through.
+func TestExchangeSSESkipsEmptyEvents(t *testing.T) {
+	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "id: prime-1\ndata:\n\n")
+		io.WriteString(w, "id: prime-2\ndata: \ndata:  \t \n\n")
+		io.WriteString(w, "data\n\n")
+		io.WriteString(w, "id: 3\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n")
+	}))
+	res, lines := collect(t, e.up, &State{}, toolsCall)
+	wantOutcome(t, res, OutcomeOK, 200)
+	wantLines(t, lines, `{"jsonrpc":"2.0","id":7,"result":{}}`)
+}
+
+func TestExchangeSSEStripsBOM(t *testing.T) {
+	for _, body := range []string{
+		"\xEF\xBB\xBFdata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n",
+		"\xEF\xBB\xBF\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\r\rignored",
+	} {
+		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, body)
+		}))
+		res, lines := collect(t, e.up, &State{}, toolsCall)
+		wantOutcome(t, res, OutcomeOK, 200)
+		wantLines(t, lines, `{"jsonrpc":"2.0","id":7,"result":{}}`)
+	}
+}
+
+// Exchange refuses a client that is not built on the pinned transport, so a
+// caller cannot fall back to the default one (proxy from the environment, any
+// address).
+func TestExchangeRefusesUnpinnedClient(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	t.Cleanup(srv.Close)
+	pinned := clientFor(t, testHost, egress.PinnedDialer{}, nil).Transport.(*http.Transport)
+	withProxy := pinned.Clone()
+	withProxy.Proxy = http.ProxyFromEnvironment
+	noDial := pinned.Clone()
+	noDial.DialContext = nil
+	tlsDial := pinned.Clone()
+	tlsDial.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return tls.Dial("tcp", srv.Listener.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	}
+	for name, c := range map[string]*http.Client{
+		"nil client":        nil,
+		"default transport": {},
+		"proxy set":         {Transport: withProxy},
+		"no DialContext":    {Transport: noDial},
+		"TLS dialer":        {Transport: tlsDial},
+	} {
+		u := Upstream{URL: testURL, Host: testHost, Token: []byte(testToken), Client: c}
+		res, lines := collect(t, u, &State{}, toolsCall)
+		if res.Outcome != OutcomeUpstreamStatus || res.Status != 0 || len(lines) != 1 ||
+			lines[0] != errText("7", "CuliBox could not send this message to example.com.") {
+			t.Errorf("%s: %+v %q", name, res, lines)
+		}
+		EndSession(context.Background(), u, &State{sessionID: "s"})
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("%d requests sent", hits.Load())
+	}
+}
+
+// A reply never carries an answer to an id the box did not send in this
+// exchange.
+func TestExchangeDropsForeignIDs(t *testing.T) {
+	unreadable := errText("7", "example.com sent a reply CuliBox could not read.")
+	for _, reply := range []string{
+		`{"jsonrpc":"2.0","id":99,"result":{"other":"session"}}`,
+		`{"jsonrpc":"2.0","id":"7","result":{}}`,
+		`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"x"}}`,
+		`[{"jsonrpc":"2.0","id":7,"result":{}},{"jsonrpc":"2.0","id":8,"result":{}}]`,
+		`{"jsonrpc":"2.0","result":{}}`,
+	} {
+		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, reply)
+		}))
+		res, lines := collect(t, e.up, &State{}, toolsCall)
+		wantOutcome(t, res, OutcomeUpstreamStatus, 200)
+		wantLines(t, lines, unreadable)
+	}
+	// Any spelling of the same id is the same id.
+	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":"ab","result":{}}`)
+	}))
+	res, lines := collect(t, e.up, &State{}, `{"jsonrpc":"2.0","id":"ab","method":"tools/list"}`)
+	wantOutcome(t, res, OutcomeOK, 200)
+	wantLines(t, lines, `{"jsonrpc":"2.0","id":"ab","result":{}}`)
+
+	// In a stream, a foreign answer is skipped and the real one still comes.
+	e = newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"x\":1}}\n\n")
+		io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"id\":\"s-1\",\"method\":\"sampling/createMessage\"}\n\n")
+		io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n")
+	}))
+	res, lines = collect(t, e.up, &State{}, toolsCall)
+	wantOutcome(t, res, OutcomeOK, 200)
+	wantLines(t, lines, `{"jsonrpc":"2.0","id":"s-1","method":"sampling/createMessage"}`, `{"jsonrpc":"2.0","id":7,"result":{}}`)
+
+	// A notification's stream carries no answers either.
+	e = newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n")
+	}))
+	res, lines = collect(t, e.up, &State{}, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	wantOutcome(t, res, OutcomeOK, 200)
+	wantLines(t, lines)
+}
+
+// The session id of an initialize reply is kept only once the answer has
+// passed every check.
+func TestExchangeSessionKeptOnlyAfterChecks(t *testing.T) {
+	const initLine = `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`
+	for name, h := range map[string]http.HandlerFunc{
+		"reflected token": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","echo":"`+testToken+`"}}`)
+		},
+		"line too large": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","pad":"`+strings.Repeat("p", maxEvent)+`"}}`)
+		},
+		"unreadable": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}`)
+		},
+		"foreign id": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":5,"result":{"protocolVersion":"2025-06-18"}}`)
+		},
+		"stream cut before the answer": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"n\"}\n\n")
+		},
+	} {
+		e := newEnv(t, h)
+		st := &State{}
+		res, _ := collect(t, e.up, st, initLine)
+		if res.Outcome == OutcomeOK || st.SessionID() != "" || st.Version() != "" {
+			t.Errorf("%s: outcome %q, state %q, %q", name, res.Outcome, st.SessionID(), st.Version())
+		}
+	}
+}
+
+// A notification answered with an event stream the server keeps open ends at
+// the idle limit with nothing emitted.
+func TestExchangeNotificationOpenStream(t *testing.T) {
+	old := sseIdle
+	sseIdle = 200 * time.Millisecond
+	t.Cleanup(func() { sseIdle = old })
+	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	res, lines := collect(t, e.up, &State{}, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	wantOutcome(t, res, OutcomeTimeout, 200)
+	wantLines(t, lines)
+}
+
+// The 15 minutes end a reply still streaming with its own words.
+func TestExchangeTimeoutWhileStreaming(t *testing.T) {
+	old := exchangeTimeout
+	exchangeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { exchangeTimeout = old })
+	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.Copy(io.Discard, r.Body)
+		for {
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}))
+	res, lines := collect(t, e.up, &State{}, toolsCall)
+	wantOutcome(t, res, OutcomeTimeout, 200)
+	wantLines(t, lines, errText("7", "example.com did not finish within 15 minutes."))
+}
+
+// A reply cut in the middle of its body says so.
+func TestExchangeReplyCutOff(t *testing.T) {
+	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"n\"}\n\n")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	res, lines := collect(t, e.up, &State{}, toolsCall)
+	wantOutcome(t, res, OutcomeUpstreamStatus, 200)
+	wantLines(t, lines, `{"jsonrpc":"2.0","method":"n"}`, errText("7", "The reply from example.com was cut off."))
 }

@@ -17,6 +17,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/hostmatch"
@@ -26,9 +29,14 @@ import (
 // is counted after gzip is undone.
 const (
 	maxLine        = 4 << 20  // one line from the box
-	maxEvent       = 4 << 20  // one event of an event-stream reply
+	maxEvent       = 4 << 20  // one reply line: an event, or a compacted JSON reply
 	maxReply       = 16 << 20 // one exchange's reply in total
 	maxHeaderValue = 256      // a header value taken from the line or the reply
+	// maxFieldLine caps one line of an event stream: one event's data plus
+	// its field name.
+	maxFieldLine = maxEvent + 64
+	// readChunk is how much of a reply body is read at a time.
+	readChunk = 32 << 10
 	// statelessVersion is the first MCP revision with no session, where every
 	// POST names its method (and, for some methods, its target) in headers.
 	statelessVersion = "2026-07-28"
@@ -54,8 +62,9 @@ var (
 // Upstream is the one server an exchange may reach. URL and Host come from the
 // stored Library entry; Token is the value resolved for this exchange. Client
 // is built per stream by the caller on egress.PinnedTransport(Host, ...), so it
-// dials only Host on 443, through no proxy; Exchange never follows a redirect
-// and sets no overall timeout, whatever the client says.
+// dials only Host on 443, through no proxy. Exchange refuses a client whose
+// transport is not of that kind, never follows a redirect and sets no overall
+// timeout, whatever the client says.
 type Upstream struct {
 	URL    string
 	Host   string
@@ -127,7 +136,8 @@ type Result struct {
 	Status             int
 }
 
-// The agent-facing error texts (draft). Each names the host only.
+// The agent-facing error texts (draft: the founder has not seen them). Each
+// names the host only, never the URL, a header or the token.
 func textTokenRefused(host string, n int) string {
 	return host + " did not accept the token (HTTP " + strconv.Itoa(n) + ")."
 }
@@ -136,21 +146,41 @@ func textRedirect(host string) string {
 	return host + " answered with a redirect, which CuliBox does not follow."
 }
 func textPrivate(host string) string { return host + " resolves to a local or private address." }
-func textTooLarge(host string) string {
+func textReplyTooLarge(host string) string {
 	return "the reply from " + host + " is too large (limit 16 MB)."
 }
-func textTimeout(host string) string { return host + " did not answer within 15 minutes." }
+func textMessageTooLarge(host string) string {
+	return "A message in the reply from " + host + " is too large (limit 4 MB)."
+}
+func textNoAnswer(host string) string    { return host + " did not answer within 15 minutes." }
+func textNotFinished(host string) string { return host + " did not finish within 15 minutes." }
+func textSilent(host string) string      { return host + " sent nothing for 5 minutes." }
 func textReflected(host string) string {
 	return "the reply from " + host + " contained the token, so CuliBox held it back."
 }
 func textSessionEnded(host string) string {
 	return host + " ended this MCP session. Restart the MCP server to reconnect."
 }
+func textConnect(host string) string { return "CuliBox could not connect to " + host + "." }
+func textCannotSend(host string) string {
+	return "CuliBox could not send this message to " + host + "."
+}
+func textCutOff(host string) string { return "The reply from " + host + " was cut off." }
+func textEndedNoAnswer(host string) string {
+	return host + " ended the reply without an answer."
+}
+func textUnreadable(host string) string { return host + " sent a reply CuliBox could not read." }
+func textBadName(host string) string {
+	return "This message cannot be sent to " + host + ": a name in it is not allowed."
+}
 
-const textBadLine = "this message is not valid JSON-RPC."
+const (
+	textBadLine      = "this message is not valid JSON-RPC."
+	textLineTooLarge = "This message is too large (limit 4 MB)."
+)
 
 // errorLine is the JSON-RPC error CuliBox answers a request with.
-func errorLine(id json.RawMessage, text string) []byte {
+func errorLine(id []byte, text string) []byte {
 	msg, _ := json.Marshal("CuliBox: " + text)
 	b := make([]byte, 0, 80+len(id)+len(msg))
 	b = append(b, `{"jsonrpc":"2.0","id":`...)
@@ -160,49 +190,87 @@ func errorLine(id json.RawMessage, text string) []byte {
 	return append(b, `}}`...)
 }
 
+// rawRef is one JSON value as a slice of the document it was decoded from:
+// encoding/json hands an Unmarshaler a sub-slice of its input, so a big value
+// (a tool result) is skipped, never copied. It is valid only while that
+// document is.
+type rawRef []byte
+
+func (r *rawRef) UnmarshalJSON(b []byte) error {
+	*r = b
+	return nil
+}
+
+// reqID is one request of the box line: its id as the box wrote it (echoed in
+// an error) and a key that compares equal for any spelling of the same value.
+type reqID struct {
+	raw []byte
+	key string
+}
+
+// idKey is the comparison key of a JSON-RPC id: a string or a number; "" for
+// anything else (null, absent, an object).
+func idKey(raw []byte) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return ""
+	}
+	switch c := raw[0]; {
+	case c == '"':
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return ""
+		}
+		return "s" + s
+	case c == '-' || (c >= '0' && c <= '9'):
+		f, err := strconv.ParseFloat(string(raw), 64)
+		if err != nil {
+			return ""
+		}
+		return "n" + strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return ""
+}
+
 // message is the part of a box line Exchange reads. Keys are matched exactly
 // (encoding/json would match a struct field case-insensitively).
 type message struct {
-	ids         []json.RawMessage // the requests in the line, compacted
-	object      bool              // one object, not a batch
-	method      json.RawMessage   // object only
-	params      map[string]json.RawMessage
+	ids         []reqID // the requests in the line
+	object      bool    // one object, not a batch
+	method      rawRef  // object only
+	params      map[string]rawRef
 	initialize  bool
 	metaVersion string
 }
 
-// requestID is the id of m when m is a request (a method and a string or
-// number id), compacted; nil for a notification or a response.
-func requestID(m map[string]json.RawMessage) json.RawMessage {
+// request is the id of m when m is a request (a method and a string or number
+// id); ok is false for a notification or a response.
+func request(m map[string]rawRef) (reqID, bool) {
 	if _, ok := m["method"]; !ok {
-		return nil
+		return reqID{}, false
 	}
-	id := bytes.TrimSpace(m["id"])
-	if len(id) == 0 || !(id[0] == '"' || id[0] == '-' || (id[0] >= '0' && id[0] <= '9')) {
-		return nil
+	k := idKey(m["id"])
+	if k == "" {
+		return reqID{}, false
 	}
-	var b bytes.Buffer
-	if json.Compact(&b, id) != nil {
-		return nil
-	}
-	return b.Bytes()
+	return reqID{raw: bytes.TrimSpace(m["id"]), key: k}, true
 }
 
-// inspect reads a box line. ok is false for a line Exchange refuses (not a
-// JSON object or array, or longer than maxLine); ids is still filled when the
-// line is JSON, so the refusal can answer each request in it.
+// inspect reads a box line. ok is false when the line is not a JSON object or
+// array; ids is filled whenever the line is JSON, so a refusal can answer each
+// request in it.
 func inspect(line []byte) (msg message, ok bool) {
 	t := bytes.TrimLeft(line, " \t\r\n")
 	if len(t) == 0 || (t[0] != '{' && t[0] != '[') || !json.Valid(line) {
 		return msg, false
 	}
 	if t[0] == '{' {
-		var m map[string]json.RawMessage
+		var m map[string]rawRef
 		if json.Unmarshal(line, &m) != nil {
 			return msg, false
 		}
 		msg.object = true
-		if id := requestID(m); id != nil {
+		if id, ok := request(m); ok {
 			msg.ids = append(msg.ids, id)
 		}
 		msg.method = m["method"]
@@ -210,23 +278,23 @@ func inspect(line []byte) (msg message, ok bool) {
 			_ = json.Unmarshal(p, &msg.params)
 		}
 		var name string
-		msg.initialize = json.Unmarshal(msg.method, &name) == nil && name == "initialize"
+		msg.initialize = len(msg.method) < 32 && json.Unmarshal(msg.method, &name) == nil && name == "initialize"
 		msg.metaVersion = metaVersion(msg.params["_meta"])
-	} else {
-		var items []json.RawMessage
-		if json.Unmarshal(line, &items) != nil {
-			return msg, false
-		}
-		for _, it := range items {
-			var m map[string]json.RawMessage
-			if json.Unmarshal(it, &m) == nil {
-				if id := requestID(m); id != nil {
-					msg.ids = append(msg.ids, id)
-				}
+		return msg, true
+	}
+	var items []rawRef
+	if json.Unmarshal(line, &items) != nil {
+		return msg, false
+	}
+	for _, it := range items {
+		var m map[string]rawRef
+		if json.Unmarshal(it, &m) == nil {
+			if id, ok := request(m); ok {
+				msg.ids = append(msg.ids, id)
 			}
 		}
 	}
-	return msg, len(line) <= maxLine
+	return msg, true
 }
 
 // metaVersion is the protocol version a stateless (2026-07-28) request names
@@ -234,8 +302,8 @@ func inspect(line []byte) (msg message, ok bool) {
 // "protocolVersion" or ends in "/protocolVersion". The key is inferred from the
 // research summary (each request carries its version in _meta); host row HB1
 // confirms it.
-func metaVersion(raw json.RawMessage) string {
-	var meta map[string]json.RawMessage
+func metaVersion(raw rawRef) string {
+	var meta map[string]rawRef
 	if len(raw) == 0 || json.Unmarshal(raw, &meta) != nil {
 		return ""
 	}
@@ -245,7 +313,7 @@ func metaVersion(raw json.RawMessage) string {
 			continue
 		}
 		var s string
-		if json.Unmarshal(v, &s) == nil && versionRE.MatchString(s) && s > best {
+		if len(v) < 32 && json.Unmarshal(v, &s) == nil && versionRE.MatchString(s) && s > best {
 			best = s
 		}
 	}
@@ -266,12 +334,15 @@ func headerValue(s string) bool {
 	return true
 }
 
-// stringField reads raw as a JSON string. present is false when raw is absent.
-func stringField(raw json.RawMessage) (s string, present, ok bool) {
+// headerField reads raw, a JSON value from the line, as a header value.
+// present is false when raw is absent; ok is false when it is present but not
+// a string that can be a header.
+func headerField(raw rawRef) (s string, present, ok bool) {
 	if len(raw) == 0 {
 		return "", false, true
 	}
-	if json.Unmarshal(raw, &s) != nil {
+	// Six bytes per escaped character is the longest spelling of 256 bytes.
+	if len(raw) > 6*maxHeaderValue+2 || json.Unmarshal(raw, &s) != nil || !headerValue(s) {
 		return "", true, false
 	}
 	return s, true, true
@@ -283,12 +354,9 @@ func (m message) mcpHeaders() (method, name string, ok bool) {
 	if !m.object {
 		return "", "", true
 	}
-	method, present, isString := stringField(m.method)
-	if !present {
-		return "", "", true
-	}
-	if !isString || !headerValue(method) {
-		return "", "", false
+	method, present, ok := headerField(m.method)
+	if !present || !ok {
+		return "", "", ok
 	}
 	var key string
 	switch method {
@@ -299,11 +367,8 @@ func (m message) mcpHeaders() (method, name string, ok bool) {
 	default:
 		return method, "", true
 	}
-	name, present, isString = stringField(m.params[key])
-	if !present {
-		return method, "", true
-	}
-	if !isString || !headerValue(name) {
+	name, _, ok = headerField(m.params[key])
+	if !ok {
 		return "", "", false
 	}
 	return method, name, true
@@ -322,6 +387,28 @@ func entryURL(rawURL, host string) bool {
 	got, ok1 := hostmatch.Normalize(u.Hostname())
 	want, ok2 := hostmatch.Normalize(host)
 	return ok1 && ok2 && got == want
+}
+
+// pinnedClient is true for a client whose transport is the pinned kind: an
+// *http.Transport with no proxy and its own DialContext, and no TLS dialer
+// that would bypass it. A nil Transport (http.DefaultTransport, which reads
+// HTTPS_PROXY and dials anything) is refused.
+func pinnedClient(c *http.Client) bool {
+	if c == nil {
+		return false
+	}
+	tr, ok := c.Transport.(*http.Transport)
+	return ok && tr != nil && tr.Proxy == nil && tr.DialContext != nil && tr.DialTLSContext == nil && tr.DialTLS == nil //nolint:staticcheck // DialTLS is checked so it cannot bypass DialContext
+}
+
+// noRedirect is the client to send with: u.Client's transport, no cookies, no
+// overall timeout (it would cut an event stream), and no redirect followed.
+func noRedirect(c *http.Client) *http.Client {
+	cc := *c
+	cc.Jar = nil
+	cc.Timeout = 0
+	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &cc
 }
 
 // countReader counts the bytes the transport takes from the request body. The
@@ -358,15 +445,187 @@ func (r *replyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// growTo makes room for n more bytes in b. It doubles, and jumps straight to
+// the largest size a reply line can need once doubling would pass it, so a
+// 4 MiB line costs about two copies of itself.
+func growTo(b []byte, n int) []byte {
+	if cap(b)-len(b) >= n {
+		return b
+	}
+	const limit = maxFieldLine + readChunk + 1
+	c := 2 * cap(b)
+	if c < 4096 {
+		c = 4096
+	}
+	if c >= maxEvent {
+		c = limit
+	}
+	if c < len(b)+n {
+		c = len(b) + n
+	}
+	nb := make([]byte, len(b), c)
+	copy(nb, b)
+	return nb
+}
+
+// compactor removes the whitespace between JSON tokens, one piece at a time,
+// so a reply is compacted as it is read and never held twice. It writes only
+// what it has read, so it may compact a buffer onto itself (dst = src[:0]).
+// Whitespace that separates two parts of a number or a literal ("1 2", "tr
+// ue") marks the input invalid; with that rule, the input is valid JSON
+// exactly when the output is (checked with json.Valid afterwards).
+type compactor struct {
+	inString, escaped bool
+	prevScalar, sawWS bool
+	invalid           bool
+}
+
+func scalarByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-' || c == '+'
+}
+
+func (c *compactor) compact(dst, src []byte) []byte {
+	dst = growTo(dst, len(src))
+	for _, b := range src {
+		if c.inString {
+			dst = append(dst, b)
+			switch {
+			case c.escaped:
+				c.escaped = false
+			case b == '\\':
+				c.escaped = true
+			case b == '"':
+				c.inString = false
+			}
+			continue
+		}
+		switch b {
+		case ' ', '\t', '\n', '\r':
+			c.sawWS = true
+			continue
+		}
+		if c.sawWS && c.prevScalar && scalarByte(b) {
+			c.invalid = true
+		}
+		c.sawWS = false
+		dst = append(dst, b)
+		c.inString = b == '"'
+		c.prevScalar = scalarByte(b)
+	}
+	return dst
+}
+
+// done reports whether the compacted output is one JSON object or array.
+func (c *compactor) done(out []byte) bool {
+	return !c.invalid && !c.inString && len(out) > 0 && (out[0] == '{' || out[0] == '[') && json.Valid(out)
+}
+
+// reflects reports that line, valid JSON, holds the token: raw, or in any JSON
+// spelling inside a string. A line with no backslash has no other spelling;
+// otherwise each string that holds an escape is decoded into one scratch
+// buffer and searched.
+func reflects(line, token []byte) bool {
+	if len(token) == 0 {
+		return false
+	}
+	if bytes.Contains(line, token) {
+		return true
+	}
+	if bytes.IndexByte(line, '\\') < 0 {
+		return false
+	}
+	var scratch []byte
+	for i := 0; i < len(line); i++ {
+		if line[i] != '"' {
+			continue
+		}
+		j, esc := i+1, false
+		for j < len(line) && line[j] != '"' {
+			if line[j] == '\\' {
+				esc = true
+				j++
+			}
+			j++
+		}
+		if esc {
+			// The decoded form is never longer than the escaped one.
+			if n := j - i; cap(scratch) < n {
+				scratch = make([]byte, 0, n)
+			}
+			scratch = unescape(scratch[:0], line[i+1:min(j, len(line))])
+			if bytes.Contains(scratch, token) {
+				return true
+			}
+		}
+		i = j
+	}
+	return false
+}
+
+// unescape appends the decoded form of s, the inside of a valid JSON string,
+// to dst, as encoding/json decodes it (a lone surrogate is U+FFFD).
+func unescape(dst, s []byte) []byte {
+	hex4 := func(h []byte) rune {
+		if len(h) < 4 {
+			return unicode.ReplacementChar
+		}
+		v, err := strconv.ParseUint(string(h[:4]), 16, 32)
+		if err != nil {
+			return unicode.ReplacementChar
+		}
+		return rune(v)
+	}
+	for k := 0; k < len(s); k++ {
+		if s[k] != '\\' || k+1 >= len(s) {
+			dst = append(dst, s[k])
+			continue
+		}
+		k++
+		switch s[k] {
+		case 'b':
+			dst = append(dst, '\b')
+		case 'f':
+			dst = append(dst, '\f')
+		case 'n':
+			dst = append(dst, '\n')
+		case 'r':
+			dst = append(dst, '\r')
+		case 't':
+			dst = append(dst, '\t')
+		case 'u':
+			r := hex4(s[k+1:])
+			k += 4
+			if utf16.IsSurrogate(r) {
+				r2 := unicode.ReplacementChar
+				if k+6 < len(s) && s[k+1] == '\\' && s[k+2] == 'u' {
+					r2 = hex4(s[k+3:])
+				}
+				if d := utf16.DecodeRune(r, r2); d != unicode.ReplacementChar {
+					r = d
+					k += 6
+				} else {
+					r = unicode.ReplacementChar
+				}
+			}
+			dst = utf8.AppendRune(dst, r)
+		default:
+			dst = append(dst, s[k])
+		}
+	}
+	return dst
+}
+
 // exchange is one forwarded line on its way back.
 type exchange struct {
 	u       Upstream
 	host    string
-	emit    func([]byte) error
-	pending []json.RawMessage // requests of the line not answered yet
-	initID  json.RawMessage   // the id of an initialize request, if any
 	st      *State
-	broken  bool // emit failed: the box side is gone
+	emit    func([]byte) error
+	ids     []reqID // every request of the line
+	pending []reqID // those not answered yet
+	initKey string  // the id key of an initialize request, if any
+	session string  // a usable Mcp-Session-Id from an initialize reply
+	broken  bool    // emit failed: the box side is gone
 }
 
 // fail answers every request still pending with text. It returns outcome.
@@ -375,7 +634,7 @@ func (x *exchange) fail(outcome, text string) string {
 		if x.broken {
 			break
 		}
-		if x.emit(errorLine(id, text)) != nil {
+		if x.emit(errorLine(id.raw, text)) != nil {
 			x.broken = true
 		}
 	}
@@ -383,112 +642,112 @@ func (x *exchange) fail(outcome, text string) string {
 	return outcome
 }
 
-// deliver sends one reply line to the box. done is true when the exchange must
-// stop reading: every request is answered, the box side is gone, or the line
-// held the token (outcome then says which).
-func (x *exchange) deliver(line []byte) (done bool, outcome string) {
+func (x *exchange) sent(key string) bool {
+	for _, id := range x.ids {
+		if id.key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// look reads a reply line, valid JSON. keys are the requests it answers. ok is
+// false when it holds a response to an id this exchange did not send.
+// answersInit is true when it carries the initialize result; version is that
+// result's protocolVersion when it has the right form.
+func (x *exchange) look(line []byte) (keys []string, version string, answersInit, ok bool) {
+	var objs []map[string]rawRef
+	if line[0] == '[' {
+		if json.Unmarshal(line, &objs) != nil {
+			return nil, "", false, false
+		}
+	} else {
+		var m map[string]rawRef
+		if json.Unmarshal(line, &m) != nil {
+			return nil, "", false, false
+		}
+		objs = append(objs, m)
+	}
+	for _, m := range objs {
+		if _, isRequest := m["method"]; isRequest {
+			continue // a server request or notification
+		}
+		k := idKey(m["id"])
+		if k == "" || !x.sent(k) {
+			return nil, "", false, false
+		}
+		result, hasResult := m["result"]
+		_, hasError := m["error"]
+		if !hasResult && !hasError {
+			continue
+		}
+		keys = append(keys, k)
+		if hasResult && x.initKey != "" && k == x.initKey {
+			answersInit = true
+			var r struct {
+				ProtocolVersion string `json:"protocolVersion"`
+			}
+			if json.Unmarshal(result, &r) == nil && versionRE.MatchString(r.ProtocolVersion) {
+				version = r.ProtocolVersion
+			}
+		}
+	}
+	return keys, version, answersInit, true
+}
+
+// deliver sends one reply line, valid JSON, to the box. A line that answers an
+// id the box did not send is never emitted: strict (a JSON reply) fails the
+// exchange, otherwise (one event of a stream) it is skipped. done is true when
+// the exchange must stop reading, and outcome then says why.
+func (x *exchange) deliver(line []byte, strict bool) (done bool, outcome string) {
 	if reflects(line, x.u.Token) {
 		return true, x.fail(OutcomeReflected, textReflected(x.host))
+	}
+	keys, version, answersInit, ok := x.look(line)
+	if !ok {
+		if strict {
+			return true, x.fail(OutcomeUpstreamStatus, textUnreadable(x.host))
+		}
+		return false, ""
+	}
+	// The stream's state is set before the agent can see the answer and send
+	// its next message, which must carry it.
+	if answersInit {
+		if version != "" {
+			x.st.setVersion(version)
+		}
+		if x.session != "" {
+			x.st.setSession(x.session)
+		}
 	}
 	if x.emit(line) != nil {
 		x.broken = true
 		return true, OutcomeCancelled
 	}
 	had := len(x.pending) > 0
-	x.answered(line)
+	for _, k := range keys {
+		for i, p := range x.pending {
+			if p.key == k {
+				x.pending = append(x.pending[:i:i], x.pending[i+1:]...)
+				break
+			}
+		}
+	}
 	if had && len(x.pending) == 0 {
 		return true, OutcomeOK
 	}
 	return false, ""
 }
 
-// answered drops from pending the requests line responds to, and keeps the
-// version of an initialize result.
-func (x *exchange) answered(line []byte) {
-	var objs []map[string]json.RawMessage
-	if line[0] == '[' {
-		_ = json.Unmarshal(line, &objs)
-	} else {
-		var m map[string]json.RawMessage
-		if json.Unmarshal(line, &m) == nil {
-			objs = append(objs, m)
-		}
-	}
-	for _, m := range objs {
-		if _, isRequest := m["method"]; isRequest {
-			continue
-		}
-		_, hasResult := m["result"]
-		_, hasError := m["error"]
-		if !hasResult && !hasError {
-			continue
-		}
-		var id bytes.Buffer
-		if json.Compact(&id, m["id"]) != nil {
-			continue
-		}
-		for i, p := range x.pending {
-			if bytes.Equal(p, id.Bytes()) {
-				x.pending = append(x.pending[:i:i], x.pending[i+1:]...)
-				break
-			}
-		}
-		if x.initID != nil && bytes.Equal(x.initID, id.Bytes()) && hasResult {
-			var r struct {
-				ProtocolVersion string `json:"protocolVersion"`
-			}
-			if json.Unmarshal(m["result"], &r) == nil && versionRE.MatchString(r.ProtocolVersion) {
-				x.st.setVersion(r.ProtocolVersion)
-			}
-		}
-	}
-}
-
-// reflects reports that line holds the token, raw or in any JSON spelling of
-// it inside a string (a line with no backslash has no other spelling).
-func reflects(line, token []byte) bool {
-	if bytes.Contains(line, token) {
-		return true
-	}
-	if bytes.IndexByte(line, '\\') < 0 {
-		return false
-	}
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.UseNumber()
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		if s, ok := tok.(string); ok && strings.Contains(s, string(token)) {
-			return true
-		}
-	}
-}
-
-// compactLine turns one reply document into one line. ok is false when it is
-// not a JSON object or array.
-func compactLine(doc []byte) ([]byte, bool) {
-	var b bytes.Buffer
-	b.Grow(len(doc))
-	if json.Compact(&b, doc) != nil {
-		return nil, false
-	}
-	out := b.Bytes()
-	if len(out) == 0 || (out[0] != '{' && out[0] != '[') {
-		return nil, false
-	}
-	return out, true
-}
-
 // Exchange forwards one line from the box to the upstream as a Streamable HTTP
 // POST with the Bearer token, and calls emit once per reply line as it arrives
-// (an event stream is passed on event by event, never buffered whole). A
-// failure the agent should hear of is emitted as a JSON-RPC error for each
-// request in the line; the upstream's own error body is never passed on. When
-// ctx ends, the exchange stops with OutcomeCancelled and emits nothing more.
-// Nothing Exchange emits, returns or logs holds the token, a header or the URL
-// beyond its host.
+// (an event stream is passed on event by event, never buffered whole). emit
+// must not keep the slice after it returns: its buffer is reused. A failure
+// the agent should hear of is emitted as a JSON-RPC error for each request in
+// the line; the upstream's own error body is never passed on, and neither is
+// an answer to an id the box did not send. When ctx ends, the exchange stops
+// with OutcomeCancelled and emits nothing more. Nothing Exchange emits,
+// returns or logs holds the token, a header or the URL beyond its host.
 func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func([]byte) error) Result {
 	var res Result
 	host, ok := hostmatch.Normalize(u.Host)
@@ -496,7 +755,11 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 		host = "the server"
 	}
 	msg, ok := inspect(line)
-	x := &exchange{u: u, host: host, emit: emit, pending: msg.ids, st: st}
+	x := &exchange{u: u, host: host, st: st, emit: emit, ids: msg.ids, pending: msg.ids}
+	if len(line) > maxLine {
+		res.Outcome = x.fail(OutcomeBadLine, textLineTooLarge)
+		return res
+	}
 	if !ok {
 		res.Outcome = x.fail(OutcomeBadLine, textBadLine)
 		return res
@@ -508,16 +771,16 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 	var mcpMethod, mcpName string
 	if version >= statelessVersion {
 		if mcpMethod, mcpName, ok = msg.mcpHeaders(); !ok {
-			res.Outcome = x.fail(OutcomeBadLine, textBadLine)
+			res.Outcome = x.fail(OutcomeBadLine, textBadName(host))
 			return res
 		}
 	}
-	if u.Client == nil || len(u.Token) == 0 || !entryURL(u.URL, u.Host) {
-		res.Outcome = x.fail(OutcomeUpstreamStatus, textStatus(host, 0))
+	if !pinnedClient(u.Client) || len(u.Token) == 0 || !entryURL(u.URL, u.Host) {
+		res.Outcome = x.fail(OutcomeUpstreamStatus, textCannotSend(host))
 		return res
 	}
 	if msg.initialize && len(msg.ids) == 1 {
-		x.initID = msg.ids[0]
+		x.initKey = msg.ids[0].key
 	}
 
 	tctx, cancelT := context.WithTimeout(ctx, exchangeTimeout)
@@ -526,13 +789,17 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 	defer cancelR(nil)
 	// stopped classifies an error seen after ctx, the 15 minutes or the idle
 	// timer ended the request. ok is false when none of them did.
-	stopped := func() (outcome string, ok bool) {
+	stopped := func(answering bool) (outcome string, ok bool) {
 		switch {
 		case ctx.Err() != nil:
 			x.pending = nil
 			return OutcomeCancelled, true
-		case tctx.Err() != nil, errors.Is(context.Cause(rctx), errIdle):
-			return x.fail(OutcomeTimeout, textTimeout(host)), true
+		case errors.Is(context.Cause(rctx), errIdle):
+			return x.fail(OutcomeTimeout, textSilent(host)), true
+		case tctx.Err() != nil && answering:
+			return x.fail(OutcomeTimeout, textNotFinished(host)), true
+		case tctx.Err() != nil:
+			return x.fail(OutcomeTimeout, textNoAnswer(host)), true
 		}
 		return "", false
 	}
@@ -540,7 +807,7 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 	up := new(atomic.Int64)
 	req, err := http.NewRequestWithContext(rctx, http.MethodPost, u.URL, countReader{bytes.NewReader(line), up})
 	if err != nil {
-		res.Outcome = x.fail(OutcomeUpstreamStatus, textStatus(host, 0))
+		res.Outcome = x.fail(OutcomeUpstreamStatus, textCannotSend(host))
 		return res
 	}
 	req.ContentLength = int64(len(line))
@@ -563,19 +830,15 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 	}
 	req.Header = h
 
-	c := *u.Client
-	c.Jar = nil
-	c.Timeout = 0
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := c.Do(req)
+	resp, err := noRedirect(u.Client).Do(req)
 	res.BytesUp = up.Load()
 	if err != nil {
-		if out, ok := stopped(); ok {
+		if out, ok := stopped(false); ok {
 			res.Outcome = out
 		} else if errors.Is(err, egress.ErrPrivateAddress) {
 			res.Outcome = x.fail(OutcomePrivateAddress, textPrivate(host))
 		} else {
-			res.Outcome = x.fail(OutcomeUpstreamStatus, textStatus(host, 0))
+			res.Outcome = x.fail(OutcomeUpstreamStatus, textConnect(host))
 		}
 		return res
 	}
@@ -602,170 +865,282 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 	}
 
 	if msg.initialize {
-		keepSession(st, resp.Header, host)
+		x.session = sessionHeader(resp.Header, host)
 	}
 	idle := time.AfterFunc(sseIdle, func() { cancelR(errIdle) })
 	defer idle.Stop()
 	body := &replyReader{lr: io.LimitedReader{R: resp.Body, N: maxReply + 1}, idle: idle}
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	var outcome string
 	switch strings.ToLower(mediaType) {
 	case "application/json":
-		outcome = x.readJSON(body, stopped)
+		res.Outcome = x.readJSON(body, resp.ContentLength, stopped)
 	case "text/event-stream":
-		outcome = x.readSSE(body, stopped)
+		res.Outcome = x.readSSE(body, stopped)
 	default:
-		outcome = x.fail(OutcomeUpstreamStatus, textStatus(host, http.StatusOK))
+		res.Outcome = x.fail(OutcomeUpstreamStatus, textUnreadable(host))
 	}
 	res.BytesDown = body.n
-	res.Outcome = outcome
 	return res
 }
 
-// keepSession keeps the session id an initialize reply names, when it is a
+// sessionHeader is the session id an initialize reply names, when it is a
 // value CuliBox will send back as a header. Anything else is logged (host
-// only) and not kept.
-func keepSession(st *State, h http.Header, host string) {
+// only) and not kept. The caller keeps it only once the initialize answer has
+// passed every check.
+func sessionHeader(h http.Header, host string) string {
 	vals := h.Values("Mcp-Session-Id")
 	if len(vals) == 0 {
-		return
+		return ""
 	}
 	if len(vals) != 1 || !headerValue(vals[0]) {
 		log.Printf("mcp: %s sent a session id that is not 1 to 256 visible ASCII characters; not kept", host)
-		return
+		return ""
 	}
-	st.setSession(vals[0])
+	return vals[0]
 }
 
-// readJSON reads a whole application/json reply and emits it as one line.
-func (x *exchange) readJSON(body io.Reader, stopped func() (string, bool)) string {
-	doc, err := io.ReadAll(body)
-	if err != nil {
-		if out, ok := stopped(); ok {
-			return out
-		}
-		if errors.Is(err, errTooLarge) {
-			return x.fail(OutcomeTooLarge, textTooLarge(x.host))
-		}
-		return x.fail(OutcomeUpstreamStatus, textStatus(x.host, http.StatusOK))
-	}
-	if len(bytes.TrimSpace(doc)) == 0 {
-		// An empty answer is fine for a notification, not for a request.
-		if len(x.pending) == 0 {
-			return OutcomeOK
-		}
-		return x.fail(OutcomeUpstreamStatus, textStatus(x.host, http.StatusOK))
-	}
-	line, ok := compactLine(doc)
-	doc = nil
-	if !ok {
-		return x.fail(OutcomeUpstreamStatus, textStatus(x.host, http.StatusOK))
-	}
-	if done, out := x.deliver(line); done && out != OutcomeOK {
+// readEnd is the outcome when a reply body stops with err: ctx, the limits,
+// a cut, or (err == io.EOF) its end.
+func (x *exchange) readEnd(err error, stopped func(bool) (string, bool)) string {
+	if out, ok := stopped(true); ok {
 		return out
 	}
-	if len(x.pending) > 0 {
-		// The one reply did not answer every request of the line.
-		return x.fail(OutcomeUpstreamStatus, textStatus(x.host, http.StatusOK))
+	switch {
+	case errors.Is(err, errTooLarge):
+		return x.fail(OutcomeTooLarge, textReplyTooLarge(x.host))
+	case err != io.EOF:
+		return x.fail(OutcomeUpstreamStatus, textCutOff(x.host))
+	case len(x.pending) > 0:
+		return x.fail(OutcomeUpstreamStatus, textEndedNoAnswer(x.host))
 	}
 	return OutcomeOK
+}
+
+// readJSON reads an application/json reply, compacting it as it arrives, and
+// emits it as one line. The compacted line is at most maxEvent; the body, with
+// its whitespace, at most maxReply.
+func (x *exchange) readJSON(body io.Reader, size int64, stopped func(bool) (string, bool)) string {
+	var c compactor
+	var out []byte
+	if size > 0 && size <= maxEvent {
+		out = make([]byte, 0, size)
+	}
+	buf := make([]byte, readChunk)
+	for {
+		n, err := body.Read(buf)
+		if n > 0 {
+			out = c.compact(out, buf[:n])
+			if len(out) > maxEvent {
+				return x.fail(OutcomeTooLarge, textMessageTooLarge(x.host))
+			}
+		}
+		if err == nil {
+			continue
+		}
+		if err != io.EOF {
+			return x.readEnd(err, stopped)
+		}
+		break
+	}
+	if len(out) == 0 && !c.invalid {
+		// An empty answer is fine for a notification, not for a request.
+		return x.readEnd(io.EOF, stopped)
+	}
+	if !c.done(out) {
+		return x.fail(OutcomeUpstreamStatus, textUnreadable(x.host))
+	}
+	if done, outcome := x.deliver(out, true); done && outcome != OutcomeOK {
+		return outcome
+	}
+	// The one reply did not answer every request of the line.
+	return x.readEnd(io.EOF, stopped)
+}
+
+// sse field kinds.
+const (
+	fieldOther = iota
+	fieldData
+	fieldEvent
+)
+
+// sseParser reads an event stream byte by byte, so no line is held twice: the
+// value of a data line goes straight into the event's data, which is reused
+// from one event to the next.
+type sseParser struct {
+	skipLF    bool // the last line ended with CR; a LF right after belongs to it
+	lineLen   int
+	name      [8]byte
+	nameLen   int
+	nameOver  bool
+	inValue   bool // past the colon
+	stripSP   bool // the next value byte, if a space, is dropped
+	field     int
+	data      []byte
+	event     [16]byte
+	eventLen  int
+	eventOver bool
+}
+
+func (p *sseParser) fieldKind() int {
+	if p.nameOver {
+		return fieldOther
+	}
+	switch string(p.name[:p.nameLen]) {
+	case "data":
+		return fieldData
+	case "event":
+		return fieldEvent
+	}
+	return fieldOther
 }
 
 // readSSE reads a text/event-stream reply and emits each message event as one
-// line, as soon as its blank line arrives. It stops once every request of the
-// line is answered, so a server that keeps the stream open does not hold it.
-func (x *exchange) readSSE(body io.Reader, stopped func() (string, bool)) string {
-	sc := bufio.NewScanner(body)
-	// A field line holds at most one event's data plus its name.
-	sc.Buffer(make([]byte, 0, 64<<10), maxEvent+64)
-	sc.Split(splitSSELine)
-	var data []byte
-	event := ""
-	for sc.Scan() {
-		ln := sc.Bytes()
-		if len(ln) == 0 {
-			if len(data) > 0 && (event == "" || event == "message") {
-				line, ok := compactLine(data[:len(data)-1])
-				if !ok {
-					return x.fail(OutcomeUpstreamStatus, textStatus(x.host, http.StatusOK))
-				}
-				if done, out := x.deliver(line); done {
-					return out
-				}
-			}
-			data, event = data[:0], ""
-			continue
-		}
-		if ln[0] == ':' {
-			continue
-		}
-		field, value := ln, []byte(nil)
-		if i := bytes.IndexByte(ln, ':'); i >= 0 {
-			field, value = ln[:i], ln[i+1:]
-			if len(value) > 0 && value[0] == ' ' {
-				value = value[1:]
+// line as soon as its blank line arrives. Comments, id, retry, events of
+// another type and events whose data is empty or only whitespace (a priming
+// event that carries only an id) are skipped. It stops once every request of
+// the line is answered, so a server that keeps the stream open does not hold
+// it. A stream that answers no request (a notification answered with a stream
+// the server keeps open) ends at the idle or overall limit with nothing
+// emitted, holding its slot until then.
+func (x *exchange) readSSE(body io.Reader, stopped func(bool) (string, bool)) string {
+	br := bufio.NewReaderSize(body, readChunk)
+	if b, err := br.Peek(3); err == nil && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
+		br.Discard(3)
+	}
+	var p sseParser
+	for {
+		if br.Buffered() == 0 {
+			if _, err := br.Peek(1); err != nil {
+				return x.readEnd(err, stopped)
 			}
 		}
-		switch string(field) {
-		case "data":
-			if len(data)+len(value)+1 > maxEvent+1 {
-				return x.fail(OutcomeTooLarge, textTooLarge(x.host))
-			}
-			data = append(data, value...)
-			data = append(data, '\n')
-		case "event":
-			event = string(value)
+		chunk, _ := br.Peek(br.Buffered())
+		n, done, outcome := x.feed(&p, chunk)
+		br.Discard(n)
+		if done {
+			return outcome
 		}
 	}
-	err := sc.Err()
-	if out, ok := stopped(); ok {
-		return out
-	}
-	if errors.Is(err, errTooLarge) || errors.Is(err, bufio.ErrTooLong) {
-		return x.fail(OutcomeTooLarge, textTooLarge(x.host))
-	}
-	if err != nil || len(x.pending) > 0 {
-		// Cut, or ended before every request was answered.
-		return x.fail(OutcomeUpstreamStatus, textStatus(x.host, http.StatusOK))
-	}
-	return OutcomeOK
 }
 
-// splitSSELine splits an event stream into lines ended by CRLF, LF or CR.
-func splitSSELine(data []byte, atEOF bool) (int, []byte, error) {
-	lf := bytes.IndexByte(data, '\n')
-	cr := bytes.IndexByte(data, '\r')
-	switch {
-	case cr >= 0 && (lf < 0 || cr < lf):
-		if cr+1 < len(data) {
-			if data[cr+1] == '\n' {
-				return cr + 2, data[:cr], nil
+// feed runs chunk through the parser. It returns how much it used and, when
+// the exchange is over, its outcome.
+func (x *exchange) feed(p *sseParser, chunk []byte) (used int, done bool, outcome string) {
+	for i, b := range chunk {
+		if p.skipLF {
+			p.skipLF = false
+			if b == '\n' {
+				continue
 			}
-			return cr + 1, data[:cr], nil
 		}
-		if atEOF {
-			return cr + 1, data[:cr], nil
+		if b == '\r' || b == '\n' {
+			p.skipLF = b == '\r'
+			if done, outcome = x.endLine(p); done {
+				return i + 1, true, outcome
+			}
+			continue
 		}
-		return 0, nil, nil // a LF may follow
-	case lf >= 0:
-		return lf + 1, data[:lf], nil
+		p.lineLen++
+		if p.lineLen > maxFieldLine {
+			return i + 1, true, x.fail(OutcomeTooLarge, textMessageTooLarge(x.host))
+		}
+		if !p.inValue {
+			if b == ':' {
+				p.inValue, p.stripSP = true, true
+				p.field = p.fieldKind()
+				if p.field == fieldEvent {
+					p.eventLen, p.eventOver = 0, false
+				}
+				continue
+			}
+			if p.nameLen < len(p.name) {
+				p.name[p.nameLen] = b
+				p.nameLen++
+			} else {
+				p.nameOver = true
+			}
+			continue
+		}
+		if p.stripSP {
+			p.stripSP = false
+			if b == ' ' {
+				continue
+			}
+		}
+		switch p.field {
+		case fieldData:
+			if len(p.data)+1 > maxEvent {
+				return i + 1, true, x.fail(OutcomeTooLarge, textMessageTooLarge(x.host))
+			}
+			if len(p.data) == cap(p.data) {
+				p.data = growTo(p.data, 1)
+			}
+			p.data = append(p.data, b)
+		case fieldEvent:
+			if p.eventLen < len(p.event) {
+				p.event[p.eventLen] = b
+				p.eventLen++
+			} else {
+				p.eventOver = true
+			}
+		}
 	}
-	if atEOF && len(data) > 0 {
-		return len(data), data, nil
+	return len(chunk), false, ""
+}
+
+// endLine ends the current line: a blank one dispatches the event.
+func (x *exchange) endLine(p *sseParser) (done bool, outcome string) {
+	if p.lineLen == 0 {
+		return x.dispatch(p)
 	}
-	return 0, nil, nil
+	if !p.inValue {
+		// A line with no colon is a field name with an empty value.
+		p.field = p.fieldKind()
+		if p.field == fieldEvent {
+			p.eventLen, p.eventOver = 0, false
+		}
+	}
+	if p.field == fieldData {
+		if len(p.data)+1 > maxEvent+1 {
+			return true, x.fail(OutcomeTooLarge, textMessageTooLarge(x.host))
+		}
+		p.data = append(growTo(p.data, 1), '\n')
+	}
+	p.lineLen, p.nameLen, p.nameOver, p.inValue, p.stripSP, p.field = 0, 0, false, false, false, fieldOther
+	return false, ""
+}
+
+// dispatch hands one complete event on, compacted onto its own buffer.
+func (x *exchange) dispatch(p *sseParser) (done bool, outcome string) {
+	data := p.data
+	event := string(p.event[:p.eventLen])
+	other := p.eventOver || (event != "" && event != "message")
+	p.data, p.eventLen, p.eventOver = p.data[:0], 0, false
+	if len(data) == 0 || other {
+		return false, ""
+	}
+	var c compactor
+	line := c.compact(data[:0], data[:len(data)-1])
+	if len(line) == 0 && !c.invalid {
+		return false, "" // only whitespace: a priming event
+	}
+	if !c.done(line) {
+		return true, x.fail(OutcomeUpstreamStatus, textUnreadable(x.host))
+	}
+	return x.deliver(line, false)
 }
 
 // EndSession tells the server the stream's session is over: a DELETE with the
 // session headers, bounded by 5 s, best effort. It does nothing when no
-// session is known, and forgets the session either way.
+// session is known, and forgets the session either way. Pass a ctx that is not
+// the closing stream's: a cancelled one skips the DELETE.
 func EndSession(ctx context.Context, u Upstream, st *State) {
 	session, version := st.snapshot()
 	if session == "" {
 		return
 	}
 	st.clearSession(session)
-	if u.Client == nil || len(u.Token) == 0 || !entryURL(u.URL, u.Host) {
+	if !pinnedClient(u.Client) || len(u.Token) == 0 || !entryURL(u.URL, u.Host) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, endSessionTimeout)
@@ -780,11 +1155,7 @@ func EndSession(ctx context.Context, u Upstream, st *State) {
 	if version != "" {
 		req.Header.Set("MCP-Protocol-Version", version)
 	}
-	c := *u.Client
-	c.Jar = nil
-	c.Timeout = 0
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := c.Do(req)
+	resp, err := noRedirect(u.Client).Do(req)
 	if err != nil {
 		return
 	}
