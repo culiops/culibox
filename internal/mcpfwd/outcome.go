@@ -24,4 +24,7 @@ const (
 	OutcomeBusy             = "mcp_busy"
 	OutcomeCancelled        = "mcp_cancelled"
 	OutcomeBadLine          = "mcp_bad_line"
+	// OutcomeSessionEnd is the DELETE that ends the server's session when a
+	// stream closes: it carries the token, so it has its own row.
+	OutcomeSessionEnd = "mcp_session_end"
 )

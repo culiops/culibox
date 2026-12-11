@@ -613,10 +613,18 @@ func TestMCPRouteLiveChecks(t *testing.T) {
 			}
 			c.change(e)
 			conn.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}`)
-			if l := conn.next(t); l != rpcErr("2", c.text) {
-				t.Fatalf("got %q\nwant %q", l, rpcErr("2", c.text))
+			want := rpcErr("2", c.text)
+			if c.outcome == mcpfwd.OutcomeStoreLocked {
+				// storeLockedMsg already names CuliBox: sent as it is.
+				m, _ := json.Marshal(storeLockedMsg)
+				want = `{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":` + string(m) + `}}`
 			}
-			conn.send(t, `{"jsonrpc":"2.0","method":"notifications/cancelled"}`) // a notification: a row, no line
+			if l := conn.next(t); l != want {
+				t.Fatalf("got %q\nwant %q", l, want)
+			}
+			// A notification refused the same way in the same second: no line,
+			// and its row is throttled (nothing went upstream).
+			conn.send(t, `{"jsonrpc":"2.0","method":"notifications/cancelled"}`)
 			conn.pw.Close()
 			if err := conn.end(t); err != nil {
 				t.Fatal(err)
@@ -625,7 +633,7 @@ func TestMCPRouteLiveChecks(t *testing.T) {
 				t.Fatalf("%d upstream requests: the refused exchanges went upstream", e.up.n.Load())
 			}
 			rows := e.rec.mcpRows()
-			if len(rows) != 3 || rows[0].Outcome != mcpfwd.OutcomeOK || rows[1].Outcome != c.outcome || rows[2].Outcome != c.outcome ||
+			if len(rows) != 2 || rows[0].Outcome != mcpfwd.OutcomeOK || rows[1].Outcome != c.outcome ||
 				rows[1].BytesUp != 0 || rows[1].Status != 0 {
 				t.Fatalf("rows %+v", rows)
 			}
@@ -854,6 +862,7 @@ func TestMCPRouteInFlightCaps(t *testing.T) {
 	if l := c.next(t); l != rpcErr("3", "too many requests to linear at once.") {
 		t.Fatalf("%q", l)
 	}
+	waitRows(t, e.rec, 1) // the row is written just after the line
 	if rows := e.rec.mcpRows(); len(rows) != 1 || rows[0].Outcome != mcpfwd.OutcomeBusy {
 		t.Fatalf("rows %+v", rows)
 	}
@@ -1113,5 +1122,230 @@ func TestMCPRouteLooksAgainAfterCounting(t *testing.T) {
 	b.mu.Unlock()
 	if open != 0 || up.n.Load() != 0 || fr.count() != 0 {
 		t.Fatalf("open %d, upstream %d, resolves %d", open, up.n.Load(), fr.count())
+	}
+}
+
+// Rows of refusals that sent nothing upstream are throttled to one per second
+// per session, entry and outcome: a box sending 1000 refused lines in a burst
+// writes one. Exchanges that reached the upstream are never throttled.
+func TestMCPRefusalRowsThrottled(t *testing.T) {
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	var clock atomic.Int64
+	clock.Store(e.now.UnixNano())
+	e.b.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+
+	// 50 exchanges that reach the upstream, in the same second: 50 rows.
+	for i := 0; i < 50; i++ {
+		c.send(t, `{"jsonrpc":"2.0","id":`+itoa(i)+`,"method":"ping"}`)
+		c.next(t)
+	}
+	waitRows(t, e.rec, 50)
+	if rows := e.rec.mcpRows(); len(rows) != 50 || e.up.n.Load() != 50 {
+		t.Fatalf("%d rows for 50 upstream exchanges (upstream %d)", len(rows), e.up.n.Load())
+	}
+
+	// 1000 refused lines in a burst (removed, or busy past the 8 in flight):
+	// at most one row per outcome.
+	e.src.change(func(f *fakeMCPSource) { delete(f.entries, mcpEntry) })
+	var burst strings.Builder
+	for i := 0; i < 1000; i++ {
+		burst.WriteString(`{"jsonrpc":"2.0","id":` + itoa(i) + `,"method":"ping"}` + "\n")
+	}
+	go io.WriteString(c.pw, burst.String())
+	for i := 0; i < 1000; i++ {
+		if l := c.next(t); !strings.Contains(l, "was removed from the library") && !strings.Contains(l, "too many requests to linear") {
+			t.Fatalf("line %d: %q", i, l)
+		}
+	}
+	count := func(outcome string) int {
+		n := 0
+		for _, r := range e.rec.mcpRows() {
+			if r.Outcome == outcome {
+				n++
+			}
+		}
+		return n
+	}
+	refused := func() int { return count(mcpfwd.OutcomeRemoved) }
+	if n, busy := refused(), count(mcpfwd.OutcomeBusy); n != 1 || busy > 1 {
+		t.Fatalf("%d removed and %d busy rows for a burst of 1000 in one second", n, busy)
+	}
+	// The next second gets its row.
+	clock.Add(int64(time.Second)) // atomic: the burst's last exchanges may still read it
+	c.send(t, `{"jsonrpc":"2.0","id":"x","method":"ping"}`)
+	c.next(t)
+	for deadline := time.Now().Add(5 * time.Second); refused() < 2 && time.Now().Before(deadline); {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if n := refused(); n != 2 {
+		t.Fatalf("%d refusal rows after a second passed, want 2", n)
+	}
+	if e.up.n.Load() != 50 {
+		t.Fatal("a refusal went upstream")
+	}
+
+	// 429s at open are refusals too.
+	setVar(t, &MCPStreamsPerSession, 1)
+	for i := 0; i < 20; i++ {
+		if d := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil); d.resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("open %d: %d", i, d.resp.StatusCode)
+		}
+	}
+	// The same second as the burst's busy row (if it had one): still one.
+	clock.Add(int64(time.Second)) // atomic: the burst's last exchanges may still read it
+	before := count(mcpfwd.OutcomeBusy)
+	for i := 0; i < 20; i++ {
+		if d := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil); d.resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("open %d: %d", i, d.resp.StatusCode)
+		}
+	}
+	if n := count(mcpfwd.OutcomeBusy) - before; n != 1 {
+		t.Fatalf("%d busy rows for 40 refused opens in one second", n)
+	}
+}
+
+// The request-line budget: with room for one line, a second stream stops
+// reading (nothing goes upstream for it) until the first stream's line is
+// done, and the bytes held never pass the budget.
+func TestMCPRouteLineBudget(t *testing.T) {
+	setVar(t, &MCPLineBudget, 4<<20) // one whole line
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(), "claude-4": mcpSessionView()}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	a := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	b := dialMCP(t, srv.URL, tokA("claude-4"), mcpEntry, nil)
+	io.WriteString(a.pw, `{"jsonrpc":"2.0","id":1,`) // a line begun
+	deadline := time.Now().Add(5 * time.Second)
+	for e.b.mcpLines.Held() != MCPLineBudget && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if h := e.b.mcpLines.Held(); h != MCPLineBudget {
+		t.Fatalf("held %d, want the whole budget for the line being read", h)
+	}
+	go io.WriteString(b.pw, `{"jsonrpc":"2.0","id":2,"method":"b"}`+"\n")
+	time.Sleep(200 * time.Millisecond)
+	if e.up.n.Load() != 0 {
+		t.Fatal("the second stream read past the budget")
+	}
+	io.WriteString(a.pw, `"method":"a"}`+"\n")
+	if l := a.next(t); l != `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}` {
+		t.Fatalf("%q", l)
+	}
+	if l := b.next(t); l != `{"jsonrpc":"2.0","id":2,"result":{"ok":true}}` {
+		t.Fatalf("%q", l)
+	}
+	if p := e.b.mcpLines.Peak(); p > MCPLineBudget {
+		t.Fatalf("peak %d past the budget %d", p, MCPLineBudget)
+	}
+}
+
+// One box holds at most MCPExchangesPerBox of the broker-wide places; another
+// box still gets the rest.
+func TestMCPRoutePerBoxShare(t *testing.T) {
+	setVar(t, &MCPExchangesTotal, 4)
+	setVar(t, &MCPExchangesPerBox, 2)
+	const boxB = "ab-box-bbbbbbbbbbbb"
+	sB := mcpSessionView()
+	sB.Box = boxB
+	var mu sync.Mutex
+	perHost := map[string]int{}
+	peak := map[string]int{}
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	started := make(chan struct{}, 64)
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		box := "a"
+		if bytes.Contains(body, []byte(`"method":"b`)) {
+			box = "b"
+		}
+		mu.Lock()
+		perHost[box]++
+		peak[box] = max(peak[box], perHost[box])
+		mu.Unlock()
+		defer func() { mu.Lock(); perHost[box]--; mu.Unlock() }()
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		echoMCP(w, r)
+	}
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(), "claude-4": sB}, handler)
+	srvA, srvB := mcpServer(t, e.b, testBox), mcpServer(t, e.b, boxB)
+	a := dialMCP(t, srvA.URL, tokA("claude-3"), mcpEntry, nil)
+	b := dialMCP(t, srvB.URL, tokA("claude-4"), mcpEntry, nil)
+	for i := 1; i <= 3; i++ {
+		a.send(t, `{"jsonrpc":"2.0","id":`+itoa(i)+`,"method":"a"}`)
+	}
+	waitStarted(t, started, 2)
+	select {
+	case <-started:
+		t.Fatal("box A got a third place")
+	case <-time.After(200 * time.Millisecond):
+	}
+	for i := 1; i <= 2; i++ {
+		b.send(t, `{"jsonrpc":"2.0","id":`+itoa(i)+`,"method":"b"}`)
+	}
+	waitStarted(t, started, 2) // box B gets the two places box A could not take
+	close(release)
+	for i := 0; i < 3; i++ {
+		a.next(t)
+	}
+	for i := 0; i < 2; i++ {
+		b.next(t)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if peak["a"] != 2 || peak["b"] != 2 {
+		t.Fatalf("peak per box %v, want 2 each", peak)
+	}
+}
+
+// The session-end DELETE carries the token, so it has its own row.
+func TestMCPRouteSessionEndRow(t *testing.T) {
+	var deletes atomic.Int64
+	h := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`)
+	}
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, h)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	c.next(t)
+	c.pw.Close()
+	if err := c.end(t); err != nil {
+		t.Fatal(err)
+	}
+	rows := e.rec.mcpRows()
+	if deletes.Load() != 1 || len(rows) != 2 || rows[1].Outcome != mcpfwd.OutcomeSessionEnd || rows[1].Status != http.StatusNoContent ||
+		rows[1].Entry != mcpEntry || rows[1].SessionID != "claude-3" {
+		t.Fatalf("deletes %d, rows %+v", deletes.Load(), rows)
+	}
+}
+
+// waitRows waits until at least n exchange rows are written.
+func waitRows(t *testing.T, rec *memRec, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(rec.mcpRows()) < n && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
 	}
 }

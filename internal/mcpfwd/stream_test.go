@@ -363,9 +363,9 @@ func TestStreamInFlightCap(t *testing.T) {
 // no-answer text and mcp_timeout, and nothing went upstream for it.
 func TestStreamSharedSlots(t *testing.T) {
 	bu, e := blockingEnv(t)
-	slots := make(chan struct{}, 1)
+	places := NewPlaces(1, 1)
 	cfg := testConfig()
-	cfg.Slots = slots
+	cfg.Places, cfg.Key = places, "box-a"
 
 	var s1, s2 sink
 	var r1, r2 recs
@@ -404,14 +404,16 @@ func TestStreamSharedSlots(t *testing.T) {
 	old := exchangeTimeout
 	exchangeTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { exchangeTimeout = old })
-	slots <- struct{}{} // the one place is taken
+	if err := places.Acquire(context.Background(), "box-b"); err != nil { // the one place is taken
+		t.Fatal(err)
+	}
 	var s3 sink
 	var r3 recs
 	n := bu.n.Load()
 	if err := Stream(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"c"}`+"\n"), &s3, s3.flush, cfg, upOf(e.up), r3.rec); err != nil {
 		t.Fatal(err)
 	}
-	<-slots
+	places.Release("box-b")
 	wantLines(t, s3.replies(), errText("3", textNoAnswer(testHost)))
 	if o := r3.outcomes(); len(o) != 1 || o[0] != OutcomeTimeout || bu.n.Load() != n {
 		t.Fatalf("outcomes %v, upstream %d -> %d", o, n, bu.n.Load())
@@ -630,8 +632,11 @@ func TestStreamEndsServerSession(t *testing.T) {
 		if got != "POST ,DELETE sess-9" || ups.Load() != 2 {
 			t.Fatalf("cancelled %v: requests %q, live checks %d", cancelled, got, ups.Load())
 		}
-		if len(r.all()) != 1 {
-			t.Fatalf("rows %v: the DELETE is not an exchange", r.outcomes())
+		// The DELETE carries the token, so it has its own row.
+		rows := r.all()
+		if len(rows) != 2 || rows[0].Outcome != OutcomeOK || rows[1].Outcome != OutcomeSessionEnd || !rows[1].Sent ||
+			rows[1].Status != 200 {
+			t.Fatalf("cancelled %v: rows %+v", cancelled, rows)
 		}
 	}
 }
@@ -709,5 +714,129 @@ func TestStreamRepliesAreWholeLines(t *testing.T) {
 	}
 	if o := r.outcomes(); len(o) != 8 {
 		t.Fatalf("outcomes %v", o)
+	}
+}
+
+// A raw refusal is sent as its text alone, with no "CuliBox: " in front.
+func TestStreamRawRefusal(t *testing.T) {
+	var s sink
+	var r recs
+	up := func() (Upstream, *Refused) {
+		return Upstream{}, &Refused{Text: "CuliBox store is locked — ask the operator to unlock it", Outcome: OutcomeStoreLocked, Raw: true}
+	}
+	if err := Stream(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n"), &s, s.flush, testConfig(), up, r.rec); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, s.replies(), `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"CuliBox store is locked — ask the operator to unlock it"}}`)
+}
+
+// A line reserves a whole line's worth of the shared budget when its first
+// byte arrives. With a budget of one line, a second stream does not read (and
+// sends nothing) while the first is reading or exchanging its line, and the
+// bytes held never pass the budget.
+func TestStreamLineBudget(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	budget := NewBudget(maxLine)
+	cfg := testConfig()
+	cfg.Lines = budget
+
+	var s1, s2 sink
+	var r1, r2 recs
+	p1r, p1w := io.Pipe()
+	p2r, p2w := io.Pipe()
+	d1, d2 := make(chan error, 1), make(chan error, 1)
+	go func() { d1 <- Stream(context.Background(), p1r, &s1, s1.flush, cfg, upOf(e.up), r1.rec) }()
+	io.WriteString(p1w, `{"jsonrpc":"2.0","id":1,`) // a line begun, not finished
+	deadline := time.Now().Add(5 * time.Second)
+	for budget.Held() != maxLine && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if budget.Held() != maxLine {
+		t.Fatalf("held %d, want a whole line reserved", budget.Held())
+	}
+	go func() { d2 <- Stream(context.Background(), p2r, &s2, s2.flush, cfg, upOf(e.up), r2.rec) }()
+	wrote := make(chan struct{})
+	go func() { io.WriteString(p2w, `{"jsonrpc":"2.0","id":2,"method":"b"}`+"\n"); close(wrote) }()
+	time.Sleep(200 * time.Millisecond)
+	if n.Load() != 0 || len(r2.all()) != 0 {
+		t.Fatalf("stream 2 went on without budget: upstream %d", n.Load())
+	}
+	io.WriteString(p1w, `"method":"a"}`+"\n")
+	p1w.Close()
+	if err := <-d1; err != nil {
+		t.Fatal(err)
+	}
+	<-wrote
+	p2w.Close()
+	if err := <-d2; err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, s1.replies(), `{"jsonrpc":"2.0","id":1,"result":{"m":"a"}}`)
+	wantLines(t, s2.replies(), `{"jsonrpc":"2.0","id":2,"result":{"m":"b"}}`)
+	if budget.Peak() > maxLine || budget.Held() != 0 {
+		t.Fatalf("peak %d (budget %d), held at the end %d", budget.Peak(), maxLine, budget.Held())
+	}
+}
+
+// Busy refusals, blank lines and over-long lines give their bytes back too.
+func TestStreamLineBudgetReturned(t *testing.T) {
+	bu, e := blockingEnv(t)
+	budget := NewBudget(64 << 20)
+	cfg := testConfig()
+	cfg.Lines, cfg.InFlight = budget, 1
+	var s sink
+	var r recs
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- Stream(context.Background(), pr, &s, s.flush, cfg, upOf(e.up), r.rec) }()
+	io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n")
+	waitN(t, bu.started, 1)
+	io.WriteString(pw, "  \n"+`{"jsonrpc":"2.0","id":2,"method":"b"}`+"\n"+strings.Repeat("x", maxLine+10)+"\n")
+	for len(r.all()) < 2 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if h := budget.Held(); h <= 0 || h >= 4096 {
+		t.Fatalf("held %d with one small line in flight", h)
+	}
+	bu.free()
+	pw.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if budget.Held() != 0 {
+		t.Fatalf("held %d after the stream", budget.Held())
+	}
+}
+
+// One key holds at most perKey places, even with places free.
+func TestPlacesPerKey(t *testing.T) {
+	p := NewPlaces(3, 2)
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if err := p.Acquire(ctx, "a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := p.Acquire(short, "a"); err == nil {
+		t.Fatal("a third place for one key")
+	}
+	if err := p.Acquire(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan error, 1)
+	go func() { got <- p.Acquire(ctx, "a") }()
+	time.Sleep(20 * time.Millisecond)
+	p.Release("b") // a total place frees, but "a" is still at its share
+	select {
+	case <-got:
+		t.Fatal("a key past its share got a place")
+	case <-time.After(50 * time.Millisecond):
+	}
+	p.Release("a")
+	if err := <-got; err != nil {
+		t.Fatal(err)
 	}
 }

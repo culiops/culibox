@@ -964,6 +964,7 @@ func TestDescribeMCPRow(t *testing.T) {
 		{"mcp_busy", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · too many at once"},
 		{"mcp_cancelled", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · cancelled"},
 		{"mcp_bad_line", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · bad line"},
+		{"mcp_session_end", 0, 0, 204, "MCP linear · mcp.linear.app · 0 B · 0 ms · session ended"},
 		{"mcp_some_new_word", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · some new word"},
 	} {
 		ev := describe(row(c.outcome, c.bytes, c.ms, c.st))

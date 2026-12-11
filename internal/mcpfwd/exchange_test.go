@@ -1773,7 +1773,7 @@ func FuzzOversizeRefusal(f *testing.F) {
 		elements(line, func(v []byte) bool { return true })
 		valid := json.Valid(line)
 		n := 0
-		refuseLine(context.Background(), line, OutcomeBadLine, textLineTooLarge, func(b []byte) error {
+		refuseLine(context.Background(), line, OutcomeBadLine, errorMessage(textLineTooLarge), func(b []byte) error {
 			n++
 			if !json.Valid(b) || bytes.IndexByte(b, '\n') >= 0 {
 				t.Fatalf("emitted %q", b)
@@ -1791,7 +1791,7 @@ func TestRefuseOversizeStopsWhenStreamEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := 0
-	refuseLine(ctx, []byte(`[{"id":1,"method":"a"},{"id":2,"method":"a"},{"id":3,"method":"a"}]`), OutcomeBadLine, textLineTooLarge, func([]byte) error {
+	refuseLine(ctx, []byte(`[{"id":1,"method":"a"},{"id":2,"method":"a"},{"id":3,"method":"a"}]`), OutcomeBadLine, errorMessage(textLineTooLarge), func([]byte) error {
 		n++
 		cancel()
 		return nil

@@ -130,12 +130,15 @@ func (s *State) clearSession(sent string) bool {
 
 // Result is what one exchange did, for its record. Status is the upstream HTTP
 // status, 0 when none came back. Outcome is one of the Outcome constants.
-// Duration is set by Stream: from the line read to the exchange's end.
+// Duration is set by Stream: from the line read to the exchange's end. Sent
+// is true once the request (with the token) was handed to the transport: the
+// exchange may have reached the server, so its row is always kept.
 type Result struct {
 	BytesUp, BytesDown int64
 	Outcome            string
 	Status             int
 	Duration           time.Duration
+	Sent               bool
 }
 
 // The agent-facing error texts (draft: the founder has not seen them). Each
@@ -184,6 +187,13 @@ const (
 // errorMessage is the JSON string of an error's message.
 func errorMessage(text string) []byte {
 	msg, _ := json.Marshal("CuliBox: " + text)
+	return msg
+}
+
+// rawMessage is the JSON string of a message used as it is: an existing text
+// that already names CuliBox (storeLockedMsg).
+func rawMessage(text string) []byte {
+	msg, _ := json.Marshal(text)
 	return msg
 }
 
@@ -1042,7 +1052,8 @@ func (x *exchange) deliver(line []byte, strict bool) (done bool, outcome string)
 	return false, ""
 }
 
-// refuseLine answers each request in a box line with text and sends nothing
+// refuseLine answers each request in a box line with msg (errorMessage or
+// rawMessage) and sends nothing
 // upstream: a line over maxLine, or a line a live check or a cap refused
 // (Stream). The line is validated first (json.Valid: linear, no allocation that
 // grows with it). Only a valid line is walked, and each request in it (the
@@ -1050,13 +1061,12 @@ func (x *exchange) deliver(line []byte, strict bool) (done bool, outcome string)
 // reused buffer, so the refusal holds no per-request state. An invalid line
 // gets no line, as any unreadable box line. It stops when ctx ends or emit
 // fails.
-func refuseLine(ctx context.Context, line []byte, outcome, text string, emit func([]byte) error) Result {
+func refuseLine(ctx context.Context, line []byte, outcome string, msg []byte, emit func([]byte) error) Result {
 	res := Result{Outcome: outcome}
 	t := bytes.TrimLeft(line, " \t\r\n")
 	if len(t) == 0 || (t[0] != '{' && t[0] != '[') || !json.Valid(line) {
 		return res
 	}
-	msg := errorMessage(text)
 	var w walker
 	var key, buf []byte
 	answer := func(obj []byte) bool {
@@ -1114,7 +1124,7 @@ func exchangeBy(ctx context.Context, deadline time.Time, u Upstream, st *State, 
 		host = "the server"
 	}
 	if len(line) > maxLine {
-		return refuseLine(ctx, line, OutcomeBadLine, textLineTooLarge, emit)
+		return refuseLine(ctx, line, OutcomeBadLine, errorMessage(textLineTooLarge), emit)
 	}
 	msg, ok := inspect(line)
 	x := newExchange(u, host, st, emit, msg.ids)
@@ -1189,6 +1199,7 @@ func exchangeBy(ctx context.Context, deadline time.Time, u Upstream, st *State, 
 	}
 	req.Header = h
 
+	res.Sent = true // from here the token may have left
 	resp, err := noRedirect(u.Client).Do(req)
 	res.BytesUp = up.Load()
 	if err != nil {
@@ -1492,21 +1503,25 @@ func (x *exchange) dispatch(p *sseParser) (done bool, outcome string) {
 // EndSession tells the server the stream's session is over: a DELETE with the
 // session headers, bounded by 5 s, best effort. It does nothing when no
 // session is known, and forgets the session either way. Pass a ctx that is not
-// the closing stream's: a cancelled one skips the DELETE.
-func EndSession(ctx context.Context, u Upstream, st *State) {
+// the closing stream's: a cancelled one skips the DELETE. The Result has Sent
+// set once the DELETE (which carries the token) was handed to the transport,
+// with OutcomeSessionEnd and the status (0 when none came back); the caller
+// records it like an exchange.
+func EndSession(ctx context.Context, u Upstream, st *State) Result {
+	res := Result{Outcome: OutcomeSessionEnd}
 	session, version := st.snapshot()
 	if session == "" {
-		return
+		return res
 	}
 	st.clearSession(session)
 	if !pinnedClient(u.Client) || len(u.Token) == 0 || !entryURL(u.URL, u.Host) {
-		return
+		return res
 	}
 	ctx, cancel := context.WithTimeout(ctx, endSessionTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u.URL, nil)
 	if err != nil {
-		return
+		return res
 	}
 	req.Header.Set("Authorization", "Bearer "+string(u.Token))
 	req.Header.Set("User-Agent", "CuliBox")
@@ -1514,10 +1529,14 @@ func EndSession(ctx context.Context, u Upstream, st *State) {
 	if version != "" {
 		req.Header.Set("MCP-Protocol-Version", version)
 	}
+	res.Sent = true
 	resp, err := noRedirect(u.Client).Do(req)
 	if err != nil {
-		return
+		return res
 	}
-	io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	res.Status = resp.StatusCode
+	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	res.BytesDown = n
 	resp.Body.Close()
+	return res
 }

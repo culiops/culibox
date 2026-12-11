@@ -31,8 +31,15 @@ var (
 	// broker (one exchange can hold ~8-12 MiB, measured in Task 4); past it an
 	// exchange waits for a place inside its own 15 minutes.
 	MCPExchangesTotal = 32
-	MCPHeartbeat      = 30 * time.Second
-	MCPCloseGrace     = 30 * time.Second
+	// MCPExchangesPerBox is the share of those one box may hold, so one box
+	// (its own slow server, or not reading) cannot stall every other box.
+	MCPExchangesPerBox = 16
+	// MCPLineBudget bounds the request-line bytes held in memory across every
+	// stream (lines being read, and lines waiting for or in their exchange).
+	// A stream that cannot reserve its next line stops reading until it can.
+	MCPLineBudget int64 = 256 << 20
+	MCPHeartbeat        = 30 * time.Second
+	MCPCloseGrace       = 30 * time.Second
 	// MCPWriteStall bounds one write to the box: a box that reads nothing for
 	// this long has its stream ended, so it cannot hold its places forever. The
 	// same 5 minutes as a silent server (the Limits table).
@@ -66,7 +73,8 @@ type MCPSource interface {
 // route answering 404, as does a recorder that cannot store exchange rows.
 func (b *Broker) SetMCP(src MCPSource, client func(host string) *http.Client) {
 	b.mcpSrc, b.mcpClient = src, client
-	b.mcpSlots = make(chan struct{}, MCPExchangesTotal)
+	b.mcpPlaces = mcpfwd.NewPlaces(MCPExchangesTotal, MCPExchangesPerBox)
+	b.mcpLines = mcpfwd.NewBudget(MCPLineBudget)
 }
 
 // mcpSession is the cancel shared by one session's streams: Forget and
@@ -199,7 +207,9 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	case busy:
-		b.recordMCPRow(MCPRow{Time: now, SessionID: sid, Profile: sv.Agent, Entry: name, Host: grant.Host, Outcome: mcpfwd.OutcomeBusy})
+		if b.mcpRowDue(sid, name, mcpfwd.OutcomeBusy) {
+			b.recordMCPRow(MCPRow{Time: now, SessionID: sid, Profile: sv.Agent, Entry: name, Host: grant.Host, Outcome: mcpfwd.OutcomeBusy})
+		}
 		replyErr(w, http.StatusTooManyRequests, mcpBusyReply)
 		return
 	}
@@ -242,9 +252,14 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	client := b.mcpClient(grant.Host)
 	defer client.CloseIdleConnections()
 	cfg := mcpfwd.Config{Host: grant.Host, InFlight: MCPInFlight, Busy: "too many requests to " + name + " at once.",
-		Heartbeat: MCPHeartbeat, CloseGrace: MCPCloseGrace, Slots: b.mcpSlots}
+		Heartbeat: MCPHeartbeat, CloseGrace: MCPCloseGrace, Places: b.mcpPlaces, Key: sv.Box, Lines: b.mcpLines}
 	up := func() (mcpfwd.Upstream, *mcpfwd.Refused) { return b.mcpLive(sid, grant, client) }
 	rec := func(res mcpfwd.Result) error {
+		// An exchange that may have reached the server is always recorded;
+		// one refused before anything was sent is throttled.
+		if !res.Sent && !b.mcpRowDue(sid, name, res.Outcome) {
+			return nil
+		}
 		row := MCPRow{Time: b.now(), SessionID: sid, Profile: sv.Agent, Entry: name, Host: grant.Host,
 			Outcome: res.Outcome, BytesUp: res.BytesUp, BytesDown: res.BytesDown, Duration: res.Duration, Status: res.Status}
 		if err := b.mcpRec.RecordMCP(row); err != nil {
@@ -262,6 +277,32 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	body.close() // the body is not read once the handler returns
 }
+
+// mcpRowDue throttles the rows of refusals that sent nothing upstream: at
+// most one per second per session, entry and outcome, so a looping or hostile
+// box cannot grow the audit store without bound (as recordDenied does for the
+// credential routes). The rest of that second is not written.
+func (b *Broker) mcpRowDue(sid, entry, outcome string) bool {
+	now := b.now()
+	k := mcpRowKey{sid, entry, outcome}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if now.Sub(b.mcpRowPrune) >= deniedWindow {
+		b.mcpRowPrune = now
+		for key, t := range b.mcpRowLast {
+			if now.Sub(t) >= deniedWindow {
+				delete(b.mcpRowLast, key)
+			}
+		}
+	}
+	if t, ok := b.mcpRowLast[k]; ok && now.Sub(t) < deniedWindow {
+		return false
+	}
+	b.mcpRowLast[k] = now
+	return true
+}
+
+type mcpRowKey struct{ sid, entry, outcome string }
 
 // recordMCPRow writes a row that ends nothing (a refusal at open): a failure
 // is logged.
@@ -297,7 +338,7 @@ func (b *Broker) mcpLive(sid string, g config.LibraryGrant, client *http.Client)
 	value, err := b.resolve.Resolve(t.Value)
 	if errors.Is(err, credref.ErrLocked) {
 		b.storeWasLocked(sid)
-		return mcpfwd.Upstream{}, &mcpfwd.Refused{Text: storeLockedMsg, Outcome: mcpfwd.OutcomeStoreLocked}
+		return mcpfwd.Upstream{}, &mcpfwd.Refused{Text: storeLockedMsg, Outcome: mcpfwd.OutcomeStoreLocked, Raw: true}
 	}
 	var ue *secretstore.UnavailableError
 	if errors.As(err, &ue) {

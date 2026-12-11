@@ -12,8 +12,13 @@ import (
 )
 
 // Refused is what a live check answers when an exchange must not go upstream:
-// the text each request in the line is answered with, and the outcome.
-type Refused struct{ Text, Outcome string }
+// the text each request in the line is answered with, and the outcome. Raw
+// sends Text as the whole message, without the "CuliBox: " prefix (a text
+// that already names CuliBox).
+type Refused struct {
+	Text, Outcome string
+	Raw           bool
+}
 
 // Config bounds one stream. The broker fills it from its exported limits.
 type Config struct {
@@ -30,10 +35,17 @@ type Config struct {
 	// CloseGrace is how long exchanges in flight may finish once the body
 	// ends; past it they are cancelled.
 	CloseGrace time.Duration
-	// Slots is shared by every stream of the broker: an exchange holds one of
-	// its places from the live check to its end, and waits for one inside its
-	// own 15 minutes. nil means no shared bound.
-	Slots chan struct{}
+	// Places is shared by every stream of the broker: an exchange holds one
+	// of its places, as Key (the box), from the live check to its end, and
+	// waits for one inside its own 15 minutes. nil means no shared bound.
+	Places *Places
+	Key    string
+	// Lines is shared by every stream of the broker: the request-line bytes
+	// held in memory. A line reserves maxLine when its first byte arrives
+	// (waiting, and so not reading the body, until it can), keeps only its
+	// buffer's size once read, and gives that back when its exchange ends.
+	// nil means no shared bound.
+	Lines *Budget
 }
 
 // errGraceOver ends the exchanges still running CloseGrace after the body ended.
@@ -100,7 +112,14 @@ func Stream(ctx context.Context, body io.Reader, w io.Writer, flush func() error
 		// goes upstream once the audit fails. Its own 5 s, not the stream's
 		// ctx, which may be gone.
 		if u, refused := up(); refused == nil {
-			EndSession(context.WithoutCancel(ctx), u, &s.st)
+			start := time.Now()
+			if res := EndSession(context.WithoutCancel(ctx), u, &s.st); res.Sent {
+				// The DELETE carried the token: it has its row.
+				res.Duration = time.Since(start)
+				if err := rec(res); err != nil {
+					recErr = err
+				}
+			}
 		}
 	}
 	switch {
@@ -245,13 +264,30 @@ func (s *stream) stopped() bool {
 
 // read reads the body line by line and starts an exchange for each. A line is
 // copied out of the reader's buffer into its own slice (it outlives the next
-// read); one over maxLine is dropped as it is read. It returns nil at the end
-// of the body, or the read error.
+// read); one over maxLine is dropped as it is read. With cfg.Lines, a line
+// reserves maxLine of it when its first byte arrives, so a line being read can
+// always be finished and lines waiting for the budget hold nothing; once read,
+// only the line's buffer stays reserved, until its exchange ends. It returns
+// nil at the end of the body or when the stream stops, or the read error.
 func (s *stream) read(body io.Reader) error {
 	br := bufio.NewReaderSize(body, streamReadBuffer)
 	var line []byte
 	over := false
+	var reserved int64 // budget held for the line being read
+	defer func() { s.give(reserved) }()
 	for {
+		if s.cfg.Lines != nil && reserved == 0 {
+			if _, err := br.Peek(1); err != nil {
+				if err == io.EOF {
+					return nil
+				}
+				return err
+			}
+			if s.cfg.Lines.Reserve(s.ctx, maxLine) != nil {
+				return nil // the stream ended while waiting
+			}
+			reserved = maxLine
+		}
 		chunk, err := br.ReadSlice('\n')
 		whole := err == nil
 		if whole {
@@ -261,17 +297,23 @@ func (s *stream) read(body io.Reader) error {
 			if len(line)+len(chunk) > maxLine {
 				over, line = true, nil
 			} else {
-				line = append(line, chunk...)
+				line = appendCapped(line, chunk)
 			}
 		}
 		if whole || (err == io.EOF && (over || len(line) > 0)) {
 			if s.stopped() {
 				return nil
 			}
+			var held int64
+			if reserved > 0 && !over {
+				held = int64(cap(line))
+			}
+			s.give(reserved - held) // only the line's own buffer stays reserved
+			reserved = 0
 			if over {
 				s.oversize()
 			} else {
-				s.dispatch(line)
+				s.dispatch(line, held)
 			}
 			line, over = nil, false
 		}
@@ -286,6 +328,24 @@ func (s *stream) read(body io.Reader) error {
 			return err
 		}
 	}
+}
+
+// give returns n bytes of the line budget.
+func (s *stream) give(n int64) {
+	if s.cfg.Lines != nil && n > 0 {
+		s.cfg.Lines.Release(n)
+	}
+}
+
+// appendCapped appends chunk to line, growing its buffer at most to maxLine
+// (the caller checked the line fits), so the reserved maxLine always covers it.
+func appendCapped(line, chunk []byte) []byte {
+	if need := len(line) + len(chunk); need > cap(line) {
+		grown := make([]byte, len(line), min(max(2*cap(line), need, 512), maxLine))
+		copy(grown, line)
+		line = grown
+	}
+	return append(line, chunk...)
 }
 
 // blank: a line of only whitespace is not a message.
@@ -323,51 +383,56 @@ func (s *stream) begin() bool {
 }
 
 // dispatch starts the exchange of one line, or answers it busy when the
-// stream already has InFlight running.
-func (s *stream) dispatch(line []byte) {
+// stream already has InFlight running. held is the line budget the line holds;
+// whoever ends the line gives it back.
+func (s *stream) dispatch(line []byte, held int64) {
 	if blank(line) {
+		s.give(held)
 		return
 	}
 	start := time.Now()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		s.give(held)
 		return
 	}
 	s.wg.Add(1)
 	if s.inflight >= s.cfg.InFlight {
 		s.mu.Unlock()
 		defer s.wg.Done()
-		s.record(refuseLine(s.ctx, line, OutcomeBusy, s.cfg.Busy, s.emit), start)
+		defer s.give(held)
+		s.record(refuseLine(s.ctx, line, OutcomeBusy, errorMessage(s.cfg.Busy), s.emit), start)
 		return
 	}
 	s.inflight++
 	s.mu.Unlock()
-	go s.exchange(line, start)
+	go s.exchange(line, held, start)
 }
 
 // exchange runs one line: a shared place (waited for inside the exchange's
 // own 15 minutes), the live check, then the upstream.
-func (s *stream) exchange(line []byte, start time.Time) {
+func (s *stream) exchange(line []byte, held int64, start time.Time) {
 	defer func() {
+		s.give(held)
 		s.mu.Lock()
 		s.inflight--
 		s.mu.Unlock()
 		s.wg.Done()
 	}()
 	deadline := start.Add(exchangeTimeout)
-	if s.cfg.Slots != nil {
-		t := time.NewTimer(time.Until(deadline))
-		select {
-		case s.cfg.Slots <- struct{}{}:
-			t.Stop()
-			defer func() { <-s.cfg.Slots }()
-		case <-s.ctx.Done():
-			t.Stop()
+	if s.cfg.Places != nil {
+		wctx, cancel := context.WithDeadline(s.ctx, deadline)
+		err := s.cfg.Places.Acquire(wctx, s.cfg.Key)
+		cancel()
+		switch {
+		case err == nil:
+			defer s.cfg.Places.Release(s.cfg.Key)
+		case s.ctx.Err() != nil:
 			s.record(Result{Outcome: OutcomeCancelled}, start)
 			return
-		case <-t.C:
-			s.record(refuseLine(s.ctx, line, OutcomeTimeout, textNoAnswer(s.host), s.emit), start)
+		default:
+			s.record(refuseLine(s.ctx, line, OutcomeTimeout, errorMessage(textNoAnswer(s.host)), s.emit), start)
 			return
 		}
 	}
@@ -377,7 +442,11 @@ func (s *stream) exchange(line []byte, start time.Time) {
 	}
 	var res Result
 	if u, refused := s.up(); refused != nil {
-		res = refuseLine(s.ctx, line, refused.Outcome, refused.Text, s.emit)
+		msg := errorMessage(refused.Text)
+		if refused.Raw {
+			msg = rawMessage(refused.Text)
+		}
+		res = refuseLine(s.ctx, line, refused.Outcome, msg, s.emit)
 	} else {
 		res = exchangeBy(s.ctx, deadline, u, &s.st, line, s.emit)
 	}

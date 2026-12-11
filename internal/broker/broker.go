@@ -20,6 +20,7 @@ import (
 	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
+	"github.com/culiops/culibox/internal/mcpfwd"
 	"github.com/culiops/culibox/internal/secretstore"
 )
 
@@ -171,11 +172,14 @@ type Broker struct {
 	appr       ApprovalRecorder // nil when rec cannot store approvals: every grant is refused
 	mcpRec     MCPRecorder      // nil when rec cannot store MCP exchange rows: the MCP route answers 404
 
-	// The MCP route (mcp.go). mcpSrc, mcpClient and mcpSlots are set before
-	// the broker serves (SetMCP); the rest is guarded by mu.
+	// The MCP route (mcp.go). mcpSrc, mcpClient, mcpPlaces and mcpLines are
+	// set before the broker serves (SetMCP); the rest is guarded by mu.
 	mcpSrc        MCPSource
 	mcpClient     func(host string) *http.Client
-	mcpSlots      chan struct{}          // a place per exchange in flight, across every stream
+	mcpPlaces     *mcpfwd.Places          // the exchanges in flight across every stream, with a per-box share
+	mcpLines      *mcpfwd.Budget          // the request-line bytes held across every stream
+	mcpRowLast    map[mcpRowKey]time.Time // the last refusal row written per session, entry and outcome
+	mcpRowPrune   time.Time
 	mcpSess       map[string]*mcpSession // per session: the cancel its streams share
 	mcpPerSession map[string]int
 	mcpPerBox     map[string]int
@@ -261,7 +265,7 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 		denied:    map[deniedKey]*deniedState{},
 		elev:      map[string]*elevation{}, dropped: map[string]droppedWin{}, granting: map[string]int{}, refused: map[refusedKey]time.Time{},
 		storeLocked: map[string]struct{}{},
-		mcpSess:     map[string]*mcpSession{}, mcpPerSession: map[string]int{}, mcpPerBox: map[string]int{},
+		mcpSess:     map[string]*mcpSession{}, mcpPerSession: map[string]int{}, mcpPerBox: map[string]int{}, mcpRowLast: map[mcpRowKey]time.Time{},
 		srcKeys: map[string]string{}, ssoBad: map[string]time.Time{}, ssoNeed: map[connKey]string{},
 		ghCache: map[ghKey]ghCached{}, ghIssued: map[string][]issued{}, ghFlight: map[string]map[*ghFlight]struct{}{},
 		ghRevokeTimeout: ghRevokeTimeout, ghTokenTimeout: ghTokenTimeout,

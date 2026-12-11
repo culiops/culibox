@@ -962,6 +962,7 @@ var mcpWords = map[string]string{
 	mcpfwd.OutcomeBusy:             "too many at once",
 	mcpfwd.OutcomeCancelled:        "cancelled",
 	mcpfwd.OutcomeBadLine:          "bad line",
+	mcpfwd.OutcomeSessionEnd:       "session ended", // draft
 }
 
 // mcpParts: "MCP linear · mcp.linear.app · 2.1 KB · 40 ms · ok". The row holds
