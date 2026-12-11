@@ -41,6 +41,13 @@ var (
 	// MCPLineBudgetPerBox is the share of it one box may hold: 16 whole lines,
 	// as many as its share of the exchange places.
 	MCPLineBudgetPerBox int64 = 64 << 20
+	// MCPStartsPerSecond and MCPStartsBurst bound how fast one session starts
+	// exchanges, across all its streams: a token bucket, past which an
+	// exchange waits for its token inside its own 15 minutes. Every exchange
+	// that reaches the server writes an audit row, so this bounds the rows a
+	// looping agent writes (and what it sends the server).
+	MCPStartsPerSecond = 10
+	MCPStartsBurst     = 20
 	// MCPLineSilence: once a line has begun, this long with no byte from the
 	// box ends the stream (the pipe writes a line in one go; heartbeats go the
 	// other way), so a half-sent line cannot hold its reservation.
@@ -123,6 +130,7 @@ func (b *Broker) CloseMCP() {
 		s.cancel()
 		delete(b.mcpSess, sid)
 	}
+	clear(b.mcpStarts)
 	b.mu.Unlock()
 }
 
@@ -132,18 +140,26 @@ func (b *Broker) forgetMCPLocked(sid string) {
 		s.cancel()
 		delete(b.mcpSess, sid)
 	}
+	delete(b.mcpStarts, sid)
 }
 
 // openMCP counts a new stream of sid in box, under the three caps. It returns
-// the session's shared context and a release, or busy, or closed.
-func (b *Broker) openMCP(sid, box string) (ctx context.Context, release func(), busy, closed bool) {
+// the session's shared context, its start bucket and a release, or busy, or
+// closed. The bucket outlives the session's streams while it is not full, so
+// closing and opening streams does not refill it.
+func (b *Broker) openMCP(sid, box string) (ctx context.Context, starts *mcpfwd.Rate, release func(), busy, closed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.mcpClosing {
-		return nil, nil, false, true
+		return nil, nil, nil, false, true
 	}
 	if b.mcpPerSession[sid] >= MCPStreamsPerSession || b.mcpPerBox[box] >= MCPStreamsPerBox || b.mcpTotal >= MCPStreamsTotal {
-		return nil, nil, true, false
+		return nil, nil, nil, true, false
+	}
+	starts = b.mcpStarts[sid]
+	if starts == nil {
+		starts = mcpfwd.NewRate(MCPStartsPerSecond, MCPStartsBurst)
+		b.mcpStarts[sid] = starts
 	}
 	s := b.mcpSess[sid]
 	if s == nil {
@@ -156,7 +172,7 @@ func (b *Broker) openMCP(sid, box string) (ctx context.Context, release func(), 
 	b.mcpPerBox[box]++
 	b.mcpTotal++
 	var once sync.Once
-	return s.ctx, func() {
+	return s.ctx, starts, func() {
 		once.Do(func() {
 			b.mu.Lock()
 			defer b.mu.Unlock()
@@ -170,6 +186,9 @@ func (b *Broker) openMCP(sid, box string) (ctx context.Context, release func(), 
 			if s.streams--; s.streams == 0 && b.mcpSess[sid] == s {
 				s.cancel()
 				delete(b.mcpSess, sid)
+			}
+			if b.mcpPerSession[sid] == 0 && b.mcpStarts[sid] == starts && starts.Full() {
+				delete(b.mcpStarts, sid) // a fresh bucket acts the same
 			}
 		})
 	}, false, false
@@ -230,7 +249,7 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sctx, release, busy, closed := b.openMCP(sid, sv.Box)
+	sctx, starts, release, busy, closed := b.openMCP(sid, sv.Box)
 	switch {
 	case closed:
 		mcpNotFound(w, r)
@@ -281,7 +300,7 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	client := wiring.client(grant.Host)
 	defer client.CloseIdleConnections()
 	cfg := mcpfwd.Config{Host: grant.Host, InFlight: MCPInFlight, Busy: "too many requests to " + name + " at once.",
-		Heartbeat: MCPHeartbeat, CloseGrace: MCPCloseGrace, Places: wiring.places, Key: sv.Box, Lines: wiring.lines,
+		Heartbeat: MCPHeartbeat, CloseGrace: MCPCloseGrace, Places: wiring.places, Key: sv.Box, Starts: starts, Lines: wiring.lines,
 		LineSilence: MCPLineSilence, LineTotal: MCPLineTotal,
 		// The session-end DELETE is CuliBox's clean-up of the server's session,
 		// run when the stream closes (often because the session ended): it

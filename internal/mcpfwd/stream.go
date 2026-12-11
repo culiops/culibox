@@ -41,6 +41,11 @@ type Config struct {
 	// waits for one inside its own 15 minutes. nil means no shared bound.
 	Places *Places
 	Key    string
+	// Starts is shared by every stream of one session: an exchange takes one
+	// of its tokens before it waits for a place, and waits for one inside its
+	// own 15 minutes, so one session starts exchanges no faster than the
+	// bucket allows. nil means no bound.
+	Starts *Rate
 	// Lines is shared by every stream of the broker: the request-line bytes
 	// held in memory, in all and per Key. A line reserves maxLine when its
 	// first byte arrives (waiting, and so not reading the body, until it can),
@@ -525,8 +530,9 @@ func (s *stream) dispatch(line []byte, held int64) {
 	go s.exchange(line, held, start)
 }
 
-// exchange runs one line: a shared place (waited for inside the exchange's
-// own 15 minutes), the live check, then the upstream.
+// exchange runs one line: a start token of the session and a shared place
+// (both waited for inside the exchange's own 15 minutes), the live check, then
+// the upstream.
 func (s *stream) exchange(line []byte, held int64, start time.Time) {
 	defer func() {
 		s.give(held)
@@ -536,20 +542,27 @@ func (s *stream) exchange(line []byte, held int64, start time.Time) {
 		s.wg.Done()
 	}()
 	deadline := start.Add(exchangeTimeout)
-	if s.cfg.Places != nil {
-		wctx, cancel := context.WithDeadline(s.ctx, deadline)
-		err := s.cfg.Places.Acquire(wctx, s.cfg.Key)
-		cancel()
-		switch {
-		case err == nil:
-			defer s.cfg.Places.Release(s.cfg.Key)
-		case s.ctx.Err() != nil:
+	// waited answers a wait that did not end in time: cancelled with the
+	// stream, else the 15 minutes passed.
+	waited := func() {
+		if s.ctx.Err() != nil {
 			s.record(Result{Outcome: OutcomeCancelled}, start)
 			return
-		default:
-			s.record(refuseLine(s.ctx, line, OutcomeTimeout, errorMessage(textNoAnswer(s.host)), s.emit), start)
+		}
+		s.record(refuseLine(s.ctx, line, OutcomeTimeout, errorMessage(textNoAnswer(s.host)), s.emit), start)
+	}
+	wctx, cancel := context.WithDeadline(s.ctx, deadline)
+	defer cancel()
+	if s.cfg.Starts.Wait(wctx) != nil {
+		waited()
+		return
+	}
+	if s.cfg.Places != nil {
+		if s.cfg.Places.Acquire(wctx, s.cfg.Key) != nil {
+			waited()
 			return
 		}
+		defer s.cfg.Places.Release(s.cfg.Key)
 	}
 	if s.ctx.Err() != nil {
 		s.record(Result{Outcome: OutcomeCancelled}, start)

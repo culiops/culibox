@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1560,5 +1561,142 @@ func TestMCPRefusalDoesNotWaitOnBody(t *testing.T) {
 	}
 	if _, err := br.ReadByte(); err != io.EOF {
 		t.Fatalf("the broker kept the connection open (%v)", err)
+	}
+}
+
+// One session starts exchanges no faster than its bucket allows (the ruling:
+// 10 a second, burst 20; scaled here so the test is short): 200 lines sent in
+// one burst all go upstream, the n-th no sooner than (n-burst)/rate after the
+// burst was sent. Another session in the same box is not slowed, and every
+// exchange has at most one row.
+func TestMCPRouteStartRate(t *testing.T) {
+	if MCPStartsPerSecond != 10 || MCPStartsBurst != 20 {
+		t.Fatalf("start bucket %d a second, burst %d; the ruling is 10, burst 20", MCPStartsPerSecond, MCPStartsBurst)
+	}
+	const rate, burst, n = 40, 20, 200
+	setVar(t, &MCPStartsPerSecond, rate)
+	setVar(t, &MCPStartsBurst, burst)
+	// The other caps out of the way: only the bucket holds the lines back.
+	setVar(t, &MCPInFlight, 4*n)
+	setVar(t, &MCPExchangesTotal, 4*n)
+	setVar(t, &MCPExchangesPerBox, 4*n)
+	var mu sync.Mutex
+	var arrivedA []time.Time
+	var arrivedB time.Time
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		now := time.Now()
+		mu.Lock()
+		if bytes.Contains(body, []byte(`"method":"b"`)) {
+			arrivedB = now
+		} else {
+			arrivedA = append(arrivedA, now)
+		}
+		mu.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		echoMCP(w, r)
+	}
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(), "claude-4": mcpSessionView()}, handler)
+	srv := mcpServer(t, e.b, testBox)
+	a := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	b := dialMCP(t, srv.URL, tokA("claude-4"), mcpEntry, nil)
+
+	var lines strings.Builder
+	for i := 1; i <= n; i++ {
+		lines.WriteString(`{"jsonrpc":"2.0","id":` + itoa(i) + `,"method":"a"}` + "\n")
+	}
+	sent := time.Now()
+	if _, err := io.WriteString(a.pw, lines.String()); err != nil {
+		t.Fatal(err)
+	}
+	// Once the burst is spent, the other session's one line goes at once.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		got := len(arrivedA)
+		mu.Unlock()
+		if got >= burst+10 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d exchanges started in 10 s", got, n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	b.send(t, `{"jsonrpc":"2.0","id":1,"method":"b"}`)
+	if l := b.next(t); l != `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}` {
+		t.Fatalf("the other session's reply %q", l)
+	}
+	for i := 0; i < n; i++ {
+		select {
+		case l := <-a.lines:
+			if l == "" {
+				i--
+				continue
+			}
+			if !strings.Contains(l, `"result":{"ok":true}`) {
+				t.Fatalf("reply %q", l)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%d of %d replies", i, n)
+		}
+	}
+
+	mu.Lock()
+	times := append([]time.Time(nil), arrivedA...)
+	gotB := arrivedB
+	mu.Unlock()
+	if len(times) != n {
+		t.Fatalf("%d exchanges went upstream, want %d", len(times), n)
+	}
+	slices.SortFunc(times, func(x, y time.Time) int { return x.Compare(y) })
+	every := time.Second / rate
+	for i, at := range times {
+		if early := time.Duration(i+1-burst) * every; at.Sub(sent) < early {
+			t.Fatalf("exchange %d started %v after the burst, before the bucket allows (%v)", i+1, at.Sub(sent), early)
+		}
+	}
+	// The other session waited for none of the first session's tokens: it
+	// went while that one still had most of its burst queued.
+	if left := times[n-1].Sub(gotB); left < time.Second {
+		t.Fatalf("the other session's exchange went only %v before the first session's last one", left)
+	}
+	waitRows(t, e.rec, n+1)
+	rows := e.rec.mcpRows()
+	perSession := map[string]int{}
+	for _, r := range rows {
+		perSession[r.SessionID]++
+	}
+	if perSession["claude-3"] > n || perSession["claude-4"] > 1 || len(rows) > n+1 {
+		t.Fatalf("rows %v for %d + 1 exchanges", perSession, n)
+	}
+}
+
+// The bucket is the session's, across its streams: closing the last stream
+// while the bucket is not full keeps it, so opening streams again does not
+// refill it; Forget drops it.
+func TestMCPStartBucketOutlivesStreams(t *testing.T) {
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	_, starts, release, busy, closed := e.b.openMCP("claude-3", testBox)
+	if busy || closed {
+		t.Fatal("open refused")
+	}
+	for i := 0; i < MCPStartsBurst; i++ {
+		if starts.Wait(context.Background()) != nil {
+			t.Fatal("a burst token waited")
+		}
+	}
+	release()
+	_, again, release2, _, _ := e.b.openMCP("claude-3", testBox)
+	if again != starts {
+		t.Fatal("a spent bucket was refilled by closing and opening the stream")
+	}
+	release2()
+	e.b.Forget("claude-3")
+	e.b.mu.Lock()
+	_, kept := e.b.mcpStarts["claude-3"]
+	e.b.mu.Unlock()
+	if kept {
+		t.Fatal("Forget kept the session's bucket")
 	}
 }

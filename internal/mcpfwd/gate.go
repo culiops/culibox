@@ -3,6 +3,7 @@ package mcpfwd
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // gate hands out what its take functions take, to waiters in the order they
@@ -165,4 +166,68 @@ func (p *Places) Release(key string) {
 			delete(p.byKey, key)
 		}
 	})
+}
+
+// Rate bounds how fast exchanges start: a token bucket that fills by perSec
+// tokens a second and holds at most burst. Each start takes one token, and a
+// start with none left waits for its own (in the order the starts came), so in
+// any span d at most burst + d*perSec exchanges start. It is kept as the time
+// the bucket would next be empty with nothing taken (the virtual scheduling
+// form of GCRA).
+type Rate struct {
+	mu        sync.Mutex
+	every     time.Duration // one token per every
+	tolerance time.Duration // (burst-1)*every: how far ahead of tat a start may be
+	tat       time.Time     // the theoretical arrival time of the next start
+}
+
+// NewRate is a bucket of perSec tokens a second and burst at most, each at
+// least 1.
+func NewRate(perSec, burst int) *Rate {
+	every := time.Second / time.Duration(max(perSec, 1))
+	return &Rate{every: every, tolerance: time.Duration(max(burst, 1)-1) * every}
+}
+
+// Wait takes one token, waiting for it until ctx ends. A nil Rate does not
+// bound. A wait that ctx ends gives its token back when no later start has
+// taken one behind it (else the later starts keep their times: never faster).
+func (r *Rate) Wait(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	now := time.Now()
+	tat := r.tat
+	if tat.Before(now) {
+		tat = now
+	}
+	start := tat.Add(-r.tolerance)
+	r.tat = tat.Add(r.every)
+	mine := r.tat
+	r.mu.Unlock()
+	d := start.Sub(now)
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		r.mu.Lock()
+		if r.tat.Equal(mine) {
+			r.tat = r.tat.Add(-r.every)
+		}
+		r.mu.Unlock()
+		return ctx.Err()
+	}
+}
+
+// Full reports that the bucket holds every token: a fresh Rate would act the
+// same.
+func (r *Rate) Full() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.tat.After(time.Now())
 }

@@ -1094,3 +1094,48 @@ func TestGateServedAsCtxEnds(t *testing.T) {
 	}
 	p.Release("w")
 }
+
+// A Rate lets burst starts go at once, then one per 1/perSec; a wait that its
+// ctx ends gives its token back; nil does not bound.
+func TestRateBurstThenPaced(t *testing.T) {
+	if (*Rate)(nil).Wait(context.Background()) != nil {
+		t.Fatal("a nil Rate bounded")
+	}
+	const noDeadline = "a wait with no deadline failed"
+	r := NewRate(20, 3) // one per 50 ms
+	begin := time.Now()
+	for i := 0; i < 3; i++ {
+		if r.Wait(context.Background()) != nil {
+			t.Fatal(noDeadline)
+		}
+	}
+	if r.Full() {
+		t.Fatal("a spent bucket says full")
+	}
+	r.mu.Lock()
+	before := r.tat
+	r.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel()
+	if r.Wait(ctx) == nil {
+		t.Fatal("a fourth start went inside the burst")
+	}
+	r.mu.Lock()
+	after := r.tat
+	r.mu.Unlock()
+	if !after.Equal(before) {
+		t.Fatalf("the given-up wait kept its token: next empty at %v, was %v", after, before)
+	}
+	for i := 4; i <= 5; i++ {
+		if r.Wait(context.Background()) != nil {
+			t.Fatal(noDeadline)
+		}
+		if took, early := time.Since(begin), time.Duration(i-3)*50*time.Millisecond; took < early {
+			t.Fatalf("start %d went %v after the burst, before %v", i, took, early)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if !r.Full() {
+		t.Fatal("a bucket left alone did not fill")
+	}
+}

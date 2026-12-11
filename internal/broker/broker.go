@@ -21,6 +21,7 @@ import (
 	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
+	"github.com/culiops/culibox/internal/mcpfwd"
 	"github.com/culiops/culibox/internal/secretstore"
 )
 
@@ -181,6 +182,7 @@ type Broker struct {
 	mcpRowPrune   time.Time
 	mcpSess       map[string]*mcpSession // per session: the cancel its streams share
 	mcpPerSession map[string]int
+	mcpStarts     map[string]*mcpfwd.Rate // per session: how fast its exchanges start (kept while not full)
 	mcpPerBox     map[string]int
 	mcpTotal      int
 	mcpClosing    bool // CloseMCP ran: no stream opens
@@ -264,7 +266,7 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 		denied:    map[deniedKey]*deniedState{},
 		elev:      map[string]*elevation{}, dropped: map[string]droppedWin{}, granting: map[string]int{}, refused: map[refusedKey]time.Time{},
 		storeLocked: map[string]struct{}{},
-		mcpSess:     map[string]*mcpSession{}, mcpPerSession: map[string]int{}, mcpPerBox: map[string]int{}, mcpRowLast: map[mcpRowKey]time.Time{},
+		mcpSess:     map[string]*mcpSession{}, mcpPerSession: map[string]int{}, mcpStarts: map[string]*mcpfwd.Rate{}, mcpPerBox: map[string]int{}, mcpRowLast: map[mcpRowKey]time.Time{},
 		srcKeys: map[string]string{}, ssoBad: map[string]time.Time{}, ssoNeed: map[connKey]string{},
 		ghCache: map[ghKey]ghCached{}, ghIssued: map[string][]issued{}, ghFlight: map[string]map[*ghFlight]struct{}{},
 		ghRevokeTimeout: ghRevokeTimeout, ghTokenTimeout: ghTokenTimeout,
