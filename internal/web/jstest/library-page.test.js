@@ -562,6 +562,22 @@ test("a refusal reopens step 1 with the typed address and the server's words in 
   await flow;
 });
 
+test("a busy check (429, code busy) reopens step 1 with the server's words in the same place as any other refusal", async () => {
+  const busy = "CuliBox is already checking other addresses. Try again in a minute.";
+  const L = libApi({ "POST /api/library/check": refusal(busy, "busy", 429) });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+  const again = await asks(p, 2);
+  assert.strictEqual(again.opts.value, "https://github.com/o/r", "the typed address is back in the field");
+  const kids = again.input.parent.children;
+  const help = kids[kids.indexOf(again.input) + 1];
+  assert.strictEqual(help.className, "lib-help err");
+  assert.strictEqual(help.textContent, busy);
+  answer(again, "cancel");
+  await flow;
+});
+
 test("step 2 for one skill is D2b: title, where line, the rows without Websites and Token, the note, Cancel focused", async () => {
   const L = libApi({ "POST /api/library/check": CHECK_SKILL });
   const p = page({ api: L.api });

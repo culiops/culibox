@@ -1120,3 +1120,131 @@ func TestCheckClosesTheProbeClientsIdleConnections(t *testing.T) {
 		t.Errorf("after a failed probe: %d calls, want 2", tr.closed)
 	}
 }
+
+// slowProbe makes e's probe wait until release is closed, telling started
+// each time a check is inside it.
+func slowProbe(e *svcEnv) (started chan struct{}, release chan struct{}) {
+	started, release = make(chan struct{}, 16), make(chan struct{})
+	e.Service.probe = func(ctx context.Context, _ Address, _ *http.Client) (Kind, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		return KindMCP, nil
+	}
+	return started, release
+}
+
+// At most maxChecksInFlight checks run at once: the next is refused at once
+// with the busy words, and one that starts after a check ended goes through.
+func TestServiceCheckBusyPastTwoInFlight(t *testing.T) {
+	e := newSvcEnv(t)
+	started, release := slowProbe(e)
+	type out struct {
+		res CheckResult
+		err error
+	}
+	done := make(chan out, 2)
+	for i := 0; i < maxChecksInFlight; i++ {
+		go func() {
+			res, err := e.Check(context.Background(), "https://mcp.example.com/mcp")
+			done <- out{res, err}
+		}()
+	}
+	for i := 0; i < maxChecksInFlight; i++ {
+		<-started
+	}
+	_, err := e.Check(context.Background(), "https://mcp.example.com/mcp")
+	r := refusalOf(t, err)
+	const want = "CuliBox is already checking other addresses. Try again in a minute."
+	if r.Code != "busy" || r.Text != want || BusyText != want {
+		t.Fatalf("third check = %q %q (BusyText %q), want busy with %q", r.Code, r.Text, BusyText, want)
+	}
+	select {
+	case <-started:
+		t.Fatal("the refused check reached the probe")
+	default:
+	}
+	close(release)
+	for i := 0; i < maxChecksInFlight; i++ {
+		if o := <-done; o.err != nil {
+			t.Fatalf("a check in flight = %v", o.err)
+		}
+	}
+	// The slots are free again.
+	if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); err != nil {
+		t.Fatalf("a check after the others ended = %v", err)
+	}
+}
+
+// A check refused for its address, for busy, or ended by a failed probe or a
+// cancelled ctx holds no slot afterwards.
+func TestServiceCheckSlotIsFreedOnEveryPath(t *testing.T) {
+	e := newSvcEnv(t)
+	e.probeErr = errNotFound()
+	for i := 0; i < 3*maxChecksInFlight; i++ {
+		if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); refusalOf(t, err).Code != "not_found" {
+			t.Fatalf("check %d = %v, want not_found (a slot was not freed)", i, err)
+		}
+		// A malformed address is refused for itself, before any slot.
+		if _, err := e.Check(context.Background(), "http://mcp.example.com/mcp"); refusalOf(t, err).Code != "reach" {
+			t.Fatalf("check %d with a bad address = %v", i, err)
+		}
+	}
+	// Busy checks take no slot: with both slots held, refusing many leaves
+	// the two holders able to finish and a later check able to run.
+	started, release := slowProbe(e)
+	done := make(chan error, 2)
+	for i := 0; i < maxChecksInFlight; i++ {
+		go func() {
+			_, err := e.Check(context.Background(), "https://mcp.example.com/mcp")
+			done <- err
+		}()
+	}
+	for i := 0; i < maxChecksInFlight; i++ {
+		<-started
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); refusalOf(t, err).Code != "busy" {
+			t.Fatalf("refusal %d = %v, want busy", i, err)
+		}
+	}
+	// A malformed address is still its own refusal while the service is busy.
+	if _, err := e.Check(context.Background(), "http://mcp.example.com/mcp"); refusalOf(t, err).Code != "reach" {
+		t.Fatalf("a bad address while busy = %v, want reach", err)
+	}
+	close(release)
+	for i := 0; i < maxChecksInFlight; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); err != nil {
+		t.Fatalf("a check after the busy ones = %v", err)
+	}
+	// A cancelled check frees its slot too.
+	ctx, cancel := context.WithCancel(context.Background())
+	started2, release2 := slowProbe(e)
+	_ = release2
+	for i := 0; i < maxChecksInFlight; i++ {
+		go func() { e.Check(ctx, "https://mcp.example.com/mcp") }()
+	}
+	for i := 0; i < maxChecksInFlight; i++ {
+		<-started2
+	}
+	cancel()
+	e.Service.probe = func(context.Context, Address, *http.Client) (Kind, error) { return KindMCP, nil }
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err := e.Check(context.Background(), "https://mcp.example.com/mcp")
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a slot was not freed after the checks were cancelled: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

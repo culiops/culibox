@@ -42,6 +42,9 @@ const (
 	NothingPickedText = "Tick at least one skill to add."
 	// NotInCheckText is for a pick that is not in the check.
 	NotInCheckText = "That skill is not in this check. Check the address again."
+	// BusyText is for a check refused because maxChecksInFlight checks are
+	// already running (code busy). Founder-approved wording.
+	BusyText = "CuliBox is already checking other addresses. Try again in a minute."
 )
 
 const (
@@ -49,6 +52,11 @@ const (
 	checkTTL = 15 * time.Minute
 	// maxChecks is how many checks are staged at once; the oldest goes first.
 	maxChecks = 8
+	// maxChecksInFlight is how many checks may run at once, each probing and,
+	// for a repository, fetching and staging up to tens of MiB on the data
+	// disk. One browser runs one check at a time; 2 leaves room for a second
+	// tab or device. maxChecks bounds only the staged results, after the work.
+	maxChecksInFlight = 2
 	// MaxViewBytes is the most a viewed file may hold.
 	MaxViewBytes = 256 << 10
 	// probeClientTimeout bounds one probe request when the service builds the
@@ -151,6 +159,9 @@ type Service struct {
 	skills  func(ctx context.Context, a Address) (Found, error)
 	mu      sync.Mutex
 	checks  map[string]*check
+	// running is how many checks are between ParseAddress and their return,
+	// guarded by mu.
+	running int
 	randSrc io.Reader
 }
 
@@ -219,6 +230,10 @@ func (s *Service) Check(ctx context.Context, address string) (CheckResult, error
 	if err != nil {
 		return CheckResult{}, err
 	}
+	if !s.takeSlot() {
+		return CheckResult{}, errBusy()
+	}
+	defer s.freeSlot()
 	hc := s.client(a.Host)
 	kind, err := s.probe(ctx, a, hc)
 	if hc != nil {
@@ -251,6 +266,25 @@ func (s *Service) Check(ctx context.Context, address string) (CheckResult, error
 	s.mu.Unlock()
 	return s.result(a, c), nil
 }
+
+// takeSlot reserves one of the maxChecksInFlight places, or reports none free.
+func (s *Service) takeSlot() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running >= maxChecksInFlight {
+		return false
+	}
+	s.running++
+	return true
+}
+
+func (s *Service) freeSlot() {
+	s.mu.Lock()
+	s.running--
+	s.mu.Unlock()
+}
+
+func errBusy() *Refusal { return &Refusal{Code: "busy", Text: BusyText} }
 
 // dropOldestLocked removes the oldest check and its staged files.
 func (s *Service) dropOldestLocked() {
