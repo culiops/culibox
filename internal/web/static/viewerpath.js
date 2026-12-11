@@ -161,6 +161,11 @@ function vpIsPickPath(p) {
   return typeof p === "string" && p.startsWith(VP_PICK_PREFIX);
 }
 
+// vpDisplayPath: a tab's path as the user reads it (a tooltip): a pick tab shows `<base>/<token>`, not its internal key.
+function vpDisplayPath(p) {
+  return vpIsPickPath(p) ? p.slice(VP_PICK_PREFIX.length) : p;
+}
+
 // resolveOpenOpts: the open options a resolved terminal link (or Go to file) passes to a
 // viewer, checked, since they carry what the server read off the disk (worktree names are
 // directory names). null when there are none worth acting on. A list entry needs a string
@@ -231,5 +236,5 @@ function agoText(mtime, now) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { ancestorsBetween, pathLineText, relativePath, relativeAvail, insertTargetFor, revealable, alternatesOutcome, altNote, agoText, vpCandWithRel, vpCandOpts, vpPickPath, vpIsPickPath, resolveOpenOpts, resolvePickTexts, DIFFER_PICK_TEXTS, differText };
+  module.exports = { ancestorsBetween, pathLineText, relativePath, relativeAvail, insertTargetFor, revealable, alternatesOutcome, altNote, agoText, vpCandWithRel, vpCandOpts, vpPickPath, vpIsPickPath, vpDisplayPath, resolveOpenOpts, resolvePickTexts, DIFFER_PICK_TEXTS, differText };
 }

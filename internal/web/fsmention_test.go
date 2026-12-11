@@ -1656,7 +1656,7 @@ func TestResolveHandlerCancelledRequest(t *testing.T) {
 }
 
 // A .git FILE (a submodule's pointer, or a linked worktree's when the walk starts inside it) is machine-managed: the name index does not hold it, so the bare
-// name resolves to nothing. The walk itself still lists it (Go to file's index is the same walk), which the test pins so a
+// name resolves to nothing. The walk itself still lists it (Go to file's own file index shares that walk; only the name index the resolver uses drops it), which the test pins so a
 // change to the walk cannot pass for this one.
 func TestResolveNameIndexSkipsGitFiles(t *testing.T) {
 	s, h, _ := newNameTestServer(t)

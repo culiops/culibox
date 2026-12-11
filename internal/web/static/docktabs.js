@@ -368,7 +368,8 @@ function dockMerge(st, add) {
 function dockTabLabel(path, box) {
   const p = typeof path === "string" ? path : "";
   const pre = typeof box === "string" && box ? "box · " : "";
-  return { name: pre + (p.split("/").pop() || p), title: pre + p };
+  // A tab that lists several files for a name (viewerpath.js vpPickPath) shows the name's path, not its internal key.
+  return { name: pre + (p.split("/").pop() || p), title: pre + (dockIsPickPath(p) ? p.slice(5) : p) };
 }
 
 // dockTabItems: the strip's view model, one item per tab. `hooks.dirty(key)` says

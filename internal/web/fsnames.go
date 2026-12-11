@@ -380,7 +380,8 @@ func (s *Server) buildNames(root string, nr nameRootWalk) *nameSnap {
 		rel := filepath.ToSlash(f.rel)
 		name := rel[f.baseStart:]
 		// A file named .git is a linked worktree's or a submodule's pointer, kept by git, never a file an agent names: the
-		// walk lists it (Go to file's index is the same walk), the name index does not.
+		// walk lists it (Go to file's own file index shares that walk and keeps it), the name index, which the resolver
+		// uses (Go to file's resolver call included), does not.
 		if name == ".git" {
 			continue
 		}
