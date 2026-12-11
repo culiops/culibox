@@ -620,7 +620,9 @@ func (l *boxLayer) recreateHint() string {
 	if l.vm == nil {
 		return ""
 	}
-	if kind, err := l.vm.DriftKind(); err != nil || kind != boxvm.DriftOther {
+	// DriftKind answers DriftOther with its error when the VM's files cannot be
+	// read (as Drifted always did), so an unreadable VM keeps its hint.
+	if kind, _ := l.vm.DriftKind(); kind != boxvm.DriftOther {
 		return ""
 	}
 	return " (the box VM's provision config is out of date, so its firewall rules may be too; run `culibox box setup -recreate`)"
