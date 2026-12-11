@@ -20,7 +20,7 @@ import (
 // A UI demo for Linux: the real folder service over a fake home and a fake VM,
 // so Settings can be checked in a browser. Never part of a release build.
 //
-//	AB_UIDEMO_VMFOLDERS = applied | whole_home | pending
+//	AB_UIDEMO_VMFOLDERS = applied | whole_home | pending | data_pending (the list matches; the VM lacks a CuliBox data folder)
 //	AB_UIDEMO_HOME      = the fake home, an empty scratch folder (required; its data dir is <home>-data)
 //	AB_UIDEMO_APPLY     = fail → the start step fails after 5 s
 
@@ -33,6 +33,14 @@ type demoVMControl struct {
 	listed  []vmshares.Share
 	busy    bool
 	fail    bool
+	// dataDrift: the VM lacks a data folder of CuliBox's own (an older build's VM).
+	dataDrift bool
+}
+
+func (d *demoVMControl) DataPending() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.dataDrift
 }
 
 func (d *demoVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
@@ -77,7 +85,7 @@ func (d *demoVMControl) Apply(ctx context.Context, step func(name, state, sub st
 	time.Sleep(2 * time.Second)
 	step("check", "done", "")
 	d.mu.Lock()
-	d.applied, d.whole = append([]vmshares.Share{}, d.listed...), false
+	d.applied, d.whole, d.dataDrift = append([]vmshares.Share{}, d.listed...), false, false
 	d.mu.Unlock()
 	return nil
 }
@@ -98,7 +106,7 @@ func uidemoHomeCheck(realHome, demo string) error {
 func uidemoBuild(realHome string) web.VMFolders {
 	mode := os.Getenv("AB_UIDEMO_VMFOLDERS")
 	switch mode {
-	case "applied", "whole_home", "pending":
+	case "applied", "whole_home", "pending", "data_pending":
 	default:
 		return nil
 	}
@@ -140,6 +148,8 @@ func uidemoBuild(realHome string) web.VMFolders {
 	switch mode {
 	case "applied":
 		ctl.applied = listed
+	case "data_pending":
+		ctl.applied, ctl.dataDrift = listed, true
 	case "whole_home":
 		ctl.whole = true
 	case "pending":

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/vmshares"
 )
 
@@ -156,6 +159,11 @@ func vmLayerWithYAML(t *testing.T, dropLibrary bool) (*boxLayer, string) {
 	if err := os.WriteFile(cfg.YAMLPath(), y, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The stamp of what was written: a VM set up by the build that wrote this file.
+	sum := sha256.Sum256(y)
+	if err := os.WriteFile(cfg.StampPath(), []byte(hex.EncodeToString(sum[:])+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return &boxLayer{vm: vm}, cfg.Root
 }
 
@@ -189,5 +197,76 @@ func TestDataSharedIsNilWithoutAVM(t *testing.T) {
 	var l *boxLayer
 	if l.dataShared() != nil {
 		t.Error("no layer must ask nothing of the Library folder")
+	}
+}
+
+// #438: a folder is CuliBox's own data mount only at its own mode. The Library
+// folder shared writable is a share like any other, shown as one, and the apply
+// that puts it right is still owed.
+func TestAWritableLibraryFolderIsNotHiddenAsCuliBoxData(t *testing.T) {
+	l, root := vmLayerWithYAML(t, false)
+	cfg := l.vm.Config()
+	lib := filepath.Join(root, "library-sessions")
+	y, err := os.ReadFile(cfg.YAMLPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	flipped := strings.Replace(string(y), "  - location: \""+lib+"\"\n    writable: false\n", "  - location: \""+lib+"\"\n    writable: true\n", 1)
+	if flipped == string(y) {
+		t.Fatal("the Library mount is not in the written YAML")
+	}
+	if err := os.WriteFile(cfg.YAMLPath(), []byte(flipped), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctl := newLayerVMControl(l, func() []session.Info { return nil })
+	shares, _, setUp, err := ctl.Applied()
+	if err != nil || !setUp {
+		t.Fatalf("Applied: %v %v", setUp, err)
+	}
+	if len(shares) != 1 || shares[0].Path != lib || shares[0].Mode != vmshares.RW {
+		t.Fatalf("a writable Library folder must show as a user share, got %+v", shares)
+	}
+	if !ctl.DataPending() {
+		t.Error("a Library folder at the wrong mode still owes an apply")
+	}
+	v, err := l.shareView()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Check(filepath.Join(lib, "x"), true); err != nil {
+		t.Errorf("the VM can write the Library folder, so the share view must say so: %v", err)
+	}
+}
+
+func TestDataPendingIsTrueOnlyForAVMLackingADataFolder(t *testing.T) {
+	cur, _ := vmLayerWithYAML(t, false)
+	if newLayerVMControl(cur, func() []session.Info { return nil }).DataPending() {
+		t.Error("a VM with every data folder owes nothing")
+	}
+	old, _ := vmLayerWithYAML(t, true)
+	if !newLayerVMControl(old, func() []session.Info { return nil }).DataPending() {
+		t.Error("a VM from before the Library folder was shared owes an apply")
+	}
+}
+
+// #438: a drift that is only the folder list is applied, never recreated: the
+// refusal of a spawn must not suggest `box setup -recreate` for it.
+func TestRecreateHintIsNotForAFolderListDrift(t *testing.T) {
+	old, _ := vmLayerWithYAML(t, true) // stamped by the build that wrote it
+	if kind, err := old.vm.DriftKind(); err != nil || kind != boxvm.DriftMountsOnly {
+		t.Fatalf("fixture: drift = %v %v, want a folder-list drift", kind, err)
+	}
+	if h := old.recreateHint(); h != "" {
+		t.Errorf("a folder-list drift gets the recreate hint: %q", h)
+	}
+	other, _ := vmLayerWithYAML(t, false)
+	if err := os.WriteFile(other.vm.Config().StampPath(), []byte("not the hash of this config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if h := other.recreateHint(); !strings.Contains(h, "-recreate") {
+		t.Errorf("a drift only a recreate fixes lost its hint: %q", h)
+	}
+	if h := (&boxLayer{}).recreateHint(); h != "" {
+		t.Errorf("no VM, hint %q", h)
 	}
 }

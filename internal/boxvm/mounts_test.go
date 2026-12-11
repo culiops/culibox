@@ -218,3 +218,51 @@ func TestAppliedMountsNeedTheDataMountsOrTheWholeHome(t *testing.T) {
 		t.Errorf("a whole-home list (older CuliBox) must stay readable: %v %v", got, err)
 	}
 }
+
+// A core data mount at the wrong mode is not the list CuliBox wrote: a writable
+// bundle or a read-only boxstate must never read as applied.
+func TestAppliedMountsNeedEachCoreDataMountAtItsMode(t *testing.T) {
+	v := setUpVM(t, &fakeRunner{})
+	c := v.Config()
+	write := func(ms []Mount) {
+		t.Helper()
+		y, err := renderYAML(c, ms)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(c.YAMLPath(), y, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 4; i++ {
+		ms := DataMounts(c.Root)
+		ms[i].Writable = !ms[i].Writable
+		write(ms)
+		if got, err := v.AppliedMounts(); err == nil {
+			t.Errorf("%s at the wrong mode read back as applied: %v", ms[i].Location, got)
+		}
+	}
+}
+
+func TestMissingDataMountsAndIsDataMount(t *testing.T) {
+	c := testCfg()
+	c.Root = "/r"
+	all := DataMounts(c.Root)
+	if got := MissingDataMounts(c, all); len(got) != 0 {
+		t.Fatalf("a full list misses %v", got)
+	}
+	if got := MissingDataMounts(c, all[:4]); len(got) != 1 || got[0].Location != "/r/library-sessions" {
+		t.Fatalf("the four older mounts miss %v, want the Library folder", got)
+	}
+	flipped := append([]Mount(nil), all...)
+	flipped[4].Writable = true
+	if got := MissingDataMounts(c, flipped); len(got) != 1 || got[0].Location != "/r/library-sessions" || got[0].Writable {
+		t.Fatalf("a Library folder at the wrong mode misses %v", got)
+	}
+	if got := MissingDataMounts(c, []Mount{{c.Home, true}}); got != nil {
+		t.Fatalf("a whole-home list misses %v", got)
+	}
+	if !IsDataMount("/r", Mount{"/r/ca", false}, false) || IsDataMount("/r", Mount{"/r/ca", true}, false) || IsDataMount("/r", Mount{"/x", false}, false) {
+		t.Fatal("IsDataMount must match location and mode")
+	}
+}

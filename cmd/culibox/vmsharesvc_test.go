@@ -65,7 +65,14 @@ type fakeVMControl struct {
 	hold      chan struct{} // Apply blocks on it when set
 	lockHeld  bool          // another process holds the apply lock
 	steps     chan string
-	applies   int // ctl.Apply calls: the restarts that began
+	applies   int  // ctl.Apply calls: the restarts that began
+	dataDrift bool // the VM lacks a data folder of CuliBox's own
+}
+
+func (f *fakeVMControl) DataPending() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dataDrift
 }
 
 func (f *fakeVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
@@ -163,6 +170,40 @@ func TestNewSvcDerivesOnceAndSaves(t *testing.T) {
 	s2 := f.svc(t)
 	if got := s2.Listed(); len(got) != 1 || got[0].Path != a {
 		t.Fatalf("second construction re-derived: %+v", got)
+	}
+}
+
+// #438: after an upgrade the user's own list matches the VM but the VM lacks a
+// data folder this build shares. The page must offer the apply (state pending,
+// with no row marked), not read "Applied" with nothing to press; and a whole-home
+// VM or one that is not set up says what it said before.
+func TestViewOffersTheApplyForAMissingDataFolder(t *testing.T) {
+	f := newSvcFixture(t)
+	a := f.sub(t, "a")
+	f.profiles = []vmshares.Profile{{Name: "p", Workspace: a}}
+	s := f.svc(t)
+	f.ctl.applied = []vmshares.Share{{Path: a, Mode: vmshares.RW}}
+	f.ctl.dataDrift = true
+	v, err := s.View()
+	if err != nil || v.State != "pending" || !v.DataPending || v.Added+v.Removed+v.Switched != 0 {
+		t.Fatalf("data folder missing: %+v %v", v, err)
+	}
+	for _, r := range v.Rows {
+		if r.Pending != "" {
+			t.Errorf("row %s is marked %q although the user's list did not change", r.Path, r.Pending)
+		}
+	}
+	f.ctl.dataDrift = false
+	if v, _ := s.View(); v.State != "applied" || v.DataPending {
+		t.Fatalf("after the data folder is applied: %+v", v)
+	}
+	f.ctl.dataDrift, f.ctl.whole = true, true
+	if v, _ := s.View(); v.State != "whole_home" || v.DataPending {
+		t.Fatalf("whole home: %+v", v)
+	}
+	f.ctl.whole, f.ctl.notSetUp = false, true
+	if v, _ := s.View(); v.State != "not_set_up" || v.DataPending {
+		t.Fatalf("not set up: %+v", v)
 	}
 }
 

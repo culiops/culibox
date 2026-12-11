@@ -25,10 +25,14 @@ const (
 	CodeHostSkill    = "host_skill"     // the host's own skill of that name wins
 	CodeNotInLibrary = "not_in_library" // the pick names an entry the Library does not hold
 	CodeStoreLocked  = "store_locked"   // the token's value is in the credential store, which is locked
+	CodeVMNotShared  = "vm_not_shared"  // macOS: the box VM does not share the Library folder yet (one apply restarts it)
 )
 
 // ReasonNotInBox is the words for CodeImage, without the entry's name.
 const ReasonNotInBox = "not available in this box"
+
+// ReasonVMNotShared is the words for CodeVMNotShared, without the entry's name.
+const ReasonVMNotShared = "needs one box VM restart first: apply it in Settings › VM folders"
 
 // Reach answers whether a box can connect to a remote MCP server's url.
 type Reach func(rawURL string) ReachVerdict

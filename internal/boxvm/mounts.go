@@ -140,16 +140,49 @@ func checkApplied(c Config, ms []Mount) error {
 		}
 	}
 	for _, d := range coreDataMounts(c.Root) {
-		found := false
-		for _, m := range ms {
-			if vmshares.Within(m.Location, d.Location, c.Fold) && vmshares.Within(d.Location, m.Location, c.Fold) {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !hasMount(ms, d, c.Fold) {
 			return ErrMountsIncomplete
 		}
 	}
 	return nil
+}
+
+// sameMount is true when a and b are the same folder (spelled alike up to the
+// platform's case folding) at the same mode.
+func sameMount(a, b Mount, fold bool) bool {
+	return a.Writable == b.Writable && vmshares.Within(a.Location, b.Location, fold) && vmshares.Within(b.Location, a.Location, fold)
+}
+
+func hasMount(ms []Mount, want Mount, fold bool) bool {
+	for _, m := range ms {
+		if sameMount(m, want, fold) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsDataMount reports whether m is one of the data-root mounts, at its own
+// mode. A data folder the VM shares at another mode is not CuliBox's own mount
+// and must not be hidden from the folder views as one.
+func IsDataMount(root string, m Mount, fold bool) bool {
+	return hasMount(DataMounts(root), m, fold)
+}
+
+// MissingDataMounts are the data-root mounts (at their modes) that an applied
+// list lacks: what a VM set up by an older build is still to be given by an
+// apply. Empty when the list is a whole-home one, which covers them.
+func MissingDataMounts(c Config, applied []Mount) []Mount {
+	for _, m := range applied {
+		if vmshares.Within(c.Home, m.Location, c.Fold) {
+			return nil
+		}
+	}
+	var out []Mount
+	for _, d := range DataMounts(c.Root) {
+		if !hasMount(applied, d, c.Fold) {
+			out = append(out, d)
+		}
+	}
+	return out
 }

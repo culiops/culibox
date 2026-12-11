@@ -138,7 +138,10 @@ function vmfStrip(view, n) {
     if (view.added > 0) parts.push(view.added + " added");
     if (view.removed > 0) parts.push(view.removed + " removed");
     if (view.switched > 0) parts.push(view.switched + " switched");
-    return { dot: false, status: "Changes not applied yet", detail: parts.join(", ") + ". The box VM still sees the old list.", action: "Apply (restart box VM)" };
+    // A folder of CuliBox's own that the VM lacks (set up by an older build) is an apply the user's list does not show.
+    const detail = !parts.length && view.data_pending ? "CuliBox needs to restart the box VM once to share a new CuliBox folder." :
+      parts.join(", ") + ". The box VM still sees the old list." + (view.data_pending ? " The restart also shares a new CuliBox folder." : "");
+    return { dot: false, status: "Changes not applied yet", detail, action: "Apply (restart box VM)" };
   }
   return null;
 }

@@ -367,13 +367,10 @@ func (c *layerVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
 	if err != nil {
 		return nil, false, true, err
 	}
-	data := map[string]bool{}
-	for _, d := range boxvm.DataMounts(vm.Config().Root) {
-		data[d.Location] = true
-	}
+	cfg := vm.Config()
 	out := []vmshares.Share{}
 	for _, m := range ms {
-		if data[m.Location] {
+		if boxvm.IsDataMount(cfg.Root, m, cfg.Fold) {
 			continue
 		}
 		mode := vmshares.RO
@@ -384,6 +381,21 @@ func (c *layerVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
 	}
 	whole, err := vm.WholeHome()
 	return out, whole, true, err
+}
+
+// DataPending is true when the VM's written folder list lacks a data folder
+// this build shares (a VM set up by an older build): the user's own list can
+// match what the VM has and an apply is still owed.
+func (c *layerVMControl) DataPending() bool {
+	vm := c.l.vm
+	if !vm.SetUp() {
+		return false
+	}
+	ms, err := vm.AppliedMounts()
+	if err != nil {
+		return false
+	}
+	return len(boxvm.MissingDataMounts(vm.Config(), ms)) > 0
 }
 
 // vmRunningTTL and vmRunningTimeout bound VMRunning: it runs on every meta

@@ -39,6 +39,10 @@ type VMFoldersView struct {
 	RunningBoxed []string      `json:"running_boxed"`
 	Apply        *VMApply      `json:"apply"`
 	ListError    string        `json:"list_error"`
+	// DataPending: the VM lacks a folder of CuliBox's own data that this build
+	// shares (it was set up by an older build). State is then "pending" even
+	// when the user's list has no change: one apply (a VM restart) adds it.
+	DataPending bool `json:"data_pending"`
 }
 
 // VMApplyStep names are "stop", "start" and "check"; states are "waiting",

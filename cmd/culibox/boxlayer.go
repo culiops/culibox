@@ -615,7 +615,12 @@ func (l *boxLayer) egressVerify(svc *egress.Service) func(ctx context.Context, n
 // text changes; the refusal itself is unchanged. Empty off darwin and when the
 // config has not drifted.
 func (l *boxLayer) recreateHint() string {
-	if l.vm == nil || !l.vm.Drifted() {
+	// Only a drift a recreate fixes: a folder-list difference alone (a VM that
+	// still lacks a data folder of a newer build) is applied, never recreated.
+	if l.vm == nil {
+		return ""
+	}
+	if kind, err := l.vm.DriftKind(); err != nil || kind != boxvm.DriftOther {
 		return ""
 	}
 	return " (the box VM's provision config is out of date, so its firewall rules may be too; run `culibox box setup -recreate`)"
@@ -834,12 +839,10 @@ func (l *boxLayer) shareView() (box.ShareView, error) {
 	case err != nil:
 		return box.ShareView{}, err
 	default:
-		data := map[string]bool{}
-		for _, d := range boxvm.DataMounts(cfg.Root) {
-			data[d.Location] = true
-		}
 		for _, m := range ms {
-			if !data[m.Location] {
+			// A data folder is CuliBox's own only at its own mode: at another
+			// mode it is a share like any other, and shows as one.
+			if !boxvm.IsDataMount(cfg.Root, m, cfg.Fold) {
 				v.Applied = append(v.Applied, box.VMShare{Path: m.Location, Writable: m.Writable})
 			}
 		}

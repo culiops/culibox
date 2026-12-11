@@ -51,7 +51,7 @@ func TestBoxShareListAddRmAreSavedNotApplied(t *testing.T) {
 	l, fc, _ := darwinLayer(t, false)
 	dir := otherDir(t)
 	rc, out := runVM(t, l, shareArgs("list", ""))
-	if rc != 0 || !strings.Contains(out, "CuliBox data (") || !strings.Contains(out, "{boxstate}; ro: bundle, broker, ca)") {
+	if rc != 0 || !strings.Contains(out, "CuliBox data (") || !strings.Contains(out, "{boxstate}; ro: bundle, broker, ca, library-sessions)") {
 		t.Fatalf("list = %d:\n%s", rc, out)
 	}
 	rc, out = runVM(t, l, cliArgs{Cmd: "box", Sub: "share", ShareAction: "add", SharePath: dir, ReadOnly: true})
