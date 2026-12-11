@@ -379,11 +379,61 @@ func TestGitURL(t *testing.T) {
 		"https://example.com/o/r#x":                   "https://example.com/o/r",
 		"https://example.com/o/r?a=b":                 "https://example.com/o/r",
 		"https://github.com/o/r/tree/main/skills/x?a": "https://github.com/o/r",
+		"https://github.com/o/r":                      "https://github.com/o/r",
+		"https://github.com/o/r.git":                  "https://github.com/o/r.git",
+		// gitlab.com answers a path without ".git" with a redirect the pinned
+		// client never follows, so the git address always ends in ".git".
+		"https://gitlab.com/g/p":                               "https://gitlab.com/g/p.git",
+		"https://gitlab.com/g/p.git":                           "https://gitlab.com/g/p.git",
+		"https://gitlab.com/g/p.GIT":                           "https://gitlab.com/g/p.GIT",
+		"https://gitlab.com/g/p/":                              "https://gitlab.com/g/p.git",
+		"https://gitlab.com/g/p.git/":                          "https://gitlab.com/g/p.git",
+		"https://gitlab.com/g/sub/deep/p":                      "https://gitlab.com/g/sub/deep/p.git",
+		"https://gitlab.com/g/p?a=b#frag":                      "https://gitlab.com/g/p.git",
+		"https://gitlab.com/g/p/-/tree/main/skills/x":          "https://gitlab.com/g/p.git",
+		"https://gitlab.com/g/sub/p/-/tree/v1/skills/x/?a=b#c": "https://gitlab.com/g/sub/p.git",
+		"https://gitlab.com/g/p.git/-/tree/main/skills/x":      "https://gitlab.com/g/p.git",
+		"https://gitlab.com/g/p/-/blob/main/x/SKILL.md":        "https://gitlab.com/g/p/-/blob/main/x/SKILL.md",
+		"https://gitlab.com/g":                                 "https://gitlab.com/g",
+		"https://gitlab.com/api/v4/mcp":                        "https://gitlab.com/api/v4/mcp",
+		"https://gitlab.example.com/g/p":                       "https://gitlab.example.com/g/p",
+		"https://example.com/gitlab.com/g/p":                   "https://example.com/gitlab.com/g/p",
 	} {
 		if got := GitURL(probeAddr(t, raw)); got != want {
 			t.Errorf("GitURL(%q) = %q, want %q", raw, got, want)
 		}
 	}
+}
+
+// gitlab.com answers a repository path without ".git" with a redirect, which
+// the pinned client never follows: the advertisement is asked at the ".git"
+// path, for a plain address and for a browse address, and a 404 on a plain
+// address is still a private repository.
+func TestProbeGitLabAsksTheDotGitPath(t *testing.T) {
+	for _, raw := range []string{
+		"https://gitlab.com/g/s/p",
+		"https://gitlab.com/g/s/p/",
+		"https://gitlab.com/g/s/p.git",
+		"https://gitlab.com/g/s/p/-/tree/main/skills/x",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			c, _ := probeEnvHost(t, "gitlab.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/g/s/p.git/info/refs" && gitHandler(w, r) {
+					return
+				}
+				// What gitlab.com does with the path without ".git".
+				http.Redirect(w, r, "/g/s/p.git"+strings.TrimPrefix(r.URL.Path, "/g/s/p"), http.StatusMovedPermanently)
+			}))
+			k, err := Probe(context.Background(), probeAddr(t, raw), c)
+			if err != nil || k != KindSkill {
+				t.Fatalf("kind, err = %q, %v", k, err)
+			}
+		})
+	}
+	// A 404 at the ".git" path is still a private repository, not "nothing".
+	c, _ := probeEnvHost(t, "gitlab.com", http.NotFoundHandler())
+	_, err := Probe(context.Background(), probeAddr(t, "https://gitlab.com/g/p"), c)
+	wantRefusal(t, err, "private_repo", PrivateRepoText)
 }
 
 // A host that never accepts a connection is asked once, not once per step.

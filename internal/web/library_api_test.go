@@ -1084,3 +1084,14 @@ func TestLibraryAuditRows(t *testing.T) {
 		t.Fatal("the hook swallowed the recorder's error")
 	}
 }
+
+// A check refused as busy is a 429 that keeps its code and its words.
+func TestLibraryAPICheckBusyIs429(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.checkErr = fmt.Errorf("wrapped: %w", &library.Refusal{Code: "busy", Text: library.BusyText})
+	w := g.call("POST", "/api/library/check", `{"address":"https://example.com"}`)
+	code, msg := libErr(t, w)
+	if w.Code != http.StatusTooManyRequests || code != "busy" || msg != "CuliBox is already checking other addresses. Try again in a minute." {
+		t.Fatalf("%d code %q msg %q", w.Code, code, msg)
+	}
+}

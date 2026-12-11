@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 )
 
 // LibraryNamePattern is the rule for a Library entry name. internal/library
@@ -74,15 +75,20 @@ func validateLibrary(a AgentConfig) error {
 	return nil
 }
 
-// CheckLibrary refuses a profile that turns on an entry the Library does not
-// hold. known reports whether the Library has an entry of that kind and name.
+// CheckLibrary refuses a save that adds an entry the Library does not hold.
+// known reports whether the Library has an entry of that kind and name. prev
+// is the project's picks as stored now (nil for a new project): a pick of the
+// same kind and name passes even when known cannot confirm it, so a Library
+// that is newer, damaged or has left the entry out does not block a save that
+// changes something else. A session start still leaves such a pick out.
 // The refusal is an UndefinedRefError (Kind RefLibrary, Name "kind/name").
-func CheckLibrary(a AgentConfig, known func(kind, name string) bool) error {
+func CheckLibrary(a AgentConfig, prev []LibraryPick, known func(kind, name string) bool) error {
 	for i, p := range a.Library {
-		if !known(p.Kind, p.Name) {
-			return WithField(fmt.Sprintf("library[%d]", i),
-				undefinedRef(RefLibrary, p.Kind+"/"+p.Name, "library[%d] %s/%s is not in the library", i, p.Kind, p.Name))
+		if known(p.Kind, p.Name) || slices.ContainsFunc(prev, func(q LibraryPick) bool { return q.Kind == p.Kind && q.Name == p.Name }) {
+			continue
 		}
+		return WithField(fmt.Sprintf("library[%d]", i),
+			undefinedRef(RefLibrary, p.Kind+"/"+p.Name, "library[%d] %s/%s is not in the library", i, p.Kind, p.Name))
 	}
 	return nil
 }

@@ -1496,3 +1496,49 @@ func TestProfileSaveRefusesUnknownLibraryEntry(t *testing.T) {
 		t.Fatalf("a known entry should save, got %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A save refuses only the picks it adds. When the Library cannot confirm a
+// pick the project already has (library.json newer or damaged, so only the
+// shipped entries are known, or the entry was left out), saving another field
+// still works; a pick that is new in the save must still be known.
+func TestProfileSaveKeepsAPickTheLibraryCannotConfirm(t *testing.T) {
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, newFakeStore(), func([]config.AgentConfig) {})
+	all := func(string, string) bool { return true }
+	shippedOnly := func(kind, name string) bool { return kind == "skill" && name == "pre-flight" }
+	added := config.LibraryPick{Kind: "mcp", Name: "grafana"}
+	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox,
+		Library: []config.LibraryPick{{Kind: "skill", Name: "pre-flight"}, added}}
+
+	pm.SetLibraryKnown(all)
+	if err := pm.Save(p); err != nil {
+		t.Fatal(err)
+	}
+
+	pm.SetLibraryKnown(shippedOnly)
+	p.Replyable = true
+	if err := pm.Save(p); err != nil {
+		t.Fatalf("saving another field of a project with a pick the Library cannot confirm = %v, want nil", err)
+	}
+	if got, _ := pm.Get("p"); !got.Replyable || len(got.Library) != 2 {
+		t.Fatalf("stored = %+v, want Replyable and both picks", got)
+	}
+
+	// An extra pick that is unknown is refused, and nothing is stored.
+	extra := p
+	extra.Library = append(append([]config.LibraryPick(nil), p.Library...), config.LibraryPick{Kind: "skill", Name: "nope"})
+	extra.Replyable = false
+	err := pm.Save(extra)
+	var ur *config.UndefinedRefError
+	if !errors.As(err, &ur) || ur.Name != "skill/nope" {
+		t.Fatalf("an added unknown pick = %v, want an UndefinedRefError for skill/nope", err)
+	}
+	if got, _ := pm.Get("p"); !got.Replyable || len(got.Library) != 2 {
+		t.Fatalf("a refused save changed the project: %+v", got)
+	}
+
+	// A new project has no stored picks: an unknown one is refused.
+	n := config.AgentConfig{Name: "n", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{added}}
+	if err := pm.Save(n); err == nil {
+		t.Fatal("a new project with an unknown pick was saved")
+	}
+}

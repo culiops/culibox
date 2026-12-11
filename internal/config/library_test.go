@@ -90,7 +90,7 @@ func TestValidateProfileAndConfigRunLibraryCheck(t *testing.T) {
 func TestCheckLibraryUnknownEntry(t *testing.T) {
 	known := func(kind, name string) bool { return kind == "mcp" && name == "grafana" }
 	a := libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "grafana"}, LibraryPick{Kind: "skill", Name: "nope"})
-	err := CheckLibrary(a, known)
+	err := CheckLibrary(a, nil, known)
 	var ur *UndefinedRefError
 	if !errors.As(err, &ur) {
 		t.Fatalf("CheckLibrary = %v, want an UndefinedRefError", err)
@@ -105,11 +105,45 @@ func TestCheckLibraryUnknownEntry(t *testing.T) {
 	if !strings.Contains(err.Error(), "skill/nope") {
 		t.Fatalf("error %q does not name the entry", err)
 	}
-	if err := CheckLibrary(libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "grafana"}), known); err != nil {
+	if err := CheckLibrary(libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "grafana"}), nil, known); err != nil {
 		t.Fatalf("a known entry = %v", err)
 	}
-	if err := CheckLibrary(libProfile(RuntimeBox), known); err != nil {
+	if err := CheckLibrary(libProfile(RuntimeBox), nil, known); err != nil {
 		t.Fatalf("an empty list = %v", err)
+	}
+}
+
+// A save refuses only the picks it adds: one the stored project already has
+// passes when the Library cannot confirm it now (library.json newer or
+// damaged, or the entry left out); one that is new in the save must be known.
+func TestCheckLibraryRefusesOnlyAddedPicks(t *testing.T) {
+	known := func(kind, name string) bool { return kind == "mcp" && name == "grafana" }
+	gone := LibraryPick{Kind: "skill", Name: "gone"}
+	prev := []LibraryPick{{Kind: "mcp", Name: "grafana"}, gone}
+	a := libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "grafana"}, LibraryPick{Kind: "skill", Name: "gone", Token: ""})
+	if err := CheckLibrary(a, prev, known); err != nil {
+		t.Fatalf("a pick the stored project has = %v, want nil", err)
+	}
+	// Same kind and name is the same pick, whatever else it carries.
+	a = libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "sentry", Token: "t2"})
+	if err := CheckLibrary(a, []LibraryPick{{Kind: "mcp", Name: "sentry", Token: "t1"}}, known); err != nil {
+		t.Fatalf("a kept pick with another token = %v, want nil", err)
+	}
+	// A new unknown pick is refused as before, with the index in the save.
+	a = libProfile(RuntimeBox, gone, LibraryPick{Kind: "skill", Name: "nope"})
+	err := CheckLibrary(a, prev, known)
+	var ur *UndefinedRefError
+	if !errors.As(err, &ur) || ur.Kind != RefLibrary || ur.Name != "skill/nope" {
+		t.Fatalf("CheckLibrary = %v, want an UndefinedRefError for skill/nope", err)
+	}
+	var fe *FieldError
+	if !errors.As(err, &fe) || fe.Path != "library[1]" {
+		t.Fatalf("field = %+v, want library[1]", fe)
+	}
+	// The same name of another kind is not the stored pick.
+	a = libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "gone"})
+	if err := CheckLibrary(a, prev, known); err == nil {
+		t.Fatal("mcp/gone passed because skill/gone was stored")
 	}
 }
 

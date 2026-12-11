@@ -445,6 +445,8 @@ func writeLibraryErr(w http.ResponseWriter, op string, err error, added []librar
 		switch ref.Code {
 		case "name_taken", "name_reserved", "bad_name":
 			status = http.StatusConflict
+		case "busy":
+			status = http.StatusTooManyRequests
 		}
 	case errors.Is(err, library.ErrCheckExpired):
 		status, code, msg = http.StatusGone, "check_expired", libExpiredMsg

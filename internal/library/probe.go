@@ -149,11 +149,27 @@ func probeGit(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 }
 
 // GitURL is the repository address a git request starts from, for the probe
-// here and the fetch of Task 9: Address.Repo for a browse address, else
-// Address.Raw as typed with its query and fragment dropped (scheme, host and
-// path; a typed ".git" stays) and trailing slashes trimmed. The MCP request
-// keeps using Raw.
+// here and the fetch of Task 9. It is repoAddress, except that on gitlab.com
+// the last repository segment always ends in ".git": gitlab.com answers a
+// repository path without it with a redirect, which the pinned client and the
+// fetch (http.followRedirects=false) never follow. A typed ".git" (in any
+// case) is not doubled. Only the request uses this form; the address a library
+// entry stores is repoAddress. The MCP request keeps using Raw.
 func GitURL(a Address) string {
+	base := repoAddress(a)
+	if a.Host == "gitlab.com" && isRepoPath(a.Host, base) {
+		if n := len(base); n < 4 || !strings.EqualFold(base[n-4:], ".git") {
+			base += ".git"
+		}
+	}
+	return base
+}
+
+// repoAddress is Address.Repo for a browse address, else Address.Raw as typed
+// with its query and fragment dropped (scheme, host and path; a typed ".git"
+// stays) and trailing slashes trimmed. It is what a library entry stores as
+// its repository.
+func repoAddress(a Address) string {
 	if a.Browse {
 		return a.Repo
 	}
