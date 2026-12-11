@@ -1630,3 +1630,126 @@ func TestSearchManyRootsReturnsBestAcrossRoots(t *testing.T) {
 		t.Fatalf("limit 200: %d hits, last %+v", len(out.Results), out.Results[len(out.Results)-1])
 	}
 }
+
+// checkout is the fixture of the "Go to file" tests: a big checkout folder with
+// a linked worktree, a nested ordinary clone and a submodule below it.
+type checkout struct {
+	top, wt1 string
+}
+
+// bigCheckout builds, under home, a checkout whose docs/ folder holds more files
+// than a per-top-level cap (10,050 against 10,000), with the deep target sorting
+// after all of them. top/.claude/worktrees/wt1 is a linked worktree (its .git
+// FILE says gitdir: <top>/.git/worktrees/wt1), top/vendor-clone is an ordinary
+// clone (.git is a folder) and top/sub is a submodule (gitdir under .git/modules).
+func bigCheckout(t *testing.T, home string) checkout {
+	t.Helper()
+	top := filepath.Join(home, "proj")
+	mustMkdirAll(t, filepath.Join(top, ".git"))
+	aa := filepath.Join(top, "docs", "aa")
+	mustMkdirAll(t, aa)
+	for i := 0; i < 10050; i++ {
+		if err := os.WriteFile(filepath.Join(aa, fmt.Sprintf("f%05d.md", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(top, "docs", "zz", "deep-target.md"))
+	mustWrite(t, filepath.Join(top, "web", "app.css"))
+
+	wt1 := filepath.Join(top, ".claude", "worktrees", "wt1")
+	mustMkdirAll(t, filepath.Join(top, ".git", "worktrees", "wt1"))
+	mustWrite(t, filepath.Join(wt1, ".git"), "gitdir: "+filepath.Join(top, ".git", "worktrees", "wt1")+"\n")
+	mustWrite(t, filepath.Join(wt1, "web", "app.css"))
+
+	mustMkdirAll(t, filepath.Join(top, "vendor-clone", ".git"))
+	mustWrite(t, filepath.Join(top, "vendor-clone", "lib", "x.go"))
+
+	mustWrite(t, filepath.Join(top, "sub", ".git"), "gitdir: "+filepath.Join(top, ".git", "modules", "sub")+"\n")
+	mustWrite(t, filepath.Join(top, "sub", "s.go"))
+	return checkout{top: top, wt1: wt1}
+}
+
+func hitPaths(out searchResp) []string {
+	r := make([]string, 0, len(out.Results))
+	for _, h := range out.Results {
+		r = append(r, h.Path)
+	}
+	return r
+}
+
+func TestGoToFileFindsDeepFileInBigCheckoutFolder(t *testing.T) {
+	s, home, _ := hostGitServer(t)
+	c := bigCheckout(t, home)
+	_, out := doSearch(t, s, "q=deep-target&prefer="+url.QueryEscape(c.top))
+	want := filepath.Join(c.top, "docs", "zz", "deep-target.md")
+	if !slices.Contains(hitPaths(out), want) {
+		t.Fatalf("%s not found in a checkout's own folder (truncated=%v): %v", want, out.Truncated, hitPaths(out))
+	}
+}
+
+func TestGoToFileOneRowForWorktreeCopy(t *testing.T) {
+	s, home, _ := hostGitServer(t)
+	c := bigCheckout(t, home)
+	_, out := doSearch(t, s, "q=app.css&prefer="+url.QueryEscape(c.top))
+	var rows []string
+	for _, p := range hitPaths(out) {
+		if strings.HasSuffix(p, string(filepath.Separator)+filepath.Join("web", "app.css")) {
+			rows = append(rows, p)
+		}
+	}
+	if want := filepath.Join(c.top, "web", "app.css"); len(rows) != 1 || rows[0] != want {
+		t.Fatalf("want exactly one web/app.css row, the checkout's own %s; got %v", want, rows)
+	}
+}
+
+func TestWalkStillEntersNestedCloneAndSubmodule(t *testing.T) {
+	s, home, _ := hostGitServer(t)
+	c := bigCheckout(t, home)
+	for q, want := range map[string]string{
+		"x.go": filepath.Join(c.top, "vendor-clone", "lib", "x.go"),
+		"s.go": filepath.Join(c.top, "sub", "s.go"),
+	} {
+		_, out := doSearch(t, s, "q="+q+"&prefer="+url.QueryEscape(c.top))
+		if !slices.Contains(hitPaths(out), want) {
+			t.Errorf("q=%s: %s missing: %v", q, want, hitPaths(out))
+		}
+	}
+}
+
+func TestWalkRootedAtWorktreeCoversIt(t *testing.T) {
+	s, home, _ := hostGitServer(t)
+	c := bigCheckout(t, home)
+	_, out := doSearch(t, s, "q=app.css&prefer="+url.QueryEscape(c.wt1))
+	want := filepath.Join(c.wt1, "web", "app.css")
+	if !slices.Contains(hitPaths(out), want) {
+		t.Fatalf("a walk rooted at a worktree must cover it: %s missing: %v", want, hitPaths(out))
+	}
+}
+
+func TestHomeIndexSkipsLinkedWorktree(t *testing.T) {
+	s, home, _ := hostGitServer(t)
+	c := bigCheckout(t, home)
+	_, out := doSearch(t, s, "q=app.css")
+	for _, p := range hitPaths(out) {
+		if strings.HasPrefix(p, c.wt1+string(filepath.Separator)) {
+			t.Errorf("the home index lists a file of a linked worktree: %s", p)
+		}
+	}
+}
+
+func TestNonCheckoutPreferRootKeepsCap(t *testing.T) {
+	s, home, _ := hostGitServer(t)
+	plain := filepath.Join(home, "plain") // no .git: the per-top-level cap applies
+	aa := filepath.Join(plain, "docs", "aa")
+	mustMkdirAll(t, aa)
+	for i := 0; i < 10050; i++ {
+		if err := os.WriteFile(filepath.Join(aa, fmt.Sprintf("f%05d.md", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(plain, "docs", "zz", "deep-target.md"))
+	_, out := doSearch(t, s, "q=deep-target&prefer="+url.QueryEscape(plain))
+	if len(out.Results) != 0 || !out.Truncated {
+		t.Fatalf("a plain folder keeps the per-top-level cap: want a truncated miss, got truncated=%v %v", out.Truncated, hitPaths(out))
+	}
+}

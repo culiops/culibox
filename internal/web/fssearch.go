@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/culiops/culibox/internal/gitrepo"
 )
 
 // Fuzzy file search for the command palette. Walking $HOME on every keystroke is
@@ -523,6 +525,15 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 
 		if d.IsDir() {
 			if skipDirs[d.Name()] || (!b.noRelSkip && skipRelPaths[path.Join(b.relPrefix, slash)]) || len(parts) >= b.maxDepth {
+				return fs.SkipDir
+			}
+			// A linked worktree below the walk root is a second copy of its
+			// repository's files, and could fill a budget before the real ones
+			// are reached. The walk root never gets here (it returns above), so a
+			// walk rooted at a worktree still covers it. The .git text is only
+			// string-matched, never followed. A nested clone (.git is a folder)
+			// and a submodule (gitdir under modules/) are walked as before.
+			if gitrepo.LinkedWorktreePointer(filepath.Join(p, ".git")) {
 				return fs.SkipDir
 			}
 			// A CONJUNCTION, not the old single test: skip the subtree only once
@@ -1048,6 +1059,13 @@ func (s *Server) preferIndexIn(root, relPrefix string, noRelSkip bool) *fileInde
 		ix.relPrefix = relPrefix
 		ix.noRelSkip = noRelSkip
 		ix.budget = preferIndexBudget
+		// A checkout's own folder is one project: the per-top-level cap exists so
+		// that one big subtree cannot crowd out the repos after it in a home
+		// walk, and here it would hide a deep file of the very project asked
+		// about. Any other prefer root keeps the cap.
+		if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil {
+			ix.maxPerRoot = maxIndexPaths
+		}
 		s.prefIdx[root] = ix
 	}
 	for i, r := range s.prefOrder {
