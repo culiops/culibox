@@ -551,7 +551,8 @@ func TestResolveMoreCountsOnlyVisibleFiles(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		mustWrite(t, filepath.Join(secret, fmt.Sprintf("d%03d", i), "many.md"))
 		if i < 257 {
-			mustWrite(t, filepath.Join(secret, fmt.Sprintf("d%03d", i), "only.md"))
+			// Under x/, so the suffix "x/only.md" matches all 257 too.
+			mustWrite(t, filepath.Join(secret, fmt.Sprintf("d%03d", i), "x", "only.md"))
 		}
 	}
 	s.BoxTrees = func() BoxTrees {
@@ -567,6 +568,88 @@ func TestResolveMoreCountsOnlyVisibleFiles(t *testing.T) {
 	r := resolveOne(t, s, proj, "many.md")
 	if len(r.Candidates) != 1 || r.Candidates[0].Path != vis || r.More {
 		t.Fatalf("mixed: %+v", r)
+	}
+}
+
+// Copies of a name in a denied folder are dropped by their path before the confirm cap: 300 of them sorting ahead of
+// the one visible copy do not hide it, are never stat'ed, and the answer is the same whether a denied folder holds 0, 1
+// or 300 of them.
+func TestResolveDeniedHitsNeverSpendTheCap(t *testing.T) {
+	s, h, ws := boxedServer(t)
+	proj := filepath.Join(h, "proj")
+	mainRepo(t, proj)
+	secret := filepath.Join(proj, "secret")
+	mustMkdirAll(t, secret)
+	s.BoxTrees = func() BoxTrees {
+		return BoxTrees{Denied: []string{filepath.Join(h, "data"), secret}, Contained: []string{ws}}
+	}
+	vis := filepath.Join(proj, "z", "name.md")
+	mustWrite(t, vis)
+	toks := []string{"name.md", "z/name.md", "d/name.md"}
+	var bodies []string
+	for _, n := range []int{0, 1, 300} {
+		for i := 0; i < n; i++ {
+			mustWrite(t, filepath.Join(secret, fmt.Sprintf("d%03d", i), "name.md"))
+		}
+		s.nameIdx = nameCache{}
+		seen := recordEval(t)
+		bodies = append(bodies, resolveOK(t, s, resolveBody{Base: proj, Tokens: toks}))
+		noneUnder(t, fmt.Sprintf("%d denied copies", n), *seen, secret)
+		r := resolveOne(t, s, proj, "name.md")
+		if len(r.Candidates) != 1 || r.Candidates[0].Path != vis || r.More {
+			t.Fatalf("%d denied copies: %+v", n, r)
+		}
+	}
+	if bodies[0] != bodies[1] || bodies[0] != bodies[2] {
+		t.Fatalf("answers differ by the denied copies:\n0:   %s\n1:   %s\n300: %s", bodies[0], bodies[1], bodies[2])
+	}
+	// A host request never spends the cap on a boxed workspace's copies either.
+	for i := 0; i < 300; i++ {
+		mustWrite(t, filepath.Join(ws, fmt.Sprintf("d%03d", i), "name.md"))
+	}
+	mainRepo(t, h)
+	mustWrite(t, filepath.Join(h, "zz", "name.md"))
+	s.nameIdx = nameCache{}
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := checkoutSet{req: fsTarget{Root: h, Rel: ".", Abs: h}, top: h, prefix: "."}
+	hits := []string{}
+	for i := 0; i < 300; i++ {
+		hits = append(hits, fmt.Sprintf("ws/d%03d/name.md", i))
+	}
+	hits = append(hits, "zz/name.md")
+	if got := s.confirmHits(p, cs, hits, "name"); len(got) != 1 || got[0].Path != filepath.Join(h, "zz", "name.md") {
+		t.Fatalf("host request past 300 boxed hits: %+v", got)
+	}
+}
+
+// A fresh index is not asked again on a miss, so a miss near the deadline is not reported as cut when nothing would
+// have been rebuilt.
+func TestResolveFreshMissNearDeadlineNotTruncated(t *testing.T) {
+	s, h, _ := newNameTestServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "d", "a.md"))
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, _ := s.checkoutsFor(p, repo)
+	s.nameSnapshot(cs.top, false)
+	walks := countNameWalks(t, nil)
+	res, trunc := s.resolveTokens(p, cs, []string{"nope.md"}, false, time.Now().Add(500*time.Millisecond))
+	if walks.Load() != 0 || trunc || len(res[0].Candidates) != 0 {
+		t.Fatalf("walks %d, truncated %v, %+v", walks.Load(), trunc, res)
+	}
+	// A refused root (home itself) never rebuilds, so it is never reported cut either.
+	hs, ok := s.checkoutsFor(p, h)
+	if !ok {
+		t.Fatal("checkoutsFor(home)")
+	}
+	if _, trunc := s.resolveTokens(p, hs, []string{"nope.md"}, false, time.Now().Add(500*time.Millisecond)); trunc || walks.Load() != 0 {
+		t.Fatalf("home: walks %d, truncated %v", walks.Load(), trunc)
 	}
 }
 

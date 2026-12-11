@@ -348,7 +348,9 @@ func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nam
 	}
 	cands = s.confirmHits(p, cs, lookup(*snap, slash), match)
 	trunc = (*snap).truncated
-	if len(cands) == 0 {
+	// A refused root's empty snapshot (built zero) is never walked, and a fresh one
+	// would come back as it is: only a rebuild is worth the second ask.
+	if len(cands) == 0 && !(*snap).built.IsZero() && nameStale(*snap, true, s.nameClock()) {
 		if time.Until(deadline) < preferIndexBudget {
 			return nil, true
 		}
@@ -361,21 +363,48 @@ func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nam
 	return cands, trunc
 }
 
-// confirmHits confirms index paths (relative to cs.top, slash-separated), at
-// most maxResolveConfirm of them. That a cap left hits unconfirmed is never
-// reported: it would tell a name held only where the caller may not look from a
-// missing one.
+// confirmHits confirms index paths (relative to cs.top, slash-separated). Hits
+// the policy refuses by their text alone are dropped first, without a stat or
+// an open; then at most maxResolveConfirm of the rest are confirmed. Neither
+// step is reported: copies of a name where the caller may not look must not
+// change the answer, neither its more flag nor which visible copies the cap
+// lets through.
 func (s *Server) confirmHits(p fsPolicy, cs checkoutSet, hits []string, match string) []resolveCand {
-	if len(hits) > maxResolveConfirm {
-		hits = hits[:maxResolveConfirm]
-	}
 	var out []resolveCand
+	n := 0
 	for _, h := range hits {
-		if c, ok := s.confirmCand(p, cs, filepath.Join(cs.top, filepath.FromSlash(h)), match); ok {
+		cand := filepath.Join(cs.top, filepath.FromSlash(h))
+		if p.refusedByPath(cs.req, cand) {
+			continue
+		}
+		if n++; n > maxResolveConfirm {
+			break
+		}
+		if c, ok := s.confirmCand(p, cs, cand, match); ok {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// refusedByPath reports, from cand's text alone, that altFile would refuse it:
+// it is not served in req's tree (servesByPath), it lies in a denied tree, or,
+// for a host request, in a boxed workspace. A false is no verdict: altFile still
+// judges the file by identity. A tree reached by another spelling (a bind mount)
+// passes here and is refused there.
+func (p fsPolicy) refusedByPath(req fsTarget, cand string) bool {
+	if !p.servesByPath(req, cand) {
+		return true
+	}
+	under := func(dirs []string) bool {
+		for _, d := range dirs {
+			if cand == d || strings.HasPrefix(cand, d+string(os.PathSeparator)) {
+				return true
+			}
+		}
+		return false
+	}
+	return under(p.deniedPaths) || (!req.Strict && under(p.containedPaths))
 }
 
 // confirmCand answers cand when it lies below cs.top and altFile confirms it: a
