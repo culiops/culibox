@@ -157,6 +157,29 @@ func TestDecide(t *testing.T) {
 				}
 			}},
 
+		{"an entry that follows nothing keeps its bookkeeping as it is", withUpdate(gitEntry(nil, pin, ""), Update{CheckedAt: at(3), Sightings: []Sighting{sg(x, "", at(1))}}),
+			ReachOK, onHead("main", x), now,
+			func(t *testing.T, p Plan) {
+				want := Update{CheckedAt: at(3), Sightings: []Sighting{sg(x, "", at(1))}}
+				if !equalUpdate(p.Update, want) || p.Fetch != nil {
+					t.Fatalf("got %+v", p)
+				}
+			}},
+		{"an entry that follows nothing and was never checked gets no bookkeeping", gitEntry(nil, pin, ""), ReachOK, onHead("main", x), now,
+			func(t *testing.T, p Plan) {
+				if !equalUpdate(p.Update, Update{}) || p.Fetch != nil {
+					t.Fatalf("got %+v", p)
+				}
+			}},
+		{"branch: a source that names no HEAD branch is like no answer", withUpdate(brE, offered), ReachOK, onHead("", z), now,
+			func(t *testing.T, p Plan) {
+				want := offered
+				want.CheckedAt = now
+				if !equalUpdate(p.Update, want) || p.Fetch != nil {
+					t.Fatalf("got %+v, want %+v", p.Update, want)
+				}
+			}},
+
 		// Pinned still there.
 		{"tags: the pinned tag deleted sets source changed", withUpdate(tagE, offered), ReachOK, withTags(lt("v1.3.0", x)...), now,
 			func(t *testing.T, p Plan) {
@@ -575,7 +598,8 @@ func equalUpdate(a, b Update) bool {
 	a.Sightings, b.Sightings = nil, nil
 	return a.Candidate == b.Candidate && a.CandidateTag == b.CandidateTag && a.FirstSeen.Equal(b.FirstSeen) &&
 		a.SourceChanged == b.SourceChanged && a.CheckedAt.Equal(b.CheckedAt) && a.LastReached.Equal(b.LastReached) &&
-		a.Review == b.Review && a.Blocked == b.Blocked && a.WentBackFrom == b.WentBackFrom && slices.Equal(as, bs)
+		a.Review == b.Review && a.Blocked == b.Blocked && a.WentBackFrom == b.WentBackFrom && a.ReadyHead == b.ReadyHead &&
+		slices.Equal(as, bs)
 }
 
 func TestDecideTagSpellings(t *testing.T) {
@@ -1015,6 +1039,14 @@ func TestStateOf(t *testing.T) {
 			State{State: "waiting", To: &Version{Commit: x, Tag: "v1.1.0", Seen: at(1)}, OfferAt: at(15)}},
 		{"ready for another commit is not an offer", withUpdate(tagE, func() Update { u := ready; u.Ready = readyOf(y, "v1.2.0"); return u }()), true, now,
 			State{State: "waiting", To: &Version{Commit: x, Tag: "v1.1.0", Seen: at(1)}, OfferAt: at(15)}},
+		{"ready under another tag than the candidate is not an offer", withUpdate(tagE, func() Update { u := ready; u.Ready = readyOf(x, "v1.1.1"); return u }()), true, now,
+			State{State: "waiting", To: &Version{Commit: x, Tag: "v1.1.0", Seen: at(1)}, OfferAt: at(15)}},
+		{"branch: ready proven at a head is an offer", withUpdate(branchLine("main", pin), Update{Candidate: x, FirstSeen: at(1), Ready: readyOf(x, ""), ReadyHead: y,
+			LastReached: at(19), Sightings: []Sighting{sg(x, "", at(1)), sg(y, "", at(10))}}), true, now,
+			State{State: "offer", To: &Version{Commit: x, Seen: at(1)}}},
+		{"branch: ready with no proven head is not an offer", withUpdate(branchLine("main", pin), Update{Candidate: x, FirstSeen: at(1), Ready: readyOf(x, ""),
+			LastReached: at(19), Sightings: []Sighting{sg(x, "", at(1)), sg(y, "", at(10))}}), true, now,
+			State{State: "waiting", To: &Version{Commit: x, Seen: at(1)}, OfferAt: at(15)}},
 		{"blocked, with its reason, hides a newer waiting version", withUpdate(tagE, Update{Candidate: x, CandidateTag: "v1.1.0", FirstSeen: at(1), Blocked: "too_large",
 			LastReached: at(19), Sightings: []Sighting{sg(x, "v1.1.0", at(1)), sg(y, "v1.2.0", at(10))}}), true, now,
 			State{State: "blocked", To: &Version{Commit: x, Tag: "v1.1.0", Seen: at(1)}, Reason: "too_large"}},
@@ -1033,8 +1065,10 @@ func TestStateOf(t *testing.T) {
 		{"not unreachable a moment before the week", withUpdate(tagE, Update{LastReached: at(19)}), true, at(26).Add(-time.Second), State{State: "none"}},
 		{"unreachable with no reached check counts from the version's first sighting", tagE, true, at(7), State{State: "none", Unreachable: true}},
 		{"unreachable counts from the version's own sighting when later", func() Entry { e := tagE; e.Version.Seen = at(5); return e }(), true, at(11), State{State: "none"}},
-		{"unreachable is shown with source changed", withUpdate(tagE, Update{SourceChanged: true, LastReached: at(1)}), true, now,
-			State{State: "source_changed", Unreachable: true}},
+		{"source changed is never unreachable: checks stop there", withUpdate(tagE, Update{SourceChanged: true, LastReached: at(1)}), true, now,
+			State{State: "source_changed"}},
+		{"source changed after a move is never unreachable", withUpdate(tagE, Update{SourceChanged: true}), true, at(300),
+			State{State: "source_changed"}},
 		{"an entry that follows nothing is none and never unreachable", gitEntry(nil, pin, ""), true, at(300), State{State: "none"}},
 	}
 	for _, c := range cases {
@@ -1055,4 +1089,198 @@ func equalState(a, b State) bool {
 		return false
 	}
 	return a.State == b.State && a.OfferAt.Equal(b.OfferAt) && a.Review == b.Review && a.Reason == b.Reason && a.Unreachable == b.Unreachable
+}
+
+// proveReady stores Ready for the offered version as the pass does after a
+// fetch (Task 6/8): for a branch, at the head the proof was made from.
+func proveReady(e *Entry, head string) {
+	e.Update.Ready = readyOf(e.Update.Candidate, e.Update.CandidateTag)
+	e.Update.ReadyHead = head
+}
+
+func TestDecideBranchReadyHeadMoved(t *testing.T) {
+	pin, x, w, y := hexOf(1), hexOf(2), hexOf(3), hexOf(4)
+	t.Run("a force-push after Ready is stored withdraws the offer", func(t *testing.T) {
+		e := branchLine("main", pin)
+		step(&e, ReachOK, onHead("main", x), at(0))
+		if p := step(&e, ReachOK, onHead("main", x), at(14)); p.Fetch == nil || p.Fetch.Offer != x {
+			t.Fatalf("day 14: %+v", p.Fetch)
+		}
+		proveReady(&e, x)
+		if s := StateOf(e, true, at(14), updWait); s.State != "offer" {
+			t.Fatalf("day 14: %+v", s)
+		}
+		if p := step(&e, ReachOK, onHead("main", x), at(14.5)); p.Fetch != nil || e.Update.Ready == nil {
+			t.Fatalf("day 14.5, same head: %+v", e.Update)
+		}
+		// Day 15: the branch is force-pushed to w, which does not hold x.
+		for d := 15.0; d <= 17; d++ {
+			p := step(&e, ReachOK, onHead("main", w), at(d))
+			want := FetchWant{Ref: "refs/heads/main", Object: w, Commit: w, Offer: x, Ancestor: pin}
+			if e.Update.Ready != nil || e.Update.ReadyHead != "" || p.Fetch == nil || *p.Fetch != want {
+				t.Fatalf("day %v: %+v fetch %+v", d, e.Update, p.Fetch)
+			}
+			if s := StateOf(e, true, at(d), updWait); s.State == "offer" {
+				t.Fatalf("day %v: still offered after a force-push: %+v", d, s)
+			}
+		}
+	})
+	t.Run("a head that moves on withdraws Ready until it is proven again", func(t *testing.T) {
+		e := branchLine("main", pin)
+		step(&e, ReachOK, onHead("main", x), at(0))
+		step(&e, ReachOK, onHead("main", x), at(14))
+		proveReady(&e, x)
+		e.Update.Review = true
+		// Day 15: y on top of x (x is still in the branch's history).
+		p := step(&e, ReachOK, onHead("main", y), at(15))
+		if e.Update.Ready != nil || e.Update.Review || e.Update.Candidate != x || p.Fetch == nil || p.Fetch.Commit != y || p.Fetch.Offer != x {
+			t.Fatalf("day 15: %+v fetch %+v", e.Update, p.Fetch)
+		}
+		if s := StateOf(e, true, at(15), updWait); s.State != "waiting" || !s.OfferAt.Equal(at(14)) {
+			t.Fatalf("day 15 state: %+v", s)
+		}
+		proveReady(&e, y)
+		if s := StateOf(e, true, at(15), updWait); s.State != "offer" {
+			t.Fatalf("day 15, proven again: %+v", s)
+		}
+		if p := step(&e, ReachOK, onHead("main", y), at(16)); p.Fetch != nil || e.Update.Ready == nil {
+			t.Fatalf("day 16: %+v", e.Update)
+		}
+	})
+	t.Run("a tag line ignores the ready head", func(t *testing.T) {
+		e := tagLine("v1.0.0", pin)
+		refs := withTags(lt("v1.0.0", pin, "v1.1.0", x)...)
+		step(&e, ReachOK, refs, at(0))
+		step(&e, ReachOK, refs, at(14))
+		proveReady(&e, "")
+		if p := step(&e, ReachOK, refs, at(15)); p.Fetch != nil || e.Update.Ready == nil {
+			t.Fatalf("day 15: %+v", e.Update)
+		}
+	})
+}
+
+// Known limit (accepted 2026-12-11, review round 1, sequence B): a branch
+// follower sees only the current head, so a commit removed by a force-push
+// and later pushed back keeps its first clock; the removal is not seen
+// unless a fetch happens in between. Documented in docs/SECURITY.md known
+// limits (Task 15).
+func TestDecideBranchRestoredHeadKeepsClockKnownLimit(t *testing.T) {
+	pin, x, w := hexOf(1), hexOf(2), hexOf(3)
+	e := branchLine("main", pin)
+	step(&e, ReachOK, onHead("main", x), at(0))
+	step(&e, ReachOK, onHead("main", w), at(3)) // force-pushed: x left
+	step(&e, ReachOK, onHead("main", x), at(5)) // x pushed back
+	if got := e.Update.Sightings; !slices.Equal(got, []Sighting{sg(x, "", at(0)), sg(w, "", at(3))}) {
+		t.Fatalf("got %+v", got)
+	}
+	step(&e, ReachOK, onHead("main", x), at(14))
+	if e.Update.Candidate != x || !e.Update.FirstSeen.Equal(at(0)) {
+		t.Fatalf("day 14: %+v (the known limit: x keeps its day-0 clock)", e.Update)
+	}
+}
+
+func TestDecideDownKeepsLaterCheckedAt(t *testing.T) {
+	pin, x := hexOf(1), hexOf(2)
+	refs := withTags(lt("v1.0.0", pin, "v1.1.0", x)...)
+	e := tagLine("v1.0.0", pin)
+	step(&e, ReachOK, refs, at(0))
+	step(&e, ReachOK, refs, at(14))
+	if e.Update.Candidate != x {
+		t.Fatalf("day 14: %+v", e.Update)
+	}
+	// The clock goes back three days while the source does not answer.
+	step(&e, ReachDown, RemoteRefs{}, at(11))
+	if !e.Update.CheckedAt.Equal(at(14)) {
+		t.Fatalf("CheckedAt = %v, want the later day 14", e.Update.CheckedAt)
+	}
+	// A source that names no HEAD branch keeps it too.
+	b := withUpdate(branchLine("main", pin), Update{CheckedAt: at(14)})
+	if p := Decide(b, ReachOK, onHead("", x), at(11), updWait); !p.Update.CheckedAt.Equal(at(14)) {
+		t.Fatalf("no HEAD branch: CheckedAt = %v", p.Update.CheckedAt)
+	}
+	// The next answered check sees the clock went back.
+	step(&e, ReachOK, refs, at(11.5))
+	noOffer(t, *e.Update)
+	if !e.Update.Sightings[0].FirstSeen.Equal(at(11.5)) {
+		t.Fatalf("waits not restarted: %+v", e.Update.Sightings)
+	}
+	// A later time on no answer still moves CheckedAt on.
+	step(&e, ReachDown, RemoteRefs{}, at(12))
+	if !e.Update.CheckedAt.Equal(at(12)) {
+		t.Fatalf("CheckedAt = %v", e.Update.CheckedAt)
+	}
+}
+
+func TestDecideAndStateOfNeverPanicOnDamagedSightings(t *testing.T) {
+	pin, x, y := hexOf(1), hexOf(2), hexOf(3)
+	damaged := []Sighting{
+		sg(x, "", at(1)), sg(x, "garbage", at(1)), sg(y, "v2", at(2)), sg(y, "v1.5.0-rc1", at(3)),
+		sg(x, "v1.1.0", time.Time{}), sg("", "v1.2.0", at(1)), sg(y, "v1.3.0", at(15)),
+	}
+	for _, e := range []Entry{tagLine("v1.0.0", pin), branchLine("main", pin)} {
+		mode, _ := FollowsOf(e)
+		t.Run(mode, func(t *testing.T) {
+			for _, now := range []time.Time{at(2), at(15), at(16), at(40)} {
+				d := withUpdate(e, Update{Candidate: x, CandidateTag: "garbage", FirstSeen: at(1), Blocked: "b", Sightings: slices.Clone(damaged)})
+				s := StateOf(d, true, now, updWait)
+				if s.To != nil && s.State == "waiting" && (s.To.Commit == "" || (mode == "tags" && !releaseTagRE.MatchString(s.To.Tag))) {
+					t.Fatalf("%v: a damaged sighting is reported: %+v", now, s.To)
+				}
+				d.Update.Blocked = ""
+				if s := StateOf(d, true, now, updWait); s.State == "waiting" && (s.To.Commit == "" || (mode == "tags" && !releaseTagRE.MatchString(s.To.Tag)) || (mode == "branch" && s.To.Tag != "")) {
+					t.Fatalf("%v: a damaged sighting is reported: %+v", now, s.To)
+				}
+				p := Decide(d, ReachOK, RemoteRefs{HeadBranch: "main", Head: y, Tags: lt("v1.0.0", pin, "v1.3.0", y)}, now, updWait)
+				for _, sgt := range p.Update.Sightings {
+					if !fits(mode, sgt) {
+						t.Fatalf("%v: Decide kept a damaged sighting: %+v", now, sgt)
+					}
+				}
+			}
+		})
+	}
+	t.Run("cmpTags is total", func(t *testing.T) {
+		for _, c := range []struct {
+			a, b string
+			want int
+		}{
+			{"", "v1.0.0", -1}, {"v1.0.0", "garbage", 1}, {"a", "b", -1}, {"", "", 0},
+			{"v1.2.0", "v1.10.0", -1}, {"v1.2.3", "1.2.3", 1},
+		} {
+			if got := cmpTags(c.a, c.b); (got > 0) != (c.want > 0) || (got < 0) != (c.want < 0) {
+				t.Errorf("cmpTags(%q, %q) = %d, want sign %d", c.a, c.b, got, c.want)
+			}
+		}
+	})
+}
+
+func TestStoreLoadDropsNonReleaseSightingOnTagLine(t *testing.T) {
+	e := skillEntry("x", 'a')
+	e.Added = &Added{At: fixedNow, By: "web"}
+	e.Version.Tag = "v1.0.0"
+	e.Source.Follows = &Follows{Kind: "tag", Name: "v1.0.0"}
+	e.Update = &Update{CheckedAt: fixedNow, Sightings: []Sighting{
+		{Commit: commitOf('c'), Tag: "v1.1.0", FirstSeen: fixedNow},
+		{Commit: commitOf('d'), Tag: "", FirstSeen: fixedNow},
+		{Commit: commitOf('e'), Tag: "garbage", FirstSeen: fixedNow},
+	}}
+	s, _ := openRaw(t, `{"version":1,"entries":[`+rowOf(t, e)+`]}`)
+	if s.LoadErr() != nil {
+		t.Fatal(s.LoadErr())
+	}
+	g, _ := s.Get(KindSkill, "x")
+	if g.Update == nil || !slices.Equal(tagsOf(g.Update.Sightings), []string{"v1.1.0"}) {
+		t.Fatalf("got %+v", g.Update)
+	}
+	if got := s.LeftOut(); len(got) != 1 {
+		t.Fatalf("LeftOut = %v", got)
+	}
+	// A branch follower's untagged sightings are kept.
+	b := skillEntry("y", 'a')
+	b.Source.Follows = &Follows{Kind: "branch", Name: "main"}
+	b.Update = &Update{Sightings: []Sighting{{Commit: commitOf('c'), FirstSeen: fixedNow}}}
+	s2, _ := openRaw(t, `{"version":1,"entries":[`+rowOf(t, b)+`]}`)
+	if g, _ := s2.Get(KindSkill, "y"); g.Update == nil || len(g.Update.Sightings) != 1 || len(s2.LeftOut()) != 0 {
+		t.Fatalf("got %+v, LeftOut %v", g.Update, s2.LeftOut())
+	}
 }

@@ -931,6 +931,7 @@ func TestStoreLoadSanitisesUpdate(t *testing.T) {
 	}{
 		{name: "a bad candidate commit", damage: func(e *Entry) { e.Update.Candidate = "nothex" }, wantPrev: true},
 		{name: "a bad went-back commit", damage: func(e *Entry) { e.Update.WentBackFrom = "short" }, wantPrev: true},
+		{name: "a bad ready head", damage: func(e *Entry) { e.Update.ReadyHead = "nothex" }, wantPrev: true},
 		{name: "ready without inventory", damage: func(e *Entry) { e.Update.Ready.Inventory = nil }, wantPrev: true},
 		{name: "ready is not the candidate", damage: func(e *Entry) { e.Update.Ready.Commit = commitOf('9') }, wantPrev: true},
 		{name: "ready with a bad commit", damage: func(e *Entry) { e.Update.Ready.Commit = "bad"; e.Update.Candidate = "bad" }, wantPrev: true},

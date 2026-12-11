@@ -305,6 +305,7 @@ func fullUpdate(at time.Time) *Update {
 		LastReached: at.Add(time.Hour),
 		Ready:       &Version{Commit: strings.Repeat("c", 40), Tag: "v2", Seen: at, Since: at.Add(2 * time.Hour), Inventory: inv},
 		Review:      true, Blocked: "no_inventory", WentBackFrom: strings.Repeat("d", 40),
+		ReadyHead: strings.Repeat("f", 40),
 		Sightings: []Sighting{
 			{Commit: strings.Repeat("c", 40), Tag: "v2", FirstSeen: at},
 			{Commit: strings.Repeat("e", 40), FirstSeen: at.Add(time.Minute)},
@@ -331,7 +332,7 @@ func TestEntryUpdateRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(got, e) {
 		t.Fatalf("round trip changed the entry:\n got %+v\nwant %+v", got, e)
 	}
-	for _, f := range []string{`"seen"`, `"since"`, `"last_reached"`, `"ready"`, `"review"`, `"blocked"`, `"went_back_from"`, `"sightings"`, `"first_seen"`} {
+	for _, f := range []string{`"seen"`, `"since"`, `"last_reached"`, `"ready"`, `"review"`, `"blocked"`, `"went_back_from"`, `"sightings"`, `"first_seen"`, `"ready_head"`} {
 		if !strings.Contains(string(b), f) {
 			t.Errorf("the row lacks %s: %s", f, b)
 		}
@@ -344,7 +345,7 @@ func TestEntryUpdateRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"seen", "since", "last_reached", "ready", "review", "blocked", "went_back_from", "sightings"} {
+	for _, f := range []string{"seen", "since", "last_reached", "ready", "review", "blocked", "went_back_from", "sightings", "ready_head"} {
 		if strings.Contains(string(zb), `"`+f+`"`) {
 			t.Errorf("a zero %s is written: %s", f, zb)
 		}

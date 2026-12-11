@@ -114,23 +114,40 @@ func Decide(e Entry, reach Reach, refs RemoteRefs, now time.Time, wait time.Dura
 		u = *e.Update
 		u.Sightings = slices.Clone(e.Update.Sightings)
 	}
-	lastCheck := u.CheckedAt
-	u.CheckedAt = now
 	mode, branch := FollowsOf(e)
-	if mode == "" || u.SourceChanged {
+	if mode == "" {
+		// Never checked: the bookkeeping stays as it is.
+		return Plan{Update: u}
+	}
+	lastCheck := u.CheckedAt
+	if u.SourceChanged {
 		// Sticky until the entry is added again.
+		u.CheckedAt = now
+		return Plan{Update: u}
+	}
+	// No answer, or an answer that cannot say whether the default branch was
+	// renamed (a server that does not name its HEAD): a version cannot be
+	// seen to leave, so nothing changes. CheckedAt keeps the later time, so a
+	// clock that went back is still seen at the next answered check.
+	unanswered := func() Plan {
+		if now.After(lastCheck) {
+			u.CheckedAt = now
+		}
 		return Plan{Update: u}
 	}
 	switch reach {
 	case ReachOK:
 	case ReachMoved, ReachGone:
+		u.CheckedAt = now
 		sourceChanged(&u)
 		return Plan{Update: u}
 	default:
-		// No answer: a version cannot be seen to leave, so nothing changes.
-		return Plan{Update: u}
+		return unanswered()
 	}
-	u.LastReached = now
+	if mode == followBranch && e.Source.Follows.Kind == "branch" && refs.HeadBranch == "" {
+		return unanswered()
+	}
+	u.CheckedAt, u.LastReached = now, now
 
 	// The pinned version must still be at the source.
 	var head, headObject string
@@ -188,7 +205,12 @@ func Decide(e Entry, reach Reach, refs RemoteRefs, now time.Time, wait time.Dura
 	o := seen[best]
 	if o.Commit != u.Candidate || o.Tag != u.CandidateTag {
 		// Another version takes over the offer; the stored one is withdrawn.
-		u.Ready, u.Review, u.Blocked = nil, false, ""
+		u.Ready, u.Review, u.Blocked, u.ReadyHead = nil, false, "", ""
+	}
+	if mode == followBranch && u.Ready != nil && head != u.ReadyHead {
+		// The branch moved since Ready was proven: the offered head may have
+		// left it, or the pinned commit with it. Withdraw and prove again.
+		u.Ready, u.Review, u.Blocked, u.ReadyHead = nil, false, "", ""
 	}
 	u.Candidate, u.CandidateTag, u.FirstSeen = o.Commit, o.Tag, o.FirstSeen
 	// Older sightings will never be offered while a newer one has waited.
@@ -294,9 +316,19 @@ func newerFunc(mode string) func(ss []Sighting, i, j int) bool {
 	}
 }
 
-// cmpTags compares two release tag names by their numbers, then by name.
+// cmpTags compares two tag names: release names by their numbers, then by
+// name; a name that is not a release name ranks below every release name,
+// and two such names compare as strings. It never panics on stored names.
 func cmpTags(a, b string) int {
 	ma, mb := releaseTagRE.FindStringSubmatch(a), releaseTagRE.FindStringSubmatch(b)
+	switch {
+	case ma == nil && mb == nil:
+		return strings.Compare(a, b)
+	case ma == nil:
+		return -1
+	case mb == nil:
+		return 1
+	}
 	if c := cmpNums(ma[1:], mb[1:]); c != 0 {
 		return c
 	}
@@ -380,7 +412,7 @@ func oldestWaiting(ss []Sighting, now time.Time, wait time.Duration, newer func(
 // flags about it.
 func withdraw(u *Update) {
 	u.Candidate, u.CandidateTag, u.FirstSeen = "", "", time.Time{}
-	u.Ready, u.Review, u.Blocked = nil, false, ""
+	u.Ready, u.Review, u.Blocked, u.ReadyHead = nil, false, "", ""
 }
 
 // sourceChanged marks the source as changed (history rewritten, a moved or
@@ -411,12 +443,15 @@ func StateOf(e Entry, on bool, now time.Time, wait time.Duration) State {
 	if e.Update != nil {
 		u = *e.Update
 	}
+	if u.SourceChanged {
+		// Never "could not check": checks stop at a changed source (and a
+		// moved or gone source did answer).
+		return State{State: "source_changed"}
+	}
 	st := State{State: "none", Unreachable: unreachable(e, u, now)}
 	switch {
-	case u.SourceChanged:
-		st.State = "source_changed"
-	case u.Ready != nil && u.Candidate != "" && u.Ready.Commit == u.Candidate && !u.FirstSeen.IsZero() &&
-		!now.Before(u.FirstSeen.Add(wait)):
+	case u.Ready != nil && u.Candidate != "" && u.Ready.Commit == u.Candidate && u.Ready.Tag == u.CandidateTag &&
+		!u.FirstSeen.IsZero() && !now.Before(u.FirstSeen.Add(wait)) && (mode != followBranch || u.ReadyHead != ""):
 		st.State, st.Review = "offer", u.Review
 		st.To = &Version{Commit: u.Ready.Commit, Tag: u.Ready.Tag, Seen: u.FirstSeen}
 	case u.Blocked != "":
@@ -425,13 +460,29 @@ func StateOf(e Entry, on bool, now time.Time, wait time.Duration) State {
 			st.To = &Version{Commit: u.Candidate, Tag: u.CandidateTag, Seen: u.FirstSeen}
 		}
 	default:
-		if i := nextOffered(u.Sightings, mode, now, wait); i >= 0 {
-			s := u.Sightings[i]
+		ss := slices.DeleteFunc(slices.Clone(u.Sightings), func(s Sighting) bool { return !fits(mode, s) })
+		if i := nextOffered(ss, mode, now, wait); i >= 0 {
+			s := ss[i]
 			st.State, st.OfferAt = "waiting", s.FirstSeen.Add(wait)
 			st.To = &Version{Commit: s.Commit, Tag: s.Tag, Seen: s.FirstSeen}
 		}
 	}
 	return st
+}
+
+// fits reports a stored sighting this mode can read: a full commit id, and a
+// release tag name on a tag line or no tag on a branch.
+func fits(mode string, s Sighting) bool {
+	if !commitRE.MatchString(s.Commit) {
+		return false
+	}
+	switch mode {
+	case followTags:
+		return releaseTagRE.MatchString(s.Tag)
+	case followBranch:
+		return s.Tag == ""
+	}
+	return true
 }
 
 // nextOffered is the index of the sighting that is offered next: the one the

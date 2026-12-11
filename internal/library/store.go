@@ -206,14 +206,20 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 	return entries, kept, leftOut, nil
 }
 
-func badSighting(sg Sighting) bool { return !commitRE.MatchString(sg.Commit) }
+// badSighting is a sighting that cannot be read: a commit that is not a full
+// commit id, or, for a tag-line follower, a tag that is not a release name.
+func badSighting(mode string, sg Sighting) bool {
+	return !commitRE.MatchString(sg.Commit) || (mode == followTags && !releaseTagRE.MatchString(sg.Tag))
+}
 
 // sanitizeUpdate drops the update bookkeeping of e that cannot be trusted, so
 // it starts again: a wait restarts, which fails closed. It never makes the
 // store read-only: only damage of the fields slice 1a validates does. The
 // whole Update goes when a commit in it is not a full commit id, when Ready
 // has no inventory or is not the candidate, or when it holds more than
-// MaxSightings sightings; a sighting with a bad commit goes alone; a Previous
+// MaxSightings sightings, or a ReadyHead that is not a full commit id; a
+// sighting with a bad commit (or, on a tag line, a tag that is not a release
+// name) goes alone; a Previous
 // with a bad commit goes. The second result is the LeftOut line, or "".
 func sanitizeUpdate(e Entry) (Entry, string) {
 	changed := false
@@ -224,6 +230,7 @@ func sanitizeUpdate(e Entry) (Entry, string) {
 	if u := e.Update; u != nil {
 		bad := (u.Candidate != "" && !commitRE.MatchString(u.Candidate)) ||
 			(u.WentBackFrom != "" && !commitRE.MatchString(u.WentBackFrom)) ||
+			(u.ReadyHead != "" && !commitRE.MatchString(u.ReadyHead)) ||
 			len(u.Sightings) > MaxSightings
 		if r := u.Ready; r != nil {
 			bad = bad || !commitRE.MatchString(r.Commit) || r.Inventory == nil || r.Commit != u.Candidate
@@ -231,10 +238,10 @@ func sanitizeUpdate(e Entry) (Entry, string) {
 		if bad {
 			e.Update = nil
 			changed = true
-		} else if slices.ContainsFunc(u.Sightings, badSighting) {
+		} else if mode, _ := FollowsOf(e); slices.ContainsFunc(u.Sightings, func(sg Sighting) bool { return badSighting(mode, sg) }) {
 			// Do not write through the pointer: it came from the decode.
 			c := *u
-			c.Sightings = slices.DeleteFunc(slices.Clone(u.Sightings), badSighting)
+			c.Sightings = slices.DeleteFunc(slices.Clone(u.Sightings), func(sg Sighting) bool { return badSighting(mode, sg) })
 			if len(c.Sightings) == 0 {
 				c.Sightings = nil
 			}

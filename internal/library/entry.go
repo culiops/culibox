@@ -143,6 +143,11 @@ type Update struct {
 	Blocked      string     `json:"blocked,omitempty"`     // why a candidate that waited cannot be used
 	WentBackFrom string     `json:"went_back_from,omitempty"`
 	Sightings    []Sighting `json:"sightings,omitempty"`
+	// ReadyHead is, for a branch follower, the branch head at which Ready was
+	// proven (offered head in its history, pinned commit in the offered
+	// head's). A later check that lists another head withdraws Ready, so the
+	// proof is made again. "" for a tag follower.
+	ReadyHead string `json:"ready_head,omitempty"`
 }
 
 // Sighting is a newer version this CuliBox has seen at the source and still
