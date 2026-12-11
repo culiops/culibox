@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -120,11 +122,16 @@ func parseRefs(out, prefix string, peel bool) []RemoteRef {
 }
 
 // What Version answers when a branch follower's history does not prove the
-// offer: ErrNotAncestor is a rewritten history (the warning, sticky until the
-// entry is added again); ErrOfferGone drops that sighting, with no warning.
+// offer. ErrNotAncestor is a rewritten history, said only after the whole
+// history was read (the warning, sticky until the entry is added again).
+// ErrOfferGone drops that sighting, with no warning. ErrNotProven is a walk
+// that ended (transfer cap, time, step bound) before it proved anything
+// either way: never a warning (Update.FetchFailed blocks the candidate with
+// BlockedNotProven, which a newer candidate clears).
 var (
 	ErrNotAncestor = errors.New("library: the pinned version is not in the new version's history")
 	ErrOfferGone   = errors.New("library: the offered version is no longer in the branch's history")
+	ErrNotProven   = errors.New("library: the new version's history could not be read far enough to check it")
 )
 
 // The codes of the refusals Version adds to the fetch's own (a *Refusal, so a
@@ -135,14 +142,18 @@ const (
 	RefusalSkillRenamed = "skill_renamed"
 )
 
-// The ancestry walk of a branch follower reads at most ancestryMaxDepth
-// commits from the fetched head, in steps of ancestrySteps (the last one cut
-// to the bound), all within the one fetch's FetchTime and FetchBytes.
-// Measured (design §22.7 item 1b): 500 commits of obra/superpowers cost
-// 4.1 MiB in four fetches of about 1 to 1.6 s each.
-const ancestryMaxDepth = 500
+// The ancestry walk of a branch follower deepens the fetch in growing steps
+// (deepenStep: 100, 200, 400, ... 6400, then 6400 each) until both commits
+// are proven, the whole history is read, or the run's FetchBytes (64 MiB) or
+// FetchTime (60 s) ends it; maxDeepens only bounds the loop. The plan's
+// 500-commit bound was replaced (controller ruling, Task 6 review): measured,
+// 612 commits of obra/superpowers cost 4.1 MiB (design §22.7 item 1b), while
+// a busy repository (pbakaus/impeccable, about 71 commits a day) puts a
+// 14-day-old sighting about 1000 commits deep. The byte and time caps are
+// what bound the cost.
+const maxDeepens = 32
 
-var ancestrySteps = []int{100, 200, 200}
+func deepenStep(i int) int { return 100 << min(i, 6) }
 
 // Version fetches the version w names and stages the skills of want (each an
 // entry's name and folder) in Found.Dir/<name>/, as Skills stages them. w.Ref
@@ -151,24 +162,29 @@ var ancestrySteps = []int{100, 200, 200}
 // peel to w.Commit, else errRefMoved.
 //
 // For a branch follower (w.Ancestor set) the history is then read from that
-// head, at most ancestryMaxDepth commits, until merge-base shows w.Offer in
-// the head's history and w.Ancestor in w.Offer's. Only the walk from the
-// branch's head brings commits in, and both are proven through the parents of
-// the listed head, so a commit of a fork network cannot stand in. The pinned
-// commit is judged first: w.Ancestor not found (the offer may have left with
-// it), or not in w.Offer's history, is ErrNotAncestor; then w.Offer not found
-// within the bound is ErrOfferGone. A walk that hits its bound is no proof.
+// head, deeper step by step, until merge-base shows w.Offer in the head's
+// history and w.Ancestor in w.Offer's. Only the walk from the branch's head
+// brings commits in, and both are proven through the parents of the listed
+// head, so a commit of a fork network cannot stand in. Once the whole history
+// is read: w.Ancestor not there (the offer may have left with it), or not in
+// w.Offer's history, is ErrNotAncestor; else w.Offer not there is
+// ErrOfferGone. w.Offer not there is ErrOfferGone earlier too, as soon as
+// the history read is enough to say so: w.Ancestor in the head's history and
+// every commit not read yet older than it, so no newer commit is missing. A
+// walk ended by the transfer cap, the time limit or maxDeepens with either
+// commit unproven is ErrNotProven.
 //
 // The tree read is w.Offer's. Each wanted folder must still hold exactly one
 // skill, whose name is the entry's: else a *Refusal with Code
 // RefusalSkillMoved or RefusalSkillRenamed. Every refusal of an add (unsafe
-// content, too large) applies as it is. A refusal or an error leaves nothing
-// behind.
+// content, too large) applies as it is. Only Name and Path of want are read;
+// Inventory is ignored. A refusal or an error leaves nothing behind.
 func (f Fetcher) Version(ctx context.Context, a Address, w FetchWant, want []FoundSkill) (found Found, err error) {
 	lim := f.Limits.withDefaults()
 	if err := checkWant(w, want, lim); err != nil {
 		return Found{}, err
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, lim.FetchTime)
 	defer cancel()
 	r, end, err := f.begin(ctx, a, lim)
@@ -181,7 +197,7 @@ func (f Fetcher) Version(ctx context.Context, a Address, w FetchWant, want []Fou
 		return Found{}, err
 	}
 	if w.Ancestor != "" {
-		if err := r.proveHistory(ctx, w); err != nil {
+		if err := r.proveHistory(ctx, parent, w, f.maxDeepens()); err != nil {
 			return Found{}, err
 		}
 	}
@@ -295,11 +311,12 @@ func (r *fetchRun) fetchWant(ctx context.Context, w FetchWant, depth string) err
 }
 
 // proveHistory deepens the fetch of w.Ref step by step until w.Offer is in
-// the head's history and w.Ancestor in w.Offer's, at most ancestryMaxDepth
-// commits, or until the whole history is read.
-func (r *fetchRun) proveHistory(ctx context.Context, w FetchWant) error {
-	depth, steps := 1, ancestrySteps
-	for {
+// the head's history and w.Ancestor in w.Offer's, or until the history read
+// answers otherwise (see Version). A deepen step ended by the run's time
+// limit or transfer cap, or the last of steps, is ErrNotProven; parent
+// cancelled (a shutdown) is parent's error, never a verdict.
+func (r *fetchRun) proveHistory(ctx, parent context.Context, w FetchWant, steps int) error {
+	for i := 0; ; i++ {
 		offerIn, ancestorThere, ancestorIn, err := r.inHistory(ctx, w)
 		if err != nil {
 			return err
@@ -311,7 +328,7 @@ func (r *fetchRun) proveHistory(ctx context.Context, w FetchWant) error {
 		if err != nil {
 			return err
 		}
-		if !shallow || depth >= ancestryMaxDepth || len(steps) == 0 {
+		if !shallow {
 			switch {
 			case !ancestorThere:
 				return ErrNotAncestor
@@ -320,14 +337,68 @@ func (r *fetchRun) proveHistory(ctx context.Context, w FetchWant) error {
 			}
 			return ErrNotAncestor
 		}
-		step := min(steps[0], ancestryMaxDepth-depth)
-		steps = steps[1:]
-		if err := r.fetchWant(ctx, w, fmt.Sprintf("--deepen=%d", step)); err != nil {
+		if !offerIn && ancestorThere {
+			gone, err := r.nothingNewerMissing(ctx, w)
+			if err != nil {
+				return err
+			}
+			if gone {
+				return ErrOfferGone
+			}
+		}
+		if i >= steps {
+			return ErrNotProven
+		}
+		if err := r.fetchWant(ctx, w, fmt.Sprintf("--deepen=%d", deepenStep(i))); err != nil {
+			var ref *Refusal
+			switch {
+			case parent.Err() != nil:
+				return parent.Err()
+			case ctx.Err() != nil, errors.As(err, &ref) && ref.Code == "too_large":
+				return ErrNotProven
+			}
 			return err
 		}
-		depth += step
 	}
 }
+
+// nothingNewerMissing reports whether no commit newer than w.Ancestor can be
+// missing from what was read: w.Ancestor is in the head's history and every
+// shallow boundary (the commits whose parents were not read) is w.Ancestor
+// or in its history, so everything not read is older than it. Then an offer
+// that is a later head of the branch would have been read. More than
+// maxBoundaries boundaries answers false (read deeper instead).
+func (r *fetchRun) nothingNewerMissing(ctx context.Context, w FetchWant) (bool, error) {
+	if in, err := r.isAncestor(ctx, w.Ancestor, w.Commit); err != nil || !in {
+		return false, err
+	}
+	f, err := r.tr.Open(filepath.Base(r.repo) + "/shallow")
+	if err != nil {
+		return false, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, (maxBoundaries+1)*66))
+	f.Close()
+	if err != nil {
+		return false, err
+	}
+	lines := strings.Fields(string(b))
+	if len(lines) == 0 || len(lines) > maxBoundaries {
+		return false, nil
+	}
+	for _, c := range lines {
+		if !commitRE.MatchString(c) {
+			return false, nil
+		}
+		if in, err := r.isAncestor(ctx, c, w.Ancestor); err != nil || !in {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// maxBoundaries bounds the merge-base calls of nothingNewerMissing: a linear
+// history has one boundary.
+const maxBoundaries = 16
 
 // inHistory reports, in what was fetched so far: w.Offer in the head's
 // history; w.Ancestor there at all; w.Ancestor in w.Offer's history.

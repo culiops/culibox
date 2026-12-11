@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // stageVersion stages a skill folder under <data>/library/tmp/<id> (where the
@@ -491,5 +492,47 @@ func TestSweepKeepsReady(t *testing.T) {
 	}
 	if exists(ts.versionPath("x", 'c')) {
 		t.Error("the sweep kept a version nothing references")
+	}
+}
+
+// The previous version's folder is never replaced by other files: a version
+// of its commit is placed only with the previous version's own inventory.
+func TestPlaceVersionPreviousNeedsItsOwnInventory(t *testing.T) {
+	data := t.TempDir()
+	ts0 := testStore{data: data}
+	prevDir, prevInv := ts0.stageVersion(t, "prev", "previous")
+	e := skillEntry("x", 'a')
+	e.Added = &Added{At: fixedNow, By: "web"}
+	e.Previous = &Version{Commit: commitOf('1'), Inventory: &prevInv}
+	lib := filepath.Join(data, DirName)
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":1,"entries":[`+rowOf(t, e)+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, nil, func() time.Time { return fixedNow })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := testStore{Store: s, data: data}
+	if err := os.MkdirAll(ts.versionPath("x", '1'), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(prevDir, ts.versionPath("x", '1', "files")); err != nil {
+		t.Fatal(err)
+	}
+	ino := inode(t, ts.versionPath("x", '1', "files"))
+
+	other, otherInv := ts.stageVersion(t, "found-1", "other files")
+	if err := ts.PlaceVersion(KindSkill, "x", commitOf('a'), Version{Commit: commitOf('1'), Inventory: &otherInv}, other); err == nil {
+		t.Fatal("the previous version's commit was placed with other files")
+	}
+	if inode(t, ts.versionPath("x", '1', "files")) != ino || !exists(other) {
+		t.Error("a refused PlaceVersion touched the previous folder or the staged one")
+	}
+	same, sameInv := ts.stageVersion(t, "found-2", "previous")
+	if err := ts.PlaceVersion(KindSkill, "x", commitOf('a'), Version{Commit: commitOf('1'), Inventory: &sameInv}, same); err != nil {
+		t.Fatalf("its own inventory: %v", err)
+	}
+	if inode(t, ts.versionPath("x", '1', "files")) != ino {
+		t.Error("the previous folder, equal to its inventory, was placed again")
 	}
 }

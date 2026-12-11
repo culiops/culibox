@@ -124,6 +124,16 @@ type Fetcher struct {
 	testEnv []string
 	// testAnyGit lets a test run the fetch through a fake or wrapping Git.
 	testAnyGit bool
+	// testDeepens, when positive, stands for maxDeepens: a test ends the
+	// ancestry walk early instead of building a history past 64 MiB.
+	testDeepens int
+}
+
+func (f Fetcher) maxDeepens() int {
+	if f.testDeepens > 0 {
+		return f.testDeepens
+	}
+	return maxDeepens
 }
 
 // Found is what a fetch read. Dir/<Name>/ holds each skill's files; Dir is

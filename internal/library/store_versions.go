@@ -41,6 +41,10 @@ func (s *Store) basedOnLocked(k Kind, name, basedOn string) (int, error) {
 // basedOn (ErrChanged), when v has no full commit id or no inventory, or when
 // v is the current version (whose folder is never replaced).
 //
+// v of the previous version's commit is refused unless v.Inventory is the
+// previous version's own: the previous folder is never replaced by other
+// files (fail closed).
+//
 // A folder of that commit already there (an earlier candidate, or the
 // previous version) is kept when its files still give v.Inventory; the staged
 // folder is then left where it is. Otherwise it is removed and v placed
@@ -48,6 +52,14 @@ func (s *Store) basedOnLocked(k Kind, name, basedOn string) (int, error) {
 // that do not give v.Inventory are refused and put back. Never touches
 // another version's folder, writes no library.json and no audit row:
 // SetUpdate records the candidate.
+//
+// Crash window: re-placing the folder of a live commit (the ready or the
+// previous version) removes it before the move. A crash between the two
+// leaves that commit's folder missing or partial; the boot sweep keeps it,
+// since the commit is live. Nothing trusts it as it is: the switch
+// inventories a folder again before it uses it (Task 9), and a session's copy
+// checks every file's sha256 against the inventory (copySkill). The next
+// PlaceVersion of that commit replaces it.
 func (s *Store) PlaceVersion(k Kind, name, basedOn string, v Version, staged string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -60,6 +72,9 @@ func (s *Store) PlaceVersion(k Kind, name, basedOn string, v Version, staged str
 	}
 	if v.Commit == s.added[i].Version.Commit {
 		return errors.New("library: the current version's folder is never replaced")
+	}
+	if p := s.added[i].Previous; p != nil && v.Commit == p.Commit && (p.Inventory == nil || !sameInventory(*p.Inventory, *v.Inventory)) {
+		return errors.New("library: the previous version's folder is never replaced by other files")
 	}
 	root, err := os.OpenRoot(s.dir)
 	if err != nil {

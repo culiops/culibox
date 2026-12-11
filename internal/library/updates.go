@@ -1,6 +1,7 @@
 package library
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -514,4 +515,48 @@ func unreachable(e Entry, u Update, now time.Time) bool {
 		base = s
 	}
 	return !base.IsZero() && now.Sub(base) >= UnreachableAfter
+}
+
+// BlockedNotProven is the Update.Blocked key of a candidate whose history
+// could not be read far enough to prove it follows the pinned version
+// (ErrNotProven). Like every Blocked key it stops fetches of that candidate
+// until a newer one is chosen (Decide clears Blocked then): not sticky.
+const BlockedNotProven = "not_proven"
+
+// NotProvenWords is the <reason> of Words W14 ("<label> cannot be offered:
+// <reason>.") for BlockedNotProven; the web's blocked reasons use this
+// constant.
+// draft (founder): proposed by the controller in the Task 6 review, shaped
+// as W14's other reasons; the founder has not seen it.
+const NotProvenWords = "CuliBox could not check how it connects to the one you have"
+
+// FetchFailed applies to u what a failed Fetcher.Version of its offered
+// candidate means, and reports whether err was one of the history answers:
+//   - ErrNotProven: the candidate is blocked with BlockedNotProven (never a
+//     warning).
+//   - ErrNotAncestor: the source changed (sticky until the entry is added
+//     again).
+//   - ErrOfferGone: the offered sighting is dropped and the offer withdrawn;
+//     the next check offers the next waited one, if any.
+//
+// Any other error leaves u as it is and answers false: a *Refusal is the
+// caller's to map to its Blocked key, anything else is tried again later.
+func (u *Update) FetchFailed(err error) bool {
+	switch {
+	case errors.Is(err, ErrNotProven):
+		u.Ready, u.Review, u.ReadyHead = nil, false, ""
+		u.Blocked = BlockedNotProven
+	case errors.Is(err, ErrNotAncestor):
+		sourceChanged(u)
+	case errors.Is(err, ErrOfferGone):
+		c, tag := u.Candidate, u.CandidateTag
+		u.Sightings = slices.DeleteFunc(u.Sightings, func(s Sighting) bool { return s.Commit == c && s.Tag == tag })
+		if len(u.Sightings) == 0 {
+			u.Sightings = nil
+		}
+		withdraw(u)
+	default:
+		return false
+	}
+	return true
 }

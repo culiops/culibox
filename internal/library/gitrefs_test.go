@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/clone"
 )
 
 // refsFixture is a repository with one commit on branch.
@@ -625,15 +628,20 @@ func TestVersionForcePushNotAncestor(t *testing.T) {
 	}
 }
 
-func TestVersionAncestorBeyondBoundNotProven(t *testing.T) {
-	// 700 commits: the walk reads at most 500 (head and 499 before it).
-	fx, ids := branchFixture(t, 700, nil)
-	head := ids[699]
+func TestVersionAncestorDeepIsProven(t *testing.T) {
+	// 800 commits, the pin 700 back: past the plan's old 500-commit bound,
+	// proven by the growing steps 100, 200, 400 (depth 701).
+	fx, ids := branchFixture(t, 800, nil)
+	head := ids[799]
 	f := newFetcher(t, fx)
 	rec := &recGit{real: execGit(t), fail: func(string) bool { return false }}
 	f.Git, f.testAnyGit = rec, true
-	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[690], ids[99]), wantA); !errors.Is(err, ErrNotAncestor) {
-		t.Fatalf("pinned 600 back: err = %v, want ErrNotAncestor (a walk that hits its bound is no proof)", err)
+	found, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[790], ids[99]), wantA)
+	if err != nil {
+		t.Fatalf("pinned 700 back: %v", err)
+	}
+	if found.Commit != ids[790] {
+		t.Errorf("Commit = %s", found.Commit)
 	}
 	var deepen []string
 	for _, c := range fetchCalls(rec) {
@@ -641,21 +649,129 @@ func TestVersionAncestorBeyondBoundNotProven(t *testing.T) {
 			deepen = append(deepen, c[1])
 		}
 	}
-	if !slices.Equal(deepen, []string{"--deepen=100", "--deepen=200", "--deepen=199"}) {
-		t.Errorf("deepen steps = %v, want 500 commits in all", deepen)
+	if !slices.Equal(deepen, []string{"--deepen=100", "--deepen=200", "--deepen=400"}) {
+		t.Errorf("deepen steps = %v", deepen)
 	}
-	// At the bound: head~499 is the last commit read.
-	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[690], ids[699-499]), wantA); err != nil {
-		t.Errorf("pinned 499 back: %v", err)
+	for i, want := range []int{100, 200, 400, 800, 1600, 3200, 6400, 6400, 6400} {
+		if got := deepenStep(i); got != want {
+			t.Errorf("deepenStep(%d) = %d, want %d", i, got, want)
+		}
 	}
-	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[690], ids[699-500]), wantA); !errors.Is(err, ErrNotAncestor) {
-		t.Errorf("pinned 500 back: err = %v, want ErrNotAncestor", err)
+}
+
+func TestVersionAncestorBeyondBoundNotProven(t *testing.T) {
+	// The walk ends (here: after one step, standing for the transfer cap or
+	// the time limit) still shallow, with a commit unproven: no verdict.
+	fx, ids := branchFixture(t, 800, nil)
+	head := ids[799]
+	f := newFetcher(t, fx)
+	f.testDeepens = 1
+	for name, w := range map[string]FetchWant{
+		"pin beyond":                     branchWant(head, ids[790], ids[99]),
+		"pin and offer beyond":           branchWant(head, ids[100], ids[99]),
+		"pin not proven yet, offer read": branchWant(head, ids[799], ids[600]),
+	} {
+		if _, err := f.Version(context.Background(), plainAddr, w, wantA); !errors.Is(err, ErrNotProven) {
+			t.Errorf("%s: err = %v, want ErrNotProven", name, err)
+		}
 	}
-	// An offered head beyond the bound has its pinned commit beyond it too:
-	// the pin not found is the answer (it is checked first).
-	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[100], ids[99]), wantA); !errors.Is(err, ErrNotAncestor) {
-		t.Errorf("offer 599 back: err = %v, want ErrNotAncestor", err)
+	if left := tmpEntries(t, f.TmpRoot); len(left) != 0 {
+		t.Errorf("TmpRoot holds %v", left)
 	}
+}
+
+func TestVersionOfferGoneBeforeTheWholeHistory(t *testing.T) {
+	// Rewritten after commit 750 of 800: the offer (771) left, the pin (741)
+	// is read in the first step, and everything not read is older than the
+	// pin, so the offer is known gone without reading the whole history.
+	fx, ids := branchFixture(t, 800, nil)
+	fx.git("update-ref", "refs/heads/main", ids[749])
+	head := fx.chain("main", 50, "rewritten", nil)[49]
+	f := newFetcher(t, fx)
+	rec := &recGit{real: execGit(t), fail: func(string) bool { return false }}
+	f.Git, f.testAnyGit = rec, true
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[770], ids[740]), wantA); !errors.Is(err, ErrOfferGone) {
+		t.Fatalf("err = %v, want ErrOfferGone", err)
+	}
+	if n := len(fetchCalls(rec)); n != 2 {
+		t.Errorf("%d fetches, want 2", n)
+	}
+	// A pin not in the head's history is no such proof: read on.
+	f.testDeepens = 1
+	f.Git = execGit(t)
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[770], ids[10]), wantA); !errors.Is(err, ErrNotProven) {
+		t.Errorf("pin beyond: err = %v, want ErrNotProven", err)
+	}
+}
+
+// deepenFails is real git whose --deepen fetches fail as fail says, after
+// before runs.
+type deepenFails struct {
+	clone.ExecGit
+	before func()
+	fail   error
+}
+
+func (g deepenFails) deepen(args []string) bool {
+	return subcommand(args) == "fetch" && slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--deepen=") })
+}
+
+func (g deepenFails) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	if g.deepen(args) {
+		if g.before != nil {
+			g.before()
+		}
+		if g.fail != nil {
+			return nil, g.fail
+		}
+	}
+	return g.ExecGit.Run(ctx, dir, env, args...)
+}
+
+func (g deepenFails) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	return g.ExecGit.Stream(ctx, dir, env, stdin, stdout, args...)
+}
+
+func TestVersionWalkEndedByCapsIsNotProven(t *testing.T) {
+	fx, ids := branchFixture(t, 30, nil)
+	w := branchWant(ids[29], ids[19], ids[4])
+	t.Run("transfer cap", func(t *testing.T) {
+		f := newFetcher(t, fx)
+		f.Git = deepenFails{ExecGit: execGit(t), fail: errors.New("git fetch: fatal: attempting to allocate 70000000 over limit 67108864")}
+		f.testAnyGit = true
+		if _, err := f.Version(context.Background(), plainAddr, w, wantA); !errors.Is(err, ErrNotProven) {
+			t.Errorf("err = %v, want ErrNotProven", err)
+		}
+	})
+	t.Run("time limit", func(t *testing.T) {
+		f := newFetcher(t, fx)
+		f.Limits.FetchTime = 2 * time.Second
+		f.Git = deepenFails{ExecGit: execGit(t), before: func() { time.Sleep(2500 * time.Millisecond) }}
+		f.testAnyGit = true
+		if _, err := f.Version(context.Background(), plainAddr, w, wantA); !errors.Is(err, ErrNotProven) {
+			t.Errorf("err = %v, want ErrNotProven", err)
+		}
+	})
+	t.Run("shutdown is no verdict", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f := newFetcher(t, fx)
+		f.Git = deepenFails{ExecGit: execGit(t), before: cancel}
+		f.testAnyGit = true
+		_, err := f.Version(ctx, plainAddr, w, wantA)
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotProven) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	})
+	t.Run("another failure is retried", func(t *testing.T) {
+		f := newFetcher(t, fx)
+		boom := errors.New("git fetch: the remote hung up")
+		f.Git = deepenFails{ExecGit: execGit(t), fail: boom}
+		f.testAnyGit = true
+		if _, err := f.Version(context.Background(), plainAddr, w, wantA); !errors.Is(err, boom) {
+			t.Errorf("err = %v, want the fetch's own error", err)
+		}
+	})
 }
 
 func TestVersionStopsAtTheWholeHistory(t *testing.T) {

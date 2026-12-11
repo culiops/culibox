@@ -1,7 +1,9 @@
 package library
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1282,5 +1284,48 @@ func TestStoreLoadDropsNonReleaseSightingOnTagLine(t *testing.T) {
 	s2, _ := openRaw(t, `{"version":1,"entries":[`+rowOf(t, b)+`]}`)
 	if g, _ := s2.Get(KindSkill, "y"); g.Update == nil || len(g.Update.Sightings) != 1 || len(s2.LeftOut()) != 0 {
 		t.Fatalf("got %+v, LeftOut %v", g.Update, s2.LeftOut())
+	}
+}
+
+func TestFetchFailed(t *testing.T) {
+	at := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)
+	c, d := strings.Repeat("c", 40), strings.Repeat("d", 40)
+	base := func() *Update {
+		return &Update{Candidate: c, FirstSeen: at, CheckedAt: at, ReadyHead: d,
+			Sightings: []Sighting{{Commit: c, FirstSeen: at}, {Commit: d, FirstSeen: at.Add(time.Hour)}}}
+	}
+	e := Entry{Name: "x", Kind: KindSkill, Origin: OriginAdded,
+		Source:  Source{Type: "git", Follows: &Follows{Kind: "branch", Name: "main"}},
+		Version: Version{Commit: strings.Repeat("a", 40)}}
+
+	u := base()
+	if !u.FetchFailed(fmt.Errorf("wrapped: %w", ErrNotProven)) {
+		t.Fatal("ErrNotProven not handled")
+	}
+	if u.Blocked != BlockedNotProven || u.SourceChanged || u.Candidate != c || len(u.Sightings) != 2 || u.ReadyHead != "" {
+		t.Errorf("not proven: %+v", u)
+	}
+	e.Update = u
+	if st := StateOf(e, true, at.Add(DefaultUpdateWait), DefaultUpdateWait); st.State != "blocked" || st.Reason != BlockedNotProven {
+		t.Errorf("not proven state = %+v, want blocked, never source_changed", st)
+	}
+
+	u = base()
+	if !u.FetchFailed(ErrNotAncestor) || !u.SourceChanged || u.Candidate != "" || u.Sightings != nil {
+		t.Errorf("not ancestor: %+v", u)
+	}
+
+	u = base()
+	if !u.FetchFailed(ErrOfferGone) || u.SourceChanged || u.Blocked != "" || u.Candidate != "" ||
+		len(u.Sightings) != 1 || u.Sightings[0].Commit != d {
+		t.Errorf("offer gone: %+v, want the offered sighting dropped and the offer withdrawn", u)
+	}
+
+	u = base()
+	if u.FetchFailed(&Refusal{Code: "too_large"}) || u.FetchFailed(errors.New("x")) || !reflect.DeepEqual(u, base()) {
+		t.Errorf("another error changed %+v", u)
+	}
+	if NotProvenWords == "" || strings.HasSuffix(NotProvenWords, ".") {
+		t.Error("NotProvenWords is a W14 reason: no final period")
 	}
 }
