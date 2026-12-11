@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/vmshares"
 )
@@ -173,20 +175,35 @@ func vmLayerWithYAML(t *testing.T, dropLibrary bool) (*boxLayer, string) {
 func TestDataSharedFollowsTheAppliedFolderList(t *testing.T) {
 	l, root := vmLayerWithYAML(t, false)
 	lib := filepath.Join(root, "library-sessions")
-	if !l.dataShared()(lib) {
-		t.Error("a VM whose colima.yaml holds the Library folder reads as not sharing it")
+	if err := l.dataShared()(lib); err != nil {
+		t.Errorf("a VM whose colima.yaml holds the Library folder reads as not sharing it: %v", err)
 	}
-	if l.dataShared()(filepath.Join(root, "vm")) {
-		t.Error("the VM's own control folder reads as shared")
+	if err := l.dataShared()(filepath.Join(root, "vm")); !errors.Is(err, library.ErrNotShared) {
+		t.Errorf("the VM's own control folder: %v, want ErrNotShared", err)
 	}
 
 	old, root := vmLayerWithYAML(t, true)
 	lib = filepath.Join(root, "library-sessions")
-	if old.dataShared()(lib) {
-		t.Error("a VM from before the Library folder was shared reads as sharing it")
+	if err := old.dataShared()(lib); !errors.Is(err, library.ErrNotShared) {
+		t.Errorf("a VM from before the Library folder was shared: %v, want ErrNotShared", err)
 	}
-	if !old.dataShared()(filepath.Join(root, "bundle")) {
-		t.Error("an older VM does not read as sharing the bundle folder")
+	if err := old.dataShared()(filepath.Join(root, "bundle")); err != nil {
+		t.Errorf("an older VM does not read as sharing the bundle folder: %v", err)
+	}
+}
+
+// A folder list that cannot be read (a damaged or hand-edited colima.yaml) is not
+// "not shared yet": an apply would refuse it, so the answer must not be the one
+// that tells a session to apply. The folder is still kept out.
+func TestDataSharedOnAnUnreadableListIsNotTheApplyAnswer(t *testing.T) {
+	l, root := vmLayerWithYAML(t, false)
+	cfg := l.vm.Config()
+	if err := os.WriteFile(cfg.YAMLPath(), []byte("mounts:\nprovision:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := l.dataShared()(filepath.Join(root, "library-sessions"))
+	if err == nil || errors.Is(err, library.ErrNotShared) {
+		t.Fatalf("err = %v, want a read error that is not ErrNotShared", err)
 	}
 }
 

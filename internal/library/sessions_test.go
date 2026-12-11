@@ -141,7 +141,13 @@ func TestSessionsBoxMountNeedsTheFolderSharedWithTheVM(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "library-sessions")
 	var asked []string
 	shared := false
-	s := Sessions{Root: root, Shared: func(host string) bool { asked = append(asked, host); return shared }}
+	s := Sessions{Root: root, Shared: func(host string) error {
+		asked = append(asked, host)
+		if shared {
+			return nil
+		}
+		return ErrNotShared
+	}}
 	_, err := s.BoxMount(testBox)
 	if !errors.Is(err, ErrNotShared) {
 		t.Fatalf("not shared: err = %v, want ErrNotShared", err)

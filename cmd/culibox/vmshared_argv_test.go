@@ -142,7 +142,9 @@ func writeArgvFile(t *testing.T, p, body string) {
 // the playwright out folder), then check the `docker run` argv itself: every
 // --mount source under the data root must lie inside a boxvm.DataMounts entry,
 // because on macOS the VM sees only those. A new bind a spawn adds under the data
-// root fails here without anyone remembering to list it.
+// root fails here without anyone remembering to list it, as long as it is on
+// unconditionally or behind an option this fixture turns on; one behind an option
+// the fixture does not set needs that option added to it.
 func TestEveryMountSourceOfARealBoxedSpawnUnderTheDataRootIsSharedWithTheVM(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake in-box identity check runs the host's GNU stat")
@@ -261,25 +263,26 @@ func TestEveryMountSourceOfARealBoxedSpawnUnderTheDataRootIsSharedWithTheVM(t *t
 		t.Fatalf("docker run was called %d times", len(cli.runs))
 	}
 
-	var under []string
+	var under, writable []string
 	have := map[string]bool{}
 	args := cli.runs[0]
 	for i, a := range args {
 		if a != "--mount" || i+1 >= len(args) {
 			continue
 		}
-		var src, dst string
+		var src string
+		readonly := false
 		for _, opt := range strings.Split(args[i+1], ",") {
 			if v, ok := strings.CutPrefix(opt, "src="); ok {
 				src = v
 			}
-			if v, ok := strings.CutPrefix(opt, "dst="); ok {
-				dst = v
-			}
+			readonly = readonly || opt == "readonly"
 		}
-		_ = dst
 		if vmshares.Within(src, root, false) {
 			under = append(under, src)
+			if !readonly {
+				writable = append(writable, src)
+			}
 			rel, _ := filepath.Rel(root, src)
 			have[strings.Split(rel, string(filepath.Separator))[0]] = true
 		}
@@ -304,6 +307,17 @@ func TestEveryMountSourceOfARealBoxedSpawnUnderTheDataRootIsSharedWithTheVM(t *t
 		}
 		if !ok {
 			t.Errorf("--mount source %s is inside no DataMounts entry, so on macOS the box VM cannot see it", s)
+		}
+	}
+	// A bind the box may write must lie in a data mount the VM shares writable:
+	// a read-only share would turn its writes into errors inside the box.
+	for _, s := range writable {
+		ok := false
+		for _, m := range mounts {
+			ok = ok || (m.Writable && vmshares.Within(s, m.Location, false))
+		}
+		if !ok {
+			t.Errorf("writable --mount source %s is not inside a writable DataMounts entry", s)
 		}
 	}
 }

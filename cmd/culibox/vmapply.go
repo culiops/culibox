@@ -91,6 +91,13 @@ func (s *vmShareSvc) ApplyStatus() (web.VMApply, bool) {
 // leaves the written colima.yaml equal to the list too, so the VM must also be running; a failed containment check leaves the VM
 // running with the list, so that failure is kept until the next apply (nothing here can tell a fixed check from a broken one).
 func (s *vmShareSvc) failureSuperseded(j *web.VMApply, list []vmshares.Share) bool {
+	// A VM that still lacks a data folder of CuliBox's own is not "running with
+	// the saved list" even when the user's folders match: an apply is owed, and a
+	// failure of it (a recreate-class drift refuses it at the stop) must not be
+	// forgotten, or the page would offer the same refused Apply again.
+	if dp, ok := s.ctl.(dataPender); ok && dp.DataPending() {
+		return false
+	}
 	for _, st := range j.Steps {
 		if st.State == "failed" && st.Name == "check" {
 			return false

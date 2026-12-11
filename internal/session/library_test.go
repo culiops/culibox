@@ -583,7 +583,7 @@ func TestSpawnLibraryVMNotSharingTheFolderNamesTheFix(t *testing.T) {
 	picks := []config.LibraryPick{pick("mcp", "docs-kb"), pick("skill", "tf-review")}
 	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), picks)
 	r.addSkill(t, "tf-review")
-	r.lib.sessions.Shared = func(string) bool { return false }
+	r.lib.sessions.Shared = func(string) error { return library.ErrNotShared }
 	logs := captureLog(t)
 	s := r.spawn(t, "")
 	if libMount(r.boxes) != nil {
@@ -600,6 +600,18 @@ func TestSpawnLibraryVMNotSharingTheFolderNamesTheFix(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "library entries are left out") {
 		t.Errorf("log = %s", logs.String())
+	}
+}
+
+// A VM whose folder list could not be read is not "needs an apply" (the apply
+// would refuse): the entries are left out as for any box that cannot show the
+// folder, with the plain words.
+func TestSpawnLibraryVMFolderListUnreadableKeepsThePlainLine(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("mcp", "docs-kb")})
+	r.lib.sessions.Shared = func(string) error { return errors.New("the box VM's folder list cannot be read") }
+	s := r.spawn(t, "")
+	if libMount(r.boxes) != nil || !slices.Equal(s.BundleDrops, []bundle.Drop{notInThisBox("mcp", "docs-kb")}) {
+		t.Fatalf("mount %+v, drops %+v", libMount(r.boxes), s.BundleDrops)
 	}
 }
 

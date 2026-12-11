@@ -23,6 +23,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/proxyline"
 	"github.com/culiops/culibox/internal/vmshares"
 )
@@ -861,22 +862,27 @@ func (l *boxLayer) shareView() (box.ShareView, error) {
 // It reads the written file, which a spawn's mount check holds equal to the
 // running VM. nil without a VM (Linux: docker binds a host folder directly, so
 // there is nothing to ask).
-func (l *boxLayer) dataShared() func(host string) bool {
+//
+// The answer is nil when the list covers host, library.ErrNotShared when the
+// list was read and lacks it (an apply fixes that), and another error when the
+// list cannot be read (a damaged or hand-edited file: an apply would refuse, so
+// the session is not told to apply). Either error keeps the mount out.
+func (l *boxLayer) dataShared() func(host string) error {
 	if l == nil || l.vm == nil {
 		return nil
 	}
-	return func(host string) bool {
+	return func(host string) error {
 		ms, err := l.vm.AppliedMounts()
 		if err != nil {
-			return false
+			return fmt.Errorf("the box VM's folder list cannot be read: %w", err)
 		}
 		fold := l.vm.Config().Fold
 		for _, m := range ms {
 			if vmshares.Within(host, m.Location, fold) {
-				return true
+				return nil
 			}
 		}
-		return false
+		return library.ErrNotShared
 	}
 }
 

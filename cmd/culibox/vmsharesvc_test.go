@@ -533,6 +533,34 @@ func TestFailedJobForgottenOnceVMRunsWithTheList(t *testing.T) {
 	}
 }
 
+// #438: a VM that lacks a CuliBox data folder AND has a drift only a recreate
+// fixes refuses the apply at its stop. The user's list equals the VM's and the VM
+// runs, which would make the failure look stale; it must be kept, in the status
+// and in the view, so the page shows the recreate card instead of offering the
+// refused Apply again.
+func TestFailedApplyIsKeptWhileADataFolderIsStillMissing(t *testing.T) {
+	f := newSvcFixture(t)
+	f.ctl.dataDrift = true
+	f.ctl.failStart = boxvm.ErrNeedsRecreate
+	f.ctl.running = true
+	s := f.svc(t)
+	if _, err := s.Apply("web"); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, s)
+	if j, ok := s.ApplyStatus(); !ok || j.State != "failed" {
+		t.Fatalf("the refused apply was dropped as stale: %+v %v", j, ok)
+	}
+	if v, err := s.View(); err != nil || v.Apply == nil || v.Apply.State != "failed" || v.State != "pending" {
+		t.Fatalf("the view lost the failure: %+v %v", v, err)
+	}
+	// Once the data folder is in, the same failure is stale as before.
+	f.ctl.dataDrift = false
+	if _, ok := s.ApplyStatus(); ok {
+		t.Fatal("VM running with the saved list and every data folder: the failed job is stale")
+	}
+}
+
 func TestRunningJobCarriesServerElapsed(t *testing.T) {
 	f := newSvcFixture(t)
 	f.ctl.hold = make(chan struct{})

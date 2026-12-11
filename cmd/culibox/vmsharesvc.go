@@ -525,6 +525,10 @@ func (s *vmShareSvc) View() (web.VMFoldersView, error) {
 	}
 	switch {
 	case corrupt != nil || !setUp || whole:
+		// No apply is offered here, so a missing data folder (DataPending) is not
+		// looked at: a damaged list has nothing trustworthy to apply, and a VM that
+		// is not set up or shares the whole home has its own state. `culibox
+		// doctor` still says the folder list changed.
 		// Rows are unmarked: the saved list cannot be trusted (corrupt), or there
 		// is nothing applied to compare it with. The VM's own state still shows.
 		src := list
