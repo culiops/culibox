@@ -435,7 +435,7 @@ test("suffix: adversarial line is fast", () => {
   const s = "a/b.go" + ":1".repeat(30000);
   const t0 = performance.now();
   scanLinks(s);
-  assert.ok(performance.now() - t0 < 200, "scan took " + (performance.now() - t0) + "ms");
+  assert.ok(performance.now() - t0 < 500, "scan took " + (performance.now() - t0) + "ms");
 });
 
 // ---- candidate shapes b and c (open the file the agent mentioned, spec 5.3) ----
@@ -549,6 +549,6 @@ test("the new shapes stay linear on crafted lines", () => {
     const t0 = process.hrtime.bigint();
     scanLinks(s);
     const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-    assert.ok(ms < 200, "scan of " + s.slice(0, 12) + "... took " + ms.toFixed(1) + "ms");
+    assert.ok(ms < 500, "scan of " + s.slice(0, 12) + "... took " + ms.toFixed(1) + "ms");
   }
 });

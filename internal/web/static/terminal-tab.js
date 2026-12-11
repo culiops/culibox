@@ -588,48 +588,63 @@ class TerminalTab {
     // missing /links.js would throw on every hover, not merely lose the feature.
     //
     // A relative token (`app.js`, `docs/plan`, `src/a.go`) links only once the server
-    // has found a file for it (resolver, termresolve.js), so xterm's callback waits
-    // for the answer. Absolute, `~/` and `../` tokens and URLs never wait. If the
-    // server cannot answer, shape (a) links as it always did and (b)/(c) do not.
+    // has found a file for it (resolver, termresolve.js). xterm asks every provider
+    // and merges the replies per row, so there are two: the first answers at once
+    // (URLs, absolute / `~/` / `../` tokens, and every fallback) and never waits for
+    // the second, which answers when the server does (confirmed names, and shape (a)
+    // as it always linked when the server cannot answer; shapes (b) and (c) are not
+    // linked then). No toast either way.
     this.resolver = typeof TermResolver === "function" ? new TermResolver() : null;
     if (this.term.registerLinkProvider && typeof linksForRow === "function") {
+      const mk = (l, result) => {
+        const link = {
+          range: l.range,
+          text: l.text,
+          activate: () => {
+            if (l.kind === "url") openTerminalUrl(l.text, this.name);
+            else this.openClickedPath(l.text, { line: l.line, col: l.col });
+          },
+        };
+        // For the click (Task 9): the token the server was asked about and its answer.
+        if (result) { link.token = l.text; link.result = result; }
+        return link;
+      };
+      // relative: an entry only the server can confirm. Everything else is the first
+      // provider's: URLs, `/`, `~/` and `../` tokens, every entry when there is no
+      // resolver, and a shape (a) token past the server's limit (never sent, linked
+      // as it always was). A relative token with no base yet, or an over-limit (b) or
+      // (c) one, is linked by neither.
+      const relative = (l) => !!this.resolver && l.kind !== "url" && l.resolve === true;
+      const waits = (l) => relative(l) && TermResolver.sendable(l.text);
       this.term.registerLinkProvider({
         provideLinks: (y, cb) => {
-          const all = linksForRow(this.term, y);
-          const mk = (l, result) => {
-            const link = {
-              range: l.range,
-              text: l.text,
-              activate: () => {
-                if (l.kind === "url") openTerminalUrl(l.text, this.name);
-                else this.openClickedPath(l.text, { line: l.line, col: l.col });
-              },
-            };
-            // For the click (Task 9): the token the server was asked about and its answer.
-            if (result) { link.token = l.text; link.result = result; }
-            return link;
-          };
-          const done = (list) => cb(list.length ? list : undefined);
-          // Without the resolver every path links as it always did.
-          const ask = this.resolver ? all.filter((l) => l.kind !== "url" && l.resolve === true) : [];
-          if (!ask.length) return done(all.map((l) => mk(l)));
+          const out = linksForRow(this.term, y)
+            .filter((l) => !relative(l) || (!waits(l) && l.shape === "a"))
+            .map((l) => mk(l));
+          cb(out.length ? out : undefined);
+        },
+      });
+      this.term.registerLinkProvider({
+        provideLinks: (y, cb) => {
           const base = this.linkBase();
-          const kept = all.filter((l) => !ask.includes(l));
-          // No base yet: a relative token has nothing to be found against.
-          if (!base) return done(kept.map((l) => mk(l)));
-          // A token past the server's limit is never sent: shape (a) falls back to
-          // today's behaviour, the others (which links.js does not even produce) are dropped.
-          const tokens = ask.filter((l) => TermResolver.sendable(l.text)).map((l) => l.text);
-          this.resolver.lookup(base, tokens).then(({ ok, results }) => {
+          const ask = base ? linksForRow(this.term, y).filter(waits) : [];
+          if (!ask.length) return cb(undefined);
+          let called = false;
+          const finish = (ok, results) => {
+            if (called) return;
+            called = true;
             const out = [];
-            for (const l of all) {
-              if (!ask.includes(l)) { out.push(mk(l)); continue; }
+            for (const l of ask) {
               const res = results.get(l.text);
               if (res && res.candidates.length) out.push(mk(l, res));
-              else if (l.shape === "a" && (!ok || !TermResolver.sendable(l.text))) out.push(mk(l));
+              else if (!ok && l.shape === "a") out.push(mk(l));
             }
-            done(out);
-          });
+            cb(out.length ? out : undefined);
+          };
+          this.resolver.lookup(base, ask.map((l) => l.text)).then(
+            ({ ok, results }) => finish(ok, results),
+            () => finish(false, new Map()),
+          );
         },
       });
     }

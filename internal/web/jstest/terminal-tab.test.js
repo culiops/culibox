@@ -1096,7 +1096,7 @@ function linkTab(name, sessions) {
     append() {}, insertBefore() {}, remove() {}, closest: () => null, querySelector: () => null,
     addEventListener() {}, removeEventListener() {},
   });
-  const seen = { opts: null, provider: null, gate: [], opened: [] };
+  const seen = { opts: null, provider: null, providers: [], gate: [], opened: [] };
   const textarea = {};
   global.IS_MAC = false;
   global.window = { innerWidth: 1200, open: (...a) => seen.opened.push(a) };
@@ -1107,7 +1107,7 @@ function linkTab(name, sessions) {
   global.Terminal = class {
     constructor(opts) { seen.opts = opts; this.modes = { mouseTrackingMode: "any" }; this.parser = { registerOscHandler() {} }; this.textarea = textarea; this.rows = 24; this.cols = 80; }
     loadAddon() {} open() {} onData() {} attachCustomKeyEventHandler() {}
-    registerLinkProvider(p) { seen.provider = p; }
+    registerLinkProvider(p) { seen.providers.push(p); seen.provider = seen.providers[0]; }
     reset() {} dispose() {} focus() {} write() {}
   };
   global.FitAddon = { FitAddon: class { fit() {} } };
@@ -1146,7 +1146,7 @@ test("an OSC 8 link goes to the same gate, and a rename shows in where", () => {
 
 // Path entries as links.js now returns them: shape and resolve ride on every one.
 const rng = (a, b) => ({ start: { x: a, y: 1 }, end: { x: b, y: 1 } });
-const pathLink = (text, shape, resolve, extra) => ({ range: rng(1, 9), text, kind: "path", shape, resolve, ...(extra || {}) });
+const pathLink = (text, shape, resolve, extra) => ({ text, kind: "path", shape, resolve, ...(extra || {}) });
 const hit = (p) => [{ path: "/w/" + p, rel: p, worktree: "", mtime: 1, match: "exact", same: 0 }];
 // answerFor builds a fake fetchFn: tokens in `hits` resolve, everything else is a miss.
 function resolverFor(calls, hits) {
@@ -1159,8 +1159,16 @@ function resolverFor(calls, hits) {
     },
   });
 }
-const links = (r, y) => new Promise((res) => r.seen.provider.provideLinks(y || 1, res));
-const withLinks = (r, list) => { global.linksForRow = () => list; };
+// links: what xterm shows for a row once every provider has answered, in position order
+// (the sort is stable, so equal positions keep provider order).
+const links = async (r, y) => {
+  const all = await Promise.all(r.seen.providers.map((p) => new Promise((res) => p.provideLinks(y || 1, res))));
+  const flat = all.flat().filter(Boolean);
+  flat.sort((a, b) => a.range.start.x - b.range.start.x);
+  return flat.length ? flat : undefined;
+};
+// withLinks stubs linksForRow; an entry with no range gets its own, left to right.
+const withLinks = (r, list) => { global.linksForRow = () => list.map((l, i) => (l.range ? l : { ...l, range: rng(i * 10 + 1, i * 10 + 9) })); };
 const clean = (r) => { r.cleanup(); delete global.TermResolver; };
 
 test("a path click in the terminal never reaches the link gate", async () => {
@@ -1203,9 +1211,12 @@ test("relative tokens link only after the resolver answers", async () => {
       },
     });
     withLinks(r, [pathLink("a.md", "b", true, { line: 7 }), pathLink("src/a.go", "a", true)]);
+    let first = "pending";
     let got = "pending";
-    r.seen.provider.provideLinks(1, (l) => { got = l; });
-    assert.strictEqual(got, "pending", "nothing is returned before the answer");
+    r.seen.providers[0].provideLinks(1, (l) => { first = l; });
+    r.seen.providers[1].provideLinks(1, (l) => { got = l; });
+    assert.strictEqual(first, undefined, "the first provider answers at once, with nothing to show");
+    assert.strictEqual(got, "pending", "the second returns nothing before the answer");
     release();
     await new Promise((res) => setImmediate(res));
     assert.strictEqual(got.length, 2);
@@ -1229,7 +1240,7 @@ test("an unresolved bare name is not linked", async () => {
   } finally { clean(r); }
 });
 
-test("absolute, ~/ and ../ tokens link at once without a request", () => {
+test("absolute, ~/ and ../ tokens link at once without a request", async () => {
   const r = linkTab("x");
   try {
     r.tab.cwd = "/w";
@@ -1240,6 +1251,8 @@ test("absolute, ~/ and ../ tokens link at once without a request", () => {
     r.seen.provider.provideLinks(1, (l) => { got = l; });
     assert.strictEqual(got.length, 3, "the callback ran before provideLinks returned");
     assert.deepStrictEqual(calls, []);
+    await links(r);
+    assert.deepStrictEqual(calls, [], "the second provider asks about nothing either");
   } finally { clean(r); }
 });
 
@@ -1293,22 +1306,41 @@ test("linkBase prefers the agent's worktree and asks the resolver with it", asyn
   } finally { clean(r); }
 });
 
-test("a URL on the same line is kept whatever the resolver says", async () => {
+test("a URL on the same line links at once, before the resolver answers", async () => {
   const r = linkTab("my session");
   try {
     r.tab.cwd = "/w";
-    r.tab.resolver = resolverFor([], {});
-    const url = { range: rng(10, 30), text: "https://example.com/a", kind: "url" };
-    withLinks(r, [url, pathLink("e.g.md", "b", true)]);
-    const ls = await links(r);
-    assert.deepStrictEqual(ls.map((l) => l.text), ["https://example.com/a"]);
-    ls[0].activate();
-    assert.deepStrictEqual(r.seen.gate, [["https://example.com/a", { source: "terminal", where: "my session" }]]);
-    // No relative token: the answer is immediate.
-    withLinks(r, [url]);
+    let release;
+    const hold = new Promise((res) => { release = res; });
+    const { TermResolver } = require("../static/termresolve.js");
+    global.TermResolver = TermResolver;
+    r.tab.resolver = new TermResolver({
+      fetchFn: async (base, tokens) => { await hold; return { results: tokens.map((token) => ({ token, candidates: [], more: false, elsewhere: false })), truncated: false }; },
+    });
+    const url = { range: rng(30, 50), text: "https://example.com/a", kind: "url" };
+    withLinks(r, [pathLink("e.g.md", "b", true), pathLink("/etc/x.md", "a", false), url]);
     let got;
-    r.seen.provider.provideLinks(1, (l) => { got = l; });
-    assert.strictEqual(got.length, 1);
+    let late = "pending";
+    r.seen.providers[0].provideLinks(1, (l) => { got = l; });
+    r.seen.providers[1].provideLinks(1, (l) => { late = l; });
+    assert.deepStrictEqual(got.map((l) => l.text), ["/etc/x.md", "https://example.com/a"], "returned before the resolver answered");
+    assert.strictEqual(late, "pending");
+    got[1].activate();
+    assert.deepStrictEqual(r.seen.gate, [["https://example.com/a", { source: "terminal", where: "my session" }]]);
+    release();
+    await new Promise((res) => setImmediate(res));
+    assert.strictEqual(late, undefined, "the unresolved name is not linked");
+  } finally { clean(r); }
+});
+
+test("a resolver that rejects still fires the callback, with shape (a) as it was", async () => {
+  const r = linkTab("x");
+  try {
+    r.tab.cwd = "/w";
+    r.tab.resolver = { lookup: () => Promise.reject(new Error("boom")) };
+    global.TermResolver = { sendable: () => true };
+    withLinks(r, [pathLink("src/a.go", "a", true), pathLink("a.md", "b", true)]);
+    assert.deepStrictEqual((await links(r)).map((l) => l.text), ["src/a.go"]);
   } finally { clean(r); }
 });
 
