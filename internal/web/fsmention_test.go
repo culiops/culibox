@@ -1470,47 +1470,61 @@ func TestDifferSkipsWhatItCannotCompare(t *testing.T) {
 // The merge checks the cut before every comparison, not only before each candidate: a box that plants one path in
 // many worktrees, each copy different, cannot carry the request past its deadline inside one candidate's comparisons.
 func TestMergeSameStopsBetweenComparisons(t *testing.T) {
-	// A boxed workspace: its link-free open Lstat's the file's name once per open, which is what the count reads.
-	s, _, repo := boxedServer(t)
-	wts := altRepo(t, repo, "wt1", "wt2", "wt3", "wt4", "wt5", "wt6")
-	for i, wt := range wts {
-		mustWrite(t, filepath.Join(wt, "deep", "s.md"), "version "+strconv.Itoa(i)+"\n")
-	}
-	p, err := s.fsPolicy()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cs, ok := s.checkoutsFor(p, repo)
-	if !ok {
-		t.Fatal("checkoutsFor")
-	}
-	res, _ := s.resolveTokens(context.Background(), p, cs, []string{"s.md"}, false, time.Now().Add(resolveBudget))
-	cands := res[0].Candidates
-	if len(cands) != len(wts) {
-		t.Fatalf("hover: %+v", res)
-	}
-	// Each comparison opens both files, Lstat'ing each one's name once. The deadline passes during the second
-	// comparison, the first of the third candidate's: the next comparison must not start.
-	deadline := time.Now().Add(time.Second)
-	var opens int
-	old := lstatFS
-	lstatFS = func(p string) (os.FileInfo, error) {
-		if filepath.Base(p) == "s.md" {
-			if opens++; opens == 4 {
-				time.Sleep(time.Until(deadline) + 10*time.Millisecond)
+	// A boxed workspace opens link-free (lstatFS), a host path through the policy's walk (resolveLstat): either way
+	// each open takes one Lstat of the file's name, which is what the count reads.
+	for _, kind := range []string{"boxed", "host"} {
+		t.Run(kind, func(t *testing.T) {
+			var s *Server
+			var repo string
+			if kind == "boxed" {
+				s, _, repo = boxedServer(t)
+			} else {
+				var h string
+				s, h, _ = hostGitServer(t)
+				repo = filepath.Join(h, "repo")
 			}
-		}
-		return old(p)
-	}
-	t.Cleanup(func() { lstatFS = old })
-	out, trunc := mergeSame(context.Background(), p, cs.req, cands, deadline)
-	if opens != 4 || !trunc || len(out) != len(cands) {
-		t.Fatalf("opens %d, truncated %v, %d of %d kept", opens, trunc, len(out), len(cands))
-	}
-	for i, c := range out {
-		if c.Same != 0 || c.Path != cands[i].Path {
-			t.Fatalf("merged past the cut: %+v", out)
-		}
+			wts := altRepo(t, repo, "wt1", "wt2", "wt3", "wt4", "wt5", "wt6")
+			for i, wt := range wts {
+				mustWrite(t, filepath.Join(wt, "deep", "s.md"), "version "+strconv.Itoa(i)+"\n")
+			}
+			p, err := s.fsPolicy()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs, ok := s.checkoutsFor(p, repo)
+			if !ok {
+				t.Fatal("checkoutsFor")
+			}
+			res, _ := s.resolveTokens(context.Background(), p, cs, []string{"s.md"}, false, time.Now().Add(resolveBudget))
+			cands := res[0].Candidates
+			if len(cands) != len(wts) {
+				t.Fatalf("hover: %+v", res)
+			}
+			// Each comparison opens both files, Lstat'ing each one's name once. The deadline passes during the second
+			// comparison, the first of the third candidate's: the next comparison must not start.
+			deadline := time.Now().Add(time.Second)
+			var opens int
+			count := func(p string) {
+				if filepath.Base(p) == "s.md" {
+					if opens++; opens == 4 {
+						time.Sleep(time.Until(deadline) + 10*time.Millisecond)
+					}
+				}
+			}
+			oldL, oldR := lstatFS, resolveLstat
+			lstatFS = func(p string) (os.FileInfo, error) { count(p); return oldL(p) }
+			resolveLstat = func(p string) (os.FileInfo, error) { count(p); return oldR(p) }
+			t.Cleanup(func() { lstatFS, resolveLstat = oldL, oldR })
+			out, trunc := mergeSame(context.Background(), p, cs.req, cands, deadline)
+			if opens != 4 || !trunc || len(out) != len(cands) {
+				t.Fatalf("opens %d, truncated %v, %d of %d kept", opens, trunc, len(out), len(cands))
+			}
+			for i, c := range out {
+				if c.Same != 0 || c.Path != cands[i].Path {
+					t.Fatalf("merged past the cut: %+v", out)
+				}
+			}
+		})
 	}
 }
 
@@ -1541,29 +1555,38 @@ func TestResolveExactSkipsRefusedPaths(t *testing.T) {
 
 // differ opens C0's file once per candidate, not once per other checkout.
 func TestDifferReadsC0Once(t *testing.T) {
-	// A boxed workspace, as TestMergeSameStopsBetweenComparisons: the count reads the link-free open's Lstats.
-	s, _, repo := boxedServer(t)
-	differCopies(t, repo)
-	p, err := s.fsPolicy()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cs, ok := s.checkoutsFor(p, repo)
-	if !ok {
-		t.Fatal("checkoutsFor")
-	}
-	res, _ := s.resolveTokens(context.Background(), p, cs, []string{"docs/x.md"}, false, time.Now().Add(resolveBudget))
-	c := res[0].Candidates[0]
-	seen := recordEval(t)
-	got, _ := differFor(context.Background(), p, cs, c, time.Now().Add(resolveBudget))
-	n := 0
-	for _, x := range *seen {
-		if x == c.Path {
-			n++
-		}
-	}
-	if len(got) != 1 || n != 1 {
-		t.Fatalf("differ %+v, C0 opened %d times", got, n)
+	for _, kind := range []string{"boxed", "host"} {
+		t.Run(kind, func(t *testing.T) {
+			var s *Server
+			var repo string
+			if kind == "boxed" {
+				s, _, repo = boxedServer(t)
+				differCopies(t, repo)
+			} else {
+				s, _, repo, _, _ = differFixture(t)
+			}
+			p, err := s.fsPolicy()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs, ok := s.checkoutsFor(p, repo)
+			if !ok {
+				t.Fatal("checkoutsFor")
+			}
+			res, _ := s.resolveTokens(context.Background(), p, cs, []string{"docs/x.md"}, false, time.Now().Add(resolveBudget))
+			c := res[0].Candidates[0]
+			seen := recordEval(t)
+			got, _ := differFor(context.Background(), p, cs, c, time.Now().Add(resolveBudget))
+			n := 0
+			for _, x := range *seen {
+				if x == c.Path {
+					n++
+				}
+			}
+			if len(got) != 1 || n != 1 {
+				t.Fatalf("differ %+v, C0 opened %d times", got, n)
+			}
+		})
 	}
 }
 

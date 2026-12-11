@@ -317,3 +317,52 @@ func TestPresentBelowGate(t *testing.T) {
 		}
 	}
 }
+
+// A hover must not wander: a link whose text names a place outside every served folder (a network mount, an
+// automount, anything) is judged from its text and refused before a single component under it is touched, so a
+// repository link cannot make a hover stall on a hung mount or trigger an automount.
+func TestResolveHostLinkTextOutsideRootsNeverWalked(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	out, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(out, "deep", "f.md"))
+	rel, err := filepath.Rel(repo, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSymlink(t, out, filepath.Join(repo, "share"))
+	mustSymlink(t, rel, filepath.Join(repo, "relup"))
+	mustSymlink(t, "/", filepath.Join(repo, "root"))
+	mustSymlink(t, "b", filepath.Join(repo, "a"))
+	mustSymlink(t, out, filepath.Join(repo, "b"))
+	// A link in a folder link, and in the middle of a longer path.
+	mustMkdirAll(t, filepath.Join(repo, "d"))
+	mustSymlink(t, filepath.Join(out, "deep"), filepath.Join(repo, "d", "x"))
+	toks := []string{"share/deep/f.md", "relup/deep/f.md", "root/" + strings.TrimPrefix(out, "/") + "/deep/f.md", "a/deep/f.md", "d/x/f.md"}
+	seen := []string{}
+	old := resolveLstat
+	resolveLstat = func(p string) (os.FileInfo, error) { seen = append(seen, p); return old(p) }
+	t.Cleanup(func() { resolveLstat = old })
+	got := resolveOK(t, s, resolveBody{Base: repo, Tokens: toks})
+	if strings.Contains(got, `"path"`) {
+		t.Fatalf("a link out of the served folders answered: %s", got)
+	}
+	noneUnder(t, "the host walk", seen, out)
+	for _, p := range seen {
+		if p == "/"+strings.Split(strings.TrimPrefix(out, "/"), "/")[0] && !strings.HasPrefix(repo, p+"/") {
+			t.Errorf("walk touched %s", p)
+		}
+	}
+	// And it answers as a missing name.
+	other := filepath.Join(h, "repo2")
+	mainRepo(t, other)
+	sameBodyAsMissing(t, s, "link text outside", resolveBody{Base: repo, Tokens: toks}, resolveBody{Base: other, Tokens: toks})
+	// A link whose text stays inside the served folders is still followed.
+	mustWrite(t, filepath.Join(repo, "real.md"))
+	mustSymlink(t, "../real.md", filepath.Join(repo, "d", "ok.md"))
+	wantOne(t, resolveOne(t, s, repo, "d/ok.md"), filepath.Join(repo, "d", "ok.md"), "exact")
+}

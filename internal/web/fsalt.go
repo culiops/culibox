@@ -122,10 +122,30 @@ func (p fsPolicy) mentionFile(req fsTarget, cand string) (int64, bool) {
 // root, in no denied tree and in no boxed workspace (a target the walk hands to
 // os.Root, Strict, is refused here, as t.Strict != req.Strict); it is opened
 // through that root's os.Root, so a swapped-in link cannot lead the open out of
-// it. The resolver therefore never answers for a host request with a file the
-// file API would not serve for the same path.
+// it. A link whose text names a place outside the served folders is refused
+// before the walk looks there (linkLeadsToServed). The resolver therefore never
+// answers for a host request with a file the file API would not serve for the
+// same path.
 func (p fsPolicy) openMentioned(req fsTarget, cand string) (*os.File, os.FileInfo, bool) {
 	return p.openServedBy(req, cand, !req.Strict)
+}
+
+// linkLeadsToServed is the linkCheck a host candidate is walked with: the link's text, joined with the components still
+// to walk after it, must name a place at, inside or above a served root or scratch root (linkMayLead). A link that
+// names anywhere else (a network mount, an automount, a folder on a hung disk) is refused from its text alone, so
+// the walk never stats a component under it: a hover on a name must not stall or mount anything. The decision is
+// lexical, so a path that climbs through another link may be judged by a spelling the filesystem would resolve
+// differently; the walk still judges every place it reaches by identity, and a wrong guess here only refuses a link
+// (a missing name), never serves one.
+func (p fsPolicy) linkLeadsToServed(dir, target string, rest []string) bool {
+	full := target
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(dir, full)
+	}
+	if len(rest) > 0 {
+		full = filepath.Join(full, filepath.Join(rest...))
+	}
+	return p.linkMayLead(dir, full)
 }
 
 // openServedBy is the one place a candidate is opened for altFile and the link
@@ -139,7 +159,13 @@ func (p fsPolicy) openServedBy(req fsTarget, cand string, follow bool) (f *os.Fi
 	if !follow && !linkFreePath(cand) {
 		return nil, nil, false
 	}
-	t, err := p.resolve(cand)
+	var t fsTarget
+	var err error
+	if follow {
+		t, err = p.resolveChecked(cand, p.linkLeadsToServed)
+	} else {
+		t, err = p.resolve(cand)
+	}
 	if err != nil || t.Strict != req.Strict || (req.Strict && t.Root != req.Root) {
 		return nil, nil, false
 	}

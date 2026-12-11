@@ -469,10 +469,13 @@ func TestServesByPathNeedsNoFilesystem(t *testing.T) {
 func recordEval(t *testing.T) *[]string {
 	t.Helper()
 	var seen []string
-	old, ol := evalSymlinks, lstatFS
+	old, ol, orl := evalSymlinks, lstatFS, resolveLstat
 	evalSymlinks = func(p string) (string, error) { seen = append(seen, p); return old(p) }
 	lstatFS = func(p string) (os.FileInfo, error) { seen = append(seen, p); return ol(p) }
-	t.Cleanup(func() { evalSymlinks, lstatFS = old, ol })
+	// The policy walk's own Lstats too: a host open takes its Lstat of the file there, a boxed open's walk stops at
+	// the workspace root.
+	resolveLstat = func(p string) (os.FileInfo, error) { seen = append(seen, p); return orl(p) }
+	t.Cleanup(func() { evalSymlinks, lstatFS, resolveLstat = old, ol, orl })
 	return &seen
 }
 

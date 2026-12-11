@@ -397,6 +397,20 @@ const maxLinkHops = 40
 // tree), errOutsideHome (outside every served root and every scratch root, or a remainder
 // that climbs out of W).
 func (p fsPolicy) resolve(req string) (fsTarget, error) {
+	return p.resolveChecked(req, nil)
+}
+
+// resolveLstat is the Lstat the walk below takes each component with, a variable so a test can count or record what
+// the walk touches.
+var resolveLstat = os.Lstat
+
+// linkCheck judges a link the walk is about to follow, from its text alone and before anything under it is touched:
+// dir is the (real) folder holding the link, target its text, rest the components still to walk after the link.
+type linkCheck func(dir, target string, rest []string) bool
+
+// resolveChecked is resolve, asking check (when not nil) about every link before following it; a link it refuses
+// ends the walk with errOutsideHome.
+func (p fsPolicy) resolveChecked(req string, check linkCheck) (fsTarget, error) {
 	if req == "" || !filepath.IsAbs(req) {
 		return fsTarget{}, errBadPath
 	}
@@ -465,7 +479,7 @@ func (p fsPolicy) resolve(req string) (fsTarget, error) {
 			continue
 		}
 		next := filepath.Join(cur, c)
-		fi, err := os.Lstat(next)
+		fi, err := resolveLstat(next)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return fsTarget{}, os.ErrNotExist
@@ -480,6 +494,9 @@ func (p fsPolicy) resolve(req string) (fsTarget, error) {
 			t, err := os.Readlink(next)
 			if err != nil {
 				return fsTarget{}, err
+			}
+			if check != nil && !check(cur, t, pending) {
+				return fsTarget{}, errOutsideHome
 			}
 			pending = append(strings.Split(t, "/"), pending...)
 			if filepath.IsAbs(t) {
