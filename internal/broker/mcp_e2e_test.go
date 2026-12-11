@@ -22,7 +22,7 @@ import (
 )
 
 // The end-to-end proof (design §17.4 items 1 and 2, the box part): the real pipe
-// (agentbox-mcp.js under node), the real per-box unix socket and the broker's
+// (culibox-mcp.js under node), the real per-box unix socket and the broker's
 // own route, in front of a fake TLS upstream that speaks 2025-11-25.
 
 const (
@@ -164,7 +164,7 @@ func newE2E(t *testing.T, up *e2eUpstream) *e2eEnv {
 	e.mcpEnv = mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, up.handle)
 
 	e.dir = e2eDir(t)
-	e.js = filepath.Join(e.dir, "agentbox-mcp.js")
+	e.js = filepath.Join(e.dir, "culibox-mcp.js")
 	if err := os.WriteFile(e.js, MCPScript(), 0o755); err != nil {
 		t.Fatal(err)
 	}

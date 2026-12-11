@@ -244,7 +244,7 @@ func TestSessionMCPLib(t *testing.T) {
 // image is not probed for node. A url server of the same host is still refused.
 func TestComposeBearerNotReachChecked(t *testing.T) {
 	pipe := LibServer{Name: "docs-kb", Entry: "docs-kb",
-		Server: map[string]any{"type": "stdio", "command": "node", "args": []string{BoxLibraryDir + "/agentbox-mcp.js", "docs-kb"}}}
+		Server: map[string]any{"type": "stdio", "command": "node", "args": []string{BoxLibraryDir + "/culibox-mcp.js", "docs-kb"}}}
 	plain := LibServer{Name: "kb-open", Entry: "kb-open",
 		Server: map[string]any{"type": "http", "url": "https://kb.example.com/open"}}
 	var asked []string

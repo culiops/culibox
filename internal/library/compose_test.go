@@ -406,7 +406,7 @@ func TestResolveBearerEntry(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 	want := bundle.LibServer{Name: "docs-kb", Entry: "docs-kb", Probe: "",
-		Server: map[string]any{"type": "stdio", "command": "node", "args": []string{"/opt/agent-library/agentbox-mcp.js", "docs-kb"}}}
+		Server: map[string]any{"type": "stdio", "command": "node", "args": []string{"/opt/agent-library/culibox-mcp.js", "docs-kb"}}}
 	if !reflect.DeepEqual(got.MCP[0], want) {
 		t.Fatalf("server = %+v\nwant     %+v", got.MCP[0], want)
 	}

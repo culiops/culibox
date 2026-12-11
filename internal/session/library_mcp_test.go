@@ -134,7 +134,7 @@ func TestSpawnBearerOnlyGetsBroker(t *testing.T) {
 		t.Fatal(err)
 	}
 	kb := r.readLibDoc(t, s.ID)["kb"]
-	if kb["command"] != "node" || !reflect.DeepEqual(kb["args"], []any{bundle.BoxLibraryDir + "/agentbox-mcp.js", "kb"}) {
+	if kb["command"] != "node" || !reflect.DeepEqual(kb["args"], []any{bundle.BoxLibraryDir + "/culibox-mcp.js", "kb"}) {
 		t.Fatalf("kb = %v", kb)
 	}
 	// (f) The broker env is never in the server's env block: the agent passes

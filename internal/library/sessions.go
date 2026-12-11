@@ -33,7 +33,7 @@ var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 //
 //	<Root>/<box>/                  one per box, its mount at bundle.BoxLibraryDir
 //	<Root>/<box>/<id>/             one per session: mcp.json and the layout's skills folder
-//	<Root>/<box>/agentbox-mcp.js   the in-box pipe (PipeScript), the same for every session
+//	<Root>/<box>/culibox-mcp.js   the in-box pipe (PipeScript), the same for every session
 //
 // A box's mounts are fixed when it starts, so a box mounts its folder once and
 // each session's folder is made in it later (a folder bind mount shows what is

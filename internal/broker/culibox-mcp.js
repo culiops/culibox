@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // agent-box MCP pipe. Runs inside a box as an MCP command server:
 //
-//   node agentbox-mcp.js ENTRY
+//   node culibox-mcp.js ENTRY
 //
 // It knows no MCP and holds no secret of its own. It opens one long-lived
 // request, POST /v1/mcp/ENTRY, to the agent-box broker on the host, with the
@@ -21,19 +21,19 @@ const tok = process.env.AGENTBOX_BROKER_TOKEN || '';
 // Test-only override of the wait for the response headers (default 10 s). It can
 // only shorten the wait: a non-finite or junk value is ignored, a huge one is
 // capped.
-const openOverride = Number(process.env.AGENTBOX_MCP_OPEN_TIMEOUT_MS);
+const openOverride = Number(process.env.CULIBOX_MCP_OPEN_TIMEOUT_MS);
 const openMs = Number.isFinite(openOverride) && openOverride > 0 ? Math.min(openOverride, 10000) : 10000;
 
 const ENTRY_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const MAX_ERR_BODY = 65536;
 
 function usage() {
-  process.stderr.write('usage: agentbox-mcp.js ENTRY\n');
+  process.stderr.write('usage: culibox-mcp.js ENTRY\n');
   process.exit(2);
 }
 
 function fail(msg) {
-  process.stderr.write('agentbox-mcp: ' + msg + '\n');
+  process.stderr.write('culibox-mcp: ' + msg + '\n');
   process.exit(1);
 }
 
@@ -86,7 +86,7 @@ function main() {
     if (ended) return;
     ended = true;
     clearTimeout(openTimer);
-    process.stderr.write('agentbox-mcp: ' + msg + '\n');
+    process.stderr.write('culibox-mcp: ' + msg + '\n');
     process.stdout.write('', () => process.exit(1));
   };
 

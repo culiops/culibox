@@ -658,11 +658,11 @@ func TestSweepKeepsPipeScriptForLiveBox(t *testing.T) {
 		t.Fatalf("the link's target changed: %q %v", b, err)
 	}
 	// Only that exact name is kept: a stray file beside it goes.
-	writeTo(t, filepath.Join(s.Root, testBox, "agentbox-mcp.js.bak"), "x")
+	writeTo(t, filepath.Join(s.Root, testBox, "culibox-mcp.js.bak"), "x")
 	if err := s.Sweep(live); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "agentbox-mcp.js.bak")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "culibox-mcp.js.bak")); !os.IsNotExist(err) {
 		t.Fatalf("a stray file stayed: %v", err)
 	}
 }

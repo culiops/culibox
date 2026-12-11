@@ -386,7 +386,7 @@ func TestPreviewLibraryBearerEqualsResolve(t *testing.T) {
 					t.Fatalf("preview %+v", pv)
 				}
 				srv := r.readLibDoc(t, s.ID)["kb"]
-				if srv["command"] != "node" || !reflect.DeepEqual(srv["args"], []any{bundle.BoxLibraryDir + "/agentbox-mcp.js", "kb"}) {
+				if srv["command"] != "node" || !reflect.DeepEqual(srv["args"], []any{bundle.BoxLibraryDir + "/culibox-mcp.js", "kb"}) {
 					t.Fatalf("the session's kb server is %v", srv)
 				}
 				return

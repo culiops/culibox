@@ -34,7 +34,7 @@ const (
 // name. It holds no secret and no address; the broker forwards for the entry.
 const (
 	// PipeScriptName is the script's file name in each box's Library folder.
-	PipeScriptName = "agentbox-mcp.js"
+	PipeScriptName = "culibox-mcp.js"
 	// PipeCommand runs it; the box image has node.
 	PipeCommand = "node"
 )

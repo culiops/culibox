@@ -25,7 +25,7 @@ import (
 // mcpScriptPath writes the embedded pipe to a temp dir and returns its path.
 func mcpScriptPath(t *testing.T) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "agentbox-mcp.js")
+	p := filepath.Join(t.TempDir(), "culibox-mcp.js")
 	if err := os.WriteFile(p, MCPScript(), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -117,9 +117,9 @@ func TestMCPScriptEmbedded(t *testing.T) {
 	if b := MCPScript(); b[0] == 'X' {
 		t.Fatal("MCPScript returned the embedded slice, not a copy")
 	}
-	disk, err := os.ReadFile("agentbox-mcp.js")
+	disk, err := os.ReadFile("culibox-mcp.js")
 	if err != nil || !bytes.Equal(disk, MCPScript()) {
-		t.Fatalf("embedded script differs from agentbox-mcp.js: %v", err)
+		t.Fatalf("embedded script differs from culibox-mcp.js: %v", err)
 	}
 }
 
@@ -163,10 +163,10 @@ func TestMCPPipeRefusedStatus(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{403, `{"error":"this session did not load that library entry"}`, "agentbox-mcp: this session did not load that library entry\n"},
-		{429, `{"error":"this session has too many open MCP connections"}`, "agentbox-mcp: this session has too many open MCP connections\n"},
-		{403, "plain text refusal\n", "agentbox-mcp: plain text refusal\n"},
-		{500, "", "agentbox-mcp: broker returned HTTP 500\n"},
+		{403, `{"error":"this session did not load that library entry"}`, "culibox-mcp: this session did not load that library entry\n"},
+		{429, `{"error":"this session has too many open MCP connections"}`, "culibox-mcp: this session has too many open MCP connections\n"},
+		{403, "plain text refusal\n", "culibox-mcp: plain text refusal\n"},
+		{500, "", "culibox-mcp: broker returned HTTP 500\n"},
 	} {
 		f := newFakeMCP(t, false, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(tc.status)
@@ -186,7 +186,7 @@ func TestMCPPipeRefusedTextBounded(t *testing.T) {
 		_, _ = io.WriteString(w, strings.Repeat("a", 1<<20))
 	})
 	_, stderr, code := runNode(t, "", "x\n", []string{js, "my-entry"}, f.env()...)
-	if code != 1 || len(stderr) > 70000 || !strings.HasPrefix(stderr, "agentbox-mcp: aaa") {
+	if code != 1 || len(stderr) > 70000 || !strings.HasPrefix(stderr, "culibox-mcp: aaa") {
 		t.Fatalf("code=%d stderr len %d", code, len(stderr))
 	}
 }
@@ -196,7 +196,7 @@ func TestMCPPipeCutAfterHeaders(t *testing.T) {
 	f := newFakeMCP(t, false, func(w http.ResponseWriter, r *http.Request) { cutReply(w) })
 	start := time.Now()
 	out, stderr, code := runNode(t, "", "x\n", []string{js, "my-entry"}, f.env()...)
-	if code != 1 || !strings.Contains(stderr, "agentbox-mcp: connection to CuliBox closed before the reply was complete") {
+	if code != 1 || !strings.Contains(stderr, "culibox-mcp: connection to CuliBox closed before the reply was complete") {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
 	}
 	if d := time.Since(start); d > 2*time.Second {
@@ -251,8 +251,8 @@ func TestMCPPipeNoHeadersTimeout(t *testing.T) {
 	t.Cleanup(func() { close(stop) })
 	start := time.Now()
 	out, stderr, code := runNode(t, "", "x\n", []string{js, "my-entry"},
-		append(f.env(), "AGENTBOX_MCP_OPEN_TIMEOUT_MS=300")...)
-	if code != 1 || out != "" || !strings.HasPrefix(stderr, "agentbox-mcp: ") || !strings.Contains(stderr, "did not answer") {
+		append(f.env(), "CULIBOX_MCP_OPEN_TIMEOUT_MS=300")...)
+	if code != 1 || out != "" || !strings.HasPrefix(stderr, "culibox-mcp: ") || !strings.Contains(stderr, "did not answer") {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
 	}
 	if d := time.Since(start); d > 3*time.Second {
@@ -412,7 +412,7 @@ func TestMCPPipeUsage(t *testing.T) {
 		{js, "ok", "extra"},
 	} {
 		out, stderr, code := runNode(t, "", "", args, f.env()...)
-		if code != 2 || out != "" || !strings.HasPrefix(stderr, "usage: agentbox-mcp.js ") {
+		if code != 2 || out != "" || !strings.HasPrefix(stderr, "usage: culibox-mcp.js ") {
 			t.Fatalf("%q: code=%d out=%q stderr=%q", args, code, out, stderr)
 		}
 	}
@@ -427,7 +427,7 @@ func TestMCPPipeNoBroker(t *testing.T) {
 	js := mcpScriptPath(t)
 	for _, env := range [][]string{nil, {"AGENTBOX_BROKER=unix:///x"}, {"AGENTBOX_BROKER_TOKEN=t"}} {
 		out, stderr, code := runNode(t, "", "", []string{js, "my-entry"}, env...)
-		if code != 1 || out != "" || stderr != "agentbox-mcp: not a CuliBox session with a broker\n" {
+		if code != 1 || out != "" || stderr != "culibox-mcp: not a CuliBox session with a broker\n" {
 			t.Fatalf("%v: code=%d out=%q stderr=%q", env, code, out, stderr)
 		}
 	}
@@ -452,7 +452,7 @@ func TestMCPPipeNoTokenOnStderr(t *testing.T) {
 	// A bad address and a dead socket.
 	for _, ep := range []string{"unix:///nonexistent/b.sock", "http://127.0.0.1:1", "ftp://x", "not a url"} {
 		out, stderr, code := runNode(t, "", "x\n", []string{js, "my-entry"}, "AGENTBOX_BROKER="+ep, "AGENTBOX_BROKER_TOKEN="+secret)
-		if code != 1 || strings.Contains(out+stderr, secret) || !strings.HasPrefix(stderr, "agentbox-mcp: ") {
+		if code != 1 || strings.Contains(out+stderr, secret) || !strings.HasPrefix(stderr, "culibox-mcp: ") {
 			t.Fatalf("%s: code=%d out=%q stderr=%q", ep, code, out, stderr)
 		}
 	}
@@ -500,11 +500,11 @@ func TestMCPPipeAgainstRealRoute(t *testing.T) {
 	}
 
 	_, stderr, code = runNode(t, "", "", []string{js, "other-entry"}, addr, "AGENTBOX_BROKER_TOKEN="+tokA("claude-3"))
-	if code != 1 || !strings.HasPrefix(stderr, "agentbox-mcp: ") || strings.Count(stderr, "\n") != 1 {
+	if code != 1 || !strings.HasPrefix(stderr, "culibox-mcp: ") || strings.Count(stderr, "\n") != 1 {
 		t.Fatalf("unloaded entry: code=%d stderr=%q", code, stderr)
 	}
 	_, stderr, code = runNode(t, "", "", []string{js, mcpEntry}, addr, "AGENTBOX_BROKER_TOKEN=forged")
-	if code != 1 || !strings.HasPrefix(stderr, "agentbox-mcp: ") {
+	if code != 1 || !strings.HasPrefix(stderr, "culibox-mcp: ") {
 		t.Fatalf("forged token: code=%d stderr=%q", code, stderr)
 	}
 }
@@ -586,8 +586,8 @@ func TestMCPPipeRefusalWithBodyHeldOpen(t *testing.T) {
 			t.Cleanup(e.b.CloseMCP)
 
 			stderr, code, exited := runNodeHeldOpen(t, 8*time.Second, []string{js, tc.entry},
-				"AGENTBOX_BROKER="+srv.URL, "AGENTBOX_BROKER_TOKEN="+tc.tok, "AGENTBOX_MCP_OPEN_TIMEOUT_MS=5000")
-			if code != 1 || stderr != "agentbox-mcp: "+tc.want+"\n" {
+				"AGENTBOX_BROKER="+srv.URL, "AGENTBOX_BROKER_TOKEN="+tc.tok, "CULIBOX_MCP_OPEN_TIMEOUT_MS=5000")
+			if code != 1 || stderr != "culibox-mcp: "+tc.want+"\n" {
 				t.Fatalf("code=%d stderr=%q", code, stderr)
 			}
 			mu.Lock()
@@ -650,7 +650,7 @@ func TestMCPPipeDieFlushesStdout(t *testing.T) {
 	}
 	err := cmd.Wait()
 	ee, ok := err.(*exec.ExitError)
-	if !ok || ee.ExitCode() != 1 || errb.String() != "agentbox-mcp: connection to CuliBox closed before the reply was complete\n" {
+	if !ok || ee.ExitCode() != 1 || errb.String() != "culibox-mcp: connection to CuliBox closed before the reply was complete\n" {
 		t.Fatalf("err=%v stderr=%q", err, errb.String())
 	}
 	if string(out) != want.String() {
@@ -686,7 +686,7 @@ func TestMCPPipeStdoutClosed(t *testing.T) {
 	select {
 	case err := <-done:
 		ee, ok := err.(*exec.ExitError)
-		if !ok || ee.ExitCode() != 1 || errb.String() != "agentbox-mcp: stdout closed\n" {
+		if !ok || ee.ExitCode() != 1 || errb.String() != "culibox-mcp: stdout closed\n" {
 			t.Fatalf("err=%v stderr=%q", err, errb.String())
 		}
 	case <-time.After(5 * time.Second):
@@ -696,14 +696,14 @@ func TestMCPPipeStdoutClosed(t *testing.T) {
 }
 
 // http.request throwing at once (here a token that is not a valid header
-// value) ends the pipe with one agentbox-mcp line and exit 1: no stack, and
+// value) ends the pipe with one culibox-mcp line and exit 1: no stack, and
 // never the token.
 func TestMCPPipeRequestThrows(t *testing.T) {
 	js := mcpScriptPath(t)
 	f := newFakeMCP(t, false, echoUpper)
 	env := append(f.env(), "AGENTBOX_BROKER_TOKEN=sess\nsecret-part")
 	out, stderr, code := runNode(t, "", "x\n", []string{js, "my-entry"}, env...)
-	if code != 1 || out != "" || !strings.HasPrefix(stderr, "agentbox-mcp: ") || strings.Count(stderr, "\n") != 1 ||
+	if code != 1 || out != "" || !strings.HasPrefix(stderr, "culibox-mcp: ") || strings.Count(stderr, "\n") != 1 ||
 		strings.Contains(stderr, "secret-part") || strings.Contains(stderr, "    at ") {
 		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
 	}
