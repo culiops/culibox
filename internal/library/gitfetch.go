@@ -955,15 +955,22 @@ func (r *fetchRun) skillName(ctx context.Context, s skillDir, a Address) (string
 // that cannot be read, or has no name, gives none: the folder name is used,
 // and BuildInventory then refuses an unreadable header.
 func headerName(b []byte) (string, bool) {
+	v, err := headerNameOf(b)
+	return v, err == nil && v != ""
+}
+
+// headerNameOf is headerName with frontMatter's error: "" with no error is a
+// header without a name.
+func headerNameOf(b []byte) (string, error) {
 	fields, err := frontMatter(b)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	v := fields["name"]
 	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
 		v = v[1 : len(v)-1]
 	}
-	return v, v != ""
+	return v, nil
 }
 
 // stage writes every kept skill's files into dir/<name>/, as blobs, through an

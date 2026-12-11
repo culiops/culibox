@@ -209,7 +209,9 @@ func frontMatterExtra(b []byte) ([]string, error) {
 //   - a UTF-8 BOM before the first line, and spaces or tabs after either "---"
 //     line, are tolerated;
 //   - one trailing "\r" per line is a CRLF line end; any other "\r" in a header
-//     line (the opening and closing lines included) is unreadable;
+//     line (the opening and closing lines included) is unreadable, and so is
+//     NEL, LS or PS (U+0085, U+2028, U+2029) and a "---" in any line but the
+//     closing one;
 //   - the closing "---" must come within headerMaxLines lines;
 //   - every line between is blank, a "#" comment, indented (a nested value or
 //     a continuation), a "- " item, or a plain key (letters, digits, "_", "-",
@@ -230,6 +232,11 @@ func frontMatter(b []byte) (map[string]string, error) {
 	}
 	return fields, nil
 }
+
+// lineSeparators are NEL, LS and PS: a line break for libyaml-lineage readers
+// (yaml.v3 reads a new key after one), so a header line holding one hides a
+// key from this reader: unreadable.
+const lineSeparators = "\u0085\u2028\u2029"
 
 // headerLine is one line of a SKILL.md header as headerLines classifies it.
 type headerLine struct {
@@ -268,11 +275,16 @@ func headerLines(b []byte) ([]headerLine, error) {
 	keys := false
 	for i := 1; i < len(lines) && i <= headerMaxLines; i++ {
 		l := strings.TrimSuffix(lines[i], "\r")
-		if strings.Contains(l, "\r") {
+		if strings.Contains(l, "\r") || strings.ContainsAny(l, lineSeparators) {
 			return nil, errHeaderUnreadable
 		}
 		if delim(l) {
 			return out, nil
+		}
+		// Claude Code's reader ends the header at the first "---", even
+		// mid-line: one that is not the closing line hides what follows.
+		if strings.Contains(l, "---") {
+			return nil, errHeaderUnreadable
 		}
 		hl := headerLine{text: l}
 		switch {

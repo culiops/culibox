@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -53,9 +54,17 @@ type Changes struct {
 // changes something that can act.
 func (c Changes) Review() bool { return len(c.Items) > 0 }
 
-// anchorRE is a YAML anchor at a node start. One in the name or description
-// would let an alias in a setting change with text.
-var anchorRE = regexp.MustCompile(`(^|[\s\[{,])&\S`)
+// anchorRE is a YAML anchor at a node start (after a flow "{"/"[", ",", or
+// ":" too). One in the name or description would let an alias in a setting
+// change with text.
+var anchorRE = regexp.MustCompile(`(^|[\s\[{,:])&\S`)
+
+// blockScalarRE is a "|" or ">" block scalar header with no indentation
+// digit and no comment.
+var blockScalarRE = regexp.MustCompile(`^[|>][+-]?$`)
+
+// plainIndicators may not start a plain name or description in the subset.
+const plainIndicators = "-?:,[]{}#&*!|>'\"%@`"
 
 // Compare is what changes from one stored version of a skill to another.
 // fromDir and toDir are the versions' files folders; each SKILL.md is read
@@ -86,8 +95,19 @@ func Compare(from, to Inventory, fromDir, toDir string) (Changes, error) {
 	if err != nil {
 		return Changes{}, err
 	}
-	fromName, _ := headerName(fromMD)
-	toName, _ := headerName(toMD)
+	// A BOM decides whether a reader that does not skip it finds a header.
+	bom := []byte("\xef\xbb\xbf")
+	if bytes.HasPrefix(fromMD, bom) != bytes.HasPrefix(toMD, bom) {
+		return Changes{}, errHeaderUnreadable
+	}
+	fromName, err := headerNameOf(fromMD)
+	if err != nil {
+		return Changes{}, err
+	}
+	toName, err := headerNameOf(toMD)
+	if err != nil {
+		return Changes{}, err
+	}
 	if fromName != toName {
 		return Changes{}, errors.New("library: the skill has another name in the newer version")
 	}
@@ -109,7 +129,7 @@ func Compare(from, to Inventory, fromDir, toDir string) (Changes, error) {
 			continue
 		}
 		if key == "allowed-tools" {
-			ch.Value = cutUTF8(strings.TrimSpace(tb.val), changeValueMax)
+			ch.Value = cutUTF8(toolList(tb.val), changeValueMax)
 		}
 		c.Items = append(c.Items, ch)
 		markLines(dropTo, tb.idx)
@@ -229,21 +249,185 @@ func readSkillMD(inv Inventory, dir string) ([]byte, error) {
 	return b, nil
 }
 
-// comparableBlocks is headerBlocks by key, refusing an anchor in the name or
-// the description (errHeaderUnreadable).
+// comparableBlocks is headerBlocks by key, for a header whose text parts are
+// safe to call text: an edit there can neither change a setting nor break
+// (or mend) the YAML, which makes Claude Code read every setting or none.
+// Otherwise errHeaderUnreadable:
+//   - every header line is UTF-8 and YAML-printable, and a blank line holds
+//     no tab;
+//   - the name and the description are each in stableScalar's subset, with
+//     no anchor.
 func comparableBlocks(md []byte) (map[string]headerBlock, error) {
+	lines, err := headerLines(md)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range lines {
+		if !yamlPrintable(l.text) || (l.blank && strings.Contains(l.text, "\t")) {
+			return nil, errHeaderUnreadable
+		}
+	}
 	blocks, err := headerBlocks(md)
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]headerBlock, len(blocks))
 	for _, bl := range blocks {
-		if (bl.key == "name" || bl.key == "description") && anchorRE.MatchString(bl.val) {
+		if (bl.key == "name" || bl.key == "description") && (!stableScalar(bl) || anchorRE.MatchString(bl.val)) {
 			return nil, errHeaderUnreadable
 		}
 		out[bl.key] = bl
 	}
 	return out, nil
+}
+
+// yamlPrintable reports whether s is UTF-8 holding only YAML's printable
+// characters (tab included; line breaks are not in a line).
+func yamlPrintable(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r == '\t', r >= 0x20 && r <= 0x7e, r >= 0xa0 && r <= 0xd7ff,
+			r >= 0xe000 && r <= 0xfffd, r >= 0x10000:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// stableScalar reports whether a name or description block is in a subset
+// every YAML reader parses the same way, with no tab anywhere:
+//   - a one-line plain scalar not starting with a YAML indicator, holding no
+//     ": " or " #" and not ending in ":";
+//   - a one-line quoted scalar, closed, with nothing after it (a
+//     double-quoted one with the escapes \\ \" \n \t \r only);
+//   - a "|" or ">" block (optional "+" or "-") whose content lines are all
+//     indented with spaces, none less than the first.
+//
+// Blank lines (spaces only) may follow a one-line scalar.
+func stableScalar(bl headerBlock) bool {
+	if strings.Contains(bl.text, "\t") {
+		return false
+	}
+	lines := strings.Split(bl.val, "\n")
+	v, rest := strings.Trim(lines[0], " "), lines[1:]
+	if v != "" && (v[0] == '|' || v[0] == '>') {
+		return blockScalarRE.MatchString(v) && stableBlockLines(rest)
+	}
+	for _, l := range rest {
+		if strings.Trim(l, " ") != "" {
+			return false
+		}
+	}
+	switch {
+	case v == "":
+		return false
+	case v[0] == '"':
+		return closedDoubleQuoted(v)
+	case v[0] == '\'':
+		return closedSingleQuoted(v)
+	default:
+		return !strings.ContainsRune(plainIndicators, rune(v[0])) &&
+			!strings.Contains(v, ": ") && !strings.Contains(v, " #") && !strings.HasSuffix(v, ":")
+	}
+}
+
+// stableBlockLines reports whether the lines of a block scalar's content are
+// all space-indented, none less than the first, and no leading blank line
+// holds more spaces than the first content line's indentation.
+func stableBlockLines(lines []string) bool {
+	ind := -1
+	for _, l := range lines {
+		if strings.Trim(l, " ") == "" {
+			continue
+		}
+		n := len(l) - len(strings.TrimLeft(l, " "))
+		if n == 0 || (ind >= 0 && n < ind) {
+			return false
+		}
+		if ind < 0 {
+			ind = n
+		}
+	}
+	for _, l := range lines {
+		if strings.Trim(l, " ") != "" {
+			break
+		}
+		if len(l) > ind {
+			return false
+		}
+	}
+	return true
+}
+
+// closedDoubleQuoted reports whether v is one double-quoted scalar that ends
+// at v's last byte, with only the escapes \\ \" \n \t \r.
+func closedDoubleQuoted(v string) bool {
+	for i := 1; i < len(v); i++ {
+		switch v[i] {
+		case '\\':
+			if i+1 >= len(v) || !strings.ContainsRune(`\"ntr`, rune(v[i+1])) {
+				return false
+			}
+			i++
+		case '"':
+			return i == len(v)-1
+		}
+	}
+	return false
+}
+
+// closedSingleQuoted reports whether v is one single-quoted scalar that ends
+// at v's last byte ("”" is a quote inside).
+func closedSingleQuoted(v string) bool {
+	for i := 1; i < len(v); i++ {
+		if v[i] == '\'' {
+			if i+1 < len(v) && v[i+1] == '\'' {
+				i++
+				continue
+			}
+			return i == len(v)-1
+		}
+	}
+	return false
+}
+
+// toolList is an allowed-tools value as one line for "runs these tools
+// without asking: <list>": a "- " block list or a one-line "[...]" flow list
+// becomes its items joined by ", " (one pair of matching quotes taken off
+// each); any other value is its words joined by single spaces.
+func toolList(val string) string {
+	v := strings.TrimSpace(val)
+	var items []string
+	switch {
+	case strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") && !strings.Contains(v, "\n"):
+		items = strings.Split(v[1:len(v)-1], ",")
+	default:
+		for _, l := range strings.Split(v, "\n") {
+			l = strings.TrimSpace(l)
+			switch {
+			case l == "":
+			case l == "-" || strings.HasPrefix(l, "- "):
+				items = append(items, l[1:])
+			default:
+				return strings.Join(strings.Fields(v), " ")
+			}
+		}
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		it = strings.TrimSpace(it)
+		if len(it) >= 2 && (it[0] == '"' || it[0] == '\'') && it[len(it)-1] == it[0] {
+			it = it[1 : len(it)-1]
+		}
+		if it != "" {
+			out = append(out, it)
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 func markLines(set map[int]bool, idx []int) {

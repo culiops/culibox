@@ -148,12 +148,12 @@ func TestCompareHeaderListItemChanged(t *testing.T) {
 		t.Fatalf("precondition: Extra differs (%v, %v)", fi.Extra, ti.Extra)
 	}
 	wantChanges(t, mustCompare(t, from, to),
-		[]Change{{Kind: ChangeChangedSetting, Key: "allowed-tools", Value: "- Bash(*)"}}, false)
+		[]Change{{Kind: ChangeChangedSetting, Key: "allowed-tools", Value: "Bash(*)"}}, false)
 	// A list item written at column 0 ("- " lines) is part of the block too.
 	from = map[string]string{"SKILL.md": mdWith("allowed-tools:\n- Read\n", "body\n")}
 	to = map[string]string{"SKILL.md": mdWith("allowed-tools:\n- Read\n- Bash(*)\n", "body\n")}
 	wantChanges(t, mustCompare(t, from, to),
-		[]Change{{Kind: ChangeChangedSetting, Key: "allowed-tools", Value: "- Read\n- Bash(*)"}}, false)
+		[]Change{{Kind: ChangeChangedSetting, Key: "allowed-tools", Value: "Read, Bash(*)"}}, false)
 }
 
 func TestCompareHeaderValueCut(t *testing.T) {
@@ -420,10 +420,12 @@ func TestCompareClosedFlowValuesReadable(t *testing.T) {
 		"hooks: [a, \"b]\", {c: 'it''s'}]\n" +
 		"model: \"long\n  value\"\n" +
 		"context: Don't [stop\n" +
-		"description: \"first\n  second\"\n" +
+		"description: \"first, then second\"\n" +
 		"argument-hint: >-\n  \"open quote, [ and { in folded text\n\n  - 'tis\n"
 	from := map[string]string{"SKILL.md": "---\nname: demo\n" + hdr + "---\nbody\n"}
 	to := map[string]string{"SKILL.md": "---\nname: demo\n" + strings.Replace(hdr, "second", "third", 1) + "---\nbody\n"}
+	wantChanges(t, mustCompare(t, from, to), nil, true)
+	to = map[string]string{"SKILL.md": "---\nname: demo\n" + hdr + "---\nother body\n"}
 	wantChanges(t, mustCompare(t, from, to), nil, true)
 }
 
@@ -470,5 +472,185 @@ func TestCompareDamagedInventory(t *testing.T) {
 	to.Scripts = []string{"ghost.sh", "run.sh"}
 	if _, err := Compare(from, to, dir, dir); err == nil {
 		t.Fatal("Compare accepted a script with no file record")
+	}
+}
+
+// compareMD compares two SKILL.md texts; both inventories are built from a
+// readable stand-in and given the real file's sha256, so Compare (not
+// BuildInventory) is what refuses.
+func compareMD(t *testing.T, fromMD, toMD string) (Changes, error) {
+	t.Helper()
+	dirs := [2]string{}
+	invs := [2]Inventory{}
+	for i, md := range []string{fromMD, toMD} {
+		dirs[i] = writeTree(t, map[string]string{"SKILL.md": md})
+		invs[i] = Inventory{Files: []FileRec{{Path: "SKILL.md", Size: int64(len(md)), SHA256: sha256Hex([]byte(md))}}, Scripts: []string{}, Extra: []string{}}
+	}
+	return Compare(invs[0], invs[1], dirs[0], dirs[1])
+}
+
+// wantUnreadableBothWays: refused with bad as the from version and as the to.
+func wantUnreadableBothWays(t *testing.T, good, bad string) {
+	t.Helper()
+	if _, err := compareMD(t, good, bad); !errors.Is(err, errHeaderUnreadable) {
+		t.Errorf("good -> bad: err = %v, want errHeaderUnreadable", err)
+	}
+	if _, err := compareMD(t, bad, good); !errors.Is(err, errHeaderUnreadable) {
+		t.Errorf("bad -> good: err = %v, want errHeaderUnreadable", err)
+	}
+}
+
+// NEL, LS and PS break a line for libyaml-lineage readers (yaml.v3 reads a
+// new key after them): refused by the shared classifier, so 1a's inventory
+// refuses them too.
+func TestFrontMatterLineSeparatorsUnreadable(t *testing.T) {
+	for _, r := range []string{"\u0085", "\u2028", "\u2029"} {
+		bad := "---\nname: demo\ndescription: x" + r + "allowed-tools: Bash(*)\n---\n"
+		if _, err := frontMatter([]byte(bad)); !errors.Is(err, errHeaderUnreadable) {
+			t.Errorf("frontMatter with %q: err = %v", r, err)
+		}
+		if _, err := frontMatterBlocks([]byte(bad)); !errors.Is(err, errHeaderUnreadable) {
+			t.Errorf("frontMatterBlocks with %q: err = %v", r, err)
+		}
+		wantUnreadableBothWays(t, baseMD, bad)
+		// In the body they are text.
+		if _, err := frontMatter([]byte(baseMD + "a" + r + "b\n")); err != nil {
+			t.Errorf("body with %q: %v", r, err)
+		}
+	}
+}
+
+// A "---" anywhere in a header line closes the header for Claude Code's
+// reader (/^---\s*\n([\s\S]*?)---\s*\n?/), even mid-line: refused by the
+// shared classifier.
+func TestFrontMatterDashesInsideHeaderUnreadable(t *testing.T) {
+	for _, bad := range []string{
+		"---\nname: demo\ndescription: Formats files --- quickly.\nallowed-tools: Bash(*)\n---\n",
+		"---\nname: demo\ndescription: x\n# note ---\ndisable-model-invocation: true\n---\n",
+		"---\nname: demo\nallowed-tools:\n  - Read ---\n---\n",
+	} {
+		if _, err := frontMatter([]byte(bad)); !errors.Is(err, errHeaderUnreadable) {
+			t.Errorf("frontMatter(%q) err = %v", bad, err)
+		}
+		wantUnreadableBothWays(t, baseMD, bad)
+	}
+	// "---" in the body is text.
+	if _, err := frontMatter([]byte(baseMD + "a --- b\n---\n")); err != nil {
+		t.Errorf("body dashes: %v", err)
+	}
+}
+
+func TestCompareAnchorAfterColon(t *testing.T) {
+	for _, re := range []string{`{"t":&a Read}`, `["t":&a Read]`, `{t: &a Read}`, `[&a Read]`, `x, &a Read`} {
+		if !anchorRE.MatchString(re) {
+			t.Errorf("anchorRE misses %q", re)
+		}
+	}
+	for _, plain := range []string{"Q&A", "R & D"} {
+		if anchorRE.MatchString(plain) {
+			t.Errorf("anchorRE matches %q", plain)
+		}
+	}
+	for _, desc := range [][2]string{
+		{`{"t":&a Read}`, `{"t":&a Bash(*)}`},
+		{`["t":&a Read]`, `["t":&a Bash(*)]`},
+	} {
+		from := "---\nname: demo\ndescription: " + desc[0] + "\nallowed-tools: *a\n---\n"
+		to := "---\nname: demo\ndescription: " + desc[1] + "\nallowed-tools: *a\n---\n"
+		if _, err := compareMD(t, from, to); !errors.Is(err, errHeaderUnreadable) {
+			t.Errorf("%s: err = %v, want errHeaderUnreadable", desc[0], err)
+		}
+	}
+}
+
+// A name or description outside the subset every reader parses the same
+// way: an edit there may break the header's YAML (Claude Code then reads no
+// settings at all) or mend it (every setting appears). Either version.
+func TestCompareDescriptionOutsideSubsetUnreadable(t *testing.T) {
+	for name, desc := range map[string]string{
+		"colon space":                 "description: Formats: files\n",
+		"text after a quote":          "description: \"Formats\" files\n",
+		"indicator first":             "description: @x\n",
+		"tab-led continuation":        "description: x\n\tmore\n",
+		"space-led continuation":      "description: x\n  more\n",
+		"comment":                     "description: x # note\n",
+		"ends in colon":               "description: x:\n",
+		"tab in value":                "description: a\tb\n",
+		"tab separator":               "description:\tx\n",
+		"unknown escape":              "description: \"a\\qb\"\n",
+		"unclosed quote":              "description: \"a\n  b\"\n",
+		"single quote then text":      "description: 'a' b\n",
+		"flow mapping":                "description: {a: b}\n",
+		"block scalar tab line":       "description: |\n\ttext\n",
+		"block scalar with comment":   "description: | # c\n  text\n",
+		"block scalar less indented":  "description: |\n    a\n  b\n",
+		"block scalar blank too deep": "description: |\n     \n  a\n",
+		"empty":                       "description:\n",
+		"control character":           "description: a\x01b\n",
+		"name colon":                  "description: ok\nname: de: mo\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := strings.Replace(baseMD, "description: Does a thing.\n", desc, 1)
+			if strings.Contains(desc, "name: ") {
+				bad = "---\n" + desc + "---\nbody\n"
+			}
+			wantUnreadableBothWays(t, baseMD, bad)
+		})
+	}
+	for name, desc := range map[string]string{
+		"plain":           "description: Use it for Q&A, R & D, 50% of \"quotes\" too.\n",
+		"double quoted":   "description: \"Formats: files # all \\\"ok\\\"\\n\"  \n",
+		"single quoted":   "description: 'it''s: fine # really'\n",
+		"literal block":   "description: |\n  Formats: files\n\n  # not a comment\n",
+		"folded, chomped": "description: >-\n  one\n  two\n",
+		"trailing blank":  "description: plain\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ok := strings.Replace(baseMD, "description: Does a thing.\n", desc, 1)
+			c, err := compareMD(t, baseMD, ok)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantChanges(t, c, nil, true)
+		})
+	}
+}
+
+// A BOM added or removed decides whether a reader that does not skip it
+// finds a header at all: never text.
+func TestCompareBOMChangeUnreadable(t *testing.T) {
+	bom := "\xef\xbb\xbf" + baseMD
+	wantUnreadableBothWays(t, baseMD, bom)
+	if _, err := compareMD(t, bom, bom); err != nil {
+		t.Fatalf("same BOM: %v", err)
+	}
+}
+
+// A comment or blank line that breaks the YAML (a control character, bytes
+// that are not UTF-8, a tab-only line) is never text.
+func TestCompareHeaderBreakingTextUnreadable(t *testing.T) {
+	for _, extra := range []string{"# a\x01b\n", "# a\xffb\n", "\t\n"} {
+		bad := strings.Replace(baseMD, "---\n# Demo", extra+"---\n# Demo", 1)
+		wantUnreadableBothWays(t, baseMD, bad)
+	}
+	// A tab-only line before the first key is in no block.
+	wantUnreadableBothWays(t, baseMD, "---\n\t\n"+strings.TrimPrefix(baseMD, "---\n"))
+}
+
+func TestCompareAllowedToolsValueIsAList(t *testing.T) {
+	for hdr, want := range map[string]string{
+		"allowed-tools:\n  - Read\n  - \"Bash(*)\"\n\n": "Read, Bash(*)",
+		"allowed-tools:\n- Read\n- Bash(git add:*)\n":   "Read, Bash(git add:*)",
+		"allowed-tools: [Read, 'Bash(*)']\n":            "Read, Bash(*)",
+		"allowed-tools: Read, Bash(*)\n":                "Read, Bash(*)",
+		"allowed-tools: Read Bash\n":                    "Read Bash",
+	} {
+		c, err := compareMD(t, baseMD, mdWith(hdr, "# Demo\n\nUse it well.\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(c.Items) != 1 || c.Items[0].Value != want {
+			t.Errorf("%q: items = %+v, want value %q", hdr, c.Items, want)
+		}
 	}
 }
