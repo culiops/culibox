@@ -19,7 +19,7 @@ bumped. npm comes from its own pin (below).
 | abduco | 0.6 | tool | github.com/martanne/abduco release tarball | sha256, pinned; built from source in a separate stage, only the binary is copied |
 | aws (AWS CLI v2) | 2.40.3 | tool | awscli.amazonaws.com | sha256 per arch, pinned |
 | terraform | 1.17.2 | tool | releases.hashicorp.com | sha256 per arch, pinned, taken from HashiCorp's signed SHA256SUMS |
-| go | 1.26.11 | tool | go.dev/dl | sha256 per arch, pinned |
+| go | 1.26.12 | tool | go.dev/dl | sha256 per arch, pinned |
 | npm (replaces the base image's) | 11.21.2 | tool | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here; its dependencies are bundled in the package, nothing else resolves |
 | @playwright/mcp (with Debian chromium) | 0.0.83 | MCP server | npm registry | version pin only: npm checks the registry's integrity, no hash is pinned here, and its dependencies resolve at build time |
 | kubectl | 1.37.2 | tool | dl.k8s.io | sha256 per arch, pinned |
