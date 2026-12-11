@@ -467,12 +467,28 @@ func (r *fetchRun) hasCommit(ctx context.Context, c string) (bool, error) {
 
 // isAncestor reports whether commit a is in b's history (or is b), both full
 // commit ids, by the parents fetched so far.
+//
+// A newer git ends merge-base with status 128 ("Could not read <id>") when a
+// walk meets a commit whose parent is not in the repository and is not a
+// shallow boundary, which is what an unreferenced copy of a commit that the
+// remote sent looks like; an older git says "no" (status 1). Both mean a is
+// not in b's history. So a status 128 is asked again by listing b's history
+// alone (every commit there has its parents, or is a shallow boundary) and
+// looking for a in it. A status 128 that the listing does not clear (a bad
+// id, a broken repository) stays the error it was.
 func (r *fetchRun) isAncestor(ctx context.Context, a, b string) (bool, error) {
 	_, err := r.run(ctx, "merge-base", "--is-ancestor", a, b)
 	if exitOne(err) {
 		return false, nil
 	}
-	return err == nil, err
+	if exitCode(err) != 128 {
+		return err == nil, err
+	}
+	out, lerr := r.run(ctx, "rev-list", b)
+	if lerr != nil {
+		return false, err
+	}
+	return slices.Contains(strings.Fields(string(out)), a), nil
 }
 
 // isShallow reports whether the fetch's repository still lacks some of the
@@ -493,9 +509,15 @@ func (r *fetchRun) isShallow(ctx context.Context) (bool, error) {
 
 // exitOne reports git ending with status 1 (git's "no" for rev-parse --verify
 // --quiet and merge-base --is-ancestor).
-func exitOne(err error) bool {
+func exitOne(err error) bool { return exitCode(err) == 1 }
+
+// exitCode is the exit status of a git that ran and failed, else -1.
+func exitCode(err error) int {
 	var ee *exec.ExitError
-	return errors.As(err, &ee) && ee.ExitCode() == 1
+	if errors.As(err, &ee) {
+		return ee.ExitCode()
+	}
+	return -1
 }
 
 // chooseEntrySkill is the skill of one entry in the fetched tree: the folder

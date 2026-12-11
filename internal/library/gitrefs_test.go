@@ -720,6 +720,59 @@ func TestVersionUnreferencedPinIsNotThere(t *testing.T) {
 	}
 }
 
+// merge128Git is plantAfterFetch with every merge-base ending in status 128,
+// as a newer git ends it ("Could not read <id>") on a commit whose parent is
+// not in the repository, so the test does not depend on the git it runs on.
+type merge128Git struct{ plantAfterFetch }
+
+func (g merge128Git) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	if subcommand(args) == "merge-base" {
+		err := exec.Command("sh", "-c", "echo 'error: Could not read x' >&2; exit 128").Run()
+		return nil, fmt.Errorf("git merge-base: %w", err)
+	}
+	return g.plantAfterFetch.Run(ctx, dir, env, args...)
+}
+
+// The same unreferenced pin, on a git whose merge-base ends with status 128
+// when it meets the planted commit's missing parent: still ErrNotAncestor,
+// not a git error that the next check would only try again (#433).
+func TestVersionUnreferencedPinIsNotThereWhenMergeBaseCannotRead(t *testing.T) {
+	fx, ids := branchFixture(t, 30, nil)
+	raw, err := exec.Command("git", "-C", fx.dir, "cat-file", "commit", ids[4]).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.git("update-ref", "refs/heads/main", ids[3])
+	head := fx.chain("main", 26, "rewritten", nil)[25]
+	f := newFetcher(t, fx)
+	planted := false
+	f.Git, f.testAnyGit = merge128Git{plantAfterFetch{ExecGit: execGit(t), t: t, obj: raw, planted: &planted}}, true
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[19], ids[4]), wantA); !errors.Is(err, ErrNotAncestor) {
+		t.Fatalf("err = %v, want ErrNotAncestor", err)
+	}
+	if !planted {
+		t.Fatal("the pinned commit was never planted")
+	}
+}
+
+// The status 128 of merge-base is also cleared the other way: a commit that
+// is in the head's history stays an ancestor (rev-list lists nothing), so the
+// offer of a real update is not refused for a git that ends merge-base so.
+func TestVersionAncestorWhenMergeBaseEndsWith128(t *testing.T) {
+	fx, ids := branchFixture(t, 30, nil)
+	f := newFetcher(t, fx)
+	f.Git, f.testAnyGit = merge128Git{plantAfterFetch{ExecGit: execGit(t), t: t, planted: new(bool)}}, true
+	// The plant happens after the first fetch: an empty object would fail, so mark it done.
+	*f.Git.(merge128Git).planted = true
+	found, err := f.Version(context.Background(), plainAddr, branchWant(ids[29], ids[20], ids[4]), wantA)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if found.Commit != ids[20] {
+		t.Errorf("Commit = %s", found.Commit)
+	}
+}
+
 // An offer older than the pin, with the pin still in the head's history,
 // gets one verdict whether the walk reads the whole history (50 commits)
 // or proves early that nothing newer is missing (400 commits): ErrOfferGone.
