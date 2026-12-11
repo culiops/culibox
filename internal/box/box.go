@@ -887,6 +887,13 @@ type BoxKey struct {
 	// so conversations follow the profile across boxes of other scopes.
 	// "" mounts no folder.
 	Profile string
+	// Library identifies the session's Library grants: the entries whose server
+	// needs a token, which the session reaches through the broker with the
+	// broker token in its env ("" = none). It is part of the identity, so a box
+	// whose sessions hold such a token is shared only by sessions with the same
+	// grants (and the same binding): another session in the box could read the
+	// token from /proc. It is not a binding: it does not fence the box's egress.
+	Library string
 }
 
 // CloneMounts is the clone-mode part of a BoxKey. Hash identifies the clone spec
@@ -910,7 +917,8 @@ type CloneMounts struct {
 // share, and an unbound session's name is unchanged from before bindings.
 // A clone-mode spec hash goes after those, so a non-clone name is unchanged too,
 // and a context_paths hash goes after that for the same reason. An imports-off
-// key adds "\x00noimports" last, only when set, so every other name is unchanged.
+// key adds "\x00noimports", and a key with Library grants their hash last, each
+// only when set, so every other name is unchanged.
 func (m *Manager) boxName(cwd string, k BoxKey) (string, error) {
 	abs, err := resolvePath(cwd)
 	if err != nil {
@@ -949,6 +957,9 @@ func (m *Manager) nameFor(abs string, k BoxKey) string {
 	}
 	if k.NoImports {
 		key += "\x00noimports"
+	}
+	if k.Library != "" {
+		key += "\x00library:" + k.Library
 	}
 	sum := sha256.Sum256([]byte(key))
 	return namePrefix + hex.EncodeToString(sum[:6])

@@ -2,6 +2,8 @@ package box
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -281,5 +283,85 @@ func TestBoxWhoseBrokerMountCannotBeReadIsNeitherReusedNorRemoved(t *testing.T) 
 				t.Fatal("an idle box refused for this must keep its idle timer")
 			}
 		})
+	}
+}
+
+// A key with Library grants names a box of its own, apart from the plain box
+// and from a binding's, and a pre-existing name is unchanged. It is not a
+// binding: without egress control the box still starts.
+func TestBoxNameLibrary(t *testing.T) {
+	m, _ := newTestManagerWithFake(t)
+	dir := t.TempDir()
+	name := func(k BoxKey) string {
+		t.Helper()
+		n, err := m.BoxName(dir, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	plain, lib, lib2 := name(BoxKey{}), name(BoxKey{Library: "g1"}), name(BoxKey{Library: "g2"})
+	bound, boundLib := name(BoxKey{Binding: "g1"}), name(BoxKey{Binding: "h1", Library: "g1"})
+	all := map[string]bool{plain: true, lib: true, lib2: true, bound: true, boundLib: true, name(BoxKey{Binding: "h1"}): true}
+	if len(all) != 6 {
+		t.Fatalf("names collide: plain %s lib %s lib2 %s bound %s bound+lib %s", plain, lib, lib2, bound, boundLib)
+	}
+	if lib != name(BoxKey{Library: "g1"}) {
+		t.Fatal("the same grants name another box")
+	}
+	real, _ := filepath.EvalSymlinks(dir)
+	sum := sha256.Sum256([]byte("TEST\x00" + real))
+	if want := namePrefix + hex.EncodeToString(sum[:6]); plain != want {
+		t.Fatalf("BoxKey{} name %s, pre-change formula gives %s", plain, want)
+	}
+	key := BoxKey{Library: "g1", Expect: lib}
+	if _, _, got, err := m.Wrap(context.Background(), dir, "s", key, []string{"bash"}, nil, []Mount{optionalBrokerMount(t, m, lib)}); err != nil || got != lib {
+		t.Fatalf("Wrap = %s, %v: a Library key is not fenced like a binding", got, err)
+	}
+}
+
+func optionalBrokerMount(t *testing.T, m *Manager, name string) Mount {
+	t.Helper()
+	mt := ownBrokerMount(t, m, name)
+	mt.Optional = true
+	return mt
+}
+
+// The reviewer's sequence on one workspace: a session without grants, one with
+// (the broker socket, optional), one without again. Each lands in its own box,
+// every box keeps the mounts it was made with, and nothing is recreated, live
+// or idle.
+func TestLibraryGrantsBoxNeverFlaps(t *testing.T) {
+	m, f := newTestManagerWithFake(t)
+	dir := t.TempDir()
+	plainKey, grantsKey := BoxKey{}, BoxKey{Library: "g1"}
+	plain, err := m.BoxName(dir, plainKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants, err := m.BoxName(dir, grantsKey)
+	if err != nil || grants == plain {
+		t.Fatalf("grants box %s, plain %s, %v", grants, plain, err)
+	}
+	plainKey.Expect, grantsKey.Expect = plain, grants
+	sock := optionalBrokerMount(t, m, grants)
+	wrap := func(id string, k BoxKey, ms []Mount, want string) {
+		t.Helper()
+		if _, _, got, err := m.Wrap(context.Background(), dir, id, k, []string{"bash"}, nil, ms); err != nil || got != want {
+			t.Fatalf("%s: Wrap = %s, %v; want %s", id, got, err, want)
+		}
+	}
+	for round := range 2 {
+		wrap("plain-1", plainKey, nil, plain)
+		wrap("bearer-1", grantsKey, []Mount{sock}, grants)
+		wrap("plain-2", plainKey, nil, plain)
+		if f.runs() != 2 || f.stops() != 0 {
+			t.Fatalf("round %d: runs=%d stops=%d, want the two boxes made once and never recreated", round, f.runs(), f.stops())
+		}
+		// Idle the boxes for the next round: an idle box is recreated on any
+		// mount difference, so this is where a flap would show.
+		m.ReleaseBox(plain)
+		m.ReleaseBox(grants)
+		m.ReleaseBox(plain)
 	}
 }

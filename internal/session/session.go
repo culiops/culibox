@@ -3238,6 +3238,12 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		if len(ctxPaths) > 0 {
 			key.Context = config.ContextHash(ctxPaths)
 		}
+		// A session with Library grants holds a broker token for them: its box
+		// is shared only with sessions of the same grants (box.BoxKey.Library).
+		// Bindings, the egress mode and the credential note are unchanged.
+		if lib != nil {
+			key.Library = libraryKey(lib.grants)
+		}
 		var bm []box.Mount
 		var benv, penv []string
 		var plannedBox string // the box this spawn's broker socket and Library folder are prepared for
