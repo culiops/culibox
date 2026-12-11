@@ -794,6 +794,15 @@ func vmFolderParts(r rawRow) []Part {
 // sessions: a, b". The count reads "1 session" or "1 sessions" (rows written
 // before the singular was fixed).
 func vmAppliedParts(r rawRow) []Part {
+	// A stopped box VM that was given a folder of CuliBox's own at its start
+	// ("added <names> to the stopped box VM at its start; no sessions ended").
+	if rest, ok := strings.CutPrefix(r.e, "added "); ok {
+		names, ok := strings.CutSuffix(rest, " to the stopped box VM at its start; no sessions ended")
+		if !ok || names == "" {
+			return nil
+		}
+		return []Part{txt("CuliBox added its own folder "), ident(names), txt(" to the box VM at its start; no sessions ended")}
+	}
 	head, names, hasNames := strings.Cut(r.e, ": ")
 	num, noun, ok := strings.Cut(strings.TrimPrefix(head, "ended "), " ")
 	n, err := strconv.Atoi(num)

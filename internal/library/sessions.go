@@ -57,7 +57,7 @@ type Sessions struct {
 }
 
 // ErrNotShared means the box VM does not share the Library sessions folder yet.
-var ErrNotShared = errors.New("the box VM does not share the Library folder yet; run `culibox box setup` (it restarts the box VM) to apply it")
+var ErrNotShared = errors.New("the box VM does not share the Library folder yet; press Apply in Settings › VM folders (or run `culibox box share apply`); it restarts the box VM")
 
 // SpawnHooks is the Library as a boxed spawn uses it (session.LibraryHooks):
 // the store's entries and version folders, and the per-session folders.

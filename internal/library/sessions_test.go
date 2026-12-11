@@ -152,7 +152,7 @@ func TestSessionsBoxMountNeedsTheFolderSharedWithTheVM(t *testing.T) {
 	if !errors.Is(err, ErrNotShared) {
 		t.Fatalf("not shared: err = %v, want ErrNotShared", err)
 	}
-	if !strings.Contains(err.Error(), "culibox box setup") {
+	if !strings.Contains(err.Error(), "press Apply in Settings") {
 		t.Errorf("the refusal does not say how to fix it: %v", err)
 	}
 	if !reflect.DeepEqual(asked, []string{root}) {

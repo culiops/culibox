@@ -239,6 +239,8 @@ Library skills and MCP settings each session's box reads). Nothing else in the d
 visible to the VM, so the config file, credentials and the VM's own
 `colima.yaml` are out of reach.
 
+A box VM set up by an older CuliBox lacks `library-sessions`. If that VM is stopped when CuliBox next starts it, and your own folder list has no pending change and the VM has no other drift, CuliBox adds the folder to the VM's list at that start and writes a line to its log; otherwise Settings › VM folders offers the Apply.
+
 The list is kept in `vm-shares.json` in the data folder, written only by
 CuliBox (it is not a `config.json` key; see [Configuration](CONFIG.md#vm-folders)).
 On the first run CuliBox builds it from what your profiles already use: their

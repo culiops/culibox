@@ -37,6 +37,13 @@ type demoVMControl struct {
 	dataDrift bool
 }
 
+func (d *demoVMControl) DataPendingFolders() []string {
+	if d.DataPending() {
+		return []string{"library-sessions"}
+	}
+	return nil
+}
+
 func (d *demoVMControl) DataPending() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()

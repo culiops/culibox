@@ -199,3 +199,102 @@ func TestEnsureRunningSkipsWhileAnotherApplyHoldsTheLock(t *testing.T) {
 		t.Fatalf("mounts at the start = %v, want the unchanged six", r.atStart)
 	}
 }
+
+// A hand edit outside the mounts block is invisible to the drift check (it reads
+// only mounts) but not to the stamp: the file no longer hashes to it, so the
+// start leaves the file alone rather than overwrite the edit.
+func TestEnsureRunningLeavesAHandEditedFileAlone(t *testing.T) {
+	edits := map[string]func(string) string{
+		"a changed cpu line": func(y string) string { return strings.Replace(y, "cpu: 4", "cpu: 9", 1) },
+		"an added key":       func(y string) string { return strings.Replace(y, "mounts:", "dns:\n  - 1.1.1.1\nmounts:", 1) },
+	}
+	for name, edit := range edits {
+		t.Run(name, func(t *testing.T) {
+			v, _ := olderFourVM(t, newShares)
+			b, _ := os.ReadFile(v.Config().YAMLPath())
+			edited := edit(string(b))
+			if edited == string(b) {
+				t.Fatal("the edit changed nothing")
+			}
+			if err := os.WriteFile(v.Config().YAMLPath(), []byte(edited), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			v.SetDataMountsHook(func([]Mount) error { t.Error("hook ran over a hand-edited file"); return nil })
+			if _, err := v.EnsureRunning(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if after, _ := os.ReadFile(v.Config().YAMLPath()); string(after) != edited {
+				t.Errorf("the hand-edited file was overwritten:\n%s", after)
+			}
+		})
+	}
+}
+
+// No audit hook, no write: a start without a way to record the change leaves the list.
+func TestEnsureRunningWithoutAHookWritesNothing(t *testing.T) {
+	v, r := olderFourVM(t, newShares)
+	before, _ := os.ReadFile(v.Config().YAMLPath())
+	if _, err := v.EnsureRunning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(v.Config().YAMLPath())
+	if !bytes.Equal(before, after) || len(r.atStart) != 6 {
+		t.Fatalf("written without a hook: %v", r.atStart)
+	}
+}
+
+// flipRunner reports the VM stopped on the first `colima status` and running on
+// the second: the VM came up between the look at it and the apply lock.
+type flipRunner struct {
+	*fakeRunner
+	n int
+}
+
+func (f *flipRunner) Run(ctx context.Context, env []string, bin string, args ...string) (string, error) {
+	if args[0] == "status" {
+		f.n++
+		if f.n == 2 {
+			f.running.Store(true)
+		}
+	}
+	return f.fakeRunner.Run(ctx, env, bin, args...)
+}
+
+func TestEnsureRunningDoesNothingWhenTheVMCameUpUnderTheLock(t *testing.T) {
+	v, r := olderFourVM(t, newShares)
+	v.r = &flipRunner{fakeRunner: r.fakeRunner}
+	before, _ := os.ReadFile(v.Config().YAMLPath())
+	v.SetDataMountsHook(func([]Mount) error { t.Error("hook ran for a VM that is running"); return nil })
+	if _, err := v.EnsureRunning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(v.Config().YAMLPath()); !bytes.Equal(before, after) {
+		t.Fatal("the list of a VM that came up was rewritten")
+	}
+}
+
+// If the stamp cannot be written after the file was, the old file is put back
+// (a new file under the old stamp would read as a hand edit).
+func TestEnsureRunningRestoresTheFileWhenTheStampCannotBeWritten(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only folder stops nobody as root")
+	}
+	v, _ := olderFourVM(t, newShares)
+	c := v.Config()
+	before, _ := os.ReadFile(c.YAMLPath())
+	home := c.ColimaHome() // holds the stamp; the yaml is in its profile folder
+	logs := captureBoxvmLog(t)
+	v.SetDataMountsHook(func([]Mount) error { return os.Chmod(home, 0o500) })
+	t.Cleanup(func() { os.Chmod(home, 0o700) })
+	if _, err := v.EnsureRunning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(home, 0o700)
+	after, _ := os.ReadFile(c.YAMLPath())
+	if !bytes.Equal(before, after) {
+		t.Fatalf("the old colima.yaml was not put back:\n%s", after)
+	}
+	if strings.Contains(logs.String(), "added its own folder") || !strings.Contains(logs.String(), "not adding") {
+		t.Errorf("the log claims a success that did not happen: %q", logs.String())
+	}
+}

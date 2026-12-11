@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -393,16 +394,23 @@ func (c *layerVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
 // DataPending is true when the VM's written folder list lacks a data folder
 // this build shares (a VM set up by an older build): the user's own list can
 // match what the VM has and an apply is still owed.
-func (c *layerVMControl) DataPending() bool {
+func (c *layerVMControl) DataPending() bool { return len(c.DataPendingFolders()) > 0 }
+
+// DataPendingFolders names those folders (the last element of each missing data mount).
+func (c *layerVMControl) DataPendingFolders() []string {
 	vm := c.l.vm
 	if !vm.SetUp() {
-		return false
+		return nil
 	}
 	ms, err := vm.AppliedMounts()
 	if err != nil {
-		return false
+		return nil
 	}
-	return len(boxvm.MissingDataMounts(vm.Config(), ms)) > 0
+	var out []string
+	for _, m := range boxvm.MissingDataMounts(vm.Config(), ms) {
+		out = append(out, filepath.Base(m.Location))
+	}
+	return out
 }
 
 // vmRunningTTL and vmRunningTimeout bound VMRunning: it runs on every meta

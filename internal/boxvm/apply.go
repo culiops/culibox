@@ -547,12 +547,20 @@ func (v *VM) SetDataMountsHook(f func(missing []Mount) error) {
 // files as an apply. It does something only when the VM's applied list differs
 // from the list CuliBox would write by missing data mounts and nothing else: any
 // user edit pending (a share added, removed or at another mode), any other drift
-// (size, extra CA, provision script), a whole-home VM, an apply running
-// elsewhere, or a list that cannot be read leaves everything as it is, and
-// Settings keeps its Apply. The caller holds the VM lock and has seen the VM
-// stopped. It never fails the start: a problem is logged and the VM starts with
-// the list it had.
-func (v *VM) addMissingDataMounts() {
+// (size, extra CA, provision script), a hand edit of the file outside its mounts
+// (the file no longer hashes to its stamp), a whole-home VM, an apply running
+// elsewhere, a VM that turns out to be running, or a list that cannot be read
+// leaves everything as it is, and Settings keeps its Apply. Without a hook
+// (the caller's audit row) it does nothing either: no write without a record.
+// The caller holds the VM lock and has seen the VM stopped. It never fails the
+// start: a problem is logged and the VM starts with the list it had.
+func (v *VM) addMissingDataMounts(ctx context.Context) {
+	v.flagMu.Lock()
+	hook := v.dataHook
+	v.flagMu.Unlock()
+	if hook == nil {
+		return
+	}
 	cfg := v.Config()
 	applied, err := v.AppliedMounts()
 	if err != nil {
@@ -565,14 +573,27 @@ func (v *VM) addMissingDataMounts() {
 	if kind, err := v.DriftKind(); err != nil || kind != DriftMountsOnly {
 		return
 	}
+	// DriftKind sees only the mounts block: a hand edit anywhere else (cpu:, an
+	// added key) would be overwritten by the rewrite below. The file must still
+	// be exactly what its stamp says CuliBox wrote.
+	old, err := os.ReadFile(cfg.YAMLPath())
+	if err != nil {
+		return
+	}
+	stamp, err := os.ReadFile(cfg.StampPath())
+	if err != nil || yamlHash(old) != strings.TrimSpace(string(stamp)) {
+		return
+	}
+	// Compared without case folding: a spelling that only differs by case is
+	// left for the user's apply, never rewritten here.
 	want := cfg.Mounts()
 	for _, a := range applied {
-		if !hasMount(want, a, cfg.Fold) {
+		if !hasMount(want, a, false) {
 			return // the user's list differs: Settings offers that apply
 		}
 	}
 	for _, w := range want {
-		if !hasMount(applied, w, cfg.Fold) && !hasMount(missing, w, cfg.Fold) {
+		if !hasMount(applied, w, false) && !hasMount(missing, w, false) {
 			return
 		}
 	}
@@ -584,6 +605,10 @@ func (v *VM) addMissingDataMounts() {
 		return
 	}
 	defer unlock()
+	// The lock was taken after the look at the VM: look again.
+	if st, err := v.Status(ctx); err != nil || st.Running {
+		return
+	}
 	y, err := cfg.YAML()
 	if err == nil {
 		err = checkMountsDisjoint(want, cfg.Fold)
@@ -591,17 +616,20 @@ func (v *VM) addMissingDataMounts() {
 	if err == nil {
 		err = EnsureDataMountDirs(cfg.Root)
 	}
-	v.flagMu.Lock()
-	hook := v.dataHook
-	v.flagMu.Unlock()
-	if err == nil && hook != nil {
+	if err == nil {
 		err = hook(missing)
 	}
 	if err == nil {
 		err = writeOwnerOnly(cfg.YAMLPath(), y)
 	}
 	if err == nil {
-		err = writeOwnerOnly(cfg.StampPath(), []byte(yamlHash(y)+"\n"))
+		if serr := writeOwnerOnly(cfg.StampPath(), []byte(yamlHash(y)+"\n")); serr != nil {
+			// The new file with the old stamp would read as a hand edit: put back what was there.
+			err = serr
+			if rerr := writeOwnerOnly(cfg.YAMLPath(), old); rerr != nil {
+				err = fmt.Errorf("%w (and the previous colima.yaml could not be put back: %v)", serr, rerr)
+			}
+		}
 	}
 	if err != nil {
 		log.Printf("box VM: not adding the new CuliBox folder before the start: %v", err)

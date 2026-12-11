@@ -359,7 +359,7 @@ func (v *VM) EnsureRunning(ctx context.Context) (started bool, err error) {
 	}
 	// The VM is stopped, so no box or session runs in it: the one moment a data
 	// folder CuliBox shares can be added without the user pressing Apply.
-	v.addMissingDataMounts()
+	v.addMissingDataMounts(ctx)
 	cfg := v.Config()
 	args, err := cfg.startArgsKeepingDisk()
 	if err != nil {

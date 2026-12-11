@@ -69,6 +69,13 @@ type fakeVMControl struct {
 	dataDrift bool // the VM lacks a data folder of CuliBox's own
 }
 
+func (f *fakeVMControl) DataPendingFolders() []string {
+	if f.DataPending() {
+		return []string{"library-sessions"}
+	}
+	return nil
+}
+
 func (f *fakeVMControl) DataPending() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -217,9 +224,19 @@ func TestShareListNamesTheNewDataFolder(t *testing.T) {
 		t.Fatalf("view: %+v %v", v, err)
 	}
 	var out strings.Builder
-	if rc := printShares(&out, s, v, false); rc != 0 || !strings.Contains(out.String(), "CuliBox shares a new folder (library-sessions): run culibox box share apply.\n") ||
-		!strings.Contains(out.String(), "changes not applied yet: run culibox box share apply") {
+	if rc := printShares(&out, s, v, false); rc != 0 || !strings.Contains(out.String(), "CuliBox shares a new folder (library-sessions): run `culibox box share apply`\n") ||
+		strings.Contains(out.String(), "changes not applied yet") || strings.Count(out.String(), "box share apply") != 1 {
 		t.Fatalf("list = %d:\n%s", rc, out.String())
+	}
+	// With a list change as well: still one line, naming both.
+	if _, _, err := s.Add(f.sub(t, "x"), "rw", false, "web"); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = s.View()
+	out.Reset()
+	printShares(&out, s, v, false)
+	if !strings.Contains(out.String(), "changes not applied yet, and CuliBox shares a new folder (library-sessions): run `culibox box share apply`\n") || strings.Count(out.String(), "box share apply") != 1 {
+		t.Fatalf("list with a change = %s", out.String())
 	}
 	f.ctl.dataDrift = false
 	v, _ = s.View()

@@ -43,6 +43,8 @@ type VMFoldersView struct {
 	// shares (it was set up by an older build). State is then "pending" even
 	// when the user's list has no change: one apply (a VM restart) adds it.
 	DataPending bool `json:"data_pending"`
+	// DataPendingFolders names those folders (for the terminal; not sent to the page).
+	DataPendingFolders []string `json:"-"`
 }
 
 // VMApplyStep names are "stop", "start" and "check"; states are "waiting",

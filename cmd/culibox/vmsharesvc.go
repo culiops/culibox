@@ -50,7 +50,11 @@ type vmControl interface {
 
 // dataPender is a vmControl that knows whether the VM still lacks one of the
 // data folders CuliBox itself shares (layerVMControl; a fake has none).
-type dataPender interface{ DataPending() bool }
+type dataPender interface {
+	DataPending() bool
+	// DataPendingFolders names the data folders the VM lacks.
+	DataPendingFolders() []string
+}
 
 // vmShareSvc owns the folder list (vm-shares.json) and the apply job. The
 // daemon and a `box share` CLI each run one over the same file, so every view,
@@ -606,7 +610,7 @@ func (s *vmShareSvc) View() (web.VMFoldersView, error) {
 		// A data folder CuliBox shares that the VM does not have yet is an apply
 		// the user's own list does not show.
 		if dp, ok := s.ctl.(dataPender); ok && dp.DataPending() {
-			v.DataPending = true
+			v.DataPending, v.DataPendingFolders = true, dp.DataPendingFolders()
 		}
 		if v.Added+v.Removed+v.Switched > 0 || v.DataPending {
 			v.State = "pending"
