@@ -18,12 +18,13 @@ import (
 )
 
 type resolveCandResp struct {
-	Path     string `json:"path"`
-	Rel      string `json:"rel"`
-	Worktree string `json:"worktree"`
-	Mtime    int64  `json:"mtime"`
-	Match    string `json:"match"`
-	Same     int    `json:"same"`
+	Path     string    `json:"path"`
+	Rel      string    `json:"rel"`
+	Worktree string    `json:"worktree"`
+	Mtime    int64     `json:"mtime"`
+	Match    string    `json:"match"`
+	Same     int       `json:"same"`
+	Differ   []altCand `json:"differ"`
 }
 
 type resolveResultResp struct {
@@ -1012,5 +1013,481 @@ func TestCheckoutsForNotARepo(t *testing.T) {
 	}
 	if _, ok := s.checkoutsFor(p, filepath.Join(h, "nope")); ok {
 		t.Fatal("a missing base must be refused")
+	}
+}
+
+// --- Step 4: other checkouts ---
+
+// activeRepo makes a main checkout at top with n linked worktrees wt1..wtn, wt1 the most active (git's registry
+// HEAD for wtI is I minutes old), returning their dirs in that order.
+func activeRepo(t *testing.T, top string, n int) []string {
+	t.Helper()
+	names := make([]string, n)
+	for i := range names {
+		names[i] = "wt" + strconv.Itoa(i+1)
+	}
+	wts := altRepo(t, top, names...)
+	now := time.Now()
+	for i, name := range names {
+		head := filepath.Join(top, ".git", "worktrees", name, "HEAD")
+		mustWrite(t, head, "ref: refs/heads/"+name+"\n")
+		setMtime(t, head, now.Add(-time.Duration(i+1)*time.Minute))
+	}
+	return wts
+}
+
+// resolveDetail resolves one token from base in detail mode and returns its result and the raw body.
+func resolveDetail(t *testing.T, s *Server, base, tok string) (resolveResultResp, string) {
+	t.Helper()
+	raw := resolveOK(t, s, resolveBody{Base: base, Tokens: []string{tok}, Detail: true})
+	var out resolveResp
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || len(out.Results) != 1 {
+		t.Fatalf("body = %s (%v)", raw, err)
+	}
+	return out.Results[0], raw
+}
+
+func TestResolveElsewhereOnlyOnMiss(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "wt1")
+	f := filepath.Join(repo, "deep", "x.md")
+	mustWrite(t, f)
+	mustWrite(t, filepath.Join(wts[0], "deep", "x.md"))
+	for tok, match := range map[string]string{"x.md": "name", "deep/x.md": "exact"} {
+		r := resolveOne(t, s, repo, tok)
+		if c := wantOne(t, r, f, match); r.Elsewhere || c.Worktree != "" {
+			t.Fatalf("%s: %+v", tok, r)
+		}
+	}
+}
+
+func TestResolveElsewhereExactInAllCheckouts(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := activeRepo(t, repo, 12)
+	f := filepath.Join(wts[11], "docs", "x.md")
+	mustWrite(t, f)
+	mustMkdirAll(t, filepath.Join(repo, "docs"))
+	// From the top (top/t), and from docs/ (top/prefix/t).
+	for _, c := range []struct{ base, tok string }{{repo, "docs/x.md"}, {filepath.Join(repo, "docs"), "x.md"}} {
+		r := resolveOne(t, s, c.base, c.tok)
+		got := wantOne(t, r, f, "exact")
+		if !r.Elsewhere || got.Worktree != "wt12" || got.Rel != "docs/x.md" {
+			t.Fatalf("%s from %s: %+v", c.tok, c.base, r)
+		}
+	}
+}
+
+func TestResolveElsewhereNameOnlyIn8MostActive(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := activeRepo(t, repo, 12)
+	mustWrite(t, filepath.Join(wts[11], "deep", "n.md"))
+	mustWrite(t, filepath.Join(wts[8], "deep", "n9.md"))
+	far := filepath.Join(wts[7], "deep", "er", "m.md")
+	mustWrite(t, far)
+	// The main checkout is not active at all (no index, no HEAD): from a worktree it ranks last, after wt12.
+	mustWrite(t, filepath.Join(repo, "deep", "main.md"))
+	for _, tok := range []string{"n.md", "n9.md"} {
+		if r := resolveOne(t, s, repo, tok); len(r.Candidates) != 0 {
+			t.Fatalf("%s outside the 8 most active: %+v", tok, r)
+		}
+	}
+	// An exact path is still found in the least active.
+	if r := resolveOne(t, s, repo, "deep/n.md"); len(r.Candidates) != 1 || r.Candidates[0].Worktree != "wt12" {
+		t.Fatalf("deep/n.md: %+v", r)
+	}
+	if r := resolveOne(t, s, wts[0], "main.md"); len(r.Candidates) != 0 {
+		t.Fatalf("main.md from wt1, main ranked last: %+v", r)
+	}
+	for tok, match := range map[string]string{"m.md": "name", "er/m.md": "suffix"} {
+		r := resolveOne(t, s, repo, tok)
+		got := wantOne(t, r, far, match)
+		if !r.Elsewhere || got.Worktree != "wt8" || got.Rel != "deep/er/m.md" {
+			t.Fatalf("%s: %+v", tok, r)
+		}
+	}
+}
+
+// The main checkout ranks among the others by its own activity (the newest of <common>/index and HEAD, Lstat'ed,
+// regular files only): a busy main checkout is searched by name from a worktree.
+func TestCheckoutsForRanksMainByActivity(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := activeRepo(t, repo, 12)
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := func() []string {
+		s.wtLists = worktreeLists{}
+		cs, ok := s.checkoutsFor(p, wts[0])
+		if !ok {
+			t.Fatal("checkoutsFor")
+		}
+		var got []string
+		for _, o := range cs.others {
+			got = append(got, filepath.Base(o.dir))
+		}
+		return got
+	}
+	if got := order(); len(got) != 12 || got[0] != "wt2" || got[11] != "repo" {
+		t.Fatalf("idle main: %v", got)
+	}
+	head := filepath.Join(repo, ".git", "HEAD")
+	mustWrite(t, head, "ref: refs/heads/main\n")
+	setMtime(t, head, time.Now().Add(-150*time.Second)) // between wt2 (2 min) and wt3 (3 min)
+	if got := order(); got[0] != "wt2" || got[1] != "repo" || got[2] != "wt3" {
+		t.Fatalf("main HEAD 2.5 min old: %v", got)
+	}
+	// A link named index counts as nothing, however new its target.
+	tgt := filepath.Join(h, "fresh")
+	mustWrite(t, tgt)
+	mustSymlink(t, tgt, filepath.Join(repo, ".git", "index"))
+	if got := order(); got[1] != "repo" {
+		t.Fatalf("a linked index moved main: %v", got)
+	}
+	mustWrite(t, filepath.Join(repo, "deep", "main.md"))
+	r := resolveOne(t, s, wts[0], "main.md")
+	if c := wantOne(t, r, filepath.Join(repo, "deep", "main.md"), "name"); !r.Elsewhere || c.Worktree != "" {
+		t.Fatalf("busy main by name: %+v", r)
+	}
+}
+
+// --- Detail mode ---
+
+func TestResolveDetailMergesIdenticalCopies(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "wt1", "wt2", "wt3")
+	now := time.Now().Truncate(time.Second)
+	for i, wt := range wts {
+		f := filepath.Join(wt, "deep", "s.md")
+		mustWrite(t, f, "same text\n")
+		setMtime(t, f, now.Add(time.Duration(i)*time.Second))
+	}
+	r, _ := resolveDetail(t, s, repo, "s.md")
+	if len(r.Candidates) != 1 || !r.Elsewhere || r.More {
+		t.Fatalf("detail: %+v", r)
+	}
+	if c := r.Candidates[0]; c.Path != filepath.Join(wts[2], "deep", "s.md") || c.Same != 2 || c.Worktree != "wt3" || c.Mtime != now.Add(2*time.Second).Unix() {
+		t.Fatalf("kept %+v, want wt3's with same 2", c)
+	}
+	// A hover never compares: three candidates, same 0.
+	r = resolveOne(t, s, repo, "s.md")
+	if len(r.Candidates) != 3 || r.Candidates[0].Same != 0 {
+		t.Fatalf("hover: %+v", r)
+	}
+}
+
+func TestResolveDetailKeepsDifferentCopies(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "wt1", "wt2", "wt3")
+	mustWrite(t, filepath.Join(wts[0], "deep", "s.md"), "one\n")
+	mustWrite(t, filepath.Join(wts[1], "deep", "s.md"), "two\n")
+	// The same bytes at another repository-relative path are another file.
+	mustWrite(t, filepath.Join(wts[2], "other", "s.md"), "one\n")
+	r, _ := resolveDetail(t, s, repo, "s.md")
+	if len(r.Candidates) != 3 {
+		t.Fatalf("two versions and another path: %+v", r)
+	}
+	for _, c := range r.Candidates {
+		if c.Same != 0 {
+			t.Fatalf("merged: %+v", r)
+		}
+	}
+}
+
+func TestResolveDetailLargeFilesBySizeAndMtime(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "wt1", "wt2")
+	at := time.Now().Add(-time.Hour)
+	var fs []string
+	for i, wt := range wts {
+		f := filepath.Join(wt, "big", "blob.bin")
+		// Over the 2 MiB text limit, equal sizes, different bytes: only size and mtime are compared.
+		mustWrite(t, f, strings.Repeat(strconv.Itoa(i), maxTextBytes+1))
+		setMtime(t, f, at)
+		fs = append(fs, f)
+	}
+	if r, _ := resolveDetail(t, s, repo, "blob.bin"); len(r.Candidates) != 1 || r.Candidates[0].Same != 1 {
+		t.Fatalf("equal size and mtime: %+v", r)
+	}
+	setMtime(t, fs[1], at.Add(time.Second))
+	if r, _ := resolveDetail(t, s, repo, "blob.bin"); len(r.Candidates) != 2 {
+		t.Fatalf("another mtime: %+v", r)
+	}
+	// At the limit the bytes decide, whatever the mtimes.
+	for i, f := range fs {
+		mustWrite(t, f, strings.Repeat(strconv.Itoa(i), maxTextBytes))
+		setMtime(t, f, at)
+	}
+	if r, _ := resolveDetail(t, s, repo, "blob.bin"); len(r.Candidates) != 2 {
+		t.Fatalf("2 MiB, different bytes: %+v", r)
+	}
+}
+
+// differFixture: C0 (the main checkout) holds docs/x.md at t; wt1 a different copy at t+1, wt2 an identical copy at
+// t+2, wt3 a different copy at t-1.
+func differFixture(t *testing.T) (s *Server, h, repo string, wts []string, at time.Time) {
+	t.Helper()
+	s, h, _ = hostGitServer(t)
+	repo = filepath.Join(h, "repo")
+	wts = altRepo(t, repo, "wt1", "wt2", "wt3")
+	at = time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, c := range []struct {
+		dir, text string
+		d         time.Duration
+	}{{repo, "v0\n", 0}, {wts[0], "v1\n", time.Second}, {wts[1], "v0\n", 2 * time.Second}, {wts[2], "v3\n", -time.Second}} {
+		f := filepath.Join(c.dir, "docs", "x.md")
+		mustWrite(t, f, c.text)
+		setMtime(t, f, at.Add(c.d))
+	}
+	return s, h, repo, wts, at
+}
+
+func TestResolveDifferNewerDifferentOnly(t *testing.T) {
+	s, _, repo, wts, at := differFixture(t)
+	r, _ := resolveDetail(t, s, repo, "docs/x.md")
+	c := wantOne(t, r, filepath.Join(repo, "docs", "x.md"), "exact")
+	want := altCand{Path: filepath.Join(wts[0], "docs", "x.md"), Worktree: "wt1", Mtime: at.Add(time.Second).Unix()}
+	if r.Elsewhere || len(c.Differ) != 1 || c.Differ[0] != want {
+		t.Fatalf("differ = %+v, want [%+v]", c.Differ, want)
+	}
+	// From wt3 (the oldest copy) every other copy is newer and different, the main checkout's offered as "",
+	// newest first.
+	setMtime(t, filepath.Join(repo, "docs", "x.md"), at.Add(5*time.Second))
+	r, _ = resolveDetail(t, s, wts[2], "x.md")
+	c = wantOne(t, r, filepath.Join(wts[2], "docs", "x.md"), "name")
+	if len(c.Differ) != 3 || c.Differ[0].Worktree != "" || c.Differ[0].Mtime != at.Add(5*time.Second).Unix() || c.Differ[1].Worktree != "wt2" || c.Differ[2].Worktree != "wt1" {
+		t.Fatalf("from wt3: %+v", c.Differ)
+	}
+}
+
+// A newer copy that cannot be read as a regular file through the policy is never offered, and never blocks.
+func TestResolveDifferSkipsUnreadable(t *testing.T) {
+	s, h, repo, _, at := differFixture(t)
+	wt4 := altRepo(t, repo, "wt4")[0]
+	mustMkdirAll(t, filepath.Join(wt4, "docs"))
+	fifo := filepath.Join(wt4, "docs", "x.md")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Skip(err)
+	}
+	setMtime(t, fifo, at.Add(time.Hour))
+	wt5 := altRepo(t, repo, "wt5")[0]
+	mustWrite(t, filepath.Join(h, "outside.md"), "v9\n")
+	mustMkdirAll(t, filepath.Join(wt5, "docs"))
+	mustSymlink(t, filepath.Join(h, "outside.md"), filepath.Join(wt5, "docs", "x.md"))
+	done := make(chan resolveResultResp, 1)
+	go func() {
+		r, _ := resolveDetail(t, s, repo, "docs/x.md")
+		done <- r
+	}()
+	select {
+	case r := <-done:
+		if len(r.Candidates) != 1 || len(r.Candidates[0].Differ) != 1 || r.Candidates[0].Differ[0].Worktree != "wt1" {
+			t.Fatalf("differ = %+v", r)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked on a FIFO")
+	}
+}
+
+func TestResolveNoDifferOnHover(t *testing.T) {
+	s, _, repo, _, _ := differFixture(t)
+	raw := resolveOK(t, s, resolveBody{Base: repo, Tokens: []string{"docs/x.md", "x.md"}})
+	if strings.Contains(raw, "differ") || strings.Count(raw, `"path"`) != 2 {
+		t.Fatalf("hover: %s", raw)
+	}
+	// Detail mode with nothing to offer omits the key too.
+	s, _, repo, _, at := differFixture(t)
+	setMtime(t, filepath.Join(repo, "docs", "x.md"), at.Add(time.Hour))
+	if _, raw := resolveDetail(t, s, repo, "docs/x.md"); strings.Contains(raw, "differ") {
+		t.Fatalf("detail, newest in C0: %s", raw)
+	}
+}
+
+func TestSameFileRefusals(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := p.resolve(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, c := filepath.Join(h, "a.txt"), filepath.Join(h, "b.txt"), filepath.Join(h, "c.txt")
+	mustWrite(t, a, "x\n")
+	mustWrite(t, b, "x\n")
+	mustWrite(t, c, "y\n")
+	if !sameFile(p, req, a, b) || sameFile(p, req, a, c) {
+		t.Fatal("plain files")
+	}
+	out, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(out, "a.txt"), "x\n")
+	mustSymlink(t, a, filepath.Join(h, "link.txt"))
+	fifo := filepath.Join(h, "fifo.txt")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Skip(err)
+	}
+	seen := recordEval(t)
+	for _, other := range []string{filepath.Join(out, "a.txt"), filepath.Join(h, "link.txt"), fifo, filepath.Join(h, "nope.txt"), h} {
+		done := make(chan bool, 1)
+		go func() { done <- sameFile(p, req, a, other) || sameFile(p, req, other, a) }()
+		select {
+		case got := <-done:
+			if got {
+				t.Errorf("sameFile(%s) = true", other)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("blocked on %s", other)
+		}
+	}
+	noneUnder(t, "sameFile", *seen, out)
+}
+
+// --- Step 4 and detail mode: refusals ---
+
+// A registry entry whose checkout lies outside the policy is judged by its text and dropped: nothing there is
+// stat'ed, offered as elsewhere, or listed as a different version.
+func TestResolveElsewhereRegistryOutsidePolicy(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	altRepo(t, repo)
+	out, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gd := filepath.Join(repo, ".git", "worktrees", "far")
+	mustMkdirAll(t, gd)
+	wt := filepath.Join(out, "far")
+	mustWrite(t, filepath.Join(wt, ".git"), "gitdir: "+gd+"\n")
+	mustWrite(t, filepath.Join(gd, "gitdir"), filepath.Join(wt, ".git")+"\n")
+	mustWrite(t, filepath.Join(gd, "HEAD"), "ref: refs/heads/far\n")
+	mustWrite(t, filepath.Join(wt, "f.txt"), "far\n")
+	mustWrite(t, filepath.Join(wt, "deep", "g.txt"), "far\n")
+	mustWrite(t, filepath.Join(wt, "c0.txt"), "newer and different\n")
+	c0 := filepath.Join(repo, "c0.txt")
+	mustWrite(t, c0, "old\n")
+	setMtime(t, c0, time.Now().Add(-time.Hour))
+	mustMkdirAll(t, filepath.Join(h, "empty"))
+	seen := recordEval(t)
+	toks := []string{"f.txt", "g.txt", "deep/g.txt"}
+	sameBodyAsMissing(t, s, "hover", resolveBody{Base: repo, Tokens: toks}, resolveBody{Base: filepath.Join(h, "empty"), Tokens: toks})
+	sameBodyAsMissing(t, s, "detail", resolveBody{Base: repo, Tokens: toks, Detail: true}, resolveBody{Base: filepath.Join(h, "empty"), Tokens: toks, Detail: true})
+	r, _ := resolveDetail(t, s, repo, "c0.txt")
+	if c := wantOne(t, r, c0, "exact"); len(c.Differ) != 0 {
+		t.Fatalf("differ from outside: %+v", c.Differ)
+	}
+	noneUnder(t, "resolve", *seen, out)
+}
+
+// Mirrors TestAltSymlinkedWorktreeEntrySkipped: a registered checkout reached through a link is no other checkout.
+func TestResolveSymlinkedWorktreeSkipped(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	altRepo(t, repo)
+	real := filepath.Join(h, "elsewhere")
+	gd := filepath.Join(repo, ".git", "worktrees", "l")
+	mustMkdirAll(t, gd)
+	link := filepath.Join(repo, ".claude", "worktrees", "l")
+	mustWrite(t, filepath.Join(real, ".git"), "gitdir: "+gd+"\n")
+	mustWrite(t, filepath.Join(gd, "gitdir"), filepath.Join(link, ".git")+"\n")
+	mustWrite(t, filepath.Join(real, "f.txt"), "l\n")
+	mustWrite(t, filepath.Join(real, "deep", "g.txt"), "l\n")
+	mustWrite(t, filepath.Join(real, "c0.txt"), "newer and different\n")
+	c0 := filepath.Join(repo, "c0.txt")
+	mustWrite(t, c0, "old\n")
+	setMtime(t, c0, time.Now().Add(-time.Hour))
+	mustMkdirAll(t, filepath.Join(repo, ".claude", "worktrees"))
+	mustSymlink(t, real, link)
+	mustMkdirAll(t, filepath.Join(h, "empty"))
+	toks := []string{"f.txt", "g.txt", "deep/g.txt"}
+	sameBodyAsMissing(t, s, "linked worktree", resolveBody{Base: repo, Tokens: toks, Detail: true}, resolveBody{Base: filepath.Join(h, "empty"), Tokens: toks, Detail: true})
+	r, _ := resolveDetail(t, s, repo, "c0.txt")
+	if c := wantOne(t, r, c0, "exact"); len(c.Differ) != 0 {
+		t.Fatalf("differ through a link: %+v", c.Differ)
+	}
+}
+
+// Step 4 counts against the request's budget: an other checkout's cold index is not built when less than a build's
+// budget is left; the answer says it was cut. With the time for it, the same miss builds them.
+func TestResolveElsewhereSkipsColdIndexNearDeadline(t *testing.T) {
+	s, h, _ := newNameTestServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "wt1")
+	mustWrite(t, filepath.Join(repo, "d", "a.md"))
+	f := filepath.Join(wts[0], "deep", "w.md")
+	mustWrite(t, f)
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := s.checkoutsFor(p, repo)
+	if !ok {
+		t.Fatal("checkoutsFor")
+	}
+	s.nameSnapshot(cs.top, false) // C0 warm and fresh
+	walks := countNameWalks(t, nil)
+	res, trunc := s.resolveTokens(p, cs, []string{"w.md"}, false, time.Now().Add(500*time.Millisecond))
+	if walks.Load() != 0 || !trunc || len(res[0].Candidates) != 0 {
+		t.Fatalf("near the deadline: walks %d, truncated %v, %+v", walks.Load(), trunc, res)
+	}
+	res, trunc = s.resolveTokens(p, cs, []string{"w.md"}, false, time.Now().Add(resolveBudget))
+	if walks.Load() != 1 || trunc || len(res[0].Candidates) != 1 || res[0].Candidates[0].Path != f || !res[0].Elsewhere {
+		t.Fatalf("with time: walks %d, truncated %v, %+v", walks.Load(), trunc, res)
+	}
+}
+
+// A C0 search cut for time may have missed C0's own copy, so step 4 does not answer in its place.
+func TestResolveElsewhereNotAfterCutC0Search(t *testing.T) {
+	s, h, clk := newNameTestServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "wt1")
+	mustWrite(t, filepath.Join(repo, "d", "a.md"))
+	mustWrite(t, filepath.Join(wts[0], "deep", "late.md"))
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := s.checkoutsFor(p, repo)
+	if !ok {
+		t.Fatal("checkoutsFor")
+	}
+	s.nameSnapshot(cs.top, false)
+	s.nameSnapshot(wts[0], false)
+	mustWrite(t, filepath.Join(repo, "deep", "late.md")) // after C0's index was built
+	clk.advance(3 * time.Second)                         // a miss would now rebuild C0's index
+	res, trunc := s.resolveTokens(p, cs, []string{"late.md"}, false, time.Now().Add(500*time.Millisecond))
+	if !trunc || len(res[0].Candidates) != 0 || res[0].Elsewhere {
+		t.Fatalf("truncated %v, %+v", trunc, res)
+	}
+}
+
+// A copy that cannot be compared (here C0's own file is gone by then) is neither the same nor offered as different.
+func TestDifferSkipsWhatItCannotCompare(t *testing.T) {
+	s, _, repo, _, _ := differFixture(t)
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := s.checkoutsFor(p, repo)
+	if !ok {
+		t.Fatal("checkoutsFor")
+	}
+	res, _ := s.resolveTokens(p, cs, []string{"docs/x.md"}, false, time.Now().Add(resolveBudget))
+	c := res[0].Candidates[0]
+	if err := os.Remove(c.Path); err != nil {
+		t.Fatal(err)
+	}
+	if got, trunc := differFor(p, cs, c, time.Now().Add(resolveBudget)); got != nil || trunc {
+		t.Fatalf("differ = %+v, truncated %v", got, trunc)
 	}
 }

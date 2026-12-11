@@ -87,23 +87,36 @@ func (s *Server) altCandidates(base, rel string) ([]altCandidate, bool) {
 // file. The file is opened through its os.Root with O_NONBLOCK and judged on the
 // opened descriptor, so a FIFO swapped in by a box neither blocks nor passes.
 func (p fsPolicy) altFile(req fsTarget, cand string) (int64, bool) {
-	if !linkFreePath(cand) {
+	f, fi, ok := p.openServed(req, cand)
+	if !ok {
 		return 0, false
+	}
+	f.Close()
+	return fi.ModTime().Unix(), true
+}
+
+// openServed opens cand for reading as altFile judges it: no component of it is
+// a link, the fs policy serves it in the same tree as req, it is opened through
+// its os.Root with O_NONBLOCK, and the opened descriptor is a regular file. The
+// caller closes f.
+func (p fsPolicy) openServed(req fsTarget, cand string) (f *os.File, fi os.FileInfo, ok bool) {
+	if !linkFreePath(cand) {
+		return nil, nil, false
 	}
 	t, err := p.resolve(cand)
 	if err != nil || t.Strict != req.Strict || (req.Strict && t.Root != req.Root) {
-		return 0, false
+		return nil, nil, false
 	}
-	f, err := openFsTarget(t, 0)
+	f, err = openFsTarget(t, 0)
 	if err != nil {
-		return 0, false
+		return nil, nil, false
 	}
-	defer f.Close()
-	fi, err := f.Stat()
+	fi, err = f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return 0, false
+		f.Close()
+		return nil, nil, false
 	}
-	return fi.ModTime().Unix(), true
+	return f, fi, true
 }
 
 // servesByPath reports, from the path's text alone (no filesystem access), whether dir could be served in req's own tree:

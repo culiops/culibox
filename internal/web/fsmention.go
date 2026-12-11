@@ -1,10 +1,14 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,6 +38,12 @@ const (
 	// resolveBudget is how long a request may take before the remaining tokens are
 	// answered empty with truncated set.
 	resolveBudget = 1500 * time.Millisecond
+	// maxElsewhereIndexes is how many other checkouts, the most recently active,
+	// step 4 searches by suffix or name (an exact path is tried in all of them):
+	// it bounds the indexes one miss can build on a clone with many worktrees.
+	maxElsewhereIndexes = 8
+	// maxDiffer is the most different versions listed for one file.
+	maxDiffer = 20
 )
 
 // worktreeListTTL is how long checkoutsFor reuses a repository's list of linked
@@ -51,8 +61,9 @@ var worktreesByActivity = gitrepo.WorktreesByActivity
 // checkoutRef is one checkout of base's repository other than base's own.
 type checkoutRef struct {
 	dir, name string
-	// active is the worktree's last activity (gitrepo.WorktreesByActivity); zero
-	// for the main checkout, which is not measured.
+	// active is the checkout's last activity: the newest mtime of the regular
+	// files index and HEAD in its git dir (gitrepo.WorktreesByActivity for a
+	// linked worktree, checkoutActivity for the main checkout); zero when neither is one.
 	active time.Time
 }
 
@@ -68,9 +79,16 @@ type checkoutSet struct {
 	// prefix is base relative to top ("." at the top).
 	prefix string
 	repo   bool
-	// others is the main checkout first (when C0 is not it), then the live linked
-	// worktrees most active first, without C0, each in req's own tree.
+	// others is the main checkout (when C0 is not it) and the live linked
+	// worktrees, most active first, without C0, each in req's own tree. The main
+	// checkout goes before the worktrees exactly as active as it.
 	others []checkoutRef
+}
+
+// in is the set for searching the other checkout o: o as C0, with cs's request,
+// base prefix and repository.
+func (cs checkoutSet) in(o checkoutRef) checkoutSet {
+	return checkoutSet{req: cs.req, top: o.dir, name: o.name, prefix: cs.prefix, repo: true}
 }
 
 // checkoutsFor judges base and finds its checkouts. It makes every judgment
@@ -110,9 +128,10 @@ func (s *Server) checkoutsFor(p fsPolicy, base string) (checkoutSet, bool) {
 		return plain, true
 	}
 	cs := checkoutSet{req: req, top: repo.Top, prefix: prefix, repo: true}
+	var main *checkoutRef
 	if repo.Top != root {
 		cs.name = filepath.Base(repo.Top)
-		cs.others = append(cs.others, checkoutRef{dir: root})
+		main = &checkoutRef{dir: root, active: checkoutActivity(repo.Common)}
 	}
 	for _, wt := range s.worktreeList(p, req, repo.Common) {
 		// A worktree's dir comes from a text file the repository's owner writes: a checkout reached through any
@@ -124,7 +143,26 @@ func (s *Server) checkoutsFor(p fsPolicy, base string) (checkoutSet, bool) {
 		}
 		cs.others = append(cs.others, checkoutRef{dir: wt.Dir, name: filepath.Base(wt.Dir), active: wt.Active})
 	}
+	if main != nil {
+		// The list is already most active first: the main checkout goes before the first one no more active than it.
+		i := sort.Search(len(cs.others), func(i int) bool { return !cs.others[i].active.After(main.active) })
+		cs.others = slices.Insert(cs.others, i, *main)
+	}
 	return cs, true
+}
+
+// checkoutActivity is the main checkout's last activity, by the rule
+// gitrepo.WorktreesByActivity applies to a linked worktree: the newest mtime of
+// the regular files <common>/index and <common>/HEAD, each Lstat'ed, so a link
+// planted there cannot make the checkout look busy. common passed inGitTree.
+func checkoutActivity(common string) time.Time {
+	var newest time.Time
+	for _, n := range []string{"index", "HEAD"} {
+		if fi, err := lstatFS(filepath.Join(common, n)); err == nil && fi.Mode().IsRegular() && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+		}
+	}
+	return newest
 }
 
 // worktreeListKey: servesByPath answers differently for a boxed request (its
@@ -276,9 +314,14 @@ func resolveToken(raw string) (string, bool) {
 
 // resolveTokens answers each token in cs's own checkout, in order: an exact path
 // (base/t, then top/t), else a suffix (t has a "/") or a bare name in C0's name
-// index; the first step that confirms a file ends the search. Past deadline the
-// remaining tokens get no candidates and truncated is set, as it is when C0's
-// index was cut.
+// index, else (step 4) the other checkouts, whose answers are elsewhere; the
+// first step that confirms a file ends the search. Past deadline the remaining
+// tokens get no candidates and truncated is set, as it is when an index used
+// was cut.
+//
+// detail (a click, never a hover) adds the work that reads file contents: step
+// 4's identical copies are merged (same counts them), and each C0 candidate
+// lists the different, newer versions in the other checkouts (differ).
 func (s *Server) resolveTokens(p fsPolicy, cs checkoutSet, tokens []string, detail bool, deadline time.Time) ([]resolveResult, bool) {
 	out := emptyResults(tokens)
 	truncated := false
@@ -293,26 +336,46 @@ func (s *Server) resolveTokens(p fsPolicy, cs checkoutSet, tokens []string, deta
 			continue
 		}
 		cands := s.resolveExact(p, cs, t)
+		var trunc, skipped bool
 		if len(cands) == 0 {
-			var trunc bool
-			cands, trunc = s.resolveIndexed(p, cs, t, &snap, deadline)
+			cands, trunc, skipped = s.resolveIndexed(p, cs, t, &snap, deadline)
 			truncated = truncated || trunc
 		}
+		// Step 4 only when C0 was searched to the end: a C0 search cut for time may
+		// have missed C0's own copy, which must win over every other.
+		elsewhere := false
+		if len(cands) == 0 && !skipped && len(cs.others) > 0 {
+			cands, trunc = s.resolveElsewhere(p, cs, t, deadline)
+			truncated = truncated || trunc
+			elsewhere = len(cands) > 0
+		}
 		sortResolveCands(cands)
+		if detail && elsewhere {
+			cands, trunc = mergeSame(p, cs.req, cands, deadline)
+			truncated = truncated || trunc
+		}
 		// more counts only confirmed files: hits the caller may not see must not
 		// make a refused name answer differently from a missing one.
 		if len(cands) > maxResolveCands {
 			cands, out[i].More = cands[:maxResolveCands], true
 		}
+		if detail && !elsewhere {
+			for j := range cands {
+				cands[j].Differ, trunc = differFor(p, cs, cands[j], deadline)
+				truncated = truncated || trunc
+			}
+		}
 		if cands != nil {
 			out[i].Candidates = cands
 		}
+		out[i].Elsewhere = elsewhere
 	}
 	return out, truncated
 }
 
-// resolveExact is step 1: base/t, then top/t when that is another path. A stat
-// and an open each, no index, so a file named by its path resolves at once.
+// resolveExact is step 1: base/t, then top/t when that is another path (step 4
+// asks it for each other checkout). A few Lstats and an open each, no index, so
+// a file named by its path resolves at once.
 func (s *Server) resolveExact(p fsPolicy, cs checkoutSet, t string) []resolveCand {
 	var out []resolveCand
 	seen := ""
@@ -322,6 +385,9 @@ func (s *Server) resolveExact(p fsPolicy, cs checkoutSet, t string) []resolveCan
 			continue
 		}
 		seen = cand
+		if !presentBelow(cs.top, cand) {
+			continue
+		}
 		if c, ok := s.confirmCand(p, cs, cand, "exact"); ok {
 			out = append(out, c)
 		}
@@ -329,20 +395,38 @@ func (s *Server) resolveExact(p fsPolicy, cs checkoutSet, t string) []resolveCan
 	return out
 }
 
+// presentBelow is a cheap gate before altFile's full check, which step 4 would
+// otherwise pay in full for a missing token in every other checkout: cand is an
+// entry below top reached through no link. The components below top are
+// Lstat'ed from the top down and the walk stops at the first one missing, a
+// link or not a folder, so it never looks through a link. top is link-free
+// (checkoutsFor judged it); a true is no verdict.
+func presentBelow(top, cand string) bool {
+	rel, err := filepath.Rel(top, cand)
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	parts := strings.Split(rel, string(os.PathSeparator))
+	cur := top
+	for i, c := range parts {
+		cur = filepath.Join(cur, c)
+		fi, err := lstatFS(cur)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || (i < len(parts)-1 && !fi.IsDir()) {
+			return false
+		}
+	}
+	return true
+}
+
 // resolveIndexed is steps 2 and 3 in C0's name index: a suffix match when t has a
 // "/", else a name match. The index is asked as it is first; on a miss it is
 // asked once more with onMiss, which rebuilds it when it is older than 2 s, so a
 // file created since it was built is found. That second ask is skipped (and
-// trunc set) when less than a build's budget is left before deadline, so a
-// rebuild cannot carry the request past its cut. trunc: an index used was cut,
-// or the second ask was skipped.
-func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nameSnap, deadline time.Time) (cands []resolveCand, trunc bool) {
-	slash := filepath.ToSlash(t)
-	match := "name"
-	lookup := (*nameSnap).byNameOf
-	if strings.Contains(slash, "/") {
-		match, lookup = "suffix", (*nameSnap).bySuffix
-	}
+// trunc and skipped set) when less than a build's budget is left before
+// deadline, so a rebuild cannot carry the request past its cut. trunc: an index
+// used was cut, or the second ask was skipped.
+func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nameSnap, deadline time.Time) (cands []resolveCand, trunc, skipped bool) {
+	slash, match, lookup := indexLookup(t)
 	if *snap == nil {
 		*snap = s.nameSnapshot(cs.top, false)
 	}
@@ -352,7 +436,7 @@ func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nam
 	// would come back as it is: only a rebuild is worth the second ask.
 	if len(cands) == 0 && !(*snap).built.IsZero() && nameStale(*snap, true, s.nameClock()) {
 		if time.Until(deadline) < preferIndexBudget {
-			return nil, true
+			return nil, true, true
 		}
 		if again := s.nameSnapshot(cs.top, true); again != *snap {
 			*snap = again
@@ -360,7 +444,183 @@ func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nam
 			trunc = trunc || again.truncated
 		}
 	}
+	return cands, trunc, false
+}
+
+// indexLookup picks the index question for token t: a suffix match when t has a
+// "/", else a name match, asked with t in slash form.
+func indexLookup(t string) (slash, match string, lookup func(*nameSnap, string) []string) {
+	slash = filepath.ToSlash(t)
+	if strings.Contains(slash, "/") {
+		return slash, "suffix", (*nameSnap).bySuffix
+	}
+	return slash, "name", (*nameSnap).byNameOf
+}
+
+// resolveElsewhere is step 4, asked only when C0 holds nothing for t: the exact
+// paths (top/prefix/t, then top/t) in every other checkout; if none is there, a
+// suffix or name match in the indexes of the maxElsewhereIndexes most active.
+// Those indexes are asked as they are (onMiss false): only C0's index rebuilds
+// on a miss. Their hits are judged by path and confirmed like C0's. An index
+// that would have to be built is skipped (trunc set) when less than a build's
+// budget is left before deadline.
+func (s *Server) resolveElsewhere(p fsPolicy, cs checkoutSet, t string, deadline time.Time) (cands []resolveCand, trunc bool) {
+	for _, o := range cs.others {
+		if time.Now().After(deadline) {
+			return cands, true
+		}
+		cands = append(cands, s.resolveExact(p, cs.in(o), t)...)
+	}
+	if len(cands) > 0 {
+		return cands, false
+	}
+	slash, match, lookup := indexLookup(t)
+	for i, o := range cs.others {
+		if i == maxElsewhereIndexes {
+			break
+		}
+		if time.Now().After(deadline) {
+			return cands, true
+		}
+		if time.Until(deadline) < preferIndexBudget && s.nameWouldBuild(o.dir) {
+			trunc = true
+			continue
+		}
+		snap := s.nameSnapshot(o.dir, false)
+		cands = append(cands, s.confirmHits(p, cs.in(o), lookup(snap, slash), match)...)
+		trunc = trunc || snap.truncated
+	}
 	return cands, trunc
+}
+
+// nameWouldBuild reports whether nameSnapshot(root, false) would walk root now:
+// root may be walked and has no fresh index.
+func (s *Server) nameWouldBuild(root string) bool {
+	if e := s.nameIdx.peek(root); e != nil && !nameStale(e.get(), false, s.nameClock()) {
+		return false
+	}
+	_, _, ok := s.nameRoot(root)
+	return ok
+}
+
+// mergeSame merges step 4's copies of one file: candidates (newest first) with
+// the same repository-relative path and provably the same content (sameFile)
+// become the newest of them, whose same counts the others. Past deadline the
+// rest is kept unmerged and trunc set.
+func mergeSame(p fsPolicy, req fsTarget, cands []resolveCand, deadline time.Time) (out []resolveCand, trunc bool) {
+	for i, c := range cands {
+		if time.Now().After(deadline) {
+			return append(out, cands[i:]...), true
+		}
+		merged := false
+		for k := range out {
+			if out[k].Rel == c.Rel && sameFile(p, req, out[k].Path, c.Path) {
+				out[k].Same++
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			out = append(out, c)
+		}
+	}
+	return out, false
+}
+
+// differFor lists the other checkouts' copies of C0's candidate c (the same
+// repository-relative path) that are newer and provably different: a copy that
+// cannot be compared is not offered. Each is confirmed by altFile. Newest first,
+// at most maxDiffer; nil when there is none. Past deadline the list so far is
+// returned with trunc set.
+func differFor(p fsPolicy, cs checkoutSet, c resolveCand, deadline time.Time) (out []altCandidate, trunc bool) {
+	for _, o := range cs.others {
+		if time.Now().After(deadline) {
+			trunc = true
+			break
+		}
+		cand := filepath.Join(o.dir, filepath.FromSlash(c.Rel))
+		if r, err := filepath.Rel(o.dir, cand); err != nil || !filepath.IsLocal(r) || p.refusedByPath(cs.req, cand) {
+			continue
+		}
+		mt, ok := p.altFile(cs.req, cand)
+		if !ok || mt <= c.Mtime {
+			continue
+		}
+		if same, ok := compareFiles(p, cs.req, c.Path, cand); ok && !same {
+			out = append(out, altCandidate{Path: cand, Worktree: o.name, Mtime: mt})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Mtime != out[j].Mtime {
+			return out[i].Mtime > out[j].Mtime
+		}
+		return out[i].Path < out[j].Path
+	})
+	if len(out) > maxDiffer {
+		out = out[:maxDiffer]
+	}
+	return out, trunc
+}
+
+// sameFile reports that a and b provably hold the same content: both regular
+// files served in req's tree (opened as altFile opens one: no link, through the
+// policy's os.Root, non-blocking, judged on the descriptor), equal in size, and
+// byte for byte equal when at most maxTextBytes, else equal in mtime. A file
+// that cannot be opened or read is never the same as anything.
+func sameFile(p fsPolicy, req fsTarget, a, b string) bool {
+	same, ok := compareFiles(p, req, a, b)
+	return ok && same
+}
+
+// compareFiles compares a and b as sameFile describes. ok=false: either could
+// not be opened or read, so the files are neither the same nor provably
+// different.
+func compareFiles(p fsPolicy, req fsTarget, a, b string) (same, ok bool) {
+	if p.refusedByPath(req, a) || p.refusedByPath(req, b) {
+		return false, false
+	}
+	fa, ia, ok := p.openServed(req, a)
+	if !ok {
+		return false, false
+	}
+	defer fa.Close()
+	fb, ib, ok := p.openServed(req, b)
+	if !ok {
+		return false, false
+	}
+	defer fb.Close()
+	if ia.Size() != ib.Size() {
+		return false, true
+	}
+	if ia.Size() > maxTextBytes {
+		return ia.ModTime().Equal(ib.ModTime()), true
+	}
+	same, err := sameBytes(fa, fb)
+	if err != nil {
+		return false, false
+	}
+	return same, true
+}
+
+// sameBytes compares the first maxTextBytes of a and b.
+func sameBytes(a, b io.Reader) (bool, error) {
+	a, b = io.LimitReader(a, maxTextBytes), io.LimitReader(b, maxTextBytes)
+	ba, bb := make([]byte, 32<<10), make([]byte, 32<<10)
+	for {
+		na, ea := io.ReadFull(a, ba)
+		nb, eb := io.ReadFull(b, bb)
+		endA := errors.Is(ea, io.EOF) || errors.Is(ea, io.ErrUnexpectedEOF)
+		endB := errors.Is(eb, io.EOF) || errors.Is(eb, io.ErrUnexpectedEOF)
+		if (ea != nil && !endA) || (eb != nil && !endB) {
+			return false, errors.Join(ea, eb)
+		}
+		if !bytes.Equal(ba[:na], bb[:nb]) {
+			return false, nil
+		}
+		if endA || endB {
+			return endA == endB, nil
+		}
+	}
 }
 
 // confirmHits confirms index paths (relative to cs.top, slash-separated). Hits
