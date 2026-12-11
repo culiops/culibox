@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -22,6 +23,8 @@ type svcEnv struct {
 	lib   string
 	now   *time.Time
 	hosts *[]string
+	// fakeMu guards hosts and probed: checks may run at once.
+	fakeMu *sync.Mutex
 	// what the fakes answer
 	kind     Kind
 	probeErr error
@@ -49,13 +52,17 @@ func newSvcEnvAudit(t *testing.T, audit AuditFunc) *svcEnv {
 		st.Store = s
 	}
 	now := fixedNow
-	e := &svcEnv{st: st, lib: filepath.Join(st.data, DirName), now: &now, hosts: new([]string), probed: new([]Address),
+	e := &svcEnv{st: st, lib: filepath.Join(st.data, DirName), now: &now, hosts: new([]string), probed: new([]Address), fakeMu: new(sync.Mutex),
 		kind: KindSkill, follows: Follows{Kind: "tag", Name: "v1.2.0"}}
 	e.Service = NewService(st.Store, Fetcher{TmpRoot: filepath.Join(e.lib, "tmp")}, func(h string) *http.Client {
+		e.fakeMu.Lock()
+		defer e.fakeMu.Unlock()
 		*e.hosts = append(*e.hosts, h)
 		return nil
 	}, st.data, func() time.Time { return *e.now })
 	e.Service.probe = func(_ context.Context, a Address, _ *http.Client) (Kind, error) {
+		e.fakeMu.Lock()
+		defer e.fakeMu.Unlock()
 		*e.probed = append(*e.probed, a)
 		return e.kind, e.probeErr
 	}
@@ -64,7 +71,7 @@ func newSvcEnvAudit(t *testing.T, audit AuditFunc) *svcEnv {
 			return Found{}, e.foundErr
 		}
 		dir := e.makeDir(t, "found-", e.skills)
-		f := Found{Repo: GitURL(a), Commit: testCommit, Tag: "v1.2.0", Follows: e.follows, Dir: dir}
+		f := Found{Repo: repoAddress(a), Commit: testCommit, Tag: "v1.2.0", Follows: e.follows, Dir: dir}
 		for _, n := range sortedKeys(e.skills) {
 			f.Skills = append(f.Skills, FoundSkill{Name: n, Path: e.paths[n]})
 		}
@@ -1226,25 +1233,27 @@ func TestServiceCheckSlotIsFreedOnEveryPath(t *testing.T) {
 	}
 	// A cancelled check frees its slot too.
 	ctx, cancel := context.WithCancel(context.Background())
-	started2, release2 := slowProbe(e)
-	_ = release2
+	started2, _ := slowProbe(e)
+	cancelled := make(chan error, maxChecksInFlight)
 	for i := 0; i < maxChecksInFlight; i++ {
-		go func() { e.Check(ctx, "https://mcp.example.com/mcp") }()
+		go func() {
+			_, err := e.Check(ctx, "https://mcp.example.com/mcp")
+			cancelled <- err
+		}()
 	}
 	for i := 0; i < maxChecksInFlight; i++ {
 		<-started2
 	}
 	cancel()
+	// Both cancelled checks end before anything else goes on.
+	for i := 0; i < maxChecksInFlight; i++ {
+		if err := <-cancelled; !errors.Is(err, context.Canceled) {
+			t.Fatalf("a cancelled check = %v, want context.Canceled", err)
+		}
+	}
 	e.Service.probe = func(context.Context, Address, *http.Client) (Kind, error) { return KindMCP, nil }
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		_, err := e.Check(context.Background(), "https://mcp.example.com/mcp")
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("a slot was not freed after the checks were cancelled: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The slots were freed before the checks returned.
+	if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); err != nil {
+		t.Fatalf("a slot was not freed after the checks were cancelled: %v", err)
 	}
 }
