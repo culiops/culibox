@@ -736,3 +736,24 @@ func TestUpdateCheckOn(t *testing.T) {
 		t.Fatalf("update_check:false parsed to UpdateCheckOn=%v (err %v)", c.UpdateCheckOn(), err)
 	}
 }
+
+func TestLibraryUpdateCheckOn(t *testing.T) {
+	f, tr := false, true
+	for _, tc := range []struct {
+		name string
+		c    Config
+		want bool
+	}{
+		{"absent", Config{}, true},
+		{"false", Config{LibraryUpdateCheck: &f}, false},
+		{"true", Config{LibraryUpdateCheck: &tr}, true},
+	} {
+		if got := tc.c.LibraryUpdateCheckOn(); got != tc.want {
+			t.Errorf("%s: LibraryUpdateCheckOn() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	var c Config
+	if err := json.Unmarshal([]byte(`{"library_update_check": false}`), &c); err != nil || c.LibraryUpdateCheckOn() {
+		t.Fatalf("library_update_check:false parsed to LibraryUpdateCheckOn=%v (err %v)", c.LibraryUpdateCheckOn(), err)
+	}
+}
