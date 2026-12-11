@@ -74,14 +74,31 @@ type MCPSource interface {
 	Token(name string) (config.StaticToken, bool)
 }
 
+// mcpWiring is what SetMCP installs: the live entry and token source, the
+// per-stream client factory and the shared exchange places and line budget.
+// It is replaced whole, so a handler that loads it once sees one consistent
+// set.
+type mcpWiring struct {
+	src    MCPSource
+	client func(host string) *http.Client
+	places *mcpfwd.Places // the exchanges in flight across every stream, with a per-box share
+	lines  *mcpfwd.Budget // the request-line bytes held across every stream
+}
+
 // SetMCP turns on /v1/mcp/<entry>. client builds the HTTP client of one stream
 // for the entry's host; production builds it on egress.PinnedTransport with no
-// redirect. Call it before the broker serves. A nil src or client leaves the
-// route answering 404, as does a recorder that cannot store exchange rows.
+// redirect. It is safe to call while the broker serves: the set is swapped
+// whole, a request in progress keeps the set it loaded, and a nil src or client
+// leaves the route answering 404, as does a recorder that cannot store exchange
+// rows. Calling it again replaces the set; open streams keep the old one.
 func (b *Broker) SetMCP(src MCPSource, client func(host string) *http.Client) {
-	b.mcpSrc, b.mcpClient = src, client
-	b.mcpPlaces = mcpfwd.NewPlaces(MCPExchangesTotal, MCPExchangesPerBox)
-	b.mcpLines = mcpfwd.NewBudget(MCPLineBudget, MCPLineBudgetPerBox)
+	if src == nil || client == nil {
+		b.mcp.Store(nil)
+		return
+	}
+	b.mcp.Store(&mcpWiring{src: src, client: client,
+		places: mcpfwd.NewPlaces(MCPExchangesTotal, MCPExchangesPerBox),
+		lines:  mcpfwd.NewBudget(MCPLineBudget, MCPLineBudgetPerBox)})
 }
 
 // mcpSession is the cancel shared by one session's streams: Forget and
@@ -170,7 +187,8 @@ func grantNamed(gs []config.LibraryGrant, name string) (config.LibraryGrant, boo
 // caller with the wrong rights is refused before anything goes upstream and
 // before any token is read; every exchange runs the live checks first.
 func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
-	if b.mcpSrc == nil || b.mcpClient == nil || b.mcpRec == nil {
+	wiring := b.mcp.Load() // once: the whole handler uses this one set
+	if wiring == nil || b.mcpRec == nil {
 		http.NotFound(w, r) // fail closed: no source, client or exchange recorder
 		return
 	}
@@ -256,16 +274,16 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	// write that waits on the box.
 	stopKill := context.AfterFunc(ctx, out.kill)
 
-	client := b.mcpClient(grant.Host)
+	client := wiring.client(grant.Host)
 	defer client.CloseIdleConnections()
 	cfg := mcpfwd.Config{Host: grant.Host, InFlight: MCPInFlight, Busy: "too many requests to " + name + " at once.",
-		Heartbeat: MCPHeartbeat, CloseGrace: MCPCloseGrace, Places: b.mcpPlaces, Key: sv.Box, Lines: b.mcpLines,
+		Heartbeat: MCPHeartbeat, CloseGrace: MCPCloseGrace, Places: wiring.places, Key: sv.Box, Lines: wiring.lines,
 		LineSilence: MCPLineSilence,
 		// The session-end DELETE is CuliBox's clean-up of the server's session,
 		// run when the stream closes (often because the session ended): it
 		// checks the entry and its token, not that the session is live.
-		EndUp: func() (mcpfwd.Upstream, *mcpfwd.Refused) { return b.mcpLive(sid, "", grant, client) }}
-	up := func() (mcpfwd.Upstream, *mcpfwd.Refused) { return b.mcpLive(sid, nonce, grant, client) }
+		EndUp: func() (mcpfwd.Upstream, *mcpfwd.Refused) { return b.mcpLive(wiring.src, sid, "", grant, client) }}
+	up := func() (mcpfwd.Upstream, *mcpfwd.Refused) { return b.mcpLive(wiring.src, sid, nonce, grant, client) }
 	rec := func(res mcpfwd.Result) error {
 		// An exchange that may have reached the server is always recorded;
 		// one refused before anything was sent is throttled.
@@ -331,7 +349,7 @@ func (b *Broker) recordMCPRow(r MCPRow) {
 // still lists the entry's host, and the store gives the value. Nothing is
 // sent upstream on a refusal. The value lives only for the exchange it is
 // returned for.
-func (b *Broker) mcpLive(sid, nonce string, g config.LibraryGrant, client *http.Client) (mcpfwd.Upstream, *mcpfwd.Refused) {
+func (b *Broker) mcpLive(src MCPSource, sid, nonce string, g config.LibraryGrant, client *http.Client) (mcpfwd.Upstream, *mcpfwd.Refused) {
 	if nonce != "" {
 		// The session first, as at open: one that ended (or was replaced by a
 		// new spawn) forwards nothing more, and its token is not read.
@@ -340,7 +358,7 @@ func (b *Broker) mcpLive(sid, nonce string, g config.LibraryGrant, client *http.
 			return mcpfwd.Upstream{}, &mcpfwd.Refused{Text: mcpDeniedReply, Outcome: string(OutcomeDeniedSession)}
 		}
 	}
-	e, ok := b.mcpSrc.Entry(g.Name)
+	e, ok := src.Entry(g.Name)
 	if !ok {
 		return mcpfwd.Upstream{}, &mcpfwd.Refused{Text: g.Name + " was removed from the library.", Outcome: mcpfwd.OutcomeRemoved}
 	}
@@ -350,7 +368,7 @@ func (b *Broker) mcpLive(sid, nonce string, g config.LibraryGrant, client *http.
 			Outcome: mcpfwd.OutcomeChanged}
 	}
 	missing := &mcpfwd.Refused{Text: "the token for " + g.Name + " is no longer in Credentials.", Outcome: mcpfwd.OutcomeTokenMissing}
-	t, ok := b.mcpSrc.Token(g.Token)
+	t, ok := src.Token(g.Token)
 	if !ok {
 		return mcpfwd.Upstream{}, missing
 	}

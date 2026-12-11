@@ -921,6 +921,8 @@ type mcpWireUpstream struct {
 	n    atomic.Int64
 	mu   sync.Mutex
 	auth []string
+	// h, when set, answers instead of the echo (after the request is counted).
+	h http.HandlerFunc
 }
 
 func newMCPWireUpstream(t *testing.T) *mcpWireUpstream {
@@ -931,6 +933,10 @@ func newMCPWireUpstream(t *testing.T) *mcpWireUpstream {
 		u.mu.Lock()
 		u.auth = append(u.auth, r.Header.Get("Authorization"))
 		u.mu.Unlock()
+		if u.h != nil {
+			u.h(w, r)
+			return
+		}
 		var msg struct {
 			ID json.RawMessage `json:"id"`
 		}
@@ -1159,6 +1165,16 @@ func TestBrokerWireStopEndsMCPStreams(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stream was still open after Stop")
 	}
+	// No goroutine of the stream is left: none is inside serveMCP or mcpfwd.
+	var stacks string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		buf := make([]byte, 1<<20)
+		stacks = string(buf[:runtime.Stack(buf, true)])
+		if !strings.Contains(stacks, "broker.(*Broker).serveMCP") && !strings.Contains(stacks, "internal/mcpfwd.") {
+			return
+		}
+	}
+	t.Fatalf("a goroutine of the MCP stream outlived Stop:\n%s", stacks)
 }
 
 // Without a Library store the route is not wired: it answers 404, and a nil
@@ -1186,6 +1202,20 @@ func TestMCPPinnedClient(t *testing.T) {
 	if c.Timeout != 0 {
 		t.Fatalf("Timeout = %v: a stream is long, the route bounds each exchange", c.Timeout)
 	}
+	if tr, ok := c.Transport.(*http.Transport); !ok || tr.Proxy != nil {
+		t.Fatalf("transport %T: the environment's proxy must never be read", c.Transport)
+	}
+	// The zero PinnedDialer refuses a local name before it resolves or dials
+	// anything (localhost is "not a public host name", so this needs no
+	// network); a private answer for a public-looking name is egress's own
+	// pinned-dialer test (ErrPrivateAddress).
+	req, _ := http.NewRequest(http.MethodPost, "https://localhost/mcp", strings.NewReader("{}"))
+	if resp, err := mcpPinnedClient("localhost").Do(req); err == nil || !strings.Contains(err.Error(), "not a public host name") {
+		if err == nil {
+			resp.Body.Close()
+		}
+		t.Fatalf("localhost: %v, want a refusal as not a public host name", err)
+	}
 	for _, u := range []string{"https://other.example.org/mcp", "https://example.com:8443/mcp", "https://10.0.0.1/mcp"} {
 		req, _ := http.NewRequest(http.MethodPost, u, strings.NewReader("{}"))
 		resp, err := c.Do(req)
@@ -1193,5 +1223,63 @@ func TestMCPPinnedClient(t *testing.T) {
 			resp.Body.Close()
 			t.Fatalf("%s: the client dialled a host it was not built for", u)
 		}
+	}
+}
+
+// wireLibraryTokens is what makes a bearer server addable: before it a check
+// of a server that asks for a token lists no token entry; after it the live
+// entry that may be sent to the host is listed, and an add verifies with the
+// resolver's value and stores the entry.
+func TestWireLibraryTokensReachesTheService(t *testing.T) {
+	const value = "kb-secret-0002"
+	t.Setenv("KB_TOKEN_VALUE", value+"\n") // a trailing newline, as a file-stored token has
+	up := newMCPWireUpstream(t)
+	up.h = func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+value {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="kb"`)
+			http.Error(w, "sign in", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"kb","version":"1"}}}`)
+	}
+	dataDir := t.TempDir()
+	st, err := library.Open(dataDir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := library.NewService(st, library.Fetcher{}, up.client, dataDir, nil)
+	tokens := &tokenSet{}
+	tok := config.StaticToken{Name: "kb-tok", Value: config.KeyRef{Type: "env", Var: "KB_TOKEN_VALUE"},
+		Egress: []config.TokenEgress{{Host: "example.com"}}}
+	tokens.Set([]config.StaticToken{tok, {Name: "other", Value: config.KeyRef{Type: "env", Var: "KB_TOKEN_VALUE"},
+		Egress: []config.TokenEgress{{Host: "elsewhere.example.org"}}}})
+
+	check := func() library.CheckResult {
+		res, err := svc.Check(context.Background(), "https://example.com/mcp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Auth != library.AuthBearer {
+			t.Fatalf("auth = %q, want bearer: %+v", res.Auth, res)
+		}
+		return res
+	}
+	if res := check(); len(res.Tokens) != 0 {
+		t.Fatalf("before the wiring: tokens %+v", res.Tokens)
+	}
+	wireLibraryTokens(svc, tokens, nil)
+	res := check()
+	if len(res.Tokens) != 1 || res.Tokens[0].Name != "kb-tok" {
+		t.Fatalf("after the wiring: tokens %+v, want only the entry that lists example.com", res.Tokens)
+	}
+	if _, err := svc.Add(context.Background(), res.Check, library.AddPick{Name: "kb", Token: "kb-tok"}, "browser:me"); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if e, ok := st.Get(library.KindMCP, "kb"); !ok || e.Needs.Token != "kb-tok" {
+		t.Fatalf("stored = %+v, %v", e, ok)
+	}
+	if a := up.auths(); len(a) == 0 || a[len(a)-1] != "Bearer "+value {
+		t.Fatalf("the verify sent %q, want the resolver's trimmed value", a)
 	}
 }

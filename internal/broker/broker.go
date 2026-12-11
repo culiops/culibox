@@ -14,13 +14,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
-	"github.com/culiops/culibox/internal/mcpfwd"
 	"github.com/culiops/culibox/internal/secretstore"
 )
 
@@ -172,13 +172,10 @@ type Broker struct {
 	appr       ApprovalRecorder // nil when rec cannot store approvals: every grant is refused
 	mcpRec     MCPRecorder      // nil when rec cannot store MCP exchange rows: the MCP route answers 404
 
-	// The MCP route (mcp.go). mcpSrc, mcpClient, mcpPlaces and mcpLines are
-	// set before the broker serves (SetMCP); mcpRowLast and mcpRowPrune are
-	// guarded by mcpRowMu; the rest by mu.
-	mcpSrc        MCPSource
-	mcpClient     func(host string) *http.Client
-	mcpPlaces     *mcpfwd.Places          // the exchanges in flight across every stream, with a per-box share
-	mcpLines      *mcpfwd.Budget          // the request-line bytes held across every stream
+	// The MCP route (mcp.go). mcp is swapped whole by SetMCP, at any time, and
+	// loaded once per request; mcpRowLast and mcpRowPrune are guarded by
+	// mcpRowMu; the rest by mu.
+	mcp           atomic.Pointer[mcpWiring]
 	mcpRowMu      sync.Mutex              // guards mcpRowLast and mcpRowPrune, apart from mu
 	mcpRowLast    map[mcpRowKey]time.Time // the last refusal row written per session, entry and outcome
 	mcpRowPrune   time.Time

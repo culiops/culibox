@@ -102,6 +102,14 @@ func wireLibraryTokens(svc *library.Service, tokens *tokenSet, vstore *secretsto
 	svc.SetTokens(tokens.Get, libraryTokenResolver(vstore))
 }
 
+// libraryTokenFunc is the spawn hooks' token source: it reads the broker's live
+// token set from holder at every call, so a credential save is seen at once.
+// Until the holder is filled (the hooks are copied before the broker starts),
+// and with no broker, it reads no tokens.
+func libraryTokenFunc(holder *atomic.Pointer[tokenSet]) func() []config.StaticToken {
+	return func() []config.StaticToken { return holder.Load().Get() }
+}
+
 // newLibraryHooks builds the spawn's Library hooks. tokens is read at every
 // spawn: libHooks is copied by value into the session manager before the
 // broker starts, so it is a closure over a holder that is filled once the

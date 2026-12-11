@@ -1229,10 +1229,10 @@ func TestMCPRouteLineBudget(t *testing.T) {
 	b := dialMCP(t, srv.URL, tokA("claude-4"), mcpEntry, nil)
 	io.WriteString(a.pw, `{"jsonrpc":"2.0","id":1,`) // a line begun
 	deadline := time.Now().Add(5 * time.Second)
-	for e.b.mcpLines.Held() != MCPLineBudget && time.Now().Before(deadline) {
+	for e.b.mcp.Load().lines.Held() != MCPLineBudget && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if h := e.b.mcpLines.Held(); h != MCPLineBudget {
+	if h := e.b.mcp.Load().lines.Held(); h != MCPLineBudget {
 		t.Fatalf("held %d, want the whole budget for the line being read", h)
 	}
 	go io.WriteString(b.pw, `{"jsonrpc":"2.0","id":2,"method":"b"}`+"\n")
@@ -1247,7 +1247,7 @@ func TestMCPRouteLineBudget(t *testing.T) {
 	if l := b.next(t); l != `{"jsonrpc":"2.0","id":2,"result":{"ok":true}}` {
 		t.Fatalf("%q", l)
 	}
-	if p := e.b.mcpLines.Peak(); p > MCPLineBudget {
+	if p := e.b.mcp.Load().lines.Peak(); p > MCPLineBudget {
 		t.Fatalf("peak %d past the budget %d", p, MCPLineBudget)
 	}
 }
@@ -1441,11 +1441,11 @@ func TestMCPRouteLineBudgetPerBox(t *testing.T) {
 	io.WriteString(a1.pw, `{"jsonrpc":"2.0","id":1,`) // pending large lines of box A
 	io.WriteString(a2.pw, `{"jsonrpc":"2.0","id":2,`)
 	deadline := time.Now().Add(5 * time.Second)
-	for e.b.mcpLines.HeldBy(testBox) != 4<<20 && time.Now().Before(deadline) {
+	for e.b.mcp.Load().lines.HeldBy(testBox) != 4<<20 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if h := e.b.mcpLines.HeldBy(testBox); h != 4<<20 {
+	if h := e.b.mcp.Load().lines.HeldBy(testBox); h != 4<<20 {
 		t.Fatalf("box A holds %d, want its share of 4 MiB", h)
 	}
 	b := dialMCP(t, srvB.URL, tokA("claude-3"), mcpEntry, nil)
@@ -1453,7 +1453,7 @@ func TestMCPRouteLineBudgetPerBox(t *testing.T) {
 	if l := b.next(t); l != `{"jsonrpc":"2.0","id":9,"result":{"ok":true}}` {
 		t.Fatalf("%q", l)
 	}
-	if p := e.b.mcpLines.Peak(); p > MCPLineBudget {
+	if p := e.b.mcp.Load().lines.Peak(); p > MCPLineBudget {
 		t.Fatalf("peak %d past %d", p, MCPLineBudget)
 	}
 }
@@ -1476,10 +1476,10 @@ func TestMCPRouteLineSilence(t *testing.T) {
 		t.Fatalf("took %v", d)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for e.b.mcpLines.Held() != 0 && time.Now().Before(deadline) {
+	for e.b.mcp.Load().lines.Held() != 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if h := e.b.mcpLines.Held(); h != 0 {
+	if h := e.b.mcp.Load().lines.Held(); h != 0 {
 		t.Fatalf("held %d after the stream ended", h)
 	}
 	if e.up.n.Load() != 1 {

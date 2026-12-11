@@ -217,11 +217,12 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 // locked. The project's bound tokens are not used, and the token is not added
 // to them. An entry that is not a valid bearer entry is never composed.
 func (s *SessionSet) resolveBearer(e Entry, env ResolveEnv) {
-	if e.Needs.Auth != AuthBearer || e.Source.Type != "url" || len(e.Needs.Hosts) != 1 || e.Needs.Token == "" || !env.Broker {
+	g, ok := BearerGrant(e) // the one shape check, before anything is appended
+	if !ok || !env.Broker {
 		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
 		return
 	}
-	host := e.Needs.Hosts[0]
+	host := g.Host
 	var tokens []config.StaticToken
 	if env.Tokens != nil {
 		tokens = env.Tokens()
@@ -239,7 +240,6 @@ func (s *SessionSet) resolveBearer(e Entry, env ResolveEnv) {
 	}
 	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name,
 		Server: map[string]any{"type": "stdio", "command": PipeCommand, "args": PipeArgs(e.Name)}})
-	g, _ := BearerGrant(e) // the entry passed the same shape check above
 	s.Grants = append(s.Grants, g)
 }
 

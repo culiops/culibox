@@ -470,7 +470,7 @@ func TestLibraryWireStoreLocked(t *testing.T) {
 		Egress: []config.TokenEgress{{Host: "kb.example.com"}}}
 	var holder atomic.Pointer[tokenSet]
 	var locked atomic.Bool
-	hooks := newLibraryHooks(st, sess, func() []config.StaticToken { return holder.Load().Get() }, locked.Load)
+	hooks := newLibraryHooks(st, sess, libraryTokenFunc(&holder), locked.Load)
 	picks := []config.LibraryPick{{Kind: "mcp", Name: "kb"}}
 	resolve := func() library.SessionSet { return hooks.Resolve(picks, config.Bindings{}, "agentbox-env", true) }
 	drop := func(s library.SessionSet) string {
@@ -530,4 +530,24 @@ func TestWireLibraryTokensNilSafe(t *testing.T) {
 	}
 	wireLibraryTokens(svc, nil, nil)
 	wireLibraryTokens(svc, &tokenSet{}, nil)
+}
+
+// The token func reads the holder at every call: empty before the broker, the
+// broker's set after, and a later swap of that set at once.
+func TestLibraryTokenFunc(t *testing.T) {
+	var holder atomic.Pointer[tokenSet]
+	f := libraryTokenFunc(&holder)
+	if got := f(); len(got) != 0 {
+		t.Fatalf("before the broker: %v", got)
+	}
+	ts := &tokenSet{}
+	ts.Set([]config.StaticToken{{Name: "a"}})
+	holder.Store(ts)
+	if got := f(); len(got) != 1 || got[0].Name != "a" {
+		t.Fatalf("after: %v", got)
+	}
+	ts.Set([]config.StaticToken{{Name: "a"}, {Name: "b"}})
+	if got := f(); len(got) != 2 {
+		t.Fatalf("after a credential save: %v", got)
+	}
 }

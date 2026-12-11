@@ -779,7 +779,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	storeLocked := func() bool { return vstore.Status().Locked }
 	var libHooks session.LibraryHooks
 	if libStore != nil {
-		libHooks = newLibraryHooks(libStore, libSessions, func() []config.StaticToken { return libTokens.Load().Get() }, storeLocked)
+		libHooks = newLibraryHooks(libStore, libSessions, libraryTokenFunc(&libTokens), storeLocked)
 		mgr.SetLibrary(libHooks)
 	}
 
