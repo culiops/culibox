@@ -215,6 +215,7 @@ CREATE TABLE IF NOT EXISTS mcp_audit (
   outcome TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_ts ON mcp_audit(ts);
+CREATE INDEX IF NOT EXISTS idx_mcp_session ON mcp_audit(session_id, ts);
 `
 
 // Audit is the SQLite-backed credential audit log (<data_dir>/audit.db).
@@ -627,13 +628,15 @@ func (a *Audit) queryRows(query string, args ...any) ([]Row, error) {
 	return out, rows.Err()
 }
 
-// SessionIDs returns every distinct session id that has a credential or
-// approval row, sorted. The manager uses it to learn which ids were ever issued,
-// so a new session never takes over an old one's history. Both queries are
-// index scans (idx_audit_session, idx_approval_session).
+// SessionIDs returns every distinct session id that has a credential, approval
+// or MCP exchange row, sorted. The manager uses it to learn which ids were ever
+// issued, so a new session never takes over an old one's history. All three
+// queries are index scans (idx_audit_session, idx_approval_session,
+// idx_mcp_session).
 func (a *Audit) SessionIDs() ([]string, error) {
 	rows, err := a.db.Query(`SELECT session_id FROM credential_audit GROUP BY session_id
-		UNION SELECT session_id FROM approval_audit GROUP BY session_id ORDER BY 1`)
+		UNION SELECT session_id FROM approval_audit GROUP BY session_id
+		UNION SELECT session_id FROM mcp_audit GROUP BY session_id ORDER BY 1`)
 	if err != nil {
 		return nil, err
 	}

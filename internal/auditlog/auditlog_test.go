@@ -706,3 +706,63 @@ func TestQueryPagesAcrossMCPRows(t *testing.T) {
 		t.Errorf("rank %d cursor accepted", srcMCP+1)
 	}
 }
+
+// The cursor rank range is derived from srcMax; a source added to the "all"
+// view without raising srcMax fails here instead of breaking paging in the field.
+func TestCursorRankCoversEverySource(t *testing.T) {
+	tabs, err := tablesFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := 0
+	for _, tb := range tabs {
+		top = max(top, tb.src)
+		if _, err := parseCursor(formatCursor(1, tb.src, 1)); err != nil {
+			t.Errorf("%s (rank %d): cursor refused: %v", tb.name, tb.src, err)
+		}
+	}
+	if top != srcMax {
+		t.Errorf("highest source rank %d, srcMax %d", top, srcMax)
+	}
+	if srcMax > 9 {
+		t.Fatal("the cursor regexp takes one digit for the rank")
+	}
+	if _, err := parseCursor(formatCursor(1, srcMax+1, 1)); err == nil {
+		t.Errorf("rank %d accepted", srcMax+1)
+	}
+}
+
+// One real mcp_audit row with a distinct value in every column, read back
+// through Query: swapping two columns in the table's select list, or dropping
+// the status, changes the What and fails here.
+func TestQueryReadsEveryMCPColumn(t *testing.T) {
+	s := newSeeder(t)
+	s.id(srcMCP)
+	if err := s.b.RecordMCP(broker.MCPRow{Time: time.Unix(500, 0),
+		SessionID: "  s-1\n", Profile: "work\nproj", Entry: "linear", Host: "mcp.linear.app",
+		Outcome: "mcp_upstream_status\n", BytesUp: 700, BytesDown: 1500,
+		Duration: 1534 * time.Millisecond, Status: 502}); err != nil {
+		t.Fatal(err)
+	}
+	r := s.open()
+	p, err := r.Query(Query{})
+	if err != nil || len(p.Events) != 1 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	e := p.Events[0]
+	if want := "MCP linear · mcp.linear.app · 2.1 KB · 1534 ms · the server answered 502"; e.What != want {
+		t.Errorf("What = %q, want %q", e.What, want)
+	}
+	if e.TS != 500 || e.Session != "s-1" || e.Outcome != "mcp_upstream_status" || e.Kind != KindCredential || e.Provider != "mcp" ||
+		e.Cursor != formatCursor(500, srcMCP, 1) {
+		t.Errorf("event = %+v", e)
+	}
+	// The session filter reads the sanitised stored id.
+	if p, err := r.Query(Query{Session: "s-1"}); err != nil || len(p.Events) != 1 {
+		t.Errorf("session filter: %+v %v", p, err)
+	}
+	var profile string
+	if err := r.db.QueryRow(`SELECT profile FROM mcp_audit`).Scan(&profile); err != nil || profile != "work proj" {
+		t.Errorf("profile = %q, %v", profile, err)
+	}
+}

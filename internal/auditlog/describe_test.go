@@ -1003,3 +1003,11 @@ func partTexts(ps []Part) []string {
 	}
 	return out
 }
+
+// A row with no outcome word has no trailing separator.
+func TestDescribeMCPRowWithoutOutcome(t *testing.T) {
+	ev := describe(rawRow{src: srcMCP, a: "linear", b: "mcp.linear.app", n1: 5, n2: 7})
+	if want := "MCP linear · mcp.linear.app · 5 B · 7 ms"; ev.What != want {
+		t.Errorf("What = %q, want %q", ev.What, want)
+	}
+}

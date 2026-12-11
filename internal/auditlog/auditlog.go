@@ -103,7 +103,7 @@ type Summary struct {
 }
 
 var (
-	cursorRE  = regexp.MustCompile(`^\d{1,12}\.[1-6]\.\d{1,19}$`)
+	cursorRE  = regexp.MustCompile(fmt.Sprintf(`^\d{1,12}\.[1-%d]\.\d{1,19}$`, srcMax))
 	sessionRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
 )
 
@@ -140,6 +140,7 @@ func (r *Reader) Close() error { return r.db.Close() }
 // Per-table rank in the cursor and the outer ORDER BY.
 const (
 	srcMCP        = 6
+	srcMax        = srcMCP // the highest rank: the cursor accepts 1..srcMax (one digit)
 	srcCredential = 5
 	srcApproval   = 4
 	srcEgress     = 3

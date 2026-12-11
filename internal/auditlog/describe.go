@@ -982,7 +982,11 @@ func mcpParts(r rawRow) []Part {
 	if r.b != "" {
 		p = append(p, txt(" · "), ident(r.b))
 	}
-	return append(p, txt(" · "+byteSize(r.n1)+" · "+strconv.FormatInt(r.n2, 10)+" ms · "+word))
+	tail := " · " + byteSize(r.n1) + " · " + strconv.FormatInt(r.n2, 10) + " ms"
+	if word != "" {
+		tail += " · " + word
+	}
+	return append(p, txt(tail))
 }
 
 // byteSize renders a byte count: bytes, then one-decimal kilobytes, then

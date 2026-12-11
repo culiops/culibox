@@ -1158,9 +1158,9 @@ func TestRecordMCPHasNoPayloadColumns(t *testing.T) {
 	}
 }
 
-// An older build opens an audit.db this build wrote: it never names mcp_audit,
-// so the table is ignored. The table is added by CREATE TABLE IF NOT EXISTS, so
-// opening again, or opening an older file, changes nothing else.
+// This build opens an audit.db written before mcp_audit existed: the table is
+// added by CREATE TABLE IF NOT EXISTS, the old rows stay, and opening again
+// changes nothing.
 func TestOpenAddsMCPAuditToAnOldStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.db")
 	raw, err := sql.Open("sqlite", "file:"+path)
@@ -1208,3 +1208,25 @@ func TestNewTakesTheMCPRecorderBeforeTheTierWrap(t *testing.T) {
 type plainRec struct{}
 
 func (plainRec) Record(Row) error { return nil }
+
+// A session whose only history is MCP rows still counts as an issued id, so a
+// new session never takes it over.
+func TestSessionIDsIncludeMCPRows(t *testing.T) {
+	a, err := OpenAudit(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err := a.Record(Row{Time: time.Unix(100, 0), SessionID: "a-1", Outcome: OutcomeMinted}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{"m-7", "m-7", "a-1"} {
+		if err := a.RecordMCP(MCPRow{Time: time.Unix(101, 0), SessionID: sid, Outcome: "mcp_ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := a.SessionIDs()
+	if err != nil || !slices.Equal(got, []string{"a-1", "m-7"}) {
+		t.Fatalf("SessionIDs = %v, %v", got, err)
+	}
+}
