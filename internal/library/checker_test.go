@@ -699,7 +699,7 @@ func TestPassMovedRepoIsSourceChanged(t *testing.T) {
 // only while the last reached check is less than OfferFresh old: from day 16
 // the row waits with the same date (and says it could not check from day
 // 21), and the next reached check shows the offer again, with no fetch.
-func TestPassUnreachableKeepsOffer(t *testing.T) {
+func TestPassUnreachableHidesOfferAfterFortyEightHours(t *testing.T) {
 	env := newPassEnv(t)
 	c := env.offerTag("two", nil)
 	env.probe = func(string, *http.Request) (int, string) { return http.StatusServiceUnavailable, "" }
