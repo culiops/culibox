@@ -154,14 +154,27 @@ func libraryUpdateDetail(e library.Entry) string {
 }
 
 // libraryVersionShort is a version as an audit row names it: the short
-// commit and, when it has one, " (<tag>)".
+// commit and, when it has one, " (<tag>)" with the tag cut to
+// libraryMaxDetailTag bytes (valid UTF-8). Two versions then take at most
+// 2*(7+3+40) bytes plus " @ " and " to ", well inside libraryMaxDetail, so
+// libraryUpdateDetail never has to cut <to>.
 func libraryVersionShort(v library.Version) string {
 	s := v.Commit[:min(len(v.Commit), 7)]
 	if v.Tag != "" {
-		s += " (" + v.Tag + ")"
+		tag := v.Tag
+		if len(tag) > libraryMaxDetailTag {
+			tag = tag[:libraryMaxDetailTag]
+			for !utf8.ValidString(tag) {
+				tag = tag[:len(tag)-1]
+			}
+		}
+		s += " (" + tag + ")"
 	}
 	return s
 }
+
+// libraryMaxDetailTag is the most bytes of a tag an audit row names.
+const libraryMaxDetailTag = 40
 
 // libraryUpdateDetailView is the reply of GET .../update: what the update
 // changes, for the "What is new" page.

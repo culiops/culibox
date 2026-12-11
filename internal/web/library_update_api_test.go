@@ -136,9 +136,25 @@ func TestLibraryUpdateDetail(t *testing.T) {
 	if got := libraryUpdateDetail(e); got != "github.com/o/r skills/x @ aaaaaaa to bbbbbbb" {
 		t.Errorf("detail = %q", got)
 	}
+	// Long tags are cut to 40 bytes each (valid UTF-8), so <from> and <to>
+	// always fit whole.
+	long := strings.Repeat("v", 30) + strings.Repeat("é", 100)
+	e.Previous, e.Update = &library.Version{Commit: a, Tag: long}, nil
+	e.Version.Tag = long
+	cut := strings.Repeat("v", 30) + strings.Repeat("é", 5)
+	got := libraryUpdateDetail(e)
+	if want := "github.com/o/r skills/x @ aaaaaaa (" + cut + ") to bbbbbbb (" + cut + ")"; got != want || len(got) > libraryMaxDetail {
+		t.Errorf("long tags: detail = %q (%d bytes), want %q", got, len(got), want)
+	}
+	if !strings.HasSuffix(libraryUpdateDetail(library.Entry{Source: e.Source, Version: library.Version{Commit: b, Tag: strings.Repeat("x", 300)},
+		Previous: &library.Version{Commit: a, Tag: strings.Repeat("y", 300)}}), " to bbbbbbb ("+strings.Repeat("x", 40)+")") {
+		t.Error("a 300-byte tag cut <to>")
+	}
+	e.Previous, e.Version.Tag = nil, ""
+	e.Update = &library.Update{WentBackFrom: a}
 	// A long source is cut, never the versions; the cut is valid UTF-8.
 	e.Source.Path = strings.Repeat("é", 150)
-	got := libraryUpdateDetail(e)
+	got = libraryUpdateDetail(e)
 	if len(got) > libraryMaxDetail || !strings.HasSuffix(got, " @ aaaaaaa to bbbbbbb") || !strings.HasPrefix(got, "github.com/o/r ") || !utf8.ValidString(got) {
 		t.Errorf("long detail = %q (%d bytes)", got, len(got))
 	}
