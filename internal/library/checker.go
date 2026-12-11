@@ -51,12 +51,17 @@ type Checker struct {
 	mu sync.Mutex // one pass at a time
 	// slot is when each entry (entryKey) last had a fetch run for it. The
 	// fetch order puts the unit whose entries waited longest for a slot first
-	// (never first), and an entry with a waited candidate not stored yet is
-	// checked again at the next hourly pass unless it had a slot within
-	// CheckEvery. Keyed on what does not change between checks (never the
+	// (never first). Keyed on what does not change between checks (never the
 	// listed head or tag object), so a branch that moves every day cannot
 	// look new every day.
 	slot map[string]time.Time
+	// skipped marks an entry (entryKey) whose planned fetch did not run: the
+	// cap, the pass's time, or the end of the check phase left it out. Only
+	// a marked entry is checked again at the next hourly pass; the mark goes
+	// at the entry's next check and at its fetch. Nothing else is hourly: a
+	// fetch that ran and failed, or a source that is down, waits for the
+	// daily check, and after a restart (an empty map) nothing is hourly.
+	skipped map[string]time.Time
 	// alone marks fetch groups (groupKey) whose shared fetch was refused:
 	// their entries are fetched one by one, so one skill's refusal is not its
 	// siblings'.
@@ -85,9 +90,8 @@ type fetchUnit struct {
 // Pass is one run of the check: it does nothing when On is false, the store
 // did not load its file, or the fetch is off (no git or no fetch folder).
 // Due entries (an added git skill FollowsOf can read, not SourceChanged (R30),
-// checked never, CheckEvery ago or later than now, or holding a waited
-// candidate not stored or blocked yet that had no fetch slot within
-// CheckEvery) are grouped by
+// checked never, CheckEvery ago or later than now, or whose planned fetch an
+// earlier pass of this process skipped) are grouped by
 // repository, mode and followed name; at most passSources groups, oldest
 // check first. Per group: one ProbeSource, one Refs (when the probe reached
 // it), Decide and SetUpdate per entry. Then at most passFetches Version calls
@@ -111,6 +115,9 @@ func (c *Checker) Pass(ctx context.Context) {
 	var units []*fetchUnit
 	for _, g := range groups {
 		if over() {
+			// The fetches already planned did not run: the next hourly pass
+			// takes them.
+			c.markSkipped(units)
 			return
 		}
 		got, stop := c.checkGroup(ctx, g)
@@ -145,7 +152,7 @@ func (c *Checker) logf(format string, args ...any) {
 // prune forgets slot and split marks older than three checks, or later than
 // now (the clock went back).
 func (c *Checker) prune(now time.Time) {
-	for _, m := range []map[string]time.Time{c.slot, c.alone} {
+	for _, m := range []map[string]time.Time{c.slot, c.alone, c.skipped} {
 		for k, t := range m {
 			if now.Sub(t) > 3*CheckEvery || t.After(now) {
 				delete(m, k)
@@ -172,18 +179,28 @@ func (c *Checker) due(e Entry, now time.Time) bool {
 	return at.IsZero() || now.Sub(at) >= CheckEvery || at.After(now) || c.pendingFetch(e, now)
 }
 
-// pendingFetch reports an entry whose waited candidate is neither stored nor
-// blocked and that had no fetch slot within CheckEvery (a fetch the cap or
-// the pass's time skipped): it is checked again at the next hourly pass, not
-// a day later. A fetch that ran and failed waits for the daily check.
+// pendingFetch reports an entry whose planned fetch did not run (skipped)
+// and whose waited candidate is still neither stored nor blocked: it is
+// checked again at the next hourly pass, not a day later.
 func (c *Checker) pendingFetch(e Entry, now time.Time) bool {
-	u := e.Update
-	if u == nil || u.Candidate == "" || u.Ready != nil || u.Blocked != "" || u.FirstSeen.IsZero() ||
-		now.Before(u.FirstSeen.Add(c.wait())) {
+	if _, marked := c.skipped[entryKey(e)]; !marked {
 		return false
 	}
-	t, ok := c.slot[entryKey(e)]
-	return !ok || now.Sub(t) >= CheckEvery || t.After(now)
+	u := e.Update
+	return u != nil && u.Candidate != "" && u.Ready == nil && u.Blocked == "" && !u.FirstSeen.IsZero() &&
+		!now.Before(u.FirstSeen.Add(c.wait()))
+}
+
+// markSkipped marks the entries of units whose fetch did not run.
+func (c *Checker) markSkipped(units []*fetchUnit) {
+	if c.skipped == nil {
+		c.skipped = map[string]time.Time{}
+	}
+	for _, u := range units {
+		for _, e := range u.entries {
+			c.skipped[entryKey(e)] = c.now()
+		}
+	}
 }
 
 // groupKey is a fetch group's identity (R2): repository, mode, followed name
@@ -268,6 +285,8 @@ func (c *Checker) checkGroup(ctx context.Context, g *passGroup) (units []*fetchU
 	now := c.now()
 	byKey := map[string]*fetchUnit{}
 	for _, e := range g.entries {
+		// Checked: a mark of a skipped fetch is spent.
+		delete(c.skipped, entryKey(e))
 		plan := Decide(e, reach, refs, now, c.wait())
 		saved, ok := c.save(e, plan.Update)
 		if !ok || plan.Fetch == nil {
@@ -338,6 +357,9 @@ func (c *Checker) fetchAll(ctx context.Context, units []*fetchUnit, over func() 
 		return c.lastSlot(a).Compare(c.lastSlot(b))
 	})
 	done := 0
+	// What the cap or the pass's time leaves in the queue is taken by the next
+	// hourly pass.
+	defer func() { c.markSkipped(queue) }()
 	for len(queue) > 0 && done < passFetches {
 		if over() {
 			return
@@ -346,6 +368,7 @@ func (c *Checker) fetchAll(ctx context.Context, units []*fetchUnit, over func() 
 		queue = queue[1:]
 		fetched, split, stop := c.fetchUnit(ctx, u)
 		if stop {
+			queue = nil // a shutdown: nothing to carry
 			return
 		}
 		if fetched {
@@ -402,6 +425,7 @@ func (c *Checker) fetchUnit(ctx context.Context, u *fetchUnit) (fetched, split, 
 	}
 	for _, e := range live {
 		c.slot[entryKey(e)] = c.now()
+		delete(c.skipped, entryKey(e))
 	}
 	found, err := c.Fetcher.Version(ctx, a, u.want, want)
 	defer c.Fetcher.dropFound(found.Dir)

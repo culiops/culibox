@@ -1507,3 +1507,165 @@ func TestVersionTransferCapIsTooLarge(t *testing.T) {
 		}
 	}
 }
+
+// Only a fetch that was planned and did not run (the cap, the pass's time,
+// the end of the check phase) brings an entry back at the next hourly pass.
+// A fetch that ran and failed, a source that is down, and anything after a
+// restart wait for the daily check.
+func TestPassHourlyRecheckOnlyForSkippedFetches(t *testing.T) {
+	failFetches := func(env *passEnv) {
+		env.rec.hook = func(args []string) error {
+			if isFetch(args) {
+				return errors.New("test: the network failed")
+			}
+			return nil
+		}
+	}
+	hourly := func(env *passEnv, day int, from, to int) {
+		for h := from; h <= to; h++ {
+			env.day(day, time.Duration(h)*time.Hour)
+			env.pass()
+		}
+	}
+	t.Run("a failed fetch waits for the daily check", func(t *testing.T) {
+		env := newPassEnv(t)
+		fx := env.repo(repoA, "v1.0.0", "a")
+		env.add(repoA)
+		newTag(fx, "v1.1.0", "two", nil)
+		env.day(0)
+		env.pass()
+		failFetches(env)
+		env.day(14)
+		env.pass()
+		f, p := env.fetches(), env.probeCount()
+		if f != 1 {
+			t.Fatalf("%d fetches, want 1", f)
+		}
+		hourly(env, 14, 1, 6)
+		if env.fetches() != f || env.probeCount() != p {
+			t.Fatalf("hourly passes after a failed fetch: %d fetches, %d probes, want %d and %d", env.fetches(), env.probeCount(), f, p)
+		}
+	})
+	t.Run("a cap-skipped fetch is taken at the next hourly pass", func(t *testing.T) {
+		env := newPassEnv(t)
+		env.threeSources(t)
+		env.day(0)
+		env.pass()
+		env.day(14)
+		env.pass()
+		if env.fetches() != 2 {
+			t.Fatalf("%d fetches, want the cap", env.fetches())
+		}
+		p := env.probeCount()
+		hourly(env, 14, 1, 1)
+		if env.fetches() != 3 || env.probeCount() != p+1 {
+			t.Fatalf("next hour: %d fetches, %d probes, want 3 and %d", env.fetches(), env.probeCount(), p+1)
+		}
+		for _, n := range []string{"a", "b", "c"} {
+			env.wantState(n, "offer")
+		}
+		hourly(env, 14, 2, 4)
+		if env.probeCount() != p+1 {
+			t.Fatal("hourly passes went on after the skipped fetch ran")
+		}
+	})
+	t.Run("nothing is hourly after a restart", func(t *testing.T) {
+		env := newPassEnv(t)
+		env.threeSources(t)
+		env.day(0)
+		env.pass()
+		env.day(14)
+		env.pass()
+		f, p := env.fetches(), env.probeCount()
+		old := env.c
+		env.c = &Checker{Store: old.Store, Fetcher: old.Fetcher, Client: old.Client, Now: old.Now, Wait: old.Wait, On: old.On, Logf: old.Logf}
+		hourly(env, 14, 1, 6)
+		if env.fetches() != f || env.probeCount() != p {
+			t.Fatalf("after a restart: %d fetches, %d probes, want %d and %d", env.fetches(), env.probeCount(), f, p)
+		}
+		// The skipped one comes at its daily check.
+		env.day(15)
+		env.pass()
+		for _, n := range []string{"a", "b", "c"} {
+			env.wantState(n, "offer")
+		}
+	})
+	t.Run("a down source is checked once, then daily", func(t *testing.T) {
+		env := newPassEnv(t)
+		env.threeSources(t)
+		env.day(0)
+		env.pass()
+		env.day(14)
+		env.pass()
+		p := env.probeCount()
+		env.probe = func(string, *http.Request) (int, string) { return http.StatusServiceUnavailable, "" }
+		hourly(env, 14, 1, 8)
+		if env.probeCount() != p+1 {
+			t.Fatalf("%d probes over 8 hourly passes with the source down, want 1", env.probeCount()-p)
+		}
+	})
+	t.Run("a fetch the pass's time left out is taken at the next hourly pass", func(t *testing.T) {
+		env := newPassEnv(t)
+		fx := env.repo(repoA, "v1.0.0", "a")
+		env.add(repoA)
+		c := newTag(fx, "v1.1.0", "two", nil)
+		env.day(0)
+		env.pass()
+		old := passTime
+		passTime = 300 * time.Millisecond
+		t.Cleanup(func() { passTime = old })
+		env.probe = func(string, *http.Request) (int, string) {
+			time.Sleep(400 * time.Millisecond)
+			return http.StatusOK, ""
+		}
+		env.day(14)
+		env.pass()
+		if env.fetches() != 0 {
+			t.Fatal("a fetch started after the pass's time")
+		}
+		env.probe, passTime = nil, old
+		hourly(env, 14, 1, 1)
+		if st := env.wantState("a", "offer"); st.To.Commit != c {
+			t.Fatalf("%+v", st)
+		}
+	})
+	t.Run("a fetch planned when the check phase ran out of time is taken at the next hourly pass", func(t *testing.T) {
+		env := newPassEnv(t)
+		env.threeSources(t)
+		env.day(0)
+		env.pass()
+		old := passTime
+		passTime = 300 * time.Millisecond
+		t.Cleanup(func() { passTime = old })
+		// The first group checked (r0: b) is slow; the pass stops before the
+		// next group and before any fetch.
+		env.probe = func(string, *http.Request) (int, string) {
+			time.Sleep(400 * time.Millisecond)
+			return http.StatusOK, ""
+		}
+		p := env.probeCount()
+		env.day(14)
+		env.pass()
+		if env.fetches() != 0 || env.probeCount() != p+1 {
+			t.Fatalf("%d fetches, %d probes, want 0 and 1", env.fetches(), env.probeCount()-p)
+		}
+		if u := env.entry("b").Update; !u.CheckedAt.Equal(env.clock) || u.Candidate == "" {
+			t.Fatalf("b was not checked: %+v", u)
+		}
+		env.probe, passTime = nil, old
+		// Only b is due by its mark: make a and c not due.
+		for _, n := range []string{"a", "c"} {
+			e := env.entry(n)
+			u := *e.Update
+			u.CheckedAt = env.clock
+			if err := env.ts.SetUpdate(KindSkill, n, e.Version.Commit, &u); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hourly(env, 14, 1, 1)
+		if env.fetches() != 1 {
+			t.Fatalf("%d fetches, want b's", env.fetches())
+		}
+		env.wantState("b", "offer")
+	})
+}
