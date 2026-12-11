@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -744,6 +745,106 @@ func TestLinkedWorktreePointerNeverTouchesTheText(t *testing.T) {
 	for _, s := range *seen {
 		if s != p {
 			t.Errorf("touched %s, only %s may be opened", s, p)
+		}
+	}
+}
+
+// swapRegistryOnOpen makes the package's open of <common>/worktrees find something else there: right before the real
+// open, the registry folder is moved aside and swap puts its replacement in place. Any check made before the open
+// (an Lstat) saw the real folder, so only a judgment made on the opened descriptor can notice.
+func swapRegistryOnOpen(t *testing.T, common string, swap func(reg string)) {
+	t.Helper()
+	reg := filepath.Join(common, "worktrees")
+	oo := openFile
+	var once sync.Once
+	openFile = func(p string, flag int, perm os.FileMode) (*os.File, error) {
+		if p == reg {
+			once.Do(func() {
+				if err := os.Rename(reg, reg+".moved"); err != nil {
+					t.Error(err)
+					return
+				}
+				swap(reg)
+			})
+		}
+		return oo(p, flag, perm)
+	}
+	t.Cleanup(func() { openFile = oo })
+}
+
+// listWithin runs list in a goroutine and fails the test when it has not returned within a second.
+func listWithin[T any](t *testing.T, list func() []T) []T {
+	t.Helper()
+	done := make(chan []T, 1)
+	go func() { done <- list() }()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(time.Second):
+		t.Fatal("the registry read blocked")
+		return nil
+	}
+}
+
+// A box that owns the repository swaps the registry folder for a FIFO between the Lstat and the open: the open must
+// not wait for a writer, and nothing is listed.
+func TestWorktreesRegistrySwappedForFIFODoesNotBlock(t *testing.T) {
+	base := real(t, t.TempDir())
+	common := filepath.Join(base, "proj", ".git")
+	byActivity(t, common, filepath.Join(base, "w"), 2)
+	for _, list := range []func() int{
+		func() int { return len(listWithin(t, func() []string { return Worktrees(common, 64, all) })) },
+		func() int {
+			return len(listWithin(t, func() []Worktree { return WorktreesByActivity(common, 64, 64, all) }))
+		},
+	} {
+		reg := filepath.Join(common, "worktrees")
+		os.RemoveAll(reg + ".moved")
+		swapRegistryOnOpen(t, common, func(reg string) {
+			if err := syscall.Mkfifo(reg, 0o644); err != nil {
+				t.Error(err)
+			}
+		})
+		if n := list(); n != 0 {
+			t.Fatalf("listed %d worktrees from a FIFO", n)
+		}
+		// Put the real registry back for the next list.
+		os.Remove(reg)
+		if err := os.Rename(reg+".moved", reg); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The same swap for a link to a folder that holds a well-formed entry, answered by its checkout: the link is not
+// followed, so nothing is listed.
+func TestWorktreesRegistrySwappedForLinkIsNotFollowed(t *testing.T) {
+	base := real(t, t.TempDir())
+	common := filepath.Join(base, "proj", ".git")
+	mkdir(t, filepath.Join(common, "worktrees"))
+	elsewhere := filepath.Join(base, "elsewhere")
+	wt := filepath.Join(base, "planted")
+	// The entry is spelled through the registry's own path, so once the link is followed every later check passes.
+	write(t, filepath.Join(elsewhere, "x", "gitdir"), filepath.Join(wt, ".git")+"\n")
+	write(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(common, "worktrees", "x")+"\n")
+	for _, list := range []func() int{
+		func() int { return len(listWithin(t, func() []string { return Worktrees(common, 64, all) })) },
+		func() int {
+			return len(listWithin(t, func() []Worktree { return WorktreesByActivity(common, 64, 64, all) }))
+		},
+	} {
+		reg := filepath.Join(common, "worktrees")
+		swapRegistryOnOpen(t, common, func(reg string) {
+			if err := os.Symlink(elsewhere, reg); err != nil {
+				t.Error(err)
+			}
+		})
+		if n := list(); n != 0 {
+			t.Fatalf("listed %d worktrees through a link", n)
+		}
+		os.Remove(reg)
+		if err := os.Rename(reg+".moved", reg); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

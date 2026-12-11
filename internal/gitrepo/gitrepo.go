@@ -147,7 +147,8 @@ const maxGitdirBytes = 4096
 // (beside the repository, under .worktrees or .claude/worktrees), as their checkout dirs, sorted. It reads git's own
 // registry, <common>/worktrees/<name>/gitdir, as text: never a git process. Every file there is written by whoever owns
 // the repository, so each entry must hold up both ways before it counts:
-//   - <common>/worktrees is a real directory (not a link), read with ReadDir(max): at most max entries are READ;
+//   - <common>/worktrees is a real directory (not a link), opened as one (O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK, judged on
+//     the fd, so a FIFO swapped in never blocks) and read with ReadDir(max): at most max entries are READ;
 //   - <name> is a real directory, its gitdir a regular file (opened O_NOFOLLOW|O_NONBLOCK, judged on the fd) of at most
 //     maxGitdirBytes, holding a path ending in /.git (a relative one is read from <common>/worktrees/<name>, as git does);
 //   - the checkout dir that path names is a real directory, and no component of the path to it is a link;
@@ -220,11 +221,8 @@ func eachRegistered(common string, max int, allow func(dir string) bool, fn func
 	}
 	common = filepath.Clean(common)
 	reg := filepath.Join(common, "worktrees")
-	if fi, err := lstat(reg); err != nil || !fi.IsDir() {
-		return
-	}
-	d, err := openFile(reg, os.O_RDONLY, 0)
-	if err != nil {
+	d, ok := openFolder(reg)
+	if !ok {
 		return
 	}
 	defer d.Close()
@@ -330,6 +328,22 @@ func ReadGitFile(p string) (string, bool) {
 	b, _ := io.ReadAll(io.LimitReader(f, 4096))
 	gitdir, found := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
 	return strings.TrimSpace(gitdir), found
+}
+
+// openFolder opens p only if it is a folder, deciding on the opened fd: the repository's owner can swap the registry
+// for a FIFO between any check and the open, and a plain open of a FIFO waits for a writer forever, or for a link
+// to a folder elsewhere. O_DIRECTORY refuses anything but a folder, O_NOFOLLOW a link, O_NONBLOCK keeps a FIFO
+// from blocking should the kernel open it before judging.
+func openFolder(p string) (*os.File, bool) {
+	f, err := openFile(p, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	if fi, err := f.Stat(); err != nil || !fi.IsDir() {
+		f.Close()
+		return nil, false
+	}
+	return f, true
 }
 
 // OpenRegular opens p only if it is a regular file, deciding on the opened fd
