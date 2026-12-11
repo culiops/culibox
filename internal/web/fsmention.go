@@ -116,8 +116,10 @@ func (s *Server) checkoutsFor(p fsPolicy, base string) (checkoutSet, bool) {
 	}
 	for _, wt := range s.worktreeList(p, req, repo.Common) {
 		// A worktree's dir comes from a text file the repository's owner writes: a checkout reached through any
-		// link is not served, nor one the fs policy does not serve in the request's own tree.
-		if wt.Dir == repo.Top || !p.inGitTree(req, wt.Dir) {
+		// link is not served, nor one the fs policy does not serve in the request's own tree. The list may be
+		// up to worktreeListTTL old, so each dir is judged by path again under the live policy before inGitTree
+		// touches it (a root removed since the list was read, #364).
+		if wt.Dir == repo.Top || !p.servesByPath(req, wt.Dir) || !p.inGitTree(req, wt.Dir) {
 			continue
 		}
 		cs.others = append(cs.others, checkoutRef{dir: wt.Dir, name: filepath.Base(wt.Dir), active: wt.Active})
@@ -151,7 +153,11 @@ type worktreeLists struct {
 // worktreeList returns common's live linked worktrees as WorktreesByActivity
 // lists them for req's tree, read again when the cached list is older than
 // worktreeListTTL or the registry folder's mtime moved (a worktree was added or
-// pruned), so a new worktree is seen at once.
+// pruned), so a new worktree is seen at once. Accepted (the 5 s ruling): a
+// change that leaves the registry folder's mtime alone, such as
+// `git worktree move` rewriting an entry's gitdir file, or a new activity
+// order, is seen up to worktreeListTTL late, by the resolver's step 4 and by
+// /api/fs/alternates alike.
 func (s *Server) worktreeList(p fsPolicy, req fsTarget, common string) []gitrepo.Worktree {
 	key := worktreeListKey{common: common, strict: req.Strict}
 	if req.Strict {
@@ -286,20 +292,21 @@ func (s *Server) resolveTokens(p fsPolicy, cs checkoutSet, tokens []string, deta
 		if !ok {
 			continue
 		}
-		cands, more := s.resolveExact(p, cs, t), false
+		cands := s.resolveExact(p, cs, t)
 		if len(cands) == 0 {
 			var trunc bool
-			cands, more, trunc = s.resolveIndexed(p, cs, t, &snap)
+			cands, trunc = s.resolveIndexed(p, cs, t, &snap, deadline)
 			truncated = truncated || trunc
 		}
 		sortResolveCands(cands)
+		// more counts only confirmed files: hits the caller may not see must not
+		// make a refused name answer differently from a missing one.
 		if len(cands) > maxResolveCands {
-			cands, more = cands[:maxResolveCands], true
+			cands, out[i].More = cands[:maxResolveCands], true
 		}
 		if cands != nil {
 			out[i].Candidates = cands
 		}
-		out[i].More = more
 	}
 	return out, truncated
 }
@@ -325,9 +332,11 @@ func (s *Server) resolveExact(p fsPolicy, cs checkoutSet, t string) []resolveCan
 // resolveIndexed is steps 2 and 3 in C0's name index: a suffix match when t has a
 // "/", else a name match. The index is asked as it is first; on a miss it is
 // asked once more with onMiss, which rebuilds it when it is older than 2 s, so a
-// file created since it was built is found. more: hits were left unconfirmed
-// past maxResolveConfirm. trunc: an index used was cut.
-func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nameSnap) (cands []resolveCand, more, trunc bool) {
+// file created since it was built is found. That second ask is skipped (and
+// trunc set) when less than a build's budget is left before deadline, so a
+// rebuild cannot carry the request past its cut. trunc: an index used was cut,
+// or the second ask was skipped.
+func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nameSnap, deadline time.Time) (cands []resolveCand, trunc bool) {
 	slash := filepath.ToSlash(t)
 	match := "name"
 	lookup := (*nameSnap).byNameOf
@@ -337,30 +346,36 @@ func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nam
 	if *snap == nil {
 		*snap = s.nameSnapshot(cs.top, false)
 	}
-	cands, more = s.confirmHits(p, cs, lookup(*snap, slash), match)
+	cands = s.confirmHits(p, cs, lookup(*snap, slash), match)
 	trunc = (*snap).truncated
 	if len(cands) == 0 {
+		if time.Until(deadline) < preferIndexBudget {
+			return nil, true
+		}
 		if again := s.nameSnapshot(cs.top, true); again != *snap {
 			*snap = again
-			cands, more = s.confirmHits(p, cs, lookup(again, slash), match)
+			cands = s.confirmHits(p, cs, lookup(again, slash), match)
 			trunc = trunc || again.truncated
 		}
 	}
-	return cands, more, trunc
+	return cands, trunc
 }
 
 // confirmHits confirms index paths (relative to cs.top, slash-separated), at
-// most maxResolveConfirm of them; capped says some were left out.
-func (s *Server) confirmHits(p fsPolicy, cs checkoutSet, hits []string, match string) (out []resolveCand, capped bool) {
+// most maxResolveConfirm of them. That a cap left hits unconfirmed is never
+// reported: it would tell a name held only where the caller may not look from a
+// missing one.
+func (s *Server) confirmHits(p fsPolicy, cs checkoutSet, hits []string, match string) []resolveCand {
 	if len(hits) > maxResolveConfirm {
-		hits, capped = hits[:maxResolveConfirm], true
+		hits = hits[:maxResolveConfirm]
 	}
+	var out []resolveCand
 	for _, h := range hits {
 		if c, ok := s.confirmCand(p, cs, filepath.Join(cs.top, filepath.FromSlash(h)), match); ok {
 			out = append(out, c)
 		}
 	}
-	return out, capped
+	return out
 }
 
 // confirmCand answers cand when it lies below cs.top and altFile confirms it: a

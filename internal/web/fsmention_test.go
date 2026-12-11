@@ -541,6 +541,64 @@ func TestResolveRefusedEqualsMissing(t *testing.T) {
 	})
 }
 
+// more counts only files the caller may see: a name held hundreds of times under a denied folder answers exactly as a
+// missing name, and beside one visible copy it adds nothing.
+func TestResolveMoreCountsOnlyVisibleFiles(t *testing.T) {
+	s, h, ws := boxedServer(t)
+	proj := filepath.Join(h, "proj")
+	mainRepo(t, proj)
+	secret := filepath.Join(proj, "secret")
+	for i := 0; i < 300; i++ {
+		mustWrite(t, filepath.Join(secret, fmt.Sprintf("d%03d", i), "many.md"))
+		if i < 257 {
+			mustWrite(t, filepath.Join(secret, fmt.Sprintf("d%03d", i), "only.md"))
+		}
+	}
+	s.BoxTrees = func() BoxTrees {
+		return BoxTrees{Denied: []string{filepath.Join(h, "data"), secret}, Contained: []string{ws}}
+	}
+	for _, tok := range []string{"only.md", "many.md", "x/only.md"} {
+		sameBodyAsMissing(t, s, tok, resolveBody{Base: proj, Tokens: []string{tok}}, resolveBody{Base: proj, Tokens: []string{"nope.md"}})
+	}
+	// One visible copy (sorted ahead of the denied ones) beside 300 denied ones.
+	vis := filepath.Join(proj, "a", "many.md")
+	mustWrite(t, vis)
+	s.nameIdx = nameCache{}
+	r := resolveOne(t, s, proj, "many.md")
+	if len(r.Candidates) != 1 || r.Candidates[0].Path != vis || r.More {
+		t.Fatalf("mixed: %+v", r)
+	}
+}
+
+// A rebuild on a miss is not started when less than a build's budget is left: the answer says it was cut instead of
+// carrying the request past its deadline.
+func TestResolveMissRebuildSkippedNearDeadline(t *testing.T) {
+	s, h, clk := newNameTestServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "d", "a.md"))
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := s.checkoutsFor(p, repo)
+	if !ok {
+		t.Fatal("checkoutsFor")
+	}
+	s.nameSnapshot(cs.top, false)
+	clk.advance(3 * time.Second) // a miss would now rebuild
+	walks := countNameWalks(t, nil)
+	start := time.Now()
+	res, trunc := s.resolveTokens(p, cs, []string{"a.md", "nope.md"}, false, time.Now().Add(500*time.Millisecond))
+	if walks.Load() != 0 || !trunc || len(res[0].Candidates) != 1 || len(res[1].Candidates) != 0 || time.Since(start) > 400*time.Millisecond {
+		t.Fatalf("walks %d, truncated %v, %+v in %v", walks.Load(), trunc, res, time.Since(start))
+	}
+	// With the time for it, the same miss rebuilds.
+	if _, trunc := s.resolveTokens(p, cs, []string{"nope.md"}, false, time.Now().Add(resolveBudget)); walks.Load() != 1 || trunc {
+		t.Fatalf("walks %d, truncated %v", walks.Load(), trunc)
+	}
+}
+
 // A folder below the root whose .git FILE names a worktree gitdir outside the policy (a box writes that text) is only
 // hidden from the name search: the text is never resolved, and an exact path into the folder is judged by the policy
 // like any other.
@@ -633,7 +691,7 @@ func TestResolveDeadline(t *testing.T) {
 	mustWrite(t, filepath.Join(repo, "d", "a.md"))
 	old := nameWalk
 	nameWalk = func(b walkBounds) ([]indexEntry, bool, []indexEntry, bool) {
-		time.Sleep(1600 * time.Millisecond)
+		time.Sleep(1550 * time.Millisecond)
 		return walkTree(b)
 	}
 	t.Cleanup(func() { nameWalk = old })
@@ -644,7 +702,7 @@ func TestResolveDeadline(t *testing.T) {
 	if code != http.StatusOK || !out.Truncated || len(out.Results) != len(toks) {
 		t.Fatalf("code %d, %+v", code, out)
 	}
-	if d > 2500*time.Millisecond {
+	if d > 2*time.Second {
 		t.Fatalf("took %v", d)
 	}
 	// The token answered before the cut keeps its answer; the rest are empty.
@@ -780,17 +838,81 @@ func TestCheckoutsForCachesWorktreeList(t *testing.T) {
 	if n.Load() != 3 {
 		t.Fatalf("after 5 s: %d reads, want 3", n.Load())
 	}
-	// A boxed request and a host request of the same repository never share a list.
-	bs, _, ws := boxedServer(t)
-	bs.now = clk.now
-	altRepo(t, ws, "w")
-	bp, err := bs.fsPolicy()
+}
+
+// The list is keyed by the request's tree as well as the repository: servesByPath answers differently for a boxed
+// request (its own root only) and a host one. A real host request never reaches a boxed tree's common dir
+// (inGitTree refuses it first), so the key is driven directly, on one server and one common dir.
+func TestWorktreeListKeyedByRequestTree(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "a")
+	n := countWorktreeLists(t)
+	p, err := s.fsPolicy()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cs, ok := bs.checkoutsFor(bp, ws); !ok || !cs.repo || len(cs.others) != 1 {
-		t.Fatalf("boxed: %+v", cs)
+	common := filepath.Join(repo, ".git")
+	host, err := p.resolve(repo)
+	if err != nil || host.Strict {
+		t.Fatalf("host target %+v, %v", host, err)
 	}
+	inRepo := fsTarget{Root: repo, Rel: ".", Abs: repo, Strict: true}
+	inHome := fsTarget{Root: h, Rel: ".", Abs: h, Strict: true}
+	for i, c := range []struct {
+		req   fsTarget
+		reads int32
+		dirs  int
+	}{
+		{host, 1, 1}, {host, 1, 1}, // the second host ask is the cached list
+		{inRepo, 2, 1}, {inRepo, 2, 1},
+		{inHome, 3, 1},
+		{host, 3, 1},
+	} {
+		got := s.worktreeList(p, c.req, common)
+		if n.Load() != c.reads || len(got) != c.dirs || got[0].Dir != wts[0] {
+			t.Fatalf("ask %d (strict=%v root=%s): %d reads, %+v; want %d reads", i, c.req.Strict, c.req.Root, n.Load(), got, c.reads)
+		}
+	}
+	// A boxed tree's list holds only dirs inside its own root.
+	other := fsTarget{Root: filepath.Join(h, "elsewhere"), Rel: ".", Abs: filepath.Join(h, "elsewhere"), Strict: true}
+	if got := s.worktreeList(p, other, common); n.Load() != 4 || len(got) != 0 {
+		t.Fatalf("other boxed root: %d reads, %+v", n.Load(), got)
+	}
+}
+
+// #364 under the cache: a worktree in an added root that is removed while the list is cached is judged by path under
+// the live policy, never Lstat'ed, and never offered.
+func TestCheckoutsForRejudgesCachedDirsByPath(t *testing.T) {
+	home, extra, _ := rootsFixture(t)
+	s := &Server{Home: home, Roots: fakeRoots{extra}}
+	repo := filepath.Join(home, "repo")
+	altRepo(t, repo)
+	gd := filepath.Join(repo, ".git", "worktrees", "far")
+	far := filepath.Join(extra, "far")
+	mustWrite(t, filepath.Join(gd, "gitdir"), filepath.Join(far, ".git")+"\n")
+	mustWrite(t, filepath.Join(far, ".git"), "gitdir: "+gd+"\n")
+	mustWrite(t, filepath.Join(far, "f.txt"))
+	n := countWorktreeLists(t)
+	if got := altGet(t, s, repo, "f.txt"); len(got) != 1 || got[0].Path != filepath.Join(far, "f.txt") {
+		t.Fatalf("while served: %+v", got)
+	}
+	s.Roots = fakeRoots{}
+	seen := recordEval(t)
+	if got := altGet(t, s, repo, "f.txt"); len(got) != 0 {
+		t.Fatalf("after the root is removed: %+v", got)
+	}
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs, ok := s.checkoutsFor(p, repo); !ok || len(cs.others) != 0 {
+		t.Fatalf("checkoutsFor = %+v", cs)
+	}
+	if n.Load() != 1 {
+		t.Fatalf("registry read %d times: the cached list was not the one judged", n.Load())
+	}
+	noneUnder(t, "cached list", *seen, far)
 }
 
 func TestCheckoutsForNotARepo(t *testing.T) {
