@@ -92,6 +92,22 @@ type nameCache struct {
 	order   []string // least recently used first
 }
 
+// peek returns root's slot without creating one, and marks it most recently
+// used. nil when there is none.
+func (c *nameCache) peek(root string) *nameEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[root]
+	if !ok {
+		return nil
+	}
+	if i := slices.Index(c.order, root); i >= 0 {
+		c.order = slices.Delete(c.order, i, i+1)
+	}
+	c.order = append(c.order, root)
+	return e
+}
+
 // entry returns root's slot, creating it, marks it most recently used and
 // evicts past maxNameIndexes. An evicted slot that is still building finishes
 // for the callers already waiting on it and is then dropped.
@@ -133,13 +149,29 @@ func nameStale(sn *nameSnap, onMiss bool, now time.Time) bool {
 }
 
 // nameSnapshot returns the file-name index of the checkout at root, which must
-// be an absolute path with its links resolved, inside a served root. A root with
-// no index, or an index older than 60 s, is built before this returns; onMiss
-// (the caller found nothing) does the same once the index is older than 2 s,
-// which bounds rebuilds to one per 2 s per root. Anything else gets the cached
-// snapshot. A root outside every served root gets an empty snapshot that is not
-// cached and not walked.
+// be an absolute path with its links resolved. A root with no index, or an index
+// older than 60 s, is built before this returns; onMiss (the caller found
+// nothing) does the same once the index is older than 2 s, which bounds
+// rebuilds to one per 2 s per root. Anything else gets the cached snapshot.
+//
+// A root that Go to file would not walk (outside every served root, $HOME
+// itself, a skipped folder or anything below one) gets an empty snapshot that is
+// not walked, not cached and takes no cache slot. A cached index is served
+// without asking again: a refused root never gets one.
+//
+// An entry evicted while it builds can see a second, concurrent walk for the
+// same root start; accepted, as 16 slots are far more than the roughly 9 roots
+// live at once.
 func (s *Server) nameSnapshot(root string, onMiss bool) *nameSnap {
+	if e := s.nameIdx.peek(root); e != nil {
+		if sn := e.get(); !nameStale(sn, onMiss, s.nameClock()) {
+			return sn
+		}
+	}
+	relPrefix, noRelSkip, ok := s.nameRoot(root)
+	if !ok {
+		return &nameSnap{root: root, byName: map[string][]string{}}
+	}
 	e := s.nameIdx.entry(root)
 	if sn := e.get(); !nameStale(sn, onMiss, s.nameClock()) {
 		return sn
@@ -150,35 +182,42 @@ func (s *Server) nameSnapshot(root string, onMiss bool) *nameSnap {
 	if sn := e.get(); !nameStale(sn, onMiss, s.nameClock()) {
 		return sn
 	}
-	sn := s.buildNames(root)
-	if sn.built.IsZero() {
-		return sn // outside every root: not stored
-	}
+	sn := s.buildNames(root, relPrefix, noRelSkip)
 	e.set(sn)
 	return sn
 }
 
-// buildNames walks root. relPrefix and noRelSkip are set as preferIndexIn is
-// called, so the $HOME skip list applies to a folder under home and never under
-// an added root.
-func (s *Server) buildNames(root string) *nameSnap {
-	empty := &nameSnap{root: root, byName: map[string][]string{}}
+// nameRoot is the gate: whether root may be walked, and the walk's relPrefix
+// and noRelSkip, set as preferIndexIn's callers set them so the $HOME skip list
+// applies to a folder under home and never under an added root. Pure: it reads
+// the policy and the path, never the cache.
+func (s *Server) nameRoot(root string) (relPrefix string, noRelSkip, ok bool) {
 	pol, err := s.fsPolicy()
 	if err != nil {
-		return empty
+		return "", false, false
 	}
-	proot, ok := pol.rootOf(root)
-	if !ok {
-		return empty
+	proot, in := pol.rootOf(root)
+	if !in {
+		return "", false, false
 	}
 	rel, err := filepath.Rel(proot, root)
 	if err != nil {
-		return empty
+		return "", false, false
 	}
-	relPrefix := ""
+	underHome := proot == pol.roots[0]
+	if walkRootRefused(rel, underHome) {
+		return "", false, false
+	}
 	if rel != "." {
 		relPrefix = filepath.ToSlash(rel)
 	}
+	return relPrefix, !underHome, true
+}
+
+// buildNames walks root. built is the time the walk STARTED, so a file created
+// while it ran counts as newer than the snapshot and a miss can pick it up.
+func (s *Server) buildNames(root, relPrefix string, noRelSkip bool) *nameSnap {
+	started := s.nameClock()
 	b := walkBounds{
 		root:       root,
 		maxPaths:   maxIndexPaths,
@@ -187,7 +226,7 @@ func (s *Server) buildNames(root string) *nameSnap {
 		budget:     preferIndexBudget,
 		// maxDirs and maxPerRootDirs stay 0: this walk records no folders.
 		relPrefix: relPrefix,
-		noRelSkip: proot != pol.roots[0],
+		noRelSkip: noRelSkip,
 	}
 	// One checkout is one project: its own folders get no per-top-level cap.
 	if isCheckoutTop(root) {
@@ -205,5 +244,5 @@ func (s *Server) buildNames(root string) *nameSnap {
 	for _, paths := range byName {
 		slices.Sort(paths)
 	}
-	return &nameSnap{root: root, byName: byName, truncated: trunc, built: s.nameClock()}
+	return &nameSnap{root: root, byName: byName, truncated: trunc, built: started}
 }

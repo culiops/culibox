@@ -2,8 +2,8 @@ package web
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -189,10 +189,15 @@ func TestNameIndexSingleFlight(t *testing.T) {
 	mustWrite(t, filepath.Join(root, "x.md"))
 
 	var walks atomic.Int32
+	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	old := nameWalk
 	nameWalk = func(b walkBounds) ([]indexEntry, bool, []indexEntry, bool) {
 		walks.Add(1)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		<-release
 		return walkTree(b)
 	}
@@ -200,18 +205,22 @@ func TestNameIndexSingleFlight(t *testing.T) {
 
 	const callers = 10
 	snaps := make([]*nameSnap, callers)
-	var started, done sync.WaitGroup
-	started.Add(callers)
+	var arrived, done sync.WaitGroup
+	arrived.Add(callers)
 	done.Add(callers)
 	for i := range callers {
 		go func() {
 			defer done.Done()
-			started.Done()
+			arrived.Done()
 			snaps[i] = s.nameSnapshot(root, i%2 == 0)
 		}()
 	}
-	started.Wait()
-	time.Sleep(50 * time.Millisecond) // let every caller reach the lock
+	// One caller is inside the walk, held. Every goroutine has started; a
+	// caller that would start a second walk has had the whole time the first
+	// one was held to do it (the walk count is read after release, too).
+	<-entered
+	arrived.Wait()
+	runtime.Gosched()
 	close(release)
 	done.Wait()
 
@@ -356,21 +365,78 @@ func TestNameIndexBounds(t *testing.T) {
 	if b := got[1]; b.maxPerRoot != maxPerRootPaths || b.relPrefix != ".claude/plain" || b.noRelSkip {
 		t.Fatalf("plain folder bounds = %+v", b)
 	}
-	if _, err := os.Stat(plain); err != nil {
-		t.Fatal(err)
-	}
+}
+
+func nameCacheLen(s *Server) int {
+	s.nameIdx.mu.Lock()
+	defer s.nameIdx.mu.Unlock()
+	return len(s.nameIdx.entries)
 }
 
 func TestNameIndexOutsideEveryRootIsEmptyAndNotCached(t *testing.T) {
-	s, _, _ := newNameTestServer(t)
-	outside := t.TempDir()
-	mustWrite(t, filepath.Join(outside, "x.md"))
+	s, home, _ := newNameTestServer(t)
+	live := filepath.Join(home, "live")
+	mustMkdirAll(t, filepath.Join(live, ".git"))
+	mustWrite(t, filepath.Join(live, "x.md"))
+	s.nameSnapshot(live, false)
 	builds := countNameWalks(t, nil)
-	snap := s.nameSnapshot(outside, false)
-	if snap == nil || len(snap.byNameOf("x.md")) != 0 {
-		t.Fatalf("a folder outside every served root must index nothing: %+v", snap)
+	before := nameCacheLen(s)
+
+	// More refused roots than the cache has slots: none may evict the live one.
+	for range maxNameIndexes + 4 {
+		outside := t.TempDir()
+		mustWrite(t, filepath.Join(outside, "x.md"))
+		snap := s.nameSnapshot(outside, false)
+		if snap == nil || len(snap.byNameOf("x.md")) != 0 {
+			t.Fatalf("a folder outside every served root must index nothing: %+v", snap)
+		}
 	}
 	if builds.Load() != 0 {
 		t.Fatal("a folder outside every served root must not be walked")
+	}
+	if got := nameCacheLen(s); got != before {
+		t.Fatalf("cache entries = %d, want %d: a refused root took a slot", got, before)
+	}
+	if got := s.nameSnapshot(live, false); len(got.byNameOf("x.md")) != 1 || builds.Load() != 0 {
+		t.Fatal("the live index was evicted by refused roots")
+	}
+}
+
+func TestNameIndexRefusesHomeAndSkippedRoots(t *testing.T) {
+	s, home, _ := newNameTestServer(t)
+	refused := []string{
+		home,
+		filepath.Join(home, ".claude", "projects"),
+		filepath.Join(home, ".claude", "projects", "x"),
+		filepath.Join(home, ".config", "gh"),
+		filepath.Join(home, "proj", "node_modules"),
+		filepath.Join(home, "proj", "node_modules", "pkg"),
+	}
+	for _, r := range refused {
+		mustWrite(t, filepath.Join(r, "secret.md"))
+	}
+	// The same folders are walkable where the rule does not apply, so a refusal
+	// above is the rule and not an empty or unreadable folder.
+	ok := filepath.Join(home, ".claude", "skills")
+	mustMkdirAll(t, filepath.Join(ok, ".git"))
+	mustWrite(t, filepath.Join(ok, "secret.md"))
+	builds := countNameWalks(t, nil)
+
+	for _, r := range refused {
+		for _, onMiss := range []bool{false, true} {
+			snap := s.nameSnapshot(r, onMiss)
+			if snap == nil || len(snap.byName) != 0 {
+				t.Errorf("%s: want an empty snapshot, got %v", r, snap.byName)
+			}
+		}
+	}
+	if n := builds.Load(); n != 0 {
+		t.Fatalf("a refused root was walked %d times", n)
+	}
+	if got := nameCacheLen(s); got != 0 {
+		t.Fatalf("refused roots took %d cache slots", got)
+	}
+	if got := s.nameSnapshot(ok, false).byNameOf("secret.md"); len(got) != 1 {
+		t.Fatalf("a root the rule does not cover must be walked: %v", got)
 	}
 }

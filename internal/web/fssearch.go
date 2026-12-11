@@ -1022,29 +1022,42 @@ func resolvePrefer(pol fsPolicy, raw string) (abs, rel, root string, ok bool) {
 		return "", "", "", false
 	}
 	rel, err = filepath.Rel(root, resolved)
-	if err != nil || strings.HasPrefix(rel, "..") || (rel == "." && root == pol.roots[0]) {
+	if err != nil || strings.HasPrefix(rel, "..") {
 		return "", "", "", false
 	}
-	// A prefer root that is itself a machine-generated/credential directory
-	// (skipDirs) or sits under a skipped home-relative path (skipRelPaths) is
-	// ignored the same way an unusable value is: the walk would refuse to
-	// index it anyway (it IS the excluded subtree, not merely a path that
-	// crosses one), so preferring it would silently search nothing.
+	if walkRootRefused(rel, root == pol.roots[0]) {
+		return "", "", "", false
+	}
+	return resolved, rel, root, true
+}
+
+// walkRootRefused reports whether a folder may not be the root of a walk: rel
+// is its path under the served root holding it, underHome says that root is
+// $HOME. $HOME itself (everything is under it), a path with a machine-generated
+// or credential directory in it (skipDirs), and a skipRelPaths entry or
+// anything below one are refused: the walk would refuse to index such a folder
+// anyway (it IS the excluded subtree, not merely a path that crosses one), and
+// walkTree applies none of these checks to its own root. Shared by resolvePrefer
+// and the name index so the two cannot drift.
+func walkRootRefused(rel string, underHome bool) bool {
+	if rel == "." && underHome {
+		return true
+	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	for _, p := range parts {
 		if skipDirs[p] {
-			return "", "", "", false
+			return true
 		}
 	}
 	// skipRelPaths are $HOME-relative, so they only apply under home.
-	if root == pol.roots[0] {
+	if underHome {
 		for i := range parts {
 			if skipRelPaths[strings.Join(parts[:i+1], "/")] {
-				return "", "", "", false
+				return true
 			}
 		}
 	}
-	return resolved, rel, root, true
+	return false
 }
 
 // isCheckoutTop reports whether root holds a .git entry (a folder, or the file
