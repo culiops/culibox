@@ -203,13 +203,16 @@ function drawerSessionWhere(sid) {
 
 // drawerShowFile: show a file in the dock, as a tab of the dock's session. Not an
 // ask: opening never discards anything (a dirty tab stays open as a tab).
-// opts = {line?, col?, alt?, view?, box?, preview?}:
+// opts = {line?, col?, alt?, view?, box?, preview?, pick?, from?, fromDiffer?, differ?}:
 //  - preview (true unless false is given): a single click opens a preview tab, which
 //    the next single click replaces; a double-click passes false and pins it;
 //  - line, col: where a terminal link asked to be, revealed in a viewer that is
 //    already open too;
 //  - alt: {base, rel} of a relative terminal link (the viewer looks in other
 //    checkouts on a 404);
+//  - pick, from, fromDiffer, differ: what a resolved terminal link (or Go to file)
+//    knows of the file: the list of several, the checkout it came from, the
+//    different versions elsewhere (EditorTab, resolveOpenOpts in viewerpath.js);
 //  - view: "changes" opens the file's diff vs HEAD (a tree badge's click), in a
 //    viewer that is open already too (Changes compares the buffer, so an unsaved
 //    edit shows; it says why in a toast when git cannot give the HEAD text);
@@ -235,7 +238,7 @@ function drawerShowFile(path, opts) {
   }
   const had = sid === dockViewersSid ? dockViewers.get(key) : null;
   dockCommit(sid, next);
-  dockShow({ user: key, line: o.line, col: o.col, alt: o.alt, view: o.view });
+  dockShow({ user: key, line: o.line, col: o.col, alt: o.alt, view: o.view, pick: o.pick, from: o.from, fromDiffer: o.fromDiffer, differ: o.differ });
   if (had) { // an open viewer is told what the link or the badge asked of it
     if (o.line && typeof had.revealLine === "function") had.revealLine(o.line, o.col);
     if (o.view === "changes") had.showChanges(); // says why in a toast when it cannot
@@ -327,6 +330,10 @@ function dockMount(sid, tab, o) {
     line: asked ? o.line : undefined,
     col: asked ? o.col : undefined,
     alt: asked ? o.alt : undefined,
+    pick: asked ? o.pick : undefined,
+    from: asked ? o.from : undefined,
+    fromDiffer: asked ? o.fromDiffer : undefined,
+    differ: asked ? o.differ : undefined,
     view: asked ? o.view : undefined,
     host: drawerToolbarHost,
   });

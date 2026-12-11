@@ -1184,13 +1184,18 @@ test("a path click in the terminal never reaches the link gate", async () => {
       pathLink("/abs/x.go", "a", false),
     ]);
     const opened = [];
+    const resolved = [];
     r.tab.openClickedPath = (t, o) => opened.push([t, o]);
+    r.tab.openResolved = (l) => resolved.push(l);
     const ls = await links(r);
     assert.strictEqual(ls.length, 4);
     ls.forEach((l) => l.activate());
     assert.deepStrictEqual(r.seen.gate, []);
-    assert.deepStrictEqual(opened.map((o) => o[0]), ["src/a.go", "a.go", "docker/Dockerfile", "/abs/x.go"]);
-    assert.deepStrictEqual(opened[0][1], { line: 1, col: 1 });
+    // A name the server found opens through its answer (openResolved); an absolute token as it always did.
+    assert.deepStrictEqual(resolved.map((l) => l.token), ["src/a.go", "a.go", "docker/Dockerfile"]);
+    assert.deepStrictEqual([resolved[0].line, resolved[0].col], [1, 1], "the link keeps the token's line");
+    assert.strictEqual(resolved[0].result.candidates[0].path, "/w/src/a.go");
+    assert.deepStrictEqual(opened, [["/abs/x.go", { line: undefined, col: undefined }]]);
   } finally { clean(r); }
 });
 
@@ -1455,4 +1460,102 @@ test("a 100 KiB paste typed into the terminal, sendText and sendKey all go out i
       assert.strictEqual(joinBytes(r.sent), want, name);
     } finally { r.restore(); }
   }
+});
+
+// --- the click on a resolved name (Task 9) -------------------------------------------------------------------------
+// openResolved opens what the server found: one candidate directly, several as the list in the viewer, none (gone since the
+// hover) through today's openClickedPath. Before it opens it asks again in detail mode, which merges identical copies elsewhere
+// and says whether another checkout holds a different version; a failed detail request falls back to the hover's answer.
+const c0 = (rel, over) => Object.assign({ path: "/w/" + rel, rel, worktree: "", mtime: 10, match: "exact", same: 0 }, over);
+function clickTab(detail) {
+  const tab = Object.create(TerminalTab.prototype);
+  tab.cwd = "/w";
+  tab.agentCwd = "";
+  const log = [];
+  tab.resolver = { detail: async (base, token) => { log.push(["detail", base, token]); return typeof detail === "function" ? detail(token) : detail; } };
+  tab.openClickedPath = (t, o) => log.push(["clicked", t, o]);
+  global.openFile = (p, o) => log.push(["openFile", p, o]);
+  return { tab, log, done: () => { delete global.openFile; } };
+}
+const linkOf = (token, result, line, col) => ({ text: token, token, result, line, col });
+
+test("one candidate opens it directly", async () => {
+  const differ = [{ path: "/w/.claude/worktrees/a/docs/x.md", worktree: "a", mtime: 20 }];
+  const r = clickTab({ token: "docs/x.md", candidates: [c0("docs/x.md", { differ })], more: false, elsewhere: false });
+  try {
+    await r.tab.openResolved(linkOf("docs/x.md", { token: "docs/x.md", candidates: [c0("docs/x.md")], more: false, elsewhere: false }, 12, 3));
+    assert.deepStrictEqual(r.log, [
+      ["detail", "/w", "docs/x.md"], // asked at the click: only detail mode says whether another checkout differs
+      ["openFile", "/w/docs/x.md", { line: 12, col: 3, differ: [{ ...differ[0], rel: "docs/x.md" }] }],
+    ]);
+  } finally { r.done(); }
+  const plain = clickTab({ token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false });
+  try {
+    await plain.tab.openResolved(linkOf("a.md", { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }));
+    assert.deepStrictEqual(plain.log[1], ["openFile", "/w/a.md", { line: undefined, col: undefined }], "no different version: no differ, no from");
+  } finally { plain.done(); }
+});
+
+test("several in the checkout open the picker with the token's line", async () => {
+  const two = [c0("a/index.html"), c0("b/index.html", { mtime: 5 })];
+  const r = clickTab({ token: "index.html", candidates: two, more: true, elsewhere: false });
+  r.tab.agentCwd = "/w/.claude/worktrees/t"; // the base follows the agent
+  try {
+    await r.tab.openResolved(linkOf("index.html", { token: "index.html", candidates: two, more: true, elsewhere: false }, 7, 2));
+    assert.deepStrictEqual(r.log, [
+      ["detail", "/w/.claude/worktrees/t", "index.html"],
+      ["openFile", "/w/.claude/worktrees/t/index.html", { line: 7, col: 2, pick: { token: "index.html", items: two, more: true, elsewhere: false } }],
+    ]);
+  } finally { r.done(); }
+});
+
+test("elsewhere asks detail before opening", async () => {
+  // The hover saw two copies in other checkouts; detail mode finds them identical and merges them into one.
+  const hover = { token: "x.md", candidates: [c0("x.md", { path: "/w/.claude/worktrees/a/x.md", worktree: "a" }), c0("x.md", { path: "/w/.claude/worktrees/b/x.md", worktree: "b" })], more: false, elsewhere: true };
+  const merged = { token: "x.md", candidates: [c0("x.md", { path: "/w/.claude/worktrees/a/x.md", worktree: "a", same: 1 })], more: false, elsewhere: true };
+  const r = clickTab(merged);
+  try {
+    await r.tab.openResolved(linkOf("x.md", hover, 4));
+    assert.deepStrictEqual(r.log, [
+      ["detail", "/w", "x.md"],
+      ["openFile", "/w/.claude/worktrees/a/x.md", { line: 4, col: undefined, from: "a" }],
+    ], "one version left: it opens, saying where it came from");
+  } finally { r.done(); }
+  const main = clickTab({ token: "x.md", candidates: [c0("x.md")], more: false, elsewhere: true });
+  try {
+    await main.tab.openResolved(linkOf("x.md", hover));
+    assert.deepStrictEqual(main.log[1], ["openFile", "/w/x.md", { line: undefined, col: undefined, from: "" }], "the main checkout is from \"\"");
+  } finally { main.done(); }
+});
+
+test("detail failure falls back to the hover answer", async () => {
+  const two = [c0("a/x.go"), c0("b/x.go")];
+  const r = clickTab(null);
+  try {
+    await r.tab.openResolved(linkOf("x.go", { token: "x.go", candidates: two, more: false, elsewhere: false }, 9));
+    assert.deepStrictEqual(r.log, [
+      ["detail", "/w", "x.go"],
+      ["openFile", "/w/x.go", { line: 9, col: undefined, pick: { token: "x.go", items: two, more: false, elsewhere: false } }],
+    ]);
+  } finally { r.done(); }
+  const rejects = clickTab(() => { throw new Error("boom"); });
+  try {
+    await rejects.tab.openResolved(linkOf("a.md", { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }));
+    assert.deepStrictEqual(rejects.log[1], ["openFile", "/w/a.md", { line: undefined, col: undefined }], "a detail that throws is a failure too");
+  } finally { rejects.done(); }
+});
+
+test("a vanished file falls back to today's not-found path", async () => {
+  const r = clickTab({ token: "gone.md", candidates: [], more: false, elsewhere: false });
+  try {
+    await r.tab.openResolved(linkOf("gone.md", { token: "gone.md", candidates: [c0("gone.md")], more: false, elsewhere: false }, 5, 1));
+    assert.deepStrictEqual(r.log, [["detail", "/w", "gone.md"], ["clicked", "gone.md", { line: 5, col: 1 }]]);
+  } finally { r.done(); }
+  // The base went away since the hover (no session cwd): nothing to ask, today's path.
+  const nb = clickTab({ token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false });
+  nb.tab.cwd = "";
+  try {
+    await nb.tab.openResolved(linkOf("a.md", { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }));
+    assert.deepStrictEqual(nb.log, [["clicked", "a.md", { line: undefined, col: undefined }]]);
+  } finally { nb.done(); }
 });

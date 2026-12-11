@@ -602,11 +602,12 @@ class TerminalTab {
           text: l.text,
           activate: () => {
             if (l.kind === "url") openTerminalUrl(l.text, this.name);
+            else if (result) this.openResolved(link);
             else this.openClickedPath(l.text, { line: l.line, col: l.col });
           },
         };
-        // For the click (Task 9): the token the server was asked about and its answer.
-        if (result) { link.token = l.text; link.result = result; }
+        // For the click (openResolved): the token the server was asked about, its answer, and the line the token named.
+        if (result) { link.token = l.text; link.result = result; link.line = l.line; link.col = l.col; }
         return link;
       };
       // relative: an entry only the server can confirm. Everything else is the first
@@ -726,6 +727,26 @@ class TerminalTab {
     else if (c.kind === "box") { if (typeof window.openBoxFile === "function") window.openBoxFile(this.id, c.path, opts); }
     else if (typeof showToast === "function") showToast("This file is inside the box only — just /tmp/playwright-mcp is shared out");
   }
+  // openResolved: a click on a name the server found (link = {token, result, line, col}, the second link provider's). The
+  // server is asked again in detail mode first: it merges identical copies in other checkouts and lists the different
+  // versions other checkouts hold of a file in the agent's own (spec §5.2 rule 6: computed on open, never on hover). A
+  // failed detail request uses the hover's answer. Then termResolvedOpen says what opens; a file gone since the hover goes
+  // through openClickedPath, today's not-found message.
+  async openResolved(link) {
+    const at = { line: link.line, col: link.col };
+    const base = this.linkBase();
+    if (!base) { this.openClickedPath(link.token, at); return; }
+    let res = link.result;
+    if (this.resolver) {
+      let d = null;
+      try { d = await this.resolver.detail(base, link.token); } catch (_) { d = null; }
+      if (d && Array.isArray(d.candidates)) res = d;
+    }
+    const plan = termResolvedOpen(res, base, link.token, at);
+    if (plan) openFile(plan.path, plan.opts);
+    else this.openClickedPath(link.token, at);
+  }
+
   // linkBase: the directory a relative token in the output is looked for under: where
   // the agent works now (a worktree it entered), else the spawn cwd. "" until
   // /api/sessions has answered, and when it holds nothing absolute.
@@ -1380,6 +1401,28 @@ function termAlt(tok, cwd, agentCwd) {
   return rel ? { base, rel } : null;
 }
 
+// termResolvedOpen: what a click on a resolved name opens, from the server's answer `res` (POST /api/fs/resolve), the base
+// it was asked under, the token and the link's {line, col}. One candidate: that file, with `from` when it is in another
+// checkout (its worktree, "" for the main one) and `differ` when other checkouts hold a different version (each entry
+// gets the candidate's rel: the same repository-relative path, for the list's path column). Several: the list in the
+// viewer of <base>/<token> (pick; that path is a name, not a file, and is never read). None: null.
+function termResolvedOpen(res, base, token, at) {
+  const cands = res && Array.isArray(res.candidates) ? res.candidates.filter((c) => c && typeof c.path === "string" && c.path) : [];
+  const withRel = (c) => (Array.isArray(c.differ) && c.differ.length ? Object.assign({}, c, { differ: c.differ.map((d) => Object.assign({}, d, { rel: c.rel })) }) : c);
+  if (cands.length === 1) {
+    const c = withRel(cands[0]);
+    const opts = { line: at.line, col: at.col };
+    if (res.elsewhere) opts.from = typeof c.worktree === "string" ? c.worktree : "";
+    if (c.differ) opts.differ = c.differ;
+    return { path: c.path, opts };
+  }
+  if (cands.length > 1) {
+    const path = base.replace(/\/+$/, "") + "/" + token.replace(/^\.\//, "");
+    return { path, opts: { line: at.line, col: at.col, pick: { token, items: cands.map(withRel), more: !!res.more, elsewhere: !!res.elsewhere } } };
+  }
+  return null;
+}
+
 // BOX_HOME / BOX_OUT_DIR are the box's own paths (Dockerfile: user "agent",
 // playwright-mcp --output-dir). Neither exists on the host.
 const BOX_HOME = "/home/agent";
@@ -1568,5 +1611,5 @@ function termKeyAction(e, mac, hasSelection) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, REDRAW_SETTLE_MS, INPUT_CHUNK_BYTES, inputChunks, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
+  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, REDRAW_SETTLE_MS, INPUT_CHUNK_BYTES, inputChunks, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, termResolvedOpen, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
 }

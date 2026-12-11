@@ -2114,7 +2114,7 @@ function opensInDock() {
 // separate "viewer" screen to land on. renderMobileChips is likewise
 // typeof-guarded and re-painted here rather than waiting for the next
 // session poll, so a newly opened file's chip appears at once.
-// opts = {line?, col?, view?}: view "changes" opens (or flips an open tab to) the
+// opts = {line?, col?, view?, alt?, pick?, from?, fromDiffer?, differ?}: view "changes" opens (or flips an open tab to) the
 // file's diff vs HEAD. A terminal link such as `x.go:12:5` carries its line.
 // A new tab stores it (ViewerTab.pendingLine); an already-open one is told to
 // reveal it. The viewer takes keyboard focus either way: every caller here (tree,
@@ -2153,6 +2153,9 @@ function openFile(path, opts) {
   const vopts = {};
   if (opts && opts.line) { vopts.line = opts.line; vopts.col = opts.col; }
   if (opts && opts.alt) vopts.alt = opts.alt; // a relative terminal link: viewer-tab.js looks in other checkouts on a 404 (#53)
+  // A resolved terminal link (terminal-tab.js openResolved): the list of several files, where the file came from, and the
+  // different versions other checkouts hold (viewer-tab.js, resolveOpenOpts). `from` "" is the main checkout: kept.
+  if (opts) for (const k of ["pick", "from", "fromDiffer", "differ"]) if (opts[k] !== undefined) vopts[k] = opts[k];
   if (opts && opts.view === "changes") vopts.view = "changes"; // straight into the diff vs HEAD (a tree badge's click)
   const nt = new ViewerTab(path, Object.keys(vopts).length ? vopts : undefined);
   cell.addTab(nt);

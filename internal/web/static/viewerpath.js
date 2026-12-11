@@ -117,9 +117,73 @@ function alternatesOutcome(list) {
 
 // altNote: the one-line note over a file opened from another checkout. The name is
 // split out so the DOM half can put it in <code>; both parts go in via textContent.
-function altNote(worktree) {
+// `o.differ`: the copy was opened from the different-version line ("Open that one"),
+// so the agent's checkout has the file too and the short form drops "not found here".
+function altNote(worktree, o) {
+  if (o && o.differ) {
+    if (!worktree) return { pre: "Opened from the main checkout.", name: "", post: "" };
+    return { pre: "Opened from worktree ", name: worktree, post: "." };
+  }
   if (!worktree) return { pre: "Opened from the main checkout \u2014 not found in this worktree.", name: "", post: "" };
   return { pre: "Opened from worktree ", name: worktree, post: " \u2014 not found here." };
+}
+
+// resolveOpenOpts: the open options a resolved terminal link (or Go to file) passes to a
+// viewer, checked, since they carry what the server read off the disk (worktree names are
+// directory names). null when there are none worth acting on. A list entry needs a string
+// path; the rest falls back to a neutral value.
+//  - pick: {token, items, more, elsewhere}: several files fit the name; the list, no read.
+//  - from: a worktree name, "" for the main checkout, undefined for the agent's checkout.
+//  - fromDiffer: the short note (the copy was opened from the different-version line).
+//  - differ: the newer, different copies in other checkouts.
+function resolveOpenOpts(o) {
+  if (!o) return null;
+  const str = (v) => (typeof v === "string" ? v : "");
+  const entry = (c) => {
+    if (!c || typeof c.path !== "string" || !c.path) return null;
+    const e = { path: c.path, rel: str(c.rel), worktree: str(c.worktree), mtime: Number.isFinite(c.mtime) ? c.mtime : 0, same: Number.isInteger(c.same) && c.same > 0 ? c.same : 0 };
+    const differ = list(c.differ);
+    if (differ.length) e.differ = differ;
+    return e;
+  };
+  const list = (a) => (Array.isArray(a) ? a.map(entry).filter(Boolean) : []);
+  let pick = null;
+  if (o.pick && typeof o.pick.token === "string" && o.pick.token) {
+    const items = list(o.pick.items);
+    if (items.length) pick = { token: o.pick.token, items, more: o.pick.more === true, elsewhere: o.pick.elsewhere === true };
+  }
+  const from = typeof o.from === "string" ? o.from : undefined;
+  const differ = list(o.differ);
+  if (!pick && from === undefined && !differ.length) return null;
+  return { pick, from, fromDiffer: o.fromDiffer === true, differ };
+}
+
+// resolvePickTexts: the words over the list of several files that fit a name (§6). Only in
+// other checkouts: the #53 texts, so no title or sub of its own. A list the server cut
+// says so under the rows.
+function resolvePickTexts(pick) {
+  const o = { showRel: true };
+  if (!pick.elsewhere) {
+    o.title = pick.token + " matches " + pick.items.length + " files";
+    o.sub = "Pick the one to open:";
+  }
+  if (pick.more) o.footer = "Showing the 20 most recently changed. Use Go to file for the rest.";
+  return o;
+}
+
+// DIFFER_PICK_TEXTS: the words over the list "Show them" opens (founder call 2).
+const DIFFER_PICK_TEXTS = { title: "Different versions of this file", sub: "Pick the one to open:", showRel: true };
+
+// differText: the one line over a file another checkout holds a different, newer version
+// of (§6, founder call 3 for the main checkout). The worktree's name is split out for
+// <code>. `now` in seconds, as agoText takes it.
+function differText(list, now) {
+  if (list.length > 1) return { pre: "Different versions of this file are in " + list.length + " worktrees.", name: "", post: "", button: "Show them" };
+  const d = list[0];
+  const ago = agoText(d.mtime, now);
+  const changed = ago ? ", changed " + ago + "." : ".";
+  if (!d.worktree) return { pre: "A different version of this file is in the main checkout" + changed, name: "", post: "", button: "Open that one" };
+  return { pre: "A different version of this file is in worktree ", name: d.worktree, post: changed, button: "Open that one" };
 }
 
 // agoText: a coarse "5 min ago" for a unix mtime (seconds), given the clock `now`
@@ -134,5 +198,5 @@ function agoText(mtime, now) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { ancestorsBetween, pathLineText, relativePath, relativeAvail, insertTargetFor, revealable, alternatesOutcome, altNote, agoText };
+  module.exports = { ancestorsBetween, pathLineText, relativePath, relativeAvail, insertTargetFor, revealable, alternatesOutcome, altNote, agoText, resolveOpenOpts, resolvePickTexts, DIFFER_PICK_TEXTS, differText };
 }

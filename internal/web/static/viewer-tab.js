@@ -72,6 +72,13 @@ class ViewerTab {
     this.pendingLine = opts && Number.isInteger(opts.line) && opts.line > 0
       ? { line: opts.line, col: Number.isInteger(opts.col) && opts.col > 0 ? opts.col : undefined }
       : null;
+    // A resolved terminal link's options, as the dock's EditorTab takes them (resolveOpenOpts, viewerpath.js): the list of
+    // several files drawn instead of the first read (resolvePick), what is said once the file is read (openNotes: from,
+    // fromDiffer, differ), and the link's line for a row picked and for "Open that one" (openAt).
+    const ro = opts && (opts.pick !== undefined || opts.from !== undefined || opts.differ !== undefined) ? resolveOpenOpts(opts) : null;
+    this.resolvePick = ro ? ro.pick : null;
+    this.openNotes = ro && (ro.from !== undefined || ro.differ.length) ? { from: ro.from, fromDiffer: ro.fromDiffer, differ: ro.differ } : null;
+    this.openAt = this.pendingLine;
     // Read-view bookkeeping for revealLine: whether the pane shows numbered source
     // lines (not markdown / an image / a message), the line `.vl-target` marks, the
     // text that was last rendered (a changed text drops the mark), and a reveal
@@ -659,6 +666,14 @@ class ViewerTab {
     // cannot also count as "first".
     const first = this.firstLoad;
     this.firstLoad = false;
+    // Several files fit the name a terminal link printed: the list, and no read (the path is that name, not a file).
+    const pick = first ? this.resolvePick : null;
+    this.resolvePick = null;
+    if (pick) { this.renderResolvePick(pick); return; }
+    // Where the file came from and its different versions are said after this read, if it succeeds (a tick of the
+    // auto-reload is not the read they were for).
+    const notes = poll ? null : this.openNotes;
+    if (!poll) this.openNotes = null;
     const vseq = this.viewSeq;
     const ext = extOf(this.path);
     if (IMAGE_EXTS.has(ext)) {
@@ -668,6 +683,7 @@ class ViewerTab {
       // set that changes (see the SVG note in the design).
       this.copyRefusal = "image";
       if (!poll) { this.renderImage(); this.setStatus(""); }
+      if (notes) this.showOpenNotes(notes);
       return;
     }
     if (!poll) this.setStatus("loading…");
@@ -686,6 +702,7 @@ class ViewerTab {
     // The message paths below drop pendingLine; a fallback to another checkout
     // still wants the line the link asked for.
     const altLine = alt ? this.pendingLine : null;
+    if (notes && res.ok) this.showOpenNotes(notes);
     // Only a successful read answers the question; a dropped poll keeps the
     // last known answer rather than bringing back an Edit that cannot save.
     if (res.ok) {
@@ -807,9 +824,10 @@ class ViewerTab {
   }
 
   // setAltNote shows where the file was opened from; null clears it (altNoteNodes draws it).
-  setAltNote(worktree) {
+  // `o` = {differ: true}: the short form, for a copy opened from the different-version line.
+  setAltNote(worktree, o) {
     if (worktree === null) { this.noteEl.hidden = true; this.noteEl.replaceChildren(); return; }
-    this.noteEl.replaceChildren(...altNoteNodes(worktree));
+    this.noteEl.replaceChildren(...altNoteNodes(worktree, o));
     this.noteEl.hidden = false;
   }
 
@@ -817,11 +835,62 @@ class ViewerTab {
   // a modal: it works on a phone and cannot collide with #ask-modal's single slot.
   renderAltPick(items, alt, line) {
     this.content.replaceChildren(altPickNode(items, alt, (it) => this.openAlternate(it.path, it.worktree, line)));
+    this.showPaneList();
+  }
+
+  // showPaneList: the pane holds a list, not the file (renderAltPick, renderResolvePick).
+  showPaneList() {
     this.showingMsg = true;
     this.hasLines = false;
     this.lastContent = null;
     this.findRefresh();
     this.setStatus("");
+  }
+
+  // --- a resolved terminal link: the list of several, the notes (the dock's EditorTab does the same) ------------------
+
+  // renderResolvePick: several files fit the name the link printed: the list in the pane (resolvePickNode).
+  renderResolvePick(pick) {
+    this.content.replaceChildren(resolvePickNode(pick, this.openAt, (path, o) => this.openPicked(path, o)));
+    this.showPaneList();
+  }
+
+  // openPicked re-points this tab at the row picked and reads it, at the link's line, with that row's notes. A tab
+  // already showing that file wins (repointViewer, as for a #53 copy).
+  openPicked(path, o) {
+    const line = o.line ? { line: o.line, col: o.col } : null;
+    if (typeof repointViewer === "function" && !repointViewer(this, path, line)) return;
+    this.pendingLine = line;
+    const notes = { from: o.from, fromDiffer: false, differ: Array.isArray(o.differ) ? o.differ : [] };
+    this.openNotes = notes.from !== undefined || notes.differ.length ? notes : null;
+    this.setAltNote(null);
+    this.setStatus("loading…");
+    this.load();
+  }
+
+  // showOpenNotes says, once the file is read, where it came from (from) and that another checkout holds a different
+  // version (differ: differNodes), in the note over the file.
+  showOpenNotes(n) {
+    const out = [];
+    if (n.from !== undefined) out.push(...altNoteNodes(n.from, n.fromDiffer ? { differ: true } : undefined));
+    if (n.differ.length) {
+      if (out.length) out.push(" ");
+      out.push(...differNodes(n.differ, (d) => this.openOther(d), (list) => this.showDifferPick(list)));
+    }
+    if (!out.length) return;
+    this.noteEl.replaceChildren(...out);
+    this.noteEl.hidden = false;
+  }
+
+  // showDifferPick ("Show them") lists the different versions in the note, in place of its line; the file stays under it.
+  showDifferPick(list) {
+    this.noteEl.replaceChildren(differPickNode(list, (d) => this.openOther(d)));
+  }
+
+  // openOther opens another checkout's version (openFile: a tab of its own), at the link's line, with the short note.
+  openOther(d) {
+    const at = this.openAt;
+    openFile(d.path, { line: at ? at.line : undefined, col: at ? at.col : undefined, from: d.worktree, fromDiffer: true });
   }
 
   // revealLine shows the 1-based `line` (and, in the editor, column `col`) of
@@ -1245,8 +1314,13 @@ function toggleViewerWrap() {
 // altNoteNodes: what goes in the one-line note over a file opened from another checkout (#53), for replaceChildren: the
 // sentence, with the worktree's name in <code> when there is one. Text only: the name comes from a directory name on disk.
 // The phone's ViewerTab and the dock's EditorTab both draw it, so there is one copy of the markup.
-function altNoteNodes(worktree) {
-  const n = altNote(worktree);
+// `o` is altNote's ({differ: true}: the short form after "Open that one").
+function altNoteNodes(worktree, o) {
+  return vtNameNodes(altNote(worktree, o));
+}
+
+// vtNameNodes: a {pre, name, post} sentence as nodes, the name in <code> (text only).
+function vtNameNodes(n) {
   if (!n.name) return [n.pre];
   const code = document.createElement("code");
   code.textContent = n.name;
@@ -1256,15 +1330,18 @@ function altNoteNodes(worktree) {
 // altPickNode: the list shown when several other checkouts hold the file a terminal link named (#53): a title, a line saying
 // what was not found, and a button per copy (its worktree, or "main checkout", and how long ago it changed). `onPick(item)`
 // is called with the item whose button was pressed. Text only. Shared by ViewerTab and EditorTab, like altNoteNodes.
-function altPickNode(items, alt, onPick) {
+// `o` = {title, sub, showRel, footer} (resolvePickTexts, DIFFER_PICK_TEXTS) is the list of a resolved name: its own words,
+// the repository-relative path before the checkout, the count of identical copies merged into a row, and a line under the
+// rows. Without `o` the list is exactly #53's.
+function altPickNode(items, alt, onPick, o) {
   const box = document.createElement("div");
   box.className = "viewer-msg viewer-alts";
   const h = document.createElement("div");
   h.className = "viewer-alts-title";
-  h.textContent = "This file exists in " + items.length + " places";
+  h.textContent = o && o.title ? o.title : "This file exists in " + items.length + " places";
   const sub = document.createElement("div");
   sub.className = "viewer-alts-sub";
-  sub.textContent = alt.rel + " was not found here. Pick the copy to open:";
+  sub.textContent = o && o.sub ? o.sub : alt.rel + " was not found here. Pick the copy to open:";
   box.append(h, sub);
   const now = Date.now() / 1000;
   for (const it of items) {
@@ -1272,6 +1349,12 @@ function altPickNode(items, alt, onPick) {
     b.type = "button";
     b.className = "viewer-alt";
     b.title = it.path;
+    if (o && o.showRel && it.rel) {
+      const rel = document.createElement("span");
+      rel.className = "viewer-alt-rel";
+      rel.textContent = it.rel;
+      b.append(rel);
+    }
     const name = document.createElement("span");
     name.className = "viewer-alt-name";
     name.textContent = it.worktree || "main checkout";
@@ -1283,10 +1366,51 @@ function altPickNode(items, alt, onPick) {
       t.textContent = ago;
       b.append(t);
     }
+    if (o && it.same > 0) {
+      const same = document.createElement("span");
+      same.className = "viewer-alt-same";
+      same.textContent = "same in " + it.same + " other worktrees";
+      b.append(same);
+    }
     b.onclick = () => onPick(it);
     box.append(b);
   }
+  if (o && o.footer) {
+    const foot = document.createElement("div");
+    foot.className = "viewer-alts-sub";
+    foot.textContent = o.footer;
+    box.append(foot);
+  }
   return box;
+}
+
+// resolvePickNode: the list for several files that fit a name a terminal link printed (pick, resolveOpenOpts). A press
+// calls onOpen(path, {line, col, from, differ}): the link's line (`line` = {line, col} or null), the row's checkout when
+// the files are only elsewhere, and the different versions the server found for that row.
+function resolvePickNode(pick, line, onOpen) {
+  return altPickNode(pick.items, { base: "", rel: pick.token }, (it) => onOpen(it.path, {
+    line: line ? line.line : undefined,
+    col: line ? line.col : undefined,
+    from: pick.elsewhere ? it.worktree : undefined,
+    differ: it.differ,
+  }), resolvePickTexts(pick));
+}
+
+// differPickNode: the list "Show them" opens, of the different versions of the file on screen. onPick(entry).
+function differPickNode(list, onPick) {
+  return altPickNode(list, { base: "", rel: "" }, onPick, DIFFER_PICK_TEXTS);
+}
+
+// differNodes: the line over a file another checkout holds a different, newer version of (differText), for replaceChildren:
+// the sentence and its button. One version: "Open that one" calls onOpen(entry); several: "Show them" calls onShow(list).
+function differNodes(list, onOpen, onShow) {
+  const t = differText(list, Date.now() / 1000);
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "link";
+  b.textContent = t.button;
+  b.onclick = list.length > 1 ? () => onShow(list) : () => onOpen(list[0]);
+  return [...vtNameNodes(t), " ", b];
 }
 
 function escapeHtml(s) {

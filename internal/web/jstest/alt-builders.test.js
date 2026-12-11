@@ -78,11 +78,147 @@ test("altNoteNodes: the sentence for the main checkout, or with the worktree's n
 test("ViewerTab and EditorTab both draw the note and the list through the shared builders, and nothing else spells that markup", () => {
   const vt = stripComments(src("viewer-tab.js"));
   const et = stripComments(src("editortab.js"));
-  assert.match(vt, /this\.noteEl\.replaceChildren\(\.\.\.altNoteNodes\(worktree\)\)/);
+  assert.match(vt, /this\.noteEl\.replaceChildren\(\.\.\.altNoteNodes\(worktree, o\)\)/);
   assert.match(vt, /altPickNode\(items, alt, \(it\) => this\.openAlternate\(it\.path, it\.worktree, line\)\)/);
-  assert.match(et, /this\.altEl\.replaceChildren\(\.\.\.altNoteNodes\(worktree\)\)/);
+  assert.match(et, /this\.altEl\.replaceChildren\(\.\.\.altNoteNodes\(worktree, o\)\)/);
   assert.match(et, /altPickNode\(items, alt, \(it\) => this\.openAlternate\(it\.path, it\.worktree, line\)\)/);
   const holders = fs.readdirSync(STATIC).filter((n) => n.endsWith(".js") && /viewer-alt-name/.test(stripComments(src(n))));
   assert.deepEqual(holders, ["viewer-tab.js"], "the pick list's markup is built in one file");
   assert.equal((stripComments(src("viewer-tab.js")).match(/viewer-alt-name/g) || []).length, 1, "and once in it");
+});
+
+// --- the open-mentioned-files picker, the short note and the different-version line (Task 9) ---------------------------
+
+// shape: what a node draws, as data (tag, class, title, own text, children), to compare two builds of the same list.
+const shape = (n) => (typeof n === "string" ? n : { tag: n.tag, cls: n.className, title: n.title, type: n.type, own: n.own, kids: n.children.map(shape) });
+const at = (fn) => { const real = Date.now; Date.now = () => NOW * 1000; try { return fn(); } finally { Date.now = real; } };
+const cand = (over) => Object.assign({ path: "/r/src/x.go", rel: "src/x.go", worktree: "", mtime: NOW - 120, same: 0 }, over);
+
+test("altPickNode without options is unchanged", () => {
+  const ctx = page();
+  // Items as the resolver gives them, rel and same included: with no options none of it is drawn.
+  const rich = [cand({ worktree: "wt-a", same: 2 }), cand({ path: "/r/x.go", rel: "x.go", mtime: 0 })];
+  const plain = at(() => ctx.altPickNode(rich, { base: "/r", rel: "x.go" }, () => {}));
+  const undef = at(() => ctx.altPickNode(rich, { base: "/r", rel: "x.go" }, () => {}, undefined));
+  assert.deepStrictEqual(shape(undef), shape(plain));
+  assert.deepStrictEqual(shape(plain), {
+    tag: "div", cls: "viewer-msg viewer-alts", title: undefined, type: undefined, own: "", kids: [
+      { tag: "div", cls: "viewer-alts-title", title: undefined, type: undefined, own: "This file exists in 2 places", kids: [] },
+      { tag: "div", cls: "viewer-alts-sub", title: undefined, type: undefined, own: "x.go was not found here. Pick the copy to open:", kids: [] },
+      { tag: "button", cls: "viewer-alt", title: "/r/src/x.go", type: "button", own: "", kids: [
+        { tag: "span", cls: "viewer-alt-name", title: undefined, type: undefined, own: "wt-a", kids: [] },
+        { tag: "span", cls: "viewer-alt-ago", title: undefined, type: undefined, own: "2 min ago", kids: [] },
+      ] },
+      { tag: "button", cls: "viewer-alt", title: "/r/x.go", type: "button", own: "", kids: [
+        { tag: "span", cls: "viewer-alt-name", title: undefined, type: undefined, own: "main checkout", kids: [] },
+      ] },
+    ],
+  });
+});
+
+test("picker titles for several in the checkout", () => {
+  const ctx = page();
+  const two = [cand({ path: "/r/a/index.html", rel: "a/index.html" }), cand({ path: "/r/b/index.html", rel: "b/index.html" })];
+  const box = at(() => ctx.resolvePickNode({ token: "index.html", items: two, more: false, elsewhere: false }, null, () => {}));
+  assert.equal(box.children[0].textContent, "index.html matches 2 files");
+  assert.equal(box.children[1].textContent, "Pick the one to open:");
+  // Several versions only in other checkouts: the #53 texts, unchanged.
+  const wts = [cand({ path: "/r/w1/x.go", worktree: "w1" }), cand({ path: "/r/w2/x.go", worktree: "w2" })];
+  const el = at(() => ctx.resolvePickNode({ token: "x.go", items: wts, more: false, elsewhere: true }, null, () => {}));
+  assert.equal(el.children[0].textContent, "This file exists in 2 places");
+  assert.equal(el.children[1].textContent, "x.go was not found here. Pick the copy to open:");
+  // The "Show them" list (founder call 2).
+  const d = at(() => ctx.differPickNode(wts, () => {}));
+  assert.equal(d.children[0].textContent, "Different versions of this file");
+  assert.equal(d.children[1].textContent, "Pick the one to open:");
+});
+
+test("rows carry rel, checkout name, age and same-count", () => {
+  const ctx = page();
+  const items = [cand({ path: "/r/w1/src/x.go", worktree: "w1", same: 2 }), cand({ path: "/r/src/x.go", mtime: NOW - 7200 })];
+  const box = at(() => ctx.resolvePickNode({ token: "x.go", items, more: false, elsewhere: true }, null, () => {}));
+  const rows = box.children.filter((c) => c.tag === "button");
+  assert.equal(rows.length, 2);
+  const cols = (b) => b.children.map((c) => [c.className, c.textContent]);
+  assert.deepStrictEqual(cols(rows[0]), [
+    ["viewer-alt-rel", "src/x.go"], ["viewer-alt-name", "w1"], ["viewer-alt-ago", "2 min ago"], ["viewer-alt-same", "same in 2 other worktrees"],
+  ]);
+  assert.deepStrictEqual(cols(rows[1]), [["viewer-alt-rel", "src/x.go"], ["viewer-alt-name", "main checkout"], ["viewer-alt-ago", "2 h ago"]], "no merged copies: no count");
+  assert.equal(rows[0].title, "/r/w1/src/x.go");
+  // The "Show them" rows are the same columns.
+  const d = at(() => ctx.differPickNode([cand({ path: "/r/w1/src/x.go", worktree: "w1" })], () => {}));
+  assert.deepStrictEqual(cols(d.children[2]), [["viewer-alt-rel", "src/x.go"], ["viewer-alt-name", "w1"], ["viewer-alt-ago", "2 min ago"]]);
+});
+
+test("footer appears only when more", () => {
+  const ctx = page();
+  const items = [cand({ path: "/r/a/x.go" }), cand({ path: "/r/b/x.go" })];
+  const FOOT = "Showing the 20 most recently changed. Use Go to file for the rest.";
+  const cut = at(() => ctx.resolvePickNode({ token: "x.go", items, more: true, elsewhere: false }, null, () => {}));
+  const last = cut.children[cut.children.length - 1];
+  assert.equal(last.tag, "div");
+  assert.equal(last.textContent, FOOT);
+  const whole = at(() => ctx.resolvePickNode({ token: "x.go", items, more: false, elsewhere: false }, null, () => {}));
+  assert.ok(!whole.textContent.includes(FOOT));
+  assert.equal(whole.children[whole.children.length - 1].tag, "button");
+});
+
+// text: the nodes a note element would hold, as the words a reader sees.
+const text = (nodes) => nodes.map((n) => (typeof n === "string" ? n : n.textContent)).join("");
+
+test("differNodes one and several", () => {
+  const ctx = page();
+  const opened = [];
+  const shown = [];
+  const wt = cand({ path: "/r/w1/src/x.go", worktree: "w1" });
+  const one = at(() => ctx.differNodes([wt], (d) => opened.push(d), (l) => shown.push(l)));
+  assert.equal(text(one), "A different version of this file is in worktree w1, changed 2 min ago. Open that one");
+  const code = one.find((n) => typeof n !== "string" && n.tag === "code");
+  assert.equal(code.textContent, "w1", "the name in <code>");
+  const btn = one[one.length - 1];
+  assert.deepStrictEqual([btn.tag, btn.type, btn.className, btn.textContent], ["button", "button", "link", "Open that one"]);
+  btn.click();
+  assert.deepStrictEqual(opened, [wt]);
+  // The other copy is the main checkout (founder call 3).
+  const main = at(() => ctx.differNodes([cand({ worktree: "" })], () => {}, () => {}));
+  assert.equal(text(main), "A different version of this file is in the main checkout, changed 2 min ago. Open that one");
+  // Several, one of them the main checkout: still the §6 sentence.
+  const list = [wt, cand({ worktree: "" })];
+  const many = at(() => ctx.differNodes(list, (d) => opened.push(d), (l) => shown.push(l)));
+  assert.equal(text(many), "Different versions of this file are in 2 worktrees. Show them");
+  const show = many[many.length - 1];
+  assert.deepStrictEqual([show.tag, show.className, show.textContent], ["button", "link", "Show them"]);
+  show.click();
+  assert.equal(shown.length, 1);
+  assert.deepStrictEqual(shown[0], list);
+  assert.equal(opened.length, 1, "Show them opens nothing by itself");
+  // A hostile worktree name stays text.
+  const evil = at(() => ctx.differNodes([cand({ worktree: "<b>x</b>" })], () => {}, () => {}));
+  assert.equal(evil.find((n) => typeof n !== "string" && n.tag === "code").children.length, 0);
+});
+
+test("altNote's short form after Open that one (founder call 1)", () => {
+  const ctx = page();
+  const wt = ctx.altNoteNodes("w1", { differ: true });
+  assert.equal(text(wt), "Opened from worktree w1.");
+  assert.equal(wt[1].tag, "code");
+  assert.deepEqual(ctx.altNoteNodes("", { differ: true }), ["Opened from the main checkout."]);
+  assert.equal(text(ctx.altNoteNodes("w1")), "Opened from worktree w1 — not found here.", "without the flag: the #53 wording");
+});
+
+test("a picked row opens at the token's line", () => {
+  const ctx = page();
+  const differ = [{ path: "/r/w1/b/x.go", worktree: "w1", mtime: NOW }];
+  const items = [cand({ path: "/r/a/x.go", rel: "a/x.go" }), cand({ path: "/r/b/x.go", rel: "b/x.go", differ })];
+  const opens = [];
+  const box = at(() => ctx.resolvePickNode({ token: "x.go", items, more: false, elsewhere: false }, { line: 42, col: 7 }, (p, o) => opens.push([p, o])));
+  box.children[3].click();
+  assert.deepEqual(opens, [["/r/b/x.go", { line: 42, col: 7, from: undefined, differ }]], "the agent's checkout: no from, its own differ");
+  const wts = [cand({ path: "/r/w1/x.go", worktree: "w1" }), cand({ path: "/r/x.go", worktree: "" })];
+  const el = at(() => ctx.resolvePickNode({ token: "x.go", items: wts, more: false, elsewhere: true }, { line: 3 }, (p, o) => opens.push([p, o])));
+  el.children[3].click();
+  assert.deepEqual(opens[1], ["/r/x.go", { line: 3, col: undefined, from: "", differ: undefined }], "elsewhere: from names the checkout, the main one as \"\"");
+  const none = at(() => ctx.resolvePickNode({ token: "x.go", items: wts, more: false, elsewhere: true }, null, (p, o) => opens.push([p, o])));
+  none.children[2].click();
+  assert.deepEqual(opens[2], ["/r/w1/x.go", { line: undefined, col: undefined, from: "w1", differ: undefined }], "no line asked for: none given");
 });
