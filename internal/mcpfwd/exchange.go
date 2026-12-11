@@ -1213,6 +1213,15 @@ func exchangeBy(ctx context.Context, deadline time.Time, u Upstream, st *State, 
 		return res
 	}
 	defer resp.Body.Close()
+	// net/http hands a reply back when it arrives in the instant the request's
+	// context ends. After ctx ended or the 15 minutes ran out there is no
+	// answer to read: a status, a refusal or a body read now would be
+	// reported as the upstream's doing, and an event would reach a box that
+	// has gone.
+	if out, ok := stopped(false); ok {
+		res.Outcome = out
+		return res
+	}
 	res.Status = resp.StatusCode
 
 	switch code := resp.StatusCode; {
