@@ -24,7 +24,7 @@ type LibraryService interface {
 	// library.ErrCorrupt), or nil. It never changes anything.
 	LoadErr() error
 	Check(ctx context.Context, address string) (library.CheckResult, error)
-	Add(checkID string, p library.AddPick, actor string) ([]library.Entry, error)
+	Add(ctx context.Context, checkID string, p library.AddPick, actor string) ([]library.Entry, error)
 	Remove(k library.Kind, name, actor string) error
 	File(k library.Kind, name, rel string) ([]byte, error)
 	StagedFile(checkID, rel string) ([]byte, error)
@@ -98,6 +98,10 @@ func libraryAuditSource(e library.Entry) string {
 	if ver == "" {
 		ver = "live service"
 	}
+	if e.Needs.Auth == library.AuthBearer && e.Needs.Token != "" {
+		// The token's name only, never its value.
+		ver += " · token " + e.Needs.Token
+	}
 	tail := " @ " + ver
 	room := max(libraryMaxDetail-len(tail), 0)
 	if len(src) > room {
@@ -128,6 +132,8 @@ type libraryEntryView struct {
 	Version       libraryVersionView `json:"version"`
 	Provider      string             `json:"provider,omitempty"`
 	ProviderLabel string             `json:"provider_label,omitempty"`
+	Auth          string             `json:"auth,omitempty"`
+	Token         string             `json:"token,omitempty"`
 	EveryBox      bool               `json:"every_box,omitempty"`
 	Scripts       int                `json:"scripts"`
 	Extra         []string           `json:"extra"`
@@ -155,7 +161,7 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	v := libraryEntryView{Name: e.Name, Kind: e.Kind, Origin: e.Origin, Description: e.Description,
 		Source:   librarySourceView{Type: e.Source.Type, Repo: e.Source.Repo, Path: e.Source.Path, URL: e.Source.URL, Follows: e.Source.Follows},
 		Version:  libraryVersionView{Label: e.Version.Label, Commit: e.Version.Commit, Tag: e.Version.Tag},
-		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, EveryBox: e.EveryBox,
+		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, Auth: e.Needs.Auth, Token: e.Needs.Token, EveryBox: e.EveryBox,
 		Extra: []string{}, OnIn: []string{}}
 	if e.Source.URL != "" {
 		v.Source.Host = libraryURLHost(e.Source.URL)
@@ -255,6 +261,13 @@ func (s *Server) handleLibraryCheck(w http.ResponseWriter, r *http.Request) {
 		writeLibraryErr(w, "check", err, nil)
 		return
 	}
+	if res.Auth == library.AuthBearer {
+		// The page has no token step yet: a server that asks for a token is
+		// answered as slice 1a did, and nothing about the tokens is sent. The
+		// staged check expires by itself. The token step replaces this.
+		writeLibraryErr(w, "check", &library.Refusal{Code: "needs_sign_in", Text: library.NeedsSignInText}, nil)
+		return
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -270,6 +283,7 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 		Check  string   `json:"check"`
 		Skills []string `json:"skills"`
 		Name   string   `json:"name"`
+		Token  string   `json:"token"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
@@ -278,7 +292,10 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	added, err := s.Library.Add(req.Check, library.AddPick{Skills: req.Skills, Name: req.Name}, storeActor)
+	// A token add asks the server once, so it has the same bound as a check.
+	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
+	defer cancel()
+	added, err := s.Library.Add(ctx, req.Check, library.AddPick{Skills: req.Skills, Name: req.Name, Token: req.Token}, storeActor)
 	if err != nil {
 		writeLibraryErr(w, "add", err, added)
 		return
@@ -432,10 +449,12 @@ func writeLibraryText(w http.ResponseWriter, b []byte) {
 
 // writeLibraryErr maps a service error to the coded reply the page acts on.
 // A refusal carries its own words; a name clash (name_taken, name_reserved,
-// bad_name) is a 409 and every other refusal a 422. Anything else (a store or
-// disk error, a deadline) gets one fixed line: the text can name a path, so it
-// goes to the log only. added, from a partly done add, is sent along (an extra
-// "added" member) so the page can tell what is in the library already.
+// bad_name) is a 409, busy a 429, store_locked a 423 and every other refusal
+// (auth_form, token_refused, token_check_failed and token_choice among them)
+// a 422. Anything else (a store or disk error, a deadline) gets one fixed
+// line: the text can name a path, so it goes to the log only. added, from a
+// partly done add, is sent along (an extra "added" member) so the page can
+// tell what is in the library already.
 func writeLibraryErr(w http.ResponseWriter, op string, err error, added []library.Entry) {
 	status, code, msg := http.StatusInternalServerError, "failed", libFailedMsg
 	var ref *library.Refusal
@@ -447,6 +466,8 @@ func writeLibraryErr(w http.ResponseWriter, op string, err error, added []librar
 			status = http.StatusConflict
 		case "busy":
 			status = http.StatusTooManyRequests
+		case "store_locked":
+			status = http.StatusLocked
 		}
 	case errors.Is(err, library.ErrCheckExpired):
 		status, code, msg = http.StatusGone, "check_expired", libExpiredMsg

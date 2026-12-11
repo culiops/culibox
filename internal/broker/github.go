@@ -39,6 +39,7 @@ const (
 	kindAWS bindingKind = iota
 	kindGitHub
 	kindStatic
+	kindMCP
 )
 
 // ghKey scopes the token cache: one token per session and owner.

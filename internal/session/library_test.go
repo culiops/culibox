@@ -34,12 +34,22 @@ type fakeLibrary struct {
 	sessions  library.Sessions
 	launchers []string
 	bound     [][]config.StaticToken
+	brokers   []bool               // what each Resolve was told about the broker
+	tokens    []config.StaticToken // every token entry, for a bearer entry
+	locked    bool                 // the credential store is locked
 }
 
-func (f *fakeLibrary) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string) library.SessionSet {
+func (f *fakeLibrary) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool) library.SessionSet {
 	f.mu.Lock()
 	f.launchers = append(f.launchers, launcher)
 	f.bound = append(f.bound, bs.Tokens)
+	f.brokers = append(f.brokers, broker)
+	env := library.ResolveEnv{Broker: broker}
+	if f.tokens != nil {
+		tokens, locked := slices.Clone(f.tokens), f.locked
+		env.Tokens = func() []config.StaticToken { return tokens }
+		env.StoreLocked = func() bool { return locked }
+	}
 	f.mu.Unlock()
 	vd := func(_ library.Kind, name, _ string) (string, error) {
 		if d, ok := f.versions[name]; ok {
@@ -47,7 +57,7 @@ func (f *fakeLibrary) Resolve(picks []config.LibraryPick, bs config.Bindings, la
 		}
 		return "", library.ErrNotFound
 	}
-	return library.Resolve(f.entries, picks, bs.Tokens, vd, launcher)
+	return library.Resolve(f.entries, picks, bs.Tokens, vd, launcher, env)
 }
 
 func (f *fakeLibrary) Sessions() library.Sessions { return f.sessions }

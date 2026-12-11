@@ -88,6 +88,15 @@ func (s *seeder) store(ts int64) {
 	}
 }
 
+func (s *seeder) mcp(ts int64, session, outcome string) {
+	s.t.Helper()
+	s.id(srcMCP)
+	if err := s.b.RecordMCP(broker.MCPRow{Time: time.Unix(ts, 0), SessionID: session, Entry: "linear", Host: "mcp.linear.app",
+		Outcome: outcome, BytesUp: 100, BytesDown: 2000, Duration: 40 * time.Millisecond}); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 func (s *seeder) open() *Reader {
 	s.t.Helper()
 	r, err := Open(s.path)
@@ -261,7 +270,7 @@ func TestQueryCaps(t *testing.T) {
 		{From: -1},
 		{From: 10, To: 5},
 		{Before: "nope"},
-		{Before: "1.6.1"},
+		{Before: "1.7.1"},
 		{Before: "1.0.1"},
 		{Before: "1.3.1; DROP TABLE x"},
 		{Before: "1234567890123.3.1"},
@@ -375,9 +384,9 @@ func TestTsIndexesExist(t *testing.T) {
 	s.b.Close()
 	s.e.Close()
 	r := s.open()
-	for _, table := range []string{"credential_audit", "approval_audit", "egress_audit", "cred_audit", "store_audit"} {
+	for _, table := range []string{"credential_audit", "approval_audit", "egress_audit", "cred_audit", "store_audit", "mcp_audit"} {
 		want := "idx_" + map[string]string{"credential_audit": "credential", "approval_audit": "approval",
-			"egress_audit": "egress", "cred_audit": "cred", "store_audit": "store"}[table] + "_ts"
+			"egress_audit": "egress", "cred_audit": "cred", "store_audit": "store", "mcp_audit": "mcp"}[table] + "_ts"
 		var n int
 		if err := r.db.QueryRow(`SELECT COUNT(*) FROM pragma_index_list(?) WHERE name = ?`, table, want).Scan(&n); err != nil || n != 1 {
 			t.Errorf("%s: index %s missing (n=%d, err=%v)", table, want, n, err)
@@ -573,5 +582,187 @@ func TestSummaryEgressIsIndexOnly(t *testing.T) {
 		if covered != 1 {
 			t.Errorf("%s: %d egress searches in plan\n%s", name, covered, strings.Join(plan, "\n"))
 		}
+	}
+}
+
+// The exchange rows are part of the "all" and "credentials" views, never of
+// "egress", "elevations" or "settings", and they take the session filter. They
+// are not issued credentials in the Summary.
+func TestQueryIncludesMCPRows(t *testing.T) {
+	s := newSeeder(t)
+	s.credential(100, "a", broker.OutcomeMinted)
+	s.mcp(101, "a", "mcp_ok")
+	s.mcp(102, "b", "mcp_token_refused")
+	s.egress(103, "a", egress.OutcomeAllowed, 0)
+	r := s.open()
+	n := func(q Query) (mcp, total int) {
+		t.Helper()
+		p, err := r.Query(q)
+		if err != nil {
+			t.Fatalf("%+v: %v", q, err)
+		}
+		for _, e := range p.Events {
+			if e.Provider == "mcp" {
+				mcp++
+			}
+		}
+		if p.Total != len(p.Events) {
+			t.Errorf("%+v: total %d != %d events", q, p.Total, len(p.Events))
+		}
+		return mcp, len(p.Events)
+	}
+	for _, c := range []struct {
+		q         Query
+		mcp, rows int
+	}{
+		{Query{}, 2, 4},
+		{Query{Filter: "credentials"}, 2, 3},
+		{Query{Filter: "egress"}, 0, 1},
+		{Query{Filter: "elevations"}, 0, 0},
+		{Query{Filter: "settings"}, 0, 0},
+		{Query{Session: "a"}, 1, 3},
+	} {
+		if mcp, rows := n(c.q); mcp != c.mcp || rows != c.rows {
+			t.Errorf("%+v: %d mcp of %d rows, want %d of %d", c.q, mcp, rows, c.mcp, c.rows)
+		}
+	}
+	p, _ := r.Query(Query{Filter: "credentials"})
+	if p.Events[0].Kind != KindCredential || p.Events[0].Outcome != "mcp_token_refused" {
+		t.Errorf("newest credentials row = %+v", p.Events[0])
+	}
+	sum, err := r.Summary(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Issued != 1 || sum.Refused != 0 {
+		t.Errorf("summary counts MCP rows: %+v", sum)
+	}
+}
+
+// A page cursor can name the MCP table (rank 6), and paging one row at a time
+// across a mix of all six tables loses and repeats nothing, also inside one
+// second.
+func TestQueryPagesAcrossMCPRows(t *testing.T) {
+	s := newSeeder(t)
+	const base = 1_800_000_000
+	var want []key
+	for i := 0; i < 120; i++ {
+		ts := int64(base + i/3) // three rows per second
+		src := []int{srcCredential, srcApproval, srcEgress, srcCred, srcStore, srcMCP}[i%6]
+		switch src {
+		case srcCredential:
+			s.credential(ts, "s1", broker.OutcomeMinted)
+		case srcApproval:
+			s.approval(ts, "s1", broker.ActionGranted)
+		case srcEgress:
+			s.egress(ts, "s1", egress.OutcomeAllowed, 0)
+		case srcCred:
+			s.cred(ts)
+		case srcStore:
+			s.store(ts)
+		case srcMCP:
+			s.mcp(ts, "s1", "mcp_ok")
+		}
+		want = append(want, key{ts, src, s.next[src]})
+	}
+	sort.Slice(want, func(i, j int) bool {
+		a, b := want[i], want[j]
+		if a.ts != b.ts {
+			return a.ts > b.ts
+		}
+		if a.src != b.src {
+			return a.src > b.src
+		}
+		return a.id > b.id
+	})
+	r := s.open()
+	var got []string
+	q := Query{Limit: 7}
+	for {
+		p, err := r.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range p.Events {
+			got = append(got, e.Cursor)
+		}
+		if p.Next == "" {
+			break
+		}
+		q.Before = p.Next
+	}
+	if len(got) != len(want) {
+		t.Fatalf("paged %d rows, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i].cursor() {
+			t.Fatalf("row %d: cursor %s, want %s", i, got[i], want[i].cursor())
+		}
+	}
+	if _, err := parseCursor(formatCursor(1, srcMCP, 1)); err != nil {
+		t.Errorf("rank %d cursor refused: %v", srcMCP, err)
+	}
+	if _, err := parseCursor(formatCursor(1, srcMCP+1, 1)); err == nil {
+		t.Errorf("rank %d cursor accepted", srcMCP+1)
+	}
+}
+
+// The cursor rank range is derived from srcMax; a source added to the "all"
+// view without raising srcMax fails here instead of breaking paging in the field.
+func TestCursorRankCoversEverySource(t *testing.T) {
+	tabs, err := tablesFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := 0
+	for _, tb := range tabs {
+		top = max(top, tb.src)
+		if _, err := parseCursor(formatCursor(1, tb.src, 1)); err != nil {
+			t.Errorf("%s (rank %d): cursor refused: %v", tb.name, tb.src, err)
+		}
+	}
+	if top != srcMax {
+		t.Errorf("highest source rank %d, srcMax %d", top, srcMax)
+	}
+	if srcMax > 9 {
+		t.Fatal("the cursor regexp takes one digit for the rank")
+	}
+	if _, err := parseCursor(formatCursor(1, srcMax+1, 1)); err == nil {
+		t.Errorf("rank %d accepted", srcMax+1)
+	}
+}
+
+// One real mcp_audit row with a distinct value in every column, read back
+// through Query: swapping two columns in the table's select list, or dropping
+// the status, changes the What and fails here.
+func TestQueryReadsEveryMCPColumn(t *testing.T) {
+	s := newSeeder(t)
+	s.id(srcMCP)
+	if err := s.b.RecordMCP(broker.MCPRow{Time: time.Unix(500, 0),
+		SessionID: "  s-1\n", Profile: "work\nproj", Entry: "linear", Host: "mcp.linear.app",
+		Outcome: "mcp_upstream_status\n", BytesUp: 700, BytesDown: 1500,
+		Duration: 1534 * time.Millisecond, Status: 502}); err != nil {
+		t.Fatal(err)
+	}
+	r := s.open()
+	p, err := r.Query(Query{})
+	if err != nil || len(p.Events) != 1 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	e := p.Events[0]
+	if want := "MCP linear · mcp.linear.app · 2.1 KB · 1534 ms · the server answered 502"; e.What != want {
+		t.Errorf("What = %q, want %q", e.What, want)
+	}
+	if e.TS != 500 || e.Session != "s-1" || e.Outcome != "mcp_upstream_status" || e.Kind != KindCredential || e.Provider != "mcp" ||
+		e.Cursor != formatCursor(500, srcMCP, 1) {
+		t.Errorf("event = %+v", e)
+	}
+	// The session filter reads the sanitised stored id.
+	if p, err := r.Query(Query{Session: "s-1"}); err != nil || len(p.Events) != 1 {
+		t.Errorf("session filter: %+v %v", p, err)
+	}
+	var profile string
+	if err := r.db.QueryRow(`SELECT profile FROM mcp_audit`).Scan(&profile); err != nil || profile != "work proj" {
+		t.Errorf("profile = %q, %v", profile, err)
 	}
 }

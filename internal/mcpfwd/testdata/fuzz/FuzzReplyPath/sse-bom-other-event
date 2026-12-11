@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"a\"}")
+[]byte("\ufeffevent: ping\ndata: {}\n\nevent:message\ndata:{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}\n\n")
+bool(true)
+uint16(2)

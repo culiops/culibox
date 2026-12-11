@@ -135,6 +135,28 @@ const pruneGap = 50 * time.Millisecond
 // A cancelled ctx stops it before the next batch or during a gap, returning
 // ctx's error, so shutdown never closes the store under a long backlog.
 func (a *Audit) Prune(ctx context.Context, before time.Time, batch int) (int64, error) {
+	return a.pruneTable(ctx, "egress_audit", before, batch)
+}
+
+// PruneMCP deletes the broker's MCP exchange rows (mcp_audit, in the same
+// audit file; one row per forwarded exchange, like an egress row) older than
+// before, in the same batches as Prune, so they keep the egress retention. The
+// table is created by the broker's audit store: when it does not exist yet
+// there is nothing to prune.
+func (a *Audit) PruneMCP(ctx context.Context, before time.Time, batch int) (int64, error) {
+	var n int
+	if err := a.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'mcp_audit'`).Scan(&n); err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return a.pruneTable(ctx, "mcp_audit", before, batch)
+}
+
+// pruneTable is Prune for one table with an id and a unix-seconds ts column
+// (indexed). table is one of this file's constants, never input.
+func (a *Audit) pruneTable(ctx context.Context, table string, before time.Time, batch int) (int64, error) {
 	if batch < 1 {
 		batch = 1000
 	}
@@ -143,8 +165,8 @@ func (a *Audit) Prune(ctx context.Context, before time.Time, batch int) (int64, 
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		res, err := a.db.ExecContext(ctx, `DELETE FROM egress_audit WHERE id IN
-			(SELECT id FROM egress_audit WHERE ts < ? ORDER BY ts LIMIT ?)`, before.Unix(), batch)
+		res, err := a.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE id IN
+			(SELECT id FROM `+table+` WHERE ts < ? ORDER BY ts LIMIT ?)`, before.Unix(), batch)
 		if err != nil {
 			return total, err
 		}

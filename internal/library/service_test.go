@@ -400,10 +400,10 @@ func TestServiceCheckKeepsEightAndDropsTheOldest(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("staging = %v, want the newest eight %v", got, want)
 	}
-	if _, err := e.Add(ids[0], AddPick{Skills: []string{"x"}}, "u"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.Add(context.Background(), ids[0], AddPick{Skills: []string{"x"}}, "u"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("the dropped check: err = %v", err)
 	}
-	if _, err := e.Add(ids[8], AddPick{Skills: []string{"x"}}, "u"); err != nil {
+	if _, err := e.Add(context.Background(), ids[8], AddPick{Skills: []string{"x"}}, "u"); err != nil {
 		t.Errorf("the newest check: %v", err)
 	}
 }
@@ -417,7 +417,7 @@ func TestServiceAddSkillsTicked(t *testing.T) {
 		t.Fatal(err)
 	}
 	*e.now = fixedNow.Add(5 * time.Minute)
-	added, err := e.Add(res.Check, AddPick{Skills: []string{"gamma", "alpha", "gamma"}}, "browser:me")
+	added, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"gamma", "alpha", "gamma"}}, "browser:me")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ func TestServiceAddSkillsTicked(t *testing.T) {
 	if n := e.stagingNames(t); len(n) != 0 {
 		t.Errorf("the check's folder stays: %v", n)
 	}
-	if _, err := e.Add(res.Check, AddPick{Skills: []string{"beta"}}, "u"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"beta"}}, "u"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("a second add of the check: %v", err)
 	}
 	var creates []string
@@ -498,7 +498,7 @@ func TestServiceAddSkillRefusals(t *testing.T) {
 		{"not in the check", AddPick{Skills: []string{"nope"}}, "no_skill", ""},
 	}
 	for _, c := range cases {
-		_, err := e.Add(res.Check, c.pick, "u")
+		_, err := e.Add(context.Background(), res.Check, c.pick, "u")
 		r := refusalOf(t, err)
 		if r.Code != c.code || (c.inText != "" && r.Text != c.inText) {
 			t.Errorf("%s: refusal = %+v", c.name, r)
@@ -508,7 +508,7 @@ func TestServiceAddSkillRefusals(t *testing.T) {
 		t.Error("alpha was added next to a refused pick")
 	}
 	// The check is still usable.
-	if _, err := e.Add(res.Check, AddPick{Skills: []string{"alpha"}}, "u"); err != nil {
+	if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"alpha"}}, "u"); err != nil {
 		t.Errorf("after refusals: %v", err)
 	}
 }
@@ -524,7 +524,7 @@ func TestServiceAddRefusesStagedFilesThatChanged(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(e.lib, "staging", res.Check, "gamma", "SKILL.md"), []byte("changed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Add(res.Check, AddPick{Skills: []string{"gamma"}}, "u"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"gamma"}}, "u"); !errors.Is(err, ErrCheckExpired) {
 		t.Fatalf("err = %v", err)
 	}
 	if _, ok := e.st.Get(KindSkill, "gamma"); ok {
@@ -536,7 +536,7 @@ func TestServiceAddExpired(t *testing.T) {
 	e := newSvcEnv(t)
 	e.skills = threeSkills()
 	e.paths = map[string]string{}
-	if _, err := e.Add("00000000000000000000000000000000", AddPick{Skills: []string{"alpha"}}, "u"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.Add(context.Background(), "00000000000000000000000000000000", AddPick{Skills: []string{"alpha"}}, "u"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("unknown id: %v", err)
 	}
 	res, err := e.Check(context.Background(), "https://github.com/o/r")
@@ -544,7 +544,7 @@ func TestServiceAddExpired(t *testing.T) {
 		t.Fatal(err)
 	}
 	*e.now = fixedNow.Add(15*time.Minute + time.Second)
-	if _, err := e.Add(res.Check, AddPick{Skills: []string{"alpha"}}, "u"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"alpha"}}, "u"); !errors.Is(err, ErrCheckExpired) {
 		t.Fatalf("after 15 minutes: %v", err)
 	}
 	if _, ok := e.st.Get(KindSkill, "alpha"); ok {
@@ -557,7 +557,7 @@ func TestServiceAddExpired(t *testing.T) {
 	*e.now = fixedNow
 	res, _ = e.Check(context.Background(), "https://github.com/o/r")
 	*e.now = fixedNow.Add(15 * time.Minute)
-	if _, err := e.Add(res.Check, AddPick{Skills: []string{"alpha"}}, "u"); err != nil {
+	if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"alpha"}}, "u"); err != nil {
 		t.Errorf("at 15 minutes: %v", err)
 	}
 }
@@ -569,7 +569,7 @@ func TestServiceAddMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, err := e.Add(res.Check, AddPick{Name: "docs-kb"}, "browser:me")
+	added, err := e.Add(context.Background(), res.Check, AddPick{Name: "docs-kb"}, "browser:me")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func TestServiceAddMCP(t *testing.T) {
 	if _, ok := e.st.Get(KindMCP, "docs-kb"); !ok {
 		t.Error("not in the store")
 	}
-	if _, err := e.Add(res.Check, AddPick{Name: "other"}, "u"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.Add(context.Background(), res.Check, AddPick{Name: "other"}, "u"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("the check outlived its add: %v", err)
 	}
 }
@@ -602,7 +602,7 @@ func TestServiceAddReservedName(t *testing.T) {
 		t.Fatal("no reserved names")
 	}
 	for _, name := range []string{reserved[0], "imageserver"} {
-		_, err := e.Add(res.Check, AddPick{Name: name}, "u")
+		_, err := e.Add(context.Background(), res.Check, AddPick{Name: name}, "u")
 		r := refusalOf(t, err)
 		if r.Code != "name_reserved" || r.Text != name+" is a name CuliBox uses. Choose another." {
 			t.Errorf("%s: refusal = %+v", name, r)
@@ -610,20 +610,20 @@ func TestServiceAddReservedName(t *testing.T) {
 	}
 	// A name that is not valid, and one that is taken.
 	for _, name := range []string{"", "Docs", "-x", strings.Repeat("a", 64)} {
-		if r := refusalOf(t, func() error { _, err := e.Add(res.Check, AddPick{Name: name}, "u"); return err }()); r.Code != "bad_name" {
+		if r := refusalOf(t, func() error { _, err := e.Add(context.Background(), res.Check, AddPick{Name: name}, "u"); return err }()); r.Code != "bad_name" {
 			t.Errorf("name %q: refusal = %+v", name, r)
 		}
 	}
-	if _, err := e.Add(res.Check, AddPick{Name: "taken-one"}, "u"); err != nil {
+	if _, err := e.Add(context.Background(), res.Check, AddPick{Name: "taken-one"}, "u"); err != nil {
 		t.Fatal(err)
 	}
 	res2, _ := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
-	_, err = e.Add(res2.Check, AddPick{Name: "taken-one"}, "u")
+	_, err = e.Add(context.Background(), res2.Check, AddPick{Name: "taken-one"}, "u")
 	if r := refusalOf(t, err); r.Code != "name_taken" || r.Text != "The library already has an entry named taken-one." {
 		t.Errorf("refusal = %+v", r)
 	}
 	// Nothing refused used up the check.
-	if _, err := e.Add(res2.Check, AddPick{Name: "fresh"}, "u"); err != nil {
+	if _, err := e.Add(context.Background(), res2.Check, AddPick{Name: "fresh"}, "u"); err != nil {
 		t.Errorf("after refusals: %v", err)
 	}
 }
@@ -637,7 +637,7 @@ func TestServiceAddTooMany(t *testing.T) {
 		}
 	}
 	res, _ := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
-	_, err := e.Add(res.Check, AddPick{Name: "one-more"}, "u")
+	_, err := e.Add(context.Background(), res.Check, AddPick{Name: "one-more"}, "u")
 	if r := refusalOf(t, err); r.Code != "too_many" || r.Text != "The library can keep at most 64 added MCP servers. Remove some and try again." {
 		t.Errorf("refusal = %+v", r)
 	}
@@ -686,7 +686,7 @@ func TestServiceAddSkillsLimitIsCheckedBeforeAnyPick(t *testing.T) {
 			t.Fatal(err)
 		}
 		picks := []string{"alpha", "beta", "gamma"}[:c.pick]
-		_, err = e.Add(res.Check, AddPick{Skills: picks}, "u")
+		_, err = e.Add(context.Background(), res.Check, AddPick{Skills: picks}, "u")
 		r := refusalOf(t, err)
 		if r.Code != "too_many" || r.Text != "The library can keep at most 64 added skills. Remove some and try again." {
 			t.Errorf("%d+%d: refusal = %+v", c.have, c.pick, r)
@@ -695,7 +695,7 @@ func TestServiceAddSkillsLimitIsCheckedBeforeAnyPick(t *testing.T) {
 			t.Errorf("%d+%d: the store holds %d skills after the refusal, want %d (nothing added)", c.have, c.pick, n, c.have)
 		}
 		// The check is usable: what fits can still be added.
-		if _, err := e.Add(res.Check, AddPick{Skills: picks[:64-c.have]}, "u"); err != nil {
+		if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: picks[:64-c.have]}, "u"); err != nil {
 			t.Errorf("%d+%d: the fitting picks: %v", c.have, c.pick, err)
 		}
 		if n := e.skillCount(); n != 64 {
@@ -723,7 +723,7 @@ func TestServiceAddPartialReturnsWhatWasAdded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, err := e.Add(res.Check, AddPick{Skills: []string{"alpha", "beta"}}, "u")
+	added, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"alpha", "beta"}}, "u")
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want the audit error", err)
 	}
@@ -739,7 +739,7 @@ func TestServiceAddPartialReturnsWhatWasAdded(t *testing.T) {
 	if n := e.stagingNames(t); len(n) != 0 {
 		t.Errorf("the dropped check keeps its files: %v", n)
 	}
-	if _, err := e.Add(res.Check, AddPick{Skills: []string{"beta"}}, "u"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"beta"}}, "u"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("the check after a partial add: %v", err)
 	}
 }
@@ -991,7 +991,7 @@ func TestServiceFile(t *testing.T) {
 	e.skills = threeSkills()
 	e.paths = map[string]string{}
 	res, _ := e.Check(context.Background(), "https://github.com/o/r")
-	if _, err := e.Add(res.Check, AddPick{Skills: []string{"alpha"}}, "u"); err != nil {
+	if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"alpha"}}, "u"); err != nil {
 		t.Fatal(err)
 	}
 	b, err := e.File(KindSkill, "alpha", "scripts/run.sh")
@@ -1064,7 +1064,7 @@ func TestServiceSweep(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("staging after the sweep = %v, want %v (the 16-minute check and the old orphan gone)", got, want)
 	}
-	if _, err := e.Add(old.Check, AddPick{Skills: []string{"x"}}, "u"); !errors.Is(err, ErrCheckExpired) {
+	if _, err := e.Add(context.Background(), old.Check, AddPick{Skills: []string{"x"}}, "u"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("the swept check: %v", err)
 	}
 	*e.now = fixedNow.Add(40 * time.Minute)

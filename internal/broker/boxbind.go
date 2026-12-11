@@ -35,6 +35,10 @@ const (
 // gets, whatever the reason: it names the session's kind (a Host session is
 // not "boxed") and the binding. A session that is unknown gets the box wording.
 func deniedReply(sv SessionView, k bindingKind) string {
+	if k == kindMCP {
+		// One text, naming no kind: an MCP stream reaches a boxed session only.
+		return mcpDeniedReply
+	}
 	kind, binding := "boxed", ""
 	if sv.Host {
 		kind = "Host"
@@ -124,6 +128,9 @@ func (b *Broker) serveShared(w http.ResponseWriter, r *http.Request) {
 		provider = ProviderGitHub
 	case "/v1/static/token":
 		provider = ProviderStatic
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/mcp/") {
+		provider = ProviderMCP
 	}
 	var sid string
 	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {

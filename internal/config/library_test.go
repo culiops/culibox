@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func libProfile(runtime string, picks ...LibraryPick) AgentConfig {
@@ -171,5 +172,33 @@ func TestLibraryPickJSON(t *testing.T) {
 	out, _ = json.Marshal(AgentConfig{Name: "p", Bin: "b", Library: []LibraryPick{{Kind: "skill", Name: "x"}}})
 	if !strings.Contains(string(out), `"library":[{"kind":"skill","name":"x"}]`) {
 		t.Fatalf("list not encoded: %s", out)
+	}
+}
+
+func TestLibraryGrantJSON(t *testing.T) {
+	g := LibraryGrant{Name: "kb", URL: "https://api.example.com/mcp", Host: "api.example.com", Token: "kb-token",
+		Added: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)}
+	b, err := json.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]any
+	if err := json.Unmarshal(b, &keys); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"name", "url", "host", "token", "added"} {
+		if _, ok := keys[k]; !ok {
+			t.Errorf("key %q missing in %s", k, b)
+		}
+	}
+	if len(keys) != 5 {
+		t.Errorf("keys = %v, want exactly name, url, host, token, added", keys)
+	}
+	var back LibraryGrant
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back != g {
+		t.Errorf("round trip: got %+v, want %+v", back, g)
 	}
 }

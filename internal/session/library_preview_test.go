@@ -3,13 +3,16 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
 )
 
 // lacking is a prober that resolves every command but the ones named.
@@ -210,7 +213,7 @@ func TestPreviewLibraryEqualsSpawn(t *testing.T) {
 			if tc.bin == "bash" {
 				gotDrops = nil
 			}
-			pv, err := PreviewLibrary(r.prov, r.lib, tc.bin, tc.acct, s.Bindings(), tc.picks)
+			pv, err := PreviewLibrary(r.prov, r.lib, tc.bin, tc.acct, s.Bindings(), tc.picks, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -249,7 +252,7 @@ func TestPreviewLibraryRowsCarryTheirFacts(t *testing.T) {
 	picks := []config.LibraryPick{pick("mcp", "docs-kb"), pick("mcp", "sentry")}
 	r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
 	r.spawn(t, "")
-	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks)
+	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +276,7 @@ func TestPreviewLibraryNeverProbes(t *testing.T) {
 	ids := r.probe.ids.Load()
 	before := r.boxFolderEntries(t)
 	for range 3 {
-		if _, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks); err != nil {
+		if _, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -285,7 +288,7 @@ func TestPreviewLibraryNeverProbes(t *testing.T) {
 	}
 	// Before any bundle was built, a preview builds none either.
 	fresh := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
-	if _, err := PreviewLibrary(fresh.prov, fresh.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks); err != nil {
+	if _, err := PreviewLibrary(fresh.prov, fresh.lib, "claude", account.DefaultResolved(""), config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}, picks, true); err != nil {
 		t.Fatal(err)
 	}
 	if n := fresh.probe.ids.Load(); n != 0 {
@@ -302,7 +305,7 @@ func TestPreviewLibraryWithoutABundle(t *testing.T) {
 	picks := []config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb")}
 	r := libManager(t, "claude", account.DefaultResolved(""), nil, picks, grafanaTok(t))
 	s := r.spawn(t, "")
-	pv, err := PreviewLibrary(nil, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks)
+	pv, err := PreviewLibrary(nil, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,5 +315,85 @@ func TestPreviewLibraryWithoutABundle(t *testing.T) {
 	}
 	if !slices.Equal(pv.MCP, mcp) || len(pv.LeftOut) != 1 || pv.LeftOut[0] != docsKBDrop {
 		t.Fatalf("preview %+v; the spawn's config holds %v", pv, mcp)
+	}
+}
+
+// bearerKB is an added remote server that needs the token entry kb-tok.
+func bearerKB() library.Entry {
+	return library.Entry{Name: "kb", Kind: library.KindMCP, Origin: library.OriginAdded,
+		Source: library.Source{Type: "url", URL: "https://kb.example.com/mcp"},
+		Needs:  library.Needs{Hosts: []string{"kb.example.com"}, Auth: library.AuthBearer, Token: "kb-tok"},
+		Added:  &library.Added{At: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC), By: "web"}}
+}
+
+// For a Library entry that needs a token, the preview says what the spawn
+// does: the pipe loads, or the entry is left out for no token that may go to
+// its host, a locked store holding the token, or no broker. The spawn is told
+// whether its broker runs.
+func TestPreviewLibraryBearerEqualsResolve(t *testing.T) {
+	tk := func(v config.KeyRef, eg config.TokenEgress) config.StaticToken {
+		return config.StaticToken{Name: "kb-tok", Value: v, Env: []string{"KB_TOKEN"}, Egress: []config.TokenEgress{eg}}
+	}
+	store := config.KeyRef{Type: "store", ID: "v1"}
+	good := config.TokenEgress{Host: "kb.example.com"}
+	picks := []config.LibraryPick{pick("mcp", "kb"), pick("mcp", "docs-kb")}
+	for _, tc := range []struct {
+		name     string
+		tokens   []config.StaticToken
+		locked   bool
+		noBroker bool
+		wantCode string // "" loads
+	}{
+		{name: "loads", tokens: []config.StaticToken{tk(store, good)}},
+		{name: "no token", tokens: []config.StaticToken{}, wantCode: bundle.CodeCredential},
+		{name: "token without the host", tokens: []config.StaticToken{tk(store, config.TokenEgress{Host: "api.example.com"})}, wantCode: bundle.CodeCredential},
+		{name: "token on 8443", tokens: []config.StaticToken{tk(store, config.TokenEgress{Host: "kb.example.com", Port: 8443})}, wantCode: bundle.CodeCredential},
+		{name: "token private", tokens: []config.StaticToken{tk(store, config.TokenEgress{Host: "kb.example.com", Private: true})}, wantCode: bundle.CodeCredential},
+		{name: "store locked, store value", tokens: []config.StaticToken{tk(store, good)}, locked: true, wantCode: bundle.CodeStoreLocked},
+		{name: "store locked, env value", tokens: []config.StaticToken{tk(config.KeyRef{Type: "env", Var: "KB"}, good)}, locked: true},
+		{name: "no broker", tokens: []config.StaticToken{tk(store, good)}, noBroker: true, wantCode: bundle.CodeImage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks)
+			r.lib.mu.Lock()
+			r.lib.entries = append(r.lib.entries, bearerKB())
+			r.lib.tokens, r.lib.locked = tc.tokens, tc.locked
+			r.lib.mu.Unlock()
+			if tc.noBroker {
+				r.m.SetBroker(nil)
+			}
+			s := r.spawn(t, "")
+			gotMCP, _, gotDrops := r.spawnSaw(t, s, picks)
+			r.lib.mu.Lock()
+			told := slices.Clone(r.lib.brokers)
+			r.lib.mu.Unlock()
+			if !slices.Equal(told, []bool{!tc.noBroker}) {
+				t.Fatalf("the spawn told Resolve broker %v", told)
+			}
+			pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, !tc.noBroker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Sorted(slices.Values(pv.MCP)); !slices.Equal(got, gotMCP) { // spawnSaw sorts
+				t.Fatalf("preview loads %v; the spawn loaded %v", pv.MCP, gotMCP)
+			}
+			if a, b := previewRows(pv.LeftOut), previewRows(gotDrops); !slices.Equal(a, b) {
+				t.Fatalf("preview left out %+v\nspawn left out   %+v", a, b)
+			}
+			// The expectations themselves. docs-kb (no token, unbound project) loads always.
+			if tc.wantCode == "" {
+				if !slices.Equal(slices.Sorted(slices.Values(pv.MCP)), []string{"docs-kb", "kb"}) || len(pv.LeftOut) != 0 {
+					t.Fatalf("preview %+v", pv)
+				}
+				srv := r.readLibDoc(t, s.ID)["kb"]
+				if srv["command"] != "node" || !reflect.DeepEqual(srv["args"], []any{bundle.BoxLibraryDir + "/culibox-mcp.js", "kb"}) {
+					t.Fatalf("the session's kb server is %v", srv)
+				}
+				return
+			}
+			if !slices.Equal(pv.MCP, []string{"docs-kb"}) || len(pv.LeftOut) != 1 || pv.LeftOut[0].Name != "kb" || pv.LeftOut[0].Code != tc.wantCode {
+				t.Fatalf("preview %+v; want kb left out as %s", pv, tc.wantCode)
+			}
+		})
 	}
 }

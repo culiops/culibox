@@ -127,13 +127,26 @@ func (d PinnedDialer) DialHost(ctx context.Context, host string, port int) (net.
 }
 
 // PinnedClient is an HTTP client that talks only to https://host (port 443)
-// through d. Its transport has no proxy (the environment is never read), refuses
-// any dial that is not host:443 before resolving anything, and the client never
-// follows a redirect: the caller gets the 3xx response and treats it as "not
-// found". An unusable host gives a client whose every request fails.
+// through d. Its transport is PinnedTransport, and the client never follows a
+// redirect: the caller gets the 3xx response and treats it as "not found".
 func PinnedClient(host string, d PinnedDialer, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: PinnedTransport(host, d),
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// PinnedTransport is the transport of PinnedClient, for a caller that builds
+// its own client (one with no overall timeout, for a long event stream). It has
+// no proxy (the environment is never read), refuses any dial that is not
+// host:443 before resolving anything, and dials through d. An unusable host
+// gives a transport whose every request fails. The caller sets CheckRedirect.
+func PinnedTransport(host string, d PinnedDialer) *http.Transport {
 	name, ok := hostmatch.Normalize(host)
-	tr := &http.Transport{
+	return &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			h, p, err := net.SplitHostPort(addr)
@@ -151,13 +164,6 @@ func PinnedClient(host string, d PinnedDialer, timeout time.Duration) *http.Clie
 		IdleConnTimeout:   clientIdleConnTimeout,
 		// A remote cannot make the client buffer more than this of headers.
 		MaxResponseHeaderBytes: clientMaxHeaderBytes,
-	}
-	return &http.Client{
-		Transport: tr,
-		Timeout:   timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
 	}
 }
 

@@ -89,7 +89,9 @@ type Drop struct {
 	Name   string `json:"name"`
 	Reason string `json:"reason"`
 	// Host, Port, Code and Allowable are set only on a remote MCP server left out
-	// because a box cannot reach it. Host is a name only, never the url.
+	// because a box cannot reach it, and Host (with Code) on a Library server
+	// left out because no token may be sent to its host. Host is a name only,
+	// never the url.
 	Host      string `json:"host,omitempty"`
 	Port      int    `json:"port,omitempty"`
 	Code      string `json:"code,omitempty"`

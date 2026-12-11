@@ -3,6 +3,7 @@ package library
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -352,7 +353,7 @@ func TestStoreNewerFileFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A newer build may have changed other fields' types: only the version is read.
-	body := `{"version":2,"entries":"something new"}`
+	body := fmt.Sprintf(`{"version":%d,"entries":"something new"}`, FormatVersion+1)
 	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -753,7 +754,7 @@ func TestStoreSweepRefusesWhenTheFileIsNotLoaded(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(lib, "versions", "skill", "x", commitOf('a'), "files"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":2}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(lib, FileName), fmt.Appendf(nil, `{"version":%d}`, FormatVersion+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s, err := Open(data, nil, nil)
@@ -766,4 +767,110 @@ func TestStoreSweepRefusesWhenTheFileIsNotLoaded(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(lib, "versions", "skill", "x", commitOf('a'))); err != nil {
 		t.Errorf("a version was swept without a loaded list: %v", err)
 	}
+}
+
+func bearerEntry(name string) Entry {
+	e := mcpEntry(name)
+	e.Needs = Needs{Auth: AuthBearer, Token: name + "-token", Hosts: []string{name + ".example.com"}}
+	return e
+}
+
+func fileVersion(t *testing.T, data string) int {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(data, DirName, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct{ Version int }
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v.Version
+}
+
+func TestStoreFormatVersionFollowsBearer(t *testing.T) {
+	ts := newTestStore(t)
+	if FormatVersion != 2 {
+		t.Fatalf("FormatVersion = %d, want 2", FormatVersion)
+	}
+	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 1 {
+		t.Errorf("a file with no bearer entry has version %d, want 1", v)
+	}
+	if err := ts.Add(bearerEntry("kb"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 2 {
+		t.Errorf("a file with a bearer entry has version %d, want 2", v)
+	}
+	if err := ts.Remove(KindMCP, "kb", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 1 {
+		t.Errorf("after the bearer entry is removed the version is %d, want 1", v)
+	}
+
+	// A version 2 file loads, bearer entry included.
+	if err := ts.Add(bearerEntry("kb"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(ts.data, nil, nil)
+	if err != nil || s2.LoadErr() != nil {
+		t.Fatalf("Open = %v, LoadErr = %v", err, s2.LoadErr())
+	}
+	got, ok := s2.Get(KindMCP, "kb")
+	if !ok || got.Needs.Auth != AuthBearer || got.Needs.Token != "kb-token" {
+		t.Errorf("the bearer entry did not load: %+v, %v", got, ok)
+	}
+}
+
+func TestStoreNextFormatVersionIsNewer(t *testing.T) {
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lib, FileName), fmt.Appendf(nil, `{"version":%d,"entries":[]}`, FormatVersion+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(s.LoadErr(), ErrNewerFile) || errors.Is(s.LoadErr(), ErrCorrupt) {
+		t.Errorf("LoadErr = %v, want ErrNewerFile and not ErrCorrupt", s.LoadErr())
+	}
+}
+
+// A 1a build reads version 2 as newer, never as damaged: the stored file says
+// 2 exactly when a row carries an auth.
+func TestStoreKeptBearerRowKeepsVersion2(t *testing.T) {
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// "grafana" is a shipped name: the row is kept, not loaded.
+	kept := `{"name":"grafana","kind":"mcp","origin":"added","source":{"type":"url","url":"https://grafana.example.com/mcp"},"needs":{"hosts":["grafana.example.com"],"auth":"bearer","token":"g"}}`
+	body := `{"version":2,"entries":[` + kept + `]}`
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, func(string, Entry, string) error { return nil }, nil)
+	if err != nil || s.LoadErr() != nil {
+		t.Fatalf("Open = %v, LoadErr = %v", err, s.LoadErr())
+	}
+	if err := s.Add(mcpEntry("plain"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, data); v != 2 {
+		t.Errorf("a file that keeps a bearer row has version %d, want 2", v)
+	}
+	if b, _ := os.ReadFile(filepath.Join(lib, FileName)); !strings.Contains(string(b), kept) {
+		t.Errorf("the kept row changed: %s", b)
+	}
+	// (Without the kept row the same add writes version 1:
+	// TestStoreFormatVersionFollowsBearer.)
 }

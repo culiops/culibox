@@ -35,6 +35,24 @@ func TestHooksBoxFor(t *testing.T) {
 	}
 }
 
+// BrokerEnv is the broker's address as BoxFor gives it to a bound session, and
+// nothing else: no binding directory, no AWS or GitHub settings, no token. A
+// session whose only broker need is a Library entry gets it.
+func TestHooksBrokerEnv(t *testing.T) {
+	h := testHooks(t)
+	got := h.BrokerEnv()
+	if !slices.Equal(got, []string{"AGENTBOX_BROKER=unix:///opt/agentbox-broker/s"}) {
+		t.Fatalf("BrokerEnv = %q", got)
+	}
+	_, env, err := h.BoxFor(awsOnly(*binding()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(env, got[0]) {
+		t.Fatalf("BoxFor env %q lacks %q", env, got[0])
+	}
+}
+
 // A bound spawn takes its box's own socket: Linux hands out the mount and a
 // reference, and every Acquire is paired with one Release.
 func TestHooksAcquireBoxLinux(t *testing.T) {

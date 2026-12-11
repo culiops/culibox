@@ -19,7 +19,9 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
+	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/ghapp"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/proxyline"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
@@ -88,11 +90,13 @@ func definedTokens(ts *tokenSet) func([]config.StaticToken) []config.StaticToken
 // carries the AWS connections it was spawned with (a copy that outlives their
 // removal from aws_connections), so unlike token entries they are passed through
 // without filtering. A Host session is a Host view only when its bindings were
-// delivered (HostBroker); it never has a box and is never exclusive.
+// delivered (HostBroker); it never has a box and is never exclusive. Its
+// Library grants pass through as spawned too: the MCP route checks each against
+// the live Library and token list at every exchange.
 func brokerSessionView(s *session.Session, defined func([]config.StaticToken) []config.StaticToken) broker.SessionView {
 	return broker.SessionView{Agent: s.Agent, Nonce: s.BrokerNonce, Boxed: s.Runtime == config.RuntimeBox, Host: s.HostBroker, Box: s.Box, GitHub: s.GitHub,
 		Live: !s.Exited(), AWS: s.AWS, AWSConns: s.AWSConns, Exclusive: s.Exclusive, Tokens: defined(s.Tokens), PATs: defined(s.PATs),
-		Started: s.KnownStart()}
+		Library: s.Library, Started: s.KnownStart()}
 }
 
 // How long the broker keeps a connection that is not in the middle of a
@@ -270,7 +274,11 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 		},
 		SSO: sso, Tokens: tokens, GitHub: minter, Minter: stsMinter, Sim: simulator,
 		Stop: func(ctx context.Context) {
-			// First: a killed sign-in writes its sso_login_failed row, and the
+			// Before the server shuts down: an MCP stream is never idle, so
+			// Shutdown would wait for it. This ends every stream and refuses
+			// new ones (the route answers 404); credential routes keep working.
+			brk.CloseMCP()
+			// A killed sign-in writes its sso_login_failed row, and the
 			// audit store must still be open for it.
 			if sso != nil {
 				sso.Close()
@@ -297,4 +305,51 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 			_ = audit.Close()
 		},
 	}, nil
+}
+
+// mcpSource is what the broker's MCP route reads at every exchange: the live
+// Library entry and the live token entry, by name. The entry is turned into
+// the same grant a spawn snapshots (library.BearerGrant), so a change since
+// the spawn shows as a difference.
+type mcpSource struct {
+	st     *library.Store
+	tokens *tokenSet
+}
+
+func (m mcpSource) Entry(name string) (config.LibraryGrant, bool) {
+	e, ok := m.st.Get(library.KindMCP, name)
+	if !ok {
+		return config.LibraryGrant{}, false
+	}
+	return library.BearerGrant(e)
+}
+
+func (m mcpSource) Token(name string) (config.StaticToken, bool) {
+	return config.TokenByName(m.tokens.Get(), name)
+}
+
+// mcpPinnedClient is the production client of one MCP stream (R5): it talks
+// only to https://host on port 443, through the public-address pinned dialer
+// (a private or host-interface answer is refused, the environment's proxy is
+// never read), and it never follows a redirect, so the token cannot be sent
+// anywhere else. It has no overall timeout: a stream is long, and the route
+// bounds each exchange itself.
+func mcpPinnedClient(host string) *http.Client {
+	return &http.Client{
+		Transport:     egress.PinnedTransport(host, egress.PinnedDialer{}),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// wireMCP turns on /v1/mcp/<entry> once both the Library store and the live
+// token set exist (R34: right after the broker starts, no reordering). A nil
+// store (the Library is off) leaves the route answering 404. The limits are
+// the broker package's variables at their defaults; SetMCP sizes its places
+// and budget from them, so nothing may change them after this call. client
+// builds the upstream client of one stream: mcpPinnedClient in production.
+func (s *brokerService) wireMCP(st *library.Store, client func(host string) *http.Client) {
+	if s == nil || st == nil {
+		return
+	}
+	s.Hooks.B.SetMCP(mcpSource{st: st, tokens: s.Tokens}, client)
 }

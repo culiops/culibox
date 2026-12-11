@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\"}}")
+[]byte("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"text\":\"sk-test\\/SECRET-token-value\"}}")
+bool(false)
+uint16(30)

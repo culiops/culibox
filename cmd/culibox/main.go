@@ -18,6 +18,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -43,7 +44,6 @@ import (
 	"github.com/culiops/culibox/internal/hostlogin"
 	"github.com/culiops/culibox/internal/instancelock"
 	"github.com/culiops/culibox/internal/launcher"
-	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/linktrust"
 	"github.com/culiops/culibox/internal/logring"
 	"github.com/culiops/culibox/internal/secretchain"
@@ -772,9 +772,14 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	}
 
 	// The spawn's Library hooks, next to the bundle's. Nil store: no hooks.
+	// libTokens is the broker's live token set, stored once the broker has
+	// started (below): libHooks is copied by value here, before that. Until
+	// then, and with no broker, the hooks read no tokens.
+	var libTokens atomic.Pointer[tokenSet]
+	storeLocked := func() bool { return vstore.Status().Locked }
 	var libHooks session.LibraryHooks
 	if libStore != nil {
-		libHooks = library.SpawnHooks{Store: libStore, Folders: libSessions}
+		libHooks = newLibraryHooks(libStore, libSessions, libraryTokenFunc(&libTokens), storeLocked)
 		mgr.SetLibrary(libHooks)
 	}
 
@@ -846,6 +851,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			brokerSvc = svc
 			live.tokens, live.gh = svc.Tokens, svc.GitHub
 			mgr.SetBroker(svc.Hooks)
+			// The Library's remote-server route and its token source, now
+			// that the broker and the token set exist (R20, R34).
+			wireLibraryBroker(svc, libStore, libSvc, vstore, &libTokens, mcpPinnedClient)
 			log.Printf("credential broker listening on %s", svc.Hooks.EP.BoxURL)
 		}
 	}
@@ -1197,7 +1205,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		if bundleProv != nil {
 			srv.LibraryHost = bundleProv.HostCounts
 		}
-		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc)
+		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, brokerSvc != nil)
 	}
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {
@@ -1231,7 +1239,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		sessions: mgr.List,
 		logs:     ring.Lines,
 	})
-	mgr.SetStoreLocked(func() bool { return vstore.Status().Locked })
+	mgr.SetStoreLocked(storeLocked)
 	configureServer(srv, cfg)
 
 	// The same own-login cache the Host start's default reads (SetOwnLogins).

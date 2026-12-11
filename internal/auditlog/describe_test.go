@@ -932,3 +932,104 @@ func TestDescribeLibraryRows(t *testing.T) {
 		t.Errorf("no detail: %q", got.What)
 	}
 }
+
+// An exchange row reads "MCP <entry> · <host> · <bytes> · <ms> ms · <word>". The
+// slots are a=entry b=host c=outcome n1=bytes up + down n2=ms n3=status.
+func TestDescribeMCPRow(t *testing.T) {
+	row := func(outcome string, bytes, ms, status int64) rawRow {
+		return rawRow{src: srcMCP, session: "s1", a: "linear", b: "mcp.linear.app", c: outcome, n1: bytes, n2: ms, n3: status}
+	}
+	for _, c := range []struct {
+		outcome       string
+		bytes, ms, st int64
+		want          string
+	}{
+		{"mcp_ok", 2100, 40, 0, "MCP linear · mcp.linear.app · 2.1 KB · 40 ms · ok"},
+		{"mcp_ok", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · ok"},
+		{"mcp_ok", 3 << 20, 1534, 0, "MCP linear · mcp.linear.app · 3 MB · 1534 ms · ok"},
+		{"mcp_token_refused", 90, 12, 401, "MCP linear · mcp.linear.app · 90 B · 12 ms · refused by the server"},
+		{"mcp_upstream_status", 90, 12, 502, "MCP linear · mcp.linear.app · 90 B · 12 ms · the server answered 502"},
+		{"mcp_upstream_status", 90, 12, 0, "MCP linear · mcp.linear.app · 90 B · 12 ms · the server answered with an error"},
+		{"mcp_removed", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · removed from the library"},
+		{"mcp_changed", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · changed in the library"},
+		{"mcp_token_missing", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · token missing"},
+		{"mcp_token_host", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · token no longer lists the host"},
+		{"mcp_store_locked", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · store locked"},
+		{"mcp_store_unavailable", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · store unavailable"},
+		{"mcp_private_address", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · private address"},
+		{"mcp_redirect", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · redirect"},
+		{"mcp_too_large", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · too large"},
+		{"mcp_timeout", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · timed out"},
+		{"mcp_reflected", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · reply held back"},
+		{"mcp_busy", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · too many at once"},
+		{"mcp_cancelled", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · cancelled"},
+		{"mcp_bad_line", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · bad line"},
+		{"mcp_session_end", 0, 0, 204, "MCP linear · mcp.linear.app · 0 B · 0 ms · session ended"},
+		{"mcp_some_new_word", 0, 0, 0, "MCP linear · mcp.linear.app · 0 B · 0 ms · some new word"},
+	} {
+		ev := describe(row(c.outcome, c.bytes, c.ms, c.st))
+		if ev.What != c.want {
+			t.Errorf("%s: What = %q, want %q", c.outcome, ev.What, c.want)
+		}
+		if ev.Kind != KindCredential || ev.Provider != "mcp" || ev.Outcome != c.outcome || ev.Session != "s1" {
+			t.Errorf("%s: event = %+v", c.outcome, ev)
+		}
+		if strings.Join(partTexts(ev.Parts), "") != ev.What {
+			t.Errorf("%s: parts %+v do not spell What", c.outcome, ev.Parts)
+		}
+		// The outcome words carry no capitalised word (the size unit is not one).
+		word := strings.SplitN(ev.What, " ms · ", 2)[1]
+		for _, w := range strings.Fields(word) {
+			if w != "" && w[0] >= 'A' && w[0] <= 'Z' {
+				t.Errorf("%s: capitalised word %q in %q", c.outcome, w, ev.What)
+			}
+		}
+	}
+	ev := describe(row("mcp_ok", 1, 1, 0))
+	if len(ev.Parts) < 4 || ev.Parts[0].ID || !ev.Parts[2].ID || ev.Parts[2].Text != "linear" || !ev.Parts[4].ID || ev.Parts[4].Text != "mcp.linear.app" {
+		t.Errorf("entry and host are not set apart as identifiers: %+v", ev.Parts)
+	}
+	// A token-shaped entry name is masked like every other free-text slot.
+	r := row("mcp_ok", 1, 1, 0)
+	r.a = "ghp_" + strings.Repeat("a", 36)
+	if ev := describe(r); strings.Contains(ev.What, r.a) {
+		t.Errorf("unmasked: %q", ev.What)
+	}
+}
+
+func partTexts(ps []Part) []string {
+	var out []string
+	for _, p := range ps {
+		out = append(out, p.Text)
+	}
+	return out
+}
+
+// A row with no outcome word has no trailing separator.
+func TestDescribeMCPRowWithoutOutcome(t *testing.T) {
+	ev := describe(rawRow{src: srcMCP, a: "linear", b: "mcp.linear.app", n1: 5, n2: 7})
+	if want := "MCP linear · mcp.linear.app · 5 B · 7 ms"; ev.What != want {
+		t.Errorf("What = %q, want %q", ev.What, want)
+	}
+}
+
+// A refused MCP stream is a credential row of provider mcp: it reads "MCP
+// <entry>", never as an AWS row.
+func TestDescribeRefusedMCPStream(t *testing.T) {
+	s := newSeeder(t)
+	at := time.Unix(1_800_000_001, 0)
+	if err := s.b.Record(broker.Row{Time: at, SessionID: "s1", Provider: broker.ProviderMCP, Entry: "linear",
+		Outcome: broker.OutcomeDeniedScope, Error: "library entry not loaded"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.open().Query(Query{From: at.Unix(), To: at.Unix(), Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Events) != 1 {
+		t.Fatalf("events %+v", p.Events)
+	}
+	if e := p.Events[0]; e.Kind != "credential" || e.What != "MCP linear" || e.Provider != broker.ProviderMCP || e.Outcome != "denied_scope" {
+		t.Fatalf("event %+v", e)
+	}
+}

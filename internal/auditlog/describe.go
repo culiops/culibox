@@ -10,6 +10,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/mask"
+	"github.com/culiops/culibox/internal/mcpfwd"
 )
 
 // rawRow is one row of the UNION in the shared shape. What the slots hold
@@ -20,6 +21,7 @@ import (
 //	egress:     a=host     b=outcome            n1=port n2=bytes_down n3=suppressed
 //	cred:       a=action b=kind c=name d=actor e=detail (shown for a profile or library row only)
 //	store:      a=action b=actor c=detail
+//	mcp:        a=entry b=host c=outcome n1=bytes up + down n2=duration_ms n3=status
 type rawRow struct {
 	ts, id           int64
 	src              int
@@ -54,6 +56,9 @@ func describe(r rawRow) Event {
 		if r.n3 > 0 {
 			ev.Count = 1 + int(r.n3)
 		}
+	case srcMCP:
+		ev.Kind, ev.Outcome, ev.Provider = KindCredential, r.c, providerMCP
+		parts = mcpParts(r)
 	case srcCred:
 		ev.Kind, ev.Outcome, ev.Actor = KindSettings, r.a, actorName(r.d)
 		parts = settingsParts(r)
@@ -114,7 +119,7 @@ func partsOrNil(parts []Part, masked string) []Part {
 }
 
 // credentialParts: "aws culipulse-prod · role agent-ops · elevated",
-// "github culiops · 3 repos", "token datadog-read".
+// "github culiops · 3 repos", "token datadog-read", "MCP linear".
 func credentialParts(r rawRow) []Part {
 	switch r.a {
 	case "github":
@@ -125,6 +130,8 @@ func credentialParts(r rawRow) []Part {
 		return p
 	case "static":
 		return labelled("token", first(r.b, r.c))
+	case providerMCP: // a refused MCP stream; its exchanges are mcp_audit rows
+		return labelled("MCP", r.b)
 	}
 	p := labelled("aws", first(r.b, r.d))
 	if role := roleName(r.e); role != "" {
@@ -931,4 +938,68 @@ func linkAnswerCutParts(r rawRow) []Part {
 		return nil
 	}
 	return []Part{txt("Dropped " + num + " link " + plural(int64(n), "answer", "answers") + " in that hour (the hourly limit)")}
+}
+
+// providerMCP is Event.Provider of an exchange row: it is read as a credential
+// row, and the page picks the glyph from this declared field.
+const providerMCP = "mcp"
+
+// mcpWords is the display word of each stored exchange outcome.
+var mcpWords = map[string]string{
+	mcpfwd.OutcomeOK:               "ok",
+	mcpfwd.OutcomeTokenRefused:     "refused by the server",
+	mcpfwd.OutcomeRemoved:          "removed from the library",
+	mcpfwd.OutcomeChanged:          "changed in the library",
+	mcpfwd.OutcomeTokenMissing:     "token missing",
+	mcpfwd.OutcomeTokenHost:        "token no longer lists the host",
+	mcpfwd.OutcomeStoreLocked:      "store locked",
+	mcpfwd.OutcomeStoreUnavailable: "store unavailable",
+	mcpfwd.OutcomePrivateAddress:   "private address",
+	mcpfwd.OutcomeRedirect:         "redirect",
+	mcpfwd.OutcomeTooLarge:         "too large",
+	mcpfwd.OutcomeTimeout:          "timed out",
+	mcpfwd.OutcomeReflected:        "reply held back",
+	mcpfwd.OutcomeBusy:             "too many at once",
+	mcpfwd.OutcomeCancelled:        "cancelled",
+	mcpfwd.OutcomeBadLine:          "bad line",
+	mcpfwd.OutcomeSessionEnd:       "session ended", // draft
+}
+
+// mcpParts: "MCP linear · mcp.linear.app · 2.1 KB · 40 ms · ok". The row holds
+// no tool, method, argument or result, so none can be shown. An outcome word
+// this build does not know (a newer build wrote it) shows as its own words.
+func mcpParts(r rawRow) []Part {
+	word, ok := mcpWords[r.c]
+	switch {
+	case r.c == mcpfwd.OutcomeUpstreamStatus && r.n3 > 0:
+		word = "the server answered " + strconv.FormatInt(r.n3, 10)
+	case r.c == mcpfwd.OutcomeUpstreamStatus:
+		word = "the server answered with an error"
+	case !ok:
+		word = words(strings.TrimPrefix(r.c, "mcp_"))
+	}
+	p := []Part{txt("MCP")}
+	if r.a != "" {
+		p = append(p, txt(" "), ident(r.a))
+	}
+	if r.b != "" {
+		p = append(p, txt(" · "), ident(r.b))
+	}
+	tail := " · " + byteSize(r.n1) + " · " + strconv.FormatInt(r.n2, 10) + " ms"
+	if word != "" {
+		tail += " · " + word
+	}
+	return append(p, txt(tail))
+}
+
+// byteSize renders a byte count: bytes, then one-decimal kilobytes, then
+// sizeMB from one megabyte.
+func byteSize(b int64) string {
+	switch {
+	case b >= oneMB:
+		return sizeMB(b)
+	case b >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(b)/(1<<10))
+	}
+	return strconv.FormatInt(b, 10) + " B"
 }

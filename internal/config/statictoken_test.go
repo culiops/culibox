@@ -569,3 +569,32 @@ func TestConfigValidateChecksAgentTokens(t *testing.T) {
 		t.Fatalf("host runtime must be refused, got %v", err)
 	}
 }
+
+func TestStaticTokenSendsBearerTo(t *testing.T) {
+	tok := func(eg ...TokenEgress) StaticToken { return StaticToken{Name: "t", Egress: eg} }
+	cases := []struct {
+		name string
+		tok  StaticToken
+		host string
+		want bool
+	}{
+		{"exact host, port unset", tok(TokenEgress{Host: "api.example.com"}), "api.example.com", true},
+		{"exact host, port 443", tok(TokenEgress{Host: "api.example.com", Port: 443}), "api.example.com", true},
+		{"port 8443", tok(TokenEgress{Host: "api.example.com", Port: 8443}), "api.example.com", false},
+		{"private row", tok(TokenEgress{Host: "api.example.com", Private: true, CIDR: "10.0.0.0/8"}), "api.example.com", false},
+		{"another host", tok(TokenEgress{Host: "api.example.com"}), "other.example.com", false},
+		{"a parent is not a match", tok(TokenEgress{Host: "example.com"}), "api.example.com", false},
+		{"no egress rows", tok(), "api.example.com", false},
+		{"second row matches", tok(TokenEgress{Host: "a.example.com"}, TokenEgress{Host: "api.example.com"}), "api.example.com", true},
+		{"asked host in capitals with a trailing dot", tok(TokenEgress{Host: "api.example.com"}), "API.Example.com.", true},
+		{"row host in capitals with a trailing dot", tok(TokenEgress{Host: "API.Example.com."}), "api.example.com", true},
+		{"asked host is an IP literal", tok(TokenEgress{Host: "api.example.com"}), "93.184.216.34", false},
+		{"asked host is empty", tok(TokenEgress{Host: "api.example.com"}), "", false},
+		{"row host is not a name", tok(TokenEgress{Host: "93.184.216.34"}), "93.184.216.34", false},
+	}
+	for _, c := range cases {
+		if got := c.tok.SendsBearerTo(c.host); got != c.want {
+			t.Errorf("%s: SendsBearerTo(%q) = %v, want %v", c.name, c.host, got, c.want)
+		}
+	}
+}

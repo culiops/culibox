@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
 )
 
@@ -88,18 +89,31 @@ type CheckResult struct {
 	URL     string       `json:"url,omitempty"`
 	Host    string       `json:"host,omitempty"`
 	Name    string       `json:"name,omitempty"` // MCP only; see MarshalJSON
+	// Auth is "bearer" for an MCP server that asks for a token; Tokens are the
+	// token entries that may be sent to its host (see MarshalJSON).
+	Auth   string        `json:"auth,omitempty"`
+	Tokens []TokenChoice `json:"tokens,omitempty"`
 }
 
 // MarshalJSON sends "name" for an MCP result even when it is empty (no usable
-// prefill), and never for a skill result.
+// prefill), and never for a skill result. It sends "tokens" (possibly []) when
+// Auth is "bearer", and never otherwise.
 func (r CheckResult) MarshalJSON() ([]byte, error) {
 	type plain CheckResult
 	w := struct {
 		plain
-		Name *string `json:"name,omitempty"`
+		Name   *string        `json:"name,omitempty"`
+		Tokens *[]TokenChoice `json:"tokens,omitempty"`
 	}{plain: plain(r)}
 	if r.Kind == KindMCP {
 		w.Name = &r.Name
+	}
+	if r.Auth == AuthBearer {
+		ts := r.Tokens
+		if ts == nil {
+			ts = []TokenChoice{}
+		}
+		w.Tokens = &ts
 	}
 	return json.Marshal(w)
 }
@@ -121,6 +135,9 @@ type CheckSkill struct {
 type AddPick struct {
 	Skills []string
 	Name   string
+	// Token is the name of the token entry to send, for a check that asks for
+	// a token (Auth "bearer"); empty otherwise.
+	Token string
 }
 
 // stagedSkill is one skill of a staged check; its files are in
@@ -141,6 +158,8 @@ type check struct {
 	skills       []stagedSkill
 	url, host    string
 	name         string
+	// auth is AuthBearer for an MCP check whose server asked for a token.
+	auth string
 }
 
 // Service runs a check of an address (address rules, probe, hardened fetch,
@@ -162,7 +181,11 @@ type Service struct {
 	// running is how many checks are between ParseAddress and their return,
 	// guarded by mu.
 	running int
-	randSrc io.Reader
+	// tokens and resolveToken are the live token entries and the reader of a
+	// value (SetTokens), guarded by mu; nil until set.
+	tokens       func() []config.StaticToken
+	resolveToken func(config.KeyRef) ([]byte, error)
+	randSrc      io.Reader
 }
 
 // NewService makes the service. client builds the probe's HTTP client for a
@@ -236,12 +259,19 @@ func (s *Service) Check(ctx context.Context, address string) (CheckResult, error
 	defer s.freeSlot()
 	hc := s.client(a.Host)
 	kind, err := s.probe(ctx, a, hc)
+	bearer := false
 	if hc != nil {
 		// The client is this check's own: its keep-alive connections end with the probe, not after their idle timeout.
 		hc.CloseIdleConnections()
 	}
 	if err != nil {
-		return CheckResult{}, failure(ctx, err)
+		var ref *Refusal
+		if !errors.As(err, &ref) || ref.Code != "needs_sign_in" {
+			return CheckResult{}, failure(ctx, err)
+		}
+		// A server that asks for a Bearer token: stage a check that carries the
+		// token step; the verify is made at Add.
+		kind, bearer = KindMCP, true
 	}
 	id, err := newID(s.randSrc)
 	if err != nil {
@@ -251,6 +281,9 @@ func (s *Service) Check(ctx context.Context, address string) (CheckResult, error
 	switch kind {
 	case KindMCP:
 		c.url, c.host, c.name = a.Raw, a.Host, MCPNameFromHost(a.Host)
+		if bearer {
+			c.auth = AuthBearer
+		}
 	case KindSkill:
 		if err := s.stageSkills(ctx, a, c); err != nil {
 			return CheckResult{}, err
@@ -395,6 +428,9 @@ func (s *Service) result(a Address, c *check) CheckResult {
 	r := CheckResult{Check: c.id, Kind: c.kind}
 	if c.kind == KindMCP {
 		r.URL, r.Host, r.Name = c.url, c.host, c.name
+		if c.auth == AuthBearer {
+			r.Auth, r.Tokens = AuthBearer, TokenCandidates(s.liveTokens(), c.host)
+		}
 		return r
 	}
 	r.Commit, r.Tag = c.commit, c.tag
@@ -487,36 +523,56 @@ func storeErr(kind Kind, name string, err error) error {
 
 // Add adds what the user ticked from a check and deletes the check. Every
 // skill pick becomes an entry (the staged files move into the store), an MCP
-// pick one entry named p.Name. A refusal is a *Refusal (name_reserved,
-// name_taken, too_many, bad_name, no_skill); a check that is gone is
-// ErrCheckExpired. When a refusal comes before anything was added, the check
-// stays so the user can choose again.
-func (s *Service) Add(checkID string, p AddPick, actor string) ([]Entry, error) {
+// pick one entry named p.Name. For an MCP check that asks for a token (Auth
+// "bearer"), p.Token names the token entry to send: the server is asked once
+// with it before the entry is stored (token_choice, store_locked,
+// token_refused, token_check_failed, busy). A refusal is a *Refusal
+// (name_reserved, name_taken, too_many, bad_name, no_skill and those); a check
+// that is gone is ErrCheckExpired. When a refusal comes before anything was
+// added, the check stays so the user can choose again. ctx bounds the verify.
+func (s *Service) Add(ctx context.Context, checkID string, p AddPick, actor string) ([]Entry, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	c, ok := s.checks[checkID]
 	if !ok {
+		s.mu.Unlock()
 		return nil, ErrCheckExpired
 	}
 	if s.now().Sub(c.at) > checkTTL {
 		s.dropLocked(c)
+		s.mu.Unlock()
 		return nil, ErrCheckExpired
 	}
+	if c.kind == KindMCP && c.auth == AuthBearer {
+		// The server is asked without s.mu held; addBearer works on a copy and
+		// finds the check again by id.
+		cp := *c
+		s.mu.Unlock()
+		return s.addBearer(ctx, &cp, p, actor)
+	}
+	defer s.mu.Unlock()
 	if c.kind == KindMCP {
 		return s.addMCP(c, p, actor)
 	}
 	return s.addSkills(c, p, actor)
 }
 
+// mcpNameErr is the refusal for a name an MCP entry cannot take, or nil.
+func (s *Service) mcpNameErr(name string) error {
+	if !ValidName(name) {
+		return refuseBadPick("bad_name", BadNameText)
+	}
+	if slices.Contains(s.st.Reserved(), name) {
+		return refuseReserved(name)
+	}
+	if _, ok := s.st.Get(KindMCP, name); ok {
+		return refuseTaken(name)
+	}
+	return nil
+}
+
 func (s *Service) addMCP(c *check, p AddPick, actor string) ([]Entry, error) {
-	if !ValidName(p.Name) {
-		return nil, refuseBadPick("bad_name", BadNameText)
-	}
-	if slices.Contains(s.st.Reserved(), p.Name) {
-		return nil, refuseReserved(p.Name)
-	}
-	if _, ok := s.st.Get(KindMCP, p.Name); ok {
-		return nil, refuseTaken(p.Name)
+	if err := s.mcpNameErr(p.Name); err != nil {
+		return nil, err
 	}
 	e := Entry{Name: p.Name, Kind: KindMCP, Origin: OriginAdded,
 		Source: Source{Type: "url", URL: c.url}, Needs: Needs{Hosts: []string{c.host}}}

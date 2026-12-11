@@ -631,3 +631,43 @@ func TestProbeCancelledIsNotAnAnswer(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
+
+// A 401 whose challenge offers no Bearer scheme is a sign-in CuliBox cannot
+// send (the token step sends Bearer only), whatever the scheme is.
+func TestProbeAuthFormRefused(t *testing.T) {
+	for _, challenge := range []string{`Basic realm=x`, `Digest realm="x", nonce="1"`, `Negotiate`, `Basic realm=x, Digest realm=y`} {
+		t.Run(challenge, func(t *testing.T) {
+			c, _ := probeEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.Header().Set("WWW-Authenticate", challenge)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			_, err := Probe(context.Background(), probeAddr(t, "https://example.com/mcp"), c)
+			wantRefusal(t, err, "auth_form", AuthFormText)
+		})
+	}
+	// A server that offers Bearer among others is still a token prompt.
+	c, _ := probeEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.Header().Add("WWW-Authenticate", `Basic realm=x`)
+			w.Header().Add("WWW-Authenticate", `Bearer realm=y`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	_, err := Probe(context.Background(), probeAddr(t, "https://example.com/mcp"), c)
+	wantRefusal(t, err, "needs_sign_in", NeedsSignInText)
+}
+
+// A 401 with no challenge at all keeps today's answer: nothing answered.
+func TestProbeBareUnauthorizedStillNothing(t *testing.T) {
+	c, _ := probeEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	_, err := Probe(context.Background(), probeAddr(t, "https://example.com/mcp"), c)
+	wantRefusal(t, err, "not_found", NotFoundText)
+}

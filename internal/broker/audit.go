@@ -62,6 +62,9 @@ const (
 	ProviderAWS    = "aws"
 	ProviderGitHub = "github"
 	ProviderStatic = "static"
+	// ProviderMCP is a refused request for a Library MCP stream; the
+	// exchanges themselves are in mcp_audit.
+	ProviderMCP = "mcp"
 )
 
 // NormalizeProvider is the provider a reader shows for a stored or in-flight
@@ -201,6 +204,21 @@ CREATE TABLE IF NOT EXISTS cred_audit (
   detail TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_cred_ts ON cred_audit(ts);
+CREATE TABLE IF NOT EXISTS mcp_audit (
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  profile TEXT NOT NULL DEFAULT '',
+  entry TEXT NOT NULL DEFAULT '',
+  host TEXT NOT NULL DEFAULT '',
+  bytes_up INTEGER NOT NULL DEFAULT 0,
+  bytes_down INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  status INTEGER NOT NULL DEFAULT 0,
+  outcome TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_ts ON mcp_audit(ts);
+CREATE INDEX IF NOT EXISTS idx_mcp_session ON mcp_audit(session_id, ts);
 `
 
 // Audit is the SQLite-backed credential audit log (<data_dir>/audit.db).
@@ -358,6 +376,37 @@ const (
 	// not home (#427). Best-effort: it never blocks the end.
 	CredSessionEndNotHome = "session_end_not_home"
 )
+
+// MCPRow is one forwarded MCP exchange (a request line from a box to a Library
+// server and its reply). It holds who, which entry and host, how much moved,
+// how long it took and how it ended: never a token value, a header, a method,
+// a tool name, an argument or a result (design §17.3). Outcome is one of the
+// mcpfwd.Outcome* words; Status is the upstream HTTP status when the server
+// answered (0 when it did not).
+type MCPRow struct {
+	Time                                     time.Time
+	SessionID, Profile, Entry, Host, Outcome string
+	BytesUp, BytesDown                       int64
+	Duration                                 time.Duration
+	Status                                   int
+}
+
+// MCPRecorder is what the MCP route writes its exchange rows through. The
+// broker takes it from the caller's recorder before the tier wrap, like the
+// ApprovalRecorder; a recorder that cannot store them leaves the route off.
+type MCPRecorder interface{ RecordMCP(MCPRow) error }
+
+// RecordMCP appends one exchange row. Times are unix seconds, the duration is
+// whole milliseconds; the text fields are one line and bounded. The error is
+// returned so the caller can end its stream when a row cannot be written.
+func (a *Audit) RecordMCP(r MCPRow) error {
+	_, err := a.db.Exec(`INSERT INTO mcp_audit
+		(ts, session_id, profile, entry, host, bytes_up, bytes_down, duration_ms, status, outcome)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		r.Time.Unix(), sanitize(r.SessionID), sanitize(r.Profile), sanitize(r.Entry), sanitize(r.Host),
+		max(r.BytesUp, 0), max(r.BytesDown, 0), max(r.Duration.Milliseconds(), 0), max(r.Status, 0), sanitize(r.Outcome))
+	return err
+}
 
 // maxCredDetail bounds a credential event's detail in bytes.
 const maxCredDetail = 200
@@ -582,13 +631,15 @@ func (a *Audit) queryRows(query string, args ...any) ([]Row, error) {
 	return out, rows.Err()
 }
 
-// SessionIDs returns every distinct session id that has a credential or
-// approval row, sorted. The manager uses it to learn which ids were ever issued,
-// so a new session never takes over an old one's history. Both queries are
-// index scans (idx_audit_session, idx_approval_session).
+// SessionIDs returns every distinct session id that has a credential, approval
+// or MCP exchange row, sorted. The manager uses it to learn which ids were ever
+// issued, so a new session never takes over an old one's history. All three
+// queries are index scans (idx_audit_session, idx_approval_session,
+// idx_mcp_session).
 func (a *Audit) SessionIDs() ([]string, error) {
 	rows, err := a.db.Query(`SELECT session_id FROM credential_audit GROUP BY session_id
-		UNION SELECT session_id FROM approval_audit GROUP BY session_id ORDER BY 1`)
+		UNION SELECT session_id FROM approval_audit GROUP BY session_id
+		UNION SELECT session_id FROM mcp_audit GROUP BY session_id ORDER BY 1`)
 	if err != nil {
 		return nil, err
 	}

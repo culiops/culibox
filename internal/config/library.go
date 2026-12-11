@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 )
 
 // LibraryNamePattern is the rule for a Library entry name. internal/library
@@ -32,6 +33,18 @@ type LibraryPick struct {
 	Kind  string `json:"kind"`
 	Name  string `json:"name"`
 	Token string `json:"token,omitempty"`
+}
+
+// LibraryGrant is the spawn-time snapshot of one loaded Library entry that
+// CuliBox reaches with a token (a bearer entry). Sessions, the sidecar and the
+// broker carry it. Token is the NAME of the token entry, never a value, and the
+// grant names no agent.
+type LibraryGrant struct {
+	Name  string    `json:"name"`
+	URL   string    `json:"url"`
+	Host  string    `json:"host"`
+	Token string    `json:"token"`
+	Added time.Time `json:"added"`
 }
 
 // validateLibrary checks a profile's library list on its own: boxed only (the

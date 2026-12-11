@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/egress"
 )
 
@@ -181,4 +183,102 @@ func TestRetentionInEffect(t *testing.T) {
 	if got := retentionInEffect(a, 0); got != 0 {
 		t.Errorf("egress on, keep forever = %d, want 0", got)
 	}
+}
+
+// The retention job prunes the broker's MCP exchange rows with the egress
+// window, through the same run (one row per forwarded exchange).
+func TestRetentionPrunesMCPRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	b, err := broker.OpenAudit(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.Close() })
+	a, err := egress.OpenAudit(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	for i := 0; i < 3; i++ {
+		if err := b.RecordMCP(broker.MCPRow{Time: time.Now().Add(-200 * 24 * time.Hour), SessionID: "old-1", Entry: "linear", Outcome: "mcp_ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.RecordMCP(broker.MCPRow{Time: time.Now(), SessionID: "new-1", Entry: "linear", Outcome: "mcp_ok"}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var logs []string
+	logf := func(f string, args ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, args...)); mu.Unlock() }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { startRetention(ctx, a, 90, time.Hour, logf); close(done) }()
+	want := "audit: pruned 3 MCP exchange rows older than 90 days"
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		found := strings.Join(logs, "\n")
+		mu.Unlock()
+		if strings.Contains(found, want) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("logs %q, want %q", found, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if ids, err := b.SessionIDs(); err != nil || len(ids) != 1 || ids[0] != "new-1" {
+		t.Fatalf("session ids %v, %v: only the recent MCP row stays", ids, err)
+	}
+}
+
+// A failed egress prune is logged and the MCP prune still runs (and the
+// reverse): one table's trouble never leaves the other unpruned.
+func TestRetentionPrunesMCPRowsWhenEgressFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	b, err := broker.OpenAudit(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.Close() })
+	a, err := egress.OpenAudit(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	if err := b.RecordMCP(broker.MCPRow{Time: time.Now().Add(-200 * 24 * time.Hour), SessionID: "old-1", Entry: "linear", Outcome: "mcp_ok"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`DROP TABLE egress_audit`); err != nil { // the egress prune now fails
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var logs []string
+	logf := func(f string, args ...any) { mu.Lock(); logs = append(logs, fmt.Sprintf(f, args...)); mu.Unlock() }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { startRetention(ctx, a, 90, time.Hour, logf); close(done) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		all := strings.Join(logs, "\n")
+		mu.Unlock()
+		if strings.Contains(all, "audit: prune of egress rows older than 90 days failed") &&
+			strings.Contains(all, "audit: pruned 1 MCP exchange rows older than 90 days") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("logs %q", all)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }

@@ -31,30 +31,43 @@ var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 // Sessions keeps what each box session gets from the Library, composed on the
 // host and read-only in the box:
 //
-//	<Root>/<box>/       one per box, its mount at bundle.BoxLibraryDir
-//	<Root>/<box>/<id>/  one per session: mcp.json and the layout's skills folder
+//	<Root>/<box>/                  one per box, its mount at bundle.BoxLibraryDir
+//	<Root>/<box>/<id>/             one per session: mcp.json and the layout's skills folder
+//	<Root>/<box>/culibox-mcp.js   the in-box pipe (PipeScript), the same for every session
 //
 // A box's mounts are fixed when it starts, so a box mounts its folder once and
 // each session's folder is made in it later (a folder bind mount shows what is
 // made in it afterwards). A session's folder holds copies: it keeps them while
 // it runs whatever the Library does, and a Library change reaches new sessions
 // only. Every write and removal goes through an os.Root and follows no link.
+//
+// PipeScript, when set, is the source of the in-box pipe (PipeScriptName) a
+// Library server that needs a token runs: Write keeps the box's copy current
+// and Sweep keeps it for a live box. It holds no secret.
 type Sessions struct {
-	Root string
+	Root       string
+	PipeScript []byte
 }
 
 // SpawnHooks is the Library as a boxed spawn uses it (session.LibraryHooks):
 // the store's entries and version folders, and the per-session folders.
+// Tokens (every token entry) and StoreLocked are ResolveEnv's, set at boot;
+// nil reads as no tokens and a store not known to be locked.
 type SpawnHooks struct {
-	Store   *Store
-	Folders Sessions
+	Store       *Store
+	Folders     Sessions
+	Tokens      func() []config.StaticToken
+	StoreLocked func() bool
 }
 
 // Resolve is Resolve over the store with bs.Tokens, the project's own token
 // records whole: their variable names decide whether a token can start a
 // server, so a record cut down to its name would leave every such server out.
-func (h SpawnHooks) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string) SessionSet {
-	return Resolve(h.Store.List(), picks, bs.Tokens, h.Store.VersionDir, launcher)
+// broker is whether the spawn has a broker to forward for a server that needs
+// a token.
+func (h SpawnHooks) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool) SessionSet {
+	return Resolve(h.Store.List(), picks, bs.Tokens, h.Store.VersionDir, launcher,
+		ResolveEnv{Tokens: h.Tokens, StoreLocked: h.StoreLocked, Broker: broker})
 }
 
 // Sessions is where the per-session folders live.
@@ -77,7 +90,8 @@ func (s Sessions) BoxMount(boxName string) (box.Mount, error) {
 // (folders 0700, files 0600, or 0700 when the inventory marks them
 // executable). It is built in a temp folder and renamed into place, so the box
 // never sees half of it; a folder already there is not replaced (a session id is
-// never issued twice).
+// never issued twice). With PipeScript set, the box's pipe script is written
+// first (writePipeScript); a script that cannot be written fails the folder.
 //
 // Each skill is read through an os.Root that refuses anything but real
 // folders and regular files, and every file is checked against the version's
@@ -85,7 +99,7 @@ func (s Sessions) BoxMount(boxName string) (box.Mount, error) {
 // fails is left out whole (nothing of it stays) and comes back as a drop; the
 // rest of the folder is still written. The error is for the folder itself.
 func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy, mcpDoc []byte) ([]bundle.Drop, error) {
-	if !sessionIDRe.MatchString(sessionID) {
+	if !sessionIDRe.MatchString(sessionID) || sessionID == PipeScriptName {
 		return nil, fmt.Errorf("library: bad session id %q", sessionID)
 	}
 	if len(skills) > 0 && !validSkillsDir(skillsDir) {
@@ -96,11 +110,16 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 		return nil, err
 	}
 	defer root.Close()
-	var nonce [8]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return nil, fmt.Errorf("library: %w", err)
+	if s.PipeScript != nil {
+		if err := writePipeScript(root, s.PipeScript); err != nil {
+			return nil, err
+		}
 	}
-	tmp := ".tmp-" + sessionID + "-" + hex.EncodeToString(nonce[:])
+	nonce, err := tempNonce()
+	if err != nil {
+		return nil, err
+	}
+	tmp := ".tmp-" + sessionID + "-" + nonce
 	if err := root.Mkdir(tmp, 0o700); err != nil {
 		return nil, err
 	}
@@ -140,10 +159,55 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 	return left, nil
 }
 
+// tempNonce is a random suffix for a temp name in a box's folder.
+func tempNonce() (string, error) {
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", fmt.Errorf("library: %w", err)
+	}
+	return hex.EncodeToString(nonce[:]), nil
+}
+
+// writePipeScript (re)writes the box's pipe script, 0644, as a temp file renamed
+// over it, so the box sees the old copy or the new one whole; a running pipe
+// has already read it. Anything but a regular file at its name (a link, a
+// folder) is refused, never followed or replaced.
+func writePipeScript(root *os.Root, src []byte) error {
+	if st, err := root.Lstat(PipeScriptName); err == nil && !st.Mode().IsRegular() {
+		return fmt.Errorf("library: %s in the box folder is not a regular file", PipeScriptName)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	nonce, err := tempNonce()
+	if err != nil {
+		return err
+	}
+	tmp := ".tmp-" + PipeScriptName + "-" + nonce
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(src)
+	if err == nil {
+		err = f.Chmod(0o644)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, PipeScriptName)
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+	}
+	return err
+}
+
 // End removes the session's folder. Best effort: what it cannot remove, Sweep
-// does at the next start.
+// does at the next start. The pipe script's name is never a session's (Write
+// refuses it), so it is not removed here.
 func (s Sessions) End(boxName, sessionID string) {
-	if !sessionIDRe.MatchString(sessionID) {
+	if !sessionIDRe.MatchString(sessionID) || sessionID == PipeScriptName {
 		return
 	}
 	root, err := s.openBox(boxName, false)
@@ -156,14 +220,17 @@ func (s Sessions) End(boxName, sessionID string) {
 
 // Sweep removes every session folder that is not live (live[box][id]), temp
 // folders a crash left included, then the folder of each box with nothing left
-// in it and no live session at all. live must list EVERY live boxed session by
-// its box name, with Library content or not: a running box's container
-// bind-mounts its folder, and one made again later would not show in it. A
-// link or a name that is not a box's is left alone. It is for startup, after
-// the session Reconcile has adopted the live sessions (the box layer's own
-// Reconcile, which stops idle boxes, runs later: on Linux before the server takes a spawn); a
-// spawn running meanwhile could lose its folder. A box still running that this
-// pass could not stop keeps bind-mounting a folder removed here.
+// in it and no live session at all. A box with a live session keeps its pipe
+// script (a regular file named PipeScriptName), written again from PipeScript
+// when that is set: a restored session's agent may start the pipe again.
+// live must list EVERY live boxed session by its box name, with Library
+// content or not: a running box's container bind-mounts its folder, and one
+// made again later would not show in it. A link or a name that is not a box's
+// is left alone. It is for startup, after the session Reconcile has adopted
+// the live sessions (the box layer's own Reconcile, which stops idle boxes,
+// runs later: on Linux before the server takes a spawn); a spawn running
+// meanwhile could lose its folder. A box still running that this pass could
+// not stop keeps bind-mounting a folder removed here.
 func (s Sessions) Sweep(live map[string]map[string]bool) error {
 	root, err := s.openRoot(false)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -198,6 +265,14 @@ func (s Sessions) Sweep(live map[string]map[string]bool) error {
 			if e.IsDir() && live[name][e.Name()] {
 				kept++
 				continue
+			}
+			if e.Name() == PipeScriptName && e.Type().IsRegular() && anyLive(live[name]) {
+				if s.PipeScript != nil {
+					if err := writePipeScript(br, s.PipeScript); err != nil {
+						errs = append(errs, err)
+					}
+				}
+				continue // the live box keeps its folder anyway
 			}
 			if err := removeIn(br, e.Name()); err != nil {
 				errs = append(errs, err)

@@ -6,17 +6,22 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/credref"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
 )
 
@@ -67,7 +72,51 @@ func newLibrary(dataDir, stateRoot string, audit library.AuditFunc, imageServers
 		f.Git, f.TmpRoot = git, tmp
 	}
 	svc := library.NewService(st, f, nil, abs, nil)
-	return st, svc, library.Sessions{Root: filepath.Join(stateRoot, librarySessionsDir)}, nil
+	// PipeScript is the in-box pipe every session folder's box gets beside its
+	// sessions (a plain command server, the same for every box).
+	return st, svc, library.Sessions{Root: filepath.Join(stateRoot, librarySessionsDir), PipeScript: broker.MCPScript()}, nil
+}
+
+// libraryTokenResolver is the service's reader of a token entry's value, the
+// one the broker's token routes use (credref.Default, which trims one trailing
+// newline and refuses a control byte, so a file-stored token is not refused
+// by Go as a header value). A nil store is left out of the resolver: a nil
+// *Store must not become a non-nil interface, so a store reference then
+// refuses as "not configured" instead of panicking.
+func libraryTokenResolver(vstore *secretstore.Store) func(config.KeyRef) ([]byte, error) {
+	d := credref.Default{}
+	if vstore != nil {
+		d.Store = vstore
+	}
+	return d.Resolve
+}
+
+// wireLibraryTokens gives the Library service the live token entries and the
+// resolver (R20), once the broker has started and its token set exists. With
+// the Library off (nil service) or no broker (nil tokens) it does nothing, so
+// a bearer server then lists no token and cannot be added.
+func wireLibraryTokens(svc *library.Service, tokens *tokenSet, vstore *secretstore.Store) {
+	if svc == nil || tokens == nil {
+		return
+	}
+	svc.SetTokens(tokens.Get, libraryTokenResolver(vstore))
+}
+
+// libraryTokenFunc is the spawn hooks' token source: it reads the broker's live
+// token set from holder at every call, so a credential save is seen at once.
+// Until the holder is filled (the hooks are copied before the broker starts),
+// and with no broker, it reads no tokens.
+func libraryTokenFunc(holder *atomic.Pointer[tokenSet]) func() []config.StaticToken {
+	return func() []config.StaticToken { return holder.Load().Get() }
+}
+
+// newLibraryHooks builds the spawn's Library hooks. tokens is read at every
+// spawn: libHooks is copied by value into the session manager before the
+// broker starts, so it is a closure over a holder that is filled once the
+// broker's token set exists. A nil tokens func and a nil storeLocked read as
+// no tokens and a store not known to be locked.
+func newLibraryHooks(st *library.Store, folders library.Sessions, tokens func() []config.StaticToken, storeLocked func() bool) library.SpawnHooks {
+	return library.SpawnHooks{Store: st, Folders: folders, Tokens: tokens, StoreLocked: storeLocked}
 }
 
 // ensureLibraryTmp makes <lib>/tmp (0700) through an os.Root and refuses a link
@@ -232,8 +281,8 @@ func (l libraryService) LoadErr() error        { return l.st.LoadErr() }
 func (l libraryService) Check(ctx context.Context, address string) (library.CheckResult, error) {
 	return l.svc.Check(ctx, address)
 }
-func (l libraryService) Add(id string, p library.AddPick, actor string) ([]library.Entry, error) {
-	return l.svc.Add(id, p, actor)
+func (l libraryService) Add(ctx context.Context, id string, p library.AddPick, actor string) ([]library.Entry, error) {
+	return l.svc.Add(ctx, id, p, actor)
 }
 func (l libraryService) Remove(k library.Kind, name, actor string) error {
 	return l.st.Remove(k, name, actor)
@@ -253,9 +302,27 @@ func libraryKnown(st *library.Store) func(kind, name string) bool {
 
 // libraryPreviewFunc answers GET /api/profiles/{name}/library: the project's
 // picks and draft bindings through session.PreviewLibrary. src is the bundle
-// provider, or a nil interface with the bundle off (never a typed nil).
-func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks session.LibraryHooks, src session.LibraryPreviewer) func(string, account.Resolved, config.AgentConfig) (session.LibraryPreview, error) {
+// provider, or a nil interface with the bundle off (never a typed nil). broker
+// is whether the credential broker runs, as a spawn sees it.
+func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks session.LibraryHooks, src session.LibraryPreviewer, broker bool) func(string, account.Resolved, config.AgentConfig) (session.LibraryPreview, error) {
 	return func(_ string, acct account.Resolved, p config.AgentConfig) (session.LibraryPreview, error) {
-		return session.PreviewLibrary(src, hooks, p.Bin, acct, draft(p), p.Library)
+		return session.PreviewLibrary(src, hooks, p.Bin, acct, draft(p), p.Library, broker)
 	}
+}
+
+// wireLibraryBroker is everything serve connects between the Library and the
+// credential broker, once the broker has started and its token set exists (R20,
+// R34: no reordering, right after the start): the spawn hooks' token holder is
+// filled, the Library service gets the live tokens and the resolver, and the
+// broker's /v1/mcp/<entry> route gets its entry and token source. client builds
+// the upstream client of one MCP stream (mcpPinnedClient in production). With
+// the Library off (nil store or service) the matching parts are skipped.
+func wireLibraryBroker(b *brokerService, st *library.Store, svc *library.Service, vstore *secretstore.Store,
+	holder *atomic.Pointer[tokenSet], client func(host string) *http.Client) {
+	if b == nil {
+		return
+	}
+	holder.Store(b.Tokens)
+	wireLibraryTokens(svc, b.Tokens, vstore)
+	b.wireMCP(st, client)
 }

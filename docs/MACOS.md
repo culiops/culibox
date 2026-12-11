@@ -351,7 +351,7 @@ way out is a small relay container, `agentbox-relay-<instance>`, that runs on
 the VM's own network and listens on `172.29.72.1` only. It forwards exactly
 two ports from there to your Mac: CuliBox's egress proxy (port `egress_port`,
 default 9072) and the credential broker (port `broker_port`, default 9071),
-both of which listen on `127.0.0.1` on the Mac. A profile without a binding
+both of which listen on `127.0.0.1` on the Mac. The broker port also carries the MCP streams of a Library server that needs a token (the pipe in the box talks to the broker like the other broker routes), so an unbound box reaches it the same way a bound one does; this is inferred from the firewall rules and has not been run on a Mac yet (Mac row MB1). A profile without a binding
 reaches any public host on port 443 through the proxy ("open" in the steer
 rail); a profile with bindings reaches only the hosts they allow. Rules in the
 VM's firewall let the box subnet reach those two ports and nothing else, and

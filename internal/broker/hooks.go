@@ -36,6 +36,12 @@ func (h Hooks) BoxFor(bs config.Bindings, base map[string]awsprobe.Result) ([]bo
 	return []box.Mount{{Host: dir, Box: BoxDir}}, BoxEnv(bs, h.EP.BoxURL), nil
 }
 
+// BrokerEnv is the env that points a box's tools at the broker: what BoxFor
+// gives a bound session, without a binding's parts (no binding directory, no
+// AWS or GitHub settings). A session whose only broker need is a Library entry
+// that needs a token gets it, for the pipe. The token is set per spawn.
+func (h Hooks) BrokerEnv() []string { return BoxEnv(config.Bindings{}, h.EP.BoxURL) }
+
 // AcquireBox takes a reference on box boxName's own broker socket and returns
 // the read-only mount that carries it into the box. Linux: the per-box socket
 // directory. darwin: nil, nil (the box is identified per request; there is

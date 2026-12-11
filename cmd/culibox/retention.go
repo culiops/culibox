@@ -21,23 +21,32 @@ const retentionBatch = 1000
 // startRetention prunes egress audit rows older than days: once at start, then
 // on every tick of every. It blocks until ctx is cancelled, so callers run it
 // in a goroutine, and returns at once when days is 0 (keep forever) or a is
-// nil (or every is not positive). Only egress rows are pruned. A run that deletes nothing logs nothing.
+// nil (or every is not positive). Egress rows and the broker's MCP exchange
+// rows are pruned; nothing else. A run that deletes nothing logs nothing.
 func startRetention(ctx context.Context, a *egress.Audit, days int, every time.Duration, logf func(string, ...any)) {
 	if a == nil || days <= 0 || every <= 0 {
 		return
 	}
 	run := func() {
 		cutoff := time.Now().AddDate(0, 0, -days)
-		n, err := a.Prune(ctx, cutoff, retentionBatch)
-		if err != nil && ctx.Err() != nil {
-			return // shutdown; the rest is pruned on the next start
-		}
-		if err != nil {
-			logf("audit: prune of egress rows older than %s failed after %d deleted: %v", retentionDays(days), n, err)
-			return
-		}
-		if n > 0 {
-			logf("audit: pruned %d egress rows older than %s", n, retentionDays(days))
+		// Egress rows, then MCP exchange rows (one per forwarded exchange,
+		// like an egress row) with the same window. Each prune runs and logs
+		// whatever the other did.
+		for _, p := range []struct {
+			what  string
+			prune func(context.Context, time.Time, int) (int64, error)
+		}{{"egress rows", a.Prune}, {"MCP exchange rows", a.PruneMCP}} {
+			n, err := p.prune(ctx, cutoff, retentionBatch)
+			if err != nil && ctx.Err() != nil {
+				return // shutdown; the rest is pruned on the next start
+			}
+			if err != nil {
+				logf("audit: prune of %s older than %s failed after %d deleted: %v", p.what, retentionDays(days), n, err)
+				continue
+			}
+			if n > 0 {
+				logf("audit: pruned %d %s older than %s", n, p.what, retentionDays(days))
+			}
 		}
 	}
 	run()

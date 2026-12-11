@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"regexp"
 	"time"
+
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/hostmatch"
 )
 
 // Kind is what an entry is. Later slices add "plugin" and "tool".
@@ -99,12 +102,19 @@ type FileRec struct {
 	Script bool   `json:"script,omitempty"`
 }
 
-// Needs says what an entry needs from a project to work.
+// AuthBearer is the one sign-in form a remote MCP entry can use: CuliBox sends
+// the token as "Authorization: Bearer <token>" and nothing else.
+const AuthBearer = "bearer"
+
+// Needs says what an entry needs from a project to work. Token, with Auth
+// "bearer", is the NAME of the Credentials token entry whose value CuliBox
+// sends for the entry. It is a name, never a value: the Library holds no secret.
 type Needs struct {
 	Provider      string   `json:"provider,omitempty"`
 	ProviderLabel string   `json:"provider_label,omitempty"`
 	Hosts         []string `json:"hosts,omitempty"`
-	Auth          string   `json:"auth,omitempty"` // "" in 1a; 1b adds "bearer"
+	Auth          string   `json:"auth,omitempty"` // "" or AuthBearer
+	Token         string   `json:"token,omitempty"`
 	Vars          []VarMap `json:"vars,omitempty"`
 }
 
@@ -164,8 +174,44 @@ func (e Entry) Validate() error {
 			return errors.New("library: a git source needs a full 40- or 64-hex commit")
 		}
 	}
-	if e.Needs.Auth != "" {
+	return e.validateAuth()
+}
+
+// validateAuth checks Needs.Auth and Needs.Token: a bearer entry is a remote
+// MCP server, names one token entry, and needs exactly the one host its address
+// is on, so the token can be sent nowhere else.
+func (e Entry) validateAuth() error {
+	switch e.Needs.Auth {
+	case "":
+		if e.Needs.Token != "" {
+			return errors.New("library: a token needs auth \"bearer\"")
+		}
+		return nil
+	case AuthBearer:
+	default:
 		return fmt.Errorf("library: auth %q is not supported", e.Needs.Auth)
+	}
+	if e.Kind != KindMCP {
+		return errors.New("library: bearer auth is only for an mcp entry")
+	}
+	if e.Source.Type != "url" {
+		return errors.New("library: bearer auth needs a url source")
+	}
+	if !config.ValidTokenName(e.Needs.Token) {
+		return fmt.Errorf("library: token %q is not a token entry name", e.Needs.Token)
+	}
+	u, err := url.Parse(e.Source.URL)
+	if err != nil {
+		// Validate has parsed this url source already, so this does not
+		// happen there; it stays so validateAuth alone never reads a nil u.
+		return errors.New("library: a url source must be an https:// address")
+	}
+	host, ok := hostmatch.Normalize(u.Hostname())
+	if !ok || len(e.Needs.Hosts) != 1 || e.Needs.Hosts[0] != host {
+		return errors.New("library: a bearer entry needs exactly one host, the host of its address")
+	}
+	if e.Needs.Provider != "" {
+		return errors.New("library: a bearer entry cannot name a provider")
 	}
 	return nil
 }

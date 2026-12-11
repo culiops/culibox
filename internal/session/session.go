@@ -558,6 +558,10 @@ type BrokerHooks interface {
 	// base is the spawn's base-role probe results (nil without AWS), which the
 	// box's aws.json carries per connection.
 	BoxFor(bs config.Bindings, base map[string]awsprobe.Result) (mounts []box.Mount, env []string, err error)
+	// BrokerEnv is the env (NAME=value) that points a box's tools at the
+	// broker, without a binding: what a session whose only broker need is a
+	// Library entry that needs a token gets (with its token, set per spawn).
+	BrokerEnv() []string
 	// AcquireBox takes a reference on the named box's own broker socket and
 	// returns the read-only mount that carries it into the box (none on macOS,
 	// where the box is identified per request). Every call that returns a nil
@@ -1061,10 +1065,16 @@ type Session struct {
 	// egress is the live policy of a bound boxed session (#95): the spawn-time
 	// one until a profile edit changes it. Guarded by mu.
 	egress egressLive
-	// BrokerNonce is this spawn's broker-token nonce (set iff the session has
-	// any binding). Immutable, read without the lock. Never put it on the wire:
-	// Info leaves it out.
+	// BrokerNonce is this spawn's broker-token nonce (set iff the session needs
+	// the broker: a binding, or Library grants; needsBroker). Immutable, read
+	// without the lock. Never put it on the wire: Info leaves it out.
 	BrokerNonce string
+	// Library is the grants of the Library entries that need a token and that
+	// actually loaded in this session (after every fallback): the only entries
+	// the broker's MCP route forwards for it. Immutable, read without the lock,
+	// like AWS. Not in Bindings: it never changes the egress mode, the box key
+	// or the credential note.
+	Library []config.LibraryGrant
 	// EgressNonce is this spawn's egress-token nonce, set for every session
 	// whose box has egress (bound or open). Immutable, read without the lock.
 	// Never put it on the wire: Info leaves it out.
@@ -3104,7 +3114,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 		// The project's Library entries: plan stays as it is (the fallback for a
 		// box that cannot show the session's Library folder goes back to it).
-		lib = m.libraryPlan(libHooks, spec.Agent, bin, bs, bundles, grant, includeUser, bundleFailed, bundleDrops, plan)
+		lib = m.libraryPlan(libHooks, spec.Agent, bin, bs, bundles, grant, includeUser, bundleFailed, bundleDrops, plan, brk != nil)
 		mcpPlan = plan
 		if mcpPlan.mount != nil {
 			mounts = append(slices.Clip(mounts), *mcpPlan.mount)
@@ -3174,6 +3184,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	// on. Until the session is published every way out gives it back (the defer
 	// below); after that the session owns it and gives it back when it ends.
 	var heldBrokerBox string
+	// libGrants are the grants of the Library servers that loaded as the pipe
+	// (Session.Library); boxed only, set at the box step.
+	var libGrants []config.LibraryGrant
 	// heldHost: this spawn holds its Host socket and dir (HostFor). The same
 	// rule as heldBrokerBox: every way out before publication gives it back and
 	// removes the dir; after that the session's end does.
@@ -3225,6 +3238,12 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		if len(ctxPaths) > 0 {
 			key.Context = config.ContextHash(ctxPaths)
 		}
+		// A session with Library grants holds a broker token for them: its box
+		// is shared only with sessions of the same grants (box.BoxKey.Library).
+		// Bindings, the egress mode and the credential note are unchanged.
+		if lib != nil {
+			key.Library = libraryKey(lib.grants)
+		}
 		var bm []box.Mount
 		var benv, penv []string
 		var plannedBox string // the box this spawn's broker socket and Library folder are prepared for
@@ -3257,6 +3276,16 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				plannedBox, key.Expect = name, name
 			}
 		}
+		// With no binding, a Library server that needs a token is the only
+		// reason for the broker: its socket is taken before the folder is
+		// written, so a box that cannot reach the broker gets no pipe.
+		var libSock []box.Mount
+		libBrokered := false
+		if !bs.Any() {
+			if argv, libSock, libBrokered = libraryBroker(brk, boxes, lib, plannedBox, spec.Agent, argv); libBrokered {
+				heldBrokerBox = plannedBox
+			}
+		}
 		libOwnsMCP := false        // the session's MCP config is the one in its Library folder
 		var libLines []bundle.Drop // the Library's drops, after the MCP ones
 		if libHooks != nil {
@@ -3267,7 +3296,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			if err != nil {
 				return nil, err
 			}
-			argv, bundleDrops, libOwnsMCP, libLines = got.argv, got.drops, got.ownsMCP, got.lines
+			argv, bundleDrops, libOwnsMCP, libLines, libGrants = got.argv, got.drops, got.ownsMCP, got.lines, got.grants
 			if noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0) {
 				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidance(got.mcp, got.skills)), " "))
 			}
@@ -3279,6 +3308,12 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				mounts = libOptional(mounts)
 			}
 		}
+		if libBrokered && len(libGrants) == 0 {
+			// The Library fallback: no pipe loaded, nothing needs the socket.
+			brk.ReleaseBox(heldBrokerBox)
+			heldBrokerBox, libBrokered, libSock = "", false, nil
+		}
+		mounts = append(slices.Clip(mounts), libSock...)
 		if bs.Any() {
 			if libOwnsMCP {
 				// #409 C7 is about the session-MCP config, which this session does
@@ -3382,6 +3417,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			}
 			env = withoutEnv(env, strip)
 			env = append(env, penv...)
+		}
+		if libBrokered {
+			nonce = brk.NewNonce()
+			env = withLibraryBroker(env, brk, id, nonce)
 		}
 		// The variable is agent-box's alone: whatever the profile or daemon env
 		// says is dropped, so it is set exactly once and only for a context
@@ -3720,6 +3759,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	sess.BrokerNonce = nonce
 	sess.EgressNonce = enonce
 	sess.brokerBox = heldBrokerBox // published: the session now owns the reference
+	sess.Library = libGrants
 	sess.BundleDrops = bundleDrops
 	sess.Clone = cloneInfo
 	sess.HostReturn = hostReturn
@@ -3759,7 +3799,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: acctName, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
-			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete})
+			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: sess.costComplete, Library: libGrants})
 	}
 	m.watchRetention(id, sess)
 	m.startAutoReturn(sess)
@@ -4024,11 +4064,12 @@ func bindingNames(bs config.Bindings) string {
 	return "AWS"
 }
 
-// brokerForget drops a bound session's broker state (cached credentials,
-// stats) once it has left the registry. Called after the delete, so the
-// broker's lookup already refuses the id.
+// brokerForget drops the broker state of a session that needed the broker
+// (cached credentials, stats, its open MCP streams) once it has left the
+// registry. Called after the delete, so the broker's lookup already refuses
+// the id.
 func (m *Manager) brokerForget(s *Session) {
-	if !s.Bindings().Any() {
+	if !needsBroker(s.Bindings(), s.Library) {
 		return
 	}
 	m.mu.Lock()
@@ -5032,6 +5073,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	// briefly wider; the first profile-set apply then re-reads the profiles.
 	sess.egress = newEgressLive(egressPolicy{Allow: md.EgressAllow, Open: md.EgressOpen}, md.EgressLive)
 	sess.BrokerNonce = md.BrokerNonce
+	sess.Library = md.Library
 	sess.EgressNonce = md.EgressNonce
 	if sess.EgressNonce == "" && md.BrokerNonce != "" {
 		// A bound session from before A1 minted its proxy token over BrokerNonce.
@@ -5121,7 +5163,7 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 	// publication can fail, so a held reference always reaches a session.
 	heldBox := ""
 	if runtime == config.RuntimeBox && md.Box != "" &&
-		(config.Bindings{AWS: md.AWS, AWSConns: md.AWSConns, GitHub: md.GitHub, Tokens: md.Tokens}).Any() {
+		needsBroker(config.Bindings{AWS: md.AWS, AWSConns: md.AWSConns, GitHub: md.GitHub, Tokens: md.Tokens}, md.Library) {
 		m.mu.Lock()
 		abrk := m.broker
 		m.mu.Unlock()

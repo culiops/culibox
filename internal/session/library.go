@@ -2,6 +2,8 @@ package session
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +32,9 @@ type LibraryHooks interface {
 	// the project's own token records, are the only candidates for a server's
 	// credential. launcher is the in-box command a stdio server runs through:
 	// the one the session's config is composed with (bundle.EntryLauncher).
-	Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string) library.SessionSet
+	// broker is whether a broker runs to forward for a server that needs a
+	// token (library.ResolveEnv.Broker); without one such a server is left out.
+	Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool) library.SessionSet
 	// Sessions is where the per-session folders live.
 	Sessions() library.Sessions
 }
@@ -58,6 +62,14 @@ type libSession struct {
 	mcpKept   []string            // with doc, the Library servers it holds as the Library gave them
 	own       []bundle.Drop       // the Library's own lines, true in any box
 	fb        libFallback         // what a box that cannot show the folder gets instead
+
+	// grants are the grants of the servers in mcpKept that run the pipe: the
+	// entries the session's broker forwards for (Session.Library).
+	grants []config.LibraryGrant
+	// mcpLines and skillLines are the fallback's lines for the servers and
+	// skills the session gets; left, with doc, the composition's lines for the
+	// Library servers it left out. Kept so dropBrokered can say them again.
+	mcpLines, skillLines, left []bundle.Drop
 }
 
 // content reports whether the session gets a folder: a config or a skill.
@@ -81,8 +93,9 @@ func (l *libSession) content() bool { return l.doc != nil || len(l.skills) > 0 }
 // account: the agent would list both (design section 12 item 3c, R7). When the
 // bundle failed for such an account, a reused box may still carry an older host
 // skills mount, so no clash can be ruled out and every Library skill is left out.
+// broker is whether the spawn has a broker (LibraryHooks.Resolve).
 func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindings, bundles Bundles, grant *bundle.Grant,
-	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan) *libSession {
+	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan, broker bool) *libSession {
 	if h == nil {
 		return nil
 	}
@@ -96,7 +109,7 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	if len(picks) == 0 || (!takes && layout.LibraryFlags == nil) {
 		return nil
 	}
-	set := h.Resolve(picks, bs, boxEntryLauncher)
+	set := h.Resolve(picks, bs, boxEntryLauncher, broker)
 	l := &libSession{pending: bundle.BoxLibraryDir + "/.pending-" + strings.ToLower(rand.Text()), skillsDir: layout.LibrarySkills}
 	// own is the Library's own lines, true in any box. mcpLines and skillLines
 	// are the fallback's: per entry the session gets, "not available in this
@@ -152,7 +165,14 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 			}
 		}
 		if anyKept {
-			l.doc, l.mcpDrops, l.mcpKept = doc, d, keptNames
+			l.doc, l.mcpDrops, l.mcpKept, l.left = doc, d, keptNames, left
+			// Only a name whose final server is still the pipe: a token entry's
+			// or the image's server of its name replaces it (libServersKept).
+			for _, g := range set.Grants {
+				if slices.Contains(keptNames, g.Name) {
+					l.grants = append(l.grants, g)
+				}
+			}
 		} else {
 			own, mcpLines = append(own, left...), nil
 		}
@@ -162,9 +182,172 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 		dirFlags = layout.LibraryFlags(l.pending)
 	}
 	l.args, l.fb = libArgs(plain.args, path.Join(l.pending, library.SessionMCPName), l.doc != nil, dirFlags)
-	l.own = own
-	l.fb.lines = slices.Concat(own, mcpLines, skillLines)
+	l.own, l.mcpLines, l.skillLines = own, mcpLines, skillLines
+	l.setLines()
 	return l
+}
+
+// setLines sets the fallback's lines from the Library's.
+func (l *libSession) setLines() { l.fb.lines = slices.Concat(l.own, l.mcpLines, l.skillLines) }
+
+// dropBrokered takes the Library servers that run the pipe out of a spawn
+// whose box cannot reach the broker (libraryBroker): each is left out as not
+// available in this box, and the session gets no grant, so the agent is never
+// handed a pipe with no broker behind it. With other Library servers kept, the
+// session keeps its own config without the pipes; with none, argv goes back
+// to the MCP config it would have had without the Library, as libraryPlan
+// does when no Library server survives. argv is not modified.
+func (l *libSession) dropBrokered(argv []string) []string {
+	if l == nil || len(l.grants) == 0 {
+		return argv
+	}
+	var names []string
+	for _, g := range l.grants {
+		names = append(names, g.Name)
+	}
+	l.grants = nil
+	for _, n := range names {
+		nb := library.NotInBox(library.KindMCP, n)
+		l.own = append(l.own, nb)
+		l.mcpLines = slices.DeleteFunc(l.mcpLines, func(d bundle.Drop) bool { return d == nb })
+	}
+	kept := slices.DeleteFunc(slices.Clone(l.mcpKept), func(n string) bool { return slices.Contains(names, n) })
+	if len(kept) > 0 {
+		doc, err := withoutServers(l.doc, names)
+		if err == nil {
+			l.doc, l.mcpKept = doc, kept
+			l.setLines()
+			return argv
+		}
+		// The session's own config did not decode again: none of its Library
+		// servers is kept.
+		log.Printf("could not take the library's token servers out of a session's MCP config; its library servers are left out")
+		for _, n := range kept {
+			l.own = append(l.own, library.NotInBox(library.KindMCP, n))
+		}
+	}
+	l.own = append(l.own, l.left...)
+	l.doc, l.mcpDrops, l.mcpKept, l.mcpLines, l.left = nil, nil, nil, nil, nil
+	out := l.fb.applyMCP(argv)
+	l.fb.mcpPath, l.fb.plainMCP, l.fb.addedMCP = "", "", false
+	l.setLines()
+	return out
+}
+
+// withoutServers is an MCP config doc without the named servers; every other
+// key and server is kept as it was.
+func withoutServers(doc []byte, names []string) ([]byte, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &top); err != nil {
+		return nil, err
+	}
+	var servers map[string]json.RawMessage
+	if err := json.Unmarshal(top["mcpServers"], &servers); err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		delete(servers, n)
+	}
+	raw, err := json.Marshal(servers)
+	if err != nil {
+		return nil, err
+	}
+	top["mcpServers"] = raw
+	out, err := json.MarshalIndent(top, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
+}
+
+// needsBroker reports whether a session needs the broker: a binding, or a
+// Library entry that needs a token (its grants). Bindings.Any is not widened
+// for the Library: it also decides the egress mode, the box key and the
+// credential note, which a Library entry must not change (design 6.5).
+func needsBroker(bs config.Bindings, grants []config.LibraryGrant) bool {
+	return bs.Any() || len(grants) > 0
+}
+
+// libraryKey is the box key's Library identity for a spawn with grants
+// (box.BoxKey.Library): a hash of the grants' entry names, server addresses,
+// hosts and token entry names, in name order. Two projects share a box only
+// when these (and their bindings) are the same, so no session in a box can
+// read a broker token that reaches entries its own project did not turn on.
+// The time an entry was added is left out: an entry removed and added again
+// with the same address and token reaches nothing more, and the broker refuses
+// the old grant at every exchange (it compares the time), so a re-add must not
+// move the project to a box with a new home. "" without grants.
+func libraryKey(grants []config.LibraryGrant) string {
+	if len(grants) == 0 {
+		return ""
+	}
+	gs := slices.Clone(grants)
+	slices.SortFunc(gs, func(a, b config.LibraryGrant) int { return strings.Compare(a.Name, b.Name) })
+	h := sha256.New()
+	for _, g := range gs {
+		for _, f := range []string{g.Name, g.URL, g.Host, g.Token} {
+			fmt.Fprintf(h, "%d:%s\x00", len(f), f)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// libraryBroker is the box step's broker part for a spawn with no binding
+// whose Library servers include the pipe (l.grants): it takes a reference on
+// the box's broker socket and returns its mount, marked optional, so that the
+// socket alone never refuses a spawn. When the box cannot reach the broker (no
+// broker, no box name, the socket refused, or a live box started without the
+// socket mount, which would refuse the spawn) the pipe servers are dropped
+// instead (dropBrokered) and nothing is held. On macOS AcquireBox gives no
+// mount (the box reaches the broker through the relay): nothing to check.
+// held reports a reference the caller must give back (ReleaseBox).
+func libraryBroker(brk BrokerHooks, boxes Boxes, l *libSession, boxName, agent string, argv []string) (out []string, mounts []box.Mount, held bool) {
+	if l == nil || len(l.grants) == 0 {
+		return argv, nil, false
+	}
+	why := ""
+	switch {
+	case brk == nil:
+		why = "no broker runs"
+	case boxName == "":
+		why = errNoBoxName.Error()
+	default:
+		sm, err := brk.AcquireBox(boxName)
+		if err != nil {
+			why = fmt.Sprintf("its box's broker socket: %v", err)
+			break
+		}
+		lc, ok := boxes.(LiveMountChecker)
+		if ok && slices.ContainsFunc(sm, func(mt box.Mount) bool { return lc.LiveWithout(boxName, mt.Box) }) {
+			brk.ReleaseBox(boxName)
+			why = "box " + boxName + " was started without the broker socket mount (it gets it when it is recreated)"
+			break
+		}
+		mounts = slices.Clone(sm) // never write into the hooks' own array
+		for i := range mounts {
+			mounts[i].Optional = true
+		}
+		return argv, mounts, true
+	}
+	log.Printf("spawn %s: %s; its library servers that need a token are left out", agent, why)
+	return l.dropBrokered(argv), nil, false
+}
+
+// withLibraryBroker is env with the broker's address and the session's token,
+// for a session with no binding whose Library servers run the pipe. Only those
+// two names are stripped (R15): a profile's own AWS_PROFILE or region is not
+// the broker's to take, as it is for a bound session.
+func withLibraryBroker(env []string, brk BrokerHooks, id, nonce string) []string {
+	benv := brk.BrokerEnv()
+	strip := []string{brokerTokenEnv}
+	for _, kv := range benv {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			strip = append(strip, kv[:i])
+		}
+	}
+	env = withoutEnv(env, strip)
+	env = append(env, benv...)
+	return append(env, brokerTokenEnv+"="+brk.Token(id, nonce))
 }
 
 var errNoMCPFlag = errors.New("the agent takes no MCP config")
@@ -246,6 +429,12 @@ type libFallback struct {
 
 // apply returns argv without the Library's flags. argv is not modified.
 func (f *libFallback) apply(argv []string) []string {
+	return deleteRun(f.applyMCP(argv), f.addDir)
+}
+
+// applyMCP returns argv without the Library's MCP config flag: the value it
+// replaced, or none. argv is not modified.
+func (f *libFallback) applyMCP(argv []string) []string {
 	out := slices.Clone(argv)
 	if f.mcpPath != "" {
 		if f.addedMCP {
@@ -254,7 +443,7 @@ func (f *libFallback) apply(argv []string) []string {
 			out[i] = f.plainMCP
 		}
 	}
-	return deleteRun(out, f.addDir)
+	return out
 }
 
 // deleteRun deletes the first run of elements equal to run from s, in place.
@@ -285,6 +474,9 @@ type libAtBox struct {
 	// its config holds and the skills that were copied. Empty with the fallback
 	// and when nothing loaded. They name what the start note says (guidance.go).
 	mcp, skills []string
+	// grants are the grants of the pipe servers in that config: none with the
+	// fallback (Session.Library).
+	grants []config.LibraryGrant
 }
 
 var errNoBoxName = errors.New("its box has no name")
@@ -350,6 +542,7 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 		out.ownsMCP, out.written = l.doc != nil, true
 		if l.doc != nil {
 			out.mcp = slices.Clone(l.mcpKept)
+			out.grants = slices.Clone(l.grants)
 		}
 		for _, sk := range l.skills {
 			gone := slices.ContainsFunc(left, func(d bundle.Drop) bool { return d.Name == sk.Name })
@@ -429,8 +622,9 @@ type LibraryPreviewer interface {
 // without the Library mount, for a bundle that fails to build and for a skill
 // whose copy fails its check are known only to the spawn. src is nil with the
 // bundle off. Only coded drops are in LeftOut; a Library server's drops come
-// from its own name, never the user's other servers'.
-func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct account.Resolved, bs config.Bindings, picks []config.LibraryPick) (LibraryPreview, error) {
+// from its own name, never the user's other servers'. broker is whether a
+// broker runs, as the spawn passes it.
+func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct account.Resolved, bs config.Bindings, picks []config.LibraryPick, broker bool) (LibraryPreview, error) {
 	var out LibraryPreview
 	takes := takesMCPConfig(bin)
 	layout, _ := bundle.LayoutFor(bin)
@@ -438,7 +632,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 		return out, nil
 	}
 	includeUser := acct.IsDefault || acct.InheritPersonal
-	set := lib.Resolve(picks, bs, boxEntryLauncher)
+	set := lib.Resolve(picks, bs, boxEntryLauncher, broker)
 	left := slices.Clone(set.Drops)
 	for _, sk := range set.Skills {
 		switch {

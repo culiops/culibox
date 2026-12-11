@@ -14,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
+	"github.com/culiops/culibox/internal/mcpfwd"
 	"github.com/culiops/culibox/internal/secretstore"
 )
 
@@ -59,6 +61,9 @@ type SessionView struct {
 	// are the entries its GitHub owners use as a personal access token.
 	Tokens []config.StaticToken
 	PATs   []config.StaticToken
+	// Library holds the session's bearer Library entries, as they were at
+	// spawn: the only entries /v1/mcp/<entry> forwards for it.
+	Library []config.LibraryGrant
 	// Started is when the session was spawned (from its record after a CuliBox
 	// restart); zero when that is a guess. /v1/aws/window uses it to tell a
 	// session that may predate the broker's own start.
@@ -166,6 +171,21 @@ type Broker struct {
 	after      func(time.Duration, func()) stopper
 	claimCheck func(sessionID string) error
 	appr       ApprovalRecorder // nil when rec cannot store approvals: every grant is refused
+	mcpRec     MCPRecorder      // nil when rec cannot store MCP exchange rows: the MCP route answers 404
+
+	// The MCP route (mcp.go). mcp is swapped whole by SetMCP, at any time, and
+	// loaded once per request; mcpRowLast and mcpRowPrune are guarded by
+	// mcpRowMu; the rest by mu.
+	mcp           atomic.Pointer[mcpWiring]
+	mcpRowMu      sync.Mutex              // guards mcpRowLast and mcpRowPrune, apart from mu
+	mcpRowLast    map[mcpRowKey]time.Time // the last refusal row written per session, entry and outcome
+	mcpRowPrune   time.Time
+	mcpSess       map[string]*mcpSession // per session: the cancel its streams share
+	mcpPerSession map[string]int
+	mcpStarts     map[string]*mcpfwd.Rate // per session: how fast its exchanges start (kept while not full)
+	mcpPerBox     map[string]int
+	mcpTotal      int
+	mcpClosing    bool // CloseMCP ran: no stream opens
 
 	// SSO expiry (sso.go); guarded by mu.
 	srcKeys map[string]string    // source profile -> its sourceKey, read once
@@ -246,7 +266,8 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 		denied:    map[deniedKey]*deniedState{},
 		elev:      map[string]*elevation{}, dropped: map[string]droppedWin{}, granting: map[string]int{}, refused: map[refusedKey]time.Time{},
 		storeLocked: map[string]struct{}{},
-		srcKeys:     map[string]string{}, ssoBad: map[string]time.Time{}, ssoNeed: map[connKey]string{},
+		mcpSess:     map[string]*mcpSession{}, mcpPerSession: map[string]int{}, mcpStarts: map[string]*mcpfwd.Rate{}, mcpPerBox: map[string]int{}, mcpRowLast: map[mcpRowKey]time.Time{},
+		srcKeys: map[string]string{}, ssoBad: map[string]time.Time{}, ssoNeed: map[connKey]string{},
 		ghCache: map[ghKey]ghCached{}, ghIssued: map[string][]issued{}, ghFlight: map[string]map[*ghFlight]struct{}{},
 		ghRevokeTimeout: ghRevokeTimeout, ghTokenTimeout: ghTokenTimeout,
 		probeTimeout: probeTimeout, probeCache: map[probeKey]probeCached{}, ssoFlights: map[ssoFlightKey]*ssoFlight{},
@@ -256,6 +277,7 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 	b.baseCtx, b.baseCancel = context.WithCancel(context.Background())
 	b.started = b.now()
 	b.appr, _ = rec.(ApprovalRecorder)
+	b.mcpRec, _ = rec.(MCPRecorder)
 	b.rec = tierRecorder{Recorder: rec, lookup: lookup} // after appr: the approval recorder is the caller's own
 	return b
 }
@@ -309,6 +331,7 @@ func (b *Broker) Forget(sessionID string) {
 		}
 	}
 	delete(b.storeLocked, sessionID)
+	b.forgetMCPLocked(sessionID) // its MCP streams end at once
 	for k := range b.baseWatch {
 		if k.sid == sessionID {
 			delete(b.baseWatch, k)
@@ -352,6 +375,7 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("/v1/github/token", b.serveGitHubToken)
 	mux.HandleFunc("/v1/static/token", b.serveStaticToken)
 	mux.HandleFunc("/v1/aws/window", b.serveAWSWindow)
+	mux.HandleFunc("/v1/mcp/", b.serveMCP)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Everything on the shared socket (boxes from before the per-box
 		// sockets) is refused with a respawn message, whatever the path.
@@ -873,6 +897,8 @@ func refusalReason(sv SessionView, found bool, nonce string, k bindingKind) stri
 		return "no binding"
 	case k == kindStatic && len(sv.Tokens) == 0:
 		return "no binding"
+	case k == kindMCP && (sv.Host || len(sv.Library) == 0):
+		return "no binding" // a Library server reaches only a boxed session
 	case sv.Nonce == "" || subtle.ConstantTimeCompare([]byte(sv.Nonce), []byte(nonce)) != 1:
 		return "nonce mismatch"
 	}
