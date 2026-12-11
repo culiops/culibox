@@ -370,6 +370,9 @@ type shutdownSteps struct {
 	// the host's files only, so its order among the others does not matter. Nil
 	// when it does not run (not Linux, or no containment).
 	StopGuardCheck func()
+	// StopLibraryUpdates cancels the daily check of the Library's skill sources
+	// and waits (bounded) for it. Nil when the Library did not open.
+	StopLibraryUpdates func()
 	// StopLibrary cancels the Library's timed sweep of expired checks and waits
 	// for it. Nil when the Library did not open.
 	StopLibrary func()
@@ -438,6 +441,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopGuardCheck != nil {
 		s.StopGuardCheck()
+	}
+	if s.StopLibraryUpdates != nil {
+		s.StopLibraryUpdates()
 	}
 	if s.StopLibrary != nil {
 		s.StopLibrary()
