@@ -164,7 +164,7 @@ func TestRunArgsUnchangedWithoutCA(t *testing.T) {
 		"--mount", fmt.Sprintf("type=bind,src=%s,dst=%s", OutputDir(m.opts.StateRoot, "ab-box-abc"), PlaywrightOutBox),
 		"--label", LabelFileIDs + "=[]",
 		"--mount", "type=bind,src=/h,dst=/b,readonly",
-		"culiops/agent-box:base", "sleep", "infinity",
+		"culiops/agent-box:base", "/bin/sleep", "infinity",
 	}
 	got := m.runArgs("ab-box-abc", "/w", []Mount{{Host: "/h", Box: "/b"}}, false, false, "", DefaultMemory, "", nil)
 	if !reflect.DeepEqual(got, want) {

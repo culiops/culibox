@@ -2748,9 +2748,11 @@ func (m *Manager) KillSession(ctx context.Context, name, sessionID string) error
 	// TERM the recorded pid and any child it left behind, then remove the
 	// pidfile. Missing pid or already-dead process is success, not an error:
 	// this runs on the teardown path and must be idempotent.
-	// /bin/sh by absolute path and a fixed PATH inside it: the box PATH has the
-	// agent-writable ~/go/bin ahead of /usr/bin, so a planted sh, cat, sleep or rm
-	// could turn this kill into a silent no-op that reports success (#430).
+	// /bin/sh by absolute path and a fixed PATH inside it, as defence in depth
+	// (#430): the box PATH has the agent-writable ~/go/bin ahead of /usr/bin, so a
+	// planted sh, cat, sleep or rm could make this kill a silent no-op. It is not a
+	// guarantee: the pidfile in /tmp is agent-writable too, so an agent can point
+	// the kill at the wrong pid. Killing the box is what stops an agent for sure.
 	script := `PATH=/usr/bin:/bin; p=$(cat "$1" 2>/dev/null) || exit 0; [ -n "$p" ] || exit 0; ` +
 		`kill -TERM "$p" 2>/dev/null; sleep 1; kill -KILL "$p" 2>/dev/null; rm -f "$1"; exit 0`
 	_, err := m.opts.Client.Run(ctx, []string{"exec", name, "/bin/sh", "-c", script, "sh", pf})

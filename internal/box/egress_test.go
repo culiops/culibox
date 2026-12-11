@@ -41,7 +41,7 @@ func TestUnfencedRunArgsGainOnlyLabels(t *testing.T) {
 		"--mount", "type=bind,src=" + m.stateDir("ab-box-abc") + ",dst=" + boxHome,
 		"--mount", "type=bind,src=" + OutputDir(m.opts.StateRoot, "ab-box-abc") + ",dst=" + PlaywrightOutBox,
 		"--label", LabelFileIDs + "=[]",
-		"culiops/agent-box:base", "sleep", "infinity",
+		"culiops/agent-box:base", "/bin/sleep", "infinity",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("unbound runArgs changed:\n got  %q\n want %q", got, want)

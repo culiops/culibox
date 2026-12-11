@@ -71,3 +71,22 @@ func TestRunArgsMountsOutputDir(t *testing.T) {
 		t.Fatalf("missing writable out dir mount %q in %q", want, strings.Join(got, " "))
 	}
 }
+
+// #430: the box's first process and every session's wrapper are found by absolute
+// path. The box PATH puts the agent-writable ~/go/bin ahead of /usr/bin, and the
+// home survives a recreate, so a bare sleep or sh left there by an earlier
+// session would run at the next start, while the egress probe runs. runArgs and
+// execArgv feed no hash or reuse comparison (reuse reads names, labels and
+// mounts), so naming the paths recreates no existing box.
+func TestBoxStartAndSessionWrapperUseAbsolutePaths(t *testing.T) {
+	m := newTestManager(t)
+	run := m.runArgs("ab-box-abc", "/w", nil, true, false, "", DefaultMemory, "", nil)
+	if n := len(run); n < 3 || run[n-2] != "/bin/sleep" || run[n-1] != "infinity" {
+		t.Errorf("runArgs ends %q, want /bin/sleep infinity", run[max(0, len(run)-3):])
+	}
+	ex := m.execArgv("ab-box-x", "/w", "s1", []string{"claude"}, nil)
+	i := indexOf(ex, "ab-box-x")
+	if i < 0 || len(ex) < i+4 || ex[i+1] != "/bin/sh" || ex[i+2] != "-c" || ex[i+3] != inContainerWrap {
+		t.Errorf("execArgv = %q, want ... ab-box-x /bin/sh -c <wrapper> ...", ex)
+	}
+}

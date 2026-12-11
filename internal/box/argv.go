@@ -130,7 +130,13 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 	if m.Runtime() == runtimeSysbox {
 		args = append(args, "--runtime="+runtimeSysbox)
 	}
-	return append(args, m.opts.Image, "sleep", "infinity")
+	// /bin/sleep by absolute path: the entrypoint hands over with exec, and a bare
+	// sleep is looked up through the image PATH, whose agent-writable ~/go/bin
+	// comes first, so a program left there by an earlier session (the home survives
+	// a recreate) would run as the box's first process while the egress probe runs
+	// (#430). No hash or reuse check reads this argv: ensure compares names, labels
+	// and mounts, so no existing box is recreated by it.
+	return append(args, m.opts.Image, "/bin/sleep", "infinity")
 }
 
 // InBoxNode is the box image's node, by absolute path. CuliBox runs it inside a
@@ -158,7 +164,9 @@ func (m *Manager) execArgv(boxName, cwd, sessionID string, argv, env []string) [
 	for _, name := range forwardableEnvNames(env) {
 		out = append(out, "-e", name)
 	}
-	out = append(out, boxName, "sh", "-c", inContainerWrap, pidFile(sessionID), homePidArg(sessionID))
+	// /bin/sh by absolute path, for the same reason as the box's /bin/sleep: a
+	// planted sh in the agent-writable ~/go/bin would otherwise be the wrapper.
+	out = append(out, boxName, "/bin/sh", "-c", inContainerWrap, pidFile(sessionID), homePidArg(sessionID))
 	return append(out, argv...)
 }
 

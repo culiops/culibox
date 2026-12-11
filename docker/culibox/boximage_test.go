@@ -456,13 +456,89 @@ func TestDockerfileSetsGoEnvUnderHome(t *testing.T) {
 // by the absolute path box.InBoxNode (/usr/local/bin/node, where the node base
 // image puts it), so the agent-writable ~/go/bin on the box PATH cannot supply
 // a fake. The final stage must leave that file as the base image shipped it:
-// nothing moves, replaces or links over it.
+// nothing moves, replaces or links over it, by file name or into its folder.
+//
+// This guard is an availability check, not the security control: a box that lost
+// its node would refuse every start, which is loud and safe. What stops an agent
+// from replacing the file is the read-only root filesystem, root ownership of
+// /usr/local/bin and the non-root --user the box runs as.
 func TestDockerfileFinalStageLeavesTheBaseNodeAlone(t *testing.T) {
 	final := stageInstructions(t, regexp.MustCompile(`^FROM node:24-bookworm-slim@sha256:[0-9a-f]{64}$`))
+	// A copy, move, link or install of something called node into the folder,
+	// without the file name: `cp /x/node /usr/local/bin/`, `COPY node /usr/local/bin/`.
+	intoDir := regexp.MustCompile(`(?:\b(?:cp|mv|ln|install)\b|^(?:COPY|ADD)\b)[^;&|]*[/\s]node\s+(?:[^;&|]*\s)?/usr/local/bin/?(?:\s|;|&|\||$)`)
 	for _, in := range final {
 		if strings.Contains(in, "/usr/local/bin/node") && !strings.Contains(in, "/usr/local/bin/nodejs") {
 			t.Errorf("the final stage touches the base image's /usr/local/bin/node, which the egress probe runs by that path: %s", in)
 		}
+		if intoDir.MatchString(in) {
+			t.Errorf("the final stage puts a node into /usr/local/bin, over the one the egress probe runs by that path: %s", in)
+		}
+	}
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{
+		{"RUN cp /tmp/node /usr/local/bin/", true},
+		{"RUN set -eux; mv /opt/x/node /usr/local/bin", true},
+		{"COPY node /usr/local/bin/", true},
+		{"RUN ln -sf /opt/node/bin/node /usr/local/bin/", true},
+		{"RUN cp /tmp/terraform /usr/local/bin/", false},
+		{"RUN cp /tmp/node_modules.tgz /usr/local/bin/", false},
+		{"COPY nodejs-helper.js /usr/local/bin/", false},
+	} {
+		if got := intoDir.MatchString(c.in); got != c.want {
+			t.Errorf("directory-form guard on %q = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+// #430: the entrypoint runs at every box start, before the egress probe, and the
+// box PATH has the agent-writable ~/go/bin ahead of /usr/bin. Its own helpers
+// (mkdir, rm, ln, find, cp, cat, cmp, readlink) must come from a fixed PATH, so a
+// program planted there by an earlier session cannot run at the next start. The
+// session keeps its PATH: docker exec takes its environment from the container
+// config, not from the entrypoint, and the entrypoint puts PATH back before it
+// hands over to the command, so `docker run image <tool>` finds tools as before.
+func TestDockerfileEntrypointRunsItsHelpersFromAFixedPath(t *testing.T) {
+	entry := renderRun(t, "/usr/local/bin/agent-box-entrypoint")
+	b, err := os.ReadFile(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(b), "\n")
+	const fixed = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH"
+	if len(lines) < 3 || lines[0] != "#!/bin/sh" || !strings.HasPrefix(lines[1], "_box_path=$PATH; ") || !strings.HasSuffix(lines[1], fixed) {
+		t.Fatalf("the entrypoint does not start by saving PATH and fixing it to %q: %q", fixed, lines[:min(len(lines), 3)])
+	}
+	if i := slices.Index(lines, `PATH=$_box_path; export PATH; unset _box_path`); i < 0 || i+1 >= len(lines) || lines[i+1] != `exec "$@"` {
+		t.Errorf("the entrypoint does not put PATH back on the line right before `exec \"$@\"`: %q", lines[max(0, len(lines)-4):])
+	}
+
+	// Behaviour: plant a program for each helper, run it with that dir first on
+	// PATH, and nothing planted may run; the command still sees the original PATH.
+	plant := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "ran")
+	for _, h := range []string{"mkdir", "rm", "ln", "find", "cp", "cat", "cmp", "readlink", "sleep"} {
+		script := "#!/bin/sh\necho " + h + " >> " + marker + "\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(plant, h), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := t.TempDir()
+	orig := plant + ":/usr/bin:/bin"
+	c := exec.Command("sh", entry, "/bin/sh", "-c", `printf %s "$PATH"`)
+	c.Env = []string{"HOME=" + home, "PATH=" + orig, "GOTMPDIR=" + filepath.Join(home, "gotmp"),
+		"TFENV_CONFIG_DIR=" + filepath.Join(home, "tfenv")}
+	out, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("entrypoint: %v: %s", err, out)
+	}
+	if string(out) != orig {
+		t.Errorf("the command ran with PATH %q, want the original %q", out, orig)
+	}
+	if m, _ := os.ReadFile(marker); len(m) > 0 {
+		t.Errorf("planted programs ran at box start: %q", m)
 	}
 }
 

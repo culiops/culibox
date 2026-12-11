@@ -17,12 +17,14 @@ type ExecFunc func(ctx context.Context, script string) (string, error)
 
 // ThrowawayProbe is the ExecFunc doctor and `box setup` hand to ProbeLoopback:
 // each script runs in a fresh, removed-on-exit container of image, with the same
-// lockdown flags a real box gets and no mounts. It goes through cli, so the
+// lockdown flags a real box gets and no mounts. It runs node by box.InBoxNode,
+// like the checks that run in a real box, so doctor and setup agree with a box
+// start on whether a custom image has a usable node. It goes through cli, so the
 // global --host/--config args pin it to agent-box's own VM.
 func ThrowawayProbe(cli box.CLIClient, image string) ExecFunc {
 	return func(ctx context.Context, script string) (string, error) {
 		return cli.Run(ctx, []string{"run", "--rm", "--cap-drop=ALL", "--security-opt", "no-new-privileges",
-			"--read-only", "--pull=never", "--entrypoint", "node", image, "-e", script})
+			"--read-only", "--pull=never", "--entrypoint", box.InBoxNode, image, "-e", script})
 	}
 }
 
