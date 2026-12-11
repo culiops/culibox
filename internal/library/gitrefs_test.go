@@ -2,9 +2,12 @@ package library
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -361,4 +364,488 @@ func TestRefsHardenedEnv(t *testing.T) {
 			t.Errorf("a wrapper git: err = %v, want errNotGroupGit", err)
 		}
 	})
+}
+
+// chain adds n commits on top of branch with fast-import (one git call, so a
+// 600-commit history is quick) and returns their ids, oldest first. salt
+// makes the commits of a rewritten history differ from the first ones; body
+// sets skills/a/SKILL.md's body at the given positions (0-based).
+func (fx *fixture) chain(branch string, n int, salt string, body map[int]string) []string {
+	fx.t.Helper()
+	parent := fx.git("rev-parse", "refs/heads/"+branch)
+	var b strings.Builder
+	for i := range n {
+		msg := fmt.Sprintf("%s %d", salt, i)
+		fmt.Fprintf(&b, "commit refs/heads/%s\ncommitter t <t@example.com> %d +0000\ndata %d\n%s\n", branch, 1700000000+i, len(msg), msg)
+		if i == 0 {
+			fmt.Fprintf(&b, "from %s\n", parent)
+		}
+		if s, ok := body[i]; ok {
+			md := skillMD("a", s)
+			fmt.Fprintf(&b, "M 100644 inline skills/a/SKILL.md\ndata %d\n%s\n", len(md), md)
+		}
+		b.WriteString("\n")
+	}
+	runGitT(fx.t, fx.dir, []byte(b.String()), "fast-import", "--quiet")
+	ids := strings.Fields(fx.git("rev-list", "--reverse", parent+".."+"refs/heads/"+branch))
+	if len(ids) != n {
+		fx.t.Fatalf("chain made %d commits, want %d", len(ids), n)
+	}
+	return ids
+}
+
+// branchFixture is main with the skill a at skills/a and n commits in all;
+// ids[i] is commit i+1.
+func branchFixture(t *testing.T, n int, body map[int]string) (*fixture, []string) {
+	t.Helper()
+	fx := newFixture(t, "main")
+	fx.write("skills/a/SKILL.md", skillMD("a", "one"), 0o644)
+	first := fx.commit("one")
+	shifted := map[int]string{}
+	for i, s := range body {
+		shifted[i-1] = s
+	}
+	return fx, append([]string{first}, fx.chain("main", n-1, "c", shifted)...)
+}
+
+func branchWant(head, offer, pinned string) FetchWant {
+	return FetchWant{Ref: "refs/heads/main", Object: head, Commit: head, Offer: offer, Ancestor: pinned}
+}
+
+var wantA = []FoundSkill{{Name: "a", Path: "skills/a"}}
+
+// fetchCalls is the fetch calls rec saw, as their argument lists past the -c
+// pairs.
+func fetchCalls(rec *recGit) [][]string {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var out [][]string
+	for _, c := range rec.calls {
+		if subcommand(c.args) != "fetch" {
+			continue
+		}
+		i := slices.Index(c.args, "fetch")
+		out = append(out, c.args[i:])
+	}
+	return out
+}
+
+func TestVersionFetchesTheNamedRef(t *testing.T) {
+	fx, c1 := refsFixture(t, "main")
+	fx.git("tag", "v1.0.0")
+	fx.write("skills/a/SKILL.md", skillMD("a", "two"), 0o644)
+	c2 := fx.commit("two")
+	fx.git("tag", "v1.1.0")
+	fx.write("skills/a/SKILL.md", skillMD("a", "three"), 0o644)
+	fx.commit("three")
+	f := newFetcher(t, fx)
+	rec := &recGit{real: execGit(t), fail: func(string) bool { return false }}
+	f.Git, f.testAnyGit = rec, true
+	w := FetchWant{Ref: "refs/tags/v1.1.0", Object: c2, Commit: c2, Tag: "v1.1.0", Offer: c2}
+	found, err := f.Version(context.Background(), plainAddr, w, wantA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.Commit != c2 || found.Tag != "v1.1.0" || !reflect.DeepEqual(found.Skills, wantA) {
+		t.Errorf("found = %+v", found)
+	}
+	if got := readFound(t, found, "a/SKILL.md"); got != skillMD("a", "two") {
+		t.Errorf("staged SKILL.md = %q, want the tag's", got)
+	}
+	// One fetch, by name, shallow; no commit id is ever fetched.
+	calls := fetchCalls(rec)
+	want := []string{"fetch", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+		"--", "file://" + fx.dir, "+refs/tags/v1.1.0:" + fetchedRef}
+	if len(calls) != 1 || !slices.Equal(calls[0], want) {
+		t.Errorf("fetch calls = %q, want %q", calls, want)
+	}
+	for _, c := range calls {
+		for _, a := range c {
+			if strings.Contains(a, c1) || strings.Contains(a, c2) {
+				t.Errorf("a fetch named a commit id: %q", c)
+			}
+		}
+	}
+	if left := tmpEntries(t, f.TmpRoot); !slices.Equal(left, []string{filepath.Base(found.Dir)}) {
+		t.Errorf("TmpRoot holds %v, want only the found folder", left)
+	}
+}
+
+func TestVersionRefMovedRefused(t *testing.T) {
+	t.Run("before the fetch", func(t *testing.T) {
+		fx, ids := branchFixture(t, 3, nil)
+		f := newFetcher(t, fx)
+		moved := false
+		f.Git = hookGit{ExecGit: execGit(t), before: func(dir string, args []string) {
+			if subcommand(args) == "fetch" && !moved {
+				moved = true
+				fx.chain("main", 1, "moved", nil)
+			}
+		}}
+		f.testAnyGit = true
+		_, err := f.Version(context.Background(), plainAddr, branchWant(ids[2], ids[1], ids[0]), wantA)
+		if !errors.Is(err, errRefMoved) {
+			t.Fatalf("err = %v, want errRefMoved", err)
+		}
+		if left := tmpEntries(t, f.TmpRoot); len(left) != 0 {
+			t.Errorf("TmpRoot holds %v", left)
+		}
+	})
+	t.Run("during the walk", func(t *testing.T) {
+		fx, ids := branchFixture(t, 3, nil)
+		f := newFetcher(t, fx)
+		fetches := 0
+		f.Git = hookGit{ExecGit: execGit(t), before: func(dir string, args []string) {
+			if subcommand(args) == "fetch" {
+				if fetches++; fetches == 2 {
+					fx.chain("main", 1, "moved", nil)
+				}
+			}
+		}}
+		f.testAnyGit = true
+		_, err := f.Version(context.Background(), plainAddr, branchWant(ids[2], ids[1], ids[0]), wantA)
+		if !errors.Is(err, errRefMoved) {
+			t.Fatalf("err = %v, want errRefMoved (the walk must prove from the listed head only)", err)
+		}
+	})
+	t.Run("the listed object is checked, not only the commit", func(t *testing.T) {
+		fx, c1 := refsFixture(t, "main")
+		fx.git("tag", "v1.0.0")
+		f := newFetcher(t, fx)
+		w := FetchWant{Ref: "refs/tags/v1.0.0", Object: strings.Repeat("e", 40), Commit: c1, Tag: "v1.0.0", Offer: c1}
+		if _, err := f.Version(context.Background(), plainAddr, w, wantA); !errors.Is(err, errRefMoved) {
+			t.Fatalf("err = %v, want errRefMoved", err)
+		}
+	})
+}
+
+func TestVersionAnnotatedTagPeeled(t *testing.T) {
+	fx, c1 := refsFixture(t, "main")
+	fx.git("tag", "-a", "v1.2.0", "-m", "release")
+	tagObj := fx.git("rev-parse", "refs/tags/v1.2.0")
+	if tagObj == c1 {
+		t.Fatal("fixture: the annotated tag names its commit directly")
+	}
+	f := newFetcher(t, fx)
+	// FetchWant.Object is the tag object (R6); Commit and Offer its commit.
+	w := FetchWant{Ref: "refs/tags/v1.2.0", Object: tagObj, Commit: c1, Tag: "v1.2.0", Offer: c1}
+	found, err := f.Version(context.Background(), plainAddr, w, wantA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.Commit != c1 {
+		t.Errorf("Commit = %s, want the peeled %s", found.Commit, c1)
+	}
+	// The tag object given as the commit is refused: Commit is the peeled one.
+	w.Commit, w.Offer = tagObj, tagObj
+	if _, err := f.Version(context.Background(), plainAddr, w, wantA); !errors.Is(err, errRefMoved) {
+		t.Errorf("err = %v, want errRefMoved", err)
+	}
+}
+
+func TestVersionAncestorFound(t *testing.T) {
+	// 30 commits; pinned at 5, offered head at 20, current head 30. The
+	// offered head's SKILL.md differs from the head's, so the tree read is
+	// the offer's.
+	fx, ids := branchFixture(t, 30, map[int]string{19: "offered", 29: "head"})
+	f := newFetcher(t, fx)
+	rec := &recGit{real: execGit(t), fail: func(string) bool { return false }}
+	f.Git, f.testAnyGit = rec, true
+	found, err := f.Version(context.Background(), plainAddr, branchWant(ids[29], ids[19], ids[4]), wantA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.Commit != ids[19] || found.Tag != "" {
+		t.Errorf("found = %+v, want the offered head %s", found, ids[19])
+	}
+	if got := readFound(t, found, "a/SKILL.md"); got != skillMD("a", "offered") {
+		t.Errorf("staged SKILL.md = %q, want the offered head's", got)
+	}
+	// The walk stops as soon as both are proven: one deepen step.
+	calls := fetchCalls(rec)
+	if len(calls) != 2 || calls[1][1] != "--deepen=100" ||
+		!slices.Equal(calls[1][len(calls[1])-3:], []string{"--", "file://" + fx.dir, "+refs/heads/main:" + fetchedRef}) {
+		t.Errorf("fetch calls = %q, want the shallow fetch and one --deepen=100 of the same ref", calls)
+	}
+
+	// The head itself offered (it has not moved since it was sighted).
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(ids[29], ids[29], ids[4]), wantA); err != nil {
+		t.Errorf("offer = head: %v", err)
+	}
+}
+
+func TestVersionOfferGone(t *testing.T) {
+	// Rewritten after commit 10: commit 20 left the branch, commit 5 is
+	// still in it.
+	fx, ids := branchFixture(t, 30, nil)
+	fx.git("update-ref", "refs/heads/main", ids[9])
+	head := fx.chain("main", 20, "rewritten", nil)[19]
+	f := newFetcher(t, fx)
+	_, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[19], ids[4]), wantA)
+	if !errors.Is(err, ErrOfferGone) {
+		t.Fatalf("err = %v, want ErrOfferGone", err)
+	}
+	if left := tmpEntries(t, f.TmpRoot); len(left) != 0 {
+		t.Errorf("TmpRoot holds %v", left)
+	}
+}
+
+func TestVersionForcePushNotAncestor(t *testing.T) {
+	// Rewritten after commit 4: the pinned commit 5 is gone, and the
+	// offered head with it.
+	fx, ids := branchFixture(t, 30, nil)
+	fx.git("update-ref", "refs/heads/main", ids[3])
+	newIDs := fx.chain("main", 26, "rewritten", nil)
+	head := newIDs[25]
+	f := newFetcher(t, fx)
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[19], ids[4]), wantA); !errors.Is(err, ErrNotAncestor) {
+		t.Fatalf("offer gone too: err = %v, want ErrNotAncestor", err)
+	}
+	// The offered head is a new commit, still in the branch: the pinned one
+	// is not in its history.
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, newIDs[15], ids[4]), wantA); !errors.Is(err, ErrNotAncestor) {
+		t.Fatalf("offer in the branch: err = %v, want ErrNotAncestor", err)
+	}
+	// The pinned commit is still in the branch but not in the offered
+	// head's history: a head sighted on a side line merged later.
+	side := newFixture(t, "main")
+	side.write("skills/a/SKILL.md", skillMD("a", "one"), 0o644)
+	side.commit("one")
+	side.git("checkout", "-q", "-b", "side")
+	side.write("skills/a/side.md", "side", 0o644)
+	sideHead := side.commit("side")
+	side.git("checkout", "-q", "main")
+	side.write("skills/a/main.md", "main", 0o644)
+	pinned := side.commit("main")
+	side.git("merge", "-q", "--no-edit", "side")
+	mergeHead := side.git("rev-parse", "HEAD")
+	fside := newFetcher(t, side)
+	if _, err := fside.Version(context.Background(), plainAddr, branchWant(mergeHead, sideHead, pinned), wantA); !errors.Is(err, ErrNotAncestor) {
+		t.Fatalf("side line: err = %v, want ErrNotAncestor", err)
+	}
+}
+
+func TestVersionAncestorBeyondBoundNotProven(t *testing.T) {
+	// 700 commits: the walk reads at most 500 (head and 499 before it).
+	fx, ids := branchFixture(t, 700, nil)
+	head := ids[699]
+	f := newFetcher(t, fx)
+	rec := &recGit{real: execGit(t), fail: func(string) bool { return false }}
+	f.Git, f.testAnyGit = rec, true
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[690], ids[99]), wantA); !errors.Is(err, ErrNotAncestor) {
+		t.Fatalf("pinned 600 back: err = %v, want ErrNotAncestor (a walk that hits its bound is no proof)", err)
+	}
+	var deepen []string
+	for _, c := range fetchCalls(rec) {
+		if strings.HasPrefix(c[1], "--deepen=") {
+			deepen = append(deepen, c[1])
+		}
+	}
+	if !slices.Equal(deepen, []string{"--deepen=100", "--deepen=200", "--deepen=199"}) {
+		t.Errorf("deepen steps = %v, want 500 commits in all", deepen)
+	}
+	// At the bound: head~499 is the last commit read.
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[690], ids[699-499]), wantA); err != nil {
+		t.Errorf("pinned 499 back: %v", err)
+	}
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[690], ids[699-500]), wantA); !errors.Is(err, ErrNotAncestor) {
+		t.Errorf("pinned 500 back: err = %v, want ErrNotAncestor", err)
+	}
+	// An offered head beyond the bound has its pinned commit beyond it too:
+	// the pin not found is the answer (it is checked first).
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[100], ids[99]), wantA); !errors.Is(err, ErrNotAncestor) {
+		t.Errorf("offer 599 back: err = %v, want ErrNotAncestor", err)
+	}
+}
+
+func TestVersionStopsAtTheWholeHistory(t *testing.T) {
+	// A short branch is read whole by the first step: no more fetches.
+	fx, ids := branchFixture(t, 5, nil)
+	fx.git("update-ref", "refs/heads/main", ids[2])
+	head := fx.chain("main", 3, "rewritten", nil)[2]
+	f := newFetcher(t, fx)
+	rec := &recGit{real: execGit(t), fail: func(string) bool { return false }}
+	f.Git, f.testAnyGit = rec, true
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[4], ids[0]), wantA); !errors.Is(err, ErrOfferGone) {
+		t.Fatalf("err = %v, want ErrOfferGone", err)
+	}
+	if n := len(fetchCalls(rec)); n != 2 {
+		t.Errorf("%d fetches, want 2: a repository read whole is not deepened again", n)
+	}
+}
+
+func wantVersionRefusal(t *testing.T, f Fetcher, err error, code string) {
+	t.Helper()
+	var r *Refusal
+	if !errors.As(err, &r) || r.Code != code {
+		t.Fatalf("err = %v, want a %s refusal", err, code)
+	}
+	if left := tmpEntries(t, f.TmpRoot); len(left) != 0 {
+		t.Fatalf("a refused fetch left %v in TmpRoot", left)
+	}
+}
+
+func TestVersionSkillMovedFolder(t *testing.T) {
+	for name, build := range map[string]func(fx *fixture){
+		"moved": func(fx *fixture) {
+			fx.git("mv", "skills/a", "skills/b")
+		},
+		"deleted": func(fx *fixture) {
+			fx.git("rm", "-q", "-r", "skills/a")
+			fx.write("README.md", "x", 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx, _ := refsFixture(t, "main")
+			build(fx)
+			c := fx.commit("moved")
+			fx.git("tag", "v1.1.0")
+			f := newFetcher(t, fx)
+			w := FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.1.0", Offer: c}
+			_, err := f.Version(context.Background(), plainAddr, w, wantA)
+			wantVersionRefusal(t, f, err, RefusalSkillMoved)
+		})
+	}
+	t.Run("a skill below the folder now", func(t *testing.T) {
+		fx, _ := refsFixture(t, "main")
+		fx.git("mv", "skills/a/SKILL.md", "skills/a/inner.md")
+		fx.write("skills/a/sub/SKILL.md", skillMD("a", "x"), 0o644)
+		c := fx.commit("nested")
+		fx.git("tag", "v1.1.0")
+		f := newFetcher(t, fx)
+		w := FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.1.0", Offer: c}
+		_, err := f.Version(context.Background(), plainAddr, w, wantA)
+		wantVersionRefusal(t, f, err, RefusalSkillMoved)
+	})
+}
+
+func TestVersionSkillRenamed(t *testing.T) {
+	for name, header := range map[string]string{
+		"another name":   skillMD("b", "x"),
+		"a name refused": skillMD("Not Valid", "x"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx, _ := refsFixture(t, "main")
+			fx.write("skills/a/SKILL.md", header, 0o644)
+			c := fx.commit("renamed")
+			fx.git("tag", "v1.1.0")
+			f := newFetcher(t, fx)
+			w := FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.1.0", Offer: c}
+			_, err := f.Version(context.Background(), plainAddr, w, wantA)
+			wantVersionRefusal(t, f, err, RefusalSkillRenamed)
+		})
+	}
+}
+
+func TestVersionRefusesWhatAddRefuses(t *testing.T) {
+	lim := DefaultLimits()
+	cases := []struct {
+		name       string
+		build      func(fx *fixture)
+		code, text string
+		index      bool // the case adds to the index only: commit it as it is
+	}{
+		{"symlink", func(fx *fixture) { fx.symlink("skills/a/creds", "../../../etc/passwd") },
+			"unsafe_content", unsafeText(reasonSymlink), false},
+		{"gitlink", func(fx *fixture) {
+			fx.index("160000", fx.git("rev-parse", "HEAD"), "skills/a/vendor")
+		}, "unsafe_content", unsafeText(reasonGitlink), true},
+		{"case clash", func(fx *fixture) {
+			fx.write("skills/a/Read.md", "x", 0o644)
+			fx.write("skills/a/read.md", "y", 0o644)
+		}, "unsafe_content", unsafeText(reasonCaseClash), false},
+		{".gitattributes", func(fx *fixture) { fx.write("skills/a/.gitattributes", "*.md filter=lfs\n", 0o644) },
+			"unsafe_content", unsafeText(reasonAttributes), false},
+		{"non-ASCII path", func(fx *fixture) { fx.write("skills/a/café.md", "x", 0o644) },
+			"unsafe_content", unsafeText(reasonCharacters), false},
+		{"oversize", func(fx *fixture) {
+			fx.index("100644", fx.blob(make([]byte, lim.FileBytes+1)), "skills/a/big.bin")
+		}, "too_large", fmt.Sprintf(TooLargeFormat, lim.SkillFiles, lim.FileBytes>>20), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, branch := range []bool{false, true} {
+				fx, c1 := refsFixture(t, "main")
+				fx.git("tag", "v1.0.0")
+				tc.build(fx)
+				commit := fx.commit
+				if tc.index {
+					commit = fx.commitIndex
+				}
+				c := commit("bad")
+				fx.git("tag", "v1.1.0")
+				w := FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.1.0", Offer: c}
+				if branch {
+					w = branchWant(c, c, c1)
+				}
+				f := newFetcher(t, fx)
+				_, err := f.Version(context.Background(), plainAddr, w, wantA)
+				wantFetchRefusal(t, f, err, tc.code, tc.text)
+			}
+		})
+	}
+}
+
+func TestVersionRefusesABadWant(t *testing.T) {
+	c, d := strings.Repeat("c", 40), strings.Repeat("d", 40)
+	tag := FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.1.0", Offer: c}
+	cases := map[string]struct {
+		w      FetchWant
+		skills []FoundSkill
+	}{
+		"no skills":                        {tag, nil},
+		"a commit as the ref":              {FetchWant{Ref: c, Object: c, Commit: c, Offer: c}, wantA},
+		"a ref outside heads/tags":         {FetchWant{Ref: "refs/pull/1/head", Object: c, Commit: c, Offer: c, Ancestor: d}, wantA},
+		"an option as the ref":             {FetchWant{Ref: "--upload-pack=x", Object: c, Commit: c, Offer: c}, wantA},
+		"a short commit":                   {FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: "cccc", Tag: "v1.1.0", Offer: "cccc"}, wantA},
+		"an option as the offer":           {FetchWant{Ref: "refs/heads/main", Object: c, Commit: c, Offer: "--all", Ancestor: d}, wantA},
+		"a tag that offers another commit": {FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.1.0", Offer: d}, wantA},
+		"a tag named apart from its ref":   {FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.2.0", Offer: c}, wantA},
+		"a branch with no pinned commit":   {FetchWant{Ref: "refs/heads/main", Object: c, Commit: c, Offer: c}, wantA},
+		"a tag with a pinned commit":       {FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.1.0", Offer: c, Ancestor: d}, wantA},
+		"a bad skill name":                 {tag, []FoundSkill{{Name: "../a", Path: "skills/a"}}},
+		"a bad skill path":                 {tag, []FoundSkill{{Name: "a", Path: "skills/../a"}}},
+		"a path with a slash at the end":   {tag, []FoundSkill{{Name: "a", Path: "skills/a/"}}},
+		"one name twice":                   {tag, []FoundSkill{{Name: "a", Path: "skills/a"}, {Name: "a", Path: "skills/b"}}},
+		"one path twice":                   {tag, []FoundSkill{{Name: "a", Path: "skills/a"}, {Name: "b", Path: "skills/a"}}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rec := &recGit{real: execGit(t)}
+			f := Fetcher{Git: rec, TmpRoot: filepath.Join(t.TempDir(), "tmp"), Dialer: noNetwork(), testAnyGit: true}
+			if _, err := f.Version(context.Background(), plainAddr, tc.w, tc.skills); err == nil {
+				t.Fatal("accepted")
+			}
+			if len(rec.calls) != 0 {
+				t.Errorf("git ran for a bad want: %d calls", len(rec.calls))
+			}
+		})
+	}
+}
+
+func TestVersionManySkillsOfOneRepository(t *testing.T) {
+	fx := newFixture(t, "main")
+	fx.write("skills/a/SKILL.md", skillMD("a", "x"), 0o644)
+	fx.write("skills/b/SKILL.md", skillMD("b", "y"), 0o644)
+	fx.write("SKILL.md", skillMD("top", "z"), 0o644)
+	c := fx.commit("one")
+	fx.git("tag", "v1.0.0")
+	f := newFetcher(t, fx)
+	w := FetchWant{Ref: "refs/tags/v1.0.0", Object: c, Commit: c, Tag: "v1.0.0", Offer: c}
+	want := []FoundSkill{{Name: "a", Path: "skills/a"}, {Name: "b", Path: "skills/b"}}
+	found, err := f.Version(context.Background(), plainAddr, w, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(found.Skills, want) || readFound(t, found, "b/SKILL.md") != skillMD("b", "y") {
+		t.Errorf("found = %+v", found)
+	}
+	// The repository's top is a skill folder too.
+	found, err = f.Version(context.Background(), plainAddr, w, []FoundSkill{{Name: "top", Path: ""}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(found.Dir, "top", "skills", "a", "SKILL.md")); err != nil {
+		t.Errorf("the top skill's files: %v", err)
+	}
 }

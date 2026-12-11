@@ -61,6 +61,12 @@ func BuildInventory(dir string) (Inventory, error) {
 		return Inventory{}, err
 	}
 	defer root.Close()
+	return inventoryOf(root)
+}
+
+// inventoryOf is BuildInventory of the folder root is open on.
+func inventoryOf(root *os.Root) (Inventory, error) {
+	var err error
 	inv := Inventory{Files: []FileRec{}, Scripts: []string{}, Extra: []string{}}
 	var skillMD []byte
 	var walk func(rel string) error

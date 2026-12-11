@@ -612,15 +612,24 @@ func (s *Store) placeSkill(root *os.Root, e Entry, stagedRel string) (undo func(
 	if err := removeVersions(root, KindSkill, e.Name); err != nil {
 		return nil, err
 	}
-	rel := path.Join(versionsRel(KindSkill, e.Name), e.Version.Commit)
-	if err := root.MkdirAll(rel, 0o700); err != nil {
+	in, err := moveIn(root, path.Join(versionsRel(KindSkill, e.Name), e.Version.Commit), stagedRel, e.Version.Inventory)
+	if err != nil {
+		_ = removeVersions(root, KindSkill, e.Name)
 		return nil, err
 	}
-	if ok, err := realDirs(root, rel); err != nil || !ok {
+	return func() {
+		in()
 		_ = removeVersions(root, KindSkill, e.Name)
-		if err == nil {
-			err = errors.New("library: the version folder vanished")
-		}
+	}, nil
+}
+
+// moveIn makes the version folder rel (versions/<kind>/<name>/<commit>, which
+// must not exist yet), moves the staged folder to rel/files, sets the modes,
+// and writes rel/inventory.json. On an error it puts the staged folder back
+// and removes rel; undo does the same later. It touches no other version
+// folder. Shared by Add (placeSkill) and PlaceVersion.
+func moveIn(root *os.Root, rel, stagedRel string, inv *Inventory) (undo func(), err error) {
+	if err := root.MkdirAll(rel, 0o700); err != nil {
 		return nil, err
 	}
 	moved := false
@@ -628,7 +637,14 @@ func (s *Store) placeSkill(root *os.Root, e Entry, stagedRel string) (undo func(
 		if moved {
 			_ = root.Rename(path.Join(rel, "files"), stagedRel)
 		}
-		_ = removeVersions(root, KindSkill, e.Name)
+		_ = removeVersionDir(root, rel)
+	}
+	if ok, err := realDirs(root, rel); err != nil || !ok {
+		undo()
+		if err == nil {
+			err = errors.New("library: the version folder vanished")
+		}
+		return nil, err
 	}
 	if err := root.Rename(stagedRel, path.Join(rel, "files")); err != nil {
 		undo()
@@ -639,16 +655,30 @@ func (s *Store) placeSkill(root *os.Root, e Entry, stagedRel string) (undo func(
 		undo()
 		return nil, err
 	}
-	b, err := json.Marshal(e.Version.Inventory)
-	if err != nil {
-		undo()
-		return nil, err
-	}
-	if err := writeFile(root, path.Join(rel, "inventory.json"), append(b, '\n')); err != nil {
+	if err := writeInventory(root, rel, inv); err != nil {
 		undo()
 		return nil, err
 	}
 	return undo, nil
+}
+
+// writeInventory writes rel/inventory.json.
+func writeInventory(root *os.Root, rel string, inv *Inventory) error {
+	b, err := json.Marshal(inv)
+	if err != nil {
+		return err
+	}
+	return writeFile(root, path.Join(rel, "inventory.json"), append(b, '\n'))
+}
+
+// removeVersionDir removes one version folder (versions/<kind>/<name>/<commit>)
+// after checking its parents are real folders, so the removal never passes a
+// link.
+func removeVersionDir(root *os.Root, rel string) error {
+	if _, err := realDirs(root, path.Dir(rel)); err != nil {
+		return err
+	}
+	return removeRel(root, rel)
 }
 
 // setModes makes every folder 0700 and every file 0600, or 0700 when it was
@@ -791,12 +821,12 @@ func (v Version) clone() Version {
 }
 
 // SweepVersions removes version folders no loaded entry references: a
-// versions/<kind>/<name> of no entry, a commit folder that is neither the
-// entry's current nor its previous version, and a link or file where a folder
-// belongs (removed as itself, never followed). It is cleanup after a failed
-// removal and is not audited. It refuses to run when library.json was not
-// loaded, since then nothing says what is live. Kind folders this build does
-// not know are left alone.
+// versions/<kind>/<name> of no entry, a commit folder that is not one of the
+// entry's live versions (liveCommits: current, previous and the stored
+// candidate), and a link or file where a folder belongs (removed as itself,
+// never followed). It is cleanup after a failed removal and is not audited. It
+// refuses to run when library.json was not loaded, since then nothing says
+// what is live. Kind folders this build does not know are left alone.
 func (s *Store) SweepVersions() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -811,23 +841,13 @@ func (s *Store) SweepVersions() error {
 	if ok, err := realDirs(root, "versions"); err != nil || !ok {
 		return err
 	}
-	live := map[[2]string][]string{}
+	live := map[[2]string]Entry{}
 	for _, e := range s.added {
-		commits := []string{e.Version.Commit}
-		if e.Previous != nil {
-			commits = append(commits, e.Previous.Commit)
-		}
-		live[[2]string{string(e.Kind), e.Name}] = commits
+		live[[2]string{string(e.Kind), e.Name}] = e
 	}
 	var errs []error
 	list := func(rel string) []fs.DirEntry {
-		d, err := root.Open(rel)
-		if err != nil {
-			errs = append(errs, err)
-			return nil
-		}
-		defer d.Close()
-		ents, err := d.ReadDir(-1)
+		ents, err := readDir(root, rel)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -849,18 +869,59 @@ func (s *Store) SweepVersions() error {
 			continue
 		}
 		for _, nd := range list(kRel) {
-			nRel := path.Join(kRel, nd.Name())
-			commits, isLive := live[[2]string{kd.Name(), nd.Name()}]
+			e, isLive := live[[2]string{kd.Name(), nd.Name()}]
 			if !isLive || !nd.IsDir() {
-				remove(nRel)
+				remove(path.Join(kRel, nd.Name()))
 				continue
 			}
-			for _, cd := range list(nRel) {
-				if !cd.IsDir() || !slices.Contains(commits, cd.Name()) {
-					remove(path.Join(nRel, cd.Name()))
-				}
+			if err := pruneVersions(root, e); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// liveCommits are the commits of e whose version folders are kept: the
+// current version, the previous one and the stored candidate (Update.Ready).
+// A skill holds at most these three.
+func liveCommits(e Entry) []string {
+	commits := []string{e.Version.Commit}
+	if e.Previous != nil {
+		commits = append(commits, e.Previous.Commit)
+	}
+	if e.Update != nil && e.Update.Ready != nil {
+		commits = append(commits, e.Update.Ready.Commit)
+	}
+	return commits
+}
+
+// pruneVersions removes every child of versions/<kind>/<name> of e that is not
+// the folder of one of its liveCommits: another commit's folder, a file, a
+// link (removed as itself, never followed). A missing name folder is nothing
+// to do; one that is not a real folder is an error.
+func pruneVersions(root *os.Root, e Entry) error {
+	rel := versionsRel(e.Kind, e.Name)
+	if ok, err := realDirs(root, rel); err != nil || !ok {
+		return err
+	}
+	ents, err := readDir(root, rel)
+	live := liveCommits(e)
+	errs := []error{err}
+	for _, c := range ents {
+		if !c.IsDir() || !slices.Contains(live, c.Name()) {
+			errs = append(errs, removeRel(root, path.Join(rel, c.Name())))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// readDir lists the folder rel under root.
+func readDir(root *os.Root, rel string) ([]fs.DirEntry, error) {
+	d, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.ReadDir(-1)
 }
