@@ -147,6 +147,20 @@ function vpCandOpts(c, elsewhere) {
   return o;
 }
 
+// The tab that lists several files for one name (pick) needs a path of its own: it is a name, not a file. `<base>/<token>`
+// can be a real file (the resolver may return both base/t and top/t), and a tab is matched on its path, so an open file at
+// that path would swallow the list and a click on that file in the tree would show the list. Paths are absolute everywhere
+// (the tree, the palette, the openers, normalizePath keeps a leading slash), so a path that does not start with a slash can
+// never be one: the pick tab's is "pick:" + the name's absolute path. Its last segment is the token's, so the tab reads as it did.
+const VP_PICK_PREFIX = "pick:";
+function vpPickPath(base, token) {
+  return VP_PICK_PREFIX + base.replace(/\/+$/, "") + "/" + token.replace(/^\.\//, "");
+}
+// vpIsPickPath: a pick tab's path. Such a tab is never stored or restored (there is no list to come back to).
+function vpIsPickPath(p) {
+  return typeof p === "string" && p.startsWith(VP_PICK_PREFIX);
+}
+
 // resolveOpenOpts: the open options a resolved terminal link (or Go to file) passes to a
 // viewer, checked, since they carry what the server read off the disk (worktree names are
 // directory names). null when there are none worth acting on. A list entry needs a string
@@ -217,5 +231,5 @@ function agoText(mtime, now) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { ancestorsBetween, pathLineText, relativePath, relativeAvail, insertTargetFor, revealable, alternatesOutcome, altNote, agoText, vpCandWithRel, vpCandOpts, resolveOpenOpts, resolvePickTexts, DIFFER_PICK_TEXTS, differText };
+  module.exports = { ancestorsBetween, pathLineText, relativePath, relativeAvail, insertTargetFor, revealable, alternatesOutcome, altNote, agoText, vpCandWithRel, vpCandOpts, vpPickPath, vpIsPickPath, resolveOpenOpts, resolvePickTexts, DIFFER_PICK_TEXTS, differText };
 }

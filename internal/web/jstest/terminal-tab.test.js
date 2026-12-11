@@ -1504,7 +1504,7 @@ test("several in the checkout open the picker with the token's line", async () =
     await r.tab.openResolved(linkOf("index.html", { token: "index.html", candidates: two, more: true, elsewhere: false }, 7, 2));
     assert.deepStrictEqual(r.log, [
       ["detail", "/w/.claude/worktrees/t", "index.html"],
-      ["openFile", "/w/.claude/worktrees/t/index.html", { line: 7, col: 2, pick: { token: "index.html", items: two, more: true, elsewhere: false } }],
+      ["openFile", "pick:/w/.claude/worktrees/t/index.html", { line: 7, col: 2, pick: { token: "index.html", items: two, more: true, elsewhere: false } }],
     ]);
   } finally { r.done(); }
 });
@@ -1535,7 +1535,7 @@ test("detail failure falls back to the hover answer", async () => {
     await r.tab.openResolved(linkOf("x.go", { token: "x.go", candidates: two, more: false, elsewhere: false }, 9));
     assert.deepStrictEqual(r.log, [
       ["detail", "/w", "x.go"],
-      ["openFile", "/w/x.go", { line: 9, col: undefined, pick: { token: "x.go", items: two, more: false, elsewhere: false } }],
+      ["openFile", "pick:/w/x.go", { line: 9, col: undefined, pick: { token: "x.go", items: two, more: false, elsewhere: false } }],
     ]);
   } finally { r.done(); }
   const rejects = clickTab(() => { throw new Error("boom"); });
@@ -1545,12 +1545,19 @@ test("detail failure falls back to the hover answer", async () => {
   } finally { rejects.done(); }
 });
 
-test("a vanished file falls back to today's not-found path", async () => {
+test("a name with no file at all falls back to today's not-found path", async () => {
   const r = clickTab({ token: "gone.md", candidates: [], more: false, elsewhere: false });
   try {
-    await r.tab.openResolved(linkOf("gone.md", { token: "gone.md", candidates: [c0("gone.md")], more: false, elsewhere: false }, 5, 1));
+    await r.tab.openResolved(linkOf("gone.md", { token: "gone.md", candidates: [], more: false, elsewhere: false }, 5, 1));
     assert.deepStrictEqual(r.log, [["detail", "/w", "gone.md"], ["clicked", "gone.md", { line: 5, col: 1 }]]);
   } finally { r.done(); }
+  // The hover found a file and the detail request came back empty (cut short, or the file went): the hover's hit opens, it is
+  // not replaced by nothing. The viewer says if the file is gone.
+  const cut = clickTab({ token: "gone.md", candidates: [], more: false, elsewhere: false });
+  try {
+    await cut.tab.openResolved(linkOf("gone.md", { token: "gone.md", candidates: [c0("gone.md", { path: "/w/.claude/worktrees/a/gone.md", worktree: "a" })], more: false, elsewhere: true }, 5, 1));
+    assert.deepStrictEqual(cut.log, [["detail", "/w", "gone.md"], ["openFile", "/w/.claude/worktrees/a/gone.md", { line: 5, col: 1, from: "a" }]]);
+  } finally { cut.done(); }
   // The base went away since the hover (no session cwd): nothing to ask, today's path.
   const nb = clickTab({ token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false });
   nb.tab.cwd = "";

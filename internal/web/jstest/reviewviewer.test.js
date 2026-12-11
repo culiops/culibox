@@ -342,7 +342,9 @@ test("a layout snapshot never stores a review tab (it would come back as a host 
   const i = layoutSrc.indexOf("function storedTab(t)");
   const body = layoutSrc.slice(i, layoutSrc.indexOf("\n}\n", i) + 2);
   const ctx = vm.createContext({ clampScroll: (v) => v || 0, savedScroll: () => 0 });
-  vm.runInContext(body + "\nthis.storedTab = storedTab;", ctx);
+  const j = layoutSrc.indexOf("function isPickPath(p)"); // storedTab drops a list-of-files tab through it
+  const pickFn = layoutSrc.slice(j, layoutSrc.indexOf("\n}\n", j) + 2);
+  vm.runInContext(pickFn + body + "\nthis.storedTab = storedTab;", ctx);
   assert.strictEqual(ctx.storedTab({ kind: "viewer", path: "src/a.go", review: Q }), null);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(ctx.storedTab({ kind: "viewer", path: "/a/b.go" }))), { path: "/a/b.go", scroll: 0 });
 });

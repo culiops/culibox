@@ -174,3 +174,23 @@ test("agoText: coarse relative time", () => {
   assert.equal(agoText(2000, 1000), "just now"); // clock skew
   assert.equal(agoText(0, 1000), "");              // unknown mtime
 });
+
+const VP = require("../static/viewerpath.js");
+test("vpPickPath: a path no file has, ending in the token", () => {
+  const p = VP.vpPickPath("/w/", "./docs/x.md");
+  assert.strictEqual(p, "pick:/w/docs/x.md");
+  assert.ok(VP.vpIsPickPath(p));
+  assert.ok(!VP.vpIsPickPath("/w/docs/x.md") && !VP.vpIsPickPath("") && !VP.vpIsPickPath(7) && !VP.vpIsPickPath(undefined));
+  assert.strictEqual(p.split("/").pop(), "x.md", "the tab reads as the token's last name");
+  assert.strictEqual(p.charAt(0) === "/", false, "never absolute: no tree, palette or opener makes such a path");
+});
+
+test("layout.js and docktabs.js recognise exactly the pick paths vpPickPath makes", () => {
+  const src = (f) => require("fs").readFileSync(require("path").join(__dirname, "../static", f), "utf8");
+  const vm = require("vm");
+  for (const [f, fn] of [["layout.js", "isPickPath"], ["docktabs.js", "dockIsPickPath"]]) {
+    const ctx = {}; // loaded on its own: no vpIsPickPath, no require
+    vm.runInNewContext(src(f) + "\nthis.f = " + fn + ";", ctx);
+    for (const p of [VP.vpPickPath("/w", "x.go"), VP.vpPickPath("/", "a/b"), "/w/x.go", "", "pick", undefined, 5]) assert.strictEqual(ctx.f(p), VP.vpIsPickPath(p), f + " on " + String(p));
+  }
+});

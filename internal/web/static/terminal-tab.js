@@ -730,8 +730,10 @@ class TerminalTab {
   // openResolved: a click on a name the server found (link = {token, result, line, col}, the second link provider's). The
   // server is asked again in detail mode first: it merges identical copies in other checkouts and lists the different
   // versions other checkouts hold of a file in the agent's own (spec §5.2 rule 6: computed on open, never on hover). A
-  // failed detail request uses the hover's answer. Then termResolvedOpen says what opens; a file gone since the hover goes
-  // through openClickedPath, today's not-found message.
+  // failed detail request uses the hover's answer, and so does one that comes back with no candidates while the hover had
+  // some (a request cut short answers with what it has, which may be nothing): the file is tried, and the viewer says if it
+  // is gone. Then termResolvedOpen says what opens; a name that now has no file at all goes through openClickedPath, today's
+  // not-found message.
   async openResolved(link) {
     const at = { line: link.line, col: link.col };
     const base = this.linkBase();
@@ -741,7 +743,8 @@ class TerminalTab {
       let d = null;
       try { d = await this.resolver.detail(base, link.token); } catch (_) { d = null; }
       if (this.closed) return; // the tab went while the server was asked: nothing opens for it
-      if (d && Array.isArray(d.candidates)) res = d;
+      const had = res && Array.isArray(res.candidates) ? res.candidates.length : 0;
+      if (d && Array.isArray(d.candidates) && (d.candidates.length || !had)) res = d;
     }
     const plan = termResolvedOpen(res, base, link.token, at);
     if (plan) openFile(plan.path, plan.opts);
@@ -1406,17 +1409,16 @@ function termAlt(tok, cwd, agentCwd) {
 // it was asked under, the token and the link's {line, col}. One candidate: that file, with `from` when it is in another
 // checkout (its worktree, "" for the main one) and `differ` when other checkouts hold a different version (each entry
 // gets the candidate's rel: the same repository-relative path, for the list's path column). Several: the list in the
-// viewer of <base>/<token> (pick; that path is a name, not a file, and is never read). None: null.
+// viewer on a path of its own (vpPickPath: not a file path, so no file's tab or tree row can be taken for it; pick; never read). None: null.
 function termResolvedOpen(res, base, token, at) {
   const cands = res && Array.isArray(res.candidates) ? res.candidates.filter((c) => c && typeof c.path === "string" && c.path) : [];
   // viewerpath.js is loaded after this file; the require is the node tests' path.
-  const vp = typeof vpCandOpts === "function" ? { vpCandOpts, vpCandWithRel } : require("./viewerpath.js");
+  const vp = typeof vpCandOpts === "function" ? { vpCandOpts, vpCandWithRel, vpPickPath } : require("./viewerpath.js");
   if (cands.length === 1) {
     return { path: cands[0].path, opts: Object.assign({ line: at.line, col: at.col }, vp.vpCandOpts(cands[0], !!res.elsewhere)) };
   }
   if (cands.length > 1) {
-    const path = base.replace(/\/+$/, "") + "/" + token.replace(/^\.\//, "");
-    return { path, opts: { line: at.line, col: at.col, pick: { token, items: cands.map(vp.vpCandWithRel), more: !!res.more, elsewhere: !!res.elsewhere } } };
+    return { path: vp.vpPickPath(base, token), opts: { line: at.line, col: at.col, pick: { token, items: cands.map(vp.vpCandWithRel), more: !!res.more, elsewhere: !!res.elsewhere } } };
   }
   return null;
 }

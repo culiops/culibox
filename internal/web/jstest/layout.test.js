@@ -451,3 +451,14 @@ test("serializeLayout writes no dock (#431): a dock is its parent session's stat
   const s = serializeLayout({ cells: [c], focused: c, maximized: null, cap: 4 });
   assert.deepStrictEqual(s.cells, [{ tabs: [{ id: "p" }], active: 0 }]);
 });
+
+test("a pick tab (a list of files for a name) is never stored, and a stored one is dropped at restore", () => {
+  const { vpPickPath } = require("../static/viewerpath.js");
+  const pick = vpPickPath("/w", "x.go");
+  const model = { cells: [{ tabs: [{ kind: "terminal", id: "a" }, { kind: "viewer", path: pick, scroll: 0 }, { kind: "viewer", path: "/w/x.go", scroll: 0 }], activeTab: null }], cap: 4, focused: null, maximized: null };
+  const out = serializeLayout(model);
+  assert.deepStrictEqual(out.cells[0].tabs, [{ id: "a" }, { path: "/w/x.go", scroll: 0 }]);
+  const plan = reconcileLayout(snap([{ tabs: [{ id: "a" }, { path: pick, scroll: 0 }], active: 1 }]), live("a"));
+  assert.deepStrictEqual(plan.cells[0].tabs, [{ id: "a" }]);
+  assert.strictEqual(plan.cells[0].active, 0);
+});
