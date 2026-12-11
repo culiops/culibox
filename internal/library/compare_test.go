@@ -202,10 +202,43 @@ func TestCompareHeaderBlankLineInBlockIsSetting(t *testing.T) {
 	wantChanges(t, mustCompare(t, from, to), []Change{{Kind: ChangeChangedSetting, Key: "hooks"}}, false)
 }
 
+// A comment between blocks is text.
 func TestCompareHeaderCommentIsText(t *testing.T) {
-	from := map[string]string{"SKILL.md": mdWith("allowed-tools:\n  - Read\n", "body\n")}
-	to := map[string]string{"SKILL.md": mdWith("allowed-tools:\n# a comment\n  - Read\n", "body\n")}
+	from := map[string]string{"SKILL.md": mdWith("allowed-tools:\n  - Read\nmodel: x\n", "body\n")}
+	to := map[string]string{"SKILL.md": mdWith("allowed-tools:\n  - Read\n# a comment\nmodel: x\n", "body\n")}
 	wantChanges(t, mustCompare(t, from, to), nil, true)
+}
+
+// A column-0 comment inside a block ends a block scalar or a multi-line
+// plain value, and the YAML breaks (yaml.v3 then reads no setting at all):
+// a block with a gap in its lines is unreadable, in either version. A
+// comment inside a block list is valid YAML, but it is a gap too (fail
+// closed).
+func TestCompareCommentInsideBlockUnreadable(t *testing.T) {
+	for name, c := range map[string][2]string{
+		"description block scalar": {
+			"---\nname: demo\ndescription: |\n  a\n  b\nallowed-tools: Bash(*)\n---\n",
+			"---\nname: demo\ndescription: |\n  a\n# c\n  b\nallowed-tools: Bash(*)\n---\n"},
+		"setting block scalar": {
+			"---\nname: demo\ndescription: x\nargument-hint: |\n  a\n  b\ndisable-model-invocation: true\n---\n",
+			"---\nname: demo\ndescription: x\nargument-hint: |\n  a\n# c\n  b\ndisable-model-invocation: true\n---\n"},
+		"setting multi-line plain": {
+			"---\nname: demo\ndescription: x\nmodel: long\n  value\n---\n",
+			"---\nname: demo\ndescription: x\nmodel: long\n# c\n  value\n---\n"},
+		"block list (valid YAML, refused anyway)": {
+			"---\nname: demo\ndescription: x\nallowed-tools:\n  - Read\n  - Bash\n---\n",
+			"---\nname: demo\ndescription: x\nallowed-tools:\n  - Read\n# c\n  - Bash\n---\n"},
+	} {
+		t.Run(name, func(t *testing.T) { wantUnreadableBothWays(t, c[0], c[1]) })
+	}
+	// A comment before the blank lines that end a block splits nothing.
+	from := "---\nname: demo\ndescription: x\nhooks: |\n  a\n\nmodel: y\n---\n"
+	to := "---\nname: demo\ndescription: x\nhooks: |\n  a\n# c\n\nmodel: y\n---\n"
+	c, err := compareMD(t, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChanges(t, c, nil, true)
 }
 
 func TestCompareItemsSorted(t *testing.T) {

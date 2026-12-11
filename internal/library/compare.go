@@ -256,7 +256,11 @@ func readSkillMD(inv Inventory, dir string) ([]byte, error) {
 //   - every header line is UTF-8 and YAML-printable, and a blank line holds
 //     no tab;
 //   - the name and the description are each in stableScalar's subset, with
-//     no anchor.
+//     no anchor;
+//   - no block has a gap: a column-0 comment between its lines ends a block
+//     scalar or a multi-line plain value and breaks the YAML (yaml.v3 then
+//     reads no setting). A comment inside a block list is valid YAML but is
+//     refused too (fail closed). Blank lines that end a block do not count.
 func comparableBlocks(md []byte) (map[string]headerBlock, error) {
 	lines, err := headerLines(md)
 	if err != nil {
@@ -276,9 +280,30 @@ func comparableBlocks(md []byte) (map[string]headerBlock, error) {
 		if (bl.key == "name" || bl.key == "description") && (!stableScalar(bl) || anchorRE.MatchString(bl.val)) {
 			return nil, errHeaderUnreadable
 		}
+		if blockHasGap(bl) {
+			return nil, errHeaderUnreadable
+		}
 		out[bl.key] = bl
 	}
 	return out, nil
+}
+
+// blockHasGap reports whether a line inside bl's span, up to its last
+// non-blank line, is not part of it (a column-0 comment).
+func blockHasGap(bl headerBlock) bool {
+	lines := strings.Split(bl.text, "\n")
+	last := 0
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			last = i
+		}
+	}
+	for i := 1; i <= last; i++ {
+		if bl.idx[i] != bl.idx[i-1]+1 {
+			return true
+		}
+	}
+	return false
 }
 
 // yamlPrintable reports whether s is UTF-8 holding only YAML's printable
