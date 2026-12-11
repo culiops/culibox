@@ -426,12 +426,17 @@ func presentBelow(top, cand string) bool {
 // asked once more with onMiss, which rebuilds it when it is older than 2 s, so a
 // file created since it was built is found. That second ask is skipped (and
 // trunc and skipped set) when less than a build's budget is left before
-// deadline, so a rebuild cannot carry the request past its cut. trunc: an index
-// used was cut, or the second ask was skipped.
+// deadline, so a rebuild cannot carry the request past its cut; a build that
+// still outlives the cut is not waited for (nameSnapshotBy), which sets trunc
+// and skipped too. trunc: an index used was cut, or the second ask was skipped.
 func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nameSnap, deadline time.Time) (cands []resolveCand, trunc, skipped bool) {
 	slash, match, lookup := indexLookup(t)
 	if *snap == nil {
-		*snap = s.nameSnapshot(cs.top, false)
+		*snap = s.nameSnapshotBy(cs.top, false, deadline)
+	}
+	// The build outlived the request: C0 was not searched, so step 4 may not answer in its place.
+	if (*snap).pending {
+		return nil, true, true
 	}
 	cands = s.confirmHits(p, cs, lookup(*snap, slash), match)
 	trunc = (*snap).truncated
@@ -441,7 +446,11 @@ func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nam
 		if time.Until(deadline) < preferIndexBudget {
 			return nil, true, true
 		}
-		if again := s.nameSnapshot(cs.top, true); again != *snap {
+		again := s.nameSnapshotBy(cs.top, true, deadline)
+		if again.pending {
+			return nil, true, true
+		}
+		if again != *snap {
 			*snap = again
 			cands = s.confirmHits(p, cs, lookup(again, slash), match)
 			trunc = trunc || again.truncated
@@ -489,7 +498,7 @@ func (s *Server) resolveElsewhere(p fsPolicy, cs checkoutSet, t string, deadline
 			trunc = true
 			continue
 		}
-		snap := s.nameSnapshot(o.dir, false)
+		snap := s.nameSnapshotBy(o.dir, false, deadline)
 		cands = append(cands, s.confirmHits(p, cs.in(o), lookup(snap, slash), match)...)
 		trunc = trunc || snap.truncated
 	}

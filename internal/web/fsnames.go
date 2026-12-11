@@ -1,6 +1,7 @@
 package web
 
 import (
+	"log"
 	"path"
 	"path/filepath"
 	"slices"
@@ -15,9 +16,12 @@ import (
 // the walker's skip list and its rule for linked worktrees nested below the root.
 //
 // Unlike fileIndex, a snapshot is never served stale while a rebuild runs in the
-// background: a cold root, and a root past its age, are built synchronously and
-// every concurrent caller waits for that one build. "The index is still being
-// built" must never read as "the file is not there".
+// background: a cold root, and a root past its age, are built before the caller
+// gets an answer, and every concurrent caller waits for that one build. "The
+// index is still being built" must never read as "the file is not there". A
+// caller with a deadline waits no longer than it (plus nameWaitGrace) and then
+// gets an empty snapshot marked truncated and pending, while the build carries on
+// and is kept for the next caller.
 const (
 	// maxNameIndexes bounds the cache. The resolver searches the agent's checkout
 	// and up to 8 others, so 9 indexes are live at once; 8 would rebuild one on
@@ -29,6 +33,11 @@ const (
 	// a file created seconds ago links on the next miss, and a page full of
 	// non-file words cannot start a walk more than once per this long.
 	nameIndexMissAge = 2 * time.Second
+	// nameWaitGrace is how long past its deadline a caller still waits for a build
+	// it joined: a build that ends just after the request's cut still answers it
+	// (the walk's own budget is 1 s, inside the 1.5 s cut), one stalled longer
+	// (a hung disk, a pathological folder) holds no request.
+	nameWaitGrace = 250 * time.Millisecond
 )
 
 // nameWalk is the walk a name index runs. A package variable so tests can count
@@ -43,7 +52,10 @@ type nameSnap struct {
 	byName map[string][]string
 	// truncated: the walk hit a cap or its budget, so the index may lack files.
 	truncated bool
-	built     time.Time
+	// pending: no index yet, the caller stopped waiting for the build at its
+	// deadline. Empty and truncated; never cached.
+	pending bool
+	built   time.Time
 }
 
 // byNameOf returns the paths whose file name is name. The result is a copy.
@@ -63,13 +75,18 @@ func (n *nameSnap) bySuffix(t string) []string {
 	return out
 }
 
-// nameEntry is one root's slot. build serializes that root's builds, so
-// concurrent callers wait on one walk instead of starting their own, and a
-// build of one root never holds up another.
+// nameEntry is one root's slot. At most one build of a root runs at a time
+// (building), so concurrent callers wait on one walk instead of starting their
+// own, and a build of one root never holds up another.
 type nameEntry struct {
-	build sync.Mutex // held for the whole of a walk
+	mu       sync.Mutex // guards snap and building: a warm read never waits on a build
+	snap     *nameSnap
+	building *nameBuild // the build in flight, nil when none
+}
 
-	mu   sync.Mutex // guards snap only: a warm read never waits on a build
+// nameBuild is one build in flight: snap is set before done is closed.
+type nameBuild struct {
+	done chan struct{}
 	snap *nameSnap
 }
 
@@ -77,12 +94,6 @@ func (e *nameEntry) get() *nameSnap {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.snap
-}
-
-func (e *nameEntry) set(sn *nameSnap) {
-	e.mu.Lock()
-	e.snap = sn
-	e.mu.Unlock()
 }
 
 // nameCache is an LRU of nameEntry by root. The zero value is ready to use.
@@ -162,7 +173,19 @@ func nameStale(sn *nameSnap, onMiss bool, now time.Time) bool {
 // An entry evicted while it builds can see a second, concurrent walk for the
 // same root start; accepted, as 16 slots are far more than the roughly 9 roots
 // live at once.
+//
+// It waits for a build as long as it takes; nameSnapshotBy is the same with a
+// deadline.
 func (s *Server) nameSnapshot(root string, onMiss bool) *nameSnap {
+	return s.nameSnapshotBy(root, onMiss, time.Time{})
+}
+
+// nameSnapshotBy is nameSnapshot for a caller that must answer by deadline
+// (zero: none). A build it starts or joins runs in its own goroutine; once
+// deadline plus nameWaitGrace has passed the caller stops waiting and gets an
+// empty snapshot marked truncated and pending, and the build, bounded by its own
+// budget, finishes for the next caller.
+func (s *Server) nameSnapshotBy(root string, onMiss bool, deadline time.Time) *nameSnap {
 	if e := s.nameIdx.peek(root); e != nil {
 		if sn := e.get(); !nameStale(sn, onMiss, s.nameClock()) {
 			return sn
@@ -173,18 +196,55 @@ func (s *Server) nameSnapshot(root string, onMiss bool) *nameSnap {
 		return &nameSnap{root: root, byName: map[string][]string{}}
 	}
 	e := s.nameIdx.entry(root)
-	if sn := e.get(); !nameStale(sn, onMiss, s.nameClock()) {
+	e.mu.Lock()
+	// A build that just finished may have made the index fresh.
+	if sn := e.snap; !nameStale(sn, onMiss, s.nameClock()) {
+		e.mu.Unlock()
 		return sn
 	}
-	e.build.Lock()
-	defer e.build.Unlock()
-	// Whoever held the lock may have just built it.
-	if sn := e.get(); !nameStale(sn, onMiss, s.nameClock()) {
-		return sn
+	b := e.building
+	if b == nil {
+		b = &nameBuild{done: make(chan struct{})}
+		e.building = b
+		go s.runNameBuild(e, b, root, relPrefix, noRelSkip)
 	}
-	sn := s.buildNames(root, relPrefix, noRelSkip)
-	e.set(sn)
-	return sn
+	e.mu.Unlock()
+	if deadline.IsZero() {
+		<-b.done
+		return b.snap
+	}
+	wait := time.NewTimer(time.Until(deadline) + nameWaitGrace)
+	defer wait.Stop()
+	select {
+	case <-b.done:
+		return b.snap
+	case <-wait.C:
+		return &nameSnap{root: root, byName: map[string][]string{}, truncated: true, pending: true}
+	}
+}
+
+// runNameBuild walks root for the build b of slot e, publishes the snapshot in
+// e and then wakes b's waiters. A walk that panics publishes nothing: its waiters
+// get an empty pending snapshot and the next caller builds again.
+func (s *Server) runNameBuild(e *nameEntry, b *nameBuild, root, relPrefix string, noRelSkip bool) {
+	var sn *nameSnap
+	defer func() {
+		if sn == nil {
+			if r := recover(); r != nil {
+				log.Printf("files: the name index of %s failed: %v", root, r)
+			}
+			sn = &nameSnap{root: root, byName: map[string][]string{}, truncated: true, pending: true}
+		}
+		e.mu.Lock()
+		if !sn.pending {
+			e.snap = sn
+		}
+		e.building = nil
+		e.mu.Unlock()
+		b.snap = sn
+		close(b.done)
+	}()
+	sn = s.buildNames(root, relPrefix, noRelSkip)
 }
 
 // nameRoot is the gate: whether root may be walked, and the walk's relPrefix

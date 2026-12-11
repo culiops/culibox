@@ -184,3 +184,62 @@ func slicesHas(s []string, v string) bool {
 	}
 	return false
 }
+
+// F3: a build that outlives the request's cut holds no request past it. Two requests arrive while the first build of
+// the checkout's index stalls for 3 s: both answer within the cut plus a little, empty and truncated.
+func TestSecSlowBuildHoldsRequests(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "d", "a.md"))
+	built := make(chan struct{})
+	var once sync.Once
+	old := nameWalk
+	nameWalk = func(b walkBounds) ([]indexEntry, bool, []indexEntry, bool) {
+		defer once.Do(func() { close(built) })
+		time.Sleep(3 * time.Second)
+		return walkTree(b)
+	}
+	t.Cleanup(func() { nameWalk = old })
+
+	type answer struct {
+		took time.Duration
+		out  resolveResp
+	}
+	answers := make(chan answer, 2)
+	for range 2 {
+		go func() {
+			start := time.Now()
+			_, out := resolvePost(t, s, resolveBody{Base: repo, Tokens: []string{"a.md"}})
+			answers <- answer{time.Since(start), out}
+		}()
+	}
+	for range 2 {
+		a := <-answers
+		if a.took > resolveBudget+500*time.Millisecond {
+			t.Errorf("a request waited %v on a stalled build (the cut is %v)", a.took, resolveBudget)
+		}
+		if !a.out.Truncated || len(a.out.Results) != 1 || len(a.out.Results[0].Candidates) != 0 {
+			t.Errorf("want an empty, truncated answer: %+v", a.out)
+		}
+	}
+	<-built
+}
+
+// F3: a folder read stops at the first full chunk past the deadline, so one huge folder cannot carry a walk past its
+// budget: none of its entries is visited.
+func TestWalkHugeFolderStopsBetweenChunks(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3*256; i++ {
+		mustWrite(t, filepath.Join(root, "d", fmt.Sprintf("f%04d.md", i)))
+	}
+	b := nameBounds(root)
+	b.budget = -time.Second // already past when the walk starts
+	files, trunc, _, _ := walkTree(b)
+	if !trunc || len(files) != 0 {
+		t.Fatalf("truncated %v, %d files visited: the read of d ran past the deadline", trunc, len(files))
+	}
+}
