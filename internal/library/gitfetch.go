@@ -237,7 +237,7 @@ func fetchFlags(proxy string) []string {
 	}
 }
 
-// fetchRun is one Skills call.
+// fetchRun is one fetch (a Skills, Refs or Version call), made by begin.
 type fetchRun struct {
 	g     clone.StreamGit
 	env   []string
@@ -245,6 +245,10 @@ type fetchRun struct {
 	url   string
 	lim   Limits
 	repo  string // the fetch's own bare repository; every call runs in it
+
+	tmpRoot   string   // TmpRoot, absolute
+	tr        *os.Root // a Root on tmpRoot, open until end
+	stopProxy func() error
 }
 
 func (r *fetchRun) args(args []string) []string {
@@ -259,18 +263,22 @@ func (r *fetchRun) stream(ctx context.Context, w io.Writer, args ...string) erro
 	return r.g.Stream(ctx, r.repo, r.env, nil, w, r.args(args)...)
 }
 
-// Skills fetches the repository a names, at the ref it names (or its highest
-// release tag, or its default branch), and stages every skill found below
-// a's folder in Found.Dir. A refusal (no skill, too large, unsafe content) is
-// a *Refusal and leaves nothing behind; any other failure is a plain error and
-// leaves nothing behind either.
-func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error) {
+// begin starts one fetch of the repository a names: it refuses a host without
+// git (ErrFetchOff) and a git it cannot run in its own process group, makes
+// the fetch's own repository under TmpRoot, starts the one-host CONNECT proxy
+// git reaches the network through (at most lim.FetchBytes), and runs init
+// --bare in it. ctx must already carry the run's time bound (the caller
+// applies lim.FetchTime first): the proxy ends with ctx at the latest. end
+// stops the proxy and returns its error (egress.ErrTooLarge stands for the
+// too_large refusal), then removes the repository; calling it again does
+// nothing more. On an error, begin leaves nothing behind.
+func (f Fetcher) begin(ctx context.Context, a Address, lim Limits) (r *fetchRun, end func() error, err error) {
 	if f.Git == nil || f.TmpRoot == "" {
-		return Found{}, ErrFetchOff
+		return nil, nil, ErrFetchOff
 	}
 	sg, ok := f.Git.(clone.StreamGit)
 	if !ok {
-		return Found{}, errors.New("library: the fetch needs a git that can stream")
+		return nil, nil, errors.New("library: the fetch needs a git that can stream")
 	}
 	switch g := f.Git.(type) {
 	case clone.ExecGit:
@@ -285,39 +293,37 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 		// without the process group, and a crafted pack's index-pack could
 		// outlive the fetch.
 		if !f.testAnyGit {
-			return Found{}, errNotGroupGit
+			return nil, nil, errNotGroupGit
 		}
 	}
 	if f.TmpRoot == "" || a.Host == "" {
-		return Found{}, errors.New("library: the fetch needs a temp folder and a host")
+		return nil, nil, errors.New("library: the fetch needs a temp folder and a host")
 	}
-	lim := f.Limits.withDefaults()
-	ctx, cancel := context.WithTimeout(ctx, lim.FetchTime)
-	defer cancel()
 
 	tmpRoot, err := filepath.Abs(f.TmpRoot)
 	if err != nil {
-		return Found{}, err
+		return nil, nil, err
 	}
 	if err := os.MkdirAll(tmpRoot, 0o700); err != nil {
-		return Found{}, err
+		return nil, nil, err
 	}
 	tr, err := os.OpenRoot(tmpRoot)
 	if err != nil {
-		return Found{}, err
+		return nil, nil, err
 	}
-	defer tr.Close()
 	repo, err := os.MkdirTemp(tmpRoot, "fetch-")
 	if err != nil {
-		return Found{}, err
+		tr.Close()
+		return nil, nil, err
 	}
-	defer removeTemp(tr, repo)
 
 	// The one-host CONNECT proxy git reaches the network through. It ends as
 	// soon as the network part is over, and with ctx at the latest.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return Found{}, err
+		removeTemp(tr, repo)
+		tr.Close()
+		return nil, nil, err
 	}
 	pctx, pcancel := context.WithCancel(ctx)
 	perr := make(chan error, 1)
@@ -332,10 +338,19 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 		}
 		return proxyErr
 	}
-	defer stopProxy()
+	ended := false
+	end = func() error {
+		err := stopProxy()
+		if !ended {
+			ended = true
+			removeTemp(tr, repo)
+			tr.Close()
+		}
+		return err
+	}
 
-	r := &fetchRun{g: sg, env: f.fetchEnv(), flags: fetchFlags("http://" + ln.Addr().String()),
-		url: GitURL(a), lim: lim, repo: repo}
+	r = &fetchRun{g: sg, env: f.fetchEnv(), flags: fetchFlags("http://" + ln.Addr().String()),
+		url: GitURL(a), lim: lim, repo: repo, tmpRoot: tmpRoot, tr: tr, stopProxy: stopProxy}
 	if f.testURL != nil {
 		r.url = f.testURL(a)
 	}
@@ -343,8 +358,28 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 	// runs inside it and never reads a repository the daemon's working folder
 	// may be in (its url.*.insteadOf and http.<url>.* would apply; measured).
 	if _, err := r.run(ctx, "init", "--bare", "-q", repo); err != nil {
+		end()
+		return nil, nil, err
+	}
+	return r, end, nil
+}
+
+// Skills fetches the repository a names, at the ref it names (or its highest
+// release tag, or its default branch), and stages every skill found below
+// a's folder in Found.Dir. A refusal (no skill, too large, unsafe content) is
+// a *Refusal and leaves nothing behind; any other failure is a plain error and
+// leaves nothing behind either.
+func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error) {
+	lim := f.Limits.withDefaults()
+	ctx, cancel := context.WithTimeout(ctx, lim.FetchTime)
+	defer cancel()
+	r, end, err := f.begin(ctx, a, lim)
+	if err != nil {
 		return Found{}, err
 	}
+	defer end()
+	stopProxy := r.stopProxy
+
 	p, err := r.pickRef(ctx, a)
 	if err != nil {
 		return Found{}, netErr(err, stopProxy, lim)
@@ -377,13 +412,13 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 		return Found{}, err
 	}
 
-	dir, err := os.MkdirTemp(tmpRoot, "found-")
+	dir, err := os.MkdirTemp(r.tmpRoot, "found-")
 	if err != nil {
 		return Found{}, err
 	}
 	defer func() {
 		if err != nil {
-			removeTemp(tr, dir)
+			removeTemp(r.tr, dir)
 		}
 	}()
 	if err := r.stage(ctx, dir, skills); err != nil {
@@ -512,23 +547,41 @@ func browseRef(rem string, heads, tags []remoteRef) (refPick, error) {
 
 type remoteRef struct{ name, sha string }
 
-// lsRemote runs one ls-remote, at most ListTime long and its output capped,
-// and returns the refs it printed (only well-formed ones) and the target of a
-// HEAD symref.
+// lsRemote runs one ls-remote (listRemote) and returns the refs it printed
+// (only well-formed ones) and the target of a HEAD symref.
 func (r *fetchRun) lsRemote(ctx context.Context, opts []string, patterns ...string) ([]remoteRef, string, error) {
+	out, err := r.listRemote(ctx, opts, patterns...)
+	if err != nil {
+		return nil, "", err
+	}
+	refs, symref := parseRemote(out)
+	return refs, symref, nil
+}
+
+// listRemote runs one ls-remote, at most ListTime long, and returns what it
+// printed, at most listMaxBytes and listMaxLines; past either cap it is the
+// too_large refusal.
+func (r *fetchRun) listRemote(ctx context.Context, opts []string, patterns ...string) (string, error) {
 	lctx, cancel := context.WithTimeout(ctx, r.lim.ListTime)
 	defer cancel()
 	args := append(append(append([]string{"ls-remote"}, opts...), "--", r.url), patterns...)
 	out := &capWriter{max: listMaxBytes, maxLines: listMaxLines}
 	if err := r.stream(lctx, out, args...); err != nil {
 		if errors.Is(err, errOverCap) {
-			return nil, "", refuseTooLarge(r.lim.AddSkills*r.lim.SkillFiles, r.lim.FetchBytes)
+			return "", refuseTooLarge(r.lim.AddSkills*r.lim.SkillFiles, r.lim.FetchBytes)
 		}
-		return nil, "", fmt.Errorf("library: listing the repository: %w", err)
+		return "", fmt.Errorf("library: listing the repository: %w", err)
 	}
+	return out.buf.String(), nil
+}
+
+// parseRemote reads an ls-remote listing: the well-formed refs (HEAD, a
+// branch or a tag; never a peeled ^{} line, which validRef refuses) and the
+// target of a HEAD symref.
+func parseRemote(out string) ([]remoteRef, string) {
 	var refs []remoteRef
 	var symref string
-	for _, line := range strings.Split(out.buf.String(), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		if rest, ok := strings.CutPrefix(line, "ref: "); ok {
 			if target, name, _ := strings.Cut(rest, "\t"); name == "HEAD" && validRef(target, "refs/heads/") {
 				symref = target
@@ -543,7 +596,7 @@ func (r *fetchRun) lsRemote(ctx context.Context, opts []string, patterns ...stri
 			refs = append(refs, remoteRef{name: name, sha: sha})
 		}
 	}
-	return refs, symref, nil
+	return refs, symref
 }
 
 // validRef reports a full ref name under prefix that git would accept and
