@@ -38,7 +38,14 @@ const (
 	// (the walk's own budget is 1 s, inside the 1.5 s cut), one stalled longer
 	// (a hung disk, a pathological folder) holds no request.
 	nameWaitGrace = 250 * time.Millisecond
+	// maxNameIndexBytes caps the path text one build holds (walkBounds.maxBytes):
+	// a checkout of ordinary names holds about 1 MB at 20,000 files.
+	maxNameIndexBytes = 16 << 20
 )
+
+// nameCacheBytes bounds the path text all cached name indexes hold together: past it the least recently used are
+// dropped. A variable so a test can lower it.
+var nameCacheBytes = 64 << 20
 
 // nameWalk is the walk a name index runs. A package variable so tests can count
 // builds, slow them down and lower their bounds.
@@ -56,6 +63,8 @@ type nameSnap struct {
 	// deadline. Empty and truncated; never cached.
 	pending bool
 	built   time.Time
+	// bytes is the path text the index holds, counted against nameCacheBytes.
+	bytes int
 }
 
 // byNameOf returns the paths whose file name is name. The result is a copy.
@@ -143,6 +152,34 @@ func (c *nameCache) entry(root string) *nameEntry {
 	return e
 }
 
+// trim drops the least recently used indexes other than keep's while the path
+// text of every cached index together is over nameCacheBytes. A dropped slot
+// still building finishes for the callers already waiting on it.
+func (c *nameCache) trim(keep string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held := func(root string) int {
+		if sn := c.entries[root].get(); sn != nil {
+			return sn.bytes
+		}
+		return 0
+	}
+	total := 0
+	for _, r := range c.order {
+		total += held(r)
+	}
+	for i := 0; total > nameCacheBytes && i < len(c.order); {
+		r := c.order[i]
+		if r == keep {
+			i++
+			continue
+		}
+		total -= held(r)
+		delete(c.entries, r)
+		c.order = slices.Delete(c.order, i, i+1)
+	}
+}
+
 func (s *Server) nameClock() time.Time {
 	if s.now != nil {
 		return s.now()
@@ -191,7 +228,7 @@ func (s *Server) nameSnapshotBy(root string, onMiss bool, deadline time.Time) *n
 			return sn
 		}
 	}
-	relPrefix, noRelSkip, ok := s.nameRoot(root)
+	nr, ok := s.nameRoot(root)
 	if !ok {
 		return &nameSnap{root: root, byName: map[string][]string{}}
 	}
@@ -206,7 +243,7 @@ func (s *Server) nameSnapshotBy(root string, onMiss bool, deadline time.Time) *n
 	if b == nil {
 		b = &nameBuild{done: make(chan struct{})}
 		e.building = b
-		go s.runNameBuild(e, b, root, relPrefix, noRelSkip)
+		go s.runNameBuild(e, b, root, nr)
 	}
 	e.mu.Unlock()
 	if deadline.IsZero() {
@@ -226,7 +263,7 @@ func (s *Server) nameSnapshotBy(root string, onMiss bool, deadline time.Time) *n
 // runNameBuild walks root for the build b of slot e, publishes the snapshot in
 // e and then wakes b's waiters. A walk that panics publishes nothing: its waiters
 // get an empty pending snapshot and the next caller builds again.
-func (s *Server) runNameBuild(e *nameEntry, b *nameBuild, root, relPrefix string, noRelSkip bool) {
+func (s *Server) runNameBuild(e *nameEntry, b *nameBuild, root string, nr nameRootWalk) {
 	var sn *nameSnap
 	defer func() {
 		if sn == nil {
@@ -241,42 +278,80 @@ func (s *Server) runNameBuild(e *nameEntry, b *nameBuild, root, relPrefix string
 		}
 		e.building = nil
 		e.mu.Unlock()
+		if !sn.pending {
+			s.nameIdx.trim(root)
+		}
 		b.snap = sn
 		close(b.done)
 	}()
-	sn = s.buildNames(root, relPrefix, noRelSkip)
+	sn = s.buildNames(root, nr)
+}
+
+// nameRootWalk is what the gate decides about a root's walk.
+type nameRootWalk struct {
+	relPrefix string
+	noRelSkip bool
+	// skip is the folders below root the walk never enters (nameSkipTrees).
+	skip map[string]bool
 }
 
 // nameRoot is the gate: whether root may be walked, and the walk's relPrefix
 // and noRelSkip, set as preferIndexIn's callers set them so the $HOME skip list
-// applies to a folder under home and never under an added root. Pure: it reads
-// the policy and the path, never the cache.
-func (s *Server) nameRoot(root string) (relPrefix string, noRelSkip, ok bool) {
+// applies to a folder under home and never under an added root, plus the
+// folders it skips. A root in a denied tree is refused. Pure: it reads the
+// policy and the path, never the cache.
+func (s *Server) nameRoot(root string) (nameRootWalk, bool) {
 	pol, err := s.fsPolicy()
 	if err != nil {
-		return "", false, false
+		return nameRootWalk{}, false
 	}
 	proot, in := pol.rootOf(root)
-	if !in {
-		return "", false, false
+	if !in || underAny(pol.deniedPaths, root) {
+		return nameRootWalk{}, false
 	}
 	rel, err := filepath.Rel(proot, root)
 	if err != nil {
-		return "", false, false
+		return nameRootWalk{}, false
 	}
 	underHome := proot == pol.roots[0]
 	if walkRootRefused(rel, underHome) {
-		return "", false, false
+		return nameRootWalk{}, false
 	}
+	nr := nameRootWalk{noRelSkip: !underHome, skip: nameSkipTrees(pol, root)}
 	if rel != "." {
-		relPrefix = filepath.ToSlash(rel)
+		nr.relPrefix = filepath.ToSlash(rel)
 	}
-	return relPrefix, !underHome, true
+	return nr, true
+}
+
+// nameSkipTrees is the folders strictly below root a name index never lists,
+// judged by their text as refusedByPath judges a hit: every denied tree, and,
+// when root is not itself in a boxed workspace (the index then serves host
+// requests, which never see one), every boxed workspace. Files the caller may
+// not see then neither fill the index's caps nor mark it truncated. nil: none.
+func nameSkipTrees(pol fsPolicy, root string) map[string]bool {
+	var skip map[string]bool
+	add := func(dirs []string) {
+		prefix := root + string(filepath.Separator)
+		for _, d := range dirs {
+			if strings.HasPrefix(d, prefix) {
+				if skip == nil {
+					skip = map[string]bool{}
+				}
+				skip[d] = true
+			}
+		}
+	}
+	add(pol.deniedPaths)
+	if !underAny(pol.containedPaths, root) {
+		add(pol.containedPaths)
+	}
+	return skip
 }
 
 // buildNames walks root. built is the time the walk STARTED, so a file created
 // while it ran counts as newer than the snapshot and a miss can pick it up.
-func (s *Server) buildNames(root, relPrefix string, noRelSkip bool) *nameSnap {
+func (s *Server) buildNames(root string, nr nameRootWalk) *nameSnap {
 	started := s.nameClock()
 	b := walkBounds{
 		root:       root,
@@ -285,8 +360,10 @@ func (s *Server) buildNames(root, relPrefix string, noRelSkip bool) *nameSnap {
 		maxDepth:   maxIndexDepth,
 		budget:     preferIndexBudget,
 		// maxDirs and maxPerRootDirs stay 0: this walk records no folders.
-		relPrefix: relPrefix,
-		noRelSkip: noRelSkip,
+		relPrefix: nr.relPrefix,
+		noRelSkip: nr.noRelSkip,
+		maxBytes:  maxNameIndexBytes,
+		skipTrees: nr.skip,
 		// root is resolved and was judged by its path: a link swapped in above it since is not followed.
 		linkFree: true,
 	}
@@ -296,15 +373,17 @@ func (s *Server) buildNames(root, relPrefix string, noRelSkip bool) *nameSnap {
 	}
 	files, trunc, _, _ := nameWalk(b)
 	byName := make(map[string][]string, len(files))
+	held := 0
 	for _, f := range files {
 		// rel is in the OS spelling; baseStart is a byte offset that ToSlash
 		// does not move.
 		rel := filepath.ToSlash(f.rel)
 		name := rel[f.baseStart:]
 		byName[name] = append(byName[name], rel)
+		held += len(rel)
 	}
 	for _, paths := range byName {
 		slices.Sort(paths)
 	}
-	return &nameSnap{root: root, byName: byName, truncated: trunc, built: started}
+	return &nameSnap{root: root, byName: byName, truncated: trunc, built: started, bytes: held}
 }

@@ -243,3 +243,137 @@ func TestWalkHugeFolderStopsBetweenChunks(t *testing.T) {
 		t.Fatalf("truncated %v, %d files visited: the read of d ran past the deadline", trunc, len(files))
 	}
 }
+
+// F4: files the caller may not see do not count toward the index's caps. A host checkout holding a denied folder and
+// a boxed workspace, both sorting ahead of the visible files, with a cap the hidden files alone would fill: the index
+// is not truncated, finds every visible file and none of the hidden ones, and the resolver says nothing was cut.
+func TestSecHiddenFilesFillIndexCap(t *testing.T) {
+	s, h, _ := boxedServer(t)
+	proj := filepath.Join(h, "proj")
+	mainRepo(t, proj)
+	denied, box := filepath.Join(proj, "a-denied"), filepath.Join(proj, "b-box")
+	for i := 0; i < 10; i++ {
+		mustWrite(t, filepath.Join(denied, fmt.Sprintf("h%d.md", i)))
+		mustWrite(t, filepath.Join(box, fmt.Sprintf("h%d.md", i)))
+	}
+	for i := 0; i < 3; i++ {
+		mustWrite(t, filepath.Join(proj, "z", fmt.Sprintf("v%d.md", i)))
+	}
+	mustWrite(t, filepath.Join(box, "a", "inbox.md"))
+	s.BoxTrees = func() BoxTrees {
+		return BoxTrees{Denied: []string{filepath.Join(h, "data"), denied}, Contained: []string{filepath.Join(h, "ws"), box}}
+	}
+	countNameWalks(t, func(b *walkBounds) { b.maxPaths = 5 })
+
+	snap := s.nameSnapshot(proj, false)
+	if snap.truncated {
+		t.Errorf("hidden files made the index truncated: %v", snap.byName)
+	}
+	for i := 0; i < 3; i++ {
+		if got := snap.byNameOf(fmt.Sprintf("v%d.md", i)); len(got) != 1 {
+			t.Errorf("v%d.md lost: %v", i, snap.byName)
+		}
+	}
+	if got := snap.byNameOf("h0.md"); len(got) != 0 {
+		t.Errorf("hidden files indexed: %v", got)
+	}
+	_, out := resolvePost(t, s, resolveBody{Base: proj, Tokens: []string{"nope.md"}})
+	if out.Truncated {
+		t.Errorf("the resolver says the index was cut: %+v", out)
+	}
+	// An index rooted in the boxed workspace (a boxed request's own checkout) still lists the workspace.
+	if got := s.nameSnapshot(box, false).byNameOf("inbox.md"); len(got) != 1 {
+		t.Errorf("an index rooted in the boxed workspace lost its files: %v", got)
+	}
+	// An index is never rooted in a denied tree.
+	if got := s.nameSnapshot(denied, false); len(got.byName) != 0 {
+		t.Errorf("an index rooted in a denied tree: %v", got.byName)
+	}
+}
+
+// retainedBytes is the path text a name index holds.
+func retainedBytes(sn *nameSnap) int {
+	n := 0
+	for _, paths := range sn.byName {
+		for _, p := range paths {
+			n += len(p)
+		}
+	}
+	return n
+}
+
+// F5: an index of long, deep names is bounded by bytes, not only by its file count: the path text it holds stays
+// under the per-index budget, and the index says it was cut.
+func TestSecNameIndexBytesBounded(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	proj := filepath.Join(h, "proj")
+	mainRepo(t, proj)
+	// 10 folders of 250-byte names, and 6,500 files of 250-byte names in the deepest: about 2.8 KB a path, 18 MB in all.
+	deep := proj
+	for i := 0; i < 10; i++ {
+		deep = filepath.Join(deep, fmt.Sprintf("D%d", i)+strings.Repeat("x", 248))
+	}
+	mustMkdirAll(t, deep)
+	for i := 0; i < 6500; i++ {
+		f, err := os.Create(filepath.Join(deep, fmt.Sprintf("F%04d", i)+strings.Repeat("y", 246)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	snap := s.nameSnapshot(proj, false)
+	if got := retainedBytes(snap); got > 16<<20 {
+		t.Errorf("the index holds %d bytes of path text, over 16 MiB", got)
+	}
+	if !snap.truncated {
+		t.Error("an index cut by its byte budget must say so")
+	}
+	// A checkout of ordinary names is not cut.
+	small := filepath.Join(h, "small")
+	mainRepo(t, small)
+	mustWrite(t, filepath.Join(small, "a", "b.md"))
+	if sn := s.nameSnapshot(small, false); sn.truncated || len(sn.byNameOf("b.md")) != 1 {
+		t.Errorf("a small checkout: %+v", sn)
+	}
+}
+
+// F5: the indexes kept together stay under the cache's byte budget: past it the least recently used are dropped (and
+// built again on their next use), never the one just built.
+func TestSecNameCacheBytesBounded(t *testing.T) {
+	s, h, _ := newNameTestServer(t)
+	old := nameCacheBytes
+	nameCacheBytes = 3 * 10 * 200 // three of the roots below
+	t.Cleanup(func() { nameCacheBytes = old })
+	builds := countNameWalks(t, nil)
+	var roots []string
+	for i := 0; i < 5; i++ {
+		r := filepath.Join(h, fmt.Sprintf("r%d", i))
+		mainRepo(t, r)
+		for j := 0; j < 10; j++ {
+			mustWrite(t, filepath.Join(r, fmt.Sprintf("%02d", j)+strings.Repeat("n", 198)))
+		}
+		roots = append(roots, r)
+		s.nameSnapshot(r, false)
+		total := 0
+		s.nameIdx.mu.Lock()
+		for _, e := range s.nameIdx.entries {
+			if sn := e.get(); sn != nil {
+				total += retainedBytes(sn)
+			}
+		}
+		s.nameIdx.mu.Unlock()
+		if total > nameCacheBytes {
+			t.Fatalf("after %d indexes the cache holds %d bytes, over its budget of %d", i+1, total, nameCacheBytes)
+		}
+	}
+	// The newest is kept; the oldest was dropped and is built again.
+	n := builds.Load()
+	s.nameSnapshot(roots[4], false)
+	if builds.Load() != n {
+		t.Fatal("the index just built was dropped")
+	}
+	s.nameSnapshot(roots[0], false)
+	if builds.Load() != n+1 {
+		t.Fatal("the least recently used index was kept past the budget")
+	}
+}

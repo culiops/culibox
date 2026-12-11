@@ -511,7 +511,7 @@ func (s *Server) nameWouldBuild(root string) bool {
 	if e := s.nameIdx.peek(root); e != nil && !nameStale(e.get(), false, s.nameClock()) {
 		return false
 	}
-	_, _, ok := s.nameRoot(root)
+	_, ok := s.nameRoot(root)
 	return ok
 }
 

@@ -368,6 +368,11 @@ type walkBounds struct {
 	budget         time.Duration
 	relPrefix      string
 	noRelSkip      bool
+	// maxBytes > 0 caps the path text the file set holds (each path counted as
+	// given and lowercased): long, deep names cannot make one index huge.
+	maxBytes int
+	// skipTrees are absolute folders below root the walk never enters (nil: none).
+	skipTrees map[string]bool
 	// linkFree: root has no link anywhere on it (a name index root, judged by its path), and the walk opens it one
 	// component at a time so a link swapped in above it is refused. Otherwise only root itself must not be a link.
 	linkFree bool
@@ -409,8 +414,8 @@ type walkBounds struct {
 //     ONE top-level. Site 4's condition is a precondition of this one, so by
 //     the time it fires filesTrunc is already set: the prune flags both too,
 //     but only for the subtree it skips, not for the walk.
-//  6. walk, file branch — the global file cap (len(files) >= maxPaths) →
-//     filesTrunc. Recording stops; traversal continues, so the directory set
+//  6. walk, file branch — the global file cap (len(files) >= maxPaths, or
+//     the path text recorded reaching maxBytes when that is set) → filesTrunc. Recording stops; traversal continues, so the directory set
 //     is unaffected.
 //  7. walk, file branch — this top-level's per-root file cap → filesTrunc.
 //     Same: recording stops, traversal does not.
@@ -438,6 +443,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 	perRoot := make(map[string]int)
 	perRootDirs := make(map[string]int)
 	seenDirs := make(map[string]bool)
+	pathBytes := 0 // the path text files holds: each rel and its lowercased copy
 
 	// emit records one directory (slash-separated, relative to root) and owns
 	// every bound applied to a candidate that REACHES it. Candidates are also
@@ -527,7 +533,10 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		}
 
 		if d.IsDir() {
-			if skipDirs[d.Name()] || (!b.noRelSkip && skipRelPaths[path.Join(b.relPrefix, slash)]) || len(parts) >= b.maxDepth {
+			// skipTrees: folders the caller may not see (a name index skips the denied
+			// and boxed trees below its root), never listed, so their files cannot
+			// fill a cap or set a truncation flag.
+			if skipDirs[d.Name()] || (!b.noRelSkip && skipRelPaths[path.Join(b.relPrefix, slash)]) || len(parts) >= b.maxDepth || b.skipTrees[p] {
 				return fs.SkipDir
 			}
 			// A linked worktree below the walk root is a second copy of its
@@ -602,7 +611,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
-		if len(files) >= b.maxPaths {
+		if len(files) >= b.maxPaths || (b.maxBytes > 0 && pathBytes >= b.maxBytes) {
 			// A full file index stops RECORDING FILES; it does not end the walk.
 			// This branch used to return filepath.SkipAll, which ends the WalkDir
 			// call outright and took the DIRECTORY walk down with it — so it also
@@ -623,10 +632,10 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 			// which is precisely how the sentence that used to sit here went
 			// stale.
 			//
-			// The test is self-latching: files never shrinks, so once it reaches
-			// maxPaths this branch returns for every later file. A separate
-			// "filesFull" flag would be a second source of truth for the same
-			// fact.
+			// The test is self-latching: files and pathBytes never shrink, so once
+			// either reaches its cap this branch returns for every later file. A
+			// separate "filesFull" flag would be a second source of truth for the
+			// same fact. The byte cap may be passed by the one path that crosses it.
 			filesTrunc = true // [trunc-writer] site 6 — global file cap
 			return nil
 		}
@@ -637,6 +646,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		perRoot[top]++
 		lower := strings.ToLower(slash)
 		files = append(files, indexEntry{rel: rel, lower: lower, baseStart: baseStartOf(lower)})
+		pathBytes += len(rel) + len(lower)
 		return nil
 	})
 	// walkHandles checks the clock every 512 entries and between the chunks of a folder read.
