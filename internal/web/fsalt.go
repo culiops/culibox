@@ -10,8 +10,12 @@ import (
 	"github.com/culiops/culibox/internal/gitrepo"
 )
 
-// maxAltWorktrees bounds the directory entries scanned for linked worktrees.
-const maxAltWorktrees = 64
+// maxAltRegistry bounds the registry entries read for linked worktrees, and keepAltWorktrees how many of them are
+// searched: the most recently active, so a cut drops the oldest checkouts rather than arbitrary ones.
+const (
+	maxAltRegistry   = 1024
+	keepAltWorktrees = 256
+)
 
 type altCandidate struct {
 	Path     string `json:"path"`
@@ -22,7 +26,7 @@ type altCandidate struct {
 // handleFsAlternates serves GET /api/fs/alternates?base=<abs dir>&rel=<relative>:
 // where rel (a path an agent printed relative to base) exists in the OTHER
 // checkouts of base's repository: the main checkout and every live linked
-// worktree git has registered (gitrepo.Worktrees), newest first. A path printed in one
+// worktree git has registered (gitrepo.WorktreesByActivity), newest first. A path printed in one
 // checkout is clicked in another (a subagent works in a worktree and prints
 // paths relative to the main checkout, or the agent moves between them), joins
 // onto the wrong tree and finds nothing. The main checkout's candidate has
@@ -90,8 +94,8 @@ func (s *Server) altCandidates(base, rel string) ([]altCandidate, bool) {
 	// worktrees. The checkout base lies in is never offered.
 	type checkout struct{ dir, name string }
 	cks := []checkout{{root, ""}}
-	for _, wt := range gitrepo.Worktrees(repo.Common, maxAltWorktrees, func(dir string) bool { return p.servesByPath(req, dir) }) {
-		cks = append(cks, checkout{wt, filepath.Base(wt)})
+	for _, wt := range gitrepo.WorktreesByActivity(repo.Common, maxAltRegistry, keepAltWorktrees, func(dir string) bool { return p.servesByPath(req, dir) }) {
+		cks = append(cks, checkout{wt.Dir, filepath.Base(wt.Dir)})
 	}
 	out := []altCandidate{}
 	for _, ck := range cks {
@@ -146,7 +150,7 @@ func (p fsPolicy) altFile(req fsTarget, cand string) (int64, bool) {
 
 // servesByPath reports, from the path's text alone (no filesystem access), whether dir could be served in req's own tree:
 // inside req's boxed root for a boxed request, else inside a served root or a scratch root, by whole components. It is
-// the gate a path read from a file the repository's owner writes passes before anything stats it (gitrepo.Worktrees); a
+// the gate a path read from a file the repository's owner writes passes before anything stats it (gitrepo.WorktreesByActivity); a
 // true is not a verdict, inGitTree still walks the path afterwards.
 func (p fsPolicy) servesByPath(req fsTarget, dir string) bool {
 	if !filepath.IsAbs(dir) {
