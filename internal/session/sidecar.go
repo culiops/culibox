@@ -106,6 +106,9 @@ type sessionMeta struct {
 	// does. The spawn-time pair above stays: it is in the binding hash.
 	EgressLive  *egressLiveMeta `json:"egress_live,omitempty"`
 	BrokerNonce string          `json:"aws_nonce,omitempty"`
+	// Library is Session.Library, the grants of the Library entries that need
+	// a token and loaded. Records from before lack it and read as none.
+	Library []config.LibraryGrant `json:"library_remote,omitempty"`
 	// EgressNonce is the spawn's egress-token nonce (any boxed session with
 	// egress). Records from before A1 lack it; restore backfills BrokerNonce.
 	EgressNonce string `json:"egress_nonce,omitempty"`

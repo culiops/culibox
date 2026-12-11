@@ -346,6 +346,11 @@ func (f *fakeBrokerHooks) BoxFor(bs config.Bindings, base map[string]awsprobe.Re
 	return []box.Mount{{Host: "/state/broker/binding-x", Box: "/opt/agentbox"}}, env, nil
 }
 
+// BrokerEnv is BoxFor's broker address, without a binding's parts.
+func (f *fakeBrokerHooks) BrokerEnv() []string {
+	return []string{"AGENTBOX_BROKER=unix:///opt/agentbox-sock/broker.sock"}
+}
+
 func (f *fakeBrokerHooks) AcquireBox(name string) ([]box.Mount, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

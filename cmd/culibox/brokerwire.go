@@ -88,11 +88,13 @@ func definedTokens(ts *tokenSet) func([]config.StaticToken) []config.StaticToken
 // carries the AWS connections it was spawned with (a copy that outlives their
 // removal from aws_connections), so unlike token entries they are passed through
 // without filtering. A Host session is a Host view only when its bindings were
-// delivered (HostBroker); it never has a box and is never exclusive.
+// delivered (HostBroker); it never has a box and is never exclusive. Its
+// Library grants pass through as spawned too: the MCP route checks each against
+// the live Library and token list at every exchange.
 func brokerSessionView(s *session.Session, defined func([]config.StaticToken) []config.StaticToken) broker.SessionView {
 	return broker.SessionView{Agent: s.Agent, Nonce: s.BrokerNonce, Boxed: s.Runtime == config.RuntimeBox, Host: s.HostBroker, Box: s.Box, GitHub: s.GitHub,
 		Live: !s.Exited(), AWS: s.AWS, AWSConns: s.AWSConns, Exclusive: s.Exclusive, Tokens: defined(s.Tokens), PATs: defined(s.PATs),
-		Started: s.KnownStart()}
+		Library: s.Library, Started: s.KnownStart()}
 }
 
 // How long the broker keeps a connection that is not in the middle of a

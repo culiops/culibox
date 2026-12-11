@@ -840,3 +840,65 @@ func TestBrokerServerReadTimeoutDoesNotCutASlowHandler(t *testing.T) {
 		t.Fatalf("the request context was cancelled during a slow handler: %v", err)
 	}
 }
+
+// noMCPEntries is a Library with no entries: a stream opens, and its first
+// exchange is refused by the live check, never sent anywhere.
+type noMCPEntries struct{}
+
+func (noMCPEntries) Entry(string) (config.LibraryGrant, bool) { return config.LibraryGrant{}, false }
+func (noMCPEntries) Token(string) (config.StaticToken, bool)  { return config.StaticToken{}, false }
+
+// postMCP opens /v1/mcp/<entry> on sock with an empty body and returns the status.
+func postMCP(t *testing.T, sock, entry, token string) int {
+	t.Helper()
+	c := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}, Timeout: 10 * time.Second}
+	req, _ := http.NewRequest(http.MethodPost, "http://broker/v1/mcp/"+entry, strings.NewReader(""))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+// A session whose only broker need is a Library entry that needs a token
+// carries its grants to the broker, and its box, which has no binding, reaches
+// the MCP route on its own socket: the stream opens. The same session without
+// the grant is refused.
+func TestBrokerSessionViewCarriesGrants(t *testing.T) {
+	g := config.LibraryGrant{Name: "kb", URL: "https://kb.example.com/mcp", Host: "kb.example.com", Token: "kb-tok",
+		Added: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)}
+	withGrant := &session.Session{ID: "claude-7", Agent: "claude", Runtime: config.RuntimeBox, Box: wireBox, BrokerNonce: wireNonce,
+		Library: []config.LibraryGrant{g}}
+	v := brokerSessionView(withGrant, definedTokens(nil))
+	if len(v.Library) != 1 || v.Library[0] != g || v.AWS != nil || v.GitHub != nil || len(v.Tokens) != 0 || !v.Boxed || v.Box != wireBox {
+		t.Fatalf("view = %+v", v)
+	}
+	without := &session.Session{ID: "claude-8", Agent: "claude", Runtime: config.RuntimeBox, Box: wireBox, BrokerNonce: wireNonce}
+	if v := brokerSessionView(without, definedTokens(nil)); v.Library != nil {
+		t.Fatalf("view.Library = %+v for a session with no grant", v.Library)
+	}
+
+	dataDir := shortRoot(t)
+	sessions := map[string]*session.Session{"claude-7": withGrant, "claude-8": without}
+	svc, err := startBroker(dataDir, dataDir, "linux", 0,
+		func(id string) (*session.Session, bool) { s, ok := sessions[id]; return s, ok },
+		func(id string) (session.Info, bool) { _, ok := sessions[id]; return session.Info{ID: id}, ok }, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { svc.Stop(context.Background()) })
+	// Before the box's socket exists, so its server starts after this write.
+	svc.Hooks.B.SetMCP(noMCPEntries{}, func(string) *http.Client { return &http.Client{} })
+	sock := boxSock(t, svc, wireBox)
+	if got := postMCP(t, sock, "kb", svc.Hooks.Token("claude-7", wireNonce)); got != http.StatusOK {
+		t.Fatalf("a Library-only session on its box's socket: %d, want the stream (200)", got)
+	}
+	if got := postMCP(t, sock, "kb", svc.Hooks.Token("claude-8", wireNonce)); got != http.StatusForbidden {
+		t.Fatalf("a session without the grant: %d, want 403", got)
+	}
+}
