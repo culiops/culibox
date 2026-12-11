@@ -239,11 +239,24 @@ func (s *SessionSet) resolveBearer(e Entry, env ResolveEnv) {
 	}
 	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name,
 		Server: map[string]any{"type": "stdio", "command": PipeCommand, "args": PipeArgs(e.Name)}})
-	g := config.LibraryGrant{Name: e.Name, URL: e.Source.URL, Host: host, Token: e.Needs.Token}
+	g, _ := BearerGrant(e) // the entry passed the same shape check above
+	s.Grants = append(s.Grants, g)
+}
+
+// BearerGrant is the spawn-time snapshot of a bearer MCP entry: what a session
+// that loaded it carries, and what the broker's route compares with the live
+// entry at every exchange. ok is false for anything that is not a valid bearer
+// entry (not an MCP url entry, no single host, no token name). One function
+// builds both, so the snapshot and the live read cannot drift apart.
+func BearerGrant(e Entry) (config.LibraryGrant, bool) {
+	if e.Kind != KindMCP || e.Needs.Auth != AuthBearer || e.Source.Type != "url" || len(e.Needs.Hosts) != 1 || e.Needs.Token == "" {
+		return config.LibraryGrant{}, false
+	}
+	g := config.LibraryGrant{Name: e.Name, URL: e.Source.URL, Host: e.Needs.Hosts[0], Token: e.Needs.Token}
 	if e.Added != nil {
 		g.Added = e.Added.At
 	}
-	s.Grants = append(s.Grants, g)
+	return g, true
 }
 
 // tokenProvides reports whether, for every mapping, the token declares at least

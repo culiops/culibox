@@ -680,3 +680,75 @@ func TestSweepRemovesPipeScriptWithBox(t *testing.T) {
 		}
 	}
 }
+
+// SpawnHooks.Resolve forwards the hooks' Tokens and StoreLocked, and the
+// spawn's broker flag, to the resolver: each one alone changes the outcome for
+// a bearer entry of the real store.
+func TestSpawnHooksForwardsTokensStoreLockedAndBroker(t *testing.T) {
+	st, err := Open(t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Add(kbBearerEntry(), "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	picks := []config.LibraryPick{mcpPick("docs-kb", "")}
+	tk := kbBearerTok("kb-tok", config.TokenEgress{Host: "kb.example.com"})
+	hooks := func(locked bool, tokens ...config.StaticToken) SpawnHooks {
+		return SpawnHooks{Store: st,
+			Tokens:      func() []config.StaticToken { return tokens },
+			StoreLocked: func() bool { return locked }}
+	}
+	code := func(s SessionSet) string {
+		if len(s.Drops) != 1 {
+			return "none"
+		}
+		return s.Drops[0].Code
+	}
+
+	got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true)
+	if len(got.MCP) != 1 || len(got.Grants) != 1 || len(got.Drops) != 0 {
+		t.Fatalf("loaded: %+v", got)
+	}
+	if got := hooks(true, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true); code(got) != bundle.CodeStoreLocked || len(got.Grants) != 0 {
+		t.Fatalf("store locked: %+v", got)
+	}
+	if got := hooks(false).Resolve(picks, config.Bindings{}, "agentbox-env", true); code(got) != bundle.CodeCredential || len(got.Grants) != 0 {
+		t.Fatalf("no token: %+v", got)
+	}
+	if got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", false); code(got) == "none" || len(got.Grants) != 0 {
+		t.Fatalf("no broker: %+v", got)
+	}
+	// Unset hooks read as no tokens: the entry is left out, not loaded.
+	if got := (SpawnHooks{Store: st}).Resolve(picks, config.Bindings{}, "agentbox-env", true); len(got.Grants) != 0 || code(got) != bundle.CodeCredential {
+		t.Fatalf("unset hooks: %+v", got)
+	}
+}
+
+// BearerGrant is the one snapshot of a bearer entry, and refuses what is not one.
+func TestBearerGrant(t *testing.T) {
+	e := kbBearerEntry()
+	g, ok := BearerGrant(e)
+	want := config.LibraryGrant{Name: "docs-kb", URL: "https://kb.example.com/mcp", Host: "kb.example.com", Token: "kb-tok", Added: e.Added.At}
+	if !ok || g != want {
+		t.Fatalf("BearerGrant = %+v, %v", g, ok)
+	}
+	for name, mut := range map[string]func(*Entry){
+		"skill":    func(e *Entry) { e.Kind = KindSkill },
+		"no auth":  func(e *Entry) { e.Needs.Auth = "" },
+		"git":      func(e *Entry) { e.Source.Type = "git" },
+		"2 hosts":  func(e *Entry) { e.Needs.Hosts = []string{"a.example.com", "b.example.com"} },
+		"no host":  func(e *Entry) { e.Needs.Hosts = nil },
+		"no token": func(e *Entry) { e.Needs.Token = "" },
+	} {
+		c := kbBearerEntry()
+		mut(&c)
+		if _, ok := BearerGrant(c); ok {
+			t.Errorf("%s: a grant for an entry that is not a bearer entry", name)
+		}
+	}
+	e.Added = nil
+	if g, ok := BearerGrant(e); !ok || !g.Added.IsZero() {
+		t.Fatalf("no add time: %+v, %v", g, ok)
+	}
+}

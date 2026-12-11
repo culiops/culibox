@@ -3,23 +3,32 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/session"
 )
 
@@ -900,5 +909,289 @@ func TestBrokerSessionViewCarriesGrants(t *testing.T) {
 	}
 	if got := postMCP(t, sock, "kb", svc.Hooks.Token("claude-8", wireNonce)); got != http.StatusForbidden {
 		t.Fatalf("a session without the grant: %d, want 403", got)
+	}
+}
+
+// mcpWireUpstream is the entry's server for the wire test: TLS, reached through
+// the production client's shape (pinned transport, no redirect) with a dialer
+// that answers with a public address and dials the test server. It counts
+// requests and keeps the Authorization headers.
+type mcpWireUpstream struct {
+	srv  *httptest.Server
+	n    atomic.Int64
+	mu   sync.Mutex
+	auth []string
+}
+
+func newMCPWireUpstream(t *testing.T) *mcpWireUpstream {
+	t.Helper()
+	u := &mcpWireUpstream{}
+	u.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.n.Add(1)
+		u.mu.Lock()
+		u.auth = append(u.auth, r.Header.Get("Authorization"))
+		u.mu.Unlock()
+		var msg struct {
+			ID json.RawMessage `json:"id"`
+		}
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &msg)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(msg.ID)+`,"result":{"ok":true}}`)
+	}))
+	u.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	u.srv.StartTLS()
+	t.Cleanup(u.srv.Close)
+	return u
+}
+
+func (u *mcpWireUpstream) client(host string) *http.Client {
+	d := egress.PinnedDialer{
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+		HostAddrs: func() ([]netip.Addr, error) { return nil, nil },
+		Dial: func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", u.srv.Listener.Addr().String())
+		},
+	}
+	tr := egress.PinnedTransport(host, d)
+	pool := x509.NewCertPool()
+	pool.AddCert(u.srv.Certificate())
+	tr.TLSClientConfig = &tls.Config{RootCAs: pool, ServerName: host}
+	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func (u *mcpWireUpstream) auths() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.auth...)
+}
+
+// mcpWireStream is one open MCP stream over a box's socket.
+type mcpWireStream struct {
+	pw    *io.PipeWriter
+	resp  *http.Response
+	lines chan string
+}
+
+func openMCPWire(t *testing.T, sock, entry, token string) *mcpWireStream {
+	t.Helper()
+	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}
+	t.Cleanup(tr.CloseIdleConnections)
+	pr, pw := io.Pipe()
+	req, err := http.NewRequest(http.MethodPost, "http://broker/v1/mcp/"+entry, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/x-ndjson")
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		pw.Close()
+		t.Fatal(err)
+	}
+	s := &mcpWireStream{pw: pw, resp: resp, lines: make(chan string, 16)}
+	t.Cleanup(func() { pw.Close(); resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("MCP stream: status %d, want 200", resp.StatusCode)
+	}
+	go func() {
+		br := bufio.NewReader(resp.Body)
+		for {
+			l, err := br.ReadString('\n')
+			if err != nil {
+				close(s.lines)
+				return
+			}
+			s.lines <- strings.TrimSuffix(l, "\n")
+		}
+	}()
+	return s
+}
+
+// ask sends one JSON-RPC request line and returns the next non-heartbeat line.
+func (s *mcpWireStream) ask(t *testing.T, id int) string {
+	t.Helper()
+	if _, err := io.WriteString(s.pw, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/list"}`+"\n", id)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case l, ok := <-s.lines:
+			if !ok {
+				t.Fatal("the stream ended before a reply")
+			}
+			if l != "" {
+				return l
+			}
+		case <-deadline:
+			t.Fatal("no reply within 10 s")
+		}
+	}
+}
+
+// mcpWireRig is a broker over boxWireBroker's shape with the Library wired to
+// it by wireLibraryBroker, one bearer entry "kb", its token entry, and one
+// session that loaded the grant.
+type mcpWireRig struct {
+	svc   *brokerService
+	st    *library.Store
+	up    *mcpWireUpstream
+	sock  string
+	token string
+	tok   config.StaticToken
+}
+
+func newMCPWireRig(t *testing.T) *mcpWireRig {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket transport")
+	}
+	dataDir := shortRoot(t)
+	st, err := library.Open(dataDir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := library.Entry{Name: "kb", Kind: library.KindMCP, Origin: library.OriginAdded,
+		Source: library.Source{Type: "url", URL: "https://example.com/mcp"},
+		Needs:  library.Needs{Auth: library.AuthBearer, Token: "kb-tok", Hosts: []string{"example.com"}},
+		Added:  &library.Added{At: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC), By: "browser:me"}}
+	if err := st.Add(entry, "", "browser:me"); err != nil {
+		t.Fatal(err)
+	}
+	live, ok := st.Get(library.KindMCP, "kb")
+	if !ok {
+		t.Fatal("the entry was not stored")
+	}
+	grant, ok := library.BearerGrant(live)
+	if !ok {
+		t.Fatal("no grant for a bearer entry")
+	}
+	t.Setenv("KB_TOKEN_VALUE", "kb-secret-0001")
+	tok := config.StaticToken{Name: "kb-tok", Value: config.KeyRef{Type: "env", Var: "KB_TOKEN_VALUE"},
+		Egress: []config.TokenEgress{{Host: "example.com"}}}
+	sessions := map[string]*session.Session{
+		"claude-3": {ID: "claude-3", Agent: "claude", Runtime: config.RuntimeBox, Box: wireBox, BrokerNonce: wireNonce,
+			Library: []config.LibraryGrant{grant}},
+	}
+	svc, err := startBroker(dataDir, dataDir, "linux", 0,
+		func(id string) (*session.Session, bool) { s, ok := sessions[id]; return s, ok },
+		func(id string) (session.Info, bool) { _, ok := sessions[id]; return session.Info{ID: id}, ok },
+		nil, []config.StaticToken{tok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := newMCPWireUpstream(t)
+	var holder atomic.Pointer[tokenSet]
+	// Before the box's socket exists, so its server starts after the wiring.
+	wireLibraryBroker(svc, st, library.NewService(st, library.Fetcher{}, nil, dataDir, nil), nil, &holder, up.client)
+	if holder.Load() != svc.Tokens {
+		t.Fatal("the spawn hooks' token holder was not filled with the broker's token set")
+	}
+	return &mcpWireRig{svc: svc, st: st, up: up, sock: boxSock(t, svc, wireBox), token: svc.Hooks.Token("claude-3", wireNonce), tok: tok}
+}
+
+// The route answers end to end through the real wiring: a session's grant, the
+// live Library entry and token entry, the broker's resolver and the pinned
+// client's shape. The token reaches the server as a Bearer header and is in no
+// reply to the box. Removing the entry, or the token, stops the next exchange
+// with nothing sent upstream.
+func TestBrokerWireMCPRoute(t *testing.T) {
+	r := newMCPWireRig(t)
+	t.Cleanup(func() { r.svc.Stop(context.Background()) })
+	s := openMCPWire(t, r.sock, "kb", r.token)
+	if got := s.ask(t, 1); got != `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}` {
+		t.Fatalf("reply %q", got)
+	}
+	if a := r.up.auths(); len(a) != 1 || a[0] != "Bearer kb-secret-0001" {
+		t.Fatalf("upstream Authorization headers %q, want one Bearer with the token's value", a)
+	}
+
+	// The token entry is deleted from the live set: the next exchange refuses.
+	r.svc.Tokens.Set(nil)
+	got := s.ask(t, 2)
+	if !strings.Contains(got, `"error"`) || strings.Contains(got, "kb-secret-0001") || r.up.n.Load() != 1 {
+		t.Fatalf("after the token was removed: reply %q, upstream requests %d, want an error and still 1", got, r.up.n.Load())
+	}
+	r.svc.Tokens.Set([]config.StaticToken{r.tok})
+	if got := s.ask(t, 3); !strings.Contains(got, `"result"`) {
+		t.Fatalf("after the token came back: %q", got)
+	}
+
+	// The Library entry is removed: the next exchange refuses, nothing goes up.
+	if err := r.st.Remove(library.KindMCP, "kb", "browser:me"); err != nil {
+		t.Fatal(err)
+	}
+	before := r.up.n.Load()
+	if got := s.ask(t, 4); !strings.Contains(got, `"error"`) || r.up.n.Load() != before {
+		t.Fatalf("after the entry was removed: reply %q, upstream %d -> %d", got, before, r.up.n.Load())
+	}
+}
+
+// Shutdown ends the open MCP streams first: an MCP stream is never idle, so
+// without that srv.Shutdown would wait for it until its own deadline.
+func TestBrokerWireStopEndsMCPStreams(t *testing.T) {
+	r := newMCPWireRig(t)
+	s := openMCPWire(t, r.sock, "kb", r.token)
+	if got := s.ask(t, 1); !strings.Contains(got, `"result"`) {
+		t.Fatalf("reply %q", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() { r.svc.Stop(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stop waited for the open MCP stream")
+	}
+	t.Logf("Stop took %v with a stream open", time.Since(start))
+	select {
+	case _, ok := <-s.lines:
+		if ok {
+			t.Fatal("a line after Stop")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream was still open after Stop")
+	}
+}
+
+// Without a Library store the route is not wired: it answers 404, and a nil
+// service or broker is left alone.
+func TestBrokerWireMCPNeedsLibrary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket transport")
+	}
+	svc, _ := boxWireBroker(t)
+	var holder atomic.Pointer[tokenSet]
+	wireLibraryBroker(svc, nil, nil, nil, &holder, mcpPinnedClient)
+	wireLibraryBroker(nil, nil, nil, nil, &holder, mcpPinnedClient)
+	if got := postMCP(t, boxSock(t, svc, wireBox), "kb", svc.Hooks.Token("claude-3", wireNonce)); got != http.StatusNotFound {
+		t.Fatalf("no store: %d, want 404", got)
+	}
+}
+
+// The production client talks only to https://<host>:443 through the pinned
+// dialer and never follows a redirect: the token cannot go anywhere else.
+func TestMCPPinnedClient(t *testing.T) {
+	c := mcpPinnedClient("example.com")
+	if c.CheckRedirect == nil || c.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("the client follows redirects")
+	}
+	if c.Timeout != 0 {
+		t.Fatalf("Timeout = %v: a stream is long, the route bounds each exchange", c.Timeout)
+	}
+	for _, u := range []string{"https://other.example.org/mcp", "https://example.com:8443/mcp", "https://10.0.0.1/mcp"} {
+		req, _ := http.NewRequest(http.MethodPost, u, strings.NewReader("{}"))
+		resp, err := c.Do(req)
+		if err == nil {
+			resp.Body.Close()
+			t.Fatalf("%s: the client dialled a host it was not built for", u)
+		}
 	}
 }

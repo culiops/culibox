@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,8 +14,10 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/credref"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/web"
@@ -424,4 +427,107 @@ func TestNewLibraryWithABadTmpKeepsTheRest(t *testing.T) {
 	if !strings.Contains(logs, "adding skills from a repository is off") || !strings.Contains(logs, "not a real folder") {
 		t.Errorf("the log does not say why the fetch is off: %q", logs)
 	}
+}
+
+// The session folders' root carries the pipe script, so the hooks write it:
+// a session's folder lands with the broker's script beside it in its box's
+// folder, and it is the embedded one, byte for byte.
+func TestLibraryWirePipeScript(t *testing.T) {
+	_, _, sess, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sess.PipeScript, broker.MCPScript()) || len(sess.PipeScript) == 0 {
+		t.Fatalf("PipeScript is %d bytes, want the broker's script (%d)", len(sess.PipeScript), len(broker.MCPScript()))
+	}
+	hooks := newLibraryHooks(nil, sess, nil, nil)
+	if _, err := hooks.Sessions().Write("ab-box-0123456789ab", "claude-1", ".claude/skills", nil, []byte(`{"mcpServers":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(sess.Root, "ab-box-0123456789ab", library.PipeScriptName))
+	if err != nil || !bytes.Equal(got, broker.MCPScript()) {
+		t.Fatalf("the box's pipe script: %d bytes, %v", len(got), err)
+	}
+}
+
+// The spawn hooks carry the live token set and the same store-locked func the
+// session manager gets: a bearer entry loads while the store is open, and is
+// left out as "credential store locked" the moment it is not; until the token
+// holder is filled, the hooks read no tokens.
+func TestLibraryWireStoreLocked(t *testing.T) {
+	st, _, sess, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := library.Entry{Name: "kb", Kind: library.KindMCP, Origin: library.OriginAdded,
+		Source: library.Source{Type: "url", URL: "https://kb.example.com/mcp"},
+		Needs:  library.Needs{Auth: library.AuthBearer, Token: "kb-tok", Hosts: []string{"kb.example.com"}},
+		Added:  &library.Added{At: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC), By: "web"}}
+	if err := st.Add(e, "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	tok := config.StaticToken{Name: "kb-tok", Value: config.KeyRef{Type: "store", ID: "v1"}, Env: []string{"KB_TOKEN"},
+		Egress: []config.TokenEgress{{Host: "kb.example.com"}}}
+	var holder atomic.Pointer[tokenSet]
+	var locked atomic.Bool
+	hooks := newLibraryHooks(st, sess, func() []config.StaticToken { return holder.Load().Get() }, locked.Load)
+	picks := []config.LibraryPick{{Kind: "mcp", Name: "kb"}}
+	resolve := func() library.SessionSet { return hooks.Resolve(picks, config.Bindings{}, "agentbox-env", true) }
+	drop := func(s library.SessionSet) string {
+		if len(s.Drops) != 1 {
+			return ""
+		}
+		return s.Drops[0].Code
+	}
+
+	if got := resolve(); len(got.Grants) != 0 || drop(got) != bundle.CodeCredential {
+		t.Fatalf("before the broker: %+v, want left out for a token", got)
+	}
+	ts := &tokenSet{}
+	ts.Set([]config.StaticToken{tok})
+	holder.Store(ts)
+	if got := resolve(); len(got.Grants) != 1 || len(got.MCP) != 1 || len(got.Drops) != 0 {
+		t.Fatalf("with the token set and the store open: %+v", got)
+	}
+	locked.Store(true)
+	if got := resolve(); len(got.Grants) != 0 || drop(got) != bundle.CodeStoreLocked {
+		t.Fatalf("store locked: %+v, want left out as store locked", got)
+	}
+	// A credential save swaps the set: a token removed since is seen at once.
+	locked.Store(false)
+	ts.Set(nil)
+	if got := resolve(); len(got.Grants) != 0 || drop(got) != bundle.CodeCredential {
+		t.Fatalf("token removed: %+v", got)
+	}
+}
+
+// The service's token resolver is the broker's own (credref.Default): it
+// trims one trailing newline of a file-stored value (a value Go would refuse
+// as a header otherwise), and a nil store refuses a store reference instead of
+// panicking through a typed-nil interface.
+func TestLibraryTokenResolver(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tok")
+	if err := os.WriteFile(path, []byte("abc123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := libraryTokenResolver(nil)
+	v, err := r(config.KeyRef{Type: "file", Path: path})
+	if err != nil || string(v) != "abc123" {
+		t.Fatalf("file value = %q, %v, want the value without its newline", v, err)
+	}
+	if v, err := r(config.KeyRef{Type: "store", ID: "x"}); err == nil || len(v) != 0 || !errors.Is(err, credref.ErrStoreNotConfigured) {
+		t.Fatalf("nil store: %q, %v, want ErrStoreNotConfigured", v, err)
+	}
+}
+
+// With the Library or the broker off, the token wiring does nothing (no panic).
+func TestWireLibraryTokensNilSafe(t *testing.T) {
+	wireLibraryTokens(nil, &tokenSet{}, nil)
+	_, svc, _, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wireLibraryTokens(svc, nil, nil)
+	wireLibraryTokens(svc, &tokenSet{}, nil)
 }
