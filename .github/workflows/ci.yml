@@ -188,8 +188,10 @@ jobs:
         run: |
           scripts/ci/install-abduco.sh "$RUNNER_TEMP/abduco"
           echo "$RUNNER_TEMP/abduco/bin" >> "$GITHUB_PATH"
+      # internal/clone alone takes 545 s, then 591 s, then past the 600 s default
+      # package timeout here (153 s on Linux): the run is slow, not hung.
       - name: go test
-        run: go test ./...
+        run: go test -timeout 20m ./...
 
   # govulncheck (#319), in its own file so its weekly schedule runs one Linux job,
   # not this whole workflow.
