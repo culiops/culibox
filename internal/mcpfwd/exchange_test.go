@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1664,16 +1665,138 @@ func TestExchangeRefusesMethodWithResult(t *testing.T) {
 	}
 }
 
-// A line over 4 MiB is refused before it is validated or walked; the id at its
-// top level is still answered, even when the rest is not valid JSON.
-func TestExchangeOversizeLineRefusedFirst(t *testing.T) {
+// A line over 4 MiB is refused and nothing goes upstream. Only a valid line is
+// walked for its requests, each of which gets the error; an invalid one gets no
+// line, and nothing invalid or split is ever echoed as an id.
+func TestExchangeOversizeLine(t *testing.T) {
 	var hits atomic.Int64
 	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
-	line := `{"jsonrpc":"2.0","id":"big","method":"tools/call","params":{"x":"` + strings.Repeat("z", maxLine) + `"` // never closed
-	res, lines := collect(t, e.up, &State{}, line)
-	wantOutcome(t, res, OutcomeBadLine, 0)
-	wantLines(t, lines, errText(`"big"`, "This message is too large (limit 4 MB)."))
+	pad := strings.Repeat("z", maxLine)
+	tooLarge := "This message is too large (limit 4 MB)."
+	exact := func(s string) []byte { b := []byte(s); return b[:len(b):len(b)] }
+	run := func(name string, line []byte, want ...string) {
+		t.Helper()
+		var got []string
+		res := Exchange(context.Background(), e.up, &State{}, line, func(b []byte) error {
+			if !json.Valid(b) || bytes.IndexByte(b, '\n') >= 0 {
+				t.Errorf("%s: emitted an invalid or split line %.120q", name, b)
+			}
+			got = append(got, string(b))
+			return nil
+		})
+		if res.Outcome != OutcomeBadLine || res.BytesUp != 0 {
+			t.Errorf("%s: %+v", name, res)
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s: lines %.200q, want %q", name, got, want)
+			return
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s: line %d = %q, want %q", name, i, got[i], want[i])
+			}
+		}
+	}
+	head := `{"jsonrpc":"2.0","method":"x","params":"` + pad + `"`
+	run("ends in a bare key", exact(head+`,"id"`))
+	run("ends in an open key", exact(head+`,"id`))
+	run("ends after the colon", exact(head+`,"id":`))
+	run("never closed", exact(`{"jsonrpc":"2.0","id":"big","method":"x","params":{"x":"`+pad+`"`))
+	for _, id := range []string{"-Inf", "0x1p3", "1.", "0123", `"abc\"`, "\"a\nb\""} {
+		run("id "+id, exact(head+`,"id":`+id+`}`))
+	}
+	run("valid object", exact(head+`,"id":"big"}`), errText(`"big"`, tooLarge))
+	third := strings.Repeat("y", maxLine/2)
+	batch := `[{"jsonrpc":"2.0","id":1,"method":"a","params":"` + third + `"},` +
+		`{"jsonrpc":"2.0","id":"two","method":"b","params":"` + third + `"},` +
+		`{"jsonrpc":"2.0","method":"notifications/n"},` +
+		`{"jsonrpc":"2.0","id":3,"method":"c"}]`
+	run("valid batch", exact(batch), errText("1", tooLarge), errText(`"two"`, tooLarge), errText("3", tooLarge))
+	run("invalid batch", exact(strings.TrimSuffix(batch, "]")))
 	if hits.Load() != 0 {
-		t.Fatal("sent upstream")
+		t.Fatalf("%d requests went upstream", hits.Load())
+	}
+}
+
+// The walkers read validated JSON; on anything else they still stay inside the
+// input and end.
+func TestWalkersStayInBounds(t *testing.T) {
+	for _, in := range []string{
+		`{"a":1,"id"`, `{"a":1,"id`, `{"a":1,"id":`, `{"a":1,"id": `, `{"`, `{"\`, `{"a":"\`, `{"\u12`,
+		`[}`, `[{`, `[,`, `[1,`, `[{"a":}`, `{"a"}`, `{"a":1"b":2}`, `[` + strings.Repeat("[", 64),
+	} {
+		b := []byte(in)
+		b = b[:len(b):len(b)]
+		var w walker
+		w.members(b, func(k, v []byte) bool { return true })
+		elements(b, func(v []byte) bool {
+			w.members(v, func(k, v []byte) bool { return true })
+			return true
+		})
+		inspect(b)
+	}
+}
+
+// An id that is not one valid JSON value is never echoed, however it got there.
+func TestErrorLineEchoesOnlyValidIDs(t *testing.T) {
+	ids := []reqID{{raw: []byte("-Inf")}, {raw: []byte("\"a\nb\"")}, {raw: []byte(`"ok"`)}}
+	var got []string
+	x := newExchange(Upstream{}, testHost, &State{}, func(b []byte) error { got = append(got, string(b)); return nil }, ids)
+	x.fail(OutcomeUpstreamStatus, "x")
+	wantLines(t, got, errText(`"ok"`, "x"))
+}
+
+// FuzzOversizeRefusal runs the refusal of an oversize line (the size check
+// itself is skipped, so small inputs reach it) and the walkers on any input:
+// no panic, no endless loop, every line emitted is one valid JSON line, and an
+// input that is not valid JSON gets no line.
+func FuzzOversizeRefusal(f *testing.F) {
+	for _, s := range []string{
+		`{"jsonrpc":"2.0","method":"x","params":"z","id"`,
+		`{"jsonrpc":"2.0","method":"x","params":"z","id`,
+		`{"jsonrpc":"2.0","method":"x","id":-Inf}`,
+		`{"jsonrpc":"2.0","method":"x","id":0x1p3}`,
+		`{"jsonrpc":"2.0","method":"x","id":1.}`,
+		`{"jsonrpc":"2.0","method":"x","id":0123}`,
+		`{"jsonrpc":"2.0","method":"x","id":"abc\"}`,
+		"{\"jsonrpc\":\"2.0\",\"method\":\"x\",\"id\":\"a\nb\"}",
+		`[{"id":1,"method":"a"},{"id":"two","method":"b"},{"id":3,"method":"c"}]`,
+		`[{"id":1,"method":"a"},{"id":"two","method":"b"`,
+		`[}`, `{"a":1"b":2}`, `{"id":"\ud800","method":"m"}`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		line := data[:len(data):len(data)]
+		var w walker
+		w.members(line, func(k, v []byte) bool { return true })
+		elements(line, func(v []byte) bool { return true })
+		valid := json.Valid(line)
+		n := 0
+		refuseOversize(context.Background(), line, func(b []byte) error {
+			n++
+			if !json.Valid(b) || bytes.IndexByte(b, '\n') >= 0 {
+				t.Fatalf("emitted %q", b)
+			}
+			return nil
+		})
+		if !valid && n > 0 {
+			t.Fatalf("an invalid line got %d lines", n)
+		}
+	})
+}
+
+// The refusal of an oversize batch stops answering once the stream ends.
+func TestRefuseOversizeStopsWhenStreamEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := 0
+	refuseOversize(ctx, []byte(`[{"id":1,"method":"a"},{"id":2,"method":"a"},{"id":3,"method":"a"}]`), func([]byte) error {
+		n++
+		cancel()
+		return nil
+	})
+	if n != 1 {
+		t.Fatalf("emitted %d lines after the stream ended", n)
 	}
 }

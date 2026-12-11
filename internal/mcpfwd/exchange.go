@@ -179,15 +179,21 @@ const (
 	textLineTooLarge = "This message is too large (limit 4 MB)."
 )
 
-// errorLine is the JSON-RPC error CuliBox answers a request with.
-func errorLine(id []byte, text string) []byte {
+// errorMessage is the JSON string of an error's message.
+func errorMessage(text string) []byte {
 	msg, _ := json.Marshal("CuliBox: " + text)
-	b := make([]byte, 0, 80+len(id)+len(msg))
-	b = append(b, `{"jsonrpc":"2.0","id":`...)
-	b = append(b, id...)
-	b = append(b, `,"error":{"code":-32000,"message":`...)
-	b = append(b, msg...)
-	return append(b, `}}`...)
+	return msg
+}
+
+// appendErrorLine appends to dst the JSON-RPC error CuliBox answers request id
+// with; msg is from errorMessage. A caller echoes only an id that is one valid
+// JSON value.
+func appendErrorLine(dst, id, msg []byte) []byte {
+	dst = append(dst, `{"jsonrpc":"2.0","id":`...)
+	dst = append(dst, id...)
+	dst = append(dst, `,"error":{"code":-32000,"message":`...)
+	dst = append(dst, msg...)
+	return append(dst, `}}`...)
 }
 
 // The walkers below read valid JSON (checked with json.Valid or compacted and
@@ -276,7 +282,14 @@ func (w *walker) members(obj []byte, fn func(key, val []byte) bool) {
 			w.scratch = unescape(w.scratch[:0], key)
 			key = w.scratch
 		}
-		i = skipWS(obj, skipWS(obj, i)+1) // past the colon
+		// The walkers read only validated JSON; these bounds keep a truncated
+		// or malformed input from slicing past its end all the same.
+		if i = skipWS(obj, i); i >= len(obj) || obj[i] != ':' {
+			return
+		}
+		if i = skipWS(obj, i+1); i >= len(obj) {
+			return
+		}
 		vs := i
 		i = skipValue(obj, i)
 		if !fn(key, obj[vs:i]) {
@@ -298,7 +311,9 @@ func elements(arr []byte, fn func(val []byte) bool) {
 	i = skipWS(arr, i+1)
 	for i < len(arr) && arr[i] != ']' {
 		vs := i
-		i = skipValue(arr, i)
+		if i = skipValue(arr, i); i == vs {
+			return // no value here: malformed input
+		}
 		if !fn(arr[vs:i]) {
 			return
 		}
@@ -317,6 +332,9 @@ type reqID struct {
 // newReqID reads a JSON-RPC request id: a string or a number. scratch holds
 // the canonical bytes it checks with, reused from call to call.
 func newReqID(raw []byte, scratch *[]byte) (reqID, bool) {
+	if !json.Valid(raw) {
+		return reqID{}, false
+	}
 	k, ok := canonID(*scratch, raw)
 	*scratch = k
 	if !ok {
@@ -797,14 +815,18 @@ func (x *exchange) settle() {
 // fail answers every request still pending with text. It returns outcome.
 // Once ctx ends (the stream is gone) it says nothing more.
 func (x *exchange) fail(outcome, text string) string {
+	msg := errorMessage(text)
+	var buf []byte // one line at a time; emit does not keep it
 	for i, id := range x.ids {
 		if x.broken || (x.ctx != nil && x.ctx.Err() != nil) {
 			break
 		}
-		if x.answered[i] {
+		// An id is echoed only when it is one valid JSON value.
+		if x.answered[i] || !json.Valid(id.raw) {
 			continue
 		}
-		if x.emit(errorLine(id.raw, text)) != nil {
+		buf = appendErrorLine(buf[:0], id.raw, msg)
+		if x.emit(buf) != nil {
 			x.broken = true
 		}
 	}
@@ -1018,27 +1040,51 @@ func (x *exchange) deliver(line []byte, strict bool) (done bool, outcome string)
 	return false, ""
 }
 
-// oversizeIDs is the id of a box line too large to forward, read from the top
-// level of an object only (no validation, no descent into values), so the
-// refusal can answer it.
-func oversizeIDs(line []byte) []reqID {
-	var w walker
-	var id []byte
-	hasMethod := false
-	w.members(line, func(k, v []byte) bool {
-		switch string(k) {
-		case "id":
-			id = v
-		case "method":
-			hasMethod = true
-		}
-		return true
-	})
-	var key []byte
-	if r, ok := newReqID(id, &key); ok && hasMethod {
-		return []reqID{r}
+// refuseOversize answers a box line over maxLine and sends nothing upstream.
+// The line is validated first (json.Valid: linear, no allocation that grows
+// with it). Only a valid line is walked, and each request in it (the object, or
+// each element of a batch) gets the error as it is found, from one reused
+// buffer, so the refusal holds no per-request state. An invalid line gets no
+// line, as any unreadable box line. It stops when ctx ends or emit fails.
+func refuseOversize(ctx context.Context, line []byte, emit func([]byte) error) Result {
+	res := Result{Outcome: OutcomeBadLine}
+	t := bytes.TrimLeft(line, " \t\r\n")
+	if len(t) == 0 || (t[0] != '{' && t[0] != '[') || !json.Valid(line) {
+		return res
 	}
-	return nil
+	msg := errorMessage(textLineTooLarge)
+	var w walker
+	var key, buf []byte
+	answer := func(obj []byte) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		var id []byte
+		hasMethod := false
+		w.members(obj, func(k, v []byte) bool {
+			switch string(k) {
+			case "id":
+				id = v
+			case "method":
+				hasMethod = true
+			}
+			return true
+		})
+		if !hasMethod {
+			return true
+		}
+		if _, ok := newReqID(id, &key); !ok {
+			return true
+		}
+		buf = appendErrorLine(buf[:0], id, msg)
+		return emit(buf) == nil
+	}
+	if t[0] == '[' {
+		elements(line, answer)
+	} else {
+		answer(line)
+	}
+	return res
 }
 
 // Exchange forwards one line from the box to the upstream as a Streamable HTTP
@@ -1057,10 +1103,7 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 		host = "the server"
 	}
 	if len(line) > maxLine {
-		x := newExchange(u, host, st, emit, oversizeIDs(line))
-		x.ctx = ctx
-		res.Outcome = x.fail(OutcomeBadLine, textLineTooLarge)
-		return res
+		return refuseOversize(ctx, line, emit)
 	}
 	msg, ok := inspect(line)
 	x := newExchange(u, host, st, emit, msg.ids)
