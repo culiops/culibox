@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"path"
 	"slices"
@@ -144,7 +143,7 @@ func (s *Store) placeVersionLocked(i int, v Version, staged string) error {
 	case err != nil:
 		return err
 	default:
-		if got, err := inventoryAt(root, path.Join(rel, "files")); err == nil && sameInventory(got, *v.Inventory) {
+		if copyMatches(root, path.Join(rel, "files"), *v.Inventory) == nil {
 			return writeInventory(root, rel, v.Inventory)
 		}
 		if err := removeVersionDir(root, rel); err != nil {
@@ -155,11 +154,49 @@ func (s *Store) placeVersionLocked(i int, v Version, staged string) error {
 	if err != nil {
 		return err
 	}
-	if got, err := inventoryAt(root, path.Join(rel, "files")); err != nil || !sameInventory(got, *v.Inventory) {
+	if copyMatches(root, path.Join(rel, "files"), *v.Inventory) != nil {
 		undo()
 		return errors.New("library: the staged files are not the version's inventory")
 	}
 	return nil
+}
+
+// copyMatches checks the store folder rel, a version's files folder, against
+// inv, as a session's copy (copySkill) would: its inventory (inventoryAt)
+// must be inv exactly, and every folder in it must hold an inventoried file
+// below it. An empty folder, or one holding only such folders, is a
+// difference: the inventory does not list folders, and copySkill refuses
+// them.
+func copyMatches(root *os.Root, rel string, inv Inventory) error {
+	got, err := inventoryAt(root, rel)
+	if err != nil {
+		return err
+	}
+	if !sameInventory(got, inv) {
+		return errors.New("its files differ")
+	}
+	dirs := map[string]bool{}
+	for _, f := range inv.Files {
+		for d := path.Dir(f.Path); d != "." && d != "/"; d = path.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	sub, err := root.OpenRoot(rel + "/")
+	if err != nil {
+		return err
+	}
+	defer sub.Close()
+	return fs.WalkDir(sub.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case p == "." || !d.IsDir():
+			return nil
+		case !dirs[p]:
+			return fmt.Errorf("the folder %s is not in the inventory", p)
+		}
+		return nil
+	})
 }
 
 // inventoryAt is the inventory of the store folder rel: every component a
@@ -321,8 +358,9 @@ var (
 //
 // Before anything is written, the folder switched to is inventoried again
 // through the store's Root, refusing links, and must give the version's
-// inventory exactly (ErrCopyDamaged): the copy that was compared is the copy
-// that is switched to. Then the audit row (action "updated" or "went_back")
+// inventory exactly, with no folder that holds no inventoried file
+// (copyMatches; else ErrCopyDamaged): the copy that was compared is the copy
+// that is switched to, and a session's copy (copySkill) takes it. Then the audit row (action "updated" or "went_back")
 // is written; a failed row aborts with nothing changed. The audited entry is
 // the entry as it is after the switch, except that for a go back its
 // Previous is the version left (as read before the switch, with its tag), so
@@ -330,8 +368,9 @@ var (
 // ErrShipped; an MCP server or a name not added, ErrNotFound.
 //
 // The versions nothing references any more are removed after the write; a
-// failure there is logged, not returned (the switch is done; the boot sweep
-// and the next SetUpdate remove them).
+// failure there goes to the store's logf (SetLogf), not to the caller: the
+// switch is done, and an error would tell the user it was not. The boot sweep
+// and the next SetUpdate remove them.
 func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, actor string, now time.Time, wait time.Duration, on bool) (from, toV Version, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -397,11 +436,7 @@ func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, actor str
 	if target.Inventory == nil {
 		return Version{}, Version{}, fmt.Errorf("%w: %s %s at %.12s has no inventory", ErrCopyDamaged, k, name, target.Commit)
 	}
-	got, err := inventoryAt(root, path.Join(versionsRel(k, name), target.Commit, "files"))
-	if err == nil && !sameInventory(got, *target.Inventory) {
-		err = errors.New("its files differ")
-	}
-	if err != nil {
+	if err := copyMatches(root, path.Join(versionsRel(k, name), target.Commit, "files"), *target.Inventory); err != nil {
 		return Version{}, Version{}, fmt.Errorf("%w: %s %s at %.12s: %w", ErrCopyDamaged, k, name, target.Commit, err)
 	}
 	if s.audit != nil {
@@ -415,8 +450,8 @@ func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, actor str
 		return Version{}, Version{}, err
 	}
 	s.added = all
-	if err := pruneVersions(root, next); err != nil {
-		log.Printf("library: switched %s %s but could not delete its unused versions: %v", k, name, err)
+	if err := pruneVersions(root, next); err != nil && s.logf != nil {
+		s.logf("library: switched %s %s but could not delete its unused versions: %v", k, name, err)
 	}
 	return cur.Version.clone(), next.Version.clone(), nil
 }

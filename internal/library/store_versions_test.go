@@ -3,10 +3,12 @@ package library
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -537,6 +539,26 @@ func TestPlaceVersionPreviousNeedsItsOwnInventory(t *testing.T) {
 	}
 }
 
+// A previous version stored without an inventory has nothing to compare a
+// placement with: its commit is never placed (fail closed).
+func TestPlaceVersionPreviousWithoutInventoryRefused(t *testing.T) {
+	e := skillEntry("x", 'a')
+	e.Added = &Added{At: fixedNow, By: "web"}
+	e.Previous = &Version{Commit: commitOf('1')}
+	s, data := openRaw(t, `{"version":1,"entries":[`+rowOf(t, e)+`]}`)
+	ts := testStore{Store: s, data: data}
+	if got, _ := ts.Get(KindSkill, "x"); got.Previous == nil || got.Previous.Inventory != nil {
+		t.Fatalf("Previous = %+v, want one without an inventory", got.Previous)
+	}
+	staged, inv := ts.stageVersion(t, "found-1", "previous")
+	if err := ts.PlaceVersion(KindSkill, "x", commitOf('a'), Version{Commit: commitOf('1'), Inventory: &inv}, staged); err == nil {
+		t.Fatal("the previous version's commit was placed although the previous version has no inventory")
+	}
+	if exists(ts.versionPath("x", '1')) || !exists(staged) {
+		t.Error("a refused PlaceVersion placed a folder or took the staged one")
+	}
+}
+
 // SetUpdateOf and PlaceVersionOf write only for the entry as the caller read
 // it: one switched to another version and back (same commit, another
 // previous version), or removed and added again at the same commit, is
@@ -804,6 +826,16 @@ func TestSwitchUpdateRefusesSwappedFolder(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"an empty folder added": func(t *testing.T, files string) {
+			if err := os.Mkdir(filepath.Join(files, "empty"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"an empty folder inside a listed one": func(t *testing.T, files string) {
+			if err := os.Mkdir(filepath.Join(files, "scripts", "empty"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"the folder gone": func(t *testing.T, files string) {
 			if err := os.RemoveAll(filepath.Dir(files)); err != nil {
 				t.Fatal(err)
@@ -865,6 +897,44 @@ func TestSwitchKeepsExactlyOnePrevious(t *testing.T) {
 		if readText(t, ts.versionPath("x", c, "files", "SKILL.md")) != skillMD("x", body) {
 			t.Errorf("version %c folder changed", c)
 		}
+	}
+}
+
+// A switch that is done but cannot delete the folder nothing uses any more
+// says so in the store's log (SetLogf), and still answers done.
+func TestSwitchLogsAFailedPrune(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root deletes in a read-only folder")
+	}
+	ts := newTestStore(t)
+	var logs []string
+	ts.SetLogf(func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) })
+	ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	seen2 := offerAt(seen).Add(time.Hour)
+	ts.readyOffer(t, 'c', "v1.2.0", "version c", seen2)
+	// The folder of a, the previous version that the next switch lets go,
+	// cannot be deleted.
+	versions := filepath.Dir(ts.versionPath("x", 'a'))
+	if err := os.Chmod(versions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(versions, 0o700) })
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('c'), "web", offerAt(seen2), DefaultUpdateWait, true); err != nil {
+		t.Fatalf("a switch whose clean-up failed answered %v", err)
+	}
+	if got, _ := ts.Get(KindSkill, "x"); got.Version.Commit != commitOf('c') {
+		t.Fatalf("current = %s, want c", got.Version.Commit)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "switched skill x but could not delete its unused versions") {
+		t.Fatalf("logs = %q", logs)
+	}
+	if !exists(ts.versionPath("x", 'a')) {
+		t.Fatal("the folder that could not be deleted is gone")
 	}
 }
 

@@ -83,8 +83,9 @@ type Store struct {
 	audit        AuditFunc
 	now          func() time.Time
 	imageServers func() []string
-	added        []Entry           // sorted by kind, then name
-	kept         []json.RawMessage // rows left out of added, written back untouched
+	logf         func(string, ...any) // SetLogf; nil logs nothing
+	added        []Entry              // sorted by kind, then name
+	kept         []json.RawMessage    // rows left out of added, written back untouched
 	leftOut      []string
 	loadErr      error
 }
@@ -125,6 +126,15 @@ func (s *Store) SetImageServers(f func() []string) {
 	s.imageServers = f
 }
 
+// SetLogf sets where the store logs what it cannot return to its caller: a
+// switch that is done but could not delete the version folders nothing uses
+// any more. The default (nil) logs nothing.
+func (s *Store) SetLogf(f func(string, ...any)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logf = f
+}
+
 // LoadErr is why writes are refused (ErrNewerFile or ErrCorrupt), or nil.
 func (s *Store) LoadErr() error {
 	s.mu.Lock()
@@ -133,7 +143,10 @@ func (s *Store) LoadErr() error {
 }
 
 // LeftOut says, one line each, which rows of library.json this build did not
-// load and why. They stay in the file.
+// load and why. They stay in the file. It also holds one line for each row
+// whose update bookkeeping was damaged (sanitizeUpdate): that row is not left
+// out, it loads without the damaged part, and the damage is gone from the
+// file at the next write.
 func (s *Store) LeftOut() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

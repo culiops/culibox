@@ -865,7 +865,9 @@ func TestUpdateFieldsUnderBothFormats(t *testing.T) {
 	e.Update.Sightings[0].Commit = commitOf('c')
 	e.Update.Sightings[1].Commit = commitOf('e')
 
-	check := func(t *testing.T, body string) {
+	// check loads body, then writes through the store (adding the MCP entry
+	// add, a name body does not hold) and loads again.
+	check := func(t *testing.T, body, add string) {
 		t.Helper()
 		s, data := openRaw(t, body)
 		if s.LoadErr() != nil || len(s.LeftOut()) != 0 {
@@ -876,7 +878,7 @@ func TestUpdateFieldsUnderBothFormats(t *testing.T) {
 			t.Fatalf("loaded %+v\nwant %+v", got, e)
 		}
 		// A write through the store keeps every field.
-		if err := s.Add(mcpEntry("docs-kb"), "", "web"); err != nil {
+		if err := s.Add(mcpEntry(add), "", "web"); err != nil {
 			t.Fatal(err)
 		}
 		s2, err := Open(data, nil, nil)
@@ -890,7 +892,7 @@ func TestUpdateFieldsUnderBothFormats(t *testing.T) {
 	}
 
 	t.Run("format 1", func(t *testing.T) {
-		check(t, `{"version":1,"entries":[`+rowOf(t, e)+`]}`)
+		check(t, `{"version":1,"entries":[`+rowOf(t, e)+`]}`, "docs-kb")
 	})
 	t.Run("format 2", func(t *testing.T) {
 		if FormatVersion < 2 {
@@ -898,25 +900,7 @@ func TestUpdateFieldsUnderBothFormats(t *testing.T) {
 		}
 		// One bearer MCP row keeps the write at format 2 (R29).
 		bearer := `{"name":"docs-kb","kind":"mcp","origin":"added","source":{"type":"url","url":"https://d.example.com/mcp"},"needs":{"auth":"bearer"}}`
-		s, data := openRaw(t, `{"version":2,"entries":[`+rowOf(t, e)+`,`+bearer+`]}`)
-		if s.LoadErr() != nil || len(s.LeftOut()) != 0 {
-			t.Fatalf("LoadErr %v LeftOut %v", s.LoadErr(), s.LeftOut())
-		}
-		got, ok := s.Get(KindSkill, "x")
-		if !ok || !reflect.DeepEqual(got, e) {
-			t.Fatalf("loaded %+v\nwant %+v", got, e)
-		}
-		if err := s.Add(mcpEntry("other-kb"), "", "web"); err != nil {
-			t.Fatal(err)
-		}
-		s2, err := Open(data, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		again, _ := s2.Get(KindSkill, "x")
-		if s2.LoadErr() != nil || !reflect.DeepEqual(again, e) {
-			t.Fatalf("after a write: LoadErr %v\n got %+v\nwant %+v", s2.LoadErr(), again, e)
-		}
+		check(t, `{"version":2,"entries":[`+rowOf(t, e)+`,`+bearer+`]}`, "other-kb")
 	})
 }
 
@@ -935,6 +919,7 @@ func TestStoreLoadSanitisesUpdate(t *testing.T) {
 		{name: "ready without inventory", damage: func(e *Entry) { e.Update.Ready.Inventory = nil }, wantPrev: true},
 		{name: "ready is not the candidate", damage: func(e *Entry) { e.Update.Ready.Commit = commitOf('9') }, wantPrev: true},
 		{name: "ready with a bad commit", damage: func(e *Entry) { e.Update.Ready.Commit = "bad"; e.Update.Candidate = "bad" }, wantPrev: true},
+		{name: "ready with a valid commit but no candidate", damage: func(e *Entry) { e.Update.Candidate = "" }, wantPrev: true},
 		{name: "more sightings than the bound", damage: func(e *Entry) {
 			e.Update.Sightings = nil
 			for i := 0; i <= MaxSightings; i++ {

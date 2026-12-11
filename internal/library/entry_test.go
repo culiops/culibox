@@ -208,7 +208,10 @@ func TestEntryJSONRoundTrip(t *testing.T) {
 }
 
 // row1a is a library.json row exactly as slice 1a's addSkills writes it (no
-// seen, since or update field), with the follows the check found.
+// seen, since or update field), with the follows the check found. addSkills
+// sets neither Description nor EveryBox (service.go, the Entry it builds), and
+// both are omitempty, so a 1a skill row has no "description" and no
+// "every_box" key.
 func row1a(name string, f *Follows, tag string) string {
 	follows := ""
 	if f != nil {
