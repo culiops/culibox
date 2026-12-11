@@ -3,7 +3,6 @@ package web
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -342,7 +341,10 @@ func (s *Server) resolveTokens(p fsPolicy, cs checkoutSet, tokens []string, deta
 			truncated = truncated || trunc
 		}
 		// Step 4 only when C0 was searched to the end: a C0 search cut for time may
-		// have missed C0's own copy, which must win over every other.
+		// have missed C0's own copy, which must win over every other. Accepted: an
+		// index cut by its own build budget (truncated, not skipped) still lets step 4
+		// run, so such a copy can lose to another checkout's; a file-cap cut must not
+		// turn step 4 off.
 		elsewhere := false
 		if len(cands) == 0 && !skipped && len(cs.others) > 0 {
 			cands, trunc = s.resolveElsewhere(p, cs, t, deadline)
@@ -385,7 +387,8 @@ func (s *Server) resolveExact(p fsPolicy, cs checkoutSet, t string) []resolveCan
 			continue
 		}
 		seen = cand
-		if !presentBelow(cs.top, cand) {
+		// Judged by its text first, as index hits are: a refused path is never stat'ed.
+		if p.refusedByPath(cs.req, cand) || !presentBelow(cs.top, cand) {
 			continue
 		}
 		if c, ok := s.confirmCand(p, cs, cand, "exact"); ok {
@@ -505,16 +508,20 @@ func (s *Server) nameWouldBuild(root string) bool {
 
 // mergeSame merges step 4's copies of one file: candidates (newest first) with
 // the same repository-relative path and provably the same content (sameFile)
-// become the newest of them, whose same counts the others. Past deadline the
-// rest is kept unmerged and trunc set.
+// become the newest of them, whose same counts the others. The deadline is
+// checked before every comparison: past it, the candidate at hand and the rest
+// are kept unmerged and trunc set.
 func mergeSame(p fsPolicy, req fsTarget, cands []resolveCand, deadline time.Time) (out []resolveCand, trunc bool) {
 	for i, c := range cands {
-		if time.Now().After(deadline) {
-			return append(out, cands[i:]...), true
-		}
 		merged := false
 		for k := range out {
-			if out[k].Rel == c.Rel && sameFile(p, req, out[k].Path, c.Path) {
+			if out[k].Rel != c.Rel {
+				continue
+			}
+			if time.Now().After(deadline) {
+				return append(out, cands[i:]...), true
+			}
+			if sameFile(p, req, out[k].Path, c.Path) {
 				out[k].Same++
 				merged = true
 				break
@@ -529,26 +536,40 @@ func mergeSame(p fsPolicy, req fsTarget, cands []resolveCand, deadline time.Time
 
 // differFor lists the other checkouts' copies of C0's candidate c (the same
 // repository-relative path) that are newer and provably different: a copy that
-// cannot be compared is not offered. Each is confirmed by altFile. Newest first,
-// at most maxDiffer; nil when there is none. Past deadline the list so far is
-// returned with trunc set.
+// cannot be compared is not offered, and when C0's file cannot be read nothing
+// is. Each copy is opened as altFile opens one; C0's file is read once, at the
+// first newer copy. Newest first, at most maxDiffer; nil when there is none.
+// Past deadline the list so far is returned with trunc set.
 func differFor(p fsPolicy, cs checkoutSet, c resolveCand, deadline time.Time) (out []altCandidate, trunc bool) {
+	var ref *servedFile
 	for _, o := range cs.others {
 		if time.Now().After(deadline) {
 			trunc = true
 			break
 		}
 		cand := filepath.Join(o.dir, filepath.FromSlash(c.Rel))
-		if r, err := filepath.Rel(o.dir, cand); err != nil || !filepath.IsLocal(r) || p.refusedByPath(cs.req, cand) {
+		if r, err := filepath.Rel(o.dir, cand); err != nil || !filepath.IsLocal(r) {
 			continue
 		}
-		mt, ok := p.altFile(cs.req, cand)
-		if !ok || mt <= c.Mtime {
+		f, fi, ok := p.openJudged(cs.req, cand)
+		if !ok {
 			continue
 		}
-		if same, ok := compareFiles(p, cs.req, c.Path, cand); ok && !same {
-			out = append(out, altCandidate{Path: cand, Worktree: o.name, Mtime: mt})
+		mt := fi.ModTime().Unix()
+		if mt > c.Mtime {
+			if ref == nil {
+				r, ok := readServed(p, cs.req, c.Path)
+				if !ok {
+					f.Close()
+					return nil, trunc
+				}
+				ref = &r
+			}
+			if same, ok := ref.matches(f, fi); ok && !same {
+				out = append(out, altCandidate{Path: cand, Worktree: o.name, Mtime: mt})
+			}
 		}
+		f.Close()
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Mtime != out[j].Mtime {
@@ -563,10 +584,11 @@ func differFor(p fsPolicy, cs checkoutSet, c resolveCand, deadline time.Time) (o
 }
 
 // sameFile reports that a and b provably hold the same content: both regular
-// files served in req's tree (opened as altFile opens one: no link, through the
-// policy's os.Root, non-blocking, judged on the descriptor), equal in size, and
-// byte for byte equal when at most maxTextBytes, else equal in mtime. A file
-// that cannot be opened or read is never the same as anything.
+// files served in req's tree (judged by their text, then opened as altFile
+// opens one: no link, through the policy's os.Root, non-blocking, judged on the
+// descriptor), equal in size, and byte for byte equal when at most
+// maxTextBytes, else equal in mtime. A file that cannot be opened or read is
+// never the same as anything.
 func sameFile(p fsPolicy, req fsTarget, a, b string) bool {
 	same, ok := compareFiles(p, req, a, b)
 	return ok && same
@@ -576,51 +598,71 @@ func sameFile(p fsPolicy, req fsTarget, a, b string) bool {
 // not be opened or read, so the files are neither the same nor provably
 // different.
 func compareFiles(p fsPolicy, req fsTarget, a, b string) (same, ok bool) {
-	if p.refusedByPath(req, a) || p.refusedByPath(req, b) {
+	if p.refusedByPath(req, b) {
 		return false, false
 	}
-	fa, ia, ok := p.openServed(req, a)
+	ra, ok := readServed(p, req, a)
 	if !ok {
 		return false, false
 	}
-	defer fa.Close()
-	fb, ib, ok := p.openServed(req, b)
+	fb, ib, ok := p.openJudged(req, b)
 	if !ok {
 		return false, false
 	}
 	defer fb.Close()
-	if ia.Size() != ib.Size() {
+	return ra.matches(fb, ib)
+}
+
+// openJudged is openServed for a path judged by its text first: a path the
+// policy refuses by text is never stat'ed or opened.
+func (p fsPolicy) openJudged(req fsTarget, path string) (*os.File, os.FileInfo, bool) {
+	if p.refusedByPath(req, path) {
+		return nil, nil, false
+	}
+	return p.openServed(req, path)
+}
+
+// servedFile is what a comparison needs of one file: its size and mtime, and
+// its bytes when it is at most maxTextBytes.
+type servedFile struct {
+	size int64
+	mod  time.Time
+	data []byte
+}
+
+// readServed opens path through openJudged and reads it for comparisons.
+func readServed(p fsPolicy, req fsTarget, path string) (servedFile, bool) {
+	f, fi, ok := p.openJudged(req, path)
+	if !ok {
+		return servedFile{}, false
+	}
+	defer f.Close()
+	sf := servedFile{size: fi.Size(), mod: fi.ModTime()}
+	if sf.size <= maxTextBytes {
+		data, err := io.ReadAll(io.LimitReader(f, maxTextBytes))
+		if err != nil {
+			return servedFile{}, false
+		}
+		sf.data = data
+	}
+	return sf, true
+}
+
+// matches compares the opened file f (fi its stat) with sf: a size apart is
+// different; above maxTextBytes an equal mtime is the same; else the bytes
+// decide, at most maxTextBytes of f read. ok=false: f could not be read.
+func (sf servedFile) matches(f *os.File, fi os.FileInfo) (same, ok bool) {
+	if fi.Size() != sf.size {
 		return false, true
 	}
-	if ia.Size() > maxTextBytes {
-		return ia.ModTime().Equal(ib.ModTime()), true
+	if sf.size > maxTextBytes {
+		return fi.ModTime().Equal(sf.mod), true
 	}
-	same, err := sameBytes(fa, fb)
+	data, err := io.ReadAll(io.LimitReader(f, maxTextBytes))
 	if err != nil {
 		return false, false
 	}
-	return same, true
-}
-
-// sameBytes compares the first maxTextBytes of a and b.
-func sameBytes(a, b io.Reader) (bool, error) {
-	a, b = io.LimitReader(a, maxTextBytes), io.LimitReader(b, maxTextBytes)
-	ba, bb := make([]byte, 32<<10), make([]byte, 32<<10)
-	for {
-		na, ea := io.ReadFull(a, ba)
-		nb, eb := io.ReadFull(b, bb)
-		endA := errors.Is(ea, io.EOF) || errors.Is(ea, io.ErrUnexpectedEOF)
-		endB := errors.Is(eb, io.EOF) || errors.Is(eb, io.ErrUnexpectedEOF)
-		if (ea != nil && !endA) || (eb != nil && !endB) {
-			return false, errors.Join(ea, eb)
-		}
-		if !bytes.Equal(ba[:na], bb[:nb]) {
-			return false, nil
-		}
-		if endA || endB {
-			return endA == endB, nil
-		}
-	}
+	return bytes.Equal(data, sf.data), true
 }
 
 // confirmHits confirms index paths (relative to cs.top, slash-separated). Hits

@@ -1491,3 +1491,103 @@ func TestDifferSkipsWhatItCannotCompare(t *testing.T) {
 		t.Fatalf("differ = %+v, truncated %v", got, trunc)
 	}
 }
+
+// --- Fix round 1 ---
+
+// The merge checks the cut before every comparison, not only before each candidate: a box that plants one path in
+// many worktrees, each copy different, cannot carry the request past its deadline inside one candidate's comparisons.
+func TestMergeSameStopsBetweenComparisons(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "wt1", "wt2", "wt3", "wt4", "wt5", "wt6")
+	for i, wt := range wts {
+		mustWrite(t, filepath.Join(wt, "deep", "s.md"), "version "+strconv.Itoa(i)+"\n")
+	}
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := s.checkoutsFor(p, repo)
+	if !ok {
+		t.Fatal("checkoutsFor")
+	}
+	res, _ := s.resolveTokens(p, cs, []string{"s.md"}, false, time.Now().Add(resolveBudget))
+	cands := res[0].Candidates
+	if len(cands) != len(wts) {
+		t.Fatalf("hover: %+v", res)
+	}
+	// Each comparison opens both files, Lstat'ing each one's name once. The deadline passes during the second
+	// comparison, the first of the third candidate's: the next comparison must not start.
+	deadline := time.Now().Add(time.Second)
+	var opens int
+	old := lstatFS
+	lstatFS = func(p string) (os.FileInfo, error) {
+		if filepath.Base(p) == "s.md" {
+			if opens++; opens == 4 {
+				time.Sleep(time.Until(deadline) + 10*time.Millisecond)
+			}
+		}
+		return old(p)
+	}
+	t.Cleanup(func() { lstatFS = old })
+	out, trunc := mergeSame(p, cs.req, cands, deadline)
+	if opens != 4 || !trunc || len(out) != len(cands) {
+		t.Fatalf("opens %d, truncated %v, %d of %d kept", opens, trunc, len(out), len(cands))
+	}
+	for i, c := range out {
+		if c.Same != 0 || c.Path != cands[i].Path {
+			t.Fatalf("merged past the cut: %+v", out)
+		}
+	}
+}
+
+// An exact path is judged by its text before anything is stat'ed: a token naming a file under a denied folder, in
+// C0 or in another checkout, touches nothing there.
+func TestResolveExactSkipsRefusedPaths(t *testing.T) {
+	s, h, _ := boxedServer(t)
+	proj := filepath.Join(h, "proj")
+	wts := altRepo(t, proj, "wt1")
+	mustWrite(t, filepath.Join(proj, "secret", "x", "s.txt"))
+	mustWrite(t, filepath.Join(wts[0], "secret", "y.txt"))
+	s.BoxTrees = func() BoxTrees {
+		return BoxTrees{Denied: []string{filepath.Join(h, "data"), filepath.Join(proj, "secret"), filepath.Join(wts[0], "secret")}, Contained: []string{filepath.Join(h, "ws")}}
+	}
+	// The name indexes are built first: this test is about the lookups, not the walks.
+	s.nameSnapshot(proj, false)
+	s.nameSnapshot(wts[0], false)
+	seen := recordEval(t)
+	for _, detail := range []bool{false, true} {
+		raw := resolveOK(t, s, resolveBody{Base: proj, Tokens: []string{"secret/x/s.txt", "secret/y.txt", "x/s.txt", "y.txt"}, Detail: detail})
+		if strings.Contains(raw, `"path"`) {
+			t.Fatalf("detail %v: %s", detail, raw)
+		}
+	}
+	noneUnder(t, "resolve in C0", *seen, filepath.Join(proj, "secret"))
+	noneUnder(t, "resolve elsewhere", *seen, filepath.Join(wts[0], "secret"))
+}
+
+// differ opens C0's file once per candidate, not once per other checkout.
+func TestDifferReadsC0Once(t *testing.T) {
+	s, _, repo, _, _ := differFixture(t)
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := s.checkoutsFor(p, repo)
+	if !ok {
+		t.Fatal("checkoutsFor")
+	}
+	res, _ := s.resolveTokens(p, cs, []string{"docs/x.md"}, false, time.Now().Add(resolveBudget))
+	c := res[0].Candidates[0]
+	seen := recordEval(t)
+	got, _ := differFor(p, cs, c, time.Now().Add(resolveBudget))
+	n := 0
+	for _, x := range *seen {
+		if x == c.Path {
+			n++
+		}
+	}
+	if len(got) != 1 || n != 1 {
+		t.Fatalf("differ %+v, C0 opened %d times", got, n)
+	}
+}
