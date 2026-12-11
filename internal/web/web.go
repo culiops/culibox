@@ -331,6 +331,12 @@ type Server struct {
 	prefIdx   map[string]*fileIndex
 	prefOrder []string
 
+	// now is the clock the file-name index reads; nil means time.Now. A test seam.
+	now func() time.Time
+	// nameIdx holds the per-checkout file-name indexes behind the link resolver
+	// (fsnames.go).
+	nameIdx nameCache
+
 	// rootIdx holds one file index per added workspace root (never home),
 	// keyed by root path and dropped once the root is no longer served.
 	rootIdxMu sync.Mutex

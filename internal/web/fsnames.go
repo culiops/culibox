@@ -1,0 +1,209 @@
+package web
+
+import (
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The file-name index behind the link resolver: for one checkout, every file
+// name and the paths that carry it, so a bare name in terminal output ("plan.md")
+// finds its file without a search per keystroke. It reuses walkTree, so it shares
+// the walker's skip list and its rule for linked worktrees nested below the root.
+//
+// Unlike fileIndex, a snapshot is never served stale while a rebuild runs in the
+// background: a cold root, and a root past its age, are built synchronously and
+// every concurrent caller waits for that one build. "The index is still being
+// built" must never read as "the file is not there".
+const (
+	// maxNameIndexes bounds the cache. The resolver searches the agent's checkout
+	// and up to 8 others, so 9 indexes are live at once; 8 would rebuild one on
+	// every miss.
+	maxNameIndexes = 16
+	// nameIndexTTL is how old a snapshot gets before any caller rebuilds it.
+	nameIndexTTL = 60 * time.Second
+	// nameIndexMissAge is how old a snapshot must be before a miss rebuilds it:
+	// a file created seconds ago links on the next miss, and a page full of
+	// non-file words cannot start a walk more than once per this long.
+	nameIndexMissAge = 2 * time.Second
+)
+
+// nameWalk is the walk a name index runs. A package variable so tests can count
+// builds, slow them down and lower their bounds.
+var nameWalk = walkTree
+
+// nameSnap is one finished build, immutable once published: share it freely.
+type nameSnap struct {
+	root string
+	// byName maps a file name to its paths relative to root (slash-separated),
+	// sorted.
+	byName map[string][]string
+	// truncated: the walk hit a cap or its budget, so the index may lack files.
+	truncated bool
+	built     time.Time
+}
+
+// byNameOf returns the paths whose file name is name. The result is a copy.
+func (n *nameSnap) byNameOf(name string) []string {
+	return slices.Clone(n.byName[name])
+}
+
+// bySuffix returns the paths that equal t or end with "/"+t, matched on whole
+// folder names. t is a cleaned, relative, slash path: the caller cleans tokens.
+func (n *nameSnap) bySuffix(t string) []string {
+	var out []string
+	for _, p := range n.byName[path.Base(t)] {
+		if p == t || strings.HasSuffix(p, "/"+t) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// nameEntry is one root's slot. build serializes that root's builds, so
+// concurrent callers wait on one walk instead of starting their own, and a
+// build of one root never holds up another.
+type nameEntry struct {
+	build sync.Mutex // held for the whole of a walk
+
+	mu   sync.Mutex // guards snap only: a warm read never waits on a build
+	snap *nameSnap
+}
+
+func (e *nameEntry) get() *nameSnap {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.snap
+}
+
+func (e *nameEntry) set(sn *nameSnap) {
+	e.mu.Lock()
+	e.snap = sn
+	e.mu.Unlock()
+}
+
+// nameCache is an LRU of nameEntry by root. The zero value is ready to use.
+type nameCache struct {
+	mu      sync.Mutex
+	entries map[string]*nameEntry
+	order   []string // least recently used first
+}
+
+// entry returns root's slot, creating it, marks it most recently used and
+// evicts past maxNameIndexes. An evicted slot that is still building finishes
+// for the callers already waiting on it and is then dropped.
+func (c *nameCache) entry(root string) *nameEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]*nameEntry{}
+	}
+	e, ok := c.entries[root]
+	if !ok {
+		e = &nameEntry{}
+		c.entries[root] = e
+	} else if i := slices.Index(c.order, root); i >= 0 {
+		c.order = slices.Delete(c.order, i, i+1)
+	}
+	c.order = append(c.order, root)
+	for len(c.order) > maxNameIndexes {
+		delete(c.entries, c.order[0])
+		c.order = c.order[1:]
+	}
+	return e
+}
+
+func (s *Server) nameClock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// nameStale reports whether snap must be rebuilt for this call.
+func nameStale(sn *nameSnap, onMiss bool, now time.Time) bool {
+	if sn == nil {
+		return true
+	}
+	age := now.Sub(sn.built)
+	return age > nameIndexTTL || (onMiss && age > nameIndexMissAge)
+}
+
+// nameSnapshot returns the file-name index of the checkout at root, which must
+// be an absolute path with its links resolved, inside a served root. A root with
+// no index, or an index older than 60 s, is built before this returns; onMiss
+// (the caller found nothing) does the same once the index is older than 2 s,
+// which bounds rebuilds to one per 2 s per root. Anything else gets the cached
+// snapshot. A root outside every served root gets an empty snapshot that is not
+// cached and not walked.
+func (s *Server) nameSnapshot(root string, onMiss bool) *nameSnap {
+	e := s.nameIdx.entry(root)
+	if sn := e.get(); !nameStale(sn, onMiss, s.nameClock()) {
+		return sn
+	}
+	e.build.Lock()
+	defer e.build.Unlock()
+	// Whoever held the lock may have just built it.
+	if sn := e.get(); !nameStale(sn, onMiss, s.nameClock()) {
+		return sn
+	}
+	sn := s.buildNames(root)
+	if sn.built.IsZero() {
+		return sn // outside every root: not stored
+	}
+	e.set(sn)
+	return sn
+}
+
+// buildNames walks root. relPrefix and noRelSkip are set as preferIndexIn is
+// called, so the $HOME skip list applies to a folder under home and never under
+// an added root.
+func (s *Server) buildNames(root string) *nameSnap {
+	empty := &nameSnap{root: root, byName: map[string][]string{}}
+	pol, err := s.fsPolicy()
+	if err != nil {
+		return empty
+	}
+	proot, ok := pol.rootOf(root)
+	if !ok {
+		return empty
+	}
+	rel, err := filepath.Rel(proot, root)
+	if err != nil {
+		return empty
+	}
+	relPrefix := ""
+	if rel != "." {
+		relPrefix = filepath.ToSlash(rel)
+	}
+	b := walkBounds{
+		root:       root,
+		maxPaths:   maxIndexPaths,
+		maxPerRoot: maxPerRootPaths,
+		maxDepth:   maxIndexDepth,
+		budget:     preferIndexBudget,
+		// maxDirs and maxPerRootDirs stay 0: this walk records no folders.
+		relPrefix: relPrefix,
+		noRelSkip: proot != pol.roots[0],
+	}
+	// One checkout is one project: its own folders get no per-top-level cap.
+	if isCheckoutTop(root) {
+		b.maxPerRoot = maxIndexPaths
+	}
+	files, trunc, _, _ := nameWalk(b)
+	byName := make(map[string][]string, len(files))
+	for _, f := range files {
+		// rel is in the OS spelling; baseStart is a byte offset that ToSlash
+		// does not move.
+		rel := filepath.ToSlash(f.rel)
+		name := rel[f.baseStart:]
+		byName[name] = append(byName[name], rel)
+	}
+	for _, paths := range byName {
+		slices.Sort(paths)
+	}
+	return &nameSnap{root: root, byName: byName, truncated: trunc, built: s.nameClock()}
+}

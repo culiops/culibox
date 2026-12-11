@@ -1047,6 +1047,14 @@ func resolvePrefer(pol fsPolicy, raw string) (abs, rel, root string, ok bool) {
 	return resolved, rel, root, true
 }
 
+// isCheckoutTop reports whether root holds a .git entry (a folder, or the file
+// of a linked worktree): it is the top of one checkout. A Lstat, so a link
+// named .git is only noticed, never followed.
+func isCheckoutTop(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, ".git"))
+	return err == nil
+}
+
 // preferIndex returns the index rooted at root (created on first use) and marks
 // it most recently used, evicting the oldest past maxPreferIndexes.
 func (s *Server) preferIndex(root, relPrefix string) *fileIndex {
@@ -1071,7 +1079,7 @@ func (s *Server) preferIndexIn(root, relPrefix string, noRelSkip bool) *fileInde
 		// that one big subtree cannot crowd out the repos after it in a home
 		// walk, and here it would hide a deep file of the very project asked
 		// about. Any other prefer root keeps the cap.
-		if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil {
+		if isCheckoutTop(root) {
 			ix.maxPerRoot = maxIndexPaths
 		}
 		s.prefIdx[root] = ix
