@@ -204,9 +204,10 @@ func writePipeScript(root *os.Root, src []byte) error {
 }
 
 // End removes the session's folder. Best effort: what it cannot remove, Sweep
-// does at the next start.
+// does at the next start. The pipe script's name is never a session's (Write
+// refuses it), so it is not removed here.
 func (s Sessions) End(boxName, sessionID string) {
-	if !sessionIDRe.MatchString(sessionID) {
+	if !sessionIDRe.MatchString(sessionID) || sessionID == PipeScriptName {
 		return
 	}
 	root, err := s.openBox(boxName, false)
@@ -224,11 +225,12 @@ func (s Sessions) End(boxName, sessionID string) {
 // when that is set: a restored session's agent may start the pipe again.
 // live must list EVERY live boxed session by its box name, with Library
 // content or not: a running box's container bind-mounts its folder, and one
-// made again later would not show in it. A link or a name that is not a box's is left alone. It is for startup, after
-// the session Reconcile has adopted the live sessions (the box layer's own
-// Reconcile, which stops idle boxes, runs later: on Linux before the server takes a spawn); a
-// spawn running meanwhile could lose its folder. A box still running that this
-// pass could not stop keeps bind-mounting a folder removed here.
+// made again later would not show in it. A link or a name that is not a box's
+// is left alone. It is for startup, after the session Reconcile has adopted
+// the live sessions (the box layer's own Reconcile, which stops idle boxes,
+// runs later: on Linux before the server takes a spawn); a spawn running
+// meanwhile could lose its folder. A box still running that this pass could
+// not stop keeps bind-mounting a folder removed here.
 func (s Sessions) Sweep(live map[string]map[string]bool) error {
 	root, err := s.openRoot(false)
 	if errors.Is(err, fs.ErrNotExist) {

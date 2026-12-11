@@ -489,6 +489,32 @@ func TestResolveBearerLeftOut(t *testing.T) {
 	if len(got.MCP) != 0 || len(got.Grants) != 0 || !reflect.DeepEqual(got.Drops, []bundle.Drop{notInBox}) {
 		t.Fatalf("malformed: got %+v", got)
 	}
+	// An address the broker could never forward to (a port that is not 443,
+	// or a host that is not the entry's one host) is left out the same way,
+	// never given a pipe that cannot work; 443 written out loads.
+	for _, c := range []struct {
+		url  string
+		want *bundle.Drop
+	}{
+		{"https://kb.example.com:8443/mcp", &notInBox},
+		{"https://api.example.com/mcp", &notInBox},
+		{"https://kb.example.com.evil.test/mcp", &notInBox},
+		{"https://kb.example.com:443/mcp", nil},
+		{"https://KB.example.com/mcp", nil},
+	} {
+		e := kbBearerEntry()
+		e.Source.URL = c.url
+		got := Resolve([]Entry{e}, []config.LibraryPick{mcpPick("docs-kb", "")}, nil, noVersions, "agentbox-env", kbResolveEnv(false, kbBearerTok("kb-tok", good)))
+		if c.want == nil {
+			if len(got.MCP) != 1 || len(got.Drops) != 0 || len(got.Grants) != 1 {
+				t.Fatalf("%s: got %+v", c.url, got)
+			}
+			continue
+		}
+		if len(got.MCP) != 0 || len(got.Grants) != 0 || !reflect.DeepEqual(got.Drops, []bundle.Drop{*c.want}) {
+			t.Fatalf("%s: got %+v", c.url, got)
+		}
+	}
 }
 
 // The token a bearer entry uses is the entry's own: a pick's token, which a

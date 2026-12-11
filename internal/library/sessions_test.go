@@ -561,6 +561,11 @@ func TestSessionsWriteKeepsPipeScript(t *testing.T) {
 			t.Fatal("a session folder took the script's name")
 		}
 	}
+	// Ending a "session" of the script's name leaves the script alone.
+	s.End(testBox, PipeScriptName)
+	if body, _ := readPipe(t, s, testBox); body != "// two, longer\n" {
+		t.Fatalf("End removed the script: %q", body)
+	}
 
 	// A link planted at the script's path: refused, the session folder is not
 	// written, and the link's target is untouched.

@@ -2,12 +2,14 @@ package library
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/hostmatch"
 )
 
 // The words of a Library drop. The drop line reads "<name> - <reason>". Each is
@@ -215,10 +217,11 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 // that may be sent to its host (config.StaticToken.SendsBearerTo) as needing a
 // token for the host; a token whose value is in the locked store as store
 // locked. The project's bound tokens are not used, and the token is not added
-// to them. An entry that is not a valid bearer entry is never composed.
+// to them. An entry that is not a valid bearer entry is never composed, nor is
+// one whose address the broker could not forward to (pipeReachable).
 func (s *SessionSet) resolveBearer(e Entry, env ResolveEnv) {
 	g, ok := BearerGrant(e) // the one shape check, before anything is appended
-	if !ok || !env.Broker {
+	if !ok || !pipeReachable(g) || !env.Broker {
 		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
 		return
 	}
@@ -241,6 +244,18 @@ func (s *SessionSet) resolveBearer(e Entry, env ResolveEnv) {
 	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name,
 		Server: map[string]any{"type": "stdio", "command": PipeCommand, "args": PipeArgs(e.Name)}})
 	s.Grants = append(s.Grants, g)
+}
+
+// pipeReachable reports whether the broker can forward to g's address: port
+// 443 (written out or not), on the grant's one host. Anything else would give
+// the session a pipe whose every exchange fails.
+func pipeReachable(g config.LibraryGrant) bool {
+	u, err := url.Parse(g.URL)
+	if err != nil || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	host, ok := hostmatch.Normalize(u.Hostname())
+	return ok && host == g.Host
 }
 
 // BearerGrant is the spawn-time snapshot of a bearer MCP entry: what a session
