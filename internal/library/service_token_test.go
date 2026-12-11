@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -476,9 +477,10 @@ func TestServiceAddBearerCountsAgainstInFlightCap(t *testing.T) {
 	}
 }
 
-// While the verify runs, the check can be taken by another add or expire; the
-// result is looked up again by id afterwards, so exactly one add wins.
-func TestServiceAddBearerTwoAddsOneWins(t *testing.T) {
+// The service lock is free while the verify runs, and the check can expire
+// meanwhile: the result is looked up again by id afterwards, so an add whose
+// check went away stores nothing.
+func TestServiceAddBearerCheckExpiresDuringVerify(t *testing.T) {
 	b := newBearerEnv(t, exampleToken("docs"))
 	res, err := b.Check(context.Background(), "https://example.com/mcp")
 	if err != nil {
@@ -521,6 +523,81 @@ func TestServiceAddBearerTwoAddsOneWins(t *testing.T) {
 	}
 	if _, ok := b.st.Get(KindMCP, "kb"); ok {
 		t.Error("the entry was stored from an expired check")
+	}
+}
+
+// Two adds of one check: the second runs its verify and stores while the
+// first is still waiting for the server; the first then finds its check taken
+// and stores nothing. Exactly one entry, the winner's.
+func TestServiceAddBearerTwoAddsOneWins(t *testing.T) {
+	b := newBearerEnv(t, exampleToken("docs"))
+	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int64
+	b.mu.Lock()
+	b.handler = func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, initResult)
+	}
+	b.mu.Unlock()
+	type out struct {
+		added []Entry
+		err   error
+	}
+	first := make(chan out, 1)
+	go func() {
+		a, err := b.Add(context.Background(), res.Check, AddPick{Name: "kb", Token: "docs"}, "u")
+		first <- out{a, err}
+	}()
+	<-entered
+	second, err := b.Add(context.Background(), res.Check, AddPick{Name: "kb-two", Token: "docs"}, "u")
+	if err != nil || len(second) != 1 || second[0].Name != "kb-two" {
+		close(release)
+		t.Fatalf("the second add, while the first waits: %v, %+v", err, second)
+	}
+	close(release)
+	o := <-first
+	if !errors.Is(o.err, ErrCheckExpired) {
+		t.Errorf("the first add after the second stored: %v, %+v", o.err, o.added)
+	}
+	if _, ok := b.st.Get(KindMCP, "kb"); ok {
+		t.Error("both adds of one check stored")
+	}
+	if calls.Load() != 2 {
+		t.Errorf("%d verifies, want 2", calls.Load())
+	}
+}
+
+// A verify that panics still gives its place back: the slot is freed by a
+// defer, so the panic cannot leave the service one place short for good.
+func TestServiceAddBearerPanicFreesSlot(t *testing.T) {
+	b := newBearerEnv(t, exampleToken("docs"))
+	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Service.client = func(string) *http.Client { panic("client broke") }
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("no panic")
+			}
+		}()
+		_, _ = b.Add(context.Background(), res.Check, AddPick{Name: "kb", Token: "docs"}, "u")
+	}()
+	b.Service.mu.Lock()
+	running := b.Service.running
+	b.Service.mu.Unlock()
+	if running != 0 {
+		t.Fatalf("%d places still held after the panic", running)
 	}
 }
 

@@ -450,10 +450,11 @@ func writeLibraryText(w http.ResponseWriter, b []byte) {
 // writeLibraryErr maps a service error to the coded reply the page acts on.
 // A refusal carries its own words; a name clash (name_taken, name_reserved,
 // bad_name) is a 409, busy a 429, store_locked a 423 and every other refusal
-// (auth_form, token_refused, token_check_failed and token_choice among them) a 422. Anything else (a store or
-// disk error, a deadline) gets one fixed line: the text can name a path, so it
-// goes to the log only. added, from a partly done add, is sent along (an extra
-// "added" member) so the page can tell what is in the library already.
+// (auth_form, token_refused, token_check_failed and token_choice among them)
+// a 422. Anything else (a store or disk error, a deadline) gets one fixed
+// line: the text can name a path, so it goes to the log only. added, from a
+// partly done add, is sent along (an extra "added" member) so the page can
+// tell what is in the library already.
 func writeLibraryErr(w http.ResponseWriter, op string, err error, added []library.Entry) {
 	status, code, msg := http.StatusInternalServerError, "failed", libFailedMsg
 	var ref *library.Refusal

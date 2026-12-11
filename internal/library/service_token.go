@@ -110,7 +110,9 @@ func (s *Service) chosenToken(host, name string) (config.StaticToken, bool) {
 // the host; its value is read; the server is asked once, with the value,
 // through the host-pinned client (no redirect, no private address); the entry
 // is stored with the token's name. The value is never stored, logged or put in
-// an error, and it is dropped from the request as soon as the answer is in.
+// an error, and the request's Authorization header is removed as soon as the
+// answer is in; the bytes themselves are not wiped (the resolver owns its
+// slice, and the header's string cannot be), they are left to the collector.
 func (s *Service) addBearer(ctx context.Context, c *check, p AddPick, actor string) ([]Entry, error) {
 	if err := s.mcpNameErr(p.Name); err != nil {
 		return nil, err
@@ -119,12 +121,15 @@ func (s *Service) addBearer(ctx context.Context, c *check, p AddPick, actor stri
 	if !ok {
 		return nil, refuseTokenGone(c.host)
 	}
-	// The verify is network work like a check: it takes one of the places.
-	if !s.takeSlot() {
-		return nil, errBusy()
-	}
-	err := s.verifyToken(ctx, c, tok)
-	s.freeSlot()
+	// The verify is network work like a check: it takes one of the places,
+	// given back by a defer so a panic cannot keep it.
+	err := func() error {
+		if !s.takeSlot() {
+			return errBusy()
+		}
+		defer s.freeSlot()
+		return s.verifyToken(ctx, c, tok)
+	}()
 	if err != nil {
 		return nil, err
 	}
@@ -191,8 +196,8 @@ func (s *Service) verifyToken(ctx context.Context, c *check, tok config.StaticTo
 	}
 	req.Header.Set("Authorization", "Bearer "+string(value))
 	resp, err := hc.Do(req)
-	// The value has been sent: the request drops its copy. (The resolver's
-	// slice is not wiped in place: the resolver owns it.)
+	// The value has been sent: the request no longer carries the header. (The
+	// bytes are not wiped: the resolver owns its slice, a string cannot be.)
 	req.Header.Del("Authorization")
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil && errors.Is(cerr, context.Canceled) {
