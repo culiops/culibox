@@ -178,14 +178,11 @@ func (s *Server) handleFsList(w http.ResponseWriter, r *http.Request) {
 			if checked < maxLinkDirChecks {
 				checked++
 				abs := filepath.Join(t.Abs, e.Name())
-				// A host link's target is walked (a boxed workspace's walk stops at the workspace), so one that plainly
-				// leaves every root is judged from its text, never walked: a link to a hung network mount must not hang
-				// the listing of the folder holding it (the same reason rootHealth exists).
-				if t.Strict {
-					ent.TargetDir = p.linkTargetDir(abs)
-				} else if target, err := os.Readlink(abs); err == nil && p.linkMayLead(t.Abs, target) {
-					ent.TargetDir = p.linkTargetDir(abs)
-				}
+				// A host link's target is walked (a boxed workspace's walk stops at the workspace), and every link the
+				// walk follows is judged from its text first, never walked if it plainly leaves every root: a link to a
+				// hung network mount, alone or at the end of a chain, must not hang the listing of the folder holding it
+				// (the same reason rootHealth exists).
+				ent.TargetDir = p.linkTargetDir(abs, !t.Strict)
 			}
 		}
 		out = append(out, ent)
@@ -211,8 +208,16 @@ func (s *Server) handleFsList(w http.ResponseWriter, r *http.Request) {
 // left for its os.Root) and is opened the way handleFsList opens one, through its root, as a directory. So a listing
 // reveals nothing about a target that a typed path does not; a loop, a dangling link, a link out of the roots, into a
 // denied tree or out of a boxed workspace is simply not a folder.
-func (p fsPolicy) linkTargetDir(abs string) bool {
-	t, err := p.resolve(abs)
+//
+// hostWalk is set for a host listing: the walk then asks linkLeadsToServed about every link before following it
+// (the listed link's own text included), so a text that passes through a place outside the served folders, or a chain
+// whose later link does, is "not a folder" without anything there being touched.
+func (p fsPolicy) linkTargetDir(abs string, hostWalk bool) bool {
+	var check linkCheck
+	if hostWalk {
+		check = p.linkLeadsToServed
+	}
+	t, err := p.resolveChecked(abs, check)
 	if err != nil {
 		return false
 	}

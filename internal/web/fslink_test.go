@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -215,5 +217,41 @@ func TestFsListSymlinkDirViaTopLinkToExtraRoot(t *testing.T) {
 	}
 	if e := got["other"]; !e.Link || e.TargetDir {
 		t.Errorf("other = %+v, want a link that is not a folder the policy serves", e)
+	}
+}
+
+// A listing judges every link the walk follows, not only the listed one's own text: in a chain a -> b, b -> <outside>,
+// a's text is harmless and the walk would stat the outside place at b. Nothing outside is touched, and neither link is
+// marked a folder; a chain that stays inside still is.
+func TestFsListLinkChainNeverWalksOutside(t *testing.T) {
+	s, home, _ := boxedServer(t)
+	dir := filepath.Join(home, "proj")
+	out, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMkdirAll(t, filepath.Join(out, "deep"))
+	mustMkdirAll(t, filepath.Join(dir, "real"))
+	mustSymlink(t, "b", filepath.Join(dir, "a"))
+	mustSymlink(t, filepath.Join(out, "deep"), filepath.Join(dir, "b"))
+	mustSymlink(t, "c2", filepath.Join(dir, "c1"))
+	mustSymlink(t, "real", filepath.Join(dir, "c2"))
+	var seen []string
+	old := resolveLstat
+	resolveLstat = func(p string) (os.FileInfo, error) { seen = append(seen, p); return old(p) }
+	t.Cleanup(func() { resolveLstat = old })
+	got := listEntries(t, s, dir)
+	for _, n := range []string{"a", "b"} {
+		if !got[n].Link || got[n].TargetDir {
+			t.Errorf("%s = %+v, want a link that is not a folder", n, got[n])
+		}
+	}
+	if !got["c1"].TargetDir || !got["c2"].TargetDir {
+		t.Errorf("a chain inside the served folders is a folder: %+v %+v", got["c1"], got["c2"])
+	}
+	for _, p := range seen {
+		if p == out || strings.HasPrefix(p, out+"/") {
+			t.Errorf("the listing walked %s, outside the served folders", p)
+		}
 	}
 }
