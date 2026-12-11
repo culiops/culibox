@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -39,6 +40,10 @@ type passEnv struct {
 	probes []string // request URLs
 	logs   []string
 	c      *Checker
+	// lastPass is the clock of the last pass() and lastRefs the refs of
+	// every repository then (refsOf), for the daily passes pass() fills in.
+	lastPass time.Time
+	lastRefs map[string]string
 	// lastAddr is the address of the last fetch run begun (testURL).
 	lastAddr   string
 	lastStaged string
@@ -183,7 +188,69 @@ func (env *passEnv) day(d int, extra ...time.Duration) {
 	}
 }
 
-func (env *passEnv) pass() { env.c.Pass(context.Background()) }
+// pass runs one pass at the clock. The daemon passes every day, and a
+// reached check more than OfferFresh after the last one restarts the waits
+// (the gap rule), so when the clock jumped further than that since the last
+// pass, the days in between are passed first, daily, with every repository
+// as it was at the last pass (the source unchanged meanwhile; what the test
+// changed since applies from this pass on). A test of the gap rule makes
+// the source unreachable for those days.
+func (env *passEnv) pass() {
+	env.t.Helper()
+	if !env.lastPass.IsZero() && env.clock.Sub(env.lastPass) > OfferFresh {
+		now, cur := env.clock, env.refsNow()
+		env.setRefs(env.lastRefs)
+		for t := env.lastPass.Add(CheckEvery); now.Sub(t) >= OfferFresh-CheckEvery && t.Before(now); t = t.Add(CheckEvery) {
+			env.clock = t
+			env.c.Pass(context.Background())
+		}
+		env.setRefs(cur)
+		env.clock = now
+	}
+	env.c.Pass(context.Background())
+	env.lastPass, env.lastRefs = env.clock, env.refsNow()
+}
+
+// refsNow is every repository's refs and HEAD, by Source.Repo.
+func (env *passEnv) refsNow() map[string]string {
+	out := map[string]string{}
+	for repo, fx := range env.repos {
+		head, _ := exec.Command("git", "-C", fx.dir, "symbolic-ref", "HEAD").Output()
+		out[repo] = string(head) + "\n" + fx.git("for-each-ref", "--format=%(objectname) %(refname)")
+	}
+	return out
+}
+
+// setRefs puts every repository's refs and HEAD back to want (refsNow).
+func (env *passEnv) setRefs(want map[string]string) {
+	env.t.Helper()
+	for repo, fx := range env.repos {
+		w, ok := want[repo]
+		if !ok {
+			continue
+		}
+		head, list, _ := strings.Cut(w, "\n")
+		wantRefs := map[string]string{}
+		for _, l := range strings.Split(strings.TrimSpace(list), "\n") {
+			if sha, ref, ok := strings.Cut(l, " "); ok {
+				wantRefs[ref] = sha
+			}
+		}
+		var b strings.Builder
+		for _, l := range strings.Split(strings.TrimSpace(fx.git("for-each-ref", "--format=%(refname)")), "\n") {
+			if _, keep := wantRefs[l]; l != "" && !keep {
+				fmt.Fprintf(&b, "delete %s\n", l)
+			}
+		}
+		for ref, sha := range wantRefs {
+			fmt.Fprintf(&b, "update %s %s\n", ref, sha)
+		}
+		runGitT(env.t, fx.dir, []byte(b.String()), "update-ref", "--no-deref", "--stdin")
+		if h := strings.TrimSpace(head); h != "" {
+			fx.git("symbolic-ref", "HEAD", h)
+		}
+	}
+}
 
 // repo makes a fixture repository for the address repo with the skills
 // names under skills/<name>, one commit; tag, when set, tags it.
@@ -721,6 +788,48 @@ func TestPassListingRefusedDropsSightings(t *testing.T) {
 	}
 }
 
+// The gap rule at the pass (H1 follow-up): a version seen on day 0 whose
+// source answers the probe but whose listing fails (a stall, not a refusal)
+// on days 1-13 is a new sighting at the reached check of day 14, and is
+// offered on day 28, not day 14.
+func TestPassStalledListingRestartsWaits(t *testing.T) {
+	env := newPassEnv(t)
+	fx := env.repo(repoA, "v1.0.0", "a")
+	env.add(repoA)
+	c := newTag(fx, "v1.1.0", "two", nil)
+	env.day(0)
+	env.pass()
+	testURL := env.c.Fetcher.testURL
+	env.c.Fetcher.testURL = func(Address) string { return "file:///nonexistent" }
+	for d := 1; d <= 13; d++ {
+		env.day(d)
+		env.pass()
+	}
+	if u := env.entry("a").Update; !u.LastReached.Equal(fixedNow) || !u.Sightings[0].FirstSeen.Equal(fixedNow) {
+		t.Fatalf("day 13: %+v", u)
+	}
+	env.c.Fetcher.testURL = testURL
+	env.day(14)
+	env.pass()
+	st := env.wantState("a", "waiting")
+	if st.To.Commit != c || !st.OfferAt.Equal(env.clock.Add(DefaultUpdateWait)) {
+		t.Fatalf("day 14: %+v, want a new clock from day 14", st)
+	}
+	for d := 15; d <= 27; d++ {
+		env.day(d)
+		env.pass()
+		env.wantState("a", "waiting")
+	}
+	if env.fetches() != 0 {
+		t.Fatalf("%d fetches before day 28", env.fetches())
+	}
+	env.day(28)
+	env.pass()
+	if st := env.wantState("a", "offer"); st.To.Commit != c || env.fetches() != 1 {
+		t.Fatalf("day 28: %+v after %d fetches", st, env.fetches())
+	}
+}
+
 // A listing refused after an answered probe withdraws a stored offer and its
 // folder; a later listing starts a new clock.
 func TestPassListingRefusedWithdrawsOffer(t *testing.T) {
@@ -885,8 +994,9 @@ func TestPassGroupsOneRepo(t *testing.T) {
 	}
 	env.day(14)
 	env.pass()
-	if env.probeCount() != 2 || env.listings() != 2 || env.fetches() != 1 {
-		t.Fatalf("day 14: %d probes, %d listings, %d fetches, want 2, 2, 1", env.probeCount(), env.listings(), env.fetches())
+	// One probe and one listing per daily check (days 0 to 14), one fetch.
+	if env.probeCount() != 15 || env.listings() != 15 || env.fetches() != 1 {
+		t.Fatalf("day 14: %d probes, %d listings, %d fetches, want 15, 15, 1", env.probeCount(), env.listings(), env.fetches())
 	}
 	for _, n := range []string{"a", "b", "c"} {
 		if st := env.wantState(n, "offer"); st.To.Commit != c2 {
@@ -1001,9 +1111,10 @@ func TestPassBounds(t *testing.T) {
 	// others were checked 30 hours ago (all due).
 	for i, n := range names {
 		e := env.entry(n)
-		u := &Update{CheckedAt: fixedNow.Add(-30 * time.Hour)}
+		u := &Update{CheckedAt: fixedNow.Add(-30 * time.Hour), LastReached: fixedNow.Add(-30 * time.Hour)}
 		if i < 5 {
-			u = &Update{CheckedAt: fixedNow.Add(-48 * time.Hour), Sightings: []Sighting{{Commit: c2, Tag: "v1.1.0", FirstSeen: fixedNow.Add(-20 * 24 * time.Hour)}}}
+			u = &Update{CheckedAt: fixedNow.Add(-47 * time.Hour), LastReached: fixedNow.Add(-47 * time.Hour),
+				Sightings: []Sighting{{Commit: c2, Tag: "v1.1.0", FirstSeen: fixedNow.Add(-20 * 24 * time.Hour)}}}
 		}
 		if err := env.ts.SetUpdate(KindSkill, e.Name, e.Version.Commit, u); err != nil {
 			t.Fatal(err)
@@ -1836,6 +1947,9 @@ func TestPassHourlyRecheckOnlyForSkippedFetches(t *testing.T) {
 		env := newPassEnv(t)
 		env.threeSources(t)
 		env.day(0)
+		env.pass()
+		// The days before day 14 pass as usual (daily checks).
+		env.day(13)
 		env.pass()
 		old := passTime
 		passTime = 300 * time.Millisecond

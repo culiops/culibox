@@ -60,8 +60,30 @@ func sg(commit, tag string, first time.Time) Sighting {
 
 func withUpdate(e Entry, u Update) Entry { e.Update = &u; return e }
 
+// lastObs is what the last step of an entry saw (step fills the days in
+// between with it).
+var lastObs = map[*Entry]struct {
+	reach Reach
+	refs  RemoteRefs
+}{}
+
 // step runs one check and stores its bookkeeping in e, as the pass does.
+// The pass checks every day: when the last step reached the source and this
+// one is more than OfferFresh after it, the days in between are checked
+// first with what the last step saw (the source unchanged meanwhile), so a
+// test that jumps days does not trip the gap rule. A test of the gap rule
+// steps with ReachDown in between, or calls Decide itself.
 func step(e *Entry, reach Reach, refs RemoteRefs, now time.Time) Plan {
+	if prev, ok := lastObs[e]; ok && prev.reach == ReachOK && e.Update != nil {
+		for t := e.Update.LastReached.Add(CheckEvery); now.Sub(e.Update.LastReached) > OfferFresh && t.Before(now); t = t.Add(CheckEvery) {
+			u := Decide(*e, prev.reach, prev.refs, t, updWait).Update
+			e.Update = &u
+		}
+	}
+	lastObs[e] = struct {
+		reach Reach
+		refs  RemoteRefs
+	}{reach, refs}
 	p := Decide(*e, reach, refs, now, updWait)
 	u := p.Update
 	e.Update = &u
@@ -411,11 +433,11 @@ func TestDecide(t *testing.T) {
 					t.Fatalf("got %+v", p)
 				}
 			}},
-		{"a sighting is offered exactly when its wait ends, not a moment before", withUpdate(tagE, Update{CheckedAt: at(13), Sightings: []Sighting{sg(x, "v1.3.0", at(0))}}), ReachOK,
+		{"a sighting is offered exactly when its wait ends, not a moment before", withUpdate(tagE, Update{CheckedAt: at(13), LastReached: at(13), Sightings: []Sighting{sg(x, "v1.3.0", at(0))}}), ReachOK,
 			withTags(lt("v1.2.0", pin, "v1.3.0", x)...), at(14).Add(-time.Nanosecond),
 			func(t *testing.T, p Plan) {
 				noOffer(t, p.Update)
-				p2 := Decide(withUpdate(tagE, Update{CheckedAt: at(13), Sightings: []Sighting{sg(x, "v1.3.0", at(0))}}), ReachOK,
+				p2 := Decide(withUpdate(tagE, Update{CheckedAt: at(13), LastReached: at(13), Sightings: []Sighting{sg(x, "v1.3.0", at(0))}}), ReachOK,
 					withTags(lt("v1.2.0", pin, "v1.3.0", x)...), at(14), updWait)
 				if p2.Update.Candidate != x {
 					t.Fatalf("at day 14: %+v", p2.Update)
@@ -551,6 +573,14 @@ func TestDecide(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			if mode, _ := FollowsOf(c.e); mode != "" && c.e.Update != nil && c.e.Update.LastReached.IsZero() && len(c.e.Update.Sightings) > 0 {
+				u := c.e.Update
+				// These cases are about one daily check: their sightings were
+				// seen at a check the day before (the gap rule has its own
+				// tests).
+				c.e = withUpdate(c.e, *cloneUpdate(u))
+				c.e.Update.LastReached = c.now.Add(-CheckEvery)
+			}
 			before := cloneUpdate(c.e.Update)
 			c.check(t, Decide(c.e, c.reach, c.refs, c.now, updWait))
 			if !equalUpdatePtr(before, c.e.Update) {
@@ -902,7 +932,7 @@ func TestDecideWentBackFromIsNeverOffered(t *testing.T) {
 		}
 	})
 	t.Run("a remembered head that was gone back from is dropped", func(t *testing.T) {
-		e := withUpdate(branchLine("main", pin), Update{WentBackFrom: x, CheckedAt: at(19), Sightings: []Sighting{sg(x, "", at(1)), sg(y, "", at(2))}})
+		e := withUpdate(branchLine("main", pin), Update{WentBackFrom: x, CheckedAt: at(19), LastReached: at(19), Sightings: []Sighting{sg(x, "", at(1)), sg(y, "", at(2))}})
 		step(&e, ReachOK, onHead("main", y), at(20))
 		if e.Update.Candidate != y || !slices.Equal(commitsOf(e.Update.Sightings), []string{y}) {
 			t.Fatalf("got %+v", e.Update)
@@ -1031,6 +1061,93 @@ func TestStateOfOfferNeedsARecentReachedCheck(t *testing.T) {
 			t.Errorf("LastReached %v: state %+v, want waiting", lr, s)
 		}
 	}
+}
+
+// The gap rule: a reached check more than OfferFresh after the last reached
+// one restarts the clock of every version still waiting, since a version
+// could have left the source and come back unseen (and a source can stall
+// its listing to stay unreached). A version seen on day 0, not reached on
+// days 1-13, reached on day 14 is offered on day 28, not day 14.
+func TestDecideGapRestartsWaitingClocks(t *testing.T) {
+	pin, x := hexOf(1), hexOf(2)
+	refs := withTags(lt("v1.0.0", pin, "v1.1.0", x)...)
+	e := tagLine("v1.0.0", pin)
+	step(&e, ReachOK, refs, at(0))
+	for d := 1; d <= 13; d++ {
+		step(&e, ReachDown, RemoteRefs{}, at(float64(d)))
+	}
+	if !slices.Equal(e.Update.Sightings, []Sighting{sg(x, "v1.1.0", at(0))}) {
+		t.Fatalf("day 13: %+v", e.Update.Sightings)
+	}
+	step(&e, ReachOK, refs, at(14))
+	if !slices.Equal(e.Update.Sightings, []Sighting{sg(x, "v1.1.0", at(14))}) || e.Update.Candidate != "" {
+		t.Fatalf("day 14: %+v", e.Update)
+	}
+	if s := StateOf(e, true, at(14), updWait); s.State != "waiting" || !s.OfferAt.Equal(at(28)) {
+		t.Fatalf("day 14: state %+v, want waiting until day 28", s)
+	}
+	for d := 15; d <= 27; d++ {
+		if p := step(&e, ReachOK, refs, at(float64(d))); p.Fetch != nil || e.Update.Candidate != "" {
+			t.Fatalf("day %d: %+v", d, p)
+		}
+	}
+	if p := step(&e, ReachOK, refs, at(28)); p.Fetch == nil || e.Update.Candidate != x {
+		t.Fatalf("day 28: %+v, want the version chosen and fetched", p)
+	}
+}
+
+// The gap is measured from the last reached check: up to OfferFresh keeps
+// the clocks (47 h, and 48 h exactly), more restarts them; none recorded
+// restarts them; a stored offer keeps its clock (StateOf hides it until a
+// reached check confirms it).
+func TestDecideGapBoundary(t *testing.T) {
+	pin, x, y := hexOf(1), hexOf(2), hexOf(3)
+	refs := withTags(lt("v1.0.0", pin, "v1.1.0", x, "v1.2.0", y)...)
+	last := at(20)
+	base := func(lastReached time.Time) Entry {
+		return withUpdate(tagLine("v1.0.0", pin), Update{CheckedAt: last, LastReached: lastReached,
+			Sightings: []Sighting{sg(x, "v1.1.0", at(1)), sg(y, "v1.2.0", at(10))}})
+	}
+	for _, c := range []struct {
+		name        string
+		lastReached time.Time
+		gap         time.Duration
+		restart     bool
+	}{
+		{"47 hours", last, 47 * time.Hour, false},
+		{"48 hours exactly", last, OfferFresh, false},
+		{"48 hours and a second", last, OfferFresh + time.Second, true},
+		{"no reached check recorded", time.Time{}, time.Hour, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			now := last.Add(c.gap)
+			u := Decide(base(c.lastReached), ReachOK, refs, now, updWait).Update
+			want := []Sighting{sg(x, "v1.1.0", at(1)), sg(y, "v1.2.0", at(10))}
+			if c.restart {
+				want = []Sighting{sg(x, "v1.1.0", now), sg(y, "v1.2.0", now)}
+			}
+			if !slices.Equal(u.Sightings, want) || !u.LastReached.Equal(now) {
+				t.Fatalf("got %+v, want sightings %+v", u, want)
+			}
+		})
+	}
+	t.Run("a stored offer keeps its clock", func(t *testing.T) {
+		e := base(last)
+		e.Update.Candidate, e.Update.CandidateTag, e.Update.FirstSeen = x, "v1.1.0", at(1)
+		e.Update.Ready = readyOf(x, "v1.1.0")
+		now := last.Add(5 * 24 * time.Hour)
+		if s := StateOf(e, true, now, updWait); s.State != "waiting" {
+			t.Fatalf("before the check: %+v", s)
+		}
+		u := Decide(e, ReachOK, refs, now, updWait).Update
+		e.Update = &u
+		if !slices.Equal(u.Sightings, []Sighting{sg(x, "v1.1.0", at(1)), sg(y, "v1.2.0", now)}) || u.Ready == nil || u.Candidate != x {
+			t.Fatalf("got %+v", u)
+		}
+		if s := StateOf(e, true, now, updWait); s.State != "offer" || s.To.Commit != x {
+			t.Fatalf("after the check: %+v", s)
+		}
+	})
 }
 
 // A source that answers but whose listing is refused was reached and listed

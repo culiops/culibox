@@ -135,7 +135,7 @@ func Decide(e Entry, reach Reach, refs RemoteRefs, now time.Time, wait time.Dura
 		// Never checked: the bookkeeping stays as it is.
 		return Plan{Update: u}
 	}
-	lastCheck := u.CheckedAt
+	lastCheck, lastReached := u.CheckedAt, u.LastReached
 	if u.SourceChanged {
 		// Sticky until the entry is added again.
 		u.CheckedAt = now
@@ -193,11 +193,24 @@ func Decide(e Entry, reach Reach, refs RemoteRefs, now time.Time, wait time.Dura
 
 	// Clock rules on what is remembered: a lost or future first sighting
 	// starts now; a clock that went back since the last check restarts every
-	// wait and withdraws the offer. A clock moved forward is accepted.
+	// wait and withdraws the offer. A clock moved forward is accepted, but
+	// see the gap rule.
+	//
+	// The gap rule: a reached check more than OfferFresh after the last
+	// reached one (or with none recorded) restarts the clock of every
+	// version still waiting. While a source was not reached, a version could
+	// have left it and come back unseen, and a source can make itself
+	// unreachable (a listing that stalls past ListTime). The stored offer,
+	// if any, keeps its clock: StateOf already hides it until this check
+	// confirms it (OfferFresh).
 	back := !lastCheck.IsZero() && now.Before(lastCheck.Add(-clockSkew))
+	gap := lastReached.IsZero() || now.Sub(lastReached) > OfferFresh
+	stored := func(s Sighting) bool {
+		return u.Ready != nil && s.Commit == u.Ready.Commit && s.Tag == u.Ready.Tag
+	}
 	for i := range u.Sightings {
 		s := &u.Sightings[i]
-		if back || s.FirstSeen.IsZero() || s.FirstSeen.After(now.Add(clockSkew)) {
+		if back || s.FirstSeen.IsZero() || s.FirstSeen.After(now.Add(clockSkew)) || (gap && !stored(*s)) {
 			s.FirstSeen = now
 		}
 	}
