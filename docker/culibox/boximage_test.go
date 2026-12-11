@@ -452,6 +452,20 @@ func TestDockerfileSetsGoEnvUnderHome(t *testing.T) {
 	}
 }
 
+// #430: CuliBox runs the egress probe and the loopback check with the box's node
+// by the absolute path box.InBoxNode (/usr/local/bin/node, where the node base
+// image puts it), so the agent-writable ~/go/bin on the box PATH cannot supply
+// a fake. The final stage must leave that file as the base image shipped it:
+// nothing moves, replaces or links over it.
+func TestDockerfileFinalStageLeavesTheBaseNodeAlone(t *testing.T) {
+	final := stageInstructions(t, regexp.MustCompile(`^FROM node:24-bookworm-slim@sha256:[0-9a-f]{64}$`))
+	for _, in := range final {
+		if strings.Contains(in, "/usr/local/bin/node") && !strings.Contains(in, "/usr/local/bin/nodejs") {
+			t.Errorf("the final stage touches the base image's /usr/local/bin/node, which the egress probe runs by that path: %s", in)
+		}
+	}
+}
+
 // go test -race needs cgo, and cgo needs a C compiler (#353). The abduco-build
 // stage installs gcc too, so only the final stage counts. With gcc on PATH Go
 // would turn cgo on for every build in a box; the image pins it off so builds

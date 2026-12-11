@@ -133,6 +133,16 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 	return append(args, m.opts.Image, "sleep", "infinity")
 }
 
+// InBoxNode is the box image's node, by absolute path. CuliBox runs it inside a
+// box for the egress probe and the darwin loopback check, and trusts what it
+// prints, so it must never be looked up through the box PATH: that PATH puts the
+// agent-writable /home/agent/go/bin ahead of /usr/local/bin, and the box home
+// survives a recreate, so a planted `node` would decide the containment proof
+// (#430). The node base image installs it here (measured in the box image; a
+// test pins that the Dockerfile leaves it alone). Same class as /usr/bin/stat in
+// checkMountIDs.
+const InBoxNode = "/usr/local/bin/node"
+
 // execArgv builds the argv a session actually runs. Environment is forwarded BY
 // NAME (`-e NAME`), never by value: argv is world-readable through `ps` on the
 // host, so a value here would undo the secret handling the launcher does.

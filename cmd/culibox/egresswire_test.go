@@ -671,7 +671,7 @@ func TestEgressExecPassesTheCredentialOnStdinOnly(t *testing.T) {
 		t.Fatalf("out %q err %v", out, err)
 	}
 	argv, _ := os.ReadFile(log)
-	if got := strings.TrimSpace(string(argv)); got != "exec -i agent-box-x node -e SCRIPT-BODY" {
+	if got := strings.TrimSpace(string(argv)); got != "exec -i agent-box-x /usr/local/bin/node -e SCRIPT-BODY" {
 		t.Errorf("argv = %q", got)
 	}
 	if strings.Contains(string(argv), "pass-secret") {
@@ -679,6 +679,21 @@ func TestEgressExecPassesTheCredentialOnStdinOnly(t *testing.T) {
 	}
 	if in, _ := os.ReadFile(stdinFile); string(in) != "user:pass-secret" {
 		t.Errorf("stdin = %q", in)
+	}
+}
+
+// #430: the box PATH puts the agent-writable ~/go/bin ahead of /usr/local/bin,
+// so a bare `node` would let an agent decide what the containment check prints.
+// Both in-box execs of node name it by absolute path.
+func TestExecNodeRunsNodeByAbsolutePath(t *testing.T) {
+	bin, log := fakeDockerScript(t, "echo ok")
+	l := &boxLayer{cli: box.CLIClient{Bin: bin}}
+	if out, err := l.execNode("agent-box-x")(context.Background(), "SCRIPT-BODY"); err != nil || out != "ok" {
+		t.Fatalf("out %q err %v", out, err)
+	}
+	argv, _ := os.ReadFile(log)
+	if got := strings.TrimSpace(string(argv)); got != "exec agent-box-x /usr/local/bin/node -e SCRIPT-BODY" {
+		t.Errorf("argv = %q", got)
 	}
 }
 
@@ -724,7 +739,7 @@ func TestEgressVerifyDarwinRunsTheProbeThenTheLoopbackCheck(t *testing.T) {
 		t.Fatalf("probe order %v target %+v", order, target)
 	}
 	log, _ := os.ReadFile(filepath.Join(dir, "log"))
-	if !regexp.MustCompile(`(?m)^exec agent-box-x node -e `).Match(log) {
+	if !regexp.MustCompile(`(?m)^exec agent-box-x /usr/local/bin/node -e `).Match(log) {
 		t.Fatalf("the loopback check never ran in the box:\n%s", log)
 	}
 }
@@ -756,7 +771,7 @@ func TestEgressVerifyDarwinFailsClosed(t *testing.T) {
 			t.Errorf("%s: err = %v, want it to wrap box.ErrBoxUnavailable", name, err)
 		}
 		log, _ := os.ReadFile(filepath.Join(dir, "log"))
-		ran := regexp.MustCompile(`(?m)^exec agent-box-x node -e `).Match(log)
+		ran := regexp.MustCompile(`(?m)^exec agent-box-x /usr/local/bin/node -e `).Match(log)
 		if ran != tc.wantExec {
 			t.Errorf("%s: loopback check ran = %v, want %v", name, ran, tc.wantExec)
 		}

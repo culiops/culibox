@@ -808,7 +808,7 @@ func TestVerifyPassesABlockedBoxThroughThePinnedDaemon(t *testing.T) {
 	if err := l.verify(context.Background(), "ab-box-1"); err != nil {
 		t.Fatalf("a blocked box must pass: %v", err)
 	}
-	want := strings.Join(l.dockerArgs, " ") + " exec ab-box-1 node -e "
+	want := strings.Join(l.dockerArgs, " ") + " exec ab-box-1 /usr/local/bin/node -e "
 	if !strings.Contains(d.log(), want) {
 		t.Fatalf("probe must exec in the box through the VM's daemon; log:\n%s", d.log())
 	}
