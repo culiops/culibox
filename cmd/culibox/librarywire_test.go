@@ -328,25 +328,26 @@ func TestLibraryKnown(t *testing.T) {
 }
 
 type fakeLibHooks struct {
-	picks []config.LibraryPick
-	bs    config.Bindings
-	set   library.SessionSet
+	picks  []config.LibraryPick
+	bs     config.Bindings
+	broker bool
+	set    library.SessionSet
 }
 
-func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ string) library.SessionSet {
-	f.picks, f.bs = p, bs
+func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ string, broker bool) library.SessionSet {
+	f.picks, f.bs, f.broker = p, bs, broker
 	return f.set
 }
 func (f *fakeLibHooks) Sessions() library.Sessions { return library.Sessions{} }
 
-// The preview resolves the project's picks with its draft bindings; with the
-// bundle off its source is a nil interface.
+// The preview resolves the project's picks with its draft bindings and whether
+// the broker runs; with the bundle off its source is a nil interface.
 func TestLibraryPreviewFunc(t *testing.T) {
 	h := &fakeLibHooks{set: library.SessionSet{Skills: []library.SkillCopy{{Name: "pre-flight"}}}}
 	var drafted config.AgentConfig
 	bs := config.Bindings{Tokens: []config.StaticToken{{Name: "tok"}}}
 	var src session.LibraryPreviewer // the bundle is off: a nil interface
-	f := libraryPreviewFunc(func(p config.AgentConfig) config.Bindings { drafted = p; return bs }, h, src)
+	f := libraryPreviewFunc(func(p config.AgentConfig) config.Bindings { drafted = p; return bs }, h, src, true)
 	p := config.AgentConfig{Name: "p", Bin: "claude", Library: []config.LibraryPick{{Kind: "skill", Name: "pre-flight"}}}
 	pv, err := f("p", account.Resolved{IsDefault: true}, p)
 	if err != nil {
@@ -355,8 +356,11 @@ func TestLibraryPreviewFunc(t *testing.T) {
 	if drafted.Name != "p" || len(h.picks) != 1 || h.picks[0].Name != "pre-flight" || len(h.bs.Tokens) != 1 {
 		t.Errorf("drafted %q, picks %v, bindings %v", drafted.Name, h.picks, h.bs)
 	}
-	if len(pv.Skills) != 1 || pv.Skills[0] != "pre-flight" {
-		t.Errorf("preview = %+v", pv)
+	if len(pv.Skills) != 1 || pv.Skills[0] != "pre-flight" || !h.broker {
+		t.Errorf("preview = %+v, broker %v", pv, h.broker)
+	}
+	if _, err := libraryPreviewFunc(func(config.AgentConfig) config.Bindings { return bs }, h, src, false)("p", account.Resolved{IsDefault: true}, p); err != nil || h.broker {
+		t.Errorf("without a broker: %v, broker %v", err, h.broker)
 	}
 }
 

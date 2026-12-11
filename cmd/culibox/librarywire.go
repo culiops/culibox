@@ -253,9 +253,10 @@ func libraryKnown(st *library.Store) func(kind, name string) bool {
 
 // libraryPreviewFunc answers GET /api/profiles/{name}/library: the project's
 // picks and draft bindings through session.PreviewLibrary. src is the bundle
-// provider, or a nil interface with the bundle off (never a typed nil).
-func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks session.LibraryHooks, src session.LibraryPreviewer) func(string, account.Resolved, config.AgentConfig) (session.LibraryPreview, error) {
+// provider, or a nil interface with the bundle off (never a typed nil). broker
+// is whether the credential broker runs, as a spawn sees it.
+func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks session.LibraryHooks, src session.LibraryPreviewer, broker bool) func(string, account.Resolved, config.AgentConfig) (session.LibraryPreview, error) {
 	return func(_ string, acct account.Resolved, p config.AgentConfig) (session.LibraryPreview, error) {
-		return session.PreviewLibrary(src, hooks, p.Bin, acct, draft(p), p.Library)
+		return session.PreviewLibrary(src, hooks, p.Bin, acct, draft(p), p.Library, broker)
 	}
 }

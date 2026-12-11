@@ -30,7 +30,9 @@ type LibraryHooks interface {
 	// the project's own token records, are the only candidates for a server's
 	// credential. launcher is the in-box command a stdio server runs through:
 	// the one the session's config is composed with (bundle.EntryLauncher).
-	Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string) library.SessionSet
+	// broker is whether a broker runs to forward for a server that needs a
+	// token (library.ResolveEnv.Broker); without one such a server is left out.
+	Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool) library.SessionSet
 	// Sessions is where the per-session folders live.
 	Sessions() library.Sessions
 }
@@ -81,8 +83,9 @@ func (l *libSession) content() bool { return l.doc != nil || len(l.skills) > 0 }
 // account: the agent would list both (design section 12 item 3c, R7). When the
 // bundle failed for such an account, a reused box may still carry an older host
 // skills mount, so no clash can be ruled out and every Library skill is left out.
+// broker is whether the spawn has a broker (LibraryHooks.Resolve).
 func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindings, bundles Bundles, grant *bundle.Grant,
-	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan) *libSession {
+	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan, broker bool) *libSession {
 	if h == nil {
 		return nil
 	}
@@ -96,7 +99,7 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	if len(picks) == 0 || (!takes && layout.LibraryFlags == nil) {
 		return nil
 	}
-	set := h.Resolve(picks, bs, boxEntryLauncher)
+	set := h.Resolve(picks, bs, boxEntryLauncher, broker)
 	l := &libSession{pending: bundle.BoxLibraryDir + "/.pending-" + strings.ToLower(rand.Text()), skillsDir: layout.LibrarySkills}
 	// own is the Library's own lines, true in any box. mcpLines and skillLines
 	// are the fallback's: per entry the session gets, "not available in this
@@ -429,8 +432,9 @@ type LibraryPreviewer interface {
 // without the Library mount, for a bundle that fails to build and for a skill
 // whose copy fails its check are known only to the spawn. src is nil with the
 // bundle off. Only coded drops are in LeftOut; a Library server's drops come
-// from its own name, never the user's other servers'.
-func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct account.Resolved, bs config.Bindings, picks []config.LibraryPick) (LibraryPreview, error) {
+// from its own name, never the user's other servers'. broker is whether a
+// broker runs, as the spawn passes it.
+func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct account.Resolved, bs config.Bindings, picks []config.LibraryPick, broker bool) (LibraryPreview, error) {
 	var out LibraryPreview
 	takes := takesMCPConfig(bin)
 	layout, _ := bundle.LayoutFor(bin)
@@ -438,7 +442,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 		return out, nil
 	}
 	includeUser := acct.IsDefault || acct.InheritPersonal
-	set := lib.Resolve(picks, bs, boxEntryLauncher)
+	set := lib.Resolve(picks, bs, boxEntryLauncher, broker)
 	left := slices.Clone(set.Drops)
 	for _, sk := range set.Skills {
 		switch {

@@ -1197,7 +1197,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		if bundleProv != nil {
 			srv.LibraryHost = bundleProv.HostCounts
 		}
-		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc)
+		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, brokerSvc != nil)
 	}
 	// The profile view's kept box folders; none without the box layer.
 	if boxes != nil {

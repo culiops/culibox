@@ -236,3 +236,36 @@ func TestSessionMCPLib(t *testing.T) {
 		t.Fatalf("SessionMCP %q vs SessionMCPLib(nil) %q", plain.Key, none.Key)
 	}
 }
+
+// A Library entry that needs a token is the in-box pipe, a command server with
+// no url and no probe (library.Resolve builds it so): a bound box whose
+// websites lack the entry's host keeps it, because the box connects to the
+// broker, never to that host. The reach check is never asked about it and the
+// image is not probed for node. A url server of the same host is still refused.
+func TestComposeBearerNotReachChecked(t *testing.T) {
+	pipe := LibServer{Name: "docs-kb", Entry: "docs-kb",
+		Server: map[string]any{"type": "stdio", "command": "node", "args": []string{BoxLibraryDir + "/agentbox-mcp.js", "docs-kb"}}}
+	plain := LibServer{Name: "kb-open", Entry: "kb-open",
+		Server: map[string]any{"type": "http", "url": "https://kb.example.com/open"}}
+	var asked []string
+	reach := func(raw string) ReachVerdict {
+		asked = append(asked, raw)
+		return ReachVerdict{Host: "kb.example.com", Port: 443, Code: "not_allowed", Allowable: true}
+	}
+	// The probe found nothing: neither node nor the launcher.
+	servers, drops, leftOut := ComposeLibraryReach(nil, nil, map[string]bool{}, nil, nil, []LibServer{pipe, plain}, EntryLauncher, reach)
+	if !reflect.DeepEqual(servers["docs-kb"], pipe.Server) {
+		t.Fatalf("the pipe was not kept: %v", servers)
+	}
+	if _, ok := servers["kb-open"]; ok || leftOut != 1 {
+		t.Fatalf("the url server was kept: %v (left out %d)", servers, leftOut)
+	}
+	want := []Drop{{Kind: "mcp", Name: "kb-open", Reason: "kb.example.com is not allowed", Host: "kb.example.com", Port: 443,
+		Code: "not_allowed", Allowable: true}}
+	if !reflect.DeepEqual(drops, want) {
+		t.Fatalf("drops = %+v", drops)
+	}
+	if !reflect.DeepEqual(asked, []string{"https://kb.example.com/open"}) {
+		t.Fatalf("the reach check was asked %q", asked)
+	}
+}

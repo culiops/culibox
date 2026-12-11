@@ -19,11 +19,12 @@ type ReachVerdict struct {
 // beside the reach codes: a coded drop shows in New session. Every Library drop
 // carries Kind "mcp" or "skill".
 const (
-	CodeCredential   = "credential"     // no token of the entry's provider is bound
+	CodeCredential   = "credential"     // no token of the entry's provider is bound, or none may go to its host
 	CodeTokenChoice  = "token_choice"   // more than one is bound and the pick names none
 	CodeImage        = "image"          // the box image lacks the program, or the skill copy is gone
 	CodeHostSkill    = "host_skill"     // the host's own skill of that name wins
 	CodeNotInLibrary = "not_in_library" // the pick names an entry the Library does not hold
+	CodeStoreLocked  = "store_locked"   // the token's value is in the credential store, which is locked
 )
 
 // ReasonNotInBox is the words for CodeImage, without the entry's name.

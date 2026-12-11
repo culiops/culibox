@@ -478,7 +478,7 @@ func TestSessionsSweep(t *testing.T) {
 func TestResolveGivesTheInventoryToCopy(t *testing.T) {
 	e := skillEntry("tf-review", 'a')
 	vd := func(Kind, string, string) (string, error) { return "/data/library/x/files", nil }
-	got := Resolve([]Entry{e}, []config.LibraryPick{{Kind: "skill", Name: "tf-review"}}, nil, vd, bundle.EntryLauncher)
+	got := Resolve([]Entry{e}, []config.LibraryPick{{Kind: "skill", Name: "tf-review"}}, nil, vd, bundle.EntryLauncher, ResolveEnv{})
 	if len(got.Skills) != 1 || got.Skills[0].Inventory == nil || !reflect.DeepEqual(*got.Skills[0].Inventory, *e.Version.Inventory) {
 		t.Fatalf("skills = %+v", got.Skills)
 	}
@@ -513,5 +513,170 @@ func TestSessionsSweepKeepsARunningBoxsFolder(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(s.Root, testBox)); !os.IsNotExist(err) {
 		t.Fatalf("a box with no live session kept its folder: %v", err)
+	}
+}
+
+// readPipe reads the box's pipe script and its mode.
+func readPipe(t *testing.T, s Sessions, boxName string) (string, fs.FileMode) {
+	t.Helper()
+	p := filepath.Join(s.Root, boxName, PipeScriptName)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b), modeOf(t, p)
+}
+
+// With a pipe script, every session folder write keeps the box's copy of it
+// current (0644, replaced whole): a new build's script reaches the box at its
+// next session. A link at its path is refused and not followed.
+func TestSessionsWriteKeepsPipeScript(t *testing.T) {
+	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions"), PipeScript: []byte("// one\n")}
+	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if body, m := readPipe(t, s, testBox); body != "// one\n" || !m.IsRegular() || m.Perm() != 0o644 {
+		t.Fatalf("script %q mode %v", body, m)
+	}
+	s.PipeScript = []byte("// two, longer\n")
+	if _, err := s.Write(testBox, "claude-2", skillsAt, nil, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if body, m := readPipe(t, s, testBox); body != "// two, longer\n" || m.Perm() != 0o644 {
+		t.Fatalf("rewritten script %q mode %v", body, m)
+	}
+	noTemp(t, s, testBox)
+	// Without a script nothing is written: a box folder holds session folders only.
+	plain := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
+	if _, err := plain.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(plain.Root, testBox, PipeScriptName)); !os.IsNotExist(err) {
+		t.Fatalf("a script was written without one: %v", err)
+	}
+	// A session id that is the script's name is refused, with a script at hand
+	// or not: a folder there would block the script.
+	for _, w := range []Sessions{s, plain} {
+		if _, err := w.Write(testBox, PipeScriptName, skillsAt, nil, []byte("{}")); err == nil {
+			t.Fatal("a session folder took the script's name")
+		}
+	}
+
+	// A link planted at the script's path: refused, the session folder is not
+	// written, and the link's target is untouched.
+	target := filepath.Join(t.TempDir(), "target.js")
+	writeTo(t, target, "keep")
+	if err := os.Remove(filepath.Join(s.Root, testBox, PipeScriptName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(s.Root, testBox, PipeScriptName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Write(testBox, "claude-3", skillsAt, nil, []byte("{}")); err == nil {
+		t.Fatal("a symlinked script path was taken")
+	}
+	if b, err := os.ReadFile(target); err != nil || string(b) != "keep" {
+		t.Fatalf("the link's target changed: %q %v", b, err)
+	}
+	if m := modeOf(t, filepath.Join(s.Root, testBox, PipeScriptName)); m&fs.ModeSymlink == 0 {
+		t.Fatalf("the link was replaced: %v", m)
+	}
+	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "claude-3")); !os.IsNotExist(err) {
+		t.Fatalf("the session folder was written: %v", err)
+	}
+	noTemp(t, s, testBox)
+	// A folder at the script's path is refused the same way.
+	if err := os.Remove(filepath.Join(s.Root, testBox, PipeScriptName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(s.Root, testBox, PipeScriptName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Write(testBox, "claude-4", skillsAt, nil, []byte("{}")); err == nil {
+		t.Fatal("a folder at the script path was taken")
+	}
+}
+
+// A box with a live session keeps its pipe script across the start's sweep: a
+// restored session's agent that starts the pipe again finds it. With a script
+// at hand the sweep writes it again, so a new build's reaches the box; a link
+// at its name is removed like any stray entry.
+func TestSweepKeepsPipeScriptForLiveBox(t *testing.T) {
+	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions"), PipeScript: []byte("// old\n")}
+	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]map[string]bool{testBox: {"claude-1": true}}
+	// A build with no script at hand keeps the file as it is.
+	if err := (Sessions{Root: s.Root}).Sweep(live); err != nil {
+		t.Fatal(err)
+	}
+	if body, m := readPipe(t, s, testBox); body != "// old\n" || m.Perm() != 0o644 {
+		t.Fatalf("script %q mode %v", body, m)
+	}
+	// A build with one writes its own.
+	s.PipeScript = []byte("// new\n")
+	if err := s.Sweep(live); err != nil {
+		t.Fatal(err)
+	}
+	if body, m := readPipe(t, s, testBox); body != "// new\n" || m.Perm() != 0o644 {
+		t.Fatalf("script %q mode %v", body, m)
+	}
+	noTemp(t, s, testBox)
+	// A live box whose session has no Library folder keeps it too.
+	if err := s.Sweep(map[string]map[string]bool{testBox: {"bash-2": true}}); err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := readPipe(t, s, testBox); body != "// new\n" {
+		t.Fatalf("script %q", body)
+	}
+	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "claude-1")); !os.IsNotExist(err) {
+		t.Fatalf("an ended session's folder stayed: %v", err)
+	}
+	// A link at the script's name is not a script: it goes, its target stays.
+	target := filepath.Join(t.TempDir(), "target.js")
+	writeTo(t, target, "keep")
+	p := filepath.Join(s.Root, testBox, PipeScriptName)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sweep(live); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(p); !os.IsNotExist(err) {
+		t.Fatalf("the link at the script's name stayed: %v", err)
+	}
+	if b, err := os.ReadFile(target); err != nil || string(b) != "keep" {
+		t.Fatalf("the link's target changed: %q %v", b, err)
+	}
+	// Only that exact name is kept: a stray file beside it goes.
+	writeTo(t, filepath.Join(s.Root, testBox, "agentbox-mcp.js.bak"), "x")
+	if err := s.Sweep(live); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "agentbox-mcp.js.bak")); !os.IsNotExist(err) {
+		t.Fatalf("a stray file stayed: %v", err)
+	}
+}
+
+// A box with no live session loses its pipe script with its folder.
+func TestSweepRemovesPipeScriptWithBox(t *testing.T) {
+	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions"), PipeScript: []byte("// pipe\n")}
+	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	for _, live := range []map[string]map[string]bool{nil, {testBox: {"claude-1": false}}} {
+		if err := s.Sweep(live); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Join(s.Root, testBox)); !os.IsNotExist(err) {
+			t.Fatalf("the box folder stayed: %v", err)
+		}
+		if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

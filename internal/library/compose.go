@@ -19,7 +19,40 @@ const (
 	ReasonHostSkill = "your own Claude setup has a skill with this name"
 	// ReasonTokenChoiceFmt names the provider's label [Q3].
 	ReasonTokenChoiceFmt = "choose which %s token it uses"
+	// ReasonTokenForHostFmt is a server that needs a token when no token entry
+	// of its name may be sent to its host (draft words).
+	ReasonTokenForHostFmt = "needs a token for %s"
+	// ReasonStoreLocked is a server whose token's value is in the locked
+	// credential store (the New session store row's words).
+	ReasonStoreLocked = "credential store locked"
 )
+
+// The in-box pipe a Library server that needs a token runs as: a plain command
+// server, node and the script's path in the Library mount, then the entry's
+// name. It holds no secret and no address; the broker forwards for the entry.
+const (
+	// PipeScriptName is the script's file name in each box's Library folder.
+	PipeScriptName = "agentbox-mcp.js"
+	// PipeCommand runs it; the box image has node.
+	PipeCommand = "node"
+)
+
+// PipeArgs is the pipe's argv after PipeCommand for one entry.
+func PipeArgs(entry string) []string {
+	return []string{bundle.BoxLibraryDir + "/" + PipeScriptName, entry}
+}
+
+// ResolveEnv is what Resolve reads beyond the picks for a server that needs a
+// token. Tokens is every token entry (not only the project's bound ones: the
+// entry names its own); StoreLocked says the credential store is locked. Either
+// may be nil: no tokens, and a store not known to be locked (the broker checks
+// it again at every exchange). Broker is false when no broker runs, so nothing
+// can forward for the entry.
+type ResolveEnv struct {
+	Tokens      func() []config.StaticToken
+	StoreLocked func() bool
+	Broker      bool
+}
 
 // SkillCopy is one skill the session gets: its name, the read-only folder of
 // the stored version, and that version's inventory, which the copy into the
@@ -29,11 +62,14 @@ type SkillCopy struct {
 	Inventory *Inventory
 }
 
-// SessionSet is what a project's Library picks give one session.
+// SessionSet is what a project's Library picks give one session. Grants has
+// one row per server that is the pipe: what the broker may forward for it,
+// with the token entry's name, never a value.
 type SessionSet struct {
 	MCP    []bundle.LibServer
 	Skills []SkillCopy
 	Drops  []bundle.Drop
+	Grants []config.LibraryGrant
 }
 
 // Empty reports that the picks gave nothing and left nothing out, so a session
@@ -58,12 +94,14 @@ var varNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // credential: a pick that names an unbound token is left out, and CuliBox never
 // picks one silently. launcher is the command a stdio server runs through (it
 // fetches the token's value and runs the server). The result holds no value:
-// a server is the launcher, a token name and a command.
+// a server is the launcher, a token name and a command, or for a remote server
+// that needs a token, the pipe (PipeCommand, PipeArgs) and its grant.
 //
 // A pick the Library lacks, a missing token, an ambiguous token, a version that
 // is gone: each is one coded drop, in pick order. A shipped entry that lives in
 // the image and has no command (playwright) adds no server: the image declares it.
-func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticToken, versionDir func(Kind, string, string) (string, error), launcher string) SessionSet {
+// env decides a remote server that needs a token (resolveBearer).
+func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticToken, versionDir func(Kind, string, string) (string, error), launcher string, env ResolveEnv) SessionSet {
 	var set SessionSet
 	for _, p := range picks {
 		kind := Kind(p.Kind)
@@ -76,7 +114,7 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 		if kind == KindSkill {
 			set.resolveSkill(e, versionDir)
 		} else {
-			set.resolveMCP(e, p, bound, launcher)
+			set.resolveMCP(e, p, bound, launcher, env)
 		}
 	}
 	return set
@@ -99,7 +137,11 @@ func NotInBox(k Kind, name string) bundle.Drop {
 	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeImage, Reason: bundle.ReasonNotInBox}
 }
 
-func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.StaticToken, launcher string) {
+func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.StaticToken, launcher string, env ResolveEnv) {
+	if e.Needs.Auth != "" {
+		s.resolveBearer(e, env) // the pick's token is not used: the entry names its own
+		return
+	}
 	if e.Source.Type == "url" {
 		s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name,
 			Server: map[string]any{"type": "http", "url": e.Source.URL}})
@@ -164,6 +206,44 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 	}
 	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name, Probe: e.Source.Command,
 		Server: map[string]any{"type": "stdio", "command": launcher, "args": args}})
+}
+
+// resolveBearer is a remote server that needs a token. The box never connects
+// to it: the session gets the in-box pipe, a command server, and a grant that
+// lets the broker forward for it with the entry's token. In order: no broker
+// leaves it out as not in the box; no token entry of the entry's token name
+// that may be sent to its host (config.StaticToken.SendsBearerTo) as needing a
+// token for the host; a token whose value is in the locked store as store
+// locked. The project's bound tokens are not used, and the token is not added
+// to them. An entry that is not a valid bearer entry is never composed.
+func (s *SessionSet) resolveBearer(e Entry, env ResolveEnv) {
+	if e.Needs.Auth != AuthBearer || e.Source.Type != "url" || len(e.Needs.Hosts) != 1 || e.Needs.Token == "" || !env.Broker {
+		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
+		return
+	}
+	host := e.Needs.Hosts[0]
+	var tokens []config.StaticToken
+	if env.Tokens != nil {
+		tokens = env.Tokens()
+	}
+	i := slices.IndexFunc(tokens, func(t config.StaticToken) bool { return t.Name == e.Needs.Token })
+	if i < 0 || !tokens[i].SendsBearerTo(host) {
+		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeCredential,
+			Host: host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, host)})
+		return
+	}
+	if tokens[i].Value.Type == "store" && env.StoreLocked != nil && env.StoreLocked() {
+		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeStoreLocked,
+			Reason: ReasonStoreLocked})
+		return
+	}
+	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name,
+		Server: map[string]any{"type": "stdio", "command": PipeCommand, "args": PipeArgs(e.Name)}})
+	g := config.LibraryGrant{Name: e.Name, URL: e.Source.URL, Host: host, Token: e.Needs.Token}
+	if e.Added != nil {
+		g.Added = e.Added.At
+	}
+	s.Grants = append(s.Grants, g)
 }
 
 // tokenProvides reports whether, for every mapping, the token declares at least
