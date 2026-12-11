@@ -711,6 +711,25 @@ func TestPassWithdrawsADamagedReadyCopy(t *testing.T) {
 	}
 }
 
+// The daily check sets a ready version's Review to what this build's
+// comparison finds (a stored flag from an older comparison is replaced), so
+// the row and "What is new" agree.
+func TestPassSetsReviewRight(t *testing.T) {
+	env := newPassEnv(t)
+	c := env.offerTag("now with a script", map[string]string{"skills/a/scripts/run.sh": "#!/bin/sh\necho hi\n"})
+	e := env.entry("a")
+	u := *e.Update
+	u.Review = false
+	if _, err := env.ts.SetUpdateOf(e, &u); err != nil {
+		t.Fatal(err)
+	}
+	env.day(15)
+	env.pass()
+	if st := env.wantState("a", "offer"); !st.Review || st.To.Commit != c || env.fetches() != 1 {
+		t.Fatalf("day 15: %+v after %d fetches, want the same offer with Review", st, env.fetches())
+	}
+}
+
 // A ready copy that still matches is left as it is.
 func TestPassKeepsAnIntactReadyCopy(t *testing.T) {
 	env := newPassEnv(t)

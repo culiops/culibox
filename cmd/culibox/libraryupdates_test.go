@@ -114,7 +114,8 @@ func newLibUpdEnv(t *testing.T) *libUpdEnv {
 	if err := st.PlaceVersion(library.KindSkill, "x", a, v, dir); err != nil {
 		t.Fatal(err)
 	}
-	up := &library.Update{Candidate: b, CandidateTag: "v1.1.0", FirstSeen: seen, LastReached: seen.Add(library.DefaultUpdateWait)}
+	// Review as the daily check sets it: version b adds a script.
+	up := &library.Update{Candidate: b, CandidateTag: "v1.1.0", FirstSeen: seen, LastReached: seen.Add(library.DefaultUpdateWait), Review: true}
 	up.MarkReady(v, library.FetchWant{Ref: "refs/tags/v1.1.0", Object: b, Commit: b, Tag: "v1.1.0", Offer: b})
 	if err := st.SetUpdate(library.KindSkill, "x", a, up); err != nil {
 		t.Fatal(err)
@@ -211,6 +212,10 @@ func TestLibraryUpdatesAdapterHealth(t *testing.T) {
 // skill's version without the user's click (the adapter's two callers are the
 // web's browser-only routes). internal/web calls the adapter through its
 // interface, and only as s.LibraryUpdates.Switch.
+//
+// It is a static guard over the source text: it finds calls spelled
+// ".Switch(". A method value (f := st.Switch, then f(...)) or a call through
+// reflection is not caught; review must catch those.
 func TestSwitchIsCalledOnlyFromTheUpdateAdapter(t *testing.T) {
 	call := regexp.MustCompile(`\.Switch\(`)
 	viaInterface := regexp.MustCompile(`\bs\.LibraryUpdates\.Switch\(`)

@@ -209,6 +209,13 @@ func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, name string) {
 	if err == nil && (e.Update == nil || e.Update.Ready == nil) {
 		err = library.ErrNoUpdate
 	}
+	if err == nil && ch.Review() && !e.Update.Review {
+		// The row (the stored Review) promised text only, and the comparison
+		// made now finds new power: not the update the user was shown. The
+		// switch refuses it the same way; the next daily check sets Review
+		// right.
+		err = library.ErrChanged
+	}
 	if err != nil {
 		writeLibraryUpdateErr(w, "update view", err)
 		return

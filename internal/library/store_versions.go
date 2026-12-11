@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"time"
 )
@@ -274,12 +275,15 @@ func (s *Store) SetUpdateOf(prev Entry, u *Update) (Entry, error) {
 // RecheckReadyOf inventories the stored copy of prev's ready version again,
 // under the store's lock, and returns the entry as stored afterwards. prev
 // must still be the stored entry (ErrChanged otherwise, as SetUpdateOf). A
-// copy that no longer gives its inventory (copyMatches) is withdrawn: Ready,
+// copy that no longer gives its inventory (copyMatches), or that cannot be
+// compared with the current version any more, is withdrawn: Ready,
 // ReadyHead and Review go, while Candidate, FirstSeen and Sightings stay (the
 // wait is not reset), and its folder is removed (pruneVersions), so the
-// check fetches that version again. An entry with no ready version, or whose
-// copy matches, is returned as it is. As SetUpdateOf, an error deleting the
-// folder comes with the entry as stored.
+// check fetches that version again (and blocks it if it still cannot be
+// compared). A copy that matches gets Review as this build's comparison
+// finds it (the row and "What is new" then agree). An entry with no ready
+// version, or with nothing to change, is returned as it is. As SetUpdateOf,
+// an error deleting the folder comes with the entry as stored.
 func (s *Store) RecheckReadyOf(prev Entry) (Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -303,12 +307,36 @@ func (s *Store) RecheckReadyOf(prev Entry) (Entry, error) {
 		matchErr = copyMatches(root, path.Join(versionsRel(e.Kind, e.Name), r.Commit, "files"), *r.Inventory)
 	}
 	root.Close()
+	u := *e.clone().Update
+	review := false
 	if matchErr == nil {
+		review, matchErr = s.reviewLocked(e, *r)
+	}
+	switch {
+	case matchErr != nil:
+		u.Ready, u.ReadyHead, u.Review = nil, "", false
+	case review != u.Review:
+		u.Review = review
+	default:
 		return e.clone(), nil
 	}
-	u := *e.clone().Update
-	u.Ready, u.ReadyHead, u.Review = nil, "", false
 	return s.setUpdateLocked(i, &u)
+}
+
+// reviewLocked is Compare(e's current version, v).Review() of their stored
+// copies: whether v gains power over what e has. s.mu must be held.
+func (s *Store) reviewLocked(e Entry, v Version) (bool, error) {
+	if e.Version.Inventory == nil || v.Inventory == nil {
+		return false, errors.New("no inventory to compare")
+	}
+	dir := func(commit string) string {
+		return filepath.Join(s.dir, filepath.FromSlash(path.Join(versionsRel(e.Kind, e.Name), commit, "files")))
+	}
+	ch, err := Compare(*e.Version.Inventory, *v.Inventory, dir(e.Version.Commit), dir(v.Commit))
+	if err != nil {
+		return false, err
+	}
+	return ch.Review(), nil
 }
 
 // setUpdateLocked is SetUpdate of the entry s.added[i]; it returns the entry
@@ -478,6 +506,19 @@ func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, actor str
 	}
 	if err := copyMatches(root, path.Join(versionsRel(k, name), target.Commit, "files"), *target.Inventory); err != nil {
 		return Version{}, Version{}, fmt.Errorf("%w: %s %s at %.12s: %w", ErrCopyDamaged, k, name, target.Commit, err)
+	}
+	if how == SwitchUpdate {
+		// The row promised what the stored Review says: an update this
+		// build's comparison finds new power in, while the row says text
+		// only, is not the update the user was shown (the next daily check
+		// sets Review right).
+		review, err := s.reviewLocked(cur, target)
+		if err != nil {
+			return Version{}, Version{}, fmt.Errorf("library: %s %s at %.12s could not be compared: %v", k, name, target.Commit, err)
+		}
+		if review && !cur.Update.Review {
+			return Version{}, Version{}, fmt.Errorf("%w: %s %s: the update needs a review the row did not ask for", ErrChanged, k, name)
+		}
 	}
 	if s.audit != nil {
 		if err := s.audit(action, audited, actor); err != nil {

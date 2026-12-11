@@ -735,6 +735,77 @@ func refusedSwitch(t *testing.T, ts testStore, file string, rows *[]switchRow, f
 	}
 }
 
+// readyPower places a ready version b of x that adds a script to the
+// current one, with Review as given, and returns when its wait is over.
+func (ts testStore) readyPower(t *testing.T, review bool) time.Time {
+	t.Helper()
+	cur, _ := ts.Get(KindSkill, "x")
+	dir, _ := ts.stageVersion(t, "found-b", "version b")
+	writeOver(t, filepath.Join(dir, "scripts", "b.sh"), "#!/bin/sh\necho b\n", 0o700)
+	inv, err := BuildInventory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := fixedNow.Add(time.Hour)
+	v := Version{Commit: commitOf('b'), Tag: "v1.1.0", Seen: seen, Inventory: &inv}
+	if err := ts.PlaceVersionOf(cur, v, dir); err != nil {
+		t.Fatal(err)
+	}
+	u := &Update{Candidate: v.Commit, CandidateTag: "v1.1.0", FirstSeen: seen, Review: review,
+		Sightings: []Sighting{{Commit: v.Commit, Tag: "v1.1.0", FirstSeen: seen}}}
+	u.MarkReady(v, FetchWant{Ref: "refs/tags/v1.1.0", Object: v.Commit, Commit: v.Commit, Tag: "v1.1.0", Offer: v.Commit})
+	if _, err := ts.SetUpdateOf(cur, u); err != nil {
+		t.Fatal(err)
+	}
+	return offerAt(seen)
+}
+
+// The row offered text only (Review false) while the stored copies differ by
+// new power: the switch refuses it as a changed update, with nothing written;
+// the same update with Review set goes through.
+func TestSwitchUpdateRefusesAReviewTheRowDidNotAsk(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	ts.addReal(t, 'a', tagFollows)
+	at := ts.readyPower(t, false)
+	file := libraryJSON(t, ts)
+	*rows = nil
+	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", at, DefaultUpdateWait, true)
+	if !errors.Is(err, ErrChanged) || errors.Is(err, ErrCopyDamaged) {
+		t.Fatalf("Switch = %v, want ErrChanged", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+
+	cur, _ := ts.Get(KindSkill, "x")
+	u := *cur.Update
+	u.Review = true
+	if _, err := ts.SetUpdateOf(cur, &u); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", at, DefaultUpdateWait, true); err != nil {
+		t.Fatalf("with Review set: %v", err)
+	}
+}
+
+// A current version that cannot be compared any more refuses the update
+// with a plain failure, never as done.
+func TestSwitchUpdateRefusesWhenNotComparable(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	ts.addReal(t, 'a', tagFollows)
+	at := ts.readyPower(t, true)
+	if err := os.WriteFile(ts.versionPath("x", 'a', "files", "SKILL.md"), []byte(skillMD("x", "changed")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file := libraryJSON(t, ts)
+	*rows = nil
+	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", at, DefaultUpdateWait, true)
+	if err == nil || errors.Is(err, ErrChanged) || errors.Is(err, ErrCopyDamaged) {
+		t.Fatalf("Switch = %v, want a plain failure", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+}
+
 func TestSwitchUpdateRefusesBeforeWait(t *testing.T) {
 	ts := newTestStore(t)
 	rows := auditEntries(ts, nil)

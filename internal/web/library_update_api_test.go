@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -397,8 +396,14 @@ func TestLibraryUpdateViewItems(t *testing.T) {
 	if w := do(g.s.handleLibrarySub, storeReq("GET", "/api/library/entries/skill/x/update", "", "", credBearer)); w.Code != 200 {
 		t.Errorf("bearer GET: %d", w.Code)
 	}
-	// Text only: no items (an empty list, never null); used_by is the other project's.
+	// The row promised text only (stored Review false) but the comparison
+	// made now finds new power: not the update the user was shown.
 	u.view.Update.Review = false
+	w = g.call("GET", "/api/library/entries/skill/x/update", "")
+	if code, msg := libErr(t, w); w.Code != 409 || code != "update_changed" || msg != UpdateChangedText {
+		t.Errorf("new power the row did not promise: %d %s", w.Code, w.Body)
+	}
+	// Text only: no items (an empty list, never null); used_by is the other project's.
 	u.viewChange = library.Changes{Text: true}
 	w = g.call("GET", "/api/library/entries/skill/y/update", "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"items":[]`) || !strings.Contains(w.Body.String(), `"used_by":["other"]`) || !strings.Contains(w.Body.String(), `"review":false`) {
@@ -580,7 +585,9 @@ func TestLibraryUpdateErrorsHoldNoGitText(t *testing.T) {
 	g, u := newUpdRig(t)
 	var logged strings.Builder
 	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(io.Discard) })
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	// The file route reaches FileAt only for a version the entry keeps.
+	g.lib.entries = []library.Entry{gitSkill("x", 'a', "v1.0.0")}
 	leak := "fatal: unable to access 'https://github.com/o/r/': Could not resolve host in /home/agent/.local/share/library/tmp/x"
 	for _, err := range []error{
 		errors.New(leak),
@@ -591,7 +598,8 @@ func TestLibraryUpdateErrorsHoldNoGitText(t *testing.T) {
 	} {
 		u.switchErr, u.viewErr, u.fileErr = err, err, err
 		for _, rq := range []struct{ m, p, body string }{
-			{"POST", "update", `{"to":"` + commitN('a') + `"}`}, {"POST", "back", `{"to":"` + commitN('a') + `"}`}, {"GET", "update", ""}} {
+			{"POST", "update", `{"to":"` + commitN('a') + `"}`}, {"POST", "back", `{"to":"` + commitN('a') + `"}`}, {"GET", "update", ""},
+			{"GET", "file?path=SKILL.md&version=" + commitN('a'), ""}} {
 			w := g.call(rq.m, "/api/library/entries/skill/x/"+rq.p, rq.body)
 			for _, bad := range []string{"fatal", "github.com", "/home/agent", "unable", "resolve"} {
 				if strings.Contains(w.Body.String(), bad) {
@@ -602,6 +610,9 @@ func TestLibraryUpdateErrorsHoldNoGitText(t *testing.T) {
 	}
 	if !strings.Contains(logged.String(), "fatal: unable to access") {
 		t.Errorf("the log does not hold the error: %q", logged.String())
+	}
+	if !slices.Contains(u.called(), "fileat x "+commitN('a')) {
+		t.Errorf("the file route never reached FileAt: %q", u.called())
 	}
 }
 
