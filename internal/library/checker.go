@@ -277,7 +277,15 @@ func (c *Checker) checkGroup(ctx context.Context, g *passGroup) (units []*fetchU
 			if ctx.Err() != nil || errors.Is(err, ErrFetchOff) {
 				return nil, true
 			}
-			if err != nil {
+			var refused *Refusal
+			switch {
+			case errors.As(err, &refused):
+				// The source answered but its listing was refused (over the
+				// cap): reached, nothing listed. A source can cause this
+				// itself, so it must not keep clocks or an offer alive.
+				c.logf("library updates: a skill source answered but its listing was refused; nothing it holds is seen")
+				reach, refs = ReachUnlisted, RemoteRefs{}
+			case err != nil:
 				c.logf("library updates: a skill source answered but could not be listed; it counts as not reached")
 				reach, refs = ReachDown, RemoteRefs{}
 			}

@@ -125,8 +125,9 @@ func (u libraryUpdates) FileAt(name, commit, rel string) ([]byte, error) {
 // Health is the Library's part of GET /api/health: whether updates are
 // checked, the added git skills with an update on offer, those that need a
 // look (the source changed, or not reached for a week) and the added git
-// skills in all. offers and look are counted independently: an offer whose
-// source has not been reached for a week counts in both. With updates off
+// skills in all. offers and look are counted independently, each from the
+// row's state; an offer needs a reached check within library.OfferFresh, so
+// today no row is in both. With updates off
 // nothing is on offer or needs a look.
 func (u libraryUpdates) Health() (on bool, offers, look, entries int) {
 	on = u.on()

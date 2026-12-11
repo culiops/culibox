@@ -75,7 +75,7 @@ func updRig(t *testing.T) (libRig, *library.Store, *updHooks) {
 		t.Fatal(err)
 	}
 	// Review as the daily check sets it: version B changes the script.
-	u := &library.Update{Candidate: updB, CandidateTag: "v1.1.0", FirstSeen: updSeen, Review: true}
+	u := &library.Update{Candidate: updB, CandidateTag: "v1.1.0", FirstSeen: updSeen, Review: true, LastReached: updSeen.Add(library.DefaultUpdateWait)}
 	u.MarkReady(v, library.FetchWant{Ref: "refs/tags/v1.1.0", Object: updB, Commit: updB, Tag: "v1.1.0", Offer: updB})
 	if err := st.SetUpdate(library.KindSkill, "tf-review", updA, u); err != nil {
 		t.Fatal(err)

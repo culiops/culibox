@@ -981,9 +981,85 @@ func TestDecideUnreachableKeepsSightings(t *testing.T) {
 		!u.LastReached.Equal(at(14)) || !u.CheckedAt.Equal(at(25)) {
 		t.Fatalf("got %+v", u)
 	}
-	s := StateOf(e, true, at(25), updWait)
-	if s.State != "offer" || !s.Unreachable {
+	// The bookkeeping stays, but the offer is shown only while the last
+	// reached check is less than OfferFresh old: day 15 yes, day 16 on the
+	// row waits with the same date (and says it could not check from day 21).
+	if s := StateOf(e, true, at(15), updWait); s.State != "offer" {
+		t.Fatalf("day 15: state %+v", s)
+	}
+	for _, d := range []float64{16, 25} {
+		s := StateOf(e, true, at(d), updWait)
+		if s.State != "waiting" || s.To == nil || s.To.Commit != x || !s.OfferAt.Equal(at(14)) || s.Unreachable != (d >= 21) {
+			t.Fatalf("day %v: state %+v", d, s)
+		}
+	}
+}
+
+// An offer is shown only while the last reached check is less than
+// OfferFresh old, and comes back at the next reached check.
+func TestStateOfOfferNeedsARecentReachedCheck(t *testing.T) {
+	pin, x := hexOf(1), hexOf(2)
+	e := tagLine("v1.0.0", pin)
+	refs := withTags(lt("v1.0.0", pin, "v1.1.0", x)...)
+	step(&e, ReachOK, refs, at(0))
+	step(&e, ReachOK, refs, at(14))
+	e.Update.Ready = readyOf(x, "v1.1.0")
+	for _, c := range []struct {
+		now  time.Time
+		want string
+	}{
+		{at(14), "offer"},
+		{at(16).Add(-time.Second), "offer"},
+		{at(16), "waiting"},
+		{at(17), "waiting"},
+	} {
+		if s := StateOf(e, true, c.now, updWait); s.State != c.want {
+			t.Errorf("at %v: state %+v, want %s", c.now, s, c.want)
+		}
+	}
+	// A reached check confirms it again.
+	step(&e, ReachOK, refs, at(17))
+	if s := StateOf(e, true, at(17), updWait); s.State != "offer" || s.To.Commit != x {
+		t.Fatalf("after a reached check: %+v", s)
+	}
+	// No reached check at all, or one stored ahead of the clock, confirms
+	// nothing.
+	for _, lr := range []time.Time{{}, at(17).Add(time.Hour)} {
+		f := e.clone()
+		f.Update.LastReached = lr
+		if s := StateOf(f, true, at(17), updWait); s.State != "waiting" {
+			t.Errorf("LastReached %v: state %+v, want waiting", lr, s)
+		}
+	}
+}
+
+// A source that answers but whose listing is refused was reached and listed
+// nothing: every waiting version and the offer go, not sticky.
+func TestDecideUnlistedDropsSightingsAndOffer(t *testing.T) {
+	pin, x, y := hexOf(1), hexOf(2), hexOf(3)
+	e := tagLine("v1.0.0", pin)
+	step(&e, ReachOK, withTags(lt("v1.0.0", pin, "v1.1.0", x)...), at(0))
+	step(&e, ReachOK, withTags(lt("v1.0.0", pin, "v1.1.0", x, "v1.2.0", y)...), at(13))
+	step(&e, ReachOK, withTags(lt("v1.0.0", pin, "v1.1.0", x, "v1.2.0", y)...), at(14))
+	e.Update.Ready = readyOf(x, "v1.1.0")
+	if s := StateOf(e, true, at(14), updWait); s.State != "offer" {
+		t.Fatalf("day 14: %+v", s)
+	}
+	if p := step(&e, ReachUnlisted, RemoteRefs{}, at(15)); p.Fetch != nil {
+		t.Fatalf("fetch %+v", p.Fetch)
+	}
+	u := e.Update
+	if u.Sightings != nil || u.Candidate != "" || u.Ready != nil || !u.FirstSeen.IsZero() || u.SourceChanged ||
+		!u.LastReached.Equal(at(15)) || !u.CheckedAt.Equal(at(15)) {
+		t.Fatalf("got %+v", u)
+	}
+	if s := StateOf(e, true, at(15), updWait); s.State != "none" {
 		t.Fatalf("state %+v", s)
+	}
+	// Listed again: new clocks from that check.
+	step(&e, ReachOK, withTags(lt("v1.0.0", pin, "v1.1.0", x)...), at(16))
+	if s := StateOf(e, true, at(16), updWait); s.State != "waiting" || !s.OfferAt.Equal(at(30)) {
+		t.Fatalf("listed again: %+v", s)
 	}
 }
 

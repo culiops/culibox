@@ -136,9 +136,9 @@ func displayPath(home, p string) string {
 }
 
 // libraryHealthView is the Library's part of GET /api/health (slice 1c).
-// Offers and Look are counted independently: a row with an update on offer
-// whose source has not been reached for a week counts in both, so they do
-// not add up to a number of rows.
+// Offers and Look are counted independently, each from the row's state (an
+// offer needs a reached check within library.OfferFresh, so today no row is
+// in both); they are not meant to add up to a number of rows.
 type libraryHealthView struct {
 	On      bool `json:"on"`
 	Offers  int  `json:"offers"`

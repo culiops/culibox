@@ -24,6 +24,11 @@ const (
 	UnreachableAfter = 7 * 24 * time.Hour
 	// CheckEvery is how often a source is checked.
 	CheckEvery = 24 * time.Hour
+	// OfferFresh is how long after the last reached check an offer is still
+	// shown: a version is offered only while the source was seen listing it
+	// recently (two daily checks). Past it the row waits until the next
+	// reached check confirms it again.
+	OfferFresh = 2 * CheckEvery
 	// clockSkew is how far the clock may step back, or a stored time lie
 	// ahead, before it counts as a clock change.
 	clockSkew = 10 * time.Minute
@@ -42,6 +47,12 @@ const (
 	ReachMoved                  // the address now sends elsewhere
 	ReachGone                   // the source answered that the repository is not there
 	ReachDown                   // no answer: absence cannot be seen
+	// ReachUnlisted is a source that answered at its address (ReachOK) but
+	// whose listing was refused (over its cap, or a refused answer): it
+	// was reached and listed nothing, so nothing it holds can be seen to
+	// stay. A source can cause this itself (more tags than the cap), so it
+	// never keeps a clock or an offer.
+	ReachUnlisted
 )
 
 // The modes FollowsOf returns.
@@ -142,6 +153,13 @@ func Decide(e Entry, reach Reach, refs RemoteRefs, now time.Time, wait time.Dura
 	}
 	switch reach {
 	case ReachOK:
+	case ReachUnlisted:
+		// Reached, nothing listed: every waiting version and the offer go
+		// (fail closed). Not sticky: the next listing starts new clocks.
+		u.CheckedAt, u.LastReached = now, now
+		u.Sightings = nil
+		withdraw(&u)
+		return Plan{Update: u}
 	case ReachMoved, ReachGone:
 		u.CheckedAt = now
 		sourceChanged(&u)
@@ -430,8 +448,11 @@ func sourceChanged(u *Update) {
 }
 
 // StateOf is what e's row shows at now, with updates checked (on) or not.
-// "offer" needs the stored copy of the chosen version and its wait over by
-// this clock; a clock set back before that date turns it back into "waiting".
+// "offer" needs the stored copy of the chosen version, its wait over by
+// this clock, and a reached check less than OfferFresh ago
+// (Update.LastReached); a clock set back before that date, or no reached
+// check for OfferFresh, turns it back into "waiting" with the same OfferAt
+// (the next reached check confirms it again).
 // With an offer or a blocked version, a newer waiting version is not
 // reported. "waiting" names the next version to be offered: one whose wait
 // is over but that is not stored yet (OfferAt in the past), else the one
@@ -457,8 +478,14 @@ func StateOf(e Entry, on bool, now time.Time, wait time.Duration) State {
 	switch {
 	case u.Ready != nil && u.Candidate != "" && u.Ready.Commit == u.Candidate && u.Ready.Tag == u.CandidateTag &&
 		!u.FirstSeen.IsZero() && !now.Before(u.FirstSeen.Add(wait)) && (mode != followBranch || u.ReadyHead != ""):
-		st.State, st.Review = "offer", u.Review
 		st.To = &Version{Commit: u.Ready.Commit, Tag: u.Ready.Tag, Seen: u.FirstSeen}
+		if !reachedRecently(u, now) {
+			// Not confirmed at the source for OfferFresh: the row waits
+			// for the next reached check, with the same date.
+			st.State, st.OfferAt = "waiting", u.FirstSeen.Add(wait)
+			break
+		}
+		st.State, st.Review = "offer", u.Review
 	case u.Blocked != "":
 		st.State, st.Reason = "blocked", u.Blocked
 		if u.Candidate != "" {
@@ -473,6 +500,14 @@ func StateOf(e Entry, on bool, now time.Time, wait time.Duration) State {
 		}
 	}
 	return st
+}
+
+// reachedRecently reports a last reached check less than OfferFresh before
+// now (one not after now: a stored time ahead of the clock beyond clockSkew
+// confirms nothing).
+func reachedRecently(u Update, now time.Time) bool {
+	r := u.LastReached
+	return !r.IsZero() && !r.After(now.Add(clockSkew)) && now.Sub(r) < OfferFresh
 }
 
 // fits reports a stored sighting this mode can read: a full commit id, and a

@@ -196,9 +196,10 @@ func TestLibraryUpdatesAdapterHealth(t *testing.T) {
 	if on, offers, look, entries := env.u.Health(); !on || offers != 1 || look != 0 || entries != 1 {
 		t.Errorf("Health = %v %d %d %d", on, offers, look, entries)
 	}
-	// Not reached for a week (last reached at the add time) and the wait over.
+	// Not reached for a week: it needs a look, and the offer is no longer
+	// shown (an offer needs a reached check within library.OfferFresh).
 	*env.now = env.seen.Add(library.DefaultUpdateWait + library.UnreachableAfter)
-	if _, offers, look, _ := env.u.Health(); offers != 1 || look != 1 {
+	if _, offers, look, _ := env.u.Health(); offers != 0 || look != 1 {
 		t.Errorf("unreachable: offers %d look %d", offers, look)
 	}
 	*env.on = false

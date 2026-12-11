@@ -63,7 +63,7 @@ func updStore(t *testing.T, rec *fakeCredRec, seen time.Time) (*library.Store, t
 	if err := st.PlaceVersion(library.KindSkill, "x", a, v, dir); err != nil {
 		t.Fatal(err)
 	}
-	u := &library.Update{Candidate: b, CandidateTag: "v1.1.0", FirstSeen: seen}
+	u := &library.Update{Candidate: b, CandidateTag: "v1.1.0", FirstSeen: seen, LastReached: seen.Add(library.DefaultUpdateWait)}
 	u.MarkReady(v, library.FetchWant{Ref: "refs/tags/v1.1.0", Object: b, Commit: b, Tag: "v1.1.0", Offer: b})
 	if err := st.SetUpdate(library.KindSkill, "x", a, u); err != nil {
 		t.Fatal(err)

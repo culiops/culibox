@@ -363,7 +363,7 @@ func TestSetUpdateRefusesAnUnprovenReady(t *testing.T) {
 				v.Tag = "v1.1.0"
 			}
 			ready := func() *Update {
-				u := &Update{Candidate: v.Commit, CandidateTag: v.Tag, FirstSeen: fixedNow}
+				u := &Update{Candidate: v.Commit, CandidateTag: v.Tag, FirstSeen: fixedNow, LastReached: fixedNow.Add(DefaultUpdateWait)}
 				u.MarkReady(v, w)
 				return u
 			}
@@ -751,7 +751,7 @@ func (ts testStore) readyPower(t *testing.T, review bool) time.Time {
 	if err := ts.PlaceVersionOf(cur, v, dir); err != nil {
 		t.Fatal(err)
 	}
-	u := &Update{Candidate: v.Commit, CandidateTag: "v1.1.0", FirstSeen: seen, Review: review,
+	u := &Update{Candidate: v.Commit, CandidateTag: "v1.1.0", FirstSeen: seen, Review: review, LastReached: offerAt(seen),
 		Sightings: []Sighting{{Commit: v.Commit, Tag: "v1.1.0", FirstSeen: seen}}}
 	u.MarkReady(v, FetchWant{Ref: "refs/tags/v1.1.0", Object: v.Commit, Commit: v.Commit, Tag: "v1.1.0", Offer: v.Commit})
 	if _, err := ts.SetUpdateOf(cur, u); err != nil {

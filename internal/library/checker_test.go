@@ -625,6 +625,10 @@ func TestPassMovedRepoIsSourceChanged(t *testing.T) {
 	}
 }
 
+// A source that does not answer keeps the bookkeeping, but its offer is shown
+// only while the last reached check is less than OfferFresh old: from day 16
+// the row waits with the same date (and says it could not check from day
+// 21), and the next reached check shows the offer again, with no fetch.
 func TestPassUnreachableKeepsOffer(t *testing.T) {
 	env := newPassEnv(t)
 	c := env.offerTag("two", nil)
@@ -632,8 +636,12 @@ func TestPassUnreachableKeepsOffer(t *testing.T) {
 	for d := 15; d <= 22; d++ {
 		env.day(d)
 		env.pass()
-		st := env.wantState("a", "offer")
-		if st.To.Commit != c {
+		want := "offer"
+		if d >= 16 {
+			want = "waiting"
+		}
+		st := env.wantState("a", want)
+		if st.To.Commit != c || (want == "waiting" && !st.OfferAt.Equal(fixedNow.Add(DefaultUpdateWait))) {
 			t.Fatalf("day %d: %+v", d, st)
 		}
 		if want := d >= 21; st.Unreachable != want {
@@ -643,15 +651,97 @@ func TestPassUnreachableKeepsOffer(t *testing.T) {
 	if _, err := env.ts.VersionDir(KindSkill, "a", c); err != nil {
 		t.Fatalf("the stored candidate went: %v", err)
 	}
-	// A probe that answers but a listing that fails reaches nothing either.
+	// A probe that answers but a listing that fails (not a refusal) reaches
+	// nothing either.
 	env.probe = nil
+	testURL := env.c.Fetcher.testURL
 	env.c.Fetcher.testURL = func(Address) string { return "file:///nonexistent" }
 	env.day(23)
 	env.pass()
 	if u := env.entry("a").Update; !u.LastReached.Equal(fixedNow.Add(14 * 24 * time.Hour)) {
 		t.Fatalf("LastReached = %v after a failed listing, want day 14", u.LastReached)
 	}
-	env.wantState("a", "offer")
+	env.wantState("a", "waiting")
+	// Reached again: on offer again, nothing fetched.
+	env.c.Fetcher.testURL = testURL
+	env.day(24)
+	env.pass()
+	if st := env.wantState("a", "offer"); st.To.Commit != c || env.fetches() != 1 {
+		t.Fatalf("day 24: %+v after %d fetches", st, env.fetches())
+	}
+}
+
+// floodTags gives fx n junk lightweight tags (one git call), or removes them
+// with n == 0: a listing past listMaxLines.
+func floodTags(t *testing.T, fx *fixture, n int) {
+	t.Helper()
+	head := fx.git("rev-parse", "HEAD")
+	var b strings.Builder
+	if n == 0 {
+		for _, r := range strings.Fields(fx.git("for-each-ref", "--format=%(refname)", "refs/tags/junk/")) {
+			fmt.Fprintf(&b, "delete %s\n", r)
+		}
+	}
+	for i := range n {
+		fmt.Fprintf(&b, "create refs/tags/junk/t%05d %s\n", i, head)
+	}
+	runGitT(t, fx.dir, []byte(b.String()), "update-ref", "--stdin")
+}
+
+// The security review's sequence (H1): a version sighted on day 0, deleted on
+// day 1 behind a tag flood that makes every listing over its cap, and pushed
+// back on day 14 is a new sighting on day 14: a refused listing after an
+// answered probe is a reached check that lists nothing.
+func TestPassListingRefusedDropsSightings(t *testing.T) {
+	env := newPassEnv(t)
+	fx := env.repo(repoA, "v1.0.0", "a")
+	env.add(repoA)
+	c := newTag(fx, "v1.1.0", "two", map[string]string{"skills/a/scripts/run.sh": "#!/bin/sh\necho hi\n"})
+	env.day(0)
+	env.pass()
+	env.wantState("a", "waiting")
+
+	fx.git("tag", "-d", "v1.1.0")
+	floodTags(t, fx, listMaxLines+1)
+	for d := 1; d <= 13; d++ {
+		env.day(d)
+		env.pass()
+		env.wantState("a", "none")
+		if u := env.entry("a").Update; u.Sightings != nil || u.SourceChanged || !u.LastReached.Equal(env.clock) {
+			t.Fatalf("day %d: %+v", d, u)
+		}
+	}
+	floodTags(t, fx, 0)
+	fx.git("tag", "v1.1.0", c)
+	env.day(14)
+	env.pass()
+	st := env.wantState("a", "waiting")
+	if st.To.Commit != c || !st.OfferAt.Equal(env.clock.Add(DefaultUpdateWait)) || env.fetches() != 0 {
+		t.Fatalf("day 14: %+v after %d fetches, want a new clock and no fetch", st, env.fetches())
+	}
+}
+
+// A listing refused after an answered probe withdraws a stored offer and its
+// folder; a later listing starts a new clock.
+func TestPassListingRefusedWithdrawsOffer(t *testing.T) {
+	env := newPassEnv(t)
+	c := env.offerTag("two", nil)
+	floodTags(t, env.repos[repoA], listMaxLines+1)
+	env.day(15)
+	env.pass()
+	env.wantState("a", "none")
+	if u := env.entry("a").Update; u.Ready != nil || u.Candidate != "" || u.Sightings != nil || u.SourceChanged {
+		t.Fatalf("the offer stayed: %+v", u)
+	}
+	if _, err := env.ts.VersionDir(KindSkill, "a", c); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the withdrawn candidate's folder: %v, want gone", err)
+	}
+	floodTags(t, env.repos[repoA], 0)
+	env.day(16)
+	env.pass()
+	if st := env.wantState("a", "waiting"); st.To.Commit != c || !st.OfferAt.Equal(env.clock.Add(DefaultUpdateWait)) {
+		t.Fatalf("day 16: %+v, want a new clock", st)
+	}
 }
 
 // A stored ready copy that no longer gives its inventory is withdrawn at the
