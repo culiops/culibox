@@ -232,8 +232,8 @@ func (l libraryService) LoadErr() error        { return l.st.LoadErr() }
 func (l libraryService) Check(ctx context.Context, address string) (library.CheckResult, error) {
 	return l.svc.Check(ctx, address)
 }
-func (l libraryService) Add(id string, p library.AddPick, actor string) ([]library.Entry, error) {
-	return l.svc.Add(id, p, actor)
+func (l libraryService) Add(ctx context.Context, id string, p library.AddPick, actor string) ([]library.Entry, error) {
+	return l.svc.Add(ctx, id, p, actor)
 }
 func (l libraryService) Remove(k library.Kind, name, actor string) error {
 	return l.st.Remove(k, name, actor)

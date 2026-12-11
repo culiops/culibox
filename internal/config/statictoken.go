@@ -33,6 +33,29 @@ func (h TokenEgress) EffectivePort() int {
 	return h.Port
 }
 
+// SendsBearerTo reports that this token may be sent, as a Bearer header, to
+// host on the https port: one of its Egress rows names that exact host, on
+// port 443 (or unset), and is not a private row. Both names are compared in
+// their normalised form (lowercase, one trailing dot dropped); a name that is
+// not a plain DNS name never matches. It is the one copy of this rule: the
+// Library's add step, the broker's live check and the session's compose rule
+// all call it.
+func (t StaticToken) SendsBearerTo(host string) bool {
+	want, ok := hostmatch.Normalize(host)
+	if !ok {
+		return false
+	}
+	for _, e := range t.Egress {
+		if e.Private || e.EffectivePort() != 443 {
+			continue
+		}
+		if got, ok := hostmatch.Normalize(e.Host); ok && got == want {
+			return true
+		}
+	}
+	return false
+}
+
 // TokenMCP is the box-side MCP server that uses a token.
 type TokenMCP struct {
 	Server  string   `json:"server"`

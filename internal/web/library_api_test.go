@@ -41,6 +41,7 @@ type fakeLibrary struct {
 	addErr   error
 	addActor string
 	addPick  library.AddPick
+	addCtx   context.Context
 
 	removeErr error
 	// dropOnRemoveErr: Remove takes the entry out of entries and then answers
@@ -83,8 +84,9 @@ func (f *fakeLibrary) Check(ctx context.Context, address string) (library.CheckR
 	return f.checkRes, f.checkErr
 }
 
-func (f *fakeLibrary) Add(id string, p library.AddPick, actor string) ([]library.Entry, error) {
+func (f *fakeLibrary) Add(ctx context.Context, id string, p library.AddPick, actor string) ([]library.Entry, error) {
 	f.note("add " + id)
+	f.addCtx = ctx
 	f.addActor, f.addPick = actor, p
 	return f.addRes, f.addErr
 }
@@ -886,8 +888,8 @@ func (r realLibrary) LoadErr() error        { return r.st.LoadErr() }
 func (r realLibrary) Check(ctx context.Context, a string) (library.CheckResult, error) {
 	return r.svc.Check(ctx, a)
 }
-func (r realLibrary) Add(id string, p library.AddPick, actor string) ([]library.Entry, error) {
-	return r.svc.Add(id, p, actor)
+func (r realLibrary) Add(ctx context.Context, id string, p library.AddPick, actor string) ([]library.Entry, error) {
+	return r.svc.Add(ctx, id, p, actor)
 }
 func (r realLibrary) Remove(k library.Kind, n, actor string) error { return r.st.Remove(k, n, actor) }
 func (r realLibrary) File(k library.Kind, n, rel string) ([]byte, error) {
@@ -1126,5 +1128,80 @@ func TestLibraryAPIListShowsAuthAndToken(t *testing.T) {
 		if v, has := byName["docs-kb"][k]; has {
 			t.Errorf("docs-kb has %s = %v, want it absent", k, v)
 		}
+	}
+}
+
+// The add body's token reaches the service, with the request's context and the
+// same 90 s bound as a check; the refusals of the token step have their codes.
+func TestLibraryAPIAddBearerCodes(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.addRes = []library.Entry{{Name: "kb", Kind: library.KindMCP}}
+	w := g.call("POST", "/api/library/add", `{"check":"c1","name":"kb","token":"docs"}`)
+	if w.Code != 201 || g.lib.addPick.Token != "docs" || g.lib.addPick.Name != "kb" {
+		t.Fatalf("%d %s pick %+v", w.Code, w.Body, g.lib.addPick)
+	}
+	dl, ok := g.lib.addCtx.Deadline()
+	if !ok || time.Until(dl) > libraryCheckTimeout || time.Until(dl) < libraryCheckTimeout-10*time.Second {
+		t.Fatalf("the add ran with deadline %v (ok %v), want about %v from now", dl, ok, libraryCheckTimeout)
+	}
+	g.lib.addRes = nil
+	for _, c := range []struct {
+		code   string
+		status int
+	}{
+		{"auth_form", 422}, {"token_refused", 422}, {"token_check_failed", 422}, {"token_choice", 422},
+		{"store_locked", 423}, {"busy", 429},
+	} {
+		text := "words for " + c.code
+		g.lib.addErr = fmt.Errorf("wrapped: %w", &library.Refusal{Code: c.code, Text: text})
+		w := g.call("POST", "/api/library/add", `{"check":"c1","name":"kb","token":"docs"}`)
+		if code, msg := libErr(t, w); w.Code != c.status || code != c.code || msg != text {
+			t.Errorf("%s: %d code %q msg %q", c.code, w.Code, code, msg)
+		}
+	}
+}
+
+// Until the token step of the page is built, a check that asks for a token
+// answers as slice 1a did: the sign-in refusal, and no token list leaves.
+func TestLibraryCheckBearerAnswersSignInUntilTokenStep(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.checkRes = library.CheckResult{Check: "c1", Kind: library.KindMCP, URL: "https://docs.example.com/mcp",
+		Host: "docs.example.com", Auth: library.AuthBearer, Tokens: []library.TokenChoice{{Name: "docs", Label: "Docs"}}}
+	w := g.call("POST", "/api/library/check", `{"address":"https://docs.example.com/mcp"}`)
+	code, msg := libErr(t, w)
+	if w.Code != 422 || code != "needs_sign_in" || msg != library.NeedsSignInText {
+		t.Fatalf("%d code %q msg %q", w.Code, code, msg)
+	}
+	if strings.Contains(w.Body.String(), "docs\"") || strings.Contains(w.Body.String(), "tokens") {
+		t.Errorf("the token list left: %s", w.Body)
+	}
+	// A plain MCP check is unchanged.
+	g.lib.checkRes = library.CheckResult{Check: "c2", Kind: library.KindMCP, URL: "https://docs.example.com/mcp", Host: "docs.example.com"}
+	if w := g.call("POST", "/api/library/check", `{"address":"https://docs.example.com/mcp"}`); w.Code != 200 {
+		t.Fatalf("a plain check: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestLibraryAuditRowBearer(t *testing.T) {
+	rec := &fakeCredRec{}
+	f := LibraryAudit(rec)
+	e := library.Entry{Name: "kb", Kind: library.KindMCP, Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp?x=1"},
+		Needs: library.Needs{Hosts: []string{"docs.example.com"}, Auth: library.AuthBearer, Token: "docs-token"}}
+	if err := f("created", e, "web"); err != nil {
+		t.Fatal(err)
+	}
+	want := broker.CredEvent{Action: "created", Kind: "library", Name: "mcp/kb", Actor: "web", Detail: "docs.example.com @ live service \u00b7 token docs-token"}
+	if len(rec.events) != 1 || rec.events[0] != want {
+		t.Fatalf("%+v, want %+v", rec.events, want)
+	}
+	// Capped as today: the host is cut, the token name stays; 200 bytes at most.
+	rec.events = nil
+	e.Source.URL = "https://" + strings.Repeat("h", 150) + ".example.com/mcp"
+	e.Needs.Token = strings.Repeat("t", 63)
+	if err := f("created", e, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if d := rec.events[0].Detail; len(d) > 200 || !strings.HasSuffix(d, " @ live service \u00b7 token "+strings.Repeat("t", 63)) {
+		t.Fatalf("detail (%d bytes) %q", len(d), d)
 	}
 }

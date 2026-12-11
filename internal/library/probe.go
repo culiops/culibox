@@ -12,6 +12,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,9 @@ const (
 	PrivateRepoText = "CuliBox could not read this repository. Private repositories are not supported yet."
 	NeedsSignInText = "This server needs a token or a sign-in. CuliBox cannot add those yet."
 	NotFoundText    = "No git repository or MCP server answered at this address."
+	// AuthFormText is for a 401 that asks for a sign-in other than Bearer
+	// (code auth_form). Draft words.
+	AuthFormText = "This server asks for a kind of sign-in CuliBox cannot send. CuliBox sends a token as Bearer only."
 )
 
 const (
@@ -51,6 +55,7 @@ var probeInitialize = []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","par
 func errPrivateRepo() *Refusal { return &Refusal{Code: "private_repo", Text: PrivateRepoText} }
 func errSignIn() *Refusal      { return &Refusal{Code: "needs_sign_in", Text: NeedsSignInText} }
 func errNotFound() *Refusal    { return &Refusal{Code: "not_found", Text: NotFoundText} }
+func errAuthForm() *Refusal    { return &Refusal{Code: "auth_form", Text: AuthFormText} }
 
 var (
 	basicChallenge  = regexp.MustCompile(`(?i)(^|,)\s*basic(\s|,|$)`)
@@ -212,32 +217,25 @@ func isRepoPath(host, base string) bool {
 	return true
 }
 
-// probeMCP is the MCP step: one initialize, no credentials. It returns KindMCP
-// for a server that answers with a protocol version, a *Refusal when it asks
-// for a sign-in, a transport error as it is, and ("", nil) for anything else.
-func probeMCP(ctx context.Context, a Address, c *http.Client) (Kind, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeStepTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.Raw, bytes.NewReader(probeInitialize))
+// newInitializeRequest is the one initialize request: the probe sends it with
+// no credentials, and the add step's verify sends the same with an
+// Authorization header added by its caller.
+func newInitializeRequest(ctx context.Context, rawURL string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(probeInitialize))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := c.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusUnauthorized:
-		if hasChallenge(resp.Header, bearerChallenge) {
-			return "", errSignIn()
-		}
-		return "", nil
-	case http.StatusOK:
-	default:
-		return "", nil
+	return req, nil
+}
+
+// answersInitialize reports a 200 reply whose body (JSON, or the first data
+// line of an event stream) is an initialize result. It reads at most
+// probeMaxBody and never waits for a stream to end.
+func answersInitialize(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusOK {
+		return false
 	}
 	body := io.LimitReader(resp.Body, probeMaxBody)
 	var doc []byte
@@ -246,7 +244,36 @@ func probeMCP(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 	} else {
 		doc, _ = io.ReadAll(body)
 	}
-	if isInitializeResult(doc) {
+	return isInitializeResult(doc)
+}
+
+// probeMCP is the MCP step: one initialize, no credentials. It returns KindMCP
+// for a server that answers with a protocol version, a *Refusal when it asks
+// for a sign-in (needs_sign_in for a Bearer challenge, auth_form for any other
+// challenge), a transport error as it is, and ("", nil) for anything else,
+// including a 401 with no challenge at all.
+func probeMCP(ctx context.Context, a Address, c *http.Client) (Kind, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeStepTimeout)
+	defer cancel()
+	req, err := newInitializeRequest(ctx, a.Raw)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		switch {
+		case hasChallenge(resp.Header, bearerChallenge):
+			return "", errSignIn()
+		case slices.ContainsFunc(resp.Header.Values("WWW-Authenticate"), func(v string) bool { return strings.TrimSpace(v) != "" }):
+			return "", errAuthForm()
+		}
+		return "", nil
+	}
+	if answersInitialize(resp) {
 		return KindMCP, nil
 	}
 	return "", nil
