@@ -864,8 +864,7 @@ func TestExchangeReplyAllocs(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			msg, _ := inspect([]byte(toolsCall))
 			got := 0
-			x := &exchange{u: Upstream{Token: []byte(testToken)}, host: testHost, st: &State{}, ids: msg.ids, pending: msg.ids,
-				emit: func(b []byte) error { got = len(b); return nil }}
+			x := newExchange(Upstream{Token: []byte(testToken)}, testHost, &State{}, func(b []byte) error { got = len(b); return nil }, msg.ids)
 			stopped := func(bool) (string, bool) { return "", false }
 			var before, after runtime.MemStats
 			runtime.GC()
@@ -1355,4 +1354,144 @@ func TestExchangeReplyCutOff(t *testing.T) {
 	res, lines := collect(t, e.up, &State{}, toolsCall)
 	wantOutcome(t, res, OutcomeUpstreamStatus, 200)
 	wantLines(t, lines, `{"jsonrpc":"2.0","method":"n"}`, errText("7", "The reply from example.com was cut off."))
+}
+
+// A reply line of many small objects (a batch, or one object with many keys)
+// costs memory by its size, not by how many objects or keys it holds.
+func TestExchangeBatchReplyAllocs(t *testing.T) {
+	fill := func(head, item, tail string) string {
+		n := (maxEvent - 256) / (len(item) + 1)
+		return head + strings.TrimSuffix(strings.Repeat(item+",", n), ",") + tail
+	}
+	ended := errText("7", "example.com ended the reply without an answer.")
+	unreadable := errText("7", "example.com sent a reply CuliBox could not read.")
+	for _, c := range []struct {
+		name, line string
+		jsonOut    string // outcome of the JSON path; the stream path in sseOut
+		sseOut     string
+		jsonLast   string // the last line emitted on the JSON path ("" = the reply)
+	}{
+		{"ids without result", fill("[", `{"id":7}`, "]"), OutcomeUpstreamStatus, OutcomeUpstreamStatus, ended},
+		{"empty objects", fill("[", `{}`, "]"), OutcomeUpstreamStatus, OutcomeUpstreamStatus, unreadable},
+		{"answers", fill("[", `{"id":7,"result":0}`, "]"), OutcomeOK, OutcomeOK, ""},
+		{"one object, many keys", fill(`{"jsonrpc":"2.0","id":7,"result":0,`, `"k":0`, "}"), OutcomeOK, OutcomeOK, ""},
+	} {
+		for _, sse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s sse=%v", c.name, sse), func(t *testing.T) {
+				msg, _ := inspect([]byte(toolsCall))
+				var last []byte
+				x := newExchange(Upstream{Token: []byte(testToken)}, testHost, &State{}, func(b []byte) error {
+					last = append(last[:0], b[:min(len(b), 200)]...)
+					return nil
+				}, msg.ids)
+				stopped := func(bool) (string, bool) { return "", false }
+				body := c.line
+				if sse {
+					body = "data: " + c.line + "\n\n"
+				}
+				var before, after runtime.MemStats
+				runtime.GC()
+				runtime.ReadMemStats(&before)
+				var out string
+				if sse {
+					out = x.readSSE(strings.NewReader(body), stopped)
+				} else {
+					out = x.readJSON(strings.NewReader(body), -1, stopped)
+				}
+				runtime.ReadMemStats(&after)
+				want := c.jsonOut
+				if sse {
+					want = c.sseOut
+				}
+				if out != want {
+					t.Fatalf("outcome %q, want %q (last line %.120q)", out, want, last)
+				}
+				if !sse && c.jsonLast != "" && string(last) != c.jsonLast {
+					t.Fatalf("last line %.120q, want %q", last, c.jsonLast)
+				}
+				alloc := after.TotalAlloc - before.TotalAlloc
+				t.Logf("%.1f MiB allocated for a %.1f MiB line", float64(alloc)/(1<<20), float64(len(c.line))/(1<<20))
+				if alloc > 4*maxEvent {
+					t.Fatalf("allocated %d bytes for a %d byte line", alloc, len(c.line))
+				}
+			})
+		}
+	}
+}
+
+func TestExchangeEndedWithoutAnswer(t *testing.T) {
+	ended := "example.com ended the reply without an answer."
+	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+	}))
+	res, lines := collect(t, e.up, &State{}, toolsCall)
+	wantOutcome(t, res, OutcomeUpstreamStatus, 200)
+	wantLines(t, lines, errText("7", ended))
+
+	// A batch answered in part: the reply goes through, the rest is told.
+	e = newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `[{"jsonrpc":"2.0","id":1,"result":{}}]`)
+	}))
+	res, lines = collect(t, e.up, &State{}, `[{"jsonrpc":"2.0","id":1,"method":"a"},{"jsonrpc":"2.0","id":"two","method":"b"}]`)
+	wantOutcome(t, res, OutcomeUpstreamStatus, 200)
+	wantLines(t, lines, `[{"jsonrpc":"2.0","id":1,"result":{}}]`, errText(`"two"`, ended))
+}
+
+// The session id and version are on the State before the initialize answer
+// reaches the box: the agent's next message may go out at once.
+func TestExchangeStateSetBeforeInitAnswer(t *testing.T) {
+	const initLine = `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`
+	const reply = `{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}`
+	for _, sse := range []bool{false, true} {
+		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			if sse {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: "+reply+"\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, reply)
+		}))
+		st := &State{}
+		seen := false
+		res := Exchange(context.Background(), e.up, st, []byte(initLine), func(b []byte) error {
+			seen = true
+			if st.SessionID() != "sess-1" || st.Version() != "2025-06-18" {
+				t.Errorf("sse=%v: at emit the state is %q, %q", sse, st.SessionID(), st.Version())
+			}
+			return nil
+		})
+		if !seen || res.Outcome != OutcomeOK {
+			t.Fatalf("sse=%v: emitted %v, outcome %q", sse, seen, res.Outcome)
+		}
+	}
+}
+
+// Keys are read as an MCP peer reads them: "Method" is not "method", so an
+// answer to another id cannot pass for a server request.
+func TestExchangeKeysAreExact(t *testing.T) {
+	for _, sse := range []bool{false, true} {
+		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			disguised := `{"jsonrpc":"2.0","Method":"x","id":99,"result":{}}`
+			if sse {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, "data: "+disguised+"\n\n")
+				io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"\\u006dethod\":\"n\"}\n\n")
+				io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, disguised)
+		}))
+		res, lines := collect(t, e.up, &State{}, toolsCall)
+		if sse {
+			wantOutcome(t, res, OutcomeOK, 200)
+			wantLines(t, lines, `{"jsonrpc":"2.0","\u006dethod":"n"}`, `{"jsonrpc":"2.0","id":7,"result":{}}`)
+			continue
+		}
+		wantOutcome(t, res, OutcomeUpstreamStatus, 200)
+		wantLines(t, lines, errText("7", "example.com sent a reply CuliBox could not read."))
+	}
 }

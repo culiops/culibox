@@ -190,70 +190,163 @@ func errorLine(id []byte, text string) []byte {
 	return append(b, `}}`...)
 }
 
-// rawRef is one JSON value as a slice of the document it was decoded from:
-// encoding/json hands an Unmarshaler a sub-slice of its input, so a big value
-// (a tool result) is skipped, never copied. It is valid only while that
-// document is.
-type rawRef []byte
+// The walkers below read valid JSON (checked with json.Valid or compacted and
+// checked first) without decoding it: they hand out sub-slices, so memory never
+// grows with the number of members or elements. Keys are compared exactly, as
+// an MCP peer reads them (encoding/json would match a struct field
+// case-insensitively, so "Method" would pass for "method").
 
-func (r *rawRef) UnmarshalJSON(b []byte) error {
-	*r = b
-	return nil
+func skipWS(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// skipString returns the index after the string that starts at b[i] == '"'.
+func skipString(b []byte, i int) int {
+	for i++; i < len(b); i++ {
+		switch b[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return len(b)
+}
+
+// skipValue returns the index after the value that starts at b[i].
+func skipValue(b []byte, i int) int {
+	if i >= len(b) {
+		return i
+	}
+	switch b[i] {
+	case '"':
+		return skipString(b, i)
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				i = skipString(b, i)
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1
+				}
+			}
+			i++
+		}
+		return len(b)
+	}
+	for i < len(b) {
+		switch b[i] {
+		case ',', '}', ']', ' ', '\t', '\n', '\r':
+			return i
+		}
+		i++
+	}
+	return i
+}
+
+// walker holds the scratch buffer an escaped key is decoded into.
+type walker struct{ scratch []byte }
+
+// members calls fn with each member of the object obj: its key, decoded (valid
+// only during the call), and its raw value. It stops when fn returns false.
+// Nothing happens when obj is not an object.
+func (w *walker) members(obj []byte, fn func(key, val []byte) bool) {
+	i := skipWS(obj, 0)
+	if i >= len(obj) || obj[i] != '{' {
+		return
+	}
+	i = skipWS(obj, i+1)
+	for i < len(obj) && obj[i] == '"' {
+		ks := i
+		i = skipString(obj, i)
+		key := obj[ks+1 : max(ks+1, i-1)]
+		if bytes.IndexByte(key, '\\') >= 0 {
+			if cap(w.scratch) < len(key) {
+				w.scratch = make([]byte, 0, len(key))
+			}
+			w.scratch = unescape(w.scratch[:0], key)
+			key = w.scratch
+		}
+		i = skipWS(obj, skipWS(obj, i)+1) // past the colon
+		vs := i
+		i = skipValue(obj, i)
+		if !fn(key, obj[vs:i]) {
+			return
+		}
+		if i = skipWS(obj, i); i < len(obj) && obj[i] == ',' {
+			i = skipWS(obj, i+1)
+		}
+	}
+}
+
+// elements calls fn with each element of the array arr, raw. It stops when fn
+// returns false.
+func elements(arr []byte, fn func(val []byte) bool) {
+	i := skipWS(arr, 0)
+	if i >= len(arr) || arr[i] != '[' {
+		return
+	}
+	i = skipWS(arr, i+1)
+	for i < len(arr) && arr[i] != ']' {
+		vs := i
+		i = skipValue(arr, i)
+		if !fn(arr[vs:i]) {
+			return
+		}
+		if i = skipWS(arr, i); i < len(arr) && arr[i] == ',' {
+			i = skipWS(arr, i+1)
+		}
+	}
 }
 
 // reqID is one request of the box line: its id as the box wrote it (echoed in
-// an error) and a key that compares equal for any spelling of the same value.
+// an error) and its value, so any spelling of the same id matches.
 type reqID struct {
-	raw []byte
-	key string
+	raw   []byte
+	isStr bool
+	str   string
+	num   float64
 }
 
-// idKey is the comparison key of a JSON-RPC id: a string or a number; "" for
-// anything else (null, absent, an object).
-func idKey(raw []byte) string {
-	raw = bytes.TrimSpace(raw)
+// newReqID reads a JSON-RPC request id: a string or a number.
+func newReqID(raw []byte) (reqID, bool) {
 	if len(raw) == 0 {
-		return ""
+		return reqID{}, false
 	}
 	switch c := raw[0]; {
 	case c == '"':
 		var s string
 		if json.Unmarshal(raw, &s) != nil {
-			return ""
+			return reqID{}, false
 		}
-		return "s" + s
+		return reqID{raw: raw, isStr: true, str: s}, true
 	case c == '-' || (c >= '0' && c <= '9'):
 		f, err := strconv.ParseFloat(string(raw), 64)
 		if err != nil {
-			return ""
+			return reqID{}, false
 		}
-		return "n" + strconv.FormatFloat(f, 'g', -1, 64)
+		return reqID{raw: raw, num: f}, true
 	}
-	return ""
+	return reqID{}, false
 }
 
-// message is the part of a box line Exchange reads. Keys are matched exactly
-// (encoding/json would match a struct field case-insensitively).
+// message is the part of a box line Exchange reads.
 type message struct {
 	ids         []reqID // the requests in the line
 	object      bool    // one object, not a batch
-	method      rawRef  // object only
-	params      map[string]rawRef
+	method      []byte  // object only, raw
+	name, uri   []byte  // params.name and params.uri, raw
 	initialize  bool
 	metaVersion string
-}
-
-// request is the id of m when m is a request (a method and a string or number
-// id); ok is false for a notification or a response.
-func request(m map[string]rawRef) (reqID, bool) {
-	if _, ok := m["method"]; !ok {
-		return reqID{}, false
-	}
-	k := idKey(m["id"])
-	if k == "" {
-		return reqID{}, false
-	}
-	return reqID{raw: bytes.TrimSpace(m["id"]), key: k}, true
 }
 
 // inspect reads a box line. ok is false when the line is not a JSON object or
@@ -264,36 +357,55 @@ func inspect(line []byte) (msg message, ok bool) {
 	if len(t) == 0 || (t[0] != '{' && t[0] != '[') || !json.Valid(line) {
 		return msg, false
 	}
-	if t[0] == '{' {
-		var m map[string]rawRef
-		if json.Unmarshal(line, &m) != nil {
-			return msg, false
-		}
-		msg.object = true
-		if id, ok := request(m); ok {
-			msg.ids = append(msg.ids, id)
-		}
-		msg.method = m["method"]
-		if p := bytes.TrimSpace(m["params"]); len(p) > 0 && p[0] == '{' {
-			_ = json.Unmarshal(p, &msg.params)
-		}
-		var name string
-		msg.initialize = len(msg.method) < 32 && json.Unmarshal(msg.method, &name) == nil && name == "initialize"
-		msg.metaVersion = metaVersion(msg.params["_meta"])
-		return msg, true
-	}
-	var items []rawRef
-	if json.Unmarshal(line, &items) != nil {
-		return msg, false
-	}
-	for _, it := range items {
-		var m map[string]rawRef
-		if json.Unmarshal(it, &m) == nil {
-			if id, ok := request(m); ok {
-				msg.ids = append(msg.ids, id)
+	var w walker
+	// request reads one object: its id when it is a request, its method and
+	// its params.
+	request := func(obj []byte) (method, params []byte) {
+		var id []byte
+		hasMethod := false
+		w.members(obj, func(k, v []byte) bool {
+			switch string(k) {
+			case "id":
+				id = v
+			case "method":
+				method, hasMethod = v, true
+			case "params":
+				params = v
+			}
+			return true
+		})
+		if hasMethod {
+			if r, ok := newReqID(id); ok {
+				msg.ids = append(msg.ids, r)
 			}
 		}
+		return method, params
 	}
+	if t[0] == '[' {
+		elements(line, func(e []byte) bool {
+			request(e)
+			return true
+		})
+		return msg, true
+	}
+	msg.object = true
+	method, params := request(line)
+	msg.method = method
+	var meta []byte
+	w.members(params, func(k, v []byte) bool {
+		switch string(k) {
+		case "name":
+			msg.name = v
+		case "uri":
+			msg.uri = v
+		case "_meta":
+			meta = v
+		}
+		return true
+	})
+	var name string
+	msg.initialize = len(method) < 64 && json.Unmarshal(method, &name) == nil && name == "initialize"
+	msg.metaVersion = metaVersion(&w, meta)
 	return msg, true
 }
 
@@ -302,21 +414,18 @@ func inspect(line []byte) (msg message, ok bool) {
 // "protocolVersion" or ends in "/protocolVersion". The key is inferred from the
 // research summary (each request carries its version in _meta); host row HB1
 // confirms it.
-func metaVersion(raw rawRef) string {
-	var meta map[string]rawRef
-	if len(raw) == 0 || json.Unmarshal(raw, &meta) != nil {
-		return ""
-	}
+func metaVersion(w *walker, meta []byte) string {
 	best := ""
-	for k, v := range meta {
-		if k != "protocolVersion" && !strings.HasSuffix(k, "/protocolVersion") {
-			continue
+	w.members(meta, func(k, v []byte) bool {
+		if string(k) != "protocolVersion" && !bytes.HasSuffix(k, []byte("/protocolVersion")) {
+			return true
 		}
 		var s string
 		if len(v) < 32 && json.Unmarshal(v, &s) == nil && versionRE.MatchString(s) && s > best {
 			best = s
 		}
-	}
+		return true
+	})
 	return best
 }
 
@@ -337,7 +446,7 @@ func headerValue(s string) bool {
 // headerField reads raw, a JSON value from the line, as a header value.
 // present is false when raw is absent; ok is false when it is present but not
 // a string that can be a header.
-func headerField(raw rawRef) (s string, present, ok bool) {
+func headerField(raw []byte) (s string, present, ok bool) {
 	if len(raw) == 0 {
 		return "", false, true
 	}
@@ -367,7 +476,11 @@ func (m message) mcpHeaders() (method, name string, ok bool) {
 	default:
 		return method, "", true
 	}
-	name, _, ok = headerField(m.params[key])
+	raw := m.name
+	if key == "uri" {
+		raw = m.uri
+	}
+	name, _, ok = headerField(raw)
 	if !ok {
 		return "", "", false
 	}
@@ -617,82 +730,191 @@ func unescape(dst, s []byte) []byte {
 
 // exchange is one forwarded line on its way back.
 type exchange struct {
-	u       Upstream
-	host    string
-	st      *State
-	emit    func([]byte) error
-	ids     []reqID // every request of the line
-	pending []reqID // those not answered yet
-	initKey string  // the id key of an initialize request, if any
-	session string  // a usable Mcp-Session-Id from an initialize reply
-	broken  bool    // emit failed: the box side is gone
+	u         Upstream
+	host      string
+	st        *State
+	emit      func([]byte) error
+	ids       []reqID // every request of the line
+	answered  []bool  // per id
+	left      int     // ids not answered yet
+	initIndex int     // the index of an initialize request, or -1
+	session   string  // a usable Mcp-Session-Id from an initialize reply
+	broken    bool    // emit failed: the box side is gone
+	w         walker
+}
+
+func newExchange(u Upstream, host string, st *State, emit func([]byte) error, ids []reqID) *exchange {
+	return &exchange{u: u, host: host, st: st, emit: emit, ids: ids, answered: make([]bool, len(ids)), left: len(ids), initIndex: -1}
+}
+
+// settle marks every request answered, so nothing more is said for them.
+func (x *exchange) settle() {
+	for i := range x.answered {
+		x.answered[i] = true
+	}
+	x.left = 0
 }
 
 // fail answers every request still pending with text. It returns outcome.
 func (x *exchange) fail(outcome, text string) string {
-	for _, id := range x.pending {
-		if x.broken {
-			break
+	for i, id := range x.ids {
+		if x.broken || x.answered[i] {
+			continue
 		}
 		if x.emit(errorLine(id.raw, text)) != nil {
 			x.broken = true
 		}
 	}
-	x.pending = nil
+	x.settle()
 	return outcome
 }
 
-func (x *exchange) sent(key string) bool {
-	for _, id := range x.ids {
-		if id.key == key {
-			return true
+// match is the index of the request whose id raw is (in any spelling), or -1.
+func (x *exchange) match(raw []byte) int {
+	for i := range x.ids {
+		if bytes.Equal(x.ids[i].raw, raw) {
+			return i
 		}
 	}
-	return false
+	if len(raw) < 2 {
+		if len(raw) == 1 && raw[0] >= '0' && raw[0] <= '9' {
+			return x.matchNumber(raw)
+		}
+		return -1
+	}
+	switch c := raw[0]; {
+	case c == '"':
+		s := raw[1 : len(raw)-1]
+		if bytes.IndexByte(s, '\\') >= 0 {
+			if cap(x.w.scratch) < len(s) {
+				x.w.scratch = make([]byte, 0, len(s))
+			}
+			x.w.scratch = unescape(x.w.scratch[:0], s)
+			s = x.w.scratch
+		}
+		for i := range x.ids {
+			if x.ids[i].isStr && string(s) == x.ids[i].str {
+				return i
+			}
+		}
+	case c == '-' || (c >= '0' && c <= '9'):
+		return x.matchNumber(raw)
+	}
+	return -1
 }
 
-// look reads a reply line, valid JSON. keys are the requests it answers. ok is
-// false when it holds a response to an id this exchange did not send.
-// answersInit is true when it carries the initialize result; version is that
-// result's protocolVersion when it has the right form.
-func (x *exchange) look(line []byte) (keys []string, version string, answersInit, ok bool) {
-	var objs []map[string]rawRef
-	if line[0] == '[' {
-		if json.Unmarshal(line, &objs) != nil {
-			return nil, "", false, false
-		}
-	} else {
-		var m map[string]rawRef
-		if json.Unmarshal(line, &m) != nil {
-			return nil, "", false, false
-		}
-		objs = append(objs, m)
+func (x *exchange) matchNumber(raw []byte) int {
+	f, err := strconv.ParseFloat(string(raw), 64)
+	if err != nil {
+		return -1
 	}
-	for _, m := range objs {
-		if _, isRequest := m["method"]; isRequest {
-			continue // a server request or notification
+	for i := range x.ids {
+		if !x.ids[i].isStr && x.ids[i].num == f {
+			return i
 		}
-		k := idKey(m["id"])
-		if k == "" || !x.sent(k) {
-			return nil, "", false, false
+	}
+	return -1
+}
+
+// objects calls fn with each object of a reply line: the line itself, or each
+// element of a batch. ok is false when a batch element is not an object.
+func objects(line []byte, fn func(obj []byte) bool) (ok bool) {
+	if line[0] != '[' {
+		return fn(line)
+	}
+	ok = true
+	elements(line, func(e []byte) bool {
+		if len(e) == 0 || e[0] != '{' {
+			ok = false
+			return false
 		}
-		result, hasResult := m["result"]
-		_, hasError := m["error"]
-		if !hasResult && !hasError {
-			continue
+		if !fn(e) {
+			ok = false
+			return false
 		}
-		keys = append(keys, k)
-		if hasResult && x.initKey != "" && k == x.initKey {
+		return true
+	})
+	return ok
+}
+
+// check reads a reply line, valid JSON, one object at a time. ok is false when
+// it holds a response to an id this exchange did not send (or a batch element
+// that is not an object). answersInit is true when it carries the initialize
+// result; version is that result's protocolVersion when it has the right form.
+func (x *exchange) check(line []byte) (ok, answersInit bool, version string) {
+	ok = objects(line, func(obj []byte) bool {
+		var isRequest, hasResult, foreign bool
+		var result []byte
+		ids, initHit := 0, false
+		x.w.members(obj, func(k, v []byte) bool {
+			switch string(k) {
+			case "method":
+				isRequest = true
+			case "result":
+				hasResult, result = true, v
+			case "id":
+				ids++
+				switch i := x.match(v); {
+				case i < 0:
+					foreign = true
+				case i == x.initIndex:
+					initHit = true
+				}
+			}
+			return true
+		})
+		if isRequest {
+			return true // a server request or notification
+		}
+		if ids == 0 || foreign {
+			return false
+		}
+		if initHit && hasResult {
 			answersInit = true
-			var r struct {
-				ProtocolVersion string `json:"protocolVersion"`
-			}
-			if json.Unmarshal(result, &r) == nil && versionRE.MatchString(r.ProtocolVersion) {
-				version = r.ProtocolVersion
-			}
+			x.w.members(result, func(k, v []byte) bool {
+				if string(k) == "protocolVersion" {
+					var s string
+					version = ""
+					if len(v) < 32 && json.Unmarshal(v, &s) == nil && versionRE.MatchString(s) {
+						version = s
+					}
+				}
+				return true
+			})
 		}
-	}
-	return keys, version, answersInit, true
+		return true
+	})
+	return ok, answersInit, version
+}
+
+// mark records the requests a checked reply line answers (a response with a
+// result or an error).
+func (x *exchange) mark(line []byte) {
+	objects(line, func(obj []byte) bool {
+		isRequest, answers := false, false
+		x.w.members(obj, func(k, _ []byte) bool {
+			switch string(k) {
+			case "method":
+				isRequest = true
+			case "result", "error":
+				answers = true
+			}
+			return true
+		})
+		if isRequest || !answers {
+			return true
+		}
+		x.w.members(obj, func(k, v []byte) bool {
+			if string(k) == "id" {
+				if i := x.match(v); i >= 0 && !x.answered[i] {
+					x.answered[i] = true
+					x.left--
+				}
+			}
+			return true
+		})
+		return true
+	})
 }
 
 // deliver sends one reply line, valid JSON, to the box. A line that answers an
@@ -703,7 +925,7 @@ func (x *exchange) deliver(line []byte, strict bool) (done bool, outcome string)
 	if reflects(line, x.u.Token) {
 		return true, x.fail(OutcomeReflected, textReflected(x.host))
 	}
-	keys, version, answersInit, ok := x.look(line)
+	ok, answersInit, version := x.check(line)
 	if !ok {
 		if strict {
 			return true, x.fail(OutcomeUpstreamStatus, textUnreadable(x.host))
@@ -724,16 +946,9 @@ func (x *exchange) deliver(line []byte, strict bool) (done bool, outcome string)
 		x.broken = true
 		return true, OutcomeCancelled
 	}
-	had := len(x.pending) > 0
-	for _, k := range keys {
-		for i, p := range x.pending {
-			if p.key == k {
-				x.pending = append(x.pending[:i:i], x.pending[i+1:]...)
-				break
-			}
-		}
-	}
-	if had && len(x.pending) == 0 {
+	had := x.left > 0
+	x.mark(line)
+	if had && x.left == 0 {
 		return true, OutcomeOK
 	}
 	return false, ""
@@ -755,7 +970,7 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 		host = "the server"
 	}
 	msg, ok := inspect(line)
-	x := &exchange{u: u, host: host, st: st, emit: emit, ids: msg.ids, pending: msg.ids}
+	x := newExchange(u, host, st, emit, msg.ids)
 	if len(line) > maxLine {
 		res.Outcome = x.fail(OutcomeBadLine, textLineTooLarge)
 		return res
@@ -780,7 +995,7 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 		return res
 	}
 	if msg.initialize && len(msg.ids) == 1 {
-		x.initKey = msg.ids[0].key
+		x.initIndex = 0
 	}
 
 	tctx, cancelT := context.WithTimeout(ctx, exchangeTimeout)
@@ -792,7 +1007,7 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 	stopped := func(answering bool) (outcome string, ok bool) {
 		switch {
 		case ctx.Err() != nil:
-			x.pending = nil
+			x.settle()
 			return OutcomeCancelled, true
 		case errors.Is(context.Cause(rctx), errIdle):
 			return x.fail(OutcomeTimeout, textSilent(host)), true
@@ -910,7 +1125,7 @@ func (x *exchange) readEnd(err error, stopped func(bool) (string, bool)) string 
 		return x.fail(OutcomeTooLarge, textReplyTooLarge(x.host))
 	case err != io.EOF:
 		return x.fail(OutcomeUpstreamStatus, textCutOff(x.host))
-	case len(x.pending) > 0:
+	case x.left > 0:
 		return x.fail(OutcomeUpstreamStatus, textEndedNoAnswer(x.host))
 	}
 	return OutcomeOK
