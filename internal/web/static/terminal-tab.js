@@ -1409,17 +1409,14 @@ function termAlt(tok, cwd, agentCwd) {
 // viewer of <base>/<token> (pick; that path is a name, not a file, and is never read). None: null.
 function termResolvedOpen(res, base, token, at) {
   const cands = res && Array.isArray(res.candidates) ? res.candidates.filter((c) => c && typeof c.path === "string" && c.path) : [];
-  const withRel = (c) => (Array.isArray(c.differ) && c.differ.length ? Object.assign({}, c, { differ: c.differ.map((d) => Object.assign({}, d, { rel: c.rel })) }) : c);
+  // viewerpath.js is loaded after this file; the require is the node tests' path.
+  const vp = typeof vpCandOpts === "function" ? { vpCandOpts, vpCandWithRel } : require("./viewerpath.js");
   if (cands.length === 1) {
-    const c = withRel(cands[0]);
-    const opts = { line: at.line, col: at.col };
-    if (res.elsewhere) opts.from = typeof c.worktree === "string" ? c.worktree : "";
-    if (c.differ) opts.differ = c.differ;
-    return { path: c.path, opts };
+    return { path: cands[0].path, opts: Object.assign({ line: at.line, col: at.col }, vp.vpCandOpts(cands[0], !!res.elsewhere)) };
   }
   if (cands.length > 1) {
     const path = base.replace(/\/+$/, "") + "/" + token.replace(/^\.\//, "");
-    return { path, opts: { line: at.line, col: at.col, pick: { token, items: cands.map(withRel), more: !!res.more, elsewhere: !!res.elsewhere } } };
+    return { path, opts: { line: at.line, col: at.col, pick: { token, items: cands.map(vp.vpCandWithRel), more: !!res.more, elsewhere: !!res.elsewhere } } };
   }
   return null;
 }

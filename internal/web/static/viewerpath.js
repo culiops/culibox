@@ -128,6 +128,25 @@ function altNote(worktree, o) {
   return { pre: "Opened from worktree ", name: worktree, post: " \u2014 not found here." };
 }
 
+// vpCandWithRel: a resolver candidate with the repository-relative path (its own `rel`) added to each different version it
+// lists, for the list's path column. A candidate with no different versions is returned as it is.
+function vpCandWithRel(c) {
+  if (!c || !Array.isArray(c.differ) || !c.differ.length) return c;
+  return Object.assign({}, c, { differ: c.differ.map((d) => Object.assign({}, d, { rel: c.rel })) });
+}
+
+// vpCandOpts: the open options one resolver candidate `c` carries, the one mapping a terminal link click (termResolvedOpen)
+// and Go to file (goRows, drawerGoDiffer) share. `elsewhere` is the answer's flag: the file was found only in another
+// checkout, so `from` is that checkout's worktree name ("" for the main one). `differ` is the different versions other
+// checkouts hold, each with the candidate's rel. Only the keys that apply are set.
+function vpCandOpts(c, elsewhere) {
+  const withRel = vpCandWithRel(c);
+  const o = {};
+  if (elsewhere) o.from = typeof c.worktree === "string" ? c.worktree : "";
+  if (withRel.differ) o.differ = withRel.differ;
+  return o;
+}
+
 // resolveOpenOpts: the open options a resolved terminal link (or Go to file) passes to a
 // viewer, checked, since they carry what the server read off the disk (worktree names are
 // directory names). null when there are none worth acting on. A list entry needs a string
@@ -198,5 +217,5 @@ function agoText(mtime, now) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { ancestorsBetween, pathLineText, relativePath, relativeAvail, insertTargetFor, revealable, alternatesOutcome, altNote, agoText, resolveOpenOpts, resolvePickTexts, DIFFER_PICK_TEXTS, differText };
+  module.exports = { ancestorsBetween, pathLineText, relativePath, relativeAvail, insertTargetFor, revealable, alternatesOutcome, altNote, agoText, vpCandWithRel, vpCandOpts, resolveOpenOpts, resolvePickTexts, DIFFER_PICK_TEXTS, differText };
 }

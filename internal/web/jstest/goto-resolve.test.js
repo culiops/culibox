@@ -39,6 +39,7 @@ function page({ resolve, search, root = "/w" } = {}) {
     relativeTo: (r, p) => p.slice(r.length + 1),
   });
   const run = (s) => new vm.Script(s).runInContext(ctx);
+  run(read("viewerpath.js").replace(/if \(typeof module[\s\S]*$/, "").replace('"use strict";', ""));
   run(read("drawerfiles.js").replace(/if \(typeof module[\s\S]*$/, ""));
   run("const DRAWER_GO_FETCH_MS = 4000, DRAWER_GO_DIFFER_MS = 1500; let drawerGoChoosing = false, drawerGoSeq = 0, drawerGoAbort = null, drawerGoRows = [], drawerGoActive = -1; function drawerGoReset() { drawerGoRows = []; }");
   run("function drawerGoRender(rows, note) { drawerGoRows = rows; drawerGoActive = -1; rendered.push({ rows, note }); }");
@@ -99,6 +100,11 @@ test("a candidate from another checkout carries from; the answer's elsewhere fla
   await p.run("drawerGoSearch('a.js', 0)");
   const r = p.calls.rendered[0].rows[1];
   assert.deepEqual([r.path, r.from, r.hint], ["/o/a.js", "feat-x", "a.js · feat-x"]);
+  const main = { results: [{ token: "a.js", candidates: [{ path: "/m/a.js", rel: "a.js", worktree: "" }], more: false, elsewhere: true }] };
+  const q = page({ resolve: () => main, search: () => ({ results: [] }) });
+  await q.run("drawerGoSearch('a.js', 0)");
+  const m = q.calls.rendered[0].rows[1];
+  assert.deepEqual([m.from, m.hint], ["", "a.js · main checkout"], "§6: the main checkout is named");
 });
 
 test("drawerGoChoose passes line, col, from and differ to drawerShowFile", async () => {
@@ -146,4 +152,15 @@ test("drawerGoChoose: the list went away while the ask was out, so nothing opens
   release();
   await done; await tick();
   assert.equal(p.calls.shown.length, 0);
+});
+
+test("a slow answer for an older query is discarded: it does not render into the newer query's list", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const p = page({ resolve: async () => { await gate; return ANSWER; }, search: () => HITS });
+  const done = p.run("drawerGoSearch('app.js', 0)");
+  p.run("drawerGoSeq = 1"); // a newer query (drawerGoStop bumps it)
+  release();
+  await done; await tick();
+  assert.equal(p.calls.rendered.length, 0);
 });

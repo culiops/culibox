@@ -96,22 +96,23 @@ const GO_EXACT_HEADING = "Exact matches";
 // checkouts too, each naming its worktree), listed first under a heading row (not an option: `heading`, no `path`); then
 // the fuzzy `hits` under `root` (hitsUnderRoot) that are not already shown. A candidate with `elsewhere` (the answer's flag,
 // stamped on by the caller) was found only in another checkout: `from` is that worktree's name, "" for the main one, the
-// same rule termResolvedOpen applies to a click; its different versions carry the candidate's rel for the list's path
-// column. `at` = {line, col} of a typed `name:line:col`.
+// same mapping a terminal link click uses (vpCandOpts, viewerpath.js). `at` = {line, col} of a typed `name:line:col`.
 function goRows(cands, hits, root, at) {
   const rows = [];
   const shown = new Set();
+  // viewerpath.js is loaded before this file in the page; the require is the node tests' path.
+  const candOpts = typeof vpCandOpts === "function" ? vpCandOpts : require("./viewerpath.js").vpCandOpts;
   const exact = (Array.isArray(cands) ? cands : []).filter((c) => !!c && typeof c.path === "string" && c.path);
   if (exact.length) rows.push({ heading: true, label: GO_EXACT_HEADING });
   for (const c of exact) {
     const rel = typeof c.rel === "string" && c.rel ? c.rel : c.path;
     const cut = rel.lastIndexOf("/");
     const wt = typeof c.worktree === "string" ? c.worktree : "";
-    const row = { exact: true, label: cut >= 0 ? rel.slice(cut + 1) : rel, hint: rel + (wt ? " \u00b7 " + wt : ""), path: c.path };
-    if (c.elsewhere) row.from = wt;
+    const where = wt || (c.elsewhere ? "main checkout" : ""); // §6: a copy from another checkout names it
+    const row = { exact: true, label: cut >= 0 ? rel.slice(cut + 1) : rel, hint: rel + (where ? " \u00b7 " + where : ""), path: c.path };
     row.line = at ? at.line : undefined;
     row.col = at ? at.col : undefined;
-    if (Array.isArray(c.differ) && c.differ.length) row.differ = c.differ.map((x) => Object.assign({}, x, { rel }));
+    Object.assign(row, candOpts(c, !!c.elsewhere));
     rows.push(row);
     shown.add(c.path);
   }

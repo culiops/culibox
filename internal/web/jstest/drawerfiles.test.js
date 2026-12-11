@@ -172,6 +172,7 @@ test("goRows puts resolver rows first under Exact matches, keeps out-of-root and
 test("goRows: the main checkout's copy is from \"\"; no resolver rows means no heading and today's rows", () => {
   const rows = d.goRows([{ path: "/main/a.js", rel: "a.js", worktree: "", elsewhere: true }], [], "/w");
   assert.strictEqual(rows[1].from, "");
+  assert.equal(rows[1].hint, "a.js \u00b7 main checkout", "section 6: a copy from the main checkout names it");
   assert.deepEqual(d.goRows([], [{ path: "/w/a/b.go" }, { path: "/x/y.go" }], "/w"), [{ label: "b.go", hint: "a", path: "/w/a/b.go" }]);
   assert.deepEqual(d.goRows(null, null, "/w"), []);
   assert.deepEqual(d.goRows([{ nope: 1 }, null, { path: "" }], [], "/w"), [], "odd candidates are skipped, and with them the heading");

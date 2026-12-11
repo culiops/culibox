@@ -885,7 +885,7 @@ async function drawerGoDiffer(p) {
     const res = data && Array.isArray(data.results) ? data.results[0] : null;
     const cands = res && Array.isArray(res.candidates) ? res.candidates : [];
     for (const c of cands) {
-      if (c && c.path === p && Array.isArray(c.differ) && c.differ.length) return c.differ.map((x) => Object.assign({}, x, { rel: c.rel }));
+      if (c && c.path === p) return vpCandOpts(c, false).differ; // same mapping as a terminal link's
     }
   } catch (_) { /* no answer: open without the line */ } finally { clearTimeout(timer); }
   return undefined;
