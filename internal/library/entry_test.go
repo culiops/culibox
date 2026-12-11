@@ -2,6 +2,8 @@ package library
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -254,5 +256,154 @@ func TestEntryValidateBearer(t *testing.T) {
 				t.Errorf("error %q does not follow the library: style", err)
 			}
 		})
+	}
+}
+
+// row1a is a library.json row exactly as slice 1a's addSkills writes it (no
+// seen, since or update field), with the follows the check found. addSkills
+// sets neither Description nor EveryBox (service.go, the Entry it builds), and
+// both are omitempty, so a 1a skill row has no "description" and no
+// "every_box" key.
+func row1a(name string, f *Follows, tag string) string {
+	follows := ""
+	if f != nil {
+		follows = `,"follows":{"kind":"` + f.Kind + `","name":"` + f.Name + `"}`
+	}
+	tagField := ""
+	if tag != "" {
+		tagField = `"tag":"` + tag + `",`
+	}
+	return `{"name":"` + name + `","kind":"skill","origin":"added","source":{"type":"git","repo":"github.com/o/r","path":"skills/` + name + `"` + follows + `},` +
+		`"version":{"commit":"` + strings.Repeat("a", 40) + `",` + tagField + `"inventory":{"files":[{"path":"SKILL.md","size":5,"sha256":"ab"}],"scripts":[],"extra":[],"lines":1}},` +
+		`"added":{"at":"2026-12-10T09:30:00Z","by":"web"}}`
+}
+
+func TestEntry1aJSONLoadsUnchanged(t *testing.T) {
+	rows := []string{
+		row1a("by-tag", &Follows{Kind: "tag", Name: "v1.2.0"}, "v1.2.0"),
+		row1a("by-branch", &Follows{Kind: "branch", Name: "main"}, ""),
+		row1a("ref-tag", &Follows{Kind: "ref", Name: "v1.2.0"}, "v1.2.0"),
+		row1a("ref-branch", &Follows{Kind: "ref", Name: "release"}, ""),
+	}
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"version":1,"entries":[` + strings.Join(rows, ",") + `]}`
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.LoadErr() != nil || len(s.LeftOut()) != 0 {
+		t.Fatalf("LoadErr %v, LeftOut %v", s.LoadErr(), s.LeftOut())
+	}
+	at := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)
+	n := 0
+	for _, e := range s.List() {
+		if e.Origin != OriginAdded {
+			continue
+		}
+		n++
+		if err := e.Validate(); err != nil {
+			t.Errorf("%s: %v", e.Name, err)
+		}
+		if e.Update != nil || !e.Version.Seen.IsZero() || !e.Version.Since.IsZero() {
+			t.Errorf("%s: a 1a row grew 1c fields: %+v", e.Name, e)
+		}
+		if got := e.SeenOf(e.Version); !got.Equal(at) {
+			t.Errorf("%s: SeenOf(Version) = %v, want Added.At %v", e.Name, got, at)
+		}
+		b, _ := json.Marshal(e)
+		for _, f := range []string{`"seen"`, `"since"`, `"update"`} {
+			if strings.Contains(string(b), f) {
+				t.Errorf("%s: a 1a entry is written with %s: %s", e.Name, f, b)
+			}
+		}
+	}
+	if n != len(rows) {
+		t.Fatalf("loaded %d added entries, want %d", n, len(rows))
+	}
+}
+
+func TestEntrySeenOf(t *testing.T) {
+	at := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)
+	seen := at.Add(48 * time.Hour)
+	e := validSkill()
+	e.Added = &Added{At: at, By: "web"}
+	if got := e.SeenOf(e.Version); !got.Equal(at) {
+		t.Errorf("current version without Seen = %v, want Added.At", got)
+	}
+	e.Version.Seen = seen
+	if got := e.SeenOf(e.Version); !got.Equal(seen) {
+		t.Errorf("a version with Seen = %v, want it", got)
+	}
+	other := Version{Commit: strings.Repeat("b", 40)}
+	if got := e.SeenOf(other); !got.IsZero() {
+		t.Errorf("another commit without Seen = %v, want zero", got)
+	}
+	e.Added = nil
+	e.Version.Seen = time.Time{}
+	if got := e.SeenOf(e.Version); !got.IsZero() {
+		t.Errorf("no Added and no Seen = %v, want zero", got)
+	}
+}
+
+func fullUpdate(at time.Time) *Update {
+	inv := &Inventory{Files: []FileRec{{Path: "SKILL.md", Size: 5, SHA256: "ab"}}, Scripts: []string{}, Extra: []string{}, Lines: 1}
+	return &Update{
+		Candidate: strings.Repeat("c", 40), CandidateTag: "v2",
+		FirstSeen: at, SourceChanged: true, CheckedAt: at,
+		LastReached: at.Add(time.Hour),
+		Ready:       &Version{Commit: strings.Repeat("c", 40), Tag: "v2", Seen: at, Since: at.Add(2 * time.Hour), Inventory: inv},
+		Review:      true, Blocked: "no_inventory", WentBackFrom: strings.Repeat("d", 40),
+		ReadyHead: strings.Repeat("f", 40),
+		GoneSince: at.Add(3 * time.Hour),
+		Sightings: []Sighting{
+			{Commit: strings.Repeat("c", 40), Tag: "v2", FirstSeen: at},
+			{Commit: strings.Repeat("e", 40), FirstSeen: at.Add(time.Minute)},
+		},
+	}
+}
+
+func TestEntryUpdateRoundTrip(t *testing.T) {
+	at := time.Date(2026, 12, 10, 9, 30, 0, 0, time.UTC)
+	e := validSkill()
+	e.Added = &Added{At: at, By: "web"}
+	e.Version.Seen = at
+	e.Version.Since = at.Add(time.Minute)
+	e.Previous = &Version{Commit: strings.Repeat("b", 40), Seen: at.Add(-time.Hour)}
+	e.Update = fullUpdate(at)
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Entry
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, e) {
+		t.Fatalf("round trip changed the entry:\n got %+v\nwant %+v", got, e)
+	}
+	for _, f := range []string{`"seen"`, `"since"`, `"last_reached"`, `"ready"`, `"review"`, `"blocked"`, `"went_back_from"`, `"sightings"`, `"first_seen"`, `"ready_head"`, `"gone_since"`} {
+		if !strings.Contains(string(b), f) {
+			t.Errorf("the row lacks %s: %s", f, b)
+		}
+	}
+
+	// Zero fields are omitted.
+	z := validSkill()
+	z.Update = &Update{Candidate: strings.Repeat("c", 40)}
+	zb, err := json.Marshal(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"seen", "since", "last_reached", "ready", "review", "blocked", "went_back_from", "sightings", "ready_head"} {
+		if strings.Contains(string(zb), `"`+f+`"`) {
+			t.Errorf("a zero %s is written: %s", f, zb)
+		}
 	}
 }

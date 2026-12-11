@@ -714,7 +714,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}
 		return bundleProv.ImageServers()
 	})
-	var stopLibrarySweep func()
+	var stopLibrarySweep, stopLibraryUpdates func()
 	if libErr != nil {
 		// A store that cannot open leaves the Library off: no routes, and a
 		// spawn gets no Library content (only the start note's second sentence).
@@ -723,6 +723,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	} else {
 		libraryBootSweep(libStore, libSvc, dataDir, log.Printf)
 		stopLibrarySweep = startLibrarySweep(libSvc, librarySweepEvery)
+		// The daily look at each skill's source: it keeps the update bookkeeping
+		// and stores candidates that waited; it never switches a version.
+		stopLibraryUpdates = startLibraryUpdates(cfg, libStore, libSvc.Fetcher(), log.Printf)
 	}
 
 	// Config bundle: what a boxed agent is allowed to see of the user's config.
@@ -1202,6 +1205,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The Library routes exist only with a store; nil leaves them unregistered.
 	if libStore != nil {
 		srv.Library = libraryService{st: libStore, svc: libSvc}
+		libUpdates := newLibraryUpdates(cfg, libStore, libSvc)
+		srv.LibraryUpdates = libUpdates
+		api.LibraryUpdates = libUpdates.Health
 		if bundleProv != nil {
 			srv.LibraryHost = bundleProv.HostCounts
 		}
@@ -1418,6 +1424,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		StopLibrary:     stopLibrarySweep,
 		StopEgress:      stopEgress,
 		StopBroker:      stopBroker,
+
+		StopLibraryUpdates: stopLibraryUpdates,
 		ShutdownHTTP: func(ctx context.Context) error {
 			// The reader closes after the drain, so no request reads a closed handle.
 			err := httpSrv.Shutdown(ctx)

@@ -82,6 +82,11 @@ type Version struct {
 	Commit    string     `json:"commit,omitempty"`
 	Tag       string     `json:"tag,omitempty"`
 	Inventory *Inventory `json:"inventory,omitempty"`
+	// Seen is when this CuliBox first saw this commit (slice 1c); Since is
+	// when it became the current version. A 1a row has neither: SeenOf reads
+	// the add time instead.
+	Seen  time.Time `json:"seen,omitzero"`
+	Since time.Time `json:"since,omitzero"`
 }
 
 // Inventory lists a skill's files, sorted by path, so two versions compare
@@ -132,13 +137,58 @@ type Added struct {
 	By string    `json:"by"`
 }
 
-// Update is the update bookkeeping of slice 1c (unused in 1a).
+// Update is the update bookkeeping of slice 1c. Every field is optional: a
+// slice 1a row has none, and no Update means "never checked".
 type Update struct {
 	Candidate     string    `json:"candidate,omitempty"`
 	CandidateTag  string    `json:"candidate_tag,omitempty"`
 	FirstSeen     time.Time `json:"first_seen,omitzero"`
 	SourceChanged bool      `json:"source_changed,omitempty"`
 	CheckedAt     time.Time `json:"checked_at,omitzero"`
+	// Slice 1c. Candidate, CandidateTag and FirstSeen above mean "the version
+	// chosen to offer": the newest sighting whose wait is over.
+	LastReached  time.Time  `json:"last_reached,omitzero"` // the last check that got an answer
+	Ready        *Version   `json:"ready,omitempty"`       // the fetched, stored and inventoried candidate
+	Review       bool       `json:"review,omitempty"`      // the ready candidate gains power
+	Blocked      string     `json:"blocked,omitempty"`     // why a candidate that waited cannot be used
+	WentBackFrom string     `json:"went_back_from,omitempty"`
+	Sightings    []Sighting `json:"sightings,omitempty"`
+	// ReadyHead is, for a branch follower, the branch head at which Ready was
+	// proven (offered head in its history, pinned commit in the offered
+	// head's). A later check that lists another head withdraws Ready, so the
+	// proof is made again. "" for a tag follower.
+	ReadyHead string `json:"ready_head,omitempty"`
+	// GoneSince is when a check last found the source answering that the
+	// repository is not there (ReachGone: 401, 403 or 404) with no answer
+	// from it at its address since. One such answer can pass (a rate limit,
+	// a repository private for a while), so it only marks the entry; a
+	// second at a daily check at least a day later marks the source changed.
+	// Any answer at the address clears it. Zero: no such answer pending.
+	GoneSince time.Time `json:"gone_since,omitzero"`
+}
+
+// Sighting is a newer version this CuliBox has seen at the source and still
+// sees there, with its own first-seen time (the wait is counted per version).
+type Sighting struct {
+	Commit    string    `json:"commit"`
+	Tag       string    `json:"tag,omitempty"`
+	FirstSeen time.Time `json:"first_seen"`
+}
+
+// MaxSightings bounds Update.Sightings. A stored list longer than this is
+// damage: the whole Update is dropped and the waits start again.
+const MaxSightings = 16
+
+// SeenOf is when this CuliBox first saw v: v.Seen, else the add time when v is
+// the entry's current commit (a slice 1a row), else zero.
+func (e Entry) SeenOf(v Version) time.Time {
+	if !v.Seen.IsZero() {
+		return v.Seen
+	}
+	if e.Added != nil && v.Commit == e.Version.Commit {
+		return e.Added.At
+	}
+	return time.Time{}
 }
 
 // Validate checks the entry's shape. It does not check uniqueness or reserved

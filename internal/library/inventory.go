@@ -61,6 +61,12 @@ func BuildInventory(dir string) (Inventory, error) {
 		return Inventory{}, err
 	}
 	defer root.Close()
+	return inventoryOf(root)
+}
+
+// inventoryOf is BuildInventory of the folder root is open on.
+func inventoryOf(root *os.Root) (Inventory, error) {
+	var err error
 	inv := Inventory{Files: []FileRec{}, Scripts: []string{}, Extra: []string{}}
 	var skillMD []byte
 	var walk func(rel string) error
@@ -203,7 +209,9 @@ func frontMatterExtra(b []byte) ([]string, error) {
 //   - a UTF-8 BOM before the first line, and spaces or tabs after either "---"
 //     line, are tolerated;
 //   - one trailing "\r" per line is a CRLF line end; any other "\r" in a header
-//     line (the opening and closing lines included) is unreadable;
+//     line (the opening and closing lines included) is unreadable, and so is
+//     NEL, LS or PS (U+0085, U+2028, U+2029) and a "---" in any line but the
+//     closing one;
 //   - the closing "---" must come within headerMaxLines lines;
 //   - every line between is blank, a "#" comment, indented (a nested value or
 //     a continuation), a "- " item, or a plain key (letters, digits, "_", "-",
@@ -212,10 +220,41 @@ func frontMatterExtra(b []byte) ([]string, error) {
 //     key, i.e. an indented or "- " line while no top-level key was seen,
 //     is unreadable, since the whole block would be indented.
 func frontMatter(b []byte) (map[string]string, error) {
+	lines, err := headerLines(b)
+	if err != nil {
+		return nil, err
+	}
 	fields := map[string]string{}
+	for _, l := range lines {
+		if l.key != "" {
+			fields[l.key] = strings.Trim(l.val, " \t")
+		}
+	}
+	return fields, nil
+}
+
+// lineSeparators are NEL, LS and PS: a line break for libyaml-lineage readers
+// (yaml.v3 reads a new key after one), so a header line holding one hides a
+// key from this reader: unreadable.
+const lineSeparators = "\u0085\u2028\u2029"
+
+// headerLine is one line of a SKILL.md header as headerLines classifies it.
+type headerLine struct {
+	text    string // the line, its CRLF "\r" removed
+	key     string // the plain top-level key the line starts, or ""
+	val     string // on a key line: the text after the key's ":" and the space or tab after it
+	comment bool   // a "#" comment line at column 0
+	blank   bool   // empty or only spaces and tabs
+}
+
+// headerLines is the one line classifier of a SKILL.md header, shared by
+// frontMatter and frontMatterBlocks: the lines between the opening and the
+// closing "---", in order (the first is line 1 of the file), with the rules
+// frontMatter describes. No header gives no lines and no error.
+func headerLines(b []byte) ([]headerLine, error) {
 	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 	if !bytes.HasPrefix(b, []byte("---")) {
-		return fields, nil
+		return nil, nil
 	}
 	lines := strings.SplitN(string(b), "\n", headerMaxLines+2)
 	delim := func(l string) bool { return strings.TrimRight(l, " \t") == "---" }
@@ -230,20 +269,31 @@ func frontMatter(b []byte) (map[string]string, error) {
 		if len(b) > 3 && b[3] != '-' {
 			return nil, errHeaderUnreadable // "--- x": a document marker with text
 		}
-		return fields, nil // "----": a rule, not a header
+		return nil, nil // "----": a rule, not a header
 	}
+	out := []headerLine{}
+	keys := false
 	for i := 1; i < len(lines) && i <= headerMaxLines; i++ {
 		l := strings.TrimSuffix(lines[i], "\r")
-		if strings.Contains(l, "\r") {
+		if strings.Contains(l, "\r") || strings.ContainsAny(l, lineSeparators) {
 			return nil, errHeaderUnreadable
 		}
 		if delim(l) {
-			return fields, nil
+			return out, nil
 		}
+		// Claude Code's reader ends the header at the first "---", even
+		// mid-line: one that is not the closing line hides what follows.
+		if strings.Contains(l, "---") {
+			return nil, errHeaderUnreadable
+		}
+		hl := headerLine{text: l}
 		switch {
-		case strings.TrimSpace(l) == "" || strings.HasPrefix(l, "#"):
+		case strings.TrimSpace(l) == "":
+			hl.blank = true
+		case strings.HasPrefix(l, "#"):
+			hl.comment = true
 		case l[0] == ' ' || l[0] == '\t' || l == "-" || strings.HasPrefix(l, "- "):
-			if len(fields) == 0 {
+			if !keys {
 				return nil, errHeaderUnreadable
 			}
 		default:
@@ -251,8 +301,182 @@ func frontMatter(b []byte) (map[string]string, error) {
 			if m == nil {
 				return nil, errHeaderUnreadable
 			}
-			fields[m[1]] = strings.Trim(l[len(m[0]):], " \t")
+			hl.key, hl.val, keys = m[1], l[len(m[0]):], true
 		}
+		out = append(out, hl)
 	}
 	return nil, errHeaderUnreadable
+}
+
+// headerBlock is one top-level key of a SKILL.md header with its whole block.
+type headerBlock struct {
+	key  string
+	text string // the key line and every line of its block, "\n"-joined
+	val  string // text without the key and its ":" (the value, all its lines)
+	idx  []int  // the file line number of each line in text
+}
+
+// frontMatterBlocks is each top-level key of a SKILL.md header with its whole
+// block: the key line and every following indented, "- " or blank line up to
+// the next key or the closing "---" ("#" comment lines at column 0 belong to
+// no block), CRLF line ends read as "\n". It refuses what frontMatter refuses
+// (errHeaderUnreadable), and also a key given twice (YAML readers differ on
+// it) and a quoted value or "[" / "{" collection still open when a column-0
+// line comes (readers that tolerate the short indentation read that line as
+// part of the value, not as the key or comment it looks like).
+func frontMatterBlocks(b []byte) (map[string]string, error) {
+	blocks, err := headerBlocks(b)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(blocks))
+	for _, bl := range blocks {
+		out[bl.key] = bl.text
+	}
+	return out, nil
+}
+
+// headerBlocks is frontMatterBlocks, in header order, with each block's value
+// and line numbers.
+func headerBlocks(b []byte) ([]headerBlock, error) {
+	lines, err := headerLines(b)
+	if err != nil {
+		return nil, err
+	}
+	out := []headerBlock{}
+	seen := map[string]bool{}
+	var fl flowScan
+	for i, l := range lines {
+		n := i + 1
+		indented := l.text != "" && (l.text[0] == ' ' || l.text[0] == '\t')
+		if fl.open() && !l.blank && !indented {
+			return nil, errHeaderUnreadable
+		}
+		switch {
+		case l.key != "":
+			if seen[l.key] {
+				return nil, errHeaderUnreadable
+			}
+			seen[l.key] = true
+			out = append(out, headerBlock{key: l.key, text: l.text, val: l.val, idx: []int{n}})
+			fl.scalar, fl.ind = false, 0
+			fl.node(l.val)
+		case l.comment:
+			fl.scalar = false
+		case len(out) == 0: // a blank line before the first key
+		default:
+			cur := &out[len(out)-1]
+			cur.text += "\n" + l.text
+			cur.val += "\n" + l.text
+			cur.idx = append(cur.idx, n)
+			ind := len(l.text) - len(strings.TrimLeft(l.text, " \t"))
+			switch {
+			case fl.scalar && (l.blank || ind > fl.parent):
+				// The content of a "|" or ">" block scalar: text only.
+			case fl.open():
+				fl.scan(l.text)
+			default:
+				fl.scalar, fl.ind = false, ind
+				fl.node(blockNodeStart(l.text))
+			}
+		}
+	}
+	if fl.open() {
+		return nil, errHeaderUnreadable
+	}
+	return out, nil
+}
+
+// nestedKeyRE is a plain key of a nested mapping at the start of s.
+var nestedKeyRE = regexp.MustCompile("^[^\\s\"'\\[\\]{}#,&*!|>%@`][^#]*?:([ \\t]|$)")
+
+// blockNodeStart is the part of an indented or "- " header line where a node
+// can begin: past the indentation, any "- " markers and a nested "key:".
+func blockNodeStart(l string) string {
+	s := strings.TrimLeft(l, " \t")
+	for strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "-\t") {
+		s = strings.TrimLeft(s[2:], " \t")
+	}
+	if m := nestedKeyRE.FindStringIndex(s); m != nil {
+		s = s[m[1]:]
+	}
+	return s
+}
+
+// flowScan follows a quoted scalar or a "[" / "{" collection of a header
+// value across lines, so headerBlocks knows when one is still open. It is not
+// a YAML reader: it only finds where such a node ends, and errs toward "still
+// open" (the header is then unreadable).
+type flowScan struct {
+	quote  byte // '"' or '\'' inside a quoted scalar
+	depth  int  // open "[" and "{" outside quotes
+	scalar bool // inside a "|" or ">" block scalar ...
+	parent int  // ... begun on a line this far indented: its content is indented more
+	ind    int  // the indentation of the line being read
+}
+
+func (f *flowScan) open() bool { return f.quote != 0 || f.depth > 0 }
+
+// node scans s from a node start: past any "!tag" and "&anchor", a quoted
+// scalar or a collection may begin, or a "|" / ">" block scalar (its more
+// indented lines are not scanned); anything else is a plain scalar or an
+// alias, which a column-0 line always ends.
+func (f *flowScan) node(s string) {
+	s = strings.TrimLeft(s, " \t")
+	for strings.HasPrefix(s, "!") || strings.HasPrefix(s, "&") {
+		_, rest, ok := strings.Cut(strings.ReplaceAll(s, "\t", " "), " ")
+		if !ok {
+			return
+		}
+		s = strings.TrimLeft(rest, " ")
+	}
+	switch {
+	case s == "":
+	case s[0] == '|' || s[0] == '>':
+		f.scalar, f.parent = true, f.ind
+	case strings.IndexByte("\"'[{", s[0]) >= 0:
+		f.scan(s)
+	}
+}
+
+// scan reads s inside an open node, or from the first byte of a new one.
+// When the node closes, a ":" after it makes it a key, and its value is
+// another node.
+func (f *flowScan) scan(s string) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case f.quote == '"':
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				f.quote = 0
+			}
+		case f.quote == '\'':
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+				} else {
+					f.quote = 0
+				}
+			}
+		case c == '"' || c == '\'':
+			f.quote = c
+		case c == '[' || c == '{':
+			f.depth++
+		case c == ']' || c == '}':
+			if f.depth > 0 {
+				f.depth--
+			}
+		case c == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'):
+			return // a comment to the end of the line
+		}
+		if !f.open() {
+			rest := strings.TrimLeft(s[i+1:], " \t")
+			if strings.HasPrefix(rest, ":") && (len(rest) == 1 || rest[1] == ' ' || rest[1] == '\t') {
+				f.node(rest[1:])
+			}
+			return
+		}
+	}
 }

@@ -255,23 +255,24 @@ type Config struct {
 	// because the quick-shell profile is GENERATED, not configured, so no
 	// per-agent setting can reach it — without this, an instance whose every
 	// configured agent is host still had a boxed shell profile.
-	DefaultRuntime    string  `json:"default_runtime,omitempty"`      // box(default)|host
-	RepliesEnabled    bool    `json:"replies_enabled,omitempty"`      // kill-switch for reply + remote Yes/No; absent = off
-	BundleSource      string  `json:"bundle_source,omitempty"`        // "" → auto-detect; "off" → no bundle
-	BoxImage          string  `json:"box_image,omitempty"`            // the image every box runs; DefaultBoxImage when unset
-	ImageCheck        *bool   `json:"image_check,omitempty"`          // nil/true → look up the published image once a day; false → never
-	UpdateCheck       *bool   `json:"update_check,omitempty"`         // nil/true → ask GitHub once a day for a newer release; false → never
-	BoxIdleTTLSeconds int     `json:"box_idle_ttl_seconds,omitempty"` // 0 → 15m
-	BoxPidsLimit      int     `json:"box_pids_limit,omitempty"`       // processes+threads per box; 0 → 512
-	BoxTmpSize        string  `json:"box_tmp_size,omitempty"`         // box /tmp tmpfs size, number + k/m/g; "" → 512m
-	BoxMemory         string  `json:"box_memory,omitempty"`           // box RAM cap (swap capped equal), number + k/m/g, min 1g, or "max"; "" → half of docker's memory, at least min(4g, all of it) (4g if unreadable)
-	BoxCPUs           float64 `json:"box_cpus,omitempty"`             // box CPU cap (--cpus), 0.01-1024, 2 decimals; 0 → no cap
-	DockerBin         string  `json:"docker_bin,omitempty"`           // default "docker", resolved absolute at startup
-	ColimaBin         string  `json:"colima_bin,omitempty"`           // macOS: default "colima"
-	BoxVMCPUs         int     `json:"box_vm_cpus,omitempty"`          // macOS box VM; 0 → all host cores
-	BoxVMMemoryGiB    int     `json:"box_vm_memory_gib,omitempty"`    // macOS box VM; 0 → half the host RAM in whole GiB, at least 4
-	BrokerPort        int     `json:"broker_port,omitempty"`          // macOS: credential broker TCP port on 127.0.0.1; 0 → 9071
-	EgressPort        int     `json:"egress_port,omitempty"`          // egress proxy TCP port; 0 → 9072
+	DefaultRuntime     string  `json:"default_runtime,omitempty"`      // box(default)|host
+	RepliesEnabled     bool    `json:"replies_enabled,omitempty"`      // kill-switch for reply + remote Yes/No; absent = off
+	BundleSource       string  `json:"bundle_source,omitempty"`        // "" → auto-detect; "off" → no bundle
+	BoxImage           string  `json:"box_image,omitempty"`            // the image every box runs; DefaultBoxImage when unset
+	ImageCheck         *bool   `json:"image_check,omitempty"`          // nil/true → look up the published image once a day; false → never
+	UpdateCheck        *bool   `json:"update_check,omitempty"`         // nil/true → ask GitHub once a day for a newer release; false → never
+	LibraryUpdateCheck *bool   `json:"library_update_check,omitempty"` // nil/true → look at each Library skill's source once a day; false → never
+	BoxIdleTTLSeconds  int     `json:"box_idle_ttl_seconds,omitempty"` // 0 → 15m
+	BoxPidsLimit       int     `json:"box_pids_limit,omitempty"`       // processes+threads per box; 0 → 512
+	BoxTmpSize         string  `json:"box_tmp_size,omitempty"`         // box /tmp tmpfs size, number + k/m/g; "" → 512m
+	BoxMemory          string  `json:"box_memory,omitempty"`           // box RAM cap (swap capped equal), number + k/m/g, min 1g, or "max"; "" → half of docker's memory, at least min(4g, all of it) (4g if unreadable)
+	BoxCPUs            float64 `json:"box_cpus,omitempty"`             // box CPU cap (--cpus), 0.01-1024, 2 decimals; 0 → no cap
+	DockerBin          string  `json:"docker_bin,omitempty"`           // default "docker", resolved absolute at startup
+	ColimaBin          string  `json:"colima_bin,omitempty"`           // macOS: default "colima"
+	BoxVMCPUs          int     `json:"box_vm_cpus,omitempty"`          // macOS box VM; 0 → all host cores
+	BoxVMMemoryGiB     int     `json:"box_vm_memory_gib,omitempty"`    // macOS box VM; 0 → half the host RAM in whole GiB, at least 4
+	BrokerPort         int     `json:"broker_port,omitempty"`          // macOS: credential broker TCP port on 127.0.0.1; 0 → 9071
+	EgressPort         int     `json:"egress_port,omitempty"`          // egress proxy TCP port; 0 → 9072
 
 	// AuditEgressRetentionDays is how long egress audit rows are kept; a daemon
 	// job deletes older ones once a day. A pointer, deliberately unlike every
@@ -348,6 +349,12 @@ func (c Config) ImageCheckOn() bool { return c.ImageCheck == nil || *c.ImageChec
 // UpdateCheckOn reports whether the daily lookup for a newer CuliBox release may
 // run: on unless update_check is false.
 func (c Config) UpdateCheckOn() bool { return c.UpdateCheck == nil || *c.UpdateCheck }
+
+// LibraryUpdateCheckOn reports whether the daily look at each Library skill's
+// source may run: on unless library_update_check is false.
+func (c Config) LibraryUpdateCheckOn() bool {
+	return c.LibraryUpdateCheck == nil || *c.LibraryUpdateCheck
+}
 
 // BoxVMSize is the macOS box VM's CPUs and memory in GiB. Unset means all the
 // host's cores and half its RAM in whole GiB, but never less than 4 GiB, so a

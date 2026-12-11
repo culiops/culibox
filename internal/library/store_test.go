@@ -874,3 +874,467 @@ func TestStoreKeptBearerRowKeepsVersion2(t *testing.T) {
 	// (Without the kept row the same add writes version 1:
 	// TestStoreFormatVersionFollowsBearer.)
 }
+
+func TestCloneDeepCopiesReady(t *testing.T) {
+	at := fixedNow
+	e := skillEntry("x", 'a')
+	e.Update = fullUpdate(at)
+	c := e.clone()
+	c.Update.Ready.Tag = "changed"
+	c.Update.Ready.Inventory.Files[0].Path = "changed"
+	c.Update.Ready.Inventory.Scripts = append(c.Update.Ready.Inventory.Scripts, "z")
+	c.Update.Sightings[0].Tag = "changed"
+	c.Update.Sightings = append(c.Update.Sightings, Sighting{Commit: commitOf('f')})
+	if e.Update.Ready.Tag != "v2" || e.Update.Ready.Inventory.Files[0].Path != "SKILL.md" || len(e.Update.Ready.Inventory.Scripts) != 0 {
+		t.Errorf("clone shares Update.Ready with the original: %+v", e.Update.Ready)
+	}
+	if e.Update.Sightings[0].Tag != "v2" || len(e.Update.Sightings) != 2 {
+		t.Errorf("clone shares Update.Sightings with the original: %+v", e.Update.Sightings)
+	}
+	if e.Update == c.Update || e.Update.Ready == c.Update.Ready {
+		t.Error("clone shares the Update pointers")
+	}
+	// A clone of an entry with no Ready or Sightings stays without them.
+	e.Update = &Update{Candidate: commitOf('c')}
+	if c := e.clone(); c.Update.Ready != nil || c.Update.Sightings != nil {
+		t.Errorf("clone invented %+v", c.Update)
+	}
+}
+
+func TestStoreAddSetsSeenAndSince(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(skillEntry("x", 'a'), ts.stage(t, "a"), "web"); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := ts.Get(KindSkill, "x")
+	if !e.Version.Seen.Equal(fixedNow) || !e.Version.Since.Equal(fixedNow) {
+		t.Errorf("Seen %v Since %v, want %v", e.Version.Seen, e.Version.Since, fixedNow)
+	}
+	if !e.SeenOf(e.Version).Equal(fixedNow) {
+		t.Errorf("SeenOf = %v", e.SeenOf(e.Version))
+	}
+	// The fields are in the file, and read back.
+	s2, err := Open(ts.data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, _ := s2.Get(KindSkill, "x")
+	if !g.Version.Seen.Equal(fixedNow) || !g.Version.Since.Equal(fixedNow) {
+		t.Errorf("reopened: Seen %v Since %v", g.Version.Seen, g.Version.Since)
+	}
+	// An MCP entry has no version and gets none.
+	if err := ts.Add(mcpEntry("docs-kb"), "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := ts.Get(KindMCP, "docs-kb")
+	if !m.Version.Seen.IsZero() || !m.Version.Since.IsZero() {
+		t.Errorf("an MCP entry got a version time: %+v", m.Version)
+	}
+}
+
+// openRaw writes body as library.json in a fresh data folder and opens it.
+func openRaw(t *testing.T, body string) (*Store, string) {
+	t.Helper()
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, nil, func() time.Time { return fixedNow })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, data
+}
+
+func rowOf(t *testing.T, e Entry) string {
+	t.Helper()
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestUpdateFieldsUnderBothFormats(t *testing.T) {
+	at := fixedNow
+	e := skillEntry("x", 'a')
+	e.Added = &Added{At: at, By: "web"}
+	e.Version.Seen = at
+	e.Version.Since = at.Add(time.Minute)
+	e.Update = fullUpdate(at)
+	e.Update.Candidate = commitOf('c')
+	e.Update.Ready.Commit = commitOf('c')
+	e.Update.WentBackFrom = commitOf('d')
+	e.Update.Sightings[0].Commit = commitOf('c')
+	e.Update.Sightings[1].Commit = commitOf('e')
+
+	// check loads body, then writes through the store (adding the MCP entry
+	// add, a name body does not hold) and loads again.
+	check := func(t *testing.T, body, add string) {
+		t.Helper()
+		s, data := openRaw(t, body)
+		if s.LoadErr() != nil || len(s.LeftOut()) != 0 {
+			t.Fatalf("LoadErr %v LeftOut %v", s.LoadErr(), s.LeftOut())
+		}
+		got, ok := s.Get(KindSkill, "x")
+		if !ok || !reflect.DeepEqual(got, e) {
+			t.Fatalf("loaded %+v\nwant %+v", got, e)
+		}
+		// A write through the store keeps every field.
+		if err := s.Add(mcpEntry(add), "", "web"); err != nil {
+			t.Fatal(err)
+		}
+		s2, err := Open(data, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, _ := s2.Get(KindSkill, "x")
+		if s2.LoadErr() != nil || !reflect.DeepEqual(again, e) {
+			t.Fatalf("after a write: LoadErr %v\n got %+v\nwant %+v", s2.LoadErr(), again, e)
+		}
+	}
+
+	t.Run("format 1", func(t *testing.T) {
+		check(t, `{"version":1,"entries":[`+rowOf(t, e)+`]}`, "docs-kb")
+	})
+	t.Run("format 2", func(t *testing.T) {
+		if FormatVersion < 2 {
+			t.Skip("needs slice 1b's Task 1 (format 2 and the bearer row); Task 18's merged-tree run must show this passing")
+		}
+		// One bearer MCP row keeps the write at format 2 (R29).
+		bearer := `{"name":"docs-kb","kind":"mcp","origin":"added","source":{"type":"url","url":"https://d.example.com/mcp"},"needs":{"hosts":["d.example.com"],"auth":"bearer","token":"docs-kb-token"}}`
+		check(t, `{"version":2,"entries":[`+rowOf(t, e)+`,`+bearer+`]}`, "other-kb")
+	})
+}
+
+// Update bookkeeping of the wrong JSON type is dropped for that row alone,
+// with the same LeftOut line as damaged values, and the store stays
+// writable; a 1a field of the wrong type still makes the file damaged.
+func TestStoreLoadDropsUpdateOfTheWrongType(t *testing.T) {
+	const reason = "x: update bookkeeping was damaged and starts again"
+	base := func() Entry {
+		e := skillEntry("x", 'a')
+		e.Added = &Added{At: fixedNow, By: "web"}
+		e.Version.Seen = fixedNow
+		e.Previous = &Version{Commit: commitOf('b'), Seen: fixedNow}
+		e.Update = fullUpdate(fixedNow)
+		e.Update.Candidate = commitOf('c')
+		e.Update.Ready.Commit = commitOf('c')
+		e.Update.Sightings[0].Commit = commitOf('c')
+		e.Update.Sightings[1].Commit = commitOf('e')
+		return e
+	}
+	damaged := func(t *testing.T, change func(m map[string]any)) string {
+		t.Helper()
+		var m map[string]any
+		if err := json.Unmarshal([]byte(rowOf(t, base())), &m); err != nil {
+			t.Fatal(err)
+		}
+		change(m)
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	upd := func(m map[string]any) map[string]any { return m["update"].(map[string]any) }
+	for name, change := range map[string]func(m map[string]any){
+		"a date that does not parse":           func(m map[string]any) { upd(m)["first_seen"] = "2026-13-45T00:00:00Z" },
+		"a string where a list is expected":    func(m map[string]any) { upd(m)["sightings"] = "v1.1.0" },
+		"a number where an object is expected": func(m map[string]any) { upd(m)["ready"] = 5 },
+		"the whole update a number":            func(m map[string]any) { m["update"] = 7 },
+		"a list where a string is expected":    func(m map[string]any) { upd(m)["candidate"] = []any{"x"} },
+		"a bad gone_since beside a bad member": func(m map[string]any) { upd(m)["gone_since"] = "soon"; upd(m)["review"] = "yes" },
+		"the update key in another letter case": func(m map[string]any) {
+			m["Update"] = m["update"]
+			delete(m, "update")
+			upd2 := m["Update"].(map[string]any)
+			upd2["review"] = "yes"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, data := openRaw(t, `{"version":1,"entries":[`+damaged(t, change)+`,`+rowOf(t, mcpEntry("docs-kb"))+`]}`)
+			if s.LoadErr() != nil {
+				t.Fatalf("LoadErr = %v, want a writable store", s.LoadErr())
+			}
+			if got := s.LeftOut(); !reflect.DeepEqual(got, []string{reason}) {
+				t.Errorf("LeftOut = %v", got)
+			}
+			want := base()
+			want.Update = nil
+			if got, ok := s.Get(KindSkill, "x"); !ok || !reflect.DeepEqual(got, want) {
+				t.Fatalf("loaded %+v\nwant %+v", got, want)
+			}
+			if _, ok := s.Get(KindMCP, "docs-kb"); !ok {
+				t.Fatal("the other row was not loaded")
+			}
+			if err := s.Add(mcpEntry("other-kb"), "", "web"); err != nil {
+				t.Fatalf("the store is not writable: %v", err)
+			}
+			s2, err := Open(data, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := s2.Get(KindSkill, "x"); s2.LoadErr() != nil || len(s2.LeftOut()) != 0 || !reflect.DeepEqual(got, want) {
+				t.Fatalf("after a write: LoadErr %v LeftOut %v\n got %+v", s2.LoadErr(), s2.LeftOut(), got)
+			}
+		})
+	}
+	// A slice 1a field of the wrong type keeps 1a's answer: the file is
+	// damaged and writes are refused.
+	for name, change := range map[string]func(m map[string]any){
+		"a version that is a number":          func(m map[string]any) { m["version"] = 5 },
+		"a previous version that is a string": func(m map[string]any) { m["previous"] = "x" },
+		"an add date that does not parse":     func(m map[string]any) { m["added"].(map[string]any)["at"] = "yesterday" },
+		"1a damage beside update damage":      func(m map[string]any) { m["version"] = 5; upd(m)["ready"] = 5 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := openRaw(t, `{"version":1,"entries":[`+damaged(t, change)+`]}`)
+			if !errors.Is(s.LoadErr(), ErrCorrupt) {
+				t.Fatalf("LoadErr = %v, want ErrCorrupt", s.LoadErr())
+			}
+		})
+	}
+}
+
+// A seen or since date of the version or the previous version that does not
+// decode is dropped alone (the version then reads as a 1a row's: SeenOf
+// falls back to the add time), with the LeftOut line, and the store stays
+// writable; the rest of the row, update bookkeeping included, loads.
+func TestStoreLoadDropsAVersionDateThatDoesNotDecode(t *testing.T) {
+	const reason = "x: update bookkeeping was damaged and starts again"
+	base := func() Entry {
+		e := skillEntry("x", 'a')
+		e.Added = &Added{At: fixedNow, By: "web"}
+		e.Version.Seen = fixedNow.Add(time.Hour)
+		e.Version.Since = fixedNow.Add(2 * time.Hour)
+		e.Previous = &Version{Commit: commitOf('b'), Seen: fixedNow, Since: fixedNow.Add(time.Minute)}
+		e.Update = &Update{Candidate: commitOf('c'), FirstSeen: fixedNow, CheckedAt: fixedNow, LastReached: fixedNow}
+		return e
+	}
+	for _, c := range []struct {
+		name, member, key string
+		bad               any
+		drop              func(e *Entry)
+	}{
+		{"version seen", "version", "seen", "2026-13-45T00:00:00Z", func(e *Entry) { e.Version.Seen = time.Time{} }},
+		{"version since", "version", "since", "yesterday", func(e *Entry) { e.Version.Since = time.Time{} }},
+		{"previous seen", "previous", "seen", 5, func(e *Entry) { e.Previous.Seen = time.Time{} }},
+		{"previous since", "previous", "since", []any{"x"}, func(e *Entry) { e.Previous.Since = time.Time{} }},
+		{"version seen, key in another letter case", "version", "Seen", "not a date", func(e *Entry) { e.Version.Seen = time.Time{} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var m map[string]any
+			if err := json.Unmarshal([]byte(rowOf(t, base())), &m); err != nil {
+				t.Fatal(err)
+			}
+			v := m[c.member].(map[string]any)
+			delete(v, strings.ToLower(c.key))
+			v[c.key] = c.bad
+			row, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, data := openRaw(t, `{"version":1,"entries":[`+string(row)+`]}`)
+			if s.LoadErr() != nil {
+				t.Fatalf("LoadErr = %v, want a writable store", s.LoadErr())
+			}
+			if got := s.LeftOut(); !reflect.DeepEqual(got, []string{reason}) {
+				t.Errorf("LeftOut = %v", got)
+			}
+			want := base()
+			c.drop(&want)
+			got, _ := s.Get(KindSkill, "x")
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("loaded %+v\nwant %+v", got, want)
+			}
+			if c.member == "version" && c.key != "since" && !got.SeenOf(got.Version).Equal(fixedNow) {
+				t.Errorf("SeenOf(Version) = %v, want the add time", got.SeenOf(got.Version))
+			}
+			if err := s.Add(mcpEntry("docs-kb"), "", "web"); err != nil {
+				t.Fatalf("the store is not writable: %v", err)
+			}
+			s2, err := Open(data, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again, _ := s2.Get(KindSkill, "x"); s2.LoadErr() != nil || len(s2.LeftOut()) != 0 || !reflect.DeepEqual(again, want) {
+				t.Fatalf("after a write: LoadErr %v LeftOut %v\n got %+v", s2.LoadErr(), s2.LeftOut(), again)
+			}
+		})
+	}
+	// A slice 1a member of the version of the wrong type is still damage.
+	var m map[string]any
+	if err := json.Unmarshal([]byte(rowOf(t, base())), &m); err != nil {
+		t.Fatal(err)
+	}
+	m["version"].(map[string]any)["seen"] = "bad"
+	m["version"].(map[string]any)["commit"] = 7
+	row, _ := json.Marshal(m)
+	if s, _ := openRaw(t, `{"version":1,"entries":[`+string(row)+`]}`); !errors.Is(s.LoadErr(), ErrCorrupt) {
+		t.Fatalf("a commit of the wrong type: LoadErr = %v, want ErrCorrupt", s.LoadErr())
+	}
+}
+
+// A gone_since date that does not decode goes alone, with the LeftOut line:
+// the rest of the update bookkeeping loads, and the store stays writable.
+func TestStoreLoadDropsAGoneSinceThatDoesNotDecode(t *testing.T) {
+	const reason = "x: update bookkeeping was damaged and starts again"
+	base := func() Entry {
+		e := skillEntry("x", 'a')
+		e.Added = &Added{At: fixedNow, By: "web"}
+		e.Update = &Update{Candidate: commitOf('c'), FirstSeen: fixedNow, CheckedAt: fixedNow, LastReached: fixedNow,
+			Sightings: []Sighting{{Commit: commitOf('c'), Tag: "v1.1.0", FirstSeen: fixedNow}}, GoneSince: fixedNow}
+		return e
+	}
+	for _, c := range []struct {
+		name, key string
+		bad       any
+	}{
+		{"a date that does not parse", "gone_since", "2026-13-45T00:00:00Z"},
+		{"a number", "gone_since", 5},
+		{"key in another letter case", "Gone_Since", "not a date"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var m map[string]any
+			if err := json.Unmarshal([]byte(rowOf(t, base())), &m); err != nil {
+				t.Fatal(err)
+			}
+			u := m["update"].(map[string]any)
+			delete(u, "gone_since")
+			u[c.key] = c.bad
+			row, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, data := openRaw(t, `{"version":1,"entries":[`+string(row)+`]}`)
+			if s.LoadErr() != nil {
+				t.Fatalf("LoadErr = %v, want a writable store", s.LoadErr())
+			}
+			if got := s.LeftOut(); !reflect.DeepEqual(got, []string{reason}) {
+				t.Errorf("LeftOut = %v", got)
+			}
+			want := base()
+			want.Update.GoneSince = time.Time{}
+			got, _ := s.Get(KindSkill, "x")
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("loaded %+v\nwant %+v", got, want)
+			}
+			if err := s.Add(mcpEntry("docs-kb"), "", "web"); err != nil {
+				t.Fatalf("the store is not writable: %v", err)
+			}
+			s2, err := Open(data, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again, _ := s2.Get(KindSkill, "x"); s2.LoadErr() != nil || len(s2.LeftOut()) != 0 || !reflect.DeepEqual(again, want) {
+				t.Fatalf("after a write: LoadErr %v LeftOut %v\n got %+v", s2.LoadErr(), s2.LeftOut(), again)
+			}
+		})
+	}
+	// A valid one loads as it is.
+	s, _ := openRaw(t, `{"version":1,"entries":[`+rowOf(t, base())+`]}`)
+	if got, _ := s.Get(KindSkill, "x"); s.LoadErr() != nil || len(s.LeftOut()) != 0 || !reflect.DeepEqual(got, base()) {
+		t.Fatalf("a valid gone_since: LoadErr %v LeftOut %v\n got %+v", s.LoadErr(), s.LeftOut(), got)
+	}
+}
+
+func TestStoreLoadSanitisesUpdate(t *testing.T) {
+	const reason = "x: update bookkeeping was damaged and starts again"
+	cases := []struct {
+		name     string
+		damage   func(e *Entry)
+		wantUpd  func(u *Update) bool // nil: Update must be gone
+		wantPrev bool
+		wantSigs int
+	}{
+		{name: "a bad candidate commit", damage: func(e *Entry) { e.Update.Candidate = "nothex" }, wantPrev: true},
+		{name: "a bad went-back commit", damage: func(e *Entry) { e.Update.WentBackFrom = "short" }, wantPrev: true},
+		{name: "a bad ready head", damage: func(e *Entry) { e.Update.ReadyHead = "nothex" }, wantPrev: true},
+		{name: "ready without inventory", damage: func(e *Entry) { e.Update.Ready.Inventory = nil }, wantPrev: true},
+		{name: "ready is not the candidate", damage: func(e *Entry) { e.Update.Ready.Commit = commitOf('9') }, wantPrev: true},
+		{name: "ready with a bad commit", damage: func(e *Entry) { e.Update.Ready.Commit = "bad"; e.Update.Candidate = "bad" }, wantPrev: true},
+		{name: "ready with a valid commit but no candidate", damage: func(e *Entry) { e.Update.Candidate = "" }, wantPrev: true},
+		{name: "more sightings than the bound", damage: func(e *Entry) {
+			e.Update.Sightings = nil
+			for i := 0; i <= MaxSightings; i++ {
+				e.Update.Sightings = append(e.Update.Sightings, Sighting{Commit: commitOf('1'), FirstSeen: fixedNow})
+			}
+		}, wantPrev: true},
+		{name: "a bad previous commit", damage: func(e *Entry) { e.Previous.Commit = "bad" },
+			wantUpd: func(u *Update) bool { return u.Candidate == commitOf('c') && u.Ready != nil }, wantSigs: 2},
+		{name: "a bad sighting", damage: func(e *Entry) { e.Update.Sightings[0].Commit = "bad" },
+			wantUpd: func(u *Update) bool { return u.Candidate == commitOf('c') && u.Ready != nil }, wantPrev: true, wantSigs: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := skillEntry("x", 'a')
+			e.Name = "x"
+			e.Added = &Added{At: fixedNow, By: "web"}
+			e.Version.Seen = fixedNow
+			e.Previous = &Version{Commit: commitOf('b'), Seen: fixedNow}
+			e.Update = fullUpdate(fixedNow)
+			e.Update.Candidate = commitOf('c')
+			e.Update.Ready.Commit = commitOf('c')
+			e.Update.WentBackFrom = commitOf('d')
+			e.Update.Sightings[0].Commit = commitOf('c')
+			e.Update.Sightings[1].Commit = commitOf('e')
+			tc.damage(&e)
+			s, data := openRaw(t, `{"version":1,"entries":[`+rowOf(t, e)+`]}`)
+			if s.LoadErr() != nil {
+				t.Fatalf("LoadErr = %v", s.LoadErr())
+			}
+			if got := s.LeftOut(); !reflect.DeepEqual(got, []string{reason}) {
+				t.Errorf("LeftOut = %v", got)
+			}
+			check := func(s *Store) {
+				t.Helper()
+				g, ok := s.Get(KindSkill, "x")
+				if !ok {
+					t.Fatal("the entry was not loaded")
+				}
+				if g.Version.Commit != commitOf('a') || g.Version.Inventory == nil || !g.Version.Seen.Equal(fixedNow) || g.Added == nil {
+					t.Errorf("the rest of the row changed: %+v", g)
+				}
+				if tc.wantPrev != (g.Previous != nil) {
+					t.Errorf("Previous = %+v, want present %v", g.Previous, tc.wantPrev)
+				}
+				if tc.wantUpd == nil {
+					if g.Update != nil {
+						t.Errorf("Update kept: %+v", g.Update)
+					}
+					return
+				}
+				if g.Update == nil || !tc.wantUpd(g.Update) || len(g.Update.Sightings) != tc.wantSigs {
+					t.Errorf("Update = %+v, want the part that was not damaged (%d sightings)", g.Update, tc.wantSigs)
+				}
+			}
+			check(s)
+			// The next write keeps the rest of the row, and the damage is gone.
+			if err := s.Add(mcpEntry("docs-kb"), "", "web"); err != nil {
+				t.Fatal(err)
+			}
+			s2, err := Open(data, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s2.LoadErr() != nil || len(s2.LeftOut()) != 0 {
+				t.Errorf("after the write: LoadErr %v LeftOut %v", s2.LoadErr(), s2.LeftOut())
+			}
+			check(s2)
+		})
+	}
+
+	// A clean row says nothing.
+	e := skillEntry("x", 'a')
+	e.Added = &Added{At: fixedNow, By: "web"}
+	e.Update = &Update{Candidate: commitOf('c'), FirstSeen: fixedNow}
+	s, _ := openRaw(t, `{"version":1,"entries":[`+rowOf(t, e)+`]}`)
+	if len(s.LeftOut()) != 0 {
+		t.Errorf("a clean Update was reported: %v", s.LeftOut())
+	}
+}

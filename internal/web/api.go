@@ -122,6 +122,11 @@ type API struct {
 	vmCache vmStateCache
 	// Health serves GET /api/health and /api/health/disk (#256). nil = 404.
 	Health *health.Service
+	// LibraryUpdates is the Library's numbers for GET /api/health (slice 1c):
+	// whether updates are checked, the skills with an update on offer, those
+	// that need a look (the source changed, or not reached for a week) and the
+	// skills checked. nil (no Library) leaves "library" out.
+	LibraryUpdates func() (on bool, offers, look, entries int)
 	// Handback serves GET /api/handback and POST /api/handback/{id}/reviewed:
 	// what a boxed session handed back that the user has not reviewed (#346).
 	// nil = none wired; the list is then empty.

@@ -1033,3 +1033,23 @@ func TestDescribeRefusedMCPStream(t *testing.T) {
 		t.Fatalf("event %+v", e)
 	}
 }
+
+// TestDescribeLibrarySwitch pins the lines of an update and a go back (Words
+// W39), written as the web layer writes them (libraryUpdateDetail).
+func TestDescribeLibrarySwitch(t *testing.T) {
+	for _, c := range []struct{ action, detail, want string }{
+		{"updated", "github.com/o/r skills/x @ aaaaaaa (v1.0.0) to bbbbbbb (v1.1.0)",
+			"Updated in the library: skill/x · github.com/o/r skills/x @ aaaaaaa (v1.0.0) to bbbbbbb (v1.1.0)"},
+		{"went_back", "github.com/o/r skills/x @ bbbbbbb (v1.1.0) to aaaaaaa (v1.0.0)",
+			"Went back in the library: skill/x · github.com/o/r skills/x @ bbbbbbb (v1.1.0) to aaaaaaa (v1.0.0)"},
+		{"went_back", "", "Went back in the library: skill/x"},
+	} {
+		ev := describe(rawRow{src: srcCred, a: c.action, b: "library", c: "skill/x", d: "web", e: c.detail})
+		if ev.What != c.want || ev.Kind != KindSettings {
+			t.Errorf("%s: %q kind %q, want %q", c.action, ev.What, ev.Kind, c.want)
+		}
+		if len(ev.Parts) < 2 || !ev.Parts[1].ID || ev.Parts[1].Text != "skill/x" {
+			t.Errorf("%s: parts = %+v", c.action, ev.Parts)
+		}
+	}
+}

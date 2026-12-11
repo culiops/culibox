@@ -87,8 +87,9 @@ type Store struct {
 	audit        AuditFunc
 	now          func() time.Time
 	imageServers func() []string
-	added        []Entry           // sorted by kind, then name
-	kept         []json.RawMessage // rows left out of added, written back untouched
+	logf         func(string, ...any) // SetLogf; nil logs nothing
+	added        []Entry              // sorted by kind, then name
+	kept         []json.RawMessage    // rows left out of added, written back untouched
 	leftOut      []string
 	loadErr      error
 }
@@ -129,6 +130,15 @@ func (s *Store) SetImageServers(f func() []string) {
 	s.imageServers = f
 }
 
+// SetLogf sets where the store logs what it cannot return to its caller: a
+// switch that is done but could not delete the version folders nothing uses
+// any more. The default (nil) logs nothing.
+func (s *Store) SetLogf(f func(string, ...any)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logf = f
+}
+
 // LoadErr is why writes are refused (ErrNewerFile or ErrCorrupt), or nil.
 func (s *Store) LoadErr() error {
 	s.mu.Lock()
@@ -137,7 +147,10 @@ func (s *Store) LoadErr() error {
 }
 
 // LeftOut says, one line each, which rows of library.json this build did not
-// load and why. They stay in the file.
+// load and why. They stay in the file. It also holds one line for each row
+// whose update bookkeeping was damaged (sanitizeUpdate): that row is not left
+// out, it loads without the damaged part, and the damage is gone from the
+// file at the next write.
 func (s *Store) LeftOut() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -175,8 +188,8 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 	seen := map[[2]string]bool{}
 	perKind := map[Kind]int{}
 	for _, raw := range ff.Entries {
-		var e Entry
-		if err := json.Unmarshal(raw, &e); err != nil {
+		e, updateDropped, err := decodeRow(raw)
+		if err != nil {
 			return nil, nil, nil, corrupt(err.Error())
 		}
 		if err := e.Validate(); err != nil {
@@ -200,10 +213,154 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		if perKind[e.Kind]++; perKind[e.Kind] > MaxPerKind {
 			return nil, nil, nil, corrupt("too many " + string(e.Kind) + " entries")
 		}
+		var damaged string
+		if e, damaged = sanitizeUpdate(e); damaged == "" && updateDropped {
+			damaged = updateDamagedLine(e.Name)
+		}
+		if damaged != "" {
+			leftOut = append(leftOut, damaged)
+		}
 		entries = append(entries, e)
 	}
 	sortEntries(entries)
 	return entries, kept, leftOut, nil
+}
+
+// decodeRow decodes one row of library.json. The bookkeeping slice 1c adds
+// never makes the file damaged: an update member that does not decode (a
+// member of the wrong JSON type, a date that does not parse), and a seen or
+// since date of the version or the previous version that does not decode,
+// are dropped (an update member whose only fault is its gone_since date
+// loses that date alone), the row loads without them (a version without
+// seen or since reads as a 1a row's: SeenOf falls back to the add time),
+// and updateDropped says so: the bookkeeping starts again (a wait restarts,
+// which fails closed) and the store stays writable. Any other decode error
+// is the row's, as slice 1a treats it (ErrCorrupt for the file).
+func decodeRow(raw json.RawMessage) (e Entry, updateDropped bool, err error) {
+	if err = json.Unmarshal(raw, &e); err == nil {
+		return e, false, nil
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return Entry{}, false, err
+	}
+	found := false
+	// encoding/json matches a member name to the field in any case.
+	for k, v := range m {
+		switch strings.ToLower(k) {
+		case "update":
+			var u Update
+			if json.Unmarshal(v, &u) == nil {
+				continue
+			}
+			found = true
+			// A gone_since that does not decode goes alone: the pending
+			// "not there" answer is forgotten, the next one marks again.
+			var um map[string]json.RawMessage
+			if json.Unmarshal(v, &um) == nil {
+				for uk, uv := range um {
+					var at time.Time
+					if strings.ToLower(uk) == "gone_since" && json.Unmarshal(uv, &at) != nil {
+						delete(um, uk)
+					}
+				}
+				if b, merr := json.Marshal(um); merr == nil && json.Unmarshal(b, &u) == nil {
+					m[k] = b
+					continue
+				}
+			}
+			delete(m, k)
+		case "version", "previous":
+			var vm map[string]json.RawMessage
+			if json.Unmarshal(v, &vm) != nil {
+				continue // slice 1a's damage
+			}
+			cut := false
+			for vk, vv := range vm {
+				if lk := strings.ToLower(vk); lk == "seen" || lk == "since" {
+					var at time.Time
+					if json.Unmarshal(vv, &at) != nil {
+						delete(vm, vk)
+						cut = true
+					}
+				}
+			}
+			if cut {
+				b, merr := json.Marshal(vm)
+				if merr != nil {
+					return Entry{}, false, err
+				}
+				m[k] = b
+				found = true
+			}
+		}
+	}
+	if !found {
+		return Entry{}, false, err
+	}
+	b, merr := json.Marshal(m)
+	var again Entry
+	if merr != nil || json.Unmarshal(b, &again) != nil {
+		return Entry{}, false, err
+	}
+	return again, true, nil
+}
+
+// updateDamagedLine is the LeftOut line of a row whose update bookkeeping
+// was dropped or repaired at load.
+func updateDamagedLine(name string) string {
+	return name + ": update bookkeeping was damaged and starts again"
+}
+
+// badSighting is a sighting that cannot be read: a commit that is not a full
+// commit id, or, for a tag-line follower, a tag that is not a release name.
+func badSighting(mode string, sg Sighting) bool {
+	return !commitRE.MatchString(sg.Commit) || (mode == followTags && !releaseTagRE.MatchString(sg.Tag))
+}
+
+// sanitizeUpdate drops the update bookkeeping of e that cannot be trusted, so
+// it starts again: a wait restarts, which fails closed. It never makes the
+// store read-only: only damage of the fields slice 1a validates does. The
+// whole Update goes when a commit in it is not a full commit id, when Ready
+// has no inventory or is not the candidate, or when it holds more than
+// MaxSightings sightings, or a ReadyHead that is not a full commit id; a
+// sighting with a bad commit (or, on a tag line, a tag that is not a release
+// name) goes alone; a Previous
+// with a bad commit goes. A GoneSince is kept as it is (a date that does not
+// decode is dropped alone at decode, and Decide starts a mark ahead of the
+// clock again). The second result is the LeftOut line, or "".
+func sanitizeUpdate(e Entry) (Entry, string) {
+	changed := false
+	if e.Previous != nil && !commitRE.MatchString(e.Previous.Commit) {
+		e.Previous = nil
+		changed = true
+	}
+	if u := e.Update; u != nil {
+		bad := (u.Candidate != "" && !commitRE.MatchString(u.Candidate)) ||
+			(u.WentBackFrom != "" && !commitRE.MatchString(u.WentBackFrom)) ||
+			(u.ReadyHead != "" && !commitRE.MatchString(u.ReadyHead)) ||
+			len(u.Sightings) > MaxSightings
+		if r := u.Ready; r != nil {
+			bad = bad || !commitRE.MatchString(r.Commit) || r.Inventory == nil || r.Commit != u.Candidate
+		}
+		if bad {
+			e.Update = nil
+			changed = true
+		} else if mode, _ := FollowsOf(e); slices.ContainsFunc(u.Sightings, func(sg Sighting) bool { return badSighting(mode, sg) }) {
+			// Do not write through the pointer: it came from the decode.
+			c := *u
+			c.Sightings = slices.DeleteFunc(slices.Clone(u.Sightings), func(sg Sighting) bool { return badSighting(mode, sg) })
+			if len(c.Sightings) == 0 {
+				c.Sightings = nil
+			}
+			e.Update = &c
+			changed = true
+		}
+	}
+	if !changed {
+		return e, ""
+	}
+	return e, updateDamagedLine(e.Name)
 }
 
 func sortEntries(es []Entry) {
@@ -342,6 +499,9 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 		}
 	}
 	e.Added = &Added{At: s.now(), By: actor}
+	if e.Source.Type == "git" {
+		e.Version.Seen, e.Version.Since = e.Added.At, e.Added.At
+	}
 	if s.audit != nil {
 		if err := s.audit("created", e, actor); err != nil {
 			return err
@@ -560,15 +720,24 @@ func (s *Store) placeSkill(root *os.Root, e Entry, stagedRel string) (undo func(
 	if err := removeVersions(root, KindSkill, e.Name); err != nil {
 		return nil, err
 	}
-	rel := path.Join(versionsRel(KindSkill, e.Name), e.Version.Commit)
-	if err := root.MkdirAll(rel, 0o700); err != nil {
+	in, err := moveIn(root, path.Join(versionsRel(KindSkill, e.Name), e.Version.Commit), stagedRel, e.Version.Inventory)
+	if err != nil {
+		_ = removeVersions(root, KindSkill, e.Name)
 		return nil, err
 	}
-	if ok, err := realDirs(root, rel); err != nil || !ok {
+	return func() {
+		in()
 		_ = removeVersions(root, KindSkill, e.Name)
-		if err == nil {
-			err = errors.New("library: the version folder vanished")
-		}
+	}, nil
+}
+
+// moveIn makes the version folder rel (versions/<kind>/<name>/<commit>, which
+// must not exist yet), moves the staged folder to rel/files, sets the modes,
+// and writes rel/inventory.json. On an error it puts the staged folder back
+// and removes rel; undo does the same later. It touches no other version
+// folder. Shared by Add (placeSkill) and PlaceVersion.
+func moveIn(root *os.Root, rel, stagedRel string, inv *Inventory) (undo func(), err error) {
+	if err := root.MkdirAll(rel, 0o700); err != nil {
 		return nil, err
 	}
 	moved := false
@@ -576,7 +745,14 @@ func (s *Store) placeSkill(root *os.Root, e Entry, stagedRel string) (undo func(
 		if moved {
 			_ = root.Rename(path.Join(rel, "files"), stagedRel)
 		}
-		_ = removeVersions(root, KindSkill, e.Name)
+		_ = removeVersionDir(root, rel)
+	}
+	if ok, err := realDirs(root, rel); err != nil || !ok {
+		undo()
+		if err == nil {
+			err = errors.New("library: the version folder vanished")
+		}
+		return nil, err
 	}
 	if err := root.Rename(stagedRel, path.Join(rel, "files")); err != nil {
 		undo()
@@ -587,16 +763,30 @@ func (s *Store) placeSkill(root *os.Root, e Entry, stagedRel string) (undo func(
 		undo()
 		return nil, err
 	}
-	b, err := json.Marshal(e.Version.Inventory)
-	if err != nil {
-		undo()
-		return nil, err
-	}
-	if err := writeFile(root, path.Join(rel, "inventory.json"), append(b, '\n')); err != nil {
+	if err := writeInventory(root, rel, inv); err != nil {
 		undo()
 		return nil, err
 	}
 	return undo, nil
+}
+
+// writeInventory writes rel/inventory.json.
+func writeInventory(root *os.Root, rel string, inv *Inventory) error {
+	b, err := json.Marshal(inv)
+	if err != nil {
+		return err
+	}
+	return writeFile(root, path.Join(rel, "inventory.json"), append(b, '\n'))
+}
+
+// removeVersionDir removes one version folder (versions/<kind>/<name>/<commit>)
+// after checking its parents are real folders, so the removal never passes a
+// link.
+func removeVersionDir(root *os.Root, rel string) error {
+	if _, err := realDirs(root, path.Dir(rel)); err != nil {
+		return err
+	}
+	return removeRel(root, rel)
 }
 
 // setModes makes every folder 0700 and every file 0600, or 0700 when it was
@@ -733,6 +923,11 @@ func (e Entry) clone() Entry {
 	}
 	if e.Update != nil {
 		u := *e.Update
+		if u.Ready != nil {
+			r := u.Ready.clone()
+			u.Ready = &r
+		}
+		u.Sightings = slices.Clone(u.Sightings)
 		e.Update = &u
 	}
 	return e
@@ -750,12 +945,12 @@ func (v Version) clone() Version {
 }
 
 // SweepVersions removes version folders no loaded entry references: a
-// versions/<kind>/<name> of no entry, a commit folder that is neither the
-// entry's current nor its previous version, and a link or file where a folder
-// belongs (removed as itself, never followed). It is cleanup after a failed
-// removal and is not audited. It refuses to run when library.json was not
-// loaded, since then nothing says what is live. Kind folders this build does
-// not know are left alone.
+// versions/<kind>/<name> of no entry, a commit folder that is not one of the
+// entry's live versions (liveCommits: current, previous and the stored
+// candidate), and a link or file where a folder belongs (removed as itself,
+// never followed). It is cleanup after a failed removal and is not audited. It
+// refuses to run when library.json was not loaded, since then nothing says
+// what is live. Kind folders this build does not know are left alone.
 func (s *Store) SweepVersions() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -770,23 +965,13 @@ func (s *Store) SweepVersions() error {
 	if ok, err := realDirs(root, "versions"); err != nil || !ok {
 		return err
 	}
-	live := map[[2]string][]string{}
+	live := map[[2]string]Entry{}
 	for _, e := range s.added {
-		commits := []string{e.Version.Commit}
-		if e.Previous != nil {
-			commits = append(commits, e.Previous.Commit)
-		}
-		live[[2]string{string(e.Kind), e.Name}] = commits
+		live[[2]string{string(e.Kind), e.Name}] = e
 	}
 	var errs []error
 	list := func(rel string) []fs.DirEntry {
-		d, err := root.Open(rel)
-		if err != nil {
-			errs = append(errs, err)
-			return nil
-		}
-		defer d.Close()
-		ents, err := d.ReadDir(-1)
+		ents, err := readDir(root, rel)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -808,18 +993,59 @@ func (s *Store) SweepVersions() error {
 			continue
 		}
 		for _, nd := range list(kRel) {
-			nRel := path.Join(kRel, nd.Name())
-			commits, isLive := live[[2]string{kd.Name(), nd.Name()}]
+			e, isLive := live[[2]string{kd.Name(), nd.Name()}]
 			if !isLive || !nd.IsDir() {
-				remove(nRel)
+				remove(path.Join(kRel, nd.Name()))
 				continue
 			}
-			for _, cd := range list(nRel) {
-				if !cd.IsDir() || !slices.Contains(commits, cd.Name()) {
-					remove(path.Join(nRel, cd.Name()))
-				}
+			if err := pruneVersions(root, e); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// liveCommits are the commits of e whose version folders are kept: the
+// current version, the previous one and the stored candidate (Update.Ready).
+// A skill holds at most these three.
+func liveCommits(e Entry) []string {
+	commits := []string{e.Version.Commit}
+	if e.Previous != nil {
+		commits = append(commits, e.Previous.Commit)
+	}
+	if e.Update != nil && e.Update.Ready != nil {
+		commits = append(commits, e.Update.Ready.Commit)
+	}
+	return commits
+}
+
+// pruneVersions removes every child of versions/<kind>/<name> of e that is not
+// the folder of one of its liveCommits: another commit's folder, a file, a
+// link (removed as itself, never followed). A missing name folder is nothing
+// to do; one that is not a real folder is an error.
+func pruneVersions(root *os.Root, e Entry) error {
+	rel := versionsRel(e.Kind, e.Name)
+	if ok, err := realDirs(root, rel); err != nil || !ok {
+		return err
+	}
+	ents, err := readDir(root, rel)
+	live := liveCommits(e)
+	errs := []error{err}
+	for _, c := range ents {
+		if !c.IsDir() || !slices.Contains(live, c.Name()) {
+			errs = append(errs, removeRel(root, path.Join(rel, c.Name())))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// readDir lists the folder rel under root.
+func readDir(root *os.Root, rel string) ([]fs.DirEntry, error) {
+	d, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.ReadDir(-1)
 }
