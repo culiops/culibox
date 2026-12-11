@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"x\"}}")
+[]byte(": comment\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\r\ndata:  \"id\":5,\"result\":{}}\r\n\r\n")
+bool(true)
+uint16(47)

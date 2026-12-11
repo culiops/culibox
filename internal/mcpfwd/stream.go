@@ -5,6 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -76,6 +80,10 @@ var errLineSlow = errors.New("the box did not finish a line in time")
 
 // errGraceOver ends the exchanges still running CloseGrace after the body ended.
 var errGraceOver = errors.New("close grace over")
+
+// errPanicked ends a stream whose exchange panicked and whose answer to it, or
+// its row, panicked too.
+var errPanicked = errors.New("an exchange stopped on an internal error")
 
 // streamReadBuffer is how much of the body is buffered before a line is copied out.
 const streamReadBuffer = 64 << 10
@@ -541,6 +549,13 @@ func (s *stream) exchange(line []byte, held int64, start time.Time) {
 		s.mu.Unlock()
 		s.wg.Done()
 	}()
+	// sent: the line may have gone upstream with the token, so a row is kept.
+	sent := false
+	defer func() {
+		if recover() != nil {
+			s.recovered(line, start, sent)
+		}
+	}()
 	deadline := start.Add(exchangeTimeout)
 	// waited answers a wait that did not end in time: cancelled with the
 	// stream, else the 15 minutes passed.
@@ -576,9 +591,59 @@ func (s *stream) exchange(line []byte, held int64, start time.Time) {
 		}
 		res = refuseLine(s.ctx, line, refused.Outcome, msg, s.emit)
 	} else {
+		sent = true
 		res = exchangeBy(s.ctx, deadline, u, &s.st, line, s.emit)
 	}
 	s.record(res, start)
+}
+
+// recovered ends an exchange that panicked (a bug in CuliBox, on bytes from
+// the box or the server), so the panic does not end culibox serve: the log
+// names the host and the code's place, never the panic's value or a byte of
+// the line or the reply; each request in the line gets the unreadable-reply
+// error (one already answered may hear it twice); the row is written as for
+// a reply CuliBox could not read. The exchange's place and line budget are
+// given back by the defers that run around this, and the stream goes on. If
+// the answer or the row panics too, the stream ends, as when a row fails.
+func (s *stream) recovered(line []byte, start time.Time, sent bool) {
+	log.Printf("mcp: an exchange with %s stopped on an internal error at %s; answered as unreadable", s.host, panicSite())
+	defer func() {
+		if recover() != nil {
+			log.Printf("mcp: the answer to an exchange with %s that stopped on an internal error failed too; the stream ends", s.host)
+			s.end(errPanicked)
+		}
+	}()
+	res := refuseLine(s.ctx, line, OutcomeUpstreamStatus, errorMessage(textUnreadable(s.host)), s.emit)
+	res.Sent = sent
+	s.record(res, start)
+}
+
+// panicSite is where a panic being recovered happened, as up to 6 frames of
+// this module's code (function and line, inner first): no argument and no
+// value, so it can name no payload.
+func panicSite() string {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(4, pcs)])
+	var b strings.Builder
+	n := 0
+	for {
+		f, more := frames.Next()
+		if strings.HasPrefix(f.Function, "github.com/culiops/culibox/") && n < 6 {
+			if n > 0 {
+				b.WriteString(" < ")
+			}
+			b.WriteString(strings.TrimPrefix(f.Function, "github.com/culiops/culibox/internal/"))
+			b.WriteString(":" + strconv.Itoa(f.Line))
+			n++
+		}
+		if !more {
+			break
+		}
+	}
+	if n == 0 {
+		return "an unknown place"
+	}
+	return b.String()
 }
 
 // record writes the exchange's row; a failure ends the stream.

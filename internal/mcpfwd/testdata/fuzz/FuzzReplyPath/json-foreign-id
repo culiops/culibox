@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"a\"}")
+[]byte("{\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}")
+bool(false)
+uint16(0)

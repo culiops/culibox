@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1137,5 +1139,109 @@ func TestRateBurstThenPaced(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if !r.Full() {
 		t.Fatal("a bucket left alone did not fill")
+	}
+}
+
+// panicWriter is the box side of a stream whose next Write panics while armed
+// (once), as a bug on the reply path would.
+type panicWriter struct {
+	*sink
+	armed atomic.Bool
+}
+
+func (p *panicWriter) Write(b []byte) (int, error) {
+	if p.armed.CompareAndSwap(true, false) {
+		panic("injected: " + string(b))
+	}
+	return p.sink.Write(b)
+}
+
+// A panic inside an exchange (on its reply path, after the line went
+// upstream, or in the live check, before) does not end the process: that
+// request gets the unreadable-reply error, the row says whether the line may
+// have been sent, the log names no payload, the exchange's place and line
+// budget are given back, and the stream goes on with the next line.
+func TestStreamExchangePanicRecovered(t *testing.T) {
+	for _, where := range []string{"reply", "live check"} {
+		t.Run(where, func(t *testing.T) {
+			var n atomic.Int64
+			e := newEnv(t, echoHandler(&n))
+			w := &panicWriter{sink: &sink{lineDone: make(chan struct{}, 8)}}
+			var checks atomic.Int64
+			up := func() (Upstream, *Refused) {
+				if checks.Add(1) == 1 && where == "live check" {
+					panic("injected in the live check: " + testToken)
+				}
+				return e.up, nil
+			}
+			w.armed.Store(where == "reply")
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			cfg := testConfig()
+			cfg.Places, cfg.Key = NewPlaces(1, 1), "box"
+			cfg.Lines = NewBudget(maxLine, maxLine)
+			var r recs
+			pr, pw := io.Pipe()
+			done := make(chan error, 1)
+			go func() { done <- Stream(context.Background(), pr, w, w.flush, cfg, up, r.rec) }()
+
+			io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"secret-tool"}}`+"\n")
+			select {
+			case <-w.lineDone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("no answer to the line whose exchange panicked")
+			}
+			// One place in all: the next exchange runs only if the first gave
+			// its place back.
+			io.WriteString(pw, `{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n")
+			pw.Close()
+			if err := <-done; err != nil {
+				t.Fatalf("the stream ended with %v", err)
+			}
+			wantLines(t, w.replies(), errText("1", textUnreadable(testHost)), `{"jsonrpc":"2.0","id":2,"result":{"m":"ping"}}`)
+			rows := r.all()
+			wantSent := where == "reply"
+			if len(rows) != 2 || rows[0].Outcome != OutcomeUpstreamStatus || rows[0].Sent != wantSent || rows[1].Outcome != OutcomeOK {
+				t.Fatalf("rows %+v", rows)
+			}
+			if want := int64(1); where == "live check" && n.Load() != want {
+				t.Fatalf("upstream requests %d, want %d", n.Load(), want)
+			}
+			if h := cfg.Lines.Held(); h != 0 {
+				t.Fatalf("line budget held %d after the stream", h)
+			}
+			if err := cfg.Places.Acquire(context.Background(), "other"); err != nil {
+				t.Fatal(err)
+			}
+			got := logs.String()
+			if !strings.Contains(got, "internal error") || !strings.Contains(got, testHost) || !strings.Contains(got, "mcpfwd.") {
+				t.Fatalf("log %q", got)
+			}
+			for _, payload := range []string{"injected", "secret-tool", "tools/call", testToken, `"m":`} {
+				if strings.Contains(got, payload) {
+					t.Fatalf("the log holds %q: %q", payload, got)
+				}
+			}
+		})
+	}
+}
+
+// When the answer to a panicked exchange panics too, the stream ends (as a
+// failed row ends it) and the process lives on.
+func TestStreamExchangePanicTwiceEndsStream(t *testing.T) {
+	var s sink
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	rec := func(Result) error { panic("injected in the row") }
+	up := func() (Upstream, *Refused) { panic("injected in the live check") }
+	body := `{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n"
+	err := Stream(context.Background(), strings.NewReader(body), &s, s.flush, testConfig(), up, rec)
+	if !errors.Is(err, errPanicked) {
+		t.Fatalf("Stream = %v, want the internal-error end", err)
+	}
+	if strings.Contains(logs.String(), "injected") {
+		t.Fatalf("the log holds the panic value: %q", logs.String())
 	}
 }
