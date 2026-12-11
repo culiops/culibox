@@ -654,6 +654,77 @@ func TestPassUnreachableKeepsOffer(t *testing.T) {
 	env.wantState("a", "offer")
 }
 
+// A stored ready copy that no longer gives its inventory is withdrawn at the
+// next daily check: the row stops offering it, the version keeps its first
+// sighting (the wait is not reset), and the version is fetched again as soon
+// as the source answers.
+func TestPassWithdrawsADamagedReadyCopy(t *testing.T) {
+	env := newPassEnv(t)
+	c := env.offerTag("two", nil)
+	dir, err := env.ts.VersionDir(KindSkill, "a", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := env.entry("a").Update
+	writeOver(t, filepath.Join(dir, "SKILL.md"), skillMD("a", "tampered"), 0o600)
+
+	// Day 15, the source does not answer: the copy is checked anyway.
+	env.probe = func(string, *http.Request) (int, string) { return http.StatusServiceUnavailable, "" }
+	env.day(15)
+	env.pass()
+	st := env.wantState("a", "waiting")
+	if st.To == nil || st.To.Commit != c || !st.OfferAt.Equal(fixedNow.Add(DefaultUpdateWait)) {
+		t.Fatalf("day 15: %+v, want waiting for %s since day 0", st, c)
+	}
+	u := env.entry("a").Update
+	if u.Ready != nil || u.Review || u.ReadyHead != "" {
+		t.Fatalf("the damaged copy is still offered: %+v", u)
+	}
+	if u.Candidate != before.Candidate || u.CandidateTag != before.CandidateTag || !u.FirstSeen.Equal(before.FirstSeen) ||
+		!reflect.DeepEqual(u.Sightings, before.Sightings) {
+		t.Fatalf("the wait was touched:\n got %+v\nwas %+v", u, before)
+	}
+	if _, err := env.ts.VersionDir(KindSkill, "a", c); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the damaged folder: %v, want gone", err)
+	}
+	if env.fetches() != 1 {
+		t.Fatalf("day 15: %d fetches, want none more while the source does not answer", env.fetches())
+	}
+
+	// Day 16, the source answers: fetched again and offered again.
+	env.probe = nil
+	env.day(16)
+	env.pass()
+	st = env.wantState("a", "offer")
+	if st.To.Commit != c || env.fetches() != 2 {
+		t.Fatalf("day 16: %+v after %d fetches, want the offer fetched again", st, env.fetches())
+	}
+	dir, err = env.ts.VersionDir(KindSkill, "a", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, filepath.Join(dir, "SKILL.md")); got != skillMD("a", "two") {
+		t.Fatalf("stored SKILL.md = %q", got)
+	}
+	if !env.entry("a").Update.FirstSeen.Equal(fixedNow) {
+		t.Fatal("the fetch again reset the wait")
+	}
+}
+
+// A ready copy that still matches is left as it is.
+func TestPassKeepsAnIntactReadyCopy(t *testing.T) {
+	env := newPassEnv(t)
+	c := env.offerTag("two", nil)
+	dir, _ := env.ts.VersionDir(KindSkill, "a", c)
+	ino := inode(t, dir)
+	env.day(15)
+	env.pass()
+	env.wantState("a", "offer")
+	if d, err := env.ts.VersionDir(KindSkill, "a", c); err != nil || inode(t, d) != ino || env.fetches() != 1 {
+		t.Fatalf("an intact copy was replaced or fetched again: %v, %d fetches", err, env.fetches())
+	}
+}
+
 func TestPassCandidateVanishesWithdrawsOffer(t *testing.T) {
 	env := newPassEnv(t)
 	c := env.offerTag("two", nil)

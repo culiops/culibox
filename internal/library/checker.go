@@ -94,7 +94,8 @@ type fetchUnit struct {
 // earlier pass of this process skipped) are grouped by
 // repository, mode and followed name; at most passSources groups, oldest
 // check first. Per group: one ProbeSource, one Refs (when the probe reached
-// it), Decide and SetUpdate per entry. Then at most passFetches Version calls
+// it), and per entry the stored ready copy inventoried again
+// (Store.RecheckReadyOf), Decide and SetUpdate. Then at most passFetches Version calls
 // for the candidates that waited. ctx ends the pass (a shutdown); a pass
 // stops starting new work after passTime.
 func (c *Checker) Pass(ctx context.Context) {
@@ -287,6 +288,19 @@ func (c *Checker) checkGroup(ctx context.Context, g *passGroup) (units []*fetchU
 	for _, e := range g.entries {
 		// Checked: a mark of a skipped fetch is spent.
 		delete(c.skipped, entryKey(e))
+		if e.Update != nil && e.Update.Ready != nil {
+			// The stored ready copy must still be what was compared: a copy
+			// that changed is withdrawn (the wait stays), and Decide plans
+			// its fetch again.
+			checked, err := c.Store.RecheckReadyOf(e)
+			if err != nil && !errors.Is(err, ErrChanged) {
+				c.logf("library updates: %s: the stored newer version could not be checked", e.Name)
+			}
+			if checked.Name == "" {
+				continue // changed meanwhile, or not checked: nothing is saved
+			}
+			e = checked
+		}
 		plan := Decide(e, reach, refs, now, c.wait())
 		saved, ok := c.save(e, plan.Update)
 		if !ok || plan.Fetch == nil {

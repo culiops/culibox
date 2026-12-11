@@ -271,6 +271,46 @@ func (s *Store) SetUpdateOf(prev Entry, u *Update) (Entry, error) {
 	return s.setUpdateLocked(i, u)
 }
 
+// RecheckReadyOf inventories the stored copy of prev's ready version again,
+// under the store's lock, and returns the entry as stored afterwards. prev
+// must still be the stored entry (ErrChanged otherwise, as SetUpdateOf). A
+// copy that no longer gives its inventory (copyMatches) is withdrawn: Ready,
+// ReadyHead and Review go, while Candidate, FirstSeen and Sightings stay (the
+// wait is not reset), and its folder is removed (pruneVersions), so the
+// check fetches that version again. An entry with no ready version, or whose
+// copy matches, is returned as it is. As SetUpdateOf, an error deleting the
+// folder comes with the entry as stored.
+func (s *Store) RecheckReadyOf(prev Entry) (Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, err := s.unchangedLocked(prev)
+	if err != nil {
+		return Entry{}, err
+	}
+	e := s.added[i]
+	if e.Update == nil || e.Update.Ready == nil {
+		return e.clone(), nil
+	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return Entry{}, err
+	}
+	r := e.Update.Ready
+	var matchErr error
+	if r.Inventory == nil {
+		matchErr = errors.New("no inventory")
+	} else {
+		matchErr = copyMatches(root, path.Join(versionsRel(e.Kind, e.Name), r.Commit, "files"), *r.Inventory)
+	}
+	root.Close()
+	if matchErr == nil {
+		return e.clone(), nil
+	}
+	u := *e.clone().Update
+	u.Ready, u.ReadyHead, u.Review = nil, "", false
+	return s.setUpdateLocked(i, &u)
+}
+
 // setUpdateLocked is SetUpdate of the entry s.added[i]; it returns the entry
 // as stored. s.mu must be held.
 func (s *Store) setUpdateLocked(i int, u *Update) (Entry, error) {
