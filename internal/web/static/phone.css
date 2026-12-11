@@ -335,4 +335,17 @@
   .plist-grp { padding: 14px 15px 6px; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
   /* The keep-websites question (kit.css .keep-panel) under AWS connections, when the first credential asks it. */
   #pf-keep { margin-top: 12px; }
+  /* The Library block (design 2026-12-10 section 5, mock P1) follows Websites, spaced like it. Its rows are .pf-check (44px); the chip sits inline
+     after the name, the amber problem line under it at the row's full width. */
+  #pf-lib-block { margin-top: 14px; }
+  #pf-lib-block > .flab { display: block; margin-bottom: 6px; }
+  #pf-lib-block .pf-st-group { margin-top: 12px; }
+  #pf-lib-block .pf-st-text { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 2px 0; }
+  #pf-lib-block .lib-need { flex: 1 0 100%; color: var(--warn); }
+  /* app.css's phone `.chip` (the terminal chip bar's: 44px tall, bordered) is not scoped to #term-chips, so it reaches the kit chip too; the
+     kit chip is restored here, scoped to the block, as app.css does for #health .chip. */
+  #pf-lib-block .chip { display: inline-flex; align-items: center; min-height: 0; height: 18px; padding: 0 6px; border: 0; border-radius: var(--r-chip); font-size: 11px; line-height: 18px; }
+  /* Settings > Library (librarypage.js) is a desktop page: the phone has no Library tab (design 2026-12-10 section 5, the phone sees a project's
+     Library block only). */
+  #settings-tabs .t[data-tab="library"] { display: none; }
 }

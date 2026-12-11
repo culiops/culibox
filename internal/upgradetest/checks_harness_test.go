@@ -44,6 +44,29 @@ func AllowRules(rootRel string, rewrite func(string) string) []Rule {
 		{Pattern: p("backups"), Why: "part A's pre-upgrade backup (backupProblems checks it)", AllowNew: true},
 		{Pattern: p("backups/**"), Why: "part A's pre-upgrade backup (backupProblems checks it)", AllowNew: true},
 	}
+	// The Library store (slice 1a): every start makes the folder and its tmp
+	// folder, empty until an entry is added; a boxed spawn makes the runtime
+	// library-sessions folder.
+	newFolder := func(name string) func(a *Entry) error {
+		return func(a *Entry) error {
+			if a.Type != "dir" {
+				return fmt.Errorf("%s is %q, want a folder", name, a.Type)
+			}
+			return nil
+		}
+	}
+	for _, d := range []string{"library", "library/tmp"} {
+		rules = append(rules, Rule{
+			Pattern:  p(d),
+			Why:      "Library store (slice 1a): created at start, empty until an entry is added",
+			AllowNew: true,
+			CheckNew: newFolder(d),
+		})
+	}
+	rules = append(rules,
+		Rule{Pattern: p("library-sessions"), Why: "runtime: per-session Library copies", AllowNew: true, AllowVanish: true},
+		Rule{Pattern: p("library-sessions/**"), Why: "runtime: per-session Library copies", AllowNew: true, AllowVanish: true},
+	)
 	rules = append(rules, withName(onboardingRule(), p("accounts/*/claude/.claude.json")))
 	rules = append(rules, db("audit.db", "SQLite: rows are compared (auditDBRows)")...)
 	rules = append(rules, db("analytics.db", "SQLite: compared through the analytics API")...)

@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -222,8 +223,9 @@ func TestBoxedSpawnHandsBundleFlagsToBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Kill(s.ID)
-	if got := l.last().ExtraArgs; len(got) != 1 || got[0] != "--strict-mcp-config" {
-		t.Fatalf("Build saw ExtraArgs=%q, want the bundle flags", got)
+	// The bundle's flags, then the one start note (only the Library's sentence here).
+	if got := l.last().ExtraArgs; !slices.Equal(got, append([]string{"--strict-mcp-config"}, libNote...)) {
+		t.Fatalf("Build saw ExtraArgs=%q, want the bundle flags and the start note", got)
 	}
 	h, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Runtime: config.RuntimeHost, Cwd: t.TempDir()})
 	if err != nil {

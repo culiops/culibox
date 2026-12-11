@@ -329,7 +329,7 @@ type failConfigGit struct{ *recGit }
 
 func (f failConfigGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
 	if slices.Contains(args, "config") {
-		return nil, errors.New("git -c: exit status 128: bad config line 3")
+		return nil, errors.New("git merge: exit status 128: bad config line 3")
 	}
 	return f.recGit.Run(ctx, dir, env, args...)
 }

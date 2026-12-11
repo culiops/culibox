@@ -86,6 +86,11 @@ func TestWrapRefusesToCreateABoxWithAnotherBoxsBrokerDir(t *testing.T) {
 			}
 			if tc.expect {
 				wantNext(t, err, NextRetry, "") // the planned name moved: a fresh start re-plans it
+				// Expect is set for unbound spawns too (their Library folder), so
+				// the words name no broker.
+				if msg := err.Error(); strings.Contains(msg, "broker") || !strings.Contains(msg, "which this spawn was prepared for") {
+					t.Fatalf("err = %v", err)
+				}
 			}
 			if f.runs() != 0 || f.stops() != 0 {
 				t.Fatalf("a container was created or removed: runs=%d stops=%d", f.runs(), f.stops())

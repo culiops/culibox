@@ -76,15 +76,17 @@ type fakeBoxes struct {
 	keptNews   func(key string) []string // TakeKeptNews's answer, when set
 	keptAsked  []string                  // the keys TakeKeptNews was asked about
 	// liveWithout is LiveWithout's answer: the box runs sessions and was
-	// started without the asked mount.
-	liveWithout bool
+	// started without the asked mount. liveWithoutPaths answers true for
+	// those in-box paths only.
+	liveWithout      bool
+	liveWithoutPaths []string
 }
 
 // LiveWithout is the box layer's LiveMountChecker.
-func (f *fakeBoxes) LiveWithout(string, string) bool {
+func (f *fakeBoxes) LiveWithout(_, boxPath string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.liveWithout
+	return f.liveWithout || slices.Contains(f.liveWithoutPaths, boxPath)
 }
 
 // ConversationsKeyFor is the box layer's: the key under instance "TEST".
@@ -441,6 +443,47 @@ type fakeBundles struct {
 	writeDocs   []string
 	writeErr    error
 	mountErr    error // returned by SessionMCPMount when set
+
+	// dir is the Grant.Dir For answers (the bundle dir HasSkill looks in).
+	dir string
+	// SessionMCPLib: what it was asked, and the sources it composes from as
+	// the real provider does (libUser only for an inheriting account).
+	libCalls       int
+	libIncludeUser bool
+	libReach       bundle.Reach
+	libUser        map[string]any
+	libImage       map[string]any
+	libResolves    map[string]bool
+}
+
+func (f *fakeBundles) SessionMCPLib(_ *bundle.Grant, includeUser bool, drops []bundle.Drop, entries []bundle.EntryServer, lib []bundle.LibServer, reach bundle.Reach) (bundle.SessionMCP, error) {
+	f.libCalls++
+	f.libIncludeUser, f.libReach = includeUser, reach
+	user := map[string]any{}
+	if includeUser {
+		for n, v := range f.libUser {
+			if _, ok := f.libImage[n]; !ok {
+				user[n] = v
+			}
+		}
+	}
+	servers, drops := bundle.ComposeWithLibrary(user, f.libImage, f.libResolves, drops, entries, lib, bundle.EntryLauncher)
+	var left []bundle.Drop
+	if reach != nil {
+		servers, left = bundle.LeaveOut(servers, reach)
+	}
+	doc, err := bundle.MarshalSessionMCP(servers)
+	if err != nil {
+		return bundle.SessionMCP{}, err
+	}
+	key := "deadbeef-i"
+	if includeUser {
+		key = "deadbeef-u"
+	}
+	if len(lib) > 0 {
+		key = ""
+	}
+	return bundle.SessionMCP{Doc: doc, Key: key, Drops: append(drops, left...), LeftOut: len(left)}, nil
 }
 
 func (f *fakeBundles) SessionMCPMount(bindingKey string) (box.Mount, error) {
@@ -493,7 +536,7 @@ func (f *fakeBundles) For(bin string, withImports bool) (bundle.Grant, error) {
 		return bundle.Grant{}, f.err
 	}
 	f.order.add("bundle")
-	return bundle.Grant{Mounts: f.mounts, Flags: f.flags, Hash: "deadbeef", Drops: f.drops, Imports: f.imports}, nil
+	return bundle.Grant{Mounts: f.mounts, Flags: f.flags, Hash: "deadbeef", Drops: f.drops, Imports: f.imports, Dir: f.dir}, nil
 }
 
 // The bundle's flags must reach the agent, and its mounts must reach the box.

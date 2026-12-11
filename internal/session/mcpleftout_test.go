@@ -139,7 +139,7 @@ func TestSpawnLeftOutOutOfScope(t *testing.T) {
 		if b.smcpCalls != 0 {
 			t.Fatal("an unbound session asked for an MCP config")
 		}
-		if got := argvTail(boxes.lastArgv, len(bundleFlags)); !slices.Equal(got, bundleFlags) {
+		if got, want := argvTail(boxes.lastArgv, len(bundleFlags)+len(libNote)), append(slices.Clone(bundleFlags), libNote...); !slices.Equal(got, want) {
 			t.Fatalf("argv tail = %q", got)
 		}
 		if sessionMCPMount(boxes) != nil {

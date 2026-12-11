@@ -1,0 +1,1086 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
+)
+
+// fakeLibrary is a LibraryService that records its calls. With st set, List
+// and Remove go to that real store (so the audit hook runs); everything else
+// answers from the fields.
+type fakeLibrary struct {
+	mu    sync.Mutex
+	calls []string
+	st    *library.Store
+
+	entries []library.Entry
+	loadErr error
+
+	checkRes library.CheckResult
+	checkErr error
+	ctx      context.Context
+
+	addRes   []library.Entry
+	addErr   error
+	addActor string
+	addPick  library.AddPick
+
+	removeErr error
+	// dropOnRemoveErr: Remove takes the entry out of entries and then answers
+	// removeErr (the store's "index written, files not deleted").
+	dropOnRemoveErr bool
+
+	file       []byte
+	fileErr    error
+	filePath   string
+	staged     []byte
+	stagedErr  error
+	stagedPath string
+}
+
+func (f *fakeLibrary) note(s string) {
+	f.mu.Lock()
+	f.calls = append(f.calls, s)
+	f.mu.Unlock()
+}
+
+func (f *fakeLibrary) List() []library.Entry {
+	f.note("list")
+	if f.st != nil {
+		return f.st.List()
+	}
+	return f.entries
+}
+
+func (f *fakeLibrary) LoadErr() error {
+	f.note("loaderr")
+	if f.st != nil {
+		return f.st.LoadErr()
+	}
+	return f.loadErr
+}
+
+func (f *fakeLibrary) Check(ctx context.Context, address string) (library.CheckResult, error) {
+	f.note("check " + address)
+	f.ctx = ctx
+	return f.checkRes, f.checkErr
+}
+
+func (f *fakeLibrary) Add(id string, p library.AddPick, actor string) ([]library.Entry, error) {
+	f.note("add " + id)
+	f.addActor, f.addPick = actor, p
+	return f.addRes, f.addErr
+}
+
+func (f *fakeLibrary) Remove(k library.Kind, name, actor string) error {
+	f.note("remove " + string(k) + "/" + name)
+	if f.st != nil {
+		return f.st.Remove(k, name, actor)
+	}
+	if f.dropOnRemoveErr {
+		f.entries = slices.DeleteFunc(slices.Clone(f.entries), func(e library.Entry) bool { return e.Kind == k && e.Name == name })
+	}
+	return f.removeErr
+}
+
+func (f *fakeLibrary) File(k library.Kind, name, rel string) ([]byte, error) {
+	f.note("file " + string(k) + "/" + name)
+	f.filePath = rel
+	return f.file, f.fileErr
+}
+
+func (f *fakeLibrary) StagedFile(id, rel string) ([]byte, error) {
+	f.note("staged " + id)
+	f.stagedPath = rel
+	return f.staged, f.stagedErr
+}
+
+func (f *fakeLibrary) called() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+// libRig is a Server over a fake library, a real project manager and a
+// recorder both the manager and the store's audit hook write to.
+type libRig struct {
+	s   *Server
+	lib *fakeLibrary
+	pm  *ProfileManager
+	rec *fakeCredRec
+	fs  *fakeStore
+}
+
+// quietLog keeps the server-side log lines of the error paths out of the test
+// output.
+func quietLog(t *testing.T) {
+	t.Helper()
+	log.SetOutput(io.Discard)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+}
+
+func newLibRig(t *testing.T, seeds ...config.AgentConfig) *libRig {
+	t.Helper()
+	quietLog(t)
+	fs := newFakeStore()
+	pm := NewProfileManager(seeds, nil, config.RuntimeBox, nil, fs, func([]config.AgentConfig) {})
+	rec := &fakeCredRec{}
+	pm.SetAudit(rec)
+	lib := &fakeLibrary{}
+	return &libRig{s: &Server{Library: lib, Profiles: pm}, lib: lib, pm: pm, rec: rec, fs: fs}
+}
+
+// withStore backs the fake's List and Remove with a real store whose audit
+// rows go to the rig's recorder, and adds one MCP entry per name.
+func (g *libRig) withStore(t *testing.T, mcp ...string) {
+	t.Helper()
+	st, err := library.Open(t.TempDir(), LibraryAudit(g.rec), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range mcp {
+		e := library.Entry{Name: n, Kind: library.KindMCP, Origin: library.OriginAdded,
+			Source: library.Source{Type: "url", URL: "https://" + n + ".example.com/mcp"}, Needs: library.Needs{Hosts: []string{n + ".example.com"}}}
+		if err := st.Add(e, "", "web"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.lib.st = st
+	g.rec.events = nil
+}
+
+func (g *libRig) project(t *testing.T, name string, picks ...config.LibraryPick) {
+	t.Helper()
+	if _, err := g.pm.Create(config.AgentConfig{Name: name, Bin: "claude", Runtime: config.RuntimeBox, Library: picks}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// call sends one request through the sub-route handler as the page's browser.
+func (g *libRig) call(method, path, body string) *httptest.ResponseRecorder {
+	return do(g.s.handleLibrarySub, storeReq(method, path, body, "http://"+host, credCookie))
+}
+
+func libErr(t *testing.T, w *httptest.ResponseRecorder) (code, msg string) {
+	t.Helper()
+	var e struct{ Error, Code string }
+	if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil {
+		t.Fatalf("%d %q: %v", w.Code, w.Body, err)
+	}
+	return e.Code, e.Error
+}
+
+func TestLibraryAPIBrowserOnly(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.entries = []library.Entry{{Name: "x", Kind: library.KindSkill, Origin: library.OriginAdded}}
+	routes := []struct{ method, path, body string }{
+		{"POST", "/api/library/check", `{"address":"https://example.com/x"}`},
+		{"POST", "/api/library/add", `{"check":"c1","name":"docs-kb"}`},
+		{"DELETE", "/api/library/entries/skill/x", ``},
+		{"GET", "/api/library/check/c1/file?path=a/SKILL.md", ``},
+	}
+	for _, rt := range routes {
+		reqs := map[string]*http.Request{
+			"bearer":         storeReq(rt.method, rt.path, rt.body, "http://"+host, credBearer),
+			"no credential":  storeReq(rt.method, rt.path, rt.body, "http://"+host, credNone),
+			"foreign origin": storeReq(rt.method, rt.path, rt.body, "https://evil.example", credCookie),
+		}
+		if rt.method != "GET" {
+			// A same-origin GET carries no Origin; a write must.
+			reqs["no origin"] = storeReq(rt.method, rt.path, rt.body, "", credCookie)
+		} else {
+			cross := storeReq(rt.method, rt.path, rt.body, "", credCookie)
+			cross.Header.Set("Sec-Fetch-Site", "cross-site")
+			reqs["cross-site fetch"] = cross
+		}
+		for name, r := range reqs {
+			w := do(g.s.handleLibrarySub, r)
+			if w.Code != 403 {
+				t.Errorf("%s %s (%s): %d %s", rt.method, rt.path, name, w.Code, w.Body)
+				continue
+			}
+			if _, msg := libErr(t, w); msg != libBrowserOnlyMsg {
+				t.Errorf("%s %s (%s): message %q", rt.method, rt.path, name, msg)
+			}
+		}
+	}
+	if c := g.lib.called(); len(c) != 0 {
+		t.Fatalf("a refused request reached the service: %v", c)
+	}
+	if len(g.rec.events) != 0 {
+		t.Fatalf("a refused request left audit rows: %+v", g.rec.events)
+	}
+	// The reads are open to any authenticated caller.
+	for _, kind := range []credKind{credCookie, credBearer} {
+		if w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", kind)); w.Code != 200 {
+			t.Errorf("GET /api/library kind %v: %d", kind, w.Code)
+		}
+		if w := do(g.s.handleLibrarySub, storeReq("GET", "/api/library/entries/skill/x/file?path=SKILL.md", "", "", kind)); w.Code != 200 {
+			t.Errorf("entry file kind %v: %d %s", kind, w.Code, w.Body)
+		}
+	}
+}
+
+func TestLibraryAPIMethodsAnswer405WithAllow(t *testing.T) {
+	g := newLibRig(t)
+	for _, c := range []struct{ path, allow string }{
+		{"/api/library", "GET"},
+		{"/api/library/check", "POST"},
+		{"/api/library/add", "POST"},
+		{"/api/library/entries/skill/x", "DELETE"},
+		{"/api/library/entries/skill/x/file", "GET"},
+		{"/api/library/check/c1/file", "GET"},
+	} {
+		for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+			if m == c.allow {
+				continue
+			}
+			h := g.s.handleLibrarySub
+			if c.path == "/api/library" {
+				h = g.s.handleLibrary
+			}
+			w := do(h, storeReq(m, c.path, "{}", "http://"+host, credCookie))
+			if w.Code != 405 || w.Header().Get("Allow") != c.allow {
+				t.Errorf("%s %s: %d Allow %q, want 405 %q", m, c.path, w.Code, w.Header().Get("Allow"), c.allow)
+			}
+		}
+	}
+	if c := g.lib.called(); len(c) != 0 {
+		t.Fatalf("a wrong method reached the service: %v", c)
+	}
+	for _, path := range []string{"/api/library/", "/api/library/nope", "/api/library/entries/plugin/x", "/api/library/entries/skill/Bad_Name",
+		"/api/library/entries/skill", "/api/library/entries/skill/x/other", "/api/library/check//file", "/api/library/check/c1/other"} {
+		if w := g.call("GET", path, ""); w.Code != 404 {
+			t.Errorf("GET %s: %d, want 404", path, w.Code)
+		}
+	}
+}
+
+func TestLibraryAPIList(t *testing.T) {
+	g := newLibRig(t,
+		config.AgentConfig{Name: "from-config", Bin: "claude", Runtime: config.RuntimeBox,
+			Library: []config.LibraryPick{{Kind: "mcp", Name: "grafana"}}})
+	g.project(t, "zeta", config.LibraryPick{Kind: "mcp", Name: "grafana"}, config.LibraryPick{Kind: "skill", Name: "pre-flight"})
+	g.project(t, "alpha", config.LibraryPick{Kind: "mcp", Name: "grafana", Token: "g1"})
+	g.lib.entries = []library.Entry{
+		{Name: "grafana", Kind: library.KindMCP, Origin: library.OriginShipped, Description: "Grafana",
+			Source: library.Source{Type: "image"}, Version: library.Version{Label: "2.3.0"}, EveryBox: true,
+			Needs: library.Needs{Provider: "grafana", ProviderLabel: "Grafana"}},
+		{Name: "docs-kb", Kind: library.KindMCP, Origin: library.OriginAdded,
+			Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp"}, Needs: library.Needs{Hosts: []string{"docs.example.com"}}},
+		{Name: "pre-flight", Kind: library.KindSkill, Origin: library.OriginAdded,
+			Source:  library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "skills/pre-flight", Follows: &library.Follows{Kind: "tag", Name: "v1"}},
+			Version: library.Version{Commit: strings.Repeat("a", 40), Tag: "v1", Inventory: &library.Inventory{Scripts: []string{"a.sh", "b.sh"}, Extra: []string{"allowed-tools"}}}},
+	}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if _, has := decodeAny(t, w)["host"]; has {
+		t.Fatalf("host present with no LibraryHost: %s", w.Body)
+	}
+	// An added MCP entry has no stored version; the contract still says "version":{}.
+	if !strings.Contains(w.Body.String(), `"name":"docs-kb","kind":"mcp","origin":"added","source":{"type":"url","url":"https://docs.example.com/mcp","host":"docs.example.com"},"version":{}`) {
+		t.Fatalf("docs-kb row: %s", w.Body)
+	}
+	var got struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Entries) != 3 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	want := []map[string]any{
+		{"name": "grafana", "kind": "mcp", "origin": "shipped", "description": "Grafana", "source": map[string]any{"type": "image"},
+			"version": map[string]any{"label": "2.3.0"}, "provider": "grafana", "provider_label": "Grafana", "every_box": true,
+			"scripts": float64(0), "extra": []any{}, "on_in": []any{"alpha", "from-config", "zeta"}},
+		{"name": "docs-kb", "kind": "mcp", "origin": "added", "source": map[string]any{"type": "url", "url": "https://docs.example.com/mcp", "host": "docs.example.com"},
+			"version": map[string]any{}, "scripts": float64(0), "extra": []any{}, "on_in": []any{}},
+		{"name": "pre-flight", "kind": "skill", "origin": "added",
+			"source":  map[string]any{"type": "git", "repo": "https://github.com/o/r", "path": "skills/pre-flight", "follows": map[string]any{"kind": "tag", "name": "v1"}},
+			"version": map[string]any{"commit": strings.Repeat("a", 40), "tag": "v1"}, "scripts": float64(2), "extra": []any{"allowed-tools"}, "on_in": []any{"zeta"}},
+	}
+	for i := range want {
+		if !reflect.DeepEqual(got.Entries[i], want[i]) {
+			t.Errorf("entry %d:\n got %v\nwant %v", i, got.Entries[i], want[i])
+		}
+	}
+
+	g.s.LibraryHost = func() (int, int, bool) { return 18, 3, true }
+	if h, _ := decodeAny(t, do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credCookie)))["host"].(map[string]any); h["skills"] != float64(18) || h["mcp"] != float64(3) {
+		t.Fatalf("host = %v", h)
+	}
+	g.s.LibraryHost = func() (int, int, bool) { return 0, 0, false }
+	if _, has := decodeAny(t, do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credCookie)))["host"]; has {
+		t.Fatal("host present when LibraryHost is not ok")
+	}
+}
+
+func decodeAny(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+		t.Fatalf("%d %q: %v", w.Code, w.Body, err)
+	}
+	return m
+}
+
+func TestLibraryAPICheck(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.checkRes = library.CheckResult{Check: "c1", Kind: library.KindMCP, URL: "https://docs.example.com/mcp", Host: "docs.example.com"}
+	w := g.call("POST", "/api/library/check", `{"address":"https://docs.example.com/mcp"}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"check":"c1"`) || !strings.Contains(w.Body.String(), `"name":""`) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if c := g.lib.called(); !slices.Equal(c, []string{"check https://docs.example.com/mcp"}) {
+		t.Fatalf("calls %v", c)
+	}
+	dl, ok := g.lib.ctx.Deadline()
+	if !ok || time.Until(dl) > libraryCheckTimeout || time.Until(dl) < libraryCheckTimeout-10*time.Second {
+		t.Fatalf("the check ran with deadline %v (ok %v), want about %v from now", dl, ok, libraryCheckTimeout)
+	}
+	// Body: the capped strict decoder.
+	for _, b := range []string{``, `nope`, `{"address":"x","extra":1}`, `{"address":"x"} {}`, `{"address":"` + strings.Repeat("a", 65<<10) + `"}`} {
+		if w := g.call("POST", "/api/library/check", b); w.Code != 400 {
+			t.Errorf("body %.30q: %d", b, w.Code)
+		}
+	}
+}
+
+func TestLibraryAPICheckRefusalCodes(t *testing.T) {
+	g := newLibRig(t)
+	for _, code := range []string{"bad_address", "secret_in_address", "reach", "private_address", "not_found", "private_repo",
+		"needs_sign_in", "too_large", "unsafe_content", "no_skill", "too_many"} {
+		text := "words for " + code
+		g.lib.checkErr = fmt.Errorf("wrapped: %w", &library.Refusal{Code: code, Text: text})
+		w := g.call("POST", "/api/library/check", `{"address":"https://example.com"}`)
+		if gotCode, msg := libErr(t, w); w.Code != 422 || gotCode != code || msg != text {
+			t.Errorf("%s: %d code %q msg %q", code, w.Code, gotCode, msg)
+		}
+	}
+	for _, code := range []string{"name_taken", "name_reserved", "bad_name"} {
+		g.lib.checkErr = &library.Refusal{Code: code, Text: "x"}
+		if w := g.call("POST", "/api/library/check", `{"address":"https://example.com"}`); w.Code != 409 {
+			t.Errorf("%s: %d", code, w.Code)
+		}
+	}
+	// Anything else: one fixed line, never the error's own text.
+	for _, e := range []error{
+		errors.New("open /home/agent/.local/share/culibox/library/staging/x: permission denied"),
+		context.DeadlineExceeded, context.Canceled,
+		library.ErrFetchOff, // a host without git: the same line, the cause only in the log
+	} {
+		g.lib.checkErr = e
+		w := g.call("POST", "/api/library/check", `{"address":"https://example.com"}`)
+		code, msg := libErr(t, w)
+		if w.Code != 500 || code != "failed" || msg != libFailedMsg || strings.Contains(w.Body.String(), "/home") || strings.Contains(w.Body.String(), "deadline") {
+			t.Errorf("%v: %d %s", e, w.Code, w.Body)
+		}
+	}
+}
+
+func TestLibraryAPIAdd(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.addRes = []library.Entry{{Name: "a", Kind: library.KindSkill}, {Name: "b", Kind: library.KindSkill}}
+	w := g.call("POST", "/api/library/add", `{"check":"c1","skills":["a","b"]}`)
+	if w.Code != 201 || strings.TrimSpace(w.Body.String()) != `{"added":[{"kind":"skill","name":"a"},{"kind":"skill","name":"b"}]}` {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if g.lib.addActor != storeActor || !slices.Equal(g.lib.addPick.Skills, []string{"a", "b"}) {
+		t.Fatalf("actor %q pick %+v", g.lib.addActor, g.lib.addPick)
+	}
+	g.lib.addRes = []library.Entry{{Name: "docs-kb", Kind: library.KindMCP}}
+	w = g.call("POST", "/api/library/add", `{"check":"c2","name":"docs-kb"}`)
+	if w.Code != 201 || g.lib.addPick.Name != "docs-kb" || !strings.Contains(w.Body.String(), `{"kind":"mcp","name":"docs-kb"}`) {
+		t.Fatalf("%d %s pick %+v", w.Code, w.Body, g.lib.addPick)
+	}
+	for _, b := range []string{``, `{}`, `{"skills":["a"]}`, `{"check":"c","extra":1}`, `{"check":"c"} {}`} {
+		if w := g.call("POST", "/api/library/add", b); w.Code != 400 {
+			t.Errorf("body %.30q: %d", b, w.Code)
+		}
+	}
+	g.lib.addRes = nil
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{&library.Refusal{Code: "name_taken", Text: "The library already has an entry named a."}, 409, "name_taken"},
+		{&library.Refusal{Code: "name_reserved", Text: "grafana is a name CuliBox uses. Choose another."}, 409, "name_reserved"},
+		{&library.Refusal{Code: "bad_name", Text: library.BadNameText}, 409, "bad_name"},
+		{&library.Refusal{Code: "too_many", Text: "full"}, 422, "too_many"},
+		{&library.Refusal{Code: "no_skill", Text: library.NothingPickedText}, 422, "no_skill"},
+		{library.ErrCheckExpired, 410, "check_expired"},
+		{fmt.Errorf("library: write /home/agent/x: %w", library.ErrNewerFile), 409, "library_newer"},
+		{library.ErrCorrupt, 409, "library_damaged"},
+		{errors.New("audit: database is locked at /home/agent/.local/share/culibox/audit.db"), 500, "failed"},
+	} {
+		g.lib.addErr = c.err
+		w := g.call("POST", "/api/library/add", `{"check":"c1","name":"x"}`)
+		code, msg := libErr(t, w)
+		if w.Code != c.status || code != c.code {
+			t.Errorf("%v: %d %s", c.err, w.Code, w.Body)
+		}
+		var ref *library.Refusal
+		if errors.As(c.err, &ref) && msg != ref.Text {
+			t.Errorf("%v: message %q", c.err, msg)
+		}
+		if strings.Contains(w.Body.String(), "/home") || strings.Contains(w.Body.String(), "database") {
+			t.Errorf("%v: error text in the body: %s", c.err, w.Body)
+		}
+		if _, has := decodeAny(t, w)["added"]; has {
+			t.Errorf("%v: added reported with nothing added: %s", c.err, w.Body)
+		}
+	}
+	// A partly done add: the error's status and code, plus what did go in.
+	g.lib.addRes = []library.Entry{{Name: "a", Kind: library.KindSkill}}
+	g.lib.addErr = &library.Refusal{Code: "name_taken", Text: "The library already has an entry named b."}
+	w = g.call("POST", "/api/library/add", `{"check":"c1","skills":["a","b"]}`)
+	if code, _ := libErr(t, w); w.Code != 409 || code != "name_taken" || !strings.Contains(w.Body.String(), `"added":[{"kind":"skill","name":"a"}]`) {
+		t.Fatalf("partial add: %d %s", w.Code, w.Body)
+	}
+	g.lib.addErr = errors.New("disk full at /var/x")
+	w = g.call("POST", "/api/library/add", `{"check":"c1","skills":["a","b"]}`)
+	if w.Code != 500 || !strings.Contains(w.Body.String(), `"added":[{"kind":"skill","name":"a"}]`) || strings.Contains(w.Body.String(), "/var") {
+		t.Fatalf("partial add, generic error: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestLibraryAPIRemoveTurnsOffInProjects(t *testing.T) {
+	g := newLibRig(t)
+	g.withStore(t, "docs-kb", "other-kb")
+	g.project(t, "b-proj", config.LibraryPick{Kind: "mcp", Name: "other-kb"}, config.LibraryPick{Kind: "mcp", Name: "docs-kb"})
+	g.project(t, "a-proj", config.LibraryPick{Kind: "mcp", Name: "docs-kb"})
+	g.project(t, "c-proj", config.LibraryPick{Kind: "mcp", Name: "other-kb"})
+	g.project(t, "d-proj")
+	g.rec.events = nil
+
+	w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
+	if w.Code != 204 || w.Body.Len() != 0 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if p, _ := g.pm.Get("a-proj"); len(p.Library) != 0 {
+		t.Fatalf("a-proj = %+v", p.Library)
+	}
+	if p, _ := g.pm.Get("b-proj"); !reflect.DeepEqual(p.Library, []config.LibraryPick{{Kind: "mcp", Name: "other-kb"}}) {
+		t.Fatalf("b-proj = %+v", p.Library)
+	}
+	if p, _ := g.pm.Get("c-proj"); len(p.Library) != 1 {
+		t.Fatalf("c-proj lost a pick it did not have to: %+v", p.Library)
+	}
+	if _, ok := g.lib.st.Get(library.KindMCP, "docs-kb"); ok {
+		t.Fatal("the entry is still in the library")
+	}
+	want := []broker.CredEvent{
+		{Action: "updated", Kind: "profile", Name: "a-proj", Actor: "web", Detail: "library"},
+		{Action: "library", Kind: "profile", Name: "a-proj", Actor: "web", Detail: "on: nothing"},
+		{Action: "updated", Kind: "profile", Name: "b-proj", Actor: "web", Detail: "library"},
+		{Action: "library", Kind: "profile", Name: "b-proj", Actor: "web", Detail: "on: mcp/other-kb"},
+		{Action: "deleted", Kind: "library", Name: "mcp/docs-kb", Actor: "web", Detail: "docs-kb.example.com @ live service"},
+	}
+	if !reflect.DeepEqual(g.rec.events, want) {
+		t.Fatalf("audit rows:\n got %+v\nwant %+v", g.rec.events, want)
+	}
+}
+
+// A project saved from config.json with no stored override cannot be changed
+// here: the removal refuses and nothing changes, not even a stored project.
+func TestLibraryAPIRemoveRefusedByConfigProject(t *testing.T) {
+	pick := config.LibraryPick{Kind: "mcp", Name: "docs-kb"}
+	g := newLibRig(t,
+		config.AgentConfig{Name: "cfg-b", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{pick}},
+		config.AgentConfig{Name: "cfg-a", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{pick}},
+		config.AgentConfig{Name: "cfg-overridden", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{pick}})
+	g.withStore(t, "docs-kb")
+	g.project(t, "stored", pick)
+	// An override of a config project that no longer names it does not block.
+	if _, err := g.pm.Create(config.AgentConfig{Name: "x", Bin: "claude", Runtime: config.RuntimeBox}); err != nil {
+		t.Fatal(err)
+	}
+	over, _ := g.pm.Get("cfg-overridden")
+	over.Library = nil
+	if _, err := g.pm.Update(over, profileRev(mustGet(t, g.pm, "cfg-overridden"))); err != nil {
+		t.Fatal(err)
+	}
+	g.rec.events = nil
+
+	w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
+	if w.Code != 409 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var body struct {
+		Error    string   `json:"error"`
+		Code     string   `json:"code"`
+		Projects []string `json:"projects"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Code != "library_in_config" || !slices.Equal(body.Projects, []string{"cfg-a", "cfg-b"}) ||
+		body.Error != "cfg-a, cfg-b are set in config.json and use this. Remove it there first." {
+		t.Fatalf("body = %+v", body)
+	}
+	if p, _ := g.pm.Get("stored"); len(p.Library) != 1 {
+		t.Fatalf("a refused removal changed a project: %+v", p.Library)
+	}
+	if _, ok := g.lib.st.Get(library.KindMCP, "docs-kb"); !ok {
+		t.Fatal("a refused removal removed the entry")
+	}
+	if len(g.rec.events) != 0 {
+		t.Fatalf("a refused removal left audit rows: %+v", g.rec.events)
+	}
+
+	// One project: the sentence of ruling R8, word for word.
+	g2 := newLibRig(t, config.AgentConfig{Name: "infra-prod", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{pick}})
+	g2.withStore(t, "docs-kb")
+	w = g2.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
+	if _, msg := libErr(t, w); w.Code != 409 || msg != "infra-prod is set in config.json and uses this. Remove it there first." {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+// A project that cannot be saved for a reason of its own (its context folder is
+// gone, say) stops the removal and is named; nothing of the failed save's text
+// reaches the body, and the entry stays.
+func TestLibraryAPIRemoveNamesTheProjectItCouldNotSave(t *testing.T) {
+	g := newLibRig(t)
+	g.withStore(t, "docs-kb")
+	pick := config.LibraryPick{Kind: "mcp", Name: "docs-kb"}
+	g.project(t, "a-ok", pick)
+	if _, err := g.pm.Create(config.AgentConfig{Name: "b-bad", Bin: "claude", Runtime: config.RuntimeBox,
+		ContextPaths: []string{"/srv/gone-folder"}, Library: []config.LibraryPick{pick}}); err != nil {
+		t.Fatal(err)
+	}
+	g.project(t, "c-later", pick)
+	g.pm.SetContextCheck(func(path string) error { return fmt.Errorf("stat %s: no such file or directory", path) })
+	g.rec.events = nil
+
+	w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
+	var body struct {
+		Error    string   `json:"error"`
+		Code     string   `json:"code"`
+		Projects []string `json:"projects"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 409 || body.Code != "project_not_saved" || !slices.Equal(body.Projects, []string{"b-bad"}) ||
+		body.Error != "CuliBox could not turn this off in b-bad. Open that project, fix what it shows and save it, then remove this again." {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "gone-folder") || strings.Contains(w.Body.String(), "no such file") {
+		t.Fatalf("the failed save's text is in the body: %s", w.Body)
+	}
+	if _, ok := g.lib.st.Get(library.KindMCP, "docs-kb"); !ok {
+		t.Fatal("the entry was removed although a project still uses it")
+	}
+	if p, _ := g.pm.Get("a-ok"); len(p.Library) != 0 {
+		t.Fatalf("the project before it should be off: %+v", p.Library)
+	}
+	if p, _ := g.pm.Get("c-later"); len(p.Library) != 1 {
+		t.Fatalf("the loop went on past the failure: %+v", p.Library)
+	}
+	if n := len(g.rec.events); n != 2 || g.rec.events[0].Name != "a-ok" || g.rec.events[1].Name != "a-ok" {
+		t.Fatalf("rows: %+v", g.rec.events)
+	}
+	// Once the project can be saved, the removal goes through.
+	g.pm.SetContextCheck(nil)
+	if w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", ""); w.Code != 204 {
+		t.Fatalf("second try: %d %s", w.Code, w.Body)
+	}
+}
+
+// An edit made to a project while TurnOffLibrary saves it is not overwritten:
+// the save is guarded by the revision it read, tried again once from a fresh
+// read, and then refused naming the project.
+func TestTurnOffLibraryKeepsAConcurrentEdit(t *testing.T) {
+	pick := config.LibraryPick{Kind: "skill", Name: "pre-flight"}
+	setup := func(t *testing.T) (*libRig, func(edit func(p *config.AgentConfig))) {
+		g := newLibRig(t)
+		if _, err := g.pm.Create(config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox,
+			ContextPaths: []string{"/x"}, Library: []config.LibraryPick{pick}}); err != nil {
+			t.Fatal(err)
+		}
+		return g, func(edit func(p *config.AgentConfig)) {
+			p := g.fs.m["p"]
+			edit(&p)
+			g.fs.m["p"] = p
+		}
+	}
+
+	t.Run("one edit meanwhile: read again, keep both", func(t *testing.T) {
+		g, edit := setup(t)
+		n := 0
+		g.pm.SetContextCheck(func(string) error { // runs inside the save, before its guard
+			if n++; n == 1 {
+				edit(func(p *config.AgentConfig) { p.Args = []string{"--edited-meanwhile"} })
+			}
+			return nil
+		})
+		if in, err := g.pm.TurnOffLibrary("skill", "pre-flight"); in != nil || err != nil {
+			t.Fatalf("TurnOffLibrary = %v, %v", in, err)
+		}
+		p := mustGet(t, g.pm, "p")
+		if len(p.Library) != 0 || !slices.Equal(p.Args, []string{"--edited-meanwhile"}) {
+			t.Fatalf("lib %+v args %v: the edit was lost or the pick stayed", p.Library, p.Args)
+		}
+		if n != 2 {
+			t.Fatalf("saved %d times, want 2 (one retry)", n)
+		}
+	})
+
+	t.Run("edits keep coming: refused naming the project", func(t *testing.T) {
+		g, edit := setup(t)
+		i := 0
+		g.pm.SetContextCheck(func(string) error {
+			i++
+			edit(func(p *config.AgentConfig) { p.Args = []string{fmt.Sprint("--edit-", i)} })
+			return nil
+		})
+		in, err := g.pm.TurnOffLibrary("skill", "pre-flight")
+		var ch *LibraryProjectChanged
+		var pe *LibraryProjectError
+		if in != nil || !errors.As(err, &ch) || ch.Project != "p" || errors.As(err, &pe) {
+			t.Fatalf("TurnOffLibrary = %v, %v", in, err)
+		}
+		if p := mustGet(t, g.pm, "p"); len(p.Library) != 1 || !slices.Equal(p.Args, []string{"--edit-2"}) {
+			t.Fatalf("the project was written over: %+v", p)
+		}
+		if i != 2 {
+			t.Fatalf("tried %d times, want 2", i)
+		}
+	})
+}
+
+// A project that keeps changing under the removal is not one the user must fix:
+// its own code and words, "try again".
+func TestLibraryAPIRemoveProjectChangedPersistently(t *testing.T) {
+	g := newLibRig(t)
+	g.withStore(t, "docs-kb")
+	pick := config.LibraryPick{Kind: "mcp", Name: "docs-kb"}
+	if _, err := g.pm.Create(config.AgentConfig{Name: "busy", Bin: "claude", Runtime: config.RuntimeBox, ContextPaths: []string{"/x"}, Library: []config.LibraryPick{pick}}); err != nil {
+		t.Fatal(err)
+	}
+	i := 0
+	g.pm.SetContextCheck(func(string) error {
+		i++
+		p := g.fs.m["busy"]
+		p.Args = []string{fmt.Sprint("--edit-", i)}
+		g.fs.m["busy"] = p
+		return nil
+	})
+	w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
+	var body struct {
+		Error    string   `json:"error"`
+		Code     string   `json:"code"`
+		Projects []string `json:"projects"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 409 || body.Code != "project_changed" || !slices.Equal(body.Projects, []string{"busy"}) ||
+		body.Error != "busy changed while CuliBox was turning this off. Try again." {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if _, ok := g.lib.st.Get(library.KindMCP, "docs-kb"); !ok {
+		t.Fatal("the entry was removed")
+	}
+}
+
+// An entry that is not listed is never probed with the mutating Remove: a Add
+// that lands between the list and the probe would lose its entry with no
+// project turned off first. The answer comes from LoadErr, else 404.
+func TestLibraryAPIRemoveOfAnUnlistedEntryNeverCallsRemove(t *testing.T) {
+	quietLog(t)
+	for _, c := range []struct {
+		name    string
+		loadErr error
+		status  int
+		code    string
+	}{
+		{"absent", nil, 404, "not_found"},
+		{"newer", library.ErrNewerFile, 409, "library_newer"},
+		{"damaged", library.ErrCorrupt, 409, "library_damaged"},
+	} {
+		f := &fakeLibrary{loadErr: c.loadErr}
+		s := &Server{Library: f}
+		w := do(s.handleLibrarySub, storeReq("DELETE", "/api/library/entries/skill/ghost", "", "http://"+host, credCookie))
+		if code, _ := libErr(t, w); w.Code != c.status || code != c.code {
+			t.Errorf("%s: %d %s", c.name, w.Code, w.Body)
+		}
+		for _, call := range f.called() {
+			if strings.HasPrefix(call, "remove ") {
+				t.Errorf("%s: called %q for an entry that is not listed", c.name, call)
+			}
+		}
+	}
+}
+
+// A library.json this build cannot read leaves no added entries to find; the
+// removal answers the file's own code, never "not in the library".
+func TestLibraryAPIRemoveWithAnUnreadableLibraryFile(t *testing.T) {
+	quietLog(t)
+	for _, c := range []struct{ name, file, code string }{
+		{"newer", `{"version":99,"entries":[]}`, "library_newer"},
+		{"damaged", `{not json`, "library_damaged"},
+	} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(dir+"/library", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+"/library/"+library.FileName, []byte(c.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := library.Open(dir, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{Library: realLibrary{st, library.NewService(st, library.Fetcher{}, nil, dir, nil)}}
+		w := do(s.handleLibrarySub, storeReq("DELETE", "/api/library/entries/skill/anything", "", "http://"+host, credCookie))
+		if code, _ := libErr(t, w); w.Code != 409 || code != c.code {
+			t.Errorf("%s: %d %s", c.name, w.Code, w.Body)
+		}
+		// A shipped entry is still the shipped answer.
+		w = do(s.handleLibrarySub, storeReq("DELETE", "/api/library/entries/mcp/grafana", "", "http://"+host, credCookie))
+		if code, _ := libErr(t, w); w.Code != 403 || code != "shipped" {
+			t.Errorf("%s shipped: %d %s", c.name, w.Code, w.Body)
+		}
+	}
+}
+
+// A failed audit row stops the removal before the entry goes.
+func TestLibraryAPIRemoveStopsWhenAProjectSaveFails(t *testing.T) {
+	g := newLibRig(t)
+	g.withStore(t, "docs-kb")
+	g.project(t, "a-proj", config.LibraryPick{Kind: "mcp", Name: "docs-kb"})
+	g.rec.err = errors.New("audit store: disk full at /var/lib/x")
+	g.rec.events = nil
+	w := g.call("DELETE", "/api/library/entries/mcp/docs-kb", "")
+	// An audit failure is no fault of the project: the generic line, not "open
+	// that project and fix it".
+	if code, msg := libErr(t, w); w.Code != 500 || code != "failed" || msg != libFailedMsg || strings.Contains(w.Body.String(), "/var") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if _, ok := g.lib.st.Get(library.KindMCP, "docs-kb"); !ok {
+		t.Fatal("the entry was removed after a failed project save")
+	}
+	if p, _ := g.pm.Get("a-proj"); len(p.Library) != 1 {
+		t.Fatalf("a-proj = %+v", p.Library)
+	}
+}
+
+func TestLibraryAPIRemoveShipped(t *testing.T) {
+	g := newLibRig(t)
+	g.withStore(t)
+	g.project(t, "p", config.LibraryPick{Kind: "mcp", Name: "grafana"})
+	g.rec.events = nil
+	w := g.call("DELETE", "/api/library/entries/mcp/grafana", "")
+	if code, msg := libErr(t, w); w.Code != 403 || code != "shipped" || msg != libShippedMsg {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if p, _ := g.pm.Get("p"); len(p.Library) != 1 || len(g.rec.events) != 0 {
+		t.Fatalf("a shipped entry's removal changed a project: %+v, rows %+v", p.Library, g.rec.events)
+	}
+	w = g.call("DELETE", "/api/library/entries/skill/not-there", "")
+	if code, _ := libErr(t, w); w.Code != 404 || code != "not_found" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	// A store that cannot be written answers its own words, not Go's.
+	g.lib.st = nil
+	g.lib.entries = []library.Entry{{Name: "x", Kind: library.KindSkill, Origin: library.OriginAdded}}
+	g.lib.removeErr = fmt.Errorf("%w: x", library.ErrShipped)
+	if w := g.call("DELETE", "/api/library/entries/skill/x", ""); w.Code != 403 {
+		t.Fatalf("ErrShipped from Remove: %d", w.Code)
+	}
+	g.lib.removeErr = errors.New("library: could not write the index: open /home/agent/y: busy")
+	if w := g.call("DELETE", "/api/library/entries/skill/x", ""); w.Code != 500 || strings.Contains(w.Body.String(), "/home") {
+		t.Fatalf("generic error from Remove: %d %s", w.Code, w.Body)
+	}
+	// The index was written (the entry is gone, its row audited) and only the
+	// files could not be deleted: the removal happened, so 204.
+	g.lib.removeErr = errors.New("library: removed skill x but could not delete its files: unlinkat /home/agent/y: busy")
+	g.lib.dropOnRemoveErr = true
+	if w := g.call("DELETE", "/api/library/entries/skill/x", ""); w.Code != 204 || w.Body.Len() != 0 {
+		t.Fatalf("entry gone, files left: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestLibraryAPIFileCaps(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.file = []byte("# Pre-flight\n<script>alert(1)</script>\n")
+	w := do(g.s.handleLibrarySub, storeReq("GET", "/api/library/entries/skill/x/file?path=SKILL.md", "", "", credBearer))
+	if w.Code != 200 || w.Body.String() != string(g.lib.file) || g.lib.filePath != "SKILL.md" {
+		t.Fatalf("%d %q path %q", w.Code, w.Body, g.lib.filePath)
+	}
+	for _, h := range [][2]string{{"Content-Type", "text/plain; charset=utf-8"}, {"X-Content-Type-Options", "nosniff"},
+		{"Content-Security-Policy", "sandbox"}, {"Cache-Control", "no-store"}} {
+		if w.Header().Get(h[0]) != h[1] {
+			t.Fatalf("%s = %q, want %q (headers %v)", h[0], w.Header().Get(h[0]), h[1], w.Header())
+		}
+	}
+	// No query path at all goes to the service as "" (which refuses it).
+	g.lib.fileErr = library.ErrBadPath
+	if w := g.call("GET", "/api/library/entries/skill/x/file", ""); w.Code != 400 || g.lib.filePath != "" {
+		t.Fatalf("%d %s path %q", w.Code, w.Body, g.lib.filePath)
+	}
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+		msg    string
+	}{
+		{library.ErrBadPath, 400, "bad_path", libBadPathMsg},
+		{library.ErrNotFound, 404, "not_found", libNotFoundMsg},
+		{fmt.Errorf("%w: skill x", library.ErrNotFound), 404, "not_found", libNotFoundMsg},
+		{library.ErrFileTooLarge, 413, "file_too_large", "This file is too large to show here."},
+		{errors.New("open /home/agent/library/x: EIO"), 500, "failed", libFailedMsg},
+	} {
+		g.lib.fileErr, g.lib.stagedErr = c.err, c.err
+		for _, path := range []string{"/api/library/entries/skill/x/file?path=a", "/api/library/check/c1/file?path=x/a"} {
+			w := g.call("GET", path, "")
+			code, msg := libErr(t, w)
+			if w.Code != c.status || code != c.code || msg != c.msg {
+				t.Errorf("%v %s: %d %s", c.err, path, w.Code, w.Body)
+			}
+		}
+	}
+	g.lib.stagedErr = library.ErrCheckExpired
+	if w := g.call("GET", "/api/library/check/c1/file?path=x/a", ""); w.Code != 410 {
+		t.Fatalf("expired check: %d", w.Code)
+	}
+	// A same-origin browser GET sends no Origin: the staged file still opens.
+	g.lib.stagedErr, g.lib.staged = nil, []byte("hello")
+	w = do(g.s.handleLibrarySub, storeReq("GET", "/api/library/check/c1/file?path=x/SKILL.md", "", "", credCookie))
+	if w.Code != 200 || w.Body.String() != "hello" || g.lib.stagedPath != "x/SKILL.md" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		w.Header().Get("Content-Security-Policy") != "sandbox" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("%d %q path %q headers %v", w.Code, w.Body, g.lib.stagedPath, w.Header())
+	}
+}
+
+// realLibrary is the store and the service behind one LibraryService (the
+// wiring in cmd/culibox does the same: both have an Add, so they cannot be
+// embedded side by side).
+type realLibrary struct {
+	st  *library.Store
+	svc *library.Service
+}
+
+func (r realLibrary) List() []library.Entry { return r.st.List() }
+func (r realLibrary) LoadErr() error        { return r.st.LoadErr() }
+func (r realLibrary) Check(ctx context.Context, a string) (library.CheckResult, error) {
+	return r.svc.Check(ctx, a)
+}
+func (r realLibrary) Add(id string, p library.AddPick, actor string) ([]library.Entry, error) {
+	return r.svc.Add(id, p, actor)
+}
+func (r realLibrary) Remove(k library.Kind, n, actor string) error { return r.st.Remove(k, n, actor) }
+func (r realLibrary) File(k library.Kind, n, rel string) ([]byte, error) {
+	return r.svc.File(k, n, rel)
+}
+func (r realLibrary) StagedFile(id, rel string) ([]byte, error) { return r.svc.StagedFile(id, rel) }
+
+// Through the real service: the path rules are the service's, and a request
+// that breaks them is a 400 before any entry is looked at.
+func TestLibraryAPIFileRefusesBadPathsThroughTheService(t *testing.T) {
+	quietLog(t)
+	dir := t.TempDir()
+	st, err := library.Open(dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Library: realLibrary{st, library.NewService(st, library.Fetcher{}, nil, dir, nil)}}
+	for _, p := range []string{"../etc/passwd", "/etc/passwd", "a/../../b", "a//b", ".", "a%5Cb", ""} {
+		w := do(s.handleLibrarySub, storeReq("GET", "/api/library/entries/skill/x/file?path="+p, "", "", credCookie))
+		if w.Code != 400 {
+			t.Errorf("entry path %q: %d %s", p, w.Code, w.Body)
+		}
+	}
+}
+
+func TestLibraryNotWiredLeavesNoRoutes(t *testing.T) {
+	s := &Server{AllowedHosts: []string{"example.com"}, API: &API{Sessions: &mockSvc{}}, Terminal: http.NotFoundHandler(),
+		Profiles: NewProfileManager(nil, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})}
+	ck := issueCookie(t, s)
+	r := httptest.NewRequest("GET", "/api/library", nil)
+	r.AddCookie(ck)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != 404 {
+		t.Fatalf("GET /api/library without a Library: %d", w.Code)
+	}
+}
+
+func TestLibraryOnAndTurnOff(t *testing.T) {
+	cfgPick := config.LibraryPick{Kind: "skill", Name: "pre-flight"}
+	g := newLibRig(t,
+		config.AgentConfig{Name: "cfg", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{cfgPick}})
+	g.project(t, "zed", cfgPick, config.LibraryPick{Kind: "mcp", Name: "grafana", Token: "t"})
+	g.project(t, "abe", cfgPick)
+	want := map[string][]string{"skill/pre-flight": {"abe", "cfg", "zed"}, "mcp/grafana": {"zed"}}
+	if got := g.pm.LibraryOn(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("LibraryOn = %v, want %v", got, want)
+	}
+	// The mcp entry is on only in a stored project: turning it off works.
+	if in, err := g.pm.TurnOffLibrary("mcp", "grafana"); in != nil || err != nil {
+		t.Fatalf("TurnOffLibrary = %v, %v", in, err)
+	}
+	if got := g.pm.LibraryOn(); !reflect.DeepEqual(got, map[string][]string{"skill/pre-flight": {"abe", "cfg", "zed"}}) {
+		t.Fatalf("after: %v", got)
+	}
+	// The skill is named by config.json's "cfg": refused, with its name, nothing saved.
+	g.rec.events = nil
+	in, err := g.pm.TurnOffLibrary("skill", "pre-flight")
+	if !errors.Is(err, ErrLibraryInConfig) || !slices.Equal(in, []string{"cfg"}) || len(g.rec.events) != 0 {
+		t.Fatalf("TurnOffLibrary = %v, %v, rows %+v", in, err, g.rec.events)
+	}
+	if in, err := g.pm.TurnOffLibrary("skill", "nobody-has-this"); in != nil || err != nil || len(g.rec.events) != 0 {
+		t.Fatalf("TurnOffLibrary of an unused entry = %v, %v, rows %+v", in, err, g.rec.events)
+	}
+}
+
+// recorderFailingOn fails the row of one action and keeps the others.
+type recorderFailingOn struct {
+	action string
+	events []broker.CredEvent
+}
+
+func (r *recorderFailingOn) RecordCred(e broker.CredEvent) error {
+	if e.Action == r.action {
+		return errors.New("disk full")
+	}
+	r.events = append(r.events, e)
+	return nil
+}
+
+func TestProfileSaveLibraryAuditRow(t *testing.T) {
+	fs := newFakeStore()
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, fs, func([]config.AgentConfig) {})
+	rec := &fakeCredRec{}
+	pm.SetAudit(rec)
+	base := config.AgentConfig{Name: "work", Bin: "claude", Runtime: config.RuntimeBox}
+	save := func(p config.AgentConfig) {
+		t.Helper()
+		cur, _ := pm.Get("work")
+		if _, err := pm.Update(p, profileRev(cur)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pm.Create(base); err != nil {
+		t.Fatal(err)
+	}
+	p := base
+	p.Library = []config.LibraryPick{{Kind: "skill", Name: "b-skill"}, {Kind: "mcp", Name: "grafana", Token: "secret-looking-token-name"}}
+	save(p)
+	save(p) // the list did not change: no library row
+	p.Library = p.Library[:1]
+	save(p)
+	p.Library = nil
+	save(p)
+	want := []broker.CredEvent{
+		{Action: "created", Kind: "profile", Name: "work", Actor: "web"},
+		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "library"},
+		{Action: "library", Kind: "profile", Name: "work", Actor: "web", Detail: "on: mcp/grafana, skill/b-skill"},
+		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "no field changed"},
+		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "library"},
+		{Action: "library", Kind: "profile", Name: "work", Actor: "web", Detail: "on: skill/b-skill"},
+		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "library"},
+		{Action: "library", Kind: "profile", Name: "work", Actor: "web", Detail: "on: nothing"},
+	}
+	if !reflect.DeepEqual(rec.events, want) {
+		t.Fatalf("rows:\n got %+v\nwant %+v", rec.events, want)
+	}
+
+	// A create with a list says so too.
+	if _, err := pm.Create(config.AgentConfig{Name: "new", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{{Kind: "skill", Name: "s"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(rec.events); !reflect.DeepEqual(rec.events[n-2:], []broker.CredEvent{
+		{Action: "created", Kind: "profile", Name: "new", Actor: "web"},
+		{Action: "library", Kind: "profile", Name: "new", Actor: "web", Detail: "on: skill/s"},
+	}) {
+		t.Fatalf("create rows: %+v", rec.events[n-2:])
+	}
+
+	// A long list is bounded like the field list and keeps whole names.
+	long := base
+	for i := range 40 {
+		long.Library = append(long.Library, config.LibraryPick{Kind: "skill", Name: fmt.Sprintf("a-long-skill-name-%02d", i)})
+	}
+	save(long)
+	last := rec.events[len(rec.events)-1]
+	if last.Action != "library" || len(last.Detail) > 200 || !strings.HasPrefix(last.Detail, "on: skill/a-long-skill-name-00, ") || !strings.Contains(last.Detail, ", and ") || !strings.HasSuffix(last.Detail, " more") {
+		t.Fatalf("long detail (%d bytes): %q", len(last.Detail), last.Detail)
+	}
+
+	// A library row that cannot be written stops the save.
+	fr := &recorderFailingOn{action: "library"}
+	pm.SetAudit(fr)
+	cur, _ := pm.Get("work")
+	again := cur
+	again.Library = []config.LibraryPick{{Kind: "skill", Name: "other"}}
+	if _, err := pm.Update(again, profileRev(cur)); err == nil {
+		t.Fatal("a save went through with its library row failing")
+	}
+	if after, _ := pm.Get("work"); !reflect.DeepEqual(after.Library, cur.Library) {
+		t.Fatalf("the project changed: %+v", after.Library)
+	}
+}
+
+func TestLibraryAuditRows(t *testing.T) {
+	rec := &fakeCredRec{}
+	f := LibraryAudit(rec)
+	commit := strings.Repeat("a1b2c3d4", 5)
+	for _, c := range []struct {
+		action string
+		e      library.Entry
+		want   broker.CredEvent
+	}{
+		{"created", library.Entry{Name: "pre-flight", Kind: library.KindSkill, Source: library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "skills/pre-flight"}, Version: library.Version{Commit: commit}},
+			broker.CredEvent{Action: "created", Kind: "library", Name: "skill/pre-flight", Actor: "web", Detail: "github.com/o/r skills/pre-flight @ a1b2c3d"}},
+		{"created", library.Entry{Name: "tagged", Kind: library.KindSkill, Source: library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "t"}, Version: library.Version{Commit: commit, Tag: "v1.2.0"}},
+			broker.CredEvent{Action: "created", Kind: "library", Name: "skill/tagged", Actor: "web", Detail: "github.com/o/r t @ a1b2c3d (v1.2.0)"}},
+		{"created", library.Entry{Name: "docs-kb", Kind: library.KindMCP, Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp?x=1"}},
+			broker.CredEvent{Action: "created", Kind: "library", Name: "mcp/docs-kb", Actor: "web", Detail: "docs.example.com @ live service"}},
+		{"deleted", library.Entry{Name: "docs-kb", Kind: library.KindMCP, Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp"}},
+			broker.CredEvent{Action: "deleted", Kind: "library", Name: "mcp/docs-kb", Actor: "web", Detail: "docs.example.com @ live service"}},
+	} {
+		rec.events = nil
+		if err := f(c.action, c.e, "web"); err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.events) != 1 || rec.events[0] != c.want {
+			t.Errorf("%s %s: %+v, want %+v", c.action, c.e.Name, rec.events, c.want)
+		}
+	}
+	// Too long: the source is cut, the version stays, 200 bytes at most.
+	rec.events = nil
+	long := library.Entry{Name: "x", Kind: library.KindSkill, Source: library.Source{Type: "git", Repo: "https://github.com/o/" + strings.Repeat("r", 150), Path: strings.Repeat("p", 150)},
+		Version: library.Version{Commit: commit, Tag: "v9"}}
+	if err := f("created", long, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if d := rec.events[0].Detail; len(d) != 200 || !strings.HasSuffix(d, " @ a1b2c3d (v9)") {
+		t.Fatalf("detail (%d bytes) %q", len(d), d)
+	}
+	// A recorder that fails fails the hook (the store then stops the change).
+	rec.err = errors.New("disk full")
+	if err := f("created", long, "web"); err == nil {
+		t.Fatal("the hook swallowed the recorder's error")
+	}
+}

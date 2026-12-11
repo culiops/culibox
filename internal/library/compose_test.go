@@ -1,0 +1,372 @@
+package library
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/config"
+)
+
+func mcpPick(name, token string) config.LibraryPick {
+	return config.LibraryPick{Kind: "mcp", Name: name, Token: token}
+}
+
+func tok(name, provider string, env ...string) config.StaticToken {
+	return config.StaticToken{Name: name, Provider: provider, Env: env}
+}
+
+func noVersions(Kind, string, string) (string, error) { return "", errors.New("no") }
+
+func argv(s bundle.LibServer) []string {
+	var out []string
+	switch a := s.Server["args"].(type) {
+	case []string:
+		out = a
+	}
+	return out
+}
+
+func TestResolveCredentialMatch(t *testing.T) {
+	entries := Shipped()
+	picks := []config.LibraryPick{mcpPick("grafana", "")}
+
+	t.Run("no token", func(t *testing.T) {
+		got := Resolve(entries, picks, nil, noVersions, "agentbox-env")
+		if len(got.MCP) != 0 {
+			t.Fatalf("mcp = %+v", got.MCP)
+		}
+		want := []bundle.Drop{{Kind: "mcp", Name: "grafana", Code: bundle.CodeCredential, Provider: "Grafana", Reason: "needs a Grafana token"}}
+		if !reflect.DeepEqual(got.Drops, want) {
+			t.Fatalf("drops = %+v", got.Drops)
+		}
+	})
+	t.Run("an Atlassian token takes an", func(t *testing.T) {
+		got := Resolve(entries, []config.LibraryPick{mcpPick("atlassian", "")}, nil, noVersions, "agentbox-env")
+		if len(got.Drops) != 1 || got.Drops[0].Reason != "needs an Atlassian token" || got.Drops[0].Provider != "Atlassian" {
+			t.Fatalf("drops = %+v", got.Drops)
+		}
+	})
+	t.Run("one token is used", func(t *testing.T) {
+		got := Resolve(entries, picks, []config.StaticToken{tok("graf-prod", "grafana", "GRAFANA_URL")}, noVersions, "agentbox-env")
+		if len(got.Drops) != 0 || len(got.MCP) != 1 {
+			t.Fatalf("got %+v", got)
+		}
+		s := got.MCP[0]
+		if s.Name != "grafana" || s.Probe != "mcp-grafana" {
+			t.Fatalf("server = %+v", s)
+		}
+		if s.Server["type"] != "stdio" || s.Server["command"] != "agentbox-env" {
+			t.Fatalf("server = %v", s.Server)
+		}
+		if want := []string{"graf-prod", "--", "mcp-grafana"}; !reflect.DeepEqual(argv(s), want) {
+			t.Fatalf("args = %v, want %v", argv(s), want)
+		}
+	})
+	t.Run("a token of another provider is ignored", func(t *testing.T) {
+		got := Resolve(entries, picks, []config.StaticToken{tok("sentry-a", "sentry", "SENTRY_AUTH_TOKEN")}, noVersions, "agentbox-env")
+		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeCredential {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}
+
+func TestResolveTokenChoice(t *testing.T) {
+	entries := Shipped()
+	two := []config.StaticToken{tok("s-a", "sentry", "SENTRY_AUTH_TOKEN"), tok("s-b", "sentry", "SENTRY_ACCESS_TOKEN"), tok("g", "grafana")}
+
+	t.Run("no choice", func(t *testing.T) {
+		got := Resolve(entries, []config.LibraryPick{mcpPick("sentry", "")}, two, noVersions, "agentbox-env")
+		want := []bundle.Drop{{Kind: "mcp", Name: "sentry", Code: bundle.CodeTokenChoice, Provider: "Sentry", Reason: "choose which Sentry token it uses"}}
+		if len(got.MCP) != 0 || !reflect.DeepEqual(got.Drops, want) {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("choice names one", func(t *testing.T) {
+		got := Resolve(entries, []config.LibraryPick{mcpPick("sentry", "s-b")}, two, noVersions, "agentbox-env")
+		if len(got.Drops) != 0 || len(got.MCP) != 1 || argv(got.MCP[0])[0] != "s-b" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	chooseAgain := []bundle.Drop{{Kind: "mcp", Name: "sentry", Code: bundle.CodeTokenChoice, Provider: "Sentry", Reason: "choose which Sentry token it uses"}}
+	t.Run("choice names an unbound token while two are bound: choose again", func(t *testing.T) {
+		got := Resolve(entries, []config.LibraryPick{mcpPick("sentry", "gone")}, two, noVersions, "agentbox-env")
+		if len(got.MCP) != 0 || !reflect.DeepEqual(got.Drops, chooseAgain) {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("choice names a token of another provider: choose again", func(t *testing.T) {
+		got := Resolve(entries, []config.LibraryPick{mcpPick("sentry", "g")}, two, noVersions, "agentbox-env")
+		if len(got.MCP) != 0 || !reflect.DeepEqual(got.Drops, chooseAgain) {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("one candidate and a stale choice is not silently used: choose again", func(t *testing.T) {
+		got := Resolve(entries, []config.LibraryPick{mcpPick("sentry", "removed")}, two[:1], noVersions, "agentbox-env")
+		if len(got.MCP) != 0 || !reflect.DeepEqual(got.Drops, chooseAgain) {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("a choice and no candidate at all is a credential drop", func(t *testing.T) {
+		got := Resolve(entries, []config.LibraryPick{mcpPick("sentry", "removed")}, two[2:], noVersions, "agentbox-env")
+		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeCredential || got.Drops[0].Reason != "needs a Sentry token" {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}
+
+// fakeSentry writes a sentry-mcp that prints the value of SENTRY_ACCESS_TOKEN
+// and its arguments, and returns the directory to put on PATH.
+func fakeSentry(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	body := "#!/bin/sh\nprintf 'TOKEN=%s ARGS=%s\\n' \"$SENTRY_ACCESS_TOKEN\" \"$*\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "sentry-mcp"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func runScript(t *testing.T, s bundle.LibServer, env []string, pathDir string) string {
+	t.Helper()
+	a := argv(s)
+	// agentbox-env <token> -- <rest>: the rest is what the launcher execs.
+	if len(a) < 3 || a[1] != "--" {
+		t.Fatalf("args = %v", a)
+	}
+	cmd := exec.Command(a[2], a[3:]...)
+	cmd.Env = append([]string{"PATH=" + pathDir + ":/usr/bin:/bin"}, env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestResolveSentryOldAndNewTokens(t *testing.T) {
+	dir := fakeSentry(t)
+	for _, c := range []struct {
+		name string
+		tok  config.StaticToken
+		env  string
+	}{
+		{"made by today's template (SENTRY_AUTH_TOKEN)", tok("sentry-old", "sentry", "SENTRY_AUTH_TOKEN", "SENTRY_URL"), "SENTRY_AUTH_TOKEN"},
+		{"config.json style (SENTRY_ACCESS_TOKEN)", tok("sentry-new", "sentry", "SENTRY_ACCESS_TOKEN"), "SENTRY_ACCESS_TOKEN"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := Resolve(Shipped(), []config.LibraryPick{mcpPick("sentry", "")}, []config.StaticToken{c.tok}, noVersions, "agentbox-env")
+			if len(got.Drops) != 0 || len(got.MCP) != 1 {
+				t.Fatalf("got %+v", got)
+			}
+			a := argv(got.MCP[0])
+			if len(a) < 6 || a[0] != c.tok.Name || a[1] != "--" || a[2] != "/bin/sh" || a[3] != "-c" || a[5] != "sh" {
+				t.Fatalf("not the /bin/sh launch: %v", a)
+			}
+			out := runScript(t, got.MCP[0], []string{c.env + "=s3cret-value", "SENTRY_URL=https://sentry.example.com"}, dir)
+			if out != "TOKEN=s3cret-value ARGS=" {
+				t.Fatalf("output = %q", out)
+			}
+		})
+	}
+	t.Run("both set: the wanted name wins", func(t *testing.T) {
+		got := Resolve(Shipped(), []config.LibraryPick{mcpPick("sentry", "")}, []config.StaticToken{tok("s", "sentry", "SENTRY_AUTH_TOKEN")}, noVersions, "agentbox-env")
+		out := runScript(t, got.MCP[0], []string{"SENTRY_ACCESS_TOKEN=new", "SENTRY_AUTH_TOKEN=old"}, dir)
+		if out != "TOKEN=new ARGS=" {
+			t.Fatalf("output = %q", out)
+		}
+	})
+}
+
+func TestResolveHostOfMapping(t *testing.T) {
+	e := Entry{Name: "hosty", Kind: KindMCP, Origin: OriginShipped,
+		Source: Source{Type: "image", Command: "hosty-mcp", Args: []string{"--flag"}},
+		Needs: Needs{Provider: "p", ProviderLabel: "P", Vars: []VarMap{
+			{Want: "H_HOST", From: []string{"H_URL", "H_URL2"}, HostOf: true}}}}
+	dir := t.TempDir()
+	body := "#!/bin/sh\nprintf 'HOST=%s ARGS=%s\\n' \"$H_HOST\" \"$*\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "hosty-mcp"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := Resolve([]Entry{e}, []config.LibraryPick{mcpPick("hosty", "")}, []config.StaticToken{tok("t", "p", "H_URL")}, noVersions, "agentbox-env")
+	if len(got.MCP) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	if out := runScript(t, got.MCP[0], []string{"H_URL=https://sentry.example.com/path/x"}, dir); out != "HOST=sentry.example.com ARGS=--flag" {
+		t.Fatalf("output = %q", out)
+	}
+	if out := runScript(t, got.MCP[0], []string{"H_URL2=https://b.example.com", "H_HOST=explicit"}, dir); out != "HOST=explicit ARGS=--flag" {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestResolveArgsHoldNoValue(t *testing.T) {
+	secret := "SUPERSECRETVALUE"
+	toks := []config.StaticToken{tok("sentry-a", "sentry", "SENTRY_AUTH_TOKEN"), tok("graf", "grafana", "GRAFANA_URL"), tok("atl", "atlassian")}
+	toks[0].Value = config.KeyRef{} // a value is never read here
+	toks[1].ConfigEnv = map[string]string{"GRAFANA_URL": secret}
+	got := Resolve(Shipped(), []config.LibraryPick{mcpPick("sentry", ""), mcpPick("grafana", ""), mcpPick("atlassian", ""), mcpPick("playwright", "")}, toks, noVersions, "agentbox-env")
+	b, _ := json.Marshal(got)
+	if strings.Contains(string(b), secret) {
+		t.Fatalf("a value is in the result: %s", b)
+	}
+	if len(got.MCP) != 3 {
+		t.Fatalf("mcp = %+v (playwright is in the image and adds no server)", got.MCP)
+	}
+	for _, s := range got.MCP {
+		for _, a := range argv(s) {
+			if strings.Contains(a, "=") && !strings.Contains(a, "${") {
+				t.Fatalf("arg looks like an assignment: %q", a)
+			}
+		}
+	}
+}
+
+func TestResolveUnknownPick(t *testing.T) {
+	picks := []config.LibraryPick{{Kind: "mcp", Name: "gone"}, {Kind: "skill", Name: "missing"}}
+	got := Resolve(Shipped(), picks, nil, noVersions, "agentbox-env")
+	want := []bundle.Drop{
+		{Kind: "mcp", Name: "gone", Code: bundle.CodeNotInLibrary, Reason: "is not in the library"},
+		{Kind: "skill", Name: "missing", Code: bundle.CodeNotInLibrary, Reason: "is not in the library"},
+	}
+	if !reflect.DeepEqual(got.Drops, want) || len(got.MCP) != 0 || len(got.Skills) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+	// a pick of the wrong kind is unknown too
+	got = Resolve(Shipped(), []config.LibraryPick{{Kind: "skill", Name: "grafana"}}, nil, noVersions, "agentbox-env")
+	if len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeNotInLibrary || got.Drops[0].Kind != "skill" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestResolveRemoteServer(t *testing.T) {
+	e := Entry{Name: "docs-kb", Kind: KindMCP, Origin: OriginAdded, Source: Source{Type: "url", URL: "https://kb.example.com/mcp"}}
+	got := Resolve([]Entry{e}, []config.LibraryPick{mcpPick("docs-kb", "")}, nil, noVersions, "agentbox-env")
+	if len(got.Drops) != 0 || len(got.MCP) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	s := got.MCP[0]
+	if s.Probe != "" || s.Name != "docs-kb" || !reflect.DeepEqual(s.Server, map[string]any{"type": "http", "url": "https://kb.example.com/mcp"}) {
+		t.Fatalf("server = %+v", s)
+	}
+}
+
+func TestResolveSkillCopy(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	e := Entry{Name: "tf-review", Kind: KindSkill, Origin: OriginAdded, Source: Source{Type: "git", Repo: "https://github.com/o/r"}, Version: Version{Commit: commit}}
+	var asked [3]string
+	vd := func(k Kind, n, c string) (string, error) {
+		asked = [3]string{string(k), n, c}
+		return "/data/library/x/files", nil
+	}
+	got := Resolve([]Entry{e}, []config.LibraryPick{{Kind: "skill", Name: "tf-review"}}, nil, vd, "agentbox-env")
+	if !reflect.DeepEqual(got.Skills, []SkillCopy{{Name: "tf-review", Dir: "/data/library/x/files"}}) || len(got.Drops) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+	if asked != [3]string{"skill", "tf-review", commit} {
+		t.Fatalf("versionDir asked %v", asked)
+	}
+	// a missing version is left out as not available
+	got = Resolve([]Entry{e}, []config.LibraryPick{{Kind: "skill", Name: "tf-review"}}, nil, noVersions, "agentbox-env")
+	want := []bundle.Drop{{Kind: "skill", Name: "tf-review", Code: bundle.CodeImage, Reason: "not available in this box"}}
+	if len(got.Skills) != 0 || !reflect.DeepEqual(got.Drops, want) {
+		t.Fatalf("got %+v", got)
+	}
+	got = Resolve([]Entry{e}, []config.LibraryPick{{Kind: "skill", Name: "tf-review"}}, nil, nil, "agentbox-env")
+	if len(got.Skills) != 0 || len(got.Drops) != 1 {
+		t.Fatalf("nil versionDir: %+v", got)
+	}
+}
+
+func TestSessionSetEmpty(t *testing.T) {
+	if !(SessionSet{}).Empty() {
+		t.Fatal("zero set is empty")
+	}
+	for _, s := range []SessionSet{{MCP: []bundle.LibServer{{}}}, {Skills: []SkillCopy{{}}}, {Drops: []bundle.Drop{{}}}} {
+		if s.Empty() {
+			t.Fatalf("%+v is not empty", s)
+		}
+	}
+}
+
+func TestHostSkillClash(t *testing.T) {
+	want := bundle.Drop{Kind: "skill", Name: "check-deck", Code: bundle.CodeHostSkill, Reason: "your own Claude setup has a skill with this name"}
+	if got := HostSkillClash("check-deck"); got != want {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestResolveRefusesBadMappingNames(t *testing.T) {
+	e := Entry{Name: "evil", Kind: KindMCP, Origin: OriginShipped,
+		Source: Source{Type: "image", Command: "evil-mcp"},
+		Needs:  Needs{Provider: "p", ProviderLabel: "P", Vars: []VarMap{{Want: "X; rm -rf /", From: []string{"A"}}}}}
+	got := Resolve([]Entry{e}, []config.LibraryPick{mcpPick("evil", "")}, []config.StaticToken{tok("t", "p", "A")}, noVersions, "agentbox-env")
+	if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeImage {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestResolveTokenWithoutTheServersVariables(t *testing.T) {
+	entries := Shipped()
+	pick := []config.LibraryPick{mcpPick("sentry", "")}
+	want := []bundle.Drop{{Kind: "mcp", Name: "sentry", Code: bundle.CodeCredential, Provider: "Sentry", Reason: "needs a Sentry token"}}
+	for name, tk := range map[string]config.StaticToken{
+		"no variables":       tok("s", "sentry"),
+		"unrelated variable": tok("s", "sentry", "SOMETHING_ELSE"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := Resolve(entries, pick, []config.StaticToken{tk}, noVersions, "agentbox-env")
+			if len(got.MCP) != 0 || !reflect.DeepEqual(got.Drops, want) {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+	t.Run("a name in config_env counts", func(t *testing.T) {
+		tk := tok("s", "sentry")
+		tk.ConfigEnv = map[string]string{"SENTRY_ACCESS_TOKEN": "x"}
+		got := Resolve(entries, pick, []config.StaticToken{tk}, noVersions, "agentbox-env")
+		if len(got.MCP) != 1 || len(got.Drops) != 0 {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("the wanted name itself counts, in env or config_env", func(t *testing.T) {
+		e := Entry{Name: "wants", Kind: KindMCP, Origin: OriginShipped,
+			Source: Source{Type: "image", Command: "wants-mcp"},
+			Needs:  Needs{Provider: "p", ProviderLabel: "P", Vars: []VarMap{{Want: "W_TOKEN", From: []string{"W_OTHER"}}}}}
+		picks := []config.LibraryPick{mcpPick("wants", "")}
+		own := tok("t", "p", "W_TOKEN")
+		cfg := tok("t", "p")
+		cfg.ConfigEnv = map[string]string{"W_TOKEN": "x"}
+		for name, tk := range map[string]config.StaticToken{"env": own, "config_env": cfg} {
+			got := Resolve([]Entry{e}, picks, []config.StaticToken{tk}, noVersions, "agentbox-env")
+			if len(got.MCP) != 1 || len(got.Drops) != 0 {
+				t.Fatalf("%s: got %+v", name, got)
+			}
+		}
+		// An empty Want is no name: a token holding a variable called "" (or an
+		// empty config_env key) does not satisfy a mapping through it.
+		noWant := Entry{Name: "nowant", Kind: KindMCP, Origin: OriginShipped,
+			Source: Source{Type: "image", Command: "nowant-mcp"},
+			Needs:  Needs{Provider: "p", ProviderLabel: "P", Vars: []VarMap{{Want: "", From: []string{"W_OTHER"}}}}}
+		blank := tok("t", "p", "")
+		blank.ConfigEnv = map[string]string{"": "x"}
+		if !tokenProvides(tok("t", "p", "W_OTHER"), noWant.Needs.Vars) || tokenProvides(blank, noWant.Needs.Vars) {
+			t.Fatal("an empty Want must be skipped, the From names still count")
+		}
+		got := Resolve([]Entry{e}, picks, []config.StaticToken{tok("t", "p", "UNRELATED")}, noVersions, "agentbox-env")
+		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeCredential {
+			t.Fatalf("unrelated: got %+v", got)
+		}
+	})
+	t.Run("a template-made token passes", func(t *testing.T) {
+		got := Resolve(entries, pick, []config.StaticToken{tok("s", "sentry", "SENTRY_AUTH_TOKEN")}, noVersions, "agentbox-env")
+		if len(got.MCP) != 1 || len(got.Drops) != 0 {
+			t.Fatalf("got %+v", got)
+		}
+	})
+}

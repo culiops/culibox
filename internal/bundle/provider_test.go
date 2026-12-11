@@ -198,3 +198,41 @@ func TestProviderGrantCarriesPluginsAndLockDrops(t *testing.T) {
 		}
 	}
 }
+
+// HasSkill answers from the grant's own bundle dir: a skill folder the host
+// bundle carries, by name, and nothing for a grant without a dir.
+func TestGrantHasSkill(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "skills", "check-deck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g := Grant{Dir: dir}
+	if !g.HasSkill("check-deck") {
+		t.Fatal("the bundle's skill is not seen")
+	}
+	for _, n := range []string{"other", "", ".", "..", "../skills/check-deck", "check-deck/x"} {
+		if g.HasSkill(n) {
+			t.Fatalf("HasSkill(%q) = true", n)
+		}
+	}
+	if (Grant{}).HasSkill("check-deck") {
+		t.Fatal("a grant without a dir has a skill")
+	}
+}
+
+// ImageServers names the image's own servers from the last bundle, and none
+// before a bundle exists.
+func TestProviderImageServers(t *testing.T) {
+	m, _, _ := urlServersManager(t, `{"mcpServers":{"a":{"url":"https://a.example.com/"}}}`,
+		imageFacts(`{"mcpServers":{"playwright":{"command":"playwright-mcp"},"browser":{"command":"b"}}}`))
+	p := NewProvider(m)
+	if got := p.ImageServers(); got != nil {
+		t.Fatalf("no bundle yet: %v", got)
+	}
+	if _, err := m.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p.ImageServers(), ","); got != "browser,playwright" {
+		t.Fatalf("ImageServers = %q", got)
+	}
+}

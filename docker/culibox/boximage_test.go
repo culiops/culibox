@@ -22,6 +22,7 @@ import (
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/extraca"
+	"github.com/culiops/culibox/internal/library"
 )
 
 func TestHashIsStableAndShort(t *testing.T) {
@@ -2253,6 +2254,63 @@ func TestPublishedDigest(t *testing.T) {
 	} {
 		if got, ok := PublishedDigest(in); ok || got != "" {
 			t.Errorf("PublishedDigest(%q) = %q, %v; want \"\", false", in, got, ok)
+		}
+	}
+}
+
+// TestLibraryShippedVersionsMatchTheImage pins the Library's compiled table of
+// shipped MCP servers to the Dockerfile: a version bump there fails this test
+// until internal/library/shipped.go follows.
+func TestLibraryShippedVersionsMatchTheImage(t *testing.T) {
+	ins := dockerfileInstructions()
+	shipped := map[string]library.Entry{}
+	for _, e := range library.Shipped() {
+		shipped[e.Name] = e
+	}
+	args := library.ShippedVersionArgs()
+	if len(args) != len(shipped) {
+		t.Fatalf("ShippedVersionArgs has %d names, Shipped has %d entries", len(args), len(shipped))
+	}
+	for name, arg := range args {
+		e, ok := shipped[name]
+		if !ok {
+			t.Errorf("ShippedVersionArgs names %q, which is not a shipped entry", name)
+			continue
+		}
+		prefix := "ARG " + arg + "="
+		var found []string
+		for _, in := range ins {
+			if v, ok := strings.CutPrefix(in, prefix); ok {
+				found = append(found, v)
+			}
+		}
+		if len(found) != 1 {
+			t.Errorf("%s: want exactly one %s in the Dockerfile, found %d", name, prefix, len(found))
+			continue
+		}
+		if e.Version.Label != found[0] {
+			t.Errorf("%s: shipped version %q, Dockerfile %s%s", name, e.Version.Label, prefix, found[0])
+		}
+	}
+	runs := ""
+	for _, in := range ins {
+		if strings.HasPrefix(in, "RUN ") {
+			runs += in + "\n"
+		}
+	}
+	// A command counts as a word of the RUN lines: a longer name that only
+	// contains it does not.
+	words := strings.FieldsFunc(runs, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-')
+	})
+	for _, cmd := range library.ShippedCommands() {
+		if !slices.Contains(words, cmd) {
+			t.Errorf("shipped command %q appears in no RUN line of the Dockerfile", cmd)
+		}
+	}
+	for _, e := range shipped {
+		if e.Source.Command != "" && e.Name != "playwright" && !slices.Contains(library.ShippedCommands(), e.Source.Command) {
+			t.Errorf("%s: command %q is not in ShippedCommands", e.Name, e.Source.Command)
 		}
 	}
 }

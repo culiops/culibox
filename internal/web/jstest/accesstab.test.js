@@ -2040,3 +2040,29 @@ test("MCP lines: a project saved as Host that holds a credential still gets Allo
   const p = await mountMCP([MCPD("kb", "mcp.example-kb.com")], { profiles: [{ ...WORK_PROJECT, runtime: "host" }] });
   assert.ok(mcpAllow(p.host, 0));
 });
+
+// ---- Task 23 (R14): the Library's drops under "Left out of the box" ------------------------------------------------------
+
+test("Left out of the box: a credential drop shows its provider label, a not_allowed drop keeps Allow; a coded skill drop is text, not a line", async () => {
+  const p = await mountMCP([
+    { kind: "mcp", name: "sentry", code: "credential", provider: "Sentry" },
+    MCPD("docs-kb", "mcp.example-kb.com"),
+    { kind: "skill", name: "x", code: "host_skill" },
+  ]);
+  const kv = kvOf(p.host, "Left out of the box");
+  const lines = kv.querySelectorAll(".mcp-line");
+  assert.strictEqual(lines.length, 2, "the skill is not an MCP line");
+  assert.strictEqual(lines[0].textContent, "sentry — needs a Sentry token");
+  assert.strictEqual(lines[1].textContent, "docs-kb — mcp.example-kb.com is not allowed" + "Allow for this project…");
+  assert.ok(kv.textContent.endsWith("x — your own Claude setup has a skill with this name"), "the skill's line follows the MCP lines");
+  assert.ok(!kv.textContent.includes("undefined"));
+});
+
+test("Left out of the box: a skill drop alone is the non-coded text, with or without a code", async () => {
+  const plain = await mountMCP([{ kind: "skill", name: "x", reason: "not available in this box" }]);
+  assert.strictEqual(kvOf(plain.host, "Left out of the box").textContent, "x — not available in this box");
+  assert.strictEqual(kvOf(plain.host, "Left out of the box").querySelectorAll(".mcp-line").length, 0);
+  const coded = await mountMCP([{ kind: "skill", name: "x", code: "image", reason: "not available in this box" }]);
+  assert.strictEqual(kvOf(coded.host, "Left out of the box").textContent, "x — not available in this box");
+  assert.strictEqual(kvOf(coded.host, "Left out of the box").querySelectorAll(".mcp-line").length, 0);
+});

@@ -969,7 +969,7 @@ func (f failMergeGit) Run(ctx context.Context, dir string, env []string, args ..
 		f.recGit.mu.Lock()
 		f.recGit.calls = append(f.recGit.calls, call{dir, slices.Clone(env), slices.Clone(args)})
 		f.recGit.mu.Unlock()
-		return nil, errors.New("git -c: exit status 128: untracked file in the way")
+		return nil, errors.New("git merge: exit status 128: untracked file in the way")
 	}
 	return f.recGit.Run(ctx, dir, env, args...)
 }
@@ -1412,7 +1412,7 @@ type failIgnoreGit struct{ *recGit }
 
 func (f failIgnoreGit) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
 	if slices.Contains(args, "check-ignore") {
-		return nil, errors.New("git -c: exit status 128: fatal: boom")
+		return nil, errors.New("git merge: exit status 128: fatal: boom")
 	}
 	return f.recGit.RunStdin(ctx, dir, env, stdin, args...)
 }

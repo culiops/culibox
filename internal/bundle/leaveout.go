@@ -15,6 +15,20 @@ type ReachVerdict struct {
 	Allowable bool   // the user can fix it by allowing Host
 }
 
+// Codes of a Library drop (a Library entry a session could not get). They sit
+// beside the reach codes: a coded drop shows in New session. Every Library drop
+// carries Kind "mcp" or "skill".
+const (
+	CodeCredential   = "credential"     // no token of the entry's provider is bound
+	CodeTokenChoice  = "token_choice"   // more than one is bound and the pick names none
+	CodeImage        = "image"          // the box image lacks the program, or the skill copy is gone
+	CodeHostSkill    = "host_skill"     // the host's own skill of that name wins
+	CodeNotInLibrary = "not_in_library" // the pick names an entry the Library does not hold
+)
+
+// ReasonNotInBox is the words for CodeImage, without the entry's name.
+const ReasonNotInBox = "not available in this box"
+
 // Reach answers whether a box can connect to a remote MCP server's url.
 type Reach func(rawURL string) ReachVerdict
 

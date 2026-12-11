@@ -873,6 +873,16 @@ func (l *AgentLauncher) ImportsOffFor(agent string) bool {
 	return ok && cfg.ImportsOff
 }
 
+// LibraryFor returns a copy of the profile's library list, or nil for a
+// profile without one (or an unknown one).
+func (l *AgentLauncher) LibraryFor(agent string) []config.LibraryPick {
+	cfg, ok := l.agent(agent)
+	if !ok {
+		return nil
+	}
+	return slices.Clone(cfg.Library)
+}
+
 // Clones returns the clone spec of every profile with clone_of set and an
 // absolute, clean default_cwd, ordered by directory. It feeds the host-tier
 // box-owned-directory check, which must cover a directory a box may have

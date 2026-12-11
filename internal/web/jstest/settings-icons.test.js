@@ -15,10 +15,12 @@ const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const HTML = read("index.html");
 
+// Library tab, design 2026-12-10 §5: the map also holds library: "book-open".
 test("ICON_SETTINGS_TAB and ICON_AGENT_PROVIDER are G2 1-9 and 13", () => {
   assert.deepStrictEqual({ ...ICON_SETTINGS_TAB }, {
     manage: "id-card", accounts: "circle-user-round", creds: "key-round", vmfolders: "hard-drive", wsroots: "folders",
     tokens: "monitor-smartphone", settings: "sliders-horizontal", linktrust: "link", about: "info", health: "activity",
+    library: "book-open",
   });
   assert.deepStrictEqual({ ...ICON_AGENT_PROVIDER }, { claude: "si:claude" });
   for (const m of [ICON_SETTINGS_TAB, ICON_AGENT_PROVIDER]) {

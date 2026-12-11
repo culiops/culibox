@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -157,4 +160,119 @@ func mustRun(t *testing.T, g ExecGit, dir string, args ...string) []byte {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// pidsWith lists live processes whose command line holds marker (Linux /proc).
+func pidsWith(marker string) []int {
+	var pids []int
+	ents, _ := os.ReadDir("/proc")
+	for _, e := range ents {
+		var pid int
+		if _, err := fmt.Sscanf(e.Name(), "%d", &pid); err != nil {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err == nil && bytes.Contains(b, []byte(marker)) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+// With OwnGroup nothing git started outlives the call: not when the context
+// ends while a child runs, and not when git exits cleanly and leaves a child
+// behind. The child here is a shell an alias starts; in the Library fetch it
+// is index-pack or a transport helper.
+func TestExecGitOwnGroupLeavesNothing(t *testing.T) {
+	g, err := NewExecGit()
+	if err != nil {
+		t.Skip("no git on PATH")
+	}
+	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
+		t.Skip("no /proc: the group kill is the same syscall on macOS, but this check reads /proc")
+	}
+	g.OwnGroup = true
+	calls := map[string]func(ctx context.Context, args ...string) error{
+		"Run": func(ctx context.Context, args ...string) error {
+			_, err := g.Run(ctx, t.TempDir(), CleanEnv(), args...)
+			return err
+		},
+		"Stream": func(ctx context.Context, args ...string) error {
+			return g.Stream(ctx, t.TempDir(), CleanEnv(), nil, io.Discard, args...)
+		},
+	}
+	for name, call := range calls {
+		for i, tc := range []struct {
+			what, alias string
+			timeout     time.Duration
+		}{
+			{"the context ends", "!sleep %s >/dev/null 2>&1; :", 300 * time.Millisecond},
+			{"git exits and leaves a child", "!(sleep %s >/dev/null 2>&1 &); exit 0", time.Minute},
+		} {
+			t.Run(name+"/"+tc.what, func(t *testing.T) {
+				secs := fmt.Sprintf("%d%d%d", 3000+i, os.Getpid(), len(name))
+				t.Cleanup(func() {
+					for _, pid := range pidsWith(secs) {
+						syscall.Kill(pid, syscall.SIGKILL) // only this test's own sleeps
+					}
+				})
+				ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+				defer cancel()
+				call(ctx, "-c", "alias.x="+fmt.Sprintf(tc.alias, secs), "x")
+				deadline := time.Now().Add(2 * time.Second)
+				for len(pidsWith(secs)) > 0 && time.Now().Before(deadline) {
+					time.Sleep(20 * time.Millisecond)
+				}
+				if left := pidsWith(secs); len(left) > 0 {
+					t.Fatalf("processes %v that git started outlived the call", left)
+				}
+			})
+		}
+	}
+}
+
+// A group Cancel for a git that has already exited says so
+// (os.ErrProcessDone, as the standard library's own Cancel does), so Wait
+// never reports the context's error for a git that finished on its own.
+func TestOwnGroupCancelAfterExitIsProcessDone(t *testing.T) {
+	g, err := NewExecGit()
+	if err != nil {
+		t.Skip("no git on PATH")
+	}
+	cmd := exec.CommandContext(context.Background(), g.Bin, "--version")
+	cmd.Env = CleanEnv()
+	ownGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmd.Process.Wait(); err != nil { // reaped: the group is gone
+		t.Fatal(err)
+	}
+	if err := cmd.Cancel(); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("Cancel after exit = %v, want os.ErrProcessDone", err)
+	}
+}
+
+// An error names the git subcommand, not the "-c" of the hardening pairs in
+// front of it, for Run and for Stream.
+func TestExecGitErrorNamesTheSubcommand(t *testing.T) {
+	g := ExecGit{Bin: "git"}
+	if p, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	} else {
+		g.Bin = p
+	}
+	_, err := g.Run(context.Background(), t.TempDir(), CleanEnv(), "-c", "core.fsmonitor=false", "-c", "a.b=c", "nosuch-subcommand")
+	if err == nil || !strings.HasPrefix(err.Error(), "git nosuch-subcommand: ") {
+		t.Errorf("Run error = %v", err)
+	}
+	err = g.Stream(context.Background(), t.TempDir(), CleanEnv(), nil, io.Discard, "-c", "a.b=c", "nosuch-subcommand")
+	if err == nil || !strings.HasPrefix(err.Error(), "git nosuch-subcommand: ") {
+		t.Errorf("Stream error = %v", err)
+	}
+	for args, want := range map[string]string{"": "", "status": "status", "-c a=b log": "log", "-c a=b -c c=d merge x": "merge", "-c": "-c"} {
+		if got := gitSubcommand(strings.Fields(args)); got != want {
+			t.Errorf("gitSubcommand(%q) = %q, want %q", args, got, want)
+		}
+	}
 }

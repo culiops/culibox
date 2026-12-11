@@ -7,6 +7,7 @@ import (
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/library"
 )
 
 // deskHostGuidance is what a claude session in Desk's folder on the host is told
@@ -182,4 +183,65 @@ func guidanceNames(names []string) string {
 		return strings.Join(names, ", ")
 	}
 	return strings.Join(names[:maxGuidanceNames], ", ") + fmt.Sprintf(", and %d more", len(names)-maxGuidanceNames)
+}
+
+// libraryAsk is the part of the start note every boxed claude spawn gets, with
+// or without Library entries: it says where to ask for a tool the session
+// lacks, instead of installing one.
+const libraryAsk = "If you need a tool, MCP server or skill this session does not have, do not try to install it: tell the user they can add it or turn it on in CuliBox, Settings, Library."
+
+// libraryGuidance is the Library's part of the start note: the names of the
+// MCP servers and skills that actually loaded in this session (not the ones
+// that are off or were left out), then libraryAsk. Names only, each one passing
+// the entry-name rule (a name that does not is dropped here as well, so no text
+// from an outside source can reach a system prompt); capped like credGuidance.
+// With nothing loaded only libraryAsk is returned. It does not claim the list
+// is complete: an account that inherits personal config has the host's own too.
+func libraryGuidance(mcp, skills []string) string {
+	var parts []string
+	if names := validLibraryNames(mcp); len(names) > 0 {
+		kind := "MCP server "
+		if len(names) > 1 {
+			kind = "MCP servers "
+		}
+		parts = append(parts, kind+guidanceNames(names))
+	}
+	if names := validLibraryNames(skills); len(names) > 0 {
+		kind := "skill "
+		if len(names) > 1 {
+			kind = "skills "
+		}
+		parts = append(parts, kind+guidanceNames(names))
+	}
+	if len(parts) == 0 {
+		return libraryAsk
+	}
+	return "From the CuliBox library for this project: " + strings.Join(parts, "; ") + ". " + libraryAsk
+}
+
+// validLibraryNames is names without the ones that break the entry-name rule
+// (library.ValidName), in order: only a name CuliBox itself accepted may be
+// written into the system prompt.
+func validLibraryNames(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if library.ValidName(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// setStartNote returns argv with the value of its --append-system-prompt flag,
+// when it is old, replaced by note: the one note of a spawn, completed once the
+// box step knows which Library entries loaded. argv is not modified; an argv
+// that does not carry old as the flag's value is returned as it is.
+func setStartNote(argv []string, old, note string) []string {
+	i := slices.Index(argv, "--append-system-prompt")
+	if i < 0 || i+1 >= len(argv) || argv[i+1] != old {
+		return argv
+	}
+	out := slices.Clone(argv)
+	out[i+1] = note
+	return out
 }

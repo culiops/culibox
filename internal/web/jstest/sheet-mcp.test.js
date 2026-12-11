@@ -587,3 +587,26 @@ test("the sheet body scrolls when the row grows past the screen", () => {
   const app = rulesOf(read("app.css"));
   assert.match(app.filter((r) => r.sel.includes("#sheet-modal .sheet-body")).map((r) => r.body).join(" "), /overflow-y: auto/);
 });
+
+// ---- Task 23 (R14): the Library's drops on the phone sheet ---------------------------------------------------------------
+
+test("a credential drop and a not_allowed drop are two MCP servers on the sheet, the provider label in the first line", () => {
+  const p = page();
+  p.box.openActionsSheet(session({ bundle_drops: [{ kind: "mcp", name: "sentry", code: "credential", provider: "Sentry" }, MCPD("docs-kb", "mcp.example-kb.com")] }));
+  assert.strictEqual(p.body.querySelector("button.mcp-row").textContent.replace(/^[▸▾]\s*/, ""), "2 MCP servers left out");
+  p.body.querySelector("button.mcp-row").onclick();
+  const lines = p.body.querySelectorAll(".mcp-line");
+  assert.strictEqual(lines.length, 2);
+  assert.strictEqual(lines[0].textContent, "sentry — needs a Sentry token");
+  assert.strictEqual(lines[1].textContent, "docs-kb — mcp.example-kb.com is not allowed" + "Allow for this project…");
+});
+
+test("a skill drop is not counted as an MCP server, and alone it makes no row", () => {
+  const skill = { kind: "skill", name: "x", code: "image", reason: "not available in this box" };
+  const p = page();
+  p.box.openActionsSheet(session({ bundle_drops: [{ kind: "mcp", name: "sentry", code: "credential", provider: "Sentry" }, skill] }));
+  assert.match(p.body.querySelector("button.mcp-row").textContent, /1 MCP server left out$/);
+  const alone = page();
+  alone.box.openActionsSheet(session({ bundle_drops: [skill] }));
+  assert.strictEqual(alone.body.querySelectorAll(".mcp-row").length, 0);
+});

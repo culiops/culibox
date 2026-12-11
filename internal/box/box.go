@@ -833,7 +833,7 @@ func BrokerDir(stateRoot, name string) string {
 type BoxKey struct {
 	Account, Binding, Session string
 	// Expect is the box name the caller prepared things for before calling Wrap
-	// (its broker socket directory, named by BoxName). Not identity. When set, Wrap
+	// (its broker socket directory or Library folder, named by BoxName). Not identity. When set, Wrap
 	// refuses, before anything is created, unless the name it computes is exactly
 	// this one: a workspace path that changed in between must not start another
 	// box with the mounts prepared for this one.
@@ -1312,11 +1312,11 @@ func (m *Manager) Wrap(ctx context.Context, cwd, sessionID string, key BoxKey, a
 	}
 	name := m.nameFor(ws.Path, key)
 	// Before anything exists: the caller prepared this box's broker socket
-	// directory for the name it asked for. If a symlink on the workspace path was
-	// repointed since, the name differs, and a box created now would carry
-	// another box's directory and be taken for that box.
+	// directory or Library folder for the name it asked for. If a symlink on the
+	// workspace path was repointed since, the name differs, and a box created now
+	// would carry another box's directory and be taken for that box.
 	if key.Expect != "" && name != key.Expect {
-		return nil, nil, "", WithNext(fmt.Errorf("%w: the box for %s is %s, not %s, which this spawn's broker access was prepared for (the workspace path changed in between); not starting",
+		return nil, nil, "", WithNext(fmt.Errorf("%w: the box for %s is %s, not %s, which this spawn was prepared for (the workspace path changed in between); not starting",
 			ErrBoxUnavailable, cwd, name, key.Expect), NextRetry)
 	}
 	if err := m.checkBrokerMount(name, extraRO); err != nil {

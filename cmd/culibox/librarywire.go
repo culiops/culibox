@@ -1,0 +1,261 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/clone"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/session"
+)
+
+const (
+	// librarySessionsDir is the folder under the state root that holds each
+	// box's Library folder (library.Sessions.Root).
+	librarySessionsDir = "library-sessions"
+	// libraryTmpDir is the fetch's working folder, inside <data>/library so a
+	// staged skill moves with a rename.
+	libraryTmpDir = "tmp"
+	// librarySweepEvery is how often the service drops its expired checks.
+	librarySweepEvery = 5 * time.Minute
+)
+
+// newLibrary opens the Library on the data dir (made absolute here) and builds
+// the service and the per-session folders' root. imageServers names the MCP
+// servers the box image declares (their names are reserved); nil names none.
+// The fetcher runs the host git (a real clone.ExecGit: the library refuses any
+// other) in <data>/library/tmp, which is made here (with no git or no such folder
+// the fetch is off, logged once, and the rest of the Library works), and dials through the
+// public-address pinned dialer. A library.json this build cannot read does not
+// fail it: the store lists the shipped entries and refuses writes (LoadErr).
+func newLibrary(dataDir, stateRoot string, audit library.AuditFunc, imageServers func() []string) (*library.Store, *library.Service, library.Sessions, error) {
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, nil, library.Sessions{}, err
+	}
+	st, err := library.Open(abs, audit, nil)
+	if err != nil {
+		return nil, nil, library.Sessions{}, err
+	}
+	if imageServers != nil {
+		st.SetImageServers(imageServers)
+	}
+	// A host without git, or a fetch folder that cannot be made, turns off only
+	// adding skills from a repository (Fetcher.Skills answers ErrFetchOff):
+	// the store, the shipped entries, saved picks, MCP adds and the preview stay.
+	f := library.Fetcher{Dialer: egress.PinnedDialer{}}
+	tmp := filepath.Join(abs, library.DirName, libraryTmpDir)
+	git, gitErr := clone.NewExecGit()
+	tmpErr := ensureLibraryTmp(filepath.Join(abs, library.DirName))
+	switch {
+	case gitErr != nil:
+		log.Printf("library: adding skills from a repository is off: %v", gitErr)
+	case tmpErr != nil:
+		log.Printf("library: adding skills from a repository is off: %v", tmpErr)
+	default:
+		f.Git, f.TmpRoot = git, tmp
+	}
+	svc := library.NewService(st, f, nil, abs, nil)
+	return st, svc, library.Sessions{Root: filepath.Join(stateRoot, librarySessionsDir)}, nil
+}
+
+// ensureLibraryTmp makes <lib>/tmp (0700) through an os.Root and refuses a link
+// or a file where the folder belongs.
+func ensureLibraryTmp(lib string) error {
+	root, err := os.OpenRoot(lib)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Mkdir(libraryTmpDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	fi, err := root.Lstat(libraryTmpDir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("library: %s is not a real folder", filepath.Join(lib, libraryTmpDir))
+	}
+	return nil
+}
+
+// clearLibraryTmp removes what an earlier run's fetch left in <lib>/tmp: the
+// fetch-* repositories and found-* skill folders, each through an os.Root on
+// the folder, by its own name (never a path). Nothing else in it is touched.
+// For boot only: a fetch running meanwhile would lose its folder.
+func clearLibraryTmp(lib string) error {
+	root, err := os.OpenRoot(lib)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	fi, err := root.Lstat(libraryTmpDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("library: %s is not a real folder", filepath.Join(lib, libraryTmpDir))
+	}
+	tr, err := root.OpenRoot(libraryTmpDir)
+	if err != nil {
+		return err
+	}
+	defer tr.Close()
+	d, err := tr.Open(".")
+	if err != nil {
+		return err
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	var errs []error
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, e := range ents {
+		n := e.Name()
+		if !strings.HasPrefix(n, "fetch-") && !strings.HasPrefix(n, "found-") {
+			continue
+		}
+		if err := tr.RemoveAll(n); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// libraryBootSweep is what runs once at start, before any spawn or request:
+// the reasons the store left anything out (one log line each, no path), the
+// version folders no entry owns, the fetch leftovers, and expired checks.
+func libraryBootSweep(st *library.Store, svc *library.Service, dataDir string, logf func(string, ...any)) {
+	if err := st.LoadErr(); err != nil {
+		logf("library: %v", err) // the server log may name the file; the web layer answers with fixed words
+	}
+	for _, r := range st.LeftOut() {
+		logf("library: %s", r)
+	}
+	if err := st.SweepVersions(); err != nil && st.LoadErr() == nil {
+		logf("library: sweep of old versions: %v", err)
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err == nil {
+		err = clearLibraryTmp(filepath.Join(abs, library.DirName))
+	}
+	if err != nil {
+		logf("library: clearing the fetch folder: %v", err)
+	}
+	svc.Sweep()
+}
+
+// startLibrarySweep runs svc.Sweep every `every` until the returned stop is
+// called, which waits for the goroutine (bounded).
+func startLibrarySweep(svc interface{ Sweep() }, every time.Duration) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				svc.Sweep()
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(retentionStopWait):
+		}
+	}
+}
+
+// libraryLive is the live map Sessions.Sweep takes: every live boxed session
+// by its box, Library content or not, since a running box's container mounts
+// its folder. ids is the manager's LiveSessionBoxes (session id to box name,
+// "" for a host session).
+func libraryLive(ids map[string]string) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for id, boxName := range ids {
+		if boxName == "" {
+			continue
+		}
+		if out[boxName] == nil {
+			out[boxName] = map[string]bool{}
+		}
+		out[boxName][id] = true
+	}
+	return out
+}
+
+// bundleEntryCommands is what the bundle probes the image for: the token
+// entries' commands, and the Library's shipped servers' programs with the
+// launcher they run through. Always probed, so the bundle's hash does not
+// change with whether the library store opened.
+func bundleEntryCommands(ts []config.StaticToken) []string {
+	cmds := append([]string{bundle.EntryLauncher}, library.ShippedCommands()...)
+	for _, c := range entryMCPCommands(ts) {
+		if c != bundle.EntryLauncher {
+			cmds = append(cmds, c)
+		}
+	}
+	return cmds
+}
+
+// libraryService puts the store and the service behind web.LibraryService.
+// Both have an Add, so neither can be embedded.
+type libraryService struct {
+	st  *library.Store
+	svc *library.Service
+}
+
+func (l libraryService) List() []library.Entry { return l.st.List() }
+func (l libraryService) LoadErr() error        { return l.st.LoadErr() }
+func (l libraryService) Check(ctx context.Context, address string) (library.CheckResult, error) {
+	return l.svc.Check(ctx, address)
+}
+func (l libraryService) Add(id string, p library.AddPick, actor string) ([]library.Entry, error) {
+	return l.svc.Add(id, p, actor)
+}
+func (l libraryService) Remove(k library.Kind, name, actor string) error {
+	return l.st.Remove(k, name, actor)
+}
+func (l libraryService) File(k library.Kind, name, rel string) ([]byte, error) {
+	return l.svc.File(k, name, rel)
+}
+func (l libraryService) StagedFile(id, rel string) ([]byte, error) { return l.svc.StagedFile(id, rel) }
+
+// libraryKnown is the project save's existence check.
+func libraryKnown(st *library.Store) func(kind, name string) bool {
+	return func(kind, name string) bool {
+		_, ok := st.Get(library.Kind(kind), name)
+		return ok
+	}
+}
+
+// libraryPreviewFunc answers GET /api/profiles/{name}/library: the project's
+// picks and draft bindings through session.PreviewLibrary. src is the bundle
+// provider, or a nil interface with the bundle off (never a typed nil).
+func libraryPreviewFunc(draft func(config.AgentConfig) config.Bindings, hooks session.LibraryHooks, src session.LibraryPreviewer) func(string, account.Resolved, config.AgentConfig) (session.LibraryPreview, error) {
+	return func(_ string, acct account.Resolved, p config.AgentConfig) (session.LibraryPreview, error) {
+		return session.PreviewLibrary(src, hooks, p.Bin, acct, draft(p), p.Library)
+	}
+}

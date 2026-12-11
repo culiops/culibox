@@ -13,12 +13,22 @@ type Layout struct {
 	Bin    string
 	Mounts func(dir, home string) []Mount
 	Flags  func(dir string) []string
+	// LibraryFlags points the agent at one session's Library folder, an in-box
+	// path under BoxLibraryDir; nil for an agent that takes no Library skills.
+	// LibrarySkills is where, under that folder, the skills are laid out (a
+	// relative slash path): both are the agent's own convention (design §18).
+	LibraryFlags  func(dir string) []string
+	LibrarySkills string
 }
 
 // BoxBundleDir is where the bundle itself is mounted inside the box. The flags
 // are executed IN the container, so they must name in-box paths — pointing them
 // at the host directory yields "Settings file not found" at spawn.
 const BoxBundleDir = "/opt/agent-bundle"
+
+// BoxLibraryDir is where a box mounts its Library folder (read-only): one
+// folder per box, holding one folder per session (library.Sessions).
+const BoxLibraryDir = "/opt/agent-library"
 
 // layouts is the registry. Only the Claude CLI is implemented; another agent
 // means another entry, not a redesign.
@@ -50,6 +60,12 @@ var layouts = []Layout{
 				"--strict-mcp-config",
 			}
 		},
+		// A read-only <dir>/.claude/skills/<name>/SKILL.md given by --add-dir
+		// <dir> loads, after the user's own skills (measured on claude 2.1.325,
+		// design section 12 item 3b). --add-dir is variadic too, so it is never
+		// the last option before a positional: Build puts "--" first.
+		LibraryFlags:  func(dir string) []string { return []string{"--add-dir", dir} },
+		LibrarySkills: ".claude/skills",
 	},
 }
 

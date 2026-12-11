@@ -1,0 +1,490 @@
+package session
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
+)
+
+// LibraryResolver is implemented by launchers that know a profile's Library
+// picks. Optional on the launcher, like RuntimeResolver: without it no session
+// has a Library part.
+type LibraryResolver interface {
+	LibraryFor(agent string) []config.LibraryPick
+}
+
+// LibraryHooks is the Library as a boxed spawn uses it.
+type LibraryHooks interface {
+	// Resolve turns a project's picks into what one session gets. bs.Tokens,
+	// the project's own token records, are the only candidates for a server's
+	// credential. launcher is the in-box command a stdio server runs through:
+	// the one the session's config is composed with (bundle.EntryLauncher).
+	Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string) library.SessionSet
+	// Sessions is where the per-session folders live.
+	Sessions() library.Sessions
+}
+
+// SetLibrary installs the Library hooks. Call once at boot. Without them (nil,
+// the default) no box mounts the Library folder and no session gets Library
+// content.
+func (m *Manager) SetLibrary(h LibraryHooks) {
+	m.mu.Lock()
+	m.library = h
+	m.mu.Unlock()
+}
+
+// libSession is a boxed spawn's Library part, decided before the agent's argv
+// is built. The session id is not known then, so args name a pending folder,
+// which libraryAtBox swaps for the session's own once the box is named, or
+// takes out again with the fallback.
+type libSession struct {
+	args      []string            // the spawn's extra args with the Library's flags
+	pending   string              // the in-box folder args name until the id is known
+	skills    []library.SkillCopy // the skills to copy
+	skillsDir string              // where the layout wants skills in the folder
+	doc       []byte              // the session's MCP config; nil without a Library server
+	mcpDrops  []bundle.Drop       // with doc, its drops, which stand for boxMCP's
+	mcpKept   []string            // with doc, the Library servers it holds as the Library gave them
+	own       []bundle.Drop       // the Library's own lines, true in any box
+	fb        libFallback         // what a box that cannot show the folder gets instead
+}
+
+// content reports whether the session gets a folder: a config or a skill.
+func (l *libSession) content() bool { return l.doc != nil || len(l.skills) > 0 }
+
+// libraryPlan is the first half of a boxed spawn's Library part, after boxMCP
+// and before the argv is built. plain is boxMCP's plan, kept as it is: it is
+// what the fallback goes back to. grantDrops is what boxMCP was given. nil when
+// the session has no Library part: no hooks, no picks, or an agent that takes
+// neither an MCP config nor Library skills (a shell).
+//
+// The servers compose as boxMCP composes (the bundle's for an inheriting
+// account, the token entries', the image's, a bound box's reach check), with
+// the Library's as one more source, into a config of the session's own; never
+// into a file shared by binding. The session switches to that config only when
+// at least one Library server survives the composition (the probe, the reach
+// check, a token entry's or the image's server of its name); else its args stay
+// the no-Library ones and only the drops say what was left out.
+//
+// A skill whose name the host bundle also carries is left out for an inheriting
+// account: the agent would list both (design section 12 item 3c, R7). When the
+// bundle failed for such an account, a reused box may still carry an older host
+// skills mount, so no clash can be ruled out and every Library skill is left out.
+func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindings, bundles Bundles, grant *bundle.Grant,
+	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan) *libSession {
+	if h == nil {
+		return nil
+	}
+	lr, ok := m.launcher.(LibraryResolver)
+	if !ok {
+		return nil
+	}
+	picks := lr.LibraryFor(agent)
+	takes := takesMCPConfig(bin)
+	layout, _ := bundle.LayoutFor(bin)
+	if len(picks) == 0 || (!takes && layout.LibraryFlags == nil) {
+		return nil
+	}
+	set := h.Resolve(picks, bs, boxEntryLauncher)
+	l := &libSession{pending: bundle.BoxLibraryDir + "/.pending-" + strings.ToLower(rand.Text()), skillsDir: layout.LibrarySkills}
+	// own is the Library's own lines, true in any box. mcpLines and skillLines
+	// are the fallback's: per entry the session gets, "not available in this
+	// box", and for a server the composition left out, its own coded line.
+	own := slices.Clone(set.Drops)
+	var mcpLines, skillLines []bundle.Drop
+	for _, sk := range set.Skills {
+		switch {
+		case layout.LibraryFlags == nil, includeUser && bundleFailed:
+			own = append(own, library.NotInBox(library.KindSkill, sk.Name))
+		case includeUser && grant != nil && grant.HasSkill(sk.Name):
+			own = append(own, library.HostSkillClash(sk.Name))
+		default:
+			l.skills = append(l.skills, sk)
+			skillLines = append(skillLines, library.NotInBox(library.KindSkill, sk.Name))
+		}
+	}
+	if len(set.MCP) > 0 {
+		var err error = errNoMCPFlag
+		var doc []byte
+		var d []bundle.Drop
+		var kept map[string]bool
+		if takes {
+			if doc, d, err = composeLibraryMCP(bundles, !bundleFailed, grant, includeUser, bs, grantDrops, set.MCP); err == nil {
+				kept, err = libServersKept(doc, set.MCP)
+			}
+		}
+		if err != nil && takes {
+			// err is not printed: a decode error can quote the user's MCP config.
+			log.Printf("spawn %s: could not compose the library's MCP servers; they are left out", agent)
+		}
+		var left []bundle.Drop // the composition's lines for the servers it left out
+		var keptNames []string
+		anyKept := false
+		for _, s := range set.MCP {
+			switch {
+			case err != nil:
+				own = append(own, library.NotInBox(library.KindMCP, s.Name))
+			case kept[s.Name]:
+				anyKept = true
+				keptNames = append(keptNames, s.Name)
+				mcpLines = append(mcpLines, library.NotInBox(library.KindMCP, s.Name))
+			default:
+				for _, x := range d {
+					// Every row for the pick that boxMCP's own drops lack, the
+					// uncoded "replaced by token entry" one too: a replaced item
+					// is recorded as a drop (design 6.3).
+					if x.Kind == string(library.KindMCP) && x.Name == s.Name && !slices.Contains(plain.drops, x) {
+						left = append(left, x)
+						mcpLines = append(mcpLines, x)
+					}
+				}
+			}
+		}
+		if anyKept {
+			l.doc, l.mcpDrops, l.mcpKept = doc, d, keptNames
+		} else {
+			own, mcpLines = append(own, left...), nil
+		}
+	}
+	var dirFlags []string
+	if len(l.skills) > 0 {
+		dirFlags = layout.LibraryFlags(l.pending)
+	}
+	l.args, l.fb = libArgs(plain.args, path.Join(l.pending, library.SessionMCPName), l.doc != nil, dirFlags)
+	l.own = own
+	l.fb.lines = slices.Concat(own, mcpLines, skillLines)
+	return l
+}
+
+var errNoMCPFlag = errors.New("the agent takes no MCP config")
+
+// libServersKept reports, per Library server, whether the composed config doc
+// holds it as the Library gave it: not left out by the probe or the reach
+// check, and not replaced by a token entry's or the image's server of its name.
+func libServersKept(doc []byte, lib []bundle.LibServer) (map[string]bool, error) {
+	var d struct {
+		MCPServers map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(doc, &d); err != nil {
+		return nil, err
+	}
+	kept := make(map[string]bool, len(lib))
+	for _, n := range bundle.LibraryLoaded(d.MCPServers, lib) {
+		kept[n] = true
+	}
+	return kept, nil
+}
+
+// composeLibraryMCP composes a Library session's MCP config the way boxMCP
+// composes a token session's: through the bundle when there is one (its
+// servers, the image's, its probe of the programs), else from the token entries
+// and the Library alone, unprobed. A bound box leaves out what its websites
+// refuse. grantDrops is the bundle grant's.
+func composeLibraryMCP(bundles Bundles, haveBundle bool, grant *bundle.Grant, includeUser bool, bs config.Bindings,
+	grantDrops []bundle.Drop, lib []bundle.LibServer) ([]byte, []bundle.Drop, error) {
+	entries, tdrops := tokenServers(bs, grantDrops)
+	var reach bundle.Reach
+	if bs.Any() {
+		reach = mcpReach(bs)
+	}
+	if bundles != nil && haveBundle {
+		sm, err := bundles.SessionMCPLib(grant, includeUser, tdrops, entries, lib, reach)
+		return sm.Doc, sm.Drops, err
+	}
+	servers, drops, _ := bundle.ComposeLibraryReach(nil, nil, nil, tdrops, entries, lib, boxEntryLauncher, reach)
+	doc, err := bundle.MarshalSessionMCP(servers)
+	return doc, drops, err
+}
+
+// libArgs is args with the Library's flags: the config's path as the
+// --mcp-config value (or that flag and --strict-mcp-config added when args had
+// none) when doc, then the layout's skill flags. The fallback undoes exactly
+// that. args is not modified.
+func libArgs(args []string, mcpPath string, doc bool, dirFlags []string) ([]string, libFallback) {
+	out := slices.Clone(args)
+	var fb libFallback
+	if doc {
+		fb.mcpPath = mcpPath
+		if i := slices.Index(out, "--mcp-config"); i >= 0 && i+1 < len(out) {
+			fb.plainMCP = out[i+1]
+			out[i+1] = mcpPath
+		} else {
+			fb.addedMCP = true
+			out = append(out, "--mcp-config", mcpPath, "--strict-mcp-config")
+		}
+	}
+	if len(dirFlags) > 0 {
+		fb.addDir = slices.Clone(dirFlags)
+		out = append(out, dirFlags...)
+	}
+	return out, fb
+}
+
+// libFallback takes a session's Library flags out again, for a box that cannot
+// show its folder (a live box started before the mount existed, or a folder
+// that could not be made): the agent gets the args it would have had with no
+// Library, and lines (the Library's, after boxMCP's own drops) say that each
+// entry it would have had is not available in this box. An entry already left
+// out for its own reason keeps that line.
+type libFallback struct {
+	mcpPath, plainMCP string   // the config's path in argv, and the value it replaced
+	addedMCP          bool     // the Library added --mcp-config <mcpPath> --strict-mcp-config
+	addDir            []string // the layout's skill flags, as added
+	lines             []bundle.Drop
+}
+
+// apply returns argv without the Library's flags. argv is not modified.
+func (f *libFallback) apply(argv []string) []string {
+	out := slices.Clone(argv)
+	if f.mcpPath != "" {
+		if f.addedMCP {
+			out = deleteRun(out, []string{"--mcp-config", f.mcpPath, "--strict-mcp-config"})
+		} else if i := slices.Index(out, f.mcpPath); i > 0 && out[i-1] == "--mcp-config" {
+			out[i] = f.plainMCP
+		}
+	}
+	return deleteRun(out, f.addDir)
+}
+
+// deleteRun deletes the first run of elements equal to run from s, in place.
+func deleteRun(s, run []string) []string {
+	if len(run) == 0 {
+		return s
+	}
+	for i := 0; i+len(run) <= len(s); i++ {
+		if slices.Equal(s[i:i+len(run)], run) {
+			return slices.Delete(s, i, i+len(run))
+		}
+	}
+	return s
+}
+
+// libAtBox is what the box step decided for a spawn.
+type libAtBox struct {
+	mount *box.Mount    // the box's Library mount; nil when its folder could not be made
+	argv  []string      // the agent's argv
+	drops []bundle.Drop // the session's drops
+	// lines is the Library's part of drops, after the MCP drops: when the MCP
+	// config is not the Library's, they follow boxMCP's, whatever #409 C7 makes
+	// of those.
+	lines   []bundle.Drop
+	ownsMCP bool // the session's MCP config is the one in its Library folder
+	written bool // the session's folder was written (End removes it)
+	// mcp and skills are the Library entries the session really has: the servers
+	// its config holds and the skills that were copied. Empty with the fallback
+	// and when nothing loaded. They name what the start note says (guidance.go).
+	mcp, skills []string
+}
+
+var errNoBoxName = errors.New("its box has no name")
+
+// libraryAtBox is the second half, once the box is named and the session id is
+// known, before Wrap. Every boxed spawn asks for the box's mount, whatever its
+// bin and picks: the mounts are the box's and fixed when it starts. Then the
+// session's folder is written and argv names it; or, in a box that cannot show
+// it (a live box started without the mount, a folder that could not be made or
+// written), argv goes back to the no-Library args, nothing is written, and the
+// Library's lines are the fallback's. drops is boxMCP's. Never a refusal
+// (Review Focus 5): the one error is an argv that does not carry the Library's
+// flags as they were given.
+func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent string, argv []string, drops []bundle.Drop) (libAtBox, error) {
+	out := libAtBox{argv: argv, drops: drops}
+	sessions := h.Sessions()
+	mountErr := errNoBoxName
+	if boxName != "" {
+		var mt box.Mount
+		if mt, mountErr = sessions.BoxMount(boxName); mountErr == nil {
+			out.mount = &mt
+		}
+	}
+	if mountErr != nil {
+		log.Printf("spawn %s: no library folder for its box: %v", agent, mountErr)
+	}
+	if l == nil {
+		return out, nil
+	}
+	if !l.content() {
+		out.lines = l.own
+		out.drops = slices.Concat(drops, out.lines)
+		return out, nil
+	}
+	var left []bundle.Drop
+	why := ""
+	if mountErr != nil {
+		why = "its box has no library folder"
+	} else if lc, ok := boxes.(LiveMountChecker); ok && lc.LiveWithout(boxName, bundle.BoxLibraryDir) {
+		why = "box " + boxName + " was started without the library mount (it gets it when it is recreated)"
+	} else {
+		var err error
+		if left, err = sessions.Write(boxName, id, l.skillsDir, l.skills, l.doc); err != nil {
+			log.Printf("spawn %s: writing its library folder: %v", agent, err)
+			why = "its library folder could not be written"
+		}
+	}
+	if why != "" {
+		out.argv, out.lines = l.fb.apply(argv), l.fb.lines
+		out.drops = slices.Concat(drops, out.lines)
+		log.Printf("spawn %s: %s; its library entries are left out", agent, why)
+	} else {
+		a := argv
+		if len(l.skills) > 0 && len(left) == len(l.skills) {
+			a = deleteRun(slices.Clone(a), l.fb.addDir) // no skill made it: no folder to point at
+		}
+		out.argv = placeLibraryDir(a, l.pending, path.Join(bundle.BoxLibraryDir, id))
+		out.lines = slices.Concat(l.own, left)
+		if l.doc != nil {
+			drops = l.mcpDrops
+		}
+		out.drops = slices.Concat(drops, out.lines)
+		out.ownsMCP, out.written = l.doc != nil, true
+		if l.doc != nil {
+			out.mcp = slices.Clone(l.mcpKept)
+		}
+		for _, sk := range l.skills {
+			gone := slices.ContainsFunc(left, func(d bundle.Drop) bool { return d.Name == sk.Name })
+			if !gone && !slices.Contains(out.skills, sk.Name) {
+				out.skills = append(out.skills, sk.Name)
+			}
+		}
+	}
+	if slices.ContainsFunc(out.argv, func(a string) bool { return strings.Contains(a, l.pending) }) {
+		return out, fmt.Errorf("spawn %s: the agent command does not carry the library flags as they were given; not starting", agent)
+	}
+	return out, nil
+}
+
+// placeLibraryDir returns argv with the pending folder, and every path in it,
+// replaced by the session's folder. argv is not modified.
+func placeLibraryDir(argv []string, pending, dir string) []string {
+	out := slices.Clone(argv)
+	for i, a := range out {
+		if a == pending {
+			out[i] = dir
+		} else if rest, ok := strings.CutPrefix(a, pending+"/"); ok {
+			out[i] = dir + "/" + rest
+		}
+	}
+	return out
+}
+
+// libOptional marks the session-MCP mount optional for a session whose MCP
+// config is its Library one: that mount serves the box's other sessions, so a
+// live box without it (#409 C7) is no reason to refuse or to undo this one.
+func libOptional(mounts []box.Mount) []box.Mount {
+	out := slices.Clone(mounts)
+	for i := range out {
+		if out[i].Box == bundle.BoxSessionMCPDir {
+			out[i].Optional = true
+		}
+	}
+	return out
+}
+
+// endLibrary removes a boxed session's Library folder, if it has one.
+func (m *Manager) endLibrary(boxName, id string) {
+	m.mu.Lock()
+	h := m.library
+	m.mu.Unlock()
+	if h != nil && boxName != "" {
+		h.Sessions().End(boxName, id)
+	}
+}
+
+// LibraryPreview is what a project's next boxed session would do with its
+// Library picks: the entries it would load, by name, and the coded drops (the
+// reasons the user can act on) for those it would leave out. An entry replaced
+// by a token entry's or the image's server of its name is neither: that row is
+// uncoded and shows nowhere in New session.
+type LibraryPreview struct {
+	MCP, Skills []string
+	LeftOut     []bundle.Drop
+}
+
+// LibraryPreviewer is what the preview reads of the bundle provider: it never
+// builds or probes.
+type LibraryPreviewer interface {
+	PreviewLibraryMCP(includeUser bool, entries []bundle.EntryServer, lib []bundle.LibServer, reach bundle.Reach) (loaded []string, drops []bundle.Drop)
+	// HostHasSkill: the user's own skills folder carries a skill of this name.
+	HostHasSkill(name string) bool
+}
+
+// PreviewLibrary is what libraryPlan decides for a session of bin, account acct
+// and bindings bs with these picks, for a box that can show the session's
+// Library folder, without writing or probing anything (design section 6.3). It
+// resolves the picks as the spawn does, composes the servers as boxMCP and the
+// spawn do (token entries, the image's, a bound box's reach check, the programs
+// the last bundle's probe found), and leaves a skill out when the host's own
+// copy wins for an inheriting account. Left out for a box that was started
+// without the Library mount, for a bundle that fails to build and for a skill
+// whose copy fails its check are known only to the spawn. src is nil with the
+// bundle off. Only coded drops are in LeftOut; a Library server's drops come
+// from its own name, never the user's other servers'.
+func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct account.Resolved, bs config.Bindings, picks []config.LibraryPick) (LibraryPreview, error) {
+	var out LibraryPreview
+	takes := takesMCPConfig(bin)
+	layout, _ := bundle.LayoutFor(bin)
+	if lib == nil || len(picks) == 0 || (!takes && layout.LibraryFlags == nil) {
+		return out, nil
+	}
+	includeUser := acct.IsDefault || acct.InheritPersonal
+	set := lib.Resolve(picks, bs, boxEntryLauncher)
+	left := slices.Clone(set.Drops)
+	for _, sk := range set.Skills {
+		switch {
+		case layout.LibraryFlags == nil:
+			left = append(left, library.NotInBox(library.KindSkill, sk.Name))
+		case includeUser && src != nil && src.HostHasSkill(sk.Name):
+			left = append(left, library.HostSkillClash(sk.Name))
+		default:
+			out.Skills = append(out.Skills, sk.Name)
+		}
+	}
+	if len(set.MCP) > 0 {
+		var loaded []string
+		var drops []bundle.Drop
+		if takes {
+			entries, _ := tokenServers(bs, nil)
+			var reach bundle.Reach
+			if bs.Any() {
+				reach = mcpReach(bs)
+			}
+			if src != nil {
+				loaded, drops = src.PreviewLibraryMCP(includeUser, entries, set.MCP, reach)
+			} else {
+				servers, d, _ := bundle.ComposeLibraryReach(nil, nil, nil, nil, entries, set.MCP, boxEntryLauncher, reach)
+				loaded, drops = bundle.LibraryLoaded(servers, set.MCP), d
+			}
+		}
+		for _, s := range set.MCP {
+			switch {
+			case !takes:
+				left = append(left, library.NotInBox(library.KindMCP, s.Name))
+			case slices.Contains(loaded, s.Name):
+				out.MCP = append(out.MCP, s.Name)
+			default:
+				for _, d := range drops {
+					if d.Kind == string(library.KindMCP) && d.Name == s.Name && d.Code != "" {
+						left = append(left, d)
+					}
+				}
+			}
+		}
+	}
+	for _, d := range left {
+		if d.Code != "" {
+			out.LeftOut = append(out.LeftOut, d)
+		}
+	}
+	return out, nil
+}

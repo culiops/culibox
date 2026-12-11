@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -992,5 +993,28 @@ func TestBuildNamedNamesOnly(t *testing.T) {
 	}
 	if _, _, names, err := l.BuildNamed(SpawnSpec{Agent: "unknown"}); err == nil || len(names.Env) != 0 || len(names.Secrets) != 0 {
 		t.Fatalf("unknown: names = %+v, %v, want an error and no names", names, err)
+	}
+}
+
+func TestLauncherLibraryFor(t *testing.T) {
+	l := New([]config.AgentConfig{
+		{Name: "lib", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{
+			{Kind: "mcp", Name: "sentry", Token: "sentry-prod"}, {Kind: "skill", Name: "pre-flight"}}},
+		{Name: "plain", Bin: "claude"},
+	}, fakeResolver{}, nil)
+	got := l.LibraryFor("lib")
+	want := []config.LibraryPick{{Kind: "mcp", Name: "sentry", Token: "sentry-prod"}, {Kind: "skill", Name: "pre-flight"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LibraryFor = %+v, want %+v", got, want)
+	}
+	got[0].Name = "changed"
+	if again := l.LibraryFor("lib"); again[0].Name != "sentry" {
+		t.Fatal("LibraryFor must return a copy")
+	}
+	if l.LibraryFor("missing") != nil {
+		t.Fatal("an unknown profile has no list (nil)")
+	}
+	if l.LibraryFor("plain") != nil {
+		t.Fatal("a profile without a list has nil")
 	}
 }

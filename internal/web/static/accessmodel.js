@@ -96,6 +96,23 @@ function mcpLeftOutWord(n) {
   return n === 1 ? "1 MCP server left out" : n + " MCP servers left out";
 }
 
+// R14: the Library's skill drops. Words for the line after "<name> \u2014 " and the summary word, each in one place [R12].
+const ACC_HOST_SKILL_LINE = "your own Claude setup has a skill with this name"; // R7: the host's copy wins
+const ACC_NOT_IN_LIBRARY_LINE = "is not in the library"; // R8: a config.json project names an entry the library lacks
+const ACC_SKILL_LEFT_OUT_ONE = "1 skill left out";
+const ACC_SKILL_LEFT_OUT_MANY = (n) => n + " skills left out";
+
+// skillLeftOutWord: the amber phrase for N Library skills a box left out (R14), beside mcpLeftOutWord's.
+function skillLeftOutWord(n) {
+  return n === 1 ? ACC_SKILL_LEFT_OUT_ONE : ACC_SKILL_LEFT_OUT_MANY(n);
+}
+
+// Q3: the left-out line when more than one token of the provider is bound and none is chosen (one place for the words).
+const ACC_TOKEN_CHOICE_LINE = (provider) => "choose which " + (provider ? provider + " " : "") + "token it uses";
+
+// accArticle: "a" or "an" for the word that follows it ("a Sentry token", "an Atlassian token"): an before a vowel letter.
+const accArticle = (word) => (/^[aeiou]/i.test(String(word || "")) ? "an" : "a");
+
 // mcpLineText: one left-out server's line (spec 409 section 6). A host the project lists since the session started reads
 // "allowed now": the session's own MCP config does not change live, so it is back in the next one.
 function mcpLineText(it, listed) {
@@ -108,6 +125,11 @@ function mcpLineText(it, listed) {
     case "port": return name + " \u2014 " + host + " uses port " + it.port + "; a box connects on port 443 only";
     case "local": return name + " \u2014 " + host + " is a local or IP address; a box cannot reach it";
     case "bad_url": return name + " \u2014 its url is not valid";
+    case "credential": return name + " \u2014 needs " + (it.provider ? accArticle(it.provider) + " " + it.provider : "a") + " token";
+    case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider);
+    case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
+    case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
+    case "image": return name + " \u2014 not available in this box";
     default: return name + " \u2014 not available in this box"; // a code this page does not know (a newer server)
   }
 }
@@ -118,7 +140,8 @@ function mcpLineText(it, listed) {
 // a credential, the editor can take the host, it does not list it yet, and the server said the host can be allowed. A project
 // the editor cannot take a host for gets the #388 note instead; an unknown one (the session's project was deleted) gets neither
 // Allow nor a note, as there is no project to fix. null when no item carries a code.
-//   -> null | { lines: [{ name, host, port, code, text, allow, listed, shared }], note }
+//   -> null | { lines: [{ name, host, port, code, provider, text, allow, listed, shared }], note }
+//   provider: the drop's provider label ("Sentry"), "" when it names none; the credential and token_choice lines use it.
 function mcpLeftOutLines(items, p, project) {
   const raw = Array.isArray(items) ? items : [];
   const qualifies = accHoldsCredentials(p);
@@ -126,9 +149,9 @@ function mcpLeftOutLines(items, p, project) {
   const lines = raw.filter((d) => d && (d.kind === undefined || d.kind === "mcp") && typeof d.name === "string" && d.name !== "" && typeof d.code === "string" && d.code !== "").map((d) => {
     const host = typeof d.host === "string" ? d.host : "";
     const listed = d.code === "not_allowed" && host !== "" && accListed(p, host);
-    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code };
+    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "" };
     return {
-      name: it.name, host, port: it.port, code: it.code, text: mcpLineText(it, listed), listed,
+      name: it.name, host, port: it.port, code: it.code, provider: it.provider, text: mcpLineText(it, listed), listed,
       allow: can && !listed && d.code === "not_allowed" && d.allowable === true && host !== "", shared: host !== "" && accSharedHost(host),
     };
   });
@@ -539,5 +562,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
+  module.exports = { accArticle, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
 }

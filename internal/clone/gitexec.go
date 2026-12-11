@@ -15,8 +15,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -32,7 +34,19 @@ type Git interface {
 }
 
 // ExecGit is the real Git, running the binary at Bin.
-type ExecGit struct{ Bin string }
+//
+// OwnGroup runs each git in a process group of its own and kills the whole
+// group, not only git, when the context ends, and again once git has exited,
+// on every return path. A child git starts (index-pack, a transport helper,
+// upload-pack for a local URL) can otherwise outlive the git that was killed:
+// measured by the Library fetch review, an index-pack resolving a 70 KB
+// crafted REF_DELTA pack kept running 9.6 s after its git fetch was killed.
+// Only the Library's fetch of an untrusted repository sets it; every other
+// caller keeps the default (no group, only git itself is killed).
+type ExecGit struct {
+	Bin      string
+	OwnGroup bool
+}
 
 // NewExecGit finds git on the daemon's PATH. This is the only LookPath("git")
 // in the codebase.
@@ -176,20 +190,38 @@ func (g ExecGit) RunStdin(ctx context.Context, dir string, env []string, stdin i
 	cmd.Env = append([]string{}, env...) // non-nil: an empty env is empty, not the process env
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdin = stdin
+	if g.OwnGroup {
+		ownGroup(cmd)
+	}
 	out := &capBuffer{max: maxGitStdout}
 	errb := &capBuffer{max: maxGitStderr}
 	cmd.Stdout, cmd.Stderr = out, errb
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
+	sub := gitSubcommand(args)
+	err := cmd.Run()
+	if g.OwnGroup {
+		endGroup(cmd)
 	}
-	if err := cmd.Run(); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("git %s: %w: %s", sub, err, strings.TrimSpace(errb.buf.String()))
 	}
 	if out.over {
 		return nil, fmt.Errorf("git %s: output larger than %d bytes", sub, maxGitStdout)
 	}
 	return out.buf.Bytes(), nil
+}
+
+// gitSubcommand is the name an error gives the git command: the first argument
+// after any leading "-c key=value" and "-C dir" pairs, so a hardened command
+// reads "git merge: ..." and not "git -c: ...".
+func gitSubcommand(args []string) string {
+	i := 0
+	for i+1 < len(args) && (args[i] == "-c" || args[i] == "-C") {
+		i += 2
+	}
+	if i < len(args) {
+		return args[i]
+	}
+	return ""
 }
 
 // Stream is RunStdin with stdout going to the caller's writer as git writes it.
@@ -209,14 +241,17 @@ func (g ExecGit) Stream(ctx context.Context, dir string, env []string, stdin io.
 	cmd.Env = append([]string{}, env...)
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdin = stdin
+	if g.OwnGroup {
+		ownGroup(cmd)
+	}
 	sw := &stopWriter{w: stdout, stop: cancel}
 	errb := &capBuffer{max: maxGitStderr}
 	cmd.Stdout, cmd.Stderr = sw, errb
-	sub := ""
-	if len(args) > 0 {
-		sub = args[0]
-	}
+	sub := gitSubcommand(args)
 	err := cmd.Run()
+	if g.OwnGroup {
+		endGroup(cmd)
+	}
 	if sw.err != nil {
 		return sw.err // the reader stopped git; the kill is not a git failure
 	}
@@ -224,6 +259,38 @@ func (g ExecGit) Stream(ctx context.Context, dir string, env []string, stdin io.
 		return fmt.Errorf("git %s: %w: %s", sub, err, strings.TrimSpace(errb.buf.String()))
 	}
 	return nil
+}
+
+// ownGroup makes cmd the leader of a new process group (its pgid is its pid;
+// every child it starts inherits it) and makes the context's end kill the
+// whole group. Setpgid and kill(-pgid) mean the same on Linux and macOS.
+func ownGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// ESRCH: no member is left, git has already exited. Saying so
+	// (os.ErrProcessDone, as the standard library's default Cancel does)
+	// keeps Wait from reporting the context's error for a git that finished
+	// on its own.
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, syscall.ESRCH):
+			return os.ErrProcessDone
+		default:
+			return cmd.Process.Kill()
+		}
+	}
+}
+
+// endGroup kills what is left of cmd's group once Wait has returned: git
+// itself is reaped, but a child it started may live on in the group, and the
+// pgid cannot be given to another group while any member exists. Right after
+// the reap, as internal/ssologin does with its own groups.
+func endGroup(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 }
 
 // stopWriter remembers the first error of w and calls stop on it, which kills

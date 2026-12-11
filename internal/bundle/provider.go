@@ -1,8 +1,10 @@
 package bundle
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/culiops/culibox/internal/box"
@@ -129,6 +131,17 @@ func (p *Provider) For(bin string, withImports bool) (Grant, error) {
 		Dir: built.Dir, EntryResolves: built.Lock.EntryResolves}, nil
 }
 
+// HasSkill reports whether the grant's bundle carries a host skill folder of
+// this name (skills/<name>, which the layout mounts as the agent's own skills).
+// A grant without a dir, or a name that is not one plain path element, has none.
+func (g Grant) HasSkill(name string) bool {
+	if g.Dir == "" || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(g.Dir, "skills", name))
+	return err == nil
+}
+
 // validImportBox is an absolute, clean in-box path that is not the root.
 func validImportBox(p string) bool {
 	return p != "/" && filepath.IsAbs(p) && filepath.Clean(p) == p
@@ -137,3 +150,50 @@ func validImportBox(p string) bool {
 // boxHome mirrors the box package's home path. Duplicated rather than imported
 // as a constant so the dependency stays one-way.
 const boxHome = "/home/agent"
+
+// ImageServers names the MCP servers the box image declares, from the last
+// bundle's image-mcp.json, sorted. None before a bundle exists or when its file
+// cannot be read. It never builds or probes.
+func (p *Provider) ImageServers() []string {
+	dir := p.m.lastDir()
+	if dir == "" {
+		return nil
+	}
+	image, err := readServers(filepath.Join(dir, imageMCPName))
+	if err != nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(image))
+}
+
+// HostCounts is how much of the user's own setup the last bundle carries: the
+// skill folders under its skills/ and the servers in its mcp.json that the
+// image does not declare itself (the merged file holds both). ok is false with
+// no bundle yet, or when its files cannot be read. It never builds or probes.
+func (p *Provider) HostCounts() (skills, mcp int, ok bool) {
+	dir := p.m.lastDir()
+	if dir == "" {
+		return 0, 0, false
+	}
+	merged, err := readServers(filepath.Join(dir, mcpName))
+	if err != nil {
+		return 0, 0, false
+	}
+	image, err := readServers(filepath.Join(dir, imageMCPName))
+	if err != nil {
+		return 0, 0, false
+	}
+	for n := range merged {
+		if _, own := image[n]; !own {
+			mcp++
+		}
+	}
+	if ents, err := os.ReadDir(filepath.Join(dir, "skills")); err == nil {
+		for _, e := range ents {
+			if e.IsDir() {
+				skills++
+			}
+		}
+	}
+	return skills, mcp, true
+}

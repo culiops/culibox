@@ -105,6 +105,9 @@ type ProfileView struct {
 	GitHubWrite bool     `json:"github_write,omitempty"`
 	GitHubPAT   bool     `json:"github_pat,omitempty"`
 	Tokens      []string `json:"tokens,omitempty"`
+	// Library is the Library entries the project turns on; never nil, so the
+	// wire says [] for a project with none.
+	Library []config.LibraryPick `json:"library"`
 	// Secrets are the names of the profile's own secrets (never a value or a
 	// source), and EgressOpen its egress_open switch: with the bindings above
 	// they say a session can reach more than its folder, which the one-click
@@ -262,6 +265,11 @@ type ProfileManager struct {
 	// wired at boot, so a profile cannot be saved naming an entry that does
 	// not exist. nil = none defined.
 	tokens []config.StaticToken
+	// libraryKnown reports whether the Library holds an entry of a kind and
+	// name, so a profile cannot be saved turning on an entry that does not
+	// exist. nil = the Library is not wired (tests): Save checks the list's
+	// shape only.
+	libraryKnown func(kind, name string) bool
 	// awsConns are the instance's aws_connections (config.AWSConnections),
 	// wired at boot, so a profile cannot be saved naming a connection that does
 	// not exist. nil = none defined.
@@ -414,6 +422,23 @@ func (m *ProfileManager) SetStaticTokens(entries []config.StaticToken) {
 	m.mu.Lock()
 	m.tokens = cp
 	m.mu.Unlock()
+}
+
+// SetLibraryKnown installs the Library's existence check, which Save runs on a
+// profile's library list. Not wired = no existence check.
+func (m *ProfileManager) SetLibraryKnown(known func(kind, name string) bool) {
+	m.mu.Lock()
+	m.libraryKnown = known
+	m.mu.Unlock()
+}
+
+// libraryPicks copies a library list for a view; a profile without one gets an
+// empty list, never nil.
+func libraryPicks(l []config.LibraryPick) []config.LibraryPick {
+	if len(l) == 0 {
+		return []config.LibraryPick{}
+	}
+	return slices.Clone(l)
 }
 
 // SetGitHubApps installs the instance's GitHub App connections, which Save
@@ -716,16 +741,43 @@ const maxProfileDetail = 200
 // not all fit it stops at a whole name and ends with ", and N more" (or reads
 // "N fields" when not even one fits with that tail).
 func fieldList(names []string) string {
-	if all := strings.Join(names, ", "); len(all) <= maxProfileDetail {
+	return boundedList(names, maxProfileDetail, "fields")
+}
+
+// boundedList joins names with ", " in at most max bytes. When they do not all
+// fit it stops at a whole name and ends with ", and N more" (or reads "N
+// <noun>" when not even one fits with that tail).
+func boundedList(names []string, max int, noun string) string {
+	if all := strings.Join(names, ", "); len(all) <= max {
 		return all
 	}
 	for k := len(names) - 1; k > 0; k-- {
 		s := strings.Join(names[:k], ", ") + fmt.Sprintf(", and %d more", len(names)-k)
-		if len(s) <= maxProfileDetail {
+		if len(s) <= max {
 			return s
 		}
 	}
-	return fmt.Sprintf("%d fields", len(names))
+	return fmt.Sprintf("%d %s", len(names), noun)
+}
+
+// libraryAuditAction is the cred_audit action of a change to the Library list
+// of a project (kind "profile"). Its detail is the list after the change.
+const libraryAuditAction = "library"
+
+// libraryAuditDetail is "on: <kind>/<name>, ..." for the entries a project
+// turns on after a change, sorted, bounded like fieldList; "on: nothing" for
+// none. Names only: a token choice is not listed.
+func libraryAuditDetail(l []config.LibraryPick) string {
+	if len(l) == 0 {
+		return "on: nothing"
+	}
+	names := make([]string, len(l))
+	for i, p := range l {
+		names[i] = p.Kind + "/" + p.Name
+	}
+	sort.Strings(names)
+	const lead = "on: "
+	return lead + boundedList(names, maxProfileDetail-len(lead), "entries")
 }
 
 // SetContextCheck installs the save-time check of one context_paths entry. Call
@@ -939,6 +991,7 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			LegacyBypassKey: config.LegacyBypassKey(m.optDefs, a),
 			Bin:             a.Bin,
 			Tokens:          slices.Clone(a.Tokens),
+			Library:         libraryPicks(a.Library),
 			Secrets:         slices.Clone(a.Secrets),
 			EgressOpen:      a.EgressOpen,
 			// A boxed spawn has egress when it is bound or egress is mandatory
@@ -1045,6 +1098,135 @@ func (m *ProfileManager) All() []config.AgentConfig {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.merged()
+}
+
+// LibraryOn maps each Library entry ("<kind>/<name>") to the sorted names of
+// the projects that turn it on, the config.json ones included.
+func (m *ProfileManager) LibraryOn() map[string][]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string][]string{}
+	for _, p := range m.merged() {
+		for _, pick := range p.Library {
+			k := pick.Kind + "/" + pick.Name
+			out[k] = append(out[k], p.Name)
+		}
+	}
+	for _, names := range out {
+		sort.Strings(names)
+	}
+	return out
+}
+
+// ErrLibraryInConfig: TurnOffLibrary found config.json projects that name the
+// entry; only the file can change them.
+var ErrLibraryInConfig = errors.New("a config.json project turns this library entry on")
+
+// LibraryProjectError: TurnOffLibrary could not save a project without the
+// entry because the project fails a check of its own (the user can open it and
+// fix what it shows). Cause is save's own error, for the log only (it can name
+// a path). A store or audit failure is not this: it comes back as it is.
+type LibraryProjectError struct {
+	Project string
+	Cause   error
+}
+
+func (e *LibraryProjectError) Error() string {
+	return fmt.Sprintf("library: could not save project %s without the entry: %v", e.Project, e.Cause)
+}
+
+func (e *LibraryProjectError) Unwrap() error { return e.Cause }
+
+// LibraryProjectChanged: a project kept changing while TurnOffLibrary tried to
+// save it without the entry (it was read again once). Trying again may work.
+type LibraryProjectChanged struct{ Project string }
+
+func (e *LibraryProjectChanged) Error() string {
+	return fmt.Sprintf("library: project %s changed while the entry was being turned off", e.Project)
+}
+
+// errLibraryProjectMoved: the project changed between the snapshot TurnOffLibrary
+// saved from and the write.
+var errLibraryProjectMoved = errors.New("the project changed while it was being saved")
+
+// TurnOffLibrary prepares the removal of a Library entry: it saves every
+// stored project that turns the entry on without it (the normal save path, so
+// each change is audited and a failed row stops it). A config.json project
+// with no stored override that names the entry cannot be changed here: nothing
+// is saved, and its names come back (sorted) with ErrLibraryInConfig. A project
+// that cannot be saved stops the loop, and the projects already saved stay off:
+// a failed check of its own is a *LibraryProjectError, a concurrent edit that
+// stays in the way after one retry a *LibraryProjectChanged, and a store or
+// audit failure (*storeFailure) comes back as it is.
+func (m *ProfileManager) TurnOffLibrary(kind, name string) (inConfig []string, err error) {
+	has := func(l []config.LibraryPick) bool {
+		return slices.ContainsFunc(l, func(p config.LibraryPick) bool { return p.Kind == kind && p.Name == name })
+	}
+	m.mu.Lock()
+	for _, seed := range m.seedOrder {
+		if _, over := m.store.Get(seed); !over && has(m.seeds[seed].Library) {
+			inConfig = append(inConfig, seed)
+		}
+	}
+	var stored []string
+	for _, p := range m.store.List() {
+		if has(p.Library) {
+			stored = append(stored, p.Name)
+		}
+	}
+	m.mu.Unlock()
+	if len(inConfig) > 0 {
+		sort.Strings(inConfig)
+		return inConfig, ErrLibraryInConfig
+	}
+	sort.Strings(stored)
+	for _, project := range stored {
+		err := m.turnOffIn(project, kind, name, has)
+		switch {
+		case err == nil:
+		case errors.Is(err, errLibraryProjectMoved):
+			return nil, &LibraryProjectChanged{Project: project}
+		case isStoreFailure(err):
+			return nil, fmt.Errorf("library: turning %s/%s off in %s: %w", kind, name, project, err)
+		default:
+			return nil, &LibraryProjectError{Project: project, Cause: err}
+		}
+	}
+	return nil, nil
+}
+
+// turnOffIn saves one stored project without the entry. The save carries a
+// guard that the project is still what was read, so an edit made meanwhile is
+// not overwritten; on a mismatch it reads again and tries once more.
+func (m *ProfileManager) turnOffIn(project, kind, name string, has func([]config.LibraryPick) bool) error {
+	var err error
+	for range 2 {
+		m.mu.Lock()
+		p, ok := m.store.Get(project)
+		cur, _ := m.getLocked(project)
+		m.mu.Unlock()
+		if !ok || !has(p.Library) {
+			return nil // gone or already off: nothing to do
+		}
+		rev := profileRev(cur)
+		var keep []config.LibraryPick
+		for _, pick := range p.Library {
+			if pick.Kind != kind || pick.Name != name {
+				keep = append(keep, pick)
+			}
+		}
+		p.Library = keep
+		guard := func() error {
+			if now, ok := m.getLocked(project); !ok || profileRev(now) != rev {
+				return errLibraryProjectMoved
+			}
+			return nil
+		}
+		if _, err = m.save(p, SaveOpts{}, guard); !errors.Is(err, errLibraryProjectMoved) {
+			return err
+		}
+	}
+	return err
 }
 
 // RefsTo returns, sorted, the names of the profiles (seed or runtime) that bind
@@ -1188,6 +1370,11 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	if err := config.CheckTokens(p, m.tokens, m.optDefs); err != nil {
 		return "", fmt.Errorf("profile %q: %w", p.Name, err)
 	}
+	if m.libraryKnown != nil {
+		if err := config.CheckLibrary(p, m.libraryKnown); err != nil {
+			return "", fmt.Errorf("profile %q: %w", p.Name, err)
+		}
+	}
 	if err := config.CheckAWSConnections(p, m.awsConns); err != nil {
 		return "", fmt.Errorf("profile %q: %w", p.Name, err)
 	}
@@ -1219,6 +1406,11 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	}
 	if err := m.recordLocked(action, p.Name, detail); err != nil {
 		return "", err
+	}
+	if !slices.Equal(cur.Library, p.Library) {
+		if err := m.recordLocked(libraryAuditAction, p.Name, libraryAuditDetail(p.Library)); err != nil {
+			return "", err
+		}
 	}
 	if err := m.store.Save(p); err != nil {
 		return "", profileStoreErr(err)

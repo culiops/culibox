@@ -1246,14 +1246,14 @@ func TestCloneSpawnClaudeGetsGuidance(t *testing.T) {
 		}
 		// The clone binds GitHub, so the credential note follows the clone line
 		// in the same, single value.
-		want := cloneGuidance("/home/u/repo", true, true) + " " + credGuidance(config.Bindings{GitHub: write})
+		want := cloneGuidance("/home/u/repo", true, true) + " " + credGuidance(config.Bindings{GitHub: write}) + " " + libraryAsk
 		if argv[i+1] != want {
 			t.Fatalf("value = %q, want %q", argv[i+1], want)
 		}
 	})
 	t.Run("no push route and auto return off", func(t *testing.T) {
 		argv := spawnGuidance(t, "claude", "clone", true, read)
-		want := cloneGuidance("/home/u/repo", false, false) + " " + credGuidance(config.Bindings{GitHub: read})
+		want := cloneGuidance("/home/u/repo", false, false) + " " + credGuidance(config.Bindings{GitHub: read}) + " " + libraryAsk
 		if got := argAfter(argv, "--append-system-prompt"); got != want {
 			t.Fatalf("value = %q, want %q", got, want)
 		}
@@ -1266,8 +1266,9 @@ func TestCloneSpawnClaudeGetsGuidance(t *testing.T) {
 			t.Fatalf("argv = %q", argv)
 		}
 	})
-	t.Run("a boxed claude that is not a clone gets no guidance", func(t *testing.T) {
-		if argv := spawnGuidance(t, "claude", "plain", false, nil); slices.Contains(argv, "--append-system-prompt") {
+	t.Run("a boxed claude that is not a clone gets only the library sentence", func(t *testing.T) {
+		argv := spawnGuidance(t, "claude", "plain", false, nil)
+		if got := argAfter(argv, "--append-system-prompt"); got != libraryAsk || countArg(argv, "--append-system-prompt") != 1 {
 			t.Fatalf("argv = %q", argv)
 		}
 	})

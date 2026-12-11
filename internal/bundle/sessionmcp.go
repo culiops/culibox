@@ -1,6 +1,7 @@
 package bundle
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/culiops/culibox/internal/box"
 )
@@ -26,9 +28,11 @@ const (
 
 var sessionMCPKeyRe = regexp.MustCompile(`^[0-9a-z-]{1,64}$`)
 
-// entryLauncher is the in-box command that fetches an entry's token and runs the
-// real server with it: the generated config names it and never a value.
-const entryLauncher = "agentbox-env"
+// EntryLauncher is the in-box command that fetches an entry's token and runs the
+// real server with it: the generated config names it and never a value. It is
+// the one launcher a box session's servers are composed with, a token entry's
+// and a Library server's alike (library.Resolve is given the same value).
+const EntryLauncher = "agentbox-env"
 
 // EntryServer is one box-side MCP server a bound token entry declares.
 type EntryServer struct {
@@ -49,6 +53,15 @@ type SessionMCP struct {
 	LeftOut int
 }
 
+// LibServer is one MCP server a project's Library picks give a session. Probe is
+// the program to look up in the image ("" for a url server, which needs none).
+type LibServer struct {
+	Name   string
+	Entry  string // the Library entry it comes from
+	Probe  string
+	Server map[string]any
+}
+
 // ComposeSessionMCP merges the three server sources with the precedence image >
 // entry > host. user is the host servers the bundle kept (nil for an account
 // that does not inherit them); image is the image's own.
@@ -59,21 +72,67 @@ type SessionMCP struct {
 // replaces a host server of the same name, and that is recorded as a drop; an
 // image server replaces an entry of the same name, the same way.
 //
-// launcher is the command an entry server runs: entryLauncher in a box, the
+// launcher is the command an entry server runs: EntryLauncher in a box, the
 // session's own shim (an absolute path) on Host, where nothing is probed.
 //
 // The result holds no value: an entry server is the launcher and its argv.
 func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, drops []Drop, entries []EntryServer, launcher string) (map[string]any, []Drop) {
-	out := make(map[string]any, len(user)+len(entries)+len(image))
+	return ComposeWithLibrary(user, image, resolves, drops, entries, nil, launcher)
+}
+
+// appendOnce adds d unless an identical drop is already there: a Library server
+// and a token entry of one name are both replaced by the image's, and that is
+// one fact.
+func appendOnce(drops []Drop, d Drop) []Drop {
+	if slices.Contains(drops, d) {
+		return drops
+	}
+	return append(drops, d)
+}
+
+// ComposeWithLibrary is ComposeSessionMCP with the project's Library servers as
+// a fourth source. Precedence, highest first: image, token entry, Library, host.
+// A Library server replaces a host server of its name (the host's own drop row
+// goes; one row says "replaced by the library's <name>"); a token entry or an
+// image server replaces a Library server the same way an entry replaces a host
+// one. A Library stdio server is left out, coded CodeImage, when a probe was run
+// and the image lacks launcher or its Probe program, or when launcher is empty.
+// launcher must be the value library.Resolve built the servers with.
+func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, drops []Drop, entries []EntryServer, lib []LibServer, launcher string) (map[string]any, []Drop) {
+	out := make(map[string]any, len(user)+len(lib)+len(entries)+len(image))
 	for k, v := range user {
 		out[k] = v
 	}
 	drops = slices.Clone(drops)
+	for _, l := range lib {
+		if l.Probe != "" && (launcher == "" || resolves != nil && (!resolves[launcher] || !resolves[l.Probe])) {
+			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Code: CodeImage, Reason: ReasonNotInBox})
+			continue
+		}
+		if _, ok := image[l.Name]; ok {
+			drops = appendOnce(drops, Drop{Kind: "mcp", Name: l.Name, Reason: "replaced by the image's " + l.Name})
+			continue
+		}
+		replaced := out[l.Name] != nil
+		kept := drops[:0:0]
+		for _, d := range drops {
+			if d.Kind == "mcp" && d.Name == l.Name && l.Name != "*" {
+				replaced = true
+				continue
+			}
+			kept = append(kept, d)
+		}
+		drops = kept
+		out[l.Name] = l.Server
+		if replaced {
+			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Reason: "replaced by the library's " + l.Name})
+		}
+	}
 	for _, e := range entries {
 		switch {
 		case resolves != nil && !resolves[launcher]:
 			drops = append(drops, Drop{Kind: "mcp", Name: e.Server,
-				Reason: "the box image has no " + entryLauncher + "; update box_image"})
+				Reason: "the box image has no " + EntryLauncher + "; update box_image"})
 			continue
 		case resolves != nil && !resolves[e.Command]:
 			drops = append(drops, Drop{Kind: "mcp", Name: e.Server,
@@ -81,7 +140,7 @@ func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, dro
 			continue
 		}
 		if _, ok := image[e.Server]; ok {
-			drops = append(drops, Drop{Kind: "mcp", Name: e.Server, Reason: "replaced by the image's " + e.Server})
+			drops = appendOnce(drops, Drop{Kind: "mcp", Name: e.Server, Reason: "replaced by the image's " + e.Server})
 			continue
 		}
 		// A host server of this name, kept or dropped, is replaced. Its own drop
@@ -107,6 +166,21 @@ func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, dro
 	return out, drops
 }
 
+// ComposeLibraryReach is ComposeWithLibrary followed by the reach check: the one
+// composition every Library session config and every preview of it goes through.
+// The refused servers are out of the result and each is a coded drop appended to
+// drops; leftOut counts them. A nil reach keeps everything.
+func ComposeLibraryReach(user, image map[string]any, resolves map[string]bool, drops []Drop, entries []EntryServer, lib []LibServer, launcher string, reach Reach) (servers map[string]any, all []Drop, leftOut int) {
+	servers, all = ComposeWithLibrary(user, image, resolves, drops, entries, lib, launcher)
+	if reach != nil {
+		var left []Drop
+		servers, left = LeaveOut(servers, reach)
+		all = append(all, left...)
+		leftOut = len(left)
+	}
+	return servers, all, leftOut
+}
+
 // SessionMCP builds the MCP config for one boxed session: the shared bundle's
 // servers (only when includeUser: the account gate), the entry servers and the
 // image's. drops is what the caller already holds (the bundle grant's). The Key
@@ -123,6 +197,16 @@ func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, dro
 // bundle once and its flags and session config come from one bundle; without
 // one the bundle is ensured here.
 func (p *Provider) SessionMCP(g *Grant, includeUser bool, drops []Drop, entries []EntryServer, reach Reach) (SessionMCP, error) {
+	return p.SessionMCPLib(g, includeUser, drops, entries, nil, reach)
+}
+
+// SessionMCPLib is SessionMCP with a project's Library servers as one more
+// source (ComposeWithLibrary, with EntryLauncher and the grant's probe of the
+// Library programs). A document that was given a Library server has no Key: it
+// is one session's own (written to that session's folder by the library
+// package), never a file shared by key, which WriteSessionMCP and the binding
+// dir's writer refuse without one. With lib nil it is SessionMCP exactly.
+func (p *Provider) SessionMCPLib(g *Grant, includeUser bool, drops []Drop, entries []EntryServer, lib []LibServer, reach Reach) (SessionMCP, error) {
 	var dir, hash string
 	var resolves map[string]bool
 	if g != nil && g.Dir != "" {
@@ -149,33 +233,27 @@ func (p *Provider) SessionMCP(g *Grant, includeUser bool, drops []Drop, entries 
 			delete(user, n)
 		}
 	}
-	servers, drops := ComposeSessionMCP(user, image, resolves, drops, entries, entryLauncher)
-	var leftOut int
-	if reach != nil {
-		var left []Drop
-		servers, left = LeaveOut(servers, reach)
-		drops = append(drops, left...)
-		leftOut = len(left)
-	}
+	servers, drops, leftOut := ComposeLibraryReach(user, image, resolves, drops, entries, lib, EntryLauncher, reach)
 	doc, err := marshalMCPDoc(servers)
 	if err != nil {
 		return SessionMCP{}, err
 	}
-	return SessionMCP{Doc: doc, Key: hash + suffix, Drops: drops, LeftOut: leftOut}, nil
+	key := hash + suffix
+	if len(lib) > 0 {
+		key = ""
+	}
+	return SessionMCP{Doc: doc, Key: key, Drops: drops, LeftOut: leftOut}, nil
 }
 
-// PreviewMCP answers which remote servers a session would leave out, without
-// building or probing anything: the user's servers are read fresh from the host
-// file (a url server needs no probe), the image's from the last bundle Ensure
-// returned. Before any Ensure, or when that dir is gone, the image holds none.
-// The result holds only coded drops.
-func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Reach) ([]Drop, error) {
-	var user map[string]any
+// previewSources reads what a preview composes from, never building or probing:
+// the user's servers fresh from the host file (a url server needs no probe),
+// the image's and the entries' probe from the last bundle Ensure returned.
+// Before any Ensure, or when that dir is gone, the image holds none.
+func (p *Provider) previewSources(includeUser bool) (user, image map[string]any, resolves map[string]bool) {
 	if includeUser {
 		user, _ = filterMCPSource(readMCPSource(p.m.opts.MCPFile), DenyAllProber{})
 	}
-	image := map[string]any{}
-	var resolves map[string]bool // the last build's probe of the entries' commands, as SessionMCP uses
+	image = map[string]any{}
 	if dir := p.m.lastDir(); dir != "" {
 		if got, err := readServers(filepath.Join(dir, imageMCPName)); err == nil {
 			image = got
@@ -187,9 +265,83 @@ func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Rea
 	for n := range image {
 		delete(user, n)
 	}
-	servers, _ := ComposeSessionMCP(user, image, resolves, nil, entries, entryLauncher)
+	return user, image, resolves
+}
+
+// PreviewMCP answers which remote servers a session would leave out, without
+// building or probing anything (see previewSources). The result holds only
+// coded drops.
+func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Reach) ([]Drop, error) {
+	user, image, resolves := p.previewSources(includeUser)
+	servers, _ := ComposeSessionMCP(user, image, resolves, nil, entries, EntryLauncher)
 	_, left := LeaveOut(servers, reach)
 	return left, nil
+}
+
+// LibraryLoaded returns, in lib's order, the names of the Library servers the
+// composed servers hold exactly as the Library gave them: not left out by the
+// probe or the reach check, and not replaced by a token entry's or the image's
+// server of their name.
+func LibraryLoaded(servers map[string]any, lib []LibServer) []string {
+	var out []string
+	for _, l := range lib {
+		got, ok := servers[l.Name]
+		if !ok {
+			continue
+		}
+		a, aerr := json.Marshal(got)
+		b, berr := json.Marshal(l.Server)
+		if aerr == nil && berr == nil && bytes.Equal(a, b) && !slices.Contains(out, l.Name) {
+			out = append(out, l.Name)
+		}
+	}
+	return out
+}
+
+// PreviewLibraryMCP is PreviewMCP with a project's Library servers as one more
+// source: it composes with ComposeWithLibrary, as SessionMCPLib does, and
+// leaves out what reach refuses, without building or probing anything. loaded
+// is the names of the Library servers the session's config would hold as the
+// Library gave them; drops is every drop of the composition and the reach check
+// (the coded ones and the replaced-by rows), so the caller keeps what it needs.
+// A nil reach keeps everything.
+func (p *Provider) PreviewLibraryMCP(includeUser bool, entries []EntryServer, lib []LibServer, reach Reach) (loaded []string, drops []Drop) {
+	user, image, resolves := p.previewSources(includeUser)
+	servers, drops, _ := ComposeLibraryReach(user, image, resolves, nil, entries, lib, EntryLauncher, reach)
+	return LibraryLoaded(servers, lib), drops
+}
+
+// HostHasSkill reports whether the spawn would find a host skill of this name in
+// the bundle (Grant.HasSkill): the answer for the host-skill clash (design
+// section 12 item 3c) before a spawn. The bundle carries only the regular files
+// walkAllowed reaches, so a skill folder counts only when one is there. With a
+// last bundle, its skills/<name> is the answer; before any bundle, the user's
+// own folder is read the way the bundle would: a link followed, a directory
+// required, at least one regular file in it. A name that is not one plain path
+// element has none.
+func (p *Provider) HostHasSkill(name string) bool {
+	if dir := p.m.lastDir(); dir != "" {
+		return Grant{Dir: dir}.HasSkill(name)
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	return p.m.holdsRegularFile(filepath.Join(p.m.opts.Source, "skills", name))
+}
+
+// holdsRegularFile reports whether path, a link followed, is or holds a regular
+// file. It reads the tree with the bundle's own walk (walkAllowed), so it has
+// the same link depth cap, visited set and refusal of a link to an enclosing
+// tree: a link loop cannot fan out and the answer matches what a bundle copies.
+func (m *Manager) holdsRegularFile(path string) bool {
+	found := false
+	_ = m.walkAllowed(path, "", 0, map[string]bool{}, func(_ string, fi os.FileInfo) error {
+		if fi.Mode().IsRegular() {
+			found = true
+		}
+		return nil
+	}, nil)
+	return found
 }
 
 // A config that carries the user's personal servers must never be readable from

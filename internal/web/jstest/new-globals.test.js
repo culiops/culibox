@@ -14,7 +14,7 @@ const STATIC = path.join(__dirname, "..", "static");
 
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
-  "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", REACH_TITLE: "string",
+  "spawnpreview.js": { pfKind: "function", pfFolder: "function", pfGroups: "function", pfSamePath: "function", PF_PROJECTS: "string", PF_TEMPLATES: "string", reachSummary: "function", reachLeftOut: "function", REACH_TITLE: "string",
     ownLoginDefault: "function", reachNeedsYou: "function", reachWebsites: "function", OWN_LOGIN_YOURS: "string", OWN_LOGIN_PROJECT: "string", OWN_LOGIN_NO_PUSH: "string", OWN_LOGIN_ONCE: "string",
     // Task 4 (rework): the named capabilities behind the .claude gates; spawnform.js, profileview.js, profilepage.js and pfv-new.js call them bare.
     profHasAgentLogin: "function", profHasAgentOptions: "function", profOffersReplies: "function",
@@ -34,7 +34,9 @@ const NEW_GLOBALS = {
     // N1: renderSpawnReach draws the list the start sends; the submit reads what is on screen.
     spawnOwnLoginForReach: "function", spawnOwnLoginOnScreen: "function",
     // #409: renderSpawnReach asks the preview; app.js's openSpawnDialog resets it.
-    spawnMCPFetch: "function", spawnMCPReset: "function" },
+    spawnMCPFetch: "function", spawnMCPReset: "function",
+    // Task 21 (Library): renderSpawnReach asks the library preview; spawnMCPReset forgets it by name behind typeof.
+    spawnLibFetch: "function", spawnLibReset: "function" },
   // C4: app.js's spawnSyncValues runs the touched values through the widening rule.
   "spawnform.js": { spawnTouchedPlan: "function", spawnTouchedNote: "function", carryModeDefault: "function", acctWidens: "function" },
   // Task 9: profilepage.js, credentials.js and the phone editor call these bare; keephosts.js reads accessmodel.js's accSharedHost at run time.

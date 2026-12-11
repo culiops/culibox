@@ -663,8 +663,11 @@ func TestSpawnDeskOnHostIsToldItIsNotContained(t *testing.T) {
 	if !strings.Contains(deskHostGuidance, "not in a CuliBox box") {
 		t.Fatalf("the line does not say so: %q", deskHostGuidance)
 	}
-	if got := run(config.RuntimeBox, dp); slices.Contains(got, "--append-system-prompt") {
-		t.Fatalf("boxed Desk ExtraArgs = %q", got)
+	// A boxed Desk spawn's note is the Library's line alone: no host line, and
+	// nothing else is bound to add to it.
+	got = run(config.RuntimeBox, dp)
+	if i := slices.Index(got, "--append-system-prompt"); i < 0 || i+1 >= len(got) || got[i+1] != libraryAsk || slices.Contains(got, deskHostGuidance) {
+		t.Fatalf("boxed Desk ExtraArgs = %q, want the note to be exactly %q", got, libraryAsk)
 	}
 	if got := run(config.RuntimeHost, other); slices.Contains(got, "--append-system-prompt") {
 		t.Fatalf("host elsewhere ExtraArgs = %q", got)
