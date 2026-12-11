@@ -38,8 +38,15 @@ var (
 	// stream (lines being read, and lines waiting for or in their exchange).
 	// A stream that cannot reserve its next line stops reading until it can.
 	MCPLineBudget int64 = 256 << 20
-	MCPHeartbeat        = 30 * time.Second
-	MCPCloseGrace       = 30 * time.Second
+	// MCPLineBudgetPerBox is the share of it one box may hold: 16 whole lines,
+	// as many as its share of the exchange places.
+	MCPLineBudgetPerBox int64 = 64 << 20
+	// MCPLineSilence: once a line has begun, this long with no byte from the
+	// box ends the stream (the pipe writes a line in one go; heartbeats go the
+	// other way), so a half-sent line cannot hold its reservation.
+	MCPLineSilence = 30 * time.Second
+	MCPHeartbeat   = 30 * time.Second
+	MCPCloseGrace  = 30 * time.Second
 	// MCPWriteStall bounds one write to the box: a box that reads nothing for
 	// this long has its stream ended, so it cannot hold its places forever. The
 	// same 5 minutes as a silent server (the Limits table).
@@ -74,7 +81,7 @@ type MCPSource interface {
 func (b *Broker) SetMCP(src MCPSource, client func(host string) *http.Client) {
 	b.mcpSrc, b.mcpClient = src, client
 	b.mcpPlaces = mcpfwd.NewPlaces(MCPExchangesTotal, MCPExchangesPerBox)
-	b.mcpLines = mcpfwd.NewBudget(MCPLineBudget)
+	b.mcpLines = mcpfwd.NewBudget(MCPLineBudget, MCPLineBudgetPerBox)
 }
 
 // mcpSession is the cancel shared by one session's streams: Forget and
@@ -252,8 +259,13 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	client := b.mcpClient(grant.Host)
 	defer client.CloseIdleConnections()
 	cfg := mcpfwd.Config{Host: grant.Host, InFlight: MCPInFlight, Busy: "too many requests to " + name + " at once.",
-		Heartbeat: MCPHeartbeat, CloseGrace: MCPCloseGrace, Places: b.mcpPlaces, Key: sv.Box, Lines: b.mcpLines}
-	up := func() (mcpfwd.Upstream, *mcpfwd.Refused) { return b.mcpLive(sid, grant, client) }
+		Heartbeat: MCPHeartbeat, CloseGrace: MCPCloseGrace, Places: b.mcpPlaces, Key: sv.Box, Lines: b.mcpLines,
+		LineSilence: MCPLineSilence,
+		// The session-end DELETE is CuliBox's clean-up of the server's session,
+		// run when the stream closes (often because the session ended): it
+		// checks the entry and its token, not that the session is live.
+		EndUp: func() (mcpfwd.Upstream, *mcpfwd.Refused) { return b.mcpLive(sid, "", grant, client) }}
+	up := func() (mcpfwd.Upstream, *mcpfwd.Refused) { return b.mcpLive(sid, nonce, grant, client) }
 	rec := func(res mcpfwd.Result) error {
 		// An exchange that may have reached the server is always recorded;
 		// one refused before anything was sent is throttled.
@@ -269,10 +281,11 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 	err := mcpfwd.Stream(ctx, body, out, out.flush, cfg, up, rec)
-	stopKill()
-	if err != nil {
+	if !stopKill() || err != nil {
 		// Not a clean end of the body: the reply is cut, so the box sees an
-		// incomplete stream, and a read still blocked on the box returns.
+		// incomplete stream, and a read still blocked on the box returns. When
+		// the AfterFunc's kill had already started, this waits for it (kill
+		// holds out.mu), so it never runs after the handler returns.
 		out.kill()
 	}
 	body.close() // the body is not read once the handler returns
@@ -285,8 +298,8 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 func (b *Broker) mcpRowDue(sid, entry, outcome string) bool {
 	now := b.now()
 	k := mcpRowKey{sid, entry, outcome}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.mcpRowMu.Lock()
+	defer b.mcpRowMu.Unlock()
 	if now.Sub(b.mcpRowPrune) >= deniedWindow {
 		b.mcpRowPrune = now
 		for key, t := range b.mcpRowLast {
@@ -312,11 +325,21 @@ func (b *Broker) recordMCPRow(r MCPRow) {
 	}
 }
 
-// mcpLive is the check before every exchange: the entry is still the one the
-// session loaded, its token is still in Credentials and still lists the
-// entry's host, and the store gives the value. Nothing is sent upstream on a
-// refusal. The value lives only for the exchange it is returned for.
-func (b *Broker) mcpLive(sid string, g config.LibraryGrant, client *http.Client) (mcpfwd.Upstream, *mcpfwd.Refused) {
+// mcpLive is the check before every exchange: the session is still live and
+// this spawn's (skipped with nonce "", for the session-end DELETE), the entry
+// is still the one the session loaded, its token is still in Credentials and
+// still lists the entry's host, and the store gives the value. Nothing is
+// sent upstream on a refusal. The value lives only for the exchange it is
+// returned for.
+func (b *Broker) mcpLive(sid, nonce string, g config.LibraryGrant, client *http.Client) (mcpfwd.Upstream, *mcpfwd.Refused) {
+	if nonce != "" {
+		// The session first, as at open: one that ended (or was replaced by a
+		// new spawn) forwards nothing more, and its token is not read.
+		sv, found := b.lookup(sid)
+		if refusalReason(sv, found, nonce, kindMCP) != "" {
+			return mcpfwd.Upstream{}, &mcpfwd.Refused{Text: mcpDeniedReply, Outcome: string(OutcomeDeniedSession)}
+		}
+	}
 	e, ok := b.mcpSrc.Entry(g.Name)
 	if !ok {
 		return mcpfwd.Upstream{}, &mcpfwd.Refused{Text: g.Name + " was removed from the library.", Outcome: mcpfwd.OutcomeRemoved}

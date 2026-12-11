@@ -632,6 +632,18 @@ func TestMCPRouteLiveChecks(t *testing.T) {
 			if e.up.n.Load() != 1 {
 				t.Fatalf("%d upstream requests: the refused exchanges went upstream", e.up.n.Load())
 			}
+			// The token is resolved last: a refusal of the entry, the token
+			// entry or its host never reads it (one resolve: the first exchange).
+			switch c.outcome {
+			case mcpfwd.OutcomeRemoved, mcpfwd.OutcomeChanged, mcpfwd.OutcomeTokenHost:
+				if e.fr.count() != 1 {
+					t.Fatalf("%d resolves: the token was read for a refusal before the store", e.fr.count())
+				}
+			case mcpfwd.OutcomeTokenMissing:
+				if c.name == "token removed" && e.fr.count() != 1 {
+					t.Fatalf("%d resolves for a token that is gone", e.fr.count())
+				}
+			}
 			rows := e.rec.mcpRows()
 			if len(rows) != 2 || rows[0].Outcome != mcpfwd.OutcomeOK || rows[1].Outcome != c.outcome ||
 				rows[1].BytesUp != 0 || rows[1].Status != 0 {
@@ -1347,5 +1359,130 @@ func waitRows(t *testing.T, rec *memRec, n int) {
 	deadline := time.Now().Add(5 * time.Second)
 	for len(rec.mcpRows()) < n && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// A session that ends while its stream is open forwards nothing more: the next
+// line is refused with the words a not-live session gets at open, nothing goes
+// upstream and the token is not read. The session-end DELETE, CuliBox's own
+// clean-up of the server's session, still runs when the stream closes.
+func TestMCPRouteSessionEndsMidStream(t *testing.T) {
+	var mu sync.Mutex
+	sv := mcpSessionView()
+	sv.Box = testBox
+	b := New(secret, func(id string) (SessionView, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return sv, id == "claude-3"
+	}, &fakeMinter{}, &memRec{})
+	rec := b.mcpRec.(*memRec)
+	fr := &fakeResolver{}
+	b.SetResolver(fr)
+	var deletes atomic.Int64
+	up := newMCPUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+			return
+		}
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`)
+	})
+	b.SetMCP(newMCPSource(), up.client)
+	srv := mcpServer(t, b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	c.next(t)
+	n, resolves := up.n.Load(), fr.count()
+
+	mu.Lock()
+	sv.Live = false
+	mu.Unlock()
+	c.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}`)
+	if l := c.next(t); l != rpcErr("2", mcpDeniedReply) {
+		t.Fatalf("%q", l)
+	}
+	if up.n.Load() != n || fr.count() != resolves {
+		t.Fatalf("upstream %d -> %d, resolves %d -> %d: an ended session forwarded", n, up.n.Load(), resolves, fr.count())
+	}
+	c.pw.Close()
+	if err := c.end(t); err != nil {
+		t.Fatal(err)
+	}
+	if deletes.Load() != 1 {
+		t.Fatalf("%d DELETEs: the server's session was not ended", deletes.Load())
+	}
+	rows := rec.mcpRows()
+	if len(rows) != 3 || rows[1].Outcome != string(OutcomeDeniedSession) || rows[2].Outcome != mcpfwd.OutcomeSessionEnd {
+		t.Fatalf("rows %+v", rows)
+	}
+	// A new spawn under the same id (another nonce) is refused the same way.
+	mu.Lock()
+	sv.Live, sv.Nonce = true, nonceB
+	mu.Unlock()
+	if v, found := b.lookup("claude-3"); refusalReason(v, found, nonceA, kindMCP) == "" {
+		t.Fatal("the old spawn's nonce still passes")
+	}
+}
+
+// Box A's pending lines cannot keep box B's small request from being read: A
+// holds at most its share of the line budget.
+func TestMCPRouteLineBudgetPerBox(t *testing.T) {
+	setVar(t, &MCPLineBudget, 8<<20)       // two whole lines
+	setVar(t, &MCPLineBudgetPerBox, 4<<20) // one per box
+	const boxB = "ab-box-bbbbbbbbbbbb"
+	sB := mcpSessionView()
+	sB.Box = boxB
+	e := mcpSetup(t, map[string]SessionView{"claude-1": mcpSessionView(), "claude-2": mcpSessionView(), "claude-3": sB}, nil)
+	srvA, srvB := mcpServer(t, e.b, testBox), mcpServer(t, e.b, boxB)
+	a1 := dialMCP(t, srvA.URL, tokA("claude-1"), mcpEntry, nil)
+	a2 := dialMCP(t, srvA.URL, tokA("claude-2"), mcpEntry, nil)
+	io.WriteString(a1.pw, `{"jsonrpc":"2.0","id":1,`) // pending large lines of box A
+	io.WriteString(a2.pw, `{"jsonrpc":"2.0","id":2,`)
+	deadline := time.Now().Add(5 * time.Second)
+	for e.b.mcpLines.HeldBy(testBox) != 4<<20 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if h := e.b.mcpLines.HeldBy(testBox); h != 4<<20 {
+		t.Fatalf("box A holds %d, want its share of 4 MiB", h)
+	}
+	b := dialMCP(t, srvB.URL, tokA("claude-3"), mcpEntry, nil)
+	b.send(t, `{"jsonrpc":"2.0","id":9,"method":"ping"}`)
+	if l := b.next(t); l != `{"jsonrpc":"2.0","id":9,"result":{"ok":true}}` {
+		t.Fatalf("%q", l)
+	}
+	if p := e.b.mcpLines.Peak(); p > MCPLineBudget {
+		t.Fatalf("peak %d past %d", p, MCPLineBudget)
+	}
+}
+
+// A line begun and then silent for MCPLineSilence ends the stream (the box
+// sees a cut stream) and gives its reservation back.
+func TestMCPRouteLineSilence(t *testing.T) {
+	setVar(t, &MCPLineSilence, 200*time.Millisecond)
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	c.next(t)
+	io.WriteString(c.pw, `{"jsonrpc":"2.0","id":2,`)
+	start := time.Now()
+	if err := c.end(t); err == nil {
+		t.Fatal("a silent half-line ended the stream as if complete")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for e.b.mcpLines.Held() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if h := e.b.mcpLines.Held(); h != 0 {
+		t.Fatalf("held %d after the stream ended", h)
+	}
+	if e.up.n.Load() != 1 {
+		t.Fatal("the half-line went upstream")
 	}
 }

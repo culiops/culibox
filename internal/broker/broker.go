@@ -173,11 +173,13 @@ type Broker struct {
 	mcpRec     MCPRecorder      // nil when rec cannot store MCP exchange rows: the MCP route answers 404
 
 	// The MCP route (mcp.go). mcpSrc, mcpClient, mcpPlaces and mcpLines are
-	// set before the broker serves (SetMCP); the rest is guarded by mu.
+	// set before the broker serves (SetMCP); mcpRowLast and mcpRowPrune are
+	// guarded by mcpRowMu; the rest by mu.
 	mcpSrc        MCPSource
 	mcpClient     func(host string) *http.Client
 	mcpPlaces     *mcpfwd.Places          // the exchanges in flight across every stream, with a per-box share
 	mcpLines      *mcpfwd.Budget          // the request-line bytes held across every stream
+	mcpRowMu      sync.Mutex              // guards mcpRowLast and mcpRowPrune, apart from mu
 	mcpRowLast    map[mcpRowKey]time.Time // the last refusal row written per session, entry and outcome
 	mcpRowPrune   time.Time
 	mcpSess       map[string]*mcpSession // per session: the cancel its streams share

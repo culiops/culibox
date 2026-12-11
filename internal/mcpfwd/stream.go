@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/hostmatch"
@@ -41,12 +42,24 @@ type Config struct {
 	Places *Places
 	Key    string
 	// Lines is shared by every stream of the broker: the request-line bytes
-	// held in memory. A line reserves maxLine when its first byte arrives
-	// (waiting, and so not reading the body, until it can), keeps only its
-	// buffer's size once read, and gives that back when its exchange ends.
-	// nil means no shared bound.
+	// held in memory, in all and per Key. A line reserves maxLine when its
+	// first byte arrives (waiting, and so not reading the body, until it can),
+	// is copied to its exact size once read, keeps only that, and gives it
+	// back when its exchange ends. nil means no shared bound.
 	Lines *Budget
+	// LineSilence: once a line has begun (its budget reserved), this long with
+	// no byte from the box ends the stream, so a half-sent line cannot hold
+	// its reservation forever. 0 means no bound.
+	LineSilence time.Duration
+	// EndUp is the check before the session-end DELETE when the stream
+	// closes; nil means up. The DELETE is CuliBox's own clean-up of the
+	// server's session, not an exchange of the box, so the broker's EndUp
+	// checks the entry and its token but not that the session is still live.
+	EndUp func() (Upstream, *Refused)
 }
+
+// errLineSilent ends a stream whose box went silent in the middle of a line.
+var errLineSilent = errors.New("the box sent nothing in the middle of a line")
 
 // errGraceOver ends the exchanges still running CloseGrace after the body ended.
 var errGraceOver = errors.New("close grace over")
@@ -111,7 +124,11 @@ func Stream(ctx context.Context, body io.Reader, w io.Writer, flush func() error
 		// where an exchange still may. Not after a record failed: nothing more
 		// goes upstream once the audit fails. Its own 5 s, not the stream's
 		// ctx, which may be gone.
-		if u, refused := up(); refused == nil {
+		endUp := cfg.EndUp
+		if endUp == nil {
+			endUp = up
+		}
+		if u, refused := endUp(); refused == nil {
 			start := time.Now()
 			if res := EndSession(context.WithoutCancel(ctx), u, &s.st); res.Sent {
 				// The DELETE carried the token: it has its row.
@@ -156,6 +173,11 @@ type stream struct {
 	// reader answers itself. Stream waits for it, so nothing writes after it
 	// returns.
 	wg sync.WaitGroup
+
+	// The mid-line silence clock (LineSilence).
+	lastByte  atomic.Int64 // unix ns of the box's last byte
+	silenceMu sync.Mutex
+	silence   *time.Timer // set while a line is being read
 }
 
 // end stops the stream with err (a write or read failure): exchanges in
@@ -270,11 +292,11 @@ func (s *stream) stopped() bool {
 // only the line's buffer stays reserved, until its exchange ends. It returns
 // nil at the end of the body or when the stream stops, or the read error.
 func (s *stream) read(body io.Reader) error {
-	br := bufio.NewReaderSize(body, streamReadBuffer)
+	br := bufio.NewReaderSize(touchReader{body, s}, streamReadBuffer)
 	var line []byte
 	over := false
 	var reserved int64 // budget held for the line being read
-	defer func() { s.give(reserved) }()
+	defer func() { s.give(reserved); s.lineDone() }()
 	for {
 		if s.cfg.Lines != nil && reserved == 0 {
 			if _, err := br.Peek(1); err != nil {
@@ -283,10 +305,11 @@ func (s *stream) read(body io.Reader) error {
 				}
 				return err
 			}
-			if s.cfg.Lines.Reserve(s.ctx, maxLine) != nil {
+			if s.cfg.Lines.Reserve(s.ctx, s.cfg.Key, maxLine) != nil {
 				return nil // the stream ended while waiting
 			}
 			reserved = maxLine
+			s.lineBegun() // the silence clock starts once the line may be read
 		}
 		chunk, err := br.ReadSlice('\n')
 		whole := err == nil
@@ -304,11 +327,17 @@ func (s *stream) read(body io.Reader) error {
 			if s.stopped() {
 				return nil
 			}
+			s.lineDone()
+			if !over && cap(line) > len(line) {
+				// An exact copy, so a line waiting for its place holds no
+				// growth slack.
+				line = append(make([]byte, 0, len(line)), line...)
+			}
 			var held int64
 			if reserved > 0 && !over {
-				held = int64(cap(line))
+				held = int64(cap(line)) // its buffer, which is now exactly the line
 			}
-			s.give(reserved - held) // only the line's own buffer stays reserved
+			s.give(reserved - held) // only the line itself stays reserved
 			reserved = 0
 			if over {
 				s.oversize()
@@ -333,7 +362,58 @@ func (s *stream) read(body io.Reader) error {
 // give returns n bytes of the line budget.
 func (s *stream) give(n int64) {
 	if s.cfg.Lines != nil && n > 0 {
-		s.cfg.Lines.Release(n)
+		s.cfg.Lines.Release(s.cfg.Key, n)
+	}
+}
+
+// touchReader notes the time of every byte the box sends, for LineSilence.
+type touchReader struct {
+	r io.Reader
+	s *stream
+}
+
+func (t touchReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if n > 0 {
+		t.s.lastByte.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// lineBegun starts the silence clock of a line: LineSilence with no byte
+// ends the stream.
+func (s *stream) lineBegun() {
+	if s.cfg.LineSilence <= 0 {
+		return
+	}
+	s.lastByte.Store(time.Now().UnixNano())
+	s.silenceMu.Lock()
+	defer s.silenceMu.Unlock()
+	var check func()
+	check = func() {
+		s.silenceMu.Lock()
+		defer s.silenceMu.Unlock()
+		if s.silence == nil {
+			return // the line was done
+		}
+		quiet := time.Since(time.Unix(0, s.lastByte.Load()))
+		if quiet >= s.cfg.LineSilence {
+			s.silence = nil
+			go s.end(errLineSilent) // not under silenceMu
+			return
+		}
+		s.silence = time.AfterFunc(s.cfg.LineSilence-quiet, check)
+	}
+	s.silence = time.AfterFunc(s.cfg.LineSilence, check)
+}
+
+// lineDone stops the silence clock.
+func (s *stream) lineDone() {
+	s.silenceMu.Lock()
+	defer s.silenceMu.Unlock()
+	if s.silence != nil {
+		s.silence.Stop()
+		s.silence = nil
 	}
 }
 

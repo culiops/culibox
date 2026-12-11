@@ -737,7 +737,7 @@ func TestStreamRawRefusal(t *testing.T) {
 func TestStreamLineBudget(t *testing.T) {
 	var n atomic.Int64
 	e := newEnv(t, echoHandler(&n))
-	budget := NewBudget(maxLine)
+	budget := NewBudget(maxLine, maxLine)
 	cfg := testConfig()
 	cfg.Lines = budget
 
@@ -782,7 +782,7 @@ func TestStreamLineBudget(t *testing.T) {
 // Busy refusals, blank lines and over-long lines give their bytes back too.
 func TestStreamLineBudgetReturned(t *testing.T) {
 	bu, e := blockingEnv(t)
-	budget := NewBudget(64 << 20)
+	budget := NewBudget(64<<20, 64<<20)
 	cfg := testConfig()
 	cfg.Lines, cfg.InFlight = budget, 1
 	var s sink
@@ -796,8 +796,10 @@ func TestStreamLineBudgetReturned(t *testing.T) {
 	for len(r.all()) < 2 {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if h := budget.Held(); h <= 0 || h >= 4096 {
-		t.Fatalf("held %d with one small line in flight", h)
+	// The line in flight holds exactly its own length (an exact copy, no
+	// growth slack); the busy, blank and over-long lines hold nothing.
+	if h, want := budget.Held(), int64(len(`{"jsonrpc":"2.0","id":1,"method":"a"}`)); h != want {
+		t.Fatalf("held %d with one line of %d bytes in flight", h, want)
 	}
 	bu.free()
 	pw.Close()
@@ -839,4 +841,189 @@ func TestPlacesPerKey(t *testing.T) {
 	if err := <-got; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A line that has begun and then goes silent for LineSilence ends the stream,
+// and its reservation is given back.
+func TestStreamLineSilence(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	budget := NewBudget(64<<20, 64<<20)
+	cfg := testConfig()
+	cfg.Lines, cfg.Key, cfg.LineSilence = budget, "box-a", 100*time.Millisecond
+	var s sink
+	var r recs
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	done := make(chan error, 1)
+	go func() { done <- Stream(context.Background(), pr, &s, s.flush, cfg, upOf(e.up), r.rec) }()
+	// A whole line, then a quiet stretch longer than LineSilence between lines:
+	// only silence inside a line counts.
+	io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n")
+	time.Sleep(300 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("the stream ended between lines: %v", err)
+	default:
+	}
+	// Bytes that keep coming inside one line keep it alive.
+	io.WriteString(pw, `{"jsonrpc":"2.0",`)
+	for i := 0; i < 5; i++ {
+		time.Sleep(50 * time.Millisecond)
+		io.WriteString(pw, ` `)
+	}
+	io.WriteString(pw, `"id":2,"method":"b"}`+"\n")
+	// A line begun, then silence.
+	io.WriteString(pw, `{"jsonrpc":"2.0","id":3,`)
+	start := time.Now()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errLineSilent) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		pr.CloseWithError(errors.New("test over"))
+		t.Fatal("a silent half-line held the stream")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	pr.CloseWithError(errors.New("test over")) // the broker's kill
+	deadline := time.Now().Add(2 * time.Second)
+	for budget.Held() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if budget.Held() != 0 {
+		t.Fatalf("held %d after the stream", budget.Held())
+	}
+	wantLines(t, s.replies(), `{"jsonrpc":"2.0","id":1,"result":{"m":"a"}}`, `{"jsonrpc":"2.0","id":2,"result":{"m":"b"}}`)
+}
+
+// One key holds at most its share of the line budget, so a box whose lines
+// are pending cannot keep another box's line from being read.
+func TestBudgetPerKey(t *testing.T) {
+	b := NewBudget(2*maxLine, maxLine)
+	ctx := context.Background()
+	if err := b.Reserve(ctx, "a", maxLine); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := b.Reserve(short, "a", maxLine); err == nil {
+		t.Fatal("box a got past its share")
+	}
+	if err := b.Reserve(ctx, "b", maxLine); err != nil {
+		t.Fatal(err)
+	}
+	if b.HeldBy("a") != maxLine || b.HeldBy("b") != maxLine || b.Held() != 2*maxLine {
+		t.Fatalf("held a %d b %d all %d", b.HeldBy("a"), b.HeldBy("b"), b.Held())
+	}
+	b.Release("a", maxLine)
+	b.Release("b", maxLine)
+	if b.Held() != 0 || b.HeldBy("a") != 0 {
+		t.Fatalf("held %d after release", b.Held())
+	}
+}
+
+// Waiters are served in the order they came: a release never lets a later
+// waiter overtake an earlier one that can take, so none starves.
+func TestGateServesInOrder(t *testing.T) {
+	p := NewPlaces(1, 1)
+	ctx := context.Background()
+	if err := p.Acquire(ctx, "holder"); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 8)
+	for _, k := range []string{"k1", "k2", "k3", "k4"} {
+		go func() {
+			if err := p.Acquire(ctx, k); err == nil {
+				got <- k
+			}
+		}()
+		// Queued one after another.
+		for deadline := time.Now().Add(2 * time.Second); ; {
+			p.g.mu.Lock()
+			n := len(p.g.q)
+			p.g.mu.Unlock()
+			if n == int(k[1]-'0') || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	release := "holder"
+	for _, want := range []string{"k1", "k2", "k3", "k4"} {
+		p.Release(release)
+		select {
+		case k := <-got:
+			if k != want {
+				t.Fatalf("served %s, want %s", k, want)
+			}
+			release = k
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s was never served", want)
+		}
+	}
+	p.Release(release)
+}
+
+// A waiter whose ctx ends leaves the queue and takes nothing; the queue goes
+// on serving the others.
+func TestGateWaiterGivesUp(t *testing.T) {
+	p := NewPlaces(1, 1)
+	ctx := context.Background()
+	p.Acquire(ctx, "holder")
+	short, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	if err := p.Acquire(short, "quitter"); err == nil {
+		t.Fatal("served while full")
+	}
+	got := make(chan error, 1)
+	go func() { got <- p.Acquire(ctx, "next") }()
+	time.Sleep(20 * time.Millisecond)
+	p.Release("holder")
+	if err := <-got; err != nil {
+		t.Fatal(err)
+	}
+	p.g.mu.Lock()
+	q, used := len(p.g.q), p.used
+	p.g.mu.Unlock()
+	if q != 0 || used != 1 {
+		t.Fatalf("queue %d, used %d", q, used)
+	}
+}
+
+// A waiter served at the moment its ctx ends keeps what it was given (no
+// place is lost): Acquire returns nil and the place is counted.
+func TestGateServedAsCtxEnds(t *testing.T) {
+	p := NewPlaces(1, 1)
+	p.Acquire(context.Background(), "holder")
+	ctx, cancel := context.WithCancel(context.Background())
+	got := make(chan error, 1)
+	go func() { got <- p.Acquire(ctx, "w") }()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		p.g.mu.Lock()
+		n := len(p.g.q)
+		p.g.mu.Unlock()
+		if n == 1 {
+			break
+		}
+	}
+	p.g.mu.Lock()
+	cancel()                          // the waiter wakes on ctx and waits for the lock...
+	time.Sleep(20 * time.Millisecond) // ...while the place is handed to it
+	p.used--
+	delete(p.byKey, "holder")
+	p.g.serveLocked()
+	p.g.mu.Unlock()
+	if err := <-got; err != nil {
+		t.Fatalf("served as its ctx ended, Acquire = %v: the place is lost", err)
+	}
+	p.g.mu.Lock()
+	used := p.used
+	p.g.mu.Unlock()
+	if used != 1 {
+		t.Fatalf("used %d", used)
+	}
+	p.Release("w")
 }
