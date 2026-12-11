@@ -150,9 +150,17 @@ func TestDecide(t *testing.T) {
 					t.Fatalf("times %v %v", p.Update.CheckedAt, p.Update.LastReached)
 				}
 			}},
-		{"reach gone sets source changed", withUpdate(brE, offered), ReachGone, RemoteRefs{}, now,
+		{"one reach gone only marks the entry", withUpdate(brE, offered), ReachGone, RemoteRefs{}, now,
 			func(t *testing.T, p Plan) {
-				if !p.Update.SourceChanged || p.Update.Sightings != nil || p.Update.Ready != nil {
+				want := offered
+				want.CheckedAt, want.GoneSince = now, now
+				if !equalUpdate(p.Update, want) || p.Fetch != nil {
+					t.Fatalf("got %+v", p.Update)
+				}
+			}},
+		{"reach gone a day after a pending one sets source changed", withUpdate(brE, func() Update { u := offered; u.GoneSince = at(19); return u }()), ReachGone, RemoteRefs{}, now,
+			func(t *testing.T, p Plan) {
+				if !p.Update.SourceChanged || p.Update.Sightings != nil || p.Update.Ready != nil || !p.Update.GoneSince.IsZero() {
 					t.Fatalf("got %+v", p.Update)
 				}
 			}},
@@ -631,7 +639,7 @@ func equalUpdate(a, b Update) bool {
 	return a.Candidate == b.Candidate && a.CandidateTag == b.CandidateTag && a.FirstSeen.Equal(b.FirstSeen) &&
 		a.SourceChanged == b.SourceChanged && a.CheckedAt.Equal(b.CheckedAt) && a.LastReached.Equal(b.LastReached) &&
 		a.Review == b.Review && a.Blocked == b.Blocked && a.WentBackFrom == b.WentBackFrom && a.ReadyHead == b.ReadyHead &&
-		slices.Equal(as, bs)
+		a.GoneSince.Equal(b.GoneSince) && slices.Equal(as, bs)
 }
 
 func TestDecideTagSpellings(t *testing.T) {
@@ -1534,4 +1542,108 @@ func TestFetchFailed(t *testing.T) {
 	if NotProvenWords == "" || strings.HasSuffix(NotProvenWords, ".") {
 		t.Error("NotProvenWords is a W14 reason: no final period")
 	}
+}
+
+// ReachGone (a 401, 403 or 404 answer) marks the source changed only at the
+// second daily check in a row that gets an answer. The first one marks the
+// entry (GoneSince) and otherwise counts as no answer: CheckedAt only, the
+// sightings and the offer stay, LastReached stays (it is not a reached check
+// for the 48-hour rules). A check with no answer in between keeps the mark
+// (fail closed); any answer at the address clears it. A second answer less
+// than a day after the mark (the same day's hourly retry) does not count;
+// a mark ahead of the clock (the clock went back) starts again now.
+func TestDecideGoneNeedsTwoDailyAnswers(t *testing.T) {
+	pin, x, y := hexOf(1), hexOf(2), hexOf(3)
+	tagE := tagLine("v1.2.0", pin)
+	listed := withTags(lt("v1.2.0", pin, "v1.3.0", x, "v1.4.0", y)...)
+	offered := Update{
+		Candidate: x, CandidateTag: "v1.3.0", FirstSeen: at(1), CheckedAt: at(19), LastReached: at(19),
+		Ready:     readyOf(x, "v1.3.0"),
+		Sightings: []Sighting{sg(x, "v1.3.0", at(1)), sg(y, "v1.4.0", at(10))},
+	}
+	type check struct {
+		reach Reach
+		now   time.Time
+	}
+	run := func(e Entry, u Update, checks ...check) Update {
+		e.Update = &u
+		for _, c := range checks {
+			refs := RemoteRefs{}
+			if c.reach == ReachOK {
+				refs = listed
+			}
+			got := Decide(e, c.reach, refs, c.now, updWait).Update
+			e.Update = &got
+		}
+		return *e.Update
+	}
+	changed := func(t *testing.T, u Update, checkedAt time.Time) {
+		t.Helper()
+		if !u.SourceChanged || u.Sightings != nil || !u.GoneSince.IsZero() || !u.CheckedAt.Equal(checkedAt) || !u.LastReached.Equal(at(19)) {
+			t.Fatalf("want source changed: %+v", u)
+		}
+		noOffer(t, u)
+	}
+	pending := func(t *testing.T, u Update, since, checkedAt time.Time) {
+		t.Helper()
+		want := offered
+		want.GoneSince, want.CheckedAt = since, checkedAt
+		if !equalUpdate(u, want) {
+			t.Fatalf("want a pending mark at %v:\n got %+v\nwant %+v", since, u, want)
+		}
+	}
+
+	t.Run("one 404 then an answer: no warning, mark cleared", func(t *testing.T) {
+		u := run(tagE, offered, check{ReachGone, at(20)})
+		pending(t, u, at(20), at(20))
+		if st := StateOf(withUpdate(tagE, u), true, at(20), updWait); st.State != "offer" {
+			t.Fatalf("a pending mark hid the offer: %+v", st)
+		}
+		u = run(tagE, u, check{ReachOK, at(21)})
+		if u.SourceChanged || !u.GoneSince.IsZero() || !u.LastReached.Equal(at(21)) || u.Ready == nil || u.Candidate != y && u.Candidate != x {
+			t.Fatalf("after an answer: %+v", u)
+		}
+	})
+	t.Run("two 404s on consecutive days", func(t *testing.T) {
+		changed(t, run(tagE, offered, check{ReachGone, at(20)}, check{ReachGone, at(21)}), at(21))
+	})
+	t.Run("a 404, no answer, a 404: the check in between does not reset the pair", func(t *testing.T) {
+		changed(t, run(tagE, offered, check{ReachGone, at(20)}, check{ReachDown, at(21)}, check{ReachGone, at(22)}), at(22))
+		changed(t, run(tagE, offered, check{ReachGone, at(20)}, check{Reach(0), at(21)}, check{ReachGone, at(22)}), at(22))
+	})
+	t.Run("the same day's hourly retry does not count", func(t *testing.T) {
+		u := run(tagE, offered, check{ReachGone, at(20)}, check{ReachGone, at(20).Add(time.Hour)})
+		pending(t, u, at(20), at(20).Add(time.Hour))
+		u = run(tagE, offered, check{ReachGone, at(20)}, check{ReachGone, at(20).Add(CheckEvery - clockSkew - time.Second)})
+		pending(t, u, at(20), at(20).Add(CheckEvery-clockSkew-time.Second))
+		changed(t, run(tagE, offered, check{ReachGone, at(20)}, check{ReachGone, at(20).Add(CheckEvery - clockSkew)}), at(20).Add(CheckEvery-clockSkew))
+	})
+	t.Run("a listing refused in between clears the mark", func(t *testing.T) {
+		u := run(tagE, offered, check{ReachGone, at(20)}, check{ReachUnlisted, at(21)})
+		if u.SourceChanged || !u.GoneSince.IsZero() {
+			t.Fatalf("after a refused listing: %+v", u)
+		}
+		u = run(tagE, u, check{ReachGone, at(22)})
+		if u.SourceChanged || !u.GoneSince.Equal(at(22)) {
+			t.Fatalf("one 404 after a refused listing: %+v", u)
+		}
+	})
+	t.Run("an answer that cannot name the default branch clears the mark", func(t *testing.T) {
+		brE := branchLine("main", pin)
+		bu := Update{CheckedAt: at(19), LastReached: at(19), GoneSince: at(19)}
+		got := Decide(withUpdate(brE, bu), ReachOK, RemoteRefs{}, at(20), updWait).Update
+		if got.SourceChanged || !got.GoneSince.IsZero() || !got.LastReached.Equal(at(19)) {
+			t.Fatalf("got %+v", got)
+		}
+	})
+	t.Run("a mark ahead of the clock starts again now", func(t *testing.T) {
+		u := offered
+		u.CheckedAt, u.GoneSince = at(20), at(20)
+		got := run(tagE, u, check{ReachGone, at(15)})
+		pending(t, got, at(15), at(20))
+		changed(t, run(tagE, got, check{ReachGone, at(16)}), at(16))
+	})
+	t.Run("a redirect is still immediate", func(t *testing.T) {
+		changed(t, run(tagE, offered, check{ReachMoved, at(20)}), at(20))
+	})
 }

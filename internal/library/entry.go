@@ -148,6 +148,13 @@ type Update struct {
 	// head's). A later check that lists another head withdraws Ready, so the
 	// proof is made again. "" for a tag follower.
 	ReadyHead string `json:"ready_head,omitempty"`
+	// GoneSince is when a check last found the source answering that the
+	// repository is not there (ReachGone: 401, 403 or 404) with no answer
+	// from it at its address since. One such answer can pass (a rate limit,
+	// a repository private for a while), so it only marks the entry; a
+	// second at a daily check at least a day later marks the source changed.
+	// Any answer at the address clears it. Zero: no such answer pending.
+	GoneSince time.Time `json:"gone_since,omitzero"`
 }
 
 // Sighting is a newer version this CuliBox has seen at the source and still

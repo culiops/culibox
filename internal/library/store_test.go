@@ -941,6 +941,7 @@ func TestStoreLoadDropsUpdateOfTheWrongType(t *testing.T) {
 		"a number where an object is expected": func(m map[string]any) { upd(m)["ready"] = 5 },
 		"the whole update a number":            func(m map[string]any) { m["update"] = 7 },
 		"a list where a string is expected":    func(m map[string]any) { upd(m)["candidate"] = []any{"x"} },
+		"a bad gone_since beside a bad member": func(m map[string]any) { upd(m)["gone_since"] = "soon"; upd(m)["review"] = "yes" },
 		"the update key in another letter case": func(m map[string]any) {
 			m["Update"] = m["update"]
 			delete(m, "update")
@@ -1069,6 +1070,69 @@ func TestStoreLoadDropsAVersionDateThatDoesNotDecode(t *testing.T) {
 	row, _ := json.Marshal(m)
 	if s, _ := openRaw(t, `{"version":1,"entries":[`+string(row)+`]}`); !errors.Is(s.LoadErr(), ErrCorrupt) {
 		t.Fatalf("a commit of the wrong type: LoadErr = %v, want ErrCorrupt", s.LoadErr())
+	}
+}
+
+// A gone_since date that does not decode goes alone, with the LeftOut line:
+// the rest of the update bookkeeping loads, and the store stays writable.
+func TestStoreLoadDropsAGoneSinceThatDoesNotDecode(t *testing.T) {
+	const reason = "x: update bookkeeping was damaged and starts again"
+	base := func() Entry {
+		e := skillEntry("x", 'a')
+		e.Added = &Added{At: fixedNow, By: "web"}
+		e.Update = &Update{Candidate: commitOf('c'), FirstSeen: fixedNow, CheckedAt: fixedNow, LastReached: fixedNow,
+			Sightings: []Sighting{{Commit: commitOf('c'), Tag: "v1.1.0", FirstSeen: fixedNow}}, GoneSince: fixedNow}
+		return e
+	}
+	for _, c := range []struct {
+		name, key string
+		bad       any
+	}{
+		{"a date that does not parse", "gone_since", "2026-13-45T00:00:00Z"},
+		{"a number", "gone_since", 5},
+		{"key in another letter case", "Gone_Since", "not a date"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var m map[string]any
+			if err := json.Unmarshal([]byte(rowOf(t, base())), &m); err != nil {
+				t.Fatal(err)
+			}
+			u := m["update"].(map[string]any)
+			delete(u, "gone_since")
+			u[c.key] = c.bad
+			row, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, data := openRaw(t, `{"version":1,"entries":[`+string(row)+`]}`)
+			if s.LoadErr() != nil {
+				t.Fatalf("LoadErr = %v, want a writable store", s.LoadErr())
+			}
+			if got := s.LeftOut(); !reflect.DeepEqual(got, []string{reason}) {
+				t.Errorf("LeftOut = %v", got)
+			}
+			want := base()
+			want.Update.GoneSince = time.Time{}
+			got, _ := s.Get(KindSkill, "x")
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("loaded %+v\nwant %+v", got, want)
+			}
+			if err := s.Add(mcpEntry("docs-kb"), "", "web"); err != nil {
+				t.Fatalf("the store is not writable: %v", err)
+			}
+			s2, err := Open(data, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again, _ := s2.Get(KindSkill, "x"); s2.LoadErr() != nil || len(s2.LeftOut()) != 0 || !reflect.DeepEqual(again, want) {
+				t.Fatalf("after a write: LoadErr %v LeftOut %v\n got %+v", s2.LoadErr(), s2.LeftOut(), again)
+			}
+		})
+	}
+	// A valid one loads as it is.
+	s, _ := openRaw(t, `{"version":1,"entries":[`+rowOf(t, base())+`]}`)
+	if got, _ := s.Get(KindSkill, "x"); s.LoadErr() != nil || len(s.LeftOut()) != 0 || !reflect.DeepEqual(got, base()) {
+		t.Fatalf("a valid gone_since: LoadErr %v LeftOut %v\n got %+v", s.LoadErr(), s.LeftOut(), got)
 	}
 }
 

@@ -226,9 +226,10 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 // never makes the file damaged: an update member that does not decode (a
 // member of the wrong JSON type, a date that does not parse), and a seen or
 // since date of the version or the previous version that does not decode,
-// are dropped, the row loads without them (a version without seen or since
-// reads as a 1a row's: SeenOf falls back to the add time), and
-// updateDropped says so: the bookkeeping starts again (a wait restarts,
+// are dropped (an update member whose only fault is its gone_since date
+// loses that date alone), the row loads without them (a version without
+// seen or since reads as a 1a row's: SeenOf falls back to the add time),
+// and updateDropped says so: the bookkeeping starts again (a wait restarts,
 // which fails closed) and the store stays writable. Any other decode error
 // is the row's, as slice 1a treats it (ErrCorrupt for the file).
 func decodeRow(raw json.RawMessage) (e Entry, updateDropped bool, err error) {
@@ -245,10 +246,26 @@ func decodeRow(raw json.RawMessage) (e Entry, updateDropped bool, err error) {
 		switch strings.ToLower(k) {
 		case "update":
 			var u Update
-			if json.Unmarshal(v, &u) != nil {
-				delete(m, k)
-				found = true
+			if json.Unmarshal(v, &u) == nil {
+				continue
 			}
+			found = true
+			// A gone_since that does not decode goes alone: the pending
+			// "not there" answer is forgotten, the next one marks again.
+			var um map[string]json.RawMessage
+			if json.Unmarshal(v, &um) == nil {
+				for uk, uv := range um {
+					var at time.Time
+					if strings.ToLower(uk) == "gone_since" && json.Unmarshal(uv, &at) != nil {
+						delete(um, uk)
+					}
+				}
+				if b, merr := json.Marshal(um); merr == nil && json.Unmarshal(b, &u) == nil {
+					m[k] = b
+					continue
+				}
+			}
+			delete(m, k)
 		case "version", "previous":
 			var vm map[string]json.RawMessage
 			if json.Unmarshal(v, &vm) != nil {
@@ -305,7 +322,9 @@ func badSighting(mode string, sg Sighting) bool {
 // MaxSightings sightings, or a ReadyHead that is not a full commit id; a
 // sighting with a bad commit (or, on a tag line, a tag that is not a release
 // name) goes alone; a Previous
-// with a bad commit goes. The second result is the LeftOut line, or "".
+// with a bad commit goes. A GoneSince is kept as it is (a date that does not
+// decode is dropped alone at decode, and Decide starts a mark ahead of the
+// clock again). The second result is the LeftOut line, or "".
 func sanitizeUpdate(e Entry) (Entry, string) {
 	changed := false
 	if e.Previous != nil && !commitRE.MatchString(e.Previous.Commit) {

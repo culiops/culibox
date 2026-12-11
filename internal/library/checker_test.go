@@ -672,7 +672,7 @@ func TestPassForcePushIsSourceChanged(t *testing.T) {
 }
 
 func TestPassMovedRepoIsSourceChanged(t *testing.T) {
-	for _, code := range []int{http.StatusMovedPermanently, http.StatusNotFound} {
+	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound} {
 		env := newPassEnv(t)
 		fx := env.repo(repoA, "v1.0.0", "a")
 		env.add(repoA)
@@ -692,6 +692,80 @@ func TestPassMovedRepoIsSourceChanged(t *testing.T) {
 		if env.probeCount() != p {
 			t.Fatalf("%d: a changed source was probed again", code)
 		}
+	}
+}
+
+// A "not there" answer (401, 403, 404) marks the source changed only at the
+// second daily check in a row that gets an answer: one alone can pass (a rate
+// limit, a repository private for a while). The pending entry is not checked
+// again before its next daily check, and an answer at the address in between
+// clears the mark.
+func TestPassGoneTwiceIsSourceChanged(t *testing.T) {
+	for _, codes := range [][2]int{
+		{http.StatusForbidden, http.StatusNotFound},
+		{http.StatusNotFound, http.StatusNotFound},
+		{http.StatusUnauthorized, http.StatusForbidden},
+	} {
+		env := newPassEnv(t)
+		fx := env.repo(repoA, "v1.0.0", "a")
+		env.add(repoA)
+		newTag(fx, "v1.1.0", "two", nil)
+		code := codes[0]
+		env.probe = func(string, *http.Request) (int, string) { return code, "" }
+		env.day(0)
+		env.pass()
+		u := env.entry("a").Update
+		if u == nil || u.SourceChanged || !u.GoneSince.Equal(fixedNow) || !u.LastReached.IsZero() {
+			t.Fatalf("%v: after one answer: %+v", codes, u)
+		}
+		env.wantState("a", "none")
+		if env.rec.count(anyGit) != 0 {
+			t.Fatalf("%v: git ran for a source that said it is not there", codes)
+		}
+		// The hourly passes of the same day do not check it again.
+		p := env.probeCount()
+		for h := 1; h < 24; h++ {
+			env.day(0, time.Duration(h)*time.Hour)
+			env.pass()
+		}
+		if env.probeCount() != p {
+			t.Fatalf("%v: a pending entry was checked before its next daily check", codes)
+		}
+		code = codes[1]
+		env.day(1)
+		env.pass()
+		env.wantState("a", "source_changed")
+		if u := env.entry("a").Update; !u.GoneSince.IsZero() || env.rec.count(anyGit) != 0 {
+			t.Fatalf("%v: after the second answer: %+v", codes, u)
+		}
+		p = env.probeCount()
+		env.day(2)
+		env.pass()
+		if env.probeCount() != p {
+			t.Fatalf("%v: a changed source was probed again", codes)
+		}
+	}
+
+	// One 404, then an answer at the address: no warning, the mark goes, and
+	// the next 404 starts a new pair.
+	env := newPassEnv(t)
+	fx := env.repo(repoA, "v1.0.0", "a")
+	env.add(repoA)
+	newTag(fx, "v1.1.0", "two", nil)
+	env.probe = func(string, *http.Request) (int, string) { return http.StatusNotFound, "" }
+	env.day(0)
+	env.pass()
+	env.probe = nil
+	env.day(1)
+	env.pass()
+	if u := env.entry("a").Update; u.SourceChanged || !u.GoneSince.IsZero() || !u.LastReached.Equal(fixedNow.Add(CheckEvery)) || len(u.Sightings) != 1 {
+		t.Fatalf("after 404 then an answer: %+v", u)
+	}
+	env.probe = func(string, *http.Request) (int, string) { return http.StatusNotFound, "" }
+	env.day(2)
+	env.pass()
+	if st := env.state("a"); st.State == "source_changed" {
+		t.Fatalf("one 404 after an answer gave the warning: %+v", st)
 	}
 }
 

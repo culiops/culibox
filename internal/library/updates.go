@@ -151,6 +151,11 @@ func Decide(e Entry, reach Reach, refs RemoteRefs, now time.Time, wait time.Dura
 		}
 		return Plan{Update: u}
 	}
+	if reach == ReachOK || reach == ReachUnlisted {
+		// The source answered at its address: an earlier "not there" answer
+		// has passed.
+		u.GoneSince = time.Time{}
+	}
 	switch reach {
 	case ReachOK:
 	case ReachUnlisted:
@@ -160,10 +165,27 @@ func Decide(e Entry, reach Reach, refs RemoteRefs, now time.Time, wait time.Dura
 		u.Sightings = nil
 		withdraw(&u)
 		return Plan{Update: u}
-	case ReachMoved, ReachGone:
+	case ReachMoved:
 		u.CheckedAt = now
 		sourceChanged(&u)
 		return Plan{Update: u}
+	case ReachGone:
+		// One "not there" answer can pass (a rate limit, a repository made
+		// private for a while), so it marks the entry and otherwise counts
+		// as no answer. A second one at a later daily check marks the
+		// source changed; a check with no answer in between keeps the mark
+		// (it fails closed), an answer at the address clears it. A mark
+		// less than a day old (give or take clockSkew) is not a later daily
+		// check; a mark ahead of the clock (the clock went back) starts
+		// again now.
+		if u.GoneSince.IsZero() || u.GoneSince.After(now.Add(clockSkew)) {
+			u.GoneSince = now
+		} else if now.Sub(u.GoneSince) >= CheckEvery-clockSkew {
+			u.CheckedAt = now
+			sourceChanged(&u)
+			return Plan{Update: u}
+		}
+		return unanswered()
 	default:
 		return unanswered()
 	}
@@ -461,6 +483,7 @@ func withdraw(u *Update) {
 func sourceChanged(u *Update) {
 	u.SourceChanged = true
 	u.Sightings = nil
+	u.GoneSince = time.Time{}
 	withdraw(u)
 }
 
