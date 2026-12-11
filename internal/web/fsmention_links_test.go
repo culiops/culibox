@@ -318,9 +318,10 @@ func TestPresentBelowGate(t *testing.T) {
 	}
 }
 
-// A hover must not wander: a link whose text names a place outside every served folder (a network mount, an
-// automount, anything) is judged from its text and refused before a single component under it is touched, so a
-// repository link cannot make a hover stall on a hung mount or trigger an automount.
+// A hover must not wander: a link whose text passes through a place outside every served folder (a network mount, an
+// automount, anything), even one that comes back by ".." to a file inside, is judged from its text and refused before a
+// single component there is touched, so a repository link cannot make a hover stall on a hung mount or trigger an
+// automount. The ".." may sit in the link's own text or arrive from another link's text.
 func TestResolveHostLinkTextOutsideRootsNeverWalked(t *testing.T) {
 	s, h, _ := hostGitServer(t)
 	repo := filepath.Join(h, "repo")
@@ -342,7 +343,14 @@ func TestResolveHostLinkTextOutsideRootsNeverWalked(t *testing.T) {
 	// A link in a folder link, and in the middle of a longer path.
 	mustMkdirAll(t, filepath.Join(repo, "d"))
 	mustSymlink(t, filepath.Join(out, "deep"), filepath.Join(repo, "d", "x"))
-	toks := []string{"share/deep/f.md", "relup/deep/f.md", "root/" + strings.TrimPrefix(out, "/") + "/deep/f.md", "a/deep/f.md", "d/x/f.md"}
+	// ".." in a link's text is applied by the walk on the place it stands on, one component at a time: written so
+	// that it cleans to a file inside the repository, it still passes through the outside folder on the way.
+	mustWrite(t, filepath.Join(repo, "real.md"))
+	mustSymlink(t, out+"/deep/../../"+filepath.Base(h)+"/repo/real.md", filepath.Join(repo, "dance"))
+	// The ".." arrives from another link's text: hop leads to "/", and what follows hop in link l1 climbs from there.
+	mustSymlink(t, "/", filepath.Join(repo, "hop"))
+	mustSymlink(t, "hop/../"+strings.TrimPrefix(out, "/")+"/deep/f.md", filepath.Join(repo, "l1"))
+	toks := []string{"share/deep/f.md", "relup/deep/f.md", "root/" + strings.TrimPrefix(out, "/") + "/deep/f.md", "a/deep/f.md", "d/x/f.md", "dance", "l1"}
 	seen := []string{}
 	old := resolveLstat
 	resolveLstat = func(p string) (os.FileInfo, error) { seen = append(seen, p); return old(p) }
@@ -352,9 +360,14 @@ func TestResolveHostLinkTextOutsideRootsNeverWalked(t *testing.T) {
 		t.Fatalf("a link out of the served folders answered: %s", got)
 	}
 	noneUnder(t, "the host walk", seen, out)
-	for _, p := range seen {
-		if p == "/"+strings.Split(strings.TrimPrefix(out, "/"), "/")[0] && !strings.HasPrefix(repo, p+"/") {
-			t.Errorf("walk touched %s", p)
+	// Everything the walk touched is at, inside or above a served folder: nothing else was looked at.
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range seen {
+		if !p.linkMayLead("/", x) {
+			t.Errorf("the walk touched %s, outside the served folders", x)
 		}
 	}
 	// And it answers as a missing name.
@@ -362,7 +375,6 @@ func TestResolveHostLinkTextOutsideRootsNeverWalked(t *testing.T) {
 	mainRepo(t, other)
 	sameBodyAsMissing(t, s, "link text outside", resolveBody{Base: repo, Tokens: toks}, resolveBody{Base: other, Tokens: toks})
 	// A link whose text stays inside the served folders is still followed.
-	mustWrite(t, filepath.Join(repo, "real.md"))
 	mustSymlink(t, "../real.md", filepath.Join(repo, "d", "ok.md"))
 	wantOne(t, resolveOne(t, s, repo, "d/ok.md"), filepath.Join(repo, "d", "ok.md"), "exact")
 }

@@ -226,33 +226,61 @@ func (p fsPolicy) linkTargetDir(abs string) bool {
 }
 
 // linkMayLead reports whether a link in dir with the given target text could lead somewhere this policy serves, judged by
-// path components alone (no filesystem access): the target, read from dir when relative, is a served root, a scratch root,
-// inside one, or an ancestor of one, under their resolved or their configured spelling. A false is final (no walk); a true still goes through the full resolve, since a link
-// inside the roots may lead out again, which the walk refuses.
+// path components alone (no filesystem access): see linkMayLeadVia. A false is final (no walk); a true still goes through
+// the full resolve, since a link inside the roots may lead out again, which the walk refuses.
 func (p fsPolicy) linkMayLead(dir, target string) bool {
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(dir, target)
+	return p.linkMayLeadVia(dir, target, nil)
+}
+
+// linkMayLeadVia is linkMayLead for a link followed by the components still to be walked after it (rest). It steps
+// through the target's components and then rest's the way the walk (resolve) does: from dir, or from "/" for an
+// absolute text; "." and empty components stay where they are, ".." goes to the parent of the place it stands on, any
+// other name goes one level down. Every place reached must be at, inside or above (an ancestor of) a served root, a
+// scratch root, or one of their configured spellings, by whole components. Judging only where the whole text cleans
+// to would let "/mnt/nfs/a/../../../home/u/f" through, though the walk stands on /mnt/nfs and /mnt/nfs/a on the way:
+// a hover or a listing must never stat a place the walk has no reason to look at (a hung network mount, an automount).
+// A text that takes no step is judged at dir itself.
+func (p fsPolicy) linkMayLeadVia(dir, target string, rest []string) bool {
+	near := func(x string) bool {
+		for _, rs := range [][]string{p.roots, p.spellings} {
+			for _, r := range rs {
+				if nearRoot(x, r) {
+					return true
+				}
+			}
+		}
+		for _, r := range p.scratch {
+			if nearRoot(x, r) {
+				return true
+			}
+		}
+		return false
 	}
-	target = filepath.Clean(target)
-	near := func(r string) bool {
-		return target == r || r == "/" || strings.HasPrefix(target, r+"/") || strings.HasPrefix(r, target+"/") || target == "/"
+	cur := filepath.Clean(dir)
+	if filepath.IsAbs(target) {
+		cur = "/"
 	}
-	for _, r := range p.roots {
-		if near(r) {
-			return true
+	stepped := false
+	for _, c := range append(strings.Split(target, "/"), rest...) {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+		default:
+			cur = filepath.Join(cur, c)
+		}
+		stepped = true
+		if !near(cur) {
+			return false
 		}
 	}
-	for _, r := range p.scratch {
-		if near(r) {
-			return true
-		}
-	}
-	for _, r := range p.spellings {
-		if near(r) {
-			return true
-		}
-	}
-	return false
+	return stepped || near(cur)
+}
+
+// nearRoot reports whether x is the root r, inside it, or above it (an ancestor), by whole components. x and r are clean.
+func nearRoot(x, r string) bool {
+	return x == r || r == "/" || x == "/" || strings.HasPrefix(x, r+"/") || strings.HasPrefix(r, x+"/")
 }
 
 const maxTextBytes = 2 << 20 // 2 MiB preview cap for text files

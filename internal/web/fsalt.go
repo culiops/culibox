@@ -130,22 +130,20 @@ func (p fsPolicy) openMentioned(req fsTarget, cand string) (*os.File, os.FileInf
 	return p.openServedBy(req, cand, !req.Strict)
 }
 
-// linkLeadsToServed is the linkCheck a host candidate is walked with: the link's text, joined with the components still
-// to walk after it, must name a place at, inside or above a served root or scratch root (linkMayLead). A link that
-// names anywhere else (a network mount, an automount, a folder on a hung disk) is refused from its text alone, so
-// the walk never stats a component under it: a hover on a name must not stall or mount anything. The decision is
-// lexical, so a path that climbs through another link may be judged by a spelling the filesystem would resolve
-// differently; the walk still judges every place it reaches by identity, and a wrong guess here only refuses a link
-// (a missing name), never serves one.
+// linkLeadsToServed is the linkCheck a host candidate is walked with: the link's text followed by the components still
+// to walk after it, taken one step at a time as the walk takes them (linkMayLeadVia, ".." included), must stay at,
+// inside or above a served root or scratch root at every step. A link whose text passes through anywhere else (a
+// network mount, an automount, a folder on a hung disk), even if it comes back, is refused from its text alone, so the
+// walk never stats a component there: a hover on a name must not stall or mount anything. The steps are lexical, so a
+// ".." that follows another link in the text is stepped from where the text says, not from where that link leads; the
+// walk reaches that second link next and checks it with its own rest, which holds the ".." (a chain is judged link by
+// link). The walk still judges every place it reaches by identity.
+//
+// So the host resolver confirms a subset of what /api/fs/read serves: a path whose link chain passes through a place
+// outside the served folders is served by the file API (it walks it on a click) but never confirmed here (a hover
+// would walk it unasked). A wrong guess here only ever refuses a link (a missing name), never serves one.
 func (p fsPolicy) linkLeadsToServed(dir, target string, rest []string) bool {
-	full := target
-	if !filepath.IsAbs(full) {
-		full = filepath.Join(dir, full)
-	}
-	if len(rest) > 0 {
-		full = filepath.Join(full, filepath.Join(rest...))
-	}
-	return p.linkMayLead(dir, full)
+	return p.linkMayLeadVia(dir, target, rest)
 }
 
 // openServedBy is the one place a candidate is opened for altFile and the link
