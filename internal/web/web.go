@@ -336,6 +336,9 @@ type Server struct {
 	// nameIdx holds the per-checkout file-name indexes behind the link resolver
 	// (fsnames.go).
 	nameIdx nameCache
+	// wtLists caches each repository's linked worktrees for the resolver and the
+	// alternates lookup (fsmention.go).
+	wtLists worktreeLists
 
 	// rootIdx holds one file index per added workspace root (never home),
 	// keyed by root path and dropped once the root is no longer served.
@@ -575,6 +578,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/fs/read", s.handleFsRead)
 	protected.HandleFunc("/api/fs/search", s.handleFsSearch)
 	protected.HandleFunc("/api/fs/alternates", s.handleFsAlternates)
+	protected.HandleFunc("/api/fs/resolve", s.handleFsResolve)
 	protected.HandleFunc("/api/fs/where", s.handleFsWhere)
 	protected.HandleFunc("/api/fs/upload", s.handleFsUpload)
 	protected.HandleFunc("/api/fs/archive", s.handleFsArchive)

@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"github.com/culiops/culibox/internal/gitrepo"
 )
 
 // maxAltRegistry bounds the registry entries read for linked worktrees, and keepAltWorktrees how many of them are
@@ -59,59 +57,19 @@ func (s *Server) altCandidates(base, rel string) ([]altCandidate, bool) {
 	if err != nil {
 		return nil, false
 	}
-	req, err := p.resolve(base)
-	if err != nil {
-		return nil, false
-	}
-	// Repo discovery compares paths lexically, so it is fed a link-free path in
-	// the request's own tree (see inGitTree).
-	abs, err := realAbs(req)
-	if err != nil || !p.inGitTree(req, abs) {
-		return nil, false
-	}
-	if fi, err := os.Lstat(abs); err != nil || !fi.IsDir() {
-		return nil, false
-	}
-	repo, ok := gitrepo.Locate(abs)
-	// A common dir not named .git is a submodule's: not a checkout family.
-	if !ok || filepath.Base(repo.Common) != ".git" {
-		return nil, false
-	}
-	// root and Common come from a .git file's text in a linked worktree (the agent writes it in a box): judged by path
-	// before inGitTree resolves them (#364).
-	root := filepath.Dir(repo.Common)
-	for _, x := range []string{repo.Top, root, repo.Common} {
-		if !p.servesByPath(req, x) || !p.inGitTree(req, x) {
-			return nil, false
-		}
-	}
-	prefix, err := filepath.Rel(repo.Top, abs)
-	if err != nil || !(prefix == "." || filepath.IsLocal(prefix)) {
-		return nil, false
-	}
-
 	// The other checkouts: the main root (shown as ""), then the live linked
 	// worktrees. The checkout base lies in is never offered.
-	type checkout struct{ dir, name string }
-	cks := []checkout{{root, ""}}
-	for _, wt := range gitrepo.WorktreesByActivity(repo.Common, maxAltRegistry, keepAltWorktrees, func(dir string) bool { return p.servesByPath(req, dir) }) {
-		cks = append(cks, checkout{wt.Dir, filepath.Base(wt.Dir)})
+	cs, ok := s.checkoutsFor(p, base)
+	if !ok || !cs.repo {
+		return nil, false
 	}
 	out := []altCandidate{}
-	for _, ck := range cks {
-		if ck.dir == repo.Top {
-			continue
-		}
-		// A worktree's dir comes from a text file the repository's owner writes: a checkout reached through any
-		// link is not served, nor one the fs policy does not serve in the request's own tree.
-		if !p.inGitTree(req, ck.dir) {
-			continue
-		}
-		cand := filepath.Join(ck.dir, prefix, rel)
+	for _, ck := range cs.others {
+		cand := filepath.Join(ck.dir, cs.prefix, rel)
 		if r, err := filepath.Rel(ck.dir, cand); err != nil || !filepath.IsLocal(r) {
 			continue
 		}
-		if mt, ok := p.altFile(req, cand); ok {
+		if mt, ok := p.altFile(cs.req, cand); ok {
 			out = append(out, altCandidate{Path: cand, Worktree: ck.name, Mtime: mt})
 		}
 	}

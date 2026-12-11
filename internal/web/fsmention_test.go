@@ -1,0 +1,811 @@
+package web
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/gitrepo"
+)
+
+type resolveCandResp struct {
+	Path     string `json:"path"`
+	Rel      string `json:"rel"`
+	Worktree string `json:"worktree"`
+	Mtime    int64  `json:"mtime"`
+	Match    string `json:"match"`
+	Same     int    `json:"same"`
+}
+
+type resolveResultResp struct {
+	Token      string            `json:"token"`
+	Candidates []resolveCandResp `json:"candidates"`
+	More       bool              `json:"more"`
+	Elsewhere  bool              `json:"elsewhere"`
+}
+
+type resolveResp struct {
+	Results   []resolveResultResp `json:"results"`
+	Truncated bool                `json:"truncated"`
+}
+
+// resolveRaw posts body (a string as is, anything else as JSON) to the handler directly.
+func resolveRaw(s *Server, body any) *httptest.ResponseRecorder {
+	var b string
+	if str, ok := body.(string); ok {
+		b = str
+	} else {
+		j, _ := json.Marshal(body)
+		b = string(j)
+	}
+	rr := httptest.NewRecorder()
+	s.handleFsResolve(rr, httptest.NewRequest(http.MethodPost, "/api/fs/resolve", strings.NewReader(b)))
+	return rr
+}
+
+func resolvePost(t *testing.T, s *Server, body any) (int, resolveResp) {
+	t.Helper()
+	rr := resolveRaw(s, body)
+	var out resolveResp
+	if rr.Code != http.StatusOK {
+		return rr.Code, out
+	}
+	if strings.Contains(rr.Body.String(), `"candidates":null`) || strings.Contains(rr.Body.String(), `"results":null`) {
+		t.Fatalf("body has null: %s", rr.Body)
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("body = %s (%v)", rr.Body, err)
+	}
+	return rr.Code, out
+}
+
+type resolveBody struct {
+	Base   string   `json:"base"`
+	Tokens []string `json:"tokens"`
+	Detail bool     `json:"detail,omitempty"`
+}
+
+// resolveOne resolves one token from base and returns its result, failing on anything but a 200 with one result.
+func resolveOne(t *testing.T, s *Server, base, tok string) resolveResultResp {
+	t.Helper()
+	code, out := resolvePost(t, s, resolveBody{Base: base, Tokens: []string{tok}})
+	if code != http.StatusOK || len(out.Results) != 1 || out.Results[0].Token != tok {
+		t.Fatalf("resolve %q from %s: code %d, %+v", tok, base, code, out)
+	}
+	return out.Results[0]
+}
+
+// resolveOK posts req and returns the raw body of a 200.
+func resolveOK(t *testing.T, s *Server, req resolveBody) string {
+	t.Helper()
+	rr := resolveRaw(s, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code %d (%s)", rr.Code, rr.Body)
+	}
+	return rr.Body.String()
+}
+
+// wantOne asserts exactly one candidate at path with the given match.
+func wantOne(t *testing.T, r resolveResultResp, path, match string) resolveCandResp {
+	t.Helper()
+	if len(r.Candidates) != 1 || r.Candidates[0].Path != path || r.Candidates[0].Match != match || r.Candidates[0].Mtime == 0 {
+		t.Fatalf("token %q: got %+v, want one %s at %s", r.Token, r.Candidates, match, path)
+	}
+	return r.Candidates[0]
+}
+
+func setMtime(t *testing.T, p string, at time.Time) {
+	t.Helper()
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sameBodyAsMissing asserts that the raw answer to req is byte for byte the answer to missing (a request naming
+// something that simply is not there), once each token is spelled the same: the answer may echo the token, nothing
+// else may differ.
+func sameBodyAsMissing(t *testing.T, s *Server, what string, req, missing resolveBody) {
+	t.Helper()
+	got := resolveRaw(s, req)
+	want := resolveRaw(s, missing)
+	wb := want.Body.String()
+	for i := range missing.Tokens {
+		mt, _ := json.Marshal(missing.Tokens[i])
+		rt, _ := json.Marshal(req.Tokens[i])
+		wb = strings.Replace(wb, `"token":`+string(mt), `"token":`+string(rt), 1)
+	}
+	if got.Code != http.StatusOK || want.Code != http.StatusOK || got.Body.String() != wb {
+		t.Errorf("%s: refused answer differs from a missing one\n got  %d %s\n want %d %s", what, got.Code, got.Body, want.Code, wb)
+	}
+	if strings.Contains(got.Body.String(), `"path"`) {
+		t.Errorf("%s: a refused token got a candidate: %s", what, got.Body)
+	}
+}
+
+// --- Order ---
+
+func TestResolveExactAtBase(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	f := filepath.Join(repo, "docs", "x.md")
+	mustWrite(t, f)
+	c := wantOne(t, resolveOne(t, s, repo, "docs/x.md"), f, "exact")
+	if c.Rel != "docs/x.md" || c.Worktree != "" {
+		t.Fatalf("got %+v", c)
+	}
+	// "./" is stripped.
+	wantOne(t, resolveOne(t, s, repo, "./docs/x.md"), f, "exact")
+}
+
+func TestResolveExactAtTopFromSubdirBase(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustMkdirAll(t, filepath.Join(repo, "sub"))
+	f := filepath.Join(repo, "docs", "x.md")
+	mustWrite(t, f)
+	c := wantOne(t, resolveOne(t, s, filepath.Join(repo, "sub"), "docs/x.md"), f, "exact")
+	if c.Rel != "docs/x.md" {
+		t.Fatalf("rel = %q", c.Rel)
+	}
+	// A file at base wins the rel relative to the top too.
+	g := filepath.Join(repo, "sub", "y.md")
+	mustWrite(t, g)
+	if c := wantOne(t, resolveOne(t, s, filepath.Join(repo, "sub"), "y.md"), g, "exact"); c.Rel != "sub/y.md" {
+		t.Fatalf("rel = %q", c.Rel)
+	}
+}
+
+func TestResolveSuffix(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	f := filepath.Join(repo, "a", "b", "x", "y.md")
+	mustWrite(t, f)
+	c := wantOne(t, resolveOne(t, s, repo, "x/y.md"), f, "suffix")
+	if c.Rel != "a/b/x/y.md" || c.Worktree != "" {
+		t.Fatalf("got %+v", c)
+	}
+}
+
+func TestResolveSuffixComponentBoundary(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "d", "xy.md"))
+	mustWrite(t, filepath.Join(repo, "ab", "y.md"))
+	if r := resolveOne(t, s, repo, "d/y.md"); len(r.Candidates) != 0 {
+		t.Fatalf("d/y.md matched %+v", r.Candidates)
+	}
+	if r := resolveOne(t, s, repo, "b/y.md"); len(r.Candidates) != 0 {
+		t.Fatalf("b/y.md matched %+v", r.Candidates)
+	}
+}
+
+func TestResolveBareNameOne(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	f := filepath.Join(repo, "docs", "handover", "box", "shots", "01-health-desktop.png")
+	mustWrite(t, f)
+	c := wantOne(t, resolveOne(t, s, repo, "01-health-desktop.png"), f, "name")
+	if c.Rel != "docs/handover/box/shots/01-health-desktop.png" {
+		t.Fatalf("rel = %q", c.Rel)
+	}
+}
+
+func TestResolveBareNameSeveralNewestFirst(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	old, newer := filepath.Join(repo, "a", "plan.md"), filepath.Join(repo, "z", "plan.md")
+	mustWrite(t, old)
+	mustWrite(t, newer)
+	now := time.Now()
+	setMtime(t, old, now.Add(-2*time.Hour))
+	setMtime(t, newer, now.Add(-time.Hour))
+	r := resolveOne(t, s, repo, "plan.md")
+	if len(r.Candidates) != 2 || r.Candidates[0].Path != newer || r.Candidates[1].Path != old || r.More {
+		t.Fatalf("got %+v", r)
+	}
+	// Equal times break by path.
+	setMtime(t, newer, now.Add(-2*time.Hour))
+	r = resolveOne(t, s, repo, "plan.md")
+	if len(r.Candidates) != 2 || r.Candidates[0].Path != old {
+		t.Fatalf("tie: got %+v", r)
+	}
+}
+
+func TestResolveCut20(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	now := time.Now()
+	for i := 0; i < 25; i++ {
+		f := filepath.Join(repo, fmt.Sprintf("d%02d", i), "x.md")
+		mustWrite(t, f)
+		setMtime(t, f, now.Add(-time.Duration(i)*time.Minute))
+	}
+	r := resolveOne(t, s, repo, "x.md")
+	if len(r.Candidates) != 20 || !r.More {
+		t.Fatalf("got %d candidates, more=%v", len(r.Candidates), r.More)
+	}
+	if r.Candidates[0].Rel != "d00/x.md" || r.Candidates[19].Rel != "d19/x.md" {
+		t.Fatalf("not the newest 20: first %s, last %s", r.Candidates[0].Rel, r.Candidates[19].Rel)
+	}
+}
+
+func TestResolveExactBeatsName(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	f := filepath.Join(repo, "x.md")
+	mustWrite(t, f)
+	mustWrite(t, filepath.Join(repo, "docs", "x.md"))
+	wantOne(t, resolveOne(t, s, repo, "x.md"), f, "exact")
+}
+
+func TestResolveNestedWorktreeNotInMain(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "a")
+	mustWrite(t, filepath.Join(wts[0], "docs", "only.md"))
+	for _, tok := range []string{"only.md", "docs/only.md"} {
+		r := resolveOne(t, s, repo, tok)
+		for _, c := range r.Candidates {
+			// Step 4 (other checkouts) may offer it as elsewhere; steps 1-3 must not offer it as the main checkout's.
+			if strings.HasPrefix(c.Path, wts[0]+"/") && !r.Elsewhere {
+				t.Fatalf("%s: the main checkout's search returned the nested worktree's %+v", tok, c)
+			}
+		}
+	}
+}
+
+func TestResolveFileCreatedAfterIndex(t *testing.T) {
+	s, h, clk := newNameTestServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "other.md"))
+	if r := resolveOne(t, s, repo, "fresh.md"); len(r.Candidates) != 0 {
+		t.Fatalf("got %+v before the file exists", r)
+	}
+	f := filepath.Join(repo, "deep", "fresh.md")
+	mustWrite(t, f)
+	clk.advance(2100 * time.Millisecond)
+	wantOne(t, resolveOne(t, s, repo, "fresh.md"), f, "name")
+}
+
+func TestResolveNotARepo(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	plain := filepath.Join(h, "plain")
+	in, deep := filepath.Join(plain, "c.md"), filepath.Join(plain, "a", "b.md")
+	mustWrite(t, in)
+	mustWrite(t, deep)
+	mustWrite(t, filepath.Join(h, "other", "z.md"))
+	wantOne(t, resolveOne(t, s, plain, "c.md"), in, "exact")
+	if c := wantOne(t, resolveOne(t, s, plain, "b.md"), deep, "name"); c.Rel != "a/b.md" || c.Worktree != "" {
+		t.Fatalf("got %+v", c)
+	}
+	wantOne(t, resolveOne(t, s, plain, "a/b.md"), deep, "exact")
+	if r := resolveOne(t, s, plain, "z.md"); len(r.Candidates) != 0 {
+		t.Fatalf("outside the base: %+v", r)
+	}
+	// From a subfolder, steps 2-3 search that folder only.
+	mustMkdirAll(t, filepath.Join(plain, "sub"))
+	if r := resolveOne(t, s, filepath.Join(plain, "sub"), "b.md"); len(r.Candidates) != 0 {
+		t.Fatalf("from sub: %+v", r)
+	}
+}
+
+func TestResolveFromLinkedWorktreeNamesIt(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "a")
+	f := filepath.Join(wts[0], "docs", "w.md")
+	mustWrite(t, f)
+	mustWrite(t, filepath.Join(repo, "docs", "w.md"))
+	c := wantOne(t, resolveOne(t, s, wts[0], "w.md"), f, "name")
+	if c.Worktree != "a" || c.Rel != "docs/w.md" {
+		t.Fatalf("got %+v", c)
+	}
+}
+
+// --- Refusals ---
+
+func TestResolveRejectsDotDotAndAbsolute(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(h, "x"))
+	mustWrite(t, filepath.Join(repo, "x"))
+	mustWrite(t, filepath.Join(repo, "a", "x"))
+	// 512 bytes is allowed, 513 is not: both files exist.
+	long := strings.Repeat("a", 200) + "/" + strings.Repeat("b", 200) + "/" + strings.Repeat("c", 107) + ".md"
+	tooLong := "a" + long
+	mustWrite(t, filepath.Join(repo, long))
+	mustWrite(t, filepath.Join(repo, tooLong))
+	for _, tok := range []string{"../x", "a/../../x", "/etc/passwd", "a\x00b", tooLong, "", ".", ".."} {
+		sameBodyAsMissing(t, s, fmt.Sprintf("%q", tok),
+			resolveBody{Base: filepath.Join(repo, "a"), Tokens: []string{tok}},
+			resolveBody{Base: filepath.Join(repo, "a"), Tokens: []string{"nope.md"}})
+	}
+	if len(long) != 512 {
+		t.Fatal("bad fixture")
+	}
+	wantOne(t, resolveOne(t, s, repo, long), filepath.Join(repo, long), "exact")
+	// A climb that stays inside cleans to a plain token.
+	wantOne(t, resolveOne(t, s, repo, "a/../a/x"), filepath.Join(repo, "a", "x"), "exact")
+}
+
+func TestResolveSkipsFifoWithoutBlocking(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustMkdirAll(t, filepath.Join(repo, "q", "sub"))
+	fifo := filepath.Join(repo, "q", "sub", "p.md")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Skip(err)
+	}
+	req := resolveBody{Base: repo, Tokens: []string{"p.md", "q/sub/p.md", "sub/p.md"}}
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		sameBodyAsMissing(t, s, "fifo", req, resolveBody{Base: filepath.Join(repo, "q"), Tokens: []string{"n1.md", "n2/x.md", "n3/x.md"}})
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked on a FIFO")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v", d)
+	}
+}
+
+func TestResolveSymlinkedFileSkipped(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "real.md"))
+	mustWrite(t, filepath.Join(h, "outside.md"))
+	mustMkdirAll(t, filepath.Join(repo, "l"))
+	mustSymlink(t, filepath.Join(repo, "real.md"), filepath.Join(repo, "l", "in.md"))
+	mustSymlink(t, filepath.Join(h, "outside.md"), filepath.Join(repo, "l", "out.md"))
+	req := resolveBody{Base: repo, Tokens: []string{"in.md", "out.md", "l/in.md", "l/out.md"}}
+	got := resolveOK(t, s, req)
+	os.Remove(filepath.Join(repo, "l", "in.md"))
+	os.Remove(filepath.Join(repo, "l", "out.md"))
+	s.nameIdx = nameCache{} // the missing case must not be answered from an index that saw the links
+	want := resolveOK(t, s, req)
+	if got != want || strings.Contains(got, `"path"`) {
+		t.Fatalf("links: %s\nmissing: %s", got, want)
+	}
+}
+
+func TestResolveSymlinkedFolderNotWalked(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(h, "elsewhere", "deep", "only.md"))
+	mustWrite(t, filepath.Join(repo, "keep.md"))
+	mustSymlink(t, filepath.Join(h, "elsewhere"), filepath.Join(repo, "lnk"))
+	// The same folder linked from inside the tree, too.
+	mustWrite(t, filepath.Join(repo, "realdir", "inner.md"))
+	mustSymlink(t, filepath.Join(repo, "realdir"), filepath.Join(repo, "lnk2"))
+	req := resolveBody{Base: repo, Tokens: []string{"only.md", "deep/only.md", "lnk/deep/only.md", "lnk2/inner.md"}}
+	got := resolveOK(t, s, req)
+	os.Remove(filepath.Join(repo, "lnk"))
+	os.Remove(filepath.Join(repo, "lnk2"))
+	s.nameIdx = nameCache{}
+	want := resolveOK(t, s, req)
+	if got != want || strings.Contains(got, `"path"`) {
+		t.Fatalf("links: %s\nmissing: %s", got, want)
+	}
+}
+
+// Mirrors TestBoxedLinkNeverFollowed: inside a boxed workspace nothing the resolver does resolves a path through a
+// link the box planted, nor hands EvalSymlinks the link itself.
+func TestResolveBoxedLinkNeverFollowed(t *testing.T) {
+	s, ws, link := boxedEscape(t)
+	seen := recordEval(t)
+	evals := 0
+	old := evalSymlinks
+	evalSymlinks = func(p string) (string, error) {
+		if p == link || p == filepath.Join(ws, ".claude", "worktrees", "a", "evil") {
+			evals++
+		}
+		return old(p)
+	}
+	check := func(what string) {
+		t.Helper()
+		for _, p := range *seen {
+			if strings.HasPrefix(p, link+"/") {
+				t.Errorf("%s: %s resolved through the box's link", what, p)
+			}
+		}
+		if evals > 0 {
+			t.Errorf("%s: EvalSymlinks was handed the box's link itself", what)
+		}
+		*seen, evals = nil, 0
+	}
+	noCands := func(what string, base string, toks ...string) {
+		t.Helper()
+		code, out := resolvePost(t, s, resolveBody{Base: base, Tokens: toks})
+		if code != http.StatusOK || len(out.Results) != len(toks) {
+			t.Fatalf("%s: code %d, %+v", what, code, out)
+		}
+		for _, r := range out.Results {
+			for _, c := range r.Candidates {
+				if !strings.HasPrefix(c.Path, filepath.Join(ws, "wt")+"/") {
+					t.Errorf("%s: %q gave %+v", what, r.Token, c)
+				}
+			}
+		}
+	}
+	// The checkout whose .git names a gitdir through the link: its own files are the box's, nothing beyond.
+	noCands("pointer", filepath.Join(ws, "wt"), "f.txt", "sub/f.txt", "x.md")
+	check("pointer")
+	// A base through the link itself.
+	noCands("base", filepath.Join(link, "sub"), "f.txt", "x.md")
+	check("base")
+	// Tokens through the link, as an exact path, a suffix and a name.
+	noCands("tokens", ws, "evil/f.txt", "evil/sub", "f.txt", "evil")
+	check("tokens")
+	// The same from a worktree of the workspace's own repository holding a link to it.
+	wts := altRepo(t, ws, "a")
+	mustSymlink(t, filepath.Dir(link)+"/evil", filepath.Join(wts[0], "evil"))
+	s.nameIdx = nameCache{}
+	noCands("worktree", wts[0], "evil/f.txt", "f.txt", "evil")
+	for _, p := range *seen {
+		if strings.HasPrefix(p, filepath.Join(wts[0], "evil")+"/") {
+			t.Errorf("worktree: %s resolved through the box's link", p)
+		}
+	}
+	check("worktree")
+}
+
+func TestResolveBoxedOK(t *testing.T) {
+	s, _, ws := boxedServer(t)
+	wts := altRepo(t, ws, "a")
+	f := filepath.Join(ws, "docs", "p.md")
+	mustWrite(t, f)
+	wantOne(t, resolveOne(t, s, ws, "docs/p.md"), f, "exact")
+	wantOne(t, resolveOne(t, s, ws, "p.md"), f, "name")
+	wantOne(t, resolveOne(t, s, filepath.Join(ws, "docs"), "p.md"), f, "exact")
+	g := filepath.Join(wts[0], "x", "y.go")
+	mustWrite(t, g)
+	if c := wantOne(t, resolveOne(t, s, wts[0], "y.go"), g, "name"); c.Worktree != "a" || c.Rel != "x/y.go" {
+		t.Fatalf("got %+v", c)
+	}
+}
+
+func TestResolveRefusedEqualsMissing(t *testing.T) {
+	t.Run("base outside the policy", func(t *testing.T) {
+		s, h, _ := hostGitServer(t)
+		out, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		mainRepo(t, out)
+		mustWrite(t, filepath.Join(out, "f.txt"))
+		mustWrite(t, filepath.Join(out, "d", "g.txt"))
+		mustMkdirAll(t, filepath.Join(h, "empty"))
+		toks := []string{"f.txt", "g.txt", "d/g.txt"}
+		sameBodyAsMissing(t, s, "outside", resolveBody{Base: out, Tokens: toks}, resolveBody{Base: filepath.Join(h, "empty"), Tokens: toks})
+		sameBodyAsMissing(t, s, "outside, missing", resolveBody{Base: filepath.Join(out, "nope"), Tokens: toks}, resolveBody{Base: filepath.Join(h, "empty"), Tokens: toks})
+	})
+	t.Run("denied folder", func(t *testing.T) {
+		s, h, _ := boxedServer(t)
+		mustMkdirAll(t, filepath.Join(h, "empty"))
+		toks := []string{"cookie.secret", "data/cookie.secret"}
+		sameBodyAsMissing(t, s, "denied base", resolveBody{Base: filepath.Join(h, "data"), Tokens: toks}, resolveBody{Base: filepath.Join(h, "empty"), Tokens: toks})
+		// From home (not a repo, and never walked): the exact path into the denied tree.
+		sameBodyAsMissing(t, s, "denied token", resolveBody{Base: h, Tokens: toks}, resolveBody{Base: filepath.Join(h, "empty"), Tokens: toks})
+		// A repo holding a denied folder: the walk lists its names, the answer never does (by name, suffix or path).
+		proj := filepath.Join(h, "proj")
+		mainRepo(t, proj)
+		mustWrite(t, filepath.Join(proj, "secret", "x", "s.txt"))
+		s.BoxTrees = func() BoxTrees {
+			return BoxTrees{Denied: []string{filepath.Join(h, "data"), filepath.Join(proj, "secret")}, Contained: []string{filepath.Join(h, "ws")}}
+		}
+		empty := filepath.Join(h, "proj2")
+		mainRepo(t, empty)
+		toks = []string{"s.txt", "x/s.txt", "secret/x/s.txt"}
+		sameBodyAsMissing(t, s, "denied in repo", resolveBody{Base: proj, Tokens: toks}, resolveBody{Base: empty, Tokens: toks})
+	})
+	t.Run("host repo beside the boxed trees", func(t *testing.T) {
+		s, h, ws := boxedServer(t)
+		// The host's repository above the contained root: a boxed base reaches none of it.
+		mainRepo(t, h)
+		mustWrite(t, filepath.Join(h, "top.md"))
+		mustWrite(t, filepath.Join(h, "repo", "beside.md"))
+		mustMkdirAll(t, filepath.Join(ws, "empty"))
+		toks := []string{"top.md", "beside.md", "repo/beside.md"}
+		sameBodyAsMissing(t, s, "boxed base", resolveBody{Base: ws, Tokens: toks}, resolveBody{Base: filepath.Join(ws, "empty"), Tokens: toks})
+		// And a host base never answers with the boxed tree's files.
+		mustWrite(t, filepath.Join(ws, "inbox.md"))
+		mustMkdirAll(t, filepath.Join(h, "repo", "empty"))
+		toks = []string{"inbox.md", "ws/inbox.md"}
+		sameBodyAsMissing(t, s, "host base", resolveBody{Base: h, Tokens: toks}, resolveBody{Base: filepath.Join(h, "repo", "empty"), Tokens: toks})
+	})
+}
+
+// A folder below the root whose .git FILE names a worktree gitdir outside the policy (a box writes that text) is only
+// hidden from the name search: the text is never resolved, and an exact path into the folder is judged by the policy
+// like any other.
+func TestResolveFakedGitPointer(t *testing.T) {
+	for _, boxed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(boxed), func(t *testing.T) {
+			var s *Server
+			var root string
+			if boxed {
+				s, _, root = boxedServer(t)
+			} else {
+				s, root, _ = hostGitServer(t)
+				root = filepath.Join(root, "repo")
+			}
+			mainRepo(t, root)
+			outside, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			gd := filepath.Join(outside, ".git", "worktrees", "x")
+			mustMkdirAll(t, gd)
+			mustWrite(t, filepath.Join(outside, "hidden.md"))
+			fake := filepath.Join(root, "fake")
+			mustWrite(t, filepath.Join(fake, ".git"), "gitdir: "+gd+"\n")
+			f := filepath.Join(fake, "hidden.md")
+			mustWrite(t, f)
+			seen := recordEval(t)
+			if r := resolveOne(t, s, root, "hidden.md"); len(r.Candidates) != 0 {
+				t.Fatalf("name search entered the faked worktree: %+v", r)
+			}
+			wantOne(t, resolveOne(t, s, root, "fake/hidden.md"), f, "exact")
+			noneUnder(t, "resolve", *seen, outside)
+			// From inside the folder (its .git text names a common dir outside the policy): the folder is C0, by itself.
+			*seen = nil
+			wantOne(t, resolveOne(t, s, fake, "hidden.md"), f, "exact")
+			mustWrite(t, filepath.Join(fake, "deep", "n.md"))
+			wantOne(t, resolveOne(t, s, fake, "n.md"), filepath.Join(fake, "deep", "n.md"), "name")
+			noneUnder(t, "resolve from the folder", *seen, outside)
+		})
+	}
+}
+
+// --- Limits ---
+
+func TestResolveBadRequests(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	rr := httptest.NewRecorder()
+	s.handleFsResolve(rr, httptest.NewRequest(http.MethodGet, "/api/fs/resolve", nil))
+	if rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET = %d, want 405", rr.Code)
+	}
+	toks33 := make([]string, 33)
+	for i := range toks33 {
+		toks33[i] = "f" + strconv.Itoa(i)
+	}
+	for _, c := range []struct {
+		what string
+		body any
+	}{
+		{"relative base", resolveBody{Base: "rel/dir", Tokens: []string{"f"}}},
+		{"missing base", `{"tokens":["f"]}`},
+		{"empty body", ""},
+		{"not JSON", "{"},
+		{"33 tokens", resolveBody{Base: h, Tokens: toks33}},
+		{"over 24 KiB", resolveBody{Base: h, Tokens: []string{strings.Repeat("a", 25<<10)}}},
+	} {
+		if rr := resolveRaw(s, c.body); rr.Code != http.StatusBadRequest {
+			t.Errorf("%s: code %d, want 400 (%s)", c.what, rr.Code, rr.Body)
+		}
+	}
+	// 32 tokens of 512 bytes fit.
+	toks := make([]string, 32)
+	for i := range toks {
+		toks[i] = strings.Repeat(strconv.Itoa(i%10), 512)
+	}
+	code, out := resolvePost(t, s, resolveBody{Base: h, Tokens: toks})
+	if code != http.StatusOK || len(out.Results) != 32 {
+		t.Fatalf("32 x 512: code %d, %d results", code, len(out.Results))
+	}
+	// No tokens is an empty list, not null.
+	if rr := resolveRaw(s, resolveBody{Base: h}); rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != `{"results":[],"truncated":false}` {
+		t.Fatalf("no tokens: %d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestResolveDeadline(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "d", "a.md"))
+	old := nameWalk
+	nameWalk = func(b walkBounds) ([]indexEntry, bool, []indexEntry, bool) {
+		time.Sleep(1600 * time.Millisecond)
+		return walkTree(b)
+	}
+	t.Cleanup(func() { nameWalk = old })
+	toks := []string{"a.md", "b.md", "c.md", "d/a.md", "e.md"}
+	start := time.Now()
+	code, out := resolvePost(t, s, resolveBody{Base: repo, Tokens: toks})
+	d := time.Since(start)
+	if code != http.StatusOK || !out.Truncated || len(out.Results) != len(toks) {
+		t.Fatalf("code %d, %+v", code, out)
+	}
+	if d > 2500*time.Millisecond {
+		t.Fatalf("took %v", d)
+	}
+	// The token answered before the cut keeps its answer; the rest are empty.
+	if len(out.Results[0].Candidates) != 1 {
+		t.Fatalf("first token: %+v", out.Results[0])
+	}
+	for i, r := range out.Results[1:] {
+		if r.Token != toks[i+1] || len(r.Candidates) != 0 {
+			t.Fatalf("after the cut: %+v", r)
+		}
+	}
+}
+
+func TestResolveColdIndexWaitsNotEmpty(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	f := filepath.Join(repo, "deep", "er", "cold.md")
+	mustWrite(t, f)
+	old := nameWalk
+	nameWalk = func(b walkBounds) ([]indexEntry, bool, []indexEntry, bool) {
+		time.Sleep(300 * time.Millisecond)
+		return walkTree(b)
+	}
+	t.Cleanup(func() { nameWalk = old })
+	code, out := resolvePost(t, s, resolveBody{Base: repo, Tokens: []string{"cold.md"}})
+	if code != http.StatusOK || out.Truncated || len(out.Results) != 1 || len(out.Results[0].Candidates) != 1 || out.Results[0].Candidates[0].Path != f {
+		t.Fatalf("code %d, %+v", code, out)
+	}
+}
+
+func TestResolveTruncatedIndexSaysSo(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	for i := 0; i < 5; i++ {
+		mustWrite(t, filepath.Join(repo, "d", "f"+strconv.Itoa(i)+".md"))
+	}
+	countNameWalks(t, func(b *walkBounds) { b.maxPaths = 2 })
+	_, out := resolvePost(t, s, resolveBody{Base: repo, Tokens: []string{"nope.md"}})
+	if !out.Truncated {
+		t.Fatalf("a cut index must set truncated: %+v", out)
+	}
+	// An exact hit needs no index and says nothing about it.
+	_, out = resolvePost(t, s, resolveBody{Base: repo, Tokens: []string{"d/f1.md"}})
+	if out.Truncated || len(out.Results[0].Candidates) != 1 {
+		t.Fatalf("exact: %+v", out)
+	}
+}
+
+func TestResolveRouteIsProtected(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	s.AllowedHosts = []string{"example.com"}
+	s.API = &API{Sessions: &mockSvc{}}
+	s.Terminal = http.NotFoundHandler()
+	mustWrite(t, filepath.Join(h, "plain", "f.md"))
+	ck := issueCookie(t, s)
+	h2 := s.Handler()
+	body := func() *strings.Reader {
+		b, _ := json.Marshal(resolveBody{Base: filepath.Join(h, "plain"), Tokens: []string{"f.md"}})
+		return strings.NewReader(string(b))
+	}
+	rec := httptest.NewRecorder()
+	h2.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/fs/resolve", body()))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no credential: %d, want 401", rec.Code)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/fs/resolve", body())
+	req.AddCookie(ck)
+	req.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign origin: %d, want 403", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/fs/resolve", body())
+	req.AddCookie(ck)
+	req.Header.Set("Origin", "http://example.com")
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"match":"exact"`) {
+		t.Fatalf("same origin: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// --- The worktree list behind checkoutsFor ---
+
+// countWorktreeLists counts the registry reads checkoutsFor makes.
+func countWorktreeLists(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var n atomic.Int32
+	old := worktreesByActivity
+	worktreesByActivity = func(common string, max, keep int, allow func(string) bool) []gitrepo.Worktree {
+		n.Add(1)
+		return old(common, max, keep, allow)
+	}
+	t.Cleanup(func() { worktreesByActivity = old })
+	return &n
+}
+
+func TestCheckoutsForCachesWorktreeList(t *testing.T) {
+	s, h, clk := newNameTestServer(t)
+	repo := filepath.Join(h, "repo")
+	wts := altRepo(t, repo, "a", "b")
+	n := countWorktreeLists(t)
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := s.checkoutsFor(p, wts[0])
+	if !ok || !cs.repo || cs.top != wts[0] || cs.name != "a" || len(cs.others) != 2 || cs.others[0].dir != repo || cs.others[0].name != "" || cs.others[1].dir != wts[1] {
+		t.Fatalf("checkoutsFor = %+v, %v", cs, ok)
+	}
+	s.checkoutsFor(p, repo)
+	if n.Load() != 1 {
+		t.Fatalf("registry read %d times within 5 s, want 1", n.Load())
+	}
+	// A new registration is seen at once: the registry folder changed.
+	time.Sleep(10 * time.Millisecond)
+	more := altRepo(t, repo, "c")
+	cs, _ = s.checkoutsFor(p, repo)
+	if n.Load() != 2 || len(cs.others) != 3 {
+		t.Fatalf("after a new worktree: %d reads, others %+v", n.Load(), cs.others)
+	}
+	// alternates shares the list and so sees it too.
+	mustWrite(t, filepath.Join(more[0], "c.md"))
+	if got := altGet(t, s, repo, "c.md"); len(got) != 1 {
+		t.Fatalf("alternates = %+v", got)
+	}
+	// Past 5 s the list is read again.
+	clk.advance(5100 * time.Millisecond)
+	s.checkoutsFor(p, repo)
+	if n.Load() != 3 {
+		t.Fatalf("after 5 s: %d reads, want 3", n.Load())
+	}
+	// A boxed request and a host request of the same repository never share a list.
+	bs, _, ws := boxedServer(t)
+	bs.now = clk.now
+	altRepo(t, ws, "w")
+	bp, err := bs.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs, ok := bs.checkoutsFor(bp, ws); !ok || !cs.repo || len(cs.others) != 1 {
+		t.Fatalf("boxed: %+v", cs)
+	}
+}
+
+func TestCheckoutsForNotARepo(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	plain := filepath.Join(h, "plain", "sub")
+	mustMkdirAll(t, plain)
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := s.checkoutsFor(p, plain)
+	if !ok || cs.repo || cs.top != plain || cs.prefix != "." || cs.name != "" || cs.others != nil {
+		t.Fatalf("got %+v, %v", cs, ok)
+	}
+	if _, ok := s.checkoutsFor(p, filepath.Join(h, "nope")); ok {
+		t.Fatal("a missing base must be refused")
+	}
+}
