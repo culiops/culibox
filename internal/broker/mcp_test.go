@@ -1486,3 +1486,34 @@ func TestMCPRouteLineSilence(t *testing.T) {
 		t.Fatal("the half-line went upstream")
 	}
 }
+
+// A pre-stream refusal on a connection whose body the box holds open: the
+// reply comes at once, and the broker then closes the connection itself
+// rather than wait on the body it will never read.
+func TestMCPRefusalDoesNotWaitOnBody(t *testing.T) {
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = io.WriteString(conn, "POST /v1/mcp/other-entry HTTP/1.1\r\nHost: b\r\nAuthorization: Bearer "+tokA("claude-3")+
+		"\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("no reply while the body is open: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), mcpDeniedReply) {
+		t.Fatalf("status %d body %q err %v", resp.StatusCode, body, err)
+	}
+	if _, err := br.ReadByte(); err != io.EOF {
+		t.Fatalf("the broker kept the connection open (%v)", err)
+	}
+}

@@ -6,8 +6,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -504,5 +506,96 @@ func TestMCPPipeAgainstRealRoute(t *testing.T) {
 	_, stderr, code = runNode(t, "", "", []string{js, mcpEntry}, addr, "AGENTBOX_BROKER_TOKEN=forged")
 	if code != 1 || !strings.HasPrefix(stderr, "agentbox-mcp: ") {
 		t.Fatalf("forged token: code=%d stderr=%q", code, stderr)
+	}
+}
+
+// runNodeHeldOpen runs node with stdin held open (an idle agent) until node
+// exits or limit passes (then it is killed and the code is -1). It returns
+// stderr, the exit code and when node exited.
+func runNodeHeldOpen(t *testing.T, limit time.Duration, args []string, env ...string) (string, int, time.Time) {
+	t.Helper()
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pw.Close() // held open until node is gone
+	cmd := exec.Command("node", args...)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, env...)
+	cmd.Stdin = pr
+	var errb strings.Builder
+	cmd.Stderr = &errb
+	if err := cmd.Start(); err != nil {
+		pr.Close()
+		t.Fatal(err)
+	}
+	pr.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err = <-done:
+	case <-time.After(limit):
+		_ = cmd.Process.Kill() // our own child only
+		<-done
+		return errb.String(), -1, time.Now()
+	}
+	at := time.Now()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return errb.String(), code, at
+}
+
+// A refusal before the stream starts reaches an agent that keeps stdin open
+// (sends nothing yet) at once, with the route's own text: the route never
+// waits on the body it is not going to read.
+func TestMCPPipeRefusalWithBodyHeldOpen(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not installed")
+	}
+	js := mcpScriptPath(t)
+	for _, tc := range []struct {
+		name, entry, tok, want string
+		prep                   func(t *testing.T, e mcpEnv)
+	}{
+		{"403 unloaded entry", "other-entry", tokA("claude-3"), mcpDeniedReply, nil},
+		{"401 forged token", mcpEntry, "forged", "not a CuliBox session", nil},
+		{"429 caps", mcpEntry, tokA("claude-3"), mcpBusyReply, func(t *testing.T, _ mcpEnv) { setVar(t, &MCPStreamsPerSession, 0) }},
+		{"404 not wired", mcpEntry, tokA("claude-3"), "404 page not found", func(_ *testing.T, e mcpEnv) { e.b.SetMCP(nil, nil) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+			if tc.prep != nil {
+				tc.prep(t, e)
+			}
+			var mu sync.Mutex
+			var arrived time.Time
+			h := e.b.Handler()
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				arrived = time.Now()
+				mu.Unlock()
+				h.ServeHTTP(w, r)
+			}))
+			srv.Config.BaseContext = func(net.Listener) context.Context { return withBox(context.Background(), testBox) }
+			srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+			srv.Start()
+			t.Cleanup(srv.Close)
+			t.Cleanup(e.b.CloseMCP)
+
+			stderr, code, exited := runNodeHeldOpen(t, 8*time.Second, []string{js, tc.entry},
+				"AGENTBOX_BROKER="+srv.URL, "AGENTBOX_BROKER_TOKEN="+tc.tok, "AGENTBOX_MCP_OPEN_TIMEOUT_MS=5000")
+			if code != 1 || stderr != "agentbox-mcp: "+tc.want+"\n" {
+				t.Fatalf("code=%d stderr=%q", code, stderr)
+			}
+			mu.Lock()
+			took := exited.Sub(arrived)
+			mu.Unlock()
+			if took > time.Second {
+				t.Fatalf("the refusal took %v from the request to the pipe's exit", took)
+			}
+		})
 	}
 }

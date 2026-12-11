@@ -189,16 +189,16 @@ func grantNamed(gs []config.LibraryGrant, name string) (config.LibraryGrant, boo
 func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	wiring := b.mcp.Load() // once: the whole handler uses this one set
 	if wiring == nil || b.mcpRec == nil {
-		http.NotFound(w, r) // fail closed: no source, client or exchange recorder
+		mcpNotFound(w, r) // fail closed: no source, client or exchange recorder
 		return
 	}
 	if r.Method != http.MethodPost {
-		replyErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		mcpRefuse(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
 	name, ok := strings.CutPrefix(r.URL.Path, "/v1/mcp/")
 	if !ok || !mcpNameRe.MatchString(name) {
-		http.NotFound(w, r)
+		mcpNotFound(w, r)
 		return
 	}
 	now := b.now()
@@ -206,7 +206,7 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	sid, nonce, ok := ParseToken(b.secret, tok)
 	if !hasBearer || !ok {
 		b.recordDenied(Row{Time: now, Provider: ProviderMCP, Outcome: OutcomeDeniedToken}) // the claimed id is unverified: never stored
-		replyErr(w, http.StatusUnauthorized, "not a CuliBox session")
+		mcpRefuse(w, http.StatusUnauthorized, "not a CuliBox session")
 		return
 	}
 	sv, found := b.lookup(sid)
@@ -215,27 +215,27 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	if o, why := b.refusal(r, sid, sv, found, nonce, kindMCP); o != "" {
 		b.recordDenied(Row{Time: now, SessionID: sid, Provider: ProviderMCP, Outcome: o, Error: why})
-		replyErr(w, http.StatusForbidden, deniedReply(sv, kindMCP)) // same text for every reason: no oracle to the box
+		mcpRefuse(w, http.StatusForbidden, deniedReply(sv, kindMCP)) // same text for every reason: no oracle to the box
 		return
 	}
 	grant, ok := grantNamed(sv.Library, name)
 	if !ok {
 		b.recordDenied(Row{Time: now, SessionID: sid, Profile: sv.Agent, Provider: ProviderMCP, Outcome: OutcomeDeniedScope,
 			Error: whyNotLoaded, Entry: name})
-		replyErr(w, http.StatusForbidden, deniedReply(sv, kindMCP))
+		mcpRefuse(w, http.StatusForbidden, deniedReply(sv, kindMCP))
 		return
 	}
 
 	sctx, release, busy, closed := b.openMCP(sid, sv.Box)
 	switch {
 	case closed:
-		http.NotFound(w, r)
+		mcpNotFound(w, r)
 		return
 	case busy:
 		if b.mcpRowDue(sid, name, mcpfwd.OutcomeBusy) {
 			b.recordMCPRow(MCPRow{Time: now, SessionID: sid, Profile: sv.Agent, Entry: name, Host: grant.Host, Outcome: mcpfwd.OutcomeBusy})
 		}
-		replyErr(w, http.StatusTooManyRequests, mcpBusyReply)
+		mcpRefuse(w, http.StatusTooManyRequests, mcpBusyReply)
 		return
 	}
 	defer release()
@@ -244,7 +244,7 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	if sv2, found2 := b.lookup(sid); refusalReason(sv2, found2, nonce, kindMCP) != "" {
 		b.recordDenied(Row{Time: now, SessionID: sid, Provider: ProviderMCP, Outcome: OutcomeDeniedSession,
 			Error: refusalReason(sv2, found2, nonce, kindMCP)})
-		replyErr(w, http.StatusForbidden, deniedReply(sv, kindMCP))
+		mcpRefuse(w, http.StatusForbidden, deniedReply(sv, kindMCP))
 		return
 	}
 
@@ -252,7 +252,7 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	// WriteTimeout, which a long stream outlives.
 	rc := http.NewResponseController(w)
 	if rc.EnableFullDuplex() != nil || rc.SetReadDeadline(time.Time{}) != nil || rc.SetWriteDeadline(time.Time{}) != nil {
-		replyErr(w, http.StatusInternalServerError, "this connection cannot carry an MCP stream")
+		mcpRefuse(w, http.StatusInternalServerError, "this connection cannot carry an MCP stream")
 		return
 	}
 	h := w.Header()
@@ -307,6 +307,32 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 		out.kill()
 	}
 	body.close() // the body is not read once the handler returns
+}
+
+// mcpRefuse sends a refusal before the stream starts, at once, while the box
+// may still hold its request body open (the pipe sends its headers, then waits
+// on an idle agent's stdin). By default net/http reads up to 256 KiB of a body
+// the handler left unread before it writes the reply, so the reply would wait
+// on the box. Full duplex and Connection: close both skip that read (and the
+// connection is never reused with an unread body); the flush sends the reply
+// now; the read deadline then ends the drain net/http runs after the handler,
+// so a box that keeps its body open holds no goroutine here.
+func mcpRefuse(w http.ResponseWriter, status int, msg string) {
+	mcpEarlyReply(w, func() { replyErr(w, status, msg) })
+}
+
+// mcpNotFound is http.NotFound sent the same way as mcpRefuse.
+func mcpNotFound(w http.ResponseWriter, r *http.Request) {
+	mcpEarlyReply(w, func() { http.NotFound(w, r) })
+}
+
+func mcpEarlyReply(w http.ResponseWriter, reply func()) {
+	rc := http.NewResponseController(w)
+	_ = rc.EnableFullDuplex() // not supported on every connection; Connection: close still holds
+	w.Header().Set("Connection", "close")
+	reply()
+	_ = rc.Flush()
+	_ = rc.SetReadDeadline(time.Now())
 }
 
 // mcpRowDue throttles the rows of refusals that sent nothing upstream: at
