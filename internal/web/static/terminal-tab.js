@@ -740,6 +740,7 @@ class TerminalTab {
     if (this.resolver) {
       let d = null;
       try { d = await this.resolver.detail(base, link.token); } catch (_) { d = null; }
+      if (this.closed) return; // the tab went while the server was asked: nothing opens for it
       if (d && Array.isArray(d.candidates)) res = d;
     }
     const plan = termResolvedOpen(res, base, link.token, at);

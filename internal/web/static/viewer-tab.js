@@ -639,6 +639,9 @@ class ViewerTab {
   // longer its business: every render path ends in applyScroll().
   async load(poll) {
     if (this.review) return this.loadReview();
+    // The pane lists the files that fit a name (renderResolvePick): its path is that name, not a file, so Reload and the
+    // auto-reload have nothing to read; a row picked clears this and loads the file.
+    if (this.pickPane) return;
     // A poll tick or the manual ⟳ must never silently replace a live edit: the
     // success path below ends in renderCode()/renderMarkdown(), both of which
     // call content.replaceChildren(...) and would tear the CodeMirror editor +
@@ -851,6 +854,7 @@ class ViewerTab {
 
   // renderResolvePick: several files fit the name the link printed: the list in the pane (resolvePickNode).
   renderResolvePick(pick) {
+    this.pickPane = true;
     this.content.replaceChildren(resolvePickNode(pick, this.openAt, (path, o) => this.openPicked(path, o)));
     this.showPaneList();
   }
@@ -860,6 +864,7 @@ class ViewerTab {
   openPicked(path, o) {
     const line = o.line ? { line: o.line, col: o.col } : null;
     if (typeof repointViewer === "function" && !repointViewer(this, path, line)) return;
+    this.pickPane = false;
     this.pendingLine = line;
     const notes = { from: o.from, fromDiffer: false, differ: Array.isArray(o.differ) ? o.differ : [] };
     this.openNotes = notes.from !== undefined || notes.differ.length ? notes : null;
@@ -882,9 +887,9 @@ class ViewerTab {
     this.noteEl.hidden = false;
   }
 
-  // showDifferPick ("Show them") lists the different versions in the note, in place of its line; the file stays under it.
+  // showDifferPick ("Show them") lists the different versions in the note, under its sentence; the file stays under it.
   showDifferPick(list) {
-    this.noteEl.replaceChildren(differPickNode(list, (d) => this.openOther(d)));
+    this.noteEl.replaceChildren(...differListNodes(list, (d) => this.openOther(d)));
   }
 
   // openOther opens another checkout's version (openFile: a tab of its own), at the link's line, with the short note.
@@ -1399,6 +1404,16 @@ function resolvePickNode(pick, line, onOpen) {
 // differPickNode: the list "Show them" opens, of the different versions of the file on screen. onPick(entry).
 function differPickNode(list, onPick) {
   return altPickNode(list, { base: "", rel: "" }, onPick, DIFFER_PICK_TEXTS);
+}
+
+// differListNodes: what "Show them" turns the line into, for replaceChildren: the sentence stays (without its button), and
+// the list of the versions sits under it in a box of bounded height that scrolls, so twenty of them do not push the file
+// off the screen.
+function differListNodes(list, onPick) {
+  const scroll = document.createElement("div");
+  scroll.className = "viewer-alts-scroll";
+  scroll.append(differPickNode(list, onPick));
+  return [...vtNameNodes(differText(list, Date.now() / 1000)), scroll];
 }
 
 // differNodes: the line over a file another checkout holds a different, newer version of (differText), for replaceChildren:

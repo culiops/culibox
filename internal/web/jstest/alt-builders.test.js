@@ -222,3 +222,27 @@ test("a picked row opens at the token's line", () => {
   none.children[2].click();
   assert.deepEqual(opens[2], ["/r/w1/x.go", { line: undefined, col: undefined, from: "w1", differ: undefined }], "no line asked for: none given");
 });
+
+test("Show them keeps the sentence above a bounded, scrolling list", () => {
+  const ctx = page();
+  const list = [cand({ path: "/r/w1/src/x.go", worktree: "w1" }), cand({ worktree: "" })];
+  const picked = [];
+  const nodes = at(() => ctx.differListNodes(list, (d) => picked.push(d)));
+  const scroll = nodes[nodes.length - 1];
+  assert.equal(text(nodes.slice(0, -1)), "Different versions of this file are in 2 worktrees.", "the sentence stays, without its button");
+  assert.equal(scroll.className, "viewer-alts-scroll");
+  assert.equal(scroll.children.length, 1);
+  assert.equal(scroll.children[0].className, "viewer-msg viewer-alts");
+  assert.equal(scroll.children[0].children[0].textContent, "Different versions of this file");
+  scroll.children[0].children[3].click();
+  assert.deepStrictEqual(picked, [list[1]]);
+  // The box is bounded and scrolls (the real rendering is the browser check's).
+  const css = src("app.css");
+  const rule = css.match(/\.viewer-alts-scroll \{([^}]*)\}/);
+  assert.ok(rule, "app.css styles .viewer-alts-scroll");
+  assert.match(rule[1], /max-height: \d+vh;/);
+  assert.match(rule[1], /overflow: auto;/);
+  // Both viewers draw it through the builder.
+  assert.match(stripComments(src("viewer-tab.js")), /this\.noteEl\.replaceChildren\(\.\.\.differListNodes\(list, /);
+  assert.match(stripComments(src("editortab.js")), /this\.altEl\.replaceChildren\(\.\.\.differListNodes\(list, /);
+});

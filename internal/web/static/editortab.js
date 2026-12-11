@@ -598,9 +598,10 @@ class EditorTab {
     this.altEl.hidden = false;
   }
 
-  // showDifferPick ("Show them") lists the different versions in the note, in place of its line: the file stays open under it.
+  // showDifferPick ("Show them") lists the different versions in the note, under its sentence (differListNodes, a bounded
+  // scroll box): the file stays open under it.
   showDifferPick(list) {
-    this.altEl.replaceChildren(differPickNode(list, (d) => this.openOther(d)));
+    this.altEl.replaceChildren(...differListNodes(list, (d) => this.openOther(d)));
   }
 
   // openOther opens another checkout's version in the dock, at the link's line, with the short note: this tab has a model,

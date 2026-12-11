@@ -1559,3 +1559,16 @@ test("a vanished file falls back to today's not-found path", async () => {
     assert.deepStrictEqual(nb.log, [["clicked", "a.md", { line: undefined, col: undefined }]]);
   } finally { nb.done(); }
 });
+
+test("a tab closed while detail was asked opens nothing", async () => {
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const r = clickTab(async () => { await gate; return { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }; });
+  try {
+    const p = r.tab.openResolved(linkOf("a.md", { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }));
+    r.tab.closed = true; // dispose() ran
+    release();
+    await p;
+    assert.deepStrictEqual(r.log, [["detail", "/w", "a.md"]]);
+  } finally { r.done(); }
+});

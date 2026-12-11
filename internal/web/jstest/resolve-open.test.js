@@ -2,7 +2,7 @@
 // Task 9 of "open the file the agent mentioned": what the dock's EditorTab and the phone's ViewerTab do with the open options a
 // terminal link (and Go to file, Task 10) passes: `pick` (several files fit a name: the list, no read), `from` (opened from another
 // checkout: the note, after the read) and `differ` (another checkout holds a different version: one line above the file). The
-// builders themselves (resolvePickNode, differNodes, differPickNode, altNoteNodes) are alt-builders.test.js's; here the dock's tab
+// builders themselves (resolvePickNode, differNodes, differListNodes, altNoteNodes) are alt-builders.test.js's; here the dock's tab
 // runs on editorpage.js's page with them stubbed, and the phone's ViewerTab runs for real with the real builders. Then the
 // plumbing: openFile (phone), drawerShowFile and dockMount carry the options as they carry `alt`.
 const test = require("node:test");
@@ -25,7 +25,7 @@ function dockPage() {
     altNoteNodes: (wt, o) => { rec.notes.push([wt, o]); return ["note:" + wt + (o && o.differ ? ":short" : "")]; },
     resolvePickNode: (pick, line, onOpen) => { rec.picks.push({ pick, line, onOpen }); return "PICK"; },
     differNodes: (list, onOpen, onShow) => { rec.differs.push({ list, onOpen, onShow }); return ["DIFFER"]; },
-    differPickNode: (list, onPick) => { rec.differPicks.push({ list, onPick }); return "DIFFERPICK"; },
+    differListNodes: (list, onPick) => { rec.differPicks.push({ list, onPick }); return ["SENTENCE", "DIFFERPICK"]; },
     drawerShowFile: (p2, o) => { rec.shows.push([p2, o]); return true; },
   });
   // The page's fake takes strings in replaceChildren (editorpage's El); the stub nodes above are plain strings.
@@ -104,7 +104,7 @@ test("EditorTab with differ shows the line", async () => {
   assert.deepEqual(rec.shows, [["/w/wt/x.md", { line: 8, col: undefined, from: "wt", fromDiffer: true }]]);
   // Show them: the list of the versions replaces the line; a pick opens that one the same way.
   d.onShow(differ);
-  assert.equal(tab.altEl.textContent, "DIFFERPICK");
+  assert.equal(tab.altEl.textContent, "SENTENCEDIFFERPICK", "the sentence stays over the list");
   assert.deepEqual(rec.differPicks[0].list, differ);
   rec.differPicks[0].onPick(differ[1]);
   assert.deepEqual(rec.shows[1], ["/w/x.md", { line: 8, col: undefined, from: "", fromDiffer: true }]);
@@ -169,12 +169,19 @@ test("ViewerTab handles the same three options", async () => {
   await settle();
   assert.deepEqual(v.log.reads, []);
   assert.match(t.content.textContent, /^x\.go matches 2 files/);
+  // Reload and the auto-reload have nothing to read in a pick pane: the list stays.
+  await t.reload();
+  await t.load(true);
+  assert.deepEqual(v.log.reads, [], "the name the link printed is never read as a file");
+  assert.match(t.content.textContent, /^x\.go matches 2 files/);
   const rows = buttons(t.content);
   assert.equal(rows.length, 2);
   rows[1].click();
   await settle();
   assert.deepEqual(v.log.repoints, [["/w/b/x.go", { line: 6, col: undefined }]]);
   assert.deepEqual(v.log.reads, ["/w/b/x.go"]);
+  await t.reload();
+  assert.deepEqual(v.log.reads, ["/w/b/x.go", "/w/b/x.go"], "the picked file reloads as any file does");
   assert.deepEqual(t.revealed, [6, undefined], "the token's line is revealed in the picked file");
   assert.equal(t.noteEl.hidden, false);
   assert.match(t.noteEl.textContent, /^A different version of this file is in worktree wt, changed .+\. Open that one$/);
@@ -198,7 +205,8 @@ test("ViewerTab handles the same three options", async () => {
   await settle();
   assert.equal(dt.noteEl.textContent, "Different versions of this file are in 2 worktrees. Show them");
   buttons(dt.noteEl)[0].click();
-  assert.match(dt.noteEl.textContent, /^Different versions of this filePick the one to open:/);
+  assert.match(dt.noteEl.textContent, /^Different versions of this file are in 2 worktrees\.Different versions of this filePick the one to open:/, "the sentence stays, the list under it");
+  assert.equal(dt.noteEl.children[dt.noteEl.children.length - 1].className, "viewer-alts-scroll", "in the bounded scroll box");
   const picks = buttons(dt.noteEl);
   assert.equal(picks.length, 2);
   picks[1].click();
