@@ -536,3 +536,58 @@ func TestPlaceVersionPreviousNeedsItsOwnInventory(t *testing.T) {
 		t.Error("the previous folder, equal to its inventory, was placed again")
 	}
 }
+
+// SetUpdateOf and PlaceVersionOf write only for the entry as the caller read
+// it: one switched to another version and back (same commit, another
+// previous version), or removed and added again at the same commit, is
+// ErrChanged under the store's lock, with nothing written or placed.
+func TestUpdateOfRefusesAChangedEntry(t *testing.T) {
+	for name, change := range map[string]func(ts testStore){
+		"switched away and back": func(ts testStore) { switchedBack(ts.Store, "x") },
+		"removed and added again": func(ts testStore) {
+			if err := ts.Remove(KindSkill, "x", "web"); err != nil {
+				t.Fatal(err)
+			}
+			ts.addReal(t, 'a', tagFollows)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := newTestStore(t)
+			prev := ts.addReal(t, 'a', tagFollows)
+			// The re-add must differ from prev only where an add does.
+			ts.Store.now = func() time.Time { return fixedNow.Add(time.Minute) }
+			change(ts)
+			before := libraryJSON(t, ts)
+			dir, inv := ts.stageVersion(t, "cand", "newer")
+			v := Version{Commit: commitOf('c'), Tag: "v1.1.0", Inventory: &inv}
+			if err := ts.PlaceVersionOf(prev, v, dir); !errors.Is(err, ErrChanged) {
+				t.Fatalf("PlaceVersionOf = %v, want ErrChanged", err)
+			}
+			if exists(ts.versionPath("x", 'c')) {
+				t.Fatal("a version was placed for a changed entry")
+			}
+			if _, err := ts.SetUpdateOf(prev, &Update{CheckedAt: fixedNow}); !errors.Is(err, ErrChanged) {
+				t.Fatalf("SetUpdateOf = %v, want ErrChanged", err)
+			}
+			if libraryJSON(t, ts) != before {
+				t.Fatal("library.json was written for a changed entry")
+			}
+		})
+	}
+	// Unchanged: both write, and SetUpdateOf returns the entry as stored.
+	ts := newTestStore(t)
+	prev := ts.addReal(t, 'a', tagFollows)
+	dir, inv := ts.stageVersion(t, "cand", "newer")
+	v := Version{Commit: commitOf('c'), Tag: "v1.1.0", Inventory: &inv}
+	if err := ts.PlaceVersionOf(prev, v, dir); err != nil {
+		t.Fatal(err)
+	}
+	u := &Update{Candidate: v.Commit, CandidateTag: "v1.1.0", FirstSeen: fixedNow, Ready: &v}
+	got, err := ts.SetUpdateOf(prev, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := ts.Get(KindSkill, "x"); !sameEntry(cur, got) || got.Update.Ready.Commit != v.Commit {
+		t.Fatalf("SetUpdateOf returned %+v", got)
+	}
+}

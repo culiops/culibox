@@ -1,6 +1,8 @@
 package library
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -67,6 +69,49 @@ func (s *Store) PlaceVersion(k Kind, name, basedOn string, v Version, staged str
 	if err != nil {
 		return err
 	}
+	return s.placeVersionLocked(i, v, staged)
+}
+
+// PlaceVersionOf is PlaceVersion based on the whole entry prev, as the caller
+// read it (Get or List): it refuses with ErrChanged, under the store's lock,
+// unless the stored entry is still prev in every field library.json holds
+// (its version, previous version, add record and update bookkeeping), so an
+// entry switched and switched back, or removed and added again at the same
+// commit, is not written for.
+func (s *Store) PlaceVersionOf(prev Entry, v Version, staged string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, err := s.unchangedLocked(prev)
+	if err != nil {
+		return err
+	}
+	return s.placeVersionLocked(i, v, staged)
+}
+
+// unchangedLocked is the index of prev in s.added when the stored entry is
+// still prev (sameEntry), else ErrChanged. s.mu must be held.
+func (s *Store) unchangedLocked(prev Entry) (int, error) {
+	i, err := s.basedOnLocked(prev.Kind, prev.Name, prev.Version.Commit)
+	if err != nil {
+		return -1, err
+	}
+	if !sameEntry(s.added[i], prev) {
+		return -1, fmt.Errorf("%w: %s %s", ErrChanged, prev.Kind, prev.Name)
+	}
+	return i, nil
+}
+
+// sameEntry compares two reads of an entry as library.json holds them.
+func sameEntry(a, b Entry) bool {
+	ja, err1 := json.Marshal(a)
+	jb, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(ja, jb)
+}
+
+// placeVersionLocked is PlaceVersion of the entry s.added[i]. s.mu must be
+// held.
+func (s *Store) placeVersionLocked(i int, v Version, staged string) error {
+	k, name := s.added[i].Kind, s.added[i].Name
 	if !commitRE.MatchString(v.Commit) || v.Inventory == nil || len(v.Inventory.Files) == 0 {
 		return errors.New("library: a version to store needs a full commit id and its inventory")
 	}
@@ -170,37 +215,58 @@ func (s *Store) SetUpdate(k Kind, name, basedOn string, u *Update) error {
 	if err != nil {
 		return err
 	}
+	_, err = s.setUpdateLocked(i, u)
+	return err
+}
+
+// SetUpdateOf is SetUpdate based on the whole entry prev (see PlaceVersionOf):
+// ErrChanged unless the stored entry is still prev, checked under the store's
+// lock. It returns the entry as stored.
+func (s *Store) SetUpdateOf(prev Entry, u *Update) (Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, err := s.unchangedLocked(prev)
+	if err != nil {
+		return Entry{}, err
+	}
+	return s.setUpdateLocked(i, u)
+}
+
+// setUpdateLocked is SetUpdate of the entry s.added[i]; it returns the entry
+// as stored. s.mu must be held.
+func (s *Store) setUpdateLocked(i int, u *Update) (Entry, error) {
+	k, name := s.added[i].Kind, s.added[i].Name
 	e := s.added[i]
 	e.Update = u
 	e = e.clone() // the store keeps its own copy of u
 	if _, damaged := sanitizeUpdate(e); damaged != "" {
-		return errors.New("library: the update bookkeeping is not valid")
+		return Entry{}, errors.New("library: the update bookkeeping is not valid")
 	}
 	root, err := os.OpenRoot(s.dir)
 	if err != nil {
-		return err
+		return Entry{}, err
 	}
 	defer root.Close()
 	if r := e.Update; r != nil && r.Ready != nil {
 		if mode, _ := FollowsOf(e); (mode == followBranch) != (r.ReadyHead != "") {
-			return errors.New("library: a branch follower's candidate needs the head it was proven at, and only it")
+			return Entry{}, errors.New("library: a branch follower's candidate needs the head it was proven at, and only it")
 		}
 		ok, err := realDirs(root, path.Join(versionsRel(k, name), r.Ready.Commit, "files"))
 		if err != nil {
-			return err
+			return Entry{}, err
 		}
 		if !ok {
-			return fmt.Errorf("%w: the candidate %s of %s is not stored", ErrNotFound, r.Ready.Commit, name)
+			return Entry{}, fmt.Errorf("%w: the candidate %s of %s is not stored", ErrNotFound, r.Ready.Commit, name)
 		}
 	}
 	next := slices.Clone(s.added)
 	next[i] = e
 	if err := s.writeIndex(root, next); err != nil {
-		return err
+		return Entry{}, err
 	}
 	s.added = next
 	if err := pruneVersions(root, e); err != nil {
-		return fmt.Errorf("library: saved the update of %s but could not delete its unused versions: %w", name, err)
+		return e.clone(), fmt.Errorf("library: saved the update of %s but could not delete its unused versions: %w", name, err)
 	}
-	return nil
+	return e.clone(), nil
 }

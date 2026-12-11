@@ -26,7 +26,12 @@ const (
 // Refusal is a refused add, with the code the API sends and the words the
 // user reads. Its Text never holds a part of the address beyond a host and a
 // port.
-type Refusal struct{ Code, Text string }
+type Refusal struct {
+	Code, Text string
+	// reason is, for unsafe_content, the plain reason constant the Text was
+	// made from: what a blocked candidate's key is read from, never Text.
+	reason string
+}
 
 func (r *Refusal) Error() string { return r.Text }
 

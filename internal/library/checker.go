@@ -1,12 +1,11 @@
 package library
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,11 +49,17 @@ type Checker struct {
 	Logf func(string, ...any)
 
 	mu sync.Mutex // one pass at a time
-	// tried is when each fetch was last tried (by fetchKey), so the order of
-	// fetches rotates across passes and the cap cannot hide one forever.
-	tried map[string]time.Time
-	// alone marks fetch groups whose shared fetch was refused: their entries
-	// are fetched one by one, so one skill's refusal is not its siblings'.
+	// slot is when each entry (entryKey) last had a fetch run for it. The
+	// fetch order puts the unit whose entries waited longest for a slot first
+	// (never first), and an entry with a waited candidate not stored yet is
+	// checked again at the next hourly pass unless it had a slot within
+	// CheckEvery. Keyed on what does not change between checks (never the
+	// listed head or tag object), so a branch that moves every day cannot
+	// look new every day.
+	slot map[string]time.Time
+	// alone marks fetch groups (groupKey) whose shared fetch was refused:
+	// their entries are fetched one by one, so one skill's refusal is not its
+	// siblings'.
 	alone map[string]time.Time
 }
 
@@ -68,18 +73,21 @@ type passGroup struct {
 
 // fetchUnit is one Version call: entries of one fetch group (repository,
 // mode, followed name, pinned commit and the version wanted, R2), at most
-// AddSkills of them.
+// AddSkills of them. group is the group's identity without the version
+// wanted (groupKey).
 type fetchUnit struct {
-	key     string
-	repo    string
-	want    FetchWant
-	entries []Entry // as last saved by this pass (their Update is the Decide result)
+	key, group string
+	repo       string
+	want       FetchWant
+	entries    []Entry // as last saved by this pass (their Update is the Decide result)
 }
 
 // Pass is one run of the check: it does nothing when On is false, the store
 // did not load its file, or the fetch is off (no git or no fetch folder).
 // Due entries (an added git skill FollowsOf can read, not SourceChanged (R30),
-// checked never, CheckEvery ago or later than now) are grouped by
+// checked never, CheckEvery ago or later than now, or holding a waited
+// candidate not stored or blocked yet that had no fetch slot within
+// CheckEvery) are grouped by
 // repository, mode and followed name; at most passSources groups, oldest
 // check first. Per group: one ProbeSource, one Refs (when the probe reached
 // it), Decide and SetUpdate per entry. Then at most passFetches Version calls
@@ -99,7 +107,7 @@ func (c *Checker) Pass(ctx context.Context) {
 
 	now := c.now()
 	c.prune(now)
-	groups := dueGroups(c.Store.List(), now)
+	groups := c.dueGroups(c.Store.List(), now)
 	var units []*fetchUnit
 	for _, g := range groups {
 		if over() {
@@ -134,10 +142,10 @@ func (c *Checker) logf(format string, args ...any) {
 	}
 }
 
-// prune forgets rotation and split marks older than three checks, or later
-// than now (the clock went back).
+// prune forgets slot and split marks older than three checks, or later than
+// now (the clock went back).
 func (c *Checker) prune(now time.Time) {
-	for _, m := range []map[string]time.Time{c.tried, c.alone} {
+	for _, m := range []map[string]time.Time{c.slot, c.alone} {
 		for k, t := range m {
 			if now.Sub(t) > 3*CheckEvery || t.After(now) {
 				delete(m, k)
@@ -147,7 +155,7 @@ func (c *Checker) prune(now time.Time) {
 }
 
 // due reports whether e is checked at now.
-func due(e Entry, now time.Time) bool {
+func (c *Checker) due(e Entry, now time.Time) bool {
 	if e.Kind != KindSkill || e.Origin != OriginAdded {
 		return false
 	}
@@ -161,16 +169,40 @@ func due(e Entry, now time.Time) bool {
 		return false // sticky until the entry is added again: no network (R30)
 	}
 	at := e.Update.CheckedAt
-	return at.IsZero() || now.Sub(at) >= CheckEvery || at.After(now)
+	return at.IsZero() || now.Sub(at) >= CheckEvery || at.After(now) || c.pendingFetch(e, now)
 }
+
+// pendingFetch reports an entry whose waited candidate is neither stored nor
+// blocked and that had no fetch slot within CheckEvery (a fetch the cap or
+// the pass's time skipped): it is checked again at the next hourly pass, not
+// a day later. A fetch that ran and failed waits for the daily check.
+func (c *Checker) pendingFetch(e Entry, now time.Time) bool {
+	u := e.Update
+	if u == nil || u.Candidate == "" || u.Ready != nil || u.Blocked != "" || u.FirstSeen.IsZero() ||
+		now.Before(u.FirstSeen.Add(c.wait())) {
+		return false
+	}
+	t, ok := c.slot[entryKey(e)]
+	return !ok || now.Sub(t) >= CheckEvery || t.After(now)
+}
+
+// groupKey is a fetch group's identity (R2): repository, mode, followed name
+// and pinned commit.
+func groupKey(e Entry) string {
+	mode, name := FollowsOf(e)
+	return strings.Join([]string{e.Source.Repo, mode, name, e.Version.Commit}, "\x00")
+}
+
+// entryKey is an entry's identity for the fetch order: its group and name.
+func entryKey(e Entry) string { return groupKey(e) + "\x00" + e.Name }
 
 // dueGroups is the due entries of es, grouped, oldest check first (never
 // checked first), at most passSources groups.
-func dueGroups(es []Entry, now time.Time) []*passGroup {
+func (c *Checker) dueGroups(es []Entry, now time.Time) []*passGroup {
 	by := map[string]*passGroup{}
 	var out []*passGroup
 	for _, e := range es {
-		if !due(e, now) {
+		if !c.due(e, now) {
 			continue
 		}
 		mode, name := FollowsOf(e)
@@ -244,7 +276,7 @@ func (c *Checker) checkGroup(ctx context.Context, g *passGroup) (units []*fetchU
 		key := fetchKey(g.repo, g.mode, g.name, e.Version.Commit, *plan.Fetch)
 		u := byKey[key]
 		if u == nil {
-			u = &fetchUnit{key: key, repo: g.repo, want: *plan.Fetch}
+			u = &fetchUnit{key: key, group: groupKey(e), repo: g.repo, want: *plan.Fetch}
 			byKey[key] = u
 			units = append(units, u)
 		}
@@ -261,51 +293,49 @@ func fetchKey(repo, mode, name, pinned string, w FetchWant) string {
 }
 
 // save writes u as e's bookkeeping when the stored entry is still e as this
-// pass read it (SetUpdate checks the current commit; save also refuses an
-// entry removed and added again at the same commit, or changed in any other
-// way). It returns the entry as saved. A change meanwhile drops the result
-// silently: the user changed it.
+// pass read it, checked under the store's lock (SetUpdateOf: an entry
+// switched and switched back, or removed and added again at the same commit,
+// is refused too). It returns the entry as saved. A change meanwhile drops
+// the result silently: the user changed it.
 func (c *Checker) save(e Entry, u Update) (Entry, bool) {
-	cur, ok := c.Store.Get(KindSkill, e.Name)
-	if !ok || !sameEntry(cur, e) {
-		return Entry{}, false
-	}
-	if err := c.Store.SetUpdate(KindSkill, e.Name, e.Version.Commit, &u); err != nil {
+	saved, err := c.Store.SetUpdateOf(e, &u)
+	if err != nil {
 		if !errors.Is(err, ErrChanged) {
 			c.logf("library updates: %s: the update bookkeeping could not be saved", e.Name)
 		}
 		return Entry{}, false
 	}
-	saved, ok := c.Store.Get(KindSkill, e.Name)
-	return saved, ok
+	return saved, true
 }
 
-// sameEntry compares two reads of an entry as library.json holds them.
-func sameEntry(a, b Entry) bool {
-	ja, err1 := json.Marshal(a)
-	jb, err2 := json.Marshal(b)
-	return err1 == nil && err2 == nil && bytes.Equal(ja, jb)
-}
-
-// fetchAll runs at most passFetches fetches of units: never tried (in this
-// process) first, then the least recently tried, so a fetch that keeps
-// failing cannot hold the cap for ever. A group's shared fetch refused for
-// one skill is split, and its entries are fetched one by one, now if the cap
-// allows, else at their next check.
+// fetchAll runs at most passFetches fetches of units, the unit whose entries
+// waited longest for a slot first (one never given a slot before all others),
+// so neither a fetch that keeps failing nor a branch that moves every day can
+// hold the cap. Units with the same standing (all of them after a restart,
+// which keeps no state) are taken in an order rotated by the hour of the
+// pass, so no unit leads every pass across restarts either. A group's shared
+// fetch refused for one skill is split, and its entries are fetched one by
+// one, now if the cap allows, else at their next check.
 func (c *Checker) fetchAll(ctx context.Context, units []*fetchUnit, over func() bool) {
 	lim := c.Fetcher.Limits.withDefaults()
 	var queue []*fetchUnit
 	for _, u := range units {
 		size := int(lim.AddSkills)
-		if _, split := c.alone[u.key]; split {
+		if _, split := c.alone[u.group]; split {
 			size = 1
 		}
 		for part := range slices.Chunk(u.entries, size) {
-			queue = append(queue, &fetchUnit{key: u.key, repo: u.repo, want: u.want, entries: part})
+			queue = append(queue, &fetchUnit{key: u.key, group: u.group, repo: u.repo, want: u.want, entries: part})
 		}
 	}
+	if n := len(queue); n > 1 {
+		h := fnv.New64a()
+		fmt.Fprint(h, c.now().Unix()/3600)
+		off := int(h.Sum64() % uint64(n))
+		queue = append(queue[off:], queue[:off]...)
+	}
 	slices.SortStableFunc(queue, func(a, b *fetchUnit) int {
-		return c.tried[a.unitKey()].Compare(c.tried[b.unitKey()])
+		return c.lastSlot(a).Compare(c.lastSlot(b))
 	})
 	done := 0
 	for len(queue) > 0 && done < passFetches {
@@ -324,20 +354,24 @@ func (c *Checker) fetchAll(ctx context.Context, units []*fetchUnit, over func() 
 		if split {
 			var alone []*fetchUnit
 			for _, e := range u.entries {
-				alone = append(alone, &fetchUnit{key: u.key, repo: u.repo, want: u.want, entries: []Entry{e}})
+				alone = append(alone, &fetchUnit{key: u.key, group: u.group, repo: u.repo, want: u.want, entries: []Entry{e}})
 			}
 			queue = append(alone, queue...)
 		}
 	}
 }
 
-// unitKey is a fetch's rotation key: its group and its entries.
-func (u *fetchUnit) unitKey() string {
-	k := u.key
-	for _, e := range u.entries {
-		k += "\x00" + e.Name
+// lastSlot is the earliest of u's entries' last fetch slots: zero when one of
+// them never had one.
+func (c *Checker) lastSlot(u *fetchUnit) time.Time {
+	var t time.Time
+	for i, e := range u.entries {
+		s := c.slot[entryKey(e)]
+		if i == 0 || s.Before(t) {
+			t = s
+		}
 	}
-	return k
+	return t
 }
 
 // fetchUnit runs one Version call for u and saves what it means for each
@@ -346,6 +380,8 @@ func (u *fetchUnit) unitKey() string {
 func (c *Checker) fetchUnit(ctx context.Context, u *fetchUnit) (fetched, split, stop bool) {
 	var live []Entry
 	for _, e := range u.entries {
+		// Not atomic: it only spares a fetch; every write checks again under
+		// the store's lock.
 		if cur, ok := c.Store.Get(KindSkill, e.Name); ok && sameEntry(cur, e) {
 			live = append(live, e)
 		}
@@ -361,10 +397,12 @@ func (c *Checker) fetchUnit(ctx context.Context, u *fetchUnit) (fetched, split, 
 	for i, e := range live {
 		want[i] = FoundSkill{Name: e.Name, Path: e.Source.Path}
 	}
-	if c.tried == nil {
-		c.tried = map[string]time.Time{}
+	if c.slot == nil {
+		c.slot = map[string]time.Time{}
 	}
-	c.tried[(&fetchUnit{key: u.key, entries: live}).unitKey()] = c.now()
+	for _, e := range live {
+		c.slot[entryKey(e)] = c.now()
+	}
 	found, err := c.Fetcher.Version(ctx, a, u.want, want)
 	defer c.Fetcher.dropFound(found.Dir)
 	if ctx.Err() != nil || errors.Is(err, ErrFetchOff) {
@@ -377,7 +415,7 @@ func (c *Checker) fetchUnit(ctx context.Context, u *fetchUnit) (fetched, split, 
 			if c.alone == nil {
 				c.alone = map[string]time.Time{}
 			}
-			c.alone[u.key] = c.now()
+			c.alone[u.group] = c.now()
 			return true, true, false
 		}
 		for _, e := range live {
@@ -444,7 +482,11 @@ func (c *Checker) place(e Entry, w FetchWant, found Found) {
 		return
 	}
 	v := Version{Commit: found.Commit, Tag: found.Tag, Seen: nu.FirstSeen, Inventory: &inv}
-	if err := c.Store.PlaceVersion(KindSkill, e.Name, e.Version.Commit, v, staged); err != nil {
+	// PlaceVersionOf and the save after it each check e is unchanged under the
+	// store's lock. A change between the two leaves the placed folder
+	// unreferenced: the next SetUpdate of the entry (pruneVersions) or the boot
+	// sweep removes it, and a remove or an add again removes it at once.
+	if err := c.Store.PlaceVersionOf(e, v, staged); err != nil {
 		if !errors.Is(err, ErrChanged) {
 			c.logf("library updates: %s: the newer version could not be stored; it is tried again at the next check", e.Name)
 		}
@@ -526,6 +568,8 @@ var blockedReasons = []struct{ key, words string }{
 	{"attributes", reasonAttributes},
 	{"git_refused", reasonGitRefused},
 	{blockedSkillHeader, reasonSkillHeader},
+	// The first unsafeReasons rows are the reasons of an unsafe_content
+	// refusal.
 	{blockedSkillMoved, SkillMovedWords},
 	{blockedSkillRenamed, SkillRenamedWords},
 	{blockedTooLarge, TooLargeWords},
@@ -533,6 +577,9 @@ var blockedReasons = []struct{ key, words string }{
 	{blockedNotCompared, NotComparedWords},
 	{blockedRefused, RefusedWords},
 }
+
+// unsafeReasons is how many rows of blockedReasons are refuseUnsafe reasons.
+const unsafeReasons = 11
 
 // BlockedWords is the <reason> of Words W14 for a stored Blocked key, or ""
 // for a key this build does not know.
@@ -555,15 +602,15 @@ func blockedKeys() []string {
 }
 
 // blockedKeyOf is the Blocked key of a refused candidate fetch: an unsafe
-// content refusal by its reason (its Text is UnsafeFormat of one of the 1a
-// reasons), the others by their code, anything else blockedRefused.
+// content refusal by the reason constant it was made from (Refusal.reason,
+// never its Text), the others by their code, anything else blockedRefused.
 func blockedKeyOf(r *Refusal) string {
 	switch r.Code {
 	case RefusalSkillMoved, RefusalSkillRenamed, "too_large":
 		return r.Code
 	case "unsafe_content":
-		for _, b := range blockedReasons {
-			if r.Text == fmt.Sprintf(UnsafeFormat, b.words) {
+		for _, b := range blockedReasons[:unsafeReasons] {
+			if r.reason != "" && r.reason == b.words {
 				return b.key
 			}
 		}

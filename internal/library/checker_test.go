@@ -830,24 +830,151 @@ func TestPassBounds(t *testing.T) {
 	if offers() != 2 {
 		t.Fatalf("%d offers, want 2", offers())
 	}
-	// The 8 not checked are checked at the next pass; the others are not due.
+	// The next hourly pass checks the 8 not checked and the 3 whose waited
+	// candidate the cap skipped; the others are not due. The 5 waited
+	// candidates are all fetched within 3 hourly passes.
 	env.day(0, time.Hour)
 	env.pass()
-	if env.probeCount() != 40 {
-		t.Fatalf("%d probes after the second pass, want 40", env.probeCount())
+	if env.probeCount() != 32+8+3 {
+		t.Fatalf("%d probes after the second pass, want 43", env.probeCount())
 	}
-	// The waited candidates not fetched come next: two a day.
-	env.day(1)
-	env.pass()
 	if offers() != 4 {
-		t.Fatalf("day 1: %d offers, want 4", offers())
+		t.Fatalf("second pass: %d offers, want 4", offers())
 	}
-	env.day(2)
+	env.day(0, 2*time.Hour)
 	env.pass()
 	if offers() != 5 {
-		t.Fatalf("day 2: %d offers, want 5", offers())
+		t.Fatalf("third pass: %d offers, want 5", offers())
+	}
+	if env.probeCount() != 44 || env.fetches() != 5 {
+		t.Fatalf("%d probes, %d fetches, want 44 and 5", env.probeCount(), env.fetches())
+	}
+	// Nothing is left pending: the next hourly pass checks nothing.
+	env.day(0, 3*time.Hour)
+	env.pass()
+	if env.probeCount() != 44 {
+		t.Fatal("an hourly pass checked a source with nothing pending")
 	}
 	env.wantNoTmp()
+}
+
+// Branch followers that move every day want a fetch every day once their
+// wait is over. They cannot keep a tag offer that waited from getting a fetch
+// slot, and among themselves the slots go round: the order is keyed on the
+// entry, never on the listed head, which changes daily.
+func TestPassBusyBranchesDoNotStarveAnOffer(t *testing.T) {
+	env := newPassEnv(t)
+	var busy []*fixture
+	for i := range 4 {
+		n := fmt.Sprintf("b%d", i)
+		repo := "https://example.com/o/" + n
+		busy = append(busy, env.branchRepo(repo, n))
+		env.add(repo)
+	}
+	tg := env.repo(repoA, "v1.0.0", "a")
+	env.add(repoA)
+	c := newTag(tg, "v1.1.0", "two", nil)
+	var today []string
+	env.rec.hook = func(args []string) error {
+		if isFetch(args) {
+			env.mu.Lock()
+			today = append(today, env.lastAddr)
+			env.mu.Unlock()
+		}
+		return nil
+	}
+	var prev []string
+	for d := 0; d <= 26; d++ {
+		for i, fx := range busy {
+			commitBody(fx, fmt.Sprintf("b%d", i), fmt.Sprintf("day %d", d))
+		}
+		today = nil
+		env.day(d)
+		env.pass()
+		// Five want a fetch at day 14, two get one a day: the tag's turn
+		// comes within three days.
+		if d >= 16 {
+			if st := env.wantState("a", "offer"); st.To.Commit != c {
+				t.Fatalf("day %d: %+v", d, st)
+			}
+		}
+		// Then the four branches take turns: none is fetched two days running.
+		if d >= 19 {
+			for _, r := range today {
+				if slices.Contains(prev, r) {
+					t.Fatalf("day %d: %s fetched again (yesterday %v, today %v) while others waited", d, r, prev, today)
+				}
+			}
+		}
+		if d >= 14 && len(today) != 2 {
+			t.Fatalf("day %d: %d fetches, want the cap", d, len(today))
+		}
+		prev = today
+	}
+}
+
+// Across restarts (no state kept) a fetch that fails every time cannot lead
+// the order every pass: units of equal standing are rotated by the pass's
+// hour, so every unit gets a slot.
+func TestPassRotationSurvivesRestarts(t *testing.T) {
+	env := newPassEnv(t)
+	env.threeSources(t)
+	env.day(0)
+	env.pass()
+	first := map[string]int{}
+	got := map[string]bool{}
+	var firstThis string
+	env.rec.hook = func(args []string) error {
+		if isFetch(args) {
+			env.mu.Lock()
+			if firstThis == "" {
+				firstThis = env.lastAddr
+			}
+			got[env.lastAddr] = true
+			env.mu.Unlock()
+			return errors.New("test: the network failed")
+		}
+		return nil
+	}
+	for d := 14; d < 24; d++ {
+		// A restart: a new Checker with nothing in memory.
+		old := env.c
+		env.c = &Checker{Store: old.Store, Fetcher: old.Fetcher, Client: old.Client, Now: old.Now, Wait: old.Wait, On: old.On, Logf: old.Logf}
+		firstThis = ""
+		env.day(d)
+		env.pass()
+		first[firstThis]++
+	}
+	if len(got) != 3 {
+		t.Fatalf("sources given a slot over ten restarts: %v, want all 3", got)
+	}
+	for addr, n := range first {
+		if n == 10 {
+			t.Fatalf("%s led the order after every restart", addr)
+		}
+	}
+}
+
+// threeSources adds a, b and c, each from its own address on the same
+// fixture, and tags v1.1.0 for all three.
+func (env *passEnv) threeSources(t *testing.T) {
+	t.Helper()
+	fx := env.repo(repoA, "v1.0.0", "a", "b", "c")
+	env.add(repoA)
+	for i, n := range []string{"b", "c"} {
+		repo := fmt.Sprintf("https://example.com/o/r%d", i)
+		env.repos[repo] = fx
+		e := env.entry(n)
+		if err := env.ts.Remove(KindSkill, n, "web"); err != nil {
+			t.Fatal(err)
+		}
+		dir, inv := env.stageFrom(t, fx, n)
+		e.Source.Repo, e.Version.Inventory, e.Added = repo, &inv, nil
+		if err := env.ts.Add(e, dir, "web"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newTagAll(fx, "v1.1.0", []string{"a", "b", "c"})
 }
 
 // stageFrom stages skill n of fx's head under <data>/library/tmp as the add
@@ -1040,6 +1167,30 @@ func TestPassConcurrentRemoveDropsResult(t *testing.T) {
 			t.Fatalf("the re-added entry got the old check's bookkeeping %+v", u)
 		}
 	})
+	t.Run("switched away and back during the fetch", func(t *testing.T) {
+		env := newPassEnv(t)
+		fx := env.repo(repoA, "v1.0.0", "a")
+		env.add(repoA)
+		c := newTag(fx, "v1.1.0", "two", nil)
+		env.day(0)
+		env.pass()
+		env.rec.hook = func(args []string) error {
+			if isFetch(args) {
+				env.rec.hook = nil
+				switchedBack(env.ts.Store, "a")
+			}
+			return nil
+		}
+		env.day(14)
+		env.pass()
+		if u := env.entry("a").Update; u.Ready != nil {
+			t.Fatalf("a candidate was saved for an entry switched meanwhile: %+v", u)
+		}
+		if exists(filepath.Join(env.ts.data, DirName, "versions", "skill", "a", c)) {
+			t.Fatal("the candidate of an entry switched meanwhile was stored")
+		}
+		env.wantNoTmp()
+	})
 	t.Run("during the fetch", func(t *testing.T) {
 		env := newPassEnv(t)
 		fx := env.repo(repoA, "v1.0.0", "a")
@@ -1210,6 +1361,17 @@ func TestBlockedWordsCoverEveryKey(t *testing.T) {
 			t.Errorf("%q -> %q", r, k)
 		}
 	}
+	// The key comes from the reason the refusal was made with, never its
+	// words: rewording a refusal's text keeps the key, and a text alone gives
+	// none.
+	r := refuseUnsafe(reasonSymlink)
+	r.Text = "CuliBox did not add this: reworded."
+	if k := blockedKeyOf(r); k != "symlink" {
+		t.Errorf("reworded text: key %q", k)
+	}
+	if k := blockedKeyOf(&Refusal{Code: "unsafe_content", Text: fmt.Sprintf(UnsafeFormat, reasonSymlink)}); k != blockedRefused {
+		t.Errorf("text only: key %q, want %q", k, blockedRefused)
+	}
 	for code, want := range map[string]string{RefusalSkillMoved: SkillMovedWords, RefusalSkillRenamed: SkillRenamedWords, "too_large": TooLargeWords, "odd": RefusedWords} {
 		if got := BlockedWords(blockedKeyOf(&Refusal{Code: code})); got != want {
 			t.Errorf("%s -> %q", code, got)
@@ -1242,23 +1404,8 @@ func TestPassProbesTheGitURL(t *testing.T) {
 // that keeps failing.
 func TestPassFailedFetchRetriedAndRotated(t *testing.T) {
 	env := newPassEnv(t)
-	fx := env.repo(repoA, "v1.0.0", "a", "b", "c")
-	env.add(repoA)
 	// Each its own source, so each its own fetch.
-	for i, n := range []string{"b", "c"} {
-		repo := fmt.Sprintf("https://example.com/o/r%d", i)
-		env.repos[repo] = fx
-		e := env.entry(n)
-		if err := env.ts.Remove(KindSkill, n, "web"); err != nil {
-			t.Fatal(err)
-		}
-		dir, inv := env.stageFrom(t, fx, n)
-		e.Source.Repo, e.Version.Inventory, e.Added = repo, &inv, nil
-		if err := env.ts.Add(e, dir, "web"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	newTagAll(fx, "v1.1.0", []string{"a", "b", "c"})
+	env.threeSources(t)
 	env.day(0)
 	env.pass()
 	// Every fetch fails (not a refusal) from now on.
@@ -1296,5 +1443,67 @@ func TestPassFailedFetchRetriedAndRotated(t *testing.T) {
 	// Each of the three was tried within the three days.
 	if len(tried) != 3 {
 		t.Fatalf("sources fetched over three days: %v, want all 3", tried)
+	}
+}
+
+// switchedBack stands for a switch to another version and back (Task 9): the
+// current commit is the same, the entry is not (its previous version and
+// since time changed).
+func switchedBack(st *Store, name string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for i := range st.added {
+		if st.added[i].Name == name {
+			e := st.added[i].clone()
+			p := e.Version.clone()
+			p.Commit = commitOf('9')
+			e.Previous = &p
+			e.Version.Since = e.Version.Since.Add(time.Hour)
+			st.added[i] = e
+		}
+	}
+}
+
+// A fetch that runs into the 64 MiB transfer cap (FetchBytes) is the
+// too_large refusal, which blocks the candidate (no daily retry). The cap is
+// counted by the fetch's own proxy, so the remote here floods the tunnel.
+func TestVersionTransferCapIsTooLarge(t *testing.T) {
+	d := egress.PinnedDialer{
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+		},
+		Dial: func(context.Context, netip.AddrPort) (net.Conn, error) {
+			client, remote := net.Pipe()
+			go func() {
+				defer remote.Close()
+				chunk := make([]byte, 64<<10)
+				for {
+					if _, err := remote.Write(chunk); err != nil {
+						return
+					}
+				}
+			}()
+			return client, nil
+		},
+		HostAddrs: func() ([]netip.Addr, error) { return nil, nil },
+	}
+	tmp := filepath.Join(t.TempDir(), "tmp")
+	f := Fetcher{Git: execGit(t), TmpRoot: tmp, Dialer: d, Limits: Limits{FetchBytes: 16 << 10}}
+	c := commitOf('a')
+	for _, w := range []FetchWant{
+		{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.1.0", Offer: c},
+		{Ref: "refs/heads/main", Object: c, Commit: c, Offer: c, Ancestor: commitOf('b')},
+	} {
+		_, err := f.Version(context.Background(), plainAddr, w, []FoundSkill{{Name: "a", Path: "skills/a"}})
+		var r *Refusal
+		if !errors.As(err, &r) || r.Code != "too_large" {
+			t.Fatalf("%s: err = %v, want the too_large refusal", w.Ref, err)
+		}
+		if k := blockedKeyOf(r); k != blockedTooLarge {
+			t.Fatalf("key %q", k)
+		}
+		if left := tmpEntries(t, tmp); len(left) != 0 {
+			t.Fatalf("left %v", left)
+		}
 	}
 }

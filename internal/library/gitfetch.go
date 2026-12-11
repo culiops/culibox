@@ -175,7 +175,7 @@ func refuseTooLarge(files, bytes int64) *Refusal {
 }
 
 func refuseUnsafe(reason string) *Refusal {
-	return &Refusal{Code: "unsafe_content", Text: fmt.Sprintf(UnsafeFormat, reason)}
+	return &Refusal{Code: "unsafe_content", Text: fmt.Sprintf(UnsafeFormat, reason), reason: reason}
 }
 
 // fetchEnvExtra is what every fetch git call adds to clone.CleanEnv, whose
