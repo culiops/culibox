@@ -36,6 +36,18 @@ var ghScript []byte
 //go:embed agentbox-env.js
 var envScript []byte
 
+// mcpScript is the in-box pipe to the broker's MCP route: run as a command
+// server (node agentbox-mcp.js ENTRY), it carries one agent's JSON-RPC lines
+// to POST /v1/mcp/ENTRY and the reply lines back. It knows no MCP and holds no
+// secret beyond the session's own broker token, which the agent passes to a
+// command server in its environment.
+//
+//go:embed agentbox-mcp.js
+var mcpScript []byte
+
+// MCPScript returns a copy of the in-box MCP pipe, for the Library files.
+func MCPScript() []byte { return append([]byte(nil), mcpScript...) }
+
 // TokensFile is the non-secret listing of a binding's tokens, in the binding
 // dir (so /opt/agentbox/tokens.json in the box); `agentbox-env --list` reads it.
 const TokensFile = "tokens.json"
