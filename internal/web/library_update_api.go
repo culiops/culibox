@@ -108,6 +108,11 @@ func libraryUpdateFields(v *libraryEntryView, e library.Entry, svc LibraryUpdate
 		// Only the phrase (R24): the page composes the sentence with its own
 		// label of the version, and the words live in the library's one table.
 		u.Reason = library.BlockedWords(st.Reason)
+		if u.Reason == "" {
+			// A key this build does not know (a downgrade, a hand edit):
+			// the generic refusal words, never an empty phrase.
+			u.Reason = library.RefusedWords
+		}
 	}
 	v.Update = u
 	return st.State == "offer"
@@ -250,7 +255,7 @@ func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, name string) {
 	if s.Profiles != nil {
 		used = append(used, s.Profiles.LibraryOn()[string(library.KindSkill)+"/"+name]...)
 	}
-	writeJSON(w, http.StatusOK, libraryUpdateDetailView{From: from, To: to, Review: ch.Review(), Items: items, Text: ch.Text, UsedBy: used})
+	writeJSON(w, http.StatusOK, libraryUpdateDetailView{From: from, To: to, Review: e.Update.Review, Items: items, Text: ch.Text, UsedBy: used})
 }
 
 // handleLibrarySwitch is the update or the go back: a browser-only POST with

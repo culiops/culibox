@@ -321,6 +321,12 @@ func TestLibraryListCarriesUpdateState(t *testing.T) {
 	if b := state("blocked"); b["reason"] != library.BlockedWords("symlink") || b["reason"] == "" {
 		t.Errorf("blocked = %v", b)
 	}
+	// A Blocked key this build does not know (a downgrade, a hand edit) still
+	// gives words, the generic refusal ones, never an empty phrase.
+	u.states["blocked"] = library.State{State: "blocked", Reason: "from_a_newer_build", To: &library.Version{Commit: commitN('c'), Seen: seen}}
+	if b := libListJSON(t, g); rowOf(t, b, "blocked")["update"].(map[string]any)["reason"] != library.RefusedWords {
+		t.Errorf("unknown key: update = %v, want reason %q", rowOf(t, b, "blocked")["update"], library.RefusedWords)
+	}
 	if state("lost")["unreachable"] != true {
 		t.Errorf("lost = %v", state("lost"))
 	}
@@ -420,6 +426,16 @@ func TestLibraryUpdateViewItems(t *testing.T) {
 	if code, msg := libErr(t, w); w.Code != 409 || code != "update_changed" || msg != UpdateChangedText {
 		t.Errorf("new power the row did not promise: %d %s", w.Code, w.Body)
 	}
+	// The view's review is the stored flag, as the row shows it and the POST
+	// checks it, even when the comparison made now finds nothing to review: a
+	// page that sends the view's value must not meet a 409 loop.
+	u.view.Update.Review = true
+	u.viewChange = library.Changes{Text: true}
+	w = g.call("GET", "/api/library/entries/skill/x/update", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"review":true`) {
+		t.Errorf("stored review true, comparison text only: %d %s", w.Code, w.Body)
+	}
+	u.view.Update.Review = false
 	// Text only: no items (an empty list, never null); used_by is the other project's.
 	u.viewChange = library.Changes{Text: true}
 	w = g.call("GET", "/api/library/entries/skill/y/update", "")
