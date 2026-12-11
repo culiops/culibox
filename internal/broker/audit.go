@@ -62,6 +62,9 @@ const (
 	ProviderAWS    = "aws"
 	ProviderGitHub = "github"
 	ProviderStatic = "static"
+	// ProviderMCP is a refused request for a Library MCP stream; the
+	// exchanges themselves are in mcp_audit.
+	ProviderMCP = "mcp"
 )
 
 // NormalizeProvider is the provider a reader shows for a stored or in-flight

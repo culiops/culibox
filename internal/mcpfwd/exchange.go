@@ -130,10 +130,12 @@ func (s *State) clearSession(sent string) bool {
 
 // Result is what one exchange did, for its record. Status is the upstream HTTP
 // status, 0 when none came back. Outcome is one of the Outcome constants.
+// Duration is set by Stream: from the line read to the exchange's end.
 type Result struct {
 	BytesUp, BytesDown int64
 	Outcome            string
 	Status             int
+	Duration           time.Duration
 }
 
 // The agent-facing error texts (draft: the founder has not seen them). Each
@@ -1040,19 +1042,21 @@ func (x *exchange) deliver(line []byte, strict bool) (done bool, outcome string)
 	return false, ""
 }
 
-// refuseOversize answers a box line over maxLine and sends nothing upstream.
-// The line is validated first (json.Valid: linear, no allocation that grows
-// with it). Only a valid line is walked, and each request in it (the object, or
-// each element of a batch) gets the error as it is found, from one reused
-// buffer, so the refusal holds no per-request state. An invalid line gets no
-// line, as any unreadable box line. It stops when ctx ends or emit fails.
-func refuseOversize(ctx context.Context, line []byte, emit func([]byte) error) Result {
-	res := Result{Outcome: OutcomeBadLine}
+// refuseLine answers each request in a box line with text and sends nothing
+// upstream: a line over maxLine, or a line a live check or a cap refused
+// (Stream). The line is validated first (json.Valid: linear, no allocation that
+// grows with it). Only a valid line is walked, and each request in it (the
+// object, or each element of a batch) gets the error as it is found, from one
+// reused buffer, so the refusal holds no per-request state. An invalid line
+// gets no line, as any unreadable box line. It stops when ctx ends or emit
+// fails.
+func refuseLine(ctx context.Context, line []byte, outcome, text string, emit func([]byte) error) Result {
+	res := Result{Outcome: outcome}
 	t := bytes.TrimLeft(line, " \t\r\n")
 	if len(t) == 0 || (t[0] != '{' && t[0] != '[') || !json.Valid(line) {
 		return res
 	}
-	msg := errorMessage(textLineTooLarge)
+	msg := errorMessage(text)
 	var w walker
 	var key, buf []byte
 	answer := func(obj []byte) bool {
@@ -1097,13 +1101,20 @@ func refuseOversize(ctx context.Context, line []byte, emit func([]byte) error) R
 // with OutcomeCancelled and emits nothing more. Nothing Exchange emits,
 // returns or logs holds the token, a header or the URL beyond its host.
 func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func([]byte) error) Result {
+	return exchangeBy(ctx, time.Now().Add(exchangeTimeout), u, st, line, emit)
+}
+
+// exchangeBy is Exchange bounded by deadline instead of 15 minutes from now:
+// Stream starts an exchange's 15 minutes when it reads the line, so a wait for
+// a broker-wide place counts against them.
+func exchangeBy(ctx context.Context, deadline time.Time, u Upstream, st *State, line []byte, emit func([]byte) error) Result {
 	var res Result
 	host, ok := hostmatch.Normalize(u.Host)
 	if !ok {
 		host = "the server"
 	}
 	if len(line) > maxLine {
-		return refuseOversize(ctx, line, emit)
+		return refuseLine(ctx, line, OutcomeBadLine, textLineTooLarge, emit)
 	}
 	msg, ok := inspect(line)
 	x := newExchange(u, host, st, emit, msg.ids)
@@ -1131,7 +1142,7 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 		x.initIndex = 0
 	}
 
-	tctx, cancelT := context.WithTimeout(ctx, exchangeTimeout)
+	tctx, cancelT := context.WithDeadline(ctx, deadline)
 	defer cancelT()
 	rctx, cancelR := context.WithCancelCause(tctx)
 	defer cancelR(nil)

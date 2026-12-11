@@ -1,0 +1,713 @@
+package mcpfwd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// sink is the box side of a stream: every Write and flush, in order, under a
+// lock (Stream writes from several goroutines).
+type sink struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	flushes int
+	fail    error // every Write fails while set
+	// lineDone is told about each flush that ends a line.
+	lineDone chan struct{}
+}
+
+func (s *sink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail != nil {
+		return 0, s.fail
+	}
+	return s.buf.Write(p)
+}
+
+func (s *sink) flush() error {
+	s.mu.Lock()
+	s.flushes++
+	ch := s.lineDone
+	s.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+// lines is what the box has read so far, split on "\n"; heartbeats are "".
+func (s *sink) lines() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := strings.Split(s.buf.String(), "\n")
+	return out[:len(out)-1]
+}
+
+// replies is lines without the heartbeats.
+func (s *sink) replies() []string {
+	var out []string
+	for _, l := range s.lines() {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// recs collects the records of a stream.
+type recs struct {
+	mu   sync.Mutex
+	rows []Result
+	err  error
+}
+
+func (r *recs) rec(res Result) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rows = append(r.rows, res)
+	return r.err
+}
+
+func (r *recs) all() []Result {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Result(nil), r.rows...)
+}
+
+func (r *recs) outcomes() []string {
+	var out []string
+	for _, x := range r.all() {
+		out = append(out, x.Outcome)
+	}
+	return out
+}
+
+func testConfig() Config {
+	return Config{Host: testHost, InFlight: 8, Busy: "too many requests to linear at once.",
+		Heartbeat: time.Hour, CloseGrace: 5 * time.Second}
+}
+
+// echoHandler answers each JSON-RPC request with its id and a result naming its
+// method, as JSON; a notification gets 202. It counts requests.
+func echoHandler(n *atomic.Int64) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		var id, method string
+		if i := bytes.Index(body, []byte(`"id":`)); i >= 0 {
+			rest := body[i+5:]
+			j := bytes.IndexAny(rest, ",}")
+			id = string(rest[:j])
+		}
+		if i := bytes.Index(body, []byte(`"method":"`)); i >= 0 {
+			rest := body[i+10:]
+			method = string(rest[:bytes.IndexByte(rest, '"')])
+		}
+		if id == "" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":`+id+`,"result":{"m":"`+method+`"}}`)
+	}
+}
+
+func upOf(u Upstream) func() (Upstream, *Refused) {
+	return func() (Upstream, *Refused) { return u, nil }
+}
+
+func TestStreamTwoLinesTwoReplies(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	var s sink
+	var r recs
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" + `{"jsonrpc":"2.0","id":2,"method":"ping"}` + "\n"
+	if err := Stream(context.Background(), strings.NewReader(body), &s, s.flush, testConfig(), upOf(e.up), r.rec); err != nil {
+		t.Fatal(err)
+	}
+	got := s.replies()
+	if len(got) != 2 {
+		t.Fatalf("replies = %q", got)
+	}
+	want := map[string]bool{`{"jsonrpc":"2.0","id":1,"result":{"m":"tools/list"}}`: true, `{"jsonrpc":"2.0","id":2,"result":{"m":"ping"}}`: true}
+	for _, l := range got {
+		if !want[l] {
+			t.Fatalf("reply %q not expected", l)
+		}
+	}
+	rows := r.all()
+	if len(rows) != 2 || n.Load() != 2 {
+		t.Fatalf("rows %+v, upstream requests %d", rows, n.Load())
+	}
+	for _, x := range rows {
+		if x.Outcome != OutcomeOK || x.Status != 200 || x.BytesUp == 0 || x.BytesDown == 0 || x.Duration <= 0 {
+			t.Fatalf("row %+v", x)
+		}
+	}
+	if s.flushes < 2 {
+		t.Fatalf("%d flushes for 2 replies", s.flushes)
+	}
+}
+
+// A notification is an exchange too: it has a row, and the box gets no line.
+// Blank lines are not exchanges.
+func TestStreamNotificationAndBlankLines(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	var s sink
+	var r recs
+	body := "\n  \r\n" + `{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n\n"
+	if err := Stream(context.Background(), strings.NewReader(body), &s, s.flush, testConfig(), upOf(e.up), r.rec); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.replies(); len(got) != 0 {
+		t.Fatalf("replies %q", got)
+	}
+	if o := r.outcomes(); len(o) != 1 || o[0] != OutcomeOK || n.Load() != 1 {
+		t.Fatalf("outcomes %v, upstream %d", o, n.Load())
+	}
+}
+
+// A line with no newline before the end of the body is still a line.
+func TestStreamLastLineWithoutNewline(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	var s sink
+	var r recs
+	if err := Stream(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"ping"}`), &s, s.flush, testConfig(), upOf(e.up), r.rec); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, s.replies(), `{"jsonrpc":"2.0","id":7,"result":{"m":"ping"}}`)
+}
+
+// A refusal from the live check answers every request in the line with its
+// text, records its outcome, and sends nothing upstream.
+func TestStreamRefusedSendsNothing(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	var s sink
+	var r recs
+	up := func() (Upstream, *Refused) {
+		return Upstream{}, &Refused{Text: "linear was removed from the library.", Outcome: OutcomeRemoved}
+	}
+	body := `{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n" + `[{"jsonrpc":"2.0","id":"a","method":"x"},{"jsonrpc":"2.0","method":"n"}]` + "\n" +
+		`{"jsonrpc":"2.0","method":"notifications/x"}` + "\n"
+	if err := Stream(context.Background(), strings.NewReader(body), &s, s.flush, testConfig(), up, r.rec); err != nil {
+		t.Fatal(err)
+	}
+	got := s.replies()
+	want := map[string]bool{errText("1", "linear was removed from the library."): true, errText(`"a"`, "linear was removed from the library."): true}
+	if len(got) != 2 || !want[got[0]] || !want[got[1]] {
+		t.Fatalf("replies %q", got)
+	}
+	if o := r.outcomes(); len(o) != 3 || o[0] != OutcomeRemoved || o[1] != OutcomeRemoved || o[2] != OutcomeRemoved {
+		t.Fatalf("outcomes %v", o)
+	}
+	if n.Load() != 0 || e.dials.Load() != 0 {
+		t.Fatalf("upstream requests %d, dials %d", n.Load(), e.dials.Load())
+	}
+}
+
+// A line over 4 MiB is never held whole: it gets one error with a null id (its
+// id cannot be read), a bad_line row, and the stream goes on at the next line.
+func TestStreamOversizeLine(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	var s sink
+	var r recs
+	big := `{"jsonrpc":"2.0","id":1,"method":"x","params":{"p":"` + strings.Repeat("a", maxLine) + `"}}`
+	body := big + "\n" + `{"jsonrpc":"2.0","id":2,"method":"ping"}` + "\n"
+	ups := 0
+	up := func() (Upstream, *Refused) { ups++; return e.up, nil }
+	if err := Stream(context.Background(), strings.NewReader(body), &s, s.flush, testConfig(), up, r.rec); err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, s.replies(), errText("null", textLineTooLarge), `{"jsonrpc":"2.0","id":2,"result":{"m":"ping"}}`)
+	if o := r.outcomes(); len(o) != 2 || o[0] != OutcomeBadLine || o[1] != OutcomeOK {
+		t.Fatalf("outcomes %v", o)
+	}
+	if n.Load() != 1 || ups != 1 {
+		t.Fatalf("upstream requests %d, live checks %d", n.Load(), ups)
+	}
+}
+
+// A line of exactly 4 MiB is a line; one byte more is not.
+func TestStreamLineCapIsExact(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	pad := func(size int) string {
+		head := `{"jsonrpc":"2.0","id":1,"method":"x","params":{"p":"`
+		tail := `"}}`
+		return head + strings.Repeat("a", size-len(head)-len(tail)) + tail
+	}
+	for _, c := range []struct {
+		size  int
+		want  string
+		reply string
+	}{{maxLine, OutcomeOK, `{"jsonrpc":"2.0","id":1,"result":{"m":"x"}}`}, {maxLine + 1, OutcomeBadLine, errText("null", textLineTooLarge)}} {
+		var s sink
+		var r recs
+		if err := Stream(context.Background(), strings.NewReader(pad(c.size)+"\n"), &s, s.flush, testConfig(), upOf(e.up), r.rec); err != nil {
+			t.Fatal(err)
+		}
+		if o := r.outcomes(); len(o) != 1 || o[0] != c.want {
+			t.Fatalf("size %d: outcomes %v, want %s", c.size, o, c.want)
+		}
+		wantLines(t, s.replies(), c.reply)
+	}
+}
+
+// blockingUpstream holds every request until release is closed, and counts
+// requests and those in flight.
+type blockingUpstream struct {
+	n, cur, peak atomic.Int64
+	release      chan struct{}
+	started      chan struct{}
+	once         sync.Once
+}
+
+func newBlocking() *blockingUpstream {
+	return &blockingUpstream{release: make(chan struct{}), started: make(chan struct{}, 1024)}
+}
+
+// blockingEnv is an upstream that holds requests. Its release is registered
+// after the server's Close, so it runs first: a failed test ends instead of
+// hanging on a held request.
+func blockingEnv(t *testing.T) (*blockingUpstream, *env) {
+	bu := newBlocking()
+	e := newEnv(t, bu)
+	t.Cleanup(bu.free)
+	return bu, e
+}
+
+// free lets every held request answer; safe to call twice.
+func (b *blockingUpstream) free() { b.once.Do(func() { close(b.release) }) }
+
+func (b *blockingUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b.n.Add(1)
+	c := b.cur.Add(1)
+	for {
+		p := b.peak.Load()
+		if c <= p || b.peak.CompareAndSwap(p, c) {
+			break
+		}
+	}
+	defer b.cur.Add(-1)
+	body, _ := io.ReadAll(r.Body)
+	b.started <- struct{}{}
+	select {
+	case <-b.release:
+	case <-r.Context().Done():
+		return
+	}
+	echoHandler(new(atomic.Int64))(w, &http.Request{Body: io.NopCloser(bytes.NewReader(body)), Header: r.Header})
+}
+
+func waitN(t *testing.T, ch chan struct{}, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		select {
+		case <-ch:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d of %d arrived", i, n)
+		}
+	}
+}
+
+// Past InFlight exchanges at once, a line is answered at once with the busy
+// text and mcp_busy, and nothing more goes upstream.
+func TestStreamInFlightCap(t *testing.T) {
+	bu, e := blockingEnv(t)
+	var s sink
+	var r recs
+	cfg := testConfig()
+	cfg.InFlight = 2
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- Stream(context.Background(), pr, &s, s.flush, cfg, upOf(e.up), r.rec) }()
+	io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n"+`{"jsonrpc":"2.0","id":2,"method":"b"}`+"\n")
+	waitN(t, bu.started, 2)
+	io.WriteString(pw, `{"jsonrpc":"2.0","id":3,"method":"c"}`+"\n")
+	deadline := time.Now().Add(5 * time.Second)
+	for len(s.replies()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	wantLines(t, s.replies(), errText("3", "too many requests to linear at once."))
+	if o := r.outcomes(); len(o) != 1 || o[0] != OutcomeBusy {
+		t.Fatalf("outcomes %v", o)
+	}
+	bu.free()
+	pw.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if bu.n.Load() != 2 || bu.peak.Load() != 2 || len(r.all()) != 3 {
+		t.Fatalf("upstream %d peak %d rows %v", bu.n.Load(), bu.peak.Load(), r.outcomes())
+	}
+}
+
+// The shared places bound the exchanges in flight across streams: past them an
+// exchange waits, inside its own 15 minutes; when those run out it gets the
+// no-answer text and mcp_timeout, and nothing went upstream for it.
+func TestStreamSharedSlots(t *testing.T) {
+	bu, e := blockingEnv(t)
+	slots := make(chan struct{}, 1)
+	cfg := testConfig()
+	cfg.Slots = slots
+
+	var s1, s2 sink
+	var r1, r2 recs
+	p1r, p1w := io.Pipe()
+	d1 := make(chan error, 1)
+	go func() { d1 <- Stream(context.Background(), p1r, &s1, s1.flush, cfg, upOf(e.up), r1.rec) }()
+	io.WriteString(p1w, `{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n")
+	waitN(t, bu.started, 1)
+
+	// Stream 2 waits for the place; it is released before its time runs out.
+	p2r, p2w := io.Pipe()
+	d2 := make(chan error, 1)
+	upCalls := new(atomic.Int64)
+	up2 := func() (Upstream, *Refused) { upCalls.Add(1); return e.up, nil }
+	go func() { d2 <- Stream(context.Background(), p2r, &s2, s2.flush, cfg, up2, r2.rec) }()
+	io.WriteString(p2w, `{"jsonrpc":"2.0","id":2,"method":"b"}`+"\n")
+	time.Sleep(100 * time.Millisecond)
+	if bu.n.Load() != 1 || upCalls.Load() != 0 {
+		t.Fatalf("stream 2 did not wait: upstream %d, live checks %d", bu.n.Load(), upCalls.Load())
+	}
+	bu.free()
+	p1w.Close()
+	p2w.Close()
+	if err := <-d1; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-d2; err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, s2.replies(), `{"jsonrpc":"2.0","id":2,"result":{"m":"b"}}`)
+	if bu.peak.Load() != 1 {
+		t.Fatalf("peak %d with one shared place", bu.peak.Load())
+	}
+
+	// The wait counts against the exchange's own limit.
+	old := exchangeTimeout
+	exchangeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { exchangeTimeout = old })
+	slots <- struct{}{} // the one place is taken
+	var s3 sink
+	var r3 recs
+	n := bu.n.Load()
+	if err := Stream(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"c"}`+"\n"), &s3, s3.flush, cfg, upOf(e.up), r3.rec); err != nil {
+		t.Fatal(err)
+	}
+	<-slots
+	wantLines(t, s3.replies(), errText("3", textNoAnswer(testHost)))
+	if o := r3.outcomes(); len(o) != 1 || o[0] != OutcomeTimeout || bu.n.Load() != n {
+		t.Fatalf("outcomes %v, upstream %d -> %d", o, n, bu.n.Load())
+	}
+}
+
+// Quiet for Heartbeat: an empty line. Traffic resets the timer.
+func TestStreamHeartbeat(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	var s sink
+	var r recs
+	cfg := testConfig()
+	cfg.Heartbeat = 50 * time.Millisecond
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- Stream(context.Background(), pr, &s, s.flush, cfg, upOf(e.up), r.rec) }()
+	time.Sleep(300 * time.Millisecond)
+	beats := len(s.lines())
+	if beats < 3 || beats > 7 {
+		t.Fatalf("%d heartbeats in 300 ms at 50 ms", beats)
+	}
+	for _, l := range s.lines() {
+		if l != "" {
+			t.Fatalf("a heartbeat is %q", l)
+		}
+	}
+	pw.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	after := len(s.lines())
+	time.Sleep(150 * time.Millisecond)
+	if len(s.lines()) != after {
+		t.Fatal("heartbeats after the stream ended")
+	}
+}
+
+// When the body ends, exchanges in flight get CloseGrace to finish; their
+// replies still reach the box.
+func TestStreamCloseWaitsForInFlight(t *testing.T) {
+	bu, e := blockingEnv(t)
+	var s sink
+	var r recs
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- Stream(context.Background(), pr, &s, s.flush, testConfig(), upOf(e.up), r.rec) }()
+	io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n")
+	waitN(t, bu.started, 1)
+	pw.Close()
+	select {
+	case <-done:
+		t.Fatal("the stream ended with an exchange in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	bu.free()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	wantLines(t, s.replies(), `{"jsonrpc":"2.0","id":1,"result":{"m":"a"}}`)
+}
+
+// Past CloseGrace an exchange is cancelled: no line, a cancelled row.
+func TestStreamCloseGraceEnds(t *testing.T) {
+	_, e := blockingEnv(t)
+	var s sink
+	var r recs
+	cfg := testConfig()
+	cfg.CloseGrace = 100 * time.Millisecond
+	done := make(chan error, 1)
+	go func() {
+		done <- Stream(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n"), &s, s.flush, cfg, upOf(e.up), r.rec)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("an exchange outlived the close grace")
+	}
+	if got := s.replies(); len(got) != 0 {
+		t.Fatalf("replies %q", got)
+	}
+	if o := r.outcomes(); len(o) != 1 || o[0] != OutcomeCancelled {
+		t.Fatalf("outcomes %v", o)
+	}
+}
+
+// The stream's ctx ending (a session forgotten, the broker stopping) ends it at
+// once, with the exchanges in flight cancelled.
+func TestStreamCancelEnds(t *testing.T) {
+	bu, e := blockingEnv(t)
+	var s sink
+	var r recs
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	// The broker unblocks the body read when ctx ends (a read deadline); a
+	// closed pipe does the same here.
+	stop := context.AfterFunc(ctx, func() { pr.CloseWithError(context.Canceled) })
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- Stream(ctx, pr, &s, s.flush, testConfig(), upOf(e.up), r.rec) }()
+	io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n")
+	waitN(t, bu.started, 1)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream outlived its ctx")
+	}
+	if o := r.outcomes(); len(o) != 1 || o[0] != OutcomeCancelled {
+		t.Fatalf("outcomes %v", o)
+	}
+	if got := s.replies(); len(got) != 0 {
+		t.Fatalf("replies %q", got)
+	}
+}
+
+// A record that cannot be written ends the stream after that exchange: the
+// next line is never sent upstream.
+func TestStreamRecordFailureEnds(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	var s sink
+	r := recs{err: errors.New("disk full")}
+	pr, pw := io.Pipe()
+	stop := make(chan struct{})
+	defer close(stop)
+	done := make(chan error, 1)
+	go func() { done <- Stream(context.Background(), pr, &s, s.flush, testConfig(), upOf(e.up), r.rec) }()
+	io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n")
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream went on after a record failed")
+	}
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("err = %v", err)
+	}
+	// A line read after the end is not exchanged.
+	go io.WriteString(pw, `{"jsonrpc":"2.0","id":2,"method":"b"}`+"\n")
+	time.Sleep(50 * time.Millisecond)
+	pw.Close()
+	if n.Load() != 1 || len(r.all()) != 1 {
+		t.Fatalf("upstream %d rows %d", n.Load(), len(r.all()))
+	}
+}
+
+// A box that is gone (a write fails) ends the stream.
+func TestStreamWriteFailureEnds(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	s := sink{fail: errors.New("broken pipe")}
+	var r recs
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	done := make(chan error, 1)
+	go func() { done <- Stream(context.Background(), pr, &s, s.flush, testConfig(), upOf(e.up), r.rec) }()
+	io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"a"}`+"\n")
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "broken pipe") {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream outlived its box")
+	}
+}
+
+// The session the server gave the stream is ended once, after the body ends:
+// a DELETE with a fresh live check, even when the stream's ctx is gone.
+func TestStreamEndsServerSession(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		var mu sync.Mutex
+		var methods []string
+		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			methods = append(methods, r.Method+" "+r.Header.Get("Mcp-Session-Id"))
+			mu.Unlock()
+			if r.Method == http.MethodDelete {
+				return
+			}
+			io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Mcp-Session-Id", "sess-9")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`)
+		}))
+		var s sink
+		var r recs
+		ctx, cancel := context.WithCancel(context.Background())
+		ups := new(atomic.Int64)
+		up := func() (Upstream, *Refused) { ups.Add(1); return e.up, nil }
+		pr, pw := io.Pipe()
+		go func() {
+			io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`+"\n")
+			for len(s.replies()) == 0 {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if cancelled {
+				cancel()
+				pr.CloseWithError(context.Canceled)
+				return
+			}
+			pw.Close()
+		}()
+		if err := Stream(ctx, pr, &s, s.flush, testConfig(), up, r.rec); err != nil && !cancelled {
+			t.Fatal(err)
+		}
+		cancel()
+		mu.Lock()
+		got := strings.Join(methods, ",")
+		mu.Unlock()
+		if got != "POST ,DELETE sess-9" || ups.Load() != 2 {
+			t.Fatalf("cancelled %v: requests %q, live checks %d", cancelled, got, ups.Load())
+		}
+		if len(r.all()) != 1 {
+			t.Fatalf("rows %v: the DELETE is not an exchange", r.outcomes())
+		}
+	}
+}
+
+// A session is not ended when the live check now refuses, nor after a record
+// failed (nothing more goes upstream once the audit fails).
+func TestStreamEndSessionNeedsTheLiveCheck(t *testing.T) {
+	for _, c := range []string{"refused", "record"} {
+		var deletes atomic.Int64
+		e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				deletes.Add(1)
+				return
+			}
+			io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Mcp-Session-Id", "sess-9")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`)
+		}))
+		var s sink
+		var r recs
+		calls := 0
+		up := func() (Upstream, *Refused) {
+			calls++
+			if c == "refused" && calls > 1 {
+				// A usable upstream beside the refusal: only the refusal stops the DELETE.
+				return e.up, &Refused{Text: "x", Outcome: OutcomeTokenMissing}
+			}
+			return e.up, nil
+		}
+		if c == "record" {
+			r.err = errors.New("disk full")
+		}
+		Stream(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`+"\n"), &s, s.flush, testConfig(), up, r.rec)
+		if deletes.Load() != 0 {
+			t.Fatalf("%s: a DELETE was sent", c)
+		}
+	}
+}
+
+// Replies of exchanges running at once are written whole, one line each, each
+// followed by a flush.
+func TestStreamRepliesAreWholeLines(t *testing.T) {
+	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		rest := body[bytes.Index(body, []byte(`"id":`))+5:]
+		id := string(rest[:bytes.IndexByte(rest, ',')])
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 20; i++ {
+			io.WriteString(w, `data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"p":"`+strings.Repeat("x", 3000)+`"}}`+"\n\n")
+			w.(http.Flusher).Flush()
+		}
+		io.WriteString(w, `data: {"jsonrpc":"2.0","id":`+id+`,"result":{}}`+"\n\n")
+	}))
+	var s sink
+	var r recs
+	var body strings.Builder
+	for i := 1; i <= 8; i++ {
+		body.WriteString(`{"jsonrpc":"2.0","id":` + string(rune('0'+i)) + `,"method":"a"}` + "\n")
+	}
+	if err := Stream(context.Background(), strings.NewReader(body.String()), &s, s.flush, testConfig(), upOf(e.up), r.rec); err != nil {
+		t.Fatal(err)
+	}
+	got := s.replies()
+	if len(got) != 8*21 {
+		t.Fatalf("%d lines", len(got))
+	}
+	for _, l := range got {
+		if !strings.HasPrefix(l, `{"jsonrpc":"2.0",`) || !strings.HasSuffix(l, `}`) || (len(l) > 200 && len(l) != len(got[0])) {
+			t.Fatalf("a torn line: %.80q", l)
+		}
+	}
+	if s.flushes < len(got) {
+		t.Fatalf("%d flushes for %d lines", s.flushes, len(got))
+	}
+	if o := r.outcomes(); len(o) != 8 {
+		t.Fatalf("outcomes %v", o)
+	}
+}

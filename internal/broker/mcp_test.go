@@ -1,0 +1,1117 @@
+package broker
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/credref"
+	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/mcpfwd"
+	"github.com/culiops/culibox/internal/secretstore"
+)
+
+// The test entry: the httptest TLS certificate covers example.com.
+const (
+	mcpHost  = "example.com"
+	mcpURL   = "https://example.com/mcp"
+	mcpEntry = "linear"
+	mcpTok   = "linear-tok"
+)
+
+var mcpAdded = time.Unix(1_799_000_000, 0)
+
+func mcpGrant() config.LibraryGrant {
+	return config.LibraryGrant{Name: mcpEntry, URL: mcpURL, Host: mcpHost, Token: mcpTok, Added: mcpAdded}
+}
+
+func mcpToken() config.StaticToken {
+	return config.StaticToken{Name: mcpTok, Value: config.KeyRef{Type: "env", Var: "LINEAR_TOKEN"},
+		Egress: []config.TokenEgress{{Host: mcpHost}}}
+}
+
+func mcpSessionView(gs ...config.LibraryGrant) SessionView {
+	v := live()
+	v.AWS = nil
+	if len(gs) == 0 {
+		gs = []config.LibraryGrant{mcpGrant()}
+	}
+	v.Library = gs
+	return v
+}
+
+// fakeMCPSource is the live Library and token list, changed by the tests.
+type fakeMCPSource struct {
+	mu      sync.Mutex
+	entries map[string]config.LibraryGrant
+	tokens  map[string]config.StaticToken
+}
+
+func newMCPSource() *fakeMCPSource {
+	return &fakeMCPSource{entries: map[string]config.LibraryGrant{mcpEntry: mcpGrant()},
+		tokens: map[string]config.StaticToken{mcpTok: mcpToken()}}
+}
+
+func (f *fakeMCPSource) Entry(name string) (config.LibraryGrant, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.entries[name]
+	return e, ok
+}
+
+func (f *fakeMCPSource) Token(name string) (config.StaticToken, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.tokens[name]
+	return t, ok
+}
+
+func (f *fakeMCPSource) change(fn func(f *fakeMCPSource)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f)
+}
+
+// mcpUpstream is the entry's server: TLS, reached through the pinned
+// transport with an injected dialer (R5). It counts requests and keeps the
+// Authorization headers it saw.
+type mcpUpstream struct {
+	srv  *httptest.Server
+	n    atomic.Int64
+	mu   sync.Mutex
+	auth []string
+	h    http.HandlerFunc
+}
+
+// echoMCP answers a request with its id and {"ok":true}; a notification
+// gets 202.
+func echoMCP(w http.ResponseWriter, r *http.Request) {
+	var msg struct {
+		ID json.RawMessage `json:"id"`
+	}
+	body, _ := io.ReadAll(r.Body)
+	json.Unmarshal(body, &msg)
+	if len(msg.ID) == 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(msg.ID)+`,"result":{"ok":true}}`)
+}
+
+func newMCPUpstream(t *testing.T, h http.HandlerFunc) *mcpUpstream {
+	t.Helper()
+	if h == nil {
+		h = echoMCP
+	}
+	u := &mcpUpstream{h: h}
+	u.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.n.Add(1)
+		u.mu.Lock()
+		u.auth = append(u.auth, r.Header.Get("Authorization"))
+		u.mu.Unlock()
+		u.h(w, r)
+	}))
+	u.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	u.srv.StartTLS()
+	t.Cleanup(u.srv.Close)
+	return u
+}
+
+// client is the per-stream client factory the broker is given: production's
+// shape (pinned transport, no redirect) plus the test root.
+func (u *mcpUpstream) client(host string) *http.Client {
+	d := egress.PinnedDialer{
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+		HostAddrs: func() ([]netip.Addr, error) { return nil, nil },
+		Dial: func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", u.srv.Listener.Addr().String())
+		},
+	}
+	tr := egress.PinnedTransport(host, d)
+	pool := x509.NewCertPool()
+	pool.AddCert(u.srv.Certificate())
+	tr.TLSClientConfig = &tls.Config{RootCAs: pool, ServerName: host}
+	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func (u *mcpUpstream) auths() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.auth...)
+}
+
+type mcpEnv struct {
+	now *time.Time
+	b   *Broker
+	fr  *fakeResolver
+	rec *memRec
+	src *fakeMCPSource
+	up  *mcpUpstream
+}
+
+func mcpSetup(t *testing.T, sessions map[string]SessionView, h http.HandlerFunc) mcpEnv {
+	t.Helper()
+	b, fr, rec, now := staticSetup(t, sessions)
+	e := mcpEnv{now: now, b: b, fr: fr, rec: rec, src: newMCPSource(), up: newMCPUpstream(t, h)}
+	b.SetMCP(e.src, e.up.client)
+	return e
+}
+
+// mcpRows is a copy of the exchange rows so far.
+func (m *memRec) mcpRows() []MCPRow {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]MCPRow(nil), m.mcp...)
+}
+
+// setVar shrinks a limit for one test.
+func setVar[T any](t *testing.T, p *T, v T) {
+	t.Helper()
+	old := *p
+	*p = v
+	t.Cleanup(func() { *p = old })
+}
+
+// mcpServer serves the broker as a per-box socket of box does (the presenter
+// is the box), over TCP so the test can dial it.
+func mcpServer(t *testing.T, b *Broker, box string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(b.Handler())
+	srv.Config.BaseContext = func(net.Listener) context.Context { return withBox(context.Background(), box) }
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.Start()
+	t.Cleanup(srv.Close)
+	t.Cleanup(b.CloseMCP) // runs first: open streams end, so Close does not wait on them
+	return srv
+}
+
+// mcpConn is the pipe's side of one stream.
+type mcpConn struct {
+	pw    *io.PipeWriter
+	resp  *http.Response
+	lines chan string // every line, heartbeats as ""
+	done  chan error  // the body's end: nil when it ended cleanly
+}
+
+// dialMCP opens a stream to entry with tok over client (a fresh transport per
+// stream unless given).
+func dialMCP(t *testing.T, base, tok, entry string, client *http.Client) *mcpConn {
+	t.Helper()
+	if client == nil {
+		tr := &http.Transport{DisableKeepAlives: true}
+		t.Cleanup(tr.CloseIdleConnections)
+		client = &http.Client{Transport: tr}
+	}
+	pr, pw := io.Pipe()
+	req, err := http.NewRequest(http.MethodPost, base+"/v1/mcp/"+entry, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/x-ndjson")
+	resp, err := client.Do(req)
+	if err != nil {
+		pw.Close()
+		t.Fatal(err)
+	}
+	c := &mcpConn{pw: pw, resp: resp, lines: make(chan string, 1024), done: make(chan error, 1)}
+	t.Cleanup(func() { pw.Close(); resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		pw.Close()
+		close(c.done)
+		return c
+	}
+	go func() {
+		br := bufio.NewReader(resp.Body)
+		for {
+			l, err := br.ReadString('\n')
+			if err != nil {
+				if err == io.EOF && l == "" {
+					err = nil
+				}
+				c.done <- err
+				return
+			}
+			c.lines <- strings.TrimSuffix(l, "\n")
+		}
+	}()
+	return c
+}
+
+func (c *mcpConn) send(t *testing.T, line string) {
+	t.Helper()
+	if _, err := io.WriteString(c.pw, line+"\n"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+}
+
+// next is the next line that is not a heartbeat.
+func (c *mcpConn) next(t *testing.T) string {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case l := <-c.lines:
+			if l != "" {
+				return l
+			}
+		case err := <-c.done:
+			t.Fatalf("stream ended (%v) before a line", err)
+		case <-deadline:
+			t.Fatal("no line in 10 s")
+		}
+	}
+}
+
+// end waits for the body's end and returns how it ended.
+func (c *mcpConn) end(t *testing.T) error {
+	t.Helper()
+	select {
+	case err := <-c.done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream did not end in 10 s")
+	}
+	return nil
+}
+
+func (c *mcpConn) body() string {
+	b, _ := io.ReadAll(c.resp.Body)
+	return string(b)
+}
+
+// mcpCall sends one request to the route through the handler, as a request
+// presented from box (ctx), for the refusals that never open a stream.
+func mcpCall(b *Broker, method, path, tok string, ctx func(context.Context) context.Context) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"))
+	if ctx != nil {
+		r = r.WithContext(ctx(r.Context()))
+	}
+	if tok != "" {
+		r.Header.Set("Authorization", "Bearer "+tok)
+	}
+	w := httptest.NewRecorder()
+	b.Handler().ServeHTTP(w, r)
+	return w
+}
+
+func rpcErr(id, text string) string {
+	m, _ := json.Marshal("CuliBox: " + text)
+	return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32000,"message":` + string(m) + `}}`
+}
+
+func TestMCPRouteHappyPath(t *testing.T) {
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	if c.resp.StatusCode != 200 || c.resp.Header.Get("Content-Type") != "application/x-ndjson" || c.resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("status %d headers %v", c.resp.StatusCode, c.resp.Header)
+	}
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if l := c.next(t); l != `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}` {
+		t.Fatalf("reply 1 %q", l)
+	}
+	c.send(t, `{"jsonrpc":"2.0","id":"two","method":"tools/call","params":{"name":"x"}}`)
+	if l := c.next(t); l != `{"jsonrpc":"2.0","id":"two","result":{"ok":true}}` {
+		t.Fatalf("reply 2 %q", l)
+	}
+	c.pw.Close()
+	if err := c.end(t); err != nil {
+		t.Fatalf("the stream did not end cleanly: %v", err)
+	}
+	rows := e.rec.mcpRows()
+	if len(rows) != 2 {
+		t.Fatalf("rows %+v", rows)
+	}
+	for _, r := range rows {
+		if r.SessionID != "claude-3" || r.Profile != "c" || r.Entry != mcpEntry || r.Host != mcpHost || r.Outcome != mcpfwd.OutcomeOK ||
+			r.Status != 200 || r.BytesUp == 0 || r.BytesDown == 0 {
+			t.Fatalf("row %+v", r)
+		}
+	}
+	for _, a := range e.up.auths() {
+		if a != "Bearer "+staticSecret {
+			t.Fatalf("upstream Authorization %q", a)
+		}
+	}
+	if e.up.n.Load() != 2 || e.fr.count() != 2 {
+		t.Fatalf("upstream %d resolves %d: one live check per exchange", e.up.n.Load(), e.fr.count())
+	}
+	if rows := e.rec.snapshot(); len(rows) != 0 {
+		t.Fatalf("credential rows %+v", rows)
+	}
+}
+
+// The route is off (404) without a source, a client or a recorder that keeps
+// exchange rows; a bad name is 404 and a GET is 405.
+func TestMCPRouteNotFoundAndMethod(t *testing.T) {
+	sessions := map[string]SessionView{"claude-3": mcpSessionView()}
+	b, _, _, _ := staticSetup(t, sessions)
+	if w := mcpCall(b, http.MethodPost, "/v1/mcp/linear", tokA("claude-3"), fromBox(testBox)); w.Code != 404 {
+		t.Fatalf("no source: %d", w.Code)
+	}
+	noRec := New(secret, withTestBox(func(id string) (SessionView, bool) { s, ok := sessions[id]; return s, ok }), &fakeMinter{}, recOnly{})
+	noRec.SetMCP(newMCPSource(), newMCPUpstream(t, nil).client)
+	if w := mcpCall(noRec, http.MethodPost, "/v1/mcp/linear", tokA("claude-3"), fromBox(testBox)); w.Code != 404 {
+		t.Fatalf("no MCP recorder: %d", w.Code)
+	}
+	e := mcpSetup(t, sessions, nil)
+	for _, p := range []string{"/v1/mcp/", "/v1/mcp/Linear", "/v1/mcp/linear/x", "/v1/mcp/-x", "/v1/mcp/" + strings.Repeat("a", 64)} {
+		if w := mcpCall(e.b, http.MethodPost, p, tokA("claude-3"), fromBox(testBox)); w.Code != 404 {
+			t.Fatalf("%s: %d", p, w.Code)
+		}
+	}
+	if w := mcpCall(e.b, http.MethodGet, "/v1/mcp/linear", tokA("claude-3"), fromBox(testBox)); w.Code != 405 {
+		t.Fatalf("GET: %d", w.Code)
+	}
+	if e.up.n.Load() != 0 || e.fr.count() != 0 {
+		t.Fatal("something went upstream")
+	}
+}
+
+// recOnly stores credential rows only: no RecordMCP.
+type recOnly struct{}
+
+func (recOnly) Record(Row) error { return nil }
+
+// wantRefused: a 403 with the one text, nothing upstream, no token read.
+func wantRefused(t *testing.T, e mcpEnv, w *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	if w.Code != http.StatusForbidden || errorText(t, w) != mcpDeniedReply {
+		t.Fatalf("%s: status %d body %s", what, w.Code, w.Body)
+	}
+	if e.up.n.Load() != 0 || e.fr.count() != 0 || len(e.rec.mcpRows()) != 0 {
+		t.Fatalf("%s: upstream %d, resolves %d, exchange rows %d", what, e.up.n.Load(), e.fr.count(), len(e.rec.mcpRows()))
+	}
+}
+
+func TestMCPRouteRefusesUnloadedEntry(t *testing.T) {
+	notion := mcpGrant()
+	notion.Name, notion.URL = "notion", "https://example.com/notion"
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(), "claude-4": mcpSessionView(notion)}, nil)
+	e.src.change(func(f *fakeMCPSource) { f.entries["notion"] = notion })
+	// An entry the session lacks, which no session has.
+	wantRefused(t, e, mcpCall(e.b, http.MethodPost, "/v1/mcp/sentry", tokA("claude-3"), fromBox(testBox)), "unknown entry")
+	oneRow(t, e.rec, "claude-3", OutcomeDeniedScope, ProviderMCP, whyNotLoaded)
+	if r := e.rec.snapshot()[0]; r.Entry != "sentry" || r.Profile != "c" {
+		t.Fatalf("row %+v", r)
+	}
+	// An entry another session loaded.
+	e.rec.reset()
+	*e.now = e.now.Add(time.Second) // past the denied-row throttle
+	wantRefused(t, e, mcpCall(e.b, http.MethodPost, "/v1/mcp/notion", tokA("claude-3"), fromBox(testBox)), "another session's entry")
+	oneRow(t, e.rec, "claude-3", OutcomeDeniedScope, ProviderMCP, whyNotLoaded)
+}
+
+func TestMCPRouteRefusesOtherBox(t *testing.T) {
+	const boxA, boxB = "ab-box-aaaaaaaaaaaa", "ab-box-bbbbbbbbbbbb"
+	sv := mcpSessionView()
+	sv.Box = boxA
+	env := boxSetup(t, map[string]SessionView{"claude-3": sv})
+	src, up := newMCPSource(), newMCPUpstream(t, nil)
+	env.b.SetMCP(src, up.client)
+	e := mcpEnv{b: env.b, fr: env.fr, rec: env.rec, src: src, up: up}
+
+	// Linux: box B's listener with A's token.
+	wantRefused(t, e, mcpCall(e.b, http.MethodPost, "/v1/mcp/linear", tokA("claude-3"), fromBox(boxB)), "box B's socket")
+	oneRow(t, e.rec, "claude-3", OutcomeDeniedBox, ProviderMCP, whyOtherBox)
+
+	// Darwin: no per-box listener; the PROXY source is not box A's.
+	e.rec.reset()
+	*env.now = env.now.Add(time.Second)
+	fs := &fakeBoxSource{ok: func(string, netip.Addr) bool { return false }}
+	e.b.SetBoxSource(fs)
+	w := mcpCall(e.b, http.MethodPost, "/v1/mcp/linear", tokA("claude-3"), func(ctx context.Context) context.Context { return ctx })
+	wantRefused(t, e, w, "wrong PROXY source")
+	if asked := fs.calls(); len(asked) != 1 || asked[0].box != boxA {
+		t.Fatalf("box source asked %+v", asked)
+	}
+	oneRow(t, e.rec, "claude-3", OutcomeDeniedBox, ProviderMCP, whyOtherBox)
+
+	// The shared socket: refused, the row names the MCP provider.
+	e.rec.reset()
+	*env.now = env.now.Add(time.Second)
+	w = mcpCall(e.b, http.MethodPost, "/v1/mcp/linear", tokA("claude-3"), withShared)
+	if w.Code != http.StatusForbidden || up.n.Load() != 0 || env.fr.count() != 0 {
+		t.Fatalf("shared socket: %d", w.Code)
+	}
+	if rows := e.rec.snapshot(); len(rows) != 1 || rows[0].Provider != ProviderMCP || rows[0].Outcome != OutcomeDeniedBox {
+		t.Fatalf("rows %+v", rows)
+	}
+}
+
+func TestMCPRouteRefusesForgedToken(t *testing.T) {
+	ended := mcpSessionView()
+	ended.Live = false
+	host := mcpSessionView()
+	host.Boxed, host.Host = false, true
+	noLib := mcpSessionView()
+	noLib.Library = nil
+	noLib.Tokens = []config.StaticToken{mcpToken()}
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(), "claude-4": ended, "host-1": host, "claude-5": noLib}, nil)
+
+	// Wrong HMAC: 401, the claimed id is not stored.
+	w := mcpCall(e.b, http.MethodPost, "/v1/mcp/linear", Token([]byte("another-secret-another-secret-xx"), "claude-3", nonceA), fromBox(testBox))
+	if w.Code != http.StatusUnauthorized || e.up.n.Load() != 0 || e.fr.count() != 0 {
+		t.Fatalf("forged: %d %s", w.Code, w.Body)
+	}
+	oneRow(t, e.rec, "", OutcomeDeniedToken, ProviderMCP, "")
+
+	cases := []struct {
+		what, sid, tok, why string
+		ctx                 func(context.Context) context.Context
+	}{
+		{"wrong nonce", "claude-3", Token(secret, "claude-3", nonceB), "nonce mismatch", fromBox(testBox)},
+		{"ended session", "claude-4", tokA("claude-4"), "not live", fromBox(testBox)},
+		{"Host session with a valid token (R19)", "host-1", tokA("host-1"), "no binding",
+			func(ctx context.Context) context.Context { return withHost(ctx, "host-1") }},
+		{"no Library entry loaded", "claude-5", tokA("claude-5"), "no binding", fromBox(testBox)},
+	}
+	for _, c := range cases {
+		e.rec.reset()
+		wantRefused(t, e, mcpCall(e.b, http.MethodPost, "/v1/mcp/linear", c.tok, c.ctx), c.what)
+		oneRow(t, e.rec, c.sid, OutcomeDeniedSession, ProviderMCP, c.why)
+	}
+}
+
+// Every refusal of a caller's rights gets the same 403 text: no oracle.
+func TestMCPDeniedRepliesSameText(t *testing.T) {
+	ended := mcpSessionView()
+	ended.Live = false
+	host := mcpSessionView()
+	host.Boxed, host.Host = false, true
+	unboxed := mcpSessionView()
+	unboxed.Boxed = false
+	noLib := mcpSessionView()
+	noLib.Library = nil
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(), "claude-4": ended, "host-1": host,
+		"claude-5": noLib, "claude-6": unboxed}, nil)
+	reqs := []struct {
+		tok, path string
+		ctx       func(context.Context) context.Context
+	}{
+		{tokA("claude-9"), "/v1/mcp/linear", fromBox(testBox)},                  // unknown session
+		{tokA("claude-4"), "/v1/mcp/linear", fromBox(testBox)},                  // not live
+		{Token(secret, "claude-3", nonceB), "/v1/mcp/linear", fromBox(testBox)}, // nonce
+		{tokA("host-1"), "/v1/mcp/linear", func(ctx context.Context) context.Context { return withHost(ctx, "host-1") }},
+		{tokA("host-1"), "/v1/mcp/linear", fromBox(testBox)},
+		{tokA("claude-5"), "/v1/mcp/linear", fromBox(testBox)},               // no library
+		{tokA("claude-6"), "/v1/mcp/linear", fromBox(testBox)},               // not boxed
+		{tokA("claude-3"), "/v1/mcp/linear", fromBox("ab-box-ffffffffffff")}, // other box
+		{tokA("claude-3"), "/v1/mcp/notion", fromBox(testBox)},               // not loaded
+	}
+	for i, r := range reqs {
+		w := mcpCall(e.b, http.MethodPost, r.path, r.tok, r.ctx)
+		if w.Code != http.StatusForbidden || errorText(t, w) != mcpDeniedReply {
+			t.Fatalf("case %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	if e.up.n.Load() != 0 || e.fr.count() != 0 {
+		t.Fatal("a refusal went upstream or read the token")
+	}
+}
+
+// Before every exchange: the entry and its token as the session loaded them,
+// and the store. Each change gets its JSON-RPC error and outcome, and nothing
+// goes upstream.
+func TestMCPRouteLiveChecks(t *testing.T) {
+	other := mcpToken()
+	other.Name = "other-tok"
+	cases := []struct {
+		name    string
+		change  func(e mcpEnv)
+		text    string
+		outcome string
+	}{
+		{"removed", func(e mcpEnv) { e.src.change(func(f *fakeMCPSource) { delete(f.entries, mcpEntry) }) },
+			"linear was removed from the library.", mcpfwd.OutcomeRemoved},
+		{"changed URL", func(e mcpEnv) {
+			e.src.change(func(f *fakeMCPSource) {
+				g := f.entries[mcpEntry]
+				g.URL = "https://example.com/other"
+				f.entries[mcpEntry] = g
+			})
+		}, "linear changed in the library after this session started. Start a new session to use it.", mcpfwd.OutcomeChanged},
+		{"changed token name", func(e mcpEnv) {
+			e.src.change(func(f *fakeMCPSource) {
+				g := f.entries[mcpEntry]
+				g.Token = other.Name
+				f.entries[mcpEntry] = g
+				f.tokens[other.Name] = other
+			})
+		}, "linear changed in the library after this session started. Start a new session to use it.", mcpfwd.OutcomeChanged},
+		{"re-added", func(e mcpEnv) {
+			e.src.change(func(f *fakeMCPSource) {
+				g := f.entries[mcpEntry]
+				g.Added = g.Added.Add(time.Minute)
+				f.entries[mcpEntry] = g
+			})
+		}, "linear changed in the library after this session started. Start a new session to use it.", mcpfwd.OutcomeChanged},
+		{"token removed", func(e mcpEnv) { e.src.change(func(f *fakeMCPSource) { delete(f.tokens, mcpTok) }) },
+			"the token for linear is no longer in Credentials.", mcpfwd.OutcomeTokenMissing},
+		{"token host removed", func(e mcpEnv) {
+			e.src.change(func(f *fakeMCPSource) {
+				t := f.tokens[mcpTok]
+				t.Egress = []config.TokenEgress{{Host: "api.example.com"}}
+				f.tokens[mcpTok] = t
+			})
+		}, "the token for linear no longer lists example.com.", mcpfwd.OutcomeTokenHost},
+		{"token host on another port", func(e mcpEnv) {
+			e.src.change(func(f *fakeMCPSource) {
+				t := f.tokens[mcpTok]
+				t.Egress = []config.TokenEgress{{Host: mcpHost, Port: 8443}}
+				f.tokens[mcpTok] = t
+			})
+		}, "the token for linear no longer lists example.com.", mcpfwd.OutcomeTokenHost},
+		{"token host now private", func(e mcpEnv) {
+			e.src.change(func(f *fakeMCPSource) {
+				t := f.tokens[mcpTok]
+				t.Egress = []config.TokenEgress{{Host: mcpHost, Private: true}}
+				f.tokens[mcpTok] = t
+			})
+		}, "the token for linear no longer lists example.com.", mcpfwd.OutcomeTokenHost},
+		{"store locked", func(e mcpEnv) { e.fr.mu.Lock(); e.fr.err = credref.ErrLocked; e.fr.mu.Unlock() },
+			storeLockedMsg, mcpfwd.OutcomeStoreLocked},
+		{"store unavailable", func(e mcpEnv) {
+			e.fr.mu.Lock()
+			e.fr.err = &secretstore.UnavailableError{Kind: secretstore.KindAccess, Reason: "denied", StoreDir: "/home/u/.local/share/culibox/store"}
+			e.fr.mu.Unlock()
+		}, boxUnavailableMsg(secretstore.KindAccess), mcpfwd.OutcomeStoreUnavailable},
+		{"value unreadable", func(e mcpEnv) { e.fr.mu.Lock(); e.fr.err = errors.New("env LINEAR_TOKEN: not set"); e.fr.mu.Unlock() },
+			"the token for linear is no longer in Credentials.", mcpfwd.OutcomeTokenMissing},
+		{"empty value", func(e mcpEnv) { e.b.SetResolver(emptyResolver{}) },
+			"the token for linear is no longer in Credentials.", mcpfwd.OutcomeTokenMissing},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+			srv := mcpServer(t, e.b, testBox)
+			conn := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+			conn.send(t, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+			if l := conn.next(t); l != `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}` {
+				t.Fatalf("before the change: %q", l)
+			}
+			c.change(e)
+			conn.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}`)
+			if l := conn.next(t); l != rpcErr("2", c.text) {
+				t.Fatalf("got %q\nwant %q", l, rpcErr("2", c.text))
+			}
+			conn.send(t, `{"jsonrpc":"2.0","method":"notifications/cancelled"}`) // a notification: a row, no line
+			conn.pw.Close()
+			if err := conn.end(t); err != nil {
+				t.Fatal(err)
+			}
+			if e.up.n.Load() != 1 {
+				t.Fatalf("%d upstream requests: the refused exchanges went upstream", e.up.n.Load())
+			}
+			rows := e.rec.mcpRows()
+			if len(rows) != 3 || rows[0].Outcome != mcpfwd.OutcomeOK || rows[1].Outcome != c.outcome || rows[2].Outcome != c.outcome ||
+				rows[1].BytesUp != 0 || rows[1].Status != 0 {
+				t.Fatalf("rows %+v", rows)
+			}
+			if c.outcome == mcpfwd.OutcomeStoreLocked && !e.b.StoreLockedFor("claude-3") {
+				t.Fatal("the session is not flagged store-locked")
+			}
+		})
+	}
+}
+
+// emptyResolver resolves every reference to an empty value.
+type emptyResolver struct{}
+
+func (emptyResolver) Resolve(config.KeyRef) ([]byte, error) { return []byte{}, nil }
+
+// A read that succeeds clears the store-locked flag.
+func TestMCPRouteStoreUnlockedClearsFlag(t *testing.T) {
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	e.fr.mu.Lock()
+	e.fr.err = credref.ErrLocked
+	e.fr.mu.Unlock()
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
+	c.next(t)
+	if !e.b.StoreLockedFor("claude-3") {
+		t.Fatal("not flagged")
+	}
+	e.fr.mu.Lock()
+	e.fr.err = nil
+	e.fr.mu.Unlock()
+	c.send(t, `{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+	if l := c.next(t); l != `{"jsonrpc":"2.0","id":2,"result":{"ok":true}}` {
+		t.Fatalf("%q", l)
+	}
+	if e.b.StoreLockedFor("claude-3") {
+		t.Fatal("still flagged after a read that succeeded")
+	}
+}
+
+// A stream outlives the server's ReadTimeout and WriteTimeout, with traffic
+// and idle with heartbeats. The real server's timeouts are pinned by
+// TestBrokerServerTimeoutsAreSet in cmd/culibox; here the same four are
+// shrunk to 200 ms.
+func TestMCPRouteOutlivesServerTimeouts(t *testing.T) {
+	setVar(t, &MCPHeartbeat, 100*time.Millisecond)
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	srv := httptest.NewUnstartedServer(e.b.Handler())
+	srv.Config.BaseContext = func(net.Listener) context.Context { return withBox(context.Background(), testBox) }
+	const d = 200 * time.Millisecond
+	srv.Config.ReadHeaderTimeout, srv.Config.ReadTimeout, srv.Config.WriteTimeout, srv.Config.IdleTimeout = d, d, d, d
+	srv.Start()
+	t.Cleanup(srv.Close)
+	t.Cleanup(e.b.CloseMCP)
+
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	start := time.Now()
+	id := 0
+	for time.Since(start) < 2*time.Second {
+		id++
+		c.send(t, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"method":"ping"}`)
+		if l := c.next(t); l != `{"jsonrpc":"2.0","id":`+itoa(id)+`,"result":{"ok":true}}` {
+			t.Fatalf("after %v: %q", time.Since(start), l)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// Idle for 2 s: heartbeats keep coming.
+	beats := 0
+	idle := time.After(2 * time.Second)
+wait:
+	for {
+		select {
+		case l := <-c.lines:
+			if l != "" {
+				t.Fatalf("unexpected line %q", l)
+			}
+			beats++
+		case err := <-c.done:
+			t.Fatalf("the stream ended while idle: %v", err)
+		case <-idle:
+			break wait
+		}
+	}
+	if beats < 10 {
+		t.Fatalf("%d heartbeats in 2 s at 100 ms", beats)
+	}
+	c.send(t, `{"jsonrpc":"2.0","id":"last","method":"ping"}`)
+	if l := c.next(t); l != `{"jsonrpc":"2.0","id":"last","result":{"ok":true}}` {
+		t.Fatalf("after idle: %q", l)
+	}
+	c.pw.Close()
+	if err := c.end(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestMCPRouteHeartbeat(t *testing.T) {
+	setVar(t, &MCPHeartbeat, 50*time.Millisecond)
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	for i := 0; i < 3; i++ {
+		select {
+		case l := <-c.lines:
+			if l != "" {
+				t.Fatalf("a heartbeat is %q", l)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no heartbeat")
+		}
+	}
+	if len(e.rec.mcpRows()) != 0 || e.up.n.Load() != 0 {
+		t.Fatal("a heartbeat is an exchange")
+	}
+}
+
+// blockMCP holds every request until release closes; started is told of each.
+type blockMCP struct {
+	release chan struct{}
+	started chan struct{}
+	cur     atomic.Int64
+	peak    atomic.Int64
+}
+
+func newBlockMCP() *blockMCP {
+	return &blockMCP{release: make(chan struct{}), started: make(chan struct{}, 1024)}
+}
+
+func (b *blockMCP) handle(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	c := b.cur.Add(1)
+	defer b.cur.Add(-1)
+	for p := b.peak.Load(); c > p && !b.peak.CompareAndSwap(p, c); p = b.peak.Load() {
+	}
+	b.started <- struct{}{}
+	select {
+	case <-b.release:
+	case <-r.Context().Done():
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	echoMCP(w, r)
+}
+
+func waitStarted(t *testing.T, ch chan struct{}, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		select {
+		case <-ch:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%d of %d upstream requests started", i, n)
+		}
+	}
+}
+
+func TestMCPRouteCaps(t *testing.T) {
+	setVar(t, &MCPStreamsPerSession, 2)
+	setVar(t, &MCPStreamsPerBox, 3)
+	setVar(t, &MCPStreamsTotal, 4)
+	const boxA, boxB = testBox, "ab-box-bbbbbbbbbbbb"
+	sB1, sB2 := mcpSessionView(), mcpSessionView()
+	sB1.Box, sB2.Box = boxB, boxB
+	e := mcpSetup(t, map[string]SessionView{"claude-1": mcpSessionView(), "claude-2": mcpSessionView(),
+		"claude-3": sB1, "claude-4": sB2}, nil)
+	srvA, srvB := mcpServer(t, e.b, boxA), mcpServer(t, e.b, boxB)
+
+	busy := func(c *mcpConn, what string) {
+		t.Helper()
+		if c.resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(c.body(), mcpBusyReply) {
+			t.Fatalf("%s: status %d", what, c.resp.StatusCode)
+		}
+	}
+	// Per session: the third stream of claude-1 is refused.
+	a1, a2 := dialMCP(t, srvA.URL, tokA("claude-1"), mcpEntry, nil), dialMCP(t, srvA.URL, tokA("claude-1"), mcpEntry, nil)
+	busy(dialMCP(t, srvA.URL, tokA("claude-1"), mcpEntry, nil), "per session")
+	if rows := e.rec.mcpRows(); len(rows) != 1 || rows[0].Outcome != mcpfwd.OutcomeBusy || rows[0].SessionID != "claude-1" || rows[0].Entry != mcpEntry {
+		t.Fatalf("busy row %+v", rows)
+	}
+	// Per box: box A holds 2; claude-2 gets one more, then the box is full.
+	a3 := dialMCP(t, srvA.URL, tokA("claude-2"), mcpEntry, nil)
+	busy(dialMCP(t, srvA.URL, tokA("claude-2"), mcpEntry, nil), "per box")
+	// Total: box B gets one, then the broker is full.
+	b1 := dialMCP(t, srvB.URL, tokA("claude-3"), mcpEntry, nil)
+	busy(dialMCP(t, srvB.URL, tokA("claude-4"), mcpEntry, nil), "total")
+	for _, c := range []*mcpConn{a1, a2, a3, b1} {
+		if c.resp.StatusCode != 200 {
+			t.Fatalf("an allowed stream got %d", c.resp.StatusCode)
+		}
+	}
+	// Released on return.
+	a1.pw.Close()
+	if err := a1.end(t); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c := dialMCP(t, srvB.URL, tokA("claude-4"), mcpEntry, nil)
+		if c.resp.StatusCode == 200 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a released place was never given back")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if e.up.n.Load() != 0 {
+		t.Fatal("opening a stream went upstream")
+	}
+}
+
+// Past MCPInFlight exchanges on one stream, a line gets the busy error at once;
+// past MCPExchangesTotal across streams, an exchange waits for a place.
+func TestMCPRouteInFlightCaps(t *testing.T) {
+	setVar(t, &MCPInFlight, 2)
+	setVar(t, &MCPExchangesTotal, 3)
+	bm := newBlockMCP()
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(), "claude-4": mcpSessionView()}, bm.handle)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"a"}`)
+	c.send(t, `{"jsonrpc":"2.0","id":2,"method":"b"}`)
+	waitStarted(t, bm.started, 2)
+	c.send(t, `{"jsonrpc":"2.0","id":3,"method":"c"}`)
+	if l := c.next(t); l != rpcErr("3", "too many requests to linear at once.") {
+		t.Fatalf("%q", l)
+	}
+	if rows := e.rec.mcpRows(); len(rows) != 1 || rows[0].Outcome != mcpfwd.OutcomeBusy {
+		t.Fatalf("rows %+v", rows)
+	}
+
+	// Broker-wide: 2 in flight on claude-3; claude-4 gets one place, its
+	// second exchange waits.
+	d := dialMCP(t, srv.URL, tokA("claude-4"), mcpEntry, nil)
+	d.send(t, `{"jsonrpc":"2.0","id":4,"method":"d"}`)
+	waitStarted(t, bm.started, 1)
+	d.send(t, `{"jsonrpc":"2.0","id":5,"method":"e"}`)
+	select {
+	case <-bm.started:
+		t.Fatal("a fourth exchange went upstream past the broker-wide cap of 3")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(bm.release)
+	got := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		got[c.next(t)] = true
+	}
+	for i := 0; i < 2; i++ {
+		got[d.next(t)] = true
+	}
+	for _, id := range []string{"1", "2", "4", "5"} {
+		if !got[`{"jsonrpc":"2.0","id":`+id+`,"result":{"ok":true}}`] {
+			t.Fatalf("no answer to %s: %v", id, got)
+		}
+	}
+	if bm.peak.Load() != 3 {
+		t.Fatalf("peak %d upstream at once, want 3", bm.peak.Load())
+	}
+}
+
+// With MCPStreamsPerBox streams open on a box's own socket, the credential
+// route on the same socket still answers.
+func TestMCPCredentialRoutesStillAnswer(t *testing.T) {
+	sv := mcpSessionView()
+	sv.Box = bx
+	sv.Tokens = []config.StaticToken{grafanaEntry()}
+	e := mcpSetup(t, map[string]SessionView{"claude-3": sv}, nil)
+	root := shortDir(t)
+	socks := newBoxSockets(root)
+	var srvs []*http.Server
+	var smu sync.Mutex
+	socks.Start(func(l net.Listener) {
+		srv := &http.Server{Handler: e.b.Handler(), BaseContext: BaseContext, ErrorLog: log.New(io.Discard, "", 0)}
+		smu.Lock()
+		srvs = append(srvs, srv)
+		smu.Unlock()
+		go srv.Serve(l)
+	})
+	t.Cleanup(func() {
+		smu.Lock()
+		defer smu.Unlock()
+		for _, s := range srvs {
+			s.Close()
+		}
+	})
+	t.Cleanup(socks.Close)
+	t.Cleanup(e.b.CloseMCP)
+	if _, err := socks.Acquire(bx); err != nil {
+		t.Fatal(err)
+	}
+	sock := perBoxSock(root, bx)
+	unixClient := func() *http.Client {
+		tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		}}
+		t.Cleanup(tr.CloseIdleConnections)
+		return &http.Client{Transport: tr}
+	}
+	setVar(t, &MCPStreamsPerSession, MCPStreamsPerBox) // the box's own cap is the one under test
+	var conns []*mcpConn
+	for i := 0; i < MCPStreamsPerBox; i++ {
+		c := dialMCP(t, "http://broker", tokA("claude-3"), mcpEntry, unixClient())
+		if c.resp.StatusCode != 200 {
+			t.Fatalf("stream %d: %d", i, c.resp.StatusCode)
+		}
+		conns = append(conns, c)
+	}
+	if c := dialMCP(t, "http://broker", tokA("claude-3"), mcpEntry, unixClient()); c.resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("stream past the box cap: %d", c.resp.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodPost, "http://broker/v1/static/token", strings.NewReader(grafanaBody))
+	req.Header.Set("Authorization", "Bearer "+tokA("claude-3"))
+	resp, err := unixClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("static token with %d streams open: %d %s", len(conns), resp.StatusCode, b)
+	}
+}
+
+// Forget ends the session's streams at once: an exchange in flight is
+// cancelled, the box sees a cut stream, and the place is given back.
+func TestMCPForgetClosesStreams(t *testing.T) {
+	bm := newBlockMCP()
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(), "claude-4": mcpSessionView()}, bm.handle)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	other := dialMCP(t, srv.URL, tokA("claude-4"), mcpEntry, nil)
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"a"}`)
+	waitStarted(t, bm.started, 1)
+	start := time.Now()
+	e.b.Forget("claude-3")
+	if err := c.end(t); err == nil {
+		t.Fatal("a forgotten session's stream ended as if complete")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(e.rec.mcpRows()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if rows := e.rec.mcpRows(); len(rows) != 1 || rows[0].Outcome != mcpfwd.OutcomeCancelled {
+		t.Fatalf("rows %+v", rows)
+	}
+	// Another session's stream is untouched.
+	close(bm.release)
+	other.send(t, `{"jsonrpc":"2.0","id":2,"method":"b"}`)
+	if l := other.next(t); l != `{"jsonrpc":"2.0","id":2,"result":{"ok":true}}` {
+		t.Fatalf("%q", l)
+	}
+	// CloseMCP (the broker stopping) ends every stream and opens none.
+	e.b.CloseMCP()
+	if err := other.end(t); err == nil {
+		t.Fatal("CloseMCP left a stream complete")
+	}
+	if c := dialMCP(t, srv.URL, tokA("claude-4"), mcpEntry, nil); c.resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("after CloseMCP: %d", c.resp.StatusCode)
+	}
+	e.b.mu.Lock()
+	open, sess := e.b.mcpTotal, len(e.b.mcpSess)
+	e.b.mu.Unlock()
+	if open != 0 || sess != 0 {
+		t.Fatalf("%d streams, %d sessions still counted", open, sess)
+	}
+}
+
+// A record that cannot be written ends the stream after that exchange: the
+// box sees a cut stream and the next line never goes upstream.
+func TestMCPRouteRecordFailureEndsStream(t *testing.T) {
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	e.rec.mu.Lock()
+	e.rec.mcpErr = errors.New("disk full")
+	e.rec.mu.Unlock()
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"a"}`)
+	if l := c.next(t); l != `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}` {
+		t.Fatalf("%q", l)
+	}
+	if err := c.end(t); err == nil {
+		t.Fatal("the stream ended as if complete after a record failed")
+	}
+	io.WriteString(c.pw, `{"jsonrpc":"2.0","id":2,"method":"b"}`+"\n")
+	time.Sleep(100 * time.Millisecond)
+	if e.up.n.Load() != 1 {
+		t.Fatalf("%d upstream requests after the audit failed", e.up.n.Load())
+	}
+}
+
+// The token's bytes appear in no reply, no log line and no row, whatever the
+// path: success, every refusal, a server that echoes it.
+func TestMCPNoTokenInLogsOrErrors(t *testing.T) {
+	var logs bytes.Buffer
+	var lmu sync.Mutex
+	log.SetOutput(writerFunc(func(p []byte) (int, error) { lmu.Lock(); defer lmu.Unlock(); return logs.Write(p) }))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	echo := func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		// The server reflects the Authorization header, raw and escaped.
+		a := r.Header.Get("Authorization")
+		esc, _ := json.Marshal(a)
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"auth":`+string(esc)+`}}`)
+	}
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, echo)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	var replies []string
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"a"}`)
+	replies = append(replies, c.next(t))
+	for _, change := range []func(){
+		func() { e.fr.mu.Lock(); e.fr.err = errors.New("store x: unreadable"); e.fr.mu.Unlock() },
+		func() {
+			e.fr.mu.Lock()
+			e.fr.err = &secretstore.UnavailableError{Kind: secretstore.KindKeyLost, Reason: "gone"}
+			e.fr.mu.Unlock()
+		},
+		func() { e.fr.mu.Lock(); e.fr.err = credref.ErrLocked; e.fr.mu.Unlock() },
+		func() { e.src.change(func(f *fakeMCPSource) { delete(f.tokens, mcpTok) }) },
+	} {
+		change()
+		c.send(t, `{"jsonrpc":"2.0","id":1,"method":"a"}`)
+		replies = append(replies, c.next(t))
+	}
+	c.pw.Close()
+	c.end(t)
+	// Refusals at open.
+	w := mcpCall(e.b, http.MethodPost, "/v1/mcp/notion", tokA("claude-3"), fromBox(testBox))
+	replies = append(replies, w.Body.String())
+
+	all := strings.Join(replies, "\n")
+	lmu.Lock()
+	all += "\n" + logs.String()
+	lmu.Unlock()
+	for _, r := range e.rec.mcpRows() {
+		j, _ := json.Marshal(r)
+		all += "\n" + string(j)
+	}
+	for _, r := range e.rec.snapshot() {
+		j, _ := json.Marshal(r)
+		all += "\n" + string(j)
+	}
+	if strings.Contains(all, staticSecret) {
+		t.Fatalf("the token leaked:\n%s", all)
+	}
+	if replies[0] != rpcErr("1", "the reply from example.com contained the token, so CuliBox held it back.") {
+		t.Fatalf("the echoed token reply: %q", replies[0])
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// A session that ends between the first look and the stream's count (Forget
+// ran in between, so it could not end this stream) is refused on the second
+// look, before anything is read or sent.
+func TestMCPRouteLooksAgainAfterCounting(t *testing.T) {
+	var looks atomic.Int32
+	b := New(secret, func(id string) (SessionView, bool) {
+		sv := mcpSessionView()
+		sv.Box = testBox
+		if looks.Add(1) > 1 { // ended right after the first look
+			sv.Live = false
+		}
+		return sv, true
+	}, &fakeMinter{}, &memRec{})
+	fr := &fakeResolver{}
+	b.SetResolver(fr)
+	up := newMCPUpstream(t, nil)
+	b.SetMCP(newMCPSource(), up.client)
+	srv := mcpServer(t, b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	if c.resp.StatusCode != http.StatusForbidden || !strings.Contains(c.body(), mcpDeniedReply) {
+		t.Fatalf("status %d", c.resp.StatusCode)
+	}
+	b.mu.Lock()
+	open := b.mcpTotal
+	b.mu.Unlock()
+	if open != 0 || up.n.Load() != 0 || fr.count() != 0 {
+		t.Fatalf("open %d, upstream %d, resolves %d", open, up.n.Load(), fr.count())
+	}
+}

@@ -1011,3 +1011,24 @@ func TestDescribeMCPRowWithoutOutcome(t *testing.T) {
 		t.Errorf("What = %q, want %q", ev.What, want)
 	}
 }
+
+// A refused MCP stream is a credential row of provider mcp: it reads "MCP
+// <entry>", never as an AWS row.
+func TestDescribeRefusedMCPStream(t *testing.T) {
+	s := newSeeder(t)
+	at := time.Unix(1_800_000_001, 0)
+	if err := s.b.Record(broker.Row{Time: at, SessionID: "s1", Provider: broker.ProviderMCP, Entry: "linear",
+		Outcome: broker.OutcomeDeniedScope, Error: "library entry not loaded"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.open().Query(Query{From: at.Unix(), To: at.Unix(), Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Events) != 1 {
+		t.Fatalf("events %+v", p.Events)
+	}
+	if e := p.Events[0]; e.Kind != "credential" || e.What != "MCP linear" || e.Provider != broker.ProviderMCP || e.Outcome != "denied_scope" {
+		t.Fatalf("event %+v", e)
+	}
+}
