@@ -44,6 +44,9 @@ type passEnv struct {
 	// every repository then (refsOf), for the daily passes pass() fills in.
 	lastPass time.Time
 	lastRefs map[string]string
+	// noFill: pass() runs only the pass asked for, as when the daemon was
+	// not running between two checks.
+	noFill bool
 	// lastAddr is the address of the last fetch run begun (testURL).
 	lastAddr   string
 	lastStaged string
@@ -197,7 +200,7 @@ func (env *passEnv) day(d int, extra ...time.Duration) {
 // the source unreachable for those days.
 func (env *passEnv) pass() {
 	env.t.Helper()
-	if !env.lastPass.IsZero() && env.clock.Sub(env.lastPass) > OfferFresh {
+	if !env.noFill && !env.lastPass.IsZero() && env.clock.Sub(env.lastPass) > OfferFresh {
 		now, cur := env.clock, env.refsNow()
 		env.setRefs(env.lastRefs)
 		for t := env.lastPass.Add(CheckEvery); now.Sub(t) >= OfferFresh-CheckEvery && t.Before(now); t = t.Add(CheckEvery) {
@@ -794,6 +797,7 @@ func TestPassListingRefusedDropsSightings(t *testing.T) {
 // offered on day 28, not day 14.
 func TestPassStalledListingRestartsWaits(t *testing.T) {
 	env := newPassEnv(t)
+	env.noFill = true
 	fx := env.repo(repoA, "v1.0.0", "a")
 	env.add(repoA)
 	c := newTag(fx, "v1.1.0", "two", nil)
@@ -827,6 +831,73 @@ func TestPassStalledListingRestartsWaits(t *testing.T) {
 	env.pass()
 	if st := env.wantState("a", "offer"); st.To.Commit != c || env.fetches() != 1 {
 		t.Fatalf("day 28: %+v after %d fetches", st, env.fetches())
+	}
+}
+
+// A host that runs CuliBox only some days (the daemon off in between, so no
+// check is made) keeps every clock: a gap with no check that failed to reach
+// the source is not a gap in what was seen. Each check is called directly.
+func TestPassDaemonOffKeepsClocks(t *testing.T) {
+	for name, c := range map[string]struct {
+		run       func(d int) bool // whether CuliBox runs a check on day d
+		offeredOn int
+	}{
+		"every third day": {func(d int) bool { return d%3 == 0 }, 15},
+		"weekdays only": {func(d int) bool {
+			wd := fixedNow.AddDate(0, 0, d).Weekday()
+			return wd != time.Saturday && wd != time.Sunday
+		}, 14},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newPassEnv(t)
+			env.noFill = true
+			fx := env.repo(repoA, "v1.0.0", "a")
+			env.add(repoA)
+			v := newTag(fx, "v1.1.0", "two", nil)
+			for d := 0; d <= 30; d++ {
+				if !c.run(d) {
+					continue
+				}
+				env.day(d)
+				env.pass()
+				st := env.state("a")
+				if d < c.offeredOn {
+					if st.State != "waiting" || !st.OfferAt.Equal(fixedNow.Add(DefaultUpdateWait)) {
+						t.Fatalf("day %d: %+v, want waiting with the day-0 clock", d, st)
+					}
+					continue
+				}
+				if st.State != "offer" || st.To.Commit != v {
+					t.Fatalf("day %d: %+v, want the offer", d, st)
+				}
+				if d == c.offeredOn && env.fetches() != 1 {
+					t.Fatalf("day %d: %d fetches", d, env.fetches())
+				}
+			}
+		})
+	}
+}
+
+// Checks that fail every other day (the source not reached) leave reached
+// checks 48 hours apart, not more: the clocks stay and the version is
+// offered on day 14. Accepted: a gap rule needs more than 48 hours.
+func TestPassEveryOtherDayUnreachedKeepsClocks(t *testing.T) {
+	env := newPassEnv(t)
+	env.noFill = true
+	fx := env.repo(repoA, "v1.0.0", "a")
+	env.add(repoA)
+	v := newTag(fx, "v1.1.0", "two", nil)
+	testURL := env.c.Fetcher.testURL
+	for d := 0; d <= 14; d++ {
+		env.c.Fetcher.testURL = testURL
+		if d%2 == 1 {
+			env.c.Fetcher.testURL = func(Address) string { return "file:///nonexistent" }
+		}
+		env.day(d)
+		env.pass()
+	}
+	if st := env.wantState("a", "offer"); st.To.Commit != v {
+		t.Fatalf("day 14: %+v", st)
 	}
 }
 

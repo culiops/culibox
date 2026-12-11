@@ -193,18 +193,22 @@ func Decide(e Entry, reach Reach, refs RemoteRefs, now time.Time, wait time.Dura
 
 	// Clock rules on what is remembered: a lost or future first sighting
 	// starts now; a clock that went back since the last check restarts every
-	// wait and withdraws the offer. A clock moved forward is accepted, but
-	// see the gap rule.
+	// wait and withdraws the offer. A clock moved forward is accepted (it
+	// shortens a wait), unless the gap rule applies.
 	//
 	// The gap rule: a reached check more than OfferFresh after the last
-	// reached one (or with none recorded) restarts the clock of every
-	// version still waiting. While a source was not reached, a version could
-	// have left it and come back unseen, and a source can make itself
-	// unreachable (a listing that stalls past ListTime). The stored offer,
-	// if any, keeps its clock: StateOf already hides it until this check
-	// confirms it (OfferFresh).
+	// reached one restarts the clock of every version still waiting when
+	// a check in between did not reach the source (CheckedAt after
+	// LastReached), or when no reached check is recorded. While a source is
+	// not reached a version could leave it and come back unseen, and a
+	// source can make itself unreachable (a listing that stalls past
+	// ListTime). A gap with no check in between is CuliBox not running (or
+	// the clock moved forward): nothing was missed that a check would have
+	// seen, so the clocks stay. The stored offer, if any, keeps its clock:
+	// StateOf already hides it until this check confirms it (OfferFresh).
 	back := !lastCheck.IsZero() && now.Before(lastCheck.Add(-clockSkew))
-	gap := lastReached.IsZero() || now.Sub(lastReached) > OfferFresh
+	missed := lastCheck.After(lastReached)
+	gap := lastReached.IsZero() || (missed && now.Sub(lastReached) > OfferFresh)
 	stored := func(s Sighting) bool {
 		return u.Ready != nil && s.Commit == u.Ready.Commit && s.Tag == u.Ready.Tag
 	}

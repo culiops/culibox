@@ -1096,35 +1096,48 @@ func TestDecideGapRestartsWaitingClocks(t *testing.T) {
 	}
 }
 
-// The gap is measured from the last reached check: up to OfferFresh keeps
-// the clocks (47 h, and 48 h exactly), more restarts them; none recorded
-// restarts them; a stored offer keeps its clock (StateOf hides it until a
-// reached check confirms it).
+// The gap is measured from the last reached check, and counts only when a
+// check in between did not reach the source (CheckedAt after LastReached):
+// up to OfferFresh keeps the clocks (47 h, and 48 h exactly), more restarts
+// them; the same gap with no check in between (CuliBox not running, or the
+// clock moved forward) keeps them; none recorded restarts them; a stored
+// offer keeps its clock (StateOf hides it until a reached check confirms it).
 func TestDecideGapBoundary(t *testing.T) {
 	pin, x, y := hexOf(1), hexOf(2), hexOf(3)
 	refs := withTags(lt("v1.0.0", pin, "v1.1.0", x, "v1.2.0", y)...)
 	last := at(20)
-	base := func(lastReached time.Time) Entry {
-		return withUpdate(tagLine("v1.0.0", pin), Update{CheckedAt: last, LastReached: lastReached,
+	base := func(lastReached time.Time, missed bool) Entry {
+		checked := lastReached
+		if missed {
+			checked = last.Add(time.Hour) // a check that did not reach the source
+		}
+		return withUpdate(tagLine("v1.0.0", pin), Update{CheckedAt: checked, LastReached: lastReached,
 			Sightings: []Sighting{sg(x, "v1.1.0", at(1)), sg(y, "v1.2.0", at(10))}})
 	}
 	for _, c := range []struct {
 		name        string
 		lastReached time.Time
+		missed      bool
 		gap         time.Duration
 		restart     bool
 	}{
-		{"47 hours", last, 47 * time.Hour, false},
-		{"48 hours exactly", last, OfferFresh, false},
-		{"48 hours and a second", last, OfferFresh + time.Second, true},
-		{"no reached check recorded", time.Time{}, time.Hour, true},
+		{"47 hours, a check missed", last, true, 47 * time.Hour, false},
+		{"48 hours exactly, a check missed", last, true, OfferFresh, false},
+		{"48 hours and a second, a check missed", last, true, OfferFresh + time.Second, true},
+		{"48 hours and a second, no check in between", last, false, OfferFresh + time.Second, false},
+		{"a forward clock jump of 30 days, no check in between", last, false, 30 * 24 * time.Hour, false},
+		{"no reached check recorded", time.Time{}, true, time.Hour, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			now := last.Add(c.gap)
-			u := Decide(base(c.lastReached), ReachOK, refs, now, updWait).Update
+			u := Decide(base(c.lastReached, c.missed), ReachOK, refs, now, updWait).Update
 			want := []Sighting{sg(x, "v1.1.0", at(1)), sg(y, "v1.2.0", at(10))}
 			if c.restart {
 				want = []Sighting{sg(x, "v1.1.0", now), sg(y, "v1.2.0", now)}
+			}
+			if c.gap == 30*24*time.Hour {
+				// Both waited by the clock as it now is: the newer is chosen.
+				want = []Sighting{sg(y, "v1.2.0", at(10))}
 			}
 			if !slices.Equal(u.Sightings, want) || !u.LastReached.Equal(now) {
 				t.Fatalf("got %+v, want sightings %+v", u, want)
@@ -1132,7 +1145,7 @@ func TestDecideGapBoundary(t *testing.T) {
 		})
 	}
 	t.Run("a stored offer keeps its clock", func(t *testing.T) {
-		e := base(last)
+		e := base(last, true)
 		e.Update.Candidate, e.Update.CandidateTag, e.Update.FirstSeen = x, "v1.1.0", at(1)
 		e.Update.Ready = readyOf(x, "v1.1.0")
 		now := last.Add(5 * 24 * time.Hour)

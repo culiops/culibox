@@ -993,6 +993,85 @@ func TestStoreLoadDropsUpdateOfTheWrongType(t *testing.T) {
 	}
 }
 
+// A seen or since date of the version or the previous version that does not
+// decode is dropped alone (the version then reads as a 1a row's: SeenOf
+// falls back to the add time), with the LeftOut line, and the store stays
+// writable; the rest of the row, update bookkeeping included, loads.
+func TestStoreLoadDropsAVersionDateThatDoesNotDecode(t *testing.T) {
+	const reason = "x: update bookkeeping was damaged and starts again"
+	base := func() Entry {
+		e := skillEntry("x", 'a')
+		e.Added = &Added{At: fixedNow, By: "web"}
+		e.Version.Seen = fixedNow.Add(time.Hour)
+		e.Version.Since = fixedNow.Add(2 * time.Hour)
+		e.Previous = &Version{Commit: commitOf('b'), Seen: fixedNow, Since: fixedNow.Add(time.Minute)}
+		e.Update = &Update{Candidate: commitOf('c'), FirstSeen: fixedNow, CheckedAt: fixedNow, LastReached: fixedNow}
+		return e
+	}
+	for _, c := range []struct {
+		name, member, key string
+		bad               any
+		drop              func(e *Entry)
+	}{
+		{"version seen", "version", "seen", "2026-13-45T00:00:00Z", func(e *Entry) { e.Version.Seen = time.Time{} }},
+		{"version since", "version", "since", "yesterday", func(e *Entry) { e.Version.Since = time.Time{} }},
+		{"previous seen", "previous", "seen", 5, func(e *Entry) { e.Previous.Seen = time.Time{} }},
+		{"previous since", "previous", "since", []any{"x"}, func(e *Entry) { e.Previous.Since = time.Time{} }},
+		{"version seen, key in another letter case", "version", "Seen", "not a date", func(e *Entry) { e.Version.Seen = time.Time{} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var m map[string]any
+			if err := json.Unmarshal([]byte(rowOf(t, base())), &m); err != nil {
+				t.Fatal(err)
+			}
+			v := m[c.member].(map[string]any)
+			delete(v, strings.ToLower(c.key))
+			v[c.key] = c.bad
+			row, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, data := openRaw(t, `{"version":1,"entries":[`+string(row)+`]}`)
+			if s.LoadErr() != nil {
+				t.Fatalf("LoadErr = %v, want a writable store", s.LoadErr())
+			}
+			if got := s.LeftOut(); !reflect.DeepEqual(got, []string{reason}) {
+				t.Errorf("LeftOut = %v", got)
+			}
+			want := base()
+			c.drop(&want)
+			got, _ := s.Get(KindSkill, "x")
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("loaded %+v\nwant %+v", got, want)
+			}
+			if c.member == "version" && c.key != "since" && !got.SeenOf(got.Version).Equal(fixedNow) {
+				t.Errorf("SeenOf(Version) = %v, want the add time", got.SeenOf(got.Version))
+			}
+			if err := s.Add(mcpEntry("docs-kb"), "", "web"); err != nil {
+				t.Fatalf("the store is not writable: %v", err)
+			}
+			s2, err := Open(data, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again, _ := s2.Get(KindSkill, "x"); s2.LoadErr() != nil || len(s2.LeftOut()) != 0 || !reflect.DeepEqual(again, want) {
+				t.Fatalf("after a write: LoadErr %v LeftOut %v\n got %+v", s2.LoadErr(), s2.LeftOut(), again)
+			}
+		})
+	}
+	// A slice 1a member of the version of the wrong type is still damage.
+	var m map[string]any
+	if err := json.Unmarshal([]byte(rowOf(t, base())), &m); err != nil {
+		t.Fatal(err)
+	}
+	m["version"].(map[string]any)["seen"] = "bad"
+	m["version"].(map[string]any)["commit"] = 7
+	row, _ := json.Marshal(m)
+	if s, _ := openRaw(t, `{"version":1,"entries":[`+string(row)+`]}`); !errors.Is(s.LoadErr(), ErrCorrupt) {
+		t.Fatalf("a commit of the wrong type: LoadErr = %v, want ErrCorrupt", s.LoadErr())
+	}
+}
+
 func TestStoreLoadSanitisesUpdate(t *testing.T) {
 	const reason = "x: update bookkeeping was damaged and starts again"
 	cases := []struct {

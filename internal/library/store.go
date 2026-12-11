@@ -222,12 +222,15 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 	return entries, kept, leftOut, nil
 }
 
-// decodeRow decodes one row of library.json. A row whose update bookkeeping
-// alone does not decode (a member of the wrong JSON type, a date that does
-// not parse) loads without it, and updateDropped says so: the bookkeeping
-// starts again (a wait restarts, which fails closed) and the store stays
-// writable. Any other decode error is the row's, as slice 1a treats it
-// (ErrCorrupt for the file).
+// decodeRow decodes one row of library.json. The bookkeeping slice 1c adds
+// never makes the file damaged: an update member that does not decode (a
+// member of the wrong JSON type, a date that does not parse), and a seen or
+// since date of the version or the previous version that does not decode,
+// are dropped, the row loads without them (a version without seen or since
+// reads as a 1a row's: SeenOf falls back to the add time), and
+// updateDropped says so: the bookkeeping starts again (a wait restarts,
+// which fails closed) and the store stays writable. Any other decode error
+// is the row's, as slice 1a treats it (ErrCorrupt for the file).
 func decodeRow(raw json.RawMessage) (e Entry, updateDropped bool, err error) {
 	if err = json.Unmarshal(raw, &e); err == nil {
 		return e, false, nil
@@ -237,11 +240,38 @@ func decodeRow(raw json.RawMessage) (e Entry, updateDropped bool, err error) {
 		return Entry{}, false, err
 	}
 	found := false
-	for k := range m {
-		// encoding/json matches a member name to the field in any case.
-		if strings.EqualFold(k, "update") {
-			delete(m, k)
-			found = true
+	// encoding/json matches a member name to the field in any case.
+	for k, v := range m {
+		switch strings.ToLower(k) {
+		case "update":
+			var u Update
+			if json.Unmarshal(v, &u) != nil {
+				delete(m, k)
+				found = true
+			}
+		case "version", "previous":
+			var vm map[string]json.RawMessage
+			if json.Unmarshal(v, &vm) != nil {
+				continue // slice 1a's damage
+			}
+			cut := false
+			for vk, vv := range vm {
+				if lk := strings.ToLower(vk); lk == "seen" || lk == "since" {
+					var at time.Time
+					if json.Unmarshal(vv, &at) != nil {
+						delete(vm, vk)
+						cut = true
+					}
+				}
+			}
+			if cut {
+				b, merr := json.Marshal(vm)
+				if merr != nil {
+					return Entry{}, false, err
+				}
+				m[k] = b
+				found = true
+			}
 		}
 	}
 	if !found {
