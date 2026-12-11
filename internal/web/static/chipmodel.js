@@ -30,7 +30,10 @@ function chipModel(tabs, focused, activityOf, statusOf) {
   return (tabs || []).map((t) => {
     const on = t === focused;
     if (t.kind === "viewer") {
-      return { kind: "viewer", label: t.name || t.path, title: t.path, on, wait: false, closable: on, status: "" };
+      // A tab that lists several files for a name (viewerpath.js vpPickPath) shows the name's path, not its internal key. The
+      // prefix is repeated so this file stays loadable on its own (viewerpath.test.js pins them equal).
+      const shown = typeof t.path === "string" && t.path.startsWith("pick:") ? t.path.slice(5) : t.path;
+      return { kind: "viewer", label: t.name || t.path, title: shown, on, wait: false, closable: on, status: "" };
     }
     const activity = activityOf ? activityOf(t) : null;
     const label = t.name || t.id;

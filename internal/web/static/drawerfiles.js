@@ -73,6 +73,71 @@ function hitsUnderRoot(hits, root) {
   return hits.filter((h) => !!h && typeof h.path === "string" && h.path.startsWith(prefix) && h.path.length > prefix.length);
 }
 
+// goWantsResolve: should Go to file also ask the server's resolver (POST /api/fs/resolve) about this query? Yes for a
+// pasted relative path or file name: no whitespace, and a `/` or a dot-extension holding a letter (so `v0.17.0` is not
+// one), with an optional `:line[:col]` after it.
+function goWantsResolve(q) {
+  if (typeof q !== "string" || !q || /\s/.test(q)) return false;
+  if (q.includes("/")) return true;
+  const m = /\.([A-Za-z0-9]{1,8})(?::\d+(?::\d+)?)?$/.exec(q);
+  return !!m && /[A-Za-z]/.test(m[1]);
+}
+
+// goSplitLine: `name:line[:col]` as typed or pasted -> the token the resolver is asked about and where to reveal.
+function goSplitLine(q) {
+  const m = /^(.+?):(\d+)(?::(\d+))?$/.exec(q);
+  if (!m) return { token: q, line: undefined, col: undefined };
+  return { token: m[1], line: Number(m[2]), col: m[3] === undefined ? undefined : Number(m[3]) };
+}
+
+const GO_EXACT_HEADING = "Exact matches";
+
+// goRows: the Go to file list's rows. `cands` are the resolver's candidates (all kept: outside the tree root and in other
+// checkouts too, each naming its worktree), listed first under a heading row (not an option: `heading`, no `path`); then
+// the fuzzy `hits` under `root` (hitsUnderRoot) that are not already shown. A candidate with `elsewhere` (the answer's flag,
+// stamped on by the caller) was found only in another checkout: `from` is that worktree's name, "" for the main one, the
+// same mapping a terminal link click uses (vpCandOpts, viewerpath.js). `at` = {line, col} of a typed `name:line:col`.
+function goRows(cands, hits, root, at) {
+  const rows = [];
+  const shown = new Set();
+  // viewerpath.js is loaded before this file in the page; the require is the node tests' path.
+  const candOpts = typeof vpCandOpts === "function" ? vpCandOpts : require("./viewerpath.js").vpCandOpts;
+  const exact = (Array.isArray(cands) ? cands : []).filter((c) => !!c && typeof c.path === "string" && c.path);
+  if (exact.length) rows.push({ heading: true, label: GO_EXACT_HEADING });
+  for (const c of exact) {
+    const rel = typeof c.rel === "string" && c.rel ? c.rel : c.path;
+    const cut = rel.lastIndexOf("/");
+    const wt = typeof c.worktree === "string" ? c.worktree : "";
+    const where = wt || (c.elsewhere ? "main checkout" : ""); // §6: a copy from another checkout names it
+    const row = { exact: true, label: cut >= 0 ? rel.slice(cut + 1) : rel, hint: rel + (where ? " \u00b7 " + where : ""), path: c.path };
+    row.line = at ? at.line : undefined;
+    row.col = at ? at.col : undefined;
+    Object.assign(row, candOpts(c, !!c.elsewhere));
+    rows.push(row);
+    shown.add(c.path);
+  }
+  const prefix = String(root || "").replace(/\/+$/, "") + "/";
+  for (const h of hitsUnderRoot(hits, root)) {
+    if (shown.has(h.path)) continue;
+    const rel = h.path.slice(prefix.length);
+    const cut = rel.lastIndexOf("/");
+    rows.push({ label: cut >= 0 ? rel.slice(cut + 1) : rel, hint: cut >= 0 ? rel.slice(0, cut) : "", path: h.path });
+  }
+  return rows;
+}
+
+// goStep: the row index an arrow key moves to from `active` (-1: none), skipping heading rows and wrapping; -1 when no
+// row is an option. delta is 1 (down) or -1 (up).
+function goStep(rows, active, delta) {
+  const n = Array.isArray(rows) ? rows.length : 0;
+  let i = active < 0 ? (delta > 0 ? -1 : n) : active;
+  for (let k = 0; k < n; k++) {
+    i = (i + delta + n) % n;
+    if (rows[i] && !rows[i].heading) return i;
+  }
+  return -1;
+}
+
 // changedSet: the paths to mark with the agent-changed dot in the tree under
 // `root`. `files` is the activity reply's [{path, add, del}] (absolute paths as
 // the agent wrote them). The set holds each changed file and every folder
@@ -117,5 +182,5 @@ function changedSegs(p) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { drawerLeavesFile, drawerGoneStep, discardAsk, drawerTreeBlocked, goToFileURL, hitsUnderRoot, changedSet, changedSegs, dotsSessionFor };
+  module.exports = { drawerLeavesFile, drawerGoneStep, discardAsk, drawerTreeBlocked, goToFileURL, hitsUnderRoot, goWantsResolve, goSplitLine, goRows, goStep, changedSet, changedSegs, dotsSessionFor };
 }

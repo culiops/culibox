@@ -10,6 +10,9 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // lstat, openFile and evalSymlinks are os.Lstat, os.OpenFile and filepath.EvalSymlinks, variables so a test can see
@@ -146,7 +149,8 @@ const maxGitdirBytes = 4096
 // (beside the repository, under .worktrees or .claude/worktrees), as their checkout dirs, sorted. It reads git's own
 // registry, <common>/worktrees/<name>/gitdir, as text: never a git process. Every file there is written by whoever owns
 // the repository, so each entry must hold up both ways before it counts:
-//   - <common>/worktrees is a real directory (not a link), read with ReadDir(max): at most max entries are READ;
+//   - <common>/worktrees is a real directory (not a link), opened as one (O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK, judged on
+//     the fd, so a FIFO swapped in never blocks) and read with ReadDir(max): at most max entries are READ;
 //   - <name> is a real directory, its gitdir a regular file (opened O_NOFOLLOW|O_NONBLOCK, judged on the fd) of at most
 //     maxGitdirBytes, holding a path ending in /.git (a relative one is read from <common>/worktrees/<name>, as git does);
 //   - the checkout dir that path names is a real directory, and no component of the path to it is a link;
@@ -162,59 +166,139 @@ const maxGitdirBytes = 4096
 // A pointer to any other place (/etc, another repository) fails the last check. The caller still decides whether a
 // checkout is one it may show (the fs policy); this only says which ones git has.
 func Worktrees(common string, max int, allow func(dir string) bool) []string {
-	if max <= 0 {
+	var out []string
+	eachRegistered(common, max, allow, func(wt, _ string) { out = append(out, wt) })
+	sort.Strings(out)
+	return out
+}
+
+// Worktree is a live linked worktree and when it was last active.
+type Worktree struct {
+	Dir    string
+	Active time.Time
+}
+
+// WorktreesByActivity is Worktrees for a caller that must cut the list: it reads at most max registry entries, judges
+// each exactly as Worktrees does (the same helper, so allow is still asked before anything under a checkout dir is
+// touched), and keeps the keep most recently active, newest first, then by Dir. A worktree's activity is the newest
+// modification time of the regular files <common>/worktrees/<name>/index and /HEAD (git rewrites them on a commit,
+// a stage, a checkout): each is Lstat'ed, and a link or anything but a regular file counts as zero, so a planted link
+// cannot make an old checkout look busy. It runs no git.
+func WorktreesByActivity(common string, max, keep int, allow func(dir string) bool) []Worktree {
+	if keep <= 0 {
 		return nil
+	}
+	var out []Worktree
+	eachRegistered(common, max, allow, func(wt, gd string) {
+		out = append(out, Worktree{Dir: wt, Active: activity(gd)})
+	})
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Active.Equal(out[j].Active) {
+			return out[i].Active.After(out[j].Active)
+		}
+		return out[i].Dir < out[j].Dir
+	})
+	if len(out) > keep {
+		out = out[:keep]
+	}
+	return out
+}
+
+// activity is the newest modification time of the regular files index and HEAD in the registry folder gd.
+func activity(gd string) time.Time {
+	var newest time.Time
+	for _, n := range []string{"index", "HEAD"} {
+		if fi, err := lstat(filepath.Join(gd, n)); err == nil && fi.Mode().IsRegular() && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+		}
+	}
+	return newest
+}
+
+// eachRegistered calls fn(wt, gd) for every entry of git's registry <common>/worktrees (at most max read) that holds
+// up under the checks Worktrees documents: wt is the checkout dir, gd the entry's folder in the registry.
+func eachRegistered(common string, max int, allow func(dir string) bool, fn func(wt, gd string)) {
+	if max <= 0 {
+		return
 	}
 	common = filepath.Clean(common)
 	reg := filepath.Join(common, "worktrees")
-	if fi, err := lstat(reg); err != nil || !fi.IsDir() {
-		return nil
-	}
-	d, err := openFile(reg, os.O_RDONLY, 0)
-	if err != nil {
-		return nil
+	d, ok := openFolder(reg)
+	if !ok {
+		return
 	}
 	defer d.Close()
 	// A short read or an error mid-read still leaves the entries read so far.
 	ents, _ := d.ReadDir(max)
-	var out []string
 	for _, e := range ents {
-		gd := filepath.Join(reg, e.Name())
-		if fi, err := lstat(gd); err != nil || !fi.IsDir() {
-			continue
+		if wt, gd, ok := registeredWorktree(reg, e.Name(), allow); ok {
+			fn(wt, gd)
 		}
-		dotgit, ok := readPointer(filepath.Join(gd, "gitdir"))
-		if !ok {
-			continue
-		}
-		if !filepath.IsAbs(dotgit) {
-			dotgit = filepath.Join(gd, dotgit)
-		}
-		dotgit = filepath.Clean(dotgit)
-		if filepath.Base(dotgit) != ".git" {
-			continue
-		}
-		wt := filepath.Dir(dotgit)
-		// The path is text the repository's owner wrote: the caller judges it before anything touches it, and the
-		// walk to it never follows a link, so neither a pointer outside what the caller serves nor one through a link
-		// out of it makes the host stat, open or mount anything there.
-		if allow == nil || !allow(wt) || !linkFreeDir(wt) {
-			continue
-		}
-		back, ok := ReadGitFile(dotgit)
-		if !ok || back == "" {
-			continue
-		}
-		if !filepath.IsAbs(back) {
-			back = filepath.Join(wt, back)
-		}
-		if filepath.Clean(back) != gd {
-			continue
-		}
-		out = append(out, wt)
 	}
-	sort.Strings(out)
-	return out
+}
+
+// registeredWorktree judges one registry entry <reg>/<name>: its checkout dir and the entry's folder, ok only when the
+// entry passes every check Worktrees documents.
+func registeredWorktree(reg, name string, allow func(dir string) bool) (wt, gd string, ok bool) {
+	gd = filepath.Join(reg, name)
+	if fi, err := lstat(gd); err != nil || !fi.IsDir() {
+		return "", "", false
+	}
+	dotgit, ok := readPointer(filepath.Join(gd, "gitdir"))
+	if !ok {
+		return "", "", false
+	}
+	if !filepath.IsAbs(dotgit) {
+		dotgit = filepath.Join(gd, dotgit)
+	}
+	dotgit = filepath.Clean(dotgit)
+	if filepath.Base(dotgit) != ".git" {
+		return "", "", false
+	}
+	wt = filepath.Dir(dotgit)
+	// The path is text the repository's owner wrote: the caller judges it before anything touches it, and the
+	// walk to it never follows a link, so neither a pointer outside what the caller serves nor one through a link
+	// out of it makes the host stat, open or mount anything there.
+	if allow == nil || !allow(wt) || !linkFreeDir(wt) {
+		return "", "", false
+	}
+	back, ok := ReadGitFile(dotgit)
+	if !ok || back == "" {
+		return "", "", false
+	}
+	if !filepath.IsAbs(back) {
+		back = filepath.Join(wt, back)
+	}
+	if filepath.Clean(back) != gd {
+		return "", "", false
+	}
+	return wt, gd, true
+}
+
+// LinkedWorktreePointer reports whether dotgit is a regular .git FILE whose "gitdir:" text names a path of the form
+// <anything>/worktrees/<name>: the mark of a linked worktree's checkout. It judges by the text alone, as a string; the
+// path it names is never stat'ed, opened or followed (a box writes it). ReadGitFile opens with O_NOFOLLOW|O_NONBLOCK,
+// so a link, a FIFO or a folder is no pointer.
+func LinkedWorktreePointer(dotgit string) bool {
+	gitdir, ok := ReadGitFile(dotgit)
+	return ok && filepath.Base(filepath.Dir(gitdir)) == "worktrees"
+}
+
+// LinkedWorktreePointerIn is LinkedWorktreePointer for the .git entry of the open folder dir: .git is opened relative
+// to dir's descriptor (O_NOFOLLOW|O_NONBLOCK, judged on the fd), so no path is resolved again and a link swapped in
+// for dir or any folder above it after dir was opened leads nowhere.
+func LinkedWorktreePointerIn(dir *os.File) bool {
+	fd, err := unix.Openat(int(dir.Fd()), ".git", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), ".git")
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	gitdir, ok := parseGitFile(f)
+	return ok && filepath.Base(filepath.Dir(gitdir)) == "worktrees"
 }
 
 // linkFreeDir reports whether the absolute, clean path p is a directory reached with no link anywhere on the way: each
@@ -260,9 +344,30 @@ func ReadGitFile(p string) (string, bool) {
 		return "", false
 	}
 	defer f.Close()
-	b, _ := io.ReadAll(io.LimitReader(f, 4096))
+	return parseGitFile(f)
+}
+
+// parseGitFile reads the "gitdir: <path>" text of a .git FILE (at most 4096 bytes) and returns the path.
+func parseGitFile(r io.Reader) (string, bool) {
+	b, _ := io.ReadAll(io.LimitReader(r, 4096))
 	gitdir, found := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
 	return strings.TrimSpace(gitdir), found
+}
+
+// openFolder opens p only if it is a folder, deciding on the opened fd: the repository's owner can swap the registry
+// for a FIFO between any check and the open, and a plain open of a FIFO waits for a writer forever, or for a link
+// to a folder elsewhere. O_DIRECTORY refuses anything but a folder, O_NOFOLLOW a link, O_NONBLOCK keeps a FIFO
+// from blocking should the kernel open it before judging.
+func openFolder(p string) (*os.File, bool) {
+	f, err := openFile(p, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	if fi, err := f.Stat(); err != nil || !fi.IsDir() {
+		f.Close()
+		return nil, false
+	}
+	return f, true
 }
 
 // OpenRegular opens p only if it is a regular file, deciding on the opened fd

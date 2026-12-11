@@ -586,18 +586,66 @@ class TerminalTab {
     // cwd (resolveTermPath). A plain `cd` inside the checkout does not move the base.
     // Guarded like the other cross-file collaborators in this file: without it a
     // missing /links.js would throw on every hover, not merely lose the feature.
+    //
+    // A relative token (`app.js`, `docs/plan`, `src/a.go`) links only once the server
+    // has found a file for it (resolver, termresolve.js). xterm asks every provider
+    // and merges the replies per row, so there are two: the first answers at once
+    // (URLs, absolute / `~/` / `../` tokens, and every fallback) and never waits for
+    // the second, which answers when the server does (confirmed names, and shape (a)
+    // as it always linked when the server cannot answer; shapes (b) and (c) are not
+    // linked then). No toast either way.
+    this.resolver = typeof TermResolver === "function" ? new TermResolver() : null;
     if (this.term.registerLinkProvider && typeof linksForRow === "function") {
+      const mk = (l, result) => {
+        const link = {
+          range: l.range,
+          text: l.text,
+          activate: () => {
+            if (l.kind === "url") openTerminalUrl(l.text, this.name);
+            else if (result) this.openResolved(link);
+            else this.openClickedPath(l.text, { line: l.line, col: l.col });
+          },
+        };
+        // For the click (openResolved): the token the server was asked about, its answer, and the line the token named.
+        if (result) { link.token = l.text; link.result = result; link.line = l.line; link.col = l.col; }
+        return link;
+      };
+      // relative: an entry only the server can confirm. Everything else is the first
+      // provider's: URLs, `/`, `~/` and `../` tokens, every entry when there is no
+      // resolver, and a shape (a) token past the server's limit (never sent, linked
+      // as it always was). A relative token with no base yet, or an over-limit (b) or
+      // (c) one, is linked by neither.
+      const relative = (l) => !!this.resolver && l.kind !== "url" && l.resolve === true;
+      const waits = (l) => relative(l) && TermResolver.sendable(l.text);
       this.term.registerLinkProvider({
         provideLinks: (y, cb) => {
-          const links = linksForRow(this.term, y).map((l) => ({
-            range: l.range,
-            text: l.text,
-            activate: () => {
-              if (l.kind === "url") openTerminalUrl(l.text, this.name);
-              else this.openClickedPath(l.text, { line: l.line, col: l.col });
-            },
-          }));
-          cb(links.length ? links : undefined);
+          const out = linksForRow(this.term, y)
+            .filter((l) => !relative(l) || (!waits(l) && l.shape === "a"))
+            .map((l) => mk(l));
+          cb(out.length ? out : undefined);
+        },
+      });
+      this.term.registerLinkProvider({
+        provideLinks: (y, cb) => {
+          const base = this.linkBase();
+          const ask = base ? linksForRow(this.term, y).filter(waits) : [];
+          if (!ask.length) return cb(undefined);
+          let called = false;
+          const finish = (ok, results) => {
+            if (called) return;
+            called = true;
+            const out = [];
+            for (const l of ask) {
+              const res = results.get(l.text);
+              if (res && res.candidates.length) out.push(mk(l, res));
+              else if (!ok && l.shape === "a") out.push(mk(l));
+            }
+            cb(out.length ? out : undefined);
+          };
+          this.resolver.lookup(base, ask.map((l) => l.text)).then(
+            ({ ok, results }) => finish(ok, results),
+            () => finish(false, new Map()),
+          );
         },
       });
     }
@@ -678,6 +726,37 @@ class TerminalTab {
     // A top-level function declaration in a classic script IS a window property.
     else if (c.kind === "box") { if (typeof window.openBoxFile === "function") window.openBoxFile(this.id, c.path, opts); }
     else if (typeof showToast === "function") showToast("This file is inside the box only — just /tmp/playwright-mcp is shared out");
+  }
+  // openResolved: a click on a name the server found (link = {token, result, line, col}, the second link provider's). The
+  // server is asked again in detail mode first: it merges identical copies in other checkouts and lists the different
+  // versions other checkouts hold of a file in the agent's own (spec §5.2 rule 6: computed on open, never on hover). A
+  // failed detail request uses the hover's answer, and so does one that comes back with no candidates while the hover had
+  // some (a request cut short answers with what it has, which may be nothing): the file is tried, and the viewer says if it
+  // is gone. Then termResolvedOpen says what opens; a name that now has no file at all goes through openClickedPath, today's
+  // not-found message.
+  async openResolved(link) {
+    const at = { line: link.line, col: link.col };
+    const base = this.linkBase();
+    if (!base) { this.openClickedPath(link.token, at); return; }
+    let res = link.result;
+    if (this.resolver) {
+      let d = null;
+      try { d = await this.resolver.detail(base, link.token); } catch (_) { d = null; }
+      if (this.closed) return; // the tab went while the server was asked: nothing opens for it
+      const had = res && Array.isArray(res.candidates) ? res.candidates.length : 0;
+      if (d && Array.isArray(d.candidates) && (d.candidates.length || !had)) res = d;
+    }
+    const plan = termResolvedOpen(res, base, link.token, at);
+    if (plan) openFile(plan.path, plan.opts);
+    else this.openClickedPath(link.token, at);
+  }
+
+  // linkBase: the directory a relative token in the output is looked for under: where
+  // the agent works now (a worktree it entered), else the spawn cwd. "" until
+  // /api/sessions has answered, and when it holds nothing absolute.
+  linkBase() {
+    const b = this.agentCwd || this.cwd;
+    return b && b.startsWith("/") ? b : "";
   }
   resolvePath(tok) { return resolveTermPath(tok, this.cwd, this.agentCwd, window.HOME_DIR); }
 
@@ -1326,6 +1405,24 @@ function termAlt(tok, cwd, agentCwd) {
   return rel ? { base, rel } : null;
 }
 
+// termResolvedOpen: what a click on a resolved name opens, from the server's answer `res` (POST /api/fs/resolve), the base
+// it was asked under, the token and the link's {line, col}. One candidate: that file, with `from` when it is in another
+// checkout (its worktree, "" for the main one) and `differ` when other checkouts hold a different version (each entry
+// gets the candidate's rel: the same repository-relative path, for the list's path column). Several: the list in the
+// viewer on a path of its own (vpPickPath: not a file path, so no file's tab or tree row can be taken for it; pick; never read). None: null.
+function termResolvedOpen(res, base, token, at) {
+  const cands = res && Array.isArray(res.candidates) ? res.candidates.filter((c) => c && typeof c.path === "string" && c.path) : [];
+  // viewerpath.js is loaded after this file; the require is the node tests' path.
+  const vp = typeof vpCandOpts === "function" ? { vpCandOpts, vpCandWithRel, vpPickPath } : require("./viewerpath.js");
+  if (cands.length === 1) {
+    return { path: cands[0].path, opts: Object.assign({ line: at.line, col: at.col }, vp.vpCandOpts(cands[0], !!res.elsewhere)) };
+  }
+  if (cands.length > 1) {
+    return { path: vp.vpPickPath(base, token), opts: { line: at.line, col: at.col, pick: { token, items: cands.map(vp.vpCandWithRel), more: !!res.more, elsewhere: !!res.elsewhere } } };
+  }
+  return null;
+}
+
 // BOX_HOME / BOX_OUT_DIR are the box's own paths (Dockerfile: user "agent",
 // playwright-mcp --output-dir). Neither exists on the host.
 const BOX_HOME = "/home/agent";
@@ -1514,5 +1611,5 @@ function termKeyAction(e, mac, hasSelection) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, REDRAW_SETTLE_MS, INPUT_CHUNK_BYTES, inputChunks, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
+  module.exports = { TerminalTab, openTerminalUrl, termTheme, currentTermTheme, applyTermThemeAll, resizeToSend, REDRAW_SETTLE_MS, INPUT_CHUNK_BYTES, inputChunks, makeWebglPool, webglCapFor, webglPool, loadWebgl, dropWebgl, termKeyAction, osc52Decision, osc52Gesture, osc52PressArms, osc52Lines, osc52HintText, isBrokenMouseReport, isTerminalReply, resolveTermPath, termResolvedOpen, classifyTermPath, hasSize, cellHeightOf, measureCellHeight, touchScrollStep, installTouchScroll, appOwnsMouse, emitWheel, installSwipe };
 }

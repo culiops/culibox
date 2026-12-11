@@ -205,6 +205,13 @@ class EditorTab {
     this.lastScroll = clampScroll(o.scroll);
     this.pendingLine = Number.isInteger(o.line) && o.line > 0 ? { line: o.line, col: Number.isInteger(o.col) && o.col > 0 ? o.col : undefined } : null;
     this.pendingChanges = o.view === "changes"; // open in Changes as soon as the model is there (load)
+    // A resolved terminal link's options (resolveOpenOpts, viewerpath.js; the phone's ViewerTab takes the same): `resolvePick`
+    // is the list of several files drawn instead of the first read; `openNotes` ({from, fromDiffer, differ}) are said once the
+    // file is read (showOpenNotes). `openAt` is the link's line, for a row picked from either list and for "Open that one".
+    const ro = o.pick !== undefined || o.from !== undefined || o.differ !== undefined ? resolveOpenOpts(o) : null;
+    this.resolvePick = ro ? ro.pick : null;
+    this.openNotes = ro && (ro.from !== undefined || ro.differ.length) ? { from: ro.from, fromDiffer: ro.fromDiffer, differ: ro.differ } : null;
+    this.openAt = this.pendingLine;
     this.wantFocus = false;
     this.inner = null;          // a DockFileView, for a file that is not text
     this.contentSub = null;
@@ -389,8 +396,14 @@ class EditorTab {
     const seq = ++this.loadSeq;
     const first = this.firstLoad;
     this.firstLoad = false;
+    // Several files fit the name the link printed: the list, and no read (the tab's path is that name, not a file).
+    const pick = first ? this.resolvePick : null;
+    this.resolvePick = null;
+    if (pick) { this.showResolvePick(pick); return; }
+    const notes = this.openNotes; // said after this read, if it succeeds; consumed either way
+    this.openNotes = null;
     const dock = dockKindOf(extOf(this.path));
-    if (dock !== "text") { this.loadView(dock, seq); return; }
+    if (dock !== "text") { this.loadView(dock, seq, notes); return; }
     const url = this.box ? boxFileURL(this.box, this.path) : undefined;
     const askMonaco = () => loadMonaco().then((m) => ({ m }), (err) => ({ err }));
     // A markdown file that will open in Preview asks for Monaco only once its Preview is drawn and painted: the editor's start-up is a
@@ -432,6 +445,7 @@ class EditorTab {
       this.showReadError(res);
       return;
     }
+    if (notes) this.showOpenNotes(notes);
     const mode = this.gone ? "read" : editorMode({ kind: res.data.kind, readonly: res.data.readonly === true, box: !!this.box, utf8: res.data.utf8 });
     if (mode === "image" || mode === "binary") { this.mountInner(mode, res.data); return; }
     if (mon.err) {
@@ -472,9 +486,10 @@ class EditorTab {
 
   // loadView: a file known by its extension to be an image, a video, an audio file, a PDF or a type with no viewer. The metadata read
   // (size, modified time) is the only request; one that failed (null) still mounts the view, which leaves those facts out.
-  async loadView(kind, seq) {
+  async loadView(kind, seq, notes) {
     const meta = await this.fetchMeta();
     if (this.disposed || seq !== this.loadSeq) return;
+    if (notes && meta) this.showOpenNotes(notes);
     this.mountInner(kind, meta);
   }
 
@@ -505,7 +520,7 @@ class EditorTab {
     v.onUpdate = () => this.changed();
     this.inner = v;
     this.pendingLine = null;
-    this.el.replaceChildren(v.el);
+    this.el.replaceChildren(...(this.altEl.hidden ? [] : [this.altEl]), v.el); // a note on where the file came from stays over it
     if (this.attached) { v.onShow(); v.onAttach(); }
     this.changed(); // the view has its own status bar: the dock's bar keeps Follow, the ⋯ (and, for an image git lists, Image | Changes: imagediff.js)
     // A D row, or a badge, asked for the Changes view: an image's is the comparer (a deleted one has only its old side).
@@ -536,14 +551,64 @@ class EditorTab {
   }
 
   // setAltNote shows where the file was opened from (altNoteNodes, viewer-tab.js: the phone's viewer draws the same).
-  setAltNote(worktree) {
-    this.altEl.replaceChildren(...altNoteNodes(worktree));
+  // `o` = {differ: true}: the short form, for a copy opened from the different-version line.
+  setAltNote(worktree, o) {
+    this.altEl.replaceChildren(...altNoteNodes(worktree, o));
     this.altEl.hidden = false;
   }
 
   // showAltPick lists the other checkouts that hold the file, in the tab: a list, not a modal (altPickNode, viewer-tab.js).
   showAltPick(items, alt, line) {
     this.bodyEl.replaceChildren(altPickNode(items, alt, (it) => this.openAlternate(it.path, it.worktree, line)));
+  }
+
+  // --- a resolved terminal link (or Go to file): the list of several, the notes ---------------------------------------
+
+  // showResolvePick draws the list of the files that fit the name, in the body (resolvePickNode, viewer-tab.js). Nothing is
+  // read yet, so there is no model: a row re-points this tab, as a #53 copy does.
+  showResolvePick(pick) {
+    this.bodyEl.replaceChildren(resolvePickNode(pick, this.openAt, (path, o) => this.openPicked(path, o)));
+  }
+
+  // openPicked re-points this tab (still without a model: it showed the list) at the row picked and reads it, at the
+  // link's line, with that row's notes. repointViewer opens it in a tab already showing it instead (false: not this one).
+  openPicked(path, o) {
+    const line = o.line ? { line: o.line, col: o.col } : null;
+    if (!repointViewer(this, path, line)) return;
+    this.pendingLine = line;
+    const notes = { from: o.from, fromDiffer: false, differ: Array.isArray(o.differ) ? o.differ : [] };
+    this.openNotes = notes.from !== undefined || notes.differ.length ? notes : null;
+    this.altEl.hidden = true;
+    this.altEl.replaceChildren();
+    this.setBodyMessage("loading…");
+    this.load();
+  }
+
+  // showOpenNotes says, once the file is read, where it came from (from: the #53 note, or the short form after "Open that
+  // one") and that another checkout holds a different version (differ: one line, differNodes). Both in the note over the file.
+  showOpenNotes(n) {
+    const out = [];
+    if (n.from !== undefined) out.push(...altNoteNodes(n.from, n.fromDiffer ? { differ: true } : undefined));
+    if (n.differ.length) {
+      if (out.length) out.push(" ");
+      out.push(...differNodes(n.differ, (d) => this.openOther(d), (list) => this.showDifferPick(list)));
+    }
+    if (!out.length) return;
+    this.altEl.replaceChildren(...out);
+    this.altEl.hidden = false;
+  }
+
+  // showDifferPick ("Show them") lists the different versions in the note, under its sentence (differListNodes, a bounded
+  // scroll box): the file stays open under it.
+  showDifferPick(list) {
+    this.altEl.replaceChildren(...differListNodes(list, (d) => this.openOther(d)));
+  }
+
+  // openOther opens another checkout's version in the dock, at the link's line, with the short note: this tab has a model,
+  // so it is not re-pointed (a preview tab is replaced by the new one, as any other open does).
+  openOther(d) {
+    const at = this.openAt;
+    drawerShowFile(d.path, { line: at ? at.line : undefined, col: at ? at.col : undefined, from: d.worktree, fromDiffer: true });
   }
 
   // --- the dock's lifecycle ---------------------------------------------------------------------------------

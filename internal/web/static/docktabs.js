@@ -184,6 +184,12 @@ function dockFollow(cur, focusedSid, liveSids) {
   return { sid: focusedSid == null ? sid : focusedSid, pinned: false };
 }
 
+// dockIsPickPath: the path of a tab that lists several files for a name (viewerpath.js vpPickPath). The prefix is repeated here
+// so this file stays loadable on its own (viewerpath.test.js pins them equal).
+function dockIsPickPath(p) {
+  return typeof p === "string" && p.startsWith("pick:");
+}
+
 // dockCleanState turns stored or foreign text into one valid session state, or
 // null when no tab survives. Bad tabs are dropped, a tab's key is rebuilt from its
 // path and box, a repeated file keeps its first tab, and at most DOCK_MAX_TABS are
@@ -197,6 +203,7 @@ function dockCleanState(raw) {
   let tabs = [];
   for (const r of rawTabs) {
     if (!r || typeof r !== "object") continue;
+    if (dockIsPickPath(r.path)) continue; // a list of files has nothing to come back to (viewerpath.js vpPickPath)
     const tab = dockMakeTab(r.path, r.box, r.scroll, r.preview);
     if (!tab || seen.has(tab.key)) continue;
     seen.add(tab.key);
@@ -361,7 +368,8 @@ function dockMerge(st, add) {
 function dockTabLabel(path, box) {
   const p = typeof path === "string" ? path : "";
   const pre = typeof box === "string" && box ? "box · " : "";
-  return { name: pre + (p.split("/").pop() || p), title: pre + p };
+  // A tab that lists several files for a name (viewerpath.js vpPickPath) shows the name's path, not its internal key.
+  return { name: pre + (p.split("/").pop() || p), title: pre + (dockIsPickPath(p) ? p.slice(5) : p) };
 }
 
 // dockTabItems: the strip's view model, one item per tab. `hooks.dirty(key)` says

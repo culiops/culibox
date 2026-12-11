@@ -18,6 +18,28 @@ const LINK_URL_RE = /https?:\/\/[^\s<>"'`]+/gi;
 // URLs is resolved by precedence below, not by making this regex cleverer.
 const LINK_PATH_RE = /(?:\/|~\/|\.{1,2}\/|[\w.\-]+\/)[\w./\-]+\.[A-Za-z0-9]{1,8}/g;
 
+// LINK_PATH_AT_RE is the same pattern run sticky, at one position chosen by
+// scanLinks. Run as the global regex over a whole line it is quadratic: every start
+// position inside one long run of `[\w.\-]` re-scans the run looking for the slash,
+// and `"a/".repeat(20000)` measured 2.3s. The shape is what makes one attempt per
+// run enough. A match needs a prefix ending in the first slash at or after its
+// start, then a body running to the LAST `.alnum` of the run, and that last dot does
+// not depend on where the prefix starts. So if a run holds a match at all, it starts
+// at the run's first character (or the `~` before a leading `/`): a later start
+// reaches the same last dot from a first slash that is no earlier. One sticky
+// attempt per run is therefore the same set of matches, in linear time.
+const LINK_PATH_AT_RE = new RegExp(LINK_PATH_RE.source, "y");
+
+// LINK_RUN_RE walks the maximal runs of characters a path token can be made of.
+// Shapes (b) and (c) are read off a whole run with plain string checks instead of a
+// regex, for the same reason as above.
+const LINK_RUN_RE = /[\w.\-\/]+/g;
+
+// The resolver (maxResolveToken in fsmention.go) refuses a token over 512 bytes, and
+// a line of one such run would also push a batch over its request body limit. Shapes
+// (b) and (c) are candidates for that resolver, so a longer run is not one.
+const LINK_MAX_CANDIDATE = 512;
+
 // LINK_DIR_TAIL_RE, run sticky at the end of a path match, sees whether that
 // "extension" sat inside a directory name: `.claude/worktrees/x`, where Claude
 // Code keeps worktrees, otherwise links as the directory `.claude`. The greedy
@@ -76,6 +98,101 @@ function trimUrl(url) {
   return url.slice(0, end);
 }
 
+// An absolute, `~/` or `../` token keeps today's click path and never goes to the
+// resolver; every other path token is a candidate for it.
+function linkResolves(t) {
+  return !(t.startsWith("/") || t.startsWith("~/") || t.startsWith("../"));
+}
+
+// linkIsExt: `ext` is 1 to 8 letters and digits, the extension LINK_PATH_RE accepts.
+function linkIsExt(ext) {
+  if (ext.length < 1 || ext.length > 8) return false;
+  for (let i = 0; i < ext.length; i++) {
+    const c = ext.charCodeAt(i);
+    if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122))) return false;
+  }
+  return true;
+}
+
+function linkIsLetter(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+// linkBareShape classifies one run, already trimmed of trailing dots, as shape (b)
+// (a bare name with an extension), shape (c) (a path with a slash and no extension)
+// or neither. Plain checks only: it decides what is worth asking the resolver about,
+// not whether the file exists.
+function linkBareShape(tok) {
+  if (tok.length > LINK_MAX_CANDIDATE) return "";
+  const slash = tok.lastIndexOf("/");
+  if (slash < 0) {
+    // (b): `name.ext`, a non-empty stem, an extension holding a letter.
+    const dot = tok.lastIndexOf(".");
+    if (dot < 1) return "";
+    const ext = tok.slice(dot + 1);
+    if (!linkIsExt(ext)) return "";
+    let letter = false;
+    for (let i = 0; i < ext.length && !letter; i++) letter = linkIsLetter(ext.charCodeAt(i));
+    if (!letter) return ""; // v0.17.0, 1.5
+    // e.g, i.e: every dot-separated part is a single letter.
+    let abbr = tok.length % 2 === 1;
+    for (let i = 0; i < tok.length && abbr; i++) {
+      abbr = i % 2 === 0 ? linkIsLetter(tok.charCodeAt(i)) : tok[i] === ".";
+    }
+    return abbr ? "" : "b";
+  }
+  // (c): a slash somewhere inside, and a last segment without an extension.
+  // Absolute, `~/` and `../` tokens are not new shapes. A folder (trailing slash)
+  // and an empty segment are not a file.
+  if (slash === tok.length - 1 || tok[0] === "/" || tok.startsWith("../")) return "";
+  if (tok.indexOf("//") >= 0) return "";
+  const last = tok.slice(slash + 1);
+  const dot = last.lastIndexOf(".");
+  if (dot >= 0 && linkIsExt(last.slice(dot + 1))) return "";
+  return "c";
+}
+
+// addBareCandidates appends shapes (b) and (c). `out` holds the URLs and shape (a)
+// tokens, sorted: a run touching any of them is theirs (a host inside a URL, the
+// digits of a `:12` suffix, the tail of a path) and is skipped whole, so no token
+// ever overlaps another.
+function addBareCandidates(text, out) {
+  const taken = out.length;
+  let j = 0;
+  let lastEnd = 0;
+  LINK_RUN_RE.lastIndex = 0;
+  let rm;
+  while ((rm = LINK_RUN_RE.exec(text)) !== null) {
+    const s = rm.index;
+    let e = s + rm[0].length;
+    while (j < taken && out[j].end <= s) j++;
+    if (j < taken && out[j].start < e) continue;
+    if (s < lastEnd) continue; // the digits of a suffix just read
+    // `~user/foo`, `$HOME/bin/tool`, `@scope/pkg`: the run is the tail of a home
+    // directory, a variable or a package scope, not a path to look for. Shape (a)
+    // is untouched.
+    if (s > 0 && "~$@".indexOf(text[s - 1]) >= 0) continue;
+    // A trailing dot is the sentence's, not the name's (`see main.go.`).
+    while (e > s && text.charCodeAt(e - 1) === 46) e--;
+    if (e <= s) continue;
+    const word = text.slice(s, e);
+    const shape = linkBareShape(word);
+    if (!shape) continue;
+    const tok = { start: s, end: e, kind: "path", text: word, shape, resolve: true };
+    LINK_LINE_RE.lastIndex = e;
+    const lm = LINK_LINE_RE.exec(text);
+    // A shape (a) token may start on the suffix's own digits (`a.go:1/b.ts`); it
+    // keeps them, as it always did, and this token goes without a line.
+    if (lm && !(j < taken && out[j].start < e + lm[0].length)) {
+      tok.end = e + lm[0].length;
+      tok.line = Number(lm[1]);
+      if (lm[2] !== undefined) tok.col = Number(lm[2]);
+    }
+    lastEnd = tok.end;
+    out.push(tok);
+  }
+}
+
 // scanLinks returns every clickable token in `text`, sorted by position and never
 // overlapping. Two passes: URLs claim their span first, then any path match that
 // intersects a claimed span is dropped. That single rule is the whole bug fix:
@@ -95,14 +212,26 @@ function scanLinks(text) {
     out.push({ start, end, kind: "url", text: trimmed });
   }
 
-  LINK_PATH_RE.lastIndex = 0;
-  while ((m = LINK_PATH_RE.exec(text)) !== null) {
-    const start = m.index;
+  // Shape (a): LINK_PATH_RE's shapes, one sticky attempt per run (see
+  // LINK_PATH_AT_RE). The loop resumes inside a run after a match, which is how the
+  // `a.go:1/b.ts` rule below keeps working.
+  LINK_RUN_RE.lastIndex = 0;
+  for (;;) {
+    const from = LINK_RUN_RE.lastIndex;
+    const rm = LINK_RUN_RE.exec(text);
+    if (rm === null) break;
+    let start = rm.index;
+    // `~/` starts with a character the run does not hold.
+    if (text.charCodeAt(start) === 47 && start > from && text.charCodeAt(start - 1) === 126) start--;
+    LINK_PATH_AT_RE.lastIndex = start;
+    m = LINK_PATH_AT_RE.exec(text);
+    if (m === null) continue;
     const end = start + m[0].length;
+    LINK_RUN_RE.lastIndex = end;
     if (claimed.some(([s, e]) => start < e && s < end)) continue;
     LINK_DIR_TAIL_RE.lastIndex = end;
     if (LINK_DIR_TAIL_RE.test(text)) continue;
-    const tok = { start, end, kind: "path", text: m[0] };
+    const tok = { start, end, kind: "path", text: m[0], shape: "a", resolve: linkResolves(m[0]) };
     LINK_LINE_RE.lastIndex = end;
     const lm = LINK_LINE_RE.exec(text);
     if (lm) {
@@ -111,11 +240,13 @@ function scanLinks(text) {
       if (lm[2] !== undefined) tok.col = Number(lm[2]);
       // Resume after the suffix: its digits could otherwise start a second,
       // overlapping path match (`a.go:1/b.ts`), which xterm's linkifier forbids.
-      LINK_PATH_RE.lastIndex = tok.end;
+      LINK_RUN_RE.lastIndex = tok.end;
     }
     out.push(tok);
   }
 
+  out.sort((a, b) => a.start - b.start);
+  addBareCandidates(text, out);
   out.sort((a, b) => a.start - b.start);
   return out;
 }
@@ -216,6 +347,8 @@ function linksForRow(term, y, maxRows) {
       },
       text: tok.text,
       kind: tok.kind,
+      shape: tok.shape,
+      resolve: tok.resolve,
       line: tok.line,
       col: tok.col,
     }))

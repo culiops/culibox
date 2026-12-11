@@ -133,3 +133,59 @@ test("changedSet: no root or bad input is an empty set, never a throw", () => {
   assert.equal(d.changedSet({}, "/w").size, 0);
   assert.deepEqual(sorted(d.changedSet([null, {}, { path: 5 }, "/w/z", { path: "/w/a" }], "/w")), ["/w/a"]);
 });
+
+// --- Go to file asks the resolver (spec 5.4 point 1) ---------------------------------------------------------------
+
+test("goWantsResolve: a path, a name, name:line yes; two words, a plain word, a version no", () => {
+  for (const q of ["src/app", "docs/FEATURES.md", "app.js", "app.js:12", "app.js:12:3", "Makefile.in", "a/b/c", "x.go"]) {
+    assert.equal(d.goWantsResolve(q), true, q);
+  }
+  for (const q of ["two words", "app.js two", "main", "v0.17.0", "1.2", "", "  ", "file.", "foo bar/baz"]) {
+    assert.equal(d.goWantsResolve(q), false, JSON.stringify(q));
+  }
+  assert.equal(d.goWantsResolve(null), false);
+});
+
+test("goSplitLine: name:line and name:line:col split off; anything else is the token alone", () => {
+  assert.deepEqual(d.goSplitLine("app.js:12:3"), { token: "app.js", line: 12, col: 3 });
+  assert.deepEqual(d.goSplitLine("src/app.js:7"), { token: "src/app.js", line: 7, col: undefined });
+  assert.deepEqual(d.goSplitLine("app.js"), { token: "app.js", line: undefined, col: undefined });
+  assert.deepEqual(d.goSplitLine("a:b.js"), { token: "a:b.js", line: undefined, col: undefined });
+});
+
+test("goRows puts resolver rows first under Exact matches, keeps out-of-root and worktree rows, drops fuzzy duplicates", () => {
+  const cands = [
+    { path: "/w/src/app.js", rel: "src/app.js", worktree: "", mtime: 5, same: 0 },
+    { path: "/other/app.js", rel: "app.js", worktree: "feat-x", mtime: 4, same: 0, elsewhere: true, differ: [{ path: "/z/app.js", worktree: "z", mtime: 9 }] },
+  ];
+  const hits = [{ path: "/w/src/app.js" }, { path: "/w/lib/app.js" }, { path: "/elsewhere/app.js" }];
+  const rows = d.goRows(cands, hits, "/w", { line: 12, col: 3 });
+  assert.deepEqual(rows.map((r) => r.heading ? "# " + r.label : r.path), ["# Exact matches", "/w/src/app.js", "/other/app.js", "/w/lib/app.js"]);
+  assert.equal(rows[0].path, undefined, "the heading is not an option");
+  assert.deepEqual({ label: rows[1].label, hint: rows[1].hint, from: rows[1].from, line: rows[1].line, col: rows[1].col },
+    { label: "app.js", hint: "src/app.js", from: undefined, line: 12, col: 3 });
+  assert.deepEqual({ label: rows[2].label, hint: rows[2].hint, from: rows[2].from }, { label: "app.js", hint: "app.js · feat-x", from: "feat-x" });
+  assert.deepEqual(rows[2].differ, [{ path: "/z/app.js", worktree: "z", mtime: 9, rel: "app.js" }], "a different version carries the shared relative path");
+  assert.deepEqual({ label: rows[3].label, hint: rows[3].hint, exact: rows[3].exact }, { label: "app.js", hint: "lib", exact: undefined });
+});
+
+test("goRows: the main checkout's copy is from \"\"; no resolver rows means no heading and today's rows", () => {
+  const rows = d.goRows([{ path: "/main/a.js", rel: "a.js", worktree: "", elsewhere: true }], [], "/w");
+  assert.strictEqual(rows[1].from, "");
+  assert.equal(rows[1].hint, "a.js \u00b7 main checkout", "section 6: a copy from the main checkout names it");
+  assert.deepEqual(d.goRows([], [{ path: "/w/a/b.go" }, { path: "/x/y.go" }], "/w"), [{ label: "b.go", hint: "a", path: "/w/a/b.go" }]);
+  assert.deepEqual(d.goRows(null, null, "/w"), []);
+  assert.deepEqual(d.goRows([{ nope: 1 }, null, { path: "" }], [], "/w"), [], "odd candidates are skipped, and with them the heading");
+});
+
+test("goStep: arrows skip the heading row", () => {
+  const rows = d.goRows([{ path: "/a/x.js", rel: "x.js" }], [{ path: "/w/y.js" }], "/w");
+  assert.equal(rows[0].heading, true);
+  assert.equal(d.goStep(rows, -1, 1), 1, "down from nothing lands on the first option");
+  assert.equal(d.goStep(rows, 1, 1), 2);
+  assert.equal(d.goStep(rows, 2, 1), 1, "wraps past the heading");
+  assert.equal(d.goStep(rows, 1, -1), 2, "up from the first option wraps to the last");
+  assert.equal(d.goStep(rows, -1, -1), 2, "up from nothing lands on the last");
+  assert.equal(d.goStep([], -1, 1), -1);
+  assert.equal(d.goStep(d.goRows([], [], "/w"), 0, 1), -1);
+});

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -647,6 +648,27 @@ func TestBoxedInTreeLinkStillResolves(t *testing.T) {
 		tg, abs, err := s.gitTarget(c.in)
 		if err != nil || abs != c.want || tg.Top != ws || tg.Root != ws {
 			t.Errorf("gitTarget(%s) = %+v, %q, %v; want top %s, abs %s", c.in, tg, abs, err, ws, c.want)
+		}
+	}
+}
+
+// The registry cap was 64 entries read in directory order: a 70th worktree was missed whatever the order. Every one
+// of 70 must be found now.
+func TestAltReadsMoreThan64Worktrees(t *testing.T) {
+	s, h, _ := hostGitServer(t)
+	repo := filepath.Join(h, "repo")
+	names := make([]string, 70)
+	for i := range names {
+		names[i] = "wt-" + strconv.Itoa(i)
+	}
+	wts := altRepo(t, repo, names...)
+	for i, wt := range wts {
+		mustWrite(t, filepath.Join(wt, "f-"+strconv.Itoa(i)+".md"))
+	}
+	for i, wt := range wts {
+		got := altGet(t, s, repo, "f-"+strconv.Itoa(i)+".md")
+		if len(got) != 1 || got[0].Worktree != names[i] || got[0].Path != filepath.Join(wt, "f-"+strconv.Itoa(i)+".md") {
+			t.Fatalf("f-%d.md: got %+v, want worktree %s", i, got, names[i])
 		}
 	}
 }

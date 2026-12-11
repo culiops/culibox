@@ -18,6 +18,22 @@ async function fsPost(path, body) {
   return { ok: res.ok, status: res.status, data };
 }
 
+// fsResolve is POST /api/fs/resolve: which files in the checkout at `base` a token the
+// terminal printed may name. Unlike fsPost it THROWS on a network error or a non-2xx
+// status: the caller (termresolve.js) tells "the server found nothing" from "the
+// server could not answer", and only the first may be cached. `signal` is an
+// AbortSignal, for the caller's timeout.
+async function fsResolve(base, tokens, detail, signal) {
+  const res = await fetch("/api/fs/resolve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ base, tokens, detail: !!detail }),
+    signal,
+  });
+  if (!res.ok) throw new Error("resolve: HTTP " + res.status);
+  return res.json();
+}
+
 // fsRead is GET /api/fs/read as the same envelope, for the same reason as
 // fsPost above: copying a file has to tell "too large" (413) from "is a
 // directory" (400) from "not found" (404), and api() keeps only a message
@@ -194,5 +210,5 @@ function relativeTo(root, path, home) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { deleteConfirmText, deleteSummary, normalizePath, fsErrText, shortPath, relativeTo, boxFileURL, keptBoxId };
+  module.exports = { fsResolve, deleteConfirmText, deleteSummary, normalizePath, fsErrText, shortPath, relativeTo, boxFileURL, keptBoxId };
 }

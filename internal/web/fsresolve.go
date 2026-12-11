@@ -89,6 +89,10 @@ type fsPolicy struct {
 	// filesystem (topLinkAliases), since an extra root is stored resolved. It decides nothing about access: linkMayLead only uses it to say a
 	// link's target text may lead in, which the full walk then judges.
 	spellings []string
+	// deniedPaths and containedPaths are the kept denied and contained roots, resolved, as text. They decide
+	// nothing on their own (identity does, above): the name resolver uses them to drop index hits it would refuse
+	// before it spends its confirm budget on them (fsmention.go, refusedByPath).
+	deniedPaths, containedPaths []string
 }
 
 // linkAlias is a symlink directly under the filesystem's top (link, e.g. /tmp) and the path its text names, read
@@ -237,6 +241,7 @@ func newFsPolicyLive(home string, roots []string, live func(root string) bool, t
 			continue
 		}
 		p.denied[k] = struct{}{}
+		p.deniedPaths = append(p.deniedPaths, rd)
 		addSelfAndAncestors(rd)
 		addGuarded(p.guarded, rd)
 		addGuarded(p.deniedOrAbove, rd)
@@ -263,6 +268,7 @@ func newFsPolicyLive(home string, roots []string, live func(root string) bool, t
 		if err != nil {
 			rc = c
 		}
+		p.containedPaths = append(p.containedPaths, filepath.Clean(rc))
 		addGuarded(p.guarded, rc)
 	}
 	for _, c := range scratch {

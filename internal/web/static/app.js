@@ -9187,7 +9187,7 @@ function kitTabRow(cell, t) {
     c.append(deskChipIcon(facts.tier.key), word);
     b.append(c);
   }
-  b.title = t.kind === "viewer" ? t.path || t.title() : t.title();
+  b.title = t.kind === "viewer" ? (typeof vpDisplayPath === "function" ? vpDisplayPath(t.path) : t.path) || t.title() : t.title();
   if (t === cell.activeTab) {
     b.setAttribute("aria-current", "true");
     const ck = document.createElement("span");
@@ -9225,7 +9225,7 @@ function openTabSwitcher(anchor, cell) {
     b.className = "mi" + (t === cell.activeTab ? " cur" : "");
     b.setAttribute("role", "menuitem");
     b.textContent = (t.kind === "terminal" ? "\u25B8 " : "") + t.title();
-    b.title = t.kind === "viewer" ? t.path || t.title() : t.title();
+    b.title = t.kind === "viewer" ? (typeof vpDisplayPath === "function" ? vpDisplayPath(t.path) : t.path) || t.title() : t.title();
     b.onclick = () => { closeSessionMenu(false); setFocusedCell(cell); cell.activate(t); };
     const x = document.createElement("button");
     x.type = "button";

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/culiops/culibox/internal/gitrepo"
 )
 
 // Fuzzy file search for the command palette. Walking $HOME on every keystroke is
@@ -37,6 +39,11 @@ const (
 	// ~/.local alone holds 100k files and the index filled up before reaching a
 	// single one of the user's repos.
 	maxPerRootPaths = 10000
+	// maxIndexBytes caps the path text one index walk holds (walkBounds.maxBytes),
+	// each path counted as given and lowercased: a box writes the names under its
+	// workspace, and long, deep ones must not make an index huge. A checkout of
+	// ordinary names holds about 2 MB at 20,000 files.
+	maxIndexBytes = 16 << 20
 
 	// Directory bounds are separate from the file bounds on purpose: sharing one
 	// budget would let the files starve the directories. The directory index
@@ -224,6 +231,7 @@ type fileIndex struct {
 	maxDirs        int
 	maxPerRootDirs int
 	maxDepth       int
+	maxBytes       int
 	budget         time.Duration
 
 	entries       []indexEntry
@@ -244,6 +252,7 @@ func newFileIndex(root string) *fileIndex {
 		maxDirs:        maxIndexDirs,
 		maxPerRootDirs: maxPerRootDirs,
 		maxDepth:       maxIndexDepth,
+		maxBytes:       maxIndexBytes,
 		budget:         indexBudget,
 	}
 }
@@ -349,7 +358,8 @@ func (ix *fileIndex) ready() bool {
 // bounds snapshots the limits for a walk. Caller holds mu, so the background
 // rebuild never reads a field another goroutine is writing.
 func (ix *fileIndex) bounds() walkBounds {
-	return walkBounds{ix.root, ix.maxPaths, ix.maxPerRoot, ix.maxDirs, ix.maxPerRootDirs, ix.maxDepth, ix.budget, ix.relPrefix, ix.noRelSkip}
+	return walkBounds{root: ix.root, maxPaths: ix.maxPaths, maxPerRoot: ix.maxPerRoot, maxDirs: ix.maxDirs, maxPerRootDirs: ix.maxPerRootDirs,
+		maxDepth: ix.maxDepth, maxBytes: ix.maxBytes, budget: ix.budget, relPrefix: ix.relPrefix, noRelSkip: ix.noRelSkip}
 }
 
 // walkBounds is every limit a walk honours, captured under the index lock so the
@@ -365,6 +375,14 @@ type walkBounds struct {
 	budget         time.Duration
 	relPrefix      string
 	noRelSkip      bool
+	// maxBytes > 0 caps the path text the file set holds (each path counted as
+	// given and lowercased): long, deep names cannot make one index huge.
+	maxBytes int
+	// skipTrees are absolute folders below root the walk never enters (nil: none).
+	skipTrees map[string]bool
+	// linkFree: root has no link anywhere on it (a name index root, judged by its path), and the walk opens it one
+	// component at a time so a link swapped in above it is refused. Otherwise only root itself must not be a link.
+	linkFree bool
 }
 
 // walkTree collects files AND directories under root in one pass, each with its
@@ -375,22 +393,25 @@ type walkBounds struct {
 // # Truncation-flag ownership map
 //
 // filesTrunc and dirsTrunc are written from SEVEN statements (eight flag
-// assignments — the deadline writes both in one statement) spread across TWO
-// lexical scopes, the emit closure and the WalkDir callback. No site can see
-// the others. Every one carries a `[trunc-writer]` tag, so
+// assignments — the deadline writes both in one statement) spread across THREE
+// lexical scopes, the emit closure, the walk's visit callback and walkTree's
+// own body after the walk. No site can see the others. Every one carries a
+// `[trunc-writer]` tag, so
 //
 //	grep -n 'trunc-writer' internal/web/fssearch.go
 //
 // settles any ownership question on one screen instead of re-deriving control
-// flow through four early returns. The sites, in source order:
+// flow through four early returns. The sites, numbered in source order but
+// for site 3, which now sits after the walk, below site 7:
 //
 //  1. emit — this top-level's per-root DIRECTORY cap is spent → dirsTrunc.
 //     A candidate reached emit and was refused.
 //  2. emit — the global directory cap (len(dirs) >= maxDirs) → dirsTrunc.
 //     Same shape: a refused candidate.
-//  3. walk — the deadline expired → filesTrunc AND dirsTrunc, together.
-//     Returns filepath.SkipAll, and is the only site that ends the whole walk,
-//     so both sets really are cut short mid-tree.
+//  3. after the walk — the deadline expired → filesTrunc AND dirsTrunc,
+//     together. walkHandles checks the clock (every 512 entries and between
+//     the chunks of a folder read) and is the only place that ends the whole
+//     walk, so both sets really are cut short mid-tree.
 //  4. walk, directory branch — this top-level's per-root FILE budget is spent
 //     → filesTrunc. Deliberately not dirsTrunc: the branch is reached for
 //     every directory under that top-level, including ones the project rules
@@ -400,8 +421,8 @@ type walkBounds struct {
 //     ONE top-level. Site 4's condition is a precondition of this one, so by
 //     the time it fires filesTrunc is already set: the prune flags both too,
 //     but only for the subtree it skips, not for the walk.
-//  6. walk, file branch — the global file cap (len(files) >= maxPaths) →
-//     filesTrunc. Recording stops; traversal continues, so the directory set
+//  6. walk, file branch — the global file cap (len(files) >= maxPaths, or
+//     the path text recorded reaching maxBytes when that is set) → filesTrunc. Recording stops; traversal continues, so the directory set
 //     is unaffected.
 //  7. walk, file branch — this top-level's per-root file cap → filesTrunc.
 //     Same: recording stops, traversal does not.
@@ -429,7 +450,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 	perRoot := make(map[string]int)
 	perRootDirs := make(map[string]int)
 	seenDirs := make(map[string]bool)
-	n := 0
+	pathBytes := 0 // the path text files holds: each rel and its lowercased copy
 
 	// emit records one directory (slash-separated, relative to root) and owns
 	// every bound applied to a candidate that REACHES it. Candidates are also
@@ -473,7 +494,9 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		dirs = append(dirs, indexEntry{rel: filepath.FromSlash(slashRel), lower: lower, baseStart: baseStartOf(lower)})
 	}
 
-	filepath.WalkDir(b.root, func(p string, d fs.DirEntry, err error) error {
+	// The walk holds every folder by a descriptor (walkHandles): a folder a box swaps for a link or a FIFO after it
+	// was listed is not entered, and its .git is read through the folder's own descriptor.
+	complete := walkHandles(b.root, b.linkFree, deadline, func(p string, d fs.DirEntry, h *walkHandle, err error) error {
 		if err != nil {
 			// An unreadable directory must not abort the whole walk.
 			if d != nil && d.IsDir() {
@@ -483,11 +506,6 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		}
 		if p == b.root {
 			return nil
-		}
-		// Check the clock every so often rather than on every entry.
-		if n++; n%512 == 0 && time.Now().After(deadline) {
-			filesTrunc, dirsTrunc = true, true // [trunc-writer] site 3 — deadline
-			return filepath.SkipAll
 		}
 		rel, relErr := filepath.Rel(b.root, p)
 		if relErr != nil {
@@ -506,7 +524,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		// insertion, not three constraints.
 		//
 		// Emitting the PARENT rather than deciding a directory's project-ness
-		// when the directory itself is visited is forced by WalkDir's order,
+		// when the directory itself is visited is forced by the walk's order (filepath.WalkDir's),
 		// which fully descends a subtree before reaching a later sibling:
 		// repo → repo/aaa → repo/aaa/deep → repo/go.mod → repo/zzz. Deciding at
 		// visit time is impossible; deferring the decision to the end of the
@@ -522,7 +540,27 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		}
 
 		if d.IsDir() {
-			if skipDirs[d.Name()] || (!b.noRelSkip && skipRelPaths[path.Join(b.relPrefix, slash)]) || len(parts) >= b.maxDepth {
+			// skipTrees: folders the caller may not see (a name index skips the denied
+			// and boxed trees below its root), never listed, so their files cannot
+			// fill a cap or set a truncation flag.
+			if skipDirs[d.Name()] || (!b.noRelSkip && skipRelPaths[path.Join(b.relPrefix, slash)]) || len(parts) >= b.maxDepth || b.skipTrees[p] {
+				return fs.SkipDir
+			}
+			// A linked worktree below the walk root is a second copy of its
+			// repository's files, and could fill a budget before the real ones
+			// are reached. The walk root never gets here (it returns above), so a
+			// walk rooted at a worktree still covers it. The .git text is only
+			// string-matched, never followed. A nested clone (.git is a folder)
+			// and a submodule (gitdir under modules/) are walked as before.
+			//
+			// Only its FILES are left out. Descending would have shown the walk
+			// the worktree's .git marker, which names the worktree a project
+			// (rule 2), so the folder is recorded here exactly as that marker
+			// would have: through emit, so skipDirRecord ("worktrees",
+			// ".worktrees", ...), the depth and the caps apply as before, and
+			// the directory index is unchanged by this rule.
+			if dir, err := h.open(); err == nil && gitrepo.LinkedWorktreePointerIn(dir) {
+				emit(slash)
 				return fs.SkipDir
 			}
 			// A CONJUNCTION, not the old single test: skip the subtree only once
@@ -560,7 +598,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 			}
 			// Rule 1: a direct, NON-HIDDEN child of $HOME is offered without
 			// needing a marker — the non-hidden depth-1 children listWorkspaces
-			// offers, minus symlinks, which WalkDir does not follow (a symlinked
+			// offers, minus symlinks, which the walk does not follow (a symlinked
 			// ~/foo -> /elsewhere has d.IsDir() false and lands in the file
 			// branch below, while listWorkspaces resolves and offers it) — plus
 			// .config by name, which is hidden but is where a user's own
@@ -576,11 +614,11 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 			return nil
 		}
 		// Symlinks are indexed so the containment check at result time is real;
-		// WalkDir itself never follows them, so the walk cannot escape root.
+		// the walk itself never follows them, so it cannot escape root.
 		if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
-		if len(files) >= b.maxPaths {
+		if len(files) >= b.maxPaths || (b.maxBytes > 0 && pathBytes >= b.maxBytes) {
 			// A full file index stops RECORDING FILES; it does not end the walk.
 			// This branch used to return filepath.SkipAll, which ends the WalkDir
 			// call outright and took the DIRECTORY walk down with it — so it also
@@ -601,10 +639,10 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 			// which is precisely how the sentence that used to sit here went
 			// stale.
 			//
-			// The test is self-latching: files never shrinks, so once it reaches
-			// maxPaths this branch returns for every later file. A separate
-			// "filesFull" flag would be a second source of truth for the same
-			// fact.
+			// The test is self-latching: files and pathBytes never shrink, so once
+			// either reaches its cap this branch returns for every later file. A
+			// separate "filesFull" flag would be a second source of truth for the
+			// same fact. The byte cap may be passed by the one path that crosses it.
 			filesTrunc = true // [trunc-writer] site 6 — global file cap
 			return nil
 		}
@@ -615,8 +653,13 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		perRoot[top]++
 		lower := strings.ToLower(slash)
 		files = append(files, indexEntry{rel: rel, lower: lower, baseStart: baseStartOf(lower)})
+		pathBytes += len(rel) + len(lower)
 		return nil
 	})
+	// walkHandles checks the clock every 512 entries and between the chunks of a folder read.
+	if !complete {
+		filesTrunc, dirsTrunc = true, true // [trunc-writer] site 3 — deadline
+	}
 	return
 }
 
@@ -1003,29 +1046,50 @@ func resolvePrefer(pol fsPolicy, raw string) (abs, rel, root string, ok bool) {
 		return "", "", "", false
 	}
 	rel, err = filepath.Rel(root, resolved)
-	if err != nil || strings.HasPrefix(rel, "..") || (rel == "." && root == pol.roots[0]) {
+	if err != nil || strings.HasPrefix(rel, "..") {
 		return "", "", "", false
 	}
-	// A prefer root that is itself a machine-generated/credential directory
-	// (skipDirs) or sits under a skipped home-relative path (skipRelPaths) is
-	// ignored the same way an unusable value is: the walk would refuse to
-	// index it anyway (it IS the excluded subtree, not merely a path that
-	// crosses one), so preferring it would silently search nothing.
+	if walkRootRefused(rel, root == pol.roots[0]) {
+		return "", "", "", false
+	}
+	return resolved, rel, root, true
+}
+
+// walkRootRefused reports whether a folder may not be the root of a walk: rel
+// is its path under the served root holding it, underHome says that root is
+// $HOME. $HOME itself (everything is under it), a path with a machine-generated
+// or credential directory in it (skipDirs), and a skipRelPaths entry or
+// anything below one are refused: the walk would refuse to index such a folder
+// anyway (it IS the excluded subtree, not merely a path that crosses one), and
+// walkTree applies none of these checks to its own root. Shared by resolvePrefer
+// and the name index so the two cannot drift.
+func walkRootRefused(rel string, underHome bool) bool {
+	if rel == "." && underHome {
+		return true
+	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	for _, p := range parts {
 		if skipDirs[p] {
-			return "", "", "", false
+			return true
 		}
 	}
 	// skipRelPaths are $HOME-relative, so they only apply under home.
-	if root == pol.roots[0] {
+	if underHome {
 		for i := range parts {
 			if skipRelPaths[strings.Join(parts[:i+1], "/")] {
-				return "", "", "", false
+				return true
 			}
 		}
 	}
-	return resolved, rel, root, true
+	return false
+}
+
+// isCheckoutTop reports whether root holds a .git entry (a folder, or the file
+// of a linked worktree): it is the top of one checkout. A Lstat, so a link
+// named .git is only noticed, never followed.
+func isCheckoutTop(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, ".git"))
+	return err == nil
 }
 
 // preferIndex returns the index rooted at root (created on first use) and marks
@@ -1048,6 +1112,13 @@ func (s *Server) preferIndexIn(root, relPrefix string, noRelSkip bool) *fileInde
 		ix.relPrefix = relPrefix
 		ix.noRelSkip = noRelSkip
 		ix.budget = preferIndexBudget
+		// A checkout's own folder is one project: the per-top-level cap exists so
+		// that one big subtree cannot crowd out the repos after it in a home
+		// walk, and here it would hide a deep file of the very project asked
+		// about. Any other prefer root keeps the cap.
+		if isCheckoutTop(root) {
+			ix.maxPerRoot = maxIndexPaths
+		}
 		s.prefIdx[root] = ix
 	}
 	for i, r := range s.prefOrder {

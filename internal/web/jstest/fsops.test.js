@@ -151,3 +151,30 @@ test("boxFileURL addresses a session's box file route, encoding both parts", () 
     boxFileURL("s1", "/tmp/playwright-mcp/a.png", true),
     "/api/sessions/s1/boxfile?path=%2Ftmp%2Fplaywright-mcp%2Fa.png&download=1");
 });
+
+test("fsResolve posts the base, tokens and detail flag and returns the parsed answer", async () => {
+  const { fsResolve } = require("../static/fsops.js");
+  const sent = [];
+  global.fetch = async (url, opts) => { sent.push([url, opts]); return { ok: true, status: 200, json: async () => ({ results: [], truncated: false }) }; };
+  try {
+    const sig = {};
+    assert.deepStrictEqual(await fsResolve("/w", ["a.md"], true, sig), { results: [], truncated: false });
+    assert.strictEqual(sent[0][0], "/api/fs/resolve");
+    assert.strictEqual(sent[0][1].method, "POST");
+    assert.strictEqual(sent[0][1].headers["Content-Type"], "application/json");
+    assert.deepStrictEqual(JSON.parse(sent[0][1].body), { base: "/w", tokens: ["a.md"], detail: true });
+    assert.strictEqual(sent[0][1].signal, sig);
+    await fsResolve("/w", ["a.md"]);
+    assert.strictEqual(JSON.parse(sent[1][1].body).detail, false);
+  } finally { delete global.fetch; }
+});
+
+test("fsResolve throws on a non-2xx status and on a network error", async () => {
+  const { fsResolve } = require("../static/fsops.js");
+  global.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
+  try {
+    await assert.rejects(fsResolve("/w", ["a.md"]), /503/);
+    global.fetch = async () => { throw new TypeError("network"); };
+    await assert.rejects(fsResolve("/w", ["a.md"]), /network/);
+  } finally { delete global.fetch; }
+});

@@ -762,3 +762,34 @@ test("dockTabItems: the review tab is an item named All changes with no letter, 
   assert.deepStrictEqual(asked, ["/w/a.go"], "git was asked about the file only");
   assert.ok(!items[0].review);
 });
+
+// --- the tab that lists several files for a name (viewerpath.js vpPickPath) ---------------------------------------------
+const VP = require("../static/viewerpath.js");
+
+test("a pick tab's key is never a file's key: an open file at base/token neither swallows the list nor shows it", () => {
+  const file = "/w/x.go"; // base/token, a real file the resolver may also have found
+  const pick = VP.vpPickPath("/w", "x.go");
+  assert.notStrictEqual(D.dockTabKey(pick), D.dockTabKey(file));
+  // the file is open: opening the list makes a tab of its own instead of activating the file's
+  let st = open(EMPTY, file, false);
+  st = open(st, pick, true);
+  assert.deepEqual(keys(st), [D.dockTabKey(file), D.dockTabKey(pick)]);
+  assert.strictEqual(st.active, D.dockTabKey(pick));
+  // the list is open: a click on that file in the tree opens the file, not the list
+  let st2 = open(EMPTY, pick, true);
+  st2 = open(st2, file, false);
+  assert.strictEqual(st2.active, D.dockTabKey(file));
+  assert.ok(st2.tabs.every((t) => t.path === file || t.path === pick) && st2.tabs.some((t) => t.path === file), "the file has a tab of its own");
+});
+
+test("a pick tab is never stored and a stored one is dropped", () => {
+  const pick = VP.vpPickPath("/w", "x.go");
+  let st = open(EMPTY, "/w/a.go", false);
+  st = open(st, pick, false);
+  const map = new Map([["s1", st]]);
+  const back = D.parseDock(D.serializeDock(map, true), ["s1"]);
+  assert.deepEqual(back.map.get("s1").tabs.map((t) => t.path), ["/w/a.go"], "serialize leaves the list out");
+  assert.strictEqual(back.map.get("s1").active, D.dockTabKey("/w/a.go"));
+  const stored = JSON.stringify({ v: 1, open: true, sessions: { s1: { tabs: [{ path: pick, scroll: 0 }], active: D.dockTabKey(pick) } } });
+  assert.strictEqual(D.parseDock(stored, ["s1"]).map.size, 0, "a session left with only a list has nothing to restore");
+});

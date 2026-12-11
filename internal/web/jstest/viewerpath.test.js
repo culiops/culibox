@@ -174,3 +174,42 @@ test("agoText: coarse relative time", () => {
   assert.equal(agoText(2000, 1000), "just now"); // clock skew
   assert.equal(agoText(0, 1000), "");              // unknown mtime
 });
+
+const VP = require("../static/viewerpath.js");
+test("vpPickPath: a path no file has, ending in the token", () => {
+  const p = VP.vpPickPath("/w/", "./docs/x.md");
+  assert.strictEqual(p, "pick:/w/docs/x.md");
+  assert.ok(VP.vpIsPickPath(p));
+  assert.ok(!VP.vpIsPickPath("/w/docs/x.md") && !VP.vpIsPickPath("") && !VP.vpIsPickPath(7) && !VP.vpIsPickPath(undefined));
+  assert.strictEqual(p.split("/").pop(), "x.md", "the tab reads as the token's last name");
+  assert.strictEqual(p.charAt(0) === "/", false, "never absolute: no tree, palette or opener makes such a path");
+});
+
+test("layout.js and docktabs.js recognise exactly the pick paths vpPickPath makes", () => {
+  const src = (f) => require("fs").readFileSync(require("path").join(__dirname, "../static", f), "utf8");
+  const vm = require("vm");
+  for (const [f, fn] of [["layout.js", "isPickPath"], ["docktabs.js", "dockIsPickPath"]]) {
+    const ctx = {}; // loaded on its own: no vpIsPickPath, no require
+    vm.runInNewContext(src(f) + "\nthis.f = " + fn + ";", ctx);
+    for (const p of [VP.vpPickPath("/w", "x.go"), VP.vpPickPath("/", "a/b"), "/w/x.go", "", "pick", undefined, 5]) assert.strictEqual(ctx.f(p), VP.vpIsPickPath(p), f + " on " + String(p));
+  }
+});
+
+test("a pick tab's tooltip shows the name's path, not its internal key, in the dock strip and both chip strips", () => {
+  const key = VP.vpPickPath("/home/u/w", "docs/x.md");
+  assert.strictEqual(VP.vpDisplayPath(key), "/home/u/w/docs/x.md");
+  assert.strictEqual(VP.vpDisplayPath("/w/x.go"), "/w/x.go", "a file's path is shown as it is");
+  // dock tab strip: loaded alone
+  const D = require("../static/docktabs.js");
+  assert.strictEqual(D.dockTabLabel(key).title, "/home/u/w/docs/x.md");
+  assert.strictEqual(D.dockTabLabel(key).name, "x.md");
+  assert.strictEqual(D.dockTabLabel("/w/x.go").title, "/w/x.go");
+  // the phone's chips: loaded alone
+  const { chipModel } = require("../static/chipmodel.js");
+  const chips = chipModel([{ kind: "viewer", path: key, name: "x.md" }, { kind: "viewer", path: "/w/x.go", name: "x.go" }], null);
+  assert.deepStrictEqual(chips.map((c) => c.title), ["/home/u/w/docs/x.md", "/w/x.go"]);
+  // the pane tab strip and the chip strip of app.js: the title goes through the helper (the page has it; a vm without it falls back)
+  const src = require("fs").readFileSync(require("path").join(__dirname, "../static/app.js"), "utf8");
+  assert.strictEqual((src.match(/vpDisplayPath\(t\.path\)/g) || []).length, 2);
+  assert.ok(!/b\.title = t\.kind === "viewer" \? t\.path \|\|/.test(src), "no tab title still shows the raw path");
+});

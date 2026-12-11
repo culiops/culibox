@@ -1096,7 +1096,7 @@ function linkTab(name, sessions) {
     append() {}, insertBefore() {}, remove() {}, closest: () => null, querySelector: () => null,
     addEventListener() {}, removeEventListener() {},
   });
-  const seen = { opts: null, provider: null, gate: [], opened: [] };
+  const seen = { opts: null, provider: null, providers: [], gate: [], opened: [] };
   const textarea = {};
   global.IS_MAC = false;
   global.window = { innerWidth: 1200, open: (...a) => seen.opened.push(a) };
@@ -1107,7 +1107,7 @@ function linkTab(name, sessions) {
   global.Terminal = class {
     constructor(opts) { seen.opts = opts; this.modes = { mouseTrackingMode: "any" }; this.parser = { registerOscHandler() {} }; this.textarea = textarea; this.rows = 24; this.cols = 80; }
     loadAddon() {} open() {} onData() {} attachCustomKeyEventHandler() {}
-    registerLinkProvider(p) { seen.provider = p; }
+    registerLinkProvider(p) { seen.providers.push(p); seen.provider = seen.providers[0]; }
     reset() {} dispose() {} focus() {} write() {}
   };
   global.FitAddon = { FitAddon: class { fit() {} } };
@@ -1144,16 +1144,235 @@ test("an OSC 8 link goes to the same gate, and a rename shows in where", () => {
   } finally { r.cleanup(); }
 });
 
-test("a path click in the terminal never reaches the link gate", () => {
+// Path entries as links.js now returns them: shape and resolve ride on every one.
+const rng = (a, b) => ({ start: { x: a, y: 1 }, end: { x: b, y: 1 } });
+const pathLink = (text, shape, resolve, extra) => ({ text, kind: "path", shape, resolve, ...(extra || {}) });
+const hit = (p) => [{ path: "/w/" + p, rel: p, worktree: "", mtime: 1, match: "exact", same: 0 }];
+// answerFor builds a fake fetchFn: tokens in `hits` resolve, everything else is a miss.
+function resolverFor(calls, hits) {
+  const { TermResolver } = require("../static/termresolve.js");
+  global.TermResolver = TermResolver;
+  return new TermResolver({
+    fetchFn: async (base, tokens) => {
+      calls.push({ base, tokens: [...tokens] });
+      return { results: tokens.map((token) => ({ token, candidates: hits[token] ? hit(token) : [], more: false, elsewhere: false })), truncated: false };
+    },
+  });
+}
+// links: what xterm shows for a row once every provider has answered, in position order
+// (the sort is stable, so equal positions keep provider order).
+const links = async (r, y) => {
+  const all = await Promise.all(r.seen.providers.map((p) => new Promise((res) => p.provideLinks(y || 1, res))));
+  const flat = all.flat().filter(Boolean);
+  flat.sort((a, b) => a.range.start.x - b.range.start.x);
+  return flat.length ? flat : undefined;
+};
+// withLinks stubs linksForRow; an entry with no range gets its own, left to right.
+const withLinks = (r, list) => { global.linksForRow = () => list.map((l, i) => (l.range ? l : { ...l, range: rng(i * 10 + 1, i * 10 + 9) })); };
+const clean = (r) => { r.cleanup(); delete global.TermResolver; };
+
+test("a path click in the terminal never reaches the link gate", async () => {
   const r = linkTab("x");
   try {
-    global.linksForRow = () => [{ range: { start: { x: 1, y: 1 }, end: { x: 9, y: 1 } }, text: "src/a.go", kind: "path", line: 1, col: 1 }];
-    r.tab.openClickedPath = () => {};
-    let links;
-    r.seen.provider.provideLinks(1, (l) => { links = l; });
-    links[0].activate();
+    const calls = [];
+    r.tab.cwd = "/w";
+    r.tab.resolver = resolverFor(calls, { "src/a.go": 1, "a.go": 1, "docker/Dockerfile": 1 });
+    withLinks(r, [
+      pathLink("src/a.go", "a", true, { line: 1, col: 1 }),
+      pathLink("a.go", "b", true),
+      pathLink("docker/Dockerfile", "c", true),
+      pathLink("/abs/x.go", "a", false),
+    ]);
+    const opened = [];
+    const resolved = [];
+    r.tab.openClickedPath = (t, o) => opened.push([t, o]);
+    r.tab.openResolved = (l) => resolved.push(l);
+    const ls = await links(r);
+    assert.strictEqual(ls.length, 4);
+    ls.forEach((l) => l.activate());
     assert.deepStrictEqual(r.seen.gate, []);
-  } finally { r.cleanup(); }
+    // A name the server found opens through its answer (openResolved); an absolute token as it always did.
+    assert.deepStrictEqual(resolved.map((l) => l.token), ["src/a.go", "a.go", "docker/Dockerfile"]);
+    assert.deepStrictEqual([resolved[0].line, resolved[0].col], [1, 1], "the link keeps the token's line");
+    assert.strictEqual(resolved[0].result.candidates[0].path, "/w/src/a.go");
+    assert.deepStrictEqual(opened, [["/abs/x.go", { line: undefined, col: undefined }]]);
+  } finally { clean(r); }
+});
+
+test("relative tokens link only after the resolver answers", async () => {
+  const r = linkTab("x");
+  try {
+    r.tab.cwd = "/w";
+    const calls = [];
+    let release;
+    const gate = new Promise((res) => { release = res; });
+    const { TermResolver } = require("../static/termresolve.js");
+    global.TermResolver = TermResolver;
+    r.tab.resolver = new TermResolver({
+      fetchFn: async (base, tokens) => {
+        calls.push({ base, tokens });
+        await gate;
+        return { results: tokens.map((token) => ({ token, candidates: hit(token), more: false, elsewhere: false })), truncated: false };
+      },
+    });
+    withLinks(r, [pathLink("a.md", "b", true, { line: 7 }), pathLink("src/a.go", "a", true)]);
+    let first = "pending";
+    let got = "pending";
+    r.seen.providers[0].provideLinks(1, (l) => { first = l; });
+    r.seen.providers[1].provideLinks(1, (l) => { got = l; });
+    assert.strictEqual(first, undefined, "the first provider answers at once, with nothing to show");
+    assert.strictEqual(got, "pending", "the second returns nothing before the answer");
+    release();
+    await new Promise((res) => setImmediate(res));
+    assert.strictEqual(got.length, 2);
+    assert.deepStrictEqual(calls, [{ base: "/w", tokens: ["a.md", "src/a.go"] }]);
+    assert.strictEqual(got[0].token, "a.md");
+    assert.strictEqual(got[0].result.candidates.length, 1);
+    assert.strictEqual(got[0].text, "a.md");
+    assert.deepStrictEqual(got[0].range, rng(1, 9));
+  } finally { clean(r); }
+});
+
+test("an unresolved bare name is not linked", async () => {
+  const r = linkTab("x");
+  try {
+    r.tab.cwd = "/w";
+    r.tab.resolver = resolverFor([], { "real.md": 1 });
+    withLinks(r, [pathLink("e.g.md", "b", true), pathLink("v1.2.x", "b", true), pathLink("a/b", "c", true), pathLink("src/gone.go", "a", true)]);
+    assert.strictEqual(await links(r), undefined);
+    withLinks(r, [pathLink("e.g.md", "b", true), pathLink("real.md", "b", true)]);
+    assert.deepStrictEqual((await links(r)).map((l) => l.text), ["real.md"]);
+  } finally { clean(r); }
+});
+
+test("absolute, ~/ and ../ tokens link at once without a request", async () => {
+  const r = linkTab("x");
+  try {
+    r.tab.cwd = "/w";
+    const calls = [];
+    r.tab.resolver = resolverFor(calls, {});
+    withLinks(r, [pathLink("/etc/x.md", "a", false), pathLink("~/n.md", "a", false), pathLink("../tmp/a.png", "a", false)]);
+    let got;
+    r.seen.provider.provideLinks(1, (l) => { got = l; });
+    assert.strictEqual(got.length, 3, "the callback ran before provideLinks returned");
+    assert.deepStrictEqual(calls, []);
+    await links(r);
+    assert.deepStrictEqual(calls, [], "the second provider asks about nothing either");
+  } finally { clean(r); }
+});
+
+test("resolver failure keeps shape (a) and drops (b) and (c)", async () => {
+  const r = linkTab("x");
+  try {
+    r.tab.cwd = "/w";
+    const { TermResolver } = require("../static/termresolve.js");
+    global.TermResolver = TermResolver;
+    r.tab.resolver = new TermResolver({ fetchFn: async () => { throw new Error("HTTP 503"); } });
+    withLinks(r, [pathLink("src/a.go", "a", true), pathLink("a.md", "b", true), pathLink("docker/Dockerfile", "c", true), pathLink("/abs/x.go", "a", false)]);
+    const ls = await links(r);
+    assert.deepStrictEqual(ls.map((l) => l.text), ["src/a.go", "/abs/x.go"]);
+    assert.strictEqual(ls[0].result, undefined, "an unresolved fallback link carries no result");
+    let toasted = false;
+    global.showToast = () => { toasted = true; };
+    await links(r);
+    assert.strictEqual(toasted, false, "no toast");
+    delete global.showToast;
+  } finally { clean(r); }
+});
+
+test("no base: relative tokens are not linked, absolute ones are", async () => {
+  const r = linkTab("x");
+  try {
+    const calls = [];
+    r.tab.resolver = resolverFor(calls, { "a.md": 1 });
+    withLinks(r, [pathLink("a.md", "b", true), pathLink("src/a.go", "a", true), pathLink("/abs/x.go", "a", false)]);
+    assert.deepStrictEqual((await links(r)).map((l) => l.text), ["/abs/x.go"]);
+    r.tab.cwd = "relative/dir";
+    assert.deepStrictEqual((await links(r)).map((l) => l.text), ["/abs/x.go"], "a relative cwd is no base");
+    assert.deepStrictEqual(calls, []);
+  } finally { clean(r); }
+});
+
+test("linkBase prefers the agent's worktree and asks the resolver with it", async () => {
+  const r = linkTab("x");
+  try {
+    const calls = [];
+    r.tab.resolver = resolverFor(calls, { "a.md": 1 });
+    r.tab.cwd = "/w";
+    assert.strictEqual(r.tab.linkBase(), "/w");
+    r.tab.agentCwd = "/w/.claude/worktrees/t";
+    assert.strictEqual(r.tab.linkBase(), "/w/.claude/worktrees/t");
+    withLinks(r, [pathLink("a.md", "b", true)]);
+    await links(r);
+    assert.strictEqual(calls[0].base, "/w/.claude/worktrees/t");
+    r.tab.agentCwd = "";
+    r.tab.cwd = "";
+    assert.strictEqual(r.tab.linkBase(), "");
+  } finally { clean(r); }
+});
+
+test("a URL on the same line links at once, before the resolver answers", async () => {
+  const r = linkTab("my session");
+  try {
+    r.tab.cwd = "/w";
+    let release;
+    const hold = new Promise((res) => { release = res; });
+    const { TermResolver } = require("../static/termresolve.js");
+    global.TermResolver = TermResolver;
+    r.tab.resolver = new TermResolver({
+      fetchFn: async (base, tokens) => { await hold; return { results: tokens.map((token) => ({ token, candidates: [], more: false, elsewhere: false })), truncated: false }; },
+    });
+    const url = { range: rng(30, 50), text: "https://example.com/a", kind: "url" };
+    withLinks(r, [pathLink("e.g.md", "b", true), pathLink("/etc/x.md", "a", false), url]);
+    let got;
+    let late = "pending";
+    r.seen.providers[0].provideLinks(1, (l) => { got = l; });
+    r.seen.providers[1].provideLinks(1, (l) => { late = l; });
+    assert.deepStrictEqual(got.map((l) => l.text), ["/etc/x.md", "https://example.com/a"], "returned before the resolver answered");
+    assert.strictEqual(late, "pending");
+    got[1].activate();
+    assert.deepStrictEqual(r.seen.gate, [["https://example.com/a", { source: "terminal", where: "my session" }]]);
+    release();
+    await new Promise((res) => setImmediate(res));
+    assert.strictEqual(late, undefined, "the unresolved name is not linked");
+  } finally { clean(r); }
+});
+
+test("a resolver that rejects still fires the callback, with shape (a) as it was", async () => {
+  const r = linkTab("x");
+  try {
+    r.tab.cwd = "/w";
+    r.tab.resolver = { lookup: () => Promise.reject(new Error("boom")) };
+    global.TermResolver = { sendable: () => true };
+    withLinks(r, [pathLink("src/a.go", "a", true), pathLink("a.md", "b", true)]);
+    assert.deepStrictEqual((await links(r)).map((l) => l.text), ["src/a.go"]);
+  } finally { clean(r); }
+});
+
+test("a shape (a) token over 512 bytes is never sent and links as it did; a shape (b) one is dropped", async () => {
+  const r = linkTab("x");
+  try {
+    r.tab.cwd = "/w";
+    const calls = [];
+    r.tab.resolver = resolverFor(calls, { "a.md": 1 });
+    const longA = "d/".repeat(300) + "x.go";
+    withLinks(r, [pathLink(longA, "a", true), pathLink("b".repeat(600) + ".md", "b", true), pathLink("a.md", "b", true)]);
+    const ls = await links(r);
+    assert.deepStrictEqual(ls.map((l) => l.text), [longA, "a.md"]);
+    assert.deepStrictEqual(calls.map((c) => c.tokens), [["a.md"]]);
+  } finally { clean(r); }
+});
+
+test("the same token twice on a line is asked once and both occurrences link", async () => {
+  const r = linkTab("x");
+  try {
+    r.tab.cwd = "/w";
+    const calls = [];
+    r.tab.resolver = resolverFor(calls, { "a.md": 1 });
+    withLinks(r, [pathLink("a.md", "b", true, { range: rng(1, 4) }), pathLink("a.md", "b", true, { range: rng(10, 13) })]);
+    assert.strictEqual((await links(r)).length, 2);
+    assert.deepStrictEqual(calls.map((c) => c.tokens), [["a.md"]]);
+  } finally { clean(r); }
 });
 
 test("without the link gate loaded a terminal link opens nothing and throws nothing: it fails closed", async () => {
@@ -1241,4 +1460,122 @@ test("a 100 KiB paste typed into the terminal, sendText and sendKey all go out i
       assert.strictEqual(joinBytes(r.sent), want, name);
     } finally { r.restore(); }
   }
+});
+
+// --- the click on a resolved name (Task 9) -------------------------------------------------------------------------
+// openResolved opens what the server found: one candidate directly, several as the list in the viewer, none (gone since the
+// hover) through today's openClickedPath. Before it opens it asks again in detail mode, which merges identical copies elsewhere
+// and says whether another checkout holds a different version; a failed detail request falls back to the hover's answer.
+const c0 = (rel, over) => Object.assign({ path: "/w/" + rel, rel, worktree: "", mtime: 10, match: "exact", same: 0 }, over);
+function clickTab(detail) {
+  const tab = Object.create(TerminalTab.prototype);
+  tab.cwd = "/w";
+  tab.agentCwd = "";
+  const log = [];
+  tab.resolver = { detail: async (base, token) => { log.push(["detail", base, token]); return typeof detail === "function" ? detail(token) : detail; } };
+  tab.openClickedPath = (t, o) => log.push(["clicked", t, o]);
+  global.openFile = (p, o) => log.push(["openFile", p, o]);
+  return { tab, log, done: () => { delete global.openFile; } };
+}
+const linkOf = (token, result, line, col) => ({ text: token, token, result, line, col });
+
+test("one candidate opens it directly", async () => {
+  const differ = [{ path: "/w/.claude/worktrees/a/docs/x.md", worktree: "a", mtime: 20 }];
+  const r = clickTab({ token: "docs/x.md", candidates: [c0("docs/x.md", { differ })], more: false, elsewhere: false });
+  try {
+    await r.tab.openResolved(linkOf("docs/x.md", { token: "docs/x.md", candidates: [c0("docs/x.md")], more: false, elsewhere: false }, 12, 3));
+    assert.deepStrictEqual(r.log, [
+      ["detail", "/w", "docs/x.md"], // asked at the click: only detail mode says whether another checkout differs
+      ["openFile", "/w/docs/x.md", { line: 12, col: 3, differ: [{ ...differ[0], rel: "docs/x.md" }] }],
+    ]);
+  } finally { r.done(); }
+  const plain = clickTab({ token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false });
+  try {
+    await plain.tab.openResolved(linkOf("a.md", { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }));
+    assert.deepStrictEqual(plain.log[1], ["openFile", "/w/a.md", { line: undefined, col: undefined }], "no different version: no differ, no from");
+  } finally { plain.done(); }
+});
+
+test("several in the checkout open the picker with the token's line", async () => {
+  const two = [c0("a/index.html"), c0("b/index.html", { mtime: 5 })];
+  const r = clickTab({ token: "index.html", candidates: two, more: true, elsewhere: false });
+  r.tab.agentCwd = "/w/.claude/worktrees/t"; // the base follows the agent
+  try {
+    await r.tab.openResolved(linkOf("index.html", { token: "index.html", candidates: two, more: true, elsewhere: false }, 7, 2));
+    assert.deepStrictEqual(r.log, [
+      ["detail", "/w/.claude/worktrees/t", "index.html"],
+      ["openFile", "pick:/w/.claude/worktrees/t/index.html", { line: 7, col: 2, pick: { token: "index.html", items: two, more: true, elsewhere: false } }],
+    ]);
+  } finally { r.done(); }
+});
+
+test("elsewhere asks detail before opening", async () => {
+  // The hover saw two copies in other checkouts; detail mode finds them identical and merges them into one.
+  const hover = { token: "x.md", candidates: [c0("x.md", { path: "/w/.claude/worktrees/a/x.md", worktree: "a" }), c0("x.md", { path: "/w/.claude/worktrees/b/x.md", worktree: "b" })], more: false, elsewhere: true };
+  const merged = { token: "x.md", candidates: [c0("x.md", { path: "/w/.claude/worktrees/a/x.md", worktree: "a", same: 1 })], more: false, elsewhere: true };
+  const r = clickTab(merged);
+  try {
+    await r.tab.openResolved(linkOf("x.md", hover, 4));
+    assert.deepStrictEqual(r.log, [
+      ["detail", "/w", "x.md"],
+      ["openFile", "/w/.claude/worktrees/a/x.md", { line: 4, col: undefined, from: "a" }],
+    ], "one version left: it opens, saying where it came from");
+  } finally { r.done(); }
+  const main = clickTab({ token: "x.md", candidates: [c0("x.md")], more: false, elsewhere: true });
+  try {
+    await main.tab.openResolved(linkOf("x.md", hover));
+    assert.deepStrictEqual(main.log[1], ["openFile", "/w/x.md", { line: undefined, col: undefined, from: "" }], "the main checkout is from \"\"");
+  } finally { main.done(); }
+});
+
+test("detail failure falls back to the hover answer", async () => {
+  const two = [c0("a/x.go"), c0("b/x.go")];
+  const r = clickTab(null);
+  try {
+    await r.tab.openResolved(linkOf("x.go", { token: "x.go", candidates: two, more: false, elsewhere: false }, 9));
+    assert.deepStrictEqual(r.log, [
+      ["detail", "/w", "x.go"],
+      ["openFile", "pick:/w/x.go", { line: 9, col: undefined, pick: { token: "x.go", items: two, more: false, elsewhere: false } }],
+    ]);
+  } finally { r.done(); }
+  const rejects = clickTab(() => { throw new Error("boom"); });
+  try {
+    await rejects.tab.openResolved(linkOf("a.md", { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }));
+    assert.deepStrictEqual(rejects.log[1], ["openFile", "/w/a.md", { line: undefined, col: undefined }], "a detail that throws is a failure too");
+  } finally { rejects.done(); }
+});
+
+test("a name with no file at all falls back to today's not-found path", async () => {
+  const r = clickTab({ token: "gone.md", candidates: [], more: false, elsewhere: false });
+  try {
+    await r.tab.openResolved(linkOf("gone.md", { token: "gone.md", candidates: [], more: false, elsewhere: false }, 5, 1));
+    assert.deepStrictEqual(r.log, [["detail", "/w", "gone.md"], ["clicked", "gone.md", { line: 5, col: 1 }]]);
+  } finally { r.done(); }
+  // The hover found a file and the detail request came back empty (cut short, or the file went): the hover's hit opens, it is
+  // not replaced by nothing. The viewer says if the file is gone.
+  const cut = clickTab({ token: "gone.md", candidates: [], more: false, elsewhere: false });
+  try {
+    await cut.tab.openResolved(linkOf("gone.md", { token: "gone.md", candidates: [c0("gone.md", { path: "/w/.claude/worktrees/a/gone.md", worktree: "a" })], more: false, elsewhere: true }, 5, 1));
+    assert.deepStrictEqual(cut.log, [["detail", "/w", "gone.md"], ["openFile", "/w/.claude/worktrees/a/gone.md", { line: 5, col: 1, from: "a" }]]);
+  } finally { cut.done(); }
+  // The base went away since the hover (no session cwd): nothing to ask, today's path.
+  const nb = clickTab({ token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false });
+  nb.tab.cwd = "";
+  try {
+    await nb.tab.openResolved(linkOf("a.md", { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }));
+    assert.deepStrictEqual(nb.log, [["clicked", "a.md", { line: undefined, col: undefined }]]);
+  } finally { nb.done(); }
+});
+
+test("a tab closed while detail was asked opens nothing", async () => {
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const r = clickTab(async () => { await gate; return { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }; });
+  try {
+    const p = r.tab.openResolved(linkOf("a.md", { token: "a.md", candidates: [c0("a.md")], more: false, elsewhere: false }));
+    r.tab.closed = true; // dispose() ran
+    release();
+    await p;
+    assert.deepStrictEqual(r.log, [["detail", "/w", "a.md"]]);
+  } finally { r.done(); }
 });

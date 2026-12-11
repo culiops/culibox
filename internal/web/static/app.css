@@ -2222,12 +2222,14 @@
     .viewer-altnote[hidden] { display: none; }
     .viewer-altnote code { font-weight: 600; }
     .viewer-alts { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+    /* "Show them": the list under the note's sentence, bounded so twenty versions scroll instead of pushing the file away. */
+    .viewer-alts-scroll { max-height: 40vh; overflow: auto; margin-top: 4px; border-top: 1px solid var(--border); }
     .viewer-alts-title { color: var(--fg); font-size: 14px; font-weight: 600; }
     .viewer-alts-sub { overflow-wrap: anywhere; }
     .viewer-alt { display: flex; align-items: baseline; gap: 10px; max-width: 100%; min-height: 36px; padding: 6px 12px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); font-size: 13px; text-align: left; cursor: pointer; }
     .viewer-alt:hover { border-color: var(--accent); }
-    .viewer-alt-name { overflow-wrap: anywhere; }
-    .viewer-alt-ago { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .viewer-alt-name, .viewer-alt-rel { overflow-wrap: anywhere; }
+    .viewer-alt-ago, .viewer-alt-same { color: var(--muted); font-size: 12px; white-space: nowrap; }
     .viewer-img { max-width: 100%; max-height: 100%; margin: auto; display: block; object-fit: contain; }
     .viewer-content:has(.viewer-img) { display: flex; align-items: center; justify-content: center; padding: 10px; background: var(--bg); }
     /* edit mode (CodeMirror 5) */

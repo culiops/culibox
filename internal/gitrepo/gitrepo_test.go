@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -483,5 +485,432 @@ func TestWorktreesPointerThroughALinkIsSkipped(t *testing.T) {
 	write(t, filepath.Join(common, "worktrees", "wt", "gitdir"), filepath.Join(wt, ".git")+"\n")
 	if got := Worktrees(common, 64, all); len(got) != 1 || got[0] != wt {
 		t.Fatalf("Worktrees = %v, want [%s]", got, wt)
+	}
+}
+
+// byActivity registers n worktrees t-0..t-(n-1) and sets each registry HEAD's mtime to base+i hours, so t-i is the
+// i-th oldest.
+func byActivity(t *testing.T, common, root string, n int) (dirs []string, base time.Time) {
+	t.Helper()
+	base = time.Now().Add(-100 * time.Hour).Truncate(time.Second)
+	for i := 0; i < n; i++ {
+		name := "t-" + strconv.Itoa(i)
+		wt := filepath.Join(root, name)
+		addWorktree(t, common, name, wt)
+		head := filepath.Join(common, "worktrees", name, "HEAD")
+		write(t, head, "ref: refs/heads/x\n")
+		if err := os.Chtimes(head, base, base.Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, wt)
+	}
+	return dirs, base
+}
+
+func TestWorktreesByActivityOrdersNewestFirst(t *testing.T) {
+	base := real(t, t.TempDir())
+	common := filepath.Join(base, "proj", ".git")
+	dirs, t0 := byActivity(t, common, filepath.Join(base, "w"), 3)
+	got := WorktreesByActivity(common, 64, 64, all)
+	if len(got) != 3 || got[0].Dir != dirs[2] || got[1].Dir != dirs[1] || got[2].Dir != dirs[0] {
+		t.Fatalf("order = %+v, want %v newest first", got, dirs)
+	}
+	if !got[0].Active.Equal(t0.Add(2*time.Hour)) || !got[2].Active.Equal(t0) {
+		t.Errorf("Active = %v .. %v", got[0].Active, got[2].Active)
+	}
+}
+
+func TestWorktreesByActivityKeepDropsOldest(t *testing.T) {
+	base := real(t, t.TempDir())
+	common := filepath.Join(base, "proj", ".git")
+	dirs, _ := byActivity(t, common, filepath.Join(base, "w"), 5)
+	got := WorktreesByActivity(common, 64, 2, all)
+	if len(got) != 2 || got[0].Dir != dirs[4] || got[1].Dir != dirs[3] {
+		t.Fatalf("keep=2: %+v, want %v then %v", got, dirs[4], dirs[3])
+	}
+	if got := WorktreesByActivity(common, 64, 0, all); len(got) != 0 {
+		t.Errorf("keep=0: %v", got)
+	}
+	if got := WorktreesByActivity(common, 0, 5, all); len(got) != 0 {
+		t.Errorf("max=0: %v", got)
+	}
+	// max bounds what is READ, keep what is returned: reading 2 entries never yields more than 2.
+	if got := WorktreesByActivity(common, 2, 5, all); len(got) != 2 {
+		t.Errorf("max=2: %v", got)
+	}
+}
+
+// A registry file that is a link, or no regular file, counts as no activity; ties break by Dir.
+func TestWorktreesByActivityIgnoresLinksAndTies(t *testing.T) {
+	base := real(t, t.TempDir())
+	common := filepath.Join(base, "proj", ".git")
+	old := filepath.Join(base, "old")
+	fresh := filepath.Join(base, "fresh")
+	addWorktree(t, common, "old", old)
+	addWorktree(t, common, "fresh", fresh)
+	// old's index is a symlink to a brand-new file: it must not make old look busy.
+	target := filepath.Join(base, "newfile")
+	write(t, target, "x")
+	if err := os.Symlink(target, filepath.Join(common, "worktrees", "old", "index")); err != nil {
+		t.Fatal(err)
+	}
+	// old's HEAD is a directory (not regular).
+	mkdir(t, filepath.Join(common, "worktrees", "old", "HEAD"))
+	write(t, filepath.Join(common, "worktrees", "fresh", "HEAD"), "x")
+	got := WorktreesByActivity(common, 64, 64, all)
+	if len(got) != 2 || got[0].Dir != fresh || got[1].Dir != old || !got[1].Active.IsZero() {
+		t.Fatalf("got %+v", got)
+	}
+	// Equal activity (both zero) sorts by Dir.
+	common2 := filepath.Join(base, "p2", ".git")
+	addWorktree(t, common2, "b", filepath.Join(base, "zz", "b"))
+	addWorktree(t, common2, "a", filepath.Join(base, "zz", "a"))
+	got = WorktreesByActivity(common2, 64, 64, all)
+	if len(got) != 2 || got[0].Dir != filepath.Join(base, "zz", "a") {
+		t.Fatalf("tie order: %+v", got)
+	}
+}
+
+// Same proof as TestWorktreesAskBeforeTouching: allow judges a checkout dir before anything under it is touched.
+func TestWorktreesByActivityAsksBeforeTouching(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := filepath.Join(base, "served")
+	common := filepath.Join(served, "proj", ".git")
+	inside := filepath.Join(served, "inside")
+	addWorktree(t, common, "inside", inside)
+	outside := filepath.Join(base, "outside")
+	addWorktree(t, common, "far", filepath.Join(outside, "far"))
+	if err := os.Symlink(outside, filepath.Join(served, "evil")); err != nil {
+		t.Fatal(err)
+	}
+	gd := filepath.Join(common, "worktrees", "via")
+	write(t, filepath.Join(gd, "gitdir"), filepath.Join(served, "evil", "via", ".git")+"\n")
+	write(t, filepath.Join(outside, "via", ".git"), "gitdir: "+gd+"\n")
+
+	var asked []string
+	allow := func(dir string) bool {
+		asked = append(asked, dir)
+		return dir == served || strings.HasPrefix(dir, served+"/")
+	}
+	seen := recordIO(t)
+	got := WorktreesByActivity(common, 64, 64, allow)
+	if len(got) != 1 || got[0].Dir != inside {
+		t.Errorf("WorktreesByActivity = %v, want [%s]", got, inside)
+	}
+	for _, p := range *seen {
+		if strings.HasPrefix(p, outside+"/") || strings.HasPrefix(p, filepath.Join(served, "evil")+"/") {
+			t.Errorf("touched %s: a path outside the served tree", p)
+		}
+	}
+	if !slices.Contains(asked, filepath.Join(outside, "far")) {
+		t.Errorf("allow was not asked about the outside checkout: %v", asked)
+	}
+	if got := WorktreesByActivity(common, 64, 64, nil); len(got) != 0 {
+		t.Errorf("nil allow: %v", got)
+	}
+}
+
+// The same hostile registry as TestWorktreesHostile: the same entries are excluded, and nothing blocks.
+func TestWorktreesByActivityHostile(t *testing.T) {
+	base := real(t, t.TempDir())
+	root := filepath.Join(base, "proj")
+	common := filepath.Join(root, ".git")
+	good := filepath.Join(base, "good")
+	addWorktree(t, common, "good", good)
+	write(t, filepath.Join(common, "worktrees", "etc", "gitdir"), "/etc/.git\n")
+	elsewhere := filepath.Join(base, "elsewhere")
+	write(t, filepath.Join(elsewhere, ".git"), "gitdir: "+filepath.Join(base, "other", ".git", "worktrees", "z")+"\n")
+	write(t, filepath.Join(common, "worktrees", "noback", "gitdir"), filepath.Join(elsewhere, ".git")+"\n")
+	realwt := filepath.Join(base, "realwt")
+	addWorktree(t, common, "realwt", realwt)
+	mkdir(t, filepath.Join(common, "worktrees", "lnk"))
+	if err := os.Symlink(filepath.Join(common, "worktrees", "realwt", "gitdir"), filepath.Join(common, "worktrees", "lnk", "gitdir")); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, filepath.Join(common, "worktrees", "fifo"))
+	if err := syscall.Mkfifo(filepath.Join(common, "worktrees", "fifo", "gitdir"), 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	big := make([]byte, 1<<20)
+	for i := range big {
+		big[i] = 'a'
+	}
+	write(t, filepath.Join(common, "worktrees", "big", "gitdir"), "/"+string(big))
+	write(t, filepath.Join(common, "worktrees", "rel", "gitdir"), "../good/.git\n")
+	write(t, filepath.Join(common, "worktrees", "nogit", "gitdir"), good+"\n")
+	lw := filepath.Join(base, "linkwt")
+	if err := os.Symlink(good, lw); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(common, "worktrees", "linkwt", "gitdir"), filepath.Join(lw, ".git")+"\n")
+	write(t, filepath.Join(common, "worktrees", "plainfile"), "x")
+
+	done := make(chan []Worktree, 1)
+	go func() { done <- WorktreesByActivity(common, 64, 64, all) }()
+	select {
+	case got := <-done:
+		var dirs []string
+		for _, w := range got {
+			dirs = append(dirs, w.Dir)
+		}
+		sort.Strings(dirs)
+		want := []string{good, realwt}
+		sort.Strings(want)
+		if !slices.Equal(dirs, want) {
+			t.Fatalf("WorktreesByActivity = %v, want %v", dirs, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("WorktreesByActivity blocked")
+	}
+}
+
+// Worktrees and WorktreesByActivity judge the same registry the same way.
+func TestWorktreesUnchanged(t *testing.T) {
+	base := real(t, t.TempDir())
+	common := filepath.Join(base, "proj", ".git")
+	byActivity(t, common, filepath.Join(base, "w"), 4)
+	write(t, filepath.Join(common, "worktrees", "etc", "gitdir"), "/etc/.git\n")
+	want := Worktrees(common, 64, all)
+	var got []string
+	for _, w := range WorktreesByActivity(common, 64, 64, all) {
+		got = append(got, w.Dir)
+	}
+	sort.Strings(got)
+	if len(want) != 4 || !slices.Equal(got, want) {
+		t.Fatalf("Worktrees = %v, WorktreesByActivity = %v", want, got)
+	}
+}
+
+func TestLinkedWorktreePointer(t *testing.T) {
+	d := real(t, t.TempDir())
+	cases := []struct {
+		name string
+		mk   func(p string)
+		want bool
+	}{
+		{"worktree", func(p string) { write(t, p, "gitdir: /r/.git/worktrees/x\n") }, true},
+		{"relative worktree", func(p string) { write(t, p, "gitdir: ../../.git/worktrees/x\n") }, true},
+		{"submodule", func(p string) { write(t, p, "gitdir: /r/.git/modules/x\n") }, false},
+		{"directory", func(p string) { mkdir(t, p) }, false},
+		{"no gitdir prefix", func(p string) { write(t, p, "/r/.git/worktrees/x\n") }, false},
+		{"bare worktrees segment", func(p string) { write(t, p, "gitdir: ../worktrees\n") }, false},
+		{"worktrees is the leaf", func(p string) { write(t, p, "gitdir: /r/.git/worktrees\n") }, false},
+		{"empty", func(p string) { write(t, p, "") }, false},
+		{"fifo", func(p string) {
+			if err := syscall.Mkfifo(p, 0o644); err != nil {
+				t.Skip("mkfifo:", err)
+			}
+		}, false},
+		{"symlink", func(p string) {
+			tgt := p + ".real"
+			write(t, tgt, "gitdir: /r/.git/worktrees/x\n")
+			if err := os.Symlink(tgt, p); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	}
+	for i, c := range cases {
+		p := filepath.Join(d, string(rune('a'+i)), ".git")
+		mkdir(t, filepath.Dir(p))
+		c.mk(p)
+		done := make(chan bool, 1)
+		go func() { done <- LinkedWorktreePointer(p) }()
+		select {
+		case got := <-done:
+			if got != c.want {
+				t.Errorf("%s: LinkedWorktreePointer = %v, want %v", c.name, got, c.want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: blocked", c.name)
+		}
+	}
+	if LinkedWorktreePointer(filepath.Join(d, "missing", ".git")) {
+		t.Error("missing file is no pointer")
+	}
+}
+
+// The gitdir text is matched as a string: the path it names is never touched.
+func TestLinkedWorktreePointerNeverTouchesTheText(t *testing.T) {
+	d := real(t, t.TempDir())
+	p := filepath.Join(d, ".git")
+	named := filepath.Join(d, "named", ".git", "worktrees", "x")
+	write(t, p, "gitdir: "+named+"\n")
+	seen := recordIO(t)
+	if !LinkedWorktreePointer(p) {
+		t.Fatal("want true")
+	}
+	for _, s := range *seen {
+		if s != p {
+			t.Errorf("touched %s, only %s may be opened", s, p)
+		}
+	}
+}
+
+// swapRegistryOnOpen makes the package's open of <common>/worktrees find something else there: right before the real
+// open, the registry folder is moved aside and swap puts its replacement in place. Any check made before the open
+// (an Lstat) saw the real folder, so only a judgment made on the opened descriptor can notice.
+func swapRegistryOnOpen(t *testing.T, common string, swap func(reg string)) {
+	t.Helper()
+	reg := filepath.Join(common, "worktrees")
+	oo := openFile
+	var once sync.Once
+	openFile = func(p string, flag int, perm os.FileMode) (*os.File, error) {
+		if p == reg {
+			once.Do(func() {
+				if err := os.Rename(reg, reg+".moved"); err != nil {
+					t.Error(err)
+					return
+				}
+				swap(reg)
+			})
+		}
+		return oo(p, flag, perm)
+	}
+	t.Cleanup(func() { openFile = oo })
+}
+
+// listWithin runs list in a goroutine and fails the test when it has not returned within a second.
+func listWithin[T any](t *testing.T, list func() []T) []T {
+	t.Helper()
+	done := make(chan []T, 1)
+	go func() { done <- list() }()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(time.Second):
+		t.Fatal("the registry read blocked")
+		return nil
+	}
+}
+
+// A box that owns the repository swaps the registry folder for a FIFO between the Lstat and the open: the open must
+// not wait for a writer, and nothing is listed.
+func TestWorktreesRegistrySwappedForFIFODoesNotBlock(t *testing.T) {
+	base := real(t, t.TempDir())
+	common := filepath.Join(base, "proj", ".git")
+	byActivity(t, common, filepath.Join(base, "w"), 2)
+	for _, list := range []func() int{
+		func() int { return len(listWithin(t, func() []string { return Worktrees(common, 64, all) })) },
+		func() int {
+			return len(listWithin(t, func() []Worktree { return WorktreesByActivity(common, 64, 64, all) }))
+		},
+	} {
+		reg := filepath.Join(common, "worktrees")
+		os.RemoveAll(reg + ".moved")
+		swapRegistryOnOpen(t, common, func(reg string) {
+			if err := syscall.Mkfifo(reg, 0o644); err != nil {
+				t.Error(err)
+			}
+		})
+		if n := list(); n != 0 {
+			t.Fatalf("listed %d worktrees from a FIFO", n)
+		}
+		// Put the real registry back for the next list.
+		os.Remove(reg)
+		if err := os.Rename(reg+".moved", reg); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The same swap for a link to a folder that holds a well-formed entry, answered by its checkout: the link is not
+// followed, so nothing is listed.
+func TestWorktreesRegistrySwappedForLinkIsNotFollowed(t *testing.T) {
+	base := real(t, t.TempDir())
+	common := filepath.Join(base, "proj", ".git")
+	mkdir(t, filepath.Join(common, "worktrees"))
+	elsewhere := filepath.Join(base, "elsewhere")
+	wt := filepath.Join(base, "planted")
+	// The entry is spelled through the registry's own path, so once the link is followed every later check passes.
+	write(t, filepath.Join(elsewhere, "x", "gitdir"), filepath.Join(wt, ".git")+"\n")
+	write(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(common, "worktrees", "x")+"\n")
+	for _, list := range []func() int{
+		func() int { return len(listWithin(t, func() []string { return Worktrees(common, 64, all) })) },
+		func() int {
+			return len(listWithin(t, func() []Worktree { return WorktreesByActivity(common, 64, 64, all) }))
+		},
+	} {
+		reg := filepath.Join(common, "worktrees")
+		swapRegistryOnOpen(t, common, func(reg string) {
+			if err := os.Symlink(elsewhere, reg); err != nil {
+				t.Error(err)
+			}
+		})
+		if n := list(); n != 0 {
+			t.Fatalf("listed %d worktrees through a link", n)
+		}
+		os.Remove(reg)
+		if err := os.Rename(reg+".moved", reg); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// LinkedWorktreePointerIn judges the .git of an open folder exactly as LinkedWorktreePointer judges a path, without
+// blocking, and reads the folder it was handed even once a link has been swapped in for it.
+func TestLinkedWorktreePointerIn(t *testing.T) {
+	d := real(t, t.TempDir())
+	pointer := func(p string) { write(t, p, "gitdir: /r/.git/worktrees/x\n") }
+	cases := []struct {
+		name string
+		mk   func(p string)
+		want bool
+	}{
+		{"worktree", pointer, true},
+		{"submodule", func(p string) { write(t, p, "gitdir: /r/.git/modules/x\n") }, false},
+		{"directory", func(p string) { mkdir(t, p) }, false},
+		{"fifo", func(p string) {
+			if err := syscall.Mkfifo(p, 0o644); err != nil {
+				t.Skip("mkfifo:", err)
+			}
+		}, false},
+		{"symlink", func(p string) {
+			pointer(p + ".real")
+			if err := os.Symlink(p+".real", p); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"missing", func(string) {}, false},
+	}
+	for i, c := range cases {
+		dir := filepath.Join(d, string(rune('a'+i)))
+		mkdir(t, dir)
+		c.mk(filepath.Join(dir, ".git"))
+		f, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan bool, 1)
+		go func() { done <- LinkedWorktreePointerIn(f) }()
+		select {
+		case got := <-done:
+			if got != c.want {
+				t.Errorf("%s: LinkedWorktreePointerIn = %v, want %v", c.name, got, c.want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: blocked", c.name)
+		}
+		f.Close()
+	}
+	// The folder is swapped for a link to one holding a pointer after it was opened: the open folder is read.
+	plain, other := filepath.Join(d, "plain"), filepath.Join(d, "other")
+	mkdir(t, plain)
+	pointer(filepath.Join(other, ".git"))
+	f, err := os.Open(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := os.Rename(plain, plain+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, plain); err != nil {
+		t.Fatal(err)
+	}
+	if LinkedWorktreePointerIn(f) {
+		t.Fatal("read the .git of the link's target, not of the open folder")
 	}
 }
