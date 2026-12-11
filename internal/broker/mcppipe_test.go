@@ -599,3 +599,137 @@ func TestMCPPipeRefusalWithBodyHeldOpen(t *testing.T) {
 		})
 	}
 }
+
+// A cut stream while the agent is not reading stdout: the reply lines the
+// pipe already took for stdout (more than a pipe buffer holds, so some wait in
+// node) still reach the agent, then the pipe exits 1 with the cut message
+// (die flushes stdout as exit does).
+func TestMCPPipeDieFlushesStdout(t *testing.T) {
+	js := mcpScriptPath(t)
+	// 76 KiB: past the 64 KiB a Linux pipe holds, short of node's 16 KiB
+	// stdout high-water mark past that, so the pipe takes every line (none
+	// is left unread in the reply when the cut comes).
+	var want strings.Builder
+	for i := 0; want.Len() < 76<<10; i++ {
+		fmt.Fprintf(&want, "{\"n\":%d,\"pad\":%q}\n", i, strings.Repeat("x", 1000))
+	}
+	f := newFakeMCP(t, false, func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var b bytes.Buffer
+		b.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n")
+		fmt.Fprintf(&b, "%x\r\n%s\r\n", want.Len(), want.String())
+		_, _ = conn.Write(b.Bytes()) // one write, then the cut
+		time.Sleep(300 * time.Millisecond)
+	})
+	cmd := exec.Command("node", js, "my-entry")
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, f.env()...)
+	stdin, _ := cmd.StdinPipe() // never closed: the agent is idle
+	stdout, _ := cmd.StdoutPipe()
+	var errb strings.Builder
+	cmd.Stderr = &errb
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	got := make(chan []byte, 1)
+	go func() {
+		time.Sleep(time.Second) // the agent reads only after the cut
+		all, _ := io.ReadAll(stdout)
+		got <- all
+	}()
+	var out []byte
+	select {
+	case out = <-got:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill() // our own child, by handle
+		t.Fatal("the pipe hung after a cut reply")
+	}
+	err := cmd.Wait()
+	ee, ok := err.(*exec.ExitError)
+	if !ok || ee.ExitCode() != 1 || errb.String() != "agentbox-mcp: connection to CuliBox closed before the reply was complete\n" {
+		t.Fatalf("err=%v stderr=%q", err, errb.String())
+	}
+	if string(out) != want.String() {
+		t.Fatalf("stdout has %d of %d bytes", len(out), want.Len())
+	}
+}
+
+// A stdout the agent closed: the pipe stops with one line on stderr and exit
+// 1, never a hang or a stack.
+func TestMCPPipeStdoutClosed(t *testing.T) {
+	js := mcpScriptPath(t)
+	f := newFakeMCP(t, false, echoUpper)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr.Close() // nobody reads stdout
+	cmd := exec.Command("node", js, "my-entry")
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, f.env()...)
+	stdin, _ := cmd.StdinPipe()
+	cmd.Stdout = pw
+	var errb strings.Builder
+	cmd.Stderr = &errb
+	if err := cmd.Start(); err != nil {
+		pw.Close()
+		t.Fatal(err)
+	}
+	pw.Close()
+	defer stdin.Close()
+	_, _ = io.WriteString(stdin, "hi\n") // held open after this line
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		ee, ok := err.(*exec.ExitError)
+		if !ok || ee.ExitCode() != 1 || errb.String() != "agentbox-mcp: stdout closed\n" {
+			t.Fatalf("err=%v stderr=%q", err, errb.String())
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill() // our own child, by handle
+		t.Fatalf("the pipe hung on a closed stdout: stderr=%q", errb.String())
+	}
+}
+
+// http.request throwing at once (here a token that is not a valid header
+// value) ends the pipe with one agentbox-mcp line and exit 1: no stack, and
+// never the token.
+func TestMCPPipeRequestThrows(t *testing.T) {
+	js := mcpScriptPath(t)
+	f := newFakeMCP(t, false, echoUpper)
+	env := append(f.env(), "AGENTBOX_BROKER_TOKEN=sess\nsecret-part")
+	out, stderr, code := runNode(t, "", "x\n", []string{js, "my-entry"}, env...)
+	if code != 1 || out != "" || !strings.HasPrefix(stderr, "agentbox-mcp: ") || strings.Count(stderr, "\n") != 1 ||
+		strings.Contains(stderr, "secret-part") || strings.Contains(stderr, "    at ") {
+		t.Fatalf("code=%d out=%q stderr=%q", code, out, stderr)
+	}
+}
+
+// A stdin line over 4 MiB through the pipe and the real route: the route
+// answers it with a null-id error and keeps the stream, so the next line is
+// served.
+func TestMCPPipeOversizeLineRealRoute(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not installed")
+	}
+	js := mcpScriptPath(t)
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	big := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"pad":"` + strings.Repeat("a", 4<<20) + `"}}`
+	in := big + "\n" + `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n"
+	out, stderr, code := runNode(t, "", in, []string{js, mcpEntry}, "AGENTBOX_BROKER="+srv.URL, "AGENTBOX_BROKER_TOKEN="+tokA("claude-3"))
+	got := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	slices.Sort(got)
+	want := []string{rpcErr("null", "This message is too large (limit 4 MB)."), `{"jsonrpc":"2.0","id":2,"result":{"ok":true}}`}
+	slices.Sort(want)
+	if code != 0 || stderr != "" || !slices.Equal(got, want) {
+		t.Fatalf("code=%d stderr=%q out=%.300q", code, stderr, out)
+	}
+	if e.up.n.Load() != 1 {
+		t.Fatalf("%d requests went upstream, want only the small line", e.up.n.Load())
+	}
+}

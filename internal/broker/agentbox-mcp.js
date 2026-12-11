@@ -72,22 +72,34 @@ function main() {
   let ended = false;
   let answered = false;
   let openTimer = null;
-  // exit leaves once, after what is queued for stdout is flushed.
+  // exit leaves once, after what is queued for stdout is flushed (a write to a
+  // stdout that failed calls back at once with its error).
   const exit = (code) => {
     if (ended) return;
     ended = true;
     clearTimeout(openTimer);
     process.stdout.write('', () => process.exit(code));
   };
+  // die says why on stderr, then leaves as exit does: the reply lines already
+  // taken for stdout still reach the agent.
   const die = (msg) => {
     if (ended) return;
     ended = true;
     clearTimeout(openTimer);
     process.stderr.write('agentbox-mcp: ' + msg + '\n');
-    process.exit(1);
+    process.stdout.write('', () => process.exit(1));
   };
 
-  const req = http.request(opts, (res) => {
+  let req;
+  try {
+    req = http.request(opts, onResponse);
+  } catch (e) {
+    // A bad option (a token that is not a valid header value) throws here:
+    // one line, never a stack. The message names the header, not its value.
+    return die(clean(e && e.message));
+  }
+
+  function onResponse(res) {
     clearTimeout(openTimer);
     answered = true;
     // A connection that closes after the headers but before the body ends fires
@@ -142,7 +154,7 @@ function main() {
       if (pending.length) { const line = Buffer.concat(pending); pending = []; if (line.length) process.stdout.write(Buffer.concat([line, Buffer.from('\n')])); }
       exit(0);
     });
-  });
+  }
   openTimer = setTimeout(() => {
     req.destroy();
     die('CuliBox did not answer within ' + openMs / 1000 + ' s');
