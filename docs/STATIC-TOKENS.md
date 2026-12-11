@@ -43,7 +43,7 @@ An entry can also be declared in `config.json`, which is read at daemon start, s
 { "name": "claude-ops", "bin": "claude", "runtime": "box", "tokens": ["grafana-prod"] }
 ```
 
-A profile binds at most 16 entries, with no duplicates, and each must be defined. A name that would set a variable the profile already sets (in `env`, `secrets` or an option's env) is refused. A bound session's box is keyed by its token entries, so changing an entry gives the profile a new box.
+A profile binds at most 16 entries, with no duplicates, and each must be defined. A name that would set a variable the profile already sets (in `env`, `secrets` or an option's env) is refused. A bound session's box is keyed by its token entries, so changing an entry gives the profile a new box. A project that turns on a Library server that needs a token also gets a box keyed on that server (its name, address, host and token entry), so adding or removing one gives it another box.
 
 ## How the agent uses it
 
@@ -73,6 +73,8 @@ The two share a variable name, which is fine: the agent picks one per command (`
 
 **MCP servers.** An entry's `mcp` adds a server to a per-session MCP config. The server is started through `agentbox-env`, so it gets its token only for its own process. The merge order is image servers, then entry servers, then your host servers: the first one with a given name wins and the others are listed as dropped. Your host MCP config is not modified, and host servers that need tokens are still left out of boxes. A session's config that carries your personal servers is mounted read-only at `/opt/agent-session-mcp` and only into boxes of an account that inherits your personal config. Accounts that do not inherit it get the entry and image servers only. An entry is also left out, with a reason, when the box image lacks `agentbox-env` or the server's command. The shipped Library entries (Grafana, Sentry, Atlassian; see [Features](FEATURES.md#run-and-steer)) need no `mcp` block: a project that turns one on uses a token entry of its provider that it binds (a template-made one needs nothing more), and the server is started through `agentbox-env` in the same way. Sentry's server reads its token from `SENTRY_ACCESS_TOKEN`, while tokens made from the Sentry template carry `SENTRY_AUTH_TOKEN`, so the launch maps one to the other inside the wrapped process; no token value is ever on a command line; the server reads `SENTRY_URL` for a self-hosted address itself. If the project binds more than one token of the provider, it must say which one the entry uses (or the entry is left out with a reason); CuliBox never picks one silently.
 
+<a id="mcp-servers-that-use-a-library-token"></a>**A token a Library server uses.** A remote server in the [Library](FEATURES.md#run-and-steer) can name one of these entries as its token. CuliBox sends that token itself, from the host, as a Bearer header, to the one host the Library entry is on, and only if this entry lists that host in `egress` (exact host, port 443, not a private one). The token is not bound to the project: it is never given to the box and the agent cannot read it, so the rules above about a bound token do not apply to it. It is read from where it is kept (a file, or the store) for each message, so deleting the entry, taking the host off its `egress`, or locking the store stops the Library server at its next message, in a session that is already running too. Each message that reaches the server is an audit row (entry, host, outcome and size, never the token or the message). See [Security](SECURITY.md#the-library-mcp-route).
+
 <a id="self-hosted-services"></a>**Self-hosted services.** Boxes reach other networks only through the egress proxy, on port 443 and public addresses. Two optional fields on an `egress` item relax that for one exact host:
 
 | Field | Meaning |
@@ -95,7 +97,7 @@ The two share a variable name, which is fine: the agent picks one per command (`
 
 When you create the token on GitHub, make it a fine-grained one: only the repos you need, Contents read and write, Pull requests read and write, Metadata read; avoid Administration and "All repositories". CuliBox cannot read a fine-grained token's permissions or repository list; scope it on GitHub.
 
-**Audit.** Every fetch writes a row to `audit.db` (session, profile, entry name, outcome) before the value leaves, never the value; if the row cannot be written, no token is returned. That is one row per `agentbox-env` call and per `git` or `gh` call with a PAT owner. Only egress rows are pruned (`audit_egress_retention_days` in [Configuration](CONFIG.md)); token fetch rows are kept, so the table grows with use; plan for it.
+**Audit.** Every fetch writes a row to `audit.db` (session, profile, entry name, outcome) before the value leaves, never the value; if the row cannot be written, no token is returned. That is one row per `agentbox-env` call and per `git` or `gh` call with a PAT owner. Only egress rows and the rows of Library MCP exchanges are pruned (`audit_egress_retention_days` in [Configuration](CONFIG.md)); token fetch rows are kept, so the table grows with use; plan for it.
 
 ## Limits and operations
 
