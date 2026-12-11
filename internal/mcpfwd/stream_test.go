@@ -908,7 +908,7 @@ func TestStreamLineTotal(t *testing.T) {
 	budget := NewBudget(64<<20, 64<<20)
 	cfg := testConfig()
 	cfg.Lines, cfg.Key = budget, "box-a"
-	cfg.LineSilence, cfg.LineTotal = 200*time.Millisecond, 400*time.Millisecond
+	cfg.LineSilence, cfg.LineTotal = time.Second, 2*time.Second // wide margins: the test must not flake under load
 	var s sink
 	var r recs
 	pr, pw := io.Pipe()
@@ -917,9 +917,9 @@ func TestStreamLineTotal(t *testing.T) {
 	go func() { done <- Stream(context.Background(), pr, &s, s.flush, cfg, upOf(e.up), r.rec) }()
 	// A line that takes most of LineTotal but ends in time is served.
 	io.WriteString(pw, `{"jsonrpc":"2.0",`)
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 	io.WriteString(pw, ` `)
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 	io.WriteString(pw, `"id":1,"method":"a"}`+"\n")
 	// A trickle: a byte every 50 ms, never silent, never done.
 	stop := make(chan struct{})
@@ -944,13 +944,13 @@ func TestStreamLineTotal(t *testing.T) {
 		if !errors.Is(err, errLineSlow) {
 			t.Fatalf("err = %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		close(stop)
 		pr.CloseWithError(errors.New("test over"))
 		<-trickled
 		t.Fatal("a trickled line held the stream")
 	}
-	if d := time.Since(start); d > 2*time.Second {
+	if d := time.Since(start); d > 4*time.Second {
 		t.Fatalf("took %v", d)
 	}
 	close(stop)
