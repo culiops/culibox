@@ -389,7 +389,7 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 	if err := r.stage(ctx, dir, skills); err != nil {
 		return Found{}, err
 	}
-	found = Found{Repo: GitURL(a), Commit: commit, Tag: p.tag, Follows: p.follows, Dir: dir}
+	found = Found{Repo: repoAddress(a), Commit: commit, Tag: p.tag, Follows: p.follows, Dir: dir}
 	for _, s := range skills {
 		found.Skills = append(found.Skills, FoundSkill{Name: s.name, Path: s.dir})
 	}

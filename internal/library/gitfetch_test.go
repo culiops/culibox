@@ -1025,14 +1025,18 @@ func TestFetchEnvIsHardened(t *testing.T) {
 
 // The address git reads (controller ruling): a browse address's repository
 // part; any other address as typed, without query, fragment or trailing slash,
-// a typed .git kept.
+// a typed .git kept; on gitlab.com always with the .git.
 func TestFetchURLRule(t *testing.T) {
 	for raw, want := range map[string]string{
-		"https://example.com/o/r.git":                   "https://example.com/o/r.git",
-		"https://example.com/o/r.git/?tab=readme#top":   "https://example.com/o/r.git",
-		"https://example.com/o/r/":                      "https://example.com/o/r",
-		"https://github.com/o/r/tree/main/skills/a":     "https://github.com/o/r",
-		"https://gitlab.com/g/s/r/-/tree/v1.0/skills/a": "https://gitlab.com/g/s/r",
+		"https://example.com/o/r.git":                 "https://example.com/o/r.git",
+		"https://example.com/o/r.git/?tab=readme#top": "https://example.com/o/r.git",
+		"https://example.com/o/r/":                    "https://example.com/o/r",
+		"https://github.com/o/r/tree/main/skills/a":   "https://github.com/o/r",
+		// gitlab.com sends a path without ".git" to a redirect that is never
+		// followed, so git reads the ".git" path there.
+		"https://gitlab.com/g/s/r/-/tree/v1.0/skills/a": "https://gitlab.com/g/s/r.git",
+		"https://gitlab.com/g/s/r":                      "https://gitlab.com/g/s/r.git",
+		"https://gitlab.com/g/s/r.git":                  "https://gitlab.com/g/s/r.git",
 	} {
 		a, err := ParseAddress(raw)
 		if err != nil {
@@ -1658,5 +1662,27 @@ func TestFetchKillsGitsWholeProcessGroup(t *testing.T) {
 	}
 	if left := waitGone(time.Second, watch...); len(left) > 0 {
 		t.Fatalf("still running after Skills returned:\n%s", strings.Join(left, "\n"))
+	}
+}
+
+// What a fetch hands back as the repository is what a library entry stores:
+// on gitlab.com it stays the address without the ".git" that only the request
+// carries, so an entry added by the 1a build and one added now read alike.
+func TestFetchStoredRepoKeepsNoDotGitOnGitLab(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://gitlab.com/g/s/r":                      "https://gitlab.com/g/s/r",
+		"https://gitlab.com/g/s/r.git":                  "https://gitlab.com/g/s/r.git",
+		"https://gitlab.com/g/s/r/-/tree/main/skills/a": "https://gitlab.com/g/s/r",
+	} {
+		fx := newFixture(t, "main")
+		fx.write("skills/a/SKILL.md", skillMD("a", "v=1"), 0o644)
+		fx.commit("one")
+		found, err := newFetcher(t, fx).Skills(context.Background(), probeAddr(t, raw))
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if found.Repo != want {
+			t.Errorf("%s: Repo = %q, want %q", raw, found.Repo, want)
+		}
 	}
 }
