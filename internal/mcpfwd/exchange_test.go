@@ -953,9 +953,10 @@ func TestExchangeReplyAfterTheEndIsStillTheEnd(t *testing.T) {
 	e.up.Client.Transport.(*http.Transport).RegisterProtocol("https", lateReply{})
 
 	old := exchangeTimeout
+	t.Cleanup(func() { exchangeTimeout = old })
 	exchangeTimeout = 50 * time.Millisecond
 	res, lines := collect(t, e.up, &State{}, toolsCall)
-	exchangeTimeout = old
+	exchangeTimeout = old // the cancel below must be what ends the second exchange
 	wantOutcome(t, res, OutcomeTimeout, 0)
 	wantLines(t, lines, errText("7", "example.com did not answer within 15 minutes."))
 

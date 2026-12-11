@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -474,8 +475,10 @@ func (r *fetchRun) hasCommit(ctx context.Context, c string) (bool, error) {
 // remote sent looks like; an older git says "no" (status 1). Both mean a is
 // not in b's history. So a status 128 is asked again by listing b's history
 // alone (every commit there has its parents, or is a shallow boundary) and
-// looking for a in it. A status 128 that the listing does not clear (a bad
-// id, a broken repository) stays the error it was.
+// looking for a in it, read as a stream that stops git at the line of a, so
+// the listing has no size of its own (the run's time limit bounds it). A
+// status 128 that the listing does not clear (a bad id, a broken repository)
+// stays the error it was.
 func (r *fetchRun) isAncestor(ctx context.Context, a, b string) (bool, error) {
 	_, err := r.run(ctx, "merge-base", "--is-ancestor", a, b)
 	if exitOne(err) {
@@ -484,12 +487,45 @@ func (r *fetchRun) isAncestor(ctx context.Context, a, b string) (bool, error) {
 	if exitCode(err) != 128 {
 		return err == nil, err
 	}
-	out, lerr := r.run(ctx, "rev-list", b)
-	if lerr != nil {
+	f := &lineFinder{want: a}
+	switch lerr := r.stream(ctx, f, "rev-list", b); {
+	case errors.Is(lerr, errLineFound):
+		return true, nil
+	case lerr != nil:
 		return false, err
 	}
-	return slices.Contains(strings.Fields(string(out)), a), nil
+	return f.lastIs(), nil
 }
+
+// errLineFound is what a lineFinder's Write answers once its line went by:
+// the stream stops git and returns it.
+var errLineFound = errors.New("library: the line was found")
+
+// lineFinder looks for one line in a stream, keeping at most the part of a
+// line not ended yet.
+type lineFinder struct {
+	want string
+	tail []byte
+}
+
+func (l *lineFinder) Write(p []byte) (int, error) {
+	data := append(l.tail, p...)
+	for {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
+			break
+		}
+		if string(data[:i]) == l.want {
+			return len(p), errLineFound
+		}
+		data = data[i+1:]
+	}
+	l.tail = append([]byte(nil), data...)
+	return len(p), nil
+}
+
+// lastIs reports whether the last line, which no newline ended, is the one.
+func (l *lineFinder) lastIs() bool { return string(l.tail) == l.want }
 
 // isShallow reports whether the fetch's repository still lacks some of the
 // history (false once the walk has read all of it).
