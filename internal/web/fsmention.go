@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -283,7 +284,7 @@ func (s *Server) handleFsResolve(w http.ResponseWriter, r *http.Request) {
 	// Every refusal of base answers as a base where nothing is found.
 	if p, err := s.fsPolicy(); err == nil {
 		if cs, ok := s.checkoutsFor(p, body.Base); ok {
-			results, truncated = s.resolveTokens(p, cs, body.Tokens, body.Detail, deadline)
+			results, truncated = s.resolveTokens(r.Context(), p, cs, body.Tokens, body.Detail, deadline)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": results, "truncated": truncated})
@@ -321,12 +322,12 @@ func resolveToken(raw string) (string, bool) {
 // detail (a click, never a hover) adds the work that reads file contents: step
 // 4's identical copies are merged (same counts them), and each C0 candidate
 // lists the different, newer versions in the other checkouts (differ).
-func (s *Server) resolveTokens(p fsPolicy, cs checkoutSet, tokens []string, detail bool, deadline time.Time) ([]resolveResult, bool) {
+func (s *Server) resolveTokens(ctx context.Context, p fsPolicy, cs checkoutSet, tokens []string, detail bool, deadline time.Time) ([]resolveResult, bool) {
 	out := emptyResults(tokens)
 	truncated := false
 	var snap *nameSnap // C0's index, built only when a token needs it
 	for i, raw := range tokens {
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil || time.Now().After(deadline) {
 			truncated = true
 			break
 		}
@@ -337,7 +338,7 @@ func (s *Server) resolveTokens(p fsPolicy, cs checkoutSet, tokens []string, deta
 		cands := s.resolveExact(p, cs, t)
 		var trunc, skipped bool
 		if len(cands) == 0 {
-			cands, trunc, skipped = s.resolveIndexed(p, cs, t, &snap, deadline)
+			cands, trunc, skipped = s.resolveIndexed(ctx, p, cs, t, &snap, deadline)
 			truncated = truncated || trunc
 		}
 		// Step 4 only when C0 was searched to the end: a C0 search cut for time may
@@ -347,13 +348,13 @@ func (s *Server) resolveTokens(p fsPolicy, cs checkoutSet, tokens []string, deta
 		// turn step 4 off.
 		elsewhere := false
 		if len(cands) == 0 && !skipped && len(cs.others) > 0 {
-			cands, trunc = s.resolveElsewhere(p, cs, t, deadline)
+			cands, trunc = s.resolveElsewhere(ctx, p, cs, t, deadline)
 			truncated = truncated || trunc
 			elsewhere = len(cands) > 0
 		}
 		sortResolveCands(cands)
 		if detail && elsewhere {
-			cands, trunc = mergeSame(p, cs.req, cands, deadline)
+			cands, trunc = mergeSame(ctx, p, cs.req, cands, deadline)
 			truncated = truncated || trunc
 		}
 		// more counts only confirmed files: hits the caller may not see must not
@@ -363,7 +364,7 @@ func (s *Server) resolveTokens(p fsPolicy, cs checkoutSet, tokens []string, deta
 		}
 		if detail && !elsewhere {
 			for j := range cands {
-				cands[j].Differ, trunc = differFor(p, cs, cands[j], deadline)
+				cands[j].Differ, trunc = differFor(ctx, p, cs, cands[j], deadline)
 				truncated = truncated || trunc
 			}
 		}
@@ -429,10 +430,10 @@ func presentBelow(top, cand string) bool {
 // deadline, so a rebuild cannot carry the request past its cut; a build that
 // still outlives the cut is not waited for (nameSnapshotBy), which sets trunc
 // and skipped too. trunc: an index used was cut, or the second ask was skipped.
-func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nameSnap, deadline time.Time) (cands []resolveCand, trunc, skipped bool) {
+func (s *Server) resolveIndexed(ctx context.Context, p fsPolicy, cs checkoutSet, t string, snap **nameSnap, deadline time.Time) (cands []resolveCand, trunc, skipped bool) {
 	slash, match, lookup := indexLookup(t)
 	if *snap == nil {
-		*snap = s.nameSnapshotBy(cs.top, false, deadline)
+		*snap = s.nameSnapshotBy(ctx, cs.top, false, deadline)
 	}
 	// The build outlived the request: C0 was not searched, so step 4 may not answer in its place.
 	if (*snap).pending {
@@ -443,10 +444,10 @@ func (s *Server) resolveIndexed(p fsPolicy, cs checkoutSet, t string, snap **nam
 	// A refused root's empty snapshot (built zero) is never walked, and a fresh one
 	// would come back as it is: only a rebuild is worth the second ask.
 	if len(cands) == 0 && !(*snap).built.IsZero() && nameStale(*snap, true, s.nameClock()) {
-		if time.Until(deadline) < preferIndexBudget {
+		if ctx.Err() != nil || time.Until(deadline) < preferIndexBudget {
 			return nil, true, true
 		}
-		again := s.nameSnapshotBy(cs.top, true, deadline)
+		again := s.nameSnapshotBy(ctx, cs.top, true, deadline)
 		if again.pending {
 			return nil, true, true
 		}
@@ -476,9 +477,9 @@ func indexLookup(t string) (slash, match string, lookup func(*nameSnap, string) 
 // on a miss. Their hits are judged by path and confirmed like C0's. An index
 // that would have to be built is skipped (trunc set) when less than a build's
 // budget is left before deadline.
-func (s *Server) resolveElsewhere(p fsPolicy, cs checkoutSet, t string, deadline time.Time) (cands []resolveCand, trunc bool) {
+func (s *Server) resolveElsewhere(ctx context.Context, p fsPolicy, cs checkoutSet, t string, deadline time.Time) (cands []resolveCand, trunc bool) {
 	for _, o := range cs.others {
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil || time.Now().After(deadline) {
 			return cands, true
 		}
 		cands = append(cands, s.resolveExact(p, cs.in(o), t)...)
@@ -491,14 +492,14 @@ func (s *Server) resolveElsewhere(p fsPolicy, cs checkoutSet, t string, deadline
 		if i == maxElsewhereIndexes {
 			break
 		}
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil || time.Now().After(deadline) {
 			return cands, true
 		}
 		if time.Until(deadline) < preferIndexBudget && s.nameWouldBuild(o.dir) {
 			trunc = true
 			continue
 		}
-		snap := s.nameSnapshotBy(o.dir, false, deadline)
+		snap := s.nameSnapshotBy(ctx, o.dir, false, deadline)
 		cands = append(cands, s.confirmHits(p, cs.in(o), lookup(snap, slash), match)...)
 		trunc = trunc || snap.truncated
 	}
@@ -520,14 +521,14 @@ func (s *Server) nameWouldBuild(root string) bool {
 // become the newest of them, whose same counts the others. The deadline is
 // checked before every comparison: past it, the candidate at hand and the rest
 // are kept unmerged and trunc set.
-func mergeSame(p fsPolicy, req fsTarget, cands []resolveCand, deadline time.Time) (out []resolveCand, trunc bool) {
+func mergeSame(ctx context.Context, p fsPolicy, req fsTarget, cands []resolveCand, deadline time.Time) (out []resolveCand, trunc bool) {
 	for i, c := range cands {
 		merged := false
 		for k := range out {
 			if out[k].Rel != c.Rel {
 				continue
 			}
-			if time.Now().After(deadline) {
+			if ctx.Err() != nil || time.Now().After(deadline) {
 				return append(out, cands[i:]...), true
 			}
 			if sameFile(p, req, out[k].Path, c.Path) {
@@ -549,10 +550,10 @@ func mergeSame(p fsPolicy, req fsTarget, cands []resolveCand, deadline time.Time
 // is. Each copy is opened as altFile opens one; C0's file is read once, at the
 // first newer copy. Newest first, at most maxDiffer; nil when there is none.
 // Past deadline the list so far is returned with trunc set.
-func differFor(p fsPolicy, cs checkoutSet, c resolveCand, deadline time.Time) (out []altCandidate, trunc bool) {
+func differFor(ctx context.Context, p fsPolicy, cs checkoutSet, c resolveCand, deadline time.Time) (out []altCandidate, trunc bool) {
 	var ref *servedFile
 	for _, o := range cs.others {
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil || time.Now().After(deadline) {
 			trunc = true
 			break
 		}

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -640,7 +641,7 @@ func TestResolveFreshMissNearDeadlineNotTruncated(t *testing.T) {
 	cs, _ := s.checkoutsFor(p, repo)
 	s.nameSnapshot(cs.top, false)
 	walks := countNameWalks(t, nil)
-	res, trunc := s.resolveTokens(p, cs, []string{"nope.md"}, false, time.Now().Add(500*time.Millisecond))
+	res, trunc := s.resolveTokens(context.Background(), p, cs, []string{"nope.md"}, false, time.Now().Add(500*time.Millisecond))
 	if walks.Load() != 0 || trunc || len(res[0].Candidates) != 0 {
 		t.Fatalf("walks %d, truncated %v, %+v", walks.Load(), trunc, res)
 	}
@@ -649,7 +650,7 @@ func TestResolveFreshMissNearDeadlineNotTruncated(t *testing.T) {
 	if !ok {
 		t.Fatal("checkoutsFor(home)")
 	}
-	if _, trunc := s.resolveTokens(p, hs, []string{"nope.md"}, false, time.Now().Add(500*time.Millisecond)); trunc || walks.Load() != 0 {
+	if _, trunc := s.resolveTokens(context.Background(), p, hs, []string{"nope.md"}, false, time.Now().Add(500*time.Millisecond)); trunc || walks.Load() != 0 {
 		t.Fatalf("home: walks %d, truncated %v", walks.Load(), trunc)
 	}
 }
@@ -673,12 +674,12 @@ func TestResolveMissRebuildSkippedNearDeadline(t *testing.T) {
 	clk.advance(3 * time.Second) // a miss would now rebuild
 	walks := countNameWalks(t, nil)
 	start := time.Now()
-	res, trunc := s.resolveTokens(p, cs, []string{"a.md", "nope.md"}, false, time.Now().Add(500*time.Millisecond))
+	res, trunc := s.resolveTokens(context.Background(), p, cs, []string{"a.md", "nope.md"}, false, time.Now().Add(500*time.Millisecond))
 	if walks.Load() != 0 || !trunc || len(res[0].Candidates) != 1 || len(res[1].Candidates) != 0 || time.Since(start) > 400*time.Millisecond {
 		t.Fatalf("walks %d, truncated %v, %+v in %v", walks.Load(), trunc, res, time.Since(start))
 	}
 	// With the time for it, the same miss rebuilds.
-	if _, trunc := s.resolveTokens(p, cs, []string{"nope.md"}, false, time.Now().Add(resolveBudget)); walks.Load() != 1 || trunc {
+	if _, trunc := s.resolveTokens(context.Background(), p, cs, []string{"nope.md"}, false, time.Now().Add(resolveBudget)); walks.Load() != 1 || trunc {
 		t.Fatalf("walks %d, truncated %v", walks.Load(), trunc)
 	}
 }
@@ -1436,11 +1437,11 @@ func TestResolveElsewhereSkipsColdIndexNearDeadline(t *testing.T) {
 	}
 	s.nameSnapshot(cs.top, false) // C0 warm and fresh
 	walks := countNameWalks(t, nil)
-	res, trunc := s.resolveTokens(p, cs, []string{"w.md"}, false, time.Now().Add(500*time.Millisecond))
+	res, trunc := s.resolveTokens(context.Background(), p, cs, []string{"w.md"}, false, time.Now().Add(500*time.Millisecond))
 	if walks.Load() != 0 || !trunc || len(res[0].Candidates) != 0 {
 		t.Fatalf("near the deadline: walks %d, truncated %v, %+v", walks.Load(), trunc, res)
 	}
-	res, trunc = s.resolveTokens(p, cs, []string{"w.md"}, false, time.Now().Add(resolveBudget))
+	res, trunc = s.resolveTokens(context.Background(), p, cs, []string{"w.md"}, false, time.Now().Add(resolveBudget))
 	if walks.Load() != 1 || trunc || len(res[0].Candidates) != 1 || res[0].Candidates[0].Path != f || !res[0].Elsewhere {
 		t.Fatalf("with time: walks %d, truncated %v, %+v", walks.Load(), trunc, res)
 	}
@@ -1465,7 +1466,7 @@ func TestResolveElsewhereNotAfterCutC0Search(t *testing.T) {
 	s.nameSnapshot(wts[0], false)
 	mustWrite(t, filepath.Join(repo, "deep", "late.md")) // after C0's index was built
 	clk.advance(3 * time.Second)                         // a miss would now rebuild C0's index
-	res, trunc := s.resolveTokens(p, cs, []string{"late.md"}, false, time.Now().Add(500*time.Millisecond))
+	res, trunc := s.resolveTokens(context.Background(), p, cs, []string{"late.md"}, false, time.Now().Add(500*time.Millisecond))
 	if !trunc || len(res[0].Candidates) != 0 || res[0].Elsewhere {
 		t.Fatalf("truncated %v, %+v", trunc, res)
 	}
@@ -1482,12 +1483,12 @@ func TestDifferSkipsWhatItCannotCompare(t *testing.T) {
 	if !ok {
 		t.Fatal("checkoutsFor")
 	}
-	res, _ := s.resolveTokens(p, cs, []string{"docs/x.md"}, false, time.Now().Add(resolveBudget))
+	res, _ := s.resolveTokens(context.Background(), p, cs, []string{"docs/x.md"}, false, time.Now().Add(resolveBudget))
 	c := res[0].Candidates[0]
 	if err := os.Remove(c.Path); err != nil {
 		t.Fatal(err)
 	}
-	if got, trunc := differFor(p, cs, c, time.Now().Add(resolveBudget)); got != nil || trunc {
+	if got, trunc := differFor(context.Background(), p, cs, c, time.Now().Add(resolveBudget)); got != nil || trunc {
 		t.Fatalf("differ = %+v, truncated %v", got, trunc)
 	}
 }
@@ -1511,7 +1512,7 @@ func TestMergeSameStopsBetweenComparisons(t *testing.T) {
 	if !ok {
 		t.Fatal("checkoutsFor")
 	}
-	res, _ := s.resolveTokens(p, cs, []string{"s.md"}, false, time.Now().Add(resolveBudget))
+	res, _ := s.resolveTokens(context.Background(), p, cs, []string{"s.md"}, false, time.Now().Add(resolveBudget))
 	cands := res[0].Candidates
 	if len(cands) != len(wts) {
 		t.Fatalf("hover: %+v", res)
@@ -1530,7 +1531,7 @@ func TestMergeSameStopsBetweenComparisons(t *testing.T) {
 		return old(p)
 	}
 	t.Cleanup(func() { lstatFS = old })
-	out, trunc := mergeSame(p, cs.req, cands, deadline)
+	out, trunc := mergeSame(context.Background(), p, cs.req, cands, deadline)
 	if opens != 4 || !trunc || len(out) != len(cands) {
 		t.Fatalf("opens %d, truncated %v, %d of %d kept", opens, trunc, len(out), len(cands))
 	}
@@ -1577,10 +1578,10 @@ func TestDifferReadsC0Once(t *testing.T) {
 	if !ok {
 		t.Fatal("checkoutsFor")
 	}
-	res, _ := s.resolveTokens(p, cs, []string{"docs/x.md"}, false, time.Now().Add(resolveBudget))
+	res, _ := s.resolveTokens(context.Background(), p, cs, []string{"docs/x.md"}, false, time.Now().Add(resolveBudget))
 	c := res[0].Candidates[0]
 	seen := recordEval(t)
-	got, _ := differFor(p, cs, c, time.Now().Add(resolveBudget))
+	got, _ := differFor(context.Background(), p, cs, c, time.Now().Add(resolveBudget))
 	n := 0
 	for _, x := range *seen {
 		if x == c.Path {
@@ -1590,4 +1591,105 @@ func TestDifferReadsC0Once(t *testing.T) {
 	if len(got) != 1 || n != 1 {
 		t.Fatalf("differ %+v, C0 opened %d times", got, n)
 	}
+}
+
+// A request whose client is gone (an aborted hover, a superseded query) stops: no token after the cancel is worked on.
+func TestResolveTokensStopWhenTheRequestIsCancelled(t *testing.T) {
+	s, h, _ := newNameTestServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "d", "a.md"))
+	p, err := s.fsPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := s.checkoutsFor(p, repo)
+	if !ok {
+		t.Fatal("checkoutsFor")
+	}
+	// Cancelled before the first token: none is worked on (an exact path would answer at once, a bare name would walk).
+	walks := countNameWalks(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, trunc := s.resolveTokens(ctx, p, cs, []string{"d/a.md", "a.md", "nope.md"}, false, time.Now().Add(resolveBudget))
+	if walks.Load() != 0 || !trunc || len(res) != 3 {
+		t.Fatalf("walks %d, truncated %v, %+v", walks.Load(), trunc, res)
+	}
+	for _, r := range res {
+		if len(r.Candidates) != 0 {
+			t.Fatalf("a token was answered after the cancel: %+v", r)
+		}
+	}
+	// Cancelled while the first token waits for a cold index: that wait ends, and "d/a.md" after it (which an exact path
+	// would answer without an index) is not worked on either.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	old := nameWalk
+	nameWalk = func(b walkBounds) ([]indexEntry, bool, []indexEntry, bool) {
+		cancel2()
+		time.Sleep(200 * time.Millisecond)
+		return walkTree(b)
+	}
+	t.Cleanup(func() { nameWalk = old })
+	start := time.Now()
+	res, trunc = s.resolveTokens(ctx2, p, cs, []string{"a.md", "d/a.md"}, false, time.Now().Add(resolveBudget))
+	if !trunc || time.Since(start) > 150*time.Millisecond || len(res[0].Candidates) != 0 || len(res[1].Candidates) != 0 {
+		t.Fatalf("truncated %v in %v: %+v", trunc, time.Since(start), res)
+	}
+}
+
+// The handler of a request that is already cancelled answers without panicking and writes nothing past its return.
+func TestResolveHandlerCancelledRequest(t *testing.T) {
+	s, h, _ := newNameTestServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "d", "a.md"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	j, _ := json.Marshal(resolveBody{Base: repo, Tokens: []string{"a.md", "d/a.md"}})
+	rr := httptest.NewRecorder()
+	s.handleFsResolve(rr, httptest.NewRequest(http.MethodPost, "/api/fs/resolve", strings.NewReader(string(j))).WithContext(ctx))
+	var out resolveResp
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil || len(out.Results) != 2 || !out.Truncated {
+		t.Fatalf("code %d body %s (%v)", rr.Code, rr.Body, err)
+	}
+}
+
+// A .git FILE (a submodule's pointer, or a linked worktree's when the walk starts inside it) is machine-managed: the name index does not hold it, so the bare
+// name resolves to nothing. The walk itself still lists it (Go to file's index is the same walk), which the test pins so a
+// change to the walk cannot pass for this one.
+func TestResolveNameIndexSkipsGitFiles(t *testing.T) {
+	s, h, _ := newNameTestServer(t)
+	repo := filepath.Join(h, "repo")
+	mainRepo(t, repo)
+	mustWrite(t, filepath.Join(repo, "d", "a.md"))
+	pointer := filepath.Join(repo, "sub", "deeper", ".git")
+	if err := os.MkdirAll(filepath.Dir(pointer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pointer, []byte("gitdir: ../../.git/modules/x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	walked := 0
+	old := nameWalk
+	nameWalk = func(b walkBounds) ([]indexEntry, bool, []indexEntry, bool) {
+		files, trunc, dirs, dtrunc := walkTree(b)
+		for _, f := range files {
+			if filepath.Base(f.rel) == ".git" {
+				walked++
+			}
+		}
+		return files, trunc, dirs, dtrunc
+	}
+	t.Cleanup(func() { nameWalk = old })
+	for _, tok := range []string{".git", "deeper/.git"} {
+		if r := resolveOne(t, s, repo, tok); len(r.Candidates) != 0 {
+			t.Fatalf("%s resolved to %+v", tok, r.Candidates)
+		}
+	}
+	if walked == 0 {
+		t.Fatal("the walk no longer lists a .git file: this test pins the wrong layer")
+	}
+	// Other names in the same folder still resolve.
+	wantOne(t, resolveOne(t, s, repo, "a.md"), filepath.Join(repo, "d", "a.md"), "name")
 }

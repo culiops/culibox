@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"log"
 	"path"
 	"path/filepath"
@@ -211,15 +212,15 @@ func nameStale(sn *nameSnap, onMiss bool, now time.Time) bool {
 // It waits for a build as long as it takes; nameSnapshotBy is the same with a
 // deadline.
 func (s *Server) nameSnapshot(root string, onMiss bool) *nameSnap {
-	return s.nameSnapshotBy(root, onMiss, time.Time{})
+	return s.nameSnapshotBy(context.Background(), root, onMiss, time.Time{})
 }
 
 // nameSnapshotBy is nameSnapshot for a caller that must answer by deadline
 // (zero: none). A build it starts or joins runs in its own goroutine; once
 // deadline plus nameWaitGrace has passed the caller stops waiting and gets an
 // empty snapshot marked truncated and pending, and the build, bounded by its own
-// budget, finishes for the next caller.
-func (s *Server) nameSnapshotBy(root string, onMiss bool, deadline time.Time) *nameSnap {
+// budget, finishes for the next caller. A cancelled ctx (the request went away) ends the wait the same way.
+func (s *Server) nameSnapshotBy(ctx context.Context, root string, onMiss bool, deadline time.Time) *nameSnap {
 	if e := s.nameIdx.peek(root); e != nil {
 		if sn := e.get(); !nameStale(sn, onMiss, s.nameClock()) {
 			return sn
@@ -253,6 +254,8 @@ func (s *Server) nameSnapshotBy(root string, onMiss bool, deadline time.Time) *n
 	case <-b.done:
 		return b.snap
 	case <-wait.C:
+		return &nameSnap{root: root, byName: map[string][]string{}, truncated: true, pending: true}
+	case <-ctx.Done(): // the caller is gone: stop waiting, the build finishes for the next one
 		return &nameSnap{root: root, byName: map[string][]string{}, truncated: true, pending: true}
 	}
 }
@@ -376,6 +379,11 @@ func (s *Server) buildNames(root string, nr nameRootWalk) *nameSnap {
 		// does not move.
 		rel := filepath.ToSlash(f.rel)
 		name := rel[f.baseStart:]
+		// A file named .git is a linked worktree's or a submodule's pointer, kept by git, never a file an agent names: the
+		// walk lists it (Go to file's index is the same walk), the name index does not.
+		if name == ".git" {
+			continue
+		}
 		byName[name] = append(byName[name], rel)
 		held += len(rel)
 	}
