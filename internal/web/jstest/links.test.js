@@ -64,7 +64,9 @@ test("a dot-directory segment never ends a path token", () => {
   assert.deepStrictEqual(kinds("/home/u/r/.claude/worktrees/t49"), []);
   assert.deepStrictEqual(kinds("~/r/.claude/worktrees/t49"), []);
   assert.deepStrictEqual(kinds("/r/.claude/worktrees/x/Makefile"), []);
-  assert.deepStrictEqual(kinds("node_modules/.bin/eslint"), []);
+  // Not cut at `.bin` as a shape (a) token: a relative run with no extension is
+  // now one whole shape (c) candidate, for the resolver to accept or refuse.
+  assert.deepStrictEqual(kinds("node_modules/.bin/eslint"), ["path:node_modules/.bin/eslint"]);
 });
 
 test("a file inside a worktree still links in full", () => {
@@ -434,4 +436,109 @@ test("suffix: adversarial line is fast", () => {
   const t0 = performance.now();
   scanLinks(s);
   assert.ok(performance.now() - t0 < 200, "scan took " + (performance.now() - t0) + "ms");
+});
+
+// ---- candidate shapes b and c (open the file the agent mentioned, spec 5.3) ----
+// scanLinks only finds candidates; whether one is a file is the resolver's call.
+
+const shaped = (s) => scanLinks(s).filter((t) => t.kind === "path").map((t) => [t.text, t.shape, t.line]);
+
+test("shape b: a bare name with an extension", () => {
+  assert.deepStrictEqual(shaped("01-health-desktop.png"), [["01-health-desktop.png", "b", undefined]]);
+  assert.deepStrictEqual(shaped("edit README.md now"), [["README.md", "b", undefined]]);
+  assert.deepStrictEqual(shaped("main.c"), [["main.c", "b", undefined]]);
+  assert.deepStrictEqual(shaped("x.test.js"), [["x.test.js", "b", undefined]]);
+  assert.deepStrictEqual(shaped("`2026-12-11-library-1b-plan.md`"), [["2026-12-11-library-1b-plan.md", "b", undefined]]);
+  assert.deepStrictEqual(shaped("(see app.css)."), [["app.css", "b", undefined]]);
+});
+
+test("shape b takes the :line[:col] suffix and the range covers it", () => {
+  assert.deepStrictEqual(shaped("app.css:12"), [["app.css", "b", 12]]);
+  const [t] = scanLinks("see app.css:12:5 ok");
+  assert.strictEqual(t.col, 5);
+  assert.strictEqual("see app.css:12:5 ok".slice(t.start, t.end), "app.css:12:5");
+});
+
+test("shape c: a path with a slash and no extension", () => {
+  assert.deepStrictEqual(shaped("docker/agent-box/Dockerfile"), [["docker/agent-box/Dockerfile", "c", undefined]]);
+  assert.deepStrictEqual(shaped("cat .git/HEAD"), [[".git/HEAD", "c", undefined]]);
+  assert.deepStrictEqual(shaped("cmd/culibox/main:3"), [["cmd/culibox/main", "c", 3]]);
+  assert.deepStrictEqual(shaped("see docker/agent-box/Dockerfile."), [["docker/agent-box/Dockerfile", "c", undefined]]);
+});
+
+test("shape c: a dot-directory run is now a candidate in full", () => {
+  assert.deepStrictEqual(shaped("node_modules/.bin/eslint"), [["node_modules/.bin/eslint", "c", undefined]]);
+});
+
+test("no path token for versions, numbers, abbreviations, dots and folders", () => {
+  for (const s of ["v0.17.0", "1.5", "e.g.", "i.e.", "e.g", "i.e", "foo.", "...", "docs/", "a/b/", "x//y", "./", "../", "a/.."]) {
+    assert.deepStrictEqual(shaped(s), [], s);
+  }
+});
+
+test("a host inside a URL stays one url token", () => {
+  assert.deepStrictEqual(kinds("see https://example.com/a.md"), ["url:https://example.com/a.md"]);
+  assert.deepStrictEqual(kinds("https://example.com"), ["url:https://example.com"]);
+  assert.deepStrictEqual(kinds("see https://example.com/a.md."), ["url:https://example.com/a.md"]);
+});
+
+test("shapes b and c never touch a slash and never overlap other tokens", () => {
+  // a.tar.gz/ is a folder: not shape b. The worktree claims v1.2/notes.md.
+  assert.deepStrictEqual(kinds("v1.2/notes.md and a.tar.gz/"), ["path:v1.2/notes.md"]);
+  assert.deepStrictEqual(shaped("a/b.go/c"), [["a/b.go/c", "c", undefined]]);
+  const toks = scanLinks("x.md a/b.go:1/c.ts d/Makefile https://u.dev/p.md e.go:2 f/g");
+  for (let i = 1; i < toks.length; i++) assert.ok(toks[i - 1].end <= toks[i].start, "no overlap at " + i);
+});
+
+test("absolute, ~/ and ../ tokens get no new shapes", () => {
+  assert.deepStrictEqual(kinds("/etc/hosts"), []);
+  assert.deepStrictEqual(kinds("~/notes/Makefile"), []);
+  assert.deepStrictEqual(kinds("../tmp/Makefile"), []);
+});
+
+test("resolve is false for /, ~/ and ../ tokens and true for the rest", () => {
+  const r = (s) => scanLinks(s).filter((t) => t.kind === "path").map((t) => [t.text, t.resolve, t.shape]);
+  assert.deepStrictEqual(r("/etc/x.md"), [["/etc/x.md", false, "a"]]);
+  assert.deepStrictEqual(r("~/a.md"), [["~/a.md", false, "a"]]);
+  assert.deepStrictEqual(r("../tmp/playwright-mcp/a.png"), [["../tmp/playwright-mcp/a.png", false, "a"]]);
+  assert.deepStrictEqual(r("docs/x.md"), [["docs/x.md", true, "a"]]);
+  assert.deepStrictEqual(r("./x.md"), [["./x.md", true, "a"]]);
+  assert.deepStrictEqual(r("x.md"), [["x.md", true, "b"]]);
+  assert.deepStrictEqual(r("docker/Dockerfile"), [["docker/Dockerfile", true, "c"]]);
+});
+
+test("url tokens carry no shape", () => {
+  assert.strictEqual(scanLinks("https://a.dev/x")[0].shape, undefined);
+});
+
+test("linksForRow carries shape and resolve through", () => {
+  const t = fakeTerm([{ text: "a.md src/b.go /c.go docker/Dockerfile" }], 60);
+  assert.deepStrictEqual(
+    linksForRow(t, 1).map((l) => [l.text, l.shape, l.resolve]),
+    [["a.md", "b", true], ["src/b.go", "a", true], ["/c.go", "a", false], ["docker/Dockerfile", "c", true]],
+  );
+});
+
+test("a token longer than the resolver accepts is not a shape b or c candidate", () => {
+  assert.deepStrictEqual(shaped("a".repeat(600) + ".md"), []);
+  assert.deepStrictEqual(shaped("a/" + "b".repeat(600)), []);
+});
+
+// Every new shape is found by plain JS over a run of word characters, not by a
+// lookahead, so none of these may cost more than a linear scan.
+test("the new shapes stay linear on crafted lines", () => {
+  for (const s of [
+    "a".repeat(30000) + ".x",
+    "a.".repeat(20000),
+    "a/".repeat(20000),
+    "x.md ".repeat(6000),
+    "a/b" + ":1".repeat(30000),
+    "a/b ".repeat(6000),
+    "https://u.dev/x ".repeat(3000) + "y.md ".repeat(3000),
+  ]) {
+    const t0 = process.hrtime.bigint();
+    scanLinks(s);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 200, "scan of " + s.slice(0, 12) + "... took " + ms.toFixed(1) + "ms");
+  }
 });
