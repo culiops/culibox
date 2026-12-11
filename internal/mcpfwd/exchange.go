@@ -766,12 +766,16 @@ type exchange struct {
 	// is matched in time linear in its length, whatever the batch sizes.
 	index map[string]int
 	key   []byte // scratch for a reply id's canonical bytes
+	// stamp[i] == gen marks request i as answered earlier in the line being
+	// read.
+	stamp []uint32
+	gen   uint32
 	w     walker
 }
 
 func newExchange(u Upstream, host string, st *State, emit func([]byte) error, ids []reqID) *exchange {
 	x := &exchange{u: u, host: host, st: st, emit: emit, ids: ids, answered: make([]bool, len(ids)), left: len(ids),
-		initIndex: -1, index: make(map[string]int, len(ids))}
+		initIndex: -1, index: make(map[string]int, len(ids)), stamp: make([]uint32, len(ids))}
 	for i, id := range ids {
 		k, _ := canonID(x.key, id.raw)
 		x.key = k
@@ -821,121 +825,176 @@ func (x *exchange) match(raw []byte) int {
 	return -1
 }
 
-// objects calls fn with each object of a reply line: the line itself, or each
-// element of a batch. ok is false when a batch element is not an object.
-func objects(line []byte, fn func(obj []byte) bool) (ok bool) {
-	if line[0] != '[' {
-		return fn(line)
+// The kinds of reply object.
+const (
+	objMessage    = iota // a server request or notification: passed on
+	objAnswer            // a response with a result or an error to a box request
+	objOther             // a response to a box request with neither: passed on, answers nothing
+	objForeign           // a response to an id the box did not send, or not an object
+	objUnreadable        // not valid JSON-RPC: more than one id, or a method with a result or an error
+)
+
+// classify reads one reply object. idx is the box request it names (objAnswer,
+// objOther); result is its result, for an answer that has one.
+func (x *exchange) classify(obj []byte) (kind, idx int, result []byte) {
+	if len(obj) == 0 || obj[0] != '{' {
+		return objForeign, -1, nil
 	}
-	ok = true
-	elements(line, func(e []byte) bool {
-		if len(e) == 0 || e[0] != '{' {
-			ok = false
-			return false
-		}
-		if !fn(e) {
-			ok = false
-			return false
+	var hasMethod, hasResult, hasError bool
+	ids := 0
+	idx = -1
+	x.w.members(obj, func(k, v []byte) bool {
+		switch string(k) {
+		case "method":
+			hasMethod = true
+		case "result":
+			hasResult, result = true, v
+		case "error":
+			hasError = true
+		case "id":
+			// A peer keeps only the last of repeated ids, so two ids are refused.
+			ids++
+			idx = x.match(v)
 		}
 		return true
 	})
-	return ok
+	switch {
+	case ids > 1, hasMethod && (hasResult || hasError):
+		return objUnreadable, -1, nil
+	case hasMethod:
+		return objMessage, -1, nil
+	case ids == 0 || idx < 0:
+		return objForeign, -1, nil
+	case hasResult || hasError:
+		if !hasResult {
+			result = nil
+		}
+		return objAnswer, idx, result
+	}
+	return objOther, idx, nil
 }
 
-// check reads a reply line, valid JSON, one object at a time. ok is false when
-// it holds a response to an id this exchange did not send (or a batch element
-// that is not an object). answersInit is true when it carries the initialize
-// result; version is that result's protocolVersion when it has the right form.
-func (x *exchange) check(line []byte) (ok, answersInit bool, version string) {
-	ok = objects(line, func(obj []byte) bool {
-		var isRequest, hasResult, foreign bool
-		var result []byte
-		ids, initHit := 0, false
-		x.w.members(obj, func(k, v []byte) bool {
-			switch string(k) {
-			case "method":
-				isRequest = true
-			case "result":
-				hasResult, result = true, v
-			case "id":
-				ids++
-				switch i := x.match(v); {
-				case i < 0:
-					foreign = true
-				case i == x.initIndex:
-					initHit = true
-				}
-			}
-			return true
-		})
-		if isRequest {
-			return true // a server request or notification
-		}
-		if ids == 0 || foreign {
+// repeat reports that an answer to box request idx was already given, in an
+// earlier line or earlier in this one (x.gen marks this one), and marks it.
+func (x *exchange) repeat(idx int) bool {
+	if x.answered[idx] || x.stamp[idx] == x.gen {
+		return true
+	}
+	x.stamp[idx] = x.gen
+	return false
+}
+
+// check reads a reply line, valid JSON, one object at a time: the line, or
+// each element of a batch. bad is objForeign or objUnreadable when an object
+// is (the walk stops there), else 0. repeats counts the answers to a request
+// already answered. answersInit is true when it carries the initialize result;
+// version is that result's protocolVersion when it has the right form.
+func (x *exchange) check(line []byte) (bad, repeats int, answersInit bool, version string) {
+	x.gen++
+	visit := func(obj []byte) bool {
+		kind, idx, result := x.classify(obj)
+		switch kind {
+		case objForeign, objUnreadable:
+			bad = kind
 			return false
-		}
-		if initHit && hasResult {
-			answersInit = true
-			x.w.members(result, func(k, v []byte) bool {
-				if string(k) == "protocolVersion" {
-					var s string
-					version = ""
-					if len(v) < 32 && json.Unmarshal(v, &s) == nil && versionRE.MatchString(s) {
-						version = s
-					}
-				}
+		case objAnswer:
+			if x.repeat(idx) {
+				repeats++
 				return true
-			})
+			}
+			if idx == x.initIndex && result != nil {
+				answersInit = true
+				version = ""
+				x.w.members(result, func(k, v []byte) bool {
+					if string(k) == "protocolVersion" {
+						var s string
+						version = ""
+						if len(v) < 32 && json.Unmarshal(v, &s) == nil && versionRE.MatchString(s) {
+							version = s
+						}
+					}
+					return true
+				})
+			}
 		}
 		return true
-	})
-	return ok, answersInit, version
+	}
+	if line[0] == '[' {
+		elements(line, visit)
+	} else {
+		visit(line)
+	}
+	return bad, repeats, answersInit, version
 }
 
-// mark records the requests a checked reply line answers (a response with a
-// result or an error).
+// withoutRepeats is a batch line without the answers to requests already
+// answered, keeping the first of each; nil when nothing is left. It is built
+// only when a batch repeats an answer.
+func (x *exchange) withoutRepeats(line []byte) []byte {
+	x.gen++
+	out := append(make([]byte, 0, len(line)), '[')
+	n := 0
+	elements(line, func(e []byte) bool {
+		if kind, idx, _ := x.classify(e); kind == objAnswer && x.repeat(idx) {
+			return true
+		}
+		if n > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, e...)
+		n++
+		return true
+	})
+	if n == 0 {
+		return nil
+	}
+	return append(out, ']')
+}
+
+// mark records the requests a checked reply line answers.
 func (x *exchange) mark(line []byte) {
-	objects(line, func(obj []byte) bool {
-		isRequest, answers := false, false
-		x.w.members(obj, func(k, _ []byte) bool {
-			switch string(k) {
-			case "method":
-				isRequest = true
-			case "result", "error":
-				answers = true
-			}
-			return true
-		})
-		if isRequest || !answers {
-			return true
+	visit := func(obj []byte) bool {
+		if kind, idx, _ := x.classify(obj); kind == objAnswer && !x.answered[idx] {
+			x.answered[idx] = true
+			x.left--
 		}
-		x.w.members(obj, func(k, v []byte) bool {
-			if string(k) == "id" {
-				if i := x.match(v); i >= 0 && !x.answered[i] {
-					x.answered[i] = true
-					x.left--
-				}
-			}
-			return true
-		})
 		return true
-	})
+	}
+	if line[0] == '[' {
+		elements(line, visit)
+	} else {
+		visit(line)
+	}
 }
 
-// deliver sends one reply line, valid JSON, to the box. A line that answers an
-// id the box did not send is never emitted: strict (a JSON reply) fails the
-// exchange, otherwise (one event of a stream) it is skipped. done is true when
-// the exchange must stop reading, and outcome then says why.
+// deliver sends one reply line, valid JSON, to the box.
+//   - An object that is not valid JSON-RPC (two ids; a method with a result or
+//     an error) fails the exchange.
+//   - A line that answers an id the box did not send is never emitted: strict
+//     (a JSON reply) fails the exchange, otherwise (one event of a stream) it
+//     is skipped.
+//   - A second answer to the same request is dropped: a line that is only that
+//     is skipped, a batch is passed on without it.
+//
+// done is true when the exchange must stop reading, and outcome then says why.
 func (x *exchange) deliver(line []byte, strict bool) (done bool, outcome string) {
 	if reflects(line, x.u.Token) {
 		return true, x.fail(OutcomeReflected, textReflected(x.host))
 	}
-	ok, answersInit, version := x.check(line)
-	if !ok {
-		if strict {
-			return true, x.fail(OutcomeUpstreamStatus, textUnreadable(x.host))
-		}
+	bad, repeats, answersInit, version := x.check(line)
+	switch {
+	case bad == objUnreadable, bad == objForeign && strict:
+		return true, x.fail(OutcomeUpstreamStatus, textUnreadable(x.host))
+	case bad == objForeign:
 		return false, ""
+	}
+	if repeats > 0 {
+		if line[0] != '[' {
+			return false, ""
+		}
+		if line = x.withoutRepeats(line); line == nil {
+			return false, ""
+		}
 	}
 	// The stream's state is set before the agent can see the answer and send
 	// its next message, which must carry it.
@@ -959,6 +1018,29 @@ func (x *exchange) deliver(line []byte, strict bool) (done bool, outcome string)
 	return false, ""
 }
 
+// oversizeIDs is the id of a box line too large to forward, read from the top
+// level of an object only (no validation, no descent into values), so the
+// refusal can answer it.
+func oversizeIDs(line []byte) []reqID {
+	var w walker
+	var id []byte
+	hasMethod := false
+	w.members(line, func(k, v []byte) bool {
+		switch string(k) {
+		case "id":
+			id = v
+		case "method":
+			hasMethod = true
+		}
+		return true
+	})
+	var key []byte
+	if r, ok := newReqID(id, &key); ok && hasMethod {
+		return []reqID{r}
+	}
+	return nil
+}
+
 // Exchange forwards one line from the box to the upstream as a Streamable HTTP
 // POST with the Bearer token, and calls emit once per reply line as it arrives
 // (an event stream is passed on event by event, never buffered whole). emit
@@ -974,13 +1056,15 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 	if !ok {
 		host = "the server"
 	}
-	msg, ok := inspect(line)
-	x := newExchange(u, host, st, emit, msg.ids)
-	x.ctx = ctx
 	if len(line) > maxLine {
+		x := newExchange(u, host, st, emit, oversizeIDs(line))
+		x.ctx = ctx
 		res.Outcome = x.fail(OutcomeBadLine, textLineTooLarge)
 		return res
 	}
+	msg, ok := inspect(line)
+	x := newExchange(u, host, st, emit, msg.ids)
+	x.ctx = ctx
 	if !ok {
 		res.Outcome = x.fail(OutcomeBadLine, textBadLine)
 		return res

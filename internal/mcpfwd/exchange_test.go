@@ -1576,3 +1576,104 @@ func TestExchangeFailStopsWhenStreamEnds(t *testing.T) {
 		t.Fatalf("emitted %d, %d left", n, x.left)
 	}
 }
+
+// replyEnv serves one JSON reply or one event stream.
+func replyEnv(t *testing.T, sse bool, body string) *env {
+	t.Helper()
+	return newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sse {
+			w.Header().Set("Content-Type", "text/event-stream")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		io.WriteString(w, body)
+	}))
+}
+
+func sseOf(lines ...string) string {
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString("data: " + l + "\n\n")
+	}
+	return b.String()
+}
+
+const boxPair = `[{"jsonrpc":"2.0","id":1,"method":"a"},{"jsonrpc":"2.0","id":2,"method":"b"}]`
+
+// An object with two ids is not read: a peer keeps only the last one, so one
+// request would look answered while another never is.
+func TestExchangeRefusesRepeatedIDMember(t *testing.T) {
+	unreadable := "example.com sent a reply CuliBox could not read."
+	reply := `{"jsonrpc":"2.0","id":1,"id":2,"result":{}}`
+	for _, sse := range []bool{false, true} {
+		body := reply
+		if sse {
+			body = sseOf(reply)
+		}
+		res, lines := collect(t, replyEnv(t, sse, body).up, &State{}, boxPair)
+		wantOutcome(t, res, OutcomeUpstreamStatus, 200)
+		wantLines(t, lines, errText("1", unreadable), errText("2", unreadable))
+	}
+	// In a batch element and in a server request too.
+	res, lines := collect(t, replyEnv(t, true, sseOf(`[{"jsonrpc":"2.0","id":1,"result":{}},{"jsonrpc":"2.0","id":2,"id":2,"result":{}}]`)).up, &State{}, boxPair)
+	wantOutcome(t, res, OutcomeUpstreamStatus, 200)
+	wantLines(t, lines, errText("1", unreadable), errText("2", unreadable))
+	res, lines = collect(t, replyEnv(t, true, sseOf(`{"jsonrpc":"2.0","id":"s","id":"t","method":"sampling/createMessage"}`)).up, &State{}, toolsCall)
+	wantOutcome(t, res, OutcomeUpstreamStatus, 200)
+	wantLines(t, lines, errText("7", unreadable))
+}
+
+// A second answer to the same request is dropped; the first one goes through.
+func TestExchangeDropsRepeatedAnswers(t *testing.T) {
+	a1 := `{"jsonrpc":"2.0","id":1,"result":"first"}`
+	a1again := `{"jsonrpc":"2.0","id":1,"result":"second"}`
+	a2 := `{"jsonrpc":"2.0","id":2,"result":{}}`
+	// In one batch.
+	for _, sse := range []bool{false, true} {
+		body := "[" + a1 + "," + a1again + "," + a2 + "]"
+		if sse {
+			body = sseOf(body)
+		}
+		res, lines := collect(t, replyEnv(t, sse, body).up, &State{}, boxPair)
+		wantOutcome(t, res, OutcomeOK, 200)
+		wantLines(t, lines, "["+a1+","+a2+"]")
+	}
+	// Across events of one stream.
+	res, lines := collect(t, replyEnv(t, true, sseOf(a1, a1again, "["+a1again+"]", a2)).up, &State{}, boxPair)
+	wantOutcome(t, res, OutcomeOK, 200)
+	wantLines(t, lines, a1, a2)
+}
+
+// An object with a method and a result or an error is neither a request nor
+// an answer, so it is never passed on as a server request.
+func TestExchangeRefusesMethodWithResult(t *testing.T) {
+	unreadable := errText("7", "example.com sent a reply CuliBox could not read.")
+	for _, reply := range []string{
+		`{"jsonrpc":"2.0","id":7,"method":"x","result":{}}`,
+		`{"jsonrpc":"2.0","id":"s-1","method":"sampling/createMessage","error":{"code":1,"message":"m"}}`,
+	} {
+		for _, sse := range []bool{false, true} {
+			body := reply
+			if sse {
+				body = sseOf(reply, `{"jsonrpc":"2.0","id":7,"result":{}}`)
+			}
+			res, lines := collect(t, replyEnv(t, sse, body).up, &State{}, toolsCall)
+			wantOutcome(t, res, OutcomeUpstreamStatus, 200)
+			wantLines(t, lines, unreadable)
+		}
+	}
+}
+
+// A line over 4 MiB is refused before it is validated or walked; the id at its
+// top level is still answered, even when the rest is not valid JSON.
+func TestExchangeOversizeLineRefusedFirst(t *testing.T) {
+	var hits atomic.Int64
+	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	line := `{"jsonrpc":"2.0","id":"big","method":"tools/call","params":{"x":"` + strings.Repeat("z", maxLine) + `"` // never closed
+	res, lines := collect(t, e.up, &State{}, line)
+	wantOutcome(t, res, OutcomeBadLine, 0)
+	wantLines(t, lines, errText(`"big"`, "This message is too large (limit 4 MB)."))
+	if hits.Load() != 0 {
+		t.Fatal("sent upstream")
+	}
+}
