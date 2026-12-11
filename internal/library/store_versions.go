@@ -411,8 +411,10 @@ var (
 // before writes nothing for it afterwards (SetUpdateOf, PlaceVersionOf).
 //
 //   - SwitchUpdate: only with updates checked (on), while StateOf by now and
-//     wait is "offer" and the ready version is to (else ErrChanged: the user
-//     saw another offer, or its wait is not over by this clock). The version
+//     wait is "offer", the ready version is to and its stored Review is
+//     review, the one the page showed (else ErrChanged: the user saw another
+//     offer, or its wait is not over by this clock). review is ignored for
+//     SwitchBack. The version
 //     becomes Ready with Since now; the version left becomes the previous
 //     one (the earlier previous version's folder goes); the offer and the
 //     sightings not newer than the new version are cleared, and
@@ -439,7 +441,7 @@ var (
 // failure there goes to the store's logf (SetLogf), not to the caller: the
 // switch is done, and an error would tell the user it was not. The boot sweep
 // and the next SetUpdate remove them.
-func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, actor string, now time.Time, wait time.Duration, on bool) (from, toV Version, err error) {
+func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, review bool, actor string, now time.Time, wait time.Duration, on bool) (from, toV Version, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.loadErr != nil {
@@ -466,6 +468,11 @@ func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, actor str
 	case SwitchUpdate:
 		if !on || StateOf(cur, on, now, wait).State != "offer" || cur.Update.Ready.Commit != to {
 			return Version{}, Version{}, fmt.Errorf("%w: %s %s has no such update ready", ErrChanged, k, name)
+		}
+		if review != cur.Update.Review {
+			// The page showed this update with another review (text only,
+			// or "What is new" first): not the update the user was shown.
+			return Version{}, Version{}, fmt.Errorf("%w: %s %s: the page showed another review", ErrChanged, k, name)
 		}
 		target, action = cur.Update.Ready.clone(), auditUpdated
 		left := cur.Version.clone()

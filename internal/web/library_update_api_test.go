@@ -96,13 +96,13 @@ func TestSwitchNeverTouchesProjects(t *testing.T) {
 	}
 	g.rec.events = nil
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	if _, _, err := st.Switch(library.KindSkill, "x", library.SwitchUpdate, b, storeActor, at, library.DefaultUpdateWait, true); err != nil {
+	if _, _, err := st.Switch(library.KindSkill, "x", library.SwitchUpdate, b, false, storeActor, at, library.DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := records(); got != want {
 		t.Fatalf("an update changed the projects:\n got %s\nwant %s", got, want)
 	}
-	if _, _, err := st.Switch(library.KindSkill, "x", library.SwitchBack, a, storeActor, at.Add(time.Hour), library.DefaultUpdateWait, true); err != nil {
+	if _, _, err := st.Switch(library.KindSkill, "x", library.SwitchBack, a, false, storeActor, at.Add(time.Hour), library.DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := records(); got != want {
@@ -178,6 +178,7 @@ type fakeLibUpdates struct {
 	switchErr error
 	how       library.SwitchKind
 	to, actor string
+	review    bool
 
 	file                      []byte
 	fileErr                   error
@@ -204,9 +205,9 @@ func (f *fakeLibUpdates) UpdateView(name string) (library.Entry, library.Changes
 	return f.view, f.viewChange, f.viewErr
 }
 
-func (f *fakeLibUpdates) Switch(name string, how library.SwitchKind, to, actor string) (library.Entry, error) {
+func (f *fakeLibUpdates) Switch(name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error) {
 	f.note(fmt.Sprintf("switch %s %d %s", name, how, to))
-	f.how, f.to, f.actor = how, to, actor
+	f.how, f.to, f.review, f.actor = how, to, review, actor
 	return f.switchRes, f.switchErr
 }
 
@@ -504,8 +505,20 @@ func TestLibraryUpdatePostChangedOffer(t *testing.T) {
 	if code, msg := libErr(t, w); w.Code != 409 || code != "update_changed" || msg != UpdateChangedText {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	if u.how != library.SwitchUpdate || u.to != commitN('b') || u.actor != storeActor {
-		t.Errorf("switch got how=%d to=%q actor=%q", u.how, u.to, u.actor)
+	if u.how != library.SwitchUpdate || u.to != commitN('b') || u.actor != storeActor || u.review {
+		t.Errorf("switch got how=%d to=%q actor=%q review=%v", u.how, u.to, u.actor, u.review)
+	}
+	// The review the page showed goes to the switch as it was sent.
+	for body, want := range map[string]bool{
+		`{"to":"` + commitN('b') + `","review":true}`:  true,
+		`{"to":"` + commitN('b') + `","review":false}`: false,
+		`{"to":"` + commitN('b') + `"}`:                false,
+	} {
+		u.review = !want
+		g.call("POST", "/api/library/entries/skill/x/update", body)
+		if u.review != want {
+			t.Errorf("body %s: switch got review=%v", body, u.review)
+		}
 	}
 	// The success: the entry, as the list shows it.
 	u.switchErr = nil
@@ -529,12 +542,12 @@ func TestLibraryUpdatePostChangedOffer(t *testing.T) {
 		t.Errorf("entry = %v", got.Entry)
 	}
 	// A bad body.
-	for _, body := range []string{``, `{}`, `{"to":""}`, `not json`, `{"to":5}`} {
+	for _, body := range []string{``, `{}`, `{"to":""}`, `not json`, `{"to":5}`, `{"to":"` + commitN('b') + `","review":"yes"}`} {
 		if w := g.call("POST", "/api/library/entries/skill/x/update", body); w.Code != 400 {
 			t.Errorf("body %q: %d %s", body, w.Code, w.Body)
 		}
 	}
-	if len(u.called()) != 2 {
+	if len(u.called()) != 5 {
 		t.Errorf("a bad body reached the service: %v", u.called())
 	}
 }

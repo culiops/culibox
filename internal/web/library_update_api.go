@@ -27,8 +27,10 @@ type LibraryUpdateService interface {
 	// the update changes; library.ErrNoUpdate when none is on offer.
 	UpdateView(name string) (library.Entry, library.Changes, error)
 	// Switch updates to the ready version or goes back to the previous one,
-	// to being the commit the user saw, and returns the entry afterwards.
-	Switch(name string, how library.SwitchKind, to, actor string) (library.Entry, error)
+	// to being the commit the user saw and, for an update, review the review
+	// the page showed (library.ErrChanged when either differs), and returns
+	// the entry afterwards.
+	Switch(name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error)
 	// FileAt reads a file of the current, previous or ready version.
 	FileAt(name, commit, rel string) ([]byte, error)
 }
@@ -252,13 +254,18 @@ func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, name string) {
 }
 
 // handleLibrarySwitch is the update or the go back: a browser-only POST with
-// the commit the user saw. Nothing else in CuliBox switches a version.
+// the commit the user saw and, for an update, the review the page showed
+// ("review": true when the page opened "What is new" first; absent is
+// false). Nothing else in CuliBox switches a version.
 func (s *Server) handleLibrarySwitch(w http.ResponseWriter, r *http.Request, name string, how library.SwitchKind) {
 	if !browserOnly(w, r, libBrowserOnlyMsg) {
 		return
 	}
+	// review is the review the page showed for the update ("What is new"
+	// first, or text only); a go back ignores it.
 	var req struct {
-		To string `json:"to"`
+		To     string `json:"to"`
+		Review bool   `json:"review"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
@@ -267,7 +274,7 @@ func (s *Server) handleLibrarySwitch(w http.ResponseWriter, r *http.Request, nam
 		writeErr(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	e, err := s.LibraryUpdates.Switch(name, how, req.To, storeActor)
+	e, err := s.LibraryUpdates.Switch(name, how, req.To, req.Review, storeActor)
 	if err != nil {
 		writeLibraryUpdateErr(w, "switch", err)
 		return

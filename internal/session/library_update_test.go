@@ -86,11 +86,12 @@ func updRig(t *testing.T) (libRig, *library.Store, *updHooks) {
 	return r, st, h
 }
 
-// updSwitch switches tf-review as the browser route does.
+// updSwitch switches tf-review as the browser route does (an update with the
+// review the row showed: version B changes the script).
 func updSwitch(t *testing.T, st *library.Store, how library.SwitchKind, to string) {
 	t.Helper()
 	at := updSeen.Add(library.DefaultUpdateWait)
-	if _, _, err := st.Switch(library.KindSkill, "tf-review", how, to, "web", at, library.DefaultUpdateWait, true); err != nil {
+	if _, _, err := st.Switch(library.KindSkill, "tf-review", how, to, how == library.SwitchUpdate, "web", at, library.DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 }

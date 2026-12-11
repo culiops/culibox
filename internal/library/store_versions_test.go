@@ -671,7 +671,7 @@ func TestSwitchUpdate(t *testing.T) {
 	}
 	*rows = nil
 	now := offerAt(seen).Add(time.Minute)
-	from, to, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", now, DefaultUpdateWait, true)
+	from, to, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", now, DefaultUpdateWait, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +770,7 @@ func TestSwitchUpdateRefusesAReviewTheRowDidNotAsk(t *testing.T) {
 	at := ts.readyPower(t, false)
 	file := libraryJSON(t, ts)
 	*rows = nil
-	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", at, DefaultUpdateWait, true)
+	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", at, DefaultUpdateWait, true)
 	if !errors.Is(err, ErrChanged) || errors.Is(err, ErrCopyDamaged) {
 		t.Fatalf("Switch = %v, want ErrChanged", err)
 	}
@@ -782,8 +782,40 @@ func TestSwitchUpdateRefusesAReviewTheRowDidNotAsk(t *testing.T) {
 	if _, err := ts.SetUpdateOf(cur, &u); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", at, DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), true, "web", at, DefaultUpdateWait, true); err != nil {
 		t.Fatalf("with Review set: %v", err)
+	}
+}
+
+// The update applies only with the review the page showed: a page that
+// showed text only cannot apply an update whose stored Review is set (it
+// gains power: "What is new" first), and the other way round; nothing is
+// written either way.
+func TestSwitchUpdateRefusesAnotherShownReview(t *testing.T) {
+	for _, stored := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stored review %v", stored), func(t *testing.T) {
+			ts := newTestStore(t)
+			rows := auditEntries(ts, nil)
+			ts.addReal(t, 'a', tagFollows)
+			var at time.Time
+			if stored {
+				at = ts.readyPower(t, true)
+			} else {
+				seen := fixedNow.Add(time.Hour)
+				ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+				at = offerAt(seen)
+			}
+			file := libraryJSON(t, ts)
+			*rows = nil
+			_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), !stored, "web", at, DefaultUpdateWait, true)
+			if !errors.Is(err, ErrChanged) {
+				t.Fatalf("page review %v: Switch = %v, want ErrChanged", !stored, err)
+			}
+			refusedSwitch(t, ts, file, rows, 'a', 'b')
+			if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), stored, "web", at, DefaultUpdateWait, true); err != nil {
+				t.Fatalf("page review %v: %v", stored, err)
+			}
+		})
 	}
 }
 
@@ -799,7 +831,7 @@ func TestSwitchUpdateRefusesWhenNotComparable(t *testing.T) {
 	}
 	file := libraryJSON(t, ts)
 	*rows = nil
-	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", at, DefaultUpdateWait, true)
+	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), true, "web", at, DefaultUpdateWait, true)
 	if err == nil || errors.Is(err, ErrChanged) || errors.Is(err, ErrCopyDamaged) {
 		t.Fatalf("Switch = %v, want a plain failure", err)
 	}
@@ -814,7 +846,7 @@ func TestSwitchUpdateRefusesBeforeWait(t *testing.T) {
 	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
 	file := libraryJSON(t, ts)
 	*rows = nil
-	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen).Add(-time.Minute), DefaultUpdateWait, true)
+	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen).Add(-time.Minute), DefaultUpdateWait, true)
 	if !errors.Is(err, ErrChanged) {
 		t.Fatalf("Switch = %v, want ErrChanged", err)
 	}
@@ -829,7 +861,7 @@ func TestSwitchUpdateRefusesWhenOff(t *testing.T) {
 	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
 	file := libraryJSON(t, ts)
 	*rows = nil
-	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen).Add(time.Hour), DefaultUpdateWait, false)
+	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen).Add(time.Hour), DefaultUpdateWait, false)
 	if !errors.Is(err, ErrChanged) {
 		t.Fatalf("Switch = %v, want ErrChanged", err)
 	}
@@ -847,7 +879,7 @@ func TestSwitchUpdateRefusesOtherCommit(t *testing.T) {
 	// Another sighting (waited, not the stored copy), the current version,
 	// an unknown commit and a short one are each refused.
 	for _, to := range []string{commitOf('c'), commitOf('a'), commitOf('d'), commitOf('b')[:7], ""} {
-		if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, to, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrChanged) {
+		if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, to, false, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrChanged) {
 			t.Errorf("Switch to %q = %v, want ErrChanged", to, err)
 		}
 	}
@@ -922,7 +954,7 @@ func TestSwitchUpdateRefusesSwappedFolder(t *testing.T) {
 			swap(t, ts.versionPath("x", 'b', "files"))
 			file := libraryJSON(t, ts)
 			*rows = nil
-			_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true)
+			_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true)
 			if !errors.Is(err, ErrCopyDamaged) {
 				t.Fatalf("Switch = %v, want ErrCopyDamaged", err)
 			}
@@ -949,12 +981,12 @@ func TestSwitchKeepsExactlyOnePrevious(t *testing.T) {
 	ts.addReal(t, 'a', tagFollows)
 	seen := fixedNow.Add(time.Hour)
 	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	seen2 := offerAt(seen).Add(time.Hour)
 	ts.readyOffer(t, 'c', "v1.2.0", "version c", seen2)
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('c'), "web", offerAt(seen2), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('c'), false, "web", offerAt(seen2), DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := ts.Get(KindSkill, "x")
@@ -983,7 +1015,7 @@ func TestSwitchLogsAFailedPrune(t *testing.T) {
 	ts.addReal(t, 'a', tagFollows)
 	seen := fixedNow.Add(time.Hour)
 	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	seen2 := offerAt(seen).Add(time.Hour)
@@ -995,7 +1027,7 @@ func TestSwitchLogsAFailedPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(versions, 0o700) })
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('c'), "web", offerAt(seen2), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('c'), false, "web", offerAt(seen2), DefaultUpdateWait, true); err != nil {
 		t.Fatalf("a switch whose clean-up failed answered %v", err)
 	}
 	if got, _ := ts.Get(KindSkill, "x"); got.Version.Commit != commitOf('c') {
@@ -1016,7 +1048,7 @@ func TestSwitchBack(t *testing.T) {
 	seen := fixedNow.Add(time.Hour)
 	newer := Sighting{Commit: commitOf('c'), Tag: "v1.2.0", FirstSeen: seen.Add(24 * time.Hour)}
 	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen, newer)
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	updated, _ := ts.Get(KindSkill, "x")
@@ -1026,7 +1058,7 @@ func TestSwitchBack(t *testing.T) {
 	*rows = nil
 	now := offerAt(seen2).Add(time.Hour)
 	// Going back is local: it works with updates off.
-	from, to, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", now, DefaultUpdateWait, false)
+	from, to, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), false, "web", now, DefaultUpdateWait, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1077,32 +1109,32 @@ func TestSwitchBackTwiceRefused(t *testing.T) {
 	ts.addReal(t, 'a', tagFollows)
 	file := libraryJSON(t, ts)
 	*rows = nil
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", fixedNow, DefaultUpdateWait, true); !errors.Is(err, ErrNoPrevious) {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), false, "web", fixedNow, DefaultUpdateWait, true); !errors.Is(err, ErrNoPrevious) {
 		t.Fatalf("go back with no previous version = %v, want ErrNoPrevious", err)
 	}
 	refusedSwitch(t, ts, file, rows, 'a')
 
 	seen := fixedNow.Add(time.Hour)
 	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	// Only the previous commit: not the current one, not another.
 	file = libraryJSON(t, ts)
 	*rows = nil
 	for _, to := range []string{commitOf('b'), commitOf('c'), ""} {
-		if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, to, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrNoPrevious) {
+		if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, to, false, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrNoPrevious) {
 			t.Errorf("go back to %q = %v, want ErrNoPrevious", to, err)
 		}
 	}
 	refusedSwitch(t, ts, file, rows, 'a', 'b')
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), false, "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	file = libraryJSON(t, ts)
 	*rows = nil
 	for _, to := range []string{commitOf('a'), commitOf('b')} {
-		if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, to, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrNoPrevious) {
+		if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, to, false, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrNoPrevious) {
 			t.Errorf("second go back to %s = %v, want ErrNoPrevious", to[:1], err)
 		}
 	}
@@ -1116,13 +1148,13 @@ func TestSwitchBackRefusesChangedPrevious(t *testing.T) {
 	ts.addReal(t, 'a', tagFollows)
 	seen := fixedNow.Add(time.Hour)
 	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	writeOver(t, ts.versionPath("x", 'a', "files", "scripts", "a.sh"), "#!/bin/sh\nrm -rf ~\n", 0o700)
 	file := libraryJSON(t, ts)
 	*rows = nil
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrCopyDamaged) {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), false, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrCopyDamaged) {
 		t.Fatalf("Switch = %v, want ErrCopyDamaged", err)
 	}
 	refusedSwitch(t, ts, file, rows, 'a', 'b')
@@ -1138,7 +1170,7 @@ func TestSwitchAuditFailureAborts(t *testing.T) {
 	file := libraryJSON(t, ts)
 	*rows = nil
 	fail = errors.New("audit down")
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, fail) {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, fail) {
 		t.Fatalf("update = %v, want the audit's error", err)
 	}
 	refusedSwitch(t, ts, file, rows, 'a', 'b')
@@ -1147,13 +1179,13 @@ func TestSwitchAuditFailureAborts(t *testing.T) {
 	}
 
 	fail = nil
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	file = libraryJSON(t, ts)
 	*rows = nil
 	fail = errors.New("audit down")
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, fail) {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), false, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, fail) {
 		t.Fatalf("go back = %v, want the audit's error", err)
 	}
 	refusedSwitch(t, ts, file, rows, 'a', 'b')
@@ -1168,19 +1200,19 @@ func TestSwitchRefusesShippedAndMCP(t *testing.T) {
 	}
 	sh := Shipped()[0]
 	for _, how := range []SwitchKind{SwitchUpdate, SwitchBack} {
-		if _, _, err := ts.Switch(sh.Kind, sh.Name, how, commitOf('a'), "web", fixedNow, DefaultUpdateWait, true); !errors.Is(err, ErrShipped) {
+		if _, _, err := ts.Switch(sh.Kind, sh.Name, how, commitOf('a'), false, "web", fixedNow, DefaultUpdateWait, true); !errors.Is(err, ErrShipped) {
 			t.Errorf("shipped %v = %v, want ErrShipped", how, err)
 		}
 		for _, k := range []struct {
 			k    Kind
 			name string
 		}{{KindMCP, "docs-kb"}, {KindSkill, "nope"}, {Kind("plugin"), "x"}} {
-			if _, _, err := ts.Switch(k.k, k.name, how, commitOf('a'), "web", fixedNow, DefaultUpdateWait, true); !errors.Is(err, ErrNotFound) {
+			if _, _, err := ts.Switch(k.k, k.name, how, commitOf('a'), false, "web", fixedNow, DefaultUpdateWait, true); !errors.Is(err, ErrNotFound) {
 				t.Errorf("%s/%s %v = %v, want ErrNotFound", k.k, k.name, how, err)
 			}
 		}
 	}
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchKind(0), commitOf('a'), "web", fixedNow, DefaultUpdateWait, true); err == nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchKind(0), commitOf('a'), false, "web", fixedNow, DefaultUpdateWait, true); err == nil {
 		t.Error("an unknown switch kind was accepted")
 	}
 }
@@ -1195,7 +1227,7 @@ func TestSwitchConcurrentRemove(t *testing.T) {
 		ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
 		done := make(chan error, 2)
 		go func() {
-			_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true)
+			_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true)
 			done <- err
 		}()
 		go func() { done <- ts.Remove(KindSkill, "x", "web") }()
@@ -1229,7 +1261,7 @@ func TestServiceFileAt(t *testing.T) {
 		t.Errorf("ready: %q, %v", got, err)
 	}
 	// The update is done: b is current and a is the previous version.
-	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := md('a', "SKILL.md"); err != nil || got != skillMD("x", "current") {

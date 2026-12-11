@@ -171,21 +171,21 @@ func TestLibraryUpdatesAdapterSwitchAndFiles(t *testing.T) {
 	if _, err := env.u.FileAt("x", strings.Repeat("c", 40), "SKILL.md"); !errors.Is(err, library.ErrNotFound) {
 		t.Errorf("FileAt other = %v", err)
 	}
-	e, err := env.u.Switch("x", library.SwitchUpdate, b, "web")
+	e, err := env.u.Switch("x", library.SwitchUpdate, b, true, "web")
 	if err != nil || e.Version.Commit != b || e.Previous == nil || e.Previous.Commit != a {
 		t.Fatalf("update: %+v, %v", e, err)
 	}
-	if _, err := env.u.Switch("x", library.SwitchUpdate, b, "web"); !errors.Is(err, library.ErrChanged) {
+	if _, err := env.u.Switch("x", library.SwitchUpdate, b, true, "web"); !errors.Is(err, library.ErrChanged) {
 		t.Errorf("a second update: %v", err)
 	}
 	if got, err := env.u.FileAt("x", a, "SKILL.md"); err != nil || !strings.Contains(string(got), "version a") {
 		t.Errorf("FileAt previous = %q, %v", got, err)
 	}
-	e, err = env.u.Switch("x", library.SwitchBack, a, "web")
+	e, err = env.u.Switch("x", library.SwitchBack, a, false, "web")
 	if err != nil || e.Version.Commit != a || e.Previous != nil {
 		t.Fatalf("back: %+v, %v", e, err)
 	}
-	if _, err := env.u.Switch("x", library.SwitchBack, a, "web"); !errors.Is(err, library.ErrNoPrevious) {
+	if _, err := env.u.Switch("x", library.SwitchBack, a, false, "web"); !errors.Is(err, library.ErrNoPrevious) {
 		t.Errorf("a second go back: %v", err)
 	}
 }

@@ -107,8 +107,8 @@ func (u libraryUpdates) UpdateView(name string) (library.Entry, library.Changes,
 // Switch updates to the ready version or goes back to the previous one, on the
 // user's click (the web's two browser-only routes call it), and returns the
 // entry afterwards.
-func (u libraryUpdates) Switch(name string, how library.SwitchKind, to, actor string) (library.Entry, error) {
-	if _, _, err := u.st.Switch(library.KindSkill, name, how, to, actor, u.now(), u.wait, u.on()); err != nil {
+func (u libraryUpdates) Switch(name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error) {
+	if _, _, err := u.st.Switch(library.KindSkill, name, how, to, review, actor, u.now(), u.wait, u.on()); err != nil {
 		return library.Entry{}, err
 	}
 	e, ok := u.st.Get(library.KindSkill, name)
