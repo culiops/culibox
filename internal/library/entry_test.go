@@ -76,7 +76,7 @@ func TestEntryValidate(t *testing.T) {
 			e.Source = Source{Type: "url"}
 			e.Version = Version{}
 		}, true},
-		{"bearer auth in 1a", func(e *Entry) { e.Needs.Auth = "bearer" }, true},
+		{"bearer auth on a skill", func(e *Entry) { e.Needs.Auth = "bearer" }, true},
 		{"unknown kind plugin", func(e *Entry) { e.Kind = "plugin" }, true},
 		{"empty kind", func(e *Entry) { e.Kind = "" }, true},
 		{"bad name", func(e *Entry) { e.Name = "Bad Name" }, true},
@@ -202,5 +202,57 @@ func TestEntryJSONRoundTrip(t *testing.T) {
 		if _, ok := m[k]; !ok {
 			t.Errorf("key %q missing in %s", k, b)
 		}
+	}
+}
+
+func validBearer() Entry {
+	return Entry{
+		Name: "kb", Kind: KindMCP, Origin: OriginAdded,
+		Source: Source{Type: "url", URL: "https://API.Example.com/mcp"},
+		Needs:  Needs{Auth: AuthBearer, Token: "kb-token", Hosts: []string{"api.example.com"}},
+	}
+}
+
+func TestEntryValidateBearer(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(e *Entry)
+		want   string // "" = valid, else a part of the error
+	}{
+		{"valid bearer entry", func(e *Entry) {}, ""},
+		{"valid, trailing dot host in the url", func(e *Entry) { e.Source.URL = "https://api.example.com./mcp" }, ""},
+		{"no auth, no token", func(e *Entry) { e.Needs.Auth, e.Needs.Token = "", "" }, ""},
+		{"bearer on a skill", func(e *Entry) {
+			e.Kind = KindSkill
+			e.Source = Source{Type: "git", Repo: "github.com/o/r"}
+			e.Version = Version{Commit: commitOf('a')}
+		}, "mcp"},
+		{"bearer on an image source", func(e *Entry) { e.Source = Source{Type: "image", Command: "x"} }, "url"},
+		{"bad token name", func(e *Entry) { e.Needs.Token = "Tok_1" }, "token"},
+		{"empty token", func(e *Entry) { e.Needs.Token = "" }, "token"},
+		{"hosts not the url host", func(e *Entry) { e.Needs.Hosts = []string{"other.example.com"} }, "host"},
+		{"no hosts", func(e *Entry) { e.Needs.Hosts = nil }, "host"},
+		{"two hosts", func(e *Entry) { e.Needs.Hosts = []string{"api.example.com", "other.example.com"} }, "host"},
+		{"a provider set", func(e *Entry) { e.Needs.Provider = "github" }, "provider"},
+		{"a token without auth", func(e *Entry) { e.Needs.Auth = "" }, "token"},
+		{"auth basic", func(e *Entry) { e.Needs.Auth = "basic" }, "basic"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := validBearer()
+			c.mutate(&e)
+			err := e.Validate()
+			switch {
+			case c.want == "" && err != nil:
+				t.Fatalf("Validate() = %v, want nil", err)
+			case c.want != "" && err == nil:
+				t.Fatalf("Validate() = nil, want an error about %q", c.want)
+			case c.want != "" && !strings.Contains(err.Error(), c.want):
+				t.Fatalf("Validate() = %v, want it to mention %q", err, c.want)
+			}
+			if err != nil && !strings.HasPrefix(err.Error(), "library: ") {
+				t.Errorf("error %q does not follow the library: style", err)
+			}
+		})
 	}
 }

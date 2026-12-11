@@ -128,6 +128,8 @@ type libraryEntryView struct {
 	Version       libraryVersionView `json:"version"`
 	Provider      string             `json:"provider,omitempty"`
 	ProviderLabel string             `json:"provider_label,omitempty"`
+	Auth          string             `json:"auth,omitempty"`
+	Token         string             `json:"token,omitempty"`
 	EveryBox      bool               `json:"every_box,omitempty"`
 	Scripts       int                `json:"scripts"`
 	Extra         []string           `json:"extra"`
@@ -155,7 +157,7 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	v := libraryEntryView{Name: e.Name, Kind: e.Kind, Origin: e.Origin, Description: e.Description,
 		Source:   librarySourceView{Type: e.Source.Type, Repo: e.Source.Repo, Path: e.Source.Path, URL: e.Source.URL, Follows: e.Source.Follows},
 		Version:  libraryVersionView{Label: e.Version.Label, Commit: e.Version.Commit, Tag: e.Version.Tag},
-		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, EveryBox: e.EveryBox,
+		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, Auth: e.Needs.Auth, Token: e.Needs.Token, EveryBox: e.EveryBox,
 		Extra: []string{}, OnIn: []string{}}
 	if e.Source.URL != "" {
 		v.Source.Host = libraryURLHost(e.Source.URL)

@@ -31,9 +31,13 @@ const (
 	maxFileBytes = 8 << 20
 )
 
-// FormatVersion is the library.json version this build writes and reads. A
-// higher one loads nothing and refuses writes (datacompat).
-var FormatVersion = 1
+// FormatVersion is the highest library.json version this build reads. A higher
+// one loads nothing and refuses writes (datacompat). Version 2 adds the bearer
+// sign-in of a remote MCP entry (Needs.Auth). The file is written as version 2
+// only while a row carries an auth, and as version 1 otherwise, so a file with
+// no bearer row stays readable by a build that knows only version 1. That
+// older build reads version 2 as "newer", never as "damaged".
+var FormatVersion = 2
 
 var (
 	// ErrReserved: an MCP entry may not take a name CuliBox itself uses.
@@ -165,7 +169,7 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 	if err := json.Unmarshal(b, &ff); err != nil {
 		return nil, nil, nil, corrupt(err.Error())
 	}
-	if ff.Version != FormatVersion {
+	if ff.Version < 1 || ff.Version > FormatVersion {
 		return nil, nil, nil, corrupt(fmt.Sprintf("unknown version %d", ff.Version))
 	}
 	seen := map[[2]string]bool{}
@@ -649,7 +653,25 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 		rows = append(rows, b)
 	}
 	rows = append(rows, s.kept...)
-	b, err := json.Marshal(fileFormat{Version: FormatVersion, Entries: rows})
+	version := 1
+	for _, e := range entries {
+		if e.Needs.Auth != "" {
+			version = 2
+		}
+	}
+	for _, raw := range s.kept {
+		// A kept row is raw JSON this build did not load. A row that carries an
+		// auth would make a version 1 reader call the whole file damaged.
+		var r struct {
+			Needs struct {
+				Auth string `json:"auth"`
+			} `json:"needs"`
+		}
+		if json.Unmarshal(raw, &r) == nil && r.Needs.Auth != "" {
+			version = 2
+		}
+	}
+	b, err := json.Marshal(fileFormat{Version: version, Entries: rows})
 	if err != nil {
 		return err
 	}

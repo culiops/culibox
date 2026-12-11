@@ -1095,3 +1095,36 @@ func TestLibraryAPICheckBusyIs429(t *testing.T) {
 		t.Fatalf("%d code %q msg %q", w.Code, code, msg)
 	}
 }
+
+func TestLibraryAPIListShowsAuthAndToken(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.entries = []library.Entry{
+		{Name: "docs-kb", Kind: library.KindMCP, Origin: library.OriginAdded,
+			Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp"}, Needs: library.Needs{Hosts: []string{"docs.example.com"}}},
+		{Name: "api-kb", Kind: library.KindMCP, Origin: library.OriginAdded,
+			Source: library.Source{Type: "url", URL: "https://api.example.com/mcp"},
+			Needs:  library.Needs{Hosts: []string{"api.example.com"}, Auth: library.AuthBearer, Token: "api-token"}},
+	}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Entries) != 2 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	byName := map[string]map[string]any{}
+	for _, e := range got.Entries {
+		byName[e["name"].(string)] = e
+	}
+	if e := byName["api-kb"]; e["auth"] != "bearer" || e["token"] != "api-token" {
+		t.Errorf("api-kb: auth = %v, token = %v", e["auth"], e["token"])
+	}
+	for _, k := range []string{"auth", "token"} {
+		if v, has := byName["docs-kb"][k]; has {
+			t.Errorf("docs-kb has %s = %v, want it absent", k, v)
+		}
+	}
+}
