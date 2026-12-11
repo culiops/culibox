@@ -1370,8 +1370,12 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	if err := config.CheckTokens(p, m.tokens, m.optDefs); err != nil {
 		return "", fmt.Errorf("profile %q: %w", p.Name, err)
 	}
+	// The stored version of this project, read once under the lock: its picks
+	// pass the Library check even when the Library cannot confirm them now, so
+	// only a pick this save adds must be known.
+	cur, existed := m.getLocked(p.Name)
 	if m.libraryKnown != nil {
-		if err := config.CheckLibrary(p, m.libraryKnown); err != nil {
+		if err := config.CheckLibrary(p, cur.Library, m.libraryKnown); err != nil {
 			return "", fmt.Errorf("profile %q: %w", p.Name, err)
 		}
 	}
@@ -1387,7 +1391,6 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 		}
 	}
 	action, detail := "created", ""
-	cur, existed := m.getLocked(p.Name)
 	if existed {
 		action, detail = "updated", changedFields(cur, m.scopeOptions(p))
 	}
