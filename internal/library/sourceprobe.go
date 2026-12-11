@@ -11,7 +11,8 @@ import (
 )
 
 // sourceProbeTimeout bounds the one request ProbeSource makes. A variable only
-// so a test can cut a stall short; nothing else sets it.
+// so a test can cut a stall short; nothing else sets it. A test that changes
+// it must not run in parallel (no t.Parallel) with any test that probes.
 var sourceProbeTimeout = 15 * time.Second
 
 // ProbeSource asks a stored skill source whether it is still there: one GET of
@@ -63,18 +64,21 @@ func ProbeSource(ctx context.Context, a Address, c *http.Client) Reach {
 }
 
 // onlyDotGit reports whether a redirect points at the request's own address
-// with ".git" put before "/info/refs": same scheme, host and query. Nothing
-// else counts, so a redirect to another path or host is a move.
+// with ".git" put before "/info/refs": same scheme, host (any case) and
+// query, no user and no fragment, and the path compared as it is escaped on
+// the wire (EscapedPath), so "%2F" is not "/". A request path that already
+// ends in ".git" has nothing to add: a redirect to ".git.git" is a move.
+// Nothing else counts, so a redirect to another path, host or port is a move.
 func onlyDotGit(req *url.URL, resp *http.Response) bool {
 	loc, err := resp.Location()
 	if err != nil || loc.User != nil || loc.Fragment != "" {
 		return false
 	}
 	const tail = "/info/refs"
-	p, ok := strings.CutSuffix(req.Path, tail)
-	if !ok {
+	p, ok := strings.CutSuffix(req.EscapedPath(), tail)
+	if !ok || strings.HasSuffix(p, ".git") {
 		return false
 	}
 	return loc.Scheme == req.Scheme && strings.EqualFold(loc.Host, req.Host) &&
-		loc.Path == p+".git"+tail && loc.RawQuery == req.RawQuery
+		loc.EscapedPath() == p+".git"+tail && loc.RawQuery == req.RawQuery
 }

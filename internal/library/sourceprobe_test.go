@@ -90,6 +90,46 @@ func TestProbeSourceDotGitRedirectIsOK(t *testing.T) {
 	}
 }
 
+// The Location a server sends, exactly as sent: only the request's own
+// address with ".git" added, spelled the same on the wire, is no move.
+func TestProbeSourceDotGitRedirectLocationShapes(t *testing.T) {
+	const q = "?service=git-upload-pack"
+	for _, tc := range []struct {
+		name, stored, loc string
+		want              Reach
+	}{
+		{"the same address with .git", "https://example.com/o/r", "/o/r.git/info/refs" + q, ReachOK},
+		{"a case-changed host", "https://example.com/o/r", "https://EXAMPLE.com/o/r.git/info/refs" + q, ReachOK},
+		{"an escaped slash", "https://example.com/o/r", "/o%2Fr.git/info/refs" + q, ReachMoved},
+		{"an escaped slash, absolute", "https://example.com/o/r", "https://example.com/o%2fr.git/info/refs" + q, ReachMoved},
+		{"stored with an escaped slash, unescaped", "https://example.com/o%2Fr", "/o/r.git/info/refs" + q, ReachMoved},
+		{"stored with an escaped slash, the same", "https://example.com/o%2Fr", "/o%2Fr.git/info/refs" + q, ReachOK},
+		{"a user", "https://example.com/o/r", "https://u@example.com/o/r.git/info/refs" + q, ReachMoved},
+		{"a user and password", "https://example.com/o/r", "https://u:p@example.com/o/r.git/info/refs" + q, ReachMoved},
+		{"a fragment", "https://example.com/o/r", "/o/r.git/info/refs" + q + "#x", ReachMoved},
+		{"protocol-relative to another host", "https://example.com/o/r", "//evil.example/o/r.git/info/refs" + q, ReachMoved},
+		{"protocol-relative to the same host", "https://example.com/o/r", "//example.com/o/r.git/info/refs" + q, ReachOK},
+		{"another port", "https://example.com/o/r", "https://example.com:8443/o/r.git/info/refs" + q, ReachMoved},
+		{"stored with .git, to .git.git", "https://example.com/o/r.git", "/o/r.git.git/info/refs" + q, ReachMoved},
+		{"stored with .git, absolute .git.git", "https://example.com/o/r.git", "https://example.com/o/r.git.git/info/refs" + q, ReachMoved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			c, _ := probeEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.Header().Set("Location", tc.loc)
+				w.WriteHeader(http.StatusMovedPermanently)
+			}))
+			if got := ProbeSource(context.Background(), probeAddr(t, tc.stored), c); got != tc.want {
+				t.Fatalf("Location %s: reach = %v, want %v", tc.loc, got, tc.want)
+			}
+			if n := hits.Load(); n != 1 {
+				t.Fatalf("server saw %d requests, want 1", n)
+			}
+		})
+	}
+}
+
 // gitlab.com answers a path without .git with a redirect; the request already
 // goes to the .git path because GitURL adds it.
 func TestProbeSourceGitLabStoredWithoutDotGit(t *testing.T) {
