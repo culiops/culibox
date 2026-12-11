@@ -1729,7 +1729,13 @@ func TestWalkRootedAtWorktreeCoversIt(t *testing.T) {
 func TestHomeIndexSkipsLinkedWorktree(t *testing.T) {
 	s, home, _ := hostGitServer(t)
 	c := bigCheckout(t, home)
+	// A positive control in the same fixture, small enough for the home walk's
+	// own per-top-level cap: without it the test would pass on an empty answer.
+	mustWrite(t, filepath.Join(home, "ctl", "app.css"))
 	_, out := doSearch(t, s, "q=app.css")
+	if !slices.Contains(hitPaths(out), filepath.Join(home, "ctl", "app.css")) {
+		t.Fatalf("positive control not found: %v", hitPaths(out))
+	}
 	for _, p := range hitPaths(out) {
 		if strings.HasPrefix(p, c.wt1+string(filepath.Separator)) {
 			t.Errorf("the home index lists a file of a linked worktree: %s", p)
@@ -1751,5 +1757,81 @@ func TestNonCheckoutPreferRootKeepsCap(t *testing.T) {
 	_, out := doSearch(t, s, "q=deep-target&prefer="+url.QueryEscape(plain))
 	if len(out.Results) != 0 || !out.Truncated {
 		t.Fatalf("a plain folder keeps the per-top-level cap: want a truncated miss, got truncated=%v %v", out.Truncated, hitPaths(out))
+	}
+}
+
+// linkedWorktreeFile writes a linked worktree's .git pointer file at dir.
+func linkedWorktreeFile(t *testing.T, dir, repo, name string) {
+	t.Helper()
+	mustMkdirAll(t, filepath.Join(repo, ".git", "worktrees", name))
+	mustWrite(t, filepath.Join(dir, ".git"), "gitdir: "+filepath.Join(repo, ".git", "worktrees", name)+"\n")
+}
+
+func TestLinkedWorktreeStillOfferedAsDirectory(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "code", "proj")
+	mustMkdirAll(t, filepath.Join(repo, ".git"))
+	mustWrite(t, filepath.Join(repo, "main.go"))
+	// Depth 1 (rule 1), depth 2 (rule 2 through its .git marker), and one under
+	// a skipDirRecord name.
+	for _, d := range []string{
+		filepath.Join(home, "feature-wt"),
+		filepath.Join(home, "code", "feature-wt"),
+		filepath.Join(repo, ".claude", "worktrees", "wt1"),
+	} {
+		linkedWorktreeFile(t, d, repo, filepath.Base(d))
+		mustWrite(t, filepath.Join(d, "wt-only.txt"))
+	}
+	ix := newFileIndex(home)
+	dirs := indexDirs(t, ix)
+	for _, want := range []string{"feature-wt", "code/feature-wt", "code/proj"} {
+		if !slices.Contains(dirs, want) {
+			t.Errorf("%q must still be offered as a folder: %v", want, dirs)
+		}
+	}
+	if slices.Contains(dirs, "code/proj/.claude/worktrees/wt1") {
+		t.Errorf("a worktree under a skipDirRecord name must stay unrecorded: %v", dirs)
+	}
+	files, _ := ix.snapshot(kindFiles)
+	var names []string
+	for _, f := range files {
+		names = append(names, filepath.ToSlash(f.rel))
+	}
+	if !slices.Contains(names, "code/proj/main.go") {
+		t.Errorf("positive control missing: %v", names)
+	}
+	for _, n := range names {
+		if strings.Contains(n, "wt-only.txt") {
+			t.Errorf("a linked worktree's file is indexed: %s", n)
+		}
+	}
+}
+
+func TestCapLiftOnlyForPreferIndex(t *testing.T) {
+	s, home, _ := hostGitServer(t)
+	top := filepath.Join(home, "proj")
+	mustMkdirAll(t, filepath.Join(top, ".git"))
+	mustWrite(t, filepath.Join(top, "a.txt"))
+	plain := filepath.Join(home, "plain")
+	mustWrite(t, filepath.Join(plain, "a.txt"))
+
+	if got := s.preferIndex(top, "proj").maxPerRoot; got != maxIndexPaths {
+		t.Errorf("a checkout's prefer index: maxPerRoot = %d, want %d", got, maxIndexPaths)
+	}
+	if got := s.preferIndex(plain, "plain").maxPerRoot; got != maxPerRootPaths {
+		t.Errorf("a plain folder's prefer index: maxPerRoot = %d, want %d", got, maxPerRootPaths)
+	}
+	// The home-wide index and an added root's index are built by newFileIndex
+	// and never get the lift, even when the root is a checkout top.
+	if got := newFileIndex(top).maxPerRoot; got != maxPerRootPaths {
+		t.Errorf("newFileIndex (home index, added roots): maxPerRoot = %d, want %d", got, maxPerRootPaths)
+	}
+	for _, ix := range s.rootIndexes([]string{top}) {
+		ix.mu.Lock()
+		got := ix.maxPerRoot
+		ix.mu.Unlock()
+		if got != maxPerRootPaths {
+			t.Errorf("an added root that is a checkout top: maxPerRoot = %d, want %d", got, maxPerRootPaths)
+		}
 	}
 }

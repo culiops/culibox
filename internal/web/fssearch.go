@@ -533,7 +533,15 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 			// walk rooted at a worktree still covers it. The .git text is only
 			// string-matched, never followed. A nested clone (.git is a folder)
 			// and a submodule (gitdir under modules/) are walked as before.
+			//
+			// Only its FILES are left out. Descending would have shown the walk
+			// the worktree's .git marker, which names the worktree a project
+			// (rule 2), so the folder is recorded here exactly as that marker
+			// would have: through emit, so skipDirRecord ("worktrees",
+			// ".worktrees", ...), the depth and the caps apply as before, and
+			// the directory index is unchanged by this rule.
 			if gitrepo.LinkedWorktreePointer(filepath.Join(p, ".git")) {
+				emit(slash)
 				return fs.SkipDir
 			}
 			// A CONJUNCTION, not the old single test: skip the subtree only once
