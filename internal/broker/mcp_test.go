@@ -1487,6 +1487,51 @@ func TestMCPRouteLineSilence(t *testing.T) {
 	}
 }
 
+// A line trickled a byte at a time (never silent for MCPLineSilence) that
+// does not end within MCPLineTotal ends the stream and gives its reservation
+// back.
+func TestMCPRouteLineTotal(t *testing.T) {
+	setVar(t, &MCPLineSilence, 300*time.Millisecond)
+	setVar(t, &MCPLineTotal, 500*time.Millisecond)
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	io.WriteString(c.pw, `{"jsonrpc":"2.0","id":2,`)
+	stop := make(chan struct{})
+	trickled := make(chan struct{})
+	go func() {
+		defer close(trickled)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+				if _, err := io.WriteString(c.pw, " "); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	defer func() { close(stop); c.pw.Close(); <-trickled }()
+	start := time.Now()
+	if err := c.end(t); err == nil {
+		t.Fatal("a trickled line ended the stream as if complete")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for e.b.mcp.Load().lines.Held() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if h := e.b.mcp.Load().lines.Held(); h != 0 {
+		t.Fatalf("held %d after the stream ended", h)
+	}
+	if e.up.n.Load() != 0 {
+		t.Fatal("the unfinished line went upstream")
+	}
+}
+
 // A pre-stream refusal on a connection whose body the box holds open: the
 // reply comes at once, and the broker then closes the connection itself
 // rather than wait on the body it will never read.

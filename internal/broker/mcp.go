@@ -45,8 +45,12 @@ var (
 	// box ends the stream (the pipe writes a line in one go; heartbeats go the
 	// other way), so a half-sent line cannot hold its reservation.
 	MCPLineSilence = 30 * time.Second
-	MCPHeartbeat   = 30 * time.Second
-	MCPCloseGrace  = 30 * time.Second
+	// MCPLineTotal: a line must end within this long of its first byte, so a
+	// box that sends a byte just under every MCPLineSilence cannot hold its
+	// reservation forever.
+	MCPLineTotal  = 60 * time.Second
+	MCPHeartbeat  = 30 * time.Second
+	MCPCloseGrace = 30 * time.Second
 	// MCPWriteStall bounds one write to the box: a box that reads nothing for
 	// this long has its stream ended, so it cannot hold its places forever. The
 	// same 5 minutes as a silent server (the Limits table).
@@ -278,7 +282,7 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 	defer client.CloseIdleConnections()
 	cfg := mcpfwd.Config{Host: grant.Host, InFlight: MCPInFlight, Busy: "too many requests to " + name + " at once.",
 		Heartbeat: MCPHeartbeat, CloseGrace: MCPCloseGrace, Places: wiring.places, Key: sv.Box, Lines: wiring.lines,
-		LineSilence: MCPLineSilence,
+		LineSilence: MCPLineSilence, LineTotal: MCPLineTotal,
 		// The session-end DELETE is CuliBox's clean-up of the server's session,
 		// run when the stream closes (often because the session ended): it
 		// checks the entry and its token, not that the session is live.

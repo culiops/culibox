@@ -899,6 +899,73 @@ func TestStreamLineSilence(t *testing.T) {
 	wantLines(t, s.replies(), `{"jsonrpc":"2.0","id":1,"result":{"m":"a"}}`, `{"jsonrpc":"2.0","id":2,"result":{"m":"b"}}`)
 }
 
+// A line that never goes silent for LineSilence but does not end within
+// LineTotal of its first byte (a box trickling a byte now and then) ends the
+// stream, and its reservation is given back.
+func TestStreamLineTotal(t *testing.T) {
+	var n atomic.Int64
+	e := newEnv(t, echoHandler(&n))
+	budget := NewBudget(64<<20, 64<<20)
+	cfg := testConfig()
+	cfg.Lines, cfg.Key = budget, "box-a"
+	cfg.LineSilence, cfg.LineTotal = 200*time.Millisecond, 400*time.Millisecond
+	var s sink
+	var r recs
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	done := make(chan error, 1)
+	go func() { done <- Stream(context.Background(), pr, &s, s.flush, cfg, upOf(e.up), r.rec) }()
+	// A line that takes most of LineTotal but ends in time is served.
+	io.WriteString(pw, `{"jsonrpc":"2.0",`)
+	time.Sleep(150 * time.Millisecond)
+	io.WriteString(pw, ` `)
+	time.Sleep(150 * time.Millisecond)
+	io.WriteString(pw, `"id":1,"method":"a"}`+"\n")
+	// A trickle: a byte every 50 ms, never silent, never done.
+	stop := make(chan struct{})
+	trickled := make(chan struct{})
+	go func() {
+		defer close(trickled)
+		io.WriteString(pw, `{"jsonrpc":"2.0","id":2,`)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+				if _, err := io.WriteString(pw, ` `); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	start := time.Now()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errLineSlow) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		close(stop)
+		pr.CloseWithError(errors.New("test over"))
+		<-trickled
+		t.Fatal("a trickled line held the stream")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v", d)
+	}
+	close(stop)
+	pr.CloseWithError(errors.New("test over")) // the broker's kill
+	<-trickled
+	deadline := time.Now().Add(2 * time.Second)
+	for budget.Held() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if budget.Held() != 0 {
+		t.Fatalf("held %d after the stream", budget.Held())
+	}
+	wantLines(t, s.replies(), `{"jsonrpc":"2.0","id":1,"result":{"m":"a"}}`)
+}
+
 // One key holds at most its share of the line budget, so a box whose lines
 // are pending cannot keep another box's line from being read.
 func TestBudgetPerKey(t *testing.T) {

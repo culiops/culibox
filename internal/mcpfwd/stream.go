@@ -51,6 +51,11 @@ type Config struct {
 	// no byte from the box ends the stream, so a half-sent line cannot hold
 	// its reservation forever. 0 means no bound.
 	LineSilence time.Duration
+	// LineTotal: once a line has begun, it must end within this long, else
+	// the stream ends, so a box that trickles a byte now and then (never
+	// silent for LineSilence) cannot hold its reservation forever either.
+	// 0 means no bound.
+	LineTotal time.Duration
 	// EndUp is the check before the session-end DELETE when the stream
 	// closes; nil means up. The DELETE is CuliBox's own clean-up of the
 	// server's session, not an exchange of the box, so the broker's EndUp
@@ -60,6 +65,9 @@ type Config struct {
 
 // errLineSilent ends a stream whose box went silent in the middle of a line.
 var errLineSilent = errors.New("the box sent nothing in the middle of a line")
+
+// errLineSlow ends a stream whose box did not finish a line within LineTotal.
+var errLineSlow = errors.New("the box did not finish a line in time")
 
 // errGraceOver ends the exchanges still running CloseGrace after the body ended.
 var errGraceOver = errors.New("close grace over")
@@ -174,8 +182,9 @@ type stream struct {
 	// returns.
 	wg sync.WaitGroup
 
-	// The mid-line silence clock (LineSilence).
+	// The mid-line clock (LineSilence and LineTotal).
 	lastByte  atomic.Int64 // unix ns of the box's last byte
+	lineStart time.Time    // when the line being read began; under silenceMu
 	silenceMu sync.Mutex
 	silence   *time.Timer // set while a line is being read
 }
@@ -309,7 +318,7 @@ func (s *stream) read(body io.Reader) error {
 				return nil // the stream ended while waiting
 			}
 			reserved = maxLine
-			s.lineBegun() // the silence clock starts once the line may be read
+			s.lineBegun() // the line's clock starts once the line may be read
 		}
 		chunk, err := br.ReadSlice('\n')
 		whole := err == nil
@@ -380,15 +389,17 @@ func (t touchReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// lineBegun starts the silence clock of a line: LineSilence with no byte
-// ends the stream.
+// lineBegun starts the clock of a line: LineSilence with no byte, or LineTotal
+// since now with the line not done, ends the stream.
 func (s *stream) lineBegun() {
-	if s.cfg.LineSilence <= 0 {
+	if s.cfg.LineSilence <= 0 && s.cfg.LineTotal <= 0 {
 		return
 	}
-	s.lastByte.Store(time.Now().UnixNano())
+	now := time.Now()
+	s.lastByte.Store(now.UnixNano())
 	s.silenceMu.Lock()
 	defer s.silenceMu.Unlock()
+	s.lineStart = now
 	var check func()
 	check = func() {
 		s.silenceMu.Lock()
@@ -396,18 +407,42 @@ func (s *stream) lineBegun() {
 		if s.silence == nil {
 			return // the line was done
 		}
-		quiet := time.Since(time.Unix(0, s.lastByte.Load()))
-		if quiet >= s.cfg.LineSilence {
+		next, why := s.lineDue()
+		if why != nil {
 			s.silence = nil
-			go s.end(errLineSilent) // not under silenceMu
+			go s.end(why) // not under silenceMu
 			return
 		}
-		s.silence = time.AfterFunc(s.cfg.LineSilence-quiet, check)
+		s.silence = time.AfterFunc(next, check)
 	}
-	s.silence = time.AfterFunc(s.cfg.LineSilence, check)
+	next, _ := s.lineDue()
+	s.silence = time.AfterFunc(next, check)
 }
 
-// lineDone stops the silence clock.
+// lineDue is how long until the line being read must be looked at again, or
+// why it ends the stream now. silenceMu is held.
+func (s *stream) lineDue() (time.Duration, error) {
+	next := time.Duration(-1)
+	if s.cfg.LineSilence > 0 {
+		quiet := time.Since(time.Unix(0, s.lastByte.Load()))
+		if quiet >= s.cfg.LineSilence {
+			return 0, errLineSilent
+		}
+		next = s.cfg.LineSilence - quiet
+	}
+	if s.cfg.LineTotal > 0 {
+		took := time.Since(s.lineStart)
+		if took >= s.cfg.LineTotal {
+			return 0, errLineSlow
+		}
+		if left := s.cfg.LineTotal - took; next < 0 || left < next {
+			next = left
+		}
+	}
+	return next, nil
+}
+
+// lineDone stops the line's clock.
 func (s *stream) lineDone() {
 	s.silenceMu.Lock()
 	defer s.silenceMu.Unlock()
