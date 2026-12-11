@@ -853,6 +853,40 @@ func TestSwitchUpdateRefusesBeforeWait(t *testing.T) {
 	refusedSwitch(t, ts, file, rows, 'a', 'b')
 }
 
+// A pending "not there" answer (Update.GoneSince) hides the offer, so the
+// switch is refused through the same state; an answer that clears the mark
+// lets it through.
+func TestSwitchUpdateRefusesWhileGonePending(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	offered := ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	u := *offered.Update
+	u.GoneSince = offerAt(seen)
+	marked, err := ts.SetUpdateOf(offered, &u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := libraryJSON(t, ts)
+	*rows = nil
+	if st := StateOf(marked, true, offerAt(seen), DefaultUpdateWait); st.State != "waiting" || !st.OfferAt.Equal(offerAt(seen)) {
+		t.Fatalf("state with a pending mark = %+v", st)
+	}
+	_, _, err = ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true)
+	if !errors.Is(err, ErrChanged) {
+		t.Fatalf("Switch = %v, want ErrChanged", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+	u.GoneSince = time.Time{}
+	if _, err := ts.SetUpdateOf(marked, &u); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+		t.Fatalf("Switch after the mark cleared = %v", err)
+	}
+}
+
 func TestSwitchUpdateRefusesWhenOff(t *testing.T) {
 	ts := newTestStore(t)
 	rows := auditEntries(ts, nil)

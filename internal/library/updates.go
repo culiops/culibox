@@ -490,9 +490,10 @@ func sourceChanged(u *Update) {
 // StateOf is what e's row shows at now, with updates checked (on) or not.
 // "offer" needs the stored copy of the chosen version, its wait over by
 // this clock, and a reached check less than OfferFresh ago
-// (Update.LastReached); a clock set back before that date, or no reached
-// check for OfferFresh, turns it back into "waiting" with the same OfferAt
-// (the next reached check confirms it again).
+// (Update.LastReached) and no pending "not there" answer (Update.GoneSince);
+// a clock set back before that date, no reached check for OfferFresh, or a
+// pending "not there" answer turns it back into "waiting" with the same
+// OfferAt (the next reached check confirms it again, or clears the mark).
 // With an offer or a blocked version, a newer waiting version is not
 // reported. "waiting" names the next version to be offered: one whose wait
 // is over but that is not stored yet (OfferAt in the past), else the one
@@ -519,9 +520,10 @@ func StateOf(e Entry, on bool, now time.Time, wait time.Duration) State {
 	case u.Ready != nil && u.Candidate != "" && u.Ready.Commit == u.Candidate && u.Ready.Tag == u.CandidateTag &&
 		!u.FirstSeen.IsZero() && !now.Before(u.FirstSeen.Add(wait)) && (mode != followBranch || u.ReadyHead != ""):
 		st.To = &Version{Commit: u.Ready.Commit, Tag: u.Ready.Tag, Seen: u.FirstSeen}
-		if !reachedRecently(u, now) {
-			// Not confirmed at the source for OfferFresh: the row waits
-			// for the next reached check, with the same date.
+		if !reachedRecently(u, now) || !u.GoneSince.IsZero() {
+			// Not confirmed at the source for OfferFresh, or the source
+			// last said it is not there: the row waits for the next
+			// reached check, with the same date.
 			st.State, st.OfferAt = "waiting", u.FirstSeen.Add(wait)
 			break
 		}

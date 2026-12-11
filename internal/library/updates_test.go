@@ -1596,12 +1596,18 @@ func TestDecideGoneNeedsTwoDailyAnswers(t *testing.T) {
 	t.Run("one 404 then an answer: no warning, mark cleared", func(t *testing.T) {
 		u := run(tagE, offered, check{ReachGone, at(20)})
 		pending(t, u, at(20), at(20))
-		if st := StateOf(withUpdate(tagE, u), true, at(20), updWait); st.State != "offer" {
-			t.Fatalf("a pending mark hid the offer: %+v", st)
+		// A pending mark hides the offer: the row waits, with the same date.
+		if st := StateOf(withUpdate(tagE, u), true, at(20), updWait); st.State != "waiting" || st.To == nil || st.To.Commit != x ||
+			!st.OfferAt.Equal(at(1).Add(updWait)) {
+			t.Fatalf("a pending mark: %+v, want waiting for %s at %v", st, x, at(1).Add(updWait))
 		}
 		u = run(tagE, u, check{ReachOK, at(21)})
-		if u.SourceChanged || !u.GoneSince.IsZero() || !u.LastReached.Equal(at(21)) || u.Ready == nil || u.Candidate != y && u.Candidate != x {
+		if u.SourceChanged || !u.GoneSince.IsZero() || !u.LastReached.Equal(at(21)) || u.Ready == nil || u.Candidate != x {
 			t.Fatalf("after an answer: %+v", u)
+		}
+		// The answer brings the offer back.
+		if st := StateOf(withUpdate(tagE, u), true, at(21), updWait); st.State != "offer" || st.To == nil || st.To.Commit != x {
+			t.Fatalf("after an answer: %+v, want the offer of %s", st, x)
 		}
 	})
 	t.Run("two 404s on consecutive days", func(t *testing.T) {
