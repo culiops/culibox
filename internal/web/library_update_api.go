@@ -194,7 +194,7 @@ type libraryUpdateDetailView struct {
 	UsedBy []string           `json:"used_by"`
 }
 
-// handleLibraryUpdate serves GET (what the update changes) and POST (update
+// handleLibraryUpdate serves GET (what the update changes, browser only) and POST (update
 // to it, browser only) on /api/library/entries/skill/{name}/update.
 func (s *Server) handleLibraryUpdate(w http.ResponseWriter, r *http.Request, k library.Kind, name string) {
 	if k != library.KindSkill {
@@ -203,7 +203,7 @@ func (s *Server) handleLibraryUpdate(w http.ResponseWriter, r *http.Request, k l
 	}
 	switch r.Method {
 	case http.MethodGet:
-		s.handleLibraryUpdateView(w, name)
+		s.handleLibraryUpdateView(w, r, name)
 	case http.MethodPost:
 		s.handleLibrarySwitch(w, r, name, library.SwitchUpdate)
 	default:
@@ -224,7 +224,14 @@ func (s *Server) handleLibraryBack(w http.ResponseWriter, r *http.Request, k lib
 	s.handleLibrarySwitch(w, r, name, library.SwitchBack)
 }
 
-func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, name string) {
+func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, r *http.Request, name string) {
+	// "What is new" lists a stranger's script paths and header values, as the
+	// files of the ready version do: the same gate (1c-G, R39), before the
+	// service is asked, so a token learns neither the items nor whether an
+	// update is on offer.
+	if !libraryCookieOnly(w, r) {
+		return
+	}
 	e, ch, err := s.LibraryUpdates.UpdateView(name)
 	if err == nil && (e.Update == nil || e.Update.Ready == nil) {
 		err = library.ErrNoUpdate
@@ -315,8 +322,7 @@ func (s *Server) handleLibraryFileAt(w http.ResponseWriter, r *http.Request, k l
 		writeErrCode(w, http.StatusNotFound, libNotFoundMsg, "not_found")
 		return
 	}
-	if !kept && (credKindOf(r) != credCookie || !sameOrigin(r)) {
-		writeErr(w, http.StatusForbidden, libBrowserOnlyMsg)
+	if !kept && !libraryCookieOnly(w, r) {
 		return
 	}
 	b, err := s.LibraryUpdates.FileAt(name, commit, r.URL.Query().Get("path"))
@@ -325,6 +331,18 @@ func (s *Server) handleLibraryFileAt(w http.ResponseWriter, r *http.Request, k l
 		return
 	}
 	writeLibraryText(w, b)
+}
+
+// libraryCookieOnly is the gate of what the user has not accepted and is a
+// stranger's (R39): this page's cookie on the same origin, never an API token.
+// A GET carries no Origin, so this is sameOrigin, not the POST routes'
+// strictSameOrigin (browserOnly). It answers 403 and returns false otherwise.
+func libraryCookieOnly(w http.ResponseWriter, r *http.Request) bool {
+	if credKindOf(r) != credCookie || !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, libBrowserOnlyMsg)
+		return false
+	}
+	return true
 }
 
 // writeLibraryUpdateErr maps an error of the update routes to its coded reply.
