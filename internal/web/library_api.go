@@ -70,10 +70,15 @@ const libraryMaxDetail = 200
 // repository (without "https://") and the skill's path, or the host of an MCP
 // server's address; the version the short commit (and the tag), or "live
 // service". The detail is cut to fit 200 bytes at the source, never the version.
+// An update or a go back (slice 1c) has libraryUpdateDetail's detail instead.
 func LibraryAudit(rec CredRecorder) library.AuditFunc {
 	return func(action string, e library.Entry, actor string) error {
+		detail := libraryAuditSource(e)
+		if action == "updated" || action == "went_back" {
+			detail = libraryUpdateDetail(e)
+		}
 		return rec.RecordCred(broker.CredEvent{Action: action, Kind: libraryKind,
-			Name: string(e.Kind) + "/" + e.Name, Actor: actor, Detail: libraryAuditSource(e)})
+			Name: string(e.Kind) + "/" + e.Name, Actor: actor, Detail: detail})
 	}
 }
 

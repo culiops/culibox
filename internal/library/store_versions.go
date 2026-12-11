@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"slices"
+	"time"
 )
 
 // ErrChanged is a store write based on an entry that changed meanwhile: its
@@ -269,4 +271,172 @@ func (s *Store) setUpdateLocked(i int, u *Update) (Entry, error) {
 		return e.clone(), fmt.Errorf("library: saved the update of %s but could not delete its unused versions: %w", name, err)
 	}
 	return e.clone(), nil
+}
+
+// SwitchKind is what Switch does: update to the ready version, or go back to
+// the previous one.
+type SwitchKind int
+
+const (
+	SwitchUpdate SwitchKind = iota + 1
+	SwitchBack
+)
+
+// The audit actions of a switch.
+const (
+	auditUpdated  = "updated"
+	auditWentBack = "went_back"
+)
+
+var (
+	// ErrNoPrevious is a go back to a version that is not the kept previous
+	// one (none is kept, or the caller saw another).
+	ErrNoPrevious = errors.New("library: that previous version is not kept")
+	// ErrCopyDamaged is a switch to a stored copy that no longer gives its
+	// version's inventory: a file changed, added, missing, made executable or
+	// replaced by a link, or the folder gone. Nothing is switched.
+	ErrCopyDamaged = errors.New("library: the stored copy of that version does not match its inventory")
+)
+
+// Switch changes the current version of the added skill name, on the user's
+// click only (the two browser-only routes; nothing else calls it), and
+// returns the version left and the version now current. Everything, from the
+// checks to the prune, runs under the store's lock, so a daily pass, a
+// removal or another switch cannot come between: a pass that read the entry
+// before writes nothing for it afterwards (SetUpdateOf, PlaceVersionOf).
+//
+//   - SwitchUpdate: only with updates checked (on), while StateOf by now and
+//     wait is "offer" and the ready version is to (else ErrChanged: the user
+//     saw another offer, or its wait is not over by this clock). The version
+//     becomes Ready with Since now; the version left becomes the previous
+//     one (the earlier previous version's folder goes); the offer and the
+//     sightings not newer than the new version are cleared, and
+//     WentBackFrom.
+//   - SwitchBack: only to the kept previous version (ErrNoPrevious), whether
+//     updates are checked or not. The version becomes the previous one with
+//     Since now; no previous version is kept; WentBackFrom is the version
+//     left, which is never offered again; the offer is cleared and its folder
+//     goes, so the next pass decides again. Sightings keep their clocks (the
+//     time this CuliBox first saw a version does not change by going back).
+//
+// Before anything is written, the folder switched to is inventoried again
+// through the store's Root, refusing links, and must give the version's
+// inventory exactly (ErrCopyDamaged): the copy that was compared is the copy
+// that is switched to. Then the audit row (action "updated" or "went_back")
+// is written; a failed row aborts with nothing changed. The audited entry is
+// the entry as it is after the switch, except that for a go back its
+// Previous is the version left (as read before the switch, with its tag), so
+// both rows name <from> by Previous and <to> by Version. A shipped entry is
+// ErrShipped; an MCP server or a name not added, ErrNotFound.
+//
+// The versions nothing references any more are removed after the write; a
+// failure there is logged, not returned (the switch is done; the boot sweep
+// and the next SetUpdate remove them).
+func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, actor string, now time.Time, wait time.Duration, on bool) (from, toV Version, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return Version{}, Version{}, s.loadErr
+	}
+	if slices.ContainsFunc(shipped, func(e Entry) bool { return e.Kind == k && e.Name == name }) {
+		return Version{}, Version{}, fmt.Errorf("%w: %s", ErrShipped, name)
+	}
+	i := slices.IndexFunc(s.added, func(a Entry) bool { return a.Kind == k && a.Name == name })
+	if k != KindSkill || i < 0 {
+		return Version{}, Version{}, fmt.Errorf("%w: %s %s", ErrNotFound, k, name)
+	}
+	cur := s.added[i].clone()
+	next := cur.clone()
+	var u Update
+	if cur.Update != nil {
+		u = *next.Update
+	}
+	withdraw(&u)
+	var target Version
+	var action string
+	audited := Entry{}
+	switch how {
+	case SwitchUpdate:
+		if !on || StateOf(cur, on, now, wait).State != "offer" || cur.Update.Ready.Commit != to {
+			return Version{}, Version{}, fmt.Errorf("%w: %s %s has no such update ready", ErrChanged, k, name)
+		}
+		target, action = cur.Update.Ready.clone(), auditUpdated
+		left := cur.Version.clone()
+		next.Previous = &left
+		next.Version = target.clone()
+		next.Version.Since = now
+		u.WentBackFrom = ""
+		next.Update = &u
+		u.Sightings = newerSightings(next, u.Sightings)
+		audited = next.clone()
+	case SwitchBack:
+		if cur.Previous == nil || cur.Previous.Commit != to {
+			return Version{}, Version{}, fmt.Errorf("%w: %s %s", ErrNoPrevious, k, name)
+		}
+		target, action = cur.Previous.clone(), auditWentBack
+		next.Previous = nil
+		next.Version = target.clone()
+		next.Version.Since = now
+		u.WentBackFrom = cur.Version.Commit
+		next.Update = &u
+		u.Sightings = newerSightings(next, u.Sightings)
+		audited = next.clone()
+		left := cur.Version.clone()
+		audited.Previous = &left
+	default:
+		return Version{}, Version{}, fmt.Errorf("library: unknown switch %d", how)
+	}
+	if _, damaged := sanitizeUpdate(next); damaged != "" {
+		return Version{}, Version{}, errors.New("library: the update bookkeeping is not valid")
+	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return Version{}, Version{}, err
+	}
+	defer root.Close()
+	if target.Inventory == nil {
+		return Version{}, Version{}, fmt.Errorf("%w: %s %s at %.12s has no inventory", ErrCopyDamaged, k, name, target.Commit)
+	}
+	got, err := inventoryAt(root, path.Join(versionsRel(k, name), target.Commit, "files"))
+	if err == nil && !sameInventory(got, *target.Inventory) {
+		err = errors.New("its files differ")
+	}
+	if err != nil {
+		return Version{}, Version{}, fmt.Errorf("%w: %s %s at %.12s: %w", ErrCopyDamaged, k, name, target.Commit, err)
+	}
+	if s.audit != nil {
+		if err := s.audit(action, audited, actor); err != nil {
+			return Version{}, Version{}, err
+		}
+	}
+	all := slices.Clone(s.added)
+	all[i] = next
+	if err := s.writeIndex(root, all); err != nil {
+		return Version{}, Version{}, err
+	}
+	s.added = all
+	if err := pruneVersions(root, next); err != nil {
+		log.Printf("library: switched %s %s but could not delete its unused versions: %v", k, name, err)
+	}
+	return cur.Version.clone(), next.Version.clone(), nil
+}
+
+// newerSightings is ss without the sightings that are not newer than e's
+// current version: its own commit, the commit gone back from, and on a tag
+// line every tag not above the pinned one. The row then never waits for or
+// offers a version it has, or one older (the next check would drop them too).
+func newerSightings(e Entry, ss []Sighting) []Sighting {
+	mode, _ := FollowsOf(e)
+	var went string
+	if e.Update != nil {
+		went = e.Update.WentBackFrom
+	}
+	out := slices.DeleteFunc(slices.Clone(ss), func(sg Sighting) bool {
+		return sg.Commit == e.Version.Commit || (went != "" && sg.Commit == went) ||
+			(mode == followTags && cmpTags(sg.Tag, e.Version.Tag) <= 0)
+	})
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

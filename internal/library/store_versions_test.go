@@ -591,3 +591,480 @@ func TestUpdateOfRefusesAChangedEntry(t *testing.T) {
 		t.Fatalf("SetUpdateOf returned %+v", got)
 	}
 }
+
+// switchRow is one audit row of a switch, with the entry the store passed.
+type switchRow struct {
+	action, actor string
+	e             Entry
+}
+
+// auditEntries records every audit row of ts with its entry (the rows of
+// newTestStore keep only the name), and fails the row while fail is set.
+func auditEntries(ts testStore, fail *error) *[]switchRow {
+	var out []switchRow
+	ts.Store.audit = func(action string, e Entry, actor string) error {
+		if fail != nil && *fail != nil {
+			return *fail
+		}
+		*ts.rows = append(*ts.rows, auditRow{action, e.Name, actor})
+		out = append(out, switchRow{action, actor, e.clone()})
+		return nil
+	}
+	return &out
+}
+
+// readyOffer places the version of commit c (tag, SKILL.md body) beside the
+// current one of the skill x and records it as the ready candidate first seen
+// at seen, as the daily pass does (Task 8). It returns the entry as stored.
+func (ts testStore) readyOffer(t *testing.T, c byte, tag, body string, seen time.Time, more ...Sighting) Entry {
+	t.Helper()
+	cur, _ := ts.Get(KindSkill, "x")
+	dir, inv := ts.stageVersion(t, "found-"+string(c), body)
+	v := Version{Commit: commitOf(c), Tag: tag, Seen: seen, Inventory: &inv}
+	if err := ts.PlaceVersionOf(cur, v, dir); err != nil {
+		t.Fatal(err)
+	}
+	u := &Update{Candidate: v.Commit, CandidateTag: tag, FirstSeen: seen, CheckedAt: seen.Add(DefaultUpdateWait), LastReached: seen.Add(DefaultUpdateWait),
+		Sightings: append([]Sighting{{Commit: v.Commit, Tag: tag, FirstSeen: seen}}, more...)}
+	u.MarkReady(v, FetchWant{Ref: "refs/tags/" + tag, Object: v.Commit, Commit: v.Commit, Tag: tag, Offer: v.Commit})
+	got, err := ts.SetUpdateOf(cur, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// offerAt is the first time the ready offer of readyOffer(seen) is shown.
+func offerAt(seen time.Time) time.Time { return seen.Add(DefaultUpdateWait) }
+
+func TestSwitchUpdate(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	before := ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	newer := Sighting{Commit: commitOf('c'), Tag: "v1.2.0", FirstSeen: seen.Add(24 * time.Hour)}
+	offered := ts.readyOffer(t, 'b', "v1.1.0", "version b", seen, newer)
+	if st := StateOf(offered, true, offerAt(seen), DefaultUpdateWait); st.State != "offer" {
+		t.Fatalf("state before = %+v", st)
+	}
+	*rows = nil
+	now := offerAt(seen).Add(time.Minute)
+	from, to, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", now, DefaultUpdateWait, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if from.Commit != commitOf('a') || from.Tag != "v1.0.0" || to.Commit != commitOf('b') || to.Tag != "v1.1.0" || !to.Since.Equal(now) {
+		t.Fatalf("Switch = %+v, %+v", from, to)
+	}
+	got, _ := ts.Get(KindSkill, "x")
+	if got.Version.Commit != commitOf('b') || got.Version.Tag != "v1.1.0" || !got.Version.Since.Equal(now) ||
+		!got.Version.Seen.Equal(seen) || got.Version.Inventory == nil || !sameInventory(*got.Version.Inventory, *offered.Update.Ready.Inventory) {
+		t.Errorf("Version = %+v", got.Version)
+	}
+	if p := got.Previous; p == nil || p.Commit != commitOf('a') || p.Tag != "v1.0.0" || !p.Since.Equal(before.Version.Since) ||
+		!p.Seen.Equal(before.Version.Seen) || p.Inventory == nil || !sameInventory(*p.Inventory, *before.Version.Inventory) {
+		t.Errorf("Previous = %+v", got.Previous)
+	}
+	u := got.Update
+	if u == nil || u.Ready != nil || u.Candidate != "" || u.CandidateTag != "" || !u.FirstSeen.IsZero() || u.Review || u.ReadyHead != "" ||
+		u.WentBackFrom != "" || !u.CheckedAt.Equal(offered.Update.CheckedAt) || !reflect.DeepEqual(u.Sightings, []Sighting{newer}) {
+		t.Errorf("Update = %+v", u)
+	}
+	// Only the newer version is left to wait for: the row never offers or
+	// waits for the version it now has.
+	if st := StateOf(got, true, now, DefaultUpdateWait); st.State != "waiting" || st.To == nil || st.To.Commit != commitOf('c') {
+		t.Errorf("state after = %+v", st)
+	}
+	if len(*rows) != 1 || (*rows)[0].action != "updated" || (*rows)[0].actor != "web" || !sameEntry((*rows)[0].e, got) {
+		t.Errorf("audit rows = %+v", *rows)
+	}
+	for _, c := range []byte{'a', 'b'} {
+		if !exists(ts.versionPath("x", c, "files", "SKILL.md")) {
+			t.Errorf("version %c folder is gone", c)
+		}
+	}
+	// The file holds it: a restart reads the same entry.
+	s2, err := Open(ts.data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := s2.Get(KindSkill, "x"); !sameEntry(again, got) {
+		t.Errorf("reloaded %+v\nwant %+v", again, got)
+	}
+	// A pass that read the entry before the switch writes nothing for it.
+	if _, err := ts.SetUpdateOf(offered, &Update{CheckedAt: now}); !errors.Is(err, ErrChanged) {
+		t.Errorf("SetUpdateOf after the switch = %v, want ErrChanged", err)
+	}
+}
+
+// refusedSwitch checks a refused switch left everything as it was.
+func refusedSwitch(t *testing.T, ts testStore, file string, rows *[]switchRow, folders ...byte) {
+	t.Helper()
+	if libraryJSON(t, ts) != file {
+		t.Error("library.json was written")
+	}
+	if len(*rows) != 0 {
+		t.Errorf("audit rows = %+v", *rows)
+	}
+	for _, c := range folders {
+		if !exists(ts.versionPath("x", c, "files")) {
+			t.Errorf("version %c folder is gone", c)
+		}
+	}
+}
+
+func TestSwitchUpdateRefusesBeforeWait(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	file := libraryJSON(t, ts)
+	*rows = nil
+	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen).Add(-time.Minute), DefaultUpdateWait, true)
+	if !errors.Is(err, ErrChanged) {
+		t.Fatalf("Switch = %v, want ErrChanged", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+}
+
+func TestSwitchUpdateRefusesWhenOff(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	file := libraryJSON(t, ts)
+	*rows = nil
+	_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen).Add(time.Hour), DefaultUpdateWait, false)
+	if !errors.Is(err, ErrChanged) {
+		t.Fatalf("Switch = %v, want ErrChanged", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+}
+
+func TestSwitchUpdateRefusesOtherCommit(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen, Sighting{Commit: commitOf('c'), Tag: "v1.2.0", FirstSeen: seen})
+	file := libraryJSON(t, ts)
+	*rows = nil
+	// Another sighting (waited, not the stored copy), the current version,
+	// an unknown commit and a short one are each refused.
+	for _, to := range []string{commitOf('c'), commitOf('a'), commitOf('d'), commitOf('b')[:7], ""} {
+		if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, to, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrChanged) {
+			t.Errorf("Switch to %q = %v, want ErrChanged", to, err)
+		}
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+}
+
+// The copy that was compared is the copy that is switched to: a ready folder
+// that no longer gives Ready.Inventory, in any way, is refused with nothing
+// written.
+func TestSwitchUpdateRefusesSwappedFolder(t *testing.T) {
+	for name, swap := range map[string]func(t *testing.T, files string){
+		"a file's text changed": func(t *testing.T, files string) {
+			writeOver(t, filepath.Join(files, "SKILL.md"), skillMD("x", "version B"), 0o600)
+		},
+		"a script changed, same size": func(t *testing.T, files string) {
+			writeOver(t, filepath.Join(files, "scripts", "a.sh"), "#!/bin/zz\n", 0o700)
+		},
+		"a file added": func(t *testing.T, files string) {
+			writeOver(t, filepath.Join(files, "notes.md"), "more\n", 0o600)
+		},
+		"a file missing": func(t *testing.T, files string) {
+			if err := os.Remove(filepath.Join(files, "scripts", "a.sh")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a file made executable": func(t *testing.T, files string) {
+			if err := os.Chmod(filepath.Join(files, "SKILL.md"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a file replaced by a link": func(t *testing.T, files string) {
+			out := filepath.Join(t.TempDir(), "SKILL.md")
+			writeOver(t, out, readText(t, filepath.Join(files, "SKILL.md")), 0o600)
+			if err := os.Remove(filepath.Join(files, "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(out, filepath.Join(files, "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the folder replaced by a link to a copy": func(t *testing.T, files string) {
+			out := filepath.Join(t.TempDir(), "files")
+			if err := os.Rename(files, out); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(out, files); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the folder gone": func(t *testing.T, files string) {
+			if err := os.RemoveAll(filepath.Dir(files)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := newTestStore(t)
+			rows := auditEntries(ts, nil)
+			ts.addReal(t, 'a', tagFollows)
+			seen := fixedNow.Add(time.Hour)
+			ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+			swap(t, ts.versionPath("x", 'b', "files"))
+			file := libraryJSON(t, ts)
+			*rows = nil
+			_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true)
+			if !errors.Is(err, ErrCopyDamaged) {
+				t.Fatalf("Switch = %v, want ErrCopyDamaged", err)
+			}
+			refusedSwitch(t, ts, file, rows, 'a')
+			if got, _ := ts.Get(KindSkill, "x"); got.Version.Commit != commitOf('a') {
+				t.Fatalf("switched to %s", got.Version.Commit)
+			}
+		})
+	}
+}
+
+func writeOver(t *testing.T, p, text string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(p, []byte(text), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSwitchKeepsExactlyOnePrevious(t *testing.T) {
+	ts := newTestStore(t)
+	ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	seen2 := offerAt(seen).Add(time.Hour)
+	ts.readyOffer(t, 'c', "v1.2.0", "version c", seen2)
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('c'), "web", offerAt(seen2), DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := ts.Get(KindSkill, "x")
+	if got.Version.Commit != commitOf('c') || got.Previous == nil || got.Previous.Commit != commitOf('b') || got.Previous.Tag != "v1.1.0" {
+		t.Fatalf("entry = %+v, previous %+v", got.Version, got.Previous)
+	}
+	if exists(ts.versionPath("x", 'a')) {
+		t.Error("the first version's folder is still there")
+	}
+	for c, body := range map[byte]string{'b': "version b", 'c': "version c"} {
+		if readText(t, ts.versionPath("x", c, "files", "SKILL.md")) != skillMD("x", body) {
+			t.Errorf("version %c folder changed", c)
+		}
+	}
+}
+
+func TestSwitchBack(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	before := ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	newer := Sighting{Commit: commitOf('c'), Tag: "v1.2.0", FirstSeen: seen.Add(24 * time.Hour)}
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen, newer)
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	updated, _ := ts.Get(KindSkill, "x")
+	// A newer version is stored and offered when the user goes back.
+	seen2 := offerAt(seen).Add(time.Hour)
+	ts.readyOffer(t, 'd', "v1.3.0", "version d", seen2, newer)
+	*rows = nil
+	now := offerAt(seen2).Add(time.Hour)
+	// Going back is local: it works with updates off.
+	from, to, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", now, DefaultUpdateWait, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if from.Commit != commitOf('b') || from.Tag != "v1.1.0" || to.Commit != commitOf('a') || !to.Since.Equal(now) {
+		t.Fatalf("Switch = %+v, %+v", from, to)
+	}
+	got, _ := ts.Get(KindSkill, "x")
+	if got.Version.Commit != commitOf('a') || got.Version.Tag != "v1.0.0" || !got.Version.Since.Equal(now) ||
+		!got.Version.Seen.Equal(before.Version.Seen) || !sameInventory(*got.Version.Inventory, *before.Version.Inventory) {
+		t.Errorf("Version = %+v", got.Version)
+	}
+	if got.Previous != nil {
+		t.Errorf("Previous = %+v, want none", got.Previous)
+	}
+	u := got.Update
+	if u == nil || u.WentBackFrom != commitOf('b') || u.Ready != nil || u.Candidate != "" || !u.FirstSeen.IsZero() ||
+		u.Review || u.ReadyHead != "" || !reflect.DeepEqual(u.Sightings, []Sighting{{Commit: commitOf('d'), Tag: "v1.3.0", FirstSeen: seen2}, newer}) {
+		t.Errorf("Update = %+v", u)
+	}
+	// The sightings keep their clocks: the next pass offers the newer
+	// version again, never the one left.
+	if st := StateOf(got, true, now, DefaultUpdateWait); st.State != "waiting" || st.To == nil || st.To.Commit != commitOf('d') {
+		t.Errorf("state after = %+v", st)
+	}
+	// The record names the version left by its commit and tag, read before
+	// the switch (R37).
+	if len(*rows) != 1 || (*rows)[0].action != "went_back" || (*rows)[0].actor != "web" {
+		t.Fatalf("audit rows = %+v", *rows)
+	}
+	if r := (*rows)[0].e; r.Version.Commit != commitOf('a') || r.Previous == nil || r.Previous.Commit != commitOf('b') ||
+		r.Previous.Tag != "v1.1.0" || r.Update == nil || r.Update.WentBackFrom != commitOf('b') {
+		t.Errorf("audited entry = %+v previous %+v", r.Version, r.Previous)
+	}
+	// The version left and the stored candidate go; the version gone back to
+	// stays.
+	if exists(ts.versionPath("x", 'b')) || exists(ts.versionPath("x", 'd')) || !exists(ts.versionPath("x", 'a', "files", "SKILL.md")) {
+		t.Error("after going back: want only the version gone back to")
+	}
+	// A pass that read the entry before writes nothing for it.
+	if _, err := ts.SetUpdateOf(updated, &Update{CheckedAt: now}); !errors.Is(err, ErrChanged) {
+		t.Errorf("SetUpdateOf after going back = %v, want ErrChanged", err)
+	}
+}
+
+func TestSwitchBackTwiceRefused(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	ts.addReal(t, 'a', tagFollows)
+	file := libraryJSON(t, ts)
+	*rows = nil
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", fixedNow, DefaultUpdateWait, true); !errors.Is(err, ErrNoPrevious) {
+		t.Fatalf("go back with no previous version = %v, want ErrNoPrevious", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a')
+
+	seen := fixedNow.Add(time.Hour)
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	// Only the previous commit: not the current one, not another.
+	file = libraryJSON(t, ts)
+	*rows = nil
+	for _, to := range []string{commitOf('b'), commitOf('c'), ""} {
+		if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, to, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrNoPrevious) {
+			t.Errorf("go back to %q = %v, want ErrNoPrevious", to, err)
+		}
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	file = libraryJSON(t, ts)
+	*rows = nil
+	for _, to := range []string{commitOf('a'), commitOf('b')} {
+		if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, to, "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrNoPrevious) {
+			t.Errorf("second go back to %s = %v, want ErrNoPrevious", to[:1], err)
+		}
+	}
+	refusedSwitch(t, ts, file, rows, 'a')
+}
+
+// The previous folder is verified like the ready one before going back.
+func TestSwitchBackRefusesChangedPrevious(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	writeOver(t, ts.versionPath("x", 'a', "files", "scripts", "a.sh"), "#!/bin/sh\nrm -rf ~\n", 0o700)
+	file := libraryJSON(t, ts)
+	*rows = nil
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, ErrCopyDamaged) {
+		t.Fatalf("Switch = %v, want ErrCopyDamaged", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+}
+
+func TestSwitchAuditFailureAborts(t *testing.T) {
+	ts := newTestStore(t)
+	var fail error
+	rows := auditEntries(ts, &fail)
+	ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	file := libraryJSON(t, ts)
+	*rows = nil
+	fail = errors.New("audit down")
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, fail) {
+		t.Fatalf("update = %v, want the audit's error", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+	if got, _ := ts.Get(KindSkill, "x"); got.Version.Commit != commitOf('a') || got.Update.Ready == nil {
+		t.Fatalf("entry changed: %+v", got)
+	}
+
+	fail = nil
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	file = libraryJSON(t, ts)
+	*rows = nil
+	fail = errors.New("audit down")
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchBack, commitOf('a'), "web", offerAt(seen), DefaultUpdateWait, true); !errors.Is(err, fail) {
+		t.Fatalf("go back = %v, want the audit's error", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+}
+
+// Shipped entries change with CuliBox and remote servers have no versions:
+// neither switches.
+func TestSwitchRefusesShippedAndMCP(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(mcpEntry("docs-kb"), "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	sh := Shipped()[0]
+	for _, how := range []SwitchKind{SwitchUpdate, SwitchBack} {
+		if _, _, err := ts.Switch(sh.Kind, sh.Name, how, commitOf('a'), "web", fixedNow, DefaultUpdateWait, true); !errors.Is(err, ErrShipped) {
+			t.Errorf("shipped %v = %v, want ErrShipped", how, err)
+		}
+		for _, k := range []struct {
+			k    Kind
+			name string
+		}{{KindMCP, "docs-kb"}, {KindSkill, "nope"}, {Kind("plugin"), "x"}} {
+			if _, _, err := ts.Switch(k.k, k.name, how, commitOf('a'), "web", fixedNow, DefaultUpdateWait, true); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s/%s %v = %v, want ErrNotFound", k.k, k.name, how, err)
+			}
+		}
+	}
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchKind(0), commitOf('a'), "web", fixedNow, DefaultUpdateWait, true); err == nil {
+		t.Error("an unknown switch kind was accepted")
+	}
+}
+
+// A switch and a removal of the same entry are serialised by the store lock:
+// either order is a whole outcome.
+func TestSwitchConcurrentRemove(t *testing.T) {
+	for range 20 {
+		ts := newTestStore(t)
+		ts.addReal(t, 'a', tagFollows)
+		seen := fixedNow.Add(time.Hour)
+		ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+		done := make(chan error, 2)
+		go func() {
+			_, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true)
+			done <- err
+		}()
+		go func() { done <- ts.Remove(KindSkill, "x", "web") }()
+		for range 2 {
+			if err := <-done; err != nil && !errors.Is(err, ErrNotFound) {
+				t.Fatal(err)
+			}
+		}
+		if _, ok := ts.Get(KindSkill, "x"); ok || exists(filepath.Dir(ts.versionPath("x", 'a'))) {
+			t.Fatal("the entry or its versions survived the removal")
+		}
+	}
+}
