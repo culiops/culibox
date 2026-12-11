@@ -217,7 +217,7 @@ func TestEntryValidateBearer(t *testing.T) {
 	cases := []struct {
 		name   string
 		mutate func(e *Entry)
-		want   string // "" = valid, else a part of the error
+		want   string // "" = valid, else a part of the error that only its branch writes
 	}{
 		{"valid bearer entry", func(e *Entry) {}, ""},
 		{"valid, trailing dot host in the url", func(e *Entry) { e.Source.URL = "https://api.example.com./mcp" }, ""},
@@ -226,16 +226,16 @@ func TestEntryValidateBearer(t *testing.T) {
 			e.Kind = KindSkill
 			e.Source = Source{Type: "git", Repo: "github.com/o/r"}
 			e.Version = Version{Commit: commitOf('a')}
-		}, "mcp"},
-		{"bearer on an image source", func(e *Entry) { e.Source = Source{Type: "image", Command: "x"} }, "url"},
-		{"bad token name", func(e *Entry) { e.Needs.Token = "Tok_1" }, "token"},
-		{"empty token", func(e *Entry) { e.Needs.Token = "" }, "token"},
-		{"hosts not the url host", func(e *Entry) { e.Needs.Hosts = []string{"other.example.com"} }, "host"},
-		{"no hosts", func(e *Entry) { e.Needs.Hosts = nil }, "host"},
-		{"two hosts", func(e *Entry) { e.Needs.Hosts = []string{"api.example.com", "other.example.com"} }, "host"},
-		{"a provider set", func(e *Entry) { e.Needs.Provider = "github" }, "provider"},
-		{"a token without auth", func(e *Entry) { e.Needs.Auth = "" }, "token"},
-		{"auth basic", func(e *Entry) { e.Needs.Auth = "basic" }, "basic"},
+		}, "only for an mcp entry"},
+		{"bearer on an image source", func(e *Entry) { e.Source = Source{Type: "image", Command: "x"} }, "needs a url source"},
+		{"bad token name", func(e *Entry) { e.Needs.Token = "Tok_1" }, `token "Tok_1" is not a token entry name`},
+		{"empty token", func(e *Entry) { e.Needs.Token = "" }, `token "" is not a token entry name`},
+		{"hosts not the url host", func(e *Entry) { e.Needs.Hosts = []string{"other.example.com"} }, "exactly one host"},
+		{"no hosts", func(e *Entry) { e.Needs.Hosts = nil }, "exactly one host"},
+		{"two hosts", func(e *Entry) { e.Needs.Hosts = []string{"api.example.com", "other.example.com"} }, "exactly one host"},
+		{"a provider set", func(e *Entry) { e.Needs.Provider = "github" }, "cannot name a provider"},
+		{"a token without auth", func(e *Entry) { e.Needs.Auth = "" }, `a token needs auth "bearer"`},
+		{"auth basic", func(e *Entry) { e.Needs.Auth = "basic" }, `auth "basic" is not supported`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -3,6 +3,7 @@ package library
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -352,7 +353,7 @@ func TestStoreNewerFileFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A newer build may have changed other fields' types: only the version is read.
-	body := `{"version":3,"entries":"something new"}`
+	body := fmt.Sprintf(`{"version":%d,"entries":"something new"}`, FormatVersion+1)
 	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -753,7 +754,7 @@ func TestStoreSweepRefusesWhenTheFileIsNotLoaded(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(lib, "versions", "skill", "x", commitOf('a'), "files"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":3}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(lib, FileName), fmt.Appendf(nil, `{"version":%d}`, FormatVersion+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s, err := Open(data, nil, nil)
@@ -825,13 +826,13 @@ func TestStoreFormatVersionFollowsBearer(t *testing.T) {
 	}
 }
 
-func TestStoreFormatVersion3IsNewer(t *testing.T) {
+func TestStoreNextFormatVersionIsNewer(t *testing.T) {
 	data := t.TempDir()
 	lib := filepath.Join(data, DirName)
 	if err := os.MkdirAll(lib, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":3,"entries":[]}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(lib, FileName), fmt.Appendf(nil, `{"version":%d,"entries":[]}`, FormatVersion+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s, err := Open(data, nil, nil)
@@ -870,12 +871,6 @@ func TestStoreKeptBearerRowKeepsVersion2(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(lib, FileName)); !strings.Contains(string(b), kept) {
 		t.Errorf("the kept row changed: %s", b)
 	}
-	// Without the kept bearer row the same add writes version 1.
-	ts := newTestStore(t)
-	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
-		t.Fatal(err)
-	}
-	if v := fileVersion(t, ts.data); v != 1 {
-		t.Errorf("version %d, want 1", v)
-	}
+	// (Without the kept row the same add writes version 1:
+	// TestStoreFormatVersionFollowsBearer.)
 }

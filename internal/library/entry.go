@@ -202,6 +202,8 @@ func (e Entry) validateAuth() error {
 	}
 	u, err := url.Parse(e.Source.URL)
 	if err != nil {
+		// Validate has parsed this url source already, so this does not
+		// happen there; it stays so validateAuth alone never reads a nil u.
 		return errors.New("library: a url source must be an https:// address")
 	}
 	host, ok := hostmatch.Normalize(u.Hostname())

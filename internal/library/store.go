@@ -654,28 +654,26 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	}
 	rows = append(rows, s.kept...)
 	version := 1
-	for _, e := range entries {
-		if e.Needs.Auth != "" {
-			version = 2
-		}
-	}
-	for _, raw := range s.kept {
-		// A kept row is raw JSON this build did not load. A row that carries an
-		// auth would make a version 1 reader call the whole file damaged.
-		var r struct {
-			Needs struct {
-				Auth string `json:"auth"`
-			} `json:"needs"`
-		}
-		if json.Unmarshal(raw, &r) == nil && r.Needs.Auth != "" {
-			version = 2
-		}
+	if slices.ContainsFunc(rows, rowHasAuth) {
+		version = 2
 	}
 	b, err := json.Marshal(fileFormat{Version: version, Entries: rows})
 	if err != nil {
 		return err
 	}
 	return writeFile(root, FileName, append(b, '\n'))
+}
+
+// rowHasAuth reports whether a row of the file carries an auth: an entry this
+// build marshalled, or a kept row it did not load. A version 1 reader would
+// call a file with such a row damaged, so the file is then written as 2.
+func rowHasAuth(raw json.RawMessage) bool {
+	var r struct {
+		Needs struct {
+			Auth string `json:"auth"`
+		} `json:"needs"`
+	}
+	return json.Unmarshal(raw, &r) == nil && r.Needs.Auth != ""
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the
