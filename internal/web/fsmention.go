@@ -22,7 +22,9 @@ import (
 // checkout first (spec 2026-12-11 open-mentioned-files §5.1, §5.2).
 //
 // It is read-only and runs no git. Every answer is a regular file confirmed the
-// way altFile confirms one, in the same tree as the request's base, so a refused
+// way altFile confirms one, in the same tree as the request's base (for a host
+// request also through links the host owns, as /api/fs/read serves them, #439;
+// a boxed request is refused every link), so a refused
 // token and a missing one get byte-identical answers: only a malformed body or a
 // missing or relative base is a 400.
 const (
@@ -182,7 +184,7 @@ type worktreeList struct {
 // worktreeLists caches WorktreesByActivity per repository and request tree. The
 // cached value is only the dirs that passed the registry's checks and the
 // path gate; checkoutsFor still judges each one per request, and every
-// candidate file is still confirmed by altFile.
+// candidate file is still confirmed (confirmCand).
 type worktreeLists struct {
 	mu sync.Mutex
 	m  map[worktreeListKey]worktreeList
@@ -389,7 +391,7 @@ func (s *Server) resolveExact(p fsPolicy, cs checkoutSet, t string) []resolveCan
 		}
 		seen = cand
 		// Judged by its text first, as index hits are: a refused path is never stat'ed.
-		if p.refusedByPath(cs.req, cand) || !presentBelow(cs.top, cand) {
+		if p.refusedByPath(cs.req, cand) || !presentBelow(cs.top, cand, !cs.req.Strict) {
 			continue
 		}
 		if c, ok := s.confirmCand(p, cs, cand, "exact"); ok {
@@ -399,13 +401,15 @@ func (s *Server) resolveExact(p fsPolicy, cs checkoutSet, t string) []resolveCan
 	return out
 }
 
-// presentBelow is a cheap gate before altFile's full check, which step 4 would
+// presentBelow is a cheap gate before the full check, which step 4 would
 // otherwise pay in full for a missing token in every other checkout: cand is an
-// entry below top reached through no link. The components below top are
-// Lstat'ed from the top down and the walk stops at the first one missing, a
-// link or not a folder, so it never looks through a link. top is link-free
-// (checkoutsFor judged it); a true is no verdict.
-func presentBelow(top, cand string) bool {
+// entry below top. The components below top are Lstat'ed from the top down and
+// the walk stops at the first one missing or not a folder, so it never looks
+// through a link. At a link it says no (a boxed request refuses every link), or,
+// for a host request (hostLinks), stops and says yes: where the link leads is
+// for the full check to judge, nothing past the link is touched here. top is
+// link-free (checkoutsFor judged it); a true is no verdict.
+func presentBelow(top, cand string, hostLinks bool) bool {
 	rel, err := filepath.Rel(top, cand)
 	if err != nil || !filepath.IsLocal(rel) {
 		return false
@@ -415,7 +419,13 @@ func presentBelow(top, cand string) bool {
 	for i, c := range parts {
 		cur = filepath.Join(cur, c)
 		fi, err := lstatFS(cur)
-		if err != nil || fi.Mode()&os.ModeSymlink != 0 || (i < len(parts)-1 && !fi.IsDir()) {
+		if err != nil {
+			return false
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return hostLinks
+		}
+		if i < len(parts)-1 && !fi.IsDir() {
 			return false
 		}
 	}
@@ -547,7 +557,7 @@ func mergeSame(ctx context.Context, p fsPolicy, req fsTarget, cands []resolveCan
 // differFor lists the other checkouts' copies of C0's candidate c (the same
 // repository-relative path) that are newer and provably different: a copy that
 // cannot be compared is not offered, and when C0's file cannot be read nothing
-// is. Each copy is opened as altFile opens one; C0's file is read once, at the
+// is. Each copy is opened as confirmCand opens one (openMentioned); C0's file is read once, at the
 // first newer copy. Newest first, at most maxDiffer; nil when there is none.
 // Past deadline the list so far is returned with trunc set.
 func differFor(ctx context.Context, p fsPolicy, cs checkoutSet, c resolveCand, deadline time.Time) (out []altCandidate, trunc bool) {
@@ -594,8 +604,9 @@ func differFor(ctx context.Context, p fsPolicy, cs checkoutSet, c resolveCand, d
 }
 
 // sameFile reports that a and b provably hold the same content: both regular
-// files served in req's tree (judged by their text, then opened as altFile
-// opens one: no link, through the policy's os.Root, non-blocking, judged on the
+// files served in req's tree (judged by their text, then opened as confirmCand
+// opens one, openMentioned: a boxed request follows no link, a host request the
+// host's own, through the policy's os.Root, non-blocking, judged on the
 // descriptor), equal in size, and byte for byte equal when at most
 // maxTextBytes, else equal in mtime. A file that cannot be opened or read is
 // never the same as anything.
@@ -623,13 +634,13 @@ func compareFiles(p fsPolicy, req fsTarget, a, b string) (same, ok bool) {
 	return ra.matches(fb, ib)
 }
 
-// openJudged is openServed for a path judged by its text first: a path the
+// openJudged is openMentioned for a path judged by its text first: a path the
 // policy refuses by text is never stat'ed or opened.
 func (p fsPolicy) openJudged(req fsTarget, path string) (*os.File, os.FileInfo, bool) {
 	if p.refusedByPath(req, path) {
 		return nil, nil, false
 	}
-	return p.openServed(req, path)
+	return p.openMentioned(req, path)
 }
 
 // servedFile is what a comparison needs of one file: its size and mtime, and
@@ -699,10 +710,10 @@ func (s *Server) confirmHits(p fsPolicy, cs checkoutSet, hits []string, match st
 	return out
 }
 
-// refusedByPath reports, from cand's text alone, that altFile would refuse it:
-// it is not served in req's tree (servesByPath), it lies in a denied tree, or,
-// for a host request, in a boxed workspace. A false is no verdict: altFile still
-// judges the file by identity. A tree reached by another spelling (a bind mount)
+// refusedByPath reports, from cand's text alone, that the confirmation
+// would refuse it: it is not served in req's tree (servesByPath), it lies in a denied tree, or,
+// for a host request, in a boxed workspace. A false is no verdict: the open
+// (openMentioned) still judges the file by identity. A tree reached by another spelling (a bind mount)
 // passes here and is refused there.
 func (p fsPolicy) refusedByPath(req fsTarget, cand string) bool {
 	if !p.servesByPath(req, cand) {
@@ -719,15 +730,16 @@ func (p fsPolicy) refusedByPath(req fsTarget, cand string) bool {
 	return under(p.deniedPaths) || (!req.Strict && under(p.containedPaths))
 }
 
-// confirmCand answers cand when it lies below cs.top and altFile confirms it: a
-// regular file the policy serves in the request's own tree, reached through no
-// link, opened without blocking.
+// confirmCand answers cand when it lies below cs.top and the policy confirms it
+// (mentionFile): a regular file served in the request's own tree, opened without
+// blocking. A boxed request is refused any link in the path; a host request
+// follows the host's own links as /api/fs/read does (#439).
 func (s *Server) confirmCand(p fsPolicy, cs checkoutSet, cand, match string) (resolveCand, bool) {
 	rel, err := filepath.Rel(cs.top, cand)
 	if err != nil || !filepath.IsLocal(rel) {
 		return resolveCand{}, false
 	}
-	mt, ok := p.altFile(cs.req, cand)
+	mt, ok := p.mentionFile(cs.req, cand)
 	if !ok {
 		return resolveCand{}, false
 	}

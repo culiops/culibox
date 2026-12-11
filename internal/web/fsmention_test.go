@@ -375,47 +375,6 @@ func TestResolveSkipsFifoWithoutBlocking(t *testing.T) {
 	}
 }
 
-func TestResolveSymlinkedFileSkipped(t *testing.T) {
-	s, h, _ := hostGitServer(t)
-	repo := filepath.Join(h, "repo")
-	mainRepo(t, repo)
-	mustWrite(t, filepath.Join(repo, "real.md"))
-	mustWrite(t, filepath.Join(h, "outside.md"))
-	mustMkdirAll(t, filepath.Join(repo, "l"))
-	mustSymlink(t, filepath.Join(repo, "real.md"), filepath.Join(repo, "l", "in.md"))
-	mustSymlink(t, filepath.Join(h, "outside.md"), filepath.Join(repo, "l", "out.md"))
-	req := resolveBody{Base: repo, Tokens: []string{"in.md", "out.md", "l/in.md", "l/out.md"}}
-	got := resolveOK(t, s, req)
-	os.Remove(filepath.Join(repo, "l", "in.md"))
-	os.Remove(filepath.Join(repo, "l", "out.md"))
-	s.nameIdx = nameCache{} // the missing case must not be answered from an index that saw the links
-	want := resolveOK(t, s, req)
-	if got != want || strings.Contains(got, `"path"`) {
-		t.Fatalf("links: %s\nmissing: %s", got, want)
-	}
-}
-
-func TestResolveSymlinkedFolderNotWalked(t *testing.T) {
-	s, h, _ := hostGitServer(t)
-	repo := filepath.Join(h, "repo")
-	mainRepo(t, repo)
-	mustWrite(t, filepath.Join(h, "elsewhere", "deep", "only.md"))
-	mustWrite(t, filepath.Join(repo, "keep.md"))
-	mustSymlink(t, filepath.Join(h, "elsewhere"), filepath.Join(repo, "lnk"))
-	// The same folder linked from inside the tree, too.
-	mustWrite(t, filepath.Join(repo, "realdir", "inner.md"))
-	mustSymlink(t, filepath.Join(repo, "realdir"), filepath.Join(repo, "lnk2"))
-	req := resolveBody{Base: repo, Tokens: []string{"only.md", "deep/only.md", "lnk/deep/only.md", "lnk2/inner.md"}}
-	got := resolveOK(t, s, req)
-	os.Remove(filepath.Join(repo, "lnk"))
-	os.Remove(filepath.Join(repo, "lnk2"))
-	s.nameIdx = nameCache{}
-	want := resolveOK(t, s, req)
-	if got != want || strings.Contains(got, `"path"`) {
-		t.Fatalf("links: %s\nmissing: %s", got, want)
-	}
-}
-
 // Mirrors TestBoxedLinkNeverFollowed: inside a boxed workspace nothing the resolver does resolves a path through a
 // link the box planted, nor hands EvalSymlinks the link itself.
 func TestResolveBoxedLinkNeverFollowed(t *testing.T) {
@@ -1237,6 +1196,13 @@ func differFixture(t *testing.T) (s *Server, h, repo string, wts []string, at ti
 	t.Helper()
 	s, h, _ = hostGitServer(t)
 	repo = filepath.Join(h, "repo")
+	wts, at = differCopies(t, repo)
+	return s, h, repo, wts, at
+}
+
+// differCopies makes repo and three of its worktrees, each holding docs/x.md in a different version.
+func differCopies(t *testing.T, repo string) (wts []string, at time.Time) {
+	t.Helper()
 	wts = altRepo(t, repo, "wt1", "wt2", "wt3")
 	at = time.Now().Add(-time.Hour).Truncate(time.Second)
 	for _, c := range []struct {
@@ -1247,7 +1213,7 @@ func differFixture(t *testing.T) (s *Server, h, repo string, wts []string, at ti
 		mustWrite(t, f, c.text)
 		setMtime(t, f, at.Add(c.d))
 	}
-	return s, h, repo, wts, at
+	return wts, at
 }
 
 func TestResolveDifferNewerDifferentOnly(t *testing.T) {
@@ -1270,7 +1236,7 @@ func TestResolveDifferNewerDifferentOnly(t *testing.T) {
 
 // A newer copy that cannot be read as a regular file through the policy is never offered, and never blocks.
 func TestResolveDifferSkipsUnreadable(t *testing.T) {
-	s, h, repo, _, at := differFixture(t)
+	s, _, repo, _, at := differFixture(t)
 	wt4 := altRepo(t, repo, "wt4")[0]
 	mustMkdirAll(t, filepath.Join(wt4, "docs"))
 	fifo := filepath.Join(wt4, "docs", "x.md")
@@ -1279,9 +1245,14 @@ func TestResolveDifferSkipsUnreadable(t *testing.T) {
 	}
 	setMtime(t, fifo, at.Add(time.Hour))
 	wt5 := altRepo(t, repo, "wt5")[0]
-	mustWrite(t, filepath.Join(h, "outside.md"), "v9\n")
+	// A link out of every served folder (#439: a link to a file in the served home is followed, see fsmention_links_test.go).
+	out, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(out, "outside.md"), "v9\n")
 	mustMkdirAll(t, filepath.Join(wt5, "docs"))
-	mustSymlink(t, filepath.Join(h, "outside.md"), filepath.Join(wt5, "docs", "x.md"))
+	mustSymlink(t, filepath.Join(out, "outside.md"), filepath.Join(wt5, "docs", "x.md"))
 	done := make(chan resolveResultResp, 1)
 	go func() {
 		r, _ := resolveDetail(t, s, repo, "docs/x.md")
@@ -1333,7 +1304,8 @@ func TestSameFileRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(out, "a.txt"), "x\n")
-	mustSymlink(t, a, filepath.Join(h, "link.txt"))
+	// A link the host owns to a served file is followed (#439, TestSameFileFollowsHostLinksOnly), so it is not here.
+	mustSymlink(t, filepath.Join(out, "a.txt"), filepath.Join(h, "link.txt"))
 	fifo := filepath.Join(h, "fifo.txt")
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Skip(err)
@@ -1498,8 +1470,8 @@ func TestDifferSkipsWhatItCannotCompare(t *testing.T) {
 // The merge checks the cut before every comparison, not only before each candidate: a box that plants one path in
 // many worktrees, each copy different, cannot carry the request past its deadline inside one candidate's comparisons.
 func TestMergeSameStopsBetweenComparisons(t *testing.T) {
-	s, h, _ := hostGitServer(t)
-	repo := filepath.Join(h, "repo")
+	// A boxed workspace: its link-free open Lstat's the file's name once per open, which is what the count reads.
+	s, _, repo := boxedServer(t)
 	wts := altRepo(t, repo, "wt1", "wt2", "wt3", "wt4", "wt5", "wt6")
 	for i, wt := range wts {
 		mustWrite(t, filepath.Join(wt, "deep", "s.md"), "version "+strconv.Itoa(i)+"\n")
@@ -1569,7 +1541,9 @@ func TestResolveExactSkipsRefusedPaths(t *testing.T) {
 
 // differ opens C0's file once per candidate, not once per other checkout.
 func TestDifferReadsC0Once(t *testing.T) {
-	s, _, repo, _, _ := differFixture(t)
+	// A boxed workspace, as TestMergeSameStopsBetweenComparisons: the count reads the link-free open's Lstats.
+	s, _, repo := boxedServer(t)
+	differCopies(t, repo)
 	p, err := s.fsPolicy()
 	if err != nil {
 		t.Fatal(err)

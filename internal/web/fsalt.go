@@ -100,7 +100,43 @@ func (p fsPolicy) altFile(req fsTarget, cand string) (int64, bool) {
 // its os.Root with O_NONBLOCK, and the opened descriptor is a regular file. The
 // caller closes f.
 func (p fsPolicy) openServed(req fsTarget, cand string) (f *os.File, fi os.FileInfo, ok bool) {
-	if !linkFreePath(cand) {
+	return p.openServedBy(req, cand, false)
+}
+
+// mentionFile is altFile for the link resolver (fsmention.go): the same answer
+// for a boxed request, but a host request follows the links the host owns, as
+// /api/fs/read does (openMentioned).
+func (p fsPolicy) mentionFile(req fsTarget, cand string) (int64, bool) {
+	f, fi, ok := p.openMentioned(req, cand)
+	if !ok {
+		return 0, false
+	}
+	f.Close()
+	return fi.ModTime().Unix(), true
+}
+
+// openMentioned is openServed for the link resolver (#439). A boxed request
+// (req.Strict) keeps the link-free rule: a link a box planted is never followed.
+// A host request is judged as /api/fs/read judges a typed path: p.resolve follows
+// the host's own links, and the path is served only when it ends inside a served
+// root, in no denied tree and in no boxed workspace (a target the walk hands to
+// os.Root, Strict, is refused here, as t.Strict != req.Strict); it is opened
+// through that root's os.Root, so a swapped-in link cannot lead the open out of
+// it. The resolver therefore never answers for a host request with a file the
+// file API would not serve for the same path.
+func (p fsPolicy) openMentioned(req fsTarget, cand string) (*os.File, os.FileInfo, bool) {
+	return p.openServedBy(req, cand, !req.Strict)
+}
+
+// openServedBy is the one place a candidate is opened for altFile and the link
+// resolver. cand must be absolute and clean. follow lets p.resolve follow host
+// links in it (only ever set for a host request); otherwise a link in any
+// component refuses it, found by Lstat without following.
+func (p fsPolicy) openServedBy(req fsTarget, cand string, follow bool) (f *os.File, fi os.FileInfo, ok bool) {
+	if !filepath.IsAbs(cand) || filepath.Clean(cand) != cand {
+		return nil, nil, false
+	}
+	if !follow && !linkFreePath(cand) {
 		return nil, nil, false
 	}
 	t, err := p.resolve(cand)
