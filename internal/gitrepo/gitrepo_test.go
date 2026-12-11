@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -492,7 +493,7 @@ func byActivity(t *testing.T, common, root string, n int) (dirs []string, base t
 	t.Helper()
 	base = time.Now().Add(-100 * time.Hour).Truncate(time.Second)
 	for i := 0; i < n; i++ {
-		name := "t-" + string(rune('0'+i))
+		name := "t-" + strconv.Itoa(i)
 		wt := filepath.Join(root, name)
 		addWorktree(t, common, name, wt)
 		head := filepath.Join(common, "worktrees", name, "HEAD")
@@ -533,7 +534,7 @@ func TestWorktreesByActivityKeepDropsOldest(t *testing.T) {
 		t.Errorf("max=0: %v", got)
 	}
 	// max bounds what is READ, keep what is returned: reading 2 entries never yields more than 2.
-	if got := WorktreesByActivity(common, 2, 5, all); len(got) > 2 {
+	if got := WorktreesByActivity(common, 2, 5, all); len(got) != 2 {
 		t.Errorf("max=2: %v", got)
 	}
 }

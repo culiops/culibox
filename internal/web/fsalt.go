@@ -150,8 +150,8 @@ func (p fsPolicy) altFile(req fsTarget, cand string) (int64, bool) {
 
 // servesByPath reports, from the path's text alone (no filesystem access), whether dir could be served in req's own tree:
 // inside req's boxed root for a boxed request, else inside a served root or a scratch root, by whole components. It is
-// the gate a path read from a file the repository's owner writes passes before anything stats it (gitrepo.WorktreesByActivity); a
-// true is not a verdict, inGitTree still walks the path afterwards.
+// the gate a path read from a file the repository's owner writes passes before anything stats it
+// (gitrepo.WorktreesByActivity); a true is not a verdict, inGitTree still walks the path afterwards.
 func (p fsPolicy) servesByPath(req fsTarget, dir string) bool {
 	if !filepath.IsAbs(dir) {
 		return false
