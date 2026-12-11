@@ -308,19 +308,7 @@ func TestSecNameIndexBytesBounded(t *testing.T) {
 	s, h, _ := hostGitServer(t)
 	proj := filepath.Join(h, "proj")
 	mainRepo(t, proj)
-	// 10 folders of 250-byte names, and 6,500 files of 250-byte names in the deepest: about 2.8 KB a path, 18 MB in all.
-	deep := proj
-	for i := 0; i < 10; i++ {
-		deep = filepath.Join(deep, fmt.Sprintf("D%d", i)+strings.Repeat("x", 248))
-	}
-	mustMkdirAll(t, deep)
-	for i := 0; i < 6500; i++ {
-		f, err := os.Create(filepath.Join(deep, fmt.Sprintf("F%04d", i)+strings.Repeat("y", 246)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.Close()
-	}
+	longDeepTree(t, proj, 6500) // about 18 MB of path text
 	snap := s.nameSnapshot(proj, false)
 	if got := retainedBytes(snap); got > 16<<20 {
 		t.Errorf("the index holds %d bytes of path text, over 16 MiB", got)
@@ -375,5 +363,62 @@ func TestSecNameCacheBytesBounded(t *testing.T) {
 	s.nameSnapshot(roots[0], false)
 	if builds.Load() != n+1 {
 		t.Fatal("the least recently used index was kept past the budget")
+	}
+}
+
+// longDeepTree writes under root 10 folders of 250-byte names and n files of 250-byte names in the deepest: about
+// 2.8 KB a path.
+func longDeepTree(t *testing.T, root string, n int) {
+	t.Helper()
+	deep := root
+	for i := 0; i < 10; i++ {
+		deep = filepath.Join(deep, fmt.Sprintf("D%d", i)+strings.Repeat("x", 248))
+	}
+	mustMkdirAll(t, deep)
+	for i := 0; i < n; i++ {
+		f, err := os.Create(filepath.Join(deep, fmt.Sprintf("F%04d", i)+strings.Repeat("y", 246)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+}
+
+// The search indexes (home, added roots, prefer) hold the same names a box can write: their path text is bounded by
+// bytes too, and an index cut by it says so.
+func TestSecSearchIndexBytesBounded(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(home, "proj")
+	mainRepo(t, proj)
+	longDeepTree(t, proj, 6500)
+	held := func(es []indexEntry) int {
+		n := 0
+		for _, e := range es {
+			n += len(e.rel) + len(e.lower)
+		}
+		return n
+	}
+	s := &Server{Home: home}
+	for name, ix := range map[string]*fileIndex{
+		"home/root": newFileIndex(home),
+		"prefer":    s.preferIndexIn(proj, "proj", false),
+	} {
+		ix.budget = 30 * time.Second // the cut under test is the byte budget, not the clock
+		entries, trunc := ix.snapshot(kindFiles)
+		if got := held(entries); got > 16<<20+8<<10 {
+			t.Errorf("%s: the index holds %d bytes of path text, over 16 MiB", name, got)
+		}
+		if !trunc {
+			t.Errorf("%s: an index cut by its byte budget must say so", name)
+		}
+	}
+	// A tree of ordinary names is not cut.
+	small := filepath.Join(home, "small")
+	mustWrite(t, filepath.Join(small, "a", "b.md"))
+	if _, trunc := newFileIndex(small).snapshot(kindFiles); trunc {
+		t.Error("a small tree was cut")
 	}
 }

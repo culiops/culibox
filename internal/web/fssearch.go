@@ -39,6 +39,11 @@ const (
 	// ~/.local alone holds 100k files and the index filled up before reaching a
 	// single one of the user's repos.
 	maxPerRootPaths = 10000
+	// maxIndexBytes caps the path text one index walk holds (walkBounds.maxBytes),
+	// each path counted as given and lowercased: a box writes the names under its
+	// workspace, and long, deep ones must not make an index huge. A checkout of
+	// ordinary names holds about 2 MB at 20,000 files.
+	maxIndexBytes = 16 << 20
 
 	// Directory bounds are separate from the file bounds on purpose: sharing one
 	// budget would let the files starve the directories. The directory index
@@ -226,6 +231,7 @@ type fileIndex struct {
 	maxDirs        int
 	maxPerRootDirs int
 	maxDepth       int
+	maxBytes       int
 	budget         time.Duration
 
 	entries       []indexEntry
@@ -246,6 +252,7 @@ func newFileIndex(root string) *fileIndex {
 		maxDirs:        maxIndexDirs,
 		maxPerRootDirs: maxPerRootDirs,
 		maxDepth:       maxIndexDepth,
+		maxBytes:       maxIndexBytes,
 		budget:         indexBudget,
 	}
 }
@@ -352,7 +359,7 @@ func (ix *fileIndex) ready() bool {
 // rebuild never reads a field another goroutine is writing.
 func (ix *fileIndex) bounds() walkBounds {
 	return walkBounds{root: ix.root, maxPaths: ix.maxPaths, maxPerRoot: ix.maxPerRoot, maxDirs: ix.maxDirs, maxPerRootDirs: ix.maxPerRootDirs,
-		maxDepth: ix.maxDepth, budget: ix.budget, relPrefix: ix.relPrefix, noRelSkip: ix.noRelSkip}
+		maxDepth: ix.maxDepth, maxBytes: ix.maxBytes, budget: ix.budget, relPrefix: ix.relPrefix, noRelSkip: ix.noRelSkip}
 }
 
 // walkBounds is every limit a walk honours, captured under the index lock so the

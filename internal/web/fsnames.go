@@ -38,9 +38,6 @@ const (
 	// (the walk's own budget is 1 s, inside the 1.5 s cut), one stalled longer
 	// (a hung disk, a pathological folder) holds no request.
 	nameWaitGrace = 250 * time.Millisecond
-	// maxNameIndexBytes caps the path text one build holds (walkBounds.maxBytes):
-	// a checkout of ordinary names holds about 1 MB at 20,000 files.
-	maxNameIndexBytes = 16 << 20
 )
 
 // nameCacheBytes bounds the path text all cached name indexes hold together: past it the least recently used are
@@ -362,7 +359,7 @@ func (s *Server) buildNames(root string, nr nameRootWalk) *nameSnap {
 		// maxDirs and maxPerRootDirs stay 0: this walk records no folders.
 		relPrefix: nr.relPrefix,
 		noRelSkip: nr.noRelSkip,
-		maxBytes:  maxNameIndexBytes,
+		maxBytes:  maxIndexBytes,
 		skipTrees: nr.skip,
 		// root is resolved and was judged by its path: a link swapped in above it since is not followed.
 		linkFree: true,
