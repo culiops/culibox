@@ -638,6 +638,33 @@ func (s *Service) File(k Kind, name, rel string) ([]byte, error) {
 	return readUnder(dir, "", rel)
 }
 
+// FileAt is a file of one stored version of an added skill, for viewing: the
+// current version, the kept previous one or the ready one (the update on
+// offer); any other commit is ErrNotFound. rel is as for File.
+func (s *Service) FileAt(k Kind, name, commit, rel string) ([]byte, error) {
+	if err := validRel(rel); err != nil {
+		return nil, err
+	}
+	if k != KindSkill {
+		return nil, fmt.Errorf("%w: a %s has no files", ErrNotFound, k)
+	}
+	e, ok := s.st.Get(k, name)
+	if !ok || e.Origin != OriginAdded {
+		return nil, fmt.Errorf("%w: %s %s", ErrNotFound, k, name)
+	}
+	kept := commit == e.Version.Commit ||
+		(e.Previous != nil && commit == e.Previous.Commit) ||
+		(e.Update != nil && e.Update.Ready != nil && commit == e.Update.Ready.Commit)
+	if commit == "" || !kept {
+		return nil, fmt.Errorf("%w: %s %s has no such version", ErrNotFound, k, name)
+	}
+	dir, err := s.st.VersionDir(k, name, commit)
+	if err != nil {
+		return nil, err
+	}
+	return readUnder(dir, "", rel)
+}
+
 // validRel refuses a path that is empty, absolute, holds an empty, "." or ".."
 // component, a backslash or a NUL.
 func validRel(rel string) error {

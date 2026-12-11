@@ -137,6 +137,9 @@ type libraryEntryView struct {
 	Scripts       int                `json:"scripts"`
 	Extra         []string           `json:"extra"`
 	OnIn          []string           `json:"on_in"`
+	// Slice 1c (library_update_api.go fills them; only with Server.LibraryUpdates).
+	Previous *libraryVersionView `json:"previous,omitempty"`
+	Update   *libraryUpdateView  `json:"update,omitempty"`
 }
 
 type librarySourceView struct {
@@ -154,6 +157,10 @@ type libraryVersionView struct {
 	Label  string `json:"label,omitempty"`
 	Commit string `json:"commit,omitempty"`
 	Tag    string `json:"tag,omitempty"`
+	// Slice 1c: RFC 3339, from library_update_api.go (a git skill with the
+	// update service only).
+	Seen  string `json:"seen,omitempty"`
+	Since string `json:"since,omitempty"`
 }
 
 func libraryView(e library.Entry, onIn []string) libraryEntryView {
@@ -185,6 +192,9 @@ func (s *Server) libraryListView() map[string]any {
 		rows = append(rows, libraryView(e, on[string(e.Kind)+"/"+e.Name]))
 	}
 	out := map[string]any{"entries": rows}
+	if s.LibraryUpdates != nil {
+		out["updates"] = libraryUpdateRows(rows, entries, s.LibraryUpdates)
+	}
 	if s.LibraryHost != nil {
 		if skills, mcp, ok := s.LibraryHost(); ok {
 			out["host"] = map[string]int{"skills": skills, "mcp": mcp}
@@ -230,6 +240,10 @@ func (s *Server) handleLibrarySub(w http.ResponseWriter, r *http.Request) {
 		s.handleLibraryRemove(w, r, library.Kind(seg[1]), seg[2])
 	case len(seg) == 4 && seg[0] == "entries" && seg[3] == "file" && libraryEntryRef(seg[1], seg[2]):
 		s.handleLibraryFile(w, r, library.Kind(seg[1]), seg[2])
+	case len(seg) == 4 && seg[0] == "entries" && seg[3] == "update" && libraryEntryRef(seg[1], seg[2]) && s.LibraryUpdates != nil:
+		s.handleLibraryUpdate(w, r, library.Kind(seg[1]), seg[2])
+	case len(seg) == 4 && seg[0] == "entries" && seg[3] == "back" && libraryEntryRef(seg[1], seg[2]) && s.LibraryUpdates != nil:
+		s.handleLibraryBack(w, r, library.Kind(seg[1]), seg[2])
 	default:
 		writeErr(w, http.StatusNotFound, "not found")
 	}
@@ -392,6 +406,10 @@ func libInConfigText(projects []string) string {
 func (s *Server) handleLibraryFile(w http.ResponseWriter, r *http.Request, k library.Kind, name string) {
 	if r.Method != http.MethodGet {
 		libraryNotAllowed(w, "GET")
+		return
+	}
+	if q := r.URL.Query(); q.Has("version") {
+		s.handleLibraryFileAt(w, r, k, name, q.Get("version"))
 		return
 	}
 	b, err := s.Library.File(k, name, r.URL.Query().Get("path"))

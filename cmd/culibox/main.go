@@ -1197,6 +1197,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// The Library routes exist only with a store; nil leaves them unregistered.
 	if libStore != nil {
 		srv.Library = libraryService{st: libStore, svc: libSvc}
+		libUpdates := newLibraryUpdates(cfg, libStore, libSvc)
+		srv.LibraryUpdates = libUpdates
+		api.LibraryUpdates = libUpdates.Health
 		if bundleProv != nil {
 			srv.LibraryHost = bundleProv.HostCounts
 		}

@@ -190,6 +190,10 @@ type Server struct {
 	// Library is the CuliBox Library behind /api/library. Nil → no library
 	// routes. Never a typed nil.
 	Library LibraryService
+	// LibraryUpdates is the update side of the Library (slice 1c): the update
+	// state of each row, GET/POST .../update, POST .../back and the version
+	// of the file route. Nil → none of them. Never a typed nil.
+	LibraryUpdates LibraryUpdateService
 	// LibraryHost counts the skills and MCP servers the host's own agent setup
 	// holds; ok false (no bundle yet) leaves "host" out of GET /api/library.
 	LibraryHost func() (skills, mcp int, ok bool)

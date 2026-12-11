@@ -29,6 +29,10 @@ const (
 	clockSkew = 10 * time.Minute
 )
 
+// ErrNoUpdate is a request for the update of a skill that has none on offer
+// (nothing ready, its wait not over, or updates not checked).
+var ErrNoUpdate = errors.New("library: there is no update on offer")
+
 // Reach is what probing a source found. The zero value is no answer: a Reach
 // this build does not know learns nothing, like ReachDown.
 type Reach int

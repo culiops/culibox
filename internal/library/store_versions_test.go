@@ -1068,3 +1068,48 @@ func TestSwitchConcurrentRemove(t *testing.T) {
 		}
 	}
 }
+
+// FileAt reads a file of the current, the previous or the ready version, and
+// of no other commit.
+func TestServiceFileAt(t *testing.T) {
+	ts := newTestStore(t)
+	ts.addReal(t, 'a', tagFollows)
+	svc := NewService(ts.Store, Fetcher{}, nil, ts.data, nil)
+	seen := fixedNow.Add(time.Hour)
+	ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	md := func(c byte, rel string) (string, error) {
+		b, err := svc.FileAt(KindSkill, "x", commitOf(c), rel)
+		return string(b), err
+	}
+	if got, err := md('a', "SKILL.md"); err != nil || got != skillMD("x", "current") {
+		t.Errorf("current: %q, %v", got, err)
+	}
+	if got, err := md('b', "SKILL.md"); err != nil || got != skillMD("x", "version b") {
+		t.Errorf("ready: %q, %v", got, err)
+	}
+	// The update is done: b is current and a is the previous version.
+	if _, _, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), "web", offerAt(seen), DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := md('a', "SKILL.md"); err != nil || got != skillMD("x", "current") {
+		t.Errorf("previous: %q, %v", got, err)
+	}
+	if got, err := md('b', "scripts/a.sh"); err != nil || got != "#!/bin/sh\n" {
+		t.Errorf("current after the update: %q, %v", got, err)
+	}
+	// Any other commit, an empty one, a path out of the folder.
+	for _, c := range []string{commitOf('c'), "", "../" + commitOf('a'), "zz"} {
+		if _, err := svc.FileAt(KindSkill, "x", c, "SKILL.md"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("commit %q: %v", c, err)
+		}
+	}
+	if _, err := md('a', "../SKILL.md"); !errors.Is(err, ErrBadPath) {
+		t.Errorf("path escape: %v", err)
+	}
+	if _, err := svc.FileAt(KindSkill, "missing", commitOf('a'), "SKILL.md"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown entry: %v", err)
+	}
+	if _, err := svc.FileAt(KindMCP, "x", commitOf('a'), "SKILL.md"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an mcp entry: %v", err)
+	}
+}

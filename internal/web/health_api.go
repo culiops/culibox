@@ -65,10 +65,16 @@ func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
 	for k, p := range a.Health.Paths() {
 		paths[k] = displayPath(a.Home, p)
 	}
+	var lib *libraryHealthView
+	if a.LibraryUpdates != nil {
+		on, offers, look, entries := a.LibraryUpdates()
+		lib = &libraryHealthView{On: on, Offers: offers, Look: look, Entries: entries}
+	}
 	writeJSON(w, http.StatusOK, struct {
-		Snapshot health.Snapshot   `json:"snapshot"`
-		Paths    map[string]string `json:"paths"`
-	}{snap, paths})
+		Snapshot health.Snapshot    `json:"snapshot"`
+		Paths    map[string]string  `json:"paths"`
+		Library  *libraryHealthView `json:"library,omitempty"`
+	}{snap, paths, lib})
 }
 
 // handleResources serves GET /api/resources: the per-session numbers. Asking
@@ -127,4 +133,12 @@ func displayPath(home, p string) string {
 		return "~" + p[len(home):]
 	}
 	return p
+}
+
+// libraryHealthView is the Library's part of GET /api/health (slice 1c).
+type libraryHealthView struct {
+	On      bool `json:"on"`
+	Offers  int  `json:"offers"`
+	Look    int  `json:"look"`
+	Entries int  `json:"entries"`
 }
