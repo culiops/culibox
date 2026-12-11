@@ -15,7 +15,7 @@ func TestMountsAreDataSubfoldersAndShares(t *testing.T) {
 	c.Root = "/r"
 	c.Shares = []vmshares.Share{{Path: "/Users/a/b", Mode: vmshares.RW}, {Path: "/Users/a/a", Mode: vmshares.RO}}
 	want := []Mount{{"/r/boxstate", true}, {"/r/bundle", false}, {"/r/broker", false}, {"/r/ca", false},
-		{"/Users/a/a", false}, {"/Users/a/b", true}}
+		{"/r/library-sessions", false}, {"/Users/a/a", false}, {"/Users/a/b", true}}
 	if got := c.Mounts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Mounts = %v, want %v", got, want)
 	}
@@ -36,7 +36,7 @@ func TestMountsNeverExposeDataRootControlFiles(t *testing.T) {
 			}
 		}
 	}
-	// The root itself is the parent of the four subfolders by design; what must
+	// The root itself is the parent of the data subfolders by design; what must
 	// hold is that no mount contains it (that would expose everything in it).
 	for _, m := range c.Mounts() {
 		if vmshares.Within(c.Root, m.Location, false) {

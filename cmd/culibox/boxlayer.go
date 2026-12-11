@@ -850,6 +850,31 @@ func (l *boxLayer) shareView() (box.ShareView, error) {
 	return v, nil
 }
 
+// dataShared is the answer to "does the box VM see this host folder": true when
+// the VM's applied colima.yaml holds a mount that covers it (the data-root
+// folders the VM always shares, a user share, or the whole home of an older VM).
+// It reads the written file, which a spawn's mount check holds equal to the
+// running VM. nil without a VM (Linux: docker binds a host folder directly, so
+// there is nothing to ask).
+func (l *boxLayer) dataShared() func(host string) bool {
+	if l == nil || l.vm == nil {
+		return nil
+	}
+	return func(host string) bool {
+		ms, err := l.vm.AppliedMounts()
+		if err != nil {
+			return false
+		}
+		fold := l.vm.Config().Fold
+		for _, m := range ms {
+			if vmshares.Within(host, m.Location, fold) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 // sharesFunc is shareView as a box.SharesFunc, nil without a VM (Linux: every
 // path is visible).
 func (l *boxLayer) sharesFunc() box.SharesFunc {

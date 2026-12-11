@@ -117,7 +117,7 @@ func TestApplyMountsStopsWritesStarts(t *testing.T) {
 	}
 	c := v.Config()
 	got, err := ReadMounts(c.YAMLPath())
-	if err != nil || len(got) != 6 || got[4] != (Mount{"/Users/a/code", true}) || got[5] != (Mount{"/Users/a/docs", false}) {
+	if err != nil || len(got) != 7 || got[5] != (Mount{"/Users/a/code", true}) || got[6] != (Mount{"/Users/a/docs", false}) {
 		t.Fatalf("mounts = %v %v", got, err)
 	}
 	y, _ := c.YAML()
@@ -176,7 +176,7 @@ func TestApplyMountsStartTimeout(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	ms, _ := ReadMounts(v.Config().YAMLPath())
-	if len(ms) != 6 {
+	if len(ms) != 7 {
 		t.Fatalf("yaml not rewritten: %v", ms)
 	}
 	y, _ := v.Config().YAML()
@@ -304,7 +304,7 @@ func TestAppliedMountsCacheInvalidatesOnWrite(t *testing.T) {
 	if err := v.ApplyMounts(context.Background(), ApplyHooks{}); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := v.AppliedMounts(); err != nil || len(c) != 6 {
+	if c, err := v.AppliedMounts(); err != nil || len(c) != 7 {
 		t.Fatalf("after write = %v %v", c, err)
 	}
 }
@@ -322,21 +322,22 @@ func TestVerifyMountsExactSet(t *testing.T) {
 		"m1 " + root + "/bundle virtiofs ro,relatime 0 0\n" +
 		"m2 " + root + "/broker virtiofs ro,relatime 0 0\n" +
 		"m3 " + root + "/ca virtiofs ro,relatime 0 0\n" +
-		"m4 /Users/a/code virtiofs rw,relatime 0 0\n" +
-		"m5 /Users/a/docs virtiofs ro,relatime 0 0\n"
+		"m4 " + root + "/library-sessions virtiofs ro,relatime 0 0\n" +
+		"m5 /Users/a/code virtiofs rw,relatime 0 0\n" +
+		"m6 /Users/a/docs virtiofs ro,relatime 0 0\n"
 	r.mountsOut = exact
 	if err := v.VerifyMounts(context.Background()); err != nil {
 		t.Fatalf("exact: %v", err)
 	}
-	r.mountsOut = exact + "m6 /Users/x virtiofs rw,relatime 0 0\n"
+	r.mountsOut = exact + "m7 /Users/x virtiofs rw,relatime 0 0\n"
 	if err := v.VerifyMounts(context.Background()); !errors.Is(err, ErrMountsMismatch) || !strings.Contains(err.Error(), "/Users/x") {
 		t.Fatalf("extra: %v", err)
 	}
-	r.mountsOut = strings.Replace(exact, "m5 /Users/a/docs virtiofs ro", "m5 /Users/a/docs virtiofs rw", 1)
+	r.mountsOut = strings.Replace(exact, "m6 /Users/a/docs virtiofs ro", "m6 /Users/a/docs virtiofs rw", 1)
 	if err := v.VerifyMounts(context.Background()); !errors.Is(err, ErrMountsMismatch) || !strings.Contains(err.Error(), "/Users/a/docs") {
 		t.Fatalf("flipped: %v", err)
 	}
-	r.mountsOut = strings.Replace(exact, "m4 /Users/a/code virtiofs rw,relatime 0 0\n", "", 1)
+	r.mountsOut = strings.Replace(exact, "m5 /Users/a/code virtiofs rw,relatime 0 0\n", "", 1)
 	if err := v.VerifyMounts(context.Background()); !errors.Is(err, ErrMountsMismatch) || !strings.Contains(err.Error(), "missing /Users/a/code") {
 		t.Fatalf("missing: %v", err)
 	}
@@ -359,8 +360,8 @@ func TestVerifyMountsEscapedMountpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := v.Config().Root
-	r.mountsOut = "m0 " + root + "/boxstate virtiofs rw 0 0\nm1 " + root + "/bundle virtiofs ro 0 0\nm2 " + root + "/broker virtiofs ro 0 0\nm3 " + root + "/ca virtiofs ro 0 0\n" +
-		"m4 /Users/a/My\\040Docs virtiofs rw,relatime 0 0\n"
+	r.mountsOut = "m0 " + root + "/boxstate virtiofs rw 0 0\nm1 " + root + "/bundle virtiofs ro 0 0\nm2 " + root + "/broker virtiofs ro 0 0\nm3 " + root + "/ca virtiofs ro 0 0\nm4 " + root + "/library-sessions virtiofs ro 0 0\n" +
+		"m5 /Users/a/My\\040Docs virtiofs rw,relatime 0 0\n"
 	if err := v.VerifyMounts(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -462,5 +463,61 @@ func TestSetResolvedSharesDoesNotResolveAgain(t *testing.T) {
 	v.SetShares([]vmshares.Share{{Path: link, Mode: vmshares.RO}})
 	if got := v.Config().Shares; len(got) != 1 || got[0].Path != target {
 		t.Fatalf("SetShares must still resolve: %+v", got)
+	}
+}
+
+// #438: the Library's per-session folder is a fifth data mount. A VM set up by
+// a build that shared only the first four has them in its colima.yaml and stamp;
+// the new build must still read that list as applied (not as a hand-edited
+// file), classify the difference as a folder-list change (a stop and start,
+// never a recreate), and write the Library folder on the apply.
+func TestAVMWithTheFourOlderDataMountsIsAMountsOnlyDrift(t *testing.T) {
+	r := &fakeRunner{}
+	root := shortRoot(t)
+	c := Config{Root: root, Home: "/Users/a", ColimaBin: "/c", DockerBin: "/d", CPUs: 4, MemoryGiB: 4, BrokerPort: 9071, EgressPort: 9072}
+	v := NewVM(c, r)
+	c = v.Config()
+	// Spelled out, not DataMounts: this is what the older build wrote.
+	older := []Mount{
+		{filepath.Join(c.Root, "boxstate"), true},
+		{filepath.Join(c.Root, "bundle"), false},
+		{filepath.Join(c.Root, "broker"), false},
+		{filepath.Join(c.Root, "ca"), false},
+	}
+	y, err := renderYAML(c, older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(c.ProfileDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.YAMLPath(), y, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.StampPath(), []byte(yamlHash(y)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := v.AppliedMounts(); err != nil || len(got) != 4 {
+		t.Fatalf("the older four-mount list must read as applied: %v %v", got, err)
+	}
+	if k, err := v.DriftKind(); err != nil || k != DriftMountsOnly {
+		t.Fatalf("older VM: drift = %v %v, want a folder-list change only", k, err)
+	}
+	if !v.Drifted() {
+		t.Fatal("an older VM must read as drifted so doctor and setup say to apply")
+	}
+	r.running.Store(true)
+	if err := v.ApplyMounts(context.Background(), ApplyHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadMounts(c.YAMLPath())
+	if err != nil || len(got) != 5 || got[4] != (Mount{filepath.Join(c.Root, "library-sessions"), false}) {
+		t.Fatalf("applied mounts = %v %v, want the Library folder, read-only, as the fifth", got, err)
+	}
+	if fi, err := os.Stat(filepath.Join(c.Root, "library-sessions")); err != nil || !fi.IsDir() {
+		t.Fatalf("the Library folder was not made before the start: %v", err)
+	}
+	if k, _ := v.DriftKind(); k != DriftNone {
+		t.Fatalf("after apply drift = %v", k)
 	}
 }

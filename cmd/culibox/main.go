@@ -317,6 +317,10 @@ func protectedDirsOf(cfg config.Config, dataDir string, cfgFiles []string) []box
 // "off", the configured dir, or bundle.DefaultSource().
 func bundleSourceOf(cfg config.Config) string { return bundle.SourceOf(cfg.BundleSource) }
 
+// bundleRoot is where the config bundle is built: a part of the state root the
+// box VM shares (boxvm.DataMounts), since the bundle is mounted into boxes.
+func bundleRoot(stateRoot string) string { return filepath.Join(stateRoot, "bundle") }
+
 // importDenyDirs is the host directories no CLAUDE.md import may come from: the
 // same sources as protectedDirs (data root, each config file's and the profiles
 // file's directories, symlink hops included) plus the box state root.
@@ -714,6 +718,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}
 		return bundleProv.ImageServers()
 	})
+	// On macOS the session folders reach a box through the VM, which must share
+	// them (boxvm.DataMounts); a VM set up before that gets a box without the
+	// Library folder (its entries left out, with the reason) until it is applied.
+	libSessions.Shared = layer.dataShared()
 	var stopLibrarySweep, stopLibraryUpdates func()
 	if libErr != nil {
 		// A store that cannot open leaves the Library off: no routes, and a
@@ -748,7 +756,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// into boxes.
 		bm, err := bundle.New(bundle.Options{
 			Source:  src,
-			Root:    filepath.Join(layer.stateRoot, "bundle"),
+			Root:    bundleRoot(layer.stateRoot),
 			MCPFile: bundle.DefaultMCPFile(src),
 			Prober:  layer.prober(cfg.BoxImageOrDefault()),
 			// Probed with the user's MCP commands, so a token entry's server is

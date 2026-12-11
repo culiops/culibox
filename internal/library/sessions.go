@@ -47,7 +47,15 @@ var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 type Sessions struct {
 	Root       string
 	PipeScript []byte
+	// Shared, when set, reports whether the box VM sees host (macOS: the folder
+	// is among the VM's applied shares). BoxMount refuses a Root it does not see,
+	// so a VM set up before the Library folder was shared is not handed a bind
+	// source it lacks. nil (Linux: docker binds the folder itself) asks nothing.
+	Shared func(host string) bool
 }
+
+// ErrNotShared means the box VM does not share the Library sessions folder yet.
+var ErrNotShared = errors.New("the box VM does not share the Library folder yet; run `culibox box setup` (it restarts the box VM) to apply it")
 
 // SpawnHooks is the Library as a boxed spawn uses it (session.LibraryHooks):
 // the store's entries and version folders, and the per-session folders.
@@ -77,6 +85,9 @@ func (h SpawnHooks) Sessions() Sessions { return h.Folders }
 // Optional: a live box started without it keeps running its sessions, and the
 // session layer leaves the Library out of a new session there.
 func (s Sessions) BoxMount(boxName string) (box.Mount, error) {
+	if s.Shared != nil && !s.Shared(s.Root) {
+		return box.Mount{}, ErrNotShared
+	}
 	r, err := s.openBox(boxName, true)
 	if err != nil {
 		return box.Mount{}, err

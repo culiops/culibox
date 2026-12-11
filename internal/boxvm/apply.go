@@ -77,7 +77,7 @@ func (v *VM) DriftKind() (Drift, error) {
 
 // AppliedMounts are the mounts in the VM's written colima.yaml (what the VM has
 // or will have at its next start), cached by the file's mtime and size. A file
-// that lacks the four data mounts and does not share the home folder is an
+// that lacks the four core data mounts and does not share the home folder is an
 // error (ErrMountsIncomplete), never an applied list.
 func (v *VM) AppliedMounts() ([]Mount, error) {
 	cfg := v.Config()

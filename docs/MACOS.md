@@ -233,8 +233,9 @@ context and never edits `~/.ssh/config`.
 
 Once the folder list is applied, the box VM does not share your home folder.
 It sees only the folders on its list, each read-write or read-only,
-plus four parts of CuliBox's own data folder: `boxstate` (read-write) and
-`bundle`, `broker` and `ca` (read-only). Nothing else in the data folder is
+plus five parts of CuliBox's own data folder: `boxstate` (read-write) and
+`bundle`, `broker`, `ca` and `library-sessions` (read-only; the last holds the
+Library skills and MCP settings each session's box reads). Nothing else in the data folder is
 visible to the VM, so the config file, credentials and the VM's own
 `colima.yaml` are out of reach.
 
@@ -298,8 +299,8 @@ boxed sessions have already run in.
   folder list again. A missing or extra folder is never remounted, and a remount that
   fails or does not hold fails the apply.
 - What a VM escape can reach: only the folders on the list (read-write or
-  read-only as listed) and CuliBox's four data parts (`boxstate`
-  read-write; `bundle`, `broker` and `ca` read-only). Everything inside a
+  read-only as listed) and CuliBox's five data parts (`boxstate`
+  read-write; `bundle`, `broker`, `ca` and `library-sessions` read-only). Everything inside a
   listed folder is reachable, so keep secrets out of shared folders. CuliBox
   refuses to share its own config, profiles and data directories and the
   known credential folders above.

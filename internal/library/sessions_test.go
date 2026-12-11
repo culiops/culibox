@@ -3,6 +3,7 @@ package library
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -127,6 +128,40 @@ func TestSessionsBoxMount(t *testing.T) {
 	}
 	if _, err := (Sessions{Root: "relative"}).BoxMount(testBox); err == nil {
 		t.Fatal("a relative root was taken")
+	}
+}
+
+// #438: on macOS a box runs in the VM, which sees only the folders it shares. A
+// VM set up before the Library folder was shared still has the old list, and
+// docker in it would refuse the bind of a source it lacks, which would refuse
+// every boxed spawn. With Shared set and answering no, the box gets no Library
+// mount (the session layer then leaves the Library out and says so), and no
+// folder is made on the host either.
+func TestSessionsBoxMountNeedsTheFolderSharedWithTheVM(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "library-sessions")
+	var asked []string
+	shared := false
+	s := Sessions{Root: root, Shared: func(host string) bool { asked = append(asked, host); return shared }}
+	_, err := s.BoxMount(testBox)
+	if !errors.Is(err, ErrNotShared) {
+		t.Fatalf("not shared: err = %v, want ErrNotShared", err)
+	}
+	if !strings.Contains(err.Error(), "culibox box setup") {
+		t.Errorf("the refusal does not say how to fix it: %v", err)
+	}
+	if !reflect.DeepEqual(asked, []string{root}) {
+		t.Errorf("Shared was asked about %v, want the sessions folder %s", asked, root)
+	}
+	if _, err := os.Lstat(root); err == nil {
+		t.Error("a folder was made although the VM does not share it")
+	}
+	shared = true
+	mt, err := s.BoxMount(testBox)
+	if err != nil {
+		t.Fatalf("shared: %v", err)
+	}
+	if want := (box.Mount{Host: filepath.Join(root, testBox), Box: "/opt/agent-library", Optional: true}); !reflect.DeepEqual(mt, want) {
+		t.Fatalf("mount = %+v", mt)
 	}
 }
 
