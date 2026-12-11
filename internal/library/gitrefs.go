@@ -93,22 +93,25 @@ func (r *fetchRun) listRefs(ctx context.Context, wantHeads bool) (RemoteRefs, er
 // parseRefs reads the refs under prefix of an ls-remote listing, in its
 // order. A line counts only as <40|64 lower-case hex>\t<a name validRef
 // accepts>; a name listed again is ignored (the first listing stands). With
-// peel, a line <hex>\t<name>^{} sets Commit of the tag <name> only when that
-// tag was listed before it and has no peeled line yet: a peeled line for a
-// name not listed, before its tag, or a second one is ignored.
+// peel, a line <hex>\t<name>^{} sets Commit of the tag <name> only when it
+// comes directly after the line that listed that tag (as git prints it) and
+// its hash has the same length: a peeled line for a name not listed, one
+// after any other line (another tag's, a repeated listing, a line that does
+// not count), a second one, or one of another hash length is ignored.
 func parseRefs(out, prefix string, peel bool) []RemoteRef {
 	var refs []RemoteRef
 	at := map[string]int{}
-	peeled := map[string]bool{}
+	last := -1 // the ref the previous line listed, or -1
 	for _, line := range strings.Split(out, "\n") {
+		prev := last
+		last = -1
 		sha, name, ok := strings.Cut(line, "\t")
 		if !ok || !commitRE.MatchString(sha) {
 			continue
 		}
 		if base, isPeel := strings.CutSuffix(name, "^{}"); isPeel {
-			if i, listed := at[base]; peel && listed && !peeled[base] {
+			if i, listed := at[base]; peel && listed && i == prev && len(sha) == len(refs[i].Object) {
 				refs[i].Commit = sha
-				peeled[base] = true
 			}
 			continue
 		}
@@ -116,6 +119,7 @@ func parseRefs(out, prefix string, peel bool) []RemoteRef {
 			continue
 		}
 		at[name] = len(refs)
+		last = len(refs)
 		refs = append(refs, RemoteRef{Name: strings.TrimPrefix(name, prefix), Object: sha, Commit: sha})
 	}
 	return refs
@@ -165,12 +169,15 @@ func deepenStep(i int) int { return 100 << min(i, 6) }
 // head, deeper step by step, until merge-base shows w.Offer in the head's
 // history and w.Ancestor in w.Offer's. Only the walk from the branch's head
 // brings commits in, and both are proven through the parents of the listed
-// head, so a commit of a fork network cannot stand in. Once the whole history
-// is read: w.Ancestor not there (the offer may have left with it), or not in
-// w.Offer's history, is ErrNotAncestor; else w.Offer not there is
-// ErrOfferGone. w.Offer not there is ErrOfferGone earlier too, as soon as
-// the history read is enough to say so: w.Ancestor in the head's history and
-// every commit not read yet older than it, so no newer commit is missing. A
+// head, so a commit of a fork network cannot stand in; a commit object the
+// remote sent that is not in the head's history counts as not there. Once
+// the whole history is read (wholeHistoryVerdict): w.Ancestor not in the
+// head's history (the offer may have left with it) is ErrNotAncestor; else
+// w.Offer not in it, or older than w.Ancestor, is ErrOfferGone, and w.Offer
+// on a side line without w.Ancestor is ErrNotAncestor. w.Offer not there is
+// ErrOfferGone earlier too, as soon as the history read is enough to say so:
+// w.Ancestor in the head's history and every commit not read yet older than
+// it, so no newer commit is missing. A
 // walk ended by the transfer cap, the time limit or maxDeepens with either
 // commit unproven is ErrNotProven.
 //
@@ -329,13 +336,7 @@ func (r *fetchRun) proveHistory(ctx, parent context.Context, w FetchWant, steps 
 			return err
 		}
 		if !shallow {
-			switch {
-			case !ancestorThere:
-				return ErrNotAncestor
-			case !offerIn:
-				return ErrOfferGone
-			}
-			return ErrNotAncestor
+			return r.wholeHistoryVerdict(ctx, w, offerIn, ancestorThere)
 		}
 		if !offerIn && ancestorThere {
 			gone, err := r.nothingNewerMissing(ctx, w)
@@ -360,6 +361,32 @@ func (r *fetchRun) proveHistory(ctx, parent context.Context, w FetchWant, steps 
 			return err
 		}
 	}
+}
+
+// wholeHistoryVerdict is the answer once the whole history was read and the
+// offer is not proven. The pinned commit not in the head's history is a
+// rewritten history: ErrNotAncestor. With the pin in the head's history,
+// the history is intact, and an offer that is not in it, or is in the pin's
+// own history (older than the pin), is ErrOfferGone: the same answer the
+// walk gives earlier when a long history is cut below the pin
+// (nothingNewerMissing), so the verdict does not depend on the history's
+// length. An offer in the head's history beside the pin (a side line merged
+// later) has a history without the pin: ErrNotAncestor.
+func (r *fetchRun) wholeHistoryVerdict(ctx context.Context, w FetchWant, offerIn, ancestorThere bool) error {
+	switch {
+	case !ancestorThere:
+		return ErrNotAncestor
+	case !offerIn:
+		return ErrOfferGone
+	}
+	older, err := r.isAncestor(ctx, w.Offer, w.Ancestor)
+	if err != nil {
+		return err
+	}
+	if older {
+		return ErrOfferGone
+	}
+	return ErrNotAncestor
 }
 
 // nothingNewerMissing reports whether no commit newer than w.Ancestor can be
@@ -401,21 +428,28 @@ func (r *fetchRun) nothingNewerMissing(ctx context.Context, w FetchWant) (bool, 
 const maxBoundaries = 16
 
 // inHistory reports, in what was fetched so far: w.Offer in the head's
-// history; w.Ancestor there at all; w.Ancestor in w.Offer's history.
+// history; w.Ancestor in the head's history; w.Ancestor in w.Offer's
+// history. A commit object that is there but not in the head's history (a
+// remote may send an unreferenced copy of the pin) counts as not there.
 func (r *fetchRun) inHistory(ctx context.Context, w FetchWant) (offerIn, ancestorThere, ancestorIn bool, err error) {
-	if offerIn, err = r.hasCommit(ctx, w.Offer); err != nil {
+	if offerIn, err = r.inHead(ctx, w, w.Offer); err != nil {
 		return
 	}
-	if offerIn && w.Offer != w.Commit {
-		if offerIn, err = r.isAncestor(ctx, w.Offer, w.Commit); err != nil {
-			return
-		}
-	}
-	if ancestorThere, err = r.hasCommit(ctx, w.Ancestor); err != nil || !ancestorThere || !offerIn {
+	if ancestorThere, err = r.inHead(ctx, w, w.Ancestor); err != nil || !ancestorThere || !offerIn {
 		return
 	}
 	ancestorIn, err = r.isAncestor(ctx, w.Ancestor, w.Offer)
 	return
+}
+
+// inHead reports whether the commit c is in the fetched repository and in
+// the history of the head w.Commit (or is it).
+func (r *fetchRun) inHead(ctx context.Context, w FetchWant, c string) (bool, error) {
+	there, err := r.hasCommit(ctx, c)
+	if err != nil || !there || c == w.Commit {
+		return there, err
+	}
+	return r.isAncestor(ctx, c, w.Commit)
 }
 
 // hasCommit reports whether the commit c (a full commit id) is in the fetch's

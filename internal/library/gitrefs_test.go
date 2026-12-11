@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -256,6 +257,52 @@ func TestRefsIgnoresOrphanPeeledLine(t *testing.T) {
 			t.Errorf("head = %q %q, want no branch", refs.HeadBranch, refs.Head)
 		}
 	})
+}
+
+// A peeled line counts only directly after the line that listed its own tag,
+// and only with that line's hash length: git prints each annotated tag's
+// peeled line right after the tag, so a peeled line anywhere else is not
+// git's.
+func TestRefsPeeledLineOnlyDirectlyAfterItsTag(t *testing.T) {
+	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
+	long := func(c byte) string { return strings.Repeat(string(c), 64) }
+	listing := strings.Join([]string{
+		sha('a') + "\trefs/tags/t1",
+		sha('b') + "\trefs/tags/t2",
+		sha('1') + "\trefs/tags/t1^{}", // after another tag's line
+		sha('c') + "\trefs/tags/t3",
+		"not a listing line",
+		sha('3') + "\trefs/tags/t3^{}", // after a line that does not count
+		sha('d') + "\trefs/tags/t4",
+		long('4') + "\trefs/tags/t4^{}", // a longer hash than its tag's
+		long('e') + "\trefs/tags/t5",
+		sha('5') + "\trefs/tags/t5^{}", // a shorter hash than its tag's
+		sha('f') + "\trefs/tags/t6",
+		sha('6') + "\trefs/tags/t6^{}", // git's own shape
+		long('7') + "\trefs/tags/t7",
+		long('8') + "\trefs/tags/t7^{}", // git's own shape, sha256
+		sha('9') + "\trefs/tags/t6",     // a repeated listing of t6
+		sha('0') + "\trefs/tags/t6^{}",  // after it: not the first listing's line
+		"",
+	}, "\n")
+	head := "ref: refs/heads/main\tHEAD\n" + sha('8') + "\tHEAD\n"
+	f := fakeRefsFetcher(t, refsScript(func(string) string { return listing + head }))
+	refs, err := f.Refs(context.Background(), plainAddr, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []RemoteRef{
+		{Name: "t1", Object: sha('a'), Commit: sha('a')},
+		{Name: "t2", Object: sha('b'), Commit: sha('b')},
+		{Name: "t3", Object: sha('c'), Commit: sha('c')},
+		{Name: "t4", Object: sha('d'), Commit: sha('d')},
+		{Name: "t5", Object: long('e'), Commit: long('e')},
+		{Name: "t6", Object: sha('f'), Commit: sha('6')},
+		{Name: "t7", Object: long('7'), Commit: long('8')},
+	}
+	if !slices.Equal(refs.Tags, want) {
+		t.Errorf("tags =\n%+v\nwant\n%+v", refs.Tags, want)
+	}
 }
 
 func TestRefsOverCapIsTooLarge(t *testing.T) {
@@ -625,6 +672,69 @@ func TestVersionForcePushNotAncestor(t *testing.T) {
 	fside := newFetcher(t, side)
 	if _, err := fside.Version(context.Background(), plainAddr, branchWant(mergeHead, sideHead, pinned), wantA); !errors.Is(err, ErrNotAncestor) {
 		t.Fatalf("side line: err = %v, want ErrNotAncestor", err)
+	}
+}
+
+// plantAfterFetch is real git that, once the first fetch has run, writes
+// obj (a raw commit object) into the fetch's repository with no ref to it:
+// a remote that sends an unreferenced copy of a commit.
+type plantAfterFetch struct {
+	clone.ExecGit
+	t       *testing.T
+	obj     []byte
+	planted *bool
+}
+
+func (g plantAfterFetch) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	out, err := g.ExecGit.Run(ctx, dir, env, args...)
+	if err == nil && subcommand(args) == "fetch" && !*g.planted {
+		*g.planted = true
+		runGitT(g.t, dir, g.obj, "hash-object", "-t", "commit", "-w", "--stdin")
+	}
+	return out, err
+}
+
+func (g plantAfterFetch) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	return g.ExecGit.Stream(ctx, dir, env, stdin, stdout, args...)
+}
+
+// A pinned commit that is in the fetch's repository but not in the head's
+// history (the remote sent a copy of it outside the branch) is not there: a
+// force push that dropped the pin stays ErrNotAncestor, never ErrOfferGone.
+func TestVersionUnreferencedPinIsNotThere(t *testing.T) {
+	fx, ids := branchFixture(t, 30, nil)
+	raw, err := exec.Command("git", "-C", fx.dir, "cat-file", "commit", ids[4]).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.git("update-ref", "refs/heads/main", ids[3])
+	head := fx.chain("main", 26, "rewritten", nil)[25]
+	f := newFetcher(t, fx)
+	planted := false
+	f.Git, f.testAnyGit = plantAfterFetch{ExecGit: execGit(t), t: t, obj: raw, planted: &planted}, true
+	if _, err := f.Version(context.Background(), plainAddr, branchWant(head, ids[19], ids[4]), wantA); !errors.Is(err, ErrNotAncestor) {
+		t.Fatalf("err = %v, want ErrNotAncestor", err)
+	}
+	if !planted {
+		t.Fatal("the pinned commit was never planted")
+	}
+}
+
+// An offer older than the pin, with the pin still in the head's history,
+// gets one verdict whether the walk reads the whole history (50 commits)
+// or proves early that nothing newer is missing (400 commits): ErrOfferGone.
+func TestVersionOfferOlderThanPinSameVerdictAtAnyLength(t *testing.T) {
+	for _, n := range []int{50, 400} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			fx, ids := branchFixture(t, n, nil)
+			f := newFetcher(t, fx)
+			if _, err := f.Version(context.Background(), plainAddr, branchWant(ids[n-1], ids[9], ids[n-11]), wantA); !errors.Is(err, ErrOfferGone) {
+				t.Fatalf("err = %v, want ErrOfferGone", err)
+			}
+			if left := tmpEntries(t, f.TmpRoot); len(left) != 0 {
+				t.Errorf("TmpRoot holds %v", left)
+			}
+		})
 	}
 }
 
