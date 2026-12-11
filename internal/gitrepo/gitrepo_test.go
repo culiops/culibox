@@ -848,3 +848,69 @@ func TestWorktreesRegistrySwappedForLinkIsNotFollowed(t *testing.T) {
 		}
 	}
 }
+
+// LinkedWorktreePointerIn judges the .git of an open folder exactly as LinkedWorktreePointer judges a path, without
+// blocking, and reads the folder it was handed even once a link has been swapped in for it.
+func TestLinkedWorktreePointerIn(t *testing.T) {
+	d := real(t, t.TempDir())
+	pointer := func(p string) { write(t, p, "gitdir: /r/.git/worktrees/x\n") }
+	cases := []struct {
+		name string
+		mk   func(p string)
+		want bool
+	}{
+		{"worktree", pointer, true},
+		{"submodule", func(p string) { write(t, p, "gitdir: /r/.git/modules/x\n") }, false},
+		{"directory", func(p string) { mkdir(t, p) }, false},
+		{"fifo", func(p string) {
+			if err := syscall.Mkfifo(p, 0o644); err != nil {
+				t.Skip("mkfifo:", err)
+			}
+		}, false},
+		{"symlink", func(p string) {
+			pointer(p + ".real")
+			if err := os.Symlink(p+".real", p); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"missing", func(string) {}, false},
+	}
+	for i, c := range cases {
+		dir := filepath.Join(d, string(rune('a'+i)))
+		mkdir(t, dir)
+		c.mk(filepath.Join(dir, ".git"))
+		f, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan bool, 1)
+		go func() { done <- LinkedWorktreePointerIn(f) }()
+		select {
+		case got := <-done:
+			if got != c.want {
+				t.Errorf("%s: LinkedWorktreePointerIn = %v, want %v", c.name, got, c.want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: blocked", c.name)
+		}
+		f.Close()
+	}
+	// The folder is swapped for a link to one holding a pointer after it was opened: the open folder is read.
+	plain, other := filepath.Join(d, "plain"), filepath.Join(d, "other")
+	mkdir(t, plain)
+	pointer(filepath.Join(other, ".git"))
+	f, err := os.Open(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := os.Rename(plain, plain+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, plain); err != nil {
+		t.Fatal(err)
+	}
+	if LinkedWorktreePointerIn(f) {
+		t.Fatal("read the .git of the link's target, not of the open folder")
+	}
+}

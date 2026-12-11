@@ -351,7 +351,8 @@ func (ix *fileIndex) ready() bool {
 // bounds snapshots the limits for a walk. Caller holds mu, so the background
 // rebuild never reads a field another goroutine is writing.
 func (ix *fileIndex) bounds() walkBounds {
-	return walkBounds{ix.root, ix.maxPaths, ix.maxPerRoot, ix.maxDirs, ix.maxPerRootDirs, ix.maxDepth, ix.budget, ix.relPrefix, ix.noRelSkip}
+	return walkBounds{root: ix.root, maxPaths: ix.maxPaths, maxPerRoot: ix.maxPerRoot, maxDirs: ix.maxDirs, maxPerRootDirs: ix.maxPerRootDirs,
+		maxDepth: ix.maxDepth, budget: ix.budget, relPrefix: ix.relPrefix, noRelSkip: ix.noRelSkip}
 }
 
 // walkBounds is every limit a walk honours, captured under the index lock so the
@@ -367,6 +368,9 @@ type walkBounds struct {
 	budget         time.Duration
 	relPrefix      string
 	noRelSkip      bool
+	// linkFree: root has no link anywhere on it (a name index root, judged by its path), and the walk opens it one
+	// component at a time so a link swapped in above it is refused. Otherwise only root itself must not be a link.
+	linkFree bool
 }
 
 // walkTree collects files AND directories under root in one pass, each with its
@@ -377,22 +381,25 @@ type walkBounds struct {
 // # Truncation-flag ownership map
 //
 // filesTrunc and dirsTrunc are written from SEVEN statements (eight flag
-// assignments — the deadline writes both in one statement) spread across TWO
-// lexical scopes, the emit closure and the WalkDir callback. No site can see
-// the others. Every one carries a `[trunc-writer]` tag, so
+// assignments — the deadline writes both in one statement) spread across THREE
+// lexical scopes, the emit closure, the walk's visit callback and walkTree's
+// own body after the walk. No site can see the others. Every one carries a
+// `[trunc-writer]` tag, so
 //
 //	grep -n 'trunc-writer' internal/web/fssearch.go
 //
 // settles any ownership question on one screen instead of re-deriving control
-// flow through four early returns. The sites, in source order:
+// flow through four early returns. The sites, numbered in source order but
+// for site 3, which now sits after the walk, below site 7:
 //
 //  1. emit — this top-level's per-root DIRECTORY cap is spent → dirsTrunc.
 //     A candidate reached emit and was refused.
 //  2. emit — the global directory cap (len(dirs) >= maxDirs) → dirsTrunc.
 //     Same shape: a refused candidate.
-//  3. walk — the deadline expired → filesTrunc AND dirsTrunc, together.
-//     Returns filepath.SkipAll, and is the only site that ends the whole walk,
-//     so both sets really are cut short mid-tree.
+//  3. after the walk — the deadline expired → filesTrunc AND dirsTrunc,
+//     together. walkHandles checks the clock (every 512 entries and between
+//     the chunks of a folder read) and is the only place that ends the whole
+//     walk, so both sets really are cut short mid-tree.
 //  4. walk, directory branch — this top-level's per-root FILE budget is spent
 //     → filesTrunc. Deliberately not dirsTrunc: the branch is reached for
 //     every directory under that top-level, including ones the project rules
@@ -431,7 +438,6 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 	perRoot := make(map[string]int)
 	perRootDirs := make(map[string]int)
 	seenDirs := make(map[string]bool)
-	n := 0
 
 	// emit records one directory (slash-separated, relative to root) and owns
 	// every bound applied to a candidate that REACHES it. Candidates are also
@@ -475,7 +481,9 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		dirs = append(dirs, indexEntry{rel: filepath.FromSlash(slashRel), lower: lower, baseStart: baseStartOf(lower)})
 	}
 
-	filepath.WalkDir(b.root, func(p string, d fs.DirEntry, err error) error {
+	// The walk holds every folder by a descriptor (walkHandles): a folder a box swaps for a link or a FIFO after it
+	// was listed is not entered, and its .git is read through the folder's own descriptor.
+	complete := walkHandles(b.root, b.linkFree, deadline, func(p string, d fs.DirEntry, h *walkHandle, err error) error {
 		if err != nil {
 			// An unreadable directory must not abort the whole walk.
 			if d != nil && d.IsDir() {
@@ -485,11 +493,6 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		}
 		if p == b.root {
 			return nil
-		}
-		// Check the clock every so often rather than on every entry.
-		if n++; n%512 == 0 && time.Now().After(deadline) {
-			filesTrunc, dirsTrunc = true, true // [trunc-writer] site 3 — deadline
-			return filepath.SkipAll
 		}
 		rel, relErr := filepath.Rel(b.root, p)
 		if relErr != nil {
@@ -508,7 +511,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		// insertion, not three constraints.
 		//
 		// Emitting the PARENT rather than deciding a directory's project-ness
-		// when the directory itself is visited is forced by WalkDir's order,
+		// when the directory itself is visited is forced by the walk's order (filepath.WalkDir's),
 		// which fully descends a subtree before reaching a later sibling:
 		// repo → repo/aaa → repo/aaa/deep → repo/go.mod → repo/zzz. Deciding at
 		// visit time is impossible; deferring the decision to the end of the
@@ -540,7 +543,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 			// would have: through emit, so skipDirRecord ("worktrees",
 			// ".worktrees", ...), the depth and the caps apply as before, and
 			// the directory index is unchanged by this rule.
-			if gitrepo.LinkedWorktreePointer(filepath.Join(p, ".git")) {
+			if dir, err := h.open(); err == nil && gitrepo.LinkedWorktreePointerIn(dir) {
 				emit(slash)
 				return fs.SkipDir
 			}
@@ -579,7 +582,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 			}
 			// Rule 1: a direct, NON-HIDDEN child of $HOME is offered without
 			// needing a marker — the non-hidden depth-1 children listWorkspaces
-			// offers, minus symlinks, which WalkDir does not follow (a symlinked
+			// offers, minus symlinks, which the walk does not follow (a symlinked
 			// ~/foo -> /elsewhere has d.IsDir() false and lands in the file
 			// branch below, while listWorkspaces resolves and offers it) — plus
 			// .config by name, which is hidden but is where a user's own
@@ -595,7 +598,7 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 			return nil
 		}
 		// Symlinks are indexed so the containment check at result time is real;
-		// WalkDir itself never follows them, so the walk cannot escape root.
+		// the walk itself never follows them, so it cannot escape root.
 		if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
@@ -636,6 +639,10 @@ func walkTree(b walkBounds) (files []indexEntry, filesTrunc bool, dirs []indexEn
 		files = append(files, indexEntry{rel: rel, lower: lower, baseStart: baseStartOf(lower)})
 		return nil
 	})
+	// walkHandles checks the clock every 512 entries and between the chunks of a folder read.
+	if !complete {
+		filesTrunc, dirsTrunc = true, true // [trunc-writer] site 3 — deadline
+	}
 	return
 }
 

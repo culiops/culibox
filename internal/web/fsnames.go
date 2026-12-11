@@ -227,6 +227,8 @@ func (s *Server) buildNames(root, relPrefix string, noRelSkip bool) *nameSnap {
 		// maxDirs and maxPerRootDirs stay 0: this walk records no folders.
 		relPrefix: relPrefix,
 		noRelSkip: noRelSkip,
+		// root is resolved and was judged by its path: a link swapped in above it since is not followed.
+		linkFree: true,
 	}
 	// One checkout is one project: its own folders get no per-top-level cap.
 	if isCheckoutTop(root) {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // lstat, openFile and evalSymlinks are os.Lstat, os.OpenFile and filepath.EvalSymlinks, variables so a test can see
@@ -282,6 +284,23 @@ func LinkedWorktreePointer(dotgit string) bool {
 	return ok && filepath.Base(filepath.Dir(gitdir)) == "worktrees"
 }
 
+// LinkedWorktreePointerIn is LinkedWorktreePointer for the .git entry of the open folder dir: .git is opened relative
+// to dir's descriptor (O_NOFOLLOW|O_NONBLOCK, judged on the fd), so no path is resolved again and a link swapped in
+// for dir or any folder above it after dir was opened leads nowhere.
+func LinkedWorktreePointerIn(dir *os.File) bool {
+	fd, err := unix.Openat(int(dir.Fd()), ".git", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), ".git")
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	gitdir, ok := parseGitFile(f)
+	return ok && filepath.Base(filepath.Dir(gitdir)) == "worktrees"
+}
+
 // linkFreeDir reports whether the absolute, clean path p is a directory reached with no link anywhere on the way: each
 // component is Lstat'ed in turn from "/", so the walk stops at the first link or non-directory instead of following it.
 func linkFreeDir(p string) bool {
@@ -325,7 +344,12 @@ func ReadGitFile(p string) (string, bool) {
 		return "", false
 	}
 	defer f.Close()
-	b, _ := io.ReadAll(io.LimitReader(f, 4096))
+	return parseGitFile(f)
+}
+
+// parseGitFile reads the "gitdir: <path>" text of a .git FILE (at most 4096 bytes) and returns the path.
+func parseGitFile(r io.Reader) (string, bool) {
+	b, _ := io.ReadAll(io.LimitReader(r, 4096))
 	gitdir, found := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir:")
 	return strings.TrimSpace(gitdir), found
 }
