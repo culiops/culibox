@@ -530,12 +530,15 @@ func TestDockerfileEntrypointRunsItsHelpersFromAFixedPath(t *testing.T) {
 	c := exec.Command("sh", entry, "/bin/sh", "-c", `printf %s "$PATH"`)
 	c.Env = []string{"HOME=" + home, "PATH=" + orig, "GOTMPDIR=" + filepath.Join(home, "gotmp"),
 		"TFENV_CONFIG_DIR=" + filepath.Join(home, "tfenv")}
-	out, err := c.CombinedOutput()
-	if err != nil {
-		t.Fatalf("entrypoint: %v: %s", err, out)
+	// Stdout only: with no /opt/tfenv (a host, a Mac, CI) the entrypoint says on
+	// stderr that tfenv checks are not armed, which is not what is under test.
+	var stdout, stderr strings.Builder
+	c.Stdout, c.Stderr = &stdout, &stderr
+	if err := c.Run(); err != nil {
+		t.Fatalf("entrypoint: %v: stdout %q stderr %q", err, stdout.String(), stderr.String())
 	}
-	if string(out) != orig {
-		t.Errorf("the command ran with PATH %q, want the original %q", out, orig)
+	if stdout.String() != orig {
+		t.Errorf("the command ran with PATH %q, want the original %q (stderr %q)", stdout.String(), orig, stderr.String())
 	}
 	if m, _ := os.ReadFile(marker); len(m) > 0 {
 		t.Errorf("planted programs ran at box start: %q", m)

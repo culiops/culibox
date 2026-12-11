@@ -192,8 +192,9 @@ func Render(dockerfile []byte) (string, error) {
 	w("## Base image\n\n")
 	w("`%s`, pinned by digest `sha256:%s`.\n", inv.baseImage, inv.baseDigest)
 	w("It carries Node.js and the Debian packages of the base itself, which change only when this digest is\n")
-	w("bumped. npm comes from its own pin (below). CuliBox runs the node at `/usr/local/bin/node` for its safety\n")
-	w("checks, so a custom `box_image` must provide it there.\n\n")
+	w("bumped. npm comes from its own pin (below). CuliBox starts a box with `/bin/sleep`, starts each session\n")
+	w("with `/bin/sh` and runs the node at `/usr/local/bin/node` for its safety checks, so a custom `box_image`\n")
+	w("must provide all three at those paths.\n\n")
 
 	w("## Pinned tools and MCP servers\n\n")
 	w("| Tool | Version | Kind | Source | Checked by |\n|---|---|---|---|---|\n")
