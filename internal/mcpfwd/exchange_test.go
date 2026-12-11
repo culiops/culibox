@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1493,5 +1494,85 @@ func TestExchangeKeysAreExact(t *testing.T) {
 		}
 		wantOutcome(t, res, OutcomeUpstreamStatus, 200)
 		wantLines(t, lines, errText("7", "example.com sent a reply CuliBox could not read."))
+	}
+}
+
+// A box batch of 50k requests answered by a batch of 50k answers is matched
+// through an index: time and memory follow the size of the lines, not the
+// product of their counts.
+func TestExchangeLargeBatchMatchesLinearly(t *testing.T) {
+	const n = 50000
+	var box, reply strings.Builder
+	box.WriteString("[")
+	reply.WriteString("[")
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			box.WriteString(",")
+			reply.WriteString(",")
+		}
+		fmt.Fprintf(&box, `{"jsonrpc":"2.0","id":%d,"method":"a"}`, i)
+		// Answered in reverse order; the first answer spells its id another way.
+		id := strconv.Itoa(n - 1 - i)
+		if i == 0 {
+			id = strconv.Itoa(n-1) + "e0"
+		}
+		fmt.Fprintf(&reply, `{"jsonrpc":"2.0","id":%s,"result":0}`, id)
+	}
+	box.WriteString("]")
+	reply.WriteString("]")
+	boxLine, replyBody := box.String(), reply.String()
+
+	e := newEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, replyBody)
+	}))
+	start := time.Now()
+	res, lines := collect(t, e.up, &State{}, boxLine)
+	took := time.Since(start)
+	wantOutcome(t, res, OutcomeOK, 200)
+	if len(lines) != 1 || len(lines[0]) != len(replyBody) {
+		t.Fatalf("%d lines", len(lines))
+	}
+	t.Logf("%d requests, %d answers: %v end to end", n, n, took)
+	if took > 5*time.Second {
+		t.Fatalf("took %v", took)
+	}
+
+	// The exchange's own allocations: the index, the read and the line.
+	stopped := func(bool) (string, bool) { return "", false }
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	msg, _ := inspect([]byte(boxLine))
+	x := newExchange(Upstream{Token: []byte(testToken)}, testHost, &State{}, func([]byte) error { return nil }, msg.ids)
+	out := x.readJSON(strings.NewReader(replyBody), -1, stopped)
+	runtime.ReadMemStats(&after)
+	if out != OutcomeOK || x.left != 0 {
+		t.Fatalf("outcome %q, %d left", out, x.left)
+	}
+	alloc := after.TotalAlloc - before.TotalAlloc
+	t.Logf("%.1f MiB allocated for a %.1f MiB box line and a %.1f MiB reply", float64(alloc)/(1<<20),
+		float64(len(boxLine))/(1<<20), float64(len(replyBody))/(1<<20))
+	if alloc > 4*maxEvent {
+		t.Fatalf("allocated %d bytes", alloc)
+	}
+}
+
+// Once the stream's ctx ends, a failure stops answering the requests left.
+func TestExchangeFailStopsWhenStreamEnds(t *testing.T) {
+	msg, _ := inspect([]byte(`[{"id":1,"method":"a"},{"id":2,"method":"a"},{"id":3,"method":"a"}]`))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := 0
+	x := newExchange(Upstream{}, testHost, &State{}, func([]byte) error {
+		n++
+		cancel()
+		return nil
+	}, msg.ids)
+	x.ctx = ctx
+	x.fail(OutcomeUpstreamStatus, "x")
+	if n != 1 || x.left != 0 {
+		t.Fatalf("emitted %d, %d left", n, x.left)
 	}
 }

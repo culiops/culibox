@@ -308,35 +308,48 @@ func elements(arr []byte, fn func(val []byte) bool) {
 	}
 }
 
-// reqID is one request of the box line: its id as the box wrote it (echoed in
-// an error) and its value, so any spelling of the same id matches.
+// reqID is one request of the box line: its id as the box wrote it, echoed in
+// an error.
 type reqID struct {
-	raw   []byte
-	isStr bool
-	str   string
-	num   float64
+	raw []byte
 }
 
-// newReqID reads a JSON-RPC request id: a string or a number.
-func newReqID(raw []byte) (reqID, bool) {
-	if len(raw) == 0 {
+// newReqID reads a JSON-RPC request id: a string or a number. scratch holds
+// the canonical bytes it checks with, reused from call to call.
+func newReqID(raw []byte, scratch *[]byte) (reqID, bool) {
+	k, ok := canonID(*scratch, raw)
+	*scratch = k
+	if !ok {
 		return reqID{}, false
+	}
+	return reqID{raw: raw}, true
+}
+
+// canonID appends to dst[:0] the canonical bytes of a JSON-RPC id, equal for
+// every spelling of the same value: 's' and the decoded string, or 'n' and the
+// number in its shortest form. ok is false for anything but a string or a
+// number. Both the box's ids and the reply's go through it.
+func canonID(dst, raw []byte) ([]byte, bool) {
+	dst = dst[:0]
+	if len(raw) == 0 {
+		return dst, false
 	}
 	switch c := raw[0]; {
 	case c == '"':
-		var s string
-		if json.Unmarshal(raw, &s) != nil {
-			return reqID{}, false
+		if len(raw) < 2 || raw[len(raw)-1] != '"' {
+			return dst, false
 		}
-		return reqID{raw: raw, isStr: true, str: s}, true
+		dst = append(dst, 's')
+		return unescape(dst, raw[1:len(raw)-1]), true
 	case c == '-' || (c >= '0' && c <= '9'):
 		f, err := strconv.ParseFloat(string(raw), 64)
 		if err != nil {
-			return reqID{}, false
+			return dst, false
 		}
-		return reqID{raw: raw, num: f}, true
+		dst = append(dst, 'n')
+		return strconv.AppendFloat(dst, f, 'g', -1, 64), true
 	}
-	return reqID{}, false
+	return dst, false
 }
 
 // message is the part of a box line Exchange reads.
@@ -358,6 +371,7 @@ func inspect(line []byte) (msg message, ok bool) {
 		return msg, false
 	}
 	var w walker
+	var key []byte
 	// request reads one object: its id when it is a request, its method and
 	// its params.
 	request := func(obj []byte) (method, params []byte) {
@@ -375,13 +389,20 @@ func inspect(line []byte) (msg message, ok bool) {
 			return true
 		})
 		if hasMethod {
-			if r, ok := newReqID(id); ok {
+			if r, ok := newReqID(id, &key); ok {
 				msg.ids = append(msg.ids, r)
 			}
 		}
 		return method, params
 	}
 	if t[0] == '[' {
+		// Sized once from a count, so a large batch is not copied as it grows.
+		n := 0
+		elements(line, func([]byte) bool {
+			n++
+			return true
+		})
+		msg.ids = make([]reqID, 0, n)
 		elements(line, func(e []byte) bool {
 			request(e)
 			return true
@@ -740,11 +761,25 @@ type exchange struct {
 	initIndex int     // the index of an initialize request, or -1
 	session   string  // a usable Mcp-Session-Id from an initialize reply
 	broken    bool    // emit failed: the box side is gone
-	w         walker
+	ctx       context.Context
+	// index maps each id's canonical bytes to its first request, so a reply
+	// is matched in time linear in its length, whatever the batch sizes.
+	index map[string]int
+	key   []byte // scratch for a reply id's canonical bytes
+	w     walker
 }
 
 func newExchange(u Upstream, host string, st *State, emit func([]byte) error, ids []reqID) *exchange {
-	return &exchange{u: u, host: host, st: st, emit: emit, ids: ids, answered: make([]bool, len(ids)), left: len(ids), initIndex: -1}
+	x := &exchange{u: u, host: host, st: st, emit: emit, ids: ids, answered: make([]bool, len(ids)), left: len(ids),
+		initIndex: -1, index: make(map[string]int, len(ids))}
+	for i, id := range ids {
+		k, _ := canonID(x.key, id.raw)
+		x.key = k
+		if _, dup := x.index[string(k)]; !dup {
+			x.index[string(k)] = i
+		}
+	}
+	return x
 }
 
 // settle marks every request answered, so nothing more is said for them.
@@ -756,9 +791,13 @@ func (x *exchange) settle() {
 }
 
 // fail answers every request still pending with text. It returns outcome.
+// Once ctx ends (the stream is gone) it says nothing more.
 func (x *exchange) fail(outcome, text string) string {
 	for i, id := range x.ids {
-		if x.broken || x.answered[i] {
+		if x.broken || (x.ctx != nil && x.ctx.Err() != nil) {
+			break
+		}
+		if x.answered[i] {
 			continue
 		}
 		if x.emit(errorLine(id.raw, text)) != nil {
@@ -771,47 +810,13 @@ func (x *exchange) fail(outcome, text string) string {
 
 // match is the index of the request whose id raw is (in any spelling), or -1.
 func (x *exchange) match(raw []byte) int {
-	for i := range x.ids {
-		if bytes.Equal(x.ids[i].raw, raw) {
-			return i
-		}
-	}
-	if len(raw) < 2 {
-		if len(raw) == 1 && raw[0] >= '0' && raw[0] <= '9' {
-			return x.matchNumber(raw)
-		}
+	k, ok := canonID(x.key, raw)
+	x.key = k
+	if !ok {
 		return -1
 	}
-	switch c := raw[0]; {
-	case c == '"':
-		s := raw[1 : len(raw)-1]
-		if bytes.IndexByte(s, '\\') >= 0 {
-			if cap(x.w.scratch) < len(s) {
-				x.w.scratch = make([]byte, 0, len(s))
-			}
-			x.w.scratch = unescape(x.w.scratch[:0], s)
-			s = x.w.scratch
-		}
-		for i := range x.ids {
-			if x.ids[i].isStr && string(s) == x.ids[i].str {
-				return i
-			}
-		}
-	case c == '-' || (c >= '0' && c <= '9'):
-		return x.matchNumber(raw)
-	}
-	return -1
-}
-
-func (x *exchange) matchNumber(raw []byte) int {
-	f, err := strconv.ParseFloat(string(raw), 64)
-	if err != nil {
-		return -1
-	}
-	for i := range x.ids {
-		if !x.ids[i].isStr && x.ids[i].num == f {
-			return i
-		}
+	if i, ok := x.index[string(k)]; ok {
+		return i
 	}
 	return -1
 }
@@ -971,6 +976,7 @@ func Exchange(ctx context.Context, u Upstream, st *State, line []byte, emit func
 	}
 	msg, ok := inspect(line)
 	x := newExchange(u, host, st, emit, msg.ids)
+	x.ctx = ctx
 	if len(line) > maxLine {
 		res.Outcome = x.fail(OutcomeBadLine, textLineTooLarge)
 		return res
