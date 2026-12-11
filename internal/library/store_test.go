@@ -899,7 +899,7 @@ func TestUpdateFieldsUnderBothFormats(t *testing.T) {
 			t.Skip("needs slice 1b's Task 1 (format 2 and the bearer row); Task 18's merged-tree run must show this passing")
 		}
 		// One bearer MCP row keeps the write at format 2 (R29).
-		bearer := `{"name":"docs-kb","kind":"mcp","origin":"added","source":{"type":"url","url":"https://d.example.com/mcp"},"needs":{"auth":"bearer"}}`
+		bearer := `{"name":"docs-kb","kind":"mcp","origin":"added","source":{"type":"url","url":"https://d.example.com/mcp"},"needs":{"hosts":["d.example.com"],"auth":"bearer","token":"docs-kb-token"}}`
 		check(t, `{"version":2,"entries":[`+rowOf(t, e)+`,`+bearer+`]}`, "other-kb")
 	})
 }
