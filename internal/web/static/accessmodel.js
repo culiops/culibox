@@ -99,7 +99,7 @@ function mcpLeftOutWord(n) {
 // R14: the Library's skill drops. Words for the line after "<name> \u2014 " and the summary word, each in one place [R12].
 const ACC_HOST_SKILL_LINE = "your own Claude setup has a skill with this name"; // R7: the host's copy wins
 const ACC_NOT_IN_LIBRARY_LINE = "is not in the library"; // R8: a config.json project names an entry the library lacks
-const ACC_VM_NOT_SHARED_LINE = "needs one box VM restart first: apply it in Settings \u203a VM folders"; // #438: a Mac VM set up before the Library folder was shared
+const ACC_VM_NOT_SHARED_LINE = "needs a box VM restart first: press Apply in Settings \u203a VM folders"; // #438: a Mac VM set up before the Library folder was shared
 const ACC_SKILL_LEFT_OUT_ONE = "1 skill left out";
 const ACC_SKILL_LEFT_OUT_MANY = (n) => n + " skills left out";
 

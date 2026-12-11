@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -529,4 +530,86 @@ func checkMountsDisjoint(ms []Mount, fold bool) error {
 		}
 	}
 	return nil
+}
+
+// SetDataMountsHook sets what addMissingDataMounts calls before it rewrites the
+// folder list, with the data mounts it is adding (the caller records an audit
+// row there). An error from it leaves the list as it was.
+func (v *VM) SetDataMountsHook(f func(missing []Mount) error) {
+	v.flagMu.Lock()
+	v.dataHook = f
+	v.flagMu.Unlock()
+}
+
+// addMissingDataMounts is the part of ApplyMounts a stopped VM needs for a data
+// folder an older CuliBox did not share: it writes colima.yaml and its stamp
+// with the full list before the start that follows, the same validation and
+// files as an apply. It does something only when the VM's applied list differs
+// from the list CuliBox would write by missing data mounts and nothing else: any
+// user edit pending (a share added, removed or at another mode), any other drift
+// (size, extra CA, provision script), a whole-home VM, an apply running
+// elsewhere, or a list that cannot be read leaves everything as it is, and
+// Settings keeps its Apply. The caller holds the VM lock and has seen the VM
+// stopped. It never fails the start: a problem is logged and the VM starts with
+// the list it had.
+func (v *VM) addMissingDataMounts() {
+	cfg := v.Config()
+	applied, err := v.AppliedMounts()
+	if err != nil {
+		return
+	}
+	missing := MissingDataMounts(cfg, applied)
+	if len(missing) == 0 {
+		return
+	}
+	if kind, err := v.DriftKind(); err != nil || kind != DriftMountsOnly {
+		return
+	}
+	want := cfg.Mounts()
+	for _, a := range applied {
+		if !hasMount(want, a, cfg.Fold) {
+			return // the user's list differs: Settings offers that apply
+		}
+	}
+	for _, w := range want {
+		if !hasMount(applied, w, cfg.Fold) && !hasMount(missing, w, cfg.Fold) {
+			return
+		}
+	}
+	unlock, err := lockApply(cfg.ApplyLockPath())
+	if err != nil {
+		if !errors.Is(err, ErrApplyLocked) {
+			log.Printf("box VM: not adding the new CuliBox folder before the start: %v", err)
+		}
+		return
+	}
+	defer unlock()
+	y, err := cfg.YAML()
+	if err == nil {
+		err = checkMountsDisjoint(want, cfg.Fold)
+	}
+	if err == nil {
+		err = EnsureDataMountDirs(cfg.Root)
+	}
+	v.flagMu.Lock()
+	hook := v.dataHook
+	v.flagMu.Unlock()
+	if err == nil && hook != nil {
+		err = hook(missing)
+	}
+	if err == nil {
+		err = writeOwnerOnly(cfg.YAMLPath(), y)
+	}
+	if err == nil {
+		err = writeOwnerOnly(cfg.StampPath(), []byte(yamlHash(y)+"\n"))
+	}
+	if err != nil {
+		log.Printf("box VM: not adding the new CuliBox folder before the start: %v", err)
+		return
+	}
+	names := make([]string, len(missing))
+	for i, m := range missing {
+		names[i] = filepath.Base(m.Location)
+	}
+	log.Printf("box VM: it was stopped and your folder list is unchanged, so CuliBox added its own folder (%s) to the VM's folders before this start; nothing to apply", strings.Join(names, ", "))
 }

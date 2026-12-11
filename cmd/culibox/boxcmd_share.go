@@ -149,6 +149,10 @@ func printShares(w io.Writer, svc *vmShareSvc, v web.VMFoldersView, changed bool
 	case changed:
 		fmt.Fprintln(w, "not applied yet: run `culibox box share apply` (restarts the box VM)")
 	case v.State == "pending":
+		if v.DataPending {
+			// What CuliBox itself adds to the VM's shares since an older build set it up.
+			fmt.Fprintln(w, "CuliBox shares a new folder (library-sessions): run culibox box share apply.")
+		}
 		fmt.Fprintln(w, "changes not applied yet: run culibox box share apply")
 	case v.State == "whole_home":
 		fmt.Fprintln(w, vmshares.WholeHomeLine(n))

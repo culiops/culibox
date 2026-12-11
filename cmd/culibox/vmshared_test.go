@@ -255,6 +255,26 @@ func TestAWritableLibraryFolderIsNotHiddenAsCuliBoxData(t *testing.T) {
 	}
 }
 
+// The start-time addition of a data folder is audited first, like an apply, and
+// an audit that cannot be written stops it.
+func TestVMDataMountsHookRecordsTheApplyRowFirst(t *testing.T) {
+	var rows []vmAuditRow
+	hook := vmDataMountsHook(func(action, name, detail, actor string) error {
+		rows = append(rows, vmAuditRow{action, name, detail, actor})
+		return nil
+	})
+	if err := hook([]boxvm.Mount{{Location: "/r/library-sessions"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].action != vmActApplied || rows[0].name != vmApplyName || rows[0].actor != vmActorStart ||
+		!strings.Contains(rows[0].detail, "library-sessions") || len(rows[0].detail) > vmDetailMax {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if err := vmDataMountsHook(func(string, string, string, string) error { return errors.New("no audit store") })(nil); err == nil {
+		t.Fatal("an audit that cannot be written must stop the change")
+	}
+}
+
 func TestDataPendingIsTrueOnlyForAVMLackingADataFolder(t *testing.T) {
 	cur, _ := vmLayerWithYAML(t, false)
 	if newLayerVMControl(cur, func() []session.Info { return nil }).DataPending() {

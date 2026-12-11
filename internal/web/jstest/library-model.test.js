@@ -187,7 +187,7 @@ test("mcpLineText: credential, token_choice and image", () => {
 });
 
 test("mcpLineText: a Mac VM that does not share the Library folder yet names the fix (#438)", () => {
-  const want = "docs-kb — needs one box VM restart first: apply it in Settings › VM folders";
+  const want = "docs-kb — needs a box VM restart first: press Apply in Settings › VM folders";
   assert.strictEqual(mcpLineText({ name: "docs-kb", host: "", code: "vm_not_shared" }, false), want);
   assert.strictEqual(mcpLineText({ name: "docs-kb", kind: "skill", code: "vm_not_shared" }, false), want);
 });

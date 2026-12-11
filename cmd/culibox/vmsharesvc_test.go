@@ -207,6 +207,29 @@ func TestViewOffersTheApplyForAMissingDataFolder(t *testing.T) {
 	}
 }
 
+// The CLI list says why an apply is owed when only a CuliBox data folder is.
+func TestShareListNamesTheNewDataFolder(t *testing.T) {
+	f := newSvcFixture(t)
+	s := f.svc(t)
+	f.ctl.dataDrift = true
+	v, err := s.View()
+	if err != nil || !v.DataPending {
+		t.Fatalf("view: %+v %v", v, err)
+	}
+	var out strings.Builder
+	if rc := printShares(&out, s, v, false); rc != 0 || !strings.Contains(out.String(), "CuliBox shares a new folder (library-sessions): run culibox box share apply.\n") ||
+		!strings.Contains(out.String(), "changes not applied yet: run culibox box share apply") {
+		t.Fatalf("list = %d:\n%s", rc, out.String())
+	}
+	f.ctl.dataDrift = false
+	v, _ = s.View()
+	out.Reset()
+	printShares(&out, s, v, false)
+	if strings.Contains(out.String(), "new folder") {
+		t.Fatalf("no data folder is owed, yet: %s", out.String())
+	}
+}
+
 func TestViewStates(t *testing.T) {
 	f := newSvcFixture(t)
 	a, b := f.sub(t, "a"), f.sub(t, "b")

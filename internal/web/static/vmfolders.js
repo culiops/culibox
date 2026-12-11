@@ -139,8 +139,8 @@ function vmfStrip(view, n) {
     if (view.removed > 0) parts.push(view.removed + " removed");
     if (view.switched > 0) parts.push(view.switched + " switched");
     // A folder of CuliBox's own that the VM lacks (set up by an older build) is an apply the user's list does not show.
-    const detail = !parts.length && view.data_pending ? "CuliBox needs to restart the box VM once to share a new CuliBox folder." :
-      parts.join(", ") + ". The box VM still sees the old list." + (view.data_pending ? " The restart also shares a new CuliBox folder." : "");
+    const detail = !parts.length && view.data_pending ? "CuliBox needs to restart the box VM once so boxes get their Library skills and MCP servers." :
+      parts.join(", ") + ". The box VM still sees the old list." + (view.data_pending ? " The restart also gives boxes their Library skills and MCP servers." : "");
     return { dot: false, status: "Changes not applied yet", detail, action: "Apply (restart box VM)" };
   }
   return null;
@@ -199,7 +199,7 @@ function vmfModel(view, cardOpen) {
   });
   rows.push({
     data: true, display: "CuliBox data",
-    origin: "Box homes and the harness bundle, from " + (v.data_root || "") + ". Never your config or credentials.",
+    origin: "Box homes, the harness bundle and the Library, from " + (v.data_root || "") + ". Never your config or credentials.",
     modeText: "Set by CuliBox", usedText: "Every box",
   });
   const applying = !!(v.apply && v.apply.state === "running");

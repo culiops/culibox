@@ -32,7 +32,7 @@ const (
 const ReasonNotInBox = "not available in this box"
 
 // ReasonVMNotShared is the words for CodeVMNotShared, without the entry's name.
-const ReasonVMNotShared = "needs one box VM restart first: apply it in Settings › VM folders"
+const ReasonVMNotShared = "needs a box VM restart first: press Apply in Settings › VM folders"
 
 // Reach answers whether a box can connect to a remote MCP server's url.
 type Reach func(rawURL string) ReachVerdict

@@ -122,6 +122,9 @@ type VM struct {
 	flagMu         sync.Mutex
 	needsReconcile bool
 	mountsCache    *mountsCache
+	// dataHook is told, before the folder list is rewritten at a start, which
+	// data mounts are being added (SetDataMountsHook).
+	dataHook func(missing []Mount) error
 }
 
 // NewVM resolves the config's Root and Home through symlinks, so the mount
@@ -354,6 +357,9 @@ func (v *VM) EnsureRunning(ctx context.Context) (started bool, err error) {
 		v.unlock()
 		return v.claimReconcile(), nil
 	}
+	// The VM is stopped, so no box or session runs in it: the one moment a data
+	// folder CuliBox shares can be added without the user pressing Apply.
+	v.addMissingDataMounts()
 	cfg := v.Config()
 	args, err := cfg.startArgsKeepingDisk()
 	if err != nil {
