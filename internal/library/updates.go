@@ -519,7 +519,12 @@ func StateOf(e Entry, on bool, now time.Time, wait time.Duration) State {
 	switch {
 	case u.Ready != nil && u.Candidate != "" && u.Ready.Commit == u.Candidate && u.Ready.Tag == u.CandidateTag &&
 		!u.FirstSeen.IsZero() && !now.Before(u.FirstSeen.Add(wait)) && (mode != followBranch || u.ReadyHead != ""):
-		st.To = &Version{Commit: u.Ready.Commit, Tag: u.Ready.Tag, Seen: u.FirstSeen}
+		// The date the version carries once installed is Ready.Seen (Switch puts Ready in place), so the offer names that one; FirstSeen
+		// can be reset by a clock that went back, and a ready version stored with no date falls back to it.
+		st.To = &Version{Commit: u.Ready.Commit, Tag: u.Ready.Tag, Seen: u.Ready.Seen}
+		if st.To.Seen.IsZero() {
+			st.To.Seen = u.FirstSeen
+		}
 		if !reachedRecently(u, now) || !u.GoneSince.IsZero() {
 			// Not confirmed at the source for OfferFresh, or the source
 			// last said it is not there: the row waits for the next

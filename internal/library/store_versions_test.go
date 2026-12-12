@@ -1320,3 +1320,35 @@ func TestServiceFileAt(t *testing.T) {
 		t.Errorf("an mcp entry: %v", err)
 	}
 }
+
+// The label the page shows for an offer is the date the version carries once installed: after a clock that went back reset the
+// candidate's FirstSeen, the offer still names Ready.Seen, which is what Switch puts in place.
+func TestOfferNamesTheDateTheInstalledVersionCarries(t *testing.T) {
+	ts := newTestStore(t)
+	ts.addReal(t, 'a', tagFollows)
+	seen := fixedNow.Add(time.Hour)
+	offered := ts.readyOffer(t, 'b', "v1.1.0", "version b", seen)
+	reset := seen.Add(48 * time.Hour) // FirstSeen reset after Ready was proven
+	u := *offered.Update
+	u.FirstSeen = reset
+	u.LastReached = offerAt(reset)
+	u.CheckedAt = offerAt(reset)
+	if _, err := ts.SetUpdateOf(offered, &u); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := ts.Get(KindSkill, "x")
+	now := offerAt(reset).Add(time.Minute)
+	st := StateOf(cur, true, now, DefaultUpdateWait)
+	if st.State != "offer" || st.To == nil || !st.To.Seen.Equal(seen) {
+		t.Fatalf("offer = %+v, want To.Seen %v (Ready.Seen, not the reset FirstSeen %v)", st, seen, reset)
+	}
+	if _, to, err := ts.Switch(KindSkill, "x", SwitchUpdate, commitOf('b'), false, "web", now, DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	} else if !to.Seen.Equal(st.To.Seen) {
+		t.Errorf("installed Seen %v, offered Seen %v", to.Seen, st.To.Seen)
+	}
+	got, _ := ts.Get(KindSkill, "x")
+	if !got.Version.Seen.Equal(st.To.Seen) {
+		t.Errorf("stored version Seen %v, offered %v", got.Version.Seen, st.To.Seen)
+	}
+}
