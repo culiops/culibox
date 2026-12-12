@@ -2,7 +2,10 @@
 
 // The Library page's update model (1c, design sections 22 and 23): what a skill row says about its updates, the dates and words of
 // the "What is new" and confirmation dialogs, the check-off line, the nav count, the Health row and the step-2 Updates row.
-// No DOM here. The inputs are what GET /api/library, GET /api/library/entries/skill/{name}/update and GET /api/health return.
+// The model (everything down to libuBackText) has no DOM. The inputs are what GET /api/library,
+// GET /api/library/entries/skill/{name}/update and GET /api/health return. At the end, "the page's flows" (libuUpdate, libuBack)
+// are the dialogs and the posts the Library tab starts; they use librarypage.js' helpers (libpEl, libpPost, libpFileDialog, loadLibrary,
+// setLibraryErr) and shell.js' askDialog by bare name, at call time (this file loads after librarypage.js).
 //
 // Every on-screen word is one LIBU_* const (the 1c plan's Words table W1-W39, docs/handover/box/2026-12-11-library-1c-plan.md).
 // Mockup revision 2 of that plan wins over its older layout text: every update state of a row lives in the Name cell under the
@@ -53,6 +56,7 @@ const LIBU_CONFIRM_TITLE = (name, to) => "Update " + name + " to " + to + "?"; /
 const LIBU_CONFIRM_TEXT_ONLY = "Only its text changed."; // W29
 const LIBU_BACK_TITLE = (label) => "Go back to " + label + "?"; // W30
 const LIBU_GO_BACK = "Go back"; // W30
+const LIBU_VIEW = "View"; // 1a's word: the link after an item of "What is new"
 
 // W31-W36: the check-off line, the nav count, the Health row, step 2.
 const LIBU_OFF_LINE = "Updates are not checked. It is turned off in config.json."; // W31
@@ -144,7 +148,8 @@ function libuUpdatedLine(version, nowMs) {
   return n === 0 ? LIBU_UPDATED_TODAY : n === 1 ? LIBU_UPDATED_ONE_DAY : LIBU_UPDATED_DAYS(n);
 }
 
-// libuCell: everything an update adds to a skill row, in the Name cell (mockup revision 2). The Version cell shows only versionLabel.
+// libuCell: everything an update adds to a skill row, in the Name cell (mockup revision 2). The Version cell is drawn from libRowVersion
+// (librarymodel.js) alone.
 //   chip         W1 when the server says offer, else ""; chipVersion is the offered version's label (W9), drawn after the chip in the
 //                row's normal muted text
 //   nameLines    the state lines under the description, in this order: the state line (waiting W10-W12, blocked W14, source_changed
@@ -152,13 +157,12 @@ function libuUpdatedLine(version, nowMs) {
 //                rare case of all three draws three lines; none is dropped.
 //                [{text, muted?, amber?, link?}] (link: the text of the button drawn after text and LIBU_LINE_SEP; text is "" when
 //                the date of the update is not known, then only the link is drawn)
-//   versionLabel the current version (W8)
 //   action       "update" (W2) | "review" (W3) | "" (a small button on its own line under View and Remove...)
-// A shipped entry, a url entry and an entry with no update member get nothing but their version.
+// A shipped entry, a url entry and an entry with no update member get an empty cell.
 function libuCell(entry, nowMs) {
   const e = libuObj(entry);
   const v = libuObj(e.version);
-  const out = { chip: "", chipVersion: "", nameLines: [], versionLabel: libuStr(v.label) || libuVersionLabel(v), action: "" };
+  const out = { chip: "", chipVersion: "", nameLines: [], action: "" };
   const u = libuObj(e.update);
   const state = libuStr(u.state);
   if (state === "" || state === "shipped") return out;
@@ -287,6 +291,128 @@ function libuStep2Row(follows, tag) {
   if ((kind === "tag" || kind === "ref") && t !== "") v = libuIsReleaseTag(t) ? LIBU_STEP2_TAGS : LIBU_STEP2_FIXED;
   else if ((kind === "branch" || kind === "ref") && name !== "" && t === "") v = LIBU_STEP2_BRANCH(name);
   return { k: LIBU_STEP2_NAME, v };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The page's flows (browser only; the model above is what node tests).
+
+// One update or go back at a time: its dialogs follow each other, and a second click while the view loads asks nothing twice.
+let libuRunning = false;
+
+const libuEntryUrl = (name) => "/api/library/entries/skill/" + encodeURIComponent(name);
+
+// libuAskNews: the "What is new" dialog (mock C2) for the view `doc`. A View closes it, shows that file of the new version (of the
+// old one for a removed setting), and asks again with the same list, as step 2 of adding a skill does (askDialog holds one dialog at
+// a time). Cancel is the focused button (J1). -> true when the user chose Update
+async function libuAskNews(entry, doc) {
+  const w = libuWhatsNew(doc, entry.name);
+  const commitOf = (side) => libuStr(libuObj(libuObj(doc)[side]).commit);
+  for (;;) {
+    let viewing = null;
+    let settled = false;
+    const nodes = [libpEl("p", "lib-where", w.line)];
+    if (w.items.length) {
+      const list = libpEl("div", "lib-kvs lib-news");
+      for (const it of w.items) {
+        const row = libpEl("span", "t-md lib-warn");
+        row.appendChild(document.createTextNode(it.text));
+        const b = libpEl("button", "link", LIBU_VIEW);
+        b.type = "button";
+        b.onclick = async () => {
+          const url = libuEntryUrl(entry.name) + "/file?path=" + encodeURIComponent(it.viewPath) + "&version=" + encodeURIComponent(commitOf(it.viewVersion));
+          const items = await withPending(b, LIB_LOADING, async () => [Object.assign({ path: it.viewPath }, await libpFetchText(url))]);
+          if (settled) return; // the dialog was closed while the file loaded
+          viewing = { title: entry.name, items };
+          libpCloseAsk();
+        };
+        row.appendChild(b);
+        list.appendChild(row);
+      }
+      nodes.push(list);
+    }
+    const notes = (w.text ? [[w.text]] : []).concat([[w.usedBy]]);
+    if (libpBusy()) return false; // opens nothing
+    const asked = askDialog({
+      title: w.title, body: "", extra: nodes, notes, confirmLabel: LIBU_CONFIRM_UPDATE, cancelLabel: LIBU_CANCEL,
+      focusCancel: true, wide: true, cls: "lib-check",
+    });
+    libpScrollTop();
+    const r = await asked;
+    settled = true;
+    if (viewing) {
+      await libpFileDialog(viewing.title, viewing.items);
+      continue;
+    }
+    return r.outcome === "confirm";
+  }
+}
+
+// libuAskText: the confirmation of an update that changed text only (mock C3, W29). The default focus (the confirm button).
+async function libuAskText(entry, doc) {
+  const t = libuConfirmText(entry, doc);
+  if (libpBusy()) return false;
+  const r = await askDialog({ title: t.title, body: t.body, notes: [[t.usedBy]], confirmLabel: LIBU_CONFIRM_UPDATE, cancelLabel: LIBU_CANCEL });
+  return r.outcome === "confirm";
+}
+
+// libuUpdate: the row's Update / Update…: read what the update is (GET, cookie and same origin only; the pending line on the button),
+// ask (What is new when the row said Update…, the text-only confirmation when it said Update), then POST {to, review} with the
+// version and the review the page showed. Cancel sends nothing. A refusal (409 update_changed, no_update, library_newer,
+// library_damaged, or any other) says the server's words under the page and sends nothing more; success reads the list again.
+async function libuUpdate(entry, btn) {
+  if (libuRunning || !entry || typeof entry.name !== "string") return;
+  libuRunning = true;
+  try {
+    setLibraryErr("");
+    const review = libuObj(entry.update).review === true;
+    let doc;
+    try {
+      doc = await withPending(btn, LIB_LOADING, () => api(libuEntryUrl(entry.name) + "/update"));
+    } catch (e) {
+      setLibraryErr(e.message);
+      return;
+    }
+    const to = libuStr(libuObj(libuObj(doc).to).commit) || libuStr(libuObj(libuObj(entry.update).to).commit);
+    if (to === "") {
+      setLibraryErr(LIB_BAD_ANSWER);
+      return;
+    }
+    if (!(review ? await libuAskNews(entry, doc) : await libuAskText(entry, doc))) return;
+    try {
+      await api(libuEntryUrl(entry.name) + "/update", libpPost({ to, review }));
+    } catch (e) {
+      setLibraryErr(e.message);
+      return;
+    }
+    await loadLibrary();
+  } finally {
+    libuRunning = false;
+  }
+}
+
+// libuBack: the row's "Go back to the previous version": the W30 confirmation (default focus), then POST {to: the previous commit}
+// and the list is read again. A refusal says the server's words under the page. Needs no update check (J4).
+async function libuBack(entry) {
+  if (libuRunning || !entry || typeof entry.name !== "string") return;
+  const t = libuBackText(entry, libpNames(entry.on_in));
+  const to = libuStr(libuObj(entry.previous).commit);
+  if (!t || to === "") return;
+  libuRunning = true;
+  try {
+    setLibraryErr("");
+    if (libpBusy()) return;
+    const r = await askDialog({ title: t.title, body: t.usedBy, confirmLabel: LIBU_GO_BACK, cancelLabel: LIBU_CANCEL });
+    if (r.outcome !== "confirm") return;
+    try {
+      await api(libuEntryUrl(entry.name) + "/back", libpPost({ to }));
+    } catch (e) {
+      setLibraryErr(e.message);
+      return;
+    }
+    await loadLibrary();
+  } finally {
+    libuRunning = false;
+  }
 }
 
 if (typeof module !== "undefined" && module.exports) {

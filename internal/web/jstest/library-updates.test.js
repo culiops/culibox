@@ -96,10 +96,10 @@ const EMPTY = { chip: "", chipVersion: "", nameLines: [], action: "" };
 
 test("libuCell: an offer shows the chip (W1) with the offered version's label (W9) and a small button, no state line", () => {
   const r = U.libuCell(cases.reviewOffer, NOW);
-  assert.deepStrictEqual(r, { chip: "Update available", chipVersion: "v1.4.0", nameLines: [], versionLabel: "v1.3.2", action: "review" });
+  assert.deepStrictEqual(r, { chip: "Update available", chipVersion: "v1.4.0", nameLines: [], action: "review" });
   assert.strictEqual(U.LIBU_UPDATE_REVIEW, "Update…");
   const t = U.libuCell(cases.textOffer, NOW);
-  assert.deepStrictEqual(t, { chip: "Update available", chipVersion: "3 Dec 2026", nameLines: [], versionLabel: "12 Nov 2026", action: "update" });
+  assert.deepStrictEqual(t, { chip: "Update available", chipVersion: "3 Dec 2026", nameLines: [], action: "update" });
   assert.strictEqual(U.LIBU_UPDATE, "Update");
 });
 
@@ -161,15 +161,19 @@ test("libuCell: line order is the state line, W6, then W13; three lines in the r
   assert.strictEqual(lines(e).length, 3);
 });
 
+test("libuCell: the Version cell has one source (libRowVersion): libuCell carries no version label", () => {
+  for (const e of [cases.reviewOffer, cases.textOffer, cases.none]) assert.ok(!("versionLabel" in U.libuCell(e, NOW)), JSON.stringify(Object.keys(U.libuCell(e, NOW))));
+});
+
 test("libuCell: nothing in the cell for none, off, shipped, a url entry or an entry with no update member", () => {
-  for (const e of [cases.none, cases.off]) assert.deepStrictEqual(U.libuCell(e, NOW), Object.assign({ versionLabel: "v1.3.2" }, EMPTY));
+  for (const e of [cases.none, cases.off]) assert.deepStrictEqual(U.libuCell(e, NOW), EMPTY);
   const shipped = { name: "pre-flight", kind: "skill", origin: "shipped", source: { type: "image" }, version: { commit: "3f9c2ab1d0e5" }, update: { state: "shipped" } };
-  assert.deepStrictEqual(U.libuCell(shipped, NOW), Object.assign({ versionLabel: "" }, EMPTY));
+  assert.deepStrictEqual(U.libuCell(shipped, NOW), EMPTY);
   const mcp = { name: "grafana", kind: "mcp", origin: "shipped", source: { type: "image" }, version: { label: "2.3.0" }, update: { state: "shipped" } };
-  assert.deepStrictEqual(U.libuCell(mcp, NOW), Object.assign({ versionLabel: "2.3.0" }, EMPTY));
+  assert.deepStrictEqual(U.libuCell(mcp, NOW), EMPTY);
   const url = { name: "docs-kb", kind: "mcp", origin: "added", source: { type: "url" }, version: {} };
-  assert.deepStrictEqual(U.libuCell(url, NOW), Object.assign({ versionLabel: "" }, EMPTY));
-  assert.deepStrictEqual(U.libuCell(null, NOW), Object.assign({ versionLabel: "" }, EMPTY));
+  assert.deepStrictEqual(U.libuCell(url, NOW), EMPTY);
+  assert.deepStrictEqual(U.libuCell(null, NOW), EMPTY);
   // An offer is not drawn when the server did not say offer, and there is no "follows <tag>" anywhere (1c M5).
   const f = skill("f", { source: { type: "git", repo: "r", follows: { kind: "tag", name: "v1.0.0" } }, update: { state: "none" } });
   assert.ok(!JSON.stringify(U.libuCell(f, NOW)).includes("follows"));

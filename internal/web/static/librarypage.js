@@ -8,10 +8,12 @@
 // The add, view and remove flows (mocks D2a, D2b) are below the loader: libpAddStart (step 1 asks for an address, step 2 shows what
 // the check found), libpView (a file as plain text) and libpRemove. All of them are shell.js's askDialog; a View inside step 2 closes
 // that dialog, shows the file, and asks step 2 again with its state kept (askDialog holds one dialog at a time).
+// The update states, Update / Update…, "What is new" and Go back (1c) draw from libraryupdates.js: the row's update lines and its
+// action line are built here from that file's model (libuCell), and the flows it starts are in that file too.
 // The tab is desktop-only (phone.css hides its button); there is no phone layout of this page.
 
 // What the last GET /api/library returned: the entries, and the host counts ({skills, mcp}) or null when no bundle.
-let libState = { entries: [], host: null };
+let libState = { entries: [], host: null, updates: null };
 // Each load takes a number; only the newest paints, so a slow earlier answer cannot overwrite a later one.
 let libLoadSeq = 0;
 
@@ -44,7 +46,7 @@ function libpMonoSub(text, mono) {
 
 // libpCell: one cell, as credCellNode draws one: the main text in .c-main (mono when it is a machine word), a muted cell for
 // a state with nothing to say ("no project"), and an optional sub-line that may end in the chip.
-//   o: {text, mono, muted, sub, subMono, chip}
+//   o: {text, mono, muted, sub, subMono, chip, lines}   lines: nodes drawn after the sub-line (the update states of a skill row)
 function libpCell(o) {
   const td = libpEl("td", o.muted ? "muted" : "");
   const main = libpEl("div", "c-main" + (o.mono ? " mono" : ""));
@@ -60,7 +62,45 @@ function libpCell(o) {
     sub.appendChild(libpEl("span", "chip chip-needs", o.chip));
     td.appendChild(sub);
   }
+  if (o.lines) for (const n of o.lines) td.appendChild(n);
   return td;
+}
+
+// libpStateLines: a skill row's update states (libuCell), each one `.c-sub.lib-ustate` line under the description (mock C1,
+// revision 2): the chip with the offered version after it, then the waiting / amber / muted lines, then "Updated 2 days ago · " and
+// the go-back link. The amber one is a class (`lib-warn`) so desktop.css's own rule colours it.
+function libpStateLines(cell, entry) {
+  const nodes = [];
+  if (cell.chip) {
+    const line = libpEl("div", "c-sub lib-ustate");
+    line.appendChild(libpEl("span", "chip chip-needs", cell.chip));
+    if (cell.chipVersion) line.appendChild(document.createTextNode(" " + cell.chipVersion));
+    nodes.push(line);
+  }
+  for (const l of cell.nameLines) {
+    const line = libpEl("div", "c-sub lib-ustate" + (l.amber ? " lib-warn" : ""));
+    if (l.text) line.appendChild(document.createTextNode(l.link ? l.text + LIBU_LINE_SEP : l.text));
+    if (l.link) {
+      const b = libpEl("button", "link", l.link);
+      b.type = "button";
+      b.onclick = () => libuBack(entry);
+      line.appendChild(b);
+    }
+    nodes.push(line);
+  }
+  return nodes;
+}
+
+// libpUpdateButton: Update… (review first) or Update (text only): the app's small secondary button on a line of its own under View
+// and Remove… (the actions column holds two on one line).
+function libpUpdateButton(action, entry) {
+  const wrap = libpEl("div", "ent-act lib-act2");
+  const b = libpEl("button", "btn btn-sm", action === "review" ? LIBU_UPDATE_REVIEW : LIBU_UPDATE);
+  b.type = "button";
+  b.setAttribute("aria-label", "Update " + entry.name);
+  b.onclick = () => libuUpdate(entry, b);
+  wrap.appendChild(b);
+  return wrap;
 }
 
 // libpActionButton: View (a ghost button) or Remove… (the danger one), each named for its row.
@@ -82,15 +122,18 @@ function libpEntryOf(kind, name) {
 function libpRow(r, kind) {
   const tb = libpEl("tbody", "crow");
   const tr = libpEl("tr");
-  tr.appendChild(libpCell({ text: r.name, mono: true, sub: r.sub, subMono: r.subMono, chip: r.chip }));
+  const entry = libpEntryOf(kind, r.name);
+  // An added skill carries its update states (the Version cell below is libRowVersion's alone); an MCP row has none.
+  const upd = kind === "skill" ? libuCell(entry, Date.now()) : null;
+  tr.appendChild(libpCell({ text: r.name, mono: true, sub: r.sub, subMono: r.subMono, chip: r.chip, lines: upd ? libpStateLines(upd, entry) : null }));
   tr.appendChild(libpCell({ text: r.from }));
   tr.appendChild(libpCell({ text: r.version, mono: r.versionMono, muted: r.versionMuted }));
   tr.appendChild(libpCell({ text: r.on, muted: r.onMuted }));
   const act = libpEl("td", "ctab-act");
   const wrap = libpEl("div", "ent-act");
-  const entry = libpEntryOf(kind, r.name);
   for (const a of r.actions) wrap.appendChild(libpActionButton(a, entry));
   act.appendChild(wrap);
+  if (upd && upd.action) act.appendChild(libpUpdateButton(upd.action, entry));
   tr.appendChild(act);
   tb.appendChild(tr);
   return tb;
@@ -114,8 +157,9 @@ function libpTable(rows, kind) {
   return table;
 }
 
-// libpSection: one card: the head (the glyph, the title, the count chip) and its table, as credSecHead and credSection.
-function libpSection(g, rows) {
+// libpSection: one card: the head (the glyph, the title, the count chip), an optional muted line under it (`note`: W7, W31) and its
+// table, as credSecHead and credSection.
+function libpSection(g, rows, note) {
   const sec = libpEl("section", "sec ctab-sec");
   sec.dataset.group = g.key;
   sec.setAttribute("aria-label", g.title);
@@ -124,7 +168,9 @@ function libpSection(g, rows) {
   title.appendChild(uiIcon(g.glyph, { size: 16 }));
   title.appendChild(document.createTextNode(g.title));
   h.append(title, libpEl("span", "chip tnum", String(rows.length)));
-  sec.append(h, libpTable(rows, g.kind));
+  sec.appendChild(h);
+  if (note) sec.appendChild(libpEl("p", "lib-headnote", note));
+  sec.appendChild(libpTable(rows, g.kind));
   return sec;
 }
 
@@ -144,10 +190,15 @@ function renderLibrary(view) {
   libState = {
     entries: Array.isArray(v.entries) ? v.entries.filter((e) => e && typeof e === "object") : [],
     host: v.host && typeof v.host === "object" ? { skills: v.host.skills, mcp: v.host.mcp } : null,
+    updates: v.updates && typeof v.updates === "object" ? v.updates : null,
   };
   const body = document.getElementById("library-body");
   if (!body) return;
-  const nodes = LIB_GROUPS.map((g) => libpSection(g, libRowsFor(libState.entries, g.kind)));
+  // One line under each head, only where the update service is wired (`updates` is in the answer): W7 under MCP servers, W31 under
+  // Skills when the check is off.
+  const up = libState.updates;
+  const notes = { mcp: up ? libuMcpHeadLine() : "", skills: libuOffLine(up) };
+  const nodes = LIB_GROUPS.map((g) => libpSection(g, libRowsFor(libState.entries, g.kind), notes[g.key]));
   const line = libpHostLine(libState.host);
   if (line) nodes.push(libpEl("p", "lib-foot", line));
   body.replaceChildren(...nodes);
@@ -424,6 +475,8 @@ async function libpSkillStep(res) {
     const nodes = [libpEl("p", "lib-where", libpStr(res.where))];
     const top = libpEl("div", "ac-kvs lib-kvs");
     libpKv(top, "Kind", "Skill");
+    const upRow = libuStep2Row(res.follows, res.tag); // W36: how the address is followed (a string value: libpKv's text path)
+    libpKv(top, upRow.k, upRow.v);
     nodes.push(top);
     for (const sk of skills) {
       if (!many && !sk.taken) {
