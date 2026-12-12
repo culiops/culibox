@@ -201,9 +201,10 @@ function pflEntry(rec, c, e, row, off) {
   const meta = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
   for (const p of libProblems(e, pfvLibDraft(c.view, c.doc, pick.token), meta)) {
     const line = pfvMk("span", "lib-need");
-    // The text of a problem with a host ends with the link's own word ("Add a token for <host> in Credentials"): drawn once, as the link.
+    // The text of a problem with a host ends with the link's own word ("Add a token for <host> in Credentials", or with the token's name
+    // when its entry is gone): drawn once, as the link.
     const ends = p.code === "credential" && !!p.host;
-    line.append(ends ? LIB_ADD_TOKEN_LEAD(p.host) : p.text);
+    line.append(ends ? (p.token ? LIB_ADD_NAMED_TOKEN_LEAD(p.token, p.host) : LIB_ADD_TOKEN_LEAD(p.host)) : p.text);
     const link = pflAction(p, off);
     if (link) {
       if (!ends) line.append(" ");

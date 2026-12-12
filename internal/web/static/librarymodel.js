@@ -21,6 +21,9 @@ const LIB_SENDS_TOKEN = (host) => "CuliBox sends this token to " + host;
 const LIB_ADD_TOKEN_LEAD = (host) => "Add a token for " + host + " in ";
 const LIB_CREDENTIALS_LINK = "Credentials";
 const LIB_ADD_TOKEN_FOR = (host) => LIB_ADD_TOKEN_LEAD(host) + LIB_CREDENTIALS_LINK;
+// #445: the entry's own token entry is gone (deleted or renamed): the line names it. A token that is there but lists no way to the host keeps the pair above.
+const LIB_ADD_NAMED_TOKEN_LEAD = (token, host) => "Add the token " + token + " for " + host + " in ";
+const LIB_ADD_NAMED_TOKEN_FOR = (token, host) => LIB_ADD_NAMED_TOKEN_LEAD(token, host) + LIB_CREDENTIALS_LINK;
 
 const LIB_FROM_SHIPPED = "CuliBox";
 const LIB_FROM_ADDED = "Added by you";
@@ -176,14 +179,17 @@ function libEntryHost(entry) {
   return libNormHost(libStr(src.host) || libUrlHost(src.url));
 }
 
-// libBearerProblem: what stops an entry that needs a token (auth "bearer") from loading: the token entry it names is gone, or lists no
+// libBearerProblem: what stops an entry that needs a token (auth "bearer") from loading: the token entry it names is gone (the line names
+// it: {token}; an entry that names none gets the line without a name), or lists no
 // way to send a token to the entry's host (443, not private; host names compare as the server's do, libNormHost). The project's own
 // tokens and websites do not come into it: CuliBox reaches the server, not the box. null when nothing stops it. An entry with no host
 // at all (the server never stores one) gets no problem: there is no host to name in "Add a token for <host> in Credentials".
 function libBearerProblem(entry, tokensMeta) {
   const host = libEntryHost(entry);
   if (host === "") return null;
-  const t = (Array.isArray(tokensMeta) ? tokensMeta : []).find((m) => m && m.name === libStr(entry.token) && libStr(entry.token) !== "");
+  const name = libStr(entry.token);
+  const t = (Array.isArray(tokensMeta) ? tokensMeta : []).find((m) => m && m.name === name && name !== "");
+  if (!t && name !== "") return { code: "credential", host, token: name, text: LIB_ADD_NAMED_TOKEN_FOR(name, host), action: LIB_CREDENTIALS_LINK };
   const lists = !!t && (Array.isArray(t.hosts) ? t.hosts : []).some((h) => h && libNormHost(h.host) === host && (!(Number(h.port) > 0) || Number(h.port) === 443) && h.private !== true);
   return lists ? null : { code: "credential", host, text: LIB_ADD_TOKEN_FOR(host), action: LIB_CREDENTIALS_LINK };
 }
@@ -209,7 +215,8 @@ function libBearerHosts(picks, entries, tokensMeta) {
 //   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port}]}]
 //   -> [] | [{code: "credential" | "token_choice" | "not_allowed", text, action?, host?}]
 //   An entry that needs a token (auth "bearer") has one problem at most, {code: "credential", host, text, action: "Credentials"} (libBearerProblem):
-//   text is the whole sentence (the phone shows it alone); the page draws LIB_ADD_TOKEN_LEAD(host) and then the action as the link.
+//   text is the whole sentence (the phone shows it alone); the page draws it without its last word and then the action as the link.
+//   token is set when the entry's own token entry is gone (LIB_ADD_NAMED_TOKEN_FOR).
 function libProblems(entry, draft, tokensMeta) {
   if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
   const p = draft && typeof draft === "object" ? draft : {};
@@ -275,7 +282,7 @@ function libTokenStep(res) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
-    libEntryHost, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
     LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_PROBLEM,
   };
 }
