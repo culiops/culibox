@@ -194,7 +194,11 @@ func Render(dockerfile []byte) (string, error) {
 	w("It carries Node.js and the Debian packages of the base itself, which change only when this digest is\n")
 	w("bumped. npm comes from its own pin (below). CuliBox starts a box with `/bin/sleep`, starts each session\n")
 	w("with `/bin/sh` and runs the node at `/usr/local/bin/node` for its safety checks, so a custom `box_image`\n")
-	w("must provide all three at those paths.\n\n")
+	w("must provide all three at those paths. CuliBox runs its safety checks as a separate user (uid 65534, or\n")
+	w("65533 when CuliBox itself runs as 65534) that the agent cannot reach, so `/usr/local/bin/node` must be\n")
+	w("runnable by any user. The check of a box that is already running (after a CuliBox restart) uses a fresh\n")
+	w("container from the same image, started with `--read-only` and `--cap-drop=ALL` as that user, so the image\n")
+	w("must run that way too.\n\n")
 
 	w("## Pinned tools and MCP servers\n\n")
 	w("| Tool | Version | Kind | Source | Checked by |\n|---|---|---|---|---|\n")
