@@ -618,11 +618,9 @@ function reachLibrary(x) {
 function reachVia(x) {
   const l = x.library && typeof x.library === "object" ? x.library : null;
   if (x.tier === "host" || !l || !Array.isArray(l.remote)) return [];
-  const items = l.remote
+  return l.remote
     .filter((r) => r && typeof r === "object" && typeof r.name === "string" && r.name !== "" && typeof r.host === "string" && r.host !== "")
-    .map((r) => ({ name: r.name, host: r.host, port: 443, code: "via" }));
-  const m = items.length ? spawnDep("mcpLeftOutLines", "./accessmodel.js")(items, null, "") : null;
-  return m ? m.lines : [];
+    .map((r) => spawnDep("accLoadedLine", "./accessmodel.js")(r.name, r.host));
 }
 
 // reachLeftOut: the New session's left-out MCP rows: what the project's own preview left out today, then the library preview's

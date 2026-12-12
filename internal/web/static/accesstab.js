@@ -461,8 +461,8 @@ function accMCPLines(m, project, ask) {
   const box = accEl("div", "mcp-lines");
   for (const l of m.lines) {
     const line = accEl("div", "mcp-line");
-    // The host follows "<server> — " in these codes' lines (not http, bad_url or one this page does not know); "via" is a loaded Library server CuliBox reaches.
-    const at = l.host && ["not_allowed", "port", "local", "via"].includes(l.code) && l.text.startsWith(l.host, l.name.length + 3) ? l.name.length + 3 : -1;
+    // The host follows "<server> — " in these codes' lines (not http, bad_url or one this page does not know); a line flagged `loaded` (accessmodel.js accLoadedLine) is a Library server CuliBox reaches.
+    const at = l.host && (l.loaded === true || ["not_allowed", "port", "local"].includes(l.code)) && l.text.startsWith(l.host, l.name.length + 3) ? l.name.length + 3 : -1;
     if (at < 0) line.appendChild(document.createTextNode(l.text));
     else {
       line.appendChild(document.createTextNode(l.text.slice(0, at)));

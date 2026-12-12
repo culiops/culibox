@@ -156,14 +156,25 @@ function libTokenHosts(p, tokensMeta) {
   return out;
 }
 
+// libNormHost: a host name as the server reads it (hostmatch.Normalize): ASCII lower case, one trailing dot dropped.
+const libNormHost = (h) => libStr(h).replace(/\.$/, "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+// libEntryHost: the host of an entry that has an address, normalised as the server does, "" when it has none. The one place the
+// entry's host is read for a token: libBearerProblem and libBearerHosts both use it.
+function libEntryHost(entry) {
+  const src = entry && typeof entry === "object" && entry.source && typeof entry.source === "object" ? entry.source : {};
+  return libNormHost(libStr(src.host) || libUrlHost(src.url));
+}
+
 // libBearerProblem: what stops an entry that needs a token (auth "bearer") from loading: the token entry it names is gone, or lists no
-// way to send a token to the entry's host (443, not private; host names compare case-folded, as the server's do). The project's own
-// tokens and websites do not come into it: CuliBox reaches the server, not the box. null when nothing stops it.
+// way to send a token to the entry's host (443, not private; host names compare as the server's do, libNormHost). The project's own
+// tokens and websites do not come into it: CuliBox reaches the server, not the box. null when nothing stops it. An entry with no host
+// at all (the server never stores one) gets no problem: there is no host to name in "Add a token for <host> in Credentials".
 function libBearerProblem(entry, tokensMeta) {
-  const src = entry.source && typeof entry.source === "object" ? entry.source : {};
-  const host = libStr(src.host) || libUrlHost(src.url);
+  const host = libEntryHost(entry);
+  if (host === "") return null;
   const t = (Array.isArray(tokensMeta) ? tokensMeta : []).find((m) => m && m.name === libStr(entry.token) && libStr(entry.token) !== "");
-  const lists = !!t && (Array.isArray(t.hosts) ? t.hosts : []).some((h) => h && libStr(h.host).toLowerCase() === host.toLowerCase() && (!(Number(h.port) > 0) || Number(h.port) === 443) && h.private !== true);
+  const lists = !!t && (Array.isArray(t.hosts) ? t.hosts : []).some((h) => h && libNormHost(h.host) === host && (!(Number(h.port) > 0) || Number(h.port) === 443) && h.private !== true);
   return lists ? null : { code: "credential", host, text: LIB_ADD_TOKEN_FOR(host), action: LIB_CREDENTIALS_LINK };
 }
 
@@ -174,8 +185,7 @@ function libBearerHosts(picks, entries, tokensMeta) {
   for (const p of Array.isArray(picks) ? picks : []) {
     const e = (Array.isArray(entries) ? entries : []).find((q) => q && q.kind === "mcp" && p && p.kind === "mcp" && q.name === p.name);
     if (!e || e.auth !== "bearer" || libBearerProblem(e, tokensMeta) !== null) continue;
-    const src = e.source && typeof e.source === "object" ? e.source : {};
-    const host = libStr(src.host) || libUrlHost(src.url);
+    const host = libEntryHost(e);
     if (host !== "" && !out.includes(host)) out.push(host);
   }
   return out;
@@ -255,7 +265,7 @@ function libTokenStep(res) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
-    libBearerProblem, libBearerHosts, libThrough, libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+    libEntryHost, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
     LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_PROBLEM,
   };
 }

@@ -114,6 +114,12 @@ function skillLeftOutWord(n) {
 const ACC_THROUGH_CULIBOX = "through CuliBox";
 const accThrough = (host) => host + " " + ACC_THROUGH_CULIBOX;
 
+// accLoadedLine: the line of a loaded Library server that CuliBox reaches for the box, in the left-out lines' model with `loaded: true`.
+// Only the page makes one (spawnpreview.js reachVia); a left-out item the server sends never carries the flag, whatever its code.
+function accLoadedLine(name, host) {
+  return { name, host, port: 443, code: "", provider: "", text: name + " \u2014 " + accThrough(host), listed: false, allow: false, shared: false, loaded: true };
+}
+
 // Q3: the left-out line when more than one token of the provider is bound and none is chosen (one place for the words).
 const ACC_TOKEN_CHOICE_LINE = (provider) => "choose which " + (provider ? provider + " " : "") + "token it uses";
 
@@ -135,7 +141,6 @@ function mcpLineText(it, listed) {
     // A Library server that needs a token: no provider, the host its token must be able to reach (1b). A provider entry names its provider.
     case "credential": return name + " \u2014 needs " + (it.provider ? accArticle(it.provider) + " " + it.provider + " token" : host ? "a token for " + host : "a token");
     case "store_locked": return name + " \u2014 " + ACC_STORE_LOCKED_LINE;
-    case "via": return name + " \u2014 " + accThrough(host); // a loaded entry, not a left-out one: drawn in the MCP row, never counted
     case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider);
     case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
     case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
@@ -573,5 +578,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accArticle, accThrough, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
+  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
 }

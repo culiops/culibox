@@ -12,8 +12,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
-const { libProblems, libPhoneProblemText, LIB_ADD_TOKEN_FOR, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK } = require("../static/librarymodel.js");
-const { mcpLineText, mcpLeftOutLines } = require("../static/accessmodel.js");
+const { libProblems, libBearerHosts, libEntryHost, libPhoneProblemText, LIB_ADD_TOKEN_FOR, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK } = require("../static/librarymodel.js");
+const { mcpLineText, mcpLeftOutLines, accLoadedLine } = require("../static/accessmodel.js");
 const { reachRows, reachSummary, reachLeftOut } = require("../static/spawnpreview.js");
 const { pfvReadView } = require("../static/profileview.js");
 
@@ -141,7 +141,7 @@ test("B4: a loaded bearer entry is one line in the MCP row, after Library; Websi
   const mcpRow = row(rows, "mcp");
   assert.strictEqual(mcpRow.k, "MCP");
   assert.deepStrictEqual(mcpRow.mcp.lines.map((l) => l.text), ["tracker — " + HOST + " through CuliBox"]);
-  assert.deepStrictEqual(mcpRow.mcp.lines.map((l) => [l.host, l.code, l.allow]), [[HOST, "via", false]], "the host is set apart (accMCPLines' mono span); no Allow");
+  assert.deepStrictEqual(mcpRow.mcp.lines.map((l) => [l.host, l.loaded, l.allow]), [[HOST, true, false]], "a loaded line, flagged by reachVia alone; the host is set apart (accMCPLines' mono span); no Allow");
   assert.strictEqual(mcpRow.project, "infra-prod");
   assert.strictEqual(row(rows, "websites").v, "built-in list + grafana.example.com", "the box does not reach that host: Websites does not change");
   const sum = text(reachSummary(input()));
@@ -225,11 +225,63 @@ test("accMCPLines draws a 'through CuliBox' line with the host in its mono span,
     accKey: (n) => n,
   });
   vm.runInContext(fnSrc("accesstab.js", "accMCPLines"), ctx);
-  const m = mcpLeftOutLines([{ name: "tracker", kind: "mcp", code: "via", host: HOST, port: 443 }], null, "");
+  const m = { lines: [accLoadedLine("tracker", HOST)], note: "" };
   const box = ctx.accMCPLines(m, "infra-prod", { asked: null, set() {} });
   const line = box.children[0];
   assert.strictEqual(line.textContent, "tracker — " + HOST + " through CuliBox");
   const hosts = line.children.filter((c) => c instanceof Node && c.className.split(/\s+/).includes("mcp-host"));
   assert.deepStrictEqual(hosts.map((h) => h.textContent), [HOST]);
   assert.strictEqual(line.querySelectorAll("button").length, 0, "no Allow");
+});
+
+// ---- the host as the server reads it (hostmatch.Normalize): lower case, one trailing dot dropped -------------------------------
+
+test("libEntryHost: the entry's host as the server normalises it, from source.host or from the address", () => {
+  assert.strictEqual(libEntryHost(bearer("a", "KB.Example.COM.", "t")), "kb.example.com");
+  assert.strictEqual(libEntryHost({ source: { type: "url", url: "https://KB.example.com./mcp" } }), "kb.example.com", "from the address when source.host is absent");
+  assert.strictEqual(libEntryHost(bearer("a", "kb.example.com", "t")), "kb.example.com");
+  assert.strictEqual(libEntryHost(bearer("a", "kb.example.com..", "t")), "kb.example.com.", "one dot only, as the server does");
+  assert.strictEqual(libEntryHost({ source: { type: "url", url: "not an address" } }), "");
+  assert.strictEqual(libEntryHost(null), "");
+});
+
+test("a trailing dot or capitals in the stored address do not make the token look wrong, and the item shows the normalised host", () => {
+  for (const host of ["kb.example.com.", "KB.Example.com", "KB.EXAMPLE.COM."]) {
+    const e = bearer("kb", host, "kb-key");
+    const meta = [TOK("kb-key", "kb.example.com")];
+    assert.deepStrictEqual(libProblems(e, DRAFT, meta), [], host);
+    assert.deepStrictEqual(libBearerHosts([{ kind: "mcp", name: "kb" }], [e], meta), ["kb.example.com"], host);
+    const bad = libProblems(e, DRAFT, []);
+    assert.strictEqual(bad[0].host, "kb.example.com", "the words show the normalised host: " + host);
+    assert.strictEqual(bad[0].text, "Add a token for kb.example.com in Credentials");
+  }
+  // The token side is read the same way.
+  assert.deepStrictEqual(libProblems(bearer("kb", "kb.example.com", "k"), DRAFT, [TOK("k", "KB.Example.com.")]), []);
+  // Two spellings of one host are one item.
+  assert.deepStrictEqual(libBearerHosts([{ kind: "mcp", name: "a" }, { kind: "mcp", name: "b" }], [bearer("a", "kb.example.com.", "k"), bearer("b", "KB.example.com", "k")], [TOK("k", "kb.example.com")]), ["kb.example.com"]);
+});
+
+test("an entry with no host at all never says 'Add a token for  in Credentials': no problem text, no item", () => {
+  const nohost = { name: "x", kind: "mcp", origin: "added", auth: "bearer", token: "k", source: { type: "url", url: "nonsense" }, version: {}, scripts: 0, extra: [], on_in: [] };
+  assert.deepStrictEqual(libProblems(nohost, DRAFT, [TOK("k", "kb.example.com")]), []);
+  assert.deepStrictEqual(libProblems(nohost, DRAFT, []), []);
+  assert.deepStrictEqual(libBearerHosts([{ kind: "mcp", name: "x" }], [nohost], [TOK("k", "kb.example.com")]), []);
+});
+
+// ---- a left_out item the server sends is never drawn as loaded ----------------------------------------------------------------
+
+test("a left_out item with code 'via' is an ordinary left-out line: not flagged loaded, no mono host, counted as left out", () => {
+  const m = mcpLeftOutLines([{ name: "tracker", kind: "mcp", code: "via", host: HOST, port: 443 }], null, "");
+  assert.strictEqual(m.lines[0].text, "tracker — not available in this box");
+  assert.notStrictEqual(m.lines[0].loaded, true);
+  const library = { mcp: ["grafana"], skills: [], left_out: [{ name: "tracker", kind: "mcp", code: "via", host: HOST, port: 443 }] };
+  const x = input({ library });
+  x.mcpRows = reachLeftOut(null, library);
+  assert.ok(text(reachSummary(x)).endsWith("1 MCP server left out"));
+  assert.deepStrictEqual(row(reachRows(x), "mcp").mcp.lines.map((l) => l.loaded === true), [false]);
+  const ctx = vm.createContext({ console, Object, Array, String, document: { createTextNode: (t) => new Text(t) },
+    accEl: (tag, cls, t) => { const n = new Node(tag, {}); n.className = cls || ""; if (t !== undefined) n.textContent = t; return n; }, accKey: (n) => n });
+  vm.runInContext(fnSrc("accesstab.js", "accMCPLines"), ctx);
+  const line = ctx.accMCPLines(m, "p", { asked: null, set() {} }).children[0];
+  assert.strictEqual(line.children.filter((c) => c instanceof Node && c.className.includes("mcp-host")).length, 0);
 });
