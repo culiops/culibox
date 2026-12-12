@@ -583,6 +583,17 @@ func (l *boxLayer) egressExec(name string) egress.ExecInput {
 	}
 }
 
+// boxEgress is the box.Egress serve hands the box manager: the fresh check of a
+// new box (egressVerify) and the check of a box found already running
+// (egressRecheck). Recheck is never left out: without it the manager falls back
+// to Verify, which runs inside the box, next to whatever the agent left running
+// there (#441); a test pins that this Recheck never execs into the box.
+func (l *boxLayer) boxEgress(svc *egress.Service) box.Egress {
+	eg := box.Egress{Network: svc.Network(), Verify: l.egressVerify(svc)}
+	eg.Recheck = l.egressRecheck(svc, eg.AddHosts)
+	return eg
+}
+
 // egressVerify is box.Egress.Verify: it proves a box this process has just
 // created is contained by the egress network and allowlist, by running the probe
 // inside the real container against the live proxy. A box found already running

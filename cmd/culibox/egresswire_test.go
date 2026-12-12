@@ -1124,3 +1124,40 @@ func TestEgressRecheckFailsClosed(t *testing.T) {
 		t.Fatalf("an inconclusive loopback check must refuse: %v", err)
 	}
 }
+
+// #441: what serve hands the box manager carries the re-check, and that re-check
+// never execs into the box. Without it the manager falls back to Verify, which
+// runs inside the box, and nothing else would fail.
+func TestBoxEgressWiresARecheckThatNeverExecsIntoTheBox(t *testing.T) {
+	l, svc, dir := recheckBox(t, "darwin")
+	net := svc.Svc.Network()
+	if err := os.WriteFile(filepath.Join(dir, "inspect"), []byte(inspectJSON(`{"`+net+`":{"IPAddress":"172.29.72.5"}}`, `"`+net+`"`, "[]", "null", "[]")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "exec"), []byte("DNS fail EAI_AGAIN\nBLOCKED a ETIMEDOUT\nBLOCKED b ETIMEDOUT\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.egressProbe = func(ctx context.Context, _ *egress.Proxy, _ string, _ egress.ProbeTarget, exec egress.ExecInput) error {
+		_, err := exec(ctx, "PROBE-SCRIPT", "user:pass\n")
+		return err
+	}
+	eg := l.boxEgress(svc.Svc)
+	if eg.Network != net || eg.Verify == nil || eg.Recheck == nil {
+		t.Fatalf("egress = network %q, verify set %v, recheck set %v", eg.Network, eg.Verify != nil, eg.Recheck != nil)
+	}
+	if err := eg.Recheck(context.Background(), "agent-box-x"); err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	for _, c := range dockerCalls(t, dir) {
+		switch {
+		case strings.HasPrefix(c, "exec "):
+			t.Errorf("the re-check exec'd into the box: %q", c)
+		case strings.HasPrefix(c, "run "):
+			runs++
+		}
+	}
+	if runs == 0 {
+		t.Error("the re-check ran no throwaway container")
+	}
+}

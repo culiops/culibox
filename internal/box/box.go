@@ -1652,6 +1652,9 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		// running by a failed removal. Never trust it unchecked, and never by a
 		// check that shares its namespaces (recheck, #441).
 		if err := recheck(ctx, name); err != nil {
+			// The refusal below may not show the cause (an idle box is just
+			// recreated), so the log keeps it. The error carries no credential.
+			log.Printf("box: %s: the check of the running box failed: %v", name, err)
 			if !fenced {
 				return m.refuseUnverified(ctx, name, err)
 			}
