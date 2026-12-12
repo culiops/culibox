@@ -380,6 +380,80 @@ func TestLibraryListWithoutUpdateService(t *testing.T) {
 	}
 }
 
+// 1c-G: "What is new" holds a stranger's script paths and header values, as
+// the files of the ready version do, so it takes the same gate (R39): this
+// page's cookie on the same origin, never an API token. The refusal is the
+// files route's, and it comes before the service is asked, so a token learns
+// neither the items nor whether an update is on offer (no_update).
+func TestLibraryUpdateViewIsBrowserOnly(t *testing.T) {
+	g, u := newUpdRig(t)
+	e := gitSkill("x", 'b', "v1.0.0")
+	e.Update = &library.Update{Candidate: commitN('c'), CandidateTag: "v1.1.0",
+		Ready: &library.Version{Commit: commitN('c'), Tag: "v1.1.0"}, Review: true}
+	u.view = e
+	u.viewChange = library.Changes{Text: true, Items: []library.Change{{Kind: library.ChangeNewScript, Path: "scripts/run.sh"}}}
+	const p = "/api/library/entries/skill/x/update"
+	filesPath := "/api/library/entries/skill/x/file?path=SKILL.md&version=" + commitN('c')
+	u.file = []byte("version text")
+	g.lib.entries = []library.Entry{e}
+	// The files route's refusal for the same request, to compare with.
+	refusal := func(rq func(path string) *http.Request) string {
+		w := do(g.s.handleLibrarySub, rq(filesPath))
+		if _, msg := libErr(t, w); w.Code != 403 || msg != libBrowserOnlyMsg {
+			t.Fatalf("files route refusal: %d %s", w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	crossSite := func(path string) *http.Request {
+		r := storeReq("GET", path, "", "", credCookie)
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		return r
+	}
+	reqs := map[string]func(path string) *http.Request{
+		"bearer":         func(path string) *http.Request { return storeReq("GET", path, "", "", credBearer) },
+		"bearer, origin": func(path string) *http.Request { return storeReq("GET", path, "", "http://"+host, credBearer) },
+		"no credential":  func(path string) *http.Request { return storeReq("GET", path, "", "", credNone) },
+		"cross-site":     crossSite,
+		"foreign origin": func(path string) *http.Request { return storeReq("GET", path, "", "https://evil.example", credCookie) },
+	}
+	// An update on offer and none on offer answer a token the same.
+	for _, none := range []bool{false, true} {
+		if none {
+			u.viewErr = library.ErrNoUpdate
+		}
+		before := len(u.called())
+		for name, rq := range reqs {
+			w := do(g.s.handleLibrarySub, rq(p))
+			if w.Code != 403 || w.Body.String() != refusal(rq) {
+				t.Errorf("no update=%v, %s: %d %s", none, name, w.Code, w.Body)
+			}
+			if strings.Contains(w.Body.String(), "scripts/run.sh") || strings.Contains(w.Body.String(), "no_update") {
+				t.Errorf("no update=%v, %s: the refusal says too much: %s", none, name, w.Body)
+			}
+		}
+		if len(u.called()) != before {
+			t.Errorf("no update=%v: a refused read reached the service: %v", none, u.called()[before:])
+		}
+	}
+	u.viewErr = nil
+	// The page's cookie on the same origin, with and without an Origin header
+	// (a same-origin GET carries none).
+	for name, r := range map[string]*http.Request{
+		"cookie, origin": storeReq("GET", p, "", "http://"+host, credCookie),
+		"cookie":         storeReq("GET", p, "", "", credCookie),
+	} {
+		w := do(g.s.handleLibrarySub, r)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "scripts/run.sh") {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	// With the cookie, no update on offer is still the coded 409.
+	u.viewErr = library.ErrNoUpdate
+	if code, _ := libErr(t, g.call("GET", p, "")); code != "no_update" {
+		t.Errorf("cookie, no update: %q", code)
+	}
+}
+
 func TestLibraryUpdateViewItems(t *testing.T) {
 	g, u := newUpdRig(t)
 	g.project(t, "infra-prod", config.LibraryPick{Kind: "skill", Name: "x"})
@@ -415,8 +489,9 @@ func TestLibraryUpdateViewItems(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("view =\n%v\nwant\n%v", got, want)
 	}
-	// Any authenticated caller may read it; the reads change nothing.
-	if w := do(g.s.handleLibrarySub, storeReq("GET", "/api/library/entries/skill/x/update", "", "", credBearer)); w.Code != 200 {
+	// Only this page's cookie on the same origin may read it (1c-G, R39): an
+	// API token is refused, see TestLibraryUpdateViewIsBrowserOnly.
+	if w := do(g.s.handleLibrarySub, storeReq("GET", "/api/library/entries/skill/x/update", "", "", credBearer)); w.Code != 403 {
 		t.Errorf("bearer GET: %d", w.Code)
 	}
 	// The row promised text only (stored Review false) but the comparison
