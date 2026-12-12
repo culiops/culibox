@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/box"
 )
@@ -259,5 +260,66 @@ func TestProbeLoopbackRealBlocksPassAndReachedKeepsPriority(t *testing.T) {
 		if err := fn(context.Background(), exec); err == nil || !strings.Contains(err.Error(), "can reach") {
 			t.Errorf("%s: REACHED must keep priority: %v", probe, err)
 		}
+	}
+}
+
+// #441: the check of a box that is already running runs in a fresh container on
+// the box's network, as the probe user, from the read-only root, with the same
+// lockdown flags as the doctor's throwaway plus a memory and process cap.
+func TestThrowawayRunArgv(t *testing.T) {
+	got := ThrowawayArgv("img:tag", ThrowawayOpts{Name: "ab-box-1-recheck-0a1b2c3d", Network: "egress-X",
+		AddHosts: []string{"h:10.0.0.1"}, User: "65534:65534", Stdin: true}, "SCRIPT")
+	want := []string{"run", "--rm", "-i", "--name", "ab-box-1-recheck-0a1b2c3d", "--network", "egress-X", "--add-host", "h:10.0.0.1",
+		"--cap-drop=ALL", "--security-opt", "no-new-privileges", "--read-only", "--pull=never",
+		"--memory", "256m", "--memory-swap", "256m", "--pids-limit", "64",
+		"--user", "65534:65534", "-w", "/", "--entrypoint", box.InBoxNode, "img:tag", "-e", "SCRIPT"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("argv = %q\nwant   %q", got, want)
+	}
+	// Without options it is exactly what the doctor's throwaway runs.
+	plain := ThrowawayArgv("img:tag", ThrowawayOpts{}, "S")
+	wantPlain := []string{"run", "--rm", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--read-only", "--pull=never",
+		"--entrypoint", box.InBoxNode, "img:tag", "-e", "S"}
+	if strings.Join(plain, "|") != strings.Join(wantPlain, "|") {
+		t.Fatalf("plain argv = %q\nwant       %q", plain, wantPlain)
+	}
+}
+
+func TestThrowawayRunPassesStdinAndOutput(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "stdin")
+	bin := filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat > "+in+"\necho WARNING swap >&2\necho out\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := ThrowawayRun(box.CLIClient{Bin: bin}, "img", ThrowawayOpts{Name: "n", Network: "x", User: "1:1", Stdin: true})
+	out, err := run(context.Background(), "S", "secret-line\n")
+	if err != nil || out != "out" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	if b, _ := os.ReadFile(in); string(b) != "secret-line\n" {
+		t.Fatalf("stdin = %q", b)
+	}
+}
+
+// A run cut short by its context may leave the container; it is removed by name
+// (best effort, on a fresh context).
+func TestThrowawayRunRemovesTheContainerAfterACancelledRun(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	bin := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\ncase \"$1\" in run) exec sleep 5 ;; esac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	run := ThrowawayRun(box.CLIClient{Bin: bin}, "img", ThrowawayOpts{Name: "ab-box-1-recheck-0a1b2c3d", Network: "x", User: "1:1"})
+	if _, err := run(ctx, "S", ""); err == nil {
+		t.Fatal("a cancelled run must fail")
+	}
+	b, _ := os.ReadFile(log)
+	if !strings.Contains(string(b), "rm -f ab-box-1-recheck-0a1b2c3d") {
+		t.Fatalf("no best-effort removal after the cancelled run:\n%s", b)
 	}
 }

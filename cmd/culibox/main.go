@@ -877,7 +877,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		default:
 			egressSvc = svc
 			mgr.SetEgress(svc.Svc)
-			boxes.SetEgress(box.Egress{Network: svc.Svc.Network(), Verify: layer.egressVerify(svc.Svc)})
+			eg := box.Egress{Network: svc.Svc.Network(), Verify: layer.egressVerify(svc.Svc)}
+			// A box found already running is checked beside it, not in it (#441).
+			eg.Recheck = layer.egressRecheck(svc.Svc, eg.AddHosts)
+			boxes.SetEgress(eg)
 			log.Printf("egress control: network %s, port %d", svc.Svc.Network(), cfg.EgressPortOrDefault())
 		}
 	}

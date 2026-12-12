@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -327,6 +330,9 @@ func (l *boxLayer) options(cfg config.Config) box.Options {
 		// darwin: its prepare starts the VM, adopts the legacy default, then
 		// checks the image; the Linux hook (prepareLinux) is not set here.
 		o.Prepare = l.prepare
+		// EgressAll (above) fences every box, so the manager checks them with
+		// Egress.Verify and Egress.Recheck instead; this hook is not reached for a
+		// box today, which is why Options.Recheck has no implementation here (#441).
 		o.Verify = l.verify
 		// #72: the context-path identity, read in the VM (Linux records it on the
 		// host and needs no hook).
@@ -557,9 +563,9 @@ func (l *boxLayer) vmIDs(ctx context.Context, paths []string) ([]box.FileID, err
 // is named by absolute path (box.InBoxNode), never through the box PATH: the
 // loopback check's answer is trusted, and an agent can plant a `node` in its
 // writable ~/go/bin (#430). It runs as box.ProbeUser from the read-only root
-// (-u, -w /), not as the box's own user from a folder the agent writes: the
-// agent's processes may still run in a box that is being checked again, and
-// those of the same user could signal the check or write into its output (#441).
+// (-u, -w /), not as the box's own user from a folder the agent writes (#441).
+// Only for a box this process has just created: a box found running is checked
+// by egressRecheck, which never execs into it.
 func (l *boxLayer) execNode(name string) boxvm.ExecFunc {
 	return func(ctx context.Context, script string) (string, error) {
 		return l.cli.Run(ctx, []string{"exec", "-u", box.ProbeUser(), "-w", "/", name, box.InBoxNode, "-e", script})
@@ -569,19 +575,32 @@ func (l *boxLayer) execNode(name string) boxvm.ExecFunc {
 // egressExec runs the egress probe's script in the named box. The credential
 // goes to `node -e` on stdin only (docker exec -i), never in argv or env. Node is
 // named by absolute path for the same reason as in execNode (#430), and it runs
-// as box.ProbeUser from / for the same reason too (#441): a process of the box's
-// own user could read the credential through /proc/<pid>/fd/0 or write the lines
-// the host trusts through /proc/<pid>/fd/1.
+// as box.ProbeUser from / for the same reason too (#441). For a box this process
+// has just created only (see execNode).
 func (l *boxLayer) egressExec(name string) egress.ExecInput {
 	return func(ctx context.Context, script, stdin string) (string, error) {
 		return l.cli.RunInput(ctx, []string{"exec", "-i", "-u", box.ProbeUser(), "-w", "/", name, box.InBoxNode, "-e", script}, stdin)
 	}
 }
 
-// egressVerify is box.Egress.Verify: it proves a fenced box is contained by the
-// egress network and allowlist, by running the probe inside the real container
-// against the live proxy. It runs instead of verify for every fenced box (every box on macOS). Fail
-// closed: a proxy that cannot start or a probe that cannot run is a refusal.
+// egressVerify is box.Egress.Verify: it proves a box this process has just
+// created is contained by the egress network and allowlist, by running the probe
+// inside the real container against the live proxy. A box found already running
+// is checked by egressRecheck instead (#441). Fail closed: a proxy that cannot
+// start or a probe that cannot run is a refusal.
+func (l *boxLayer) egressVerify(svc *egress.Service) func(ctx context.Context, name string) error {
+	return func(ctx context.Context, name string) error {
+		ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+		defer cancel()
+		return l.egressCheck(ctx, svc, name, l.egressExec(name), l.execNode(name))
+	}
+}
+
+// egressCheck is the pass/fail logic both checks share. probeName is the
+// principal the proxy's credential is minted for, so its source check is bound
+// to that container's address; exec runs the egress probe's script (credential on
+// stdin) and execNode the darwin loopback script, each in whatever container the
+// caller chose.
 //
 // darwin adds the loopback check after the egress probe. The network is
 // --internal there too, but its gateway is the relay's address inside the VM, so
@@ -590,33 +609,134 @@ func (l *boxLayer) egressExec(name string) egress.ExecInput {
 // through the gateway. It runs second because the probe's
 // ALLOW 200 is its positive control (a fenced box's DNS is closed, so the plain
 // check's DNS control cannot be used); a probe that fails never reaches it.
-func (l *boxLayer) egressVerify(svc *egress.Service) func(ctx context.Context, name string) error {
+func (l *boxLayer) egressCheck(ctx context.Context, svc *egress.Service, probeName string, exec egress.ExecInput, execNode boxvm.ExecFunc) error {
+	ep, err := svc.Ready(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
+	}
+	probe := l.egressProbe
+	if probe == nil {
+		probe = egress.Probe
+	}
+	err = probe(ctx, svc.Proxy(), probeName, egress.ProbeTarget{ProxyHost: ep.ProxyHost, Port: ep.Port}, exec)
+	if err == nil && l.goos == "darwin" {
+		err = boxvm.ProbeLoopbackBound(ctx, execNode)
+	}
+	if err != nil {
+		return l.refusal(err)
+	}
+	return nil
+}
+
+// refusal is a failed check as the box manager gets it: ErrBoxUnavailable, with
+// the darwin hint (and its copy-only command) when the VM's provision config has
+// drifted.
+func (l *boxLayer) refusal(err error) error {
+	hint := l.recreateHint()
+	refusal := fmt.Errorf("%w: %v%s", box.ErrBoxUnavailable, err, hint)
+	if hint != "" {
+		// A destructive fix CuliBox never runs for the user (#389).
+		return box.WithNextCommand(refusal, "culibox box setup -recreate")
+	}
+	return refusal
+}
+
+// egressRecheck is box.Egress.Recheck: the check of a box that is found already
+// running and was not checked by this process (after a CuliBox restart, or a
+// failed removal). The agent's own processes may be alive in it, and they share
+// the box's network namespace, memory and user, so nothing that runs in the box,
+// or beside it in that namespace, can be trusted (#441): the agent could use up
+// the UDP ephemeral ports so the probe's lookup fails with EAI_AGAIN, which is
+// what a blocked DNS answers, and a box whose DNS resolves would pass.
+//
+// So two things change from the fresh check. The host first reads the box's own
+// network settings (checkBoxNetwork): the egress network only, no DNS of its
+// own. Then the probe, and on darwin the loopback check, each run in a fresh
+// container of the box image on that same network (a throwaway, named after the
+// box), whose namespaces the agent does not share. The container sees the same
+// network policy the box does, and the proxy's source check binds the probe's
+// credential to that container's address. A flood of the shared network that
+// makes the probe time out is not removed by this: a timeout still reads as a
+// block. addHosts are the --add-host entries a box is created with.
+func (l *boxLayer) egressRecheck(svc *egress.Service, addHosts []string) func(ctx context.Context, name string) error {
 	return func(ctx context.Context, name string) error {
 		ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 		defer cancel()
-		ep, err := svc.Ready(ctx)
-		if err != nil {
-			return fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
+		network := svc.Network()
+		if err := l.checkBoxNetwork(ctx, name, network); err != nil {
+			return l.refusal(err)
 		}
-		probe := l.egressProbe
-		if probe == nil {
-			probe = egress.Probe
-		}
-		err = probe(ctx, svc.Proxy(), name, egress.ProbeTarget{ProxyHost: ep.ProxyHost, Port: ep.Port}, l.egressExec(name))
-		if err == nil && l.goos == "darwin" {
-			err = boxvm.ProbeLoopbackBound(ctx, l.execNode(name))
-		}
-		if err != nil {
-			hint := l.recreateHint()
-			refusal := fmt.Errorf("%w: %v%s", box.ErrBoxUnavailable, err, hint)
-			if hint != "" {
-				// A destructive fix CuliBox never runs for the user (#389).
-				return box.WithNextCommand(refusal, "culibox box setup -recreate")
+		opts := func(stdin bool) (boxvm.ThrowawayOpts, error) {
+			tn, err := recheckName(name)
+			if err != nil {
+				return boxvm.ThrowawayOpts{}, err
 			}
-			return refusal
+			return boxvm.ThrowawayOpts{Name: tn, Network: network, AddHosts: addHosts, User: box.ProbeUser(), Stdin: stdin}, nil
 		}
-		return nil
+		po, err := opts(true)
+		if err != nil {
+			return l.refusal(err)
+		}
+		exec := boxvm.ThrowawayRun(l.cli, l.image, po)
+		node := func(ctx context.Context, script string) (string, error) {
+			no, err := opts(false) // a fresh container for the loopback check
+			if err != nil {
+				return "", err
+			}
+			return boxvm.ThrowawayRun(l.cli, l.image, no)(ctx, script, "")
+		}
+		return l.egressCheck(ctx, svc, po.Name, exec, node)
 	}
+}
+
+// recheckName is the name of one throwaway check container: the box's name, then
+// "-recheck-" and 8 random hex digits. It is a valid docker name and passes
+// egress.BoxAddr's rules (the proxy looks it up by name on the egress network).
+// No CuliBox pass lists containers by name: they select by label (the box
+// instance label), which a throwaway never has, and the one that matches a name
+// prefix (the git runner's sweep) wants "agent-box-git-" plus a label.
+func recheckName(box string) (string, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("could not name the check container: %w", err)
+	}
+	return box + "-recheck-" + hex.EncodeToString(b[:]), nil
+}
+
+// boxNetworkFormat prints the settings checkBoxNetwork reads, as one JSON object.
+const boxNetworkFormat = `{"nets":{{json .NetworkSettings.Networks}},"mode":{{json .HostConfig.NetworkMode}},` +
+	`"dns":{{json .HostConfig.Dns}},"search":{{json .HostConfig.DnsSearch}},"opts":{{json .HostConfig.DnsOptions}}}`
+
+// checkBoxNetwork refuses a running box that is not on the egress network and
+// nothing else, or that has DNS settings of its own. A box CuliBox creates has
+// exactly that, so anything else was not made by it, or was changed since (a
+// second network, `docker network connect`, a resolver of its own). It is read
+// from the host through docker, never from inside the box.
+func (l *boxLayer) checkBoxNetwork(ctx context.Context, name, network string) error {
+	out, err := l.cli.Stdout(ctx, []string{"inspect", "--type", "container", "--format", boxNetworkFormat, name})
+	if err != nil {
+		return fmt.Errorf("could not read the network settings of box %s: %v", name, err)
+	}
+	var st struct {
+		Nets   map[string]json.RawMessage `json:"nets"`
+		Mode   string                     `json:"mode"`
+		DNS    []string                   `json:"dns"`
+		Search []string                   `json:"search"`
+		Opts   []string                   `json:"opts"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &st); err != nil {
+		return fmt.Errorf("could not read the network settings of box %s: unreadable inspect output", name)
+	}
+	if _, ok := st.Nets[network]; !ok || len(st.Nets) != 1 {
+		return fmt.Errorf("box %s is not on the egress network %s alone (it has %d networks)", name, network, len(st.Nets))
+	}
+	if st.Mode != network {
+		return fmt.Errorf("box %s has network mode %q, not the egress network %s", name, st.Mode, network)
+	}
+	if len(st.DNS) > 0 || len(st.Search) > 0 || len(st.Opts) > 0 {
+		return fmt.Errorf("box %s has DNS settings of its own", name)
+	}
+	return nil
 }
 
 // recreateHint is appended to a darwin refusal of a boxed spawn when the VM's

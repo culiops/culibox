@@ -328,6 +328,10 @@ type Options struct {
 
 	Prepare func(ctx context.Context) error             // before any docker call of a boxed spawn
 	Verify  func(ctx context.Context, box string) error // right after a NEW container starts
+	// Recheck replaces Verify for a box that is found already running and was
+	// not checked by this process (adopted after a restart, or left by a failed
+	// removal). Optional: nil falls back to Verify. See Egress.Recheck.
+	Recheck func(ctx context.Context, box string) error
 	// OnStop is told that this process stopped a box, after the stop succeeded,
 	// with the box's workspace (symlinks resolved; "" when it could not be
 	// read). It runs in its own goroutine and outside opMu, so it may take as
@@ -413,9 +417,20 @@ type Options struct {
 // Verify, such a box is refused: it must never start on
 // an open network, or be used unverified.
 type Egress struct {
-	Network  string
-	Verify   func(ctx context.Context, box string) error // runs INSTEAD of Options.Verify for these boxes
-	AddHosts []string                                    // --add-host values, e.g. "name:10.0.0.1" (darwin no longer uses it)
+	Network string
+	Verify  func(ctx context.Context, box string) error // runs INSTEAD of Options.Verify for these boxes
+	// Recheck is Verify for a box that is found running and not yet checked by
+	// this process; Verify itself is for a box this process just created. Nil
+	// falls back to Verify. Why two: a running box may still hold the agent's own
+	// processes, and they share the box's network namespace, memory and user. A
+	// check that runs inside it (or beside it in that namespace) can be starved
+	// or answered by them: the agent can bind every UDP ephemeral port so the
+	// probe's lookup fails with EAI_AGAIN, which is exactly the answer a blocked
+	// DNS gives, and a box whose DNS resolves would pass (#441). So a recheck must
+	// not trust anything that shares those namespaces: the host reads the box's
+	// network settings, and the probe runs in a fresh container on the same network.
+	Recheck  func(ctx context.Context, box string) error
+	AddHosts []string // --add-host values, e.g. "name:10.0.0.1" (darwin no longer uses it)
 }
 
 // Manager tracks one box per workspace and keeps their lifecycle honest.
@@ -1520,7 +1535,7 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 	// describe opposite network policies. A fenced box that has no egress
 	// control to be checked by never starts.
 	fenced := bound || m.opts.EgressAll
-	verify := m.opts.Verify
+	verify, recheck := m.opts.Verify, m.opts.Recheck
 	if fenced {
 		e := m.egressConfig()
 		if e.Network == "" || e.Verify == nil {
@@ -1530,7 +1545,10 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 			}
 			return WithNext(fmt.Errorf("%w: egress control is not running, so this box cannot start", ErrBoxUnavailable), NextRestartServe)
 		}
-		verify = e.Verify
+		verify, recheck = e.Verify, e.Recheck
+	}
+	if recheck == nil {
+		recheck = verify
 	}
 
 	// Under opMu with the docker run below, so two spawns in this process
@@ -1629,10 +1647,11 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 			}
 		}
 	}
-	if st == StateRunning && verify != nil && !m.isVerified(name) {
+	if st == StateRunning && recheck != nil && !m.isVerified(name) {
 		// Found, not created, by this process: adopted after a restart, or left
-		// running by a failed removal. Never trust it unchecked.
-		if err := verify(ctx, name); err != nil {
+		// running by a failed removal. Never trust it unchecked, and never by a
+		// check that shares its namespaces (recheck, #441).
+		if err := recheck(ctx, name); err != nil {
 			if !fenced {
 				return m.refuseUnverified(ctx, name, err)
 			}
