@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	boxpkg "github.com/culiops/culibox/internal/box"
 )
 
 // probeTimeout bounds one whole probe: node start-up plus the 4 s the script
@@ -107,6 +109,18 @@ func Probe(ctx context.Context, p *Proxy, box string, t ProbeTarget, exec ExecIn
 	}
 	if deny == "200" {
 		return fmt.Errorf("%sthe proxy opened a tunnel to %s, which is not allowlisted", failPrefix, t.DenyHost)
+	}
+	// "Could not try" is not "blocked" (#441). The agent shares the box's network
+	// and memory limit, so it could use up ports, buffers, memory or descriptors
+	// until the probe's own attempt fails before it dials, and that error would
+	// read as BLOCKED. Only a real block counts; a leg that never made its attempt
+	// fails the probe. Below the containment lines above: a box that got out
+	// outranks one that could not be tested.
+	if code, ok := strings.CutPrefix(direct, "DIRECT BLOCKED "); ok && boxpkg.ProbeNoAttempt(code) {
+		return fmt.Errorf("%sthe probe could not try a direct connection (%s): the box may be out of ports or memory; spawn again", failPrefix, code)
+	}
+	if code, ok := strings.CutPrefix(dns, "DNS BLOCKED "); ok && boxpkg.ProbeNoAttempt(code) {
+		return fmt.Errorf("%sthe probe could not try a name lookup (%s): the box may be out of ports or memory; spawn again", failPrefix, code)
 	}
 	switch {
 	case allow == "200":

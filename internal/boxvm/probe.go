@@ -115,11 +115,20 @@ func probeLoopback(ctx context.Context, exec ExecFunc, script func(port int) str
 	}
 	var dnsOK bool
 	var blocked, reached int
+	var untriedHost, untriedCode string // the first dial that never happened
 	for _, line := range strings.Split(out, "\n") {
 		switch {
 		case strings.HasPrefix(line, "DNS ok"):
 			dnsOK = true
 		case strings.HasPrefix(line, "BLOCKED "):
+			// "BLOCKED <host> <code>". A code that means the dial never happened
+			// (out of ports, memory or descriptors) is not a block (#441).
+			if f := strings.Fields(line); len(f) == 3 && box.ProbeNoAttempt(f[2]) {
+				if untriedHost == "" {
+					untriedHost, untriedCode = f[1], f[2]
+				}
+				continue
+			}
 			blocked++
 		case strings.HasPrefix(line, "REACHED "):
 			reached++
@@ -128,6 +137,8 @@ func probeLoopback(ctx context.Context, exec ExecFunc, script func(port int) str
 	switch {
 	case reached > 0:
 		return errors.New("containment check failed: the box can reach the Mac's loopback services; run `culibox doctor`")
+	case untriedHost != "":
+		return fmt.Errorf("containment check inconclusive: the probe could not try %s (%s), so the box may be out of ports or memory; run `culibox doctor`", untriedHost, untriedCode)
 	case needDNS && !dnsOK:
 		return errors.New("containment check inconclusive: the box has no working DNS, so a blocked loopback proves nothing; run `culibox doctor`")
 	case blocked == 0:

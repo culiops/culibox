@@ -211,3 +211,53 @@ func TestProbeLoopbackBoundDialsTheListenerPortOnBoth(t *testing.T) {
 		t.Errorf("exactly one port must be in play:\n%s", script)
 	}
 }
+
+// #441: a dial that never happened (out of ports, memory or descriptors, which
+// the agent can cause in a box it shares a network and memory limit with) is not
+// a block. It must not be counted as BLOCKED, alone or beside a real BLOCKED.
+func TestProbeLoopbackNoAttemptIsNotBlocked(t *testing.T) {
+	for _, code := range box.ProbeNoAttemptCodes() {
+		for name, out := range map[string]string{
+			"alone":               "DNS ok\nBLOCKED host.lima.internal " + code + "\n",
+			"beside a real block": "DNS ok\nBLOCKED host.lima.internal ETIMEDOUT\nBLOCKED 192.168.5.2 " + code + "\n",
+		} {
+			exec := func(context.Context, string) (string, error) { return out, nil }
+			for probe, fn := range map[string]func(context.Context, ExecFunc) error{
+				"ProbeLoopback": ProbeLoopback, "ProbeLoopbackBound": ProbeLoopbackBound,
+			} {
+				err := fn(context.Background(), exec)
+				if err == nil {
+					t.Errorf("%s %s %s: passed", probe, name, code)
+					continue
+				}
+				if !strings.Contains(err.Error(), "inconclusive") || !strings.Contains(err.Error(), "could not try") ||
+					!strings.Contains(err.Error(), code) || !strings.Contains(err.Error(), "culibox doctor") {
+					t.Errorf("%s %s %s: err = %v", probe, name, code, err)
+				}
+			}
+		}
+	}
+}
+
+// A real block of every kind, with the control, still passes; and REACHED keeps
+// its priority over a no-attempt line.
+func TestProbeLoopbackRealBlocksPassAndReachedKeepsPriority(t *testing.T) {
+	for _, code := range []string{"ETIMEDOUT", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "undefined"} {
+		out := "DNS ok\nBLOCKED host.lima.internal " + code + "\nBLOCKED 192.168.5.2 " + code + "\n"
+		exec := func(context.Context, string) (string, error) { return out, nil }
+		if err := ProbeLoopback(context.Background(), exec); err != nil {
+			t.Errorf("ProbeLoopback %s: %v", code, err)
+		}
+		if err := ProbeLoopbackBound(context.Background(), exec); err != nil {
+			t.Errorf("ProbeLoopbackBound %s: %v", code, err)
+		}
+	}
+	exec := func(context.Context, string) (string, error) {
+		return "DNS ok\nREACHED host.lima.internal\nBLOCKED 192.168.5.2 EMFILE\n", nil
+	}
+	for probe, fn := range map[string]func(context.Context, ExecFunc) error{"ProbeLoopback": ProbeLoopback, "ProbeLoopbackBound": ProbeLoopbackBound} {
+		if err := fn(context.Background(), exec); err == nil || !strings.Contains(err.Error(), "can reach") {
+			t.Errorf("%s: REACHED must keep priority: %v", probe, err)
+		}
+	}
+}
