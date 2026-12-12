@@ -147,7 +147,32 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 // (#430). The node base image installs it here (measured in the box image; a
 // test pins that the Dockerfile leaves it alone). Same class as /usr/bin/stat in
 // checkMountIDs.
+//
+// It is run as ProbeUser, from the read-only root (`exec -u <ProbeUser> -w /`),
+// never as the box's own user and never from a folder the agent can write
+// (#441), so a custom image's node must be runnable by any user.
 const InBoxNode = "/usr/local/bin/node"
+
+// ProbeUser is the user:group the in-box checks run as (#441). The box itself
+// runs as the host user, and a check of a box that is already running (after a
+// CuliBox restart, or a failed removal) can have the agent's own processes alive
+// beside it. A process of the same user can ptrace or signal the probe, read its
+// stdin (the single-use proxy credential) through /proc/<pid>/fd/0 and write
+// into its stdout through /proc/<pid>/fd/1; a process of another user can do none
+// of that, because the agent has no capabilities and can gain none
+// (--cap-drop=ALL, no-new-privileges). So the probe runs as the unprivileged
+// "nobody" user, 65534, or 65533 when the box user is 65534 itself. The root
+// filesystem node runs from is read-only, so the agent cannot swap the program
+// under it either.
+func ProbeUser() string { return probeUserFor(os.Getuid()) }
+
+// probeUserFor is ProbeUser for a given box uid: any id but that one.
+func probeUserFor(boxUID int) string {
+	if boxUID == 65534 {
+		return "65533:65533"
+	}
+	return "65534:65534"
+}
 
 // execArgv builds the argv a session actually runs. Environment is forwarded BY
 // NAME (`-e NAME`), never by value: argv is world-readable through `ps` on the

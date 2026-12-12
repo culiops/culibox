@@ -2,6 +2,8 @@ package box
 
 import (
 	"context"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -88,5 +90,28 @@ func TestBoxStartAndSessionWrapperUseAbsolutePaths(t *testing.T) {
 	i := indexOf(ex, "ab-box-x")
 	if i < 0 || len(ex) < i+4 || ex[i+1] != "/bin/sh" || ex[i+2] != "-c" || ex[i+3] != inContainerWrap {
 		t.Errorf("execArgv = %q, want ... ab-box-x /bin/sh -c <wrapper> ...", ex)
+	}
+}
+
+// #441: the checks run as a user other than the box's own, so the agent's
+// processes cannot ptrace, signal or read the fds of the probe. Whatever uid the
+// box runs as, the probe's must differ.
+func TestProbeUserNeverEqualsTheBoxUser(t *testing.T) {
+	for uid, want := range map[int]string{
+		65534: "65533:65533",
+		65533: "65534:65534",
+		1000:  "65534:65534",
+		0:     "65534:65534",
+	} {
+		got := probeUserFor(uid)
+		if got != want {
+			t.Errorf("probeUserFor(%d) = %q, want %q", uid, got, want)
+		}
+		if strings.HasPrefix(got, strconv.Itoa(uid)+":") {
+			t.Errorf("probeUserFor(%d) = %q is the box's own uid", uid, got)
+		}
+	}
+	if got := ProbeUser(); got != probeUserFor(os.Getuid()) {
+		t.Errorf("ProbeUser() = %q, want it built from the host uid", got)
 	}
 }

@@ -556,19 +556,25 @@ func (l *boxLayer) vmIDs(ctx context.Context, paths []string) ([]box.FileID, err
 // execNode runs `node -e <script>` in the named box and returns its stdout. Node
 // is named by absolute path (box.InBoxNode), never through the box PATH: the
 // loopback check's answer is trusted, and an agent can plant a `node` in its
-// writable ~/go/bin (#430).
+// writable ~/go/bin (#430). It runs as box.ProbeUser from the read-only root
+// (-u, -w /), not as the box's own user from a folder the agent writes: the
+// agent's processes may still run in a box that is being checked again, and
+// those of the same user could signal the check or write into its output (#441).
 func (l *boxLayer) execNode(name string) boxvm.ExecFunc {
 	return func(ctx context.Context, script string) (string, error) {
-		return l.cli.Run(ctx, []string{"exec", name, box.InBoxNode, "-e", script})
+		return l.cli.Run(ctx, []string{"exec", "-u", box.ProbeUser(), "-w", "/", name, box.InBoxNode, "-e", script})
 	}
 }
 
 // egressExec runs the egress probe's script in the named box. The credential
 // goes to `node -e` on stdin only (docker exec -i), never in argv or env. Node is
-// named by absolute path for the same reason as in execNode (#430).
+// named by absolute path for the same reason as in execNode (#430), and it runs
+// as box.ProbeUser from / for the same reason too (#441): a process of the box's
+// own user could read the credential through /proc/<pid>/fd/0 or write the lines
+// the host trusts through /proc/<pid>/fd/1.
 func (l *boxLayer) egressExec(name string) egress.ExecInput {
 	return func(ctx context.Context, script, stdin string) (string, error) {
-		return l.cli.RunInput(ctx, []string{"exec", "-i", name, box.InBoxNode, "-e", script}, stdin)
+		return l.cli.RunInput(ctx, []string{"exec", "-i", "-u", box.ProbeUser(), "-w", "/", name, box.InBoxNode, "-e", script}, stdin)
 	}
 }
 
