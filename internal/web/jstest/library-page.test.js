@@ -1455,10 +1455,10 @@ test("Update… fetches the view (behind the pending line) and opens What is new
     ["t-md lib-warn", "New setting: runs these tools without asking: Bash(terraform plan:*)", "View"],
   ]);
   assert.deepStrictEqual(plain(o.notes), [["Everything else that changed is text."], ["Used by: infra-prod, culipulse. Sessions that are running keep the version they started with."]]);
-  // Cancel sends nothing: no POST, no reload.
+  // Cancel updates nothing and reloads nothing; the only request is the record of the close (#446).
   answer(ask, "cancel");
   await tick();
-  assert.deepStrictEqual(p.calls.map((c) => c[1]), ["GET"], "only the view was fetched");
+  assert.deepStrictEqual(p.calls.map((c) => c.slice(0, 2)), [[BASE + "terraform-review/update", "GET"], [BASE + "terraform-review/declined", "POST"]], "the view, then the declined record");
   // The button is usable again.
   btn.click();
   await asks(p, 2);
@@ -1506,7 +1506,7 @@ test("View inside What is new shows the file of the offered version and comes ba
   answer(last(p), "confirm");
   answer(await asks(p, 5), "cancel");
   await tick();
-  assert.ok(!p.calls.some((c) => c[1] === "POST"), "Cancel after viewing posts nothing");
+  assert.deepStrictEqual(p.calls.filter((c) => c[1] === "POST").map((c) => c[0]), [BASE + "terraform-review/declined"], "Cancel after viewing posts only the declined record");
 });
 
 test("a text-only Update fetches the view, opens the W29 confirmation before any POST, and Cancel sends nothing", async () => {
@@ -1727,4 +1727,94 @@ test("M6: a reply with no to.commit (and no commit on the row) is a refusal: the
   assert.strictEqual(p.err.textContent, "CuliBox could not read the answer to this check. Try again.");
   assert.deepStrictEqual(p.calls.map((c) => c[1]), ["GET", "GET"], "the view, then the list");
   assert.strictEqual(p.box.asks.length, 0);
+});
+
+// ---- #446: closing "What is new" without updating is recorded (one POST .../declined {to}); nothing else sends it ----------------------
+
+const DECLINED = BASE + "terraform-review/declined";
+const callsTo = (p, path, method) => p.calls.filter((c) => c[0] === path && c[1] === method);
+async function openNews(answers) {
+  const p = updPage(UPD_VIEW, Object.assign({ ["GET " + BASE + "terraform-review/update"]: DOC_REVIEW }, answers));
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  skillRow(p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  const ask = await asks(p, 1);
+  assert.strictEqual(ask.opts.title, "What is new in terraform-review");
+  return { p, ask };
+}
+const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
+
+test("#446: Cancel, Esc and the cross on What is new post declined once with {to}, and no update", async () => {
+  // askDialog resolves every one of the three as outcome "cancel" (shell.js: Cancel, x and Esc all close with "cancel").
+  const { p, ask } = await openNews();
+  answer(ask, "cancel");
+  await settle();
+  const posts = p.calls.filter((c) => c[1] === "POST");
+  assert.deepStrictEqual(posts.map((c) => c.slice(0, 2)), [[DECLINED, "POST"]], "one request");
+  assert.deepStrictEqual(posts[0][2], { to: COMMIT_NEW });
+  assert.strictEqual(callsTo(p, BASE + "terraform-review/update", "POST").length, 0, "no update");
+  assert.strictEqual(p.err.textContent, "");
+});
+
+test("#446: confirming What is new posts the update and no declined", async () => {
+  const { p, ask } = await openNews();
+  answer(ask, "confirm");
+  await settle();
+  assert.deepStrictEqual(callsTo(p, BASE + "terraform-review/update", "POST").map((c) => c[2]), [{ to: COMMIT_NEW, review: true }]);
+  assert.strictEqual(callsTo(p, DECLINED, "POST").length, 0);
+});
+
+test("#446: viewing a file inside What is new is not a cancel: nothing is posted until the dialog is closed, then once", async () => {
+  const { p, ask } = await openNews();
+  // The View link closes the dialog to show the file (outcome "cancel", with the file dialog on its way), then it opens again.
+  const holder = p.doc.createElement("div");
+  for (const n of ask.opts.extra) holder.appendChild(n);
+  holder.querySelectorAll("button.link")[0].click();
+  const file = await asks(p, 2);
+  assert.strictEqual(file.opts.info, true);
+  assert.strictEqual(p.calls.filter((c) => c[1] === "POST").length, 0, "the View detour posts nothing");
+  answer(file, "confirm");
+  const again = await asks(p, 3);
+  assert.strictEqual(p.calls.filter((c) => c[1] === "POST").length, 0, "back in What is new: still nothing");
+  answer(again, "cancel");
+  await settle();
+  assert.strictEqual(callsTo(p, DECLINED, "POST").length, 1);
+});
+
+test("#446: the text-only confirmation and Go back send nothing when cancelled (option A)", async () => {
+  const q = updPage(UPD_VIEW, { ["GET " + BASE + "incident-notes/update"]: DOC_TEXT });
+  await q.lex("loadLibrary")();
+  q.calls.length = 0;
+  skillRow(q, "incident-notes").children[0].children[4].children[1].children[0].click();
+  const ask = await asks(q, 1);
+  assert.strictEqual(ask.opts.body, "Only its text changed.");
+  answer(ask, "cancel");
+  await settle();
+  assert.deepStrictEqual(q.calls.filter((c) => c[1] === "POST"), []);
+  // Go back.
+  const b = updPage(UPD_VIEW);
+  await b.lex("loadLibrary")();
+  b.calls.length = 0;
+  const entry = UPD_VIEW.entries.find((e) => e.name === "cost-report");
+  const flow = b.lex("libuBack")(entry);
+  answer(await asks(b, 1), "cancel");
+  await flow;
+  await settle();
+  assert.deepStrictEqual(b.calls.filter((c) => c[1] === "POST"), []);
+});
+
+test("#446: a failing declined POST shows nothing, and the page does not wait for it", async () => {
+  const failing = await openNews({ ["POST " + DECLINED]: refusal("This update changed since you opened it. Open it again.", "update_changed", 409) });
+  answer(failing.ask, "cancel");
+  await settle();
+  assert.strictEqual(callsTo(failing.p, DECLINED, "POST").length, 1);
+  assert.strictEqual(failing.p.err.textContent, "", "no error shown");
+  assert.deepStrictEqual(failing.p.calls.map((c) => c[1]), ["GET", "POST"], "the view and the declined POST: the list is not read again");
+  // A request that never answers does not hold the page: the next click opens What is new again.
+  const hung = await openNews({ ["POST " + DECLINED]: new Promise(() => {}) });
+  answer(hung.ask, "cancel");
+  await settle();
+  hung.p.box.asks.length = 0;
+  skillRow(hung.p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  await asks(hung.p, 1);
 });

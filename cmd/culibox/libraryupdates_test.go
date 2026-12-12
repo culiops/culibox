@@ -190,6 +190,41 @@ func TestLibraryUpdatesAdapterSwitchAndFiles(t *testing.T) {
 	}
 }
 
+// Decline (#446) answers the store's: ok for the offer with a review, ErrChanged
+// for another commit or when updates are off; it never switches.
+func TestLibraryUpdatesAdapterDecline(t *testing.T) {
+	env := newLibUpdEnv(t)
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	file := func() string {
+		raw, err := os.ReadFile(filepath.Join(env.data, library.DirName, library.FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	before := file()
+	if err := env.u.Decline("x", strings.Repeat("c", 40), "web"); !errors.Is(err, library.ErrChanged) {
+		t.Errorf("another commit: %v", err)
+	}
+	*env.on = false
+	if err := env.u.Decline("x", b, "web"); !errors.Is(err, library.ErrChanged) {
+		t.Errorf("updates off: %v", err)
+	}
+	*env.on = true
+	if err := env.u.Decline("nope", b, "web"); !errors.Is(err, library.ErrNotFound) {
+		t.Errorf("unknown: %v", err)
+	}
+	if err := env.u.Decline("x", b, "web"); err != nil {
+		t.Fatalf("the offer: %v", err)
+	}
+	if file() != before {
+		t.Error("library.json changed")
+	}
+	if e, _ := env.st.Get(library.KindSkill, "x"); e.Version.Commit != a || e.Update == nil || e.Update.Ready == nil {
+		t.Errorf("entry changed: %+v", e)
+	}
+}
+
 func TestLibraryUpdatesAdapterHealth(t *testing.T) {
 	env := newLibUpdEnv(t)
 	// One added git skill with an offer; the shipped skills are not counted.

@@ -302,8 +302,9 @@ const libuEntryUrl = (name) => "/api/library/entries/skill/" + encodeURIComponen
 
 // libuAskNews: the "What is new" dialog (mock C2) for the view `doc`. A View closes it, shows that file of the new version (of the
 // old one for a removed setting), and asks again with the same list, as step 2 of adding a skill does (askDialog holds one dialog at
-// a time). Cancel is the focused button (J1). -> true when the user chose Update
-async function libuAskNews(entry, doc) {
+// a time). Cancel is the focused button (J1). -> true when the user chose Update. Closing it any other way (Cancel, Esc, the cross) is
+// recorded (libuDeclined, #446) with `to`, the commit the user saw.
+async function libuAskNews(entry, doc, to) {
   const w = libuWhatsNew(doc, entry.name);
   const commitOf = (side) => libuStr(libuObj(libuObj(doc)[side]).commit);
   for (;;) {
@@ -342,7 +343,21 @@ async function libuAskNews(entry, doc) {
       await libpFileDialog(viewing.title, viewing.items);
       continue;
     }
-    return r.outcome === "confirm";
+    if (r.outcome === "confirm") return true;
+    libuDeclined(entry, to);
+    return false;
+  }
+}
+
+// libuDeclined (#446): tells the server the user closed "What is new" without updating, so the audit log has the answer. One POST
+// {to}, not waited for, and any failure is dropped: it never shows an error and never holds the page. The text-only confirmation and
+// Go back send nothing.
+function libuDeclined(entry, to) {
+  try {
+    const sent = api(libuEntryUrl(entry.name) + "/declined", libpPost({ to }));
+    if (sent && typeof sent.catch === "function") sent.catch(() => {});
+  } catch (e) {
+    // dropped, as a failed request is
   }
 }
 
@@ -363,7 +378,7 @@ async function libuRefused(e) {
 
 // libuUpdate: the row's Update / Update…: read what the update is (GET, cookie and same origin only; the pending line on the button),
 // ask (What is new when the row said Update…, the text-only confirmation when it said Update), then POST {to, review} with the
-// version and the review the page showed. Cancel sends nothing. A refusal (409 update_changed, no_update, library_newer,
+// version and the review the page showed. Cancelling the text-only confirmation sends nothing; cancelling What is new posts .../declined once. A refusal (409 update_changed, no_update, library_newer,
 // library_damaged, or any other) reads the list again and says the server's words under the page; it sends nothing more.
 // Success reads the list again.
 async function libuUpdate(entry, btn) {
@@ -386,7 +401,7 @@ async function libuUpdate(entry, btn) {
     // The reply says what this update is now: the dialog and the posted review follow it, not the row's flag, so a version that now adds
     // a script always gets What is new. A reply with no review (not sent) keeps the row's.
     const review = typeof libuObj(doc).review === "boolean" ? doc.review : libuObj(entry.update).review === true;
-    if (!(review ? await libuAskNews(entry, doc) : await libuAskText(entry, doc))) return;
+    if (!(review ? await libuAskNews(entry, doc, to) : await libuAskText(entry, doc))) return;
     try {
       await api(libuEntryUrl(entry.name) + "/update", libpPost({ to, review }));
     } catch (e) {

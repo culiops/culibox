@@ -1352,3 +1352,120 @@ func TestOfferNamesTheDateTheInstalledVersionCarries(t *testing.T) {
 		t.Errorf("stored version Seen %v, offered %v", got.Version.Seen, st.To.Seen)
 	}
 }
+
+// Closing "What is new" without updating (#446): Decline writes one audit row
+// and nothing else, only for an update that is on offer with a review and
+// whose ready commit is the one named.
+func TestDeclineRecordsAnOfferWithReviewAndWritesNothingElse(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	ts.addReal(t, 'a', tagFollows)
+	at := ts.readyPower(t, true)
+	file := libraryJSON(t, ts)
+	*rows = nil
+	if err := ts.Decline(KindSkill, "x", commitOf('b'), "web", at, DefaultUpdateWait, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(*rows) != 1 || (*rows)[0].action != "declined" || (*rows)[0].actor != "web" {
+		t.Fatalf("audit rows = %+v", *rows)
+	}
+	// The entry the row is written from names <from> by Previous and <to> by
+	// Version, as an update's does.
+	e := (*rows)[0].e
+	if e.Name != "x" || e.Previous == nil || e.Previous.Commit != commitOf('a') || e.Version.Commit != commitOf('b') || e.Version.Tag != "v1.1.0" {
+		t.Errorf("audited entry = %+v", e)
+	}
+	if libraryJSON(t, ts) != file {
+		t.Error("library.json was written")
+	}
+	got, _ := ts.Get(KindSkill, "x")
+	if got.Version.Commit != commitOf('a') || got.Update == nil || got.Update.Ready == nil || got.Update.Ready.Commit != commitOf('b') {
+		t.Errorf("entry changed: %+v", got)
+	}
+	for _, c := range []byte{'a', 'b'} {
+		if !exists(ts.versionPath("x", c, "files", "SKILL.md")) {
+			t.Errorf("version %c folder is gone", c)
+		}
+	}
+	// A second close is another row: each close is one answer.
+	if err := ts.Decline(KindSkill, "x", commitOf('b'), "web", at, DefaultUpdateWait, true); err != nil || len(*rows) != 2 {
+		t.Errorf("second close = %v, rows %d", err, len(*rows))
+	}
+}
+
+func TestDeclineRefusesWhatIsNotAnOfferWithReview(t *testing.T) {
+	at := func(ts testStore) time.Time { return offerAt(fixedNow.Add(time.Hour)) }
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, ts testStore)
+		to    byte
+		when  func(time.Time) time.Time
+		on    bool
+		want  error
+	}{
+		{"text only offer", func(t *testing.T, ts testStore) {
+			ts.readyOffer(t, 'b', "v1.1.0", "version b", fixedNow.Add(time.Hour))
+		}, 'b', nil, true, ErrChanged},
+		{"another commit", func(t *testing.T, ts testStore) { ts.readyPower(t, true) }, 'c', nil, true, ErrChanged},
+		{"wait not over", func(t *testing.T, ts testStore) { ts.readyPower(t, true) }, 'b', func(t time.Time) time.Time { return t.Add(-time.Hour) }, true, ErrChanged},
+		{"updates off", func(t *testing.T, ts testStore) { ts.readyPower(t, true) }, 'b', nil, false, ErrChanged},
+		{"no update at all", func(t *testing.T, ts testStore) {}, 'b', nil, true, ErrChanged},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ts := newTestStore(t)
+			rows := auditEntries(ts, nil)
+			ts.addReal(t, 'a', tagFollows)
+			c.setup(t, ts)
+			file := libraryJSON(t, ts)
+			*rows = nil
+			now := at(ts)
+			if c.when != nil {
+				now = c.when(now)
+			}
+			if err := ts.Decline(KindSkill, "x", commitOf(c.to), "web", now, DefaultUpdateWait, c.on); !errors.Is(err, c.want) {
+				t.Fatalf("Decline = %v, want %v", err, c.want)
+			}
+			refusedSwitch(t, ts, file, rows, 'a')
+		})
+	}
+}
+
+func TestDeclineRefusesShippedMCPAndUnknown(t *testing.T) {
+	ts := newTestStore(t)
+	rows := auditEntries(ts, nil)
+	if err := ts.Add(mcpEntry("docs-kb"), "", "web"); err != nil {
+		t.Fatal(err)
+	}
+	file := libraryJSON(t, ts)
+	*rows = nil
+	now := offerAt(fixedNow)
+	sh := Shipped()[0]
+	if err := ts.Decline(sh.Kind, sh.Name, commitOf('b'), "web", now, DefaultUpdateWait, true); !errors.Is(err, ErrShipped) {
+		t.Errorf("shipped = %v, want ErrShipped", err)
+	}
+	if err := ts.Decline(KindSkill, "docs-kb", commitOf('b'), "web", now, DefaultUpdateWait, true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an MCP name = %v, want ErrNotFound", err)
+	}
+	if err := ts.Decline(KindSkill, "nope", commitOf('b'), "web", now, DefaultUpdateWait, true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown = %v, want ErrNotFound", err)
+	}
+	if err := ts.Decline(KindMCP, "docs-kb", commitOf('b'), "web", now, DefaultUpdateWait, true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an mcp kind = %v, want ErrNotFound", err)
+	}
+	refusedSwitch(t, ts, file, rows)
+}
+
+func TestDeclineAuditFailureIsReturned(t *testing.T) {
+	ts := newTestStore(t)
+	var fail error
+	rows := auditEntries(ts, &fail)
+	ts.addReal(t, 'a', tagFollows)
+	at := ts.readyPower(t, true)
+	file := libraryJSON(t, ts)
+	*rows = nil
+	fail = errors.New("audit down")
+	if err := ts.Decline(KindSkill, "x", commitOf('b'), "web", at, DefaultUpdateWait, true); !errors.Is(err, fail) {
+		t.Fatalf("Decline = %v, want the audit's error", err)
+	}
+	refusedSwitch(t, ts, file, rows, 'a', 'b')
+}

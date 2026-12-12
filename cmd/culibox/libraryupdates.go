@@ -118,6 +118,12 @@ func (u libraryUpdates) Switch(name string, how library.SwitchKind, to string, r
 	return e, nil
 }
 
+// Decline records that the user closed "What is new" without updating (the
+// web's browser-only declined route calls it): one audit row, no switch.
+func (u libraryUpdates) Decline(name, to, actor string) error {
+	return u.st.Decline(library.KindSkill, name, to, actor, u.now(), u.wait, u.on())
+}
+
 func (u libraryUpdates) FileAt(name, commit, rel string) ([]byte, error) {
 	return u.svc.FileAt(library.KindSkill, name, commit, rel)
 }

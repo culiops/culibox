@@ -1037,7 +1037,8 @@ func TestDescribeRefusedMCPStream(t *testing.T) {
 	}
 }
 
-// TestDescribeLibrarySwitch pins the lines of an update and a go back (Words
+// TestDescribeLibrarySwitch pins the lines of an update, a go back and a closed
+// "What is new" (#446) (Words
 // W39), written as the web layer writes them (libraryUpdateDetail).
 func TestDescribeLibrarySwitch(t *testing.T) {
 	for _, c := range []struct{ action, detail, want string }{
@@ -1046,6 +1047,9 @@ func TestDescribeLibrarySwitch(t *testing.T) {
 		{"went_back", "github.com/o/r skills/x @ bbbbbbb (v1.1.0) to aaaaaaa (v1.0.0)",
 			"Went back in the library: skill/x · github.com/o/r skills/x @ bbbbbbb (v1.1.0) to aaaaaaa (v1.0.0)"},
 		{"went_back", "", "Went back in the library: skill/x"},
+		{"declined", "github.com/o/r skills/x @ aaaaaaa (v1.0.0) to bbbbbbb (v1.1.0)",
+			"Not updated in the library: skill/x · github.com/o/r skills/x @ aaaaaaa (v1.0.0) to bbbbbbb (v1.1.0)"},
+		{"declined", "", "Not updated in the library: skill/x"},
 	} {
 		ev := describe(rawRow{src: srcCred, a: c.action, b: "library", c: "skill/x", d: "web", e: c.detail})
 		if ev.What != c.want || ev.Kind != KindSettings {
