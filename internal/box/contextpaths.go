@@ -165,7 +165,7 @@ func (m *Manager) checkMountIDs(ctx context.Context, name string, ms []Mount, cr
 	var shown func(i int, mt Mount) (FileID, error)
 	var err error
 	if created {
-		shown, err = m.inBoxShown(ctx, name, ms, checked, created)
+		shown, err = m.inBoxShown(ctx, name, checked)
 	} else {
 		shown, err = m.tableShown(ctx, name, checked)
 	}
@@ -194,14 +194,11 @@ func (m *Manager) checkMountIDs(ctx context.Context, name string, ms []Mount, cr
 
 // inBoxShown reads, with one `docker exec` of stat in box name as its own user,
 // what the box shows at each checked mount, paths as argv (no shell). For a box
-// this spawn created only (see checkMountIDs). It returns the identity of the
-// i-th checked mount, or the refusal for it, or (err) the refusal of the whole
-// batch. ms is the workspace first, then the extra mounts.
-func (m *Manager) inBoxShown(ctx context.Context, name string, ms, checked []Mount, created bool) (func(int, Mount) (FileID, error), error) {
-	ws := ""
-	if len(ms) > 0 && ms[0].kind == mountWorkspace {
-		ws = ms[0].Box
-	}
+// this spawn created only (see checkMountIDs), so no mount carries born: born
+// is a reused box's record (withBorn and bornOnly run only for a box found
+// running). It returns the identity of the i-th checked mount, or the refusal
+// for it, or (err) the refusal of the whole batch.
+func (m *Manager) inBoxShown(ctx context.Context, name string, checked []Mount) (func(int, Mount) (FileID, error), error) {
 	// /usr/bin/stat by absolute path: a bare "stat" resolves through the box PATH,
 	// which has the agent-writable ~/go/bin ahead of /usr/bin, so the agent could
 	// plant a stat that prints whatever identity the check expects.
@@ -212,31 +209,18 @@ func (m *Manager) inBoxShown(ctx context.Context, name string, ms, checked []Mou
 	// Stdout only: stderr noise on a successful exec would shift the lines below.
 	out, err := m.opts.Client.Stdout(ctx, args)
 	if err != nil {
-		// stat fails on a path that is not there: a mount with born nested in the
-		// workspace whose host path is gone was deleted or moved aside, and its bind
-		// went with it. Named as such; anything else is a check that did not run.
-		for _, mt := range checked {
-			if mt.born != nil && ws != "" && nestedIn(mt.Box, ws) && goneOnHost(mt.Host) {
-				return nil, mountDropped(mt)
-			}
-		}
-		return nil, m.mountChanged(checked[0], created, err)
+		return nil, m.mountChanged(checked[0], true, err)
 	}
 	lines := strings.Split(out, "\n")
 	return func(i int, mt Mount) (FileID, error) {
 		// A check that did not run (its answer is missing or no identity) is not
-		// a path that changed: mountChanged says so. A mount with born that has no
-		// answer is one stat could not read: refused as dropped, like one that
-		// shows another file.
-		switch {
-		case i >= len(lines) && mt.born != nil:
-			return FileID{}, mountDropped(mt)
-		case i >= len(lines):
-			return FileID{}, m.mountChanged(mt, created, errors.New("it printed no identity for this path"))
+		// a path that changed: mountChanged says so.
+		if i >= len(lines) {
+			return FileID{}, m.mountChanged(mt, true, errors.New("it printed no identity for this path"))
 		}
 		got, ok := parseIDLine(strings.TrimSpace(lines[i]))
 		if !ok {
-			return FileID{}, m.mountChanged(mt, created, errors.New("it printed something that is not an identity"))
+			return FileID{}, m.mountChanged(mt, true, errors.New("it printed something that is not an identity"))
 		}
 		return got, nil
 	}, nil
@@ -328,12 +312,6 @@ func (m *Manager) boxMountTables(ctx context.Context, name string, look []string
 		return nil, nil, err
 	}
 	return host, box, nil
-}
-
-// goneOnHost reports whether nothing is at host path p now.
-func goneOnHost(p string) bool {
-	_, err := os.Lstat(p)
-	return errors.Is(err, fs.ErrNotExist)
 }
 
 // droppedWhy is why a reused box is refused when a mount shows another file than
