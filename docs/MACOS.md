@@ -597,9 +597,11 @@ the guard covers and what it does not is in
     are not locked, so replacing one on the Mac while a box runs is not
     stopped. The check that warns about a replaced guard runs on Linux only, so
     a Mac shows no warning while sessions run. The next session into that box is
-    still refused, because the identity the box VM recorded is compared when the
-    box is reused. Whether the VM's read-only mount drops at all when the Mac
-    path is replaced has not been measured.
+    still refused: before it reads the box's mount table, the box VM looks the
+    guard's path up, which should drop the mount of a replaced file or folder,
+    and a guard whose mount is gone, or no longer shows what the Mac has at that
+    path, is refused. Whether the VM's read-only mount drops, on that lookup or
+    at all, when the Mac path is replaced has not been measured.
   - When: from before the box starts until the box is gone. The box is removed
     as soon as its last session ends (instead of idling for `box_idle_ttl_seconds`),
     because what a session started in it can outlive the session; the files are
