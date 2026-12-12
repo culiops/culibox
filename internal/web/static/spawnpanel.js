@@ -492,7 +492,7 @@ function spawnLibFetch(p, account) {
       }
       return;
     }
-    spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], left_out: Array.isArray(v.left_out) ? v.left_out : [] };
+    spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [] };
     renderSpawnReach();
   })();
   return null;

@@ -29,11 +29,21 @@ type libraryLeftOutView struct {
 	Provider  string `json:"provider,omitempty"`
 }
 
-// libraryPreviewView is the reply of GET /api/profiles/{name}/library.
+// libraryRemoteView is a loaded entry that CuliBox reaches for the box with a
+// token: its name and the host, never the address or the token's name.
+type libraryRemoteView struct {
+	Name string `json:"name"`
+	Host string `json:"host"`
+}
+
+// libraryPreviewView is the reply of GET /api/profiles/{name}/library. Remote
+// is sent only when an entry that needs a token loads, so a reply without one
+// reads as it always did.
 type libraryPreviewView struct {
 	MCP     []string             `json:"mcp"`
 	Skills  []string             `json:"skills"`
 	LeftOut []libraryLeftOutView `json:"left_out"`
+	Remote  []libraryRemoteView  `json:"remote,omitempty"`
 }
 
 // handleProfileLibrary is GET /api/profiles/{name}/library?account=<account>:
@@ -82,6 +92,9 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 	out := libraryPreviewView{MCP: []string{}, Skills: []string{}, LeftOut: []libraryLeftOutView{}}
 	out.MCP = append(out.MCP, pv.MCP...)
 	out.Skills = append(out.Skills, pv.Skills...)
+	for _, g := range pv.Remote {
+		out.Remote = append(out.Remote, libraryRemoteView{Name: g.Name, Host: g.Host})
+	}
 	for _, d := range pv.LeftOut {
 		if d.Code == "" {
 			continue

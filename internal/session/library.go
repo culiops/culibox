@@ -615,10 +615,13 @@ func (m *Manager) endLibrary(boxName, id string) {
 // Library picks: the entries it would load, by name, and the coded drops (the
 // reasons the user can act on) for those it would leave out. An entry replaced
 // by a token entry's or the image's server of its name is neither: that row is
-// uncoded and shows nowhere in New session.
+// uncoded and shows nowhere in New session. Remote is the loaded entries that
+// CuliBox reaches for the box with a token (a bearer entry's grant, in MCP
+// order): the name and the host only, for the line "<name> through CuliBox".
 type LibraryPreview struct {
 	MCP, Skills []string
 	LeftOut     []bundle.Drop
+	Remote      []config.LibraryGrant
 }
 
 // LibraryPreviewer is what the preview reads of the bundle provider: it never
@@ -683,6 +686,9 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 				left = append(left, library.NotInBox(library.KindMCP, s.Name))
 			case slices.Contains(loaded, s.Name):
 				out.MCP = append(out.MCP, s.Name)
+				if i := slices.IndexFunc(set.Grants, func(g config.LibraryGrant) bool { return g.Name == s.Name }); i >= 0 {
+					out.Remote = append(out.Remote, set.Grants[i])
+				}
 			default:
 				for _, d := range drops {
 					if d.Kind == string(library.KindMCP) && d.Name == s.Name && d.Code != "" {

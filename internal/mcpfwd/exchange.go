@@ -152,7 +152,7 @@ func textRedirect(host string) string {
 }
 func textPrivate(host string) string { return host + " resolves to a local or private address." }
 func textReplyTooLarge(host string) string {
-	return "the reply from " + host + " is too large (limit 16 MB)."
+	return "The reply from " + host + " is too large (limit 16 MB)."
 }
 func textMessageTooLarge(host string) string {
 	return "A message in the reply from " + host + " is too large (limit 4 MB)."
@@ -161,7 +161,7 @@ func textNoAnswer(host string) string    { return host + " did not answer within
 func textNotFinished(host string) string { return host + " did not finish within 15 minutes." }
 func textSilent(host string) string      { return host + " sent nothing for 5 minutes." }
 func textReflected(host string) string {
-	return "the reply from " + host + " contained the token, so CuliBox held it back."
+	return "The reply from " + host + " contained the token, so CuliBox held it back."
 }
 func textSessionEnded(host string) string {
 	return host + " ended this MCP session. Restart the MCP server to reconnect."
@@ -180,7 +180,7 @@ func textBadName(host string) string {
 }
 
 const (
-	textBadLine      = "this message is not valid JSON-RPC."
+	textBadLine      = "This message is not valid JSON-RPC."
 	textLineTooLarge = "This message is too large (limit 4 MB)."
 )
 

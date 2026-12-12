@@ -454,7 +454,9 @@ function pfvMoreRows(view, doc, a, x) {
 // pfvAccessRows: the Access block's rows (spec §8), one per kind that has something: Cloud, GitHub, Tokens, Websites (always), Folders
 // it can read. Each kind but Websites lists its grants as items {text, tag, scope, missing, danger, action, src}: src is the reachModel
 // row the item is drawn from (what the read view's Remove opens the block with), scope its words with a small first letter.
-function pfvAccessRows(view, cloud, reachable) {
+// Websites also lists, after its line, "<host> through CuliBox" for each of `through` (1b: the hosts CuliBox reaches for the box, for the
+// Library entries that need a token; the box itself does not reach them, so the line above stays as it is). Such an item has no src.
+function pfvAccessRows(view, cloud, reachable, through) {
   const short = pfvDep("shortPath", "./fsops.js");
   const low = (t) => (typeof t === "string" && t !== "" ? t.charAt(0).toLowerCase() + t.slice(1) : "");
   const item = (r, text) => {
@@ -471,7 +473,8 @@ function pfvAccessRows(view, cloud, reachable) {
   if (gh.length) rows.push({ kind: "GitHub", items: gh });
   const tok = of(["Token"]).map((r) => item(r, r.name));
   if (tok.length) rows.push({ kind: "Tokens", items: tok });
-  rows.push({ kind: "Websites", items: [], line: pfvWebsitesLine(view) });
+  const via = (Array.isArray(through) ? through : []).map((h) => ({ text: pfvDep("libThrough", "./librarymodel.js")(h), tag: "", scope: "", missing: false, src: null }));
+  rows.push({ kind: "Websites", items: via, line: pfvWebsitesLine(view) });
   const folders = reachable.filter((r) => r.kind === "Folder").map((r) => item(r, short(r.name)));
   if (folders.length) rows.push({ kind: "Folders it can read", items: folders });
   return rows;
@@ -660,7 +663,10 @@ function pfvReadView(o) {
   if (status.error) { folderBlock.tone = "error"; folderBlock.toneAt = 2; }
 
   const cloud = part("cloud"), reach = part("reachable");
-  const rows = pfvAccessRows(view, cloud.rows, reach.rows);
+  // The Library entries that need a token and would load: the Websites row says CuliBox reaches their hosts for the box (box projects only).
+  const lib = tier === "box" && x.library && typeof x.library === "object" ? x.library : null;
+  const through = lib ? pfvDep("libBearerHosts", "./librarymodel.js")(pfvLibPicks(doc.library), lib.entries, lib.tokens) : [];
+  const rows = pfvAccessRows(view, cloud.rows, reach.rows, through);
   const access = { id: "access", label: "Access", edit, add: edit ? "+ Add access" : "", lines: [], rows, count: rows.length, note: "", cloud: cloud.rows, reach: reach.rows };
 
   // The account New session signs the project in with: its pin, else the one it would carry from the last start (boxLogin).

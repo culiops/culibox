@@ -66,8 +66,8 @@ var (
 
 // The MCP route's replies (draft words).
 const (
-	mcpDeniedReply = "this session did not load that library entry"
-	mcpBusyReply   = "this session has too many open MCP connections"
+	mcpDeniedReply = "This session did not load that library entry."
+	mcpBusyReply   = "This session has too many open MCP connections."
 )
 
 // whyNotLoaded is the audit reason for an entry the session did not load.

@@ -280,13 +280,6 @@ func (s *Server) handleLibraryCheck(w http.ResponseWriter, r *http.Request) {
 		writeLibraryErr(w, "check", err, nil)
 		return
 	}
-	if res.Auth == library.AuthBearer {
-		// The page has no token step yet: a server that asks for a token is
-		// answered as slice 1a did, and nothing about the tokens is sent. The
-		// staged check expires by itself. The token step replaces this.
-		writeLibraryErr(w, "check", &library.Refusal{Code: "needs_sign_in", Text: library.NeedsSignInText}, nil)
-		return
-	}
 	writeJSON(w, http.StatusOK, res)
 }
 

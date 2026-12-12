@@ -14,6 +14,17 @@ const LIB_TOKEN_CHOICE_PROBLEM = (label) => "This project has more than one " + 
 // Q3: a saved choice whose token the project no longer binds, while another token of the provider is bound (never a silent pick).
 const LIB_TOKEN_STALE_PROBLEM = (label) => "The chosen " + label + " token is no longer in this project. Choose one.";
 
+// 1b, the token step of the add dialog (design 17.3). "Credentials" is the name of the Settings tab the link opens, a label of its own.
+const LIB_ASKS_TOKEN = "This server asks for a token.";
+const LIB_TOKEN_STAYS = "The token stays on this computer. The box does not get it.";
+const LIB_SENDS_TOKEN = (host) => "CuliBox sends this token to " + host;
+const LIB_ADD_TOKEN_LEAD = (host) => "Add a token for " + host + " in ";
+const LIB_CREDENTIALS_LINK = "Credentials";
+const LIB_ADD_TOKEN_FOR = (host) => LIB_ADD_TOKEN_LEAD(host) + LIB_CREDENTIALS_LINK;
+// #445: the entry's own token entry is gone (deleted or renamed): the line names it. A token that is there but lists no way to the host keeps the pair above.
+const LIB_ADD_NAMED_TOKEN_LEAD = (token, host) => "Add the token " + token + " for " + host + " in ";
+const LIB_ADD_NAMED_TOKEN_FOR = (token, host) => LIB_ADD_NAMED_TOKEN_LEAD(token, host) + LIB_CREDENTIALS_LINK;
+
 const LIB_FROM_SHIPPED = "CuliBox";
 const LIB_FROM_ADDED = "Added by you";
 const LIB_LIVE_SERVICE = "live service";
@@ -37,6 +48,11 @@ function libListed(p, host) {
 function libArticle(word) {
   if (typeof accArticle === "function") return accArticle(word);
   return typeof module !== "undefined" && module.exports ? require("./accessmodel.js").accArticle(word) : "a";
+}
+// libThrough: accessmodel.js' accThrough ("<host> through CuliBox"), a bare name behind typeof (see libHolds).
+function libThrough(host) {
+  if (typeof accThrough === "function") return accThrough(host);
+  return typeof module !== "undefined" && module.exports ? require("./accessmodel.js").accThrough(host) : host;
 }
 // libNeedsToken: the credential problem line, "Needs a Sentry token in this project."
 const libNeedsToken = (label) => "Needs " + libArticle(label) + " " + label + " token in this project.";
@@ -143,6 +159,44 @@ function libTokenHosts(p, tokensMeta) {
   return out;
 }
 
+// libNormHost: a host name as the server reads it (hostmatch.Normalize): ASCII lower case, one trailing dot dropped.
+const libNormHost = (h) => libStr(h).replace(/\.$/, "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+// libEntryHost: the host of an entry that has an address, normalised as the server does, "" when it has none. The one place the
+// entry's host is read for a token: libBearerProblem and libBearerHosts both use it.
+function libEntryHost(entry) {
+  const src = entry && typeof entry === "object" && entry.source && typeof entry.source === "object" ? entry.source : {};
+  return libNormHost(libStr(src.host) || libUrlHost(src.url));
+}
+
+// libBearerProblem: what stops an entry that needs a token (auth "bearer") from loading: the token entry it names is gone (the line names
+// it: {token}; an entry that names none gets the line without a name), or lists no
+// way to send a token to the entry's host (443, not private; host names compare as the server's do, libNormHost). The project's own
+// tokens and websites do not come into it: CuliBox reaches the server, not the box. null when nothing stops it. An entry with no host
+// at all (the server never stores one) gets no problem: there is no host to name in "Add a token for <host> in Credentials".
+function libBearerProblem(entry, tokensMeta) {
+  const host = libEntryHost(entry);
+  if (host === "") return null;
+  const name = libStr(entry.token);
+  const t = (Array.isArray(tokensMeta) ? tokensMeta : []).find((m) => m && m.name === name && name !== "");
+  if (!t && name !== "") return { code: "credential", host, token: name, text: LIB_ADD_NAMED_TOKEN_FOR(name, host), action: LIB_CREDENTIALS_LINK };
+  const lists = !!t && (Array.isArray(t.hosts) ? t.hosts : []).some((h) => h && libNormHost(h.host) === host && (!(Number(h.port) > 0) || Number(h.port) === 443) && h.private !== true);
+  return lists ? null : { code: "credential", host, text: LIB_ADD_TOKEN_FOR(host), action: LIB_CREDENTIALS_LINK };
+}
+
+// libBearerHosts: the hosts CuliBox reaches for a box of this project: the ticked entries that need a token and would load (their
+// token is there and lists the host), each host once. picks: [{kind, name}] (the project's library list).
+function libBearerHosts(picks, entries, tokensMeta) {
+  const out = [];
+  for (const p of Array.isArray(picks) ? picks : []) {
+    const e = (Array.isArray(entries) ? entries : []).find((q) => q && q.kind === "mcp" && p && p.kind === "mcp" && q.name === p.name);
+    if (!e || e.auth !== "bearer" || libBearerProblem(e, tokensMeta) !== null) continue;
+    const host = libEntryHost(e);
+    if (host !== "" && !out.includes(host)) out.push(host);
+  }
+  return out;
+}
+
 // libProblems: what stops a ticked entry from loading in a box of this project, as lines to draw under its tick. A line with
 // an action has a button that fixes it; token_choice has none (the select under the tick is the fix).
 //   entry        an /api/library entry
@@ -150,10 +204,17 @@ function libTokenHosts(p, tokensMeta) {
 //                the credential fields accHoldsCredentials reads; plus `token`, the token chosen for this entry ("" when none)
 //   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port}]}]
 //   -> [] | [{code: "credential" | "token_choice" | "not_allowed", text, action?, host?}]
+//   An entry that needs a token (auth "bearer") has one problem at most, {code: "credential", host, text, action: "Credentials"} (libBearerProblem):
+//   text is the whole sentence (the phone shows it alone); the page draws it without its last word and then the action as the link.
+//   token is set when the entry's own token entry is gone (LIB_ADD_NAMED_TOKEN_FOR).
 function libProblems(entry, draft, tokensMeta) {
   if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
   const p = draft && typeof draft === "object" ? draft : {};
   const src = entry.source && typeof entry.source === "object" ? entry.source : {};
+  if (entry.auth === "bearer") {
+    const bad = libBearerProblem(entry, tokensMeta);
+    return bad ? [bad] : [];
+  }
   const provider = libStr(entry.provider);
   if (provider !== "") {
     const label = libStr(entry.provider_label) || provider;
@@ -184,9 +245,34 @@ function libPhoneProblemText(p) {
   return libStr(p.text);
 }
 
+// libTokenStep: what step 2 of the add dialog shows for an MCP server that asks for a token (the check's auth is "bearer"). The server
+// lists the token entries that may be sent to the host (res.tokens: [{name, label}], fixed at check time).
+//   one choice   -> pick is it and canAdd is true (the select opens with it chosen)
+//   several      -> pick is "" and canAdd is false until one is chosen
+//   none         -> line is the "Add a token" sentence, canAdd is false
+//   -> {rows: [{label, value}] (the plain rows above the Token row; no Websites row: the box does not connect to the server),
+//       lead, note (the muted line: only when there is a token to send), line, need, choices: [{name, label}], pick, canAdd}
+function libTokenStep(res) {
+  const r = res && typeof res === "object" ? res : {};
+  const host = libStr(r.host);
+  const choices = (Array.isArray(r.tokens) ? r.tokens : [])
+    .filter((t) => t && typeof t === "object" && typeof t.name === "string" && t.name !== "")
+    .map((t) => ({ name: t.name, label: libStr(t.label) }));
+  const pick = choices.length === 1 ? choices[0].name : "";
+  return {
+    rows: [{ label: "Kind", value: "MCP server" }],
+    lead: LIB_ASKS_TOKEN,
+    note: choices.length ? LIB_TOKEN_STAYS : "",
+    line: choices.length ? LIB_SENDS_TOKEN(host) : LIB_ADD_TOKEN_FOR(host),
+    need: choices.length ? "" : LIB_ADD_TOKEN_LEAD(host), // the amber line's text before the "Credentials" link
+    choices, pick, canAdd: pick !== "",
+  };
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+    libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
+    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
     LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_PROBLEM,
   };
 }

@@ -144,8 +144,15 @@ function pflLink(label, off, go) {
   return b;
 }
 
-// pflAction: what a problem's link does. credential: Access with its picker open. not_allowed: Access with the host in a new row.
+// pflAction: what a problem's link does. credential: Access with its picker open, or (an entry that needs a token: it names the host)
+// the Credentials tab at the tokens, where the page itself asks before it leaves unsaved changes (openSettings), so this link never waits.
+// not_allowed: Access with the host in a new row.
 function pflAction(p, off) {
+  if (p.code === "credential" && p.host) {
+    const b = pfvDrawLink(p.action);
+    b.onclick = () => { openSettings("creds", "tokens"); };
+    return b;
+  }
   if (p.code === "credential") return pflLink(p.action, off, () => { pfvOpenAdd("access"); });
   if (p.code === "not_allowed") return pflLink(p.action, off, () => { pfvAllowHost(pfvState.name, p.host); });
   return null;
@@ -194,9 +201,15 @@ function pflEntry(rec, c, e, row, off) {
   const meta = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
   for (const p of libProblems(e, pfvLibDraft(c.view, c.doc, pick.token), meta)) {
     const line = pfvMk("span", "lib-need");
-    line.append(p.text);
+    // The text of a problem with a host ends with the link's own word ("Add a token for <host> in Credentials", or with the token's name
+    // when its entry is gone): drawn once, as the link.
+    const ends = p.code === "credential" && !!p.host;
+    line.append(ends ? (p.token ? LIB_ADD_NAMED_TOKEN_LEAD(p.token, p.host) : LIB_ADD_TOKEN_LEAD(p.host)) : p.text);
     const link = pflAction(p, off);
-    if (link) line.append(" ", link);
+    if (link) {
+      if (!ends) line.append(" ");
+      line.append(link);
+    }
     ent.append(line);
   }
   const cands = pflCands(e, c);

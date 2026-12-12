@@ -58,6 +58,21 @@ func TestProfileLibraryPreview(t *testing.T) {
 			t.Fatalf("the previewer was called with %q; want the project's own account and picks", calls)
 		}
 	})
+	t.Run("a loaded entry that needs a token is sent as name and host, never its address or token", func(t *testing.T) {
+		pv := session.LibraryPreview{MCP: []string{"grafana", "tracker"}, Skills: []string{}, Remote: []config.LibraryGrant{
+			{Name: "tracker", URL: "https://mcp.tracker.example.com/mcp?k=S3CRET", Host: "mcp.tracker.example.com", Token: "tracker-key"}}}
+		var calls []string
+		s := libraryPreviewServer(t, pv, &calls)
+		rec := mcpLeftOutGet(s, "lib/library")
+		body := strings.TrimSpace(rec.Body.String())
+		want := `{"mcp":["grafana","tracker"],"skills":[],"left_out":[],"remote":[{"name":"tracker","host":"mcp.tracker.example.com"}]}`
+		if rec.Code != http.StatusOK || body != want {
+			t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, body, want)
+		}
+		if strings.Contains(body, "S3CRET") || strings.Contains(body, "tracker-key") {
+			t.Fatalf("the reply leaks the address or the token's name: %s", body)
+		}
+	})
 	t.Run("the account asked for wins", func(t *testing.T) {
 		var calls []string
 		s := libraryPreviewServer(t, session.LibraryPreview{}, &calls)

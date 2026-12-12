@@ -53,7 +53,7 @@ const sentenceLike = (s) => /^[A-Za-z]/.test(s) && /[a-z]/.test(s) && /\s/.test(
 
 const OWN = ["librarymodel.js", "librarypage.js", "pfv-library.js"];
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
-const ADDED = { "accessmodel.js": /library|skill|token it uses|your own Claude setup/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i };
+const ADDED = { "accessmodel.js": /library|skill|token it uses|your own Claude setup|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i };
 
 function checked() {
   const out = [];
@@ -79,7 +79,7 @@ test("(a) the Library's own scripts show literals", () => {
   for (const f of [...OWN, ...Object.keys(ADDED)]) assert.ok(seen.some((x) => x[0] === f), f + " has checked literals (the scan finds them)");
   // The scan finds the words the design fixes.
   const all = seen.map((x) => x[1]);
-  for (const w of ["Add skills to the library?", "Not in the library.", "Save or discard the library change first", "No project uses it.", "Where is it?", "Token"]) {
+  for (const w of ["Add skills to the library?", "Not in the library.", "Save or discard the library change first", "No project uses it.", "Where is it?", "Token", "a token for ", "Add the token ", " for ", "credential store locked", "through CuliBox"]) {
     assert.ok(all.includes(w), w + " is a checked literal");
   }
 });
