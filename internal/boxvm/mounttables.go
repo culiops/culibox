@@ -38,7 +38,13 @@ const mountTableCap = 4 << 20
 // The in-box stat this check replaced was such a lookup. Without one a guard
 // replaced on the Mac still shows its bind in the box's table until the agent's
 // next touch detaches it, and the box would pass with a guard it no longer
-// holds read-only.
+// holds read-only. A path that is gone is a lookup too: stat failing with "No
+// such file or directory" or "Not a directory" (in the C locale; the message
+// ends with it) goes on. Any other failure (a folder the agent made
+// unsearchable stops the lookup above the guard) ends the script with a
+// non-zero exit before the first marker, so MountTables has no answer and the
+// check fails closed. stat's message, which names the path, is kept in a
+// variable and never printed.
 //
 // Then it prints the VM's own mount table (the one of head, run from the ssh
 // session, in the VM's mount namespace, where dockerd's binds are made) and the
@@ -48,7 +54,10 @@ const mountTableCap = 4 << 20
 // state.
 const mountTablesScript = `for e in @LIST@; do
 p=$(printf %s "$e" | base64 -d; echo x)
-stat -- "${p%x}"
+r=$(LC_ALL=C stat -- "${p%x}" 2>&1 >/dev/null) || case $r in
+*': No such file or directory'|*': Not a directory') ;;
+*) exit 1;;
+esac
 done >/dev/null 2>&1
 echo '` + mountTablesHostMark + `'
 head -c @CAP@ /proc/self/mountinfo || exit 1
@@ -68,10 +77,11 @@ echo '` + mountTablesEndMark + `'
 // PathIDs it only asks: a stopped VM is an error, never a start.
 //
 // It fails closed: an error for a pid not above 0 (before any exec), a failed
-// exec, an answer without the three marker lines once each and in order, and a
-// table over mountTableCap. Lines outside the markers (colima or lima chatter)
-// are dropped, and so is a carriage return at a line's end. The tables are
-// returned as raw bytes; the box package parses them.
+// exec (a lookup that failed for another reason than the path being gone ends
+// the script so), an answer without the three marker lines once each and in
+// order, and a table over mountTableCap. Lines outside the markers (colima or
+// lima chatter) are dropped, and so is a carriage return at a line's end. The
+// tables are returned as raw bytes; the box package parses them.
 func (v *VM) MountTables(ctx context.Context, pid int, look []string) (host, box []byte, err error) {
 	if pid <= 0 {
 		return nil, nil, errors.New("reading mount tables in the box VM: no process id for the box")
