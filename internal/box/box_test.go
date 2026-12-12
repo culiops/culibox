@@ -918,6 +918,7 @@ func TestRunningBoxFromBeforeARestartIsVerifiedBeforeReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.running[name] = true
+	f.mounts[name] = []string{dir} // a running box has its workspace bind, which a reused box's check reads (#442)
 	m.AdoptBox(name)
 	if _, _, _, err := m.Wrap(context.Background(), dir, "s-1", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatal(err)

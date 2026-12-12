@@ -12,15 +12,29 @@ import (
 	"time"
 )
 
-// vmFake stands in for Options.VMIDs (the macOS VM identity read) and keeps one
-// log with the fake docker client's run and in-box stat, so a test can say in
-// what order they happened.
+// vmFake stands in for Options.VMIDs (the macOS VM identity read) and
+// Options.MountTables (the VM's mount tables, read for a reused box, #442), and
+// keeps one log with the fake docker client's run and in-box stat, so a test can
+// say in what order they happened.
 type vmFake struct {
 	mu    sync.Mutex
 	log   []string
 	calls [][]string
 	ids   []FileID
 	err   error
+	// pids are the pids the mount table hook was asked about.
+	pids []int
+}
+
+// tables is Options.MountTables: the fake client's model of the box's tables,
+// as the VM would print them once it looked up the paths of look, logged as
+// "tables".
+func (v *vmFake) tables(ctx context.Context, pid int, look []string) ([]byte, []byte, error) {
+	v.mu.Lock()
+	v.log = append(v.log, "tables")
+	v.pids = append(v.pids, pid)
+	v.mu.Unlock()
+	return fakeProcMountTables(ctx, pid, look)
 }
 
 func (v *vmFake) hook(_ context.Context, paths []string) ([]FileID, error) {
@@ -81,6 +95,7 @@ func vmManager(t *testing.T, v *vmFake, sf *statFake) (*Manager, *fakeClient) {
 		IdleTTL: time.Hour, StateRoot: t.TempDir(), Client: f}
 	if v != nil {
 		o.VMIDs = v.hook
+		o.MountTables = v.tables
 		f.runHook = func([]string) (string, bool, error) { v.logged("run"); return "", false, nil }
 	}
 	m, err := New(o)
@@ -302,20 +317,25 @@ func TestVMIDsReusedBoxIsCheckedAgain(t *testing.T) {
 	sf := &statFake{out: "44:393:0"}
 	m, f := vmManager(t, v, sf)
 	dir := t.TempDir()
-	if _, err := wrapWith(m, dir, "s1", checkMounts(1)); err != nil {
+	name, err := wrapWith(m, dir, "s1", checkMounts(1))
+	if err != nil {
 		t.Fatal(err)
 	}
 	// The directory was replaced: the VM now reads a new inode, the running box
-	// still shows the old one.
+	// still shows the old one, a folder no longer at that path (#442: what its
+	// mount table, read in the VM, says).
 	v.mu.Lock()
 	v.ids, v.log = []FileID{{Dev: 44, Ino: 777}}, nil
 	v.mu.Unlock()
-	_, err := wrapWith(m, dir, "s2", checkMounts(1))
+	replacedCtx(f, name)
+	_, err = wrapWith(m, dir, "s2", checkMounts(1))
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
 		t.Fatalf("err = %v, want the mount refusal for a swapped dir", err)
 	}
-	if got := v.order(); got != "vmids,stat" {
-		t.Fatalf("order on reuse = %q, want vmids,stat (no second run)", got)
+	// The VM's identities, then the box's mount table, read in the VM: no second
+	// run, and no stat in the reused box.
+	if got := v.order(); got != "vmids,tables" {
+		t.Fatalf("order on reuse = %q, want vmids,tables (no second run, no in-box stat)", got)
 	}
 	if v.n() != 2 {
 		t.Fatalf("hook calls = %d, want one per spawn", v.n())
@@ -412,10 +432,11 @@ func TestVMIDsIdleBoxWhoseWorkspaceWasReplacedIsRecreatedOnce(t *testing.T) {
 	if _, err := wrapWith(m, dir, "s2", nil); err != nil {
 		t.Fatalf("one spawn after the copy was started over: %v", err)
 	}
-	// The stale box: VM identity, then the in-box compare that fails. The fresh
-	// one: VM identity before it exists, docker run, the in-box compare.
-	if got := v.order(); got != "vmids,stat,vmids,run,stat" {
-		t.Fatalf("order = %q, want vmids,stat,vmids,run,stat", got)
+	// The stale box: VM identity, then its mount table read in the VM, which
+	// fails the compare (#442). The fresh one: VM identity before it exists,
+	// docker run, the in-box compare.
+	if got := v.order(); got != "vmids,tables,vmids,run,stat" {
+		t.Fatalf("order = %q, want vmids,tables,vmids,run,stat", got)
 	}
 	if f.runs() != 2 || f.stops() != 1 {
 		t.Fatalf("runs=%d stops=%d, want the stale box removed and one fresh box", f.runs(), f.stops())

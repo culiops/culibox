@@ -405,3 +405,51 @@ func TestInspectMountsFormatPrintsTheWorkspaceAsOneLine(t *testing.T) {
 		}
 	}
 }
+
+// #442: the reused-box mount check reads the box's mount table through its first
+// process, so it needs that process's pid and the box's full id, from one
+// inspect of the container. Anything but a running box with a pid and a full
+// id is an error, never a guess.
+func TestInitProcessReadsThePidAndTheFullID(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, c := range []struct {
+		name, stdout, errs string
+		code               int
+		pid                int
+		err                bool
+	}{
+		{"running", "true 4242 " + id, "", 0, 4242, false},
+		{"running, warning on stderr", "true 4242 " + id, "WARNING: noisy CLI", 0, 4242, false},
+		{"stopped", "false 0 " + id, "", 0, 0, true},
+		{"pid 0", "true 0 " + id, "", 0, 0, true},
+		{"negative pid", "true -1 " + id, "", 0, 0, true},
+		{"signed pid", "true +4242 " + id, "", 0, 0, true},
+		{"pid not a number", "true x " + id, "", 0, 0, true},
+		{"pid over an int", "true 99999999999999999999 " + id, "", 0, 0, true},
+		{"short id", "true 4242 " + id[:12], "", 0, 0, true},
+		{"uppercase id", "true 4242 " + strings.ToUpper(id), "", 0, 0, true},
+		{"extra field", "true 4242 " + id + " x", "", 0, 0, true},
+		{"two spaces", "true  4242 " + id, "", 0, 0, true},
+		{"nothing", "", "", 0, 0, true},
+		{"missing", "", "Error: No such object: ab-box-x", 1, 0, true},
+		{"daemon down", "", "Cannot connect to the Docker daemon", 1, 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bin, log := fakeDockerStderr(t, map[string]string{"inspect": c.stdout}, map[string]string{"inspect": c.errs}, map[string]int{"inspect": c.code})
+			pid, gotID, err := CLIClient{Bin: bin}.InitProcess(context.Background(), "ab-box-x")
+			if (err != nil) != c.err || pid != c.pid {
+				t.Fatalf("InitProcess = %d, %q, %v; want pid %d, err=%v", pid, gotID, err, c.pid, c.err)
+			}
+			if !c.err && gotID != id {
+				t.Fatalf("id = %q, want %q", gotID, id)
+			}
+			if c.err && (pid != 0 || gotID != "") {
+				t.Fatalf("a failed read returned %d, %q", pid, gotID)
+			}
+			b, _ := os.ReadFile(log)
+			if want := "inspect --type container --format " + initProcessFormat + " ab-box-x"; strings.TrimSpace(string(b)) != want {
+				t.Fatalf("argv = %q, want %q", b, want)
+			}
+		})
+	}
+}

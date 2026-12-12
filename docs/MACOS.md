@@ -597,9 +597,11 @@ the guard covers and what it does not is in
     are not locked, so replacing one on the Mac while a box runs is not
     stopped. The check that warns about a replaced guard runs on Linux only, so
     a Mac shows no warning while sessions run. The next session into that box is
-    still refused, because the identity the box VM recorded is compared when the
-    box is reused. Whether the VM's read-only mount drops at all when the Mac
-    path is replaced has not been measured.
+    still refused: before it reads the box's mount table, the box VM looks the
+    guard's path up, which should drop the mount of a replaced file or folder,
+    and a guard whose mount is gone, or no longer shows what the Mac has at that
+    path, is refused. Whether the VM's read-only mount drops, on that lookup or
+    at all, when the Mac path is replaced has not been measured.
   - When: from before the box starts until the box is gone. The box is removed
     as soon as its last session ends (instead of idling for `box_idle_ttl_seconds`),
     because what a session started in it can outlive the session; the files are
@@ -677,15 +679,20 @@ moved into place before it reads is taken as the path you listed.
 
 ### Workspace identity
 
-When a box starts, CuliBox checks inside it that the workspace mount shows the
-folder that passed the checks, and, for a box it creates, that each in-place
-guard shows the file or directory it was derived from (see
+When a box starts, CuliBox checks that the workspace mount shows the folder
+that passed the checks, and, for a box it creates, that each in-place guard
+shows the file or directory it was derived from (see
 [Security model](SECURITY.md#known-limits)). As with context paths, the
 identity is read inside the VM, because an inode number on the Mac is not the
 one the box sees. The workspace is read by the context-path script, in the same
 single `colima ssh` per spawn, so every boxed spawn makes one, with or
-without context paths. The comparison inside the box is one `docker exec`, so a
-plain boxed spawn, without context paths, makes that too.
+without context paths. For a box CuliBox has just created, the comparison
+runs inside the box, before the agent starts, as one `docker exec`. A box
+that is already running (reused) runs nothing inside it: a second
+`colima ssh` looks each checked path up in the VM, so the VM notices a path
+replaced on the Mac, then prints the VM's mount table and the box's, and
+CuliBox compares the box's mounts from them. The time of that second read is
+not measured yet.
 
 - The host's own reading of the workspace folder, the one the folder opened to
   derive the guards is compared with, follows no link in any part of the path

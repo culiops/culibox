@@ -184,8 +184,8 @@ func TestVMReadErrorNamesTheWorkspaceAndTheContextPaths(t *testing.T) {
 // With the VM hook the guards' identities are the VM's too (the host's inode is
 // not the one the box shows), read in the same batch as the workspace and only
 // when the spawn creates the box. The box records them (LabelFileIDs), and a
-// reused box has its guards compared with that record in its one in-box stat
-// (#400), with no VM read for them.
+// reused box has its guards compared with that record (#400), with no VM read
+// for them, from its mount table read in the VM and no stat in it (#442).
 func TestGuardIdentitiesAreReadInTheVMOnCreationOnly(t *testing.T) {
 	v := &vmFake{}
 	sf := &statFake{}
@@ -214,8 +214,11 @@ func TestGuardIdentitiesAreReadInTheVMOnCreationOnly(t *testing.T) {
 	if want := []string{ws}; v.n() != 2 || !slices.Equal(v.calls[1], want) {
 		t.Fatalf("the reused spawn's VM read = %v, want only the workspace: %v", v.calls, want)
 	}
-	if want := inBoxStatArgv(name, ws, claude, claudeMD); sf.n() != 2 || !slices.Equal(sf.calls[1], want) {
-		t.Fatalf("the reused spawn's stat = %v, want the workspace and the guards: %v", sf.calls, want)
+	if sf.n() != 1 {
+		t.Fatalf("stat calls = %v, want the creating spawn's alone: a reused box is never exec'd into", sf.calls)
+	}
+	if got := v.order(); got != "vmids,run,stat,vmids,tables" {
+		t.Fatalf("order = %q, want vmids,run,stat then vmids,tables for the reuse", got)
 	}
 }
 
@@ -251,5 +254,61 @@ func TestAReplacedGuardIsComparedWithItsVMRecordOnReuse(t *testing.T) {
 	}
 	if want := []string{ws}; v.n() != 2 || !slices.Equal(v.calls[1], want) {
 		t.Fatalf("the reused spawn's VM read = %v, want only the workspace: %v", v.calls, want)
+	}
+}
+
+// #442, as on Linux (TestAReplacedGuardRefusesTheNextSpawnIntoALiveBox and
+// TestAReplacedGuardRecreatesAnIdleBox): with the VM hook, a reused box whose
+// guard has no entry in its mount table, read in the VM, is refused as dropped.
+// A box with a session is kept and the spawn refused with the remedy; an idle
+// one is removed and the same spawn gets a fresh box, checked in it. Nothing is
+// exec'd into the reused box either way.
+func TestAGuardGoneFromTheVMTableRefusesTheReusedBox(t *testing.T) {
+	for _, idle := range []bool{false, true} {
+		t.Run(map[bool]string{false: "live", true: "idle"}[idle], func(t *testing.T) {
+			v := &vmFake{}
+			m, f := vmManager(t, v, nil)
+			m.opts.GuardInPlace = true
+			ws := ctxTmp(t)
+			claudeMD := filepath.Join(ws, "CLAUDE.md")
+			if err := os.WriteFile(claudeMD, []byte("# rules\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			name, err := wrapWith(m, ws, "s1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if idle {
+				m.ReleaseBox(name)
+			}
+			f.showAt(name, claudeMD, "")
+			execs := f.execCount()
+			_, err = wrapWith(m, ws, "s2", nil)
+			if f.reads() != 1 {
+				t.Fatalf("table reads = %d, want the reused box's one, in the VM", f.reads())
+			}
+			if idle {
+				if err != nil {
+					t.Fatalf("the spawn after the idle box was removed: %v", err)
+				}
+				if f.runs() != 2 || f.stops() != 1 {
+					t.Fatalf("runs=%d stops=%d, want the idle box removed and a fresh one made", f.runs(), f.stops())
+				}
+				if got := v.order(); !strings.HasSuffix(got, ",vmids,tables,vmids,run") {
+					t.Fatalf("order = %q, want the reused box's VM identity and table read, then a fresh box", got)
+				}
+				return
+			}
+			want := "guard " + claudeMD + ": it was replaced on the host since the box started, so the box no longer holds it read-only; refusing"
+			if !errors.Is(err, ErrWorkspaceMountChanged) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if !strings.Contains(err.Error(), "still runs 1 session(s) and is kept; end them") || f.runs() != 1 || f.stops() != 0 {
+				t.Fatalf("err = %v, runs=%d stops=%d, want the live box kept", err, f.runs(), f.stops())
+			}
+			if f.execCount() != execs {
+				t.Fatalf("execs since = %d, want none into the reused box", f.execCount()-execs)
+			}
+		})
 	}
 }

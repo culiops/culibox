@@ -450,6 +450,7 @@ func TestRunningBoxIsRecheckedNotVerifiedFenced(t *testing.T) {
 	dir := t.TempDir()
 	name, _ := m.boxName(dir, key)
 	f.running[name] = true
+	f.mounts[name] = []string{dir} // a running box has its workspace bind, which a reused box's check reads (#442)
 	m.AdoptBox(name)
 	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", key, []string{"sh"}, nil, nil); err != nil {
 		t.Fatal(err)
@@ -520,6 +521,7 @@ func TestRunningBoxWithoutRecheckFallsBackToVerify(t *testing.T) {
 	dir := t.TempDir()
 	name, _ := m.boxName(dir, bound)
 	f.running[name] = true
+	f.mounts[name] = []string{dir} // a running box has its workspace bind, which a reused box's check reads (#442)
 	m.AdoptBox(name)
 	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", bound, []string{"sh"}, nil, nil); err != nil {
 		t.Fatal(err)
@@ -542,6 +544,7 @@ func TestRunningUnfencedBoxIsRecheckedNotVerified(t *testing.T) {
 	dir := t.TempDir()
 	name, _ := m.boxName(dir, BoxKey{})
 	f.running[name] = true
+	f.mounts[name] = []string{dir} // a running box has its workspace bind, which a reused box's check reads (#442)
 	m.AdoptBox(name)
 	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatal(err)

@@ -187,6 +187,13 @@ func TestContextMountMismatchRemovesACreatedBox(t *testing.T) {
 	}
 }
 
+// replacedCtx makes box name's bind of /srv/ctx0 show a folder that is no longer
+// at that path on the host, as the kernel shows a bind whose source was deleted
+// or moved aside since the box started: what a reused box's check reads (#442).
+func replacedCtx(f *fakeClient, name string) {
+	f.showAt(name, "/srv/ctx0", "/srv/ctx0//deleted")
+}
+
 // A box that already runs another session is never removed: the refusal tells
 // the user to end those sessions, so the next spawn recreates the box.
 func TestContextMountMismatchKeepsALiveBox(t *testing.T) {
@@ -195,11 +202,12 @@ func TestContextMountMismatchKeepsALiveBox(t *testing.T) {
 	sf.install(f)
 	dir := t.TempDir()
 	ms := ctxMounts(FileID{Dev: 10, Ino: 20})
-	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ms); err != nil {
+	_, _, name, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
+	if err != nil {
 		t.Fatal(err)
 	}
-	sf.set("10:77:0", nil)
-	_, _, _, err := m.Wrap(context.Background(), dir, "s2", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
+	replacedCtx(f, name)
+	_, _, _, err = m.Wrap(context.Background(), dir, "s2", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
 		t.Fatalf("err = %v, want the mount refusal", err)
 	}
@@ -221,8 +229,11 @@ func TestContextMountMismatchKeepsALiveBox(t *testing.T) {
 	if f.stops() != 0 || f.runs() != 1 {
 		t.Fatalf("stops=%d runs=%d, want the live box kept and reused", f.stops(), f.runs())
 	}
-	if sf.n() != 2 {
-		t.Fatalf("stat ran %d times, want once per spawn (reuse is checked too)", sf.n())
+	// Reuse is checked too, from the box's mount table, and nothing is exec'd
+	// into the reused box (#442): the one stat is the created box's.
+	if sf.n() != 1 || f.reads() != 1 || f.execCount() != 1 {
+		t.Fatalf("stat ran %d times, mount table read %d times, execs %d; want the stat on the created box and one table read on reuse",
+			sf.n(), f.reads(), f.execCount())
 	}
 }
 
@@ -241,7 +252,8 @@ func TestContextMountMismatchRemovesAnIdleReusedBox(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.ReleaseBox(name)
-	sf.set("10:77:0", nil)
+	replacedCtx(f, name)   // the idle box: its mount table
+	sf.set("10:77:0", nil) // the fresh box: its in-box stat
 	_, _, _, err = m.Wrap(context.Background(), dir, "s2", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
 		t.Fatalf("err = %v, want the mount refusal", err)
@@ -252,8 +264,10 @@ func TestContextMountMismatchRemovesAnIdleReusedBox(t *testing.T) {
 	if strings.Contains(err.Error(), "spawn again") {
 		t.Fatalf("err = %v: the retry was the new spawn; the refusal is final", err)
 	}
-	if f.runs() != 2 || f.stops() != 2 || sf.n() != 3 {
-		t.Fatalf("runs=%d stops=%d checks=%d, want the idle box and one fresh box, each checked and removed", f.runs(), f.stops(), sf.n())
+	// Each checked: the idle box from its mount table, each created box by stat.
+	if f.runs() != 2 || f.stops() != 2 || sf.n() != 2 || f.reads() != 1 {
+		t.Fatalf("runs=%d stops=%d stats=%d table reads=%d, want the idle box and one fresh box, each checked and removed",
+			f.runs(), f.stops(), sf.n(), f.reads())
 	}
 	for n, live := range m.active {
 		if live != 0 {
@@ -474,11 +488,12 @@ func TestDeskMountReplacedWhileBoxRuns(t *testing.T) {
 	dir := t.TempDir()
 	ms := ctxMounts(FileID{Dev: 10, Ino: 20})
 	ms[0].ReplacedMsg = msg
-	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ms); err != nil {
+	_, _, name, err := m.Wrap(context.Background(), dir, "s1", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
+	if err != nil {
 		t.Fatal(err)
 	}
-	sf.set("10:77:0", nil)
-	_, _, _, err := m.Wrap(context.Background(), dir, "s2", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
+	replacedCtx(f, name)
+	_, _, _, err = m.Wrap(context.Background(), dir, "s2", BoxKey{Context: "c"}, []string{"claude"}, nil, ms)
 	if err == nil || !errors.Is(err, ErrContextMountChanged) {
 		t.Fatalf("err = %v, want the mount refusal", err)
 	}

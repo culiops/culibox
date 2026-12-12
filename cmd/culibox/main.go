@@ -950,9 +950,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// the host record the identity it compares. A Mac's guard locks cover only
 	// single files on a case-insensitive volume; a folder, or a file on a
 	// case-sensitive volume, is not locked and gets no warning while sessions
-	// run, though the next spawn into that box is refused on the identity the VM
-	// recorded. Whether the VM's read-only mount drops is not measured. After
-	// Reconcile, so the sessions it adopted are counted.
+	// run, though the next spawn into that box is refused when, once the VM has
+	// looked the guard's path up, its mount is gone from the box's mount table
+	// or no longer shows the Mac's file (#442). Whether the VM's read-only mount
+	// drops is not measured. After Reconcile, so the sessions it adopted are
+	// counted.
 	var stopGuardCheck func()
 	if layer != nil && layer.vm == nil && runtime.GOOS == "linux" {
 		stopGuardCheck = startGuardCheck(boxes, guardCheckEvery)

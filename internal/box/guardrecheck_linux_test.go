@@ -127,8 +127,10 @@ func TestAnIdleOldBoxIsRecreatedOnceOnReuse(t *testing.T) {
 // A live box an older CuliBox made is reused as before #400: its guards are
 // compared once, with the host, and never again, so a later save by rename does
 // not refuse the next session. Without a record that is also a known limit: a
-// guard whose bind the kernel dropped reads as the host's current file and
-// passes; the box keeps it until its sessions end (docs/SECURITY.md).
+// guard whose bind the kernel drops after that one comparison is not seen; the
+// box keeps it until its sessions end (docs/SECURITY.md). (Since #442 the one
+// comparison reads the box's mount table, so a bind already dropped by then is
+// refused: TestALiveOldBoxComparesItsGuardsOnItsFirstReuse.)
 func TestALiveOldBoxIsReusedWithItsGuardsComparedOnce(t *testing.T) {
 	m, f, ws := guardFlipWorkspace(t)
 	sf := &statFake{}
@@ -143,19 +145,48 @@ func TestALiveOldBoxIsReusedWithItsGuardsComparedOnce(t *testing.T) {
 	if _, _, _, err := m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatalf("a live old box whose guards match: %v", err)
 	}
-	if got := sf.calls[1]; len(got) < 8 || !slices.Contains(got[7:], claude) {
-		t.Fatalf("the first reuse's stat = %v, want the guards compared once", got)
+	// Both reuses are read from the box's mount table, never by stat in it (#442).
+	if sf.n() != 1 || f.reads() != 1 {
+		t.Fatalf("stats=%d table reads=%d, want the stat on the created box only and one table read", sf.n(), f.reads())
 	}
+	// The save by rename detaches the guard's bind (no entry in the box's mount
+	// table any more). Compared now, that would refuse the spawn, so the third
+	// session passing is the guards not compared again: the workspace alone.
 	replaceByRename(t, claude, "# edited\n")
 	if _, _, _, err := m.Wrap(context.Background(), ws, "s3", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatalf("the third session after a save by rename: %v", err)
 	}
-	if want := inBoxStatArgv(name, ws); !slices.Equal(sf.calls[2], want) {
-		t.Fatalf("the second reuse's stat = %v, want the workspace alone: %v", sf.calls[2], want)
+	if sf.n() != 1 || f.reads() != 2 {
+		t.Fatalf("stats=%d table reads=%d, want the second reuse read from the table too", sf.n(), f.reads())
 	}
 	if f.runs() != 1 || f.stops() != 0 {
 		t.Fatalf("runs=%d stops=%d, want the one live box reused", f.runs(), f.stops())
 	}
+}
+
+// The first reuse of a live box an older CuliBox made compares its guards: one
+// whose bind is gone from the box's mount table is refused, and the box kept.
+// Without a record (no born) that is the entry at the guard's path, which must
+// be the bind of the host's file there (#442); before, a bind the kernel dropped
+// read as the host's current file and passed (TestALiveOldBoxIsReusedWithItsGuardsComparedOnce).
+func TestALiveOldBoxComparesItsGuardsOnItsFirstReuse(t *testing.T) {
+	m, f, ws := guardFlipWorkspace(t)
+	claude := filepath.Join(ws, "CLAUDE.md")
+	writeFile(t, claude, "# rules\n")
+	_, _, name, err := m.Wrap(context.Background(), ws, "s1", BoxKey{}, []string{"claude"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	olden(f, name)
+	f.showAt(name, claude, "")
+	_, _, _, err = m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil)
+	if !errors.Is(err, ErrWorkspaceMountChanged) {
+		t.Fatalf("err = %v, want ErrWorkspaceMountChanged", err)
+	}
+	if want := "guard " + claude + ": the mounted file or folder is not the one that was checked (it was replaced since the box started); refusing"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	wantKept(t, f, err)
 }
 
 // A box this build created carries the label, so its guards are compared on

@@ -101,6 +101,11 @@ func (c *spawnClient) BindSources(context.Context, string) (map[string]string, e
 	return map[string]string{}, nil
 }
 
+// InitProcess is only asked of a box found running; this client never has one.
+func (c *spawnClient) InitProcess(context.Context, string) (int, string, error) {
+	return 0, "", errors.New("spawnClient: no box is found running")
+}
+
 func testCASetForArgv(t *testing.T) extraca.Set {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

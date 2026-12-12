@@ -70,6 +70,12 @@ func (d *keptDocker) BindSources(context.Context, string) (map[string]string, er
 	return nil, nil
 }
 
+// InitProcess is only asked by a reused box's mount check, which these tests
+// never reach.
+func (d *keptDocker) InitProcess(context.Context, string) (int, string, error) {
+	return 0, "", errors.New("keptDocker: no box process")
+}
+
 const keptAPIBox = "ab-box-0123456789ab"
 
 // keptAPI is a Server with profiles p and q over a real box manager, and the
