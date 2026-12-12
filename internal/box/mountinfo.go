@@ -165,17 +165,24 @@ var procMountTables = readProcMountTables
 // Options.MountTables.
 //
 // Before either table is read it looks up each path of look (lookUpHostPath,
-// the answer dropped): on a network filesystem the kernel learns that a path
+// what it finds dropped): on a network filesystem the kernel learns that a path
 // was replaced on the server only when something looks it up, and drops the
 // binds made on the stale entry then. Read first, the box's table would still
 // show the bind of a guard no longer there, which the agent's next touch would
-// drop. The in-box stat this check replaced was such a lookup.
+// drop. The in-box stat this check replaced was such a lookup, and refused when
+// it could not run. So a lookup that fails for another reason than the path
+// being gone (a folder the agent made unsearchable, a symlink put above the
+// leaf) is an error here, before any table is read, and the check fails
+// closed: the walk stopped above the leaf, so a stale bind could still be in
+// the table.
 func readProcMountTables(_ context.Context, pid int, look []string) (host, box []byte, err error) {
 	if pid <= 0 {
 		return nil, nil, errors.New("no process id for the box")
 	}
 	for _, p := range look {
-		lookUpHostPath(p)
+		if err := lookUpHostPath(p); err != nil {
+			return nil, nil, err
+		}
 	}
 	if box, err = readMountTable("/proc/" + strconv.Itoa(pid) + "/mountinfo"); err != nil {
 		return nil, nil, err
@@ -186,9 +193,11 @@ func readProcMountTables(_ context.Context, pid int, look []string) (host, box [
 	return host, box, nil
 }
 
-// lookUpHostPath looks host path p up, with lstat, and drops the answer: a path
-// that is gone is a lookup too. A var so a test can see when it runs.
-var lookUpHostPath = func(p string) { _, _ = os.Lstat(p) }
+// lookUpHostPath looks host path p up, every component down to the leaf, with
+// no symlink followed (lookUpNoFollow, Linux only), and drops what it finds: a
+// path that is gone is a lookup too, and nil. Any other failure is an error. A
+// var so a test can see when it runs.
+var lookUpHostPath = lookUpNoFollow
 
 // readMountTable reads file p, at most one byte over maxMountTable, so a table
 // over the cap is refused by parseMountTable and never read whole. A var so a

@@ -340,8 +340,9 @@ func TestReusedBoxInTheVMIsReadThroughTheHook(t *testing.T) {
 // process and this process's own. On Linux both parse; elsewhere there is no
 // /proc and the read fails, so the check fails closed (macOS sets the hook).
 func TestProcMountTablesReadsProc(t *testing.T) {
-	// The lookups' answers are dropped: a missing path, or one no system call
-	// takes, changes nothing.
+	// A path that is not there is looked up too, and one that names nothing the
+	// kernel could look up (a NUL byte, not absolute) is left out: neither stops
+	// the read.
 	look := []string{t.TempDir(), filepath.Join(t.TempDir(), "missing"), "/a\x00b", "relative"}
 	host, box, err := readProcMountTables(context.Background(), os.Getpid(), look)
 	if runtime.GOOS != "linux" {
@@ -367,15 +368,23 @@ func TestProcMountTablesReadsProc(t *testing.T) {
 	}
 }
 
-// #442: on this host every path is looked up (lstat, its answer dropped) before
-// either table is read. A network filesystem's kernel learns that a path was
-// replaced on the server only on a lookup, and drops the binds made on the stale
-// entry then; read first, the table would still show them.
+// #442: on this host every path is looked up before either table is read. A
+// network filesystem's kernel learns that a path was replaced on the server
+// only on a lookup, and drops the binds made on the stale entry then; read
+// first, the table would still show them. A lookup that fails (lookUpHostPath
+// says only a path that is not there is no failure) is a check that could not
+// run: no further path is looked up and no table is read.
 func TestProcMountTablesLooksThePathsUpFirst(t *testing.T) {
 	var log []string
 	oldLook, oldRead := lookUpHostPath, readMountTable
 	t.Cleanup(func() { lookUpHostPath, readMountTable = oldLook, oldRead })
-	lookUpHostPath = func(p string) { log = append(log, "lookup "+p) }
+	lookUpHostPath = func(p string) error {
+		log = append(log, "lookup "+p)
+		if p == "/unsearchable/w" {
+			return errors.New("permission denied")
+		}
+		return nil
+	}
 	readMountTable = func(p string) ([]byte, error) {
 		log = append(log, "read "+p)
 		return []byte(p + "\n"), nil
@@ -391,6 +400,14 @@ func TestProcMountTablesLooksThePathsUpFirst(t *testing.T) {
 	log = nil
 	if _, _, err := readProcMountTables(context.Background(), 0, []string{"/w"}); err == nil || len(log) != 0 {
 		t.Fatalf("pid 0: err=%v calls=%q, want a refusal before any lookup or read", err, log)
+	}
+	log = nil
+	host, box, err = readProcMountTables(context.Background(), 42, []string{"/w", "/unsearchable/w", "/after"})
+	if err == nil || !strings.Contains(err.Error(), "permission denied") || host != nil || box != nil {
+		t.Fatalf("a failed lookup: tables %q %q, err %v; want the lookup's error and no table", host, box, err)
+	}
+	if want := []string{"lookup /w", "lookup /unsearchable/w"}; !slices.Equal(log, want) {
+		t.Fatalf("calls = %q, want %q: nothing after the failed lookup", log, want)
 	}
 }
 
