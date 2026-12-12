@@ -52,6 +52,19 @@ func (u *e2eUpstream) snapshot() []e2eSeen {
 	return append([]e2eSeen(nil), u.seen...)
 }
 
+// waitSeen waits up to 5 s for the upstream to have seen at least n requests,
+// and returns what it saw.
+func (u *e2eUpstream) waitSeen(n int) []e2eSeen {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		seen := u.snapshot()
+		if len(seen) >= n || !time.Now().Before(deadline) {
+			return seen
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func (u *e2eUpstream) counts() (inits, deletes int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -347,8 +360,9 @@ func TestMCPEndToEnd(t *testing.T) {
 	}
 
 	// What the upstream saw: the bearer token, and from the second request on
-	// the session id and the version header.
-	seen := up.snapshot()
+	// the session id and the version header. The notification gets no reply,
+	// so its forward may still be on its way: wait for all four.
+	seen := up.waitSeen(4)
 	if len(seen) != 4 {
 		t.Fatalf("upstream saw %d requests, want 4: %+v", len(seen), seen)
 	}
@@ -360,14 +374,17 @@ func TestMCPEndToEnd(t *testing.T) {
 			t.Fatalf("request %d (%s) session %q version %q", i, s.RPC, s.Session, s.Version)
 		}
 	}
-	// The notification and tools/list go out together, so they may reach the
-	// server in either order (exchanges of one stream run at once).
-	got := map[string]int{}
-	for _, s := range seen {
+	// initialize is answered before anything else is sent, and tools/call is
+	// sent only after the tools/list reply. The notification goes out with
+	// tools/list and gets no reply, so it may reach the server before or after
+	// either of them (exchanges of one stream run at once).
+	got, at := map[string]int{}, map[string]int{}
+	for i, s := range seen {
 		got[s.RPC]++
+		at[s.RPC] = i
 	}
-	if seen[0].RPC != "initialize" || seen[3].RPC != "tools/call" || len(got) != 4 ||
-		got["notifications/initialized"] != 1 || got["tools/list"] != 1 {
+	if seen[0].RPC != "initialize" || len(got) != 4 || got["notifications/initialized"] != 1 ||
+		got["tools/list"] != 1 || got["tools/call"] != 1 || at["tools/list"] > at["tools/call"] {
 		t.Fatalf("upstream saw %+v", seen)
 	}
 

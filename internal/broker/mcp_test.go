@@ -1399,6 +1399,9 @@ func TestMCPRouteSessionEndsMidStream(t *testing.T) {
 	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
 	c.next(t)
 	n, resolves := up.n.Load(), fr.count()
+	// The first row is written just after its reply: wait for it, so the
+	// refusal's row cannot come first.
+	waitRows(t, rec, 1)
 
 	mu.Lock()
 	sv.Live = false
@@ -1418,7 +1421,8 @@ func TestMCPRouteSessionEndsMidStream(t *testing.T) {
 		t.Fatalf("%d DELETEs: the server's session was not ended", deletes.Load())
 	}
 	rows := rec.mcpRows()
-	if len(rows) != 3 || rows[1].Outcome != string(OutcomeDeniedSession) || rows[2].Outcome != mcpfwd.OutcomeSessionEnd {
+	if len(rows) != 3 || rows[0].Outcome != mcpfwd.OutcomeOK || rows[1].Outcome != string(OutcomeDeniedSession) ||
+		rows[2].Outcome != mcpfwd.OutcomeSessionEnd {
 		t.Fatalf("rows %+v", rows)
 	}
 	// A new spawn under the same id (another nonce) is refused the same way.
