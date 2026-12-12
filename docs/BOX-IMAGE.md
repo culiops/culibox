@@ -10,7 +10,9 @@ test fails when the two drift apart.
 
 `node:24-bookworm-slim`, pinned by digest `sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530`.
 It carries Node.js and the Debian packages of the base itself, which change only when this digest is
-bumped. npm comes from its own pin (below).
+bumped. npm comes from its own pin (below). CuliBox starts a box with `/bin/sleep`, starts each session
+with `/bin/sh` and runs the node at `/usr/local/bin/node` for its safety checks, so a custom `box_image`
+must provide all three at those paths.
 
 ## Pinned tools and MCP servers
 

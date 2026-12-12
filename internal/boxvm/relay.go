@@ -237,6 +237,9 @@ type Relay struct {
 // (with the key's id, which is not in argv); Ensure adds the config label that
 // carries that hash. It names the key's variable and never holds the key.
 func (r *Relay) runArgs(gw netip.Addr, extra ...string) []string {
+	// Bare `node` is safe here only because the relay is a fresh read-only container
+	// with no home and no writable mount, so its PATH holds image-owned folders
+	// alone. A box (agent-writable home) must use box.InBoxNode instead (#430).
 	args := []string{"run", "-d", "--init", "--name", RelayName(r.Instance), "--network", "host", "--entrypoint", "node",
 		"--cap-drop=ALL", "--security-opt", "no-new-privileges", "--read-only", "--pids-limit", "64", "--pull=never",
 		"--user", fmt.Sprintf("%d:%d", r.UID, r.GID),

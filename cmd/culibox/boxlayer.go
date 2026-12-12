@@ -553,18 +553,22 @@ func (l *boxLayer) vmIDs(ctx context.Context, paths []string) ([]box.FileID, err
 	return out, nil
 }
 
-// execNode runs `node -e <script>` in the named box and returns its stdout.
+// execNode runs `node -e <script>` in the named box and returns its stdout. Node
+// is named by absolute path (box.InBoxNode), never through the box PATH: the
+// loopback check's answer is trusted, and an agent can plant a `node` in its
+// writable ~/go/bin (#430).
 func (l *boxLayer) execNode(name string) boxvm.ExecFunc {
 	return func(ctx context.Context, script string) (string, error) {
-		return l.cli.Run(ctx, []string{"exec", name, "node", "-e", script})
+		return l.cli.Run(ctx, []string{"exec", name, box.InBoxNode, "-e", script})
 	}
 }
 
 // egressExec runs the egress probe's script in the named box. The credential
-// goes to `node -e` on stdin only (docker exec -i), never in argv or env.
+// goes to `node -e` on stdin only (docker exec -i), never in argv or env. Node is
+// named by absolute path for the same reason as in execNode (#430).
 func (l *boxLayer) egressExec(name string) egress.ExecInput {
 	return func(ctx context.Context, script, stdin string) (string, error) {
-		return l.cli.RunInput(ctx, []string{"exec", "-i", name, "node", "-e", script}, stdin)
+		return l.cli.RunInput(ctx, []string{"exec", "-i", name, box.InBoxNode, "-e", script}, stdin)
 	}
 }
 

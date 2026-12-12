@@ -130,8 +130,24 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 	if m.Runtime() == runtimeSysbox {
 		args = append(args, "--runtime="+runtimeSysbox)
 	}
-	return append(args, m.opts.Image, "sleep", "infinity")
+	// /bin/sleep by absolute path: the entrypoint hands over with exec, and a bare
+	// sleep is looked up through the image PATH, whose agent-writable ~/go/bin
+	// comes first, so a program left there by an earlier session (the home survives
+	// a recreate) would run as the box's first process while the egress probe runs
+	// (#430). No hash or reuse check reads this argv: ensure compares names, labels
+	// and mounts, so no existing box is recreated by it.
+	return append(args, m.opts.Image, "/bin/sleep", "infinity")
 }
+
+// InBoxNode is the box image's node, by absolute path. CuliBox runs it inside a
+// box for the egress probe and the darwin loopback check, and trusts what it
+// prints, so it must never be looked up through the box PATH: that PATH puts the
+// agent-writable /home/agent/go/bin ahead of /usr/local/bin, and the box home
+// survives a recreate, so a planted `node` would decide the containment proof
+// (#430). The node base image installs it here (measured in the box image; a
+// test pins that the Dockerfile leaves it alone). Same class as /usr/bin/stat in
+// checkMountIDs.
+const InBoxNode = "/usr/local/bin/node"
 
 // execArgv builds the argv a session actually runs. Environment is forwarded BY
 // NAME (`-e NAME`), never by value: argv is world-readable through `ps` on the
@@ -148,7 +164,9 @@ func (m *Manager) execArgv(boxName, cwd, sessionID string, argv, env []string) [
 	for _, name := range forwardableEnvNames(env) {
 		out = append(out, "-e", name)
 	}
-	out = append(out, boxName, "sh", "-c", inContainerWrap, pidFile(sessionID), homePidArg(sessionID))
+	// /bin/sh by absolute path, for the same reason as the box's /bin/sleep: a
+	// planted sh in the agent-writable ~/go/bin would otherwise be the wrapper.
+	out = append(out, boxName, "/bin/sh", "-c", inContainerWrap, pidFile(sessionID), homePidArg(sessionID))
 	return append(out, argv...)
 }
 
