@@ -1185,6 +1185,10 @@ func TestMCPRefusalRowsThrottled(t *testing.T) {
 		return n
 	}
 	refused := func() int { return count(mcpfwd.OutcomeRemoved) }
+	// A row is written just after its reply: wait for the first one.
+	for deadline := time.Now().Add(5 * time.Second); refused() < 1 && time.Now().Before(deadline); {
+		time.Sleep(2 * time.Millisecond)
+	}
 	if n, busy := refused(), count(mcpfwd.OutcomeBusy); n != 1 || busy > 1 {
 		t.Fatalf("%d removed and %d busy rows for a burst of 1000 in one second", n, busy)
 	}

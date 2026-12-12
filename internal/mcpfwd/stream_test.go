@@ -937,6 +937,11 @@ func TestStreamLineTotal(t *testing.T) {
 	io.WriteString(pw, ` `)
 	time.Sleep(600 * time.Millisecond)
 	io.WriteString(pw, `"id":1,"method":"a"}`+"\n")
+	// Line 1's answer first: the trickle below ends the stream, and with it an
+	// exchange still in flight.
+	for deadline := time.Now().Add(5 * time.Second); len(s.replies()) < 1 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	// A trickle: a byte every 50 ms, never silent, never done.
 	stop := make(chan struct{})
 	trickled := make(chan struct{})
