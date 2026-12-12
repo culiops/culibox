@@ -934,6 +934,40 @@ func TestExchangeTimeoutAndCancel(t *testing.T) {
 	}
 }
 
+// lateReply is the transport of a request whose reply is handed back only
+// after the request's context ended: net/http says a reply can race the end of
+// the context ("check for a response racing the context close, and use the
+// response if available"), and the CI run of ubuntu-arm saw one, an empty 200
+// at the 15 minutes, as mcp_upstream_status instead of mcp_timeout.
+type lateReply struct{}
+
+func (lateReply) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+}
+
+// A reply that comes after the exchange ended (its 15 minutes, or its ctx) is
+// no answer: a timeout, or a cancel that emits nothing, never a status.
+func TestExchangeReplyAfterTheEndIsStillTheEnd(t *testing.T) {
+	e := newEnv(t, http.NotFoundHandler())
+	e.up.Client.Transport.(*http.Transport).RegisterProtocol("https", lateReply{})
+
+	old := exchangeTimeout
+	t.Cleanup(func() { exchangeTimeout = old })
+	exchangeTimeout = 50 * time.Millisecond
+	res, lines := collect(t, e.up, &State{}, toolsCall)
+	exchangeTimeout = old // the cancel below must be what ends the second exchange
+	wantOutcome(t, res, OutcomeTimeout, 0)
+	wantLines(t, lines, errText("7", "example.com did not answer within 15 minutes."))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	var got []string
+	res = Exchange(ctx, e.up, &State{}, []byte(toolsCall), func(b []byte) error { got = append(got, string(b)); return nil })
+	wantOutcome(t, res, OutcomeCancelled, 0)
+	wantLines(t, got)
+}
+
 func TestExchangeReflectedToken(t *testing.T) {
 	escaped := `sk-test\/SECRET-token-value`
 	for name, reply := range map[string]string{
