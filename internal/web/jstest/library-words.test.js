@@ -207,7 +207,6 @@ const W = [
   ["W13", "LIBU_UPDATED_TODAY", null, "Updated today"],
   ["W13", "LIBU_UPDATED_ONE_DAY", null, "Updated 1 day ago"],
   ["W13", "LIBU_UPDATED_DAYS", [2], "Updated 2 days ago"],
-  ["W13", "LIBU_LINE_SEP", null, " · "],
   ["W14", "LIBU_CANNOT_OFFER", ["v0.5.0", "its skill is no longer in the same folder"], "v0.5.0 cannot be offered: its skill is no longer in the same folder."],
   ["W15", "LIBU_NEW_TITLE", ["incident-notes"], "What is new in incident-notes"],
   ["W16", "LIBU_FROM_TO", ["v1.3.2", "v1.4.0"], "v1.3.2 → v1.4.0"],

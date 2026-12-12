@@ -67,8 +67,8 @@ function libpCell(o) {
 }
 
 // libpStateLines: a skill row's update states (libuCell), each one `.c-sub.lib-ustate` line under the description (mock C1,
-// revision 2): the chip with the offered version after it, then the waiting / amber / muted lines, then "Updated 2 days ago · " and
-// the go-back link. The amber one is a class (`lib-warn`) so desktop.css's own rule colours it.
+// revision 2): the chip with the offered version after it, then the waiting / amber / muted lines, then "Updated 2 days ago" and
+// the go-back link on the next line. The amber one is a class (`lib-warn`) so desktop.css's own rule colours it.
 function libpStateLines(cell, entry) {
   const nodes = [];
   if (cell.chip) {
@@ -78,15 +78,17 @@ function libpStateLines(cell, entry) {
     nodes.push(line);
   }
   for (const l of cell.nameLines) {
-    const line = libpEl("div", "c-sub lib-ustate" + (l.amber ? " lib-warn" : ""));
-    if (l.text) line.appendChild(document.createTextNode(l.link ? l.text + LIBU_LINE_SEP : l.text));
+    if (l.text) nodes.push(libpEl("div", "c-sub lib-ustate" + (l.amber ? " lib-warn" : ""), l.text));
     if (l.link) {
+      // The go-back link is a line of its own under "Updated N days ago" (mock C1), named for its row as the Update button is.
+      const line = libpEl("div", "c-sub lib-ustate");
       const b = libpEl("button", "link", l.link);
       b.type = "button";
+      b.setAttribute("aria-label", l.link + " of " + entry.name);
       b.onclick = () => libuBack(entry);
       line.appendChild(b);
+      nodes.push(line);
     }
-    nodes.push(line);
   }
   return nodes;
 }

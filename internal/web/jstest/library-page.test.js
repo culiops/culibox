@@ -1346,16 +1346,28 @@ test("the other states are one muted line each under the description: waiting, s
   }
 });
 
-test("after an update: 'Updated 2 days ago · ' and the link 'Go back to the previous version' (a button.link) in the Name cell", async () => {
+test("after an update: 'Updated 2 days ago' on one line and the link 'Go back to the previous version' on the next, no separator (mock C1)", async () => {
   const p = updPage(UPD_VIEW);
   await p.lex("loadLibrary")();
-  const [line] = stateLines(skillRow(p, "cost-report"));
-  assert.strictEqual(ownText(line), "Updated 2 days ago · ");
-  const link = line.querySelector("button.link");
+  const lines = stateLines(skillRow(p, "cost-report"));
+  assert.strictEqual(lines.length, 2);
+  assert.deepStrictEqual(lines.map((l) => classes(l).join(" ")), ["c-sub lib-ustate", "c-sub lib-ustate"]);
+  assert.strictEqual(lines[0].textContent, "Updated 2 days ago", "no dot after the date");
+  assert.strictEqual(lines[0].querySelector("button"), null);
+  const link = lines[1].querySelector("button.link");
   assert.strictEqual(link.textContent, "Go back to the previous version");
   assert.strictEqual(link.type, "button");
-  assert.strictEqual(line.children[line.children.length - 1], link);
+  assert.strictEqual(lines[1].children.length, 1);
+  assert.strictEqual(lines[1].textContent, "Go back to the previous version", "nothing but the link on its line");
   assert.strictEqual(skillRow(p, "cost-report").children[0].children[2].textContent, "v2.1.0", "the Version cell has only the current version");
+});
+
+test("each Go back link is named for its row, as the Update button is, and the visible words are unchanged", async () => {
+  const p = updPage(updView([UPD.back, Object.assign({}, UPD.back, { name: "other-skill" })], { on: true, offers: 0 }));
+  await p.lex("loadLibrary")();
+  const labels = ["cost-report", "other-skill"].map((n) => skillRow(p, n).querySelector("button.link"));
+  assert.deepStrictEqual(labels.map((b) => b.getAttribute("aria-label")), ["Go back to the previous version of cost-report", "Go back to the previous version of other-skill"]);
+  assert.deepStrictEqual(labels.map((b) => b.textContent), ["Go back to the previous version", "Go back to the previous version"]);
 });
 
 test("an offer row has two .ent-act lines; a plain skill row has no state line and one .ent-act", async () => {
@@ -1415,8 +1427,8 @@ test("J4: with the check off the Go back link stays (the stored previous version
   const p = updPage(updView([e], { on: false, offers: 0 }));
   await p.lex("loadLibrary")();
   const lines = stateLines(skillRow(p, "cost-report"));
-  assert.strictEqual(lines.length, 1);
-  assert.ok(lines[0].querySelector("button.link"));
+  assert.strictEqual(lines.length, 2, "the date line and the link line, nothing else");
+  assert.ok(lines[1].querySelector("button.link"));
 });
 
 test("Update… fetches the view (behind the pending line) and opens What is new before anything is posted", async () => {
@@ -1583,7 +1595,7 @@ test("Go back asks W30 (default focus), then posts the previous commit and reloa
   const p = updPage(UPD_VIEW);
   await p.lex("loadLibrary")();
   p.calls.length = 0;
-  const link = () => stateLines(skillRow(p, "cost-report"))[0].querySelector("button.link");
+  const link = () => skillRow(p, "cost-report").querySelector("button.link");
   link().click();
   const ask = await asks(p, 1);
   const o = ask.opts;
@@ -1607,7 +1619,7 @@ test("clicking Go back twice asks once", async () => {
   const p = updPage(UPD_VIEW);
   await p.lex("loadLibrary")();
   p.calls.length = 0;
-  const link = stateLines(skillRow(p, "cost-report"))[0].querySelector("button.link");
+  const link = skillRow(p, "cost-report").querySelector("button.link");
   link.click();
   link.click();
   await asks(p, 1);
@@ -1624,7 +1636,7 @@ test("Go back with no project on: 'No project uses it.'; a refusal (no_previous)
   const p = updPage(updView([e], { on: true, offers: 0 }), { ["POST " + BASE + "cost-report/back"]: Object.assign(new Error(words), { code: "no_previous", status: 409 }) });
   await p.lex("loadLibrary")();
   p.calls.length = 0;
-  stateLines(skillRow(p, "cost-report"))[0].querySelector("button.link").click();
+  skillRow(p, "cost-report").querySelector("button.link").click();
   const ask = await asks(p, 1);
   assert.strictEqual(ask.opts.body, "No project uses it.");
   answer(ask, "confirm");
@@ -1678,4 +1690,41 @@ test("desktop.css: the library updates block: the amber line needs the muted rul
   const at = DESK.indexOf("/* library updates (1c");
   assert.ok(at > DESK.indexOf("@media (min-width: 701px)"), "inside the desktop block");
   assert.ok(DESK.indexOf("#ask-modal .lib-news {") > DESK.indexOf("#ask-modal .lib-kvs {"), ".lib-news comes after the .lib-kvs grid it overrides");
+});
+
+test("L1: the dialog and the posted review follow the reply's review, not the row's flag", async () => {
+  // The row says text only (review false); the reply says review true (the version now adds a script): What is new opens, the post carries true.
+  const p = updPage(UPD_VIEW, { ["GET " + BASE + "incident-notes/update"]: Object.assign({}, DOC_REVIEW, { to: { commit: COMMIT_NEW, seen: ago(5) } }) });
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  skillRow(p, "incident-notes").children[0].children[4].children[1].children[0].click();
+  const ask = await asks(p, 1);
+  assert.strictEqual(ask.opts.title, "What is new in incident-notes");
+  assert.strictEqual(ask.opts.focusCancel, true);
+  answer(ask, "confirm");
+  for (let i = 0; i < 20 && p.calls.length < 3; i++) await tick();
+  assert.deepStrictEqual(p.calls[1].slice(0, 2), [BASE + "incident-notes/update", "POST"]);
+  assert.deepStrictEqual(p.calls[1][2], { to: COMMIT_NEW, review: true });
+  // The other way: the row says review (Update…), the reply says text only: the text-only confirmation, review false.
+  const q = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: Object.assign({}, DOC_TEXT, { to: { commit: COMMIT_NEW, tag: "v1.4.0", seen: ago(5) } }) });
+  await q.lex("loadLibrary")();
+  q.calls.length = 0;
+  skillRow(q, "terraform-review").children[0].children[4].children[1].children[0].click();
+  const ask2 = await asks(q, 1);
+  assert.strictEqual(ask2.opts.body, "Only its text changed.");
+  answer(ask2, "confirm");
+  for (let i = 0; i < 20 && q.calls.length < 3; i++) await tick();
+  assert.deepStrictEqual(q.calls[1][2], { to: COMMIT_NEW, review: false });
+});
+
+test("M6: a reply with no to.commit (and no commit on the row) is a refusal: the list is read again, then the words are shown", async () => {
+  const noCommit = updView([skillEntry("terraform-review", { update: { state: "offer", review: true, to: { tag: "v1.4.0", seen: ago(20) } } })], { on: true, offers: 1 });
+  const p = updPage(noCommit, { ["GET " + BASE + "terraform-review/update"]: Object.assign({}, DOC_REVIEW, { to: {} }) });
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  skillRow(p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.strictEqual(p.err.textContent, "CuliBox could not read the answer to this check. Try again.");
+  assert.deepStrictEqual(p.calls.map((c) => c[1]), ["GET", "GET"], "the view, then the list");
+  assert.strictEqual(p.box.asks.length, 0);
 });

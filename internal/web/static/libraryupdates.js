@@ -34,7 +34,6 @@ const LIBU_OFFERED_SOON = "Offered soon."; // W11: the offer date is past, the n
 const LIBU_UPDATED_TODAY = "Updated today"; // W13
 const LIBU_UPDATED_ONE_DAY = "Updated 1 day ago"; // W13
 const LIBU_UPDATED_DAYS = (n) => "Updated " + n + " days ago"; // W13
-const LIBU_LINE_SEP = " · "; // W13: between the line and the W4 link
 const LIBU_CANNOT_OFFER = (subject, reason) => subject + " cannot be offered" + (reason !== "" ? ": " + reason : "") + "."; // W14
 
 // W15-W30: "What is new" and the two confirmations.
@@ -155,7 +154,7 @@ function libuUpdatedLine(version, nowMs) {
 //   nameLines    the state lines under the description, in this order: the state line (waiting W10-W12, blocked W14, source_changed
 //                W5), W6 when the check could not reach the source, then W13 with the W4 link once an update was made. The
 //                rare case of all three draws three lines; none is dropped.
-//                [{text, muted?, amber?, link?}] (link: the text of the button drawn after text and LIBU_LINE_SEP; text is "" when
+//                [{text, muted?, amber?, link?}] (link: the text of the button, drawn on the line after text (no separator: mock C1); text is "" when
 //                the date of the update is not known, then only the link is drawn)
 //   action       "update" (W2) | "review" (W3) | "" (a small button on its own line under View and Remove...)
 // A shipped entry, a url entry and an entry with no update member get an empty cell.
@@ -372,7 +371,6 @@ async function libuUpdate(entry, btn) {
   libuRunning = true;
   try {
     setLibraryErr("");
-    const review = libuObj(entry.update).review === true;
     let doc;
     try {
       doc = await withPending(btn, LIB_LOADING, () => api(libuEntryUrl(entry.name) + "/update"));
@@ -382,9 +380,12 @@ async function libuUpdate(entry, btn) {
     }
     const to = libuStr(libuObj(libuObj(doc).to).commit) || libuStr(libuObj(libuObj(entry.update).to).commit);
     if (to === "") {
-      setLibraryErr(LIB_BAD_ANSWER);
+      await libuRefused(new Error(LIB_BAD_ANSWER));
       return;
     }
+    // The reply says what this update is now: the dialog and the posted review follow it, not the row's flag, so a version that now adds
+    // a script always gets What is new. A reply with no review (not sent) keeps the row's.
+    const review = typeof libuObj(doc).review === "boolean" ? doc.review : libuObj(entry.update).review === true;
     if (!(review ? await libuAskNews(entry, doc) : await libuAskText(entry, doc))) return;
     try {
       await api(libuEntryUrl(entry.name) + "/update", libpPost({ to, review }));
@@ -456,7 +457,7 @@ if (typeof module !== "undefined" && module.exports) {
     libuWhatsNew, libuConfirmText, libuBackText, libuIsReleaseTag, libuStep2Row, libuSetCount, libuRefreshCount,
     LIBU_CHIP, LIBU_UPDATE, LIBU_UPDATE_REVIEW, LIBU_GO_BACK_LINK, LIBU_SOURCE_CHANGED, LIBU_UNREACHABLE, LIBU_MCP_HEAD,
     LIBU_SEEN, LIBU_NEWER, LIBU_SEEN_TODAY, LIBU_SEEN_ONE_DAY, LIBU_SEEN_DAYS, LIBU_OFFERED_ON, LIBU_OFFERED_SOON,
-    LIBU_UPDATED_TODAY, LIBU_UPDATED_ONE_DAY, LIBU_UPDATED_DAYS, LIBU_LINE_SEP, LIBU_CANNOT_OFFER,
+    LIBU_UPDATED_TODAY, LIBU_UPDATED_ONE_DAY, LIBU_UPDATED_DAYS, LIBU_CANNOT_OFFER,
     LIBU_NEW_TITLE, LIBU_FROM_TO, LIBU_NEW_SCRIPT, LIBU_CHANGED_SCRIPT, LIBU_NEW_TOOLS, LIBU_CHANGED_TOOLS, LIBU_NEW_SETTING,
     LIBU_CHANGED_SETTING, LIBU_REMOVED_SETTING, LIBU_TEXT_TOO, LIBU_USED_BY, LIBU_USED_BY_NONE, LIBU_CANCEL, LIBU_CONFIRM_UPDATE,
     LIBU_CONFIRM_TITLE, LIBU_CONFIRM_TEXT_ONLY, LIBU_BACK_TITLE, LIBU_GO_BACK,
