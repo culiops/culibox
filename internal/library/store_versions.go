@@ -391,6 +391,9 @@ const (
 const (
 	auditUpdated  = "updated"
 	auditWentBack = "went_back"
+	// auditDeclined is the row of "What is new" closed without updating
+	// (Decline). It records the answer; nothing about the entry changes.
+	auditDeclined = "declined"
 )
 
 var (
@@ -542,6 +545,46 @@ func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, review bo
 		s.logf("library: switched %s %s but could not delete its unused versions: %v", k, name, err)
 	}
 	return cur.Version.clone(), next.Version.clone(), nil
+}
+
+// Decline records that the user closed "What is new" for the update of the
+// added skill name on offer, without updating (#446): one audit row (action
+// "declined", the detail of an update, <from> the current version and <to> the
+// ready one) and nothing else. It never writes library.json, never changes a
+// version and never switches. It records only what the page shows "What is
+// new" for: updates checked (on), StateOf by now and wait "offer", the stored
+// Review set and the ready version is to; anything else is ErrChanged with
+// nothing written, so a request cannot put a row in the log for an update
+// that is not on offer. A shipped entry is ErrShipped; an MCP server or a name
+// not added, ErrNotFound. It runs under the store's lock, so it reads the same
+// entry a switch would. A failed row is returned.
+func (s *Store) Decline(k Kind, name, to, actor string, now time.Time, wait time.Duration, on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return s.loadErr
+	}
+	if slices.ContainsFunc(shipped, func(e Entry) bool { return e.Kind == k && e.Name == name }) {
+		return fmt.Errorf("%w: %s", ErrShipped, name)
+	}
+	i := slices.IndexFunc(s.added, func(a Entry) bool { return a.Kind == k && a.Name == name })
+	if k != KindSkill || i < 0 {
+		return fmt.Errorf("%w: %s %s", ErrNotFound, k, name)
+	}
+	cur := s.added[i].clone()
+	if !on || StateOf(cur, on, now, wait).State != "offer" || cur.Update == nil || cur.Update.Ready == nil ||
+		!cur.Update.Review || cur.Update.Ready.Commit != to {
+		return fmt.Errorf("%w: %s %s has no such update on offer with a review", ErrChanged, k, name)
+	}
+	if s.audit == nil {
+		return nil
+	}
+	// The row names <from> by Previous and <to> by Version, as an update's.
+	audited := cur.clone()
+	left := cur.Version.clone()
+	audited.Previous = &left
+	audited.Version = cur.Update.Ready.clone()
+	return s.audit(auditDeclined, audited, actor)
 }
 
 // newerSightings is ss without the sightings that are not newer than e's

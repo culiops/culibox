@@ -491,6 +491,11 @@ function openSettings(tab, group) {
   // very first paint — guard it. Reopening Settings must reflect a permission
   // revoked in the browser meanwhile, so this re-reads on every open.
   if (typeof initNotifyToggle === "function") initNotifyToggle();
+  // The count on the Library nav item (1c): asked afresh on every open. The Library tab itself sets it as it loads (loadLibrary). The phone has
+  // no Library tab (phone.css hides its button and the chip inside it), so there it asks for nothing.
+  const libBtn = typeof document !== "undefined" ? document.querySelector('#settings-tabs .t[data-tab="library"]') : null;
+  const libShown = !libBtn || typeof getComputedStyle !== "function" || getComputedStyle(libBtn).display !== "none";
+  if ((tab || "manage") !== "library" && libShown && typeof libuRefreshCount === "function") libuRefreshCount();
 }
 
 // settingsLeave: may Settings go to tab `tab`? true, itself and not a promise, when it may at once. The profile page

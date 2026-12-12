@@ -31,6 +31,11 @@ type LibraryUpdateService interface {
 	// the page showed (library.ErrChanged when either differs), and returns
 	// the entry afterwards.
 	Switch(name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error)
+	// Decline records that the user closed "What is new" without updating
+	// (#446): one audit row, nothing else changes. library.ErrChanged unless
+	// the update of name is on offer with a review and its ready commit is
+	// to.
+	Decline(name, to, actor string) error
 	// FileAt reads a file of the current, previous or ready version.
 	FileAt(name, commit, rel string) ([]byte, error)
 }
@@ -222,6 +227,40 @@ func (s *Server) handleLibraryBack(w http.ResponseWriter, r *http.Request, k lib
 		return
 	}
 	s.handleLibrarySwitch(w, r, name, library.SwitchBack)
+}
+
+// handleLibraryDeclined serves POST .../declined: the user closed "What is new"
+// without updating (#446). Browser only, like the update and the go back. It
+// records one audit row when the update is on offer with a review and its ready
+// commit is the "to" of the body; otherwise 409 update_changed and nothing is
+// written. It never changes a version or the Library's file.
+func (s *Server) handleLibraryDeclined(w http.ResponseWriter, r *http.Request, k library.Kind, name string) {
+	if r.Method != http.MethodPost {
+		libraryNotAllowed(w, "POST")
+		return
+	}
+	if k != library.KindSkill {
+		writeErrCode(w, http.StatusNotFound, libNotFoundMsg, "not_found")
+		return
+	}
+	if !browserOnly(w, r, libBrowserOnlyMsg) {
+		return
+	}
+	var req struct {
+		To string `json:"to"`
+	}
+	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
+		return
+	}
+	if req.To == "" {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := s.LibraryUpdates.Decline(name, req.To, storeActor); err != nil {
+		writeLibraryUpdateErr(w, "declined", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, r *http.Request, name string) {

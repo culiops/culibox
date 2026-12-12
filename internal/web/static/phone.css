@@ -348,4 +348,6 @@
   /* Settings > Library (librarypage.js) is a desktop page: the phone has no Library tab (design 2026-12-10 section 5, the phone sees a project's
      Library block only). */
   #settings-tabs .t[data-tab="library"] { display: none; }
+  /* The Health tab's Library row is shown read-only: its Open Library link would lead to the tab the phone hides (1c, J5). */
+  #health .hl-v .hl-lib-link { display: none; }
 }

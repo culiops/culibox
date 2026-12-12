@@ -70,7 +70,7 @@ function page(over) {
   }, iconStubs(() => new Node("svg", doc)), over || {});
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["accessmodel.js", "librarymodel.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "libraryupdates.js", "librarymodel.js", "librarypage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, doc, byId, modal, askExtra, askBody, body: byId["library-body"], err: byId["library-err"], lex: (name) => vm.runInContext(name, ctx) };
 }
 
@@ -289,8 +289,8 @@ test("index.html: the Library tab is between #pf-navlist and Credentials with th
   const nav = HTML.slice(HTML.indexOf('id="settings-tabs"'), HTML.indexOf('<div class="dbd split" id="manage"'));
   const at = (s) => { const i = nav.indexOf(s); assert.ok(i >= 0, s); return i; };
   assert.ok(at('id="pf-navlist"') < at('data-tab="library"') && at('data-tab="library"') < at('data-tab="creds"'));
-  const m = /<button type="button" class="t" data-tab="library" role="tab" aria-selected="false" aria-controls="library"><svg data-uicon="book-open" width="15" height="15" aria-hidden="true"><\/svg>Library<\/button>/.exec(nav);
-  assert.ok(m, "the tab button: glyph book-open at 15, then the word Library");
+  const m = /<button type="button" class="t" data-tab="library" role="tab" aria-selected="false" aria-controls="library"><svg data-uicon="book-open" width="15" height="15" aria-hidden="true"><\/svg>Library<span class="chip tnum lib-tab-count" id="lib-tab-count" role="img" hidden><\/span><\/button>/.exec(nav);
+  assert.ok(m, "the tab button: glyph book-open at 15, the word Library, then the hidden count chip (1c)");
   assert.ok(/<div class="dbd pad" id="creds"[\s\S]*?<\/div>\s*<div class="dbd pad" id="library" role="tabpanel" hidden>\s*<div class="set-head"><\/div>\s*<div id="library-body"><\/div>\s*<div class="dlg-err" id="library-err"><\/div>\s*<\/div>/.test(HTML), "#library is a tabpanel right after #creds");
   const scripts = [...HTML.matchAll(/<script src="\/([\w-]+\.js)"/g)].map((x) => x[1]);
   assert.ok(scripts.includes("librarypage.js"));
@@ -602,7 +602,7 @@ test("step 2 for one skill is D2b: title, where line, the rows without Websites 
   assert.strictEqual(o.confirmLabel, "Add to library");
   assert.strictEqual(o.cancelLabel, "Cancel");
   assert.strictEqual(o.input, undefined, "a skill has no name field");
-  assert.deepStrictEqual(plain(o.notes), [["CuliBox keeps this exact version and never updates it by itself. It starts turned off in every project."]]);
+  assert.deepStrictEqual(plain(o.notes), [["CuliBox keeps this exact version until you choose an update. It starts turned off in every project."]]);
   const [where, kvs] = o.extra;
   assert.strictEqual(where.tag, "p");
   assert.strictEqual(where.className, "lib-where");
@@ -611,14 +611,15 @@ test("step 2 for one skill is D2b: title, where line, the rows without Websites 
   const rows = kvsRows(kvs);
   assert.deepStrictEqual(rows.map((r) => [r.label, r.value, r.warn, !!r.view]), [
     ["Kind", "Skill", false, false],
+    ["Updates", "None: this address names one fixed version", false, false],
     ["Instructions", "1 file, 84 lines", false, true],
     ["Scripts", "1 script the agent can run: scripts/collect.sh", true, true],
   ]);
-  assert.strictEqual(rows[1].view.textContent, "View");
-  assert.strictEqual(rows[1].view.type, "button");
+  assert.strictEqual(rows[2].view.textContent, "View");
+  assert.strictEqual(rows[2].view.type, "button");
   assert.deepStrictEqual(kvs.children[0].className, "t-sm muted");
   assert.deepStrictEqual(kvs.children[1].className, "t-md");
-  assert.strictEqual(kvs.children[5].className, "t-md lib-warn");
+  assert.strictEqual(kvs.children[7].className, "t-md lib-warn");
   answer(ask, "cancel");
   await flow;
   assert.strictEqual(L.calls.length, 1, "Cancel adds nothing");
@@ -628,8 +629,8 @@ test("step 2 words per count: plural files and scripts, Scripts none (not amber,
   const sk = { name: "x", path: "skills/x", files: 5, lines: 9, instructions: ["SKILL.md", "B.md"], scripts: ["a.sh", "b.py"], extra: ["allowed-tools", "hooks"], taken: false };
   const none = { name: "y", path: "y", files: 1, lines: 3, instructions: ["SKILL.md"], scripts: [], extra: [], taken: false };
   for (const [skill, want] of [
-    [sk, [["Kind", "Skill", false, false], ["Instructions", "2 files, 9 lines", false, true], ["Scripts", "2 scripts the agent can run: a.sh, b.py", true, true], ["Extra settings", "allowed-tools, hooks", true, true]]],
-    [none, [["Kind", "Skill", false, false], ["Instructions", "1 file, 3 lines", false, true], ["Scripts", "none", false, false]]],
+    [sk, [["Kind", "Skill", false, false], ["Updates", "None: this address names one fixed version", false, false], ["Instructions", "2 files, 9 lines", false, true], ["Scripts", "2 scripts the agent can run: a.sh, b.py", true, true], ["Extra settings", "allowed-tools, hooks", true, true]]],
+    [none, [["Kind", "Skill", false, false], ["Updates", "None: this address names one fixed version", false, false], ["Instructions", "1 file, 3 lines", false, true], ["Scripts", "none", false, false]]],
   ]) {
     const p = page({ api: libApi({ "POST /api/library/check": { check: "c", kind: "skill", where: "w", skills: [skill] } }).api });
     const flow = p.lex("libpAddStart")();
@@ -674,7 +675,7 @@ test("several skills: title Add skills to the library?, a tick per skill (a take
   assert.doesNotMatch(root.textContent, /named incident-notes/);
   // Each skill's own rows follow its tick.
   const rows = root.querySelectorAll("div.lib-kvs").map(kvsRows);
-  assert.deepStrictEqual(rows[0].map((r) => r.label), ["Kind"]);
+  assert.deepStrictEqual(rows[0].map((r) => r.label), ["Kind", "Updates"]);
   assert.deepStrictEqual(rows.slice(1).map((r) => r.map((x) => x.label)), [["Instructions", "Scripts"], ["Instructions", "Scripts", "Extra settings"]]);
   // Unticking terraform-review: the button follows.
   box(labels[1]).checked = false;
@@ -843,11 +844,11 @@ test("View in step 2: the Scripts button views the script paths, Extra settings 
   const flow = p.lex("libpAddStart")();
   answer(await asks(p, 1), "confirm", "https://github.com/o/r");
   const s2 = await asks(p, 2);
-  kvsRows(s2.opts.extra[1])[2].view.click();
+  kvsRows(s2.opts.extra[1])[3].view.click();
   const v1 = await asks(p, 3);
   answer(v1, "confirm");
   const s2b = await asks(p, 4);
-  kvsRows(s2b.opts.extra[1])[3].view.click();
+  kvsRows(s2b.opts.extra[1])[4].view.click();
   const v2 = await asks(p, 5);
   answer(v2, "confirm");
   await asks(p, 6);
@@ -862,7 +863,7 @@ test("View shows a fetch refusal in the dialog in place of the file text, and Ba
   const flow = p.lex("libpAddStart")();
   answer(await asks(p, 1), "confirm", "https://github.com/o/r");
   const s2 = await asks(p, 2);
-  kvsRows(s2.opts.extra[1])[1].view.click();
+  kvsRows(s2.opts.extra[1])[2].view.click();
   const v = await asks(p, 3);
   const holder = p.doc.createElement("div");
   for (const n of v.opts.extra) holder.appendChild(n);
@@ -880,7 +881,7 @@ test("the View button is pending while the file loads (withPending, Loading…)"
   const flow = p.lex("libpAddStart")();
   answer(await asks(p, 1), "confirm", "https://github.com/o/r");
   const s2 = await asks(p, 2);
-  const view = kvsRows(s2.opts.extra[1])[1].view;
+  const view = kvsRows(s2.opts.extra[1])[2].view;
   p.box.pendings.length = 0;
   view.click();
   await asks(p, 3);
@@ -972,7 +973,7 @@ test("the dialogs' source: no querySelectorAll(...).find, no fake-DOM .parent, a
   assert.doesNotMatch(src, /querySelectorAll\([^)]*\)\s*\.find\(/);
   assert.doesNotMatch(src, /\.parent\b(?!Node|Element)/);
   for (const [word, why] of [
-    ["Checking…", "Q2"], ["Add skills to the library?", "Q2"], ["Back", "Q2"], ["No project uses it.", "Q2"],
+    ["Checking…", "Q2"], ["Add skills to the library?", "Q2"], ["\"Back\"", "Q2"], ["No project uses it.", "Q2"],
     ["It is on in: ", "Q2"], ["Removing it turns it off there for new sessions.", "Q2"],
     ["This is a live service: its owner can change what it offers at any time. It starts turned off in every project.", "Q1"],
     ["The library already has an entry named ", "Q5"],
@@ -1160,7 +1161,7 @@ test("a step 2 that comes back from View opens at the top too", async () => {
   const flow = p.lex("libpAddStart")();
   answer(await asks(p, 1), "confirm", "https://github.com/o/r");
   const s2 = await asks(p, 2);
-  kvsRows(s2.opts.extra[1])[1].view.click();
+  kvsRows(s2.opts.extra[1])[2].view.click();
   answer(await asks(p, 3), "confirm");
   await asks(p, 4);
   assert.strictEqual(p.askExtra.scrollTop, 0);
@@ -1254,4 +1255,566 @@ test("the file dialog's pre holds the marked text; an error line is not changed"
   const holder = p.doc.createElement("div");
   for (const n of ask.opts.extra) holder.appendChild(n);
   assert.deepStrictEqual(holder.querySelectorAll("pre.mono").map((x) => x.textContent), ["do⟦U+202E⟧it⟦U+E0041⟧"]);
+});
+
+// ---- 1c Task 12: the update states on the rows, Update / Update…, "What is new", the confirmations, Go back, step 2's Updates row ----------
+
+const DAY = 86400000;
+const ago = (d) => new Date(Date.now() - d * DAY).toISOString();
+const ahead = (d) => new Date(Date.now() + d * DAY).toISOString();
+const COMMIT_NEW = "c0ffee1234567890";
+const COMMIT_OLD = "9f8e7d6c5b4a3210";
+const skillEntry = (name, over) => Object.assign({
+  name, kind: "skill", origin: "added", description: name + " does a thing",
+  source: { type: "git", repo: "https://github.com/example-org/agent-skills", path: "skills/" + name },
+  version: { commit: "a1b2c3d4e5f6", tag: "v1.3.2", seen: ago(40) }, scripts: 0, extra: [], on_in: ["infra-prod"],
+  update: { state: "none" },
+}, over);
+const UPD = {
+  review: skillEntry("terraform-review", { update: { state: "offer", review: true, to: { commit: COMMIT_NEW, tag: "v1.4.0", seen: ago(20) } } }),
+  text: skillEntry("incident-notes", { version: { commit: "a1b2c3d4e5f6", seen: new Date(2026, 10, 12, 12).toISOString() }, update: { state: "offer", to: { commit: COMMIT_NEW, seen: new Date(2026, 11, 3, 12).toISOString() } } }),
+  wait: skillEntry("k8s-triage", { version: { commit: "a1b2c3d4e5f6", tag: "v0.9.0", seen: ago(40) }, update: { state: "waiting", offer_at: ahead(11), to: { commit: COMMIT_NEW, tag: "v0.9.1", seen: ago(3) } } }),
+  back: skillEntry("cost-report", { on_in: ["culipulse"], version: { commit: "a1b2c3d4e5f6", tag: "v2.1.0", seen: ago(40), since: ago(2) }, previous: { commit: COMMIT_OLD, tag: "v2.0.3", seen: ago(90) } }),
+  changed: skillEntry("runbook-style", { update: { state: "source_changed" } }),
+  unreach: skillEntry("slo-review", { update: { state: "none", unreachable: true } }),
+};
+const updView = (entries, updates) => ({ entries, host: null, updates });
+const UPD_VIEW = updView([ENTRIES[0], ...Object.values(UPD)], { on: true, offers: 2 });
+const DOC_REVIEW = {
+  from: { commit: "a1b2c3d4e5f6", tag: "v1.3.2" }, to: { commit: COMMIT_NEW, tag: "v1.4.0", seen: ago(20) }, review: true,
+  items: [{ kind: "new_script", path: "scripts/plan-check.sh" }, { kind: "new_setting", key: "allowed-tools", value: "Bash(terraform plan:*)" }],
+  text: true, used_by: ["infra-prod", "culipulse"],
+};
+const DOC_TEXT = { from: { commit: "a1b2c3d4e5f6" }, to: { commit: COMMIT_NEW, seen: new Date(2026, 11, 3, 12).toISOString() }, review: false, items: [], text: true, used_by: ["infra-prod"] };
+
+// A page over an api that answers by "METHOD path" and records every call [path, method, body].
+function updPage(view, answers) {
+  const calls = [];
+  const api = async (pth, o) => {
+    const method = (o && o.method) || "GET";
+    calls.push([pth, method, o && o.body ? JSON.parse(o.body) : undefined]);
+    const a = answers && answers[method + " " + pth];
+    if (a instanceof Error) throw a;
+    if (a !== undefined) return a;
+    return method === "GET" && pth === "/api/library" ? view : { entry: {} };
+  };
+  const p = page({ api });
+  p.calls = calls;
+  return p;
+}
+const skillRow = (p, name) => p.body.children[1].querySelectorAll("tbody.crow").find((tb) => tb.querySelector(".c-nm").textContent === name);
+const nameCell = (tb) => tb.children[0].children[0];
+const stateLines = (tb) => nameCell(tb).querySelectorAll("div.lib-ustate");
+const BASE = "/api/library/entries/skill/";
+
+test("an offer: the Name cell has a chip line (chip.chip-needs, then the offered version in the muted text); the Version cell keeps the current version only", async () => {
+  const p = updPage(UPD_VIEW);
+  await p.lex("loadLibrary")();
+  for (const [name, ver, now] of [["terraform-review", "v1.4.0", "v1.3.2"], ["incident-notes", "3 Dec 2026", "12 Nov 2026"]]) {
+    const tb = skillRow(p, name);
+    const lines = stateLines(tb);
+    assert.strictEqual(lines.length, 1, name);
+    assert.deepStrictEqual(classes(lines[0]), ["c-sub", "lib-ustate"]);
+    assert.deepStrictEqual(classes(lines[0].children[0]), ["chip", "chip-needs"]);
+    assert.strictEqual(lines[0].children[0].textContent, "Update available");
+    assert.strictEqual(ownText(lines[0]), " " + ver);
+    // After the name and the description: the lines are the last children of the cell.
+    assert.deepStrictEqual(nameCell(tb).children.map((n) => n.tag + "." + classes(n)[0]).slice(0, 2), ["div.c-main", "div.c-sub"]);
+    assert.strictEqual(nameCell(tb).children[nameCell(tb).children.length - 1], lines[0]);
+    const vcell = tb.children[0].children[2];
+    assert.strictEqual(vcell.children.length, 1, "the Version cell is one line: no sub-line");
+    assert.strictEqual(vcell.textContent, now);
+  }
+});
+
+test("the other states are one muted line each under the description: waiting, source changed (amber), could not check; no chip, no action", async () => {
+  const p = updPage(UPD_VIEW);
+  await p.lex("loadLibrary")();
+  const one = (name) => { const l = stateLines(skillRow(p, name)); assert.strictEqual(l.length, 1, name); return l[0]; };
+  const w = one("k8s-triage");
+  assert.strictEqual(w.textContent, "v0.9.1 seen 3 days ago. Offered on " + p.lex("libuOfferDate")(ahead(11), Date.now()) + ".");
+  assert.deepStrictEqual(classes(w), ["c-sub", "lib-ustate"]);
+  const a = one("runbook-style");
+  assert.strictEqual(a.textContent, "The source changed. The version you have still works; check before updating.");
+  assert.deepStrictEqual(classes(a), ["c-sub", "lib-ustate", "lib-warn"], "amber is a class on the line");
+  const u = one("slo-review");
+  assert.strictEqual(u.textContent, "could not check for updates");
+  assert.deepStrictEqual(classes(u), ["c-sub", "lib-ustate"]);
+  for (const name of ["k8s-triage", "runbook-style", "slo-review"]) {
+    assert.strictEqual(skillRow(p, name).querySelector("span.chip"), null, name + ": no chip");
+    assert.strictEqual(skillRow(p, name).children[0].children[4].querySelectorAll("div.ent-act").length, 1, name + ": no Update line");
+  }
+});
+
+test("after an update: 'Updated 2 days ago' on one line and the link 'Go back to the previous version' on the next, no separator (mock C1)", async () => {
+  const p = updPage(UPD_VIEW);
+  await p.lex("loadLibrary")();
+  const lines = stateLines(skillRow(p, "cost-report"));
+  assert.strictEqual(lines.length, 2);
+  assert.deepStrictEqual(lines.map((l) => classes(l).join(" ")), ["c-sub lib-ustate", "c-sub lib-ustate"]);
+  assert.strictEqual(lines[0].textContent, "Updated 2 days ago", "no dot after the date");
+  assert.strictEqual(lines[0].querySelector("button"), null);
+  const link = lines[1].querySelector("button.link");
+  assert.strictEqual(link.textContent, "Go back to the previous version");
+  assert.strictEqual(link.type, "button");
+  assert.strictEqual(lines[1].children.length, 1);
+  assert.strictEqual(lines[1].textContent, "Go back to the previous version", "nothing but the link on its line");
+  assert.strictEqual(skillRow(p, "cost-report").children[0].children[2].textContent, "v2.1.0", "the Version cell has only the current version");
+});
+
+test("each Go back link is named for its row, as the Update button is, and the visible words are unchanged", async () => {
+  const p = updPage(updView([UPD.back, Object.assign({}, UPD.back, { name: "other-skill" })], { on: true, offers: 0 }));
+  await p.lex("loadLibrary")();
+  const labels = ["cost-report", "other-skill"].map((n) => skillRow(p, n).querySelector("button.link"));
+  assert.deepStrictEqual(labels.map((b) => b.getAttribute("aria-label")), ["Go back to the previous version of cost-report", "Go back to the previous version of other-skill"]);
+  assert.deepStrictEqual(labels.map((b) => b.textContent), ["Go back to the previous version", "Go back to the previous version"]);
+});
+
+test("an offer row has two .ent-act lines; a plain skill row has no state line and one .ent-act", async () => {
+  const p = updPage(UPD_VIEW);
+  await p.lex("loadLibrary")();
+  const tb = skillRow(p, "terraform-review");
+  assert.strictEqual(tb.children[0].children[4].querySelectorAll("div.ent-act").length, 2);
+  const plain1 = updPage(updView([skillEntry("plain")], { on: true, offers: 0 }));
+  await plain1.lex("loadLibrary")();
+  assert.strictEqual(stateLines(skillRow(plain1, "plain")).length, 0);
+  assert.strictEqual(skillRow(plain1, "plain").children[0].children[4].children.length, 1);
+});
+
+test("Update… (review) and Update (text only) are btn btn-sm (secondary, not ghost) on a second .ent-act line under View and Remove…", async () => {
+  const p = updPage(UPD_VIEW);
+  await p.lex("loadLibrary")();
+  for (const [name, label] of [["terraform-review", "Update…"], ["incident-notes", "Update"]]) {
+    const act = skillRow(p, name).children[0].children[4];
+    assert.deepStrictEqual(act.children.map((c) => classes(c).join(" ")), ["ent-act", "ent-act lib-act2"]);
+    assert.deepStrictEqual(act.children[0].querySelectorAll("button").map((b) => b.textContent), ["View", "Remove…"]);
+    const b = act.children[1].children[0];
+    assert.strictEqual(act.children[1].children.length, 1);
+    assert.strictEqual(b.textContent, label);
+    assert.strictEqual(b.className, "btn btn-sm");
+    assert.strictEqual(b.type, "button");
+    assert.strictEqual(b.getAttribute("aria-label"), "Update " + name);
+  }
+});
+
+test("one muted line under the MCP servers head (W7) when the update service is there; the Skills head line (W31) only when updates.on is false", async () => {
+  const sec = (p, i) => p.body.children[i];
+  const p = updPage(UPD_VIEW);
+  await p.lex("loadLibrary")();
+  assert.deepStrictEqual(sec(p, 0).children.map((n) => n.tag), ["div", "p", "table"]);
+  assert.strictEqual(sec(p, 0).children[1].className, "lib-headnote");
+  assert.strictEqual(sec(p, 0).children[1].textContent, "Servers from CuliBox are updated with CuliBox.");
+  assert.deepStrictEqual(sec(p, 1).children.map((n) => n.tag), ["div", "table"], "the check is on: no line under Skills");
+  const off = updPage(updView([ENTRIES[0], UPD.back], { on: false, offers: 0 }));
+  await off.lex("loadLibrary")();
+  assert.deepStrictEqual(sec(off, 1).children.map((n) => n.tag), ["div", "p", "table"]);
+  assert.strictEqual(sec(off, 1).children[1].className, "lib-headnote");
+  assert.strictEqual(sec(off, 1).children[1].textContent, "Updates are not checked. It is turned off in config.json.");
+  assert.strictEqual(sec(off, 0).children[1].textContent, "Servers from CuliBox are updated with CuliBox.");
+  // No update service (the 1a page): neither line.
+  const bare = updPage(VIEW);
+  await bare.lex("loadLibrary")();
+  assert.deepStrictEqual(sec(bare, 0).children.map((n) => n.tag), ["div", "table"]);
+  assert.deepStrictEqual(sec(bare, 1).children.map((n) => n.tag), ["div", "table"]);
+  // updates present with on:true or on missing: no Skills line.
+  const noOn = updPage(updView([UPD.back], { offers: 0 }));
+  await noOn.lex("loadLibrary")();
+  assert.deepStrictEqual(sec(noOn, 1).children.map((n) => n.tag), ["div", "table"]);
+});
+
+test("J4: with the check off the Go back link stays (the stored previous version), and no offer or state line is drawn", async () => {
+  const e = Object.assign({}, UPD.back, { update: { state: "off" } });
+  const p = updPage(updView([e], { on: false, offers: 0 }));
+  await p.lex("loadLibrary")();
+  const lines = stateLines(skillRow(p, "cost-report"));
+  assert.strictEqual(lines.length, 2, "the date line and the link line, nothing else");
+  assert.ok(lines[1].querySelector("button.link"));
+});
+
+test("Update… fetches the view (behind the pending line) and opens What is new before anything is posted", async () => {
+  const p = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: DOC_REVIEW });
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  const btn = skillRow(p, "terraform-review").children[0].children[4].children[1].children[0];
+  btn.click();
+  const ask = await asks(p, 1);
+  assert.deepStrictEqual(p.calls, [[BASE + "terraform-review/update", "GET", undefined]]);
+  assert.deepStrictEqual(p.box.pendings.map((x) => [x.el === btn, x.label]), [[true, "Loading…"]]);
+  const o = ask.opts;
+  assert.strictEqual(o.title, "What is new in terraform-review");
+  assert.strictEqual(o.confirmLabel, "Update");
+  assert.strictEqual(o.cancelLabel, "Cancel");
+  assert.strictEqual(o.focusCancel, true, "J1: focus on Cancel");
+  assert.strictEqual(o.wide, true);
+  assert.strictEqual(o.cls, "lib-check");
+  const [where, items] = o.extra;
+  assert.deepStrictEqual([where.tag, where.className, where.textContent], ["p", "lib-where", "v1.3.2 → v1.4.0"]);
+  assert.strictEqual(items.className, "lib-kvs lib-news");
+  assert.deepStrictEqual(items.children.map((n) => [n.className, ownText(n), n.querySelector("button.link").textContent]), [
+    ["t-md lib-warn", "New script: scripts/plan-check.sh", "View"],
+    ["t-md lib-warn", "New setting: runs these tools without asking: Bash(terraform plan:*)", "View"],
+  ]);
+  assert.deepStrictEqual(plain(o.notes), [["Everything else that changed is text."], ["Used by: infra-prod, culipulse. Sessions that are running keep the version they started with."]]);
+  // Cancel updates nothing and reloads nothing; the only request is the record of the close (#446).
+  answer(ask, "cancel");
+  await tick();
+  assert.deepStrictEqual(p.calls.map((c) => c.slice(0, 2)), [[BASE + "terraform-review/update", "GET"], [BASE + "terraform-review/declined", "POST"]], "the view, then the declined record");
+  // The button is usable again.
+  btn.click();
+  await asks(p, 2);
+  answer(last(p), "cancel");
+});
+
+test("What is new: Update posts {to, review: true} and reloads the list", async () => {
+  const p = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: DOC_REVIEW });
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  skillRow(p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  answer(await asks(p, 1), "confirm");
+  for (let i = 0; i < 20 && p.calls.length < 3; i++) await tick();
+  assert.deepStrictEqual(p.calls.map((c) => c.slice(0, 2)), [[BASE + "terraform-review/update", "GET"], [BASE + "terraform-review/update", "POST"], ["/api/library", "GET"]]);
+  assert.deepStrictEqual(p.calls[1][2], { to: COMMIT_NEW, review: true });
+});
+
+test("View inside What is new shows the file of the offered version and comes back to What is new; a removed setting is viewed in the version it was in", async () => {
+  const doc = Object.assign({}, DOC_REVIEW, { items: [{ kind: "new_script", path: "scripts/plan-check.sh" }, { kind: "removed_setting", key: "model" }] });
+  const p = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: doc });
+  await p.lex("loadLibrary")();
+  skillRow(p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  const first = await asks(p, 1);
+  const holder = p.doc.createElement("div");
+  for (const n of first.opts.extra) holder.appendChild(n);
+  const views = holder.querySelectorAll("button.link");
+  views[0].click();
+  const file = await asks(p, 2);
+  assert.deepStrictEqual(p.box.fetches.map((f) => f[0]), [BASE + "terraform-review/file?path=scripts%2Fplan-check.sh&version=" + COMMIT_NEW]);
+  assert.strictEqual(file.opts.info, true);
+  assert.strictEqual(file.opts.cls, "lib-file");
+  assert.strictEqual(file.opts.title, "terraform-review");
+  assert.strictEqual(file.opts.confirmLabel, "Back");
+  assert.strictEqual(p.modal.open, true);
+  answer(file, "confirm");
+  const again = await asks(p, 3);
+  assert.strictEqual(again.opts.title, "What is new in terraform-review");
+  assert.strictEqual(again.opts.focusCancel, true);
+  assert.ok(!p.calls.some((c) => c[1] === "POST"), "viewing posts nothing");
+  const holder2 = p.doc.createElement("div");
+  for (const n of again.opts.extra) holder2.appendChild(n);
+  holder2.querySelectorAll("button.link")[1].click();
+  await asks(p, 4);
+  assert.strictEqual(p.box.fetches[1][0], BASE + "terraform-review/file?path=SKILL.md&version=" + "a1b2c3d4e5f6");
+  answer(last(p), "confirm");
+  answer(await asks(p, 5), "cancel");
+  await tick();
+  assert.deepStrictEqual(p.calls.filter((c) => c[1] === "POST").map((c) => c[0]), [BASE + "terraform-review/declined"], "Cancel after viewing posts only the declined record");
+});
+
+test("a text-only Update fetches the view, opens the W29 confirmation before any POST, and Cancel sends nothing", async () => {
+  const p = updPage(UPD_VIEW, { ["GET " + BASE + "incident-notes/update"]: DOC_TEXT });
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  skillRow(p, "incident-notes").children[0].children[4].children[1].children[0].click();
+  const ask = await asks(p, 1);
+  assert.deepStrictEqual(p.calls.map((c) => c.slice(0, 2)), [[BASE + "incident-notes/update", "GET"]]);
+  const o = ask.opts;
+  assert.strictEqual(o.title, "Update incident-notes to 3 Dec 2026?");
+  assert.strictEqual(o.body, "Only its text changed.");
+  assert.deepStrictEqual(plain(o.notes), [["Used by: infra-prod. Sessions that are running keep the version they started with."]]);
+  assert.strictEqual(o.confirmLabel, "Update");
+  assert.strictEqual(o.cancelLabel, "Cancel");
+  assert.strictEqual(o.focusCancel, undefined, "J1: the default focus (the confirm button)");
+  assert.strictEqual(o.extra, undefined);
+  answer(ask, "cancel");
+  await tick();
+  assert.deepStrictEqual(p.calls.map((c) => c[1]), ["GET"]);
+  skillRow(p, "incident-notes").children[0].children[4].children[1].children[0].click();
+  answer(await asks(p, 2), "confirm");
+  for (let i = 0; i < 20 && p.calls.length < 4; i++) await tick();
+  assert.deepStrictEqual(p.calls.slice(1).map((c) => c.slice(0, 2)), [[BASE + "incident-notes/update", "GET"], [BASE + "incident-notes/update", "POST"], ["/api/library", "GET"]]);
+  assert.deepStrictEqual(p.calls[2][2], { to: COMMIT_NEW, review: false });
+});
+
+test("a refusal (409) of the view or of the update reloads the list, then shows the server's words in #library-err, and sends nothing more", async () => {
+  const words = "This update changed since you opened it. Open it again.";
+  const refuse = (code) => Object.assign(new Error(words), { code, status: 409 });
+  for (const code of ["update_changed", "no_update", "library_newer", "library_damaged"]) {
+    // On the view.
+    const v = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: refuse(code) });
+    await v.lex("loadLibrary")();
+    v.calls.length = 0;
+    skillRow(v, "terraform-review").children[0].children[4].children[1].children[0].click();
+    for (let i = 0; i < 10; i++) await tick();
+    assert.strictEqual(v.err.textContent, words, code + ": the words survive the reload");
+    assert.strictEqual(v.box.asks.length, 0, code + ": no dialog");
+    assert.deepStrictEqual(v.calls.map((c) => [c[0], c[1]]), [[BASE + "terraform-review/update", "GET"], ["/api/library", "GET"]], code + ": the list was read again, nothing else");
+    // On the update itself.
+    const u = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: DOC_REVIEW, ["POST " + BASE + "terraform-review/update"]: refuse(code) });
+    await u.lex("loadLibrary")();
+    u.calls.length = 0;
+    skillRow(u, "terraform-review").children[0].children[4].children[1].children[0].click();
+    answer(await asks(u, 1), "confirm");
+    for (let i = 0; i < 10; i++) await tick();
+    assert.strictEqual(u.err.textContent, words, code);
+    assert.deepStrictEqual(u.calls.map((c) => c[1]), ["GET", "POST", "GET"], code + ": the list was read again after the refusal, no second POST");
+  }
+});
+
+test("a refused update leaves the page showing what the server says now (the stale offer is gone after the reload)", async () => {
+  const words = "This update changed since you opened it. Open it again.";
+  let reloads = 0;
+  const gone = updView([skillEntry("terraform-review")], { on: true, offers: 0 });
+  const p = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: Object.assign(new Error(words), { code: "no_update", status: 409 }) });
+  const real = p.box.api;
+  p.box.api = (pth, o) => (pth === "/api/library" && ++reloads > 1 ? (p.calls.push([pth, "GET"]), Promise.resolve(gone)) : real(pth, o));
+  await p.lex("loadLibrary")();
+  skillRow(p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.strictEqual(skillRow(p, "terraform-review").querySelector("span.chip"), null, "no chip: the row was drawn again");
+  assert.strictEqual(skillRow(p, "terraform-review").children[0].children[4].children.length, 1, "no Update button");
+  assert.strictEqual(p.err.textContent, words);
+});
+
+test("clicking Update… twice while the view loads asks once", async () => {
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  const p = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: undefined });
+  const real = p.box.api;
+  p.box.api = (pth, o) => (pth === BASE + "terraform-review/update" && !o ? (p.calls.push([pth, "GET"]), slow) : real(pth, o));
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  const btn = skillRow(p, "terraform-review").children[0].children[4].children[1].children[0];
+  btn.click();
+  btn.click();
+  release(DOC_REVIEW);
+  await asks(p, 1);
+  assert.strictEqual(p.calls.filter((c) => c[0].endsWith("/update")).length, 1);
+  answer(last(p), "cancel");
+});
+
+test("Go back asks W30 (default focus), then posts the previous commit and reloads; Cancel sends nothing", async () => {
+  const p = updPage(UPD_VIEW);
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  const link = () => skillRow(p, "cost-report").querySelector("button.link");
+  link().click();
+  const ask = await asks(p, 1);
+  const o = ask.opts;
+  assert.strictEqual(o.title, "Go back to v2.0.3?");
+  assert.strictEqual(o.body, "Used by: culipulse. Sessions that are running keep the version they started with.");
+  assert.strictEqual(o.confirmLabel, "Go back");
+  assert.strictEqual(o.cancelLabel, "Cancel");
+  assert.strictEqual(o.focusCancel, undefined, "J1: the default focus (the confirm button)");
+  assert.strictEqual(o.danger, undefined);
+  answer(ask, "cancel");
+  await tick();
+  assert.deepStrictEqual(p.calls, [], "Cancel sends nothing");
+  link().click();
+  answer(await asks(p, 2), "confirm");
+  for (let i = 0; i < 20 && p.calls.length < 2; i++) await tick();
+  assert.deepStrictEqual(p.calls.map((c) => c.slice(0, 2)), [[BASE + "cost-report/back", "POST"], ["/api/library", "GET"]]);
+  assert.deepStrictEqual(p.calls[0][2], { to: COMMIT_OLD });
+});
+
+test("clicking Go back twice asks once", async () => {
+  const p = updPage(UPD_VIEW);
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  const link = skillRow(p, "cost-report").querySelector("button.link");
+  link.click();
+  link.click();
+  await asks(p, 1);
+  await tick();
+  assert.strictEqual(p.box.asks.length, 1, "one dialog");
+  answer(last(p), "confirm");
+  for (let i = 0; i < 20 && p.calls.length < 2; i++) await tick();
+  assert.strictEqual(p.calls.filter((c) => c[0].endsWith("/back")).length, 1, "one POST");
+});
+
+test("Go back with no project on: 'No project uses it.'; a refusal (no_previous) reloads, shows the server's words and posts nothing more", async () => {
+  const words = "The previous version is no longer kept.";
+  const e = Object.assign({}, UPD.back, { on_in: [] });
+  const p = updPage(updView([e], { on: true, offers: 0 }), { ["POST " + BASE + "cost-report/back"]: Object.assign(new Error(words), { code: "no_previous", status: 409 }) });
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  skillRow(p, "cost-report").querySelector("button.link").click();
+  const ask = await asks(p, 1);
+  assert.strictEqual(ask.opts.body, "No project uses it.");
+  answer(ask, "confirm");
+  for (let i = 0; i < 10; i++) await tick();
+  assert.strictEqual(p.err.textContent, words);
+  assert.deepStrictEqual(p.calls.map((c) => c[1]), ["POST", "GET"], "the list is read again, then the words are shown");
+});
+
+test("step 2 of adding a skill: the Updates row follows Kind with the W36 words for each way the address follows", async () => {
+  const cases = [
+    [{ tag: "v1.2.3", follows: { kind: "tag", name: "v1.2.3" } }, "Newer versions, each after a 14-day wait"],
+    [{ tag: "v1.2.3", follows: { kind: "ref", name: "v1.2.3" } }, "Newer versions, each after a 14-day wait"],
+    [{ follows: { kind: "branch", name: "main" } }, "Changes to main, after a 14-day wait"],
+    [{ tag: "stable", follows: { kind: "tag", name: "stable" } }, "None: this address names one fixed version"],
+    [{ tag: "v1.2.3-rc1", follows: { kind: "tag", name: "v1.2.3-rc1" } }, "None: this address names one fixed version"],
+    [{}, "None: this address names one fixed version"],
+  ];
+  for (const [extra, want] of cases) {
+    const L = libApi({ "POST /api/library/check": Object.assign({}, CHECK_SKILL, extra) });
+    const p = page({ api: L.api });
+    const flow = p.lex("libpAddStart")();
+    answer(await asks(p, 1), "confirm", "https://github.com/o/r");
+    const ask = await asks(p, 2);
+    const rows = kvsRows(ask.opts.extra[1]);
+    assert.deepStrictEqual(rows.slice(0, 2).map((r) => [r.label, r.value, r.warn, !!r.view]), [["Kind", "Skill", false, false], ["Updates", want, false, false]], JSON.stringify(extra));
+    answer(ask, "cancel");
+    await flow;
+  }
+});
+
+test("source: no querySelectorAll(...).find in the page's scripts (a NodeList has no .find), and the dialogs sit in libraryupdates.js", () => {
+  for (const f of ["librarypage.js", "libraryupdates.js"]) assert.doesNotMatch(read(f), /querySelectorAll\([^)]*\)\s*\.find\(/, f);
+  assert.match(read("libraryupdates.js"), /async function libuUpdate\(/);
+  assert.match(read("libraryupdates.js"), /async function libuBack\(/);
+});
+
+test("desktop.css: the library updates block: the amber line needs the muted rule's own prefix, the chip leads its line, the Update button has its own line, the head line is muted with a rule", () => {
+  const LIB = P + " #library";
+  const muted = decls(DESK, LIB + " .ctab .c-sub");
+  assert.strictEqual(muted.get("color"), "var(--muted)");
+  assert.strictEqual(decls(DESK, LIB + " .ctab .c-sub.lib-warn").get("color"), "var(--amber)", "same prefix as the muted rule, declared after it");
+  assert.ok(DESK.indexOf(LIB + " .ctab .c-sub.lib-warn {") > DESK.indexOf(LIB + " .ctab .c-sub {"), "later than the muted rule");
+  assert.strictEqual(decls(DESK, LIB + " .ctab .c-sub.lib-ustate > .chip:first-child").get("margin-left"), "0");
+  assert.strictEqual(decls(DESK, LIB + " .ctab .c-sub .link").get("font"), "inherit");
+  assert.strictEqual(decls(DESK, LIB + " .ctab .ent-act.lib-act2").get("margin-top"), "4px");
+  const head = decls(DESK, LIB + " .lib-headnote");
+  assert.strictEqual(head.get("color"), "var(--muted)");
+  assert.strictEqual(head.get("border-bottom"), "1px solid var(--line)");
+  assert.strictEqual(head.get("padding"), "10px 16px");
+  assert.strictEqual(decls(DESK, "#ask-modal .lib-news").get("grid-template-columns"), "minmax(0, 1fr)");
+  const at = DESK.indexOf("/* library updates (1c");
+  assert.ok(at > DESK.indexOf("@media (min-width: 701px)"), "inside the desktop block");
+  assert.ok(DESK.indexOf("#ask-modal .lib-news {") > DESK.indexOf("#ask-modal .lib-kvs {"), ".lib-news comes after the .lib-kvs grid it overrides");
+});
+
+test("L1: the dialog and the posted review follow the reply's review, not the row's flag", async () => {
+  // The row says text only (review false); the reply says review true (the version now adds a script): What is new opens, the post carries true.
+  const p = updPage(UPD_VIEW, { ["GET " + BASE + "incident-notes/update"]: Object.assign({}, DOC_REVIEW, { to: { commit: COMMIT_NEW, seen: ago(5) } }) });
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  skillRow(p, "incident-notes").children[0].children[4].children[1].children[0].click();
+  const ask = await asks(p, 1);
+  assert.strictEqual(ask.opts.title, "What is new in incident-notes");
+  assert.strictEqual(ask.opts.focusCancel, true);
+  answer(ask, "confirm");
+  for (let i = 0; i < 20 && p.calls.length < 3; i++) await tick();
+  assert.deepStrictEqual(p.calls[1].slice(0, 2), [BASE + "incident-notes/update", "POST"]);
+  assert.deepStrictEqual(p.calls[1][2], { to: COMMIT_NEW, review: true });
+  // The other way: the row says review (Update…), the reply says text only: the text-only confirmation, review false.
+  const q = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: Object.assign({}, DOC_TEXT, { to: { commit: COMMIT_NEW, tag: "v1.4.0", seen: ago(5) } }) });
+  await q.lex("loadLibrary")();
+  q.calls.length = 0;
+  skillRow(q, "terraform-review").children[0].children[4].children[1].children[0].click();
+  const ask2 = await asks(q, 1);
+  assert.strictEqual(ask2.opts.body, "Only its text changed.");
+  answer(ask2, "confirm");
+  for (let i = 0; i < 20 && q.calls.length < 3; i++) await tick();
+  assert.deepStrictEqual(q.calls[1][2], { to: COMMIT_NEW, review: false });
+});
+
+test("M6: a reply with no to.commit (and no commit on the row) is a refusal: the list is read again, then the words are shown", async () => {
+  const noCommit = updView([skillEntry("terraform-review", { update: { state: "offer", review: true, to: { tag: "v1.4.0", seen: ago(20) } } })], { on: true, offers: 1 });
+  const p = updPage(noCommit, { ["GET " + BASE + "terraform-review/update"]: Object.assign({}, DOC_REVIEW, { to: {} }) });
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  skillRow(p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.strictEqual(p.err.textContent, "CuliBox could not read the answer to this check. Try again.");
+  assert.deepStrictEqual(p.calls.map((c) => c[1]), ["GET", "GET"], "the view, then the list");
+  assert.strictEqual(p.box.asks.length, 0);
+});
+
+// ---- #446: closing "What is new" without updating is recorded (one POST .../declined {to}); nothing else sends it ----------------------
+
+const DECLINED = BASE + "terraform-review/declined";
+const callsTo = (p, path, method) => p.calls.filter((c) => c[0] === path && c[1] === method);
+async function openNews(answers) {
+  const p = updPage(UPD_VIEW, Object.assign({ ["GET " + BASE + "terraform-review/update"]: DOC_REVIEW }, answers));
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  skillRow(p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  const ask = await asks(p, 1);
+  assert.strictEqual(ask.opts.title, "What is new in terraform-review");
+  return { p, ask };
+}
+const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
+
+test("#446: Cancel, Esc and the cross on What is new post declined once with {to}, and no update", async () => {
+  // askDialog resolves every one of the three as outcome "cancel" (shell.js: Cancel, x and Esc all close with "cancel").
+  const { p, ask } = await openNews();
+  answer(ask, "cancel");
+  await settle();
+  const posts = p.calls.filter((c) => c[1] === "POST");
+  assert.deepStrictEqual(posts.map((c) => c.slice(0, 2)), [[DECLINED, "POST"]], "one request");
+  assert.deepStrictEqual(posts[0][2], { to: COMMIT_NEW });
+  assert.strictEqual(callsTo(p, BASE + "terraform-review/update", "POST").length, 0, "no update");
+  assert.strictEqual(p.err.textContent, "");
+});
+
+test("#446: confirming What is new posts the update and no declined", async () => {
+  const { p, ask } = await openNews();
+  answer(ask, "confirm");
+  await settle();
+  assert.deepStrictEqual(callsTo(p, BASE + "terraform-review/update", "POST").map((c) => c[2]), [{ to: COMMIT_NEW, review: true }]);
+  assert.strictEqual(callsTo(p, DECLINED, "POST").length, 0);
+});
+
+test("#446: viewing a file inside What is new is not a cancel: nothing is posted until the dialog is closed, then once", async () => {
+  const { p, ask } = await openNews();
+  // The View link closes the dialog to show the file (outcome "cancel", with the file dialog on its way), then it opens again.
+  const holder = p.doc.createElement("div");
+  for (const n of ask.opts.extra) holder.appendChild(n);
+  holder.querySelectorAll("button.link")[0].click();
+  const file = await asks(p, 2);
+  assert.strictEqual(file.opts.info, true);
+  assert.strictEqual(p.calls.filter((c) => c[1] === "POST").length, 0, "the View detour posts nothing");
+  answer(file, "confirm");
+  const again = await asks(p, 3);
+  assert.strictEqual(p.calls.filter((c) => c[1] === "POST").length, 0, "back in What is new: still nothing");
+  answer(again, "cancel");
+  await settle();
+  assert.strictEqual(callsTo(p, DECLINED, "POST").length, 1);
+});
+
+test("#446: the text-only confirmation and Go back send nothing when cancelled (option A)", async () => {
+  const q = updPage(UPD_VIEW, { ["GET " + BASE + "incident-notes/update"]: DOC_TEXT });
+  await q.lex("loadLibrary")();
+  q.calls.length = 0;
+  skillRow(q, "incident-notes").children[0].children[4].children[1].children[0].click();
+  const ask = await asks(q, 1);
+  assert.strictEqual(ask.opts.body, "Only its text changed.");
+  answer(ask, "cancel");
+  await settle();
+  assert.deepStrictEqual(q.calls.filter((c) => c[1] === "POST"), []);
+  // Go back.
+  const b = updPage(UPD_VIEW);
+  await b.lex("loadLibrary")();
+  b.calls.length = 0;
+  const entry = UPD_VIEW.entries.find((e) => e.name === "cost-report");
+  const flow = b.lex("libuBack")(entry);
+  answer(await asks(b, 1), "cancel");
+  await flow;
+  await settle();
+  assert.deepStrictEqual(b.calls.filter((c) => c[1] === "POST"), []);
+});
+
+test("#446: a failing declined POST shows nothing, and the page does not wait for it", async () => {
+  const failing = await openNews({ ["POST " + DECLINED]: refusal("This update changed since you opened it. Open it again.", "update_changed", 409) });
+  answer(failing.ask, "cancel");
+  await settle();
+  assert.strictEqual(callsTo(failing.p, DECLINED, "POST").length, 1);
+  assert.strictEqual(failing.p.err.textContent, "", "no error shown");
+  assert.deepStrictEqual(failing.p.calls.map((c) => c[1]), ["GET", "POST"], "the view and the declined POST: the list is not read again");
+  // A request that never answers does not hold the page: the next click opens What is new again.
+  const hung = await openNews({ ["POST " + DECLINED]: new Promise(() => {}) });
+  answer(hung.ask, "cancel");
+  await settle();
+  hung.p.box.asks.length = 0;
+  skillRow(hung.p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  await asks(hung.p, 1);
 });

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,12 @@ import (
 // the offer is shown.
 func updStore(t *testing.T, rec *fakeCredRec, seen time.Time) (*library.Store, time.Time) {
 	t.Helper()
-	data := t.TempDir()
+	return updStoreIn(t, t.TempDir(), rec, seen)
+}
+
+// updStoreIn is updStore with the data root the caller names.
+func updStoreIn(t *testing.T, data string, rec *fakeCredRec, seen time.Time) (*library.Store, time.Time) {
+	t.Helper()
 	st, err := library.Open(data, LibraryAudit(rec), func() time.Time { return seen })
 	if err != nil {
 		t.Fatal(err)
@@ -180,6 +186,9 @@ type fakeLibUpdates struct {
 	to, actor string
 	review    bool
 
+	declineErr                           error
+	declineName, declineTo, declineActor string
+
 	file                      []byte
 	fileErr                   error
 	fileName, fileAt, fileRel string
@@ -209,6 +218,12 @@ func (f *fakeLibUpdates) Switch(name string, how library.SwitchKind, to string, 
 	f.note(fmt.Sprintf("switch %s %d %s", name, how, to))
 	f.how, f.to, f.review, f.actor = how, to, review, actor
 	return f.switchRes, f.switchErr
+}
+
+func (f *fakeLibUpdates) Decline(name, to, actor string) error {
+	f.note("decline " + name + " " + to)
+	f.declineName, f.declineTo, f.declineActor = name, to, actor
+	return f.declineErr
 }
 
 func (f *fakeLibUpdates) FileAt(name, commit, rel string) ([]byte, error) {
@@ -537,6 +552,7 @@ func TestLibraryUpdateRoutesNeedTheService(t *testing.T) {
 		{"GET", "/api/library/entries/skill/x/update"},
 		{"POST", "/api/library/entries/skill/x/update"},
 		{"POST", "/api/library/entries/skill/x/back"},
+		{"POST", "/api/library/entries/skill/x/declined"},
 		{"GET", "/api/library/entries/skill/x/file?path=SKILL.md&version=" + commitN('a')},
 	} {
 		if w := g.call(c.m, c.p, `{"to":"`+commitN('a')+`"}`); w.Code != 404 {
@@ -551,6 +567,7 @@ func TestLibraryUpdatePostBrowserOnly(t *testing.T) {
 	for _, rt := range []struct{ method, path string }{
 		{"POST", "/api/library/entries/skill/x/update"},
 		{"POST", "/api/library/entries/skill/x/back"},
+		{"POST", "/api/library/entries/skill/x/declined"},
 	} {
 		reqs := map[string]*http.Request{
 			"bearer":         storeReq(rt.method, rt.path, body, "http://"+host, credBearer),
@@ -579,9 +596,12 @@ func TestLibraryUpdatePostBrowserOnly(t *testing.T) {
 			t.Errorf("%s update: %d allow %q", m, w.Code, w.Header().Get("Allow"))
 		}
 	}
+	if w := g.call("GET", "/api/library/entries/skill/x/declined", ""); w.Code != 405 || w.Header().Get("Allow") != "POST" {
+		t.Errorf("GET declined: %d allow %q", w.Code, w.Header().Get("Allow"))
+	}
 	for _, c := range u.called() {
-		if strings.HasPrefix(c, "switch") {
-			t.Fatalf("a refused request switched: %v", u.called())
+		if strings.HasPrefix(c, "switch") || strings.HasPrefix(c, "decline") {
+			t.Fatalf("a refused request switched or recorded: %v", u.called())
 		}
 	}
 	if len(g.rec.events) != 0 {
@@ -841,5 +861,147 @@ func TestHealthCarriesLibrary(t *testing.T) {
 	got = read(&API{LibraryUpdates: func() (bool, int, int, int) { return false, 0, 0, 0 }})["library"]
 	if !reflect.DeepEqual(got, map[string]any{"on": false, "offers": float64(0), "look": float64(0), "entries": float64(0)}) {
 		t.Errorf("library (off) = %v", got)
+	}
+}
+
+// The declined route (#446): browser only, a commit in the body, the service
+// told with the actor; the answers are the update routes' words.
+func TestLibraryDeclinedPost(t *testing.T) {
+	g, u := newUpdRig(t)
+	w := g.call("POST", "/api/library/entries/skill/x/declined", `{"to":"`+commitN('b')+`"}`)
+	if w.Code != 200 || u.declineName != "x" || u.declineTo != commitN('b') || u.declineActor != storeActor {
+		t.Fatalf("%d %s (name=%q to=%q actor=%q)", w.Code, w.Body, u.declineName, u.declineTo, u.declineActor)
+	}
+	// It is not a switch: the service's Switch is never reached.
+	if got := u.called(); len(got) != 1 || got[0] != "decline x "+commitN('b') {
+		t.Errorf("calls = %v", got)
+	}
+	// Nothing on offer, no review, another commit: 409 with W37's words.
+	for _, err := range []error{
+		fmt.Errorf("%w: skill x has no such update on offer with a review", library.ErrChanged),
+		fmt.Errorf("%w: skill x", library.ErrNoUpdate),
+	} {
+		u.declineErr = err
+		w = g.call("POST", "/api/library/entries/skill/x/declined", `{"to":"`+commitN('b')+`"}`)
+		if code, msg := libErr(t, w); w.Code != 409 || (code != "update_changed" && code != "no_update") || msg != UpdateChangedText {
+			t.Errorf("%v: %d %s", err, w.Code, w.Body)
+		}
+	}
+	u.declineErr = fmt.Errorf("%w: x", library.ErrChanged)
+	if code, _ := libErr(t, g.call("POST", "/api/library/entries/skill/x/declined", `{"to":"`+commitN('b')+`"}`)); code != "update_changed" {
+		t.Errorf("changed: code %q", code)
+	}
+	for err, status := range map[error]int{
+		fmt.Errorf("%w: x", library.ErrShipped):  403,
+		fmt.Errorf("%w: x", library.ErrNotFound): 404,
+		errors.New("audit down"):                 500,
+	} {
+		u.declineErr = err
+		if w := g.call("POST", "/api/library/entries/skill/x/declined", `{"to":"`+commitN('b')+`"}`); w.Code != status {
+			t.Errorf("%v: %d %s", err, w.Code, w.Body)
+		}
+	}
+	// A bad body, an mcp kind and a bad name never reach the service.
+	n := len(u.called())
+	for _, body := range []string{``, `{}`, `{"to":""}`, `not json`, `{"to":5}`} {
+		if w := g.call("POST", "/api/library/entries/skill/x/declined", body); w.Code != 400 {
+			t.Errorf("body %q: %d %s", body, w.Code, w.Body)
+		}
+	}
+	for _, p := range []string{"/api/library/entries/mcp/x/declined", "/api/library/entries/skill/..%2fx/declined", "/api/library/entries/skill/X/declined"} {
+		if w := g.call("POST", p, `{"to":"`+commitN('b')+`"}`); w.Code != 404 {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	if len(u.called()) != n {
+		t.Errorf("a refused request reached the service: %v", u.called()[n:])
+	}
+}
+
+// updAdapter is the LibraryUpdateService over a real store, as cmd/culibox
+// wires it, for the tests that look at what the routes write.
+type updAdapter struct {
+	st  *library.Store
+	now time.Time
+	on  bool
+}
+
+func (a updAdapter) State(e library.Entry) library.State {
+	return library.StateOf(e, a.on, a.now, library.DefaultUpdateWait)
+}
+func (a updAdapter) On() bool { return a.on }
+func (a updAdapter) UpdateView(string) (library.Entry, library.Changes, error) {
+	return library.Entry{}, library.Changes{}, library.ErrNoUpdate
+}
+func (a updAdapter) Switch(name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error) {
+	_, _, err := a.st.Switch(library.KindSkill, name, how, to, review, actor, a.now, library.DefaultUpdateWait, a.on)
+	return library.Entry{}, err
+}
+func (a updAdapter) Decline(name, to, actor string) error {
+	return a.st.Decline(library.KindSkill, name, to, actor, a.now, library.DefaultUpdateWait, a.on)
+}
+func (a updAdapter) FileAt(string, string, string) ([]byte, error) { return nil, library.ErrNotFound }
+
+// A close of "What is new" writes one audit row and nothing else: library.json
+// stays byte for byte, and the same request for an offer without a review, for
+// another commit or for nothing on offer is 409 with no row.
+func TestLibraryDeclinedWritesOneRowAndNothingElse(t *testing.T) {
+	g := newLibRig(t)
+	seen := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	data := t.TempDir()
+	st, at := updStoreIn(t, data, g.rec, seen)
+	a := updAdapter{st: st, now: at, on: true}
+	g.s.LibraryUpdates = a
+	file := func() []byte {
+		b, err := os.ReadFile(filepath.Join(data, library.DirName, library.FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	before := file()
+	g.rec.events = nil
+	path := "/api/library/entries/skill/x/declined"
+	// updStore's offer is text only (Review false): refused, nothing written.
+	if w := g.call("POST", path, `{"to":"`+commitN('b')+`"}`); w.Code != 409 || len(g.rec.events) != 0 {
+		t.Fatalf("text-only offer: %d %s rows %+v", w.Code, w.Body, g.rec.events)
+	}
+	cur, _ := st.Get(library.KindSkill, "x")
+	u := *cur.Update
+	u.Review = true
+	if _, err := st.SetUpdateOf(cur, &u); err != nil {
+		t.Fatal(err)
+	}
+	before = file()
+	for _, body := range []string{`{"to":"` + commitN('c') + `"}`, `{"to":"` + commitN('a') + `"}`} {
+		w := g.call("POST", path, body)
+		if code, msg := libErr(t, w); w.Code != 409 || code != "update_changed" || msg != UpdateChangedText || len(g.rec.events) != 0 {
+			t.Fatalf("%s: %d %s rows %+v", body, w.Code, w.Body, g.rec.events)
+		}
+	}
+	a.on = false
+	g.s.LibraryUpdates = a
+	if w := g.call("POST", path, `{"to":"`+commitN('b')+`"}`); w.Code != 409 || len(g.rec.events) != 0 {
+		t.Fatalf("updates off: %d %s rows %+v", w.Code, w.Body, g.rec.events)
+	}
+	a.on = true
+	g.s.LibraryUpdates = a
+	w := g.call("POST", path, `{"to":"`+commitN('b')+`"}`)
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(g.rec.events) != 1 {
+		t.Fatalf("audit rows = %+v", g.rec.events)
+	}
+	ev := g.rec.events[0]
+	if ev.Action != "declined" || ev.Kind != libraryKind || ev.Name != "skill/x" || ev.Actor != storeActor ||
+		ev.Detail != "github.com/o/r skills/x @ aaaaaaa (v1.0.0) to bbbbbbb (v1.1.0)" {
+		t.Errorf("row = %+v", ev)
+	}
+	if !bytes.Equal(file(), before) {
+		t.Error("library.json changed")
+	}
+	if e, _ := st.Get(library.KindSkill, "x"); e.Version.Commit != commitN('a') || e.Update == nil || e.Update.Ready == nil {
+		t.Errorf("entry changed: %+v", e)
 	}
 }

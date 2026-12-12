@@ -2328,6 +2328,10 @@
     background: transparent; font-family: var(--font-ui); font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); cursor: pointer;
   }
   #page-host > #settings-modal.as-page > #settings-tabs > #set-signout { order: 13; margin-top: auto; }
+  /* The Library row's count of updates on offer (1c, C1): the section-head count chip at the end of the row, hidden at 0 (the kit's .chip
+     sets a display, which the [hidden] attribute does not beat). */
+  #page-host > #settings-modal.as-page > #settings-tabs .t .lib-tab-count { margin-left: auto; }
+  .lib-tab-count[hidden] { display: none; }
   /* The row's glyph (G2 1-10, 15px): the row is flex with an 8px gap, so it carries no margin of its own. */
   #page-host > #settings-modal.as-page > #settings-tabs :is(.t, #set-signout) > .ui-icon { display: inline-block; }
   #page-host > #settings-modal.as-page > #settings-tabs .t:hover,
@@ -2860,6 +2864,8 @@
   #health .hl-v .meter.is-crit > i { background: var(--red); }
   #health .hl-note { margin: 0; padding: 10px var(--sp-4); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   #health .hl-row:has(+ .hl-note) { border-bottom: 1px solid var(--line); }
+  /* Open Library (1c, C5): the kit's .link at the row's own font, after the value; app.css loads before kit.css, so the id makes it heavier than .link. */
+  #health .hl-v .hl-lib-link { font: inherit; }
   #health .hl-grid + .hl-note { padding-top: 4px; }
   #health .hl-note code { font-family: var(--font-mono); color: var(--fg); }
   #health .hl-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; padding: 6px var(--sp-4) 10px; }
@@ -3636,6 +3642,18 @@
   #ask-modal .lib-file-path { margin: var(--sp-3) 0 var(--sp-1); font-family: var(--font-mono); font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }
   #ask-modal .lib-file-path:first-child { margin-top: 0; }
   #ask-modal .lib-file-text { margin: 0; padding: var(--sp-3); background: var(--bg); border-radius: var(--r-ctl); font: var(--t-sm)/var(--lh-sm) var(--font-mono); white-space: pre; overflow-x: auto; }
+  /* library updates (1c, librarypage.js + libraryupdates.js; mocks C1, C1b, C2). Every update state of a skill row is a .c-sub line in the Name cell
+     under the description. The amber one is a class on the line, and its rule carries the .c-sub rule's own prefix (3 ids + 3 classes, above), or the
+     muted colour wins. The go-back link keeps the line's size (the kit's .link is a button with the browser's font). The chip leads its line, so it has
+     no left margin (the .c-sub .chip margin is for a chip after text). Update / Update... is the third button of the actions column, which holds
+     two in one line: it sits on a line of its own, right-aligned like the others. A muted line under a table head (W7, W31): the head's padding, the
+     sub-line's size and colour, a rule under it. What is new (C2): the amber items are one column (the .lib-kvs grid is two columns). */
+  #page-host > #settings-modal.as-page #library .ctab .c-sub.lib-ustate > .chip:first-child { margin-left: 0; }
+  #page-host > #settings-modal.as-page #library .ctab .c-sub.lib-warn { color: var(--amber); }
+  #page-host > #settings-modal.as-page #library .ctab .c-sub .link { font: inherit; }
+  #page-host > #settings-modal.as-page #library .ctab .ent-act.lib-act2 { margin-top: 4px; }
+  #page-host > #settings-modal.as-page #library .lib-headnote { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  #ask-modal .lib-news { display: grid; grid-template-columns: minmax(0, 1fr); }
   /* Keyboard shortcuts (opts.cls "keys", F29, frame M5.3): the 880px card of two columns of key chips. It comes after
      #ask-modal.info's 560px so it wins. A footless ask has no footer to keep on screen, so on a short window the
      list scrolls (the dialog's own 88vh cap bounds .dlg-body, which clips). Labels are --t-md sans; the chips are the

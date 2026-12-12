@@ -87,13 +87,23 @@ function libRowSub(e) {
   return { sub: "", subMono: false };
 }
 
-// libRowVersion: the Version cell. A shipped label as is; a commit as its 7 characters (mono); a live service says so, muted,
-// because a running service cannot be pinned.
+// libW8: libraryupdates.js' libuVersionLabel (the W8 label: the tag, else the date CuliBox first saw the version), a bare name behind
+// typeof (see libHolds; libraryupdates.js loads before this file).
+function libW8(v) {
+  if (typeof libuVersionLabel === "function") return libuVersionLabel(v);
+  return typeof module !== "undefined" && module.exports ? require("./libraryupdates.js").libuVersionLabel(v) : "";
+}
+
+// libRowVersion: the Version cell. A shipped label as is; the W8 label (the tag, else the date it was first seen) when the entry has
+// a tag or a seen time; otherwise a commit as its 7 characters (mono); a live service says so, muted, because a running service
+// cannot be pinned.
 function libRowVersion(e) {
   const v = e.version && typeof e.version === "object" ? e.version : {};
   const src = e.source && typeof e.source === "object" ? e.source : {};
   if (src.type === "url") return { version: LIB_LIVE_SERVICE, versionMono: false, versionMuted: true };
   if (libStr(v.label) !== "") return { version: v.label, versionMono: false, versionMuted: false };
+  const w8 = libStr(v.tag) !== "" || libStr(v.seen) !== "" ? libW8(v) : "";
+  if (w8 !== "") return { version: w8, versionMono: false, versionMuted: false };
   if (libStr(v.commit) !== "") return { version: v.commit.slice(0, 7), versionMono: true, versionMuted: false };
   return { version: "", versionMono: false, versionMuted: false };
 }
@@ -272,7 +282,7 @@ function libTokenStep(res) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
-    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
     LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_PROBLEM,
   };
 }

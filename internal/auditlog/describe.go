@@ -557,7 +557,8 @@ const (
 // libraryParts: "Added to the library: skill/pre-flight · github.com/o/r
 // skills/x @ a1b2c3d", "Removed from the library: ...", "Updated in the
 // library: ..." and "Went back in the library: ..." (detail "<source> @ <from>
-// to <to>", slice 1c), and "Library of <project> changed · on: mcp/grafana".
+// to <to>", slice 1c), "Not updated in the library: ..." (the same detail, a
+// closed "What is new", #446), and "Library of <project> changed · on: mcp/grafana".
 // nil for any other row. The detail is a source and a version, or entry names:
 // no value and no secret (an address that holds one is refused before it is
 // stored).
@@ -572,6 +573,9 @@ func libraryParts(r rawRow) []Part {
 		p = []Part{txt("Updated in the library: "), ident(r.c)}
 	case r.b == libraryKind && r.a == "went_back":
 		p = []Part{txt("Went back in the library: "), ident(r.c)}
+	case r.b == libraryKind && r.a == "declined":
+		// "What is new" closed without updating (#446); draft words.
+		p = []Part{txt("Not updated in the library: "), ident(r.c)}
 	case r.b == profileKind && r.a == libraryAction:
 		p = []Part{txt("Library of "), ident(r.c), txt(" changed")}
 	default:

@@ -81,19 +81,38 @@ function hlRow(r) {
   const v = hlEl("div", "hl-v", r.v);
   if (r.vtail) v.appendChild(hlEl("span", "hl-sub", r.vtail));
   if (typeof r.pct === "number") v.appendChild(hlMeter("meter", r.pct, r.meter));
+  if (r.link) {
+    // A button that goes elsewhere in Settings: r.link = {text, run}, inline after the value (the phone hides it, phone.css).
+    const b = hlEl("button", "link hl-lib-link", r.link.text);
+    b.setAttribute("type", "button");
+    b.onclick = r.link.run;
+    v.append(document.createTextNode(" "), b);
+  }
   if (r.vsub) v.appendChild(hlEl("div", "hl-sub", r.vsub));
   const row = hlEl("div", "hl-row");
   row.append(k, v);
   return row;
 }
 
-// hlCuliboxCard: the CuliBox server and everything it runs (culiboxModel), and on macOS the box VM (vmLine).
-function hlCuliboxCard(snapshot, nowMs) {
+// hlLibraryRow: the one Library row (1c, libuHealthRow: W33-W35) with its Open Library link, or null with no library answer (/api/health
+// `library`), no added skill to check, or a page without libraryupdates.js.
+function hlLibraryRow(library) {
+  const r = typeof libuHealthRow === "function" ? libuHealthRow(library) : null;
+  if (!r) return null;
+  const go = () => { if (typeof selectSettingsTab === "function") selectSettingsTab("library"); };
+  return { k: r.k, v: r.v, link: { text: r.link, run: go } };
+}
+
+// hlCuliboxCard: the CuliBox server and everything it runs (culiboxModel), and on macOS the box VM (vmLine), then the Library row. `library`
+// is optional.
+function hlCuliboxCard(snapshot, nowMs, library) {
   const m = culiboxModel(snapshot, nowMs);
   const card = hlCard("hl-t-cb", "CuliBox", m.when);
   for (const r of m.rows) card.appendChild(hlRow(r));
   const vm = vmLine(snapshot && snapshot.vm);
   if (vm) card.appendChild(hlRow(vm));
+  const lib = hlLibraryRow(library);
+  if (lib) card.appendChild(hlRow(lib));
   if (m.rows.length) card.appendChild(hlEl("p", "hl-note", m.note));
   return card;
 }
@@ -174,7 +193,10 @@ function hlStorageCard(storage, nowMs) {
 function renderHealth(root, data, nowMs) {
   const snap = (data && data.snapshot) || {};
   const paths = (data && data.paths) || {};
-  root.replaceChildren(hlCuliboxCard(snap, nowMs), hlHostCard(snap.host, nowMs), hlDisksCard(snap, paths, nowMs),
+  // The count on the Library nav item follows the same answer as the Library row, so the tab and the chip never disagree.
+  const lib = data && data.library;
+  if (lib && typeof libuSetCount === "function") libuSetCount({ on: lib.on, offers: lib.offers });
+  root.replaceChildren(hlCuliboxCard(snap, nowMs, data && data.library), hlHostCard(snap.host, nowMs), hlDisksCard(snap, paths, nowMs),
     hlStorageCard(snap.storage, nowMs));
 }
 
