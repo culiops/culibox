@@ -149,6 +149,14 @@ func (c initAnswer) InitProcess(context.Context, string) (int, string, error) {
 // and says why, as a failed in-box stat did.
 func TestReusedBoxCheckFailsClosed(t *testing.T) {
 	line := "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+	// A pid the fake never handed out is passed to readProcMountTables, this
+	// host's /proc. On Linux the box's table is not there; elsewhere
+	// the lookup of the first host path fails before any read, as the box VM
+	// (Options.MountTables) is what reads the tables off Linux. Both refuse.
+	noProcessWhy := "reading the box's mount table: open /proc/"
+	if runtime.GOOS != "linux" {
+		noProcessWhy = "reading the box's mount table: looking up a host path for the mount check needs Linux"
+	}
 	for _, c := range []struct {
 		name  string
 		setup func(x *reusedFixture)
@@ -161,7 +169,7 @@ func TestReusedBoxCheckFailsClosed(t *testing.T) {
 		{"a short id", func(x *reusedFixture) { x.m.opts.Client = initAnswer{x.f, x.f.pids[x.name], testBoxID[:12]} },
 			"docker gave no process or full id for the box"},
 		{"a pid no process has", func(x *reusedFixture) { x.m.opts.Client = initAnswer{x.f, 1 << 29, testBoxID} },
-			"reading the box's mount table: open /proc/"},
+			noProcessWhy},
 		{"the tables cannot be read", func(x *reusedFixture) { x.f.tablesErr = errors.New("permission denied") },
 			"reading the box's mount table: permission denied"},
 		{"the host table does not parse", func(x *reusedFixture) {
