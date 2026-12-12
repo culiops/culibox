@@ -1185,6 +1185,10 @@ func TestMCPRefusalRowsThrottled(t *testing.T) {
 		return n
 	}
 	refused := func() int { return count(mcpfwd.OutcomeRemoved) }
+	// A row is written just after its reply: wait for the first one.
+	for deadline := time.Now().Add(5 * time.Second); refused() < 1 && time.Now().Before(deadline); {
+		time.Sleep(2 * time.Millisecond)
+	}
 	if n, busy := refused(), count(mcpfwd.OutcomeBusy); n != 1 || busy > 1 {
 		t.Fatalf("%d removed and %d busy rows for a burst of 1000 in one second", n, busy)
 	}
@@ -1399,6 +1403,9 @@ func TestMCPRouteSessionEndsMidStream(t *testing.T) {
 	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
 	c.next(t)
 	n, resolves := up.n.Load(), fr.count()
+	// The first row is written just after its reply: wait for it, so the
+	// refusal's row cannot come first.
+	waitRows(t, rec, 1)
 
 	mu.Lock()
 	sv.Live = false
@@ -1418,7 +1425,8 @@ func TestMCPRouteSessionEndsMidStream(t *testing.T) {
 		t.Fatalf("%d DELETEs: the server's session was not ended", deletes.Load())
 	}
 	rows := rec.mcpRows()
-	if len(rows) != 3 || rows[1].Outcome != string(OutcomeDeniedSession) || rows[2].Outcome != mcpfwd.OutcomeSessionEnd {
+	if len(rows) != 3 || rows[0].Outcome != mcpfwd.OutcomeOK || rows[1].Outcome != string(OutcomeDeniedSession) ||
+		rows[2].Outcome != mcpfwd.OutcomeSessionEnd {
 		t.Fatalf("rows %+v", rows)
 	}
 	// A new spawn under the same id (another nonce) is refused the same way.

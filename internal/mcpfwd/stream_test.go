@@ -347,6 +347,10 @@ func TestStreamInFlightCap(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	wantLines(t, s.replies(), errText("3", "too many requests to linear at once."))
+	// The row is written just after the reply: wait for it.
+	for len(r.all()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if o := r.outcomes(); len(o) != 1 || o[0] != OutcomeBusy {
 		t.Fatalf("outcomes %v", o)
 	}
@@ -618,6 +622,11 @@ func TestStreamEndsServerSession(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 			}
 			if cancelled {
+				// The row is written just after the reply, and an exchange
+				// cancelled before then is recorded as cancelled: wait for it.
+				for len(r.all()) == 0 {
+					time.Sleep(5 * time.Millisecond)
+				}
 				cancel()
 				pr.CloseWithError(context.Canceled)
 				return
@@ -875,6 +884,11 @@ func TestStreamLineSilence(t *testing.T) {
 		io.WriteString(pw, ` `)
 	}
 	io.WriteString(pw, `"id":2,"method":"b"}`+"\n")
+	// Line 2's answer first: the silence below ends the stream, and with it an
+	// exchange still in flight.
+	for deadline := time.Now().Add(5 * time.Second); len(s.replies()) < 2 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	// A line begun, then silence.
 	io.WriteString(pw, `{"jsonrpc":"2.0","id":3,`)
 	start := time.Now()
@@ -923,6 +937,11 @@ func TestStreamLineTotal(t *testing.T) {
 	io.WriteString(pw, ` `)
 	time.Sleep(600 * time.Millisecond)
 	io.WriteString(pw, `"id":1,"method":"a"}`+"\n")
+	// Line 1's answer first: the trickle below ends the stream, and with it an
+	// exchange still in flight.
+	for deadline := time.Now().Add(5 * time.Second); len(s.replies()) < 1 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	// A trickle: a byte every 50 ms, never silent, never done.
 	stop := make(chan struct{})
 	trickled := make(chan struct{})
