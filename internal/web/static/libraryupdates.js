@@ -350,8 +350,8 @@ async function libuAskNews(entry, doc, to) {
 }
 
 // libuDeclined (#446): tells the server the user closed "What is new" without updating, so the audit log has the answer. One POST
-// {to}, not waited for, and any failure is dropped: it never shows an error and never holds the page. The text-only confirmation and
-// Go back send nothing.
+// {to}, not waited for, and any failure is dropped: it shows no error of its own and never holds the page (an expired sign-in
+// still gets the app's usual signed-out note). The text-only confirmation and Go back send nothing.
 function libuDeclined(entry, to) {
   try {
     const sent = api(libuEntryUrl(entry.name) + "/declined", libpPost({ to }));
@@ -378,8 +378,8 @@ async function libuRefused(e) {
 
 // libuUpdate: the row's Update / Update…: read what the update is (GET, cookie and same origin only; the pending line on the button),
 // ask (What is new when the row said Update…, the text-only confirmation when it said Update), then POST {to, review} with the
-// version and the review the page showed. Cancelling the text-only confirmation sends nothing; cancelling What is new posts .../declined once. A refusal (409 update_changed, no_update, library_newer,
-// library_damaged, or any other) reads the list again and says the server's words under the page; it sends nothing more.
+// version and the review the page showed. Cancelling the text-only confirmation sends nothing; cancelling What is new posts
+// .../declined once. A refusal (409 update_changed, no_update, library_newer, library_damaged, or any other) reads the list again and says the server's words under the page; it sends nothing more.
 // Success reads the list again.
 async function libuUpdate(entry, btn) {
   if (libuRunning || !entry || typeof entry.name !== "string") return;
