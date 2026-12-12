@@ -308,10 +308,11 @@ func TestSecNameIndexBytesBounded(t *testing.T) {
 	s, h, _ := hostGitServer(t)
 	proj := filepath.Join(h, "proj")
 	mainRepo(t, proj)
-	longDeepTree(t, proj, 6500) // about 18 MB of path text
+	longDeepTree(t, proj) // path text past the byte budget
 	snap := s.nameSnapshot(proj, false)
-	if got := retainedBytes(snap); got > 16<<20 {
-		t.Errorf("the index holds %d bytes of path text, over 16 MiB", got)
+	// The walk counts each path twice (as given and lowercased) against maxIndexBytes; retainedBytes counts it once.
+	if got := retainedBytes(snap); got > maxIndexBytes/2+2000 {
+		t.Errorf("the index holds %d bytes of path text, over half of %d plus one path", got, maxIndexBytes)
 	}
 	if !snap.truncated {
 		t.Error("an index cut by its byte budget must say so")
@@ -366,17 +367,40 @@ func TestSecNameCacheBytesBounded(t *testing.T) {
 	}
 }
 
-// longDeepTree writes under root 10 folders of 250-byte names and n files of 250-byte names in the deepest: about
-// 2.8 KB a path.
-func longDeepTree(t *testing.T, root string, n int) {
+// longDeepTree writes under root files whose path text, counted as the indexes count it (as given and lowercased),
+// passes maxIndexBytes by about 5%, with every whole path at most fixturePathMax bytes. macOS refuses a path of 1024
+// bytes or more (PATH_MAX, counted after /var resolves to /private/var), where Linux allows 4096 (#443), so the paths
+// are as long as macOS allows and there are more of them. They sit in one deep folder, so a walk from root, or from
+// its parent with root as one top-level folder, is cut by the byte budget before maxPerRootPaths.
+func longDeepTree(t *testing.T, root string) {
 	t.Helper()
-	deep := root
-	for i := 0; i < 10; i++ {
-		deep = filepath.Join(deep, fmt.Sprintf("D%d", i)+strings.Repeat("x", 248))
+	const (
+		fixturePathMax = 1000 // the longest whole path; macOS refuses 1024
+		nameLen        = 200  // each file's name
+	)
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep := resolved
+	for i, left := 0, fixturePathMax-len(resolved)-1-nameLen; left >= 4; i++ {
+		seg := min(left-1, 240) // a folder name and its separator fit in left
+		prefix := fmt.Sprintf("D%d", i)
+		deep = filepath.Join(deep, prefix+strings.Repeat("x", seg-len(prefix)))
+		left -= seg + 1
 	}
 	mustMkdirAll(t, deep)
+	rel := len(deep) - len(resolved) + nameLen // a file's path from root, separators included
+	need := maxIndexBytes/(2*rel) + 1          // the files the byte budget takes to cut
+	if need >= maxPerRootPaths {
+		t.Fatalf("the temp folder %q is too long for this fixture: %d files of %d bytes would reach the %d-file cap before the byte budget", resolved, need, rel, maxPerRootPaths)
+	}
+	n := min(need*21/20, maxPerRootPaths-1) // 5% past the cut where the cap allows
+	if p := filepath.Join(deep, strings.Repeat("F", nameLen)); len(p) > fixturePathMax {
+		t.Fatalf("a fixture path is %d bytes, over %d: macOS refuses 1024", len(p), fixturePathMax)
+	}
 	for i := 0; i < n; i++ {
-		f, err := os.Create(filepath.Join(deep, fmt.Sprintf("F%04d", i)+strings.Repeat("y", 246)))
+		f, err := os.Create(filepath.Join(deep, fmt.Sprintf("F%05d", i)+strings.Repeat("y", nameLen-6)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -393,7 +417,7 @@ func TestSecSearchIndexBytesBounded(t *testing.T) {
 	}
 	proj := filepath.Join(home, "proj")
 	mainRepo(t, proj)
-	longDeepTree(t, proj, 6500)
+	longDeepTree(t, proj)
 	held := func(es []indexEntry) int {
 		n := 0
 		for _, e := range es {
