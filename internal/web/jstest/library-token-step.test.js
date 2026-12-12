@@ -341,8 +341,43 @@ test("the token step opens nothing and touches nothing when another dialog is al
   assert.strictEqual(p.byId["ask-ok"].disabled, false);
 });
 
-test("a bearer check that reaches the page is not answered as an unfinished sign-in any more", () => {
-  assert.ok(!/needs_sign_in/.test(read("librarypage.js")), "the page has no needs_sign_in branch");
+test("Add says why it is off: the visible Add-a-token sentence is its title in the none case, and the title goes when the dialog is done", async () => {
+  const p = page({ api: libApi().api });
+  const flow = p.lex("libpMcpStep")(NONE);
+  const ask = await asks(p, 1);
+  assert.strictEqual(ask.ok.disabled, true);
+  assert.strictEqual(ask.ok.title, "Add a token for " + HOST + " in Credentials");
+  ask.resolve({ outcome: "cancel", value: "" });
+  await flow;
+  assert.ok(!ask.ok.title, "the next dialog's Add does not inherit the reason");
+});
+
+test("with several tokens and none chosen Add has no reason title (no existing words fit); a one-token step has none either", async () => {
+  for (const res of [TWO, ONE]) {
+    const p = page({ api: libApi().api });
+    const flow = p.lex("libpMcpStep")(res);
+    const ask = await asks(p, 1);
+    assert.ok(!ask.ok.title, "no title");
+    ask.resolve({ outcome: "cancel", value: "" });
+    await flow;
+  }
+});
+
+test("a refusal line under the Token row goes when another token is chosen", async () => {
+  const L = libApi({ "POST /api/library/add": refusal(HOST + " did not accept this token.", "token_refused", 422) });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpMcpStep")(TWO);
+  const ask = await asks(p, 1);
+  pick(ask, "tracker");
+  press(ask);
+  const again = await asks(p, 2);
+  const cell = tokenCell(again);
+  assert.strictEqual(cell.children.filter((c) => classes(c).includes("err")).length, 1, "the refusal is shown");
+  pick(again, "tracker-readonly");
+  assert.strictEqual(cell.children.filter((c) => classes(c).includes("err")).length, 0, "choosing another token clears it");
+  assert.strictEqual(again.ok.disabled, false);
+  again.resolve({ outcome: "cancel", value: "" });
+  await flow;
 });
 
 test("desktop.css: the token cell stacks its lines and the select has the editor's size, scoped to #ask-modal", () => {

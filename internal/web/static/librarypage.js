@@ -306,9 +306,15 @@ function libpScrollTop() {
 }
 
 // libpGate: the dialog's OK is off while the typed text is empty, and while `blocked` (when given) says so. One function owns
-// ok.disabled, so the name and the token step never overwrite each other. -> sync, for a control that changes what `blocked` says.
-function libpGate(ok, input, blocked) {
-  const sync = () => { ok.disabled = String(input.value).trim() === "" || (typeof blocked === "function" && blocked()); };
+// ok.disabled, so the name and the token step never overwrite each other. `reason` (when given) is OK's hover title while `blocked`
+// holds: the words already on screen, never new ones. A real ok.disabled stays the gate (setDisabledReason would leave the button
+// enabled on the desktop, and the ask dialog's click is unguarded). -> sync, for a control that changes what `blocked` says.
+function libpGate(ok, input, blocked, reason) {
+  const sync = () => {
+    const off = typeof blocked === "function" && blocked();
+    ok.disabled = String(input.value).trim() === "" || off;
+    ok.title = off && reason ? reason : "";
+  };
   input.oninput = sync;
   sync();
   return sync;
@@ -469,7 +475,7 @@ async function libpSkillStep(res) {
 // libpTokenCell: the Token row's cell of a step 2 that asks for a token (mocks B1, B1b, B2): the lead line, then the select of the tokens
 // that may be sent to the host with the line that says where it goes and the muted line (one or several), or the amber "Add a token"
 // line whose "Credentials" is a link (none). `pick` is the chosen token ("" = none); onPick(value) runs when the select changes; a
-// refusal of the token (`err`) is the cell's last line in the error tone. -> {cell, select}
+// refusal of the token (`err`) is the cell's last line in the error tone. -> {cell, select, clearErr}
 function libpTokenCell(tok, pick, err, onPick) {
   const cell = libpEl("div", "lib-tokcell");
   cell.appendChild(libpEl("span", "", tok.lead));
@@ -500,8 +506,10 @@ function libpTokenCell(tok, pick, err, onPick) {
     need.appendChild(link);
     cell.appendChild(need);
   }
-  if (err) cell.appendChild(libpHelp(err, true));
-  return { cell, select };
+  let errNode = null;
+  if (err) { errNode = libpHelp(err, true); cell.appendChild(errNode); }
+  // clearErr: a refusal belongs to the token that was sent; choosing another one takes it away.
+  return { cell, select, clearErr: () => { if (errNode) { errNode.remove(); errNode = null; } } };
 }
 
 // The add's refusals that keep step 2 open with the server's words under the Token row (C3). token_choice is not one of them: its
@@ -525,7 +533,7 @@ async function libpMcpStep(res) {
     let blocked = null;
     if (tok) {
       for (const r of tok.rows) libpKv(kvs, r.label, r.value);
-      const t = libpTokenCell(tok, pick, tokenNote, (v) => { pick = v; sync(); });
+      const t = libpTokenCell(tok, pick, tokenNote, (v) => { pick = v; t.clearErr(); sync(); });
       libpKv(kvs, LIB_TOKEN_LABEL, t.cell);
       blocked = () => pick === "";
     } else {
@@ -543,9 +551,11 @@ async function libpMcpStep(res) {
     const input = document.getElementById("ask-input");
     const ok = document.getElementById("ask-ok");
     // One gate for Add: a name, and (for a token server) a token that is chosen. A real ok.disabled stops both the click and Enter.
-    if (input && ok) sync = libpGate(ok, input, blocked);
+    // With no token to choose, the amber sentence on screen is Add's reason; with several, nothing existing says it, so there is no title.
+    if (input && ok) sync = libpGate(ok, input, blocked, tok && !tok.choices.length ? tok.line : "");
     libpScrollTop();
     const r = await asked;
+    if (ok) ok.title = ""; // the next dialog's Add must not keep this reason
     if (r.outcome !== "confirm") return "cancel";
     name = String(r.value).trim();
     note = "";
