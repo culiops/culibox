@@ -251,10 +251,17 @@ func (m *Manager) inBoxShown(ctx context.Context, name string, ms, checked []Mou
 // returns the identity the check then compares, or the refusal:
 //   - a mount with born (its record, LabelFileIDs): an entry at its in-box path
 //     is born, because the agent cannot mount, so the bind docker made at
-//     creation is still that entry and a mount's root never changes. No entry is
+//     creation is still that entry, and a mount's root is never another file
+//     (its path can read as deleted or moved, never as a new file). No entry is
 //     mountDropped, as for a nested bind the kernel detached or moved. Its
 //     device is not compared with born's: on btrfs a table's device and stat's
-//     per-subvolume one differ.
+//     per-subvolume one differ. An in-place guard (a guard bound onto its own
+//     path) must also be the bind of what the host has at that path
+//     (hostShows, whose devices both come from mount tables), or it is
+//     mountDropped: a bind whose file the kernel shows as deleted or moved, or
+//     on another filesystem, no longer holds what the host has at that path.
+//     Any other mount with born is taken on its entry and then compared with ID
+//     (checkMountIDs), so its refusal stays the one it had.
 //   - a mount without born (the workspace; a mount of a box made before the
 //     record): its entry must be the bind of what the host has at its host path
 //     now (hostShows), and then it is ID; no entry, or another one, is
@@ -273,8 +280,11 @@ func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) 
 	}
 	return func(_ int, mt Mount) (FileID, error) {
 		e, ok := visibleAt(box, mt.Box)
+		inPlace := mt.kind == mountGuard && mt.Host == mt.Box
 		switch {
 		case mt.born != nil && !ok:
+			return FileID{}, mountDropped(mt)
+		case mt.born != nil && inPlace && !hostShows(host, e, mt.Host):
 			return FileID{}, mountDropped(mt)
 		case mt.born != nil:
 			return *mt.born, nil

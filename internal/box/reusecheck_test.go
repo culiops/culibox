@@ -454,3 +454,52 @@ func TestReusedBoxLooksItsMountsUpBeforeItsTableIsRead(t *testing.T) {
 		})
 	}
 }
+
+// #442: a guard bound onto its own path (an in-place guard) is not passed on
+// its entry's presence alone: the entry must also be the bind of what the host
+// has at that path (its root that path inside the host mount holding it, and on
+// that mount's filesystem, both from the mount tables: hostShows), or the guard
+// is dropped. A mount with born that is not such a guard (a context path; a
+// guard bound from another path) is still passed on presence and then compared
+// as before, so its refusal stays the one it had.
+func TestReusedBoxComparesAnInPlaceGuardsEntryWithTheHostPath(t *testing.T) {
+	dropped := func(x *reusedFixture) string { return "guard " + x.guard + ": " + droppedWhy + "; refusing" }
+	for _, mode := range tableModes {
+		for _, c := range []struct {
+			name  string
+			setup func(t *testing.T, x *reusedFixture)
+			want  func(x *reusedFixture) string // "" = passes
+		}{
+			{"the entry as docker made it", func(*testing.T, *reusedFixture) {}, nil},
+			{"the entry's file deleted", func(_ *testing.T, x *reusedFixture) { x.f.showAt(x.name, x.guard, x.guard+"//deleted") }, dropped},
+			{"the entry is another path", func(_ *testing.T, x *reusedFixture) { x.f.showAt(x.name, x.guard, x.guard+".old") }, dropped},
+			{"the entry on another filesystem", func(_ *testing.T, x *reusedFixture) { x.f.tablesHook = boxLineDev(x.guard, "8:9") }, dropped},
+			{"a guard bound from another path: presence alone", func(_ *testing.T, x *reusedFixture) {
+				x.ms[1].Host = filepath.Join(x.ws, "AGENTS.md")
+				x.f.showAt(x.name, x.guard, x.guard+"//deleted")
+			}, nil},
+			{"a context path with born: presence, then its identity", func(t *testing.T, x *reusedFixture) {
+				x.ms[2].born = hostIDPtr(t, x.ctxD)
+				x.f.showAt(x.name, x.ctxD, x.ctxD+".old")
+			}, nil},
+		} {
+			t.Run(mode.name+"/"+c.name, func(t *testing.T) {
+				x := newReusedFixture(t)
+				if mode.vm {
+					x.viaVMHook(t)
+				}
+				c.setup(t, x)
+				err := x.check()
+				if c.want == nil {
+					if err != nil {
+						t.Fatalf("check = %v, want it to pass", err)
+					}
+					return
+				}
+				if want := c.want(x); err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, ErrWorkspaceMountChanged) {
+					t.Fatalf("check = %v, want %q", err, want)
+				}
+			})
+		}
+	}
+}
