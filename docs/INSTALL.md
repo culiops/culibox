@@ -112,7 +112,7 @@ Releases are checked on a Mac in batches, so a new release usually starts as not
 
 This is what `setup.sh --from-source` and `culibox init` do for you.
 
-You need Go 1.26.11 or newer (see `go.mod`) to build. Node.js is needed only to run the browser-side tests in development.
+You need Go 1.26.12 or newer (see `go.mod`) to build. Node.js is needed only to run the browser-side tests in development.
 
 **1. Build.** Build into `~/.local/bin`, not into the source folder: a folder that holds a program CuliBox runs can only be shared with the box VM read-only.
 

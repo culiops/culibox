@@ -161,15 +161,15 @@ RUN set -eu; \
     rm -rf /root/.terraform.d
 
 # --- Go ---
-# Go 1.26.11, pinned by version AND per-arch SHA256 (from go.dev's release list):
-#   https://go.dev/dl/go1.26.11.linux-amd64.tar.gz
-#   https://go.dev/dl/go1.26.11.linux-arm64.tar.gz
+# Go 1.26.12, pinned by version AND per-arch SHA256 (from go.dev's release list):
+#   https://go.dev/dl/go1.26.12.linux-amd64.tar.gz
+#   https://go.dev/dl/go1.26.12.linux-arm64.tar.gz
 # To bump: take the new version and sums from
 #   https://go.dev/dl/?mode=json&include=all
 # and keep GO_VERSION equal to the `go` directive in go.mod (a test enforces it).
-ARG GO_VERSION=1.26.11
-ARG GO_SHA256_AMD64=9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec
-ARG GO_SHA256_ARM64=6c2f29b458b5add0835f18b776f69c8881a6d88428f1484a6da55755e620757e
+ARG GO_VERSION=1.26.12
+ARG GO_SHA256_AMD64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
+ARG GO_SHA256_ARM64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) a=amd64; sum="$GO_SHA256_AMD64" ;; \
