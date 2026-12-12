@@ -598,7 +598,7 @@ func TestLinuxLayerHasNoVMAndNoDockerArgs(t *testing.T) {
 		t.Fatal("a pinned box_image's linux hook is the daemon check and the image check, which pass when docker answers neither refused class nor 'No such image'")
 	}
 	o.Prepare = nil
-	if o.Verify != nil || o.Reachable != nil || o.Shares != nil || o.VMIDs != nil || len(o.DockerArgs) != 0 || o.LockGuards {
+	if o.Verify != nil || o.Reachable != nil || o.Shares != nil || o.VMIDs != nil || o.MountTables != nil || len(o.DockerArgs) != 0 || o.LockGuards {
 		t.Fatalf("linux options must carry no VM hooks: %+v", o)
 	}
 	if o.StateRoot != root || o.Image != config.DefaultBoxImage || o.Instance != "default" {
@@ -672,6 +672,47 @@ func TestDarwinLayerReadsContextIdentitiesInTheVM(t *testing.T) {
 	fc.mu.Unlock()
 	if ids, err := o.VMIDs(context.Background(), []string{"/a", "/b"}); err == nil || ids != nil {
 		t.Fatalf("a short VM answer must fail closed: ids=%v err=%v", ids, err)
+	}
+}
+
+// #442: on macOS a reused box's mount tables are read in the VM, where dockerd
+// and the box's first process are, by one `colima ssh` that never starts the
+// VM, bounded like the identity read. Linux reads its own /proc and carries no
+// hook (TestLinuxLayerHasNoVMAndNoDockerArgs).
+func TestDarwinLayerReadsReusedBoxMountTablesInTheVM(t *testing.T) {
+	l, fc, _ := darwinLayer(t, false)
+	o := l.options(config.Config{DockerBin: "/bin/sh", ColimaBin: "/bin/sh"})
+	if o.MountTables == nil || o.VMIDs == nil {
+		t.Fatal("darwin options must carry the VM mount table hook beside the VM identity hook")
+	}
+	const host, boxT = "1 0 252:1 / / rw - ext4 /dev/vda1 rw\n", "600 500 0:60 / / rw - overlay overlay rw\n"
+	fc.mu.Lock()
+	fc.rules = "culibox-mounttable host\n" + host + "culibox-mounttable box\n" + boxT + "culibox-mounttable end\n"
+	fc.calls = nil
+	fc.mu.Unlock()
+	h, b, err := o.MountTables(context.Background(), 4242)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(h) != host || string(b) != boxT {
+		t.Fatalf("tables = %q, %q", h, b)
+	}
+	fc.mu.Lock()
+	calls := append([]string(nil), fc.calls...)
+	fc.mu.Unlock()
+	if len(calls) != 1 || !strings.HasPrefix(calls[0], "ssh --profile agent-box -- sh -c ") || !strings.Contains(calls[0], "/proc/4242/mountinfo") {
+		t.Fatalf("colima calls = %q, want exactly one ssh for pid 4242 and no start", calls)
+	}
+	// A wedged `colima ssh` is cut at vmIDsTimeout, and the read fails.
+	old := vmIDsTimeout
+	vmIDsTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { vmIDsTimeout = old })
+	fc.mu.Lock()
+	fc.hangSSH = "iptables" // the fake's name for any ssh it does not know
+	fc.mu.Unlock()
+	start := time.Now()
+	if _, _, err := o.MountTables(context.Background(), 4242); err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("a wedged read: err=%v after %v, want an error at the timeout", err, time.Since(start))
 	}
 }
 

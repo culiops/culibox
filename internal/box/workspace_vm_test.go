@@ -184,8 +184,8 @@ func TestVMReadErrorNamesTheWorkspaceAndTheContextPaths(t *testing.T) {
 // With the VM hook the guards' identities are the VM's too (the host's inode is
 // not the one the box shows), read in the same batch as the workspace and only
 // when the spawn creates the box. The box records them (LabelFileIDs), and a
-// reused box has its guards compared with that record in its one in-box stat
-// (#400), with no VM read for them.
+// reused box has its guards compared with that record (#400), with no VM read
+// for them, from its mount table read in the VM and no stat in it (#442).
 func TestGuardIdentitiesAreReadInTheVMOnCreationOnly(t *testing.T) {
 	v := &vmFake{}
 	sf := &statFake{}
@@ -214,8 +214,11 @@ func TestGuardIdentitiesAreReadInTheVMOnCreationOnly(t *testing.T) {
 	if want := []string{ws}; v.n() != 2 || !slices.Equal(v.calls[1], want) {
 		t.Fatalf("the reused spawn's VM read = %v, want only the workspace: %v", v.calls, want)
 	}
-	if want := inBoxStatArgv(name, ws, claude, claudeMD); sf.n() != 2 || !slices.Equal(sf.calls[1], want) {
-		t.Fatalf("the reused spawn's stat = %v, want the workspace and the guards: %v", sf.calls, want)
+	if sf.n() != 1 {
+		t.Fatalf("stat calls = %v, want the creating spawn's alone: a reused box is never exec'd into", sf.calls)
+	}
+	if got := v.order(); got != "vmids,run,stat,vmids,tables" {
+		t.Fatalf("order = %q, want vmids,run,stat then vmids,tables for the reuse", got)
 	}
 }
 

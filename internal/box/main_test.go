@@ -16,8 +16,13 @@ import (
 // stay as the second net behind that refusal; they reach them through Wrap with
 // a git fixture. A new Wrap test of the refusal must opt back in with
 // refuseGitInPlace(t) (inplace_test.go); without it, Wrap never refuses a git repo here.
+//
+// And it serves the mount tables of a reused box's check (#442) from the fake
+// client's model of that box (fakeProcMountTables), for the pids a fake handed
+// out; any other pid (a real box of the dockerit tests) still reads /proc.
 func TestMain(m *testing.M) {
 	gitInPlaceRefusal = func(string) error { return nil }
+	procMountTables = fakeProcMountTables
 	if real, err := filepath.EvalSymlinks(os.TempDir()); err == nil && real != os.TempDir() {
 		os.Setenv("TMPDIR", real)
 	}

@@ -175,6 +175,7 @@ func TestWrapRecreatesAnIdleBoxWhoseWorkspaceWasReplaced(t *testing.T) {
 		}
 		return "", false, nil // the fake answers as the box would
 	}
+	reads := f.reads()
 
 	if _, _, _, err = m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatalf("one spawn after the folder was replaced: %v", err)
@@ -191,8 +192,9 @@ func TestWrapRecreatesAnIdleBoxWhoseWorkspaceWasReplaced(t *testing.T) {
 	mu.Lock()
 	n := checks
 	mu.Unlock()
-	if n != 2 {
-		t.Fatalf("in-box checks = %d, want 2: the stale box, then the fresh box", n)
+	// The stale box is checked from its mount table (#442), the fresh one in it.
+	if r := f.reads() - reads; n != 1 || r != 1 {
+		t.Fatalf("in-box checks = %d, table reads = %d, want 1 and 1: the stale box from its table, then the fresh box", n, r)
 	}
 	m.mu.Lock()
 	live := m.active[name]

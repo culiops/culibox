@@ -338,6 +338,9 @@ func (l *boxLayer) options(cfg config.Config) box.Options {
 		// #72: the context-path identity, read in the VM (Linux records it on the
 		// host and needs no hook).
 		o.VMIDs = l.vmIDs
+		// #442: a reused box's mount table, read in the VM where dockerd and the
+		// box's pids are (Linux reads its own /proc and needs no hook).
+		o.MountTables = l.vmMountTables
 		o.Shares = l.shareView
 		// #96: on a case-insensitive Mac volume the read-only bind of a guarded
 		// file covers one spelling of its name; the file is also locked on the
@@ -558,6 +561,18 @@ func (l *boxLayer) vmIDs(ctx context.Context, paths []string) ([]box.FileID, err
 		out[i] = box.FileID{Dev: id.Dev, Ino: id.Ino, Birth: id.Birth}
 	}
 	return out, nil
+}
+
+// vmMountTables is box.Options.MountTables on macOS: the VM's own mount table
+// and the one of a box's first process pid there, read in the VM, where dockerd
+// makes the binds and numbers the pids, for the mount check of a reused box
+// (#442). One `colima ssh` under the box manager's operation lock, like vmIDs,
+// which a reuse makes just before it: bounded by the same vmIDsTimeout, whose
+// measured basis is one such ssh. It only asks; a stopped VM is an error.
+func (l *boxLayer) vmMountTables(ctx context.Context, pid int) ([]byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, vmIDsTimeout)
+	defer cancel()
+	return l.vm.MountTables(ctx, pid)
 }
 
 // execNode runs `node -e <script>` in the named box and returns its stdout. Node

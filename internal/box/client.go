@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -268,6 +269,30 @@ func (c CLIClient) BindSources(ctx context.Context, name string) (map[string]str
 
 // bindSourcesFormat prints one "type|destination|source" line per mount.
 const bindSourcesFormat = `{{range .Mounts}}{{.Type}}|{{.Destination}}|{{.Source}}{{"\n"}}{{end}}`
+
+// initProcessFormat prints, on one line, whether the box runs, the pid of its
+// first process and its full id.
+const initProcessFormat = "{{.State.Running}} {{.State.Pid}} {{.Id}}"
+
+// InitProcess is the pid of the named box's first process, as the daemon's
+// kernel numbers it, and the box's full id, from one docker inspect. Strict:
+// an error unless the box runs, the pid is a plain decimal above 0 and the id is
+// 64 lowercase hex digits (containerID).
+func (c CLIClient) InitProcess(ctx context.Context, name string) (int, string, error) {
+	out, err := c.Stdout(ctx, []string{"inspect", "--type", "container", "--format", initProcessFormat, name})
+	if err != nil {
+		return 0, "", err
+	}
+	f := strings.Split(out, " ")
+	if len(f) != 3 || f[0] != "true" || !digits(f[1]) || !containerID(f[2]) {
+		return 0, "", fmt.Errorf("docker inspect %s: not a running box's process and id", name)
+	}
+	pid, err := strconv.Atoi(f[1])
+	if err != nil || pid <= 0 {
+		return 0, "", fmt.Errorf("docker inspect %s: not a running box's process and id", name)
+	}
+	return pid, f[2], nil
+}
 
 // ListBoxes returns every container carrying the label, running or not.
 func (c CLIClient) ListBoxes(ctx context.Context, label string) ([]BoxInfo, error) {

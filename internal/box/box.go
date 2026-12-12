@@ -307,6 +307,12 @@ type Client interface {
 	// destination → host path), for a check that needs several: whether the
 	// mounts reuseMounts did not ask for are all kept folders (keptOnly).
 	BindSources(ctx context.Context, name string) (map[string]string, error)
+	// InitProcess is the pid of the running box's first process, as the
+	// daemon's kernel numbers it, and the box's full container id: what the
+	// mount check of a reused box needs to read the box's mount table from
+	// outside it (#442). An error unless the box runs, the pid is above 0 and the
+	// id is 64 lowercase hex digits.
+	InitProcess(ctx context.Context, name string) (pid int, id string, err error)
 }
 
 // Options configures a Manager.
@@ -354,6 +360,15 @@ type Options struct {
 	// nil = such mounts are not checked (Linux records the identity on the host
 	// itself, the workspace's included).
 	VMIDs func(ctx context.Context, paths []string) ([]FileID, error)
+	// MountTables reads, where the docker daemon's kernel runs, two mount
+	// tables (proc(5) mountinfo, as raw bytes): that system's own
+	// (/proc/self/mountinfo), then the one of process pid there, a box's first
+	// process (/proc/<pid>/mountinfo). The mount check of a reused box compares
+	// them instead of asking inside the box (#442). Set with VMIDs (on macOS
+	// both are read in the VM, where dockerd and its pids are). nil = read them
+	// on this host's /proc (Linux); off Linux that read fails, and so does the
+	// check: never a pass.
+	MountTables func(ctx context.Context, pid int) (host, box []byte, err error)
 	// Shares reads the live list of host folders the docker daemon can see; a
 	// workspace outside the applied ones (or read-only) is refused. nil = no VM,
 	// every path is visible.
@@ -1838,11 +1853,12 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 			m.markVerified(name)
 		}
 	}
-	// The box runs, created or reused; the agent has not started. The workspace
-	// or a mount that is not the checked path is refused here, before anything
-	// runs in it. A reused box has had no VM identity read yet (a created one
-	// has, above, and this is then a no-op): the box's mount is old, the path's
-	// identity is now.
+	// The box runs, created or reused; this spawn's agent has not started. The
+	// workspace or a mount that is not the checked path is refused here, before
+	// it runs. A reused box has had no VM identity read yet (a created one has,
+	// above, and this is then a no-op): the box's mount is old, the path's
+	// identity is now. A reused box is checked from its mount table, read from
+	// outside it, since other sessions' processes may run in it (#442).
 	if wsm, extraRO, err = m.fillMountIDs(ctx, wsm, extraRO, guards); err != nil {
 		m.rearmIfIdle(name)
 		return err

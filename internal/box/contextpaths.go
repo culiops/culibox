@@ -128,15 +128,22 @@ func digits(s string) bool {
 	return true
 }
 
-// checkMountIDs compares, inside the running box name, the identity of every
+// checkMountIDs compares, for the running box name, the identity of every
 // mount in ms that carries an ID with the one recorded on the host (Linux) or
 // read in the box VM (macOS, see fillVMIDs). ms is the workspace first, then the
 // extra mounts. Docker follows symlinks in a bind source, so a path flipped to a
 // link between that read and `docker run` would mount the link's target; this
-// catches it before the agent starts. One `docker exec` for all of them, paths
-// as argv (no shell). Mounts without an ID or born cost nothing. The guards of
-// the workspace without born are compared only when guards is set (see
-// skipGuard); created says the box is this spawn's, for the refusal's wording.
+// catches it before the agent starts. Mounts without an ID or born cost
+// nothing. The guards of the workspace without born are compared only when
+// guards is set (see skipGuard); created says the box is this spawn's.
+//
+// Only where the box's side comes from depends on created. A box this spawn
+// created runs nothing of the agent yet (the agent starts once ensure
+// returns), so one `docker exec` of stat in it reads every identity
+// (inBoxShown). A box found running may have the agent's processes in it, as
+// the box's own user, and those can alter what a process of that user prints:
+// it is never exec'd into. Its mount table is read from outside instead, as the
+// daemon's kernel writes it (tableShown, #442).
 //
 // A mount with born (a reused box's record, see withBorn) is first compared
 // with born, the file its bind was made on (#400): the kernel detaches a bind
@@ -155,6 +162,42 @@ func (m *Manager) checkMountIDs(ctx context.Context, name string, ms []Mount, cr
 	if len(checked) == 0 {
 		return nil
 	}
+	var shown func(i int, mt Mount) (FileID, error)
+	var err error
+	if created {
+		shown, err = m.inBoxShown(ctx, name, ms, checked, created)
+	} else {
+		shown, err = m.tableShown(ctx, name, checked)
+	}
+	if err != nil {
+		return err
+	}
+	for i, mt := range checked {
+		got, err := shown(i, mt)
+		if err != nil {
+			return err
+		}
+		if mt.born != nil {
+			if !got.Same(*mt.born) {
+				return mountDropped(mt)
+			}
+			if mt.kind == mountGuard || mt.ID == nil {
+				continue
+			}
+		}
+		if !got.Same(*mt.ID) {
+			return m.mountChanged(mt, created, nil)
+		}
+	}
+	return nil
+}
+
+// inBoxShown reads, with one `docker exec` of stat in box name as its own user,
+// what the box shows at each checked mount, paths as argv (no shell). For a box
+// this spawn created only (see checkMountIDs). It returns the identity of the
+// i-th checked mount, or the refusal for it, or (err) the refusal of the whole
+// batch. ms is the workspace first, then the extra mounts.
+func (m *Manager) inBoxShown(ctx context.Context, name string, ms, checked []Mount, created bool) (func(int, Mount) (FileID, error), error) {
 	ws := ""
 	if len(ms) > 0 && ms[0].kind == mountWorkspace {
 		ws = ms[0].Box
@@ -174,41 +217,99 @@ func (m *Manager) checkMountIDs(ctx context.Context, name string, ms []Mount, cr
 		// went with it. Named as such; anything else is a check that did not run.
 		for _, mt := range checked {
 			if mt.born != nil && ws != "" && nestedIn(mt.Box, ws) && goneOnHost(mt.Host) {
-				return mountDropped(mt)
+				return nil, mountDropped(mt)
 			}
 		}
+		return nil, m.mountChanged(checked[0], created, err)
 	}
 	lines := strings.Split(out, "\n")
-	for i, mt := range checked {
-		// A check that did not run (the exec failed, or its answer is missing or
-		// no identity) is not a path that changed: mountChanged says so. A mount
-		// with born that has no answer is one stat could not read: refused as
-		// dropped, like one that shows another file.
+	return func(i int, mt Mount) (FileID, error) {
+		// A check that did not run (its answer is missing or no identity) is not
+		// a path that changed: mountChanged says so. A mount with born that has no
+		// answer is one stat could not read: refused as dropped, like one that
+		// shows another file.
 		switch {
-		case err != nil:
-			return m.mountChanged(mt, created, err)
 		case i >= len(lines) && mt.born != nil:
-			return mountDropped(mt)
+			return FileID{}, mountDropped(mt)
 		case i >= len(lines):
-			return m.mountChanged(mt, created, errors.New("it printed no identity for this path"))
+			return FileID{}, m.mountChanged(mt, created, errors.New("it printed no identity for this path"))
 		}
 		got, ok := parseIDLine(strings.TrimSpace(lines[i]))
 		if !ok {
-			return m.mountChanged(mt, created, errors.New("it printed something that is not an identity"))
+			return FileID{}, m.mountChanged(mt, created, errors.New("it printed something that is not an identity"))
 		}
-		if mt.born != nil {
-			if !got.Same(*mt.born) {
-				return mountDropped(mt)
-			}
-			if mt.kind == mountGuard || mt.ID == nil {
-				continue
-			}
-		}
-		if !got.Same(*mt.ID) {
-			return m.mountChanged(mt, created, nil)
-		}
+		return got, nil
+	}, nil
+}
+
+// tableShown reads what reused box name shows at each checked mount from its
+// mount table, read from outside the box (boxMountTables): nothing runs in it.
+// The mount table gives paths, not identities, so it returns the identity the
+// check then compares, or the refusal:
+//   - a mount with born (its record, LabelFileIDs): an entry at its in-box path
+//     is born, because the agent cannot mount, so the bind docker made at
+//     creation is still that entry and a mount's root never changes. No entry is
+//     mountDropped, as for a nested bind the kernel detached or moved. Its
+//     device is not compared with born's: on btrfs a table's device and stat's
+//     per-subvolume one differ.
+//   - a mount without born (the workspace; a mount of a box made before the
+//     record): its entry must be the bind of what the host has at its host path
+//     now (hostShows), and then it is ID; no entry, or another one, is
+//     mountChanged.
+//
+// A table that cannot be read, parsed or confirmed as the box's is a check that
+// could not run, named on the first checked mount (mountChanged with the cause).
+func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) (func(int, Mount) (FileID, error), error) {
+	host, box, err := m.boxMountTables(ctx, name)
+	if err != nil {
+		return nil, m.mountChanged(checked[0], false, err)
 	}
-	return nil
+	return func(_ int, mt Mount) (FileID, error) {
+		e, ok := visibleAt(box, mt.Box)
+		switch {
+		case mt.born != nil && !ok:
+			return FileID{}, mountDropped(mt)
+		case mt.born != nil:
+			return *mt.born, nil
+		case !ok || !hostShows(host, e, mt.Host):
+			return FileID{}, m.mountChanged(mt, false, nil)
+		}
+		return *mt.ID, nil
+	}, nil
+}
+
+// boxMountTables reads the mount table of running box name and the host's,
+// where the docker daemon's kernel runs, and parses both (parseMountTable):
+// docker names the box's first process (Client.InitProcess), Options.MountTables
+// (macOS, in the VM) or procMountTables (this host) reads the tables, and the
+// box's must name the box (tableNamesBox), so a pid taken by another process
+// since is refused. Any failure is an error.
+func (m *Manager) boxMountTables(ctx context.Context, name string) (host, box []mountEntry, err error) {
+	pid, id, err := m.opts.Client.InitProcess(ctx, name)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading the box's first process: %w", err)
+	}
+	if pid <= 0 || !containerID(id) {
+		return nil, nil, errors.New("docker gave no process or full id for the box")
+	}
+	read := m.opts.MountTables
+	if read == nil {
+		read = procMountTables
+	}
+	hb, bb, err := read(ctx, pid)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading the box's mount table: %w", err)
+	}
+	if host, err = parseMountTable(hb); err != nil {
+		return nil, nil, fmt.Errorf("reading the host's mount table: %w", err)
+	}
+	if box, err = parseMountTable(bb); err != nil {
+		return nil, nil, fmt.Errorf("reading the box's mount table: %w", err)
+	}
+	if err := tableNamesBox(box, id); err != nil {
+		return nil, nil, err
+	}
+	return host, box, nil
 }
 
 // goneOnHost reports whether nothing is at host path p now.
@@ -266,7 +367,9 @@ const wsHostFilesHint = "If this repeats for every folder, CuliBox's docker does
 // workspace (and a guard of it) is a mount-changed refusal of the workspace,
 // anything else is a context-path one. The text matches what was found.
 // checkErr is why the check could not run (the exec failed, or its answer is
-// missing or is no identity), and then nothing is claimed to have changed. With
+// missing or is no identity; for a reused box, its mount table could not be
+// read, parsed or confirmed as its own), and then nothing is claimed to have
+// changed. With
 // no checkErr the identity differs: created says the box is this spawn's, so the
 // mount changed while it started, and otherwise the box was reused and its mount
 // was replaced since it started. A workspace that differs in a box this spawn

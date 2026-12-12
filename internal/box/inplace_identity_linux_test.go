@@ -83,9 +83,10 @@ func TestWrapRefusesAGuardFlippedBeforeDockerRun(t *testing.T) {
 // On reuse a guard is compared with the identity its bind was made on, which
 // the box recorded when it was created (#400), not with what the host path shows
 // now: while the bind still holds that file (nothing replaced it in the box),
-// a host path that shows another file does not refuse the session. The reused
-// spawn's one in-box stat has the guards after the workspace, as the creating
-// spawn's has.
+// a host path that shows another file does not refuse the session. The
+// creating spawn's one in-box stat has the guards after the workspace; the
+// reused spawn reads the box's mount table instead, and execs nothing in it
+// (#442).
 func TestGuardsAreComparedWithTheirCreationIdentityOnReuse(t *testing.T) {
 	m, f, ws := guardFlipWorkspace(t)
 	sf := &statFake{}
@@ -118,8 +119,9 @@ func TestGuardsAreComparedWithTheirCreationIdentityOnReuse(t *testing.T) {
 	if _, _, _, err := m.Wrap(context.Background(), ws, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
 		t.Fatalf("the second session in the live box: %v", err)
 	}
-	if want := inBoxStatArgv(name, first[6:]...); sf.n() != 2 || !slices.Equal(sf.calls[1], want) {
-		t.Fatalf("the reused spawn's stat = %v, want the workspace and then the guards: %v", sf.calls, want)
+	if sf.n() != 1 || f.execCount() != 1 || f.reads() != 1 {
+		t.Fatalf("stat calls = %v, execs %d, table reads %d; want the creating spawn's stat and one table read on reuse",
+			sf.calls, f.execCount(), f.reads())
 	}
 	if f.runs() != 1 || f.stops() != 0 {
 		t.Fatalf("runs=%d stops=%d, want the live box reused", f.runs(), f.stops())

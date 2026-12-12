@@ -14,8 +14,9 @@ import (
 
 // The read-only bind of a guard nested in the workspace is detached by the
 // kernel once the host path is replaced, moved aside or deleted (#400; the fake
-// models it, see inBoxStat): the box then sees the host's current file through
-// its writable workspace. These tests pin what reuse does about it: a live box
+// models it, see inBoxStat and, for the mount table a reused box is checked
+// from, bindRootLocked): the box then sees the host's current file through its
+// writable workspace. These tests pin what reuse does about it: a live box
 // is kept and the spawn refused with the remedy, an idle box is recreated.
 
 // boxWrap is one spawn of claude in ws with the extra mounts ms.
@@ -184,11 +185,20 @@ func TestAGuardEditedInPlaceKeepsTheBox(t *testing.T) {
 	if f.runs() != 1 || f.stops() != 0 {
 		t.Fatalf("runs=%d stops=%d, want the live box reused", f.runs(), f.stops())
 	}
-	if sf.n() != 2 {
-		t.Fatalf("stat calls = %v, want one per spawn", sf.calls)
+	// The created box is checked by stat in it, the workspace and then the guard;
+	// the reused one from its mount table, with nothing exec'd into it (#442).
+	if sf.n() != 1 || f.execCount() != 1 || f.reads() != 1 {
+		t.Fatalf("stat calls = %v, execs %d, table reads %d; want the stat on the created box and one table read on reuse",
+			sf.calls, f.execCount(), f.reads())
 	}
-	if got := sf.calls[1]; !slices.Equal(got[:7], inBoxStatArgv(name, ws)) || !slices.Contains(got[7:], claude) {
-		t.Fatalf("the reused spawn's stat = %v, want the workspace and then the guard %s", got, claude)
+	if got := sf.calls[0]; !slices.Equal(got[:7], inBoxStatArgv(name, ws)) || !slices.Contains(got[7:], claude) {
+		t.Fatalf("the created box's stat = %v, want the workspace and then the guard %s", got, claude)
+	}
+	// What the reuse compared the guard with: its entry is there, so the check
+	// passed; with it gone the same spawn is refused (as a dropped guard is).
+	f.showAt(name, claude, "")
+	if _, err := boxWrap(m, ws, "s3", nil); !errors.Is(err, ErrWorkspaceMountChanged) || !strings.Contains(err.Error(), "guard "+claude+guardDroppedWhy) {
+		t.Fatalf("err = %v, want the guard compared on reuse and refused once its entry is gone", err)
 	}
 }
 
