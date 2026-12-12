@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -123,6 +125,14 @@ func TestLinkMayLead(t *testing.T) {
 		{"/home/u/a", "../b", true},
 		{"/home/u/a", "../../../mnt/nfs", false},
 		{"/home/u/a", "real", true},
+		// The walk applies ".." on the place it stands on, one component at a time, so every place on the way is judged,
+		// not only where the text cleans to: these touch /mnt on the way although they end inside home.
+		{"/home/u", "/mnt/nfs/a/../../../home/u/real", false},
+		{"/home/u/a", "../../../mnt/x/../../home/u/b", false},
+		{"/home/u", "../../mnt/x/../../home/u/b", false},
+		// ".." that stays among the served places is fine, and "." and doubled slashes are skipped as the walk skips them.
+		{"/home/u/a", "../a/./b//c/../d", true},
+		{"/home/u", "x/../../u/y", true},
 	} {
 		if got := p.linkMayLead(c.dir, c.target); got != c.want {
 			t.Errorf("linkMayLead(%q, %q) = %v, want %v", c.dir, c.target, got, c.want)
@@ -139,6 +149,28 @@ func TestLinkMayLeadRawSpelling(t *testing.T) {
 	}
 	if p.linkMayLead("/data/u", "/home/someone") {
 		t.Error("whole components still")
+	}
+}
+
+// The components still to walk after a link are judged with its text, in the walk's own order: a ".." that arrives from
+// an earlier link's text (rest) steps from where the link's target is, not from where its name was written.
+func TestLinkMayLeadVia(t *testing.T) {
+	p := fsPolicy{roots: []string{"/home/u", "/srv/work"}}
+	for _, c := range []struct {
+		dir, target string
+		rest        []string
+		want        bool
+	}{
+		{"/home/u/a", "/", []string{"..", "mnt", "nfs"}, false},
+		{"/home/u/a", "/", []string{"home", "u", "x"}, true},
+		{"/home/u/a", "/home/u/deep", []string{"..", "..", "mnt"}, false},
+		{"/home/u/a", "/home/u/deep", []string{"..", "real"}, true},
+		{"/home/u/a", "sub", []string{"", ".", "x"}, true},
+		{"/home/u/a", "/srv/work", nil, true},
+	} {
+		if got := p.linkMayLeadVia(c.dir, c.target, c.rest); got != c.want {
+			t.Errorf("linkMayLeadVia(%q, %q, %q) = %v, want %v", c.dir, c.target, c.rest, got, c.want)
+		}
 	}
 }
 
@@ -185,5 +217,41 @@ func TestFsListSymlinkDirViaTopLinkToExtraRoot(t *testing.T) {
 	}
 	if e := got["other"]; !e.Link || e.TargetDir {
 		t.Errorf("other = %+v, want a link that is not a folder the policy serves", e)
+	}
+}
+
+// A listing judges every link the walk follows, not only the listed one's own text: in a chain a -> b, b -> <outside>,
+// a's text is harmless and the walk would stat the outside place at b. Nothing outside is touched, and neither link is
+// marked a folder; a chain that stays inside still is.
+func TestFsListLinkChainNeverWalksOutside(t *testing.T) {
+	s, home, _ := boxedServer(t)
+	dir := filepath.Join(home, "proj")
+	out, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMkdirAll(t, filepath.Join(out, "deep"))
+	mustMkdirAll(t, filepath.Join(dir, "real"))
+	mustSymlink(t, "b", filepath.Join(dir, "a"))
+	mustSymlink(t, filepath.Join(out, "deep"), filepath.Join(dir, "b"))
+	mustSymlink(t, "c2", filepath.Join(dir, "c1"))
+	mustSymlink(t, "real", filepath.Join(dir, "c2"))
+	var seen []string
+	old := resolveLstat
+	resolveLstat = func(p string) (os.FileInfo, error) { seen = append(seen, p); return old(p) }
+	t.Cleanup(func() { resolveLstat = old })
+	got := listEntries(t, s, dir)
+	for _, n := range []string{"a", "b"} {
+		if !got[n].Link || got[n].TargetDir {
+			t.Errorf("%s = %+v, want a link that is not a folder", n, got[n])
+		}
+	}
+	if !got["c1"].TargetDir || !got["c2"].TargetDir {
+		t.Errorf("a chain inside the served folders is a folder: %+v %+v", got["c1"], got["c2"])
+	}
+	for _, p := range seen {
+		if p == out || strings.HasPrefix(p, out+"/") {
+			t.Errorf("the listing walked %s, outside the served folders", p)
+		}
 	}
 }

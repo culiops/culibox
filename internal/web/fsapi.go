@@ -178,14 +178,11 @@ func (s *Server) handleFsList(w http.ResponseWriter, r *http.Request) {
 			if checked < maxLinkDirChecks {
 				checked++
 				abs := filepath.Join(t.Abs, e.Name())
-				// A host link's target is walked (a boxed workspace's walk stops at the workspace), so one that plainly
-				// leaves every root is judged from its text, never walked: a link to a hung network mount must not hang
-				// the listing of the folder holding it (the same reason rootHealth exists).
-				if t.Strict {
-					ent.TargetDir = p.linkTargetDir(abs)
-				} else if target, err := os.Readlink(abs); err == nil && p.linkMayLead(t.Abs, target) {
-					ent.TargetDir = p.linkTargetDir(abs)
-				}
+				// A host link's target is walked (a boxed workspace's walk stops at the workspace), and every link the
+				// walk follows is judged from its text first, never walked if it plainly leaves every root: a link to a
+				// hung network mount, alone or at the end of a chain, must not hang the listing of the folder holding it
+				// (the same reason rootHealth exists).
+				ent.TargetDir = p.linkTargetDir(abs, !t.Strict)
 			}
 		}
 		out = append(out, ent)
@@ -211,8 +208,16 @@ func (s *Server) handleFsList(w http.ResponseWriter, r *http.Request) {
 // left for its os.Root) and is opened the way handleFsList opens one, through its root, as a directory. So a listing
 // reveals nothing about a target that a typed path does not; a loop, a dangling link, a link out of the roots, into a
 // denied tree or out of a boxed workspace is simply not a folder.
-func (p fsPolicy) linkTargetDir(abs string) bool {
-	t, err := p.resolve(abs)
+//
+// hostWalk is set for a host listing: the walk then asks linkLeadsToServed about every link before following it
+// (the listed link's own text included), so a text that passes through a place outside the served folders, or a chain
+// whose later link does, is "not a folder" without anything there being touched.
+func (p fsPolicy) linkTargetDir(abs string, hostWalk bool) bool {
+	var check linkCheck
+	if hostWalk {
+		check = p.linkLeadsToServed
+	}
+	t, err := p.resolveChecked(abs, check)
 	if err != nil {
 		return false
 	}
@@ -226,33 +231,61 @@ func (p fsPolicy) linkTargetDir(abs string) bool {
 }
 
 // linkMayLead reports whether a link in dir with the given target text could lead somewhere this policy serves, judged by
-// path components alone (no filesystem access): the target, read from dir when relative, is a served root, a scratch root,
-// inside one, or an ancestor of one, under their resolved or their configured spelling. A false is final (no walk); a true still goes through the full resolve, since a link
-// inside the roots may lead out again, which the walk refuses.
+// path components alone (no filesystem access): see linkMayLeadVia. A false is final (no walk); a true still goes through
+// the full resolve, since a link inside the roots may lead out again, which the walk refuses.
 func (p fsPolicy) linkMayLead(dir, target string) bool {
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(dir, target)
+	return p.linkMayLeadVia(dir, target, nil)
+}
+
+// linkMayLeadVia is linkMayLead for a link followed by the components still to be walked after it (rest). It steps
+// through the target's components and then rest's the way the walk (resolve) does: from dir, or from "/" for an
+// absolute text; "." and empty components stay where they are, ".." goes to the parent of the place it stands on, any
+// other name goes one level down. Every place reached must be at, inside or above (an ancestor of) a served root, a
+// scratch root, or one of their configured spellings, by whole components. Judging only where the whole text cleans
+// to would let "/mnt/nfs/a/../../../home/u/f" through, though the walk stands on /mnt/nfs and /mnt/nfs/a on the way:
+// a hover or a listing must never stat a place the walk has no reason to look at (a hung network mount, an automount).
+// A text that takes no step is judged at dir itself.
+func (p fsPolicy) linkMayLeadVia(dir, target string, rest []string) bool {
+	near := func(x string) bool {
+		for _, rs := range [][]string{p.roots, p.spellings} {
+			for _, r := range rs {
+				if nearRoot(x, r) {
+					return true
+				}
+			}
+		}
+		for _, r := range p.scratch {
+			if nearRoot(x, r) {
+				return true
+			}
+		}
+		return false
 	}
-	target = filepath.Clean(target)
-	near := func(r string) bool {
-		return target == r || r == "/" || strings.HasPrefix(target, r+"/") || strings.HasPrefix(r, target+"/") || target == "/"
+	cur := filepath.Clean(dir)
+	if filepath.IsAbs(target) {
+		cur = "/"
 	}
-	for _, r := range p.roots {
-		if near(r) {
-			return true
+	stepped := false
+	for _, c := range append(strings.Split(target, "/"), rest...) {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+		default:
+			cur = filepath.Join(cur, c)
+		}
+		stepped = true
+		if !near(cur) {
+			return false
 		}
 	}
-	for _, r := range p.scratch {
-		if near(r) {
-			return true
-		}
-	}
-	for _, r := range p.spellings {
-		if near(r) {
-			return true
-		}
-	}
-	return false
+	return stepped || near(cur)
+}
+
+// nearRoot reports whether x is the root r, inside it, or above it (an ancestor), by whole components. x and r are clean.
+func nearRoot(x, r string) bool {
+	return x == r || r == "/" || x == "/" || strings.HasPrefix(x, r+"/") || strings.HasPrefix(r, x+"/")
 }
 
 const maxTextBytes = 2 << 20 // 2 MiB preview cap for text files
