@@ -305,11 +305,13 @@ function libpScrollTop() {
   if (list.parentNode) list.parentNode.scrollTop = 0;
 }
 
-// libpGate: the dialog's OK is off while the typed text is empty.
-function libpGate(ok, input) {
-  const sync = () => { ok.disabled = String(input.value).trim() === ""; };
+// libpGate: the dialog's OK is off while the typed text is empty, and while `blocked` (when given) says so. One function owns
+// ok.disabled, so the name and the token step never overwrite each other. -> sync, for a control that changes what `blocked` says.
+function libpGate(ok, input, blocked) {
+  const sync = () => { ok.disabled = String(input.value).trim() === "" || (typeof blocked === "function" && blocked()); };
   input.oninput = sync;
   sync();
+  return sync;
 }
 
 // libpBusy: another dialog is open. askDialog holds one at a time and answers a cancel at once when one is open; a step that
@@ -343,12 +345,14 @@ async function libpAskAddress(address, note) {
   return r;
 }
 
-// libpKv: one row of the step 2 grid: the label, the value (amber when it asks for attention) and an optional View.
+// libpKv: one row of the step 2 grid: the label, the value (a string, or a node when the cell holds more: the token step; amber when it
+// asks for attention) and an optional View.
 function libpKv(kvs, label, value, o) {
   const opt = o || {};
   kvs.appendChild(libpEl("span", "t-sm muted", label));
   const v = libpEl("span", "t-md" + (opt.warn ? " lib-warn" : ""));
-  v.appendChild(document.createTextNode(value));
+  if (value && typeof value === "object") v.appendChild(value);
+  else v.appendChild(document.createTextNode(value));
   if (opt.view) {
     const b = libpEl("button", "link", "View");
     b.type = "button";
@@ -462,16 +466,73 @@ async function libpSkillStep(res) {
   }
 }
 
+// libpTokenCell: the Token row's cell of a step 2 that asks for a token (mocks B1, B1b, B2): the lead line, then the select of the tokens
+// that may be sent to the host with the line that says where it goes and the muted line (one or several), or the amber "Add a token"
+// line whose "Credentials" is a link (none). `pick` is the chosen token ("" = none); onPick(value) runs when the select changes; a
+// refusal of the token (`err`) is the cell's last line in the error tone. -> {cell, select}
+function libpTokenCell(tok, pick, err, onPick) {
+  const cell = libpEl("div", "lib-tokcell");
+  cell.appendChild(libpEl("span", "", tok.lead));
+  let select = null;
+  if (tok.choices.length) {
+    select = libpEl("select", "pfv-ctl pfv-select fld");
+    select.setAttribute("aria-label", LIB_TOKEN_LABEL);
+    for (const c of [{ name: "" }].concat(tok.choices)) {
+      const o = libpEl("option", "", c.name);
+      o.value = c.name;
+      select.appendChild(o);
+    }
+    select.value = pick;
+    select.onchange = () => onPick(select.value);
+    cell.appendChild(select);
+    cell.appendChild(libpEl("span", "", tok.line));
+    cell.appendChild(libpEl("span", "lib-muted", tok.note));
+  } else {
+    // The link opens Credentials > Tokens and closes this dialog (the same cancel a View inside step 2 gives).
+    const need = libpEl("span", "lib-warn");
+    need.appendChild(document.createTextNode(tok.need));
+    const link = libpEl("button", "link", LIB_CREDENTIALS_LINK);
+    link.type = "button";
+    link.onclick = () => {
+      libpCloseAsk();
+      if (typeof openSettings === "function") openSettings("creds", "tokens");
+    };
+    need.appendChild(link);
+    cell.appendChild(need);
+  }
+  if (err) cell.appendChild(libpHelp(err, true));
+  return { cell, select };
+}
+
+// The add's refusals that keep step 2 open with the server's words under the Token row (C3). token_choice is not one of them: its
+// token list was fixed when the address was checked, so it returns to step 1 (libpAddFailed) with the address kept.
+const LIB_TOKEN_KEEPS = ["token_refused", "token_check_failed", "store_locked", "busy"];
+
 // libpMcpStep: step 2 for an MCP server: the Name field takes the host's name; a name refusal (taken, reserved or bad_name: R15) asks again with the server's words.
+// A server that asks for a token (res.auth "bearer": design 17.3) has a Token row of the tokens that list its host: Add waits for the name and for a
+// token. The add then carries {check, name, token} and verifies the token with the server (up to ~15 s: the page's Add button carries the pending line).
+// -> "cancel" | "added" | {again: words} (back to step 1 with these words)
 async function libpMcpStep(res) {
+  const tok = res.auth === "bearer" ? libTokenStep(res) : null;
   let name = libpStr(res.name);
   let note = "";
+  let tokenNote = "";
+  let pick = tok ? tok.pick : "";
   for (;;) {
     const where = libpEl("p", "lib-where", libpStr(res.url));
     const kvs = libpEl("div", "ac-kvs lib-kvs");
-    libpKv(kvs, "Kind", "MCP server");
-    libpKv(kvs, "Websites", libpStr(res.host));
-    libpKv(kvs, "Token", "none needed");
+    let sync = () => {};
+    let blocked = null;
+    if (tok) {
+      for (const r of tok.rows) libpKv(kvs, r.label, r.value);
+      const t = libpTokenCell(tok, pick, tokenNote, (v) => { pick = v; sync(); });
+      libpKv(kvs, LIB_TOKEN_LABEL, t.cell);
+      blocked = () => pick === "";
+    } else {
+      libpKv(kvs, "Kind", "MCP server");
+      libpKv(kvs, "Websites", libpStr(res.host));
+      libpKv(kvs, LIB_TOKEN_LABEL, "none needed");
+    }
     const nodes = [where, kvs];
     if (note) nodes.push(libpHelp(note, true));
     if (libpBusy()) return "cancel"; // opens nothing: the gate below must not touch another dialog's input
@@ -481,15 +542,27 @@ async function libpMcpStep(res) {
     });
     const input = document.getElementById("ask-input");
     const ok = document.getElementById("ask-ok");
-    if (input && ok) libpGate(ok, input);
+    // One gate for Add: a name, and (for a token server) a token that is chosen. A real ok.disabled stops both the click and Enter.
+    if (input && ok) sync = libpGate(ok, input, blocked);
     libpScrollTop();
     const r = await asked;
     if (r.outcome !== "confirm") return "cancel";
     name = String(r.value).trim();
+    note = "";
+    tokenNote = "";
     try {
-      await api("/api/library/add", libpPost({ check: res.check, name }));
+      if (tok) {
+        // The dialog is closed while the server verifies the token: the page's Add button carries the pending line, as it does for the check.
+        const btn = document.getElementById("set-act-library") || document.createElement("span");
+        await withPending(btn, LIB_CHECKING, () => api("/api/library/add", libpPost({ check: res.check, name, token: pick })));
+      } else {
+        await api("/api/library/add", libpPost({ check: res.check, name }));
+      }
     } catch (e) {
-      if (!libpPartial(e) && (e.code === "name_taken" || e.code === "name_reserved" || e.code === "bad_name")) { note = e.message; continue; }
+      if (!libpPartial(e)) {
+        if (e.code === "name_taken" || e.code === "name_reserved" || e.code === "bad_name") { note = e.message; continue; }
+        if (tok && LIB_TOKEN_KEEPS.includes(e.code)) { tokenNote = e.message; continue; }
+      }
       return libpAddFailed(e);
     }
     return "added";

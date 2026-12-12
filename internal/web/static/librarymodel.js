@@ -14,6 +14,14 @@ const LIB_TOKEN_CHOICE_PROBLEM = (label) => "This project has more than one " + 
 // Q3: a saved choice whose token the project no longer binds, while another token of the provider is bound (never a silent pick).
 const LIB_TOKEN_STALE_PROBLEM = (label) => "The chosen " + label + " token is no longer in this project. Choose one.";
 
+// 1b, the token step of the add dialog (design 17.3). "Credentials" is the name of the Settings tab the link opens, a label of its own.
+const LIB_ASKS_TOKEN = "This server asks for a token.";
+const LIB_TOKEN_STAYS = "The token stays on this computer. The box does not get it.";
+const LIB_SENDS_TOKEN = (host) => "CuliBox sends this token to " + host;
+const LIB_ADD_TOKEN_LEAD = (host) => "Add a token for " + host + " in ";
+const LIB_CREDENTIALS_LINK = "Credentials";
+const LIB_ADD_TOKEN_FOR = (host) => LIB_ADD_TOKEN_LEAD(host) + LIB_CREDENTIALS_LINK;
+
 const LIB_FROM_SHIPPED = "CuliBox";
 const LIB_FROM_ADDED = "Added by you";
 const LIB_LIVE_SERVICE = "live service";
@@ -184,8 +192,33 @@ function libPhoneProblemText(p) {
   return libStr(p.text);
 }
 
+// libTokenStep: what step 2 of the add dialog shows for an MCP server that asks for a token (the check's auth is "bearer"). The server
+// lists the token entries that may be sent to the host (res.tokens: [{name, label}], fixed at check time).
+//   one choice   -> pick is it and canAdd is true (the select opens with it chosen)
+//   several      -> pick is "" and canAdd is false until one is chosen
+//   none         -> line is the "Add a token" sentence, canAdd is false
+//   -> {rows: [{label, value}] (the plain rows above the Token row; no Websites row: the box does not connect to the server),
+//       lead, note (the muted line: only when there is a token to send), line, need, choices: [{name, label}], pick, canAdd}
+function libTokenStep(res) {
+  const r = res && typeof res === "object" ? res : {};
+  const host = libStr(r.host);
+  const choices = (Array.isArray(r.tokens) ? r.tokens : [])
+    .filter((t) => t && typeof t === "object" && typeof t.name === "string" && t.name !== "")
+    .map((t) => ({ name: t.name, label: libStr(t.label) }));
+  const pick = choices.length === 1 ? choices[0].name : "";
+  return {
+    rows: [{ label: "Kind", value: "MCP server" }],
+    lead: LIB_ASKS_TOKEN,
+    note: choices.length ? LIB_TOKEN_STAYS : "",
+    line: choices.length ? LIB_SENDS_TOKEN(host) : LIB_ADD_TOKEN_FOR(host),
+    need: choices.length ? "" : LIB_ADD_TOKEN_LEAD(host), // the amber line's text before the "Credentials" link
+    choices, pick, canAdd: pick !== "",
+  };
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
+    libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
     libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
     LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_PROBLEM,
   };

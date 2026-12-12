@@ -1161,23 +1161,46 @@ func TestLibraryAPIAddBearerCodes(t *testing.T) {
 	}
 }
 
-// Until the token step of the page is built, a check that asks for a token
-// answers as slice 1a did: the sign-in refusal, and no token list leaves.
-func TestLibraryCheckBearerAnswersSignInUntilTokenStep(t *testing.T) {
+// A check that asks for a token is answered like any other check: 200 with
+// auth "bearer" and the token entries that may be sent to the host. A
+// bearer check with no candidate sends "tokens": [] (the page draws its
+// "Add a token" line from it).
+func TestLibraryCheckBearerAnswersTokens(t *testing.T) {
 	g := newLibRig(t)
 	g.lib.checkRes = library.CheckResult{Check: "c1", Kind: library.KindMCP, URL: "https://docs.example.com/mcp",
 		Host: "docs.example.com", Auth: library.AuthBearer, Tokens: []library.TokenChoice{{Name: "docs", Label: "Docs"}}}
 	w := g.call("POST", "/api/library/check", `{"address":"https://docs.example.com/mcp"}`)
-	code, msg := libErr(t, w)
-	if w.Code != 422 || code != "needs_sign_in" || msg != library.NeedsSignInText {
-		t.Fatalf("%d code %q msg %q", w.Code, code, msg)
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	if strings.Contains(w.Body.String(), "docs\"") || strings.Contains(w.Body.String(), "tokens") {
-		t.Errorf("the token list left: %s", w.Body)
+	var got struct {
+		Check  string `json:"check"`
+		Kind   string `json:"kind"`
+		Host   string `json:"host"`
+		Auth   string `json:"auth"`
+		Tokens []struct {
+			Name  string `json:"name"`
+			Label string `json:"label"`
+		} `json:"tokens"`
 	}
-	// A plain MCP check is unchanged.
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Check != "c1" || got.Kind != "mcp" || got.Host != "docs.example.com" || got.Auth != "bearer" ||
+		len(got.Tokens) != 1 || got.Tokens[0].Name != "docs" || got.Tokens[0].Label != "Docs" {
+		t.Errorf("reply %+v", got)
+	}
+	// No token lists the host: the list is there and empty.
+	g.lib.checkRes = library.CheckResult{Check: "c3", Kind: library.KindMCP, URL: "https://docs.example.com/mcp",
+		Host: "docs.example.com", Auth: library.AuthBearer, Tokens: []library.TokenChoice{}}
+	w = g.call("POST", "/api/library/check", `{"address":"https://docs.example.com/mcp"}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"tokens":[]`) || !strings.Contains(w.Body.String(), `"auth":"bearer"`) {
+		t.Errorf("no candidate: %d %s", w.Code, w.Body)
+	}
+	// A plain MCP check is unchanged: no auth, no tokens.
 	g.lib.checkRes = library.CheckResult{Check: "c2", Kind: library.KindMCP, URL: "https://docs.example.com/mcp", Host: "docs.example.com"}
-	if w := g.call("POST", "/api/library/check", `{"address":"https://docs.example.com/mcp"}`); w.Code != 200 {
+	w = g.call("POST", "/api/library/check", `{"address":"https://docs.example.com/mcp"}`)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "auth") || strings.Contains(w.Body.String(), "tokens") {
 		t.Fatalf("a plain check: %d %s", w.Code, w.Body)
 	}
 }
