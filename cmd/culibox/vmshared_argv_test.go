@@ -189,8 +189,15 @@ func TestEveryMountSourceOfARealBoxedSpawnUnderTheDataRootIsSharedWithTheVM(t *t
 		t.Fatal(err)
 	}
 
-	// The bundle: a source with a skill, an imported file and a plugins dir.
-	src := t.TempDir()
+	// The bundle: a source with a skill, an imported file and a plugins dir. The
+	// import resolver follows CLAUDE.md imports only under the host home, so the
+	// source sits in a home of its own: wherever TMPDIR or GOTMPDIR put the temp
+	// folders, the import is followed and its mount is in the argv.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(home, ".claude")
 	writeArgvFile(t, filepath.Join(src, "CLAUDE.md"), "# rules\n@notes.md\n")
 	writeArgvFile(t, filepath.Join(src, "notes.md"), "notes\n")
 	writeArgvFile(t, filepath.Join(src, "skills", "demo", "SKILL.md"), "# demo\n")
@@ -202,7 +209,7 @@ func TestEveryMountSourceOfARealBoxedSpawnUnderTheDataRootIsSharedWithTheVM(t *t
 	for _, f := range []string{"installed_plugins.json", "known_marketplaces.json"} {
 		writeArgvFile(t, filepath.Join(src, "plugins", f), "{}")
 	}
-	bm, err := bundle.New(bundle.Options{Source: src, Root: bundleRoot(root), MCPFile: bundle.DefaultMCPFile(src)})
+	bm, err := bundle.New(bundle.Options{Source: src, Root: bundleRoot(root), MCPFile: bundle.DefaultMCPFile(src), HostHome: home})
 	if err != nil {
 		t.Fatal(err)
 	}
