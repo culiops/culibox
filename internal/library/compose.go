@@ -139,6 +139,13 @@ func NotInBox(k Kind, name string) bundle.Drop {
 	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeImage, Reason: bundle.ReasonNotInBox}
 }
 
+// NotShared is the drop for an entry whose session folder the box VM cannot see
+// yet (macOS, a VM set up before the Library folder was shared): the same entry
+// as NotInBox, with the fix in its words.
+func NotShared(k Kind, name string) bundle.Drop {
+	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeVMNotShared, Reason: bundle.ReasonVMNotShared}
+}
+
 func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.StaticToken, launcher string, env ResolveEnv) {
 	if e.Needs.Auth != "" {
 		s.resolveBearer(e, env) // the pick's token is not used: the entry names its own

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -91,6 +92,13 @@ func (s *vmShareSvc) ApplyStatus() (web.VMApply, bool) {
 // leaves the written colima.yaml equal to the list too, so the VM must also be running; a failed containment check leaves the VM
 // running with the list, so that failure is kept until the next apply (nothing here can tell a fixed check from a broken one).
 func (s *vmShareSvc) failureSuperseded(j *web.VMApply, list []vmshares.Share) bool {
+	// A VM that still lacks a data folder of CuliBox's own is not "running with
+	// the saved list" even when the user's folders match: an apply is owed, and a
+	// failure of it (a recreate-class drift refuses it at the stop) must not be
+	// forgotten, or the page would offer the same refused Apply again.
+	if dp, ok := s.ctl.(dataPender); ok && dp.DataPending() {
+		return false
+	}
 	for _, st := range j.Steps {
 		if st.State == "failed" && st.Name == "check" {
 			return false
@@ -367,13 +375,10 @@ func (c *layerVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
 	if err != nil {
 		return nil, false, true, err
 	}
-	data := map[string]bool{}
-	for _, d := range boxvm.DataMounts(vm.Config().Root) {
-		data[d.Location] = true
-	}
+	cfg := vm.Config()
 	out := []vmshares.Share{}
 	for _, m := range ms {
-		if data[m.Location] {
+		if boxvm.IsDataMount(cfg.Root, m, cfg.Fold) {
 			continue
 		}
 		mode := vmshares.RO
@@ -384,6 +389,28 @@ func (c *layerVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
 	}
 	whole, err := vm.WholeHome()
 	return out, whole, true, err
+}
+
+// DataPending is true when the VM's written folder list lacks a data folder
+// this build shares (a VM set up by an older build): the user's own list can
+// match what the VM has and an apply is still owed.
+func (c *layerVMControl) DataPending() bool { return len(c.DataPendingFolders()) > 0 }
+
+// DataPendingFolders names those folders (the last element of each missing data mount).
+func (c *layerVMControl) DataPendingFolders() []string {
+	vm := c.l.vm
+	if !vm.SetUp() {
+		return nil
+	}
+	ms, err := vm.AppliedMounts()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range boxvm.MissingDataMounts(vm.Config(), ms) {
+		out = append(out, filepath.Base(m.Location))
+	}
+	return out
 }
 
 // vmRunningTTL and vmRunningTimeout bound VMRunning: it runs on every meta

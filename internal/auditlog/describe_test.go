@@ -814,6 +814,9 @@ func TestDescribeRecordedAnswers(t *testing.T) {
 			"Restarted the box VM to apply its folders; ended 1 session: ops"},
 		{"vm apply, two", "vm_folders_applied", "vm", "box-vm", "cli", "ended 2 sessions: a, b",
 			"Restarted the box VM to apply its folders; ended 2 sessions: a, b"},
+		{"vm start added a data folder", "vm_folders_applied", "vm", "box-vm", "start", "added library-sessions to the stopped box VM at its start; no sessions ended",
+			"CuliBox added its own folder library-sessions to the box VM at its start; no sessions ended"},
+		{"vm start, malformed", "vm_folders_applied", "vm", "box-vm", "start", "added to the stopped box VM at its start; no sessions ended", "vm box-vm vm folders applied"},
 		{"vm apply, malformed", "vm_folders_applied", "vm", "box-vm", "web", "ended many", "vm box-vm vm folders applied"},
 
 		{"host ack, keeps and drops", "host_bindings_ack", "session", "work", "web", "work-3 · keeps: AWS,GitHub · drops: context paths",

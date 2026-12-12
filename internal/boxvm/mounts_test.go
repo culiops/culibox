@@ -15,7 +15,7 @@ func TestMountsAreDataSubfoldersAndShares(t *testing.T) {
 	c.Root = "/r"
 	c.Shares = []vmshares.Share{{Path: "/Users/a/b", Mode: vmshares.RW}, {Path: "/Users/a/a", Mode: vmshares.RO}}
 	want := []Mount{{"/r/boxstate", true}, {"/r/bundle", false}, {"/r/broker", false}, {"/r/ca", false},
-		{"/Users/a/a", false}, {"/Users/a/b", true}}
+		{"/r/library-sessions", false}, {"/Users/a/a", false}, {"/Users/a/b", true}}
 	if got := c.Mounts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Mounts = %v, want %v", got, want)
 	}
@@ -36,7 +36,7 @@ func TestMountsNeverExposeDataRootControlFiles(t *testing.T) {
 			}
 		}
 	}
-	// The root itself is the parent of the four subfolders by design; what must
+	// The root itself is the parent of the data subfolders by design; what must
 	// hold is that no mount contains it (that would expose everything in it).
 	for _, m := range c.Mounts() {
 		if vmshares.Within(c.Root, m.Location, false) {
@@ -216,5 +216,53 @@ func TestAppliedMountsNeedTheDataMountsOrTheWholeHome(t *testing.T) {
 	write([]Mount{{c.Home, true}})
 	if got, err := v.AppliedMounts(); err != nil || len(got) != 1 {
 		t.Errorf("a whole-home list (older CuliBox) must stay readable: %v %v", got, err)
+	}
+}
+
+// A core data mount at the wrong mode is not the list CuliBox wrote: a writable
+// bundle or a read-only boxstate must never read as applied.
+func TestAppliedMountsNeedEachCoreDataMountAtItsMode(t *testing.T) {
+	v := setUpVM(t, &fakeRunner{})
+	c := v.Config()
+	write := func(ms []Mount) {
+		t.Helper()
+		y, err := renderYAML(c, ms)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(c.YAMLPath(), y, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 4; i++ {
+		ms := DataMounts(c.Root)
+		ms[i].Writable = !ms[i].Writable
+		write(ms)
+		if got, err := v.AppliedMounts(); err == nil {
+			t.Errorf("%s at the wrong mode read back as applied: %v", ms[i].Location, got)
+		}
+	}
+}
+
+func TestMissingDataMountsAndIsDataMount(t *testing.T) {
+	c := testCfg()
+	c.Root = "/r"
+	all := DataMounts(c.Root)
+	if got := MissingDataMounts(c, all); len(got) != 0 {
+		t.Fatalf("a full list misses %v", got)
+	}
+	if got := MissingDataMounts(c, all[:4]); len(got) != 1 || got[0].Location != "/r/library-sessions" {
+		t.Fatalf("the four older mounts miss %v, want the Library folder", got)
+	}
+	flipped := append([]Mount(nil), all...)
+	flipped[4].Writable = true
+	if got := MissingDataMounts(c, flipped); len(got) != 1 || got[0].Location != "/r/library-sessions" || got[0].Writable {
+		t.Fatalf("a Library folder at the wrong mode misses %v", got)
+	}
+	if got := MissingDataMounts(c, []Mount{{c.Home, true}}); got != nil {
+		t.Fatalf("a whole-home list misses %v", got)
+	}
+	if !IsDataMount("/r", Mount{"/r/ca", false}, false) || IsDataMount("/r", Mount{"/r/ca", true}, false) || IsDataMount("/r", Mount{"/x", false}, false) {
+		t.Fatal("IsDataMount must match location and mode")
 	}
 }

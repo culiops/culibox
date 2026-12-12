@@ -360,8 +360,8 @@ func TestConfigIsSymlinkResolved(t *testing.T) {
 	if c.Home != wantHome || c.Root != filepath.Join(wantHome, "data") {
 		t.Fatalf("not resolved: home=%q root=%q", c.Home, c.Root)
 	}
-	if m := c.Mounts(); len(m) != 4 || m[0].Location != filepath.Join(wantHome, "data", "boxstate") {
-		t.Fatalf("mounts must be the four data-root subfolders under the resolved root: %v", m)
+	if m := c.Mounts(); len(m) != 5 || m[0].Location != filepath.Join(wantHome, "data", "boxstate") {
+		t.Fatalf("mounts must be the five data-root subfolders under the resolved root: %v", m)
 	}
 }
 
@@ -464,7 +464,7 @@ func TestFilterRulesRunsIptablesOverColimaSSH(t *testing.T) {
 }
 
 // M1: virtiofs needs every mount source to exist before the VM starts, so
-// Provision (box setup, -recreate) creates the four data-root folders first.
+// Provision (box setup, -recreate) creates the data-root folders first.
 func TestProvisionCreatesTheDataMountDirsBeforeTheStart(t *testing.T) {
 	r := &startCheckRunner{}
 	root := shortRoot(t)

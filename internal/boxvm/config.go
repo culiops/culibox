@@ -60,7 +60,7 @@ type Config struct {
 	// ExtraCAPEM is the canonical PEM of extra_ca_certs; empty means none, and
 	// then the YAML is byte-identical to what it was before the feature.
 	ExtraCAPEM []byte
-	// Shares are the folders the user chose to share, beyond the four data-root
+	// Shares are the folders the user chose to share, beyond the data-root
 	// subfolders. NewVM resolves each Path through symlinks.
 	Shares []vmshares.Share
 	// Fold is true on darwin (APFS compares case-insensitively); the share

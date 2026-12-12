@@ -17,9 +17,12 @@ type Mount struct {
 	Writable bool
 }
 
-// DataMounts are the only parts of the data root the VM sees, in this order.
-// vm/, docker/ and profiles.json are never VM-visible.
-func DataMounts(root string) []Mount {
+// coreDataMounts are the four data-root folders every VM set up since the data
+// root was split from the home folder (#235) shares. checkApplied requires
+// these and no more: a folder added to DataMounts later is missing from a VM
+// an older build set up, which must still read as the list CuliBox wrote (and
+// differ from the wanted one by its folder list only), never as a damaged file.
+func coreDataMounts(root string) []Mount {
 	return []Mount{
 		{filepath.Join(root, "boxstate"), true},
 		{filepath.Join(root, "bundle"), false},
@@ -28,7 +31,17 @@ func DataMounts(root string) []Mount {
 	}
 }
 
-// Mounts are what the VM shares: the four data-root subfolders, then the
+// DataMounts are the only parts of the data root the VM sees, in this order.
+// vm/, docker/ and profiles.json are never VM-visible. Every host folder under
+// the data root that a boxed spawn binds into a box must lie inside one of
+// these: on macOS the box runs in the VM, which has only what is listed here
+// (and the user's shares). library-sessions is read-only: it holds the Library
+// skills and MCP config each session's box reads, composed on the host (#438).
+func DataMounts(root string) []Mount {
+	return append(coreDataMounts(root), Mount{filepath.Join(root, "library-sessions"), false})
+}
+
+// Mounts are what the VM shares: the data-root subfolders, then the
 // user's shares sorted by path. The home is not mounted.
 func (c Config) Mounts() []Mount {
 	out := DataMounts(c.Root)
@@ -40,7 +53,7 @@ func (c Config) Mounts() []Mount {
 	return out
 }
 
-// EnsureDataMountDirs creates the four data-root subfolders: virtiofs needs the
+// EnsureDataMountDirs creates the data-root subfolders: virtiofs needs the
 // source to exist before the VM starts.
 func EnsureDataMountDirs(root string) error {
 	for _, m := range DataMounts(root) {
@@ -116,7 +129,7 @@ func ReadMounts(yamlPath string) ([]Mount, error) {
 // it lacks the four data mounts and does not share the home folder either.
 var ErrMountsIncomplete = errors.New("the box VM's colima.yaml does not hold the folders CuliBox always shares; it was edited or cut short, so its folder list is not trusted. Run `culibox box share apply` to write it again; if that is refused, run `culibox box setup -recreate`")
 
-// checkApplied is nil when ms is a list CuliBox could have written: the four
+// checkApplied is nil when ms is a list CuliBox could have written: the core
 // data mounts (and maybe shares), or, for a VM set up by an older CuliBox, a
 // mount that covers the home folder. Anything else, a truncated or hand-edited
 // file, must never read as an applied list.
@@ -126,17 +139,50 @@ func checkApplied(c Config, ms []Mount) error {
 			return nil
 		}
 	}
-	for _, d := range DataMounts(c.Root) {
-		found := false
-		for _, m := range ms {
-			if vmshares.Within(m.Location, d.Location, c.Fold) && vmshares.Within(d.Location, m.Location, c.Fold) {
-				found = true
-				break
-			}
-		}
-		if !found {
+	for _, d := range coreDataMounts(c.Root) {
+		if !hasMount(ms, d, c.Fold) {
 			return ErrMountsIncomplete
 		}
 	}
 	return nil
+}
+
+// sameMount is true when a and b are the same folder (spelled alike up to the
+// platform's case folding) at the same mode.
+func sameMount(a, b Mount, fold bool) bool {
+	return a.Writable == b.Writable && vmshares.Within(a.Location, b.Location, fold) && vmshares.Within(b.Location, a.Location, fold)
+}
+
+func hasMount(ms []Mount, want Mount, fold bool) bool {
+	for _, m := range ms {
+		if sameMount(m, want, fold) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsDataMount reports whether m is one of the data-root mounts, at its own
+// mode. A data folder the VM shares at another mode is not CuliBox's own mount
+// and must not be hidden from the folder views as one.
+func IsDataMount(root string, m Mount, fold bool) bool {
+	return hasMount(DataMounts(root), m, fold)
+}
+
+// MissingDataMounts are the data-root mounts (at their modes) that an applied
+// list lacks: what a VM set up by an older build is still to be given by an
+// apply. Empty when the list is a whole-home one, which covers them.
+func MissingDataMounts(c Config, applied []Mount) []Mount {
+	for _, m := range applied {
+		if vmshares.Within(c.Home, m.Location, c.Fold) {
+			return nil
+		}
+	}
+	var out []Mount
+	for _, d := range DataMounts(c.Root) {
+		if !hasMount(applied, d, c.Fold) {
+			out = append(out, d)
+		}
+	}
+	return out
 }

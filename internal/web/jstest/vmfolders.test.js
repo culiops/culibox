@@ -28,7 +28,7 @@ test("M9.1 applied: strip with a dot, 4 rows then the data row, count 4, the hel
   assert.strictEqual(m.rows.length, 5);
   assert.strictEqual(m.rows[4].data, true);
   assert.strictEqual(m.rows[4].display, "CuliBox data");
-  assert.strictEqual(m.rows[4].origin, "Box homes and the harness bundle, from ~/.local/share/agent-box. Never your config or credentials.");
+  assert.strictEqual(m.rows[4].origin, "Box homes, the harness bundle and the Library, from ~/.local/share/agent-box. Never your config or credentials.");
   assert.strictEqual(m.rows[4].modeText, "Set by CuliBox");
   assert.strictEqual(m.rows[4].usedText, "Every box");
   assert.strictEqual(m.under, VMF_HELPER);
@@ -85,6 +85,26 @@ test("pending detail lists added, removed, switched in that order and skips zero
   assert.strictEqual(d(0, 2, 3), "2 removed, 3 switched. The box VM still sees the old list.");
   assert.strictEqual(d(1, 1, 1), "1 added, 1 removed, 1 switched. The box VM still sees the old list.");
   assert.strictEqual(d(0, 0, 1), "1 switched. The box VM still sees the old list.");
+});
+
+// #438: after an upgrade the user's list matches the VM but the VM lacks a folder of CuliBox's own; the page must offer the apply.
+const DATA_ONLY = Object.assign({}, APPLIED, { state: "pending", data_pending: true });
+
+test("a data folder the VM lacks: the pending strip with Apply and one plain sentence, no row marked", () => {
+  const m = vmfModel(DATA_ONLY);
+  assert.deepStrictEqual(m.strip, { dot: false, status: "Changes not applied yet", detail: "CuliBox needs to restart the box VM once so boxes get their Library skills and MCP servers.", action: "Apply (restart box VM)" });
+  assert.match(m.note, /^Applying restarts the box VM, about 20 s\./);
+  assert.ok(m.rows.filter((r) => !r.data).every((r) => r.chip === ""), "no folder row is marked");
+  assert.strictEqual(vmfFootModel(DATA_ONLY, null, false).apply, true, "the phone footer carries Apply too");
+  const phone = vmfPhoneModel(m);
+  assert.strictEqual(phone.strip.action, undefined);
+  assert.strictEqual(phone.strip.detail, m.strip.detail);
+});
+
+test("a data folder and list changes together: the parts, then the one extra sentence", () => {
+  const m = vmfModel(Object.assign({}, PENDING, { data_pending: true }));
+  assert.strictEqual(m.strip.detail, "1 added, 1 removed. The box VM still sees the old list. The restart also gives boxes their Library skills and MCP servers.");
+  assert.strictEqual(vmfModel(PENDING).strip.detail, "1 added, 1 removed. The box VM still sees the old list.", "without it the words are as before");
 });
 
 test("the sessions line with none running says so; with one it is singular", () => {
@@ -263,6 +283,12 @@ test("phone footer: Apply only when pending or whole-home, disabled while a job 
   assert.deepStrictEqual(vmfFootModel(Object.assign({}, APPLIED, { state: "whole_home" }), null, false), { apply: true, applyDisabled: false, addDisabled: false });
   assert.deepStrictEqual(vmfFootModel(PENDING, { state: "running" }, false), { apply: true, applyDisabled: true, addDisabled: true });
   assert.strictEqual(vmfFootModel(APPLIED, null, true).addDisabled, true, "an open add form");
+});
+
+test("phone footer: the long Apply label wraps instead of being cut off, and gets the most room (CSS only)", () => {
+  const CSS = fs.readFileSync(path.join(__dirname, "../static/app.css"), "utf8");
+  assert.match(CSS, /#foot-vmfolders \.btn \{ white-space: normal;/);
+  assert.match(CSS, /#foot-vmfolders #vmf-foot-apply \{ flex: 2 1 0; \}/);
 });
 
 test("phone footer and layout are wired in index.html and app.css", () => {

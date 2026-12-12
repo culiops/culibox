@@ -2815,6 +2815,10 @@
          for that split, so the footer's buttons share the row evenly and the
          destructive one stays first, where its own colour separates it. */
       .dft .grow { display: none; }
+      /* The VM folders footer holds the longest label (Apply (restart box VM)):
+         it wraps to two lines instead of being cut off, and takes the most room. */
+      #foot-vmfolders .btn { white-space: normal; line-height: 1.2; text-align: center; padding-top: 4px; padding-bottom: 4px; }
+      #foot-vmfolders #vmf-foot-apply { flex: 2 1 0; }
       .stepper button { width: var(--tap); height: var(--tap); font-size: 16px; }
       .stepper .val { width: 56px; line-height: var(--tap); }
       /* The allowlist's remove button is the smallest control the settings

@@ -576,6 +576,45 @@ func TestSpawnLibraryWithoutAFolderStarts(t *testing.T) {
 	}
 }
 
+// #438: a Mac's box VM that does not share the Library folder yet (it was set up
+// by an older build) starts the session without its Library entries, and the
+// left-out lines say what to do, not "not available in this box".
+func TestSpawnLibraryVMNotSharingTheFolderNamesTheFix(t *testing.T) {
+	picks := []config.LibraryPick{pick("mcp", "docs-kb"), pick("skill", "tf-review")}
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), picks)
+	r.addSkill(t, "tf-review")
+	r.lib.sessions.Shared = func(string) error { return library.ErrNotShared }
+	logs := captureLog(t)
+	s := r.spawn(t, "")
+	if libMount(r.boxes) != nil {
+		t.Fatalf("a Library mount was handed to a VM that does not share it: %+v", libMount(r.boxes))
+	}
+	want := []bundle.Drop{library.NotShared("mcp", "docs-kb"), library.NotShared("skill", "tf-review")}
+	if !slices.Equal(s.BundleDrops, want) {
+		t.Fatalf("drops = %+v\nwant %+v", s.BundleDrops, want)
+	}
+	for _, d := range s.BundleDrops {
+		if d.Code != bundle.CodeVMNotShared || strings.Contains(d.Reason, "not available in this box") {
+			t.Errorf("drop %+v does not name the fix", d)
+		}
+	}
+	if !strings.Contains(logs.String(), "library entries are left out") {
+		t.Errorf("log = %s", logs.String())
+	}
+}
+
+// A VM whose folder list could not be read is not "needs an apply" (the apply
+// would refuse): the entries are left out as for any box that cannot show the
+// folder, with the plain words.
+func TestSpawnLibraryVMFolderListUnreadableKeepsThePlainLine(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("mcp", "docs-kb")})
+	r.lib.sessions.Shared = func(string) error { return errors.New("the box VM's folder list cannot be read") }
+	s := r.spawn(t, "")
+	if libMount(r.boxes) != nil || !slices.Equal(s.BundleDrops, []bundle.Drop{notInThisBox("mcp", "docs-kb")}) {
+		t.Fatalf("mount %+v, drops %+v", libMount(r.boxes), s.BundleDrops)
+	}
+}
+
 // An inheriting account whose host bundle carries a skill of the same name:
 // the Library one is left out (R7, the agent would list both) and not copied.
 // A non-inheriting account never gets the host's skills, so it gets the copy.

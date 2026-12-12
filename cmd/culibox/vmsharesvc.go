@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
@@ -45,6 +46,14 @@ type vmControl interface {
 	// ApplyLockHeld is true while an apply holds the cross-process apply lock
 	// (another agent-box: the daemon, or `box share apply` from a terminal).
 	ApplyLockHeld() bool
+}
+
+// dataPender is a vmControl that knows whether the VM still lacks one of the
+// data folders CuliBox itself shares (layerVMControl; a fake has none).
+type dataPender interface {
+	DataPending() bool
+	// DataPendingFolders names the data folders the VM lacks.
+	DataPendingFolders() []string
 }
 
 // vmShareSvc owns the folder list (vm-shares.json) and the apply job. The
@@ -214,6 +223,26 @@ const (
 // vmActorCLI is who the audit names for a `culibox box share` command and for
 // `culibox init`.
 const vmActorCLI = "cli"
+
+// vmActorStart is who the audit names when a stopped box VM gets a data folder
+// of CuliBox's own at its start (boxvm.VM.SetDataMountsHook), with no one pressing Apply.
+const vmActorStart = "start"
+
+// vmDataMountsHook is the hook of that start: it records the apply row first, as
+// an apply does, and refuses (so nothing is written) when the row cannot be
+// recorded. A nil audit records nothing and allows it.
+func vmDataMountsHook(audit vmAuditFunc) func([]boxvm.Mount) error {
+	return func(missing []boxvm.Mount) error {
+		if audit == nil {
+			return nil
+		}
+		names := make([]string, len(missing))
+		for i, m := range missing {
+			names[i] = filepath.Base(m.Location)
+		}
+		return audit(vmActApplied, vmApplyName, "added "+strings.Join(names, ", ")+" to the stopped box VM at its start; no sessions ended", vmActorStart)
+	}
+}
 
 // vmAuditKind is the kind of every folder-list row in the credential audit.
 const vmAuditKind = "vm"
@@ -521,6 +550,10 @@ func (s *vmShareSvc) View() (web.VMFoldersView, error) {
 	}
 	switch {
 	case corrupt != nil || !setUp || whole:
+		// No apply is offered here, so a missing data folder (DataPending) is not
+		// looked at: a damaged list has nothing trustworthy to apply, and a VM that
+		// is not set up or shares the whole home has its own state. `culibox
+		// doctor` still says the folder list changed.
 		// Rows are unmarked: the saved list cannot be trusted (corrupt), or there
 		// is nothing applied to compare it with. The VM's own state still shows.
 		src := list
@@ -574,7 +607,12 @@ func (s *vmShareSvc) View() (web.VMFoldersView, error) {
 		}
 		sort.SliceStable(v.Rows, func(i, j int) bool { return keys[v.Rows[i].Path] < keys[v.Rows[j].Path] })
 		v.State = "applied"
-		if v.Added+v.Removed+v.Switched > 0 {
+		// A data folder CuliBox shares that the VM does not have yet is an apply
+		// the user's own list does not show.
+		if dp, ok := s.ctl.(dataPender); ok && dp.DataPending() {
+			v.DataPending, v.DataPendingFolders = true, dp.DataPendingFolders()
+		}
+		if v.Added+v.Removed+v.Switched > 0 || v.DataPending {
 			v.State = "pending"
 		}
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxedws"
+	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/store"
@@ -142,12 +143,21 @@ func printShares(w io.Writer, svc *vmShareSvc, v web.VMFoldersView, changed bool
 		n++
 		fmt.Fprintf(w, "%s  %s  %s\n", r.Mode, r.Display, r.Origin)
 	}
-	fmt.Fprintf(w, "rw  CuliBox data (%s/{boxstate}; ro: bundle, broker, ca)\n", vmshares.Display(svc.env.DataRoot, svc.env.Home))
+	rw, ro := dataMountNames()
+	fmt.Fprintf(w, "rw  CuliBox data (%s/{%s}; ro: %s)\n", vmshares.Display(svc.env.DataRoot, svc.env.Home), rw, ro)
 	switch {
 	case changed:
 		fmt.Fprintln(w, "not applied yet: run `culibox box share apply` (restarts the box VM)")
 	case v.State == "pending":
-		fmt.Fprintln(w, "changes not applied yet: run culibox box share apply")
+		switch {
+		case v.DataPending && v.Added+v.Removed+v.Switched == 0:
+			// Only what CuliBox itself adds to the VM's shares since an older build set it up.
+			fmt.Fprintf(w, "CuliBox shares a new folder (%s): run `culibox box share apply`\n", strings.Join(v.DataPendingFolders, ", "))
+		case v.DataPending:
+			fmt.Fprintf(w, "changes not applied yet, and CuliBox shares a new folder (%s): run `culibox box share apply`\n", strings.Join(v.DataPendingFolders, ", "))
+		default:
+			fmt.Fprintln(w, "changes not applied yet: run culibox box share apply")
+		}
 	case v.State == "whole_home":
 		fmt.Fprintln(w, vmshares.WholeHomeLine(n))
 	case v.State == "not_set_up":
@@ -156,6 +166,21 @@ func printShares(w io.Writer, svc *vmShareSvc, v web.VMFoldersView, changed bool
 		fmt.Fprintln(w, "applied")
 	}
 	return 0
+}
+
+// dataMountNames are the data-root folders the VM always shares, as the list
+// line names them: the read-write ones, then the read-only ones, each joined by
+// ", ". They come from boxvm.DataMounts, so a new data folder shows here too.
+func dataMountNames() (rw, ro string) {
+	var w, r []string
+	for _, m := range boxvm.DataMounts("") {
+		if m.Writable {
+			w = append(w, filepath.Base(m.Location))
+		} else {
+			r = append(r, filepath.Base(m.Location))
+		}
+	}
+	return strings.Join(w, ", "), strings.Join(r, ", ")
 }
 
 // applyShares restarts the VM with the saved list and prints each step as it

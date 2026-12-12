@@ -526,6 +526,9 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 	}
 	if why != "" {
 		out.argv, out.lines = l.fb.apply(argv), l.fb.lines
+		if errors.Is(mountErr, library.ErrNotShared) {
+			out.lines = notSharedLines(out.lines)
+		}
 		out.drops = slices.Concat(drops, out.lines)
 		log.Printf("spawn %s: %s; its library entries are left out", agent, why)
 	} else {
@@ -555,6 +558,20 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 		return out, fmt.Errorf("spawn %s: the agent command does not carry the library flags as they were given; not starting", agent)
 	}
 	return out, nil
+}
+
+// notSharedLines is lines with each "not available in this box" line (what the
+// fallback says of an entry the box cannot show) worded as what it is: the box
+// VM does not share the Library folder yet, and one apply fixes it. The lines
+// of another cause (a missing token, a host skill) keep their own words.
+func notSharedLines(lines []bundle.Drop) []bundle.Drop {
+	out := slices.Clone(lines)
+	for i, d := range out {
+		if d.Code == bundle.CodeImage {
+			out[i] = library.NotShared(library.Kind(d.Kind), d.Name)
+		}
+	}
+	return out
 }
 
 // placeLibraryDir returns argv with the pending folder, and every path in it,

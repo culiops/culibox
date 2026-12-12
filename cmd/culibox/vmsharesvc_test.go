@@ -65,7 +65,21 @@ type fakeVMControl struct {
 	hold      chan struct{} // Apply blocks on it when set
 	lockHeld  bool          // another process holds the apply lock
 	steps     chan string
-	applies   int // ctl.Apply calls: the restarts that began
+	applies   int  // ctl.Apply calls: the restarts that began
+	dataDrift bool // the VM lacks a data folder of CuliBox's own
+}
+
+func (f *fakeVMControl) DataPendingFolders() []string {
+	if f.DataPending() {
+		return []string{"library-sessions"}
+	}
+	return nil
+}
+
+func (f *fakeVMControl) DataPending() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dataDrift
 }
 
 func (f *fakeVMControl) Applied() ([]vmshares.Share, bool, bool, error) {
@@ -163,6 +177,73 @@ func TestNewSvcDerivesOnceAndSaves(t *testing.T) {
 	s2 := f.svc(t)
 	if got := s2.Listed(); len(got) != 1 || got[0].Path != a {
 		t.Fatalf("second construction re-derived: %+v", got)
+	}
+}
+
+// #438: after an upgrade the user's own list matches the VM but the VM lacks a
+// data folder this build shares. The page must offer the apply (state pending,
+// with no row marked), not read "Applied" with nothing to press; and a whole-home
+// VM or one that is not set up says what it said before.
+func TestViewOffersTheApplyForAMissingDataFolder(t *testing.T) {
+	f := newSvcFixture(t)
+	a := f.sub(t, "a")
+	f.profiles = []vmshares.Profile{{Name: "p", Workspace: a}}
+	s := f.svc(t)
+	f.ctl.applied = []vmshares.Share{{Path: a, Mode: vmshares.RW}}
+	f.ctl.dataDrift = true
+	v, err := s.View()
+	if err != nil || v.State != "pending" || !v.DataPending || v.Added+v.Removed+v.Switched != 0 {
+		t.Fatalf("data folder missing: %+v %v", v, err)
+	}
+	for _, r := range v.Rows {
+		if r.Pending != "" {
+			t.Errorf("row %s is marked %q although the user's list did not change", r.Path, r.Pending)
+		}
+	}
+	f.ctl.dataDrift = false
+	if v, _ := s.View(); v.State != "applied" || v.DataPending {
+		t.Fatalf("after the data folder is applied: %+v", v)
+	}
+	f.ctl.dataDrift, f.ctl.whole = true, true
+	if v, _ := s.View(); v.State != "whole_home" || v.DataPending {
+		t.Fatalf("whole home: %+v", v)
+	}
+	f.ctl.whole, f.ctl.notSetUp = false, true
+	if v, _ := s.View(); v.State != "not_set_up" || v.DataPending {
+		t.Fatalf("not set up: %+v", v)
+	}
+}
+
+// The CLI list says why an apply is owed when only a CuliBox data folder is.
+func TestShareListNamesTheNewDataFolder(t *testing.T) {
+	f := newSvcFixture(t)
+	s := f.svc(t)
+	f.ctl.dataDrift = true
+	v, err := s.View()
+	if err != nil || !v.DataPending {
+		t.Fatalf("view: %+v %v", v, err)
+	}
+	var out strings.Builder
+	if rc := printShares(&out, s, v, false); rc != 0 || !strings.Contains(out.String(), "CuliBox shares a new folder (library-sessions): run `culibox box share apply`\n") ||
+		strings.Contains(out.String(), "changes not applied yet") || strings.Count(out.String(), "box share apply") != 1 {
+		t.Fatalf("list = %d:\n%s", rc, out.String())
+	}
+	// With a list change as well: still one line, naming both.
+	if _, _, err := s.Add(f.sub(t, "x"), "rw", false, "web"); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = s.View()
+	out.Reset()
+	printShares(&out, s, v, false)
+	if !strings.Contains(out.String(), "changes not applied yet, and CuliBox shares a new folder (library-sessions): run `culibox box share apply`\n") || strings.Count(out.String(), "box share apply") != 1 {
+		t.Fatalf("list with a change = %s", out.String())
+	}
+	f.ctl.dataDrift = false
+	v, _ = s.View()
+	out.Reset()
+	printShares(&out, s, v, false)
+	if strings.Contains(out.String(), "new folder") {
+		t.Fatalf("no data folder is owed, yet: %s", out.String())
 	}
 }
 
@@ -489,6 +570,34 @@ func TestFailedJobForgottenOnceVMRunsWithTheList(t *testing.T) {
 	}
 	if _, ok := s.ApplyStatus(); !ok {
 		t.Fatal("list differs from the VM: the failed job stays")
+	}
+}
+
+// #438: a VM that lacks a CuliBox data folder AND has a drift only a recreate
+// fixes refuses the apply at its stop. The user's list equals the VM's and the VM
+// runs, which would make the failure look stale; it must be kept, in the status
+// and in the view, so the page shows the recreate card instead of offering the
+// refused Apply again.
+func TestFailedApplyIsKeptWhileADataFolderIsStillMissing(t *testing.T) {
+	f := newSvcFixture(t)
+	f.ctl.dataDrift = true
+	f.ctl.failStart = boxvm.ErrNeedsRecreate
+	f.ctl.running = true
+	s := f.svc(t)
+	if _, err := s.Apply("web"); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, s)
+	if j, ok := s.ApplyStatus(); !ok || j.State != "failed" {
+		t.Fatalf("the refused apply was dropped as stale: %+v %v", j, ok)
+	}
+	if v, err := s.View(); err != nil || v.Apply == nil || v.Apply.State != "failed" || v.State != "pending" {
+		t.Fatalf("the view lost the failure: %+v %v", v, err)
+	}
+	// Once the data folder is in, the same failure is stale as before.
+	f.ctl.dataDrift = false
+	if _, ok := s.ApplyStatus(); ok {
+		t.Fatal("VM running with the saved list and every data folder: the failed job is stale")
 	}
 }
 

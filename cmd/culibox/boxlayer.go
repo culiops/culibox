@@ -23,6 +23,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/proxyline"
 	"github.com/culiops/culibox/internal/vmshares"
 )
@@ -619,7 +620,14 @@ func (l *boxLayer) egressVerify(svc *egress.Service) func(ctx context.Context, n
 // text changes; the refusal itself is unchanged. Empty off darwin and when the
 // config has not drifted.
 func (l *boxLayer) recreateHint() string {
-	if l.vm == nil || !l.vm.Drifted() {
+	// Only a drift a recreate fixes: a folder-list difference alone (a VM that
+	// still lacks a data folder of a newer build) is applied, never recreated.
+	if l.vm == nil {
+		return ""
+	}
+	// DriftKind answers DriftOther with its error when the VM's files cannot be
+	// read (as Drifted always did), so an unreadable VM keeps its hint.
+	if kind, _ := l.vm.DriftKind(); kind != boxvm.DriftOther {
 		return ""
 	}
 	return " (the box VM's provision config is out of date, so its firewall rules may be too; run `culibox box setup -recreate`)"
@@ -838,12 +846,10 @@ func (l *boxLayer) shareView() (box.ShareView, error) {
 	case err != nil:
 		return box.ShareView{}, err
 	default:
-		data := map[string]bool{}
-		for _, d := range boxvm.DataMounts(cfg.Root) {
-			data[d.Location] = true
-		}
 		for _, m := range ms {
-			if !data[m.Location] {
+			// A data folder is CuliBox's own only at its own mode: at another
+			// mode it is a share like any other, and shows as one.
+			if !boxvm.IsDataMount(cfg.Root, m, cfg.Fold) {
 				v.Applied = append(v.Applied, box.VMShare{Path: m.Location, Writable: m.Writable})
 			}
 		}
@@ -852,6 +858,36 @@ func (l *boxLayer) shareView() (box.ShareView, error) {
 		v.Listed = append(v.Listed, box.VMShare{Path: s.Path, Writable: s.Mode == vmshares.RW})
 	}
 	return v, nil
+}
+
+// dataShared is the answer to "does the box VM see this host folder": true when
+// the VM's applied colima.yaml holds a mount that covers it (the data-root
+// folders the VM always shares, a user share, or the whole home of an older VM).
+// It reads the written file, which a spawn's mount check holds equal to the
+// running VM. nil without a VM (Linux: docker binds a host folder directly, so
+// there is nothing to ask).
+//
+// The answer is nil when the list covers host, library.ErrNotShared when the
+// list was read and lacks it (an apply fixes that), and another error when the
+// list cannot be read (a damaged or hand-edited file: an apply would refuse, so
+// the session is not told to apply). Either error keeps the mount out.
+func (l *boxLayer) dataShared() func(host string) error {
+	if l == nil || l.vm == nil {
+		return nil
+	}
+	return func(host string) error {
+		ms, err := l.vm.AppliedMounts()
+		if err != nil {
+			return fmt.Errorf("the box VM's folder list cannot be read: %w", err)
+		}
+		fold := l.vm.Config().Fold
+		for _, m := range ms {
+			if vmshares.Within(host, m.Location, fold) {
+				return nil
+			}
+		}
+		return library.ErrNotShared
+	}
 }
 
 // sharesFunc is shareView as a box.SharesFunc, nil without a VM (Linux: every
