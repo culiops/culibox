@@ -105,6 +105,29 @@ func (c CLIClient) Stdout(ctx context.Context, args []string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// StdoutInput is Stdout with stdin: the answer is stdout alone, so a warning
+// docker prints on stderr (`docker run` says so when the kernel cannot limit
+// swap) is not read as part of what a check printed. Like RunInput, the stdin
+// payload never enters the error.
+func (c CLIClient) StdoutInput(ctx context.Context, args []string, stdin string) (string, error) {
+	cmd := c.command(ctx, args...)
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	if err != nil {
+		var stderr string
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			stderr = strings.TrimSpace(string(ee.Stderr))
+		}
+		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, stderr)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // Run starts a detached container and returns its id.
 func (c CLIClient) Run(ctx context.Context, args []string) (string, error) {
 	return c.run(ctx, args...)

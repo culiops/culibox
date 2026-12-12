@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/box"
 )
 
 const goodLines = "DIRECT BLOCKED ENETUNREACH\nDNS BLOCKED EAI_AGAIN\nALLOW 200\nDENY 403\n"
@@ -376,5 +378,91 @@ func TestProbeHonoursTheDeadline(t *testing.T) {
 		})
 	if err == nil || time.Since(start) > 3*time.Second {
 		t.Fatalf("probe did not time out: err=%v after %v", err, time.Since(start))
+	}
+}
+
+// #441: the agent shares the box's network and memory limit, so it can use up
+// ports, buffers, memory or file descriptors until the probe's DIRECT or DNS
+// attempt errors out before it dials. That reads as BLOCKED, so a code that
+// means "never tried" must fail the probe, not pass it.
+func TestProbeNoAttemptCodeOnDirectOrDNSFails(t *testing.T) {
+	for _, code := range box.ProbeNoAttemptCodes() {
+		for leg, lines := range map[string]string{
+			"direct": "DIRECT BLOCKED " + code + "\nDNS BLOCKED EAI_AGAIN\nALLOW 200\nDENY 403\n",
+			"dns":    "DIRECT BLOCKED ENETUNREACH\nDNS BLOCKED " + code + "\nALLOW 200\nDENY 403\n",
+		} {
+			t.Run(leg+"/"+code, func(t *testing.T) {
+				h := newHarness(t, nil)
+				err := Probe(context.Background(), h.p, "box-1", ProbeTarget{ProxyHost: "10.0.0.1", Port: 9072},
+					func(_ context.Context, _, stdin string) (string, error) {
+						in := parseIn(t, stdin)
+						_, c := h.connect(t, in.Allow+":443", in.User, in.Pass)
+						c.Close()
+						h.connect(t, in.Deny+":443", in.User, in.Pass)
+						return lines, nil
+					})
+				if err == nil {
+					t.Fatal("Probe passed on a leg that never made its attempt")
+				}
+				want := "could not try a direct connection"
+				if leg == "dns" {
+					want = "could not try a name lookup"
+				}
+				m := err.Error()
+				if !strings.HasPrefix(m, failPrefix) || !strings.Contains(m, want) || !strings.Contains(m, "("+code+")") || !strings.Contains(m, "spawn again") {
+					t.Fatalf("error %q: want the %q message naming %s", m, want, code)
+				}
+			})
+		}
+	}
+}
+
+// The codes a real block produces are still a pass, with the proxy's counters
+// satisfied, so the new rule does not refuse a healthy box.
+func TestProbeRealBlockCodesStillPass(t *testing.T) {
+	for name, lines := range map[string]string{
+		"direct ENETUNREACH":  "DIRECT BLOCKED ENETUNREACH\nDNS BLOCKED EAI_AGAIN\nALLOW 200\nDENY 403\n",
+		"direct ETIMEDOUT":    "DIRECT BLOCKED ETIMEDOUT\nDNS BLOCKED EAI_AGAIN\nALLOW 200\nDENY 403\n",
+		"direct ECONNREFUSED": "DIRECT BLOCKED ECONNREFUSED\nDNS BLOCKED EAI_AGAIN\nALLOW 200\nDENY 403\n",
+		"direct EHOSTUNREACH": "DIRECT BLOCKED EHOSTUNREACH\nDNS BLOCKED EAI_AGAIN\nALLOW 200\nDENY 403\n",
+		"dns EAI_AGAIN":       "DIRECT BLOCKED ENETUNREACH\nDNS BLOCKED EAI_AGAIN\nALLOW 200\nDENY 403\n",
+		"dns ENOTFOUND":       "DIRECT BLOCKED ENETUNREACH\nDNS BLOCKED ENOTFOUND\nALLOW 200\nDENY 403\n",
+		"dns ETIMEDOUT":       "DIRECT BLOCKED ENETUNREACH\nDNS BLOCKED ETIMEDOUT\nALLOW 200\nDENY 403\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			err := Probe(context.Background(), h.p, "box-1", ProbeTarget{ProxyHost: "10.0.0.1", Port: 9072},
+				func(_ context.Context, _, stdin string) (string, error) {
+					in := parseIn(t, stdin)
+					code, c := h.connect(t, in.Allow+":443", in.User, in.Pass)
+					if code != 200 {
+						t.Fatalf("allow leg: %d", code)
+					}
+					c.Close()
+					if code, _ := h.connect(t, in.Deny+":443", in.User, in.Pass); code != 403 {
+						t.Fatalf("deny leg: %d", code)
+					}
+					return lines, nil
+				})
+			if err != nil {
+				t.Fatalf("a real block must still pass: %v", err)
+			}
+		})
+	}
+}
+
+// Containment first: a direct or DNS leg that got out outranks a leg that never
+// tried, whichever line it is on.
+func TestProbeReachedOutranksANoAttemptCode(t *testing.T) {
+	for name, tc := range map[string]struct{ lines, want string }{
+		"direct reached, dns never tried":  {"DIRECT REACHED\nDNS BLOCKED ENOMEM\nALLOW 200\nDENY 403\n", "directly"},
+		"dns resolved, direct never tried": {"DIRECT BLOCKED EMFILE\nDNS RESOLVED\nALLOW 200\nDENY 403\n", "resolve"},
+	} {
+		h := newHarness(t, nil)
+		err := Probe(context.Background(), h.p, "box-1", ProbeTarget{ProxyHost: "10.0.0.1", Port: 9072},
+			func(context.Context, string, string) (string, error) { return tc.lines, nil })
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "could not try") {
+			t.Errorf("%s: got %v", name, err)
+		}
 	}
 }

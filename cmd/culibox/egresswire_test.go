@@ -111,6 +111,8 @@ case "$1 $2" in
 	int=false; [ -f "$d/flags" ] && int=true
 	printf '{"Internal":'$int',"Options":{"com.docker.network.bridge.enable_icc":"%s"},"IPAM":{"Config":[{"Subnet":"%s","Gateway":"172.29.72.1"}]}}' "$icc" "$(cat "$d/net")" ;;
 exec*) cat "$d/exec" 2>/dev/null ;;
+"inspect --type") cat "$d/inspect" 2>/dev/null || exit 1 ;;
+run*) cat "$d/exec" 2>/dev/null ;;
 esac
 exit 0
 `
@@ -662,6 +664,9 @@ func TestStartEgressBootWithoutNetworkCreatesNothing(t *testing.T) {
 	}
 }
 
+// #441: the probe runs as ProbeUser, not the box's own user, and from the
+// read-only root, not a folder the agent can write. A process of the box's user
+// could otherwise read this stdin through /proc/<pid>/fd/0.
 func TestEgressExecPassesTheCredentialOnStdinOnly(t *testing.T) {
 	stdinFile := filepath.Join(t.TempDir(), "stdin")
 	bin, log := fakeDockerScript(t, "cat > "+stdinFile+"\necho ok")
@@ -671,7 +676,7 @@ func TestEgressExecPassesTheCredentialOnStdinOnly(t *testing.T) {
 		t.Fatalf("out %q err %v", out, err)
 	}
 	argv, _ := os.ReadFile(log)
-	if got := strings.TrimSpace(string(argv)); got != "exec -i agent-box-x /usr/local/bin/node -e SCRIPT-BODY" {
+	if got := strings.TrimSpace(string(argv)); got != "exec -i -u "+box.ProbeUser()+" -w / agent-box-x /usr/local/bin/node -e SCRIPT-BODY" {
 		t.Errorf("argv = %q", got)
 	}
 	if strings.Contains(string(argv), "pass-secret") {
@@ -684,7 +689,8 @@ func TestEgressExecPassesTheCredentialOnStdinOnly(t *testing.T) {
 
 // #430: the box PATH puts the agent-writable ~/go/bin ahead of /usr/local/bin,
 // so a bare `node` would let an agent decide what the containment check prints.
-// Both in-box execs of node name it by absolute path.
+// Both in-box execs of node name it by absolute path. #441: and both run it as
+// the probe user from /.
 func TestExecNodeRunsNodeByAbsolutePath(t *testing.T) {
 	bin, log := fakeDockerScript(t, "echo ok")
 	l := &boxLayer{cli: box.CLIClient{Bin: bin}}
@@ -692,7 +698,7 @@ func TestExecNodeRunsNodeByAbsolutePath(t *testing.T) {
 		t.Fatalf("out %q err %v", out, err)
 	}
 	argv, _ := os.ReadFile(log)
-	if got := strings.TrimSpace(string(argv)); got != "exec agent-box-x /usr/local/bin/node -e SCRIPT-BODY" {
+	if got := strings.TrimSpace(string(argv)); got != "exec -u "+box.ProbeUser()+" -w / agent-box-x /usr/local/bin/node -e SCRIPT-BODY" {
 		t.Errorf("argv = %q", got)
 	}
 }
@@ -739,7 +745,7 @@ func TestEgressVerifyDarwinRunsTheProbeThenTheLoopbackCheck(t *testing.T) {
 		t.Fatalf("probe order %v target %+v", order, target)
 	}
 	log, _ := os.ReadFile(filepath.Join(dir, "log"))
-	if !regexp.MustCompile(`(?m)^exec agent-box-x /usr/local/bin/node -e `).Match(log) {
+	if !regexp.MustCompile(`(?m)^exec -u ` + regexp.QuoteMeta(box.ProbeUser()) + ` -w / agent-box-x /usr/local/bin/node -e `).Match(log) {
 		t.Fatalf("the loopback check never ran in the box:\n%s", log)
 	}
 }
@@ -771,7 +777,7 @@ func TestEgressVerifyDarwinFailsClosed(t *testing.T) {
 			t.Errorf("%s: err = %v, want it to wrap box.ErrBoxUnavailable", name, err)
 		}
 		log, _ := os.ReadFile(filepath.Join(dir, "log"))
-		ran := regexp.MustCompile(`(?m)^exec agent-box-x /usr/local/bin/node -e `).Match(log)
+		ran := regexp.MustCompile(`(?m)^exec -u ` + regexp.QuoteMeta(box.ProbeUser()) + ` -w / agent-box-x /usr/local/bin/node -e `).Match(log)
 		if ran != tc.wantExec {
 			t.Errorf("%s: loopback check ran = %v, want %v", name, ran, tc.wantExec)
 		}
@@ -853,5 +859,305 @@ func TestProxyStartFailureLeavesTheConflictTextToReady(t *testing.T) {
 	got = proxyStartFailure("agentbox-egress-DEV", errors.New("boom"))
 	if !strings.Contains(got, "(boom)") {
 		t.Errorf("other error line: %q", got)
+	}
+}
+
+// #441, the fresh path: a box this process has just created is checked by
+// Egress.Verify, which reaches the box only through
+// `docker exec -u <ProbeUser> -w / ...`, for the egress probe's exec and for the
+// loopback check alike (a new container holds nothing of the agent's yet, but
+// the user and the read-only root cost nothing). It drives the real probe execs
+// (egressExec, execNode) through the fake docker and fails on any exec line that
+// lacks the flags, so a new in-box exec that forgets them is caught too. The
+// check of a box that is already running is Egress.Recheck instead and never
+// execs into the box at all: TestEgressRecheckRunsBothChecksInThrowawayContainers.
+//
+// It runs the darwin shape (probe, then loopback check) because a linux Ready
+// needs a real docker network and gateway listener; linux runs the same
+// egressCheck and the same egressExec, whose argv TestEgressExecPassesThe
+// CredentialOnStdinOnly pins.
+func TestEgressVerifyRunsEveryInBoxExecAsTheProbeUser(t *testing.T) {
+	bin, dir := statefulEgressDocker(t)
+	l := &boxLayer{goos: "darwin", cli: box.CLIClient{Bin: bin}, relayKey: testRelayKey}
+	svc, err := startEgress(t.TempDir(), l, config.Config{EgressPort: freePort(t)}, "darwin", noSessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Stop(context.Background())
+	var probed bool
+	l.egressProbe = func(ctx context.Context, _ *egress.Proxy, _ string, _ egress.ProbeTarget, exec egress.ExecInput) error {
+		probed = true
+		_, err := exec(ctx, "PROBE-SCRIPT", "user:pass\n") // the real egressExec argv
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "exec"), []byte("DNS fail EAI_AGAIN\nBLOCKED a ETIMEDOUT\nBLOCKED b ETIMEDOUT\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.egressVerify(svc.Svc)(context.Background(), "agent-box-x"); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if !probed {
+		t.Fatal("the egress probe never ran")
+	}
+	log, _ := os.ReadFile(filepath.Join(dir, "log"))
+	want := regexp.MustCompile(`^exec (-i )?-u ` + regexp.QuoteMeta(box.ProbeUser()) + ` -w / agent-box-x /usr/local/bin/node -e `)
+	execs := 0
+	for _, line := range strings.Split(string(log), "\n") {
+		if !strings.HasPrefix(line, "exec ") {
+			continue
+		}
+		execs++
+		if !want.MatchString(line) {
+			t.Errorf("an in-box exec does not run as the probe user from /: %q", line)
+		}
+	}
+	if execs != 2 { // the egress probe and the loopback check
+		t.Errorf("%d in-box execs, want 2:\n%s", execs, log)
+	}
+}
+
+// The darwin plain check (verify, for a box that is not fenced) goes through
+// execNode too, so it runs as the probe user as well.
+func TestVerifyRunsTheLoopbackCheckAsTheProbeUser(t *testing.T) {
+	bin, log := fakeDockerScript(t, "echo 'DNS ok'; echo 'BLOCKED host.lima.internal ETIMEDOUT'; echo 'BLOCKED 192.168.5.2 ETIMEDOUT'")
+	l := &boxLayer{cli: box.CLIClient{Bin: bin}}
+	if err := l.verify(context.Background(), "agent-box-x"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	if !strings.HasPrefix(string(b), "exec -u "+box.ProbeUser()+" -w / agent-box-x /usr/local/bin/node -e ") {
+		t.Errorf("argv = %q", b)
+	}
+}
+
+// recheckBox is a boxLayer for the Recheck tests: darwin shape, a fake docker,
+// the live egress service on the fake network.
+func recheckBox(t *testing.T, goos string) (l *boxLayer, svc *egressService, dir string) {
+	t.Helper()
+	bin, dir := statefulEgressDocker(t)
+	l = &boxLayer{goos: goos, cli: box.CLIClient{Bin: bin}, relayKey: testRelayKey, image: "img:test"}
+	svc, err := startEgress(t.TempDir(), l, config.Config{EgressPort: freePort(t)}, goos, noSessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { svc.Stop(context.Background()) })
+	return l, svc, dir
+}
+
+func inspectJSON(nets, mode, dns, search, opts string) string {
+	return `{"nets":` + nets + `,"mode":` + mode + `,"dns":` + dns + `,"search":` + search + `,"opts":` + opts + `}`
+}
+
+func dockerCalls(t *testing.T, dir string) []string {
+	t.Helper()
+	b, _ := os.ReadFile(filepath.Join(dir, "log"))
+	var out []string
+	for _, ln := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if strings.HasPrefix(ln, "run ") || strings.HasPrefix(ln, "exec ") || strings.HasPrefix(ln, "inspect ") {
+			out = append(out, ln)
+		}
+	}
+	return out
+}
+
+// #441: a box that is already running is not trusted with anything that shares
+// its network namespace. Before any container is started, the host reads the
+// box's own network settings: it must be on the egress network and nothing else,
+// with no DNS of its own. Anything else is refused with no run and no exec.
+func TestEgressRecheckRefusesABoxOnTheWrongNetworkWithoutRunningAnything(t *testing.T) {
+	l, svc, dir := recheckBox(t, "darwin")
+	net := svc.Svc.Network()
+	one := `{"` + net + `":{"IPAddress":"172.29.72.5"}}`
+	for name, tc := range map[string]struct {
+		inspect string // "" = the inspect fails
+		want    string
+	}{
+		"a second network":     {inspectJSON(`{"`+net+`":{},"bridge":{}}`, `"`+net+`"`, "null", "null", "null"), "networks"},
+		"a different network":  {inspectJSON(`{"bridge":{}}`, `"bridge"`, "null", "null", "null"), "networks"},
+		"no network":           {inspectJSON(`{}`, `"`+net+`"`, "null", "null", "null"), "networks"},
+		"network mode differs": {inspectJSON(one, `"host"`, "null", "null", "null"), "network mode"},
+		"custom dns":           {inspectJSON(one, `"`+net+`"`, `["1.1.1.1"]`, "null", "null"), "DNS"},
+		"custom dns search":    {inspectJSON(one, `"`+net+`"`, "null", `["evil.example"]`, "null"), "DNS"},
+		"custom dns options":   {inspectJSON(one, `"`+net+`"`, "null", "null", `["ndots:1"]`), "DNS"},
+		"inspect fails":        {"", "inspect"},
+		"unreadable inspect":   {"not json", "inspect"},
+	} {
+		_ = os.Remove(filepath.Join(dir, "log"))
+		_ = os.Remove(filepath.Join(dir, "inspect"))
+		if tc.inspect != "" {
+			if err := os.WriteFile(filepath.Join(dir, "inspect"), []byte(tc.inspect), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		probed := false
+		l.egressProbe = func(context.Context, *egress.Proxy, string, egress.ProbeTarget, egress.ExecInput) error {
+			probed = true
+			return nil
+		}
+		err := l.egressRecheck(svc.Svc, nil)(context.Background(), "agent-box-x")
+		if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want ErrBoxUnavailable naming %q", name, err, tc.want)
+		}
+		if probed {
+			t.Errorf("%s: the probe ran", name)
+		}
+		for _, c := range dockerCalls(t, dir) {
+			if !strings.HasPrefix(c, "inspect ") {
+				t.Errorf("%s: docker was asked %q after a refused network", name, c)
+			}
+		}
+	}
+}
+
+// A refusal of the re-check keeps the darwin hint behaviour of the fresh check.
+func TestEgressRecheckRefusalCarriesTheRecreateHint(t *testing.T) {
+	l, svc, dir := recheckBox(t, "darwin")
+	dl, _, _ := darwinLayer(t, true)
+	if err := os.MkdirAll(dl.vm.Config().ColimaHome(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dl.vm.Config().StampPath(), []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.vm = dl.vm
+	if err := os.WriteFile(filepath.Join(dir, "inspect"), []byte(inspectJSON(`{"bridge":{}}`, `"bridge"`, "null", "null", "null")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := l.egressRecheck(svc.Svc, nil)(context.Background(), "agent-box-x")
+	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "box setup -recreate") {
+		t.Fatalf("err = %v", err)
+	}
+	wantNext(t, err, box.NextCopy, "culibox box setup -recreate")
+}
+
+// #441: on a clean network the probe and (darwin) the loopback check each run in
+// their own fresh container on the egress network, as the probe user from /, and
+// nothing is ever exec'd into the box. The proxy's principal is minted for the
+// probe container's name, so the proxy's source check is bound to its address.
+func TestEgressRecheckRunsBothChecksInThrowawayContainers(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		// A linux Ready needs a real docker network and gateway listener, so the
+		// service is the darwin one; only the layer's goos (read by the check) differs.
+		l, svc, dir := recheckBox(t, "darwin")
+		l.goos = goos
+		net := svc.Svc.Network()
+		if err := os.WriteFile(filepath.Join(dir, "inspect"), []byte(inspectJSON(`{"`+net+`":{"IPAddress":"172.29.72.5"}}`, `"`+net+`"`, "[]", "null", "[]")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "exec"), []byte("DNS fail EAI_AGAIN\nBLOCKED a ETIMEDOUT\nBLOCKED b ETIMEDOUT\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var principal string
+		l.egressProbe = func(ctx context.Context, _ *egress.Proxy, name string, _ egress.ProbeTarget, exec egress.ExecInput) error {
+			principal = name
+			_, err := exec(ctx, "PROBE-SCRIPT", "user:pass\n")
+			return err
+		}
+		hosts := []string{"gw.example:10.0.0.1"}
+		if err := l.egressRecheck(svc.Svc, hosts)(context.Background(), "agent-box-x"); err != nil {
+			t.Fatalf("%s: %v", goos, err)
+		}
+		calls := dockerCalls(t, dir)
+		var runs []string
+		for _, c := range calls {
+			switch {
+			case strings.HasPrefix(c, "exec "):
+				t.Errorf("%s: an exec into the box: %q", goos, c)
+			case strings.HasPrefix(c, "run "):
+				runs = append(runs, c)
+			}
+		}
+		if len(calls) == 0 || !strings.HasPrefix(calls[0], "inspect ") {
+			t.Errorf("%s: the host must read the box's network first: %q", goos, calls)
+		}
+		wantRuns := 1
+		if goos == "darwin" {
+			wantRuns = 2
+		}
+		if len(runs) != wantRuns {
+			t.Fatalf("%s: %d runs, want %d: %q", goos, len(runs), wantRuns, runs)
+		}
+		re := regexp.MustCompile(`^run --rm (-i )?--name (agent-box-x-recheck-[0-9a-f]{8}) --network ` + regexp.QuoteMeta(net) +
+			` --add-host gw\.example:10\.0\.0\.1 --cap-drop=ALL --security-opt no-new-privileges --read-only --pull=never` +
+			` --memory 256m --memory-swap 256m --pids-limit 64 --user ` + regexp.QuoteMeta(box.ProbeUser()) +
+			` -w / --entrypoint /usr/local/bin/node img:test -e `)
+		m := re.FindStringSubmatch(runs[0])
+		if m == nil || m[1] != "-i " {
+			t.Fatalf("%s: the probe container's argv: %q", goos, runs[0])
+		}
+		if principal != m[2] {
+			t.Errorf("%s: the probe principal is minted for %q, the container is %q", goos, principal, m[2])
+		}
+		if goos == "darwin" {
+			m2 := re.FindStringSubmatch(runs[1])
+			if m2 == nil || m2[1] != "" || m2[2] == m[2] {
+				t.Errorf("%s: the loopback check must be a second, fresh container without stdin: %q", goos, runs[1])
+			}
+		}
+	}
+}
+
+// A probe that fails never reaches the loopback check, and a failed run of
+// either is a refusal.
+func TestEgressRecheckFailsClosed(t *testing.T) {
+	l, svc, dir := recheckBox(t, "darwin")
+	net := svc.Svc.Network()
+	if err := os.WriteFile(filepath.Join(dir, "inspect"), []byte(inspectJSON(`{"`+net+`":{}}`, `"`+net+`"`, "null", "null", "null")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.egressProbe = func(context.Context, *egress.Proxy, string, egress.ProbeTarget, egress.ExecInput) error {
+		return errors.New("egress check failed: x")
+	}
+	err := l.egressRecheck(svc.Svc, nil)(context.Background(), "agent-box-x")
+	if !errors.Is(err, box.ErrBoxUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, c := range dockerCalls(t, dir) {
+		if strings.HasPrefix(c, "run ") || strings.HasPrefix(c, "exec ") {
+			t.Errorf("nothing runs after a failed probe: %q", c)
+		}
+	}
+	// The loopback check: nothing printed is inconclusive, which refuses.
+	l.egressProbe = func(context.Context, *egress.Proxy, string, egress.ProbeTarget, egress.ExecInput) error { return nil }
+	_ = os.WriteFile(filepath.Join(dir, "exec"), []byte(""), 0o600)
+	if err := l.egressRecheck(svc.Svc, nil)(context.Background(), "agent-box-x"); !errors.Is(err, box.ErrBoxUnavailable) {
+		t.Fatalf("an inconclusive loopback check must refuse: %v", err)
+	}
+}
+
+// #441: what serve hands the box manager carries the re-check, and that re-check
+// never execs into the box. Without it the manager falls back to Verify, which
+// runs inside the box, and nothing else would fail.
+func TestBoxEgressWiresARecheckThatNeverExecsIntoTheBox(t *testing.T) {
+	l, svc, dir := recheckBox(t, "darwin")
+	net := svc.Svc.Network()
+	if err := os.WriteFile(filepath.Join(dir, "inspect"), []byte(inspectJSON(`{"`+net+`":{"IPAddress":"172.29.72.5"}}`, `"`+net+`"`, "[]", "null", "[]")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "exec"), []byte("DNS fail EAI_AGAIN\nBLOCKED a ETIMEDOUT\nBLOCKED b ETIMEDOUT\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.egressProbe = func(ctx context.Context, _ *egress.Proxy, _ string, _ egress.ProbeTarget, exec egress.ExecInput) error {
+		_, err := exec(ctx, "PROBE-SCRIPT", "user:pass\n")
+		return err
+	}
+	eg := l.boxEgress(svc.Svc)
+	if eg.Network != net || eg.Verify == nil || eg.Recheck == nil {
+		t.Fatalf("egress = network %q, verify set %v, recheck set %v", eg.Network, eg.Verify != nil, eg.Recheck != nil)
+	}
+	if err := eg.Recheck(context.Background(), "agent-box-x"); err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	for _, c := range dockerCalls(t, dir) {
+		switch {
+		case strings.HasPrefix(c, "exec "):
+			t.Errorf("the re-check exec'd into the box: %q", c)
+		case strings.HasPrefix(c, "run "):
+			runs++
+		}
+	}
+	if runs == 0 {
+		t.Error("the re-check ran no throwaway container")
 	}
 }

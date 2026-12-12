@@ -12,7 +12,11 @@ test fails when the two drift apart.
 It carries Node.js and the Debian packages of the base itself, which change only when this digest is
 bumped. npm comes from its own pin (below). CuliBox starts a box with `/bin/sleep`, starts each session
 with `/bin/sh` and runs the node at `/usr/local/bin/node` for its safety checks, so a custom `box_image`
-must provide all three at those paths.
+must provide all three at those paths. CuliBox runs its safety checks as a separate user (uid 65534, or
+65533 when CuliBox itself runs as 65534) that the agent cannot reach, so `/usr/local/bin/node` must be
+runnable by any user. The check of a box that is already running (after a CuliBox restart) uses a fresh
+container from the same image, started with `--read-only` and `--cap-drop=ALL` as that user, so the image
+must run that way too.
 
 ## Pinned tools and MCP servers
 

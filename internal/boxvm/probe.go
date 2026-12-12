@@ -23,8 +23,69 @@ type ExecFunc func(ctx context.Context, script string) (string, error)
 // global --host/--config args pin it to agent-box's own VM.
 func ThrowawayProbe(cli box.CLIClient, image string) ExecFunc {
 	return func(ctx context.Context, script string) (string, error) {
-		return cli.Run(ctx, []string{"run", "--rm", "--cap-drop=ALL", "--security-opt", "no-new-privileges",
-			"--read-only", "--pull=never", "--entrypoint", box.InBoxNode, image, "-e", script})
+		return cli.Run(ctx, ThrowawayArgv(image, ThrowawayOpts{}, script))
+	}
+}
+
+// ThrowawayOpts shapes a throwaway container that checks a box that is already
+// running (#441). The zero value is the doctor's plain throwaway.
+type ThrowawayOpts struct {
+	Name     string   // --name; also what the container is removed by after a cancelled run
+	Network  string   // --network: the box's own network, so it sees what the box sees
+	AddHosts []string // the box's --add-host entries
+	User     string   // --user, run from / (-w /): box.ProbeUser()
+	Stdin    bool     // -i: the script reads stdin (the egress probe's single-use credential)
+}
+
+// ThrowawayArgv is the `docker` argv of one throwaway run. With a Name it also
+// caps memory and processes, so what the check runs cannot grow without bound.
+// The check of a running box uses this instead of an exec into the box because
+// the box's network namespace, memory and user are shared with whatever the
+// agent left in it: a fresh container on the same network shares none of that
+// (#441).
+func ThrowawayArgv(image string, o ThrowawayOpts, script string) []string {
+	args := []string{"run", "--rm"}
+	if o.Stdin {
+		args = append(args, "-i")
+	}
+	if o.Name != "" {
+		args = append(args, "--name", o.Name)
+	}
+	if o.Network != "" {
+		args = append(args, "--network", o.Network)
+	}
+	for _, h := range o.AddHosts {
+		args = append(args, "--add-host", h)
+	}
+	args = append(args, "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--read-only", "--pull=never")
+	if o.Name != "" {
+		args = append(args, "--memory", "256m", "--memory-swap", "256m", "--pids-limit", "64")
+	}
+	if o.User != "" {
+		args = append(args, "--user", o.User, "-w", "/")
+	}
+	return append(args, "--entrypoint", box.InBoxNode, image, "-e", script)
+}
+
+// removeTimeout bounds the best-effort removal after a cancelled throwaway run.
+const removeTimeout = 10 * time.Second
+
+// ThrowawayRun runs one throwaway container of image shaped by o and returns its
+// stdout; stdin goes to the script (o.Stdin says whether it reads any). When the run ends
+// because its context did, the container is removed by name on a fresh context,
+// best effort: --rm only fires for a container whose client stayed up.
+func ThrowawayRun(cli box.CLIClient, image string, o ThrowawayOpts) func(ctx context.Context, script, stdin string) (string, error) {
+	return func(ctx context.Context, script, stdin string) (string, error) {
+		args := ThrowawayArgv(image, o, script)
+		// stdout alone is the answer: `docker run` can warn on stderr (a kernel
+		// that cannot limit swap), and the egress probe wants exactly four lines.
+		out, err := cli.StdoutInput(ctx, args, stdin)
+		if ctx.Err() != nil && o.Name != "" {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
+			_, _ = cli.Run(rctx, []string{"rm", "-f", o.Name})
+			cancel()
+		}
+		return out, err
 	}
 }
 
@@ -115,11 +176,20 @@ func probeLoopback(ctx context.Context, exec ExecFunc, script func(port int) str
 	}
 	var dnsOK bool
 	var blocked, reached int
+	var untriedHost, untriedCode string // the first dial that never happened
 	for _, line := range strings.Split(out, "\n") {
 		switch {
 		case strings.HasPrefix(line, "DNS ok"):
 			dnsOK = true
 		case strings.HasPrefix(line, "BLOCKED "):
+			// "BLOCKED <host> <code>". A code that means the dial never happened
+			// (out of ports, memory or descriptors) is not a block (#441).
+			if f := strings.Fields(line); len(f) == 3 && box.ProbeNoAttempt(f[2]) {
+				if untriedHost == "" {
+					untriedHost, untriedCode = f[1], f[2]
+				}
+				continue
+			}
 			blocked++
 		case strings.HasPrefix(line, "REACHED "):
 			reached++
@@ -128,6 +198,8 @@ func probeLoopback(ctx context.Context, exec ExecFunc, script func(port int) str
 	switch {
 	case reached > 0:
 		return errors.New("containment check failed: the box can reach the Mac's loopback services; run `culibox doctor`")
+	case untriedHost != "":
+		return fmt.Errorf("containment check inconclusive: the probe could not try %s (%s), so the box may be out of ports or memory; run `culibox doctor`", untriedHost, untriedCode)
 	case needDNS && !dnsOK:
 		return errors.New("containment check inconclusive: the box has no working DNS, so a blocked loopback proves nothing; run `culibox doctor`")
 	case blocked == 0:

@@ -434,3 +434,126 @@ func TestRunInputErrorDoesNotEchoStdin(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// #441: a box found running (adopted after a restart, or left by a failed
+// removal) shares its network namespace with whatever the agent left in it, so
+// its check cannot trust anything that runs there. The manager calls Recheck for
+// it and Verify only for a box it just created.
+func TestRunningBoxIsRecheckedNotVerifiedFenced(t *testing.T) {
+	m, f := newTestManagerWithFake(t)
+	var verifies, rechecks int
+	var rerr error
+	m.SetEgress(Egress{Network: "n",
+		Verify:  func(context.Context, string) error { verifies++; return nil },
+		Recheck: func(context.Context, string) error { rechecks++; return rerr }})
+	key := BoxKey{Binding: "abc123abc123"}
+	dir := t.TempDir()
+	name, _ := m.boxName(dir, key)
+	f.running[name] = true
+	m.AdoptBox(name)
+	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", key, []string{"sh"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if rechecks != 1 || verifies != 0 || f.runs() != 0 {
+		t.Fatalf("a running box is rechecked once and not verified: rechecks=%d verifies=%d runs=%d", rechecks, verifies, f.runs())
+	}
+	if _, _, _, err := m.Wrap(context.Background(), dir, "s2", key, []string{"sh"}, nil, nil); err != nil || rechecks != 1 {
+		t.Fatalf("a rechecked box is not checked again: err=%v rechecks=%d", err, rechecks)
+	}
+
+	// A failed recheck has the old consequences: refused while it has sessions,
+	// and an idle box is removed and recreated, the new one checked by Verify.
+	dir2 := t.TempDir()
+	name2, _ := m.boxName(dir2, key)
+	f.running[name2] = true
+	f.mounts[name2] = []string{dir2, boxHome, PlaywrightOutBox}
+	f.seedRecord(name2)
+	rerr = errors.New("a second network")
+	rechecks, verifies = 0, 0
+	if _, _, _, err := m.Wrap(context.Background(), dir2, "s3", key, []string{"sh"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if rechecks != 1 || verifies != 1 || f.stops() != 1 || f.runs() != 1 {
+		t.Fatalf("idle box failing its recheck: rechecks=%d verifies=%d stops=%d runs=%d, want 1/1/1/1", rechecks, verifies, f.stops(), f.runs())
+	}
+}
+
+func TestRunningBoxWithLiveSessionsFailingRecheckIsKept(t *testing.T) {
+	m, f := newTestManagerWithFake(t)
+	bound := BoxKey{Binding: "abc123abc123"}
+	m.SetEgress(Egress{Network: "n",
+		Verify:  func(context.Context, string) error { t.Error("Verify must not run for a running box"); return nil },
+		Recheck: func(context.Context, string) error { return errors.New("custom DNS") }})
+	dir := t.TempDir()
+	name, _ := m.boxName(dir, bound)
+	f.running[name] = true
+	m.AdoptBox(name)
+	_, _, _, err := m.Wrap(context.Background(), dir, "s2", bound, []string{"sh"}, nil, nil)
+	if !errors.Is(err, ErrBoxUnavailable) || !strings.Contains(err.Error(), "still runs 1 session") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.stops() != 0 || m.isVerified(name) {
+		t.Fatalf("kept box: stops=%d verified=%v", f.stops(), m.isVerified(name))
+	}
+}
+
+func TestNewBoxIsVerifiedNotRechecked(t *testing.T) {
+	m, _ := newTestManagerWithFake(t)
+	var verifies, rechecks int
+	bound := BoxKey{Binding: "abc123abc123"}
+	m.SetEgress(Egress{Network: "n",
+		Verify:  func(context.Context, string) error { verifies++; return nil },
+		Recheck: func(context.Context, string) error { rechecks++; return nil }})
+	if _, _, _, err := m.Wrap(context.Background(), t.TempDir(), "s1", bound, []string{"sh"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if verifies != 1 || rechecks != 0 {
+		t.Fatalf("a new box: verifies=%d rechecks=%d, want 1 and 0", verifies, rechecks)
+	}
+}
+
+func TestRunningBoxWithoutRecheckFallsBackToVerify(t *testing.T) {
+	m, f := newTestManagerWithFake(t)
+	var verifies int
+	bound := BoxKey{Binding: "abc123abc123"}
+	m.SetEgress(Egress{Network: "n", Verify: func(context.Context, string) error { verifies++; return nil }})
+	dir := t.TempDir()
+	name, _ := m.boxName(dir, bound)
+	f.running[name] = true
+	m.AdoptBox(name)
+	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", bound, []string{"sh"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if verifies != 1 {
+		t.Fatalf("without a Recheck the running box is verified: verifies=%d", verifies)
+	}
+}
+
+// The unfenced path (Options, EgressAll off) has the same rule.
+func TestRunningUnfencedBoxIsRecheckedNotVerified(t *testing.T) {
+	f := newFake()
+	var verifies, rechecks int
+	m, err := New(Options{DockerBin: "/d", Image: "i", Instance: "T", StateRoot: t.TempDir(), Client: f,
+		Verify:  func(context.Context, string) error { verifies++; return nil },
+		Recheck: func(context.Context, string) error { rechecks++; return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	name, _ := m.boxName(dir, BoxKey{})
+	f.running[name] = true
+	m.AdoptBox(name)
+	if _, _, _, err := m.Wrap(context.Background(), dir, "s1", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if rechecks != 1 || verifies != 0 {
+		t.Fatalf("running unfenced box: rechecks=%d verifies=%d, want 1 and 0", rechecks, verifies)
+	}
+	dir2 := t.TempDir()
+	if _, _, _, err := m.Wrap(context.Background(), dir2, "s2", BoxKey{}, []string{"claude"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if rechecks != 1 || verifies != 1 {
+		t.Fatalf("new unfenced box: rechecks=%d verifies=%d, want 1 and 1", rechecks, verifies)
+	}
+}
