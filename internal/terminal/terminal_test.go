@@ -339,8 +339,25 @@ func (quietCatBuilder) Build(launcher.SpawnSpec) ([]string, []string, error) {
 // #418: a 100 KiB paste sent the page's way (pieces under the limit) reaches the
 // session whole and in order, and the socket stays open. Lines stay under 4096
 // bytes, the tty's canonical line buffer.
+//
+// The output is read with readLines, so the check holds on a loaded machine (it
+// failed about 1 run in 50 with load 14 on 6 cores, and once on a macOS runner):
+//   - Linux's n_tty hands the PTY a line's text and the \r\n it makes of the \n
+//     in two writes, so a frame can end just before the \r\n: a reader that
+//     stopped at the last line's text came back one byte short, and a "ready"
+//     read without its \r\n put that \r\n ahead of the paste.
+//   - macOS's output queue (1024 bytes) is smaller than its high-water mark
+//     (1248 at the PTY's default 9600 baud), so a full queue is how its writer
+//     waits. A \n that meets one free slot gets its \r in but not itself, and
+//     ttwrite retries the \n, writing the \r again (XNU bsd/kern/tty.c,
+//     ttyoutput and ttwrite's overfull): one byte extra, \r\r\n.
+//   - A reader slowed by load gets the output it missed in one frame, past this
+//     client's default 32 KiB read limit (a browser has none), and once it falls
+//     a whole ring behind, a reset and a resync instead of the bytes.
 func TestAttachHandler_ChunkedPasteReachesTheSession(t *testing.T) {
-	m := session.NewManager(quietCatBuilder{}, nil, 1<<16, time.Minute)
+	// the ring holds the whole echo, so a slow reader is never resynced: what
+	// this test checks is the input
+	m := session.NewManager(quietCatBuilder{}, nil, 1<<20, time.Minute)
 	sess, err := m.Spawn(launcher.SpawnSpec{Agent: "sh"})
 	if err != nil {
 		t.Fatal(err)
@@ -355,7 +372,8 @@ func TestAttachHandler_ChunkedPasteReachesTheSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.CloseNow()
-	if _, err := readUntil(ctx, ws, "ready"); err != nil {
+	ws.SetReadLimit(-1)
+	if _, err := readLines(ctx, ws, "ready\n"); err != nil {
 		t.Fatal(err)
 	}
 	var paste strings.Builder
@@ -369,10 +387,9 @@ func TestAttachHandler_ChunkedPasteReachesTheSession(t *testing.T) {
 	}
 	got := make(chan result, 1)
 	go func() { // read while writing: cat's output must drain or the PTY stalls
-		// the whole last line (its number is unique), without its newline: the
-		// tty sends that back as \r\n
-		last := want[strings.LastIndex(want[:len(want)-1], "\n")+1 : len(want)-1]
-		s, err := readUntil(ctx, ws, last)
+		// the whole last line with its newline (its number is unique)
+		last := want[strings.LastIndex(want[:len(want)-1], "\n")+1:]
+		s, err := readLines(ctx, ws, last)
 		got <- result{s, err}
 	}()
 	chunk := pageInputChunk(t) // the pieces the page sends
@@ -387,8 +404,34 @@ func TestAttachHandler_ChunkedPasteReachesTheSession(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("the paste's last line never came back (socket: %v)", r.err)
 	}
-	out := strings.ReplaceAll(r.out, "\r\n", "\n")
-	if !strings.Contains(out, want) {
-		t.Fatalf("the session did not get the paste whole and in order: got %d bytes, want %d", len(out), len(want))
+	if r.out != want {
+		i := 0
+		for i < len(r.out) && i < len(want) && r.out[i] == want[i] {
+			i++
+		}
+		t.Fatalf("the session did not get the paste whole and in order: got %d bytes, want %d; first difference at %d: got %q, want %q",
+			len(r.out), len(want), i, r.out[i:min(i+40, len(r.out))], want[i:min(i+40, len(want))])
+	}
+}
+
+// readLines reads binary output from c, with every \r dropped, until it contains
+// want, and returns what it read. The tty sends each \n a program writes as \r\n
+// (or \r\r\n, see TestAttachHandler_ChunkedPasteReachesTheSession), so a want
+// ending in \n waits for the whole line end.
+func readLines(ctx context.Context, c *websocket.Conn, want string) (string, error) {
+	var b strings.Builder
+	for {
+		typ, data, err := c.Read(ctx)
+		if err != nil {
+			return b.String(), err
+		}
+		if typ != websocket.MessageBinary {
+			continue
+		}
+		from := max(0, b.Len()-len(want)) // want can span frames; search the new tail only
+		b.WriteString(strings.ReplaceAll(string(data), "\r", ""))
+		if strings.Contains(b.String()[from:], want) {
+			return b.String(), nil
+		}
 	}
 }
