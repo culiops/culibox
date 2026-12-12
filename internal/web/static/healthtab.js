@@ -82,7 +82,7 @@ function hlRow(r) {
   if (r.vtail) v.appendChild(hlEl("span", "hl-sub", r.vtail));
   if (typeof r.pct === "number") v.appendChild(hlMeter("meter", r.pct, r.meter));
   if (r.link) {
-    // A button that goes elsewhere in Settings: r.link = {text, run}, after the value on its own line (the phone hides it, phone.css).
+    // A button that goes elsewhere in Settings: r.link = {text, run}, inline after the value (the phone hides it, phone.css).
     const b = hlEl("button", "link hl-lib-link", r.link.text);
     b.setAttribute("type", "button");
     b.onclick = r.link.run;
@@ -193,6 +193,9 @@ function hlStorageCard(storage, nowMs) {
 function renderHealth(root, data, nowMs) {
   const snap = (data && data.snapshot) || {};
   const paths = (data && data.paths) || {};
+  // The count on the Library nav item follows the same answer as the Library row, so the tab and the chip never disagree.
+  const lib = data && data.library;
+  if (lib && typeof libuSetCount === "function") libuSetCount({ on: lib.on, offers: lib.offers });
   root.replaceChildren(hlCuliboxCard(snap, nowMs, data && data.library), hlHostCard(snap.host, nowMs), hlDisksCard(snap, paths, nowMs),
     hlStorageCard(snap.storage, nowMs));
 }

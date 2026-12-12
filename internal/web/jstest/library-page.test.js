@@ -1358,7 +1358,7 @@ test("after an update: 'Updated 2 days ago · ' and the link 'Go back to the pre
   assert.strictEqual(skillRow(p, "cost-report").children[0].children[2].textContent, "v2.1.0", "the Version cell has only the current version");
 });
 
-test("an update on the same day as the page draws no line for other rows: a plain row has no state line and one .ent-act", async () => {
+test("an offer row has two .ent-act lines; a plain skill row has no state line and one .ent-act", async () => {
   const p = updPage(UPD_VIEW);
   await p.lex("loadLibrary")();
   const tb = skillRow(p, "terraform-review");
@@ -1522,7 +1522,7 @@ test("a text-only Update fetches the view, opens the W29 confirmation before any
   assert.deepStrictEqual(p.calls[2][2], { to: COMMIT_NEW, review: false });
 });
 
-test("a refusal (409) of the view or of the update shows the server's words in #library-err and sends nothing more", async () => {
+test("a refusal (409) of the view or of the update reloads the list, then shows the server's words in #library-err, and sends nothing more", async () => {
   const words = "This update changed since you opened it. Open it again.";
   const refuse = (code) => Object.assign(new Error(words), { code, status: 409 });
   for (const code of ["update_changed", "no_update", "library_newer", "library_damaged"]) {
@@ -1532,9 +1532,9 @@ test("a refusal (409) of the view or of the update shows the server's words in #
     v.calls.length = 0;
     skillRow(v, "terraform-review").children[0].children[4].children[1].children[0].click();
     for (let i = 0; i < 10; i++) await tick();
-    assert.strictEqual(v.err.textContent, words, code);
+    assert.strictEqual(v.err.textContent, words, code + ": the words survive the reload");
     assert.strictEqual(v.box.asks.length, 0, code + ": no dialog");
-    assert.deepStrictEqual(v.calls.map((c) => c[1]), ["GET"], code);
+    assert.deepStrictEqual(v.calls.map((c) => [c[0], c[1]]), [[BASE + "terraform-review/update", "GET"], ["/api/library", "GET"]], code + ": the list was read again, nothing else");
     // On the update itself.
     const u = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: DOC_REVIEW, ["POST " + BASE + "terraform-review/update"]: refuse(code) });
     await u.lex("loadLibrary")();
@@ -1543,8 +1543,23 @@ test("a refusal (409) of the view or of the update shows the server's words in #
     answer(await asks(u, 1), "confirm");
     for (let i = 0; i < 10; i++) await tick();
     assert.strictEqual(u.err.textContent, words, code);
-    assert.deepStrictEqual(u.calls.map((c) => c[1]), ["GET", "POST"], code + ": nothing after the refusal");
+    assert.deepStrictEqual(u.calls.map((c) => c[1]), ["GET", "POST", "GET"], code + ": the list was read again after the refusal, no second POST");
   }
+});
+
+test("a refused update leaves the page showing what the server says now (the stale offer is gone after the reload)", async () => {
+  const words = "This update changed since you opened it. Open it again.";
+  let reloads = 0;
+  const gone = updView([skillEntry("terraform-review")], { on: true, offers: 0 });
+  const p = updPage(UPD_VIEW, { ["GET " + BASE + "terraform-review/update"]: Object.assign(new Error(words), { code: "no_update", status: 409 }) });
+  const real = p.box.api;
+  p.box.api = (pth, o) => (pth === "/api/library" && ++reloads > 1 ? (p.calls.push([pth, "GET"]), Promise.resolve(gone)) : real(pth, o));
+  await p.lex("loadLibrary")();
+  skillRow(p, "terraform-review").children[0].children[4].children[1].children[0].click();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.strictEqual(skillRow(p, "terraform-review").querySelector("span.chip"), null, "no chip: the row was drawn again");
+  assert.strictEqual(skillRow(p, "terraform-review").children[0].children[4].children.length, 1, "no Update button");
+  assert.strictEqual(p.err.textContent, words);
 });
 
 test("clicking Update… twice while the view loads asks once", async () => {
@@ -1588,7 +1603,22 @@ test("Go back asks W30 (default focus), then posts the previous commit and reloa
   assert.deepStrictEqual(p.calls[0][2], { to: COMMIT_OLD });
 });
 
-test("Go back with no project on: 'No project uses it.'; a refusal (no_previous) shows the server's words and posts nothing more", async () => {
+test("clicking Go back twice asks once", async () => {
+  const p = updPage(UPD_VIEW);
+  await p.lex("loadLibrary")();
+  p.calls.length = 0;
+  const link = stateLines(skillRow(p, "cost-report"))[0].querySelector("button.link");
+  link.click();
+  link.click();
+  await asks(p, 1);
+  await tick();
+  assert.strictEqual(p.box.asks.length, 1, "one dialog");
+  answer(last(p), "confirm");
+  for (let i = 0; i < 20 && p.calls.length < 2; i++) await tick();
+  assert.strictEqual(p.calls.filter((c) => c[0].endsWith("/back")).length, 1, "one POST");
+});
+
+test("Go back with no project on: 'No project uses it.'; a refusal (no_previous) reloads, shows the server's words and posts nothing more", async () => {
   const words = "The previous version is no longer kept.";
   const e = Object.assign({}, UPD.back, { on_in: [] });
   const p = updPage(updView([e], { on: true, offers: 0 }), { ["POST " + BASE + "cost-report/back"]: Object.assign(new Error(words), { code: "no_previous", status: 409 }) });
@@ -1600,7 +1630,7 @@ test("Go back with no project on: 'No project uses it.'; a refusal (no_previous)
   answer(ask, "confirm");
   for (let i = 0; i < 10; i++) await tick();
   assert.strictEqual(p.err.textContent, words);
-  assert.deepStrictEqual(p.calls.map((c) => c[1]), ["POST"]);
+  assert.deepStrictEqual(p.calls.map((c) => c[1]), ["POST", "GET"], "the list is read again, then the words are shown");
 });
 
 test("step 2 of adding a skill: the Updates row follows Kind with the W36 words for each way the address follows", async () => {

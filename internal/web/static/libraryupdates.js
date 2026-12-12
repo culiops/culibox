@@ -355,10 +355,18 @@ async function libuAskText(entry, doc) {
   return r.outcome === "confirm";
 }
 
+// libuRefused: a refusal of the view, the update or the go back: the row may be stale (the offer is gone or changed), so the list is read
+// again first; loadLibrary clears the message, so the server's words are set after it.
+async function libuRefused(e) {
+  await loadLibrary();
+  setLibraryErr(e.message);
+}
+
 // libuUpdate: the row's Update / Update…: read what the update is (GET, cookie and same origin only; the pending line on the button),
 // ask (What is new when the row said Update…, the text-only confirmation when it said Update), then POST {to, review} with the
 // version and the review the page showed. Cancel sends nothing. A refusal (409 update_changed, no_update, library_newer,
-// library_damaged, or any other) says the server's words under the page and sends nothing more; success reads the list again.
+// library_damaged, or any other) reads the list again and says the server's words under the page; it sends nothing more.
+// Success reads the list again.
 async function libuUpdate(entry, btn) {
   if (libuRunning || !entry || typeof entry.name !== "string") return;
   libuRunning = true;
@@ -369,7 +377,7 @@ async function libuUpdate(entry, btn) {
     try {
       doc = await withPending(btn, LIB_LOADING, () => api(libuEntryUrl(entry.name) + "/update"));
     } catch (e) {
-      setLibraryErr(e.message);
+      await libuRefused(e);
       return;
     }
     const to = libuStr(libuObj(libuObj(doc).to).commit) || libuStr(libuObj(libuObj(entry.update).to).commit);
@@ -381,7 +389,7 @@ async function libuUpdate(entry, btn) {
     try {
       await api(libuEntryUrl(entry.name) + "/update", libpPost({ to, review }));
     } catch (e) {
-      setLibraryErr(e.message);
+      await libuRefused(e);
       return;
     }
     await loadLibrary();
@@ -406,7 +414,7 @@ async function libuBack(entry) {
     try {
       await api(libuEntryUrl(entry.name) + "/back", libpPost({ to }));
     } catch (e) {
-      setLibraryErr(e.message);
+      await libuRefused(e);
       return;
     }
     await loadLibrary();

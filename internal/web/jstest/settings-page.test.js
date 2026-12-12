@@ -148,7 +148,7 @@ test("the meta reads set bundleImports and boxUnavailableReason beside boxRuntim
 // Library tab, design 2026-12-10 §5: the Library tab button now sits between #pf-navlist and Credentials.
 test("#pf-navlist follows the Projects tab", () => {
   const tabs = /<div class="tabs" id="settings-tabs"[\s\S]*?<button type="button" class="t" data-tab="creds"/.exec(HTML)[0];
-  assert.match(tabs, /data-tab="manage"[^>]*>(?:<svg[^>]*><\/svg>)?Projects<\/button>\s*<div id="pf-navlist" role="group" aria-label="Projects and templates"><\/div>\s*<button type="button" class="t" data-tab="library"[^>]*>(?:<svg[^>]*><\/svg>)?Library(?:<span class="chip tnum lib-tab-count"[^>]*><\/span>)?<\/button>\s*<button type="button" class="t" data-tab="creds"/);
+  assert.match(tabs, /data-tab="manage"[^>]*>(?:<svg[^>]*><\/svg>)?Projects<\/button>\s*<div id="pf-navlist" role="group" aria-label="Projects and templates"><\/div>\s*<button type="button" class="t" data-tab="library"[^>]*>(?:<svg[^>]*><\/svg>)?Library<span class="chip tnum lib-tab-count"[^>]*><\/span><\/button>\s*<button type="button" class="t" data-tab="creds"/);
 });
 
 test("#pfv is inside #manage", () => {

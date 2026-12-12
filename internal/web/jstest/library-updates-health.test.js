@@ -115,6 +115,26 @@ test("openSettings asks for the count when libuRefreshCount exists, and not for 
   vm.runInContext('openSettings("health")', bare);
 });
 
+test("openSettings does not ask for the count when the Library nav button is not displayed (the phone); the desktop still asks", () => {
+  const calls = [];
+  const mk = (display) => {
+    const btn = {};
+    const ctx = vm.createContext({
+      settingsLeave: () => true, credFocusGroup() {}, selectSettingsTab() {}, openDialog() {}, pfvShow() {}, pfContextVMSync() {},
+      paintSettingsHead() {}, initNotifyToggle() {}, libuRefreshCount: () => calls.push("count"),
+      document: { querySelector: (sel) => (sel === '#settings-tabs .t[data-tab="library"]' ? btn : null) },
+      getComputedStyle: (e) => (e === btn ? { display } : {}),
+    });
+    new vm.Script(fnSrc(read("shell.js"), "openSettings"), { filename: "shell.js#openSettings" }).runInContext(ctx);
+    return ctx;
+  };
+  vm.runInContext('openSettings("health")', mk("none"));
+  assert.deepStrictEqual(calls, [], "phone: the Library button is display:none, no GET");
+  vm.runInContext('openSettings("health")', mk("flex"));
+  vm.runInContext("openSettings()", mk("block"));
+  assert.deepStrictEqual(calls, ["count", "count"], "desktop: asked on every open");
+});
+
 test("loadLibrary sets the count from the view it painted, so it goes away after an update", async () => {
   const seen = [];
   const ctx = vm.createContext({
@@ -140,8 +160,11 @@ function healthPage(withLib = true) {
   const doc = { activeElement: null, hidden: false };
   doc.createElement = (t) => new Node(t, doc);
   doc.createTextNode = (t) => new Text(t);
-  doc.getElementById = () => null;
-  const box = { document: doc, console, Date, Math, JSON, Promise, selected: [] };
+  const chip = doc.createElement("span");
+  chip.className = "chip tnum lib-tab-count";
+  chip.hidden = true;
+  doc.getElementById = (id) => (id === "lib-tab-count" ? chip : null);
+  const box = { document: doc, console, Date, Math, JSON, Promise, Number, Array, Object, String, selected: [] };
   box.selectSettingsTab = (n) => box.selected.push(n);
   box.globalThis = box;
   const ctx = vm.createContext(box);
@@ -149,7 +172,7 @@ function healthPage(withLib = true) {
   if (withLib) files.splice(1, 0, "libraryupdates.js");
   for (const f of files) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   const root = doc.createElement("div");
-  return { box, root };
+  return { box, root, chip };
 }
 const snap = () => ({
   snapshot: {
@@ -215,6 +238,30 @@ test("renderHealth: the Library row has an Open Library button.link that selects
   assert.strictEqual(v.textContent, "2 updates available Open Library");
   link.click();
   assert.deepStrictEqual(box.selected, ["library"]);
+});
+
+test("renderHealth: the nav count chip follows the Health answer, so the tab and the chip never disagree", () => {
+  const { box, root, chip } = healthPage();
+  const d = snap(); d.library = { on: true, offers: 2, look: 0, entries: 7 };
+  box.renderHealth(root, d, NOW);
+  assert.strictEqual(chip.hidden, false);
+  assert.strictEqual(chip.textContent, "2");
+  assert.strictEqual(chip.getAttribute("aria-label"), "2 updates available");
+  d.library = { on: true, offers: 0, look: 0, entries: 7 };
+  box.renderHealth(root, d, NOW);
+  assert.strictEqual(chip.hidden, true, "no offer: the chip goes away");
+  d.library = { on: true, offers: 1, look: 0, entries: 7 };
+  box.renderHealth(root, d, NOW);
+  assert.strictEqual(chip.textContent, "1");
+  // No `library` in the answer (no Library): the chip is left as it is.
+  delete d.library;
+  box.renderHealth(root, d, NOW);
+  assert.strictEqual(chip.textContent, "1");
+  // A page without libraryupdates.js: no ReferenceError.
+  const bare = healthPage(false);
+  const d2 = snap(); d2.library = { on: true, offers: 2, look: 0, entries: 7 };
+  bare.box.renderHealth(bare.root, d2, NOW);
+  assert.strictEqual(bare.chip.hidden, true);
 });
 
 test("renderHealth: a page without libraryupdates.js draws no Library row and does not throw", () => {
