@@ -672,7 +672,7 @@ func gzipJSON(t *testing.T, n int, fill string) []byte {
 }
 
 func TestExchangeReplyCaps(t *testing.T) {
-	replyTooLarge := errText("7", "the reply from example.com is too large (limit 16 MB).")
+	replyTooLarge := errText("7", "The reply from example.com is too large (limit 16 MB).")
 	msgTooLarge := errText("7", "A message in the reply from example.com is too large (limit 4 MB).")
 	// slack is what the transport and TLS may read ahead of the reader.
 	const slack = 1 << 20
@@ -982,7 +982,7 @@ func TestExchangeReflectedToken(t *testing.T) {
 			}))
 			res, lines := collect(t, e.up, &State{}, toolsCall)
 			wantOutcome(t, res, OutcomeReflected, 200)
-			wantLines(t, lines, errText("7", "the reply from example.com contained the token, so CuliBox held it back."))
+			wantLines(t, lines, errText("7", "The reply from example.com contained the token, so CuliBox held it back."))
 		})
 	}
 	t.Run("in an event, after a clean one", func(t *testing.T) {
@@ -995,7 +995,7 @@ func TestExchangeReflectedToken(t *testing.T) {
 		res, lines := collect(t, e.up, &State{}, toolsCall)
 		wantOutcome(t, res, OutcomeReflected, 200)
 		wantLines(t, lines, `{"jsonrpc":"2.0","method":"n"}`,
-			errText("7", "the reply from example.com contained the token, so CuliBox held it back."))
+			errText("7", "The reply from example.com contained the token, so CuliBox held it back."))
 	})
 }
 

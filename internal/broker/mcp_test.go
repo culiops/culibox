@@ -1102,7 +1102,7 @@ func TestMCPNoTokenInLogsOrErrors(t *testing.T) {
 	if strings.Contains(all, staticSecret) {
 		t.Fatalf("the token leaked:\n%s", all)
 	}
-	if replies[0] != rpcErr("1", "the reply from example.com contained the token, so CuliBox held it back.") {
+	if replies[0] != rpcErr("1", "The reply from example.com contained the token, so CuliBox held it back.") {
 		t.Fatalf("the echoed token reply: %q", replies[0])
 	}
 }

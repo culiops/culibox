@@ -163,8 +163,8 @@ func TestMCPPipeRefusedStatus(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{403, `{"error":"this session did not load that library entry"}`, "culibox-mcp: this session did not load that library entry\n"},
-		{429, `{"error":"this session has too many open MCP connections"}`, "culibox-mcp: this session has too many open MCP connections\n"},
+		{403, `{"error":"This session did not load that library entry."}`, "culibox-mcp: This session did not load that library entry.\n"},
+		{429, `{"error":"This session has too many open MCP connections."}`, "culibox-mcp: This session has too many open MCP connections.\n"},
 		{403, "plain text refusal\n", "culibox-mcp: plain text refusal\n"},
 		{500, "", "culibox-mcp: broker returned HTTP 500\n"},
 	} {
