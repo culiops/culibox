@@ -255,7 +255,7 @@ const LIB_ADD_HELP = "A git repository that holds skills, or the address of an M
 const LIB_ADD_CHECK = "Check";
 const LIB_ADD_CONFIRM = "Add to library";
 const LIB_STEP2_TITLE = (name) => "Add " + name + " to the library?";
-const LIB_NOTE_SKILL = "CuliBox keeps this exact version and never updates it by itself. It starts turned off in every project.";
+const LIB_NOTE_SKILL = "CuliBox keeps this exact version until you choose an update. It starts turned off in every project.";
 const LIB_NAME_LABEL = "Name";
 const LIB_LOADING = "Loading…";
 const LIB_FILE_FAIL = "Could not read this file.";

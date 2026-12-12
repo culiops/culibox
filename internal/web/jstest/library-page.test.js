@@ -602,7 +602,7 @@ test("step 2 for one skill is D2b: title, where line, the rows without Websites 
   assert.strictEqual(o.confirmLabel, "Add to library");
   assert.strictEqual(o.cancelLabel, "Cancel");
   assert.strictEqual(o.input, undefined, "a skill has no name field");
-  assert.deepStrictEqual(plain(o.notes), [["CuliBox keeps this exact version and never updates it by itself. It starts turned off in every project."]]);
+  assert.deepStrictEqual(plain(o.notes), [["CuliBox keeps this exact version until you choose an update. It starts turned off in every project."]]);
   const [where, kvs] = o.extra;
   assert.strictEqual(where.tag, "p");
   assert.strictEqual(where.className, "lib-where");
