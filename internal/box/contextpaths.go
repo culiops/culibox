@@ -254,6 +254,12 @@ func (m *Manager) inBoxShown(ctx context.Context, name string, checked []Mount) 
 // A table that cannot be read, parsed or confirmed as the box's is a check that
 // could not run, named on the first checked mount (mountChanged with the cause).
 func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) (func(int, Mount) (FileID, error), error) {
+	// Only the host path is looked up, which is enough because every checked
+	// mount is bound at its own path (Box == Host: the workspace, an in-place
+	// guard, a context path, Desk's mounts, and bornOnly's from their records).
+	// What revalidates a bind is a lookup of its source where the daemon runs:
+	// the bind's root is the entry the source resolved to, and a lookup of the
+	// source is what finds that entry stale and drops the binds made on it.
 	look := make([]string, len(checked))
 	for i, mt := range checked {
 		look[i] = mt.Host
