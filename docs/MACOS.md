@@ -677,15 +677,20 @@ moved into place before it reads is taken as the path you listed.
 
 ### Workspace identity
 
-When a box starts, CuliBox checks inside it that the workspace mount shows the
-folder that passed the checks, and, for a box it creates, that each in-place
-guard shows the file or directory it was derived from (see
+When a box starts, CuliBox checks that the workspace mount shows the folder
+that passed the checks, and, for a box it creates, that each in-place guard
+shows the file or directory it was derived from (see
 [Security model](SECURITY.md#known-limits)). As with context paths, the
 identity is read inside the VM, because an inode number on the Mac is not the
 one the box sees. The workspace is read by the context-path script, in the same
 single `colima ssh` per spawn, so every boxed spawn makes one, with or
-without context paths. The comparison inside the box is one `docker exec`, so a
-plain boxed spawn, without context paths, makes that too.
+without context paths. For a box CuliBox has just created, the comparison
+runs inside the box, before the agent starts, as one `docker exec`. A box
+that is already running (reused) runs nothing inside it: a second
+`colima ssh` looks each checked path up in the VM, so the VM notices a path
+replaced on the Mac, then prints the VM's mount table and the box's, and
+CuliBox compares the box's mounts from them. The time of that second read is
+not measured yet.
 
 - The host's own reading of the workspace folder, the one the folder opened to
   derive the guards is compared with, follows no link in any part of the path
