@@ -2,6 +2,7 @@ package boxvm
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"slices"
 	"strings"
@@ -21,14 +22,15 @@ func mountTablesOut(host, box string) string {
 	return "colima: some chatter\n" + mountTablesHostMark + "\n" + host + mountTablesBoxMark + "\n" + box + mountTablesEndMark + "\n"
 }
 
-// #442: one `colima ssh` with a fixed script; the pid is the only thing
-// formatted into it, by Go, as a decimal. The tables come back byte for byte,
-// split at the marker lines, whatever colima prints around them.
+// #442: one `colima ssh` with a fixed script; the pid is formatted into it, by
+// Go, as a decimal, and the paths to look up first as base64 words, as PathIDs
+// passes its paths, so no byte of a path reaches the shell. The tables come back
+// byte for byte, split at the marker lines, whatever colima prints around them.
 func TestMountTablesRunsOneFixedScriptOverColimaSSH(t *testing.T) {
 	r := &sshRunner{out: mountTablesOut(vmHostTable, vmBoxTable)}
 	v := vmWith(t, r)
 	r.argv, r.envs = nil, nil
-	host, box, err := v.MountTables(context.Background(), 4242)
+	host, box, err := v.MountTables(context.Background(), 4242, awkwardPaths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,12 +47,63 @@ func TestMountTablesRunsOneFixedScriptOverColimaSSH(t *testing.T) {
 	if !slices.Equal(r.envs[0], v.env()) {
 		t.Fatalf("ssh env = %v, want the pinned env", r.envs[0])
 	}
-	want := strings.NewReplacer("@PID@", "4242", "@CAP@", "4194305").Replace(mountTablesScript)
+	words := make([]string, len(awkwardPaths))
+	for i, p := range awkwardPaths {
+		words[i] = base64.StdEncoding.EncodeToString([]byte(p))
+	}
+	want := strings.NewReplacer("@PID@", "4242", "@CAP@", "4194305", "@LIST@", strings.Join(words, " ")).Replace(mountTablesScript)
 	if a[6] != want {
 		t.Fatalf("script:\n%s\nwant:\n%s", a[6], want)
 	}
-	if strings.Contains(mountTablesScript, "$") || strings.Count(a[6], "4242") != 1 {
-		t.Fatalf("the script must be fixed text with only the pid formatted in:\n%s", a[6])
+	for _, p := range awkwardPaths {
+		if strings.Contains(a[6], p) {
+			t.Fatalf("script carries path %q in the clear:\n%s", p, a[6])
+		}
+	}
+	for i, w := range listWords(t, a[6]) {
+		if got, err := base64.StdEncoding.DecodeString(w); !base64Word.MatchString(w) || err != nil || string(got) != awkwardPaths[i] {
+			t.Fatalf("word %d %q decodes to %q (%v), want %q", i, w, got, err, awkwardPaths[i])
+		}
+	}
+	// The tables part is fixed text with only the pid and the cap formatted in.
+	_, tables, ok := strings.Cut(a[6], "echo '"+mountTablesHostMark+"'")
+	if !ok || strings.Contains(tables, "$") || strings.Count(tables, "4242") != 1 {
+		t.Fatalf("the tables part must be fixed text with only the pid formatted in:\n%s", a[6])
+	}
+}
+
+// #442: every path is looked up before the first marker, so before either table
+// is read: on virtiofs the VM notices a guard replaced on the Mac only when its
+// path is looked up (FUSE revalidation, which detaches the binds on a stale
+// entry). The lookups print nothing, so no path can break the framing.
+func TestMountTablesLooksThePathsUpBeforeTheTables(t *testing.T) {
+	loop, tables, ok := strings.Cut(mountTablesScript, "echo '"+mountTablesHostMark+"'")
+	if !ok || !strings.HasPrefix(loop, "for e in @LIST@; do\n") || !strings.HasSuffix(loop, "done >/dev/null 2>&1\n") {
+		t.Fatalf("the script must open with the lookup loop, all its output dropped, before the first marker:\n%s", mountTablesScript)
+	}
+	if !strings.Contains(loop, "stat -- ") || strings.Contains(tables, "@LIST@") || strings.Contains(loop, "/proc/") {
+		t.Fatalf("the loop looks the paths up and nothing else; the tables come after it:\n%s", mountTablesScript)
+	}
+}
+
+// A path the VM could not look up as listed carries nothing to look up: one that
+// is not absolute, or one with a NUL byte, which dash would drop and so look up
+// another path. It is left out, not refused: the lookups only wake the VM up to
+// a change, the tables are what is checked.
+func TestMountTablesLeavesOutPathsThatNameNothing(t *testing.T) {
+	r := &sshRunner{out: mountTablesOut(vmHostTable, vmBoxTable)}
+	v := vmWith(t, r)
+	r.argv = nil
+	if _, _, err := v.MountTables(context.Background(), 7, []string{"/a", "rel/b", "/c\x00d", "", "/e"}); err != nil {
+		t.Fatal(err)
+	}
+	words := listWords(t, r.argv[0][6])
+	if want := []string{base64.StdEncoding.EncodeToString([]byte("/a")), base64.StdEncoding.EncodeToString([]byte("/e"))}; !slices.Equal(words, want) {
+		t.Fatalf("words = %q, want %q", words, want)
+	}
+	r.argv = nil
+	if _, _, err := v.MountTables(context.Background(), 7, nil); err != nil || !strings.HasPrefix(r.argv[0][6], "for e in ; do\n") {
+		t.Fatalf("no paths: err=%v script:\n%s", err, r.argv[0][6])
 	}
 }
 
@@ -58,7 +111,7 @@ func TestMountTablesRunsOneFixedScriptOverColimaSSH(t *testing.T) {
 // without it, as PathIDs reads its lines.
 func TestMountTablesDropsACarriageReturnAtTheLineEnd(t *testing.T) {
 	out := strings.ReplaceAll(mountTablesOut(vmHostTable, vmBoxTable), "\n", "\r\n")
-	host, box, err := vmWith(t, &sshRunner{out: out}).MountTables(context.Background(), 7)
+	host, box, err := vmWith(t, &sshRunner{out: out}).MountTables(context.Background(), 7, nil)
 	if err != nil || string(host) != vmHostTable || string(box) != vmBoxTable {
 		t.Fatalf("tables %q %q, %v", host, box, err)
 	}
@@ -70,7 +123,7 @@ func TestMountTablesRefusesABadPid(t *testing.T) {
 		r := &sshRunner{out: mountTablesOut(vmHostTable, vmBoxTable)}
 		v := vmWith(t, r)
 		r.argv = nil
-		if _, _, err := v.MountTables(context.Background(), pid); err == nil || len(r.argv) != 0 {
+		if _, _, err := v.MountTables(context.Background(), pid, []string{"/a"}); err == nil || len(r.argv) != 0 {
 			t.Fatalf("pid %d: err=%v calls=%q, want a refusal and no VM exec", pid, err, r.argv)
 		}
 	}
@@ -95,7 +148,7 @@ func TestMountTablesFailsClosed(t *testing.T) {
 		"box section over the cap":  {out: mountTablesOut(vmHostTable, strings.Repeat("x", mountTableCap+1)+"\n")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			host, box, err := vmWith(t, &sshRunner{out: c.out, err: c.err}).MountTables(context.Background(), 4242)
+			host, box, err := vmWith(t, &sshRunner{out: c.out, err: c.err}).MountTables(context.Background(), 4242, []string{"/a"})
 			if err == nil || host != nil || box != nil {
 				t.Fatalf("must fail closed: host=%q box=%q err=%v", host, box, err)
 			}

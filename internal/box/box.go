@@ -364,11 +364,15 @@ type Options struct {
 	// tables (proc(5) mountinfo, as raw bytes): that system's own
 	// (/proc/self/mountinfo), then the one of process pid there, a box's first
 	// process (/proc/<pid>/mountinfo). The mount check of a reused box compares
-	// them instead of asking inside the box (#442). Set with VMIDs (on macOS
+	// them instead of asking inside the box (#442). Before it reads them it looks
+	// up each path of look there (the host paths of the checked mounts), its
+	// answers dropped: on virtiofs (and a network filesystem) the kernel drops
+	// the bind of a path replaced on the other side only once something looks
+	// that path up, which the in-box stat did. Set with VMIDs (on macOS
 	// both are read in the VM, where dockerd and its pids are). nil = read them
 	// on this host's /proc (Linux); off Linux that read fails, and so does the
 	// check: never a pass.
-	MountTables func(ctx context.Context, pid int) (host, box []byte, err error)
+	MountTables func(ctx context.Context, pid int, look []string) (host, box []byte, err error)
 	// Shares reads the live list of host folders the docker daemon can see; a
 	// workspace outside the applied ones (or read-only) is refused. nil = no VM,
 	// every path is visible.

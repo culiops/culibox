@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -677,8 +678,9 @@ func TestDarwinLayerReadsContextIdentitiesInTheVM(t *testing.T) {
 
 // #442: on macOS a reused box's mount tables are read in the VM, where dockerd
 // and the box's first process are, by one `colima ssh` that never starts the
-// VM, bounded like the identity read. Linux reads its own /proc and carries no
-// hook (TestLinuxLayerHasNoVMAndNoDockerArgs).
+// VM, bounded like the identity read. The same ssh first looks up the paths it
+// is given, which travel base64-encoded in the script. Linux reads its own /proc
+// and carries no hook (TestLinuxLayerHasNoVMAndNoDockerArgs).
 func TestDarwinLayerReadsReusedBoxMountTablesInTheVM(t *testing.T) {
 	l, fc, _ := darwinLayer(t, false)
 	o := l.options(config.Config{DockerBin: "/bin/sh", ColimaBin: "/bin/sh"})
@@ -690,7 +692,8 @@ func TestDarwinLayerReadsReusedBoxMountTablesInTheVM(t *testing.T) {
 	fc.rules = "culibox-mounttable host\n" + host + "culibox-mounttable box\n" + boxT + "culibox-mounttable end\n"
 	fc.calls = nil
 	fc.mu.Unlock()
-	h, b, err := o.MountTables(context.Background(), 4242)
+	const guard = "/Users/u/my proj/CLAUDE.md"
+	h, b, err := o.MountTables(context.Background(), 4242, []string{guard})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,6 +706,9 @@ func TestDarwinLayerReadsReusedBoxMountTablesInTheVM(t *testing.T) {
 	if len(calls) != 1 || !strings.HasPrefix(calls[0], "ssh --profile agent-box -- sh -c ") || !strings.Contains(calls[0], "/proc/4242/mountinfo") {
 		t.Fatalf("colima calls = %q, want exactly one ssh for pid 4242 and no start", calls)
 	}
+	if word := base64.StdEncoding.EncodeToString([]byte(guard)); !strings.Contains(calls[0], "for e in "+word+"; do") || strings.Contains(calls[0], guard) {
+		t.Fatalf("colima call = %q, want the path to look up as base64 %s and never in the clear", calls[0], word)
+	}
 	// A wedged `colima ssh` is cut at vmIDsTimeout, and the read fails.
 	old := vmIDsTimeout
 	vmIDsTimeout = 50 * time.Millisecond
@@ -711,7 +717,7 @@ func TestDarwinLayerReadsReusedBoxMountTablesInTheVM(t *testing.T) {
 	fc.hangSSH = "iptables" // the fake's name for any ssh it does not know
 	fc.mu.Unlock()
 	start := time.Now()
-	if _, _, err := o.MountTables(context.Background(), 4242); err == nil || time.Since(start) > 5*time.Second {
+	if _, _, err := o.MountTables(context.Background(), 4242, []string{guard}); err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("a wedged read: err=%v after %v, want an error at the timeout", err, time.Since(start))
 	}
 }

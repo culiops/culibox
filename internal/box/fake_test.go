@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,6 +111,18 @@ type fakeClient struct {
 	tablesErr  error
 	tablesHook func(host, box string) (string, string)
 	tableReads int
+	// looks is, per mount table read, the paths it was given to look up first.
+	looks [][]string
+	// lazyDetach models a filesystem whose kernel learns that a host path was
+	// replaced only when something looks that path up again: virtiofs in the
+	// box VM, or a network filesystem (FUSE and NFS revalidate a cached entry on
+	// lookup, and drop the binds made on one that went stale). A bind nested in
+	// the workspace whose host path was replaced then keeps its entry, root as
+	// made, until a mount table read is given its source to look up first, which
+	// detaches it for good (detached, per box and destination). The in-box stat
+	// is such a lookup itself, so inBoxStat is the same either way.
+	lazyDetach bool
+	detached   map[string]map[string]bool
 }
 
 // fakePids maps every pid a fake client handed out to the fake and box it
@@ -127,16 +140,16 @@ type fakeBoxRef struct {
 }
 
 // fakeProcMountTables is procMountTables in this package's tests (TestMain): the
-// fake client's model of the tables for a pid one handed out, the real /proc
-// for any other.
-func fakeProcMountTables(ctx context.Context, pid int) (host, box []byte, err error) {
+// fake client's model of the tables for a pid one handed out, after the
+// lookups of look, the real /proc for any other.
+func fakeProcMountTables(ctx context.Context, pid int, look []string) (host, box []byte, err error) {
 	fakePidsMu.Lock()
 	ref, ok := fakePids[pid]
 	fakePidsMu.Unlock()
 	if !ok {
-		return readProcMountTables(ctx, pid)
+		return readProcMountTables(ctx, pid, look)
 	}
-	return ref.f.mountTables(ref.name, pid)
+	return ref.f.mountTables(ref.name, pid, look)
 }
 
 // newPidLocked gives box name a new first process. Caller holds f.mu.
@@ -179,12 +192,15 @@ const fakeHostTable = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,err
 	"23 22 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw\n"
 
 // mountTables is what /proc answers, in the fake's model, for the host's mount
-// table and the one of box name's first process pid (see boxTableLocked). A pid
-// that is no longer the box's first process (it was made again, or stopped)
-// reads as gone, as /proc says of a process that ended.
-func (f *fakeClient) mountTables(name string, pid int) (host, box []byte, err error) {
+// table and the one of box name's first process pid (see boxTableLocked), once
+// each path of look was looked up (see lazyDetach). A pid that is no longer the
+// box's first process (it was made again, or stopped) reads as gone, as /proc
+// says of a process that ended.
+func (f *fakeClient) mountTables(name string, pid int, look []string) (host, box []byte, err error) {
 	f.mu.Lock()
 	f.tableReads++
+	f.looks = append(f.looks, slices.Clone(look))
+	f.lookUpLocked(name, look)
 	if f.tablesErr != nil {
 		f.mu.Unlock()
 		return nil, nil, f.tablesErr
@@ -200,6 +216,34 @@ func (f *fakeClient) mountTables(name string, pid int) (host, box []byte, err er
 		h, b = hook(h, b)
 	}
 	return []byte(h), []byte(b), nil
+}
+
+// lookUpLocked is the lookup of each of paths, in the lazyDetach model: a bind
+// of box name nested in its workspace whose source is one of them and was
+// replaced since docker ran is detached. Caller holds f.mu.
+func (f *fakeClient) lookUpLocked(name string, paths []string) {
+	if !f.lazyDetach {
+		return
+	}
+	for dst, src := range f.sources[name] {
+		id, ok := f.mountIDs[name][dst]
+		if !ok || !slices.Contains(paths, src) || !f.nestedLocked(name, dst) {
+			continue
+		}
+		if now, err := f.hostIDLocked(src); err != nil || !now.Same(id) {
+			if f.detached[name] == nil {
+				f.detached[name] = map[string]bool{}
+			}
+			f.detached[name][dst] = true
+		}
+	}
+}
+
+// nestedLocked reports whether dst is strictly inside box name's workspace.
+// Caller holds f.mu.
+func (f *fakeClient) nestedLocked(name, dst string) bool {
+	ws := f.labels[name][LabelWorkspace]
+	return ws != "" && strings.HasPrefix(dst, strings.TrimSuffix(ws, "/")+"/")
 }
 
 // boxTableLocked is box name's mount table: its root, /proc, the /etc/hostname
@@ -225,7 +269,8 @@ func (f *fakeClient) boxTableLocked(name string, pid int) string {
 // ok false when it has no entry there. It models the kernel as inBoxStat does
 // (#400): a bind strictly inside the workspace bind is detached once its host
 // path no longer has the identity Run recorded (replaced, moved aside or
-// deleted), so it has no entry. Any other bind holds what Run mounted: its root
+// deleted), so it has no entry; with lazyDetach, only once that path was
+// looked up since (detached), and until then its entry stands as made. Any other bind holds what Run mounted: its root
 // is the path that resolved to, while that path still has the file, else the
 // path with "//deleted", which is how the kernel shows a root no longer there.
 // A destination Run recorded no identity for (a /srv/ path a test scripts, which
@@ -244,9 +289,13 @@ func (f *fakeClient) bindRootLocked(name, dst string) (string, bool) {
 	if !ok {
 		return root, true
 	}
-	if ws := f.labels[name][LabelWorkspace]; ws != "" && strings.HasPrefix(dst, strings.TrimSuffix(ws, "/")+"/") {
+	if f.nestedLocked(name, dst) {
 		now, err := f.hostIDLocked(f.sources[name][dst])
-		return root, err == nil && now.Same(id)
+		held := err == nil && now.Same(id)
+		if !held && f.lazyDetach && !f.detached[name][dst] {
+			return root, true // replaced, but not looked up since: not noticed yet
+		}
+		return root, held
 	}
 	if now, err := f.hostIDLocked(root); err != nil || !now.Same(id) {
 		return root + "//deleted", true
@@ -298,7 +347,8 @@ func (f *fakeClient) recordExec(args []string) {
 func newFake() *fakeClient {
 	return &fakeClient{running: map[string]bool{}, exited: map[string]bool{}, labels: map[string]map[string]string{},
 		mounts: map[string][]string{}, sources: map[string]map[string]string{}, mountIDs: map[string]map[string]FileID{},
-		pids: map[string]int{}, roots: map[string]map[string]string{}, shown: map[string]map[string]string{}}
+		pids: map[string]int{}, roots: map[string]map[string]string{}, shown: map[string]map[string]string{},
+		detached: map[string]map[string]bool{}}
 }
 
 func (f *fakeClient) Stdout(_ context.Context, args []string) (string, error) {
@@ -449,6 +499,7 @@ func (f *fakeClient) Run(_ context.Context, args []string) (string, error) {
 		f.mountIDs[name] = ids
 		f.roots[name] = roots
 		delete(f.shown, name)
+		delete(f.detached, name)
 		f.newPidLocked(name)
 	}
 	return "container-id", nil
@@ -845,7 +896,7 @@ func TestFakeMountTableShowsWhatRunResolved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, bt, err := fakeProcMountTables(context.Background(), pid)
+		_, bt, err := fakeProcMountTables(context.Background(), pid, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -868,5 +919,64 @@ func TestFakeMountTableShowsWhatRunResolved(t *testing.T) {
 	mkdirs(t, a)
 	if got, ok := rootAt(); !ok || got != a+"//deleted" {
 		t.Fatalf("root at /w = %q (%v), want %q once the folder is no longer at its path", got, ok, a+"//deleted")
+	}
+}
+
+// With lazyDetach (virtiofs in the box VM, a network filesystem) the fake's
+// table keeps a nested bind whose host path was replaced, root as made, until a
+// read looks that path up first; from then on it is gone, as the binds of an
+// entry found stale are. A bind outside the workspace is never detached.
+func TestFakeMountTableDetachesOnALookupWhenLazy(t *testing.T) {
+	root := ctxTmp(t)
+	ws, out := filepath.Join(root, "ws"), filepath.Join(root, "out")
+	mkdirs(t, ws, out)
+	guard := filepath.Join(ws, "CLAUDE.md")
+	writeFile(t, guard, "# rules\n")
+	f := newFake()
+	f.lazyDetach = true
+	if _, err := f.Run(context.Background(), []string{"run", "-d", "--name", "x", "--label", LabelWorkspace + "=" + ws,
+		"--mount", "type=bind,src=" + ws + ",dst=" + ws,
+		"--mount", "type=bind,src=" + guard + ",dst=" + guard + ",readonly",
+		"--mount", "type=bind,src=" + out + ",dst=" + out + ",readonly"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, guard+".tmp", "# edited\n")
+	if err := os.Rename(guard+".tmp", guard); err != nil {
+		t.Fatal(err)
+	}
+	shows := func(look []string, p string) (string, bool) {
+		t.Helper()
+		pid, _, err := f.InitProcess(context.Background(), "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, bt, err := fakeProcMountTables(context.Background(), pid, look)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tbl, err := parseMountTable(bt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := visibleAt(tbl, p)
+		return e.root, ok
+	}
+	if r, ok := shows([]string{ws, out}, guard); !ok || r != guard {
+		t.Fatalf("not looked up: %q (%v), want the entry as made", r, ok)
+	}
+	if _, ok := shows([]string{guard}, guard); ok {
+		t.Fatal("looked up: the replaced guard's entry is still there")
+	}
+	if _, ok := shows(nil, guard); ok {
+		t.Fatal("a detached bind came back")
+	}
+	if r, ok := shows([]string{out}, out); !ok || r != out {
+		t.Fatalf("a bind outside the workspace: %q (%v), want it as made", r, ok)
+	}
+	f.mu.Lock()
+	looks := slices.Clone(f.looks)
+	f.mu.Unlock()
+	if len(looks) != 4 || !slices.Equal(looks[1], []string{guard}) {
+		t.Fatalf("looks = %q, want each read's paths recorded", looks)
 	}
 }

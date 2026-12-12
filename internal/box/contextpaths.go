@@ -244,8 +244,11 @@ func (m *Manager) inBoxShown(ctx context.Context, name string, ms, checked []Mou
 
 // tableShown reads what reused box name shows at each checked mount from its
 // mount table, read from outside the box (boxMountTables): nothing runs in it.
-// The mount table gives paths, not identities, so it returns the identity the
-// check then compares, or the refusal:
+// The read first looks up the host path of every checked mount, where the
+// docker daemon's kernel runs, so a bind that a lookup would detach (virtiofs in
+// the box VM, a network filesystem: see readProcMountTables) is gone from the
+// table before it is read. The mount table gives paths, not identities, so it
+// returns the identity the check then compares, or the refusal:
 //   - a mount with born (its record, LabelFileIDs): an entry at its in-box path
 //     is born, because the agent cannot mount, so the bind docker made at
 //     creation is still that entry and a mount's root never changes. No entry is
@@ -260,7 +263,11 @@ func (m *Manager) inBoxShown(ctx context.Context, name string, ms, checked []Mou
 // A table that cannot be read, parsed or confirmed as the box's is a check that
 // could not run, named on the first checked mount (mountChanged with the cause).
 func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) (func(int, Mount) (FileID, error), error) {
-	host, box, err := m.boxMountTables(ctx, name)
+	look := make([]string, len(checked))
+	for i, mt := range checked {
+		look[i] = mt.Host
+	}
+	host, box, err := m.boxMountTables(ctx, name, look)
 	if err != nil {
 		return nil, m.mountChanged(checked[0], false, err)
 	}
@@ -281,10 +288,11 @@ func (m *Manager) tableShown(ctx context.Context, name string, checked []Mount) 
 // boxMountTables reads the mount table of running box name and the host's,
 // where the docker daemon's kernel runs, and parses both (parseMountTable):
 // docker names the box's first process (Client.InitProcess), Options.MountTables
-// (macOS, in the VM) or procMountTables (this host) reads the tables, and the
-// box's must name the box (tableNamesBox), so a pid taken by another process
-// since is refused. Any failure is an error.
-func (m *Manager) boxMountTables(ctx context.Context, name string) (host, box []mountEntry, err error) {
+// (macOS, in the VM) or procMountTables (this host) looks up each host path of
+// look and then reads the tables, and the box's must name the box
+// (tableNamesBox), so a pid taken by another process since is refused. Any
+// failure is an error.
+func (m *Manager) boxMountTables(ctx context.Context, name string, look []string) (host, box []mountEntry, err error) {
 	pid, id, err := m.opts.Client.InitProcess(ctx, name)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading the box's first process: %w", err)
@@ -296,7 +304,7 @@ func (m *Manager) boxMountTables(ctx context.Context, name string) (host, box []
 	if read == nil {
 		read = procMountTables
 	}
-	hb, bb, err := read(ctx, pid)
+	hb, bb, err := read(ctx, pid, look)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading the box's mount table: %w", err)
 	}

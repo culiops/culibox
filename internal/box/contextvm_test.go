@@ -27,13 +27,14 @@ type vmFake struct {
 }
 
 // tables is Options.MountTables: the fake client's model of the box's tables,
-// as the VM would print them, logged as "tables".
-func (v *vmFake) tables(ctx context.Context, pid int) ([]byte, []byte, error) {
+// as the VM would print them once it looked up the paths of look, logged as
+// "tables".
+func (v *vmFake) tables(ctx context.Context, pid int, look []string) ([]byte, []byte, error) {
 	v.mu.Lock()
 	v.log = append(v.log, "tables")
 	v.pids = append(v.pids, pid)
 	v.mu.Unlock()
-	return fakeProcMountTables(ctx, pid)
+	return fakeProcMountTables(ctx, pid, look)
 }
 
 func (v *vmFake) hook(_ context.Context, paths []string) ([]FileID, error) {

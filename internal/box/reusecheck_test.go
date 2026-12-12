@@ -267,9 +267,9 @@ func TestCreatedBoxIsStatedAndReusedBoxIsReadFromItsTable(t *testing.T) {
 	sf.install(f)
 	var pids []int
 	old := procMountTables
-	procMountTables = func(ctx context.Context, pid int) ([]byte, []byte, error) {
+	procMountTables = func(ctx context.Context, pid int, look []string) ([]byte, []byte, error) {
 		pids = append(pids, pid)
-		return old(ctx, pid)
+		return old(ctx, pid, look)
 	}
 	t.Cleanup(func() { procMountTables = old })
 	dir := ctxTmp(t)
@@ -304,7 +304,7 @@ func TestReusedBoxInTheVMIsReadThroughTheHook(t *testing.T) {
 	v := &vmFake{}
 	m, f := vmManager(t, v, &statFake{})
 	old := procMountTables
-	procMountTables = func(context.Context, int) ([]byte, []byte, error) {
+	procMountTables = func(context.Context, int, []string) ([]byte, []byte, error) {
 		t.Error("this host's /proc was read for a box in the VM")
 		return nil, nil, errors.New("not here")
 	}
@@ -326,13 +326,24 @@ func TestReusedBoxInTheVMIsReadThroughTheHook(t *testing.T) {
 	if !slices.Equal(got, []int{pid}) {
 		t.Fatalf("hook asked for pids %v, want the reused box's %d once", got, pid)
 	}
+	// The hook is given the checked mounts' host paths to look up in the VM
+	// before it reads the tables: here the workspace, the one mount checked.
+	f.mu.Lock()
+	looks := slices.Clone(f.looks)
+	f.mu.Unlock()
+	if len(looks) != 1 || !slices.Equal(looks[0], []string{dir}) {
+		t.Fatalf("paths given to look up = %q, want the workspace %s", looks, dir)
+	}
 }
 
 // The tables are read where no hook reads them from /proc: the box's first
 // process and this process's own. On Linux both parse; elsewhere there is no
 // /proc and the read fails, so the check fails closed (macOS sets the hook).
 func TestProcMountTablesReadsProc(t *testing.T) {
-	host, box, err := readProcMountTables(context.Background(), os.Getpid())
+	// The lookups' answers are dropped: a missing path, or one no system call
+	// takes, changes nothing.
+	look := []string{t.TempDir(), filepath.Join(t.TempDir(), "missing"), "/a\x00b", "relative"}
+	host, box, err := readProcMountTables(context.Background(), os.Getpid(), look)
 	if runtime.GOOS != "linux" {
 		if err == nil {
 			t.Fatal("read /proc where there is none")
@@ -351,7 +362,95 @@ func TestProcMountTablesReadsProc(t *testing.T) {
 			t.Fatalf("%s table has no mount at /", name)
 		}
 	}
-	if _, _, err := readProcMountTables(context.Background(), 0); err == nil {
+	if _, _, err := readProcMountTables(context.Background(), 0, look); err == nil {
 		t.Fatal("pid 0 was read")
+	}
+}
+
+// #442: on this host every path is looked up (lstat, its answer dropped) before
+// either table is read. A network filesystem's kernel learns that a path was
+// replaced on the server only on a lookup, and drops the binds made on the stale
+// entry then; read first, the table would still show them.
+func TestProcMountTablesLooksThePathsUpFirst(t *testing.T) {
+	var log []string
+	oldLook, oldRead := lookUpHostPath, readMountTable
+	t.Cleanup(func() { lookUpHostPath, readMountTable = oldLook, oldRead })
+	lookUpHostPath = func(p string) { log = append(log, "lookup "+p) }
+	readMountTable = func(p string) ([]byte, error) {
+		log = append(log, "read "+p)
+		return []byte(p + "\n"), nil
+	}
+	host, box, err := readProcMountTables(context.Background(), 42, []string{"/w s", "/w s/CLAUDE.md", "/gone"})
+	if err != nil || string(host) != "/proc/self/mountinfo\n" || string(box) != "/proc/42/mountinfo\n" {
+		t.Fatalf("tables %q %q, %v", host, box, err)
+	}
+	want := []string{"lookup /w s", "lookup /w s/CLAUDE.md", "lookup /gone", "read /proc/42/mountinfo", "read /proc/self/mountinfo"}
+	if !slices.Equal(log, want) {
+		t.Fatalf("calls = %q, want %q", log, want)
+	}
+	log = nil
+	if _, _, err := readProcMountTables(context.Background(), 0, []string{"/w"}); err == nil || len(log) != 0 {
+		t.Fatalf("pid 0: err=%v calls=%q, want a refusal before any lookup or read", err, log)
+	}
+}
+
+// viaVMHook makes x's manager read the tables through Options.MountTables, as
+// on macOS (the fake's model, the same tables), and fails the test if this
+// host's /proc is read instead.
+func (x *reusedFixture) viaVMHook(t *testing.T) {
+	t.Helper()
+	x.m.opts.MountTables = fakeProcMountTables
+	old := procMountTables
+	procMountTables = func(context.Context, int, []string) ([]byte, []byte, error) {
+		t.Error("this host's /proc was read for a box in the VM")
+		return nil, nil, errors.New("not here")
+	}
+	t.Cleanup(func() { procMountTables = old })
+}
+
+// tableModes names the two ways the tables are read: on this host (Linux, no
+// hook) and through the VM hook (macOS).
+var tableModes = []struct {
+	name string
+	vm   bool
+}{{"host", false}, {"vm", true}}
+
+// #442: on a filesystem whose kernel learns that a host path was replaced only
+// when the path is looked up again (virtiofs in the box VM, a network
+// filesystem on Linux), the box's table still shows the bind of a guard replaced
+// on the host until something looks the guard's path up; the agent's next touch
+// would, and the guard would be writable. The check gives the table read the
+// host path of every checked mount to look up first, so the guard is refused as
+// dropped, not passed on an entry about to go.
+func TestReusedBoxLooksItsMountsUpBeforeItsTableIsRead(t *testing.T) {
+	for _, mode := range tableModes {
+		t.Run(mode.name, func(t *testing.T) {
+			x := newReusedFixture(t)
+			if mode.vm {
+				x.viaVMHook(t)
+			}
+			x.f.lazyDetach = true
+			if err := x.check(); err != nil {
+				t.Fatalf("nothing replaced: %v", err)
+			}
+			writeFile(t, x.guard+".tmp", "# edited\n")
+			if err := os.Rename(x.guard+".tmp", x.guard); err != nil {
+				t.Fatal(err)
+			}
+			err := x.check()
+			if want := "guard " + x.guard + ": " + droppedWhy + "; refusing"; err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, ErrWorkspaceMountChanged) {
+				t.Fatalf("check = %v, want %q", err, want)
+			}
+			x.f.mu.Lock()
+			looks := slices.Clone(x.f.looks)
+			x.f.mu.Unlock()
+			want := []string{x.ws, x.guard, x.ctxD}
+			if len(looks) != 2 || !slices.Equal(looks[0], want) || !slices.Equal(looks[1], want) {
+				t.Fatalf("paths given to look up = %q, want each checked mount's host path %q on every read", looks, want)
+			}
+			if x.f.execCount() != 0 {
+				t.Fatalf("execs=%d, want no exec into the box", x.f.execCount())
+			}
+		})
 	}
 }

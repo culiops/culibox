@@ -566,13 +566,15 @@ func (l *boxLayer) vmIDs(ctx context.Context, paths []string) ([]box.FileID, err
 // vmMountTables is box.Options.MountTables on macOS: the VM's own mount table
 // and the one of a box's first process pid there, read in the VM, where dockerd
 // makes the binds and numbers the pids, for the mount check of a reused box
-// (#442). One `colima ssh` under the box manager's operation lock, like vmIDs,
+// (#442), once the same script has looked up each path of look in the VM (so
+// virtiofs drops the bind of a path replaced on the Mac before the table is
+// read). One `colima ssh` under the box manager's operation lock, like vmIDs,
 // which a reuse makes just before it: bounded by the same vmIDsTimeout, whose
 // measured basis is one such ssh. It only asks; a stopped VM is an error.
-func (l *boxLayer) vmMountTables(ctx context.Context, pid int) ([]byte, []byte, error) {
+func (l *boxLayer) vmMountTables(ctx context.Context, pid int, look []string) ([]byte, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, vmIDsTimeout)
 	defer cancel()
-	return l.vm.MountTables(ctx, pid)
+	return l.vm.MountTables(ctx, pid, look)
 }
 
 // execNode runs `node -e <script>` in the named box and returns its stdout. Node
