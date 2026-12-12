@@ -226,6 +226,8 @@ async function loadLibrary() {
   }
   if (seq !== libLoadSeq) return;
   renderLibrary(view);
+  // The nav item's count comes from the same answer, so it goes away by itself after an update (libraryupdates.js loads after this file).
+  if (typeof libuSetCount === "function") libuSetCount(view && view.updates);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------

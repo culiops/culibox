@@ -2328,6 +2328,10 @@
     background: transparent; font-family: var(--font-ui); font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); cursor: pointer;
   }
   #page-host > #settings-modal.as-page > #settings-tabs > #set-signout { order: 13; margin-top: auto; }
+  /* The Library row's count of updates on offer (1c, C1): the section-head count chip at the end of the row, hidden at 0 (the kit's .chip
+     sets a display, which the [hidden] attribute does not beat). */
+  #page-host > #settings-modal.as-page > #settings-tabs .t .lib-tab-count { margin-left: auto; }
+  .lib-tab-count[hidden] { display: none; }
   /* The row's glyph (G2 1-10, 15px): the row is flex with an 8px gap, so it carries no margin of its own. */
   #page-host > #settings-modal.as-page > #settings-tabs :is(.t, #set-signout) > .ui-icon { display: inline-block; }
   #page-host > #settings-modal.as-page > #settings-tabs .t:hover,
@@ -2860,6 +2864,8 @@
   #health .hl-v .meter.is-crit > i { background: var(--red); }
   #health .hl-note { margin: 0; padding: 10px var(--sp-4); font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
   #health .hl-row:has(+ .hl-note) { border-bottom: 1px solid var(--line); }
+  /* Open Library (1c, C5): the kit's .link at the row's own font, after the value; app.css loads before kit.css, so the id makes it heavier than .link. */
+  #health .hl-v .hl-lib-link { font: inherit; }
   #health .hl-grid + .hl-note { padding-top: 4px; }
   #health .hl-note code { font-family: var(--font-mono); color: var(--fg); }
   #health .hl-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; padding: 6px var(--sp-4) 10px; }

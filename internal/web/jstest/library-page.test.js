@@ -289,8 +289,8 @@ test("index.html: the Library tab is between #pf-navlist and Credentials with th
   const nav = HTML.slice(HTML.indexOf('id="settings-tabs"'), HTML.indexOf('<div class="dbd split" id="manage"'));
   const at = (s) => { const i = nav.indexOf(s); assert.ok(i >= 0, s); return i; };
   assert.ok(at('id="pf-navlist"') < at('data-tab="library"') && at('data-tab="library"') < at('data-tab="creds"'));
-  const m = /<button type="button" class="t" data-tab="library" role="tab" aria-selected="false" aria-controls="library"><svg data-uicon="book-open" width="15" height="15" aria-hidden="true"><\/svg>Library<\/button>/.exec(nav);
-  assert.ok(m, "the tab button: glyph book-open at 15, then the word Library");
+  const m = /<button type="button" class="t" data-tab="library" role="tab" aria-selected="false" aria-controls="library"><svg data-uicon="book-open" width="15" height="15" aria-hidden="true"><\/svg>Library<span class="chip tnum lib-tab-count" id="lib-tab-count" role="img" hidden><\/span><\/button>/.exec(nav);
+  assert.ok(m, "the tab button: glyph book-open at 15, the word Library, then the hidden count chip (1c)");
   assert.ok(/<div class="dbd pad" id="creds"[\s\S]*?<\/div>\s*<div class="dbd pad" id="library" role="tabpanel" hidden>\s*<div class="set-head"><\/div>\s*<div id="library-body"><\/div>\s*<div class="dlg-err" id="library-err"><\/div>\s*<\/div>/.test(HTML), "#library is a tabpanel right after #creds");
   const scripts = [...HTML.matchAll(/<script src="\/([\w-]+\.js)"/g)].map((x) => x[1]);
   assert.ok(scripts.includes("librarypage.js"));

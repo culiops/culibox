@@ -491,6 +491,8 @@ function openSettings(tab, group) {
   // very first paint — guard it. Reopening Settings must reflect a permission
   // revoked in the browser meanwhile, so this re-reads on every open.
   if (typeof initNotifyToggle === "function") initNotifyToggle();
+  // The count on the Library nav item (1c): asked afresh on every open. The Library tab itself sets it as it loads (loadLibrary).
+  if ((tab || "manage") !== "library" && typeof libuRefreshCount === "function") libuRefreshCount();
 }
 
 // settingsLeave: may Settings go to tab `tab`? true, itself and not a promise, when it may at once. The profile page

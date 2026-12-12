@@ -415,10 +415,37 @@ async function libuBack(entry) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The count on the Library nav item (W32). The chip is in index.html (hidden, no text); loadLibrary sets it from the view it just painted, so
+// it goes away by itself after an update, and openSettings asks for it afresh (libuRefreshCount) because the tab itself may not be opened.
+
+let libuCountGen = 0; // a newer count (set from a view) beats an older answer still on its way
+
+// libuSetCount: show `updates.offers` on the chip, or hide it at 0 (and with no `updates`, the update service not being wired).
+function libuSetCount(updates) {
+  libuCountGen++;
+  const chip = document.getElementById("lib-tab-count");
+  if (!chip) return;
+  const n = libuCount(updates);
+  chip.hidden = n === 0;
+  chip.textContent = n > 0 ? String(n) : "";
+  if (n > 0) chip.setAttribute("aria-label", libuCountLabel(n));
+  else chip.removeAttribute("aria-label");
+}
+
+// libuRefreshCount: GET /api/library and set the chip. A failed load leaves it as it was: the count is a hint, not a state to report.
+function libuRefreshCount() {
+  const gen = libuCountGen;
+  api("/api/library").then((view) => {
+    if (gen !== libuCountGen) return;
+    libuSetCount(view && view.updates);
+  }).catch(() => {});
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libuDateLabel, libuOfferDate, libuVersionLabel, libuCell, libuMcpHeadLine, libuOffLine, libuCount, libuCountLabel, libuHealthRow,
-    libuWhatsNew, libuConfirmText, libuBackText, libuIsReleaseTag, libuStep2Row,
+    libuWhatsNew, libuConfirmText, libuBackText, libuIsReleaseTag, libuStep2Row, libuSetCount, libuRefreshCount,
     LIBU_CHIP, LIBU_UPDATE, LIBU_UPDATE_REVIEW, LIBU_GO_BACK_LINK, LIBU_SOURCE_CHANGED, LIBU_UNREACHABLE, LIBU_MCP_HEAD,
     LIBU_SEEN, LIBU_NEWER, LIBU_SEEN_TODAY, LIBU_SEEN_ONE_DAY, LIBU_SEEN_DAYS, LIBU_OFFERED_ON, LIBU_OFFERED_SOON,
     LIBU_UPDATED_TODAY, LIBU_UPDATED_ONE_DAY, LIBU_UPDATED_DAYS, LIBU_LINE_SEP, LIBU_CANNOT_OFFER,
