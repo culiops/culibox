@@ -1580,8 +1580,8 @@ func TestCIWorkflow(t *testing.T) {
 	if !strings.Contains(jobBlock(t, wf, "darwin-test"), "CGO_ENABLED: \"0\"") {
 		t.Error("job darwin-test must set CGO_ENABLED: \"0\" (the shipped darwin binaries are built without cgo)")
 	}
-	if !strings.Contains(jobBlock(t, wf, "darwin-test"), "run: go test ./...") {
-		t.Error(`job darwin-test lacks "run: go test ./..."`)
+	if !strings.Contains(jobBlock(t, wf, "darwin-test"), "run: go test -timeout 20m ./...") {
+		t.Error(`job darwin-test lacks "run: go test -timeout 20m ./..." (the clone package alone runs near the 10 m default there)`)
 	}
 	// The upgrade test is Linux only: darwin's store is the login Keychain, which a
 	// CI runner cannot use unattended (#293). Bringing it back means solving that first.

@@ -63,6 +63,9 @@ func newFixture(t *testing.T, branch string) *fixture {
 	t.Helper()
 	fx := &fixture{t: t, dir: t.TempDir()}
 	fx.git("init", "-q", "-b", branch)
+	// git sets core.ignorecase on a case-insensitive file system (macOS); a test
+	// about case must see the same repository there as on Linux.
+	fx.git("config", "core.ignorecase", "false")
 	return fx
 }
 
@@ -107,6 +110,30 @@ func (fx *fixture) blob(content []byte) string {
 func (fx *fixture) index(mode, oid, rel string) {
 	fx.t.Helper()
 	fx.git("update-index", "--add", "--cacheinfo", mode+","+oid+","+rel)
+}
+
+// indexFile adds a regular file to the index without a work tree file. A path
+// that differs from another only in capitals (or a file and a folder of one
+// name) cannot be made in the work tree of a case-insensitive file system, so a
+// test of a case clash must go through the index.
+func (fx *fixture) indexFile(rel, content string) {
+	fx.t.Helper()
+	fx.index("100644", fx.blob([]byte(content)), rel)
+}
+
+// requireTracked fails unless every path is in the commit: a fixture that lost
+// a name to the file system would otherwise test nothing.
+func (fx *fixture) requireTracked(commit string, paths ...string) {
+	fx.t.Helper()
+	have := map[string]bool{}
+	for _, p := range strings.Split(fx.git("ls-tree", "-r", "--name-only", commit), "\n") {
+		have[p] = true
+	}
+	for _, p := range paths {
+		if !have[p] {
+			fx.t.Fatalf("the fixture commit lacks %q (has %v)", p, have)
+		}
+	}
 }
 
 // commit commits the work tree (and anything put in the index) and returns
@@ -381,10 +408,12 @@ func TestFetchRefusesCaseClash(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fx := newFixture(t, "main")
 			fx.write("skills/a/SKILL.md", skillMD("a", "x"), 0o644)
+			fx.git("add", "-A")
 			for _, p := range files {
-				fx.write(p, p, 0o644)
+				fx.indexFile(p, p)
 			}
-			fx.commit("one")
+			c := fx.commitIndex("one")
+			fx.requireTracked(c, files...)
 			f := newFetcher(t, fx)
 			_, err := f.Skills(context.Background(), plainAddr)
 			wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(reasonCaseClash))
