@@ -79,7 +79,7 @@ test("(a) the Library's own scripts show literals", () => {
   for (const f of [...OWN, ...Object.keys(ADDED)]) assert.ok(seen.some((x) => x[0] === f), f + " has checked literals (the scan finds them)");
   // The scan finds the words the design fixes.
   const all = seen.map((x) => x[1]);
-  for (const w of ["Add skills to the library?", "Not in the library.", "Save or discard the library change first", "No project uses it.", "Where is it?", "Token", "a token for ", "credential store locked", "through CuliBox"]) {
+  for (const w of ["Add skills to the library?", "Not in the library.", "Save or discard the library change first", "No project uses it.", "Where is it?", "Token", "a token for ", "Add the token ", " for ", "credential store locked", "through CuliBox"]) {
     assert.ok(all.includes(w), w + " is a checked literal");
   }
 });

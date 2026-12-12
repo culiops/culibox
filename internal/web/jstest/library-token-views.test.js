@@ -12,7 +12,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
-const { libProblems, libBearerHosts, libEntryHost, libPhoneProblemText, LIB_ADD_TOKEN_FOR, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK } = require("../static/librarymodel.js");
+const { libProblems, libBearerHosts, libEntryHost, libPhoneProblemText, LIB_ADD_TOKEN_FOR, LIB_ADD_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, LIB_ADD_NAMED_TOKEN_LEAD, LIB_CREDENTIALS_LINK } = require("../static/librarymodel.js");
 const { mcpLineText, mcpLeftOutLines, accLoadedLine } = require("../static/accessmodel.js");
 const { reachRows, reachSummary, reachLeftOut } = require("../static/spawnpreview.js");
 const { pfvReadView } = require("../static/profileview.js");
@@ -38,22 +38,42 @@ test("a bearer entry whose token is there and lists its host has no problem", ()
   assert.deepStrictEqual(libProblems(TRACKER, DRAFT, [TOK("tracker", HOST.toUpperCase())]), [], "host names compare case-folded, as the server does");
 });
 
-test("a bearer entry whose token entry is gone, or does not list the host, says to add one in Credentials", () => {
-  const want = [{ code: "credential", host: DOCS, text: "Add a token for " + DOCS + " in Credentials", action: "Credentials" }];
-  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, METAT)), want, "no token entry of that name");
-  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, METAT.concat([TOK("docs-key", "other.example.com")]))), want, "the token lists another host");
-  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, [])), want, "no tokens at all");
-  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, undefined)), want);
+test("a bearer entry whose token entry is gone names that token; one that does not list the host says to add a token for it", () => {
+  const gone = [{ code: "credential", host: DOCS, token: "docs-key", text: "Add the token docs-key for " + DOCS + " in Credentials", action: "Credentials" }];
+  const unlisted = [{ code: "credential", host: DOCS, text: "Add a token for " + DOCS + " in Credentials", action: "Credentials" }];
+  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, METAT)), gone, "no token entry of that name");
+  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, [])), gone, "no tokens at all");
+  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, undefined)), gone);
+  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, METAT.concat([TOK("docs-key", "other.example.com")]))), unlisted, "the token exists and lists another host: today's line");
   // Only 443 and not private: the server sends a token nowhere else (TokenEgress{Host, Port 0 or 443, Private false}).
-  assert.strictEqual(libProblems(DOCSEARCH, DRAFT, [TOK("docs-key", DOCS, { hosts: [{ host: DOCS, port: 8443 }] })]).length, 1);
-  assert.strictEqual(libProblems(DOCSEARCH, DRAFT, [TOK("docs-key", DOCS, { hosts: [{ host: DOCS, port: 443, private: true }] })]).length, 1);
+  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, [TOK("docs-key", DOCS, { hosts: [{ host: DOCS, port: 8443 }] })])), unlisted);
+  assert.deepStrictEqual(plain(libProblems(DOCSEARCH, DRAFT, [TOK("docs-key", DOCS, { hosts: [{ host: DOCS, port: 443, private: true }] })])), unlisted);
   assert.strictEqual(libProblems(DOCSEARCH, DRAFT, [TOK("docs-key", DOCS, { hosts: [{ host: DOCS, port: 0 }] })]).length, 0, "port 0 is 443");
+  assert.strictEqual(libProblems(DOCSEARCH, DRAFT, [TOK("docs-key", DOCS, { hosts: [] })])[0].text, unlisted[0].text, "a token with no hosts exists: today's line");
+});
+
+test("a token renamed is the same as a token gone: the entry names the old name", () => {
+  const renamed = [TOK("docs-key-2", DOCS)];
+  const p = libProblems(DOCSEARCH, DRAFT, renamed)[0];
+  assert.strictEqual(p.text, "Add the token docs-key for " + DOCS + " in Credentials");
+  assert.strictEqual(p.token, "docs-key");
+  // Back under its old name it loads.
+  assert.deepStrictEqual(libProblems(DOCSEARCH, DRAFT, [TOK("docs-key", DOCS)]), []);
+});
+
+test("an entry that names no token at all keeps today's line: there is no name to show", () => {
+  const p = libProblems(bearer("x", DOCS, ""), DRAFT, METAT)[0];
+  assert.strictEqual(p.text, "Add a token for " + DOCS + " in Credentials");
+  assert.strictEqual(p.token, undefined);
 });
 
 test("the final text is one constant pair: the lead, then the Credentials link word", () => {
   assert.strictEqual(LIB_ADD_TOKEN_FOR(DOCS), LIB_ADD_TOKEN_LEAD(DOCS) + LIB_CREDENTIALS_LINK);
-  assert.strictEqual(libProblems(DOCSEARCH, DRAFT, [])[0].text, LIB_ADD_TOKEN_FOR(DOCS));
+  assert.strictEqual(libProblems(DOCSEARCH, DRAFT, [])[0].text, LIB_ADD_NAMED_TOKEN_FOR("docs-key", DOCS));
+  assert.strictEqual(LIB_ADD_NAMED_TOKEN_FOR("docs-key", DOCS), LIB_ADD_NAMED_TOKEN_LEAD("docs-key", DOCS) + LIB_CREDENTIALS_LINK);
+  assert.strictEqual(LIB_ADD_NAMED_TOKEN_LEAD("docs-key", DOCS), "Add the token docs-key for " + DOCS + " in ");
   assert.strictEqual(libProblems(DOCSEARCH, DRAFT, [])[0].action, LIB_CREDENTIALS_LINK);
+  assert.strictEqual(libProblems(DOCSEARCH, DRAFT, [TOK("docs-key", "other.example.com")])[0].text, LIB_ADD_TOKEN_FOR(DOCS));
 });
 
 test("a bound project whose websites lack the host gets no websites problem for a bearer entry, and still does for a plain url entry", () => {
@@ -64,7 +84,8 @@ test("a bound project whose websites lack the host gets no websites problem for 
 });
 
 test("the phone shows the problem's text alone, the full sentence", () => {
-  assert.strictEqual(libPhoneProblemText(libProblems(DOCSEARCH, DRAFT, [])[0]), "Add a token for " + DOCS + " in Credentials");
+  assert.strictEqual(libPhoneProblemText(libProblems(DOCSEARCH, DRAFT, [])[0]), "Add the token docs-key for " + DOCS + " in Credentials", "the token is gone");
+  assert.strictEqual(libPhoneProblemText(libProblems(DOCSEARCH, DRAFT, [TOK("docs-key", "other.example.com")])[0]), "Add a token for " + DOCS + " in Credentials", "the token does not list the host");
 });
 
 // ---- mcpLineText: the two left-out words a bearer entry can have ------------------------------------------------------------
@@ -253,7 +274,7 @@ test("a trailing dot or capitals in the stored address do not make the token loo
     assert.deepStrictEqual(libBearerHosts([{ kind: "mcp", name: "kb" }], [e], meta), ["kb.example.com"], host);
     const bad = libProblems(e, DRAFT, []);
     assert.strictEqual(bad[0].host, "kb.example.com", "the words show the normalised host: " + host);
-    assert.strictEqual(bad[0].text, "Add a token for kb.example.com in Credentials");
+    assert.strictEqual(bad[0].text, "Add the token kb-key for kb.example.com in Credentials");
   }
   // The token side is read the same way.
   assert.deepStrictEqual(libProblems(bearer("kb", "kb.example.com", "k"), DRAFT, [TOK("k", "KB.Example.com.")]), []);

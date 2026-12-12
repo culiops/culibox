@@ -695,7 +695,7 @@ test("B2 line in the editor: 'Add a token for <host> in ' then one Credentials l
   const seen = [];
   const t = await openEdit(bearerOver([{ kind: "mcp", name: "docs-search" }, { kind: "mcp", name: "tracker" }], { openSettings: (tab, group) => seen.push([tab, group]) }));
   const line = byCls(entOf(t, "docs-search"), "lib-need")[0];
-  assert.strictEqual(line.textContent, "Add a token for docs.example.com in Credentials", "the link word is not drawn twice");
+  assert.strictEqual(line.textContent, "Add the token docs-key for docs.example.com in Credentials", "its own token is gone: named; the link word is not drawn twice");
   const links = line.all((n) => n.tag === "button");
   assert.deepStrictEqual(links.map((b) => b.textContent), ["Credentials"]);
   assert.strictEqual(links[0].className.split(/\s+/).includes("pfv-link"), true);
@@ -709,6 +709,16 @@ test("B2 line in the editor: 'Add a token for <host> in ' then one Credentials l
   assert.deepStrictEqual(seen, [["creds", "tokens"]]);
   // The entry whose token is there has no line.
   assert.deepStrictEqual(texts(entOf(t, "tracker"), "lib-need"), []);
+});
+
+test("#445 line in the editor: a token that exists but does not list the host keeps 'Add a token for <host> in Credentials'; a renamed token is a gone one", async () => {
+  const lineOf = async (tokens) => byCls(entOf(await openEdit(bearerOver([{ kind: "mcp", name: "docs-search" }], { stEntries: tokens })), "docs-search"), "lib-need")[0];
+  const unlisted = await lineOf(BEARER_TOKENS.concat([{ name: "docs-key", hosts: [{ host: "other.example.com", port: 443 }] }]));
+  assert.strictEqual(unlisted.textContent, "Add a token for docs.example.com in Credentials");
+  assert.deepStrictEqual(unlisted.all((n) => n.tag === "button").map((b) => b.textContent), ["Credentials"]);
+  const renamed = await lineOf(BEARER_TOKENS.concat([{ name: "docs-key-2", hosts: [{ host: "docs.example.com", port: 443 }] }]));
+  assert.strictEqual(renamed.textContent, "Add the token docs-key for docs.example.com in Credentials");
+  assert.deepStrictEqual(renamed.all((n) => n.tag === "button").map((b) => b.textContent), ["Credentials"], "one link, the word Credentials, once");
 });
 
 test("B3: the Websites row draws '<host> through CuliBox' as its own line, the host in the mono span, after the row's line", async () => {
