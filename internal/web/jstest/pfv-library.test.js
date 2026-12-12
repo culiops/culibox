@@ -683,3 +683,40 @@ test("the read view counts a pick with a stale token choice as needing attention
   const t = await show({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a"], library: [{ kind: "mcp", name: "sentry", token: "sentry-gone" }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a"] })] });
   assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "sentry", ["1 needs attention"]]]);
 });
+
+// --- 1b Task 11: an entry that needs a token (mocks B2's line, B3) ------------------------------------------------------------
+
+const BEARER = (name, host, token) => ({ name, kind: "mcp", origin: "added", auth: "bearer", token, source: { type: "url", url: "https://" + host + "/mcp", host }, version: {}, scripts: 0, extra: [], on_in: [] });
+const BEARER_ENTRIES = ENTRIES.concat([BEARER("tracker", "mcp.tracker.example.com", "tracker"), BEARER("docs-search", "docs.example.com", "docs-key")]);
+const BEARER_TOKENS = META_TOKENS.concat([{ name: "tracker", hosts: [{ host: "mcp.tracker.example.com", port: 443 }] }]);
+const bearerOver = (picks, over) => Object.assign({ libEntries: BEARER_ENTRIES, stEntries: BEARER_TOKENS, docs: { "infra-prod": doc({ library: picks }) } }, over || {});
+
+test("B2 line in the editor: 'Add a token for <host> in ' then one Credentials link, which opens Credentials at the tokens", async () => {
+  const seen = [];
+  const t = await openEdit(bearerOver([{ kind: "mcp", name: "docs-search" }, { kind: "mcp", name: "tracker" }], { openSettings: (tab, group) => seen.push([tab, group]) }));
+  const line = byCls(entOf(t, "docs-search"), "lib-need")[0];
+  assert.strictEqual(line.textContent, "Add a token for docs.example.com in Credentials", "the link word is not drawn twice");
+  const links = line.all((n) => n.tag === "button");
+  assert.deepStrictEqual(links.map((b) => b.textContent), ["Credentials"]);
+  assert.strictEqual(links[0].className.split(/\s+/).includes("pfv-link"), true);
+  // An unsaved tick does not hold this link: the page asks before it leaves (openSettings), unlike Access' links.
+  toggle(entOf(t, "tracker"), false);
+  toggle(entOf(t, "tracker"), true);
+  toggle(entOf(t, "atlassian"), true);
+  const again = byCls(entOf(t, "docs-search"), "lib-need")[0].all((n) => n.tag === "button")[0];
+  assert.notStrictEqual(again.getAttribute("aria-disabled"), "true");
+  again.onclick();
+  assert.deepStrictEqual(seen, [["creds", "tokens"]]);
+  // The entry whose token is there has no line.
+  assert.deepStrictEqual(texts(entOf(t, "tracker"), "lib-need"), []);
+});
+
+test("B3: the Websites row draws '<host> through CuliBox' as its own line, the host in the mono span, after the row's line", async () => {
+  const t = await show(bearerOver([{ kind: "mcp", name: "grafana" }, { kind: "mcp", name: "tracker" }]));
+  const access = block(t, "access");
+  const web = byCls(access, "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Websites");
+  const vals = byCls(web, "pfv-aval");
+  assert.deepStrictEqual(vals.map((p) => p.textContent), ["the built-in list", "mcp.tracker.example.com through CuliBox"]);
+  assert.deepStrictEqual(texts(vals[1], "pfv-mono"), ["mcp.tracker.example.com"]);
+  assert.strictEqual(vals[1].tag, "p");
+});

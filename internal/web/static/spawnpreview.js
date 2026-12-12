@@ -598,7 +598,7 @@ function reachMCP(x) {
 }
 
 // reachLibrary: what the Library adds to a Box start (Task 21), as the preview /api/profiles/<name>/library answered, or null: on Host
-// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, left_out}.
+// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, left_out, remote?}.
 // R14: its skill-kind left_out entries are drawn under the Library row (`lines`, accessmodel.js' mcpLeftOutLines model, never an Allow).
 function reachLibrary(x) {
   const l = x.library && typeof x.library === "object" ? x.library : null;
@@ -610,6 +610,19 @@ function reachLibrary(x) {
   const out = (Array.isArray(l.left_out) ? l.left_out : []).filter((e) => e && e.kind === "skill").map((e) => Object.assign({}, e, { kind: undefined }));
   const lines = out.length ? spawnDep("mcpLeftOutLines", "./accessmodel.js")(out, null, "") : null;
   return mcp.length || skills.length || lines ? { mcp, skills, lines } : null;
+}
+
+// reachVia: the Library servers that need a token and load, as lines of the MCP row ("<name> — <host> through CuliBox", mocks B4 and PB1),
+// or []. CuliBox reaches them for the box, so these are loaded entries: they are never in the left-out rows (reachMCP) and never counted
+// by the summary's "N MCP servers left out". x.library.remote is the preview's [{name, host}]; an item without both is skipped.
+function reachVia(x) {
+  const l = x.library && typeof x.library === "object" ? x.library : null;
+  if (x.tier === "host" || !l || !Array.isArray(l.remote)) return [];
+  const items = l.remote
+    .filter((r) => r && typeof r === "object" && typeof r.name === "string" && r.name !== "" && typeof r.host === "string" && r.host !== "")
+    .map((r) => ({ name: r.name, host: r.host, port: 443, code: "via" }));
+  const m = items.length ? spawnDep("mcpLeftOutLines", "./accessmodel.js")(items, null, "") : null;
+  return m ? m.lines : [];
 }
 
 // reachLeftOut: the New session's left-out MCP rows: what the project's own preview left out today, then the library preview's
@@ -782,8 +795,13 @@ function reachRows(o) {
   }
 
   // #409: the remote MCP servers this Box start leaves out, one line each (the row is closed with the box; it does not need you).
+  // 1b: the servers CuliBox reaches for the box come first, then the left-out ones; the row is there for either.
   const mcp = reachMCP(x);
-  if (mcp) rows.push({ k: "MCP", id: "mcp", v: mcp.lines.map((l) => l.text).join("; "), mcp, project: x.profile && x.profile.name ? x.profile.name : "" });
+  const via = reachVia(x);
+  if (mcp || via.length) {
+    const lines = via.concat(mcp ? mcp.lines : []);
+    rows.push({ k: "MCP", id: "mcp", v: lines.map((l) => l.text).join("; "), mcp: { lines, note: mcp ? mcp.note : "" }, project: x.profile && x.profile.name ? x.profile.name : "" });
+  }
 
   if (m.account) {
     const row = { k: "Account", id: "account", v: m.account };

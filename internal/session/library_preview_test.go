@@ -380,6 +380,14 @@ func TestPreviewLibraryBearerEqualsResolve(t *testing.T) {
 			if a, b := previewRows(pv.LeftOut), previewRows(gotDrops); !slices.Equal(a, b) {
 				t.Fatalf("preview left out %+v\nspawn left out   %+v", a, b)
 			}
+			// Remote is the loaded entry that CuliBox reaches with a token: the name and the host, and only when it loads.
+			if tc.wantCode == "" {
+				if len(pv.Remote) != 1 || pv.Remote[0].Name != "kb" || pv.Remote[0].Host != "kb.example.com" {
+					t.Fatalf("remote %+v; want kb on kb.example.com", pv.Remote)
+				}
+			} else if len(pv.Remote) != 0 {
+				t.Fatalf("remote %+v for an entry left out as %s", pv.Remote, tc.wantCode)
+			}
 			// The expectations themselves. docs-kb (no token, unbound project) loads always.
 			if tc.wantCode == "" {
 				if !slices.Equal(slices.Sorted(slices.Values(pv.MCP)), []string{"docs-kb", "kb"}) || len(pv.LeftOut) != 0 {

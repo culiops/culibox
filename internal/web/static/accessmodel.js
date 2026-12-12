@@ -99,6 +99,7 @@ function mcpLeftOutWord(n) {
 // R14: the Library's skill drops. Words for the line after "<name> \u2014 " and the summary word, each in one place [R12].
 const ACC_HOST_SKILL_LINE = "your own Claude setup has a skill with this name"; // R7: the host's copy wins
 const ACC_NOT_IN_LIBRARY_LINE = "is not in the library"; // R8: a config.json project names an entry the library lacks
+const ACC_STORE_LOCKED_LINE = "credential store locked"; // 1b: a Library server's token is in the store and the store is locked
 const ACC_VM_NOT_SHARED_LINE = "needs a box VM restart first: press Apply in Settings \u203a VM folders"; // #438: a Mac VM set up before the Library folder was shared
 const ACC_SKILL_LEFT_OUT_ONE = "1 skill left out";
 const ACC_SKILL_LEFT_OUT_MANY = (n) => n + " skills left out";
@@ -107,6 +108,11 @@ const ACC_SKILL_LEFT_OUT_MANY = (n) => n + " skills left out";
 function skillLeftOutWord(n) {
   return n === 1 ? ACC_SKILL_LEFT_OUT_ONE : ACC_SKILL_LEFT_OUT_MANY(n);
 }
+
+// 1b: a Library server that needs a token is not reached by the box: CuliBox reaches it, so its line says so ("<host> through CuliBox").
+// The same words end the project page's Websites item (librarymodel.js libThrough).
+const ACC_THROUGH_CULIBOX = "through CuliBox";
+const accThrough = (host) => host + " " + ACC_THROUGH_CULIBOX;
 
 // Q3: the left-out line when more than one token of the provider is bound and none is chosen (one place for the words).
 const ACC_TOKEN_CHOICE_LINE = (provider) => "choose which " + (provider ? provider + " " : "") + "token it uses";
@@ -126,7 +132,10 @@ function mcpLineText(it, listed) {
     case "port": return name + " \u2014 " + host + " uses port " + it.port + "; a box connects on port 443 only";
     case "local": return name + " \u2014 " + host + " is a local or IP address; a box cannot reach it";
     case "bad_url": return name + " \u2014 its url is not valid";
-    case "credential": return name + " \u2014 needs " + (it.provider ? accArticle(it.provider) + " " + it.provider : "a") + " token";
+    // A Library server that needs a token: no provider, the host its token must be able to reach (1b). A provider entry names its provider.
+    case "credential": return name + " \u2014 needs " + (it.provider ? accArticle(it.provider) + " " + it.provider + " token" : host ? "a token for " + host : "a token");
+    case "store_locked": return name + " \u2014 " + ACC_STORE_LOCKED_LINE;
+    case "via": return name + " \u2014 " + accThrough(host); // a loaded entry, not a left-out one: drawn in the MCP row, never counted
     case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider);
     case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
     case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
@@ -564,5 +573,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accArticle, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
+  module.exports = { accArticle, accThrough, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
 }
