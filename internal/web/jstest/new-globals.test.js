@@ -49,11 +49,17 @@ const NEW_GLOBALS = {
   "camehome.js": { cameHomeCount: "function" },
   // #409: spawnpreview.js reads the three accessmodel names bare when a Box start has left-out MCP servers; spawnpanel.js draws the
   // lines accesstab.js builds and asks for the preview.
-  "accessmodel.js": { mcpLineText: "function", mcpLeftOutLines: "function", mcpLeftOutWord: "function", accQualifies: "function", accHoldsCredentials: "function", accListed: "function" },
-  "accesstab.js": { accMCPLines: "function", accAllowOpen: "function" },
+  "accessmodel.js": { mcpLineText: "function", mcpLeftOutLines: "function", mcpLeftOutWord: "function", accQualifies: "function", accHoldsCredentials: "function", accListed: "function",
+    // #448: mcpLeftOutLines puts the Choose tokens label on a stale token's line, read from librarymodel.js by bare name.
+    accChooseTokens: "function" },
+  // #448: pfv-library.js and app.js's phone editor draw the same tick group and read what a tick saves from these bare.
+  "librarymodel.js": { libTokenGroup: "function", libTokenNext: "function", LIB_CHOOSE_TOKENS: "string", LIB_LAST_TOKEN_REASON: "string", LIB_TOKEN_LABEL: "string" },
+  "accesstab.js": { accMCPLines: "function", accAllowOpen: "function", accOpenLibrary: "function" },
   "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function",
     // Final wave (F12): pfv-cloud.js names a domain row "Website" through it (its Remove button's label).
-    pfvKindWord: "function" },
+    pfvKindWord: "function",
+    // #448: accesstab.js's Choose tokens opens the project at its Library block.
+    pfvOpenLibrary: "function" },
   // #424: camehome.js's words and workhome.js's refusal target are looked up bare (a function by name, never a require in the page).
   "handbackmodel.js": { handbackKeptText: "function", hostRunCountText: "function", handbackCountText: "function", handbackProfileSel: "function", HOSTFILE_TITLE: "string" },
   "workhome.js": { mergeHomeTarget: "function" },

@@ -342,6 +342,12 @@
   #pf-lib-block .pf-st-group { margin-top: 12px; }
   #pf-lib-block .pf-st-text { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 2px 0; }
   #pf-lib-block .lib-need { flex: 1 0 100%; color: var(--warn); }
+  /* #448: the token ticks under a ticked entry (librarymodel.js libTokenGroup): indented under it, each a 44px .pf-check row. The reason a bearer
+     entry's last tick stays is a line of words under that tick (a title does not show on a touch screen). */
+  #pf-lib-block .pf-lib-toks { margin: 0 0 4px 28px; }
+  #pf-lib-block .lib-why { flex: 1 0 100%; }
+  /* A token's name is mono, as on the project page (desktop.css .pfv-mono). */
+  #pf-lib-block .pf-lib-tok .pf-st-text > :first-child { font-family: var(--font-mono); font-size: var(--t-sm); }
   /* app.css's phone `.chip` (the terminal chip bar's: 44px tall, bordered) is not scoped to #term-chips, so it reaches the kit chip too; the
      kit chip is restored here, scoped to the block, as app.css does for #health .chip. */
   #pf-lib-block .chip { display: inline-flex; align-items: center; min-height: 0; height: 18px; padding: 0 6px; border: 0; border-radius: var(--r-chip); font-size: 11px; line-height: 18px; }

@@ -1459,10 +1459,19 @@ async function pfvAddFolder(name, path) {
   return pfvAddRow("access", { kind: "folder", path }) ? "added" : "refused";
 }
 
-// pfvOpenAccessFor: Settings on `name`'s Access block, open for a new row (the part pfvAllowHost and pfvAddFolder share). The block's
-// record when it is ready; else the answer to give: "refused" (no name, the project cannot be edited, or an open block holds
-// changes: the page's own refusal shows and nothing is replaced) or "unavailable" (not the desktop page, or the project did not load).
-async function pfvOpenAccessFor(name) {
+// pfvOpenLibrary: a left-out row's "Choose tokens" (#448): Settings on `name`'s Library block, open as a form (its token ticks). Nothing is saved.
+// Answers "opened", "refused" or "unavailable" as pfvAllowHost does.
+async function pfvOpenLibrary(name) {
+  const rec = await pfvOpenAccessFor(name, "library");
+  return typeof rec === "string" ? rec : "opened";
+}
+
+// pfvOpenAccessFor: Settings on `name`'s Access block (or the block `id` names: the Library's, pfvOpenLibrary), open for a new row (the part
+// pfvAllowHost and pfvAddFolder share). The block's record when it is ready; else the answer to give: "refused" (no name, the project
+// cannot be edited, or an open block holds changes: the page's own refusal shows and nothing is replaced) or "unavailable" (not the
+// desktop page, or the project did not load).
+async function pfvOpenAccessFor(name, id) {
+  const block = id || "access";
   if (!name) return "refused";
   if (typeof openSettings === "function") openSettings("manage");
   if (!pfvOnPage()) return "unavailable";
@@ -1473,15 +1482,15 @@ async function pfvOpenAccessFor(name) {
   await pfvShow(name);
   if (pfvState.name !== name || !pfvState.doc) return "unavailable";
   // A block that holds changes is not added to: the same refusal as an Edit on another block.
-  const open = pfvState.edits.access;
+  const open = pfvState.edits[block];
   if (open && pfvEditDirty(open)) {
     pfvNudge();
     return "refused";
   }
   // The Settings tab is where the block is.
   if (pfvState.tab !== "settings" && !pfvSetTab("settings")) return "refused";
-  if (!pfvOpenBlock("access")) return "refused";
-  return pfvState.edits.access || "refused";
+  if (!pfvOpenBlock(block)) return "refused";
+  return pfvState.edits[block] || "refused";
 }
 
 // pfvTabLeave: another Settings tab (shell.js settingsLeave). Profiles itself is not leaving.

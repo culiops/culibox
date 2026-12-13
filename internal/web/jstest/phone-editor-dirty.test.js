@@ -116,3 +116,26 @@ test("Use in a project: another project is refused for a removed row, a removed 
   assert.strictEqual(same.$("pf-context").value, "/a\n/b\n/typed\n/Users/me/notes");
   assert.strictEqual(same.box.pfEnvRows.length, 1, "the removed env row stays removed");
 });
+
+test("Choose tokens (#448): the editor scrolls to the Library block; another project with unsaved edits is refused, an unchanged one is loaded, the same one is not refilled", async () => {
+  const scrolled = [];
+  const watch = (p) => { p.$("pf-lib-block").scrollIntoView = (o) => scrolled.push(o.block); };
+  const same = page();
+  same.open("work");
+  watch(same);
+  same.$("pf-context").value = "/a\n/b\n/typed";
+  assert.strictEqual(await same.run('pfPhoneOpenLibrary("work")'), "opened");
+  assert.strictEqual(same.box.loadedFor, undefined, "the typed text is not wiped");
+  assert.strictEqual(same.$("pf-context").value, "/a\n/b\n/typed");
+  assert.deepStrictEqual(scrolled, ["start"]);
+  const dirty = page();
+  dirty.open("work");
+  dirty.box.pfEnvRows.splice(0, 1);
+  assert.strictEqual(await dirty.run('pfPhoneOpenLibrary("other")'), "refused");
+  assert.strictEqual(dirty.box.loadedFor, undefined);
+  const clean = page();
+  clean.open("work");
+  assert.strictEqual(await clean.run('pfPhoneOpenLibrary("other")'), "opened");
+  assert.deepStrictEqual(clean.box.loadedFor, ["other"]);
+  assert.strictEqual(await clean.run('pfPhoneOpenLibrary("")'), "unavailable");
+});

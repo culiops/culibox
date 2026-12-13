@@ -32,7 +32,7 @@ const META = [
 const STORED = {
   work: {
     name: "work", bin: "claude", runtime: "box", base: "inherit", editable: true, rev: "r1", tokens: ["grafana-main"],
-    library: [{ kind: "mcp", name: "grafana", token: "grafana-main" }, { kind: "mcp", name: "sentry" }, { kind: "mcp", name: "docs-kb" },
+    library: [{ kind: "mcp", name: "grafana", tokens: ["grafana-main"] }, { kind: "mcp", name: "sentry" }, { kind: "mcp", name: "docs-kb" },
       { kind: "skill", name: "pre-flight" }, { kind: "skill", name: "terraform-review" }],
   },
   bare: { name: "bare", bin: "claude", runtime: "box", base: "inherit", editable: true, rev: "r1" },
@@ -48,7 +48,7 @@ const PROFILES = [
 function page(over) {
   const o = over || {};
   const p = editorPage({ stored: o.stored || STORED, profiles: PROFILES });
-  p.box.stEntries = META;
+  p.box.stEntries = o.meta || META;
   p.box.pfvRegisterEditor = () => {};
   const asked = [];
   const apiBefore = p.box.api;
@@ -65,25 +65,45 @@ function page(over) {
   return p;
 }
 
-// rows: #pf-lib-list as text rows: "# group", "[x] name", "{chip}" and " -- line" appended when the row has them.
+// rows: #pf-lib-list as text rows: "# group", "[x] name", "{chip}" and " -- line" appended when the row has them. The token ticks under an
+// entry are rows of their own, indented: "    [x] token {PROD} -- stale line" with " (off)" when the tick cannot be taken away and its reason.
 function rows(p) {
-  return p.$("pf-lib-list").children.map((n) => {
+  const out = [];
+  for (const n of p.$("pf-lib-list").children) {
     if (n.tag === "label") {
       const cb = n.querySelector("input");
       const t = n.querySelector(".pf-st-text");
       const chip = t.querySelector(".chip");
       const line = t.querySelector(".lib-need");
-      return (cb.checked ? "[x] " : "[ ] ") + t.children[0].textContent + (chip ? " {" + chip.textContent + "}" : "") + (line ? " -- " + line.textContent : "");
-    }
-    return (n.className.split(" ").includes("pf-st-group") ? "# " : "? ") + n.textContent;
-  });
+      out.push((cb.checked ? "[x] " : "[ ] ") + t.children[0].textContent + (chip ? " {" + chip.textContent + "}" : "") + (line ? " -- " + line.textContent : ""));
+    } else if (n.className.split(" ").includes("pf-lib-toks")) {
+      for (const l of n.children) {
+        const cb = l.querySelector("input");
+        const t = l.querySelector(".pf-st-text");
+        const chip = t.querySelector(".chip");
+        const line = t.querySelector(".lib-need");
+        const why = t.querySelector(".lib-why");
+        out.push("    " + (cb.checked ? "[x] " : "[ ] ") + t.children[0].textContent + (chip ? " {" + chip.textContent + "}" : "") + (cb.disabled ? " (off)" : "") + (line ? " -- " + line.textContent : "") + (why ? " ~ " + why.textContent : ""));
+      }
+    } else out.push((n.className.split(" ").includes("pf-st-group") ? "# " : "? ") + n.textContent);
+  }
+  return out;
 }
 // lib: readForm().library as plain data (the editor runs in another realm).
 const lib = (p) => {
   const l = p.run("readForm()").library;
   return l === undefined ? undefined : JSON.parse(JSON.stringify(l));
 };
-const row = (p, name) => p.$("pf-lib-list").querySelectorAll("label").find((l) => l.querySelector(".pf-st-text").children[0].textContent === name);
+const row = (p, name) => p.$("pf-lib-list").children.filter((l) => l.tag === "label").find((l) => l.querySelector(".pf-st-text").children[0].textContent === name);
+// tok: the tick of a token under an entry.
+const tok = (p, token) => p.$("pf-lib-list").querySelectorAll(".pf-lib-tok").find((l) => l.querySelector(".pf-st-text").children[0].textContent === token);
+const tickTok = (p, token, on) => {
+  const cb = tok(p, token).querySelector("input");
+  assert.ok(cb && !cb.disabled, "the tick of " + token + " can be taken");
+  cb.checked = on;
+  cb.dispatchEvent({ type: "change" });
+};
+const libOf = (p, name) => lib(p).find((x) => x.name === name);
 const tickRow = (p, name, on) => {
   const cb = row(p, name).querySelector("input");
   assert.ok(cb, "no checkbox for " + name);
@@ -142,15 +162,15 @@ test("ticking changes readForm().library; unticking takes the pick away; the ord
   assert.strictEqual(lib(p), undefined);
 });
 
-test("a saved token survives fill then read, for every pick the user did not untick; a new tick has none", async () => {
+test("a saved token choice survives fill then read, for every pick the user did not untick; a new tick has none", async () => {
   const p = page();
   p.open("work");
   await p.flush();
-  assert.deepStrictEqual(lib(p).find((x) => x.name === "grafana"), { kind: "mcp", name: "grafana", token: "grafana-main" });
+  assert.deepStrictEqual(lib(p).find((x) => x.name === "grafana"), { kind: "mcp", name: "grafana", tokens: ["grafana-main"] });
   tickRow(p, "sentry", false);
   tickRow(p, "atlassian", true);
   const picks = lib(p);
-  assert.deepStrictEqual(picks.find((x) => x.name === "grafana"), { kind: "mcp", name: "grafana", token: "grafana-main" });
+  assert.deepStrictEqual(picks.find((x) => x.name === "grafana"), { kind: "mcp", name: "grafana", tokens: ["grafana-main"] });
   assert.deepStrictEqual(picks.find((x) => x.name === "atlassian"), { kind: "mcp", name: "atlassian" });
   assert.ok(!picks.some((x) => x.name === "sentry"));
   // Untick then tick again: a choice is made, never guessed: the token is gone.
@@ -159,13 +179,13 @@ test("a saved token survives fill then read, for every pick the user did not unt
   assert.deepStrictEqual(lib(p).find((x) => x.name === "grafana"), { kind: "mcp", name: "grafana" });
 });
 
-test("a saved token is kept while the entries are not drawn yet (the library list is still loading)", async () => {
+test("a saved token choice is kept while the entries are not drawn yet (the library list is still loading)", async () => {
   const p = page({ entries: [] });
   p.open("work");
   assert.deepStrictEqual(rows(p), ["? Loading the library…"]);
   assert.match(p.$("pf-lib-list").textContent, /Loading the library…/);
   assert.strictEqual(lib(p).length, 5);
-  assert.deepStrictEqual(lib(p).find((x) => x.name === "grafana"), { kind: "mcp", name: "grafana", token: "grafana-main" });
+  assert.deepStrictEqual(lib(p).find((x) => x.name === "grafana"), { kind: "mcp", name: "grafana", tokens: ["grafana-main"] });
 });
 
 test("pfFormIsDirty flips on a tick and back on the untick", async () => {
@@ -208,7 +228,7 @@ test("a failed load says so with the loader's words and keeps the picks", async 
 });
 
 test("a pick the library lacks is drawn ticked with PFL_NOT_IN_LIBRARY, kept on save, and can be unticked", async () => {
-  const doc = { work: Object.assign({}, STORED.work, { library: [{ kind: "skill", name: "old-skill" }, { kind: "mcp", name: "gone-mcp", token: "grafana-main" }] }) };
+  const doc = { work: Object.assign({}, STORED.work, { library: [{ kind: "skill", name: "old-skill" }, { kind: "mcp", name: "gone-mcp", tokens: ["grafana-main"] }] }) };
   const p = page({ stored: doc });
   p.open("work");
   await p.flush();
@@ -216,9 +236,9 @@ test("a pick the library lacks is drawn ticked with PFL_NOT_IN_LIBRARY, kept on 
   assert.ok(r.includes("[x] old-skill -- Not in the library."), r.join("\n"));
   assert.ok(r.includes("[x] gone-mcp -- Not in the library."), r.join("\n"));
   assert.strictEqual(p.run("PFL_NOT_IN_LIBRARY"), "Not in the library.");
-  assert.deepStrictEqual(lib(p), [{ kind: "mcp", name: "gone-mcp", token: "grafana-main" }, { kind: "skill", name: "old-skill" }]);
+  assert.deepStrictEqual(lib(p), [{ kind: "mcp", name: "gone-mcp", tokens: ["grafana-main"] }, { kind: "skill", name: "old-skill" }]);
   tickRow(p, "old-skill", false);
-  assert.deepStrictEqual(lib(p), [{ kind: "mcp", name: "gone-mcp", token: "grafana-main" }]);
+  assert.deepStrictEqual(lib(p), [{ kind: "mcp", name: "gone-mcp", tokens: ["grafana-main"] }]);
 });
 
 test("the problem lines follow the form: a token ticked in Tokens, or a website added, clears them (syncPfMode runs on every input)", async () => {
@@ -323,4 +343,142 @@ test("phone.css: #pf-lib-block rules (the P1 ones, with the scoped .chip restore
   assert.match(PHONE_CSS, /#pf-lib-block \.lib-need \{[^}]*flex: 1 0 100%;[^}]*color: var\(--warn\);/);
   assert.match(PHONE_CSS, /#pf-lib-block \.chip \{[^}]*display: inline-flex;[^}]*min-height: 0;[^}]*height: 18px;[^}]*font-size: 11px;/);
   assert.match(PHONE_CSS, /#pf-lib-block \.pf-st-group \{[^}]*margin-top: 12px;/);
+});
+
+// ---- #448: several tokens per entry, a tick each ---------------------------------------------------------------------------
+const META2 = META.concat([
+  { name: "grafana-alt2", provider: "grafana", label: "Grafana", hosts: [{ host: "grafana.example.com", port: 443 }] },
+  { name: "kb-a", hosts: [{ host: "mcp.kb.example.com", port: 443 }] },
+  { name: "kb-b", hosts: [{ host: "mcp.kb.example.com", port: 443 }] },
+]);
+const KB = { name: "kb-bearer", kind: "mcp", origin: "added", auth: "bearer", token: "kb-a", source: { type: "url", url: "https://mcp.kb.example.com/mcp", host: "mcp.kb.example.com" } };
+const proj448 = (library, tokens) => ({ work: { name: "work", bin: "claude", runtime: "box", base: "inherit", editable: true, rev: "r1", tokens: tokens || ["grafana-main", "grafana-alt"], library } });
+const WORK2 = (library, tokens) => ({ stored: proj448(library, tokens), meta: META2, entries: ENTRIES.concat([KB]) });
+
+test("two bound tokens: tick rows under the entry", async () => {
+  const p = page(WORK2([{ kind: "mcp", name: "grafana" }]));
+  p.open("work");
+  await p.flush();
+  assert.deepStrictEqual(rows(p).slice(0, 4), [
+    "# MCP servers",
+    "[x] grafana -- This project has more than one Grafana token. Choose which ones it uses.",
+    "    [ ] grafana-main",
+    "    [ ] grafana-alt",
+  ]);
+  const group = p.$("pf-lib-list").children.find((n) => n.className.split(" ").includes("pf-lib-toks"));
+  assert.strictEqual(group.getAttribute("role"), "group");
+  assert.strictEqual(group.getAttribute("aria-label"), "Tokens for grafana");
+  // Each tick is a 44 px row (.pf-check), the PROD mark is a chip, and there is no select.
+  assert.ok(group.children.every((l) => l.className.split(" ").includes("pf-check")));
+  assert.strictEqual(p.$("pf-lib-list").querySelectorAll("select, button, a").length, 0);
+  // Only the entries with two or more candidates have ticks; a ticked entry with one has none.
+  const q = page(WORK2([{ kind: "mcp", name: "grafana" }], ["grafana-main"]));
+  q.open("work");
+  await q.flush();
+  assert.ok(!rows(q).some((r) => r.startsWith("    ")), rows(q).join("\n"));
+  // PROD chip beside a production token.
+  // (The fake DOM cannot draw the Tokens picker's own production badge, so the meta says prod after the form is filled.)
+  const r = page(WORK2([{ kind: "mcp", name: "grafana" }], ["grafana-main", "grafana-alt2"]));
+  r.open("work");
+  await r.flush();
+  r.box.stEntries = META2.map((t) => (t.name === "grafana-alt2" ? Object.assign({}, t, { prod: true }) : t));
+  r.run("drawLibPicker()");
+  assert.ok(rows(r).includes("    [ ] grafana-alt2 {PROD}"), rows(r).join("\n"));
+});
+
+test("ticks save tokens", async () => {
+  const p = page(WORK2([{ kind: "mcp", name: "grafana" }]));
+  p.open("work");
+  await p.flush();
+  tickTok(p, "grafana-alt", true);
+  assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana", tokens: ["grafana-alt"] });
+  assert.ok(!rows(p)[1].includes("--"), "a choice is made: the choose line is gone: " + rows(p)[1]);
+  tickTok(p, "grafana-main", true);
+  assert.deepStrictEqual(libOf(p, "grafana").tokens, ["grafana-main", "grafana-alt"], "the candidates' order, not the order of the ticks");
+  assert.strictEqual(p.run("pfFormIsDirty()"), true);
+  tickTok(p, "grafana-main", false);
+  tickTok(p, "grafana-alt", false);
+  assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana" }, "nothing ticked: no choice saved");
+  assert.match(rows(p)[1], /Choose which ones it uses/);
+  assert.strictEqual(p.run("pfFormIsDirty()"), false);
+});
+
+test("an unrelated save keeps a desktop tokens choice, and unticking the entry takes its tokens away", async () => {
+  const p = page(WORK2([{ kind: "mcp", name: "grafana", tokens: ["grafana-alt", "grafana-main"] }, { kind: "skill", name: "pre-flight" }]));
+  p.open("work");
+  await p.flush();
+  tickRow(p, "terraform-review", true);
+  assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana", tokens: ["grafana-alt", "grafana-main"] });
+  assert.deepStrictEqual(rows(p).slice(1, 4), ["[x] grafana", "    [x] grafana-main", "    [x] grafana-alt"]);
+  tickRow(p, "grafana", false);
+  assert.ok(!libOf(p, "grafana"));
+  tickRow(p, "grafana", true);
+  assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana" }, "ticked again: a new pick has no tokens");
+  // The page sends the choice as `tokens`, and never as the old `token`.
+  const sent = p.run("JSON.stringify(readForm().library)");
+  assert.ok(!/"token":/.test(sent), sent);
+});
+
+test("a saved token that is no longer bound is a ticked stale row; unticking it ends the problem", async () => {
+  const p = page(WORK2([{ kind: "mcp", name: "grafana", tokens: ["grafana-main", "grafana-old"] }]));
+  p.open("work");
+  await p.flush();
+  assert.deepStrictEqual(rows(p).slice(1, 5), ["[x] grafana", "    [x] grafana-main", "    [ ] grafana-alt", "    [x] grafana-old -- grafana-old: no longer in this project"]);
+  tickTok(p, "grafana-old", false);
+  assert.deepStrictEqual(libOf(p, "grafana").tokens, ["grafana-main"]);
+  assert.ok(!rows(p).some((r) => /no longer/.test(r)), rows(p).join("\n"));
+});
+
+test("bearer last tick disabled, with its reason; the default shows ticked and a list back to it saves no choice", async () => {
+  const p = page(WORK2([{ kind: "mcp", name: "kb-bearer" }]));
+  p.open("work");
+  await p.flush();
+  const r = rows(p);
+  const at = r.indexOf("[x] kb-bearer");
+  assert.deepStrictEqual(r.slice(at, at + 3), ["[x] kb-bearer", "    [x] kb-a (off) ~ Turn the entry off to stop using it", "    [ ] kb-b"], r.join("\n"));
+  assert.deepStrictEqual(libOf(p, "kb-bearer"), { kind: "mcp", name: "kb-bearer" }, "nothing is ticked for it: the default needs no saved choice");
+  tickTok(p, "kb-b", true);
+  assert.deepStrictEqual(libOf(p, "kb-bearer").tokens, ["kb-a", "kb-b"]);
+  assert.ok(!rows(p).some((x) => /\(off\)/.test(x)), "two ticked: either can go");
+  tickTok(p, "kb-a", false);
+  assert.deepStrictEqual(libOf(p, "kb-bearer").tokens, ["kb-b"]);
+  assert.ok(rows(p).includes("    [x] kb-b (off) ~ Turn the entry off to stop using it"), rows(p).join("\n"));
+  // Back to the default alone, with no choice saved when the editor opened: no choice again.
+  tickTok(p, "kb-a", true);
+  tickTok(p, "kb-b", false);
+  assert.deepStrictEqual(libOf(p, "kb-bearer"), { kind: "mcp", name: "kb-bearer" });
+  assert.strictEqual(p.run("pfFormIsDirty()"), false);
+  // A choice saved before stays, even when it is the default alone.
+  const q = page(WORK2([{ kind: "mcp", name: "kb-bearer", tokens: ["kb-a", "kb-b"] }]));
+  q.open("work");
+  await q.flush();
+  tickTok(q, "kb-b", false);
+  assert.deepStrictEqual(libOf(q, "kb-bearer").tokens, ["kb-a"]);
+});
+
+test("a locked project's token ticks are off too", async () => {
+  const doc = { tpl: Object.assign({}, proj448([{ kind: "mcp", name: "grafana" }]).work, { name: "tpl", editable: false }) };
+  const p = page({ stored: doc, meta: META2 });
+  p.box.profiles = PROFILES.concat([{ name: "tpl", editable: false, runtime: "box" }]);
+  p.open("tpl");
+  await p.flush();
+  p.run("syncEditorActions()");
+  const boxes = p.$("pf-lib-list").querySelectorAll(".pf-lib-tok input");
+  assert.ok(boxes.length === 2 && boxes.every((b) => b.disabled));
+});
+
+test("the no-select note is gone, and the phone words come from the model", () => {
+  const app = read("app.js");
+  assert.ok(!/no token select/i.test(app), "the note about a missing select is gone");
+  assert.ok(!/typeof q\.token\b|pick\.token\s*=/.test(app.slice(app.indexOf("function renderLibPicker"), app.indexOf("// --- the AWS connections block"))), "the Library block no longer reads a single token");
+  const block = app.slice(app.indexOf("function syncLibBlock"), app.indexOf("// --- the AWS connections block"));
+  assert.match(block, /libTokenGroup\(/);
+  assert.match(app, /libTokenNext\(/);
+});
+
+test("phone.css: the token ticks are indented under their entry and keep the 44px row", () => {
+  assert.match(PHONE_CSS, /#pf-lib-block \.pf-lib-toks \{[^}]*margin: 0 0 4px 28px;/);
+  assert.match(PHONE_CSS, /#pf-lib-block \.lib-why \{[^}]*flex: 1 0 100%;/);
+  assert.match(PHONE_CSS, /\.pf-check \{ min-height: var\(--tap\); \}/);
+  assert.match(PHONE_CSS, /#pf-lib-block \.pf-lib-tok \.pf-st-text > :first-child \{[^}]*font-family: var\(--font-mono\)/);
 });

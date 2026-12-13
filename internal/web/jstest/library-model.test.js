@@ -5,7 +5,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const {
   libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
-  LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, libSendsBearerTo, libTokenCands, libBearerHosts,
+  LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext, libBearerHosts,
 } = require("../static/librarymodel.js");
 const { mcpLineText, mcpLeftOutLines, accessModel } = require("../static/accessmodel.js");
 const { dropsRow } = require("../static/steerrail.js");
@@ -183,8 +183,8 @@ test("libPhoneProblemText", () => {
 test("mcpLineText: credential, token_choice and image", () => {
   assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "credential", provider: "Sentry" }, false), "sentry — needs a Sentry token");
   assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "credential" }, false), "sentry — needs a token");
-  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "token_choice", provider: "Sentry" }, false), "sentry — choose which Sentry token it uses");
-  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "token_choice" }, false), "sentry — choose which token it uses");
+  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "token_choice", provider: "Sentry" }, false), "sentry — choose which Sentry tokens it uses");
+  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "token_choice" }, false), "sentry — choose which tokens it uses");
   assert.strictEqual(mcpLineText({ name: "docs-kb", host: "", code: "image" }, false), "docs-kb — not available in this box");
 });
 
@@ -202,7 +202,7 @@ test("mcpLeftOutLines passes the provider to the line", () => {
   ], { name: "work", editable: true }, "work");
   assert.deepStrictEqual(m.lines.map((l) => l.text), [
     "sentry — needs a Sentry token",
-    "grafana — choose which Grafana token it uses",
+    "grafana — choose which Grafana tokens it uses",
     "x — not available in this box",
   ]);
   assert.deepStrictEqual(m.lines.map((l) => l.allow), [false, false, false]);
@@ -277,7 +277,7 @@ test("dropsRow: a coded skill drop reads in mcpLineText's words, grouped with th
 
 test("dropsRow: a coded MCP drop names its provider, as the Access tab does (R4)", () => {
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [SENTRY_DROP] }).v, "sentry \u2014 needs a Sentry token");
-  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "sentry", code: "token_choice", provider: "Sentry" }] }).v, "sentry \u2014 choose which Sentry token it uses");
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "sentry", code: "token_choice", provider: "Sentry" }] }).v, "sentry \u2014 choose which Sentry tokens it uses");
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "sentry", code: "credential" }] }).v, "sentry \u2014 needs a token", "no provider: the generic line");
 });
 
@@ -361,4 +361,53 @@ test("the new model names work in a context with no require and no module (the p
   for (const f of ["accessmodel.js", "librarymodel.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", f), "utf8"), ctx, { filename: f });
   const out = vm.runInContext(`JSON.stringify([libSendsBearerTo({ hosts: [{ host: "A.example.com.", port: 0 }] }, "a.example.com"), libTokenCands(${JSON.stringify(BEARER)}, {}, ${JSON.stringify(BMETA)}), libProblems(${JSON.stringify(SENTRY)}, { tokens: ["sentry-prod"], tokens_chosen: ["sentry-old"] }, ${JSON.stringify(TMETA)}).map((p) => p.text), LIB_TOKEN_LABEL, LIB_LAST_TOKEN_REASON])`, ctx);
   assert.deepStrictEqual(JSON.parse(out), [true, ["kb-a", "kb-b"], ["sentry-old: no longer in this project"], "Tokens", "Turn the entry off to stop using it"]);
+});
+
+// ---- the tick group (#448): the one model the project page and the phone editor draw ----------------------------------------------
+
+test("libTokenGroup: shown with two or more candidates or a stale saved token; rows are the candidates then the stale names", () => {
+  const two = proj({ tokens: ["sentry-prod", "sentry-dev"] });
+  assert.strictEqual(LIB_CHOOSE_TOKENS, "Choose tokens");
+  assert.strictEqual(libTokenGroup(SENTRY, proj({ tokens: ["sentry-prod"] }), TMETA), null, "one candidate, nothing stale: nothing to choose");
+  assert.strictEqual(libTokenGroup(SENTRY, proj({ tokens: [] }), TMETA), null);
+  assert.strictEqual(libTokenGroup(ENTRIES[5], two, TMETA), null, "a skill");
+  assert.strictEqual(libTokenGroup(null, two, TMETA), null);
+  const g = libTokenGroup(SENTRY, two, TMETA);
+  assert.deepStrictEqual([g.rows, g.on, g.bearer, g.stale, g.last], [["sentry-prod", "sentry-dev"], [], false, [], ""]);
+  const stale = libTokenGroup(SENTRY, Object.assign({}, two, { tokens_chosen: ["sentry-dev", "sentry-old"] }), TMETA);
+  assert.deepStrictEqual([stale.rows, stale.on, stale.stale.map((q) => q.token)], [["sentry-prod", "sentry-dev", "sentry-old"], ["sentry-dev", "sentry-old"], ["sentry-old"]]);
+  const one = libTokenGroup(SENTRY, Object.assign({}, proj({ tokens: ["sentry-prod"] }), { tokens_chosen: ["sentry-old"] }), TMETA);
+  assert.deepStrictEqual(one.rows, ["sentry-prod", "sentry-old"], "one candidate and a stale token: shown");
+});
+
+test("libTokenGroup: a bearer entry shows its own token ticked when nothing is saved, and its only tick stays", () => {
+  const g = libTokenGroup(BEARER, proj(), BMETA);
+  assert.deepStrictEqual([g.rows, g.on, g.bearer, g.last], [["kb-a", "kb-b"], ["kb-a"], true, "kb-a"]);
+  const both = libTokenGroup(BEARER, proj({ tokens_chosen: ["kb-a", "kb-b"] }), BMETA);
+  assert.deepStrictEqual([both.on, both.last], [["kb-a", "kb-b"], ""]);
+  const b = libTokenGroup(BEARER, proj({ tokens_chosen: ["kb-b"] }), BMETA);
+  assert.strictEqual(b.last, "kb-b");
+});
+
+test("libTokenNext: the candidates' order; none ticked saves none; a bearer list back to its default alone saves none unless one was saved before", () => {
+  const two = proj({ tokens: ["sentry-prod", "sentry-dev"] });
+  const g = libTokenGroup(SENTRY, two, TMETA);
+  assert.deepStrictEqual(libTokenNext(SENTRY, g, "sentry-dev", true, false), ["sentry-dev"]);
+  const g1 = libTokenGroup(SENTRY, Object.assign({}, two, { tokens_chosen: ["sentry-dev"] }), TMETA);
+  assert.deepStrictEqual(libTokenNext(SENTRY, g1, "sentry-prod", true, false), ["sentry-prod", "sentry-dev"], "candidate order, not tick order");
+  assert.strictEqual(libTokenNext(SENTRY, g1, "sentry-dev", false, true), null, "a stdio entry with nothing ticked saves no choice");
+  const b = libTokenGroup(BEARER, proj({ tokens_chosen: ["kb-a", "kb-b"] }), BMETA);
+  assert.strictEqual(libTokenNext(BEARER, b, "kb-b", false, false), null, "back to [default]: no choice, when none was saved");
+  assert.deepStrictEqual(libTokenNext(BEARER, b, "kb-b", false, true), ["kb-a"], "a choice saved before stays");
+  assert.deepStrictEqual(libTokenNext(BEARER, b, "kb-a", false, false), ["kb-b"]);
+});
+
+test("the tick-group names work in a context with no require and no module (the page)", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const ctx = vm.createContext({});
+  for (const f of ["accessmodel.js", "librarymodel.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", f), "utf8"), ctx, { filename: f });
+  const out = vm.runInContext(`JSON.stringify([LIB_CHOOSE_TOKENS, libTokenGroup(${JSON.stringify(BEARER)}, {}, ${JSON.stringify(BMETA)}).rows, libTokenNext(${JSON.stringify(BEARER)}, libTokenGroup(${JSON.stringify(BEARER)}, { tokens_chosen: ["kb-a", "kb-b"] }, ${JSON.stringify(BMETA)}), "kb-b", false, true), mcpLeftOutLines([{ name: "s", code: "token_stale" }], null, "p").lines[0].chooseTokens])`, ctx);
+  assert.deepStrictEqual(JSON.parse(out), ["Choose tokens", ["kb-a", "kb-b"], ["kb-a"], "Choose tokens"]);
 });

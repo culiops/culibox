@@ -411,6 +411,19 @@ async function accAllowOpen(project, host) {
   } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
 }
 
+// accOpenLibrary: "Choose tokens" on a left-out row (#448): the project's page at its Library block, where the ticks are (the phone: its editor, scrolled
+// to the block). Nothing is saved. The refusals are accAllowOpen's words; "opened" needs none.
+async function accOpenLibrary(project) {
+  const phone = typeof mobileActive === "function" && typeof window !== "undefined" && mobileActive(window.innerWidth);
+  const open = phone && typeof pfPhoneOpenLibrary === "function" ? pfPhoneOpenLibrary : typeof pfvOpenLibrary === "function" ? pfvOpenLibrary : null;
+  if (!open) { showToast("The project page is not available here.", { error: true }); return; }
+  try {
+    const said = await open(project);
+    if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
+    else if (said === "unavailable") showToast("Could not open the project " + project + " here.");
+  } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
+}
+
 // accDenyConfirm: the question for allowing `host` in `profile`. Cancel is the one the keyboard starts on. extra (#409) is for a
 // left-out MCP server: { server, beforeOpen } adds "<server> comes back in the next session." to the question, keys the buttons
 // by the server (two servers can share a host), and runs beforeOpen (the New session dialog closing) before the editor opens.
@@ -478,6 +491,16 @@ function accMCPLines(m, project, ask) {
       if (ask.asked === l.name) {
         line.appendChild(accDenyConfirm(l.host, project, (focus) => ask.set(null, focus), { server: l.name, beforeOpen: ask.beforeOpen }));
       }
+    }
+    // #448: a saved token that is no longer in the project: its fix is the project's Library block. Not offered without a project to open.
+    if (l.chooseTokens && project) {
+      const b = accKey(accEl("button", "btn btn-sm", l.chooseTokens), "mcp:" + l.name, "mcp-choose");
+      b.type = "button";
+      b.onclick = async () => {
+        if (typeof ask.beforeOpen === "function") ask.beforeOpen();
+        await accOpenLibrary(project);
+      };
+      line.appendChild(b);
     }
     box.appendChild(line);
   }

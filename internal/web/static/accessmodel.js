@@ -120,8 +120,22 @@ function accLoadedLine(name, host) {
   return { name, host, port: 443, code: "", provider: "", text: name + " \u2014 " + accThrough(host), listed: false, allow: false, shared: false, loaded: true };
 }
 
-// Q3: the left-out line when more than one token of the provider is bound and none is chosen (one place for the words).
-const ACC_TOKEN_CHOICE_LINE = (provider) => "choose which " + (provider ? provider + " " : "") + "token it uses";
+// Q3: the left-out line when more than one token of the provider is bound and none is chosen (one place for the words). A bearer entry has no
+// provider: its line names the host when the row carries one (draft words, #448: the Go reason's plural, "choose which %s tokens it uses").
+const ACC_TOKEN_CHOICE_LINE = (provider, host) => "choose which " + (provider ? provider + " tokens" : host ? "tokens for " + host : "tokens") + " it uses";
+// #448: a saved token is no longer in the project. The preview carries no token name (the row is named by its server name), so the line says
+// "a chosen token"; the project page, where the pick is, shows which one.
+const ACC_TOKEN_STALE_LINE = "a chosen token is no longer in this project";
+// #448: the two reasons Go gives a server whose name cannot be used (library.ReasonNameClash, ReasonNameTooLongFmt without the name).
+const ACC_NAME_CLASH_LINE = "another library server has this name";
+const ACC_NAME_TOO_LONG_LINE = "name too long, rename the token";
+
+// accChooseTokens: librarymodel.js' LIB_CHOOSE_TOKENS, a bare name behind typeof (it is a global in the browser, where both files load; only under node,
+// where each is a module, is it required). "" when neither is there.
+function accChooseTokens() {
+  if (typeof LIB_CHOOSE_TOKENS === "string") return LIB_CHOOSE_TOKENS;
+  return typeof module !== "undefined" && module.exports ? require("./librarymodel.js").LIB_CHOOSE_TOKENS : "";
+}
 
 // accArticle: "a" or "an" for the word that follows it ("a Sentry token", "an Atlassian token"): an before a vowel letter.
 const accArticle = (word) => (/^[aeiou]/i.test(String(word || "")) ? "an" : "a");
@@ -141,7 +155,10 @@ function mcpLineText(it, listed) {
     // A Library server that needs a token: no provider, the host its token must be able to reach (1b). A provider entry names its provider.
     case "credential": return name + " \u2014 needs " + (it.provider ? accArticle(it.provider) + " " + it.provider + " token" : host ? "a token for " + host : "a token");
     case "store_locked": return name + " \u2014 " + ACC_STORE_LOCKED_LINE;
-    case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider);
+    case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider, host);
+    case "token_stale": return name + " \u2014 " + ACC_TOKEN_STALE_LINE;
+    case "name_clash": return name + " \u2014 " + ACC_NAME_CLASH_LINE;
+    case "name_too_long": return name + " \u2014 " + ACC_NAME_TOO_LONG_LINE;
     case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
     case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
     case "image": return name + " \u2014 not available in this box";
@@ -156,8 +173,10 @@ function mcpLineText(it, listed) {
 // a credential, the editor can take the host, it does not list it yet, and the server said the host can be allowed. A project
 // the editor cannot take a host for gets the #388 note instead; an unknown one (the session's project was deleted) gets neither
 // Allow nor a note, as there is no project to fix. null when no item carries a code.
-//   -> null | { lines: [{ name, host, port, code, provider, text, allow, listed, shared }], note }
+//   -> null | { lines: [{ name, host, port, code, provider, entry, text, allow, listed, shared, chooseTokens }], note }
 //   provider: the drop's provider label ("Sentry"), "" when it names none; the credential and token_choice lines use it.
+//   entry: the Library entry the server comes from (a name differs from it when an entry has one server per token), "" for a drop with none.
+//   chooseTokens: the label of the line's action (librarymodel.js LIB_CHOOSE_TOKENS), which opens the project's Library block; "" for none.
 function mcpLeftOutLines(items, p, project) {
   const raw = Array.isArray(items) ? items : [];
   const qualifies = accHoldsCredentials(p);
@@ -167,7 +186,9 @@ function mcpLeftOutLines(items, p, project) {
     const listed = d.code === "not_allowed" && host !== "" && accListed(p, host);
     const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "" };
     return {
-      name: it.name, host, port: it.port, code: it.code, provider: it.provider, text: mcpLineText(it, listed), listed,
+      name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry: typeof d.entry === "string" ? d.entry : "", text: mcpLineText(it, listed), listed,
+      // #448: a saved token that is no longer in the project has one fix, the ticks of the project's Library block: the action's label.
+      chooseTokens: d.code === "token_stale" ? accChooseTokens() : "",
       allow: can && !listed && d.code === "not_allowed" && d.allowable === true && host !== "", shared: host !== "" && accSharedHost(host),
     };
   });

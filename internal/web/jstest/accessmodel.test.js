@@ -2,7 +2,7 @@
 // accessmodel.js: the Access view's pure model (spec 5.7) and the grant form's gate.
 const test = require("node:test");
 const assert = require("node:assert");
-const { accessModel, grantFormState, accTone, accEventTime, elevBanner, ACCESS_EVENTS, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLeftOutLines, mcpLeftOutWord } = require("../static/accessmodel.js");
+const { accessModel, grantFormState, accTone, accEventTime, elevBanner, ACCESS_EVENTS, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLeftOutLines, mcpLeftOutWord, mcpLineText } = require("../static/accessmodel.js");
 const { hhmm } = require("../static/sessionrow.js");
 
 const NOW = Date.parse("2026-10-27T15:19:00Z");
@@ -1095,4 +1095,29 @@ test("accQualifies is accHoldsCredentials plus its runtime test: the credential 
     const want = !!p && typeof p === "object" && p.runtime !== "host" && accHoldsCredentials(p);
     assert.strictEqual(accQualifies(p), want, JSON.stringify(p));
   }
+});
+
+test("mcpLeftOutLines (#448): a token_stale left-out names the server and has Choose tokens", () => {
+  const m = mcpLeftOutLines([
+    { kind: "mcp", name: "sentry-staging", entry: "sentry", code: "token_stale", provider: "Sentry" },
+    { kind: "mcp", name: "kb-bearer", entry: "kb-bearer", code: "token_stale", host: "mcp.kb.example.com" },
+  ], MCP_PROJECT(), "work");
+  assert.deepStrictEqual(m.lines.map((l) => l.text), [
+    "sentry-staging — a chosen token is no longer in this project",
+    "kb-bearer — a chosen token is no longer in this project",
+  ]);
+  assert.deepStrictEqual(m.lines.map((l) => l.chooseTokens), ["Choose tokens", "Choose tokens"], "the action is Choose tokens");
+  assert.deepStrictEqual(m.lines.map((l) => l.allow), [false, false], "never an Allow for a token");
+  assert.deepStrictEqual(m.lines.map((l) => l.entry), ["sentry", "kb-bearer"]);
+  // Only a stale token has the action here.
+  const others = mcpLeftOutLines([{ name: "a", code: "token_choice", provider: "Sentry" }, { name: "b", code: "image" }, { name: "c", code: "credential" }], MCP_PROJECT(), "work");
+  assert.deepStrictEqual(others.lines.map((l) => l.chooseTokens), ["", "", ""]);
+});
+
+test("mcpLineText (#448): the choose line is plural, and a bearer entry's names the host when the row has it", () => {
+  assert.strictEqual(mcpLineText({ name: "sentry", host: "", code: "token_choice", provider: "Sentry" }, false), "sentry — choose which Sentry tokens it uses");
+  assert.strictEqual(mcpLineText({ name: "kb", host: "mcp.kb.example.com", code: "token_choice" }, false), "kb — choose which tokens for mcp.kb.example.com it uses");
+  assert.strictEqual(mcpLineText({ name: "kb", host: "", code: "token_choice" }, false), "kb — choose which tokens it uses");
+  assert.strictEqual(mcpLineText({ name: "sentry-prod", host: "", code: "name_clash" }, false), "sentry-prod — another library server has this name");
+  assert.strictEqual(mcpLineText({ name: "sentry-a-very-long-token-name", host: "", code: "name_too_long" }, false), "sentry-a-very-long-token-name — name too long, rename the token");
 });

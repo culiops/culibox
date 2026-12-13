@@ -18,7 +18,7 @@
 //
 // Every top-level name here starts with pfl/PFL_ (the page scripts share one scope). Classic script: profilepage.js's helpers (pfvMk,
 // pfvReg, pfvSelect, pfvDrawLink, pfvChanged, pfvEditDirty, ...), profileview.js's (pfvLibPicks, pfvLibDraft), librarymodel.js's
-// (libRowsFor, libProblems, libTokenCands, LIB_TOKEN_LABEL) and librarypage.js's libState are read at call time, by bare name.
+// (libRowsFor, libProblems, libTokenGroup, libTokenNext, LIB_TOKEN_LABEL) and librarypage.js's libState are read at call time, by bare name.
 
 // Every [Qn] word lives in one const (rule R12). Q10: the reason a link waits while the block has unsaved ticks.
 const PFL_SAVE_FIRST = "Save or discard the library change first";
@@ -158,34 +158,31 @@ function pflAction(p, off, e) {
   return null;
 }
 
-// pflTokenTicks: the choice of tokens under a tick: the label "Tokens" (LIB_TOKEN_LABEL) and a tick per token, the candidates in their order
-// and then the saved names that are no longer candidates (ticked, each with its amber line, so unticking ends the problem). `on` is what
-// is ticked as things stand: the saved names, or, for a bearer entry with none saved, its own token (the default it uses).
-// The choice is whatever is ticked after a change, in the order drawn; a stdio entry with nothing ticked saves no choice. A bearer entry
-// always has a token, so its last tick is disabled with the reason (an empty choice would save nothing, which means the default).
+// pflTokenTicks: the choice of tokens under a tick: the label "Tokens" (LIB_TOKEN_LABEL) and a tick per row of the group (librarymodel.js
+// libTokenGroup, which the phone editor draws too): the candidates in their order and then the saved names that are no longer candidates
+// (ticked, each with its amber line, so unticking ends the problem). The choice is whatever is ticked after a change (libTokenNext); a
+// stdio entry with nothing ticked saves no choice. A bearer entry always has a token, so its last tick is disabled with the reason (an
+// empty choice would save nothing, which means the default).
 // hadChoice: the stored project had tokens saved for this pick.
-function pflTokenTicks(rec, e, pick, rows, on, stale, prod, bearer, hadChoice) {
+function pflTokenTicks(rec, e, pick, g, prod, hadChoice) {
   const wrap = pfvMk("div", "lib-tok");
   wrap.append(pfvMk("span", "lib-tok-l", LIB_TOKEN_LABEL));
   const list = pfvMk("div", "lib-tok-list");
   list.setAttribute("role", "group");
   list.setAttribute("aria-label", LIB_TOKEN_LABEL + " for " + e.name);
-  for (const n of rows) {
+  for (const n of g.rows) {
     const key = "library:token:" + e.name + ":" + n;
     const item = pfvMk("div", "lib-tokrow");
     const lab = pfvMk("label", "pfv-check");
     const cb = pfvMk("input");
     cb.type = "checkbox";
-    cb.checked = on.includes(n);
-    const last = bearer && cb.checked && on.length === 1;
-    setDisabledReason(cb, last, LIB_LAST_TOKEN_REASON, true);
+    cb.checked = g.on.includes(n);
+    setDisabledReason(cb, g.last === n, LIB_LAST_TOKEN_REASON, true);
     cb.onchange = () => {
       // aria-disabled does not stop a browser from toggling the box: the last bearer tick goes back.
       if (cb.getAttribute("aria-disabled") === "true") { cb.checked = true; return; }
-      const next = rows.filter((x) => (x === n ? cb.checked : on.includes(x)));
-      // A bearer entry whose list is back to its own token alone, and had no saved choice when the editor opened, saves no choice: [default]
-      // would make the grant a chosen one and mark the page changed with nothing different on it. A choice saved before stays, as the user's own.
-      if (next.length && !(bearer && !hadChoice && next.length === 1 && next[0] === e.token)) pick.tokens = next;
+      const next = libTokenNext(e, g, n, cb.checked, hadChoice);
+      if (next) pick.tokens = next;
       else delete pick.tokens;
       pfvChanged(rec, key);
     };
@@ -195,7 +192,7 @@ function pflTokenTicks(rec, e, pick, rows, on, stale, prod, bearer, hadChoice) {
     if (prod.has(n)) t.append(pfvMk("span", "chip chip-prod lib-chip", "PROD"));
     lab.append(cb, t);
     item.append(lab);
-    const line = stale.find((p) => p.token === n);
+    const line = g.stale.find((p) => p.token === n);
     if (line) item.append(pfvMk("span", "lib-need", line.text));
     list.append(item);
   }
@@ -244,15 +241,11 @@ function pflEntry(rec, c, e, row, off) {
     ent.append(line);
   }
   // The ticks: two or more candidates, or a saved token that is no longer one (to choose again). One candidate and nothing stale: nothing to choose.
-  const cands = libTokenCands(e, draft, meta);
-  const stale = problems.filter((q) => q.code === "token_stale");
-  if (cands.length < 2 && !stale.length) return ent;
-  const bearer = e.auth === "bearer";
-  const dflt = bearer && typeof e.token === "string" && cands.includes(e.token) ? [e.token] : [];
-  const rows = cands.concat(saved.filter((n) => !cands.includes(n)));
+  const g = libTokenGroup(e, draft, meta);
+  if (!g) return ent;
   const prod = new Set(meta.filter((t) => t && t.prod === true).map((t) => t.name));
   const stored = pfvLibPicks(c.doc.library).find((q) => q.kind === e.kind && q.name === e.name);
-  ent.append(pflTokenTicks(rec, e, pick, rows, saved.length ? saved : dflt, stale, prod, bearer, !!(stored && stored.tokens)));
+  ent.append(pflTokenTicks(rec, e, pick, g, prod, !!(stored && stored.tokens)));
   return ent;
 }
 

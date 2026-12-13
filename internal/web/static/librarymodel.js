@@ -19,6 +19,9 @@ const LIB_TOKEN_CHOICE_PROBLEM = (label) => "This project has more than one " + 
 const LIB_TOKEN_STALE_LINE = (name) => name + ": no longer in this project";
 // A bearer entry always has a token: the last tick cannot go, and the reason is the tick's title.
 const LIB_LAST_TOKEN_REASON = "Turn the entry off to stop using it";
+// The action on a left-out row whose choice has to be made again (a saved token that is no longer in the project): it opens the project at
+// its Library block, where the ticks are.
+const LIB_CHOOSE_TOKENS = "Choose tokens";
 
 // 1b, the token step of the add dialog (design 17.3). "Credentials" is the name of the Settings tab the link opens, a label of its own.
 const LIB_ASKS_TOKEN = "This server asks for a token.";
@@ -304,6 +307,36 @@ function libProblems(entry, draft, tokensMeta) {
   return [];
 }
 
+// libTokenGroup: the tick group of a ticked MCP entry, the one the project page (pfv-library.js) and the phone editor (app.js) draw, so the
+// two cannot differ. null when there is nothing to choose: fewer than two candidates and no saved token gone stale.
+//   draft  as libProblems': `tokens` (bound) and `tokens_chosen` (saved for this entry)
+//   -> null | {rows: [name], on: [name], bearer, stale: [{code: "token_stale", token, text}], last}
+//   rows: the candidates in their order, then the saved names that are no longer one (ticked, each with its stale line).
+//   on: what is ticked as things stand: the saved names; for a bearer entry with none saved, its own token (the default it uses).
+//   last: a bearer entry's only ticked name, whose tick stays (LIB_LAST_TOKEN_REASON); "" for none.
+function libTokenGroup(entry, draft, tokensMeta) {
+  if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return null;
+  const p = draft && typeof draft === "object" ? draft : {};
+  const saved = libList(p.tokens_chosen);
+  const cands = libTokenCands(entry, p, tokensMeta);
+  const stale = libProblems(entry, p, tokensMeta).filter((q) => q.code === "token_stale");
+  if (cands.length < 2 && !stale.length) return null;
+  const bearer = entry.auth === "bearer";
+  const dflt = bearer && typeof entry.token === "string" && cands.includes(entry.token) ? [entry.token] : [];
+  const on = saved.length ? saved : dflt;
+  return { rows: cands.concat(saved.filter((n) => !cands.includes(n))), on, bearer, stale, last: bearer && on.length === 1 ? on[0] : "" };
+}
+
+// libTokenNext: the choice to save after the tick of `name` is set to `checked` in a group (libTokenGroup's), in the order drawn; null saves no
+// choice (a stdio entry with nothing ticked). A bearer entry whose list is back to its own token alone, with no choice saved when the editor
+// opened (hadChoice false), saves none either: [default] would make the grant a chosen one and mark the page changed with nothing different
+// on it. A choice saved before stays, as the user's own.
+function libTokenNext(entry, group, name, checked, hadChoice) {
+  const next = group.rows.filter((x) => (x === name ? checked : group.on.includes(x)));
+  const dflt = group.bearer && !hadChoice && next.length === 1 && next[0] === entry.token;
+  return next.length && !dflt ? next : null;
+}
+
 // libPhoneProblemText: the shorter words the phone editor shows (no action buttons there).
 function libPhoneProblemText(p) {
   if (!p || typeof p !== "object") return "";
@@ -339,6 +372,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
     libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
-    LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, libSendsBearerTo, libTokenCands,
+    LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext,
   };
 }
