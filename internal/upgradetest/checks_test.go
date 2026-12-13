@@ -211,10 +211,14 @@ func TestAllowRulesAllowOnlyTheEmbeddedStatuslineScript(t *testing.T) {
 	moded := cur
 	moded.Mode = 0o644
 	link := Entry{Type: "symlink", Mode: 0o755, Target: "/x"}
+	was0644 := old
+	was0644.Mode = 0o644
 	for name, c := range map[string]struct{ before, after Snapshot }{
 		"another content":         {Snapshot{p: old}, Snapshot{p: other}},
 		"a mode change":           {Snapshot{p: old}, Snapshot{p: moded}},
 		"a symlink in its place":  {Snapshot{p: old}, Snapshot{p: link}},
+		"was 0644":                {Snapshot{p: was0644}, Snapshot{p: cur}},
+		"was a symlink":           {Snapshot{p: link}, Snapshot{p: cur}}, // mode 0755: only the type check refuses it (macOS)
 		"vanished":                {Snapshot{p: old}, Snapshot{}},
 		"appeared":                {Snapshot{}, Snapshot{p: cur}},
 		"another script":          {Snapshot{"r/bin/other.sh": old}, Snapshot{"r/bin/other.sh": cur}},

@@ -238,9 +238,9 @@ func settingsRule(rewrite func(string) string) Rule {
 }
 
 // statuslineScriptRule allows the bundled statusLine script to be rewritten on
-// upgrade: vN's start brings every account's bin/ copy up to its embedded script
-// (account.reprovisionAll), and docs/UPGRADING.md lists the file as one CuliBox
-// rewrites. Only this one file, and only to exactly the script this build embeds:
+// upgrade: there is one shared copy, <root>/bin/statusline-ratelimits.sh, not one per
+// account. vN's start rewrites it to its embedded script (account.reprovisionAll ->
+// writeScript), and docs/UPGRADING.md lists the file as one CuliBox rewrites. Only this one file, and only to exactly the script this build embeds:
 // a regular file with mode 0755 on both sides, whose new bytes are statusline.Script.
 // It does not allow the file to appear, vanish or change to anything else.
 func statuslineScriptRule() Rule {
