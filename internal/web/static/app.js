@@ -6166,7 +6166,7 @@ function readForm() {
   if (tokens) p.tokens = tokens;
   // Every pick the user did not untick, each with the tokens chosen for it. Sorted: the order a tick was made in is not a change
   // (pfFormIsDirty reads this text).
-  if (pfLibPicks.length) p.library = pfLibPicks.map((q) => (q.tokens ? Object.assign({}, q, { tokens: q.tokens.slice() }) : Object.assign({}, q))).sort((a, b) => (a.kind + "/" + a.name < b.kind + "/" + b.name ? -1 : 1));
+  if (pfLibPicks.length) p.library = pfvSortPicks(pfLibPicks.map((q) => (q.tokens ? Object.assign({}, q, { tokens: q.tokens.slice() }) : Object.assign({}, q))));
   // Only when a connection is ticked: no key keeps a legacy profile's JSON as it was.
   const conns = awscToSend(readAwscTicked());
   if (conns) p.aws_connections = conns;

@@ -713,6 +713,46 @@ func TestResolveNameClash(t *testing.T) {
 	}
 }
 
+// A server left out as stale or too long still holds its name: while Sentry's
+// prod token is unbound, a later entry named sentry-prod must not take the name,
+// or it would lose it back when the token is bound again (a tool name would
+// change meaning between sessions).
+func TestResolveLeftOutServerKeepsItsName(t *testing.T) {
+	added := Entry{Name: "sentry-prod", Kind: KindMCP, Origin: OriginAdded,
+		Source: Source{Type: "image", Command: "other-mcp"},
+		Needs:  Needs{Provider: "other", ProviderLabel: "Other"}}
+	entries := append(Shipped(), added)
+	bound := []config.StaticToken{sentryTok("staging"), tok("o", "other")} // prod is unbound
+	picks := []config.LibraryPick{multiPick("sentry", "prod", "staging"), multiPick("sentry-prod")}
+	for i := 0; i < 20; i++ {
+		got := Resolve(entries, picks, bound, noVersions, "agentbox-env", ResolveEnv{})
+		if gs := serverNames(got); !reflect.DeepEqual(gs, []string{"sentry-staging"}) {
+			t.Fatalf("run %d: servers = %v", i, gs)
+		}
+		want := []bundle.Drop{
+			{Kind: "mcp", Name: "sentry-prod", Code: bundle.CodeTokenStale, Entry: "sentry", Token: "prod", Reason: "the chosen Sentry token prod is no longer in this project"},
+			{Kind: "mcp", Name: "sentry-prod", Code: bundle.CodeNameClash, Entry: "sentry-prod", Reason: ReasonNameClash},
+		}
+		if !reflect.DeepEqual(got.Drops, want) {
+			t.Fatalf("run %d: drops = %+v", i, got.Drops)
+		}
+	}
+	// A server whose name is too long is held the same way.
+	long := strings.Repeat("a", 60)
+	clashing := Entry{Name: "sentry-" + long, Kind: KindMCP, Origin: OriginAdded,
+		Source: Source{Type: "image", Command: "other-mcp"},
+		Needs:  Needs{Provider: "other", ProviderLabel: "Other"}}
+	got := Resolve(append(Shipped(), clashing), []config.LibraryPick{multiPick("sentry", long, "staging"), multiPick(clashing.Name)},
+		[]config.StaticToken{sentryTok(long), sentryTok("staging"), tok("o", "other")}, noVersions, "agentbox-env", ResolveEnv{})
+	var codes []string
+	for _, d := range got.Drops {
+		codes = append(codes, d.Code)
+	}
+	if want := []string{bundle.CodeNameTooLong, bundle.CodeNameClash}; !reflect.DeepEqual(codes, want) {
+		t.Fatalf("too long: drops = %+v", got.Drops)
+	}
+}
+
 func TestResolveLibServerProd(t *testing.T) {
 	prod := sentryTok("p")
 	prod.Prod = true
@@ -908,7 +948,7 @@ func TestResolveBearerChosenStale(t *testing.T) {
 	// one drop by the entry's name, asking to choose again. The entry's own token
 	// is not used.
 	choose := []bundle.Drop{{Kind: "mcp", Name: "docs-kb", Code: bundle.CodeTokenChoice, Entry: "docs-kb",
-		Reason: "choose which tokens for kb.example.com it uses"}}
+		Host: "kb.example.com", Reason: "choose which tokens for kb.example.com it uses"}}
 	for _, c := range []struct {
 		name   string
 		env    ResolveEnv

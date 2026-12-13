@@ -297,6 +297,6 @@ pfvRegisterEditor("library", {
   // A kept edit comes back without pflValues: the library list is asked for again, as when the editor opens.
   restored: () => { pflLoad(true); },
   // The order of the picks is not a change.
-  settled: (v) => ({ picks: v.picks.slice().sort((a, b) => (a.kind + "/" + a.name < b.kind + "/" + b.name ? -1 : 1)) }),
+  settled: (v) => ({ picks: pfvSortPicks(v.picks) }),
   note: () => PFL_NOTE,
 });

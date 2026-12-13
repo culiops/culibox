@@ -459,9 +459,25 @@ test("merge writes the picks, keeping each pick's tokens, and Save sends them", 
   toggle(entOf(t, "atlassian"), true);
   toggle(entOf(t, "pre-flight"), false);
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  // Saved in the one order the phone saves in (kind, then name), not the order of the ticks.
   assert.deepStrictEqual(t.box.puts[0].library, [
-    { kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", tokens: ["sentry-a"] }, { kind: "mcp", name: "atlassian" },
+    { kind: "mcp", name: "atlassian" }, { kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", tokens: ["sentry-a"] },
   ]);
+});
+
+test("the desktop saves two picks ticked in reverse order in the phone's order, so the page saved last never changes which server wins a name", async () => {
+  const t = await openEdit({ docs: { "infra-prod": doc({ library: undefined }) } });
+  toggle(entOf(t, "sentry"), false);
+  toggle(entOf(t, "grafana"), true);
+  toggle(entOf(t, "atlassian"), true);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  const names = t.box.puts[0].library.map((p) => p.kind + "/" + p.name);
+  assert.deepStrictEqual(names, ["mcp/atlassian", "mcp/grafana"], "ticked grafana first, saved atlassian first");
+  // The phone's readForm and this save share one comparator, pfvSortPicks.
+  const mixed = [{ kind: "skill", name: "b" }, { kind: "mcp", name: "z" }, { kind: "mcp", name: "a" }, { kind: "skill", name: "a" }];
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.run("pfvSortPicks(" + JSON.stringify(mixed) + ")"))).map((p) => p.kind + "/" + p.name), ["mcp/a", "mcp/z", "skill/a", "skill/b"]);
+  assert.deepStrictEqual(mixed.map((p) => p.name), ["b", "z", "a", "a"], "the list it is given is not reordered");
+  assert.ok(/pfvSortPicks\(pfLibPicks/.test(APP), "the phone's readForm sorts with it");
 });
 
 test("unticking everything removes the library key", async () => {
@@ -490,7 +506,7 @@ test("a stale list at hand is replaced when the editor opens: the pick is an ord
   assert.strictEqual(ticksOf(entOf(t, "sentry")).length, 0, "one token and a choice of it: no ticks");
   toggle(entOf(t, "atlassian"), true);
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
-  assert.deepStrictEqual(t.box.puts[0].library, STALE_PICKS.concat([{ kind: "mcp", name: "atlassian" }]));
+  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "atlassian" }].concat(STALE_PICKS), "saved in kind and name order");
 });
 
 test("a pick whose entry the library lacks is drawn ticked with 'Not in the library.'; Save keeps it; unticking removes it", async () => {
@@ -505,14 +521,14 @@ test("a pick whose entry the library lacks is drawn ticked with 'Not in the libr
   // Untouched, a save of another change keeps the pick and its token.
   toggle(entOf(t, "atlassian"), true);
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
-  assert.deepStrictEqual(t.box.puts[0].library, STALE_PICKS.concat([{ kind: "mcp", name: "atlassian" }]));
+  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "atlassian" }].concat(STALE_PICKS), "saved in kind and name order");
   // Unticking it takes it away (a fresh editor on the saved project).
   assert.strictEqual(t.box.pfvOpenBlock("library"), true);
   await tick();
   toggle(entOf(t, "sentry"), false);
   assert.strictEqual(entOf(t, "sentry"), undefined, "the row goes");
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
-  assert.deepStrictEqual(t.box.puts[1].library.map((p) => p.name), ["grafana", "pre-flight", "atlassian"]);
+  assert.deepStrictEqual(t.box.puts[1].library.map((p) => p.name), ["atlassian", "grafana", "pre-flight"]);
 });
 
 test("a skill the library lacks is drawn under Skills the same way", async () => {
@@ -532,7 +548,10 @@ test("when the library cannot be read, every stored pick is still in the PUT aft
   // The old list is kept: atlassian can be ticked, and docs-kb (not in that list) is drawn as a pick to untick, not lost.
   toggle(entOf(t, "atlassian"), true);
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
-  assert.deepStrictEqual(t.box.puts[0].library, PICKS.concat([{ kind: "mcp", name: "atlassian" }]));
+  assert.deepStrictEqual(t.box.puts[0].library, [
+    { kind: "mcp", name: "atlassian" }, { kind: "mcp", name: "docs-kb" }, { kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry" },
+    { kind: "skill", name: "pre-flight" }, { kind: "skill", name: "terraform-review" },
+  ]);
 });
 
 test("with no list at all the editor says why: 'Could not load the library: <error>', not Loading forever", async () => {

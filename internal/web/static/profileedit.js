@@ -281,7 +281,7 @@ const PFE_MERGE = {
 
   // library: the Library picks (pfv-library.js), [{kind, name, tokens?}]; an empty list takes the key away. Tokens go only on an MCP pick.
   library(out, v) {
-    if (pfeHas(v, "library")) pfeSet(out, "library", pfeDep("pfvLibPicks", "./profileview.js")(v.library));
+    if (pfeHas(v, "library")) pfeSet(out, "library", pfeDep("pfvSortPicks", "./profileview.js")(pfeDep("pfvLibPicks", "./profileview.js")(v.library)));
   },
 
   // login: the Claude login (the agent merge's account; nothing else of the agent is the block's).

@@ -557,6 +557,13 @@ function pfvLibPicks(v) {
   return out;
 }
 
+// pfvSortPicks: a copy of the picks in the one order a project's library is saved in, by kind and then name. The phone's form (app.js
+// readForm), the desktop's Library block (pfv-library.js) and its save (profileedit.js) all use it, so which page saved last never
+// changes the order, and so never which of two servers with one name wins (the first pick keeps it).
+function pfvSortPicks(picks) {
+  return (Array.isArray(picks) ? picks : []).slice().sort((a, b) => (a.kind + "/" + a.name < b.kind + "/" + b.name ? -1 : 1));
+}
+
 // pfvLibDraft: the project as librarymodel.js libProblems reads it (its `draft`): the tokens, websites and credential fields of the
 // stored project, the hosts its bindings reach (the list row's binding_hosts), and `tokens_chosen`, the names chosen for the pick ([] for none).
 function pfvLibDraft(view, doc, chosen) {
@@ -705,6 +712,6 @@ function pfvReadView(o) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     pfvReadView, pfvDetailView, pfvWebsitesLine, pfvLoginLine, pfvLoginParts, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable,
-    pfvRefusedWithoutBox, pfvDaemonRefuses, pfvLibPicks, pfvLibDraft,
+    pfvRefusedWithoutBox, pfvDaemonRefuses, pfvLibPicks, pfvSortPicks, pfvLibDraft,
   };
 }

@@ -153,7 +153,7 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 			set.resolveSkill(e, versionDir)
 			continue
 		}
-		mcpFrom, grantsFrom := len(set.MCP), len(set.Grants)
+		mcpFrom, grantsFrom, dropsFrom := len(set.MCP), len(set.Grants), len(set.Drops)
 		set.resolveMCP(e, p, bound, launcher, env)
 		// The first server to take a name keeps it; a later one with the same
 		// name is left out with its grant, so nothing of it stays reachable under
@@ -171,6 +171,15 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 			kept = append(kept, srv)
 		}
 		set.MCP = kept
+		// A server left out as stale or too long still holds its name. If a later
+		// entry took it, the name would change meaning between sessions: this
+		// entry's server would lose it back once its token is bound again. A
+		// server of this pick's own is checked before, so the two never clash here.
+		for _, d := range set.Drops[dropsFrom:] {
+			if d.Code == bundle.CodeTokenStale || d.Code == bundle.CodeNameTooLong {
+				seen[d.Name] = true
+			}
+		}
 	}
 	return set
 }
@@ -359,7 +368,7 @@ func (s *SessionSet) resolveBearer(e Entry, p config.LibraryPick, env ResolveEnv
 	if !slices.ContainsFunc(saved, candidate) {
 		if slices.ContainsFunc(tokens, func(x config.StaticToken) bool { return x.SendsBearerTo(g.Host) }) {
 			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeTokenChoice,
-				Entry: e.Name, Reason: fmt.Sprintf(ReasonBearerTokenChoiceFmt, g.Host)})
+				Entry: e.Name, Host: g.Host, Reason: fmt.Sprintf(ReasonBearerTokenChoiceFmt, g.Host)})
 		} else {
 			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeCredential,
 				Entry: e.Name, Host: g.Host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, g.Host)})
