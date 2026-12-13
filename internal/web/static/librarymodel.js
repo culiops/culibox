@@ -19,8 +19,8 @@ const LIB_TOKEN_CHOICE_PROBLEM = (label) => "This project has more than one " + 
 const LIB_TOKEN_STALE_LINE = (name) => name + ": no longer in this project";
 // A bearer entry always has a token: the last tick cannot go, and the reason is the tick's title.
 const LIB_LAST_TOKEN_REASON = "Turn the entry off to stop using it";
-// The action on a left-out row whose choice has to be made again (a saved token that is no longer in the project): it opens the project at
-// its Library block, where the ticks are.
+// The action on a left-out row whose choice has to be made (a saved token that is no longer in the project, or tokens to choose): it opens
+// the project at its Library block, where the ticks are.
 const LIB_CHOOSE_TOKENS = "Choose tokens";
 
 // 1b, the token step of the add dialog (design 17.3). "Credentials" is the name of the Settings tab the link opens, a label of its own.

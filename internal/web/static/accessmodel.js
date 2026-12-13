@@ -187,8 +187,9 @@ function mcpLeftOutLines(items, p, project) {
     const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "" };
     return {
       name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry: typeof d.entry === "string" ? d.entry : "", text: mcpLineText(it, listed), listed,
-      // #448: a saved token that is no longer in the project has one fix, the ticks of the project's Library block: the action's label.
-      chooseTokens: d.code === "token_stale" ? accChooseTokens() : "",
+      // #448: a saved token that is no longer in the project, or a choice still to make, has one fix, the ticks of the project's Library
+      // block: the action's label.
+      chooseTokens: d.code === "token_stale" || d.code === "token_choice" ? accChooseTokens() : "",
       allow: can && !listed && d.code === "not_allowed" && d.allowable === true && host !== "", shared: host !== "" && accSharedHost(host),
     };
   });

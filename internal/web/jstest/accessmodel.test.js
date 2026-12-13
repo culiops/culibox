@@ -1109,9 +1109,18 @@ test("mcpLeftOutLines (#448): a token_stale left-out names the server and has Ch
   assert.deepStrictEqual(m.lines.map((l) => l.chooseTokens), ["Choose tokens", "Choose tokens"], "the action is Choose tokens");
   assert.deepStrictEqual(m.lines.map((l) => l.allow), [false, false], "never an Allow for a token");
   assert.deepStrictEqual(m.lines.map((l) => l.entry), ["sentry", "kb-bearer"]);
-  // Only a stale token has the action here.
+  // A stale token and a choice to make have the action; nothing else here does.
   const others = mcpLeftOutLines([{ name: "a", code: "token_choice", provider: "Sentry" }, { name: "b", code: "image" }, { name: "c", code: "credential" }], MCP_PROJECT(), "work");
-  assert.deepStrictEqual(others.lines.map((l) => l.chooseTokens), ["", "", ""]);
+  assert.deepStrictEqual(others.lines.map((l) => l.chooseTokens), ["Choose tokens", "", ""]);
+});
+
+test("mcpLeftOutLines (#448): a token_choice left-out, stdio or remote, has Choose tokens and never an Allow", () => {
+  const m = mcpLeftOutLines([
+    { kind: "mcp", name: "sentry", entry: "sentry", code: "token_choice", provider: "Sentry" },
+    { kind: "mcp", name: "kb-bearer", entry: "kb-bearer", code: "token_choice", host: "mcp.kb.example.com", allowable: true },
+  ], MCP_PROJECT(), "work");
+  assert.deepStrictEqual(m.lines.map((l) => l.chooseTokens), ["Choose tokens", "Choose tokens"]);
+  assert.deepStrictEqual(m.lines.map((l) => l.allow), [false, false]);
 });
 
 test("mcpLineText (#448): the choose line is plural, and a bearer entry's names the host when the row has it", () => {

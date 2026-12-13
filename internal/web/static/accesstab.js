@@ -496,7 +496,8 @@ function accMCPLines(m, project, ask) {
         line.appendChild(accDenyConfirm(l.host, project, (focus) => ask.set(null, focus), { server: l.name, beforeOpen: ask.beforeOpen }));
       }
     }
-    // #448: a saved token that is no longer in the project: its fix is the project's Library block. Not offered without a project to open.
+    // #448: a saved token that is no longer in the project, or a choice to make: its fix is the project's Library block. Not offered
+    // without a project to open.
     if (l.chooseTokens && project) {
       const b = accKey(accEl("button", "btn btn-sm", l.chooseTokens), "mcp:" + l.name, "mcp-choose");
       b.type = "button";
