@@ -31,8 +31,10 @@
 #      shipped in the config bundle) or else $CLAUDE_CONFIG_DIR/.agentbox-statusline-delegate
 #      exists (agent-box writes it for accounts that inherit personal config, holding
 #      the default account's statusLine command), run that command with the same stdin and print its output;
-#   2. otherwise (or if it fails / prints nothing) print the default format itself:
-#        <model> | ~/<cwd basename> | effort <level>
+#   2. otherwise (or if it fails / prints nothing) print NOTHING and exit 0. The pane
+#      header in the agent-box UI shows the model, effort and working folder (it used to be
+#      printed here as `<model> | ~/<cwd basename> | effort <level>`), so a line of its own
+#      would only repeat them. An empty footer is the intended result, not an error.
 # Must never error or print a traceback: a broken statusLine blanks the footer.
 set -euo pipefail
 
@@ -43,8 +45,8 @@ while IFS= read -r -t 5 line || [ -n "$line" ]; do
 done
 [ -z "$INPUT" ] && exit 0
 
-# Harvest rate limits (side effect) and compute the fallback footer line.
-FALLBACK=$(printf '%s' "$INPUT" | python3 -c '
+# Harvest rate limits (side effect). Nothing is printed from here.
+printf '%s' "$INPUT" | python3 -c '
 import sys, json, time, os, stat
 try:
     data = json.load(sys.stdin)
@@ -133,21 +135,7 @@ if "five_hour" in out or "seven_day" in out:
                 os.unlink(tmp)
             except OSError:
                 pass
-def obj(v):
-    return v if isinstance(v, dict) else {}
-def text(v):
-    return v if isinstance(v, str) else ""
-m = data.get("model")
-model = (m if isinstance(m, str) else text(obj(m).get("display_name"))) or "unknown"
-cwd = text(obj(data.get("workspace")).get("current_dir")) or text(data.get("cwd"))
-base = os.path.basename(cwd.rstrip("/")) or cwd
-line = "%s | ~/%s" % (model, base)
-e = obj(data.get("effort")).get("level")
-effort = e if isinstance(e, (str, int)) and not isinstance(e, bool) else ""
-if effort != "":
-    line += " | effort %s" % effort
-print(line)
-' 2>/dev/null || true)
+' >/dev/null 2>&1 || true
 
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 # AGENTBOX_STATUSLINE_DELEGATE_FILE (set by a box's bundled settings, where there
@@ -179,5 +167,5 @@ if [ -s "$DELEGATE" ] && [ -z "${AGENTBOX_STATUSLINE_DELEGATING:-}" ]; then
       ;;
   esac
 fi
-[ -n "$FALLBACK" ] && printf '%s\n' "$FALLBACK"
+# No delegate, or it printed nothing: print nothing (see FOOTER above).
 exit 0

@@ -45,19 +45,15 @@ func assertHarvested(t *testing.T, cfg string) {
 	}
 }
 
-func TestStatusScriptFallbackFormat(t *testing.T) {
+// With no delegate the script prints nothing: the pane header shows the model, the
+// effort and the folder, so a footer line of its own would only repeat them. The
+// rate-limit harvest still runs.
+func TestStatusScriptPrintsNothingWithoutDelegate(t *testing.T) {
 	cfg := t.TempDir()
-	if got := runStatusScript(t, cfg, sampleStatusInput); got != "Opus 5.5 | ~/proj | effort high\n" {
+	if got := runStatusScript(t, cfg, sampleStatusInput); got != "" {
 		t.Fatalf("output = %q", got)
 	}
 	assertHarvested(t, cfg)
-}
-
-func TestStatusScriptFallbackOmitsAbsentEffort(t *testing.T) {
-	in := `{"model":{"display_name":"Opus 5.5"},"cwd":"/a/b/"}`
-	if got := runStatusScript(t, t.TempDir(), in); got != "Opus 5.5 | ~/b\n" {
-		t.Fatalf("output = %q", got)
-	}
 }
 
 func TestStatusScriptGarbageInputNeverErrors(t *testing.T) {
@@ -92,19 +88,19 @@ func TestStatusScriptDelegateGetsStdin(t *testing.T) {
 	}
 }
 
-func TestStatusScriptFailingDelegateFallsBack(t *testing.T) {
+func TestStatusScriptFailingDelegatePrintsNothing(t *testing.T) {
 	cfg := t.TempDir()
 	for name, cmd := range map[string]string{"nonzero": "exit 3", "empty": "true", "missing": "/no/such/script"} {
 		if err := os.WriteFile(filepath.Join(cfg, DelegateFileName), []byte(cmd), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := runStatusScript(t, cfg, sampleStatusInput); got != "Opus 5.5 | ~/proj | effort high\n" {
+		if got := runStatusScript(t, cfg, sampleStatusInput); got != "" {
 			t.Fatalf("%s: output = %q", name, got)
 		}
 	}
 }
 
-func TestStatusScriptSelfReferencingDelegateFallsBack(t *testing.T) {
+func TestStatusScriptSelfReferencingDelegatePrintsNothing(t *testing.T) {
 	cfg := t.TempDir()
 	// Points back at an agent-box statusline script (the name check) ...
 	self := filepath.Join(t.TempDir(), "statusline-ratelimits.sh")
@@ -114,21 +110,23 @@ func TestStatusScriptSelfReferencingDelegateFallsBack(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, DelegateFileName), []byte(self), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := runStatusScript(t, cfg, sampleStatusInput); got != "Opus 5.5 | ~/proj | effort high\n" {
+	if got := runStatusScript(t, cfg, sampleStatusInput); got != "" {
 		t.Fatalf("output = %q", got)
 	}
 	assertHarvested(t, cfg)
 }
 
 func TestStatusScriptToleratesWrongJSONTypes(t *testing.T) {
-	cases := map[string]string{
-		`{"model":"Opus 5.5","effort":"high","workspace":"x","cwd":"/work/proj"}`: "Opus 5.5 | ~/proj\n",
-		`{"model":7,"effort":[1],"workspace":[],"cwd":"/work/proj"}`:              "unknown | ~/proj\n",
-		`{"model":{"display_name":"Opus 5.5"},"effort":{"level":3},"cwd":5}`:      "Opus 5.5 | ~/ | effort 3\n",
+	cases := []string{
+		`{"model":"Opus 5.5","effort":"high","workspace":"x","cwd":"/work/proj"}`,
+		`{"model":7,"effort":[1],"workspace":[],"cwd":"/work/proj"}`,
+		`{"model":{"display_name":"Opus 5.5"},"effort":{"level":3},"cwd":5}`,
+		`{"rate_limits":[1],"model":[]}`,
+		`[1,2]`,
 	}
-	for in, want := range cases {
-		if got := runStatusScript(t, t.TempDir(), in); got != want {
-			t.Fatalf("%s\n got %q want %q", in, got, want)
+	for _, in := range cases {
+		if got := runStatusScript(t, t.TempDir(), in); got != "" {
+			t.Fatalf("%s\n got %q want nothing", in, got)
 		}
 	}
 }

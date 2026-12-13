@@ -79,23 +79,33 @@ func TestScriptDelegateEnvBeatsConfigDirFile(t *testing.T) {
 	}
 }
 
-func TestScriptFallsBackWhenDelegateMissing(t *testing.T) {
+// No delegate at all: the pane header shows the model, effort and folder now, so the
+// script prints nothing of its own. It still harvests the rate limits.
+func TestScriptPrintsNothingWithoutDelegate(t *testing.T) {
 	cfg := t.TempDir()
-	missing := filepath.Join(t.TempDir(), "no-such-delegate")
-	if got := run(t, cfg, "AGENTBOX_STATUSLINE_DELEGATE_FILE="+missing); got != "Opus 5.5 | ~/proj | effort high\n" {
+	if got := run(t, cfg); got != "" {
 		t.Fatalf("output = %q", got)
 	}
 	assertHarvested(t, cfg)
 }
 
-func TestScriptFallsBackWhenDelegateCommandFails(t *testing.T) {
+func TestScriptPrintsNothingWhenDelegateMissing(t *testing.T) {
+	cfg := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "no-such-delegate")
+	if got := run(t, cfg, "AGENTBOX_STATUSLINE_DELEGATE_FILE="+missing); got != "" {
+		t.Fatalf("output = %q", got)
+	}
+	assertHarvested(t, cfg)
+}
+
+func TestScriptPrintsNothingWhenDelegateCommandFails(t *testing.T) {
 	cfg := t.TempDir()
 	del := filepath.Join(t.TempDir(), "delegate")
 	// A host-only path, as a box sees the host's statusLine.
 	if err := os.WriteFile(del, []byte("/home/hostuser/.claude/statusline-command.sh"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := run(t, cfg, "AGENTBOX_STATUSLINE_DELEGATE_FILE="+del); got != "Opus 5.5 | ~/proj | effort high\n" {
+	if got := run(t, cfg, "AGENTBOX_STATUSLINE_DELEGATE_FILE="+del); got != "" {
 		t.Fatalf("output = %q", got)
 	}
 }
@@ -114,7 +124,7 @@ func TestScriptDelegateTimesOutInBox(t *testing.T) {
 	if d := time.Since(start); d > 10*time.Second {
 		t.Fatalf("a hanging delegate held the statusLine for %v", d)
 	}
-	if got != "Opus 5.5 | ~/proj | effort high\n" {
+	if got != "" {
 		t.Fatalf("output = %q", got)
 	}
 	assertHarvested(t, cfg)

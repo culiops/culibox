@@ -9,7 +9,7 @@ import (
 )
 
 // Script is the embedded statusLine script. It harvests the account's rate
-// limits to <config dir>/agent-box-rate-limits.json and prints a footer.
+// limits to <config dir>/agent-box-rate-limits.json and prints a delegate's footer, if there is one.
 //
 //go:embed statusline-ratelimits.sh
 var Script []byte
