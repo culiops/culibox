@@ -18,7 +18,7 @@
 //
 // Every top-level name here starts with pfl/PFL_ (the page scripts share one scope). Classic script: profilepage.js's helpers (pfvMk,
 // pfvReg, pfvSelect, pfvDrawLink, pfvChanged, pfvEditDirty, ...), profileview.js's (pfvLibPicks, pfvLibDraft), librarymodel.js's
-// (libRowsFor, libProblems, libTokenGroup, libTokenNext, LIB_TOKEN_LABEL) and librarypage.js's libState are read at call time, by bare name.
+// (libRowsFor, libProblems, libTokenGroup, libTokenNext, libTokenOff, LIB_TOKEN_LABEL) and librarypage.js's libState are read at call time, by bare name.
 
 // Every [Qn] word lives in one const (rule R12). Q10: the reason a link waits while the block has unsaved ticks.
 const PFL_SAVE_FIRST = "Save or discard the library change first";
@@ -162,7 +162,8 @@ function pflAction(p, off, e) {
 // libTokenGroup, which the phone editor draws too): the candidates in their order and then the saved names that are no longer candidates
 // (ticked, each with its amber line, so unticking ends the problem). The choice is whatever is ticked after a change (libTokenNext); a
 // stdio entry with nothing ticked saves no choice. A bearer entry always has a token, so its last tick is disabled with the reason (an
-// empty choice would save nothing, which means the default).
+// empty choice would save nothing, which means the default); once LIB_MAX_TOKENS are ticked every unticked box is disabled with its own
+// (libTokenOff).
 // hadChoice: the stored project had tokens saved for this pick.
 function pflTokenTicks(rec, e, pick, g, prod, hadChoice) {
   const wrap = pfvMk("div", "lib-tok");
@@ -177,10 +178,11 @@ function pflTokenTicks(rec, e, pick, g, prod, hadChoice) {
     const cb = pfvMk("input");
     cb.type = "checkbox";
     cb.checked = g.on.includes(n);
-    setDisabledReason(cb, g.last === n, LIB_LAST_TOKEN_REASON, true);
+    const why = libTokenOff(g, n);
+    setDisabledReason(cb, why !== "", why, true);
     cb.onchange = () => {
-      // aria-disabled does not stop a browser from toggling the box: the last bearer tick goes back.
-      if (cb.getAttribute("aria-disabled") === "true") { cb.checked = true; return; }
+      // aria-disabled does not stop a browser from toggling the box: the last bearer tick, or a box past the cap, goes back.
+      if (cb.getAttribute("aria-disabled") === "true") { cb.checked = g.on.includes(n); return; }
       const next = libTokenNext(e, g, n, cb.checked, hadChoice);
       if (next) pick.tokens = next;
       else delete pick.tokens;

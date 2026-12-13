@@ -347,7 +347,7 @@ test("paintReachRows draws the Library value, then its skill lines through accMC
   assert.ok(drawn[0].lines[0].includes("your own Claude setup has a skill with this name"));
 });
 
-test("#448: two servers of one entry are two rows by server name, and a stale token's row has Choose tokens", () => {
+test("#448: two servers of one entry are two rows by server name, and a stale or choose row has Choose tokens", () => {
   const library = {
     mcp: [{ name: "sentry-prod", entry: "sentry" }, { name: "sentry-staging", entry: "sentry" }, { name: "grafana", entry: "grafana" }],
     skills: [],
@@ -362,7 +362,7 @@ test("#448: two servers of one entry are two rows by server name, and a stale to
   assert.ok(text(reachSummary(x)).includes("library: 3 MCP servers"), text(reachSummary(x)));
   const mcp = row(rows, "mcp");
   assert.deepStrictEqual(mcp.mcp.lines.map((l) => l.text), ["sentry-old — a chosen token is no longer in this project", "kb-bearer — choose which tokens it uses"]);
-  assert.deepStrictEqual(mcp.mcp.lines.map((l) => l.chooseTokens), ["Choose tokens", ""]);
+  assert.deepStrictEqual(mcp.mcp.lines.map((l) => l.chooseTokens), ["Choose tokens", "Choose tokens"], "a stale row and a choose row both open the ticks");
   assert.strictEqual(mcp.project, "infra-prod", "the action opens this project's Library block");
   // A user's own server the library replaces: a server of the entry is in the loaded list by its server name.
   const mine = reachLeftOut([{ name: "sentry-prod", host: "h.example.com", port: 443, code: "not_allowed" }], library);

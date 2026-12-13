@@ -53,7 +53,7 @@ const NEW_GLOBALS = {
     // #448: mcpLeftOutLines puts the Choose tokens label on a stale token's line, read from librarymodel.js by bare name.
     accChooseTokens: "function" },
   // #448: pfv-library.js and app.js's phone editor draw the same tick group and read what a tick saves from these bare.
-  "librarymodel.js": { libTokenGroup: "function", libTokenNext: "function", LIB_CHOOSE_TOKENS: "string", LIB_LAST_TOKEN_REASON: "string", LIB_TOKEN_LABEL: "string" },
+  "librarymodel.js": { libTokenGroup: "function", libTokenNext: "function", libTokenOff: "function", LIB_CHOOSE_TOKENS: "string", LIB_LAST_TOKEN_REASON: "string", LIB_TOKEN_CAP_REASON: "string", LIB_MAX_TOKENS: "number", LIB_TOKEN_LABEL: "string", LIB_TOKEN_CHOOSE_ONE: "function", LIB_BEARER_TOKEN_CHOICE: "function" },
   "accesstab.js": { accMCPLines: "function", accAllowOpen: "function", accOpenLibrary: "function" },
   "profilepage.js": { pfvFolderCheck: "function", pfvSetTab: "function", pfvCameTabPaint: "function",
     // Final wave (F12): pfv-cloud.js names a domain row "Website" through it (its Remove button's label).

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/hostmatch"
@@ -40,6 +41,9 @@ const (
 	// ReasonStoreLocked is a server whose token's value is in the locked
 	// credential store (the New session store row's words).
 	ReasonStoreLocked = "credential store locked"
+	// ReasonPipeCapFmt is a remote server past the streams the broker keeps
+	// open for one session; the argument is that number (draft words, #448).
+	ReasonPipeCapFmt = "more than %d remote servers in one session"
 )
 
 // The in-box pipe a Library server that needs a token runs as: a plain command
@@ -137,7 +141,8 @@ var varNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // A pick the Library lacks, a missing token, an ambiguous token, a version that
 // is gone: each is one coded drop, in pick order. A shipped entry that lives in
 // the image and has no command (playwright) adds no server: the image declares it.
-// env decides a remote server that needs a token (resolveBearer).
+// env decides a remote server that needs a token (resolveBearer). Past
+// broker.MCPStreamsPerSession of those, the rest are left out (capPipes).
 func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticToken, versionDir func(Kind, string, string) (string, error), launcher string, env ResolveEnv) SessionSet {
 	var set SessionSet
 	seen := map[string]bool{} // the server names taken so far, in pick order
@@ -181,7 +186,35 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 			}
 		}
 	}
+	set.capPipes(broker.MCPStreamsPerSession)
 	return set
+}
+
+// capPipes leaves out every pipe server past the first limit, with its grant.
+// Each pipe the agent starts holds one stream to the broker for as long as it
+// runs, and the broker refuses a session's stream past MCPStreamsPerSession as
+// busy: a pipe past it would be listed as loaded and never answer. The order is
+// the servers' (the pick order, then the saved token order), after the name
+// clashes, so a server that lost its name never takes a place. A pipe is a
+// server with a grant of its name; a stdio or url server holds no stream.
+func (s *SessionSet) capPipes(limit int) {
+	n := 0
+	kept := s.MCP[:0:0]
+	for _, srv := range s.MCP {
+		if !slices.ContainsFunc(s.Grants, func(g config.LibraryGrant) bool { return g.Name == srv.Name }) {
+			kept = append(kept, srv)
+			continue
+		}
+		if n < limit {
+			n++
+			kept = append(kept, srv)
+			continue
+		}
+		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: srv.Name, Code: bundle.CodePipeCap,
+			Entry: srv.Entry, Reason: fmt.Sprintf(ReasonPipeCapFmt, limit)})
+		s.dropGrantFrom(0, srv)
+	}
+	s.MCP = kept
 }
 
 // dropGrantFrom removes the grant of the left-out server srv, from those

@@ -783,7 +783,7 @@ test("a stale saved token is listed ticked with its line", async () => {
   let e = entOf(t, "sentry");
   assert.deepStrictEqual(tickRows(e), [["sentry-a", false], ["sentry-gone", true]], "candidates first, then the stale saved names");
   assert.deepStrictEqual(ticksOf(e).map((x) => x.line), ["", "sentry-gone: no longer in this project"]);
-  assert.deepStrictEqual(texts(e, "lib-need"), ["sentry-gone: no longer in this project"], "the line sits by its tick, once");
+  assert.deepStrictEqual(texts(e, "lib-need"), ["Choose the Sentry token it uses.", "sentry-gone: no longer in this project"], "the choose line (as Go's token_choice), then the stale line by its tick, once");
   assert.strictEqual(e.all((n) => n.tag === "button").length, 0);
   // Unticking it ends the problem; ticking the bound one chooses it.
   setTick(e, "sentry-gone", false);
@@ -870,6 +870,27 @@ const KB_TOKENS = BEARER_TOKENS.concat([
   { name: "tracker-8443", hosts: [{ host: "mcp.tracker.example.com", port: 8443 }] },
   { name: "tracker-private", prod: true, hosts: [{ host: "mcp.tracker.example.com", port: 443, private: true }] },
 ]);
+test("once 8 tokens are ticked, every unticked box is off with At most 8 tokens per entry; unticking one turns them back on", async () => {
+  const nine = Array.from({ length: 9 }, (_, i) => "sentry-" + i);
+  const meta = [{ name: "grafana", provider: "grafana", label: "Grafana" }].concat(nine.map((name) => ({ name, provider: "sentry", label: "Sentry" })));
+  const tokens = ["grafana"].concat(nine);
+  const t = await openEdit({ stEntries: meta, docs: { "infra-prod": doc({ tokens, library: [{ kind: "mcp", name: "sentry", tokens: nine.slice(0, 7) }] }) }, profiles: [row({ tokens })] });
+  assert.ok(ticksOf(entOf(t, "sentry")).every((x) => !x.disabled), "seven ticked: every box can change");
+  setTick(entOf(t, "sentry"), "sentry-7", true);
+  let ts = ticksOf(entOf(t, "sentry"));
+  assert.deepStrictEqual(ts.map((x) => x.disabled), nine.map((n) => n === "sentry-8"), "eight ticked: the ninth is off");
+  assert.strictEqual(ts[8].el.getAttribute("title"), "At most 8 tokens per entry", "the reason shows as the last tick's does: the title");
+  assert.strictEqual(t.run("LIB_TOKEN_CAP_REASON"), "At most 8 tokens per entry");
+  // A press on the off box is put back: it stays unticked and the choice keeps its eight.
+  ts[8].el.checked = true;
+  ts[8].el.onchange();
+  assert.strictEqual(ticksOf(entOf(t, "sentry"))[8].on, false);
+  setTick(entOf(t, "sentry"), "sentry-0", false);
+  assert.ok(ticksOf(entOf(t, "sentry")).every((x) => !x.disabled), "seven again: every box can change");
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "sentry", tokens: nine.slice(1, 8) }]);
+});
+
 const tickerOver = (saved) => bearerOver([{ kind: "mcp", name: "tracker" }].map((p) => (saved ? Object.assign(p, { tokens: saved }) : p)), { stEntries: KB_TOKENS });
 
 test("a bearer entry's default token shows ticked, and its last tick is disabled with Turn the entry off to stop using it", async () => {

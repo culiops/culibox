@@ -29,6 +29,7 @@ const (
 	CodeTokenStale   = "token_stale"    // a chosen token is no longer bound to the project (or no longer fits the entry)
 	CodeNameClash    = "name_clash"     // another Library server of the session already has this name
 	CodeNameTooLong  = "name_too_long"  // the server name derived from the entry and the token is over 63 characters
+	CodePipeCap      = "pipe_cap"       // the session already has as many remote servers as the broker keeps open for one session
 )
 
 // ReasonNotInBox is the words for CodeImage, without the entry's name.

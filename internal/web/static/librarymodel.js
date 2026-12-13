@@ -14,13 +14,24 @@ const LIB_TOKEN_LABEL = "Tokens";
 const LIB_TOKEN_ONE = "Token";
 // More than one token of a provider is bound and none is chosen.
 const LIB_TOKEN_CHOICE_PROBLEM = (label) => "This project has more than one " + label + " token. Choose which ones it uses.";
+// Every saved token is gone and one token of the provider is bound: the choice is made again (never picked silently), as Go's token_choice
+// drop (draft words).
+const LIB_TOKEN_CHOOSE_ONE = (label) => "Choose the " + label + " token it uses.";
+// A remote entry whose saved tokens can no longer all be sent to its host while another token can: Go's ReasonBearerTokenChoiceFmt
+// (library/compose.go), as a sentence (draft words).
+const LIB_BEARER_TOKEN_CHOICE = (host) => "Choose which tokens for " + host + " it uses.";
 // A saved token that is no longer bound (or no longer sends to the entry's host): the line sits by its tick, which stays ticked so the user
 // can untick it. The other ticks still count.
 const LIB_TOKEN_STALE_LINE = (name) => name + ": no longer in this project";
 // A bearer entry always has a token: the last tick cannot go, and the reason is the tick's title.
 const LIB_LAST_TOKEN_REASON = "Turn the entry off to stop using it";
-// The action on a left-out row whose choice has to be made again (a saved token that is no longer in the project): it opens the project at
-// its Library block, where the ticks are.
+// The most tokens one entry's choice may name: config.MaxPickTokens, which the server refuses a save past (internal/web/caps_test.go
+// keeps the two equal).
+const LIB_MAX_TOKENS = 8;
+// Once LIB_MAX_TOKENS are ticked, every unticked box is off with this reason (draft words).
+const LIB_TOKEN_CAP_REASON = "At most " + LIB_MAX_TOKENS + " tokens per entry";
+// The action on a left-out row whose choice has to be made (a saved token that is no longer in the project, or tokens to choose): it opens
+// the project at its Library block, where the ticks are.
 const LIB_CHOOSE_TOKENS = "Choose tokens";
 
 // 1b, the token step of the add dialog (design 17.3). "Credentials" is the name of the Settings tab the link opens, a label of its own.
@@ -265,8 +276,9 @@ function libTokenCands(entry, draft, tokensMeta) {
 //   An entry that needs a token (auth "bearer") with no choice has one problem at most, {code: "credential", host, text, action: "Credentials"} (libBearerProblem):
 //   text is the whole sentence (the phone shows it alone); the page draws it without its last word and then the action as the link.
 //   token is set when the entry's own token entry is gone (LIB_ADD_NAMED_TOKEN_FOR), or on a token_stale line, which names the saved token.
-//   With a choice, a saved name that is not a candidate is a token_stale line each; the others still load. All of them stale: a stdio entry
-//   with two or more candidates also asks for the choice; with none it needs a token. The choice is the candidates (libTokenCands).
+//   With a choice, a saved name that is not a candidate is a token_stale line each; the others still load. All of them stale: with a
+//   candidate the entry also asks for the choice (a token_choice line first, as Go's drop); with none it needs a token. The choice is the
+//   candidates (libTokenCands).
 function libProblems(entry, draft, tokensMeta) {
   if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
   const p = draft && typeof draft === "object" ? draft : {};
@@ -281,8 +293,11 @@ function libProblems(entry, draft, tokensMeta) {
     if (host === "") return [];
     const cands = libTokenCands(entry, p, tokensMeta);
     const stale = saved.filter((n) => !cands.includes(n)).map((n) => ({ code: "token_stale", token: n, text: LIB_TOKEN_STALE_LINE(n) }));
-    const noCand = cands.length === 0 && stale.length === saved.length;
-    return noCand ? [{ code: "credential", host, text: LIB_ADD_TOKEN_FOR(host), action: LIB_CREDENTIALS_LINK }].concat(stale) : stale;
+    if (stale.length < saved.length) return stale;
+    // Every saved token is stale (Go: resolveBearer). Never a fall back to the default: with a token that may be sent the user chooses
+    // again, with none they add one.
+    if (cands.length === 0) return [{ code: "credential", host, text: LIB_ADD_TOKEN_FOR(host), action: LIB_CREDENTIALS_LINK }].concat(stale);
+    return [{ code: "token_choice", host, text: LIB_BEARER_TOKEN_CHOICE(host) }].concat(stale);
   }
   const provider = libStr(entry.provider);
   if (provider !== "") {
@@ -294,9 +309,10 @@ function libProblems(entry, draft, tokensMeta) {
     if (saved.length === 0) return cands.length === 0 ? [needs] : cands.length === 1 ? [] : [choose];
     // Some saved tokens still load: only the stale ones are told, and the rest start.
     if (stale.length < saved.length) return stale;
-    // Every saved token is stale. Never a silent pick: with none to choose from the user adds one, else chooses again.
+    // Every saved token is stale. Never a silent pick: with none to choose from the user adds one, else chooses again (Go drops it as
+    // token_choice whatever the count).
     if (cands.length === 0) return [needs].concat(stale);
-    return (cands.length > 1 ? [choose] : []).concat(stale);
+    return [cands.length > 1 ? choose : { code: "token_choice", text: LIB_TOKEN_CHOOSE_ONE(label) }].concat(stale);
   }
   if (src.type === "url") {
     const host = libStr(src.host) || libUrlHost(src.url);
@@ -327,11 +343,23 @@ function libTokenGroup(entry, draft, tokensMeta) {
   return { rows: cands.concat(saved.filter((n) => !cands.includes(n))), on, bearer, stale, last: bearer && on.length === 1 ? on[0] : "" };
 }
 
+// libTokenOff: why the tick of `name` in a group (libTokenGroup's) cannot change, "" when it can: a bearer entry's last tick
+// (LIB_LAST_TOKEN_REASON), or an unticked box once LIB_MAX_TOKENS are ticked (LIB_TOKEN_CAP_REASON; a stale saved name counts, as the
+// server counts every saved name). The project page and the phone editor both draw it.
+function libTokenOff(group, name) {
+  if (!group || typeof group !== "object") return "";
+  if (group.last === name) return LIB_LAST_TOKEN_REASON;
+  if (!group.on.includes(name) && group.on.length >= LIB_MAX_TOKENS) return LIB_TOKEN_CAP_REASON;
+  return "";
+}
+
 // libTokenNext: the choice to save after the tick of `name` is set to `checked` in a group (libTokenGroup's), in the order drawn; null saves no
 // choice (a stdio entry with nothing ticked). A bearer entry whose list is back to its own token alone, with no choice saved when the editor
 // opened (hadChoice false), saves none either: [default] would make the grant a chosen one and mark the page changed with nothing different
 // on it. A choice saved before stays, as the user's own.
 function libTokenNext(entry, group, name, checked, hadChoice) {
+  // A tick past LIB_MAX_TOKENS (its box is off, libTokenOff) leaves the choice as it was.
+  if (checked && !group.on.includes(name) && group.on.length >= LIB_MAX_TOKENS) return group.on.slice();
   const next = group.rows.filter((x) => (x === name ? checked : group.on.includes(x)));
   const dflt = group.bearer && !hadChoice && next.length === 1 && next[0] === entry.token;
   return next.length && !dflt ? next : null;
@@ -372,6 +400,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
     libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
-    LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext,
+    LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext,
   };
 }

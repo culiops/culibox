@@ -6,6 +6,7 @@ const assert = require("node:assert");
 const {
   libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
   LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext, libBearerHosts,
+  LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff,
 } = require("../static/librarymodel.js");
 const { mcpLineText, mcpLeftOutLines, accessModel } = require("../static/accessmodel.js");
 const { dropsRow } = require("../static/steerrail.js");
@@ -296,9 +297,10 @@ test("one stale of two chosen: a stale line naming it", () => {
   assert.strictEqual(libPhoneProblemText(libProblems(SENTRY, d, TMETA)[0]), "sentry-old: no longer in this project");
 });
 
-test("all stale with one bound: the stale line, no 'more than one' line, no silent pick", () => {
+test("all stale with one bound: a choose line for the one token (as Go's token_choice), then the stale line, no silent pick", () => {
   const d = Object.assign({}, proj({ tokens: ["sentry-prod"] }), { tokens_chosen: ["sentry-old"] });
-  assert.deepStrictEqual(libProblems(SENTRY, d, TMETA), [STALE_OLD]);
+  assert.deepStrictEqual(libProblems(SENTRY, d, TMETA), [{ code: "token_choice", text: "Choose the Sentry token it uses." }, STALE_OLD]);
+  assert.strictEqual(LIB_TOKEN_CHOOSE_ONE("Grafana"), "Choose the Grafana token it uses.");
   assert.deepStrictEqual(libProblems(SENTRY, proj({ tokens: ["sentry-prod"] }), TMETA), [], "no saved choice and one token: that token is used");
 });
 
@@ -323,10 +325,15 @@ test("a bearer entry with two candidates and no choice: no problem (the default)
   assert.deepStrictEqual(libProblems(BEARER, proj(), BMETA), []);
 });
 
-test("a bearer entry with a choice: a candidate is fine, one that no longer sends to the host is stale, all stale adds the credential line", () => {
+test("a bearer entry with a choice: a candidate is fine, one that no longer sends to the host is stale, all stale asks to choose or adds the credential line", () => {
   assert.deepStrictEqual(libProblems(BEARER, proj({ tokens_chosen: ["kb-b"] }), BMETA), [], "chosen, and not bound: a bearer token never enters the box");
   assert.deepStrictEqual(libProblems(BEARER, proj({ tokens_chosen: ["kb-a", "kb-8443"] }), BMETA), [{ code: "token_stale", token: "kb-8443", text: "kb-8443: no longer in this project" }]);
-  assert.deepStrictEqual(libProblems(BEARER, proj({ tokens_chosen: ["kb-private"] }), BMETA).map((p) => p.code), ["token_stale"], "another candidate exists: the tick group is the fix");
+  assert.deepStrictEqual(libProblems(BEARER, proj({ tokens_chosen: ["kb-private"] }), BMETA), [
+    { code: "token_choice", host: "mcp.kb.example.com", text: "Choose which tokens for mcp.kb.example.com it uses." },
+    { code: "token_stale", token: "kb-private", text: "kb-private: no longer in this project" },
+  ], "all stale, two candidates: a choose line naming the host (as Go's token_choice), then the stale line");
+  assert.deepStrictEqual(libProblems(BEARER, proj({ tokens_chosen: ["kb-private"] }), BMETA.slice(1)).map((p) => p.code), ["token_choice", "token_stale"], "all stale, one candidate: the choose line too");
+  assert.strictEqual(LIB_BEARER_TOKEN_CHOICE("h.example.com"), "Choose which tokens for h.example.com it uses.");
   assert.deepStrictEqual(libProblems(BEARER, proj({ tokens_chosen: ["gone"] }), BMETA.slice(2)).map((p) => p.code), ["credential", "token_stale"], "no candidate at all: Add a token for the host");
 });
 
@@ -360,7 +367,7 @@ test("the new model names work in a context with no require and no module (the p
   const ctx = vm.createContext({});
   for (const f of ["accessmodel.js", "librarymodel.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", f), "utf8"), ctx, { filename: f });
   const out = vm.runInContext(`JSON.stringify([libSendsBearerTo({ hosts: [{ host: "A.example.com.", port: 0 }] }, "a.example.com"), libTokenCands(${JSON.stringify(BEARER)}, {}, ${JSON.stringify(BMETA)}), libProblems(${JSON.stringify(SENTRY)}, { tokens: ["sentry-prod"], tokens_chosen: ["sentry-old"] }, ${JSON.stringify(TMETA)}).map((p) => p.text), LIB_TOKEN_LABEL, LIB_LAST_TOKEN_REASON])`, ctx);
-  assert.deepStrictEqual(JSON.parse(out), [true, ["kb-a", "kb-b"], ["sentry-old: no longer in this project"], "Tokens", "Turn the entry off to stop using it"]);
+  assert.deepStrictEqual(JSON.parse(out), [true, ["kb-a", "kb-b"], ["Choose the Sentry token it uses.", "sentry-old: no longer in this project"], "Tokens", "Turn the entry off to stop using it"]);
 });
 
 // ---- the tick group (#448): the one model the project page and the phone editor draw ----------------------------------------------
@@ -400,6 +407,34 @@ test("libTokenNext: the candidates' order; none ticked saves none; a bearer list
   assert.strictEqual(libTokenNext(BEARER, b, "kb-b", false, false), null, "back to [default]: no choice, when none was saved");
   assert.deepStrictEqual(libTokenNext(BEARER, b, "kb-b", false, true), ["kb-a"], "a choice saved before stays");
   assert.deepStrictEqual(libTokenNext(BEARER, b, "kb-a", false, false), ["kb-b"]);
+});
+
+// Nine Sentry tokens bound: one more than a pick may name (config.MaxPickTokens).
+const NINE = Array.from({ length: 9 }, (_, i) => "sentry-" + i);
+const NINE_META = NINE.map((name) => ({ name, provider: "sentry", label: "Sentry" }));
+
+test("libTokenOff: the last bearer tick, and once LIB_MAX_TOKENS are ticked every unticked box, is off with its reason", () => {
+  assert.strictEqual(LIB_MAX_TOKENS, 8);
+  assert.strictEqual(LIB_TOKEN_CAP_REASON, "At most 8 tokens per entry");
+  const seven = libTokenGroup(SENTRY, proj({ tokens: NINE, tokens_chosen: NINE.slice(0, 7) }), NINE_META);
+  assert.deepStrictEqual(NINE.map((n) => libTokenOff(seven, n)), NINE.map(() => ""), "seven ticked: every box can change");
+  const eight = libTokenGroup(SENTRY, proj({ tokens: NINE, tokens_chosen: NINE.slice(0, 8) }), NINE_META);
+  assert.deepStrictEqual(NINE.map((n) => libTokenOff(eight, n)), NINE.slice(0, 8).map(() => "").concat([LIB_TOKEN_CAP_REASON]), "eight ticked: only the ninth is off");
+  // A stale saved name counts: the server counts every saved name.
+  const stale = libTokenGroup(SENTRY, proj({ tokens: NINE, tokens_chosen: NINE.slice(0, 7).concat(["sentry-old"]) }), NINE_META);
+  assert.strictEqual(libTokenOff(stale, "sentry-8"), LIB_TOKEN_CAP_REASON);
+  assert.strictEqual(libTokenOff(stale, "sentry-7"), LIB_TOKEN_CAP_REASON);
+  assert.strictEqual(libTokenOff(stale, "sentry-old"), "", "a ticked box can always be unticked (unless it is a bearer entry's last)");
+  // The bearer last tick keeps its own reason.
+  assert.strictEqual(libTokenOff(libTokenGroup(BEARER, proj(), BMETA), "kb-a"), LIB_LAST_TOKEN_REASON);
+  assert.strictEqual(libTokenOff(libTokenGroup(BEARER, proj(), BMETA), "kb-b"), "");
+  assert.strictEqual(libTokenOff(null, "x"), "");
+});
+
+test("libTokenNext: a ninth tick is refused, the choice stays as it was", () => {
+  const eight = libTokenGroup(SENTRY, proj({ tokens: NINE, tokens_chosen: NINE.slice(0, 8) }), NINE_META);
+  assert.deepStrictEqual(libTokenNext(SENTRY, eight, "sentry-8", true, true), NINE.slice(0, 8));
+  assert.deepStrictEqual(libTokenNext(SENTRY, eight, "sentry-0", false, true), NINE.slice(1, 8), "unticking still works");
 });
 
 test("the tick-group names work in a context with no require and no module (the page)", () => {

@@ -5503,8 +5503,9 @@ function pfLibBase() {
   };
 }
 // drawLibTokens: the ticks under one entry (g: libTokenGroup's, or null for none). The rows are drawn again only when the list of tokens or of
-// stale names changed; else the ticks are updated in place, so the one just pressed keeps its focus. A tick that has to stay (a bearer entry's
-// last) is disabled, with its reason in words (a title would not show on a touch screen); a locked project's are all disabled.
+// stale names changed; else the ticks are updated in place, so the one just pressed keeps its focus. A tick that cannot change (a bearer
+// entry's last, or an unticked box once LIB_MAX_TOKENS are ticked) is disabled, with its reason in words (a title would not show on a touch
+// screen); a locked project's are all disabled.
 function drawLibTokens(r, g, off) {
   if (!r.toks) return;
   const key = g ? g.rows.join("\n") + "\u0000" + g.stale.map((q) => q.token + ":" + q.text).join("\n") : "";
@@ -5565,18 +5566,19 @@ function drawLibTokens(r, g, off) {
   if (!g) return;
   for (const t of r.tokRows) {
     t.cb.checked = g.on.includes(t.name);
-    const last = g.last === t.name;
-    t.cb.disabled = off || last;
+    // A bearer entry's last tick, or an unticked box once LIB_MAX_TOKENS are ticked (librarymodel.js libTokenOff).
+    const why = libTokenOff(g, t.name);
+    t.cb.disabled = off || why !== "";
     t.cb.classList.toggle("off", off);
-    if (last && !t.why) {
+    if (why && !t.why) {
       t.why = document.createElement("span");
       t.why.className = "tiny mut pf-st-line lib-why";
-      t.why.textContent = LIB_LAST_TOKEN_REASON;
       t.text.append(t.why);
-    } else if (!last && t.why) {
+    } else if (!why && t.why) {
       t.why.remove();
       t.why = null;
     }
+    if (t.why) t.why.textContent = why;
   }
 }
 // syncLibBlock: display only, safe on every input event (syncPfMode): the block is off for a locked template only, like Tokens and
