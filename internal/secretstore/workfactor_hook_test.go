@@ -1,0 +1,50 @@
+package secretstore
+
+import (
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The hook lowers the work factor of an identity wrapped after the call, and the
+// suite's own init (store_test.go) has already used it.
+func TestSetWorkFactorForTestLowersTheWrapFactor(t *testing.T) {
+	old := scryptWorkFactor
+	defer func() { scryptWorkFactor = old }()
+	SetWorkFactorForTest(11)
+	s, _, _, dir := newStore(t, true)
+	if err := s.Init([]byte(goodPass), "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Unlock([]byte(goodPass), time.Hour, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if got := scryptLogN(t, filepath.Join(dir, "store", "identity.age")); got != 11 {
+		t.Fatalf("scrypt logN %d, want 11", got)
+	}
+}
+
+// A release binary must never lower the factor. The probe is an ordinary
+// (non-test) program that calls the hook; it has to die with the refusal.
+func TestWorkFactorHookRefusesOutsideATestBinary(t *testing.T) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("go toolchain not on PATH: %v", err)
+	}
+	bin := filepath.Join(t.TempDir(), "probe")
+	if out, err := exec.Command(goBin, "build", "-o", bin, "./testdata/workfactorprobe").CombinedOutput(); err != nil {
+		t.Fatalf("build probe: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err == nil {
+		t.Fatalf("hook ran in a non-test binary; output: %s", out)
+	}
+	if !strings.Contains(string(out), "SetWorkFactorForTest called outside a test binary") {
+		t.Fatalf("probe died for another reason:\n%s", out)
+	}
+	if strings.Contains(string(out), "hook accepted") {
+		t.Fatalf("hook accepted: %s", out)
+	}
+}

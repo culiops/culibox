@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/culiops/culibox/internal/secretstore"
 )
 
 // TestMain points TMPDIR at the resolved temp directory (#296). On macOS the
@@ -18,6 +20,9 @@ func TestMain(m *testing.M) {
 	// No test reaches Sigstore or api.github.com (#356): the provenance check is a
 	// stub that passes. A test that cares replaces it with stubProvenance.
 	imageProvenance = func(context.Context, string, string) error { return nil }
+	// The real store runs at a low scrypt work factor (#450): scrypt at age's
+	// default costs seconds per wrap, and the slowest init tests wrap several times.
+	secretstore.SetWorkFactorForTest(10)
 	os.Exit(m.Run())
 }
 

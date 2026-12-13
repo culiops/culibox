@@ -16,7 +16,7 @@ import (
 
 const goodPass = "correct horse battery"
 
-func init() { scryptWorkFactor = 10 } // fast suite; TestDefaultWorkFactor covers the default
+func init() { SetWorkFactorForTest(10) } // fast suite; TestDefaultWorkFactor covers the default
 
 type recorder struct {
 	events []Event
