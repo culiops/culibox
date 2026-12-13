@@ -22,7 +22,12 @@ cd "$(dirname "$0")/.."
 
 STATIC=internal/web/static
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+tmp_dir=
+cleanup() {
+  rm -rf "$WORK"
+  if [ -n "$tmp_dir" ]; then rm -rf "$tmp_dir"; fi
+}
+trap cleanup EXIT
 
 # The load order is index.html's, not the directory's: a file that redefines a
 # name must be linted in the position where it actually wins.
@@ -81,15 +86,62 @@ if ! command -v npm >/dev/null 2>&1; then
   exit 0
 fi
 
-mkdir "$WORK/npm"
-cp scripts/lint/package.json scripts/lint/package-lock.json "$WORK/npm/"
+# The installed eslint is cached under the hash of the two files npm ci installs from, so
+# the ~16 s install happens once per lockfile, not once per run. The only way a cache dir
+# gets its contents is `npm ci --ignore-scripts` from that lockfile into a temp dir that is
+# then renamed into place; a dir is used only when its name carries the hash of the files in
+# front of us now, and only when it holds the eslint binary. No hash tool, no cache dir the
+# user can write, or any doubt: install into the temp dir as before.
+lint_hash() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    cat scripts/lint/package.json scripts/lint/package-lock.json | sha256sum | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    cat scripts/lint/package.json scripts/lint/package-lock.json | shasum -a 256 | cut -d' ' -f1
+  fi
+}
+cache_root=
+if [ -n "${XDG_CACHE_HOME:-}" ]; then
+  cache_root=$XDG_CACHE_HOME/culibox
+elif [ -n "${HOME:-}" ]; then
+  cache_root=$HOME/.cache/culibox
+fi
+lock_hash=$(lint_hash || true)
+cache_dir=
+case $lock_hash in
+  *[!0-9a-f]* | '') ;;
+  *) if [ -n "$cache_root" ]; then cache_dir=$cache_root/lint-$lock_hash; fi ;;
+esac
+
 set +e
-(cd "$WORK/npm" && npm ci --ignore-scripts --no-audit --no-fund) >"$WORK/npm.log" 2>&1
-install_rc=$?
+if [ -n "$cache_dir" ] && [ -x "$cache_dir/node_modules/.bin/eslint" ]; then
+  npm_dir=$cache_dir
+  echo "lint: eslint from the cache $cache_dir" >"$WORK/npm.log"
+  install_rc=0
+else
+  npm_dir=$WORK/npm
+  # Install beside the cache dir when there can be one (the same filesystem, so the rename
+  # below is atomic), else in WORK.
+  if [ -n "$cache_dir" ] && mkdir -p "$cache_root" 2>/dev/null; then
+    tmp_dir=$(mktemp -d "$cache_root/.lint-tmp.XXXXXX" 2>/dev/null) || tmp_dir=
+    if [ -n "$tmp_dir" ]; then npm_dir=$tmp_dir; fi
+  fi
+  if [ "$npm_dir" = "$WORK/npm" ]; then mkdir "$WORK/npm"; fi
+  cp scripts/lint/package.json scripts/lint/package-lock.json "$npm_dir/"
+  (cd "$npm_dir" && npm ci --ignore-scripts --no-audit --no-fund) >"$WORK/npm.log" 2>&1
+  install_rc=$?
+  if [ "$npm_dir" != "$WORK/npm" ]; then
+    # A rename onto a dir another run just made fails: the winner's dir came from the same
+    # lockfile, so either is right, and ours (tmp_dir) is removed on exit. A failed
+    # install leaves nothing behind either.
+    if [ "$install_rc" -eq 0 ] && mv "$npm_dir" "$cache_dir" 2>/dev/null; then
+      npm_dir=$cache_dir
+    fi
+  fi
+fi
 if [ "$install_rc" -eq 0 ]; then
   # Run from the bundle's own directory: eslint refuses to lint a file outside the
   # base path it derives from the working directory.
-  (cd "$WORK" && "$WORK/npm/node_modules/.bin/eslint" --no-config-lookup -c eslint.config.mjs \
+  (cd "$WORK" && "$npm_dir/node_modules/.bin/eslint" --no-config-lookup -c eslint.config.mjs \
     -f json -o report.json bundle.js) >>"$WORK/npm.log" 2>&1
 fi
 set -e
