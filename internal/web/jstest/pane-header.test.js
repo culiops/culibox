@@ -130,7 +130,7 @@ test("a wide terminal pane's meta reads haiku-4.5 · effort high · ctx 35% · $
   assert.deepStrictEqual(main.children.map((n) => n.classList.contains("ph-meta")).lastIndexOf(true), main.children.length - 1, "the meta is the last slot of the left column");
   const [model] = h.byClass("ph-model");
   assert.strictEqual(model.textContent, "haiku-4.5");
-  assert.strictEqual(model.title, "claude-haiku-4-5-20251001", "the raw id is the model's title");
+  assert.strictEqual(model.title, "claude-haiku-4-5-20251001 \u00B7 effort high", "the raw id leads the model's title, then the effort (this session has no cwd)");
   const [cost] = h.byClass("ph-cost");
   assert.strictEqual(cost.textContent, "$3.12");
   assert.ok(cost.title, "the cost keeps its explanatory title");

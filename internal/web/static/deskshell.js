@@ -487,7 +487,7 @@ function modelLabel(id) {
 // write chip if there is one, else containment) and model/effort/folder/ctx/cost are dropped, so
 // the name keeps the room. The name itself is never shortened here: CSS ellipsis
 // does that, and a test pins that a long name passes through. The meta reads
-// `opus-5.5 · effort high · ~/w448 · ctx 34% · $1.20`: model is the short label (modelTitle the raw id),
+// `opus-5.5 · effort high · ~/w448 · ctx 34% · $1.20`: model is the short label (modelTitle the raw id plus the effort and the full folder path, for a meta the wrap has cut),
 // effort is the usage's effort level, folder is `~/<basename>` of the usage's cwd (else the session's;
 // folderTitle the full path), ctx says what the percentage is. A missing effort or cwd leaves out
 // that unit only.
@@ -523,7 +523,9 @@ function paneHeaderModel({ tab, session, nowMs, boxRuntime, narrow }) {
   return {
     dot, elevated, name, chips,
     model: u ? modelLabel(u.model) : null,
-    modelTitle: u && u.model ? String(u.model) : null,
+    // The model's hover title also carries the effort and the full folder path, so both stay reachable
+    // when the wrap has pushed their own units off the line: `<raw id> · effort high · /home/u/w448`.
+    modelTitle: u && u.model ? [String(u.model), u.effort ? "effort " + u.effort : "", folder.path].filter(Boolean).join(" \u00B7 ") : null,
     effort: u && u.effort ? "effort " + u.effort : null,
     folder: folder.label,
     folderTitle: folder.label ? folder.path : null,

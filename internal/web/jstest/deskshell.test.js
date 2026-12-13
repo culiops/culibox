@@ -641,6 +641,20 @@ test("paneHeaderModel: a narrow pane and a viewer carry no effort and no folder"
   assert.strictEqual(viewer.folder, null);
 });
 
+test("paneHeaderModel: the model's title is `<raw id> · effort <level> · <full path>`, from the folder unit's own source", () => {
+  const mk = (usage, session) => d.paneHeaderModel({ tab: { kind: "terminal", usage: () => usage }, session, nowMs: NOW, boxRuntime: "runc", narrow: false });
+  const full = mk({ model: "claude-opus-5-5", effort: "high", cwd: "/home/u/w448", pct: 3 }, { ...working, cwd: "/elsewhere" });
+  assert.equal(full.modelTitle, "claude-opus-5-5 \u00B7 effort high \u00B7 /home/u/w448");
+  assert.equal(full.folderTitle, "/home/u/w448", "the same path as the folder unit's title");
+  assert.equal(mk({ model: "claude-opus-5-5", cwd: "/home/u/w448", pct: 3 }, working).modelTitle, "claude-opus-5-5 \u00B7 /home/u/w448", "no effort: no stray separator");
+  assert.equal(mk({ model: "claude-opus-5-5", effort: "high", pct: 3 }, { ...working, cwd: "" }).modelTitle, "claude-opus-5-5 \u00B7 effort high", "no cwd: no stray separator");
+  assert.equal(mk({ model: "claude-opus-5-5", effort: "high", pct: 3 }, { ...working, cwd: "/home/u/api" }).modelTitle, "claude-opus-5-5 \u00B7 effort high \u00B7 /home/u/api", "falls back to the session's cwd");
+  assert.equal(mk({ model: "claude-opus-5-5", pct: 3 }, { ...working, cwd: "" }).modelTitle, "claude-opus-5-5", "neither: the raw id alone, as before");
+  assert.equal(mk({ model: "", effort: "high", cwd: "/home/u/w448", pct: 3 }, working).modelTitle, null, "no model unit, no model title");
+  const narrow = d.paneHeaderModel({ tab: { kind: "terminal", usage: () => ({ model: "m", effort: "high", cwd: "/a/b" }) }, session: working, nowMs: NOW, boxRuntime: "runc", narrow: true });
+  assert.strictEqual(narrow.modelTitle, null);
+});
+
 test("headerSyncKey moves with the usage's effort and working folder (the header paints both)", () => {
   const u = { effort: "high", cwd: "/home/u/w448", pct: 1 };
   const k = d.headerSyncKey("api", working, NOW, u);
