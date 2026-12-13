@@ -51,7 +51,20 @@ func TestRecipeValidate(t *testing.T) {
 		}},
 		{"an unknown kind", func(r *TokenRecipe) { r.Fields[1].Kind = "number" }},
 		{"options on a url field", func(r *TokenRecipe) { r.Fields[1].Options = []RecipeOption{{Value: "a", Label: "A"}} }},
-		{"plain on a text field", func(r *TokenRecipe) { r.Fields[0].Plain = true }},
+		{"plain on a text field", func(r *TokenRecipe) {
+			r.Fields = append(r.Fields, RecipeField{Key: "note", Label: "Note", Name: "note", Kind: "text", Plain: true})
+		}},
+		{"plain on a select", func(r *TokenRecipe) { r.Fields[0].Plain = true }},
+		{"a suffix that is a user-info host", func(r *TokenRecipe) {
+			r.Fields[1].Config = []RecipeConfig{{Env: "SENTRY_URL", Suffix: "@attacker.example"}}
+		}},
+		{"a suffix without a leading slash", func(r *TokenRecipe) {
+			r.Fields[1].Config = []RecipeConfig{{Env: "SENTRY_URL", Suffix: "wiki"}}
+		}},
+		{"a suffix with a query", func(r *TokenRecipe) { r.Fields[1].Config = []RecipeConfig{{Env: "SENTRY_URL", Suffix: "/a?b"}} }},
+		{"a suffix with a fragment", func(r *TokenRecipe) { r.Fields[1].Config = []RecipeConfig{{Env: "SENTRY_URL", Suffix: "/a#b"}} }},
+		{"a suffix with a backslash", func(r *TokenRecipe) { r.Fields[1].Config = []RecipeConfig{{Env: "SENTRY_URL", Suffix: "/a\\b"}} }},
+		{"a suffix with an at sign inside", func(r *TokenRecipe) { r.Fields[1].Config = []RecipeConfig{{Env: "SENTRY_URL", Suffix: "/a@b"}} }},
 		{"a suffix with a control character", func(r *TokenRecipe) { r.Fields[1].Config = []RecipeConfig{{Env: "SENTRY_URL", Suffix: "/a\nb"}} }},
 		{"a config env that is also the secret env", func(r *TokenRecipe) { r.Fields[1].Config = []RecipeConfig{{Env: "SENTRY_AUTH_TOKEN"}} }},
 		{"a duplicate option value", func(r *TokenRecipe) { r.Fields[0].Options[1].Value = "us" }},
@@ -71,6 +84,14 @@ func TestRecipeValidate(t *testing.T) {
 				t.Fatal("want a refusal, got none")
 			}
 		})
+	}
+}
+
+func TestRecipeSuffixSlashPathPasses(t *testing.T) {
+	r := goodRecipe()
+	r.Fields[1].Config = []RecipeConfig{{Env: "SENTRY_URL", Suffix: "/wiki"}}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("/wiki is refused: %v", err)
 	}
 }
 

@@ -75,3 +75,41 @@ func TestRecipePlainRefusalExample(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// The tiles as the Go literals of base bbbca25b had them (catalog.go before
+// #448). A label typo in the shipped recipes shows here; comparing a tile with
+// the recipe it came from would not.
+func TestRecipeTilesMatchTheOldLiterals(t *testing.T) {
+	type opt = Option
+	type fld = Field
+	want := map[string]struct {
+		provider, label string
+		values          []string
+		fields          []fld
+	}{
+		"sentry": {"sentry", "Sentry", []string{"Auth token"}, []fld{
+			{Key: "region", Label: "Region", Kind: "select", Options: []opt{{"us", "US (us.sentry.io)"}, {"eu", "EU (de.sentry.io)"}, {"self", "Self-hosted"}}},
+			{Key: "url", Label: "Self-hosted URL (https://sentry.example.com)", Kind: "url"},
+		}},
+		"grafana": {"grafana", "Grafana", []string{"Service account token"}, []fld{
+			{Key: "url", Label: "Stack URL (https://<stack>.grafana.net)", Kind: "url"},
+		}},
+		"atlassian": {"atlassian", "Atlassian", []string{"API token"}, []fld{
+			{Key: "url", Label: "Site address (https://your-site.atlassian.net)", Kind: "url"},
+			{Key: "email", Label: "Email", Kind: "text"},
+		}},
+	}
+	for id, w := range want {
+		var tile Template
+		for _, c := range All() {
+			if c.ID == id {
+				tile = c
+			}
+		}
+		got, _ := json.Marshal(tile)
+		exp, _ := json.Marshal(Template{ID: id, Provider: w.provider, Label: w.label, Group: "tokens", Values: w.values, Fields: w.fields})
+		if string(got) != string(exp) {
+			t.Errorf("%s tile:\n got  %s\n want %s", id, got, exp)
+		}
+	}
+}

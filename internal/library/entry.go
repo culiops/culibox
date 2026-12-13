@@ -236,9 +236,8 @@ func (e Entry) Validate() error {
 
 // validateRecipe checks Needs.Recipe: the recipe is valid, the entry is an mcp
 // entry that names the provider (the recipe holds neither: one source each),
-// and every Needs.Vars row is covered by a variable the recipe always makes.
-// This is the test tokenProvides runs on a token, so a token made from the
-// recipe always matches the entry.
+// and every Needs.Vars row passes tokenProvides on the token the recipe always
+// makes, so a token made from the recipe always matches the entry.
 func (e Entry) validateRecipe() error {
 	r := e.Needs.Recipe
 	if r == nil {
@@ -253,20 +252,20 @@ func (e Entry) validateRecipe() error {
 	if err := r.Validate(); err != nil {
 		return fmt.Errorf("library: %w", err)
 	}
-	made := slices.Clone(r.Value.Env)
+	// The token the recipe always makes: the secret variables, and the config
+	// variables of the fields that are always asked for. Each Vars row must
+	// pass the very test the matcher runs on a token, so there is one rule.
+	made := config.StaticToken{Env: slices.Clone(r.Value.Env), ConfigEnv: map[string]string{}}
 	for _, f := range r.Fields {
 		if r.AlwaysShown(f.Key) {
 			for _, c := range f.Config {
-				made = append(made, c.Env)
+				made.ConfigEnv[c.Env] = ""
 			}
 		}
 	}
 	for _, m := range e.Needs.Vars {
-		if m.Want == "" {
-			continue // names nothing the token could hold, as in tokenProvides
-		}
-		if !slices.Contains(made, m.Want) && !slices.ContainsFunc(m.From, func(f string) bool { return slices.Contains(made, f) }) {
-			return fmt.Errorf("library: the token recipe makes none of the variables for %s", m.Want)
+		if !tokenProvides(made, []VarMap{m}) {
+			return fmt.Errorf("library: the token recipe makes none of the variables for %q", m.Want)
 		}
 	}
 	return nil

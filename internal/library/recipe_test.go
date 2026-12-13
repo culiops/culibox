@@ -80,6 +80,27 @@ func TestRecipeVarsCoverage(t *testing.T) {
 	}
 }
 
+// A row with no Want is matched through its From, as tokenProvides does, and
+// the shipped Atlassian recipe (suffix /wiki) validates.
+func TestRecipeVarsEmptyWantUsesFrom(t *testing.T) {
+	e := shippedEntry(t, "sentry")
+	e.Needs.Vars = []VarMap{{Want: "", From: []string{"SENTRY_AUTH_TOKEN"}}}
+	if err := e.Validate(); err != nil {
+		t.Fatalf("an empty Want covered by From is refused: %v", err)
+	}
+}
+
+func shippedEntry(t *testing.T, name string) Entry {
+	t.Helper()
+	for _, e := range Shipped() {
+		if e.Name == name {
+			return e
+		}
+	}
+	t.Fatalf("no shipped %s", name)
+	return Entry{}
+}
+
 // The recipe vocabulary is what the shipped recipes use, and each piece is used.
 func TestRecipeVocabularyUsed(t *testing.T) {
 	used := map[string]bool{}

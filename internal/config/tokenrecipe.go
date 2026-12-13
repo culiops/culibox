@@ -267,6 +267,11 @@ func (r TokenRecipe) validateField(f *RecipeField, keys map[string]*RecipeField,
 		if c.Suffix != "" && f.Kind != RecipeURL {
 			return errors.New("a suffix is for a url field")
 		}
+		// A suffix is a path appended to the address. Without the leading "/"
+		// and the bans, "@host" would turn https://a into https://a@host.
+		if c.Suffix != "" && (!strings.HasPrefix(c.Suffix, "/") || strings.ContainsAny(c.Suffix, "@?#\\")) {
+			return fmt.Errorf("suffix %q: must start with / and hold none of @ ? # \\", c.Suffix)
+		}
 		if len(c.Suffix) > maxRecipeSuffix || hasControl(c.Suffix) || strings.ContainsAny(c.Suffix, " \t") {
 			return fmt.Errorf("suffix %q: at most %d characters, no white space", c.Suffix, maxRecipeSuffix)
 		}
