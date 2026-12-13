@@ -114,3 +114,19 @@ func TestRecipeTilesMatchTheOldLiterals(t *testing.T) {
 		}
 	}
 }
+
+func TestTileID(t *testing.T) {
+	for _, c := range []struct{ entry, provider, want string }{
+		{"sentry", "sentry", "sentry"},
+		{"grafana", "grafana", "grafana"},
+		{"atlassian", "atlassian", "atlassian"},
+		{"sentry", "other", ""},   // a tile's name with another provider
+		{"docs-kb", "sentry", ""}, // an entry no tile derives from
+		{"playwright", "", ""},
+		{"", "", ""},
+	} {
+		if got := TileID(c.entry, c.provider); got != c.want {
+			t.Errorf("TileID(%q, %q) = %q, want %q", c.entry, c.provider, got, c.want)
+		}
+	}
+}

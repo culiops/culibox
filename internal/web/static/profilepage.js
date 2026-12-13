@@ -1522,7 +1522,11 @@ function pfvDrawerParts() {
 function pfvDrawerStarter(kind, tokenEntry) {
   if (kind === "aws" && typeof awsOpenAdd === "function") return (opts) => awsOpenAdd(opts);
   if (kind === "github" && typeof credGitHubChoose === "function") return (opts) => credGitHubChoose(opts);
-  if (kind === "token" && typeof credTokenAdd === "function") return (opts) => credTokenAdd(null, undefined, tokenEntry ? Object.assign({ entry: tokenEntry }, opts) : opts);
+  if (kind === "token" && typeof credTokenAdd === "function") return (opts) => {
+    // The entry rides on the same opts object: credFlowCancel(d.opts) finds its flow by identity.
+    if (tokenEntry) opts.entry = tokenEntry;
+    return credTokenAdd(null, undefined, opts);
+  };
   return null;
 }
 

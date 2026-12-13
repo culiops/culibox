@@ -240,12 +240,12 @@ func (s *Server) buildFromEntry(req fromTemplateReq) ([]config.StaticToken, erro
 			continue
 		}
 		if e.Needs.Recipe == nil || e.Needs.Provider == "" {
-			return nil, fmt.Errorf("%s does not make a token here", req.Entry)
+			return nil, fmt.Errorf("%q does not make a token here", req.Entry)
 		}
 		return credtemplates.BuildRecipe(*e.Needs.Recipe, e.Needs.Provider, e.Needs.ProviderLabel,
 			credtemplates.TileID(e.Name, e.Needs.Provider), req.Name, req.Label, req.Prod, req.Fields)
 	}
-	return nil, fmt.Errorf("%s is not in the library", req.Entry)
+	return nil, fmt.Errorf("%q is not in the library", req.Entry)
 }
 
 // handleCredGitHubApps serves /api/credentials/github-apps and {name} under it.

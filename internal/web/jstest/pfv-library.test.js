@@ -381,7 +381,9 @@ test("Add access opens the token form on the entry", async () => {
   const started = [];
   t.box.credTokenAdd = (group, start, opts) => { started.push({ group, start, opts }); };
   t.box.credFlowBusy = () => false;
-  t.box.credFlowCancel = (opts) => { opts.onClose(); return true; };
+  // Esc and the scrim end the flow through its own Cancel, which finds the flow by the identity of the opts it was started with.
+  const cancelled = [];
+  t.box.credFlowCancel = (opts) => { cancelled.push(opts); opts.onClose(); return true; };
   t.box.credFlowDrop = () => {};
   const tokenItem = () => byCls(block(t, "access"), "pfv-pick-list")[0].all((n) => n.tag === "button" && n.textContent.includes("New service token"))[0];
   byText(entOf(t, "sentry"), "button", "Add access")[0].onclick();
@@ -393,6 +395,8 @@ test("Add access opens the token form on the entry", async () => {
   assert.strictEqual(typeof started[0].opts.onCreated, "function", "the drawer's own opts ride along");
   // The entry's start is used once: the next picker, opened from the block, starts where the tab does.
   t.box.pfvCloseDrawer();
+  assert.strictEqual(cancelled.length, 1);
+  assert.strictEqual(cancelled[0], started[0].opts, "Esc cancels the opts object the flow was started with, not a copy");
   t.box.pfvOpenPicker("access");
   tokenItem().onclick();
   assert.strictEqual(started.length, 2);
