@@ -453,14 +453,14 @@ test("after Save the links work: the real Add to Websites opens the Access block
 
 // --- the save --------------------------------------------------------------------------------------------------------
 
-test("merge writes the picks, keeping each pick's token, and Save sends them", async () => {
-  const picks = [{ kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", token: "sentry-a" }, { kind: "skill", name: "pre-flight" }];
+test("merge writes the picks, keeping each pick's tokens, and Save sends them", async () => {
+  const picks = [{ kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", tokens: ["sentry-a"] }, { kind: "skill", name: "pre-flight" }];
   const t = await openEdit({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a"], library: picks }) } });
   toggle(entOf(t, "atlassian"), true);
   toggle(entOf(t, "pre-flight"), false);
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
   assert.deepStrictEqual(t.box.puts[0].library, [
-    { kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", token: "sentry-a" }, { kind: "mcp", name: "atlassian" },
+    { kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", tokens: ["sentry-a"] }, { kind: "mcp", name: "atlassian" },
   ]);
 });
 
@@ -471,8 +471,12 @@ test("unticking everything removes the library key", async () => {
   assert.ok(!("library" in t.box.puts[0]), JSON.stringify(t.box.puts[0]));
 });
 
-const STALE_PICKS = [{ kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", token: "sentry-a" }, { kind: "skill", name: "pre-flight" }];
+const STALE_PICKS = [{ kind: "mcp", name: "grafana" }, { kind: "mcp", name: "sentry", tokens: ["sentry-a"] }, { kind: "skill", name: "pre-flight" }];
 const without = (name) => ENTRIES.filter((e) => e.name !== name);
+// The token ticks under an entry: one row per token, [{name, on, disabled, line}].
+const ticksOf = (e) => byCls(e, "lib-tokrow").map((r) => ({ name: texts(r, "pfv-mono")[0], on: tickOf(r).checked, disabled: tickOf(r).getAttribute("aria-disabled") === "true", line: texts(r, "lib-need")[0] || "", prod: texts(r, "chip-prod").length > 0, el: tickOf(r) }));
+const tickRows = (e) => ticksOf(e).map((x) => [x.name, x.on]);
+const setTick = (e, name, on) => { const cb = ticksOf(e).find((x) => x.name === name).el; cb.checked = on; cb.onchange(); };
 
 test("a stale list at hand is replaced when the editor opens: the pick is an ordinary row and Save keeps it with its token", async () => {
   const t = page({ libEntries: ENTRIES, docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a"], library: STALE_PICKS }) } });
@@ -483,7 +487,7 @@ test("a stale list at hand is replaced when the editor opens: the pick is an ord
   assert.strictEqual(t.box.pfvOpenBlock("library"), true);
   await tick();
   assert.deepStrictEqual(texts(entOf(t, "sentry"), "lib-need"), []);
-  assert.ok(entOf(t, "sentry").all((n) => n.tag === "select").length === 0, "one token: no select");
+  assert.strictEqual(ticksOf(entOf(t, "sentry")).length, 0, "one token and a choice of it: no ticks");
   toggle(entOf(t, "atlassian"), true);
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
   assert.deepStrictEqual(t.box.puts[0].library, STALE_PICKS.concat([{ kind: "mcp", name: "atlassian" }]));
@@ -554,49 +558,108 @@ test("a refusal naming library[1] belongs to the Library block", async () => {
   assert.strictEqual(t.box.pfvBlockForField("library"), "library");
 });
 
-// --- the token choice (design 6.4, R4) ------------------------------------------------------------------------------
+// --- the token choice (#448: ticks) ---------------------------------------------------------------------------------------
 
 const TWO = () => ({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a", "sentry-b"], library: [{ kind: "mcp", name: "sentry" }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a", "sentry-b"] })] });
 
-test("a select of the provider's tokens shows under the tick only when two of them are bound; its value lands in token", async () => {
-  const one = await openEdit();
-  assert.strictEqual(entOf(one, "sentry").all((n) => n.tag === "select").length, 0, "no sentry token bound: a line, no select");
-  assert.strictEqual(entOf(one, "grafana").all((n) => n.tag === "select").length, 0, "one grafana token: nothing to choose");
+test("ticks show under a ticked entry with two bound tokens, labelled Tokens", async () => {
   const t = await openEdit(TWO());
   const e = entOf(t, "sentry");
-  const sel = e.all((n) => n.tag === "select")[0];
-  assert.ok(sel);
-  assert.ok(classesOf(sel).includes("fld"));
-  assert.deepStrictEqual(sel.children.filter((o) => o.value !== "").map((o) => o.value), ["sentry-a", "sentry-b"]);
-  assert.deepStrictEqual(texts(e, "lib-need"), ["This project has more than one Sentry token. Choose one."]);
-  assert.strictEqual(e.all((n) => n.tag === "button").length, 0, "the select is the fix: no link");
-  // Its label is the word "Token" (Q3).
-  assert.ok(e.all((n) => n.tag === "label" && /^Token/.test(n.textContent)).length >= 1);
-  sel.value = "sentry-b";
-  sel.onchange();
-  const after = entOf(t, "sentry");
-  assert.deepStrictEqual(texts(after, "lib-need"), [], "chosen: the problem is gone");
-  assert.strictEqual(after.all((n) => n.tag === "select")[0].value, "sentry-b");
-  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
-  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "sentry", token: "sentry-b" }]);
+  assert.deepStrictEqual(tickRows(e), [["sentry-a", false], ["sentry-b", false]], "never ticked by itself");
+  assert.strictEqual(e.all((n) => n.tag === "select").length, 0, "no select any more");
+  assert.deepStrictEqual(texts(e, "lib-tok-l"), ["Tokens"]);
+  assert.deepStrictEqual(texts(e, "lib-need"), ["This project has more than one Sentry token. Choose which ones it uses."]);
+  assert.strictEqual(e.all((n) => n.tag === "button").length, 0, "the ticks are the fix: no link");
+  assert.strictEqual(byCls(e, "lib-tok-list")[0].getAttribute("role"), "group");
+  assert.strictEqual(t.run("LIB_TOKEN_LABEL"), "Tokens");
+  // An unticked entry draws none.
+  toggle(e, false);
+  assert.strictEqual(ticksOf(entOf(t, "sentry")).length, 0);
 });
 
-test("a saved token choice stays through an unrelated change, and the select is not drawn for an unticked entry", async () => {
-  const t = await openEdit({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a", "sentry-b"], library: [{ kind: "mcp", name: "sentry", token: "sentry-a" }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a", "sentry-b"] })] });
-  assert.strictEqual(entOf(t, "sentry").all((n) => n.tag === "select")[0].value, "sentry-a");
+test("no ticks with one bound token and no choice", async () => {
+  const one = await openEdit();
+  assert.strictEqual(ticksOf(entOf(one, "sentry")).length, 0, "no sentry token bound: a line, no ticks");
+  assert.strictEqual(ticksOf(entOf(one, "grafana")).length, 0, "one grafana token: nothing to choose");
+  const t = await openEdit({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a"], library: [{ kind: "mcp", name: "sentry" }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a"] })] });
+  assert.strictEqual(ticksOf(entOf(t, "sentry")).length, 0, "one bound, none saved: it is used, nothing to choose");
+  assert.deepStrictEqual(texts(entOf(t, "sentry"), "lib-need"), []);
+});
+
+test("ticking two saves tokens in candidate order", async () => {
+  const t = await openEdit(TWO());
+  setTick(entOf(t, "sentry"), "sentry-b", true);
+  assert.deepStrictEqual(tickRows(entOf(t, "sentry")), [["sentry-a", false], ["sentry-b", true]]);
+  assert.deepStrictEqual(texts(entOf(t, "sentry"), "lib-need"), [], "one is chosen: the problem is gone");
+  setTick(entOf(t, "sentry"), "sentry-a", true);
+  assert.deepStrictEqual(tickRows(entOf(t, "sentry")), [["sentry-a", true], ["sentry-b", true]]);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "sentry", tokens: ["sentry-a", "sentry-b"] }], "candidate order, not the order of the clicks");
+});
+
+test("unticking every token of a stdio pick saves no tokens key", async () => {
+  const t = await openEdit({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a", "sentry-b"], library: [{ kind: "mcp", name: "sentry", tokens: ["sentry-a"] }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a", "sentry-b"] })] });
+  assert.deepStrictEqual(tickRows(entOf(t, "sentry")), [["sentry-a", true], ["sentry-b", false]]);
+  assert.deepStrictEqual(ticksOf(entOf(t, "sentry")).map((x) => x.disabled), [false, false], "a stdio entry may end with none: it is then the choose state");
+  setTick(entOf(t, "sentry"), "sentry-a", false);
+  assert.deepStrictEqual(texts(entOf(t, "sentry"), "lib-need"), ["This project has more than one Sentry token. Choose which ones it uses."]);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "sentry" }]);
+});
+
+test("a saved choice survives an unrelated change, and the ticks are not drawn for an unticked entry", async () => {
+  const t = await openEdit({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a", "sentry-b"], library: [{ kind: "mcp", name: "sentry", tokens: ["sentry-a"] }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a", "sentry-b"] })] });
+  assert.deepStrictEqual(tickRows(entOf(t, "sentry")), [["sentry-a", true], ["sentry-b", false]]);
   assert.deepStrictEqual(texts(entOf(t, "sentry"), "lib-need"), []);
   toggle(entOf(t, "atlassian"), true);
+  assert.deepStrictEqual(tickRows(entOf(t, "sentry")), [["sentry-a", true], ["sentry-b", false]], "still there after another tick");
   toggle(entOf(t, "sentry"), false);
-  assert.strictEqual(entOf(t, "sentry").all((n) => n.tag === "select").length, 0);
+  assert.strictEqual(ticksOf(entOf(t, "sentry")).length, 0);
   toggle(entOf(t, "sentry"), true);
-  assert.strictEqual(entOf(t, "sentry").all((n) => n.tag === "select")[0].value, "", "a tick is a new pick: it starts with no choice");
+  assert.deepStrictEqual(tickRows(entOf(t, "sentry")), [["sentry-a", false], ["sentry-b", false]], "a tick is a new pick: it starts with no choice");
+  toggle(entOf(t, "sentry"), false);
+  toggle(entOf(t, "sentry"), true);
+  setTick(entOf(t, "sentry"), "sentry-a", true);
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library.filter((p) => p.name === "sentry"), [{ kind: "mcp", name: "sentry", tokens: ["sentry-a"] }]);
+});
+
+test("a saved choice is not shared with the editor's copy: ticking after a save leaves the saved doc alone", async () => {
+  const t = await openEdit({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a", "sentry-b"], library: [{ kind: "mcp", name: "sentry", tokens: ["sentry-a"] }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a", "sentry-b"] })] });
+  setTick(entOf(t, "sentry"), "sentry-b", true);
+  assert.deepStrictEqual(t.box.docs["infra-prod"].library, [{ kind: "mcp", name: "sentry", tokens: ["sentry-a"] }], "nothing saved yet");
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "sentry", tokens: ["sentry-a", "sentry-b"] }]);
+});
+
+test("the PROD chip shows on a token the meta marks prod, in the kit's chip class", async () => {
+  const meta = META_TOKENS.map((m) => (m.name === "sentry-a" ? Object.assign({}, m, { prod: true }) : m));
+  const t = await openEdit(Object.assign(TWO(), { stEntries: meta }));
+  assert.deepStrictEqual(ticksOf(entOf(t, "sentry")).map((x) => [x.name, x.prod]), [["sentry-a", true], ["sentry-b", false]]);
+  const chip = byCls(entOf(t, "sentry"), "chip-prod")[0];
+  assert.strictEqual(chip.textContent, "PROD");
+  assert.ok(classesOf(chip).includes("chip"));
 });
 
 test("the read view counts a project with two sentry tokens and no choice as needing attention", async () => {
   const t = await show(TWO());
   assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "sentry", ["1 needs attention"]]]);
-  const chosen = await show({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a", "sentry-b"], library: [{ kind: "mcp", name: "sentry", token: "sentry-b" }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a", "sentry-b"] })] });
-  assert.deepStrictEqual(arows(block(chosen, "library")), [["MCP", "sentry", []]]);
+  const chosen = await show({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a", "sentry-b"], library: [{ kind: "mcp", name: "sentry", tokens: ["sentry-b"] }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a", "sentry-b"] })] });
+  assert.deepStrictEqual(arows(block(chosen, "library")), [["MCP", "sentry: sentry-b", []]]);
+});
+
+test("the read view lists sentry: sentry-prod (PROD), sentry-staging", async () => {
+  const meta = [
+    { name: "grafana", provider: "grafana", label: "Grafana", hosts: [{ host: "grafana.example.com", port: 443 }] },
+    { name: "sentry-prod", provider: "sentry", label: "Sentry", prod: true, hosts: [{ host: "sentry.io", port: 443 }] },
+    { name: "sentry-staging", provider: "sentry", label: "Sentry", hosts: [{ host: "sentry.io", port: 443 }] },
+  ];
+  const tokens = ["grafana", "sentry-prod", "sentry-staging"];
+  const t = await show({ stEntries: meta, docs: { "infra-prod": doc({ tokens, library: [{ kind: "mcp", name: "sentry", tokens: ["sentry-prod", "sentry-staging"] }] }) }, profiles: [row({ tokens })] });
+  assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "sentry: sentry-prod (PROD), sentry-staging", []]]);
+  // Two picks: told apart by a semicolon, since the token names have commas of their own; a pick with no tokens is its name.
+  const two = await show({ stEntries: meta, docs: { "infra-prod": doc({ tokens, library: [{ kind: "mcp", name: "sentry", tokens: ["sentry-prod", "sentry-staging"] }, { kind: "mcp", name: "grafana" }] }) }, profiles: [row({ tokens })] });
+  assert.deepStrictEqual(arows(block(two, "library"))[0].slice(0, 2), ["MCP", "sentry: sentry-prod (PROD), sentry-staging; grafana"]);
 });
 
 // --- the page's scripts ----------------------------------------------------------------------------------------------
@@ -694,39 +757,44 @@ test("D3a: a pick the library lacks counts as needing attention and its name sti
   assert.deepStrictEqual(arows(block(t, "library")), [["Skills", "pre-flight", []]]);
 });
 
-test("a saved token that is no longer bound: with one token left the select shows (to choose again), with none it does not", async () => {
-  const withDoc = (tokens, token) => ({ docs: { "infra-prod": doc({ tokens, library: [{ kind: "mcp", name: "sentry", token }] }) }, profiles: [row({ tokens })] });
-  // One sentry token bound, the saved choice is another: the stale line, no link, and a select to choose again.
-  const t = await openEdit(withDoc(["grafana", "sentry-a"], "sentry-gone"));
+test("a stale saved token is listed ticked with its line", async () => {
+  const withDoc = (tokens, saved) => ({ docs: { "infra-prod": doc({ tokens, library: [{ kind: "mcp", name: "sentry", tokens: saved }] }) }, profiles: [row({ tokens })] });
+  // One sentry token bound, the saved choice is another: the group shows (to choose again), the stale one ticked with its line, the bound one not.
+  const t = await openEdit(withDoc(["grafana", "sentry-a"], ["sentry-gone"]));
   let e = entOf(t, "sentry");
-  assert.deepStrictEqual(texts(e, "lib-need"), ["The chosen Sentry token is no longer in this project. Choose one."]);
+  assert.deepStrictEqual(tickRows(e), [["sentry-a", false], ["sentry-gone", true]], "candidates first, then the stale saved names");
+  assert.deepStrictEqual(ticksOf(e).map((x) => x.line), ["", "sentry-gone: no longer in this project"]);
+  assert.deepStrictEqual(texts(e, "lib-need"), ["sentry-gone: no longer in this project"], "the line sits by its tick, once");
   assert.strictEqual(e.all((n) => n.tag === "button").length, 0);
-  const sel = e.all((n) => n.tag === "select")[0];
-  assert.ok(sel, "the select is there");
-  assert.strictEqual(sel.value, "", "the stale choice is not shown as a pick");
-  assert.deepStrictEqual(sel.children.filter((o) => o.value !== "").map((o) => o.value), ["sentry-a"]);
-  sel.value = "sentry-a";
-  sel.onchange();
-  e = entOf(t, "sentry");
-  assert.deepStrictEqual(texts(e, "lib-need"), []);
+  // Unticking it ends the problem; ticking the bound one chooses it.
+  setTick(e, "sentry-gone", false);
+  assert.deepStrictEqual(texts(entOf(t, "sentry"), "lib-need"), [], "nothing saved and one bound: it is used");
+  assert.strictEqual(ticksOf(entOf(t, "sentry")).length, 0, "one candidate and nothing stale: the group goes");
   assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
-  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "sentry", token: "sentry-a" }]);
-  // Two bound, a stale choice: the R4 line and the select.
-  const two = await openEdit(withDoc(["grafana", "sentry-a", "sentry-b"], "sentry-gone"));
-  assert.deepStrictEqual(texts(entOf(two, "sentry"), "lib-need"), ["This project has more than one Sentry token. Choose one."]);
-  assert.strictEqual(entOf(two, "sentry").all((n) => n.tag === "select").length, 1);
-  // None bound: Add access, no select.
-  const none = await openEdit(withDoc(["grafana"], "sentry-gone"));
-  assert.deepStrictEqual(texts(entOf(none, "sentry"), "lib-need"), ["Needs a Sentry token in this project. Add access"]);
-  assert.strictEqual(entOf(none, "sentry").all((n) => n.tag === "select").length, 0);
-  // One bound and a valid saved choice, or none saved: nothing to choose.
-  const ok = await openEdit(withDoc(["grafana", "sentry-a"], "sentry-a"));
-  assert.strictEqual(entOf(ok, "sentry").all((n) => n.tag === "select").length, 0);
+  assert.deepStrictEqual(t.box.puts[0].library, [{ kind: "mcp", name: "sentry" }]);
+  // Two bound, a stale choice: the choose line and the stale line.
+  const two = await openEdit(withDoc(["grafana", "sentry-a", "sentry-b"], ["sentry-gone"]));
+  assert.deepStrictEqual(texts(entOf(two, "sentry"), "lib-need"), ["This project has more than one Sentry token. Choose which ones it uses.", "sentry-gone: no longer in this project"]);
+  assert.deepStrictEqual(tickRows(entOf(two, "sentry")), [["sentry-a", false], ["sentry-b", false], ["sentry-gone", true]]);
+  // None bound: Add access, and the stale one still listed so it can be unticked.
+  const none = await openEdit(withDoc(["grafana"], ["sentry-gone"]));
+  assert.deepStrictEqual(texts(entOf(none, "sentry"), "lib-need"), ["Needs a Sentry token in this project. Add access", "sentry-gone: no longer in this project"]);
+  assert.deepStrictEqual(tickRows(entOf(none, "sentry")), [["sentry-gone", true]]);
+  // One bound and a valid saved choice: nothing to choose.
+  const ok = await openEdit(withDoc(["grafana", "sentry-a"], ["sentry-a"]));
+  assert.strictEqual(ticksOf(entOf(ok, "sentry")).length, 0);
+  // Partly stale: the valid one stays ticked, in the order drawn.
+  const part = await openEdit(withDoc(["grafana", "sentry-a", "sentry-b"], ["sentry-gone", "sentry-b"]));
+  assert.deepStrictEqual(tickRows(entOf(part, "sentry")), [["sentry-a", false], ["sentry-b", true], ["sentry-gone", true]]);
+  assert.deepStrictEqual(texts(entOf(part, "sentry"), "lib-need"), ["sentry-gone: no longer in this project"]);
+  setTick(entOf(part, "sentry"), "sentry-a", true);
+  assert.strictEqual(await part.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(part.box.puts[0].library, [{ kind: "mcp", name: "sentry", tokens: ["sentry-a", "sentry-b", "sentry-gone"] }], "the stale name is kept until the user unticks it");
 });
 
 test("the read view counts a pick with a stale token choice as needing attention", async () => {
-  const t = await show({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a"], library: [{ kind: "mcp", name: "sentry", token: "sentry-gone" }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a"] })] });
-  assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "sentry", ["1 needs attention"]]]);
+  const t = await show({ docs: { "infra-prod": doc({ tokens: ["grafana", "sentry-a"], library: [{ kind: "mcp", name: "sentry", tokens: ["sentry-gone"] }] }) }, profiles: [row({ tokens: ["grafana", "sentry-a"] })] });
+  assert.deepStrictEqual(arows(block(t, "library")), [["MCP", "sentry: sentry-gone", ["1 needs attention"]]]);
 });
 
 // --- 1b Task 11: an entry that needs a token (mocks B2's line, B3) ------------------------------------------------------------
@@ -774,4 +842,59 @@ test("B3: the Websites row draws '<host> through CuliBox' as its own line, the h
   assert.deepStrictEqual(vals.map((p) => p.textContent), ["the built-in list", "mcp.tracker.example.com through CuliBox"]);
   assert.deepStrictEqual(texts(vals[1], "pfv-mono"), ["mcp.tracker.example.com"]);
   assert.strictEqual(vals[1].tag, "p");
+});
+
+// --- #448: a bearer entry's ticks --------------------------------------------------------------------------------------------
+
+const KB_TOKENS = BEARER_TOKENS.concat([
+  { name: "tracker-b", hosts: [{ host: "MCP.tracker.example.com.", port: 0 }] },
+  { name: "tracker-8443", hosts: [{ host: "mcp.tracker.example.com", port: 8443 }] },
+  { name: "tracker-private", prod: true, hosts: [{ host: "mcp.tracker.example.com", port: 443, private: true }] },
+]);
+const tickerOver = (saved) => bearerOver([{ kind: "mcp", name: "tracker" }].map((p) => (saved ? Object.assign(p, { tokens: saved }) : p)), { stEntries: KB_TOKENS });
+
+test("a bearer entry's default token shows ticked, and its last tick is disabled with Turn the entry off to stop using it", async () => {
+  const t = await openEdit(tickerOver());
+  const e = entOf(t, "tracker");
+  assert.deepStrictEqual(tickRows(e), [["tracker", true], ["tracker-b", false]], "the sends-to-host candidates, in meta order; the entry's own token is ticked");
+  assert.deepStrictEqual(ticksOf(e).map((x) => x.disabled), [true, false]);
+  assert.strictEqual(ticksOf(e)[0].el.getAttribute("title"), "Turn the entry off to stop using it");
+  assert.strictEqual(t.run("LIB_LAST_TOKEN_REASON"), "Turn the entry off to stop using it");
+  assert.deepStrictEqual(texts(e, "lib-need"), [], "the default is a choice already: no problem line");
+  // A click on the disabled last tick is put back: nothing changes, nothing is saved.
+  const before = t.run("pfvEditDirty(pfvState.edits.library)");
+  const last = ticksOf(e)[0].el;
+  last.checked = false;
+  last.onchange();
+  assert.strictEqual(ticksOf(entOf(t, "tracker"))[0].on, true);
+  assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), before);
+  // Ticking the other keeps the default ticked (what showed is what is saved); now either may go, but never the last.
+  setTick(entOf(t, "tracker"), "tracker-b", true);
+  assert.deepStrictEqual(tickRows(entOf(t, "tracker")), [["tracker", true], ["tracker-b", true]]);
+  assert.deepStrictEqual(ticksOf(entOf(t, "tracker")).map((x) => x.disabled), [false, false]);
+  setTick(entOf(t, "tracker"), "tracker", false);
+  assert.deepStrictEqual(tickRows(entOf(t, "tracker")), [["tracker", false], ["tracker-b", true]]);
+  assert.deepStrictEqual(ticksOf(entOf(t, "tracker")).map((x) => x.disabled), [false, true], "the one left is the last");
+  assert.strictEqual(await t.box.pfvSaveBlock("library"), true);
+  assert.deepStrictEqual(t.box.puts[0].library.filter((p) => p.name === "tracker"), [{ kind: "mcp", name: "tracker", tokens: ["tracker-b"] }]);
+});
+
+test("a bearer entry never saves an empty choice: a saved single token is the last tick too", async () => {
+  const t = await openEdit(tickerOver(["tracker-b"]));
+  assert.deepStrictEqual(tickRows(entOf(t, "tracker")), [["tracker", false], ["tracker-b", true]]);
+  assert.deepStrictEqual(ticksOf(entOf(t, "tracker")).map((x) => x.disabled), [false, true]);
+  assert.deepStrictEqual(texts(entOf(t, "tracker"), "lib-need"), []);
+});
+
+test("a bearer entry with one candidate and no choice draws no ticks", async () => {
+  const t = await openEdit(bearerOver([{ kind: "mcp", name: "tracker" }]));
+  assert.strictEqual(ticksOf(entOf(t, "tracker")).length, 0);
+});
+
+test("a bearer token that no longer sends to the host is listed ticked with its line; a private-only token is no candidate", async () => {
+  const t = await openEdit(tickerOver(["tracker-8443", "tracker-b"]));
+  const e = entOf(t, "tracker");
+  assert.deepStrictEqual(tickRows(e), [["tracker", false], ["tracker-b", true], ["tracker-8443", true]]);
+  assert.deepStrictEqual(texts(e, "lib-need"), ["tracker-8443: no longer in this project"]);
+  assert.deepStrictEqual(ticksOf(e).map((x) => x.prod), [false, false, false], "a private-only token (even a PROD one) is not a candidate, so it is not drawn");
 });

@@ -1,0 +1,15 @@
+[
+  {"name": "port unset", "hosts": [{"host": "api.example.com", "port": 0}], "host": "api.example.com", "want": true},
+  {"name": "port 443", "hosts": [{"host": "api.example.com", "port": 443}], "host": "api.example.com", "want": true},
+  {"name": "port 8443", "hosts": [{"host": "api.example.com", "port": 8443}], "host": "api.example.com", "want": false},
+  {"name": "private row", "hosts": [{"host": "api.example.com", "port": 443, "private": true}], "host": "api.example.com", "want": false},
+  {"name": "asked host in capitals with a trailing dot", "hosts": [{"host": "api.example.com", "port": 443}], "host": "API.Example.com.", "want": true},
+  {"name": "row host in capitals with a trailing dot", "hosts": [{"host": "API.Example.com.", "port": 443}], "host": "api.example.com", "want": true},
+  {"name": "another host", "hosts": [{"host": "api.example.com", "port": 443}], "host": "other.example.com", "want": false},
+  {"name": "a parent is not a match", "hosts": [{"host": "example.com", "port": 443}], "host": "api.example.com", "want": false},
+  {"name": "second row matches", "hosts": [{"host": "a.example.com", "port": 443}, {"host": "api.example.com", "port": 0}], "host": "api.example.com", "want": true},
+  {"name": "no rows", "hosts": [], "host": "api.example.com", "want": false},
+  {"name": "asked host is an IP literal", "hosts": [{"host": "93.184.216.34", "port": 443}], "host": "93.184.216.34", "want": false},
+  {"name": "asked host is one label", "hosts": [{"host": "intranet", "port": 443}], "host": "intranet", "want": false},
+  {"name": "asked host is empty", "hosts": [{"host": "api.example.com", "port": 443}], "host": "", "want": false}
+]

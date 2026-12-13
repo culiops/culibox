@@ -541,30 +541,32 @@ function pfvDetailView(o) {
   return { header: { name: view.name || doc.name || "", tier, readOnly, source: view.source || "" }, blocks };
 }
 
-// pfvLibPicks: a project's `library` as picks, [{kind: "mcp" | "skill", name, token?}] in its own order. A token is kept only on an MCP
-// pick and only when it is a name; anything that is not a pick of a known kind, or that repeats one, is left out.
+// pfvLibPicks: a project's `library` as picks, [{kind: "mcp" | "skill", name, tokens?}] in its own order. Tokens are kept only on an MCP
+// pick, as the names in the order they are saved, each once; none left is no key. Anything that is not a pick of a known kind, or that
+// repeats one, is left out.
 function pfvLibPicks(v) {
   const out = [];
   for (const p of Array.isArray(v) ? v : []) {
     if (!p || typeof p !== "object" || (p.kind !== "mcp" && p.kind !== "skill") || typeof p.name !== "string" || p.name === "") continue;
     if (out.some((q) => q.kind === p.kind && q.name === p.name)) continue;
     const pick = { kind: p.kind, name: p.name };
-    if (p.kind === "mcp" && typeof p.token === "string" && p.token !== "") pick.token = p.token;
+    const names = p.kind === "mcp" && Array.isArray(p.tokens) ? p.tokens.filter((n, i) => typeof n === "string" && n !== "" && p.tokens.indexOf(n) === i) : [];
+    if (names.length) pick.tokens = names;
     out.push(pick);
   }
   return out;
 }
 
 // pfvLibDraft: the project as librarymodel.js libProblems reads it (its `draft`): the tokens, websites and credential fields of the
-// stored project, the hosts its bindings reach (the list row's binding_hosts), and `token`, the token chosen for the pick ("" for none).
-function pfvLibDraft(view, doc, token) {
+// stored project, the hosts its bindings reach (the list row's binding_hosts), and `tokens_chosen`, the names chosen for the pick ([] for none).
+function pfvLibDraft(view, doc, chosen) {
   const v = view && typeof view === "object" ? view : {};
   const d = doc && typeof doc === "object" ? doc : {};
   const owners = pfvList(v.github_owners).length ? pfvList(v.github_owners)
     : pfvList((d.github && Array.isArray(d.github.owners) ? d.github.owners : []).map((o) => (o && typeof o === "object" ? o.owner : "")));
   return {
     tokens: pfvList(d.tokens), aws_connections: pfvList(d.aws_connections), aws_inline: d.aws && typeof d.aws === "object" ? d.aws : v.aws_inline,
-    github_owners: owners, egress_allow: pfvList(d.egress_allow), binding_hosts: pfvList(v.binding_hosts), token: typeof token === "string" ? token : "",
+    github_owners: owners, egress_allow: pfvList(d.egress_allow), binding_hosts: pfvList(v.binding_hosts), tokens_chosen: pfvList(chosen),
   };
 }
 
@@ -586,11 +588,15 @@ function pfvLibraryBlock(x, view, doc, edit) {
   const attn = picks.filter((p) => {
     const e = entries.find((q) => q && q.kind === p.kind && q.name === p.name);
     if (!e) return entries.length > 0;
-    return p.kind === "mcp" && problems(e, pfvLibDraft(view, doc, p.token), tokens).length > 0;
+    return p.kind === "mcp" && problems(e, pfvLibDraft(view, doc, p.tokens), tokens).length > 0;
   }).length;
   // The count sits under the MCP names, or under the Skills when no MCP server is on.
   const rows = [];
-  if (names("mcp").length) rows.push({ kind: "MCP", line: names("mcp").join(", "), attn: attention(attn) });
+  // An MCP pick that chose tokens reads "sentry: sentry-prod (PROD), sentry-staging". Their commas are the names' own, so the picks are
+  // told apart by "; " as soon as one of them lists tokens.
+  const prod = new Set(tokens.filter((t) => t && t.prod === true).map((t) => t.name));
+  const mcpWords = picks.filter((p) => p.kind === "mcp").map((p) => (p.tokens ? p.name + ": " + p.tokens.map((n) => n + (prod.has(n) ? " (PROD)" : "")).join(", ") : p.name));
+  if (names("mcp").length) rows.push({ kind: "MCP", line: mcpWords.join(picks.some((p) => p.kind === "mcp" && p.tokens) ? "; " : ", "), attn: attention(attn) });
   if (names("skill").length) rows.push({ kind: "Skills", line: names("skill").join(", "), attn: names("mcp").length ? "" : attention(attn) });
   return { id: "library", label: "Library", edit, add: "", lines: rows.length ? [] : [PFV_LIB_NOTHING_ON], rows, count: rows.length, note: "" };
 }

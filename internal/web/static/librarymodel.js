@@ -8,11 +8,17 @@
 // that file loads first); only under node, where the file is a module, are they required.
 
 // Every [Qn] word lives in one const so it can change in one place (rule R12).
-// Q3: more than one token of a provider is bound and none is chosen.
-const LIB_TOKEN_LABEL = "Token";
-const LIB_TOKEN_CHOICE_PROBLEM = (label) => "This project has more than one " + label + " token. Choose one.";
-// Q3: a saved choice whose token the project no longer binds, while another token of the provider is bound (never a silent pick).
-const LIB_TOKEN_STALE_PROBLEM = (label) => "The chosen " + label + " token is no longer in this project. Choose one.";
+// #448: an entry's choice is a set of tokens, a tick each (the project page and the phone); the add dialog still picks one, so it keeps its
+// own word.
+const LIB_TOKEN_LABEL = "Tokens";
+const LIB_TOKEN_ONE = "Token";
+// More than one token of a provider is bound and none is chosen.
+const LIB_TOKEN_CHOICE_PROBLEM = (label) => "This project has more than one " + label + " token. Choose which ones it uses.";
+// A saved token that is no longer bound (or no longer sends to the entry's host): the line sits by its tick, which stays ticked so the user
+// can untick it. The other ticks still count.
+const LIB_TOKEN_STALE_LINE = (name) => name + ": no longer in this project";
+// A bearer entry always has a token: the last tick cannot go, and the reason is the tick's title.
+const LIB_LAST_TOKEN_REASON = "Turn the entry off to stop using it";
 
 // 1b, the token step of the add dialog (design 17.3). "Credentials" is the name of the Settings tab the link opens, a label of its own.
 const LIB_ASKS_TOKEN = "This server asks for a token.";
@@ -195,49 +201,99 @@ function libBearerProblem(entry, tokensMeta) {
 }
 
 // libBearerHosts: the hosts CuliBox reaches for a box of this project: the ticked entries that need a token and would load (their
-// token is there and lists the host), each host once. picks: [{kind, name}] (the project's library list).
+// token is there and lists the host, or a token it chose does), each host once. picks: [{kind, name, tokens?}] (the project's library list).
 function libBearerHosts(picks, entries, tokensMeta) {
   const out = [];
   for (const p of Array.isArray(picks) ? picks : []) {
     const e = (Array.isArray(entries) ? entries : []).find((q) => q && q.kind === "mcp" && p && p.kind === "mcp" && q.name === p.name);
-    if (!e || e.auth !== "bearer" || libBearerProblem(e, tokensMeta) !== null) continue;
+    if (!e || e.auth !== "bearer") continue;
+    // A saved choice loads when one of its tokens may be sent to the host; without one, the entry's own token must.
+    const chosen = libList(p.tokens);
+    if (chosen.length ? !libTokenCands(e, {}, tokensMeta).some((n) => chosen.includes(n)) : libBearerProblem(e, tokensMeta) !== null) continue;
     const host = libEntryHost(e);
     if (host !== "" && !out.includes(host)) out.push(host);
   }
   return out;
 }
 
+// libPlainHost: a host name as Go's hostmatch.Normalize accepts it, in its normal form; "" for anything else (an IP literal, one label, a
+// bad label, a numeric last label). libSendsBearerTo compares two of these, so it never matches what the server would refuse.
+function libPlainHost(h) {
+  const x = libStr(h).replace(/\.$/, "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+  if (x === "" || x.length > 253 || /[:[\]]/.test(x) || /^\d+\.\d+\.\d+\.\d+$/.test(x)) return "";
+  const labels = x.split(".");
+  if (labels.length < 2 || !labels.every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l))) return "";
+  return /^[a-z]/.test(labels[labels.length - 1]) ? x : "";
+}
+
+// libSendsBearerTo: config.StaticToken.SendsBearerTo over a token's meta (the /api/meta static_tokens entry): one of its hosts names `host`
+// exactly, on port 443 (an unset port is 443), and is not a private row. internal/testdata/sends-bearer-448.json feeds this and the Go rule
+// the same rows.
+function libSendsBearerTo(tokenMeta, host) {
+  const want = libPlainHost(host);
+  if (want === "" || !tokenMeta || typeof tokenMeta !== "object") return false;
+  return (Array.isArray(tokenMeta.hosts) ? tokenMeta.hosts : []).some((h) => h && h.private !== true && (!(Number(h.port) > 0) || Number(h.port) === 443) && libPlainHost(h.host) === want);
+}
+
+// libTokenCands: the token names an entry's choice is made from, in the meta's order. A stdio entry: the project's bound tokens of the
+// entry's provider. A bearer entry: every token that may be sent to its host (it need not be bound: the token never enters the box).
+// Anything else has none.
+//   draft  the project (libProblems' draft): `tokens` is what it binds
+function libTokenCands(entry, draft, tokensMeta) {
+  if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
+  const meta = (Array.isArray(tokensMeta) ? tokensMeta : []).filter((t) => t && typeof t === "object" && libStr(t.name) !== "");
+  if (entry.auth === "bearer") {
+    const host = libEntryHost(entry);
+    return host === "" ? [] : meta.filter((t) => libSendsBearerTo(t, host)).map((t) => t.name);
+  }
+  const provider = libStr(entry.provider);
+  if (provider === "") return [];
+  const bound = libList(draft && typeof draft === "object" ? draft.tokens : []);
+  return meta.filter((t) => t.provider === provider && bound.includes(t.name)).map((t) => t.name);
+}
+
 // libProblems: what stops a ticked entry from loading in a box of this project, as lines to draw under its tick. A line with
-// an action has a button that fixes it; token_choice has none (the select under the tick is the fix).
+// an action has a button that fixes it; token_choice and token_stale have none (the tick group under the entry is the fix).
 //   entry        an /api/library entry
 //   draft        the project as the page has it (its view, or the form's draft): tokens (names), egress_allow, binding_hosts and
-//                the credential fields accHoldsCredentials reads; plus `token`, the token chosen for this entry ("" when none)
-//   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port}]}]
-//   -> [] | [{code: "credential" | "token_choice" | "not_allowed", text, action?, host?}]
-//   An entry that needs a token (auth "bearer") has one problem at most, {code: "credential", host, text, action: "Credentials"} (libBearerProblem):
+//                the credential fields accHoldsCredentials reads; plus `tokens_chosen`, the names chosen for this entry (an array; [] for none)
+//   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port, private}]}]
+//   -> [] | [{code: "credential" | "token_choice" | "token_stale" | "not_allowed", text, action?, host?, token?}]
+//   An entry that needs a token (auth "bearer") with no choice has one problem at most, {code: "credential", host, text, action: "Credentials"} (libBearerProblem):
 //   text is the whole sentence (the phone shows it alone); the page draws it without its last word and then the action as the link.
-//   token is set when the entry's own token entry is gone (LIB_ADD_NAMED_TOKEN_FOR).
+//   token is set when the entry's own token entry is gone (LIB_ADD_NAMED_TOKEN_FOR), or on a token_stale line, which names the saved token.
+//   With a choice, a saved name that is not a candidate is a token_stale line each; the others still load. All of them stale: a stdio entry
+//   with two or more candidates also asks for the choice; with none it needs a token. The choice is the candidates (libTokenCands).
 function libProblems(entry, draft, tokensMeta) {
   if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
   const p = draft && typeof draft === "object" ? draft : {};
   const src = entry.source && typeof entry.source === "object" ? entry.source : {};
+  const saved = libList(p.tokens_chosen);
   if (entry.auth === "bearer") {
-    const bad = libBearerProblem(entry, tokensMeta);
-    return bad ? [bad] : [];
+    if (saved.length === 0) {
+      const bad = libBearerProblem(entry, tokensMeta);
+      return bad ? [bad] : [];
+    }
+    const host = libEntryHost(entry);
+    if (host === "") return [];
+    const cands = libTokenCands(entry, p, tokensMeta);
+    const stale = saved.filter((n) => !cands.includes(n)).map((n) => ({ code: "token_stale", token: n, text: LIB_TOKEN_STALE_LINE(n) }));
+    const noCand = cands.length === 0 && stale.length === saved.length;
+    return noCand ? [{ code: "credential", host, text: LIB_ADD_TOKEN_FOR(host), action: LIB_CREDENTIALS_LINK }].concat(stale) : stale;
   }
   const provider = libStr(entry.provider);
   if (provider !== "") {
     const label = libStr(entry.provider_label) || provider;
-    const bound = libList(p.tokens);
-    const meta = Array.isArray(tokensMeta) ? tokensMeta : [];
-    const cands = meta.filter((t) => t && t.provider === provider && bound.includes(t.name)).map((t) => t.name);
-    const chosen = libStr(p.token);
+    const cands = libTokenCands(entry, p, tokensMeta);
     const needs = { code: "credential", text: libNeedsToken(label), action: LIB_ACTION_CREDENTIAL };
-    // A saved choice that is no longer bound while a token of the provider is: the user chooses again, never a silent pick.
-    if (chosen !== "" && cands.includes(chosen)) return [];
-    if (cands.length === 0) return [needs];
-    if (cands.length === 1) return chosen === "" ? [] : [{ code: "token_choice", text: LIB_TOKEN_STALE_PROBLEM(label) }];
-    return [{ code: "token_choice", text: LIB_TOKEN_CHOICE_PROBLEM(label) }];
+    const choose = { code: "token_choice", text: LIB_TOKEN_CHOICE_PROBLEM(label) };
+    const stale = saved.filter((n) => !cands.includes(n)).map((n) => ({ code: "token_stale", token: n, text: LIB_TOKEN_STALE_LINE(n) }));
+    if (saved.length === 0) return cands.length === 0 ? [needs] : cands.length === 1 ? [] : [choose];
+    // Some saved tokens still load: only the stale ones are told, and the rest start.
+    if (stale.length < saved.length) return stale;
+    // Every saved token is stale. Never a silent pick: with none to choose from the user adds one, else chooses again.
+    if (cands.length === 0) return [needs].concat(stale);
+    return (cands.length > 1 ? [choose] : []).concat(stale);
   }
   if (src.type === "url") {
     const host = libStr(src.host) || libUrlHost(src.url);
@@ -283,6 +339,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
     libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
-    LIB_TOKEN_LABEL, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_PROBLEM,
+    LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, libSendsBearerTo, libTokenCands,
   };
 }
