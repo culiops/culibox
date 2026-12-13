@@ -1052,7 +1052,11 @@ type mcpWireRig struct {
 	tok   config.StaticToken
 }
 
-func newMCPWireRig(t *testing.T) *mcpWireRig {
+func newMCPWireRig(t *testing.T) *mcpWireRig { return newMCPWireRigWith(t, nil) }
+
+// newMCPWireRigWith is the rig with the session's grant changed by mod and the
+// extra token entries live next to the entry's own.
+func newMCPWireRigWith(t *testing.T, mod func(*config.LibraryGrant), extra ...config.StaticToken) *mcpWireRig {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix socket transport")
@@ -1077,6 +1081,9 @@ func newMCPWireRig(t *testing.T) *mcpWireRig {
 	if !ok {
 		t.Fatal("no grant for a bearer entry")
 	}
+	if mod != nil {
+		mod(&grant)
+	}
 	t.Setenv("KB_TOKEN_VALUE", "kb-secret-0001")
 	tok := config.StaticToken{Name: "kb-tok", Value: config.KeyRef{Type: "env", Var: "KB_TOKEN_VALUE"},
 		Egress: []config.TokenEgress{{Host: "example.com"}}}
@@ -1087,7 +1094,7 @@ func newMCPWireRig(t *testing.T) *mcpWireRig {
 	svc, err := startBroker(dataDir, dataDir, "linux", 0,
 		func(id string) (*session.Session, bool) { s, ok := sessions[id]; return s, ok },
 		func(id string) (session.Info, bool) { _, ok := sessions[id]; return session.Info{ID: id}, ok },
-		nil, []config.StaticToken{tok})
+		nil, append([]config.StaticToken{tok}, extra...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1135,6 +1142,30 @@ func TestBrokerWireMCPRoute(t *testing.T) {
 	before := r.up.n.Load()
 	if got := s.ask(t, 4); !strings.Contains(got, `"error"`) || r.up.n.Load() != before {
 		t.Fatalf("after the entry was removed: reply %q, upstream %d -> %d", got, before, r.up.n.Load())
+	}
+}
+
+// A session that chose a token other than the entry's own, and whose server is
+// named after the token: the route finds the grant by the server's name, checks
+// the live entry "kb", sends the chosen token, and records which one.
+func TestBrokerWireMCPChosenToken(t *testing.T) {
+	alt := config.StaticToken{Name: "kb-alt", Value: config.KeyRef{Type: "env", Var: "KB_ALT_VALUE"},
+		Egress: []config.TokenEgress{{Host: "example.com"}}}
+	t.Setenv("KB_ALT_VALUE", "kb-secret-alt")
+	r := newMCPWireRigWith(t, func(g *config.LibraryGrant) {
+		g.Name, g.Entry, g.Token, g.Chosen = "kb-alt", "kb", alt.Name, true
+	}, alt)
+	t.Cleanup(func() { r.svc.Stop(context.Background()) })
+	s := openMCPWire(t, r.sock, "kb-alt", r.token)
+	if got := s.ask(t, 1); !strings.Contains(got, `"result"`) {
+		t.Fatalf("reply %q", got)
+	}
+	if a := r.up.auths(); len(a) != 1 || a[0] != "Bearer kb-secret-alt" {
+		t.Fatalf("upstream Authorization headers %q, want the chosen token's value", a)
+	}
+	// The entry's own server name is not in this session.
+	if got := postMCP(t, r.sock, "kb", r.token); got != http.StatusForbidden {
+		t.Fatalf("the entry's name: %d, want 403", got)
 	}
 }
 

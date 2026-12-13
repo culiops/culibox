@@ -1711,3 +1711,178 @@ func TestMCPStartBucketOutlivesStreams(t *testing.T) {
 		t.Fatal("Forget kept the session's bucket")
 	}
 }
+
+// --- #448: a grant of a chosen token, a server named other than its entry ---
+
+// liveCall runs the exchange check for g against e's live entries and tokens.
+func liveCall(e mcpEnv, g config.LibraryGrant) (mcpfwd.Upstream, *mcpfwd.Refused) {
+	return e.b.mcpLive(e.src, "claude-3", "", g, nil)
+}
+
+// A chosen grant's token may differ from the live entry's own token; the same
+// grant not marked chosen is the entry's default and must still equal it.
+func TestMCPLiveChosenGrant(t *testing.T) {
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	other := mcpToken()
+	other.Name = "other-tok"
+	e.src.change(func(f *fakeMCPSource) { f.tokens[other.Name] = other })
+	g := mcpGrant()
+	g.Token, g.Chosen = other.Name, true
+	if up, ref := liveCall(e, g); ref != nil || up.Host != mcpHost {
+		t.Fatalf("a chosen grant was refused: %+v", ref)
+	}
+	g.Chosen = false
+	if _, ref := liveCall(e, g); ref == nil || ref.Outcome != mcpfwd.OutcomeChanged {
+		t.Fatalf("an unchosen grant with another token: %+v", ref)
+	}
+	// A chosen grant is still held to the rest: the address, the token's
+	// presence and the token's host.
+	g.Chosen = true
+	g.URL = "https://example.com/other"
+	if _, ref := liveCall(e, g); ref == nil || ref.Outcome != mcpfwd.OutcomeChanged {
+		t.Fatalf("a chosen grant with another url: %+v", ref)
+	}
+	g = mcpGrant()
+	g.Token, g.Chosen = "gone-tok", true
+	if _, ref := liveCall(e, g); ref == nil || ref.Outcome != mcpfwd.OutcomeTokenMissing {
+		t.Fatalf("a chosen grant whose token is gone: %+v", ref)
+	}
+	e.src.change(func(f *fakeMCPSource) {
+		o := f.tokens[other.Name]
+		o.Egress = []config.TokenEgress{{Host: "api.example.com"}}
+		f.tokens[other.Name] = o
+	})
+	g.Token = other.Name
+	if _, ref := liveCall(e, g); ref == nil || ref.Outcome != mcpfwd.OutcomeTokenHost {
+		t.Fatalf("a chosen grant whose token no longer lists the host: %+v", ref)
+	}
+}
+
+// A grant whose name is the server's checks the entry it names, and a refusal
+// still speaks of the server the agent called.
+func TestMCPLiveEntryField(t *testing.T) {
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	live := mcpGrant()
+	live.Name = "docs"
+	e.src.change(func(f *fakeMCPSource) { delete(f.entries, mcpEntry); f.entries["docs"] = live })
+	g := mcpGrant()
+	g.Name, g.Entry = "docs-prod", "docs"
+	if _, ref := liveCall(e, g); ref != nil {
+		t.Fatalf("refused: %+v", ref)
+	}
+	e.src.change(func(f *fakeMCPSource) {
+		l := f.entries["docs"]
+		l.URL = "https://example.com/other"
+		f.entries["docs"] = l
+	})
+	if _, ref := liveCall(e, g); ref == nil || ref.Outcome != mcpfwd.OutcomeChanged ||
+		ref.Text != "docs-prod changed in the library after this session started. Start a new session to use it." {
+		t.Fatalf("changed: %+v", ref)
+	}
+	e.src.change(func(f *fakeMCPSource) { delete(f.entries, "docs") })
+	if _, ref := liveCall(e, g); ref == nil || ref.Outcome != mcpfwd.OutcomeRemoved || ref.Text != "docs-prod was removed from the library." {
+		t.Fatalf("removed: %+v", ref)
+	}
+	// An entry that is not the grant's is not a stand-in for it.
+	e.src.change(func(f *fakeMCPSource) { f.entries["docs-prod"] = live })
+	if _, ref := liveCall(e, g); ref == nil || ref.Outcome != mcpfwd.OutcomeRemoved {
+		t.Fatalf("a live entry named like the server must not stand in: %+v", ref)
+	}
+}
+
+// A grant written before an entry could have several servers has no Entry: its
+// name is the entry.
+func TestMCPLiveOldGrantNoEntry(t *testing.T) {
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView()}, nil)
+	live := mcpGrant()
+	live.Name = "docs"
+	e.src.change(func(f *fakeMCPSource) { delete(f.entries, mcpEntry); f.entries["docs"] = live })
+	g := mcpGrant()
+	g.Name, g.Entry = "docs", ""
+	if _, ref := liveCall(e, g); ref != nil {
+		t.Fatalf("refused: %+v", ref)
+	}
+	e.src.change(func(f *fakeMCPSource) { delete(f.entries, "docs") })
+	if _, ref := liveCall(e, g); ref == nil || ref.Outcome != mcpfwd.OutcomeRemoved {
+		t.Fatalf("removed: %+v", ref)
+	}
+}
+
+// A session that holds the grant "docs-prod" reaches that server only: not the
+// entry "docs" and not another entry's "other-prod".
+func TestMCPRouteNoCrossEntry(t *testing.T) {
+	g := mcpGrant()
+	g.Name, g.Entry, g.Chosen = "docs-prod", "docs", true
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(g)}, nil)
+	docs, otherEntry := mcpGrant(), mcpGrant()
+	docs.Name, otherEntry.Name = "docs", "other"
+	e.src.change(func(f *fakeMCPSource) { f.entries["docs"], f.entries["other"] = docs, otherEntry })
+	for _, name := range []string{"other-prod", "docs", "other"} {
+		e.rec.reset()
+		*e.now = e.now.Add(time.Second) // past the denied-row throttle
+		wantRefused(t, e, mcpCall(e.b, http.MethodPost, "/v1/mcp/"+name, tokA("claude-3"), fromBox(testBox)), name)
+		oneRow(t, e.rec, "claude-3", OutcomeDeniedScope, ProviderMCP, whyNotLoaded)
+	}
+	if e.up.n.Load() != 0 || e.fr.count() != 0 {
+		t.Fatal("a refused name went upstream or read a token")
+	}
+}
+
+// The exchange row names the token that was sent, so a server named after its
+// entry that runs a non-default token leaves a trace of which one.
+func TestMCPRowRecordsToken(t *testing.T) {
+	g := mcpGrant()
+	g.Name, g.Entry, g.Token, g.Chosen = "linear-b", "linear", "other-tok", true
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(g)}, nil)
+	other := mcpToken()
+	other.Name = "other-tok"
+	e.src.change(func(f *fakeMCPSource) { f.tokens[other.Name] = other })
+	srv := mcpServer(t, e.b, testBox)
+	c := dialMCP(t, srv.URL, tokA("claude-3"), "linear-b", nil)
+	c.send(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if l := c.next(t); !strings.Contains(l, `"ok":true`) {
+		t.Fatalf("reply %q", l)
+	}
+	c.pw.Close()
+	if err := c.end(t); err != nil {
+		t.Fatal(err)
+	}
+	rows := e.rec.mcpRows()
+	if len(rows) != 1 || rows[0].Token != g.Token || rows[0].Entry != "linear-b" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+// A refusal before the stream (busy) names the token too.
+func TestMCPBusyRowRecordsToken(t *testing.T) {
+	setVar(t, &MCPStreamsPerSession, 1)
+	g := mcpGrant()
+	g.Chosen = true
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(g)}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil)
+	if c := dialMCP(t, srv.URL, tokA("claude-3"), mcpEntry, nil); c.resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status %d", c.resp.StatusCode)
+	}
+	if rows := e.rec.mcpRows(); len(rows) != 1 || rows[0].Token != mcpTok {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+// One session with the most tokens a pick may choose can open a stream to each
+// server at once.
+func TestMCPCapFitsChosenTokens(t *testing.T) {
+	var gs []config.LibraryGrant
+	for i := range config.MaxPickTokens {
+		g := mcpGrant()
+		g.Name, g.Entry, g.Chosen = "linear-t"+itoa(i), "linear", true
+		gs = append(gs, g)
+	}
+	e := mcpSetup(t, map[string]SessionView{"claude-3": mcpSessionView(gs...)}, nil)
+	srv := mcpServer(t, e.b, testBox)
+	for _, g := range gs {
+		if c := dialMCP(t, srv.URL, tokA("claude-3"), g.Name, nil); c.resp.StatusCode != 200 {
+			t.Fatalf("%s: status %d", g.Name, c.resp.StatusCode)
+		}
+	}
+}

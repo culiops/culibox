@@ -160,7 +160,7 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 			if seen[srv.Name] {
 				set.Drops = append(set.Drops, bundle.Drop{Kind: string(KindMCP), Name: srv.Name, Code: bundle.CodeNameClash,
 					Entry: srv.Entry, Reason: ReasonNameClash})
-				set.dropGrantFrom(grantsFrom, srv.Name)
+				set.dropGrantFrom(grantsFrom, srv)
 				continue
 			}
 			seen[srv.Name] = true
@@ -171,14 +171,23 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 	return set
 }
 
-// dropGrantFrom removes the grants named name that were appended from index
-// from on (the ones of the pick being resolved, never an earlier winner's).
-func (s *SessionSet) dropGrantFrom(from int, name string) {
+// dropGrantFrom removes the grant of the left-out server srv, from those
+// appended from index from on (the ones of the pick being resolved, never an
+// earlier winner's). It matches the server's name, entry and token: one pick can
+// give two tokens one server name, and the winner's grant, the same name for
+// another token, must stay. A grant with no Entry (written before an entry
+// could have several servers) is of the entry its name is.
+func (s *SessionSet) dropGrantFrom(from int, srv bundle.LibServer) {
 	out := s.Grants[:from:from]
 	for _, g := range s.Grants[from:] {
-		if g.Name != name {
-			out = append(out, g)
+		entry := g.Entry
+		if entry == "" {
+			entry = g.Name
 		}
+		if g.Name == srv.Name && entry == srv.Entry && g.Token == srv.Token {
+			continue
+		}
+		out = append(out, g)
 	}
 	s.Grants = out
 }
@@ -209,7 +218,7 @@ func NotShared(k Kind, name string) bundle.Drop {
 
 func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.StaticToken, launcher string, env ResolveEnv) {
 	if e.Needs.Auth != "" {
-		s.resolveBearer(e, env) // the pick's token is not used: the entry names its own
+		s.resolveBearer(e, p, env)
 		return
 	}
 	if e.Source.Type == "url" {
@@ -305,37 +314,65 @@ func (s *SessionSet) addStdio(e Entry, name, token string, byName map[string]con
 
 // resolveBearer is a remote server that needs a token. The box never connects
 // to it: the session gets the in-box pipe, a command server, and a grant that
-// lets the broker forward for it with the entry's token. In order: no broker
-// leaves it out as not in the box; no token entry of the entry's token name
-// that may be sent to its host (config.StaticToken.SendsBearerTo) as needing a
+// lets the broker forward for it with a token entry. With no saved choice that
+// token is the entry's own (Needs.Token), one server named after the entry.
+// With a saved choice each chosen token is one server and one grant, in the
+// saved order, named by ServerName; CuliBox never adds a token to a choice, and
+// an empty choice is no choice. Each token is checked on its own, and the
+// others start when one cannot: no token entry of its name that may be sent to
+// the entry's host (config.StaticToken.SendsBearerTo) is left out as needing a
 // token for the host; a token whose value is in the locked store as store
-// locked. The project's bound tokens are not used, and the token is not added
-// to them. An entry that is not a valid bearer entry is never composed, nor is
-// one whose address the broker could not forward to (pipeReachable).
-func (s *SessionSet) resolveBearer(e Entry, env ResolveEnv) {
+// locked; a name over MaxServerName as too long. No broker leaves the entry out
+// as not in the box. The candidates are all token entries, not the project's
+// bound ones, and a token is not added to them. An entry that is not a valid
+// bearer entry is never composed, nor is one whose address the broker could not
+// forward to (pipeReachable).
+func (s *SessionSet) resolveBearer(e Entry, p config.LibraryPick, env ResolveEnv) {
 	g, ok := BearerGrant(e) // the one shape check, before anything is appended
 	if !ok || !pipeReachable(g) || !env.Broker {
 		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
 		return
 	}
-	host := g.Host
 	var tokens []config.StaticToken
 	if env.Tokens != nil {
 		tokens = env.Tokens()
 	}
-	i := slices.IndexFunc(tokens, func(t config.StaticToken) bool { return t.Name == e.Needs.Token })
-	if i < 0 || !tokens[i].SendsBearerTo(host) {
-		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeCredential,
-			Entry: e.Name, Host: host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, host)})
+	// saved is read, never sorted or filtered: the launcher's and the web's
+	// copies of a pick share its slice.
+	saved := p.Tokens
+	if len(saved) == 0 {
+		s.addPipe(e, g, e.Name, tokens, env)
+		return
+	}
+	for _, t := range saved {
+		name, ok := ServerName(e.Name, saved, t)
+		if !ok {
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeNameTooLong,
+				Entry: e.Name, Token: t, Reason: fmt.Sprintf(ReasonNameTooLongFmt, name)})
+			continue
+		}
+		c := g
+		c.Name, c.Entry, c.Token, c.Chosen = name, e.Name, t, true
+		s.addPipe(e, c, name, tokens, env)
+	}
+}
+
+// addPipe adds the pipe server called name for grant g, or the drop for why the
+// grant's token cannot be used.
+func (s *SessionSet) addPipe(e Entry, g config.LibraryGrant, name string, tokens []config.StaticToken, env ResolveEnv) {
+	i := slices.IndexFunc(tokens, func(t config.StaticToken) bool { return t.Name == g.Token })
+	if i < 0 || !tokens[i].SendsBearerTo(g.Host) {
+		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeCredential,
+			Entry: e.Name, Host: g.Host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, g.Host)})
 		return
 	}
 	if tokens[i].Value.Type == "store" && env.StoreLocked != nil && env.StoreLocked() {
-		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeStoreLocked,
+		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeStoreLocked,
 			Entry: e.Name, Reason: ReasonStoreLocked})
 		return
 	}
-	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name,
-		Server: map[string]any{"type": "stdio", "command": PipeCommand, "args": PipeArgs(e.Name)}})
+	s.MCP = append(s.MCP, bundle.LibServer{Name: name, Entry: e.Name, Token: g.Token, Prod: tokens[i].Prod,
+		Server: map[string]any{"type": "stdio", "command": PipeCommand, "args": PipeArgs(name)}})
 	s.Grants = append(s.Grants, g)
 }
 

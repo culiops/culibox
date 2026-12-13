@@ -1078,31 +1078,31 @@ func TestRecordMCP(t *testing.T) {
 	defer a.Close()
 	var _ MCPRecorder = a
 	t0 := time.Unix(1_800_000_000, 0)
-	if err := a.RecordMCP(MCPRow{Time: t0, SessionID: "claude-3", Profile: "work", Entry: "linear", Host: "mcp.linear.app",
+	if err := a.RecordMCP(MCPRow{Time: t0, SessionID: "claude-3", Profile: "work", Entry: "linear", Host: "mcp.linear.app", Token: "linear-prod",
 		Outcome: "mcp_upstream_status", BytesUp: 120, BytesDown: 4096, Duration: 1534 * time.Millisecond, Status: 502}); err != nil {
 		t.Fatal(err)
 	}
 	// Negative counts (a caller's arithmetic slip) never reach the table, and a
 	// multi-line or oversized text field is one bounded line.
-	if err := a.RecordMCP(MCPRow{Time: t0, Entry: "e\nf", Host: strings.Repeat("h", 2000), Outcome: "mcp_ok",
+	if err := a.RecordMCP(MCPRow{Time: t0, Entry: "e\nf", Host: strings.Repeat("h", 2000), Token: "t\nk" + strings.Repeat("k", 2000), Outcome: "mcp_ok",
 		BytesUp: -1, BytesDown: -2, Duration: -time.Second, Status: -3}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := a.db.Query(`SELECT ts, session_id, profile, entry, host, bytes_up, bytes_down, duration_ms, status, outcome
+	rows, err := a.db.Query(`SELECT ts, session_id, profile, entry, host, bytes_up, bytes_down, duration_ms, status, outcome, token
 		FROM mcp_audit ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	type got struct {
-		ts                                     int64
-		session, profile, entry, host, outcome string
-		up, down, ms, status                   int64
+		ts                                            int64
+		session, profile, entry, host, outcome, token string
+		up, down, ms, status                          int64
 	}
 	var all []got
 	for rows.Next() {
 		var g got
-		if err := rows.Scan(&g.ts, &g.session, &g.profile, &g.entry, &g.host, &g.up, &g.down, &g.ms, &g.status, &g.outcome); err != nil {
+		if err := rows.Scan(&g.ts, &g.session, &g.profile, &g.entry, &g.host, &g.up, &g.down, &g.ms, &g.status, &g.outcome, &g.token); err != nil {
 			t.Fatal(err)
 		}
 		all = append(all, g)
@@ -1110,12 +1110,12 @@ func TestRecordMCP(t *testing.T) {
 	if len(all) != 2 {
 		t.Fatalf("rows: %+v", all)
 	}
-	want := got{ts: t0.Unix(), session: "claude-3", profile: "work", entry: "linear", host: "mcp.linear.app",
+	want := got{ts: t0.Unix(), session: "claude-3", profile: "work", entry: "linear", host: "mcp.linear.app", token: "linear-prod",
 		outcome: "mcp_upstream_status", up: 120, down: 4096, ms: 1534, status: 502}
 	if all[0] != want {
 		t.Fatalf("row 0 = %+v, want %+v", all[0], want)
 	}
-	if g := all[1]; g.entry != "e f" || len(g.host) > maxErrLen+len("…") || g.up != 0 || g.down != 0 || g.ms != 0 || g.status != 0 {
+	if g := all[1]; g.entry != "e f" || len(g.host) > maxErrLen+len("…") || strings.Contains(g.token, "\n") || len(g.token) > maxErrLen+len("…") || g.up != 0 || g.down != 0 || g.ms != 0 || g.status != 0 {
 		t.Fatalf("row 1 not bounded: %+v", g)
 	}
 }
@@ -1142,7 +1142,7 @@ func TestRecordMCPHasNoPayloadColumns(t *testing.T) {
 		}
 		cols = append(cols, c)
 	}
-	want := []string{"id", "ts", "session_id", "profile", "entry", "host", "bytes_up", "bytes_down", "duration_ms", "status", "outcome"}
+	want := []string{"id", "ts", "session_id", "profile", "entry", "host", "bytes_up", "bytes_down", "duration_ms", "status", "outcome", "token"}
 	if !slices.Equal(cols, want) {
 		t.Fatalf("mcp_audit columns = %v, want %v", cols, want)
 	}
@@ -1152,7 +1152,7 @@ func TestRecordMCPHasNoPayloadColumns(t *testing.T) {
 	for i := 0; i < rt.NumField(); i++ {
 		fields = append(fields, rt.Field(i).Name)
 	}
-	wantFields := []string{"Time", "SessionID", "Profile", "Entry", "Host", "Outcome", "BytesUp", "BytesDown", "Duration", "Status"}
+	wantFields := []string{"Time", "SessionID", "Profile", "Entry", "Host", "Outcome", "BytesUp", "BytesDown", "Duration", "Status", "Token"}
 	if !slices.Equal(fields, wantFields) {
 		t.Fatalf("MCPRow fields = %v, want %v", fields, wantFields)
 	}
@@ -1228,5 +1228,55 @@ func TestSessionIDsIncludeMCPRows(t *testing.T) {
 	got, err := a.SessionIDs()
 	if err != nil || !slices.Equal(got, []string{"a-1", "m-7"}) {
 		t.Fatalf("SessionIDs = %v, %v", got, err)
+	}
+}
+
+// An audit.db whose mcp_audit was written before rows named the token gets the
+// column on open: the old rows stay (with no token) and new rows record one.
+func TestOpenAddsTokenToAnOldMCPAudit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	raw, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE mcp_audit (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, session_id TEXT NOT NULL DEFAULT '', profile TEXT NOT NULL DEFAULT '',
+  entry TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', bytes_up INTEGER NOT NULL DEFAULT 0,
+  bytes_down INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0,
+  outcome TEXT NOT NULL);
+  INSERT INTO mcp_audit (ts, entry, outcome) VALUES (1, 'old', 'mcp_ok')`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	for range 2 { // the second open is a no-op
+		a, err := OpenAudit(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Close()
+	}
+	a, err := OpenAudit(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err := a.RecordMCP(MCPRow{Time: time.Unix(2, 0), Entry: "new", Token: "t1", Outcome: "mcp_ok"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := a.db.Query(`SELECT entry, token FROM mcp_audit ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got [][2]string
+	for rows.Next() {
+		var e, tk string
+		if err := rows.Scan(&e, &tk); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, [2]string{e, tk})
+	}
+	if want := [][2]string{{"old", ""}, {"new", "t1"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows = %v, want %v", got, want)
 	}
 }

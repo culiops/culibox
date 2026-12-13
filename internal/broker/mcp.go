@@ -194,7 +194,8 @@ func (b *Broker) openMCP(sid, box string) (ctx context.Context, starts *mcpfwd.R
 	}, false, false
 }
 
-// grantNamed is the session's grant for entry name.
+// grantNamed is the session's grant for the server called name (the agent's
+// name for it, which is the entry's own unless a project chose several tokens).
 func grantNamed(gs []config.LibraryGrant, name string) (config.LibraryGrant, bool) {
 	for _, g := range gs {
 		if g.Name == name {
@@ -256,7 +257,7 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	case busy:
 		if b.mcpRowDue(sid, name, mcpfwd.OutcomeBusy) {
-			b.recordMCPRow(MCPRow{Time: now, SessionID: sid, Profile: sv.Agent, Entry: name, Host: grant.Host, Outcome: mcpfwd.OutcomeBusy})
+			b.recordMCPRow(MCPRow{Time: now, SessionID: sid, Profile: sv.Agent, Entry: name, Host: grant.Host, Token: grant.Token, Outcome: mcpfwd.OutcomeBusy})
 		}
 		mcpRefuse(w, http.StatusTooManyRequests, mcpBusyReply)
 		return
@@ -313,7 +314,7 @@ func (b *Broker) serveMCP(w http.ResponseWriter, r *http.Request) {
 		if !res.Sent && !b.mcpRowDue(sid, name, res.Outcome) {
 			return nil
 		}
-		row := MCPRow{Time: b.now(), SessionID: sid, Profile: sv.Agent, Entry: name, Host: grant.Host,
+		row := MCPRow{Time: b.now(), SessionID: sid, Profile: sv.Agent, Entry: name, Host: grant.Host, Token: grant.Token,
 			Outcome: res.Outcome, BytesUp: res.BytesUp, BytesDown: res.BytesDown, Duration: res.Duration, Status: res.Status}
 		if err := b.mcpRec.RecordMCP(row); err != nil {
 			log.Printf("broker: MCP audit write failed (%v); the %q stream of %s ends", err, name, sid) // identifiers only
@@ -407,11 +408,22 @@ func (b *Broker) mcpLive(src MCPSource, sid, nonce string, g config.LibraryGrant
 			return mcpfwd.Upstream{}, &mcpfwd.Refused{Text: mcpDeniedReply, Outcome: string(OutcomeDeniedSession)}
 		}
 	}
-	e, ok := src.Entry(g.Name)
+	// The entry the grant's server comes from: a grant written before an entry
+	// could have several servers has no Entry, and its name is the entry's.
+	entry := g.Entry
+	if entry == "" {
+		entry = g.Name
+	}
+	e, ok := src.Entry(entry)
 	if !ok {
 		return mcpfwd.Upstream{}, &mcpfwd.Refused{Text: g.Name + " was removed from the library.", Outcome: mcpfwd.OutcomeRemoved}
 	}
-	if e.URL != g.URL || e.Host != g.Host || e.Token != g.Token || !e.Added.Equal(g.Added) {
+	// A default grant's token is the entry's own and must still be. A chosen
+	// grant's token was picked by the user and checked when the session started;
+	// it is held to what is checked below (it exists and may still be sent to the
+	// host), never to the entry's own token. The marker is explicit: it is not
+	// inferred from the two names differing.
+	if e.URL != g.URL || e.Host != g.Host || (!g.Chosen && e.Token != g.Token) || !e.Added.Equal(g.Added) {
 		return mcpfwd.Upstream{}, &mcpfwd.Refused{
 			Text:    g.Name + " changed in the library after this session started. Start a new session to use it.",
 			Outcome: mcpfwd.OutcomeChanged}
