@@ -265,6 +265,9 @@ func (e Entry) validateRecipe() error {
 	}
 	for _, m := range e.Needs.Vars {
 		if !tokenProvides(made, []VarMap{m}) {
+			if m.Want == "" {
+				return fmt.Errorf("library: the token recipe makes none of the variables %v", m.From)
+			}
 			return fmt.Errorf("library: the token recipe makes none of the variables for %q", m.Want)
 		}
 	}

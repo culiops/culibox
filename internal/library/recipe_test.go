@@ -53,6 +53,12 @@ func TestRecipeVarsCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]func(e *Entry){
+		"an empty Want whose From the recipe never makes": func(e *Entry) {
+			e.Needs.Vars = []VarMap{{Want: "", From: []string{"X"}}}
+		},
+		"a Want the recipe does not make and no From": func(e *Entry) {
+			e.Needs.Vars = []VarMap{{Want: "OTHER_TOKEN"}}
+		},
 		"a Want no variable of the recipe carries": func(e *Entry) {
 			e.Needs.Vars = []VarMap{{Want: "OTHER_TOKEN", From: []string{"OTHER"}}}
 		},
@@ -80,8 +86,8 @@ func TestRecipeVarsCoverage(t *testing.T) {
 	}
 }
 
-// A row with no Want is matched through its From, as tokenProvides does, and
-// the shipped Atlassian recipe (suffix /wiki) validates.
+// A row with no Want is matched through its From, as tokenProvides does: one
+// the sentry recipe makes validates.
 func TestRecipeVarsEmptyWantUsesFrom(t *testing.T) {
 	e := shippedEntry(t, "sentry")
 	e.Needs.Vars = []VarMap{{Want: "", From: []string{"SENTRY_AUTH_TOKEN"}}}
