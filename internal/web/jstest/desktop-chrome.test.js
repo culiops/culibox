@@ -535,6 +535,12 @@ test("the meta's folder unit is capped with an ellipsis so a long folder name ca
   assert.match(f, /overflow:\s*hidden/);
   assert.match(f, /text-overflow:\s*ellipsis/);
   assert.match(rulesFor(".mi-folder").join(" "), /min-width:\s*0/, "the unit may shrink below its content");
+  const e = rulesFor(".ph-effort").join(" ");
+  assert.match(e, /max-width:\s*\d+ch/, "the effort is capped too: the transcript can write any value");
+  assert.match(e, /overflow:\s*hidden/);
+  assert.match(e, /text-overflow:\s*ellipsis/);
+  assert.match(e, /white-space:\s*nowrap/);
+  assert.match(rulesFor(".mi-effort").join(" "), /min-width:\s*0/);
   assert.deepStrictEqual([".mi-effort", ".mi-folder"].flatMap((c) => rulesFor(c)).filter((b) => /order:/.test(b)), [], "no unit is re-ordered");
 });
 

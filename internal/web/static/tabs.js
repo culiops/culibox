@@ -1137,6 +1137,7 @@ class Cell {
     if (m.effort) {
       const ef = el("span", m.effort);
       ef.className = "ph-effort";
+      ef.title = m.effort; // the full text, as the folder's title is its full path (the unit is capped)
       units.push(["mi-effort", ef]);
     }
     if (m.folder) {

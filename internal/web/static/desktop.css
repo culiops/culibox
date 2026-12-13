@@ -443,9 +443,11 @@
   .ph-mi { flex: none; display: flex; align-items: center; white-space: pre; }
   .mi-model { flex: 0 1 auto; min-width: 0; }
   .ph-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  /* The effort and the working folder (`effort high · ~/w448`): whole units like the others. The folder is
-     capped (a long folder name cuts with an ellipsis, its full path in the title) so it cannot crowd the name out. */
-  .ph-effort { flex: none; }
+  /* The effort and the working folder (`effort high · ~/w448`): whole units like the others. Both are
+     capped (a long folder name, or an effort value the transcript made long, cuts with an ellipsis, the full text in
+     the title) so neither can crowd the name or the units after it off the line. */
+  .mi-effort { flex: 0 1 auto; min-width: 0; }
+  .ph-effort { min-width: 0; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mi-folder { flex: 0 1 auto; min-width: 0; }
   .ph-folder { min-width: 0; max-width: 18ch; overflow: hidden; text-overflow: ellipsis; }
   .ph-cost { flex: none; }

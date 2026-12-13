@@ -146,6 +146,7 @@ test("the meta carries effort and the working folder between the model and ctx: 
   assert.strictEqual(folder.textContent, "~/w448");
   assert.strictEqual(folder.title, "/home/u/w448", "the hover title is the full path");
   assert.strictEqual(h.byClass("ph-effort")[0].textContent, "effort high");
+  assert.strictEqual(h.byClass("ph-effort")[0].title, "effort high", "the capped unit keeps its full text in the title");
 });
 
 test("a missing effort or cwd leaves out only that unit, with no stray separator", () => {
