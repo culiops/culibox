@@ -13,6 +13,7 @@ import (
 func shaN(n int) string { return fmt.Sprintf("%040x", n+1) }
 
 func TestBaseRecordMissingIsNotExists(t *testing.T) {
+	t.Parallel()
 	rec, err := ReadBaseRecord(t.TempDir(), "/some/clone")
 	if err != nil || rec.Exists || rec.Unverified || len(rec.SHAs) != 0 {
 		t.Fatalf("rec=%+v err=%v; want zero, nil", rec, err)
@@ -20,6 +21,7 @@ func TestBaseRecordMissingIsNotExists(t *testing.T) {
 }
 
 func TestResetThenAppendDedupes(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	a, b := shaN(1), shaN(2)
 	for _, f := range []func() error{
@@ -48,6 +50,7 @@ func TestResetThenAppendDedupes(t *testing.T) {
 }
 
 func TestAppendWithoutRecordMarksUnverified(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	a := shaN(1)
 	if err := AppendBase(dd, dir, a); err != nil {
@@ -65,6 +68,7 @@ func TestAppendWithoutRecordMarksUnverified(t *testing.T) {
 }
 
 func TestResetClearsUnverified(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	if err := AppendBase(dd, dir, shaN(1)); err != nil {
 		t.Fatal(err)
@@ -79,6 +83,7 @@ func TestResetClearsUnverified(t *testing.T) {
 }
 
 func TestAppendCapsAt1000(t *testing.T) {
+	t.Parallel()
 	for _, unverified := range []bool{false, true} {
 		dd, dir := t.TempDir(), "/some/clone"
 		if unverified {
@@ -107,6 +112,7 @@ func TestAppendCapsAt1000(t *testing.T) {
 }
 
 func TestBaseRecordRefusesSymlinkAndJunk(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	p, _ := baseRecordPath(dd, dir)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -155,6 +161,7 @@ func TestBaseRecordRefusesSymlinkAndJunk(t *testing.T) {
 }
 
 func TestBaseRecordKeyIsResolvedDir(t *testing.T) {
+	t.Parallel()
 	dd := t.TempDir()
 	real := filepath.Join(t.TempDir(), "clone")
 	if err := os.MkdirAll(real, 0o755); err != nil {

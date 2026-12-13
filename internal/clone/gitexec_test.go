@@ -117,6 +117,7 @@ func TestExecGitStreamTurnsAWriterPanicIntoAnError(t *testing.T) {
 }
 
 func TestExecGitStreamDeliversOutputAndStderr(t *testing.T) {
+	t.Parallel()
 	g, err := NewExecGit()
 	if err != nil {
 		t.Skip("no git on PATH")
@@ -140,6 +141,7 @@ func TestExecGitStreamDeliversOutputAndStderr(t *testing.T) {
 }
 
 func TestExecGitStreamHonoursContext(t *testing.T) {
+	t.Parallel()
 	g, err := NewExecGit()
 	if err != nil {
 		t.Skip("no git on PATH")
@@ -235,6 +237,7 @@ func TestExecGitOwnGroupLeavesNothing(t *testing.T) {
 // (os.ErrProcessDone, as the standard library's own Cancel does), so Wait
 // never reports the context's error for a git that finished on its own.
 func TestOwnGroupCancelAfterExitIsProcessDone(t *testing.T) {
+	t.Parallel()
 	g, err := NewExecGit()
 	if err != nil {
 		t.Skip("no git on PATH")
@@ -256,6 +259,7 @@ func TestOwnGroupCancelAfterExitIsProcessDone(t *testing.T) {
 // An error names the git subcommand, not the "-c" of the hardening pairs in
 // front of it, for Run and for Stream.
 func TestExecGitErrorNamesTheSubcommand(t *testing.T) {
+	t.Parallel()
 	g := ExecGit{Bin: "git"}
 	if p, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")

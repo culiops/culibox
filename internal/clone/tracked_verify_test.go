@@ -15,6 +15,7 @@ import (
 // an ignored one is not named, as the copy lacks the ignored one and Stop sharing
 // would take it from the box. A folder share whose every file is HEAD's still is.
 func TestTrackedSharesMixedFolderIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{
 		".claude/settings.json": "{}",
@@ -34,6 +35,7 @@ func TestTrackedSharesMixedFolderIsNotNamed(t *testing.T) {
 }
 
 func TestTrackedSharesUntrackedFileIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a", "other/b.md": "b"})
 	writeTracked(t, of, "docs/deep/new.md", "n") // untracked, not ignored
@@ -49,6 +51,7 @@ func TestTrackedSharesUntrackedFileIsNotNamed(t *testing.T) {
 // The copy has HEAD's version: a tracked file with edits not committed is not
 // what the share shows, alone or inside a folder share.
 func TestTrackedSharesUncommittedEditIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c", "docs/a.md": "a", "keep/k.md": "k"})
 	writeTracked(t, of, "CLAUDE.md", "c, edited")
@@ -65,6 +68,7 @@ func TestTrackedSharesUncommittedEditIsNotNamed(t *testing.T) {
 // A tracked file deleted on the host leaves the share showing less than the
 // copy holds; the copy still has everything the share shows.
 func TestTrackedSharesDeletedTrackedFileStillNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a", "docs/b.md": "b"})
 	if err := os.Remove(filepath.Join(of, "docs/b.md")); err != nil {
@@ -81,6 +85,7 @@ func TestTrackedSharesDeletedTrackedFileStillNamed(t *testing.T) {
 
 // A share missing on the host cannot be checked: not named.
 func TestTrackedSharesMissingOnHostIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c"})
 	if err := os.Remove(filepath.Join(of, "CLAUDE.md")); err != nil {
@@ -96,6 +101,7 @@ func TestTrackedSharesMissingOnHostIsNotNamed(t *testing.T) {
 // link is in the copy, a changed or untracked one is not. A share that is itself
 // a symlink is not named (the box would see what it points at).
 func TestTrackedSharesSymlinks(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a", "other/x.md": "x", "real.md": "r"})
 	link := func(target, at string) {
@@ -131,6 +137,7 @@ func TestTrackedSharesSymlinks(t *testing.T) {
 // A file that is neither regular nor a symlink (a FIFO here) is not in the copy.
 // The walk does not open it, so it cannot block on it.
 func TestTrackedSharesFIFOIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a"})
 	if err := syscall.Mkfifo(filepath.Join(of, "docs/pipe"), 0o644); err != nil {
@@ -145,6 +152,7 @@ func TestTrackedSharesFIFOIsNotNamed(t *testing.T) {
 // A file whose type changed from HEAD's (a tracked file is now a folder, a
 // tracked link is now a file) is not HEAD's.
 func TestTrackedSharesKindChangeIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a"})
 	if err := os.Symlink("a.md", filepath.Join(of, "docs/l")); err != nil {
@@ -165,6 +173,7 @@ func TestTrackedSharesKindChangeIsNotNamed(t *testing.T) {
 // A share that cannot be checked whole within the budget is not named; one that
 // fits is.
 func TestCopyHoldsBudget(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "aaaa", "docs/b.md": "bbbb"})
 	m := newShareMatcher([]string{"docs"}, false)
@@ -204,6 +213,7 @@ func TestCopyHoldsBudget(t *testing.T) {
 // A tree record too long to read may be any share's file or submodule: the
 // answer is not whole, so nothing is named (#410 host review).
 func TestTrackedSharesDroppedRecordNamesNothing(t *testing.T) {
+	t.Parallel()
 	m := newShareMatcher([]string{"docs"}, false)
 	m.Write(append([]byte("100644 blob 1\tdocs/"), bytes.Repeat([]byte{'x'}, maxTrackedName)...))
 	m.Write([]byte("\x00100644 blob 1\tdocs/ok\x00"))
@@ -225,6 +235,7 @@ func TestTrackedSharesDroppedRecordNamesNothing(t *testing.T) {
 // Two tracked names that fold to one (a case-only pair in git) cannot be told
 // apart on a folding file system: neither is checked as HEAD's.
 func TestCopyHoldsFoldAmbiguous(t *testing.T) {
+	t.Parallel()
 	m := newShareMatcher([]string{"docs"}, true)
 	m.collect = true
 	m.Write([]byte("100644 blob 1\tdocs/A.md\x00100644 blob 2\tdocs/a.md\x00"))
@@ -238,6 +249,7 @@ func TestCopyHoldsFoldAmbiguous(t *testing.T) {
 // execute bit): not named either way. A committed executable that is still one
 // is named.
 func TestTrackedSharesUncommittedModeIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"scripts/run.sh": "echo", "bin/tool": "t", "keep/x": "x"})
 	if err := os.Chmod(filepath.Join(of, "keep/x"), 0o755); err != nil {
@@ -267,6 +279,7 @@ func TestTrackedSharesUncommittedModeIsNotNamed(t *testing.T) {
 // An empty folder inside a share is not in the copy (git makes no empty
 // folder). The share folder itself holding only tracked files is fine.
 func TestTrackedSharesEmptySubfolderIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a"})
 	if err := os.MkdirAll(filepath.Join(of, "docs/empty/deeper"), 0o755); err != nil {
@@ -285,6 +298,7 @@ const testNoCopy = "/nonexistent/culibox-test-copy-410"
 // base branch, by fast-forward. A share is named only when the copy also holds
 // every file the host share shows (#410 rework, founder pick 2026-12-07).
 func TestTrackedSharesExistingCopyMustHoldEveryFile(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c", ".claude/a.md": "a", "docs/x.md": "x"})
 	dir := filepath.Join(t.TempDir(), "copy")
@@ -386,6 +400,7 @@ func TestTrackedSharesCopyGuards(t *testing.T) {
 // A folder of the copy that is a symlink (even to a folder with the same
 // files) is not HEAD's tree: the share is not named.
 func TestTrackedSharesCopyFolderSymlinkIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/x.md": "x", "keep/k.md": "k"})
 	dir := filepath.Join(t.TempDir(), "copy")

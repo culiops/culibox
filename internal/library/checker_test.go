@@ -830,6 +830,9 @@ func floodTags(t *testing.T, fx *fixture, n int) {
 		fmt.Fprintf(&b, "create refs/tags/junk/t%05d %s\n", i, head)
 	}
 	runGitT(t, fx.dir, []byte(b.String()), "update-ref", "--stdin")
+	// Pack the loose ref files: the same 10001 refs, but each ls-remote of them
+	// reads one file instead of 10001 (about 4 times faster, and a test lists them daily).
+	fx.git("pack-refs", "--all")
 }
 
 // The security review's sequence (H1): a version sighted on day 0, deleted on

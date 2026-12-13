@@ -11,6 +11,7 @@ import (
 )
 
 func TestBoxOwned(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	of := filepath.Join(base, "repos", "of")
 	dir := filepath.Join(base, "box-clones", "work")
@@ -60,6 +61,7 @@ func TestBoxOwned(t *testing.T) {
 // that does not exist yet) may be inside the clone through a link nobody can
 // read, so it is reported as owned, never as "not owned".
 func TestBoxOwnedFailsClosed(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dir := filepath.Join(base, "box-clones", "work")
 	mustMkdir(t, filepath.Join(dir, "sub"))
@@ -121,6 +123,7 @@ func TestBoxOwnedFailsClosed(t *testing.T) {
 // The message must be accurate for a dir known only from the clone-dirs record
 // (no profile, so no "clone-mode profile" to speak of).
 func TestBoxOwnedMessageNamesTheClone(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dir := filepath.Join(base, "recorded")
 	mustMkdir(t, dir)
@@ -143,6 +146,7 @@ func foldingStat(p string) (fs.FileInfo, error) {
 // compare matches. A path the filesystem resolves into the clone is owned,
 // whatever its case.
 func TestBoxOwnedComparesByIdentity(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dir := filepath.Join(base, "box-clones", "work")
 	mustMkdir(t, filepath.Join(dir, "sub"))
@@ -177,6 +181,7 @@ func TestBoxOwnedComparesByIdentity(t *testing.T) {
 // The same on a real case-insensitive filesystem (the macOS default). Skipped
 // where the filesystem is case-sensitive.
 func TestBoxOwnedCaseVariantOnThisFilesystem(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dir := filepath.Join(base, "box-clones", "work")
 	mustMkdir(t, dir)
@@ -194,6 +199,7 @@ func TestBoxOwnedCaseVariantOnThisFilesystem(t *testing.T) {
 // A stat that fails for a reason other than "not there" leaves the identity
 // unknown, so the path is owned.
 func TestBoxOwnedIdentityFailsClosed(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	dir := filepath.Join(base, "box-clones", "work")
 	mustMkdir(t, dir)

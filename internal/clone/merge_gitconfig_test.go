@@ -11,19 +11,22 @@ import (
 	"testing"
 )
 
-// noSystemConfig points the system git config at a file that does not exist.
+// noSystemConfig states that the test reads no system git config: TestMain
+// already points it at a file that does not exist and empties XDG_CONFIG_HOME,
+// once for the whole run (a parallel test cannot change either itself). It
+// fails the test if that is not what the test finds.
 func noSystemConfig(t *testing.T) {
 	t.Helper()
-	old := mergeSystemGitConfig
-	mergeSystemGitConfig = filepath.Join(t.TempDir(), "none")
-	t.Cleanup(func() { mergeSystemGitConfig = old })
-	t.Setenv("XDG_CONFIG_HOME", "")
+	if mergeSystemGitConfig != isoSystemGitConfig || os.Getenv("XDG_CONFIG_HOME") != "" {
+		t.Fatalf("the system git config is %q and XDG_CONFIG_HOME %q, want TestMain's isolation", mergeSystemGitConfig, os.Getenv("XDG_CONFIG_HOME"))
+	}
 }
 
 // Git's own `config --list -z --show-origin --show-scope` output is what the
 // reader parses: scope, origin and entry are separate NUL-terminated fields, an
 // entry is key, "\n", value, and a key set with no value has no "\n".
 func TestParseConfigListRealGit(t *testing.T) {
+	t.Parallel()
 	noSystemConfig(t)
 	x := newMergeFx(t, "main")
 	cfg := filepath.Join(x.of, ".git", "config")
@@ -87,6 +90,7 @@ func TestParseConfigListRealGit(t *testing.T) {
 }
 
 func TestParseConfigListMalformed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		out    string
 		scoped bool
@@ -109,6 +113,7 @@ func TestParseConfigListMalformed(t *testing.T) {
 // program from the tree: a box commit that changes that file or its folder is
 // refused.
 func TestMergeHomeGitConfigDenied(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		config  string            // appended to .git/config
@@ -215,6 +220,7 @@ func TestMergeHomeGitConfigDenied(t *testing.T) {
 
 // A symlink at a parent of a program re-points it, as for the hooks dir.
 func TestMergeHomeGitConfigProgramParentSymlinkDenied(t *testing.T) {
+	t.Parallel()
 	noSystemConfig(t)
 	x := newMergeFx(t, "main")
 	fixtureGit(t, x.of, "config", "filter.x.clean", "./tools/sub/clean.sh")
@@ -312,6 +318,7 @@ func TestMergeHomeGlobalGitConfigDenied(t *testing.T) {
 // A repo config that includes a ~ path reads it from the user's home, not from
 // the clean env's.
 func TestMergeHomeRepoConfigIncludesFromHome(t *testing.T) {
+	t.Parallel()
 	noSystemConfig(t)
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, ".hk.cfg"), []byte("[core]\n\thooksPath = scripts/hooks\n"), 0o644); err != nil {
@@ -335,6 +342,7 @@ func (f failConfigGit) Run(ctx context.Context, dir string, env []string, args .
 }
 
 func TestMergeHomeGitConfigErrorFailsTheMerge(t *testing.T) {
+	t.Parallel()
 	noSystemConfig(t)
 	x := newMergeFx(t, "main")
 	before := x.tip()
@@ -391,7 +399,9 @@ func TestMergeHomeGitConfigCallCount(t *testing.T) {
 	if err := os.WriteFile(sys, []byte("[user]\n\temail = u@x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	prevSys := mergeSystemGitConfig
 	mergeSystemGitConfig = sys
+	t.Cleanup(func() { mergeSystemGitConfig = prevSys })
 	y := newMergeFx(t, "main")
 	y.box("main", map[string]string{"b.txt": "b"})
 	rec = newRec(t)

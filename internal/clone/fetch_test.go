@@ -21,6 +21,7 @@ import (
 )
 
 func TestValidBranch(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"main", "feat", "feat/x-1", "a.b", "release/1.2.3", "a_b", strings.Repeat("a", 200)} {
 		if err := ValidBranch(ok); err != nil {
 			t.Errorf("ValidBranch(%q) = %v, want ok", ok, err)
@@ -35,6 +36,7 @@ func TestValidBranch(t *testing.T) {
 }
 
 func TestSanitize(t *testing.T) {
+	t.Parallel()
 	if got := sanitize("a\x1b]52;c;x\x07b\x7f\u0085  c\x00"); got != "a?]52;c;x?b????c?" {
 		t.Errorf("sanitize = %q", got)
 	}
@@ -50,6 +52,7 @@ func TestSanitize(t *testing.T) {
 }
 
 func TestBundleArgs(t *testing.T) {
+	t.Parallel()
 	r := FetchRequest{
 		Clone:    config.Clone{Of: "/src/of", Dir: "/work/clone"},
 		Branch:   "feat/x",
@@ -260,6 +263,7 @@ func (x *fetchFx) tempEmpty() {
 }
 
 func TestFetchBringsBranchAsBoxRef(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	res, err := x.fetch()
 	if err != nil {
@@ -283,6 +287,7 @@ func TestFetchBringsBranchAsBoxRef(t *testing.T) {
 }
 
 func TestFetchWhenCloneLacksBase(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	// main moves in of after the clone was made: the clone lacks the base commit.
 	if err := os.WriteFile(filepath.Join(x.of, "later"), []byte("l"), 0o644); err != nil {
@@ -310,6 +315,7 @@ func TestFetchWhenCloneLacksBase(t *testing.T) {
 }
 
 func TestFetchRefusesBadBranch(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []string{"-x", "a..b", "a b", ".x", "x.lock", "a/./b", "@{-1}", "", strings.Repeat("a", 201)} {
 		x := newFetchFx(t)
 		x.req.Branch = bad
@@ -327,6 +333,7 @@ func TestFetchRefusesBadBranch(t *testing.T) {
 }
 
 func TestFetchForceUpdatesBoxRef(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	if _, err := x.fetch(); err != nil {
 		t.Fatal(err)
@@ -346,6 +353,7 @@ func TestFetchForceUpdatesBoxRef(t *testing.T) {
 }
 
 func TestFetchNeverRunsHostGitInTheClone(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	if _, err := x.fetch(); err != nil {
 		t.Fatal(err)
@@ -381,6 +389,7 @@ func TestFetchNeverRunsHostGitInTheClone(t *testing.T) {
 }
 
 func TestFetchSanitizesSubjects(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.commitInClone("v.txt", "v", "a\x1b]52;c;x\x07b")
 	res, err := x.fetch()
@@ -398,6 +407,7 @@ func TestFetchSanitizesSubjects(t *testing.T) {
 }
 
 func TestFetchWarnings(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.req.Clone.Shares = []string{"CLAUDE.md", "docs/superpowers"}
 	x.commitInClone("one.txt", "1", "trailer one\n\nCo-Authored-By: Someone <s@x>")
@@ -426,6 +436,7 @@ func TestFetchWarnings(t *testing.T) {
 }
 
 func TestFetchWarnsOnShareFileAddedThenRemoved(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.req.Clone.Shares = []string{"CLAUDE.md"}
 	x.commitInClone("CLAUDE.md", "local", "add shared file")
@@ -478,6 +489,7 @@ func breakTip(t *testing.T, x *fetchFx) {
 // git does not fsck the objects of a bundle fetch (measured on git 2.43), so a
 // commit whose author has no email must be stopped by the index-pack step.
 func TestFetchRefusesObjectsThatFailStrictChecks(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	breakTip(t, x)
 	_, err := x.fetch()
@@ -508,6 +520,7 @@ func packFiles(t *testing.T, of string) []string {
 // otherwise stay there as tmp_pack_* (box-chosen bytes, up to the size cap), and
 // an accepted one as a full pack the real fetch then duplicates.
 func TestFetchLeavesNothingInOfsPackDir(t *testing.T) {
+	t.Parallel()
 	// A refused bundle changes nothing in of's pack dir. An accepted one adds
 	// exactly the one pack the real fetch keeps (git keeps a bundle fetch's pack),
 	// not a second one from the check.
@@ -547,6 +560,7 @@ func TestFetchLeavesNothingInOfsPackDir(t *testing.T) {
 }
 
 func TestPackOffset(t *testing.T) {
+	t.Parallel()
 	write := func(content string) *os.File {
 		f, err := os.Create(filepath.Join(t.TempDir(), "b"))
 		if err != nil {
@@ -605,6 +619,7 @@ func TestFetchCapsBundleSize(t *testing.T) {
 }
 
 func TestFetchEmptyRange(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.dock.stderr = "fatal: Refusing to create empty bundle."
 	_, err := x.fetch()
@@ -623,6 +638,7 @@ func TestFetchEmptyRange(t *testing.T) {
 }
 
 func TestFetchSanitizesContainerStderr(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.dock.stderr = "fatal: \x1b]52;c;evil\x07 broke"
 	_, err := x.fetch()
@@ -632,6 +648,7 @@ func TestFetchSanitizesContainerStderr(t *testing.T) {
 }
 
 func TestFetchRefusesUnsafeInputs(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.req.Image = "-v"
 	if _, err := x.fetch(); err == nil {
@@ -662,6 +679,7 @@ func TestFetchRefusesUnsafeInputs(t *testing.T) {
 }
 
 func TestFetchTempFileRemovedOnFailure(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.req.Branch = "nosuch" // the container's git fails: bad ref
 	_, err := x.fetch()
@@ -769,6 +787,7 @@ func (g traceGit) RunStdin(ctx context.Context, dir string, env []string, stdin 
 // failed with "directory not empty" (CI run 42979650843). Older git starts
 // `gc --auto` the same way.
 func TestFetchStartsNoAutomaticMaintenance(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	trace := filepath.Join(t.TempDir(), "trace2.json")
 	if _, err := Fetch(context.Background(), traceGit{x.rec, trace}, x.dock, x.req); err != nil {
@@ -792,6 +811,7 @@ func TestFetchStartsNoAutomaticMaintenance(t *testing.T) {
 // clone_of, or any other way) must still never run during a fetch: git 2.43
 // runs reference-transaction on the ref update of `fetch`.
 func TestFetchDoesNotRunRepoHooks(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	marker := filepath.Join(t.TempDir(), "hook-ran")
 	hook := filepath.Join(x.of, ".git", "hooks", "reference-transaction")
@@ -815,6 +835,7 @@ func TestFetchDoesNotRunRepoHooks(t *testing.T) {
 }
 
 func TestFetchHostGitCallsAreHardened(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	if _, err := x.fetch(); err != nil {
 		t.Fatal(err)
@@ -833,6 +854,7 @@ func TestFetchHostGitCallsAreHardened(t *testing.T) {
 // box that owns an ancestor could swap it for a link and make the bundle
 // container read a different repo.
 func TestFetchRefusesASymlinkedParent(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	real := filepath.Dir(x.req.Clone.Dir)
 	link := filepath.Join(t.TempDir(), "link")
@@ -848,6 +870,7 @@ func TestFetchRefusesASymlinkedParent(t *testing.T) {
 }
 
 func TestPackOffsetCountsPrereqs(t *testing.T) {
+	t.Parallel()
 	sha, sha2 := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	for _, tc := range []struct {
 		name, in string
@@ -916,6 +939,7 @@ func (x *fetchFx) rewriteHostMain() string {
 }
 
 func TestFetchRefusesUnrelatedHistory(t *testing.T) {
+	t.Parallel()
 	for _, allow := range []bool{false, true} {
 		x := newFetchFx(t)
 		x.inClone("checkout", "-q", "--orphan", "orphan")
@@ -932,6 +956,7 @@ func TestFetchRefusesUnrelatedHistory(t *testing.T) {
 }
 
 func TestFetchRefusesStaleHistory(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	old := x.rewriteHostMain()
 	_, err := x.fetch()
@@ -957,6 +982,7 @@ func TestFetchRefusesStaleHistory(t *testing.T) {
 }
 
 func TestFetchAllowOldHistoryOverridesStale(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	old := x.rewriteHostMain()
 	x.req.AllowOldHistory, x.req.FromCLI = true, true
@@ -983,6 +1009,7 @@ func TestFetchAllowOldHistoryOverridesStale(t *testing.T) {
 }
 
 func TestFetchRefusesUnverifiedRecord(t *testing.T) {
+	t.Parallel()
 	recPath := func(x *fetchFx) string {
 		p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
 		if err != nil {
@@ -1027,6 +1054,7 @@ func TestFetchRefusesUnverifiedRecord(t *testing.T) {
 }
 
 func TestFetchRecordsHostBaseTip(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	if err := os.WriteFile(filepath.Join(x.of, "later"), []byte("l"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1050,6 +1078,7 @@ func TestFetchRecordsHostBaseTip(t *testing.T) {
 // stale but absent from clone_of: it cannot be an ancestor of a fetched branch,
 // whose history git checked is all present, so it must not refuse.
 func TestFetchIgnoresStaleSHAGoneFromHost(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	tip, _ := x.ofRev("refs/heads/main")
 	gone := strings.Repeat("ab", 20)
@@ -1112,6 +1141,7 @@ func exitErr(t *testing.T, code int) error {
 }
 
 func TestFetchLeavesNoQuarantineRef(t *testing.T) {
+	t.Parallel()
 	check := func(name string, x *fetchFx, g Git, ctx context.Context, wantErr string) {
 		t.Helper()
 		_, err := Fetch(ctx, g, x.dock, x.req)
@@ -1194,6 +1224,7 @@ func TestFetchLeavesNoQuarantineRef(t *testing.T) {
 // quarantine ref between this one's import and its rev-parse must not get its
 // tip checked against this clone's record and published as box/<branch>.
 func TestFetchRefusesATipChangedDuringTheCheck(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	other, err := x.ofRev("refs/heads/main")
 	if err != nil {
@@ -1306,6 +1337,7 @@ func wantRewrittenRefusal(t *testing.T, err error, y, of string) {
 }
 
 func TestFetchRefusesRewrittenAwayHostCommit(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	y := x.hostRewrittenAway()
 	if _, err := x.ofRev(y + "^{commit}"); err != nil {
@@ -1325,6 +1357,7 @@ func TestFetchRefusesRewrittenAwayHostCommit(t *testing.T) {
 // A bundle `feat ^Y` names the unreachable Y as a prerequisite and does not carry
 // it, so the pack alone shows nothing: the tip's history is what carries Y.
 func TestFetchRefusesUnreachablePrerequisite(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	y := x.hostRewrittenAway()
 	bundle := filepath.Join(t.TempDir(), "crafted.bundle")
@@ -1336,6 +1369,7 @@ func TestFetchRefusesUnreachablePrerequisite(t *testing.T) {
 }
 
 func TestFetchAllowsOrdinaryNewCommits(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.hostCommit("later", "l", "later on host")
 	x.boxFetchesHost()
@@ -1364,6 +1398,7 @@ func TestFetchAllowsOrdinaryNewCommits(t *testing.T) {
 }
 
 func TestFetchAllowsHostCommitsStillReachable(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	fixtureGit(t, x.of, "checkout", "-q", "-b", "hostfeat")
 	x.hostCommit("hostfeat.txt", "h", "on hostfeat")
@@ -1381,6 +1416,7 @@ func TestFetchAllowsHostCommitsStillReachable(t *testing.T) {
 }
 
 func TestFetchAllowsGrowingBranch(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	if _, err := x.fetch(); err != nil {
 		t.Fatal(err)
@@ -1396,6 +1432,7 @@ func TestFetchAllowsGrowingBranch(t *testing.T) {
 }
 
 func TestFetchAllowsAfterBoxRefDeleted(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	if _, err := x.fetch(); err != nil {
 		t.Fatal(err)
@@ -1422,6 +1459,7 @@ func TestFetchAllowsAfterBoxRefDeleted(t *testing.T) {
 }
 
 func TestFetchSeedsImportRecordFromExistingBoxRefs(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	if _, err := x.fetch(); err != nil {
 		t.Fatal(err)
@@ -1446,6 +1484,7 @@ func TestFetchSeedsImportRecordFromExistingBoxRefs(t *testing.T) {
 }
 
 func TestFetchRefusesFilterRepoRewrittenCommit(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git-filter-repo"); err != nil {
 		t.Skip("git-filter-repo is not installed")
 	}
@@ -1470,6 +1509,7 @@ func TestFetchRefusesFilterRepoRewrittenCommit(t *testing.T) {
 // A recorded base tip the host rewrote away and then pruned is caught by the
 // base record (7b), which runs after the import has put the tip back.
 func TestFetchPrunedRecordedTipStillCaught(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	tip := x.rewriteHostMain()
 	fixtureGit(t, x.of, "reflog", "expire", "--expire=now", "--all")
@@ -1487,6 +1527,7 @@ func TestFetchPrunedRecordedTipStillCaught(t *testing.T) {
 }
 
 func TestFetchAllowOldHistoryOverridesRewrittenAway(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	y := x.hostRewrittenAway()
 	x.req.AllowOldHistory, x.req.FromCLI = true, true
@@ -1508,6 +1549,7 @@ func TestFetchAllowOldHistoryOverridesRewrittenAway(t *testing.T) {
 
 // A check that cannot run refuses, flag or not: it is the same rule as 7b.
 func TestFetchRewrittenAwayCheckFailureRefusesEvenWithFlag(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.hostRewrittenAway()
 	x.req.AllowOldHistory = true
@@ -1548,6 +1590,7 @@ func (p *postGit) RunStdin(ctx context.Context, dir string, env []string, stdin 
 // cut short, the retry finds them present and in no ref: they must already be
 // recorded as the box's, or the guard would name them as host history for good.
 func TestFetchRetriesAfterInterruptedImport(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	cut := true
 	g := &postGit{g: x.rec, fail: func(args []string) error {
@@ -1577,6 +1620,7 @@ func TestFetchRetriesAfterInterruptedImport(t *testing.T) {
 // refs/original (filter-branch), refs/stash and remote-tracking refs do not, so
 // a commit that only they reach is still "rewritten away".
 func TestFetchWhichHostRefsCountAsReachable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		setup func(x *fetchFx, y string)
@@ -1619,6 +1663,7 @@ func TestFetchWhichHostRefsCountAsReachable(t *testing.T) {
 // The seed counts branches and tags only: with HEAD on box/feat a query over
 // --all comes back empty, and that empty record would then count as existing.
 func TestFetchSeedsWithHeadOnABoxBranch(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	if _, err := x.fetch(); err != nil {
 		t.Fatal(err)
@@ -1641,6 +1686,7 @@ func TestFetchSeedsWithHeadOnABoxBranch(t *testing.T) {
 // (gc --prune=now, BFG...) and that no commit-map names is indistinguishable from
 // a box-made commit once the box sends it again. docs/CLONE-MODE.md says the same.
 func TestFetchAcceptsPrunedRewrittenCommitWithoutCommitMap_AcceptedResidual(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	y := x.hostRewrittenAway()
 	fixtureGit(t, x.of, "reflog", "expire", "--expire=now", "--all")
@@ -1693,6 +1739,7 @@ func (x *fetchFx) cloneTip() string {
 }
 
 func TestFetchFastForwardOnlyCreatesNewRef(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.req.FastForwardOnly = true
 	res, err := x.fetch()
@@ -1709,6 +1756,7 @@ func TestFetchFastForwardOnlyCreatesNewRef(t *testing.T) {
 }
 
 func TestFetchFastForwardOnlyAdvances(t *testing.T) {
+	t.Parallel()
 	x, first := ffOnlyFx(t)
 	if _, err := x.fetch(); err != nil {
 		t.Fatal(err)
@@ -1720,6 +1768,7 @@ func TestFetchFastForwardOnlyAdvances(t *testing.T) {
 }
 
 func TestFetchFastForwardOnlyRefusesDiverged(t *testing.T) {
+	t.Parallel()
 	x, first := ffOnlyFx(t)
 	// The box drops its first commit and commits something else: the host's
 	// box/feat has a commit the new tip lacks.
@@ -1749,6 +1798,7 @@ func TestFetchFastForwardOnlyRefusesDiverged(t *testing.T) {
 }
 
 func TestFetchFastForwardOnlyRefusesCheckedOutRef(t *testing.T) {
+	t.Parallel()
 	// In a linked worktree of clone_of.
 	x, first := ffOnlyFx(t)
 	wt := filepath.Join(t.TempDir(), "wt")
@@ -1777,6 +1827,7 @@ func TestFetchFastForwardOnlyRefusesCheckedOutRef(t *testing.T) {
 }
 
 func TestFetchForcedRefuseCheckedOutRef(t *testing.T) {
+	t.Parallel()
 	// Forced overwrite (not fast-forward only) that still never moves a branch a
 	// host worktree has checked out: "Bring work home now" sets the field, the CLI does not.
 	x, first := ffOnlyFx(t)
@@ -1813,6 +1864,7 @@ func TestFetchForcedRefuseCheckedOutRef(t *testing.T) {
 }
 
 func TestFetchCLIForcedStillMovesACheckedOutRef(t *testing.T) {
+	t.Parallel()
 	// The CLI leaves RefuseCheckedOut false and keeps today's behaviour.
 	x, _ := ffOnlyFx(t)
 	x.req.FastForwardOnly = false
@@ -1827,6 +1879,7 @@ func TestFetchCLIForcedStillMovesACheckedOutRef(t *testing.T) {
 }
 
 func TestFetchFastForwardOnlyLosesARaceSafely(t *testing.T) {
+	t.Parallel()
 	x, _ := ffOnlyFx(t)
 	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "HEAD^{tree}"))
 	moved := false
@@ -1922,6 +1975,7 @@ func TestFetchRefusalReasons(t *testing.T) {
 }
 
 func TestFetchAllowsRetryAfterRefusal(t *testing.T) {
+	t.Parallel()
 	x, first := ffOnlyFx(t)
 	x.inClone("reset", "-q", "--hard", "main")
 	x.commitInClone("other.txt", "x", "other")
@@ -2085,6 +2139,7 @@ func divergedFx(t *testing.T) (*fetchFx, string) {
 }
 
 func TestFetchBeforeOverrideOnForcedOverwrite(t *testing.T) {
+	t.Parallel()
 	x, first := divergedFx(t)
 	o := &overrideRec{x: x}
 	x.req.BeforeOverride = o.hook
@@ -2152,6 +2207,7 @@ func TestFetchBeforeOverrideOnForcedOverwrite(t *testing.T) {
 // A fast-forward, a new ref and an update to the tip it already holds override
 // nothing: no call. A refusal never calls it either.
 func TestFetchBeforeOverrideNotOnFastForward(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T) *fetchFx
@@ -2215,6 +2271,7 @@ func TestFetchBeforeOverrideNotOnFastForward(t *testing.T) {
 
 // No record, no move: an error from BeforeOverride refuses and leaves the ref.
 func TestFetchBeforeOverrideErrorLeavesRef(t *testing.T) {
+	t.Parallel()
 	noStore := errors.New("no audit store")
 
 	x, first := divergedFx(t)
@@ -2251,6 +2308,7 @@ func TestFetchBeforeOverrideErrorLeavesRef(t *testing.T) {
 // The host moves box/<b> after the override is recorded: the compare-and-swap
 // refuses, and the ref keeps what the host put there.
 func TestFetchOverrideCASRefusesMovedRef(t *testing.T) {
+	t.Parallel()
 	x, first := divergedFx(t)
 	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
 	o := &overrideRec{x: x, during: func() { fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer) }}
@@ -2287,6 +2345,7 @@ func TestFetchOverrideCASRefusesMovedRef(t *testing.T) {
 // AllowOldHistory with BeforeOverride: each overridden check is named, once,
 // and the update still only fast-forwards.
 func TestFetchAllowOldHistoryCallsBeforeOverride(t *testing.T) {
+	t.Parallel()
 	recPath := func(x *fetchFx) string {
 		p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
 		if err != nil {
@@ -2412,6 +2471,7 @@ func TestFetchRefusesALinkedBoxRefsFolder(t *testing.T) {
 // A host-made symbolic ref at box/<b> is refused, never followed: an update
 // through box/main -> refs/heads/main would move the host's own main.
 func TestFetchRefusesASymrefBoxRef(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		set  func(x *fetchFx, o *overrideRec)
@@ -2452,6 +2512,7 @@ func TestFetchRefusesASymrefBoxRef(t *testing.T) {
 // Every update-ref the fast-forward path runs leaves symbolic refs alone and
 // runs with no replace refs or grafts.
 func TestFetchFastForwardOnlyUpdateIsNoDerefAndHardened(t *testing.T) {
+	t.Parallel()
 	x, first := ffOnlyFx(t)
 	x.rec.reset()
 	if _, err := x.fetch(); err != nil {
@@ -2471,6 +2532,7 @@ func TestFetchFastForwardOnlyUpdateIsNoDerefAndHardened(t *testing.T) {
 // The result names the tip the ref holds now and the one it held before, on
 // the paths that read it (the CLI's audit row is made from them).
 func TestFetchResultNamesTheMove(t *testing.T) {
+	t.Parallel()
 	x, first := divergedFx(t)
 	x.req.BeforeOverride = (&overrideRec{x: x}).hook
 	res, err := x.fetch()
@@ -2497,6 +2559,7 @@ func TestFetchResultNamesTheMove(t *testing.T) {
 // it fast-forwards or overwrites; no clone_override record is asked for and no
 // mark is left.
 func TestFetchCLIPlainRefetchIsNotAnOverride(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T) *fetchFx
@@ -2534,6 +2597,7 @@ func TestFetchCLIPlainRefetchIsNotAnOverride(t *testing.T) {
 // The CLI's warning names its flag also with the CLI's hook; the page's
 // (BeforeOverride, no FromCLI) names none.
 func TestFetchOverrideWarningNamesTheFlagOnlyForTheCLI(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		fromCLI bool
@@ -2561,6 +2625,7 @@ func TestFetchOverrideWarningNamesTheFlagOnlyForTheCLI(t *testing.T) {
 // An override past a history check is recorded and marked first; with no record
 // nothing moves and nothing is marked.
 func TestFetchCLIHistoryOverrideIsRecordedAndMarked(t *testing.T) {
+	t.Parallel()
 	x, first := divergedFx(t)
 	x.rewriteHostMain()
 	x.req.AllowOldHistory, x.req.RefuseCheckedOut = true, false
@@ -2592,6 +2657,7 @@ func TestFetchCLIHistoryOverrideIsRecordedAndMarked(t *testing.T) {
 // A mark added after box/X was read (before the CLI moves its ref) still holds
 // the merge back: merge-home reads the marks again after it read box/X.
 func TestMergeHomeReadsMarksAfterBoxBranch(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
 	before := x.hostTip("main")
@@ -2632,6 +2698,7 @@ func (a *argGit) RunStdin(ctx context.Context, dir string, env []string, stdin i
 // The page shows a refusal's Detail beside a button, so no sentence of it tells a person to type -allow-old-history;
 // the CLI's Error() keeps the flag (#426).
 func TestRefusalDetailHasNoTypedFlag(t *testing.T) {
+	t.Parallel()
 	var refs []*Refusal
 	x := newFetchFx(t)
 	y := x.hostRewrittenAway()

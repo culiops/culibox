@@ -21,6 +21,7 @@ func importPath(t *testing.T, dd, of string) string {
 }
 
 func TestImportRecordRoundTrip(t *testing.T) {
+	t.Parallel()
 	dd, of := t.TempDir(), "/some/of"
 	if _, exists, err := ReadImportRecord(dd, of); err != nil || exists {
 		t.Fatalf("no record yet: exists=%v err=%v", exists, err)
@@ -62,6 +63,7 @@ func TestImportRecordRoundTrip(t *testing.T) {
 }
 
 func TestImportRecordRefusesSymlinkedDir(t *testing.T) {
+	t.Parallel()
 	dd, target := t.TempDir(), t.TempDir()
 	if err := os.Symlink(target, filepath.Join(dd, importRecordDir)); err != nil {
 		t.Fatal(err)
@@ -78,6 +80,7 @@ func TestImportRecordRefusesSymlinkedDir(t *testing.T) {
 }
 
 func TestImportRecordRefusesSymlinkedFileAndJunk(t *testing.T) {
+	t.Parallel()
 	dd, of := t.TempDir(), "/some/of"
 	if err := AppendImported(dd, of, []string{shaN(1)}); err != nil {
 		t.Fatal(err)
@@ -112,6 +115,7 @@ func TestImportRecordRefusesSymlinkedFileAndJunk(t *testing.T) {
 }
 
 func TestImportRecordCapsLines(t *testing.T) {
+	t.Parallel()
 	dd, of := t.TempDir(), "/some/of"
 	var first []string
 	for i := 0; i < maxImportLines; i++ {
@@ -144,6 +148,7 @@ func TestImportRecordCapsLines(t *testing.T) {
 }
 
 func TestImportRecordConcurrentAppends(t *testing.T) {
+	t.Parallel()
 	dd, of := t.TempDir(), "/some/of"
 	var wg sync.WaitGroup
 	errs := make(chan error, 20)
@@ -176,6 +181,7 @@ func TestImportRecordConcurrentAppends(t *testing.T) {
 // rewrittenAway reads filter-repo's commit-map from the user's repo: not through a
 // symlink, and a malformed line is an error, never a pass.
 func TestRewrittenAwayCommitMap(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	of := makeOf(t, true)
 	// An unreachable commit, as a box-made one: the only way past the history
@@ -236,6 +242,7 @@ func TestRewrittenAwayCommitMap(t *testing.T) {
 // A spurious ENOENT on the first creation of .lock (macOS, #293) is retried; a
 // real one (the directory is gone) is returned after the bound.
 func TestOpenCreateRetryENOENT(t *testing.T) {
+	t.Parallel()
 	enoent := &os.PathError{Op: "openat", Path: ".lock", Err: syscall.ENOENT}
 	calls := 0
 	f, err := openCreateRetryENOENT(func() (*os.File, error) {

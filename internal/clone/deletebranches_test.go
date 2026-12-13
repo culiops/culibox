@@ -56,6 +56,7 @@ func keptMap(r DeleteResult) map[string]string {
 }
 
 func TestDeleteMergedDeletesOnlyMerged(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := deleteRepo(t)
 	var seen []BoxBranch
@@ -87,6 +88,7 @@ func TestDeleteMergedDeletesOnlyMerged(t *testing.T) {
 }
 
 func TestDeleteMergedKeepsMovedAndCheckedOut(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
@@ -117,6 +119,7 @@ func TestDeleteMergedKeepsMovedAndCheckedOut(t *testing.T) {
 }
 
 func TestDeleteMergedBeforeErrorDeletesNothing(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := deleteRepo(t)
 	boom := errors.New("no audit")
@@ -160,6 +163,7 @@ func (m *movesOnTxn) RunStdin(ctx context.Context, dir string, env []string, std
 }
 
 func TestDeleteMergedTransactionIsAllOrNothing(t *testing.T) {
+	t.Parallel()
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
 	fixtureGit(t, of, "branch", "box/m1")
@@ -175,6 +179,7 @@ func TestDeleteMergedTransactionIsAllOrNothing(t *testing.T) {
 }
 
 func TestDeleteMergedBaseMoved(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
@@ -217,6 +222,7 @@ func (m *movesBase) RunStdin(ctx context.Context, dir string, env []string, stdi
 }
 
 func TestDeleteMergedBaseMovedDuringTransactionDeletesNothing(t *testing.T) {
+	t.Parallel()
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
 	first := ofRev(t, of, "main~1")
@@ -229,6 +235,7 @@ func TestDeleteMergedBaseMovedDuringTransactionDeletesNothing(t *testing.T) {
 }
 
 func TestDeleteMergedTwiceSecondKeepsAll(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := deleteRepo(t)
 	want := wantOf(t, of, "m")
@@ -244,6 +251,7 @@ func TestDeleteMergedTwiceSecondKeepsAll(t *testing.T) {
 }
 
 func TestDeleteMergedNeverOutsideBox(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := deleteRepo(t)
 	tip := baseOf(t, of)
@@ -271,6 +279,7 @@ func TestDeleteMergedNeverOutsideBox(t *testing.T) {
 }
 
 func TestDeleteMergedEmptyAndDuplicates(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := deleteRepo(t)
 	res, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), nil, func([]BoxBranch) error { t.Fatal("before ran"); return nil })
@@ -285,6 +294,7 @@ func TestDeleteMergedEmptyAndDuplicates(t *testing.T) {
 }
 
 func TestDeleteMergedUsesStdinNotArgv(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := deleteRepo(t)
 	if _, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil }); err != nil {
@@ -304,6 +314,7 @@ func TestDeleteMergedUsesStdinNotArgv(t *testing.T) {
 // A box/ ref that is a symbolic ref is kept: update-ref's delete would follow it
 // and remove the branch it points at (measured on git 2.39.5).
 func TestDeleteMergedNeverFollowsASymref(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"feature", "main"} {
 		g := newRec(t)
 		of := makeOf(t, true)
@@ -336,6 +347,7 @@ func TestDeleteMergedNeverFollowsASymref(t *testing.T) {
 // Even if a symref got past the list (it moved there after the check), the
 // transaction does not follow it.
 func TestDeleteTransactionUsesNoDeref(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
@@ -351,6 +363,7 @@ func TestDeleteTransactionUsesNoDeref(t *testing.T) {
 }
 
 func TestDeleteMergedFinishesWhenTheRequestIsCancelled(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := deleteRepo(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -373,6 +386,7 @@ func (f failsAfterTxn) RunStdin(ctx context.Context, dir string, env []string, s
 }
 
 func TestDeleteMergedFailureAfterDeleteIsUnconfirmedNotNothingDeleted(t *testing.T) {
+	t.Parallel()
 	of := deleteRepo(t)
 	g := failsAfterTxn{newRec(t)}
 	res, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil })
@@ -389,6 +403,7 @@ func (f failsBeforeTxn) RunStdin(context.Context, string, []string, io.Reader, .
 }
 
 func TestDeleteMergedFailureWithRefsIntactIsPlain(t *testing.T) {
+	t.Parallel()
 	of := deleteRepo(t)
 	g := failsBeforeTxn{newRec(t)}
 	_, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil })
@@ -401,6 +416,7 @@ func TestDeleteMergedFailureWithRefsIntactIsPlain(t *testing.T) {
 // must not make the branch read as merged (measured on git 2.39.5:
 // for-each-ref --merged follows the replacement of the commit it walks from).
 func TestDeleteMergedIgnoresReplaceRefs(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := deleteRepo(t)
 	w := wantOf(t, of, "w")
@@ -428,6 +444,7 @@ func TestDeleteMergedIgnoresReplaceRefs(t *testing.T) {
 // makes `delete refs/heads/box/feature` remove refs/heads/feature: the whole
 // request is refused, nothing is audited or deleted.
 func TestDeleteMergedRefusesLinkedRefsFolders(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, link, target string }{
 		{"box", "refs/heads/box", "."},
 		{"heads", "refs/heads", "heads.real"},
@@ -520,6 +537,7 @@ func TestDeleteMergedRereadHasItsOwnBound(t *testing.T) {
 
 // A base that cannot be read again after the failure is a failure, not "moved".
 func TestDeleteMergedUnreadableBaseAfterFailureIsNotMoved(t *testing.T) {
+	t.Parallel()
 	of := deleteRepo(t)
 	g := &recordsCtx{recGit: newRec(t), failBase: true}
 	_, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), wantOf(t, of, "m"), func([]BoxBranch) error { return nil })
@@ -531,6 +549,7 @@ func TestDeleteMergedUnreadableBaseAfterFailureIsNotMoved(t *testing.T) {
 // info/grafts (which GIT_NO_REPLACE_OBJECTS does not turn off) giving main's tip
 // the unmerged box tip as a parent must not make the branch read as merged.
 func TestDeleteMergedIgnoresGrafts(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := deleteRepo(t)
 	w := wantOf(t, of, "w")
@@ -564,6 +583,7 @@ func TestDeleteMergedIgnoresGrafts(t *testing.T) {
 // A planted commit-graph with a false parent reads like a graft: the delete
 // path reads commits without it.
 func TestDeleteHardenedTurnsOffCommitGraph(t *testing.T) {
+	t.Parallel()
 	a := deleteHardened("for-each-ref")
 	if !slices.Equal(a[:len(hardenFlags)], hardenFlags) || strings.Join(a[len(hardenFlags):], " ") != "-c core.commitGraph=false for-each-ref" {
 		t.Fatalf("args = %v", a)
@@ -577,6 +597,7 @@ func TestDeleteHardenedTurnsOffCommitGraph(t *testing.T) {
 // refs/heads/box is ENOTDIR, which is not a link and not an error. A link
 // to refs (a git-new-workdir checkout) is not a refusal either.
 func TestRefsFoldersLinkedReftableAndSharedRefs(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "refs"), 0o755); err != nil {
 		t.Fatal(err)

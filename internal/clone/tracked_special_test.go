@@ -18,6 +18,7 @@ func submoduleRepo(t *testing.T) string {
 }
 
 func TestTrackedSharesSubmoduleIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := submoduleRepo(t)
 	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"vendor/lib", "vendor", "vendor/README", "CLAUDE.md", "docs"}, false)
@@ -51,6 +52,7 @@ func lfsRepo(t *testing.T) string {
 }
 
 func TestTrackedSharesLFSIsNotNamed(t *testing.T) {
+	t.Parallel()
 	g, err := NewExecGit()
 	if err != nil {
 		t.Skip("no git on PATH")
@@ -74,6 +76,7 @@ func (r noStdinGit) Run(ctx context.Context, dir string, env []string, args ...s
 }
 
 func TestTrackedSharesFilterCheckNeedsStdinGit(t *testing.T) {
+	t.Parallel()
 	// A runner that cannot feed stdin cannot check attributes: no share is
 	// named rather than a possibly false one.
 	g := newRec(t)
@@ -85,6 +88,7 @@ func TestTrackedSharesFilterCheckNeedsStdinGit(t *testing.T) {
 }
 
 func TestTrackedSharesNestedAttributesAndAnyFilter(t *testing.T) {
+	t.Parallel()
 	g, err := NewExecGit()
 	if err != nil {
 		t.Skip("no git on PATH")
@@ -112,6 +116,7 @@ func TestTrackedSharesNestedAttributesAndAnyFilter(t *testing.T) {
 }
 
 func TestTrackedSharesInfoAttributes(t *testing.T) {
+	t.Parallel()
 	g, err := NewExecGit()
 	if err != nil {
 		t.Skip("no git on PATH")
@@ -128,6 +133,7 @@ func TestTrackedSharesInfoAttributes(t *testing.T) {
 }
 
 func TestTrackedSharesNoAttributesNamesThem(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c"})
 	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"CLAUDE.md"}, false)
@@ -137,6 +143,7 @@ func TestTrackedSharesNoAttributesNamesThem(t *testing.T) {
 }
 
 func TestTrackedSharesNoMatchRunsNoAttrCheck(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c"})
 	if _, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"missing"}, false); err != nil {

@@ -19,6 +19,7 @@ import (
 )
 
 func TestSpawnPassArgsAreRefreshArgsButTheScript(t *testing.T) {
+	t.Parallel()
 	r := RefreshRequest{
 		Clone:    config.Clone{Of: "/src/of", Dir: "/work/clone"},
 		Image:    "culiops/agent-box:2026-10-18.2",
@@ -90,6 +91,7 @@ func TestSpawnPassArgsAreRefreshArgsButTheScript(t *testing.T) {
 
 // The standalone listing and the spawn pass list with the same commands.
 func TestListScriptSharesTheListing(t *testing.T) {
+	t.Parallel()
 	if !strings.HasPrefix(listScript, "set -e\n") || !strings.HasSuffix(listScript, listCommands) {
 		t.Fatalf("listScript is not set -e + listCommands:\n%s", listScript)
 	}
@@ -99,6 +101,7 @@ func TestListScriptSharesTheListing(t *testing.T) {
 }
 
 func TestParseSpawnPass(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	list := sha + " refs/heads/main\n#culibox-status\n M a.go\n"
 	frame := func(rc, n int, body string) string { return fmt.Sprintf("#culibox-list %d %d\n%s", rc, n, body) }
@@ -287,6 +290,7 @@ func refsOf(t *testing.T, repo string) string {
 // The spawn pass gives the results the return-then-refresh pair gives, for the
 // same repos; where it cannot run its one container it is that pair.
 func TestReturnAndRefreshEqualsReturnThenRefresh(t *testing.T) {
+	t.Parallel()
 	ahead := func(t *testing.T, of, dir string) string {
 		fixtureGit(t, dir, "checkout", "-q", "-b", "feat")
 		commitIn(t, dir, "feat.txt")
@@ -450,6 +454,7 @@ func TestReturnAndRefreshEqualsReturnThenRefresh(t *testing.T) {
 // The listing in the spawn pass has the clone mounted read-write: its status
 // must still not write the clone's index.
 func TestSpawnPassListingLeavesTheIndex(t *testing.T) {
+	t.Parallel()
 	needTimeout(t) // without the script's status the index is never at risk
 	_, b := newPassSides(t, func(t *testing.T, of, dir string) string {
 		// A tracked file whose stat no longer matches the index: a status with
@@ -694,6 +699,7 @@ func (d *deadlineDocker) RunStream(ctx context.Context, args []string, stdout io
 // The pass runs under the spawn's context, as the refresh container did, and
 // the return's budget starts once it has exited: the fetches get all of it.
 func TestReturnAndRefreshDeadlines(t *testing.T) {
+	// Not parallel: the fetch's deadline must fall within 5 s of the pass's exit (see TestMain).
 	const budget = 30 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -745,6 +751,7 @@ func TestReturnAndRefreshDeadlines(t *testing.T) {
 // words, as the listing container's error carried them; the refresh part
 // counts as in the pair.
 func TestReturnAndRefreshListingFailsWithGitsWords(t *testing.T) {
+	t.Parallel()
 	a, b := newPassSides(t, func(t *testing.T, of, dir string) string {
 		fixtureGit(t, dir, "pack-refs", "--all")
 		f, err := os.OpenFile(filepath.Join(dir, ".git", "packed-refs"), os.O_APPEND|os.O_WRONLY, 0)
@@ -779,6 +786,7 @@ func TestReturnAndRefreshListingFailsWithGitsWords(t *testing.T) {
 // The status copy into the listing cannot fail the listing: the branches still
 // come, and the status file is removed from the tmpfs once copied.
 func TestSpawnPassStatusCopyIsBestEffort(t *testing.T) {
+	t.Parallel()
 	_, b := newPassSides(t, func(t *testing.T, of, dir string) string {
 		fixtureGit(t, dir, "checkout", "-q", "-b", "feat")
 		commitIn(t, dir, "feat.txt")

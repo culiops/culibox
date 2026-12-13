@@ -17,6 +17,7 @@ import (
 )
 
 func TestContainerName(t *testing.T) {
+	t.Parallel()
 	n := containerName("clonerefresh", "DEV")
 	if !regexp.MustCompile(`^agent-box-clonerefresh-DEV-[0-9a-f]{16}$`).MatchString(n) {
 		t.Errorf("name = %q", n)
@@ -103,6 +104,7 @@ func TestRunContainerLogsAFailedRemove(t *testing.T) {
 }
 
 func TestRunContainerNoRemoveOnSuccess(t *testing.T) {
+	t.Parallel()
 	d := &okDocker{}
 	if err := runContainer(context.Background(), d, "n", nil, io.Discard); err != nil {
 		t.Fatal(err)
@@ -121,6 +123,7 @@ func (o *okDocker) Remove(_ context.Context, n string) error {
 }
 
 func TestExecDockerRemove(t *testing.T) {
+	// Not parallel: it runs scripts it has just written (see TestMain).
 	log := filepath.Join(t.TempDir(), "args")
 	bin := writeScript(t, `printf '%s' "$*" > `+log)
 	if err := (ExecDocker{Bin: bin}).Remove(context.Background(), "n1"); err != nil {

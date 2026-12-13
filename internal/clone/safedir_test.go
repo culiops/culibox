@@ -73,6 +73,7 @@ func mountDst(t *testing.T, args []string, src string) string {
 // by the path git sees in the container (the mount target), and nothing else:
 // never "*", never clone_of's work tree (#294).
 func TestOneShotSafeDirectoryIsExactlyTheClone(t *testing.T) {
+	t.Parallel()
 	for _, c := range []config.Clone{
 		{Of: "/src/of", Dir: "/work/clone"},
 		{Of: "/Users/macuser/ab-r1-upg/k/app", Dir: "/Users/macuser/ab-r1-upg/k/copy"}, // a darwin layout
@@ -105,6 +106,7 @@ func TestOneShotSafeDirectoryIsExactlyTheClone(t *testing.T) {
 // list), so the script hands upload-pack its own safe.directory: clone_of's .git,
 // from the positional path, never a wildcard and never in the script text.
 func TestRefreshScriptScopesUploadPackToCloneOfGitDir(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{
 		`export CULIBOX_SAFE_OF="$of/.git"`,
 		`up='git -c safe.directory="$CULIBOX_SAFE_OF" upload-pack'`,
@@ -131,6 +133,7 @@ var assumeForeignOwner = []string{"GIT_TEST_ASSUME_DIFFERENT_OWNER=1"}
 // The return (listing + bundle containers) brings a box branch home although
 // the container's git sees a foreign-owned clone (#294 row K4).
 func TestReturnWorksOnAForeignOwnedClone(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	x.dock.env = assumeForeignOwner
 	res := x.ret(ReturnAuto)
@@ -144,6 +147,7 @@ func TestReturnWorksOnAForeignOwnedClone(t *testing.T) {
 
 // `clone fetch` (the bundle container alone) works on a foreign-owned clone.
 func TestFetchWorksOnAForeignOwnedClone(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.dock.env = assumeForeignOwner
 	if _, err := Fetch(context.Background(), x.rec, x.dock, x.req); err != nil {
@@ -158,6 +162,7 @@ func TestFetchWorksOnAForeignOwnedClone(t *testing.T) {
 // clone_of (#294 row K5): the clone needs its safe.directory, and upload-pack
 // on clone_of's .git its own.
 func TestRefreshWorksOnAForeignOwnedClone(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	x.dock.env = assumeForeignOwner
 	commitIn(t, x.of, "c")

@@ -251,6 +251,7 @@ func TestMergeHomeUserClaudeJSONProjectKey(t *testing.T) {
 }
 
 func TestManagedSettingsPath(t *testing.T) {
+	t.Parallel()
 	for goos, want := range map[string]string{
 		"linux":   "/etc/claude-code/managed-settings.json",
 		"darwin":  "/Library/Application Support/ClaudeCode/managed-settings.json",
@@ -264,6 +265,7 @@ func TestManagedSettingsPath(t *testing.T) {
 }
 
 func TestManagedSiblings(t *testing.T) {
+	t.Parallel()
 	for goos, want := range map[string][2]string{
 		"darwin": {"/Library/Application Support/ClaudeCode/managed-settings.d", "/Library/Application Support/ClaudeCode/managed-mcp.json"},
 		"linux":  {"/etc/claude-code/managed-settings.d", "/etc/claude-code/managed-mcp.json"},

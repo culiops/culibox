@@ -16,6 +16,7 @@ import (
 )
 
 func TestListArgsRunsStatus(t *testing.T) {
+	t.Parallel()
 	r := ReturnRequest{
 		Clone:    config.Clone{Of: "/src/of", Dir: "/work/clone"},
 		Image:    "culiops/agent-box:2026-10-18.2",
@@ -76,6 +77,7 @@ func TestListArgsRunsStatus(t *testing.T) {
 func intp(n int) *int { return &n }
 
 func TestParseListStatus(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	refs := sha + " refs/heads/main\n" + sha + " refs/heads/feat\n"
 	cases := []struct {
@@ -154,6 +156,7 @@ func (x *fetchFx) boxRefs() string {
 }
 
 func TestReturnBringsEveryUnhomedBranchIncludingBase(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	res := x.ret(ReturnAuto)
 	if res.Error != "" {
@@ -192,6 +195,7 @@ func TestReturnBringsEveryUnhomedBranchIncludingBase(t *testing.T) {
 }
 
 func TestReturnSkipsBranchesAlreadyHome(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	if res := x.ret(ReturnAuto); len(res.Home) != 2 {
 		t.Fatalf("first run: %+v", res)
@@ -211,6 +215,7 @@ func TestReturnSkipsBranchesAlreadyHome(t *testing.T) {
 }
 
 func TestReturnDryRecordsOffWithoutFetching(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	res := x.ret(ReturnDry)
 	if want := []string{"feat:off", "main:off"}; !slices.Equal(branchesOf(res.NotHome), want) {
@@ -232,6 +237,7 @@ func TestReturnDryRecordsOffWithoutFetching(t *testing.T) {
 }
 
 func TestReturnRecordsRefusalsAndWritesState(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	// The host's box/feat has a commit the clone's feat lacks.
 	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
@@ -265,6 +271,7 @@ func TestReturnRecordsRefusalsAndWritesState(t *testing.T) {
 }
 
 func TestReturnForcedModeOverwritesADivergedBoxRef(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
 	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
@@ -284,6 +291,7 @@ func TestReturnForcedModeOverwritesADivergedBoxRef(t *testing.T) {
 // return would, so a host commit is never lost without the user being asked.
 // Overwrite means nothing outside the forced mode.
 func TestReturnOverwritesOnlyNamedBranchesAndOnlyWhenForced(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name      string
 		mode      ReturnMode
@@ -314,6 +322,7 @@ func TestReturnOverwritesOnlyNamedBranchesAndOnlyWhenForced(t *testing.T) {
 }
 
 func TestReturnForcedModeRefusesACheckedOutBoxRef(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	x.ret(ReturnAuto) // box/main and box/feat exist
 	fixtureGit(t, x.of, "checkout", "-q", "box/main")
@@ -343,6 +352,7 @@ func refsOutsideBox(t *testing.T, of string) string {
 }
 
 func TestReturnNeverWritesOutsideBoxRefs(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	x.inClone("branch", "-m", "feat", "feat/x")
 	x.inClone("checkout", "-q", "-b", "box/y", "main")
@@ -375,6 +385,7 @@ func (l *listDocker) RunStream(ctx context.Context, args []string, stdout io.Wri
 }
 
 func TestReturnRejectsBadNamesFromTheListing(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	sha := strings.Repeat("a", 40)
 	long := sha + " refs/heads/" + strings.Repeat("x", 300-len(sha)-len(" refs/heads/"))
@@ -401,6 +412,7 @@ func TestReturnRejectsBadNamesFromTheListing(t *testing.T) {
 }
 
 func TestReturnReadsOnlyCompleteLinesAndCapsTheBranchCount(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	var b strings.Builder
 	for i := 0; i < maxListBranches+5; i++ {
@@ -437,6 +449,7 @@ func manyBranches(x *fetchFx, n int) {
 }
 
 func TestReturnCapsAttempts(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	manyBranches(x, 25)
 	// b01..b03 were refused before; they go last, so they are the ones deferred.
@@ -476,6 +489,7 @@ func TestReturnCapsAttempts(t *testing.T) {
 // answered "deferred" because the branch waited behind the attempt cap, as a
 // refused branch otherwise does.
 func TestReturnNamedOverrideGoesFirst(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		set  func(*ReturnRequest)
@@ -545,6 +559,7 @@ func (c *cancelGit) RunStdin(ctx context.Context, dir string, env []string, stdi
 }
 
 func TestReturnDeadlineDefersTheRest(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -568,6 +583,7 @@ func TestReturnDeadlineDefersTheRest(t *testing.T) {
 }
 
 func TestReturnListFailureKeepsPreviousState(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	prev := []NotHome{{Branch: "old-work", Reason: ReasonNotFF, Detail: "kept"}}
 	if err := WriteReturnState(x.req.DataDir, x.req.Clone.Dir, ReturnState{Base: "main", NotHome: prev}); err != nil {
@@ -599,6 +615,7 @@ func TestReturnListFailureKeepsPreviousState(t *testing.T) {
 }
 
 func TestReturnRefusesUnusablePaths(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(x.req.Clone.Dir, link); err != nil {
@@ -618,6 +635,7 @@ func TestReturnRefusesUnusablePaths(t *testing.T) {
 }
 
 func TestReturnWithoutADataDirRecordsRefusals(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	r := x.retReq(ReturnAuto)
 	r.DataDir = ""
@@ -629,6 +647,7 @@ func TestReturnWithoutADataDirRecordsRefusals(t *testing.T) {
 }
 
 func TestReturnNeverRunsHostGitInTheClone(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	if res := x.ret(ReturnAuto); len(res.Home) != 2 {
 		t.Fatalf("result = %+v", res)
@@ -661,6 +680,7 @@ func TestReturnNeverRunsHostGitInTheClone(t *testing.T) {
 }
 
 func TestReturnNoBase(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	fixtureGit(t, x.of, "branch", "-m", "main", "trunk")
 	res := x.ret(ReturnAuto)
@@ -681,6 +701,7 @@ func TestReturnNoBase(t *testing.T) {
 }
 
 func TestReturnCancelledReportsTheCancel(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -692,6 +713,7 @@ func TestReturnCancelledReportsTheCancel(t *testing.T) {
 }
 
 func TestReturnCarriesHandbackPerBranch(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	x.inClone("checkout", "-q", "feat")
 	x.dockerCommitELF("tool.pdf")
@@ -712,6 +734,7 @@ func TestReturnCarriesHandbackPerBranch(t *testing.T) {
 }
 
 func TestReturnCountsUncommittedFromTheListing(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	ld := &listDocker{fakeDocker: x.dock, out: strings.Repeat("a", 40) + " refs/heads/old\n#culibox-status\n M a\n?? b\n"}
 	res := Return(context.Background(), x.rec, ld, x.retReq(ReturnAuto))
@@ -756,6 +779,7 @@ func needTimeout(t *testing.T) {
 }
 
 func TestReturnCountsUncommittedForReal(t *testing.T) {
+	t.Parallel()
 	needTimeout(t)
 	x := newReturnFx(t)
 	if res := x.ret(ReturnAuto); res.Uncommitted == nil || *res.Uncommitted != 0 {
@@ -788,6 +812,7 @@ func TestReturnCountsUncommittedForReal(t *testing.T) {
 // A status that fails (here a corrupt index) must not stop the branches coming
 // home: only the count is unknown.
 func TestReturnBranchesComeHomeWhenStatusFails(t *testing.T) {
+	t.Parallel()
 	needTimeout(t)
 	x := newReturnFx(t)
 	if err := os.WriteFile(filepath.Join(x.req.Clone.Dir, ".git", "index"), []byte("not an index"), 0o644); err != nil {
@@ -809,6 +834,7 @@ func TestReturnBranchesComeHomeWhenStatusFails(t *testing.T) {
 }
 
 func TestReturnKeepsUncommittedOnError(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	if err := WriteReturnState(x.req.DataDir, x.req.Clone.Dir, ReturnState{Base: "main", Uncommitted: intp(4), UncommittedCut: true}); err != nil {
 		t.Fatal(err)
@@ -843,6 +869,7 @@ func (x *fetchFx) hostTip(branch string) string {
 }
 
 func TestReturnMergesWhenOptedIn(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	a := &auditRec{}
 	before := x.hostTip("main")
@@ -867,6 +894,7 @@ func TestReturnMergesWhenOptedIn(t *testing.T) {
 }
 
 func TestReturnNoMergeForForcedDryOrError(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		mode ReturnMode
@@ -902,6 +930,7 @@ func TestReturnNoMergeForForcedDryOrError(t *testing.T) {
 }
 
 func TestReturnMergesWhenNothingMoved(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	a := &auditRec{}
 	// A tracked file of the host is edited: the first pass is refused.
@@ -930,6 +959,7 @@ func TestReturnMergesWhenNothingMoved(t *testing.T) {
 // clone wrote (here one the clone's main cannot fast-forward, so this return
 // leaves it) is not this profile's work and is never merged.
 func TestReturnDoesNotMergeAnotherClonesBox(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	env := append(CleanEnv(), "GIT_AUTHOR_NAME=F", "GIT_AUTHOR_EMAIL=f@x", "GIT_COMMITTER_NAME=F", "GIT_COMMITTER_EMAIL=f@x")
 	out, err := x.rec.g.Run(context.Background(), x.of, env, "commit-tree", "-m", "another clone", "-p", "refs/heads/main", "refs/heads/main^{tree}")
@@ -956,6 +986,7 @@ func TestReturnDoesNotMergeAnotherClonesBox(t *testing.T) {
 }
 
 func TestReturnMergeOffIsUnchanged(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	res := x.ret(ReturnAuto)
 	if res.Merge != nil {
@@ -990,6 +1021,7 @@ func mustStateName(t *testing.T, dir string) string {
 }
 
 func TestReturnStateMergeCarry(t *testing.T) {
+	t.Parallel()
 	// A nil result after a merge keeps the merge; after a refusal it clears it.
 	x := newReturnFx(t)
 	a := &auditRec{}
@@ -1032,6 +1064,7 @@ func TestReturnStateMergeCarry(t *testing.T) {
 // reported not-ff, while a fast-forwardable branch comes home in the same run.
 // Unlike the forced mode (below), nothing the host committed is overwritten.
 func TestReturnAutoKeepsADivergedBoxRefAndMovesTheRest(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
 	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
@@ -1055,6 +1088,7 @@ func TestReturnAutoKeepsADivergedBoxRefAndMovesTheRest(t *testing.T) {
 // only, and only with BeforeOverride set: an override is never unrecorded. The
 // refusals it leaves keep Overridable, in the result and the state.
 func TestReturnAllowOldHistoryOnlyNamedBranch(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T) *fetchFx {
 		x := newReturnFx(t)
 		x.rewriteHostMain() // the clone's feat and main both carry the dropped host tip
@@ -1143,6 +1177,7 @@ func TestReturnAllowOldHistoryOnlyNamedBranch(t *testing.T) {
 
 // The session menu's Overwrite goes through the same BeforeOverride.
 func TestReturnForcedOverwriteCallsBeforeOverride(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
 	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
@@ -1165,6 +1200,7 @@ func TestReturnForcedOverwriteCallsBeforeOverride(t *testing.T) {
 // once the box puts a commit on top, until the user merges it by hand; then the
 // mark is dropped and merge-home works again.
 func TestReturnOverrideTipNeverMergedByItself(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
 	fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", racer)
@@ -1222,6 +1258,7 @@ func TestReturnOverrideTipNeverMergedByItself(t *testing.T) {
 
 // A plain fast-forward return leaves no mark, and its merge-home is today's.
 func TestReturnPlainReturnLeavesNoMark(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	a := &auditRec{}
 	req := x.mergeReq(ReturnAuto, a)
@@ -1238,6 +1275,7 @@ func TestReturnPlainReturnLeavesNoMark(t *testing.T) {
 // The mark is written before the ref moves: one that cannot be written refuses
 // the override (failed, nothing moved), like an audit row that cannot be.
 func TestReturnOverrideMarkFailClosed(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	racer := strings.TrimSpace(gitIn(t, x.of, "", "commit-tree", "-m", "racer", "main^{tree}"))
 	fixtureGit(t, x.of, "update-ref", "refs/heads/box/feat", racer)
@@ -1292,6 +1330,7 @@ func TestReturnOverrideMarkFailClosed(t *testing.T) {
 // holds are neither ignored nor erased. The reviewer's repro: overwrite box/main
 // from the page, make the state file unreadable, run an automatic pass.
 func TestReturnUnreadableStateNeverMergesAnOverriddenTip(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		break_ func(t *testing.T, path string) (restore func())
@@ -1373,6 +1412,7 @@ func TestReturnUnreadableStateNeverMergesAnOverriddenTip(t *testing.T) {
 // not lost to that return's final write, and merge-home, which runs after the
 // mark landed, holds it back.
 func TestReturnKeepsAMarkAddedWhileItRuns(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	tip := strings.TrimSpace(gitIn(t, x.req.Clone.Dir, "", "rev-parse", "refs/heads/main"))
 	before := x.hostTip("main")
@@ -1402,6 +1442,7 @@ func TestReturnKeepsAMarkAddedWhileItRuns(t *testing.T) {
 
 // Same without merge-home: the final write alone must not erase the mark.
 func TestReturnFinalWriteKeepsAMarkAddedWhileItRuns(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	gone := strings.Repeat("ab", 20) // a commit the host never had: keepOverrides would drop it, so only the final write is tested
 	marked := false
@@ -1424,6 +1465,7 @@ func TestReturnFinalWriteKeepsAMarkAddedWhileItRuns(t *testing.T) {
 // A mark seen mid-run that keepOverrides drops (its commit is gone) stays
 // dropped: the final write does not bring it back from the disk.
 func TestReturnMarkSeenMidRunAndDroppedStaysDropped(t *testing.T) {
+	t.Parallel()
 	x := newReturnFx(t)
 	gone := strings.Repeat("cd", 20)
 	marked := false

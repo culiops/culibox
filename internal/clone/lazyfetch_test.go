@@ -119,6 +119,7 @@ func (listOnlyDocker) Remove(context.Context, string) error { return nil }
 // (cmd/culibox TestCheckOfRefusesAPartialCloneABoxMayHaveWritten and
 // TestCheckOfRefusesAnIncludeABoxMayHaveWritten).
 func TestHostGitNeverLazyFetches(t *testing.T) {
+	t.Parallel()
 	of, marker, missing := promisorFixture(t, false)
 	g, _ := NewExecGit()
 	ctx := context.Background()
@@ -187,6 +188,7 @@ func TestHostGitNeverLazyFetches(t *testing.T) {
 // read a local repo or file through one get the file transport and nothing more
 // (#372).
 func TestHardenedFlagsAllowNoTransport(t *testing.T) {
+	t.Parallel()
 	h := strings.Join(hardenFlags, " ")
 	if !strings.Contains(h, "-c protocol.allow=never") {
 		t.Errorf("hardenFlags %q lack protocol.allow=never", h)
@@ -230,6 +232,7 @@ func TestHardenedFlagsAllowNoTransport(t *testing.T) {
 // the remote's command, whatever the repo allows (#372). oldGit emulates the
 // old git (GIT_NO_LAZY_FETCH=0, which this git honours as "fetch").
 func TestARepoProtocolOverrideRunsNoCommand(t *testing.T) {
+	t.Parallel()
 	of, marker, missing := promisorFixture(t, false,
 		[2]string{"protocol.file.allow", "always"}, [2]string{"protocol.allow", "always"})
 	g, _ := NewExecGit()
@@ -286,6 +289,7 @@ func TestARepoProtocolOverrideRunsNoCommand(t *testing.T) {
 // promisor over the file transport is refused before either call
 // (PartialCloneWhy, the daemon's checkOf).
 func TestTheTransportCallsAllowOnlyFile(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	if strings.ContainsAny(base, " %'") {
 		t.Skip("the temp dir has a character the ext:: URL would need escaped")
@@ -403,6 +407,7 @@ func (a anyTransport) Stream(ctx context.Context, dir string, env []string, stdi
 // environment) writes no marker, and with the variable off too it does (which
 // proves the return reaches the lazy fetch at all).
 func TestReturnIncludedPromisorStoppedByTheEnvironment(t *testing.T) {
+	t.Parallel()
 	of, marker, missing := promisorFixture(t, true)
 	g, _ := NewExecGit()
 	ctx := context.Background()

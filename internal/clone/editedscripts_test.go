@@ -44,6 +44,7 @@ func sortedCopy(p []string) []string {
 }
 
 func TestInspectBranchEditedTrackedScriptIsNotAFlag(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
 	x.commit("edit")
@@ -60,6 +61,7 @@ func TestInspectBranchEditedTrackedScriptIsNotAFlag(t *testing.T) {
 }
 
 func TestInspectBranchNewScriptIsAFlag(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.write("scripts/new.sh", shScript, 0o755)
 	x.commit("add")
@@ -70,6 +72,7 @@ func TestInspectBranchNewScriptIsAFlag(t *testing.T) {
 }
 
 func TestInspectBranchGainedExecBitIsAFlag(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.write("notes.txt", shScript, 0o755)
 	x.commit("gain")
@@ -80,6 +83,7 @@ func TestInspectBranchGainedExecBitIsAFlag(t *testing.T) {
 }
 
 func TestInspectBranchBaseNotAScriptIsAFlag(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.write("bin/tool", shScript, 0o755)
 	x.commit("replace")
@@ -90,6 +94,7 @@ func TestInspectBranchBaseNotAScriptIsAFlag(t *testing.T) {
 }
 
 func TestInspectBranchTrackedScriptBecameBinary(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.write("scripts/x.sh", string(elfBytes(200, 2)), 0o755)
 	x.commit("binary")
@@ -100,6 +105,7 @@ func TestInspectBranchTrackedScriptBecameBinary(t *testing.T) {
 }
 
 func TestInspectBranchTrackedScriptBecameOutLink(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	if err := os.Remove(filepath.Join(x.of, "scripts/x.sh")); err != nil {
 		t.Fatal(err)
@@ -125,6 +131,7 @@ func (x *branchFx) mainAdds(name, content string, mode os.FileMode) {
 }
 
 func TestInspectBranchMainAddedAfterFork(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.mainAdds("scripts/late.sh", shScript, 0o755)
 	x.write("scripts/late.sh", shScript+"# the box's own\n", 0o755)
@@ -146,6 +153,7 @@ func (l lsTreeFailsGit) Stream(ctx context.Context, dir string, env []string, st
 }
 
 func TestInspectBranchBaseLookupFailsFlagsAll(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
 	x.commit("edit")
@@ -183,6 +191,7 @@ func (c cancelOnLsTreeGit) Stream(ctx context.Context, dir string, env []string,
 }
 
 func TestInspectBranchContextDoneInTheBaseLookupFlagsAll(t *testing.T) {
+	t.Parallel()
 	for _, after := range []bool{false, true} {
 		t.Run(fmt.Sprintf("after=%v", after), func(t *testing.T) {
 			x := newScriptFx(t)
@@ -203,6 +212,7 @@ func TestInspectBranchContextDoneInTheBaseLookupFlagsAll(t *testing.T) {
 }
 
 func TestInspectBranchCutScanFlagsHeldScripts(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.write("a.txt", "a", 0o644)
 	x.write("b.txt", "b", 0o644)
@@ -221,6 +231,7 @@ func TestInspectBranchCutScanFlagsHeldScripts(t *testing.T) {
 }
 
 func TestInspectBranchBaseScriptOverTheReadCapIsAFlag(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	fixtureGit(t, x.of, "checkout", "-q", "main")
 	small := shScript
@@ -245,6 +256,7 @@ func TestInspectBranchBaseScriptOverTheReadCapIsAFlag(t *testing.T) {
 }
 
 func TestListEditedScriptsChecksItsCommitIds(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
 	x.commit("edit")
@@ -302,6 +314,7 @@ func longPathCommits(t *testing.T, x *branchFx) (base, tip, p string) {
 }
 
 func TestInspectBranchCutPathIsAFlag(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	base, tip, _ := longPathCommits(t, x)
 	rep := InspectBranch(context.Background(), x.g, x.of, base, tip, handback.DefaultLimits())
@@ -317,6 +330,7 @@ func TestInspectBranchCutPathIsAFlag(t *testing.T) {
 }
 
 func TestListEditedScriptsMatchesScan(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	// More tracked files on main: a script to restore, a script that turns binary, one that turns into a link.
 	fixtureGit(t, x.of, "checkout", "-q", "main")
@@ -384,6 +398,7 @@ func TestListEditedScriptsMatchesScan(t *testing.T) {
 }
 
 func TestListEditedScriptsCap(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	fixtureGit(t, x.of, "checkout", "-q", "main")
 	const n = 205
@@ -407,6 +422,7 @@ func TestListEditedScriptsCap(t *testing.T) {
 }
 
 func TestListEditedScriptsRawPath(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	fixtureGit(t, x.of, "checkout", "-q", "main")
 	name := "a‮b.sh"
@@ -429,6 +445,7 @@ func (failAllGit) Stream(context.Context, string, []string, io.Reader, io.Writer
 }
 
 func TestListEditedScriptsError(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
 	x.commit("edit")
@@ -468,6 +485,7 @@ func (c catFileSpyGit) Stream(ctx context.Context, dir string, env []string, std
 }
 
 func TestListEditedScriptsReadsOnlyWhatTheBaseHas(t *testing.T) {
+	t.Parallel()
 	x := newScriptFx(t)
 	fixtureGit(t, x.of, "checkout", "-q", "main")
 	bigBase := shScript + strings.Repeat("# padding padding padding\n", 12000) // over listBatchMax
@@ -516,6 +534,7 @@ func TestLogEditedIsCountsOnly(t *testing.T) {
 }
 
 func TestScanReadsABigBaseScriptHeadOnly(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	fixtureGit(t, x.of, "checkout", "-q", "main")
 	big := shScript + strings.Repeat("# padding padding padding\n", 12000) // over listBatchMax

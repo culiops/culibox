@@ -100,6 +100,7 @@ func flagFor(rep handback.Report, path string) (handback.Flag, bool) {
 func hasClass(f handback.Flag, c handback.Class) bool { return slices.Contains(f.Classes, c) }
 
 func TestInspectBranchFlagsEveryCommit(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	elf := elfBytes(300, 1)
 	x.write("report.pdf", string(elf), 0o644)
@@ -148,6 +149,7 @@ func TestInspectBranchFlagsEveryCommit(t *testing.T) {
 }
 
 func TestInspectBranchSameBlobAtTwoPaths(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	// One blob under a harmless name and under a document name: the mismatch
 	// must not hide behind whichever path came first.
@@ -166,6 +168,7 @@ func TestInspectBranchSameBlobAtTwoPaths(t *testing.T) {
 }
 
 func TestInspectBranchIgnoresHostChanges(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	x.write("mine.pdf", string(elfBytes(100, 2)), 0o644)
 	x.commit("box work")
@@ -184,6 +187,7 @@ func TestInspectBranchIgnoresHostChanges(t *testing.T) {
 }
 
 func TestInspectBranchBigBlob(t *testing.T) {
+	t.Parallel()
 	// Review Focus 5 with lowered caps (ruling R1): the code path is the same
 	// as for a 100 MiB blob over the 64 MiB default.
 	x := newBranchFx(t)
@@ -205,6 +209,7 @@ func TestInspectBranchBigBlob(t *testing.T) {
 }
 
 func TestInspectBranchHashBudget(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	x.write("a.bin", string(elfBytes(600<<10, 4)), 0o644)
 	x.write("b.bin", string(elfBytes(600<<10, 5)), 0o644)
@@ -233,6 +238,7 @@ func TestInspectBranchHashBudget(t *testing.T) {
 }
 
 func TestInspectBranchCaps(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	x.write("one.txt", "1", 0o644)
 	x.write("two.txt", "2", 0o644)
@@ -247,6 +253,7 @@ func TestInspectBranchCaps(t *testing.T) {
 }
 
 func TestInspectBranchFlagCapKeepsTheStrongest(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	zip := "PK\x03\x04" + strings.Repeat("\x00", 60)
 	for i := 0; i < 6; i++ {
@@ -266,6 +273,7 @@ func TestInspectBranchFlagCapKeepsTheStrongest(t *testing.T) {
 }
 
 func TestInspectBranchSanitizesPaths(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	// The path only has to exist in git, not on disk: macOS refuses a path over 1024 bytes
 	// (PATH_MAX), so the blob goes into the index under its long name without a file.
@@ -283,6 +291,7 @@ func TestInspectBranchSanitizesPaths(t *testing.T) {
 }
 
 func TestInspectBranchNoStreamGit(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	rep := InspectBranch(context.Background(), noStreamGit{x.g}, x.of, x.base, "refs/heads/box", handback.DefaultLimits())
 	if rep.Truncated != "inspection unavailable" || rep.Flags == nil || len(rep.Flags) != 0 {
@@ -298,6 +307,7 @@ func (n noStreamGit) Run(ctx context.Context, dir string, env []string, args ...
 }
 
 func TestInspectBranchBadRefIsTruncatedNotAnError(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	rep := InspectBranch(context.Background(), x.g, x.of, x.base, "refs/heads/nope", handback.DefaultLimits())
 	if !strings.HasPrefix(rep.Truncated, "could not inspect: ") || rep.Flags == nil {
@@ -306,6 +316,7 @@ func TestInspectBranchBadRefIsTruncatedNotAnError(t *testing.T) {
 }
 
 func TestInspectBranchCancelled(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	x.write("a.pdf", string(elfBytes(100, 1)), 0o644)
 	x.commit("c")
@@ -318,6 +329,7 @@ func TestInspectBranchCancelled(t *testing.T) {
 }
 
 func TestBatchParserSplitsAnyWay(t *testing.T) {
+	t.Parallel()
 	stream := []byte("aaaa blob 5\nhello\nbbbb missing\ncccc blob 0\n\ndddd blob 3\nxyz\n")
 	for _, step := range []int{1, 2, 3, 7, len(stream)} {
 		var got []string
@@ -344,6 +356,7 @@ func TestBatchParserSplitsAnyWay(t *testing.T) {
 }
 
 func TestFetchCarriesHandback(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.dockerCommitELF("tool.pdf")
 	res, err := x.fetch()
@@ -377,6 +390,7 @@ func (x *branchFx) indexEntry(mode, p string, content []byte) {
 }
 
 func TestInspectBranchHostileFilenameDoesNotDesyncTheLog(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	// A file named like a raw-log meta line, deleted in the next commit, which
 	// also adds the real disguised file: the deletion's path token must not be
@@ -396,6 +410,7 @@ func TestInspectBranchHostileFilenameDoesNotDesyncTheLog(t *testing.T) {
 }
 
 func TestInspectBranchOverlongPathIsSkippedNotFatal(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	long := strings.Repeat("d", 1<<20+10)
 	x.indexEntry("100644", long, []byte("decoy"))
@@ -411,6 +426,7 @@ func TestInspectBranchOverlongPathIsSkippedNotFatal(t *testing.T) {
 }
 
 func TestInspectBranchLongPathKeepsItsExtension(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	long := strings.Repeat("d", 100_000) + "/invoice.pdf" // under the 1 MiB token cap, over what is stored
 	x.indexEntry("100644", long, elfBytes(100, 1))
@@ -437,6 +453,7 @@ func TestInspectBranchPathStorageCap(t *testing.T) {
 }
 
 func TestInspectBranchOversizedSymlinkTarget(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	// 5,000 harmless-looking bytes, then a climb: a read cut at 4 KiB would
 	// judge it inside the repository.
@@ -465,6 +482,7 @@ func (f failAfterRefGit) Run(ctx context.Context, dir string, env []string, args
 }
 
 func TestFetchFailingAfterTheRefMovedStillCarriesHandback(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.dockerCommitELF("tool.pdf")
 	res, err := Fetch(context.Background(), failAfterRefGit{x.rec}, x.dock, x.req)
@@ -505,6 +523,7 @@ func (t truncGit) Stream(ctx context.Context, dir string, env []string, stdin io
 }
 
 func TestInspectBranchTruncatedBatchIsCounted(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	x.write("a.pdf", string(elfBytes(300, 1)), 0o644)
 	x.write("b.pdf", string(elfBytes(300, 2)), 0o644)
@@ -517,6 +536,7 @@ func TestInspectBranchTruncatedBatchIsCounted(t *testing.T) {
 }
 
 func TestNulSplitter(t *testing.T) {
+	t.Parallel()
 	run := func(max int, step int, in string) (toks []string, err error) {
 		n := &nulSplitter{max: max, fn: func(tok []byte, over bool) error {
 			if over {
@@ -562,6 +582,7 @@ func TestNulSplitter(t *testing.T) {
 }
 
 func TestBatchParserHostileStreams(t *testing.T) {
+	t.Parallel()
 	newP := func(got *[]string) *batchParser {
 		return &batchParser{
 			start:   func(id string, size int64) { *got = append(*got, "start "+id) },
@@ -603,6 +624,7 @@ func TestBatchParserHostileStreams(t *testing.T) {
 // A blob's head is classified as soon as it is complete and dropped: nothing
 // per blob may hold content, or memory grows with the candidate count.
 func TestBlobInfoKeepsNoContent(t *testing.T) {
+	t.Parallel()
 	rt := reflect.TypeOf(blobInfo{})
 	for i := 0; i < rt.NumField(); i++ {
 		if f := rt.Field(i); f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Uint8 {
@@ -623,6 +645,7 @@ func (panicStream) Stream(context.Context, string, []string, io.Reader, io.Write
 // the return goroutine, so it would take the daemon down): the result carries
 // a report that says the scan stopped, and the branch still came home.
 func TestFetchSurvivesAPanickingHandbackScan(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.dockerCommitELF("tool.pdf")
 	res, err := Fetch(context.Background(), panicStream{x.rec}, x.dock, x.req)
@@ -648,6 +671,7 @@ type panicOnWrite struct{}
 func (panicOnWrite) Write([]byte) (int, error) { panic("hostile bytes") }
 
 func TestInspectBranchSurvivesAParserPanicOnTheStreamGoroutine(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	x.write("tool.pdf", string(elfBytes(100, 1)), 0o644)
 	x.commit("elf")
@@ -674,6 +698,7 @@ func (p prefixLogGit) Stream(ctx context.Context, dir string, env []string, stdi
 // prints before a raw line (a shown signature) can cost at most the entry it
 // glued onto: the entries after it are still found, not shifted by one.
 func TestInspectBranchLogTextPrefixDoesNotDesyncTheLog(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	for _, n := range []string{"a.pdf", "b.pdf", "c.pdf"} {
 		x.write(n, string(elfBytes(100, 1)), 0o644)
@@ -689,6 +714,7 @@ func TestInspectBranchLogTextPrefixDoesNotDesyncTheLog(t *testing.T) {
 
 // The log is asked without signature display, so that text never appears.
 func TestInspectBranchAsksForNoSignature(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	var logArgs []string
 	g := seenArgsGit{ExecGit: x.g, seen: func(a []string) {
@@ -715,6 +741,7 @@ func (a seenArgsGit) Stream(ctx context.Context, dir string, env []string, stdin
 // Host review 2026-11-23 (#346): "a/s -> .." is the root, so "a/t -> s/.."
 // leads to the root's parent though its text stays inside the repository.
 func TestInspectBranchSymlinkClimbingThroughALink(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	x.indexEntry("120000", "a/s", []byte(".."))
 	x.indexEntry("120000", "a/t", []byte("s/../x"))
@@ -732,6 +759,7 @@ func TestInspectBranchSymlinkClimbingThroughALink(t *testing.T) {
 // Host review 2026-11-23 (#346): a root commit's files are listed whatever the
 // user's log.showRoot says.
 func TestInspectBranchRootCommitIgnoresShowRoot(t *testing.T) {
+	t.Parallel()
 	x := newBranchFx(t)
 	fixtureGit(t, x.of, "config", "log.showRoot", "false")
 	fixtureGit(t, x.of, "checkout", "-q", "--orphan", "fresh")

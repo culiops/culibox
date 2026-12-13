@@ -19,6 +19,7 @@ import (
 )
 
 func TestRefreshArgs(t *testing.T) {
+	t.Parallel()
 	r := RefreshRequest{
 		Clone:    config.Clone{Of: "/src/of", Dir: "/work/clone"},
 		Image:    "culiops/agent-box:2026-10-18.2",
@@ -48,6 +49,7 @@ func TestRefreshArgs(t *testing.T) {
 }
 
 func TestParseReportDropsJunk(t *testing.T) {
+	t.Parallel()
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	in := strings.Join([]string{
 		"nonsense=1",
@@ -216,6 +218,7 @@ func (x *refreshFx) record() BaseRecord {
 }
 
 func TestRefreshBehindOnMainFastForwards(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	old := ofRev(t, x.of, "main")
 	commitIn(t, x.of, "c")
@@ -247,6 +250,7 @@ func TestRefreshBehindOnMainFastForwards(t *testing.T) {
 }
 
 func TestRefreshFeatureBranchMovesMainRef(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	x.inClone("checkout", "-q", "-b", "feat")
 	commitIn(t, x.of, "c")
@@ -271,6 +275,7 @@ func TestRefreshFeatureBranchMovesMainRef(t *testing.T) {
 }
 
 func TestRefreshDivergedMainRefused(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	commitIn(t, x.req.Clone.Dir, "local")
 	local := x.cloneRev("main")
@@ -292,6 +297,7 @@ func TestRefreshDivergedMainRefused(t *testing.T) {
 }
 
 func TestRefreshDirtyTreeKept(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	dirty := filepath.Join(x.req.Clone.Dir, "a")
 	if err := os.WriteFile(dirty, []byte("work in progress"), 0o644); err != nil {
@@ -317,6 +323,7 @@ func rewriteHost(t *testing.T, of string) {
 }
 
 func TestRefreshRewrittenReportsStale(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	old := ofRev(t, x.of, "main")
 	x.inClone("checkout", "-q", "-b", "feat")
@@ -337,6 +344,7 @@ func TestRefreshRewrittenReportsStale(t *testing.T) {
 }
 
 func TestRefreshUnverifiedWithoutRecord(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	x.req.DataDir = t.TempDir() // no record here
 	res := x.refresh()
@@ -357,6 +365,7 @@ func TestRefreshUnverifiedWithoutRecord(t *testing.T) {
 }
 
 func TestRefreshSkipRunsNoContainer(t *testing.T) {
+	t.Parallel()
 	for _, skip := range []string{SkipInUse, SkipCreated, SkipOtherInstance} {
 		t.Run(skip, func(t *testing.T) {
 			x := newRefreshFx(t)
@@ -381,6 +390,7 @@ func TestRefreshSkipRunsNoContainer(t *testing.T) {
 }
 
 func TestRefreshSkipStillReportsRewrite(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	rewriteHost(t, x.of)
 	x.req.Skip = SkipInUse
@@ -390,6 +400,7 @@ func TestRefreshSkipStillReportsRewrite(t *testing.T) {
 }
 
 func TestRefreshNoBase(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	fixtureGit(t, x.of, "branch", "-M", "trunk")
 	res := x.refresh()
@@ -399,6 +410,7 @@ func TestRefreshNoBase(t *testing.T) {
 }
 
 func TestRefreshFailureIsReported(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	x.dock.err = errors.New("docker run: exit status 128: \x1b[31mfatal: boom")
 	res := x.refresh()
@@ -447,6 +459,7 @@ func TestRefreshCancelledIsNotTimedOut(t *testing.T) {
 }
 
 func TestRefreshFetchFailureExitsNonZero(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	// A clone git cannot open: the in-box fetch fails, and so must the script.
 	if err := os.WriteFile(filepath.Join(x.req.Clone.Dir, ".git", "HEAD"), []byte("junk\n"), 0o644); err != nil {
@@ -462,6 +475,7 @@ func TestRefreshFetchFailureExitsNonZero(t *testing.T) {
 }
 
 func TestRefreshNeverRunsHostGitInTheClone(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	x.inClone("checkout", "-q", "-b", "feat")
 	rewriteHost(t, x.of)
@@ -492,6 +506,7 @@ func TestRefreshNeverRunsHostGitInTheClone(t *testing.T) {
 // Branch names are box-written: the script must quote them, and the host must
 // drop the ones ValidBranch refuses.
 func TestRefreshHostileBranchNames(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	hostile := []string{"$(touch${IFS}pwned)", "`touch${IFS}pwned2`", "a;touch${IFS}pwned3", "-dash"}
 	for _, n := range hostile {
@@ -522,6 +537,7 @@ func TestRefreshHostileBranchNames(t *testing.T) {
 // A box-written remote or hook must not change what the refresh fetches or run
 // anything: the host repo is named by path and hooks are off.
 func TestRefreshIgnoresBoxRemoteAndHooks(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	marker := filepath.Join(t.TempDir(), "ran")
 	x.inClone("config", "remote.origin.url", filepath.Join(t.TempDir(), "elsewhere"))
@@ -549,6 +565,7 @@ func TestRefreshIgnoresBoxRemoteAndHooks(t *testing.T) {
 // The record must hold every base the clone can get, so a base that cannot be
 // recorded is not handed to the clone.
 func TestRefreshUnrecordableBaseRunsNoContainer(t *testing.T) {
+	t.Parallel()
 	x := newRefreshFx(t)
 	p, err := baseRecordPath(x.req.DataDir, x.req.Clone.Dir)
 	if err != nil {

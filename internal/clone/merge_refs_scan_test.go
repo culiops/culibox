@@ -642,6 +642,7 @@ func TestConfigRefsBounded(t *testing.T) {
 // The func returns the concrete list the symlink check resolves, and what it
 // matches is at, under or a parent of each entry, case-folded.
 func TestConfigRefDeniesList(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("host", map[string]string{".mcp.json": mcpNode})
 	m := &merger{of: x.of}
@@ -670,6 +671,7 @@ func TestConfigRefDeniesList(t *testing.T) {
 
 // An empty or unreadable repo scans without a word.
 func TestConfigRefsNoRepo(t *testing.T) {
+	t.Parallel()
 	rd, err := (&merger{of: filepath.Join(t.TempDir(), "missing")}).configRefDenies("", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -802,6 +804,7 @@ func TestMergeHomePlainWordShapes(t *testing.T) {
 // The matcher answers for a path that is not there yet with the rules plainWord
 // lists the host's entries by.
 func TestPlainMatcher(t *testing.T) {
+	t.Parallel()
 	var pm plainMatcher
 	pm.add(".", "eslint", true)
 	pm.add(".", "server", false)
@@ -1244,6 +1247,7 @@ func TestConfigRefsEnvKeys(t *testing.T) {
 // A spelling that came from an env value is never shown in the refused list,
 // even when the link check cannot follow it.
 func TestMergeHomeEnvRefNotEchoed(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, mcp string, loop string) *MergeResult {
 		t.Helper()
 		x := newMergeFx(t, "main")
@@ -1274,6 +1278,7 @@ func TestMergeHomeEnvRefNotEchoed(t *testing.T) {
 // A path an env value named never shows in the Detail text either, even when
 // the link check fails on it with an error that names the path (#370 M3).
 func TestMergeHomeEnvRefNotInDetail(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("s", 300) // an Lstat error: the name is too long
 	x := newMergeFx(t, "main")
 	x.commit("host", map[string]string{".mcp.json": `{"mcpServers":{"s":{"command":"srv","env":{"X":"./envdir/` + long + `"}}}}`,
