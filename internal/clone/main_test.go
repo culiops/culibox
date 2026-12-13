@@ -26,6 +26,13 @@ import (
 // do it are the ones using writeScript, TestExecDockerPrependsArgs,
 // TestExecDockerRunStreamExposesExitCode, TestExecDockerRemove and
 // TestOnBaseNeverRunsGpgProgram.
+//
+// Nor is a test that swaps a process-wide setting (log.SetOutput and the like), or
+// that depends on a short timeout (a context under about a second): load on the
+// other parallel tests, or a log line from one of them, would change its result.
+// TestFetchRefusesALinkedBoxRefsFolder is serial too: it is timing-flaky, and failed
+// once under load when it ran in parallel. So is TestReturnAndRefreshDeadlines, which
+// compares deadlines within a 5 s window.
 func TestMain(m *testing.M) {
 	if real, err := filepath.EvalSymlinks(os.TempDir()); err == nil && real != os.TempDir() {
 		os.Setenv("TMPDIR", real)

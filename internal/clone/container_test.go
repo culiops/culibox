@@ -32,7 +32,6 @@ func TestContainerName(t *testing.T) {
 }
 
 func TestRunContainerRemovesOnFailure(t *testing.T) {
-	t.Parallel()
 	d := &fakeDocker{t: t, hang: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -68,7 +67,6 @@ func (r *removeCtxDocker) Remove(ctx context.Context, name string) error {
 }
 
 func TestRunContainerRemovesWithAFreshContext(t *testing.T) {
-	t.Parallel()
 	d := &removeCtxDocker{}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -89,7 +87,6 @@ func TestRunContainerRemovesWithAFreshContext(t *testing.T) {
 // The refresh container mounts the clone read-write: a removal that failed
 // must leave a trace, not vanish.
 func TestRunContainerLogsAFailedRemove(t *testing.T) {
-	t.Parallel()
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -149,7 +146,6 @@ func TestExecDockerRemove(t *testing.T) {
 }
 
 func TestFetchRemovesBundleContainerOnTimeout(t *testing.T) {
-	t.Parallel()
 	x := newFetchFx(t)
 	x.dock.hang = true
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)

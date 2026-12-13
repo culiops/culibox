@@ -2426,7 +2426,6 @@ func TestFetchAllowOldHistoryCallsBeforeOverride(t *testing.T) {
 // update the daemon makes refuses it before any record or move; the CLI's forced
 // update is unchanged.
 func TestFetchRefusesALinkedBoxRefsFolder(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		set  func(x *fetchFx, o *overrideRec)

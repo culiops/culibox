@@ -427,7 +427,6 @@ func TestRefreshFailureIsReported(t *testing.T) {
 }
 
 func TestRefreshTimeoutIsReported(t *testing.T) {
-	t.Parallel()
 	x := newRefreshFx(t)
 	x.dock.hang = true
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)

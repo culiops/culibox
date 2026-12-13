@@ -525,7 +525,6 @@ func newFramePass(t *testing.T) (x *refreshFx, rr ReturnRequest, d *frameDocker)
 }
 
 func TestReturnAndRefreshReadsTheFrame(t *testing.T) {
-	t.Parallel()
 	x, rr, d := newFramePass(t)
 	tip := ofRev(t, x.of, "main")
 	home := tip + " refs/heads/main\n"
@@ -700,7 +699,7 @@ func (d *deadlineDocker) RunStream(ctx context.Context, args []string, stdout io
 // The pass runs under the spawn's context, as the refresh container did, and
 // the return's budget starts once it has exited: the fetches get all of it.
 func TestReturnAndRefreshDeadlines(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the fetch's deadline must fall within 5 s of the pass's exit (see TestMain).
 	const budget = 30 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

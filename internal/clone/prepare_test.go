@@ -529,7 +529,6 @@ func TestPrepareNoRecordWithoutDataDir(t *testing.T) {
 }
 
 func TestPrepareSkipsUnsharedMemoryMount(t *testing.T) {
-	t.Parallel()
 	f := newShareFixture(t)
 	e := f.env(t)
 	var asked []string

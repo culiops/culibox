@@ -518,7 +518,6 @@ func TestListEditedScriptsReadsOnlyWhatTheBaseHas(t *testing.T) {
 }
 
 func TestLogEditedIsCountsOnly(t *testing.T) {
-	t.Parallel()
 	var buf strings.Builder
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
