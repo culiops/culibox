@@ -95,6 +95,15 @@ func runGolden() map[string]goldenCase {
 	return out
 }
 
+func readGolden() (map[string]goldenCase, error) {
+	b, err := os.ReadFile(goldenFile)
+	if err != nil {
+		return nil, err
+	}
+	var want map[string]goldenCase
+	return want, json.Unmarshal(b, &want)
+}
+
 func TestGolden448(t *testing.T) {
 	got := runGolden()
 	if *update {
@@ -107,12 +116,8 @@ func TestGolden448(t *testing.T) {
 		}
 		return
 	}
-	b, err := os.ReadFile(goldenFile)
+	want, err := readGolden()
 	if err != nil {
-		t.Fatal(err)
-	}
-	var want map[string]goldenCase
-	if err := json.Unmarshal(b, &want); err != nil {
 		t.Fatal(err)
 	}
 	if len(want) != len(got) {

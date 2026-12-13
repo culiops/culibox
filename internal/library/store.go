@@ -33,11 +33,13 @@ const (
 
 // FormatVersion is the highest library.json version this build reads. A higher
 // one loads nothing and refuses writes (datacompat). Version 2 adds the bearer
-// sign-in of a remote MCP entry (Needs.Auth). The file is written as version 2
-// only while a row carries an auth, and as version 1 otherwise, so a file with
-// no bearer row stays readable by a build that knows only version 1. That
-// older build reads version 2 as "newer", never as "damaged".
-var FormatVersion = 2
+// sign-in of a remote MCP entry (Needs.Auth). Version 3 adds the token recipe
+// (Needs.Recipe). The file is written as version 3 only while a row carries a
+// recipe, as version 2 only while a row carries an auth, and as version 1
+// otherwise, so a file with neither stays readable by a build that knows only
+// version 1. An older build reads a newer version as "newer", never as
+// "damaged", and never rewrites the file without the recipe.
+var FormatVersion = 3
 
 var (
 	// ErrReserved: an MCP entry may not take a name CuliBox itself uses.
@@ -847,6 +849,9 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if slices.ContainsFunc(rows, rowHasAuth) {
 		version = 2
 	}
+	if slices.ContainsFunc(rows, rowHasRecipe) {
+		version = 3
+	}
 	b, err := json.Marshal(fileFormat{Version: version, Entries: rows})
 	if err != nil {
 		return err
@@ -864,6 +869,19 @@ func rowHasAuth(raw json.RawMessage) bool {
 		} `json:"needs"`
 	}
 	return json.Unmarshal(raw, &r) == nil && r.Needs.Auth != ""
+}
+
+// rowHasRecipe reports whether a row of the file carries a token recipe: an
+// entry this build marshalled, or a kept row it did not load. An older reader
+// would ignore the recipe and drop it on its next write, so the file is then
+// written as 3, which that reader refuses as newer.
+func rowHasRecipe(raw json.RawMessage) bool {
+	var r struct {
+		Needs struct {
+			Recipe json.RawMessage `json:"recipe"`
+		} `json:"needs"`
+	}
+	return json.Unmarshal(raw, &r) == nil && len(r.Needs.Recipe) > 0 && string(r.Needs.Recipe) != "null"
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the
@@ -909,6 +927,10 @@ func (e Entry) clone() Entry {
 		e.Previous = &p
 	}
 	e.Needs.Hosts = slices.Clone(e.Needs.Hosts)
+	if e.Needs.Recipe != nil {
+		r := e.Needs.Recipe.Clone()
+		e.Needs.Recipe = &r
+	}
 	if e.Needs.Vars != nil {
 		vars := make([]VarMap, len(e.Needs.Vars))
 		for i, v := range e.Needs.Vars {

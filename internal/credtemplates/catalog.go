@@ -20,7 +20,7 @@ import (
 	"unicode"
 
 	"github.com/culiops/culibox/internal/config"
-	"github.com/culiops/culibox/internal/hostmatch"
+	"github.com/culiops/culibox/internal/library"
 )
 
 // Option is one choice of a select field.
@@ -49,8 +49,6 @@ type Template struct {
 }
 
 var (
-	sentryRegions = []Option{{"us", "US (us.sentry.io)"}, {"eu", "EU (de.sentry.io)"}, {"self", "Self-hosted"}}
-
 	// Datadog site parameters. api.<site> is the API host for each.
 	datadogSites = []Option{
 		{"datadoghq.com", "US1 (datadoghq.com)"},
@@ -65,28 +63,13 @@ var (
 	pagerdutyRegions = []Option{{"us", "US"}, {"eu", "EU"}}
 )
 
-// The words of the Atlassian template the founder may change (design section 23
-// Q9, ruling R9). The example sits in the label, as in the other templates:
-// Field has no placeholder member.
-const (
-	atlassianSiteLabel  = "Site address (https://your-site.atlassian.net)"
-	atlassianEmailLabel = "Email"
-	atlassianValueLabel = "API token"
-)
-
-// catalog is in tile order.
+// catalog is in tile order. The sentry, grafana and atlassian tiles are derived
+// from the token recipes of the shipped Library entries of the same names
+// (library.ShippedRecipes, #448): their fields, labels and the variables and
+// hosts they set are data there, built by BuildRecipe. The docs checked for
+// them are named beside those recipes in internal/library/shipped.go.
 //
-// Docs checked per template:
-//
-// sentry
-//   - env SENTRY_AUTH_TOKEN, SENTRY_URL (self-hosted):
-//     https://docs.sentry.io/cli/configuration/
-//   - region hosts (us.sentry.io, de.sentry.io; sentry.io is the default host):
-//     https://docs.sentry.io/api/
-//
-// grafana
-//   - GRAFANA_URL, GRAFANA_SERVICE_ACCOUNT_TOKEN:
-//     https://github.com/grafana/mcp-grafana (Grafana's own MCP server README)
+// Docs checked per template of the rest:
 //
 // datadog
 //   - DD_API_KEY, DD_APP_KEY, DD_SITE (the site parameter, e.g. datadoghq.eu):
@@ -101,31 +84,20 @@ const (
 //     https://support.pagerduty.com/docs/service-regions
 //
 // atlassian (Atlassian Cloud, one API token for Jira and Confluence on the same
-// site; Server and Data Center installs use "other")
-//   - JIRA_URL, JIRA_USERNAME, JIRA_API_TOKEN, CONFLUENCE_URL (the site plus
-//     /wiki), CONFLUENCE_USERNAME, CONFLUENCE_API_TOKEN: read by mcp-atlassian
-//     0.23.1, measured in Library 1a Task 0 (design section 12 item 5b)
+// site; Server and Data Center installs use "other"): recipe in
+// internal/library/shipped.go
 //
 // github-pat
 //   - GH_TOKEN (applies to github.com): https://cli.github.com/manual/gh_help_environment
 //     api.github.com is the REST host, github.com the git host.
 var catalog = []Template{
-	{ID: "sentry", Provider: "sentry", Label: "Sentry", Group: "tokens", Values: []string{"Auth token"},
-		Fields: []Field{
-			{Key: "region", Label: "Region", Kind: "select", Options: sentryRegions},
-			{Key: "url", Label: "Self-hosted URL (https://sentry.example.com)", Kind: "url"},
-		}},
-	{ID: "grafana", Provider: "grafana", Label: "Grafana", Group: "tokens", Values: []string{"Service account token"},
-		Fields: []Field{{Key: "url", Label: "Stack URL (https://<stack>.grafana.net)", Kind: "url"}}},
+	recipeTile("sentry"),
+	recipeTile("grafana"),
 	{ID: "datadog", Provider: "datadog", Label: "Datadog", Group: "tokens", Values: []string{"API key", "Application key"},
 		Fields: []Field{{Key: "site", Label: "Site", Kind: "select", Options: datadogSites}}},
 	{ID: "pagerduty", Provider: "pagerduty", Label: "PagerDuty", Group: "tokens", Values: []string{"User API token"},
 		Fields: []Field{{Key: "region", Label: "Service region", Kind: "select", Options: pagerdutyRegions}}},
-	{ID: "atlassian", Provider: "atlassian", Label: "Atlassian", Group: "tokens", Values: []string{atlassianValueLabel},
-		Fields: []Field{
-			{Key: "url", Label: atlassianSiteLabel, Kind: "url"},
-			{Key: "email", Label: atlassianEmailLabel, Kind: "text"},
-		}},
+	recipeTile("atlassian"),
 	{ID: "github-pat", Provider: "github", Label: "GitHub personal access token", Group: "github", Values: []string{"Personal access token"}},
 	{ID: "other", Provider: "other", Label: "Other", Group: "tokens", Values: []string{"Token"},
 		Fields: []Field{
@@ -133,6 +105,34 @@ var catalog = []Template{
 			{Key: "env", Label: "Variable name(s), comma separated", Kind: "text"},
 			{Key: "hosts", Label: "Host(s), comma separated (host or host:port)", Kind: "text"},
 		}},
+}
+
+// recipes are the token recipes of the shipped Library entries, by entry name.
+// A tile of the same id is built from one.
+var recipes = library.ShippedRecipes()
+
+// recipeTile is the tile of the shipped entry id, derived from its recipe: the
+// provider and its label from the entry, one value label, and the recipe's
+// fields in order. Kind email is shown as text, so the form is as it was and
+// the email check runs in BuildRecipe.
+func recipeTile(id string) Template {
+	sr, ok := recipes[id]
+	if !ok {
+		panic("credtemplates: no shipped token recipe for " + id)
+	}
+	t := Template{ID: id, Provider: sr.Provider, Label: sr.Label, Group: "tokens", Values: []string{sr.Recipe.Value.Label}}
+	for _, f := range sr.Recipe.Fields {
+		kind := f.Kind
+		if kind == config.RecipeEmail {
+			kind = "text"
+		}
+		tf := Field{Key: f.Key, Label: f.Label, Kind: kind}
+		for _, o := range f.Options {
+			tf.Options = append(tf.Options, Option{Value: o.Value, Label: o.Label})
+		}
+		t.Fields = append(t.Fields, tf)
+	}
+	return t
 }
 
 // All returns the catalog. The caller may modify the result.
@@ -187,16 +187,10 @@ func Build(id, name, label string, prod bool, fields map[string]string) ([]confi
 	var out []config.StaticToken
 	var err error
 	switch id {
-	case "sentry":
-		out, err = buildSentry(base, name, fields)
-	case "grafana":
-		out, err = buildGrafana(base, name, fields)
 	case "datadog":
 		out, err = buildDatadog(base, name, fields)
 	case "pagerduty":
 		out, err = buildPagerDuty(base, name, fields)
-	case "atlassian":
-		out, err = buildAtlassian(base, name, fields)
 	case "github-pat":
 		e := base
 		e.Name, e.Env = name, []string{"GH_TOKEN"}
@@ -205,19 +199,19 @@ func Build(id, name, label string, prod bool, fields map[string]string) ([]confi
 	case "other":
 		out, err = buildOther(base, name, fields)
 	default:
-		err = fmt.Errorf("template %q has no builder", id)
+		sr, ok := recipes[id]
+		if !ok {
+			return nil, fmt.Errorf("template %q has no builder", id)
+		}
+		// The tile's own label and prod flag are the caller's: BuildRecipe
+		// takes them as arguments.
+		return BuildRecipe(sr.Recipe, sr.Provider, sr.Label, id, name, label, prod, fields)
 	}
 	if err != nil {
 		return nil, err
 	}
-	// A host that is an IP address or not a plain DNS name never reaches the
-	// manager: say so next to the form field it came from.
-	for _, e := range out {
-		for _, h := range e.Egress {
-			if n, ok := hostmatch.Normalize(h.Host); !ok || n != h.Host {
-				return nil, fmt.Errorf("host %q must be a DNS name (no IP address, no wildcard)", h.Host)
-			}
-		}
+	if err := checkHosts(out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -235,66 +229,6 @@ func choice(opts []Option, v, what string) error {
 		return fmt.Errorf("%s: choose one of the listed options", what)
 	}
 	return nil
-}
-
-func buildSentry(base config.StaticToken, name string, f map[string]string) ([]config.StaticToken, error) {
-	e := base
-	e.Name, e.Env = name, []string{"SENTRY_AUTH_TOKEN"}
-	region := f["region"]
-	if err := choice(sentryRegions, region, "region"); err != nil {
-		return nil, err
-	}
-	switch region {
-	case "us":
-		e.Egress = []config.TokenEgress{{Host: "sentry.io"}, {Host: "us.sentry.io"}}
-	case "eu":
-		e.Egress = []config.TokenEgress{{Host: "sentry.io"}, {Host: "de.sentry.io"}}
-	case "self":
-		h, port, selfURL, err := httpsBase(f["url"])
-		if err != nil {
-			return nil, fmt.Errorf("self-hosted URL: %w", err)
-		}
-		e.Egress = []config.TokenEgress{{Host: h, Port: port}}
-		e.ConfigEnv = map[string]string{"SENTRY_URL": selfURL}
-	}
-	return one(e, "Sentry"), nil
-}
-
-func buildGrafana(base config.StaticToken, name string, f map[string]string) ([]config.StaticToken, error) {
-	h, port, u, err := httpsBase(f["url"])
-	if err != nil {
-		return nil, fmt.Errorf("stack URL: %w", err)
-	}
-	e := base
-	e.Name, e.Env = name, []string{"GRAFANA_SERVICE_ACCOUNT_TOKEN"}
-	e.ConfigEnv = map[string]string{"GRAFANA_URL": u}
-	e.Egress = []config.TokenEgress{{Host: h, Port: port}}
-	return one(e, "Grafana"), nil
-}
-
-// buildAtlassian makes the one entry that covers Jira and Confluence on an
-// Atlassian Cloud site: the same API token is read from both variables, and the
-// Confluence address is the site plus /wiki.
-func buildAtlassian(base config.StaticToken, name string, f map[string]string) ([]config.StaticToken, error) {
-	h, port, site, err := httpsBase(f["url"])
-	if err != nil {
-		return nil, fmt.Errorf("site address: %w", err)
-	}
-	if port != 0 || site != "https://"+h {
-		return nil, errors.New("site address: use the plain address, such as https://your-site.atlassian.net")
-	}
-	email, err := singleLineEmail(f["email"])
-	if err != nil {
-		return nil, fmt.Errorf("email: %w", err)
-	}
-	e := base
-	e.Name, e.Env = name, []string{"JIRA_API_TOKEN", "CONFLUENCE_API_TOKEN"}
-	e.ConfigEnv = map[string]string{
-		"JIRA_URL": site, "JIRA_USERNAME": email,
-		"CONFLUENCE_URL": site + "/wiki", "CONFLUENCE_USERNAME": email,
-	}
-	e.Egress = []config.TokenEgress{{Host: h}}
-	return one(e, "Atlassian"), nil
 }
 
 // singleLineEmail trims s and accepts one line of at most 254 bytes with

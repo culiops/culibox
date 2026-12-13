@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/culiops/culibox/internal/config"
@@ -121,6 +122,9 @@ type Needs struct {
 	Auth          string   `json:"auth,omitempty"` // "" or AuthBearer
 	Token         string   `json:"token,omitempty"`
 	Vars          []VarMap `json:"vars,omitempty"`
+	// Recipe says how a token for this entry's provider is made (#448). Only an
+	// entry with a Provider has one.
+	Recipe *config.TokenRecipe `json:"recipe,omitempty"`
 }
 
 // VarMap maps an environment variable an MCP server wants to the credential
@@ -224,7 +228,48 @@ func (e Entry) Validate() error {
 			return errors.New("library: a git source needs a full 40- or 64-hex commit")
 		}
 	}
-	return e.validateAuth()
+	if err := e.validateAuth(); err != nil {
+		return err
+	}
+	return e.validateRecipe()
+}
+
+// validateRecipe checks Needs.Recipe: the recipe is valid, the entry is an mcp
+// entry that names the provider (the recipe holds neither: one source each),
+// and every Needs.Vars row is covered by a variable the recipe always makes.
+// This is the test tokenProvides runs on a token, so a token made from the
+// recipe always matches the entry.
+func (e Entry) validateRecipe() error {
+	r := e.Needs.Recipe
+	if r == nil {
+		return nil
+	}
+	if e.Kind != KindMCP {
+		return errors.New("library: a token recipe is only for an mcp entry")
+	}
+	if e.Needs.Provider == "" || e.Needs.ProviderLabel == "" {
+		return errors.New("library: an entry with a token recipe names its provider and its label")
+	}
+	if err := r.Validate(); err != nil {
+		return fmt.Errorf("library: %w", err)
+	}
+	made := slices.Clone(r.Value.Env)
+	for _, f := range r.Fields {
+		if r.AlwaysShown(f.Key) {
+			for _, c := range f.Config {
+				made = append(made, c.Env)
+			}
+		}
+	}
+	for _, m := range e.Needs.Vars {
+		if m.Want == "" {
+			continue // names nothing the token could hold, as in tokenProvides
+		}
+		if !slices.Contains(made, m.Want) && !slices.ContainsFunc(m.From, func(f string) bool { return slices.Contains(made, f) }) {
+			return fmt.Errorf("library: the token recipe makes none of the variables for %s", m.Want)
+		}
+	}
+	return nil
 }
 
 // validateAuth checks Needs.Auth and Needs.Token: a bearer entry is a remote
