@@ -395,6 +395,10 @@ function accRefusedBlock(r, s) {
   return block;
 }
 
+// The two words a left-out row's open-the-project action says when it cannot (accAllowOpen, accOpenLibrary): one place each.
+const ACC_OPEN_REFUSED = "Settings holds unsaved changes. Save or discard them, then open it again.";
+const ACC_OPEN_UNAVAILABLE = (project) => "Could not open the project " + project + " here.";
+
 // accAllowOpen: "Open <project> with <host> filled in": hand the host to the project's editor as a new unsaved row and say why
 // when that cannot be done. The confirm is already closed; this saves nothing.
 async function accAllowOpen(project, host) {
@@ -406,8 +410,8 @@ async function accAllowOpen(project, host) {
     // "added" needs no word: the new row is on screen. The others would otherwise be silent.
     const said = await ask(project, host);
     if (said === "present") showToast(host + " is already in " + project + "'s websites. Save it there if it is not saved yet.");
-    else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
-    else if (said === "unavailable") showToast("Could not open the project " + project + " here.");
+    else if (said === "refused") showToast(ACC_OPEN_REFUSED);
+    else if (said === "unavailable") showToast(ACC_OPEN_UNAVAILABLE(project));
   } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
 }
 
@@ -419,8 +423,8 @@ async function accOpenLibrary(project) {
   if (!open) { showToast("The project page is not available here.", { error: true }); return; }
   try {
     const said = await open(project);
-    if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
-    else if (said === "unavailable") showToast("Could not open the project " + project + " here.");
+    if (said === "refused") showToast(ACC_OPEN_REFUSED);
+    else if (said === "unavailable") showToast(ACC_OPEN_UNAVAILABLE(project));
   } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
 }
 

@@ -77,7 +77,7 @@ function rows(p) {
       const line = t.querySelector(".lib-need");
       out.push((cb.checked ? "[x] " : "[ ] ") + t.children[0].textContent + (chip ? " {" + chip.textContent + "}" : "") + (line ? " -- " + line.textContent : ""));
     } else if (n.className.split(" ").includes("pf-lib-toks")) {
-      for (const l of n.children) {
+      for (const l of n.children.filter((c) => c.tag === "label")) {
         const cb = l.querySelector("input");
         const t = l.querySelector(".pf-st-text");
         const chip = t.querySelector(".chip");
@@ -369,7 +369,7 @@ test("two bound tokens: tick rows under the entry", async () => {
   assert.strictEqual(group.getAttribute("role"), "group");
   assert.strictEqual(group.getAttribute("aria-label"), "Tokens for grafana");
   // Each tick is a 44 px row (.pf-check), the PROD mark is a chip, and there is no select.
-  assert.ok(group.children.every((l) => l.className.split(" ").includes("pf-check")));
+  assert.ok(group.children.filter((c) => c.tag === "label").every((l) => l.className.split(" ").includes("pf-check")));
   assert.strictEqual(p.$("pf-lib-list").querySelectorAll("select, button, a").length, 0);
   // Only the entries with two or more candidates have ticks; a ticked entry with one has none.
   const q = page(WORK2([{ kind: "mcp", name: "grafana" }], ["grafana-main"]));
@@ -481,4 +481,24 @@ test("phone.css: the token ticks are indented under their entry and keep the 44p
   assert.match(PHONE_CSS, /#pf-lib-block \.lib-why \{[^}]*flex: 1 0 100%;/);
   assert.match(PHONE_CSS, /\.pf-check \{ min-height: var\(--tap\); \}/);
   assert.match(PHONE_CSS, /#pf-lib-block \.pf-lib-tok \.pf-st-text > :first-child \{[^}]*font-family: var\(--font-mono\)/);
+});
+
+test("the token ticks carry a visible Tokens label at the top of the group, and only while the group is shown", async () => {
+  const p = page(WORK2([{ kind: "mcp", name: "grafana" }]));
+  p.open("work");
+  await p.flush();
+  const group = p.$("pf-lib-list").children.find((n) => n.className.split(" ").includes("pf-lib-toks"));
+  assert.strictEqual(group.children[0].tag, "span");
+  assert.strictEqual(group.children[0].textContent, p.run("LIB_TOKEN_LABEL"));
+  assert.strictEqual(group.children[0].textContent, "Tokens");
+  assert.deepStrictEqual(group.children[0].className.split(" ").sort(), ["mut", "pf-st-line", "tiny"], "the phone's small muted label look");
+  assert.strictEqual(group.children.length, 3, "the label, then a tick per token");
+  // One candidate and nothing stale: no group, so no label.
+  const q = page(WORK2([{ kind: "mcp", name: "grafana" }], ["grafana-main"]));
+  q.open("work");
+  await q.flush();
+  assert.strictEqual(q.$("pf-lib-list").querySelectorAll(".pf-lib-toks").every((g) => g.children.length === 0), true);
+  // Unticking the entry empties it again.
+  tickRow(p, "grafana", false);
+  assert.strictEqual(group.children.length, 0);
 });

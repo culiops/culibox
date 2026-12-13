@@ -5513,6 +5513,11 @@ function drawLibTokens(r, g, off) {
     r.tokRows = [];
     r.toks.replaceChildren();
     if (g) {
+      // The label the project page draws (pfv-library.js pflTokenTicks), at the top of the group.
+      const head = document.createElement("span");
+      head.className = "tiny mut pf-st-line";
+      head.textContent = LIB_TOKEN_LABEL;
+      r.toks.append(head);
       const prod = new Set((Array.isArray(stEntries) ? stEntries : []).filter((t) => t && t.prod === true).map((t) => t.name));
       for (const n of g.rows) {
         const lab = document.createElement("label");
