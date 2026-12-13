@@ -999,11 +999,11 @@ func TestBuildNamedNamesOnly(t *testing.T) {
 func TestLauncherLibraryFor(t *testing.T) {
 	l := New([]config.AgentConfig{
 		{Name: "lib", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{
-			{Kind: "mcp", Name: "sentry", Token: "sentry-prod"}, {Kind: "skill", Name: "pre-flight"}}},
+			{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod"}}, {Kind: "skill", Name: "pre-flight"}}},
 		{Name: "plain", Bin: "claude"},
 	}, fakeResolver{}, nil)
 	got := l.LibraryFor("lib")
-	want := []config.LibraryPick{{Kind: "mcp", Name: "sentry", Token: "sentry-prod"}, {Kind: "skill", Name: "pre-flight"}}
+	want := []config.LibraryPick{{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod"}}, {Kind: "skill", Name: "pre-flight"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LibraryFor = %+v, want %+v", got, want)
 	}

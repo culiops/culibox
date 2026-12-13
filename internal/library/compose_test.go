@@ -16,7 +16,11 @@ import (
 )
 
 func mcpPick(name, token string) config.LibraryPick {
-	return config.LibraryPick{Kind: "mcp", Name: name, Token: token}
+	p := config.LibraryPick{Kind: "mcp", Name: name}
+	if token != "" {
+		p.Tokens = []string{token}
+	}
+	return p
 }
 
 func tok(name, provider string, env ...string) config.StaticToken {

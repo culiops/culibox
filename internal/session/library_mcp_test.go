@@ -578,3 +578,24 @@ func TestLibraryKey(t *testing.T) {
 		t.Fatal("a grant less names the same box")
 	}
 }
+
+// A grant's entry and whether the project chose its token each name a box: the
+// same server name and token under another entry, or chosen against defaulted,
+// reach different things.
+func TestLibraryKeyEntryChosen(t *testing.T) {
+	a := kbGrant()
+	base := libraryKey([]config.LibraryGrant{a})
+	withEntry := a
+	withEntry.Entry = "kb-entry"
+	withChosen := a
+	withChosen.Chosen = true
+	if libraryKey([]config.LibraryGrant{withEntry}) == base {
+		t.Fatal("a different Entry names the same box")
+	}
+	if libraryKey([]config.LibraryGrant{withChosen}) == base {
+		t.Fatal("a different Chosen names the same box")
+	}
+	if libraryKey([]config.LibraryGrant{withEntry}) == libraryKey([]config.LibraryGrant{withChosen}) {
+		t.Fatal("Entry and Chosen collide")
+	}
+}

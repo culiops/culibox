@@ -311,3 +311,30 @@ func TestUpdateOverAChangedFileLeavesMemoryAndTheLauncherAlone(t *testing.T) {
 		t.Fatalf("the hand edit was overwritten: %s", b)
 	}
 }
+
+// #448: the pick's saved token field changed from one string to a list, so the
+// fingerprint a page was served with before no longer matches; its save is
+// refused as page_outdated instead of dropping the list.
+func TestProfileSchemaChangedFor448(t *testing.T) {
+	type oldPick struct {
+		Kind  string `json:"kind"`
+		Name  string `json:"name"`
+		Token string `json:"token,omitempty"`
+	}
+	// The same shape as config.AgentConfig, with the old pick on its library.
+	typ := reflect.TypeOf(config.AgentConfig{})
+	fields := make([]reflect.StructField, typ.NumField())
+	for i := range fields {
+		fields[i] = typ.Field(i)
+		if fields[i].Name == "Library" {
+			fields[i].Type = reflect.TypeOf([]oldPick{})
+		}
+	}
+	old := reflect.StructOf(fields)
+	if schemaOf(old) == profileSchema() {
+		t.Fatal("profileSchema() did not change when a pick's token became tokens")
+	}
+	if schemaOf(reflect.TypeOf(config.AgentConfig{})) != profileSchema() {
+		t.Fatal("profileSchema() is not the fingerprint of AgentConfig")
+	}
+}

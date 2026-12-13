@@ -280,7 +280,7 @@ func TestLibraryAPIList(t *testing.T) {
 		config.AgentConfig{Name: "from-config", Bin: "claude", Runtime: config.RuntimeBox,
 			Library: []config.LibraryPick{{Kind: "mcp", Name: "grafana"}}})
 	g.project(t, "zeta", config.LibraryPick{Kind: "mcp", Name: "grafana"}, config.LibraryPick{Kind: "skill", Name: "pre-flight"})
-	g.project(t, "alpha", config.LibraryPick{Kind: "mcp", Name: "grafana", Token: "g1"})
+	g.project(t, "alpha", config.LibraryPick{Kind: "mcp", Name: "grafana", Tokens: []string{"g1"}})
 	g.lib.entries = []library.Entry{
 		{Name: "grafana", Kind: library.KindMCP, Origin: library.OriginShipped, Description: "Grafana",
 			Source: library.Source{Type: "image"}, Version: library.Version{Label: "2.3.0"}, EveryBox: true,
@@ -932,7 +932,7 @@ func TestLibraryOnAndTurnOff(t *testing.T) {
 	cfgPick := config.LibraryPick{Kind: "skill", Name: "pre-flight"}
 	g := newLibRig(t,
 		config.AgentConfig{Name: "cfg", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{cfgPick}})
-	g.project(t, "zed", cfgPick, config.LibraryPick{Kind: "mcp", Name: "grafana", Token: "t"})
+	g.project(t, "zed", cfgPick, config.LibraryPick{Kind: "mcp", Name: "grafana", Tokens: []string{"t"}})
 	g.project(t, "abe", cfgPick)
 	want := map[string][]string{"skill/pre-flight": {"abe", "cfg", "zed"}, "mcp/grafana": {"zed"}}
 	if got := g.pm.LibraryOn(); !reflect.DeepEqual(got, want) {
@@ -987,7 +987,7 @@ func TestProfileSaveLibraryAuditRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := base
-	p.Library = []config.LibraryPick{{Kind: "skill", Name: "b-skill"}, {Kind: "mcp", Name: "grafana", Token: "secret-looking-token-name"}}
+	p.Library = []config.LibraryPick{{Kind: "skill", Name: "b-skill"}, {Kind: "mcp", Name: "grafana", Tokens: []string{"secret-looking-token-name"}}}
 	save(p)
 	save(p) // the list did not change: no library row
 	p.Library = p.Library[:1]
@@ -997,7 +997,7 @@ func TestProfileSaveLibraryAuditRow(t *testing.T) {
 	want := []broker.CredEvent{
 		{Action: "created", Kind: "profile", Name: "work", Actor: "web"},
 		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "library"},
-		{Action: "library", Kind: "profile", Name: "work", Actor: "web", Detail: "on: mcp/grafana, skill/b-skill"},
+		{Action: "library", Kind: "profile", Name: "work", Actor: "web", Detail: "on: mcp/grafana (secret-looking-token-name), skill/b-skill"},
 		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "no field changed"},
 		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "library"},
 		{Action: "library", Kind: "profile", Name: "work", Actor: "web", Detail: "on: skill/b-skill"},

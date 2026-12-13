@@ -180,9 +180,15 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 	choose := bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeTokenChoice,
 		Provider: label, Reason: fmt.Sprintf(ReasonTokenChoiceFmt, label)}
 	var token string
+	// Until the compose step handles several tokens, a choice of more than one
+	// uses the first.
+	var chosen string
+	if len(p.Tokens) > 0 {
+		chosen = p.Tokens[0]
+	}
 	switch {
-	case p.Token != "":
-		if !slices.Contains(candidates, p.Token) {
+	case chosen != "":
+		if !slices.Contains(candidates, chosen) {
 			// A saved choice that no longer matches: with a token of the provider
 			// bound the user must choose again; CuliBox never picks one for them.
 			if len(candidates) > 0 {
@@ -192,7 +198,7 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 			}
 			return
 		}
-		token = p.Token
+		token = chosen
 	case len(candidates) == 1:
 		token = candidates[0]
 	case len(candidates) == 0:

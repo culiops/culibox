@@ -10,6 +10,7 @@ import (
 	"log"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/culiops/culibox/internal/account"
@@ -269,8 +270,8 @@ func needsBroker(bs config.Bindings, grants []config.LibraryGrant) bool {
 }
 
 // libraryKey is the box key's Library identity for a spawn with grants
-// (box.BoxKey.Library): a hash of the grants' entry names, server addresses,
-// hosts and token entry names, in name order. Two projects share a box only
+// (box.BoxKey.Library): a hash of the grants' server names, entries, addresses,
+// hosts, token entry names and whether the token was chosen, in name order. Two projects share a box only
 // when these (and their bindings) are the same, so no session in a box can
 // read a broker token that reaches entries its own project did not turn on.
 // The time an entry was added is left out: an entry removed and added again
@@ -285,7 +286,7 @@ func libraryKey(grants []config.LibraryGrant) string {
 	slices.SortFunc(gs, func(a, b config.LibraryGrant) int { return strings.Compare(a.Name, b.Name) })
 	h := sha256.New()
 	for _, g := range gs {
-		for _, f := range []string{g.Name, g.URL, g.Host, g.Token} {
+		for _, f := range []string{g.Name, g.Entry, g.URL, g.Host, g.Token, strconv.FormatBool(g.Chosen)} {
 			fmt.Fprintf(h, "%d:%s\x00", len(f), f)
 		}
 	}

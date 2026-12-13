@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -25,26 +26,62 @@ const (
 
 var libraryNameRe = regexp.MustCompile(LibraryNamePattern)
 
-// LibraryPick is one Library entry a profile turns on. Token, only for an MCP
-// server, names the static_tokens entry the server uses when the profile binds
-// more than one token of its provider; empty = CuliBox decides, or leaves the
-// entry out with a reason. The pick carries no secret and no agent name.
+// MaxPickTokens caps how many token entries one Library pick may name.
+const MaxPickTokens = 8
+
+// LibraryPick is one Library entry a profile turns on. Tokens, only for an MCP
+// server, names the static_tokens entries the entry uses, one server each, when
+// the profile binds more than one token of its provider; empty = CuliBox
+// decides, or leaves the entry out with a reason. The pick carries no secret
+// and no agent name. A config written before several tokens were possible has
+// "token": "<name>"; it reads as one name in Tokens and is written back as
+// "tokens".
 type LibraryPick struct {
-	Kind  string `json:"kind"`
-	Name  string `json:"name"`
-	Token string `json:"token,omitempty"`
+	Kind   string   `json:"kind"`
+	Name   string   `json:"name"`
+	Tokens []string `json:"tokens,omitempty"`
 }
 
-// LibraryGrant is the spawn-time snapshot of one loaded Library entry that
+// libraryPickWire is LibraryPick as it appears in JSON, with the old key too.
+type libraryPickWire struct {
+	Kind   string   `json:"kind"`
+	Name   string   `json:"name"`
+	Token  string   `json:"token,omitempty"`
+	Tokens []string `json:"tokens,omitempty"`
+}
+
+// UnmarshalJSON reads "tokens", or the old single "token" as a list of one.
+// Both keys in one pick is refused: neither is the user's choice.
+func (p *LibraryPick) UnmarshalJSON(b []byte) error {
+	var w libraryPickWire
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	if w.Token != "" && len(w.Tokens) > 0 {
+		return fmt.Errorf("library pick %s/%s has both token and tokens: use tokens", w.Kind, w.Name)
+	}
+	p.Kind, p.Name, p.Tokens = w.Kind, w.Name, w.Tokens
+	if w.Token != "" {
+		p.Tokens = []string{w.Token}
+	}
+	return nil
+}
+
+// LibraryGrant is the spawn-time snapshot of one loaded Library server that
 // CuliBox reaches with a token (a bearer entry). Sessions, the sidecar and the
-// broker carry it. Token is the NAME of the token entry, never a value, and the
-// grant names no agent.
+// broker carry it. Name is the server's name in the agent's MCP list; Entry is
+// the Library entry it came from ("" in a grant written before an entry could
+// have several servers: Name is then the entry). Token is the NAME of the token
+// entry, never a value; Chosen is true when the project chose that token
+// rather than CuliBox taking the only candidate. The grant names no agent.
 type LibraryGrant struct {
-	Name  string    `json:"name"`
-	URL   string    `json:"url"`
-	Host  string    `json:"host"`
-	Token string    `json:"token"`
-	Added time.Time `json:"added"`
+	Name   string    `json:"name"`
+	Entry  string    `json:"entry,omitempty"`
+	URL    string    `json:"url"`
+	Host   string    `json:"host"`
+	Token  string    `json:"token"`
+	Chosen bool      `json:"chosen,omitempty"`
+	Added  time.Time `json:"added"`
 }
 
 // validateLibrary checks a profile's library list on its own: boxed only (the
@@ -76,12 +113,20 @@ func validateLibrary(a AgentConfig) error {
 			return WithField(field, fmt.Errorf("library[%d] %s/%s is listed twice", i, p.Kind, p.Name))
 		}
 		seen[k] = true
-		if p.Token != "" {
+		if len(p.Tokens) > 0 {
 			if p.Kind != LibraryKindMCP {
 				return WithField(field, fmt.Errorf("library[%d] %s/%s: a token applies only to an mcp entry", i, p.Kind, p.Name))
 			}
-			if !tokenNameRe.MatchString(p.Token) {
-				return WithField(field, fmt.Errorf("library[%d] token %q is not a token entry name", i, p.Token))
+			if len(p.Tokens) > MaxPickTokens {
+				return WithField(field, fmt.Errorf("library[%d] %s/%s: at most %d tokens, got %d", i, p.Kind, p.Name, MaxPickTokens, len(p.Tokens)))
+			}
+			for j, t := range p.Tokens {
+				if !tokenNameRe.MatchString(t) {
+					return WithField(field, fmt.Errorf("library[%d] token %q is not a token entry name", i, t))
+				}
+				if slices.Contains(p.Tokens[:j], t) {
+					return WithField(field, fmt.Errorf("library[%d] token %q is listed twice", i, t))
+				}
 			}
 		}
 	}

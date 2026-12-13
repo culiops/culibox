@@ -1428,7 +1428,7 @@ func TestProfileViewCarriesLibrary(t *testing.T) {
 	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, newFakeStore(), func([]config.AgentConfig) {})
 	s := &Server{Profiles: pm}
 	for _, body := range []string{
-		`{"name":"with","bin":"claude","runtime":"box","library":[{"kind":"mcp","name":"sentry","token":"sentry-prod"},{"kind":"skill","name":"pre-flight"}]}`,
+		`{"name":"with","bin":"claude","runtime":"box","library":[{"kind":"mcp","name":"sentry","tokens":["sentry-prod"]},{"kind":"skill","name":"pre-flight"}]}`,
 		`{"name":"without","bin":"claude","runtime":"box"}`,
 	} {
 		rec := httptest.NewRecorder()
@@ -1441,7 +1441,7 @@ func TestProfileViewCarriesLibrary(t *testing.T) {
 	for _, v := range pm.Views() {
 		views[v.Name] = v
 	}
-	want := []config.LibraryPick{{Kind: "mcp", Name: "sentry", Token: "sentry-prod"}, {Kind: "skill", Name: "pre-flight"}}
+	want := []config.LibraryPick{{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod"}}, {Kind: "skill", Name: "pre-flight"}}
 	if got := views["with"].Library; !reflect.DeepEqual(got, want) {
 		t.Fatalf("with: Library = %+v, want %+v", got, want)
 	}
@@ -1453,7 +1453,7 @@ func TestProfileViewCarriesLibrary(t *testing.T) {
 	// is omitted like every other empty field; a page reads absent as [].
 	rec := httptest.NewRecorder()
 	s.handleProfiles(rec, httptest.NewRequest("GET", "/api/profiles", nil))
-	if !strings.Contains(rec.Body.String(), `"library":[]`) || !strings.Contains(rec.Body.String(), `"library":[{"kind":"mcp","name":"sentry","token":"sentry-prod"}`) {
+	if !strings.Contains(rec.Body.String(), `"library":[]`) || !strings.Contains(rec.Body.String(), `"library":[{"kind":"mcp","name":"sentry","tokens":["sentry-prod"]}`) {
 		t.Fatalf("GET /api/profiles = %s", rec.Body)
 	}
 	rec = httptest.NewRecorder()
@@ -1463,7 +1463,7 @@ func TestProfileViewCarriesLibrary(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	s.handleProfile(rec, httptest.NewRequest("GET", "/api/profiles/with", nil))
-	if !strings.Contains(rec.Body.String(), `"library":[{"kind":"mcp","name":"sentry","token":"sentry-prod"},{"kind":"skill","name":"pre-flight"}]`) {
+	if !strings.Contains(rec.Body.String(), `"library":[{"kind":"mcp","name":"sentry","tokens":["sentry-prod"]},{"kind":"skill","name":"pre-flight"}]`) {
 		t.Fatalf("GET /api/profiles/with = %s", rec.Body)
 	}
 }
@@ -1540,5 +1540,38 @@ func TestProfileSaveKeepsAPickTheLibraryCannotConfirm(t *testing.T) {
 	n := config.AgentConfig{Name: "n", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{added}}
 	if err := pm.Save(n); err == nil {
 		t.Fatal("a new project with an unknown pick was saved")
+	}
+}
+
+func TestLibraryAuditListsTokens(t *testing.T) {
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, newFakeStore(), func([]config.AgentConfig) {})
+	rec := &fakeCredRec{}
+	pm.SetAudit(rec)
+	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox,
+		Library: []config.LibraryPick{{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod", "sentry-staging"}}, {Kind: "skill", Name: "pre-flight"}}}
+	if err := pm.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	libRows := func() []string {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		var out []string
+		for _, e := range rec.events {
+			if e.Action == libraryAuditAction {
+				out = append(out, e.Detail)
+			}
+		}
+		return out
+	}
+	rows := libRows()
+	if len(rows) != 1 || !strings.Contains(rows[0], "mcp/sentry (sentry-prod, sentry-staging)") {
+		t.Fatalf("library rows = %q, want one listing mcp/sentry (sentry-prod, sentry-staging)", rows)
+	}
+	p.Library = []config.LibraryPick{{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod"}}, {Kind: "skill", Name: "pre-flight"}}
+	if err := pm.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if rows = libRows(); len(rows) != 2 || !strings.Contains(rows[1], "mcp/sentry (sentry-prod)") {
+		t.Fatalf("a save that changes only the tokens must write a row: %q", rows)
 	}
 }
