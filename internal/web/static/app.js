@@ -5524,7 +5524,10 @@ function drawLibTokens(r, g, off) {
         lab.className = "pf-check pf-lib-tok";
         const cb = document.createElement("input");
         cb.type = "checkbox";
-        cb.addEventListener("change", () => {
+        // A press toggles `checked`, then fires `click`, which bubbles to .ped, where syncPfMode runs syncLibBlock and sets every tick from the saved
+        // pick: that would put this one back before its `change` came. So the press is folded into the pick on `click` (this listener runs before
+        // the bubble reaches .ped); `change` (a keyboard or assistive press that sends only that) runs it again, and it gives the same answer.
+        const take = () => {
           const pick = pfLibPicks.find((q) => q.kind === r.kind && q.name === r.name);
           const cur = pick ? libTokenGroup(r.entry, Object.assign({}, pfLibBase(), { tokens_chosen: pick.tokens || [] }), stEntries) : null;
           if (!cur) return;
@@ -5532,7 +5535,9 @@ function drawLibTokens(r, g, off) {
           if (next) pick.tokens = next;
           else delete pick.tokens;
           syncLibBlock();
-        });
+        };
+        cb.addEventListener("click", take);
+        cb.addEventListener("change", take);
         const text = document.createElement("span");
         text.className = "pf-st-text";
         const nm = document.createElement("span");

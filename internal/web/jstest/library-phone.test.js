@@ -502,3 +502,72 @@ test("the token ticks carry a visible Tokens label at the top of the group, and 
   tickRow(p, "grafana", false);
   assert.strictEqual(group.children.length, 0);
 });
+
+// ---- the browser's order of events for a checkbox press -------------------------------------------------------------------------
+// A real press toggles `checked`, fires `click` (which bubbles to .ped, where app.js runs syncPfMode on every click), and only then `change`.
+// The tests above fire `change` alone, so they never saw the resync reset a tick before its handler ran.
+const withPed = (p) => {
+  const ped = p.root.querySelector(".ped");
+  ped.addEventListener("click", () => p.run("syncPfMode()"));
+  return p;
+};
+const press = (p, cb) => {
+  assert.ok(cb && !cb.disabled, "the tick can be pressed");
+  cb.checked = !cb.checked;
+  cb.dispatchEvent({ type: "click", bubbles: true });
+  cb.dispatchEvent({ type: "change", bubbles: true });
+};
+const pressTok = (p, token) => press(p, tok(p, token).querySelector("input"));
+const tokChecked = (p, token) => tok(p, token).querySelector("input").checked;
+
+test("a press on a token tick toggles it: the editor's click resync does not reset it before the change", async () => {
+  const p = withPed(page(WORK2([{ kind: "mcp", name: "grafana" }])));
+  p.open("work");
+  await p.flush();
+  pressTok(p, "grafana-alt");
+  assert.deepStrictEqual(libOf(p, "grafana").tokens, ["grafana-alt"]);
+  assert.strictEqual(tokChecked(p, "grafana-alt"), true, "the tick stays ticked");
+  pressTok(p, "grafana-main");
+  assert.deepStrictEqual(libOf(p, "grafana").tokens, ["grafana-main", "grafana-alt"]);
+  pressTok(p, "grafana-alt");
+  assert.deepStrictEqual(libOf(p, "grafana").tokens, ["grafana-main"]);
+  assert.strictEqual(tokChecked(p, "grafana-alt"), false, "and unticks");
+  pressTok(p, "grafana-main");
+  assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana" });
+  assert.strictEqual(tokChecked(p, "grafana-main"), false);
+});
+
+test("a press on a stale token's tick unticks it (the row goes away with it)", async () => {
+  const p = withPed(page(WORK2([{ kind: "mcp", name: "grafana", tokens: ["grafana-main", "grafana-old"] }])));
+  p.open("work");
+  await p.flush();
+  pressTok(p, "grafana-old");
+  assert.deepStrictEqual(libOf(p, "grafana").tokens, ["grafana-main"]);
+  assert.ok(!rows(p).some((r) => /grafana-old/.test(r)), rows(p).join("\n"));
+});
+
+test("a press on a bearer entry's ticks: the second-to-last untick works, and the last stays", async () => {
+  const p = withPed(page(WORK2([{ kind: "mcp", name: "kb-bearer", tokens: ["kb-a", "kb-b"] }])));
+  p.open("work");
+  await p.flush();
+  pressTok(p, "kb-b");
+  assert.deepStrictEqual(libOf(p, "kb-bearer").tokens, ["kb-a"]);
+  assert.strictEqual(tokChecked(p, "kb-b"), false);
+  assert.strictEqual(tokChecked(p, "kb-a"), true);
+  assert.strictEqual(tok(p, "kb-a").querySelector("input").disabled, true, "the last one cannot be unticked");
+  pressTok(p, "kb-b");
+  assert.deepStrictEqual(libOf(p, "kb-bearer").tokens, ["kb-a", "kb-b"]);
+});
+
+test("entry and skill ticks keep working in the browser's order", async () => {
+  const p = withPed(page(WORK2([{ kind: "skill", name: "pre-flight" }])));
+  p.open("work");
+  await p.flush();
+  press(p, row(p, "pre-flight").querySelector("input"));
+  assert.strictEqual(lib(p), undefined, "no picks left: no key");
+  press(p, row(p, "pre-flight").querySelector("input"));
+  assert.deepStrictEqual(libOf(p, "pre-flight"), { kind: "skill", name: "pre-flight" });
+  press(p, row(p, "grafana").querySelector("input"));
+  assert.deepStrictEqual(libOf(p, "grafana"), { kind: "mcp", name: "grafana" });
+  assert.strictEqual(row(p, "grafana").querySelector("input").checked, true);
+});
