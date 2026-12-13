@@ -110,17 +110,18 @@ stage_upgrade() {
 work=$(mktemp -d)
 failed=
 gopid=
-stagepid=
 t_run=$(date +%s)
 
 stamp() { echo "test.sh: $(date +%H:%M:%S) $*"; }
 
-# Only the PIDs this script started are ever signalled: go test's wrapper (which stops its own
-# go test child) and the stage in flight.
+# Only a PID this script started is ever signalled: go test's wrapper (which stops its own go
+# test child), and only while it has not written go-test.done, because once it has, the process
+# is finished and its PID may already belong to something else. The foreground stages are plain
+# children of this shell, so a Ctrl-C reaches them through the process group.
 cleanup() {
-  for p in $gopid $stagepid; do
-    kill "$p" 2>/dev/null || true
-  done
+  if [ -n "$gopid" ] && [ ! -e "$work/go-test.done" ]; then
+    kill "$gopid" 2>/dev/null || true
+  fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -141,22 +142,24 @@ note_done() {
   fi
 }
 
-# run_stage NAME FUNCTION: run FUNCTION as a stage, output to its own log. It runs as an
-# async subshell that is waited for at once, not as a plain `( ... )`: `set -e` is ignored
-# inside anything whose status is tested, and an untested async subshell keeps it.
+# run_stage NAME FUNCTION: run FUNCTION as a stage, output to its own log. The subshell is a
+# plain foreground command whose status is read from $?, never tested by `if`, `||` or `!`:
+# `set -e` is ignored inside anything whose status is tested, and the stage needs it. (It is
+# not run in the background: a background child of a non-interactive shell ignores Ctrl-C.)
 run_stage() {
   stamp "$1 start"
   s=$(date +%s)
-  rc=0
-  ( set -e; "$2" ) >"$work/$1.log" 2>&1 &
-  stagepid=$!
-  wait "$stagepid" || rc=$?
-  stagepid=
+  set +e
+  ( set -e; "$2" ) >"$work/$1.log" 2>&1
+  rc=$?
+  set -e
   note_done "$1" "$rc" "$(( $(date +%s) - s ))"
 }
 
 # go test ./... in the background. The wrapper subshell stops its go child when it is
-# signalled and records the time go test really took (not the time the wait ended).
+# signalled and records go test's exit status and the time it really took in go-test.done
+# (written whole, then renamed). The status is read from that file, not from `wait`: a shell
+# that has already reaped the job (macOS bash 3.2) can answer `wait` with 127.
 stamp "go-test start (background)"
 (
   t0=$(date +%s)
@@ -165,7 +168,9 @@ stamp "go-test start (background)"
   trap 'kill "$g" 2>/dev/null' TERM HUP
   rc=0
   wait "$g" || rc=$?
-  echo "$rc $(( $(date +%s) - t0 ))" > "$work/go-test.done"
+  # (quiet when the run already ended and removed $work: nobody reads the result then)
+  echo "$rc $(( $(date +%s) - t0 ))" 2>/dev/null > "$work/go-test.tmp" &&
+    mv "$work/go-test.tmp" "$work/go-test.done" 2>/dev/null
   exit "$rc"
 ) &
 gopid=$!
@@ -182,11 +187,21 @@ run_stage jstest stage_jstest
 run_stage lint stage_lint
 
 stamp "go-test: waiting for it (the foreground stages are done)"
-rc=0
-wait "$gopid" || rc=$?
-gopid=
-read -r _ gosecs < "$work/go-test.done" || gosecs=$(( $(date +%s) - t_run ))
-note_done go-test "$rc" "$gosecs"
+wait "$gopid" 2>/dev/null || true
+# A missing or unreadable file means go test did not finish normally: that is a failure.
+gorc=1
+gosecs=$(( $(date +%s) - t_run ))
+if [ -f "$work/go-test.done" ]; then
+  read -r r s < "$work/go-test.done" || true
+  case $r in
+    '' | *[!0-9]*) ;;
+    *) gorc=$r; gosecs=${s:-$gosecs} ;;
+  esac
+fi
+if [ "$gorc" -ne 0 ] && [ ! -s "$work/go-test.log" ]; then
+  echo "test.sh: go test left no result (no go-test.done or no output)" > "$work/go-test.log"
+fi
+note_done go-test "$gorc" "$gosecs"
 
 run_stage upgrade stage_upgrade
 
