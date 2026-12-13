@@ -898,3 +898,21 @@ test("a bearer token that no longer sends to the host is listed ticked with its 
   assert.deepStrictEqual(texts(e, "lib-need"), ["tracker-8443: no longer in this project"]);
   assert.deepStrictEqual(ticksOf(e).map((x) => x.prod), [false, false, false], "a private-only token (even a PROD one) is not a candidate, so it is not drawn");
 });
+
+test("a remote entry's tick then untick leaves no choice saved: the draft equals the stored project and Save stays off", async () => {
+  const t = await openEdit(tickerOver());
+  assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), false);
+  setTick(entOf(t, "tracker"), "tracker-b", true);
+  assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
+  setTick(entOf(t, "tracker"), "tracker-b", false);
+  assert.deepStrictEqual(tickRows(entOf(t, "tracker")), [["tracker", true], ["tracker-b", false]]);
+  assert.strictEqual("tokens" in t.run("pfvState.edits.library.values.picks.find((p) => p.name === 'tracker')"), false, "no tokens key, so the grant stays the default one");
+  assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), false, "nothing differs from the saved project");
+});
+
+test("a remote entry with tokens saved before keeps [default] when edited back to it", async () => {
+  const t = await openEdit(tickerOver(["tracker", "tracker-b"]));
+  setTick(entOf(t, "tracker"), "tracker-b", false);
+  assert.deepStrictEqual(t.run("pfvState.edits.library.values.picks.find((p) => p.name === 'tracker').tokens"), ["tracker"], "their explicit choice");
+  assert.strictEqual(t.run("pfvEditDirty(pfvState.edits.library)"), true);
+});

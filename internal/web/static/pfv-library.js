@@ -163,7 +163,8 @@ function pflAction(p, off, e) {
 // is ticked as things stand: the saved names, or, for a bearer entry with none saved, its own token (the default it uses).
 // The choice is whatever is ticked after a change, in the order drawn; a stdio entry with nothing ticked saves no choice. A bearer entry
 // always has a token, so its last tick is disabled with the reason (an empty choice would save nothing, which means the default).
-function pflTokenTicks(rec, e, pick, rows, on, stale, prod, bearer) {
+// hadChoice: the stored project had tokens saved for this pick.
+function pflTokenTicks(rec, e, pick, rows, on, stale, prod, bearer, hadChoice) {
   const wrap = pfvMk("div", "lib-tok");
   wrap.append(pfvMk("span", "lib-tok-l", LIB_TOKEN_LABEL));
   const list = pfvMk("div", "lib-tok-list");
@@ -182,7 +183,9 @@ function pflTokenTicks(rec, e, pick, rows, on, stale, prod, bearer) {
       // aria-disabled does not stop a browser from toggling the box: the last bearer tick goes back.
       if (cb.getAttribute("aria-disabled") === "true") { cb.checked = true; return; }
       const next = rows.filter((x) => (x === n ? cb.checked : on.includes(x)));
-      if (next.length) pick.tokens = next;
+      // A bearer entry whose list is back to its own token alone, and had no saved choice when the editor opened, saves no choice: [default]
+      // would make the grant a chosen one and mark the page changed with nothing different on it. A choice saved before stays, as the user's own.
+      if (next.length && !(bearer && !hadChoice && next.length === 1 && next[0] === e.token)) pick.tokens = next;
       else delete pick.tokens;
       pfvChanged(rec, key);
     };
@@ -248,7 +251,8 @@ function pflEntry(rec, c, e, row, off) {
   const dflt = bearer && typeof e.token === "string" && cands.includes(e.token) ? [e.token] : [];
   const rows = cands.concat(saved.filter((n) => !cands.includes(n)));
   const prod = new Set(meta.filter((t) => t && t.prod === true).map((t) => t.name));
-  ent.append(pflTokenTicks(rec, e, pick, rows, saved.length ? saved : dflt, stale, prod, bearer));
+  const stored = pfvLibPicks(c.doc.library).find((q) => q.kind === e.kind && q.name === e.name);
+  ent.append(pflTokenTicks(rec, e, pick, rows, saved.length ? saved : dflt, stale, prod, bearer, !!(stored && stored.tokens)));
   return ent;
 }
 
