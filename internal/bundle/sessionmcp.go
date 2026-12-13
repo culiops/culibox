@@ -60,6 +60,10 @@ type LibServer struct {
 	Entry  string // the Library entry it comes from
 	Probe  string
 	Server map[string]any
+	// Token is the token entry a stdio server runs with ("" for a url or image
+	// server); Prod is that token's Prod flag, shown in the start note.
+	Token string
+	Prod  bool
 }
 
 // ComposeSessionMCP merges the three server sources with the precedence image >
@@ -106,7 +110,7 @@ func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, dr
 	drops = slices.Clone(drops)
 	for _, l := range lib {
 		if l.Probe != "" && (launcher == "" || resolves != nil && (!resolves[launcher] || !resolves[l.Probe])) {
-			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Code: CodeImage, Reason: ReasonNotInBox})
+			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Code: CodeImage, Entry: l.Entry, Reason: ReasonNotInBox})
 			continue
 		}
 		if _, ok := image[l.Name]; ok {

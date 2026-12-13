@@ -103,7 +103,7 @@ func TestComposeImageReplacesLibraryAndEntryOnce(t *testing.T) {
 }
 
 func TestComposeLibraryProbe(t *testing.T) {
-	want := []Drop{{Kind: "mcp", Name: "x", Code: CodeImage, Reason: "not available in this box"}}
+	want := []Drop{{Kind: "mcp", Name: "x", Entry: "x", Code: CodeImage, Reason: "not available in this box"}}
 	t.Run("missing program", func(t *testing.T) {
 		got, drops := ComposeWithLibrary(nil, nil, map[string]bool{"agentbox-env": true, "mcp-x": false}, nil,
 			nil, []LibServer{libServer("x", "mcp-x")}, "agentbox-env")
@@ -189,7 +189,7 @@ func TestSessionMCPLib(t *testing.T) {
 	}
 	want := []Drop{
 		{Kind: "mcp", Name: "grafana", Reason: "replaced by the library's grafana"},
-		{Kind: "mcp", Name: "sentry", Code: CodeImage, Reason: ReasonNotInBox},
+		{Kind: "mcp", Name: "sentry", Entry: "sentry", Code: CodeImage, Reason: ReasonNotInBox},
 	}
 	if !reflect.DeepEqual(got.Drops, want) {
 		t.Fatalf("drops = %+v", got.Drops)

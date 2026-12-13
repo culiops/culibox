@@ -248,7 +248,7 @@ func libMount(boxes *fakeBoxes) *box.Mount {
 }
 
 func notInThisBox(kind, name string) bundle.Drop {
-	return bundle.Drop{Kind: kind, Name: name, Code: bundle.CodeImage, Reason: "not available in this box"}
+	return bundle.Drop{Kind: kind, Name: name, Entry: name, Code: bundle.CodeImage, Reason: "not available in this box"}
 }
 
 func TestSpawnLibrarySkillsAddDir(t *testing.T) {
@@ -545,7 +545,7 @@ func TestSpawnLibraryLiveBoxWithoutMount(t *testing.T) {
 		t.Fatalf("argv = %q\nwant %q", r.boxes.lastArgv, base.boxes.lastArgv)
 	}
 	want := []bundle.Drop{
-		{Kind: "mcp", Name: "atlassian", Code: bundle.CodeCredential, Provider: "Atlassian", Reason: "needs an Atlassian token"},
+		{Kind: "mcp", Name: "atlassian", Entry: "atlassian", Code: bundle.CodeCredential, Provider: "Atlassian", Reason: "needs an Atlassian token"},
 		notInThisBox("mcp", "grafana"),
 		notInThisBox("skill", "tf-review"),
 	}
@@ -814,7 +814,7 @@ func TestSpawnLibraryLinesSurviveC7(t *testing.T) {
 		if argAfter(r.boxes.lastArgv, "--mcp-config") != "/opt/agent-bundle/mcp.json" || argAfter(r.boxes.lastArgv, "--add-dir") != libDir(s.ID) {
 			t.Fatalf("argv = %q", r.boxes.lastArgv)
 		}
-		want := []bundle.Drop{{Kind: "mcp", Name: "atlassian", Code: bundle.CodeCredential, Provider: "Atlassian", Reason: "needs an Atlassian token"}}
+		want := []bundle.Drop{{Kind: "mcp", Name: "atlassian", Entry: "atlassian", Code: bundle.CodeCredential, Provider: "Atlassian", Reason: "needs an Atlassian token"}}
 		if !slices.Equal(s.BundleDrops, want) {
 			t.Fatalf("drops = %+v", s.BundleDrops)
 		}

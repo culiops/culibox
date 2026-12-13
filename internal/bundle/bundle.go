@@ -99,6 +99,12 @@ type Drop struct {
 	// Provider is set only on a Library entry left out for its token: the
 	// provider's label ("Sentry"), never a value.
 	Provider string `json:"provider,omitempty"`
+	// Entry is set on every Library drop: the Library entry the drop is about.
+	// Name is the server's name, which differs from Entry when an entry has
+	// one server per chosen token. Token is set only on CodeTokenStale and
+	// CodeNameTooLong: the token entry's name, never a value.
+	Entry string `json:"entry,omitempty"`
+	Token string `json:"token,omitempty"`
 }
 
 // Lock is the manifest: a hash per file plus everything dropped and why.

@@ -68,7 +68,7 @@ func otherSkill(t *testing.T) SkillCopy {
 }
 
 func notAvailable(name string) bundle.Drop {
-	return bundle.Drop{Kind: "skill", Name: name, Code: bundle.CodeImage, Reason: "not available in this box"}
+	return bundle.Drop{Kind: "skill", Name: name, Entry: name, Code: bundle.CodeImage, Reason: "not available in this box"}
 }
 
 func modeOf(t *testing.T, p string) fs.FileMode {

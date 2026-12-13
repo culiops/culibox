@@ -257,7 +257,7 @@ func TestPreviewLibraryRowsCarryTheirFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []bundle.Drop{
-		{Kind: "mcp", Name: "sentry", Code: bundle.CodeCredential, Provider: "Sentry", Reason: "needs a Sentry token"},
+		{Kind: "mcp", Name: "sentry", Entry: "sentry", Code: bundle.CodeCredential, Provider: "Sentry", Reason: "needs a Sentry token"},
 		docsKBDrop,
 	}
 	if !slices.Equal(pv.LeftOut, want) {
