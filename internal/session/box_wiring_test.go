@@ -467,11 +467,7 @@ func (f *fakeBundles) SessionMCPLib(_ *bundle.Grant, includeUser bool, drops []b
 			}
 		}
 	}
-	servers, drops := bundle.ComposeWithLibrary(user, f.libImage, f.libResolves, drops, entries, lib, bundle.EntryLauncher)
-	var left []bundle.Drop
-	if reach != nil {
-		servers, left = bundle.LeaveOut(servers, reach)
-	}
+	servers, drops, leftOut := bundle.ComposeLibraryReach(user, f.libImage, f.libResolves, drops, entries, lib, bundle.EntryLauncher, reach)
 	doc, err := bundle.MarshalSessionMCP(servers)
 	if err != nil {
 		return bundle.SessionMCP{}, err
@@ -483,7 +479,7 @@ func (f *fakeBundles) SessionMCPLib(_ *bundle.Grant, includeUser bool, drops []b
 	if len(lib) > 0 {
 		key = ""
 	}
-	return bundle.SessionMCP{Doc: doc, Key: key, Drops: append(drops, left...), LeftOut: len(left)}, nil
+	return bundle.SessionMCP{Doc: doc, Key: key, Drops: drops, LeftOut: leftOut}, nil
 }
 
 func (f *fakeBundles) SessionMCPMount(bindingKey string) (box.Mount, error) {

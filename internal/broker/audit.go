@@ -215,7 +215,8 @@ CREATE TABLE IF NOT EXISTS mcp_audit (
   bytes_down INTEGER NOT NULL DEFAULT 0,
   duration_ms INTEGER NOT NULL DEFAULT 0,
   status INTEGER NOT NULL DEFAULT 0,
-  outcome TEXT NOT NULL
+  outcome TEXT NOT NULL,
+  token TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_ts ON mcp_audit(ts);
 CREATE INDEX IF NOT EXISTS idx_mcp_session ON mcp_audit(session_id, ts);
@@ -264,6 +265,12 @@ func OpenAudit(path string) (*Audit, error) {
 			db.Close()
 			return nil, fmt.Errorf("audit migrate: %w", err)
 		}
+	}
+	// mcp_audit names the token each exchange sent (#448), after outcome as in a
+	// new store.
+	if err := addColumnIfMissing(db, "mcp_audit", "token", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("audit migrate: %w", err)
 	}
 	// SQLite creates the file 0644; it records who was granted write access and
 	// why, so only the owner may read it. The -wal/-shm siblings exist while the
@@ -389,6 +396,9 @@ type MCPRow struct {
 	BytesUp, BytesDown                       int64
 	Duration                                 time.Duration
 	Status                                   int
+	// Token is the name of the token entry whose value was sent (a grant's
+	// token), "" on a row that sent nothing and had none to name.
+	Token string
 }
 
 // MCPRecorder is what the MCP route writes its exchange rows through. The
@@ -401,10 +411,10 @@ type MCPRecorder interface{ RecordMCP(MCPRow) error }
 // returned so the caller can end its stream when a row cannot be written.
 func (a *Audit) RecordMCP(r MCPRow) error {
 	_, err := a.db.Exec(`INSERT INTO mcp_audit
-		(ts, session_id, profile, entry, host, bytes_up, bytes_down, duration_ms, status, outcome)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		(ts, session_id, profile, entry, host, bytes_up, bytes_down, duration_ms, status, outcome, token)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		r.Time.Unix(), sanitize(r.SessionID), sanitize(r.Profile), sanitize(r.Entry), sanitize(r.Host),
-		max(r.BytesUp, 0), max(r.BytesDown, 0), max(r.Duration.Milliseconds(), 0), max(r.Status, 0), sanitize(r.Outcome))
+		max(r.BytesUp, 0), max(r.BytesDown, 0), max(r.Duration.Milliseconds(), 0), max(r.Status, 0), sanitize(r.Outcome), sanitize(r.Token))
 	return err
 }
 

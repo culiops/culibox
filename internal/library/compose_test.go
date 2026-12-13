@@ -16,7 +16,11 @@ import (
 )
 
 func mcpPick(name, token string) config.LibraryPick {
-	return config.LibraryPick{Kind: "mcp", Name: name, Token: token}
+	p := config.LibraryPick{Kind: "mcp", Name: name}
+	if token != "" {
+		p.Tokens = []string{token}
+	}
+	return p
 }
 
 func tok(name, provider string, env ...string) config.StaticToken {
@@ -43,7 +47,7 @@ func TestResolveCredentialMatch(t *testing.T) {
 		if len(got.MCP) != 0 {
 			t.Fatalf("mcp = %+v", got.MCP)
 		}
-		want := []bundle.Drop{{Kind: "mcp", Name: "grafana", Code: bundle.CodeCredential, Provider: "Grafana", Reason: "needs a Grafana token"}}
+		want := []bundle.Drop{{Kind: "mcp", Name: "grafana", Entry: "grafana", Code: bundle.CodeCredential, Provider: "Grafana", Reason: "needs a Grafana token"}}
 		if !reflect.DeepEqual(got.Drops, want) {
 			t.Fatalf("drops = %+v", got.Drops)
 		}
@@ -84,7 +88,7 @@ func TestResolveTokenChoice(t *testing.T) {
 
 	t.Run("no choice", func(t *testing.T) {
 		got := Resolve(entries, []config.LibraryPick{mcpPick("sentry", "")}, two, noVersions, "agentbox-env", ResolveEnv{})
-		want := []bundle.Drop{{Kind: "mcp", Name: "sentry", Code: bundle.CodeTokenChoice, Provider: "Sentry", Reason: "choose which Sentry token it uses"}}
+		want := []bundle.Drop{{Kind: "mcp", Name: "sentry", Entry: "sentry", Code: bundle.CodeTokenChoice, Provider: "Sentry", Reason: "choose which Sentry tokens it uses"}}
 		if len(got.MCP) != 0 || !reflect.DeepEqual(got.Drops, want) {
 			t.Fatalf("got %+v", got)
 		}
@@ -95,7 +99,7 @@ func TestResolveTokenChoice(t *testing.T) {
 			t.Fatalf("got %+v", got)
 		}
 	})
-	chooseAgain := []bundle.Drop{{Kind: "mcp", Name: "sentry", Code: bundle.CodeTokenChoice, Provider: "Sentry", Reason: "choose which Sentry token it uses"}}
+	chooseAgain := []bundle.Drop{{Kind: "mcp", Name: "sentry", Entry: "sentry", Code: bundle.CodeTokenChoice, Provider: "Sentry", Reason: "choose which Sentry tokens it uses"}}
 	t.Run("choice names an unbound token while two are bound: choose again", func(t *testing.T) {
 		got := Resolve(entries, []config.LibraryPick{mcpPick("sentry", "gone")}, two, noVersions, "agentbox-env", ResolveEnv{})
 		if len(got.MCP) != 0 || !reflect.DeepEqual(got.Drops, chooseAgain) {
@@ -232,8 +236,8 @@ func TestResolveUnknownPick(t *testing.T) {
 	picks := []config.LibraryPick{{Kind: "mcp", Name: "gone"}, {Kind: "skill", Name: "missing"}}
 	got := Resolve(Shipped(), picks, nil, noVersions, "agentbox-env", ResolveEnv{})
 	want := []bundle.Drop{
-		{Kind: "mcp", Name: "gone", Code: bundle.CodeNotInLibrary, Reason: "is not in the library"},
-		{Kind: "skill", Name: "missing", Code: bundle.CodeNotInLibrary, Reason: "is not in the library"},
+		{Kind: "mcp", Name: "gone", Code: bundle.CodeNotInLibrary, Entry: "gone", Reason: "is not in the library"},
+		{Kind: "skill", Name: "missing", Code: bundle.CodeNotInLibrary, Entry: "missing", Reason: "is not in the library"},
 	}
 	if !reflect.DeepEqual(got.Drops, want) || len(got.MCP) != 0 || len(got.Skills) != 0 {
 		t.Fatalf("got %+v", got)
@@ -274,7 +278,7 @@ func TestResolveSkillCopy(t *testing.T) {
 	}
 	// a missing version is left out as not available
 	got = Resolve([]Entry{e}, []config.LibraryPick{{Kind: "skill", Name: "tf-review"}}, nil, noVersions, "agentbox-env", ResolveEnv{})
-	want := []bundle.Drop{{Kind: "skill", Name: "tf-review", Code: bundle.CodeImage, Reason: "not available in this box"}}
+	want := []bundle.Drop{{Kind: "skill", Name: "tf-review", Entry: "tf-review", Code: bundle.CodeImage, Reason: "not available in this box"}}
 	if len(got.Skills) != 0 || !reflect.DeepEqual(got.Drops, want) {
 		t.Fatalf("got %+v", got)
 	}
@@ -296,7 +300,7 @@ func TestSessionSetEmpty(t *testing.T) {
 }
 
 func TestHostSkillClash(t *testing.T) {
-	want := bundle.Drop{Kind: "skill", Name: "check-deck", Code: bundle.CodeHostSkill, Reason: "your own Claude setup has a skill with this name"}
+	want := bundle.Drop{Kind: "skill", Name: "check-deck", Entry: "check-deck", Code: bundle.CodeHostSkill, Reason: "your own Claude setup has a skill with this name"}
 	if got := HostSkillClash("check-deck"); got != want {
 		t.Fatalf("got %+v", got)
 	}
@@ -315,7 +319,7 @@ func TestResolveRefusesBadMappingNames(t *testing.T) {
 func TestResolveTokenWithoutTheServersVariables(t *testing.T) {
 	entries := Shipped()
 	pick := []config.LibraryPick{mcpPick("sentry", "")}
-	want := []bundle.Drop{{Kind: "mcp", Name: "sentry", Code: bundle.CodeCredential, Provider: "Sentry", Reason: "needs a Sentry token"}}
+	want := []bundle.Drop{{Kind: "mcp", Name: "sentry", Entry: "sentry", Code: bundle.CodeCredential, Provider: "Sentry", Reason: "needs a Sentry token"}}
 	for name, tk := range map[string]config.StaticToken{
 		"no variables":       tok("s", "sentry"),
 		"unrelated variable": tok("s", "sentry", "SOMETHING_ELSE"),
@@ -405,7 +409,7 @@ func TestResolveBearerEntry(t *testing.T) {
 	if len(got.Drops) != 0 || len(got.MCP) != 1 {
 		t.Fatalf("got %+v", got)
 	}
-	want := bundle.LibServer{Name: "docs-kb", Entry: "docs-kb", Probe: "",
+	want := bundle.LibServer{Name: "docs-kb", Entry: "docs-kb", Probe: "", Token: "kb-tok",
 		Server: map[string]any{"type": "stdio", "command": "node", "args": []string{"/opt/agent-library/culibox-mcp.js", "docs-kb"}}}
 	if !reflect.DeepEqual(got.MCP[0], want) {
 		t.Fatalf("server = %+v\nwant     %+v", got.MCP[0], want)
@@ -444,10 +448,10 @@ func TestResolveBearerEntry(t *testing.T) {
 // value. A token whose value is not in the store loads while the store is
 // locked. Nothing is granted for an entry left out.
 func TestResolveBearerLeftOut(t *testing.T) {
-	need := bundle.Drop{Kind: "mcp", Name: "docs-kb", Code: bundle.CodeCredential, Host: "kb.example.com",
+	need := bundle.Drop{Kind: "mcp", Name: "docs-kb", Entry: "docs-kb", Code: bundle.CodeCredential, Host: "kb.example.com",
 		Reason: "needs a token for kb.example.com"}
-	locked := bundle.Drop{Kind: "mcp", Name: "docs-kb", Code: bundle.CodeStoreLocked, Reason: "credential store locked"}
-	notInBox := bundle.Drop{Kind: "mcp", Name: "docs-kb", Code: bundle.CodeImage, Reason: bundle.ReasonNotInBox}
+	locked := bundle.Drop{Kind: "mcp", Name: "docs-kb", Entry: "docs-kb", Code: bundle.CodeStoreLocked, Reason: "credential store locked"}
+	notInBox := bundle.Drop{Kind: "mcp", Name: "docs-kb", Entry: "docs-kb", Code: bundle.CodeImage, Reason: bundle.ReasonNotInBox}
 	good := config.TokenEgress{Host: "kb.example.com"}
 	envRef := kbBearerTok("kb-tok", good)
 	envRef.Value = config.KeyRef{Type: "env", Var: "KB_TOKEN"}
@@ -517,25 +521,28 @@ func TestResolveBearerLeftOut(t *testing.T) {
 	}
 }
 
-// The token a bearer entry uses is the entry's own: a pick's token, which a
-// url pick never uses, and the project's bound tokens change nothing.
-func TestResolveBearerIgnoresPickToken(t *testing.T) {
+// A bearer entry's token is the entry's own until the project chooses one. A
+// chosen token is used instead (it need not be bound to the project: a bearer
+// token never enters the box), and a choice that cannot be used never falls back
+// to the entry's own token.
+func TestResolveBearerPickToken(t *testing.T) {
 	good := config.TokenEgress{Host: "kb.example.com"}
 	env := kbResolveEnv(false, kbBearerTok("kb-tok", good), kbBearerTok("pick-tok", good))
-	bound := []config.StaticToken{kbBearerTok("pick-tok", good)}
+	bound := []config.StaticToken{kbBearerTok("other-bound", good)}
 	got := Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{mcpPick("docs-kb", "pick-tok")}, bound, noVersions, "agentbox-env", env)
-	if len(got.MCP) != 1 || len(got.Grants) != 1 || got.Grants[0].Token != "kb-tok" {
+	if len(got.MCP) != 1 || len(got.Grants) != 1 || got.Grants[0].Token != "pick-tok" || !got.Grants[0].Chosen || got.MCP[0].Name != "docs-kb" {
 		t.Fatalf("got %+v", got)
 	}
-	// The pick names a token that does not exist: still the entry's own.
+	// The pick names a token that does not exist: left out once, asking to choose
+	// again; the entry's own token is not used.
 	got = Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{mcpPick("docs-kb", "gone")}, nil, noVersions, "agentbox-env", env)
-	if len(got.MCP) != 1 || len(got.Grants) != 1 || got.Grants[0].Token != "kb-tok" {
+	if len(got.MCP) != 0 || len(got.Grants) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeTokenChoice {
 		t.Fatalf("gone: got %+v", got)
 	}
-	// Only the pick's token may be sent to the host: the entry's own may not.
-	env = kbResolveEnv(false, kbBearerTok("kb-tok", config.TokenEgress{Host: "api.example.com"}), kbBearerTok("pick-tok", good))
-	got = Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{mcpPick("docs-kb", "pick-tok")}, bound, noVersions, "agentbox-env", env)
-	if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeCredential {
+	// Only the entry's own token may be sent to the host: the pick's may not.
+	env = kbResolveEnv(false, kbBearerTok("kb-tok", good), kbBearerTok("pick-tok", config.TokenEgress{Host: "api.example.com"}))
+	got = Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{mcpPick("docs-kb", "pick-tok")}, nil, noVersions, "agentbox-env", env)
+	if len(got.MCP) != 0 || len(got.Grants) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeTokenChoice {
 		t.Fatalf("pick token used: got %+v", got)
 	}
 }
@@ -549,5 +556,485 @@ func TestResolveRemoteServerNeedsNoBroker(t *testing.T) {
 		if len(got.MCP) != 1 || len(got.Grants) != 0 || got.MCP[0].Server["type"] != "http" {
 			t.Fatalf("got %+v", got)
 		}
+	}
+}
+
+// --- #448: one stdio server per chosen token ---
+
+func multiPick(name string, tokens ...string) config.LibraryPick {
+	return config.LibraryPick{Kind: "mcp", Name: name, Tokens: tokens}
+}
+
+func sentryTok(name string) config.StaticToken { return tok(name, "sentry", "SENTRY_ACCESS_TOKEN") }
+
+func serverNames(got SessionSet) []string {
+	out := []string{}
+	for _, s := range got.MCP {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+func TestResolveMultiToken(t *testing.T) {
+	entries := Shipped()
+	long := strings.Repeat("a", 60) // "sentry-" + 60 is over 63
+	for _, c := range []struct {
+		name    string
+		saved   []string
+		bound   []config.StaticToken
+		servers []string
+		tokens  []string
+		drops   []bundle.Drop
+	}{
+		{name: "no saved, none bound", drops: []bundle.Drop{
+			{Kind: "mcp", Name: "sentry", Code: bundle.CodeCredential, Entry: "sentry", Provider: "Sentry", Reason: "needs a Sentry token"}}},
+		{name: "no saved, one bound", bound: []config.StaticToken{sentryTok("a")}, servers: []string{"sentry"}, tokens: []string{"a"}},
+		{name: "no saved, two bound", bound: []config.StaticToken{sentryTok("a"), sentryTok("b")}, drops: []bundle.Drop{
+			{Kind: "mcp", Name: "sentry", Code: bundle.CodeTokenChoice, Entry: "sentry", Provider: "Sentry", Reason: "choose which Sentry tokens it uses"}}},
+		{name: "two saved, both bound, in saved order", saved: []string{"sentry-staging", "sentry-prod"},
+			bound:   []config.StaticToken{sentryTok("sentry-prod"), sentryTok("sentry-staging")},
+			servers: []string{"sentry-staging", "sentry-prod"}, tokens: []string{"sentry-staging", "sentry-prod"}},
+		{name: "two saved without the entry prefix", saved: []string{"prod", "eu"},
+			bound:   []config.StaticToken{sentryTok("prod"), sentryTok("eu")},
+			servers: []string{"sentry-prod", "sentry-eu"}, tokens: []string{"prod", "eu"}},
+		{name: "one saved keeps the entry name", saved: []string{"sentry-prod"},
+			bound:   []config.StaticToken{sentryTok("sentry-prod"), sentryTok("sentry-staging")},
+			servers: []string{"sentry"}, tokens: []string{"sentry-prod"}},
+		{name: "one of two saved is stale: the rest starts, named by the saved count", saved: []string{"sentry-prod", "gone"},
+			bound:   []config.StaticToken{sentryTok("sentry-prod")},
+			servers: []string{"sentry-prod"}, tokens: []string{"sentry-prod"},
+			drops: []bundle.Drop{{Kind: "mcp", Name: "sentry-gone", Code: bundle.CodeTokenStale, Entry: "sentry", Token: "gone",
+				Reason: "the chosen Sentry token gone is no longer in this project"}}},
+		{name: "all stale, none bound", saved: []string{"gone1", "gone2"}, drops: []bundle.Drop{
+			{Kind: "mcp", Name: "sentry", Code: bundle.CodeCredential, Entry: "sentry", Provider: "Sentry", Reason: "needs a Sentry token"}}},
+		{name: "all stale, one bound", saved: []string{"gone1", "gone2"}, bound: []config.StaticToken{sentryTok("a")}, drops: []bundle.Drop{
+			{Kind: "mcp", Name: "sentry", Code: bundle.CodeTokenChoice, Entry: "sentry", Provider: "Sentry", Reason: "choose which Sentry tokens it uses"}}},
+		{name: "a token of another provider is stale", saved: []string{"a", "g"},
+			bound:   []config.StaticToken{sentryTok("a"), tok("g", "grafana", "GRAFANA_URL")},
+			servers: []string{"sentry-a"}, tokens: []string{"a"},
+			drops: []bundle.Drop{{Kind: "mcp", Name: "sentry-g", Code: bundle.CodeTokenStale, Entry: "sentry", Token: "g",
+				Reason: "the chosen Sentry token g is no longer in this project"}}},
+		{name: "a derived name over 63 characters is left out, never truncated", saved: []string{long, "b"},
+			bound:   []config.StaticToken{sentryTok(long), sentryTok("b")},
+			servers: []string{"sentry-b"}, tokens: []string{"b"},
+			drops: []bundle.Drop{{Kind: "mcp", Name: "sentry-" + long, Code: bundle.CodeNameTooLong, Entry: "sentry", Token: long,
+				Reason: "sentry-" + long + ": name too long, rename the token"}}},
+		{name: "a token lacking the variables leaves out only its server", saved: []string{"a", "bare", "c"},
+			bound:   []config.StaticToken{sentryTok("a"), tok("bare", "sentry", "SOMETHING_ELSE"), sentryTok("c")},
+			servers: []string{"sentry-a", "sentry-c"}, tokens: []string{"a", "c"},
+			drops: []bundle.Drop{{Kind: "mcp", Name: "sentry-bare", Code: bundle.CodeCredential, Entry: "sentry", Provider: "Sentry",
+				Reason: "needs a Sentry token"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var picks []config.LibraryPick
+			if c.saved != nil {
+				picks = []config.LibraryPick{multiPick("sentry", c.saved...)}
+			} else {
+				picks = []config.LibraryPick{multiPick("sentry")}
+			}
+			got := Resolve(entries, picks, c.bound, noVersions, "agentbox-env", ResolveEnv{})
+			if gs := serverNames(got); !reflect.DeepEqual(gs, append([]string{}, c.servers...)) {
+				t.Fatalf("servers = %v, want %v", gs, c.servers)
+			}
+			for i, s := range got.MCP {
+				if s.Token != c.tokens[i] || s.Entry != "sentry" {
+					t.Fatalf("server %d = %+v, want token %q", i, s, c.tokens[i])
+				}
+			}
+			if !reflect.DeepEqual(got.Drops, c.drops) {
+				t.Fatalf("drops = %+v\nwant    %+v", got.Drops, c.drops)
+			}
+		})
+	}
+}
+
+func TestResolveArgvOneToken(t *testing.T) {
+	saved := []string{"sentry-prod", "sentry-staging", "sentry-eu"}
+	var bound []config.StaticToken
+	for _, n := range saved {
+		bound = append(bound, sentryTok(n))
+	}
+	got := Resolve(Shipped(), []config.LibraryPick{multiPick("sentry", saved...)}, bound, noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.MCP) != 3 {
+		t.Fatalf("servers = %v", serverNames(got))
+	}
+	for _, s := range got.MCP {
+		a := argv(s)
+		if len(a) == 0 || a[0] != s.Token {
+			t.Fatalf("%s: args[0] = %v, token %q", s.Name, a, s.Token)
+		}
+		for _, other := range saved {
+			if other == s.Token {
+				continue
+			}
+			for _, arg := range a {
+				if strings.Contains(arg, other) {
+					t.Fatalf("%s: args hold another token %q: %v", s.Name, other, a)
+				}
+			}
+		}
+	}
+}
+
+func TestResolveVarsPerServer(t *testing.T) {
+	got := Resolve(Shipped(), []config.LibraryPick{multiPick("sentry", "a", "b")},
+		[]config.StaticToken{sentryTok("a"), sentryTok("b")}, noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.MCP) != 2 {
+		t.Fatalf("servers = %v", serverNames(got))
+	}
+	a, b := argv(got.MCP[0]), argv(got.MCP[1])
+	if len(a) < 5 || len(a) != len(b) || a[0] != "a" || b[0] != "b" || a[2] != "/bin/sh" || a[3] != "-c" {
+		t.Fatalf("args = %v / %v", a, b)
+	}
+	if a[4] == "" || !reflect.DeepEqual(a[1:], b[1:]) {
+		t.Fatalf("the launch script and the rest must be the same mapping:\n%v\n%v", a, b)
+	}
+}
+
+func TestResolveNameClash(t *testing.T) {
+	entries := append(Shipped(), Entry{Name: "sentry-prod", Kind: KindMCP, Origin: OriginAdded,
+		Source: Source{Type: "image", Command: "other-mcp"},
+		Needs:  Needs{Provider: "other", ProviderLabel: "Other"}})
+	bound := []config.StaticToken{sentryTok("prod"), sentryTok("staging"), tok("o", "other")}
+	picks := []config.LibraryPick{multiPick("sentry-prod"), multiPick("sentry", "prod", "staging")}
+	for i := 0; i < 20; i++ {
+		got := Resolve(entries, picks, bound, noVersions, "agentbox-env", ResolveEnv{})
+		if gs := serverNames(got); !reflect.DeepEqual(gs, []string{"sentry-prod", "sentry-staging"}) {
+			t.Fatalf("run %d: servers = %v", i, gs)
+		}
+		if got.MCP[0].Entry != "sentry-prod" || got.MCP[0].Token != "o" {
+			t.Fatalf("run %d: the first pick must win the name: %+v", i, got.MCP[0])
+		}
+		want := []bundle.Drop{{Kind: "mcp", Name: "sentry-prod", Code: bundle.CodeNameClash, Entry: "sentry",
+			Reason: "another library server has this name"}}
+		if !reflect.DeepEqual(got.Drops, want) {
+			t.Fatalf("run %d: drops = %+v", i, got.Drops)
+		}
+	}
+}
+
+// A server left out as stale or too long still holds its name: while Sentry's
+// prod token is unbound, a later entry named sentry-prod must not take the name,
+// or it would lose it back when the token is bound again (a tool name would
+// change meaning between sessions).
+func TestResolveLeftOutServerKeepsItsName(t *testing.T) {
+	added := Entry{Name: "sentry-prod", Kind: KindMCP, Origin: OriginAdded,
+		Source: Source{Type: "image", Command: "other-mcp"},
+		Needs:  Needs{Provider: "other", ProviderLabel: "Other"}}
+	entries := append(Shipped(), added)
+	bound := []config.StaticToken{sentryTok("staging"), tok("o", "other")} // prod is unbound
+	picks := []config.LibraryPick{multiPick("sentry", "prod", "staging"), multiPick("sentry-prod")}
+	for i := 0; i < 20; i++ {
+		got := Resolve(entries, picks, bound, noVersions, "agentbox-env", ResolveEnv{})
+		if gs := serverNames(got); !reflect.DeepEqual(gs, []string{"sentry-staging"}) {
+			t.Fatalf("run %d: servers = %v", i, gs)
+		}
+		want := []bundle.Drop{
+			{Kind: "mcp", Name: "sentry-prod", Code: bundle.CodeTokenStale, Entry: "sentry", Token: "prod", Reason: "the chosen Sentry token prod is no longer in this project"},
+			{Kind: "mcp", Name: "sentry-prod", Code: bundle.CodeNameClash, Entry: "sentry-prod", Reason: ReasonNameClash},
+		}
+		if !reflect.DeepEqual(got.Drops, want) {
+			t.Fatalf("run %d: drops = %+v", i, got.Drops)
+		}
+	}
+	// A server whose name is too long is held the same way.
+	long := strings.Repeat("a", 60)
+	clashing := Entry{Name: "sentry-" + long, Kind: KindMCP, Origin: OriginAdded,
+		Source: Source{Type: "image", Command: "other-mcp"},
+		Needs:  Needs{Provider: "other", ProviderLabel: "Other"}}
+	got := Resolve(append(Shipped(), clashing), []config.LibraryPick{multiPick("sentry", long, "staging"), multiPick(clashing.Name)},
+		[]config.StaticToken{sentryTok(long), sentryTok("staging"), tok("o", "other")}, noVersions, "agentbox-env", ResolveEnv{})
+	var codes []string
+	for _, d := range got.Drops {
+		codes = append(codes, d.Code)
+	}
+	if want := []string{bundle.CodeNameTooLong, bundle.CodeNameClash}; !reflect.DeepEqual(codes, want) {
+		t.Fatalf("too long: drops = %+v", got.Drops)
+	}
+}
+
+func TestResolveLibServerProd(t *testing.T) {
+	prod := sentryTok("p")
+	prod.Prod = true
+	got := Resolve(Shipped(), []config.LibraryPick{multiPick("sentry", "p", "q")},
+		[]config.StaticToken{prod, sentryTok("q")}, noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.MCP) != 2 || !got.MCP[0].Prod || got.MCP[1].Prod {
+		t.Fatalf("servers = %+v", got.MCP)
+	}
+	one := Resolve(Shipped(), []config.LibraryPick{mcpPick("sentry", "")}, []config.StaticToken{prod}, noVersions, "agentbox-env", ResolveEnv{})
+	if len(one.MCP) != 1 || !one.MCP[0].Prod || one.MCP[0].Token != "p" {
+		t.Fatalf("default server = %+v", one.MCP)
+	}
+}
+
+// A project saved before several tokens: one token, the entry's name, as it
+// started before.
+func TestResolveOldChoiceStartsTheSameServer(t *testing.T) {
+	got := Resolve(Shipped(), []config.LibraryPick{multiPick("sentry", "sentry-prod")},
+		[]config.StaticToken{sentryTok("sentry-prod"), sentryTok("sentry-staging")}, noVersions, "agentbox-env", ResolveEnv{})
+	if gs := serverNames(got); !reflect.DeepEqual(gs, []string{"sentry"}) || argv(got.MCP[0])[0] != "sentry-prod" || len(got.Drops) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// Resolve never reorders or edits a pick's tokens: launcher and web copies
+// share the slice.
+func TestResolveLeavesPickTokensAlone(t *testing.T) {
+	p := multiPick("sentry", "z", "gone", "a")
+	Resolve(Shipped(), []config.LibraryPick{p}, []config.StaticToken{sentryTok("a"), sentryTok("z")}, noVersions, "agentbox-env", ResolveEnv{})
+	if !reflect.DeepEqual(p.Tokens, []string{"z", "gone", "a"}) {
+		t.Fatalf("tokens = %v", p.Tokens)
+	}
+}
+
+func TestServerName(t *testing.T) {
+	long := strings.Repeat("b", 57)
+	for _, c := range []struct {
+		entry string
+		saved []string
+		token string
+		want  string
+		ok    bool
+	}{
+		{"sentry", nil, "a", "sentry", true},
+		{"sentry", []string{"a"}, "a", "sentry", true},
+		{"sentry", []string{"sentry-prod", "x"}, "sentry-prod", "sentry-prod", true},
+		{"sentry", []string{"prod", "x"}, "prod", "sentry-prod", true},
+		{"sentry", []string{"sentryprod", "x"}, "sentryprod", "sentry-sentryprod", true},
+		{"sentry", []string{long, "x"}, long, "sentry-" + long, false},
+	} {
+		if got, ok := ServerName(c.entry, c.saved, c.token); got != c.want || ok != c.ok {
+			t.Errorf("ServerName(%q, %v, %q) = %q, %v; want %q, %v", c.entry, c.saved, c.token, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// A bearer entry that loses a name to an earlier server takes its grant with
+// it: a grant left behind would let the box reach it under the winner's name.
+func TestResolveNameClashDropsTheLosersGrant(t *testing.T) {
+	kb := kbBearerEntry()
+	kb.Name = "sentry-prod"
+	entries := append(Shipped(), kb)
+	tk := kbBearerTok("kb-tok", config.TokenEgress{Host: "kb.example.com"})
+	picks := []config.LibraryPick{multiPick("sentry", "prod", "staging"), multiPick("sentry-prod")}
+	bound := []config.StaticToken{sentryTok("prod"), sentryTok("staging")}
+	got := Resolve(entries, picks, bound, noVersions, "agentbox-env", kbResolveEnv(false, tk))
+	if gs := serverNames(got); !reflect.DeepEqual(gs, []string{"sentry-prod", "sentry-staging"}) || got.MCP[0].Entry != "sentry" {
+		t.Fatalf("servers = %+v", got.MCP)
+	}
+	if len(got.Grants) != 0 {
+		t.Fatalf("the loser's grant survived: %+v", got.Grants)
+	}
+	want := []bundle.Drop{{Kind: "mcp", Name: "sentry-prod", Code: bundle.CodeNameClash, Entry: "sentry-prod", Reason: ReasonNameClash}}
+	if !reflect.DeepEqual(got.Drops, want) {
+		t.Fatalf("drops = %+v", got.Drops)
+	}
+}
+
+// --- #448: one pipe and grant per chosen token (bearer entries) ---
+
+// kbBothTokens is two token entries that may each be sent to the entry's host.
+func kbBothTokens(a, b string) ResolveEnv {
+	good := config.TokenEgress{Host: "kb.example.com"}
+	return kbResolveEnv(false, kbBearerTok(a, good), kbBearerTok(b, good))
+}
+
+func pipeServer(name, token string, prod bool) bundle.LibServer {
+	return bundle.LibServer{Name: name, Entry: "docs-kb", Token: token, Prod: prod,
+		Server: map[string]any{"type": "stdio", "command": "node", "args": PipeArgs(name)}}
+}
+
+func TestResolveBearerChosen(t *testing.T) {
+	e := kbBearerEntry()
+	env := kbBothTokens("t1", "t2")
+	got := Resolve([]Entry{e}, []config.LibraryPick{multiPick("docs-kb", "t1", "t2")}, nil, noVersions, "agentbox-env", env)
+	if len(got.Drops) != 0 {
+		t.Fatalf("drops = %+v", got.Drops)
+	}
+	if want := []bundle.LibServer{pipeServer("docs-kb-t1", "t1", false), pipeServer("docs-kb-t2", "t2", false)}; !reflect.DeepEqual(got.MCP, want) {
+		t.Fatalf("servers = %+v\nwant     %+v", got.MCP, want)
+	}
+	grant := func(name, token string) config.LibraryGrant {
+		return config.LibraryGrant{Name: name, Entry: "docs-kb", URL: "https://kb.example.com/mcp", Host: "kb.example.com",
+			Token: token, Chosen: true, Added: e.Added.At}
+	}
+	if want := []config.LibraryGrant{grant("docs-kb-t1", "t1"), grant("docs-kb-t2", "t2")}; !reflect.DeepEqual(got.Grants, want) {
+		t.Fatalf("grants = %+v\nwant     %+v", got.Grants, want)
+	}
+	// One saved token keeps the entry's name; the grant is still the choice's.
+	one := Resolve([]Entry{e}, []config.LibraryPick{multiPick("docs-kb", "t2")}, nil, noVersions, "agentbox-env", env)
+	if len(one.MCP) != 1 || one.MCP[0].Name != "docs-kb" || one.MCP[0].Token != "t2" || len(one.Grants) != 1 ||
+		one.Grants[0].Token != "t2" || !one.Grants[0].Chosen || one.Grants[0].Name != "docs-kb" {
+		t.Fatalf("one chosen: %+v", one)
+	}
+	// A token the entry did not name but the choice did is sent to its host.
+	// The name is the token's when it already starts with "<entry>-".
+	named := Resolve([]Entry{e}, []config.LibraryPick{multiPick("docs-kb", "docs-kb-prod", "t2")}, nil, noVersions, "agentbox-env",
+		kbBothTokens("docs-kb-prod", "t2"))
+	if gs := serverNames(named); !reflect.DeepEqual(gs, []string{"docs-kb-prod", "docs-kb-t2"}) {
+		t.Fatalf("names = %v", gs)
+	}
+}
+
+func TestResolveBearerProd(t *testing.T) {
+	good := config.TokenEgress{Host: "kb.example.com"}
+	p := kbBearerTok("p", good)
+	p.Prod = true
+	got := Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{multiPick("docs-kb", "p", "q")}, nil, noVersions, "agentbox-env",
+		kbResolveEnv(false, p, kbBearerTok("q", good)))
+	if len(got.MCP) != 2 || !got.MCP[0].Prod || got.MCP[1].Prod {
+		t.Fatalf("servers = %+v", got.MCP)
+	}
+	// The default token is named and flagged too.
+	d := kbBearerTok("kb-tok", good)
+	d.Prod = true
+	one := Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{mcpPick("docs-kb", "")}, nil, noVersions, "agentbox-env", kbResolveEnv(false, d))
+	if len(one.MCP) != 1 || one.MCP[0].Token != "kb-tok" || !one.MCP[0].Prod {
+		t.Fatalf("default server = %+v", one.MCP)
+	}
+}
+
+func TestResolveBearerDefault(t *testing.T) {
+	e := kbBearerEntry()
+	got := Resolve([]Entry{e}, []config.LibraryPick{mcpPick("docs-kb", "")}, nil, noVersions, "agentbox-env",
+		kbResolveEnv(false, kbBearerTok("kb-tok", config.TokenEgress{Host: "kb.example.com"})))
+	want := []config.LibraryGrant{{Name: "docs-kb", URL: "https://kb.example.com/mcp", Host: "kb.example.com", Token: "kb-tok", Added: e.Added.At}}
+	if !reflect.DeepEqual(got.Grants, want) || got.Grants[0].Chosen || len(got.MCP) != 1 || got.MCP[0].Name != "docs-kb" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// A hand-edited config with "tokens": [] is no choice, as no "tokens" is: the
+// entry's own token, never another one.
+func TestResolveBearerEmptyTokensIsDefault(t *testing.T) {
+	good := config.TokenEgress{Host: "kb.example.com"}
+	env := kbResolveEnv(false, kbBearerTok("kb-tok", good), kbBearerTok("other", good))
+	got := Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{{Kind: "mcp", Name: "docs-kb", Tokens: []string{}}}, nil, noVersions, "agentbox-env", env)
+	if len(got.Grants) != 1 || got.Grants[0].Token != "kb-tok" || got.Grants[0].Chosen || len(got.MCP) != 1 || len(got.Drops) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// One chosen token that no longer may go to the entry's host is left out by its
+// own server's name; the other still starts, under the name the saved count gave.
+func TestResolveBearerChosenStale(t *testing.T) {
+	good := config.TokenEgress{Host: "kb.example.com"}
+	other := config.TokenEgress{Host: "api.example.com"}
+	e := []Entry{kbBearerEntry()}
+	run := func(env ResolveEnv, tokens ...string) SessionSet {
+		return Resolve(e, []config.LibraryPick{multiPick("docs-kb", tokens...)}, nil, noVersions, "agentbox-env", env)
+	}
+	// Some stale, one valid: the valid one starts, named by the saved count; the
+	// stale one is left out by its own server's name, coded so the page offers
+	// "Choose tokens", with the token's name.
+	staleT2 := []bundle.Drop{{Kind: "mcp", Name: "docs-kb-t2", Code: bundle.CodeTokenStale, Entry: "docs-kb", Token: "t2",
+		Host: "kb.example.com", Reason: "needs a token for kb.example.com"}}
+	got := run(kbResolveEnv(false, kbBearerTok("t1", good), kbBearerTok("t2", other)), "t1", "t2")
+	if want := []bundle.LibServer{pipeServer("docs-kb-t1", "t1", false)}; !reflect.DeepEqual(got.MCP, want) {
+		t.Fatalf("servers = %+v", got.MCP)
+	}
+	if len(got.Grants) != 1 || got.Grants[0].Name != "docs-kb-t1" {
+		t.Fatalf("grants = %+v", got.Grants)
+	}
+	if !reflect.DeepEqual(got.Drops, staleT2) {
+		t.Fatalf("drops = %+v", got.Drops)
+	}
+	// A token that is gone altogether is the same.
+	got = run(kbResolveEnv(false, kbBearerTok("t1", good)), "t1", "t2")
+	if len(got.MCP) != 1 || len(got.Grants) != 1 || !reflect.DeepEqual(got.Drops, staleT2) {
+		t.Fatalf("gone: %+v", got)
+	}
+	// Every saved token stale and a token that may be sent to the host exists:
+	// one drop by the entry's name, asking to choose again. The entry's own token
+	// is not used.
+	choose := []bundle.Drop{{Kind: "mcp", Name: "docs-kb", Code: bundle.CodeTokenChoice, Entry: "docs-kb",
+		Host: "kb.example.com", Reason: "choose which tokens for kb.example.com it uses"}}
+	for _, c := range []struct {
+		name   string
+		env    ResolveEnv
+		tokens []string
+	}{
+		{"two stale, the entry's own token is a candidate", kbResolveEnv(false, kbBearerTok("kb-tok", good)), []string{"t1", "t2"}},
+		{"one stale, another candidate", kbResolveEnv(false, kbBearerTok("t1", good), kbBearerTok("t2", other)), []string{"t2"}},
+	} {
+		got = run(c.env, c.tokens...)
+		if len(got.MCP) != 0 || len(got.Grants) != 0 || !reflect.DeepEqual(got.Drops, choose) {
+			t.Fatalf("%s: %+v", c.name, got)
+		}
+	}
+	// Every saved token stale and no token may be sent to the host: one drop by
+	// the entry's name that sends the user to Credentials.
+	need := []bundle.Drop{{Kind: "mcp", Name: "docs-kb", Code: bundle.CodeCredential, Entry: "docs-kb", Host: "kb.example.com",
+		Reason: "needs a token for kb.example.com"}}
+	for _, c := range []struct {
+		name   string
+		env    ResolveEnv
+		tokens []string
+	}{
+		{"two saved, none may go to the host", kbResolveEnv(false, kbBearerTok("t1", other), kbBearerTok("t2", other)), []string{"t1", "t2"}},
+		{"one saved, gone, no tokens", ResolveEnv{Broker: true}, []string{"t1"}},
+	} {
+		got = run(c.env, c.tokens...)
+		if len(got.MCP) != 0 || len(got.Grants) != 0 || !reflect.DeepEqual(got.Drops, need) {
+			t.Fatalf("%s: %+v", c.name, got)
+		}
+	}
+}
+
+// A locked store leaves out only the chosen tokens whose value is in it; a name
+// over the limit is left out, never cut.
+func TestResolveBearerChosenLockedAndLong(t *testing.T) {
+	good := config.TokenEgress{Host: "kb.example.com"}
+	inEnv := kbBearerTok("t2", good)
+	inEnv.Value = config.KeyRef{Type: "env", Var: "KB_T2"}
+	got := Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{multiPick("docs-kb", "t1", "t2")}, nil, noVersions, "agentbox-env",
+		kbResolveEnv(true, kbBearerTok("t1", good), inEnv))
+	if gs := serverNames(got); !reflect.DeepEqual(gs, []string{"docs-kb-t2"}) || len(got.Grants) != 1 {
+		t.Fatalf("locked: %+v", got)
+	}
+	if want := []bundle.Drop{{Kind: "mcp", Name: "docs-kb-t1", Code: bundle.CodeStoreLocked, Entry: "docs-kb", Reason: ReasonStoreLocked}}; !reflect.DeepEqual(got.Drops, want) {
+		t.Fatalf("locked drops = %+v", got.Drops)
+	}
+	long := strings.Repeat("b", 60)
+	got = Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{multiPick("docs-kb", "t1", long)}, nil, noVersions, "agentbox-env", kbBothTokens("t1", long))
+	name := "docs-kb-" + long
+	if gs := serverNames(got); !reflect.DeepEqual(gs, []string{"docs-kb-t1"}) || len(got.Grants) != 1 ||
+		len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeNameTooLong || got.Drops[0].Name != name || got.Drops[0].Token != long {
+		t.Fatalf("long: %+v", got)
+	}
+}
+
+// Two bearer servers of the pick get one name: the first token keeps it and
+// the later one is left out with its grant. The winner's grant stays, so the
+// server shown as loaded has its grant.
+func TestResolveClashDropsGrant(t *testing.T) {
+	// The entry kbBearerEntry is "docs-kb". "t" gives docs-kb-t; so does "docs-kb-t".
+	env := kbBothTokens("t", "docs-kb-t")
+	got := Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{multiPick("docs-kb", "t", "docs-kb-t")}, nil, noVersions, "agentbox-env", env)
+	if want := []bundle.LibServer{pipeServer("docs-kb-t", "t", false)}; !reflect.DeepEqual(got.MCP, want) {
+		t.Fatalf("servers = %+v", got.MCP)
+	}
+	if len(got.Grants) != 1 || got.Grants[0].Name != "docs-kb-t" || got.Grants[0].Token != "t" {
+		t.Fatalf("grants = %+v: want exactly the first token's", got.Grants)
+	}
+	if want := []bundle.Drop{{Kind: "mcp", Name: "docs-kb-t", Code: bundle.CodeNameClash, Entry: "docs-kb", Reason: ReasonNameClash}}; !reflect.DeepEqual(got.Drops, want) {
+		t.Fatalf("drops = %+v", got.Drops)
+	}
+	// Reversed: the other token is first, so it is the one that stays.
+	got = Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{multiPick("docs-kb", "docs-kb-t", "t")}, nil, noVersions, "agentbox-env", env)
+	if len(got.Grants) != 1 || got.Grants[0].Token != "docs-kb-t" || len(got.MCP) != 1 || got.MCP[0].Token != "docs-kb-t" {
+		t.Fatalf("reversed: %+v", got)
+	}
+}
+
+// The same on a stdio entry: one server, one name_clash drop.
+func TestResolveClashOneEntryTwoTokensStdio(t *testing.T) {
+	got := Resolve(Shipped(), []config.LibraryPick{multiPick("sentry", "prod", "sentry-prod")}, []config.StaticToken{sentryTok("prod"), sentryTok("sentry-prod")},
+		noVersions, "agentbox-env", ResolveEnv{})
+	if len(got.MCP) != 1 || got.MCP[0].Name != "sentry-prod" || got.MCP[0].Token != "prod" {
+		t.Fatalf("servers = %+v", got.MCP)
+	}
+	if want := []bundle.Drop{{Kind: "mcp", Name: "sentry-prod", Code: bundle.CodeNameClash, Entry: "sentry", Reason: ReasonNameClash}}; !reflect.DeepEqual(got.Drops, want) {
+		t.Fatalf("drops = %+v", got.Drops)
 	}
 }

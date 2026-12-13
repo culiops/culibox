@@ -597,6 +597,12 @@ function reachMCP(x) {
   return spawnDep("mcpLeftOutLines", "./accessmodel.js")(x.mcpRows, p, p ? p.name : "");
 }
 
+// reachMcpNames: the servers the library preview says load, by server name: its `mcp` is [{name, entry}] (#448: an entry with several chosen
+// tokens is one server each, named by the server-name rule, so the entry's name is not the server's). An item with no name is skipped.
+function reachMcpNames(l) {
+  return (l && Array.isArray(l.mcp) ? l.mcp : []).map((m) => (m && typeof m === "object" ? m.name : "")).filter((n) => typeof n === "string" && n !== "");
+}
+
 // reachLibrary: what the Library adds to a Box start (Task 21), as the preview /api/profiles/<name>/library answered, or null: on Host
 // nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, left_out, remote?}.
 // R14: its skill-kind left_out entries are drawn under the Library row (`lines`, accessmodel.js' mcpLeftOutLines model, never an Allow).
@@ -604,7 +610,7 @@ function reachLibrary(x) {
   const l = x.library && typeof x.library === "object" ? x.library : null;
   if (x.tier === "host" || !l) return null;
   const names = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === "string" && n !== "") : []);
-  const mcp = names(l.mcp);
+  const mcp = reachMcpNames(l);
   const skills = names(l.skills);
   // mcpLeftOutLines takes MCP items; a skill entry's kind is dropped so its code and name give the line.
   const out = (Array.isArray(l.left_out) ? l.left_out : []).filter((e) => e && e.kind === "skill").map((e) => Object.assign({}, e, { kind: undefined }));
@@ -632,7 +638,7 @@ function reachLeftOut(rows, library) {
   const seen = new Set();
   const out = [];
   const lib = library && Array.isArray(library.left_out) ? library.left_out : [];
-  const loaded = new Set(library && Array.isArray(library.mcp) ? library.mcp : []);
+  const loaded = new Set(reachMcpNames(library));
   const own = (Array.isArray(rows) ? rows : []).filter((r) => !(r && typeof r === "object" && loaded.has(r.name)));
   for (const r of own.concat(lib)) {
     if (!r || typeof r !== "object") continue;

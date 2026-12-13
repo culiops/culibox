@@ -56,7 +56,7 @@ const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "pfv-libr
 // row's link is the tab's name, which is capitalised. Exactly this literal and no wider list (1c, ruling C5).
 const TAB_LINK_LABELS = new Set(["Open Library"]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
-const ADDED = { "accessmodel.js": /library|skill|token it uses|your own Claude setup|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i };
+const ADDED = { "accessmodel.js": /library|skill|tokens? it uses|choose tokens|your own Claude setup|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i };
 
 function checked() {
   const out = [];
@@ -160,7 +160,7 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
   assert.strictEqual(probs[0].code, "credential");
   assert.strictEqual(probs[0].text, "Needs a Sentry token in this project.");
   // reachSummary reads libCount, mcpLeftOutLines and skillLeftOutWord by bare name (a function declaration is a property of the global).
-  const sum = run('reachSummary({ tier: "box", profile: { name: "p" }, library: { mcp: ["grafana"], skills: ["pre-flight"], left_out: [{ kind: "skill", name: "tf", code: "host_skill" }] } })');
+  const sum = run('reachSummary({ tier: "box", profile: { name: "p" }, library: { mcp: [{ name: "grafana", entry: "grafana" }], skills: ["pre-flight"], left_out: [{ kind: "skill", name: "tf", code: "host_skill" }] } })');
   const texts = sum.map((p) => p.t);
   assert.ok(texts.includes("library: 1 MCP server, 1 skill"), JSON.stringify(texts));
   assert.ok(texts.includes("1 skill left out"), JSON.stringify(texts));

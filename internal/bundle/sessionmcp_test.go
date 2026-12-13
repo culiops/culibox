@@ -724,7 +724,7 @@ func TestPreviewLibraryMCPNeverProbes(t *testing.T) {
 	if !reflect.DeepEqual(loaded, []string{"wiki"}) || probe.probes != probes {
 		t.Fatalf("after Ensure: loaded %v drops %+v probes %d (was %d)", loaded, drops, probe.probes, probes)
 	}
-	if !slices.Contains(drops, Drop{Kind: "mcp", Name: "sen", Code: CodeImage, Reason: ReasonNotInBox}) {
+	if !slices.Contains(drops, Drop{Kind: "mcp", Name: "sen", Entry: "sen", Code: CodeImage, Reason: ReasonNotInBox}) {
 		t.Fatalf("drops = %+v", drops)
 	}
 	sm, err := p.SessionMCPLib(nil, true, nil, nil, lib, refuse)

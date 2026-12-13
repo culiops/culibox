@@ -17,7 +17,7 @@ const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const PROFILE = { name: "infra-prod", runtime: "box", runtime_asked: "box", bin: "claude", aws_connections: ["sandbox"], tokens: ["grafana"], network: "allowlist", editable: true };
 const META = { aws_connections: [{ name: "sandbox" }], static_tokens: [{ name: "grafana", hosts: [{ host: "grafana.example.com", port: 443 }] }] };
 const TODAY = [{ name: "docs-kb", host: "mcp.example-kb.com", port: 443, code: "not_allowed", allowable: true }];
-const LIB = { mcp: ["grafana"], skills: ["pre-flight", "terraform-review"], left_out: [{ name: "sentry", code: "credential", provider: "Sentry" }] };
+const LIB = { mcp: [{ name: "grafana", entry: "grafana" }], skills: ["pre-flight", "terraform-review"], left_out: [{ name: "sentry", code: "credential", provider: "Sentry" }] };
 const input = (over) => Object.assign({ tier: "box", profile: PROFILE, meta: META, cwd: "~/infra", mcpRows: TODAY.concat(LIB.left_out), library: LIB }, over || {});
 const text = (parts) => parts.map((p) => p.t).join(" · ");
 const names = (m) => JSON.parse(JSON.stringify(m.mcp.lines.map((l) => l.name))); // a vm realm's array is not this realm's for deepStrictEqual
@@ -46,7 +46,7 @@ test("D4: the rows hold Library right after Websites, then the MCP row with both
 
 test("a library with only skills, or only an MCP server, says only that; an empty library draws no part and no row", () => {
   assert.ok(text(reachSummary(input({ library: { mcp: [], skills: ["a"], left_out: [] } }))).includes("library: 1 skill"));
-  assert.strictEqual(row(reachRows(input({ library: { mcp: ["grafana"], skills: [], left_out: [] } })), "library").v, "MCP grafana");
+  assert.strictEqual(row(reachRows(input({ library: { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [] } })), "library").v, "MCP grafana");
   for (const library of [{ mcp: [], skills: [], left_out: [] }, null, undefined]) {
     const x = input({ library, mcpRows: null });
     assert.ok(!text(reachSummary(x)).includes("library"), JSON.stringify(library));
@@ -86,14 +86,14 @@ test("reachLeftOut keeps a server's host and port: the same name and code on two
 test("reachLeftOut: a server the library replaces (its name is in the loaded mcp list) is not listed from today's preview; a library entry that is itself left out stays", () => {
   const today = [{ name: "grafana", host: "mcp.mine.example.com", port: 443, code: "not_allowed", allowable: true }, { name: "docs-kb", host: "mcp.example-kb.com", port: 443, code: "not_allowed" }];
   const names = (r) => (r ? r.map((x) => x.name) : r);
-  assert.deepStrictEqual(names(reachLeftOut(today, { mcp: ["grafana"], skills: [], left_out: [] })), ["docs-kb"], "the user's grafana is replaced by the library's, so it is not shown");
-  assert.strictEqual(reachLeftOut(today.slice(0, 1), { mcp: ["grafana"], skills: [], left_out: [] }), null, "and not counted: nothing left");
+  assert.deepStrictEqual(names(reachLeftOut(today, { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [] })), ["docs-kb"], "the user's grafana is replaced by the library's, so it is not shown");
+  assert.strictEqual(reachLeftOut(today.slice(0, 1), { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [] }), null, "and not counted: nothing left");
   // the library's grafana is itself left out (not in the loaded list): both rows stay
   const both = reachLeftOut(today, { mcp: [], skills: [], left_out: [{ name: "grafana", kind: "mcp", code: "credential", provider: "Grafana" }] });
   assert.deepStrictEqual(names(both), ["grafana", "docs-kb", "grafana"]);
   // the library's own left-out rows are never filtered by the loaded list
-  assert.deepStrictEqual(names(reachLeftOut(null, { mcp: ["x"], left_out: [{ name: "x", code: "image" }] })), ["x"]);
-  const x = input({ mcpRows: reachLeftOut(today, { mcp: ["grafana"], skills: [], left_out: [] }), library: { mcp: ["grafana"], skills: [], left_out: [] } });
+  assert.deepStrictEqual(names(reachLeftOut(null, { mcp: [{ name: "x", entry: "x" }], left_out: [{ name: "x", code: "image" }] })), ["x"]);
+  const x = input({ mcpRows: reachLeftOut(today, { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [] }), library: { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [] } });
   assert.ok(text(reachSummary(x)).endsWith("1 MCP server left out"), text(reachSummary(x)));
 });
 
@@ -110,7 +110,7 @@ test("R14 words: host_skill and not_in_library lines; the skill left-out word", 
 });
 
 const SKILLS_OUT = [{ name: "pre-flight", kind: "skill", code: "host_skill" }, { name: "old-one", kind: "skill", code: "not_in_library" }];
-const withSkills = (over) => input(Object.assign({ library: { mcp: ["grafana"], skills: ["terraform-review"], left_out: LIB.left_out.map((e) => Object.assign({ kind: "mcp" }, e)).concat(SKILLS_OUT) } }, over || {}));
+const withSkills = (over) => input(Object.assign({ library: { mcp: [{ name: "grafana", entry: "grafana" }], skills: ["terraform-review"], left_out: LIB.left_out.map((e) => Object.assign({ kind: "mcp" }, e)).concat(SKILLS_OUT) } }, over || {}));
 
 test("R14: skill-kind lines sit under the Library row, and the summary says N skills left out; the MCP row and word keep MCP lines only", () => {
   const x = withSkills();
@@ -168,7 +168,7 @@ test("reachLeftOut: today's rows then the preview's left_out, one line per serve
   assert.deepStrictEqual(reachLeftOut(null, LIB).map((r) => r.name), ["sentry"]);
   assert.deepStrictEqual(reachLeftOut(TODAY, null).map((r) => r.name), ["docs-kb"]);
   assert.strictEqual(reachLeftOut(null, null), null);
-  assert.strictEqual(reachLeftOut([], { mcp: ["g"], skills: [], left_out: [] }), null, "an empty answer says nothing");
+  assert.strictEqual(reachLeftOut([], { mcp: [{ name: "g", entry: "g" }], skills: [], left_out: [] }), null, "an empty answer says nothing");
   const dup = reachLeftOut([{ name: "sentry", code: "credential", provider: "Sentry" }], LIB);
   assert.strictEqual(dup.length, 1, "the same server for the same reason is one line");
   assert.strictEqual(reachLeftOut(null, { left_out: [{ name: "sentry", code: "credential" }, { name: "sentry", code: "token_choice" }] }).length, 2);
@@ -345,4 +345,29 @@ test("paintReachRows draws the Library value, then its skill lines through accMC
   assert.strictEqual(v.children[1].className, "mcp-lines");
   assert.deepStrictEqual(drawn.map((d) => d.lines.length), [2, 2], "the Library's two skill lines, then the MCP row's two");
   assert.ok(drawn[0].lines[0].includes("your own Claude setup has a skill with this name"));
+});
+
+test("#448: two servers of one entry are two rows by server name, and a stale token's row has Choose tokens", () => {
+  const library = {
+    mcp: [{ name: "sentry-prod", entry: "sentry" }, { name: "sentry-staging", entry: "sentry" }, { name: "grafana", entry: "grafana" }],
+    skills: [],
+    left_out: [
+      { name: "sentry-old", entry: "sentry", kind: "mcp", code: "token_stale", provider: "Sentry" },
+      { name: "kb-bearer", entry: "kb-bearer", kind: "mcp", code: "token_choice" },
+    ],
+  };
+  const x = input({ library, mcpRows: reachLeftOut(null, library) });
+  const rows = reachRows(x);
+  assert.strictEqual(row(rows, "library").v, "MCP sentry-prod, sentry-staging, grafana", "one name per server, not per entry");
+  assert.ok(text(reachSummary(x)).includes("library: 3 MCP servers"), text(reachSummary(x)));
+  const mcp = row(rows, "mcp");
+  assert.deepStrictEqual(mcp.mcp.lines.map((l) => l.text), ["sentry-old — a chosen token is no longer in this project", "kb-bearer — choose which tokens it uses"]);
+  assert.deepStrictEqual(mcp.mcp.lines.map((l) => l.chooseTokens), ["Choose tokens", ""]);
+  assert.strictEqual(mcp.project, "infra-prod", "the action opens this project's Library block");
+  // A user's own server the library replaces: a server of the entry is in the loaded list by its server name.
+  const mine = reachLeftOut([{ name: "sentry-prod", host: "h.example.com", port: 443, code: "not_allowed" }], library);
+  assert.deepStrictEqual(mine.map((r) => r.name), ["sentry-old", "kb-bearer"], "the library's sentry-prod replaces the user's");
+  // Two stale servers of one entry are two rows, not one.
+  const two = reachLeftOut(null, { left_out: [{ name: "sentry-a", entry: "sentry", code: "token_stale" }, { name: "sentry-b", entry: "sentry", code: "token_stale" }] });
+  assert.deepStrictEqual(two.map((r) => r.name), ["sentry-a", "sentry-b"]);
 });

@@ -1103,6 +1103,32 @@ test("token add calls onCreated with the server's names", async () => {
   assert.strictEqual(p.box.credState().form, null, "the singleton is reset");
 });
 
+test("token add from a Library entry: opens on its form with no tiles, and saves with entry and no template", async () => {
+  const p = page({ tab: true });
+  const { opts, events } = hostOpts();
+  p.box.reply = credReply({ names: ["sentry-2"] });
+  // The entry's token_form: a tile-shaped form with no tile id of its own.
+  const form = { id: "", provider: "x", label: "Sentry", group: "tokens", values: ["Auth token"], fields: [
+    { key: "region", label: "Region", kind: "select", options: [{ value: "us", label: "US" }, { value: "self", label: "Self-hosted" }] },
+    { key: "url", label: "Self-hosted URL", kind: "url", when: { key: "region", values: ["self"] } },
+  ] };
+  opts.entry = { name: "sentry", form };
+  await p.box.credTokenAdd(null, undefined, opts);
+  assert.deepStrictEqual(p.calls.map((c) => c.path), ["/api/credentials"], "the providers are not loaded: the entry has the form");
+  assert.ok(opts.host.textContent.includes("Sentry token"), "the form is the entry's");
+  assert.ok(!opts.host.textContent.includes("Provider"), "no tiles to choose from");
+  assert.strictEqual(fieldIn(opts.host, "ct-sentry-name").value, "sentry", "the name starts from the entry's");
+  fieldIn(opts.host, "ct-sentry-v0").value = "tok-123";
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  const post = p.calls.find((c) => c.method === "POST");
+  assert.strictEqual(post.path, "/api/credentials/tokens/from-template");
+  assert.strictEqual(post.body.entry, "sentry");
+  assert.ok(!("template" in post.body));
+  assert.deepStrictEqual(post.body.fields, { region: "us" }, "the url waits for Self-hosted");
+  assert.deepStrictEqual(events, [["created", ["sentry-2"], "token"], ["close"]]);
+});
+
 test("token add: Cancel closes without reporting, and the singleton is reset", async () => {
   const p = page({ tab: true });
   const { opts, events } = hostOpts();

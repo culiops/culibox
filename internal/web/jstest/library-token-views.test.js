@@ -150,7 +150,7 @@ test("B3: the Library block still counts a bearer entry with no token as needing
 
 const PROFILE = { name: "infra-prod", runtime: "box", runtime_asked: "box", bin: "claude", tokens: ["grafana"], network: "allowlist", editable: true };
 const RMETA = { static_tokens: [TOK("grafana", "grafana.example.com")] };
-const LOADED = { mcp: ["grafana", "tracker"], skills: ["terraform-review", "incident-notes", "k8s-triage"], left_out: [], remote: [{ name: "tracker", host: HOST }] };
+const LOADED = { mcp: [{ name: "grafana", entry: "grafana" }, { name: "tracker", entry: "tracker" }], skills: ["terraform-review", "incident-notes", "k8s-triage"], left_out: [], remote: [{ name: "tracker", host: HOST }] };
 const input = (over) => Object.assign({ tier: "box", profile: PROFILE, meta: RMETA, cwd: "~/infra", mcpRows: null, library: LOADED }, over || {});
 const row = (rows, id) => rows.find((r) => r.id === id);
 const text = (parts) => parts.map((p) => p.t).join(" · ");
@@ -171,7 +171,7 @@ test("B4: a loaded bearer entry is one line in the MCP row, after Library; Websi
 });
 
 test("B4: a loaded line comes before the left-out lines and is not counted with them", () => {
-  const library = Object.assign({}, LOADED, { mcp: ["grafana", "tracker"], left_out: [{ name: "docs-search", kind: "mcp", code: "credential", host: DOCS, port: 443 }] });
+  const library = Object.assign({}, LOADED, { mcp: [{ name: "grafana", entry: "grafana" }, { name: "tracker", entry: "tracker" }], left_out: [{ name: "docs-search", kind: "mcp", code: "credential", host: DOCS, port: 443 }] });
   const x = input({ library });
   x.mcpRows = reachLeftOut(null, library);
   const lines = row(reachRows(x), "mcp").mcp.lines.map((l) => l.text);
@@ -200,7 +200,7 @@ test("PB1: the phone's rows are the same rows, a line of text", () => {
 });
 
 test("B5: a left-out bearer entry with the store locked reads 'credential store locked' and counts as left out", () => {
-  const library = { mcp: ["grafana"], skills: ["a"], left_out: [{ name: "tracker", kind: "mcp", code: "store_locked" }] };
+  const library = { mcp: [{ name: "grafana", entry: "grafana" }], skills: ["a"], left_out: [{ name: "tracker", kind: "mcp", code: "store_locked" }] };
   const x = input({ library });
   x.mcpRows = reachLeftOut(null, library);
   assert.strictEqual(row(reachRows(x), "mcp").v, "tracker — credential store locked");
@@ -227,9 +227,9 @@ test("spawnLibFetch keeps the preview's remote list, so the line is drawn", asyn
   assert.strictEqual(ctx.spawnLibFetch({ name: "infra-prod" }, ""), null);
   await tick();
   assert.deepStrictEqual(plain(painted[0].remote), [{ name: "tracker", host: HOST }]);
-  assert.deepStrictEqual(plain(painted[0].mcp), ["grafana", "tracker"]);
+  assert.deepStrictEqual(plain(painted[0].mcp), [{ name: "grafana", entry: "grafana" }, { name: "tracker", entry: "tracker" }], "the preview's mcp is kept as it came: objects");
   // An older server sends none: an empty list, never undefined.
-  const old = vm.createContext({ console, Object, Array, String, Number, Promise, Error, encodeURIComponent, api: async () => ({ mcp: ["a"], skills: [], left_out: [] }), deadlineSignal: () => undefined, renderSpawnReach: () => {} });
+  const old = vm.createContext({ console, Object, Array, String, Number, Promise, Error, encodeURIComponent, api: async () => ({ mcp: [{ name: "a", entry: "a" }], skills: [], left_out: [] }), deadlineSignal: () => undefined, renderSpawnReach: () => {} });
   vm.runInContext(read("spawnpanel.js").match(/^const spawnLib = .*$/m)[0] + "\n" + fnSrc("spawnpanel.js", "spawnLibFetch") + "\nthis.spawnLib = spawnLib; this.spawnLibFetch = spawnLibFetch;", old);
   old.spawnLibFetch({ name: "p" }, "");
   await tick();
@@ -295,7 +295,7 @@ test("a left_out item with code 'via' is an ordinary left-out line: not flagged 
   const m = mcpLeftOutLines([{ name: "tracker", kind: "mcp", code: "via", host: HOST, port: 443 }], null, "");
   assert.strictEqual(m.lines[0].text, "tracker — not available in this box");
   assert.notStrictEqual(m.lines[0].loaded, true);
-  const library = { mcp: ["grafana"], skills: [], left_out: [{ name: "tracker", kind: "mcp", code: "via", host: HOST, port: 443 }] };
+  const library = { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [{ name: "tracker", kind: "mcp", code: "via", host: HOST, port: 443 }] };
   const x = input({ library });
   x.mcpRows = reachLeftOut(null, library);
   assert.ok(text(reachSummary(x)).endsWith("1 MCP server left out"));

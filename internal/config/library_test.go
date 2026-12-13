@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestValidateLibrary(t *testing.T) {
 		wantMsg string
 	}{
 		{"valid list", libProfile(RuntimeBox,
-			LibraryPick{Kind: "mcp", Name: "sentry", Token: "sentry-prod"},
+			LibraryPick{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod"}},
 			LibraryPick{Kind: "mcp", Name: "grafana"},
 			LibraryPick{Kind: "skill", Name: "pre-flight"},
 			LibraryPick{Kind: "skill", Name: "sentry"}), "", ""},
@@ -37,8 +38,8 @@ func TestValidateLibrary(t *testing.T) {
 		{"duplicate", libProfile(RuntimeBox,
 			LibraryPick{Kind: "skill", Name: "a"}, LibraryPick{Kind: "skill", Name: "a"}), "library[1]", "twice"},
 		{"65 picks", libProfile(RuntimeBox, many...), "library", "at most 64"},
-		{"token on a skill", libProfile(RuntimeBox, LibraryPick{Kind: "skill", Name: "a", Token: "t"}), "library[0]", "token"},
-		{"bad token name", libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "a", Token: "Bad_Token"}), "library[0]", "token"},
+		{"token on a skill", libProfile(RuntimeBox, LibraryPick{Kind: "skill", Name: "a", Tokens: []string{"t"}}), "library[0]", "token"},
+		{"bad token name", libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "a", Tokens: []string{"Bad_Token"}}), "library[0]", "token"},
 		{"host runtime", libProfile(RuntimeHost, LibraryPick{Kind: "skill", Name: "a"}), "library", "runtime: box"},
 		{"unset runtime", libProfile("", LibraryPick{Kind: "skill", Name: "a"}), "library", "runtime: box"},
 	}
@@ -121,13 +122,13 @@ func TestCheckLibraryRefusesOnlyAddedPicks(t *testing.T) {
 	known := func(kind, name string) bool { return kind == "mcp" && name == "grafana" }
 	gone := LibraryPick{Kind: "skill", Name: "gone"}
 	prev := []LibraryPick{{Kind: "mcp", Name: "grafana"}, gone}
-	a := libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "grafana"}, LibraryPick{Kind: "skill", Name: "gone", Token: ""})
+	a := libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "grafana"}, LibraryPick{Kind: "skill", Name: "gone"})
 	if err := CheckLibrary(a, prev, known); err != nil {
 		t.Fatalf("a pick the stored project has = %v, want nil", err)
 	}
 	// Same kind and name is the same pick, whatever else it carries.
-	a = libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "sentry", Token: "t2"})
-	if err := CheckLibrary(a, []LibraryPick{{Kind: "mcp", Name: "sentry", Token: "t1"}}, known); err != nil {
+	a = libProfile(RuntimeBox, LibraryPick{Kind: "mcp", Name: "sentry", Tokens: []string{"t2"}})
+	if err := CheckLibrary(a, []LibraryPick{{Kind: "mcp", Name: "sentry", Tokens: []string{"t1"}}}, known); err != nil {
 		t.Fatalf("a kept pick with another token = %v, want nil", err)
 	}
 	// A new unknown pick is refused as before, with the index in the save.
@@ -149,12 +150,12 @@ func TestCheckLibraryRefusesOnlyAddedPicks(t *testing.T) {
 }
 
 func TestLibraryPickJSON(t *testing.T) {
-	in := `{"kind":"mcp","name":"sentry","token":"sentry-prod"}`
+	in := `{"kind":"mcp","name":"sentry","tokens":["sentry-prod"]}`
 	var p LibraryPick
 	if err := json.Unmarshal([]byte(in), &p); err != nil {
 		t.Fatal(err)
 	}
-	if p != (LibraryPick{Kind: "mcp", Name: "sentry", Token: "sentry-prod"}) {
+	if !reflect.DeepEqual(p, LibraryPick{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod"}}) {
 		t.Fatalf("decoded %+v", p)
 	}
 	out, _ := json.Marshal(p)
@@ -200,5 +201,98 @@ func TestLibraryGrantJSON(t *testing.T) {
 	}
 	if back != g {
 		t.Errorf("round trip: got %+v, want %+v", back, g)
+	}
+}
+
+func TestLibraryGrantJSONEntryChosen(t *testing.T) {
+	g := LibraryGrant{Name: "sentry-prod", Entry: "sentry", URL: "https://s.example.com/mcp", Host: "s.example.com",
+		Token: "sentry-prod", Chosen: true, Added: time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)}
+	b, err := json.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]any
+	if err := json.Unmarshal(b, &keys); err != nil {
+		t.Fatal(err)
+	}
+	if keys["entry"] != "sentry" || keys["chosen"] != true || len(keys) != 7 {
+		t.Errorf("keys = %v, want name, entry, url, host, token, chosen, added", keys)
+	}
+	var back LibraryGrant
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back != g {
+		t.Errorf("round trip: got %+v, want %+v", back, g)
+	}
+	// An old grant has neither key; a grant with neither writes neither.
+	old, _ := json.Marshal(LibraryGrant{Name: "kb", URL: "u", Host: "h", Token: "t"})
+	if strings.Contains(string(old), "entry") || strings.Contains(string(old), "chosen") {
+		t.Errorf("an empty entry and chosen must be omitted: %s", old)
+	}
+}
+
+func TestLibraryPickLegacyToken(t *testing.T) {
+	var p LibraryPick
+	if err := json.Unmarshal([]byte(`{"kind":"mcp","name":"sentry","token":"a"}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p.Tokens, []string{"a"}) {
+		t.Fatalf("Tokens = %v, want [a]", p.Tokens)
+	}
+	out, _ := json.Marshal(p)
+	if string(out) != `{"kind":"mcp","name":"sentry","tokens":["a"]}` {
+		t.Fatalf("re-encoded = %s", out)
+	}
+	// An empty legacy token is no choice.
+	var q LibraryPick
+	if err := json.Unmarshal([]byte(`{"kind":"mcp","name":"sentry","token":""}`), &q); err != nil || len(q.Tokens) != 0 {
+		t.Fatalf("empty token: %+v, %v", q, err)
+	}
+}
+
+func TestLibraryPickBothKeysRefused(t *testing.T) {
+	var p LibraryPick
+	err := json.Unmarshal([]byte(`{"kind":"mcp","name":"sentry","token":"a","tokens":["b"]}`), &p)
+	if err == nil || !strings.Contains(err.Error(), "use tokens") {
+		t.Fatalf("err = %v, want one containing %q", err, "use tokens")
+	}
+}
+
+func TestValidateLibraryTokens(t *testing.T) {
+	names := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("t%d", i)
+		}
+		return out
+	}
+	if MaxPickTokens != 8 {
+		t.Fatalf("MaxPickTokens = %d, want 8", MaxPickTokens)
+	}
+	cases := []struct {
+		name string
+		pick LibraryPick
+		ok   bool
+	}{
+		{"9 tokens", LibraryPick{Kind: "mcp", Name: "a", Tokens: names(9)}, false},
+		{"duplicate", LibraryPick{Kind: "mcp", Name: "a", Tokens: []string{"x", "y", "x"}}, false},
+		{"bad name", LibraryPick{Kind: "mcp", Name: "a", Tokens: []string{"Bad_Name"}}, false},
+		{"tokens on a skill", LibraryPick{Kind: "skill", Name: "a", Tokens: []string{"x"}}, false},
+		{"8 tokens", LibraryPick{Kind: "mcp", Name: "a", Tokens: names(8)}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateLibrary(libProfile(RuntimeBox, tc.pick))
+			if tc.ok && err != nil {
+				t.Fatalf("validateLibrary = %v, want nil", err)
+			}
+			if !tc.ok {
+				var fe *FieldError
+				if err == nil || !errors.As(err, &fe) || fe.Path != "library[0]" {
+					t.Fatalf("validateLibrary = %v, want a library[0] error", err)
+				}
+			}
+		})
 	}
 }

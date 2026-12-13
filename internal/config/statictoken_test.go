@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -595,6 +596,40 @@ func TestStaticTokenSendsBearerTo(t *testing.T) {
 	for _, c := range cases {
 		if got := c.tok.SendsBearerTo(c.host); got != c.want {
 			t.Errorf("%s: SendsBearerTo(%q) = %v, want %v", c.name, c.host, got, c.want)
+		}
+	}
+}
+
+// TestSendsBearerToShared448 feeds SendsBearerTo the rows the page's copy of the rule (librarymodel.js libSendsBearerTo) is tested
+// with, so the two cannot drift apart. The jstest "libSendsBearerTo agrees with the shared table" reads the same file.
+func TestSendsBearerToShared448(t *testing.T) {
+	raw, err := os.ReadFile("../testdata/sends-bearer-448.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Name  string `json:"name"`
+		Hosts []struct {
+			Host    string `json:"host"`
+			Port    int    `json:"port"`
+			Private bool   `json:"private"`
+		} `json:"hosts"`
+		Host string `json:"host"`
+		Want bool   `json:"want"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) < 10 {
+		t.Fatalf("the shared table has %d rows", len(rows))
+	}
+	for _, r := range rows {
+		tok := StaticToken{Name: "t"}
+		for _, h := range r.Hosts {
+			tok.Egress = append(tok.Egress, TokenEgress{Host: h.Host, Port: h.Port, Private: h.Private})
+		}
+		if got := tok.SendsBearerTo(r.Host); got != r.Want {
+			t.Errorf("%s: SendsBearerTo(%q) = %v, want %v", r.Name, r.Host, got, r.Want)
 		}
 	}
 }

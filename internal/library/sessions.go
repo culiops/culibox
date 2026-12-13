@@ -164,7 +164,7 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 		}
 		if err != nil {
 			log.Printf("library: box %s session %s: skill %q left out: %v", boxName, sessionID, sk.Name, err)
-			left = append(left, NotInBox(KindSkill, sk.Name))
+			left = append(left, NotInBox(KindSkill, sk.Name, sk.Name))
 		}
 	}
 	if err := root.Rename(tmp, sessionID); err != nil {

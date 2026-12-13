@@ -60,6 +60,12 @@ type LibServer struct {
 	Entry  string // the Library entry it comes from
 	Probe  string
 	Server map[string]any
+	// Token is the token entry the server is for: the one a stdio server runs
+	// with, or the one a bearer pipe's grant sends (the pipe never holds it).
+	// "" for a url or image server. Prod is that token's Prod flag, shown in
+	// the start note.
+	Token string
+	Prod  bool
 }
 
 // ComposeSessionMCP merges the three server sources with the precedence image >
@@ -80,11 +86,11 @@ func ComposeSessionMCP(user, image map[string]any, resolves map[string]bool, dro
 	return ComposeWithLibrary(user, image, resolves, drops, entries, nil, launcher)
 }
 
-// appendOnce adds d unless an identical drop is already there: a Library server
-// and a token entry of one name are both replaced by the image's, and that is
-// one fact.
+// appendOnce adds d unless a drop of the same server and words is already there
+// (the first one stays, with its Entry): a Library server and a token entry of
+// one name are both replaced by the image's, and that is one fact.
 func appendOnce(drops []Drop, d Drop) []Drop {
-	if slices.Contains(drops, d) {
+	if slices.ContainsFunc(drops, func(x Drop) bool { return x.Kind == d.Kind && x.Name == d.Name && x.Reason == d.Reason }) {
 		return drops
 	}
 	return append(drops, d)
@@ -104,13 +110,14 @@ func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, dr
 		out[k] = v
 	}
 	drops = slices.Clone(drops)
+	libEntry := map[string]string{} // the kept Library servers' entries, by server name
 	for _, l := range lib {
 		if l.Probe != "" && (launcher == "" || resolves != nil && (!resolves[launcher] || !resolves[l.Probe])) {
-			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Code: CodeImage, Reason: ReasonNotInBox})
+			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Code: CodeImage, Entry: l.Entry, Reason: ReasonNotInBox})
 			continue
 		}
 		if _, ok := image[l.Name]; ok {
-			drops = appendOnce(drops, Drop{Kind: "mcp", Name: l.Name, Reason: "replaced by the image's " + l.Name})
+			drops = appendOnce(drops, Drop{Kind: "mcp", Name: l.Name, Entry: l.Entry, Reason: "replaced by the image's " + l.Name})
 			continue
 		}
 		replaced := out[l.Name] != nil
@@ -124,6 +131,7 @@ func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, dr
 		}
 		drops = kept
 		out[l.Name] = l.Server
+		libEntry[l.Name] = l.Entry
 		if replaced {
 			drops = append(drops, Drop{Kind: "mcp", Name: l.Name, Reason: "replaced by the library's " + l.Name})
 		}
@@ -157,7 +165,8 @@ func ComposeWithLibrary(user, image map[string]any, resolves map[string]bool, dr
 		drops = kept
 		out[e.Server] = map[string]any{"type": "stdio", "command": launcher, "args": slices.Clone(e.Args)}
 		if replaced {
-			drops = append(drops, Drop{Kind: "mcp", Name: e.Server, Reason: "replaced by token entry " + e.Entry})
+			// Entry is the Library entry of a Library server this one replaced, if any.
+			drops = append(drops, Drop{Kind: "mcp", Name: e.Server, Entry: libEntry[e.Server], Reason: "replaced by token entry " + e.Entry})
 		}
 	}
 	for k, v := range image {
@@ -175,6 +184,13 @@ func ComposeLibraryReach(user, image map[string]any, resolves map[string]bool, d
 	if reach != nil {
 		var left []Drop
 		servers, left = LeaveOut(servers, reach)
+		// LeaveOut knows servers, not entries: a refused Library server's row
+		// names the Library entry it comes from.
+		for i := range left {
+			if j := slices.IndexFunc(lib, func(l LibServer) bool { return l.Name == left[i].Name }); j >= 0 && left[i].Entry == "" {
+				left[i].Entry = lib[j].Entry
+			}
+		}
 		all = append(all, left...)
 		leftOut = len(left)
 	}

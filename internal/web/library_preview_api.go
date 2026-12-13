@@ -21,12 +21,20 @@ func profileLibraryRoute(p string) (profile string, ok bool) {
 // for the session line) and never a url.
 type libraryLeftOutView struct {
 	Name      string `json:"name"`
+	Entry     string `json:"entry"`
 	Kind      string `json:"kind"`
 	Code      string `json:"code"`
 	Host      string `json:"host,omitempty"`
 	Port      int    `json:"port,omitempty"`
 	Allowable bool   `json:"allowable,omitempty"`
 	Provider  string `json:"provider,omitempty"`
+}
+
+// libraryMCPView is a server that loads: its name and the Library entry it
+// comes from. No token name: that view never carries one.
+type libraryMCPView struct {
+	Name  string `json:"name"`
+	Entry string `json:"entry"`
 }
 
 // libraryRemoteView is a loaded entry that CuliBox reaches for the box with a
@@ -40,7 +48,7 @@ type libraryRemoteView struct {
 // is sent only when an entry that needs a token loads, so a reply without one
 // reads as it always did.
 type libraryPreviewView struct {
-	MCP     []string             `json:"mcp"`
+	MCP     []libraryMCPView     `json:"mcp"`
 	Skills  []string             `json:"skills"`
 	LeftOut []libraryLeftOutView `json:"left_out"`
 	Remote  []libraryRemoteView  `json:"remote,omitempty"`
@@ -89,8 +97,10 @@ func (s *Server) handleProfileLibrary(w http.ResponseWriter, r *http.Request, pr
 }
 
 func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
-	out := libraryPreviewView{MCP: []string{}, Skills: []string{}, LeftOut: []libraryLeftOutView{}}
-	out.MCP = append(out.MCP, pv.MCP...)
+	out := libraryPreviewView{MCP: []libraryMCPView{}, Skills: []string{}, LeftOut: []libraryLeftOutView{}}
+	for _, m := range pv.MCP {
+		out.MCP = append(out.MCP, libraryMCPView{Name: m.Name, Entry: m.Entry})
+	}
 	out.Skills = append(out.Skills, pv.Skills...)
 	for _, g := range pv.Remote {
 		out.Remote = append(out.Remote, libraryRemoteView{Name: g.Name, Host: g.Host})
@@ -99,7 +109,7 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 		if d.Code == "" {
 			continue
 		}
-		out.LeftOut = append(out.LeftOut, libraryLeftOutView{Name: d.Name, Kind: d.Kind, Code: d.Code,
+		out.LeftOut = append(out.LeftOut, libraryLeftOutView{Name: d.Name, Entry: d.Entry, Kind: d.Kind, Code: d.Code,
 			Host: d.Host, Port: d.Port, Allowable: d.Allowable, Provider: d.Provider})
 	}
 	return out

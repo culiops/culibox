@@ -790,8 +790,8 @@ func fileVersion(t *testing.T, data string) int {
 
 func TestStoreFormatVersionFollowsBearer(t *testing.T) {
 	ts := newTestStore(t)
-	if FormatVersion != 2 {
-		t.Fatalf("FormatVersion = %d, want 2", FormatVersion)
+	if FormatVersion != 3 {
+		t.Fatalf("FormatVersion = %d, want 3", FormatVersion)
 	}
 	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
 		t.Fatal(err)

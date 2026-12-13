@@ -766,7 +766,8 @@ const libraryAuditAction = "library"
 
 // libraryAuditDetail is "on: <kind>/<name>, ..." for the entries a project
 // turns on after a change, sorted, bounded like fieldList; "on: nothing" for
-// none. Names only: a token choice is not listed.
+// none. An entry with a token choice lists the token names after it, "mcp/sentry
+// (sentry-prod, sentry-staging)": entry names only, never a value.
 func libraryAuditDetail(l []config.LibraryPick) string {
 	if len(l) == 0 {
 		return "on: nothing"
@@ -774,6 +775,9 @@ func libraryAuditDetail(l []config.LibraryPick) string {
 	names := make([]string, len(l))
 	for i, p := range l {
 		names[i] = p.Kind + "/" + p.Name
+		if len(p.Tokens) > 0 {
+			names[i] += " (" + strings.Join(p.Tokens, ", ") + ")"
+		}
 	}
 	sort.Strings(names)
 	const lead = "on: "
@@ -1410,7 +1414,9 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	if err := m.recordLocked(action, p.Name, detail); err != nil {
 		return "", err
 	}
-	if !slices.Equal(cur.Library, p.Library) {
+	if !slices.EqualFunc(cur.Library, p.Library, func(a, b config.LibraryPick) bool {
+		return a.Kind == b.Kind && a.Name == b.Name && slices.Equal(a.Tokens, b.Tokens)
+	}) {
 		if err := m.recordLocked(libraryAuditAction, p.Name, libraryAuditDetail(p.Library)); err != nil {
 			return "", err
 		}

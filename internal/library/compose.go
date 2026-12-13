@@ -19,8 +19,21 @@ const (
 	ReasonNotInLibrary = "is not in the library"
 	// ReasonHostSkill is a Library skill whose name the host's own setup carries [Q7].
 	ReasonHostSkill = "your own Claude setup has a skill with this name"
-	// ReasonTokenChoiceFmt names the provider's label [Q3].
-	ReasonTokenChoiceFmt = "choose which %s token it uses"
+	// ReasonTokenChoiceFmt names the provider's label [Q3] (draft words, #448).
+	ReasonTokenChoiceFmt = "choose which %s tokens it uses"
+	// ReasonTokenStaleFmt is one chosen token that is no longer in the project:
+	// the provider's label, then the token's name (draft words, #448).
+	ReasonTokenStaleFmt = "the chosen %s token %s is no longer in this project"
+	// ReasonNameClash is a server whose name another Library server of the
+	// session already has (draft words, #448).
+	ReasonNameClash = "another library server has this name"
+	// ReasonNameTooLongFmt is a derived server name over MaxServerName
+	// characters; the argument is that name (draft words, #448).
+	ReasonNameTooLongFmt = "%s: name too long, rename the token"
+	// ReasonBearerTokenChoiceFmt is a remote entry whose chosen tokens may all no
+	// longer be sent to its host while another token may: the argument is the
+	// host (draft words, #448).
+	ReasonBearerTokenChoiceFmt = "choose which tokens for %s it uses"
 	// ReasonTokenForHostFmt is a server that needs a token when no token entry
 	// of its name may be sent to its host (draft words).
 	ReasonTokenForHostFmt = "needs a token for %s"
@@ -56,6 +69,28 @@ type ResolveEnv struct {
 	Broker      bool
 }
 
+// MaxServerName is the longest server name CuliBox derives from an entry and a
+// token; a longer one is left out, never truncated (two cut names could meet).
+const MaxServerName = 63
+
+// ServerName is the name of the server that runs token for entry when saved is
+// the project's chosen tokens. One saved token (or none: the single-candidate
+// default) keeps the entry's name. Two or more give each its own: the token's
+// name when it already starts with "<entry>-", else "<entry>-<token>". The name
+// is decided by how many are saved, not how many are still valid. ok is false
+// when the name is over MaxServerName characters (the name is still returned).
+func ServerName(entry string, saved []string, token string) (string, bool) {
+	name := entry
+	if len(saved) > 1 {
+		if strings.HasPrefix(token, entry+"-") {
+			name = token
+		} else {
+			name = entry + "-" + token
+		}
+	}
+	return name, len(name) <= MaxServerName
+}
+
 // SkillCopy is one skill the session gets: its name, the read-only folder of
 // the stored version, and that version's inventory, which the copy into the
 // session's folder is checked against file by file (Sessions.Write).
@@ -84,7 +119,7 @@ func (s SessionSet) Empty() bool {
 // also carries (an account that inherits personal config): the host copy wins,
 // because the agent lists both and which one a name picks is not known.
 func HostSkillClash(name string) bundle.Drop {
-	return bundle.Drop{Kind: string(KindSkill), Name: name, Code: bundle.CodeHostSkill, Reason: ReasonHostSkill}
+	return bundle.Drop{Kind: string(KindSkill), Name: name, Code: bundle.CodeHostSkill, Entry: name, Reason: ReasonHostSkill}
 }
 
 // varNameRe is what a name in a shipped mapping must match to enter the launch
@@ -105,21 +140,69 @@ var varNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // env decides a remote server that needs a token (resolveBearer).
 func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticToken, versionDir func(Kind, string, string) (string, error), launcher string, env ResolveEnv) SessionSet {
 	var set SessionSet
+	seen := map[string]bool{} // the server names taken so far, in pick order
 	for _, p := range picks {
 		kind := Kind(p.Kind)
 		i := slices.IndexFunc(entries, func(e Entry) bool { return e.Kind == kind && e.Name == p.Name })
 		if i < 0 {
-			set.Drops = append(set.Drops, bundle.Drop{Kind: p.Kind, Name: p.Name, Code: bundle.CodeNotInLibrary, Reason: ReasonNotInLibrary})
+			set.Drops = append(set.Drops, bundle.Drop{Kind: p.Kind, Name: p.Name, Code: bundle.CodeNotInLibrary, Entry: p.Name, Reason: ReasonNotInLibrary})
 			continue
 		}
 		e := entries[i]
 		if kind == KindSkill {
 			set.resolveSkill(e, versionDir)
-		} else {
-			set.resolveMCP(e, p, bound, launcher, env)
+			continue
+		}
+		mcpFrom, grantsFrom, dropsFrom := len(set.MCP), len(set.Grants), len(set.Drops)
+		set.resolveMCP(e, p, bound, launcher, env)
+		// The first server to take a name keeps it; a later one with the same
+		// name is left out with its grant, so nothing of it stays reachable under
+		// the winner's name. The order is the pick order, then the saved token
+		// order: never a map's.
+		kept := slices.Clone(set.MCP[:mcpFrom])
+		for _, srv := range set.MCP[mcpFrom:] {
+			if seen[srv.Name] {
+				set.Drops = append(set.Drops, bundle.Drop{Kind: string(KindMCP), Name: srv.Name, Code: bundle.CodeNameClash,
+					Entry: srv.Entry, Reason: ReasonNameClash})
+				set.dropGrantFrom(grantsFrom, srv)
+				continue
+			}
+			seen[srv.Name] = true
+			kept = append(kept, srv)
+		}
+		set.MCP = kept
+		// A server left out as stale or too long still holds its name. If a later
+		// entry took it, the name would change meaning between sessions: this
+		// entry's server would lose it back once its token is bound again. A
+		// server of this pick's own is checked before, so the two never clash here.
+		for _, d := range set.Drops[dropsFrom:] {
+			if d.Code == bundle.CodeTokenStale || d.Code == bundle.CodeNameTooLong {
+				seen[d.Name] = true
+			}
 		}
 	}
 	return set
+}
+
+// dropGrantFrom removes the grant of the left-out server srv, from those
+// appended from index from on (the ones of the pick being resolved, never an
+// earlier winner's). It matches the server's name, entry and token: one pick can
+// give two tokens one server name, and the winner's grant, the same name for
+// another token, must stay. A grant with no Entry (written before an entry
+// could have several servers) is of the entry its name is.
+func (s *SessionSet) dropGrantFrom(from int, srv bundle.LibServer) {
+	out := s.Grants[:from:from]
+	for _, g := range s.Grants[from:] {
+		entry := g.Entry
+		if entry == "" {
+			entry = g.Name
+		}
+		if g.Name == srv.Name && entry == srv.Entry && g.Token == srv.Token {
+			continue
+		}
+		out = append(out, g)
+	}
+	s.Grants = out
 }
 
 func (s *SessionSet) resolveSkill(e Entry, versionDir func(Kind, string, string) (string, error)) {
@@ -129,26 +212,28 @@ func (s *SessionSet) resolveSkill(e Entry, versionDir func(Kind, string, string)
 			return
 		}
 	}
-	s.Drops = append(s.Drops, NotInBox(KindSkill, e.Name))
+	s.Drops = append(s.Drops, NotInBox(KindSkill, e.Name, e.Name))
 }
 
-// NotInBox is the drop for an entry a session cannot get in its box: the
+// NotInBox is the drop for something a session cannot get in its box: the
 // image lacks the program, the skill's copy is gone or fails its check, or the
-// box cannot show the session's Library folder.
-func NotInBox(k Kind, name string) bundle.Drop {
-	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeImage, Reason: bundle.ReasonNotInBox}
+// box cannot show the session's Library folder. name is the server's or the
+// skill's; entry is the Library entry it comes from, which is not name for one
+// of several servers an entry gives (sentry-prod is the entry sentry's).
+func NotInBox(k Kind, name, entry string) bundle.Drop {
+	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeImage, Entry: entry, Reason: bundle.ReasonNotInBox}
 }
 
 // NotShared is the drop for an entry whose session folder the box VM cannot see
 // yet (macOS, a VM set up before the Library folder was shared): the same entry
 // as NotInBox, with the fix in its words.
-func NotShared(k Kind, name string) bundle.Drop {
-	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeVMNotShared, Reason: bundle.ReasonVMNotShared}
+func NotShared(k Kind, name, entry string) bundle.Drop {
+	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeVMNotShared, Entry: entry, Reason: bundle.ReasonVMNotShared}
 }
 
 func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.StaticToken, launcher string, env ResolveEnv) {
 	if e.Needs.Auth != "" {
-		s.resolveBearer(e, env) // the pick's token is not used: the entry names its own
+		s.resolveBearer(e, p, env)
 		return
 	}
 	if e.Source.Type == "url" {
@@ -162,7 +247,7 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 	if e.Needs.Provider == "" {
 		// A stdio server with no credential has no token to start through; the
 		// table holds none, and a launch without a token is not built here.
-		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
+		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name, e.Name))
 		return
 	}
 	label := e.Needs.ProviderLabel
@@ -177,79 +262,154 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 			byName[t.Name] = t
 		}
 	}
-	choose := bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeTokenChoice,
+	choose := bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeTokenChoice, Entry: e.Name,
 		Provider: label, Reason: fmt.Sprintf(ReasonTokenChoiceFmt, label)}
-	var token string
-	switch {
-	case p.Token != "":
-		if !slices.Contains(candidates, p.Token) {
-			// A saved choice that no longer matches: with a token of the provider
-			// bound the user must choose again; CuliBox never picks one for them.
-			if len(candidates) > 0 {
-				s.Drops = append(s.Drops, choose)
-			} else {
-				s.Drops = append(s.Drops, credentialDrop(e.Name, label))
-			}
-			return
+	// saved is read, never sorted or filtered: the launcher's and the web's
+	// copies of a pick share its slice.
+	saved := p.Tokens
+	if len(saved) == 0 {
+		// No choice: the one bound token of the provider, named after the entry.
+		switch len(candidates) {
+		case 0:
+			s.Drops = append(s.Drops, credentialDrop(e.Name, e.Name, label))
+		case 1:
+			s.addStdio(e, e.Name, candidates[0], byName, label, launcher)
+		default:
+			s.Drops = append(s.Drops, choose)
 		}
-		token = p.Token
-	case len(candidates) == 1:
-		token = candidates[0]
-	case len(candidates) == 0:
-		s.Drops = append(s.Drops, credentialDrop(e.Name, label))
-		return
-	default:
-		s.Drops = append(s.Drops, choose)
 		return
 	}
+	// A choice that names no token still bound to the project: with a token of
+	// the provider bound the user must choose again; CuliBox never picks one for
+	// them. This is decided before any server, as one drop for the entry.
+	if !slices.ContainsFunc(saved, func(t string) bool { return slices.Contains(candidates, t) }) {
+		if len(candidates) > 0 {
+			s.Drops = append(s.Drops, choose)
+		} else {
+			s.Drops = append(s.Drops, credentialDrop(e.Name, e.Name, label))
+		}
+		return
+	}
+	// Each chosen token is one server, in the saved order. A stale one is left
+	// out by its own server's name and the others start.
+	for _, t := range saved {
+		name, ok := ServerName(e.Name, saved, t)
+		switch {
+		case !slices.Contains(candidates, t):
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeTokenStale,
+				Entry: e.Name, Token: t, Reason: fmt.Sprintf(ReasonTokenStaleFmt, label, t)})
+		case !ok:
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeNameTooLong,
+				Entry: e.Name, Token: t, Reason: fmt.Sprintf(ReasonNameTooLongFmt, name)})
+		default:
+			s.addStdio(e, name, t, byName, label, launcher)
+		}
+	}
+}
+
+// addStdio adds the server called name that runs entry e through token, or the
+// drop for why it cannot: the token holds none of the variables the server
+// reads (it would get an empty value), or the entry's mapping is not valid.
+func (s *SessionSet) addStdio(e Entry, name, token string, byName map[string]config.StaticToken, label, launcher string) {
 	if !tokenProvides(byName[token], e.Needs.Vars) {
-		// The token has none of the variables the server reads for some name:
-		// starting it would hand the server an empty value.
-		s.Drops = append(s.Drops, credentialDrop(e.Name, label))
+		s.Drops = append(s.Drops, credentialDrop(e.Name, name, label))
 		return
 	}
 	args, ok := launchArgs(e, token)
 	if !ok {
-		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
+		s.Drops = append(s.Drops, NotInBox(KindMCP, name, e.Name))
 		return
 	}
-	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name, Probe: e.Source.Command,
+	s.MCP = append(s.MCP, bundle.LibServer{Name: name, Entry: e.Name, Probe: e.Source.Command,
+		Token: token, Prod: byName[token].Prod,
 		Server: map[string]any{"type": "stdio", "command": launcher, "args": args}})
 }
 
 // resolveBearer is a remote server that needs a token. The box never connects
 // to it: the session gets the in-box pipe, a command server, and a grant that
-// lets the broker forward for it with the entry's token. In order: no broker
-// leaves it out as not in the box; no token entry of the entry's token name
-// that may be sent to its host (config.StaticToken.SendsBearerTo) as needing a
+// lets the broker forward for it with a token entry. With no saved choice that
+// token is the entry's own (Needs.Token), one server named after the entry.
+// With a saved choice each chosen token is one server and one grant, in the
+// saved order, named by ServerName; CuliBox never adds a token to a choice, and
+// an empty choice is no choice. Each token is checked on its own, and the
+// others start when one cannot: no token entry of its name that may be sent to
+// the entry's host (config.StaticToken.SendsBearerTo) is left out as needing a
 // token for the host; a token whose value is in the locked store as store
-// locked. The project's bound tokens are not used, and the token is not added
-// to them. An entry that is not a valid bearer entry is never composed, nor is
-// one whose address the broker could not forward to (pipeReachable).
-func (s *SessionSet) resolveBearer(e Entry, env ResolveEnv) {
+// locked; a name over MaxServerName as too long. No broker leaves the entry out
+// as not in the box. The candidates are all token entries, not the project's
+// bound ones, and a token is not added to them. An entry that is not a valid
+// bearer entry is never composed, nor is one whose address the broker could not
+// forward to (pipeReachable).
+func (s *SessionSet) resolveBearer(e Entry, p config.LibraryPick, env ResolveEnv) {
 	g, ok := BearerGrant(e) // the one shape check, before anything is appended
 	if !ok || !pipeReachable(g) || !env.Broker {
-		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
+		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name, e.Name))
 		return
 	}
-	host := g.Host
 	var tokens []config.StaticToken
 	if env.Tokens != nil {
 		tokens = env.Tokens()
 	}
-	i := slices.IndexFunc(tokens, func(t config.StaticToken) bool { return t.Name == e.Needs.Token })
-	if i < 0 || !tokens[i].SendsBearerTo(host) {
-		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeCredential,
-			Host: host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, host)})
+	// saved is read, never sorted or filtered: the launcher's and the web's
+	// copies of a pick share its slice.
+	saved := p.Tokens
+	if len(saved) == 0 {
+		s.addPipe(e, g, e.Name, tokens, env)
+		return
+	}
+	// A choice none of whose tokens may be sent to the host is left out once,
+	// by the entry's name, as a stdio entry is: with a token that may be sent,
+	// the user must choose again (CuliBox never picks one); with none, they need
+	// a token. Decided before any server.
+	candidate := func(t string) bool {
+		i := slices.IndexFunc(tokens, func(x config.StaticToken) bool { return x.Name == t })
+		return i >= 0 && tokens[i].SendsBearerTo(g.Host)
+	}
+	if !slices.ContainsFunc(saved, candidate) {
+		if slices.ContainsFunc(tokens, func(x config.StaticToken) bool { return x.SendsBearerTo(g.Host) }) {
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeTokenChoice,
+				Entry: e.Name, Host: g.Host, Reason: fmt.Sprintf(ReasonBearerTokenChoiceFmt, g.Host)})
+		} else {
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeCredential,
+				Entry: e.Name, Host: g.Host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, g.Host)})
+		}
+		return
+	}
+	// Each chosen token is one server, in the saved order. A stale one is left
+	// out by its own server's name and the others start.
+	for _, t := range saved {
+		name, ok := ServerName(e.Name, saved, t)
+		switch {
+		case !candidate(t):
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeTokenStale,
+				Entry: e.Name, Token: t, Host: g.Host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, g.Host)})
+		case !ok:
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeNameTooLong,
+				Entry: e.Name, Token: t, Reason: fmt.Sprintf(ReasonNameTooLongFmt, name)})
+		default:
+			c := g
+			c.Name, c.Entry, c.Token, c.Chosen = name, e.Name, t, true
+			s.addPipe(e, c, name, tokens, env)
+		}
+	}
+}
+
+// addPipe adds the pipe server called name for grant g, or the drop for why the
+// grant's token cannot be used.
+func (s *SessionSet) addPipe(e Entry, g config.LibraryGrant, name string, tokens []config.StaticToken, env ResolveEnv) {
+	i := slices.IndexFunc(tokens, func(t config.StaticToken) bool { return t.Name == g.Token })
+	if i < 0 || !tokens[i].SendsBearerTo(g.Host) {
+		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeCredential,
+			Entry: e.Name, Host: g.Host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, g.Host)})
 		return
 	}
 	if tokens[i].Value.Type == "store" && env.StoreLocked != nil && env.StoreLocked() {
-		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeStoreLocked,
-			Reason: ReasonStoreLocked})
+		s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeStoreLocked,
+			Entry: e.Name, Reason: ReasonStoreLocked})
 		return
 	}
-	s.MCP = append(s.MCP, bundle.LibServer{Name: e.Name, Entry: e.Name,
-		Server: map[string]any{"type": "stdio", "command": PipeCommand, "args": PipeArgs(e.Name)}})
+	s.MCP = append(s.MCP, bundle.LibServer{Name: name, Entry: e.Name, Token: g.Token, Prod: tokens[i].Prod,
+		Server: map[string]any{"type": "stdio", "command": PipeCommand, "args": PipeArgs(name)}})
 	s.Grants = append(s.Grants, g)
 }
 
@@ -304,12 +464,12 @@ func tokenProvides(t config.StaticToken, vars []VarMap) bool {
 	return true
 }
 
-func credentialDrop(name, label string) bundle.Drop {
+func credentialDrop(entry, name, label string) bundle.Drop {
 	article := "a"
 	if strings.ContainsRune("AEIOUaeiou", rune(label[0])) {
 		article = "an"
 	}
-	return bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeCredential,
+	return bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeCredential, Entry: entry,
 		Provider: label, Reason: "needs " + article + " " + label + " token"}
 }
 

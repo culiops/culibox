@@ -395,6 +395,10 @@ function accRefusedBlock(r, s) {
   return block;
 }
 
+// The two words a left-out row's open-the-project action says when it cannot (accAllowOpen, accOpenLibrary): one place each.
+const ACC_OPEN_REFUSED = "Settings holds unsaved changes. Save or discard them, then open it again.";
+const ACC_OPEN_UNAVAILABLE = (project) => "Could not open the project " + project + " here.";
+
 // accAllowOpen: "Open <project> with <host> filled in": hand the host to the project's editor as a new unsaved row and say why
 // when that cannot be done. The confirm is already closed; this saves nothing.
 async function accAllowOpen(project, host) {
@@ -406,8 +410,21 @@ async function accAllowOpen(project, host) {
     // "added" needs no word: the new row is on screen. The others would otherwise be silent.
     const said = await ask(project, host);
     if (said === "present") showToast(host + " is already in " + project + "'s websites. Save it there if it is not saved yet.");
-    else if (said === "refused") showToast("Settings holds unsaved changes. Save or discard them, then open it again.");
-    else if (said === "unavailable") showToast("Could not open the project " + project + " here.");
+    else if (said === "refused") showToast(ACC_OPEN_REFUSED);
+    else if (said === "unavailable") showToast(ACC_OPEN_UNAVAILABLE(project));
+  } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
+}
+
+// accOpenLibrary: "Choose tokens" on a left-out row (#448): the project's page at its Library block, where the ticks are (the phone: its editor, scrolled
+// to the block). Nothing is saved. The refusals are accAllowOpen's words; "opened" needs none.
+async function accOpenLibrary(project) {
+  const phone = typeof mobileActive === "function" && typeof window !== "undefined" && mobileActive(window.innerWidth);
+  const open = phone && typeof pfPhoneOpenLibrary === "function" ? pfPhoneOpenLibrary : typeof pfvOpenLibrary === "function" ? pfvOpenLibrary : null;
+  if (!open) { showToast("The project page is not available here.", { error: true }); return; }
+  try {
+    const said = await open(project);
+    if (said === "refused") showToast(ACC_OPEN_REFUSED);
+    else if (said === "unavailable") showToast(ACC_OPEN_UNAVAILABLE(project));
   } catch (e) { showToast(e && e.message ? e.message : "Could not open the project.", { error: true }); }
 }
 
@@ -478,6 +495,16 @@ function accMCPLines(m, project, ask) {
       if (ask.asked === l.name) {
         line.appendChild(accDenyConfirm(l.host, project, (focus) => ask.set(null, focus), { server: l.name, beforeOpen: ask.beforeOpen }));
       }
+    }
+    // #448: a saved token that is no longer in the project: its fix is the project's Library block. Not offered without a project to open.
+    if (l.chooseTokens && project) {
+      const b = accKey(accEl("button", "btn btn-sm", l.chooseTokens), "mcp:" + l.name, "mcp-choose");
+      b.type = "button";
+      b.onclick = async () => {
+        if (typeof ask.beforeOpen === "function") ask.beforeOpen();
+        await accOpenLibrary(project);
+      };
+      line.appendChild(b);
     }
     box.appendChild(line);
   }

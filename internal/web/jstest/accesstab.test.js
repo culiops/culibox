@@ -78,7 +78,7 @@ function page() {
   };
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["duration.js", "pending.js", "tier.js", "sessionrow.js", "steerrail.js", "elevation.js", "accessmodel.js", "accesstab.js", "elevbanner.js", "safetyhome.js"]) {
+  for (const f of ["duration.js", "pending.js", "tier.js", "sessionrow.js", "steerrail.js", "elevation.js", "accessmodel.js", "librarymodel.js", "accesstab.js", "elevbanner.js", "safetyhome.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   box.elevGrant = async (sid, o) => { box.grants.push({ sid, ...o }); return null; };
@@ -2065,4 +2065,43 @@ test("Left out of the box: a skill drop alone is the non-coded text, with or wit
   const coded = await mountMCP([{ kind: "skill", name: "x", code: "image", reason: "not available in this box" }]);
   assert.strictEqual(kvOf(coded.host, "Left out of the box").textContent, "x — not available in this box");
   assert.strictEqual(kvOf(coded.host, "Left out of the box").querySelectorAll(".mcp-line").length, 0);
+});
+
+// ---- #448: a stale token's left-out line has Choose tokens, which opens the project's Library block ---------------------
+
+const STALE_DROP = { kind: "mcp", name: "sentry-staging", entry: "sentry", reason: "r", code: "token_stale", provider: "Sentry" };
+const chooseBtn = (host) => buttons(host).filter((b) => b.textContent === "Choose tokens")[0];
+
+test("a token_stale drop is a line by its server name with Choose tokens, which opens the project's Library block", async () => {
+  const opened = [];
+  const p = await mountMCP([STALE_DROP, MCPD("other", "", "image", { allowable: false })], { pfvOpenLibrary: async (project) => { opened.push(project); return "opened"; } });
+  const kv = kvOf(p.host, "Left out of the box");
+  const lines = kv.querySelectorAll(".mcp-line");
+  assert.strictEqual(lines[0].textContent, "sentry-staging — a chosen token is no longer in this project" + "Choose tokens");
+  assert.strictEqual(lines[1].textContent, "other — not available in this box", "no action on another code");
+  assert.strictEqual(buttons(kv).filter((b) => b.textContent === "Choose tokens").length, 1);
+  assert.ok(has(chooseBtn(p.host), "btn", "btn-sm"));
+  assert.strictEqual(buttons(kv).filter((b) => b.textContent === "Allow for this project…").length, 0, "never an Allow for a token");
+  chooseBtn(p.host).click();
+  await tick();
+  assert.deepStrictEqual(opened, ["work"]);
+  assert.strictEqual(p.box.toasts.length, 0, "opened: no word");
+});
+
+test("Choose tokens says why it could not open: the project's unsaved changes, or no project here; the phone opens its own editor", async () => {
+  for (const [said, want] of [["refused", "Settings holds unsaved changes. Save or discard them, then open it again."], ["unavailable", "Could not open the project work here."]]) {
+    const p = await mountMCP([STALE_DROP], { pfvOpenLibrary: async () => said });
+    chooseBtn(p.host).click();
+    await tick();
+    assert.deepStrictEqual(p.box.toasts, [[want, false]], said);
+  }
+  const none = await mountMCP([STALE_DROP], {});
+  chooseBtn(none.host).click();
+  await tick();
+  assert.deepStrictEqual(none.box.toasts, [["The project page is not available here.", true]]);
+  const calls = [];
+  const phone = await mountMCP([STALE_DROP], { mobileActive: () => true, window: { innerWidth: 390 }, pfvOpenLibrary: async () => { calls.push("desktop"); return "opened"; }, pfPhoneOpenLibrary: async (n) => { calls.push("phone " + n); return "opened"; } });
+  chooseBtn(phone.host).click();
+  await tick();
+  assert.deepStrictEqual(calls, ["phone work"]);
 });

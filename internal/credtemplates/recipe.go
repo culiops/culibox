@@ -1,0 +1,149 @@
+package credtemplates
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/hostmatch"
+)
+
+// BuildRecipe makes the one token entry a token recipe describes, from the
+// user's answers. It is the one builder behind the Credentials tiles built from
+// a shipped recipe and behind a Library entry's own form. provider and
+// providerLabel come from the entry (the recipe holds neither); template is the
+// id recorded on the token (the tile's id, or "" when no tile derives from the
+// entry). An empty label becomes providerLabel. Like Build it does not run
+// StaticToken.Validate: there is no value yet, and the credential manager runs
+// it.
+//
+// A refusal reads "<Name>: <reason>" and is a *config.FieldError whose Path is
+// the field's key, so a caller can show it next to the field. A field that the
+// chosen option does not need is not read, and an answer for it is ignored, as
+// the tiles always did.
+func BuildRecipe(r config.TokenRecipe, provider, providerLabel, template, name, label string, prod bool, fields map[string]string) ([]config.StaticToken, error) {
+	if err := r.Validate(); err != nil {
+		return nil, err
+	}
+	for k := range fields {
+		if !slices.ContainsFunc(r.Fields, func(f config.RecipeField) bool { return f.Key == k }) {
+			return nil, fmt.Errorf("no field %q", k)
+		}
+	}
+	e := config.StaticToken{Name: name, Provider: provider, Template: template, Label: label, Prod: prod,
+		Env: slices.Clone(r.Value.Env)}
+	if e.Label == "" {
+		e.Label = providerLabel
+	}
+
+	// The select is read first (it is asked for first and decides what else is
+	// asked for), then the fields in form order.
+	var chosen *config.RecipeOption
+	if sel := r.Select(); sel != nil {
+		v := fields[sel.Key]
+		i := slices.IndexFunc(sel.Options, func(o config.RecipeOption) bool { return o.Value == v })
+		if i < 0 {
+			return nil, refuse(sel, errors.New("choose one of the listed options"))
+		}
+		chosen = &sel.Options[i]
+		for _, h := range chosen.Hosts {
+			e.Egress = append(e.Egress, config.TokenEgress{Host: h})
+		}
+	}
+	for _, f := range r.Fields {
+		if f.Kind == config.RecipeSelect {
+			continue
+		}
+		if when := r.When(f.Key); when != nil && (chosen == nil || !slices.Contains(chosen.Needs, f.Key)) {
+			continue
+		}
+		val := fields[f.Key]
+		switch f.Kind {
+		case config.RecipeURL:
+			h, port, base, err := httpsBase(val)
+			if err != nil {
+				return nil, refuse(&f, err)
+			}
+			if f.Plain && (port != 0 || base != "https://"+h) {
+				return nil, refuse(&f, errors.New(plainReason(f.Label)))
+			}
+			if f.Hosts {
+				e.Egress = append(e.Egress, config.TokenEgress{Host: h, Port: port})
+			}
+			for _, c := range f.Config {
+				setConfig(&e, c.Env, base+c.Suffix)
+			}
+		case config.RecipeEmail:
+			v, err := singleLineEmail(val)
+			if err != nil {
+				return nil, refuse(&f, err)
+			}
+			for _, c := range f.Config {
+				setConfig(&e, c.Env, v)
+			}
+		default: // text
+			v, err := singleLineText(val)
+			if err != nil {
+				return nil, refuse(&f, err)
+			}
+			for _, c := range f.Config {
+				setConfig(&e, c.Env, v)
+			}
+		}
+	}
+	out := []config.StaticToken{e}
+	if err := checkHosts(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func setConfig(e *config.StaticToken, env, v string) {
+	if e.ConfigEnv == nil {
+		e.ConfigEnv = map[string]string{}
+	}
+	e.ConfigEnv[env] = v
+}
+
+func refuse(f *config.RecipeField, err error) error {
+	return config.WithField(f.Key, fmt.Errorf("%s: %w", f.Name, err))
+}
+
+// plainReason is the refusal of a url field that must be the plain address. The
+// example is the text in the parentheses of the field's label.
+func plainReason(label string) string {
+	if i, j := strings.LastIndex(label, "("), strings.LastIndex(label, ")"); i >= 0 && j > i+1 {
+		return "use the plain address, such as " + label[i+1:j]
+	}
+	return "use the plain address: the scheme and the host, nothing after"
+}
+
+// singleLineText trims s and accepts one non-empty line with no control
+// character, at most 1024 bytes.
+func singleLineText(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	switch {
+	case s == "":
+		return "", errors.New("required")
+	case len(s) > 1024:
+		return "", errors.New("too long")
+	case strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f }):
+		return "", errors.New("must be on one line")
+	}
+	return s, nil
+}
+
+// checkHosts refuses an egress host that is an IP address or not a plain DNS
+// name: it never reaches the manager, and the refusal sits next to the form.
+func checkHosts(out []config.StaticToken) error {
+	for _, e := range out {
+		for _, h := range e.Egress {
+			if n, ok := hostmatch.Normalize(h.Host); !ok || n != h.Host {
+				return fmt.Errorf("host %q must be a DNS name (no IP address, no wildcard)", h.Host)
+			}
+		}
+	}
+	return nil
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/culiops/culibox/internal/config"
@@ -121,6 +122,9 @@ type Needs struct {
 	Auth          string   `json:"auth,omitempty"` // "" or AuthBearer
 	Token         string   `json:"token,omitempty"`
 	Vars          []VarMap `json:"vars,omitempty"`
+	// Recipe says how a token for this entry's provider is made (#448). Only an
+	// entry with a Provider has one.
+	Recipe *config.TokenRecipe `json:"recipe,omitempty"`
 }
 
 // VarMap maps an environment variable an MCP server wants to the credential
@@ -224,7 +228,50 @@ func (e Entry) Validate() error {
 			return errors.New("library: a git source needs a full 40- or 64-hex commit")
 		}
 	}
-	return e.validateAuth()
+	if err := e.validateAuth(); err != nil {
+		return err
+	}
+	return e.validateRecipe()
+}
+
+// validateRecipe checks Needs.Recipe: the recipe is valid, the entry is an mcp
+// entry that names the provider (the recipe holds neither: one source each),
+// and every Needs.Vars row passes tokenProvides on the token the recipe always
+// makes, so a token made from the recipe always matches the entry.
+func (e Entry) validateRecipe() error {
+	r := e.Needs.Recipe
+	if r == nil {
+		return nil
+	}
+	if e.Kind != KindMCP {
+		return errors.New("library: a token recipe is only for an mcp entry")
+	}
+	if e.Needs.Provider == "" || e.Needs.ProviderLabel == "" {
+		return errors.New("library: an entry with a token recipe names its provider and its label")
+	}
+	if err := r.Validate(); err != nil {
+		return fmt.Errorf("library: %w", err)
+	}
+	// The token the recipe always makes: the secret variables, and the config
+	// variables of the fields that are always asked for. Each Vars row must
+	// pass the very test the matcher runs on a token, so there is one rule.
+	made := config.StaticToken{Env: slices.Clone(r.Value.Env), ConfigEnv: map[string]string{}}
+	for _, f := range r.Fields {
+		if r.AlwaysShown(f.Key) {
+			for _, c := range f.Config {
+				made.ConfigEnv[c.Env] = ""
+			}
+		}
+	}
+	for _, m := range e.Needs.Vars {
+		if !tokenProvides(made, []VarMap{m}) {
+			if m.Want == "" {
+				return fmt.Errorf("library: the token recipe makes none of the variables %v", m.From)
+			}
+			return fmt.Errorf("library: the token recipe makes none of the variables for %q", m.Want)
+		}
+	}
+	return nil
 }
 
 // validateAuth checks Needs.Auth and Needs.Token: a bearer entry is a remote

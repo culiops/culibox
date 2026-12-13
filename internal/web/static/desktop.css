@@ -4135,9 +4135,11 @@
   #page-host > #settings-modal.as-page #pfv .lib-need .pfv-link[aria-disabled="true"]:hover { text-decoration: none; }
   #page-host > #settings-modal.as-page #pfv .lib-attn { margin: 2px 0 0; font-size: var(--t-sm); line-height: var(--lh-sm); font-weight: 400; color: var(--amber); }
   #page-host > #settings-modal.as-page #pfv .lib-chip { margin-left: 6px; vertical-align: 1px; font-family: var(--font-ui); }
-  #page-host > #settings-modal.as-page #pfv .lib-tok { display: flex; align-items: center; gap: 8px; margin: 2px 0 0 22px; }
-  #page-host > #settings-modal.as-page #pfv .lib-tok-l { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
-  #page-host > #settings-modal.as-page #pfv .lib-tok .pfv-ctl { width: auto; min-width: 180px; height: 28px; }
+  #page-host > #settings-modal.as-page #pfv .lib-tok { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 0 22px; }
+  #page-host > #settings-modal.as-page #pfv .lib-tok-l { flex: none; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); padding-top: 1px; }
+  #page-host > #settings-modal.as-page #pfv .lib-tok-list { display: grid; gap: 4px; min-width: 0; }
+  #page-host > #settings-modal.as-page #pfv .lib-tokrow { display: grid; gap: 0; }
+  #page-host > #settings-modal.as-page #pfv .lib-tokrow .lib-need { margin-left: 22px; }
   #page-host > #settings-modal.as-page #pfv .pfv-consq { max-width: 440px; margin-top: 12px; font-size: var(--t-md); }
   /* The critical-rm in-place warning (app.css .warnbox: danger tokens), set in the page's measure and type. */
   #page-host > #settings-modal.as-page #pfv .warnbox { max-width: 440px; margin-top: 8px; font-size: var(--t-sm); line-height: var(--lh-sm); border-radius: var(--r-ctl); overflow-wrap: anywhere; }

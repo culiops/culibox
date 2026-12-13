@@ -539,7 +539,7 @@ function libpTokenCell(tok, pick, err, onPick) {
   let select = null;
   if (tok.choices.length) {
     select = libpEl("select", "pfv-ctl pfv-select fld");
-    select.setAttribute("aria-label", LIB_TOKEN_LABEL);
+    select.setAttribute("aria-label", LIB_TOKEN_ONE);
     for (const c of [{ name: "" }].concat(tok.choices)) {
       const o = libpEl("option", "", c.name);
       o.value = c.name;
@@ -591,12 +591,12 @@ async function libpMcpStep(res) {
     if (tok) {
       for (const r of tok.rows) libpKv(kvs, r.label, r.value);
       const t = libpTokenCell(tok, pick, tokenNote, (v) => { pick = v; t.clearErr(); sync(); });
-      libpKv(kvs, LIB_TOKEN_LABEL, t.cell);
+      libpKv(kvs, LIB_TOKEN_ONE, t.cell);
       blocked = () => pick === "";
     } else {
       libpKv(kvs, "Kind", "MCP server");
       libpKv(kvs, "Websites", libpStr(res.host));
-      libpKv(kvs, LIB_TOKEN_LABEL, "none needed");
+      libpKv(kvs, LIB_TOKEN_ONE, "none needed");
     }
     const nodes = [where, kvs];
     if (note) nodes.push(libpHelp(note, true));

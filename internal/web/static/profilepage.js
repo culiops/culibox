@@ -1459,10 +1459,19 @@ async function pfvAddFolder(name, path) {
   return pfvAddRow("access", { kind: "folder", path }) ? "added" : "refused";
 }
 
-// pfvOpenAccessFor: Settings on `name`'s Access block, open for a new row (the part pfvAllowHost and pfvAddFolder share). The block's
-// record when it is ready; else the answer to give: "refused" (no name, the project cannot be edited, or an open block holds
-// changes: the page's own refusal shows and nothing is replaced) or "unavailable" (not the desktop page, or the project did not load).
-async function pfvOpenAccessFor(name) {
+// pfvOpenLibrary: a left-out row's "Choose tokens" (#448): Settings on `name`'s Library block, open as a form (its token ticks). Nothing is saved.
+// Answers "opened", "refused" or "unavailable" as pfvAllowHost does.
+async function pfvOpenLibrary(name) {
+  const rec = await pfvOpenAccessFor(name, "library");
+  return typeof rec === "string" ? rec : "opened";
+}
+
+// pfvOpenAccessFor: Settings on `name`'s Access block (or the block `id` names: the Library's, pfvOpenLibrary), open for a new row (the part
+// pfvAllowHost and pfvAddFolder share). The block's record when it is ready; else the answer to give: "refused" (no name, the project
+// cannot be edited, or an open block holds changes: the page's own refusal shows and nothing is replaced) or "unavailable" (not the
+// desktop page, or the project did not load).
+async function pfvOpenAccessFor(name, id) {
+  const block = id || "access";
   if (!name) return "refused";
   if (typeof openSettings === "function") openSettings("manage");
   if (!pfvOnPage()) return "unavailable";
@@ -1473,15 +1482,15 @@ async function pfvOpenAccessFor(name) {
   await pfvShow(name);
   if (pfvState.name !== name || !pfvState.doc) return "unavailable";
   // A block that holds changes is not added to: the same refusal as an Edit on another block.
-  const open = pfvState.edits.access;
+  const open = pfvState.edits[block];
   if (open && pfvEditDirty(open)) {
     pfvNudge();
     return "refused";
   }
   // The Settings tab is where the block is.
   if (pfvState.tab !== "settings" && !pfvSetTab("settings")) return "refused";
-  if (!pfvOpenBlock("access")) return "refused";
-  return pfvState.edits.access || "refused";
+  if (!pfvOpenBlock(block)) return "refused";
+  return pfvState.edits[block] || "refused";
 }
 
 // pfvTabLeave: another Settings tab (shell.js settingsLeave). Profiles itself is not leaving.
@@ -1517,11 +1526,16 @@ function pfvDrawerParts() {
 }
 
 // pfvDrawerStarter: the flow that makes a kind of credential, as a function of opts; null for a kind there is none of.
-// A token starts where the Credentials tab's own Add service token does (no group, no provider chosen for the user).
-function pfvDrawerStarter(kind) {
+// A token starts where the Credentials tab's own Add service token does (no group, no provider chosen for the user), or, when the
+// picker was opened by a Library entry's "Add access" (rec.ui.tokenEntry = {name, form}), on that entry's token form.
+function pfvDrawerStarter(kind, tokenEntry) {
   if (kind === "aws" && typeof awsOpenAdd === "function") return (opts) => awsOpenAdd(opts);
   if (kind === "github" && typeof credGitHubChoose === "function") return (opts) => credGitHubChoose(opts);
-  if (kind === "token" && typeof credTokenAdd === "function") return (opts) => credTokenAdd(null, undefined, opts);
+  if (kind === "token" && typeof credTokenAdd === "function") return (opts) => {
+    // The entry rides on the same opts object: credFlowCancel(d.opts) finds its flow by identity.
+    if (tokenEntry) opts.entry = tokenEntry;
+    return credTokenAdd(null, undefined, opts);
+  };
   return null;
 }
 
@@ -1532,7 +1546,7 @@ function pfvOpenDrawer(kind, blockId) {
   const id = blockId || pfvState.openBlock;
   const rec = pfvState.edits[id];
   const parts = pfvDrawerParts();
-  const start = pfvDrawerStarter(kind);
+  const start = pfvDrawerStarter(kind, kind === "token" && rec && rec.ui && rec.ui.tokenEntry ? rec.ui.tokenEntry : null);
   if (pfvDrawer || !rec || !rec.fields || !parts || !start || !pfvOnPage()) return false;
   const d = { kind, id, rec, parts, opts: null, inert: [], watch: null };
   d.opts = {
@@ -1551,6 +1565,8 @@ function pfvOpenDrawer(kind, blockId) {
   parts.scrim.onclick = () => { pfvCloseDrawer(); };
   parts.scrim.hidden = false;
   parts.drawer.hidden = false;
+  // The entry's start is used once: the next drawer of this block starts where the tab does.
+  if (rec.ui) rec.ui.tokenEntry = null;
   try {
     start(d.opts);
   } catch (e) {

@@ -1,0 +1,504 @@
+{
+  "atlassian//a@b.c": {
+    "refused": "url"
+  },
+  "atlassian/https://a.atlassian.net/": {
+    "refused": "email"
+  },
+  "atlassian/https://a.atlassian.net/a@b.c": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "JIRA_API_TOKEN",
+          "CONFLUENCE_API_TOKEN"
+        ],
+        "config_env": {
+          "CONFLUENCE_URL": "https://a.atlassian.net/wiki",
+          "CONFLUENCE_USERNAME": "a@b.c",
+          "JIRA_URL": "https://a.atlassian.net",
+          "JIRA_USERNAME": "a@b.c"
+        },
+        "egress": [
+          {
+            "host": "a.atlassian.net"
+          }
+        ],
+        "provider": "atlassian",
+        "label": "Atlassian",
+        "template": "atlassian"
+      }
+    ]
+  },
+  "atlassian/https://a.atlassian.net/bad": {
+    "refused": "email"
+  },
+  "atlassian/https://a.atlassian.net/x/a@b.c": {
+    "refused": "url"
+  },
+  "atlassian/https://a.atlassian.net:444/a@b.c": {
+    "refused": "url"
+  },
+  "atlassian/labelled-prod": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "JIRA_API_TOKEN",
+          "CONFLUENCE_API_TOKEN"
+        ],
+        "config_env": {
+          "CONFLUENCE_URL": "https://a.atlassian.net/wiki",
+          "CONFLUENCE_USERNAME": "a@b.c",
+          "JIRA_URL": "https://a.atlassian.net",
+          "JIRA_USERNAME": "a@b.c"
+        },
+        "egress": [
+          {
+            "host": "a.atlassian.net"
+          }
+        ],
+        "provider": "atlassian",
+        "label": "Our Jira",
+        "prod": true,
+        "template": "atlassian"
+      }
+    ]
+  },
+  "grafana/": {
+    "refused": "url"
+  },
+  "grafana/https://g.grafana.net": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+        ],
+        "config_env": {
+          "GRAFANA_URL": "https://g.grafana.net"
+        },
+        "egress": [
+          {
+            "host": "g.grafana.net"
+          }
+        ],
+        "provider": "grafana",
+        "label": "Grafana",
+        "template": "grafana"
+      }
+    ]
+  },
+  "grafana/https://g.grafana.net:8443/path/": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+        ],
+        "config_env": {
+          "GRAFANA_URL": "https://g.grafana.net:8443/path"
+        },
+        "egress": [
+          {
+            "host": "g.grafana.net",
+            "port": 8443
+          }
+        ],
+        "provider": "grafana",
+        "label": "Grafana",
+        "template": "grafana"
+      }
+    ]
+  },
+  "grafana/https://u:p@g.x": {
+    "refused": "url"
+  },
+  "grafana/labelled-prod": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+        ],
+        "config_env": {
+          "GRAFANA_URL": "https://g.grafana.net"
+        },
+        "egress": [
+          {
+            "host": "g.grafana.net"
+          }
+        ],
+        "provider": "grafana",
+        "label": "Our Grafana",
+        "prod": true,
+        "template": "grafana"
+      }
+    ]
+  },
+  "sentry/bad-region": {
+    "refused": "region"
+  },
+  "sentry/eu/": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "de.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/eu/http://x": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "de.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/eu/https://s.example.com": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "de.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/eu/https://s.example.com/sub/": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "de.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/eu/https://s.example.com:8443/": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "de.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/labelled-prod": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "de.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Our Sentry",
+        "prod": true,
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/none": {
+    "refused": "region"
+  },
+  "sentry/self/": {
+    "refused": "url"
+  },
+  "sentry/self/http://x": {
+    "refused": "url"
+  },
+  "sentry/self/https://s.example.com": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "config_env": {
+          "SENTRY_URL": "https://s.example.com"
+        },
+        "egress": [
+          {
+            "host": "s.example.com"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/self/https://s.example.com/sub/": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "config_env": {
+          "SENTRY_URL": "https://s.example.com/sub"
+        },
+        "egress": [
+          {
+            "host": "s.example.com"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/self/https://s.example.com:8443/": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "config_env": {
+          "SENTRY_URL": "https://s.example.com:8443"
+        },
+        "egress": [
+          {
+            "host": "s.example.com",
+            "port": 8443
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/us/": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "us.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/us/http://x": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "us.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/us/https://s.example.com": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "us.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/us/https://s.example.com/sub/": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "us.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  },
+  "sentry/us/https://s.example.com:8443/": {
+    "tokens": [
+      {
+        "name": "tok",
+        "value": {
+          "type": ""
+        },
+        "env": [
+          "SENTRY_AUTH_TOKEN"
+        ],
+        "egress": [
+          {
+            "host": "sentry.io"
+          },
+          {
+            "host": "us.sentry.io"
+          }
+        ],
+        "provider": "sentry",
+        "label": "Sentry",
+        "template": "sentry"
+      }
+    ]
+  }
+}

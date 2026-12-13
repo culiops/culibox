@@ -19,6 +19,7 @@ import (
 
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/credtemplates"
 	"github.com/culiops/culibox/internal/library"
 )
 
@@ -280,7 +281,7 @@ func TestLibraryAPIList(t *testing.T) {
 		config.AgentConfig{Name: "from-config", Bin: "claude", Runtime: config.RuntimeBox,
 			Library: []config.LibraryPick{{Kind: "mcp", Name: "grafana"}}})
 	g.project(t, "zeta", config.LibraryPick{Kind: "mcp", Name: "grafana"}, config.LibraryPick{Kind: "skill", Name: "pre-flight"})
-	g.project(t, "alpha", config.LibraryPick{Kind: "mcp", Name: "grafana", Token: "g1"})
+	g.project(t, "alpha", config.LibraryPick{Kind: "mcp", Name: "grafana", Tokens: []string{"g1"}})
 	g.lib.entries = []library.Entry{
 		{Name: "grafana", Kind: library.KindMCP, Origin: library.OriginShipped, Description: "Grafana",
 			Source: library.Source{Type: "image"}, Version: library.Version{Label: "2.3.0"}, EveryBox: true,
@@ -932,7 +933,7 @@ func TestLibraryOnAndTurnOff(t *testing.T) {
 	cfgPick := config.LibraryPick{Kind: "skill", Name: "pre-flight"}
 	g := newLibRig(t,
 		config.AgentConfig{Name: "cfg", Bin: "claude", Runtime: config.RuntimeBox, Library: []config.LibraryPick{cfgPick}})
-	g.project(t, "zed", cfgPick, config.LibraryPick{Kind: "mcp", Name: "grafana", Token: "t"})
+	g.project(t, "zed", cfgPick, config.LibraryPick{Kind: "mcp", Name: "grafana", Tokens: []string{"t"}})
 	g.project(t, "abe", cfgPick)
 	want := map[string][]string{"skill/pre-flight": {"abe", "cfg", "zed"}, "mcp/grafana": {"zed"}}
 	if got := g.pm.LibraryOn(); !reflect.DeepEqual(got, want) {
@@ -987,7 +988,7 @@ func TestProfileSaveLibraryAuditRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := base
-	p.Library = []config.LibraryPick{{Kind: "skill", Name: "b-skill"}, {Kind: "mcp", Name: "grafana", Token: "secret-looking-token-name"}}
+	p.Library = []config.LibraryPick{{Kind: "skill", Name: "b-skill"}, {Kind: "mcp", Name: "grafana", Tokens: []string{"secret-looking-token-name"}}}
 	save(p)
 	save(p) // the list did not change: no library row
 	p.Library = p.Library[:1]
@@ -997,7 +998,7 @@ func TestProfileSaveLibraryAuditRow(t *testing.T) {
 	want := []broker.CredEvent{
 		{Action: "created", Kind: "profile", Name: "work", Actor: "web"},
 		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "library"},
-		{Action: "library", Kind: "profile", Name: "work", Actor: "web", Detail: "on: mcp/grafana, skill/b-skill"},
+		{Action: "library", Kind: "profile", Name: "work", Actor: "web", Detail: "on: mcp/grafana (secret-looking-token-name), skill/b-skill"},
 		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "no field changed"},
 		{Action: "updated", Kind: "profile", Name: "work", Actor: "web", Detail: "library"},
 		{Action: "library", Kind: "profile", Name: "work", Actor: "web", Detail: "on: skill/b-skill"},
@@ -1226,5 +1227,38 @@ func TestLibraryAuditRowBearer(t *testing.T) {
 	}
 	if d := rec.events[0].Detail; len(d) > 200 || !strings.HasSuffix(d, " @ live service \u00b7 token "+strings.Repeat("t", 63)) {
 		t.Fatalf("detail (%d bytes) %q", len(d), d)
+	}
+}
+
+func TestLibraryEntryViewTokenForm(t *testing.T) {
+	var sentry library.Entry
+	for _, e := range library.Shipped() {
+		if e.Name == "sentry" {
+			sentry = e
+		}
+	}
+	v := libraryView(sentry, nil)
+	if v.TokenForm == nil {
+		t.Fatal("shipped sentry has no token_form")
+	}
+	var tile credtemplates.Template
+	for _, c := range credtemplates.All() {
+		if c.ID == "sentry" {
+			tile = c
+		}
+	}
+	if !reflect.DeepEqual(v.TokenForm.Fields, tile.Fields) || !reflect.DeepEqual(v.TokenForm.Values, tile.Values) {
+		t.Fatalf("token_form differs from the tile:\n got %+v\nwant %+v", v.TokenForm, tile)
+	}
+	b, _ := json.Marshal(v)
+	if !strings.Contains(string(b), `"token_form":{`) {
+		t.Fatalf("not on the wire: %s", b)
+	}
+
+	url := library.Entry{Name: "docs-kb", Kind: library.KindMCP, Origin: library.OriginAdded,
+		Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp"}}
+	b, _ = json.Marshal(libraryView(url, nil))
+	if strings.Contains(string(b), "token_form") {
+		t.Fatalf("a url entry has a token_form: %s", b)
 	}
 }
