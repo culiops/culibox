@@ -2,8 +2,9 @@ package secretstore
 
 import "testing"
 
-// SetWorkFactorForTest lowers the scrypt work factor of every passphrase wrap made
-// afterwards (n is age's log2 N, 1 to 30; 0 restores age's default). Tests in
+// SetWorkFactorForTest sets the scrypt work factor of every new passphrase wrap
+// (Init and Passwd) made afterwards (n is age's log2 N, 1 to 30; 0 restores age's
+// default). Unlock never reads it. Tests in
 // other packages call it once, in TestMain, so the real store runs fast. It panics
 // in any binary that is not a go test binary (testing.Testing), so a release build
 // cannot weaken a store: the call is the whole guard, and there is no flag or
