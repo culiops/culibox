@@ -533,15 +533,16 @@ func TestResolveBearerPickToken(t *testing.T) {
 	if len(got.MCP) != 1 || len(got.Grants) != 1 || got.Grants[0].Token != "pick-tok" || !got.Grants[0].Chosen || got.MCP[0].Name != "docs-kb" {
 		t.Fatalf("got %+v", got)
 	}
-	// The pick names a token that does not exist: left out, the entry's own is not used.
+	// The pick names a token that does not exist: left out once, asking to choose
+	// again; the entry's own token is not used.
 	got = Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{mcpPick("docs-kb", "gone")}, nil, noVersions, "agentbox-env", env)
-	if len(got.MCP) != 0 || len(got.Grants) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeCredential {
+	if len(got.MCP) != 0 || len(got.Grants) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeTokenChoice {
 		t.Fatalf("gone: got %+v", got)
 	}
 	// Only the entry's own token may be sent to the host: the pick's may not.
 	env = kbResolveEnv(false, kbBearerTok("kb-tok", good), kbBearerTok("pick-tok", config.TokenEgress{Host: "api.example.com"}))
 	got = Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{mcpPick("docs-kb", "pick-tok")}, nil, noVersions, "agentbox-env", env)
-	if len(got.MCP) != 0 || len(got.Grants) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeCredential {
+	if len(got.MCP) != 0 || len(got.Grants) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeTokenChoice {
 		t.Fatalf("pick token used: got %+v", got)
 	}
 }
@@ -878,30 +879,65 @@ func TestResolveBearerEmptyTokensIsDefault(t *testing.T) {
 // own server's name; the other still starts, under the name the saved count gave.
 func TestResolveBearerChosenStale(t *testing.T) {
 	good := config.TokenEgress{Host: "kb.example.com"}
-	env := kbResolveEnv(false, kbBearerTok("t1", good), kbBearerTok("t2", config.TokenEgress{Host: "api.example.com"}))
-	got := Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{multiPick("docs-kb", "t1", "t2")}, nil, noVersions, "agentbox-env", env)
+	other := config.TokenEgress{Host: "api.example.com"}
+	e := []Entry{kbBearerEntry()}
+	run := func(env ResolveEnv, tokens ...string) SessionSet {
+		return Resolve(e, []config.LibraryPick{multiPick("docs-kb", tokens...)}, nil, noVersions, "agentbox-env", env)
+	}
+	// Some stale, one valid: the valid one starts, named by the saved count; the
+	// stale one is left out by its own server's name, coded so the page offers
+	// "Choose tokens", with the token's name.
+	staleT2 := []bundle.Drop{{Kind: "mcp", Name: "docs-kb-t2", Code: bundle.CodeTokenStale, Entry: "docs-kb", Token: "t2",
+		Host: "kb.example.com", Reason: "needs a token for kb.example.com"}}
+	got := run(kbResolveEnv(false, kbBearerTok("t1", good), kbBearerTok("t2", other)), "t1", "t2")
 	if want := []bundle.LibServer{pipeServer("docs-kb-t1", "t1", false)}; !reflect.DeepEqual(got.MCP, want) {
 		t.Fatalf("servers = %+v", got.MCP)
 	}
 	if len(got.Grants) != 1 || got.Grants[0].Name != "docs-kb-t1" {
 		t.Fatalf("grants = %+v", got.Grants)
 	}
-	want := []bundle.Drop{{Kind: "mcp", Name: "docs-kb-t2", Code: bundle.CodeCredential, Entry: "docs-kb", Host: "kb.example.com",
-		Reason: "needs a token for kb.example.com"}}
-	if !reflect.DeepEqual(got.Drops, want) {
+	if !reflect.DeepEqual(got.Drops, staleT2) {
 		t.Fatalf("drops = %+v", got.Drops)
 	}
 	// A token that is gone altogether is the same.
-	env = kbResolveEnv(false, kbBearerTok("t1", good))
-	got = Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{multiPick("docs-kb", "t1", "t2")}, nil, noVersions, "agentbox-env", env)
-	if len(got.MCP) != 1 || len(got.Grants) != 1 || !reflect.DeepEqual(got.Drops, want) {
+	got = run(kbResolveEnv(false, kbBearerTok("t1", good)), "t1", "t2")
+	if len(got.MCP) != 1 || len(got.Grants) != 1 || !reflect.DeepEqual(got.Drops, staleT2) {
 		t.Fatalf("gone: %+v", got)
 	}
-	// Every chosen token stale: nothing loads and the entry's own token is not used.
-	env = kbResolveEnv(false, kbBearerTok("kb-tok", good))
-	got = Resolve([]Entry{kbBearerEntry()}, []config.LibraryPick{multiPick("docs-kb", "t1", "t2")}, nil, noVersions, "agentbox-env", env)
-	if len(got.MCP) != 0 || len(got.Grants) != 0 || len(got.Drops) != 2 {
-		t.Fatalf("all stale: %+v", got)
+	// Every saved token stale and a token that may be sent to the host exists:
+	// one drop by the entry's name, asking to choose again. The entry's own token
+	// is not used.
+	choose := []bundle.Drop{{Kind: "mcp", Name: "docs-kb", Code: bundle.CodeTokenChoice, Entry: "docs-kb",
+		Reason: "choose which tokens for kb.example.com it uses"}}
+	for _, c := range []struct {
+		name   string
+		env    ResolveEnv
+		tokens []string
+	}{
+		{"two stale, the entry's own token is a candidate", kbResolveEnv(false, kbBearerTok("kb-tok", good)), []string{"t1", "t2"}},
+		{"one stale, another candidate", kbResolveEnv(false, kbBearerTok("t1", good), kbBearerTok("t2", other)), []string{"t2"}},
+	} {
+		got = run(c.env, c.tokens...)
+		if len(got.MCP) != 0 || len(got.Grants) != 0 || !reflect.DeepEqual(got.Drops, choose) {
+			t.Fatalf("%s: %+v", c.name, got)
+		}
+	}
+	// Every saved token stale and no token may be sent to the host: one drop by
+	// the entry's name that sends the user to Credentials.
+	need := []bundle.Drop{{Kind: "mcp", Name: "docs-kb", Code: bundle.CodeCredential, Entry: "docs-kb", Host: "kb.example.com",
+		Reason: "needs a token for kb.example.com"}}
+	for _, c := range []struct {
+		name   string
+		env    ResolveEnv
+		tokens []string
+	}{
+		{"two saved, none may go to the host", kbResolveEnv(false, kbBearerTok("t1", other), kbBearerTok("t2", other)), []string{"t1", "t2"}},
+		{"one saved, gone, no tokens", ResolveEnv{Broker: true}, []string{"t1"}},
+	} {
+		got = run(c.env, c.tokens...)
+		if len(got.MCP) != 0 || len(got.Grants) != 0 || !reflect.DeepEqual(got.Drops, need) {
+			t.Fatalf("%s: %+v", c.name, got)
+		}
 	}
 }
 

@@ -1121,7 +1121,7 @@ func TestRecordMCP(t *testing.T) {
 }
 
 // design §17.3: the record of an exchange holds no tool name, method, argument,
-// header, token or result. The columns are pinned by name, so adding one needs
+// header, token value or result. The columns are pinned by name, so adding one needs
 // this test to change in review.
 func TestRecordMCPHasNoPayloadColumns(t *testing.T) {
 	a, err := OpenAudit(filepath.Join(t.TempDir(), "audit.db"))

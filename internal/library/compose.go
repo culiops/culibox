@@ -30,6 +30,10 @@ const (
 	// ReasonNameTooLongFmt is a derived server name over MaxServerName
 	// characters; the argument is that name (draft words, #448).
 	ReasonNameTooLongFmt = "%s: name too long, rename the token"
+	// ReasonBearerTokenChoiceFmt is a remote entry whose chosen tokens may all no
+	// longer be sent to its host while another token may: the argument is the
+	// host (draft words, #448).
+	ReasonBearerTokenChoiceFmt = "choose which tokens for %s it uses"
 	// ReasonTokenForHostFmt is a server that needs a token when no token entry
 	// of its name may be sent to its host (draft words).
 	ReasonTokenForHostFmt = "needs a token for %s"
@@ -344,16 +348,40 @@ func (s *SessionSet) resolveBearer(e Entry, p config.LibraryPick, env ResolveEnv
 		s.addPipe(e, g, e.Name, tokens, env)
 		return
 	}
+	// A choice none of whose tokens may be sent to the host is left out once,
+	// by the entry's name, as a stdio entry is: with a token that may be sent,
+	// the user must choose again (CuliBox never picks one); with none, they need
+	// a token. Decided before any server.
+	candidate := func(t string) bool {
+		i := slices.IndexFunc(tokens, func(x config.StaticToken) bool { return x.Name == t })
+		return i >= 0 && tokens[i].SendsBearerTo(g.Host)
+	}
+	if !slices.ContainsFunc(saved, candidate) {
+		if slices.ContainsFunc(tokens, func(x config.StaticToken) bool { return x.SendsBearerTo(g.Host) }) {
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeTokenChoice,
+				Entry: e.Name, Reason: fmt.Sprintf(ReasonBearerTokenChoiceFmt, g.Host)})
+		} else {
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: e.Name, Code: bundle.CodeCredential,
+				Entry: e.Name, Host: g.Host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, g.Host)})
+		}
+		return
+	}
+	// Each chosen token is one server, in the saved order. A stale one is left
+	// out by its own server's name and the others start.
 	for _, t := range saved {
 		name, ok := ServerName(e.Name, saved, t)
-		if !ok {
+		switch {
+		case !candidate(t):
+			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeTokenStale,
+				Entry: e.Name, Token: t, Host: g.Host, Reason: fmt.Sprintf(ReasonTokenForHostFmt, g.Host)})
+		case !ok:
 			s.Drops = append(s.Drops, bundle.Drop{Kind: string(KindMCP), Name: name, Code: bundle.CodeNameTooLong,
 				Entry: e.Name, Token: t, Reason: fmt.Sprintf(ReasonNameTooLongFmt, name)})
-			continue
+		default:
+			c := g
+			c.Name, c.Entry, c.Token, c.Chosen = name, e.Name, t, true
+			s.addPipe(e, c, name, tokens, env)
 		}
-		c := g
-		c.Name, c.Entry, c.Token, c.Chosen = name, e.Name, t, true
-		s.addPipe(e, c, name, tokens, env)
 	}
 }
 
