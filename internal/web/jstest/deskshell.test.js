@@ -598,6 +598,61 @@ test("paneHeaderModel: cost is the last slot on a wide pane, null when narrow, i
   assert.equal(d.paneHeaderModel({ tab, session: { ...working, cost_usd: 0 }, nowMs: NOW, boxRuntime: "runc", narrow: false }).cost, "$0.00");
 });
 
+test("paneHeaderModel: effort and the working folder are meta slots after the model, with the folder's full path as its title", () => {
+  const tab = { kind: "terminal", usage: () => ({ model: "opus-5-5", effort: "high", cwd: "/home/u/w448", pct: 34 }) };
+  const m = d.paneHeaderModel({ tab, session: { ...working, cwd: "/elsewhere" }, nowMs: NOW, boxRuntime: "runc", narrow: false });
+  assert.equal(m.effort, "effort high");
+  assert.equal(m.folder, "~/w448", "the usage cwd (where the agent works now) wins over the session's");
+  assert.equal(m.folderTitle, "/home/u/w448");
+});
+
+test("paneHeaderModel: the folder falls back to the session's cwd; a trailing slash does not matter", () => {
+  const tab = { kind: "terminal", usage: () => ({ model: "opus-5-5", pct: 34 }) };
+  const m = d.paneHeaderModel({ tab, session: { ...working, cwd: "/home/u/w448/" }, nowMs: NOW, boxRuntime: "runc", narrow: false });
+  assert.equal(m.folder, "~/w448");
+  assert.equal(m.folderTitle, "/home/u/w448/");
+  const noUsage = d.paneHeaderModel({ tab: { kind: "terminal" }, session: { ...working, cwd: "/home/u/api" }, nowMs: NOW, boxRuntime: "runc", narrow: false });
+  assert.equal(noUsage.folder, "~/api", "no usage yet: the session's cwd still shows");
+  assert.equal(noUsage.effort, null);
+});
+
+test("paneHeaderModel: a missing effort or cwd leaves out that unit only", () => {
+  const mk = (usage, session) => d.paneHeaderModel({ tab: { kind: "terminal", usage: () => usage }, session, nowMs: NOW, boxRuntime: "runc", narrow: false });
+  const noEffort = mk({ model: "opus-5", cwd: "/home/u/w448", pct: 5 }, working);
+  assert.equal(noEffort.effort, null);
+  assert.equal(noEffort.folder, "~/w448");
+  assert.equal(noEffort.ctx, "ctx 5%");
+  const noCwd = mk({ model: "opus-5", effort: "low", pct: 5 }, { ...working, cwd: "" });
+  assert.equal(noCwd.effort, "effort low");
+  assert.equal(noCwd.folder, null);
+  assert.equal(noCwd.folderTitle, null);
+  assert.equal(noCwd.model, "opus-5");
+  assert.equal(mk({ model: "opus-5", effort: "", cwd: "/", pct: 5 }, working).folder, null, "the root has no folder name to show");
+});
+
+test("paneHeaderModel: a narrow pane and a viewer carry no effort and no folder", () => {
+  const tab = { kind: "terminal", usage: () => ({ model: "opus-5", effort: "high", cwd: "/home/u/w448", pct: 5 }) };
+  const narrow = d.paneHeaderModel({ tab, session: working, nowMs: NOW, boxRuntime: "runc", narrow: true });
+  assert.strictEqual(narrow.effort, null);
+  assert.strictEqual(narrow.folder, null);
+  assert.strictEqual(narrow.folderTitle, null);
+  const viewer = d.paneHeaderModel({ tab: { kind: "viewer", path: "/a/b.md" }, session: { ...working, cwd: "/home/u/w448" }, nowMs: NOW, boxRuntime: "", narrow: false });
+  assert.strictEqual(viewer.effort, null);
+  assert.strictEqual(viewer.folder, null);
+});
+
+test("headerSyncKey moves with the usage's effort and working folder (the header paints both)", () => {
+  const u = { effort: "high", cwd: "/home/u/w448", pct: 1 };
+  const k = d.headerSyncKey("api", working, NOW, u);
+  assert.notEqual(d.headerSyncKey("api", working, NOW, { ...u, effort: "max" }), k, "effort changed");
+  assert.notEqual(d.headerSyncKey("api", working, NOW, { ...u, effort: "" }), k, "effort gone");
+  assert.notEqual(d.headerSyncKey("api", working, NOW, { ...u, cwd: "/home/u/other" }), k, "the agent moved folder");
+  assert.equal(d.headerSyncKey("api", working, NOW, { ...u, pct: 2 }), k, "ctx moves through tab.onUpdate, not this key");
+  assert.notEqual(d.headerSyncKey("api", { ...working, cwd: "/a" }, NOW, null), d.headerSyncKey("api", { ...working, cwd: "/b" }, NOW, null), "the session's cwd is the fallback folder");
+  assert.equal(d.headerSyncKey("api", { ...working, cwd: "/a" }, NOW, { cwd: "/b" }), d.headerSyncKey("api", { ...working, cwd: "/z" }, NOW, { cwd: "/b" }), "the usage's wins, as the header does");
+  assert.equal(d.headerSyncKey("api", working, NOW), d.headerSyncKey("api", working, NOW, null), "no usage argument = no usage");
+});
+
 test("headerSyncKey moves with the name and with cost_usd, and not with anything else", () => {
   const k = d.headerSyncKey("api", { ...working, cost_usd: 1.5 });
   assert.notEqual(d.headerSyncKey("api2", { ...working, cost_usd: 1.5 }), k, "rename");

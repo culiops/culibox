@@ -370,6 +370,27 @@ test("setUsage re-syncs the tree exactly when the agent's worktree changes", () 
   }
 });
 
+// The pane header shows the working folder, so a move of the usage's cwd (and only a move) repaints it.
+test("setUsage repaints (onUpdate) when the cwd moves, and not when nothing it shows moved", () => {
+  const { TerminalTab } = require("../static/terminal-tab.js");
+  const tab = Object.create(TerminalTab.prototype);
+  tab.agentCwd = "";
+  let paints = 0;
+  tab.onUpdate = () => { paints++; };
+  global.syncFocusedTree = () => {};
+  try {
+    tab.setUsage({ contextTokens: 1, model: "m", effort: "low", cwd: "/a" });
+    assert.strictEqual(paints, 1);
+    tab.setUsage({ contextTokens: 1, model: "m", effort: "low", cwd: "/a" });
+    assert.strictEqual(paints, 1, "same readout: no repaint");
+    tab.setUsage({ contextTokens: 1, model: "m", effort: "low", cwd: "/b" });
+    assert.strictEqual(paints, 2, "the folder moved");
+    assert.strictEqual(tab.usage().cwd, "/b", "the header reads the new folder from usage()");
+  } finally {
+    delete global.syncFocusedTree;
+  }
+});
+
 // #50: a box-only click says what IS shared, not just "no".
 test("box-only click toast says only /tmp/playwright-mcp is shared", () => {
   const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "../static/terminal-tab.js"), "utf8");

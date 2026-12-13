@@ -529,6 +529,15 @@ test("the Files toggle is the kit's ghost button, not a tab: no bespoke look, on
   assert.strictEqual(headerRule(/^\s*\.ph-lbl\s*\{/).body.match(/\.ph-files \{ padding: 0 4px; \}/).length, 1, "icon mode: a 24px square");
 });
 
+test("the meta's folder unit is capped with an ellipsis so a long folder name cannot crowd out the session name", () => {
+  const f = rulesFor(".ph-folder").join(" ");
+  assert.match(f, /max-width:\s*\d+ch/, "a cap");
+  assert.match(f, /overflow:\s*hidden/);
+  assert.match(f, /text-overflow:\s*ellipsis/);
+  assert.match(rulesFor(".mi-folder").join(" "), /min-width:\s*0/, "the unit may shrink below its content");
+  assert.deepStrictEqual([".mi-effort", ".mi-folder"].flatMap((c) => rulesFor(c)).filter((b) => /order:/.test(b)), [], "no unit is re-ordered");
+});
+
 test("the meta is the kit's .ph-meta look (mono, --t-xs, --muted) and gives way in whole units, cost first", () => {
   const m = rulesFor(".ph-meta").join(" ");
   assert.match(m, /font:\s*var\(--t-xs\)\/var\(--lh-xs\) var\(--font-mono\)/);
