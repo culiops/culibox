@@ -783,7 +783,7 @@ test("a stale saved token is listed ticked with its line", async () => {
   let e = entOf(t, "sentry");
   assert.deepStrictEqual(tickRows(e), [["sentry-a", false], ["sentry-gone", true]], "candidates first, then the stale saved names");
   assert.deepStrictEqual(ticksOf(e).map((x) => x.line), ["", "sentry-gone: no longer in this project"]);
-  assert.deepStrictEqual(texts(e, "lib-need"), ["sentry-gone: no longer in this project"], "the line sits by its tick, once");
+  assert.deepStrictEqual(texts(e, "lib-need"), ["Choose the Sentry token it uses.", "sentry-gone: no longer in this project"], "the choose line (as Go's token_choice), then the stale line by its tick, once");
   assert.strictEqual(e.all((n) => n.tag === "button").length, 0);
   // Unticking it ends the problem; ticking the bound one chooses it.
   setTick(e, "sentry-gone", false);
