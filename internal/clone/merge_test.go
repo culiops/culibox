@@ -27,7 +27,8 @@ func newMergeFx(t *testing.T, br string) *mergeFx {
 	if err := os.MkdirAll(of, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	noManagedSettings(t) // the host's own managed Claude Code settings never join a test
+	// The host's own managed Claude Code settings never join a test: TestMain points them
+	// at a file that is not there. A test that needs its own calls noManagedSettings.
 	x := &mergeFx{t: t, of: of, br: br}
 	fixtureGit(t, of, "init", "-q")
 	fixtureGit(t, of, "symbolic-ref", "HEAD", "refs/heads/"+br)
@@ -155,6 +156,7 @@ func wantMerged(t *testing.T, got *MergeResult) {
 }
 
 func TestMergeHomeFastForwards(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	from := x.tip()
 	to := x.box("main",
@@ -185,6 +187,7 @@ func TestMergeHomeFastForwards(t *testing.T) {
 }
 
 func TestMergeHomeNothingToDo(t *testing.T) {
+	t.Parallel()
 	t.Run("equal", func(t *testing.T) {
 		x := newMergeFx(t, "main")
 		fixtureGit(t, x.of, "update-ref", "refs/heads/box/main", x.tip())
@@ -215,6 +218,7 @@ func TestMergeHomeNothingToDo(t *testing.T) {
 // box/X is shared by every clone of the repo and written by `culibox clone
 // fetch` too: only a box/X at this clone's own tip for X is merged.
 func TestMergeHomeOnlyThisClonesTip(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		tips  func(x *mergeFx, to string) map[string]string
@@ -251,6 +255,7 @@ func TestMergeHomeOnlyThisClonesTip(t *testing.T) {
 }
 
 func TestMergeHomeSameNameOnly(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "master")
 	to := x.box("master", map[string]string{"b.txt": "b"})
 	got := x.run(newRec(t), &auditRec{})
@@ -271,6 +276,7 @@ func TestMergeHomeSameNameOnly(t *testing.T) {
 }
 
 func TestMergeHomeDetached(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"b.txt": "b"})
 	fixtureGit(t, x.of, "checkout", "-q", "--detach")
@@ -280,6 +286,7 @@ func TestMergeHomeDetached(t *testing.T) {
 // A detached HEAD is reported only when this clone's work is waiting: a repo
 // with no box work of this profile has nothing to say about it.
 func TestMergeHomeDetachedNeedsBoxWork(t *testing.T) {
+	t.Parallel()
 	// No box/main at all.
 	x := newMergeFx(t, "main")
 	fixtureGit(t, x.of, "checkout", "-q", "--detach")
@@ -310,6 +317,7 @@ func TestMergeHomeDetachedNeedsBoxWork(t *testing.T) {
 // The detached check lists the branches once, whatever the number of tips, and
 // never passes a branch name back to git.
 func TestMergeHomeDetachedListsBranchesOnce(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	tips := map[string]string{}
 	for _, n := range []string{"b1", "b2", "b3", "d\u00e9j\u00e0", "feat/x", "feat/-y"} {
@@ -382,6 +390,7 @@ func (l listGit) Run(ctx context.Context, dir string, env []string, args ...stri
 
 // A branch list that does not read exactly as expected is a failure, not "nothing waits".
 func TestMergeHomeDetachedMalformedBranchList(t *testing.T) {
+	t.Parallel()
 	id := strings.Repeat("a", 40)
 	for name, out := range map[string]string{
 		"cut short":       "refs/heads/main commit " + id,
@@ -414,6 +423,7 @@ func TestMergeHomeDetachedMalformedBranchList(t *testing.T) {
 }
 
 func TestMergeHomeDiverged(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"b.txt": "b"})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -429,6 +439,7 @@ func TestMergeHomeDiverged(t *testing.T) {
 }
 
 func TestMergeHomeDirty(t *testing.T) {
+	t.Parallel()
 	t.Run("modified", func(t *testing.T) {
 		x := newMergeFx(t, "main")
 		x.box("main", map[string]string{"b.txt": "b"})
@@ -457,6 +468,7 @@ func TestMergeHomeDirty(t *testing.T) {
 }
 
 func TestMergeHomeUntrackedInTheWay(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"new.txt": "box"})
 	x.write("new.txt", "mine")
@@ -478,6 +490,7 @@ func TestMergeHomeUntrackedInTheWay(t *testing.T) {
 // git merge overwrites an ignored file by default; the user's own (a .env, a
 // local config) must survive a box commit that force-added the same name.
 func TestMergeHomeIgnoredFileInTheWay(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("ignore", map[string]string{".gitignore": "local.cfg\n"})
 	before := x.tip()
@@ -499,6 +512,7 @@ func TestMergeHomeIgnoredFileInTheWay(t *testing.T) {
 }
 
 func TestMergeHomeRepoMergeFFFalse(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	to := x.box("main", map[string]string{"b.txt": "b"})
 	fixtureGit(t, x.of, "config", "merge.ff", "false")
@@ -509,6 +523,7 @@ func TestMergeHomeRepoMergeFFFalse(t *testing.T) {
 }
 
 func TestMergeHomeRunsNoHooks(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"b.txt": "b"})
 	marker := filepath.Join(t.TempDir(), "ran")
@@ -525,6 +540,7 @@ func TestMergeHomeRunsNoHooks(t *testing.T) {
 }
 
 func TestMergeHomeHooksPathDenied(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, hooks, file string
 		guarded           bool
@@ -559,6 +575,7 @@ func TestMergeHomeHooksPathDenied(t *testing.T) {
 }
 
 func TestMergeHomeDenyVariants(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		path    string
 		guarded bool
@@ -701,6 +718,7 @@ func TestMergeHomeDenyVariants(t *testing.T) {
 }
 
 func TestMergeHomeGuardedPathsCapped(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"CLAUDE.md": "1", "AGENTS.md": "2", ".envrc": "3", ".mcp.json": "4", "ok.txt": "5"})
 	got := x.run(newRec(t), &auditRec{})
@@ -711,6 +729,7 @@ func TestMergeHomeGuardedPathsCapped(t *testing.T) {
 }
 
 func TestMergeHomeGitlinkDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	fixtureGit(t, x.of, "checkout", "-q", "-b", "side")
 	fixtureGit(t, x.of, "update-index", "--add", "--cacheinfo", "160000,"+x.out("rev-parse", "HEAD")+",lib")
@@ -725,6 +744,7 @@ func TestMergeHomeGitlinkDenied(t *testing.T) {
 }
 
 func TestMergeHomeFlagged(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	before := x.tip()
 	x.box("main", map[string]string{"tool": string(elfBytes(128, 1))})
@@ -752,6 +772,7 @@ func inspected(r *recGit) bool {
 // A range found to carry flagged files is not inspected again: the flags come
 // from its blobs, which do not change for the same From..To.
 func TestMergeHomeFlaggedMemo(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	before := x.tip()
 	x.box("main", map[string]string{"tool": string(elfBytes(128, 1))})
@@ -821,6 +842,7 @@ func (n noStreamStdinGit) RunStdin(ctx context.Context, dir string, env []string
 }
 
 func TestMergeHomeInspectionUnavailable(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"b.txt": "b"})
 	got := x.run(noStreamStdinGit{newRec(t)}, &auditRec{})
@@ -829,6 +851,7 @@ func TestMergeHomeInspectionUnavailable(t *testing.T) {
 
 // With neither method the attribute check, which runs first, cannot be made.
 func TestMergeHomeAttributeCheckUnavailable(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"b.txt": "b"})
 	got := x.run(plainGit{newRec(t)}, &auditRec{})
@@ -839,6 +862,7 @@ func TestMergeHomeAttributeCheckUnavailable(t *testing.T) {
 }
 
 func TestMergeHomeFilter(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("attrs", map[string]string{".gitattributes": "*.bin filter=lfs\n", "a.bin": "one"})
 	before := x.tip()
@@ -871,6 +895,7 @@ func (m *movingGit) RunStdin(ctx context.Context, dir string, env []string, stdi
 }
 
 func TestMergeHomeMoved(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	to := x.box("main", map[string]string{"b.txt": "b"})
 	m := &movingGit{recGit: newRec(t), x: x}
@@ -903,6 +928,7 @@ func (d *dirtyingGit) RunStdin(ctx context.Context, dir string, env []string, st
 // The tree is clean when checked and again right before the merge: an edit
 // made while the guard ran is never merged over.
 func TestMergeHomeDirtiedWhileChecked(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	before := x.tip()
 	x.box("main", map[string]string{"b.txt": "b"})
@@ -918,6 +944,7 @@ func TestMergeHomeDirtiedWhileChecked(t *testing.T) {
 }
 
 func TestMergeHomeAuditFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, nilAudit := range []bool{false, true} {
 		x := newMergeFx(t, "main")
 		before := x.tip()
@@ -976,6 +1003,7 @@ func (f failMergeGit) Run(ctx context.Context, dir string, env []string, args ..
 
 // Only a merge git refused is Attempted; the audit failing is not.
 func TestMergeHomeAttemptedOnlyForARefusedMerge(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"b.txt": "b"})
 	got := x.run(failMergeGit{newRec(t)}, &auditRec{})
@@ -997,6 +1025,7 @@ func TestMergeHomeAttemptedOnlyForARefusedMerge(t *testing.T) {
 // nothing is scanned or inspected either: nothing merges in the window, so the
 // checks would only repeat.
 func TestMergeHomeRetryWindow(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	from := x.tip()
 	to := x.box("main", map[string]string{"b.txt": "b"})
@@ -1029,6 +1058,7 @@ func TestMergeHomeRetryWindow(t *testing.T) {
 // An earlier failure that never reached git merge (a pre-check, the audit) does
 // not hold the window: the cause may be gone and the merge is checked again.
 func TestMergeHomeRetryWindowIgnoresPreCheckFailure(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	for _, detail := range []string{"cannot check git attributes: x", "audit unavailable"} {
 		x := newMergeFx(t, "main")
@@ -1041,6 +1071,7 @@ func TestMergeHomeRetryWindowIgnoresPreCheckFailure(t *testing.T) {
 }
 
 func TestMergeHomeHardened(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"b.txt": "b"})
 	rec := newRec(t)
@@ -1064,6 +1095,7 @@ func TestMergeHomeHardened(t *testing.T) {
 }
 
 func TestParseMergeLog(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	meta := ":100644 100644 " + strings.Repeat("0", 40) + " " + strings.Repeat("1", 40) + " M"
 	good := sha + "\x00\n" + meta + "\x00p/q\x00" + sha + "\x00"
@@ -1093,6 +1125,7 @@ func TestParseMergeLog(t *testing.T) {
 // commit's version of a guarded file: the first-parent log of From..To does
 // not list it, the From..To tree diff does.
 func TestMergeHomeMergeRestoresOldGuardedFile(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("O", map[string]string{".claude/settings.json": `{"hooks":"evil-old"}`})
 	o := x.tip()
@@ -1189,6 +1222,7 @@ func TestMergeHomeGlobalHooksPathDenied(t *testing.T) {
 // A symlink at a parent of a nested hooks dir re-points it: tools -> evil makes
 // tools/hk evil/hk.
 func TestMergeHomeHooksParentSymlinkDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	fixtureGit(t, x.of, "config", "core.hooksPath", "tools/hk")
 	fixtureGit(t, x.of, "checkout", "-q", "-b", "side")
@@ -1208,6 +1242,7 @@ func TestMergeHomeHooksParentSymlinkDenied(t *testing.T) {
 }
 
 func TestMergeDeniedHooksParent(t *testing.T) {
+	t.Parallel()
 	for p, want := range map[string]bool{"tools": true, "Tools": true, "tools/hk": true, "tools/hk/x": true,
 		"tool": false, "tools/h": false, "toolsx": false} {
 		if got := mergeDenied(p, []string{"tools/hk"}); got != want {
@@ -1217,6 +1252,7 @@ func TestMergeDeniedHooksParent(t *testing.T) {
 }
 
 func TestParseDiffTree(t *testing.T) {
+	t.Parallel()
 	meta := ":160000 100644 " + strings.Repeat("0", 40) + " " + strings.Repeat("1", 40) + " T"
 	ents, err := parseDiffTree([]byte(meta + "\x00lib\x00"))
 	if err != nil || len(ents) != 1 || ents[0].path != "lib" || !ents[0].gitlink {
@@ -1355,7 +1391,9 @@ func TestMergeHomeIgnoredPathGuarded(t *testing.T) {
 			ex := filepath.Join(x.t.TempDir(), "sysignore")
 			put(x.t, sys, "[core]\n\texcludesFile = "+ex+"\n")
 			put(x.t, ex, "sys-cache/\n")
-			mergeSystemGitConfig = sys // restored by the case's noSystemConfig
+			prevSys := mergeSystemGitConfig
+			mergeSystemGitConfig = sys
+			x.t.Cleanup(func() { mergeSystemGitConfig = prevSys })
 		}, "sys-cache/a", MergeGuarded},
 		{"repo core.excludesFile is not overridden", func(x *mergeFx, home string) {
 			ex := filepath.Join(x.t.TempDir(), "repoignore")
@@ -1418,6 +1456,7 @@ func (f failIgnoreGit) RunStdin(ctx context.Context, dir string, env []string, s
 }
 
 func TestMergeHomeIgnoreCheckFailsClosed(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	before := x.tip()
 	x.box("main", map[string]string{"b.txt": "b"})
@@ -1446,6 +1485,7 @@ func (s stdinRecGit) RunStdin(ctx context.Context, dir string, env []string, std
 // ":(top)" so the rest is read as a name, never as pathspec magic; the call is
 // hardened like every other.
 func TestMergeHomeIgnoreCheckStdinOnly(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"zz-unique-name.txt": "b"})
 	rec := stdinRecGit{newRec(t), &bytes.Buffer{}}
@@ -1483,6 +1523,7 @@ func TestMergeHomeIgnoreCheckStdinOnly(t *testing.T) {
 
 // denyFirst stops asking at max hits, so a range of thousands of paths costs three look-ups.
 func TestDenyFirstStopsAtMax(t *testing.T) {
+	t.Parallel()
 	var entries []mergeEntry
 	for i := 0; i < 10; i++ {
 		entries = append(entries, mergeEntry{path: "p" + string(rune('0'+i))})
@@ -1500,6 +1541,7 @@ func TestDenyFirstStopsAtMax(t *testing.T) {
 
 // What git says of a range path it cannot check is a failure, never "not ignored".
 func TestMergeHomeIgnoreCheckBeyondSymlinkFails(t *testing.T) {
+	t.Parallel()
 	noSystemConfig(t)
 	x := newMergeFx(t, "main")
 	before := x.tip()
@@ -1527,6 +1569,7 @@ func (b badIgnoreGit) RunStdin(ctx context.Context, dir string, env []string, st
 }
 
 func TestMergeHomeIgnoreCheckOutputNotTrusted(t *testing.T) {
+	t.Parallel()
 	for name, out := range map[string]string{
 		"a path it was not given": ":(top)other.txt\x00",
 		"no prefix":               "b.txt\x00",
@@ -1550,6 +1593,7 @@ func TestMergeHomeIgnoreCheckOutputNotTrusted(t *testing.T) {
 // A path that is a regular file in one commit and a gitlink in a later one is
 // still refused as the gitlink (R16a).
 func TestMergeHomeGitlinkAfterFileDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	before := x.tip()
 	x.box("main", map[string]string{"sub/x": "file\n"})
@@ -1567,6 +1611,7 @@ func TestMergeHomeGitlinkAfterFileDenied(t *testing.T) {
 }
 
 func TestDenyFirstAsksEveryEntryOfARepeatedPath(t *testing.T) {
+	t.Parallel()
 	entries := []mergeEntry{{path: "a"}, {path: "a", gitlink: true}}
 	got := denyFirst(entries, 3, func(e mergeEntry) bool { return e.gitlink })
 	if !slices.Equal(got, []string{"a"}) {
@@ -1580,6 +1625,7 @@ func TestDenyFirstAsksEveryEntryOfARepeatedPath(t *testing.T) {
 // by hand). A mark box/X does not descend from, one whose commit is gone, or one
 // whose tip is not a commit id changes nothing; that last is never given to git.
 func TestMergeHomeOverrideHeld(t *testing.T) {
+	t.Parallel()
 	mark := func(tip string) []OverrideMark { return []OverrideMark{{Branch: "main", Tip: tip, At: time.Now()}} }
 	run := func(x *mergeFx, g Git, a *auditRec, marks []OverrideMark) *MergeResult {
 		t.Helper()
@@ -1679,6 +1725,7 @@ func TestMergeHomeOverrideHeld(t *testing.T) {
 // Another checked-out branch that has the tip (box/X itself, a branch made at
 // it) drops nothing, nor does a detached HEAD.
 func TestKeepOverrides(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	inMain := x.tip()
 	boxTip := x.box("main", map[string]string{"b.txt": "b"})

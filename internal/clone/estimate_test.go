@@ -14,6 +14,7 @@ import (
 )
 
 func TestEstimateEnoughRule(t *testing.T) {
+	t.Parallel()
 	const mib = 1 << 20
 	cases := []struct {
 		name            string
@@ -35,6 +36,7 @@ func TestEstimateEnoughRule(t *testing.T) {
 }
 
 func TestEstimateCopyOfARealRepo(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, false) // two commits, files "a" and "b" of one byte each
 	dir := filepath.Join(t.TempDir(), "box-clones", "work", "deeper")
@@ -63,6 +65,7 @@ func TestEstimateCopyOfARealRepo(t *testing.T) {
 }
 
 func TestEstimateCopyEmptyRepoHasNoTree(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := filepath.Join(t.TempDir(), "of")
 	if err := os.MkdirAll(of, 0o755); err != nil {
@@ -79,6 +82,7 @@ func TestEstimateCopyEmptyRepoHasNoTree(t *testing.T) {
 }
 
 func TestEstimateCopyLFSHint(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, false)
 	if err := os.WriteFile(filepath.Join(of, ".gitattributes"), []byte("*.bin filter=lfs diff=lfs merge=lfs -text\n"), 0o644); err != nil {
@@ -101,6 +105,7 @@ func TestEstimateCopyLFSHint(t *testing.T) {
 }
 
 func TestEstimateCopyGitFailureIsAnError(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	if _, err := EstimateCopy(context.Background(), g, filepath.Join(t.TempDir(), "missing"), t.TempDir()); err == nil {
 		t.Fatal("want an error for a path that is not a repo")
@@ -108,6 +113,7 @@ func TestEstimateCopyGitFailureIsAnError(t *testing.T) {
 }
 
 func TestWalkGitBytesRegularFilesOnlyNoSymlinks(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
 	os.WriteFile(filepath.Join(outside, "big"), make([]byte, 5000), 0o644)
@@ -139,6 +145,7 @@ func TestWalkGitBytesRegularFilesOnlyNoSymlinks(t *testing.T) {
 }
 
 func TestWalkGitBytesBounds(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for i := 0; i < 600; i++ {
 		os.WriteFile(filepath.Join(root, "f"+string(rune('a'+i%26))+string(rune('a'+i/26))), []byte("x"), 0o644)
@@ -162,6 +169,7 @@ func TestWalkGitBytesBounds(t *testing.T) {
 }
 
 func TestLsTreeSumAcrossChunks(t *testing.T) {
+	t.Parallel()
 	in := "100644 blob aaaa      12\ta b\n160000 commit bbbb       -\tsub\n100755 blob cccc     100\tx\ty\n100644 blob dddd       7\tlast"
 	for _, chunk := range []int{1, 3, 7, len(in)} {
 		var s lsTreeSum
@@ -178,6 +186,7 @@ func TestLsTreeSumAcrossChunks(t *testing.T) {
 // A size git could not read (a missing object prints "BAD", exit 0) makes the
 // sum a lower bound; a submodule's "-" does not.
 func TestLsTreeSumBadSizeIsPartial(t *testing.T) {
+	t.Parallel()
 	var s lsTreeSum
 	s.Write([]byte("100644 blob aaaa      12\ta\n160000 commit bbbb       -\tsub\n"))
 	s.flush()
@@ -195,6 +204,7 @@ func TestLsTreeSumBadSizeIsPartial(t *testing.T) {
 // config may declare a promisor remote: the tree size is then unknown and the
 // estimate is partial (#371 S1).
 func TestEstimateCopyRunsNoGitWhenToldOrForAPromisor(t *testing.T) {
+	t.Parallel()
 	of := makeOf(t, false)
 	e, err := EstimateCopy(context.Background(), nil, of, t.TempDir())
 	if err != nil || !e.Partial || e.TreeBytes != 0 || e.GitBytes <= 0 {
@@ -212,6 +222,7 @@ func TestEstimateCopyRunsNoGitWhenToldOrForAPromisor(t *testing.T) {
 }
 
 func TestDeclaresPromisor(t *testing.T) {
+	t.Parallel()
 	cfg := func(t *testing.T, body string) string {
 		of := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(of, ".git"), 0o755); err != nil {
@@ -260,6 +271,7 @@ func TestDeclaresPromisor(t *testing.T) {
 
 // .git/lfs (Git LFS's objects) is not copied by a clone, so it is not counted.
 func TestWalkGitBytesSkipsLFSObjects(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "lfs", "objects", "ab"), 0o755)
 	os.WriteFile(filepath.Join(root, "lfs", "objects", "ab", "big"), make([]byte, 5000), 0o644)
@@ -272,6 +284,7 @@ func TestWalkGitBytesSkipsLFSObjects(t *testing.T) {
 }
 
 func TestFreeBytesUsesNearestExistingAncestor(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	a, err := freeBytes(base)
 	if err != nil || a <= 0 {
@@ -284,6 +297,7 @@ func TestFreeBytesUsesNearestExistingAncestor(t *testing.T) {
 }
 
 func TestHumanBytes(t *testing.T) {
+	t.Parallel()
 	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1536: "1.5 KiB", 5 << 20: "5.0 MiB", 3 << 30: "3.0 GiB", 2 << 40: "2.0 TiB"} {
 		if got := humanBytes(n); got != want {
 			t.Errorf("humanBytes(%d) = %q, want %q", n, got, want)
@@ -300,6 +314,7 @@ func (n noGit) Run(_ context.Context, _ string, _ []string, args ...string) ([]b
 }
 
 func TestCreateRefusesNotEnough(t *testing.T) {
+	t.Parallel()
 	of := makeOf(t, false)
 	parent := t.TempDir()
 	c := config.Clone{Of: of, Dir: filepath.Join(parent, "box-clones", "work")}
@@ -324,6 +339,7 @@ func TestCreateRefusesNotEnough(t *testing.T) {
 }
 
 func TestCreateEstimateErrorDoesNotBlock(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, false)
 	c := config.Clone{Of: of, Dir: filepath.Join(t.TempDir(), "box-clones", "work")}
@@ -336,6 +352,7 @@ func TestCreateEstimateErrorDoesNotBlock(t *testing.T) {
 }
 
 func TestCreateEnoughProceedsAndExistingCloneIsNotEstimated(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, false)
 	c := config.Clone{Of: of, Dir: filepath.Join(t.TempDir(), "box-clones", "work")}
@@ -358,6 +375,7 @@ func TestCreateEnoughProceedsAndExistingCloneIsNotEstimated(t *testing.T) {
 }
 
 func TestPrepareRefusesNotEnough(t *testing.T) {
+	t.Parallel()
 	f := newShareFixture(t)
 	e := f.env(t)
 	e.Estimate = func(context.Context, string, string) (Estimate, error) {

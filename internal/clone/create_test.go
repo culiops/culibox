@@ -97,6 +97,7 @@ func gitConfigIn(t *testing.T, g Git, dir, key string) (string, error) {
 }
 
 func TestEnsureCloneCreatesWithoutHardlinks(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	of := makeOf(t, true)
 	c := config.Clone{Of: of, Dir: filepath.Join(t.TempDir(), "box-clones", "work")}
@@ -145,6 +146,7 @@ func TestEnsureCloneCreatesWithoutHardlinks(t *testing.T) {
 }
 
 func TestEnsureCloneIdentityFallsBackToGlobal(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	of := makeOf(t, false)
 	home := t.TempDir()
@@ -195,6 +197,7 @@ func TestEnsureCloneIdentityFallsBackToGlobal(t *testing.T) {
 }
 
 func TestEnsureCloneAcceptsExisting(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	of := makeOf(t, true)
 	c := config.Clone{Of: of, Dir: filepath.Join(t.TempDir(), "c")}
@@ -212,6 +215,7 @@ func TestEnsureCloneAcceptsExisting(t *testing.T) {
 }
 
 func TestEnsureCloneRefusesExisting(t *testing.T) {
+	t.Parallel()
 	const of = "/srv/of"
 	cfgFor := func(urls ...string) string {
 		s := "[core]\n\tbare = false\n[remote \"origin\"]\n"
@@ -316,6 +320,7 @@ func TestEnsureCloneRefusesExisting(t *testing.T) {
 }
 
 func TestEnsureCloneCleansUpOnFailure(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	parent := t.TempDir()
 	notRepo := filepath.Join(t.TempDir(), "plain")
@@ -390,6 +395,7 @@ func TestEnsureCloneGitArgv(t *testing.T) {
 }
 
 func TestEnsureCloneConcurrent(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	of := makeOf(t, true)
 	c := config.Clone{Of: of, Dir: filepath.Join(t.TempDir(), "c")}
@@ -444,6 +450,7 @@ func TestExecGitUsesExactlyTheGivenEnv(t *testing.T) {
 }
 
 func TestEnsureCloneRefusesSymlinkInParentChain(t *testing.T) {
+	t.Parallel()
 	const of = "/srv/of"
 	mkTarget := func(t *testing.T) (base, target string) {
 		base = t.TempDir()
@@ -519,6 +526,7 @@ func (f *fakeOriginGit) Run(_ context.Context, dir string, env []string, args ..
 }
 
 func TestHostOriginURLUsesHardenedGit(t *testing.T) {
+	t.Parallel()
 	g := &fakeOriginGit{out: "https://github.com/culiops/agent-box.git\n"}
 	got, err := HostOriginURL(context.Background(), g, "/home/u/repo")
 	if err != nil || got != "https://github.com/culiops/agent-box.git" {
@@ -543,6 +551,7 @@ func TestHostOriginURLUsesHardenedGit(t *testing.T) {
 }
 
 func TestHostOriginURLUnsetIsEmpty(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	of := makeOf(t, true) // a repo with no remotes at all
 	got, err := HostOriginURL(context.Background(), rec, of)
@@ -560,6 +569,7 @@ func TestHostOriginURLUnsetIsEmpty(t *testing.T) {
 }
 
 func TestEnsureCloneFillsAnEmptyCopyDir(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	of := makeOf(t, true)
 	c := config.Clone{Of: of, Dir: filepath.Join(t.TempDir(), "box-clones", "work")}
@@ -593,6 +603,7 @@ func TestEnsureCloneFillsAnEmptyCopyDir(t *testing.T) {
 }
 
 func TestEnsureCloneRefusesNonEmptyNonClone(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	c := config.Clone{Of: makeOf(t, true), Dir: filepath.Join(t.TempDir(), "work")}
 	if err := os.MkdirAll(c.Dir, 0o755); err != nil {
@@ -611,6 +622,7 @@ func TestEnsureCloneRefusesNonEmptyNonClone(t *testing.T) {
 }
 
 func TestEnsureCloneRefusesSymlinkedEmptyDir(t *testing.T) {
+	t.Parallel()
 	rec := newRec(t)
 	base := t.TempDir()
 	real := filepath.Join(base, "real")

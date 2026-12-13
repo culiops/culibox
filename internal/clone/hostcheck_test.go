@@ -33,6 +33,7 @@ func commitIn(t *testing.T, dir, name string) {
 }
 
 func TestBaseBranchMainElseMaster(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	// git init's default branch depends on init.defaultBranch; pin it.
@@ -54,6 +55,7 @@ func TestBaseBranchMainElseMaster(t *testing.T) {
 }
 
 func TestStaleSHAsAfterRewrite(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
@@ -100,6 +102,7 @@ func TestStaleSHAsAfterRewrite(t *testing.T) {
 }
 
 func TestStaleSHAsCallsAreBounded(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
@@ -114,6 +117,7 @@ func TestStaleSHAsCallsAreBounded(t *testing.T) {
 }
 
 func TestHeadInHost(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
@@ -149,6 +153,7 @@ func TestHeadInHost(t *testing.T) {
 }
 
 func TestHostChecksAreHardenedInOf(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")

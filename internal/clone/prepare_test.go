@@ -80,6 +80,7 @@ func (f shareFixture) ensure(t *testing.T) {
 }
 
 func TestCheckOfRefuses(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		setup func(t *testing.T, of string) (path, home string, protected []box.ProtectedDir)
@@ -193,6 +194,7 @@ func roByBox(ms []box.Mount) map[string]box.Mount {
 }
 
 func TestPrepareMounts(t *testing.T) {
+	t.Parallel()
 	f := newShareFixture(t)
 	cm, _, err := Prepare(context.Background(), f.env(t), f.c, true)
 	if err != nil {
@@ -230,6 +232,7 @@ func TestPrepareMounts(t *testing.T) {
 }
 
 func TestPrepareNoMemory(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		withMemory bool
@@ -275,6 +278,7 @@ func TestPrepareNoMemory(t *testing.T) {
 }
 
 func TestPrepareRefuses(t *testing.T) {
+	t.Parallel()
 	sourceRefusals := []string{"of/docs is a symlink", "missing share source", "share source a FIFO", "share source overlaps a protected dir"}
 	cases := []struct {
 		name   string
@@ -360,6 +364,7 @@ func TestPrepareRefuses(t *testing.T) {
 }
 
 func TestCheckProfile(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		edit  func(t *testing.T, f *shareFixture)
@@ -419,6 +424,7 @@ func TestMemoryMountNeedsAnAbsoluteRoot(t *testing.T) {
 }
 
 func TestClaudeProjectSlug(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"/home/user/culiops-agent-box/.worktrees/m3a": "-home-user-culiops-agent-box--worktrees-m3a",
 		"/home/user/box-clones/culiops-agent-box":     "-home-user-box-clones-culiops-agent-box",
@@ -430,6 +436,7 @@ func TestClaudeProjectSlug(t *testing.T) {
 }
 
 func TestPrepareReportsCreated(t *testing.T) {
+	t.Parallel()
 	f := newShareFixture(t)
 	for i, want := range []bool{true, false} {
 		_, created, err := Prepare(context.Background(), f.env(t), f.c, false)
@@ -443,6 +450,7 @@ func TestPrepareReportsCreated(t *testing.T) {
 }
 
 func TestPrepareStartsTrustedRecord(t *testing.T) {
+	t.Parallel()
 	f := newShareFixture(t)
 	e := f.env(t)
 	e.DataDir = t.TempDir()
@@ -460,6 +468,7 @@ func TestPrepareStartsTrustedRecord(t *testing.T) {
 }
 
 func TestPrepareResetsRecordOnRecreate(t *testing.T) {
+	t.Parallel()
 	f := newShareFixture(t)
 	e := f.env(t)
 	e.DataDir = t.TempDir()
@@ -486,6 +495,7 @@ func TestPrepareResetsRecordOnRecreate(t *testing.T) {
 // A new clone made while the host has no base branch has no tip to vouch for
 // it, so an older record for the same dir must go, not survive as trusted.
 func TestPrepareDropsStaleRecordWithoutTip(t *testing.T) {
+	t.Parallel()
 	f := newShareFixture(t)
 	fixtureGit(t, f.of, "branch", "-M", "trunk")
 	e := f.env(t)
@@ -519,6 +529,7 @@ func TestPrepareNoRecordWithoutDataDir(t *testing.T) {
 }
 
 func TestPrepareSkipsUnsharedMemoryMount(t *testing.T) {
+	t.Parallel()
 	f := newShareFixture(t)
 	e := f.env(t)
 	var asked []string
@@ -559,6 +570,7 @@ func TestPrepareSkipsUnsharedMemoryMount(t *testing.T) {
 // #235 review: clone_of and share sources are read-only binds, so a program
 // folder in them does not refuse them (a config folder still does).
 func TestCheckOfAndShareSourceAcceptAProgramDir(t *testing.T) {
+	t.Parallel()
 	of := makeOf(t, false)
 	if err := os.MkdirAll(filepath.Join(of, "tmp", "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -583,6 +595,7 @@ func TestCheckOfAndShareSourceAcceptAProgramDir(t *testing.T) {
 // first copy is made from it with the host git and has HEAD checked out (#371,
 // the regression the second follow-up fixed).
 func TestARealPartialCloneIsACloneOf(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	src := makeOf(t, false)
 	fixtureGit(t, src, "config", "uploadpack.allowFilter", "true")
@@ -616,6 +629,7 @@ func TestARealPartialCloneIsACloneOf(t *testing.T) {
 // PartialCloneWhy reads .git/config, and .git/config.worktree when
 // extensions.worktreeConfig is on, as git would (#371).
 func TestPartialCloneWhy(t *testing.T) {
+	t.Parallel()
 	repo := func(t *testing.T, cfg, wt string) string {
 		of := t.TempDir()
 		mustWrite(t, filepath.Join(of, ".git", "config"), cfg)

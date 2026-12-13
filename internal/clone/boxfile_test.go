@@ -50,6 +50,7 @@ func TestOpenBoxFileFIFODoesNotBlock(t *testing.T) {
 }
 
 func TestReadBoxFileRefuses(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(name string, n int) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(strings.Repeat("x", n)), 0o644); err != nil {
@@ -123,6 +124,7 @@ func (x *headFx) writeHEAD(s string) {
 }
 
 func TestReadHeadBranchLooseRef(t *testing.T) {
+	t.Parallel()
 	x := newHeadFx(t)
 	b, sha, ok := ReadHead(x.dir)
 	if b != "feat" || sha != x.head() || !ok {
@@ -131,6 +133,7 @@ func TestReadHeadBranchLooseRef(t *testing.T) {
 }
 
 func TestReadHeadPackedRef(t *testing.T) {
+	t.Parallel()
 	x := newHeadFx(t)
 	fixtureGit(t, x.dir, "pack-refs", "--all")
 	if _, err := os.Lstat(filepath.Join(x.dir, ".git", "refs", "heads", "feat")); err == nil {
@@ -143,6 +146,7 @@ func TestReadHeadPackedRef(t *testing.T) {
 }
 
 func TestReadHeadDetached(t *testing.T) {
+	t.Parallel()
 	x := newHeadFx(t)
 	fixtureGit(t, x.dir, "checkout", "-q", "--detach")
 	b, sha, ok := ReadHead(x.dir)
@@ -152,6 +156,7 @@ func TestReadHeadDetached(t *testing.T) {
 }
 
 func TestReadHeadRefusesSymlinkOut(t *testing.T) {
+	t.Parallel()
 	x := newHeadFx(t)
 	hp := filepath.Join(x.dir, ".git", "HEAD")
 	// Both targets hold a valid SHA, so a followed link would give ok == true:
@@ -199,6 +204,7 @@ func TestReadHeadRefusesFIFORef(t *testing.T) {
 }
 
 func TestReadHeadRefusesBadContent(t *testing.T) {
+	t.Parallel()
 	x := newHeadFx(t)
 	for name, content := range map[string]string{
 		"leading dash":   "ref: refs/heads/-x\n",

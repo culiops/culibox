@@ -17,6 +17,7 @@ import (
 )
 
 func TestContainerName(t *testing.T) {
+	t.Parallel()
 	n := containerName("clonerefresh", "DEV")
 	if !regexp.MustCompile(`^agent-box-clonerefresh-DEV-[0-9a-f]{16}$`).MatchString(n) {
 		t.Errorf("name = %q", n)
@@ -31,6 +32,7 @@ func TestContainerName(t *testing.T) {
 }
 
 func TestRunContainerRemovesOnFailure(t *testing.T) {
+	t.Parallel()
 	d := &fakeDocker{t: t, hang: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -66,6 +68,7 @@ func (r *removeCtxDocker) Remove(ctx context.Context, name string) error {
 }
 
 func TestRunContainerRemovesWithAFreshContext(t *testing.T) {
+	t.Parallel()
 	d := &removeCtxDocker{}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -86,6 +89,7 @@ func TestRunContainerRemovesWithAFreshContext(t *testing.T) {
 // The refresh container mounts the clone read-write: a removal that failed
 // must leave a trace, not vanish.
 func TestRunContainerLogsAFailedRemove(t *testing.T) {
+	t.Parallel()
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -103,6 +107,7 @@ func TestRunContainerLogsAFailedRemove(t *testing.T) {
 }
 
 func TestRunContainerNoRemoveOnSuccess(t *testing.T) {
+	t.Parallel()
 	d := &okDocker{}
 	if err := runContainer(context.Background(), d, "n", nil, io.Discard); err != nil {
 		t.Fatal(err)
@@ -121,6 +126,7 @@ func (o *okDocker) Remove(_ context.Context, n string) error {
 }
 
 func TestExecDockerRemove(t *testing.T) {
+	// Not parallel: it runs scripts it has just written (see TestMain).
 	log := filepath.Join(t.TempDir(), "args")
 	bin := writeScript(t, `printf '%s' "$*" > `+log)
 	if err := (ExecDocker{Bin: bin}).Remove(context.Background(), "n1"); err != nil {
@@ -143,6 +149,7 @@ func TestExecDockerRemove(t *testing.T) {
 }
 
 func TestFetchRemovesBundleContainerOnTimeout(t *testing.T) {
+	t.Parallel()
 	x := newFetchFx(t)
 	x.dock.hang = true
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)

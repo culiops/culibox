@@ -86,6 +86,7 @@ func TestMergeHomeClaudeImportsDenied(t *testing.T) {
 // re-points the import (CLAUDE.md's @docs/style.md becomes evil/style.md):
 // the folder is guarded too.
 func TestMergeHomeClaudeImportParentSymlinkDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("host", map[string]string{"CLAUDE.md": "@docs/style.md\n"})
 	fixtureGit(t, x.of, "checkout", "-q", "-b", "side")

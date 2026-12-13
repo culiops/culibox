@@ -12,6 +12,7 @@ import (
 // to 0 on every call) from this one, whose answer is measured independently on
 // promisorFixture with the same environment.
 func TestLazyFetchHonoured(t *testing.T) {
+	t.Parallel()
 	of, marker, missing := promisorFixture(t, false)
 	g, _ := NewExecGit()
 	ctx := context.Background()
@@ -50,6 +51,7 @@ func (n noFetchGit) Run(ctx context.Context, dir string, env []string, args ...s
 // fetching on, must run the command, or the probe cannot tell and says so. A
 // false "honoured" would be cached for a day and lift the old-git refusal.
 func TestLazyFetchHonouredNeedsItsControl(t *testing.T) {
+	t.Parallel()
 	g, err := NewExecGit()
 	if err != nil {
 		t.Skip("no git on PATH")
@@ -65,6 +67,7 @@ func TestLazyFetchHonouredNeedsItsControl(t *testing.T) {
 
 // A probe cut short says so; it never reports a git as safe.
 func TestLazyFetchHonouredCancelled(t *testing.T) {
+	t.Parallel()
 	g, err := NewExecGit()
 	if err != nil {
 		t.Skip("no git on PATH")

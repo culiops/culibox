@@ -63,6 +63,7 @@ func (f *fileFx) read(t *testing.T, path string) (BranchFile, error) {
 }
 
 func TestReadBranchFileText(t *testing.T) {
+	t.Parallel()
 	f := newFileFx(t, map[string]string{"a.txt": "one\n", "keep.txt": "same\n"}, func(x *mergeFx) {
 		x.commit("box", map[string]string{"a.txt": "two\n", "n/new.go": "package n\n"})
 	})
@@ -91,6 +92,7 @@ func TestReadBranchFileText(t *testing.T) {
 // What the host changed after the box branched is not the branch's change, and
 // the diff starts at the merge base.
 func TestReadBranchFileFromMergeBase(t *testing.T) {
+	t.Parallel()
 	f := newFileFx(t, map[string]string{"a.txt": "one\n", "h.txt": "h\n"}, func(x *mergeFx) {
 		x.commit("box", map[string]string{"a.txt": "box\n"})
 	})
@@ -109,6 +111,7 @@ func TestReadBranchFileFromMergeBase(t *testing.T) {
 }
 
 func TestReadBranchFileBinaryMetadata(t *testing.T) {
+	t.Parallel()
 	blob := append([]byte("MZ\x00\x01binary"), bytes.Repeat([]byte{7}, 100)...)
 	f := newFileFx(t, nil, func(x *mergeFx) {
 		x.write("bin/tool", string(blob))
@@ -137,6 +140,7 @@ func TestReadBranchFileBinaryMetadata(t *testing.T) {
 }
 
 func TestReadBranchFileSymlinkGitlinkDeleted(t *testing.T) {
+	t.Parallel()
 	f := newFileFx(t, map[string]string{"gone.txt": "x\n", "gone2.txt": "y\n"}, func(x *mergeFx) {
 		if err := os.Symlink("../../etc/passwd", filepath.Join(x.of, "ln")); err != nil {
 			t.Fatal(err)
@@ -165,6 +169,7 @@ func TestReadBranchFileSymlinkGitlinkDeleted(t *testing.T) {
 }
 
 func TestReadBranchFileNotChanged(t *testing.T) {
+	t.Parallel()
 	f := newFileFx(t, map[string]string{"keep.txt": "k\n"}, func(x *mergeFx) {
 		x.commit("box", map[string]string{"c.txt": "c\n"})
 	})
@@ -181,6 +186,7 @@ func TestReadBranchFileNotChanged(t *testing.T) {
 // A changed file whose name looks like an option or pathspec magic is read as
 // that one file: the path is one literal argument after "--".
 func TestReadBranchFileLiteralPathspec(t *testing.T) {
+	t.Parallel()
 	f := newFileFx(t, nil, func(x *mergeFx) {
 		x.commit("box", map[string]string{"--output=x": "opt\n", ":(glob)*": "magic\n", "other1": "o1\n", "other2": "o2\n"})
 	})
@@ -209,6 +215,7 @@ func TestReadBranchFileLiteralPathspec(t *testing.T) {
 }
 
 func TestReadBranchFileDiffCapped(t *testing.T) {
+	t.Parallel()
 	big := strings.Repeat("0123456789abcdef\n", 200000) // 3.4 MB of lines
 	f := newFileFx(t, nil, func(x *mergeFx) { x.commit("box", map[string]string{"big.txt": big}) })
 	bf, err := f.read(t, "big.txt")
@@ -226,6 +233,7 @@ func TestReadBranchFileDiffCapped(t *testing.T) {
 // An invalid byte early in a diff over the cap must not drag the cut back to
 // it: only an incomplete character at the very end is dropped (#405 rework).
 func TestReadBranchFileDiffCappedInvalidByte(t *testing.T) {
+	t.Parallel()
 	line := "0123456789abcdef\n"
 	big := strings.Repeat(line, 60000) + "\xff\n" + strings.Repeat(line, 140000) // the 0xff sits near 1 MB
 	f := newFileFx(t, nil, func(x *mergeFx) { x.commit("box", map[string]string{"big.txt": big}) })
@@ -242,6 +250,7 @@ func TestReadBranchFileDiffCappedInvalidByte(t *testing.T) {
 }
 
 func TestTrimPartialRune(t *testing.T) {
+	t.Parallel()
 	euro := "\u20ac"      // 3 bytes: e2 82 ac
 	emoji := "\U0001F600" // 4 bytes
 	for _, c := range []struct{ in, want string }{
@@ -268,6 +277,7 @@ func TestTrimPartialRune(t *testing.T) {
 }
 
 func TestReadBranchFileBadIDs(t *testing.T) {
+	t.Parallel()
 	f := newFileFx(t, nil, func(x *mergeFx) { x.commit("box", map[string]string{"c.txt": "c\n"}) })
 	for _, ids := range [][2]string{{"refs/heads/main", f.tip}, {f.base, "--output=x"}, {"", f.tip}} {
 		if _, err := ReadBranchFile(context.Background(), f.g, f.x.of, ids[0], ids[1], "c.txt"); err == nil || errors.Is(err, ErrNotChanged) {
@@ -277,6 +287,7 @@ func TestReadBranchFileBadIDs(t *testing.T) {
 }
 
 func TestBranchTip(t *testing.T) {
+	t.Parallel()
 	f := newFileFx(t, nil, func(x *mergeFx) { x.commit("box", map[string]string{"c.txt": "c\n"}) })
 	got, err := BoxBranchTip(context.Background(), f.g, f.x.of, "b")
 	if err != nil || got != f.tip {

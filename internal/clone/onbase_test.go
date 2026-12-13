@@ -100,6 +100,7 @@ func obWant(t *testing.T, g StreamGit, x *mergeFx, name string, lim OnBaseLimits
 }
 
 func TestOnBaseCherryPickedIsSame(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"one.txt": "1\n"}, map[string]string{"two.txt": "2\n", "one.txt": "1\n1\n"})
 	x.commit("other 1", map[string]string{"o1.txt": "o"})
@@ -111,6 +112,7 @@ func TestOnBaseCherryPickedIsSame(t *testing.T) {
 }
 
 func TestOnBaseWhitespaceOnlyIsWaiting(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"y.yml": "k:\n  v: 1\n"})
 	x.commit("host", map[string]string{"y.yml": "k:\nv: 1\n"})
@@ -129,6 +131,7 @@ func TestOnBaseWhitespaceOnlyIsWaiting(t *testing.T) {
 }
 
 func TestOnBaseBinaryDifferentIsWaiting(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("add bin", map[string]string{"b.bin": "a\x00b"})
 	x.box("x", map[string]string{"b.bin": "box\x00one"})
@@ -137,6 +140,7 @@ func TestOnBaseBinaryDifferentIsWaiting(t *testing.T) {
 }
 
 func TestOnBaseModeChangeIsNotTheSame(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("script", map[string]string{"run.sh": "echo 1\n"})
 	fixtureGit(t, x.of, "checkout", "-q", "-b", "side")
@@ -155,6 +159,7 @@ func TestOnBaseModeChangeIsNotTheSame(t *testing.T) {
 }
 
 func TestOnBaseMergeCommitIsWaiting(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"one.txt": "1\n"})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -171,6 +176,7 @@ func TestOnBaseMergeCommitIsWaiting(t *testing.T) {
 }
 
 func TestOnBaseEmptyCommitIsWaiting(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -178,6 +184,7 @@ func TestOnBaseEmptyCommitIsWaiting(t *testing.T) {
 }
 
 func TestOnBaseOnePatchMissingIsWaiting(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"one.txt": "1\n"}, map[string]string{"two.txt": "2\n"})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -186,6 +193,7 @@ func TestOnBaseOnePatchMissingIsWaiting(t *testing.T) {
 }
 
 func TestOnBasePathspecMagicIsLiteral(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{":(glob)*": "magic\n"})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -219,6 +227,7 @@ func TestOnBasePathspecMagicIsLiteral(t *testing.T) {
 }
 
 func TestOnBaseTooManyPaths(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"p1": "1", "p2": "2", "p3": "3"})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -228,6 +237,7 @@ func TestOnBaseTooManyPaths(t *testing.T) {
 }
 
 func TestOnBaseStreamCut(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"one.txt": strings.Repeat("line\n", 40)})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -238,6 +248,7 @@ func TestOnBaseStreamCut(t *testing.T) {
 // The cut also applies to the base side alone: the branch's own diff is small,
 // the base's commits on the same path since the fork are not.
 func TestOnBaseBaseSideStreamCut(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	var lines []string
 	for i := 0; i < 50; i++ {
@@ -260,6 +271,7 @@ func TestOnBaseBaseSideStreamCut(t *testing.T) {
 }
 
 func TestOnBaseGitFailure(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"one.txt": "1\n"})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -275,6 +287,7 @@ func TestOnBaseGitFailure(t *testing.T) {
 }
 
 func TestOnBaseRejectsBadSha(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"one.txt": "1\n"})
 	tip := x.out("rev-parse", "box/x")
@@ -291,6 +304,7 @@ func TestOnBaseRejectsBadSha(t *testing.T) {
 }
 
 func TestOnBaseHonoursCancelledContext(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"one.txt": "1\n"})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -306,6 +320,7 @@ func TestOnBaseHonoursCancelledContext(t *testing.T) {
 // A change, its removal and the same change again: two box commits share a
 // patch, so one matching base commit is not enough.
 func TestOnBaseReappliedChangeIsWaiting(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"f.txt": "x"}, map[string]string{"f.txt": ""}, map[string]string{"f.txt": "x"})
 	x.commit("host", map[string]string{"h.txt": "h"})
@@ -441,6 +456,7 @@ func obIDs(t *testing.T, x *mergeFx, rng string) []string {
 }
 
 func TestOnBaseVerbatimStageTellsBinaryContentApart(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("add bin", map[string]string{"b.bin": "a\x00b"})
 	x.box("one", map[string]string{"b.bin": "box\x00one"})
@@ -455,6 +471,7 @@ func TestOnBaseVerbatimStageTellsBinaryContentApart(t *testing.T) {
 }
 
 func TestOnBaseVerbatimStageSeesAModeChange(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("script", map[string]string{"run.sh": "echo 1\n"})
 	x.box("plain", map[string]string{"run.sh": "echo 2\n"})
@@ -477,6 +494,7 @@ func TestOnBaseVerbatimStageSeesAModeChange(t *testing.T) {
 // diff.context=0 in the repo's own config must not make two different changes
 // (the same edit of the same text in two places) share an id.
 func TestOnBaseRepoDiffContextDoesNotMergeIds(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	var lines []string
 	for i := 0; i < 40; i++ {
@@ -502,6 +520,7 @@ func TestOnBaseRepoDiffContextDoesNotMergeIds(t *testing.T) {
 // A repo's own log.showSignature=true with a gpg.program must not make the
 // verdict run that program: the commits' signatures are never what it judges.
 func TestOnBaseNeverRunsGpgProgram(t *testing.T) {
+	// Not parallel: it runs a script it has just written (see TestMain).
 	x := newMergeFx(t, "main")
 	x.box("x", map[string]string{"one.txt": "1\n"})
 	// Re-write the box commit with a gpgsig header.
@@ -541,6 +560,7 @@ func TestOnBaseNeverRunsGpgProgram(t *testing.T) {
 }
 
 func TestHardenFlagsPinLogShowSignature(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(strings.Join(hardenFlags, " ")+" ", "-c log.showSignature=false ") {
 		t.Fatalf("hardenFlags lack -c log.showSignature=false: %v", hardenFlags)
 	}
@@ -550,6 +570,7 @@ func TestHardenFlagsPinLogShowSignature(t *testing.T) {
 // hides a gitlink change from the log: the branch's new gitlink must still be
 // compared, so a branch that adds one is waiting, not "same changes".
 func TestOnBaseSubmoduleIgnoreDoesNotHideAGitlink(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"gitmodules", "config"} {
 		t.Run(mode, func(t *testing.T) {
 			x := newMergeFx(t, "main")
@@ -577,6 +598,7 @@ func TestOnBaseSubmoduleIgnoreDoesNotHideAGitlink(t *testing.T) {
 }
 
 func TestOnBaseLogArgsNeverShowSignatures(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{"--no-show-signature", "--ignore-submodules=none"} {
 		if !slices.Contains(logPatchArgs, want) {
 			t.Errorf("logPatchArgs lack %s: %v", want, logPatchArgs)

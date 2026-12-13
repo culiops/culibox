@@ -12,6 +12,7 @@ import (
 )
 
 func TestReturnStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	at := time.Date(2026, 10, 31, 1, 2, 3, 0, time.UTC)
 	in := ReturnState{
@@ -48,6 +49,7 @@ func TestReturnStateRoundTrip(t *testing.T) {
 }
 
 func TestReturnStateMissingIsNotAnError(t *testing.T) {
+	t.Parallel()
 	st, ok, err := ReadReturnState(t.TempDir(), "/some/clone")
 	if err != nil || ok || st.V != 0 || len(st.NotHome) != 0 {
 		t.Fatalf("st=%+v ok=%v err=%v; want zero, false, nil", st, ok, err)
@@ -59,6 +61,7 @@ func TestReturnStateMissingIsNotAnError(t *testing.T) {
 }
 
 func TestReturnStateRefusesSymlinkedDir(t *testing.T) {
+	t.Parallel()
 	dd, target := t.TempDir(), t.TempDir()
 	if err := os.Symlink(target, filepath.Join(dd, returnStateDir)); err != nil {
 		t.Fatal(err)
@@ -81,6 +84,7 @@ func TestReturnStateRefusesSymlinkedDir(t *testing.T) {
 }
 
 func TestReturnStateRefusesSymlinkedFile(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	if err := WriteReturnState(dd, dir, ReturnState{}); err != nil {
 		t.Fatal(err)
@@ -101,6 +105,7 @@ func TestReturnStateRefusesSymlinkedFile(t *testing.T) {
 }
 
 func TestReturnStateCapsSize(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	if err := WriteReturnState(dd, dir, ReturnState{}); err != nil {
 		t.Fatal(err)
@@ -116,6 +121,7 @@ func TestReturnStateCapsSize(t *testing.T) {
 }
 
 func TestReturnStateCapsEntries(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	var in ReturnState
 	for i := 0; i < 150; i++ {
@@ -153,6 +159,7 @@ func TestReturnStateCapsEntries(t *testing.T) {
 }
 
 func TestReturnStateSanitizesOnRead(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	if err := WriteReturnState(dd, dir, ReturnState{}); err != nil {
 		t.Fatal(err)
@@ -174,6 +181,7 @@ func TestReturnStateSanitizesOnRead(t *testing.T) {
 }
 
 func TestForgetNotHome(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	at := time.Date(2026, 10, 31, 1, 2, 3, 0, time.UTC)
 	in := ReturnState{At: at, Base: shaN(7), Error: "keep", NotHome: []NotHome{
@@ -217,6 +225,7 @@ func TestForgetNotHome(t *testing.T) {
 }
 
 func TestReturnStateWritersSerialize(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	var in ReturnState
 	for i := 0; i < 20; i++ {
@@ -254,6 +263,7 @@ func TestReturnStateWritersSerialize(t *testing.T) {
 }
 
 func TestReturnStateUncommittedRoundTrip(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	if err := WriteReturnState(dd, dir, ReturnState{Uncommitted: intp(7), UncommittedCut: true}); err != nil {
 		t.Fatal(err)
@@ -272,6 +282,7 @@ func TestReturnStateUncommittedRoundTrip(t *testing.T) {
 }
 
 func TestReturnStateOldFileLoads(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	h, _ := cloneKeyHash(dir)
 	if err := os.MkdirAll(filepath.Join(dd, returnStateDir), 0o700); err != nil {
@@ -291,6 +302,7 @@ func TestReturnStateOldFileLoads(t *testing.T) {
 }
 
 func TestCleanReturnStateMerge(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x", 5000)
 	st := cleanReturnState(ReturnState{Merge: &MergeResult{Branch: "m\x1b[31main", Attempted: true, Detail: long, Paths: []string{"a\x1b[2J", long}}})
 	m := st.Merge
@@ -311,6 +323,7 @@ func TestCleanReturnStateMerge(t *testing.T) {
 // Overridable survives the state file, which is what the page and the
 // bring-home route read; false is left out of the file.
 func TestReturnStateKeepsOverridable(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	in := ReturnState{At: time.Now().UTC(), NotHome: []NotHome{
 		{Branch: "a", Reason: ReasonRefused, Detail: "stale", Overridable: true},
@@ -344,6 +357,7 @@ func TestReturnStateKeepsOverridable(t *testing.T) {
 // is not a full commit id is dropped (it is never handed to git); one tip is
 // kept once, with its newest time.
 func TestReturnStateOverrideMarks(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	at := time.Date(2026, 12, 9, 1, 2, 3, 0, time.UTC)
 	in := ReturnState{At: at, Base: "main", NotHome: []NotHome{{Branch: "a", Reason: ReasonNotFF}, {Branch: "b", Reason: ReasonOff}},
@@ -418,6 +432,7 @@ func TestReturnStateOverrideMarks(t *testing.T) {
 // to maxNotHome long entries write and read back with every mark kept (the
 // writer gives up not-home entries first).
 func TestReturnStateOverrideMarksFitTheCap(t *testing.T) {
+	t.Parallel()
 	dd, dir := t.TempDir(), "/some/clone"
 	at := time.Date(2026, 12, 10, 1, 2, 3, 0, time.UTC)
 	var st ReturnState

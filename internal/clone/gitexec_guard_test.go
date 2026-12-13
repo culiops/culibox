@@ -58,6 +58,7 @@ func gitExecs(f *ast.File) []string {
 }
 
 func TestOnlyGitexecRunsGit(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join("..", "..")
 	var got []string
 	for _, dir := range []string{"cmd", "docker", "internal"} {
@@ -94,6 +95,7 @@ func TestOnlyGitexecRunsGit(t *testing.T) {
 
 // The scan is only worth its verdict if it can see what it forbids.
 func TestGitExecDetectorSees(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		src  string
 		want int

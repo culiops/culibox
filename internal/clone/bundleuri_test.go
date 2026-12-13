@@ -66,6 +66,7 @@ func bundleURIHonoured(t *testing.T, bundle string) bool {
 // it, or objects and refs/bundles/* arrive outside the quarantine ref and its
 // checks (#372 host review, measured on git 2.43).
 func TestFetchIgnoresAPlantedBundleURI(t *testing.T) {
+	t.Parallel()
 	bundle, planted := plantedBundle(t)
 	if !bundleURIHonoured(t, bundle) {
 		t.Skip("this git ignores fetch.bundleURI (2.39 does); the host's git 2.43 runs this test")
@@ -89,6 +90,7 @@ func TestFetchIgnoresAPlantedBundleURI(t *testing.T) {
 // Every hardened host call carries the overrides, so no other call reads a
 // planted bundle list either, whatever the git version.
 func TestHardenFlagsNeutraliseBundleURIs(t *testing.T) {
+	t.Parallel()
 	joined := strings.Join(hardenFlags, " ")
 	for _, want := range []string{"-c fetch.bundleURI=", "-c transfer.bundleURI=false"} {
 		if !strings.Contains(joined+" ", want+" ") {

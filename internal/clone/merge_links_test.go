@@ -52,6 +52,7 @@ func wantGuardedBy(t *testing.T, x *mergeFx, path string) *MergeResult {
 // A host CLAUDE.md that is a link to another file in the repo: the box's change
 // to that file is what the host's agent loads.
 func TestMergeHomeLinkedClaudeMdTargetDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("target", map[string]string{"docs/agent.md": "host\n"})
 	x.link("CLAUDE.md", "docs/agent.md")
@@ -60,6 +61,7 @@ func TestMergeHomeLinkedClaudeMdTargetDenied(t *testing.T) {
 }
 
 func TestMergeHomeLinkedMcpJSONTargetDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("target", map[string]string{"config/mcp.json": "{}\n"})
 	x.link(".mcp.json", "config/mcp.json")
@@ -68,6 +70,7 @@ func TestMergeHomeLinkedMcpJSONTargetDenied(t *testing.T) {
 }
 
 func TestMergeHomeLinkedClaudeDirTargetDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("target", map[string]string{"tooling/claude/settings.json": "{}\n"})
 	x.link(".claude", "tooling/claude")
@@ -77,6 +80,7 @@ func TestMergeHomeLinkedClaudeDirTargetDenied(t *testing.T) {
 
 // A link at a nested protected name is found through the index, not the top.
 func TestMergeHomeNestedLinkedNameTargetDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("target", map[string]string{"shared/rules.md": "host\n"})
 	x.link("pkg/sub/AGENTS.md", "../../shared/rules.md")
@@ -86,6 +90,7 @@ func TestMergeHomeNestedLinkedNameTargetDenied(t *testing.T) {
 
 // A link inside a protected folder points out of it.
 func TestMergeHomeLinkInsideProtectedFolderTargetDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("target", map[string]string{"docs/rules/a.mdc": "host\n"})
 	x.link(".cursor/rules", "../docs/rules")
@@ -95,6 +100,7 @@ func TestMergeHomeLinkInsideProtectedFolderTargetDenied(t *testing.T) {
 
 // A relative core.hooksPath whose parent is a tracked link re-points the hooks.
 func TestMergeHomeHooksPathBehindLinkTargetDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("hooks", map[string]string{"scripts/hooks/pre-commit": "#!/bin/sh\n"})
 	x.link("tools", "scripts")
@@ -105,6 +111,7 @@ func TestMergeHomeHooksPathBehindLinkTargetDenied(t *testing.T) {
 
 // An import target that sits behind a linked folder.
 func TestMergeHomeImportBehindLinkedFolderDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("host", map[string]string{"CLAUDE.md": "@docs/ai/rules.md\n", "agent-docs/rules.md": "host\n"})
 	x.link("docs/ai", "../agent-docs")
@@ -114,6 +121,7 @@ func TestMergeHomeImportBehindLinkedFolderDenied(t *testing.T) {
 
 // A path a config names behind a linked folder (the script an .mcp.json runs).
 func TestMergeHomeConfigRefBehindLinkDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("host", map[string]string{".mcp.json": mcpNode, "real/mcp/server.js": "host\n"})
 	x.link("tools", "real")
@@ -123,6 +131,7 @@ func TestMergeHomeConfigRefBehindLinkDenied(t *testing.T) {
 
 // A git-config file in the work tree reached through a link.
 func TestMergeHomeGitConfigBehindLinkDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("cfg", map[string]string{"real/inc.gitconfig": "[user]\n\tname = h\n"})
 	x.link("cfg", "real")
@@ -133,6 +142,7 @@ func TestMergeHomeGitConfigBehindLinkDenied(t *testing.T) {
 
 // Untracked links at the top: the host's tools load them like tracked ones.
 func TestMergeHomeUntrackedLinkAtTopTargetDenied(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		link, target string // the untracked link, and what it says
 		real         string // the tracked file it leads to
@@ -161,6 +171,7 @@ func TestMergeHomeUntrackedLinkAtTopTargetDenied(t *testing.T) {
 // Each link met on the way is protected too: the box replacing one with a file
 // changes what the protected name loads.
 func TestMergeHomeLinkChainIntermediateDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	out := filepath.Join(t.TempDir(), "outside.md")
 	if err := os.WriteFile(out, []byte("o\n"), 0o644); err != nil {
@@ -181,6 +192,7 @@ func TestMergeHomeLinkChainIntermediateDenied(t *testing.T) {
 // A protected link that leaves the repo, and one that no protected name leads
 // to, never block a merge.
 func TestMergeHomeLinkOutsideOrUnrelatedDoesNotBlock(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	out := filepath.Join(t.TempDir(), "elsewhere.md")
 	if err := os.WriteFile(out, []byte("o\n"), 0o644); err != nil {
@@ -198,6 +210,7 @@ func TestMergeHomeLinkOutsideOrUnrelatedDoesNotBlock(t *testing.T) {
 // cannot open the file (#370 A2-M1). A loop at a protected name the scan does not
 // read is refused by the link check, naming it.
 func TestMergeHomeLinkLoopGuarded(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.link("loop", ".mcp.json")
 	x.link(".mcp.json", "loop")
@@ -225,6 +238,7 @@ func TestMergeHomeLinkLoopGuarded(t *testing.T) {
 }
 
 func TestMergeHomeLinkTooManyHopsGuarded(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	for i := range mergeLinkHops + 2 {
 		x.link("hop"+string(rune('a'+i%26))+string(rune('a'+i/26)), "hop"+string(rune('a'+(i+1)%26))+string(rune('a'+(i+1)/26)))
@@ -237,6 +251,7 @@ func TestMergeHomeLinkTooManyHopsGuarded(t *testing.T) {
 // One pass makes one extra git call: one `ls-files -s -z` of the whole index,
 // streamed (no pathspec, which costs more than the index on a big repo).
 func TestMergeHomeLinkCheckOneLsFiles(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("host", map[string]string{"docs/agent.md": "host\n"})
 	x.link("CLAUDE.md", "docs/agent.md")
@@ -260,6 +275,7 @@ func TestMergeHomeLinkCheckOneLsFiles(t *testing.T) {
 // A git that cannot stream falls back to the pathspec-limited listing, and the
 // answer is the same.
 func TestMergeHomeLinkCheckFallsBackToPathspecs(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("host", map[string]string{"docs/agent.md": "host\n"})
 	x.link("CLAUDE.md", "docs/agent.md")
@@ -311,6 +327,7 @@ func (f fakeLsFiles) Stream(ctx context.Context, dir string, env []string, stdin
 // The streamed index is read as it comes, whatever the chunking: only symbolic
 // links at a protected name count, and a bad or cut-off list fails closed.
 func TestMergeHomeLinkCheckStreamedListing(t *testing.T) {
+	t.Parallel()
 	id := strings.Repeat("a", 40)
 	rec := func(mode, p string) string { return mode + " " + id + " 0\t" + p + "\x00" }
 	run := func(t *testing.T, g fakeLsFiles) (*mergeFx, *MergeResult) {
@@ -363,6 +380,7 @@ func TestMergeHomeLinkCheckStreamedListing(t *testing.T) {
 
 // A refusal by another rule does not pay for the link check.
 func TestMergeHomeLinkCheckSkippedWhenAlreadyDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"CLAUDE.md": "x\n"})
 	rec := newRec(t)
@@ -401,6 +419,7 @@ func TestMergeHomeLinkCapsFailClosed(t *testing.T) {
 
 // Resolution, component by component.
 func TestLinkResolve(t *testing.T) {
+	t.Parallel()
 	of := t.TempDir()
 	mk := func(rel string) {
 		if err := os.MkdirAll(filepath.Join(of, filepath.FromSlash(rel)), 0o755); err != nil {
@@ -475,6 +494,7 @@ func TestLinkResolve(t *testing.T) {
 }
 
 func TestLinkDeniesMatching(t *testing.T) {
+	t.Parallel()
 	d := newLinkDenies()
 	d.add("docs/Agent.md")
 	d.add("tooling/claude")
@@ -493,6 +513,7 @@ func TestLinkDeniesMatching(t *testing.T) {
 }
 
 func TestParseLsFilesStage(t *testing.T) {
+	t.Parallel()
 	good := "120000 " + strings.Repeat("a", 40) + " 0\tCLAUDE.md\x00100644 " + strings.Repeat("b", 40) + " 0\ta\tb\x00"
 	es, err := parseLsFilesStage([]byte(good))
 	if err != nil || len(es) != 2 || es[0].mode != "120000" || es[0].path != "CLAUDE.md" || es[1].path != "a\tb" {
@@ -517,6 +538,7 @@ func TestParseLsFilesStage(t *testing.T) {
 // like the other config files: a link there leads the read, and the host's tool,
 // to another file.
 func TestMergeHomeLinkedHookManagerConfigsDenied(t *testing.T) {
+	t.Parallel()
 	t.Run("pre-commit config linked, tracked", func(t *testing.T) {
 		x := newMergeFx(t, "main")
 		x.commit("target", map[string]string{"config/pc.yaml": "repos:\n- repo: local\n  hooks:\n  - id: x\n    entry: ls1/x.sh\n"})
@@ -563,6 +585,7 @@ func TestMergeHomeLinkedHookManagerConfigsDenied(t *testing.T) {
 
 // A hook script that is itself a link to a script elsewhere in the repo.
 func TestMergeHomeLinkedHuskyScriptTargetDenied(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("target", map[string]string{"impl/pc.sh": "bash ls5/run.sh\n"})
 	x.link(".husky/pre-commit", "../impl/pc.sh")
@@ -573,6 +596,7 @@ func TestMergeHomeLinkedHuskyScriptTargetDenied(t *testing.T) {
 // The script a config names is a link to another file: that file and its
 // folder are refused, the folder because the script loads its neighbours.
 func TestMergeHomeConfigRefLinkTargetFolderDenied(t *testing.T) {
+	t.Parallel()
 	t.Run("the real file's folder", func(t *testing.T) {
 		x := newMergeFx(t, "main")
 		x.commit("target", map[string]string{".mcp.json": mcpNode, "impl/server.js": "h\n", "impl/lib.js": "h\n"})
@@ -605,6 +629,7 @@ func TestMergeHomeConfigRefLinkTargetFolderDenied(t *testing.T) {
 
 // A hooks folder that core.hooksPath names: the scripts in it are read.
 func TestMergeHomeHooksPathScriptsRead(t *testing.T) {
+	t.Parallel()
 	x := newMergeFx(t, "main")
 	x.commit("hooks", map[string]string{"tools/hooks/pre-commit": "#!/bin/sh\n# bash cm/commented.sh\nbash tools/lib/pc.sh\n"})
 	fixtureGit(t, x.of, "config", "core.hooksPath", "tools/hooks")
@@ -620,6 +645,7 @@ func TestMergeHomeHooksPathScriptsRead(t *testing.T) {
 // A protected config that is a link out of the repo (dotfiles) is read at its
 // target; an unreadable or over-1-MiB target fails the merge (#370 R4a).
 func TestMergeHomeProtectedConfigLinkOutRead(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		content string // of the target; "-" for no target

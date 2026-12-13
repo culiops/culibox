@@ -22,6 +22,7 @@ func validKind(k Kind) bool { return slices.Contains(allKinds, k) }
 // Every entry of the guard's tables names a kind, so a new entry without one
 // fails here instead of reaching the list as an unlabelled row (#405).
 func TestHostRulesKindTable(t *testing.T) {
+	t.Parallel()
 	if len(allKinds) != 13 {
 		t.Fatalf("%d kinds, want 13", len(allKinds))
 	}
@@ -83,11 +84,13 @@ func TestHostRulesKindTable(t *testing.T) {
 	}
 }
 
+// isolateSystemConfig states that the test reads no system git config: TestMain
+// points it at a file that does not exist (see noSystemConfig).
 func isolateSystemConfig(t *testing.T) {
 	t.Helper()
-	old := mergeSystemGitConfig
-	mergeSystemGitConfig = filepath.Join(t.TempDir(), "none")
-	t.Cleanup(func() { mergeSystemGitConfig = old })
+	if mergeSystemGitConfig != isoSystemGitConfig {
+		t.Fatalf("the system git config is %q, want TestMain's %q", mergeSystemGitConfig, isoSystemGitConfig)
+	}
 }
 
 func hostExec(t *testing.T) ExecGit {
@@ -129,6 +132,7 @@ func (x *mergeFx) boxHostFiles(name string, files map[string]string, force []str
 }
 
 func TestListHostFilesKinds(t *testing.T) {
+	t.Parallel()
 	isolateSystemConfig(t)
 	x := newMergeFx(t, "main")
 	x.commit("host", map[string]string{
@@ -213,6 +217,7 @@ func TestListHostFilesKinds(t *testing.T) {
 // A file a protected name links to, and a hooks folder named by the repo's own
 // config, are listed with their kind.
 func TestListHostFilesLinkAndHooksPath(t *testing.T) {
+	t.Parallel()
 	isolateSystemConfig(t)
 	x := newMergeFx(t, "main")
 	fixtureGit(t, x.of, "config", "core.hooksPath", "ci/hk")
@@ -244,6 +249,7 @@ func TestListHostFilesLinkAndHooksPath(t *testing.T) {
 }
 
 func TestListHostFilesCapAndMore(t *testing.T) {
+	t.Parallel()
 	isolateSystemConfig(t)
 	x := newMergeFx(t, "main")
 	files := map[string]string{"src/main.go": "x"}
@@ -265,6 +271,7 @@ func TestListHostFilesCapAndMore(t *testing.T) {
 }
 
 func TestListHostFilesNoChanges(t *testing.T) {
+	t.Parallel()
 	isolateSystemConfig(t)
 	x := newMergeFx(t, "main")
 	x.box("main") // box/main at the base tip: no commits
@@ -284,6 +291,7 @@ func TestListHostFilesNoChanges(t *testing.T) {
 
 // What the host changed after the box branched is not the box's change.
 func TestListHostFilesDivergedBase(t *testing.T) {
+	t.Parallel()
 	isolateSystemConfig(t)
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"src/main.go": "x", ".mcp.json": "{}"})
@@ -375,6 +383,7 @@ func (f failingGit) Run(ctx context.Context, dir string, env []string, args ...s
 
 // Listing never writes to the repo and does not need a clean work tree.
 func TestListHostFilesDirtyTreeAndReadOnly(t *testing.T) {
+	t.Parallel()
 	isolateSystemConfig(t)
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{".envrc": "x"})
@@ -391,6 +400,7 @@ func TestListHostFilesDirtyTreeAndReadOnly(t *testing.T) {
 
 // The spellings TestMergeHomeDenyVariants refuses all have a kind, case folded.
 func TestHostRulesKindVariants(t *testing.T) {
+	t.Parallel()
 	for p, want := range map[string]Kind{
 		".Claude/settings.json": KindAgent, "sub/.claude/x": KindAgent, "docs/claude.md": KindAgent,
 		"AGENTS.md": KindAgent, ".mcp.json": KindMCP, ".envrc.d": KindEnv, "sub/.env.production": KindEnv,

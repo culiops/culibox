@@ -41,6 +41,7 @@ func writeTracked(t *testing.T, root, p, body string) {
 }
 
 func TestTrackedSharesFileAndFolder(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{
 		"CLAUDE.md":         "c",
@@ -76,6 +77,7 @@ func TestTrackedSharesFileAndFolder(t *testing.T) {
 }
 
 func TestTrackedSharesOrderFollowsShares(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"a": "a", "b": "b"})
 	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"b", "a"}, false)
@@ -89,6 +91,7 @@ func TestTrackedSharesOrderFollowsShares(t *testing.T) {
 }
 
 func TestTrackedSharesComponentPrefix(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/x.md": "x"})
 	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"doc"}, false)
@@ -98,6 +101,7 @@ func TestTrackedSharesComponentPrefix(t *testing.T) {
 }
 
 func TestTrackedSharesFold(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"CLAUDE.md": "c", "docs/notes/a.md": "a"})
 	ctx := context.Background()
@@ -116,6 +120,7 @@ func TestTrackedSharesFold(t *testing.T) {
 }
 
 func TestTrackedSharesNoCommit(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, nil)
 	got, err := TrackedShares(context.Background(), g, of, testNoCopy, []string{"a"}, false)
@@ -125,6 +130,7 @@ func TestTrackedSharesNoCommit(t *testing.T) {
 }
 
 func TestTrackedSharesOddNames(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"a b/é*.md": "x", "a b/plain": "y"})
 	ctx := context.Background()
@@ -151,6 +157,7 @@ func (r runOnlyGit) Run(ctx context.Context, dir string, env []string, args ...s
 }
 
 func TestTrackedSharesStreamsFromExecGit(t *testing.T) {
+	t.Parallel()
 	g, err := NewExecGit()
 	if err != nil {
 		t.Skip("no git on PATH")
@@ -167,6 +174,7 @@ func TestTrackedSharesStreamsFromExecGit(t *testing.T) {
 }
 
 func TestTrackedSharesWithoutStreaming(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := trackedRepo(t, map[string]string{"docs/a.md": "a", "docs/b.md": "b"})
 	got, err := TrackedShares(context.Background(), runOnlyGit{g}, of, testNoCopy, []string{"docs"}, false)
@@ -179,6 +187,7 @@ func TestTrackedSharesWithoutStreaming(t *testing.T) {
 }
 
 func TestShareMatcherSplitWrites(t *testing.T) {
+	t.Parallel()
 	m := newShareMatcher([]string{"docs"}, false)
 	for _, p := range []string{"100644 blob 1\tdo", "cs/a.md\x00100644 blob 1\tdo", "cs/b", ".md\x00100644 blob 1\tdocsx/c\x00", "100644 blob 1\tdocs/tail"} {
 		m.Write([]byte(p))
@@ -190,6 +199,7 @@ func TestShareMatcherSplitWrites(t *testing.T) {
 }
 
 func TestShareMatcherDropsOverlongRecord(t *testing.T) {
+	t.Parallel()
 	m := newShareMatcher([]string{"docs"}, false)
 	const hdr = "100644 blob 1\tdocs/"
 	long := make([]byte, maxTrackedName+10)
@@ -207,6 +217,7 @@ func TestShareMatcherDropsOverlongRecord(t *testing.T) {
 }
 
 func TestShareMatcherDropsOverlongRecordWrittenWhole(t *testing.T) {
+	t.Parallel()
 	m := newShareMatcher([]string{"docs"}, false)
 	long := append([]byte("100644 blob 1\tdocs/"), bytes.Repeat([]byte{'x'}, maxTrackedName)...)
 	m.Write(append(long, "\x00100644 blob 1\tdocs/ok\x00"...))
@@ -224,6 +235,7 @@ func (f failGit) Run(context.Context, string, []string, ...string) ([]byte, erro
 }
 
 func TestTrackedSharesNoShares(t *testing.T) {
+	t.Parallel()
 	for _, s := range [][]string{nil, {}} {
 		got, err := TrackedShares(context.Background(), failGit{t}, "/nowhere", testNoCopy, s, false)
 		if got != nil || err != nil {
@@ -233,6 +245,7 @@ func TestTrackedSharesNoShares(t *testing.T) {
 }
 
 func TestShareMatcherGitlinkRecord(t *testing.T) {
+	t.Parallel()
 	m := newShareMatcher([]string{"vendor/lib", "vendor", "vendor/README", "other"}, false)
 	m.Write([]byte("100644 blob 1\tvendor/README\x00160000 commit 2\tvendor/lib\x00100644 blob 3\tother/a\x00"))
 	m.flush()
@@ -246,6 +259,7 @@ func TestShareMatcherGitlinkRecord(t *testing.T) {
 }
 
 func TestShareMatcherPathBoundMarksUnverified(t *testing.T) {
+	t.Parallel()
 	m := newShareMatcher([]string{"docs", "other"}, false)
 	m.collect = true
 	for i := 0; i < maxFilterPaths; i++ {

@@ -45,6 +45,7 @@ func mergedNames(l BoxBranchList) []string {
 }
 
 func TestListBoxBranchesAheadAndMerged(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := boxFeatRepo(t)
 	got, err := ListBoxBranches(context.Background(), g, of, 50, 50, true)
@@ -69,6 +70,7 @@ func TestListBoxBranchesAheadAndMerged(t *testing.T) {
 }
 
 func TestListBoxBranchesWithoutCountsRunsNoRevList(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := boxFeatRepo(t)
 	got, err := ListBoxBranches(context.Background(), g, of, 200, 200, false)
@@ -84,6 +86,7 @@ func TestListBoxBranchesWithoutCountsRunsNoRevList(t *testing.T) {
 }
 
 func TestListBoxBranchesSortsByName(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
@@ -97,6 +100,7 @@ func TestListBoxBranchesSortsByName(t *testing.T) {
 }
 
 func TestListBoxBranchesSkipsNamesThatFailValidBranch(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := boxFeatRepo(t)
 	fixtureGit(t, of, "branch", "-D", "box/old")
@@ -123,6 +127,7 @@ func TestListBoxBranchesSkipsNamesThatFailValidBranch(t *testing.T) {
 }
 
 func TestListBoxBranchesIgnoresRefsOutsideBox(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := boxFeatRepo(t)
 	fixtureGit(t, of, "branch", "feature-x", "main")
@@ -134,6 +139,7 @@ func TestListBoxBranchesIgnoresRefsOutsideBox(t *testing.T) {
 }
 
 func TestListBoxBranchesNoBaseAndCut(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "trunk")
@@ -180,6 +186,7 @@ func TestListBoxBranchesNoBaseAndCut(t *testing.T) {
 }
 
 func TestListBoxBranchesErrors(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	if _, err := ListBoxBranches(context.Background(), g, t.TempDir(), 50, 50, true); err == nil {
 		t.Fatal("a directory that is not a repo listed without error")
@@ -195,6 +202,7 @@ func TestListBoxBranchesErrors(t *testing.T) {
 }
 
 func TestListBoxBranchesCarriesTips(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := boxFeatRepo(t)
 	got, err := ListBoxBranches(context.Background(), g, of, 50, 50, false)
@@ -213,6 +221,7 @@ func TestListBoxBranchesCarriesTips(t *testing.T) {
 }
 
 func TestListBoxBranchesMergedCapIsSeparate(t *testing.T) {
+	t.Parallel()
 	g := newRec(t)
 	of := makeOf(t, true)
 	fixtureGit(t, of, "branch", "-M", "main")
@@ -263,6 +272,7 @@ func (b badTipGit) Run(ctx context.Context, dir string, env []string, args ...st
 }
 
 func TestListBoxBranchesSkipsATipThatIsNotACommitId(t *testing.T) {
+	t.Parallel()
 	of := boxFeatRepo(t)
 	got, err := ListBoxBranches(context.Background(), badTipGit{newRec(t)}, of, 50, 50, true)
 	if err != nil || got.Skipped != 2 || len(got.Ahead) != 0 || len(got.Merged) != 0 {

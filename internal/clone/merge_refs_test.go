@@ -7,6 +7,7 @@ import (
 )
 
 func TestParseCommandPathsAndRunners(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in      string
 		paths   []string
@@ -52,6 +53,7 @@ func TestParseCommandPathsAndRunners(t *testing.T) {
 }
 
 func TestRepoDenyPaths(t *testing.T) {
+	t.Parallel()
 	of := t.TempDir()
 	got := repoDenyPaths(of, []string{
 		"./scripts/clean.sh", // file and folder
@@ -71,6 +73,7 @@ func TestRepoDenyPaths(t *testing.T) {
 }
 
 func TestParseCommand(t *testing.T) {
+	t.Parallel()
 	of := t.TempDir()
 	cases := []struct {
 		in      string
@@ -171,6 +174,7 @@ func TestParseCommand(t *testing.T) {
 }
 
 func TestScriptNames(t *testing.T) {
+	t.Parallel()
 	set := func(n string) []string { return []string{"pre" + n, n, "post" + n} }
 	install := []string{"preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"}
 	restart := append(append(set("restart"), set("stop")...), set("start")...)
@@ -214,6 +218,7 @@ func TestScriptNames(t *testing.T) {
 }
 
 func TestParseCommandScripts(t *testing.T) {
+	t.Parallel()
 	ci := parseCommand("", "cd w && npm run lint; make -C sub fmt")
 	if len(ci.scripts) != 2 {
 		t.Fatalf("scripts = %+v", ci.scripts)
@@ -227,6 +232,7 @@ func TestParseCommandScripts(t *testing.T) {
 }
 
 func TestWorkspaceCall(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		runner string
 		args   string
@@ -253,6 +259,7 @@ func TestWorkspaceCall(t *testing.T) {
 }
 
 func TestParseCommandNodeRun(t *testing.T) {
+	t.Parallel()
 	ci := parseCommand("", "node --run lint; node server.js; node --run $X")
 	if len(ci.scripts) != 2 || ci.scripts[0].runner != "node" || !slices.Equal(ci.scripts[0].names, []string{"lint"}) || ci.scripts[0].all || !ci.scripts[1].all {
 		t.Fatalf("scripts = %+v", ci.scripts)
@@ -260,6 +267,7 @@ func TestParseCommandNodeRun(t *testing.T) {
 }
 
 func TestRecipeFilesIn(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		runner, args string
 		files        []string
@@ -313,6 +321,7 @@ func TestRecipeFilesIn(t *testing.T) {
 // shellWords unquotes the way sh does; a word whose quote does not close is
 // not ok.
 func TestShellWords(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want []string
@@ -349,6 +358,7 @@ func TestShellWords(t *testing.T) {
 
 // Every runner in one quoted word is read with its own options.
 func TestParseCommandQuotedRunners(t *testing.T) {
+	t.Parallel()
 	ci := parseCommand("", `bash -c "make -f a.mk fmt && just --justfile b.just x; make -f c.mk y"`)
 	want := [][]string{{"a.mk"}, {"b.just"}, {"c.mk"}}
 	if len(ci.scripts) != len(want) {
@@ -363,6 +373,7 @@ func TestParseCommandQuotedRunners(t *testing.T) {
 
 // A recipe runner's options are read from the unquoted words of the command.
 func TestParseCommandRecipeQuoting(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		cmd   string
 		files []string
