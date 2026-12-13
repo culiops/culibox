@@ -182,8 +182,12 @@ function pfcPickOption(rec, it) {
 // it for a name nobody defines.
 function pfcPickCreate(rec, kind) {
   if (typeof globalThis.pfvOpenDrawer !== "function") return;
+  const entry = rec.ui.tokenEntry;
   pfcPickClose(rec);
-  if (globalThis.pfvOpenDrawer(kind, rec.id) === false) pfvOpenPicker(rec.id);
+  if (globalThis.pfvOpenDrawer(kind, rec.id) === false) {
+    pfvOpenPicker(rec.id);
+    rec.ui.tokenEntry = entry;
+  }
 }
 
 // pfcPickEnd: the picker is not asked for any more: what was typed in its filter and the height it was pinned at go with it.
@@ -298,6 +302,8 @@ function pfvOpenPicker(blockId) {
   const rec = pfvState.edits[blockId];
   if (!rec) return false;
   pfcPickEnd(rec);
+  // A Library entry's "Add access" sets this after it opens the picker; any other opening is not for an entry.
+  rec.ui.tokenEntry = null;
   rec.ui.picker = true;
   pfvRedrawForm(rec);
   const pk = rec.ui.pickNodes;

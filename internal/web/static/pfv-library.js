@@ -147,13 +147,22 @@ function pflLink(label, off, go) {
 // pflAction: what a problem's link does. credential: Access with its picker open, or (an entry that needs a token: it names the host)
 // the Credentials tab at the tokens, where the page itself asks before it leaves unsaved changes (openSettings), so this link never waits.
 // not_allowed: Access with the host in a new row.
-function pflAction(p, off) {
+// An entry with a token recipe (e.token_form) makes the picker's "New service token" item open that entry's form, so the token it
+// makes always matches the entry: the entry rides on the Access block's edit (rec.ui.tokenEntry), which the drawer reads and the
+// block's close drops. The made token is bound to the project like any other and is not ticked in the entry's choice.
+function pflAction(p, off, e) {
   if (p.code === "credential" && p.host) {
     const b = pfvDrawLink(p.action);
     b.onclick = () => { openSettings("creds", "tokens"); };
     return b;
   }
-  if (p.code === "credential") return pflLink(p.action, off, () => { pfvOpenAdd("access"); });
+  if (p.code === "credential") {
+    return pflLink(p.action, off, () => {
+      if (pfvOpenAdd("access") === false) return;
+      const rec = pfvState.edits.access;
+      if (rec && rec.ui && e && e.token_form) rec.ui.tokenEntry = { name: e.name, form: e.token_form };
+    });
+  }
   if (p.code === "not_allowed") return pflLink(p.action, off, () => { pfvAllowHost(pfvState.name, p.host); });
   return null;
 }
@@ -205,7 +214,7 @@ function pflEntry(rec, c, e, row, off) {
     // when its entry is gone): drawn once, as the link.
     const ends = p.code === "credential" && !!p.host;
     line.append(ends ? (p.token ? LIB_ADD_NAMED_TOKEN_LEAD(p.token, p.host) : LIB_ADD_TOKEN_LEAD(p.host)) : p.text);
-    const link = pflAction(p, off);
+    const link = pflAction(p, off, e);
     if (link) {
       if (!ends) line.append(" ");
       line.append(link);

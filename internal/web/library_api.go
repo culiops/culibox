@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/credtemplates"
 	"github.com/culiops/culibox/internal/library"
 )
 
@@ -144,6 +145,9 @@ type libraryEntryView struct {
 	Scripts       int                `json:"scripts"`
 	Extra         []string           `json:"extra"`
 	OnIn          []string           `json:"on_in"`
+	// TokenForm is the form that makes this entry's token, the same shape as a
+	// Credentials tile. Present only when the entry has a token recipe.
+	TokenForm *credtemplates.Template `json:"token_form,omitempty"`
 	// Slice 1c (library_update_api.go fills them; only with Server.LibraryUpdates).
 	Previous *libraryVersionView `json:"previous,omitempty"`
 	Update   *libraryUpdateView  `json:"update,omitempty"`
@@ -176,6 +180,10 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 		Version:  libraryVersionView{Label: e.Version.Label, Commit: e.Version.Commit, Tag: e.Version.Tag},
 		Provider: e.Needs.Provider, ProviderLabel: e.Needs.ProviderLabel, Auth: e.Needs.Auth, Token: e.Needs.Token, EveryBox: e.EveryBox,
 		Extra: []string{}, OnIn: []string{}}
+	if r := e.Needs.Recipe; r != nil && e.Needs.Provider != "" {
+		f := credtemplates.RecipeForm(*r, credtemplates.TileID(e.Name, e.Needs.Provider), e.Needs.Provider, e.Needs.ProviderLabel)
+		v.TokenForm = &f
+	}
 	if e.Source.URL != "" {
 		v.Source.Host = libraryURLHost(e.Source.URL)
 	}

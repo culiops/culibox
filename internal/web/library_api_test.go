@@ -19,6 +19,7 @@ import (
 
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/credtemplates"
 	"github.com/culiops/culibox/internal/library"
 )
 
@@ -1226,5 +1227,38 @@ func TestLibraryAuditRowBearer(t *testing.T) {
 	}
 	if d := rec.events[0].Detail; len(d) > 200 || !strings.HasSuffix(d, " @ live service \u00b7 token "+strings.Repeat("t", 63)) {
 		t.Fatalf("detail (%d bytes) %q", len(d), d)
+	}
+}
+
+func TestLibraryEntryViewTokenForm(t *testing.T) {
+	var sentry library.Entry
+	for _, e := range library.Shipped() {
+		if e.Name == "sentry" {
+			sentry = e
+		}
+	}
+	v := libraryView(sentry, nil)
+	if v.TokenForm == nil {
+		t.Fatal("shipped sentry has no token_form")
+	}
+	var tile credtemplates.Template
+	for _, c := range credtemplates.All() {
+		if c.ID == "sentry" {
+			tile = c
+		}
+	}
+	if !reflect.DeepEqual(v.TokenForm.Fields, tile.Fields) || !reflect.DeepEqual(v.TokenForm.Values, tile.Values) {
+		t.Fatalf("token_form differs from the tile:\n got %+v\nwant %+v", v.TokenForm, tile)
+	}
+	b, _ := json.Marshal(v)
+	if !strings.Contains(string(b), `"token_form":{`) {
+		t.Fatalf("not on the wire: %s", b)
+	}
+
+	url := library.Entry{Name: "docs-kb", Kind: library.KindMCP, Origin: library.OriginAdded,
+		Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp"}}
+	b, _ = json.Marshal(libraryView(url, nil))
+	if strings.Contains(string(b), "token_form") {
+		t.Fatalf("a url entry has a token_form: %s", b)
 	}
 }

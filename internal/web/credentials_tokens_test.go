@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/credtemplates"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/secretstore"
 )
 
@@ -945,5 +948,109 @@ func TestCredentialsFileBecomesNotUnderstoodMidRun(t *testing.T) {
 	}
 	if got := string(fx.vals.m["t1"]); got != "old" {
 		t.Errorf("store value = %q, want it unchanged", got)
+	}
+}
+
+// shippedLibrary is a library holding the shipped entries (sentry, grafana,
+// atlassian and playwright) and one added url entry.
+func shippedLibrary() *fakeLibrary {
+	es := library.Shipped()
+	es = append(es, library.Entry{Name: "docs-kb", Kind: library.KindMCP, Origin: library.OriginAdded,
+		Source: library.Source{Type: "url", URL: "https://docs.example.com/mcp"}, Needs: library.Needs{Hosts: []string{"docs.example.com"}}})
+	return &fakeLibrary{entries: es}
+}
+
+func fromEntry(entry, template, name string, fields map[string]string, values ...string) string {
+	m := map[string]any{"name": name, "fields": fields, "values": values}
+	if entry != "" {
+		m["entry"] = entry
+	}
+	if template != "" {
+		m["template"] = template
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+func TestTokenFromEntry(t *testing.T) {
+	a := newTokenRoutes(t)
+	a.srv.Library = shippedLibrary()
+	code, _, raw := a.call("POST", pathTokens+"/from-template", fromEntry("sentry", "", "s2", map[string]string{"region": "eu"}, "v"))
+	if code != 201 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	got := a.fx.file(t).StaticTokens
+	if len(got) != 1 || got[0].Name != "s2" || got[0].Provider != "sentry" || got[0].Template != "sentry" {
+		t.Fatalf("entry: %+v", got)
+	}
+	var hosts []string
+	for _, e := range got[0].Egress {
+		hosts = append(hosts, e.Host)
+	}
+	if !slices.Equal(hosts, []string{"sentry.io", "de.sentry.io"}) {
+		t.Fatalf("egress = %v", hosts)
+	}
+	if string(a.fx.vals.m["s2"]) != "v" {
+		t.Fatalf("store: %v", a.fx.vals.m)
+	}
+}
+
+func TestTokenFromEntryRefusals(t *testing.T) {
+	a := newTokenRoutes(t)
+	a.srv.Library = shippedLibrary()
+	for name, body := range map[string]string{
+		"no recipe":       fromEntry("playwright", "", "p", nil, "v"),
+		"url entry":       fromEntry("docs-kb", "", "p", nil, "v"),
+		"unknown":         fromEntry("nope", "", "p", nil, "v"),
+		"both":            fromEntry("sentry", "sentry", "p", map[string]string{"region": "us"}, "v"),
+		"neither":         fromEntry("", "", "p", nil, "v"),
+		"a refused field": fromEntry("sentry", "", "p", map[string]string{"region": "mars"}, "v"),
+	} {
+		if code, _, raw := a.call("POST", pathTokens+"/from-template", body); code != 400 {
+			t.Errorf("%s: got %d %s", name, code, raw)
+		}
+	}
+	if len(a.fx.vals.m) != 0 || a.fx.fileBytes(t) != "" {
+		t.Fatalf("something was written: %v", a.fx.vals.m)
+	}
+	// No library at all: a 400, not a panic.
+	b := newTokenRoutes(t)
+	if code, _, raw := b.call("POST", pathTokens+"/from-template", fromEntry("sentry", "", "p", map[string]string{"region": "us"}, "v")); code != 400 {
+		t.Errorf("no library: got %d %s", code, raw)
+	}
+}
+
+func TestTemplatesWhen(t *testing.T) {
+	a := newTokenRoutes(t)
+	code, m, raw := a.call("GET", "/api/credentials/templates", "")
+	if code != 200 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	whenOf := func(tpl, field string) (any, bool) {
+		for _, x := range m["templates"].([]any) {
+			tm := x.(map[string]any)
+			if tm["id"] != tpl {
+				continue
+			}
+			for _, f := range tm["fields"].([]any) {
+				fm := f.(map[string]any)
+				if fm["key"] == field {
+					w, has := fm["when"]
+					return w, has
+				}
+			}
+		}
+		t.Fatalf("no field %s/%s", tpl, field)
+		return nil, false
+	}
+	w, has := whenOf("sentry", "url")
+	if !has || !reflect.DeepEqual(w, map[string]any{"key": "region", "values": []any{"self"}}) {
+		t.Fatalf("sentry url when = %v", w)
+	}
+	if _, has := whenOf("sentry", "region"); has {
+		t.Error("the select carries when")
+	}
+	if w, has := whenOf("grafana", "url"); has {
+		t.Errorf("grafana url when = %v", w)
 	}
 }

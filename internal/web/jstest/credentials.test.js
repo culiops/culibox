@@ -300,7 +300,7 @@ test("awsErrText: rate limit, no broker, exists, in_use, plain", () => {
 const TPLS = {
   sentry: { id: "sentry", provider: "sentry", label: "Sentry", group: "tokens", values: ["Auth token"], fields: [
     { key: "region", label: "Region", kind: "select", options: [{ value: "us", label: "US" }, { value: "eu", label: "EU" }, { value: "self", label: "Self-hosted" }] },
-    { key: "url", label: "Self-hosted URL", kind: "url" },
+    { key: "url", label: "Self-hosted URL", kind: "url", when: { key: "region", values: ["self"] } },
   ] },
   datadog: { id: "datadog", provider: "datadog", label: "Datadog", group: "tokens", values: ["API key", "Application key"], fields: [
     { key: "site", label: "Site", kind: "select", options: [{ value: "datadoghq.com", label: "US1" }, { value: "datadoghq.eu", label: "EU" }] },
@@ -316,7 +316,7 @@ const TPLS = {
 test("templateForm: select defaults to its first option, sentry's url shows only for self-hosted, values keep the template's order", () => {
   const f = templateForm(TPLS.sentry);
   assert.deepStrictEqual(f.fields.map((x) => [x.key, x.kind, x.def]), [["region", "select", "us"], ["url", "url", ""]]);
-  assert.deepStrictEqual(f.fields[1].when, { key: "region", value: "self" });
+  assert.deepStrictEqual(f.fields[1].when, { key: "region", values: ["self"] });
   assert.strictEqual(f.fields[0].when, undefined);
   assert.deepStrictEqual(f.values, [{ index: 0, label: "Auth token" }]);
   const d = templateForm(TPLS.datadog);
@@ -325,6 +325,31 @@ test("templateForm: select defaults to its first option, sentry's url shows only
   assert.strictEqual(templateForm(TPLS.other).defaultName, "");
   assert.deepStrictEqual(templateForm(TPLS["github-pat"]).fields, []);
   assert.deepStrictEqual(templateForm(null).fields, []);
+});
+
+test("templateForm takes when from the template, not the id", () => {
+  const tpl = { id: "x", label: "X", fields: [
+    { key: "mode", label: "Mode", kind: "select", options: [{ value: "a", label: "A" }, { value: "b", label: "B" }, { value: "c", label: "C" }] },
+    { key: "extra", label: "Extra", kind: "text", when: { key: "mode", values: ["b", "c"] } },
+    { key: "url", label: "URL", kind: "url" },
+  ], values: ["Token"] };
+  const f = templateForm(tpl);
+  assert.deepStrictEqual(f.fields.map((x) => x.when), [undefined, { key: "mode", values: ["b", "c"] }, undefined]);
+  // A sentry-id template without a when has no hidden field: the id no longer decides.
+  const s = templateForm({ id: "sentry", label: "S", fields: [{ key: "url", label: "U", kind: "url" }], values: ["T"] });
+  assert.strictEqual(s.fields[0].when, undefined);
+  const hidden = (mode, extra) => Object.keys(fromTemplateBody(tpl, { name: "n", fields: { mode, extra, url: "https://u.example.com" }, values: ["v"] }).fields);
+  assert.deepStrictEqual(hidden("a", "e"), ["mode", "url"], "extra stays out while mode is a");
+  assert.deepStrictEqual(hidden("b", "e"), ["mode", "extra", "url"]);
+  assert.deepStrictEqual(hidden("c", "e"), ["mode", "extra", "url"]);
+});
+
+test("fromTemplateBody: an entry sends entry and no template", () => {
+  const body = fromTemplateBody(TPLS.sentry, { name: "s2", fields: { region: "eu" }, values: ["v"] }, "sentry");
+  assert.strictEqual(body.entry, "sentry");
+  assert.ok(!("template" in body));
+  assert.deepStrictEqual(body.fields, { region: "eu" });
+  assert.strictEqual(fromTemplateBody(TPLS.sentry, { name: "s", fields: {}, values: ["v"] }).template, "sentry");
 });
 
 test("fromTemplateBody: datadog sends its two values in the template's order", () => {

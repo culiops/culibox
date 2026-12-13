@@ -111,6 +111,12 @@ function page(over) {
   const calls = [];
   const els = { "pf-navlist": new Node("div"), "pfv-in": new Node("div"), "settings-modal": new Node("dialog") };
   els["settings-modal"].classList.add("as-page");
+  // The Credentials drawer's parts (index.html), for the "New service token" item.
+  for (const id of ["cred-drawer", "cred-scrim", "cred-drawer-head", "cred-drawer-body", "cred-drawer-foot", "cred-drawer-status"]) {
+    els[id] = new Node("div");
+    els[id].setAttribute("tabindex", "-1");
+    els[id].querySelectorAll = () => [];
+  }
   const dom = {
     createElement: (t) => new Node(t), createElementNS: (_ns, t) => new Node(t), createTextNode: (t) => new Text(t),
     getElementById: (id) => els[id] || els["pfv-in"].all((n) => n.id === id)[0] || null,
@@ -366,6 +372,41 @@ test("Add to Websites calls pfvAllowHost with the project and the host; Add acce
   byText(entOf(t, "sentry"), "button", "Add access")[0].onclick();
   assert.deepStrictEqual(allowed, [["infra-prod", "mcp.example-kb.com"]]);
   assert.deepStrictEqual(opened, [["access"]]);
+});
+
+test("Add access opens the token form on the entry", async () => {
+  const form = { id: "sentry", provider: "sentry", label: "Sentry", group: "tokens", values: ["Auth token"], fields: [{ key: "region", label: "Region", kind: "select", options: [{ value: "us", label: "US" }] }] };
+  const libEntries = ENTRIES.map((e) => (e.name === "sentry" ? Object.assign({}, e, { token_form: form }) : e));
+  const t = await openEdit({ libEntries });
+  const started = [];
+  t.box.credTokenAdd = (group, start, opts) => { started.push({ group, start, opts }); };
+  t.box.credFlowBusy = () => false;
+  t.box.credFlowCancel = (opts) => { opts.onClose(); return true; };
+  t.box.credFlowDrop = () => {};
+  const tokenItem = () => byCls(block(t, "access"), "pfv-pick-list")[0].all((n) => n.tag === "button" && n.textContent.includes("New service token"))[0];
+  byText(entOf(t, "sentry"), "button", "Add access")[0].onclick();
+  assert.strictEqual(byCls(block(t, "access"), "pfv-pick-list").length, 1, "the Access picker is open");
+  tokenItem().onclick();
+  assert.strictEqual(started.length, 1);
+  assert.strictEqual(started[0].opts.entry.name, "sentry");
+  assert.deepStrictEqual(started[0].opts.entry.form, form, "the form is the entry's token_form");
+  assert.strictEqual(typeof started[0].opts.onCreated, "function", "the drawer's own opts ride along");
+  // The entry's start is used once: the next picker, opened from the block, starts where the tab does.
+  t.box.pfvCloseDrawer();
+  t.box.pfvOpenPicker("access");
+  tokenItem().onclick();
+  assert.strictEqual(started.length, 2);
+  assert.strictEqual(started[1].opts.entry, undefined);
+});
+
+test("Add access on an entry with no token_form leaves the picker's token item as it was", async () => {
+  const t = await openEdit();
+  const started = [];
+  t.box.credTokenAdd = (group, start, opts) => { started.push(opts); };
+  byText(entOf(t, "sentry"), "button", "Add access")[0].onclick();
+  byCls(block(t, "access"), "pfv-pick-list")[0].all((n) => n.tag === "button" && n.textContent.includes("New service token"))[0].onclick();
+  assert.strictEqual(started.length, 1);
+  assert.strictEqual(started[0].entry, undefined);
 });
 
 test("with unsaved ticks both links are aria-disabled with the reason, and a click does nothing (Q10, R10)", async () => {

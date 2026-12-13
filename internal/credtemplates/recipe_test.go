@@ -78,7 +78,8 @@ func TestRecipePlainRefusalExample(t *testing.T) {
 
 // The tiles as the Go literals of base bbbca25b had them (catalog.go before
 // #448). A label typo in the shipped recipes shows here; comparing a tile with
-// the recipe it came from would not.
+// the recipe it came from would not. The one addition is the sentry url's `when`
+// (the form used to hard-code it by id).
 func TestRecipeTilesMatchTheOldLiterals(t *testing.T) {
 	type opt = Option
 	type fld = Field
@@ -89,7 +90,7 @@ func TestRecipeTilesMatchTheOldLiterals(t *testing.T) {
 	}{
 		"sentry": {"sentry", "Sentry", []string{"Auth token"}, []fld{
 			{Key: "region", Label: "Region", Kind: "select", Options: []opt{{"us", "US (us.sentry.io)"}, {"eu", "EU (de.sentry.io)"}, {"self", "Self-hosted"}}},
-			{Key: "url", Label: "Self-hosted URL (https://sentry.example.com)", Kind: "url"},
+			{Key: "url", Label: "Self-hosted URL (https://sentry.example.com)", Kind: "url", When: &Cond{Key: "region", Values: []string{"self"}}},
 		}},
 		"grafana": {"grafana", "Grafana", []string{"Service account token"}, []fld{
 			{Key: "url", Label: "Stack URL (https://<stack>.grafana.net)", Kind: "url"},

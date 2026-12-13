@@ -1517,11 +1517,12 @@ function pfvDrawerParts() {
 }
 
 // pfvDrawerStarter: the flow that makes a kind of credential, as a function of opts; null for a kind there is none of.
-// A token starts where the Credentials tab's own Add service token does (no group, no provider chosen for the user).
-function pfvDrawerStarter(kind) {
+// A token starts where the Credentials tab's own Add service token does (no group, no provider chosen for the user), or, when the
+// picker was opened by a Library entry's "Add access" (rec.ui.tokenEntry = {name, form}), on that entry's token form.
+function pfvDrawerStarter(kind, tokenEntry) {
   if (kind === "aws" && typeof awsOpenAdd === "function") return (opts) => awsOpenAdd(opts);
   if (kind === "github" && typeof credGitHubChoose === "function") return (opts) => credGitHubChoose(opts);
-  if (kind === "token" && typeof credTokenAdd === "function") return (opts) => credTokenAdd(null, undefined, opts);
+  if (kind === "token" && typeof credTokenAdd === "function") return (opts) => credTokenAdd(null, undefined, tokenEntry ? Object.assign({ entry: tokenEntry }, opts) : opts);
   return null;
 }
 
@@ -1532,7 +1533,7 @@ function pfvOpenDrawer(kind, blockId) {
   const id = blockId || pfvState.openBlock;
   const rec = pfvState.edits[id];
   const parts = pfvDrawerParts();
-  const start = pfvDrawerStarter(kind);
+  const start = pfvDrawerStarter(kind, kind === "token" && rec && rec.ui && rec.ui.tokenEntry ? rec.ui.tokenEntry : null);
   if (pfvDrawer || !rec || !rec.fields || !parts || !start || !pfvOnPage()) return false;
   const d = { kind, id, rec, parts, opts: null, inert: [], watch: null };
   d.opts = {
@@ -1551,6 +1552,8 @@ function pfvOpenDrawer(kind, blockId) {
   parts.scrim.onclick = () => { pfvCloseDrawer(); };
   parts.scrim.hidden = false;
   parts.drawer.hidden = false;
+  // The entry's start is used once: the next drawer of this block starts where the tab does.
+  if (rec.ui) rec.ui.tokenEntry = null;
   try {
     start(d.opts);
   } catch (e) {

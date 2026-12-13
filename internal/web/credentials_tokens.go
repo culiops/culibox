@@ -13,6 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/credtemplates"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/secretstore"
 )
 
@@ -163,10 +164,12 @@ func writeSaved(w http.ResponseWriter, create bool, names ...string) {
 	writeJSON(w, code, map[string]any{"names": names})
 }
 
-// fromTemplateReq is the body of a token created from a catalog template.
-// Values has one entry per secret the template needs, in the template's order.
+// fromTemplateReq is the body of a token created from a catalog template, or
+// from a Library entry's token recipe (Entry, in place of Template). Values has
+// one entry per secret the template needs, in the template's order.
 type fromTemplateReq struct {
 	Template string            `json:"template"`
+	Entry    string            `json:"entry"`
 	Name     string            `json:"name"`
 	Label    string            `json:"label"`
 	Prod     bool              `json:"prod"`
@@ -188,7 +191,17 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "that name is reserved")
 		return
 	}
-	entries, err := credtemplates.Build(req.Template, req.Name, req.Label, req.Prod, req.Fields)
+	if (req.Template == "") == (req.Entry == "") {
+		writeErr(w, http.StatusBadRequest, "give either a template or a library entry")
+		return
+	}
+	var entries []config.StaticToken
+	var err error
+	if req.Entry != "" {
+		entries, err = s.buildFromEntry(req)
+	} else {
+		entries, err = credtemplates.Build(req.Template, req.Name, req.Label, req.Prod, req.Fields)
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -213,6 +226,26 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 		names[i] = e.Name
 	}
 	writeSaved(w, true, names...)
+}
+
+// buildFromEntry makes the token a Library MCP entry's recipe describes. The
+// entry gives the provider and its label; Template on the made token is the id
+// of the Credentials tile derived from that entry, or "".
+func (s *Server) buildFromEntry(req fromTemplateReq) ([]config.StaticToken, error) {
+	if s.Library == nil {
+		return nil, errors.New("the library is not available")
+	}
+	for _, e := range s.Library.List() {
+		if e.Kind != library.KindMCP || e.Name != req.Entry {
+			continue
+		}
+		if e.Needs.Recipe == nil || e.Needs.Provider == "" {
+			return nil, fmt.Errorf("%s does not make a token here", req.Entry)
+		}
+		return credtemplates.BuildRecipe(*e.Needs.Recipe, e.Needs.Provider, e.Needs.ProviderLabel,
+			credtemplates.TileID(e.Name, e.Needs.Provider), req.Name, req.Label, req.Prod, req.Fields)
+	}
+	return nil, fmt.Errorf("%s is not in the library", req.Entry)
 }
 
 // handleCredGitHubApps serves /api/credentials/github-apps and {name} under it.

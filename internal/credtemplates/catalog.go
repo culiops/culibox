@@ -35,6 +35,16 @@ type Field struct {
 	Label   string   `json:"label"`
 	Kind    string   `json:"kind"`
 	Options []Option `json:"options,omitempty"`
+	// When, when set, shows the field only while the form's field When.Key has
+	// one of When.Values. It is derived from a token recipe's select options.
+	When *Cond `json:"when,omitempty"`
+}
+
+// Cond is the condition of a field that is asked for only for some answers to
+// another (select) field.
+type Cond struct {
+	Key    string   `json:"key"`
+	Values []string `json:"values"`
 }
 
 // Template is one provider tile. Values holds one label per secret the template
@@ -120,8 +130,16 @@ func recipeTile(id string) Template {
 	if !ok {
 		panic("credtemplates: no shipped token recipe for " + id)
 	}
-	t := Template{ID: id, Provider: sr.Provider, Label: sr.Label, Group: "tokens", Values: []string{sr.Recipe.Value.Label}}
-	for _, f := range sr.Recipe.Fields {
+	return RecipeForm(sr.Recipe, id, sr.Provider, sr.Label)
+}
+
+// RecipeForm is the form of a token recipe, in the shape of a tile: the same
+// fields, in order, as the Credentials tile derived from it, so the two never
+// differ. id is the tile id ("" for a Library entry with no tile). A field the
+// recipe asks for only for some options of its select carries When.
+func RecipeForm(r config.TokenRecipe, id, provider, label string) Template {
+	t := Template{ID: id, Provider: provider, Label: label, Group: "tokens", Values: []string{r.Value.Label}, Fields: []Field{}}
+	for _, f := range r.Fields {
 		kind := f.Kind
 		if kind == config.RecipeEmail {
 			kind = "text"
@@ -130,9 +148,22 @@ func recipeTile(id string) Template {
 		for _, o := range f.Options {
 			tf.Options = append(tf.Options, Option{Value: o.Value, Label: o.Label})
 		}
+		if vals := r.When(f.Key); len(vals) > 0 {
+			tf.When = &Cond{Key: r.Select().Key, Values: vals}
+		}
 		t.Fields = append(t.Fields, tf)
 	}
 	return t
+}
+
+// TileID is the id of the Credentials tile derived from the Library entry of
+// that name, or "" when no tile is. A token made from the entry records it as
+// its Template, so the Credentials screen shows it under that tile.
+func TileID(entry, provider string) string {
+	if sr, ok := recipes[entry]; ok && sr.Provider == provider {
+		return entry
+	}
+	return ""
 }
 
 // All returns the catalog. The caller may modify the result.
@@ -144,6 +175,13 @@ func All() []Template {
 			t.Fields[j].Options = slices.Clone(t.Fields[j].Options)
 		}
 		t.Values = slices.Clone(t.Values)
+		for j, f := range t.Fields {
+			if f.When != nil {
+				w := *f.When
+				w.Values = slices.Clone(w.Values)
+				t.Fields[j].When = &w
+			}
+		}
 		if t.Fields == nil {
 			t.Fields = []Field{}
 		}

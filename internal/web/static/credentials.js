@@ -997,14 +997,14 @@ function ghKeyID(name) {
 }
 
 // templateForm: what the Add service token form asks for, from one catalog template.
-// A select starts on its first option; Sentry's URL shows only when "Self-hosted"
-// is chosen (`when`). `values` are the secrets to paste, in the template's order
+// A select starts on its first option; a field that carries `when` ({key, values}, from the
+// template) shows only while the field `key` has one of `values` (Sentry's URL: "Self-hosted"). `values` are the secrets to paste, in the template's order
 // (Datadog has two). defaultName is "" when the operator has to name it ("other").
 function templateForm(t) {
   const tpl = t || {};
   const fields = (tpl.fields || []).map((f) => {
     const out = { key: f.key, label: f.label, kind: f.kind, options: f.options || [], def: f.kind === "select" && f.options && f.options.length ? f.options[0].value : "" };
-    if (tpl.id === "sentry" && f.key === "url") out.when = { key: "region", value: "self" };
+    if (f.when && typeof f.when.key === "string" && Array.isArray(f.when.values)) out.when = { key: f.when.key, values: f.when.values.slice() };
     return out;
   });
   return {
@@ -1015,10 +1015,11 @@ function templateForm(t) {
 }
 
 // fromTemplateBody: the POST /api/credentials/tokens/from-template body. `form`
-// is { name, label, prod, fields, values }. The values are sent exactly as typed
+// is { name, label, prod, fields, values }. `entry` (a Library entry's name) makes the
+// body start from that entry's recipe: it sends `entry` and no `template`. The values are sent exactly as typed
 // (not trimmed: a stored value is verbatim) and the caller clears the inputs
 // afterwards; nothing here keeps them.
-function fromTemplateBody(t, form) {
+function fromTemplateBody(t, form, entry) {
   const f = templateForm(t);
   const given = (form && form.fields) || {};
   const resolved = {};
@@ -1033,18 +1034,20 @@ function fromTemplateBody(t, form) {
   }
   const fields = {};
   for (const fd of f.fields) {
-    if (fd.when && resolved[fd.when.key] !== fd.when.value) continue;
+    if (fd.when && !fd.when.values.includes(resolved[fd.when.key])) continue;
     fields[fd.key] = resolved[fd.key];
   }
   const vals = (form && form.values) || [];
-  return {
-    template: f.id,
+  const body = {
     name: String((form && form.name) || "").trim(),
     label: String((form && form.label) || "").trim(),
     prod: !!(form && form.prod),
     fields,
     values: f.values.map((v) => (vals[v.index] == null ? "" : String(vals[v.index]))),
   };
+  if (entry) body.entry = entry;
+  else body.template = f.id;
+  return body;
 }
 
 // valueFieldCleared: empty a value input, whatever happened to its request.
@@ -4312,7 +4315,9 @@ function credSeg(fd, labelId, onChange) {
 
 function credTokenDetails(t, taken, opts) {
   const tf = templateForm(t);
-  const uid = "ct-" + t.id;
+  // A form from a Library entry (opts.entry) has no tile id of its own, or a tile's: the entry names the token and the ids.
+  if (opts && opts.entry && !tf.defaultName) tf.defaultName = opts.entry.name;
+  const uid = "ct-" + (t.id || (opts && opts.entry ? opts.entry.name : ""));
   const sec = credEl("section", "sec");
   sec.setAttribute("aria-label", t.label + " details");
   const h = credEl("div", "sec-h");
@@ -4320,7 +4325,7 @@ function credTokenDetails(t, taken, opts) {
   const grid = credEl("div", "frow");
   const getters = {};
   const whens = [];
-  const refresh = () => { for (const [col, w] of whens) col.hidden = getters[w.key]() !== w.value; };
+  const refresh = () => { for (const [col, w] of whens) col.hidden = !w.values.includes(getters[w.key]()); };
   for (const fd of tf.fields) {
     let col;
     if (fd.kind === "select") {
@@ -4413,22 +4418,28 @@ function credTokenDetails(t, taken, opts) {
 // opts (a host, see above) it first reads the store and the tokens already there (credRefreshView), which
 // the tab's own load has done by then; a missing store is the inline "Create the encrypted store" step,
 // and a locked one does not stop the add. It reports the names the server created, kind "token".
+// opts.entry = {name, form} starts from a Library entry's token form (its token_form, the shape of a tile): no
+// provider tiles, the form opens on `form`, and the save sends `entry: name` so the server builds the token from
+// the entry's recipe.
 async function credTokenAdd(group, startID, opts) {
+  const entry = opts && opts.entry && opts.entry.form && opts.entry.name ? opts.entry : null;
   credFlowStart(opts);
   const seq = credHostSeq;
   if (opts && !(await credHostPrime(opts, seq))) return;
-  let tpls;
-  try {
-    tpls = await credLoadTemplates();
-  } catch (e) {
+  let tpls = [];
+  if (!entry) {
+    try {
+      tpls = await credLoadTemplates();
+    } catch (e) {
+      if (credHostSeq !== seq) return;
+      credHostErr(opts, "Could not load the token providers: " + credErrText(e, "token"));
+      return;
+    }
     if (credHostSeq !== seq) return;
-    credHostErr(opts, "Could not load the token providers: " + credErrText(e, "token"));
-    return;
+    if (!tpls.length) { credHostErr(opts, "There are no token providers to choose from."); return; }
   }
-  if (credHostSeq !== seq) return;
-  if (!tpls.length) { credHostErr(opts, "There are no token providers to choose from."); return; }
   const want = group && group.key && group.key.startsWith("token:") ? group.key.slice(6) : "";
-  const start = tpls.find((t) => startID && t.id === startID) || tpls.find((t) => want && t.provider === want && t.id !== "other") || (want ? tpls.find((t) => t.id === "other") : null) || tpls[0];
+  const start = entry ? entry.form : tpls.find((t) => startID && t.id === startID) || tpls.find((t) => want && t.provider === want && t.id !== "other") || (want ? tpls.find((t) => t.id === "other") : null) || tpls[0];
   const taken = (credView && credView.tokens ? credView.tokens : []).map((t) => t.name);
 
   const tilesSec = credEl("section", "sec");
@@ -4458,8 +4469,8 @@ async function credTokenAdd(group, startID, opts) {
   }
   tilesSec.append(th, tiles);
 
-  credOpenForm({ kind: "token-add", template: start.id, saveLabel: "Save" }, "Add service token", [tilesSec, detHost], async () => {
-    const body = fromTemplateBody(cur, det.collect());
+  credOpenForm({ kind: "token-add", template: start.id, saveLabel: "Save" }, "Add service token", entry ? [detHost] : [tilesSec, detHost], async () => {
+    const body = fromTemplateBody(cur, det.collect(), entry ? entry.name : "");
     if (!body.name) { credFormErr("Give the token a name."); return false; }
     if (!det.ready()) { credFormErr(CRED_STORE_FIRST); return false; }
     if (body.values.some((v) => v === "")) { credFormErr("Paste the value to store."); return false; }
