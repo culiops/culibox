@@ -588,7 +588,11 @@ func checkNewPassphrase(p []byte) error {
 }
 
 // scryptWorkFactor overrides age's default scrypt work factor when > 0. Only
-// tests set it, to keep the suite fast; production uses age's default.
+// SetWorkFactorForTest writes it, and only inside a test binary; production
+// uses age's default. It is read in one place, wrapIdentity, when a new
+// passphrase wrap is made. Unlock never reads it: it takes the factor from the
+// stanza of the file it opens, so a low factor cannot change how an existing
+// store file is read.
 var scryptWorkFactor int
 
 func wrapIdentity(identity string, passphrase []byte) ([]byte, error) {

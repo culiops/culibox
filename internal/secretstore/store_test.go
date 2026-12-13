@@ -16,7 +16,7 @@ import (
 
 const goodPass = "correct horse battery"
 
-func init() { scryptWorkFactor = 10 } // fast suite; TestDefaultWorkFactor covers the default
+func init() { SetWorkFactorForTest(10) } // fast suite; TestDefaultWorkFactor covers the default
 
 type recorder struct {
 	events []Event
@@ -448,8 +448,8 @@ func TestNoTempFilesLeft(t *testing.T) {
 
 func TestDefaultWorkFactor(t *testing.T) {
 	old := scryptWorkFactor
-	scryptWorkFactor = 0
-	defer func() { scryptWorkFactor = old }()
+	SetWorkFactorForTest(0)
+	defer SetWorkFactorForTest(old)
 	s, _, _, dir := newStore(t, true)
 	if err := s.Init([]byte(goodPass), "cli"); err != nil {
 		t.Fatal(err)
