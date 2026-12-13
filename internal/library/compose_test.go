@@ -3,6 +3,7 @@ package library
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 )
@@ -1036,5 +1038,61 @@ func TestResolveClashOneEntryTwoTokensStdio(t *testing.T) {
 	}
 	if want := []bundle.Drop{{Kind: "mcp", Name: "sentry-prod", Code: bundle.CodeNameClash, Entry: "sentry", Reason: ReasonNameClash}}; !reflect.DeepEqual(got.Drops, want) {
 		t.Fatalf("drops = %+v", got.Drops)
+	}
+}
+
+// The broker refuses a session's MCP stream past broker.MCPStreamsPerSession as
+// busy, and each loaded pipe holds one stream from its start: three remote
+// entries with 6 tokens each (18 pipes) keep the first 16 in pick and saved
+// order, and the last two are left out with no grant, so the preview and the
+// start note never list a pipe the broker will refuse. A stdio server holds no
+// stream and does not count.
+func TestResolvePipeCapPerSession(t *testing.T) {
+	if broker.MCPStreamsPerSession != 16 {
+		t.Fatalf("MCPStreamsPerSession = %d, the case below is written for 16", broker.MCPStreamsPerSession)
+	}
+	var entries []Entry
+	var picks []config.LibraryPick
+	var tokens []config.StaticToken
+	for _, n := range []string{"kb1", "kb2", "kb3"} {
+		host := n + ".example.com"
+		entries = append(entries, Entry{Name: n, Kind: KindMCP, Origin: OriginAdded,
+			Source: Source{Type: "url", URL: "https://" + host + "/mcp"},
+			Needs:  Needs{Hosts: []string{host}, Auth: AuthBearer, Token: n + "-t0"}})
+		var saved []string
+		for i := range 6 {
+			name := fmt.Sprintf("%s-t%d", n, i)
+			saved = append(saved, name)
+			tokens = append(tokens, kbBearerTok(name, config.TokenEgress{Host: host}))
+		}
+		picks = append(picks, multiPick(n, saved...))
+	}
+	entries = append(entries, Shipped()...)
+	picks = append(picks, mcpPick("sentry", ""))
+	env := kbResolveEnv(false, tokens...)
+	got := Resolve(entries, picks, []config.StaticToken{sentryTok("s")}, noVersions, "agentbox-env", env)
+	names := serverNames(got)
+	if len(names) != 17 || names[15] != "kb3-t3" || names[16] != "sentry" {
+		t.Fatalf("servers = %v, want the first 16 pipes then sentry", names)
+	}
+	if len(got.Grants) != 16 || got.Grants[15].Name != "kb3-t3" {
+		t.Fatalf("grants = %d, last %+v", len(got.Grants), got.Grants[len(got.Grants)-1])
+	}
+	for _, g := range got.Grants {
+		if g.Name == "kb3-t4" || g.Name == "kb3-t5" {
+			t.Fatalf("a left-out pipe kept its grant: %+v", g)
+		}
+	}
+	want := []bundle.Drop{
+		{Kind: "mcp", Name: "kb3-t4", Code: bundle.CodePipeCap, Entry: "kb3", Reason: "more than 16 remote servers in one session"},
+		{Kind: "mcp", Name: "kb3-t5", Code: bundle.CodePipeCap, Entry: "kb3", Reason: "more than 16 remote servers in one session"},
+	}
+	if !reflect.DeepEqual(got.Drops, want) {
+		t.Fatalf("drops = %+v\nwant    %+v", got.Drops, want)
+	}
+	// At the cap exactly, nothing is left out.
+	at := Resolve(entries[:3], picks[:3], nil, noVersions, "agentbox-env", kbResolveEnv(false, tokens[:16]...))
+	if len(at.Grants) != 16 || len(at.Drops) != 2 || at.Drops[0].Code != bundle.CodeTokenStale || at.Drops[1].Code != bundle.CodeTokenStale {
+		t.Fatalf("16 sendable tokens: grants %d, drops %+v", len(at.Grants), at.Drops)
 	}
 }

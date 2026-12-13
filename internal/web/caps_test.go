@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 )
 
@@ -34,5 +35,13 @@ func jsIntConst(t *testing.T, file, name string) int {
 func TestLibMaxTokensMatchesMaxPickTokens(t *testing.T) {
 	if got := jsIntConst(t, "static/librarymodel.js", "LIB_MAX_TOKENS"); got != config.MaxPickTokens {
 		t.Errorf("librarymodel.js LIB_MAX_TOKENS = %d, config.MaxPickTokens = %d", got, config.MaxPickTokens)
+	}
+}
+
+// The page's left-out line for a remote server past the session's pipe cap
+// names the number the broker refuses a session's stream past (#448).
+func TestAccPipeCapMatchesBroker(t *testing.T) {
+	if got := jsIntConst(t, "static/accessmodel.js", "ACC_PIPE_CAP"); got != broker.MCPStreamsPerSession {
+		t.Errorf("accessmodel.js ACC_PIPE_CAP = %d, broker.MCPStreamsPerSession = %d", got, broker.MCPStreamsPerSession)
 	}
 }

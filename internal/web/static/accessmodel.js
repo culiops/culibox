@@ -129,6 +129,10 @@ const ACC_TOKEN_STALE_LINE = "a chosen token is no longer in this project";
 // #448: the two reasons Go gives a server whose name cannot be used (library.ReasonNameClash, ReasonNameTooLongFmt without the name).
 const ACC_NAME_CLASH_LINE = "another library server has this name";
 const ACC_NAME_TOO_LONG_LINE = "name too long, rename the token";
+// #448: the remote servers one session keeps open through the broker (broker.MCPStreamsPerSession; internal/web/caps_test.go keeps the two
+// equal). A server past it is left out (library.ReasonPipeCapFmt), with this line (draft words).
+const ACC_PIPE_CAP = 16;
+const ACC_PIPE_CAP_LINE = "more than " + ACC_PIPE_CAP + " remote servers in one session";
 
 // accChooseTokens: librarymodel.js' LIB_CHOOSE_TOKENS, a bare name behind typeof (it is a global in the browser, where both files load; only under node,
 // where each is a module, is it required). "" when neither is there.
@@ -159,6 +163,7 @@ function mcpLineText(it, listed) {
     case "token_stale": return name + " \u2014 " + ACC_TOKEN_STALE_LINE;
     case "name_clash": return name + " \u2014 " + ACC_NAME_CLASH_LINE;
     case "name_too_long": return name + " \u2014 " + ACC_NAME_TOO_LONG_LINE;
+    case "pipe_cap": return name + " \u2014 " + ACC_PIPE_CAP_LINE;
     case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
     case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
     case "image": return name + " \u2014 not available in this box";
@@ -600,5 +605,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS };
+  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
 }

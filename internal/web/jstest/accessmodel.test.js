@@ -2,7 +2,7 @@
 // accessmodel.js: the Access view's pure model (spec 5.7) and the grant form's gate.
 const test = require("node:test");
 const assert = require("node:assert");
-const { accessModel, grantFormState, accTone, accEventTime, elevBanner, ACCESS_EVENTS, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLeftOutLines, mcpLeftOutWord, mcpLineText } = require("../static/accessmodel.js");
+const { accessModel, grantFormState, accTone, accEventTime, elevBanner, ACCESS_EVENTS, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLeftOutLines, mcpLeftOutWord, mcpLineText, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE } = require("../static/accessmodel.js");
 const { hhmm } = require("../static/sessionrow.js");
 
 const NOW = Date.parse("2026-10-27T15:19:00Z");
@@ -1121,6 +1121,14 @@ test("mcpLeftOutLines (#448): a token_choice left-out, stdio or remote, has Choo
   ], MCP_PROJECT(), "work");
   assert.deepStrictEqual(m.lines.map((l) => l.chooseTokens), ["Choose tokens", "Choose tokens"]);
   assert.deepStrictEqual(m.lines.map((l) => l.allow), [false, false]);
+});
+
+test("mcpLineText (#448): a remote server past the session's pipe cap names the cap; no Allow, no Choose tokens", () => {
+  assert.strictEqual(ACC_PIPE_CAP, 16);
+  assert.strictEqual(ACC_PIPE_CAP_LINE, "more than 16 remote servers in one session");
+  assert.strictEqual(mcpLineText({ name: "kb3-t5", host: "", code: "pipe_cap" }, false), "kb3-t5 — more than 16 remote servers in one session");
+  const m = mcpLeftOutLines([{ kind: "mcp", name: "kb3-t5", entry: "kb3", code: "pipe_cap" }], MCP_PROJECT(), "work");
+  assert.deepStrictEqual([m.lines[0].text, m.lines[0].allow, m.lines[0].chooseTokens, m.lines[0].entry], ["kb3-t5 — more than 16 remote servers in one session", false, "", "kb3"]);
 });
 
 test("mcpLineText (#448): the choose line is plural, and a bearer entry's names the host when the row has it", () => {
