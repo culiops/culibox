@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -586,7 +587,7 @@ func TestLibraryKeyEntryChosen(t *testing.T) {
 	a := kbGrant()
 	base := libraryKey([]config.LibraryGrant{a})
 	withEntry := a
-	withEntry.Entry = "kb-entry"
+	withEntry.Entry = "kb-entry" // != Name: the entry changes the box
 	withChosen := a
 	withChosen.Chosen = true
 	if libraryKey([]config.LibraryGrant{withEntry}) == base {
@@ -597,5 +598,33 @@ func TestLibraryKeyEntryChosen(t *testing.T) {
 	}
 	if libraryKey([]config.LibraryGrant{withEntry}) == libraryKey([]config.LibraryGrant{withChosen}) {
 		t.Fatal("Entry and Chosen collide")
+	}
+}
+
+// A default grant (no Entry, or Entry the same as Name, and Chosen false) keeps
+// the key it had before #448, so no project moves box on upgrade. The expected
+// value is computed the way the base code did.
+func TestLibraryKeyDefaultGrantUnchanged(t *testing.T) {
+	base := func(gs []config.LibraryGrant) string {
+		gs = slices.Clone(gs)
+		slices.SortFunc(gs, func(a, b config.LibraryGrant) int { return strings.Compare(a.Name, b.Name) })
+		h := sha256.New()
+		for _, g := range gs {
+			for _, f := range []string{g.Name, g.URL, g.Host, g.Token} {
+				fmt.Fprintf(h, "%d:%s\x00", len(f), f)
+			}
+		}
+		return hex.EncodeToString(h.Sum(nil))[:16]
+	}
+	a := kbGrant()
+	b := config.LibraryGrant{Name: "zz", URL: "https://zz.example.com/mcp", Host: "zz.example.com", Token: "zz-tok"}
+	want := base([]config.LibraryGrant{a, b})
+	for name, gs := range map[string][]config.LibraryGrant{
+		"no entry":      {a, b},
+		"entry is name": {func() config.LibraryGrant { g := a; g.Entry = a.Name; return g }(), func() config.LibraryGrant { g := b; g.Entry = b.Name; return g }()},
+	} {
+		if got := libraryKey(gs); got != want {
+			t.Errorf("%s: key %s, want the base key %s", name, got, want)
+		}
 	}
 }

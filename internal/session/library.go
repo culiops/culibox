@@ -10,7 +10,6 @@ import (
 	"log"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/culiops/culibox/internal/account"
@@ -270,14 +269,17 @@ func needsBroker(bs config.Bindings, grants []config.LibraryGrant) bool {
 }
 
 // libraryKey is the box key's Library identity for a spawn with grants
-// (box.BoxKey.Library): a hash of the grants' server names, entries, addresses,
-// hosts, token entry names and whether the token was chosen, in name order. Two projects share a box only
-// when these (and their bindings) are the same, so no session in a box can
-// read a broker token that reaches entries its own project did not turn on.
-// The time an entry was added is left out: an entry removed and added again
-// with the same address and token reaches nothing more, and the broker refuses
-// the old grant at every exchange (it compares the time), so a re-add must not
-// move the project to a box with a new home. "" without grants.
+// (box.BoxKey.Library): a hash of the grants' server names, addresses, hosts
+// and token entry names, in name order. A grant whose Entry names another
+// entry than its server (several servers of one entry) adds the entry, and a
+// grant whose token the project chose adds a marker; a default grant adds
+// neither, so a project's box keeps its name across the upgrade. Two projects
+// share a box only when these (and their bindings) are the same, so no session
+// in a box can read a broker token that reaches entries its own project did not
+// turn on. The time an entry was added is left out: an entry removed and added
+// again with the same address and token reaches nothing more, and the broker
+// refuses the old grant at every exchange (it compares the time), so a re-add
+// must not move the project to a box with a new home. "" without grants.
 func libraryKey(grants []config.LibraryGrant) string {
 	if len(grants) == 0 {
 		return ""
@@ -286,8 +288,16 @@ func libraryKey(grants []config.LibraryGrant) string {
 	slices.SortFunc(gs, func(a, b config.LibraryGrant) int { return strings.Compare(a.Name, b.Name) })
 	h := sha256.New()
 	for _, g := range gs {
-		for _, f := range []string{g.Name, g.Entry, g.URL, g.Host, g.Token, strconv.FormatBool(g.Chosen)} {
+		for _, f := range []string{g.Name, g.URL, g.Host, g.Token} {
 			fmt.Fprintf(h, "%d:%s\x00", len(f), f)
+		}
+		// The tags hold a ":" no name holds and start with a letter, so they
+		// cannot be read as the next field's "<len>:" prefix.
+		if g.Entry != "" && g.Entry != g.Name {
+			fmt.Fprintf(h, "entry:%s\x00", g.Entry)
+		}
+		if g.Chosen {
+			fmt.Fprint(h, "chosen\x00")
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
