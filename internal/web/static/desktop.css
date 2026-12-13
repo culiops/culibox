@@ -425,12 +425,12 @@
   /* The kit's .chip-write (M6.4: red tint, a 45% ring, mono 600): the same recipe as the sidebar row's .dchip.write. */
   .ph-chip.write { color: var(--red); background: var(--red-tint); box-shadow: inset 0 0 0 1px rgba(240,106,106,.45); font-family: var(--font-mono); font-weight: var(--w-semibold); }
   .ph-main .bdg.acct { flex: 0 3 auto; min-width: 0; }
-  /* The meta, `haiku-4.5 · ctx 35% · $3.12` (F13): the kit's .ph-meta look (mono, --t-xs,
+  /* The meta, `opus-5.5 · effort high · ~/w448 · ctx 34% · $1.20` (F13): the kit's .ph-meta look (mono, --t-xs,
      --muted), one line after the chips. It gives way before the name does, and gives way in
      WHOLE units, never as half a value ("$3." says nothing) or a lone "·": the line wraps and
      its height clips the second row. The wrap places units in DOM order and drops the last
-     first, so the order IS the priority: cost, then ctx, then the model (F14: a 700px pane
-     keeps haiku-4.5 and ctx 35%). Each unit after the first leads with its own separator. */
+     first, so the order IS the priority: cost, ctx, the folder, the effort, then the model (F14: a narrow pane
+     keeps the model first). Each unit after the first leads with its own separator. */
   .ph-meta {
     flex: 0 1000000 auto; min-width: 0; display: flex; flex-flow: row wrap; align-content: flex-start;
     height: var(--lh-xs); overflow: hidden;
@@ -443,6 +443,13 @@
   .ph-mi { flex: none; display: flex; align-items: center; white-space: pre; }
   .mi-model { flex: 0 1 auto; min-width: 0; }
   .ph-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* The effort and the working folder (`effort high · ~/w448`): whole units like the others. Both are
+     capped (a long folder name, or an effort value the transcript made long, cuts with an ellipsis, the full text in
+     the title) so neither can crowd the name or the units after it off the line. */
+  .mi-effort { flex: 0 1 auto; min-width: 0; }
+  .ph-effort { min-width: 0; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mi-folder { flex: 0 1 auto; min-width: 0; }
+  .ph-folder { min-width: 0; max-width: 18ch; overflow: hidden; text-overflow: ellipsis; }
   .ph-cost { flex: none; }
   .ph-msep { flex: none; }
   /* A unit the wrap pushed off the line (tabs.js fitPaneMeta marks it): clipped already, and now not

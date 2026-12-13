@@ -22,7 +22,7 @@ const boxStatusLineCommand = "AGENTBOX_STATUSLINE_DELEGATE_FILE=" + BoxBundleDir
 // box it printed nothing AND never wrote the rate-limits file the sidebar reads.
 // The bundled script writes $HOME/.claude/agent-box-rate-limits.json inside the
 // box and calls the host command as a delegate; when that command does not work
-// here the script prints its own footer instead of a blank one.
+// here the script prints nothing (the pane header shows the model, effort and folder).
 //
 // settings is the keep-list-filtered map and is edited in place. The delegate is
 // written only for a command-type host statusLine that is not already our

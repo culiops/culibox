@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/statusline"
 	_ "modernc.org/sqlite"
 )
 
@@ -67,6 +68,7 @@ func AllowRules(rootRel string, rewrite func(string) string) []Rule {
 		Rule{Pattern: p("library-sessions"), Why: "runtime: per-session Library copies", AllowNew: true, AllowVanish: true},
 		Rule{Pattern: p("library-sessions/**"), Why: "runtime: per-session Library copies", AllowNew: true, AllowVanish: true},
 	)
+	rules = append(rules, withName(statuslineScriptRule(), p("bin/statusline-ratelimits.sh")))
 	rules = append(rules, withName(onboardingRule(), p("accounts/*/claude/.claude.json")))
 	rules = append(rules, db("audit.db", "SQLite: rows are compared (auditDBRows)")...)
 	rules = append(rules, db("analytics.db", "SQLite: compared through the analytics API")...)
@@ -229,6 +231,30 @@ func settingsRule(rewrite func(string) string) Rule {
 			}
 			if b.Mode != a.Mode {
 				return fmt.Errorf("settings.json mode %v -> %v", b.Mode, a.Mode)
+			}
+			return nil
+		},
+	}
+}
+
+// statuslineScriptRule allows the bundled statusLine script to be rewritten on
+// upgrade: there is one shared copy, <root>/bin/statusline-ratelimits.sh, not one per
+// account. vN's start rewrites it to its embedded script (account.reprovisionAll ->
+// writeScript), and docs/UPGRADING.md lists the file as one CuliBox rewrites. Only this one file, and only to exactly the script this build embeds:
+// a regular file with mode 0755 on both sides, whose new bytes are statusline.Script.
+// It does not allow the file to appear, vanish or change to anything else.
+func statuslineScriptRule() Rule {
+	return Rule{
+		Why: "the bundled statusLine script is rewritten to this build's embedded copy on start",
+		Check: func(b, a *Entry) error {
+			if b.Type != "file" || a.Type != "file" {
+				return fmt.Errorf("statusline script is %q -> %q, want a regular file on both sides", b.Type, a.Type)
+			}
+			if b.Mode != 0o755 || a.Mode != 0o755 {
+				return fmt.Errorf("statusline script mode %v -> %v, want 0755 on both sides", b.Mode, a.Mode)
+			}
+			if !reflect.DeepEqual(a.Data, statusline.Script) {
+				return fmt.Errorf("statusline script is not this build's embedded script (%d bytes, want %d)", len(a.Data), len(statusline.Script))
 			}
 			return nil
 		},

@@ -451,9 +451,24 @@ function fmtSessionCost(n) {
 // text ("aws culipulse-prod · WRITE · 23m"): its minutes move with the clock, not
 // with any field of the session, so the key takes `nowMs` (the real clock when a
 // caller leaves it out) and the header repaints each minute, never per poll.
-function headerSyncKey(name, session, nowMs = Date.now()) {
+// `usage` is the tab's usage (tab.usage(), or null): its effort and the working
+// folder the header paints (headerFolder: the usage's cwd, else the session's) are in the
+// key too, so a change in either rebuilds the header, narrow or not, like the cost.
+function headerSyncKey(name, session, nowMs = Date.now(), usage = null) {
   const write = session && sessionElevated(session, nowMs) ? deskWriteChip(session, nowMs, "").text : "";
-  return JSON.stringify([name || "", session ? fmtSessionCost(session.cost_usd) : null, session ? deskDep("attentionClass")(session) : "", write]);
+  const effort = usage && usage.effort ? String(usage.effort) : "";
+  return JSON.stringify([name || "", session ? fmtSessionCost(session.cost_usd) : null, session ? deskDep("attentionClass")(session) : "", write, effort, headerFolder(usage, session).path]);
+}
+
+// headerFolder: the working folder the pane header shows. Where the agent works NOW
+// (the usage's cwd, a worktree it entered) wins over where the session started
+// (session.cwd). `label` is `~/<basename>`, the form the old footer printed; `path`
+// is the full path, the label's hover title. Neither is set when no cwd is known or
+// the path has no folder name (the root).
+function headerFolder(usage, session) {
+  const path = (usage && typeof usage.cwd === "string" && usage.cwd) || (session && typeof session.cwd === "string" && session.cwd) || "";
+  const base = path.split("/").filter(Boolean).pop() || "";
+  return base ? { path, label: "~/" + base } : { path: "", label: null };
 }
 
 // modelLabel: a model id as the pane header shows it, `haiku-4.5` (F13). Analytics'
@@ -468,15 +483,17 @@ function modelLabel(id) {
 }
 
 // paneHeaderModel: the pane header's one line, in fixed slot order: containment,
-// cloud, model, ctx, cost. Below the narrow threshold only ONE chip survives (the
-// write chip if there is one, else containment) and model/ctx/cost are dropped, so
+// cloud, model, effort, folder, ctx, cost. Below the narrow threshold only ONE chip survives (the
+// write chip if there is one, else containment) and model/effort/folder/ctx/cost are dropped, so
 // the name keeps the room. The name itself is never shortened here: CSS ellipsis
 // does that, and a test pins that a long name passes through. The meta reads
-// `haiku-4.5 · ctx 35% · $3.12`: model is the short label (modelTitle the raw id),
-// ctx says what the percentage is.
+// `opus-5.5 · effort high · ~/w448 · ctx 34% · $1.20`: model is the short label (modelTitle the raw id plus the effort and the full folder path, for a meta the wrap has cut),
+// effort is the usage's effort level, folder is `~/<basename>` of the usage's cwd (else the session's;
+// folderTitle the full path), ctx says what the percentage is. A missing effort or cwd leaves out
+// that unit only.
 function paneHeaderModel({ tab, session, nowMs, boxRuntime, narrow }) {
   if (tab && tab.kind === "viewer") {
-    return { dot: null, elevated: false, name: deskBaseName(tab.path || tab.name), chips: [], model: null, modelTitle: null, ctx: null, cost: null };
+    return { dot: null, elevated: false, name: deskBaseName(tab.path || tab.name), chips: [], model: null, modelTitle: null, effort: null, folder: null, folderTitle: null, ctx: null, cost: null };
   }
   const s = session || null;
   const name = (s && (s.name || s.id)) || (tab && tab.name) || "";
@@ -499,13 +516,19 @@ function paneHeaderModel({ tab, session, nowMs, boxRuntime, narrow }) {
     // One chip at most: the write window if there is one, else containment. A
     // read credential is not worth the room.
     const w = chips.find((c) => c.tone === "write");
-    return { dot, elevated, name, chips: w ? [w] : cont ? [cont] : [], model: null, modelTitle: null, ctx: null, cost: null };
+    return { dot, elevated, name, chips: w ? [w] : cont ? [cont] : [], model: null, modelTitle: null, effort: null, folder: null, folderTitle: null, ctx: null, cost: null };
   }
   const u = tab && typeof tab.usage === "function" ? tab.usage() : null;
+  const folder = headerFolder(u, s);
   return {
     dot, elevated, name, chips,
     model: u ? modelLabel(u.model) : null,
-    modelTitle: u && u.model ? String(u.model) : null,
+    // The model's hover title also carries the effort and the full folder path, so both stay reachable
+    // when the wrap has pushed their own units off the line: `<raw id> · effort high · /home/u/w448`.
+    modelTitle: u && u.model ? [String(u.model), u.effort ? "effort " + u.effort : "", folder.path].filter(Boolean).join(" \u00B7 ") : null,
+    effort: u && u.effort ? "effort " + u.effort : null,
+    folder: folder.label,
+    folderTitle: folder.label ? folder.path : null,
     ctx: u && typeof u.pct === "number" ? "ctx " + u.pct + "%" : null,
     cost: s ? fmtSessionCost(s.cost_usd) : null,
   };

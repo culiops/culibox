@@ -121,19 +121,47 @@ function header(opts = {}) {
   return { cell, bar: cell.bar, all, byClass, calls, ctx };
 }
 
-test("a wide terminal pane's meta reads haiku-4.5 · ctx 35% · $3.12, in the kit's .ph-meta, in header order", () => {
+test("a wide terminal pane's meta reads haiku-4.5 · effort high · ctx 35% · $3.12, in the kit's .ph-meta, in header order", () => {
   const h = header({ usage: { model: "claude-haiku-4-5-20251001", effort: "high", pct: 35, contextTokens: 70000 } });
   const [meta] = h.byClass("ph-meta");
   assert.ok(meta, "a .ph-meta wraps the three");
-  assert.strictEqual(meta.textContent, "haiku-4.5 · ctx 35% · $3.12");
+  assert.strictEqual(meta.textContent, "haiku-4.5 \u00B7 effort high \u00B7 ctx 35% \u00B7 $3.12");
   const main = h.bar.children[0];
   assert.deepStrictEqual(main.children.map((n) => n.classList.contains("ph-meta")).lastIndexOf(true), main.children.length - 1, "the meta is the last slot of the left column");
   const [model] = h.byClass("ph-model");
   assert.strictEqual(model.textContent, "haiku-4.5");
-  assert.strictEqual(model.title, "claude-haiku-4-5-20251001", "the raw id is the model's title");
+  assert.strictEqual(model.title, "claude-haiku-4-5-20251001 \u00B7 effort high", "the raw id leads the model's title, then the effort (this session has no cwd)");
   const [cost] = h.byClass("ph-cost");
   assert.strictEqual(cost.textContent, "$3.12");
   assert.ok(cost.title, "the cost keeps its explanatory title");
+});
+
+test("the meta carries effort and the working folder between the model and ctx: model · effort · folder · ctx · cost", () => {
+  const h = header({ session: { id: "s1", name: "w448", activity: "working", runtime: "box", cost_usd: 1.2, cwd: "/elsewhere" }, usage: { model: "claude-opus-5-5", effort: "high", cwd: "/home/u/w448", pct: 34, contextTokens: 70000 } });
+  const [meta] = h.byClass("ph-meta");
+  assert.strictEqual(meta.textContent, "opus-5.5 \u00B7 effort high \u00B7 ~/w448 \u00B7 ctx 34% \u00B7 $1.20");
+  assert.deepStrictEqual(meta.children.map((u) => u.className), ["ph-mi mi-model", "ph-mi mi-effort", "ph-mi mi-folder", "ph-mi mi-ctx", "ph-mi mi-cost"], "the wrap drops from the end: cost, ctx, folder, effort, then the model");
+  assert.deepStrictEqual(meta.children.map((u) => u.children[0].classList.contains("ph-msep")), [false, true, true, true, true]);
+  const [folder] = h.byClass("ph-folder");
+  assert.strictEqual(folder.textContent, "~/w448");
+  assert.strictEqual(folder.title, "/home/u/w448", "the hover title is the full path");
+  assert.strictEqual(h.byClass("ph-effort")[0].textContent, "effort high");
+  assert.strictEqual(h.byClass("ph-effort")[0].title, "effort high", "the capped unit keeps its full text in the title");
+});
+
+test("a missing effort or cwd leaves out only that unit, with no stray separator", () => {
+  const noEffort = header({ usage: { model: "claude-opus-5-5", cwd: "/home/u/w448", pct: 34, contextTokens: 1 } });
+  assert.strictEqual(noEffort.byClass("ph-meta")[0].textContent, "opus-5.5 \u00B7 ~/w448 \u00B7 ctx 34% \u00B7 $3.12");
+  assert.strictEqual(noEffort.byClass("ph-effort").length, 0);
+  const noCwd = header({ usage: { model: "claude-opus-5-5", effort: "high", pct: 34, contextTokens: 1 } });
+  assert.strictEqual(noCwd.byClass("ph-meta")[0].textContent, "opus-5.5 \u00B7 effort high \u00B7 ctx 34% \u00B7 $3.12");
+  assert.strictEqual(noCwd.byClass("ph-folder").length, 0);
+});
+
+test("a narrow pane shows no effort and no folder", () => {
+  const h = header({ narrow: true, usage: { model: "claude-opus-5-5", effort: "high", cwd: "/home/u/w448", pct: 34, contextTokens: 1 } });
+  assert.strictEqual(h.byClass("ph-effort").length + h.byClass("ph-folder").length, 0);
+  assert.strictEqual(h.byClass("ph-meta").length, 0);
 });
 
 test("the ctx stays a button into Activity: text `ctx 35%`, a title starting `Context used`", () => {
@@ -150,19 +178,19 @@ test("the ctx stays a button into Activity: text `ctx 35%`, a title starting `Co
 // The meta gives way in the order cost, then ctx, then model (F14: the model label is the point, the cost goes
 // first). The wrap places units in DOM order and drops the LAST first, so the DOM order is the priority:
 // model, ctx, cost. A separator leads every unit but the first, so whatever is left never ends on a lone "·".
-test("the meta units are in priority order (model, ctx, cost) and each separator leads its unit", () => {
+test("the meta units are in priority order (model, effort, ctx, cost) and each separator leads its unit", () => {
   const h = header({ usage: { model: "claude-haiku-4-5-20251001", effort: "high", pct: 35, contextTokens: 70000 } });
   const seps = h.all.filter((n) => n.classList && n.classList.contains("ph-msep"));
-  assert.strictEqual(seps.length, 2);
+  assert.strictEqual(seps.length, 3);
   assert.ok(seps.every((n) => n.textContent === " · " && n.attrs["aria-hidden"] === "true"), "decoration, not text a reader hears");
   const [meta] = h.byClass("ph-meta");
-  assert.deepStrictEqual(meta.children.map((u) => u.className), ["ph-mi mi-model", "ph-mi mi-ctx", "ph-mi mi-cost"], "the last unit is the first to give way: cost");
-  assert.deepStrictEqual(meta.children.map((u) => u.children[0].classList.contains("ph-msep")), [false, true, true], "a separator leads every unit but the first");
-  assert.deepStrictEqual(meta.children.map((u) => u.children[u.children.length - 1].className), ["ph-model", "ph-ctx", "ph-cost"], "the value is the unit's last child: no trailing separator to dangle");
-  assert.strictEqual(meta.textContent, "haiku-4.5 · ctx 35% · $3.12");
+  assert.deepStrictEqual(meta.children.map((u) => u.className), ["ph-mi mi-model", "ph-mi mi-effort", "ph-mi mi-ctx", "ph-mi mi-cost"], "the last unit is the first to give way: cost");
+  assert.deepStrictEqual(meta.children.map((u) => u.children[0].classList.contains("ph-msep")), [false, true, true, true], "a separator leads every unit but the first");
+  assert.deepStrictEqual(meta.children.map((u) => u.children[u.children.length - 1].className), ["ph-model", "ph-effort", "ph-ctx", "ph-cost"], "the value is the unit's last child: no trailing separator to dangle");
+  assert.strictEqual(meta.textContent, "haiku-4.5 \u00B7 effort high \u00B7 ctx 35% \u00B7 $3.12");
   // Dropping from the end leaves a clean line at every step.
   const text = (n) => meta.children.slice(0, n).map((u) => u.textContent).join("");
-  assert.deepStrictEqual([3, 2, 1].map(text), ["haiku-4.5 · ctx 35% · $3.12", "haiku-4.5 · ctx 35%", "haiku-4.5"]);
+  assert.deepStrictEqual([4, 3, 2, 1].map(text), ["haiku-4.5 \u00B7 effort high \u00B7 ctx 35% \u00B7 $3.12", "haiku-4.5 \u00B7 effort high \u00B7 ctx 35%", "haiku-4.5 \u00B7 effort high", "haiku-4.5"]);
 });
 
 test("no usage and no cost: no meta slot at all; a lone cost keeps no stray separator", () => {

@@ -1049,7 +1049,7 @@ class Cell {
       tab: t, session: t && t.kind === "terminal" ? s : null, nowMs,
       boxRuntime: typeof boxRuntime === "string" ? boxRuntime : "", narrow: this._narrow,
     });
-    this._hdrKey = headerSyncKey(m.name, s, nowMs); // see syncHeaderName
+    this._hdrKey = headerSyncKey(m.name, s, nowMs, t && t.kind === "terminal" && typeof t.usage === "function" ? t.usage() : null); // see syncHeaderName
     // Classes are assigned as literals at each call site (not passed in), so
     // classnames.test.js can see every one of them.
     const el = (tag, text) => {
@@ -1120,10 +1120,11 @@ class Cell {
       const ab = acctBadgeEl(s);
       if (ab) main.append(ab);
     }
-    // The meta, `haiku-4.5 · ctx 35% · $3.12` (F13): one kit .ph-meta line of up to three
-    // items, the model (raw id in its title), the ctx button and the cost. The wrap places
+    // The meta, `opus-5.5 · effort high · ~/w448 · ctx 34% · $1.20` (F13): one kit .ph-meta line of up to
+    // five items, the model (raw id in its title), the effort, the working folder (full path in its title),
+    // the ctx button and the cost. The wrap places
     // units in this order and drops the LAST first, so the order IS the priority: the cost
-    // gives way first, then ctx, then the model (F14: the model label is the point). Each
+    // gives way first, then ctx, the folder, the effort, then the model (F14: the model label is the point). Each
     // unit after the first LEADS with its " · " (decoration, aria-hidden), so whatever is
     // left never ends on a lone separator: see .ph-meta in desktop.css.
     const units = [];
@@ -1132,6 +1133,18 @@ class Cell {
       mo.className = "ph-model";
       if (m.modelTitle) mo.title = m.modelTitle;
       units.push(["mi-model", mo]);
+    }
+    if (m.effort) {
+      const ef = el("span", m.effort);
+      ef.className = "ph-effort";
+      ef.title = m.effort; // the full text, as the folder's title is its full path (the unit is capped)
+      units.push(["mi-effort", ef]);
+    }
+    if (m.folder) {
+      const fo = el("span", m.folder);
+      fo.className = "ph-folder";
+      if (m.folderTitle) fo.title = m.folderTitle;
+      units.push(["mi-folder", fo]);
     }
     if (m.ctx && sid) {
       // R2: the same action as the old tab's usage chip, Context by tool.
@@ -1440,7 +1453,7 @@ class Cell {
   }
 
   // syncHeaderName: the desktop header paints the session's name and cost from
-  // the polled list, so a rename (this tab's PATCH resolves before the next
+  // the polled list (and the effort and working folder from the tab's usage), so a rename (this tab's PATCH resolves before the next
   // poll) or a cost change must repaint it. Rebuilds only when headerSyncKey
   // moved: a header rebuilt on every poll would eat the press that lands during
   // it (see setFocusedCell).
@@ -1449,7 +1462,7 @@ class Cell {
     if (!t || t.kind !== "terminal") return;
     const s = (lastSessions || []).find((x) => x.id === t.id) || null;
     const name = (s && (s.name || s.id)) || t.name || "";
-    if (headerSyncKey(name, s, Date.now()) !== this._hdrKey) this.renderBar();
+    if (headerSyncKey(name, s, Date.now(), typeof t.usage === "function" ? t.usage() : null) !== this._hdrKey) this.renderBar();
   }
 
   dispose() {

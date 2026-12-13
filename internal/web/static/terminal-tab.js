@@ -687,12 +687,12 @@ class TerminalTab {
   usage() { return this.usageData; }
   setUsage(u) {
     // Re-render only when the readout actually moved, so a poll that returns the
-    // same numbers doesn't rebuild the tab strip.
-    const key = u ? `${u.contextTokens}|${u.pct ?? ""}|${u.model}|${u.effort}` : "";
+    // same numbers doesn't rebuild the tab strip. The cwd is in the key because the pane header
+    // shows the working folder (a worktree the agent entered must repaint it).
+    const key = u ? `${u.contextTokens}|${u.pct ?? ""}|${u.model}|${u.effort}|${u.cwd ?? ""}` : "";
     if (key !== this._usageKey) { this._usageKey = key; this.usageData = u; this.onUpdate?.(); }
     // Where the agent works NOW (a worktree it entered), for resolvePath and the
-    // file tree. Not in the render key: the tab strip does not show it. The
-    // tree follows it, so a move re-syncs the tree (treeFollowTarget keys on it;
+    // file tree. The tree follows it, so a move re-syncs the tree (treeFollowTarget keys on it;
     // only the focused tab's change can re-root anything). A 204 (u null: no
     // usage line in the transcript tail, e.g. right after /clear) says nothing
     // about where the agent is, so it keeps the last known place; leaving a

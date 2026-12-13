@@ -5,6 +5,8 @@ package upgradetest
 import (
 	"strings"
 	"testing"
+
+	"github.com/culiops/culibox/internal/statusline"
 )
 
 func entryOf(data string) *Entry { return &Entry{Type: "file", Data: []byte(data)} }
@@ -190,6 +192,40 @@ func TestAllowRulesRefuseUnknownRootChanges(t *testing.T) {
 	for _, allowed := range []string{"last-version", "backups"} {
 		if strings.Contains(got, allowed) {
 			t.Errorf("%s is part A's and checked by backupProblems, not here:\n%s", allowed, got)
+		}
+	}
+}
+
+func TestAllowRulesAllowOnlyTheEmbeddedStatuslineScript(t *testing.T) {
+	const p = "r/bin/statusline-ratelimits.sh"
+	rules := DiffOptions{Rules: AllowRules("r", nil)}
+	old := Entry{Type: "file", Mode: 0o755, Data: []byte("#!/bin/sh\nold\n"), SHA256: "old"}
+	cur := Entry{Type: "file", Mode: 0o755, Data: append([]byte(nil), statusline.Script...), SHA256: "cur"}
+	if got := Diff(Snapshot{p: old}, Snapshot{p: cur}, rules); len(got) != 0 {
+		t.Errorf("a rewrite to this build's script was reported: %v", got)
+	}
+	// Anything else about this one file, or any other file in bin/, is still a change.
+	other := cur
+	other.Data = []byte("#!/bin/sh\nevil\n")
+	other.SHA256 = "other"
+	moded := cur
+	moded.Mode = 0o644
+	link := Entry{Type: "symlink", Mode: 0o755, Target: "/x"}
+	was0644 := old
+	was0644.Mode = 0o644
+	for name, c := range map[string]struct{ before, after Snapshot }{
+		"another content":         {Snapshot{p: old}, Snapshot{p: other}},
+		"a mode change":           {Snapshot{p: old}, Snapshot{p: moded}},
+		"a symlink in its place":  {Snapshot{p: old}, Snapshot{p: link}},
+		"was 0644":                {Snapshot{p: was0644}, Snapshot{p: cur}},
+		"was a symlink":           {Snapshot{p: link}, Snapshot{p: cur}}, // mode 0755: only the type check refuses it (macOS)
+		"vanished":                {Snapshot{p: old}, Snapshot{}},
+		"appeared":                {Snapshot{}, Snapshot{p: cur}},
+		"another script":          {Snapshot{"r/bin/other.sh": old}, Snapshot{"r/bin/other.sh": cur}},
+		"the name under accounts": {Snapshot{"r/accounts/a/statusline-ratelimits.sh": old}, Snapshot{"r/accounts/a/statusline-ratelimits.sh": cur}},
+	} {
+		if got := Diff(c.before, c.after, rules); len(got) == 0 {
+			t.Errorf("%s was allowed", name)
 		}
 	}
 }
