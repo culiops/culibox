@@ -157,7 +157,10 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 					// Every row for the pick that boxMCP's own drops lack, the
 					// uncoded "replaced by token entry" one too: a replaced item
 					// is recorded as a drop (design 6.3).
-					if x.Kind == string(library.KindMCP) && x.Name == s.Name && !slices.Contains(plain.drops, x) {
+					if x.Kind == string(library.KindMCP) && x.Name == s.Name && !slices.ContainsFunc(plain.drops, func(p bundle.Drop) bool {
+						// The plain plan has no Library, so its row has no Entry: one fact is one kind, server and words.
+						return p.Kind == x.Kind && p.Name == x.Name && p.Reason == x.Reason
+					}) {
 						left = append(left, x)
 						mcpLines = append(mcpLines, x)
 					}

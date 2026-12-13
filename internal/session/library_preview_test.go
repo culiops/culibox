@@ -544,3 +544,31 @@ func TestLibraryDropsOfAMultiTokenPickNameTheEntry(t *testing.T) {
 		}
 	})
 }
+
+// A row the plain plan (composed with no Library) already holds is not listed a
+// second time: the Library's composition carries the same row with its entry,
+// and the two are one fact. Here the host's docs-kb server is replaced by a token
+// entry's of the name, and the project picks the Library's docs-kb too (#448).
+func TestSpawnLibraryRowOfThePlainPlanIsListedOnce(t *testing.T) {
+	tok := grafanaEntry()
+	tok.MCP = &config.TokenMCP{Server: "docs-kb", Command: "mcp-grafana"}
+	for _, fallback := range []bool{false, true} {
+		picks := []config.LibraryPick{pick("mcp", "docs-kb")}
+		r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, tok)
+		host := filepath.Join(filepath.Dir(r.hostDir), ".claude.json")
+		if err := os.WriteFile(host, []byte(`{"mcpServers":{"docs-kb":{"command":"npx","args":["host-docs"]}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.boxes.liveWithout = fallback
+		s := r.spawn(t, "")
+		n := 0
+		for _, d := range s.BundleDrops {
+			if d.Kind == "mcp" && d.Name == "docs-kb" && strings.HasPrefix(d.Reason, "replaced by token entry") {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("fallback=%v: drops = %+v, want the replaced row once", fallback, s.BundleDrops)
+		}
+	}
+}

@@ -21,7 +21,7 @@ func profileLibraryRoute(p string) (profile string, ok bool) {
 // for the session line) and never a url.
 type libraryLeftOutView struct {
 	Name      string `json:"name"`
-	Entry     string `json:"entry,omitempty"`
+	Entry     string `json:"entry"`
 	Kind      string `json:"kind"`
 	Code      string `json:"code"`
 	Host      string `json:"host,omitempty"`

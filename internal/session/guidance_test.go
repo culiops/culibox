@@ -387,9 +387,6 @@ func TestLibraryGuidanceProd(t *testing.T) {
 	if want := "From the CuliBox library for this project: MCP servers sentry-prod (PROD), sentry-staging. " + libraryAskSentence; got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
-	if !strings.Contains(got, "MCP servers sentry-prod (PROD), sentry-staging") {
-		t.Fatalf("note = %q", got)
-	}
 }
 
 // The name check runs on the bare name: a name that breaks the rule is dropped
