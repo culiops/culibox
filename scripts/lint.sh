@@ -28,6 +28,10 @@ cleanup() {
   if [ -n "$tmp_dir" ]; then rm -rf "$tmp_dir"; fi
 }
 trap cleanup EXIT
+# dash does not run the EXIT trap when a signal kills it, so a Ctrl-C during npm ci would leave
+# the install dir in the cache root; turn the signal into an exit.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # The load order is index.html's, not the directory's: a file that redefines a
 # name must be linted in the position where it actually wins.
@@ -124,6 +128,9 @@ install_eslint() {
   if [ -n "$cache_dir" ] && [ -e "$cache_dir" ]; then rm -rf "$cache_dir"; fi
   # Install beside the cache dir when there can be one (the same filesystem), else in WORK.
   if [ -n "$cache_dir" ] && mkdir -p "$cache_root" 2>/dev/null; then
+    # A run killed hard (SIGKILL) leaves its install dir behind. Clear those over an hour old: a
+    # fresher one may belong to a run in another lane that shares this cache.
+    find "$cache_root" -maxdepth 1 -type d -name '.lint-tmp.*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
     tmp_dir=$(mktemp -d "$cache_root/.lint-tmp.XXXXXX" 2>/dev/null) || tmp_dir=
   fi
   if [ -n "$tmp_dir" ]; then

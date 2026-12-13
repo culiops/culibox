@@ -188,6 +188,8 @@ run_stage lint stage_lint
 
 stamp "go-test: waiting for it (the foreground stages are done)"
 wait "$gopid" 2>/dev/null || true
+# Reaped: from here no cleanup may signal that PID, whether or not it left go-test.done.
+gopid=
 # A missing or unreadable file means go test did not finish normally: that is a failure.
 gorc=1
 gosecs=$(( $(date +%s) - t_run ))
