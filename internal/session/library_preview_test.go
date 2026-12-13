@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -95,16 +96,31 @@ func (r previewRig) hostSkill(t *testing.T, name string) {
 	}
 }
 
+// ownsServer: the server n is one of pick p's: its entry's name, or, for a pick
+// of several tokens, a name that starts with it.
+func ownsServer(p config.LibraryPick, n string) bool {
+	return n == p.Name || len(p.Tokens) > 0 && strings.HasPrefix(n, p.Name+"-")
+}
+
+// mcpNames is the server names of a preview's loaded servers.
+func mcpNames(pv LibraryPreview) []string {
+	out := []string{}
+	for _, m := range pv.MCP {
+		out = append(out, m.Name)
+	}
+	return out
+}
+
 type previewRow struct {
-	kind, name, code, host, provider string
-	port                             int
-	allowable                        bool
+	kind, name, entry, code, host, provider string
+	port                                    int
+	allowable                               bool
 }
 
 func previewRows(ds []bundle.Drop) []previewRow {
 	var out []previewRow
 	for _, d := range ds {
-		out = append(out, previewRow{d.Kind, d.Name, d.Code, d.Host, d.Provider, d.Port, d.Allowable})
+		out = append(out, previewRow{d.Kind, d.Name, d.Entry, d.Code, d.Host, d.Provider, d.Port, d.Allowable})
 	}
 	slices.SortFunc(out, func(a, b previewRow) int { return strings.Compare(a.kind+"/"+a.name, b.kind+"/"+b.name) })
 	return out
@@ -117,7 +133,7 @@ func (r previewRig) spawnSaw(t *testing.T, s *Session, picks []config.LibraryPic
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(r.folder(s.ID), "mcp.json")); err == nil {
 		for n := range r.readLibDoc(t, s.ID) {
-			if slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == "mcp" && p.Name == n }) {
+			if slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == "mcp" && ownsServer(p, n) }) {
 				mcp = append(mcp, n)
 			}
 		}
@@ -130,7 +146,7 @@ func (r previewRig) spawnSaw(t *testing.T, s *Session, picks []config.LibraryPic
 	slices.Sort(mcp)
 	slices.Sort(skills)
 	for _, d := range codedDrops(s.BundleDrops) {
-		if slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == d.Kind && p.Name == d.Name }) {
+		if slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == d.Kind && p.Name == d.Entry }) {
 			drops = append(drops, d)
 		}
 	}
@@ -146,6 +162,9 @@ func TestPreviewLibraryEqualsSpawn(t *testing.T) {
 	custom := grafanaEntry()
 	custom.MCP.Args = []string{"--disable-docs"} // its server of the name is not the Library's
 	grafana2 := templateToken(t, "grafana", "grafana-two", map[string]string{"url": "https://g2.example.com"})
+	sentryProd := templateToken(t, "sentry", "sentry-prod", map[string]string{"region": "us"})
+	sentryStaging := templateToken(t, "sentry", "sentry-staging", map[string]string{"region": "us"})
+	sentryTwo := config.LibraryPick{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod", "sentry-staging"}}
 	for _, tc := range []struct {
 		name      string
 		bin       string
@@ -180,6 +199,15 @@ func TestPreviewLibraryEqualsSpawn(t *testing.T) {
 			picks:     []config.LibraryPick{pick("mcp", "grafana"), pick("mcp", "docs-kb")},
 			tokens:    []config.StaticToken{grafanaTok(t), grafana2},
 			wantCodes: map[string]string{"mcp/grafana": "token_choice", "mcp/docs-kb": "not_allowed"}},
+		{name: "a pick of two tokens is one server each", bin: "claude", acct: account.DefaultResolved(""),
+			picks:   []config.LibraryPick{sentryTwo},
+			tokens:  []config.StaticToken{sentryProd, sentryStaging},
+			wantMCP: []string{"sentry-prod", "sentry-staging"}},
+		{name: "a chosen token that is gone is left out; the other starts", bin: "claude", acct: account.DefaultResolved(""),
+			picks:     []config.LibraryPick{{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod", "sentry-gone"}}},
+			tokens:    []config.StaticToken{sentryProd, sentryStaging},
+			wantMCP:   []string{"sentry-prod"},
+			wantCodes: map[string]string{"mcp/sentry-gone": bundle.CodeTokenStale}},
 		{name: "a host skill of the name wins for an inheriting account", bin: "claude", acct: account.DefaultResolved(""),
 			picks:     []config.LibraryPick{pick("skill", "tf-review"), pick("skill", "other")},
 			skills:    []string{"tf-review", "other"},
@@ -217,14 +245,14 @@ func TestPreviewLibraryEqualsSpawn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(pv.MCP, gotMCP) || !slices.Equal(pv.Skills, gotSkills) {
+			if !slices.Equal(slices.Sorted(slices.Values(mcpNames(pv))), gotMCP) || !slices.Equal(pv.Skills, gotSkills) {
 				t.Fatalf("preview loads mcp %v skills %v; the spawn loaded mcp %v skills %v", pv.MCP, pv.Skills, gotMCP, gotSkills)
 			}
 			if a, b := previewRows(pv.LeftOut), previewRows(gotDrops); !slices.Equal(a, b) {
 				t.Fatalf("preview left out %+v\nspawn left out   %+v", a, b)
 			}
 			// The expectations themselves, so two empty answers cannot agree by accident.
-			if !slices.Equal(slices.Sorted(slices.Values(pv.MCP)), tc.wantMCP) || !slices.Equal(pv.Skills, tc.wantSkill) {
+			if !slices.Equal(slices.Sorted(slices.Values(mcpNames(pv))), tc.wantMCP) || !slices.Equal(pv.Skills, tc.wantSkill) {
 				t.Fatalf("preview loads mcp %v skills %v; want %v and %v", pv.MCP, pv.Skills, tc.wantMCP, tc.wantSkill)
 			}
 			got := map[string]string{}
@@ -240,6 +268,18 @@ func TestPreviewLibraryEqualsSpawn(t *testing.T) {
 			for k, v := range tc.wantCodes {
 				if got[k] != v {
 					t.Fatalf("left out %v, want %v", got, tc.wantCodes)
+				}
+			}
+			// Every row names the Library entry it is about, which for a pick of
+			// several tokens is not the server's name (#448).
+			for _, m := range pv.MCP {
+				if !slices.ContainsFunc(tc.picks, func(p config.LibraryPick) bool { return p.Name == m.Entry && ownsServer(p, m.Name) }) {
+					t.Fatalf("loaded server %+v names no pick's entry", m)
+				}
+			}
+			for _, d := range pv.LeftOut {
+				if !slices.ContainsFunc(tc.picks, func(p config.LibraryPick) bool { return p.Kind == d.Kind && p.Name == d.Entry }) {
+					t.Fatalf("left-out row %+v names no pick's entry", d)
 				}
 			}
 		})
@@ -313,7 +353,7 @@ func TestPreviewLibraryWithoutABundle(t *testing.T) {
 	for n := range r.readLibDoc(t, s.ID) {
 		mcp = append(mcp, n)
 	}
-	if !slices.Equal(pv.MCP, mcp) || len(pv.LeftOut) != 1 || pv.LeftOut[0] != docsKBDrop {
+	if !slices.Equal(slices.Sorted(slices.Values(mcpNames(pv))), slices.Sorted(slices.Values(mcp))) || len(pv.LeftOut) != 1 || pv.LeftOut[0] != docsKBDrop {
 		t.Fatalf("preview %+v; the spawn's config holds %v", pv, mcp)
 	}
 }
@@ -374,7 +414,7 @@ func TestPreviewLibraryBearerEqualsResolve(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := slices.Sorted(slices.Values(pv.MCP)); !slices.Equal(got, gotMCP) { // spawnSaw sorts
+			if got := slices.Sorted(slices.Values(mcpNames(pv))); !slices.Equal(got, gotMCP) { // spawnSaw sorts
 				t.Fatalf("preview loads %v; the spawn loaded %v", pv.MCP, gotMCP)
 			}
 			if a, b := previewRows(pv.LeftOut), previewRows(gotDrops); !slices.Equal(a, b) {
@@ -390,7 +430,7 @@ func TestPreviewLibraryBearerEqualsResolve(t *testing.T) {
 			}
 			// The expectations themselves. docs-kb (no token, unbound project) loads always.
 			if tc.wantCode == "" {
-				if !slices.Equal(slices.Sorted(slices.Values(pv.MCP)), []string{"docs-kb", "kb"}) || len(pv.LeftOut) != 0 {
+				if !slices.Equal(slices.Sorted(slices.Values(mcpNames(pv))), []string{"docs-kb", "kb"}) || len(pv.LeftOut) != 0 {
 					t.Fatalf("preview %+v", pv)
 				}
 				srv := r.readLibDoc(t, s.ID)["kb"]
@@ -399,9 +439,108 @@ func TestPreviewLibraryBearerEqualsResolve(t *testing.T) {
 				}
 				return
 			}
-			if !slices.Equal(pv.MCP, []string{"docs-kb"}) || len(pv.LeftOut) != 1 || pv.LeftOut[0].Name != "kb" || pv.LeftOut[0].Code != tc.wantCode {
+			if !slices.Equal(mcpNames(pv), []string{"docs-kb"}) || len(pv.LeftOut) != 1 || pv.LeftOut[0].Name != "kb" || pv.LeftOut[0].Code != tc.wantCode {
 				t.Fatalf("preview %+v; want kb left out as %s", pv, tc.wantCode)
 			}
 		})
 	}
+}
+
+// A pick of two tokens on a remote entry is two pipes. The preview says what
+// the spawn does, names each server's entry, and a token that is gone is left
+// out by its own server's name while the other loads.
+func TestPreviewLibraryBearerTwoTokensEqualsResolve(t *testing.T) {
+	tk := func(name string) config.StaticToken {
+		return config.StaticToken{Name: name, Value: config.KeyRef{Type: "store", ID: "v-" + name}, Env: []string{"KB_TOKEN"},
+			Egress: []config.TokenEgress{{Host: "kb.example.com"}}}
+	}
+	for _, tc := range []struct {
+		name     string
+		saved    []string
+		have     []config.StaticToken
+		wantMCP  []string
+		wantLeft map[string]string // server name -> code
+	}{
+		{name: "both load", saved: []string{"kb-tok", "kb-two"}, have: []config.StaticToken{tk("kb-tok"), tk("kb-two")},
+			wantMCP: []string{"kb-tok", "kb-two"}},
+		{name: "one is gone", saved: []string{"kb-tok", "kb-two"}, have: []config.StaticToken{tk("kb-tok")},
+			wantMCP: []string{"kb-tok"}, wantLeft: map[string]string{"kb-two": bundle.CodeTokenStale}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			picks := []config.LibraryPick{{Kind: "mcp", Name: "kb", Tokens: tc.saved}}
+			r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks)
+			r.lib.mu.Lock()
+			r.lib.entries = append(r.lib.entries, bearerKB())
+			r.lib.tokens = tc.have
+			r.lib.mu.Unlock()
+			s := r.spawn(t, "")
+			gotMCP, _, gotDrops := r.spawnSaw(t, s, picks)
+			pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), s.Bindings(), picks, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Sorted(slices.Values(mcpNames(pv))); !slices.Equal(got, gotMCP) || !slices.Equal(got, tc.wantMCP) {
+				t.Fatalf("preview loads %v; the spawn loaded %v; want %v", got, gotMCP, tc.wantMCP)
+			}
+			if a, b := previewRows(pv.LeftOut), previewRows(gotDrops); !slices.Equal(a, b) {
+				t.Fatalf("preview left out %+v\nspawn left out   %+v", a, b)
+			}
+			for _, m := range pv.MCP {
+				if m.Entry != "kb" {
+					t.Fatalf("server %+v is not named for its entry kb", m)
+				}
+			}
+			got := map[string]string{}
+			for _, d := range pv.LeftOut {
+				got[d.Name] = d.Code
+				if d.Entry != "kb" {
+					t.Fatalf("row %+v is not named for its entry kb", d)
+				}
+			}
+			if !reflect.DeepEqual(got, orEmpty(tc.wantLeft)) {
+				t.Fatalf("left out %v; want %v", got, tc.wantLeft)
+			}
+			if len(pv.Remote) != len(tc.wantMCP) {
+				t.Fatalf("remote %+v; want one per loaded server", pv.Remote)
+			}
+		})
+	}
+}
+
+func orEmpty(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+// Every row the Library gives names the entry, not the server: a two-token
+// sentry pick left out at session level (the box has no Library folder, or the
+// VM does not share it) shows entry "sentry" for each of its servers.
+func TestLibraryDropsOfAMultiTokenPickNameTheEntry(t *testing.T) {
+	sentryProd := templateToken(t, "sentry", "sentry-prod", map[string]string{"region": "us"})
+	sentryStaging := templateToken(t, "sentry", "sentry-staging", map[string]string{"region": "us"})
+	picks := []config.LibraryPick{{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod", "sentry-staging"}}}
+	want := func(code, reason string) []bundle.Drop {
+		return []bundle.Drop{
+			{Kind: "mcp", Name: "sentry-prod", Entry: "sentry", Code: code, Reason: reason},
+			{Kind: "mcp", Name: "sentry-staging", Entry: "sentry", Code: code, Reason: reason},
+		}
+	}
+	t.Run("not shared", func(t *testing.T) {
+		r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, sentryProd, sentryStaging)
+		r.lib.sessions.Shared = func(string) error { return library.ErrNotShared }
+		s := r.spawn(t, "")
+		if got := codedDrops(s.BundleDrops); !slices.Equal(got, want(bundle.CodeVMNotShared, bundle.ReasonVMNotShared)) {
+			t.Fatalf("drops %+v", got)
+		}
+	})
+	t.Run("not in this box", func(t *testing.T) {
+		r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks, sentryProd, sentryStaging)
+		r.lib.sessions.Shared = func(string) error { return errors.New("the box VM's folder list cannot be read") }
+		s := r.spawn(t, "")
+		if got := codedDrops(s.BundleDrops); !slices.Equal(got, want(bundle.CodeImage, bundle.ReasonNotInBox)) {
+			t.Fatalf("drops %+v", got)
+		}
+	})
 }

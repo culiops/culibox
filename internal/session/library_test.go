@@ -388,7 +388,7 @@ func TestSpawnLibraryReachLeftOut(t *testing.T) {
 	}
 }
 
-var docsKBDrop = bundle.Drop{Kind: "mcp", Name: "docs-kb", Reason: "docs-kb.example.com is not allowed",
+var docsKBDrop = bundle.Drop{Kind: "mcp", Name: "docs-kb", Entry: "docs-kb", Reason: "docs-kb.example.com is not allowed",
 	Host: "docs-kb.example.com", Port: 443, Code: "not_allowed", Allowable: true}
 
 // When no Library server survives the composition (the reach check, the
@@ -589,7 +589,7 @@ func TestSpawnLibraryVMNotSharingTheFolderNamesTheFix(t *testing.T) {
 	if libMount(r.boxes) != nil {
 		t.Fatalf("a Library mount was handed to a VM that does not share it: %+v", libMount(r.boxes))
 	}
-	want := []bundle.Drop{library.NotShared("mcp", "docs-kb"), library.NotShared("skill", "tf-review")}
+	want := []bundle.Drop{library.NotShared("mcp", "docs-kb", "docs-kb"), library.NotShared("skill", "tf-review", "tf-review")}
 	if !slices.Equal(s.BundleDrops, want) {
 		t.Fatalf("drops = %+v\nwant %+v", s.BundleDrops, want)
 	}
@@ -882,7 +882,7 @@ func TestSpawnStartNoteHasLibraryLine(t *testing.T) {
 	r.spawn(t, "hello")
 	note := noteOf(t, r.boxes.lastArgv)
 	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " +
-		libraryGuidance([]string{"grafana"}, []string{"tf-review"})
+		libraryGuidance(libNames("grafana"), []string{"tf-review"})
 	if note != want || !strings.HasSuffix(note, libraryAskSentence) ||
 		!strings.Contains(note, "From the CuliBox library for this project: MCP server grafana; skill tf-review. ") {
 		t.Fatalf("note = %q\nwant   %q", note, want)
@@ -976,7 +976,7 @@ func TestLibraryGuidanceFromEntriesCarriesNoFreeText(t *testing.T) {
 func TestSpawnLibraryReplacedPickKeepsItsRow(t *testing.T) {
 	tok := grafanaEntry()
 	tok.MCP = &config.TokenMCP{Server: "docs-kb", Command: "mcp-grafana"}
-	want := bundle.Drop{Kind: "mcp", Name: "docs-kb", Reason: "replaced by token entry " + tok.Name}
+	want := bundle.Drop{Kind: "mcp", Name: "docs-kb", Entry: "docs-kb", Reason: "replaced by token entry " + tok.Name}
 	for _, fallback := range []bool{false, true} {
 		r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("mcp", "docs-kb")}, tok)
 		r.boxes.liveWithout = fallback
@@ -996,5 +996,34 @@ func TestSpawnLibraryReplacedPickKeepsItsRow(t *testing.T) {
 		if strings.Contains(noteOf(t, r.boxes.lastArgv), "docs-kb") {
 			t.Fatalf("fallback=%v: a replaced pick is in the note", fallback)
 		}
+	}
+}
+
+// A spawn's start note marks the server of a PROD token, for a stdio server and
+// for a bearer pipe alike (#448, design 5.5).
+func TestSpawnStartNoteMarksProdLibraryServers(t *testing.T) {
+	prod := templateToken(t, "sentry", "sentry-prod", map[string]string{"region": "us"})
+	prod.Prod = true
+	staging := templateToken(t, "sentry", "sentry-staging", map[string]string{"region": "us"})
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(),
+		[]config.LibraryPick{{Kind: "mcp", Name: "sentry", Tokens: []string{"sentry-prod", "sentry-staging"}}}, prod, staging)
+	r.spawn(t, "hello")
+	if note := noteOf(t, r.boxes.lastArgv); !strings.Contains(note, "MCP servers sentry-prod (PROD), sentry-staging") {
+		t.Fatalf("note = %q", note)
+	}
+
+	kb := func(name string, p bool) config.StaticToken {
+		return config.StaticToken{Name: name, Prod: p, Value: config.KeyRef{Type: "env", Var: "KB"}, Env: []string{"KB_TOKEN"},
+			Egress: []config.TokenEgress{{Host: "kb.example.com"}}}
+	}
+	r = libManager(t, "claude", account.DefaultResolved(""), libBundles(),
+		[]config.LibraryPick{{Kind: "mcp", Name: "kb", Tokens: []string{"kb-prod", "kb-dev"}}}, kb("kb-prod", true), kb("kb-dev", false))
+	r.lib.mu.Lock()
+	r.lib.entries = append(r.lib.entries, bearerKB())
+	r.lib.tokens = []config.StaticToken{kb("kb-prod", true), kb("kb-dev", false)}
+	r.lib.mu.Unlock()
+	r.spawn(t, "hello")
+	if note := noteOf(t, r.boxes.lastArgv); !strings.Contains(note, "MCP servers kb-prod (PROD), kb-dev") {
+		t.Fatalf("bearer note = %q", note)
 	}
 }

@@ -190,16 +190,25 @@ func guidanceNames(names []string) string {
 // lacks, instead of installing one.
 const libraryAsk = "If you need a tool, MCP server or skill this session does not have, do not try to install it: tell the user they can add it or turn it on in CuliBox, Settings, Library."
 
+// libName is a loaded Library server for the start note: its name, and whether
+// the token it runs with, or the grant it sends, is a PROD one.
+type libName struct {
+	Name string
+	Prod bool
+}
+
 // libraryGuidance is the Library's part of the start note: the names of the
 // MCP servers and skills that actually loaded in this session (not the ones
 // that are off or were left out), then libraryAsk. Names only, each one passing
 // the entry-name rule (a name that does not is dropped here as well, so no text
 // from an outside source can reach a system prompt); capped like credGuidance.
-// With nothing loaded only libraryAsk is returned. It does not claim the list
+// A server of a PROD token is marked as the credential line marks its tokens,
+// after the name check, so the mark never reaches the check. With nothing
+// loaded only libraryAsk is returned. It does not claim the list
 // is complete: an account that inherits personal config has the host's own too.
-func libraryGuidance(mcp, skills []string) string {
+func libraryGuidance(mcp []libName, skills []string) string {
 	var parts []string
-	if names := validLibraryNames(mcp); len(names) > 0 {
+	if names := validLibraryServers(mcp); len(names) > 0 {
 		kind := "MCP server "
 		if len(names) > 1 {
 			kind = "MCP servers "
@@ -217,6 +226,18 @@ func libraryGuidance(mcp, skills []string) string {
 		return libraryAsk
 	}
 	return "From the CuliBox library for this project: " + strings.Join(parts, "; ") + ". " + libraryAsk
+}
+
+// validLibraryServers is the names of the servers that pass the entry-name rule
+// (library.ValidName), in order, each marked when its token is PROD.
+func validLibraryServers(mcp []libName) []string {
+	var out []string
+	for _, m := range mcp {
+		if library.ValidName(m.Name) {
+			out = append(out, prodName(m.Name, m.Prod))
+		}
+	}
+	return out
 }
 
 // validLibraryNames is names without the ones that break the entry-name rule

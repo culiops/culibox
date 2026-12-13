@@ -203,21 +203,23 @@ func (s *SessionSet) resolveSkill(e Entry, versionDir func(Kind, string, string)
 			return
 		}
 	}
-	s.Drops = append(s.Drops, NotInBox(KindSkill, e.Name))
+	s.Drops = append(s.Drops, NotInBox(KindSkill, e.Name, e.Name))
 }
 
-// NotInBox is the drop for an entry a session cannot get in its box: the
+// NotInBox is the drop for something a session cannot get in its box: the
 // image lacks the program, the skill's copy is gone or fails its check, or the
-// box cannot show the session's Library folder.
-func NotInBox(k Kind, name string) bundle.Drop {
-	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeImage, Entry: name, Reason: bundle.ReasonNotInBox}
+// box cannot show the session's Library folder. name is the server's or the
+// skill's; entry is the Library entry it comes from, which is not name for one
+// of several servers an entry gives (sentry-prod is the entry sentry's).
+func NotInBox(k Kind, name, entry string) bundle.Drop {
+	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeImage, Entry: entry, Reason: bundle.ReasonNotInBox}
 }
 
 // NotShared is the drop for an entry whose session folder the box VM cannot see
 // yet (macOS, a VM set up before the Library folder was shared): the same entry
 // as NotInBox, with the fix in its words.
-func NotShared(k Kind, name string) bundle.Drop {
-	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeVMNotShared, Entry: name, Reason: bundle.ReasonVMNotShared}
+func NotShared(k Kind, name, entry string) bundle.Drop {
+	return bundle.Drop{Kind: string(k), Name: name, Code: bundle.CodeVMNotShared, Entry: entry, Reason: bundle.ReasonVMNotShared}
 }
 
 func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.StaticToken, launcher string, env ResolveEnv) {
@@ -236,7 +238,7 @@ func (s *SessionSet) resolveMCP(e Entry, p config.LibraryPick, bound []config.St
 	if e.Needs.Provider == "" {
 		// A stdio server with no credential has no token to start through; the
 		// table holds none, and a launch without a token is not built here.
-		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
+		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name, e.Name))
 		return
 	}
 	label := e.Needs.ProviderLabel
@@ -306,9 +308,7 @@ func (s *SessionSet) addStdio(e Entry, name, token string, byName map[string]con
 	}
 	args, ok := launchArgs(e, token)
 	if !ok {
-		d := NotInBox(KindMCP, name)
-		d.Entry = e.Name
-		s.Drops = append(s.Drops, d)
+		s.Drops = append(s.Drops, NotInBox(KindMCP, name, e.Name))
 		return
 	}
 	s.MCP = append(s.MCP, bundle.LibServer{Name: name, Entry: e.Name, Probe: e.Source.Command,
@@ -334,7 +334,7 @@ func (s *SessionSet) addStdio(e Entry, name, token string, byName map[string]con
 func (s *SessionSet) resolveBearer(e Entry, p config.LibraryPick, env ResolveEnv) {
 	g, ok := BearerGrant(e) // the one shape check, before anything is appended
 	if !ok || !pipeReachable(g) || !env.Broker {
-		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name))
+		s.Drops = append(s.Drops, NotInBox(KindMCP, e.Name, e.Name))
 		return
 	}
 	var tokens []config.StaticToken

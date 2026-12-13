@@ -31,12 +31,12 @@ func TestComposeWithLibraryPrecedence(t *testing.T) {
 			name: "entry beats library", lib: []LibServer{libServer("x", "mcp-x")},
 			entries: []EntryServer{{Server: "x", Entry: "tok-x", Command: "mcp-x", Args: []string{"tok-x", "--", "mcp-x"}}},
 			want:    "agentbox-env",
-			drops:   []Drop{{Kind: "mcp", Name: "x", Reason: "replaced by token entry tok-x"}},
+			drops:   []Drop{{Kind: "mcp", Name: "x", Entry: "x", Reason: "replaced by token entry tok-x"}},
 		},
 		{
 			name: "image beats library", image: map[string]any{"x": cmd("image")},
 			lib: []LibServer{libServer("x", "mcp-x")}, want: "image",
-			drops: []Drop{{Kind: "mcp", Name: "x", Reason: "replaced by the image's x"}},
+			drops: []Drop{{Kind: "mcp", Name: "x", Entry: "x", Reason: "replaced by the image's x"}},
 		},
 		{
 			name: "image beats entry", image: map[string]any{"x": cmd("image")},
@@ -49,7 +49,7 @@ func TestComposeWithLibraryPrecedence(t *testing.T) {
 			user: map[string]any{"x": cmd("host")}, lib: []LibServer{libServer("x", "mcp-x")},
 			entries: []EntryServer{{Server: "x", Entry: "tok-x", Command: "mcp-x", Args: []string{"tok-x", "--", "mcp-x"}}},
 			want:    "agentbox-env",
-			drops:   []Drop{{Kind: "mcp", Name: "x", Reason: "replaced by token entry tok-x"}},
+			drops:   []Drop{{Kind: "mcp", Name: "x", Entry: "x", Reason: "replaced by token entry tok-x"}},
 		},
 		{
 			name: "image beats host (unchanged: no drop)", user: map[string]any{"x": cmd("host")},
@@ -96,7 +96,7 @@ func TestComposeImageReplacesLibraryAndEntryOnce(t *testing.T) {
 	if got["x"].(map[string]any)["command"] != "image" {
 		t.Fatalf("x = %v", got["x"])
 	}
-	want := []Drop{{Kind: "mcp", Name: "x", Reason: "replaced by the image's x"}}
+	want := []Drop{{Kind: "mcp", Name: "x", Entry: "x", Reason: "replaced by the image's x"}}
 	if !reflect.DeepEqual(drops, want) {
 		t.Fatalf("drops = %+v, want one", drops)
 	}
@@ -260,7 +260,7 @@ func TestComposeBearerNotReachChecked(t *testing.T) {
 	if _, ok := servers["kb-open"]; ok || leftOut != 1 {
 		t.Fatalf("the url server was kept: %v (left out %d)", servers, leftOut)
 	}
-	want := []Drop{{Kind: "mcp", Name: "kb-open", Reason: "kb.example.com is not allowed", Host: "kb.example.com", Port: 443,
+	want := []Drop{{Kind: "mcp", Name: "kb-open", Entry: "kb-open", Reason: "kb.example.com is not allowed", Host: "kb.example.com", Port: 443,
 		Code: "not_allowed", Allowable: true}}
 	if !reflect.DeepEqual(drops, want) {
 		t.Fatalf("drops = %+v", drops)
@@ -268,4 +268,39 @@ func TestComposeBearerNotReachChecked(t *testing.T) {
 	if !reflect.DeepEqual(asked, []string{"https://kb.example.com/open"}) {
 		t.Fatalf("the reach check was asked %q", asked)
 	}
+}
+
+// Every drop of a Library server names the Library entry, not the server: a
+// server called sentry-prod belongs to the entry sentry (#448). That holds for
+// the row that says the image's server of the name replaced it and for the
+// reach check's refusal.
+func TestComposeLibraryDropsNameTheEntry(t *testing.T) {
+	multi := func(name string) LibServer {
+		l := libServer(name, "")
+		l.Entry = "sentry"
+		l.Server = map[string]any{"type": "http", "url": "https://" + name + ".example.com/mcp"}
+		return l
+	}
+	t.Run("replaced by the image's", func(t *testing.T) {
+		_, drops := ComposeWithLibrary(nil, map[string]any{"sentry-prod": map[string]any{"command": "image"}}, nil, nil, nil,
+			[]LibServer{multi("sentry-prod")}, "agentbox-env")
+		want := []Drop{{Kind: "mcp", Name: "sentry-prod", Entry: "sentry", Reason: "replaced by the image's sentry-prod"}}
+		if !reflect.DeepEqual(drops, want) {
+			t.Fatalf("drops %+v\nwant  %+v", drops, want)
+		}
+	})
+	t.Run("refused by the reach check", func(t *testing.T) {
+		reach := func(url string) ReachVerdict {
+			return ReachVerdict{Code: "not_allowed", Host: "x.example.com", Port: 443}
+		}
+		_, drops, left := ComposeLibraryReach(map[string]any{"mine": map[string]any{"type": "http", "url": "https://mine.example.com"}},
+			nil, nil, nil, nil, []LibServer{multi("sentry-prod"), multi("sentry-staging")}, "agentbox-env", reach)
+		entries := map[string]string{}
+		for _, d := range drops {
+			entries[d.Name] = d.Entry
+		}
+		if left != 3 || entries["sentry-prod"] != "sentry" || entries["sentry-staging"] != "sentry" || entries["mine"] != "" {
+			t.Fatalf("left %d, entries by server %v", left, entries)
+		}
+	})
 }

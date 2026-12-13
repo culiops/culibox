@@ -59,7 +59,7 @@ type libSession struct {
 	skillsDir string              // where the layout wants skills in the folder
 	doc       []byte              // the session's MCP config; nil without a Library server
 	mcpDrops  []bundle.Drop       // with doc, its drops, which stand for boxMCP's
-	mcpKept   []string            // with doc, the Library servers it holds as the Library gave them
+	mcpKept   []bundle.LibServer  // with doc, the Library servers it holds as the Library gave them
 	own       []bundle.Drop       // the Library's own lines, true in any box
 	fb        libFallback         // what a box that cannot show the folder gets instead
 
@@ -119,12 +119,12 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	for _, sk := range set.Skills {
 		switch {
 		case layout.LibraryFlags == nil, includeUser && bundleFailed:
-			own = append(own, library.NotInBox(library.KindSkill, sk.Name))
+			own = append(own, library.NotInBox(library.KindSkill, sk.Name, sk.Name))
 		case includeUser && grant != nil && grant.HasSkill(sk.Name):
 			own = append(own, library.HostSkillClash(sk.Name))
 		default:
 			l.skills = append(l.skills, sk)
-			skillLines = append(skillLines, library.NotInBox(library.KindSkill, sk.Name))
+			skillLines = append(skillLines, library.NotInBox(library.KindSkill, sk.Name, sk.Name))
 		}
 	}
 	if len(set.MCP) > 0 {
@@ -142,16 +142,16 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 			log.Printf("spawn %s: could not compose the library's MCP servers; they are left out", agent)
 		}
 		var left []bundle.Drop // the composition's lines for the servers it left out
-		var keptNames []string
+		var keptServers []bundle.LibServer
 		anyKept := false
 		for _, s := range set.MCP {
 			switch {
 			case err != nil:
-				own = append(own, library.NotInBox(library.KindMCP, s.Name))
+				own = append(own, library.NotInBox(library.KindMCP, s.Name, s.Entry))
 			case kept[s.Name]:
 				anyKept = true
-				keptNames = append(keptNames, s.Name)
-				mcpLines = append(mcpLines, library.NotInBox(library.KindMCP, s.Name))
+				keptServers = append(keptServers, s)
+				mcpLines = append(mcpLines, library.NotInBox(library.KindMCP, s.Name, s.Entry))
 			default:
 				for _, x := range d {
 					// Every row for the pick that boxMCP's own drops lack, the
@@ -165,11 +165,11 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 			}
 		}
 		if anyKept {
-			l.doc, l.mcpDrops, l.mcpKept, l.left = doc, d, keptNames, left
+			l.doc, l.mcpDrops, l.mcpKept, l.left = doc, d, keptServers, left
 			// Only a name whose final server is still the pipe: a token entry's
 			// or the image's server of its name replaces it (libServersKept).
 			for _, g := range set.Grants {
-				if slices.Contains(keptNames, g.Name) {
+				if slices.ContainsFunc(keptServers, func(k bundle.LibServer) bool { return k.Name == g.Name }) {
 					l.grants = append(l.grants, g)
 				}
 			}
@@ -207,11 +207,11 @@ func (l *libSession) dropBrokered(argv []string) []string {
 	}
 	l.grants = nil
 	for _, n := range names {
-		nb := library.NotInBox(library.KindMCP, n)
+		nb := library.NotInBox(library.KindMCP, n, l.entryOf(n))
 		l.own = append(l.own, nb)
 		l.mcpLines = slices.DeleteFunc(l.mcpLines, func(d bundle.Drop) bool { return d == nb })
 	}
-	kept := slices.DeleteFunc(slices.Clone(l.mcpKept), func(n string) bool { return slices.Contains(names, n) })
+	kept := slices.DeleteFunc(slices.Clone(l.mcpKept), func(k bundle.LibServer) bool { return slices.Contains(names, k.Name) })
 	if len(kept) > 0 {
 		doc, err := withoutServers(l.doc, names)
 		if err == nil {
@@ -222,8 +222,8 @@ func (l *libSession) dropBrokered(argv []string) []string {
 		// The session's own config did not decode again: none of its Library
 		// servers is kept.
 		log.Printf("could not take the library's token servers out of a session's MCP config; its library servers are left out")
-		for _, n := range kept {
-			l.own = append(l.own, library.NotInBox(library.KindMCP, n))
+		for _, k := range kept {
+			l.own = append(l.own, library.NotInBox(library.KindMCP, k.Name, k.Entry))
 		}
 	}
 	l.own = append(l.own, l.left...)
@@ -232,6 +232,14 @@ func (l *libSession) dropBrokered(argv []string) []string {
 	l.fb.mcpPath, l.fb.plainMCP, l.fb.addedMCP = "", "", false
 	l.setLines()
 	return out
+}
+
+// entryOf is the Library entry the kept server called name comes from.
+func (l *libSession) entryOf(name string) string {
+	if i := slices.IndexFunc(l.mcpKept, func(k bundle.LibServer) bool { return k.Name == name }); i >= 0 {
+		return l.mcpKept[i].Entry
+	}
+	return name
 }
 
 // withoutServers is an MCP config doc without the named servers; every other
@@ -484,7 +492,8 @@ type libAtBox struct {
 	// mcp and skills are the Library entries the session really has: the servers
 	// its config holds and the skills that were copied. Empty with the fallback
 	// and when nothing loaded. They name what the start note says (guidance.go).
-	mcp, skills []string
+	mcp    []libName
+	skills []string
 	// grants are the grants of the pipe servers in that config: none with the
 	// fallback (Session.Library).
 	grants []config.LibraryGrant
@@ -555,7 +564,9 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 		out.drops = slices.Concat(drops, out.lines)
 		out.ownsMCP, out.written = l.doc != nil, true
 		if l.doc != nil {
-			out.mcp = slices.Clone(l.mcpKept)
+			for _, k := range l.mcpKept {
+				out.mcp = append(out.mcp, libName{Name: k.Name, Prod: k.Prod})
+			}
 			out.grants = slices.Clone(l.grants)
 		}
 		for _, sk := range l.skills {
@@ -579,7 +590,7 @@ func notSharedLines(lines []bundle.Drop) []bundle.Drop {
 	out := slices.Clone(lines)
 	for i, d := range out {
 		if d.Code == bundle.CodeImage {
-			out[i] = library.NotShared(library.Kind(d.Kind), d.Name)
+			out[i] = library.NotShared(library.Kind(d.Kind), d.Name, d.Entry)
 		}
 	}
 	return out
@@ -623,17 +634,23 @@ func (m *Manager) endLibrary(boxName, id string) {
 }
 
 // LibraryPreview is what a project's next boxed session would do with its
-// Library picks: the entries it would load, by name, and the coded drops (the
+// Library picks: the servers and skills it would load, by name, and the coded drops (the
 // reasons the user can act on) for those it would leave out. An entry replaced
 // by a token entry's or the image's server of its name is neither: that row is
 // uncoded and shows nowhere in New session. Remote is the loaded entries that
 // CuliBox reaches for the box with a token (a bearer entry's grant, in MCP
 // order): the name and the host only, for the line "<name> through CuliBox".
 type LibraryPreview struct {
-	MCP, Skills []string
-	LeftOut     []bundle.Drop
-	Remote      []config.LibraryGrant
+	MCP     []LibraryPreviewMCP
+	Skills  []string
+	LeftOut []bundle.Drop
+	Remote  []config.LibraryGrant
 }
+
+// LibraryPreviewMCP is a server the preview says loads: its name, and the
+// Library entry it comes from (an entry given several tokens makes several
+// servers, none of them named for it).
+type LibraryPreviewMCP struct{ Name, Entry string }
 
 // LibraryPreviewer is what the preview reads of the bundle provider: it never
 // builds or probes.
@@ -668,7 +685,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 	for _, sk := range set.Skills {
 		switch {
 		case layout.LibraryFlags == nil:
-			left = append(left, library.NotInBox(library.KindSkill, sk.Name))
+			left = append(left, library.NotInBox(library.KindSkill, sk.Name, sk.Name))
 		case includeUser && src != nil && src.HostHasSkill(sk.Name):
 			left = append(left, library.HostSkillClash(sk.Name))
 		default:
@@ -694,9 +711,9 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 		for _, s := range set.MCP {
 			switch {
 			case !takes:
-				left = append(left, library.NotInBox(library.KindMCP, s.Name))
+				left = append(left, library.NotInBox(library.KindMCP, s.Name, s.Entry))
 			case slices.Contains(loaded, s.Name):
-				out.MCP = append(out.MCP, s.Name)
+				out.MCP = append(out.MCP, LibraryPreviewMCP{Name: s.Name, Entry: s.Entry})
 				if i := slices.IndexFunc(set.Grants, func(g config.LibraryGrant) bool { return g.Name == s.Name }); i >= 0 {
 					out.Remote = append(out.Remote, set.Grants[i])
 				}

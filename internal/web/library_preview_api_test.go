@@ -35,10 +35,11 @@ func libraryPreviewServer(t *testing.T, pv session.LibraryPreview, calls *[]stri
 func TestProfileLibraryPreview(t *testing.T) {
 	t.Run("shape", func(t *testing.T) {
 		secret := "secret https://x/mcp?token=S3CRET"
-		pv := session.LibraryPreview{MCP: []string{"grafana"}, Skills: []string{"pre-flight"}, LeftOut: []bundle.Drop{
-			{Kind: "mcp", Name: "docs-kb", Reason: secret, Host: "docs.example.com", Port: 443, Code: "not_allowed", Allowable: true},
-			{Kind: "mcp", Name: "sentry", Reason: secret, Code: "credential", Provider: "Sentry"},
-			{Kind: "skill", Name: "tf-review", Reason: secret, Code: "host_skill"},
+		pv := session.LibraryPreview{MCP: []session.LibraryPreviewMCP{{Name: "grafana", Entry: "grafana"}}, Skills: []string{"pre-flight"}, LeftOut: []bundle.Drop{
+			{Kind: "mcp", Name: "docs-kb", Entry: "docs-kb", Reason: secret, Host: "docs.example.com", Port: 443, Code: "not_allowed", Allowable: true},
+			{Kind: "mcp", Name: "sentry-prod", Entry: "sentry", Reason: secret, Code: "token_stale", Token: "sentry-prod"},
+			{Kind: "mcp", Name: "sentry", Entry: "sentry", Reason: secret, Code: "credential", Provider: "Sentry"},
+			{Kind: "skill", Name: "tf-review", Entry: "tf-review", Reason: secret, Code: "host_skill"},
 			{Kind: "mcp", Name: "uncoded", Reason: "replaced by token entry x"},
 		}}
 		var calls []string
@@ -47,10 +48,11 @@ func TestProfileLibraryPreview(t *testing.T) {
 		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "S3CRET") {
 			t.Fatalf("status %d body %q", rec.Code, rec.Body)
 		}
-		want := `{"mcp":["grafana"],"skills":["pre-flight"],"left_out":[` +
-			`{"name":"docs-kb","kind":"mcp","code":"not_allowed","host":"docs.example.com","port":443,"allowable":true},` +
-			`{"name":"sentry","kind":"mcp","code":"credential","provider":"Sentry"},` +
-			`{"name":"tf-review","kind":"skill","code":"host_skill"}]}`
+		want := `{"mcp":[{"name":"grafana","entry":"grafana"}],"skills":["pre-flight"],"left_out":[` +
+			`{"name":"docs-kb","entry":"docs-kb","kind":"mcp","code":"not_allowed","host":"docs.example.com","port":443,"allowable":true},` +
+			`{"name":"sentry-prod","entry":"sentry","kind":"mcp","code":"token_stale"},` +
+			`{"name":"sentry","entry":"sentry","kind":"mcp","code":"credential","provider":"Sentry"},` +
+			`{"name":"tf-review","entry":"tf-review","kind":"skill","code":"host_skill"}]}`
 		if got := strings.TrimSpace(rec.Body.String()); got != want {
 			t.Fatalf("body\n%s\nwant\n%s", got, want)
 		}
@@ -59,13 +61,13 @@ func TestProfileLibraryPreview(t *testing.T) {
 		}
 	})
 	t.Run("a loaded entry that needs a token is sent as name and host, never its address or token", func(t *testing.T) {
-		pv := session.LibraryPreview{MCP: []string{"grafana", "tracker"}, Skills: []string{}, Remote: []config.LibraryGrant{
+		pv := session.LibraryPreview{MCP: []session.LibraryPreviewMCP{{Name: "grafana", Entry: "grafana"}, {Name: "tracker", Entry: "tracker"}}, Skills: []string{}, Remote: []config.LibraryGrant{
 			{Name: "tracker", URL: "https://mcp.tracker.example.com/mcp?k=S3CRET", Host: "mcp.tracker.example.com", Token: "tracker-key"}}}
 		var calls []string
 		s := libraryPreviewServer(t, pv, &calls)
 		rec := mcpLeftOutGet(s, "lib/library")
 		body := strings.TrimSpace(rec.Body.String())
-		want := `{"mcp":["grafana","tracker"],"skills":[],"left_out":[],"remote":[{"name":"tracker","host":"mcp.tracker.example.com"}]}`
+		want := `{"mcp":[{"name":"grafana","entry":"grafana"},{"name":"tracker","entry":"tracker"}],"skills":[],"left_out":[],"remote":[{"name":"tracker","host":"mcp.tracker.example.com"}]}`
 		if rec.Code != http.StatusOK || body != want {
 			t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, body, want)
 		}
