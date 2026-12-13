@@ -25,6 +25,11 @@ const LIB_BEARER_TOKEN_CHOICE = (host) => "Choose which tokens for " + host + " 
 const LIB_TOKEN_STALE_LINE = (name) => name + ": no longer in this project";
 // A bearer entry always has a token: the last tick cannot go, and the reason is the tick's title.
 const LIB_LAST_TOKEN_REASON = "Turn the entry off to stop using it";
+// The most tokens one entry's choice may name: config.MaxPickTokens, which the server refuses a save past (internal/web/caps_test.go
+// keeps the two equal).
+const LIB_MAX_TOKENS = 8;
+// Once LIB_MAX_TOKENS are ticked, every unticked box is off with this reason (draft words).
+const LIB_TOKEN_CAP_REASON = "At most " + LIB_MAX_TOKENS + " tokens per entry";
 // The action on a left-out row whose choice has to be made (a saved token that is no longer in the project, or tokens to choose): it opens
 // the project at its Library block, where the ticks are.
 const LIB_CHOOSE_TOKENS = "Choose tokens";
@@ -338,11 +343,23 @@ function libTokenGroup(entry, draft, tokensMeta) {
   return { rows: cands.concat(saved.filter((n) => !cands.includes(n))), on, bearer, stale, last: bearer && on.length === 1 ? on[0] : "" };
 }
 
+// libTokenOff: why the tick of `name` in a group (libTokenGroup's) cannot change, "" when it can: a bearer entry's last tick
+// (LIB_LAST_TOKEN_REASON), or an unticked box once LIB_MAX_TOKENS are ticked (LIB_TOKEN_CAP_REASON; a stale saved name counts, as the
+// server counts every saved name). The project page and the phone editor both draw it.
+function libTokenOff(group, name) {
+  if (!group || typeof group !== "object") return "";
+  if (group.last === name) return LIB_LAST_TOKEN_REASON;
+  if (!group.on.includes(name) && group.on.length >= LIB_MAX_TOKENS) return LIB_TOKEN_CAP_REASON;
+  return "";
+}
+
 // libTokenNext: the choice to save after the tick of `name` is set to `checked` in a group (libTokenGroup's), in the order drawn; null saves no
 // choice (a stdio entry with nothing ticked). A bearer entry whose list is back to its own token alone, with no choice saved when the editor
 // opened (hadChoice false), saves none either: [default] would make the grant a chosen one and mark the page changed with nothing different
 // on it. A choice saved before stays, as the user's own.
 function libTokenNext(entry, group, name, checked, hadChoice) {
+  // A tick past LIB_MAX_TOKENS (its box is off, libTokenOff) leaves the choice as it was.
+  if (checked && !group.on.includes(name) && group.on.length >= LIB_MAX_TOKENS) return group.on.slice();
   const next = group.rows.filter((x) => (x === name ? checked : group.on.includes(x)));
   const dflt = group.bearer && !hadChoice && next.length === 1 && next[0] === entry.token;
   return next.length && !dflt ? next : null;
@@ -383,6 +400,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
     libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
-    LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext,
+    LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext,
   };
 }

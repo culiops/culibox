@@ -355,6 +355,22 @@ const KB = { name: "kb-bearer", kind: "mcp", origin: "added", auth: "bearer", to
 const proj448 = (library, tokens) => ({ work: { name: "work", bin: "claude", runtime: "box", base: "inherit", editable: true, rev: "r1", tokens: tokens || ["grafana-main", "grafana-alt"], library } });
 const WORK2 = (library, tokens) => ({ stored: proj448(library, tokens), meta: META2, entries: ENTRIES.concat([KB]) });
 
+test("once 8 tokens are ticked, every unticked box is off with its reason in words; unticking one turns them back on", async () => {
+  const nine = Array.from({ length: 9 }, (_, i) => "grafana-" + i);
+  const meta = META.concat(nine.map((name) => ({ name, provider: "grafana", label: "Grafana", hosts: [{ host: "grafana.example.com", port: 443 }] })));
+  const p = page({ stored: proj448([{ kind: "mcp", name: "grafana", tokens: nine.slice(0, 7) }], nine), meta, entries: ENTRIES.concat([KB]) });
+  p.open("work");
+  await p.flush();
+  const toks = () => rows(p).filter((r) => /^ {4}\[/.test(r) && /grafana-\d/.test(r));
+  assert.ok(toks().every((r) => !/\(off\)/.test(r)), toks().join("\n"));
+  tickTok(p, "grafana-7", true);
+  assert.deepStrictEqual(libOf(p, "grafana").tokens, nine.slice(0, 8));
+  assert.deepStrictEqual(toks().filter((r) => /\(off\)/.test(r)), ["    [ ] grafana-8 (off) ~ At most 8 tokens per entry"], toks().join("\n"));
+  tickTok(p, "grafana-0", false);
+  assert.deepStrictEqual(libOf(p, "grafana").tokens, nine.slice(1, 8));
+  assert.ok(toks().every((r) => !/\(off\)/.test(r)), "seven again: the reason goes by itself");
+});
+
 test("two bound tokens: tick rows under the entry", async () => {
   const p = page(WORK2([{ kind: "mcp", name: "grafana" }]));
   p.open("work");

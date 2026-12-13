@@ -6,7 +6,7 @@ const assert = require("node:assert");
 const {
   libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
   LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext, libBearerHosts,
-  LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE,
+  LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff,
 } = require("../static/librarymodel.js");
 const { mcpLineText, mcpLeftOutLines, accessModel } = require("../static/accessmodel.js");
 const { dropsRow } = require("../static/steerrail.js");
@@ -407,6 +407,34 @@ test("libTokenNext: the candidates' order; none ticked saves none; a bearer list
   assert.strictEqual(libTokenNext(BEARER, b, "kb-b", false, false), null, "back to [default]: no choice, when none was saved");
   assert.deepStrictEqual(libTokenNext(BEARER, b, "kb-b", false, true), ["kb-a"], "a choice saved before stays");
   assert.deepStrictEqual(libTokenNext(BEARER, b, "kb-a", false, false), ["kb-b"]);
+});
+
+// Nine Sentry tokens bound: one more than a pick may name (config.MaxPickTokens).
+const NINE = Array.from({ length: 9 }, (_, i) => "sentry-" + i);
+const NINE_META = NINE.map((name) => ({ name, provider: "sentry", label: "Sentry" }));
+
+test("libTokenOff: the last bearer tick, and once LIB_MAX_TOKENS are ticked every unticked box, is off with its reason", () => {
+  assert.strictEqual(LIB_MAX_TOKENS, 8);
+  assert.strictEqual(LIB_TOKEN_CAP_REASON, "At most 8 tokens per entry");
+  const seven = libTokenGroup(SENTRY, proj({ tokens: NINE, tokens_chosen: NINE.slice(0, 7) }), NINE_META);
+  assert.deepStrictEqual(NINE.map((n) => libTokenOff(seven, n)), NINE.map(() => ""), "seven ticked: every box can change");
+  const eight = libTokenGroup(SENTRY, proj({ tokens: NINE, tokens_chosen: NINE.slice(0, 8) }), NINE_META);
+  assert.deepStrictEqual(NINE.map((n) => libTokenOff(eight, n)), NINE.slice(0, 8).map(() => "").concat([LIB_TOKEN_CAP_REASON]), "eight ticked: only the ninth is off");
+  // A stale saved name counts: the server counts every saved name.
+  const stale = libTokenGroup(SENTRY, proj({ tokens: NINE, tokens_chosen: NINE.slice(0, 7).concat(["sentry-old"]) }), NINE_META);
+  assert.strictEqual(libTokenOff(stale, "sentry-8"), LIB_TOKEN_CAP_REASON);
+  assert.strictEqual(libTokenOff(stale, "sentry-7"), LIB_TOKEN_CAP_REASON);
+  assert.strictEqual(libTokenOff(stale, "sentry-old"), "", "a ticked box can always be unticked (unless it is a bearer entry's last)");
+  // The bearer last tick keeps its own reason.
+  assert.strictEqual(libTokenOff(libTokenGroup(BEARER, proj(), BMETA), "kb-a"), LIB_LAST_TOKEN_REASON);
+  assert.strictEqual(libTokenOff(libTokenGroup(BEARER, proj(), BMETA), "kb-b"), "");
+  assert.strictEqual(libTokenOff(null, "x"), "");
+});
+
+test("libTokenNext: a ninth tick is refused, the choice stays as it was", () => {
+  const eight = libTokenGroup(SENTRY, proj({ tokens: NINE, tokens_chosen: NINE.slice(0, 8) }), NINE_META);
+  assert.deepStrictEqual(libTokenNext(SENTRY, eight, "sentry-8", true, true), NINE.slice(0, 8));
+  assert.deepStrictEqual(libTokenNext(SENTRY, eight, "sentry-0", false, true), NINE.slice(1, 8), "unticking still works");
 });
 
 test("the tick-group names work in a context with no require and no module (the page)", () => {
