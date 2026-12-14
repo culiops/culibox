@@ -558,6 +558,26 @@ func TestPluginPartsRuns(t *testing.T) {
 	if !p.Runs(Inventory{}) {
 		t.Error("a plugin with a program does not run")
 	}
+	p = PluginParts{LSP: []ServerRec{{Name: "l", Type: "stdio", Command: "lsp-bin"}}}
+	if !p.Runs(Inventory{}) {
+		t.Error("a plugin with an LSP server does not run")
+	}
+	for name, p := range map[string]PluginParts{
+		"skill":   {Skills: []PartRec{{Name: "s", Extra: []string{"allowed-tools", "hooks"}}}},
+		"command": {Commands: []PartRec{{Name: "c", Extra: []string{"hooks"}}}},
+		"agent":   {Agents: []PartRec{{Name: "a", Extra: []string{"hooks"}}}},
+	} {
+		if !p.Runs(Inventory{}) {
+			t.Errorf("a %s header with hooks does not run", name)
+		}
+	}
+	p = PluginParts{
+		Skills:   []PartRec{{Name: "s", Extra: []string{"allowed-tools"}}},
+		Commands: []PartRec{{Name: "c", Extra: []string{}}},
+	}
+	if p.Runs(Inventory{}) {
+		t.Error("headers without hooks run")
+	}
 	if (*PluginParts)(nil).Runs(Inventory{}) {
 		t.Error("a nil plugin runs")
 	}

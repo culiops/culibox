@@ -1,6 +1,9 @@
 package library
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+)
 
 // PluginParts is what a plugin entry holds, read from its files as data and
 // never run. Every slice is non-nil and sorted, so two versions compare field
@@ -60,13 +63,27 @@ type ProgramRec struct {
 }
 
 // Runs reports whether the plugin holds something that runs on a session's
-// side: a hook, a script file, or a program. It is the condition for the
-// sentence that says so.
+// side: a hook, a script file, a program, an LSP server (nothing composes or
+// filters it), or a skill, command or agent header with a hooks key. It is the
+// condition for the sentence that says so.
 func (p *PluginParts) Runs(inv Inventory) bool {
 	if len(inv.Scripts) > 0 {
 		return true
 	}
-	return p != nil && (len(p.Hooks) > 0 || len(p.Programs) > 0)
+	if p == nil {
+		return false
+	}
+	if len(p.Hooks) > 0 || len(p.Programs) > 0 || len(p.LSP) > 0 {
+		return true
+	}
+	for _, recs := range [][]PartRec{p.Skills, p.Commands, p.Agents} {
+		for _, r := range recs {
+			if slices.Contains(r.Extra, "hooks") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *PluginParts) clone() *PluginParts {
