@@ -220,6 +220,17 @@ const (
 	guardrailLastVerifiedSuffix = "_last_verified"
 )
 
+// fallbackOK is whether an extend whose live check could not finish may go
+// ahead on this window's own last verified result: the window exists, is not
+// still pending, is the connection's own, holds a current result, and that
+// result is at most maxAge old at now. The age is measured from the result's
+// own CheckedAt, which a fallback keeps, so chained fallbacks cannot carry one
+// old result past one window's length. Caller holds b.mu.
+func (e *elevation) fallbackOK(conn string, now time.Time, maxAge time.Duration) bool {
+	return e != nil && !e.pending && e.conn == conn && e.verified.State.Current() &&
+		now.Sub(e.verified.CheckedAt) <= maxAge
+}
+
 // retryableGuardrail is whether a check result may be a passing glitch worth
 // one more try: unverified because it timed out or failed with an error. A
 // definite reason (no sign-in, no permission, no reader) is not retried.
@@ -230,8 +241,8 @@ func retryableGuardrail(r awsprobe.GuardrailResult) bool {
 // grantGuardrail is the check a grant or extend decides on: up to
 // guardrailGrantAttempts runs of checkGuardrail, each under its own
 // b.guardTimeout, retrying only while retryableGuardrail. Outside b.mu. A run
-// is synchronous (checkGuardrail starts no goroutine), so cancelling its
-// context leaves nothing behind.
+// returns only after all its reads have ended, so cancelling its context
+// leaves nothing behind.
 func (b *Broker) grantGuardrail(sid, agent, conn string, bnd config.AWSBinding) awsprobe.GuardrailResult {
 	var res awsprobe.GuardrailResult
 	for i := 0; i < guardrailGrantAttempts; i++ {
@@ -353,13 +364,15 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	// allow_iam) through the read role, outside b.mu with the write hold still
 	// up, and retries once when it timed out or failed. An extend whose check
 	// still cannot finish falls back to the result its own window was last
-	// granted or extended on; a first grant never does.
+	// granted or extended on, if that result is at most one window old (the
+	// longest window the connection allows); a first grant never does.
 	live := b.grantGuardrail(sid, sv.Agent, conn, *bnd)
 	gres, fallback := live, false
 	var snapGen uint64
 	if gres.State == awsprobe.GuardrailUnverified {
+		checkedBy := b.now() // read after the live check, before the lock
 		b.mu.Lock()
-		if old := b.elev[sid]; old != nil && !old.pending && old.conn == conn && old.verified.State.Current() {
+		if old := b.elev[sid]; old.fallbackOK(conn, checkedBy, time.Duration(bnd.Elevate.Max())*time.Minute) {
 			snapGen = old.gen
 			gres, fallback = old.verified, true
 		}

@@ -802,6 +802,83 @@ func TestExtendUnverifiedUsesTheWindowsLastVerifiedResult(t *testing.T) {
 	}
 }
 
+// Fallbacks do not chain past one window: the result keeps its CheckedAt, so a
+// second fallback more than a window after it is refused.
+func TestExtendFallbackIsBoundedByTheResultsAge(t *testing.T) {
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b, rec, now, _ := grantedWindow(t, liveElev(), fr) // verified at T; now = T+5m
+	t0 := now.Add(-5 * time.Minute)
+	fr.set(nil, errors.New("boom"))
+	*now = t0.Add(55 * time.Minute)
+	v1, err := b.Elevate("aws-1", cookie(60)) // first fallback: the result is 55 minutes old
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := lastApproval(rec); r.Action != ActionExtended || r.Guardrail != "attached_last_verified" {
+		t.Fatalf("row %+v", r)
+	}
+	*now = t0.Add(61 * time.Minute) // inside the extended window (to T+115), but the result is 61 minutes old
+	_, err = b.Elevate("aws-1", cookie(60))
+	if got := refusalOf(t, err); !strings.HasPrefix(got, msgGuardrailUnverifiedLead) {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "unverified" {
+		t.Fatalf("row %+v", r)
+	}
+	windowStillOpen(t, b, v1)
+}
+
+// An extend does not fall back over a window that is still pending.
+func TestExtendFallbackNeverUsesAPendingWindow(t *testing.T) {
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b, rec, _, v := grantedWindow(t, liveElev(), fr)
+	b.mu.Lock()
+	b.elev["aws-1"].pending = true
+	b.mu.Unlock()
+	fr.set(nil, errors.New("boom"))
+	_, err := b.Elevate("aws-1", cookie(60))
+	if got := refusalOf(t, err); !strings.HasPrefix(got, msgGuardrailUnverifiedLead) {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "unverified" {
+		t.Fatalf("row %+v", r)
+	}
+	b.mu.Lock()
+	b.elev["aws-1"].pending = false
+	b.mu.Unlock()
+	windowStillOpen(t, b, v)
+}
+
+// Each condition of the fallback, one at a time. A window for another
+// connection never reaches it through Elevate (the conflict check refuses it
+// first), so the connection condition is pinned here.
+func TestFallbackOKConditions(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	max := 60 * time.Minute
+	good := func() *elevation {
+		return &elevation{conn: "a", verified: awsprobe.GuardrailResult{State: awsprobe.GuardrailAttached, CheckedAt: t0}}
+	}
+	for name, c := range map[string]struct {
+		mod  func(*elevation) *elevation
+		conn string
+		at   time.Time
+		want bool
+	}{
+		"verified and fresh":     {func(e *elevation) *elevation { return e }, "a", t0.Add(30 * time.Minute), true},
+		"exactly one window old": {func(e *elevation) *elevation { return e }, "a", t0.Add(max), true},
+		"older than a window":    {func(e *elevation) *elevation { return e }, "a", t0.Add(max + time.Second), false},
+		"no window":              {func(*elevation) *elevation { return nil }, "a", t0, false},
+		"pending":                {func(e *elevation) *elevation { e.pending = true; return e }, "a", t0, false},
+		"another connection":     {func(e *elevation) *elevation { return e }, "b", t0, false},
+		"no verified result":     {func(e *elevation) *elevation { e.verified = awsprobe.GuardrailResult{}; return e }, "a", t0, false},
+		"opted-out result":       {func(e *elevation) *elevation { e.verified.State = awsprobe.GuardrailDeletesAllowed; return e }, "a", t0, true},
+	} {
+		if got := c.mod(good()).fallbackOK(c.conn, c.at, max); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestExtendUnverifiedAfterNoVerifiedResultRefuses(t *testing.T) {
 	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
 	b, rec, _, v := grantedWindow(t, liveElev(), fr)
@@ -825,13 +902,14 @@ func TestExtendFallbackNeverBecomesAFirstGrant(t *testing.T) {
 	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
 	b, rec, _, _ := grantedWindow(t, liveElev(), fr)
 	fr.set(nil, errors.New("boom"))
-	// The first clock read after the extend's last failed attempt is the grant's
-	// own "measured from here" one, after the fallback snapshot: drop there.
+	// Clock reads after the extend's last failed attempt: 1 its CheckedAt, 2 the
+	// fallback's age check, 3 the grant's own "measured from here" one, after the
+	// snapshot: drop there.
 	base := b.now
 	reads, fired := 0, false
 	b.now = func() time.Time {
 		if fr.builds() >= 3 && !fired {
-			if reads++; reads == 2 {
+			if reads++; reads == 3 {
 				fired = true
 				b.Drop("aws-1", CredCookie)
 			}
