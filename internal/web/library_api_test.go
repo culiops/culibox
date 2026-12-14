@@ -268,7 +268,7 @@ func TestLibraryAPIMethodsAnswer405WithAllow(t *testing.T) {
 	if c := g.lib.called(); len(c) != 0 {
 		t.Fatalf("a wrong method reached the service: %v", c)
 	}
-	for _, path := range []string{"/api/library/", "/api/library/nope", "/api/library/entries/plugin/x", "/api/library/entries/skill/Bad_Name",
+	for _, path := range []string{"/api/library/", "/api/library/nope", "/api/library/entries/widget/x", "/api/library/entries/skill/Bad_Name",
 		"/api/library/entries/skill", "/api/library/entries/skill/x/other", "/api/library/check//file", "/api/library/check/c1/other"} {
 		if w := g.call("GET", path, ""); w.Code != 404 {
 			t.Errorf("GET %s: %d, want 404", path, w.Code)

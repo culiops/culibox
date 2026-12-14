@@ -20,8 +20,9 @@ const MaxLibraryPicks = 64
 
 // Library entry kinds a pick may name.
 const (
-	LibraryKindMCP   = "mcp"
-	LibraryKindSkill = "skill"
+	LibraryKindMCP    = "mcp"
+	LibraryKindSkill  = "skill"
+	LibraryKindPlugin = "plugin"
 )
 
 var libraryNameRe = regexp.MustCompile(LibraryNamePattern)
@@ -102,8 +103,8 @@ func validateLibrary(a AgentConfig) error {
 	seen := make(map[key]bool, len(a.Library))
 	for i, p := range a.Library {
 		field := fmt.Sprintf("library[%d]", i)
-		if p.Kind != LibraryKindMCP && p.Kind != LibraryKindSkill {
-			return WithField(field, fmt.Errorf("library[%d] has kind %q (want mcp|skill)", i, p.Kind))
+		if p.Kind != LibraryKindMCP && p.Kind != LibraryKindSkill && p.Kind != LibraryKindPlugin {
+			return WithField(field, fmt.Errorf("library[%d] has kind %q (want mcp|skill|plugin)", i, p.Kind))
 		}
 		if !libraryNameRe.MatchString(p.Name) {
 			return WithField(field, fmt.Errorf("library[%d] name %q is not an entry name", i, p.Name))

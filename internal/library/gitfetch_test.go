@@ -1352,7 +1352,8 @@ func TestFetchRefusesAGitItCannotKillAsAGroup(t *testing.T) {
 func TestDefaultLimits(t *testing.T) {
 	got := DefaultLimits()
 	want := Limits{SkillFiles: 200, SkillBytes: 4 << 20, FileBytes: 1 << 20, AddSkills: 20,
-		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60e9, ListTime: 15e9}
+		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60e9, ListTime: 15e9,
+		PluginFiles: 1000, PluginBytes: 16 << 20, MarketBytes: 256 << 10}
 	if got != want {
 		t.Fatalf("DefaultLimits() = %+v, want %+v", got, want)
 	}

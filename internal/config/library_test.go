@@ -32,7 +32,7 @@ func TestValidateLibrary(t *testing.T) {
 			LibraryPick{Kind: "skill", Name: "sentry"}), "", ""},
 		{"empty list needs no runtime", libProfile(""), "", ""},
 		{"64 picks", libProfile(RuntimeBox, many[:MaxLibraryPicks]...), "", ""},
-		{"bad kind", libProfile(RuntimeBox, LibraryPick{Kind: "plugin", Name: "x"}), "library[0]", "kind"},
+		{"bad kind", libProfile(RuntimeBox, LibraryPick{Kind: "widget", Name: "x"}), "library[0]", "kind"},
 		{"empty kind", libProfile(RuntimeBox, LibraryPick{Name: "x"}), "library[0]", "kind"},
 		{"bad name", libProfile(RuntimeBox, LibraryPick{Kind: "skill", Name: "Bad Name"}), "library[0]", "name"},
 		{"duplicate", libProfile(RuntimeBox,
@@ -68,7 +68,7 @@ func TestValidateLibrary(t *testing.T) {
 
 // The list is part of every validation path a profile takes.
 func TestValidateProfileAndConfigRunLibraryCheck(t *testing.T) {
-	bad := libProfile(RuntimeBox, LibraryPick{Kind: "plugin", Name: "x"})
+	bad := libProfile(RuntimeBox, LibraryPick{Kind: "widget", Name: "x"})
 	if err := ValidateProfile(bad, nil); err == nil || !strings.Contains(err.Error(), "library") {
 		t.Fatalf("ValidateProfile = %v, want a library refusal", err)
 	}
@@ -292,6 +292,34 @@ func TestValidateLibraryTokens(t *testing.T) {
 				if err == nil || !errors.As(err, &fe) || fe.Path != "library[0]" {
 					t.Fatalf("validateLibrary = %v, want a library[0] error", err)
 				}
+			}
+		})
+	}
+}
+
+// A plugin is a kind a project may pick; a token applies only to an mcp entry,
+// so a plugin pick with "tokens" (or the old "token" key, which reads as a list
+// of one) is refused as a skill pick is.
+func TestValidateLibraryPluginKind(t *testing.T) {
+	if LibraryKindPlugin != "plugin" {
+		t.Fatalf("LibraryKindPlugin = %q", LibraryKindPlugin)
+	}
+	if err := validateLibrary(libProfile(RuntimeBox, LibraryPick{Kind: LibraryKindPlugin, Name: "x"})); err != nil {
+		t.Fatalf("a plugin pick: %v", err)
+	}
+	var old LibraryPick
+	if err := json.Unmarshal([]byte(`{"kind":"plugin","name":"x","token":"t"}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	for name, pick := range map[string]LibraryPick{
+		"tokens":    {Kind: LibraryKindPlugin, Name: "x", Tokens: []string{"t"}},
+		"old token": old,
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := validateLibrary(libProfile(RuntimeBox, pick))
+			var fe *FieldError
+			if err == nil || !errors.As(err, &fe) || fe.Path != "library[0]" || !strings.Contains(err.Error(), "token") {
+				t.Fatalf("validateLibrary = %v, want a library[0] token error", err)
 			}
 		})
 	}

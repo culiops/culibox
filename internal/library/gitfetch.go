@@ -52,16 +52,21 @@ const (
 // Limits bound one check of a skill repository.
 type Limits struct {
 	SkillFiles, SkillBytes, FileBytes, AddSkills, AddBytes, FetchBytes int64
-	FetchTime, ListTime                                                time.Duration
+	// PluginFiles and PluginBytes bound one plugin folder (FileBytes bounds
+	// each file of it, as for a skill); MarketBytes bounds marketplace.json.
+	PluginFiles, PluginBytes, MarketBytes int64
+	FetchTime, ListTime                   time.Duration
 }
 
 // DefaultLimits are the Library's limits (plan, Global Constraints; scaled
 // from the bundle's own caps): per skill 200 files, 1 MiB per file and 4 MiB
 // in all; per add 20 skills and 16 MiB; one fetch moves at most 64 MiB and
-// runs at most 60 s; each ls-remote at most 15 s.
+// runs at most 60 s; each ls-remote at most 15 s. A plugin holds at most 1000
+// files and 16 MiB, and marketplace.json is at most 256 KiB (slice 2).
 func DefaultLimits() Limits {
 	return Limits{SkillFiles: 200, SkillBytes: 4 << 20, FileBytes: 1 << 20, AddSkills: 20,
-		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60 * time.Second, ListTime: 15 * time.Second}
+		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60 * time.Second, ListTime: 15 * time.Second,
+		PluginFiles: 1000, PluginBytes: 16 << 20, MarketBytes: 256 << 10}
 }
 
 // withDefaults is l with every field that is not positive taken from
@@ -71,6 +76,7 @@ func (l Limits) withDefaults() Limits {
 	for _, p := range []struct{ v, def *int64 }{
 		{&l.SkillFiles, &d.SkillFiles}, {&l.SkillBytes, &d.SkillBytes}, {&l.FileBytes, &d.FileBytes},
 		{&l.AddSkills, &d.AddSkills}, {&l.AddBytes, &d.AddBytes}, {&l.FetchBytes, &d.FetchBytes},
+		{&l.PluginFiles, &d.PluginFiles}, {&l.PluginBytes, &d.PluginBytes}, {&l.MarketBytes, &d.MarketBytes},
 	} {
 		if *p.v <= 0 {
 			*p.v = *p.def
@@ -388,27 +394,7 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 		return Found{}, err
 	}
 	defer end()
-	stopProxy := r.stopProxy
-
-	p, err := r.pickRef(ctx, a)
-	if err != nil {
-		return Found{}, netErr(err, stopProxy, lim)
-	}
-	if _, err := r.run(ctx, "fetch", "--depth=1", "--no-tags", "--no-write-fetch-head",
-		"--no-recurse-submodules", "--", r.url, "+"+p.ref+":"+fetchedRef); err != nil {
-		return Found{}, netErr(err, stopProxy, lim)
-	}
-	if errors.Is(stopProxy(), egress.ErrTooLarge) {
-		return Found{}, refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
-	}
-	got, err := r.revParse(ctx, fetchedRef)
-	if err != nil {
-		return Found{}, err
-	}
-	if got != p.sha {
-		return Found{}, errRefMoved
-	}
-	commit, err := r.revParse(ctx, fetchedRef+"^{commit}")
+	p, commit, err := r.fetchCommit(ctx, a)
 	if err != nil {
 		return Found{}, err
 	}
@@ -439,6 +425,38 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 		found.Skills = append(found.Skills, FoundSkill{Name: s.name, Path: s.dir})
 	}
 	return found, nil
+}
+
+// fetchCommit picks the ref a names and fetches it, shallow, into the run's
+// repository: the one network step of every fetch (skills, a marketplace, a
+// plugin). It returns the pick and the id of the fetched commit. A moved ref,
+// a transfer past the byte cap, an object git cannot take: each is the error
+// (or refusal) netErr makes of it.
+func (r *fetchRun) fetchCommit(ctx context.Context, a Address) (refPick, string, error) {
+	lim, stopProxy := r.lim, r.stopProxy
+	p, err := r.pickRef(ctx, a)
+	if err != nil {
+		return refPick{}, "", netErr(err, stopProxy, lim)
+	}
+	if _, err := r.run(ctx, "fetch", "--depth=1", "--no-tags", "--no-write-fetch-head",
+		"--no-recurse-submodules", "--", r.url, "+"+p.ref+":"+fetchedRef); err != nil {
+		return refPick{}, "", netErr(err, stopProxy, lim)
+	}
+	if errors.Is(stopProxy(), egress.ErrTooLarge) {
+		return refPick{}, "", refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
+	}
+	got, err := r.revParse(ctx, fetchedRef)
+	if err != nil {
+		return refPick{}, "", err
+	}
+	if got != p.sha {
+		return refPick{}, "", errRefMoved
+	}
+	commit, err := r.revParse(ctx, fetchedRef+"^{commit}")
+	if err != nil {
+		return refPick{}, "", err
+	}
+	return p, commit, nil
 }
 
 // netErr turns a failed network step into the refusal it stands for: the
@@ -729,7 +747,7 @@ func (r *fetchRun) chooseSkills(ctx context.Context, tree []treeEntry, base stri
 	var skills []skillDir
 	for _, d := range dirs {
 		s := skillDir{dir: d, files: entriesUnder(tree, d)}
-		if reason := skillShape(s); reason != "" {
+		if reason := treeShape(s.dir, s.files); reason != "" {
 			return nil, refuseUnsafe(reason)
 		}
 		var n, total int64
@@ -868,26 +886,35 @@ func entriesUnder(tree []treeEntry, dir string) []treeEntry {
 	return out
 }
 
-// skillShape is the reason a skill folder is refused, or "": an entry that is
-// not a regular file (a symlink, a gitlink, any other mode), a path shape
-// pathShape refuses, a .gitattributes, or two paths (files or the folders
-// above them) equal after lowercasing.
-func skillShape(s skillDir) string {
+// modeReason is the reason an entry of this mode is refused, or "" for a regular
+// file.
+func modeReason(mode string) string {
+	switch mode {
+	case "100644", "100755":
+		return ""
+	case "120000":
+		return reasonSymlink
+	case "160000":
+		return reasonGitlink
+	}
+	return reasonOddFile
+}
+
+// treeShape is the reason the folder dir (a skill's or a plugin's; "" for the
+// top) with these entries is refused, or "": an entry that is not a regular
+// file (a symlink, a gitlink, any other mode), a path shape pathShape refuses,
+// a .gitattributes, or two paths (files or the folders above them) equal after
+// lowercasing.
+func treeShape(dir string, files []treeEntry) string {
 	seen := map[string]string{}
-	for _, e := range s.files {
-		switch e.mode {
-		case "100644", "100755":
-		case "120000":
-			return reasonSymlink
-		case "160000":
-			return reasonGitlink
-		default:
-			return reasonOddFile
+	for _, e := range files {
+		if reason := modeReason(e.mode); reason != "" {
+			return reason
 		}
 		if reason := pathShape(e.path); reason != "" {
 			return reason
 		}
-		rel, _ := relTo(e.path, s.dir)
+		rel, _ := relTo(e.path, dir)
 		if strings.EqualFold(path.Base(rel), ".gitattributes") {
 			return reasonAttributes
 		}
