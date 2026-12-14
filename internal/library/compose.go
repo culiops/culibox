@@ -67,10 +67,15 @@ func PipeArgs(entry string) []string {
 // may be nil: no tokens, and a store not known to be locked (the broker checks
 // it again at every exchange). Broker is false when no broker runs, so nothing
 // can forward for the entry.
+//
+// PluginsAt is the in-box folder that holds the session's plugin copies, one
+// folder per plugin (PluginRoot): a plugin's server is composed with the path of
+// its own folder in place of ${CLAUDE_PLUGIN_ROOT}.
 type ResolveEnv struct {
 	Tokens      func() []config.StaticToken
 	StoreLocked func() bool
 	Broker      bool
+	PluginsAt   string
 }
 
 // MaxServerName is the longest server name CuliBox derives from an entry and a
@@ -103,20 +108,30 @@ type SkillCopy struct {
 	Inventory *Inventory
 }
 
+// PluginCopy is one plugin the session gets: its name, the read-only folder of
+// the stored version, and that version's inventory, which the copy into the
+// session's folder is checked against file by file. Its MCP servers are in
+// SessionSet.MCP, composed under the Library's rules.
+type PluginCopy struct {
+	Name, Dir string
+	Inventory *Inventory
+}
+
 // SessionSet is what a project's Library picks give one session. Grants has
 // one row per server that is the pipe: what the broker may forward for it,
 // with the token entry's name, never a value.
 type SessionSet struct {
-	MCP    []bundle.LibServer
-	Skills []SkillCopy
-	Drops  []bundle.Drop
-	Grants []config.LibraryGrant
+	MCP     []bundle.LibServer
+	Skills  []SkillCopy
+	Plugins []PluginCopy
+	Drops   []bundle.Drop
+	Grants  []config.LibraryGrant
 }
 
 // Empty reports that the picks gave nothing and left nothing out, so a session
 // has no Library part at all.
 func (s SessionSet) Empty() bool {
-	return len(s.MCP) == 0 && len(s.Skills) == 0 && len(s.Drops) == 0
+	return len(s.MCP) == 0 && len(s.Skills) == 0 && len(s.Plugins) == 0 && len(s.Drops) == 0
 }
 
 // HostSkillClash is the drop for a Library skill whose name the host bundle
@@ -156,6 +171,12 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 		e := entries[i]
 		if kind == KindSkill {
 			set.resolveSkill(e, versionDir)
+			continue
+		}
+		if kind == KindPlugin {
+			from := len(set.MCP)
+			set.resolvePlugin(e, versionDir, env)
+			set.claimPluginNames(seen, from, e.Name)
 			continue
 		}
 		mcpFrom, grantsFrom, dropsFrom := len(set.MCP), len(set.Grants), len(set.Drops)

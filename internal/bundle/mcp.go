@@ -133,19 +133,31 @@ func filterMCPSource(src mcpSource, prober Prober) (map[string]any, []Drop) {
 	return kept, drops
 }
 
+// ReasonUnresolvedVar is the words for a server that uses ${VAR} substitution.
+const ReasonUnresolvedVar = "uses ${VAR} substitution; a boxed session has a curated environment where that variable is absent"
+
 // rejectReason returns why a server cannot enter the bundle, or ok=false to keep
 // it. Ordered so the most specific reason wins.
 func rejectReason(srv mcpServer, resolves map[string]bool) (string, bool) {
 	// Converted to the unnamed map type on purpose: a Go type switch matches
 	// exact types, so `case map[string]any` would not match the named type and
 	// every substitution would slip through unchecked.
-	if hasUnresolvedVar(map[string]any(srv)) {
-		return "uses ${VAR} substitution; a boxed session has a curated environment where that variable is absent", true
+	return MCPRejectReason(map[string]any(srv), resolves)
+}
+
+// MCPRejectReason is rejectReason for a caller outside the bundle (a plugin's
+// server the Library composes): same rules, same words. resolves says which
+// commands exist in the box image; a stdio command it does not hold as true is
+// refused, so a caller that checks the image elsewhere passes its command as
+// true. A nil resolves refuses every stdio server.
+func MCPRejectReason(srv map[string]any, resolves map[string]bool) (string, bool) {
+	if hasUnresolvedVar(srv) {
+		return ReasonUnresolvedVar, true
 	}
 	if env, ok := srv["env"].(map[string]any); ok && len(env) > 0 {
 		return "declares literal env values; materializing them would write a secret into the bundle", true
 	}
-	if reason, ok := credentialReason(srv); ok {
+	if reason, ok := credentialReason(mcpServer(srv)); ok {
 		return reason, true
 	}
 	if url, _ := srv["url"].(string); url != "" {

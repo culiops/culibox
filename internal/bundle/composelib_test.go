@@ -304,3 +304,31 @@ func TestComposeLibraryDropsNameTheEntry(t *testing.T) {
 		}
 	})
 }
+
+func TestMCPRejectReason(t *testing.T) {
+	ok := map[string]bool{"node": true}
+	cases := []struct {
+		name string
+		srv  map[string]any
+		res  map[string]bool
+		want string
+	}{
+		{"stdio the image has", map[string]any{"command": "node", "args": []any{"a.js"}}, ok, ""},
+		{"url", map[string]any{"type": "http", "url": "https://mcp.example.com/x"}, nil, ""},
+		{"image lacks it", map[string]any{"command": "node"}, map[string]bool{}, "command node does not exist inside the box image"},
+		{"nil resolves refuses stdio", map[string]any{"command": "node"}, nil, "command node does not exist inside the box image"},
+		{"${VAR} in args", map[string]any{"command": "node", "args": []any{"${HOME}/x"}}, ok, ReasonUnresolvedVar},
+		{"literal env", map[string]any{"command": "node", "env": map[string]any{"A": "b"}}, ok, "declares literal env values; materializing them would write a secret into the bundle"},
+		{"neither", map[string]any{"type": "stdio"}, ok, "has neither a url nor a command"},
+	}
+	for _, c := range cases {
+		got, bad := MCPRejectReason(c.srv, c.res)
+		if bad != (c.want != "") || got != c.want {
+			t.Errorf("%s: got %q %v, want %q", c.name, got, bad, c.want)
+		}
+		// the filter's own path says the same for the named type
+		if got2, bad2 := rejectReason(mcpServer(c.srv), c.res); got2 != got || bad2 != bad {
+			t.Errorf("%s: rejectReason differs: %q %v", c.name, got2, bad2)
+		}
+	}
+}
