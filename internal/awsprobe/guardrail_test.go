@@ -3,6 +3,7 @@ package awsprobe
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,20 +11,48 @@ import (
 	"github.com/culiops/culibox/internal/awsscope"
 )
 
-// renderedGuardrail renders the real agent-role template the way Terraform
-// does, for the public example account.
-func renderedGuardrail(t *testing.T) string {
+// renderAgentRole renders an agent-role template ("guardrail" or "boundary")
+// from dir the way Terraform does, for the public example account, with the
+// allow_irreversible_deletes variable (#392): it keeps the lines of the branch
+// the value picks and drops the three directive lines. dir is the real
+// docs/aws/agent-role or testdata/agent-role-pre392 (the templates as they
+// were before #392, no directives).
+func renderAgentRole(t *testing.T, dir, name string, deletesAllowed bool) string {
 	t.Helper()
-	b, err := os.ReadFile("../../docs/aws/agent-role/guardrail.json.tftpl")
+	b, err := os.ReadFile(filepath.Join(dir, name+".json.tftpl"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	var kept []string
+	in, taking := false, true
+	for _, ln := range strings.SplitAfter(string(b), "\n") {
+		switch strings.TrimRight(ln, "\r\n") {
+		case "%{ if allow_irreversible_deletes ~}":
+			in, taking = true, deletesAllowed
+			continue
+		case "%{ else ~}":
+			taking = !deletesAllowed
+			continue
+		case "%{ endif ~}":
+			in, taking = false, true
+			continue
+		}
+		if !in || taking {
+			kept = append(kept, ln)
+		}
 	}
 	return strings.NewReplacer(
 		"${guardrail_arn}", "arn:aws:iam::123456789012:policy/agentbox-write-guardrail",
 		"${boundary_arn}", "arn:aws:iam::123456789012:policy/agentbox-workload-boundary",
 		"${partition}", "aws",
 		"${account}", "123456789012",
-	).Replace(string(b))
+	).Replace(strings.Join(kept, ""))
+}
+
+// renderedGuardrail is the real guardrail with the class denied (the default).
+func renderedGuardrail(t *testing.T) string {
+	t.Helper()
+	return renderAgentRole(t, "../../docs/aws/agent-role", "guardrail", false)
 }
 
 // withoutAction removes every Action entry equal to name from the rendered

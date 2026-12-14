@@ -1,0 +1,127 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CuliBoxWorkloadAllow",
+      "Effect": "Allow",
+      "Action": "*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "CuliBoxAccountIntegrity",
+      "Effect": "Deny",
+      "Resource": "*",
+      "Action": [
+        "sts:AssumeRo*",
+        "sts:Get*Token",
+        "iam:CreateAccessKey",
+        "iam:UpdateAccessKey",
+        "iam:CreateLoginProfile",
+        "iam:UpdateLoginProfile",
+        "iam:CreateServiceSpecificCredential",
+        "iam:ResetServiceSpecificCredential",
+        "iam:UpdateServiceSpecificCredential",
+        "iam:Upload*",
+        "iam:UpdateSSHPublicKey",
+        "iam:UpdateSigningCertificate",
+        "iam:CreateVirtualMFADevice",
+        "iam:EnableMFADevice",
+        "iam:ResyncMFADevice",
+        "iam:DeactivateMFADevice",
+        "iam:DeleteVirtualMFADevice",
+        "cloudtrail:StopLogging",
+        "cloudtrail:DeleteTrail",
+        "cloudtrail:UpdateTrail",
+        "cloudtrail:PutEventSelectors",
+        "cloudtrail:DeleteEventDataStore",
+        "cloudtrail:UpdateEventDataStore",
+        "cloudtrail:StopEventDataStoreIngestion",
+        "budgets:ModifyBudget",
+        "budgets:CreateBudgetAction",
+        "budgets:UpdateBudgetAction",
+        "budgets:DeleteBudgetAction",
+        "budgets:ExecuteBudgetAction",
+        "ce:UpdateAnomalyMonitor",
+        "ce:DeleteAnomalyMonitor",
+        "ce:UpdateAnomalySubscription",
+        "ce:DeleteAnomalySubscription",
+        "billing:UpdateBillingPreferences",
+        "aws-portal:Modify*",
+        "account:CloseAccount",
+        "account:PutAlternateContact",
+        "account:DeleteAlternateContact",
+        "account:PutContactInformation",
+        "account:StartPrimaryEmailUpdate",
+        "account:AcceptPrimaryEmailUpdate",
+        "account:PutAccountName",
+        "account:EnableRegion",
+        "account:DisableRegion",
+        "organizations:LeaveOrganization",
+        "iam:UpdateAccountPasswordPolicy",
+        "iam:DeleteAccountPasswordPolicy",
+        "iam:SetSecurityTokenServicePreferences",
+        "iam:EnableOutboundWebIdentityFederation",
+        "iam:*OrganizationsRoot*",
+        "iam:CreateAccountAlias",
+        "iam:DeleteAccountAlias",
+        "iam:AcceptDelegationRequest",
+        "iam:AssociateDelegationRequest",
+        "iam:SendDelegationToken",
+        "s3:PutAccountPublicAccessBlock",
+        "ec2:DisableEbsEncryptionByDefault",
+        "ec2:ModifyEbsDefaultKmsKeyId",
+        "ec2:ResetEbsDefaultKmsKeyId",
+        "ec2:DisableSnapshotBlockPublicAccess",
+        "ec2:DisableImageBlockPublicAccess",
+        "ec2:EnableSerialConsoleAccess",
+        "ec2:ModifyInstanceMetadataDefaults"
+      ]
+    },
+    {
+      "Sid": "CuliBoxBoundaryRequired",
+      "Effect": "Deny",
+      "Resource": "*",
+      "Action": [
+        "iam:CreateRole",
+        "iam:CreateUser",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutUserPermissionsBoundary"
+      ],
+      "Condition": {
+        "StringNotEquals": { "iam:PermissionsBoundary": "${boundary_arn}" }
+      }
+    },
+    {
+      "Sid": "CuliBoxBoundaryKept",
+      "Effect": "Deny",
+      "Resource": "*",
+      "Action": [
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:DeleteUserPermissionsBoundary"
+      ]
+    },
+    {
+      "Sid": "CuliBoxPoliciesKept",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion",
+        "iam:SetDefaultPolicyVersion"
+      ],
+      "Resource": [
+        "${guardrail_arn}",
+        "${boundary_arn}"
+      ]
+    },
+    {
+      "Sid": "CuliBoxGuardrailAttached",
+      "Effect": "Deny",
+      "Resource": "*",
+      "Action": "iam:DetachRolePolicy",
+      "Condition": {
+        "StringEquals": { "iam:PolicyARN": "${guardrail_arn}" }
+      }
+    }
+  ]
+}

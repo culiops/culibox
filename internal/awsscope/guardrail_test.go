@@ -21,16 +21,42 @@ const testAccount = "123456789012"
 // The result is the policy as AWS would receive it (Sids included).
 func renderTemplate(t *testing.T, name, partition, account string) string {
 	t.Helper()
+	return renderTemplateOpt(t, name, partition, account, false)
+}
+
+// renderTemplateOpt is renderTemplate with the allow_irreversible_deletes
+// variable (#392): it keeps the lines of the branch the value picks and drops
+// the three directive lines, as templatefile() does.
+func renderTemplateOpt(t *testing.T, name, partition, account string, deletesAllowed bool) string {
+	t.Helper()
 	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "aws", "agent-role", name+".json.tftpl"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	var kept []string
+	in, taking := false, true // in: inside an if; taking: this branch is the one picked
+	for _, ln := range strings.SplitAfter(string(b), "\n") {
+		switch strings.TrimRight(ln, "\r\n") {
+		case "%{ if allow_irreversible_deletes ~}":
+			in, taking = true, deletesAllowed
+			continue
+		case "%{ else ~}":
+			taking = !deletesAllowed
+			continue
+		case "%{ endif ~}":
+			in, taking = false, true
+			continue
+		}
+		if !in || taking {
+			kept = append(kept, ln)
+		}
 	}
 	pol := "arn:" + partition + ":iam::" + account + ":policy/"
 	return strings.NewReplacer(
 		"${guardrail_arn}", pol+"agentbox-write-guardrail",
 		"${boundary_arn}", pol+"agentbox-workload-boundary",
 		"${partition}", partition, "${account}", account,
-	).Replace(string(b))
+	).Replace(strings.Join(kept, ""))
 }
 
 // forEval drops the Sids of a rendered policy: the test evaluator refuses
@@ -84,15 +110,17 @@ func nonSpace(s string) int { return len(strings.Join(strings.Fields(s), "")) }
 func TestGuardrailTemplatesRender(t *testing.T) {
 	for _, part := range []string{"aws", "aws-cn", "aws-us-gov"} {
 		for _, name := range []string{"guardrail", "boundary"} {
-			p := renderTemplate(t, name, part, testAccount)
-			if strings.Contains(p, "${") {
-				t.Errorf("%s %s: unreplaced placeholder", part, name)
-			}
-			renderedStatements(t, p) // valid JSON, Version, unique Sids
-			if n := nonSpace(p); n >= 6144 {
-				t.Errorf("%s %s is %d non-whitespace characters; a managed policy takes 6144", part, name, n)
-			} else {
-				t.Logf("%s %s: %d non-whitespace characters", part, name, n)
+			for _, deletesAllowed := range []bool{false, true} {
+				p := renderTemplateOpt(t, name, part, testAccount, deletesAllowed)
+				if strings.Contains(p, "${") || strings.Contains(p, "%{") {
+					t.Errorf("%s %s (deletes allowed %v): unreplaced placeholder or directive", part, name, deletesAllowed)
+				}
+				renderedStatements(t, p) // valid JSON, Version, unique Sids
+				if n := nonSpace(p); n >= 6144 {
+					t.Errorf("%s %s (deletes allowed %v) is %d non-whitespace characters; a managed policy takes 6144", part, name, deletesAllowed, n)
+				} else {
+					t.Logf("%s %s (deletes allowed %v): %d non-whitespace characters", part, name, deletesAllowed, n)
+				}
 			}
 		}
 	}
@@ -104,15 +132,15 @@ func TestGuardrailDeniesMatchTemplate(t *testing.T) {
 	gSids, gBy := renderedStatements(t, g)
 	bSids, bBy := renderedStatements(t, b)
 
-	wantG := []string{"CuliBoxWindowDenies", "CuliBoxAccountIntegrity", "CuliBoxBoundaryRequired", "CuliBoxBoundaryKept",
-		"CuliBoxPoliciesKept", "CuliBoxGuardrailAttached"}
+	wantG := []string{"CuliBoxWindowDenies", "CuliBoxAccountIntegrity", IrreversibleSid, "CuliBoxBoundaryRequired",
+		"CuliBoxBoundaryKept", "CuliBoxPoliciesKept", "CuliBoxGuardrailAttached"}
 	if !slices.Equal(gSids, wantG) {
 		t.Fatalf("guardrail statements %v, want %v", gSids, wantG)
 	}
-	if len(bSids) != 6 || !slices.Equal(bSids[1:], wantG[1:]) || bBy[bSids[0]]["Effect"] != "Allow" {
+	if len(bSids) != 7 || !slices.Equal(bSids[1:], wantG[1:]) || bBy[bSids[0]]["Effect"] != "Allow" {
 		t.Fatalf("boundary statements %v: want an Allow, then %v", bSids, wantG[1:])
 	}
-	for _, sid := range wantG[:2] { // statements 1 and 2: unconditional denies on every resource
+	for _, sid := range wantG[:3] { // statements 1 to 3: unconditional denies on every resource
 		s := gBy[sid]
 		if s["Effect"] != "Deny" || s["Resource"] != "*" || s["Condition"] != nil {
 			t.Errorf("%s is not an unconditional Deny on *: %v", sid, s)
@@ -180,6 +208,7 @@ func TestGuardrailActionsAreInTheCatalog(t *testing.T) {
 	all = append(all, policyActions(t, renderTemplate(t, "guardrail", "aws", testAccount))...)
 	all = append(all, policyActions(t, renderTemplate(t, "boundary", "aws", testAccount))...)
 	all = append(all, GuardrailDenies()...)
+	all = append(all, IrreversibleDenies()...)
 	for _, a := range all {
 		got := expandCatalog(t, a)
 		switch {
@@ -281,5 +310,169 @@ func TestGuardrailEvaluatorDeniesEachClass(t *testing.T) {
 	// The boundary leaves a workload's own calls alone, data reads included.
 	for _, a := range []string{"dynamodb:GetItem", "s3:PutObject", "lambda:InvokeFunction", "secretsmanager:GetSecretValue"} {
 		check("boundary", bound, evalReq{a, "*", nil}, "allow")
+	}
+}
+
+// directiveLines are the three template directives of the opt-out (#392), each
+// alone on a line at column 0.
+var directiveLines = []string{"%{ if allow_irreversible_deletes ~}", "%{ else ~}", "%{ endif ~}"}
+
+func TestTemplateDirectivesAreTheOptOutOnly(t *testing.T) {
+	for _, name := range []string{"guardrail", "boundary"} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "docs", "aws", "agent-role", name+".json.tftpl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := string(b)
+		if n := strings.Count(raw, "%{"); n != 3 {
+			t.Errorf("%s: %d \"%%{\" in the file, want 3 (the opt-out directives only)", name, n)
+		}
+		at := -1
+		for _, d := range directiveLines {
+			if n := strings.Count(raw, "\n"+d+"\n"); n != 1 {
+				t.Errorf("%s: directive line %q appears %d times, want once on its own line at column 0", name, d, n)
+				continue
+			}
+			i := strings.Index(raw, "\n"+d+"\n")
+			if i < at {
+				t.Errorf("%s: directive %q is out of order", name, d)
+			}
+			at = i
+		}
+		off := renderTemplateOpt(t, name, "aws", testAccount, false)
+		on := renderTemplateOpt(t, name, "aws", testAccount, true)
+		if !strings.Contains(off, IrreversibleSid) || strings.Contains(off, DeletesAllowedSid) {
+			t.Errorf("%s with the class on must hold %s and not %s", name, IrreversibleSid, DeletesAllowedSid)
+		}
+		if !strings.Contains(on, DeletesAllowedSid) || strings.Contains(on, IrreversibleSid) {
+			t.Errorf("%s with deletes allowed must hold %s and not %s", name, DeletesAllowedSid, IrreversibleSid)
+		}
+		for _, r := range []string{off, on} {
+			if strings.Contains(r, "%{") {
+				t.Errorf("%s: a directive survived the render", name)
+			}
+		}
+	}
+}
+
+func TestIrreversibleDeniesMatchTemplates(t *testing.T) {
+	_, gBy := renderedStatements(t, renderTemplate(t, "guardrail", "aws", testAccount))
+	_, bBy := renderedStatements(t, renderTemplate(t, "boundary", "aws", testAccount))
+	for name, by := range map[string]map[string]map[string]any{"guardrail": gBy, "boundary": bBy} {
+		s := by[IrreversibleSid]
+		if s["Effect"] != "Deny" || s["Resource"] != "*" || s["Condition"] != nil {
+			t.Fatalf("%s %s is not an unconditional Deny on *: %v", name, IrreversibleSid, s)
+		}
+		if got := strs(s["Action"]); !slices.Equal(got, IrreversibleDenies()) {
+			t.Errorf("%s %s Action differs from IrreversibleDenies:\ntemplate only: %v\nlist only: %v",
+				name, IrreversibleSid, diff(got, IrreversibleDenies()), diff(IrreversibleDenies(), got))
+		}
+	}
+	if !reflect.DeepEqual(gBy[IrreversibleSid], bBy[IrreversibleSid]) {
+		t.Errorf("%s differs between guardrail and boundary:\n%v\n%v", IrreversibleSid, gBy[IrreversibleSid], bBy[IrreversibleSid])
+	}
+	seen := map[string]bool{}
+	for _, a := range IrreversibleDenies() {
+		la := strings.ToLower(a)
+		if seen[la] {
+			t.Errorf("IrreversibleDenies repeats %s", a)
+		}
+		seen[la] = true
+		for _, g := range GuardrailDenies() {
+			if strings.EqualFold(a, g) {
+				t.Errorf("%s is in both IrreversibleDenies and GuardrailDenies: the class is a separate list", a)
+			}
+		}
+	}
+	if len(IrreversibleDenies()) == 0 {
+		t.Error("IrreversibleDenies is empty")
+	}
+}
+
+func TestDeletesAllowedMarkerIsANoOp(t *testing.T) {
+	const grARN = "arn:aws:iam::" + testAccount + ":policy/agentbox-write-guardrail"
+	for _, name := range []string{"guardrail", "boundary"} {
+		render := renderTemplateOpt(t, name, "aws", testAccount, true)
+		var doc struct{ Statement []map[string]any }
+		if err := json.Unmarshal([]byte(render), &doc); err != nil {
+			t.Fatal(err)
+		}
+		var marker map[string]any
+		var rest []map[string]any
+		for _, s := range doc.Statement {
+			if s["Sid"] == DeletesAllowedSid {
+				marker = s
+			} else {
+				rest = append(rest, s)
+			}
+		}
+		if marker == nil {
+			t.Fatalf("%s: no %s statement", name, DeletesAllowedSid)
+		}
+		if marker["Effect"] != "Deny" || marker["Action"] != "iam:DeletePolicy" || marker["Resource"] != grARN || marker["Condition"] != nil {
+			t.Errorf("%s: marker is not an unconditional Deny of iam:DeletePolicy on the guardrail: %v", name, marker)
+		}
+		with := forEval(t, render)
+		doc.Statement = rest
+		b, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		without := forEval(t, string(b))
+		req := evalReq{"iam:DeletePolicy", grARN, nil}
+		for label, pol := range map[string]string{"with the marker": with, "without the marker": without} {
+			if got := evaluate(t, pol, req); got != "deny" {
+				t.Errorf("%s %s: iam:DeletePolicy on the guardrail = %s, want deny (CuliBoxPoliciesKept)", name, label, got)
+			}
+		}
+	}
+}
+
+func TestIrreversibleClassDeniedInEveryWindow(t *testing.T) {
+	bound := forEval(t, renderTemplateOpt(t, "boundary", "aws", testAccount, false))
+	for _, a := range IrreversibleDenies() {
+		if got := evaluate(t, bound, evalReq{a, "*", nil}); got != "deny" {
+			t.Errorf("boundary: %s = %s, want deny", a, got)
+		}
+	}
+	n := 0
+	for _, c := range equivConfigs() {
+		if c.el == nil {
+			continue
+		}
+		full, err := ElevatedPolicy(c.partition, c.s3Read, *c.el)
+		if err != nil {
+			t.Fatal(err)
+		}
+		guarded, err := ElevatedPolicyGuarded(c.partition, c.s3Read, *c.el)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := forEval(t, renderTemplateOpt(t, "guardrail", c.partition, testAccount, false))
+		for name, sess := range map[string]string{"ElevatedPolicy": full, "ElevatedPolicyGuarded": guarded} {
+			for _, a := range IrreversibleDenies() {
+				r := evalReq{a, "*", nil}
+				if evaluate(t, sess, r) != "deny" && evaluate(t, g, r) != "deny" {
+					t.Errorf("%s %v %+v with %s and the guardrail: %s is not denied", c.partition, c.s3Read, c.el, name, a)
+				}
+				n++
+			}
+		}
+	}
+	if n == 0 {
+		t.Error("no window config was checked")
+	}
+}
+
+func TestIrreversibleClassOptOutAllows(t *testing.T) {
+	guard := forEval(t, renderTemplateOpt(t, "guardrail", "aws", testAccount, true))
+	bound := forEval(t, renderTemplateOpt(t, "boundary", "aws", testAccount, true))
+	for _, a := range IrreversibleDenies() {
+		if got := evaluate(t, guard, evalReq{a, "*", nil}); got == "deny" {
+			t.Errorf("guardrail with deletes allowed denies %s", a)
+		}
+		if got := evaluate(t, bound, evalReq{a, "*", nil}); got != "allow" {
+			t.Errorf("boundary with deletes allowed: %s = %s, want allow", a, got)
+		}
 	}
 }
