@@ -1379,3 +1379,119 @@ func TestLibraryEntryRefPlugin(t *testing.T) {
 		t.Errorf("remove of an unknown plugin: %d %s", w.Code, w.Body)
 	}
 }
+
+// pluginTestEntry is a plugin of the library with every part kind, for the
+// list view tests.
+func pluginTestEntry() library.Entry {
+	commit := strings.Repeat("c", 40)
+	return library.Entry{Name: "fmt-tools", Kind: library.KindPlugin, Origin: library.OriginAdded, Description: "Formatters",
+		Source: library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "plugins/fmt-tools"},
+		Version: library.Version{Commit: commit, Inventory: &library.Inventory{
+			Scripts: []string{"bin/fmt.sh"},
+			Plugin: &library.PluginParts{
+				Manifest: []string{"name"},
+				Skills:   []library.PartRec{{Name: "a", Path: "skills/a/SKILL.md", Extra: []string{"allowed-tools"}}},
+				Commands: []library.PartRec{{Name: "c1", Path: "commands/c1.md", Extra: []string{"allowed-tools", "model"}}, {Name: "c2", Path: "commands/c2.md", Extra: []string{}}},
+				Agents:   []library.PartRec{},
+				Hooks: []library.HookRec{
+					{Event: "PreToolUse", Type: "command", Command: "x", Path: "hooks/hooks.json", Approves: true},
+					{Event: "SessionStart", Type: "command", Command: "y", Path: "hooks/hooks.json"}},
+				MCP: []library.ServerRec{
+					{Name: "docs", Type: "http", Host: "docs.example.com", Config: json.RawMessage(`{}`)},
+					{Name: "local", Type: "stdio", Command: "node", Config: json.RawMessage(`{}`), LeftOut: "its command is not in the image"}},
+				LSP:      []library.ServerRec{{Name: "go", Command: "gopls", Config: json.RawMessage(`{}`)}},
+				Programs: []library.ProgramRec{{Kind: "bin", Path: "bin/fmt"}, {Kind: "monitor", Path: "monitors/m.json", Command: "tail -f x"}},
+				Asks:     []string{"token"},
+				Other:    []string{"themes", "settings.env"},
+			}}}}
+}
+
+func TestLibraryListShowsPlugin(t *testing.T) {
+	g := newLibRig(t)
+	g.project(t, "alpha", config.LibraryPick{Kind: "plugin", Name: "fmt-tools"})
+	g.lib.entries = []library.Entry{pluginTestEntry()}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Entries) != 1 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	want := map[string]any{"name": "fmt-tools", "kind": "plugin", "origin": "added", "description": "Formatters",
+		"source":  map[string]any{"type": "git", "repo": "https://github.com/o/r", "path": "plugins/fmt-tools"},
+		"version": map[string]any{"commit": strings.Repeat("c", 40)},
+		"scripts": float64(1),
+		// Manifest Other plus every part's header keys, de-duplicated and sorted.
+		"extra": []any{"allowed-tools", "model", "settings.env", "themes"},
+		"on_in": []any{"alpha"},
+		"plugin": map[string]any{
+			"skills": float64(1), "commands": float64(2), "agents": float64(0),
+			"hooks":    []any{"PreToolUse", "SessionStart"},
+			"approves": true,
+			"mcp": []any{
+				map[string]any{"name": "docs", "host": "docs.example.com"},
+				map[string]any{"name": "local", "left_out": "its command is not in the image"}},
+			"lsp": float64(1),
+			"programs": []any{
+				map[string]any{"kind": "bin", "path": "bin/fmt"},
+				map[string]any{"kind": "monitor", "path": "monitors/m.json", "command": "tail -f x"}},
+			"runs": true,
+		}}
+	if !reflect.DeepEqual(got.Entries[0], want) {
+		t.Errorf("plugin row:\n got %v\nwant %v", got.Entries[0], want)
+	}
+}
+
+func TestLibraryListPluginEmptyListsAreNotNull(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.entries = []library.Entry{{Name: "bare", Kind: library.KindPlugin, Origin: library.OriginAdded,
+		Source:  library.Source{Type: "git", Repo: "https://github.com/o/r"},
+		Version: library.Version{Commit: strings.Repeat("d", 40), Inventory: &library.Inventory{Plugin: &library.PluginParts{}}}}}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if !strings.Contains(w.Body.String(), `"plugin":{"skills":0,"commands":0,"agents":0,"hooks":[],"approves":false,"mcp":[],"lsp":0,"programs":[],"runs":false}`) {
+		t.Fatalf("%s", w.Body)
+	}
+}
+
+func TestLibraryListPluginApprovesBySetting(t *testing.T) {
+	g := newLibRig(t)
+	e := pluginTestEntry()
+	e.Version.Inventory.Plugin.Hooks = nil
+	e.Version.Inventory.Plugin.Other = []string{"settings.permissions"}
+	g.lib.entries = []library.Entry{e}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if !strings.Contains(w.Body.String(), `"hooks":[],"approves":true`) {
+		t.Fatalf("%s", w.Body)
+	}
+}
+
+// A skill row is byte for byte what the base sent: no plugin key, no new field.
+func TestLibraryListSkillUnchanged(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.entries = []library.Entry{{Name: "pre-flight", Kind: library.KindSkill, Origin: library.OriginAdded,
+		Source:  library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "skills/pre-flight"},
+		Version: library.Version{Commit: strings.Repeat("a", 40), Inventory: &library.Inventory{Scripts: []string{"a.sh"}, Extra: []string{"allowed-tools"}}}}}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	want := `{"entries":[{"name":"pre-flight","kind":"skill","origin":"added","source":{"type":"git","repo":"https://github.com/o/r","path":"skills/pre-flight"},` +
+		`"version":{"commit":"` + strings.Repeat("a", 40) + `"},"scripts":1,"extra":["allowed-tools"],"on_in":[]}]}`
+	if got := strings.TrimSpace(w.Body.String()); got != want {
+		t.Fatalf("skill row\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestLibraryAuditPluginDetail(t *testing.T) {
+	rec := &fakeCredRec{}
+	f := LibraryAudit(rec)
+	commit := strings.Repeat("a1b2c3d4", 5)
+	e := library.Entry{Name: "fmt-tools", Kind: library.KindPlugin, Source: library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "plugins/fmt-tools"}, Version: library.Version{Commit: commit}}
+	if err := f("created", e, "web"); err != nil {
+		t.Fatal(err)
+	}
+	want := broker.CredEvent{Action: "created", Kind: "library", Name: "plugin/fmt-tools", Actor: "web", Detail: "github.com/o/r plugins/fmt-tools @ a1b2c3d"}
+	if len(rec.events) != 1 || rec.events[0] != want {
+		t.Fatalf("%+v, want %+v", rec.events, want)
+	}
+}

@@ -707,7 +707,13 @@ type LibraryPreview struct {
 // LibraryPreviewMCP is a server the preview says loads: its name, and the
 // Library entry it comes from (an entry given several tokens makes several
 // servers, none of them named for it).
-type LibraryPreviewMCP struct{ Name, Entry string }
+//
+// Plugin is true for a server a plugin brings (Entry is then the plugin's
+// name), so a screen draws it under the plugin and never as a stand-alone entry.
+type LibraryPreviewMCP struct {
+	Name, Entry string
+	Plugin      bool
+}
 
 // LibraryPreviewer is what the preview reads of the bundle provider: it never
 // builds or probes.
@@ -744,6 +750,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 	includeUser := acct.IsDefault || acct.InheritPersonal
 	set := lib.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(bundle.BoxLibraryDir, previewFolder, layout.LibraryPlugins))
 	left := slices.Clone(set.Drops)
+	var pluginServers []string
 	for _, pc := range set.Plugins {
 		if layout.LibraryPluginFlags == nil {
 			left = append(left, library.NotInBox(library.KindPlugin, pc.Name, pc.Name))
@@ -751,6 +758,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 			continue
 		}
 		out.Plugins = append(out.Plugins, pc.Name)
+		pluginServers = append(pluginServers, pc.Servers...)
 	}
 	for _, sk := range set.Skills {
 		switch {
@@ -783,7 +791,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 			case !takes:
 				left = append(left, library.NotInBox(library.KindMCP, s.Name, s.Entry))
 			case slices.Contains(loaded, s.Name):
-				out.MCP = append(out.MCP, LibraryPreviewMCP{Name: s.Name, Entry: s.Entry})
+				out.MCP = append(out.MCP, LibraryPreviewMCP{Name: s.Name, Entry: s.Entry, Plugin: slices.Contains(pluginServers, s.Name)})
 				if i := slices.IndexFunc(set.Grants, func(g config.LibraryGrant) bool { return g.Name == s.Name }); i >= 0 {
 					out.Remote = append(out.Remote, set.Grants[i])
 				}

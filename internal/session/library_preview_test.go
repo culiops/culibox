@@ -703,3 +703,26 @@ func TestPreviewLibraryPluginResolvesUnderTheLayoutsFolder(t *testing.T) {
 		t.Fatalf("Resolve's plugins folder: %q", r.lib.pluginsAts)
 	}
 }
+
+// A loaded plugin server is a preview row that says it is the plugin's, so a
+// screen draws it under the plugin; a stand-alone entry's server never does,
+// even when its name looks like a plugin server's.
+func TestPreviewLibraryMarksPluginServers(t *testing.T) {
+	picks := []config.LibraryPick{pick("plugin", "acme"), pick("mcp", "docs-kb")}
+	r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks)
+	r.addPlugin(t, "acme", pluginRun())
+	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{}, picks, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]LibraryPreviewMCP{}
+	for _, m := range pv.MCP {
+		got[m.Name] = m
+	}
+	if want := (LibraryPreviewMCP{Name: "plugin_acme_run", Entry: "acme", Plugin: true}); got["plugin_acme_run"] != want {
+		t.Errorf("plugin server row %+v, want %+v (all %+v)", got["plugin_acme_run"], want, pv.MCP)
+	}
+	if want := (LibraryPreviewMCP{Name: "docs-kb", Entry: "docs-kb"}); got["docs-kb"] != want {
+		t.Errorf("stand-alone row %+v, want %+v", got["docs-kb"], want)
+	}
+}

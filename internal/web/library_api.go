@@ -151,6 +151,66 @@ type libraryEntryView struct {
 	// Slice 1c (library_update_api.go fills them; only with Server.LibraryUpdates).
 	Previous *libraryVersionView `json:"previous,omitempty"`
 	Update   *libraryUpdateView  `json:"update,omitempty"`
+	// Slice 2: a plugin entry's parts. Absent for every other kind.
+	Plugin *libraryPluginView `json:"plugin,omitempty"`
+}
+
+// libraryPluginView is what a plugin entry holds, as the list shows it. The
+// counts and the hook events are for a row; a plugin's server is named here and
+// again, once a session loads it, as an mcp row of the project preview whose
+// entry is the plugin.
+type libraryPluginView struct {
+	Skills   int                    `json:"skills"`
+	Commands int                    `json:"commands"`
+	Agents   int                    `json:"agents"`
+	Hooks    []string               `json:"hooks"`
+	Approves bool                   `json:"approves"`
+	MCP      []libraryPluginServer  `json:"mcp"`
+	LSP      int                    `json:"lsp"`
+	Programs []libraryPluginProgram `json:"programs"`
+	Runs     bool                   `json:"runs"`
+}
+
+type libraryPluginServer struct {
+	Name    string `json:"name"`
+	Host    string `json:"host,omitempty"`
+	LeftOut string `json:"left_out,omitempty"`
+}
+
+type libraryPluginProgram struct {
+	Kind    string `json:"kind"`
+	Path    string `json:"path"`
+	Command string `json:"command,omitempty"`
+}
+
+// libraryPluginInfo is the plugin of an entry's inventory, nil for an entry
+// that holds none. Extra of the entry is the manifest's other settings plus
+// every part's header keys, de-duplicated and sorted.
+func libraryPluginInfo(inv *library.Inventory) (*libraryPluginView, []string) {
+	parts := inv.Plugin
+	if parts == nil {
+		return nil, nil
+	}
+	v := &libraryPluginView{Skills: len(parts.Skills), Commands: len(parts.Commands), Agents: len(parts.Agents),
+		Hooks: []string{}, Approves: library.Approves(inv), MCP: []libraryPluginServer{}, LSP: len(parts.LSP),
+		Programs: []libraryPluginProgram{}, Runs: parts.Runs(*inv)}
+	for _, h := range parts.Hooks {
+		v.Hooks = append(v.Hooks, h.Event)
+	}
+	for _, m := range parts.MCP {
+		v.MCP = append(v.MCP, libraryPluginServer{Name: m.Name, Host: m.Host, LeftOut: m.LeftOut})
+	}
+	for _, g := range parts.Programs {
+		v.Programs = append(v.Programs, libraryPluginProgram{Kind: g.Kind, Path: g.Path, Command: g.Command})
+	}
+	extra := slices.Clone(parts.Other)
+	for _, recs := range [][]library.PartRec{parts.Skills, parts.Commands, parts.Agents} {
+		for _, r := range recs {
+			extra = append(extra, r.Extra...)
+		}
+	}
+	slices.Sort(extra)
+	return v, slices.Compact(extra)
 }
 
 type librarySourceView struct {
@@ -190,6 +250,12 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	if inv := e.Version.Inventory; inv != nil {
 		v.Scripts = len(inv.Scripts)
 		v.Extra = append(v.Extra, inv.Extra...)
+		if p, extra := libraryPluginInfo(inv); p != nil {
+			v.Plugin = p
+			v.Extra = append(v.Extra, extra...)
+			slices.Sort(v.Extra)
+			v.Extra = slices.Compact(v.Extra)
+		}
 	}
 	v.OnIn = append(v.OnIn, onIn...)
 	return v

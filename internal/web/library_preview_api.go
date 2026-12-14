@@ -31,10 +31,13 @@ type libraryLeftOutView struct {
 }
 
 // libraryMCPView is a server that loads: its name and the Library entry it
-// comes from. No token name: that view never carries one.
+// comes from. No token name: that view never carries one. Plugin is true for a
+// server a plugin brings, whose entry is then the plugin's name: it is that
+// plugin's, not a stand-alone entry the project picked.
 type libraryMCPView struct {
-	Name  string `json:"name"`
-	Entry string `json:"entry"`
+	Name   string `json:"name"`
+	Entry  string `json:"entry"`
+	Plugin bool   `json:"plugin,omitempty"`
 }
 
 // libraryRemoteView is a loaded entry that CuliBox reaches for the box with a
@@ -48,8 +51,10 @@ type libraryRemoteView struct {
 // is sent only when an entry that needs a token loads, so a reply without one
 // reads as it always did.
 type libraryPreviewView struct {
-	MCP     []libraryMCPView     `json:"mcp"`
-	Skills  []string             `json:"skills"`
+	MCP    []libraryMCPView `json:"mcp"`
+	Skills []string         `json:"skills"`
+	// Plugins are the plugins that load, sent only when one does.
+	Plugins []string             `json:"plugins,omitempty"`
 	LeftOut []libraryLeftOutView `json:"left_out"`
 	Remote  []libraryRemoteView  `json:"remote,omitempty"`
 }
@@ -99,9 +104,10 @@ func (s *Server) handleProfileLibrary(w http.ResponseWriter, r *http.Request, pr
 func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 	out := libraryPreviewView{MCP: []libraryMCPView{}, Skills: []string{}, LeftOut: []libraryLeftOutView{}}
 	for _, m := range pv.MCP {
-		out.MCP = append(out.MCP, libraryMCPView{Name: m.Name, Entry: m.Entry})
+		out.MCP = append(out.MCP, libraryMCPView{Name: m.Name, Entry: m.Entry, Plugin: m.Plugin})
 	}
 	out.Skills = append(out.Skills, pv.Skills...)
+	out.Plugins = append(out.Plugins, pv.Plugins...)
 	for _, g := range pv.Remote {
 		out.Remote = append(out.Remote, libraryRemoteView{Name: g.Name, Host: g.Host})
 	}
