@@ -33,6 +33,14 @@ type svcEnv struct {
 	paths    map[string]string
 	follows  Follows
 	probed   *[]Address
+	// the plugin path: what the market and plugin fakes answer, and the order
+	// the fetch fakes were called in (guarded by fakeMu)
+	mkt        *MarketResult
+	marketErr  error
+	plugins    map[string]map[string]string // plugin name to files
+	pluginDirs map[string]string            // plugin name to its folder in the repository
+	pluginErr  error
+	fetches    *[]string
 }
 
 const testCommit = "0123456789abcdef0123456789abcdef01234567"
@@ -53,7 +61,7 @@ func newSvcEnvAudit(t *testing.T, audit AuditFunc) *svcEnv {
 	}
 	now := fixedNow
 	e := &svcEnv{st: st, lib: filepath.Join(st.data, DirName), now: &now, hosts: new([]string), probed: new([]Address), fakeMu: new(sync.Mutex),
-		kind: KindSkill, follows: Follows{Kind: "tag", Name: "v1.2.0"}}
+		kind: KindSkill, follows: Follows{Kind: "tag", Name: "v1.2.0"}, fetches: new([]string)}
 	e.Service = NewService(st.Store, Fetcher{TmpRoot: filepath.Join(e.lib, "tmp")}, func(h string) *http.Client {
 		e.fakeMu.Lock()
 		defer e.fakeMu.Unlock()
@@ -66,7 +74,39 @@ func newSvcEnvAudit(t *testing.T, audit AuditFunc) *svcEnv {
 		*e.probed = append(*e.probed, a)
 		return e.kind, e.probeErr
 	}
+	e.Service.market = func(_ context.Context, a Address) (MarketResult, error) {
+		e.fetched("market")
+		if e.marketErr != nil {
+			return MarketResult{}, e.marketErr
+		}
+		if e.mkt == nil {
+			return MarketResult{}, ErrNotPlugin
+		}
+		m := *e.mkt
+		m.Repo, m.Commit, m.Follows = repoAddress(a), testCommit, e.follows
+		return m, nil
+	}
+	e.Service.plugin = func(_ context.Context, a Address, name string) (Found, error) {
+		e.fetched("plugin:" + name)
+		if e.pluginErr != nil {
+			return Found{}, e.pluginErr
+		}
+		n := name
+		if n == "" {
+			if keys := sortedKeys(e.plugins); len(keys) > 0 {
+				n = keys[0]
+			}
+		}
+		files, ok := e.plugins[n]
+		if !ok {
+			return Found{}, noPlugin(name)
+		}
+		dir := e.makeDir(t, "found-", map[string]map[string]string{n: files})
+		return Found{Repo: repoAddress(a), Commit: testCommit, Tag: "v1.2.0", Follows: e.follows, Dir: dir,
+			Skills: []FoundSkill{{Name: n, Path: e.pluginDirs[n]}}}, nil
+	}
 	e.Service.skills = func(_ context.Context, a Address) (Found, error) {
+		e.fetched("skills")
 		if e.foundErr != nil {
 			return Found{}, e.foundErr
 		}
@@ -78,6 +118,19 @@ func newSvcEnvAudit(t *testing.T, audit AuditFunc) *svcEnv {
 		return f, nil
 	}
 	return e
+}
+
+// fetched records a call of one of the fetch fakes.
+func (e *svcEnv) fetched(what string) {
+	e.fakeMu.Lock()
+	defer e.fakeMu.Unlock()
+	*e.fetches = append(*e.fetches, what)
+}
+
+func (e *svcEnv) fetchLog() []string {
+	e.fakeMu.Lock()
+	defer e.fakeMu.Unlock()
+	return slices.Clone(*e.fetches)
 }
 
 func sortedKeys(m map[string]map[string]string) []string {
@@ -175,7 +228,7 @@ func TestServiceCheckSkill(t *testing.T) {
 	}
 	os.Remove(pre) // Add moved beta out; the empty folder is the test's
 
-	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,14 +283,14 @@ func TestServiceCheckSkillWhereUsesBrowseFolder(t *testing.T) {
 	e := newSvcEnv(t)
 	e.skills = map[string]map[string]string{"x": {"SKILL.md": "x\n"}}
 	e.paths = map[string]string{"x": "skills/x"}
-	res, err := e.Check(context.Background(), "https://github.com/o/r/tree/main/skills")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r/tree/main/skills"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Where != "github.com/o/r · skills · 0123456" {
 		t.Errorf("where = %q", res.Where)
 	}
-	res, err = e.Check(context.Background(), "https://github.com/o/r")
+	res, err = e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +326,7 @@ func TestServiceCheckMCPPrefillsName(t *testing.T) {
 
 	e := newSvcEnv(t)
 	e.kind = KindMCP
-	res, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +370,7 @@ func TestServiceCheckRefusals(t *testing.T) {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			_, err := e.Check(ctx, c.address)
+			_, err := e.Check(ctx, CheckRequest{Address: c.address})
 			if c.wantErr != nil {
 				if !errors.Is(err, c.wantErr) {
 					t.Fatalf("err = %v, want %v", err, c.wantErr)
@@ -353,7 +406,7 @@ func TestServiceCheckUnlistableContentLeavesNothing(t *testing.T) {
 		}
 		return Found{Repo: GitURL(a), Commit: testCommit, Dir: dir, Skills: []FoundSkill{{Name: "x"}}}, nil
 	}
-	_, err := e.Check(context.Background(), "https://github.com/o/r")
+	_, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if r := refusalOf(t, err); r.Code != "unsafe_content" {
 		t.Fatalf("refusal = %+v", r)
 	}
@@ -371,7 +424,7 @@ func TestServiceCheckRefusesAFolderOutsideTheLibrary(t *testing.T) {
 	e.Service.skills = func(_ context.Context, a Address) (Found, error) {
 		return Found{Repo: GitURL(a), Commit: testCommit, Dir: outside, Skills: []FoundSkill{{Name: "x"}}}, nil
 	}
-	_, err := e.Check(context.Background(), "https://github.com/o/r")
+	_, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if r := refusalOf(t, err); r.Code != "not_found" {
 		t.Fatalf("refusal = %+v", r)
 	}
@@ -387,7 +440,7 @@ func TestServiceCheckKeepsEightAndDropsTheOldest(t *testing.T) {
 	var ids []string
 	for i := 0; i < 9; i++ {
 		*e.now = fixedNow.Add(time.Duration(i) * time.Second)
-		res, err := e.Check(context.Background(), "https://github.com/o/r")
+		res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -412,7 +465,7 @@ func TestServiceAddSkillsTicked(t *testing.T) {
 	e := newSvcEnv(t)
 	e.skills = threeSkills()
 	e.paths = map[string]string{"alpha": "skills/alpha", "gamma": "skills/gamma"}
-	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +536,7 @@ func TestServiceAddSkillRefusals(t *testing.T) {
 	if err := e.st.Add(be, filepath.Join(pre, "beta"), "t"); err != nil {
 		t.Fatal(err)
 	}
-	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +570,7 @@ func TestServiceAddRefusesStagedFilesThatChanged(t *testing.T) {
 	e := newSvcEnv(t)
 	e.skills = threeSkills()
 	e.paths = map[string]string{}
-	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +592,7 @@ func TestServiceAddExpired(t *testing.T) {
 	if _, err := e.Add(context.Background(), "00000000000000000000000000000000", AddPick{Skills: []string{"alpha"}}, "u"); !errors.Is(err, ErrCheckExpired) {
 		t.Errorf("unknown id: %v", err)
 	}
-	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +608,7 @@ func TestServiceAddExpired(t *testing.T) {
 	}
 	// Exactly 15 minutes is still live.
 	*e.now = fixedNow
-	res, _ = e.Check(context.Background(), "https://github.com/o/r")
+	res, _ = e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	*e.now = fixedNow.Add(15 * time.Minute)
 	if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"alpha"}}, "u"); err != nil {
 		t.Errorf("at 15 minutes: %v", err)
@@ -565,7 +618,7 @@ func TestServiceAddExpired(t *testing.T) {
 func TestServiceAddMCP(t *testing.T) {
 	e := newSvcEnv(t)
 	e.kind = KindMCP
-	res, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,7 +646,7 @@ func TestServiceAddReservedName(t *testing.T) {
 	e := newSvcEnv(t)
 	e.kind = KindMCP
 	e.st.SetImageServers(func() []string { return []string{"imageserver"} })
-	res, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,7 +670,7 @@ func TestServiceAddReservedName(t *testing.T) {
 	if _, err := e.Add(context.Background(), res.Check, AddPick{Name: "taken-one"}, "u"); err != nil {
 		t.Fatal(err)
 	}
-	res2, _ := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	res2, _ := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"})
 	_, err = e.Add(context.Background(), res2.Check, AddPick{Name: "taken-one"}, "u")
 	if r := refusalOf(t, err); r.Code != "name_taken" || r.Text != "The library already has an entry named taken-one." {
 		t.Errorf("refusal = %+v", r)
@@ -636,7 +689,7 @@ func TestServiceAddTooMany(t *testing.T) {
 			t.Fatal(i, err)
 		}
 	}
-	res, _ := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	res, _ := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"})
 	_, err := e.Add(context.Background(), res.Check, AddPick{Name: "one-more"}, "u")
 	if r := refusalOf(t, err); r.Code != "too_many" || r.Text != "The library can keep at most 64 added MCP servers. Remove some and try again." {
 		t.Errorf("refusal = %+v", r)
@@ -681,7 +734,7 @@ func TestServiceAddSkillsLimitIsCheckedBeforeAnyPick(t *testing.T) {
 		e.skills = threeSkills()
 		e.paths = map[string]string{}
 		e.addSkillsToStore(t, c.have)
-		res, err := e.Check(context.Background(), "https://github.com/o/r")
+		res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -719,7 +772,7 @@ func TestServiceAddPartialReturnsWhatWasAdded(t *testing.T) {
 	})
 	e.skills = threeSkills()
 	e.paths = map[string]string{}
-	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -749,7 +802,7 @@ func TestServiceCheckRefusesAnUnreadableHeader(t *testing.T) {
 	e.skills = threeSkills()
 	e.skills["beta"] = map[string]string{"SKILL.md": "---\nname: beta\n\"allowed-tools\": Bash\n---\n"}
 	e.paths = map[string]string{}
-	_, err := e.Check(context.Background(), "https://github.com/o/r")
+	_, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	r := refusalOf(t, err)
 	if r.Code != "unsafe_content" || r.Text != "CuliBox did not add this: its SKILL.md header could not be read." {
 		t.Fatalf("refusal = %+v", r)
@@ -774,14 +827,14 @@ func TestServiceCheckMCPResultAlwaysCarriesAName(t *testing.T) {
 	if !strings.Contains(string(b), `"name":""`) {
 		t.Errorf("MCP result JSON = %s", b)
 	}
-	res, _ = e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	res, _ = e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"})
 	if b, _ = json.Marshal(res); !strings.Contains(string(b), `"name":"example-kb"`) {
 		t.Errorf("MCP result JSON = %s", b)
 	}
 	e.kind = KindSkill
 	e.skills = map[string]map[string]string{"x": {"SKILL.md": "x\n"}}
 	e.paths = map[string]string{}
-	res, _ = e.Check(context.Background(), "https://github.com/o/r")
+	res, _ = e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	b, _ = json.Marshal(res)
 	var m map[string]any
 	if err := json.Unmarshal(b, &m); err != nil {
@@ -828,10 +881,11 @@ func TestServiceCheckRefusesAFolderThatIsNotAFetchFolder(t *testing.T) {
 			}
 			svc := NewService(st.Store, Fetcher{TmpRoot: tmpRoot}, func(string) *http.Client { return nil }, st.data, nil)
 			svc.probe = func(context.Context, Address, *http.Client) (Kind, error) { return KindSkill, nil }
+			svc.market = func(context.Context, Address) (MarketResult, error) { return MarketResult{}, ErrNotPlugin }
 			svc.skills = func(_ context.Context, a Address) (Found, error) {
 				return Found{Repo: GitURL(a), Commit: testCommit, Dir: dir, Skills: []FoundSkill{{Name: "x"}}}, nil
 			}
-			_, err := svc.Check(context.Background(), "https://github.com/o/r")
+			_, err := svc.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 			if r := refusalOf(t, err); r.Code != "not_found" {
 				t.Fatalf("refusal = %+v", r)
 			}
@@ -878,10 +932,11 @@ func TestServiceRelativePaths(t *testing.T) {
 	svc := NewService(st.Store, Fetcher{TmpRoot: filepath.Join(rel, DirName, "tmp")}, func(string) *http.Client { return nil }, rel, nil)
 	e := &svcEnv{Service: svc, st: st, lib: filepath.Join(st.data, DirName), skills: map[string]map[string]string{"x": {"SKILL.md": "x\n"}}, paths: map[string]string{}}
 	svc.probe = func(context.Context, Address, *http.Client) (Kind, error) { return KindSkill, nil }
+	svc.market = func(context.Context, Address) (MarketResult, error) { return MarketResult{}, ErrNotPlugin }
 	svc.skills = func(_ context.Context, a Address) (Found, error) {
 		return Found{Repo: GitURL(a), Commit: testCommit, Dir: e.makeDir(t, "found-", e.skills), Skills: []FoundSkill{{Name: "x"}}}, nil
 	}
-	if _, err := svc.Check(context.Background(), "https://github.com/o/r"); err != nil {
+	if _, err := svc.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -890,7 +945,7 @@ func TestServiceStagedFileRefusesEscape(t *testing.T) {
 	e := newSvcEnv(t)
 	e.skills = threeSkills()
 	e.paths = map[string]string{}
-	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -946,7 +1001,7 @@ func TestServiceStagedFileRefusesASpecialFile(t *testing.T) {
 	e := newSvcEnv(t)
 	e.skills = threeSkills()
 	e.paths = map[string]string{}
-	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,7 +1025,7 @@ func TestServiceStagedFileLimits(t *testing.T) {
 	e := newSvcEnv(t)
 	e.skills = map[string]map[string]string{"big": {"SKILL.md": "x\n", "at": strings.Repeat("a", MaxViewBytes), "over": strings.Repeat("a", MaxViewBytes+1)}}
 	e.paths = map[string]string{}
-	res, err := e.Check(context.Background(), "https://github.com/o/r")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -990,7 +1045,7 @@ func TestServiceFile(t *testing.T) {
 	e := newSvcEnv(t)
 	e.skills = threeSkills()
 	e.paths = map[string]string{}
-	res, _ := e.Check(context.Background(), "https://github.com/o/r")
+	res, _ := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if _, err := e.Add(context.Background(), res.Check, AddPick{Skills: []string{"alpha"}}, "u"); err != nil {
 		t.Fatal(err)
 	}
@@ -1031,12 +1086,12 @@ func TestServiceSweep(t *testing.T) {
 	e := newSvcEnv(t)
 	e.skills = map[string]map[string]string{"x": {"SKILL.md": "x\n"}}
 	e.paths = map[string]string{}
-	old, err := e.Check(context.Background(), "https://github.com/o/r")
+	old, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	*e.now = fixedNow.Add(10 * time.Minute)
-	young, err := e.Check(context.Background(), "https://github.com/o/r")
+	young, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1080,7 +1135,7 @@ func TestServiceSweep(t *testing.T) {
 func TestCheckWithTheFetchOff(t *testing.T) {
 	e := newSvcEnv(t)
 	e.Service.skills = Fetcher{TmpRoot: filepath.Join(e.lib, "tmp")}.Skills // Git is nil
-	_, err := e.Check(context.Background(), "https://github.com/o/r")
+	_, err := e.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r"})
 	var ref *Refusal
 	if !errors.Is(err, ErrFetchOff) || errors.As(err, &ref) {
 		t.Fatalf("Check = %v, want ErrFetchOff and no refusal", err)
@@ -1092,7 +1147,7 @@ func TestCheckWithTheFetchOff(t *testing.T) {
 		t.Errorf("a check with the fetch off staged %v", got)
 	}
 	e.kind = KindMCP
-	res, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"})
 	if err != nil || res.Kind != KindMCP {
 		t.Fatalf("MCP check = %+v, %v", res, err)
 	}
@@ -1113,14 +1168,14 @@ func TestCheckClosesTheProbeClientsIdleConnections(t *testing.T) {
 	tr := &closeCounter{}
 	e.Service.client = func(string) *http.Client { return &http.Client{Transport: tr} }
 	e.kind = KindMCP
-	if _, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp"); err != nil {
+	if _, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"}); err != nil {
 		t.Fatal(err)
 	}
 	if tr.closed != 1 {
 		t.Errorf("after an answered probe: CloseIdleConnections called %d times, want 1", tr.closed)
 	}
 	e.probeErr = errors.New("unreachable")
-	if _, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp"); err == nil {
+	if _, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"}); err == nil {
 		t.Fatal("a failed probe was accepted")
 	}
 	if tr.closed != 2 {
@@ -1156,14 +1211,14 @@ func TestServiceCheckBusyPastTwoInFlight(t *testing.T) {
 	done := make(chan out, 2)
 	for i := 0; i < maxChecksInFlight; i++ {
 		go func() {
-			res, err := e.Check(context.Background(), "https://mcp.example.com/mcp")
+			res, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example.com/mcp"})
 			done <- out{res, err}
 		}()
 	}
 	for i := 0; i < maxChecksInFlight; i++ {
 		<-started
 	}
-	_, err := e.Check(context.Background(), "https://mcp.example.com/mcp")
+	_, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example.com/mcp"})
 	r := refusalOf(t, err)
 	const want = "CuliBox is already checking other addresses. Try again in a minute."
 	if r.Code != "busy" || r.Text != want || BusyText != want {
@@ -1181,7 +1236,7 @@ func TestServiceCheckBusyPastTwoInFlight(t *testing.T) {
 		}
 	}
 	// The slots are free again.
-	if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); err != nil {
+	if _, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example.com/mcp"}); err != nil {
 		t.Fatalf("a check after the others ended = %v", err)
 	}
 }
@@ -1192,11 +1247,11 @@ func TestServiceCheckSlotIsFreedOnEveryPath(t *testing.T) {
 	e := newSvcEnv(t)
 	e.probeErr = errNotFound()
 	for i := 0; i < 3*maxChecksInFlight; i++ {
-		if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); refusalOf(t, err).Code != "not_found" {
+		if _, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example.com/mcp"}); refusalOf(t, err).Code != "not_found" {
 			t.Fatalf("check %d = %v, want not_found (a slot was not freed)", i, err)
 		}
 		// A malformed address is refused for itself, before any slot.
-		if _, err := e.Check(context.Background(), "http://mcp.example.com/mcp"); refusalOf(t, err).Code != "reach" {
+		if _, err := e.Check(context.Background(), CheckRequest{Address: "http://mcp.example.com/mcp"}); refusalOf(t, err).Code != "reach" {
 			t.Fatalf("check %d with a bad address = %v", i, err)
 		}
 	}
@@ -1206,7 +1261,7 @@ func TestServiceCheckSlotIsFreedOnEveryPath(t *testing.T) {
 	done := make(chan error, 2)
 	for i := 0; i < maxChecksInFlight; i++ {
 		go func() {
-			_, err := e.Check(context.Background(), "https://mcp.example.com/mcp")
+			_, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example.com/mcp"})
 			done <- err
 		}()
 	}
@@ -1214,12 +1269,12 @@ func TestServiceCheckSlotIsFreedOnEveryPath(t *testing.T) {
 		<-started
 	}
 	for i := 0; i < 5; i++ {
-		if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); refusalOf(t, err).Code != "busy" {
+		if _, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example.com/mcp"}); refusalOf(t, err).Code != "busy" {
 			t.Fatalf("refusal %d = %v, want busy", i, err)
 		}
 	}
 	// A malformed address is still its own refusal while the service is busy.
-	if _, err := e.Check(context.Background(), "http://mcp.example.com/mcp"); refusalOf(t, err).Code != "reach" {
+	if _, err := e.Check(context.Background(), CheckRequest{Address: "http://mcp.example.com/mcp"}); refusalOf(t, err).Code != "reach" {
 		t.Fatalf("a bad address while busy = %v, want reach", err)
 	}
 	close(release)
@@ -1228,7 +1283,7 @@ func TestServiceCheckSlotIsFreedOnEveryPath(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); err != nil {
+	if _, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example.com/mcp"}); err != nil {
 		t.Fatalf("a check after the busy ones = %v", err)
 	}
 	// A cancelled check frees its slot too.
@@ -1237,7 +1292,7 @@ func TestServiceCheckSlotIsFreedOnEveryPath(t *testing.T) {
 	cancelled := make(chan error, maxChecksInFlight)
 	for i := 0; i < maxChecksInFlight; i++ {
 		go func() {
-			_, err := e.Check(ctx, "https://mcp.example.com/mcp")
+			_, err := e.Check(ctx, CheckRequest{Address: "https://mcp.example.com/mcp"})
 			cancelled <- err
 		}()
 	}
@@ -1253,7 +1308,7 @@ func TestServiceCheckSlotIsFreedOnEveryPath(t *testing.T) {
 	}
 	e.Service.probe = func(context.Context, Address, *http.Client) (Kind, error) { return KindMCP, nil }
 	// The slots were freed before the checks returned.
-	if _, err := e.Check(context.Background(), "https://mcp.example.com/mcp"); err != nil {
+	if _, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example.com/mcp"}); err != nil {
 		t.Fatalf("a slot was not freed after the checks were cancelled: %v", err)
 	}
 }

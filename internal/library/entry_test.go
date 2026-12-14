@@ -582,3 +582,24 @@ func TestPluginPartsRuns(t *testing.T) {
 		t.Error("a nil plugin runs")
 	}
 }
+
+func TestApproves(t *testing.T) {
+	if Approves(nil) || Approves(&Inventory{}) || Approves(&Inventory{Plugin: &PluginParts{}}) {
+		t.Error("Approves is true for no plugin, or one that holds nothing")
+	}
+	hooks := func(h ...HookRec) *Inventory { return &Inventory{Plugin: &PluginParts{Hooks: h}} }
+	if Approves(hooks(HookRec{Event: "SessionStart", Type: "command"})) {
+		t.Error("a hook that cannot approve counts")
+	}
+	if !Approves(hooks(HookRec{Event: "SessionStart"}, HookRec{Event: "PreToolUse", Approves: true})) {
+		t.Error("a hook that can approve does not count")
+	}
+	for _, o := range []string{"settings.permissions", "settings.Permissions", "settings.PERMISSIONS"} {
+		if !Approves(&Inventory{Plugin: &PluginParts{Other: []string{"settings.env", o}}}) {
+			t.Errorf("Other %q does not count", o)
+		}
+	}
+	if Approves(&Inventory{Plugin: &PluginParts{Other: []string{"settings.env", "themes", "permissions"}}}) {
+		t.Error("another setting counts")
+	}
+}

@@ -398,7 +398,7 @@ func TestNewLibraryWithoutGitKeepsTheRest(t *testing.T) {
 	if !strings.Contains(logs, "adding skills from a repository is off") {
 		t.Errorf("the log does not say the fetch is off: %q", logs)
 	}
-	if _, err := svc.Check(context.Background(), "http://not-https.example.com/x"); err == nil {
+	if _, err := svc.Check(context.Background(), library.CheckRequest{Address: "http://not-https.example.com/x"}); err == nil {
 		t.Error("an http address was accepted")
 	}
 }

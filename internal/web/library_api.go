@@ -24,7 +24,7 @@ type LibraryService interface {
 	// LoadErr is why the store refuses writes (library.ErrNewerFile or
 	// library.ErrCorrupt), or nil. It never changes anything.
 	LoadErr() error
-	Check(ctx context.Context, address string) (library.CheckResult, error)
+	Check(ctx context.Context, r library.CheckRequest) (library.CheckResult, error)
 	Add(ctx context.Context, checkID string, p library.AddPick, actor string) ([]library.Entry, error)
 	Remove(k library.Kind, name, actor string) error
 	File(k library.Kind, name, rel string) ([]byte, error)
@@ -280,13 +280,15 @@ func (s *Server) handleLibraryCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Address string `json:"address"`
+		Plugin  string `json:"plugin"`
+		Skills  bool   `json:"skills"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
 	defer cancel()
-	res, err := s.Library.Check(ctx, req.Address)
+	res, err := s.Library.Check(ctx, library.CheckRequest{Address: req.Address, Plugin: req.Plugin, Skills: req.Skills})
 	if err != nil {
 		writeLibraryErr(w, "check", err, nil)
 		return
@@ -307,6 +309,7 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 		Skills []string `json:"skills"`
 		Name   string   `json:"name"`
 		Token  string   `json:"token"`
+		Plugin string   `json:"plugin"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
@@ -318,7 +321,7 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 	// A token add asks the server once, so it has the same bound as a check.
 	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
 	defer cancel()
-	added, err := s.Library.Add(ctx, req.Check, library.AddPick{Skills: req.Skills, Name: req.Name, Token: req.Token}, storeActor)
+	added, err := s.Library.Add(ctx, req.Check, library.AddPick{Skills: req.Skills, Name: req.Name, Token: req.Token, Plugin: req.Plugin}, storeActor)
 	if err != nil {
 		writeLibraryErr(w, "add", err, added)
 		return

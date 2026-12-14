@@ -142,3 +142,22 @@ func cloneServerRecs(rs []ServerRec) []ServerRec {
 	}
 	return out
 }
+
+// Approves reports whether the plugin can allow an agent action without
+// asking: a hook that can approve (PreToolUse, PermissionRequest), or the
+// plugin's "permissions" setting (spelled in any letter case). It is the
+// condition for the sentence that says so. A nil inventory, or one that is
+// not a plugin's, approves nothing.
+func Approves(inv *Inventory) bool {
+	if inv == nil || inv.Plugin == nil {
+		return false
+	}
+	for _, h := range inv.Plugin.Hooks {
+		if h.Approves {
+			return true
+		}
+	}
+	return slices.ContainsFunc(inv.Plugin.Other, func(o string) bool {
+		return strings.EqualFold(o, "settings.permissions")
+	})
+}

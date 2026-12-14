@@ -1296,7 +1296,7 @@ func TestWireLibraryTokensReachesTheService(t *testing.T) {
 		Egress: []config.TokenEgress{{Host: "elsewhere.example.org"}}}})
 
 	check := func() library.CheckResult {
-		res, err := svc.Check(context.Background(), "https://example.com/mcp")
+		res, err := svc.Check(context.Background(), library.CheckRequest{Address: "https://example.com/mcp"})
 		if err != nil {
 			t.Fatal(err)
 		}
