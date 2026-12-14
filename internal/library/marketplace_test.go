@@ -92,6 +92,14 @@ func TestMarketplaceSources(t *testing.T) {
 			elsewhere("https://github.com/o/r/tree/main/plugins/x"), "", "https://github.com/o/r/tree/main/plugins/x"},
 		{"git-subdir with a ref that has a slash", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r.git","path":"p","ref":"feature/x"}}`,
 			elsewhere("https://github.com/o/r/tree/feature/x/p"), "", "https://github.com/o/r/tree/feature/x/p"},
+		{"git-subdir with ref HEAD", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r","path":"p","ref":"HEAD"}}`, elsewhere(""), "", ""},
+		{"git-subdir with a 40-hex ref", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r","path":"p","ref":"0123456789abcdef0123456789abcdef01234567"}}`, elsewhere(""), "", ""},
+		{"git-subdir with a short hex ref", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r","path":"p","ref":"abc1234"}}`, elsewhere(""), "", ""},
+		{"git-subdir with a hex first part", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r","path":"p","ref":"abc1234/x"}}`, elsewhere(""), "", ""},
+		{"git-subdir with a full ref name", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r","path":"p","ref":"refs/heads/main"}}`, elsewhere(""), "", ""},
+		{"github with a path and ref HEAD", `{"name":"x","source":{"source":"github","repo":"o/r","path":"p","ref":"HEAD"}}`, elsewhere(""), "", ""},
+		{"url with a path and a hex ref", `{"name":"x","source":{"source":"url","url":"https://github.com/o/r","path":"p","ref":"0123456789abcdef0123456789abcdef01234567"}}`, elsewhere(""), "", ""},
+		{"git-subdir with a branch like a word", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r","path":"p","ref":"head"}}`, elsewhere("https://github.com/o/r/tree/head/p"), "", "https://github.com/o/r/tree/head/p"},
 		{"git-subdir with a sha only", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r","path":"p","sha":"0123456789012345678901234567890123456789"}}`, elsewhere(""), "", ""},
 		{"git-subdir with a ref that is no ref name", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r","path":"p","ref":"a..b"}}`, elsewhere(""), "", ""},
 		{"git-subdir with a ref that has a hash", `{"name":"x","source":{"source":"git-subdir","url":"https://github.com/o/r","path":"p","ref":"a#b"}}`, elsewhere(""), "", ""},
@@ -322,5 +330,26 @@ func TestMarketplaceWords(t *testing.T) {
 		PluginBadNameText != "Its name is not one CuliBox can use." ||
 		PluginUnreadableText != "CuliBox cannot read where this plugin is kept." {
 		t.Fatalf("a Words-table sentence changed: %q %q %q", PluginPartsText, PluginBadNameText, PluginUnreadableText)
+	}
+}
+
+// metadata.pluginRoot only gives bare source names a base (agent schema text,
+// measured): a "./x" source is the folder x of the repository, and a bare name
+// is not read, with or without it.
+func TestMarketplacePluginRootDoesNotMoveSources(t *testing.T) {
+	doc := `{"name":"m","metadata":{"pluginRoot":"./plugins"},"plugins":[` +
+		`{"name":"x","source":"./x"},{"name":"formatter","source":"formatter"},{"name":"y","source":"./plugins/y"}]}`
+	_, ps, err := ParseMarketplace([]byte(doc))
+	if err != nil || len(ps) != 3 {
+		t.Fatalf("%v %v", ps, err)
+	}
+	if ps[0].Reason != "" || ps[0].Dir != "x" {
+		t.Fatalf("./x with pluginRoot: %+v, want Dir x", ps[0])
+	}
+	if ps[1].Reason != PluginUnreadableText || ps[1].local {
+		t.Fatalf("a bare name with pluginRoot: %+v, want P13", ps[1])
+	}
+	if ps[2].Reason != "" || ps[2].Dir != "plugins/y" {
+		t.Fatalf("./plugins/y: %+v", ps[2])
 	}
 }

@@ -233,6 +233,10 @@ func classifySource(v any) source {
 		if s == "." || s == "./" {
 			return source{kind: srcLocal}
 		}
+		// Only a "./relative/path" source is read. A bare name ("formatter")
+		// resolves under metadata.pluginRoot in the agent's own reader; it is
+		// P13 here whether or not pluginRoot is set, and pluginRoot never moves
+		// a "./x" source (schema text of agent 2.1.325, measured by the controller).
 		rel, ok := strings.CutPrefix(s, "./")
 		if !ok || pathShape(rel) != "" || path.Clean(rel) != rel {
 			return source{}
@@ -283,7 +287,7 @@ func elsewhereAddress(kind string, m map[string]any) string {
 	folder, _ := pv.(string)
 	ref, _ := m["ref"].(string)
 	if a.Host != "github.com" || !isRepoPath(a.Host, base) || folder == "" || pathShape(folder) != "" ||
-		ref == "" || !validRef("refs/heads/"+ref, "refs/heads/") {
+		ref == "" || !validRef("refs/heads/"+ref, "refs/heads/") || !browsableRef(ref) {
 		return ""
 	}
 	addr := base + "/tree/" + ref + "/" + folder
@@ -292,6 +296,15 @@ func elsewhereAddress(kind string, m map[string]any) string {
 		return ""
 	}
 	return addr
+}
+
+// browsableRef is a ref the fetch can find as a branch name in a browse address
+// (ruling 7): not "HEAD" (no refs/heads/HEAD), not a full ref name (it would be
+// looked up as refs/heads/refs/...), and not a commit id in its first part
+// (browseRef refuses that on purpose, reasonCommit).
+func browsableRef(ref string) bool {
+	first, _, _ := strings.Cut(ref, "/")
+	return ref != "HEAD" && first != "refs" && !commitLikeRE.MatchString(first)
 }
 
 func repoPartOK(s string) bool { return repoPartRE.MatchString(s) && s != "." && s != ".." }
