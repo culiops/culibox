@@ -1,0 +1,1108 @@
+package library
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/egress"
+)
+
+// The reasons a plugin's check is refused (Words P15 to P17; P18 is
+// reasonPluginJSON in pluginjson.go). Each is the plain lower-case form that
+// UnsafeFormat takes.
+const (
+	reasonPluginPath  = "its plugin.json points at a file outside the plugin"
+	reasonPluginHooks = "its hooks file could not be read"
+	reasonPluginCase  = "it has a folder whose name differs from a plugin folder only in capital letters"
+)
+
+// pluginRefusal is a plugin inventory refusal that carries its reason.
+type pluginRefusal struct{ reason string }
+
+func (e *pluginRefusal) Error() string { return "library: " + e.reason }
+
+func refusePlugin(reason string) error { return &pluginRefusal{reason} }
+
+// errPluginTooMany is what BuildPluginInventory answers for a plugin that
+// declares more hooks (200), MCP servers (32) or LSP servers (32) than the
+// Library allows. The caller says too_large.
+var errPluginTooMany = errors.New("library: the plugin declares more hooks or servers than the Library allows")
+
+// pluginRefusalReason is the plain reason (for UnsafeFormat) a
+// BuildPluginInventory error refuses the check with, or false for an error
+// that is not a refusal of the plugin's content (errPluginTooMany included).
+func pluginRefusalReason(err error) (string, bool) {
+	var pr *pluginRefusal
+	switch {
+	case errors.As(err, &pr):
+		return pr.reason, true
+	case errors.Is(err, errHeaderUnreadable):
+		return reasonSkillHeader, true
+	case errors.Is(err, errPluginJSON):
+		return reasonPluginJSON, true
+	}
+	return "", false
+}
+
+const (
+	maxPluginHooks   = 200
+	maxPluginServers = 32
+	pluginCommandMax = 200
+	pluginManifest   = ".claude-plugin/plugin.json"
+)
+
+// pluginKnownKeys are the plugin.json keys CuliBox reads (measured on the
+// agent binary, design 19.1 item 5). Every other key is an Extra setting.
+var pluginKnownKeys = []string{
+	"name", "version", "description", "author", "homepage", "repository", "license", "keywords",
+	"commands", "agents", "skills", "hooks", "mcpServers", "lspServers", "outputStyles", "userConfig",
+	"icon", "privacyPolicyUrl", "syntaxHighlighting", "monitors", "themes", "experimental",
+	"dependencies", "channels", "binaries", "settings", "types", "evals", "engines", "defaultEnabled",
+	"metadata", "agent", "capabilities",
+}
+
+// pluginOtherKeys are known keys that fill no row: they go to Other.
+var pluginOtherKeys = map[string]bool{
+	"settings": true, "dependencies": true, "channels": true, "defaultEnabled": true,
+	"engines": true, "experimental": true, "agent": true, "capabilities": true,
+	"themes": true, "outputStyles": true, "syntaxHighlighting": true,
+}
+
+// pluginTopNames are the names at the top of a plugin that mean something to
+// the agent. Each is matched exactly; another letter case is refused (P17).
+var pluginTopNames = []string{
+	".claude-plugin", "commands", "skills", "agents", "hooks", "monitors", "workflows", "bin",
+	"themes", "output-styles", ".mcp.json", ".lsp.json", "SKILL.md",
+}
+
+// BuildPluginInventory is BuildInventory of a plugin's folder plus what the
+// plugin declares: Inventory.Plugin. It reads the folder through one os.Root
+// and never runs anything in it. The rule above all is that it never
+// under-reports: a program, hook or setting it cannot read with certainty
+// refuses the check (pluginRefusalReason, errHeaderUnreadable,
+// errPluginTooMany).
+func BuildPluginInventory(dir string) (Inventory, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return Inventory{}, err
+	}
+	root, err := os.OpenRoot(abs)
+	if err != nil {
+		return Inventory{}, err
+	}
+	defer root.Close()
+	inv, err := inventoryOf(root)
+	if err != nil {
+		return Inventory{}, err
+	}
+	b := newPluginBuilder(root, inv)
+	if inv.Plugin, err = b.build(); err != nil {
+		return Inventory{}, err
+	}
+	return inv, nil
+}
+
+// readPluginManifest reads .claude-plugin/plugin.json of the plugin folder
+// root is open on: nil with no error when there is none. A file that is not
+// one JSON object, read with readStrictJSON, is errPluginJSON.
+func readPluginManifest(root *os.Root) (map[string]any, error) {
+	b, err := readRootFile(root, pluginManifest, pluginJSONMax)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errPluginJSON
+	}
+	v, err := readStrictJSON(b, pluginJSONMax, jsonMaxDepth)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, errPluginJSON
+	}
+	return m, nil
+}
+
+// readRootFile reads the regular file p of root, at most max bytes (more is
+// an error), without following a link.
+func readRootFile(root *os.Root, p string, max int) ([]byte, error) {
+	f, err := root.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("library: " + p + " is not a regular file")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > max {
+		return nil, errors.New("library: " + p + " is too large")
+	}
+	return b, nil
+}
+
+type pluginBuilder struct {
+	root  *os.Root
+	files map[string]bool // every file path of the folder
+	paths []string        // the same, sorted
+	dirs  map[string]bool // every folder, "." included
+	out   *PluginParts
+	other map[string]bool
+	progs map[ProgramRec]bool
+}
+
+func newPluginBuilder(root *os.Root, inv Inventory) *pluginBuilder {
+	b := &pluginBuilder{
+		root: root, files: map[string]bool{}, dirs: map[string]bool{".": true}, other: map[string]bool{},
+		progs: map[ProgramRec]bool{},
+		out: &PluginParts{
+			Manifest: []string{}, Skills: []PartRec{}, Commands: []PartRec{}, Agents: []PartRec{},
+			Hooks: []HookRec{}, MCP: []ServerRec{}, LSP: []ServerRec{}, Programs: []ProgramRec{},
+			Asks: []string{}, Other: []string{},
+		},
+	}
+	for _, f := range inv.Files {
+		b.files[f.Path] = true
+		b.paths = append(b.paths, f.Path)
+		for d := path.Dir(f.Path); d != "."; d = path.Dir(d) {
+			b.dirs[d] = true
+		}
+	}
+	sort.Strings(b.paths)
+	return b
+}
+
+func (b *pluginBuilder) build() (*PluginParts, error) {
+	if err := b.checkCase(); err != nil {
+		return nil, err
+	}
+	man, err := readPluginManifest(b.root)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.manifestKeys(man); err != nil {
+		return nil, err
+	}
+	if err := b.components(man); err != nil {
+		return nil, err
+	}
+	if err := b.hooks(man); err != nil {
+		return nil, err
+	}
+	if err := b.servers(man); err != nil {
+		return nil, err
+	}
+	if err := b.programs(man); err != nil {
+		return nil, err
+	}
+	b.folderItems()
+	b.finish()
+	return b.out, nil
+}
+
+// checkCase refuses a file whose name or folder differs only in letter case
+// from one the agent reads (P17): a case-insensitive file system could make
+// the agent read it as the real one.
+func (b *pluginBuilder) checkCase() error {
+	variant := func(got, want string) bool { return got != want && strings.EqualFold(got, want) }
+	for _, p := range b.paths {
+		c := strings.Split(p, "/")
+		for _, n := range pluginTopNames {
+			if variant(c[0], n) {
+				return refusePlugin(reasonPluginCase)
+			}
+		}
+		if len(c) >= 2 {
+			switch {
+			case c[0] == ".claude-plugin" && variant(c[1], "plugin.json"),
+				c[0] == "hooks" && variant(c[1], "hooks.json"),
+				c[0] == "monitors" && variant(c[1], "monitors.json"):
+				return refusePlugin(reasonPluginCase)
+			}
+		}
+		if c[0] == "skills" && variant(c[len(c)-1], "SKILL.md") {
+			return refusePlugin(reasonPluginCase)
+		}
+	}
+	return nil
+}
+
+// manifestKeys fills Manifest, Asks and Other from the manifest's top-level
+// keys.
+func (b *pluginBuilder) manifestKeys(man map[string]any) error {
+	known := map[string]bool{}
+	for _, k := range pluginKnownKeys {
+		known[k] = true
+	}
+	for k := range man {
+		if known[k] {
+			b.out.Manifest = append(b.out.Manifest, k)
+			continue
+		}
+		for kk := range known {
+			if strings.EqualFold(k, kk) {
+				return errPluginJSON // a known key in another letter case: not guessed
+			}
+		}
+		b.other[k] = true
+	}
+	for k := range pluginOtherKeys {
+		if _, ok := man[k]; ok && k != "experimental" {
+			b.other[k] = true
+		}
+	}
+	if v, ok := man["settings"]; ok {
+		m, isObj := v.(map[string]any)
+		if !isObj {
+			return errPluginJSON
+		}
+		for k := range m {
+			b.other["settings."+cutUTF8(k, pluginCommandMax)] = true
+		}
+	}
+	if v, ok := man["experimental"]; ok {
+		m, isObj := v.(map[string]any)
+		if !isObj {
+			return errPluginJSON
+		}
+		for k := range m {
+			if k != "workflows" {
+				b.other["experimental"] = true
+				b.other["experimental."+cutUTF8(k, pluginCommandMax)] = true
+			}
+		}
+	}
+	if v, ok := man["userConfig"]; ok {
+		m, isObj := v.(map[string]any)
+		if !isObj {
+			return errPluginJSON
+		}
+		for k := range m {
+			b.out.Asks = append(b.out.Asks, k)
+		}
+	}
+	for _, k := range []string{"themes", "outputStyles"} {
+		if v, ok := man[k]; ok {
+			if err := b.checkPathsIfPaths(v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkPathsIfPaths validates v as component paths when it is a path or a
+// list of paths; any other shape is left to its Other item.
+func (b *pluginBuilder) checkPathsIfPaths(v any) error {
+	switch t := v.(type) {
+	case string:
+		_, err := b.compPath(t)
+		return err
+	case []any:
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok {
+				return nil
+			}
+			if _, err := b.compPath(s); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// compPath checks one manifest component path: relative, written "./...",
+// one optional trailing slash, a shape pathShape accepts, and a file or
+// folder of the plugin. It returns the path without "./" ("." for the top).
+func (b *pluginBuilder) compPath(s string) (string, error) {
+	if !strings.HasPrefix(s, "./") {
+		return "", refusePlugin(reasonPluginPath)
+	}
+	r := strings.TrimSuffix(s[2:], "/")
+	if r == "" {
+		return ".", nil
+	}
+	if pathShape(r) != "" || (!b.files[r] && !b.dirs[r]) {
+		return "", refusePlugin(reasonPluginPath)
+	}
+	return r, nil
+}
+
+// pathList reads a manifest value that is a path or a list of paths.
+func (b *pluginBuilder) pathList(v any) ([]string, error) {
+	var raw []string
+	switch t := v.(type) {
+	case string:
+		raw = []string{t}
+	case []any:
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok {
+				return nil, refusePlugin(reasonPluginPath)
+			}
+			raw = append(raw, s)
+		}
+	default:
+		return nil, refusePlugin(reasonPluginPath)
+	}
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		p, err := b.compPath(s)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// filesUnder is the files at p: p itself when it is a file, else every file
+// below it, sorted.
+func (b *pluginBuilder) filesUnder(p string) []string {
+	if b.files[p] {
+		return []string{p}
+	}
+	var out []string
+	for _, f := range b.paths {
+		if p == "." || strings.HasPrefix(f, p+"/") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// components fills Skills, Commands and Agents from the default folders and
+// the manifest paths.
+func (b *pluginBuilder) components(man map[string]any) error {
+	type kind struct {
+		key, dir string
+		skip     map[string]bool
+		out      *[]PartRec
+	}
+	kinds := []kind{
+		{"skills", "skills", map[string]bool{"name": true, "description": true}, &b.out.Skills},
+		{"commands", "commands", map[string]bool{"description": true, "argument-hint": true}, &b.out.Commands},
+		{"agents", "agents", map[string]bool{"name": true, "description": true}, &b.out.Agents},
+	}
+	for _, k := range kinds {
+		roots := []string{}
+		if b.dirs[k.dir] {
+			roots = append(roots, k.dir)
+		}
+		if v, ok := man[k.key]; ok {
+			ps, err := b.pathList(v)
+			if err != nil {
+				return err
+			}
+			roots = append(roots, ps...)
+		}
+		seen := map[string]bool{}
+		if k.key == "skills" && b.files["SKILL.md"] {
+			seen["SKILL.md"] = true
+			rec, err := b.part("SKILL.md", ".", k.key, k.skip)
+			if err != nil {
+				return err
+			}
+			*k.out = append(*k.out, rec)
+		}
+		for _, r := range roots {
+			for _, f := range b.filesUnder(r) {
+				if seen[f] {
+					continue
+				}
+				var match bool
+				switch k.key {
+				case "skills":
+					match = path.Base(f) == "SKILL.md"
+				default:
+					match = strings.EqualFold(path.Ext(f), ".md")
+				}
+				if !match {
+					if b.files[r] { // a file named directly that is not a component file
+						return refusePlugin(reasonPluginPath)
+					}
+					continue
+				}
+				seen[f] = true
+				rec, err := b.part(f, r, k.key, k.skip)
+				if err != nil {
+					return err
+				}
+				*k.out = append(*k.out, rec)
+			}
+		}
+	}
+	return nil
+}
+
+// part reads one skill, command or agent file f found under root r.
+func (b *pluginBuilder) part(f, r, kind string, skip map[string]bool) (PartRec, error) {
+	data, err := readRootFile(b.root, f, inventoryMaxFile)
+	if err != nil {
+		return PartRec{}, err
+	}
+	fields, err := frontMatter(data)
+	if err != nil {
+		return PartRec{}, err
+	}
+	rec := PartRec{Path: f, Extra: []string{}}
+	for k := range fields {
+		if !skip[k] {
+			rec.Extra = append(rec.Extra, k)
+		}
+	}
+	sort.Strings(rec.Extra)
+	name := unquote(fields["name"])
+	switch {
+	case kind == "commands":
+		rel := path.Base(f) // a file named directly
+		if b.dirs[r] {
+			rel = f
+			if r != "." {
+				rel = strings.TrimPrefix(f, r+"/")
+			}
+		}
+		rec.Name = strings.TrimSuffix(rel, path.Ext(rel))
+	case name != "":
+		rec.Name = name
+	case kind == "skills" && f == "SKILL.md":
+		rec.Name = "SKILL"
+	case kind == "skills":
+		rec.Name = path.Base(path.Dir(f))
+	default:
+		rec.Name = strings.TrimSuffix(path.Base(f), path.Ext(f))
+	}
+	return rec, nil
+}
+
+func unquote(v string) string {
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+		return v[1 : len(v)-1]
+	}
+	return v
+}
+
+// sources reads a manifest value that is a path, an inline object, or a list
+// of those: the file paths and the inline values, in order.
+func (b *pluginBuilder) sources(v any, reason string) (paths []string, inline []any, err error) {
+	switch t := v.(type) {
+	case string:
+		paths = []string{t}
+	case map[string]any:
+		inline = []any{t}
+	case []any:
+		for _, e := range t {
+			switch x := e.(type) {
+			case string:
+				paths = append(paths, x)
+			case map[string]any:
+				inline = append(inline, x)
+			default:
+				return nil, nil, refusePlugin(reason)
+			}
+		}
+	default:
+		return nil, nil, refusePlugin(reason)
+	}
+	for i, s := range paths {
+		p, err := b.compPath(s)
+		if err != nil {
+			return nil, nil, err
+		}
+		paths[i] = p
+	}
+	return paths, inline, nil
+}
+
+// jsonFile reads a plugin JSON file; every failure is the given reason.
+func (b *pluginBuilder) jsonFile(p, reason string) (any, error) {
+	if !b.files[p] {
+		return nil, refusePlugin(reason)
+	}
+	data, err := readRootFile(b.root, p, pluginJSONMax)
+	if err != nil {
+		return nil, refusePlugin(reason)
+	}
+	v, err := readStrictJSON(data, pluginJSONMax, jsonMaxDepth)
+	if err != nil {
+		return nil, refusePlugin(reason)
+	}
+	return v, nil
+}
+
+// declared is one JSON document a component comes from: a file or inline.
+type declared struct {
+	path string
+	v    any
+}
+
+// declarations is every document that declares a component: the default file
+// when there is one, then the manifest's paths and inline values.
+func (b *pluginBuilder) declarations(man map[string]any, key, def, reason string) ([]declared, error) {
+	var out []declared
+	seen := map[string]bool{}
+	file := func(p string) error {
+		if seen[p] {
+			return nil
+		}
+		seen[p] = true
+		if !b.files[p] {
+			return refusePlugin(reason) // a folder, or not a file
+		}
+		v, err := b.jsonFile(p, reason)
+		if err != nil {
+			return err
+		}
+		out = append(out, declared{p, v})
+		return nil
+	}
+	if def != "" && b.files[def] {
+		if err := file(def); err != nil {
+			return nil, err
+		}
+	}
+	if v, ok := man[key]; ok {
+		paths, inline, err := b.sources(v, reason)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range paths {
+			if err := file(p); err != nil {
+				return nil, err
+			}
+		}
+		for _, in := range inline {
+			out = append(out, declared{pluginManifest, in})
+		}
+	}
+	return out, nil
+}
+
+var approvingEvents = []string{"PreToolUse", "PermissionRequest"}
+
+func (b *pluginBuilder) hooks(man map[string]any) error {
+	decls, err := b.declarations(man, "hooks", "hooks/hooks.json", reasonPluginHooks)
+	if err != nil {
+		return err
+	}
+	for _, d := range decls {
+		if err := b.hooksFrom(d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *pluginBuilder) hooksFrom(d declared) error {
+	bad := refusePlugin(reasonPluginHooks)
+	obj, ok := d.v.(map[string]any)
+	if !ok {
+		return bad
+	}
+	events := obj
+	if h, has := obj["hooks"]; has {
+		m, ok := h.(map[string]any)
+		if !ok {
+			return bad
+		}
+		for k := range obj {
+			if k != "hooks" && k != "description" {
+				return bad
+			}
+		}
+		events = m
+	}
+	str := func(m map[string]any, k string) (string, bool, error) {
+		v, has := m[k]
+		if !has {
+			return "", false, nil
+		}
+		s, ok := v.(string)
+		if !ok {
+			return "", false, bad
+		}
+		return s, true, nil
+	}
+	for ev, groups := range events {
+		list, ok := groups.([]any)
+		if !ok {
+			return bad
+		}
+		approves := false
+		for _, a := range approvingEvents {
+			approves = approves || strings.EqualFold(ev, a)
+		}
+		for _, g := range list {
+			gm, ok := g.(map[string]any)
+			if !ok {
+				return bad
+			}
+			for k := range gm {
+				if k != "matcher" && k != "hooks" {
+					return bad
+				}
+			}
+			matcher, _, err := str(gm, "matcher")
+			if err != nil {
+				return err
+			}
+			hs, ok := gm["hooks"].([]any)
+			if !ok {
+				return bad
+			}
+			for _, h := range hs {
+				hm, ok := h.(map[string]any)
+				if !ok {
+					return bad
+				}
+				typ, has, err := str(hm, "type")
+				if err != nil || !has {
+					return bad
+				}
+				cmd, err := hookCommand(hm, typ, str)
+				if err != nil {
+					return err
+				}
+				if len(b.out.Hooks) >= maxPluginHooks {
+					return errPluginTooMany
+				}
+				b.out.Hooks = append(b.out.Hooks, HookRec{
+					Event: ev, Matcher: cutUTF8(matcher, pluginCommandMax), Type: typ,
+					Command: cutUTF8(cmd, pluginCommandMax), Path: d.path, Approves: approves,
+				})
+			}
+		}
+	}
+	return nil
+}
+
+// hookCommand is what a hook runs, as shown: the command (with its args), the
+// url of an http hook, the server and tool of an mcp_tool hook.
+func hookCommand(hm map[string]any, typ string, str func(map[string]any, string) (string, bool, error)) (string, error) {
+	cmd, hasCmd, err := str(hm, "command")
+	if err != nil {
+		return "", err
+	}
+	if args, has := hm["args"]; has {
+		list, ok := args.([]any)
+		if !ok {
+			return "", refusePlugin(reasonPluginHooks)
+		}
+		for _, a := range list {
+			s, ok := a.(string)
+			if !ok {
+				return "", refusePlugin(reasonPluginHooks)
+			}
+			cmd += " " + s
+		}
+		cmd = strings.TrimLeft(cmd, " ")
+	}
+	switch typ {
+	case "http":
+		u, _, err := str(hm, "url")
+		return u, err
+	case "mcp_tool":
+		srv, _, err := str(hm, "server")
+		if err != nil {
+			return "", err
+		}
+		tool, _, err := str(hm, "tool")
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(srv + " " + tool), nil
+	}
+	if !hasCmd && typ != "command" && typ != "prompt" && typ != "agent" {
+		// A type CuliBox does not know: its url, if it has one, is what it reaches.
+		u, _, err := str(hm, "url")
+		return u, err
+	}
+	return cmd, nil
+}
+
+func (b *pluginBuilder) servers(man map[string]any) error {
+	mcp, err := b.declarations(man, "mcpServers", ".mcp.json", reasonPluginJSON)
+	if err != nil {
+		return err
+	}
+	for _, d := range mcp {
+		recs, err := serversFrom(d.v, "mcpServers", true)
+		if err != nil {
+			return err
+		}
+		b.out.MCP = append(b.out.MCP, recs...)
+		if len(b.out.MCP) > maxPluginServers {
+			return errPluginTooMany
+		}
+	}
+	lsp, err := b.declarations(man, "lspServers", ".lsp.json", reasonPluginJSON)
+	if err != nil {
+		return err
+	}
+	for _, d := range lsp {
+		recs, err := serversFrom(d.v, "lspServers", false)
+		if err != nil {
+			return err
+		}
+		b.out.LSP = append(b.out.LSP, recs...)
+		if len(b.out.LSP) > maxPluginServers {
+			return errPluginTooMany
+		}
+	}
+	return nil
+}
+
+// serversFrom reads one document of servers: {"<wrapper>": {...}} or a bare
+// map of name to declaration. A wrapper beside any other key is not read.
+func serversFrom(v any, wrapper string, mcp bool) ([]ServerRec, error) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, errPluginJSON
+	}
+	if w, has := m[wrapper]; has {
+		if len(m) != 1 {
+			return nil, errPluginJSON
+		}
+		if m, ok = w.(map[string]any); !ok {
+			return nil, errPluginJSON
+		}
+	}
+	var out []ServerRec
+	for name, decl := range m {
+		d, ok := decl.(map[string]any)
+		if !ok {
+			return nil, errPluginJSON
+		}
+		rec, err := serverRec(name, d, mcp)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func serverRec(name string, d map[string]any, mcp bool) (ServerRec, error) {
+	get := func(k string) (string, error) {
+		v, has := d[k]
+		if !has {
+			return "", nil
+		}
+		s, ok := v.(string)
+		if !ok {
+			return "", errPluginJSON
+		}
+		return s, nil
+	}
+	typ, err := get("type")
+	if err != nil {
+		return ServerRec{}, err
+	}
+	cmd, err := get("command")
+	if err != nil {
+		return ServerRec{}, err
+	}
+	rawURL, err := get("url")
+	if err != nil {
+		return ServerRec{}, err
+	}
+	cfg, err := json.Marshal(d)
+	if err != nil {
+		return ServerRec{}, errPluginJSON
+	}
+	rec := ServerRec{Name: name, Type: typ, Config: cfg}
+	if !mcp {
+		if tr, err := get("transport"); err != nil {
+			return ServerRec{}, err
+		} else if rec.Type = tr; tr == "" {
+			rec.Type = "stdio"
+		}
+	}
+	if mcp && rec.Type == "" {
+		rec.Type = "stdio"
+		if rawURL != "" {
+			rec.Type = "http"
+		}
+	}
+	if strings.TrimSpace(cmd) != "" {
+		rec.Command = bundle.CommandName(cmd)
+	}
+	if mcp && rawURL != "" {
+		rec.Host, rec.LeftOut = urlReach(rawURL)
+	}
+	return rec, nil
+}
+
+// urlReach is the host of an MCP server's url and, for a shape that can never
+// load, the 1a words that say why (not https, a port other than 443, an IP
+// literal, a url that carries a credential or does not parse). The rules are
+// ParseAddress's. A url with a ${VAR} in it is not judged: the variable may
+// make it valid, and the spawn applies every other rule.
+func urlReach(raw string) (host, leftOut string) {
+	if a, err := ParseAddress(raw); err == nil {
+		return a.Host, ""
+	} else if !strings.Contains(raw, "${") {
+		host = lexicalHost(raw)
+		var r *Refusal
+		if errors.As(err, &r) {
+			switch r.Code {
+			case "reach":
+				leftOut = r.Text
+			case "secret_in_address":
+				what, ok := bundle.URLCredential(raw)
+				if !ok {
+					what = "a password or a token"
+				}
+				leftOut = "url carries " + what
+			default:
+				leftOut = bundle.ReachReason(egress.MCPBadURL, "", 0)
+			}
+		}
+		return host, leftOut
+	}
+	return lexicalHost(raw), ""
+}
+
+func lexicalHost(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+func (b *pluginBuilder) programs(man map[string]any) error {
+	add := func(kind, p, cmd string) {
+		b.progs[ProgramRec{Kind: kind, Path: p, Command: cutUTF8(cmd, pluginCommandMax)}] = true
+	}
+	for _, p := range b.paths {
+		switch strings.SplitN(p, "/", 2)[0] {
+		case "bin":
+			add("bin", p, "")
+		case "workflows":
+			add("workflow", p, "")
+		}
+	}
+	if v, ok := man["experimental"].(map[string]any); ok {
+		if w, has := v["workflows"]; has {
+			ps, err := b.pathList(w)
+			if err != nil {
+				return err
+			}
+			for _, r := range ps {
+				for _, f := range b.filesUnder(r) {
+					add("workflow", f, "")
+				}
+			}
+		}
+	}
+	decls, err := b.declarations(man, "monitors", "monitors/monitors.json", reasonPluginJSON)
+	if err != nil {
+		return err
+	}
+	for _, d := range decls {
+		cmds, err := monitorCommands(d.v)
+		if err != nil {
+			return err
+		}
+		for _, c := range cmds {
+			add("monitor", d.path, c)
+		}
+	}
+	if v, ok := man["binaries"]; ok {
+		names := binaryNames(v)
+		if names == nil {
+			add("binaries", "binaries", "")
+		}
+		for _, n := range names {
+			add("binaries", "binaries", n)
+		}
+	}
+	for k, v := range man {
+		if mentionsModule(v) {
+			add("module", k, "")
+		}
+	}
+	return nil
+}
+
+// binaryNames is the names of a "binaries" list of objects that each have a
+// name, or nil when the value is any other shape.
+func binaryNames(v any) []string {
+	list, ok := v.([]any)
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	var names []string
+	for _, e := range list {
+		m, ok := e.(map[string]any)
+		if !ok {
+			return nil
+		}
+		n, ok := m["name"].(string)
+		if !ok || n == "" {
+			return nil
+		}
+		names = append(names, n)
+	}
+	return names
+}
+
+// mentionsModule reports a manifest value written as a hooks module:
+// "npm:<package>" or "github:<owner>/<repo>@<ref>#<file>", anywhere in v.
+func mentionsModule(v any) bool {
+	switch t := v.(type) {
+	case string:
+		s := strings.ToLower(strings.TrimSpace(t))
+		return strings.HasPrefix(s, "npm:") || (strings.HasPrefix(s, "github:") && strings.Contains(s, "#"))
+	case []any:
+		for _, e := range t {
+			if mentionsModule(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, e := range t {
+			if mentionsModule(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// monitorCommands is the command of every monitor entry in one document: a
+// list of entries, {"monitors": [...]}, a map of name to entry, or one entry.
+// An entry with no command gives "". Any other shape is errPluginJSON.
+func monitorCommands(v any) ([]string, error) {
+	var entries []any
+	switch t := v.(type) {
+	case []any:
+		entries = t
+	case map[string]any:
+		switch arr, wrapped := t["monitors"].([]any); {
+		case wrapped:
+			for k := range t {
+				if k != "monitors" && k != "description" {
+					return nil, errPluginJSON
+				}
+			}
+			entries = arr
+		case isSingleEntry(t):
+			entries = []any{t}
+		default:
+			keys := make([]string, 0, len(t))
+			for k := range t {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				entries = append(entries, t[k])
+			}
+		}
+	default:
+		return nil, errPluginJSON
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		m, ok := e.(map[string]any)
+		if !ok {
+			return nil, errPluginJSON
+		}
+		c := ""
+		if cv, has := m["command"]; has {
+			if c, ok = cv.(string); !ok {
+				return nil, errPluginJSON
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// isSingleEntry is an object that is one monitor itself: it has a command.
+func isSingleEntry(m map[string]any) bool {
+	_, ok := m["command"].(string)
+	return ok
+}
+
+// folderItems adds an Other item for the theme and output-style folders.
+func (b *pluginBuilder) folderItems() {
+	for _, d := range []string{"themes", "output-styles"} {
+		if b.dirs[d] {
+			b.other[d+"/"] = true
+		}
+	}
+}
+
+// finish sorts every list, so two builds of one tree are equal.
+func (b *pluginBuilder) finish() {
+	p := b.out
+	sort.Strings(p.Manifest)
+	sort.Strings(p.Asks)
+	for k := range b.other {
+		p.Other = append(p.Other, k)
+	}
+	sort.Strings(p.Other)
+	for k := range b.progs {
+		p.Programs = append(p.Programs, k)
+	}
+	sortPrograms(p.Programs)
+	for _, recs := range [][]PartRec{p.Skills, p.Commands, p.Agents} {
+		sort.SliceStable(recs, func(i, j int) bool {
+			if recs[i].Path != recs[j].Path {
+				return recs[i].Path < recs[j].Path
+			}
+			return recs[i].Name < recs[j].Name
+		})
+	}
+	sort.SliceStable(p.Hooks, func(i, j int) bool {
+		a, c := p.Hooks[i], p.Hooks[j]
+		for _, d := range [][2]string{{a.Event, c.Event}, {a.Path, c.Path}, {a.Matcher, c.Matcher}, {a.Type, c.Type}, {a.Command, c.Command}} {
+			if d[0] != d[1] {
+				return d[0] < d[1]
+			}
+		}
+		return false
+	})
+	for _, s := range [][]ServerRec{p.MCP, p.LSP} {
+		sort.SliceStable(s, func(i, j int) bool {
+			if s[i].Name != s[j].Name {
+				return s[i].Name < s[j].Name
+			}
+			return bytes.Compare(s[i].Config, s[j].Config) < 0
+		})
+	}
+}
+
+func sortPrograms(ps []ProgramRec) {
+	sort.Slice(ps, func(i, j int) bool {
+		a, c := ps[i], ps[j]
+		if a.Kind != c.Kind {
+			return a.Kind < c.Kind
+		}
+		if a.Path != c.Path {
+			return a.Path < c.Path
+		}
+		return a.Command < c.Command
+	})
+}

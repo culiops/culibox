@@ -158,14 +158,18 @@ func rejectReason(srv mcpServer, resolves map[string]bool) (string, bool) {
 	if !resolves[cmd] {
 		// Only the first word: the reason lands in the lock file the box mounts,
 		// and the rest of a command string could hold a secret.
-		return "command " + commandName(cmd) + " does not exist inside the box image", true
+		return "command " + CommandName(cmd) + " does not exist inside the box image", true
 	}
 	return "", false
 }
 
-// commandName is the base name of a command's first word, withheld unless it
-// is a plain name: the reason is written to the lock file the box mounts.
-func commandName(cmd string) string {
+// CommandName is the base name of a command's first word, withheld unless it
+// is a plain name: the reason is written to the lock file the box mounts. A
+// command with no word gives "".
+func CommandName(cmd string) string {
+	if len(strings.Fields(cmd)) == 0 {
+		return ""
+	}
 	return echoName(filepath.Base(strings.Fields(cmd)[0]))
 }
 
