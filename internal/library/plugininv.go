@@ -166,13 +166,12 @@ type pluginBuilder struct {
 	dirs  map[string]bool // every folder, "." included
 	out   *PluginParts
 	other map[string]bool
-	progs map[ProgramRec]bool
+	progs []ProgramRec
 }
 
 func newPluginBuilder(root *os.Root, inv Inventory) *pluginBuilder {
 	b := &pluginBuilder{
 		root: root, files: map[string]bool{}, dirs: map[string]bool{".": true}, other: map[string]bool{},
-		progs: map[ProgramRec]bool{},
 		out: &PluginParts{
 			Manifest: []string{}, Skills: []PartRec{}, Commands: []PartRec{}, Agents: []PartRec{},
 			Hooks: []HookRec{}, MCP: []ServerRec{}, LSP: []ServerRec{}, Programs: []ProgramRec{},
@@ -320,7 +319,7 @@ func (b *pluginBuilder) checkPathsIfPaths(v any) error {
 		for _, e := range t {
 			s, ok := e.(string)
 			if !ok {
-				return nil
+				return errPluginJSON
 			}
 			if _, err := b.compPath(s); err != nil {
 				return err
@@ -334,6 +333,9 @@ func (b *pluginBuilder) checkPathsIfPaths(v any) error {
 // one optional trailing slash, a shape pathShape accepts, and a file or
 // folder of the plugin. It returns the path without "./" ("." for the top).
 func (b *pluginBuilder) compPath(s string) (string, error) {
+	if mentionsModule(s) {
+		return "", errPluginJSON // a module, not a path: the shape is not read
+	}
 	if !strings.HasPrefix(s, "./") {
 		return "", refusePlugin(reasonPluginPath)
 	}
@@ -357,12 +359,12 @@ func (b *pluginBuilder) pathList(v any) ([]string, error) {
 		for _, e := range t {
 			s, ok := e.(string)
 			if !ok {
-				return nil, refusePlugin(reasonPluginPath)
+				return nil, errPluginJSON
 			}
 			raw = append(raw, s)
 		}
 	default:
-		return nil, refusePlugin(reasonPluginPath)
+		return nil, errPluginJSON // an inline form (an object) is not read
 	}
 	out := make([]string, 0, len(raw))
 	for _, s := range raw {
@@ -432,6 +434,9 @@ func (b *pluginBuilder) components(man map[string]any) error {
 				var match bool
 				switch k.key {
 				case "skills":
+					if base := path.Base(f); base != "SKILL.md" && strings.EqualFold(base, "SKILL.md") {
+						return refusePlugin(reasonPluginCase)
+					}
 					match = path.Base(f) == "SKILL.md"
 				default:
 					match = strings.EqualFold(path.Ext(f), ".md")
@@ -778,6 +783,11 @@ func serversFrom(v any, wrapper string, mcp bool) ([]ServerRec, error) {
 	if !ok {
 		return nil, errPluginJSON
 	}
+	for k := range m {
+		if k != wrapper && strings.EqualFold(k, wrapper) {
+			return nil, errPluginJSON // the wrapper in another letter case: not guessed
+		}
+	}
 	if w, has := m[wrapper]; has {
 		if len(m) != 1 {
 			return nil, errPluginJSON
@@ -892,13 +902,15 @@ func lexicalHost(raw string) string {
 
 func (b *pluginBuilder) programs(man map[string]any) error {
 	add := func(kind, p, cmd string) {
-		b.progs[ProgramRec{Kind: kind, Path: p, Command: cutUTF8(cmd, pluginCommandMax)}] = true
+		b.progs = append(b.progs, ProgramRec{Kind: kind, Path: p, Command: cutUTF8(cmd, pluginCommandMax)})
 	}
+	wf := map[string]bool{} // a workflow file is one program, however it is named
 	for _, p := range b.paths {
 		switch strings.SplitN(p, "/", 2)[0] {
 		case "bin":
 			add("bin", p, "")
 		case "workflows":
+			wf[p] = true
 			add("workflow", p, "")
 		}
 	}
@@ -910,7 +922,10 @@ func (b *pluginBuilder) programs(man map[string]any) error {
 			}
 			for _, r := range ps {
 				for _, f := range b.filesUnder(r) {
-					add("workflow", f, "")
+					if !wf[f] {
+						wf[f] = true
+						add("workflow", f, "")
+					}
 				}
 			}
 		}
@@ -929,12 +944,18 @@ func (b *pluginBuilder) programs(man map[string]any) error {
 		}
 	}
 	if v, ok := man["binaries"]; ok {
-		names := binaryNames(v)
-		if names == nil {
+		m, isMap := v.(map[string]any)
+		switch names := binaryNames(v); {
+		case isMap && len(m) > 0:
+			for k := range m {
+				add("binaries", k, "")
+			}
+		case names == nil:
 			add("binaries", "binaries", "")
-		}
-		for _, n := range names {
-			add("binaries", "binaries", n)
+		default:
+			for _, n := range names {
+				add("binaries", "binaries", n)
+			}
 		}
 	}
 	for k, v := range man {
@@ -990,59 +1011,85 @@ func mentionsModule(v any) bool {
 	return false
 }
 
-// monitorCommands is the command of every monitor entry in one document: a
-// list of entries, {"monitors": [...]}, a map of name to entry, or one entry.
-// An entry with no command gives "". Any other shape is errPluginJSON.
+// monitorEntryKeys are the keys a single inline monitor entry may have.
+var monitorEntryKeys = map[string]bool{"name": true, "command": true, "description": true, "when": true}
+
+// monitorCommands is the command of every monitor entry in one document. The
+// shapes read: a list of entries (an entry with no command is still listed);
+// one entry (an object with a string command and no key beyond name, command,
+// description and when); a map of name to entry; and {"monitors": X} (and
+// "description") where X is a list or a map. In a map every value must be an
+// entry with a string command. Any other shape is errPluginJSON, so a monitor
+// is never taken for a name or dropped.
 func monitorCommands(v any) ([]string, error) {
-	var entries []any
-	switch t := v.(type) {
-	case []any:
-		entries = t
-	case map[string]any:
-		switch arr, wrapped := t["monitors"].([]any); {
-		case wrapped:
-			for k := range t {
-				if k != "monitors" && k != "description" {
-					return nil, errPluginJSON
-				}
-			}
-			entries = arr
-		case isSingleEntry(t):
-			entries = []any{t}
-		default:
-			keys := make([]string, 0, len(t))
-			for k := range t {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				entries = append(entries, t[k])
+	t, ok := v.(map[string]any)
+	if !ok {
+		list, ok := v.([]any)
+		if !ok {
+			return nil, errPluginJSON
+		}
+		return entryCommands(list, false)
+	}
+	if _, has := t["monitors"]; has {
+		for k := range t {
+			if k != "monitors" && k != "description" {
+				return nil, errPluginJSON
 			}
 		}
-	default:
+		switch x := t["monitors"].(type) {
+		case []any:
+			return entryCommands(x, false)
+		case map[string]any:
+			return entryMap(x)
+		}
 		return nil, errPluginJSON
 	}
-	out := make([]string, 0, len(entries))
-	for _, e := range entries {
+	if _, has := t["command"].(string); has {
+		for k := range t {
+			if !monitorEntryKeys[k] {
+				return nil, errPluginJSON
+			}
+		}
+		return entryCommands([]any{t}, true)
+	}
+	return entryMap(t)
+}
+
+// entryMap is a map of name to entry: each value an entry with a string command.
+func entryMap(m map[string]any) ([]string, error) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	list := make([]any, 0, len(keys))
+	for _, k := range keys {
+		list = append(list, m[k])
+	}
+	return entryCommands(list, true)
+}
+
+// entryCommands is the command of each entry. needCmd refuses an entry whose
+// command is not a string; otherwise a missing command gives "".
+func entryCommands(list []any, needCmd bool) ([]string, error) {
+	out := make([]string, 0, len(list))
+	for _, e := range list {
 		m, ok := e.(map[string]any)
 		if !ok {
 			return nil, errPluginJSON
 		}
-		c := ""
-		if cv, has := m["command"]; has {
-			if c, ok = cv.(string); !ok {
-				return nil, errPluginJSON
-			}
+		cv, has := m["command"]
+		if !has && !needCmd {
+			out = append(out, "")
+			continue
+		}
+		c, ok := cv.(string)
+		if !ok {
+			return nil, errPluginJSON
 		}
 		out = append(out, c)
 	}
 	return out, nil
-}
-
-// isSingleEntry is an object that is one monitor itself: it has a command.
-func isSingleEntry(m map[string]any) bool {
-	_, ok := m["command"].(string)
-	return ok
 }
 
 // folderItems adds an Other item for the theme and output-style folders.
@@ -1063,9 +1110,7 @@ func (b *pluginBuilder) finish() {
 		p.Other = append(p.Other, k)
 	}
 	sort.Strings(p.Other)
-	for k := range b.progs {
-		p.Programs = append(p.Programs, k)
-	}
+	p.Programs = append(p.Programs, b.progs...)
 	sortPrograms(p.Programs)
 	for _, recs := range [][]PartRec{p.Skills, p.Commands, p.Agents} {
 		sort.SliceStable(recs, func(i, j int) bool {

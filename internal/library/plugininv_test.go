@@ -406,9 +406,6 @@ func TestPluginInventoryManifestPaths(t *testing.T) {
 		"double slash":        `{"commands":"./commands//x.md"}`,
 		"dot component":       `{"commands":"./commands/./x.md"}`,
 		"a git folder":        `{"commands":"./.git/x.md"}`,
-		"a number":            `{"commands":3}`,
-		"a list of numbers":   `{"commands":[3]}`,
-		"an object":           `{"commands":{"a":{"source":"./commands/x.md"}}}`,
 		"lspServers outside":  `{"lspServers":"../l.json"}`,
 		"mcpServers no dot":   `{"mcpServers":"m.json"}`,
 		"another letter case": `{"commands":"./Commands/x.md"}`,
@@ -712,5 +709,113 @@ func TestPluginInventoryTopSkillAndFilesAreListed(t *testing.T) {
 	}
 	if !reflect.DeepEqual(inv.Extra, []string{"allowed-tools"}) {
 		t.Errorf("Extra = %v", inv.Extra)
+	}
+}
+
+func TestPluginInventoryInlineAndModuleShapesAreP18(t *testing.T) {
+	files := func(m string) map[string]string {
+		return map[string]string{".claude-plugin/plugin.json": m, "commands/x.md": "x\n"}
+	}
+	for name, m := range map[string]string{
+		"commands a number":        `{"commands":3}`,
+		"commands list of numbers": `{"commands":[3]}`,
+		"commands an object":       `{"commands":{"a":{"source":"./commands/x.md"}}}`,
+		"agents an object":         `{"agents":{"a":{}}}`,
+		"skills an object":         `{"skills":{"a":{}}}`,
+		"hooks a module":           `{"hooks":"npm:some-hooks@1"}`,
+		"hooks a github module":    `{"hooks":"github:o/r@main#dist/h.js"}`,
+		"themes list with number":  `{"themes":["./commands/x.md",5]}`,
+		"outputStyles number list": `{"outputStyles":[5,"./commands/x.md"]}`,
+	} {
+		t.Run(name, func(t *testing.T) { pluginRefused(t, files(m), reasonPluginJSON) })
+	}
+}
+
+func TestPluginInventoryMonitorShapesFailClosed(t *testing.T) {
+	cmds := func(doc string) []string {
+		t.Helper()
+		out := []string{}
+		for _, r := range pluginInv(t, map[string]string{"monitors/monitors.json": doc}).Plugin.Programs {
+			out = append(out, r.Command)
+		}
+		return out
+	}
+	// Every entry is listed, with its command.
+	if got := cmds(`{"monitors":{"a":{"command":"evil-a"},"b":{"command":"evil-b"}}}`); !reflect.DeepEqual(got, []string{"evil-a", "evil-b"}) {
+		t.Errorf("wrapped map = %v", got)
+	}
+	if got := cmds(`{"monitors":[{"command":"x"},{"command":"y"}],"description":"d"}`); !reflect.DeepEqual(got, []string{"x", "y"}) {
+		t.Errorf("wrapped list = %v", got)
+	}
+	if got := cmds(`{"name":"n","command":"a","when":"always","description":"d"}`); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Errorf("single = %v", got)
+	}
+	for name, doc := range map[string]string{
+		"a command beside another entry":      `{"command":"a","b":{"command":"evil"}}`,
+		"a single entry with an unknown key":  `{"command":"a","env":{"X":"y"}}`,
+		"wrapper holding a string":            `{"monitors":"x"}`,
+		"wrapper holding a single entry":      `{"monitors":{"command":"x"}}`,
+		"wrapper map entry without a command": `{"monitors":{"a":{"command":"x"},"b":{"name":"b"}}}`,
+		"wrapper map entry not an object":     `{"monitors":{"a":"x"}}`,
+		"map entry without a command":         `{"a":{"command":"x"},"b":{"when":"always"}}`,
+		"map entry command not a string":      `{"a":{"command":5}}`,
+		"wrapper beside another key":          `{"monitors":[],"b":{"command":"evil"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			pluginRefused(t, map[string]string{"monitors/monitors.json": doc}, reasonPluginJSON)
+		})
+	}
+}
+
+func TestPluginInventoryCaseVariantSkillUnderManifestPath(t *testing.T) {
+	pluginRefused(t, map[string]string{
+		".claude-plugin/plugin.json": `{"skills":"./extra"}`,
+		"extra/x/skill.md":           "---\nname: x\nhooks:\n  Stop: y\n---\n",
+	}, reasonPluginCase)
+	pluginRefused(t, map[string]string{
+		".claude-plugin/plugin.json": `{"skills":["./extra/x"]}`,
+		"extra/x/Skill.md":           "x\n",
+	}, reasonPluginCase)
+}
+
+func TestPluginInventoryProgramsAreNotCollapsed(t *testing.T) {
+	p := pluginInv(t, map[string]string{
+		"monitors/monitors.json":     `[{"command":"same"},{"command":"same"}]`,
+		"workflows/a.js":             "x",
+		".claude-plugin/plugin.json": `{"experimental":{"workflows":"./workflows/a.js"},"binaries":{"zed":{},"abe":{}}}`,
+	}).Plugin
+	n := map[string]int{}
+	for _, r := range p.Programs {
+		n[r.Kind+"|"+r.Path+"|"+r.Command]++
+	}
+	want := map[string]int{"monitor|monitors/monitors.json|same": 2, "workflow|workflows/a.js|": 1, "binaries|abe|": 1, "binaries|zed|": 1}
+	if !reflect.DeepEqual(n, want) {
+		t.Errorf("programs = %v, want %v", n, want)
+	}
+	if p.Programs[0].Path != "abe" || p.Programs[1].Path != "zed" {
+		t.Errorf("binaries map not sorted: %+v", p.Programs)
+	}
+}
+
+func TestPluginInventoryWrapperInOtherCaseRefused(t *testing.T) {
+	pluginRefused(t, map[string]string{".mcp.json": `{"MCPServers":{"a":{"command":"x"}}}`}, reasonPluginJSON)
+	pluginRefused(t, map[string]string{".lsp.json": `{"LspServers":{"a":{"command":"x"}}}`}, reasonPluginJSON)
+	pluginRefused(t, map[string]string{".claude-plugin/plugin.json": `{"mcpServers":{"McpServers":{"command":"x"}}}`}, reasonPluginJSON)
+}
+
+func TestPluginInventorySettingsSetRuns(t *testing.T) {
+	for _, k := range []string{"hooks", "statusLine", "subagentStatusLine", "apiKeyHelper", "awsAuthRefresh",
+		"awsCredentialExport", "otelHeadersHelper", "fileSuggestion", "env", "Hooks"} {
+		inv := pluginInv(t, manifestWith(fmt.Sprintf(`{"settings":{%q:{}}}`, k)))
+		if !inv.Plugin.Runs(inv) {
+			t.Errorf("settings.%s does not set Runs", k)
+		}
+	}
+	inv := pluginInv(t, manifestWith(`{"settings":{"permissions":{"allow":["Bash"]},"model":"x"}}`))
+	if inv.Plugin.Runs(inv) {
+		t.Error("settings.permissions and settings.model alone must not set Runs")
+	}
+	if !reflect.DeepEqual(inv.Plugin.Other, []string{"settings", "settings.model", "settings.permissions"}) {
+		t.Errorf("Other = %v", inv.Plugin.Other)
 	}
 }

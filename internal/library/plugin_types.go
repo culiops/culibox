@@ -3,6 +3,7 @@ package library
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 )
 
 // PluginParts is what a plugin entry holds, read from its files as data and
@@ -62,8 +63,17 @@ type ProgramRec struct {
 	Command string `json:"command,omitempty"`
 }
 
+// runsSettings are the keys of the plugin's "settings" that start a program
+// or set the environment of one (lower case). The agent's list of allowed
+// keys is not readable, so any of these counts, spelled in any letter case.
+var runsSettings = map[string]bool{
+	"hooks": true, "statusline": true, "subagentstatusline": true, "apikeyhelper": true,
+	"awsauthrefresh": true, "awscredentialexport": true, "otelheadershelper": true,
+	"filesuggestion": true, "env": true,
+}
+
 // Runs reports whether the plugin holds something that runs on a session's
-// side: a hook, a script file, a program, an LSP server (nothing composes or
+// side: a hook, a script file, a program, a settings key that starts one, an LSP server (nothing composes or
 // filters it), or a skill, command or agent header with a hooks key. It is the
 // condition for the sentence that says so.
 func (p *PluginParts) Runs(inv Inventory) bool {
@@ -75,6 +85,11 @@ func (p *PluginParts) Runs(inv Inventory) bool {
 	}
 	if len(p.Hooks) > 0 || len(p.Programs) > 0 || len(p.LSP) > 0 {
 		return true
+	}
+	for _, o := range p.Other {
+		if k, ok := strings.CutPrefix(o, "settings."); ok && runsSettings[strings.ToLower(k)] {
+			return true
+		}
 	}
 	for _, recs := range [][]PartRec{p.Skills, p.Commands, p.Agents} {
 		for _, r := range recs {
