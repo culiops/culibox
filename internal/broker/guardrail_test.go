@@ -277,7 +277,7 @@ func TestCheckGuardrailBoundaryOptedOut(t *testing.T) {
 	marker := `{"Statement":[{"Sid":"` + awsscope.DeletesAllowedSid + `","Effect":"Deny","Action":"iam:DeletePolicy","Resource":"` + boundaryARN + `"}]}`
 	fr := &fakeReader{docs: []string{guardrailDocWithBoundary(t, boundaryARN)}, boundaryDoc: marker}
 	res := CheckGuardrail(context.Background(), fm, fr.reader(), iamTarget(), "n", func() time.Time { return now })
-	if res.State != awsprobe.GuardrailDeletesAllowed {
+	if res.State != awsprobe.GuardrailDeletesAllowed || !res.Boundary {
 		t.Fatalf("res = %+v", res)
 	}
 }

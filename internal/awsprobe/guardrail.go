@@ -119,8 +119,10 @@ func uncovered(ds DenySet, entries []string) []string {
 
 // CombineBoundary folds the workload boundary's result into the write role's.
 // A write role that is not current stands as it is. Otherwise an unverified or
-// outdated boundary stands (Boundary true), either side opted out gives
-// deletes_allowed, and the rest is attached.
+// outdated boundary stands (Boundary true), any other boundary state that is
+// not current (missing, or one this code does not know) is unverified with
+// ReasonError, either side opted out gives deletes_allowed, and the rest is
+// attached. It fails closed: only a current boundary lets the write result stand.
 func CombineBoundary(write, boundary GuardrailResult) GuardrailResult {
 	switch {
 	case !write.State.Current():
@@ -128,6 +130,8 @@ func CombineBoundary(write, boundary GuardrailResult) GuardrailResult {
 	case boundary.State == GuardrailUnverified || boundary.State == GuardrailOutdated:
 		boundary.Boundary = true
 		return boundary
+	case !boundary.State.Current():
+		return GuardrailResult{State: GuardrailUnverified, Reason: ReasonError, Boundary: true}
 	case write.State == GuardrailDeletesAllowed:
 		return write
 	case boundary.State == GuardrailDeletesAllowed:

@@ -428,14 +428,17 @@ func TestCombineBoundary(t *testing.T) {
 	out := GuardrailResult{State: GuardrailOutdated, Missing: []string{"ec2:DeleteVolume"}, Boundary: true}
 	unv := GuardrailResult{State: GuardrailUnverified, Reason: ReasonTimeout, Boundary: true}
 	for name, c := range map[string]struct{ write, boundary, want GuardrailResult }{
-		"write missing stands":       {miss, att, miss},
-		"write outdated stands":      {GuardrailResult{State: GuardrailOutdated}, out, GuardrailResult{State: GuardrailOutdated}},
-		"boundary outdated":          {att, out, out},
-		"boundary unverified":        {att, unv, unv},
-		"boundary outdated, opt-out": {del, out, out},
-		"boundary opted out":         {att, GuardrailResult{State: GuardrailDeletesAllowed, Boundary: true}, GuardrailResult{State: GuardrailDeletesAllowed, Boundary: true}},
-		"write opted out":            {del, att, del},
-		"both current":               {att, att, att},
+		"write missing stands":              {miss, att, miss},
+		"write outdated stands":             {GuardrailResult{State: GuardrailOutdated}, out, GuardrailResult{State: GuardrailOutdated}},
+		"boundary outdated":                 {att, out, out},
+		"boundary unverified":               {att, unv, unv},
+		"boundary outdated, opt-out":        {del, out, out},
+		"boundary opted out":                {att, GuardrailResult{State: GuardrailDeletesAllowed, Boundary: true}, GuardrailResult{State: GuardrailDeletesAllowed, Boundary: true}},
+		"write opted out":                   {del, att, del},
+		"both current":                      {att, att, att},
+		"boundary missing":                  {att, miss, GuardrailResult{State: GuardrailUnverified, Reason: ReasonError, Boundary: true}},
+		"boundary state empty":              {att, GuardrailResult{}, GuardrailResult{State: GuardrailUnverified, Reason: ReasonError, Boundary: true}},
+		"write opted out, boundary missing": {del, miss, GuardrailResult{State: GuardrailUnverified, Reason: ReasonError, Boundary: true}},
 	} {
 		got := CombineBoundary(c.write, c.boundary)
 		if got.State != c.want.State || got.Boundary != c.want.Boundary || got.Reason != c.want.Reason || !slices.Equal(got.Missing, c.want.Missing) {
