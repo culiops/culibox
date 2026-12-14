@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,12 +20,13 @@ import (
 	"github.com/culiops/culibox/internal/config"
 )
 
-// guardrailDoc is a policy document that denies every guardrail entry; powerUserDoc
-// is the shape of PowerUserAccess (a NotAction Allow the check must ignore).
+// guardrailDoc is a policy document that denies every guardrail entry and the
+// irreversible-delete class (minus drop); powerUserDoc is the shape of
+// PowerUserAccess (a NotAction Allow the check must ignore).
 func guardrailDoc(t *testing.T, drop ...string) string {
 	t.Helper()
 	var acts []string
-	for _, a := range awsscope.GuardrailDenies() {
+	for _, a := range append(awsscope.GuardrailDenies(), awsscope.IrreversibleDenies()...) {
 		skip := false
 		for _, d := range drop {
 			skip = skip || a == d
@@ -41,6 +43,40 @@ func guardrailDoc(t *testing.T, drop ...string) string {
 	return string(b)
 }
 
+const boundaryARN = "arn:aws:iam::123456789012:policy/agentbox-workload-boundary"
+
+// boundaryDocOK is a boundary document that denies the class.
+func boundaryDocOK(t *testing.T) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"Version": "2012-10-17", "Statement": []any{
+		map[string]any{"Sid": awsscope.IrreversibleSid, "Effect": "Deny", "Action": awsscope.IrreversibleDenies(), "Resource": "*"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// guardrailDocWithBoundary is guardrailDoc plus the CuliBoxBoundaryRequired
+// statement naming arn as the boundary a created role must carry.
+func guardrailDocWithBoundary(t *testing.T, arn string) string {
+	t.Helper()
+	var d map[string]any
+	if err := json.Unmarshal([]byte(guardrailDoc(t)), &d); err != nil {
+		t.Fatal(err)
+	}
+	d["Statement"] = append(d["Statement"].([]any), map[string]any{"Sid": "CuliBoxBoundaryRequired", "Effect": "Deny",
+		"Action": []string{"iam:CreateRole", "iam:PutRolePermissionsBoundary"}, "Resource": "*",
+		"Condition": map[string]any{"StringNotEquals": map[string]any{"iam:PermissionsBoundary": arn}}})
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// iamTarget is guardTarget with allow_iam on.
+func iamTarget() GuardrailTarget { tg := guardTarget(); tg.AllowIAM = true; return tg }
+
 const powerUserDoc = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotAction":["iam:*","organizations:*"],"Resource":"*"}]}`
 
 // fakeReader is a goroutine-safe PolicyReader. docs/buildErr/docsErr are
@@ -52,10 +88,14 @@ type fakeReader struct {
 	buildErr error
 	docsErr  error
 	block    chan struct{}
-	built    []aws.Credentials
-	names    []string
-	regions  []string
-	profiles []string
+	managed  []string // ARNs ManagedPolicyDoc was asked for
+	// boundaryDoc and boundaryErr answer ManagedPolicyDoc.
+	boundaryDoc string
+	boundaryErr error
+	built       []aws.Credentials
+	names       []string
+	regions     []string
+	profiles    []string
 }
 
 func (f *fakeReader) set(docs []string, docsErr error) {
@@ -94,6 +134,13 @@ func (f *fakeReader) PolicyDocs(ctx context.Context, roleName string) ([]string,
 	return docs, err
 }
 
+func (f *fakeReader) ManagedPolicyDoc(_ context.Context, arn string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.managed = append(f.managed, arn)
+	return f.boundaryDoc, f.boundaryErr
+}
+
 func (f *fakeReader) builds() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.built) }
 
 func guardTarget() GuardrailTarget {
@@ -126,8 +173,13 @@ func TestGuardrailTargetOf(t *testing.T) {
 		t.Fatal("sso_direct: want no target")
 	}
 	tg, ok := GuardrailTargetOf(*elevBnd())
-	if !ok || tg.ReadRoleARN != elevBnd().RoleARN || tg.WriteRoleARN != writeRole || tg.SourceProfile != "sandbox-admin" {
+	if !ok || tg.ReadRoleARN != elevBnd().RoleARN || tg.WriteRoleARN != writeRole || tg.SourceProfile != "sandbox-admin" || tg.AllowIAM {
 		t.Fatalf("target %+v ok=%v", tg, ok)
+	}
+	iamB := *elevBnd()
+	iamB.Elevate = &config.AWSElevate{RoleARN: writeRole, AllowIAM: true}
+	if tg, ok := GuardrailTargetOf(iamB); !ok || !tg.AllowIAM {
+		t.Fatalf("allow_iam is not copied: %+v ok=%v", tg, ok)
 	}
 }
 
@@ -157,6 +209,111 @@ func TestCheckGuardrailAttached(t *testing.T) {
 	}
 	if c := fr.built[0]; c.AccessKeyID != "ASIAFAKE" || c.Source != "agentbox-guardrail" {
 		t.Fatalf("credential handed to the reader: %+v", c)
+	}
+}
+
+func TestCheckGuardrailReadsBoundaryWhenAllowIAM(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDocWithBoundary(t, boundaryARN)}, boundaryDoc: boundaryDocOK(t)}
+	res := CheckGuardrail(context.Background(), fm, fr.reader(), iamTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailAttached || res.Boundary {
+		t.Fatalf("res = %+v", res)
+	}
+	if len(fr.managed) != 1 || fr.managed[0] != boundaryARN {
+		t.Fatalf("boundary reads = %v, want [%s]", fr.managed, boundaryARN)
+	}
+}
+
+func TestCheckGuardrailSkipsBoundaryWithoutAllowIAM(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDocWithBoundary(t, boundaryARN)}, boundaryDoc: boundaryDocOK(t)}
+	res := CheckGuardrail(context.Background(), fm, fr.reader(), guardTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailAttached || len(fr.managed) != 0 {
+		t.Fatalf("res = %+v, boundary reads = %v", res, fr.managed)
+	}
+}
+
+func TestCheckGuardrailBoundaryMissingPolicyIsOutdated(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	fr := &fakeReader{docs: []string{guardrailDocWithBoundary(t, boundaryARN)},
+		boundaryErr: fmt.Errorf("iam:GetPolicy: %w", &smithy.GenericAPIError{Code: "NoSuchEntity", Message: "no such policy"})}
+	res := CheckGuardrail(context.Background(), fm, fr.reader(), iamTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailOutdated || !res.Boundary || !res.CheckedAt.Equal(now) {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestCheckGuardrailNoBoundaryStatementIsOutdated(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}, boundaryDoc: boundaryDocOK(t)}
+	res := CheckGuardrail(context.Background(), fm, fr.reader(), iamTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailOutdated || !res.Boundary || len(fr.managed) != 0 {
+		t.Fatalf("res = %+v, boundary reads = %v", res, fr.managed)
+	}
+}
+
+func TestCheckGuardrailBoundaryReadErrorIsUnverified(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	fr := &fakeReader{docs: []string{guardrailDocWithBoundary(t, boundaryARN)}, boundaryErr: errors.New("x")}
+	res := CheckGuardrail(context.Background(), fm, fr.reader(), iamTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailUnverified || res.Reason != awsprobe.ReasonError || !res.Boundary {
+		t.Fatalf("res = %+v", res)
+	}
+	fr.boundaryErr = &smithy.GenericAPIError{Code: "AccessDenied"}
+	res = CheckGuardrail(context.Background(), fm, fr.reader(), iamTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailUnverified || res.Reason != awsprobe.ReasonMissingPerms || !res.Boundary {
+		t.Fatalf("access denied: res = %+v", res)
+	}
+}
+
+func TestCheckGuardrailBoundaryOptedOut(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	marker := `{"Statement":[{"Sid":"` + awsscope.DeletesAllowedSid + `","Effect":"Deny","Action":"iam:DeletePolicy","Resource":"` + boundaryARN + `"}]}`
+	fr := &fakeReader{docs: []string{guardrailDocWithBoundary(t, boundaryARN)}, boundaryDoc: marker}
+	res := CheckGuardrail(context.Background(), fm, fr.reader(), iamTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailDeletesAllowed {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestCheckGuardrailBoundaryNotReadWhenWriteRoleNotCurrent(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	fm := &fakeMinter{now: func() time.Time { return now }}
+	fr := &fakeReader{docs: []string{powerUserDoc}, boundaryDoc: boundaryDocOK(t)}
+	res := CheckGuardrail(context.Background(), fm, fr.reader(), iamTarget(), "n", func() time.Time { return now })
+	if res.State != awsprobe.GuardrailMissing || res.Boundary || len(fr.managed) != 0 {
+		t.Fatalf("res = %+v, boundary reads = %v", res, fr.managed)
+	}
+}
+
+// The cache is keyed on allow_iam: two bindings that share the roles but not
+// the flag each read their own result.
+func TestGuardrailCacheKeysOnAllowIAM(t *testing.T) {
+	b, _, _, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	plain := *elevBnd()
+	iamB := *elevBnd()
+	iamB.Elevate = &config.AWSElevate{RoleARN: writeRole, AllowIAM: true}
+	tp, _ := GuardrailTargetOf(plain)
+	ti, _ := GuardrailTargetOf(iamB)
+	if guardKeyOf(tp) == guardKeyOf(ti) {
+		t.Fatal("allow_iam is not part of the key")
+	}
+	t0 := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	b.mu.Lock()
+	b.storeGuardrailLocked(guardKeyOf(tp), awsprobe.GuardrailResult{State: awsprobe.GuardrailAttached}, t0)
+	b.storeGuardrailLocked(guardKeyOf(ti), awsprobe.GuardrailResult{State: awsprobe.GuardrailOutdated, Boundary: true}, t0)
+	b.mu.Unlock()
+	if got := b.GuardrailOf(plain); got.State != awsprobe.GuardrailAttached {
+		t.Errorf("allow_iam off: %+v", got)
+	}
+	if got := b.GuardrailOf(iamB); got.State != awsprobe.GuardrailOutdated || !got.Boundary {
+		t.Errorf("allow_iam on: %+v", got)
 	}
 }
 
@@ -677,7 +834,7 @@ func TestElevateGuardrailAttachedAllowIAMMintsFull(t *testing.T) {
 	sv.AWS.Elevate.AllowIAM = true
 	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": sv})
 	withTimers(b)
-	b.SetPolicyReader((&fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}}).reader())
+	b.SetPolicyReader((&fakeReader{docs: []string{powerUserDoc, guardrailDocWithBoundary(t, boundaryARN)}, boundaryDoc: boundaryDocOK(t)}).reader())
 	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
 		t.Fatal(err)
 	}

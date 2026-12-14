@@ -737,8 +737,13 @@ type guardDocs []string
 
 func (d guardDocs) PolicyDocs(context.Context, string) ([]string, error) { return d, nil }
 
+func (d guardDocs) ManagedPolicyDoc(context.Context, string) (string, error) {
+	return "", errors.New("not used")
+}
+
 // guardBroker is a broker whose guardrail check reads docs from a fake IAM:
-// the full deny set for attached, minus one entry for missing.
+// the full deny set and the irreversible class for attached, minus one #331
+// entry for missing.
 func guardBroker(t *testing.T, missing bool) (*broker.Broker, *guardMinter) {
 	t.Helper()
 	audit, err := broker.OpenAudit(filepath.Join(t.TempDir(), "audit.db"))
@@ -750,6 +755,7 @@ func guardBroker(t *testing.T, missing bool) (*broker.Broker, *guardMinter) {
 	if missing {
 		denies = denies[1:]
 	}
+	denies = append(slices.Clone(denies), awsscope.IrreversibleDenies()...)
 	doc, err := json.Marshal(map[string]any{"Version": "2012-10-17", "Statement": []any{
 		map[string]any{"Effect": "Deny", "Action": denies, "Resource": "*"}}})
 	if err != nil {
