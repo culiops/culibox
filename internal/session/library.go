@@ -702,6 +702,17 @@ type LibraryPreview struct {
 	Plugins []string
 	LeftOut []bundle.Drop
 	Remote  []config.LibraryGrant
+	// PluginServers maps the name of each server a loaded plugin brings to that
+	// plugin. A row of MCP or LeftOut whose name is a key and whose entry is the
+	// value is the plugin's, not a stand-alone entry's.
+	PluginServers map[string]string
+}
+
+// OwnsServer reports whether the server of this name and Library entry is one
+// a plugin of the preview brings.
+func (p LibraryPreview) OwnsServer(name, entry string) bool {
+	plugin, ok := p.PluginServers[name]
+	return ok && plugin == entry
 }
 
 // LibraryPreviewMCP is a server the preview says loads: its name, and the
@@ -750,7 +761,6 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 	includeUser := acct.IsDefault || acct.InheritPersonal
 	set := lib.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(bundle.BoxLibraryDir, previewFolder, layout.LibraryPlugins))
 	left := slices.Clone(set.Drops)
-	var pluginServers []string
 	for _, pc := range set.Plugins {
 		if layout.LibraryPluginFlags == nil {
 			left = append(left, library.NotInBox(library.KindPlugin, pc.Name, pc.Name))
@@ -758,7 +768,12 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 			continue
 		}
 		out.Plugins = append(out.Plugins, pc.Name)
-		pluginServers = append(pluginServers, pc.Servers...)
+		for _, n := range pc.Servers {
+			if out.PluginServers == nil {
+				out.PluginServers = map[string]string{}
+			}
+			out.PluginServers[n] = pc.Name
+		}
 	}
 	for _, sk := range set.Skills {
 		switch {
@@ -791,7 +806,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 			case !takes:
 				left = append(left, library.NotInBox(library.KindMCP, s.Name, s.Entry))
 			case slices.Contains(loaded, s.Name):
-				out.MCP = append(out.MCP, LibraryPreviewMCP{Name: s.Name, Entry: s.Entry, Plugin: slices.Contains(pluginServers, s.Name)})
+				out.MCP = append(out.MCP, LibraryPreviewMCP{Name: s.Name, Entry: s.Entry, Plugin: out.OwnsServer(s.Name, s.Entry)})
 				if i := slices.IndexFunc(set.Grants, func(g config.LibraryGrant) bool { return g.Name == s.Name }); i >= 0 {
 					out.Remote = append(out.Remote, set.Grants[i])
 				}

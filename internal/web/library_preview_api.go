@@ -28,6 +28,10 @@ type libraryLeftOutView struct {
 	Port      int    `json:"port,omitempty"`
 	Allowable bool   `json:"allowable,omitempty"`
 	Provider  string `json:"provider,omitempty"`
+	// Plugin is true for a server a plugin brings that was left out when the
+	// session was composed (kind stays "mcp", entry is the plugin): it is that
+	// plugin's, not a stand-alone pick.
+	Plugin bool `json:"plugin,omitempty"`
 }
 
 // libraryMCPView is a server that loads: its name and the Library entry it
@@ -116,7 +120,8 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 			continue
 		}
 		out.LeftOut = append(out.LeftOut, libraryLeftOutView{Name: d.Name, Entry: d.Entry, Kind: d.Kind, Code: d.Code,
-			Host: d.Host, Port: d.Port, Allowable: d.Allowable, Provider: d.Provider})
+			Host: d.Host, Port: d.Port, Allowable: d.Allowable, Provider: d.Provider,
+			Plugin: d.Kind == "mcp" && pv.OwnsServer(d.Name, d.Entry)})
 	}
 	return out
 }

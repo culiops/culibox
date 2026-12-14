@@ -704,25 +704,82 @@ func TestPreviewLibraryPluginResolvesUnderTheLayoutsFolder(t *testing.T) {
 	}
 }
 
-// A loaded plugin server is a preview row that says it is the plugin's, so a
-// screen draws it under the plugin; a stand-alone entry's server never does,
-// even when its name looks like a plugin server's.
+// A plugin's server is a preview row that says it is the plugin's, loaded or
+// left out at compose time, so a screen draws it under the plugin. A
+// stand-alone entry's server is never one, even when its name looks like a
+// plugin server's (plugin_<plugin>_<server>) and no plugin brings it.
 func TestPreviewLibraryMarksPluginServers(t *testing.T) {
-	picks := []config.LibraryPick{pick("plugin", "acme"), pick("mcp", "docs-kb")}
-	r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks)
-	r.addPlugin(t, "acme", pluginRun())
-	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{}, picks, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]LibraryPreviewMCP{}
-	for _, m := range pv.MCP {
-		got[m.Name] = m
-	}
-	if want := (LibraryPreviewMCP{Name: "plugin_acme_run", Entry: "acme", Plugin: true}); got["plugin_acme_run"] != want {
-		t.Errorf("plugin server row %+v, want %+v (all %+v)", got["plugin_acme_run"], want, pv.MCP)
-	}
-	if want := (LibraryPreviewMCP{Name: "docs-kb", Entry: "docs-kb"}); got["docs-kb"] != want {
-		t.Errorf("stand-alone row %+v, want %+v", got["docs-kb"], want)
-	}
+	acct := account.DefaultResolved("")
+	lookalike := library.Entry{Name: "plugin_x_y", Kind: library.KindMCP, Origin: library.OriginAdded,
+		Source: library.Source{Type: "url", URL: "https://x-y.example.com/mcp"}}
+	t.Run("loaded", func(t *testing.T) {
+		picks := []config.LibraryPick{pick("plugin", "acme"), pick("mcp", "docs-kb"), pick("mcp", "plugin_x_y")}
+		r := newPreviewRig(t, "claude", acct, nil, picks)
+		r.addPlugin(t, "acme", pluginRun())
+		r.lib.entries = append(r.lib.entries, lookalike)
+		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, config.Bindings{}, picks, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]LibraryPreviewMCP{}
+		for _, m := range pv.MCP {
+			got[m.Name] = m
+		}
+		for want, name := range map[LibraryPreviewMCP]string{
+			{Name: "plugin_acme_run", Entry: "acme", Plugin: true}: "plugin_acme_run",
+			{Name: "docs-kb", Entry: "docs-kb"}:                    "docs-kb",
+			{Name: "plugin_x_y", Entry: "plugin_x_y"}:              "plugin_x_y",
+		} {
+			if got[name] != want {
+				t.Errorf("row %q is %+v, want %+v (all %+v)", name, got[name], want, pv.MCP)
+			}
+		}
+	})
+	t.Run("left out at compose time", func(t *testing.T) {
+		imageProg := library.ServerRec{Name: "db", Type: "stdio", Command: "acme-db", Config: json.RawMessage(`{"command":"acme-db"}`)}
+		picks := []config.LibraryPick{pick("plugin", "acme")}
+		r := newPreviewRig(t, "claude", acct, []string{"acme-db"}, picks)
+		r.addPlugin(t, "acme", imageProg, pluginRun())
+		s := r.spawn(t, "") // the preview reads the programs the last bundle's probe found
+		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, s.Bindings(), picks, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var db *bundle.Drop
+		for i, d := range pv.LeftOut {
+			if d.Name == "plugin_acme_db" {
+				db = &pv.LeftOut[i]
+			}
+		}
+		if db == nil || db.Kind != "mcp" || db.Entry != "acme" || db.Code != "image" || !pv.OwnsServer(db.Name, db.Entry) {
+			t.Fatalf("left out %+v; want the plugin's server as a kind mcp drop the preview owns", pv.LeftOut)
+		}
+		if pv.OwnsServer("plugin_acme_db", "other") || pv.OwnsServer("docs-kb", "docs-kb") {
+			t.Error("OwnsServer is true for a row that is not the plugin's")
+		}
+	})
+	t.Run("a look-alike stand-alone entry left out is not the plugin's", func(t *testing.T) {
+		picks := []config.LibraryPick{pick("plugin", "acme"), pick("mcp", "plugin_x_y")}
+		r := newPreviewRig(t, "claude", acct, nil, picks, grafanaTok(t))
+		r.addPlugin(t, "acme", pluginRun())
+		r.lib.entries = append(r.lib.entries, library.Entry{Name: "plugin_x_y", Kind: library.KindMCP, Origin: library.OriginAdded,
+			Source: library.Source{Type: "url", URL: "https://x-y.example.com/mcp"}})
+		s := r.spawn(t, "")
+		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, s.Bindings(), picks, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, d := range pv.LeftOut {
+			if d.Name == "plugin_x_y" {
+				found = true
+				if pv.OwnsServer(d.Name, d.Entry) {
+					t.Errorf("stand-alone drop %+v is marked as a plugin's", d)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("the look-alike was not left out (not_allowed under the binding); left out %+v", pv.LeftOut)
+		}
+	})
 }

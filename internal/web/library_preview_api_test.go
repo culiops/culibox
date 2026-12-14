@@ -169,3 +169,26 @@ func TestLibraryPreviewPlugins(t *testing.T) {
 		t.Fatalf("plugins sent for a project with none: %s", rec.Body)
 	}
 }
+
+// A server a plugin brings that was left out at compose time is a kind "mcp"
+// row (the compose rules name it so); plugin:true says it is the plugin's. A
+// stand-alone entry's row, even of the same name, is not marked.
+func TestLibraryPreviewPluginServerLeftOutAtCompose(t *testing.T) {
+	pv := session.LibraryPreview{
+		Plugins:       []string{"acme"},
+		PluginServers: map[string]string{"plugin_acme_run": "acme"},
+		LeftOut: []bundle.Drop{
+			{Kind: "mcp", Name: "plugin_acme_run", Entry: "acme", Code: "image", Reason: "secret"},
+			{Kind: "mcp", Name: "plugin_acme_run", Entry: "other", Code: "image"},
+			{Kind: "mcp", Name: "docs-kb", Entry: "docs-kb", Code: "image"}},
+	}
+	var calls []string
+	rec := mcpLeftOutGet(libraryPreviewServer(t, pv, &calls), "lib/library")
+	want := `{"mcp":[],"skills":[],"plugins":["acme"],"left_out":[` +
+		`{"name":"plugin_acme_run","entry":"acme","kind":"mcp","code":"image","plugin":true},` +
+		`{"name":"plugin_acme_run","entry":"other","kind":"mcp","code":"image"},` +
+		`{"name":"docs-kb","entry":"docs-kb","kind":"mcp","code":"image"}]}`
+	if body := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || body != want {
+		t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, body, want)
+	}
+}
