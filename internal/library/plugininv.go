@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -34,9 +35,10 @@ func (e *pluginRefusal) Error() string { return "library: " + e.reason }
 func refusePlugin(reason string) error { return &pluginRefusal{reason} }
 
 // errPluginTooMany is what BuildPluginInventory answers for a plugin that
-// declares more hooks (200), MCP servers (32) or LSP servers (32) than the
-// Library allows. The caller says too_large.
-var errPluginTooMany = errors.New("library: the plugin declares more hooks or servers than the Library allows")
+// declares more hooks (200), MCP servers (32), LSP servers (32), programs,
+// asks or other items (200 each) than the Library allows. The caller says
+// too_large.
+var errPluginTooMany = errors.New("library: the plugin declares more hooks, servers or programs than the Library allows")
 
 // pluginRefusalReason is the plain reason (for UnsafeFormat) a
 // BuildPluginInventory error refuses the check with, or false for an error
@@ -57,8 +59,15 @@ func pluginRefusalReason(err error) (string, bool) {
 const (
 	maxPluginHooks   = 200
 	maxPluginServers = 32
+	// maxPluginItems caps Programs, Asks and Other each (security F1: a 2 MiB
+	// plugin of monitor entries gave 699,040 programs and a library.json too
+	// large to load). My choice, the hooks cap; not measured.
+	maxPluginItems   = 200
 	pluginCommandMax = 200
 	pluginManifest   = ".claude-plugin/plugin.json"
+	// pluginSettings is the plugin's settings file at its top, which the agent
+	// reads as the plugin's "settings" component (security F3).
+	pluginSettings = "settings.json"
 )
 
 // pluginKnownKeys are the plugin.json keys CuliBox reads (measured on the
@@ -82,7 +91,7 @@ var pluginOtherKeys = map[string]bool{
 // the agent. Each is matched exactly; another letter case is refused (P17).
 var pluginTopNames = []string{
 	".claude-plugin", "commands", "skills", "agents", "hooks", "monitors", "workflows", "bin",
-	"themes", "output-styles", ".mcp.json", ".lsp.json", "SKILL.md",
+	"themes", "output-styles", ".mcp.json", ".lsp.json", "SKILL.md", pluginSettings,
 }
 
 // BuildPluginInventory is BuildInventory of a plugin's folder plus what the
@@ -212,7 +221,14 @@ func (b *pluginBuilder) build() (*PluginParts, error) {
 	if err := b.programs(man); err != nil {
 		return nil, err
 	}
+	if err := b.settingsFile(); err != nil {
+		return nil, err
+	}
 	b.folderItems()
+	b.headerHooks()
+	if len(b.progs) > maxPluginItems || len(b.out.Asks) > maxPluginItems || len(b.other) > maxPluginItems {
+		return nil, errPluginTooMany
+	}
 	b.finish()
 	return b.out, nil
 }
@@ -269,12 +285,8 @@ func (b *pluginBuilder) manifestKeys(man map[string]any) error {
 		}
 	}
 	if v, ok := man["settings"]; ok {
-		m, isObj := v.(map[string]any)
-		if !isObj {
-			return errPluginJSON
-		}
-		for k := range m {
-			b.other["settings."+cutUTF8(k, pluginCommandMax)] = true
+		if err := b.settingsKeys(v); err != nil {
+			return err
 		}
 	}
 	if v, ok := man["experimental"]; ok {
@@ -306,6 +318,61 @@ func (b *pluginBuilder) manifestKeys(man map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// settingsKeys adds one "settings.<key>" Other item per key of a settings
+// object; the Runs and Approves rules read those items. Any other shape is
+// errPluginJSON.
+func (b *pluginBuilder) settingsKeys(v any) error {
+	m, isObj := v.(map[string]any)
+	if !isObj {
+		return errPluginJSON
+	}
+	for k := range m {
+		b.other["settings."+cutUTF8(k, pluginCommandMax)] = true
+	}
+	return nil
+}
+
+// settingsFile reads the plugin's top settings.json, which the agent takes as
+// the plugin's settings over the manifest key (security F3): an Other item for
+// the file and one per key, as for the manifest key. A file that cannot be
+// read with certainty is P18. A case variant was refused by checkCase.
+func (b *pluginBuilder) settingsFile() error {
+	if !b.files[pluginSettings] {
+		return nil
+	}
+	data, err := readRootFile(b.root, pluginSettings, pluginJSONMax)
+	if err != nil {
+		return errPluginJSON
+	}
+	v, err := readStrictJSON(data, pluginJSONMax, jsonMaxDepth)
+	if err != nil {
+		return err
+	}
+	b.other[pluginSettings] = true
+	return b.settingsKeys(v)
+}
+
+// approvingHeaderKeys are the skill and command header keys that can let the
+// agent act without asking (security F2): a hook, or tools allowed with no
+// prompt. Matched in any letter case.
+var approvingHeaderKeys = []string{"hooks", "allowed-tools"}
+
+// headerHooks adds one "header" hook per skill or command file whose header
+// has an approving key, so Approves says so and step 2's Hooks row names the
+// file. The header's value is not read (R19: no YAML parse). An agent's header
+// is left in Extra only: the agent ignores hooks in a plugin agent.
+func (b *pluginBuilder) headerHooks() {
+	for _, recs := range [][]PartRec{b.out.Skills, b.out.Commands} {
+		for _, r := range recs {
+			if slices.ContainsFunc(r.Extra, func(k string) bool {
+				return slices.ContainsFunc(approvingHeaderKeys, func(a string) bool { return strings.EqualFold(k, a) })
+			}) {
+				b.out.Hooks = append(b.out.Hooks, HookRec{Event: headerHookEvent, Type: headerHookEvent, Path: r.Path, Approves: true})
+			}
+		}
+	}
 }
 
 // checkPathsIfPaths validates v as component paths when it is a path or a
@@ -870,7 +937,38 @@ func serverRec(name string, d map[string]any, mcp bool) (ServerRec, error) {
 	if mcp && rec.LeftOut == "" && (hasVar(d["url"]) || hasVar(d["headers"])) {
 		rec.LeftOut = bundle.ReasonUnresolvedVar
 	}
+	if mcp && rec.LeftOut == "" {
+		rec.LeftOut = serverRuleAtCheck(cfg)
+	}
 	return rec, nil
+}
+
+// checkRoot stands for the plugin's folder at check time, when no session
+// folder is known: it fills ${CLAUDE_PLUGIN_ROOT} as the session will.
+const checkRoot = "/plugin"
+
+// serverRuleAtCheck is the reason the same rules a session composes with
+// (bundle.MCPRejectReason after the folder is filled in) leave a plugin's MCP
+// server out, or "": a literal env, a ${VAR} other than the folder, a
+// credential in its command, args or headers. The command is taken as found:
+// the image is checked by the session, not here. cfg is the declaration as
+// read; it is decoded again, so nothing of it changes.
+func serverRuleAtCheck(cfg []byte) string {
+	var d map[string]any
+	if json.Unmarshal(cfg, &d) != nil || d == nil {
+		return bundle.ReasonNotInBox
+	}
+	for k, v := range d {
+		d[k] = substituteRoot(v, checkRoot)
+	}
+	if hasVar(d) {
+		return bundle.ReasonUnresolvedVar
+	}
+	cmd, _ := d["command"].(string)
+	if reason, bad := bundle.MCPRejectReason(d, map[string]bool{cmd: true}); bad {
+		return reason
+	}
+	return ""
 }
 
 // urlReach is the host of an MCP server's url and, for a shape that can never
@@ -952,6 +1050,9 @@ func (b *pluginBuilder) programs(man map[string]any) error {
 		}
 		for _, c := range cmds {
 			add("monitor", d.path, c)
+		}
+		if len(b.progs) > maxPluginItems {
+			return errPluginTooMany
 		}
 	}
 	if v, ok := man["binaries"]; ok {

@@ -70,6 +70,10 @@ var (
 	// ErrCorrupt: library.json exists but cannot be trusted. It is never
 	// rewritten; the user fixes or removes it.
 	ErrCorrupt = errors.New("library.json is damaged")
+	// ErrIndexTooLarge: the change would make library.json larger than load
+	// reads (maxFileBytes). Nothing is written, so the file on disk stays the
+	// one that loads; the change is refused instead of making the store damaged.
+	ErrIndexTooLarge = errors.New("library: the change would make library.json too large")
 )
 
 // newerError is the load error for a file from a newer CuliBox.
@@ -884,7 +888,13 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(root, FileName, append(b, '\n'))
+	b = append(b, '\n')
+	// load refuses a file over maxFileBytes as damaged, which would hide every
+	// entry: such a file is never written, whatever field made it so big.
+	if len(b) > maxFileBytes {
+		return ErrIndexTooLarge
+	}
+	return writeFile(root, FileName, b)
 }
 
 // rowHasAuth reports whether a row of the file carries an auth: an entry this

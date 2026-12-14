@@ -34,7 +34,11 @@ type PartRec struct {
 // HookRec is one hook a plugin declares. Command is cut to 200 bytes on a
 // UTF-8 boundary. Path is the file the hook came from. Approves is true for
 // the events that can allow a tool use without asking (PreToolUse and
-// PermissionRequest).
+// PermissionRequest), and for a header hook.
+//
+// A header hook (Event and Type headerHookEvent, no Command) stands for a
+// skill or command file whose header has a hooks or allowed-tools key: Path
+// is that file.
 type HookRec struct {
 	Event    string `json:"event"`
 	Matcher  string `json:"matcher,omitempty"`
@@ -63,6 +67,14 @@ type ProgramRec struct {
 	Command string `json:"command,omitempty"`
 }
 
+// headerHookEvent is the Event and Type of a header hook (HookRec).
+const headerHookEvent = "header"
+
+// isHeaderHook reports a header hook: that event and type, and no command.
+func isHeaderHook(h HookRec) bool {
+	return h.Event == headerHookEvent && h.Type == headerHookEvent && h.Command == ""
+}
+
 // runsSettings are the keys of the plugin's "settings" that start a program
 // or set the environment of one (lower case). The agent's list of allowed
 // keys is not readable, so any of these counts, spelled in any letter case.
@@ -83,7 +95,10 @@ func (p *PluginParts) Runs(inv Inventory) bool {
 	if p == nil {
 		return false
 	}
-	if len(p.Hooks) > 0 || len(p.Programs) > 0 || len(p.LSP) > 0 {
+	// A header hook stands for a header key, which the header rule below
+	// judges: allowed-tools alone runs nothing. Only one with nothing to run
+	// is passed over, so a hooks file cannot hide a hook by naming its type so.
+	if slices.ContainsFunc(p.Hooks, func(h HookRec) bool { return !isHeaderHook(h) }) || len(p.Programs) > 0 || len(p.LSP) > 0 {
 		return true
 	}
 	// A stdio MCP server runs a program the plugin chooses.
@@ -97,7 +112,7 @@ func (p *PluginParts) Runs(inv Inventory) bool {
 	}
 	for _, recs := range [][]PartRec{p.Skills, p.Commands, p.Agents} {
 		for _, r := range recs {
-			if slices.Contains(r.Extra, "hooks") {
+			if slices.ContainsFunc(r.Extra, func(k string) bool { return strings.EqualFold(k, "hooks") }) {
 				return true
 			}
 		}

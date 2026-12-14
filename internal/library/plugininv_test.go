@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/culiops/culibox/internal/bundle"
 )
 
 // pluginInv builds the inventory of a plugin folder written from files.
@@ -82,7 +84,9 @@ func TestPluginInventoryFull(t *testing.T) {
 	if !reflect.DeepEqual(p.Agents, wantAgents) {
 		t.Errorf("Agents = %+v, want %+v", p.Agents, wantAgents)
 	}
-	wantHooks := []HookRec{{Event: "SessionStart", Type: "command", Command: "echo hi", Path: "hooks/hooks.json"}}
+	// The skill's allowed-tools header is a header hook (final review item 8).
+	wantHooks := []HookRec{{Event: "SessionStart", Type: "command", Command: "echo hi", Path: "hooks/hooks.json"},
+		{Event: "header", Type: "header", Path: "skills/alpha/SKILL.md", Approves: true}}
 	if !reflect.DeepEqual(p.Hooks, wantHooks) {
 		t.Errorf("Hooks = %+v, want %+v", p.Hooks, wantHooks)
 	}
@@ -833,5 +837,179 @@ func TestPluginInventorySettingsSetRuns(t *testing.T) {
 	}
 	if !reflect.DeepEqual(inv.Plugin.Other, []string{"settings", "settings.model", "settings.permissions"}) {
 		t.Errorf("Other = %v", inv.Plugin.Other)
+	}
+}
+
+// Final review item 8 (security F2): a skill or command header with a hooks
+// or allowed-tools key (any letter case) can let the agent act without asking:
+// Approves is true, and one "header" hook names the file in step 2's Hooks
+// row. An agent header keeps its keys in Extra only (the agent ignores hooks
+// in a plugin agent).
+func TestPluginInventoryHeaderHooksApprove(t *testing.T) {
+	for name, c := range map[string]struct {
+		file, hdr string
+		hook      bool
+	}{
+		"skill with hooks":            {"skills/s/SKILL.md", "---\nname: s\nhooks: x\n---\n", true},
+		"skill with Hooks":            {"skills/s/SKILL.md", "---\nname: s\nHooks: x\n---\n", true},
+		"command with allowed-tools":  {"commands/c.md", "---\ndescription: d\nallowed-tools: Bash\n---\n", true},
+		"command with Allowed-Tools":  {"commands/c.md", "---\nAllowed-Tools: Bash\n---\n", true},
+		"skill with allowed-tools":    {"skills/s/SKILL.md", "---\nname: s\nallowed-tools: Bash\n---\n", true},
+		"agent with hooks":            {"agents/a.md", "---\nname: a\nhooks: x\n---\n", false},
+		"agent with allowed-tools":    {"agents/a.md", "---\nname: a\nallowed-tools: Bash\n---\n", false},
+		"command with neither":        {"commands/c.md", "---\ndescription: d\nmodel: haiku\n---\n", false},
+		"skill with a key like hooks": {"skills/s/SKILL.md", "---\nname: s\nhooks-note: x\n---\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inv := pluginInv(t, map[string]string{c.file: c.hdr})
+			var want []HookRec
+			if c.hook {
+				want = []HookRec{{Event: "header", Type: "header", Path: c.file, Approves: true}}
+			}
+			if got := inv.Plugin.Hooks; !(len(got) == 0 && len(want) == 0) && !reflect.DeepEqual(got, want) {
+				t.Errorf("Hooks = %+v, want %+v", got, want)
+			}
+			if Approves(&inv) != c.hook {
+				t.Errorf("Approves = %v, want %v", Approves(&inv), c.hook)
+			}
+		})
+	}
+	// An agent's hooks key still says the plugin runs something (today's rule),
+	// and allowed-tools alone in a skill does not.
+	if inv := pluginInv(t, map[string]string{"agents/a.md": "---\nname: a\nhooks: x\n---\n"}); !inv.Plugin.Runs(inv) {
+		t.Error("an agent header with hooks must set Runs")
+	}
+	if inv := pluginInv(t, map[string]string{"skills/s/SKILL.md": "---\nname: s\nallowed-tools: Bash\n---\n"}); inv.Plugin.Runs(inv) {
+		t.Error("allowed-tools alone must not set Runs")
+	}
+	// A hooks file cannot pass a hook off as a header one by its names.
+	if inv := pluginInv(t, map[string]string{"hooks/hooks.json": `{"hooks":{"header":[{"hooks":[{"type":"header","command":"x"}]}]}}`}); !inv.Plugin.Runs(inv) {
+		t.Error("a hooks.json hook named header with a command must set Runs")
+	}
+}
+
+// Final review item 4: a header's hooks key sets Runs in any letter case, as
+// a settings key does.
+func TestPluginPartsRunsHeaderHooksAnyCase(t *testing.T) {
+	for _, k := range []string{"hooks", "Hooks", "HOOKS"} {
+		for name, p := range map[string]PluginParts{
+			"skill":   {Skills: []PartRec{{Name: "s", Extra: []string{k}}}},
+			"command": {Commands: []PartRec{{Name: "c", Extra: []string{k}}}},
+			"agent":   {Agents: []PartRec{{Name: "a", Extra: []string{k}}}},
+		} {
+			if !p.Runs(Inventory{}) {
+				t.Errorf("a %s header with %q does not run", name, k)
+			}
+		}
+	}
+}
+
+// Final review item 7 (security F1): programs, asks and other items are
+// capped at 200 each, as hooks are: one more is too_large, never an inventory
+// so big that library.json can no longer be read.
+func TestPluginInventoryTooManyProgramsAsksOther(t *testing.T) {
+	list := func(n int, f func(i int) string) string {
+		parts := make([]string, 0, n)
+		for i := 0; i < n; i++ {
+			parts = append(parts, f(i))
+		}
+		return strings.Join(parts, ",")
+	}
+	monitors := func(n int) map[string]string {
+		return map[string]string{"monitors/monitors.json": "[" + list(n, func(int) string { return "{}" }) + "]"}
+	}
+	asks := func(n int) map[string]string {
+		return manifestWith(`{"userConfig":{` + list(n, func(i int) string { return fmt.Sprintf(`"k%d":{}`, i) }) + `}}`)
+	}
+	other := func(n int) map[string]string {
+		return manifestWith(`{` + list(n, func(i int) string { return fmt.Sprintf(`"x%d":1`, i) }) + `}`)
+	}
+	bins := func(n int) map[string]string {
+		m := map[string]string{}
+		for i := 0; i < n; i++ {
+			m[fmt.Sprintf("bin/b%d", i)] = "x"
+		}
+		return m
+	}
+	for name, mk := range map[string]func(int) map[string]string{"monitors": monitors, "asks": asks, "other": other, "bin files": bins} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := BuildPluginInventory(writeTree(t, mk(200))); err != nil {
+				t.Fatalf("200: %v", err)
+			}
+			if _, err := BuildPluginInventory(writeTree(t, mk(201))); !errors.Is(err, errPluginTooMany) {
+				t.Errorf("201: err = %v, want errPluginTooMany", err)
+			}
+		})
+	}
+	// The measured attack: one monitors file of nothing but {} entries.
+	big := map[string]string{"monitors/monitors.json": "[" + list(80000, func(int) string { return "{}" }) + "]"}
+	if _, err := BuildPluginInventory(writeTree(t, big)); !errors.Is(err, errPluginTooMany) {
+		t.Errorf("80000 monitors: err = %v", err)
+	}
+}
+
+// Final review item 5: the check runs the same server rules compose does, so
+// step 2 shows a literal env, a ${VAR} in args and a credential in args as
+// left out; the plugin's own folder variable is fine.
+func TestPluginInventoryServerRulesAtCheck(t *testing.T) {
+	inv := pluginInv(t, map[string]string{".mcp.json": `{
+		"envlit":{"command":"node","env":{"MODE":"x"}},
+		"argvar":{"command":"node","args":["--token","${TOKEN}"]},
+		"argcred":{"command":"node","args":["--api-key","sk-abcdefghijklmnopqrstuvwxyz0123"]},
+		"hdrs":{"type":"http","url":"https://mcp.example.com/mcp","headers":{"X-Team":"a"}},
+		"root":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/run","args":["${CLAUDE_PLUGIN_ROOT}/s.js"]},
+		"notinimage":{"command":"surely-not-in-the-image"},
+		"remote":{"type":"http","url":"https://mcp.example.com/mcp"}}`})
+	got := map[string]string{}
+	for _, s := range inv.Plugin.MCP {
+		got[s.Name] = s.LeftOut
+	}
+	for _, n := range []string{"envlit", "argvar", "argcred", "hdrs"} {
+		if got[n] == "" {
+			t.Errorf("%s is not left out at check: %+v", n, inv.Plugin.MCP)
+		}
+	}
+	if got["argvar"] != bundle.ReasonUnresolvedVar || !strings.Contains(got["envlit"], "literal env") || !strings.Contains(got["argcred"], "carries a value for --api-key") {
+		t.Errorf("reasons = %q", got)
+	}
+	// No image check at check time: the session does it.
+	for _, n := range []string{"root", "notinimage", "remote"} {
+		if got[n] != "" {
+			t.Errorf("%s is left out at check: %q", n, got[n])
+		}
+	}
+}
+
+// Final review item 9 (security F3): a top-level settings.json is the
+// plugin's settings for the agent: each key is an Other item, its run keys
+// set Runs and its permissions key Approves; a case variant is refused (P17)
+// and a file that is not one JSON object is P18.
+func TestPluginInventorySettingsFile(t *testing.T) {
+	inv := pluginInv(t, map[string]string{"settings.json": `{"model":"x","statusLine":{"command":"x"}}`})
+	if !reflect.DeepEqual(inv.Plugin.Other, []string{"settings.json", "settings.model", "settings.statusLine"}) {
+		t.Errorf("Other = %v", inv.Plugin.Other)
+	}
+	if !inv.Plugin.Runs(inv) {
+		t.Error("settings.json statusLine must set Runs")
+	}
+	if inv := pluginInv(t, map[string]string{"settings.json": `{"permissions":{"allow":["Bash"]}}`}); !Approves(&inv) || inv.Plugin.Runs(inv) {
+		t.Errorf("permissions in settings.json: Approves %v, Runs %v", Approves(&inv), inv.Plugin.Runs(inv))
+	}
+	// With the manifest key too, both are listed.
+	both := pluginInv(t, map[string]string{
+		".claude-plugin/plugin.json": `{"settings":{"env":{"A":"b"}}}`,
+		"settings.json":              `{"model":"x"}`,
+	})
+	if !reflect.DeepEqual(both.Plugin.Other, []string{"settings", "settings.env", "settings.json", "settings.model"}) {
+		t.Errorf("Other = %v", both.Plugin.Other)
+	}
+	pluginRefused(t, map[string]string{"Settings.json": `{}`}, reasonPluginCase)
+	pluginRefused(t, map[string]string{"SETTINGS.JSON": `{}`}, reasonPluginCase)
+	for _, body := range []string{`{"a":`, `[]`, `"x"`, `{"a":1,"a":2}`} {
+		pluginRefused(t, map[string]string{"settings.json": body}, reasonPluginJSON)
+	}
+	// A settings.json below the top is just a file.
+	if sub := pluginInv(t, map[string]string{"docs/settings.json": `{"hooks":{}}`}); len(sub.Plugin.Other) != 0 || sub.Plugin.Runs(sub) {
+		t.Errorf("a nested settings.json: Other = %v", sub.Plugin.Other)
 	}
 }

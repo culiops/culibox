@@ -1671,3 +1671,43 @@ func TestClonePluginParts(t *testing.T) {
 		t.Errorf("clone changed nil-ness: %+v", empty)
 	}
 }
+
+// Final review item 7 (security F1): a library.json that would be over the
+// size load reads is never written: the add is refused with an error, the old
+// file stays as it was and still loads, and nothing of the entry is kept.
+func TestStoreRefusesAnIndexTooLargeToLoad(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(pluginEntry("p1", 'a'), ts.stage(t, "p1"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(ts.data, DirName, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := pluginEntry("p2", 'b')
+	for i := 0; i < 60000; i++ {
+		big.Version.Inventory.Plugin.Programs = append(big.Version.Inventory.Plugin.Programs,
+			ProgramRec{Kind: "monitor", Path: "monitors/monitors.json", Command: strings.Repeat("x", 150)})
+	}
+	err = ts.Add(big, ts.stage(t, "p2"), "a")
+	if !errors.Is(err, ErrIndexTooLarge) {
+		t.Fatalf("Add = %v, want ErrIndexTooLarge", err)
+	}
+	after, err := os.ReadFile(filepath.Join(ts.data, DirName, FileName))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("library.json changed (%d -> %d bytes), %v", len(before), len(after), err)
+	}
+	if _, ok := ts.Get(KindPlugin, "p2"); ok {
+		t.Error("the refused entry is listed")
+	}
+	if _, err := os.Stat(filepath.Join(ts.data, DirName, "versions", "plugin", "p2")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refused entry's files stayed: %v", err)
+	}
+	s2, err := Open(ts.data, nil, nil)
+	if err != nil || s2.LoadErr() != nil {
+		t.Fatalf("Open = %v, LoadErr = %v", err, s2.LoadErr())
+	}
+	if _, ok := s2.Get(KindPlugin, "p1"); !ok {
+		t.Error("the old entry is gone")
+	}
+}

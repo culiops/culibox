@@ -170,7 +170,9 @@ func TestServiceCheckPluginStagesOne(t *testing.T) {
 		!reflect.DeepEqual(p.Agents, []CheckPart{{Name: "helper", Path: "agents/helper.md", Extra: []string{}}}) {
 		t.Errorf("parts = %+v %+v %+v", p.Skills, p.Commands, p.Agents)
 	}
-	if !reflect.DeepEqual(p.Hooks, []CheckHook{{Event: "PreToolUse", Matcher: "Bash", Type: "command", Command: "echo hi", Path: "hooks/hooks.json", Approves: true}}) {
+	// The skill's allowed-tools header is a header hook too (final review item 8).
+	if !reflect.DeepEqual(p.Hooks, []CheckHook{{Event: "PreToolUse", Matcher: "Bash", Type: "command", Command: "echo hi", Path: "hooks/hooks.json", Approves: true},
+		{Event: "header", Type: "header", Path: "skills/fmt/SKILL.md", Approves: true}}) {
 		t.Errorf("hooks = %+v", p.Hooks)
 	}
 	if !reflect.DeepEqual(p.MCP, []CheckServer{{Name: "docs", Type: "http", Host: "docs.example.com"}}) ||
@@ -334,6 +336,9 @@ func TestServiceCheckPluginRefusals(t *testing.T) {
 		{"too many hooks", func(e *svcEnv) {
 			e.plugins[testPluginName]["hooks/hooks.json"] = `{"hooks":{"SessionStart":[{"hooks":[` + many + `]}]}}`
 		}, CheckRequest{Plugin: testPluginName}, "too_large", ""},
+		{"too many programs", func(e *svcEnv) {
+			e.plugins[testPluginName]["monitors/monitors.json"] = "[" + strings.TrimSuffix(strings.Repeat("{},", 201), ",") + "]"
+		}, CheckRequest{Plugin: testPluginName}, "too_large", TooManyHooksText},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -401,7 +406,7 @@ func TestServiceAddPlugin(t *testing.T) {
 		got.Source.Type != "git" || got.Source.Repo != "https://github.com/o/r" || got.Source.Path != "plugins/fmt-tools" ||
 		got.Source.Follows == nil || *got.Source.Follows != (Follows{Kind: "tag", Name: "v1.2.0"}) ||
 		got.Version.Commit != testCommit || got.Version.Tag != "v1.2.0" || got.Version.Inventory == nil ||
-		got.Version.Inventory.Plugin == nil || len(got.Version.Inventory.Plugin.Hooks) != 1 {
+		got.Version.Inventory.Plugin == nil || len(got.Version.Inventory.Plugin.Hooks) != 2 {
 		t.Errorf("entry = %+v", got)
 	}
 	if rows := *e.st.rows; len(rows) != 1 || rows[0] != (auditRow{"created", testPluginName, "tester"}) {
