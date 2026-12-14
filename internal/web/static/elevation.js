@@ -46,16 +46,16 @@ function grantPanel(aws, st, conns, pick, nowMs = Date.now()) {
 
 // grantFields: the panel fields common to both shapes, from one elevate block.
 //
-// guardrailMissing (#331): the last guardrail check of THIS binding's write role
-// said "missing" (st.elevate.guardrail[name], key "" for a legacy binding). Any
-// other value, an absent map or an absent key is no warning; it never changes
-// whether Grant is offered. guardrailAttached is the same lookup for exactly
-// "attached": it only adds a sentence to the allow_iam line (the boundary).
-// guardrailUnverified is the same lookup for exactly "unverified" (the check
-// could not answer, so the window keeps the full policy, or has not run since
-// CuliBox started: reason "not_checked"): a warning too, with
-// guardrailReason, the check's enum reason (st.elevate.guardrail_reason[name]),
-// or "" when the server sent none.
+// Every guardrail field is the same lookup of THIS binding's last check of its
+// write role (st.elevate.guardrail[name], key "" for a legacy binding), true for
+// exactly one wire state; an absent map, an absent key or any other value is
+// false, and none of them changes whether Grant is offered (the server decides):
+// guardrailMissing "missing", guardrailOutdated "outdated" (#392: an older
+// template), guardrailAttached "attached", guardrailDeletesAllowed
+// "deletes_allowed" (#392: the account opted out of the delete blocks) and
+// guardrailUnverified "unverified" (the check could not answer, or has not run
+// since CuliBox started: reason "not_checked"), with guardrailReason, the check's
+// enum reason (st.elevate.guardrail_reason[name]), or "" when the server sent none.
 function grantFields(e, prod, label, st, name) {
   const max = Number(e.max_minutes) || 60;
   const se = (st && st.elevate) || {};
@@ -68,6 +68,8 @@ function grantFields(e, prod, label, st, name) {
   return {
     guardrailMissing: own && gr[key] === "missing",
     guardrailAttached: own && gr[key] === "attached",
+    guardrailOutdated: own && gr[key] === "outdated",
+    guardrailDeletesAllowed: own && gr[key] === "deletes_allowed",
     guardrailUnverified: unverified,
     guardrailReason: reason,
     role: elevRoleName(e.role_arn),
@@ -82,38 +84,34 @@ function grantFields(e, prod, label, st, name) {
   };
 }
 
-// guardrailWarning: the one line a grant panel shows when the write role has no
-// CuliBox guardrail (spec 331 section 7), and the command that fixes it. Fixed
-// text; nothing from the server goes into it. A function, not a const: a classic
-// script's top-level const is not on globalThis, and the panels call this by name.
-function guardrailWarning() {
-  return {
-    text: "The write role lacks agentbox-write-guardrail, so this window keeps the older limits and some credential, audit and data-sharing calls stay open. To add it, run this where you applied docs/aws/agent-role:",
-    command: "terraform apply",
-  };
-}
-
-// guardrailUnverifiedWarning: the line a grant panel shows when the last check
-// could not answer (#331 host review): the window keeps the full policy, so it
-// must not look safer than a "missing" one. One step per reason the check gives
-// (awsprobe's enum); any other reason points at culibox doctor, which names it.
-// not_checked (no check has run since CuliBox started) has its own sentence: it
-// must not say "could not check". The reason only picks a fixed sentence:
-// nothing from the server is shown.
-function guardrailUnverifiedWarning(reason) {
-  if (reason === "not_checked") {
-    return { text: "CuliBox has not checked the write role for agentbox-write-guardrail since it started. If the guardrail is missing, this window keeps the older limits and some credential, audit and data-sharing calls stay open. To check it now, run:", command: "culibox doctor" };
+// guardrailPanelLines: what a grant panel says about the write role's guardrail
+// before the click (#392, design 5.5). First match wins:
+//   refusal: the guardrail is missing or outdated, or the account allows deletes on
+//     a connection marked production. The server refuses the grant in both cases, so
+//     the panel says so up front; with a command, it is shown as code with a Copy button.
+//   danger: the account allows deletes and the connection is not production: a red
+//     line, the grant still goes through.
+//   cannot: the guardrail is attached: what the window cannot delete.
+// Unverified (not_checked included) gives no line: Grant runs the live check and its
+// 409 text shows in the error line. Fixed text; nothing from the server goes into it.
+// A function, not a const: a classic script's top-level const is not on globalThis,
+// and the panels call this by name.
+function guardrailPanelLines(g) {
+  const x = g || {};
+  const none = { refusal: null, danger: "", cannot: "" };
+  if (x.guardrailMissing || x.guardrailOutdated) {
+    return { ...none, refusal: { text: "Write windows need the CuliBox guardrail on this account's write role. Run", command: "terraform apply", tail: " in docs/aws/agent-role, then grant again." } };
   }
-  const lead = "CuliBox could not check the write role for agentbox-write-guardrail, so this window keeps the older limits; if the guardrail is missing, some credential, audit and data-sharing calls stay open.";
-  const steps = {
-    missing_permissions: "The read role cannot read the write role's IAM policies: give it IAM read access (AWS ReadOnlyAccess has it).",
-    sso_expired: "Your AWS sign-in had expired: sign in again, and the next grant checks again.",
-    timeout: "The check timed out: the next grant checks again.",
-  };
-  if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(steps, reason)) {
-    return { text: lead + " " + steps[reason], command: "" };
+  if (x.guardrailDeletesAllowed && x.needLabel) {
+    return { ...none, refusal: { text: "This connection is marked production and its account allows deletes. Turn the opt-out off in docs/aws/agent-role, or remove the production mark.", command: "", tail: "" } };
   }
-  return { text: lead + " To see why, run:", command: "culibox doctor" };
+  if (x.guardrailDeletesAllowed) {
+    return { ...none, danger: "This account allows deletes: this window can delete databases, instances, volumes, snapshots and backups." };
+  }
+  if (x.guardrailAttached) {
+    return { ...none, cannot: "Cannot delete databases, instances, volumes, snapshots, backups or VPCs, or schedule a key's deletion." };
+  }
+  return none;
 }
 
 // guardrailCopy: copy the fix command and say whether it worked, with the words
@@ -371,5 +369,5 @@ function dropToast(view) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { guardrailWarning, guardrailUnverifiedWarning, guardrailCopy, connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName, ssoSignInWhen, SSO_RETRY_TEXT, ssoRetryOffer };
+  module.exports = { guardrailPanelLines, guardrailCopy, connPickerKind, grantPanel, grantBody, grantErrorText, dropErrorText, elevGrant, elevDrop, trustedSSOURL, ssoCard, dropToast, ssoLoginOf, ssoCommandOf, ssoSignInName, ssoSignInWhen, SSO_RETRY_TEXT, ssoRetryOffer };
 }

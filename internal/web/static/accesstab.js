@@ -732,18 +732,19 @@ function accPanel(r, d, ctx) {
   }
   for (const why of [g.blocked, g.blockedText]) if (why) box.appendChild(accEl("div", "ac-warn", why));
   if (!g.windows.length) box.appendChild(accEl("div", "ac-warn", "This binding allows no window of 30 minutes or more."));
-  // #331: the write role has no guardrail, or the check could not answer. A warning only: Grant stays as it was.
-  const gw = g.guardrailMissing ? accDep("guardrailWarning", "./elevation.js")()
-    : g.guardrailUnverified ? accDep("guardrailUnverifiedWarning", "./elevation.js")(g.guardrailReason) : null;
-  if (gw) {
-    const warn = accEl("div", "ac-warn", gw.text + (gw.command ? " " : ""));
-    if (gw.command) {
-      warn.appendChild(accEl("code", "mono", gw.command));
+  // #392: the apply step, the production refusal or the red line (design 5.5). Grant stays as it was: the server decides.
+  const gl = accDep("guardrailPanelLines", "./elevation.js")(g);
+  if (gl.refusal || gl.danger) {
+    const warn = accEl("div", gl.danger ? "ac-warn ac-danger" : "ac-warn", gl.refusal ? gl.refusal.text : gl.danger);
+    if (gl.refusal && gl.refusal.command) {
+      warn.append(document.createTextNode(" "));
+      warn.appendChild(accEl("code", "mono", gl.refusal.command));
+      warn.append(document.createTextNode(gl.refusal.tail + " "));
       const copy = accEl("button", "btn btn-sm btn-ghost", "Copy");
       copy.type = "button";
-      copy.setAttribute("aria-label", "Copy " + gw.command);
-      copy.onclick = () => accDep("guardrailCopy", "./elevation.js")(gw.command);
-      warn.append(document.createTextNode(" "), copy);
+      copy.setAttribute("aria-label", "Copy " + gl.refusal.command);
+      copy.onclick = () => accDep("guardrailCopy", "./elevation.js")(gl.refusal.command);
+      warn.appendChild(copy);
     }
     box.appendChild(warn);
   }
@@ -764,10 +765,12 @@ function accPanel(r, d, ctx) {
   else box.appendChild(accEl("p", "t-sm muted", "Cannot change bucket policies, ACLs or public access blocks"));
   // #324: the other denied data's resource policies are denied in every window, with no exception; KMS is not.
   box.appendChild(accEl("p", "t-sm muted", "Cannot change the resource policies of DynamoDB tables, SSM parameters or secrets. KMS key policies and grants can still change"));
+  // #392: with the guardrail attached the window cannot delete data or schedule a key's deletion.
+  if (gl.cannot) box.appendChild(accEl("p", "t-sm muted", gl.cannot));
   // #331: with the guardrail attached, a role or user the agent creates must carry the workload boundary.
   if (g.allowIAM) {
     box.appendChild(accEl("div", "ac-warn", "With IAM changes allowed, the agent can create and use its own roles and change existing ones, so this window's blocks are advisory." +
-      (g.guardrailAttached ? " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary; existing ones are not bound by it." : "")));
+      (g.guardrailAttached || g.guardrailDeletesAllowed ? " Roles and users it creates must carry the permissions boundary agentbox-workload-boundary; existing ones are not bound by it." : "")));
   }
 
   const hint = accEl("p", "ac-hint t-sm muted");

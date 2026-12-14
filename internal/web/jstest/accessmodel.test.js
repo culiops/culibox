@@ -216,6 +216,8 @@ test("the legacy inline binding is one row; its grant carries no connection name
   assert.deepStrictEqual(r.grant.windows, [30]);
   assert.strictEqual(r.grant.guardrailMissing, false);
   assert.strictEqual(r.grant.guardrailAttached, false);
+  assert.strictEqual(r.grant.guardrailOutdated, false);
+  assert.strictEqual(r.grant.guardrailDeletesAllowed, false);
   const miss = model({ session: s, aws: { stats: { mints: 1, last_mint: iso(-5) }, recent: [], elevate: { host_sessions: [], guardrail: { "": "missing" } } } }).creds.rows[0];
   assert.strictEqual(miss.grant.guardrailMissing, true, "the legacy binding reads key \"\"");
 });
@@ -231,6 +233,17 @@ test("a connection's grant carries guardrailMissing for that connection only", (
   assert.strictEqual(by("b").grant.guardrailAttached, true);
   assert.strictEqual(by("a").grant.guardrailUnverified, false);
   assert.strictEqual(by("a").grant.guardrailReason, "");
+  assert.strictEqual(by("a").grant.guardrailOutdated, false);
+  assert.strictEqual(by("a").grant.guardrailDeletesAllowed, false);
+  // #392: outdated and deletes_allowed pass through for their connection only, as exact booleans.
+  const st2 = status({ elevate: { host_sessions: [], guardrail: { a: "outdated", b: "deletes_allowed" } } });
+  const rows2 = model({ session: sess({ aws_connections: cs }), aws: st2 }).creds.rows;
+  const by2 = (n) => rows2.find((r) => r.name === n);
+  assert.strictEqual(by2("a").grant.guardrailOutdated, true);
+  assert.strictEqual(by2("a").grant.guardrailDeletesAllowed, false);
+  assert.strictEqual(by2("b").grant.guardrailOutdated, false);
+  assert.strictEqual(by2("b").grant.guardrailDeletesAllowed, true);
+  assert.strictEqual(by2("b").grant.guardrailMissing, false);
 });
 
 // #331 host review: "unverified" reaches the grant with its reason, for that connection only.
@@ -244,6 +257,8 @@ test("a connection's grant carries guardrailUnverified and its reason", () => {
   assert.strictEqual(by("a").grant.guardrailMissing, false);
   assert.strictEqual(by("b").grant.guardrailUnverified, false);
   assert.strictEqual(by("b").grant.guardrailReason, "", "a reason without an unverified state is dropped");
+  assert.strictEqual(by("a").grant.guardrailOutdated, false);
+  assert.strictEqual(by("a").grant.guardrailDeletesAllowed, false);
 });
 
 test("rows: prod first, then by name", () => {

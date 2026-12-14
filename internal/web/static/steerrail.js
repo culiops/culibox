@@ -1360,27 +1360,24 @@ function buildElevPanel(s, gp, extend) {
     box.appendChild(warn);
   }
 
-  // #331: the write role has no guardrail, or the check could not answer. A warning only: sync() below ignores it.
-  const gw = gp.guardrailMissing === true
-    ? (typeof guardrailWarning === "function" ? guardrailWarning : require("./elevation.js").guardrailWarning)()
-    : gp.guardrailUnverified === true
-      ? (typeof guardrailUnverifiedWarning === "function" ? guardrailUnverifiedWarning : require("./elevation.js").guardrailUnverifiedWarning)(gp.guardrailReason)
-      : null;
-  if (gw) {
+  // #392: the apply step, the production refusal or the red line. Nothing else (the rail shows no reach lines), and
+  // Grant stays live: sync() below ignores it and the server decides.
+  const gl = (typeof guardrailPanelLines === "function" ? guardrailPanelLines : require("./elevation.js").guardrailPanelLines)(gp);
+  if (gl.refusal || gl.danger) {
     const warn = document.createElement("div");
-    warn.className = "warnbox";
+    warn.className = gl.danger ? "warnbox danger" : "warnbox";
     const line = document.createElement("p");
-    line.textContent = gw.text + (gw.command ? " " : "");
-    if (gw.command) {
+    line.textContent = gl.refusal ? gl.refusal.text : gl.danger;
+    if (gl.refusal && gl.refusal.command) {
       const code = document.createElement("code");
-      code.textContent = gw.command;
+      code.textContent = gl.refusal.command;
       const copy = document.createElement("button");
       copy.type = "button";
       copy.className = "btn";
       copy.textContent = "Copy";
-      copy.setAttribute("aria-label", "Copy " + gw.command);
-      copy.onclick = () => (typeof guardrailCopy === "function" ? guardrailCopy : require("./elevation.js").guardrailCopy)(gw.command);
-      line.append(code, document.createTextNode(" "), copy);
+      copy.setAttribute("aria-label", "Copy " + gl.refusal.command);
+      copy.onclick = () => (typeof guardrailCopy === "function" ? guardrailCopy : require("./elevation.js").guardrailCopy)(gl.refusal.command);
+      line.append(document.createTextNode(" "), code, document.createTextNode(gl.refusal.tail + " "), copy);
     }
     warn.appendChild(line);
     box.appendChild(warn);

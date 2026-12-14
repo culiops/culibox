@@ -428,6 +428,7 @@ function accRow(c, o) {
       windows: gp.windows, needLabel: gp.needLabel, label: gp.label, role: gp.role, allowIAM: gp.allowIAM,
       boxPrefix: gp.boxPrefix, passRolePrefix: gp.passRolePrefix,
       blocked: gp.blocked, blockedText: gp.blockedText || "", guardrailMissing: gp.guardrailMissing === true, guardrailAttached: gp.guardrailAttached === true,
+      guardrailOutdated: gp.guardrailOutdated === true, guardrailDeletesAllowed: gp.guardrailDeletesAllowed === true,
       guardrailUnverified: gp.guardrailUnverified === true, guardrailReason: typeof gp.guardrailReason === "string" ? gp.guardrailReason : "", extend: !!acts.extend && !acts.elevate,
     } : null,
     hostWarning: gp ? hostWarning : [],
