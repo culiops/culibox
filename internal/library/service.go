@@ -505,7 +505,7 @@ func refuseTooMany(k Kind) *Refusal {
 	if k == KindMCP {
 		word = "MCP servers"
 	}
-	return &Refusal{Code: "too_many", Text: fmt.Sprintf(TooManyFormat, MaxPerKind, word)}
+	return &Refusal{Code: "too_many", Text: fmt.Sprintf(TooManyFormat, maxPerKind(k), word)}
 }
 
 // storeErr turns a store refusal into the refusal the API sends.
@@ -609,7 +609,7 @@ func (s *Service) addSkills(c *check, p AddPick, actor string) ([]Entry, error) 
 			return nil, refuseTaken(sk.name)
 		}
 	}
-	if have+len(picks) > MaxPerKind {
+	if have+len(picks) > maxPerKind(KindSkill) {
 		return nil, refuseTooMany(KindSkill)
 	}
 	// What moves into the store is what the user was shown: a staged folder

@@ -1,0 +1,112 @@
+package library
+
+import "encoding/json"
+
+// PluginParts is what a plugin entry holds, read from its files as data and
+// never run. Every slice is non-nil and sorted, so two versions compare field
+// by field. Other holds the manifest keys and files CuliBox reads but does not
+// show as a row.
+type PluginParts struct {
+	Manifest []string     `json:"manifest"`
+	Skills   []PartRec    `json:"skills"`
+	Commands []PartRec    `json:"commands"`
+	Agents   []PartRec    `json:"agents"`
+	Hooks    []HookRec    `json:"hooks"`
+	MCP      []ServerRec  `json:"mcp"`
+	LSP      []ServerRec  `json:"lsp"`
+	Programs []ProgramRec `json:"programs"`
+	Asks     []string     `json:"asks"`
+	Other    []string     `json:"other"`
+}
+
+// PartRec is one skill, command or agent file of a plugin. Extra lists the
+// header keys beyond the ones CuliBox shows (allowed-tools, hooks, ...).
+type PartRec struct {
+	Name  string   `json:"name"`
+	Path  string   `json:"path"`
+	Extra []string `json:"extra"`
+}
+
+// HookRec is one hook a plugin declares. Command is cut to 200 bytes on a
+// UTF-8 boundary. Path is the file the hook came from. Approves is true for
+// the events that can allow a tool use without asking (PreToolUse and
+// PermissionRequest).
+type HookRec struct {
+	Event    string `json:"event"`
+	Matcher  string `json:"matcher,omitempty"`
+	Type     string `json:"type"`
+	Command  string `json:"command,omitempty"`
+	Path     string `json:"path"`
+	Approves bool   `json:"approves,omitempty"`
+}
+
+// ServerRec is one MCP or LSP server a plugin declares. Config is the
+// declaration as read, compacted; a session composes from it.
+type ServerRec struct {
+	Name    string          `json:"name"`
+	Type    string          `json:"type"`
+	Host    string          `json:"host,omitempty"`
+	Command string          `json:"command,omitempty"`
+	Config  json.RawMessage `json:"config"`
+	LeftOut string          `json:"left_out,omitempty"`
+}
+
+// ProgramRec is a program a plugin ships or names that is not a hook or a
+// server. Kind is one of monitor, bin, workflow, binaries, module.
+type ProgramRec struct {
+	Kind    string `json:"kind"`
+	Path    string `json:"path"`
+	Command string `json:"command,omitempty"`
+}
+
+// Runs reports whether the plugin holds something that runs on a session's
+// side: a hook, a script file, or a program. It is the condition for the
+// sentence that says so.
+func (p *PluginParts) Runs(inv Inventory) bool {
+	if len(inv.Scripts) > 0 {
+		return true
+	}
+	return p != nil && (len(p.Hooks) > 0 || len(p.Programs) > 0)
+}
+
+func (p *PluginParts) clone() *PluginParts {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	c.Manifest = cloneSlice(p.Manifest)
+	c.Skills = clonePartRecs(p.Skills)
+	c.Commands = clonePartRecs(p.Commands)
+	c.Agents = clonePartRecs(p.Agents)
+	c.Hooks = cloneSlice(p.Hooks)
+	c.MCP = cloneServerRecs(p.MCP)
+	c.LSP = cloneServerRecs(p.LSP)
+	c.Programs = cloneSlice(p.Programs)
+	c.Asks = cloneSlice(p.Asks)
+	c.Other = cloneSlice(p.Other)
+	return &c
+}
+
+// cloneSlice keeps nil as nil and an empty slice as an empty slice.
+func cloneSlice[T any](s []T) []T {
+	if s == nil {
+		return nil
+	}
+	return append(make([]T, 0, len(s)), s...)
+}
+
+func clonePartRecs(rs []PartRec) []PartRec {
+	out := cloneSlice(rs)
+	for i := range out {
+		out[i].Extra = cloneSlice(out[i].Extra)
+	}
+	return out
+}
+
+func cloneServerRecs(rs []ServerRec) []ServerRec {
+	out := cloneSlice(rs)
+	for i := range out {
+		out[i].Config = cloneSlice(out[i].Config)
+	}
+	return out
+}

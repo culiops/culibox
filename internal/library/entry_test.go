@@ -79,7 +79,7 @@ func TestEntryValidate(t *testing.T) {
 			e.Version = Version{}
 		}, true},
 		{"bearer auth on a skill", func(e *Entry) { e.Needs.Auth = "bearer" }, true},
-		{"unknown kind plugin", func(e *Entry) { e.Kind = "plugin" }, true},
+		{"unknown kind tool", func(e *Entry) { e.Kind = "tool" }, true},
 		{"empty kind", func(e *Entry) { e.Kind = "" }, true},
 		{"bad name", func(e *Entry) { e.Name = "Bad Name" }, true},
 		{"unknown origin", func(e *Entry) { e.Origin = "other" }, true},
@@ -99,12 +99,12 @@ func TestEntryValidate(t *testing.T) {
 }
 
 func TestKindKnown(t *testing.T) {
-	for _, k := range []Kind{KindMCP, KindSkill} {
+	for _, k := range []Kind{KindMCP, KindSkill, KindPlugin} {
 		if !k.Known() {
 			t.Errorf("%q not known", k)
 		}
 	}
-	for _, k := range []Kind{"", "plugin", "tool", "MCP"} {
+	for _, k := range []Kind{"", "tool", "MCP", "Plugin"} {
 		if k.Known() {
 			t.Errorf("%q known", k)
 		}
@@ -405,5 +405,160 @@ func TestEntryUpdateRoundTrip(t *testing.T) {
 		if strings.Contains(string(zb), `"`+f+`"`) {
 			t.Errorf("a zero %s is written: %s", f, zb)
 		}
+	}
+}
+
+func TestKindPluginKnown(t *testing.T) {
+	if KindPlugin != "plugin" {
+		t.Fatalf("KindPlugin = %q", KindPlugin)
+	}
+	if !KindPlugin.Known() {
+		t.Error("KindPlugin is not known")
+	}
+}
+
+func validPlugin() Entry {
+	return Entry{
+		Name: "fmt-tools", Kind: KindPlugin, Origin: OriginAdded,
+		Source: Source{Type: "git", Repo: "github.com/o/r", Path: "plugins/fmt-tools"},
+		Version: Version{Commit: strings.Repeat("a", 40), Inventory: &Inventory{
+			Files: []FileRec{{Path: ".claude-plugin/plugin.json", Size: 5, SHA256: "ab"}},
+			Plugin: &PluginParts{
+				Manifest: []string{"name"}, Skills: []PartRec{}, Commands: []PartRec{}, Agents: []PartRec{},
+				Hooks: []HookRec{}, MCP: []ServerRec{}, LSP: []ServerRec{}, Programs: []ProgramRec{},
+				Asks: []string{}, Other: []string{},
+			},
+		}},
+	}
+}
+
+func TestEntryValidatePlugin(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(e *Entry)
+		wantErr bool
+	}{
+		{"valid plugin", func(e *Entry) {}, false},
+		{"valid sha256 commit", func(e *Entry) { e.Version.Commit = strings.Repeat("b", 64) }, false},
+		{"valid without inventory", func(e *Entry) { e.Version.Inventory = nil }, false},
+		{"url source", func(e *Entry) { e.Source = Source{Type: "url", URL: "https://example.com/p"} }, true},
+		{"image source", func(e *Entry) { e.Source = Source{Type: "image"} }, true},
+		{"short commit", func(e *Entry) { e.Version.Commit = strings.Repeat("a", 12) }, true},
+		{"no commit", func(e *Entry) { e.Version.Commit = "" }, true},
+		{"inventory without Plugin", func(e *Entry) { e.Version.Inventory.Plugin = nil }, true},
+		{"previous inventory without Plugin", func(e *Entry) {
+			e.Previous = &Version{Commit: strings.Repeat("b", 40), Inventory: &Inventory{}}
+		}, true},
+		{"candidate inventory without Plugin", func(e *Entry) {
+			e.Update = &Update{Ready: &Version{Commit: strings.Repeat("c", 40), Inventory: &Inventory{}}}
+		}, true},
+		{"bearer auth on a plugin", func(e *Entry) { e.Needs.Auth = AuthBearer }, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := validPlugin()
+			c.mutate(&e)
+			if err := e.Validate(); (err != nil) != c.wantErr {
+				t.Fatalf("Validate() err = %v, wantErr %v", err, c.wantErr)
+			}
+		})
+	}
+	t.Run("skill whose inventory carries Plugin", func(t *testing.T) {
+		e := validSkill()
+		e.Version.Inventory = &Inventory{Plugin: &PluginParts{}}
+		if err := e.Validate(); err == nil {
+			t.Fatal("a skill with plugin parts validated")
+		}
+	})
+	t.Run("skill whose previous inventory carries Plugin", func(t *testing.T) {
+		e := validSkill()
+		e.Previous = &Version{Commit: strings.Repeat("b", 40), Inventory: &Inventory{Plugin: &PluginParts{}}}
+		if err := e.Validate(); err == nil {
+			t.Fatal("a skill with plugin parts validated")
+		}
+	})
+	t.Run("skill with a plain inventory", func(t *testing.T) {
+		e := validSkill()
+		e.Version.Inventory = &Inventory{}
+		if err := e.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A skill's inventory marshals as it did in slice 1a: no plugin member, and a
+// 1a row survives a decode and an encode byte for byte.
+func TestSkillInventoryJSONUnchanged(t *testing.T) {
+	row := `{"name":"pre-flight","kind":"skill","origin":"added","source":{"type":"git","repo":"github.com/o/r","path":"skills/x"},` +
+		`"version":{"commit":"` + strings.Repeat("a", 40) + `","inventory":{"files":[{"path":"SKILL.md","size":5,"sha256":"ab"},` +
+		`{"path":"scripts/a.sh","size":3,"exec":true,"sha256":"cd","script":true}],"scripts":["scripts/a.sh"],"extra":[],"lines":1}},` +
+		`"added":{"at":"2026-12-10T09:30:00Z","by":"founder"}}`
+	var e Entry
+	if err := json.Unmarshal([]byte(row), &e); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if e.Version.Inventory == nil || e.Version.Inventory.Plugin != nil {
+		t.Fatalf("inventory = %+v", e.Version.Inventory)
+	}
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != row {
+		t.Fatalf("the skill row changed:\n got %s\nwant %s", b, row)
+	}
+	if strings.Contains(string(b), `"plugin"`) {
+		t.Errorf("a skill row carries a plugin member: %s", b)
+	}
+
+	// Through the store: Open, write another row, and the skill row is the same.
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":1,"entries":[`+row+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, func(string, Entry, string) error { return nil }, func() time.Time { return fixedNow })
+	if err != nil || s.LoadErr() != nil {
+		t.Fatalf("Open = %v, LoadErr = %v", err, s.LoadErr())
+	}
+	if err := s.Add(mcpEntry("plain"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(lib, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), row) {
+		t.Errorf("the skill row changed in the stored file:\n%s", got)
+	}
+	if v := fileVersion(t, data); v != 1 {
+		t.Errorf("a file with a skill row has version %d, want 1", v)
+	}
+}
+
+func TestPluginPartsRuns(t *testing.T) {
+	var p PluginParts
+	if p.Runs(Inventory{}) {
+		t.Error("an empty plugin runs")
+	}
+	if !p.Runs(Inventory{Scripts: []string{"bin/x"}}) {
+		t.Error("a plugin with a script does not run")
+	}
+	p.Hooks = []HookRec{{Event: "Stop", Type: "command", Path: "hooks/hooks.json"}}
+	if !p.Runs(Inventory{}) {
+		t.Error("a plugin with a hook does not run")
+	}
+	p = PluginParts{Programs: []ProgramRec{{Kind: "monitor", Path: "monitors/m.json"}}}
+	if !p.Runs(Inventory{}) {
+		t.Error("a plugin with a program does not run")
+	}
+	if (*PluginParts)(nil).Runs(Inventory{}) {
+		t.Error("a nil plugin runs")
 	}
 }
