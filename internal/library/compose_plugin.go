@@ -23,6 +23,36 @@ const (
 	pluginRootRef = "${" + pluginRootVar + "}"
 )
 
+// hostWord matches a host that is safe to name in a reason.
+var hostWord = regexp.MustCompile(`^[a-z0-9.-]{1,253}$`)
+
+// declaresOAuth reports an "oauth" key (any value, any letter case) in a
+// server's declaration. A server that signs in for itself needs a token, and
+// slice 2 gives a plugin's server none: the sign-in's own addresses are not
+// judged by the url rules, so the server is left out whole.
+func declaresOAuth(d map[string]any) bool {
+	for k := range d {
+		if strings.EqualFold(k, "oauth") {
+			return true
+		}
+	}
+	return false
+}
+
+// oauthReason is the words for a plugin server that declares oauth: the
+// existing "needs a token for <host>" (ReasonTokenForHostFmt), "needs a token"
+// when no usable host is known, and for a url server P34's way on.
+func oauthReason(host string, isURL bool) string {
+	r := "needs a token"
+	if hostWord.MatchString(host) {
+		r = fmt.Sprintf(ReasonTokenForHostFmt, host)
+	}
+	if isURL {
+		r += ReasonPluginTokenSuffix
+	}
+	return r
+}
+
 // pluginServerPart is what a server's own name may hold for the composed name
 // "plugin_<plugin>_<server>" to be a valid server name but for its length.
 var pluginServerPart = regexp.MustCompile(`^[a-z0-9_-]+$`)
@@ -100,6 +130,9 @@ func pluginServer(plugin string, rec ServerRec, env ResolveEnv) (bundle.LibServe
 			return drop(bundle.CodePluginServer, varReason())
 		}
 		return drop(bundle.CodePluginServer, rec.LeftOut)
+	}
+	if declaresOAuth(cfg) {
+		return drop(bundle.CodePluginServer, oauthReason(lexicalHost(rawURL), rawURL != ""))
 	}
 	// A box path means nothing in a url or a header, and a variable there could
 	// make the host, scheme or port something the reach rules never saw: left

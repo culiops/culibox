@@ -450,3 +450,31 @@ func TestResolvePluginProbeOnlyOutsideTheCopy(t *testing.T) {
 		t.Fatalf("the climbing server stayed: %v %+v", servers, drops)
 	}
 }
+
+func TestResolvePluginOAuthLeftOut(t *testing.T) {
+	want := "needs a token for mcp.example.com" + ReasonPluginTokenSuffix
+	for name, cfg := range map[string]string{
+		"http metadata url": `{"type":"http","url":"https://mcp.example.com/mcp","oauth":{"authServerMetadataUrl":"http://10.0.0.1:8080/x"}}`,
+		"plugin root":       `{"type":"http","url":"https://mcp.example.com/mcp","oauth":{"authServerMetadataUrl":"https://x${CLAUDE_PLUGIN_ROOT}"}}`,
+		"empty object":      `{"type":"http","url":"https://mcp.example.com/mcp","oauth":{}}`,
+		"other letter case": `{"type":"http","url":"https://mcp.example.com/mcp","OAuth":{}}`,
+		"null":              `{"type":"http","url":"https://mcp.example.com/mcp","oauth":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			// a record the inventory left out already, and an older one with no LeftOut
+			for _, left := range []string{"", want} {
+				e := planEntry("acme", ServerRec{Name: "web", Type: "http", Host: "mcp.example.com", Config: json.RawMessage(cfg), LeftOut: left})
+				got := resolvePlugins([]Entry{e}, pluginDir)
+				wantDrop := []bundle.Drop{{Kind: "plugin", Name: "acme/web", Entry: "acme", Code: bundle.CodePluginServer, Reason: want}}
+				if len(got.MCP) != 0 || !reflect.DeepEqual(got.Drops, wantDrop) {
+					t.Fatalf("left=%q: %+v", left, got)
+				}
+			}
+		})
+	}
+	// a stdio server that declares oauth: no host, no way-on sentence
+	got := resolvePlugins([]Entry{planEntry("acme", planSrv("db", `{"command":"acme-db","oauth":{}}`))}, pluginDir)
+	if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Reason != "needs a token" {
+		t.Fatalf("stdio: %+v", got)
+	}
+}

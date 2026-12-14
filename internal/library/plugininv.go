@@ -859,9 +859,14 @@ func serverRec(name string, d map[string]any, mcp bool) (ServerRec, error) {
 	if mcp && rawURL != "" {
 		rec.Host, rec.LeftOut = urlReach(rawURL)
 	}
+	// A server that declares oauth signs in for itself, which slice 2 does not
+	// give a plugin's server: left out unless a reach rule already refused it.
+	if mcp && rec.LeftOut == "" && declaresOAuth(d) {
+		rec.LeftOut = oauthReason(rec.Host, rawURL != "")
+	}
 	// A box path means nothing in a url or a header, and a variable there could
 	// make the host, scheme or port something no rule above has seen: left out,
-	// with the ${VAR} words, unless a reach rule already refused it.
+	// with the ${VAR} words, unless a rule above already refused it.
 	if mcp && rec.LeftOut == "" && (hasVar(d["url"]) || hasVar(d["headers"])) {
 		rec.LeftOut = bundle.ReasonUnresolvedVar
 	}

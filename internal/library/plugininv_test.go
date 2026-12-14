@@ -329,6 +329,22 @@ func TestPluginInventoryMCPSpellings(t *testing.T) {
 			t.Errorf("%+v", s)
 		}
 	})
+	t.Run("oauth is left out", func(t *testing.T) {
+		for _, decl := range []string{
+			`{"type":"http","url":"https://mcp.example.com/mcp","oauth":{"authServerMetadataUrl":"http://10.0.0.1:8080/x"}}`,
+			`{"type":"http","url":"https://mcp.example.com/mcp","oauth":{}}`,
+			`{"type":"http","url":"https://mcp.example.com/mcp","OAuth":null}`,
+		} {
+			s := srv(t, map[string]string{".mcp.json": `{"r":` + decl + `}`})["r"]
+			if s.LeftOut != "needs a token for mcp.example.com"+ReasonPluginTokenSuffix {
+				t.Errorf("%s: LeftOut = %q", decl, s.LeftOut)
+			}
+		}
+		s := srv(t, map[string]string{".mcp.json": `{"s":{"command":"node","oauth":{}}}`})["s"]
+		if s.LeftOut != "needs a token" {
+			t.Errorf("stdio LeftOut = %q", s.LeftOut)
+		}
+	})
 	t.Run("plugin root variable in args is kept", func(t *testing.T) {
 		s := srv(t, map[string]string{".mcp.json": `{"s":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/srv.js"]}}`})["s"]
 		if s.LeftOut != "" || s.Type != "stdio" || s.Command != "node" || !strings.Contains(string(s.Config), "${CLAUDE_PLUGIN_ROOT}/srv.js") {
