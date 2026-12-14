@@ -439,11 +439,12 @@ creates two customer-managed policies, which are not bound by that limit (6,144 
   leaving the organization, the account's public access block, EBS default encryption,
   snapshot and image block public access, serial console access, instance metadata defaults);
   DynamoDB Kinesis streaming destinations; and S3 access point policy deletes (directory bucket
-  access points included) and access point public access blocks. It also denies creating a role
+  access points included) and access point public access blocks; and the irreversible class
+  (see "The irreversible class and its opt-out" below). It also denies creating a role
   or a user, or setting a permissions boundary, unless the boundary below is named; removing a boundary; changing or deleting the
   two policies; and detaching the guardrail from a role.
 - `agentbox-workload-boundary`, a permissions boundary: `Allow` everything, minus the
-  credential, audit, billing and account-setting classes above and the same protection of the
+  credential, audit, billing and account-setting classes above, the irreversible class, and the same protection of the
   two policies. A role or user the agent creates with `allow_iam` on must carry it, so that role
   cannot mint credentials, tamper with CloudTrail, budgets or account settings, create a role
   without the boundary, or remove the guardrail. In Terraform the agent sets
@@ -461,49 +462,121 @@ JSON; replace `${guardrail_arn}` and `${boundary_arn}` with
 guardrail to the write role. A guardrail kept in an inline policy or under another name also
 counts, as long as the check below finds the same denies.
 
-**Two window modes.** CuliBox checks, at every grant and extend, whether the write role carries
-the guardrail. It mints the read role (the same way the base-role check does), reads the write
-role's policy documents with it, and looks for an unconditional `Resource: "*"` Deny covering
-each action the guardrail denies. The check never refuses a grant: it only picks the session
-policy of the window.
+**The irreversible class and its opt-out.** Both policies also deny, on every resource, a fixed
+class of actions that delete a resource or its recovery copy. The list is `IrreversibleDenies()` in
+`internal/awsscope/awsscope.go`, and the same 45 actions are in the `CuliBoxIrreversibleDenies`
+statement of `guardrail.json.tftpl` and `boundary.json.tftpl`. The groups:
 
-- **Guardrail attached and `allow_iam` off: the slim session policy.** The session policy drops
-  the denies the guardrail carries and keeps only what depends on the connection (`s3_read`, the
-  prefixes, the IAM write denies, replication and S3 exposure calls, the `agentbox-*` role
-  deny). The guardrail applies on top of it in every credential, so the window denies the same or
-  more than before.
-- **Anything else: the full session policy**, byte for byte what earlier versions issued. That
-  is the guardrail missing or the check unable to answer (SSO expired, the read role cannot read
-  IAM, a timeout), and every window with `allow_iam` on. With `allow_iam` on the role-attached
-  guardrail still applies to the window's own calls, and a role or user the agent creates must
-  carry the boundary; only the session policy stays full. The boundary binds only what the agent
-  creates: an existing role or user without it can still have its trust policy or its policies
-  changed in the window, and what then runs as that role is held by neither the guardrail nor the
-  boundary, so it can reach the credential, audit, billing and account-setting classes. Why: with `allow_iam` off the session policy refuses every IAM
-  change, so the agent cannot remove the guardrail or edit the write role. With it on, a write
-  role that has another name, or keeps its denies in an inline policy, could be edited during
-  the window, so CuliBox does not rely on the guardrail to stand in for the session policy.
+- relational databases: RDS, Aurora, Neptune and DocumentDB instances, clusters, global clusters,
+  snapshots and automated backups, including tenant databases and Aurora Limitless shard groups;
+- Aurora DSQL clusters;
+- DynamoDB tables and backups;
+- ElastiCache and MemoryDB clusters, replication groups, serverless caches and snapshots;
+- Redshift clusters and snapshots, Redshift Serverless namespaces and snapshots;
+- DocumentDB elastic clusters and snapshots;
+- OpenSearch domains and OpenSearch Serverless collections;
+- EC2 instances (terminate), volumes and snapshots, and VPCs;
+- EFS and FSx file systems, FSx volumes and FSx backups;
+- KMS: scheduling a key's deletion, and deleting imported key material;
+- AWS Backup: vaults, recovery points, a vault's lock configuration, and a recovery point's
+  lifecycle.
 
-The check proves the guardrail's unconditional denies (the first group above). It does not
-verify the boundary statements (the creation, boundary, policy and detach protections). A
-human who detaches the guardrail while a window is open does not change that window's mode: it
-keeps the mode it was granted with until it ends (60 minutes at most), and the next grant or extend
-checks again.
+Not in the class: deleting an EKS cluster, an S3 bucket or an object, and deregistering an AMI (none
+loses data by itself). A new AWS action is not in the class until the list is updated.
 
-Where the result shows: the grant panel (Access tab and the steer rail) warns when the check
-found the guardrail missing (with `terraform apply` to copy), and also when it could not answer,
-since that window keeps the full policy too: it says why in one step (the read role cannot read
-IAM, an expired sign-in, a timeout) or offers `culibox doctor` to copy. Right after CuliBox starts,
-until its own check of the running sessions lands (a few seconds), it says the role has not been
-checked yet and offers `culibox doctor`, which prints the result in the terminal; the panel updates
-by itself once CuliBox's check is done. The approval row in the
-audit log records `guardrail` as `attached`, `missing` or `unverified`, and `culibox doctor` prints one line per connection with
-`elevate`: `aws-connection <name> write guardrail` (`aws-binding <name> write guardrail` for a profile's own binding). It is a PASS when attached and a WARN when
-the guardrail is missing (with the fix: run `terraform apply` where you applied this module) or
-could not be checked (with the reason). Doctor never fails on it.
+With the class denied, a Terraform apply that has to replace a database or instance (destroy, then
+create) fails. Replace it by hand, or opt the account out.
+
+- **Variable `allow_irreversible_deletes`** (bool, default `false`). When `true`, the class statement
+  is replaced in both policies by a statement with `Sid` `CuliBoxDeletesAllowed`, a deny that
+  changes nothing (`iam:DeletePolicy` on the guardrail itself, which the module already denies).
+  The window on that account can then delete everything in the class. Use it for throwaway
+  accounts only.
+- **What CuliBox shows for an opted-out account.** CuliBox reads the opt-out at every grant and
+  extend. The grant panel shows a red line, "This account allows deletes: this window can delete
+  databases, instances, volumes, snapshots and backups." The approval row in the audit log records
+  `guardrail` as `deletes_allowed`. `culibox doctor` warns. A connection marked `prod: true` refuses
+  the window, and doctor fails.
+- **After upgrading CuliBox, apply the module again.** A write role set up before the class existed
+  has an older guardrail. Run `terraform apply` in this folder for each account. Until you do, a
+  window on that account is refused and the panel says so. Windows open at upgrade time run to
+  their end. See [Upgrading](../../UPGRADING.md#upgrading-to-a-culibox-with-392-re-apply-the-agent-role-module).
+
+**The check, and what it does to a grant.** CuliBox checks, at every grant and extend, whether the
+write role carries the guardrail. It mints the read role (the same way the base-role check does),
+reads the write role's policy documents with it, and looks for an unconditional `Resource: "*"` Deny
+covering each action the guardrail denies and each action of the irreversible class. The check
+decides whether a window opens:
+
+- **attached:** the window opens.
+- **deletes_allowed:** the window opens; the panel shows the red line; a `prod: true` connection is
+  refused.
+- **outdated:** the guardrail's own denies are there but the class is not covered, and the opt-out
+  marker is not there (an older guardrail). The window is refused.
+- **missing:** some of the guardrail's own denies are not covered. The window is refused.
+- **unverified:** the check could not answer (SSO expired, the read role cannot read IAM, a
+  timeout, an error). The window is refused, and the panel gives the reason and says to try again.
+  The check runs twice, 8 seconds each, for a timeout or an error before it gives up.
+- **attached_last_verified, deletes_allowed_last_verified:** an extend whose live check could not
+  answer went ahead on the same window's own last verified result, which is no older than the
+  connection's longest window (60 minutes by default). A first grant never does this, and a check
+  that answers "missing" or "outdated" still refuses the extend.
+
+A refused extend leaves the current window to run to its end; it only cannot be extended.
+
+What the check reads:
+
+- **Any policy on the write role counts.** A custom copy, an inline policy or your own IaC passes
+  when it denies every action of the guardrail and of the class. The template's `Sid`s are not
+  required. The one exception is the opt-out marker, `CuliBoxDeletesAllowed`, which is used only to
+  tell an opted-out account from an outdated one when the class is not fully covered. When the class
+  is fully covered, a marker next to it is ignored.
+- **With `allow_iam` on, the boundary too.** The check also reads the boundary named in the
+  guardrail's `CuliBoxBoundaryRequired` condition. A boundary that does not deny the class, and has
+  no marker, refuses the window as outdated.
+- **An Organizations SCP cannot be seen.** The read role cannot read SCPs, so a class enforced only
+  by an SCP reads as outdated and the window is refused. Apply this module anyway: duplicate denies
+  do no harm.
+
+Window mode, once the check passes:
+
+- **Slim session policy** (the check passed and `allow_iam` is off). The session policy drops the
+  denies the guardrail carries and keeps only what depends on the connection (`s3_read`, the
+  prefixes, the IAM write denies, replication and S3 exposure calls, the `agentbox-*` role deny). The
+  guardrail applies on top of it in every credential, so the window denies the same or more than
+  before.
+- **Full session policy** (every window with `allow_iam` on). The role-attached guardrail still
+  applies to the window's own calls, and a role or user the agent creates must carry the boundary;
+  only the session policy stays full. The boundary binds only what the agent creates: an existing
+  role or user without it can still have its trust policy or its policies changed in the window,
+  and what then runs as that role is held by neither the guardrail nor the boundary. Why: with
+  `allow_iam` off the session policy refuses every IAM change, so the agent cannot remove the
+  guardrail or edit the write role. With it on, a write role that has another name, or keeps its
+  denies in an inline policy, could be edited during the window, so CuliBox does not rely on the
+  guardrail to stand in for the session policy.
+
+The check does not verify the boundary statements (the creation, boundary, policy and detach
+protections). A human who detaches the guardrail while a window is open does not change that window's
+mode: it keeps the mode it was granted with until it ends (60 minutes at most), and the next grant or
+extend checks again and is refused.
+
+Where the result shows: the grant panel (Access tab and the steer rail) says why a window was
+refused, with `terraform apply` to copy when the guardrail is missing or outdated, or the reason and
+"Try again" when the check could not answer. Right after CuliBox starts, until its own check of the
+running sessions lands (a few seconds), it says the role has not been checked yet and offers
+`culibox doctor`, which prints the result in the terminal; the panel updates by itself once that
+check is done. The approval row in the audit log records `guardrail` as `attached`,
+`deletes_allowed`, `outdated`, `missing`, `unverified`, `attached_last_verified` or
+`deletes_allowed_last_verified`. `culibox doctor` prints one line per connection with `elevate`:
+`aws-connection <name> write guardrail` (`aws-binding <name> write guardrail` for a profile's own
+binding). It is a PASS when attached. It FAILs when the guardrail is missing or outdated, because a
+window will be refused. It is a WARN when the check could not answer (with the reason), and a WARN
+when the account allows deletes; on a connection marked `prod: true` an account that allows deletes
+is a FAIL.
 
 What the guardrail costs a lab: an apply in a window cannot touch these classes (budgets, account
-settings, Kinesis destinations of a DynamoDB table, credential minting for users, CloudTrail),
+settings, Kinesis destinations of a DynamoDB table, credential minting for users, CloudTrail, and the
+irreversible deletes above unless the account opts out),
 and with `allow_iam` on every role and user it creates needs the boundary.
 
 **Policy size.** STS takes at most 2,048 characters of session policy. CuliBox's own denies use
