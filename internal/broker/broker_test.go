@@ -52,6 +52,15 @@ func (f *fakeMinter) Mint(_ context.Context, in MintInput) (Creds, error) {
 func (f *fakeMinter) expOf(i int) time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.exps[i] }
 func (f *fakeMinter) calls0Exp() time.Time  { return f.expOf(0) }
 
+// forget drops the mints recorded so far. A grant or extend checks the guardrail
+// first, which mints the read role once (#392): a test that counts or indexes
+// the mints of its own calls forgets that one after the grant.
+func (f *fakeMinter) forget() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls, f.exps = nil, nil
+}
+
 // callCount is the number of Mint calls so far, safe while mints run.
 func (f *fakeMinter) callCount() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.calls) }
 
@@ -141,6 +150,9 @@ func setup(t *testing.T, sessions map[string]SessionView) (*Broker, *fakeMinter,
 	rec := &memRec{}
 	b := New(secret, withTestBox(func(id string) (SessionView, bool) { s, ok := sessions[id]; return s, ok }), fm, rec)
 	b.now = func() time.Time { return now }
+	// A write window needs a current guardrail (#392): the shared broker passes
+	// the check. A test that needs no reader calls b.SetPolicyReader(nil).
+	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
 	return b, fm, rec, &now
 }
 
@@ -522,6 +534,7 @@ func TestNothingSecretLeaksIntoErrorsOrAuditRows(t *testing.T) {
 	if _, err := eb.Elevate("aws-1", cookie(60)); err != nil {
 		t.Fatal(err)
 	}
+	efm.forget() // the grant's guardrail check minted the read role
 	if w := call(eb, tokA("aws-1")); w.Code != 200 || efm.calls[0].RoleARN != writeRole {
 		t.Fatalf("elevated mint: %d %+v", w.Code, efm.calls)
 	}

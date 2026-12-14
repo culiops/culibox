@@ -675,6 +675,7 @@ func TestReprobeNotOnCacheHitOrElevatedMint(t *testing.T) {
 	if _, err := b2.Elevate("c-1", connReq("a", 30)); err != nil {
 		t.Fatal(err)
 	}
+	fm2.forget() // the grant's guardrail check minted the read role
 	b2.WatchBase("c-1", []string{"a"})
 	if w := callBody(b2, tokA("c-1"), `{"name":"a"}`); w.Code != 200 {
 		t.Fatalf("elevated: %d %s", w.Code, w.Body)

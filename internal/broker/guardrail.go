@@ -16,9 +16,14 @@ import (
 	"github.com/culiops/culibox/internal/config"
 )
 
-// guardrailGrantTimeout bounds the check a grant or extend runs (spec §5): the
-// mint of the read role plus the IAM reads. A grant is never refused for it.
-const guardrailGrantTimeout = 5 * time.Second // New's default for Broker.guardTimeout
+// guardrailGrantTimeout bounds one attempt of the check a grant or extend
+// runs (design §5.3): the mint of the read role plus the IAM reads. It covers
+// the boundary read too (host row H3 measures it).
+const guardrailGrantTimeout = 8 * time.Second // New's default for Broker.guardTimeout
+
+// guardrailGrantAttempts is how many times a grant runs the check when it
+// timed out or failed with an error (retryableGuardrail).
+const guardrailGrantAttempts = 2
 
 // PolicyDocsAPI is what the check needs from IAM: every policy document of a
 // role, and one managed policy's default document (the workload boundary).

@@ -72,10 +72,11 @@ type elevation struct {
 	until, grantedAt time.Time
 	lastExp          time.Time // latest Expiration of an elevated credential handed out
 	reason           string
-	conn             string // the AWS connection the window is for; "" = the legacy binding
-	gen              uint64 // bumped on every grant/extend; a stale timer or mint compares it
-	guarded          bool   // the write role carried the guardrail when this window was granted or extended: its mints use the slim session policy (#331)
-	pending          bool   // granted but its approval row is not written yet: grants nothing, reported as no window
+	conn             string                   // the AWS connection the window is for; "" = the legacy binding
+	gen              uint64                   // bumped on every grant/extend; a stale timer or mint compares it
+	guarded          bool                     // the write role carried the guardrail when this window was granted or extended: its mints use the slim session policy (#331)
+	verified         awsprobe.GuardrailResult // the last current check this window was granted or extended on; an extend whose check cannot finish falls back to it (#392)
+	pending          bool                     // granted but its approval row is not written yet: grants nothing, reported as no window
 	timer            stopper
 	row              ApprovalRow // identifiers of the grant, for the rows written later (no Time/Action)
 }
@@ -189,20 +190,91 @@ func validReason(s string) bool {
 }
 
 // slimWindow reports whether a window mints the slim session policy
-// (ElevatedPolicyGuarded): only when the check found the guardrail attached AND
-// the connection's allow_iam is off. The slim policy relies on the role's
-// guardrail denies staying in place for the whole window. The check counts
-// unconditional denies from any of the role's policies, but the guardrail's own
-// self-protection covers only the template's policy ARNs and the session policy's
-// iam:* deny only roles named agentbox-*; so with allow_iam on, an agent could
-// delete or rewrite a deny in an inline or custom policy (iam:DeleteRolePolicy,
-// iam:CreatePolicyVersion) and keep the slim policy to the window's end. With
-// allow_iam off the session policy denies every IAM write, so nothing can be
-// removed. Any other case mints the full ElevatedPolicy; the role-attached
-// guardrail still applies on top of it. The approval row records the check's
-// state either way: the mode is a separate fact.
+// (ElevatedPolicyGuarded): only when the check found the guardrail current
+// (attached, or deletes_allowed: the connection opted out of the irreversible
+// class, which the slim policy never carried) AND the connection's allow_iam is
+// off. The slim policy relies on the role's guardrail denies staying in place
+// for the whole window. The check counts unconditional denies from any of the
+// role's policies, but the guardrail's own self-protection covers only the
+// template's policy ARNs and the session policy's iam:* deny only roles named
+// agentbox-*; so with allow_iam on, an agent could delete or rewrite a deny in
+// an inline or custom policy (iam:DeleteRolePolicy, iam:CreatePolicyVersion) and
+// keep the slim policy to the window's end. With allow_iam off the session
+// policy denies every IAM write, so nothing can be removed. With allow_iam on
+// the window mints the full ElevatedPolicy; the role-attached guardrail still
+// applies on top of it. A window is only ever granted on a current check
+// (guardrailRefusal), so no other state reaches here from Elevate. The approval
+// row records the check's state either way: the mode is a separate fact.
 func slimWindow(res awsprobe.GuardrailResult, el *config.AWSElevate) bool {
-	return res.State == awsprobe.GuardrailAttached && el != nil && !el.AllowIAM
+	return res.State.Current() && el != nil && !el.AllowIAM
+}
+
+const (
+	// The refusal sentences (design §5.5), shown as plain text by the panel.
+	msgGuardrailNeeded         = "Write windows need the CuliBox guardrail on this account's write role. Run terraform apply in docs/aws/agent-role, then grant again."
+	msgGuardrailProdDeletes    = "This connection is marked production and its account allows deletes. Turn the opt-out off in docs/aws/agent-role, or remove the production mark."
+	msgGuardrailUnverifiedLead = "CuliBox could not check the guardrail on this account's write role, so the window was not granted."
+
+	// guardrailLastVerifiedSuffix marks an extend row that went ahead on the
+	// window's own last current result because the live check could not finish.
+	guardrailLastVerifiedSuffix = "_last_verified"
+)
+
+// retryableGuardrail is whether a check result may be a passing glitch worth
+// one more try: unverified because it timed out or failed with an error. A
+// definite reason (no sign-in, no permission, no reader) is not retried.
+func retryableGuardrail(r awsprobe.GuardrailResult) bool {
+	return r.State == awsprobe.GuardrailUnverified && (r.Reason == awsprobe.ReasonTimeout || r.Reason == awsprobe.ReasonError)
+}
+
+// grantGuardrail is the check a grant or extend decides on: up to
+// guardrailGrantAttempts runs of checkGuardrail, each under its own
+// b.guardTimeout, retrying only while retryableGuardrail. Outside b.mu. A run
+// is synchronous (checkGuardrail starts no goroutine), so cancelling its
+// context leaves nothing behind.
+func (b *Broker) grantGuardrail(sid, agent, conn string, bnd config.AWSBinding) awsprobe.GuardrailResult {
+	var res awsprobe.GuardrailResult
+	for i := 0; i < guardrailGrantAttempts; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), b.guardTimeout)
+		res = b.checkGuardrail(ctx, sid, agent, conn, bnd)
+		cancel()
+		if !retryableGuardrail(res) {
+			break
+		}
+	}
+	return res
+}
+
+// guardrailRefusal is why a window may not be granted or extended on r, in the
+// words the panel shows; "" means it may. prod is the connection's production
+// mark: a production connection on an account that allows deletes is refused.
+func guardrailRefusal(r awsprobe.GuardrailResult, prod bool) string {
+	switch r.State {
+	case awsprobe.GuardrailMissing, awsprobe.GuardrailOutdated:
+		return msgGuardrailNeeded
+	case awsprobe.GuardrailDeletesAllowed:
+		if prod {
+			return msgGuardrailProdDeletes
+		}
+		return ""
+	case awsprobe.GuardrailAttached:
+		return ""
+	}
+	return msgGuardrailUnverifiedLead + " " + guardrailReasonSentence(r.Reason) + ". Try again."
+}
+
+// guardrailReasonSentence is the why of an unverified check, as a sentence
+// without its full stop.
+func guardrailReasonSentence(r awsprobe.Reason) string {
+	switch r {
+	case awsprobe.ReasonMissingPerms:
+		return "The read role cannot read the write role's IAM policies: give it IAM read access (AWS ReadOnlyAccess has it)"
+	case awsprobe.ReasonSSOExpired:
+		return "Your AWS sign-in has expired: sign in again first"
+	case awsprobe.ReasonTimeout:
+		return "The check timed out"
+	}
+	return "Run culibox doctor to see why"
 }
 
 // Elevate grants (or extends) a write window for a session, or refuses with an
@@ -276,13 +348,27 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 		}
 	}
 
-	// Which session policy this window mints with (#331): the guardrail check
-	// reads the write role's policies through the read role. Outside b.mu, with
-	// the write hold still up; it never refuses the grant, and any result but
-	// attached means today's full policy.
-	gctx, gcancel := context.WithTimeout(context.Background(), b.guardTimeout)
-	gres := b.checkGuardrail(gctx, sid, sv.Agent, conn, *bnd)
-	gcancel()
+	// The guardrail check (#331, #392): a window is granted only on a current
+	// one. It reads the write role's policies (and the workload boundary with
+	// allow_iam) through the read role, outside b.mu with the write hold still
+	// up, and retries once when it timed out or failed. An extend whose check
+	// still cannot finish falls back to the result its own window was last
+	// granted or extended on; a first grant never does.
+	live := b.grantGuardrail(sid, sv.Agent, conn, *bnd)
+	gres, fallback := live, false
+	var snapGen uint64
+	if gres.State == awsprobe.GuardrailUnverified {
+		b.mu.Lock()
+		if old := b.elev[sid]; old != nil && !old.pending && old.conn == conn && old.verified.State.Current() {
+			snapGen = old.gen
+			gres, fallback = old.verified, true
+		}
+		b.mu.Unlock()
+	}
+	if msg := guardrailRefusal(gres, bnd.Prod); msg != "" {
+		row.Guardrail = string(gres.State)
+		return refuse(msg) // before any change to b.elev: a refused extend leaves the window as it is
+	}
 	guarded := slimWindow(gres, bnd.Elevate)
 
 	// The claim and guardrail checks can take a while: the window is measured from here.
@@ -302,6 +388,14 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 		b.mu.Unlock()
 		return refuse("a grant for this session is still being recorded; try again in a moment")
 	}
+	if fallback && (old == nil || old.gen != snapGen) {
+		// The window the cached result belonged to ended (or changed) while the
+		// check ran: this is a first grant now, and a first grant never runs on
+		// a cached result. Refuse on the live check's own result.
+		b.mu.Unlock()
+		row.Guardrail = string(live.State)
+		return refuse(guardrailRefusal(live, bnd.Prod))
+	}
 	var gen uint64
 	if old == nil {
 		// A new window starts pending: it grants nothing (elevatedLocked) until its
@@ -309,7 +403,7 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 		// and unchanged, until its own row is written.
 		b.gen++
 		gen = b.gen
-		e := &elevation{until: until, grantedAt: now, reason: row.Reason, conn: conn, row: row, gen: gen, pending: true, guarded: guarded}
+		e := &elevation{until: until, grantedAt: now, reason: row.Reason, conn: conn, row: row, gen: gen, pending: true, guarded: guarded, verified: gres}
 		e.timer = b.after(until.Sub(now), func() { b.expire(sid, gen) })
 		b.elev[sid] = e
 		// A drop's leftover is cleared only when it is this connection's or its
@@ -329,6 +423,9 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	b.mu.Unlock()
 
 	row.Action, row.Until, row.Guardrail = action, until, string(gres.State)
+	if fallback {
+		row.Guardrail += guardrailLastVerifiedSuffix
+	}
 	if err := b.appr.RecordApproval(row); err != nil {
 		b.mu.Lock()
 		if cur := b.elev[sid]; cur != nil && cur.gen == gen { // fail closed, extend included
@@ -355,7 +452,7 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	ng := b.gen
 	nrow := row
 	nrow.Guardrail = "" // later rows of the window (drop, expiry) carry none
-	ne := &elevation{until: until, grantedAt: cur.grantedAt, lastExp: cur.lastExp, reason: row.Reason, conn: cur.conn, row: nrow, gen: ng, guarded: guarded}
+	ne := &elevation{until: until, grantedAt: cur.grantedAt, lastExp: cur.lastExp, reason: row.Reason, conn: cur.conn, row: nrow, gen: ng, guarded: guarded, verified: gres}
 	ne.timer = b.after(until.Sub(b.now()), func() { b.expire(sid, ng) }) // the write took time: measure what is left now
 	b.elev[sid] = ne
 	return viewOf(ne), nil

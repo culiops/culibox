@@ -88,6 +88,7 @@ type fakeReader struct {
 	buildErr error
 	docsErr  error
 	block    chan struct{}
+	errFirst int      // the first errFirst PolicyDocs calls fail with a plain error (a glitch)
 	managed  []string // ARNs ManagedPolicyDoc was asked for
 	// boundaryDoc and boundaryErr answer ManagedPolicyDoc.
 	boundaryDoc string
@@ -123,6 +124,10 @@ func (f *fakeReader) PolicyDocs(ctx context.Context, roleName string) ([]string,
 	f.mu.Lock()
 	f.names = append(f.names, roleName)
 	docs, err, block := f.docs, f.docsErr, f.block
+	if f.errFirst > 0 {
+		f.errFirst--
+		err = errors.New("transient")
+	}
 	f.mu.Unlock()
 	if block != nil {
 		select {
@@ -475,76 +480,119 @@ func TestElevateGuardrailAttachedMintsSlim(t *testing.T) {
 	}
 }
 
-func TestElevateGuardrailMissingMintsFull(t *testing.T) {
-	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
-	withTimers(b)
-	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDoc(t, awsscope.GuardrailDenies()[0])}}
-	b.SetPolicyReader(fr.reader())
-	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
-		t.Fatalf("a missing guardrail must not refuse the grant: %v", err)
+// refusalOf is the message of an ErrElevateRefused error.
+func refusalOf(t *testing.T, err error) string {
+	t.Helper()
+	if !errors.Is(err, ErrElevateRefused) {
+		t.Fatalf("want a refusal, got %v", err)
 	}
-	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "missing" {
-		t.Fatalf("row %+v", r)
+	return strings.TrimPrefix(err.Error(), ErrElevateRefused.Error()+": ")
+}
+
+// noWriteMint fails when a window minted (or could mint) a write credential.
+func noWriteMint(t *testing.T, b *Broker, fm *fakeMinter) {
+	t.Helper()
+	fm.mu.Lock()
+	for _, c := range fm.calls {
+		if c.RoleARN == writeRole {
+			fm.mu.Unlock()
+			t.Fatalf("a write-role mint after a refused grant: %+v", c)
+		}
 	}
-	mintOnce(t, b)
-	full, _ := policies(t)
-	if got := writeMint(t, fm).Policy; got != full {
-		t.Fatalf("a missing guardrail must mint the full policy:\n%s", got)
+	fm.mu.Unlock()
+	if v, _ := b.Elevation("aws-1"); v.Active {
+		t.Fatalf("a window exists: %+v", v)
 	}
 }
 
-func TestElevateGuardrailUnverifiedUsesFullPolicy(t *testing.T) {
+func TestElevateRefusesWithoutGuardrail(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	b.SetPolicyReader((&fakeReader{docs: []string{powerUserDoc, guardrailDoc(t, awsscope.GuardrailDenies()[0])}}).reader())
+	_, err := b.Elevate("aws-1", cookie(60))
+	if got := refusalOf(t, err); got != msgGuardrailNeeded {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "missing" {
+		t.Fatalf("row %+v", r)
+	}
+	noWriteMint(t, b, fm)
+}
+
+func TestElevateRefusesOutdatedGuardrail(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t, "ec2:DeleteVolume")}}).reader())
+	_, err := b.Elevate("aws-1", cookie(60))
+	if got := refusalOf(t, err); got != msgGuardrailNeeded {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "outdated" {
+		t.Fatalf("row %+v", r)
+	}
+	noWriteMint(t, b, fm)
+}
+
+func TestElevateRefusesUnverifiedGuardrail(t *testing.T) {
 	denied := &smithy.GenericAPIError{Code: "AccessDenied"}
-	for name, setReader := range map[string]func(*Broker){
-		"nil reader":  func(b *Broker) {},
-		"read error":  func(b *Broker) { b.SetPolicyReader((&fakeReader{docsErr: errors.New("boom")}).reader()) },
-		"read denied": func(b *Broker) { b.SetPolicyReader((&fakeReader{docsErr: denied}).reader()) },
-		"build error": func(b *Broker) { b.SetPolicyReader((&fakeReader{buildErr: errors.New("cfg")}).reader()) },
+	for name, c := range map[string]struct {
+		setReader func(*Broker)
+		reason    string
+	}{
+		"read error":  {func(b *Broker) { b.SetPolicyReader((&fakeReader{docsErr: errors.New("boom")}).reader()) }, "Run culibox doctor to see why"},
+		"read denied": {func(b *Broker) { b.SetPolicyReader((&fakeReader{docsErr: denied}).reader()) }, "The read role cannot read the write role's IAM policies: give it IAM read access (AWS ReadOnlyAccess has it)"},
+		"build error": {func(b *Broker) { b.SetPolicyReader((&fakeReader{buildErr: errors.New("cfg")}).reader()) }, "Run culibox doctor to see why"},
 	} {
 		b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
 		withTimers(b)
-		setReader(b)
-		if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
-			t.Fatalf("%s: an unverified guardrail must not refuse the grant: %v", name, err)
+		c.setReader(b)
+		_, err := b.Elevate("aws-1", cookie(60))
+		want := msgGuardrailUnverifiedLead + " " + c.reason + ". Try again."
+		if got := refusalOf(t, err); got != want {
+			t.Fatalf("%s: message %q, want %q", name, got, want)
 		}
-		if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "unverified" {
+		if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "unverified" {
 			t.Fatalf("%s: row %+v", name, r)
 		}
-		mintOnce(t, b)
-		full, _ := policies(t)
-		if got := writeMint(t, fm).Policy; got != full {
-			t.Fatalf("%s: want the full policy", name)
-		}
+		noWriteMint(t, b, fm)
 	}
 }
 
-// With no reader installed the grant mints nothing for the check.
-func TestElevateWithoutReaderMakesNoCheckMint(t *testing.T) {
+// With no reader installed the grant is refused and mints nothing.
+func TestElevateWithoutReaderRefusesWithoutAMint(t *testing.T) {
 	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
-	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
-		t.Fatal(err)
+	b.SetPolicyReader(nil)
+	_, err := b.Elevate("aws-1", cookie(60))
+	if got := refusalOf(t, err); !strings.HasPrefix(got, msgGuardrailUnverifiedLead) {
+		t.Fatalf("message %q", got)
 	}
 	if fm.callCount() != 0 {
-		t.Fatalf("minted %d times for a grant", fm.callCount())
+		t.Fatalf("minted %d times for a refused grant", fm.callCount())
 	}
 	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailUnverified || got.Reason != awsprobe.ReasonProbeDisabled {
 		t.Fatalf("cache %+v", got)
 	}
-	if r := lastApproval(rec); r.Guardrail != "unverified" {
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "unverified" {
 		t.Fatalf("row %+v", r)
 	}
 }
 
-// Only grant and extend rows carry the state.
-func TestOnlyGrantAndExtendRowsCarryTheGuardrail(t *testing.T) {
+// A grant, an extend and a guardrail refusal carry the check's state; a drop
+// and an expiry carry none.
+func TestGrantExtendAndGuardrailRefusalRowsCarryTheGuardrail(t *testing.T) {
 	b, _, rec, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	ts := withTimers(b)
-	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b.SetPolicyReader(fr.reader())
 	b.Elevate("aws-1", cookie(30))
 	*now = now.Add(time.Minute)
 	b.Elevate("aws-1", cookie(60))
 	b.Drop("aws-1", CredCookie)
+	fr.set([]string{powerUserDoc}, nil)
+	b.Elevate("aws-1", cookie(30)) // refused: the guardrail is gone
+	fr.set([]string{guardrailDoc(t)}, nil)
+	*now = now.Add(deniedWindow) // past the refusal throttle
 	b.Elevate("aws-1", cookie(30))
 	(*ts)[len(*ts)-1].f() // the window expires
 	b.RefuseElevation("aws-1", CredBearer, "bad origin")
@@ -552,19 +600,284 @@ func TestOnlyGrantAndExtendRowsCarryTheGuardrail(t *testing.T) {
 	for _, r := range rec.appr {
 		seen = append(seen, r.Action)
 		want := ""
-		if r.Action == ActionGranted || r.Action == ActionExtended {
+		switch {
+		case r.Action == ActionGranted || r.Action == ActionExtended:
 			want = "attached"
+		case r.Action == ActionRefused && r.Error == msgGuardrailNeeded:
+			want = "missing"
 		}
 		if r.Guardrail != want {
-			t.Errorf("%s row has guardrail %q, want %q", r.Action, r.Guardrail, want)
+			t.Errorf("%s row (%q) has guardrail %q, want %q", r.Action, r.Error, r.Guardrail, want)
 		}
 	}
-	if len(seen) < 6 {
+	if len(seen) < 7 {
 		t.Fatalf("actions %v", seen)
 	}
 }
 
-func TestExtendRechecksGuardrail(t *testing.T) {
+// A blocked check is retried once, then refuses: two attempts, each under its own bound.
+func TestElevateGuardrailTimeoutRetriesThenRefuses(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	b.guardTimeout = 50 * time.Millisecond
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}, block: make(chan struct{})} // never released: only ctx ends it
+	b.SetPolicyReader(fr.reader())
+	start := time.Now()
+	_, err := b.Elevate("aws-1", cookie(60))
+	want := msgGuardrailUnverifiedLead + " The check timed out. Try again."
+	if got := refusalOf(t, err); got != want {
+		t.Fatalf("message %q", got)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("the grant waited %v", d)
+	}
+	if fr.builds() != 2 {
+		t.Fatalf("%d attempts, want 2", fr.builds())
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "unverified" {
+		t.Fatalf("row %+v", r)
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailUnverified || got.Reason != awsprobe.ReasonTimeout {
+		t.Fatalf("cache %+v", got)
+	}
+	noWriteMint(t, b, fm)
+}
+
+// A glitch on the first attempt is retried and the second one grants.
+func TestElevateGuardrailRetriesOnce(t *testing.T) {
+	b, _, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}, errFirst: 1}
+	b.SetPolicyReader(fr.reader())
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatal(err)
+	}
+	if fr.builds() != 2 {
+		t.Fatalf("%d attempts, want 2", fr.builds())
+	}
+	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "attached" {
+		t.Fatalf("row %+v", r)
+	}
+}
+
+// A definite reason (here: no permission) is not retried.
+func TestElevateGuardrailNoRetryOnDefiniteReasons(t *testing.T) {
+	b, _, _, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	fr := &fakeReader{docsErr: &smithy.GenericAPIError{Code: "AccessDenied"}}
+	b.SetPolicyReader(fr.reader())
+	if _, err := b.Elevate("aws-1", cookie(60)); !errors.Is(err, ErrElevateRefused) {
+		t.Fatalf("err %v", err)
+	}
+	if fr.builds() != 1 {
+		t.Fatalf("%d attempts, want 1", fr.builds())
+	}
+}
+
+// deletesAllowedDocs is a write role that opted out of the irreversible class
+// (allow_irreversible_deletes): the #331 denies and the marker statement.
+func deletesAllowedDocs(t *testing.T) []string {
+	t.Helper()
+	marker := `{"Statement":[{"Sid":"` + awsscope.DeletesAllowedSid + `","Effect":"Deny","Action":"iam:DeletePolicy","Resource":"*"}]}`
+	return []string{guardrailDoc(t, awsscope.IrreversibleDenies()...), marker}
+}
+
+func TestElevateDeletesAllowedGrantsAndRecords(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	b.SetPolicyReader((&fakeReader{docs: deletesAllowedDocs(t)}).reader())
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatal(err)
+	}
+	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "deletes_allowed" {
+		t.Fatalf("row %+v", r)
+	}
+	mintOnce(t, b)
+	_, slim := policies(t)
+	if got := writeMint(t, fm).Policy; got != slim {
+		t.Fatalf("an opted-out account with allow_iam off mints the slim policy, got:\n%s", got)
+	}
+}
+
+func TestElevateProdDeletesAllowedRefuses(t *testing.T) {
+	sv := liveElev()
+	sv.AWS = elevBnd()
+	sv.AWS.Prod = true
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": sv})
+	withTimers(b)
+	b.SetPolicyReader((&fakeReader{docs: deletesAllowedDocs(t)}).reader())
+	_, err := b.Elevate("aws-1", ElevateRequest{Minutes: 60, Cred: CredCookie, ConfirmLabel: sv.AWS.Label})
+	if got := refusalOf(t, err); got != msgGuardrailProdDeletes {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "deletes_allowed" {
+		t.Fatalf("row %+v", r)
+	}
+	noWriteMint(t, b, fm)
+}
+
+// grantedWindow grants a 60 minute window on the shared setup and returns what the tests
+// below compare an extend against.
+func grantedWindow(t *testing.T, sv SessionView, fr *fakeReader) (*Broker, *memRec, *time.Time, ElevationView) {
+	t.Helper()
+	b, _, rec, now := setup(t, map[string]SessionView{"aws-1": sv})
+	withTimers(b)
+	b.SetPolicyReader(fr.reader())
+	v, err := b.Elevate("aws-1", ElevateRequest{Minutes: 60, Cred: CredCookie, ConfirmLabel: sv.AWS.Label})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(5 * time.Minute)
+	return b, rec, now, v
+}
+
+func windowStillOpen(t *testing.T, b *Broker, want ElevationView) {
+	t.Helper()
+	v, _ := b.Elevation("aws-1")
+	if !v.Active || !v.Until.Equal(want.Until) {
+		t.Fatalf("the window changed: %+v, want until %v", v, want.Until)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.elevatedLocked("aws-1", b.now()); !ok {
+		t.Fatal("the window no longer mints write credentials")
+	}
+}
+
+func TestExtendRefusedKeepsTheWindow(t *testing.T) {
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b, rec, _, v := grantedWindow(t, liveElev(), fr)
+	fr.set([]string{powerUserDoc}, nil)
+	_, err := b.Elevate("aws-1", cookie(60))
+	if got := refusalOf(t, err); got != msgGuardrailNeeded {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "missing" {
+		t.Fatalf("row %+v", r)
+	}
+	windowStillOpen(t, b, v)
+}
+
+func TestExtendProdDeletesAllowedRefusesAndKeepsTheWindow(t *testing.T) {
+	sv := liveElev()
+	sv.AWS = elevBnd()
+	sv.AWS.Prod = true
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b, rec, _, v := grantedWindow(t, sv, fr)
+	fr.set(deletesAllowedDocs(t), nil)
+	_, err := b.Elevate("aws-1", ElevateRequest{Minutes: 60, Cred: CredCookie, ConfirmLabel: sv.AWS.Label})
+	if got := refusalOf(t, err); got != msgGuardrailProdDeletes {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "deletes_allowed" {
+		t.Fatalf("row %+v", r)
+	}
+	windowStillOpen(t, b, v)
+}
+
+// An extend whose check cannot finish goes ahead on the result its own window
+// was granted on, and says so in the row.
+func TestExtendUnverifiedUsesTheWindowsLastVerifiedResult(t *testing.T) {
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b, rec, _, v := grantedWindow(t, liveElev(), fr)
+	b.mu.Lock()
+	first := b.elev["aws-1"].verified
+	b.mu.Unlock()
+	fr.set(nil, errors.New("boom"))
+	ev, err := b.Elevate("aws-1", cookie(60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.Until.After(v.Until) {
+		t.Fatalf("the extend did not move the end: %v then %v", v.Until, ev.Until)
+	}
+	if r := lastApproval(rec); r.Action != ActionExtended || r.Guardrail != "attached_last_verified" {
+		t.Fatalf("row %+v", r)
+	}
+	b.mu.Lock()
+	got := b.elev["aws-1"].verified
+	b.mu.Unlock()
+	if got.State != awsprobe.GuardrailAttached || !got.CheckedAt.Equal(first.CheckedAt) {
+		t.Fatalf("the window's verified result changed: %+v, was %+v", got, first)
+	}
+}
+
+func TestExtendUnverifiedAfterNoVerifiedResultRefuses(t *testing.T) {
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b, rec, _, v := grantedWindow(t, liveElev(), fr)
+	b.mu.Lock()
+	b.elev["aws-1"].verified = awsprobe.GuardrailResult{} // a window with no current result of its own
+	b.mu.Unlock()
+	fr.set(nil, errors.New("boom"))
+	_, err := b.Elevate("aws-1", cookie(60))
+	if got := refusalOf(t, err); !strings.HasPrefix(got, msgGuardrailUnverifiedLead) {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "unverified" {
+		t.Fatalf("row %+v", r)
+	}
+	windowStillOpen(t, b, v)
+}
+
+// The window ends between the fallback snapshot and the decision: what is left
+// is a first grant, and a first grant never runs on a cached result.
+func TestExtendFallbackNeverBecomesAFirstGrant(t *testing.T) {
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b, rec, _, _ := grantedWindow(t, liveElev(), fr)
+	fr.set(nil, errors.New("boom"))
+	// The first clock read after the extend's last failed attempt is the grant's
+	// own "measured from here" one, after the fallback snapshot: drop there.
+	base := b.now
+	reads, fired := 0, false
+	b.now = func() time.Time {
+		if fr.builds() >= 3 && !fired {
+			if reads++; reads == 2 {
+				fired = true
+				b.Drop("aws-1", CredCookie)
+			}
+		}
+		return base()
+	}
+	_, err := b.Elevate("aws-1", cookie(60))
+	if !fired {
+		t.Fatal("the window was never dropped between the snapshot and the decision")
+	}
+	if got := refusalOf(t, err); !strings.HasPrefix(got, msgGuardrailUnverifiedLead) {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "unverified" {
+		t.Fatalf("row %+v", r)
+	}
+	if v, _ := b.Elevation("aws-1"); v.Active {
+		t.Fatalf("a window exists: %+v", v)
+	}
+}
+
+// KickGuardrail fills the display cache; a first grant ignores it and checks live.
+func TestFirstGrantNeverUsesACachedResult(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	fr := &fakeReader{docs: []string{guardrailDoc(t)}}
+	b.SetPolicyReader(fr.reader())
+	b.KickGuardrail("aws-1", "aws", config.Bindings{AWS: elevBnd()})
+	b.probeWG.Wait()
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailAttached {
+		t.Fatalf("cache %+v", got)
+	}
+	fr.set(nil, errors.New("boom"))
+	_, err := b.Elevate("aws-1", cookie(60))
+	if got := refusalOf(t, err); !strings.HasPrefix(got, msgGuardrailUnverifiedLead) {
+		t.Fatalf("message %q", got)
+	}
+	if r := lastApproval(rec); r.Action != ActionRefused || r.Guardrail != "unverified" {
+		t.Fatalf("row %+v", r)
+	}
+	noWriteMint(t, b, fm)
+}
+
+// An extend checks again: an account that opts out of the irreversible class
+// meanwhile is extended on its new state, and the cache key follows the extend.
+func TestExtendRechecksTheGuardrailAndFollowsAnOptOut(t *testing.T) {
 	b, fm, rec, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
 	fr := &fakeReader{docs: []string{powerUserDoc, guardrailDoc(t)}}
@@ -573,7 +886,7 @@ func TestExtendRechecksGuardrail(t *testing.T) {
 		t.Fatal(err)
 	}
 	mintOnce(t, b)
-	full, slim := policies(t)
+	_, slim := policies(t)
 	if got := writeMint(t, fm).Policy; got != slim {
 		t.Fatal("the first window should be slim")
 	}
@@ -584,29 +897,31 @@ func TestExtendRechecksGuardrail(t *testing.T) {
 	}
 	k1 := keyOf()
 
-	// The role loses the guardrail; the window already open keeps its mode, the
-	// extend re-checks.
-	fr.set([]string{powerUserDoc}, nil)
+	// The account opts out of the class; the extend re-checks and records it.
+	fr.set(append([]string{powerUserDoc}, deletesAllowedDocs(t)...), nil)
 	*now = now.Add(5 * time.Minute)
 	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
 		t.Fatalf("extend: %v", err)
 	}
-	if r := lastApproval(rec); r.Action != ActionExtended || r.Guardrail != "missing" {
+	if r := lastApproval(rec); r.Action != ActionExtended || r.Guardrail != "deletes_allowed" {
 		t.Fatalf("extend row %+v", r)
 	}
 	if k2 := keyOf(); k2 == k1 {
 		t.Fatalf("the cache key did not change on extend: %s", k1)
 	}
-	*now = now.Add(time.Second) // past the mint rate window is not needed; a new key misses the cache
+	*now = now.Add(time.Second) // a new key misses the cache
 	mintOnce(t, b)
-	if got := writeMint(t, fm).Policy; got != full {
-		t.Fatalf("an extend over a role without the guardrail must mint the full policy")
+	if got := writeMint(t, fm).Policy; got != slim {
+		t.Fatalf("an extend over an opted-out role (allow_iam off) should mint the slim policy")
 	}
 
 	// And back: attached again on the next extend.
 	fr.set([]string{powerUserDoc, guardrailDoc(t)}, nil)
 	if _, err := b.Elevate("aws-1", cookie(30)); err != nil {
 		t.Fatal(err)
+	}
+	if r := lastApproval(rec); r.Action != ActionExtended || r.Guardrail != "attached" {
+		t.Fatalf("extend row %+v", r)
 	}
 	mintOnce(t, b)
 	if got := writeMint(t, fm).Policy; got != slim {
@@ -712,6 +1027,7 @@ func TestProbeBaseKickDedupes(t *testing.T) {
 
 func TestProbeBaseKickWithoutReaderRecordsProbeDisabled(t *testing.T) {
 	b, fm, _, _ := setup(t, nil)
+	b.SetPolicyReader(nil)
 	b.ProbeBase("aws-1", "aws", elevBindings())
 	b.probeWG.Wait()
 	if fm.callCount() != 0 {
@@ -869,43 +1185,18 @@ func TestSlimWindowRule(t *testing.T) {
 		el   *config.AWSElevate
 		want bool
 	}{
-		"attached, allow_iam off": {att, &config.AWSElevate{}, true},
-		"attached, allow_iam on":  {att, &config.AWSElevate{AllowIAM: true}, false},
-		"attached, no elevate":    {att, nil, false},
-		"missing":                 {awsprobe.GuardrailResult{State: awsprobe.GuardrailMissing}, &config.AWSElevate{}, false},
-		"unverified":              {awsprobe.GuardrailNotChecked(), &config.AWSElevate{}, false},
+		"attached, allow_iam off":        {att, &config.AWSElevate{}, true},
+		"attached, allow_iam on":         {att, &config.AWSElevate{AllowIAM: true}, false},
+		"deletes_allowed, allow_iam off": {awsprobe.GuardrailResult{State: awsprobe.GuardrailDeletesAllowed}, &config.AWSElevate{}, true},
+		"deletes_allowed, allow_iam on":  {awsprobe.GuardrailResult{State: awsprobe.GuardrailDeletesAllowed}, &config.AWSElevate{AllowIAM: true}, false},
+		"attached, no elevate":           {att, nil, false},
+		"missing":                        {awsprobe.GuardrailResult{State: awsprobe.GuardrailMissing}, &config.AWSElevate{}, false},
+		"outdated":                       {awsprobe.GuardrailResult{State: awsprobe.GuardrailOutdated}, &config.AWSElevate{}, false},
+		"unverified":                     {awsprobe.GuardrailNotChecked(), &config.AWSElevate{}, false},
 	} {
 		if got := slimWindow(c.res, c.el); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
-	}
-}
-
-// A check that cannot finish within the grant-time bound does not hold the
-// grant: it succeeds, the row says unverified and the window mints the full policy.
-func TestElevateGuardrailTimeoutStillGrants(t *testing.T) {
-	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
-	withTimers(b)
-	b.guardTimeout = 50 * time.Millisecond
-	fr := &fakeReader{docs: []string{guardrailDoc(t)}, block: make(chan struct{})} // never released: only ctx ends it
-	b.SetPolicyReader(fr.reader())
-	start := time.Now()
-	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
-		t.Fatalf("a timed-out check must not refuse the grant: %v", err)
-	}
-	if d := time.Since(start); d > 4*time.Second {
-		t.Fatalf("the grant waited %v", d)
-	}
-	if r := lastApproval(rec); r.Action != ActionGranted || r.Guardrail != "unverified" {
-		t.Fatalf("row %+v", r)
-	}
-	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailUnverified || got.Reason != awsprobe.ReasonTimeout {
-		t.Fatalf("cache %+v", got)
-	}
-	mintOnce(t, b)
-	full, _ := policies(t)
-	if got := writeMint(t, fm).Policy; got != full {
-		t.Fatal("a timed-out check must mint the full policy")
 	}
 }
 
