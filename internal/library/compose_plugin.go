@@ -83,12 +83,34 @@ func pluginServer(plugin string, rec ServerRec, env ResolveEnv) (bundle.LibServe
 		}
 		return drop(bundle.CodePluginServer, reasonPluginName)
 	}
-	if rec.LeftOut != "" {
-		return drop(bundle.CodePluginServer, rec.LeftOut)
-	}
 	var cfg map[string]any
 	if err := json.Unmarshal(rec.Config, &cfg); err != nil || cfg == nil {
 		return drop(bundle.CodePluginServer, bundle.ReasonNotInBox)
+	}
+	rawURL, _ := cfg["url"].(string)
+	// varReason is the ${VAR} reason; a url server's carries the way on (P34).
+	varReason := func() string {
+		if rawURL != "" {
+			return bundle.ReasonUnresolvedVar + ReasonPluginTokenSuffix
+		}
+		return bundle.ReasonUnresolvedVar
+	}
+	if rec.LeftOut != "" {
+		if rec.LeftOut == bundle.ReasonUnresolvedVar {
+			return drop(bundle.CodePluginServer, varReason())
+		}
+		return drop(bundle.CodePluginServer, rec.LeftOut)
+	}
+	// A box path means nothing in a url or a header, and a variable there could
+	// make the host, scheme or port something the reach rules never saw: left
+	// out before any substitution, and the url judged on its own words.
+	if hasVar(cfg["url"]) || hasVar(cfg["headers"]) {
+		return drop(bundle.CodePluginServer, varReason())
+	}
+	if rawURL != "" {
+		if _, left := urlReach(rawURL); left != "" {
+			return drop(bundle.CodePluginServer, left)
+		}
 	}
 	root := ""
 	if env.PluginsAt != "" {
@@ -97,10 +119,15 @@ func pluginServer(plugin string, rec ServerRec, env ResolveEnv) (bundle.LibServe
 			cfg[k] = substituteRoot(v, root)
 		}
 	}
+	// Nothing may keep a "${" after the folder is filled in: a nested
+	// ${A${CLAUDE_PLUGIN_ROOT}} turns into a form the variable check misses.
+	if hasVar(cfg) {
+		return drop(bundle.CodePluginServer, varReason())
+	}
 	cmd, _ := cfg["command"].(string)
 	if reason, bad := bundle.MCPRejectReason(cfg, map[string]bool{cmd: true}); bad {
-		if u, _ := cfg["url"].(string); u != "" && reason == bundle.ReasonUnresolvedVar {
-			reason += ReasonPluginTokenSuffix
+		if rawURL != "" && reason == bundle.ReasonUnresolvedVar {
+			reason = varReason()
 		}
 		return drop(bundle.CodePluginServer, reason)
 	}
@@ -110,7 +137,44 @@ func pluginServer(plugin string, rec ServerRec, env ResolveEnv) (bundle.LibServe
 	if cmd != "" && root != "" {
 		cfg["env"] = map[string]any{pluginRootVar: root}
 	}
-	return bundle.LibServer{Name: name, Entry: plugin, Probe: cmd, Server: cfg}, bundle.Drop{}, true
+	probe := cmd
+	if insidePlugin(cmd, root) {
+		probe = "" // a file of the copy, which the session checks file by file
+	}
+	return bundle.LibServer{Name: name, Entry: plugin, Probe: probe, Server: cfg}, bundle.Drop{}, true
+}
+
+// insidePlugin reports that cmd, one word, names a file strictly inside the
+// plugin's own folder once its dots are resolved. The image never holds the
+// session's copy, so the image probe cannot judge it; a path that climbs out
+// of the folder (root/../other/x) is not inside, keeps its probe, and so is
+// left out when the image lacks it.
+func insidePlugin(cmd, root string) bool {
+	if root == "" || cmd == "" || strings.ContainsAny(cmd, " \t\r\n\x00") {
+		return false
+	}
+	return strings.HasPrefix(path.Clean(cmd), root+"/")
+}
+
+// hasVar reports a "${" in any string of v: a value, or a key of a map.
+func hasVar(v any) bool {
+	switch t := v.(type) {
+	case string:
+		return strings.Contains(t, "${")
+	case []any:
+		for _, e := range t {
+			if hasVar(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, e := range t {
+			if strings.Contains(k, "${") || hasVar(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // substituteRoot replaces ${CLAUDE_PLUGIN_ROOT} in every string of v.

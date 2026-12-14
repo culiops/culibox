@@ -859,14 +859,20 @@ func serverRec(name string, d map[string]any, mcp bool) (ServerRec, error) {
 	if mcp && rawURL != "" {
 		rec.Host, rec.LeftOut = urlReach(rawURL)
 	}
+	// A box path means nothing in a url or a header, and a variable there could
+	// make the host, scheme or port something no rule above has seen: left out,
+	// with the ${VAR} words, unless a reach rule already refused it.
+	if mcp && rec.LeftOut == "" && (hasVar(d["url"]) || hasVar(d["headers"])) {
+		rec.LeftOut = bundle.ReasonUnresolvedVar
+	}
 	return rec, nil
 }
 
 // urlReach is the host of an MCP server's url and, for a shape that can never
 // load, the 1a words that say why (not https, a port other than 443, an IP
 // literal, a url that carries a credential or does not parse). The rules are
-// ParseAddress's. A url with a ${VAR} in it is not judged: the variable may
-// make it valid, and the spawn applies every other rule.
+// ParseAddress's. A url with a ${VAR} in it is not judged here: serverRec and
+// the spawn leave a server with a variable in its url out.
 func urlReach(raw string) (host, leftOut string) {
 	if a, err := ParseAddress(raw); err == nil {
 		return a.Host, ""

@@ -299,7 +299,7 @@ func TestPluginInventoryMCPSpellings(t *testing.T) {
 		"port 443":     {"https://mcp.example.com:443/mcp", "mcp.example.com", "http", false},
 		"IP literal":   {"https://100.64.0.7/mcp", "100.64.0.7", "http", true},
 		"localhost":    {"https://localhost/mcp", "localhost", "http", true},
-		"var in a url": {"https://${HOST}/mcp", "", "http", false},
+		"var in a url": {"https://${HOST}/mcp", "", "http", true},
 	}
 	for name, c := range reach {
 		t.Run(name, func(t *testing.T) {

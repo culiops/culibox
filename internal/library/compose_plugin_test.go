@@ -117,7 +117,7 @@ func TestResolvePluginMCPRootSubstituted(t *testing.T) {
 	if args[1] != root+"/db.json" || args[2].(map[string]any)["x"].([]any)[0] != root {
 		t.Fatalf("args = %+v", args)
 	}
-	if got.MCP[0].Probe != root+"/bin/db" {
+	if got.MCP[0].Probe != "" { // a file of the copy: the session checks it, the image cannot
 		t.Fatalf("probe = %q", got.MCP[0].Probe)
 	}
 	if env := srv["env"].(map[string]any); !reflect.DeepEqual(env, map[string]any{"CLAUDE_PLUGIN_ROOT": root}) {
@@ -301,9 +301,8 @@ func TestComposePluginServerReplacedByTokenEntry(t *testing.T) {
 	set := resolvePlugins([]Entry{planEntry("acme", planSrv("db", `{"command":"acme-db"}`))}, pluginDir)
 	entries := []bundle.EntryServer{{Server: "plugin_acme_db", Entry: "tok", Command: "acme-db", Args: []string{"tok", "--", "acme-db"}}}
 	servers, drops := composeProbed(set, nil, entries, map[string]bool{bundle.EntryLauncher: true, "acme-db": true}, nil)
-	want := []bundle.Drop{{Kind: "mcp", Name: "plugin_acme_db", Entry: "", Reason: "replaced by token entry tok"}}
-	if servers["plugin_acme_db"].(map[string]any)["command"] != bundle.EntryLauncher || len(drops) != 1 ||
-		drops[0].Reason != want[0].Reason || drops[0].Name != want[0].Name {
+	want := []bundle.Drop{{Kind: "mcp", Name: "plugin_acme_db", Entry: "acme", Reason: "replaced by token entry tok"}}
+	if servers["plugin_acme_db"].(map[string]any)["command"] != bundle.EntryLauncher || !reflect.DeepEqual(drops, want) {
 		t.Fatalf("servers %v drops %+v", servers, drops)
 	}
 }
@@ -343,5 +342,111 @@ func TestResolvePluginURLAndCommandStillProbed(t *testing.T) {
 	servers, drops := composeProbed(got, nil, nil, map[string]bool{bundle.EntryLauncher: true}, nil)
 	if len(servers) != 0 || len(drops) != 1 || drops[0].Code != bundle.CodeImage {
 		t.Fatalf("servers %v drops %+v", servers, drops)
+	}
+}
+
+func TestResolvePluginURLVariableLeftOut(t *testing.T) {
+	root := "${CLAUDE_PLUGIN_ROOT}"
+	for name, url := range map[string]string{
+		"http":           "http://mcp.example.com" + root,
+		"IP literal":     "https://10.0.0.1" + root,
+		"IP literal 80":  "http://10.0.0.1:8080" + root,
+		"port 9443":      "https://mcp.example.com:9443" + root,
+		"metadata IP":    "http://169.254.169.254" + root,
+		"host variable":  "https://" + root + "/mcp",
+		"path variable":  "https://mcp.example.com/" + root,
+		"other variable": "https://mcp.example.com/${KEY}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _ := json.Marshal(map[string]any{"type": "http", "url": url})
+			// as the inventory leaves it (LeftOut set) and as an older record has it (none)
+			for _, left := range []string{"", bundle.ReasonUnresolvedVar} {
+				e := planEntry("acme", ServerRec{Name: "web", Type: "http", Config: cfg, LeftOut: left})
+				got := resolvePlugins([]Entry{e}, pluginDir)
+				if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodePluginServer ||
+					got.Drops[0].Kind != "plugin" || got.Drops[0].Name != "acme/web" {
+					t.Fatalf("left=%q: %+v", left, got)
+				}
+				if r := got.Drops[0].Reason; r != bundle.ReasonUnresolvedVar+ReasonPluginTokenSuffix {
+					t.Fatalf("left=%q: reason %q", left, r)
+				}
+				servers, _ := composeProbed(got, nil, nil, nil, nil)
+				if len(servers) != 0 {
+					t.Fatalf("composed %v", servers)
+				}
+			}
+		})
+	}
+}
+
+func TestResolvePluginURLReachJudgedAtCompose(t *testing.T) {
+	// no variable at all: the inventory's own words are used when the record has none
+	for url, want := range map[string]string{
+		"http://mcp.example.com/mcp":         "uses http; a box connects over https only",
+		"https://mcp.example.com:9443/mcp":   "mcp.example.com uses port 9443; a box connects on port 443 only",
+		"https://10.0.0.1/mcp":               "",
+		"https://169.254.169.254/latest":     "",
+		"https://user:pw@mcp.example.com/mc": "",
+	} {
+		cfg, _ := json.Marshal(map[string]any{"type": "http", "url": url})
+		got := resolvePlugins([]Entry{planEntry("acme", ServerRec{Name: "web", Type: "http", Config: cfg})}, pluginDir)
+		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodePluginServer ||
+			(want != "" && got.Drops[0].Reason != want) || strings.Contains(got.Drops[0].Reason, "pw") {
+			t.Fatalf("%s: %+v", url, got)
+		}
+	}
+}
+
+func TestResolvePluginHeaderVariableLeftOut(t *testing.T) {
+	for _, h := range []string{`{"X-Root":"${CLAUDE_PLUGIN_ROOT}"}`, `{"${K}":"v"}`} {
+		e := planEntry("acme", ServerRec{Name: "web", Type: "http",
+			Config: json.RawMessage(`{"type":"http","url":"https://mcp.example.com/mcp","headers":` + h + `}`)})
+		got := resolvePlugins([]Entry{e}, pluginDir)
+		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Reason != bundle.ReasonUnresolvedVar+ReasonPluginTokenSuffix {
+			t.Fatalf("%s: %+v", h, got)
+		}
+	}
+}
+
+func TestResolvePluginNestedVariableLeftOut(t *testing.T) {
+	for name, cfg := range map[string]string{
+		"nested in args":    `{"command":"acme-db","args":["${A${CLAUDE_PLUGIN_ROOT}}"]}`,
+		"nested in command": `{"command":"${A${CLAUDE_PLUGIN_ROOT}}"}`,
+		"nested in a key":   `{"command":"acme-db","x":{"${CLAUDE_PLUGIN_ROOT}${":"v"}}`,
+	} {
+		got := resolvePlugins([]Entry{planEntry("acme", planSrv("db", cfg))}, pluginDir)
+		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Reason != bundle.ReasonUnresolvedVar {
+			t.Fatalf("%s: %+v", name, got)
+		}
+	}
+}
+
+func TestResolvePluginProbeOnlyOutsideTheCopy(t *testing.T) {
+	root := testPluginsAt + "/acme"
+	cases := []struct{ name, cmd, probe string }{
+		{"file of the copy", "${CLAUDE_PLUGIN_ROOT}/bin/srv", ""},
+		{"dots that stay inside", "${CLAUDE_PLUGIN_ROOT}/bin/../srv", ""},
+		{"climbs out", "${CLAUDE_PLUGIN_ROOT}/../other/bin/x", root + "/../other/bin/x"},
+		{"the folder itself", "${CLAUDE_PLUGIN_ROOT}", root},
+		{"a sibling with the same prefix", "${CLAUDE_PLUGIN_ROOT}-x/bin/srv", root + "-x/bin/srv"},
+		{"bare command", "acme-db", "acme-db"},
+		{"relative path", "bin/srv", "bin/srv"},
+		{"words after the path", "${CLAUDE_PLUGIN_ROOT}/bin/srv --flag", root + "/bin/srv --flag"},
+	}
+	for _, c := range cases {
+		cfg, _ := json.Marshal(map[string]any{"command": c.cmd})
+		got := resolvePlugins([]Entry{planEntry("acme", ServerRec{Name: "s", Type: "stdio", Config: cfg})}, pluginDir)
+		if len(got.MCP) != 1 || got.MCP[0].Probe != c.probe {
+			t.Errorf("%s: %+v / %+v", c.name, got.MCP, got.Drops)
+		}
+	}
+	// a Probe-less in-copy command is not left out for the image; a climbing one is
+	set := resolvePlugins([]Entry{planEntry("acme", planSrv("in", `{"command":"${CLAUDE_PLUGIN_ROOT}/bin/srv"}`), planSrv("out", `{"command":"${CLAUDE_PLUGIN_ROOT}/../other/x"}`))}, pluginDir)
+	servers, drops := composeProbed(set, nil, nil, map[string]bool{bundle.EntryLauncher: true}, nil)
+	if _, ok := servers["plugin_acme_in"]; !ok {
+		t.Fatalf("the in-copy server was left out: %v %+v", servers, drops)
+	}
+	if _, ok := servers["plugin_acme_out"]; ok || len(drops) != 1 || drops[0].Code != bundle.CodeImage {
+		t.Fatalf("the climbing server stayed: %v %+v", servers, drops)
 	}
 }

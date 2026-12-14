@@ -562,6 +562,14 @@ func TestPluginPartsRuns(t *testing.T) {
 	if !p.Runs(Inventory{}) {
 		t.Error("a plugin with an LSP server does not run")
 	}
+	p = PluginParts{MCP: []ServerRec{{Name: "m", Type: "stdio", Command: "node"}}}
+	if !p.Runs(Inventory{}) {
+		t.Error("a plugin with a stdio MCP server does not run")
+	}
+	p = PluginParts{MCP: []ServerRec{{Name: "m", Type: "http", Host: "mcp.example.com"}}}
+	if p.Runs(Inventory{}) {
+		t.Error("a plugin with only a url MCP server runs")
+	}
 	for name, p := range map[string]PluginParts{
 		"skill":   {Skills: []PartRec{{Name: "s", Extra: []string{"allowed-tools", "hooks"}}}},
 		"command": {Commands: []PartRec{{Name: "c", Extra: []string{"hooks"}}}},

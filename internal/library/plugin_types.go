@@ -74,7 +74,7 @@ var runsSettings = map[string]bool{
 
 // Runs reports whether the plugin holds something that runs on a session's
 // side: a hook, a script file, a program, a settings key that starts one, an LSP server (nothing composes or
-// filters it), or a skill, command or agent header with a hooks key. It is the
+// filters it), an MCP server with a command, or a skill, command or agent header with a hooks key. It is the
 // condition for the sentence that says so.
 func (p *PluginParts) Runs(inv Inventory) bool {
 	if len(inv.Scripts) > 0 {
@@ -84,6 +84,10 @@ func (p *PluginParts) Runs(inv Inventory) bool {
 		return false
 	}
 	if len(p.Hooks) > 0 || len(p.Programs) > 0 || len(p.LSP) > 0 {
+		return true
+	}
+	// A stdio MCP server runs a program the plugin chooses.
+	if slices.ContainsFunc(p.MCP, func(s ServerRec) bool { return s.Command != "" }) {
 		return true
 	}
 	for _, o := range p.Other {
