@@ -19,6 +19,13 @@ type Layout struct {
 	// relative slash path): both are the agent's own convention (design §18).
 	LibraryFlags  func(dir string) []string
 	LibrarySkills string
+	// LibraryPluginFlags points the agent at a folder of plugins, one child
+	// folder per plugin (an in-box path under BoxLibraryDir); nil for an agent
+	// that takes no plugins, which leaves every Library plugin out. LibraryPlugins
+	// is where, under a session's Library folder, the plugin copies are laid out
+	// (a relative slash path). Both are the agent's own convention (design §18).
+	LibraryPluginFlags func(dir string) []string
+	LibraryPlugins     string
 }
 
 // BoxBundleDir is where the bundle itself is mounted inside the box. The flags
@@ -66,6 +73,14 @@ var layouts = []Layout{
 		// the last option before a positional: Build puts "--" first.
 		LibraryFlags:  func(dir string) []string { return []string{"--add-dir", dir} },
 		LibrarySkills: ".claude/skills",
+		// "--plugin-dir <folder of plugins>" loads each child of the folder as a
+		// plugin, from a read-only folder, and a Library plugin replaces a host
+		// plugin of its name; with --strict-mcp-config a plugin's own MCP servers
+		// are not loaded, so only the servers CuliBox composes run (design section
+		// 19.1, items 1, 2 and 4, measured). The flag is
+		// last before a positional either: Build puts "--" first, as for --add-dir.
+		LibraryPluginFlags: func(dir string) []string { return []string{"--plugin-dir", dir} },
+		LibraryPlugins:     "plugins",
 	},
 }
 

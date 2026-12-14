@@ -111,10 +111,14 @@ type SkillCopy struct {
 // PluginCopy is one plugin the session gets: its name, the read-only folder of
 // the stored version, and that version's inventory, which the copy into the
 // session's folder is checked against file by file. Its MCP servers are in
-// SessionSet.MCP, composed under the Library's rules.
+// SessionSet.MCP, composed under the Library's rules. Servers names those that
+// are in the set (not the ones left out or that lost a name clash): whoever
+// leaves the plugin out takes them out too, so nothing of a plugin that is not
+// in the session's folder is left in its MCP config.
 type PluginCopy struct {
 	Name, Dir string
 	Inventory *Inventory
+	Servers   []string
 }
 
 // SessionSet is what a project's Library picks give one session. Grants has
@@ -174,9 +178,15 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 			continue
 		}
 		if kind == KindPlugin {
-			from := len(set.MCP)
+			from, copies := len(set.MCP), len(set.Plugins)
 			set.resolvePlugin(e, versionDir, env)
 			set.claimPluginNames(seen, from, e.Name)
+			if len(set.Plugins) > copies {
+				pc := &set.Plugins[len(set.Plugins)-1]
+				for _, srv := range set.MCP[from:] {
+					pc.Servers = append(pc.Servers, srv.Name)
+				}
+			}
 			continue
 		}
 		mcpFrom, grantsFrom, dropsFrom := len(set.MCP), len(set.Grants), len(set.Drops)

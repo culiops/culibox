@@ -282,6 +282,30 @@ func TestBundleWritesImageMCP(t *testing.T) {
 	}
 }
 
+// EntryCommandsFunc is asked at every build: what it adds moves the hash and is
+// probed with the rest, and a nil func adds nothing.
+func TestEntryCommandsFuncIsReadAtEveryBuild(t *testing.T) {
+	m, _ := entryManager(t, nil, []string{"agentbox-env"})
+	h0, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{})
+	extra := []string{"acme-db"}
+	m.opts.EntryCommandsFunc = func() []string { return extra }
+	h1, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{})
+	extra = []string{"acme-db", "acme-db", "other"}
+	h2, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{})
+	extra = nil
+	h3, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{})
+	if h0 == h1 || h1 == h2 || h0 != h3 {
+		t.Fatalf("hashes %s %s %s %s", h0, h1, h2, h3)
+	}
+	if got := strings.Join(m.entryCommands(), ","); got != "agentbox-env" {
+		t.Fatalf("entry commands = %q", got)
+	}
+	extra = []string{"zeta", "acme-db", "zeta"}
+	if got := strings.Join(m.entryCommands(), ","); got != "acme-db,agentbox-env,zeta" {
+		t.Fatalf("entry commands = %q", got)
+	}
+}
+
 func TestEntryCommandsChangeTheSourceHash(t *testing.T) {
 	m, _ := entryManager(t, nil, nil)
 	h0, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{})

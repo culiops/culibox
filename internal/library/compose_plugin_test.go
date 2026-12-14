@@ -50,7 +50,8 @@ func TestResolvePlugin(t *testing.T) {
 	if asked != [3]string{"plugin", "acme", strings.Repeat("b", 40)} {
 		t.Fatalf("versionDir asked %v", asked)
 	}
-	wantCopy := []PluginCopy{{Name: "acme", Dir: "/data/library/plugin/acme/files", Inventory: e.Version.Inventory}}
+	wantCopy := []PluginCopy{{Name: "acme", Dir: "/data/library/plugin/acme/files", Inventory: e.Version.Inventory,
+		Servers: []string{"plugin_acme_db", "plugin_acme_web"}}}
 	if !reflect.DeepEqual(got.Plugins, wantCopy) {
 		t.Fatalf("plugins = %+v", got.Plugins)
 	}
@@ -223,6 +224,10 @@ func TestResolvePluginServerNameClash(t *testing.T) {
 	if len(got.Plugins) != 2 {
 		t.Fatalf("both plugins are copied: %+v", got.Plugins)
 	}
+	// Servers is what the copy really has in the set: the loser of the name has none.
+	if !reflect.DeepEqual(got.Plugins[0].Servers, []string{"plugin_a_b_c"}) || len(got.Plugins[1].Servers) != 0 {
+		t.Fatalf("servers of the copies = %v, %v", got.Plugins[0].Servers, got.Plugins[1].Servers)
+	}
 	// a Library server picked first keeps its name against a plugin's
 	url := Entry{Name: "plugin_acme_db", Kind: KindMCP, Origin: OriginAdded, Source: Source{Type: "url", URL: "https://mcp.example.com/x"}}
 	pe := planEntry("acme", planSrv("db", `{"command":"acme-db"}`))
@@ -232,11 +237,17 @@ func TestResolvePluginServerNameClash(t *testing.T) {
 		got.Drops[0].Kind != "plugin" || got.Drops[0].Name != "acme/db" {
 		t.Fatalf("got %+v", got)
 	}
+	if len(got.Plugins) != 1 || len(got.Plugins[0].Servers) != 0 {
+		t.Fatalf("the plugin lost the name, so its copy names no server: %+v", got.Plugins)
+	}
 	// and the other way round: the plugin's server keeps the name, the entry loses it
 	got = Resolve([]Entry{url, pe}, []config.LibraryPick{{Kind: "plugin", Name: "acme"}, {Kind: "mcp", Name: "plugin_acme_db"}},
 		nil, pluginDir, bundle.EntryLauncher, ResolveEnv{PluginsAt: testPluginsAt})
 	if len(got.MCP) != 1 || got.MCP[0].Entry != "acme" || len(got.Drops) != 1 || got.Drops[0].Kind != "mcp" || got.Drops[0].Code != bundle.CodeNameClash {
 		t.Fatalf("reverse: %+v", got)
+	}
+	if !reflect.DeepEqual(got.Plugins[0].Servers, []string{"plugin_acme_db"}) {
+		t.Fatalf("reverse: servers of the copy = %v", got.Plugins[0].Servers)
 	}
 }
 
@@ -476,5 +487,33 @@ func TestResolvePluginOAuthLeftOut(t *testing.T) {
 	got := resolvePlugins([]Entry{planEntry("acme", planSrv("db", `{"command":"acme-db","oauth":{}}`))}, pluginDir)
 	if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Reason != "needs a token" {
 		t.Fatalf("stdio: %+v", got)
+	}
+}
+
+// The image is asked about what a plugin's stdio servers run, as the config
+// will hold it; never about a file of the plugin's own copy, a variable, a
+// command with arguments, a server already left out, or a remote server.
+func TestPluginCommands(t *testing.T) {
+	e1 := planEntry("acme",
+		planSrv("a", `{"command":"acme-db"}`),
+		planSrv("b", `{"command":"${CLAUDE_PLUGIN_ROOT}/bin/run"}`),
+		planSrv("c", `{"command":"/usr/bin/node","args":["x"]}`),
+		planSrv("d", `{"command":"node server.js"}`),
+		planSrv("e", `{"command":"${HOME}/x"}`),
+		ServerRec{Name: "f", Type: "http", Config: json.RawMessage(`{"type":"http","url":"https://mcp.example.com/mcp"}`)},
+		ServerRec{Name: "g", Type: "stdio", LeftOut: "declares literal env values", Config: json.RawMessage(`{"command":"left-out-cmd"}`)},
+		ServerRec{Name: "h", Type: "stdio", Config: json.RawMessage(`not json`)},
+		planSrv("i", `{"command":""}`),
+		planSrv("j", `{"command":"`+strings.Repeat("x", 201)+`"}`))
+	e2 := planEntry("other", planSrv("a", `{"command":"acme-db"}`), planSrv("z", `{"command":"npx"}`))
+	skill := Entry{Name: "s", Kind: KindSkill}
+	bare := planEntry("bare")
+	bare.Version.Inventory = nil
+	got := PluginCommands([]Entry{e1, skill, e2, bare})
+	if want := []string{"/usr/bin/node", "acme-db", "npx"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("commands = %q, want %q", got, want)
+	}
+	if PluginCommands(nil) != nil {
+		t.Fatal("no entries")
 	}
 }

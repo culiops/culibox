@@ -270,6 +270,16 @@ func bundleEntryCommands(ts []config.StaticToken) []string {
 	return cmds
 }
 
+// libraryPluginCommands is the programs the stored plugins' stdio servers run
+// (library.PluginCommands), for the bundle's image probe; nil with the Library
+// off.
+func libraryPluginCommands(st *library.Store) func() []string {
+	if st == nil {
+		return nil
+	}
+	return func() []string { return library.PluginCommands(st.List()) }
+}
+
 // libraryService puts the store and the service behind web.LibraryService.
 // Both have an Add, so neither can be embedded.
 type libraryService struct {

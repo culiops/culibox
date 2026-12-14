@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/culiops/culibox/internal/bundle"
@@ -244,4 +245,44 @@ func (s *SessionSet) claimPluginNames(seen map[string]bool, from int, plugin str
 		kept = append(kept, srv)
 	}
 	s.MCP = kept
+}
+
+// DropServers takes the named servers out of the set's MCP list. A caller that
+// leaves a plugin out of a session uses it with the copy's Servers, so no server
+// of a plugin that is not there is composed.
+func (s *SessionSet) DropServers(names []string) {
+	if len(names) == 0 {
+		return
+	}
+	s.MCP = slices.DeleteFunc(slices.Clone(s.MCP), func(l bundle.LibServer) bool { return slices.Contains(names, l.Name) })
+}
+
+// PluginCommands is the programs the image is asked about for the stored
+// plugins' stdio servers, so a server whose program the image has can be
+// composed (bundle.Options.EntryCommandsFunc): the declaration's command, as the
+// session's config will hold it, for each stdio server of each plugin entry in
+// entries. A command that names a file of the plugin's own copy, or holds a
+// "${" or a blank, is never probed (the copy is checked file by file, and the
+// rest is left out whatever the image holds), so it is not asked. Sorted, once
+// each.
+func PluginCommands(entries []Entry) []string {
+	var out []string
+	for _, e := range entries {
+		if e.Kind != KindPlugin || e.Version.Inventory == nil || e.Version.Inventory.Plugin == nil {
+			continue
+		}
+		for _, rec := range e.Version.Inventory.Plugin.MCP {
+			var cfg map[string]any
+			if rec.LeftOut != "" || json.Unmarshal(rec.Config, &cfg) != nil {
+				continue
+			}
+			cmd, _ := cfg["command"].(string)
+			if cmd == "" || len(cmd) > pluginCommandMax || strings.Contains(cmd, "${") || strings.ContainsFunc(cmd, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+				continue
+			}
+			out = append(out, cmd)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }

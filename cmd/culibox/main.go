@@ -764,6 +764,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			// The Library's shipped servers (and agentbox-env, which launches
 			// them) are probed too; this changes the bundle's hash once.
 			EntryCommands: bundleEntryCommands(cfg.StaticTokens),
+			// A stored plugin's stdio servers run what their declaration says:
+			// asked at every build, so a plugin added later is probed at its
+			// next spawn, not at the next start.
+			EntryCommandsFunc: libraryPluginCommands(libStore),
 			// CLAUDE.md imports may not come from agent-box's own data, state
 			// or config files.
 			ImportDeny: importDenyDirs(dataDir, layer.stateRoot, cfgFiles, profilesPathFor(cfg, dataDir)),

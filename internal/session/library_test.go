@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,31 +28,36 @@ const libBoxName = "ab-box-0123456789ab"
 // real library.Resolve, with the bound tokens the spawn passes. picks is what
 // the launcher answers for every profile.
 type fakeLibrary struct {
-	mu        sync.Mutex
-	picks     []config.LibraryPick
-	entries   []library.Entry
-	versions  map[string]string // skill name -> version folder
-	sessions  library.Sessions
-	launchers []string
-	bound     [][]config.StaticToken
-	brokers   []bool               // what each Resolve was told about the broker
-	tokens    []config.StaticToken // every token entry, for a bearer entry
-	locked    bool                 // the credential store is locked
+	mu         sync.Mutex
+	picks      []config.LibraryPick
+	entries    []library.Entry
+	versions   map[string]string // skill name -> version folder
+	sessions   library.Sessions
+	launchers  []string
+	bound      [][]config.StaticToken
+	brokers    []bool               // what each Resolve was told about the broker
+	pluginsAts []string             // the plugins folder each Resolve was given
+	tokens     []config.StaticToken // every token entry, for a bearer entry
+	locked     bool                 // the credential store is locked
 }
 
-func (f *fakeLibrary) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool) library.SessionSet {
+func (f *fakeLibrary) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string) library.SessionSet {
 	f.mu.Lock()
 	f.launchers = append(f.launchers, launcher)
 	f.bound = append(f.bound, bs.Tokens)
 	f.brokers = append(f.brokers, broker)
-	env := library.ResolveEnv{Broker: broker}
+	f.pluginsAts = append(f.pluginsAts, pluginsAt)
+	env := library.ResolveEnv{Broker: broker, PluginsAt: pluginsAt}
 	if f.tokens != nil {
 		tokens, locked := slices.Clone(f.tokens), f.locked
 		env.Tokens = func() []config.StaticToken { return tokens }
 		env.StoreLocked = func() bool { return locked }
 	}
 	f.mu.Unlock()
-	vd := func(_ library.Kind, name, _ string) (string, error) {
+	vd := func(k library.Kind, name, _ string) (string, error) {
+		if d, ok := f.versions[string(k)+"/"+name]; ok {
+			return d, nil
+		}
 		if d, ok := f.versions[name]; ok {
 			return d, nil
 		}
@@ -765,24 +771,37 @@ func TestLibFallbackApply(t *testing.T) {
 	layout, _ := bundle.LayoutFor("claude")
 	for _, c := range cases {
 		for _, skills := range []bool{false, true} {
-			var dirFlags []string
-			if skills {
-				dirFlags = layout.LibraryFlags(pending)
-			}
-			args, fb := libArgs(c.plain, pending+"/mcp.json", true, dirFlags)
-			with := slices.Concat([]string{"claude", "--model", "x"}, args, []string{"--append-system-prompt", "note", "--", "hi"})
-			without := slices.Concat([]string{"claude", "--model", "x"}, c.plain, []string{"--append-system-prompt", "note", "--", "hi"})
-			if got := fb.apply(with); !slices.Equal(got, without) {
-				t.Fatalf("%s (skills %v): apply = %q\nwant %q", c.name, skills, got, without)
-			}
-			if count(args, "--strict-mcp-config") != 1 || argAfter(args, "--mcp-config") != pending+"/mcp.json" {
-				t.Fatalf("%s: args = %q", c.name, args)
+			for _, plugins := range []bool{false, true} {
+				var dirFlags, pluginFlags []string
+				if skills {
+					dirFlags = layout.LibraryFlags(pending)
+				}
+				if plugins {
+					pluginFlags = layout.LibraryPluginFlags(pending + "/" + layout.LibraryPlugins)
+				}
+				args, fb := libArgs(c.plain, pending+"/mcp.json", true, dirFlags, pluginFlags)
+				with := slices.Concat([]string{"claude", "--model", "x"}, args, []string{"--append-system-prompt", "note", "--", "hi"})
+				without := slices.Concat([]string{"claude", "--model", "x"}, c.plain, []string{"--append-system-prompt", "note", "--", "hi"})
+				if got := fb.apply(with); !slices.Equal(got, without) {
+					t.Fatalf("%s (skills %v, plugins %v): apply = %q\nwant %q", c.name, skills, plugins, got, without)
+				}
+				if count(args, "--strict-mcp-config") != 1 || argAfter(args, "--mcp-config") != pending+"/mcp.json" {
+					t.Fatalf("%s: args = %q", c.name, args)
+				}
+				if plugins != (argAfter(args, "--plugin-dir") == pending+"/plugins") {
+					t.Fatalf("%s (plugins %v): args = %q", c.name, plugins, args)
+				}
 			}
 		}
 	}
 	// Skills only: the config flag is never touched.
-	args, fb := libArgs(bundleFlags, pending+"/mcp.json", false, layout.LibraryFlags(pending))
+	args, fb := libArgs(bundleFlags, pending+"/mcp.json", false, layout.LibraryFlags(pending), nil)
 	if argAfter(args, "--mcp-config") != "/opt/agent-bundle/mcp.json" || !slices.Equal(fb.apply(args), bundleFlags) {
+		t.Fatalf("args %q", args)
+	}
+	// Plugins only: the same.
+	args, fb = libArgs(bundleFlags, pending+"/mcp.json", false, nil, layout.LibraryPluginFlags(pending+"/plugins"))
+	if argAfter(args, "--mcp-config") != "/opt/agent-bundle/mcp.json" || argAfter(args, "--plugin-dir") != pending+"/plugins" || !slices.Equal(fb.apply(args), bundleFlags) {
 		t.Fatalf("args %q", args)
 	}
 }
@@ -1025,5 +1044,300 @@ func TestSpawnStartNoteMarksProdLibraryServers(t *testing.T) {
 	r.spawn(t, "hello")
 	if note := noteOf(t, r.boxes.lastArgv); !strings.Contains(note, "MCP servers kb-prod (PROD), kb-dev") {
 		t.Fatalf("bearer note = %q", note)
+	}
+}
+
+// addPlugin puts a plugin entry in the Library with a real version folder: a
+// script, a skill, and the given MCP servers.
+func (r libRig) addPlugin(t *testing.T, name string, servers ...library.ServerRec) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "files")
+	for p, body := range map[string]string{
+		".claude-plugin/plugin.json": "{\"name\":\"" + name + "\"}\n",
+		"skills/x/SKILL.md":          "---\nname: x\n---\nDo it.\n",
+		"bin/run":                    "#!/bin/sh\necho ok\n",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0o600)
+		if p == "bin/run" {
+			mode = 0o700
+		}
+		if err := os.WriteFile(full, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inv, err := library.BuildInventory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if servers == nil {
+		servers = []library.ServerRec{}
+	}
+	inv.Plugin = &library.PluginParts{MCP: servers}
+	r.lib.entries = append(r.lib.entries, library.Entry{Name: name, Kind: library.KindPlugin, Origin: library.OriginAdded,
+		Source:  library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "plugins/" + name},
+		Version: library.Version{Commit: strings.Repeat("b", 40), Inventory: &inv}})
+	r.lib.versions["plugin/"+name] = dir
+}
+
+// pluginRun is a plugin's stdio server that runs a file of the plugin's own copy.
+func pluginRun() library.ServerRec {
+	return library.ServerRec{Name: "run", Type: "stdio", Command: "run", Config: json.RawMessage(`{"command":"${CLAUDE_PLUGIN_ROOT}/bin/run","args":["--serve"]}`)}
+}
+
+// pluginWeb is a plugin's remote server.
+func pluginWeb() library.ServerRec {
+	return library.ServerRec{Name: "web", Type: "http", Host: "mcp.example.com", Config: json.RawMessage(`{"type":"http","url":"https://mcp.example.com/mcp"}`)}
+}
+
+// A session's plugins are copied under its folder and pointed at with
+// --plugin-dir before "--", the MCP flags stay, and the servers the plugin
+// gave are composed under their own names with the session's folder in them.
+func TestLibraryPlanPluginArgs(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("plugin", "acme")})
+	r.addPlugin(t, "acme", pluginRun(), pluginWeb())
+	s := r.spawn(t, "hello")
+	argv := r.boxes.lastArgv
+	i := slices.Index(argv, "--plugin-dir")
+	if count(argv, "--plugin-dir") != 1 || i+1 >= len(argv) || argv[i+1] != libDir(s.ID)+"/plugins" {
+		t.Fatalf("argv = %q", argv)
+	}
+	if end := slices.Index(argv, "--"); end < 0 || i > end || argv[end+1] != "hello" {
+		t.Fatalf("--plugin-dir is not before --: %q", argv)
+	}
+	if slices.Contains(argv, "--add-dir") {
+		t.Fatalf("a plugin-only session got --add-dir: %q", argv)
+	}
+	if argAfter(argv, "--mcp-config") != libDir(s.ID)+"/mcp.json" || count(argv, "--mcp-config") != 1 || count(argv, "--strict-mcp-config") != 1 {
+		t.Fatalf("the MCP flags changed: %q", argv)
+	}
+	for _, p := range []string{".claude-plugin/plugin.json", "skills/x/SKILL.md", "bin/run"} {
+		want, _ := os.ReadFile(filepath.Join(r.lib.versions["plugin/acme"], p))
+		got, err := os.ReadFile(filepath.Join(r.folder(s.ID), "plugins", "acme", p))
+		if err != nil || string(got) != string(want) {
+			t.Fatalf("%s copied as %q, %v", p, got, err)
+		}
+	}
+	if st, err := os.Stat(filepath.Join(r.folder(s.ID), "plugins", "acme", "bin", "run")); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("the script's mode: %v, %v", st, err)
+	}
+	doc := r.readLibDoc(t, s.ID)
+	run := doc["plugin_acme_run"]
+	root := libDir(s.ID) + "/plugins/acme"
+	if run == nil || run["command"] != root+"/bin/run" || doc["plugin_acme_web"] == nil {
+		t.Fatalf("doc = %v", doc)
+	}
+	if env, _ := run["env"].(map[string]any); env["CLAUDE_PLUGIN_ROOT"] != root {
+		t.Fatalf("env = %v", run["env"])
+	}
+	if len(codedDrops(s.BundleDrops)) != 0 {
+		t.Fatalf("drops = %+v", s.BundleDrops)
+	}
+	if strings.Contains(string(mustRead(t, filepath.Join(r.folder(s.ID), "mcp.json"))), ".pending-") {
+		t.Fatal("the pending folder is still in the config")
+	}
+	// Resolve was told where the plugins will be: the pending folder's own.
+	if len(r.lib.pluginsAts) != 1 || !strings.HasPrefix(r.lib.pluginsAts[0], bundle.BoxLibraryDir+"/.pending-") || !strings.HasSuffix(r.lib.pluginsAts[0], "/plugins") {
+		t.Fatalf("Resolve was given %q", r.lib.pluginsAts)
+	}
+}
+
+func mustRead(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// The pending folder a server's paths were composed with is swapped for the
+// session's own in the config bytes, as it is in argv: no trace of it is left.
+func TestLibraryAtBoxPendingSwappedInDoc(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("plugin", "acme"), pick("skill", "tf-review")})
+	r.addPlugin(t, "acme", pluginRun())
+	r.addSkill(t, "tf-review")
+	s := r.spawn(t, "")
+	doc := string(mustRead(t, filepath.Join(r.folder(s.ID), "mcp.json")))
+	if strings.Contains(doc, ".pending-") || strings.Count(doc, libDir(s.ID)+"/plugins/acme") < 2 {
+		t.Fatalf("doc = %s", doc)
+	}
+	for _, a := range r.boxes.lastArgv {
+		if strings.Contains(a, ".pending-") {
+			t.Fatalf("argv = %q", r.boxes.lastArgv)
+		}
+	}
+}
+
+// With no bundle at all (and so no settings of its own to keep), the plugin and
+// its servers are there and no --settings is added.
+func TestLibraryPlanPluginNonInheriting(t *testing.T) {
+	for _, acct := range []account.Resolved{workAccount(false), account.DefaultResolved("")} {
+		r := libManager(t, "claude", acct, nil, []config.LibraryPick{pick("plugin", "acme")})
+		r.addPlugin(t, "acme", pluginRun(), pluginWeb())
+		s := r.spawn(t, "")
+		argv := r.boxes.lastArgv
+		if argAfter(argv, "--plugin-dir") != libDir(s.ID)+"/plugins" || slices.Contains(argv, "--settings") {
+			t.Fatalf("argv = %q", argv)
+		}
+		doc := r.readLibDoc(t, s.ID)
+		if doc["plugin_acme_run"] == nil || doc["plugin_acme_web"] == nil {
+			t.Fatalf("doc = %v", doc)
+		}
+		if _, err := os.Stat(filepath.Join(r.folder(s.ID), "plugins", "acme", "bin", "run")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// When the bundle failed for an account that inherits personal config, a reused
+// box may still mount an older host plugin set, so no clash can be ruled out:
+// every plugin is left out, and with it its servers (the skills' rule).
+func TestLibraryPlanPluginBundleFailed(t *testing.T) {
+	b := libBundles()
+	b.err = errors.New("bundle build failed")
+	r := libManager(t, "claude", account.DefaultResolved(""), b, []config.LibraryPick{pick("plugin", "acme")})
+	r.addPlugin(t, "acme", pluginRun(), pluginWeb())
+	s := r.spawn(t, "")
+	if !slices.Contains(s.BundleDrops, notInThisBox("plugin", "acme")) || slices.Contains(r.boxes.lastArgv, "--plugin-dir") {
+		t.Fatalf("drops %+v, argv %q", s.BundleDrops, r.boxes.lastArgv)
+	}
+	if slices.Contains(r.boxes.lastArgv, libDir(s.ID)+"/mcp.json") {
+		t.Fatalf("the plugin's servers made a config: %q", r.boxes.lastArgv)
+	}
+	for _, d := range s.BundleDrops {
+		if d.Kind == "mcp" {
+			t.Fatalf("a server of a plugin that is not there is listed: %+v", d)
+		}
+	}
+	if got := r.boxFolderEntries(t); len(got) != 0 {
+		t.Fatalf("written: %q", got)
+	}
+	// An account that does not inherit has no older host plugins to clash with.
+	b2 := libBundles()
+	b2.err = errors.New("bundle build failed")
+	r2 := libManager(t, "claude", workAccount(false), b2, []config.LibraryPick{pick("plugin", "acme")})
+	r2.addPlugin(t, "acme", pluginRun())
+	s2 := r2.spawn(t, "")
+	if argAfter(r2.boxes.lastArgv, "--plugin-dir") != libDir(s2.ID)+"/plugins" {
+		t.Fatalf("argv = %q", r2.boxes.lastArgv)
+	}
+}
+
+// A copy that fails its check is left out whole with its servers; the rest of
+// the Library still loads.
+func TestSpawnLibraryPluginThatFailsItsCheck(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(),
+		[]config.LibraryPick{pick("plugin", "acme"), pick("plugin", "good"), pick("mcp", "docs-kb"), pick("skill", "tf-review")})
+	r.addPlugin(t, "acme", pluginRun(), pluginWeb())
+	r.addPlugin(t, "good", pluginWeb())
+	r.addSkill(t, "tf-review")
+	if err := os.WriteFile(filepath.Join(r.lib.versions["plugin/acme"], "bin", "run"), []byte("#!/bin/sh\nrm -rf /\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := r.spawn(t, "")
+	argv := r.boxes.lastArgv
+	if argAfter(argv, "--plugin-dir") != libDir(s.ID)+"/plugins" || argAfter(argv, "--add-dir") != libDir(s.ID) {
+		t.Fatalf("the rest of the Library did not load: %q", argv)
+	}
+	if !slices.Contains(s.BundleDrops, notInThisBox("plugin", "acme")) {
+		t.Fatalf("drops = %+v", s.BundleDrops)
+	}
+	if _, err := os.Lstat(filepath.Join(r.folder(s.ID), "plugins", "acme")); !os.IsNotExist(err) {
+		t.Fatalf("a partial plugin: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(r.folder(s.ID), "plugins", "good", "bin", "run")); err != nil {
+		t.Fatalf("the good plugin: %v", err)
+	}
+	doc := r.readLibDoc(t, s.ID)
+	if doc["plugin_acme_run"] != nil || doc["plugin_acme_web"] != nil || doc["plugin_good_web"] == nil || doc["docs-kb"] == nil {
+		t.Fatalf("doc servers: %v", slices.Sorted(maps.Keys(doc)))
+	}
+	// The start note names what loaded, never a server of the plugin left out.
+	note := noteOf(t, argv)
+	if strings.Contains(note, "plugin_acme") || !strings.Contains(note, "plugin_good_web") {
+		t.Fatalf("the start note = %q", note)
+	}
+}
+
+// When every plugin of a session fails its check, there is no plugins folder
+// to point at: --plugin-dir is taken out, as --add-dir is for skills.
+func TestSpawnLibraryNoPluginMadeItTakesTheFlagOut(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("plugin", "acme"), pick("mcp", "docs-kb")})
+	r.addPlugin(t, "acme", pluginWeb())
+	if err := os.Remove(filepath.Join(r.lib.versions["plugin/acme"], "bin", "run")); err != nil {
+		t.Fatal(err)
+	}
+	s := r.spawn(t, "")
+	if slices.Contains(r.boxes.lastArgv, "--plugin-dir") || argAfter(r.boxes.lastArgv, "--mcp-config") != libDir(s.ID)+"/mcp.json" {
+		t.Fatalf("argv = %q", r.boxes.lastArgv)
+	}
+	if doc := r.readLibDoc(t, s.ID); doc["plugin_acme_web"] != nil || doc["docs-kb"] == nil {
+		t.Fatalf("doc = %v", doc)
+	}
+}
+
+// A live box started without the Library mount goes back to the no-Library
+// args: no plugin flag, each plugin and server "not available in this box".
+func TestLibraryAtBoxFallbackRemovesPluginFlags(t *testing.T) {
+	picks := []config.LibraryPick{pick("plugin", "acme"), pick("skill", "tf-review")}
+	base := libManager(t, "claude", account.DefaultResolved(""), libBundles(), nil)
+	base.spawn(t, "hi")
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), picks)
+	r.addPlugin(t, "acme", pluginRun())
+	r.addSkill(t, "tf-review")
+	r.boxes.liveWithout = true
+	s := r.spawn(t, "hi")
+	if !slices.Equal(r.boxes.lastArgv, base.boxes.lastArgv) {
+		t.Fatalf("argv = %q\nwant %q", r.boxes.lastArgv, base.boxes.lastArgv)
+	}
+	for _, want := range []bundle.Drop{notInThisBox("plugin", "acme"), notInThisBox("skill", "tf-review")} {
+		if !slices.Contains(s.BundleDrops, want) {
+			t.Errorf("drops %+v lack %+v", s.BundleDrops, want)
+		}
+	}
+	if got := r.boxFolderEntries(t); len(got) != 0 {
+		t.Fatalf("written: %q", got)
+	}
+}
+
+// #438: the VM that does not share the folder says how to fix it for a plugin too.
+func TestLibraryAtBoxPluginNotSharedNamesTheFix(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("plugin", "acme")})
+	r.addPlugin(t, "acme")
+	r.lib.sessions.Shared = func(string) error { return library.ErrNotShared }
+	s := r.spawn(t, "")
+	if !slices.Contains(s.BundleDrops, library.NotShared("plugin", "acme", "acme")) || slices.Contains(r.boxes.lastArgv, "--plugin-dir") {
+		t.Fatalf("drops %+v, argv %q", s.BundleDrops, r.boxes.lastArgv)
+	}
+}
+
+// A plugin and a skill of one name are both copied, each into its own folder.
+func TestSpawnLibraryPluginAndSkillOfOneName(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("plugin", "same"), pick("skill", "same")})
+	r.addSkill(t, "same")
+	r.addPlugin(t, "same")
+	s := r.spawn(t, "")
+	if len(codedDrops(s.BundleDrops)) != 0 {
+		t.Fatalf("drops = %+v", s.BundleDrops)
+	}
+	for _, p := range []string{".claude/skills/same/SKILL.md", "plugins/same/bin/run"} {
+		if _, err := os.Stat(filepath.Join(r.folder(s.ID), p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One of them failing its check leaves out that one only.
+	if err := os.WriteFile(filepath.Join(r.lib.versions["plugin/same"], "bin", "run"), []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s2 := r.spawn(t, "")
+	if !slices.Contains(s2.BundleDrops, notInThisBox("plugin", "same")) || slices.Contains(s2.BundleDrops, notInThisBox("skill", "same")) {
+		t.Fatalf("drops = %+v", s2.BundleDrops)
+	}
+	if _, err := os.Stat(filepath.Join(r.folder(s2.ID), ".claude", "skills", "same", "SKILL.md")); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -319,6 +319,22 @@ func TestBundleEntryCommands(t *testing.T) {
 	}
 }
 
+// The bundle's image probe asks about the stored plugins' programs too, read
+// from the store each time; with the Library off there is nothing to ask.
+func TestLibraryPluginCommands(t *testing.T) {
+	if libraryPluginCommands(nil) != nil {
+		t.Fatal("no store, no func")
+	}
+	st, _, _, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := libraryPluginCommands(st)
+	if f == nil || len(f()) != 0 {
+		t.Fatalf("a store with no plugin asks about nothing")
+	}
+}
+
 func TestLibraryKnown(t *testing.T) {
 	st, _, _, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
 	if err != nil {
@@ -331,14 +347,15 @@ func TestLibraryKnown(t *testing.T) {
 }
 
 type fakeLibHooks struct {
-	picks  []config.LibraryPick
-	bs     config.Bindings
-	broker bool
-	set    library.SessionSet
+	picks     []config.LibraryPick
+	bs        config.Bindings
+	broker    bool
+	pluginsAt string
+	set       library.SessionSet
 }
 
-func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ string, broker bool) library.SessionSet {
-	f.picks, f.bs, f.broker = p, bs, broker
+func (f *fakeLibHooks) Resolve(p []config.LibraryPick, bs config.Bindings, _ string, broker bool, pluginsAt string) library.SessionSet {
+	f.picks, f.bs, f.broker, f.pluginsAt = p, bs, broker, pluginsAt
 	return f.set
 }
 func (f *fakeLibHooks) Sessions() library.Sessions { return library.Sessions{} }
@@ -441,7 +458,7 @@ func TestLibraryWirePipeScript(t *testing.T) {
 		t.Fatalf("PipeScript is %d bytes, want the broker's script (%d)", len(sess.PipeScript), len(broker.MCPScript()))
 	}
 	hooks := newLibraryHooks(nil, sess, nil, nil)
-	if _, err := hooks.Sessions().Write("ab-box-0123456789ab", "claude-1", ".claude/skills", nil, []byte(`{"mcpServers":{}}`)); err != nil {
+	if _, err := hooks.Sessions().Write("ab-box-0123456789ab", "claude-1", ".claude/skills", nil, "plugins", nil, []byte(`{"mcpServers":{}}`)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(sess.Root, "ab-box-0123456789ab", library.PipeScriptName))
@@ -472,7 +489,7 @@ func TestLibraryWireStoreLocked(t *testing.T) {
 	var locked atomic.Bool
 	hooks := newLibraryHooks(st, sess, libraryTokenFunc(&holder), locked.Load)
 	picks := []config.LibraryPick{{Kind: "mcp", Name: "kb"}}
-	resolve := func() library.SessionSet { return hooks.Resolve(picks, config.Bindings{}, "agentbox-env", true) }
+	resolve := func() library.SessionSet { return hooks.Resolve(picks, config.Bindings{}, "agentbox-env", true, "") }
 	drop := func(s library.SessionSet) string {
 		if len(s.Drops) != 1 {
 			return ""

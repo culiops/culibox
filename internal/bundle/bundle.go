@@ -172,6 +172,11 @@ type Options struct {
 	// user's MCP commands and folded into the hash, so a new entry rebuilds the
 	// bundle and a session's MCP config can name what the image lacks.
 	EntryCommands []string
+	// EntryCommandsFunc, when set, names more such commands, asked at every
+	// build (the Library's plugin servers: a plugin added later changes the
+	// hash, so the next spawn probes its program). It is read the way
+	// EntryCommands is.
+	EntryCommandsFunc func() []string
 	// HostHome is the home directory CLAUDE.md imports are resolved against.
 	// Empty means os.UserHomeDir(), symlinks resolved.
 	HostHome string
@@ -387,9 +392,13 @@ func mcpFingerprint(src mcpSource) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// entryCommands is the sorted, de-duplicated Options.EntryCommands.
+// entryCommands is the sorted, de-duplicated Options.EntryCommands and
+// EntryCommandsFunc's.
 func (m *Manager) entryCommands() []string {
 	out := slices.Clone(m.opts.EntryCommands)
+	if m.opts.EntryCommandsFunc != nil {
+		out = append(out, m.opts.EntryCommandsFunc()...)
+	}
 	sort.Strings(out)
 	return slices.Compact(out)
 }
