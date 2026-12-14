@@ -1372,3 +1372,86 @@ func TestStartNoteNamesCopiedPluginsOnly(t *testing.T) {
 		t.Fatalf("note = %q", got)
 	}
 }
+
+// pluginLeftOut is a plugin server the inventory already left out.
+func pluginLeftOut() library.ServerRec {
+	return library.ServerRec{Name: "gone", Type: "stdio", Command: "gone", LeftOut: bundle.ReasonUnresolvedVar,
+		Config: json.RawMessage(`{"command":"gone","args":["${TOKEN}"]}`)}
+}
+
+// Final review item 1: a session with a Library plugin always runs with
+// --strict-mcp-config, whatever the plugin's servers became: without it the
+// agent starts the plugin's own .mcp.json servers past every Library rule
+// (design 19.1 item 2). With no Library server kept and no MCP config of its
+// own, the session gets an empty config of its own.
+func TestLibraryPlanPluginAlwaysStrict(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		acct    account.Resolved
+		bundles func() *fakeBundles
+		servers []library.ServerRec
+	}{
+		{"non-inheriting, only server left out", workAccount(false), libBundles, []library.ServerRec{pluginLeftOut()}},
+		{"non-inheriting, no servers", workAccount(false), libBundles, nil},
+		{"non-inheriting, no bundle", workAccount(false), func() *fakeBundles { return nil }, []library.ServerRec{pluginLeftOut()}},
+		{"inheriting, no bundle, only server left out", account.DefaultResolved(""), func() *fakeBundles { return nil }, []library.ServerRec{pluginLeftOut()}},
+		{"inheriting, no bundle, no servers", account.DefaultResolved(""), func() *fakeBundles { return nil }, nil},
+		{"inheriting, only server left out", account.DefaultResolved(""), libBundles, []library.ServerRec{pluginLeftOut()}},
+		{"inheriting, no servers", account.DefaultResolved(""), libBundles, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := libManager(t, "claude", c.acct, c.bundles(), []config.LibraryPick{pick("plugin", "acme")})
+			r.addPlugin(t, "acme", c.servers...)
+			s := r.spawn(t, "hello")
+			argv := r.boxes.lastArgv
+			if argAfter(argv, "--plugin-dir") != libDir(s.ID)+"/plugins" {
+				t.Fatalf("argv = %q", argv)
+			}
+			end := slices.Index(argv, "--")
+			if count(argv, "--strict-mcp-config") != 1 || count(argv, "--mcp-config") != 1 || slices.Index(argv, "--strict-mcp-config") > end {
+				t.Fatalf("no single --strict-mcp-config with --mcp-config before --: %q", argv)
+			}
+			if p := argAfter(argv, "--mcp-config"); p == libDir(s.ID)+"/mcp.json" {
+				if doc := r.readLibDoc(t, s.ID); doc["plugin_acme_gone"] != nil {
+					t.Fatalf("a left-out server is in the config: %v", doc)
+				}
+			}
+		})
+	}
+}
+
+// The fallback takes the empty config out again with the plugin flags: the
+// agent gets the args it would have had with no Library.
+func TestLibraryAtBoxFallbackRemovesPluginStrictConfig(t *testing.T) {
+	base := libManager(t, "claude", workAccount(false), libBundles(), nil)
+	base.spawn(t, "hi")
+	r := libManager(t, "claude", workAccount(false), libBundles(), []config.LibraryPick{pick("plugin", "acme")})
+	r.addPlugin(t, "acme", pluginLeftOut())
+	r.boxes.liveWithout = true
+	s := r.spawn(t, "hi")
+	if !slices.Equal(r.boxes.lastArgv, base.boxes.lastArgv) {
+		t.Fatalf("argv = %q\nwant %q", r.boxes.lastArgv, base.boxes.lastArgv)
+	}
+	if !slices.Contains(s.BundleDrops, notInThisBox("plugin", "acme")) {
+		t.Fatalf("drops = %+v", s.BundleDrops)
+	}
+}
+
+// An MCP config of the profile's own with no --strict-mcp-config keeps its
+// value and gets the flag added for a plugin; the fallback takes it out.
+func TestLibArgsPluginAddsStrictToOwnConfig(t *testing.T) {
+	own := []string{"--mcp-config", "/home/agent/mine.json"}
+	pf := []string{"--plugin-dir", "/p/plugins"}
+	args, fb := libArgs(own, "/p/mcp.json", false, nil, pf)
+	if argAfter(args, "--mcp-config") != "/home/agent/mine.json" || count(args, "--strict-mcp-config") != 1 || argAfter(args, "--plugin-dir") != "/p/plugins" {
+		t.Fatalf("args = %q", args)
+	}
+	if back := fb.apply(args); !slices.Equal(back, own) {
+		t.Fatalf("fallback = %q", back)
+	}
+	// Already strict: nothing more is added.
+	args, _ = libArgs(bundleFlags, "/p/mcp.json", false, nil, pf)
+	if count(args, "--strict-mcp-config") != 1 {
+		t.Fatalf("args = %q", args)
+	}
+}

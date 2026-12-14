@@ -65,6 +65,7 @@ type libSession struct {
 	doc        []byte               // the session's MCP config; nil without a Library server
 	mcpDrops   []bundle.Drop        // with doc, its drops, which stand for boxMCP's
 	mcpKept    []bundle.LibServer   // with doc, the Library servers it holds as the Library gave them
+	plainDrops []bundle.Drop        // boxMCP's drops, for a doc that stands only for the plugins' strict config
 	own        []bundle.Drop        // the Library's own lines, true in any box
 	fb         libFallback          // what a box that cannot show the folder gets instead
 
@@ -129,8 +130,10 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	// a plugin the session does not get is composed. The rule is the skills':
 	// no plugin flag, or a bundle that failed for an inheriting account (a
 	// reused box may still mount an older host plugin set).
+	// An agent that takes no MCP config cannot be told to leave a plugin's own
+	// servers out (--strict-mcp-config), so it gets no plugin either.
 	for _, pc := range set.Plugins {
-		if layout.LibraryPluginFlags == nil || includeUser && bundleFailed {
+		if layout.LibraryPluginFlags == nil || !takes || includeUser && bundleFailed {
 			own = append(own, library.NotInBox(library.KindPlugin, pc.Name, pc.Name))
 			set.DropServers(pc.Servers)
 			continue
@@ -202,6 +205,14 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 			own, mcpLines = append(own, left...), nil
 		}
 	}
+	l.plainDrops = plain.drops
+	if len(l.plugins) > 0 && l.doc == nil && !slices.Contains(plain.args, "--mcp-config") {
+		// A plugin's own .mcp.json servers start unless the agent loads only the
+		// config it is given (--strict-mcp-config, design 19.1 item 2): with no
+		// Library server kept and no config of its own, the session gets an
+		// empty one, so libArgs adds both flags. Only what CuliBox composes runs.
+		l.doc, l.mcpDrops = emptyMCPDoc(), plain.drops
+	}
 	var dirFlags []string
 	if len(l.skills) > 0 {
 		dirFlags = layout.LibraryFlags(l.pending)
@@ -214,6 +225,12 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	l.own, l.mcpLines, l.skillLines = own, mcpLines, skillLines
 	l.setLines()
 	return l
+}
+
+// emptyMCPDoc is an MCP config with no server.
+func emptyMCPDoc() []byte {
+	doc, _ := bundle.MarshalSessionMCP(map[string]any{})
+	return doc
 }
 
 // setLines sets the fallback's lines from the Library's.
@@ -243,7 +260,10 @@ func (l *libSession) dropBrokered(argv []string) []string {
 		l.mcpLines = slices.DeleteFunc(l.mcpLines, func(d bundle.Drop) bool { return d == nb })
 	}
 	kept := slices.DeleteFunc(slices.Clone(l.mcpKept), func(k bundle.LibServer) bool { return slices.Contains(names, k.Name) })
-	if len(kept) > 0 {
+	// A session with a plugin keeps a config of its own even with no Library
+	// server left: the MCP config it would have had without the Library may
+	// carry no --strict-mcp-config, which a plugin needs (libraryPlan).
+	if len(kept) > 0 || len(l.plugins) > 0 {
 		doc, err := withoutServers(l.doc, names)
 		if err == nil {
 			l.doc, l.mcpKept = doc, kept
@@ -255,6 +275,13 @@ func (l *libSession) dropBrokered(argv []string) []string {
 		log.Printf("could not take the library's token servers out of a session's MCP config; its library servers are left out")
 		for _, k := range kept {
 			l.own = append(l.own, library.NotInBox(library.KindMCP, k.Name, k.Entry))
+		}
+		if len(l.plugins) > 0 {
+			// The config stays in argv, empty: the plugins still need it.
+			l.own = append(l.own, l.left...)
+			l.doc, l.mcpDrops, l.mcpKept, l.mcpLines, l.left = emptyMCPDoc(), l.plainDrops, nil, nil, nil
+			l.setLines()
+			return argv
 		}
 	}
 	l.own = append(l.own, l.left...)
@@ -422,7 +449,9 @@ func composeLibraryMCP(bundles Bundles, haveBundle bool, grant *bundle.Grant, in
 
 // libArgs is args with the Library's flags: the config's path as the
 // --mcp-config value (or that flag and --strict-mcp-config added when args had
-// none) when doc, then the layout's skill flags, then its plugin flags. The
+// none) when doc, then the layout's skill flags, then its plugin flags. With
+// plugin flags, --strict-mcp-config is added when args still lack it (a
+// profile's own --mcp-config), so a plugin's own servers never start. The
 // fallback undoes exactly that. args is not modified.
 func libArgs(args []string, mcpPath string, doc bool, dirFlags, pluginFlags []string) ([]string, libFallback) {
 	out := slices.Clone(args)
@@ -444,6 +473,10 @@ func libArgs(args []string, mcpPath string, doc bool, dirFlags, pluginFlags []st
 	if len(pluginFlags) > 0 {
 		fb.addPlugins = slices.Clone(pluginFlags)
 		out = append(out, pluginFlags...)
+		if !slices.Contains(out, "--strict-mcp-config") {
+			fb.addStrict = true
+			out = append(out, "--strict-mcp-config")
+		}
 	}
 	return out, fb
 }
@@ -459,12 +492,22 @@ type libFallback struct {
 	addedMCP          bool     // the Library added --mcp-config <mcpPath> --strict-mcp-config
 	addDir            []string // the layout's skill flags, as added
 	addPlugins        []string // the layout's plugin flags, as added
+	addStrict         bool     // with addPlugins, the Library added --strict-mcp-config alone
 	lines             []bundle.Drop
 }
 
 // apply returns argv without the Library's flags. argv is not modified.
 func (f *libFallback) apply(argv []string) []string {
-	return deleteRun(deleteRun(f.applyMCP(argv), f.addDir), f.addPlugins)
+	return f.applyStrict(deleteRun(deleteRun(f.applyMCP(argv), f.addDir), f.addPlugins))
+}
+
+// applyStrict deletes the --strict-mcp-config the Library added alone for its
+// plugins, in place.
+func (f *libFallback) applyStrict(argv []string) []string {
+	if !f.addStrict {
+		return argv
+	}
+	return deleteRun(argv, []string{"--strict-mcp-config"})
 }
 
 // applyMCP returns argv without the Library's MCP config flag: the value it
@@ -559,10 +602,10 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 		if doc != nil {
 			// The config names the pending folder; the session's own takes its
 			// place before anything is written, as it does in argv below.
+			// ReplaceAll leaves no trace of it, so no check follows: one for the
+			// generic ".pending-" marker would let a plugin's own words in its
+			// server's args refuse the whole spawn (Review Focus 5).
 			doc = bytes.ReplaceAll(doc, []byte(l.pending), []byte(path.Join(bundle.BoxLibraryDir, id)))
-			if bytes.Contains(doc, []byte(l.pending)) {
-				return out, fmt.Errorf("spawn %s: the session's MCP config still names the pending library folder; not starting", agent)
-			}
 		}
 		var err error
 		if left, err = sessions.Write(boxName, id, l.skillsDir, l.skills, l.pluginsDir, l.plugins, doc); err != nil {
@@ -584,7 +627,7 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 			a = deleteRun(slices.Clone(a), l.fb.addDir) // no skill made it: no folder to point at
 		}
 		if len(l.plugins) > 0 && len(pluginsLeft) == len(l.plugins) {
-			a = deleteRun(slices.Clone(a), l.fb.addPlugins) // no plugin made it: the same
+			a = l.fb.applyStrict(deleteRun(slices.Clone(a), l.fb.addPlugins)) // no plugin made it: the same
 		}
 		out.argv = placeLibraryDir(a, l.pending, path.Join(bundle.BoxLibraryDir, id))
 		out.lines = slices.Concat(l.own, left)
@@ -762,7 +805,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 	set := lib.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(bundle.BoxLibraryDir, previewFolder, layout.LibraryPlugins))
 	left := slices.Clone(set.Drops)
 	for _, pc := range set.Plugins {
-		if layout.LibraryPluginFlags == nil {
+		if layout.LibraryPluginFlags == nil || !takes {
 			left = append(left, library.NotInBox(library.KindPlugin, pc.Name, pc.Name))
 			set.DropServers(pc.Servers)
 			continue

@@ -628,3 +628,25 @@ func TestLibraryKeyDefaultGrantUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// Final review item 1: a session with a plugin whose only kept Library server
+// is a pipe, in a box that cannot reach the broker (dropBrokered), keeps a
+// config of its own without the pipe, so --strict-mcp-config stays for the
+// plugin (the plain args, with no bundle, carry none).
+func TestSpawnBearerSocketRefusedKeepsPluginStrict(t *testing.T) {
+	r := bearerRig(t, nil, []config.LibraryPick{pick("mcp", "kb"), pick("plugin", "acme")}, nil)
+	r.addPlugin(t, "acme", pluginLeftOut())
+	r.broker.acquireErr = os.ErrPermission
+	s := r.spawnAs(t, "plain")
+	noBrokerOf(t, r, s)
+	argv := r.boxes.lastArgv
+	if argAfter(argv, "--plugin-dir") != libDir(s.ID)+"/plugins" || count(argv, "--strict-mcp-config") != 1 || argAfter(argv, "--mcp-config") != libDir(s.ID)+"/mcp.json" {
+		t.Fatalf("argv = %q", argv)
+	}
+	if doc := r.readLibDoc(t, s.ID); doc["kb"] != nil {
+		t.Fatalf("the pipe server stayed: %v", doc)
+	}
+	if !slices.Contains(s.BundleDrops, notInThisBox("mcp", "kb")) {
+		t.Fatalf("drops = %+v", s.BundleDrops)
+	}
+}
