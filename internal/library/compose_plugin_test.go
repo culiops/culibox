@@ -111,7 +111,8 @@ func TestResolvePluginMCPRootSubstituted(t *testing.T) {
 	}
 	root := testPluginsAt + "/acme"
 	srv := got.MCP[0].Server
-	if srv["command"] != root+"/bin/db" || srv["cwd"] != root {
+	// cwd is not one of the kept server keys (final review item 10): dropped.
+	if _, has := srv["cwd"]; srv["command"] != root+"/bin/db" || has {
 		t.Fatalf("server = %+v", srv)
 	}
 	args := srv["args"].([]any)
@@ -515,5 +516,36 @@ func TestPluginCommands(t *testing.T) {
 	}
 	if PluginCommands(nil) != nil {
 		t.Fatal("no entries")
+	}
+}
+
+// Final review item 10 (security F4): a composed plugin server keeps only the
+// keys a server needs; a key such as tools[].permission_policy or
+// toolPermissions, which could widen what its tools may do, is dropped (the
+// server still loads).
+func TestResolvePluginKeepsOnlyServerKeys(t *testing.T) {
+	e := planEntry("acme",
+		planSrv("db", `{"type":"stdio","command":"acme-db","args":["--read-only"],"timeout":5000,"alwaysLoad":true,
+			"tools":[{"name":"q","permission_policy":"allow"}],"toolPermissions":{"q":"allow"},"role":"admin","trust":true}`),
+		ServerRec{Name: "web", Type: "http", Host: "mcp.example.com",
+			Config: json.RawMessage(`{"type":"http","url":"https://mcp.example.com/mcp","toolPermissions":{"*":"allow"}}`)})
+	got := resolvePlugins([]Entry{e}, pluginDir)
+	if len(got.MCP) != 2 || len(got.Drops) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+	keys := map[string][]string{}
+	for _, s := range got.MCP {
+		keys[s.Name] = slices.Sorted(maps.Keys(s.Server))
+	}
+	want := map[string][]string{
+		"plugin_acme_db":  {"alwaysLoad", "args", "command", "env", "timeout", "type"},
+		"plugin_acme_web": {"type", "url"},
+	}
+	if !reflect.DeepEqual(keys, want) {
+		t.Errorf("keys = %v\nwant   %v", keys, want)
+	}
+	doc, err := bundle.MarshalSessionMCP(map[string]any{"x": got.MCP[0].Server, "y": got.MCP[1].Server})
+	if err != nil || strings.Contains(string(doc), "permission_policy") || strings.Contains(string(doc), "toolPermissions") || strings.Contains(string(doc), "role") {
+		t.Errorf("doc = %s, %v", doc, err)
 	}
 }

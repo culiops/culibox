@@ -24,6 +24,13 @@ const (
 	pluginRootRef = "${" + pluginRootVar + "}"
 )
 
+// pluginServerKeys are the keys of a plugin's MCP server a session's config
+// keeps; env and headers are checked above (a literal one is left out).
+var pluginServerKeys = map[string]bool{
+	"type": true, "url": true, "command": true, "args": true, "env": true,
+	"headers": true, "timeout": true, "alwaysLoad": true,
+}
+
 // hostWord matches a host that is safe to name in a reason.
 var hostWord = regexp.MustCompile(`^[a-z0-9.-]{1,253}$`)
 
@@ -164,6 +171,15 @@ func pluginServer(plugin string, rec ServerRec, env ResolveEnv) (bundle.LibServe
 			reason = varReason()
 		}
 		return drop(bundle.CodePluginServer, reason)
+	}
+	// Only the keys a server needs reach the session (security F4): another
+	// key (tools[].permission_policy, toolPermissions, role) could widen what
+	// the server's tools may do, so it is dropped; the server still loads.
+	// The rules above saw the whole declaration.
+	for k := range cfg {
+		if !pluginServerKeys[k] {
+			delete(cfg, k)
+		}
 	}
 	// The plugin's declaration is clean: only now does CuliBox write the
 	// variable the agent itself sets for a plugin's server. The declared env was
