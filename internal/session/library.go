@@ -505,12 +505,12 @@ type libAtBox struct {
 	lines   []bundle.Drop
 	ownsMCP bool // the session's MCP config is the one in its Library folder
 	written bool // the session's folder was written (End removes it)
-	// mcp and skills are the Library entries the session really has: the servers
-	// its config holds and the skills that were copied. Empty with the fallback
+	// mcp, skills and plugins are the Library entries the session really has: the
+	// servers its config holds and the skills and plugins that were copied. Empty with the fallback
 	// and when nothing loaded. They name what the start note says (guidance.go).
 	mcp     []libName
 	skills  []string
-	plugins []string // the plugins really copied, for the start note (Task 7 reads it)
+	plugins []string
 	// grants are the grants of the pipe servers in that config: none with the
 	// fallback (Session.Library).
 	grants []config.LibraryGrant

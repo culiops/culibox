@@ -190,6 +190,14 @@ func guidanceNames(names []string) string {
 // lacks, instead of installing one.
 const libraryAsk = "If you need a tool, MCP server or skill this session does not have, do not try to install it: tell the user they can add it or turn it on in CuliBox, Settings, Library."
 
+// The kind words of a plugin in the start note (words P31): "plugin <name>"
+// for one, "plugins <a>, <b>" for more. The kind is the stored one, so the
+// words carry no agent name.
+const (
+	libraryPluginOne  = "plugin "
+	libraryPluginMany = "plugins "
+)
+
 // libName is a loaded Library server for the start note: its name, and whether
 // the token it runs with, or the grant it sends, is a PROD one.
 type libName struct {
@@ -198,7 +206,7 @@ type libName struct {
 }
 
 // libraryGuidance is the Library's part of the start note: the names of the
-// MCP servers and skills that actually loaded in this session (not the ones
+// MCP servers, skills and plugins that actually loaded in this session (not the ones
 // that are off or were left out), then libraryAsk. Names only, each one passing
 // the entry-name rule (a name that does not is dropped here as well, so no text
 // from an outside source can reach a system prompt); capped like credGuidance.
@@ -206,7 +214,7 @@ type libName struct {
 // after the name check, so the mark never reaches the check. With nothing
 // loaded only libraryAsk is returned. It does not claim the list
 // is complete: an account that inherits personal config has the host's own too.
-func libraryGuidance(mcp []libName, skills []string) string {
+func libraryGuidance(mcp []libName, skills, plugins []string) string {
 	var parts []string
 	if names := validLibraryServers(mcp); len(names) > 0 {
 		kind := "MCP server "
@@ -219,6 +227,13 @@ func libraryGuidance(mcp []libName, skills []string) string {
 		kind := "skill "
 		if len(names) > 1 {
 			kind = "skills "
+		}
+		parts = append(parts, kind+guidanceNames(names))
+	}
+	if names := validLibraryNames(plugins); len(names) > 0 {
+		kind := libraryPluginOne
+		if len(names) > 1 {
+			kind = libraryPluginMany
 		}
 		parts = append(parts, kind+guidanceNames(names))
 	}

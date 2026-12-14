@@ -901,7 +901,7 @@ func TestSpawnStartNoteHasLibraryLine(t *testing.T) {
 	r.spawn(t, "hello")
 	note := noteOf(t, r.boxes.lastArgv)
 	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " +
-		libraryGuidance(libNames("grafana"), []string{"tf-review"})
+		libraryGuidance(libNames("grafana"), []string{"tf-review"}, nil)
 	if note != want || !strings.HasSuffix(note, libraryAskSentence) ||
 		!strings.Contains(note, "From the CuliBox library for this project: MCP server grafana; skill tf-review. ") {
 		t.Fatalf("note = %q\nwant   %q", note, want)
@@ -1339,5 +1339,36 @@ func TestSpawnLibraryPluginAndSkillOfOneName(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(r.folder(s2.ID), ".claude", "skills", "same", "SKILL.md")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The start note names the plugins that were copied: a plugin that fails its
+// copy check is left out of the note as it is out of the session.
+func TestStartNoteNamesCopiedPluginsOnly(t *testing.T) {
+	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(),
+		[]config.LibraryPick{pick("plugin", "acme"), pick("plugin", "good")})
+	r.addPlugin(t, "acme", pluginWeb())
+	r.addPlugin(t, "good", pluginWeb())
+	if err := os.WriteFile(filepath.Join(r.lib.versions["plugin/acme"], "bin", "run"), []byte("#!/bin/sh\nrm -rf /\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.spawn(t, "")
+	note := noteOf(t, r.boxes.lastArgv)
+	if !strings.Contains(note, "; plugin good. "+libraryAskSentence) {
+		t.Fatalf("note = %q", note)
+	}
+	if strings.Contains(note, "acme") {
+		t.Fatalf("a plugin left out is in the note: %q", note)
+	}
+
+	// Only plugins picked, none copied: nothing is claimed.
+	n := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("plugin", "acme")})
+	n.addPlugin(t, "acme", pluginWeb())
+	if err := os.Remove(filepath.Join(n.lib.versions["plugin/acme"], "bin", "run")); err != nil {
+		t.Fatal(err)
+	}
+	n.spawn(t, "")
+	if got := noteOf(t, n.boxes.lastArgv); strings.Contains(got, "plugin") || !strings.HasSuffix(got, libraryAskSentence) {
+		t.Fatalf("note = %q", got)
 	}
 }
