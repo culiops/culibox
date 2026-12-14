@@ -197,6 +197,9 @@ func libraryPluginInfo(inv *library.Inventory) (*libraryPluginView, []string) {
 	for _, h := range parts.Hooks {
 		v.Hooks = append(v.Hooks, h.Event)
 	}
+	// One name per event: a row names what kinds of hooks run, not how many.
+	slices.Sort(v.Hooks)
+	v.Hooks = slices.Compact(v.Hooks)
 	for _, m := range parts.MCP {
 		v.MCP = append(v.MCP, libraryPluginServer{Name: m.Name, Host: m.Host, LeftOut: m.LeftOut})
 	}

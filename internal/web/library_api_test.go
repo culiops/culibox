@@ -1495,3 +1495,22 @@ func TestLibraryAuditPluginDetail(t *testing.T) {
 		t.Fatalf("%+v, want %+v", rec.events, want)
 	}
 }
+
+// Final review item 6: the row's hook events are named once each, however
+// many hooks of one event the plugin has (header hooks included).
+func TestLibraryListPluginHookEventsOnce(t *testing.T) {
+	g := newLibRig(t)
+	e := pluginTestEntry()
+	e.Version.Inventory.Plugin.Hooks = []library.HookRec{
+		{Event: "PreToolUse", Type: "command", Command: "a", Path: "hooks/hooks.json", Approves: true},
+		{Event: "PreToolUse", Type: "command", Command: "b", Path: "hooks/hooks.json", Approves: true},
+		{Event: "SessionStart", Type: "command", Command: "c", Path: "hooks/hooks.json"},
+		{Event: "header", Type: "header", Path: "commands/c1.md", Approves: true},
+		{Event: "header", Type: "header", Path: "skills/a/SKILL.md", Approves: true},
+	}
+	g.lib.entries = []library.Entry{e}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if !strings.Contains(w.Body.String(), `"hooks":["PreToolUse","SessionStart","header"],"approves":true`) {
+		t.Fatalf("%s", w.Body)
+	}
+}
