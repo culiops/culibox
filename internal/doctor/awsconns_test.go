@@ -737,7 +737,7 @@ func TestDoctorGuardrailLines(t *testing.T) {
 	const fix = "Fix: run terraform apply where you applied docs/aws/agent-role"
 	const allows = ": this account allows deletes (allow_irreversible_deletes), so write windows can delete databases, instances, volumes, snapshots and backups"
 	want := map[string]Result{
-		"aws-connection a write guardrail": {Pass, "", "attached to w-a; write windows cannot delete databases, instances, volumes, snapshots or backups"},
+		"aws-connection a write guardrail": {Pass, "", "attached to w-a; write windows cannot delete databases, instances, volumes, snapshots, backups or VPCs, or schedule a key's deletion"},
 		"aws-connection b write guardrail": {Fail, "", "w-b lacks agentbox-write-guardrail (2 denies not found, e.g. sts:AssumeRo*); write windows are refused. " + fix},
 		"aws-connection c write guardrail": {Warn, "", "could not check w-c: timed out; a grant checks again and is refused until it can"},
 		"aws-connection e write guardrail": {Warn, "", "could not check w-e: the read role cannot read the write role's IAM policies; a grant checks again and is refused until it can"},
@@ -746,7 +746,7 @@ func TestDoctorGuardrailLines(t *testing.T) {
 		"aws-connection g write guardrail": {Fail, "", "w-g" + allows + "; this connection is marked production, so its write windows are refused. " +
 			"Turn the opt-out off in docs/aws/agent-role, or remove the production mark"},
 		"aws-connection h write guardrail": {Fail, "", "w-h has an older agentbox-write-guardrail (2 deletes not denied, e.g. rds:DeleteDBInstance); write windows are refused. " + fix},
-		"aws-connection i write guardrail": {Fail, "", "agentbox-workload-boundary does not deny deletes, and allow_iam is on; write windows are refused. " + fix},
+		"aws-connection i write guardrail": {Fail, "", "agentbox-workload-boundary is missing, not named by the guardrail, or does not deny deletes, and allow_iam is on; write windows are refused. " + fix},
 		"aws-connection j write guardrail": {Fail, "", "w-j has an older agentbox-write-guardrail (1 delete not denied, e.g. ec2:DeleteVolume); write windows are refused. " + fix},
 	}
 	for check, w := range want {

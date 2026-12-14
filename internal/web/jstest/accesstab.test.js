@@ -1395,6 +1395,34 @@ test("an attached guardrail adds the cannot-delete line (#392)", async () => {
   }
 });
 
+// #392 design G4: after a restart a non-prod first grant on an opted-out account shows no line before the click (the
+// state is unverified / not_checked). The grant's own check fills the server's cache, and the reload the grant triggers
+// reads it, so the next panel (Extend) shows the red line with nothing done by the operator.
+test("a grant's own check reaches the panel: the next Extend shows the red line on an opted-out account (#392)", async () => {
+  const unverified = status({ elevate: { host_sessions: [], guardrail: { "culipulse-prod": "unverified" }, guardrail_reason: { "culipulse-prod": "not_checked" } } });
+  const optedOut = status({ elevate: { host_sessions: [], guardrail: { "culipulse-prod": "deletes_allowed" } } });
+  const { host, box } = await mount(claudeBox({ aws_connections: [conn({ prod: false })] }), unverified);
+  btn(host, "Elevate…").click();
+  await tick(); // the read the open panel starts ends before the grant's own reload
+  let panel = host.querySelector(".ac-panel");
+  assert.strictEqual(panel.querySelectorAll(".ac-danger").length, 0, "no red line before the first grant");
+  const reason = host.querySelector('[data-ac="reason"]');
+  reason.value = "rotate KMS key"; reason.oninput();
+  // The daemon: the grant ran its check, cached deletes_allowed, opened a window; the status read now says so.
+  let reads = 0;
+  box.fetch = async (url) => { if (/\/aws$/.test(url)) { reads++; return { status: 200, json: async () => optedOut }; } return { status: 204 }; };
+  box.elevGrant = async (sid, o) => { box.grants.push({ sid, ...o }); box.lastSessions = [open(12, { aws_connections: [conn({ prod: false, elevated_until: iso(12) })] })]; return null; };
+  host.querySelector('[data-ac="reason"]').onkeydown({ key: "Enter", preventDefault() {} });
+  await tick();
+  assert.strictEqual(box.grants.length, 1);
+  assert.ok(reads >= 1, "the grant reloads the session's AWS status");
+  btn(host, "Extend").click();
+  panel = host.querySelector(".ac-panel");
+  const red = panel.querySelectorAll(".ac-danger");
+  assert.strictEqual(red.length, 1, "the Extend panel shows the red line");
+  assert.strictEqual(red[0].textContent, DANGER_LINE);
+});
+
 test("the steer rail grant panel shows no line for an unverified guardrail, and Grant stays live (#392)", () => {
   const p = page();
   const build = p.lex("buildElevPanel");
@@ -1413,7 +1441,7 @@ test("the steer rail grant panel shows no line for an unverified guardrail, and 
 });
 
 // #331: after a restart the broker holds no check result. The wire says unverified / not_checked (never an absent key),
-// and every panel shows the "has not checked" line with the one command, so it never looks like "attached".
+// and no panel shows a pre-click guardrail line for it; Grant runs the check live (#392).
 test("a role never checked since CuliBox started shows no pre-click line in the Access panel and the steer rail (#392)", async () => {
   const m = await mount(claudeBox(), status({ elevate: { host_sessions: [], guardrail: { "culipulse-prod": "unverified" }, guardrail_reason: { "culipulse-prod": "not_checked" } } }));
   btn(m.host, "Elevate…").click();

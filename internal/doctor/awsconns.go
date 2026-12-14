@@ -352,7 +352,7 @@ func guardrailResult(check, writeRoleARN string, prod bool, res awsprobe.Guardra
 	const fix = "Fix: run terraform apply where you applied docs/aws/agent-role"
 	switch res.State {
 	case awsprobe.GuardrailAttached:
-		return Result{Pass, check, "attached to " + role + "; write windows cannot delete databases, instances, volumes, snapshots or backups"}
+		return Result{Pass, check, "attached to " + role + "; write windows cannot delete databases, instances, volumes, snapshots, backups or VPCs, or schedule a key's deletion"}
 	case awsprobe.GuardrailDeletesAllowed:
 		d := role + ": this account allows deletes (allow_irreversible_deletes), so write windows can delete databases, instances, volumes, snapshots and backups"
 		if prod {
@@ -372,7 +372,7 @@ func guardrailResult(check, writeRoleARN string, prod bool, res awsprobe.Guardra
 		return Result{Fail, check, d + "); write windows are refused. " + fix}
 	case awsprobe.GuardrailOutdated:
 		if res.Boundary {
-			return Result{Fail, check, "agentbox-workload-boundary does not deny deletes, and allow_iam is on; write windows are refused. " + fix}
+			return Result{Fail, check, "agentbox-workload-boundary is missing, not named by the guardrail, or does not deny deletes, and allow_iam is on; write windows are refused. " + fix}
 		}
 		n := len(res.Missing)
 		d := role + " has an older agentbox-write-guardrail (" + strconv.Itoa(n) + " deletes not denied"

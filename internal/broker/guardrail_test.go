@@ -699,6 +699,24 @@ func TestElevateDeletesAllowedGrantsAndRecords(t *testing.T) {
 	}
 }
 
+// #392 design G4: after a restart the display cache is empty (not checked), so a first grant on an opted-out account
+// has no red line before the click. The grant's own check fills the cache GuardrailOf (and so the panel's status)
+// reads: the panel shows the opt-out at the next view, with no doctor run or other check in between.
+func TestElevateOwnCheckFillsTheDisplayCacheTheGrantPanelReads(t *testing.T) {
+	b, _, _, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	withTimers(b)
+	b.SetPolicyReader((&fakeReader{docs: deletesAllowedDocs(t)}).reader())
+	if got := b.GuardrailOf(*elevBnd()); got.Reason != awsprobe.ReasonNotChecked {
+		t.Fatalf("a fresh broker has no result: %+v", got)
+	}
+	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.GuardrailOf(*elevBnd()); got.State != awsprobe.GuardrailDeletesAllowed {
+		t.Fatalf("the grant's check did not reach the display cache: %+v", got)
+	}
+}
+
 func TestElevateProdDeletesAllowedRefuses(t *testing.T) {
 	sv := liveElev()
 	sv.AWS = elevBnd()

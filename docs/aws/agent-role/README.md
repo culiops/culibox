@@ -464,8 +464,9 @@ counts, as long as the check below finds the same denies.
 
 **The irreversible class and its opt-out.** Both policies also deny, on every resource, a fixed
 class of actions that delete a resource or its recovery copy. The list is `IrreversibleDenies()` in
-`internal/awsscope/awsscope.go`, and the same 45 actions are in the `CuliBoxIrreversibleDenies`
-statement of `guardrail.json.tftpl` and `boundary.json.tftpl`. The groups:
+`internal/awsscope/awsscope.go`, and the same actions are in the `CuliBoxIrreversibleDenies`
+statement of `guardrail.json.tftpl` and `boundary.json.tftpl`; that statement is the list to read.
+The groups:
 
 - relational databases: RDS, Aurora, Neptune and DocumentDB instances, clusters, global clusters,
   snapshots and automated backups, including tenant databases and Aurora Limitless shard groups;
@@ -494,7 +495,7 @@ create) fails. Replace it by hand, or opt the account out.
   accounts only.
 - **What CuliBox shows for an opted-out account.** CuliBox reads the opt-out at every grant and
   extend. The grant panel shows a red line, "This account allows deletes: this window can delete
-  databases, instances, volumes, snapshots and backups." The approval row in the audit log records
+  databases, instances, volumes, snapshots and backups." The approval or refusal row in the audit log records
   `guardrail` as `deletes_allowed`. `culibox doctor` warns. A connection marked `prod: true` refuses
   the window, and doctor fails.
 - **After upgrading CuliBox, apply the module again.** A write role set up before the class existed
@@ -556,16 +557,16 @@ Window mode, once the check passes:
   guardrail to stand in for the session policy.
 
 The check does not verify the boundary statements (the creation, boundary, policy and detach
-protections). A human who detaches the guardrail while a window is open does not change that window's
+protections); with `allow_iam` on it reads the boundary only for the irreversible class. A human who detaches the guardrail while a window is open does not change that window's
 mode: it keeps the mode it was granted with until it ends (60 minutes at most), and the next grant or
 extend checks again and is refused.
 
 Where the result shows: the grant panel (Access tab and the steer rail) says why a window was
 refused, with `terraform apply` to copy when the guardrail is missing or outdated, or the reason and
 "Try again" when the check could not answer. Right after CuliBox starts, until its own check of the
-running sessions lands (a few seconds), it says the role has not been checked yet and offers
-`culibox doctor`, which prints the result in the terminal; the panel updates by itself once that
-check is done. The approval row in the audit log records `guardrail` as `attached`,
+running sessions lands (a few seconds), the panel shows no guardrail line; Grant then runs the check
+itself, and a refusal shows its reason in the panel's error line. `culibox doctor` prints the result
+in the terminal. The approval or refusal row in the audit log records `guardrail` as `attached`,
 `deletes_allowed`, `outdated`, `missing`, `unverified`, `attached_last_verified` or
 `deletes_allowed_last_verified`. `culibox doctor` prints one line per connection with `elevate`:
 `aws-connection <name> write guardrail` (`aws-binding <name> write guardrail` for a profile's own
