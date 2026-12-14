@@ -236,9 +236,10 @@ func (m *Manager) GC(ctx context.Context, mounts MountLister) (GCReport, error) 
 func (m *Manager) currentHashes() (map[string]bool, error) {
 	mcp := readMCPSource(m.opts.MCPFile)
 	imports := m.Imports()
+	entryCmds := m.entryCommands()
 	out := map[string]bool{}
 	for _, mounted := range []bool{true, false} {
-		h, _, err := m.sourceHash(mounted, mcp, imports)
+		h, _, err := m.sourceHash(mounted, mcp, imports, entryCmds)
 		if err != nil {
 			return nil, err
 		}
