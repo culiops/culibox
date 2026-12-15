@@ -361,9 +361,6 @@ func recordLibraryNotCarried(svc *library.Service, accts *account.Store, logf fu
 }
 
 // libraryNotCarriedFunc is web.Server.LibraryNotCarried over the service.
-func libraryNotCarriedFunc(svc *library.Service) func(string) (int, int, int, bool) {
-	return func(acct string) (int, int, int, bool) {
-		c, ok := svc.NotCarriedFor(acct)
-		return c.Skills, c.MCP, c.Plugins, ok
-	}
+func libraryNotCarriedFunc(svc *library.Service) func(string) (library.NotCarriedCounts, bool) {
+	return svc.NotCarriedFor
 }

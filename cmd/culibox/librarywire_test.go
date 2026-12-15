@@ -623,10 +623,10 @@ func TestRecordLibraryNotCarriedAtStart(t *testing.T) {
 		t.Fatalf("record = %s", b)
 	}
 	count := libraryNotCarriedFunc(svc)
-	if sk, _, _, ok := count("work"); !ok || sk != 1 {
-		t.Fatalf("work: %d %v", sk, ok)
+	if c, ok := count("work"); !ok || c != (library.NotCarriedCounts{Skills: 1}) {
+		t.Fatalf("work: %+v %v", c, ok)
 	}
-	if _, _, _, ok := count("solo"); ok {
+	if _, ok := count("solo"); ok {
 		t.Fatal("solo is not in the record")
 	}
 	if _, err := accts.SetDefaultInherit(false); err != nil {

@@ -66,6 +66,10 @@ const FIXED_WORDS = new Set([
   "Add it on a computer in Settings, Library, Add from this machine.",
   "Bring my own CLAUDE.md, settings, agents and commands into boxes",
   "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine.",
+  // Host review rework (RW4, DRAFT words for the founder): the second sentence of the line for the items that cannot be added names the same
+  // way there as Q6's.
+  "Settings, Library, Add from this machine says why.",
+  "On a computer, Settings, Library, Add from this machine says why.",
 ]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
 // accessmodel.js: "of your own" and "no longer come(s) along" are Q6's and N3's (slice 2 Part B); accounts.js: the tick's words, Q7 and Q8 (slice 2 Part B).
@@ -97,7 +101,10 @@ test("(a) the Library's own scripts show literals", () => {
   const all = seen.map((x) => x[1]);
   for (const w of ["Add skills to the library?", "Not in the library.", "Save or discard the library change first", "No project uses it.", "Where is it?", "Token", "a token for ", "Add the token ", " for ", "credential store locked", "through CuliBox",
     " of your own ", " no longer come along.", "Add them in Settings, Library, Add from this machine.", "Bring my own CLAUDE.md, settings, agents and commands into boxes",
-    "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine."]) {
+    "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine.",
+    "1 of your own items no longer comes along and cannot be added yet.", "1 more of your own items no longer comes along and cannot be added yet.",
+    " of your own items no longer come along and cannot be added yet.", " more of your own items no longer come along and cannot be added yet.",
+    "Settings, Library, Add from this machine says why.", "On a computer, Settings, Library, Add from this machine says why."]) {
     assert.ok(all.includes(w), w + " is a checked literal");
   }
 });
@@ -187,6 +194,12 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
   assert.deepStrictEqual(nc[nc.length - 1], { t: "3 of your own no longer come along", tone: "warn", closed: true });
   const ncLib = run('reachLibrary({ tier: "box", desktop: true, library: { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [], not_carried: { skills: 2 } } })');
   assert.deepStrictEqual(ncLib.lines.lines.map((l) => l.text), ["2 of your own skills no longer come along. Add them in Settings, Library, Add from this machine."]);
+  // RW2: the line for the items that cannot be added, read by bare name in the same scope.
+  const ncBlocked = run('reachLibrary({ tier: "box", desktop: true, library: { mcp: [], skills: [], left_out: [], not_carried: { skills: 2, mcp_blocked: 1 } } })');
+  assert.deepStrictEqual(ncBlocked.lines.lines.map((l) => l.text), ["2 of your own skills no longer come along. Add them in Settings, Library, Add from this machine.",
+    "1 more of your own items no longer comes along and cannot be added yet. Settings, Library, Add from this machine says why."]);
+  const ncBlockedSum = run('reachSummary({ tier: "box", profile: { name: "p" }, library: { mcp: [], skills: [], left_out: [], not_carried: { mcp_blocked: 1, plugins_blocked: 1 } } })');
+  assert.deepStrictEqual(ncBlockedSum[ncBlockedSum.length - 1], { t: "2 of your own no longer come along", tone: "warn", closed: true });
   // libraryupdates.js (1c): the row, the nav count and the Health row, as the page calls them, with the version label read by librarymodel.js
   // by bare name (libuVersionLabel).
   const NOW = Date.parse("2026-12-12T10:00:00Z");

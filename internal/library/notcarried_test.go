@@ -110,10 +110,11 @@ func TestNotCarriedOverRecordedEmptyWithoutInheritingAccounts(t *testing.T) {
 	}
 }
 
-// The counts New session shows (Q6): per kind, the recorded items still on
-// this machine, not in the Library, and that "Add from this machine" can tick.
-// Each goes away by itself when its item is added or gone from the host
-// (CLAUDE.md "visible means one step"); an account not in the record has none.
+// The counts New session shows (Q6 and the line after it, RW1): per kind,
+// the recorded items still on this machine and not in the Library, split by
+// whether "Add from this machine" can tick them. Each goes away by itself when
+// its item is added or gone from the host (CLAUDE.md "visible means one
+// step"); an account not in the record has none.
 func TestNotCarriedOverLineGoesWhenAdded(t *testing.T) {
 	g := notCarriedHost(t)
 	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
@@ -127,9 +128,9 @@ func TestNotCarriedOverLineGoesWhenAdded(t *testing.T) {
 		}
 		return c
 	}
-	// deploy (odd's name is not valid: not tickable), web (local starts a
-	// program, envy was never carried), quiet.
-	if c := counts(); c != (NotCarriedCounts{Skills: 1, MCP: 1, Plugins: 1}) {
+	// Addable: deploy, web, quiet. Not addable: odd (its name is not a
+	// valid one) and local (it starts a program); envy was never carried.
+	if c := counts(); c != (NotCarriedCounts{Skills: 1, MCP: 1, Plugins: 1, SkillsBlocked: 1, MCPBlocked: 1}) {
 		t.Fatalf("counts = %+v", c)
 	}
 	if _, ok := g.NotCarriedFor("work"); ok {
@@ -138,7 +139,7 @@ func TestNotCarriedOverLineGoesWhenAdded(t *testing.T) {
 
 	// Added under the name 1a gives it: the skill no longer counts.
 	g.storeSkill(t, "deploy")
-	if c := counts(); c != (NotCarriedCounts{MCP: 1, Plugins: 1}) {
+	if c := counts(); c != (NotCarriedCounts{MCP: 1, Plugins: 1, SkillsBlocked: 1, MCPBlocked: 1}) {
 		t.Fatalf("after adding the skill: %+v", c)
 	}
 	// The server added under another name, by its address.
@@ -147,18 +148,92 @@ func TestNotCarriedOverLineGoesWhenAdded(t *testing.T) {
 	if err := g.st.Add(e, "", "tester"); err != nil {
 		t.Fatal(err)
 	}
-	if c := counts(); c != (NotCarriedCounts{Plugins: 1}) {
+	if c := counts(); c != (NotCarriedCounts{Plugins: 1, SkillsBlocked: 1, MCPBlocked: 1}) {
 		t.Fatalf("after adding the server: %+v", c)
 	}
 	// The plugin gone from this machine.
 	g.h.plugins(t, installed(map[string]string{}), knownClean)
-	if c := counts(); c != (NotCarriedCounts{}) {
+	if c := counts(); c != (NotCarriedCounts{SkillsBlocked: 1, MCPBlocked: 1}) {
 		t.Fatalf("after the plugin left the host: %+v", c)
+	}
+	// The Library holds a server of the program server's name: it is taken,
+	// so it no longer counts either.
+	if err := g.st.Add(mcpEntry("local"), "", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if c := counts(); c != (NotCarriedCounts{SkillsBlocked: 1}) {
+		t.Fatalf("after the Library took the program server's name: %+v", c)
 	}
 	// A recorded item that comes back and is not in the Library counts again.
 	g.st.Remove(KindSkill, "deploy", "tester")
-	if c := counts(); c != (NotCarriedCounts{Skills: 1}) {
+	if c := counts(); c != (NotCarriedCounts{Skills: 1, SkillsBlocked: 1}) {
 		t.Fatalf("after removing the skill from the Library: %+v", c)
+	}
+}
+
+// A recorded skill or plugin that cannot be added (here a skill whose folder
+// is a link into ~/.aws) counts as not addable, and stops counting once the
+// Library holds an entry of its name, like a server of the name of a program
+// server: the line is about items the Library does not have.
+func TestNotCarriedBlockedStopsWhenTheLibraryHasTheName(t *testing.T) {
+	g := newHostSvc(t)
+	g.h.write(t, ".aws/creds-dir/SKILL.md", hostSkillBody("aws"))
+	g.h.link(t, ".claude/skills/awslink", filepath.Join(g.h.home, ".aws", "creds-dir"))
+	g.h.plugins(t, installed(map[string]string{"gone@mk": "/opt/elsewhere/gone"}), knownClean)
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := g.NotCarriedFor("default"); !ok || c != (NotCarriedCounts{SkillsBlocked: 1, PluginsBlocked: 1}) {
+		t.Fatalf("counts = %+v %v", c, ok)
+	}
+	g.storeSkill(t, "awslink")
+	g.plugin(t, "gone", map[string]string{".claude-plugin/plugin.json": `{"name":"gone"}`})
+	g.storePlugin(t, "gone")
+	if c, ok := g.NotCarriedFor("default"); !ok || c != (NotCarriedCounts{}) {
+		t.Fatalf("with both names in the Library: %+v %v", c, ok)
+	}
+}
+
+// RW1: a recorded name counts as addable when any row of it can be ticked,
+// else as not addable when a row of it is listed with a reason and none is
+// taken; a name with no row (gone from this machine) or a taken row counts
+// nowhere. Every reason code a row can carry counts as not addable.
+func TestCountNotCarried(t *testing.T) {
+	reasons := []string{HostReasonPlace, HostReasonBadName, HostReasonInstallPath, HostReasonProgram, HostReasonHeaders,
+		HostReasonOtherType, HostReasonURLSecret, HostReasonDuplicate, HostReasonRefused}
+	type tc struct {
+		name          string
+		recorded      []string
+		rows          []HostRow
+		open, blocked int
+	}
+	cases := []tc{
+		{name: "tickable", recorded: []string{"a"}, rows: []HostRow{{Name: "a"}}, open: 1},
+		{name: "taken", recorded: []string{"a"}, rows: []HostRow{{Name: "a", Taken: true, TakenBy: "a"}}},
+		{name: "gone", recorded: []string{"a"}, rows: []HostRow{{Name: "b"}}},
+		{name: "not recorded", recorded: []string{"a"}, rows: []HostRow{{Name: "b"}, {Name: "c", Reason: HostReasonProgram}}},
+		{name: "taken with a reason", recorded: []string{"a"}, rows: []HostRow{{Name: "a", Taken: true, Reason: HostReasonProgram}}},
+		{name: "one tickable and one refused row", recorded: []string{"a"},
+			rows: []HostRow{{Name: "a", Reason: HostReasonPlace}, {Name: "a"}}, open: 1},
+		{name: "a tickable row and its duplicate", recorded: []string{"a"},
+			rows: []HostRow{{Name: "a"}, {Name: "a", Reason: HostReasonDuplicate}}, open: 1},
+		{name: "two refused rows of one name", recorded: []string{"a"},
+			rows: []HostRow{{Name: "a", Reason: HostReasonPlace}, {Name: "a", Reason: HostReasonBadName}}, blocked: 1},
+		{name: "a taken row and a refused row of one name", recorded: []string{"a"},
+			rows: []HostRow{{Name: "a", Taken: true}, {Name: "a", Reason: HostReasonDuplicate, Taken: true}}},
+		{name: "a name recorded twice", recorded: []string{"a", "a", "b", "b"},
+			rows: []HostRow{{Name: "a"}, {Name: "b", Reason: HostReasonHeaders}}, open: 1, blocked: 1},
+		{name: "mixed", recorded: []string{"a", "b", "c", "d"},
+			rows: []HostRow{{Name: "a"}, {Name: "b", Reason: HostReasonURLSecret}, {Name: "c", Taken: true}, {Name: "e"}}, open: 1, blocked: 1},
+	}
+	for _, r := range reasons {
+		cases = append(cases, tc{name: "reason " + r, recorded: []string{"a"}, rows: []HostRow{{Name: "a", Reason: r, ReasonText: "x"}}, blocked: 1})
+	}
+	for _, c := range cases {
+		open, blocked := countNotCarried(c.recorded, c.rows)
+		if open != c.open || blocked != c.blocked {
+			t.Errorf("%s: open %d blocked %d, want %d %d", c.name, open, blocked, c.open, c.blocked)
+		}
 	}
 }
 

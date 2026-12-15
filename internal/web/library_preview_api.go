@@ -69,11 +69,16 @@ type libraryPreviewView struct {
 
 // libraryNotCarriedView is, per kind, how many of the user's own items an
 // account's boxes no longer get and that can still be added from this
-// machine. Counts only, never a name.
+// machine, and (the *_blocked members, RW1) how many of them "Add from this
+// machine" lists with a reason they cannot be added. Counts only, never a
+// name.
 type libraryNotCarriedView struct {
-	Skills  int `json:"skills"`
-	MCP     int `json:"mcp"`
-	Plugins int `json:"plugins"`
+	Skills         int `json:"skills"`
+	MCP            int `json:"mcp"`
+	Plugins        int `json:"plugins"`
+	SkillsBlocked  int `json:"skills_blocked"`
+	MCPBlocked     int `json:"mcp_blocked"`
+	PluginsBlocked int `json:"plugins_blocked"`
 }
 
 // handleProfileLibrary is GET /api/profiles/{name}/library?account=<account>:
@@ -119,8 +124,9 @@ func (s *Server) handleProfileLibrary(w http.ResponseWriter, r *http.Request, pr
 	}
 	view := newLibraryPreviewView(pv)
 	if s.LibraryNotCarried != nil {
-		if sk, mcp, pl, ok := s.LibraryNotCarried(acct.Name); ok {
-			view.NotCarried = &libraryNotCarriedView{Skills: sk, MCP: mcp, Plugins: pl}
+		if c, ok := s.LibraryNotCarried(acct.Name); ok {
+			view.NotCarried = &libraryNotCarriedView{Skills: c.Skills, MCP: c.MCP, Plugins: c.Plugins,
+				SkillsBlocked: c.SkillsBlocked, MCPBlocked: c.MCPBlocked, PluginsBlocked: c.PluginsBlocked}
 		}
 	}
 	writeJSON(w, http.StatusOK, view)

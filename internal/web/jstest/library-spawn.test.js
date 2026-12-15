@@ -468,6 +468,74 @@ test("renderSpawnReach keeps the preview's not_carried (spawnpanel.js rebuilds t
   }
 });
 
+// ---- Library slice 2 Part B rework (host review, RW1-RW5) ----------------------------------------------------------------------------
+// The recorded items "Add from this machine" cannot add (a server that starts a program, a skill linked into a refused place, ...) no
+// longer vanish: one more line, after the Q6 lines, counts every kind of them together (RW2); without a Q6 line above it the line drops
+// "more". N3 counts both groups (RW3). The words are drafts for the founder (RW4), typed here from the brief, not read from the code.
+const BLOCKED = {
+  many: "3 more of your own items no longer come along and cannot be added yet. Settings, Library, Add from this machine says why.",
+  one: "1 more of your own items no longer comes along and cannot be added yet. Settings, Library, Add from this machine says why.",
+  manyPhone: "3 more of your own items no longer come along and cannot be added yet. On a computer, Settings, Library, Add from this machine says why.",
+  onePhone: "1 more of your own items no longer comes along and cannot be added yet. On a computer, Settings, Library, Add from this machine says why.",
+  manyAlone: "3 of your own items no longer come along and cannot be added yet. Settings, Library, Add from this machine says why.",
+  oneAlone: "1 of your own items no longer comes along and cannot be added yet. Settings, Library, Add from this machine says why.",
+  manyAlonePhone: "3 of your own items no longer come along and cannot be added yet. On a computer, Settings, Library, Add from this machine says why.",
+  oneAlonePhone: "1 of your own items no longer comes along and cannot be added yet. On a computer, Settings, Library, Add from this machine says why.",
+};
+const NCB = Object.assign({}, NC, { skills_blocked: 1, mcp_blocked: 1, plugins_blocked: 1 });
+
+test("RW2/RW4: one line for the items that cannot be added, after the Q6 lines; singular and plural, desktop and phone, with and without Q6 above", () => {
+  const texts = (c, d) => JSON.parse(JSON.stringify(AM.notCarriedLines(c, d).map((l) => l.text)));
+  // Three Q6 lines and the new one, its count the sum of the three kinds.
+  assert.deepStrictEqual(texts(NCB, true), [Q6.skills, Q6.mcp, Q6.plugins, BLOCKED.many]);
+  assert.deepStrictEqual(texts(NCB, false).slice(3), [BLOCKED.manyPhone]);
+  assert.deepStrictEqual(texts({ skills: 3, mcp_blocked: 1 }, true), [Q6.skills, BLOCKED.one]);
+  assert.deepStrictEqual(texts({ skills: 3, mcp_blocked: 1 }, false), [Q6.skillsPhone, BLOCKED.onePhone]);
+  // Only the new line: no "more".
+  assert.deepStrictEqual(texts({ skills_blocked: 2, plugins_blocked: 1 }, true), [BLOCKED.manyAlone]);
+  assert.deepStrictEqual(texts({ skills_blocked: 2, plugins_blocked: 1 }, false), [BLOCKED.manyAlonePhone]);
+  assert.deepStrictEqual(texts({ mcp: 0, plugins_blocked: 1 }, true), [BLOCKED.oneAlone]);
+  assert.deepStrictEqual(texts({ mcp: 0, plugins_blocked: 1 }, false), [BLOCKED.oneAlonePhone]);
+  // Not counts: no line.
+  for (const c of [{ skills_blocked: 0 }, { skills_blocked: -1, mcp_blocked: "2", plugins_blocked: NaN }]) assert.deepStrictEqual(AM.notCarriedLines(c, true), [], JSON.stringify(c));
+  const last = AM.notCarriedLines(NCB, true)[3];
+  assert.deepStrictEqual([last.code, last.allow], ["not_carried", undefined], "plain, never an Allow");
+  // The Q6 lines keep their approved words whatever the new counts say.
+  assert.deepStrictEqual(texts(Object.assign({ skills_blocked: 5 }, { skills: 1, mcp: 2, plugins: 1 }), true).slice(0, 3), [
+    "1 of your own skill no longer comes along. Add it in Settings, Library, Add from this machine.",
+    "2 of your own MCP servers no longer come along. Add them in Settings, Library, Add from this machine.",
+    "1 of your own plugin no longer comes along. Add it in Settings, Library, Add from this machine.",
+  ]);
+});
+
+test("RW3: N3 counts the items that can be added and those that cannot; the new line alone makes the row and N3", () => {
+  assert.strictEqual(AM.notCarriedSum(NCB), "23 of your own no longer come along");
+  assert.strictEqual(AM.notCarriedSum({ mcp_blocked: 1 }), "1 of your own no longer come along");
+  assert.strictEqual(AM.notCarriedSum({ mcp_blocked: 0, skills: 0 }), "");
+  const x = (not_carried) => input({ desktop: true, mcpRows: null, library: { mcp: [], skills: [], left_out: [], not_carried } });
+  const r = row(reachRows(x({ skills: 0, mcp_blocked: 2, plugins_blocked: 1 })), "library");
+  assert.strictEqual(r.v, "Nothing turned on");
+  assert.deepStrictEqual(r.libLines.lines.map((l) => l.text), [BLOCKED.manyAlone]);
+  const only = reachSummary(x({ mcp_blocked: 2, plugins_blocked: 1 }));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(only[only.length - 1])), { t: "3 of your own no longer come along", tone: "warn", closed: true });
+  assert.strictEqual(reachNeedsYouOf(reachRows(x(NCB))), false, "the lines alone never open the box");
+  assert.strictEqual(row(reachRows(Object.assign(x(NCB), { tier: "host" })), "library"), undefined, "Host: no line");
+});
+
+test("renderSpawnReach draws the new line from the preview's *_blocked counts, desktop and phone words", async () => {
+  for (const [width, want] of [[1280, [Q6.skills, Q6.mcp, Q6.plugins, BLOCKED.many]], [390, [Q6.skillsPhone, Q6.mcpPhone, Q6.plugins.replace("Add them in", "Add them on a computer in"), BLOCKED.manyPhone]]]) {
+    const replies = [];
+    const p = page(replies, { window: { innerWidth: width } });
+    new vm.Script(read("profileview.js"), { filename: "profileview.js" }).runInContext(p.ctx);
+    p.ctx.renderSpawnReach();
+    replies[0].resolve({ mcp: [], skills: [], left_out: [], not_carried: NCB });
+    await tick();
+    const lib = row(p.last().rows, "library");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(lib.libLines.lines.map((l) => l.text))), want, String(width));
+    assert.ok(partsText(p).endsWith("23 of your own no longer come along"), partsText(p));
+  }
+});
+
 // ---- B5b fix round 1 -----------------------------------------------------------------------------------------------------------------
 // The CLAUDE.md imports ride the config bundle, which a box gets only when its account brings the personal config (session.go gates
 // both on the account's tick): the Imports row follows the account on screen, the default's tick included (a new install's is off).

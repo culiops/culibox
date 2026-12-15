@@ -142,7 +142,18 @@ const ACC_NOT_CARRIED_ADD_ONE = "Add it in Settings, Library, Add from this mach
 const ACC_NOT_CARRIED_ADD_MANY = "Add them in Settings, Library, Add from this machine.";
 const ACC_NOT_CARRIED_ADD_ONE_PHONE = "Add it on a computer in Settings, Library, Add from this machine.";
 const ACC_NOT_CARRIED_ADD_MANY_PHONE = "Add them on a computer in Settings, Library, Add from this machine.";
-// N3: the amber part at the end of New session's closed "What it gets" line (the lines themselves are one click away there).
+// Host review rework (RW1, RW2, RW4): the recorded items "Add from this machine" lists with a reason they cannot be added (a server that
+// starts a program, a skill linked into a refused place, ...) get ONE line for every kind together, after the Q6 lines (the preview's
+// skills_blocked, mcp_blocked and plugins_blocked). "more" while a Q6 line is above it. DRAFT words for the founder, one sentence each.
+const ACC_NOT_CARRIED_BLOCKED_KEYS = ["skills_blocked", "mcp_blocked", "plugins_blocked"];
+const ACC_NOT_CARRIED_BLOCKED_ONE = "1 of your own items no longer comes along and cannot be added yet.";
+const ACC_NOT_CARRIED_BLOCKED_MANY = (n) => n + " of your own items no longer come along and cannot be added yet.";
+const ACC_NOT_CARRIED_BLOCKED_MORE_ONE = "1 more of your own items no longer comes along and cannot be added yet.";
+const ACC_NOT_CARRIED_BLOCKED_MORE_MANY = (n) => n + " more of your own items no longer come along and cannot be added yet.";
+const ACC_NOT_CARRIED_WHY = "Settings, Library, Add from this machine says why.";
+const ACC_NOT_CARRIED_WHY_PHONE = "On a computer, Settings, Library, Add from this machine says why.";
+// N3: the amber part at the end of New session's closed "What it gets" line (the lines themselves are one click away there). Its count is
+// every recorded item still to see to, those that can be added and those that cannot (RW3).
 const ACC_NOT_CARRIED_SUM = (n) => n + " of your own no longer come along";
 
 // notCarriedCount: one count of the preview's not_carried, a whole number above 0, else 0 (missing, null, not a number).
@@ -151,8 +162,12 @@ const notCarriedCount = (counts, key) => {
   return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
 };
 
-// notCarriedLines: the Q6 lines of the preview's not_carried ({skills, mcp, plugins}), as accMCPLines draws them ({name, text, code}),
-// skills, MCP servers, plugins; [] when every count is 0. desktop false: the phone's second sentence.
+// notCarriedBlocked: the sum of the preview's three counts of items that cannot be added (RW2), 0 when there are none.
+const notCarriedBlocked = (counts) => ACC_NOT_CARRIED_BLOCKED_KEYS.reduce((t, key) => t + notCarriedCount(counts, key), 0);
+
+// notCarriedLines: the Q6 lines of the preview's not_carried ({skills, mcp, plugins, skills_blocked, mcp_blocked, plugins_blocked}), as
+// accMCPLines draws them ({name, text, code}), skills, MCP servers, plugins, then the one line of the items that cannot be added; [] when
+// every count is 0. desktop false: the phone's second sentence.
 function notCarriedLines(counts, desktop) {
   const out = [];
   for (const [key, one, many] of ACC_NOT_CARRIED_KINDS) {
@@ -161,12 +176,17 @@ function notCarriedLines(counts, desktop) {
     const add = n === 1 ? (desktop ? ACC_NOT_CARRIED_ADD_ONE : ACC_NOT_CARRIED_ADD_ONE_PHONE) : (desktop ? ACC_NOT_CARRIED_ADD_MANY : ACC_NOT_CARRIED_ADD_MANY_PHONE);
     out.push({ name: key, code: "not_carried", text: (n === 1 ? ACC_NOT_CARRIED_ONE(one) : ACC_NOT_CARRIED_MANY(n, many)) + " " + add });
   }
+  const b = notCarriedBlocked(counts);
+  if (b) {
+    const first = out.length ? (b === 1 ? ACC_NOT_CARRIED_BLOCKED_MORE_ONE : ACC_NOT_CARRIED_BLOCKED_MORE_MANY(b)) : (b === 1 ? ACC_NOT_CARRIED_BLOCKED_ONE : ACC_NOT_CARRIED_BLOCKED_MANY(b));
+    out.push({ name: "blocked", code: "not_carried", text: first + " " + (desktop ? ACC_NOT_CARRIED_WHY : ACC_NOT_CARRIED_WHY_PHONE) });
+  }
   return out;
 }
 
-// notCarriedSum: N3 for the preview's not_carried, "" when the counts add up to 0.
+// notCarriedSum: N3 for the preview's not_carried, "" when the counts add up to 0 (RW3: both groups).
 function notCarriedSum(counts) {
-  const n = ACC_NOT_CARRIED_KINDS.reduce((t, [key]) => t + notCarriedCount(counts, key), 0);
+  const n = ACC_NOT_CARRIED_KINDS.reduce((t, [key]) => t + notCarriedCount(counts, key), 0) + notCarriedBlocked(counts);
   return n ? ACC_NOT_CARRIED_SUM(n) : "";
 }
 

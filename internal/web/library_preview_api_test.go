@@ -10,6 +10,7 @@ import (
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/session"
 )
 
@@ -232,7 +233,7 @@ func TestLibraryPreviewPluginServerLeftOutAtCompose(t *testing.T) {
 	}
 }
 
-// Library slice 2 (B5, R16, R31): the preview carries not_carried, the counts
+// Library slice 2 (B5, R16, R31, RW1): the preview carries not_carried, the counts
 // of what an account named in the record no longer gets from this machine,
 // whatever the project picks (none here); an account not in the record, or no
 // counter wired, gets no member at all.
@@ -241,15 +242,16 @@ func TestProfileLibraryPreviewNotCarried(t *testing.T) {
 	s := libraryPreviewServer(t, session.LibraryPreview{}, &calls)
 	s.LibraryPreview = nil // no picks are read: the counts do not depend on them
 	var asked []string
-	s.LibraryNotCarried = func(acct string) (skills, mcp, plugins int, ok bool) {
+	s.LibraryNotCarried = func(acct string) (library.NotCarriedCounts, bool) {
 		asked = append(asked, acct)
 		if acct == "inherit" {
-			return 2, 0, 1, true
+			return library.NotCarriedCounts{Skills: 2, Plugins: 1, SkillsBlocked: 3, MCPBlocked: 4, PluginsBlocked: 5}, true
 		}
-		return 0, 0, 0, false
+		return library.NotCarriedCounts{}, false
 	}
 	rec := mcpLeftOutGet(s, "lib/library?account=inherit")
-	want := `{"mcp":[],"skills":[],"left_out":[],"not_carried":{"skills":2,"mcp":0,"plugins":1}}`
+	// RW1: the items that cannot be added are counted per kind too.
+	want := `{"mcp":[],"skills":[],"left_out":[],"not_carried":{"skills":2,"mcp":0,"plugins":1,"skills_blocked":3,"mcp_blocked":4,"plugins_blocked":5}}`
 	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
 		t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, got, want)
 	}

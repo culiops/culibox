@@ -34,12 +34,17 @@ type NotCarried struct {
 }
 
 // NotCarriedCounts is, per kind, how many recorded items an account's New
-// session still names: on this machine, not in the Library, and tickable in
-// "Add from this machine" (ruling R29).
+// session still names: on this machine and not in the Library. Skills, MCP
+// and Plugins count the ones "Add from this machine" can tick (Q6); the
+// *Blocked counts are the ones it lists with a reason they cannot be added
+// (RW1), so none of them leaves New session without a word.
 type NotCarriedCounts struct {
-	Skills  int `json:"skills"`
-	MCP     int `json:"mcp"`
-	Plugins int `json:"plugins"`
+	Skills         int `json:"skills"`
+	MCP            int `json:"mcp"`
+	Plugins        int `json:"plugins"`
+	SkillsBlocked  int `json:"skills_blocked"`
+	MCPBlocked     int `json:"mcp_blocked"`
+	PluginsBlocked int `json:"plugins_blocked"`
 }
 
 // RecordNotCarried writes NotCarriedFile once: accounts are the accounts whose
@@ -183,8 +188,9 @@ func readNotCarriedFile(root *os.Root) ([]byte, error) {
 // NotCarriedFor is the counts for New session for an account named in the
 // record, whatever its tick is now (ruling R31); ok is false for any other
 // account, with no record, or with no host setup wired. A recorded item
-// counts while this machine still lists it, the Library does not have it
-// (taken: by name, or a server by its address too) and it can be ticked, so
+// counts while this machine still lists it and the Library does not have it
+// (taken: by name, or a server by its address too), as addable when it can be
+// ticked and as blocked when it is listed with a reason (countNotCarried), so
 // each count goes to zero by itself as items are added or leave the host.
 func (s *Service) NotCarriedFor(account string) (NotCarriedCounts, bool) {
 	rec, ok := s.notCarried()
@@ -199,36 +205,75 @@ func (s *Service) NotCarriedFor(account string) (NotCarriedCounts, bool) {
 	if len(rec.Skills) > 0 {
 		var rows []HostRow
 		for _, r := range s.hostSkillRows(set) {
-			rows = append(rows, r.row)
+			rows = append(rows, s.takenByName(KindSkill, r.row))
 		}
-		out.Skills = countOpen(rec.Skills, rows)
+		out.Skills, out.SkillsBlocked = countNotCarried(rec.Skills, rows)
 	}
 	if len(rec.MCP) > 0 {
 		var rows []HostRow
 		for _, r := range s.hostMCPRows(set) {
 			rows = append(rows, r.row.HostRow)
 		}
-		out.MCP = countOpen(rec.MCP, rows)
+		out.MCP, out.MCPBlocked = countNotCarried(rec.MCP, rows)
 	}
 	if len(rec.Plugins) > 0 {
 		var rows []HostRow
 		for _, r := range s.hostPluginRows(set, false) {
-			rows = append(rows, r.row.HostRow)
+			rows = append(rows, s.takenByName(KindPlugin, r.row.HostRow))
 		}
-		out.Plugins = countOpen(rec.Plugins, rows)
+		out.Plugins, out.PluginsBlocked = countNotCarried(rec.Plugins, rows)
 	}
 	return out, true
 }
 
-// countOpen is how many distinct recorded names a row can still be ticked for.
-func countOpen(recorded []string, rows []HostRow) int {
-	left := map[string]bool{}
-	for _, r := range rows {
-		if r.Reason == "" && !r.Taken && slices.Contains(recorded, r.Name) {
-			left[r.Name] = true
+// takenByName marks a skill or plugin row that cannot be ticked taken when
+// the Library has an entry of its name: the host list takes only the rows it
+// could tick, and a recorded item the Library has by name is no longer one
+// New session names (a server row is taken whatever its reason already).
+func (s *Service) takenByName(kind Kind, r HostRow) HostRow {
+	if r.Reason != "" && !r.Taken {
+		if _, ok := s.st.Get(kind, r.Name); ok {
+			r.take(r.Name)
 		}
 	}
-	return len(left)
+	return r
+}
+
+// countNotCarried counts the distinct recorded names the rows list (RW1): a
+// name is open when any of its rows can be ticked; else, when none of its
+// rows is taken (the Library has an entry of that name or address), it is
+// blocked when any of its rows carries a reason. A name with no row is gone
+// from this machine and counts in neither.
+func countNotCarried(recorded []string, rows []HostRow) (open, blocked int) {
+	type state struct{ tickable, taken, reason bool }
+	seen := map[string]*state{}
+	for _, r := range rows {
+		if !slices.Contains(recorded, r.Name) {
+			continue
+		}
+		st := seen[r.Name]
+		if st == nil {
+			st = &state{}
+			seen[r.Name] = st
+		}
+		switch {
+		case r.Taken:
+			st.taken = true
+		case r.Reason == "":
+			st.tickable = true
+		default:
+			st.reason = true
+		}
+	}
+	for _, st := range seen {
+		switch {
+		case st.tickable:
+			open++
+		case !st.taken && st.reason:
+			blocked++
+		}
+	}
+	return open, blocked
 }
 
 // recordedFirst moves the rows whose name the record holds to the front,
