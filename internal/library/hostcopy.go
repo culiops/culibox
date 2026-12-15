@@ -1,6 +1,7 @@
 package library
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -74,7 +75,10 @@ const maxHostLinks = 8
 // while writing can leave stageDir part-made: the caller removes its
 // staging/<id> on any error, as it does for a failed git check.
 //
-//   - A skill is walked with the bundle's own walk (bundle.HostGuard.Walk):
+//   - A skill's Dir must be <Source>/skills/<name> as spelled; its resolved
+//     folder is held to the guard, link or not. It is walked with the
+//     bundle's own walk (bundle.HostGuard.Walk), which also refuses a file
+//     whose identity is a deny file (a hard link to a credential file):
 //     links followed up to 8 deep, each held to ruling R6 (not the home, the
 //     filesystem root or a folder above the config folder; nothing outside the
 //     home, under a credential or socket folder or CuliBox's data, or holding
@@ -84,7 +88,9 @@ const maxHostLinks = 8
 //     copied without any .git; a link is followed only while every hop stays
 //     inside the plugin (bundle.LinkStaysInEntry), else the plugin is refused.
 //     Every .json in it, and its marketplace's row, must hold no credentialed
-//     url (R7). It is held to the plugin limits.
+//     url (R7); a .json that is not valid json is refused (reasonPluginJSON,
+//     or the R7 error when its raw bytes hold such a url). It is held to the
+//     plugin limits.
 //
 // Both are held to the 1a shape rules (treeShape) on the copied paths. A
 // refusal with an existing word is a *Refusal; the others are the ErrHost*
@@ -103,6 +109,13 @@ func CopyFromHost(src HostItem, stageDir string, lim Limits) (Inventory, error) 
 func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, error) {
 	if src.Guard == nil {
 		return Inventory{}, refuseUnsafe(reasonSymlink)
+	}
+	// The folder must be the one the list names, <Source>/skills/<name>, as
+	// spelled: never another place handed in as Dir. Where it resolves is
+	// then held to the guard by Walk, link or not.
+	if base := filepath.Base(src.Dir); src.Source == "" || base == "." || base == ".." || base == string(filepath.Separator) ||
+		filepath.Clean(src.Dir) != filepath.Join(src.Source, "skills", base) {
+		return Inventory{}, refuseUnsafe(reasonEscape)
 	}
 	c := &hostCopy{fileBytes: lim.FileBytes, maxFiles: lim.SkillFiles, maxBytes: lim.SkillBytes}
 	err := src.Guard.Walk(src.Dir, func(rel, p string, fi os.FileInfo) error {
@@ -172,8 +185,20 @@ func copyHostPlugin(src HostItem, stageDir string, lim Limits) (Inventory, error
 	if err := w.dir(base, top, "", 0); err != nil {
 		return Inventory{}, err
 	}
+	// R7 on every .json. One that is not valid json cannot be vouched for:
+	// a credentialed url in its raw bytes is still that refusal, anything
+	// else is "could not be read" (a tsconfig.json with comments, say).
 	credURL := func(rel string, b []byte) error {
-		if strings.EqualFold(path.Ext(rel), ".json") && bundle.JSONHasURLCredentials(b) {
+		if !strings.EqualFold(path.Ext(rel), ".json") {
+			return nil
+		}
+		if !json.Valid(b) {
+			if bundle.HasURLCredentials(b) {
+				return ErrHostCredentialURL
+			}
+			return refuseUnsafe(reasonPluginJSON)
+		}
+		if bundle.JSONHasURLCredentials(b) {
 			return ErrHostCredentialURL
 		}
 		return nil

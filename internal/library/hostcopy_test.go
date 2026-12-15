@@ -685,3 +685,78 @@ func TestCopyHostDigestDeterministic(t *testing.T) {
 		t.Fatal("a skill and a plugin share a digest")
 	}
 }
+
+// Review fix #1: the copy takes no folder but <Source>/skills/<name>, and the
+// folder it starts from is held to the guard even when no link leads there.
+func TestCopyHostSkillRefusesDirOutsideSkills(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, ".aws/SKILL.md", hostSkillMD)
+	e.write(t, ".aws/credentials", "[default]\n")
+	e.write(t, ".aws/skills/x/SKILL.md", hostSkillMD)
+	g := e.m.HostGuard()
+	for name, it := range map[string]HostItem{
+		"plain":   {Kind: KindSkill, Dir: filepath.Join(e.home, ".aws"), Source: e.source, Guard: g},
+		"dotdot":  {Kind: KindSkill, Dir: e.source + "/skills/../../.aws", Source: e.source, Guard: g},
+		"nosrc":   {Kind: KindSkill, Dir: filepath.Join(e.home, ".aws"), Guard: g},
+		"skills":  {Kind: KindSkill, Dir: filepath.Join(e.source, "skills"), Source: e.source, Guard: g},
+		"denied":  {Kind: KindSkill, Dir: filepath.Join(e.home, ".aws", "skills", "x"), Source: filepath.Join(e.home, ".aws"), Guard: g},
+		"outside": {Kind: KindSkill, Dir: filepath.Join(e.home, "..", "skills", "x"), Source: filepath.Join(e.home, ".."), Guard: g},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dst := stageFor(t)
+			_, err := CopyFromHost(it, dst, DefaultLimits())
+			var r *Refusal
+			if !errors.As(err, &r) || r.Code != "unsafe_content" {
+				t.Fatalf("err = %v, want a refusal", err)
+			}
+			if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("staged %s", dst)
+			}
+		})
+	}
+}
+
+// Review fix #2: a hard link to a credential file is the credential file.
+func TestCopyHostSkillRefusesHardLinkToDenyFile(t *testing.T) {
+	e := newHostEnv(t)
+	cred := e.write(t, ".claude/.credentials.json", `{"k":"v"}`)
+	e.write(t, ".claude/skills/h/SKILL.md", hostSkillMD)
+	if err := os.Link(cred, filepath.Join(e.source, "skills", "h", "creds.json")); err != nil {
+		t.Fatal(err)
+	}
+	dst := stageFor(t)
+	_, err := CopyFromHost(e.skillItem("h"), dst, DefaultLimits())
+	wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+}
+
+// Review fix #4: a .json that is not valid json is "could not be read", not a
+// credential, unless its raw bytes hold a credentialed url.
+func TestCopyHostPluginInvalidJSON(t *testing.T) {
+	e := newHostEnv(t)
+	e.plugins(t, installed(map[string]string{"c@mk": "/x/plugins/cache/mk/c/1", "u@mk": "/x/plugins/cache/mk/u/1"}), knownClean)
+	e.write(t, ".claude/plugins/cache/mk/c/1/tsconfig.json", "{\n  // comment\n  \"strict\": true\n}\n")
+	e.write(t, ".claude/plugins/cache/mk/u/1/x.json", "{ // c\n \"u\": \"https://"+"tok"+"@h.example.com/\"}\n")
+	dst := stageFor(t)
+	_, err := CopyFromHost(e.pluginItem(t, "c"), dst, DefaultLimits())
+	wantHostRefusal(t, err, "unsafe_content", reasonPluginJSON, dst)
+	dst = stageFor(t)
+	if _, err := CopyFromHost(e.pluginItem(t, "u"), dst, DefaultLimits()); !errors.Is(err, ErrHostCredentialURL) {
+		t.Fatalf("err = %v, want ErrHostCredentialURL", err)
+	}
+}
+
+// Review fix #6c: an installPath naming a whole marketplace folder is refused.
+func TestCopyHostPluginRefusesMarketplaceFolder(t *testing.T) {
+	e := newHostEnv(t)
+	e.plugins(t, installed(map[string]string{"m@mk": "/x/plugins/cache/mk"}), knownClean)
+	e.write(t, ".claude/plugins/cache/mk/p/1/.claude-plugin/plugin.json", `{"name":"p"}`)
+	for _, p := range e.m.HostSetup().Plugins {
+		if p.Name == "m" && (p.Refused != bundle.ReasonHostPluginPath || p.Dir != "") {
+			t.Fatalf("m listed as %+v, want refused", p)
+		}
+	}
+	it := HostItem{Kind: KindPlugin, Name: "m", Dir: filepath.Join(e.source, "plugins", "cache", "mk"), Source: e.source, Market: "mk"}
+	if _, err := CopyFromHost(it, stageFor(t), DefaultLimits()); !errors.Is(err, ErrHostInstallPath) {
+		t.Fatalf("err = %v, want ErrHostInstallPath", err)
+	}
+}

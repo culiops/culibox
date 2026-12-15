@@ -441,8 +441,9 @@ func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 // the rule a link target must pass. A lenient walk (the bundle's) skips what
 // it cannot follow and ignores a child's error, so one bad file never costs
 // the rest of an entry. A strict walk (HostGuard.Walk, a copy into the
-// Library) returns every one of those as an error, and never enters a .git,
-// so a copy is whole or refused, never quietly short.
+// Library) returns a refused link, a walk too deep, a link it cannot resolve
+// (other than one to nothing) and a child's error as an error, and never
+// enters a .git. Both skip a link to nothing and a target already visited.
 type linkWalk struct {
 	refuse func(target string) (string, bool)
 	strict bool
@@ -464,6 +465,9 @@ func (w *linkWalk) walk(path, rel string, depth int, seen map[string]bool) error
 	if fi.Mode()&os.ModeSymlink != 0 {
 		target, err := filepath.EvalSymlinks(path)
 		if err != nil {
+			if w.strict && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("bundle: resolving %s: %w", filepath.ToSlash(rel), err)
+			}
 			return nil
 		}
 		if reason, bad := w.refuse(target); bad {

@@ -65,6 +65,10 @@ func LinkStaysInEntry(src *os.Root, rel, target string) bool {
 // not valid json.
 func JSONHasURLCredentials(doc []byte) bool { return jsonHasURLCredentials(doc) }
 
+// HasURLCredentials is hasURLCredentials for a caller outside the bundle: the
+// raw-bytes half of JSONHasURLCredentials, for a file that is not valid json.
+func HasURLCredentials(b []byte) bool { return hasURLCredentials(b) }
+
 // ImportWarnings is importWarnings for a caller outside the bundle: what is
 // worth telling the user about a file the box can read (a secret-looking
 // name, a line that looks like a credential). It never echoes a value.
@@ -156,23 +160,31 @@ func (g *HostGuard) LinkRefused(target string) (string, bool) {
 	return g.placeRefused(target)
 }
 
-// ReachRefused is LinkRefused for a path a copy starts from, when reaching it
-// goes through a link (the skills folder, or the config folder itself, being
-// one): the resolved place is held to the same rule. A path reached through
-// no link passes; one that does not resolve is refused.
+// ReachRefused is LinkRefused for a path a copy starts from (or a listing
+// reads): its resolved place is held to the same rule whether or not a link
+// leads there, so a start folder under a credential folder, CuliBox's data or
+// outside the home is refused like a link there. One that does not resolve is
+// refused.
 func (g *HostGuard) ReachRefused(p string) (string, bool) {
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return "does not resolve", true
 	}
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return "does not resolve", true
-	}
-	if real == filepath.Clean(abs) {
-		return "", false
-	}
 	return g.LinkRefused(real)
+}
+
+// fileDenied is true when fi is a deny path itself: a hard link to a
+// credential file has its own spelling but the same identity.
+func (g *HostGuard) fileDenied(fi os.FileInfo) bool {
+	if g == nil {
+		return true
+	}
+	for _, d := range g.denyIDs {
+		if os.SameFile(fi, d) {
+			return true
+		}
+	}
+	return false
 }
 
 // placeRefused holds a resolved path to the home and the deny list.
@@ -222,17 +234,35 @@ func within(p, dir string) bool {
 
 // Walk visits every regular file under dir with the bundle's own walk
 // (walkAllowed: links followed, a visited set, maxLinkDepth links and folders),
-// held to this guard on every link, and strict: a refused link, a walk too
-// deep, an unreadable folder or an error visit returns ends the walk with that
-// error, and no .git is entered. path is the file to read (links resolved);
-// rel is its place under dir. As in the bundle, a target reached twice through
-// links is visited once and a link that resolves to nothing is skipped.
-// Nothing is written.
+// held to this guard on dir itself, on every link and on every file's identity
+// (a hard link to a deny file is refused), and strict: a refused link or file,
+// a walk too deep, a link that cannot be resolved for any reason but its
+// target being absent, an unreadable folder or an error visit returns ends
+// the walk with that error, and no .git is entered. path is the file to read
+// (links resolved); rel is its place under dir. Nothing is written.
+//
+// What it still skips, as the bundle does: a target reached a second time
+// through another link (visited once, so the copy lacks the second link's
+// files), and a link whose target does not exist.
+//
+// Known limit: the walk is by path. A folder swapped for a link between its
+// Lstat and its read is followed without the link rule; each file is still
+// held to the deny identities, and the copy opens it without following a
+// last-step link and checks it is the file listed. Winning that race needs a
+// writer inside the skill's own tree.
 func (g *HostGuard) Walk(dir string, visit func(rel, path string, fi os.FileInfo) error) error {
+	if g == nil {
+		return &LinkError{Rel: ".", Reason: ReasonImportOutsideHome, Err: ErrLinkRefused}
+	}
 	if reason, bad := g.ReachRefused(dir); bad {
 		return &LinkError{Rel: ".", Reason: reason, Err: ErrLinkRefused}
 	}
-	w := linkWalk{refuse: g.LinkRefused, strict: true, visit: visit}
+	w := linkWalk{refuse: g.LinkRefused, strict: true, visit: func(rel, path string, fi os.FileInfo) error {
+		if g.fileDenied(fi) {
+			return &LinkError{Rel: filepath.ToSlash(rel), Reason: ReasonImportDenied, Err: ErrLinkRefused}
+		}
+		return visit(rel, path, fi)
+	}}
 	return w.walk(dir, ".", 0, map[string]bool{})
 }
 
@@ -354,6 +384,10 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 			}
 			at = target
 		} else if !fi.IsDir() {
+			continue
+		} else if reason, bad := g.ReachRefused(p); bad {
+			s.Refused = reason
+			out = append(out, s)
 			continue
 		}
 		if md, err := os.Stat(filepath.Join(at, "SKILL.md")); err != nil || !md.Mode().IsRegular() {
@@ -495,7 +529,7 @@ func rebaseInstallPath(source, installPath string) (string, bool) {
 		return "", false
 	}
 	rest := ip[i+len(mark):]
-	if rest == "" {
+	if strings.Count(rest, "/") < 1 { // at least <market>/<plugin>, never a whole marketplace
 		return "", false
 	}
 	for _, c := range strings.Split(rest, "/") {
@@ -508,7 +542,7 @@ func rebaseInstallPath(source, installPath string) (string, bool) {
 
 // ResolvePluginDir is ruling R8: installPath rebased onto
 // <source>/plugins/cache (rebaseInstallPath) must resolve, links followed, to
-// a folder strictly inside that cache, which (like plugins/) must not itself
+// a folder at least two levels inside that cache (<market>/<plugin>), which (like plugins/) must not itself
 // be a link; never through a .git. It returns the resolved folder, or the
 // reason it is refused. The check reads metadata only.
 func ResolvePluginDir(source, installPath string) (dir, reason string) {
@@ -521,7 +555,8 @@ func ResolvePluginDir(source, installPath string) (dir, reason string) {
 
 // PluginDirInCache is the second half of ResolvePluginDir, for a folder
 // already named under the cache (a copy checks again what was listed): dir,
-// links followed, must be a folder strictly inside <source>/plugins/cache.
+// links followed, must be a folder at least two levels inside
+// <source>/plugins/cache.
 func PluginDirInCache(source, dir string) (string, string) {
 	plugins := filepath.Join(source, "plugins")
 	cache := filepath.Join(plugins, "cache")
@@ -540,6 +575,9 @@ func PluginDirInCache(source, dir string) (string, string) {
 		return "", ReasonHostPluginPath
 	}
 	rel, _ := filepath.Rel(realCache, real)
+	if !strings.Contains(filepath.ToSlash(rel), "/") { // a whole marketplace folder
+		return "", ReasonHostPluginPath
+	}
 	for _, c := range strings.Split(filepath.ToSlash(rel), "/") {
 		if strings.EqualFold(strings.TrimRight(c, ". "), ".git") {
 			return "", ReasonHostPluginPath
