@@ -661,7 +661,7 @@ const (
 	PluginCaseWords      = reasonPluginCase
 	// PluginHeaderWords: a command, agent or skill header of a plugin that the
 	// comparison cannot read with certainty. Draft (founder).
-	PluginHeaderWords = "a command or agent header could not be read"
+	PluginHeaderWords = "a command, agent or skill header could not be read"
 	// PluginUnlistedWords: the plugin's marketplace no longer lists it and its
 	// folder has no plugin.json of its own. Draft (founder).
 	PluginUnlistedWords = "it is no longer listed in its marketplace"

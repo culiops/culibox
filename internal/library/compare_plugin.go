@@ -164,10 +164,12 @@ func splitsToken(r rune) bool {
 // named so; and every file under hooks/, monitors/ and bin/. A path is looked
 // up in the inventory, so a word that is no file of the plugin names nothing.
 //
-// The limit: a command is kept to 200 bytes in the inventory, so a path after
-// that is not read (a non-.md file there is still caught while the plugin runs
-// anything, by runFileItems' second rule); and a .md file that a script reads
-// by itself, without any command naming it, is text.
+// The limit: naming is lexical. A path after the 200th byte of a command (the
+// inventory keeps no more), a glob ("prompts/*.md"), a quoted or escaped path
+// ("pro'mpts/p.md'") or a path a script builds from parts can hide a .md file
+// that is run or read, and a .md file that a script reads by itself, with no
+// command naming it, is text. Every non-.md file is still caught by
+// runFileItems' second rule while the plugin runs anything.
 func (s *pluginSide) namedFiles() map[string]bool {
 	out := map[string]bool{}
 	var strs []string
@@ -234,7 +236,11 @@ func (s *pluginSide) namedFiles() map[string]bool {
 func (s *pluginSide) declarations() map[string]bool {
 	out := map[string]bool{pluginManifest: true, pluginSettings: true, ".mcp.json": true, ".lsp.json": true}
 	for _, h := range s.inv.Plugin.Hooks {
-		out[h.Path] = true
+		// A header hook's Path is a skill or command .md file, whose body is
+		// not a declaration.
+		if !isHeaderHook(h) {
+			out[h.Path] = true
+		}
 	}
 	for _, g := range s.inv.Plugin.Programs {
 		if g.Kind == "monitor" {
@@ -242,6 +248,48 @@ func (s *pluginSide) declarations() map[string]bool {
 		}
 	}
 	return out
+}
+
+// manifestCovered are the plugin.json keys whose value something else already
+// compares (a hook, a server, a program, an ask, a setting): both versions' keys.
+func manifestCovered(sides ...*pluginSide) map[string]bool {
+	out := map[string]bool{"version": true, "hooks": true, "mcpServers": true, "lspServers": true, "monitors": true,
+		"binaries": true, "userConfig": true, "settings": true, "experimental": true}
+	for _, s := range sides {
+		for _, o := range s.inv.Plugin.Other {
+			switch {
+			case strings.HasSuffix(o, "/") || o == pluginSettings:
+			case strings.HasPrefix(o, "settings."):
+				out["settings"] = true
+			case strings.HasPrefix(o, "experimental."):
+				out["experimental"] = true
+			default:
+				out[o] = true
+			}
+		}
+		for _, g := range s.inv.Plugin.Programs {
+			if g.Kind == "module" {
+				out[g.Path] = true
+			}
+		}
+	}
+	return out
+}
+
+// manifestRest is plugin.json as JSON without the keys that are compared by
+// something else (manifestCovered of both versions) and without the version: a
+// version bump is quiet, any other key (a description, metadata, an author, the
+// path strings of commands, agents and skills, ...) is not. The other version is
+// passed to settle which keys are covered.
+func manifestRest(s, other *pluginSide) string {
+	covered := manifestCovered(s, other)
+	rest := map[string]any{}
+	for k, v := range s.man {
+		if !covered[k] {
+			rest[k] = v
+		}
+	}
+	return canonJSON(rest, s.man != nil)
 }
 
 // runFileItems is the files that count as a script for the comparison besides
@@ -264,11 +312,17 @@ func runFileItems(f, t *pluginSide, have []Change) []Change {
 	}
 	runs := f.inv.Plugin.Runs(f.inv) || t.inv.Plugin.Runs(t.inv)
 	fromNamed, toNamed := f.namedFiles(), t.namedFiles()
+	// Only the newer version's declarations are left out: a file the older
+	// version declared and the newer one only runs is a script now.
 	skip := t.declarations()
-	for k := range f.declarations() {
-		skip[k] = true
-	}
 	var items []Change
+	if runs && !made[pluginManifest] && manifestRest(f, t) != manifestRest(t, f) {
+		kind := ChangeChangedScript
+		if !f.hasFile(pluginManifest) {
+			kind = ChangeNewScript
+		}
+		items = append(items, Change{Kind: kind, Path: pluginManifest})
+	}
 	for _, rec := range t.inv.Files {
 		p := rec.Path
 		if made[p] || skip[p] {
@@ -819,6 +873,35 @@ func (s *pluginSide) folderFP(prefix string) string {
 	return strings.Join(parts, "\x01")
 }
 
+// pathsFP is the files under the paths a manifest value names (a path or a
+// list of paths; "./" and a trailing "/" do not count), as their records.
+func (s *pluginSide) pathsFP(v any) string {
+	var paths []string
+	switch t := v.(type) {
+	case string:
+		paths = []string{t}
+	case []any:
+		for _, e := range t {
+			if str, ok := e.(string); ok {
+				paths = append(paths, str)
+			}
+		}
+	}
+	var parts []string
+	for _, raw := range paths {
+		p := path.Clean(strings.TrimPrefix(raw, "./"))
+		if p == "." || p == ".." || strings.HasPrefix(p, "../") {
+			continue
+		}
+		for _, f := range s.inv.Files {
+			if f.Path == p || strings.HasPrefix(f.Path, p+"/") {
+				parts = append(parts, fmt.Sprintf("%s:%s:%v", f.Path, f.SHA256, f.Exec))
+			}
+		}
+	}
+	return strings.Join(parts, "\x01")
+}
+
 // otherSettings is the Other items and Asks of a version as settings by the
 // key an item shows. The containers "settings" and "experimental" and the file
 // marker "settings.json" are left to the keys below them: they hold nothing
@@ -840,6 +923,10 @@ func (s *pluginSide) otherSettings() map[string]settingView {
 			out[o] = settingView{settingFP(s.man["experimental"], strings.TrimPrefix(o, "experimental.")), s.viewOf(pluginManifest)}
 		case o == "themes/" || o == "output-styles/":
 			out[o] = settingView{s.folderFP(o), ""}
+		case o == "themes" || o == "outputStyles":
+			// A custom path is compared as its default folder is: by the
+			// files under it.
+			out[o] = settingView{s.manValue(o) + "\x00" + s.pathsFP(s.man[o]), s.viewOf(pluginManifest)}
 		default:
 			out[o] = settingView{s.manValue(o), s.viewOf(pluginManifest)}
 		}

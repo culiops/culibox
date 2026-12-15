@@ -654,3 +654,102 @@ func TestComparePluginNewPartShowsAllowedTools(t *testing.T) {
 		{Kind: "new_part", Key: "command", Name: "a", Path: "commands/a.md", Value: "Allowed_Tools, model", Tools: "Read, Bash(git:*)"},
 	}, true)
 }
+
+// ---- fix round 2 (review of 35418b1e) ----
+
+func hasItem(c Changes, kind, p string) bool {
+	for _, it := range c.Items {
+		if it.Kind == kind && it.Path == p {
+			return true
+		}
+	}
+	return false
+}
+
+// I1: a file the older version declared as a monitors file and the newer one
+// only runs (a hook names it) is a script now.
+func TestComparePluginFileNoLongerDeclaredButStillRun(t *testing.T) {
+	hook := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"python3 ${CLAUDE_PLUGIN_ROOT}/hooks/run.py ${CLAUDE_PLUGIN_ROOT}/conf/m.json"}]}]}}`
+	from := withFiles(pluginBase, map[string]string{
+		manifestPath:       `{"name":"demo","version":"1.0.0","monitors":"./conf/m.json"}`,
+		"conf/m.json":      `[{"name":"m","command":"echo hi"}]`,
+		"hooks/hooks.json": hook,
+		"hooks/run.py":     "print(1)\n",
+	})
+	to := withFiles(from, map[string]string{
+		manifestPath:  `{"name":"demo","version":"1.0.0"}`,
+		"conf/m.json": `[{"name":"m","command":"echo changed"}]`,
+	})
+	c := mustComparePlugin(t, from, to)
+	if !hasItem(c, ChangeChangedScript, "conf/m.json") {
+		t.Fatalf("items = %+v, want changed_script conf/m.json", c.Items)
+	}
+}
+
+// I2: plugin.json while the plugin runs anything: a key nothing else compares is
+// a changed_script of plugin.json; a version bump alone is quiet.
+func TestComparePluginManifestKeyWhileRunning(t *testing.T) {
+	base := func(manifest string) map[string]string {
+		return withFiles(pluginBase, map[string]string{manifestPath: manifest, "tools/run.sh*": "#!/bin/sh\n"})
+	}
+	from := base(`{"name":"demo","version":"1.0.0","metadata":{"a":1}}`)
+	wantChanges(t, mustComparePlugin(t, from, base(`{"name":"demo","version":"1.0.1","metadata":{"a":1}}`)), nil, true)
+	c := mustComparePlugin(t, from, base(`{"name":"demo","version":"1.0.0","metadata":{"a":2}}`))
+	if len(c.Items) != 1 || c.Items[0].Kind != ChangeChangedScript || c.Items[0].Path != manifestPath {
+		t.Fatalf("items = %+v, want changed_script plugin.json", c.Items)
+	}
+	for _, key := range []string{`"description":"x"`, `"keywords":["k"]`, `"author":{"name":"a"}`, `"homepage":"h"`, `"license":"MIT"`, `"commands":"./commands"`} {
+		to := base(`{"name":"demo","version":"1.0.0","metadata":{"a":1},` + key + `}`)
+		if key == `"commands":"./commands"` {
+			to["commands/a.md"] = "body\n"
+		}
+		if c := mustComparePlugin(t, from, to); !hasItem(c, ChangeChangedScript, manifestPath) {
+			t.Errorf("%s: items = %+v", key, c.Items)
+		}
+	}
+	// A plugin that runs nothing keeps a changed key as text.
+	plain := func(m string) map[string]string { return withFiles(pluginBase, map[string]string{manifestPath: m}) }
+	wantChanges(t, mustComparePlugin(t, plain(`{"name":"demo","metadata":{"a":1}}`), plain(`{"name":"demo","metadata":{"a":2}}`)), nil, true)
+	// A key another item already compares adds no second item.
+	c = mustComparePlugin(t, base(`{"name":"demo","settings":{"env":{"A":"1"}}}`), base(`{"name":"demo","settings":{"env":{"A":"2"}}}`))
+	if hasItem(c, ChangeChangedScript, manifestPath) || !hasItem(c, ChangeChangedSetting, manifestPath) {
+		t.Fatalf("items = %+v", c.Items)
+	}
+}
+
+// M2: a skill or command file that a hook names is a script when its body
+// changes, though a header hook stands at its path.
+func TestComparePluginHookNamesACommandFile(t *testing.T) {
+	cmd := func(body string) map[string]string {
+		return withFiles(pluginBase, map[string]string{
+			"hooks/hooks.json": `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"claude -p ${CLAUDE_PLUGIN_ROOT}/commands/run.md"}]}]}}`,
+			"commands/run.md":  "---\ndescription: Run\nallowed-tools: Read\n---\n" + body + "\n",
+		})
+	}
+	wantChangedScript(t, cmd("one"), cmd("two"), "commands/run.md")
+}
+
+// Item 6: a custom outputStyles or themes path is compared as the default
+// folder is, by the files under it.
+func TestComparePluginCustomOutputStylesPath(t *testing.T) {
+	for _, key := range []string{"outputStyles", "themes"} {
+		t.Run(key, func(t *testing.T) {
+			with := func(style string) map[string]string {
+				return withFiles(pluginBase, map[string]string{
+					manifestPath:    `{"name":"demo","version":"1.0.0","` + key + `":"./styles"}`,
+					"styles/a.md":   style,
+					"styles/b/c.md": "c\n",
+				})
+			}
+			from := with("---\nname: a\n---\nbody\n")
+			wantChanges(t, mustComparePlugin(t, from, from), nil, false)
+			to := with("---\nname: a\nkeep-coding-instructions: false\n---\nbody\n")
+			wantChanges(t, mustComparePlugin(t, from, to), []Change{{Kind: ChangeChangedSetting, Key: key, Path: manifestPath}}, true)
+			// A list of paths, and a file added under the folder.
+			list := with("---\nname: a\n---\nbody\n")
+			list[manifestPath] = `{"name":"demo","version":"1.0.0","` + key + `":["./styles/"]}`
+			more := withFiles(list, map[string]string{"styles/new.md": "n\n"})
+			wantChanges(t, mustComparePlugin(t, list, more), []Change{{Kind: ChangeChangedSetting, Key: key, Path: manifestPath}}, true)
+		})
+	}
+}
