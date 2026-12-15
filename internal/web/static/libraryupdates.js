@@ -56,7 +56,8 @@ const LIBU_CHANGED_HOOK = (event) => "Changes a hook: " + event;
 const LIBU_REMOVED_HOOK = (event) => "Removes a hook: " + event;
 const LIBU_NEW_PROGRAM = (name) => "Starts a new program: " + name; // a language server or a program the plugin starts, added or changed
 const LIBU_REMOVED_LSP = (name) => "Removes a language server: " + name;
-const LIBU_NEW_PART = (kind, name, keys) => "Adds " + kind + " " + name + " with settings: " + keys;
+const LIBU_NEW_PART = (kind, name, keys, tools) =>
+  "Adds " + kind + " " + name + " with settings: " + keys + (tools !== "" ? "; runs these tools without asking: " + tools : "");
 const LIBU_TEXT_TOO = "Everything else that changed is text."; // W25
 const LIBU_USED_BY = (names) => "Used by: " + [].concat(names).join(", ") + ". Sessions that are running keep the version they started with."; // W26
 const LIBU_USED_BY_NONE = "No project uses it."; // W27: the same words as 1a's LIB_REMOVE_NONE
@@ -273,7 +274,7 @@ function libuItem(it, kind) {
     case "new_program":
     case "changed_program": return to(LIBU_NEW_PROGRAM(name), path);
     case "removed_lsp": return from(LIBU_REMOVED_LSP(name), path);
-    case "new_part": return to(LIBU_NEW_PART(key, name, value), path);
+    case "new_part": return to(LIBU_NEW_PART(key, name, value, libuStr(o.tools)), path);
     default: return null;
   }
 }

@@ -196,6 +196,13 @@ func TestPassPluginBlockedReason(t *testing.T) {
 		"plugin.json that cannot be read": {func(fx *fixture) {
 			fx.write("plugins/x/.claude-plugin/plugin.json", `{"name":"x","name":"x"}`, 0o644)
 		}, "plugin_json", PluginJSONWords},
+		"a command header the comparison cannot read": {func(fx *fixture) {
+			fx.write("plugins/x/commands/run.md", "---\ndescription: Run\nallowed-tools:\n  - a\n# gap\n  - b\n---\nfirst\n", 0o644)
+		}, "plugin_header", PluginHeaderWords},
+		"unlisted with no manifest": {func(fx *fixture) {
+			fx.git("rm", "-q", "plugins/x/.claude-plugin/plugin.json")
+			fx.write(".claude-plugin/marketplace.json", marketOf(`{"name":"y","source":"./plugins/y"}`), 0o644)
+		}, "plugin_unlisted", PluginUnlistedWords},
 		"a folder of another case": {func(fx *fixture) {
 			fx.write("plugins/x/Hooks/a.md", "x\n", 0o644)
 		}, "plugin_case", PluginCaseWords},
@@ -256,7 +263,7 @@ func TestBlockedWordsOfPluginReasons(t *testing.T) {
 			t.Errorf("%q -> %q (%q), want %q", r, got, BlockedWords(got), key)
 		}
 	}
-	for code, want := range map[string]string{RefusalPluginMoved: PluginMovedWords, RefusalPluginRenamed: PluginRenamedWords, RefusalPluginElsewhere: PluginElsewhereWords} {
+	for code, want := range map[string]string{RefusalPluginMoved: PluginMovedWords, RefusalPluginRenamed: PluginRenamedWords, RefusalPluginElsewhere: PluginElsewhereWords, RefusalPluginUnlisted: PluginUnlistedWords} {
 		if got := BlockedWords(blockedKeyOf(&Refusal{Code: code})); got != want {
 			t.Errorf("%s -> %q", code, got)
 		}

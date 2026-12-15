@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // The kinds of Change a plugin adds to a skill's (Task 11). A plugin's update
@@ -120,6 +122,7 @@ func comparePlugin(from, to Inventory, fromDir, toDir string) (Changes, error) {
 		return Changes{}, err
 	}
 	c.Items, c.Text = append(c.Items, items...), text
+	c.Items = append(c.Items, runFileItems(f, t, c.Items)...)
 	steps := []func(f, t *pluginSide) ([]Change, bool, error){
 		compareHooks, compareServers, comparePrograms, compareParts, compareOther,
 	}
@@ -142,6 +145,149 @@ func comparePlugin(from, to Inventory, fromDir, toDir string) (Changes, error) {
 	})
 	sortChanges(c.Items)
 	return c, nil
+}
+
+// runDirs are the folders whose files a plugin runs or loads as a program: a
+// hook script, a monitor, a bin entry.
+var runDirs = []string{"hooks/", "monitors/", "bin/"}
+
+// splitsToken are the characters that end a word of a command or a string of a
+// configuration when its paths are looked for.
+func splitsToken(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("\"'`;,|&()<>=:[]{}", r)
+}
+
+// namedFiles is every file of the version that something it runs names: a
+// plugin-relative path in a hook command, in a string of an MCP or LSP server's
+// configuration, in a program's command or in a plugin setting, written with
+// ${CLAUDE_PLUGIN_ROOT}, "./" or as a bare relative path; a file under a folder
+// named so; and every file under hooks/, monitors/ and bin/. A path is looked
+// up in the inventory, so a word that is no file of the plugin names nothing.
+//
+// The limit: a command is kept to 200 bytes in the inventory, so a path after
+// that is not read (a non-.md file there is still caught while the plugin runs
+// anything, by runFileItems' second rule); and a .md file that a script reads
+// by itself, without any command naming it, is text.
+func (s *pluginSide) namedFiles() map[string]bool {
+	out := map[string]bool{}
+	var strs []string
+	p := s.inv.Plugin
+	for _, h := range p.Hooks {
+		strs = append(strs, h.Command)
+	}
+	for _, g := range p.Programs {
+		strs = append(strs, g.Command)
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case string:
+			strs = append(strs, t)
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	for _, recs := range [][]ServerRec{p.MCP, p.LSP} {
+		for _, r := range recs {
+			var v any
+			if json.Unmarshal(r.Config, &v) == nil {
+				walk(v)
+			}
+		}
+	}
+	walk(s.man["settings"])
+	walk(s.settings)
+	root := strings.NewReplacer("${CLAUDE_PLUGIN_ROOT}", "/", "$CLAUDE_PLUGIN_ROOT", "/")
+	for _, str := range strs {
+		for _, tok := range strings.FieldsFunc(root.Replace(str), splitsToken) {
+			tok = path.Clean(strings.TrimLeft(tok, "/"))
+			if tok == "." || tok == ".." || strings.HasPrefix(tok, "../") {
+				continue
+			}
+			for _, f := range s.inv.Files {
+				if f.Path == tok || strings.HasPrefix(f.Path, tok+"/") {
+					out[f.Path] = true
+				}
+			}
+		}
+	}
+	for _, f := range s.inv.Files {
+		for _, d := range runDirs {
+			if strings.HasPrefix(f.Path, d) {
+				out[f.Path] = true
+			}
+		}
+	}
+	return out
+}
+
+// declarations are the files CuliBox reads as data and compares by value, so a
+// change in one is an item of its own (a hook, a server, a setting, a
+// program), not a script: plugin.json, settings.json, .mcp.json, .lsp.json,
+// the files hooks are declared in and the files monitors are declared in.
+func (s *pluginSide) declarations() map[string]bool {
+	out := map[string]bool{pluginManifest: true, pluginSettings: true, ".mcp.json": true, ".lsp.json": true}
+	for _, h := range s.inv.Plugin.Hooks {
+		out[h.Path] = true
+	}
+	for _, g := range s.inv.Plugin.Programs {
+		if g.Kind == "monitor" {
+			out[g.Path] = true
+		}
+	}
+	return out
+}
+
+// runFileItems is the files that count as a script for the comparison besides
+// the ones the inventory marks (Script), as new_script or changed_script:
+//
+//   - a file that something the version runs names (namedFiles), a .md file
+//     named so included, when it was not one in from, or when it changed;
+//   - while either version's plugin runs anything (Runs), every new or changed
+//     file that is not .md: a program can read a data file the plugin ships.
+//
+// A README or other .md file that nothing names stays text. Declaration files
+// (declarations) are left to their own items; items already made are not
+// repeated.
+func runFileItems(f, t *pluginSide, have []Change) []Change {
+	made := map[string]bool{}
+	for _, it := range have {
+		if it.Kind == ChangeNewScript || it.Kind == ChangeChangedScript {
+			made[it.Path] = true
+		}
+	}
+	runs := f.inv.Plugin.Runs(f.inv) || t.inv.Plugin.Runs(t.inv)
+	fromNamed, toNamed := f.namedFiles(), t.namedFiles()
+	skip := t.declarations()
+	for k := range f.declarations() {
+		skip[k] = true
+	}
+	var items []Change
+	for _, rec := range t.inv.Files {
+		p := rec.Path
+		if made[p] || skip[p] {
+			continue
+		}
+		old, had := f.files[p]
+		changed := had && (old.SHA256 != rec.SHA256 || old.Exec != rec.Exec)
+		switch {
+		case toNamed[p] && !fromNamed[p] && !old.Script:
+			items = append(items, Change{Kind: ChangeNewScript, Path: p})
+		case toNamed[p] && changed:
+			items = append(items, Change{Kind: ChangeChangedScript, Path: p})
+		case runs && !strings.EqualFold(path.Ext(p), ".md") && !had:
+			items = append(items, Change{Kind: ChangeNewScript, Path: p})
+		case runs && !strings.EqualFold(path.Ext(p), ".md") && changed:
+			items = append(items, Change{Kind: ChangeChangedScript, Path: p})
+		}
+	}
+	return items
 }
 
 func filterItems(items []Change, keep func(Change) bool) []Change {
@@ -546,8 +692,14 @@ func compareParts(f, t *pluginSide) ([]Change, bool, error) {
 			if _, had := fr[p]; !had {
 				text = true
 				if len(th.settings) > 0 {
-					items = append(items, Change{Kind: ChangeNewPart, Key: k.word, Name: rec.Name, Path: p,
-						Value: cutUTF8(strings.Join(sortedMapKeys(th.settings), ", "), changeValueMax)})
+					it := Change{Kind: ChangeNewPart, Key: k.word, Name: rec.Name, Path: p,
+						Value: cutUTF8(strings.Join(sortedMapKeys(th.settings), ", "), changeValueMax)}
+					for _, key := range sortedMapKeys(th.settings) {
+						if headerKeyIs(key, "allowed-tools") {
+							it.Tools = cutUTF8(toolList(th.settings[key].val), changeValueMax)
+						}
+					}
+					items = append(items, it)
 				}
 				continue
 			}

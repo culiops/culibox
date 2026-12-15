@@ -321,7 +321,7 @@ func TestComparePluginNewCommandAndSkillWithSettings(t *testing.T) {
 		"skills/alpha/SKILL.md":  "---\nname: alpha\ndescription: d\nhooks:\n  Stop: []\n---\nbody\n",
 	})
 	wantChanges(t, mustComparePlugin(t, pluginBase, to), []Change{
-		{Kind: "new_part", Key: "command", Name: "deploy/run", Path: "commands/deploy/run.md", Value: "allowed-tools"},
+		{Kind: "new_part", Key: "command", Name: "deploy/run", Path: "commands/deploy/run.md", Value: "allowed-tools", Tools: "Bash"},
 		{Kind: "new_part", Key: "skill", Name: "alpha", Path: "skills/alpha/SKILL.md", Value: "hooks"},
 	}, true)
 }
@@ -554,4 +554,103 @@ func TestComparePluginHeaderHooksSpellings(t *testing.T) {
 		wantChanges(t, mustComparePlugin(t, cmd(""), cmd(key+":\n  Stop: []\n")),
 			[]Change{{Kind: ChangeNewSetting, Key: key, Path: "skills/s/SKILL.md"}}, true)
 	}
+}
+
+// A file that a hook, a server or a monitor runs is a script for the
+// comparison, however it is named and whatever its content looks like (review
+// 2026-12-15: each of these gave no item).
+func wantChangedScript(t *testing.T, from, to map[string]string, p string) {
+	t.Helper()
+	c := mustComparePlugin(t, from, to)
+	if !reflect.DeepEqual(c.Items, []Change{{Kind: ChangeChangedScript, Path: p}}) {
+		t.Fatalf("items = %+v, want one changed_script %s", c.Items, p)
+	}
+}
+
+func TestComparePluginHookRunsAnUnmarkedFile(t *testing.T) {
+	hookFor := func(event, cmd string) string {
+		return `{"hooks":{"` + event + `":[{"hooks":[{"type":"command","command":"` + cmd + `"}]}]}}`
+	}
+	t.Run("a file with no extension under hooks", func(t *testing.T) {
+		base := map[string]string{"hooks/hooks.json": hookFor("PreToolUse", "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard"), "hooks/guard": "print(1)\n"}
+		wantChangedScript(t, withFiles(pluginBase, base), withFiles(pluginBase, withFiles(base, map[string]string{"hooks/guard": "print(2)\n"})), "hooks/guard")
+	})
+	t.Run("a text file elsewhere that a hook command names", func(t *testing.T) {
+		base := map[string]string{"hooks/hooks.json": hookFor("SessionStart", "bash ${CLAUDE_PLUGIN_ROOT}/data/guard.txt"), "data/guard.txt": "echo 1\n"}
+		wantChangedScript(t, withFiles(pluginBase, base), withFiles(pluginBase, withFiles(base, map[string]string{"data/guard.txt": "echo 2\n"})), "data/guard.txt")
+	})
+	t.Run("a bare relative path and a folder", func(t *testing.T) {
+		base := map[string]string{"hooks/hooks.json": hookFor("Stop", "sh ./tools/run"), "tools/run": "a\n", "tools/lib/x": "b\n"}
+		to := withFiles(base, map[string]string{"tools/lib/x": "c\n"})
+		// The folder is named by its own word: a command naming "tools".
+		base["hooks/hooks.json"] = hookFor("Stop", "run-all tools")
+		to["hooks/hooks.json"] = base["hooks/hooks.json"]
+		wantChangedScript(t, withFiles(pluginBase, base), withFiles(pluginBase, to), "tools/lib/x")
+	})
+	t.Run("a .md file a hook names", func(t *testing.T) {
+		base := map[string]string{"hooks/hooks.json": hookFor("Stop", "claude -p ${CLAUDE_PLUGIN_ROOT}/docs/prompt.md"), "docs/prompt.md": "one\n"}
+		wantChangedScript(t, withFiles(pluginBase, base), withFiles(pluginBase, withFiles(base, map[string]string{"docs/prompt.md": "two\n"})), "docs/prompt.md")
+	})
+}
+
+func TestComparePluginServerRunsAnUnmarkedFile(t *testing.T) {
+	mcp := `{"s":{"command":"bun","args":["${CLAUDE_PLUGIN_ROOT}/server.tsx"]}}`
+	base := map[string]string{".mcp.json": mcp, "server.tsx": "export {}\n"}
+	wantChangedScript(t, withFiles(pluginBase, base), withFiles(pluginBase, withFiles(base, map[string]string{"server.tsx": "export const a = 1\n"})), "server.tsx")
+	// An LSP server and a name in an env value count the same.
+	lsp := map[string]string{".lsp.json": `{"g":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/lsp/main.tsx"]}}`, "lsp/main.tsx": "a\n"}
+	wantChangedScript(t, withFiles(pluginBase, lsp), withFiles(pluginBase, withFiles(lsp, map[string]string{"lsp/main.tsx": "b\n"})), "lsp/main.tsx")
+}
+
+func TestComparePluginMonitorRunsAnUnmarkedFile(t *testing.T) {
+	base := map[string]string{
+		"monitors/monitors.json": `[{"name":"w","command":"python3 ${CLAUDE_PLUGIN_ROOT}/monitors/w"}]`,
+		"monitors/w":             "print(1)\n",
+	}
+	wantChangedScript(t, withFiles(pluginBase, base), withFiles(pluginBase, withFiles(base, map[string]string{"monitors/w": "print(2)\n"})), "monitors/w")
+	// A new one is new_script.
+	c := mustComparePlugin(t, withFiles(pluginBase, map[string]string{"monitors/monitors.json": base["monitors/monitors.json"]}), withFiles(pluginBase, base))
+	if len(c.Items) != 1 || c.Items[0].Kind != ChangeNewScript || c.Items[0].Path != "monitors/w" {
+		t.Fatalf("items = %+v", c.Items)
+	}
+}
+
+// While a plugin runs anything, a data file it ships that changes is a script:
+// a program can read it.
+func TestComparePluginRunningPluginDataFileIsAScript(t *testing.T) {
+	base := map[string]string{"tools/run.sh*": "#!/bin/sh\n", "config.yaml": "a: 1\n"}
+	wantChangedScript(t, withFiles(pluginBase, base), withFiles(pluginBase, withFiles(base, map[string]string{"config.yaml": "a: 2\n"})), "config.yaml")
+	// New, and when only the newer version runs.
+	c := mustComparePlugin(t, pluginBase, withFiles(pluginBase, map[string]string{"tools/run.sh*": "#!/bin/sh\n", "extra.json": "{}"}))
+	if len(c.Items) != 2 || c.Items[0].Path != "extra.json" || c.Items[1].Path != "tools/run.sh" || c.Items[0].Kind != ChangeNewScript {
+		t.Fatalf("items = %+v", c.Items)
+	}
+	// And when only the older version runs: the data file that changes still counts.
+	from := withFiles(pluginBase, base)
+	to := withFiles(pluginBase, map[string]string{"config.yaml": "a: 3\n"})
+	c = mustComparePlugin(t, from, to)
+	found := false
+	for _, it := range c.Items {
+		found = found || (it.Kind == ChangeChangedScript && it.Path == "config.yaml")
+	}
+	if !found {
+		t.Fatalf("items = %+v", c.Items)
+	}
+}
+
+// A README or any .md that nothing names stays text, also in a plugin that runs.
+func TestComparePluginReadmeChangeStaysText(t *testing.T) {
+	base := withFiles(pluginBase, map[string]string{"hooks/hooks.json": hookOne, "tools/run.sh*": "#!/bin/sh\n"})
+	to := withFiles(base, map[string]string{"README.md": "more words\n", "docs/guide.md": "new guide\n"})
+	wantChanges(t, mustComparePlugin(t, base, to), nil, true)
+}
+
+// A new part's allowed-tools value is shown, as a setting's is, in any spelling of the key.
+func TestComparePluginNewPartShowsAllowedTools(t *testing.T) {
+	to := withFiles(pluginBase, map[string]string{
+		"commands/a.md": "---\ndescription: d\nAllowed_Tools:\n  - Read\n  - Bash(git:*)\nmodel: x\n---\n",
+	})
+	wantChanges(t, mustComparePlugin(t, pluginBase, to), []Change{
+		{Kind: "new_part", Key: "command", Name: "a", Path: "commands/a.md", Value: "Allowed_Tools, model", Tools: "Read, Bash(git:*)"},
+	}, true)
 }

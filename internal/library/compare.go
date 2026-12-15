@@ -47,6 +47,8 @@ type Change struct {
 	Key   string `json:"key,omitempty"`
 	Name  string `json:"name,omitempty"`
 	Value string `json:"value,omitempty"`
+	// Tools is a new part's allowed-tools value, as a setting's Value is.
+	Tools string `json:"tools,omitempty"`
 }
 
 // Changes is how a newer version of a skill differs from the one in use:

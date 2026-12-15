@@ -229,3 +229,63 @@ func TestVersionRefusesAMixedWant(t *testing.T) {
 		t.Fatalf("left %v", left)
 	}
 }
+
+// The shapes an add refuses are refused in the plugin branch too: a gitlink, a
+// .gitattributes, a case clash and a path that is not ASCII, each with the
+// reason the add gives.
+func TestVersionPluginRefusesEachShapeAnAddRefuses(t *testing.T) {
+	cases := []struct {
+		name   string
+		build  func(fx *fixture)
+		reason string
+		index  bool // the case adds to the index only: commit it as it is
+	}{
+		{"gitlink", func(fx *fixture) { fx.index("160000", fx.git("rev-parse", "HEAD"), "plugins/x/vendor") }, reasonGitlink, true},
+		{"case clash", func(fx *fixture) {
+			fx.indexFile("plugins/x/Read.md", "x")
+			fx.indexFile("plugins/x/read.md", "y")
+		}, reasonCaseClash, true},
+		{".gitattributes", func(fx *fixture) { fx.write("plugins/x/.gitattributes", "*.md filter=lfs\n", 0o644) }, reasonAttributes, false},
+		{"non-ASCII path", func(fx *fixture) { fx.write("plugins/x/café.md", "x", 0o644) }, reasonCharacters, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := pluginRepo(t)
+			fx.git("tag", "v1.0.0")
+			tc.build(fx)
+			commit := fx.commit
+			if tc.index {
+				commit = fx.commitIndex
+			}
+			c := commit("bad")
+			fx.git("tag", "v1.1.0")
+			f := newFetcher(t, fx)
+			w := FetchWant{Ref: "refs/tags/v1.1.0", Object: c, Commit: c, Tag: "v1.1.0", Offer: c}
+			_, err := f.Version(context.Background(), plainAddr, w, wantX)
+			wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(tc.reason))
+			var r *Refusal
+			errors.As(err, &r)
+			if k := blockedKeyOf(r); BlockedWords(k) != tc.reason {
+				t.Fatalf("blocked key %q has words %q, want %q", k, BlockedWords(k), tc.reason)
+			}
+		})
+	}
+}
+
+// A marketplace that no longer lists the plugin, with no plugin.json in its
+// folder to stand on, is its own reason, not a move.
+func TestVersionPluginUnlistedIsNotMoved(t *testing.T) {
+	f, w := pluginVersionFixture(t, func(fx *fixture) {
+		fx.git("rm", "-q", "-r", "plugins/y")
+		fx.write("plugins/y/README.md", "no manifest\n", 0o644)
+		fx.write(".claude-plugin/marketplace.json", marketOf(`{"name":"x","source":"./plugins/x"}`), 0o644)
+	})
+	// y was listed without a manifest; the marketplace now lists x only.
+	_, err := f.Version(context.Background(), plainAddr, w, []FoundSkill{{Name: "y", Path: "plugins/y", Plugin: true}})
+	wantVersionRefusal(t, f, err, RefusalPluginUnlisted)
+	var r *Refusal
+	errors.As(err, &r)
+	if got := BlockedWords(blockedKeyOf(r)); got != PluginUnlistedWords {
+		t.Fatalf("words = %q", got)
+	}
+}

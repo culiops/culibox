@@ -152,6 +152,9 @@ const (
 	RefusalPluginMoved     = "plugin_moved"
 	RefusalPluginRenamed   = "plugin_renamed"
 	RefusalPluginElsewhere = "plugin_elsewhere"
+	// RefusalPluginUnlisted: the plugin's marketplace no longer lists it and its
+	// folder has no plugin.json of its own.
+	RefusalPluginUnlisted = "plugin_unlisted"
 )
 
 // The ancestry walk of a branch follower deepens the fetch in growing steps
@@ -663,6 +666,9 @@ func (r *fetchRun) chooseEntryPlugin(ctx context.Context, tree []treeEntry, idx 
 		return skillDir{}, moved
 	}
 	if _, ok := idx[path.Join(want.Path, pluginJSONPath)]; !ok && !listed {
+		if _, market := idx[marketPath]; market {
+			return skillDir{}, &Refusal{Code: RefusalPluginUnlisted, Text: "library: the plugin " + want.Name + " is no longer listed in its marketplace"}
+		}
 		return skillDir{}, moved
 	}
 	if reason := treeShape(want.Path, files); reason != "" {

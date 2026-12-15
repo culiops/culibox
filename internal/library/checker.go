@@ -505,7 +505,7 @@ func (c *Checker) place(e Entry, w FetchWant, found Found) {
 	}
 	inv, err := build(staged)
 	if err != nil {
-		block(blockedForInventory(err))
+		block(blockedForInventory(e.Kind, err))
 		return
 	}
 	if e.Version.Inventory == nil {
@@ -520,7 +520,11 @@ func (c *Checker) place(e Entry, w FetchWant, found Found) {
 	ch, err := Compare(*e.Version.Inventory, inv, cur, staged)
 	switch {
 	case errors.Is(err, errHeaderUnreadable):
-		block(blockedSkillHeader)
+		if e.Kind == KindPlugin {
+			block(blockedPluginHeader)
+		} else {
+			block(blockedSkillHeader)
+		}
 		return
 	case errors.Is(err, errPluginJSON):
 		block(blockedPluginJSON)
@@ -552,7 +556,10 @@ func (c *Checker) place(e Entry, w FetchWant, found Found) {
 // blockedForInventory is the Blocked key of a staged folder whose inventory
 // could not be made: a plugin's refusal by its reason, a header that cannot be
 // read, a plugin that declares more than the Library allows, else an odd file.
-func blockedForInventory(err error) string {
+func blockedForInventory(k Kind, err error) string {
+	if k == KindPlugin && errors.Is(err, errHeaderUnreadable) {
+		return blockedPluginHeader
+	}
 	if reason, ok := pluginRefusalReason(err); ok {
 		for _, b := range blockedReasons[:unsafeReasons] {
 			if b.words == reason {
@@ -613,6 +620,8 @@ const (
 	blockedPluginPath      = "plugin_path"
 	blockedPluginHooks     = "plugin_hooks"
 	blockedPluginCase      = "plugin_case"
+	blockedPluginHeader    = "plugin_header"
+	blockedPluginUnlisted  = "plugin_unlisted"
 )
 
 // The W14 reasons 1a has no constant for. Words W14, draft (plan): the plan's
@@ -650,6 +659,12 @@ const (
 	PluginPathWords      = reasonPluginPath
 	PluginHooksWords     = reasonPluginHooks
 	PluginCaseWords      = reasonPluginCase
+	// PluginHeaderWords: a command, agent or skill header of a plugin that the
+	// comparison cannot read with certainty. Draft (founder).
+	PluginHeaderWords = "a command or agent header could not be read"
+	// PluginUnlistedWords: the plugin's marketplace no longer lists it and its
+	// folder has no plugin.json of its own. Draft (founder).
+	PluginUnlistedWords = "it is no longer listed in its marketplace"
 )
 
 // blockedReasons is every Blocked key with its words: the 1a refusal reasons
@@ -687,6 +702,8 @@ var blockedReasons = []struct{ key, words string }{
 	{BlockedNotProven, NotProvenWords},
 	{blockedNotCompared, NotComparedWords},
 	{blockedRefused, RefusedWords},
+	{blockedPluginHeader, PluginHeaderWords},
+	{blockedPluginUnlisted, PluginUnlistedWords},
 }
 
 // unsafeReasons is how many rows of blockedReasons are refuseUnsafe reasons.
@@ -717,7 +734,7 @@ func blockedKeys() []string {
 // never its Text), the others by their code, anything else blockedRefused.
 func blockedKeyOf(r *Refusal) string {
 	switch r.Code {
-	case RefusalSkillMoved, RefusalSkillRenamed, RefusalPluginMoved, RefusalPluginRenamed, RefusalPluginElsewhere, "too_large":
+	case RefusalSkillMoved, RefusalSkillRenamed, RefusalPluginUnlisted, RefusalPluginMoved, RefusalPluginRenamed, RefusalPluginElsewhere, "too_large":
 		return r.Code
 	case "unsafe_content":
 		for _, b := range blockedReasons[:unsafeReasons] {
