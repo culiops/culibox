@@ -15,7 +15,9 @@ import (
 // matches BuildPluginInventory's Hooks and never says no where that says yes:
 // plugin.json (an inline hooks value, or paths it names), hooks/hooks.json,
 // and the header of a skill or command file (headerHooks). It lists the
-// folder's names only and reads those files and nothing else.
+// folder's names only and reads those files and nothing else; of a skill or
+// command file only the front matter, up to headerHeadMax bytes (a header that
+// does not close within them answers true: fail closed).
 //
 // It never under-reports on what it cannot classify: a link or any entry that
 // is not a plain file or folder might be where a hook is read from, so it
@@ -45,6 +47,7 @@ func pluginHasHooks(dir string) bool {
 		return true
 	}
 	b := newPluginBuilder(root, inv)
+	b.headOnly = true
 	man, err := readPluginManifest(root)
 	if err != nil {
 		return false
@@ -53,7 +56,9 @@ func pluginHasHooks(dir string) bool {
 		return false
 	}
 	b.headerHooks()
-	return len(b.out.Hooks) > 0
+	// A header that did not close within the read is not read with
+	// certainty: fail closed, as for what the walk cannot classify.
+	return len(b.out.Hooks) > 0 || b.unclosed
 }
 
 // errPluginTooManyNames is a plugin folder with more files than the inventory
@@ -104,3 +109,7 @@ func listPluginNames(root *os.Root) (inv Inventory, unknown bool, err error) {
 	}
 	return inv, unknown, nil
 }
+
+// headerHeadMax is how many bytes of a skill or command file the flag reads to
+// find its header: a header that does not close within it answers yes.
+const headerHeadMax = 64 << 10

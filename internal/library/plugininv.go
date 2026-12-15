@@ -169,6 +169,60 @@ func readRootFile(root *os.Root, p string, max int) ([]byte, error) {
 	return b, nil
 }
 
+// readRootHead reads at most max bytes from the start of the regular file p
+// of root, opened without following a link, without blocking and without
+// taking a terminal.
+func readRootHead(root *os.Root, p string, max int) ([]byte, error) {
+	f, err := root.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("library: " + p + " is not a regular file")
+	}
+	return io.ReadAll(io.LimitReader(f, int64(max)))
+}
+
+// headerOnly cuts the start of a file, as read, to its front matter: through
+// the closing "---" line (as frontMatter ends its header, spaces and tabs after
+// it and a CRLF tolerated). A file that does not start with an opening "---"
+// line (after a BOM) is given back whole, for frontMatter to classify as it
+// does for a full file. unclosed is true when the header opens and no closing
+// line is in head: the header is not read with certainty, so the caller fails
+// closed. cut says head may end inside a line (it hit the read cap), so a last
+// line with no line end is not taken for a closing line.
+func headerOnly(head []byte, cut bool) (hdr []byte, unclosed bool) {
+	body := bytes.TrimPrefix(head, []byte("\xef\xbb\xbf"))
+	delim := func(l []byte) bool {
+		return string(bytes.TrimRight(bytes.TrimSuffix(l, []byte("\r")), " \t")) == "---"
+	}
+	first, rest, _ := bytes.Cut(body, []byte("\n"))
+	if !bytes.HasPrefix(body, []byte("---")) || !delim(first) {
+		return head, false
+	}
+	off := len(head) - len(rest)
+	for len(rest) > 0 {
+		line, next, found := bytes.Cut(rest, []byte("\n"))
+		if !found && cut {
+			break
+		}
+		off += len(line)
+		if found {
+			off++
+		}
+		if delim(line) {
+			return head[:off], false
+		}
+		rest = next
+	}
+	return nil, true
+}
+
 type pluginBuilder struct {
 	root  *os.Root
 	files map[string]bool // every file path of the folder
@@ -177,6 +231,11 @@ type pluginBuilder struct {
 	out   *PluginParts
 	other map[string]bool
 	progs []ProgramRec
+	// headOnly makes part read only the front matter of a skill, command or
+	// agent file (the hooks flag, which needs nothing else of it), and
+	// unclosed notes that one such header did not close within the read.
+	headOnly bool
+	unclosed bool
 }
 
 func newPluginBuilder(root *os.Root, inv Inventory) *pluginBuilder {
@@ -549,13 +608,26 @@ func (b *pluginBuilder) components(man map[string]any) error {
 
 // part reads one skill, command or agent file f found under root r.
 func (b *pluginBuilder) part(f, r, kind string, skip map[string]bool) (PartRec, error) {
-	data, err := readRootFile(b.root, f, inventoryMaxFile)
-	if err != nil {
-		return PartRec{}, err
-	}
-	fields, err := frontMatter(data)
-	if err != nil {
-		return PartRec{}, err
+	var fields map[string]string
+	if b.headOnly {
+		head, err := readRootHead(b.root, f, headerHeadMax)
+		if err != nil {
+			return PartRec{}, err
+		}
+		hdr, unclosed := headerOnly(head, len(head) >= headerHeadMax)
+		if b.unclosed = b.unclosed || unclosed; !unclosed {
+			if fields, err = frontMatter(hdr); err != nil {
+				return PartRec{}, err
+			}
+		}
+	} else {
+		data, err := readRootFile(b.root, f, inventoryMaxFile)
+		if err != nil {
+			return PartRec{}, err
+		}
+		if fields, err = frontMatter(data); err != nil {
+			return PartRec{}, err
+		}
 	}
 	rec := PartRec{Path: f, Extra: []string{}}
 	for k := range fields {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -168,5 +169,47 @@ func TestPluginHasHooksNamedPipeFolderDoesNotBlock(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("pluginHasHooks did not return in 5 s: the named pipe blocked its open")
+	}
+}
+
+// Round 3 F5 (M8): the flag reads only the front matter of a skill or command
+// file, never the body, and still never says no where the full inventory says
+// yes: a header hook, a header with a BOM and CRLF line ends, and a header that
+// never closes (fail closed: yes).
+func TestPluginHasHooksReadsOnlyTheHeaderAndNeverUnderReports(t *testing.T) {
+	big := strings.Repeat("x", inventoryMaxFile+1) // over what the inventory reads
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  bool
+		full  bool // the full inventory builds, and agrees
+	}{
+		{"header hook", map[string]string{"skills/s/SKILL.md": "---\nname: s\nhooks: x\n---\nbody\n"}, true, true},
+		{"header hook, body over the inventory's cap", map[string]string{"skills/s/SKILL.md": "---\nname: s\nhooks: x\n---\n" + big}, true, false},
+		{"allowed-tools in a command, body over the cap", map[string]string{"commands/c.md": "---\nallowed_tools: Bash\n---\n" + big}, true, false},
+		{"plain header, body over the cap", map[string]string{"skills/s/SKILL.md": "---\nname: s\n---\n" + big}, false, false},
+		{"BOM and CRLF", map[string]string{"skills/s/SKILL.md": "\xef\xbb\xbf---\r\nname: s\r\nhooks: x\r\n---\r\nbody\r\n"}, true, true},
+		{"BOM and CRLF, plain", map[string]string{"skills/s/SKILL.md": "\xef\xbb\xbf---\r\nname: s\r\n---\r\nbody\r\n"}, false, true},
+		{"closing line with trailing spaces", map[string]string{"commands/c.md": "---\nhooks: x\n---  \t\nbody"}, true, true},
+		{"closing line at the end of the file", map[string]string{"commands/c.md": "---\nhooks: x\n---"}, true, true},
+		{"no header", map[string]string{"commands/c.md": "hooks: x\nbody\n"}, false, true},
+		{"never closed", map[string]string{"skills/s/SKILL.md": "---\nname: s\nhooks: x\n"}, true, false},
+		{"never closed, no hook key", map[string]string{"commands/c.md": "---\ndescription: d\n"}, true, false},
+		{"never closed within the read cap", map[string]string{"commands/c.md": "---\nhooks: x\n" + strings.Repeat("# c\n", headerHeadMax/4) + "---\n"}, true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := hooksDir(t, c.files)
+			if got := pluginHasHooks(dir); got != c.want {
+				t.Fatalf("pluginHasHooks = %v, want %v", got, c.want)
+			}
+			inv, err := BuildPluginInventory(dir)
+			if c.full && (err != nil || (len(inv.Plugin.Hooks) > 0) != c.want) {
+				t.Fatalf("the full inventory: %d hooks, %v; the flag %v", len(inv.Plugin.Hooks), err, c.want)
+			}
+			if !c.full && err == nil && len(inv.Plugin.Hooks) > 0 && !c.want {
+				t.Fatalf("the full inventory sees hooks the flag misses")
+			}
+		})
 	}
 }

@@ -712,3 +712,132 @@ func TestNotCarriedSkillMatchesByHeaderOrFolderName(t *testing.T) {
 		t.Fatalf("after both changed state: %+v, want neither counted as gone", c)
 	}
 }
+
+// Round 3 F1 (RW9): an MCP file or an installed plugins list that cannot be
+// read at the first start records no names, so it records that it was
+// refused (names-only, only with accounts), the way the skills folder does.
+// While it stays unreadable at least one item of its kind counts as not
+// addable; once it is readable every server the bundle's MCP rules kept, and
+// every installed plugin, counts as recorded, as the skills folder's rows do;
+// it counts nothing once the file is gone.
+func TestNotCarriedMCPFileOrPluginListRefusedAtRecordCountsBlocked(t *testing.T) {
+	g := newHostSvc(t)
+	g.h.write(t, ".claude.json", `{"mcpServers":`)
+	g.h.write(t, ".claude/plugins/installed_plugins.json", `{"plugins":`)
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	b, rec := readNotCarried(t, g)
+	if !rec.MCPFileRefused || !rec.PluginsListRefused || len(rec.MCP) != 0 || len(rec.Plugins) != 0 ||
+		strings.Contains(string(b), g.h.home) {
+		t.Fatalf("record = %s", b)
+	}
+	counts := func() NotCarriedCounts {
+		t.Helper()
+		c, ok := g.NotCarriedFor("default")
+		if !ok {
+			t.Fatal("default is in the record")
+		}
+		return c
+	}
+	if c := counts(); c != (NotCarriedCounts{MCPBlocked: 1, PluginsBlocked: 1}) {
+		t.Fatalf("with both still unreadable: %+v, want one of each not addable", c)
+	}
+
+	// Both made readable: web is addable, local is a program, envy was never
+	// carried (the bundle's rules refused it), quiet is one plugin.
+	g.h.write(t, ".claude.json", `{"mcpServers":{
+		"web":   {"type":"http","url":"https://mcp.example.com/mcp"},
+		"local": {"command":"npx","args":["-y","pkg"]},
+		"envy":  {"url":"https://e.example.com/","env":{"K":"env-value-here"}}
+	}}`)
+	g.h.plugins(t, installed(map[string]string{"quiet@mk": "/x/plugins/cache/mk/quiet/1.0"}), knownClean)
+	g.plugin(t, "quiet", map[string]string{".claude-plugin/plugin.json": `{"name":"quiet"}`})
+	if c := counts(); c != (NotCarriedCounts{MCP: 1, MCPBlocked: 1, Plugins: 1}) {
+		t.Fatalf("with both readable: %+v", c)
+	}
+	if err := g.st.Add(mcpEntry("web"), "", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	g.storePlugin(t, "quiet")
+	if c := counts(); c != (NotCarriedCounts{MCPBlocked: 1}) {
+		t.Fatalf("with web and quiet added: %+v", c)
+	}
+	// Gone is gone.
+	if err := os.Remove(g.h.mcp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(g.h.source, "plugins", "installed_plugins.json")); err != nil {
+		t.Fatal(err)
+	}
+	if c := counts(); c != (NotCarriedCounts{}) {
+		t.Fatalf("with both files gone: %+v", c)
+	}
+
+	// A record of the build before this round (no notes) counts as before.
+	old := `{"accounts":["default"],"skills":[],"mcp":[],"plugins":[],"at":"2026-12-15T00:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(g.Service.libDir, NotCarriedFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.h.write(t, ".claude.json", `{"mcpServers":`)
+	g.h.write(t, ".claude/plugins/installed_plugins.json", `{"plugins":`)
+	if c := counts(); c != (NotCarriedCounts{}) {
+		t.Fatalf("an old record: %+v", c)
+	}
+}
+
+// The notes are written only when an account inherited (nothing was carried
+// otherwise).
+func TestNotCarriedUnreadableFilesAreNotNotedWithoutAccounts(t *testing.T) {
+	g := newHostSvc(t)
+	g.h.write(t, ".claude.json", `{"mcpServers":`)
+	g.h.write(t, ".claude/plugins/installed_plugins.json", `{"plugins":`)
+	if _, err := g.RecordNotCarried(nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, rec := readNotCarried(t, g); rec.MCPFileRefused || rec.PluginsListRefused || strings.Contains(string(b), "refused") {
+		t.Fatalf("record = %s", b)
+	}
+}
+
+// Round 3 F2: a recorded skill that has a recorded folder matches a row by its
+// name and its folder by the row's folder only. Two skills whose header names
+// and folder names cross (the index keys a row under both) never borrow each
+// other's row.
+func TestNotCarriedCrossedSkillNamesDoNotBorrowEachOthersRow(t *testing.T) {
+	g := newHostSvc(t)
+	g.skill(t, "beta", hostSkillBody("alpha"), nil) // header alpha, folder beta
+	g.skill(t, "alpha", hostSkillBody("beta"), nil) // header beta, folder alpha
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	_, rec := readNotCarried(t, g)
+	if !reflect.DeepEqual(rec.Skills, []string{"alpha", "beta"}) ||
+		!reflect.DeepEqual(rec.SkillFolders, map[string]string{"alpha": "beta", "beta": "alpha"}) {
+		t.Fatalf("record = %+v", rec)
+	}
+	counts := func() NotCarriedCounts {
+		t.Helper()
+		c, ok := g.NotCarriedFor("default")
+		if !ok {
+			t.Fatal("default is in the record")
+		}
+		return c
+	}
+	if c := counts(); c != (NotCarriedCounts{Skills: 2}) {
+		t.Fatalf("counts = %+v", c)
+	}
+	// The skill recorded as alpha (folder beta) leaves this machine: only the
+	// other one is left, not both through the crossed names.
+	if err := os.RemoveAll(filepath.Join(g.h.source, "skills", "beta")); err != nil {
+		t.Fatal(err)
+	}
+	if c := counts(); c != (NotCarriedCounts{Skills: 1}) {
+		t.Fatalf("after alpha left: %+v, want 1", c)
+	}
+	// The Library takes the one left (beta): nothing is open.
+	g.storeSkill(t, "beta")
+	if c := counts(); c != (NotCarriedCounts{}) {
+		t.Fatalf("after beta was added: %+v", c)
+	}
+}
