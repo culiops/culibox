@@ -307,15 +307,17 @@ test("libp2WhichRows: one row per reason, the server's words kept, P11 for a tak
   assert.deepStrictEqual([both.enabled, both.reason, both.sub], [false, "unavailable", "R."]);
 });
 
-test("libp2WhichRows: an entry with no usable name is an unpickable row (P12 as its title, its reason as the sub-line), never dropped", () => {
+test("libp2WhichRows: an entry with no usable name is an unpickable row (P12 as its title; a reason that repeats it is not drawn twice), never dropped", () => {
   const p = page();
   const P12 = "Its name is not one CuliBox can use.";
   const rows = p.run("libp2WhichRows(" + JSON.stringify({ plugins: [
     { name: "", ok: false, reason: P12 }, { name: "good", ok: true, description: "d" }, { ok: false, reason: P12 },
   ], skills: 0 }) + ")");
   assert.deepStrictEqual(rows.map((r) => [r.name, r.enabled, r.reason, r.sub]), [
-    [P12, false, "unavailable", P12], ["good", true, "", "d"], [P12, false, "unavailable", P12],
+    [P12, false, "unavailable", ""], ["good", true, "", "d"], [P12, false, "unavailable", ""],
   ]);
+  // A reason of other words is still the sub-line.
+  assert.strictEqual(p.run("libp2WhichRows({plugins:[{name:'', ok:false, reason:'Other words.'}], skills: 0})")[0].sub, "Other words.");
   // Only such entries: the list still opens (there is something to read), it is not the "lists no plugin" answer.
   assert.strictEqual(p.run("libp2WhichRows({plugins:[{name:'', ok:false, reason:'R.'}], skills: 0})").length, 1);
 });

@@ -74,7 +74,9 @@ function libp2WhichRows(res) {
     const name = libp2Str(p.name);
     if (name === "") {
       // An entry with no usable name is never dropped: its row cannot be ticked, and says why in the server's words.
-      rows.push({ name: LIBP_NAME_UNUSABLE, sub: libp2Str(p.reason), enabled: false, reason: "unavailable", address: libp2Str(p.address), skills: false });
+      // The server's reason is the title's own sentence (P12): the title only, with no sub-line that repeats it.
+      const why = libp2Str(p.reason);
+      rows.push({ name: LIBP_NAME_UNUSABLE, sub: why === LIBP_NAME_UNUSABLE ? "" : why, enabled: false, reason: "unavailable", address: libp2Str(p.address), skills: false });
       continue;
     }
     const row = { name, sub: libp2Str(p.description), enabled: true, reason: "", address: libp2Str(p.address), skills: false };
