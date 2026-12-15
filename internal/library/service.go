@@ -393,10 +393,7 @@ func (s *Service) stageSkills(ctx context.Context, a Address, c *check) error {
 		inv, err := BuildInventory(filepath.Join(found.Dir, sk.Name))
 		if err != nil {
 			s.removeRel(rel)
-			if errors.Is(err, errHeaderUnreadable) {
-				return refuseUnsafe(reasonSkillHeader)
-			}
-			return refuseUnsafe(reasonOddFile)
+			return skillInventoryRefusal(err)
 		}
 		c.skills = append(c.skills, stagedSkill{name: sk.Name, path: sk.Path, inv: inv})
 	}
@@ -406,6 +403,15 @@ func (s *Service) stageSkills(ctx context.Context, a Address, c *check) error {
 	}
 	c.repo, c.commit, c.tag, c.follows = found.Repo, found.Commit, found.Tag, found.Follows
 	return nil
+}
+
+// skillInventoryRefusal is the refusal for a staged skill folder
+// BuildInventory could not list.
+func skillInventoryRefusal(err error) *Refusal {
+	if errors.Is(err, errHeaderUnreadable) {
+		return refuseUnsafe(reasonSkillHeader)
+	}
+	return refuseUnsafe(reasonOddFile)
 }
 
 // relInLibrary is dir as a slash path under <data>/library, for a folder the

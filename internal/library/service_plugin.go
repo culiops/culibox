@@ -172,13 +172,7 @@ func (s *Service) stagePlugin(ctx context.Context, a Address, c *check, name str
 	inv, err := BuildPluginInventory(dir)
 	if err != nil {
 		s.removeRel(rel)
-		if errors.Is(err, errPluginTooMany) {
-			return &Refusal{Code: "too_large", Text: TooManyHooksText}
-		}
-		if reason, ok := pluginRefusalReason(err); ok {
-			return refuseUnsafe(reason)
-		}
-		return refuseUnsafe(reasonOddFile)
+		return pluginInventoryRefusal(err)
 	}
 	desc, err := pluginDescription(dir)
 	if err != nil {
@@ -193,6 +187,18 @@ func (s *Service) stagePlugin(ctx context.Context, a Address, c *check, name str
 	c.kind = KindPlugin
 	c.plugin = &stagedPlugin{name: fp.Name, path: fp.Path, description: desc, inv: inv}
 	return nil
+}
+
+// pluginInventoryRefusal is the refusal for a staged plugin folder
+// BuildPluginInventory could not list.
+func pluginInventoryRefusal(err error) *Refusal {
+	if errors.Is(err, errPluginTooMany) {
+		return &Refusal{Code: "too_large", Text: TooManyHooksText}
+	}
+	if reason, ok := pluginRefusalReason(err); ok {
+		return refuseUnsafe(reason)
+	}
+	return refuseUnsafe(reasonOddFile)
 }
 
 // pluginDescription is the description in plugin.json, cleaned and cut to

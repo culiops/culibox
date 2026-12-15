@@ -232,17 +232,33 @@ func New(opts Options) (*Manager, error) {
 // hand over the unsanitized original. Claude Code's OAuth credentials need an
 // explicit entry too: the leading dot keeps them out of the credentials* glob.
 func (m *Manager) Imports() ImportSet {
-	home := m.opts.HostHome
-	if home == "" {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			return ImportSet{Files: []ImportFile{}}
-		}
-		if r, err := filepath.EvalSymlinks(h); err == nil {
-			h = r
-		}
-		home = h
+	home, ok := m.hostHome()
+	if !ok {
+		return ImportSet{Files: []ImportFile{}}
 	}
+	return resolveImports(importOpts{Source: m.opts.Source, HostHome: home, Deny: m.importDeny(home)})
+}
+
+// hostHome is Options.HostHome, or else the user's home with links resolved;
+// ok is false when neither is known.
+func (m *Manager) hostHome() (string, bool) {
+	if m.opts.HostHome != "" {
+		return m.opts.HostHome, true
+	}
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	if r, err := filepath.EvalSymlinks(h); err == nil {
+		h = r
+	}
+	return h, true
+}
+
+// importDeny is the deny list Imports hands the resolver (which adds
+// box.HostSocketDirs itself): Options.ImportDeny (CuliBox's data and state),
+// the files the bundle sanitizes or replaces, and the credential stores.
+func (m *Manager) importDeny(home string) []string {
 	deny := slices.Clone(m.opts.ImportDeny)
 	if m.opts.MCPFile != "" {
 		deny = append(deny, m.opts.MCPFile)
@@ -254,7 +270,7 @@ func (m *Manager) Imports() ImportSet {
 	for _, p := range homeCredentialPaths {
 		deny = append(deny, filepath.Join(home, p))
 	}
-	return resolveImports(importOpts{Source: m.opts.Source, HostHome: home, Deny: deny})
+	return deny
 }
 
 // homeCredentialPaths are credential stores under the home that are not already
@@ -413,7 +429,32 @@ func (m *Manager) entryCommands() []string {
 // resolves outside the source root.
 func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 	visit func(rel string, fi os.FileInfo) error, drop func(Drop)) error {
+	w := linkWalk{
+		refuse: func(target string) (string, bool) { return pathologicalTarget(m.opts.Source, target) },
+		visit:  func(rel, _ string, fi os.FileInfo) error { return visit(rel, fi) },
+		drop:   drop,
+	}
+	return w.walk(path, rel, depth, seen)
+}
+
+// linkWalk is the bundle's one link-following walk (walkAllowed). refuse is
+// the rule a link target must pass. A lenient walk (the bundle's) skips what
+// it cannot follow and ignores a child's error, so one bad file never costs
+// the rest of an entry. A strict walk (HostGuard.Walk, a copy into the
+// Library) returns every one of those as an error, and never enters a .git,
+// so a copy is whole or refused, never quietly short.
+type linkWalk struct {
+	refuse func(target string) (string, bool)
+	strict bool
+	visit  func(rel, path string, fi os.FileInfo) error
+	drop   func(Drop)
+}
+
+func (w *linkWalk) walk(path, rel string, depth int, seen map[string]bool) error {
 	if depth > maxLinkDepth {
+		if w.strict {
+			return &LinkError{Rel: filepath.ToSlash(rel), Err: ErrLinkTooDeep}
+		}
 		return nil
 	}
 	fi, err := os.Lstat(path)
@@ -425,9 +466,12 @@ func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 		if err != nil {
 			return nil
 		}
-		if reason, bad := pathologicalTarget(m.opts.Source, target); bad {
-			if drop != nil {
-				drop(Drop{Kind: "symlink", Name: filepath.ToSlash(rel), Reason: reason})
+		if reason, bad := w.refuse(target); bad {
+			if w.drop != nil {
+				w.drop(Drop{Kind: "symlink", Name: filepath.ToSlash(rel), Reason: reason})
+			}
+			if w.strict {
+				return &LinkError{Rel: filepath.ToSlash(rel), Reason: reason, Err: ErrLinkRefused}
 			}
 			return nil
 		}
@@ -435,10 +479,10 @@ func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 			return nil
 		}
 		seen[target] = true
-		return m.walkAllowed(target, rel, depth+1, seen, visit, drop)
+		return w.walk(target, rel, depth+1, seen)
 	}
 	if !fi.IsDir() {
-		return visit(rel, fi)
+		return w.visit(rel, path, fi)
 	}
 	ents, err := os.ReadDir(path)
 	if err != nil {
@@ -446,7 +490,13 @@ func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 	}
 	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 	for _, ent := range ents {
-		_ = m.walkAllowed(filepath.Join(path, ent.Name()), filepath.Join(rel, ent.Name()), depth+1, seen, visit, drop)
+		if w.strict && strings.EqualFold(ent.Name(), ".git") {
+			continue // dir, or the gitlink file of a worktree or submodule
+		}
+		err := w.walk(filepath.Join(path, ent.Name()), filepath.Join(rel, ent.Name()), depth+1, seen)
+		if err != nil && w.strict {
+			return err
+		}
 	}
 	return nil
 }

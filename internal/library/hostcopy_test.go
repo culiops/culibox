@@ -1,0 +1,687 @@
+package library
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/culiops/culibox/internal/bundle"
+)
+
+// hostEnv is a fake home with a Claude setup in it: the config folder, the
+// MCP file beside it and a CuliBox data folder, and a bundle Manager over
+// them the way the daemon builds one (ImportDeny holds the data folder).
+type hostEnv struct {
+	home, source, data, mcp string
+	m                       *bundle.Manager
+}
+
+func newHostEnv(t *testing.T) *hostEnv {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &hostEnv{home: filepath.Join(base, "home")}
+	e.source = filepath.Join(e.home, ".claude")
+	e.data = filepath.Join(e.home, ".local", "share", "culibox")
+	e.mcp = filepath.Join(e.home, ".claude.json")
+	for _, d := range []string{e.source, filepath.Join(e.source, "skills"), e.data} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", e.home)
+	e.m, err = bundle.New(bundle.Options{Source: e.source, Root: filepath.Join(base, "bundles"), MCPFile: e.mcp,
+		HostHome: e.home, ImportDeny: []string{e.data}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// write writes a file under the home (rel is slash, below home).
+func (e *hostEnv) write(t *testing.T, rel, body string) string {
+	t.Helper()
+	p := filepath.Join(e.home, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// link makes the link rel (below home) pointing at target.
+func (e *hostEnv) link(t *testing.T, rel, target string) {
+	t.Helper()
+	p := filepath.Join(e.home, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *hostEnv) skillItem(name string) HostItem {
+	return HostItem{Kind: KindSkill, Name: name, Dir: filepath.Join(e.source, "skills", name),
+		Path: "~/.claude/skills/" + name, Source: e.source, Guard: e.m.HostGuard()}
+}
+
+// stage is a staging folder that does not exist yet, as B3 passes one.
+func stageFor(t *testing.T) string {
+	return filepath.Join(t.TempDir(), "staging", "0123456789abcdef", "item")
+}
+
+const hostSkillMD = "---\nname: foo\ndescription: a skill\n---\nbody\n"
+
+// stagedFiles is every path under dir with what it is: "f" a regular file,
+// "x" an executable one, "l" a link, "o" anything else.
+func stagedFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == dir || d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, p)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case fi.Mode()&os.ModeSymlink != 0:
+			out[filepath.ToSlash(rel)] = "l"
+		case fi.Mode().IsRegular() && fi.Mode()&0o111 != 0:
+			out[filepath.ToSlash(rel)] = "x"
+		case fi.Mode().IsRegular():
+			out[filepath.ToSlash(rel)] = "f"
+		default:
+			out[filepath.ToSlash(rel)] = "o"
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func invPaths(inv Inventory) []string {
+	out := []string{}
+	for _, f := range inv.Files {
+		out = append(out, f.Path)
+	}
+	return out
+}
+
+// wantHostRefusal asserts err is a Refusal with code (and, for unsafe_content, the
+// reason), and that nothing was staged.
+func wantHostRefusal(t *testing.T, err error, code, reason, stageDir string) {
+	t.Helper()
+	var r *Refusal
+	if !errors.As(err, &r) {
+		t.Fatalf("err = %v, want a %s refusal", err, code)
+	}
+	if r.Code != code || (reason != "" && r.reason != reason) {
+		t.Fatalf("refusal = %s/%q (%s), want %s/%q", r.Code, r.reason, r.Text, code, reason)
+	}
+	if _, err := os.Lstat(stageDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a refused copy staged %s (%v)", stageDir, err)
+	}
+}
+
+func TestCopyHostSkillFollowsLinkWithinCaps(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, "code/shared/a.md", "shared text\n")
+	if p := e.write(t, "code/shared/sub/b.sh", "#!/bin/sh\necho hi\n"); os.Chmod(p, 0o755) != nil {
+		t.Fatal("chmod")
+	}
+	e.write(t, "notes/one.md", "one\n")
+	e.write(t, ".claude/skills/foo/SKILL.md", hostSkillMD)
+	e.link(t, ".claude/skills/foo/ref", filepath.Join(e.home, "code", "shared"))
+	e.link(t, ".claude/skills/foo/one.md", "../../../notes/one.md")
+	e.write(t, ".claude/skills/foo/.git/config", "[remote \"origin\"]\n\turl = https://example.com/r.git\n")
+	e.write(t, "code/bar/SKILL.md", "---\nname: bar\ndescription: d\n---\n")
+	e.link(t, ".claude/skills/bar", filepath.Join(e.home, "code", "bar"))
+
+	dst := stageFor(t)
+	inv, err := CopyFromHost(e.skillItem("foo"), dst, DefaultLimits())
+	if err != nil {
+		t.Fatalf("CopyFromHost: %v", err)
+	}
+	want := map[string]string{"SKILL.md": "f", "one.md": "f", "ref/a.md": "f", "ref/sub/b.sh": "x"}
+	if got := stagedFiles(t, dst); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("staged = %v, want %v (contents, never links, never .git)", got, want)
+	}
+	if got := invPaths(inv); strings.Join(got, ",") != "SKILL.md,one.md,ref/a.md,ref/sub/b.sh" {
+		t.Fatalf("inventory files = %v", got)
+	}
+	if strings.Join(inv.Scripts, ",") != "ref/sub/b.sh" {
+		t.Fatalf("scripts = %v", inv.Scripts)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "one.md")); string(b) != "one\n" {
+		t.Fatalf("one.md = %q, want the link target's contents", b)
+	}
+
+	// A skill folder that is itself a link inside the home is listed and copied.
+	setup := e.m.HostSetup()
+	var bar *bundle.HostSkill
+	for i := range setup.Skills {
+		if setup.Skills[i].Name == "bar" {
+			bar = &setup.Skills[i]
+		}
+	}
+	if bar == nil || !bar.Link || bar.Refused != "" || bar.Path != "~/.claude/skills/bar" {
+		t.Fatalf("bar listed as %+v, want a copyable link", bar)
+	}
+	if _, err := CopyFromHost(e.skillItem("bar"), stageFor(t), DefaultLimits()); err != nil {
+		t.Fatalf("CopyFromHost(bar): %v", err)
+	}
+
+	// The caps: files per skill, bytes per file, and the walk's depth.
+	lim := DefaultLimits()
+	lim.SkillFiles = 3
+	dst = stageFor(t)
+	_, err = CopyFromHost(e.skillItem("foo"), dst, lim)
+	wantHostRefusal(t, err, "too_large", "", dst)
+	lim = DefaultLimits()
+	lim.FileBytes = 8
+	dst = stageFor(t)
+	_, err = CopyFromHost(e.skillItem("foo"), dst, lim)
+	wantHostRefusal(t, err, "too_large", "", dst)
+	lim = DefaultLimits()
+	lim.SkillBytes = 20
+	dst = stageFor(t)
+	_, err = CopyFromHost(e.skillItem("foo"), dst, lim)
+	wantHostRefusal(t, err, "too_large", "", dst)
+
+	e.write(t, ".claude/skills/deep/SKILL.md", hostSkillMD)
+	e.write(t, ".claude/skills/deep/1/2/3/4/5/6/7/8/9/x.md", "deep\n")
+	dst = stageFor(t)
+	if _, err := CopyFromHost(e.skillItem("deep"), dst, DefaultLimits()); !errors.Is(err, ErrHostTooDeep) {
+		t.Fatalf("a tree past the depth cap: err = %v, want ErrHostTooDeep", err)
+	}
+
+	// A folder with no SKILL.md is no skill.
+	e.write(t, ".claude/skills/none/README.md", "x\n")
+	dst = stageFor(t)
+	_, err = CopyFromHost(e.skillItem("none"), dst, DefaultLimits())
+	wantHostRefusal(t, err, "no_skill", "", dst)
+	for _, s := range e.m.HostSetup().Skills {
+		if s.Name == "none" {
+			t.Fatal("a folder with no SKILL.md is listed as a skill")
+		}
+	}
+}
+
+func TestCopyHostSkillRefusesHomeLink(t *testing.T) {
+	e := newHostEnv(t)
+	for name, target := range map[string]string{
+		"home":   e.home,
+		"config": e.source,
+		"root":   "/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			sk := "s-" + name
+			e.write(t, ".claude/skills/"+sk+"/SKILL.md", hostSkillMD)
+			e.link(t, ".claude/skills/"+sk+"/all", target)
+			dst := stageFor(t)
+			_, err := CopyFromHost(e.skillItem(sk), dst, DefaultLimits())
+			wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+		})
+	}
+}
+
+func TestCopyHostSkillRefusesCredentialLink(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, ".aws/credentials", "[default]\n")
+	e.write(t, ".ssh/id_x", "key\n")
+	e.write(t, ".config/gh/hosts.yml", "x\n")
+	e.write(t, ".config/other/ok.md", "x\n")
+	e.write(t, ".local/share/culibox/state.json", "{}\n")
+	e.write(t, ".claude/settings.json", "{}\n")
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "x.md"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]string{
+		"aws-folder":       filepath.Join(e.home, ".aws"),
+		"aws-file":         filepath.Join(e.home, ".aws", "credentials"),
+		"ssh":              filepath.Join(e.home, ".ssh", "id_x"),
+		"holds-gh":         filepath.Join(e.home, ".config"),
+		"gh":               filepath.Join(e.home, ".config", "gh"),
+		"data-dir":         e.data,
+		"data-file":        filepath.Join(e.data, "state.json"),
+		"holds-data-dir":   filepath.Join(e.home, ".local"),
+		"settings":         filepath.Join(e.source, "settings.json"),
+		"outside-home":     outside,
+		"outside-home-doc": filepath.Join(outside, "x.md"),
+	}
+	for name, target := range cases {
+		t.Run(name, func(t *testing.T) {
+			sk := "n-" + name
+			e.write(t, ".claude/skills/"+sk+"/SKILL.md", hostSkillMD)
+			e.link(t, ".claude/skills/"+sk+"/x", target)
+			dst := stageFor(t)
+			_, err := CopyFromHost(e.skillItem(sk), dst, DefaultLimits())
+			wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+		})
+	}
+
+	// A link one level deeper is held to the same rule.
+	e.write(t, "code/mid/SKILL.md", hostSkillMD)
+	e.link(t, "code/mid/creds", filepath.Join(e.home, ".aws"))
+	e.link(t, ".claude/skills/mid", filepath.Join(e.home, "code", "mid"))
+	dst := stageFor(t)
+	_, err := CopyFromHost(e.skillItem("mid"), dst, DefaultLimits())
+	wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+
+	// A link a sibling folder in the home may take is fine.
+	e.write(t, ".claude/skills/fine/SKILL.md", hostSkillMD)
+	e.link(t, ".claude/skills/fine/x", filepath.Join(e.home, ".config", "other"))
+	if _, err := CopyFromHost(e.skillItem("fine"), stageFor(t), DefaultLimits()); err != nil {
+		t.Fatalf("a link to an ordinary home folder: %v", err)
+	}
+
+	// A skill folder that is itself such a link is listed refused, nothing
+	// under it read, and the copy refuses it too.
+	e.write(t, ".aws/sk/SKILL.md", hostSkillMD)
+	e.link(t, ".claude/skills/top", filepath.Join(e.home, ".aws", "sk"))
+	e.write(t, "elsewhere/SKILL.md", hostSkillMD)
+	e.link(t, ".claude/skills/away", outside)
+	if err := os.WriteFile(filepath.Join(outside, "SKILL.md"), []byte(hostSkillMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bundle.HostSkill{}
+	for _, s := range e.m.HostSetup().Skills {
+		listed[s.Name] = s
+	}
+	for _, n := range []string{"top", "away"} {
+		if s, ok := listed[n]; !ok || s.Refused == "" || !s.Link {
+			t.Fatalf("%s listed as %+v (%v), want a refused link", n, s, ok)
+		}
+		dst := stageFor(t)
+		_, err := CopyFromHost(e.skillItem(n), dst, DefaultLimits())
+		wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+	}
+	if s := listed["fine"]; s.Refused != "" || s.Link {
+		t.Fatalf("fine listed as %+v", s)
+	}
+
+	// A guard-less item copies nothing.
+	it := e.skillItem("fine")
+	it.Guard = nil
+	dst = stageFor(t)
+	_, err = CopyFromHost(it, dst, DefaultLimits())
+	wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+}
+
+// plugins writes installed_plugins.json and known_marketplaces.json.
+func (e *hostEnv) plugins(t *testing.T, installed, known string) {
+	t.Helper()
+	e.write(t, ".claude/plugins/installed_plugins.json", installed)
+	e.write(t, ".claude/plugins/known_marketplaces.json", known)
+	if err := os.MkdirAll(filepath.Join(e.source, "plugins", "cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func installed(entries map[string]string) string {
+	keys := make([]string, 0, len(entries))
+	for k := range entries {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf(`%q:[{"scope":"user","installPath":%q,"version":"1"}]`, k, entries[k]))
+	}
+	return `{"version":2,"plugins":{` + strings.Join(parts, ",") + `}}`
+}
+
+const knownClean = `{"mk":{"source":{"source":"github","repo":"o/r"},"installLocation":"/x"}}`
+
+func (e *hostEnv) pluginItem(t *testing.T, name string) HostItem {
+	t.Helper()
+	for _, p := range e.m.HostSetup().Plugins {
+		if p.Name == name {
+			if p.Refused != "" {
+				t.Fatalf("plugin %s refused: %s", name, p.Refused)
+			}
+			return HostItem{Kind: KindPlugin, Name: p.Name, Dir: p.Dir, Path: p.Path, Source: e.source, Market: p.Market}
+		}
+	}
+	t.Fatalf("plugin %s not listed", name)
+	return HostItem{}
+}
+
+func TestCopyHostPluginDropsGit(t *testing.T) {
+	e := newHostEnv(t)
+	// Recorded under another account's config folder: rebased onto ours.
+	e.plugins(t, installed(map[string]string{
+		"plug@mk": "/elsewhere/accounts/a/claude/plugins/cache/mk/plug/1.0",
+		"leak@mk": filepath.Join(e.source, "plugins", "cache", "mk", "leak", "1.0"),
+	}), knownClean)
+	pd := ".claude/plugins/cache/mk/plug/1.0/"
+	e.write(t, pd+".claude-plugin/plugin.json", `{"name":"plug","description":"A plugin"}`)
+	e.write(t, pd+"skills/s/SKILL.md", "---\nname: s\ndescription: d\n---\n")
+	e.write(t, pd+"README.md", "read me\n")
+	e.link(t, pd+"AGENTS.md", "README.md")
+	e.write(t, pd+".git/config", "[remote \"origin\"]\n\turl = https://example.com/r.git\n")
+	e.write(t, pd+"skills/s/.git", "gitdir: ../../.git/modules/s\n")
+	e.write(t, pd+"sub/.GIT/HEAD", "ref: refs/heads/main\n")
+
+	it := e.pluginItem(t, "plug")
+	if it.Market != "mk" || it.Path != "~/.claude/plugins/cache/mk/plug/1.0" {
+		t.Fatalf("plug listed as %+v", it)
+	}
+	dst := stageFor(t)
+	inv, err := CopyFromHost(it, dst, DefaultLimits())
+	if err != nil {
+		t.Fatalf("CopyFromHost: %v", err)
+	}
+	want := map[string]string{".claude-plugin/plugin.json": "f", "AGENTS.md": "f", "README.md": "f", "skills/s/SKILL.md": "f"}
+	if got := stagedFiles(t, dst); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("staged = %v, want %v (no .git, links as contents)", got, want)
+	}
+	if inv.Plugin == nil || len(inv.Plugin.Skills) != 1 {
+		t.Fatalf("plugin inventory = %+v", inv.Plugin)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "AGENTS.md")); string(b) != "read me\n" {
+		t.Fatalf("AGENTS.md = %q", b)
+	}
+
+	// A link that leaves the plugin refuses the whole plugin.
+	ld := ".claude/plugins/cache/mk/leak/1.0/"
+	e.write(t, ld+"README.md", "x\n")
+	e.write(t, ".claude/plugins/cache/mk/leak/0.9/secret.md", "old\n")
+	e.link(t, ld+"old", "../0.9/secret.md")
+	dst = stageFor(t)
+	_, err = CopyFromHost(e.pluginItem(t, "leak"), dst, DefaultLimits())
+	wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+
+	// The plugin caps.
+	lim := DefaultLimits()
+	lim.PluginFiles = 2
+	dst = stageFor(t)
+	_, err = CopyFromHost(it, dst, lim)
+	wantHostRefusal(t, err, "too_large", "", dst)
+}
+
+func TestCopyHostPluginRefusesCredentialURL(t *testing.T) {
+	e := newHostEnv(t)
+	cred := "https://" + "user:" + "s3cr" + "et@git.example.com/o/r.git"
+	e.plugins(t, installed(map[string]string{
+		"inmcp@mk":   "/x/plugins/cache/mk/inmcp/1",
+		"clean@mk":   "/x/plugins/cache/mk/clean/1",
+		"viamkt@bad": "/x/plugins/cache/bad/viamkt/1",
+	}), `{"mk":{"source":{"source":"git","url":"https://git.example.com/o/r.git"}},
+	      "bad":{"source":{"source":"git","url":"`+cred+`"}}}`)
+	e.write(t, ".claude/plugins/cache/mk/inmcp/1/.claude-plugin/plugin.json", `{"name":"inmcp"}`)
+	e.write(t, ".claude/plugins/cache/mk/inmcp/1/deep/x.json", `{"remote":"`+cred+`"}`)
+	e.write(t, ".claude/plugins/cache/mk/clean/1/.claude-plugin/plugin.json", `{"name":"clean"}`)
+	e.write(t, ".claude/plugins/cache/bad/viamkt/1/.claude-plugin/plugin.json", `{"name":"viamkt"}`)
+
+	for _, n := range []string{"inmcp", "viamkt"} {
+		dst := stageFor(t)
+		if _, err := CopyFromHost(e.pluginItem(t, n), dst, DefaultLimits()); !errors.Is(err, ErrHostCredentialURL) {
+			t.Fatalf("%s: err = %v, want ErrHostCredentialURL", n, err)
+		}
+		if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: a refused copy staged %s", n, dst)
+		}
+	}
+	// Another marketplace's credentialed row does not refuse this plugin.
+	if _, err := CopyFromHost(e.pluginItem(t, "clean"), stageFor(t), DefaultLimits()); err != nil {
+		t.Fatalf("clean: %v", err)
+	}
+	// An escaped spelling is still found.
+	e.write(t, ".claude/plugins/cache/mk/clean/1/x.json", `{"u":"https:\/\/tok@h.example.com"}`)
+	if _, err := CopyFromHost(e.pluginItem(t, "clean"), stageFor(t), DefaultLimits()); !errors.Is(err, ErrHostCredentialURL) {
+		t.Fatalf("escaped url: err = %v, want ErrHostCredentialURL", err)
+	}
+}
+
+func TestCopyHostPluginRefusesInstallPathOutsideCache(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, "elsewhere/p/.claude-plugin/plugin.json", `{"name":"b"}`)
+	e.plugins(t, installed(map[string]string{
+		"a@mk": "/opt/plugins/a",
+		"b@mk": "/x/plugins/cache/mk/b/1",
+		"c@mk": "/x/plugins/cache/mk/.git/c",
+		"d@mk": "/x/plugins/cache/mk/d/1",
+		"e@mk": "plugins/cache/mk/d/1",
+		"f@mk": "/x/plugins/cache/",
+	}), knownClean)
+	e.link(t, ".claude/plugins/cache/mk/b/1", filepath.Join(e.home, "elsewhere", "p"))
+	e.write(t, ".claude/plugins/cache/mk/d/1/.claude-plugin/plugin.json", `{"name":"d"}`)
+
+	got := map[string]bundle.HostPlugin{}
+	for _, p := range e.m.HostSetup().Plugins {
+		got[p.Name] = p
+	}
+	for _, n := range []string{"a", "b", "c", "e", "f"} {
+		if p, ok := got[n]; !ok || p.Refused != bundle.ReasonHostPluginPath || p.Dir != "" {
+			t.Fatalf("%s listed as %+v (%v), want refused", n, p, ok)
+		}
+	}
+	if p := got["d"]; p.Refused != "" || p.Dir != filepath.Join(e.source, "plugins", "cache", "mk", "d", "1") {
+		t.Fatalf("d listed as %+v", p)
+	}
+	// The copy checks again: a folder outside the cache is refused.
+	for _, dir := range []string{
+		filepath.Join(e.home, "elsewhere", "p"),
+		filepath.Join(e.source, "plugins", "cache", "mk", "b", "1"),
+		filepath.Join(e.source, "plugins", "cache"),
+	} {
+		dst := stageFor(t)
+		it := HostItem{Kind: KindPlugin, Name: "b", Dir: dir, Source: e.source, Market: "mk"}
+		if _, err := CopyFromHost(it, dst, DefaultLimits()); !errors.Is(err, ErrHostInstallPath) {
+			t.Fatalf("%s: err = %v, want ErrHostInstallPath", dir, err)
+		}
+	}
+	if _, err := CopyFromHost(e.pluginItem(t, "d"), stageFor(t), DefaultLimits()); err != nil {
+		t.Fatalf("d: %v", err)
+	}
+}
+
+func TestCopyHostMCPURLOnly(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, ".claude.json", `{"tips":1,"mcpServers":{
+		"web":   {"type":"http","url":"https://mcp.example.com/mcp"},
+		"plain": {"url":"https://mcp2.example.com/"},
+		"hdr":   {"type":"http","url":"https://h.example.com/","headers":{"X-Team":"blue-team-value"}},
+		"empty": {"url":"https://e.example.com/","headers":{}},
+		"sse":   {"type":"sse","url":"https://s.example.com/sse"},
+		"local": {"command":"npx","args":["-y","pkg"]},
+		"cred":  {"url":"https://`+"u:"+"pw"+`@c.example.com/"},
+		"envy":  {"command":"node","env":{"K":"env-value-here"}},
+		"addr":  {"url":"http://100.64.0.7:8080/mcp"}
+	}}`)
+	got := map[string]bundle.HostMCP{}
+	for _, s := range e.m.HostSetup().MCP {
+		got[s.Name] = s
+		if txt := fmt.Sprintf("%+v", s); strings.Contains(txt, "blue-team-value") || strings.Contains(txt, "env-value-here") || strings.Contains(txt, "pw@") {
+			t.Fatalf("a value leaked into the list: %s", txt)
+		}
+	}
+	want := map[string]bundle.HostMCP{
+		"web":   {Name: "web", URL: "https://mcp.example.com/mcp", Tickable: true},
+		"plain": {Name: "plain", URL: "https://mcp2.example.com/", Tickable: true},
+		"empty": {Name: "empty", URL: "https://e.example.com/", Tickable: true},
+		"sse":   {Name: "sse"},
+		"local": {Name: "local", Program: true},
+		"addr":  {Name: "addr", URL: "http://100.64.0.7:8080/mcp", Tickable: true},
+	}
+	for n, w := range want {
+		if got[n] != w {
+			t.Fatalf("%s = %+v, want %+v", n, got[n], w)
+		}
+	}
+	for _, n := range []string{"cred", "envy", "hdr"} {
+		if s := got[n]; s.Reason == "" || s.Tickable || s.URL != "" {
+			t.Fatalf("%s = %+v, want refused with MCPRejectReason's words", n, s)
+		}
+	}
+	if !got["envy"].Program || got["cred"].Program {
+		t.Fatalf("program flags: envy %+v, cred %+v", got["envy"], got["cred"])
+	}
+	if len(got) != 9 {
+		t.Fatalf("listed %d servers, want 9: %v", len(got), got)
+	}
+
+	// MCP servers are not copied: the url goes through 1a's check (R9).
+	dst := stageFor(t)
+	if _, err := CopyFromHost(HostItem{Kind: KindMCP, Name: "web"}, dst, DefaultLimits()); !errors.Is(err, ErrHostKind) {
+		t.Fatalf("mcp: err = %v, want ErrHostKind", err)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("an mcp copy staged something")
+	}
+}
+
+// treeState is every path under root with its mode, mtime, size and either
+// its content hash or its link target.
+func treeState(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		v := fmt.Sprintf("%v|%d|%d", fi.Mode(), fi.ModTime().UnixNano(), fi.Size())
+		switch {
+		case fi.Mode()&os.ModeSymlink != 0:
+			tgt, _ := os.Readlink(p)
+			v += "|->" + tgt
+		case fi.Mode().IsRegular():
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(b)
+			v += "|" + hex.EncodeToString(sum[:])
+		}
+		out[p] = v
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestCopyHostNeverWritesSource(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, ".claude/skills/foo/SKILL.md", hostSkillMD)
+	p := e.write(t, ".claude/skills/foo/run.sh", "#!/bin/sh\n")
+	if err := os.Chmod(p, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	e.write(t, "code/shared/a.md", "a\n")
+	e.link(t, ".claude/skills/foo/ref", filepath.Join(e.home, "code", "shared"))
+	e.write(t, ".claude/skills/foo/.git/config", "x\n")
+	if err := os.Chmod(filepath.Join(e.source, "skills", "foo", "SKILL.md"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	e.plugins(t, installed(map[string]string{"plug@mk": "/x/plugins/cache/mk/plug/1"}), knownClean)
+	pd := ".claude/plugins/cache/mk/plug/1/"
+	e.write(t, pd+".claude-plugin/plugin.json", `{"name":"plug"}`)
+	e.write(t, pd+"README.md", "r\n")
+	e.link(t, pd+"AGENTS.md", "README.md")
+	e.write(t, pd+".git/config", "x\n")
+
+	before := treeState(t, e.home)
+	if _, err := CopyFromHost(e.skillItem("foo"), stageFor(t), DefaultLimits()); err != nil {
+		t.Fatalf("skill: %v", err)
+	}
+	if _, err := CopyFromHost(e.pluginItem(t, "plug"), stageFor(t), DefaultLimits()); err != nil {
+		t.Fatalf("plugin: %v", err)
+	}
+	_ = e.m.HostSetup()
+	after := treeState(t, e.home)
+	if fmt.Sprint(before) != fmt.Sprint(after) {
+		for k, v := range before {
+			if after[k] != v {
+				t.Errorf("%s: %s -> %s", k, v, after[k])
+			}
+		}
+		for k := range after {
+			if _, ok := before[k]; !ok {
+				t.Errorf("%s: added", k)
+			}
+		}
+		t.Fatal("the copy changed the source tree")
+	}
+}
+
+func TestCopyHostDigestDeterministic(t *testing.T) {
+	e := newHostEnv(t)
+	files := []struct{ rel, body string }{
+		{"SKILL.md", "---\nname: foo\ndescription: d\nzeta: 1\nalpha: 2\nallowed-tools: Bash\n---\nbody\n"},
+		{"b/run.sh", "#!/bin/sh\n"},
+		{"a/tool.py", "print(1)\n"},
+		{"c/z.md", "z\n"},
+		{"c/a.md", "a\n"},
+		{"bin.dat", "\x00\x01"},
+	}
+	for i := range files {
+		e.write(t, ".claude/skills/one/"+files[i].rel, files[i].body)
+	}
+	for i := len(files) - 1; i >= 0; i-- { // the other order on disk
+		e.write(t, ".claude/skills/two/"+files[i].rel, files[i].body)
+	}
+	digest := func(it HostItem) string {
+		t.Helper()
+		inv, err := CopyFromHost(it, stageFor(t), DefaultLimits())
+		if err != nil {
+			t.Fatalf("CopyFromHost: %v", err)
+		}
+		return HostDigest(inv)
+	}
+	d1, d2, d3 := digest(e.skillItem("one")), digest(e.skillItem("one")), digest(e.skillItem("two"))
+	if d1 != d2 || d1 != d3 {
+		t.Fatalf("skill digests differ: %s %s %s", d1, d2, d3)
+	}
+
+	e.plugins(t, installed(map[string]string{"p@mk": "/x/plugins/cache/mk/p/1", "q@mk": "/x/plugins/cache/mk/q/1"}), knownClean)
+	pfiles := []struct{ rel, body string }{
+		{".claude-plugin/plugin.json", `{"name":"p","description":"d"}`},
+		{"hooks/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"b.sh"}]},{"matcher":"Edit","hooks":[{"type":"command","command":"a.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":"s.sh"}]}]}}`},
+		{"skills/z/SKILL.md", "---\nname: z\ndescription: d\n---\n"},
+		{"skills/a/SKILL.md", "---\nname: a\ndescription: d\nhooks: x\n---\n"},
+		{"commands/c.md", "---\ndescription: d\nallowed-tools: Bash\n---\n"},
+		{"scripts/b.sh", "#!/bin/sh\n"},
+		{"scripts/a.sh", "#!/bin/sh\n"},
+	}
+	for i := range pfiles {
+		e.write(t, ".claude/plugins/cache/mk/p/1/"+pfiles[i].rel, pfiles[i].body)
+	}
+	for i := len(pfiles) - 1; i >= 0; i-- {
+		e.write(t, ".claude/plugins/cache/mk/q/1/"+pfiles[i].rel, pfiles[i].body)
+	}
+	p1, p2, p3 := digest(e.pluginItem(t, "p")), digest(e.pluginItem(t, "p")), digest(e.pluginItem(t, "q"))
+	if p1 != p2 || p1 != p3 {
+		t.Fatalf("plugin digests differ: %s %s %s", p1, p2, p3)
+	}
+	if p1 == d1 {
+		t.Fatal("a skill and a plugin share a digest")
+	}
+}

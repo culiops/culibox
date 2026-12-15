@@ -1,0 +1,615 @@
+package bundle
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+
+	"github.com/culiops/culibox/internal/box"
+)
+
+// This file is what the Library reads of this machine's own setup ("Add from
+// this machine"): a read-only list by name, and the rules a copy from it must
+// pass. It writes nothing and runs nothing. The Library imports bundle, never
+// the other way round, so the copy itself lives in the library package and
+// takes its rules from here.
+
+// ReasonHostPluginPath is why a plugin cannot be copied: its installPath does
+// not resolve to a folder inside <source>/plugins/cache.
+const ReasonHostPluginPath = "its install folder is not inside the plugin cache"
+
+var (
+	// ErrLinkRefused is a link HostGuard refuses (LinkError.Reason says why).
+	ErrLinkRefused = errors.New("bundle: a link leads somewhere nothing is copied from")
+	// ErrLinkTooDeep is a strict walk past maxLinkDepth links and folders.
+	ErrLinkTooDeep = errors.New("bundle: links and folders nest deeper than a copy follows")
+)
+
+// LinkError is a strict walk's refusal of the link (or folder) at Rel.
+type LinkError struct {
+	Rel    string // slash path under the walked folder; "." for the folder itself
+	Reason string // for ErrLinkRefused: the bundle's reason words
+	Err    error  // ErrLinkRefused or ErrLinkTooDeep
+}
+
+func (e *LinkError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("%v: %s %s", e.Err, e.Rel, e.Reason)
+	}
+	return fmt.Sprintf("%v: %s", e.Err, e.Rel)
+}
+
+func (e *LinkError) Unwrap() error { return e.Err }
+
+// PathologicalTarget is pathologicalTarget for a caller outside the bundle.
+func PathologicalTarget(source, target string) (string, bool) {
+	return pathologicalTarget(source, target)
+}
+
+// LinkStaysInEntry is linkStaysInEntry for a caller outside the bundle: the
+// link at rel (under src), with target, resolves inside rel's first element.
+func LinkStaysInEntry(src *os.Root, rel, target string) bool {
+	return linkStaysInEntry(src, rel, target)
+}
+
+// JSONHasURLCredentials is jsonHasURLCredentials for a caller outside the
+// bundle: true for a credentialed url anywhere in doc, or for a doc that is
+// not valid json.
+func JSONHasURLCredentials(doc []byte) bool { return jsonHasURLCredentials(doc) }
+
+// ImportWarnings is importWarnings for a caller outside the bundle: what is
+// worth telling the user about a file the box can read (a secret-looking
+// name, a line that looks like a credential). It never echoes a value.
+func ImportWarnings(name string, content []byte) []string { return importWarnings(name, content) }
+
+// HostDeny is the deny list a copy from this machine is held to: the one
+// Imports builds (CuliBox's data and state from Options.ImportDeny, the MCP
+// file, the settings and credentials files, homeCredentialPaths) plus
+// box.HostSocketDirs, which the import resolver adds itself. home is the
+// host home it was built against; ok is false when no home is known.
+func (m *Manager) HostDeny() (home string, deny []string, ok bool) {
+	home, ok = m.hostHome()
+	if !ok {
+		return "", nil, false
+	}
+	return home, append(m.importDeny(home), box.HostSocketDirs(home)...), true
+}
+
+// HostGuard is the rule a link followed while copying from this machine must
+// pass (Library slice 2, ruling R6): besides pathologicalTarget, a link may not
+// lead outside the home, into a HostDeny path, or to a folder holding one.
+// Paths are compared by spelling and, where they exist, by identity, so a
+// case-folding file system or a second spelling of a folder changes nothing.
+type HostGuard struct {
+	source   string
+	homes    []string // the home as given and resolved
+	homeID   fs.FileInfo
+	deny     []string // cleaned, as given and resolved
+	denyIDs  []fs.FileInfo
+	aboveIDs []fs.FileInfo // every folder above a deny path
+}
+
+// HostGuard builds the guard from this Manager's source and HostDeny. With no
+// home known, every link is refused.
+func (m *Manager) HostGuard() *HostGuard {
+	home, deny, ok := m.HostDeny()
+	if !ok {
+		return &HostGuard{source: m.opts.Source}
+	}
+	return newHostGuard(m.opts.Source, home, deny)
+}
+
+func newHostGuard(source, home string, deny []string) *HostGuard {
+	g := &HostGuard{source: source}
+	addSpelling := func(list []string, p string) []string {
+		p = filepath.Clean(p)
+		for _, q := range list {
+			if q == p {
+				return list
+			}
+		}
+		return append(list, p)
+	}
+	g.homes = addSpelling(g.homes, home)
+	if r, err := filepath.EvalSymlinks(home); err == nil {
+		g.homes = addSpelling(g.homes, r)
+		deny = append(deny, box.HostSocketDirs(r)...)
+	}
+	g.homeID, _ = os.Stat(home)
+	for _, d := range deny {
+		g.deny = addSpelling(g.deny, d)
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			g.deny = addSpelling(g.deny, r)
+		}
+		if fi, err := os.Stat(d); err == nil {
+			g.denyIDs = append(g.denyIDs, fi)
+		}
+		for up := filepath.Dir(filepath.Clean(d)); ; up = filepath.Dir(up) {
+			if fi, err := os.Stat(up); err == nil {
+				g.aboveIDs = append(g.aboveIDs, fi)
+			}
+			if up == filepath.Dir(up) {
+				break
+			}
+		}
+	}
+	return g
+}
+
+// LinkRefused is why a link whose resolved target is target may not be
+// followed by a copy, or ok=false to follow it. A nil guard refuses.
+func (g *HostGuard) LinkRefused(target string) (string, bool) {
+	if g == nil {
+		return ReasonImportOutsideHome, true
+	}
+	if reason, bad := pathologicalTarget(g.source, target); bad {
+		return reason, true
+	}
+	return g.placeRefused(target)
+}
+
+// ReachRefused is LinkRefused for a path a copy starts from, when reaching it
+// goes through a link (the skills folder, or the config folder itself, being
+// one): the resolved place is held to the same rule. A path reached through
+// no link passes; one that does not resolve is refused.
+func (g *HostGuard) ReachRefused(p string) (string, bool) {
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "does not resolve", true
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "does not resolve", true
+	}
+	if real == filepath.Clean(abs) {
+		return "", false
+	}
+	return g.LinkRefused(real)
+}
+
+// placeRefused holds a resolved path to the home and the deny list.
+func (g *HostGuard) placeRefused(p string) (string, bool) {
+	if g == nil || g.homeID == nil {
+		return ReasonImportOutsideHome, true
+	}
+	clean := filepath.Clean(p)
+	for _, d := range g.deny {
+		if within(clean, d) || within(d, clean) {
+			return ReasonImportDenied, true
+		}
+	}
+	underHome := false
+	for cur := clean; ; cur = filepath.Dir(cur) {
+		if fi, err := os.Stat(cur); err == nil {
+			if cur != clean && os.SameFile(fi, g.homeID) {
+				underHome = true
+			}
+			for _, d := range g.denyIDs {
+				if os.SameFile(fi, d) {
+					return ReasonImportDenied, true
+				}
+			}
+			if cur == clean {
+				for _, a := range g.aboveIDs {
+					if os.SameFile(fi, a) {
+						return ReasonImportDenied, true
+					}
+				}
+			}
+		}
+		if cur == filepath.Dir(cur) {
+			break
+		}
+	}
+	if !underHome {
+		return ReasonImportOutsideHome, true
+	}
+	return "", false
+}
+
+// within is true when p is dir or below it, by spelling.
+func within(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, string(filepath.Separator))+string(filepath.Separator))
+}
+
+// Walk visits every regular file under dir with the bundle's own walk
+// (walkAllowed: links followed, a visited set, maxLinkDepth links and folders),
+// held to this guard on every link, and strict: a refused link, a walk too
+// deep, an unreadable folder or an error visit returns ends the walk with that
+// error, and no .git is entered. path is the file to read (links resolved);
+// rel is its place under dir. As in the bundle, a target reached twice through
+// links is visited once and a link that resolves to nothing is skipped.
+// Nothing is written.
+func (g *HostGuard) Walk(dir string, visit func(rel, path string, fi os.FileInfo) error) error {
+	if reason, bad := g.ReachRefused(dir); bad {
+		return &LinkError{Rel: ".", Reason: reason, Err: ErrLinkRefused}
+	}
+	w := linkWalk{refuse: g.LinkRefused, strict: true, visit: visit}
+	return w.walk(dir, ".", 0, map[string]bool{})
+}
+
+// homeRel is p as "~/<rel>" against one of the guard's home spellings, or ""
+// when p is not below the home.
+func (g *HostGuard) homeRel(p string) string {
+	if g == nil {
+		return ""
+	}
+	clean := filepath.Clean(p)
+	for _, h := range g.homes {
+		if rel, err := filepath.Rel(h, clean); err == nil && rel != "." && rel != ".." &&
+			!filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "~/" + filepath.ToSlash(rel)
+		}
+	}
+	return ""
+}
+
+// HostSetup is what this machine's own setup holds that the Library can copy,
+// by name: read fresh on every call, nothing written, nothing run. It reads
+// the source's skills folder (and, through links the guard allows, the
+// folders they lead to, for a SKILL.md), the host MCP file, and
+// plugins/installed_plugins.json; nothing else.
+type HostSetup struct {
+	Source string
+	// Guard is the rule a copy of a skill is held to (Manager.HostGuard).
+	Guard *HostGuard
+	// SkillsRefused is set when the skills folder itself is a link the guard
+	// refuses: then no skill is listed.
+	SkillsRefused string
+	Skills        []HostSkill
+	MCP           []HostMCP
+	Plugins       []HostPlugin
+}
+
+// HostSkill is one folder under <source>/skills holding a SKILL.md, or a link
+// there the guard refuses (Refused set, nothing under it read).
+type HostSkill struct {
+	Name    string // the folder name
+	Dir     string // <source>/skills/<name>, as listed (not resolved)
+	Path    string // Dir as "~/...", "" when it is not below the home
+	Link    bool   // the folder is a link
+	Refused string // why it cannot be copied, "" when it can
+}
+
+// HostMCP is one server of the host MCP file. Header and env values are never
+// read out: URL is set only for a tickable server.
+type HostMCP struct {
+	Name string
+	// URL is the server's url, only when Tickable.
+	URL string
+	// Program is true for a server that starts a program (a command, no url).
+	Program bool
+	// Tickable: a url server MCPRejectReason keeps, with no headers and a type
+	// that is absent or "http" (ruling R10).
+	Tickable bool
+	// Reason is MCPRejectReason's words when it refuses the server (a program's
+	// command is not held against the box image here).
+	Reason string
+}
+
+// HostPlugin is one installed_plugins.json entry.
+type HostPlugin struct {
+	Key    string // name@marketplace, as installed
+	Name   string // the part before '@' (ruling R29)
+	Market string // the part after '@'
+	// Dir is the installPath rebased onto <source>/plugins/cache and resolved
+	// inside it (ruling R8); "" when Refused.
+	Dir     string
+	Path    string // the rebased folder as "~/...", "" when not below the home
+	Refused string
+}
+
+// HostSetup lists this machine's setup for the Library.
+func (m *Manager) HostSetup() HostSetup {
+	g := m.HostGuard()
+	out := HostSetup{Source: m.opts.Source, Guard: g}
+	out.Skills, out.SkillsRefused = hostSkills(m.opts.Source, g)
+	out.MCP = hostMCP(m.opts.MCPFile)
+	out.Plugins = hostPlugins(m.opts.Source, g)
+	return out
+}
+
+func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
+	dir := filepath.Join(source, "skills")
+	if _, err := os.Lstat(dir); err != nil {
+		return []HostSkill{}, ""
+	}
+	if reason, bad := g.ReachRefused(dir); bad {
+		return []HostSkill{}, reason
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return []HostSkill{}, ""
+	}
+	out := []HostSkill{}
+	for _, ent := range ents {
+		p := filepath.Join(dir, ent.Name())
+		fi, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
+		s := HostSkill{Name: ent.Name(), Dir: p, Path: g.homeRel(p)}
+		at := p
+		if fi.Mode()&os.ModeSymlink != 0 {
+			s.Link = true
+			target, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				continue // a dangling link is no skill, as in the bundle
+			}
+			if tfi, err := os.Stat(target); err != nil || !tfi.IsDir() {
+				continue
+			}
+			if reason, bad := g.LinkRefused(target); bad {
+				s.Refused = reason
+				out = append(out, s)
+				continue
+			}
+			at = target
+		} else if !fi.IsDir() {
+			continue
+		}
+		if md, err := os.Stat(filepath.Join(at, "SKILL.md")); err != nil || !md.Mode().IsRegular() {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out, ""
+}
+
+func hostMCP(file string) []HostMCP {
+	out := []HostMCP{}
+	if file == "" {
+		return out
+	}
+	src := readMCPSource(file)
+	if src.err != nil {
+		return out
+	}
+	var doc struct {
+		MCPServers map[string]mcpServer `json:"mcpServers"`
+	}
+	if json.Unmarshal(src.raw, &doc) != nil {
+		return out
+	}
+	names := make([]string, 0, len(doc.MCPServers))
+	for n := range doc.MCPServers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		srv := map[string]any(doc.MCPServers[n])
+		url, _ := srv["url"].(string)
+		cmd, _ := srv["command"].(string)
+		s := HostMCP{Name: n, Program: url == "" && strings.TrimSpace(cmd) != ""}
+		// A program's command is passed as present: whether the box image has
+		// it is not this list's question, and the rest of the rules still apply.
+		reason, rejected := MCPRejectReason(srv, map[string]bool{cmd: true})
+		if rejected {
+			s.Reason = reason
+		}
+		typ, hasType := srv["type"]
+		if url != "" && !rejected && !s.Program && (!hasType || typ == "http") && noHeaders(srv) {
+			s.Tickable, s.URL = true, url
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// noHeaders is true when srv has no headers key, or an empty object there.
+func noHeaders(srv map[string]any) bool {
+	h, ok := srv["headers"]
+	if !ok {
+		return true
+	}
+	m, isMap := h.(map[string]any)
+	return isMap && len(m) == 0
+}
+
+// installEntry is one install of a plugin in installed_plugins.json.
+type installEntry struct {
+	Scope       string `json:"scope"`
+	InstallPath string `json:"installPath"`
+}
+
+func hostPlugins(source string, g *HostGuard) []HostPlugin {
+	out := []HostPlugin{}
+	b, err := readHostJSON(filepath.Join(source, "plugins", "installed_plugins.json"))
+	if err != nil {
+		return out
+	}
+	var doc struct {
+		Plugins map[string]json.RawMessage `json:"plugins"`
+	}
+	if json.Unmarshal(b, &doc) != nil {
+		return out
+	}
+	keys := make([]string, 0, len(doc.Plugins))
+	for k := range doc.Plugins {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		name, market, _ := strings.Cut(k, "@")
+		p := HostPlugin{Key: k, Name: name, Market: market}
+		ip := pickInstall(doc.Plugins[k])
+		rebased, ok := rebaseInstallPath(source, ip)
+		if ok {
+			p.Path = g.homeRel(rebased)
+		}
+		if dir, reason := ResolvePluginDir(source, ip); reason != "" {
+			p.Refused = reason
+		} else {
+			p.Dir = dir
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// pickInstall is the installPath of the user-scope install, else of the first
+// one; "" when there is none. An entry is a list of installs, or (an older
+// file) one install.
+func pickInstall(raw json.RawMessage) string {
+	var list []installEntry
+	if json.Unmarshal(raw, &list) != nil {
+		var one installEntry
+		if json.Unmarshal(raw, &one) != nil {
+			return ""
+		}
+		list = []installEntry{one}
+	}
+	for _, e := range list {
+		if e.Scope == "user" {
+			return e.InstallPath
+		}
+	}
+	if len(list) > 0 {
+		return list[0].InstallPath
+	}
+	return ""
+}
+
+// rebaseInstallPath is installPath moved onto <source>/plugins/cache: claude
+// records the absolute path of the config folder that installed it (measured
+// 2026-12-15: installed_plugins.json names other accounts' config folders) and
+// rebases it onto its own, so the part after the last "plugins/cache" is what
+// names the plugin. ok is false with no such part.
+func rebaseInstallPath(source, installPath string) (string, bool) {
+	if installPath == "" || !filepath.IsAbs(installPath) {
+		return "", false
+	}
+	cache := filepath.Join(source, "plugins", "cache")
+	ip := filepath.ToSlash(filepath.Clean(installPath))
+	const mark = "/plugins/cache/"
+	i := strings.LastIndex(ip, mark)
+	if i < 0 {
+		return "", false
+	}
+	rest := ip[i+len(mark):]
+	if rest == "" {
+		return "", false
+	}
+	for _, c := range strings.Split(rest, "/") {
+		if c == "" || c == "." || c == ".." || strings.EqualFold(strings.TrimRight(c, ". "), ".git") {
+			return "", false
+		}
+	}
+	return filepath.Join(cache, filepath.FromSlash(rest)), true
+}
+
+// ResolvePluginDir is ruling R8: installPath rebased onto
+// <source>/plugins/cache (rebaseInstallPath) must resolve, links followed, to
+// a folder strictly inside that cache, which (like plugins/) must not itself
+// be a link; never through a .git. It returns the resolved folder, or the
+// reason it is refused. The check reads metadata only.
+func ResolvePluginDir(source, installPath string) (dir, reason string) {
+	cand, ok := rebaseInstallPath(source, installPath)
+	if !ok {
+		return "", ReasonHostPluginPath
+	}
+	return PluginDirInCache(source, cand)
+}
+
+// PluginDirInCache is the second half of ResolvePluginDir, for a folder
+// already named under the cache (a copy checks again what was listed): dir,
+// links followed, must be a folder strictly inside <source>/plugins/cache.
+func PluginDirInCache(source, dir string) (string, string) {
+	plugins := filepath.Join(source, "plugins")
+	cache := filepath.Join(plugins, "cache")
+	for _, p := range []string{plugins, cache} {
+		fi, err := os.Lstat(p)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return "", ReasonHostPluginPath
+		}
+	}
+	realCache, err := filepath.EvalSymlinks(cache)
+	if err != nil {
+		return "", ReasonHostPluginPath
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil || real == realCache || !within(real, realCache) {
+		return "", ReasonHostPluginPath
+	}
+	rel, _ := filepath.Rel(realCache, real)
+	for _, c := range strings.Split(filepath.ToSlash(rel), "/") {
+		if strings.EqualFold(strings.TrimRight(c, ". "), ".git") {
+			return "", ReasonHostPluginPath
+		}
+	}
+	if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+		return "", ReasonHostPluginPath
+	}
+	return real, ""
+}
+
+// MarketplaceHasURLCredentials is ruling R7 for the marketplace a plugin came
+// from: the rows of <source>/plugins/known_marketplaces.json named market (in
+// any letter case, every duplicate) go through jsonHasURLCredentials. With no
+// market the whole file does. No file means no row (false); a file that is
+// there but is not one readable JSON object is an error, so the caller fails
+// closed.
+func MarketplaceHasURLCredentials(source, market string) (bool, error) {
+	b, err := readHostJSON(filepath.Join(source, "plugins", "known_marketplaces.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if market == "" || !json.Valid(b) {
+		return jsonHasURLCredentials(b), nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return false, errors.New("bundle: known_marketplaces.json is not a JSON object")
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return false, err
+		}
+		key, _ := tok.(string)
+		var row json.RawMessage
+		if err := dec.Decode(&row); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(key, market) && jsonHasURLCredentials(row) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// readHostJSON reads a small regular file of the host setup without following
+// a link at its last step and without blocking: at most maxCredFile bytes.
+func readHostJSON(p string) ([]byte, error) {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("bundle: %s is not a regular file", filepath.Base(p))
+	}
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxCredFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxCredFile {
+		return nil, fmt.Errorf("bundle: %s is too large", filepath.Base(p))
+	}
+	return b, nil
+}
