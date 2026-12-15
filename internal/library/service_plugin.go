@@ -293,6 +293,10 @@ func (s *Service) addPlugin(c *check, p AddPick, actor string) ([]Entry, error) 
 		f := c.follows
 		e.Source.Follows = &f
 	}
+	if c.from != nil {
+		e.Source = Source{Type: SourceHost, Path: sp.path}
+		e.Version = Version{Commit: HostDigest(inv), Inventory: &inv}
+	}
 	if err := s.st.Add(e, staged, actor); err != nil {
 		return nil, storeErr(KindPlugin, sp.name, err)
 	}

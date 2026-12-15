@@ -25,6 +25,9 @@ import (
 
 var _ web.LibraryService = libraryService{}
 
+// The service itself is the web layer's "Add from this machine".
+var _ web.LibraryHostService = (*library.Service)(nil)
+
 func writeLibFile(t *testing.T, dataDir, body string) {
 	t.Helper()
 	d := filepath.Join(dataDir, library.DirName)

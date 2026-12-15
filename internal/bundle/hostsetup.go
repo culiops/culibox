@@ -328,6 +328,10 @@ type HostMCP struct {
 	// Tickable: a url server MCPRejectReason keeps, with no headers and a type
 	// that is absent or "http" (ruling R10).
 	Tickable bool
+	// Headers: a url server that sends headers of its own (no value is read
+	// out). OtherType: a url server whose type is neither absent nor "http"
+	// (sse and the like). Both say why a url server is not Tickable.
+	Headers, OtherType bool
 	// Reason is MCPRejectReason's words when it refuses the server (a program's
 	// command is not held against the box image here).
 	Reason string
@@ -438,6 +442,10 @@ func hostMCP(file string) []HostMCP {
 			s.Reason = reason
 		}
 		typ, hasType := srv["type"]
+		if url != "" {
+			s.Headers = !noHeaders(srv)
+			s.OtherType = hasType && typ != "http"
+		}
 		if url != "" && !rejected && !s.Program && (!hasType || typ == "http") && noHeaders(srv) {
 			s.Tickable, s.URL = true, url
 		}

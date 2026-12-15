@@ -538,6 +538,7 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return err
 		}
 	}
+	e.FromHost = false
 	var undo func()
 	if hasFiles {
 		if undo, err = s.placeVersion(root, e, stagedRel); err != nil {

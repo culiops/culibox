@@ -154,7 +154,7 @@ func (s *Service) addBearer(ctx context.Context, c *check, p AddPick, actor stri
 	if err := s.mcpNameErr(p.Name); err != nil {
 		return nil, err
 	}
-	e := Entry{Name: p.Name, Kind: KindMCP, Origin: OriginAdded,
+	e := Entry{Name: p.Name, Kind: KindMCP, Origin: OriginAdded, FromHost: c.from != nil,
 		Source: Source{Type: "url", URL: c.url},
 		Needs:  Needs{Hosts: []string{c.host}, Auth: AuthBearer, Token: p.Token}}
 	if err := s.st.Add(e, "", actor); err != nil {

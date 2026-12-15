@@ -194,6 +194,10 @@ type Server struct {
 	// state of each row, GET/POST .../update, POST .../back and the version
 	// of the file route. Nil → none of them. Never a typed nil.
 	LibraryUpdates LibraryUpdateService
+	// LibraryFromHost is "Add from this machine": GET /api/library/host and
+	// POST /api/library/host/check. Nil (no config bundle, so no host setup to
+	// read) → neither route. Never a typed nil.
+	LibraryFromHost LibraryHostService
 	// LibraryHost counts the skills and MCP servers the host's own agent setup
 	// holds; ok false (no bundle yet) leaves "host" out of GET /api/library.
 	LibraryHost func() (skills, mcp int, ok bool)

@@ -782,6 +782,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			libPreviewSrc = prov
 			bundleImports = bm.Imports
 			bundles = bm
+			// "Add from this machine" reads the same host setup the bundle is
+			// built from (the same deny list, the same source).
+			if libSvc != nil {
+				libSvc.SetHost(bm.HostSetup)
+			}
 			log.Printf("config bundle source: %s", src)
 		}
 	}
@@ -1227,6 +1232,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		api.LibraryUpdates = libUpdates.Health
 		if bundleProv != nil {
 			srv.LibraryHost = bundleProv.HostCounts
+		}
+		if bundles != nil {
+			srv.LibraryFromHost = libSvc // the service got its host setup above; never a typed nil
 		}
 		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, brokerSvc != nil)
 	}

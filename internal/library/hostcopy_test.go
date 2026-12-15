@@ -528,7 +528,7 @@ func TestCopyHostMCPURLOnly(t *testing.T) {
 		"web":   {Name: "web", URL: "https://mcp.example.com/mcp", Tickable: true},
 		"plain": {Name: "plain", URL: "https://mcp2.example.com/", Tickable: true},
 		"empty": {Name: "empty", URL: "https://e.example.com/", Tickable: true},
-		"sse":   {Name: "sse"},
+		"sse":   {Name: "sse", OtherType: true},
 		"local": {Name: "local", Program: true},
 		"addr":  {Name: "addr", URL: "http://100.64.0.7:8080/mcp", Tickable: true},
 	}
@@ -541,6 +541,9 @@ func TestCopyHostMCPURLOnly(t *testing.T) {
 		if s := got[n]; s.Reason == "" || s.Tickable || s.URL != "" {
 			t.Fatalf("%s = %+v, want refused with MCPRejectReason's words", n, s)
 		}
+	}
+	if !got["hdr"].Headers || got["hdr"].OtherType || got["web"].Headers || got["empty"].Headers || got["cred"].OtherType {
+		t.Fatalf("headers/type flags: hdr %+v web %+v empty %+v cred %+v", got["hdr"], got["web"], got["empty"], got["cred"])
 	}
 	if !got["envy"].Program || got["cred"].Program {
 		t.Fatalf("program flags: envy %+v, cred %+v", got["envy"], got["cred"])

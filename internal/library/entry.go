@@ -65,6 +65,11 @@ type Entry struct {
 	EveryBox    bool     `json:"every_box,omitempty"`
 	Added       *Added   `json:"added,omitempty"`
 	Update      *Update  `json:"update,omitempty"`
+	// FromHost is set by the service on an entry made from this machine's
+	// setup, for the audit row of its Add only: the store clears it before it
+	// keeps the entry and it is never written (an MCP server copied from this
+	// machine is an ordinary url entry, ruling R2).
+	FromHost bool `json:"-"`
 }
 
 // Source says where an entry's content comes from. Type is "image" (inside
