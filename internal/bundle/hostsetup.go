@@ -337,8 +337,10 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 	if reason, bad := g.ReachRefused(dir); bad {
 		return []HostSkill{}, reason
 	}
-	ents, err := os.ReadDir(dir)
+	ents, err := readHostDir(dir, maxHostDirEntries)
 	if err != nil {
+		// Unreadable, not a folder (a named pipe, say) or holding more than
+		// the cap: nothing in it is listed, so nothing in it is offered.
 		return []HostSkill{}, ""
 	}
 	out := []HostSkill{}
@@ -385,12 +387,42 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 	return out, ""
 }
 
+// maxHostDirEntries caps how many entries one host folder listing reads: the
+// same 4000 a bundle takes in files (maxBundleFiles). A folder with more is
+// not listed at all (readHostDir fails), so nothing is half-read.
+const maxHostDirEntries = maxBundleFiles
+
+// errHostDirTooBig is a host folder with more entries than the cap.
+var errHostDirTooBig = errors.New("bundle: the folder holds more entries than a listing reads")
+
+// readHostDir lists the folder dir (a link at dir is followed: the caller has
+// already held its place to the guard) without ever waiting: it opens with
+// O_DIRECTORY|O_NONBLOCK, so a named pipe, socket or device where a folder is
+// expected is refused (ENOTDIR) instead of blocking the open until a writer
+// comes. It reads at most max entries and fails closed (errHostDirTooBig)
+// with more.
+func readHostDir(dir string, max int) ([]os.DirEntry, error) {
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	ents, err := f.ReadDir(max + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if len(ents) > max {
+		return nil, errHostDirTooBig
+	}
+	return ents, nil
+}
+
 // hasSkillMD is true when the folder dir holds a file named exactly SKILL.md
 // (a link to a file counts, as the copy follows it). The name is matched in
 // the folder's own listing, not by a lookup: on a volume that folds case
 // (macOS) a lookup of SKILL.md also finds skill.md, which the copy refuses.
 func hasSkillMD(dir string) bool {
-	ents, err := os.ReadDir(dir)
+	ents, err := readHostDir(dir, maxHostDirEntries)
 	if err != nil {
 		return false
 	}
