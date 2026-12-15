@@ -194,6 +194,43 @@ func TestNotCarriedBlockedStopsWhenTheLibraryHasTheName(t *testing.T) {
 	}
 }
 
+// RW7: when the skills folder itself is refused (a link out of the home or
+// into a credential folder), no skill row is listed, but the recorded skills
+// are not gone from this machine: each one the Library does not hold by name
+// counts as not addable, and Add from this machine says why for the group.
+func TestNotCarriedSkillsFolderRefusedCountsBlocked(t *testing.T) {
+	g := notCarriedHost(t)
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(g.h.source, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	g.h.write(t, ".aws/skills/deploy/SKILL.md", hostSkillBody("deploy"))
+	if err := os.Symlink(filepath.Join(g.h.home, ".aws", "skills"), filepath.Join(g.h.source, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := g.HostList(); err != nil || l.SkillsReason != HostReasonPlace || len(l.Skills) != 0 {
+		t.Fatalf("the skills folder is not refused: %+v %v", l, err)
+	}
+	counts := func() NotCarriedCounts {
+		t.Helper()
+		c, ok := g.NotCarriedFor("default")
+		if !ok {
+			t.Fatal("default is in the record")
+		}
+		return c
+	}
+	// deploy and "Odd Name" were recorded; the other kinds count as before.
+	if c := counts(); c != (NotCarriedCounts{SkillsBlocked: 2, MCP: 1, MCPBlocked: 1, Plugins: 1}) {
+		t.Fatalf("counts = %+v", c)
+	}
+	g.storeSkill(t, "deploy")
+	if c := counts(); c != (NotCarriedCounts{SkillsBlocked: 1, MCP: 1, MCPBlocked: 1, Plugins: 1}) {
+		t.Fatalf("with deploy in the Library: %+v", c)
+	}
+}
+
 // RW1: a recorded name counts as addable when any row of it can be ticked,
 // else as not addable when a row of it is listed with a reason and none is
 // taken; a name with no row (gone from this machine) or a taken row counts

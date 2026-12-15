@@ -192,6 +192,10 @@ func readNotCarriedFile(root *os.Root) ([]byte, error) {
 // (taken: by name, or a server by its address too), as addable when it can be
 // ticked and as blocked when it is listed with a reason (countNotCarried), so
 // each count goes to zero by itself as items are added or leave the host.
+// With the skills folder itself refused, every recorded skill the Library
+// does not hold by name is blocked (RW7). The MCP file and the plugin list
+// have no such refusal of their own: one that is missing or cannot be read
+// lists nothing, which counts as gone.
 func (s *Service) NotCarriedFor(account string) (NotCarriedCounts, bool) {
 	rec, ok := s.notCarried()
 	if !ok || !slices.Contains(rec.Accounts, account) {
@@ -202,7 +206,17 @@ func (s *Service) NotCarriedFor(account string) (NotCarriedCounts, bool) {
 		return NotCarriedCounts{}, false
 	}
 	var out NotCarriedCounts
-	if len(rec.Skills) > 0 {
+	if len(rec.Skills) > 0 && set.SkillsRefused != "" {
+		// RW7: the skills folder itself is refused, so no skill is listed;
+		// the recorded skills are not gone from this machine, only unlisted.
+		// Each one the Library does not hold by name cannot be added, and
+		// Add from this machine says why for the whole group.
+		for _, name := range sortedUnique(rec.Skills) {
+			if _, ok := s.st.Get(KindSkill, name); !ok {
+				out.SkillsBlocked++
+			}
+		}
+	} else if len(rec.Skills) > 0 {
 		var rows []HostRow
 		for _, r := range s.hostSkillRows(set) {
 			rows = append(rows, s.takenByName(KindSkill, r.row))
