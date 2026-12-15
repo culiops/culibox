@@ -13,7 +13,7 @@
 // The tab is desktop-only (phone.css hides its button); there is no phone layout of this page.
 
 // What the last GET /api/library returned: the entries, and the host counts ({skills, mcp}) or null when no bundle.
-let libState = { entries: [], host: null, updates: null };
+let libState = { entries: [], host: null, updates: null, fromHost: false };
 // Each load takes a number; only the newest paints, so a slow earlier answer cannot overwrite a later one.
 let libLoadSeq = 0;
 
@@ -192,10 +192,12 @@ function libpHostLine(host) {
 // renderLibrary: paint the page from GET /api/library's answer.
 function renderLibrary(view) {
   const v = view && typeof view === "object" ? view : {};
+  const hadHostButton = libState.fromHost === true;
   libState = {
     entries: Array.isArray(v.entries) ? v.entries.filter((e) => e && typeof e === "object") : [],
     host: v.host && typeof v.host === "object" ? { skills: v.host.skills, mcp: v.host.mcp } : null,
     updates: v.updates && typeof v.updates === "object" ? v.updates : null,
+    fromHost: v.from_host === true, // "Add from this machine" is wired on the server: its head button is drawn (settingshead.js)
   };
   const body = document.getElementById("library-body");
   if (!body) return;
@@ -207,6 +209,13 @@ function renderLibrary(view) {
   const line = libpHostLine(libState.host);
   if (line) nodes.push(libpEl("p", "lib-foot", line));
   body.replaceChildren(...nodes);
+  // The head was painted before the answer came: draw it again when the answer changes whether its second button is there.
+  if (libState.fromHost !== hadHostButton && typeof paintSettingsHead === "function") paintSettingsHead("library");
+}
+
+// libpHostAvailable: the page's head draws "Add from this machine…" only when the server says it can (GET /api/library from_host).
+function libpHostAvailable() {
+  return libState.fromHost === true;
 }
 
 function setLibraryErr(msg) {
@@ -259,7 +268,9 @@ const LIB_ADD_HELP = "A git repository that holds skills or Claude Code plugins,
 const LIB_ADD_CHECK = "Check";
 const LIB_ADD_CONFIRM = "Add to library";
 const LIB_STEP2_TITLE = (name) => "Add " + name + " to the library?";
-const LIB_NOTE_SKILL = "CuliBox keeps this exact version until you choose an update. It starts turned off in every project.";
+const LIB_NOTE_PINNED = "CuliBox keeps this exact version until you choose an update.";
+const LIB_NOTE_OFF = "It starts turned off in every project.";
+const LIB_NOTE_SKILL = LIB_NOTE_PINNED + " " + LIB_NOTE_OFF;
 const LIB_NAME_LABEL = "Name";
 const LIB_LOADING = "Loading…";
 const LIB_FILE_FAIL = "Could not read this file.";
@@ -433,6 +444,9 @@ const libpPlural = (n, one, many) => n + " " + (n === 1 ? one : many);
 // Add from this machine (libraryhost.js) hands each ticked item to the same step 2 as an address does; these three are what differs.
 // libpIsHost: the check answer says the files came from this machine (source "host").
 const libpIsHost = (res) => !!(res && typeof res === "object" && res.source === "host");
+// libpStepNotes: the note under step 2 of a skill or plugin. A copy from this machine has no update to choose (Q4: add it again), so it
+// keeps only the second sentence.
+const libpStepNotes = (res) => [[libpIsHost(res) ? LIB_NOTE_OFF : LIB_NOTE_SKILL]];
 // libpRunTitle: N2, `<title> (<i> of <n>)` when several items were ticked (run = {i, n}); the plain title for one or no run.
 const libpRunTitle = (title, run) => (run && run.n > 1 ? LIB_RUN_TITLE(title, run.i, run.n) : title);
 // libpHostFacts: what the copy holds that looks like a secret, one amber line each, in the words Go sends (R26). They are facts, not a
@@ -526,7 +540,7 @@ async function libpSkillStep(res, run) {
     }
     if (libpBusy()) return "cancel"; // opens nothing: sync() and the scroll below must not touch another dialog
     const asked = askDialog({
-      title: libpRunTitle(many ? LIB_ADD_SKILLS_TITLE : LIB_STEP2_TITLE(skills[0].name), run), body: "", extra: nodes, notes: [[LIB_NOTE_SKILL]],
+      title: libpRunTitle(many ? LIB_ADD_SKILLS_TITLE : LIB_STEP2_TITLE(skills[0].name), run), body: "", extra: nodes, notes: libpStepNotes(res),
       confirmLabel: many ? LIB_ADD_SKILLS_BTN(ticked.size) : LIB_ADD_CONFIRM, cancelLabel: "Cancel", focusCancel: true, wide: true, cls: "lib-check",
     });
     ok = document.getElementById("ask-ok");

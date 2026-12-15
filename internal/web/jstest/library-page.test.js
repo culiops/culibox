@@ -304,7 +304,7 @@ test("settingsHeadSpec('library') is the design's copy, and its action runs libp
     title: "Library",
     desc: "MCP servers, skills and plugins an agent can use in a box. Each project turns on the ones it needs.",
     action: { id: "set-act-library", label: "Add from somewhere else…" },
-    more: [{ id: "set-act-library-host", label: "Add from this machine…" }], // Q1, Part B
+    more: [], // Q1's button is drawn only where the server wires it (library-host.test.js)
   });
   let started = 0;
   const ctx = vm.createContext({ document: {}, libpAddStart: () => { started++; } });

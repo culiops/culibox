@@ -36,8 +36,9 @@ function settingsHeadSpec(tab, info) {
         title: "Library",
         desc: "MCP servers, skills and plugins an agent can use in a box. Each project turns on the ones it needs.",
         action: { id: "set-act-library", label: "Add from somewhere else…" },
-        // Q1: the second button, beside the first (libraryhost.js runs it). The head is painted on the desktop page only.
-        more: [{ id: "set-act-library-host", label: "Add from this machine…" }],
+        // Q1: the second button, beside the first (libraryhost.js runs it), only where the server wires it (info.libraryFromHost). The head is
+        // painted on the desktop page only.
+        more: i.libraryFromHost === true ? [{ id: "set-act-library-host", label: "Add from this machine…" }] : [],
       };
     case "tokens":
       return {
@@ -173,7 +174,10 @@ function paintSettingsHead(tab) {
   const slot = panel ? panel.querySelector(".set-head") : null;
   if (!slot) return;
   const about = document.getElementById("about-version");
-  const info = { version: about ? about.textContent.trim() : "", accountsLead: "" };
+  const info = {
+    version: about ? about.textContent.trim() : "", accountsLead: "",
+    libraryFromHost: typeof libpHostAvailable === "function" && libpHostAvailable(), // librarypage.js
+  };
   let rest = "";
   if (tab === "accounts") {
     const hint = settingsAccountsHint();

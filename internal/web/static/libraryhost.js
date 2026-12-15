@@ -83,7 +83,7 @@ function libhPicked(groups, ticked) {
 // The dialogs (browser only).
 
 // libhListNodes: the list's nodes: a heading per group, then one `.lib-skill` block per row (the multi-skill add's own rows: a tick, the name,
-// the chip, the muted line). `onTick(row, on)` runs when a box changes.
+// the chip, the muted line). `onTick()` runs after a box changes.
 function libhListNodes(groups, ticked, onTick) {
   const list = libpEl("div", "lib2-which");
   for (const g of groups) {

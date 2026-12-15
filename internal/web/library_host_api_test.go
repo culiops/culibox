@@ -130,6 +130,30 @@ func TestLibraryHostRoutesAreBrowserOnly(t *testing.T) {
 	}
 }
 
+// TestLibraryListSaysWhetherHostCopyIsWired: GET /api/library carries from_host exactly when the host-copy routes exist, so the page draws
+// the "Add from this machine…" button only where it works.
+func TestLibraryListSaysWhetherHostCopyIsWired(t *testing.T) {
+	g := newHostRig(t)
+	read := func() map[string]any {
+		w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credCookie))
+		if w.Code != 200 {
+			t.Fatalf("GET /api/library: %d %s", w.Code, w.Body)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if v, ok := read()["from_host"]; !ok || v != true {
+		t.Errorf("host copy wired: from_host = %v, %v", v, ok)
+	}
+	g.s.LibraryFromHost = nil
+	if v, ok := read()["from_host"]; ok {
+		t.Errorf("host copy not wired: from_host = %v, want absent", v)
+	}
+}
+
 func TestLibraryHostRoutesNeedAHostSetup(t *testing.T) {
 	g := newHostRig(t)
 	g.s.LibraryFromHost = nil

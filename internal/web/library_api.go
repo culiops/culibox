@@ -298,6 +298,10 @@ func (s *Server) libraryListView() map[string]any {
 	if s.LibraryUpdates != nil {
 		out["updates"] = libraryUpdateRows(rows, entries, s.LibraryUpdates)
 	}
+	// from_host: "Add from this machine" is wired, so the page draws its button (its routes answer 404 otherwise).
+	if s.LibraryFromHost != nil {
+		out["from_host"] = true
+	}
 	if s.LibraryHost != nil {
 		if skills, mcp, ok := s.LibraryHost(); ok {
 			out["host"] = map[string]int{"skills": skills, "mcp": mcp}

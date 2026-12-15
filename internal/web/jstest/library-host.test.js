@@ -168,7 +168,7 @@ test("the Part B words are one constant each, exactly as approved (Q2, Q3, Q4, Q
   assert.strictEqual(p.run('LIB_COPIED("15 Dec 2026")'), "copied 15 Dec 2026");
   assert.strictEqual(p.run('LIB_RUN_TITLE("Add foo to the library?", 2, 3)'), "Add foo to the library? (2 of 3)");
   const { settingsHeadSpec } = require("../static/settingshead.js");
-  assert.deepStrictEqual(settingsHeadSpec("library", {}).more, [{ id: "set-act-library-host", label: "Add from this machine…" }]);
+  assert.deepStrictEqual(settingsHeadSpec("library", { libraryFromHost: true }).more, [{ id: "set-act-library-host", label: "Add from this machine…" }]);
   assert.strictEqual(vm.runInContext("typeof require + typeof module", p.ctx), "undefinedundefined", "the page scripts see no require and no module");
 });
 
@@ -179,6 +179,28 @@ test("the second head button is a spec action that runs libhAddStart", () => {
   vm.runInContext('SETTINGS_HEAD_RUN["set-act-library-host"]()', ctx);
   assert.strictEqual(started, 1);
   assert.ok(vm.runInContext('typeof SETTINGS_HEAD_RUN["set-act-library"]', ctx) === "function");
+});
+
+test("the head button is drawn only where the server says host copy is wired (GET /api/library from_host); the head repaints when that changes", async () => {
+  const { settingsHeadSpec } = require("../static/settingshead.js");
+  assert.deepStrictEqual(settingsHeadSpec("library", {}).more, [], "no info: no button");
+  assert.deepStrictEqual(settingsHeadSpec("library", { libraryFromHost: false }).more, []);
+  let view = { entries: [], from_host: true };
+  const painted = [];
+  const p = page({ api: async () => view, paintSettingsHead: (tab) => painted.push(tab) });
+  assert.strictEqual(p.run("libpHostAvailable()"), false, "before the first answer");
+  await p.lex("loadLibrary")();
+  assert.strictEqual(p.run("libpHostAvailable()"), true);
+  assert.deepStrictEqual(painted, ["library"], "the head is painted again once the answer says yes");
+  await p.lex("loadLibrary")();
+  assert.deepStrictEqual(painted, ["library"], "an answer that changes nothing does not repaint");
+  view = { entries: [] }; // the route is not wired
+  await p.lex("loadLibrary")();
+  assert.strictEqual(p.run("libpHostAvailable()"), false);
+  assert.deepStrictEqual(painted, ["library", "library"], "and again when it goes away");
+  // paintSettingsHead asks libpHostAvailable by bare name for its info
+  const src = read("settingshead.js");
+  assert.ok(/libraryFromHost: typeof libpHostAvailable === "function" && libpHostAvailable\(\)/.test(src));
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -527,6 +549,24 @@ test("a skill copied from this machine: the same first line, no Updates row, sec
   assert.strictEqual(rows[2].warn, true);
   answer(ask, "cancel");
   await flow;
+});
+
+test("step 2's note: a copy keeps only the second sentence (no update to choose); an address keeps both; skill and plugin alike", async () => {
+  const BOTH = "CuliBox keeps this exact version until you choose an update. It starts turned off in every project.";
+  const OFF = "It starts turned off in every project.";
+  const p0 = page();
+  assert.strictEqual(p0.lex("LIB_NOTE_PINNED"), "CuliBox keeps this exact version until you choose an update.");
+  assert.strictEqual(p0.lex("LIB_NOTE_OFF"), OFF);
+  for (const kind of ["skill", "plugin"]) {
+    const host = await oneStep(kind);
+    assert.deepStrictEqual(plain(host.ask.opts.notes), [[OFF]], kind + " from this machine");
+    answer(host.ask, "cancel");
+    await host.flow;
+    const git = await oneStep(kind, { source: undefined, follows: { kind: "tag", name: "v1" }, tag: "v1.0.0" });
+    assert.deepStrictEqual(plain(git.ask.opts.notes), [[BOTH]], kind + " from an address");
+    answer(git.ask, "cancel");
+    await git.flow;
+  }
 });
 
 test("a copy with no secrets draws no fact lines; an address-sourced check still has its Updates row and no facts", async () => {

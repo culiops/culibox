@@ -338,7 +338,7 @@ async function libp2Step(res, run) {
     nodes.push(kvs);
     if (libpBusy()) return "cancel"; // opens nothing: the scroll below must not touch another dialog
     const asked = askDialog({
-      title: libpRunTitle(LIB_STEP2_TITLE(name), run), body: "", extra: nodes, notes: [[LIB_NOTE_SKILL]], confirmLabel: LIB_ADD_CONFIRM, cancelLabel: "Cancel",
+      title: libpRunTitle(LIB_STEP2_TITLE(name), run), body: "", extra: nodes, notes: libpStepNotes(res), confirmLabel: LIB_ADD_CONFIRM, cancelLabel: "Cancel",
       focusCancel: true, wide: true, cls: "lib-check",
     });
     libpScrollTop();
