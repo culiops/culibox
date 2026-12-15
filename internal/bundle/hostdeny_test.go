@@ -46,6 +46,22 @@ var widenedDeny = []struct {
 	{"Library/Safari", false},
 	{"Library/Cookies", false},
 	{"Library/Containers/com.apple.Safari", false},
+	// Final review M1: the agent's session data beside its transcripts, the
+	// Codex folder, more ops CLI credentials, and Flatpak app data.
+	{".claude/file-history", false},
+	{".claude/session-env", false},
+	{".claude/sessions", false},
+	{".claude/shell-snapshots", false},
+	{".claude/backups", false},
+	{".codex", false},
+	{".config/op", false},
+	{".oci", false},
+	{".config/doctl", false},
+	{".pgpass", true},
+	{".cargo/credentials.toml", true},
+	{".m2/settings.xml", true},
+	{".gem/credentials", true},
+	{".var/app", false},
 }
 
 // denyHome is a home with a config folder, a plugin cache, and every
@@ -153,13 +169,23 @@ func TestHostGuardWidenedListKeepsSkillsAndPluginCache(t *testing.T) {
 			}
 			impWrite(t, filepath.Join(src, "projects", "-w", "s.jsonl"), "{}\n")
 			impWrite(t, filepath.Join(src, "history.jsonl"), "{}\n")
-			for _, bad := range []string{
+			bads := []string{
 				src,
 				filepath.Join(src, "projects"),
 				filepath.Join(src, "projects", "-w", "s.jsonl"),
 				filepath.Join(src, "history.jsonl"),
 				filepath.Join(home, ".claude", "projects", "f"),
-			} {
+			}
+			// Final review M1 and M2: the session data under the config
+			// folder wherever it is, and a moved config folder's own
+			// .claude.json (Claude Code keeps it inside a CLAUDE_CONFIG_DIR).
+			for _, rel := range []string{"file-history", "session-env", "sessions", "shell-snapshots", "backups"} {
+				impWrite(t, filepath.Join(src, rel, "f"), "{}\n")
+				bads = append(bads, filepath.Join(src, rel), filepath.Join(src, rel, "f"))
+			}
+			impWrite(t, filepath.Join(src, ".claude.json"), "{}\n")
+			bads = append(bads, filepath.Join(src, ".claude.json"))
+			for _, bad := range bads {
 				if reason, refused := g.LinkRefused(bad); !refused || reason != ReasonImportDenied {
 					t.Errorf("%s: refused %v %q, want the deny reason", bad, refused, reason)
 				}
@@ -183,6 +209,36 @@ func TestHostGuardWidenedListFoldsCase(t *testing.T) {
 		var le *LinkError
 		if !errors.As(err, &le) || !errors.Is(err, ErrLinkRefused) || le.Reason != ReasonImportDenied {
 			t.Fatalf("%s: err = %v, want the deny reason", rel, err)
+		}
+	}
+}
+
+// Final review M3: the folders above a deny path are known by identity from
+// its resolved spelling too, so a credential folder that is a link (a dotfiles
+// tool's) makes the folder its target lives in a folder holding one, whatever
+// spelling a later path uses for it.
+func TestHostGuardClimbsAboveTheResolvedDenyPath(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	impWrite(t, filepath.Join(home, "dotfiles", "deep", "aws", "credentials"), "x\n")
+	if err := os.Symlink(filepath.Join(home, "dotfiles", "deep", "aws"), filepath.Join(home, ".aws")); err != nil {
+		t.Fatal(err)
+	}
+	g := newHostGuard(filepath.Join(home, ".claude"), home, []string{filepath.Join(home, ".aws")})
+	for _, up := range []string{filepath.Join(home, "dotfiles", "deep"), filepath.Join(home, "dotfiles")} {
+		fi, err := os.Stat(up)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, a := range g.aboveIDs {
+			found = found || os.SameFile(fi, a)
+		}
+		if !found {
+			t.Errorf("%s holds the resolved deny path but is not known as a folder above it", up)
 		}
 	}
 }

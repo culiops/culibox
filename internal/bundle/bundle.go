@@ -268,9 +268,10 @@ func (m *Manager) importDeny(home string) []string {
 		deny = append(deny, filepath.Join(m.opts.Source, f))
 	}
 	deny = append(deny, filepath.Join(home, ".claude", ".credentials.json"))
-	// The agent's transcripts and prompt history under a moved config folder;
-	// homeCredentialPaths holds the default spelling.
-	for _, f := range []string{"projects", "history.jsonl"} {
+	// The agent's transcripts, prompt history and session data under a moved
+	// config folder, and its own .claude.json (Claude Code keeps it inside a
+	// CLAUDE_CONFIG_DIR); homeCredentialPaths holds the default spelling.
+	for _, f := range append([]string{"projects", "history.jsonl", ".claude.json"}, agentSessionData...) {
 		deny = append(deny, filepath.Join(m.opts.Source, f))
 	}
 	for _, p := range homeCredentialPaths {
@@ -278,6 +279,12 @@ func (m *Manager) importDeny(home string) []string {
 	}
 	return deny
 }
+
+// agentSessionData are the folders of the agent's config folder that hold
+// what its sessions saw or ran, beside its transcripts: file edit history,
+// per-session environment, session state, shell snapshots and backups of its
+// state file.
+var agentSessionData = []string{"file-history", "session-env", "sessions", "shell-snapshots", "backups"}
 
 // homeCredentialPaths are credential stores (and other places that hold a
 // secret) under the home that are not already covered by box.HostSocketDirs
@@ -287,13 +294,21 @@ func (m *Manager) importDeny(home string) []string {
 var homeCredentialPaths = []string{
 	// Cloud, cluster and infrastructure CLI credentials.
 	".aws", ".config/gh", ".kube", ".config/gcloud", ".azure", ".terraform.d/credentials.tfrc.json",
+	".config/op", ".oci", ".config/doctl", ".pgpass",
 	// Git and package-registry tokens.
-	".netrc", ".git-credentials", ".npmrc", ".pypirc",
+	".netrc", ".git-credentials", ".npmrc", ".pypirc", ".cargo/credentials.toml", ".m2/settings.xml",
+	".gem/credentials",
 	// Secret stores and keyrings (Linux and macOS).
 	".gnupg", ".vault-token", ".password-store", ".local/share/keyrings", ".local/share/kwalletd",
 	"Library/Keychains",
-	// Agent transcripts and prompt history, which hold whatever a session saw.
+	// Agent transcripts, prompt history and session data, which hold whatever
+	// a session saw (agentSessionData under the default config folder), and
+	// another agent's folder whole.
 	".claude/projects", ".claude/history.jsonl",
+	".claude/file-history", ".claude/session-env", ".claude/sessions", ".claude/shell-snapshots", ".claude/backups",
+	".codex",
+	// Flatpak app data: each app's own home, browsers' profiles included.
+	".var/app",
 	// Browser profiles (cookies and saved logins), Linux then macOS.
 	".mozilla", ".config/mozilla", "snap/firefox", "snap/chromium",
 	".config/google-chrome", ".config/google-chrome-beta", ".config/google-chrome-unstable",
