@@ -564,9 +564,23 @@ func programName(p ProgramRec) string {
 	return p.Path
 }
 
-// programView is the file a program's item opens: its own file, else
-// plugin.json.
-func (s *pluginSide) programView(p ProgramRec) string { return s.viewOf(p.Path, pluginManifest) }
+// programView is the file the to side's item for program p opens: its own file,
+// else plugin.json. For binaries and module the manifest value comes first: when
+// it changed the item opens plugin.json, not a file that happens to have the
+// record's path; the file only when the value is the same.
+func programView(f, t *pluginSide, p ProgramRec) string {
+	key := ""
+	switch p.Kind {
+	case "binaries":
+		key = "binaries"
+	case "module":
+		key = p.Path
+	}
+	if key != "" && f.manValue(key) != t.manValue(key) {
+		return t.viewOf(pluginManifest)
+	}
+	return t.viewOf(p.Path, pluginManifest)
+}
 
 // programFP is what a program is, beyond its record: its file's sha256 and
 // executable bit and, for the kinds a manifest value declares, that value too
@@ -625,9 +639,9 @@ func comparePrograms(f, t *pluginSide) ([]Change, bool, error) {
 		fp, had := fs[k]
 		switch {
 		case !had:
-			items = append(items, Change{Kind: ChangeNewProgram, Name: programName(tp), Path: t.programView(tp)})
+			items = append(items, Change{Kind: ChangeNewProgram, Name: programName(tp), Path: programView(f, t, tp)})
 		case f.programFP(fp) != t.programFP(tp):
-			items = append(items, Change{Kind: ChangeChangedProgram, Name: programName(tp), Path: t.programView(tp)})
+			items = append(items, Change{Kind: ChangeChangedProgram, Name: programName(tp), Path: programView(f, t, tp)})
 		}
 	}
 	for k := range fs {
@@ -880,7 +894,7 @@ func (s *pluginSide) folderFP(prefix string) string {
 
 // pathsFP is the files under the paths a manifest value names (a path or a
 // list of paths; "./" before and "/" after a path do not count; "./" alone is
-// every file), as their records.
+// every file but plugin.json), as their records.
 func (s *pluginSide) pathsFP(v any) string {
 	var paths []string
 	switch t := v.(type) {
@@ -900,8 +914,13 @@ func (s *pluginSide) pathsFP(v any) string {
 			continue
 		}
 		for _, f := range s.inv.Files {
-			// "." ("./") is the plugin's top: every file, as the inventory's
-			// filesUnder(".") reads it.
+			// plugin.json is never one of them: the key's own value is
+			// compared through manValue, so a version bump stays quiet.
+			if f.Path == pluginManifest {
+				continue
+			}
+			// "." ("./") is the plugin's top: every other file, as the
+			// inventory's filesUnder(".") reads it.
 			if p == "." || f.Path == p || strings.HasPrefix(f.Path, p+"/") {
 				parts = append(parts, fmt.Sprintf("%s:%s:%v", f.Path, f.SHA256, f.Exec))
 			}

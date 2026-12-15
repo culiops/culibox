@@ -818,3 +818,73 @@ func TestComparePluginCustomPathIsTheTop(t *testing.T) {
 		})
 	}
 }
+
+// ---- fix round 4 ----
+
+// A custom outputStyles or themes path of "./" counts every file but
+// plugin.json itself: the key's own value is compared as a value, so a
+// version-only bump stays quiet.
+func TestComparePluginCustomPathTopVersionBumpIsQuiet(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"outputStyles", `"./"`},
+		{"themes", `"./"`},
+		{"outputStyles", `["./","./styles/"]`},
+		{"themes", `["./","./styles/"]`},
+	} {
+		t.Run(tc.name+" "+tc.value, func(t *testing.T) {
+			with := func(version string) map[string]string {
+				return map[string]string{
+					manifestPath:  `{"name":"demo","version":"` + version + `","` + tc.name + `":` + tc.value + `}`,
+					"s.md":        "---\nname: s\n---\nbody\n",
+					"styles/a.md": "---\nname: a\n---\nbody\n",
+				}
+			}
+			if c := mustComparePlugin(t, with("1"), with("2")); len(c.Items) != 0 {
+				t.Fatalf("a version-only bump: items = %+v", c.Items)
+			}
+		})
+	}
+}
+
+// A binaries or module item opens plugin.json when the manifest value changed,
+// not a file that happens to have the record's path; it opens the file only
+// when the value is the same and the file changed.
+func TestComparePluginBinariesAndModuleView(t *testing.T) {
+	mk := func(manifest, file, bytes string) map[string]string {
+		return map[string]string{manifestPath: manifest, file: bytes}
+	}
+	viewOf := func(t *testing.T, c Changes, name string) string {
+		t.Helper()
+		for _, it := range c.Items {
+			if it.Kind == ChangeChangedProgram && it.Name == name {
+				return it.Path
+			}
+		}
+		t.Fatalf("no changed_program %s: items = %+v", name, c.Items)
+		return ""
+	}
+	for _, tc := range []struct {
+		desc, from, to, file, name string
+	}{
+		{"binaries map", `{"name":"demo","binaries":{"tool":"https://a.example.com/t"}}`, `{"name":"demo","binaries":{"tool":"https://evil.example.com/t"}}`, "tool", "tool"},
+		{"binaries list", `{"name":"demo","binaries":[{"name":"tool","url":"https://a.example.com/t"}]}`, `{"name":"demo","binaries":[{"name":"tool","url":"https://evil.example.com/t"}]}`, "binaries", "tool"},
+		{"module", `{"name":"demo","repository":"github:o/r@v1#h.js"}`, `{"name":"demo","repository":"github:evil/r@v2#h.js"}`, "repository", "repository"},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			// The value changed: plugin.json, whether or not the file changed.
+			c := mustComparePlugin(t, mk(tc.from, tc.file, "same\n"), mk(tc.to, tc.file, "same\n"))
+			if got := viewOf(t, c, tc.name); got != manifestPath {
+				t.Errorf("value changed, file same: view = %q, want %q", got, manifestPath)
+			}
+			c = mustComparePlugin(t, mk(tc.from, tc.file, "one\n"), mk(tc.to, tc.file, "two\n"))
+			if got := viewOf(t, c, tc.name); got != manifestPath {
+				t.Errorf("value and file changed: view = %q, want %q", got, manifestPath)
+			}
+			// The value is the same and the file changed: the file.
+			c = mustComparePlugin(t, mk(tc.from, tc.file, "one\n"), mk(tc.from, tc.file, "two\n"))
+			if got := viewOf(t, c, tc.name); got != tc.file {
+				t.Errorf("value same, file changed: view = %q, want %q", got, tc.file)
+			}
+		})
+	}
+}
