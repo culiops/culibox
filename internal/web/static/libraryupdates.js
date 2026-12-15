@@ -224,13 +224,20 @@ function libuUsedBy(names) {
   return list.length ? LIBU_USED_BY(list) : LIBU_USED_BY_NONE;
 }
 
+// libuHeaderKeyIs: a skill header key is `want` the way the engine reads it (internal/library/plugininv.go headerKeyIs): letter case does
+// not count, and neither does any "-" or "_", so allowed_tools, Allowed-Tools and allowedTools are all allowed-tools.
+function libuHeaderKeyIs(key, want) {
+  const fold = (k) => libuStr(k).toLowerCase().replace(/[-_]/g, "");
+  return fold(key) === fold(want);
+}
+
 // libuItem: one change of the "What is new" list -> {text, viewPath, viewVersion} or null for a kind this build does not know.
 // View opens viewPath of the new version ("to"); a removed setting is viewed in the version it was in ("from").
 function libuItem(it) {
   const o = libuObj(it);
   const path = libuStr(o.path);
   const key = libuStr(o.key);
-  const tools = key === "allowed-tools" && libuStr(o.value) !== "";
+  const tools = libuHeaderKeyIs(key, "allowed-tools") && libuStr(o.value) !== "";
   switch (o.kind) {
     case "new_script": return { text: LIBU_NEW_SCRIPT(path), viewPath: path, viewVersion: "to" };
     case "changed_script": return { text: LIBU_CHANGED_SCRIPT(path), viewPath: path, viewVersion: "to" };

@@ -94,17 +94,29 @@ function libUrlHost(u) {
   return m ? m[1].replace(/^.*@/, "").replace(/:\d+$/, "") : "";
 }
 
+// libpKindWord / libpChipWord: libraryplugins.js' LIBP_KIND (P2) and LIBP_CHIP_HOOKS (P25), bare names behind typeof (see libW8).
+function libpKindWord() {
+  if (typeof LIBP_KIND !== "undefined") return LIBP_KIND;
+  return typeof module !== "undefined" && module.exports ? require("./libraryplugins.js").LIBP_KIND : "";
+}
+function libpChipWord() {
+  if (typeof LIBP_CHIP_HOOKS !== "undefined") return LIBP_CHIP_HOOKS;
+  return typeof module !== "undefined" && module.exports ? require("./libraryplugins.js").LIBP_CHIP_HOOKS : "";
+}
+
 // libRowSub: the line under a name: its description, else where it lives (the repository without https://, or the address's
-// host), in the mono face. -> {sub, subMono}
+// host), in the mono face. A plugin's line opens with P2 ("Claude Code plugin") and is not mono. -> {sub, subMono}
 function libRowSub(e) {
   const desc = libStr(e.description);
-  if (desc !== "") return { sub: desc, subMono: false };
+  let out = { sub: "", subMono: false };
   const src = e.source && typeof e.source === "object" ? e.source : {};
   const repo = libStr(src.repo).replace(/^https:\/\//, "");
-  if (repo !== "") return { sub: repo, subMono: true };
   const host = libStr(src.host) || libUrlHost(src.url);
-  if (host !== "") return { sub: host, subMono: true };
-  return { sub: "", subMono: false };
+  if (desc !== "") out = { sub: desc, subMono: false };
+  else if (repo !== "") out = { sub: repo, subMono: true };
+  else if (host !== "") out = { sub: host, subMono: true };
+  if (e.kind === "plugin") return { sub: libpKindWord() + (out.sub !== "" ? " · " + out.sub : ""), subMono: false };
+  return out;
 }
 
 // libW8: libraryupdates.js' libuVersionLabel (the W8 label: the tag, else the date CuliBox first saw the version), a bare name behind
@@ -128,8 +140,14 @@ function libRowVersion(e) {
   return { version: "", versionMono: false, versionMuted: false };
 }
 
+// libPluginChip: P25 when a plugin has hooks (its entry's plugin.hooks lists the events); "" for none.
+function libPluginChip(e) {
+  const p = e.plugin && typeof e.plugin === "object" ? e.plugin : {};
+  return Array.isArray(p.hooks) && p.hooks.length > 0 ? libpChipWord() : "";
+}
+
 // libRowsFor: the rows of one table, in the entries' order.
-//   entries: the /api/library entries; kind: "mcp" | "skill"
+//   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin"
 //   -> [{name, sub, subMono, chip, from, version, versionMono, versionMuted, on, onMuted, actions}]
 function libRowsFor(entries, kind) {
   const list = Array.isArray(entries) ? entries : [];
@@ -141,9 +159,11 @@ function libRowsFor(entries, kind) {
     if (e.every_box === true) { on = LIB_EVERY_BOX; onMuted = false; }
     else if (onIn.length) { on = onIn.join(", "); onMuted = false; }
     let actions = [];
-    if (!shipped) actions = kind === "skill" ? ["view", "remove"] : ["remove"];
+    if (!shipped) actions = kind === "skill" || kind === "plugin" ? ["view", "remove"] : ["remove"];
+    // A plugin's chip says it has hooks (P25); a skill's says it runs scripts.
+    const chip = kind === "plugin" ? libPluginChip(e) : libScriptChip(Number(e.scripts));
     return Object.assign({ name: e.name }, libRowSub(e), {
-      chip: libScriptChip(Number(e.scripts)), from: shipped ? LIB_FROM_SHIPPED : LIB_FROM_ADDED,
+      chip, from: shipped ? LIB_FROM_SHIPPED : LIB_FROM_ADDED,
     }, libRowVersion(e), { on, onMuted, actions });
   });
 }
@@ -399,7 +419,7 @@ function libTokenStep(res) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
-    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libPluginChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
     LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext,
   };
 }

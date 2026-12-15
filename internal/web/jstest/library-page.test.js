@@ -230,15 +230,15 @@ test("the foot line is drawn only when the host is present (counts it cannot rea
     const none = page({ api: async () => view });
     await none.lex("loadLibrary")();
     assert.strictEqual(foot(none.body).length, 0, "no host, no line");
-    assert.strictEqual(none.body.children.length, 2, "just the two sections");
+    assert.strictEqual(none.body.children.length, 3, "just the three sections");
   }
 });
 
-test("an empty library draws both sections with a zero count and no rows", async () => {
+test("an empty library draws all three sections with a zero count and no rows", async () => {
   for (const view of [{ entries: [] }, {}, null]) {
     const p = page({ api: async () => view });
     await p.lex("loadLibrary")();
-    assert.deepStrictEqual(p.body.children.map((s) => s.children[0].children[1].textContent), ["0", "0"]);
+    assert.deepStrictEqual(p.body.children.map((s) => s.children[0].children[1].textContent), ["0", "0", "0"]);
     assert.strictEqual(p.body.querySelectorAll("tbody.crow").length, 0);
   }
 });
@@ -279,7 +279,7 @@ test("a repaint replaces the page, it does not append to it", async () => {
   const p = page();
   await p.lex("loadLibrary")();
   await p.lex("loadLibrary")();
-  assert.strictEqual(p.body.children.length, 3);
+  assert.strictEqual(p.body.children.length, 4);
   assert.strictEqual(p.body.querySelectorAll("tbody.crow").length, 8);
 });
 
@@ -302,7 +302,7 @@ test("settingsHeadSpec('library') is the design's copy, and its action runs libp
   const { settingsHeadSpec } = require("../static/settingshead.js");
   assert.deepStrictEqual(settingsHeadSpec("library", {}), {
     title: "Library",
-    desc: "MCP servers and skills an agent can use in a box. Each project turns on the ones it needs.",
+    desc: "MCP servers, skills and plugins an agent can use in a box. Each project turns on the ones it needs.",
     action: { id: "set-act-library", label: "Add from somewhere else…" },
   });
   let started = 0;
@@ -438,7 +438,7 @@ test("the page keeps no hand-written word of a model cell: it draws what libRows
   p.box.libRowsFor = (entries, kind) => [{ name: kind + "-x", sub: "", subMono: false, chip: "", from: "F", version: "V", versionMono: true, versionMuted: false, on: "O", onMuted: true, actions: ["remove"] }];
   await p.lex("loadLibrary")();
   const rows = p.body.querySelectorAll("tbody.crow").map((tb) => tb.children[0].children.slice(0, 4).map((td) => td.textContent));
-  assert.deepStrictEqual(rows, [["mcp-x", "F", "V", "O"], ["skill-x", "F", "V", "O"]]);
+  assert.deepStrictEqual(rows, [["mcp-x", "F", "V", "O"], ["skill-x", "F", "V", "O"], ["plugin-x", "F", "V", "O"]]);
 });
 
 
@@ -509,7 +509,7 @@ test("step 1 asks for the address as D2a: the real askDialog options, the help l
   const help = parent.children[parent.children.indexOf(ask.input) + 1];
   assert.strictEqual(help.tag, "p");
   assert.strictEqual(help.className, "lib-help");
-  assert.strictEqual(help.textContent, "A git repository that holds skills, or the address of an MCP server.");
+  assert.strictEqual(help.textContent, "A git repository that holds skills or Claude Code plugins, or the address of an MCP server.");
   answer(ask, "cancel");
   await flow;
   assert.strictEqual(parent.children.includes(help), false, "the help line leaves with the dialog");
@@ -651,7 +651,7 @@ test("Add to library posts the check id and the skill, then reloads the page's l
   await flow;
   assert.deepStrictEqual(L.calls.map((c) => c.slice(0, 2)), [["/api/library/check", "POST"], ["/api/library/add", "POST"], ["/api/library", "GET"]]);
   assert.deepStrictEqual(L.calls[1][2], { check: "c1", skills: ["incident-notes"] });
-  assert.strictEqual(p.body.children.length, 3, "the list was painted again");
+  assert.strictEqual(p.body.children.length, 4, "the list was painted again");
 });
 
 test("several skills: title Add skills to the library?, a tick per skill (a taken one off and disabled with its line), Add N skills follows the ticks, only ticked names are sent", async () => {
@@ -1093,7 +1093,7 @@ test("a partial add (the error carries added) reloads the list before the words,
   const kids = again.input.parent.children;
   assert.strictEqual(kids[kids.indexOf(again.input) + 1].className, "lib-help err");
   assert.strictEqual(kids[kids.indexOf(again.input) + 1].textContent, words);
-  assert.strictEqual(p.body.children.length, 3, "the page was painted from the reload");
+  assert.strictEqual(p.body.children.length, 4, "the page was painted from the reload");
   answer(again, "cancel");
   await flow;
 });

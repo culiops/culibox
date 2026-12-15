@@ -30,9 +30,9 @@ function literals(src) {
 // A literal is shown to a person when it holds a space or opens with a capital: the rest is a class name, a tag, a key or a path.
 const shown = (s) => /[A-Za-z]/.test(s) && !/^\/api\//.test(s) && !/^https?:\/\//.test(s) && (/\s/.test(s) || /^[A-Z]/.test(s));
 
-// Proper nouns that stay capitalised inside a sentence: the brief's list plus Websites (the block's name). "Library" is not one: the
+// Proper nouns that stay capitalised inside a sentence: the brief's list plus Websites (the block's name) and Code (Claude Code, slice 2: "Claude Code plugin"). "Library" is not one: the
 // design's words say "the library" in lowercase mid-sentence, and the block or tab name only ever opens a line.
-const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Websites"]);
+const PROPER = new Set(["CuliBox", "MCP", "Sentry", "Grafana", "Atlassian", "Jira", "Confluence", "Claude", "Code", "Websites"]);
 
 // capitalised: the words of a literal that are capitalised where a sentence does not start. A segment starts at the literal's start and
 // after ". ", "? ", "! ", an em dash or the middle dot the row values use ("MCP grafana · Skills pre-flight").
@@ -51,7 +51,7 @@ function capitalised(s) {
 // sentenceLike: a literal that is a whole sentence or question (not a fragment a line is built from): it must open with a capital.
 const sentenceLike = (s) => /^[A-Za-z]/.test(s) && /[a-z]/.test(s) && /\s/.test(s) && /[.?…]$/.test(s.trim()) && s.trim().split(/\s+/).length >= 3;
 
-const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "pfv-library.js"];
+const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "pfv-library.js"];
 // Link labels that name a tab: "Library" is deliberately not a PROPER word (a sentence says "the library"), but the label of the Health
 // row's link is the tab's name, which is capitalised. Exactly this literal and no wider list (1c, ruling C5).
 const TAB_LINK_LABELS = new Set(["Open Library"]);
@@ -133,10 +133,12 @@ function pageOrder(files) {
 }
 
 test("(c) the Library scripts run in index.html order in one vm context with no require and no module, and the model functions throw no ReferenceError", () => {
-  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "librarypage.js", "libraryupdates.js", "pfv-library.js"];
+  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "pfv-library.js"];
   const order = pageOrder(files);
-  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all six are page scripts");
+  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all seven are page scripts");
   assert.ok(order.indexOf("librarypage.js") < order.indexOf("libraryupdates.js"), "libraryupdates.js loads after librarypage.js");
+  assert.ok(order.indexOf("libraryupdates.js") < order.indexOf("libraryplugins.js"), "libraryplugins.js loads after libraryupdates.js");
+  assert.ok(order.indexOf("libraryplugins.js") < order.indexOf("librarymodel.js"), "libraryplugins.js loads before librarymodel.js, which reads its words by bare name");
   // The one bare name a script calls as it loads: profilepage.js' editor table (it is not one of the five; the real page has it first).
   const ctx = vm.createContext({ pfvRegisterEditor: () => {} });
   for (const f of order) new vm.Script(read(f), { filename: f }).runInContext(ctx);
@@ -181,6 +183,11 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
   assert.strictEqual(run('libuHealthRow({ entries: 0 })'), null);
   assert.strictEqual(run("libuMcpHeadLine()"), "Servers from CuliBox are updated with CuliBox.");
   assert.strictEqual(run('libuStep2Row(null, "").k'), "Updates");
+  // libraryplugins.js (slice 2): the plugin row's words come from it by bare name, and its own functions run with no require.
+  const plug = run("libRowsFor(" + JSON.stringify([{ name: "deploy-tools", kind: "plugin", origin: "added", description: "Checks a release", source: { type: "git", repo: "https://github.com/o/r" }, version: { label: "v2.3.0" }, plugin: { hooks: ["PreToolUse"] }, on_in: [] }]) + ', "plugin")')[0];
+  assert.deepStrictEqual([plug.sub, plug.chip, plug.actions], ["Claude Code plugin · Checks a release", "has hooks", ["view", "remove"]]);
+  assert.strictEqual(run('libp2Sentence({ runs: true })').slice(0, 24), "This plugin runs its own");
+  assert.deepStrictEqual(run('libp2WhichRows({ plugins: [{ name: "a", ok: true, taken: true }], skills: 2 })').map((r) => r.sub), ["The library already has an entry named a.", ""]);
   assert.strictEqual(run('libRowVersion({ kind: "skill", origin: "added", source: { type: "git" }, version: { commit: "a1b2c3d4e5f6", tag: "v1.3.2" } }).version'), "v1.3.2");
 });
 
@@ -302,6 +309,14 @@ test("(e) the check itself: the forbidden-word patterns catch each word and not 
   assert.ok(/\btag\b/i.test("a tag name") && !/\btag\b/i.test("tagged"));
   assert.ok(/\bSHA\b/i.test("the SHA") && /\bdiff\b/i.test("a diff") && /\bprofiles?\b/i.test("profiles"));
   assert.ok(TAB_LINK_LABELS.size === 1 && TAB_LINK_LABELS.has("Open Library"), "the link-label exception is exactly one label");
+});
+
+// (f) libraryplugins.js (slice 2): its words are a Words-table row each (library-plugins.test.js pins the texts); here, no placeholder is left in
+// a literal (a `<name>` shown to a person), and the literals the file shows are sentence case (test (a) scans it through OWN).
+test("(f) no literal of libraryplugins.js shows a placeholder such as <name>", () => {
+  const hits = literals(read("libraryplugins.js")).filter((s) => /<[a-z][a-z-]*>/i.test(s));
+  assert.deepStrictEqual(hits, []);
+  assert.ok(checked().some((x) => x[0] === "libraryplugins.js" && x[1] === "Claude Code plugin"), "the scan finds P2 in libraryplugins.js");
 });
 
 // (d) the specificity list of phone-handback-css.test.js (a kit-style link needs a selector heavier than .btn).
