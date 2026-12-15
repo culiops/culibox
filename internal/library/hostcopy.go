@@ -36,8 +36,9 @@ type HostItem struct {
 	// Market is a plugin's marketplace (bundle.HostPlugin.Market), whose row
 	// in known_marketplaces.json is checked for a credentialed url.
 	Market string
-	// Guard is the rule a skill's links are held to (bundle.HostSetup.Guard).
-	// A skill with none is refused.
+	// Guard is the rule a skill's links, and every copied file's identity
+	// (skill or plugin: no hard link to a credential file), are held to
+	// (bundle.HostSetup.Guard). An item with none is refused.
 	Guard *bundle.HostGuard
 }
 
@@ -86,7 +87,8 @@ const maxHostLinks = 8
 //     SKILL.md at its top, and is held to the 1a skill limits.
 //   - A plugin's folder must resolve inside <source>/plugins/cache (R8). It is
 //     copied without any .git; a link is followed only while every hop stays
-//     inside the plugin (bundle.LinkStaysInEntry), else the plugin is refused.
+//     inside the plugin (bundle.LinkStaysInEntry), else the plugin is refused;
+//     a file whose identity is a deny file (Guard.FileDenied) is refused too.
 //     Every .json in it, and its marketplace's row, must hold no credentialed
 //     url (R7); a .json that is not valid json is refused (reasonPluginJSON,
 //     or the R7 error when its raw bytes hold such a url). It is held to the
@@ -154,6 +156,9 @@ func hostWalkErr(err error) error {
 }
 
 func copyHostPlugin(src HostItem, stageDir string, lim Limits) (Inventory, error) {
+	if src.Guard == nil {
+		return Inventory{}, refuseUnsafe(reasonSymlink)
+	}
 	dir, reason := bundle.PluginDirInCache(src.Source, src.Dir)
 	if reason != "" {
 		return Inventory{}, ErrHostInstallPath
@@ -181,7 +186,7 @@ func copyHostPlugin(src HostItem, stageDir string, lim Limits) (Inventory, error
 		return Inventory{}, ErrHostChanged
 	}
 	c := &hostCopy{fileBytes: lim.FileBytes, maxFiles: lim.PluginFiles, maxBytes: lim.PluginBytes}
-	w := &pluginCopyWalk{root: root, c: c}
+	w := &pluginCopyWalk{root: root, c: c, guard: src.Guard}
 	if err := w.dir(base, top, "", 0); err != nil {
 		return Inventory{}, err
 	}
@@ -215,8 +220,9 @@ func copyHostPlugin(src HostItem, stageDir string, lim Limits) (Inventory, error
 
 // pluginCopyWalk lists a plugin folder through a Root on the folder above it.
 type pluginCopyWalk struct {
-	root *os.Root
-	c    *hostCopy
+	root  *os.Root
+	c     *hostCopy
+	guard *bundle.HostGuard
 }
 
 // dir lists the folder at (a path in the Root, fi its Lstat) as out (its path
@@ -261,6 +267,9 @@ func (w *pluginCopyWalk) dir(at string, fi fs.FileInfo, out string, links int) e
 				return err
 			}
 		default:
+			if cfi.Mode().IsRegular() && w.guard.FileDenied(cfi) {
+				return refuseUnsafe(reasonSymlink) // a hard link to a credential file
+			}
 			if err := w.c.add(rel, cfi, func() (*os.File, error) {
 				return w.root.OpenFile(child, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 			}); err != nil {

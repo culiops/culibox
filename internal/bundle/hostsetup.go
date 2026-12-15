@@ -173,9 +173,10 @@ func (g *HostGuard) ReachRefused(p string) (string, bool) {
 	return g.LinkRefused(real)
 }
 
-// fileDenied is true when fi is a deny path itself: a hard link to a
-// credential file has its own spelling but the same identity.
-func (g *HostGuard) fileDenied(fi os.FileInfo) bool {
+// FileDenied is true when fi is a deny path itself: a hard link to a
+// credential file has its own spelling but the same identity. A nil guard
+// denies every file.
+func (g *HostGuard) FileDenied(fi os.FileInfo) bool {
 	if g == nil {
 		return true
 	}
@@ -258,7 +259,7 @@ func (g *HostGuard) Walk(dir string, visit func(rel, path string, fi os.FileInfo
 		return &LinkError{Rel: ".", Reason: reason, Err: ErrLinkRefused}
 	}
 	w := linkWalk{refuse: g.LinkRefused, strict: true, visit: func(rel, path string, fi os.FileInfo) error {
-		if g.fileDenied(fi) {
+		if g.FileDenied(fi) {
 			return &LinkError{Rel: filepath.ToSlash(rel), Reason: ReasonImportDenied, Err: ErrLinkRefused}
 		}
 		return visit(rel, path, fi)

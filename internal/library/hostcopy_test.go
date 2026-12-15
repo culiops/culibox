@@ -361,7 +361,7 @@ func (e *hostEnv) pluginItem(t *testing.T, name string) HostItem {
 			if p.Refused != "" {
 				t.Fatalf("plugin %s refused: %s", name, p.Refused)
 			}
-			return HostItem{Kind: KindPlugin, Name: p.Name, Dir: p.Dir, Path: p.Path, Source: e.source, Market: p.Market}
+			return HostItem{Kind: KindPlugin, Name: p.Name, Dir: p.Dir, Path: p.Path, Source: e.source, Market: p.Market, Guard: e.m.HostGuard()}
 		}
 	}
 	t.Fatalf("plugin %s not listed", name)
@@ -488,7 +488,7 @@ func TestCopyHostPluginRefusesInstallPathOutsideCache(t *testing.T) {
 		filepath.Join(e.source, "plugins", "cache"),
 	} {
 		dst := stageFor(t)
-		it := HostItem{Kind: KindPlugin, Name: "b", Dir: dir, Source: e.source, Market: "mk"}
+		it := HostItem{Kind: KindPlugin, Name: "b", Dir: dir, Source: e.source, Market: "mk", Guard: e.m.HostGuard()}
 		if _, err := CopyFromHost(it, dst, DefaultLimits()); !errors.Is(err, ErrHostInstallPath) {
 			t.Fatalf("%s: err = %v, want ErrHostInstallPath", dir, err)
 		}
@@ -755,8 +755,32 @@ func TestCopyHostPluginRefusesMarketplaceFolder(t *testing.T) {
 			t.Fatalf("m listed as %+v, want refused", p)
 		}
 	}
-	it := HostItem{Kind: KindPlugin, Name: "m", Dir: filepath.Join(e.source, "plugins", "cache", "mk"), Source: e.source, Market: "mk"}
+	it := HostItem{Kind: KindPlugin, Name: "m", Dir: filepath.Join(e.source, "plugins", "cache", "mk"), Source: e.source, Market: "mk", Guard: e.m.HostGuard()}
 	if _, err := CopyFromHost(it, stageFor(t), DefaultLimits()); !errors.Is(err, ErrHostInstallPath) {
 		t.Fatalf("err = %v, want ErrHostInstallPath", err)
 	}
+}
+
+// A plugin file hard-linked to a credential file is the credential file; a
+// plugin item without a guard copies nothing.
+func TestCopyHostPluginRefusesHardLinkToDenyFile(t *testing.T) {
+	e := newHostEnv(t)
+	cred := e.write(t, ".claude/.credentials.json", `{"k":"v"}`)
+	e.plugins(t, installed(map[string]string{"h@mk": "/x/plugins/cache/mk/h/1", "ok@mk": "/x/plugins/cache/mk/ok/1"}), knownClean)
+	e.write(t, ".claude/plugins/cache/mk/h/1/.claude-plugin/plugin.json", `{"name":"h"}`)
+	if err := os.Link(cred, filepath.Join(e.source, "plugins", "cache", "mk", "h", "1", "creds.json")); err != nil {
+		t.Fatal(err)
+	}
+	e.write(t, ".claude/plugins/cache/mk/ok/1/.claude-plugin/plugin.json", `{"name":"ok"}`)
+	e.link(t, ".claude/plugins/cache/mk/h/1/via-link.md", "creds.json")
+
+	dst := stageFor(t)
+	_, err := CopyFromHost(e.pluginItem(t, "h"), dst, DefaultLimits())
+	wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+
+	it := e.pluginItem(t, "ok")
+	it.Guard = nil
+	dst = stageFor(t)
+	_, err = CopyFromHost(it, dst, DefaultLimits())
+	wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
 }
