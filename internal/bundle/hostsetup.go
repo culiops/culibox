@@ -431,6 +431,9 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 // not listed at all (readHostDir fails), so nothing is half-read.
 const maxHostDirEntries = maxBundleFiles
 
+// MaxHostDirEntries is maxHostDirEntries for the Library's words about it.
+const MaxHostDirEntries = maxHostDirEntries
+
 // errHostDirTooBig is a host folder with more entries than the cap.
 var errHostDirTooBig = errors.New("bundle: the folder holds more entries than a listing reads")
 

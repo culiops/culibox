@@ -435,7 +435,7 @@ func TestNotCarriedSkillsFolderPipeOrOverCapCountsBlocked(t *testing.T) {
 			if shape == "pipe" && l.SkillsReasonText != fmt.Sprintf(UnsafeFormat, reasonOddFile) {
 				t.Errorf("words = %q", l.SkillsReasonText)
 			}
-			if shape != "pipe" && !strings.Contains(l.SkillsReasonText, "limit") {
+			if shape != "pipe" && l.SkillsReasonText != "CuliBox did not add this: the skills folder holds more than 4000 entries, more than CuliBox lists." {
 				t.Errorf("words = %q", l.SkillsReasonText)
 			}
 			c, ok := g.NotCarriedFor("default")
@@ -474,5 +474,37 @@ func TestNotCarriedSkillFolderPipeIsARefusedRowAndCountsBlocked(t *testing.T) {
 	// nothing is gone.
 	if !ok || c.Skills != 1 || c.SkillsBlocked != 2 {
 		t.Fatalf("counts = %+v %v, want pipe-skill blocked with Odd Name and nothing gone", c, ok)
+	}
+}
+
+// A single skill folder over the listing cap says the skill file limit, the
+// service's own numbers (the default ones here, then set ones), not the
+// skills-folder words.
+func TestHostListSkillFolderOverTheCapSaysTheSkillLimit(t *testing.T) {
+	g := newHostSvc(t)
+	g.skill(t, "ok", hostSkillBody("ok"), nil)
+	big := filepath.Join(g.h.source, "skills", "big")
+	if err := os.MkdirAll(big, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= 4000; i++ {
+		if err := os.Mkdir(filepath.Join(big, "d"+strconv.Itoa(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := func() string {
+		t.Helper()
+		l, err := g.HostList()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rowByName(t, l.Skills, "big", func(r HostRow) string { return r.Name }).ReasonText
+	}
+	if got := text(); got != "This is too large to add (limit: 200 files, 4 MB)." {
+		t.Fatalf("text = %q", got)
+	}
+	g.Service.f.Limits.SkillFiles, g.Service.f.Limits.SkillBytes = 50, 2<<20
+	if got := text(); got != "This is too large to add (limit: 50 files, 2 MB)." {
+		t.Fatalf("with set limits: %q", got)
 	}
 }

@@ -181,13 +181,32 @@ func hostRefusalText(reason string) string {
 		return fmt.Sprintf(UnsafeFormat, "it "+reason)
 	case bundle.ReasonHostNotFolder: // a pipe, socket or device where a folder is expected
 		return fmt.Sprintf(UnsafeFormat, reasonOddFile)
-	case bundle.ReasonHostTooManyEntries: // the words of the file limit
-		lim := DefaultLimits()
-		return fmt.Sprintf(TooLargeFormat, lim.SkillFiles, lim.SkillBytes>>20)
 	case bundle.ReasonHostUnreadable:
 		return fmt.Sprintf(UnsafeFormat, reasonHostUnread)
 	}
 	return fmt.Sprintf(UnsafeFormat, reasonSymlink)
+}
+
+// hostSkillsFolderTooBigFormat is the plain reason (for UnsafeFormat) for the
+// skills folder as a whole holding more entries than a listing reads; it takes
+// that cap. DRAFT words, [Q6]. Shown as: "CuliBox did not add this: the skills
+// folder holds more than 4000 entries, more than CuliBox lists."
+const hostSkillsFolderTooBigFormat = "the skills folder holds more than %d entries, more than CuliBox lists"
+
+// hostListingText is the words for a refused listing: reason is a
+// bundle.Reason* of HostSetup.SkillsRefused (group true, the skills folder as a
+// whole) or of one HostSkill.Refused (group false). A single skill folder over
+// the listing cap is over the skill file limit too, so it says that limit, the
+// service's own (lim). Any other reason is hostRefusalText's.
+func hostListingText(reason string, group bool, lim Limits) string {
+	if reason == bundle.ReasonHostTooManyEntries {
+		if group {
+			return fmt.Sprintf(UnsafeFormat, fmt.Sprintf(hostSkillsFolderTooBigFormat, bundle.MaxHostDirEntries))
+		}
+		lim = lim.withDefaults()
+		return fmt.Sprintf(TooLargeFormat, lim.SkillFiles, lim.SkillBytes>>20)
+	}
+	return hostRefusalText(reason)
 }
 
 // hostSkillRef is a listed skill with what a check needs to copy it.
@@ -221,7 +240,7 @@ func (s *Service) hostSkillRows(set bundle.HostSetup) []hostSkillRef {
 		r := hostSkillRef{row: HostRow{Name: hostDisplayName(name)}, folder: hs.Name, item: hs}
 		switch {
 		case hs.Refused != "":
-			r.row.Reason, r.row.ReasonText = HostReasonPlace, hostRefusalText(hs.Refused)
+			r.row.Reason, r.row.ReasonText = HostReasonPlace, hostListingText(hs.Refused, false, s.f.Limits)
 		case hs.Path == "":
 			r.row.Reason, r.row.ReasonText = HostReasonPlace, hostRefusalText(bundle.ReasonImportOutsideHome)
 		case !ValidName(name):
@@ -391,7 +410,7 @@ func (s *Service) HostList() (HostList, error) {
 	}
 	out := HostList{Skills: []HostRow{}, MCP: []HostMCPRow{}, Plugins: []HostPluginRow{}}
 	if set.SkillsRefused != "" {
-		out.SkillsReason, out.SkillsReasonText = HostReasonPlace, hostRefusalText(set.SkillsRefused)
+		out.SkillsReason, out.SkillsReasonText = HostReasonPlace, hostListingText(set.SkillsRefused, true, s.f.Limits)
 	}
 	for _, r := range s.hostSkillRows(set) {
 		out.Skills = append(out.Skills, r.row)
