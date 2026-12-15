@@ -50,7 +50,7 @@ func walkHome(t *testing.T) (home, skill string, g *HostGuard) {
 func TestHostWalkHoldsFoldersOpen(t *testing.T) {
 	home, skill, g := walkHome(t)
 	got := map[string]string{}
-	err := g.Walk(skill, func(f HostFile) error {
+	_, err := g.Walk(skill, func(f HostFile) error {
 		fh, err := f.Open()
 		if err != nil {
 			return err
@@ -202,13 +202,60 @@ func TestHostWalkResolve(t *testing.T) {
 		}
 		r.close()
 	}
+	// One descriptor per held step: a path deeper than maxResolveSteps is
+	// refused as a loop.
+	deep := home
+	for i := 0; i < maxResolveSteps+10; i++ {
+		deep = filepath.Join(deep, "d")
+	}
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for in, want := range map[string]error{
-		filepath.Join(skill, "SKILL.md", "x"): syscall.ENOTDIR,
-		filepath.Join(home, "loop1"):          syscall.ELOOP,
-		filepath.Join(home, "nothing", "x"):   os.ErrNotExist,
+		filepath.Join(skill, "SKILL.md", "x"):  syscall.ENOTDIR,
+		filepath.Join(skill, "SKILL.md") + "/": syscall.ENOTDIR,
+		deep:                                   syscall.ELOOP,
+		filepath.Join(home, "loop1"):           syscall.ELOOP,
+		filepath.Join(home, "nothing", "x"):    os.ErrNotExist,
 	} {
 		if _, err := w.resolve(in); !errors.Is(err, want) {
 			t.Errorf("%s: err = %v, want %v", in, err, want)
 		}
+	}
+}
+
+// Fix round 2: a link out of the walked folder is told by identity, and its
+// "~/" origin is built from the folder that IS the home by identity, so a
+// second spelling of the home (a macOS firmlink, a bind mount: simulated by a
+// guard that knows the home under another spelling only) still names it.
+// Without a home in the chain the origin is the real path, never "".
+func TestHostWalkNamesLinksOutByIdentity(t *testing.T) {
+	home, skill, g := walkHome(t)
+	if err := os.MkdirAll(filepath.Join(home, "code"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "code", "a.md"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "code", "a.md"), filepath.Join(skill, "ref.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub/a.md", filepath.Join(skill, "inner.md")); err != nil {
+		t.Fatal(err)
+	}
+	g.homes = []string{"/System/Volumes/Data" + home} // the guard's only spelling of home
+	out, err := g.Walk(skill, func(HostFile) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0] != (HostLinkOut{Rel: "ref.md", Origin: "~/code/a.md"}) {
+		t.Fatalf("links out = %+v", out)
+	}
+	if got := g.homeRel(filepath.Join(home, "code", "a.md")); got != "" {
+		t.Fatalf("the simulated spelling still matches homeRel: %q", got)
+	}
+	noHome := &HostGuard{source: g.source}
+	if got := noHome.heldHomeRel("/x/y", []os.FileInfo{nil, nil, nil}); got != "/x/y" {
+		t.Fatalf("no home: %q", got)
 	}
 }

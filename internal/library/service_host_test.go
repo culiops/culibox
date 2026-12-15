@@ -809,9 +809,9 @@ func TestHostCheckFactsNestedLinkedAndCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
+		"ref/notes.md is a link to ~/.config/gcloud/adc.json on this machine.",
 		"certs/x.p12 has a name that looks like a secret; the box can read and send it",
 		"docs/setup.md line 2 looks like a credential (userinfo (user:password@)); the box can read and send it",
-		"ref/notes.md is a link to ~/.config/gcloud/adc.json on this machine.",
 		"refs/.env has a name that looks like a secret; the box can read and send it",
 	}
 	if strings.Join(res.Secrets, "\n") != strings.Join(want, "\n") {
@@ -851,5 +851,44 @@ func TestHostCheckFactsNestedLinkedAndCut(t *testing.T) {
 	if fmt.Sprintf(HostMoreFormat, 5) != "and 5 more" ||
 		fmt.Sprintf(HostLinkFormat, "a", "~/b") != "a is a link to ~/b on this machine." {
 		t.Fatal("D10/D11 words changed")
+	}
+}
+
+// Fix round 2, controller ruling: links planted as decoys cannot hide a real
+// one. Every link leading out of the skill gets its D10 line, before the
+// secret findings and outside their cut; the findings are still cut at
+// maxHostSecrets with "and N more".
+func TestHostCheckDecoyLinksNeverHideARealOne(t *testing.T) {
+	g := newHostSvc(t)
+	g.h.write(t, ".config/gcloud/adc.json", "{}\n")
+	extra := map[string]string{}
+	for i := 0; i < maxHostSecrets+5; i++ {
+		extra[fmt.Sprintf("keys/k%02d/token.txt", i)] = "x\n"
+	}
+	g.skill(t, "decoy", hostSkillBody("decoy"), extra)
+	for i := 0; i < 25; i++ {
+		g.h.write(t, fmt.Sprintf("decoys/d%02d.md", i), "d\n")
+		g.h.link(t, fmt.Sprintf(".claude/skills/decoy/a%02d.md", i), filepath.Join(g.h.home, "decoys", fmt.Sprintf("d%02d.md", i)))
+	}
+	g.h.link(t, ".claude/skills/decoy/zz/real.json", filepath.Join(g.h.home, ".config", "gcloud", "adc.json"))
+	res, err := g.CheckHost(context.Background(), KindSkill, "decoy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Secrets) != 26+maxHostSecrets+1 {
+		t.Fatalf("%d facts: %q", len(res.Secrets), res.Secrets)
+	}
+	for i := 0; i < 25; i++ {
+		want := fmt.Sprintf("a%02d.md is a link to ~/decoys/d%02d.md on this machine.", i, i)
+		if res.Secrets[i] != want {
+			t.Fatalf("fact %d = %q, want %q", i, res.Secrets[i], want)
+		}
+	}
+	if res.Secrets[25] != "zz/real.json is a link to ~/.config/gcloud/adc.json on this machine." {
+		t.Fatalf("the real link is not shown: %q", res.Secrets[25])
+	}
+	if res.Secrets[26] != "keys/k00/token.txt has a name that looks like a secret; the box can read and send it" ||
+		res.Secrets[len(res.Secrets)-1] != "and 5 more" {
+		t.Fatalf("findings = %q", res.Secrets[26:])
 	}
 }

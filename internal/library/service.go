@@ -105,7 +105,7 @@ type CheckResult struct {
 	// Updates row is then left out), else absent. Then Commit is the content
 	// digest, Path the item's "~/..." display path, Where the first line
 	// ("this machine · <path> · <digest7>") and Secrets step 2's facts, if
-	// any: a file that came through a link leaving the skill (D10), and
+	// any: each link leading out of the skill (D10), and
 	// bundle.ImportWarnings over the copied files (hostSecrets).
 	Source  string   `json:"source,omitempty"`
 	Path    string   `json:"path,omitempty"`

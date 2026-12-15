@@ -861,10 +861,12 @@ func TestCopyHostRefusesHardLinksAndUnresolvedLinks(t *testing.T) {
 	}
 }
 
-// M2 (a), B6 security review: a file the copy reached through a link that
-// leaves the skill's own folder is named with its real place on this machine,
-// from the same walk that read the staged bytes. A link inside the skill, and
-// a skill folder that is itself a link, name nothing.
+// M2 (a), B6 security review (fix round 2: one line per link): each link in
+// the skill that leads out of its own folder, a file or a folder link, is
+// named with where it leads on this machine, from the same walk that read the
+// staged bytes. A link inside the skill, a link in a linked-out folder that
+// leads back into the skill, and a skill folder that is itself a link name
+// nothing.
 func TestCopyHostSkillNamesLinksLeavingTheSkill(t *testing.T) {
 	e := newHostEnv(t)
 	e.write(t, ".config/gcloud/adc.json", "{}\n")
@@ -877,6 +879,7 @@ func TestCopyHostSkillNamesLinksLeavingTheSkill(t *testing.T) {
 	e.link(t, ".claude/skills/x/ref/env.sh", "../../../secrets.zsh")
 	e.link(t, ".claude/skills/x/shared", filepath.Join(e.home, "code", "shared"))
 	e.link(t, ".claude/skills/x/inner.md", "docs/own.md")
+	e.link(t, "code/shared/back.md", filepath.Join(e.source, "skills", "x", "docs", "own.md"))
 	e.write(t, "code/top/SKILL.md", hostSkillMD)
 	e.write(t, "code/top/a.md", "a\n")
 	e.link(t, ".claude/skills/top", filepath.Join(e.home, "code", "top"))
@@ -889,8 +892,7 @@ func TestCopyHostSkillNamesLinksLeavingTheSkill(t *testing.T) {
 	want := []HostLink{
 		{Rel: "ref/env.sh", Origin: "~/.claude/secrets.zsh"},
 		{Rel: "ref/notes.md", Origin: "~/.config/gcloud/adc.json"},
-		{Rel: "shared/a.md", Origin: "~/code/shared/a.md"},
-		{Rel: "shared/sub/b.md", Origin: "~/code/shared/sub/b.md"},
+		{Rel: "shared", Origin: "~/code/shared"},
 	}
 	if fmt.Sprint(links) != fmt.Sprint(want) {
 		t.Fatalf("links = %v\nwant %v", links, want)

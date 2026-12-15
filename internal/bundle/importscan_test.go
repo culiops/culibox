@@ -82,6 +82,12 @@ func TestImportWarningsNestedPaths(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", rel, got, want)
 		}
 	}
+	// Any letter case: on a case-folding file system .ENV is .env.
+	for _, rel := range []string{".ENV", "x/.Env.Local", "keys/ID_RSA", "Secrets.zsh", "aws/CREDENTIALS", "c/Client.P12", "API_KEY"} {
+		if got := importWarnings(rel, []byte("hello\n")); len(got) != 1 {
+			t.Errorf("%s: got %q", rel, got)
+		}
+	}
 	// A folder name alone never marks the files below it.
 	for _, rel := range []string{"tokens/readme.md", "secrets/notes.md", ".env/a.md"} {
 		if got := importWarnings(rel, []byte("hello\n")); len(got) != 0 {

@@ -18,13 +18,17 @@ type HostFile struct {
 	Rel string
 	// Info is its Lstat, read through the folder the walk holds open.
 	Info os.FileInfo
-	// Origin is "~/<path>", the file's real place, when that place is outside
-	// the walked folder's (a link in the folder led out of it); else "".
-	Origin string
 	// Open opens the file through the folder the walk holds open: read-only,
 	// without blocking and without following a last-step link. It is valid
 	// only while visit runs.
 	Open func() (*os.File, error)
+}
+
+// HostLinkOut is a link the walk followed out of the walked folder: Rel is the
+// link's own path under the folder (a file or a folder link), Origin where it
+// leads, "~/<path>" below the home (else the real path).
+type HostLinkOut struct {
+	Rel, Origin string
 }
 
 // ErrWalkChanged is a folder that changed while the walk read it (swapped for
@@ -40,6 +44,10 @@ const ReasonLinkIntoGit = "leads into a .git folder"
 // maxResolveHops bounds the links one resolution follows (Linux's MAXSYMLINKS
 // is 40); past it the link is a loop.
 const maxResolveHops = 40
+
+// maxResolveSteps bounds the folders one resolution holds open at once (one
+// descriptor each); a deeper path is refused as a loop (ELOOP).
+const maxResolveSteps = 256
 
 // HasGitStep is true when the slash or OS path p has a .git step, in any
 // letter case.
@@ -106,40 +114,58 @@ func (r *resolved) close() {
 // entered; an unreadable folder or an error visit returns ends the walk with
 // that error. It skips, as the bundle does, a link to nothing and a target
 // already reached through another link. Nothing is written.
-func (g *HostGuard) Walk(dir string, visit func(HostFile) error) error {
+//
+// It returns every link it followed out of the walked folder (HostLinkOut),
+// in walk order: one whose resolved place is not inside the folder, by the
+// identity of the folders it went through, not by spelling.
+func (g *HostGuard) Walk(dir string, visit func(HostFile) error) ([]HostLinkOut, error) {
 	notResolved := &LinkError{Rel: ".", Reason: "does not resolve", Err: ErrLinkRefused}
 	if g == nil {
-		return &LinkError{Rel: ".", Reason: ReasonImportOutsideHome, Err: ErrLinkRefused}
+		return nil, &LinkError{Rel: ".", Reason: ReasonImportOutsideHome, Err: ErrLinkRefused}
 	}
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) == dir {
-		return notResolved
+		return nil, notResolved
 	}
 	slash, err := os.OpenRoot("/")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer slash.Close()
 	w := &hostWalk{g: g, slash: slash, seen: map[string]bool{}, visit: visit}
 	parent, err := w.resolve(filepath.Dir(dir))
 	if err != nil {
 		if errors.Is(err, ErrWalkChanged) {
-			return err
+			return nil, err
 		}
-		return notResolved
+		return nil, notResolved
 	}
 	defer parent.close()
 	if parent.leaf != "" {
-		return notResolved
+		return nil, notResolved
 	}
-	return w.entry(parent.dir(), filepath.Base(dir), ".", 0)
+	if err := w.entry(parent.dir(), filepath.Base(dir), ".", 0); err != nil {
+		return nil, err
+	}
+	return w.out, nil
 }
 
 type hostWalk struct {
 	g     *HostGuard
 	slash *os.Root
-	top   string // the walked folder's real path
+	topID fs.FileInfo // the walked folder, once it is open
 	seen  map[string]bool
 	visit func(HostFile) error
+	out   []HostLinkOut
+}
+
+// inside is true when chain (a held place) goes through the walked folder.
+func (w *hostWalk) inside(chain []fs.FileInfo) bool {
+	for _, fi := range chain {
+		if w.topID != nil && os.SameFile(fi, w.topID) {
+			return true
+		}
+	}
+	return false
 }
 
 // entry walks the entry name of the held folder parent, which is rel under
@@ -203,6 +229,9 @@ func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
 		return nil
 	}
 	w.seen[r.path] = true
+	if rel != "." && !w.inside(r.chain()) {
+		w.out = append(w.out, HostLinkOut{Rel: rel, Origin: w.g.heldHomeRel(r.path, r.chain())})
+	}
 	if depth+1 > maxLinkDepth {
 		return &LinkError{Rel: rel, Err: ErrLinkTooDeep}
 	}
@@ -222,7 +251,7 @@ func (w *hostWalk) unresolved(rel string, err error) error {
 // dir lists the held folder d, which is rel under the walked folder.
 func (w *hostWalk) dir(d heldDir, rel string, depth int) error {
 	if rel == "." {
-		w.top = d.path
+		w.topID = d.chain[len(d.chain)-1]
 	}
 	f, err := d.root.Open(".")
 	if err != nil {
@@ -250,12 +279,7 @@ func (w *hostWalk) file(parent heldDir, name string, fi fs.FileInfo, rel string)
 	if w.g.FileDenied(fi) {
 		return &LinkError{Rel: rel, Reason: ReasonImportDenied, Err: ErrLinkRefused}
 	}
-	real := filepath.Join(parent.path, name)
-	origin := ""
-	if w.top != "" && !within(real, w.top) {
-		origin = w.g.homeRel(real)
-	}
-	return w.visit(HostFile{Rel: rel, Info: fi, Origin: origin, Open: func() (*os.File, error) {
+	return w.visit(HostFile{Rel: rel, Info: fi, Open: func() (*os.File, error) {
 		return parent.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	}})
 }
@@ -281,8 +305,9 @@ func (w *hostWalk) openChild(parent heldDir, name string, fi fs.FileInfo) (heldD
 // resolve follows the absolute path abs one step at a time from "/", each
 // folder opened through the one before it (openChild), each link read where
 // it is and spliced in, as the kernel resolves a path. It ends at a folder or
-// a file; a missing step is fs.ErrNotExist, a file used as a folder ENOTDIR,
-// more than maxResolveHops links ELOOP.
+// a file; a missing step is fs.ErrNotExist, a file used as a folder (a step
+// or a slash after it) ENOTDIR, more than maxResolveHops links or more than
+// maxResolveSteps folders deep ELOOP.
 func (w *hostWalk) resolve(abs string) (*resolved, error) {
 	st, err := w.slash.Stat(".")
 	if err != nil {
@@ -327,16 +352,17 @@ func (w *hostWalk) resolve(abs string) (*resolved, error) {
 			}
 			steps = append(strings.Split(filepath.ToSlash(t), "/"), steps...)
 		case fi.IsDir():
+			if len(r.dirs) > maxResolveSteps {
+				return fail(syscall.ELOOP)
+			}
 			d, err := w.openChild(top, s, fi)
 			if err != nil {
 				return fail(err)
 			}
 			r.dirs = append(r.dirs, d)
 		default:
-			for _, rest := range steps {
-				if rest != "" {
-					return fail(syscall.ENOTDIR)
-				}
+			if len(steps) > 0 {
+				return fail(syscall.ENOTDIR) // "file/", "file/x": a file used as a folder
 			}
 			r.leaf, r.fi, r.path = s, fi, filepath.Join(top.path, s)
 			return r, nil
@@ -384,4 +410,26 @@ func (g *HostGuard) heldRefused(p string, chain []fs.FileInfo) (string, bool) {
 		return ReasonImportOutsideHome, true
 	}
 	return "", false
+}
+
+// heldHomeRel is the held place p as "~/<path>": the steps of p after the
+// folder of chain that is the home by identity, so a second spelling of the
+// home (a bind mount, a macOS firmlink) still reads as the home. Without one
+// it is p itself, never "".
+func (g *HostGuard) heldHomeRel(p string, chain []fs.FileInfo) string {
+	var steps []string
+	for _, s := range strings.Split(filepath.ToSlash(p), "/") {
+		if s != "" {
+			steps = append(steps, s)
+		}
+	}
+	if g == nil || g.homeID == nil || len(steps) != len(chain)-1 {
+		return p
+	}
+	for i := 0; i < len(chain)-1; i++ {
+		if os.SameFile(chain[i], g.homeID) {
+			return "~/" + strings.Join(steps[i:], "/")
+		}
+	}
+	return p
 }

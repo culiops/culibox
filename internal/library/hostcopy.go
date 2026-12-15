@@ -95,10 +95,10 @@ const maxHostLinks = 8
 //     nothing outside the home, under a credential or socket folder or
 //     CuliBox's data, or holding one) and refused when it ends in a .git
 //     folder, file contents copied and never a link, no .git. Each file is
-//     read while its folder is held. A file that came through a link leaving
-//     the skill's own folder is returned by copyFromHost with its real place
-//     (step 2 names it). It must hold a SKILL.md at its top, and is held to
-//     the 1a skill limits.
+//     read while its folder is held. Each link that leads out of the skill's
+//     own folder is returned by copyFromHost with where it leads (step 2
+//     names it). It must hold a SKILL.md at its top, and is held to the 1a
+//     skill limits.
 //   - A plugin's folder must resolve inside <source>/plugins/cache (R8). It is
 //     copied without any .git; a link is followed only while every hop stays
 //     inside the plugin (bundle.LinkStaysInEntry) and it does not end in a
@@ -117,15 +117,16 @@ func CopyFromHost(src HostItem, stageDir string, lim Limits) (Inventory, error) 
 	return inv, err
 }
 
-// HostLink is a copied file that came through a link leaving the item's own
-// folder: Rel is its path in the copy, Origin its real place ("~/...").
+// HostLink is a link in the item that leads out of the item's own folder (a
+// file or a folder link): Rel is the link's path in the copy, Origin where it
+// leads ("~/...", else the real path).
 type HostLink struct {
 	Rel, Origin string
 }
 
-// copyFromHost is CopyFromHost that also returns the files that came through
-// a link leaving the item's own folder, found by the same walk that read the
-// staged bytes (a skill's only: a plugin refuses such a link).
+// copyFromHost is CopyFromHost that also returns the links in the item that
+// lead out of its own folder, found by the same walk that read the staged
+// bytes (a skill's only: a plugin refuses such a link).
 func copyFromHost(src HostItem, stageDir string, lim Limits) (Inventory, []HostLink, error) {
 	lim = lim.withDefaults()
 	switch src.Kind {
@@ -150,8 +151,7 @@ func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, []Host
 		return Inventory{}, nil, refuseUnsafe(reasonEscape)
 	}
 	c := &hostCopy{fileBytes: lim.FileBytes, maxFiles: lim.SkillFiles, maxBytes: lim.SkillBytes}
-	var links []HostLink
-	err := src.Guard.Walk(src.Dir, func(f bundle.HostFile) error {
+	out, err := src.Guard.Walk(src.Dir, func(f bundle.HostFile) error {
 		if f.Rel == "." {
 			return refuseNoSkill() // a file, not a folder
 		}
@@ -159,13 +159,7 @@ func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, []Host
 			return err
 		}
 		// Read now, while the walk holds the file's folder open.
-		if err := c.readLast(); err != nil {
-			return err
-		}
-		if f.Origin != "" {
-			links = append(links, HostLink{Rel: f.Rel, Origin: f.Origin})
-		}
-		return nil
+		return c.readLast()
 	})
 	if err != nil {
 		return Inventory{}, nil, hostWalkErr(err)
@@ -179,6 +173,10 @@ func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, []Host
 	inv, err := BuildInventory(stageDir)
 	if err != nil {
 		return Inventory{}, nil, skillInventoryRefusal(err)
+	}
+	links := make([]HostLink, 0, len(out))
+	for _, l := range out {
+		links = append(links, HostLink{Rel: l.Rel, Origin: l.Origin})
 	}
 	return inv, links, nil
 }

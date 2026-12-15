@@ -41,11 +41,14 @@ func importWarnings(name string, content []byte) []string {
 	return out
 }
 
+// importNameLooksSecret matches the base name in any letter case: on a
+// case-folding file system (macOS) .ENV is the same file as .env. The
+// patterns (box.SecretFilePatterns, importNameGlobs) are all lowercase.
 func importNameLooksSecret(name string) bool {
-	if box.LooksSecret(name) {
+	l := strings.ToLower(name)
+	if box.LooksSecret(l) {
 		return true
 	}
-	l := strings.ToLower(name)
 	for _, g := range importNameGlobs {
 		if ok, _ := filepath.Match(g, l); ok {
 			return true
