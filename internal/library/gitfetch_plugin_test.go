@@ -383,8 +383,8 @@ func TestFetchMarketplaceRefusals(t *testing.T) {
 		{"a duplicate key", "unsafe_content", unsafeText(reasonPluginJSON), func(fx *fixture) {
 			fx.indexFile(".claude-plugin/marketplace.json", `{"plugins":[],"plugins":[]}`)
 		}},
-		{"over 256 KiB", "too_large", MarketTooLargeText, func(fx *fixture) {
-			fx.indexFile(".claude-plugin/marketplace.json", `{"plugins":[],"x":"`+strings.Repeat("x", 256<<10)+`"}`)
+		{"over 1 MiB", "too_large", MarketTooLargeText, func(fx *fixture) {
+			fx.indexFile(".claude-plugin/marketplace.json", `{"plugins":[],"x":"`+strings.Repeat("x", 1<<20)+`"}`)
 		}},
 		{"501 plugins", "too_large", MarketTooLargeText, func(fx *fixture) {
 			var items []string
@@ -404,6 +404,15 @@ func TestFetchMarketplaceRefusals(t *testing.T) {
 			wantFetchRefusal(t, f, err, tc.code, tc.text)
 		})
 	}
+	// The cap is 1 MiB (final review M3): a file the old 256 KiB cap refused is read.
+	t.Run("a marketplace of 512 KiB is read", func(t *testing.T) {
+		_, f := build(func(fx *fixture) {
+			fx.indexFile(".claude-plugin/marketplace.json", `{"plugins":[{"name":"a","source":"./a"}],"x":"`+strings.Repeat("x", 512<<10)+`"}`)
+		})
+		if _, err := f.Marketplace(context.Background(), plainAddr); err != nil {
+			t.Fatalf("a 512 KiB marketplace.json: %v", err)
+		}
+	})
 	t.Run("a marketplace limit that is lowered", func(t *testing.T) {
 		_, f := build(func(fx *fixture) {
 			fx.indexFile(".claude-plugin/marketplace.json", marketOf(`{"name":"a","source":"./a"}`))
@@ -562,7 +571,7 @@ func TestFetchPluginRefusesShapes(t *testing.T) {
 		if got != want {
 			t.Fatalf("withDefaults = %+v, want %+v", got, want)
 		}
-		if d.PluginFiles != 1000 || d.PluginBytes != 16<<20 || d.MarketBytes != 256<<10 || d.FileBytes != 1<<20 {
+		if d.PluginFiles != 1000 || d.PluginBytes != 16<<20 || d.MarketBytes != 1<<20 || d.FileBytes != 1<<20 {
 			t.Fatalf("default plugin limits = %+v", d)
 		}
 	})

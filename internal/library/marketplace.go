@@ -50,9 +50,9 @@ func sentence(reason string) string { return strings.ToUpper(reason[:1]) + reaso
 const (
 	// MaxMarketPlugins is how many plugins one marketplace may list.
 	MaxMarketPlugins = 500
-	// marketMaxBytes is the size of marketplace.json; marketMaxDepth is the
+	// marketMaxBytes is the size of marketplace.json (1 MiB; DefaultLimits.MarketBytes takes it from here, so there is one value); jsonMaxDepth is the
 	// nesting of any plugin JSON.
-	marketMaxBytes = 256 << 10
+	marketMaxBytes = 1 << 20
 	jsonMaxDepth   = 32
 )
 

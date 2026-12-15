@@ -309,8 +309,11 @@ func TestParseMarketplaceDocument(t *testing.T) {
 				t.Errorf("%s: err = %v, want errPluginJSON", name, err)
 			}
 		}
-		if _, _, err := ParseMarketplace(append([]byte(`{"plugins":[],"x":"`), append([]byte(strings.Repeat("x", 256<<10)), '"', '}')...)); !errors.Is(err, errPluginJSON) {
-			t.Errorf("over 256 KiB: err = %v", err)
+		if _, _, err := ParseMarketplace(append([]byte(`{"plugins":[],"x":"`), append([]byte(strings.Repeat("x", 1<<20)), '"', '}')...)); !errors.Is(err, errPluginJSON) {
+			t.Errorf("over 1 MiB: err = %v", err)
+		}
+		if _, _, err := ParseMarketplace(append([]byte(`{"plugins":[],"x":"`), append([]byte(strings.Repeat("x", 512<<10)), '"', '}')...)); err != nil {
+			t.Errorf("512 KiB: err = %v", err)
 		}
 	})
 }

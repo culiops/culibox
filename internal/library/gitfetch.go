@@ -62,11 +62,11 @@ type Limits struct {
 // from the bundle's own caps): per skill 200 files, 1 MiB per file and 4 MiB
 // in all; per add 20 skills and 16 MiB; one fetch moves at most 64 MiB and
 // runs at most 60 s; each ls-remote at most 15 s. A plugin holds at most 1000
-// files and 16 MiB, and marketplace.json is at most 256 KiB (slice 2).
+// files and 16 MiB, and marketplace.json is at most 1 MiB (slice 2).
 func DefaultLimits() Limits {
 	return Limits{SkillFiles: 200, SkillBytes: 4 << 20, FileBytes: 1 << 20, AddSkills: 20,
 		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60 * time.Second, ListTime: 15 * time.Second,
-		PluginFiles: 1000, PluginBytes: 16 << 20, MarketBytes: 256 << 10}
+		PluginFiles: 1000, PluginBytes: 16 << 20, MarketBytes: marketMaxBytes}
 }
 
 // withDefaults is l with every field that is not positive taken from
