@@ -29,13 +29,16 @@ var widenedDeny = []struct {
 	{".claude/projects", false},
 	{".claude/history.jsonl", true},
 	{".mozilla", false},
+	{".config/mozilla", false},
 	{"snap/firefox", false},
 	{"snap/chromium", false},
 	{".config/google-chrome", false},
+	{".config/google-chrome-beta", false},
+	{".config/google-chrome-unstable", false},
 	{".config/chromium", false},
 	{".config/BraveSoftware", false},
 	{".config/microsoft-edge", false},
-	{"Library/Application Support/Google/Chrome", false},
+	{"Library/Application Support/Google", false},
 	{"Library/Application Support/Chromium", false},
 	{"Library/Application Support/BraveSoftware", false},
 	{"Library/Application Support/Microsoft Edge", false},
@@ -110,8 +113,14 @@ func TestHostGuardRefusesTheWidenedDenyList(t *testing.T) {
 					t.Fatalf("link to %s: err = %v, want the deny reason", target, err)
 				}
 			}
-			if err := walkWithLink(t, home, fmt.Sprintf("up%d", i), filepath.Dir(p), g); !errors.Is(err, ErrLinkRefused) {
-				t.Fatalf("link to the folder holding it: err = %v, want refused", err)
+			// A link to the home itself is refused by its own rule
+			// (pathologicalTarget), with its own words.
+			if up := filepath.Dir(p); up != home {
+				err := walkWithLink(t, home, fmt.Sprintf("up%d", i), up, g)
+				var le *LinkError
+				if !errors.As(err, &le) || !errors.Is(err, ErrLinkRefused) || le.Reason != ReasonImportDenied {
+					t.Fatalf("link to the folder holding it: err = %v, want the deny reason", err)
+				}
 			}
 			sib := p + "-sibling"
 			impWrite(t, filepath.Join(sib, "f"), "x\n")
@@ -151,8 +160,8 @@ func TestHostGuardWidenedListKeepsSkillsAndPluginCache(t *testing.T) {
 				filepath.Join(src, "history.jsonl"),
 				filepath.Join(home, ".claude", "projects", "f"),
 			} {
-				if _, refused := g.LinkRefused(bad); !refused {
-					t.Errorf("%s not refused", bad)
+				if reason, refused := g.LinkRefused(bad); !refused || reason != ReasonImportDenied {
+					t.Errorf("%s: refused %v %q, want the deny reason", bad, refused, reason)
 				}
 			}
 		})
@@ -171,8 +180,9 @@ func TestHostGuardWidenedListFoldsCase(t *testing.T) {
 			t.Skip("case-sensitive file system: " + rel + " does not resolve")
 		}
 		err := walkWithLink(t, home, fmt.Sprintf("case%d", i), p, g)
-		if !errors.Is(err, ErrLinkRefused) {
-			t.Fatalf("%s: err = %v, want refused", rel, err)
+		var le *LinkError
+		if !errors.As(err, &le) || !errors.Is(err, ErrLinkRefused) || le.Reason != ReasonImportDenied {
+			t.Fatalf("%s: err = %v, want the deny reason", rel, err)
 		}
 	}
 }

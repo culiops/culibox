@@ -295,9 +295,11 @@ var homeCredentialPaths = []string{
 	// Agent transcripts and prompt history, which hold whatever a session saw.
 	".claude/projects", ".claude/history.jsonl",
 	// Browser profiles (cookies and saved logins), Linux then macOS.
-	".mozilla", "snap/firefox", "snap/chromium", ".config/google-chrome", ".config/chromium",
-	".config/BraveSoftware", ".config/microsoft-edge",
-	"Library/Application Support/Google/Chrome", "Library/Application Support/Chromium",
+	".mozilla", ".config/mozilla", "snap/firefox", "snap/chromium",
+	".config/google-chrome", ".config/google-chrome-beta", ".config/google-chrome-unstable",
+	".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge",
+	// Google's folder whole: every Chrome channel and Google's other app data.
+	"Library/Application Support/Google", "Library/Application Support/Chromium",
 	"Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge",
 	"Library/Application Support/Firefox", "Library/Safari", "Library/Cookies",
 	"Library/Containers/com.apple.Safari",

@@ -51,10 +51,10 @@ var pathEscapes = map[string]int{
 	"internal/bundle/bundle.go os.UserHomeDir": 4,
 	// homeCredentialPaths, the deny list of CLAUDE.md imports and of a copy from
 	// this machine (a deny, never a read or a write): ~/.config/gh, gcloud and
-	// four browser profiles; ~/.local/share keyrings and kwalletd; ~/Library
-	// keychains, five browser profiles under Application Support, Safari, Cookies
+	// seven browser profiles; ~/.local/share keyrings and kwalletd; ~/Library
+	// keychains, five browser folders under Application Support, Safari, Cookies
 	// and Safari's container (#435).
-	"internal/bundle/bundle.go literal .config": 6,
+	"internal/bundle/bundle.go literal .config": 9,
 	"internal/bundle/bundle.go literal .local":  2,
 	"internal/bundle/bundle.go literal Library": 9,
 	// The own-login detector reads the daemon user's gh hosts.yml (~/.config/gh unless
