@@ -121,33 +121,38 @@ func TestImageServersAreMergedUnfiltered(t *testing.T) {
 	}
 }
 
-func TestImageServerReplacesUserServer(t *testing.T) {
-	p := &fakeImageProbe{id: "sha256:a",
-		facts: imageFacts(`{"mcpServers":{"cbm":{"command":"codebase-memory-mcp"}}}`)}
-	m, _ := imageManager(t, `{"mcpServers":{"cbm":{"url":"https://user.invalid/mcp"}}}`, p)
-	b := mustEnsure(t, m)
+// mergeUserAndImage runs the bundle's merge on a user MCP file and an image
+// file. A bundle no longer reads the host's file (Library slice 2: Ensure
+// merges no user server), so the merge's user lane is exercised directly.
+func mergeUserAndImage(t *testing.T, user, image string) (map[string]any, []Drop) {
+	t.Helper()
+	facts := imageFacts(image)
+	servers, drops := filterMCPSource(mcpSource{raw: []byte(user)}, resolvedProber(facts.Resolves))
+	merged, drops, _ := mergeImageMCP(servers, drops, facts)
+	return merged, drops
+}
 
-	if got := bundleServers(t, b)["cbm"]["command"]; got != "codebase-memory-mcp" {
-		t.Fatalf("the image's cbm must win, got %v", bundleServers(t, b)["cbm"])
+func TestImageServerReplacesUserServer(t *testing.T) {
+	merged, drops := mergeUserAndImage(t, `{"mcpServers":{"cbm":{"url":"https://user.invalid/mcp"}}}`,
+		`{"mcpServers":{"cbm":{"command":"codebase-memory-mcp"}}}`)
+	if got := merged["cbm"].(map[string]any)["command"]; got != "codebase-memory-mcp" {
+		t.Fatalf("the image's cbm must win, got %v", merged["cbm"])
 	}
 	want := Drop{Kind: "mcp", Name: "cbm", Reason: "replaced by the image's cbm"}
-	if d := dropsNamed(b, "cbm"); len(d) != 1 || d[0] != want {
-		t.Fatalf("want exactly %+v, got %+v", want, d)
+	if len(drops) != 1 || drops[0] != want {
+		t.Fatalf("want exactly %+v, got %+v", want, drops)
 	}
 }
 
 func TestImageServerReplacesAFilteredUserServer(t *testing.T) {
-	p := &fakeImageProbe{id: "sha256:a",
-		facts: imageFacts(`{"mcpServers":{"cbm":{"command":"codebase-memory-mcp"}}}`)}
-	m, _ := imageManager(t, `{"mcpServers":{"cbm":{"command":"not-in-the-image"}}}`, p)
-	b := mustEnsure(t, m)
-
+	merged, drops := mergeUserAndImage(t, `{"mcpServers":{"cbm":{"command":"not-in-the-image"}}}`,
+		`{"mcpServers":{"cbm":{"command":"codebase-memory-mcp"}}}`)
 	want := Drop{Kind: "mcp", Name: "cbm", Reason: "replaced by the image's cbm"}
-	if d := dropsNamed(b, "cbm"); len(d) != 1 || d[0] != want {
-		t.Fatalf("the filter's drop must give way to the replaced row, got %+v", d)
+	if len(drops) != 1 || drops[0] != want {
+		t.Fatalf("the filter's drop must give way to the replaced row, got %+v", drops)
 	}
-	if _, ok := bundleServers(t, b)["cbm"]; !ok {
-		t.Fatal("the image's cbm must be in the bundle")
+	if _, ok := merged["cbm"]; !ok {
+		t.Fatal("the image's cbm must be merged")
 	}
 }
 
@@ -158,9 +163,10 @@ func TestInvalidImageMCPIsADropRow(t *testing.T) {
 			m, _ := imageManager(t, `{"mcpServers":{"remote":{"url":"https://user.invalid/mcp"}}}`, p)
 			b := mustEnsure(t, m)
 
+			// The host's own server never reaches a bundle (Library slice 2).
 			got := bundleServers(t, b)
-			if len(got) != 1 || got["remote"] == nil {
-				t.Fatalf("user servers must be unchanged, got %v", got)
+			if len(got) != 0 {
+				t.Fatalf("no server expected, got %v", got)
 			}
 			d := dropsNamed(b, "image")
 			if len(d) != 1 || !strings.Contains(d[0].Reason, "not valid JSON") {
@@ -214,8 +220,10 @@ func TestImageServersSurviveAMissingUserMCPFile(t *testing.T) {
 	if len(got) != 1 || got["cbm"] == nil {
 		t.Fatalf("kept must be exactly the image servers, got %v", got)
 	}
-	if len(dropsNamed(b, "*")) != 1 {
-		t.Fatalf("the missing-file drop must be kept, got %+v", b.Lock.Dropped)
+	// The host's file is never read for a bundle (Library slice 2), so its
+	// absence is no drop row.
+	if d := dropsNamed(b, "*"); len(d) != 0 {
+		t.Fatalf("no missing-file drop expected, got %+v", d)
 	}
 }
 

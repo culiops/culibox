@@ -48,7 +48,8 @@ var layouts = []Layout{
 				// The bundle root, so the flags below can name in-box paths.
 				{Host: dir, Box: BoxBundleDir},
 				{Host: filepath.Join(dir, "CLAUDE.md"), Box: filepath.Join(cfg, "CLAUDE.md")},
-				{Host: filepath.Join(dir, "skills"), Box: filepath.Join(cfg, "skills")},
+				// No skills mount: a bundle carries no skills (they come from
+				// the Library, through LibraryFlags).
 				{Host: filepath.Join(dir, "agents"), Box: filepath.Join(cfg, "agents")},
 				{Host: filepath.Join(dir, "commands"), Box: filepath.Join(cfg, "commands")},
 			}

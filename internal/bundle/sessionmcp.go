@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/culiops/culibox/internal/box"
 )
@@ -262,13 +261,12 @@ func (p *Provider) SessionMCPLib(g *Grant, includeUser bool, drops []Drop, entri
 }
 
 // previewSources reads what a preview composes from, never building or probing:
-// the user's servers fresh from the host file (a url server needs no probe),
-// the image's and the entries' probe from the last bundle Ensure returned.
-// Before any Ensure, or when that dir is gone, the image holds none.
-func (p *Provider) previewSources(includeUser bool) (user, image map[string]any, resolves map[string]bool) {
-	if includeUser {
-		user, _ = filterMCPSource(readMCPSource(p.m.opts.MCPFile), DenyAllProber{})
-	}
+// the image's servers and the entries' probe from the last bundle Ensure
+// returned. Before any Ensure, or when that dir is gone, the image holds none.
+// The user's own servers are none, as in a spawn: a bundle carries no host
+// MCP server (Library slice 2), so includeUser adds nothing; it stays in the
+// signature because a session's config is still keyed on it.
+func (p *Provider) previewSources(_ bool) (user, image map[string]any, resolves map[string]bool) {
 	image = map[string]any{}
 	if dir := p.m.lastDir(); dir != "" {
 		if got, err := readServers(filepath.Join(dir, imageMCPName)); err == nil {
@@ -325,39 +323,6 @@ func (p *Provider) PreviewLibraryMCP(includeUser bool, entries []EntryServer, li
 	user, image, resolves := p.previewSources(includeUser)
 	servers, drops, _ := ComposeLibraryReach(user, image, resolves, nil, entries, lib, EntryLauncher, reach)
 	return LibraryLoaded(servers, lib), drops
-}
-
-// HostHasSkill reports whether the spawn would find a host skill of this name in
-// the bundle (Grant.HasSkill): the answer for the host-skill clash (design
-// section 12 item 3c) before a spawn. The bundle carries only the regular files
-// walkAllowed reaches, so a skill folder counts only when one is there. With a
-// last bundle, its skills/<name> is the answer; before any bundle, the user's
-// own folder is read the way the bundle would: a link followed, a directory
-// required, at least one regular file in it. A name that is not one plain path
-// element has none.
-func (p *Provider) HostHasSkill(name string) bool {
-	if dir := p.m.lastDir(); dir != "" {
-		return Grant{Dir: dir}.HasSkill(name)
-	}
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return false
-	}
-	return p.m.holdsRegularFile(filepath.Join(p.m.opts.Source, "skills", name))
-}
-
-// holdsRegularFile reports whether path, a link followed, is or holds a regular
-// file. It reads the tree with the bundle's own walk (walkAllowed), so it has
-// the same link depth cap, visited set and refusal of a link to an enclosing
-// tree: a link loop cannot fan out and the answer matches what a bundle copies.
-func (m *Manager) holdsRegularFile(path string) bool {
-	found := false
-	_ = m.walkAllowed(path, "", 0, map[string]bool{}, func(_ string, fi os.FileInfo) error {
-		if fi.Mode().IsRegular() {
-			found = true
-		}
-		return nil
-	}, nil)
-	return found
 }
 
 // A config that carries the user's personal servers must never be readable from

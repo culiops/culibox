@@ -571,3 +571,72 @@ func TestLibraryTokenFunc(t *testing.T) {
 		t.Fatalf("after a credential save: %v", got)
 	}
 }
+
+// Library slice 2 (B5): the start writes the record once, naming every
+// account whose tick is on (the default account, on with no stored tick, and
+// an inheriting named account); a later start, ticks changed, writes nothing.
+// The web counter answers for the recorded accounts only.
+func TestRecordLibraryNotCarriedAtStart(t *testing.T) {
+	data := t.TempDir()
+	home := t.TempDir()
+	src := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(filepath.Join(src, "skills", "deploy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "skills", "deploy", "SKILL.md"), []byte("---\nname: deploy\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	_, svc, _, err := newLibrary(data, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bm, err := bundle.New(bundle.Options{Source: src, Root: filepath.Join(t.TempDir(), "bundles"),
+		MCPFile: filepath.Join(home, ".claude.json"), HostHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetHost(bm.HostSetup)
+	accts, err := account.Open(filepath.Join(data, "accounts.json"), data, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accts.Close()
+	for _, a := range []account.Account{
+		{Name: "work", Provider: account.ProviderClaude, InheritPersonal: true},
+		{Name: "solo", Provider: account.ProviderClaude},
+	} {
+		if _, err := accts.Create(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logs []string
+	logf := func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	recordLibraryNotCarried(svc, accts, logf)
+	p := filepath.Join(data, library.DirName, library.NotCarriedFile)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("no record: %v (logs %q)", err, logs)
+	}
+	if !strings.Contains(string(b), `"default",`) || !strings.Contains(string(b), `"work"`) || strings.Contains(string(b), `"solo"`) ||
+		!strings.Contains(string(b), `"deploy"`) {
+		t.Fatalf("record = %s", b)
+	}
+	count := libraryNotCarriedFunc(svc)
+	if sk, _, _, ok := count("work"); !ok || sk != 1 {
+		t.Fatalf("work: %d %v", sk, ok)
+	}
+	if _, _, _, ok := count("solo"); ok {
+		t.Fatal("solo is not in the record")
+	}
+	if _, err := accts.SetDefaultInherit(false); err != nil {
+		t.Fatal(err)
+	}
+	recordLibraryNotCarried(svc, accts, logf)
+	if again, _ := os.ReadFile(p); string(again) != string(b) {
+		t.Fatalf("a later start rewrote the record:\n%s", again)
+	}
+	if len(logs) != 1 {
+		t.Fatalf("logs = %q", logs)
+	}
+}

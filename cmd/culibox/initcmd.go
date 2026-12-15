@@ -16,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/culiops/culibox/internal/abduco"
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
@@ -467,6 +468,12 @@ func initDataRootStep(u *initUI, cfg config.Config, src config.Source, home stri
 	}
 	if err := d.stamp(dataDir); err != nil {
 		u.say("could not record this version in %s (%v); the first culibox serve then saves a backup copy of the data root, which is harmless", dataDir, err)
+	}
+	// A fresh install starts with the default account's "bring my own config"
+	// tick off (Library slice 2): written here, where init knows the data root
+	// is new, so an install already in use (no file: on) is never changed.
+	if _, err := account.WriteDefaultInherit(dataDir, false); err != nil {
+		u.say("could not record the default account's setting in %s (%v); it starts on, and Settings, Agent accounts can turn it off", dataDir, err)
 	}
 	u.say("created %s (%s)", dataDir, why)
 	u.done()

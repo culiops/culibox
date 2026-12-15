@@ -444,7 +444,7 @@ type fakeBundles struct {
 	writeErr    error
 	mountErr    error // returned by SessionMCPMount when set
 
-	// dir is the Grant.Dir For answers (the bundle dir HasSkill looks in).
+	// dir is the Grant.Dir For answers.
 	dir string
 	// SessionMCPLib: what it was asked, and the sources it composes from as
 	// the real provider does (libUser only for an inheriting account).

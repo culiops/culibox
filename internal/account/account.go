@@ -134,9 +134,11 @@ type Resolved struct {
 	IsDefault bool   `json:"-"`
 }
 
-// DefaultResolved is the implicit default account rooted at dir (~/.claude).
+// DefaultResolved is the implicit default account rooted at dir (~/.claude),
+// with its tick ON: the default with no stored tick (Store applies
+// DefaultAccountFile over it).
 func DefaultResolved(dir string) Resolved {
-	return Resolved{Account: Account{Name: Default, Provider: ProviderClaude}, ConfigDir: dir, IsDefault: true}
+	return Resolved{Account: Account{Name: Default, Provider: ProviderClaude, InheritPersonal: true}, ConfigDir: dir, IsDefault: true}
 }
 
 func ValidName(n string) error {

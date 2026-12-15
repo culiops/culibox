@@ -221,79 +221,53 @@ func sourceWithEnabledPlugins(t *testing.T) string {
 
 // Measured 2026-10-19: enabledPlugins WITHOUT the plugin mounts makes the box
 // git-clone the official marketplace and install unpinned plugins from GitHub.
-// The key and the mounts are therefore decided together.
-func TestEnabledPluginsTravelOnlyWithTheMountedSet(t *testing.T) {
-	withSet := sourceWithEnabledPlugins(t)
-	pluginTree(t, withSet)
-	bWith := buildForTest(t, withSet)
-	if _, ok := settingsOf(t, bWith)["enabledPlugins"]; !ok {
-		t.Fatalf("enabledPlugins must survive when the full set is mounted: %v", settingsOf(t, bWith))
-	}
-
-	broken := sourceWithEnabledPlugins(t)
-	pluginTree(t, broken)
-	if err := os.RemoveAll(filepath.Join(broken, "plugins", "marketplaces")); err != nil {
-		t.Fatal(err)
-	}
-	bBroken := buildForTest(t, broken)
-	if _, ok := settingsOf(t, bBroken)["enabledPlugins"]; ok {
-		t.Fatal("enabledPlugins must be removed when the set is not mounted")
-	}
-	if settingsOf(t, bBroken)["model"] != "opus" {
-		t.Fatal("only enabledPlugins is stripped; the rest of the settings stay")
-	}
-	for _, d := range bBroken.Lock.Dropped {
-		if d.Name == "enabledPlugins" {
-			t.Fatalf("no extra drop row for enabledPlugins; the plugins drop already says why: %+v", d)
-		}
-	}
-	if len(bBroken.pluginDrops) != 1 || bBroken.pluginDrops[0].Kind != "plugins" {
-		t.Fatalf("the plugin drop must be carried for the provider: %+v", bBroken.pluginDrops)
-	}
-}
-
-// The verdict is part of the source hash, so a cached bundle cannot keep
-// enabledPlugins after the set breaks, nor lack it after the set is fixed.
-func TestPluginVerdictChangesTheBundleHash(t *testing.T) {
+// A bundle mounts no plugin set (Library slice 2), so the key never reaches a
+// box, whatever the host's set is, and the set never moves the bundle hash:
+// whole, broken, refused for a credential, or fixed again.
+func TestHostPluginSetNeverReachesTheBundle(t *testing.T) {
 	src := sourceWithEnabledPlugins(t)
 	pluginTree(t, src)
-	mk := func() *Manager {
+	mk := func() *Built {
 		m, err := New(Options{Source: src, Root: rootFor(t, src), MCPFile: src + "/../.claude.json", Prober: fakeProber{}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return m
+		b, err := m.Ensure()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
 	}
-	good, err := mk().Ensure()
-	if err != nil {
-		t.Fatal(err)
+	check := func(state string, b *Built, want string) {
+		t.Helper()
+		s := settingsOf(t, b)
+		if _, ok := s["enabledPlugins"]; ok {
+			t.Errorf("%s: enabledPlugins reached the bundle: %v", state, s)
+		}
+		if s["model"] != "opus" {
+			t.Errorf("%s: only enabledPlugins is stripped; the rest of the settings stay: %v", state, s)
+		}
+		for _, d := range b.Lock.Dropped {
+			if d.Name == "enabledPlugins" || d.Kind == "plugins" {
+				t.Errorf("%s: no drop row for the host's plugins: %+v", state, d)
+			}
+		}
+		if want != "" && b.Hash != want {
+			t.Errorf("%s: the host plugin set moved the bundle hash: %s -> %s", state, want, b.Hash)
+		}
 	}
+	whole := mk()
+	check("whole", whole, "")
 	if err := os.RemoveAll(filepath.Join(src, "plugins", "marketplaces")); err != nil {
 		t.Fatal(err)
 	}
-	bad, err := mk().Ensure()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if good.Hash == bad.Hash {
-		t.Fatal("the plugin verdict must be folded into the bundle hash")
-	}
-	if _, ok := settingsOf(t, bad)["enabledPlugins"]; ok {
-		t.Fatal("a cached bundle kept enabledPlugins after the set broke")
-	}
+	check("broken", mk(), whole.Hash)
 	if err := os.MkdirAll(filepath.Join(src, "plugins", "marketplaces", "official"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fixed, err := mk().Ensure()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fixed.Hash != good.Hash {
-		t.Fatal("restoring the set must restore the original hash")
-	}
-	if _, ok := settingsOf(t, fixed)["enabledPlugins"]; !ok {
-		t.Fatal("enabledPlugins must return once the set is whole again")
-	}
+	check("fixed", mk(), whole.Hash)
+	writePluginFile(t, src, "known_marketplaces.json", `{"m":{"url":"https://tok@github.com/o/r"}}`)
+	check("credentialed", mk(), whole.Hash)
 }
 
 // writePluginFile writes under src/plugins, creating parents.
@@ -659,7 +633,7 @@ func TestKnownMarketplacesRewriteRecopiesOnlyTheJSON(t *testing.T) {
 			writePluginFile(t, src, "cache/official/demo/1.0.0/big.txt", "plugin body")
 			writePluginFile(t, src, "marketplaces/official/catalog.json", "{}")
 			b1 := buildForTest(t, src)
-			ps1 := pluginSet{mounts: b1.pluginMounts}
+			ps1 := pluginSnapshot(src, rootFor(t, src), testGuard()) // no longer made by Ensure (Library slice 2)
 			before := slotStats(t, ps1)
 
 			p := filepath.Join(src, "plugins", "known_marketplaces.json")
@@ -669,7 +643,7 @@ func TestKnownMarketplacesRewriteRecopiesOnlyTheJSON(t *testing.T) {
 				t.Fatal(err)
 			}
 			b2 := buildForTest(t, src)
-			ps2 := pluginSet{mounts: b2.pluginMounts}
+			ps2 := pluginSnapshot(src, rootFor(t, src), testGuard())
 			after := slotStats(t, ps2)
 
 			for _, big := range []string{"cache", "marketplaces"} {
@@ -704,12 +678,12 @@ func TestCacheChangeRecopiesOnlyTheCache(t *testing.T) {
 	pluginTree(t, src)
 	writePluginFile(t, src, "cache/official/demo/1.0.0/big.txt", "plugin body")
 	b1 := buildForTest(t, src)
-	ps1 := pluginSet{mounts: b1.pluginMounts}
+	ps1 := pluginSnapshot(src, rootFor(t, src), testGuard()) // no longer made by Ensure (Library slice 2)
 	before := slotStats(t, ps1)
 
 	writePluginFile(t, src, "cache/official/demo/1.0.0/new.txt", "new")
 	b2 := buildForTest(t, src)
-	ps2 := pluginSet{mounts: b2.pluginMounts}
+	ps2 := pluginSnapshot(src, rootFor(t, src), testGuard())
 	after := slotStats(t, ps2)
 
 	if hostOf(t, ps1, "cache") == hostOf(t, ps2, "cache") {
@@ -803,39 +777,6 @@ func TestPluginSetUnreadableFailsClosed(t *testing.T) {
 	ps, _ := snap(t, src)
 	if len(ps.mounts) != 0 || len(ps.drops) != 1 || ps.drops[0].Reason != ReasonPluginsIncomplete {
 		t.Fatalf("an unreadable plugins/ must be dropped as incomplete, not silent: %+v", ps)
-	}
-}
-
-// The credential verdict rides the same path as every other refusal, so it is
-// in the hash and enabledPlugins goes with the mounts.
-func TestCredentialedMarketplaceChangesHashAndStripsEnabledPlugins(t *testing.T) {
-	src := sourceWithEnabledPlugins(t)
-	pluginTree(t, src)
-	mk := func() *Built {
-		m, err := New(Options{Source: src, Root: rootFor(t, src), MCPFile: src + "/../.claude.json", Prober: fakeProber{}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, err := m.Ensure()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	clean := mk()
-	writePluginFile(t, src, "known_marketplaces.json", `{"m":{"url":"https://tok@github.com/o/r"}}`)
-	dirty := mk()
-	if clean.Hash == dirty.Hash {
-		t.Fatal("the credential verdict must change the bundle hash")
-	}
-	if _, ok := settingsOf(t, clean)["enabledPlugins"]; !ok {
-		t.Fatal("clean set keeps enabledPlugins")
-	}
-	if _, ok := settingsOf(t, dirty)["enabledPlugins"]; ok {
-		t.Fatal("enabledPlugins must go with the refused mounts")
-	}
-	if len(dirty.pluginMounts) != 0 || len(dirty.pluginDrops) != 1 {
-		t.Fatalf("grant must carry no mounts and one drop: %+v %+v", dirty.pluginMounts, dirty.pluginDrops)
 	}
 }
 

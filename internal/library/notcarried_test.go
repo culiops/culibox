@@ -1,0 +1,222 @@
+package library
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// notCarriedHost is a host with what the bundle carried before Library slice
+// 2: two skills (one whose name is not a valid Library name), a url server, a
+// program server, a server the bundle's rules refuse, and one plugin.
+func notCarriedHost(t *testing.T) *hostSvc {
+	t.Helper()
+	g := newHostSvc(t)
+	g.skill(t, "deploy", hostSkillBody("deploy"), nil)
+	g.skill(t, "odd", hostSkillBody("Odd Name"), nil)
+	g.h.write(t, ".claude.json", `{"mcpServers":{
+		"web":   {"type":"http","url":"https://mcp.example.com/mcp"},
+		"local": {"command":"npx","args":["-y","pkg"]},
+		"envy":  {"url":"https://e.example.com/","env":{"K":"env-value-here"}}
+	}}`)
+	g.h.plugins(t, installed(map[string]string{"quiet@mk": "/x/plugins/cache/mk/quiet/1.0"}), knownClean)
+	g.plugin(t, "quiet", map[string]string{".claude-plugin/plugin.json": `{"name":"quiet"}`})
+	return g
+}
+
+func readNotCarried(t *testing.T, g *hostSvc) ([]byte, NotCarried) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(g.Service.libDir, NotCarriedFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec NotCarried
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatalf("%s: %v", b, err)
+	}
+	return b, rec
+}
+
+// The record of what the trimmed bundle no longer carries is written once, at
+// the first start of this build, names only, 0600, inside the Library folder;
+// a later start (another host set, other accounts) leaves it as it is.
+func TestNotCarriedOverRecordedOnce(t *testing.T) {
+	g := notCarriedHost(t)
+	wrote, err := g.RecordNotCarried([]string{"work", "default"})
+	if err != nil || !wrote {
+		t.Fatalf("first record: %v %v", wrote, err)
+	}
+	p := filepath.Join(g.Service.libDir, NotCarriedFile)
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%s: %v %v", p, fi, err)
+	}
+	b, rec := readNotCarried(t, g)
+	want := NotCarried{
+		Accounts: []string{"default", "work"},
+		Skills:   []string{"Odd Name", "deploy"},
+		MCP:      []string{"local", "web"},
+		Plugins:  []string{"quiet"},
+		At:       rec.At,
+	}
+	if !reflect.DeepEqual(rec, want) || rec.At.IsZero() {
+		t.Fatalf("record = %+v\nwant %+v", rec, want)
+	}
+	// Names only: no path, address, command or value.
+	for _, never := range []string{g.h.home, "example.com", "npx", "env-value-here", "/x/plugins", "@mk"} {
+		if strings.Contains(string(b), never) {
+			t.Errorf("the record holds %q: %s", never, b)
+		}
+	}
+	// No stray file beside it.
+	if ents, _ := os.ReadDir(g.Service.libDir); len(ents) > 0 {
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), NotCarriedFile+".") {
+				t.Errorf("left %s behind", e.Name())
+			}
+		}
+	}
+
+	// A later start: the host changed and another account inherits now.
+	g.skill(t, "later", hostSkillBody("later"), nil)
+	wrote, err = g.RecordNotCarried([]string{"other"})
+	if err != nil || wrote {
+		t.Fatalf("second record: %v %v, want left alone", wrote, err)
+	}
+	if again, _ := os.ReadFile(p); string(again) != string(b) {
+		t.Fatalf("the record changed:\n%s\n%s", b, again)
+	}
+}
+
+// With no inheriting account nothing was carried, so the record names no
+// account and no item (a fresh install writes it too, so a later tick does not
+// turn the next start into a first one).
+func TestNotCarriedOverRecordedEmptyWithoutInheritingAccounts(t *testing.T) {
+	g := notCarriedHost(t)
+	if wrote, err := g.RecordNotCarried(nil); err != nil || !wrote {
+		t.Fatalf("record: %v %v", wrote, err)
+	}
+	_, rec := readNotCarried(t, g)
+	if len(rec.Accounts)+len(rec.Skills)+len(rec.MCP)+len(rec.Plugins) != 0 {
+		t.Fatalf("record = %+v", rec)
+	}
+	if _, ok := g.NotCarriedFor("default"); ok {
+		t.Fatal("an account not in the record has counts")
+	}
+}
+
+// The counts New session shows (Q6): per kind, the recorded items still on
+// this machine, not in the Library, and that "Add from this machine" can tick.
+// Each goes away by itself when its item is added or gone from the host
+// (CLAUDE.md "visible means one step"); an account not in the record has none.
+func TestNotCarriedOverLineGoesWhenAdded(t *testing.T) {
+	g := notCarriedHost(t)
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	counts := func() NotCarriedCounts {
+		t.Helper()
+		c, ok := g.NotCarriedFor("default")
+		if !ok {
+			t.Fatal("default is in the record")
+		}
+		return c
+	}
+	// deploy (odd's name is not valid: not tickable), web (local starts a
+	// program, envy was never carried), quiet.
+	if c := counts(); c != (NotCarriedCounts{Skills: 1, MCP: 1, Plugins: 1}) {
+		t.Fatalf("counts = %+v", c)
+	}
+	if _, ok := g.NotCarriedFor("work"); ok {
+		t.Fatal("an account not in the record has counts")
+	}
+
+	// Added under the name 1a gives it: the skill no longer counts.
+	g.storeSkill(t, "deploy")
+	if c := counts(); c != (NotCarriedCounts{MCP: 1, Plugins: 1}) {
+		t.Fatalf("after adding the skill: %+v", c)
+	}
+	// The server added under another name, by its address.
+	e := mcpEntry("renamed")
+	e.Source.URL = "https://mcp.example.com/mcp"
+	if err := g.st.Add(e, "", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if c := counts(); c != (NotCarriedCounts{Plugins: 1}) {
+		t.Fatalf("after adding the server: %+v", c)
+	}
+	// The plugin gone from this machine.
+	g.h.plugins(t, installed(map[string]string{}), knownClean)
+	if c := counts(); c != (NotCarriedCounts{}) {
+		t.Fatalf("after the plugin left the host: %+v", c)
+	}
+	// A recorded item that comes back and is not in the Library counts again.
+	g.st.Remove(KindSkill, "deploy", "tester")
+	if c := counts(); c != (NotCarriedCounts{Skills: 1}) {
+		t.Fatalf("after removing the skill from the Library: %+v", c)
+	}
+}
+
+// No record (a start that has not written one yet, or a damaged file): no
+// counts for anyone, and the list keeps its own order.
+func TestNotCarriedOverNoRecordNoCounts(t *testing.T) {
+	g := notCarriedHost(t)
+	if _, ok := g.NotCarriedFor("default"); ok {
+		t.Fatal("counts without a record")
+	}
+	if err := os.WriteFile(filepath.Join(g.Service.libDir, NotCarriedFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.NotCarriedFor("default"); ok {
+		t.Fatal("counts from a damaged record")
+	}
+	if _, err := g.HostList(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// "Add from this machine" lists the recorded items first in each group, in
+// the group's own order; the rest follow in that order too.
+func TestHostListPutsNotCarriedFirst(t *testing.T) {
+	g := newHostSvc(t)
+	g.skill(t, "zz-old", hostSkillBody("zz-old"), nil)
+	g.h.write(t, ".claude.json", `{"mcpServers":{"zz":{"url":"https://zz.example.com/mcp"}}}`)
+	g.h.plugins(t, installed(map[string]string{"zz@mk": "/x/plugins/cache/mk/zz/1.0"}), knownClean)
+	g.plugin(t, "zz", map[string]string{".claude-plugin/plugin.json": `{"name":"zz"}`})
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	// Installed after the record.
+	g.skill(t, "aa-new", hostSkillBody("aa-new"), nil)
+	g.skill(t, "mm-new", hostSkillBody("mm-new"), nil)
+	g.h.write(t, ".claude.json", `{"mcpServers":{
+		"aa":{"url":"https://aa.example.com/mcp"},
+		"zz":{"url":"https://zz.example.com/mcp"},
+		"mm":{"url":"https://mm.example.com/mcp"}}}`)
+	g.h.plugins(t, installed(map[string]string{
+		"aa@mk": "/x/plugins/cache/mk/aa/1.0",
+		"zz@mk": "/x/plugins/cache/mk/zz/1.0",
+	}), knownClean)
+	g.plugin(t, "aa", map[string]string{".claude-plugin/plugin.json": `{"name":"aa"}`})
+
+	got, err := g.HostList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skills, mcp, plugins []string
+	for _, r := range got.Skills {
+		skills = append(skills, r.Name)
+	}
+	for _, r := range got.MCP {
+		mcp = append(mcp, r.Name)
+	}
+	for _, r := range got.Plugins {
+		plugins = append(plugins, r.Name)
+	}
+	if strings.Join(skills, ",") != "zz-old,aa-new,mm-new" || strings.Join(mcp, ",") != "zz,aa,mm" || strings.Join(plugins, ",") != "zz,aa" {
+		t.Fatalf("order: skills %v mcp %v plugins %v", skills, mcp, plugins)
+	}
+}

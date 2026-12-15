@@ -25,8 +25,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/culiops/culibox/internal/box"
 )
 
 const (
@@ -44,8 +42,10 @@ const (
 	// bundle built before it rebuilds once. v5 puts the files CLAUDE.md imports
 	// beside the bundle (<dir>.imports) and lists them in the lock. v6 writes the
 	// attribution-off settings, so a cached v5 bundle must not outlive the upgrade.
+	// v7 leaves the host's skills, MCP servers and plugins out (Library slice
+	// 2: they come from the Library), so no cached bundle keeps carrying them.
 	// Bundle hashes are not part of the box key, so no box is recreated by that.
-	layoutMarker = "layout\x00v6\n"
+	layoutMarker = "layout\x00v7\n"
 	// maxLinkDepth bounds symlink following. A cycle must terminate rather than
 	// hang the daemon before a spawn.
 	maxLinkDepth = 8
@@ -59,22 +59,26 @@ const (
 
 // allowlist is every entry that may enter a bundle, and how it is treated.
 // Adding a key is a deliberate act; a new file in the source directory stays out
-// by default rather than leaking by default.
+// by default rather than leaking by default. The host's skills are not in it: a
+// box takes skills from the Library (Library slice 2), so the inherit tick
+// brings CLAUDE.md, the settings keep-list, agents and commands only.
 var allowlist = []entry{
 	{rel: "CLAUDE.md", dir: false},
-	{rel: "skills", dir: true},
 	{rel: "agents", dir: true},
 	{rel: "commands", dir: true},
 }
 
-// AllowlistNames is the personal-config allowlist, shared with agent accounts
-// that inherit the default account's config.
+// inheritNames is what an agent account that inherits the default account's
+// config links on the host (account provisioning, the host tier). It keeps
+// skills: the Library never reaches a host-tier session, so those skills
+// would have no way back.
+var inheritNames = []string{"CLAUDE.md", "skills", "agents", "commands"}
+
+// AllowlistNames is the personal-config list shared with host-tier agent
+// accounts that inherit the default account's config. It is not the box
+// bundle's allowlist, which leaves skills out.
 func AllowlistNames() []string {
-	out := make([]string, len(allowlist))
-	for i, e := range allowlist {
-		out[i] = e.rel
-	}
-	return out
+	return slices.Clone(inheritNames)
 }
 
 type entry struct {
@@ -150,13 +154,6 @@ type Built struct {
 	Hash   string
 	Lock   Lock
 	Reused bool
-
-	// The plugin verdict this bundle was built for. Not part of the lock: the
-	// plugin snapshot lives beside the bundle dirs, so the verdict is recomputed
-	// on every Ensure and carried here so the provider hands out exactly the
-	// mounts the bundle's settings were decided against.
-	pluginMounts []box.Mount
-	pluginDrops  []Drop
 }
 
 // Options configures a Manager.
@@ -280,12 +277,13 @@ var homeCredentialPaths = []string{".aws", ".config/gh", ".kube", ".gnupg", ".ne
 // Ensure returns a bundle for the current source, building it if the source
 // changed. Reuse requires the lock file, which is written last — so a build that
 // died half-way cannot be mistaken for a complete one.
+//
+// The host's MCP servers and plugins are not part of a bundle (Library slice
+// 2): mcp.json holds the image's servers only, settings.json never carries
+// enabledPlugins, and no plugin snapshot is made or mounted.
 func (m *Manager) Ensure() (*Built, error) {
-	// Decided once per Ensure so the hash, the settings and the mounts agree
-	// even if the host plugin dir changes mid-call.
-	ps := pluginSnapshot(m.opts.Source, m.opts.Root, m.snapshotGuard())
-	mounted := len(ps.mounts) > 0
-	mcp := readMCPSource(m.opts.MCPFile)
+	const mounted = false
+	mcp := noHostMCP()
 	imports := m.Imports()
 	// Read once: EntryCommandsFunc can answer differently on a second call (a
 	// plugin added mid-build), and the hash and the probe must see one list.
@@ -304,10 +302,17 @@ func (m *Manager) Ensure() (*Built, error) {
 			return nil, err
 		}
 	}
-	built.pluginMounts, built.pluginDrops = ps.mounts, ps.drops
 	dirNow := built.Dir
 	m.last.Store(&dirNow)
 	return built, nil
+}
+
+// noHostMCP is the MCP source a bundle is built from: no server of the host's
+// own. The image's servers are merged in as before (mergeImageMCP); the
+// host's come from the Library now (Library slice 2), so the host file is
+// never read for a bundle.
+func noHostMCP() mcpSource {
+	return mcpSource{raw: []byte(`{}`)}
 }
 
 // snapshotGuard is this Manager's lock and touch, for the plugin snapshots.
@@ -599,11 +604,10 @@ func (m *Manager) materialize(hash, imageID, final string, pluginsMounted bool, 
 
 	// settings.json: keep-list filtered, never copied verbatim.
 	settings, sdrops := filterSettings(filepath.Join(m.opts.Source, "settings.json"))
-	if !pluginsMounted {
-		// No extra drop row: the plugins drop (or the user's having no plugins)
-		// already explains why none load.
-		delete(settings, "enabledPlugins")
-	}
+	// Always stripped: a bundle mounts no plugin set (Library plugins load
+	// through their own flag), and without one a box would git-clone the
+	// marketplace and install unpinned plugins from the network.
+	delete(settings, "enabledPlugins")
 	lock.Dropped = append(lock.Dropped, sdrops...)
 	if err := m.applyStatusLine(tmp, settings, &lock); err != nil {
 		return nil, err

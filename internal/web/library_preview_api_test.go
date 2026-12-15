@@ -39,7 +39,7 @@ func TestProfileLibraryPreview(t *testing.T) {
 			{Kind: "mcp", Name: "docs-kb", Entry: "docs-kb", Reason: secret, Host: "docs.example.com", Port: 443, Code: "not_allowed", Allowable: true},
 			{Kind: "mcp", Name: "sentry-prod", Entry: "sentry", Reason: secret, Code: "token_stale", Token: "sentry-prod"},
 			{Kind: "mcp", Name: "sentry", Entry: "sentry", Reason: secret, Code: "credential", Provider: "Sentry"},
-			{Kind: "skill", Name: "tf-review", Entry: "tf-review", Reason: secret, Code: "host_skill"},
+			{Kind: "skill", Name: "tf-review", Entry: "tf-review", Reason: secret, Code: "image"},
 			{Kind: "mcp", Name: "uncoded", Reason: "replaced by token entry x"},
 		}}
 		var calls []string
@@ -52,7 +52,7 @@ func TestProfileLibraryPreview(t *testing.T) {
 			`{"name":"docs-kb","entry":"docs-kb","kind":"mcp","code":"not_allowed","host":"docs.example.com","port":443,"allowable":true},` +
 			`{"name":"sentry-prod","entry":"sentry","kind":"mcp","code":"token_stale"},` +
 			`{"name":"sentry","entry":"sentry","kind":"mcp","code":"credential","provider":"Sentry"},` +
-			`{"name":"tf-review","entry":"tf-review","kind":"skill","code":"host_skill"}]}`
+			`{"name":"tf-review","entry":"tf-review","kind":"skill","code":"image"}]}`
 		if got := strings.TrimSpace(rec.Body.String()); got != want {
 			t.Fatalf("body\n%s\nwant\n%s", got, want)
 		}
@@ -229,5 +229,39 @@ func TestLibraryPreviewPluginServerLeftOutAtCompose(t *testing.T) {
 		`{"name":"docs-kb","entry":"docs-kb","kind":"mcp","code":"image"}]}`
 	if body := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || body != want {
 		t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, body, want)
+	}
+}
+
+// Library slice 2 (B5, R16, R31): the preview carries not_carried, the counts
+// of what an account named in the record no longer gets from this machine,
+// whatever the project picks (none here); an account not in the record, or no
+// counter wired, gets no member at all.
+func TestProfileLibraryPreviewNotCarried(t *testing.T) {
+	var calls []string
+	s := libraryPreviewServer(t, session.LibraryPreview{}, &calls)
+	s.LibraryPreview = nil // no picks are read: the counts do not depend on them
+	var asked []string
+	s.LibraryNotCarried = func(acct string) (skills, mcp, plugins int, ok bool) {
+		asked = append(asked, acct)
+		if acct == "inherit" {
+			return 2, 0, 1, true
+		}
+		return 0, 0, 0, false
+	}
+	rec := mcpLeftOutGet(s, "lib/library?account=inherit")
+	want := `{"mcp":[],"skills":[],"left_out":[],"not_carried":{"skills":2,"mcp":0,"plugins":1}}`
+	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != want {
+		t.Fatalf("status %d body\n%s\nwant\n%s", rec.Code, got, want)
+	}
+	rec = mcpLeftOutGet(s, "lib/library")
+	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || strings.Contains(got, "not_carried") {
+		t.Fatalf("an account not in the record: status %d body %s", rec.Code, got)
+	}
+	if strings.Join(asked, ",") != "inherit,own" {
+		t.Fatalf("asked for %q", asked)
+	}
+	s.LibraryNotCarried = nil
+	if got := mcpLeftOutGet(s, "lib/library?account=inherit").Body.String(); strings.Contains(got, "not_carried") {
+		t.Fatalf("no counter wired: %s", got)
 	}
 }

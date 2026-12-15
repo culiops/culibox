@@ -201,6 +201,12 @@ type Server struct {
 	// LibraryHost counts the skills and MCP servers the host's own agent setup
 	// holds; ok false (no bundle yet) leaves "host" out of GET /api/library.
 	LibraryHost func() (skills, mcp int, ok bool)
+	// LibraryNotCarried counts, for an account named in the Library's record of
+	// what boxes no longer get from this machine (library.NotCarriedFile), the
+	// recorded skills, MCP servers and plugins still to add; ok false for any
+	// other account. Nil → GET /api/profiles/{name}/library sends no
+	// not_carried.
+	LibraryNotCarried func(account string) (skills, mcp, plugins int, ok bool)
 	// LibraryPreview answers what a box session of a saved project would do with
 	// its Library entries (GET /api/profiles/{name}/library): the wiring calls
 	// session.PreviewLibrary with the project's picks and draft bindings. Nil →

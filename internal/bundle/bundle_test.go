@@ -48,7 +48,8 @@ func TestBundleNeverCopiesAnythingOutsideTheAllowlist(t *testing.T) {
 	src := realisticSource(t)
 	b := buildForTest(t, src)
 
-	forbidden := []string{"secrets.zsh", "api_key", "cf_key", "gh_key", "history.jsonl", "projects", "cache", "backups"}
+	// skills: a box takes skills from the Library (Library slice 2).
+	forbidden := []string{"secrets.zsh", "api_key", "cf_key", "gh_key", "history.jsonl", "projects", "cache", "backups", "skills"}
 	var got []string
 	err := filepath.WalkDir(b.Dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -69,15 +70,17 @@ func TestBundleNeverCopiesAnythingOutsideTheAllowlist(t *testing.T) {
 		}
 	}
 	// and it did copy what it should
-	for _, want := range []string{"CLAUDE.md", filepath.Join("skills", "demo", "SKILL.md"), "settings.json", "mcp.json"} {
+	for _, want := range []string{"CLAUDE.md", filepath.Join("agents", "reviewer.md"), filepath.Join("commands", "deploy.md"), "settings.json", "mcp.json"} {
 		if _, err := os.Stat(filepath.Join(b.Dir, want)); err != nil {
 			t.Fatalf("bundle is missing %q: %v", want, err)
 		}
 	}
 }
 
-// Skills are commonly symlinked in from sibling repos; those targets do not
-// exist inside a box, so a link that survives materialization is a broken skill.
+// Agents and commands, like skills before them, are commonly symlinked in from
+// sibling repos; those targets do not exist inside a box, so a link that
+// survives materialization is broken. (Skills left the bundle in Library slice
+// 2; the walk is the same for every allowlisted folder.)
 func TestSymlinkedSkillsAreDereferenced(t *testing.T) {
 	src := realisticSource(t)
 	other := t.TempDir()
@@ -87,12 +90,12 @@ func TestSymlinkedSkillsAreDereferenced(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(other, "shared", "SKILL.md"), []byte("# shared"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(other, "shared"), filepath.Join(src, "skills", "shared")); err != nil {
+	if err := os.Symlink(filepath.Join(other, "shared"), filepath.Join(src, "agents", "shared")); err != nil {
 		t.Fatal(err)
 	}
 	b := buildForTest(t, src)
 
-	p := filepath.Join(b.Dir, "skills", "shared", "SKILL.md")
+	p := filepath.Join(b.Dir, "agents", "shared", "SKILL.md")
 	fi, err := os.Lstat(p)
 	if err != nil {
 		t.Fatalf("symlinked skill was not materialized: %v", err)
@@ -116,15 +119,15 @@ func TestSymlinkToAnEnclosingTreeIsSkipped(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(parent, "id_rsa"), []byte("PRIVATE KEY"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(parent, filepath.Join(src, "skills", "escape")); err != nil {
+	if err := os.Symlink(parent, filepath.Join(src, "agents", "escape")); err != nil {
 		t.Fatal(err)
 	}
 	b := buildForTest(t, src)
 
-	if _, err := os.Stat(filepath.Join(b.Dir, "skills", "escape", "id_rsa")); err == nil {
+	if _, err := os.Stat(filepath.Join(b.Dir, "agents", "escape", "id_rsa")); err == nil {
 		t.Fatal("a symlink to an enclosing directory pulled host content into the bundle")
 	}
-	if !b.Lock.hasDrop("symlink", "skills/escape") {
+	if !b.Lock.hasDrop("symlink", "agents/escape") {
 		t.Fatalf("the skipped link must be named in the lock, got %+v", b.Lock.Dropped)
 	}
 }
@@ -132,11 +135,11 @@ func TestSymlinkToAnEnclosingTreeIsSkipped(t *testing.T) {
 // A cycle must terminate rather than hang the daemon before a spawn.
 func TestSymlinkCycleTerminates(t *testing.T) {
 	src := realisticSource(t)
-	loop := filepath.Join(src, "skills", "loop")
+	loop := filepath.Join(src, "agents", "loop")
 	if err := os.MkdirAll(loop, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(src, "skills"), filepath.Join(loop, "back")); err != nil {
+	if err := os.Symlink(filepath.Join(src, "agents"), filepath.Join(loop, "back")); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
@@ -178,15 +181,18 @@ func TestUnchangedSourceReusesTheCachedBundle(t *testing.T) {
 	}
 }
 
-func TestEditingASkillInvalidatesTheCache(t *testing.T) {
+// Replaces TestEditingASkillInvalidatesTheCache: skills left the bundle
+// (Library slice 2; TestBundleTrimmedScopeHasNoSkillsMCPPlugins pins that a
+// skill edit no longer rebuilds it), and an agent edit still does.
+func TestEditingAnAgentInvalidatesTheCache(t *testing.T) {
 	src := realisticSource(t)
 	a := buildForTest(t, src)
-	if err := os.WriteFile(filepath.Join(src, "skills", "demo", "SKILL.md"), []byte("# changed"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "agents", "reviewer.md"), []byte("# changed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bb := buildForTest(t, src)
 	if a.Hash == bb.Hash {
-		t.Fatal("editing a skill must change the bundle hash")
+		t.Fatal("editing an agent must change the bundle hash")
 	}
 }
 
@@ -213,8 +219,9 @@ func TestAllowlistNames(t *testing.T) {
 }
 
 // #3: host claude rewrites ~/.claude.json constantly (tips, stats, project
-// state). Only its mcpServers reach the bundle, so only they may move the hash;
-// before, every spawn materialized an identical new bundle dir.
+// state); before, every spawn materialized an identical new bundle dir. Since
+// Library slice 2 not even its mcpServers reach the bundle, so no change to the
+// file moves the hash: churn, an edited server, an invalid or an absent file.
 func TestMCPFileChurnOutsideMCPServersReusesTheBundle(t *testing.T) {
 	src := realisticSource(t)
 	mcp := filepath.Join(src, "..", ".claude.json")
@@ -234,17 +241,13 @@ func TestMCPFileChurnOutsideMCPServersReusesTheBundle(t *testing.T) {
 	}
 	write(`{"mcpServers": {"a": {"command": "npx", "args": ["y"]}}}`)
 	c := buildForTest(t, src)
-	if c.Hash == bb.Hash {
-		t.Fatal("editing an MCP server must change the bundle hash")
-	}
-	// Absent and invalid files each build a bundle saying so, apart from a valid one.
 	write(`{not json`)
 	d := buildForTest(t, src)
 	if err := os.Remove(mcp); err != nil {
 		t.Fatal(err)
 	}
 	e := buildForTest(t, src)
-	if d.Hash == c.Hash || e.Hash == c.Hash || d.Hash == e.Hash {
-		t.Fatalf("absent/invalid MCP file must hash apart: valid %s invalid %s absent %s", c.Hash, d.Hash, e.Hash)
+	if c.Hash != a.Hash || d.Hash != a.Hash || e.Hash != a.Hash {
+		t.Fatalf("the host MCP file moved the bundle hash: %s edited %s invalid %s absent %s", a.Hash, c.Hash, d.Hash, e.Hash)
 	}
 }

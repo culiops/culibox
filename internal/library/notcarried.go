@@ -1,0 +1,212 @@
+package library
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"slices"
+	"sort"
+	"time"
+)
+
+// NotCarriedFile is the record, inside the Library folder, of what an
+// inheriting account's boxes got from this machine's own setup before Library
+// slice 2 and no longer get: the names of the host's skills, MCP servers and
+// plugins the bundle carried, and the accounts that inherited them. It is
+// written once, at the first start of a build with the trimmed bundle, and
+// never rewritten. Names only, 0600, host-only: no box mounts the Library
+// folder itself (the session folders live elsewhere).
+const NotCarriedFile = "not-carried.json"
+
+// NotCarried is the record's shape. Each list is sorted and holds names as
+// "Add from this machine" lists them (a skill by its SKILL.md header name,
+// else its folder; a plugin by the part of its installed key before '@'; a
+// server by its key).
+type NotCarried struct {
+	Accounts []string  `json:"accounts"`
+	Skills   []string  `json:"skills"`
+	MCP      []string  `json:"mcp"`
+	Plugins  []string  `json:"plugins"`
+	At       time.Time `json:"at"`
+}
+
+// NotCarriedCounts is, per kind, how many recorded items an account's New
+// session still names: on this machine, not in the Library, and tickable in
+// "Add from this machine" (ruling R29).
+type NotCarriedCounts struct {
+	Skills  int `json:"skills"`
+	MCP     int `json:"mcp"`
+	Plugins int `json:"plugins"`
+}
+
+// RecordNotCarried writes NotCarriedFile once: accounts are the accounts whose
+// tick was on at this start (the default account as "default"), and the names
+// are what the bundle carried into their boxes, read from this machine's
+// setup now (every listed skill, every server the bundle's MCP rules kept,
+// every installed plugin). With no inheriting account nothing was carried, and
+// the record names nothing. wrote is false when a record is already there
+// (or anything else is at its name: it is never followed or replaced).
+// ErrNotFound when no host setup is wired.
+func (s *Service) RecordNotCarried(accounts []string) (wrote bool, err error) {
+	root, err := os.OpenRoot(s.libDir)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	if _, err := root.Lstat(NotCarriedFile); err == nil {
+		return false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	set, ok := s.hostSetup()
+	if !ok {
+		return false, ErrNotFound
+	}
+	rec := NotCarried{Accounts: sortedUnique(accounts), Skills: []string{}, MCP: []string{}, Plugins: []string{}, At: s.now().UTC()}
+	if len(rec.Accounts) > 0 {
+		for _, r := range s.hostSkillRows(set) {
+			rec.Skills = append(rec.Skills, r.row.Name)
+		}
+		for _, m := range set.MCP {
+			if m.Reason == "" {
+				rec.MCP = append(rec.MCP, hostDisplayName(m.Name))
+			}
+		}
+		for _, p := range set.Plugins {
+			rec.Plugins = append(rec.Plugins, hostDisplayName(p.Name))
+		}
+	}
+	rec.Skills, rec.MCP, rec.Plugins = sortedUnique(rec.Skills), sortedUnique(rec.MCP), sortedUnique(rec.Plugins)
+	b, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	return writeOnce(root, NotCarriedFile, b)
+}
+
+// writeOnce makes name (relative to root) hold b, 0600, only if nothing is at
+// name: written in full to a temp file first, then hard-linked into place, so
+// the name never shows a part-written file and an existing one is never
+// replaced (link fails on an existing name).
+func writeOnce(root *os.Root, name string, b []byte) (bool, error) {
+	tmp := name + ".tmp"
+	_ = root.Remove(tmp) // a leftover of a start that died mid-write
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false, err
+	}
+	defer root.Remove(tmp)
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return false, err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return false, err
+	}
+	if err := f.Close(); err != nil {
+		return false, err
+	}
+	if err := root.Link(tmp, name); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func sortedUnique(in []string) []string {
+	out := slices.Clone(in)
+	if out == nil {
+		out = []string{}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// notCarried reads the record; ok is false when there is none or it cannot be
+// read (then nobody gets counts and the list keeps its own order).
+func (s *Service) notCarried() (NotCarried, bool) {
+	root, err := os.OpenRoot(s.libDir)
+	if err != nil {
+		return NotCarried{}, false
+	}
+	defer root.Close()
+	fi, err := root.Lstat(NotCarriedFile)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
+		return NotCarried{}, false
+	}
+	b, err := root.ReadFile(NotCarriedFile)
+	if err != nil {
+		return NotCarried{}, false
+	}
+	var rec NotCarried
+	if json.Unmarshal(b, &rec) != nil {
+		return NotCarried{}, false
+	}
+	return rec, true
+}
+
+// NotCarriedFor is the counts for New session for an account named in the
+// record, whatever its tick is now (ruling R31); ok is false for any other
+// account, with no record, or with no host setup wired. A recorded item
+// counts while this machine still lists it, the Library does not have it
+// (taken: by name, or a server by its address too) and it can be ticked, so
+// each count goes to zero by itself as items are added or leave the host.
+func (s *Service) NotCarriedFor(account string) (NotCarriedCounts, bool) {
+	rec, ok := s.notCarried()
+	if !ok || !slices.Contains(rec.Accounts, account) {
+		return NotCarriedCounts{}, false
+	}
+	set, ok := s.hostSetup()
+	if !ok {
+		return NotCarriedCounts{}, false
+	}
+	var out NotCarriedCounts
+	if len(rec.Skills) > 0 {
+		var rows []HostRow
+		for _, r := range s.hostSkillRows(set) {
+			rows = append(rows, r.row)
+		}
+		out.Skills = countOpen(rec.Skills, rows)
+	}
+	if len(rec.MCP) > 0 {
+		var rows []HostRow
+		for _, r := range s.hostMCPRows(set) {
+			rows = append(rows, r.row.HostRow)
+		}
+		out.MCP = countOpen(rec.MCP, rows)
+	}
+	if len(rec.Plugins) > 0 {
+		var rows []HostRow
+		for _, r := range s.hostPluginRows(set, false) {
+			rows = append(rows, r.row.HostRow)
+		}
+		out.Plugins = countOpen(rec.Plugins, rows)
+	}
+	return out, true
+}
+
+// countOpen is how many distinct recorded names a row can still be ticked for.
+func countOpen(recorded []string, rows []HostRow) int {
+	left := map[string]bool{}
+	for _, r := range rows {
+		if r.Reason == "" && !r.Taken && slices.Contains(recorded, r.Name) {
+			left[r.Name] = true
+		}
+	}
+	return len(left)
+}
+
+// recordedFirst moves the rows whose name the record holds to the front,
+// keeping the order within each part.
+func recordedFirst[R any](rows []R, recorded []string, name func(R) string) {
+	if len(recorded) == 0 {
+		return
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		return slices.Contains(recorded, name(rows[i])) && !slices.Contains(recorded, name(rows[j]))
+	})
+}

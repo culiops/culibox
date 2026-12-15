@@ -230,46 +230,22 @@ func (m *Manager) GC(ctx context.Context, mounts MountLister) (GCReport, error) 
 	return rep, errors.Join(errs...)
 }
 
-// currentHashes is what the source hashes to now, under both plugin verdicts. The
-// verdict comes from pluginSnapshot, which publishes a snapshot dir, and a pass
-// must not write, so both hashes are protected: at worst one old dir stays.
+// currentHashes is what the source hashes to now, as Ensure hashes it: no
+// host MCP server and no plugin set (Library slice 2).
 func (m *Manager) currentHashes() (map[string]bool, error) {
-	mcp := readMCPSource(m.opts.MCPFile)
-	imports := m.Imports()
-	entryCmds := m.entryCommands()
-	out := map[string]bool{}
-	for _, mounted := range []bool{true, false} {
-		h, _, err := m.sourceHash(mounted, mcp, imports, entryCmds)
-		if err != nil {
-			return nil, err
-		}
-		out[h] = true
-	}
-	return out, nil
-}
-
-// currentSnapshots is the snapshot names the host plugin set fingerprints to now,
-// read without publishing anything. A set the verdict refuses or that cannot be
-// walked is an error rather than "none": it may be a passing state, and the next
-// spawn would then want what was removed. No plugins at all is a real none.
-func (m *Manager) currentSnapshots() (map[string]bool, error) {
-	pdir, fi, verdict, ok := pluginGate(m.opts.Source)
-	if !ok {
-		if len(verdict.drops) > 0 {
-			return nil, fmt.Errorf("%s %s", verdict.drops[0].Name, verdict.drops[0].Reason)
-		}
-		return nil, nil
-	}
-	src, states, err := fingerprintSlots(pdir, fi, m.opts.Root)
+	h, _, err := m.sourceHash(false, noHostMCP(), m.Imports(), m.entryCommands())
 	if err != nil {
 		return nil, err
 	}
-	defer src.Close()
-	out := map[string]bool{}
-	for _, st := range states {
-		out[filepath.Base(st.final)] = true
-	}
-	return out, nil
+	return map[string]bool{h: true}, nil
+}
+
+// currentSnapshots is the plugin snapshot names a spawn would want now: none.
+// A bundle no longer carries the host's plugins (Library slice 2), so every
+// snapshot left by an earlier build is a candidate, removed once it is old
+// enough and no container mounts it (a live box made before keeps its own).
+func (m *Manager) currentSnapshots() (map[string]bool, error) {
+	return map[string]bool{}, nil
 }
 
 // scanGC reads the root and sorts what it finds. It writes nothing. An entry that

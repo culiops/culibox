@@ -621,45 +621,40 @@ func TestSpawnLibraryVMFolderListUnreadableKeepsThePlainLine(t *testing.T) {
 	}
 }
 
-// An inheriting account whose host bundle carries a skill of the same name:
-// the Library one is left out (R7, the agent would list both) and not copied.
-// A non-inheriting account never gets the host's skills, so it gets the copy.
-func TestSpawnLibraryHostSkillClash(t *testing.T) {
+// Replaces TestSpawnLibraryHostSkillClash (R7). Library slice 2 (B5): no host
+// skill reaches a box, so a Library skill never clashes with one, for an
+// inheriting account or not, even when the grant's bundle dir still holds a
+// skills folder of that name (a bundle built before the trim): every pick is
+// copied and nothing is left out.
+func TestNoHostSkillClashAfterTrim(t *testing.T) {
 	bundleDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(bundleDir, "skills", "check-deck"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	picks := []config.LibraryPick{pick("skill", "check-deck"), pick("skill", "tf-review")}
-	t.Run("inheriting", func(t *testing.T) {
-		b := libBundles()
-		b.dir = bundleDir
-		r := libManager(t, "claude", account.DefaultResolved(""), b, picks)
-		r.addSkill(t, "check-deck")
-		r.addSkill(t, "tf-review")
-		s := r.spawn(t, "")
-		if !slices.Equal(s.BundleDrops, []bundle.Drop{library.HostSkillClash("check-deck")}) {
-			t.Fatalf("drops = %+v", s.BundleDrops)
-		}
-		ents, _ := os.ReadDir(filepath.Join(r.folder(s.ID), ".claude", "skills"))
-		if len(ents) != 1 || ents[0].Name() != "tf-review" {
-			t.Fatalf("copied %v", ents)
-		}
-	})
-	t.Run("not inheriting", func(t *testing.T) {
-		b := libBundles()
-		b.dir = bundleDir
-		r := libManager(t, "claude", workAccount(false), b, picks)
-		r.addSkill(t, "check-deck")
-		r.addSkill(t, "tf-review")
-		s := r.spawn(t, "")
-		if len(s.BundleDrops) != 0 {
-			t.Fatalf("drops = %+v", s.BundleDrops)
-		}
-		ents, _ := os.ReadDir(filepath.Join(r.folder(s.ID), ".claude", "skills"))
-		if len(ents) != 2 {
-			t.Fatalf("copied %v", ents)
-		}
-	})
+	for name, acct := range map[string]account.Resolved{
+		"default, tick on": account.DefaultResolved(""),
+		"inheriting":       workAccount(true),
+		"not inheriting":   workAccount(false),
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := libBundles()
+			b.dir = bundleDir
+			r := libManager(t, "claude", acct, b, picks)
+			r.addSkill(t, "check-deck")
+			r.addSkill(t, "tf-review")
+			s := r.spawn(t, "")
+			for _, d := range s.BundleDrops {
+				if d.Code == bundle.CodeHostSkill || d.Kind == "skill" {
+					t.Fatalf("drops = %+v", s.BundleDrops)
+				}
+			}
+			ents, _ := os.ReadDir(filepath.Join(r.folder(s.ID), ".claude", "skills"))
+			if len(ents) != 2 {
+				t.Fatalf("copied %v", ents)
+			}
+		})
+	}
 }
 
 // A skill whose copy fails its inventory check is left out, never half there;

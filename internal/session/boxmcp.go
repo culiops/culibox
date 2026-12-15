@@ -29,7 +29,7 @@ func PreviewMCPLeftOut(src MCPPreviewer, bin string, acct account.Resolved, bs c
 	if src == nil || !bs.Any() || !takesMCPConfig(bin) {
 		return nil, nil
 	}
-	includeUser := acct.IsDefault || acct.InheritPersonal
+	includeUser := acct.InheritPersonal
 	entries, _ := tokenServers(bs, nil)
 	if !includeUser && len(entries) == 0 {
 		return nil, nil

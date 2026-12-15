@@ -786,6 +786,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			// built from (the same deny list, the same source).
 			if libSvc != nil {
 				libSvc.SetHost(bm.HostSetup)
+				// Once per data root, at the first start of a build whose
+				// bundle no longer carries the host's skills, MCP servers and
+				// plugins: what they were, for New session's counts.
+				recordLibraryNotCarried(libSvc, accts, log.Printf)
 			}
 			log.Printf("config bundle source: %s", src)
 		}
@@ -1235,6 +1239,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		}
 		if bundles != nil {
 			srv.LibraryFromHost = libSvc // the service got its host setup above; never a typed nil
+			srv.LibraryNotCarried = libraryNotCarriedFunc(libSvc)
 		}
 		srv.LibraryPreview = libraryPreviewFunc(pm.DraftBindings, libHooks, libPreviewSrc, brokerSvc != nil)
 	}

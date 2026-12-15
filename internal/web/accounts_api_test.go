@@ -267,3 +267,63 @@ func TestAccountsTokenSavedAt(t *testing.T) {
 		t.Errorf("unwired lookup: %s", rec.Body)
 	}
 }
+
+// Library slice 2 (B5, R17): the default account has a tick like every other
+// account. GET shows it (ON with no stored tick); PUT /api/accounts/default
+// takes inherit_personal and nothing else, and never writes a "default" row
+// into accounts.json.
+func TestAccountDefaultTick(t *testing.T) {
+	s, _, data := acctServer(t)
+	defaultRow := func() map[string]any {
+		t.Helper()
+		rec := doJSON(t, s.handleAccounts, "GET", "/api/accounts", "")
+		var list []map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list) == 0 || list[0]["name"] != "default" {
+			t.Fatalf("list = %s", rec.Body)
+		}
+		return list[0]
+	}
+	if row := defaultRow(); row["inherit_personal"] != true || row["default"] != true {
+		t.Fatalf("default row = %v, want the tick on", row)
+	}
+	for _, body := range []string{
+		`{}`,
+		`{"token_secret":"X"}`,
+		`{"inherit_personal":false,"token_secret":""}`,
+		`{"inherit_personal":"no"}`,
+		`{"inherit_personal":false,"provider":"codex"}`,
+	} {
+		if rec := doJSON(t, s.handleAccount, "PUT", "/api/accounts/default", body); rec.Code != 400 {
+			t.Fatalf("PUT default %s: %d %s, want 400", body, rec.Code, rec.Body)
+		}
+	}
+	if row := defaultRow(); row["inherit_personal"] != true {
+		t.Fatalf("a refused PUT changed the tick: %v", row)
+	}
+	rec := doJSON(t, s.handleAccount, "PUT", "/api/accounts/default", `{"inherit_personal":false}`)
+	if rec.Code != 200 {
+		t.Fatalf("PUT default: %d %s", rec.Code, rec.Body)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got["name"] != "default" || got["default"] != true || got["inherit_personal"] != nil {
+		t.Fatalf("PUT default reply = %s", rec.Body)
+	}
+	if row := defaultRow(); row["inherit_personal"] != nil {
+		t.Fatalf("default row = %v, want the tick off", row)
+	}
+	if _, err := os.Stat(filepath.Join(data, account.DefaultAccountFile)); err != nil {
+		t.Fatalf("the tick was not stored: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(data, "accounts.json")); err == nil && strings.Contains(string(b), `"default"`) {
+		t.Fatalf("accounts.json holds a default row: %s", b)
+	}
+	if rec := doJSON(t, s.handleAccount, "PUT", "/api/accounts/default", `{"inherit_personal":true}`); rec.Code != 200 {
+		t.Fatalf("PUT default on: %d %s", rec.Code, rec.Body)
+	}
+	if row := defaultRow(); row["inherit_personal"] != true {
+		t.Fatalf("default row = %v, want the tick on again", row)
+	}
+	if rec := doJSON(t, s.handleAccount, "DELETE", "/api/accounts/default", ""); rec.Code == 200 {
+		t.Fatal("the default account was deleted")
+	}
+}

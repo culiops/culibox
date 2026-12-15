@@ -226,12 +226,12 @@ func TestEveryMountSourceOfARealBoxedSpawnUnderTheDataRootIsSharedWithTheVM(t *t
 	if grant.Imports == 0 {
 		t.Fatal("the fixture made no CLAUDE.md import mount, so the test would not cover it")
 	}
-	hasPlugins := false
+	// The host's skills and plugin set no longer reach a bundle (Library slice
+	// 2): the fixture still has them, and the grant mounts neither.
 	for _, m := range grant.Mounts {
-		hasPlugins = hasPlugins || strings.Contains(m.Box, "/plugins/")
-	}
-	if !hasPlugins {
-		t.Fatalf("the fixture made no plugin snapshot mount: %+v", grant.Mounts)
+		if strings.Contains(m.Box, "/plugins/") || strings.HasSuffix(m.Box, "/.claude/skills") {
+			t.Fatalf("the grant mounts %s: %+v", m.Box, grant.Mounts)
+		}
 	}
 	smcp, err := prov.SessionMCPMount("0123456789ab")
 	if err != nil {

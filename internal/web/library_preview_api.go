@@ -61,12 +61,27 @@ type libraryPreviewView struct {
 	Plugins []string             `json:"plugins,omitempty"`
 	LeftOut []libraryLeftOutView `json:"left_out"`
 	Remote  []libraryRemoteView  `json:"remote,omitempty"`
+	// NotCarried is sent only for an account named in the Library's record
+	// of what boxes no longer get from this machine, whatever the project
+	// picks (Library slice 2).
+	NotCarried *libraryNotCarriedView `json:"not_carried,omitempty"`
+}
+
+// libraryNotCarriedView is, per kind, how many of the user's own items an
+// account's boxes no longer get and that can still be added from this
+// machine. Counts only, never a name.
+type libraryNotCarriedView struct {
+	Skills  int `json:"skills"`
+	MCP     int `json:"mcp"`
+	Plugins int `json:"plugins"`
 }
 
 // handleProfileLibrary is GET /api/profiles/{name}/library?account=<account>:
 // what a box session of the saved project would do with its Library entries:
 // the servers and skills that load, and the coded reasons for those left out
-// (design section 6.3). It answers what a Box start of the project would do,
+// (design section 6.3), and for an account named in the Library's record, the
+// counts of the user's own items its boxes no longer get (not_carried). It
+// answers what a Box start of the project would do,
 // the same question as the MCP left-out preview, and never probes or writes.
 // Empty lists when no previewer is wired. The account defaults to the
 // project's own. An error never echoes its text. Same auth and CSRF guard as
@@ -102,7 +117,13 @@ func (s *Server) handleProfileLibrary(w http.ResponseWriter, r *http.Request, pr
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, newLibraryPreviewView(pv))
+	view := newLibraryPreviewView(pv)
+	if s.LibraryNotCarried != nil {
+		if sk, mcp, pl, ok := s.LibraryNotCarried(acct.Name); ok {
+			view.NotCarried = &libraryNotCarriedView{Skills: sk, MCP: mcp, Plugins: pl}
+		}
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {

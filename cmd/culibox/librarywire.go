@@ -337,3 +337,33 @@ func wireLibraryBroker(b *brokerService, st *library.Store, svc *library.Service
 	wireLibraryTokens(svc, b.Tokens, vstore)
 	b.wireMCP(st, client)
 }
+
+// recordLibraryNotCarried writes, at the first start of a build whose bundle
+// no longer carries the host's skills, MCP servers and plugins (Library slice
+// 2), the Library's once-only record of what they were and which accounts got
+// them (every account whose tick is on now, the default as "default"). Every
+// later start finds the record and writes nothing. A failure is logged and
+// the start goes on: the record only drives New session's counts.
+func recordLibraryNotCarried(svc *library.Service, accts *account.Store, logf func(string, ...any)) {
+	var names []string
+	for _, r := range accts.List() {
+		if r.InheritPersonal {
+			names = append(names, r.Name)
+		}
+	}
+	wrote, err := svc.RecordNotCarried(names)
+	switch {
+	case err != nil:
+		logf("library: recording what boxes no longer get from this machine: %v", err)
+	case wrote:
+		logf("library: recorded what boxes no longer get from this machine (%d inheriting accounts)", len(names))
+	}
+}
+
+// libraryNotCarriedFunc is web.Server.LibraryNotCarried over the service.
+func libraryNotCarriedFunc(svc *library.Service) func(string) (int, int, int, bool) {
+	return func(acct string) (int, int, int, bool) {
+		c, ok := svc.NotCarriedFor(acct)
+		return c.Skills, c.MCP, c.Plugins, ok
+	}
+}

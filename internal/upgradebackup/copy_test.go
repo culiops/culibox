@@ -167,6 +167,22 @@ func TestDeskJSONIsBackedUpAndDeskLockIsNot(t *testing.T) {
 	}
 }
 
+// default-account.json (the default account's tick, Library slice 2) is in
+// the backup: a restore must not turn the user's own config back on in boxes.
+func TestDefaultAccountTickIsBackedUp(t *testing.T) {
+	r := t.TempDir()
+	const body = `{"inherit_personal": false}`
+	writeMode(t, r, "default-account.json", body, 0o600)
+	writeFile(t, r, StampName, "v0 old\n")
+	res, err := Run(opts(r, "v1"))
+	if err != nil || !res.Taken {
+		t.Fatalf("no backup: %+v, %v", res, err)
+	}
+	if got := files(t, res.Dir)["default-account.json"]; got != "-rw------- "+body {
+		t.Errorf("default-account.json in the backup = %q", got)
+	}
+}
+
 func TestConfigOnlyWhenInRoot(t *testing.T) {
 	for _, include := range []bool{false, true} {
 		r := t.TempDir()

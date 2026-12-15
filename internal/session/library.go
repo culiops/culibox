@@ -96,10 +96,11 @@ func (l *libSession) content() bool { return l.doc != nil || len(l.skills) > 0 |
 // check, a token entry's or the image's server of its name); else its args stay
 // the no-Library ones and only the drops say what was left out.
 //
-// A skill whose name the host bundle also carries is left out for an inheriting
-// account: the agent would list both (design section 12 item 3c, R7). When the
-// bundle failed for such an account, a reused box may still carry an older host
-// skills mount, so no clash can be ruled out and every Library skill is left out.
+// No host skill reaches a box since Library slice 2 (the bundle carries none),
+// so a Library skill never clashes with one. When the bundle failed for an
+// inheriting account, a reused box made before that version may still carry an
+// older host skills mount, so no clash can be ruled out and every Library skill
+// is left out.
 // broker is whether the spawn has a broker (LibraryHooks.Resolve).
 func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindings, bundles Bundles, grant *bundle.Grant,
 	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan, broker bool) *libSession {
@@ -145,8 +146,6 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 		switch {
 		case layout.LibraryFlags == nil, includeUser && bundleFailed:
 			own = append(own, library.NotInBox(library.KindSkill, sk.Name, sk.Name))
-		case includeUser && grant != nil && grant.HasSkill(sk.Name):
-			own = append(own, library.HostSkillClash(sk.Name))
 		default:
 			l.skills = append(l.skills, sk)
 			skillLines = append(skillLines, library.NotInBox(library.KindSkill, sk.Name, sk.Name))
@@ -773,8 +772,6 @@ type LibraryPreviewMCP struct {
 // builds or probes.
 type LibraryPreviewer interface {
 	PreviewLibraryMCP(includeUser bool, entries []bundle.EntryServer, lib []bundle.LibServer, reach bundle.Reach) (loaded []string, drops []bundle.Drop)
-	// HostHasSkill: the user's own skills folder carries a skill of this name.
-	HostHasSkill(name string) bool
 }
 
 // previewFolder stands for the session's folder in a preview, which has none:
@@ -787,8 +784,7 @@ const previewFolder = ".preview"
 // Library folder, without writing or probing anything (design section 6.3). It
 // resolves the picks as the spawn does, composes the servers as boxMCP and the
 // spawn do (token entries, the image's, a bound box's reach check, the programs
-// the last bundle's probe found), and leaves a skill out when the host's own
-// copy wins for an inheriting account. Left out for a box that was started
+// the last bundle's probe found). Left out for a box that was started
 // without the Library mount, for a bundle that fails to build and for a skill
 // whose copy fails its check are known only to the spawn. src is nil with the
 // bundle off. Only coded drops are in LeftOut; a Library server's drops come
@@ -801,7 +797,7 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 	if lib == nil || len(picks) == 0 || (!takes && layout.LibraryFlags == nil && layout.LibraryPluginFlags == nil) {
 		return out, nil
 	}
-	includeUser := acct.IsDefault || acct.InheritPersonal
+	includeUser := acct.InheritPersonal
 	set := lib.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(bundle.BoxLibraryDir, previewFolder, layout.LibraryPlugins))
 	left := slices.Clone(set.Drops)
 	for _, pc := range set.Plugins {
@@ -822,8 +818,6 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 		switch {
 		case layout.LibraryFlags == nil:
 			left = append(left, library.NotInBox(library.KindSkill, sk.Name, sk.Name))
-		case includeUser && src != nil && src.HostHasSkill(sk.Name):
-			left = append(left, library.HostSkillClash(sk.Name))
 		default:
 			out.Skills = append(out.Skills, sk.Name)
 		}

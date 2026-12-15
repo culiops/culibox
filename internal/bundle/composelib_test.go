@@ -182,13 +182,14 @@ func TestSessionMCPLib(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The host's own servers (mine, grafana) never reach a bundle (Library
+	// slice 2), so an inheriting account gets no replaced-by row either.
 	d := read(t, got.Doc)
 	if d.MCPServers["grafana"]["command"] != EntryLauncher || d.MCPServers["docs-kb"]["url"] != "https://docs-kb.example.com/mcp" ||
-		d.MCPServers["mine"] == nil || d.MCPServers["cbm"] == nil || d.MCPServers["sentry"] != nil {
+		d.MCPServers["mine"] != nil || d.MCPServers["cbm"] == nil || d.MCPServers["sentry"] != nil {
 		t.Fatalf("doc = %s", got.Doc)
 	}
 	want := []Drop{
-		{Kind: "mcp", Name: "grafana", Reason: "replaced by the library's grafana"},
 		{Kind: "mcp", Name: "sentry", Entry: "sentry", Code: CodeImage, Reason: ReasonNotInBox},
 	}
 	if !reflect.DeepEqual(got.Drops, want) {

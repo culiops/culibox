@@ -27,7 +27,9 @@ type Store struct {
 	jsonRel      string // accounts.json, relative to root
 	accountsRoot string // <dataDir>/accounts (absolute, for reporting paths)
 	defaultDir   string // the default account's config dir
-	byName       map[string]Account
+	// defaultInherit is the default account's tick (DefaultAccountFile).
+	defaultInherit bool
+	byName         map[string]Account
 }
 
 // Open loads accounts.json (path must live inside dataDir). A missing file is
@@ -52,6 +54,7 @@ func Open(path, dataDir, defaultDir string) (*Store, error) {
 		defaultDir:   defaultDir,
 		byName:       map[string]Account{},
 	}
+	s.defaultInherit = readDefaultInherit(root)
 	b, err := root.ReadFile(rel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
@@ -146,10 +149,17 @@ func (s *Store) resolvedLocked(a Account) Resolved {
 	return Resolved{Account: a, ConfigDir: filepath.Join(s.Root(a.Name), "claude")}
 }
 
+// defaultLocked is the default account with its stored tick.
+func (s *Store) defaultLocked() Resolved {
+	r := DefaultResolved(s.defaultDir)
+	r.InheritPersonal = s.defaultInherit
+	return r
+}
+
 func (s *Store) List() []Resolved {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := []Resolved{DefaultResolved(s.defaultDir)}
+	out := []Resolved{s.defaultLocked()}
 	names := make([]string, 0, len(s.byName))
 	for n := range s.byName {
 		names = append(names, n)
@@ -162,11 +172,11 @@ func (s *Store) List() []Resolved {
 }
 
 func (s *Store) Resolve(name string) (Resolved, error) {
-	if name == "" || name == Default {
-		return DefaultResolved(s.defaultDir), nil
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if name == "" || name == Default {
+		return s.defaultLocked(), nil
+	}
 	a, ok := s.byName[name]
 	if !ok {
 		return Resolved{}, fmt.Errorf("%w %q", ErrUnknown, name)

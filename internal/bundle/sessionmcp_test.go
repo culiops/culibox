@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
@@ -184,7 +183,9 @@ func TestSessionMCPNonInheriting(t *testing.T) {
 	if err := json.Unmarshal(inherit.Doc, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := doc.MCPServers["mine"]; !ok || doc.MCPServers["grafana"]["command"] != "agentbox-env" || doc.MCPServers["cbm"] == nil {
+	// The host's own servers never reach a bundle (Library slice 2): an
+	// inheriting account gets the same servers, under its own key.
+	if _, ok := doc.MCPServers["mine"]; ok || doc.MCPServers["grafana"]["command"] != "agentbox-env" || doc.MCPServers["cbm"] == nil {
 		t.Fatalf("inheriting servers = %s", inherit.Doc)
 	}
 	if !strings.HasSuffix(inherit.Key, "-u") {
@@ -212,9 +213,8 @@ func TestSessionMCPNonInheriting(t *testing.T) {
 	if len(solo.Drops) != 0 {
 		t.Fatalf("non-inheriting drops = %+v", solo.Drops)
 	}
-	// The host's grafana was replaced by the entry (inheriting) and is not
-	// reported at all when the host's servers are not in play.
-	if len(inherit.Drops) != 1 || inherit.Drops[0].Reason != "replaced by token entry grafana-cloud" {
+	// The host's grafana is not in the bundle, so nothing is replaced.
+	if len(inherit.Drops) != 0 {
 		t.Fatalf("inheriting drops = %+v", inherit.Drops)
 	}
 }
@@ -267,8 +267,9 @@ func TestBundleWritesImageMCP(t *testing.T) {
 	if b.Lock.EntryResolves != nil {
 		t.Fatalf("no entry commands were asked: %v", b.Lock.EntryResolves)
 	}
-	// The merged file keeps both.
-	if s := bundleServers(t, b); s["cbm"] == nil || s["mine"] == nil {
+	// The merged file holds the image's servers only: the host's never reach
+	// a bundle (Library slice 2).
+	if s := bundleServers(t, b); s["cbm"] == nil || s["mine"] != nil {
 		t.Fatalf("mcp.json = %v", s)
 	}
 
@@ -456,10 +457,10 @@ func urlServersManager(t *testing.T, userMCP string, facts ImageFacts) (*Manager
 }
 
 func TestSessionMCPLeavesOutWithReach(t *testing.T) {
-	m, _ := entryManager(t, map[string]bool{"npx": true, "agentbox-env": true, "mcp-grafana": true}, []string{"agentbox-env", "mcp-grafana"})
-	if err := os.WriteFile(m.opts.MCPFile, []byte(`{"mcpServers":{"kb":{"url":"https://mcp.example-kb.com/mcp"},"ok":{"url":"https://ok.example.com/"}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// The remote servers are the image's: the host's never reach a bundle
+	// (Library slice 2), and the reach check holds for every remote server.
+	m, probe := entryManager(t, map[string]bool{"npx": true, "agentbox-env": true, "mcp-grafana": true}, []string{"agentbox-env", "mcp-grafana"})
+	probe.facts.MCP = []byte(`{"mcpServers":{"kb":{"url":"https://mcp.example-kb.com/mcp"},"ok":{"url":"https://ok.example.com/"}}}`)
 	p := NewProvider(m)
 	entries := []EntryServer{grafanaServer()}
 	plain, err := p.SessionMCP(nil, true, nil, entries, nil)
@@ -528,11 +529,13 @@ func TestPreviewMCPNeverProbes(t *testing.T) {
 	p := NewProvider(m)
 	refuse := reachRefusing("u.example.com", "img.example.net")
 
+	// The host's own servers are never composed (Library slice 2): a spawn's
+	// bundle carries none, so the preview reads none.
 	left, err := p.PreviewMCP(true, nil, refuse)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(previewNames(left), []string{"u-remote"}) || probe.probes != 0 {
+	if len(left) != 0 || probe.probes != 0 {
 		t.Fatalf("before Ensure: left %+v, probes %d", left, probe.probes)
 	}
 
@@ -546,7 +549,7 @@ func TestPreviewMCPNeverProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(previewNames(left), []string{"img-remote", "u-remote"}) || probe.probes != 1 {
+	if !reflect.DeepEqual(previewNames(left), []string{"img-remote"}) || probe.probes != 1 {
 		t.Fatalf("after Ensure: left %+v, probes %d", left, probe.probes)
 	}
 
@@ -554,7 +557,7 @@ func TestPreviewMCPNeverProbes(t *testing.T) {
 		t.Fatal(err)
 	}
 	left, _ = p.PreviewMCP(true, nil, refuse)
-	if !reflect.DeepEqual(previewNames(left), []string{"img-remote", "u-other"}) || probe.probes != 1 {
+	if !reflect.DeepEqual(previewNames(left), []string{"img-remote"}) || probe.probes != 1 {
 		t.Fatalf("after edit: left %+v, probes %d", left, probe.probes)
 	}
 
@@ -614,7 +617,10 @@ func TestPreviewMCPComposesEntriesLikeTheSession(t *testing.T) {
 		}
 	})
 
-	t.Run("an entry whose command is missing leaves the user server to be refused", func(t *testing.T) {
+	// The host's grafana never reaches a bundle (Library slice 2), so an entry
+	// whose command is missing leaves nothing of that name to refuse: preview
+	// and session both leave nothing out.
+	t.Run("an entry whose command is missing leaves no host server to refuse", func(t *testing.T) {
 		m := previewEntryManager(t, map[string]bool{"agentbox-env": true})
 		p := NewProvider(m)
 		if _, err := m.Ensure(); err != nil {
@@ -624,14 +630,14 @@ func TestPreviewMCPComposesEntriesLikeTheSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(left) != 1 || left[0].Name != "grafana" || left[0].Code != "not_allowed" {
-			t.Fatalf("left = %+v, want grafana left out", left)
+		if len(left) != 0 {
+			t.Fatalf("left = %+v, want none", left)
 		}
 		sm, err := p.SessionMCP(nil, true, nil, entries, refuse)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sm.LeftOut != 1 || strings.Contains(string(sm.Doc), "agentbox-env") {
+		if sm.LeftOut != 0 || strings.Contains(string(sm.Doc), "agentbox-env") || strings.Contains(string(sm.Doc), "g.example.com") {
 			t.Fatalf("session disagrees: %+v %s", sm.Drops, sm.Doc)
 		}
 	})
@@ -651,7 +657,11 @@ func TestSessionMCPFromGrantUsesItsBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(m.opts.MCPFile, []byte(`{"mcpServers":{"later":{"command":"npx"}}}`), 0o600); err != nil {
+	// A source change: an agent (the host's MCP file no longer reaches a bundle).
+	if err := os.MkdirAll(filepath.Join(m.opts.Source, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.opts.Source, "agents", "later.md"), []byte("# later"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, includeUser := range []bool{true, false} {
@@ -675,8 +685,9 @@ func TestSessionMCPFromGrantUsesItsBundle(t *testing.T) {
 	}
 }
 
-// A bundle with two skill folders, user servers a and b and the image's
-// playwright: the host's own setup, as the Library page counts it.
+// A host with two skill folders, user servers a and b and the image's
+// playwright: since Library slice 2 the bundle carries none of the host's
+// skills or servers, so the counts are zero (Part b removes HostCounts).
 func TestHostCounts(t *testing.T) {
 	user := `{"mcpServers":{"a":{"url":"https://a.example.com/"},"b":{"url":"https://b.example.com/"}}}`
 	m, _, _ := urlServersManager(t, user, imageFacts(`{"mcpServers":{"playwright":{"command":"playwright-mcp"}}}`))
@@ -696,11 +707,8 @@ func TestHostCounts(t *testing.T) {
 	if _, err := m.Ensure(); err != nil {
 		t.Fatal(err)
 	}
-	if s, mcp, ok := p.HostCounts(); !ok || s != 2 || mcp != 2 {
-		t.Fatalf("HostCounts = %d, %d, %v; want 2, 2, true", s, mcp, ok)
-	}
-	if !p.HostHasSkill("one") || p.HostHasSkill("three") || p.HostHasSkill("../one") || p.HostHasSkill("") {
-		t.Fatal("HostHasSkill")
+	if s, mcp, ok := p.HostCounts(); !ok || s != 0 || mcp != 0 {
+		t.Fatalf("HostCounts = %d, %d, %v; want 0, 0, true", s, mcp, ok)
 	}
 }
 
@@ -771,79 +779,6 @@ func TestPreviewLibraryMCPNeverProbes(t *testing.T) {
 	}
 }
 
-// A host skill counts for the clash only when the bundle would carry it: the
-// bundle copies regular files, so an empty folder or a broken link has none.
-func TestHostHasSkillFollowsWhatTheBundleCarries(t *testing.T) {
-	m, _, _ := urlServersManager(t, `{"mcpServers":{}}`, imageFacts(`{"mcpServers":{}}`))
-	skills := filepath.Join(m.opts.Source, "skills")
-	write := func(rel, body string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(skills, rel)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(skills, rel), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("real/SKILL.md", "x")
-	write("nested/sub/deep/SKILL.md", "x")
-	write("shared/SKILL.md", "x")
-	if err := os.Symlink(filepath.Join(skills, "shared"), filepath.Join(skills, "linked")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(skills, "nowhere"), filepath.Join(skills, "broken")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(skills, "empty", "inner"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]bool{"real": true, "nested": true, "linked": true, "broken": false, "empty": false, "absent": false}
-	p := NewProvider(m)
-	check := func(when string) {
-		t.Helper()
-		for n, w := range want {
-			if got := p.HostHasSkill(n); got != w {
-				t.Fatalf("%s: HostHasSkill(%q) = %v, want %v", when, n, got, w)
-			}
-		}
-	}
-	check("before a bundle")
-	if _, err := m.Ensure(); err != nil {
-		t.Fatal(err)
-	}
-	check("with a bundle") // the bundle's own skills/ folder answers, as Grant.HasSkill does
-}
-
-// A link loop or a link to an enclosing tree is not followed: the walk shares
-// walkAllowed's visited set and refusal, so the answer is "no file" at once and
-// does not fan out over the loop.
-func TestHostHasSkillDoesNotFollowLoopsOrEnclosingLinks(t *testing.T) {
-	m, _, _ := urlServersManager(t, `{"mcpServers":{}}`, imageFacts(`{"mcpServers":{}}`))
-	skills := filepath.Join(m.opts.Source, "skills")
-	loop := filepath.Join(skills, "loop")
-	if err := os.MkdirAll(loop, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range []string{"a", "b", "c", "d", "e", "f"} {
-		if err := os.Symlink(loop, filepath.Join(loop, n)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(filepath.Dir(m.opts.Source), filepath.Join(skills, "up")); err != nil {
-		t.Fatal(err)
-	}
-	p := NewProvider(m)
-	start := time.Now()
-	for _, n := range []string{"loop", "up"} {
-		if p.HostHasSkill(n) {
-			t.Errorf("HostHasSkill(%q) = true", n)
-		}
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("the walk took %v: a link loop fans out", d)
-	}
-}
-
 // Final review item 2: EntryCommandsFunc is read once per Ensure, so the hash
 // and the probe see the same commands even when the func's answer changes
 // between calls (a plugin added mid-build): the bundle's lock never holds a
@@ -865,7 +800,7 @@ func TestEnsureReadsEntryCommandsFuncOnce(t *testing.T) {
 	if _, ok := b.Lock.EntryResolves["late"]; ok || !b.Lock.EntryResolves["acme-db"] {
 		t.Fatalf("the lock's commands are not the hash's: %v", b.Lock.EntryResolves)
 	}
-	if h, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, []string{"acme-db", "agentbox-env"}); h != b.Hash {
+	if h, _, _ := m.sourceHash(false, noHostMCP(), ImportSet{}, []string{"acme-db", "agentbox-env"}); h != b.Hash {
 		t.Fatalf("hash %s is not the one of the probed commands (%s)", b.Hash, h)
 	}
 }

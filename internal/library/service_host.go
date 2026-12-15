@@ -344,7 +344,9 @@ func (s *Service) hostMCPRows(set bundle.HostSetup) []hostMCPRef {
 }
 
 // HostList is what this machine's setup holds that can be copied, by name,
-// with whether the Library has it already and why a row cannot be ticked. It
+// with whether the Library has it already and why a row cannot be ticked; in
+// each group the items the record of what no longer comes along names come
+// first (NotCarriedFile). It
 // reads the setup fresh, runs nothing and writes nothing; a plugin's folder is
 // read once for its hooks flag. ErrNotFound when no host setup is wired.
 func (s *Service) HostList() (HostList, error) {
@@ -364,6 +366,13 @@ func (s *Service) HostList() (HostList, error) {
 	}
 	for _, r := range s.hostPluginRows(set, true) {
 		out.Plugins = append(out.Plugins, r.row)
+	}
+	// What boxes no longer get from this machine (NotCarriedFile) comes first
+	// in each group, so the user finds it at the top.
+	if rec, ok := s.notCarried(); ok {
+		recordedFirst(out.Skills, rec.Skills, func(r HostRow) string { return r.Name })
+		recordedFirst(out.MCP, rec.MCP, func(r HostMCPRow) string { return r.Name })
+		recordedFirst(out.Plugins, rec.Plugins, func(r HostPluginRow) string { return r.Name })
 	}
 	return out, nil
 }

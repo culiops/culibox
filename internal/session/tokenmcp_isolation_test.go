@@ -59,8 +59,9 @@ func (everythingResolves) Resolves(cmds []string) map[string]bool {
 
 // Two sessions with identical bindings, one on an account that inherits the
 // personal config and one that does not: the box of the second must not be able
-// to read a document naming the user's own MCP servers, whichever session wrote
-// it and in whichever order. The first still gets entry > host precedence.
+// to read the user's own config (here its CLAUDE.md), whichever session wrote
+// what and in whichever order. Since Library slice 2 the user's own MCP servers
+// reach neither box: the bundle carries none of them.
 func TestTokenMCPNeverLeaksPersonalServersToANonInheritingBox(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, ".claude")
@@ -69,6 +70,9 @@ func TestTokenMCPNeverLeaksPersonalServersToANonInheritingBox(t *testing.T) {
 	}
 	mcpFile := filepath.Join(dir, ".claude.json")
 	if err := os.WriteFile(mcpFile, []byte(`{"mcpServers":{"personal-srv":{"command":"npx","args":["p"]},"grafana":{"command":"npx"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "CLAUDE.md"), []byte("# personal-rules"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bm, err := bundle.New(bundle.Options{Source: src, Root: filepath.Join(dir, "bundle"), MCPFile: mcpFile, Prober: everythingResolves{}})
@@ -115,23 +119,26 @@ func TestTokenMCPNeverLeaksPersonalServersToANonInheritingBox(t *testing.T) {
 
 	inBoxes, _ := spawn(account.DefaultResolved(""))
 	inFiles := readable(inBoxes)
-	var personal string
+	var session string
 	for name, body := range inFiles {
 		if strings.HasPrefix(name, bundle.BoxSessionMCPDir+"/mcp-") {
-			personal = body
+			session = body
+		}
+		if strings.Contains(body, "personal-srv") {
+			t.Fatalf("the host's own servers reached the inheriting box in %s:\n%s", name, body)
 		}
 	}
-	if !strings.Contains(personal, "personal-srv") {
-		t.Fatalf("the inheriting box lacks its personal servers: %v", inFiles)
+	if inFiles[bundle.BoxBundleDir+"/CLAUDE.md"] != "# personal-rules" {
+		t.Fatalf("the inheriting box lacks its personal CLAUDE.md: %v", inFiles)
 	}
 	var doc struct {
 		MCPServers map[string]map[string]any `json:"mcpServers"`
 	}
-	if err := json.Unmarshal([]byte(personal), &doc); err != nil {
+	if err := json.Unmarshal([]byte(session), &doc); err != nil {
 		t.Fatal(err)
 	}
 	if doc.MCPServers["grafana"]["command"] != "agentbox-env" {
-		t.Fatalf("entry must beat the host's grafana: %s", personal)
+		t.Fatalf("the entry's grafana must be there: %s", session)
 	}
 
 	outBoxes, _ := spawn(workAccount(false))
@@ -141,8 +148,8 @@ func TestTokenMCPNeverLeaksPersonalServersToANonInheritingBox(t *testing.T) {
 	outFiles := readable(outBoxes)
 	var sawEntry bool
 	for name, body := range outFiles {
-		if strings.Contains(body, "personal-srv") {
-			t.Fatalf("a non-inheriting box can read the user's personal servers in %s:\n%s", name, body)
+		if strings.Contains(body, "personal-srv") || strings.Contains(body, "personal-rules") {
+			t.Fatalf("a non-inheriting box can read the user's personal config in %s:\n%s", name, body)
 		}
 		if strings.Contains(name, "/mcp-") && strings.Contains(body, "agentbox-env") {
 			sawEntry = true
