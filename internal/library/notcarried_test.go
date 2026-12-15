@@ -841,3 +841,32 @@ func TestNotCarriedCrossedSkillNamesDoNotBorrowEachOthersRow(t *testing.T) {
 		t.Fatalf("after beta was added: %+v", c)
 	}
 }
+
+// A record written before skill_folders was kept (and before the refused-file
+// notes) names a skill by its header name or by its folder; either spelling
+// still finds the skill's row, because without the folders the match crosses.
+func TestNotCarriedOldRecordWithoutSkillFoldersCountsByNameOrFolder(t *testing.T) {
+	for _, tc := range []struct{ label, recorded string }{
+		{"header name", "header-name"},
+		{"folder name", "fold"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			g := newHostSvc(t)
+			g.skill(t, "fold", hostSkillBody("header-name"), nil) // header differs from folder
+			old := `{"accounts":["default"],"skills":["` + tc.recorded + `"],"mcp":[],"plugins":[],"at":"2026-01-01T00:00:00Z"}`
+			if strings.Contains(old, "skill_folders") || strings.Contains(old, "_refused") {
+				t.Fatalf("not an old record: %s", old)
+			}
+			if err := os.WriteFile(filepath.Join(g.Service.libDir, NotCarriedFile), []byte(old), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, ok := g.NotCarriedFor("default")
+			if !ok {
+				t.Fatal("default is in the record")
+			}
+			if c != (NotCarriedCounts{Skills: 1}) {
+				t.Fatalf("counts = %+v, want Skills 1 and nothing blocked", c)
+			}
+		})
+	}
+}
