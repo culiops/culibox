@@ -466,7 +466,7 @@ func (w *linkWalk) walk(path, rel string, depth int, seen map[string]bool) error
 		target, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			if w.strict && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("bundle: resolving %s: %w", filepath.ToSlash(rel), err)
+				return &LinkError{Rel: filepath.ToSlash(rel), Reason: err.Error(), Err: ErrLinkUnresolved}
 			}
 			return nil
 		}

@@ -56,6 +56,11 @@ var (
 	ErrHostInstallPath = errors.New("library: this plugin's folder is not inside the plugin cache")
 	// ErrHostTooDeep: links or folders nest deeper than the copy follows (8).
 	ErrHostTooDeep = errors.New("library: links or folders nest deeper than CuliBox follows")
+	// ErrHostRefusedPlace: the skill folder resolves (through a link or not)
+	// somewhere the guard refuses. The error text ends with the same reason
+	// the list shows for that row (bundle.HostSkill.Refused, e.g. "resolves
+	// outside your home directory"), so B3 can use one word for both.
+	ErrHostRefusedPlace = errors.New("library: this folder is in a place CuliBox does not copy from")
 	// ErrHostChanged: a file changed between the listing and the copy.
 	ErrHostChanged = errors.New("library: a file changed while it was copied; try again")
 )
@@ -75,6 +80,9 @@ const maxHostLinks = 8
 // bytes that are staged, and a refusal leaves stageDir absent. An I/O error
 // while writing can leave stageDir part-made: the caller removes its
 // staging/<id> on any error, as it does for a failed git check.
+//
+// A file with more than one name (a hard link) is refused for both kinds
+// (reasonOddFile): its other name may be in a credential folder.
 //
 //   - A skill's Dir must be <Source>/skills/<name> as spelled; its resolved
 //     folder is held to the guard, link or not. It is walked with the
@@ -145,9 +153,15 @@ func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, error)
 }
 
 // hostWalkErr is the copy's error for an error of the bundle's walk.
+// A start folder the guard refuses is ErrHostRefusedPlace with the reason the
+// list shows for that row; a link inside it is reasonSymlink, as is one that
+// cannot be resolved (fail closed).
 func hostWalkErr(err error) error {
+	var le *bundle.LinkError
 	switch {
-	case errors.Is(err, bundle.ErrLinkRefused):
+	case errors.As(err, &le) && le.Rel == "." && errors.Is(err, bundle.ErrLinkRefused):
+		return fmt.Errorf("%w: %s", ErrHostRefusedPlace, le.Reason)
+	case errors.Is(err, bundle.ErrLinkRefused), errors.Is(err, bundle.ErrLinkUnresolved):
 		return refuseUnsafe(reasonSymlink)
 	case errors.Is(err, bundle.ErrLinkTooDeep):
 		return ErrHostTooDeep
@@ -322,7 +336,7 @@ type hostFile struct {
 // add lists one file, held to the limits and the path shape at once, so a
 // tree far past a limit is not walked to its end.
 func (c *hostCopy) add(rel string, fi fs.FileInfo, open func() (*os.File, error)) error {
-	if !fi.Mode().IsRegular() {
+	if !fi.Mode().IsRegular() || hardLinked(fi) {
 		return refuseUnsafe(reasonOddFile)
 	}
 	if reason := pathShape(rel); reason != "" {
@@ -439,4 +453,15 @@ func hostMode(fi fs.FileInfo) string {
 		return "100755"
 	}
 	return "100644"
+}
+
+// hardLinked is true for a file with more than one name. Its other name can
+// be anywhere on the volume, a credential folder included (~/.aws/credentials,
+// ~/.ssh/id_*), which no rule on this name can see, so a copy refuses it
+// (controller ruling; measured 2026-12-15: 0 of 3,512 files under
+// ~/.claude/skills and ~/.claude/plugins/cache on the box had more than one).
+// A file whose link count cannot be read is treated as hard-linked.
+func hardLinked(fi fs.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return !ok || uint64(st.Nlink) > 1
 }

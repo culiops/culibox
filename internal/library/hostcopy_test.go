@@ -315,7 +315,13 @@ func TestCopyHostSkillRefusesCredentialLink(t *testing.T) {
 		}
 		dst := stageFor(t)
 		_, err := CopyFromHost(e.skillItem(n), dst, DefaultLimits())
-		wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+		// The copy refuses it with the reason the list shows for the row.
+		if !errors.Is(err, ErrHostRefusedPlace) || !strings.HasSuffix(err.Error(), listed[n].Refused) {
+			t.Fatalf("%s: err = %v, want ErrHostRefusedPlace ending in %q", n, err, listed[n].Refused)
+		}
+		if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: staged %s", n, dst)
+		}
 	}
 	if s := listed["fine"]; s.Refused != "" || s.Link {
 		t.Fatalf("fine listed as %+v", s)
@@ -693,6 +699,7 @@ func TestCopyHostSkillRefusesDirOutsideSkills(t *testing.T) {
 	e.write(t, ".aws/SKILL.md", hostSkillMD)
 	e.write(t, ".aws/credentials", "[default]\n")
 	e.write(t, ".aws/skills/x/SKILL.md", hostSkillMD)
+	e.write(t, "../skills/x/SKILL.md", hostSkillMD) // beside the home, not in it
 	g := e.m.HostGuard()
 	for name, it := range map[string]HostItem{
 		"plain":   {Kind: KindSkill, Dir: filepath.Join(e.home, ".aws"), Source: e.source, Guard: g},
@@ -706,8 +713,18 @@ func TestCopyHostSkillRefusesDirOutsideSkills(t *testing.T) {
 			dst := stageFor(t)
 			_, err := CopyFromHost(it, dst, DefaultLimits())
 			var r *Refusal
-			if !errors.As(err, &r) || r.Code != "unsafe_content" {
-				t.Fatalf("err = %v, want a refusal", err)
+			switch name {
+			case "denied", "outside": // spelled right: the guard refuses where it resolves
+				if !errors.Is(err, ErrHostRefusedPlace) {
+					t.Fatalf("err = %v, want ErrHostRefusedPlace", err)
+				}
+				if name == "outside" && !strings.HasSuffix(err.Error(), bundle.ReasonImportOutsideHome) {
+					t.Fatalf("err = %v, want the list's reason %q", err, bundle.ReasonImportOutsideHome)
+				}
+			default:
+				if !errors.As(err, &r) || r.Code != "unsafe_content" || r.reason != reasonEscape {
+					t.Fatalf("err = %v, want a reasonEscape refusal", err)
+				}
 			}
 			if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("staged %s", dst)
@@ -783,4 +800,57 @@ func TestCopyHostPluginRefusesHardLinkToDenyFile(t *testing.T) {
 	dst = stageFor(t)
 	_, err = CopyFromHost(it, dst, DefaultLimits())
 	wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+}
+
+// Fix round 2: any file with more than one name is refused (its other name
+// may be in a credential folder no rule on this name can see), in a skill and
+// in a plugin; a link that cannot be resolved is refused.
+func TestCopyHostRefusesHardLinksAndUnresolvedLinks(t *testing.T) {
+	e := newHostEnv(t)
+	targets := map[string]string{
+		"aws":  e.write(t, ".aws/credentials", "[default]\n"),
+		"ssh":  e.write(t, ".ssh/id_ed25519", "key\n"),
+		"gh":   e.write(t, ".config/gh/hosts.yml", "x\n"),
+		"data": e.write(t, ".local/share/culibox/state.json", "{}\n"),
+		"own":  e.write(t, "code/plain.md", "plain\n"),
+	}
+	entries := map[string]string{}
+	for n := range targets {
+		entries["p"+n+"@mk"] = "/x/plugins/cache/mk/p" + n + "/1"
+	}
+	e.plugins(t, installed(entries), knownClean)
+	for n, target := range targets {
+		t.Run(n, func(t *testing.T) {
+			e.write(t, ".claude/skills/h"+n+"/SKILL.md", hostSkillMD)
+			if err := os.Link(target, filepath.Join(e.source, "skills", "h"+n, "f.md")); err != nil {
+				t.Fatal(err)
+			}
+			dst := stageFor(t)
+			_, err := CopyFromHost(e.skillItem("h"+n), dst, DefaultLimits())
+			wantHostRefusal(t, err, "unsafe_content", reasonOddFile, dst)
+
+			pd := filepath.Join(e.source, "plugins", "cache", "mk", "p"+n, "1")
+			e.write(t, ".claude/plugins/cache/mk/p"+n+"/1/.claude-plugin/plugin.json", `{"name":"p`+n+`"}`)
+			if err := os.Link(target, filepath.Join(pd, "f.md")); err != nil {
+				t.Fatal(err)
+			}
+			dst = stageFor(t)
+			_, err = CopyFromHost(e.pluginItem(t, "p"+n), dst, DefaultLimits())
+			wantHostRefusal(t, err, "unsafe_content", reasonOddFile, dst)
+		})
+	}
+
+	// A link through a file (ENOTDIR) and a link loop are refused, never
+	// returned raw or skipped.
+	e.write(t, "notes/one.md", "one\n")
+	e.write(t, ".claude/skills/u1/SKILL.md", hostSkillMD)
+	e.link(t, ".claude/skills/u1/x", filepath.Join(e.home, "notes", "one.md", "sub"))
+	e.write(t, ".claude/skills/u2/SKILL.md", hostSkillMD)
+	e.link(t, ".claude/skills/u2/a", "b")
+	e.link(t, ".claude/skills/u2/b", "a")
+	for _, n := range []string{"u1", "u2"} {
+		dst := stageFor(t)
+		_, err := CopyFromHost(e.skillItem(n), dst, DefaultLimits())
+		wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+	}
 }

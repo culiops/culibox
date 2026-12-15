@@ -31,6 +31,10 @@ var (
 	ErrLinkRefused = errors.New("bundle: a link leads somewhere nothing is copied from")
 	// ErrLinkTooDeep is a strict walk past maxLinkDepth links and folders.
 	ErrLinkTooDeep = errors.New("bundle: links and folders nest deeper than a copy follows")
+	// ErrLinkUnresolved is a strict walk's link that cannot be resolved for a
+	// reason other than its target being absent (a loop, a file used as a
+	// folder, no permission). LinkError.Reason holds the cause.
+	ErrLinkUnresolved = errors.New("bundle: a link cannot be resolved")
 )
 
 // LinkError is a strict walk's refusal of the link (or folder) at Rel.
@@ -290,18 +294,21 @@ func (g *HostGuard) homeRel(p string) string {
 // plugins/installed_plugins.json; nothing else.
 type HostSetup struct {
 	Source string
-	// Guard is the rule a copy of a skill is held to (Manager.HostGuard).
+	// Guard is the rule a copy of a skill or plugin is held to
+	// (Manager.HostGuard).
 	Guard *HostGuard
-	// SkillsRefused is set when the skills folder itself is a link the guard
-	// refuses: then no skill is listed.
+	// SkillsRefused is set when the skills folder resolves (through a link or
+	// not) somewhere the guard refuses, such as outside the home: then no
+	// skill is listed and nothing in it is read.
 	SkillsRefused string
 	Skills        []HostSkill
 	MCP           []HostMCP
 	Plugins       []HostPlugin
 }
 
-// HostSkill is one folder under <source>/skills holding a SKILL.md, or a link
-// there the guard refuses (Refused set, nothing under it read).
+// HostSkill is one folder under <source>/skills holding a SKILL.md, or one
+// (a link or a folder) that resolves somewhere the guard refuses (Refused
+// set, nothing under it read).
 type HostSkill struct {
 	Name    string // the folder name
 	Dir     string // <source>/skills/<name>, as listed (not resolved)
