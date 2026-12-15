@@ -440,8 +440,11 @@ function pfvMoreRows(view, doc, a, x) {
       ? "automatically, as box/<branch> branches in your repo" + (merge ? ", merged into the branch you have checked out" : "")
       : "when you bring it home (automatic return is off)"));
   }
-  if (doc.imports_off === true) rows.push(pfvRow("CLAUDE.md imports", "not given to the box"));
-  else if (x.bundleImports === true) rows.push(pfvRow("CLAUDE.md imports", "read-only copies"));
+  // An account that does not bring personal config gets no imports, so the row says nothing (importsmodel.js' rule).
+  if (pfvDep("importsAccountInherits", "./importsmodel.js")(pfvText(pfvField(view, doc, "account")), x.accounts)) {
+    if (doc.imports_off === true) rows.push(pfvRow("CLAUDE.md imports", "not given to the box"));
+    else if (x.bundleImports === true) rows.push(pfvRow("CLAUDE.md imports", "read-only copies"));
+  }
   const adv = pfvAdvancedItems(doc, "", x.defs, pfvText(pfvField(view, doc, "bin")) || a.bin);
   const env = adv.filter((r) => PFV_ENV_KINDS.includes(r.kind));
   if (env.length) rows.push(...env);
