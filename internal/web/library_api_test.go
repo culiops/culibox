@@ -297,8 +297,9 @@ func TestLibraryAPIList(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
+	// Library slice 2 Part B (R15): the list no longer says what the machine's own setup adds; boxes get none of it.
 	if _, has := decodeAny(t, w)["host"]; has {
-		t.Fatalf("host present with no LibraryHost: %s", w.Body)
+		t.Fatalf("host present: %s", w.Body)
 	}
 	// An added MCP entry has no stored version; the contract still says "version":{}.
 	if !strings.Contains(w.Body.String(), `"name":"docs-kb","kind":"mcp","origin":"added","source":{"type":"url","url":"https://docs.example.com/mcp","host":"docs.example.com"},"version":{}`) {
@@ -326,14 +327,6 @@ func TestLibraryAPIList(t *testing.T) {
 		}
 	}
 
-	g.s.LibraryHost = func() (int, int, bool) { return 18, 3, true }
-	if h, _ := decodeAny(t, do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credCookie)))["host"].(map[string]any); h["skills"] != float64(18) || h["mcp"] != float64(3) {
-		t.Fatalf("host = %v", h)
-	}
-	g.s.LibraryHost = func() (int, int, bool) { return 0, 0, false }
-	if _, has := decodeAny(t, do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credCookie)))["host"]; has {
-		t.Fatal("host present when LibraryHost is not ok")
-	}
 }
 
 func decodeAny(t *testing.T, w *httptest.ResponseRecorder) map[string]any {

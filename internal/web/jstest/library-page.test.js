@@ -203,35 +203,16 @@ test("the buttons are named for their row, View is ghost and Remove… is the da
   assert.deepStrictEqual(classes(skills[1].act.children[0]), ["ent-act"]);
 });
 
-test("the foot line is drawn only when the host is present (counts it cannot read are 0), and says 1 skill / 1 MCP server in the singular", async () => {
-  const foot = (b) => b.children.filter((n) => classes(n).includes("lib-foot"));
-  const p = page();
-  await p.lex("loadLibrary")();
-  assert.strictEqual(foot(p.body).length, 1);
-  assert.strictEqual(foot(p.body)[0].tag, "p");
-  assert.strictEqual(foot(p.body)[0].textContent, "Your own Claude setup on this machine also reaches boxes of the default agent account: 18 skills, 3 MCP servers.");
-  assert.strictEqual(p.body.children[p.body.children.length - 1], foot(p.body)[0], "after both sections");
-
-  const one = page({ api: async () => ({ entries: ENTRIES, host: { skills: 1, mcp: 1 } }) });
-  await one.lex("loadLibrary")();
-  assert.strictEqual(foot(one.body)[0].textContent, "Your own Claude setup on this machine also reaches boxes of the default agent account: 1 skill, 1 MCP server.");
-  const zero = page({ api: async () => ({ entries: ENTRIES, host: { skills: 0, mcp: 2 } }) });
-  await zero.lex("loadLibrary")();
-  assert.match(foot(zero.body)[0].textContent, /: 0 skills, 2 MCP servers\.$/);
-
-  // A host object with no usable counts (a missing, null or non-numeric field) reads as zero, never "undefined" or "NaN".
-  for (const host of [{}, { skills: "x", mcp: null }]) {
-    const bare = page({ api: async () => ({ entries: ENTRIES, host }) });
-    await bare.lex("loadLibrary")();
-    assert.match(foot(bare.body)[0].textContent, /: 0 skills, 0 MCP servers\.$/, JSON.stringify(host));
+// Library slice 2 Part B (R15): the foot line that counted the machine's own skills and MCP servers is gone (boxes get none of them now). A
+// `host` member from an older server draws nothing.
+test("no foot line: a host member in the answer draws nothing after the three sections", async () => {
+  for (const view of [VIEW, { entries: ENTRIES }, { entries: ENTRIES, host: { skills: 1, mcp: 1 } }]) {
+    const p = page({ api: async () => view });
+    await p.lex("loadLibrary")();
+    assert.strictEqual(p.body.children.length, 3, "just the three sections: " + JSON.stringify(view.host));
+    assert.strictEqual(p.body.children.filter((n) => classes(n).includes("lib-foot")).length, 0);
   }
-  assert.strictEqual(page().lex("libpHostLine")({}).endsWith(": 0 skills, 0 MCP servers."), true);
-  for (const view of [{ entries: ENTRIES }, { entries: ENTRIES, host: null }]) {
-    const none = page({ api: async () => view });
-    await none.lex("loadLibrary")();
-    assert.strictEqual(foot(none.body).length, 0, "no host, no line");
-    assert.strictEqual(none.body.children.length, 3, "just the three sections");
-  }
+  assert.strictEqual(page().lex("typeof libpHostLine"), "undefined", "the function is gone");
 });
 
 test("an empty library draws all three sections with a zero count and no rows", async () => {
@@ -279,7 +260,7 @@ test("a repaint replaces the page, it does not append to it", async () => {
   const p = page();
   await p.lex("loadLibrary")();
   await p.lex("loadLibrary")();
-  assert.strictEqual(p.body.children.length, 4);
+  assert.strictEqual(p.body.children.length, 3, "the three sections (no foot line since R15)");
   assert.strictEqual(p.body.querySelectorAll("tbody.crow").length, 8);
 });
 
@@ -403,7 +384,7 @@ test("desktop.css: every table-skin rule of Credentials that the Library's DOM u
   }
 });
 
-test("desktop.css: Library columns 30 / 15.5 / 12.5 / 22 / 20 %, From and Version never wrap, the chip's 6px, the muted foot line", () => {
+test("desktop.css: Library columns 30 / 15.5 / 12.5 / 22 / 20 %, From and Version never wrap, the chip's 6px, no foot line rule", () => {
   const L = P + " #library";
   assert.deepStrictEqual([1, 2, 3, 4, 5].map((n) => decls(DESK, L + " .ctab col:nth-child(" + n + ")").get("width")), ["30%", "15.5%", "12.5%", "22%", "20%"]);
   assert.strictEqual(decls(DESK, L + " .ctab td:nth-child(2)").get("white-space"), "nowrap");
@@ -411,9 +392,7 @@ test("desktop.css: Library columns 30 / 15.5 / 12.5 / 22 / 20 %, From and Versio
   const chip = decls(DESK, L + " .ctab .c-sub .chip");
   assert.strictEqual(chip.get("margin-left"), "6px");
   assert.strictEqual(chip.get("font-family"), "var(--font-ui)");
-  const foot = decls(DESK, L + " .lib-foot");
-  assert.strictEqual(foot.get("color"), "var(--muted)");
-  assert.strictEqual(foot.get("font-size"), "var(--t-sm)");
+  assert.ok(!DESK.includes(" .lib-foot"), "R15: the foot line and its rule are gone");
   // The body is a column (app.css gives that to #creds-body only); a card is a flex column; the buttons' group is a flex row.
   assert.strictEqual(decls(DESK, L + "-body").get("display"), "flex");
   assert.strictEqual(decls(DESK, L + "-body").get("flex-direction"), "column");
@@ -422,7 +401,7 @@ test("desktop.css: Library columns 30 / 15.5 / 12.5 / 22 / 20 %, From and Versio
   // All of it inside the one desktop media block.
   const open = DESK.indexOf("@media (min-width: 701px)");
   assert.strictEqual((DESK.match(/@media \(min-width: 701px\)/g) || []).length, 1);
-  assert.ok(open >= 0 && DESK.indexOf(L + " .lib-foot") > open);
+  assert.ok(open >= 0 && DESK.indexOf(L + " .ent-act") > open);
 });
 
 test("phone.css hides the Library tab button inside its one phone media block", () => {
@@ -652,7 +631,7 @@ test("Add to library posts the check id and the skill, then reloads the page's l
   await flow;
   assert.deepStrictEqual(L.calls.map((c) => c.slice(0, 2)), [["/api/library/check", "POST"], ["/api/library/add", "POST"], ["/api/library", "GET"]]);
   assert.deepStrictEqual(L.calls[1][2], { check: "c1", skills: ["incident-notes"] });
-  assert.strictEqual(p.body.children.length, 4, "the list was painted again");
+  assert.strictEqual(p.body.children.length, 3, "the list was painted again (three sections)");
 });
 
 test("several skills: title Add skills to the library?, a tick per skill (a taken one off and disabled with its line), Add N skills follows the ticks, only ticked names are sent", async () => {
@@ -1094,7 +1073,7 @@ test("a partial add (the error carries added) reloads the list before the words,
   const kids = again.input.parent.children;
   assert.strictEqual(kids[kids.indexOf(again.input) + 1].className, "lib-help err");
   assert.strictEqual(kids[kids.indexOf(again.input) + 1].textContent, words);
-  assert.strictEqual(p.body.children.length, 4, "the page was painted from the reload");
+  assert.strictEqual(p.body.children.length, 3, "the page was painted from the reload (three sections)");
   answer(again, "cancel");
   await flow;
 });

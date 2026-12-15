@@ -79,14 +79,14 @@ type gcScan struct {
 // and anything else in the root are not its business.
 //
 // It removes nothing when it cannot be sure: the current hash unknown or docker
-// unreadable, in any way, ends the pass before anything is touched. A host plugin
-// set that cannot be read leaves the current snapshots unknown, so that pass
-// removes no snapshot and says so.
+// unreadable, in any way, ends the pass before anything is touched.
 //
-// No bundle dir names a snapshot, in its lock or anywhere else: it holds only the
-// verdict that plugins are mounted, and every Ensure picks the snapshots afresh
-// from the host's fingerprint, republishing one that is gone. So a kept bundle
-// holds no snapshot alive, and only containers and the current fingerprint do.
+// Plugin snapshots: since Library slice 2 a bundle carries none of the host's
+// plugins and Ensure makes no snapshot, so no snapshot is current
+// (currentSnapshots is empty). Every snapshot an earlier build made is a
+// candidate, removed once it is old enough and no container mounts it; a live
+// box made before keeps the one it mounts until it is recreated. No bundle dir
+// names a snapshot, so a kept bundle holds none alive: only containers do.
 //
 // A pair is removed only when all of these hold, in order:
 //

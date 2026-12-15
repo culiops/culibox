@@ -90,7 +90,8 @@ test("restartNeedsCopy: another project drops a less strict mode and a wider acc
       { name: "claude", claude: true, options: [permDef("manual")] },
       { name: "claude-copy", claude: true, account: "locked", options: [permDef("manual")] },
     ],
-    accountsCache: [{ name: "locked", inherit_personal: false }],
+    // The default account's tick is on (an existing install): it brings the personal config, so it is wider than "locked" (R19).
+    accountsCache: [{ name: "default", default: true, inherit_personal: true }, { name: "locked", inherit_personal: false }],
     copyDialogRun: async () => ({ profile: "claude-copy", dir: "/home/u/box-clones/repo" }),
   });
   const s = { id: "s1", agent: "claude", name: "n", options: { permission_mode: "bypassPermissions", model: "opus" }, account: "default" };

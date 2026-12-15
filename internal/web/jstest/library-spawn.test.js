@@ -7,7 +7,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { reachRows, reachSummary, reachLeftOut } = require("../static/spawnpreview.js");
+const { reachRows, reachSummary, reachLeftOut, reachNeedsYou: reachNeedsYouOf } = require("../static/spawnpreview.js");
 const { mcpLineText, mcpLeftOutLines, skillLeftOutWord } = require("../static/accessmodel.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -386,4 +386,84 @@ test("a plugin in the preview reaches the page: the Library row names it, the su
   assert.ok(partsText(p).includes("library: 1 MCP server, 1 plugin"), partsText(p));
   assert.ok(partsText(p).endsWith("1 plugin part left out"), partsText(p));
   assert.strictEqual(row(p.last().rows, "mcp"), undefined, "a plugin's line is not an MCP row");
+});
+
+// ---- Library slice 2 Part B (mock B4, B4c; Q6, N3; R16, R31) ------------------------------------------------------------------------
+// The account's own skills, MCP servers and plugins its boxes no longer get (the preview's not_carried counts, sent only for an account
+// the record names) are plain lines under the Library row, in the Library's order; the closed line ends with their sum in amber.
+const AM = require("../static/accessmodel.js");
+const NC = { skills: 3, mcp: 1, plugins: 16 };
+// The approved words, typed from the list (progress.md "Words (approved, verbatim)"), not read from the code.
+const Q6 = {
+  skills: "3 of your own skills no longer come along. Add them in Settings, Library, Add from this machine.",
+  mcp: "1 of your own MCP server no longer comes along. Add it in Settings, Library, Add from this machine.",
+  plugins: "16 of your own plugins no longer come along. Add them in Settings, Library, Add from this machine.",
+  skillsPhone: "3 of your own skills no longer come along. Add them on a computer in Settings, Library, Add from this machine.",
+  mcpPhone: "1 of your own MCP server no longer comes along. Add it on a computer in Settings, Library, Add from this machine.",
+};
+
+test("Q6 words: plural and singular, desktop and phone, one line per kind with a count, skills then MCP servers then plugins", () => {
+  const texts = (c, d) => JSON.parse(JSON.stringify(AM.notCarriedLines(c, d).map((l) => l.text)));
+  assert.deepStrictEqual(texts(NC, true), [Q6.skills, Q6.mcp, Q6.plugins]);
+  assert.deepStrictEqual(texts({ skills: 3, mcp: 1, plugins: 0 }, false), [Q6.skillsPhone, Q6.mcpPhone]);
+  assert.deepStrictEqual(texts({ skills: 1, mcp: 2, plugins: 1 }, true), [
+    "1 of your own skill no longer comes along. Add it in Settings, Library, Add from this machine.",
+    "2 of your own MCP servers no longer come along. Add them in Settings, Library, Add from this machine.",
+    "1 of your own plugin no longer comes along. Add it in Settings, Library, Add from this machine.",
+  ]);
+  assert.deepStrictEqual(texts({ plugins: 2 }, false), ["2 of your own plugins no longer come along. Add them on a computer in Settings, Library, Add from this machine."]);
+  // Nothing to say: no counts, zeros, or values that are not counts.
+  for (const c of [null, undefined, {}, { skills: 0, mcp: 0, plugins: 0 }, { skills: -1, mcp: "2", plugins: NaN }]) assert.deepStrictEqual(AM.notCarriedLines(c, true), [], JSON.stringify(c));
+  assert.deepStrictEqual(AM.notCarriedLines(NC, true).map((l) => [l.name, l.code, l.allow]), [["skills", "not_carried", undefined], ["mcp", "not_carried", undefined], ["plugins", "not_carried", undefined]], "never an Allow");
+  assert.strictEqual(AM.notCarriedSum(NC), "20 of your own no longer come along");
+  assert.strictEqual(AM.notCarriedSum({ skills: 1 }), "1 of your own no longer come along");
+  assert.strictEqual(AM.notCarriedSum({ skills: 0 }), "");
+  assert.strictEqual(AM.notCarriedSum(null), "");
+});
+
+test("Q6 lines sit under the Library row after its left-out lines, plain; the row is not amber; the phone gets its words", () => {
+  const lib = (desktop) => row(reachRows(withSkills({ desktop, library: Object.assign({}, withSkills().library, { not_carried: { skills: 3, mcp: 1, plugins: 0 } }) })), "library");
+  const d = lib(true);
+  assert.strictEqual(d.v, "MCP grafana · Skills terraform-review", "the picks are still the value");
+  assert.strictEqual(d.tone, undefined, "plain, not amber");
+  assert.deepStrictEqual(d.libLines.lines.map((l) => l.text).slice(2), [Q6.skills, Q6.mcp], "after the two skill lines");
+  assert.deepStrictEqual(lib(false).libLines.lines.map((l) => l.text).slice(2), [Q6.skillsPhone, Q6.mcpPhone]);
+  assert.strictEqual(reachNeedsYouOf(reachRows(input({ desktop: true, mcpRows: null, library: { mcp: [], skills: [], left_out: [], not_carried: NC } }))), false, "the lines alone never open the box");
+});
+
+test("R16: the counts alone make the Library row, valued Nothing turned on; zero counts or Host make none", () => {
+  const PV = require("../static/profileview.js");
+  const x = (not_carried, over) => input(Object.assign({ desktop: true, mcpRows: null, library: { mcp: [], skills: [], left_out: [], not_carried } }, over || {}));
+  const r = row(reachRows(x({ skills: 0, mcp: 0, plugins: 2 })), "library");
+  assert.strictEqual(PV.PFV_LIB_NOTHING_ON, "Nothing turned on");
+  assert.strictEqual(r.v, "Nothing turned on");
+  assert.deepStrictEqual(r.libLines.lines.map((l) => l.text), ["2 of your own plugins no longer come along. Add them in Settings, Library, Add from this machine."]);
+  assert.strictEqual(row(reachRows(x({ skills: 0, mcp: 0, plugins: 0 })), "library"), undefined, "the lines go away by themselves at 0");
+  assert.strictEqual(row(reachRows(x(null)), "library"), undefined, "an account the record does not name");
+  assert.strictEqual(row(reachRows(x(NC, { tier: "host" })), "library"), undefined, "Host gets everything of its own: no line");
+  assert.ok(!text(reachSummary(x(NC, { tier: "host" }))).includes("no longer"));
+});
+
+test("N3: the closed line ends with the sum in amber while it is above 0", () => {
+  const parts = reachSummary(input({ desktop: true, library: Object.assign({}, LIB, { not_carried: NC }) }));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(parts[parts.length - 1])), { t: "20 of your own no longer come along", tone: "warn" });
+  assert.strictEqual(text(parts), "AWS sandbox · token grafana · websites: built-in list + 1 · library: 1 MCP server, 2 skills · 2 MCP servers left out · 20 of your own no longer come along");
+  const only = reachSummary(input({ mcpRows: null, library: { mcp: [], skills: [], left_out: [], not_carried: { plugins: 1 } } }));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(only[only.length - 1])), { t: "1 of your own no longer come along", tone: "warn" });
+  assert.ok(!text(reachSummary(input({ library: Object.assign({}, LIB, { not_carried: { skills: 0, mcp: 0, plugins: 0 } }) }))).includes("no longer"));
+});
+
+test("renderSpawnReach keeps the preview's not_carried (spawnpanel.js rebuilds the reply) and draws the lines, desktop and phone words", async () => {
+  for (const [width, want] of [[1280, [Q6.skills, Q6.mcp, Q6.plugins]], [390, [Q6.skillsPhone, Q6.mcpPhone, Q6.plugins.replace("Add them in", "Add them on a computer in")]]]) {
+    const replies = [];
+    const p = page(replies, { window: { innerWidth: width } });
+    new vm.Script(read("profileview.js"), { filename: "profileview.js" }).runInContext(p.ctx); // the page's "Nothing turned on", by bare name
+    p.ctx.renderSpawnReach();
+    replies[0].resolve({ mcp: [], skills: [], left_out: [], not_carried: NC });
+    await tick();
+    const lib = row(p.last().rows, "library");
+    assert.strictEqual(lib.v, "Nothing turned on", "no picks: R16's value");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(lib.libLines.lines.map((l) => l.text))), want, String(width));
+    assert.ok(partsText(p).endsWith("20 of your own no longer come along"), partsText(p));
+  }
 });

@@ -20,13 +20,15 @@ function importsNames(files) {
 }
 
 // importsAccountInherits: whether boxes of this account get the user's
-// personal config. The default account does; a named account does only when
-// its inherit_personal is set. An account the list does not carry is not
-// assumed to refuse: the row stays usable rather than lock on a stale list.
+// personal config: its inherit_personal is set. The default account ("" names
+// it too) follows its own tick like every other (Library slice 2 Part B, R19;
+// GET /api/accounts sends inherit_personal on the default row when it is on).
+// An account the list does not carry is not assumed to refuse: the row stays
+// usable rather than lock on a stale list.
 function importsAccountInherits(account, accounts) {
-  if (!account || account === "default") return true;
-  const a = (accounts || []).find((x) => x.name === account);
-  return !a || !!a.inherit_personal || !!a.default;
+  const name = account || "default";
+  const a = (accounts || []).find((x) => x && x.name === name);
+  return !a || !!a.inherit_personal;
 }
 
 // importsRowState: o = {tier: "box"|"host", account, accounts, set, failed, off}.

@@ -55,7 +55,8 @@ const COPY = "/home/u/box-clones/culilab-assets";
 // The repo's one project: pinned to the token account claude-box, a stricter mode and low effort.
 const ASSETS = { name: "culilab-assets", editable: true, bin: "claude", claude: true, accepts_prompt: true, clone_of: REPO, default_cwd: COPY, runtime: "box",
   account: "claude-box", options: [EFFORT("low"), MODE("acceptEdits")] };
-const ACCOUNTS = [{ name: "default", default: true, login_state: "logged_in" }, { name: "claude-box", provider: "claude", login_state: "token", token_secret: "ACCT_CLAUDE_BOX_TOKEN" }];
+// The default account's tick is on (an existing install): since Library slice 2 Part B it follows its tick like any account (R19).
+const ACCOUNTS = [{ name: "default", default: true, login_state: "logged_in", inherit_personal: true }, { name: "claude-box", provider: "claude", login_state: "token", token_secret: "ACCT_CLAUDE_BOX_TOKEN" }];
 const CHOICES = "agent-box:spawnChoices";
 
 // startPage(o): the New session dialog, open on o.profiles[0] (the Template by default), its folder o.cwd, its card o.card ("clone",

@@ -176,10 +176,9 @@ function permModeWidens(last, def) {
   return PERM_MODE_RANK[last] > rankDef;
 }
 
-// acctBringsPersonal: the account mounts the personal config bundle (skills, MCP servers): the default account, or one set
-// inherit_personal (session.go and launcher.go).
+// acctBringsPersonal: the account mounts the personal config bundle (CLAUDE.md, settings, agents, commands): one set inherit_personal,
+// the default account included, which follows its own tick (Library slice 2 Part B, R19; session.go). An account the list lacks brings none.
 function acctBringsPersonal(name, accounts) {
-  if (name === "default") return true;
   return (Array.isArray(accounts) ? accounts : []).some((a) => !!a && a.name === name && a.inherit_personal === true);
 }
 
@@ -236,7 +235,7 @@ function carryModeDefault(profile) {
   return effectiveMode(cur, legacyKey);
 }
 
-// acctWidens: the account would bring the personal config (skills, MCP servers) over a pin `own` that does not.
+// acctWidens: the account would bring the personal config (CLAUDE.md, settings, agents, commands) over a pin `own` that does not.
 function acctWidens(acct, own, accounts) {
   return acctBringsPersonal(acct, accounts) && !acctBringsPersonal(own, accounts);
 }

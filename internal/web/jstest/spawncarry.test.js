@@ -8,7 +8,8 @@ const CARRY_MODEL = { key: "model", label: "Model", type: "enum", choices: ["fab
 const CARRY_EFFORT = { key: "effort", label: "Effort", type: "enum", choices: ["low", "medium", "high", "xhigh", "max"] };
 const CARRY_CRIT = { key: "skip_critical_rm_prompt", label: "Skip the critical-rm prompt", type: "bool", tier: "box" };
 const carryProf = (mode, over) => Object.assign({ name: "p", claude: true, options: [CARRY_MODEL, CARRY_EFFORT, Object.assign({}, CARRY_MODE, { value: mode }), CARRY_CRIT] }, over);
-const CARRY_ACCTS = [{ name: "default", default: true }, { name: "work" }, { name: "mine", inherit_personal: true }];
+// The default account's tick is on here (an existing install; GET /api/accounts sends inherit_personal on its row when it is on).
+const CARRY_ACCTS = [{ name: "default", default: true, inherit_personal: true }, { name: "work" }, { name: "mine", inherit_personal: true }];
 
 test("spawnChoicesRead: anything but the v1 shape is an empty store", () => {
   for (const raw of [null, "", "{", "[]", '{"v":2,"profiles":{}}', '{"v":1,"profiles":[]}']) assert.deepStrictEqual(f.spawnChoicesRead(raw), { v: 1, profiles: {} }, String(raw));
@@ -135,6 +136,20 @@ test("spawnCarryPlan: an account carries when the profile's own already brings t
   assert.strictEqual(f.spawnCarryPlan({ account: "" }, carryProf("manual"), CARRY_ACCTS).account, undefined);
 });
 
+// Library slice 2 Part B (R19): the default account follows its own tick, as session.go does; a fresh install's default is off.
+test("acctBringsPersonal: the default account brings the personal config only when its tick is on", () => {
+  assert.strictEqual(f.acctBringsPersonal("default", CARRY_ACCTS), true);
+  const off = [{ name: "default", default: true }, { name: "work" }, { name: "mine", inherit_personal: true }];
+  assert.strictEqual(f.acctBringsPersonal("default", off), false, "no inherit_personal on the default row: off");
+  assert.strictEqual(f.acctBringsPersonal("default", []), false, "a list without it brings nothing");
+  assert.strictEqual(f.acctBringsPersonal("mine", off), true);
+  // Unticked, the default no longer widens over a plain pin, and a personal account widens over an unpinned project.
+  assert.strictEqual(f.spawnCarryPlan({ account: "default" }, carryProf("manual", { account: "work" }), off).account, "default");
+  const wide = f.spawnCarryPlan({ account: "mine" }, carryProf("manual"), off);
+  assert.strictEqual(wide.account, undefined);
+  assert.deepStrictEqual(wide.dropped, [{ label: "Agent account", value: "mine" }]);
+});
+
 test("spawnCarryNote: empty for nothing, one line naming everything otherwise", () => {
   assert.strictEqual(f.spawnCarryNote([]), "");
   assert.strictEqual(
@@ -148,7 +163,7 @@ test("spawnTouchedPlan: drops a wider mode, a bool turned on and a personal acco
   const MODE = { key: "permission_mode", label: "Permission mode", type: "enum", choices: ["plan", "manual", "acceptEdits", "bypassPermissions"], value: "acceptEdits" };
   const SKIP = { key: "skip_critical_rm_prompt", label: "Skip prompt", type: "bool", value: false };
   const prof = { name: "x", claude: true, account: "claude-box", options: [MODE, SKIP, { key: "effort", type: "enum", choices: ["low", "high"], value: "low" }] };
-  const accts = [{ name: "claude-box" }, { name: "work", inherit_personal: true }, { name: "ci" }];
+  const accts = [{ name: "default", default: true, inherit_personal: true }, { name: "claude-box" }, { name: "work", inherit_personal: true }, { name: "ci" }];
   const p = f.spawnTouchedPlan({ permission_mode: "bypassPermissions", skip_critical_rm_prompt: true, effort: "high" }, "default", prof, accts);
   assert.deepStrictEqual(p.options, { effort: "high" });
   assert.strictEqual(p.account, undefined);

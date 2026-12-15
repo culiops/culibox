@@ -198,9 +198,6 @@ type Server struct {
 	// POST /api/library/host/check. Nil (no config bundle, so no host setup to
 	// read) → neither route. Never a typed nil.
 	LibraryFromHost LibraryHostService
-	// LibraryHost counts the skills and MCP servers the host's own agent setup
-	// holds; ok false (no bundle yet) leaves "host" out of GET /api/library.
-	LibraryHost func() (skills, mcp int, ok bool)
 	// LibraryNotCarried counts, for an account named in the Library's record of
 	// what boxes no longer get from this machine (library.NotCarriedFile), the
 	// recorded skills, MCP servers and plugins still to add; ok false for any

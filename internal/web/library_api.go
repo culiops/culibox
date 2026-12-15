@@ -302,11 +302,6 @@ func (s *Server) libraryListView() map[string]any {
 	if s.LibraryFromHost != nil {
 		out["from_host"] = true
 	}
-	if s.LibraryHost != nil {
-		if skills, mcp, ok := s.LibraryHost(); ok {
-			out["host"] = map[string]int{"skills": skills, "mcp": mcp}
-		}
-	}
 	return out
 }
 

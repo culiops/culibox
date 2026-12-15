@@ -3105,7 +3105,6 @@
      stays on one line. The selector is heavier than the nowrap rule above (it adds tbody.crow). */
   #page-host > #settings-modal.as-page #library .ctab tbody.crow td.lib-copied { white-space: normal; }
   #page-host > #settings-modal.as-page #library .ctab .c-sub .chip { margin-left: 6px; font-family: var(--font-ui); vertical-align: 1px; }
-  #page-host > #settings-modal.as-page #library .lib-foot { margin: 0; padding: 4px 2px 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
 
   /* --- Audit page (UI plan 5, #175; frame M3.3, digest-design §B1-§B5, §B9) ----- */
   /* The page is the kit's: .page-head, .toolbar, .seg, .input, .kpi-row, .tbl and .btn draw it, so its markup

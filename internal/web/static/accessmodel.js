@@ -131,6 +131,45 @@ function pluginLeftOutWord(n) {
   return n === 1 ? ACC_PLUGIN_LEFT_OUT_ONE : ACC_PLUGIN_LEFT_OUT_MANY(n);
 }
 
+// Library slice 2 Part B (Q6, N3): the user's own skills, MCP servers and plugins a box of this account no longer gets now that the
+// inherit tick brings CLAUDE.md, settings, agents and commands only (the preview's not_carried counts, B5a). One plain line per kind
+// with a count, in the Library's order; the phone's second sentence says to add them on a computer (the Library tab is desktop only).
+// Each [key, singular, plural]: key is the preview's member.
+const ACC_NOT_CARRIED_KINDS = [["skills", "skill", "skills"], ["mcp", "MCP server", "MCP servers"], ["plugins", "plugin", "plugins"]];
+const ACC_NOT_CARRIED_ONE = (kind) => "1 of your own " + kind + " no longer comes along.";
+const ACC_NOT_CARRIED_MANY = (n, kinds) => n + " of your own " + kinds + " no longer come along.";
+const ACC_NOT_CARRIED_ADD_ONE = "Add it in Settings, Library, Add from this machine.";
+const ACC_NOT_CARRIED_ADD_MANY = "Add them in Settings, Library, Add from this machine.";
+const ACC_NOT_CARRIED_ADD_ONE_PHONE = "Add it on a computer in Settings, Library, Add from this machine.";
+const ACC_NOT_CARRIED_ADD_MANY_PHONE = "Add them on a computer in Settings, Library, Add from this machine.";
+// N3: the amber part at the end of New session's closed "What it gets" line (the lines themselves are one click away there).
+const ACC_NOT_CARRIED_SUM = (n) => n + " of your own no longer come along";
+
+// notCarriedCount: one count of the preview's not_carried, a whole number above 0, else 0 (missing, null, not a number).
+const notCarriedCount = (counts, key) => {
+  const v = counts && typeof counts === "object" ? counts[key] : 0;
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+};
+
+// notCarriedLines: the Q6 lines of the preview's not_carried ({skills, mcp, plugins}), as accMCPLines draws them ({name, text, code}),
+// skills, MCP servers, plugins; [] when every count is 0. desktop false: the phone's second sentence.
+function notCarriedLines(counts, desktop) {
+  const out = [];
+  for (const [key, one, many] of ACC_NOT_CARRIED_KINDS) {
+    const n = notCarriedCount(counts, key);
+    if (!n) continue;
+    const add = n === 1 ? (desktop ? ACC_NOT_CARRIED_ADD_ONE : ACC_NOT_CARRIED_ADD_ONE_PHONE) : (desktop ? ACC_NOT_CARRIED_ADD_MANY : ACC_NOT_CARRIED_ADD_MANY_PHONE);
+    out.push({ name: key, code: "not_carried", text: (n === 1 ? ACC_NOT_CARRIED_ONE(one) : ACC_NOT_CARRIED_MANY(n, many)) + " " + add });
+  }
+  return out;
+}
+
+// notCarriedSum: N3 for the preview's not_carried, "" when the counts add up to 0.
+function notCarriedSum(counts) {
+  const n = ACC_NOT_CARRIED_KINDS.reduce((t, [key]) => t + notCarriedCount(counts, key), 0);
+  return n ? ACC_NOT_CARRIED_SUM(n) : "";
+}
+
 // pluginLeftOutItems: the plugin lines of a library preview's left_out, as items mcpLeftOutLines can turn into lines (P27: "<plugin>/<server>
 // \u2014 <words for the code>"). Two shapes arrive: kind "plugin" (a whole plugin that is not in the box, name "<plugin>"; or one of its
 // servers, name "<plugin>/<server>", with the closed code of its reason and the host and port a line names) and kind "mcp" with plugin: true (a
@@ -661,5 +700,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, accPluginServer, mcpLeftOutWord, skillLeftOutWord, pluginLeftOutWord, pluginLeftOutItems, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
+  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, accPluginServer, mcpLeftOutWord, skillLeftOutWord, pluginLeftOutWord, pluginLeftOutItems, notCarriedLines, notCarriedSum, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
 }

@@ -1234,9 +1234,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		libUpdates := newLibraryUpdates(cfg, libStore, libSvc)
 		srv.LibraryUpdates = libUpdates
 		api.LibraryUpdates = libUpdates.Health
-		if bundleProv != nil {
-			srv.LibraryHost = bundleProv.HostCounts
-		}
 		if bundles != nil {
 			srv.LibraryFromHost = libSvc // the service got its host setup above; never a typed nil
 			srv.LibraryNotCarried = libraryNotCarriedFunc(libSvc)

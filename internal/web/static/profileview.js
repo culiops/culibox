@@ -718,6 +718,6 @@ function pfvReadView(o) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     pfvReadView, pfvDetailView, pfvWebsitesLine, pfvLoginLine, pfvLoginParts, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable,
-    pfvRefusedWithoutBox, pfvDaemonRefuses, pfvLibPicks, pfvSortPicks, pfvLibDraft,
+    pfvRefusedWithoutBox, pfvDaemonRefuses, pfvLibPicks, pfvSortPicks, pfvLibDraft, PFV_LIB_NOTHING_ON,
   };
 }

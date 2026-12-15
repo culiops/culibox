@@ -56,9 +56,20 @@ const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryp
 // row's link is the tab's name, which is capitalised. Exactly this literal and no wider list (1c, ruling C5).
 const TAB_LINK_LABELS = new Set(["Open Library"]);
 // P34's way on, whose last word is the tab's name (founder 2026-12-15, final text). Exactly this literal.
-const FIXED_WORDS = new Set(["; add it on its own in the Library"]);
+// Library slice 2 Part B (R28): Q6's second sentence names the way there, Settings, Library, Add from this machine (a tab, a tab, a button);
+// Q7 names CLAUDE.md, a file; Q8 names the Library tab and the button. Approved verbatim (founder 2026-12-15). Exactly these literals.
+const FIXED_WORDS = new Set([
+  "; add it on its own in the Library",
+  "Add them in Settings, Library, Add from this machine.",
+  "Add it in Settings, Library, Add from this machine.",
+  "Add them on a computer in Settings, Library, Add from this machine.",
+  "Add it on a computer in Settings, Library, Add from this machine.",
+  "Bring my own CLAUDE.md, settings, agents and commands into boxes",
+  "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine.",
+]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
-const ADDED = { "accessmodel.js": /library|skill|tokens? it uses|choose tokens|your own Claude setup|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i };
+// accessmodel.js: "of your own" and "no longer come(s) along" are Q6's and N3's (slice 2 Part B); accounts.js: the tick's words, Q7 and Q8 (slice 2 Part B).
+const ADDED = { "accessmodel.js": /library|skill|tokens? it uses|choose tokens|your own|no longer come|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i, "accounts.js": /library|CLAUDE\.md/ };
 
 function checked() {
   const out = [];
@@ -84,7 +95,8 @@ test("(a) the Library's own scripts show literals", () => {
   for (const f of [...OWN, ...Object.keys(ADDED)]) assert.ok(seen.some((x) => x[0] === f), f + " has checked literals (the scan finds them)");
   // The scan finds the words the design fixes.
   const all = seen.map((x) => x[1]);
-  for (const w of ["Add skills to the library?", "Not in the library.", "Save or discard the library change first", "No project uses it.", "Where is it?", "Token", "a token for ", "Add the token ", " for ", "credential store locked", "through CuliBox"]) {
+  for (const w of ["Add skills to the library?", "Not in the library.", "Save or discard the library change first", "No project uses it.", "Where is it?", "Token", "a token for ", "Add the token ", " for ", "credential store locked", "through CuliBox",
+    " of your own ", " no longer come along.", "Add them in Settings, Library, Add from this machine.", "Bring my own CLAUDE.md, settings, agents and commands into boxes"]) {
     assert.ok(all.includes(w), w + " is a checked literal");
   }
 });
@@ -169,6 +181,11 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
   const texts = sum.map((p) => p.t);
   assert.ok(texts.includes("library: 1 MCP server, 1 skill"), JSON.stringify(texts));
   assert.ok(texts.includes("1 skill left out"), JSON.stringify(texts));
+  // Slice 2 Part B: reachSummary and reachRows read notCarriedLines and notCarriedSum (accessmodel.js) by bare name too (Q6, N3).
+  const nc = run('reachSummary({ tier: "box", profile: { name: "p" }, library: { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [], not_carried: { skills: 2, mcp: 0, plugins: 1 } } })');
+  assert.deepStrictEqual(nc[nc.length - 1], { t: "3 of your own no longer come along", tone: "warn" });
+  const ncLib = run('reachLibrary({ tier: "box", desktop: true, library: { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [], not_carried: { skills: 2 } } })');
+  assert.deepStrictEqual(ncLib.lines.lines.map((l) => l.text), ["2 of your own skills no longer come along. Add them in Settings, Library, Add from this machine."]);
   // libraryupdates.js (1c): the row, the nav count and the Health row, as the page calls them, with the version label read by librarymodel.js
   // by bare name (libuVersionLabel).
   const NOW = Date.parse("2026-12-12T10:00:00Z");

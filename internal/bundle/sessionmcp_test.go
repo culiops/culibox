@@ -685,33 +685,6 @@ func TestSessionMCPFromGrantUsesItsBundle(t *testing.T) {
 	}
 }
 
-// A host with two skill folders, user servers a and b and the image's
-// playwright: since Library slice 2 the bundle carries none of the host's
-// skills or servers, so the counts are zero (Part b removes HostCounts).
-func TestHostCounts(t *testing.T) {
-	user := `{"mcpServers":{"a":{"url":"https://a.example.com/"},"b":{"url":"https://b.example.com/"}}}`
-	m, _, _ := urlServersManager(t, user, imageFacts(`{"mcpServers":{"playwright":{"command":"playwright-mcp"}}}`))
-	for _, n := range []string{"one", "two"} {
-		dir := filepath.Join(m.opts.Source, "skills", n)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+n+"\n---\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	p := NewProvider(m)
-	if s, mcp, ok := p.HostCounts(); ok || s != 0 || mcp != 0 {
-		t.Fatalf("no bundle yet: %d %d %v", s, mcp, ok)
-	}
-	if _, err := m.Ensure(); err != nil {
-		t.Fatal(err)
-	}
-	if s, mcp, ok := p.HostCounts(); !ok || s != 0 || mcp != 0 {
-		t.Fatalf("HostCounts = %d, %d, %v; want 0, 0, true", s, mcp, ok)
-	}
-}
-
 func libURL(name, host string) LibServer {
 	return LibServer{Name: name, Entry: name, Server: map[string]any{"type": "http", "url": "https://" + host + "/mcp"}}
 }

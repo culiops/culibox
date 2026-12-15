@@ -3080,8 +3080,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		// default account too, since Library slice 2: its tick lives in
 		// default-account.json): the bundle carries the default login's
 		// CLAUDE.md, settings, agents and commands. The account is part of the
-		// box key, so this gate never differs between two sessions that share a
-		// box.
+		// box key but its tick is not: a tick flipped while a box lives changes
+		// this gate for the next session that shares that box, so two sessions
+		// of one box can differ here (a live box keeps the mounts it was made
+		// with until it is recreated).
 		if bundles != nil && acct.InheritPersonal {
 			stop := st.mark("bundle")
 			g, err := bundles.For(bin, !importsOff)

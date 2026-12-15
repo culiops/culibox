@@ -12,8 +12,8 @@
 // action line are built here from that file's model (libuCell), and the flows it starts are in that file too.
 // The tab is desktop-only (phone.css hides its button); there is no phone layout of this page.
 
-// What the last GET /api/library returned: the entries, and the host counts ({skills, mcp}) or null when no bundle.
-let libState = { entries: [], host: null, updates: null, fromHost: false };
+// What the last GET /api/library returned: the entries, the update rows, and whether "Add from this machine" is wired.
+let libState = { entries: [], updates: null, fromHost: false };
 // Each load takes a number; only the newest paints, so a slow earlier answer cannot overwrite a later one.
 let libLoadSeq = 0;
 
@@ -179,23 +179,12 @@ function libpSection(g, rows, note) {
   return sec;
 }
 
-// libpHostLine: the foot line: what the machine's own agent setup adds to a box of the default account. "" with no host counts.
-function libpHostLine(host) {
-  if (!host || typeof host !== "object") return "";
-  const n = (v) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
-  const skills = n(host.skills);
-  const mcp = n(host.mcp);
-  return "Your own Claude setup on this machine also reaches boxes of the default agent account: " +
-    skills + (skills === 1 ? " skill, " : " skills, ") + mcp + (mcp === 1 ? " MCP server." : " MCP servers.");
-}
-
 // renderLibrary: paint the page from GET /api/library's answer.
 function renderLibrary(view) {
   const v = view && typeof view === "object" ? view : {};
   const hadHostButton = libState.fromHost === true;
   libState = {
     entries: Array.isArray(v.entries) ? v.entries.filter((e) => e && typeof e === "object") : [],
-    host: v.host && typeof v.host === "object" ? { skills: v.host.skills, mcp: v.host.mcp } : null,
     updates: v.updates && typeof v.updates === "object" ? v.updates : null,
     fromHost: v.from_host === true, // "Add from this machine" is wired on the server: its head button is drawn (settingshead.js)
   };
@@ -206,8 +195,6 @@ function renderLibrary(view) {
   const up = libState.updates;
   const notes = { mcp: up ? libuMcpHeadLine() : "", skills: libuOffLine(up) };
   const nodes = LIB_GROUPS.map((g) => libpSection(g, libRowsFor(libState.entries, g.kind), notes[g.key]));
-  const line = libpHostLine(libState.host);
-  if (line) nodes.push(libpEl("p", "lib-foot", line));
   body.replaceChildren(...nodes);
   // The head was painted before the answer came: draw it again when the answer changes whether its second button is there.
   if (libState.fromHost !== hadHostButton && typeof paintSettingsHead === "function") paintSettingsHead("library");
@@ -727,5 +714,5 @@ async function libpAddStart() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { libpHostLine, LIB_COLUMNS, LIB_GROUPS };
+  module.exports = { LIB_COLUMNS, LIB_GROUPS };
 }

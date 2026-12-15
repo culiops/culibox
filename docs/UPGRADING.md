@@ -72,6 +72,30 @@ Tested: on a data root filled through the previous release (host tier, no box VM
 
 From this version a write window needs the current `agentbox-write-guardrail`, which now also denies the irreversible class (deleting databases, instances, volumes, snapshots, backups, VPCs and KMS keys). Until you run `terraform apply` in `docs/aws/agent-role` for each account that has a write role, write windows on that account are refused, and the grant panel says so. Read-only access is not affected. To keep deletes allowed on a throwaway account, set `allow_irreversible_deletes = true` in that apply; a connection marked `prod: true` will not open a window on such an account. A window that is open at upgrade time runs to its end. See [the agent-role module](aws/agent-role/README.md#write-role-elevation) for what the class contains and what the check reads.
 
+## Your own skills, MCP servers and plugins move to the Library
+
+From this version, an agent account's tick **Bring my own CLAUDE.md, settings, agents and commands into boxes** brings exactly that into the account's boxes: your `CLAUDE.md`, the kept part of your `settings.json`, and your agents and commands. Your own skills, MCP servers and plugins no longer come along. A box gets those only from the Library, where you add each one once and turn it on in the projects that need it. Nothing is added to the Library for you: each item needs your tick and Add. Sessions on Host are not affected: they run with your own setup as before.
+
+What you see after the upgrade:
+
+- **The `default` account has the tick too** (Settings, Agent accounts, on a desktop and on a phone), and follows it like every other account. On an install made before this version it starts ticked, so its boxes keep getting your `CLAUDE.md`, settings, agents and commands. A new install (a data folder that `culibox init` creates) starts with it unticked. The tick is kept in `default-account.json` in the data folder. Under every tick a line says "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine."
+- **A record of what no longer comes along.** At the first start of this version, CuliBox writes down once the names of the skills, MCP servers and plugins your own Claude setup had, and the accounts whose boxes got them, in `not-carried.json` in the `library` folder of the data folder. It holds names only, stays on this machine and is never mounted into a box.
+- **New session says what is missing.** For a box of an account in that record, the Library row of "What it gets" has one line per kind, for example "3 of your own skills no longer come along. Add them in Settings, Library, Add from this machine." On a phone the line says to add them on a computer, because the Library tab is on the desktop only. While the box is closed, its line ends with the total in amber ("3 of your own no longer come along"). A line counts only the items that can be added and are not in the Library yet: it goes down as you add each one, and goes away when none is left, also when an item is gone from this machine.
+
+How to get each item back:
+
+1. Open Settings, Library, and press **Add from this machine…**. It lists your own skills, MCP servers and plugins, the ones New session counts first.
+2. Tick the ones you want and press **Next**. Each ticked item gets its own second step, one after the other, that shows what it holds before anything is kept. A plugin with hooks has the "has hooks" chip in the list, and its second step shows the hooks and the scripts they run. **Cancel** stops there; the items already added stay.
+3. **Add** keeps a copy, pinned to what the second step showed. A change you make on this machine later does not reach it; add it again to take the change.
+4. Turn it on in each project that should have it (Settings, Projects, Library).
+
+Some items cannot be copied yet. They are shown greyed, with the reason, and they no longer reach a box: an MCP server that starts a program on this machine (a stdio server), one that sends its own headers, and one that uses a kind of connection CuliBox cannot copy yet (such as `sse`).
+
+Limits:
+
+- **A box made before this version keeps what it was made with until it is recreated**: your own skills, MCP servers and plugins, and, after you untick its account, your `CLAUDE.md`, settings, agents and commands too. New session's lines count what a new box would lack, so they may not match an older box that is still running. In such a box, a Library skill with the name of one of your own may be listed twice.
+- **Rolling back to an earlier build** makes the `default` account bring your own setup into boxes again whatever its tick says, skills, MCP servers and plugins included: an earlier build does not read `default-account.json`.
+
 ## The automatic backup
 
 `culibox serve` takes a backup when the version it runs differs from the version recorded in `<R>/last-version` (one line, `<version> <commit>`).
