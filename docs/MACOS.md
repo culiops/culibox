@@ -239,6 +239,14 @@ Library skills and MCP settings each session's box reads). Nothing else in the d
 visible to the VM, so the config file, credentials and the VM's own
 `colima.yaml` are out of reach.
 
+The Library store itself, with its pinned skills and plugins, stays on the Mac.
+Only the per-session copies, plugins included, reach the VM through
+`library-sessions`, the way the skill copies do. A plugin's scripts are
+expected to keep their run permission through the VM share; this has not been
+run on a Mac yet (Mac row MP2). A plugin whose paths differ only in letter case
+is refused when you add it, because a Mac folder usually does not tell such
+paths apart.
+
 A box VM set up by an older CuliBox lacks `library-sessions`. If that VM is stopped when CuliBox next starts it, and your own folder list has no pending change and the VM has no other drift, CuliBox adds the folder to the VM's list at that start and writes a line to its log; otherwise Settings › VM folders offers the Apply.
 
 The list is kept in `vm-shares.json` in the data folder, written only by
