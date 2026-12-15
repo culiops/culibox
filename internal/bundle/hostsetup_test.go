@@ -1,6 +1,7 @@
 package bundle
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -446,4 +447,115 @@ func TestHostSkillsLookupErrorsAreRefusedNotGone(t *testing.T) {
 			t.Fatalf("skills = %+v", set.Skills)
 		}
 	})
+}
+
+// Round 3 F3: SKILL.md is listed in a skill's folder, but the lookup of it
+// fails with anything but "it does not exist" (a folder that can be listed and
+// not searched): that is an unreadable folder, shown with its reason, never
+// "not a skill" (which would count its recorded skill as gone).
+func TestHasSkillMDStatErrorIsUnreadableNotGone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root looks up anything")
+	}
+	src, _, m := hostListSetup(t)
+	dir := filepath.Join(src, "skills", "s")
+	impWrite(t, filepath.Join(dir, "SKILL.md"), "---\nname: s\n---\n")
+	if err := os.Chmod(dir, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	if has, why := hasSkillMD(dir); has || why != ReasonHostUnreadable {
+		t.Fatalf("hasSkillMD = %v, %q", has, why)
+	}
+	set := m.HostSetup()
+	if len(set.Skills) != 1 || set.Skills[0].Name != "s" || set.Skills[0].Refused != ReasonHostUnreadable {
+		t.Fatalf("skills = %+v", set.Skills)
+	}
+	// A SKILL.md link whose target is gone is still not a skill.
+	dir2 := filepath.Join(src, "skills", "d")
+	if err := os.MkdirAll(dir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir2, "nowhere"), filepath.Join(dir2, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if has, why := hasSkillMD(dir2); has || why != "" {
+		t.Fatalf("a dangling SKILL.md: %v, %q", has, why)
+	}
+}
+
+// Round 3 F4: the file readHostJSON opened must still be a regular file: a pipe
+// swapped in between the Lstat and the open is refused, not read (a read of a
+// pipe with no writer waits).
+func TestReadOpenHostJSONRefusesWhatIsNotARegularFile(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close(); w.Close() })
+	done := make(chan error, 1)
+	go func() {
+		_, err := readOpenHostJSON(r, "known_marketplaces.json")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errHostNotRegular) {
+			t.Fatalf("err = %v, want errHostNotRegular", err)
+		}
+	case <-time.After(5 * time.Second):
+		w.Close() // release the stuck read so the test ends
+		t.Fatal("a pipe was read, not refused")
+	}
+	p := filepath.Join(t.TempDir(), "ok.json")
+	if err := os.WriteFile(p, []byte(`{"a":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := readHostJSON(p)
+	if err != nil || string(b) != `{"a":1}` {
+		t.Fatalf("a regular file: %q, %v", b, err)
+	}
+}
+
+// Round 3 F6: the account provisioning's drop (FilterMCP) says what is true
+// about the MCP file: there is none, it is larger than a read allows, it is
+// not a regular file, or it could not be read. Internal text, not UI.
+func TestFilterMCPDropReasonSaysWhyTheFileWasNotRead(t *testing.T) {
+	dir := t.TempDir()
+	reason := func(p string) string {
+		t.Helper()
+		var drops []Drop
+		within5s(t, "FilterMCP", func() { _, drops = FilterMCP(p, DenyAllProber{}) })
+		if len(drops) != 1 || drops[0].Kind != "mcp" || drops[0].Name != "*" {
+			t.Fatalf("drops = %+v", drops)
+		}
+		return drops[0].Reason
+	}
+	missing := filepath.Join(dir, "none.json")
+	if got := reason(missing); got != "no MCP configuration file at "+missing {
+		t.Errorf("missing: %q", got)
+	}
+	big := filepath.Join(dir, "big.json")
+	impWrite(t, big, `{"mcpServers":{}}`)
+	if err := os.Truncate(big, maxHostMCPFile+1); err != nil {
+		t.Fatal(err)
+	}
+	if got := reason(big); got != "the MCP configuration file is larger than a read allows" {
+		t.Errorf("over the cap: %q", got)
+	}
+	pipe := filepath.Join(dir, "pipe.json")
+	mkfifo(t, pipe)
+	if got := reason(pipe); got != "the MCP configuration file is not a regular file" {
+		t.Errorf("pipe: %q", got)
+	}
+	if os.Geteuid() != 0 {
+		locked := filepath.Join(dir, "locked.json")
+		impWrite(t, locked, `{"mcpServers":{}}`)
+		if err := os.Chmod(locked, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := reason(locked); got != "the MCP configuration file could not be read" {
+			t.Errorf("no permission: %q", got)
+		}
+	}
 }

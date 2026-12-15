@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -114,7 +115,7 @@ var errHostNotRegular = errors.New("bundle: not a regular file")
 // readCappedFile reads the regular file at p (a link followed), opened
 // O_NONBLOCK so a pipe never blocks the open, at most max bytes.
 func readCappedFile(p string, max int64) ([]byte, error) {
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -136,11 +137,25 @@ func readCappedFile(p string, max int64) ([]byte, error) {
 	return b, nil
 }
 
+// mcpFileDropReason is the drop's reason when the MCP file was not read: what
+// is true about it, so a file there that is too large, not a regular file or
+// not readable is never called missing. Internal text, not UI.
+func mcpFileDropReason(src mcpSource) string {
+	switch {
+	case errors.Is(src.err, errHostFileTooLarge):
+		return "the MCP configuration file is larger than a read allows"
+	case errors.Is(src.err, errHostNotRegular):
+		return "the MCP configuration file is not a regular file"
+	case errors.Is(src.err, fs.ErrNotExist):
+		return "no MCP configuration file at " + src.path
+	}
+	return "the MCP configuration file could not be read"
+}
+
 func filterMCPSource(src mcpSource, prober Prober) (map[string]any, []Drop) {
 	raw, err := src.raw, src.err
 	if err != nil {
-		return map[string]any{}, []Drop{{Kind: "mcp", Name: "*",
-			Reason: "no MCP configuration file at " + src.path}}
+		return map[string]any{}, []Drop{{Kind: "mcp", Name: "*", Reason: mcpFileDropReason(src)}}
 	}
 	var doc struct {
 		MCPServers map[string]mcpServer `json:"mcpServers"`

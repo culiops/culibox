@@ -532,7 +532,9 @@ func hostDirReason(err error) string {
 //
 // why is set, with has false, when the folder cannot be listed for a reason the
 // user should see (hostDirReason): a pipe in its place, more entries than a
-// listing reads, no permission. A folder that is gone is just not a skill.
+// listing reads, no permission, or a SKILL.md that is listed but cannot be
+// looked up (ReasonHostUnreadable). A folder that is gone, or a SKILL.md link
+// whose target is gone, is just not a skill.
 func hasSkillMD(dir string) (has bool, why string) {
 	ents, err := readHostDir(dir, maxHostDirEntries)
 	if err != nil {
@@ -546,7 +548,13 @@ func hasSkillMD(dir string) (has bool, why string) {
 			continue
 		}
 		fi, err := os.Stat(filepath.Join(dir, e.Name()))
-		return err == nil && fi.Mode().IsRegular(), ""
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return false, "" // a link whose target is gone: not a skill
+			}
+			return false, ReasonHostUnreadable
+		}
+		return fi.Mode().IsRegular(), ""
 	}
 	return false, ""
 }
@@ -810,7 +818,9 @@ func MarketplaceHasURLCredentials(source, market string) (bool, error) {
 }
 
 // readHostJSON reads a small regular file of the host setup without following
-// a link at its last step and without blocking: at most maxCredFile bytes.
+// a link at its last step and without blocking: at most maxCredFile bytes. The
+// file it opened must still be a regular file (readOpenHostJSON), so a pipe
+// swapped in between the Lstat and the open cannot make the read wait.
 func readHostJSON(p string) ([]byte, error) {
 	fi, err := os.Lstat(p)
 	if err != nil {
@@ -819,17 +829,29 @@ func readHostJSON(p string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("bundle: %s is not a regular file", filepath.Base(p))
 	}
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	return readOpenHostJSON(f, filepath.Base(p))
+}
+
+// readOpenHostJSON reads the open file f, at most maxCredFile bytes, after
+// checking that it is a regular file: what an open found where the Lstat saw
+// one need not be (a pipe swapped in between), and a read of a pipe waits.
+func readOpenHostJSON(f *os.File, name string) ([]byte, error) {
+	if st, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, errHostNotRegular
+	}
 	b, err := io.ReadAll(io.LimitReader(f, maxCredFile+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(b) > maxCredFile {
-		return nil, fmt.Errorf("%w: %s", errHostFileTooLarge, filepath.Base(p))
+		return nil, fmt.Errorf("%w: %s", errHostFileTooLarge, name)
 	}
 	return b, nil
 }
