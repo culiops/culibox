@@ -168,8 +168,12 @@ func splitsToken(r rune) bool {
 // inventory keeps no more), a glob ("prompts/*.md"), a quoted or escaped path
 // ("pro'mpts/p.md'") or a path a script builds from parts can hide a .md file
 // that is run or read, and a .md file that a script reads by itself, with no
-// command naming it, is text. Every non-.md file is still caught by
-// runFileItems' second rule while the plugin runs anything.
+// command naming it, is text. Every non-.md file that is no declaration file is
+// still caught by runFileItems' second rule while the plugin runs anything. The
+// four declaration files compared by their parsed JSON (plugin.json,
+// settings.json, .mcp.json, .lsp.json) are compared by bytes only when
+// something names them; a script that reads one without naming it, and so sees
+// a change that parses to the same JSON, is a remaining limit.
 func (s *pluginSide) namedFiles() map[string]bool {
 	out := map[string]bool{}
 	var strs []string
@@ -302,7 +306,15 @@ func manifestRest(s, other *pluginSide) string {
 //
 // A README or other .md file that nothing names stays text. Declaration files
 // (declarations) are left to their own items; items already made are not
-// repeated.
+// repeated. The exception is a declaration file compared only by what it parses
+// to (jsonDeclarations) that something names in either version: a hook or a
+// program runs it as a file, so its bytes are compared (a change that parses to
+// the same JSON is then a changed_script). Unnamed, they keep the canonical
+// compare, so a version bump or a re-indented .mcp.json stays quiet.
+// jsonDeclarations are the declaration files that Compare reads only as parsed
+// JSON.
+var jsonDeclarations = map[string]bool{pluginManifest: true, pluginSettings: true, ".mcp.json": true, ".lsp.json": true}
+
 func runFileItems(f, t *pluginSide, have []Change) []Change {
 	made := map[string]bool{}
 	for _, it := range have {
@@ -322,10 +334,12 @@ func runFileItems(f, t *pluginSide, have []Change) []Change {
 			kind = ChangeNewScript
 		}
 		items = append(items, Change{Kind: kind, Path: pluginManifest})
+		made[pluginManifest] = true
 	}
 	for _, rec := range t.inv.Files {
 		p := rec.Path
-		if made[p] || skip[p] {
+		viaBytes := jsonDeclarations[p] && (toNamed[p] || fromNamed[p])
+		if made[p] || (skip[p] && !viaBytes) {
 			continue
 		}
 		old, had := f.files[p]
@@ -334,6 +348,8 @@ func runFileItems(f, t *pluginSide, have []Change) []Change {
 		case toNamed[p] && !fromNamed[p] && !old.Script:
 			items = append(items, Change{Kind: ChangeNewScript, Path: p})
 		case toNamed[p] && changed:
+			items = append(items, Change{Kind: ChangeChangedScript, Path: p})
+		case viaBytes && changed:
 			items = append(items, Change{Kind: ChangeChangedScript, Path: p})
 		case runs && !strings.EqualFold(path.Ext(p), ".md") && !had:
 			items = append(items, Change{Kind: ChangeNewScript, Path: p})

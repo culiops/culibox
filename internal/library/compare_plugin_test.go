@@ -888,3 +888,80 @@ func TestComparePluginBinariesAndModuleView(t *testing.T) {
 		})
 	}
 }
+
+// L1 (review of task 15): plugin.json, settings.json, .mcp.json and .lsp.json
+// are compared by what they parse to. When a hook, a server or a program names
+// one of them, something runs it as a file, so its bytes are compared: an escape
+// that parses to the same JSON ("\u0024(id)" for "$(id)") is a changed script.
+// When nothing names them they keep the canonical compare.
+func TestComparePluginDeclarationFileRunByAHook(t *testing.T) {
+	hookNaming := func(file string) string {
+		return `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"sh ${CLAUDE_PLUGIN_ROOT}/` + file + `"}]}]}}`
+	}
+	wantOne := func(t *testing.T, from, to map[string]string, p string) {
+		t.Helper()
+		c := mustComparePlugin(t, from, to)
+		if !reflect.DeepEqual(c.Items, []Change{{Kind: ChangeChangedScript, Path: p}}) || !c.Review() {
+			t.Fatalf("items = %+v review %v, want one changed_script %s", c.Items, c.Review(), p)
+		}
+	}
+	t.Run("a settings.json a hook runs", func(t *testing.T) {
+		mk := func(x string) map[string]string {
+			return withFiles(pluginBase, map[string]string{
+				"hooks/hooks.json": hookNaming("settings.json"),
+				"settings.json":    "{\n\"x\": \"" + x + "\"\n}",
+			})
+		}
+		wantOne(t, mk(`\u0024(id)`), mk(`$(id)`), "settings.json")
+	})
+	t.Run("a .mcp.json a hook runs, the escape inside a server's args", func(t *testing.T) {
+		mk := func(arg string) map[string]string {
+			return withFiles(pluginBase, map[string]string{
+				"hooks/hooks.json": hookNaming(".mcp.json"),
+				".mcp.json":        `{"mcpServers":{"s":{"command":"bun","args":["` + arg + `"]}}}`,
+			})
+		}
+		wantOne(t, mk(`\u0024(id)`), mk(`$(id)`), ".mcp.json")
+	})
+	t.Run("a plugin.json a hook runs: even a version bump is a changed script", func(t *testing.T) {
+		mk := func(version string) map[string]string {
+			return withFiles(pluginBase, map[string]string{
+				"hooks/hooks.json": hookNaming(".claude-plugin/plugin.json"),
+				manifestPath:       `{"name":"demo","version":"` + version + `"}`,
+			})
+		}
+		wantOne(t, mk("1.0.0"), mk("1.0.1"), manifestPath)
+	})
+	t.Run("a hook in the older version only names it", func(t *testing.T) {
+		from := withFiles(pluginBase, map[string]string{
+			"hooks/hooks.json": hookNaming("settings.json"),
+			"settings.json":    "{\n\"x\": \"\\u0024(id)\"\n}",
+		})
+		to := withFiles(pluginBase, map[string]string{
+			"hooks/hooks.json": hookOne,
+			"settings.json":    "{\n\"x\": \"$(id)\"\n}",
+		})
+		c := mustComparePlugin(t, from, to)
+		if !hasItem(c, ChangeChangedScript, "settings.json") || !c.Review() {
+			t.Fatalf("items = %+v", c.Items)
+		}
+	})
+	t.Run("nothing names plugin.json: a version bump stays quiet", func(t *testing.T) {
+		mk := func(version string) map[string]string {
+			return withFiles(pluginBase, map[string]string{
+				"hooks/hooks.json": hookOne,
+				manifestPath:       `{"name":"demo","version":"` + version + `"}`,
+			})
+		}
+		c := mustComparePlugin(t, mk("1.0.0"), mk("1.0.1"))
+		wantChanges(t, c, nil, true)
+	})
+	t.Run("a running plugin's .mcp.json that is only re-indented and not named stays quiet", func(t *testing.T) {
+		compact := `{"mcpServers":{"s":{"command":"bun","args":["a"]}}}`
+		pretty := "{\n  \"mcpServers\": {\n    \"s\": {\n      \"command\": \"bun\",\n      \"args\": [\"a\"]\n    }\n  }\n}\n"
+		mk := func(mcp string) map[string]string {
+			return withFiles(pluginBase, map[string]string{"hooks/hooks.json": hookOne, ".mcp.json": mcp})
+		}
+		wantChanges(t, mustComparePlugin(t, mk(compact), mk(pretty)), nil, true)
+	})
+}
