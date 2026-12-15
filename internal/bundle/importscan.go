@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -24,9 +25,11 @@ var (
 // importWarnings lists what is worth telling the user before a bundled import
 // goes into a box: a secret-looking file name, and the first line whose content
 // looks like a credential. It warns, never blocks, and never echoes a value.
+// name is a base name, or a slash path in a copied folder (refs/.env): the name
+// rules match its base name at any depth, and the warning names name whole.
 func importWarnings(name string, content []byte) []string {
 	var out []string
-	if importNameLooksSecret(name) {
+	if importNameLooksSecret(path.Base(name)) {
 		out = append(out, name+" has a name that looks like a secret; the box can read and send it")
 	}
 	for i, line := range strings.Split(string(content), "\n") {
@@ -58,6 +61,8 @@ func credentialLine(line string) string {
 		return "a value shaped like an API token"
 	case pemHeader.MatchString(line):
 		return "a private key"
+	case hasURLCredentials([]byte(line)):
+		return whatURLUserinfo
 	}
 	if m := shellAssign.FindStringSubmatch(line); m != nil && secretName(m[1]) {
 		v := strings.Trim(m[2], `"'`)

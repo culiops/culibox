@@ -303,7 +303,7 @@ func wordsCredential(s string) (string, bool) {
 
 // URLCredential is urlCredential for callers outside the package (the
 // Library's address check). The string names the part that carries the
-// credential ("userinfo (user:password@)"), never its value.
+// credential (whatURLUserinfo, "userinfo (user:password@)"), never its value.
 func URLCredential(raw string) (string, bool) { return urlCredential(raw) }
 
 // URLCredentialShapes is URLCredential with the generic "random-looking path
@@ -353,6 +353,10 @@ func randomSegment(s string) bool {
 		strings.IndexFunc(s, unicode.IsUpper) >= 0 && strings.IndexFunc(s, unicode.IsLower) >= 0
 }
 
+// whatURLUserinfo names a url that carries a user name or password
+// (scheme://user:pass@host), for urlCredential and an import's content warning.
+const whatURLUserinfo = "userinfo (user:password@)"
+
 // urlCredential reports a url that carries a credential: userinfo of any kind
 // (a token is often the bare username), a credential-named query or fragment
 // parameter, a token-shaped string anywhere, or a random-looking path segment.
@@ -369,7 +373,7 @@ func urlCredentialShapes(raw string, randomPath bool) (string, bool) {
 		return "a url that could not be parsed", true
 	}
 	if u.User != nil {
-		return "userinfo (user:password@)", true
+		return whatURLUserinfo, true
 	}
 	if what, ok := paramCredential(u.RawQuery); ok {
 		return what + " in its query", true
