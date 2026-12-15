@@ -1789,9 +1789,7 @@
     .acct-actions label input[type="checkbox"] { flex: none; margin: 2px 0 0; }
     /* The line under the tick, indented to the label's text, in the row's muted hint style. */
     .acct-actions .acct-help { margin: var(--sp-1) 0 0 22px; font-size: var(--t-sm); line-height: 1.5; color: var(--muted); }
-    /* Phone width: the tick and its line take their own full-width line, so Log in / Delete
-       sit on the line below rather than squeezing the wrapping text. */
-    @media (max-width: 700px) { .acct-actions .acct-tick { flex: 1 1 100%; } }
+    /* Phone width: the tick takes its own full-width line (phone.css). */
     /* The token line: state + Replace/Remove, or the paste field + Save. The
        field takes the free width and wraps under itself at phone width. */
     .acct-token { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; margin-top: 8px; }

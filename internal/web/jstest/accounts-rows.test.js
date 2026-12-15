@@ -201,11 +201,15 @@ test("every account row has the tick (Q7) with its line (Q8) under it, the defau
 
 test("app.css: the tick block takes the free width beside the buttons and its own line on the phone; the help line is muted and indented", () => {
   const css = fs.readFileSync(path.join(__dirname, "..", "static", "app.css"), "utf8");
+  const phone = fs.readFileSync(path.join(__dirname, "..", "static", "phone.css"), "utf8");
   const rule = (sel) => { const m = new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}").exec(css); return m ? m[1] : ""; };
   assert.match(rule(".acct-actions .acct-tick"), /flex:\s*1 1 0/);
   assert.match(rule(".acct-actions .acct-help"), /color:\s*var\(--muted\)/);
   assert.match(rule(".acct-actions .acct-help"), /margin:\s*var\(--sp-1\) 0 0 22px/);
-  assert.match(css, /@media \(max-width: 700px\) \{ \.acct-actions \.acct-tick \{ flex: 1 1 100%; \} \}/);
+  // The phone rule lives in phone.css's one @media (max-width: 700px) block (loaded after app.css), not in app.css.
+  assert.doesNotMatch(css, /@media[^{]*\{\s*\.acct-actions \.acct-tick/);
+  const m = /\.acct-actions \.acct-tick \{ flex: 1 1 100%; \}/.exec(phone);
+  assert.ok(m && m.index > phone.indexOf("@media (max-width: 700px) {"), "the phone rule is inside phone.css's block");
 });
 
 test("#388: a saved token's row reads 'Token saved YYYY-MM-DD' on the desktop page; no date, no change", () => {
