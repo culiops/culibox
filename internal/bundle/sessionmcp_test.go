@@ -287,14 +287,14 @@ func TestBundleWritesImageMCP(t *testing.T) {
 // probed with the rest, and a nil func adds nothing.
 func TestEntryCommandsFuncIsReadAtEveryBuild(t *testing.T) {
 	m, _ := entryManager(t, nil, []string{"agentbox-env"})
-	h0, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	h0, _, _ := m.sourceHash(readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	extra := []string{"acme-db"}
 	m.opts.EntryCommandsFunc = func() []string { return extra }
-	h1, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	h1, _, _ := m.sourceHash(readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	extra = []string{"acme-db", "acme-db", "other"}
-	h2, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	h2, _, _ := m.sourceHash(readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	extra = nil
-	h3, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	h3, _, _ := m.sourceHash(readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	if h0 == h1 || h1 == h2 || h0 != h3 {
 		t.Fatalf("hashes %s %s %s %s", h0, h1, h2, h3)
 	}
@@ -309,13 +309,13 @@ func TestEntryCommandsFuncIsReadAtEveryBuild(t *testing.T) {
 
 func TestEntryCommandsChangeTheSourceHash(t *testing.T) {
 	m, _ := entryManager(t, nil, nil)
-	h0, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	h0, _, _ := m.sourceHash(readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	m.opts.EntryCommands = []string{"mcp-grafana", "agentbox-env"}
-	h1, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	h1, _, _ := m.sourceHash(readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	m.opts.EntryCommands = []string{"agentbox-env", "mcp-grafana", "agentbox-env"}
-	h2, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	h2, _, _ := m.sourceHash(readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	m.opts.EntryCommands = []string{"agentbox-env"}
-	h3, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	h3, _, _ := m.sourceHash(readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	if h0 == h1 || h1 == h3 || h0 == h3 {
 		t.Fatalf("entry commands do not move the hash: %s %s %s", h0, h1, h3)
 	}
@@ -773,7 +773,7 @@ func TestEnsureReadsEntryCommandsFuncOnce(t *testing.T) {
 	if _, ok := b.Lock.EntryResolves["late"]; ok || !b.Lock.EntryResolves["acme-db"] {
 		t.Fatalf("the lock's commands are not the hash's: %v", b.Lock.EntryResolves)
 	}
-	if h, _, _ := m.sourceHash(false, noHostMCP(), ImportSet{}, []string{"acme-db", "agentbox-env"}); h != b.Hash {
+	if h, _, _ := m.sourceHash(noHostMCP(), ImportSet{}, []string{"acme-db", "agentbox-env"}); h != b.Hash {
 		t.Fatalf("hash %s is not the one of the probed commands (%s)", b.Hash, h)
 	}
 }

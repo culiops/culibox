@@ -263,10 +263,9 @@ func (p *Provider) SessionMCPLib(g *Grant, includeUser bool, drops []Drop, entri
 // previewSources reads what a preview composes from, never building or probing:
 // the image's servers and the entries' probe from the last bundle Ensure
 // returned. Before any Ensure, or when that dir is gone, the image holds none.
-// The user's own servers are none, as in a spawn: a bundle carries no host
-// MCP server (Library slice 2), so includeUser adds nothing; it stays in the
-// signature because a session's config is still keyed on it.
-func (p *Provider) previewSources(_ bool) (user, image map[string]any, resolves map[string]bool) {
+// There is no user source: as in a spawn, a bundle carries no host MCP server
+// (Library slice 2), so a preview composes with none.
+func (p *Provider) previewSources() (image map[string]any, resolves map[string]bool) {
 	image = map[string]any{}
 	if dir := p.m.lastDir(); dir != "" {
 		if got, err := readServers(filepath.Join(dir, imageMCPName)); err == nil {
@@ -276,18 +275,16 @@ func (p *Provider) previewSources(_ bool) (user, image map[string]any, resolves 
 			resolves = lock.EntryResolves
 		}
 	}
-	for n := range image {
-		delete(user, n)
-	}
-	return user, image, resolves
+	return image, resolves
 }
 
 // PreviewMCP answers which remote servers a session would leave out, without
 // building or probing anything (see previewSources). The result holds only
-// coded drops.
+// coded drops. includeUser adds nothing now (no host MCP server reaches a
+// box); callers still pass the session's tick.
 func (p *Provider) PreviewMCP(includeUser bool, entries []EntryServer, reach Reach) ([]Drop, error) {
-	user, image, resolves := p.previewSources(includeUser)
-	servers, _ := ComposeSessionMCP(user, image, resolves, nil, entries, EntryLauncher)
+	image, resolves := p.previewSources()
+	servers, _ := ComposeSessionMCP(nil, image, resolves, nil, entries, EntryLauncher)
 	_, left := LeaveOut(servers, reach)
 	return left, nil
 }
@@ -318,10 +315,10 @@ func LibraryLoaded(servers map[string]any, lib []LibServer) []string {
 // is the names of the Library servers the session's config would hold as the
 // Library gave them; drops is every drop of the composition and the reach check
 // (the coded ones and the replaced-by rows), so the caller keeps what it needs.
-// A nil reach keeps everything.
+// A nil reach keeps everything. includeUser adds nothing, as for PreviewMCP.
 func (p *Provider) PreviewLibraryMCP(includeUser bool, entries []EntryServer, lib []LibServer, reach Reach) (loaded []string, drops []Drop) {
-	user, image, resolves := p.previewSources(includeUser)
-	servers, drops, _ := ComposeLibraryReach(user, image, resolves, nil, entries, lib, EntryLauncher, reach)
+	image, resolves := p.previewSources()
+	servers, drops, _ := ComposeLibraryReach(nil, image, resolves, nil, entries, lib, EntryLauncher, reach)
 	return LibraryLoaded(servers, lib), drops
 }
 

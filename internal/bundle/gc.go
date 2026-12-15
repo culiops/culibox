@@ -233,7 +233,7 @@ func (m *Manager) GC(ctx context.Context, mounts MountLister) (GCReport, error) 
 // currentHashes is what the source hashes to now, as Ensure hashes it: no
 // host MCP server and no plugin set (Library slice 2).
 func (m *Manager) currentHashes() (map[string]bool, error) {
-	h, _, err := m.sourceHash(false, noHostMCP(), m.Imports(), m.entryCommands())
+	h, _, err := m.sourceHash(noHostMCP(), m.Imports(), m.entryCommands())
 	if err != nil {
 		return nil, err
 	}
@@ -450,10 +450,11 @@ func keyOf(name string) string {
 	return h
 }
 
-// isSnapshotName matches only what slotState.name produces: plugins-<slot>-<token>.
+// isSnapshotName matches only the names an earlier build gave its plugin
+// snapshots: plugins-<slot>-<token> (snapshotSlots).
 func isSnapshotName(name string) bool {
-	for _, sl := range pluginSlots {
-		if rest, ok := strings.CutPrefix(name, "plugins-"+sl.name+"-"); ok {
+	for _, sl := range snapshotSlots {
+		if rest, ok := strings.CutPrefix(name, "plugins-"+sl+"-"); ok {
 			return isHash(rest)
 		}
 	}

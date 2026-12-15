@@ -282,13 +282,12 @@ var homeCredentialPaths = []string{".aws", ".config/gh", ".kube", ".gnupg", ".ne
 // 2): mcp.json holds the image's servers only, settings.json never carries
 // enabledPlugins, and no plugin snapshot is made or mounted.
 func (m *Manager) Ensure() (*Built, error) {
-	const mounted = false
 	mcp := noHostMCP()
 	imports := m.Imports()
 	// Read once: EntryCommandsFunc can answer differently on a second call (a
 	// plugin added mid-build), and the hash and the probe must see one list.
 	entryCmds := m.entryCommands()
-	hash, imageID, err := m.sourceHash(mounted, mcp, imports, entryCmds)
+	hash, imageID, err := m.sourceHash(mcp, imports, entryCmds)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +297,7 @@ func (m *Manager) Ensure() (*Built, error) {
 		return nil, err
 	}
 	if built == nil {
-		if built, err = m.materialize(hash, imageID, dir, mounted, mcp, imports, entryCmds); err != nil {
+		if built, err = m.materialize(hash, imageID, dir, mcp, imports, entryCmds); err != nil {
 			return nil, err
 		}
 	}
@@ -313,11 +312,6 @@ func (m *Manager) Ensure() (*Built, error) {
 // never read for a bundle.
 func noHostMCP() mcpSource {
 	return mcpSource{raw: []byte(`{}`)}
-}
-
-// snapshotGuard is this Manager's lock and touch, for the plugin snapshots.
-func (m *Manager) snapshotGuard() snapshotGuard {
-	return snapshotGuard{mu: &m.gcMu, touch: m.touch}
 }
 
 // reuse returns the existing complete bundle at dir, or nil to build one. Handing
@@ -345,23 +339,14 @@ func (m *Manager) reuse(hash, dir string) (*Built, error) {
 // ImageProbe the box image ID is folded in too: the bundle depends on what the
 // image declares and contains, so a new image rebuilds it.
 //
-// pluginsMounted (the plugin VERDICT) is folded in because it decides whether
-// the bundle's settings carry enabledPlugins: a cached bundle must not keep the
-// key after the plugin set breaks, nor lack it after the set is fixed. Only the
-// verdict, never the snapshot fingerprints: the settings depend on nothing
-// else, and host claude rewrites known_marketplaces.json on routine checks, so
-// folding the snapshots in would make a new bundle dir per marketplace check.
-//
-// The mounts themselves come from the same Ensure (Built.pluginMounts), so a new
-// box always gets settings and snapshot mounts decided together. A live box that
-// is reused keeps the bundle dir and the snapshot dirs it was created with:
-// reuse compares mount destinations, not host paths, and neither kind of dir is
-// removed while a container mounts it, so its settings and its plugins still
-// match each other.
-// It sees a newer plugin snapshot only once it is recreated.
+// No host plugin set reaches a bundle (Library slice 2): settings.json never
+// carries enabledPlugins and nothing is mounted for plugins, so no plugin
+// state is folded in. A live box made before keeps the bundle dir and the
+// plugin snapshot dirs it was created with until it is recreated (GC keeps a
+// dir while a container mounts it).
 //
 // entryCmds is entryCommands as the caller read it, once per Ensure.
-func (m *Manager) sourceHash(pluginsMounted bool, mcp mcpSource, imports ImportSet, entryCmds []string) (hash, imageID string, err error) {
+func (m *Manager) sourceHash(mcp mcpSource, imports ImportSet, entryCmds []string) (hash, imageID string, err error) {
 	h := sha256.New()
 	io.WriteString(h, layoutMarker)
 	for _, c := range entryCmds {
@@ -386,7 +371,9 @@ func (m *Manager) sourceHash(pluginsMounted bool, mcp mcpSource, imports ImportS
 	if fi, err := os.Stat(filepath.Join(m.opts.Source, "settings.json")); err == nil {
 		fmt.Fprintf(h, "settings\x00%d\x00%d\n", fi.Size(), fi.ModTime().UnixNano())
 	}
-	fmt.Fprintf(h, "plugins\x00%t\n", pluginsMounted)
+	// A bundle mounts no plugin set any more; the line the plugin verdict
+	// wrote stays, fixed, so a bundle's hash is unchanged by that trim.
+	io.WriteString(h, "plugins\x00false\n")
 	// The imports' content and the refusals both reach the bundle (the files and
 	// the lock's drops), so both are folded in.
 	fmt.Fprintf(h, "imports\x00%s\n", imports.fingerprint())
@@ -517,7 +504,7 @@ func pathologicalTarget(source, target string) (string, bool) {
 
 // materialize builds into a temp dir and renames, writing the lock last as the
 // completion sentinel. entryCmds is the list the hash was made from.
-func (m *Manager) materialize(hash, imageID, final string, pluginsMounted bool, mcp mcpSource, imports ImportSet, entryCmds []string) (*Built, error) {
+func (m *Manager) materialize(hash, imageID, final string, mcp mcpSource, imports ImportSet, entryCmds []string) (*Built, error) {
 	// The image is probed before anything is written. A failed probe publishes
 	// nothing: a cached bundle would pin "no image servers" and "every stdio
 	// server dropped" until the source changed, while an error lets the spawn
