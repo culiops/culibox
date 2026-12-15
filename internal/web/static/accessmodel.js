@@ -142,8 +142,9 @@ const ACC_NOT_CARRIED_ADD_ONE = "Add it in Settings, Library, Add from this mach
 const ACC_NOT_CARRIED_ADD_MANY = "Add them in Settings, Library, Add from this machine.";
 const ACC_NOT_CARRIED_ADD_ONE_PHONE = "Add it on a computer in Settings, Library, Add from this machine.";
 const ACC_NOT_CARRIED_ADD_MANY_PHONE = "Add them on a computer in Settings, Library, Add from this machine.";
-// Host review rework (RW1, RW2, RW4): the recorded items "Add from this machine" lists with a reason they cannot be added (a server that
-// starts a program, a skill linked into a refused place, ...) get ONE line for every kind together, after the Q6 lines (the preview's
+// Host review rework (RW1, RW2, RW4, RW7): the recorded items "Add from this machine" lists with a reason they cannot be added (a server
+// that starts a program, a skill linked into a refused place, ...), or does not list because their whole folder is refused (the skills
+// folder, RW7), get ONE line for every kind together, after the Q6 lines (the preview's
 // skills_blocked, mcp_blocked and plugins_blocked). "more" while a Q6 line is above it. DRAFT words for the founder, one sentence each.
 const ACC_NOT_CARRIED_BLOCKED_KEYS = ["skills_blocked", "mcp_blocked", "plugins_blocked"];
 const ACC_NOT_CARRIED_BLOCKED_ONE = "1 of your own items no longer comes along and cannot be added yet.";

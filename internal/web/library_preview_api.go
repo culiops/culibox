@@ -70,8 +70,9 @@ type libraryPreviewView struct {
 // libraryNotCarriedView is, per kind, how many of the user's own items an
 // account's boxes no longer get and that can still be added from this
 // machine, and (the *_blocked members, RW1) how many of them "Add from this
-// machine" lists with a reason they cannot be added. Counts only, never a
-// name.
+// machine" lists with a reason they cannot be added, or does not list
+// because their whole folder is refused (RW7: the skills folder). Counts
+// only, never a name.
 type libraryNotCarriedView struct {
 	Skills         int `json:"skills"`
 	MCP            int `json:"mcp"`

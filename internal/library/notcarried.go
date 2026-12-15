@@ -37,7 +37,8 @@ type NotCarried struct {
 // session still names: on this machine and not in the Library. Skills, MCP
 // and Plugins count the ones "Add from this machine" can tick (Q6); the
 // *Blocked counts are the ones it lists with a reason they cannot be added
-// (RW1), so none of them leaves New session without a word.
+// (RW1), or does not list because their whole folder is refused (RW7: the
+// skills folder), so none of them leaves New session without a word.
 type NotCarriedCounts struct {
 	Skills         int `json:"skills"`
 	MCP            int `json:"mcp"`
@@ -206,22 +207,25 @@ func (s *Service) NotCarriedFor(account string) (NotCarriedCounts, bool) {
 		return NotCarriedCounts{}, false
 	}
 	var out NotCarriedCounts
-	if len(rec.Skills) > 0 && set.SkillsRefused != "" {
-		// RW7: the skills folder itself is refused, so no skill is listed;
-		// the recorded skills are not gone from this machine, only unlisted.
-		// Each one the Library does not hold by name cannot be added, and
-		// Add from this machine says why for the whole group.
-		for _, name := range sortedUnique(rec.Skills) {
-			if _, ok := s.st.Get(KindSkill, name); !ok {
-				out.SkillsBlocked++
+	if len(rec.Skills) > 0 {
+		if set.SkillsRefused != "" {
+			// RW7: the skills folder itself is refused, so no skill is
+			// listed; the recorded skills are not gone from this machine,
+			// only unlisted. Each one the Library does not hold by name
+			// cannot be added, and Add from this machine says why for the
+			// whole group.
+			for _, name := range sortedUnique(rec.Skills) {
+				if _, ok := s.st.Get(KindSkill, name); !ok {
+					out.SkillsBlocked++
+				}
 			}
+		} else {
+			var rows []HostRow
+			for _, r := range s.hostSkillRows(set) {
+				rows = append(rows, s.takenByName(KindSkill, r.row))
+			}
+			out.Skills, out.SkillsBlocked = countNotCarried(rec.Skills, rows)
 		}
-	} else if len(rec.Skills) > 0 {
-		var rows []HostRow
-		for _, r := range s.hostSkillRows(set) {
-			rows = append(rows, s.takenByName(KindSkill, r.row))
-		}
-		out.Skills, out.SkillsBlocked = countNotCarried(rec.Skills, rows)
 	}
 	if len(rec.MCP) > 0 {
 		var rows []HostRow
