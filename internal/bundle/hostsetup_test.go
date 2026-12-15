@@ -143,3 +143,24 @@ func TestHostSkillsOverTheCapOffersNothing(t *testing.T) {
 		t.Fatalf("%d skills from a folder over the cap", len(set.Skills))
 	}
 }
+
+// #435 host minor 2: Walk returns the walked folder itself as the first link
+// (Rel ".") when it is a link, and it does not count toward MaxLinksOut.
+func TestWalkNamesAFolderThatIsALink(t *testing.T) {
+	src, m := hostFifoSetup(t)
+	home := filepath.Dir(src)
+	impWrite(t, filepath.Join(home, "code", "s", "SKILL.md"), "---\nname: s\n---\n")
+	if err := os.MkdirAll(filepath.Join(src, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "code", "s"), filepath.Join(src, "skills", "s")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := m.HostGuard().Walk(filepath.Join(src, "skills", "s"), 1000, func(HostFile) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0] != (HostLinkOut{Rel: ".", Origin: "~/code/s"}) {
+		t.Fatalf("links out = %+v", out)
+	}
+}

@@ -26,7 +26,8 @@ type HostFile struct {
 
 // HostLinkOut is a link the walk followed out of the walked folder: Rel is the
 // link's own path under the folder (a file or a folder link), Origin where it
-// leads, "~/<path>" below the home (else the real path).
+// leads, "~/<path>" below the home (else the real path). Rel "." is the
+// walked folder itself, when it is a link (always the first one returned).
 type HostLinkOut struct {
 	Rel, Origin string
 }
@@ -166,6 +167,9 @@ func (g *HostGuard) Walk(dir string, maxDirs int, visit func(HostFile) error) ([
 	if err := w.entry(parent.dir(), filepath.Base(dir), ".", 0); err != nil {
 		return nil, err
 	}
+	if w.top != nil {
+		return append([]HostLinkOut{*w.top}, w.out...), nil
+	}
 	return w.out, nil
 }
 
@@ -176,6 +180,9 @@ type hostWalk struct {
 	seen  map[string]bool
 	visit func(HostFile) error
 	out   []HostLinkOut
+	// top is the walked folder itself when it is a link (Rel "."): shown, but
+	// not one of the links MaxLinksOut counts.
+	top *HostLinkOut
 	// dirs is how many folders the walk has listed; maxDirs its cap.
 	dirs, maxDirs int
 }
@@ -256,7 +263,9 @@ func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
 		return nil
 	}
 	w.seen[r.path] = true
-	if rel != "." && !w.inside(r.chain()) {
+	if rel == "." {
+		w.top = &HostLinkOut{Rel: ".", Origin: w.g.heldHomeRel(r.path, r.chain())}
+	} else if !w.inside(r.chain()) {
 		if len(w.out) >= MaxLinksOut {
 			return &LinkError{Rel: rel, Reason: ReasonTooManyLinksOut, Err: ErrLinkRefused}
 		}

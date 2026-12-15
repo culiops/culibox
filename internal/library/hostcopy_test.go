@@ -897,7 +897,10 @@ func TestCopyHostSkillNamesLinksLeavingTheSkill(t *testing.T) {
 	if fmt.Sprint(links) != fmt.Sprint(want) {
 		t.Fatalf("links = %v\nwant %v", links, want)
 	}
-	if _, links, err := copyFromHost(e.skillItem("top"), stageFor(t), DefaultLimits()); err != nil || len(links) != 0 {
+	// #435 host minor 2: a skill folder that is itself a link is named, by its
+	// folder name, with where it resolves.
+	if _, links, err := copyFromHost(e.skillItem("top"), stageFor(t), DefaultLimits()); err != nil ||
+		fmt.Sprint(links) != fmt.Sprint([]HostLink{{Rel: "top", Origin: "~/code/top"}}) {
 		t.Fatalf("a skill folder that is a link: links = %v, err = %v", links, err)
 	}
 }

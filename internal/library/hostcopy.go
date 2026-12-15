@@ -124,8 +124,9 @@ func CopyFromHost(src HostItem, stageDir string, lim Limits) (Inventory, error) 
 }
 
 // HostLink is a link in the item that leads out of the item's own folder (a
-// file or a folder link): Rel is the link's path in the copy, Origin where it
-// leads ("~/...", else the real path).
+// file or a folder link), or the item's folder when it is itself a link: Rel
+// is the link's path in the copy (the folder's name for the folder itself),
+// Origin where it leads ("~/...", else the real path).
 type HostLink struct {
 	Rel, Origin string
 }
@@ -187,7 +188,11 @@ func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, []Host
 	}
 	links := make([]HostLink, 0, len(out))
 	for _, l := range out {
-		links = append(links, HostLink{Rel: l.Rel, Origin: l.Origin})
+		rel := l.Rel
+		if rel == "." { // the skill's own folder is a link: name it by its folder name
+			rel = filepath.Base(src.Dir)
+		}
+		links = append(links, HostLink{Rel: rel, Origin: l.Origin})
 	}
 	return inv, links, nil
 }

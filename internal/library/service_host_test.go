@@ -996,3 +996,40 @@ func TestHostListUnparseableURLReadsRefused(t *testing.T) {
 		t.Fatalf("rows = %+v", got.MCP)
 	}
 }
+
+// #435 host minor 2: a skill folder that is itself a link shows where it
+// resolves, with the D10 words and the folder's name, before any other fact;
+// the line is not one of the links a copy counts toward its cap.
+func TestHostCheckFolderLinkShowsWhereItResolves(t *testing.T) {
+	g := newHostSvc(t)
+	g.h.write(t, "code/shared/SKILL.md", hostSkillBody("shared"))
+	g.h.write(t, "code/shared/token.txt", "x\n")
+	g.h.link(t, ".claude/skills/shared", filepath.Join(g.h.home, "code", "shared"))
+	g.h.write(t, ".config/acme/adc.json", "{}\n")
+	g.h.link(t, "code/shared/ref/notes.md", filepath.Join(g.h.home, ".config", "acme", "adc.json"))
+	res, err := g.CheckHost(context.Background(), KindSkill, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"shared is a link to ~/code/shared on this machine.",
+		"ref/notes.md is a link to ~/.config/acme/adc.json on this machine.",
+		"token.txt has a name that looks like a secret; the box can read and send it",
+	}
+	if strings.Join(res.Secrets, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("facts = %q\nwant %q", res.Secrets, want)
+	}
+}
+
+// A real folder (not a link) adds no such line.
+func TestHostCheckPlainFolderHasNoFolderLinkLine(t *testing.T) {
+	g := newHostSvc(t)
+	g.skill(t, "plain", hostSkillBody("plain"), nil)
+	res, err := g.CheckHost(context.Background(), KindSkill, "plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Secrets) != 0 {
+		t.Fatalf("facts = %q", res.Secrets)
+	}
+}
