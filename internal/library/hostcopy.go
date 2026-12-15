@@ -21,8 +21,8 @@ import (
 // are not copied: their url goes through 1a's MCP check (ruling R9).
 type HostItem struct {
 	Kind Kind
-	// Name is the name it is listed by: a skill's folder, a plugin's
-	// installed key before '@'.
+	// Name is the name it is listed and staged under: a skill's SKILL.md
+	// header name, else its folder; a plugin's installed key before '@'.
 	Name string
 	// Dir is the folder on this machine: bundle.HostSkill.Dir, or
 	// bundle.HostPlugin.Dir (inside <Source>/plugins/cache).

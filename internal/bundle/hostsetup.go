@@ -332,6 +332,9 @@ type HostMCP struct {
 	// out). OtherType: a url server whose type is neither absent nor "http"
 	// (sse and the like). Both say why a url server is not Tickable.
 	Headers, OtherType bool
+	// URLSecret: a url server whose url carries a password or a token
+	// (userinfo or a credential in its query); no part of it is read out.
+	URLSecret bool
 	// Reason is MCPRejectReason's words when it refuses the server (a program's
 	// command is not held against the box image here).
 	Reason string
@@ -443,6 +446,7 @@ func hostMCP(file string) []HostMCP {
 		}
 		typ, hasType := srv["type"]
 		if url != "" {
+			_, s.URLSecret = urlCredential(url)
 			s.Headers = !noHeaders(srv)
 			s.OtherType = hasType && typ != "http"
 		}

@@ -158,7 +158,7 @@ func TestLibraryHostListShape(t *testing.T) {
 	if strings.Contains(string(b), "npx") || strings.Contains(string(b), "mcp.example.com") || strings.Contains(string(b), g.home) {
 		t.Fatalf("the list holds a command, a url or a path: %s", b)
 	}
-	want := `{"mcp":[{"name":"local","program":true,"reason":"program","taken":false},{"name":"web","program":false,"taken":false}],` +
+	want := `{"mcp":[{"name":"local","program":true,"reason":"program","reason_text":"` + library.HostProgramText + `","taken":false},{"name":"web","program":false,"taken":false}],` +
 		`"plugins":[],"skills":[{"name":"foo","taken":false}]}`
 	if string(b) != want {
 		t.Fatalf("list = %s\nwant   %s", b, want)
@@ -279,7 +279,7 @@ func TestLibraryHostCheckRefusals(t *testing.T) {
 		{`{"kind":"skill","name":"nothing"}`, "host_changed", 422, library.HostChangedText},
 		{`{"kind":"mcp","name":"hdr"}`, "host_headers", 422, library.HostHeadersText},
 		{`{"kind":"mcp","name":"sse"}`, "host_other_type", 422, library.HostOtherTypeText},
-		{`{"kind":"mcp","name":"local"}`, "host_program", 422, ""},
+		{`{"kind":"mcp","name":"local"}`, "host_program", 422, library.HostProgramText},
 		{`{"kind":"plugin","name":"nothing"}`, "host_changed", 422, library.HostChangedText},
 	} {
 		w := g.call("POST", "/api/library/host/check", c.body)

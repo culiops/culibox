@@ -545,6 +545,9 @@ func TestCopyHostMCPURLOnly(t *testing.T) {
 	if !got["hdr"].Headers || got["hdr"].OtherType || got["web"].Headers || got["empty"].Headers || got["cred"].OtherType {
 		t.Fatalf("headers/type flags: hdr %+v web %+v empty %+v cred %+v", got["hdr"], got["web"], got["empty"], got["cred"])
 	}
+	if !got["cred"].URLSecret || got["web"].URLSecret || got["hdr"].URLSecret {
+		t.Fatalf("url secret flags: cred %+v web %+v hdr %+v", got["cred"], got["web"], got["hdr"])
+	}
 	if !got["envy"].Program || got["cred"].Program {
 		t.Fatalf("program flags: envy %+v, cred %+v", got["envy"], got["cred"])
 	}

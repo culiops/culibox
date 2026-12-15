@@ -102,7 +102,9 @@ func TestHostListShape(t *testing.T) {
 		"hdr":    {"type":"http","url":"https://h.example.com/","headers":{"X-Team":"blue-team-value"}},
 		"hvar":   {"url":"https://hv.example.com/","headers":{"X-A":"${SOMETHING}"}},
 		"sse":    {"type":"sse","url":"https://s.example.com/sse"},
-		"envy":   {"url":"https://e.example.com/","env":{"K":"env-value-here"}}
+		"envy":   {"url":"https://e.example.com/","env":{"K":"env-value-here"}},
+		"userinfo": {"url":"https://`+"u:"+"pw"+`@c.example.com/mcp"},
+		"query":  {"url":"https://q.example.com/mcp?access_`+"tok"+`en=`+strings.Repeat("a1B2", 8)+`"}
 	}}`)
 	if err := g.st.Add(mcpEntry("named"), "", "tester"); err != nil {
 		t.Fatal(err)
@@ -119,7 +121,9 @@ func TestHostListShape(t *testing.T) {
 		"broken@mk": "/x/plugins/cache/mk/broken/1.0",
 		"gone@mk":   "/opt/elsewhere/gone",
 		"mine@mk":   "/x/plugins/cache/mk/mine/1.0",
+		"quiet@zz":  "/x/plugins/cache/zz/quiet/1.0",
 	}), knownClean)
+	g.h.write(t, ".claude/plugins/cache/zz/quiet/1.0/.claude-plugin/plugin.json", `{"name":"quiet"}`)
 	g.plugin(t, "hooky", map[string]string{
 		".claude-plugin/plugin.json": `{"name":"hooky"}`,
 		"hooks/hooks.json":           `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}`,
@@ -181,8 +185,8 @@ func TestHostListShape(t *testing.T) {
 				}
 			} else {
 				secondTwin = true
-				if !r.Taken {
-					t.Errorf("the second twin is not greyed: %+v", r)
+				if r.Taken || r.Reason != HostReasonDuplicate || r.ReasonText != HostDuplicateText {
+					t.Errorf("the second twin is not the duplicate: %+v", r)
 				}
 			}
 		}
@@ -207,7 +211,7 @@ func TestHostListShape(t *testing.T) {
 	if r := mc("dup"); !r.Taken {
 		t.Errorf("dup (taken by url) = %+v", r)
 	}
-	if r := mc("local"); !r.Program || r.Reason != HostReasonProgram || r.ReasonText != "" {
+	if r := mc("local"); !r.Program || r.Reason != HostReasonProgram || r.ReasonText != HostProgramText {
 		t.Errorf("local = %+v", r)
 	}
 	for _, n := range []string{"hdr", "hvar"} {
@@ -218,8 +222,13 @@ func TestHostListShape(t *testing.T) {
 	if r := mc("sse"); r.Reason != HostReasonOtherType || r.ReasonText != HostOtherTypeText {
 		t.Errorf("sse = %+v", r)
 	}
-	if r := mc("envy"); r.Reason != HostReasonRefused || !strings.HasPrefix(r.ReasonText, "It ") || strings.Contains(r.ReasonText, "env-value-here") {
+	if r := mc("envy"); r.Reason != HostReasonRefused || r.ReasonText != HostRefusedText {
 		t.Errorf("envy = %+v", r)
+	}
+	for _, n := range []string{"userinfo", "query"} {
+		if r := mc(n); r.Program || r.Reason != HostReasonURLSecret || r.ReasonText != HostURLSecretText {
+			t.Errorf("%s = %+v", n, r)
+		}
 	}
 	for i := 1; i < len(got.MCP); i++ {
 		if got.MCP[i-1].Name >= got.MCP[i].Name {
@@ -235,8 +244,20 @@ func TestHostListShape(t *testing.T) {
 	if r := pl("hooky"); !r.Hooks || r.Reason != "" || r.Taken {
 		t.Errorf("hooky = %+v", r)
 	}
-	if r := pl("quiet"); r.Hooks || r.Reason != "" {
+	if r := pl("quiet"); r.Hooks || r.Reason != "" || r.Taken {
 		t.Errorf("quiet = %+v", r)
+	}
+	quiets := 0
+	for _, r := range got.Plugins {
+		if r.Name == "quiet" {
+			quiets++
+			if quiets == 2 && (r.Taken || r.Reason != HostReasonDuplicate || r.ReasonText != HostDuplicateText) {
+				t.Errorf("the second quiet is not the duplicate: %+v", r)
+			}
+		}
+	}
+	if quiets != 2 {
+		t.Errorf("quiet listed %d times", quiets)
 	}
 	if r := pl("broken"); r.Hooks || r.Reason != "" {
 		t.Errorf("broken = %+v (hooks false, still tickable)", r)
@@ -248,7 +269,7 @@ func TestHostListShape(t *testing.T) {
 		t.Errorf("mine = %+v", r)
 	}
 	for i := 1; i < len(got.Plugins); i++ {
-		if got.Plugins[i-1].Name >= got.Plugins[i].Name {
+		if got.Plugins[i-1].Name > got.Plugins[i].Name {
 			t.Errorf("plugin rows are not sorted: %v", got.Plugins)
 			break
 		}
@@ -509,10 +530,11 @@ func TestHostCheckMCPIsAnOrdinaryURLEntry(t *testing.T) {
 	}
 
 	for name, code := range map[string]string{"local": "host_" + HostReasonProgram, "hdr": "host_" + HostReasonHeaders} {
+		want := map[string]string{"local": HostProgramText, "hdr": HostHeadersText}[name]
 		g.h.write(t, ".claude.json", `{"mcpServers":{"local":{"command":"npx"},"hdr":{"url":"https://h.example.com/","headers":{"X-A":"b"}}}}`)
 		_, err := g.CheckHost(ctx, KindMCP, name)
-		if r := refusalOf(t, err); r.Code != code {
-			t.Errorf("%s: code %q, want %q", name, r.Code, code)
+		if r := refusalOf(t, err); r.Code != code || r.Text != want {
+			t.Errorf("%s: code %q text %q, want %q %q", name, r.Code, r.Text, code, want)
 		}
 	}
 }
@@ -747,5 +769,22 @@ func TestHostEntryRoundTripsThroughTheStore(t *testing.T) {
 	}
 	if e.FromHost {
 		t.Fatal("FromHost was stored")
+	}
+}
+
+// The service's own file limit bounds what the list and the findings read.
+func TestHostReadsFollowTheServiceLimits(t *testing.T) {
+	g := newHostSvc(t)
+	g.skill(t, "folder", hostSkillBody("headername")+strings.Repeat("padding line\n", 20), nil)
+	got, err := g.HostList()
+	if err != nil || got.Skills[0].Name != "headername" {
+		t.Fatalf("default limits: %+v, %v", got.Skills, err)
+	}
+	lim := DefaultLimits()
+	lim.FileBytes = 64
+	g.Service.f.Limits = lim
+	got, err = g.HostList()
+	if err != nil || got.Skills[0].Name != "folder" {
+		t.Fatalf("a SKILL.md over the limit is not read for its name: %+v, %v", got.Skills, err)
 	}
 }

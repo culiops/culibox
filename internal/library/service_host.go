@@ -42,6 +42,12 @@ const (
 	HostReasonHeaders = "headers"
 	// HostReasonOtherType: a url server of a kind other than http.
 	HostReasonOtherType = "other_type"
+	// HostReasonURLSecret: a url server whose address holds a password or a
+	// token.
+	HostReasonURLSecret = "url_secret"
+	// HostReasonDuplicate: another item of this machine has the same name and
+	// is listed first.
+	HostReasonDuplicate = "duplicate"
 	// HostReasonRefused: a server the bundle's MCP rules refuse (a secret in
 	// its url or env, a ${VAR}); the words are the bundle's own.
 	HostReasonRefused = "refused"
@@ -62,6 +68,16 @@ const (
 	HostChangedText = "It changed on this machine while CuliBox was copying it. Try again."
 	// HostHeadersText is D5 (a url server with headers, reason headers).
 	HostHeadersText = "It sends its own headers. CuliBox cannot copy those yet."
+	// HostURLSecretText is D7 (a url server whose address holds a password
+	// or a token, reason url_secret).
+	HostURLSecretText = "Its address holds a password or a token."
+	// HostRefusedText is D8 (any other refusal of the bundle's MCP rules,
+	// reason refused).
+	HostRefusedText = "CuliBox cannot copy this server."
+	// HostDuplicateText is D9 (reason duplicate).
+	HostDuplicateText = "Another item on this machine has the same name."
+	// HostProgramText is N1, approved (reason program).
+	HostProgramText = "It starts a program on this machine. CuliBox cannot copy those yet."
 	// HostOtherTypeText is D6 (another kind of connection, reason other_type).
 	HostOtherTypeText = "It uses a kind of connection CuliBox cannot copy yet."
 )
@@ -164,14 +180,14 @@ type hostMCPRef struct {
 
 // hostSkillRows lists the skills: a skill is named by its SKILL.md header,
 // else by its folder (the rule 1a uses). The second of two folders with one
-// name is greyed as taken.
+// name gets the duplicate reason.
 func (s *Service) hostSkillRows(set bundle.HostSetup) []hostSkillRef {
 	out := []hostSkillRef{}
 	seen := map[string]bool{}
 	for _, hs := range set.Skills {
 		name := hs.Name
 		if hs.Refused == "" && hs.Path != "" {
-			name = hostSkillName(set.Guard, hs.Dir, hs.Name)
+			name = hostSkillName(set.Guard, hs.Dir, hs.Name, s.f.Limits.withDefaults().FileBytes)
 		}
 		r := hostSkillRef{row: HostRow{Name: hostDisplayName(name)}, folder: hs.Name, item: hs}
 		switch {
@@ -183,7 +199,9 @@ func (s *Service) hostSkillRows(set bundle.HostSetup) []hostSkillRef {
 			r.row.Reason, r.row.ReasonText = HostReasonBadName, BadNameText
 		default:
 			_, r.row.Taken = s.st.Get(KindSkill, name)
-			r.row.Taken = r.row.Taken || seen[name]
+			if seen[name] {
+				r.row.Reason, r.row.ReasonText = HostReasonDuplicate, HostDuplicateText
+			}
 			seen[name] = true
 		}
 		out = append(out, r)
@@ -214,7 +232,7 @@ func hostDisplayName(name string) string {
 // is read only when the guard allows its place, it is a plain file with one
 // name and no more than the file limit; anything else gives the folder name
 // (the copy refuses such a file with its own words).
-func hostSkillName(g *bundle.HostGuard, dir, folder string) string {
+func hostSkillName(g *bundle.HostGuard, dir, folder string, fileMax int64) string {
 	real, err := filepath.EvalSymlinks(filepath.Join(dir, "SKILL.md"))
 	if err != nil {
 		return folder
@@ -226,14 +244,14 @@ func hostSkillName(g *bundle.HostGuard, dir, folder string) string {
 	if err != nil || !fi.Mode().IsRegular() || hardLinked(fi) || g.FileDenied(fi) {
 		return folder
 	}
-	if name, ok := skillNameOfFile(real, fi); ok {
+	if name, ok := skillNameOfFile(real, fi, fileMax); ok {
 		return name
 	}
 	return folder
 }
 
 // skillNameOfFile is the header name of the SKILL.md at p (listed as fi).
-func skillNameOfFile(p string, fi os.FileInfo) (string, bool) {
+func skillNameOfFile(p string, fi os.FileInfo, fileMax int64) (string, bool) {
 	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", false
@@ -242,8 +260,8 @@ func skillNameOfFile(p string, fi os.FileInfo) (string, bool) {
 	if got, err := f.Stat(); err != nil || !os.SameFile(fi, got) {
 		return "", false
 	}
-	b, err := io.ReadAll(io.LimitReader(f, DefaultLimits().FileBytes+1))
-	if err != nil || int64(len(b)) > DefaultLimits().FileBytes {
+	b, err := io.ReadAll(io.LimitReader(f, fileMax+1))
+	if err != nil || int64(len(b)) > fileMax {
 		return "", false
 	}
 	return headerName(b)
@@ -273,9 +291,11 @@ func (s *Service) hostPluginRows(set bundle.HostSetup, withHooks bool) []hostPlu
 			r.row.Reason, r.row.ReasonText = HostReasonBadName, BadNameText
 		default:
 			_, r.row.Taken = s.st.Get(KindPlugin, p.Name)
-			r.row.Taken = r.row.Taken || seen[p.Name]
+			dup := seen[p.Name]
 			seen[p.Name] = true
-			if withHooks {
+			if dup {
+				r.row.Reason, r.row.ReasonText = HostReasonDuplicate, HostDuplicateText
+			} else if withHooks {
 				if inv, err := BuildPluginInventory(p.Dir); err == nil && inv.Plugin != nil {
 					r.row.Hooks = len(inv.Plugin.Hooks) > 0
 				}
@@ -301,11 +321,13 @@ func (s *Service) hostMCPRows(set bundle.HostSetup) []hostMCPRef {
 		r := hostMCPRef{row: HostMCPRow{HostRow: HostRow{Name: hostDisplayName(m.Name)}, Program: m.Program}}
 		switch {
 		case m.Program:
-			r.row.Reason = HostReasonProgram
+			r.row.Reason, r.row.ReasonText = HostReasonProgram, HostProgramText
 		case m.Headers:
 			r.row.Reason, r.row.ReasonText = HostReasonHeaders, HostHeadersText
+		case m.URLSecret:
+			r.row.Reason, r.row.ReasonText = HostReasonURLSecret, HostURLSecretText
 		case m.Reason != "":
-			r.row.Reason, r.row.ReasonText = HostReasonRefused, "It "+m.Reason+"."
+			r.row.Reason, r.row.ReasonText = HostReasonRefused, HostRefusedText
 		case m.OtherType || !m.Tickable:
 			r.row.Reason, r.row.ReasonText = HostReasonOtherType, HostOtherTypeText
 		default:
@@ -347,12 +369,8 @@ func (s *Service) HostList() (HostList, error) {
 }
 
 // hostRowRefusal is the refusal for a row that cannot be ticked.
-func hostRowRefusal(row HostRow, program bool) *Refusal {
-	text := row.ReasonText
-	if program {
-		text = HostOtherTypeText
-	}
-	return &Refusal{Code: "host_" + row.Reason, Text: text}
+func hostRowRefusal(row HostRow) *Refusal {
+	return &Refusal{Code: "host_" + row.Reason, Text: row.ReasonText}
 }
 
 // hostChanged is the refusal for an item that is no longer there, or no longer
@@ -445,7 +463,7 @@ func (s *Service) checkHostSkill(set bundle.HostSetup, name string) (CheckResult
 		// header gives the same name.
 		got := ref.folder
 		if fi, err := os.Lstat(filepath.Join(stageDir, "SKILL.md")); err == nil {
-			if n, ok := skillNameOfFile(filepath.Join(stageDir, "SKILL.md"), fi); ok {
+			if n, ok := skillNameOfFile(filepath.Join(stageDir, "SKILL.md"), fi, s.f.Limits.withDefaults().FileBytes); ok {
 				got = n
 			}
 		}
@@ -480,7 +498,7 @@ func (s *Service) checkHostPlugin(set bundle.HostSetup, name string) (CheckResul
 func hostRowErr(row HostRow, k Kind) error {
 	switch {
 	case row.Reason != "":
-		return hostRowRefusal(row, row.Reason == HostReasonProgram)
+		return hostRowRefusal(row)
 	case row.Taken:
 		return refuseTaken(row.Name)
 	}
@@ -516,7 +534,7 @@ func (s *Service) stageHost(item HostItem, mk func(stageDir string, inv Inventor
 	if err != nil {
 		return fail(err)
 	}
-	secrets, err := hostSecrets(stageDir, inv)
+	secrets, err := hostSecrets(stageDir, inv, s.f.Limits.withDefaults().FileBytes)
 	if err != nil {
 		return fail(err)
 	}
@@ -534,7 +552,7 @@ func (s *Service) stageHost(item HostItem, mk func(stageDir string, inv Inventor
 // hostSecrets runs bundle.ImportWarnings (the words the imports row shows)
 // over every staged file: a secret-looking name, a line that looks like a
 // credential. It never echoes a value. At most maxHostSecrets findings.
-func hostSecrets(stageDir string, inv Inventory) ([]string, error) {
+func hostSecrets(stageDir string, inv Inventory, fileMax int64) ([]string, error) {
 	root, err := os.OpenRoot(stageDir)
 	if err != nil {
 		return nil, err
@@ -546,7 +564,7 @@ func hostSecrets(stageDir string, inv Inventory) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err := io.ReadAll(io.LimitReader(fh, DefaultLimits().FileBytes+1))
+		b, err := io.ReadAll(io.LimitReader(fh, fileMax+1))
 		fh.Close()
 		if err != nil {
 			return nil, err
