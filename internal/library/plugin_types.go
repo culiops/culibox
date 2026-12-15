@@ -180,3 +180,14 @@ func Approves(inv *Inventory) bool {
 		return strings.EqualFold(o, "settings.permissions")
 	})
 }
+
+// HasPluginManifest reports whether the plugin's own .claude-plugin/plugin.json
+// is one of the files of the inventory. The engine treats the file as optional
+// (a plugin with no manifest is named by its folder), so a screen that opens it
+// asks first. Nil, or an inventory that is not a plugin's, has none.
+func (inv *Inventory) HasPluginManifest() bool {
+	if inv == nil || inv.Plugin == nil {
+		return false
+	}
+	return slices.ContainsFunc(inv.Files, func(f FileRec) bool { return f.Path == pluginManifest })
+}

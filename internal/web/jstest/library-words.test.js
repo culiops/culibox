@@ -184,7 +184,7 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
   assert.strictEqual(run("libuMcpHeadLine()"), "Servers from CuliBox are updated with CuliBox.");
   assert.strictEqual(run('libuStep2Row(null, "").k'), "Updates");
   // libraryplugins.js (slice 2): the plugin row's words come from it by bare name, and its own functions run with no require.
-  const plug = run("libRowsFor(" + JSON.stringify([{ name: "deploy-tools", kind: "plugin", origin: "added", description: "Checks a release", source: { type: "git", repo: "https://github.com/o/r" }, version: { label: "v2.3.0" }, plugin: { hooks: ["PreToolUse"] }, on_in: [] }]) + ', "plugin")')[0];
+  const plug = run("libRowsFor(" + JSON.stringify([{ name: "deploy-tools", kind: "plugin", origin: "added", description: "Checks a release", source: { type: "git", repo: "https://github.com/o/r" }, version: { label: "v2.3.0" }, plugin: { hooks: ["PreToolUse"], manifest: true }, on_in: [] }]) + ', "plugin")')[0];
   assert.deepStrictEqual([plug.sub, plug.chip, plug.actions], ["Claude Code plugin · Checks a release", "has hooks", ["view", "remove"]]);
   assert.strictEqual(run('libp2Sentence({ runs: true })').slice(0, 24), "This plugin runs its own");
   assert.deepStrictEqual(run('libp2WhichRows({ plugins: [{ name: "a", ok: true, taken: true }], skills: 2 })').map((r) => r.sub), ["The library already has an entry named a.", ""]);

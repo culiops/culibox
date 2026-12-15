@@ -22,19 +22,19 @@ const PLUGINS = [
     name: "deploy-tools", kind: "plugin", origin: "added", description: "Checks a release before it goes out and keeps a deploy log",
     source: { type: "git", repo: "https://github.com/acme/ops-plugins", path: "plugins/deploy-tools", follows: { kind: "tag", name: "v2" } },
     version: { commit: "5d2a9c1e5d2a9c1e5d2a9c1e5d2a9c1e5d2a9c1e", label: "v2.3.0", tag: "v2.3.0" }, scripts: 0, extra: [], on_in: ["infra-prod"],
-    plugin: { skills: 2, commands: 1, agents: 0, hooks: ["PostToolUse", "PreToolUse"], approves: true, mcp: [{ name: "ci-status", host: "status.acme.example" }], lsp: 0, programs: [], runs: true },
+    plugin: { skills: 2, commands: 1, agents: 0, hooks: ["PostToolUse", "PreToolUse"], approves: true, mcp: [{ name: "ci-status", host: "status.acme.example" }], lsp: 0, programs: [], runs: true, manifest: true },
   },
   {
     name: "pr-notes", kind: "plugin", origin: "added", description: "Write pull request notes from a diff",
     source: { type: "git", repo: "https://github.com/acme/ops-plugins", path: "plugins/pr-notes" },
     version: { commit: "8a41f0c28a41f0c28a41f0c28a41f0c28a41f0c2", seen: "2026-12-09T10:00:00Z" }, scripts: 0, extra: [], on_in: [],
-    plugin: { skills: 1, commands: 1, agents: 0, hooks: [], approves: false, mcp: [], lsp: 0, programs: [], runs: false },
+    plugin: { skills: 1, commands: 1, agents: 0, hooks: [], approves: false, mcp: [], lsp: 0, programs: [], runs: false, manifest: true },
   },
   {
     name: "bare-plugin", kind: "plugin", origin: "added", description: "",
     source: { type: "git", repo: "https://github.com/acme/ops-plugins", path: "plugins/bare-plugin" },
     version: { commit: "c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ffe" }, scripts: 0, extra: [], on_in: [],
-    plugin: { skills: 0, commands: 0, agents: 0, hooks: [], approves: false, mcp: [], lsp: 0, programs: [], runs: false },
+    plugin: { skills: 0, commands: 0, agents: 0, hooks: [], approves: false, mcp: [], lsp: 0, programs: [], runs: false, manifest: false },
   },
 ];
 const SKILL = { name: "cost-report", kind: "skill", origin: "added", source: { type: "git", repo: "https://github.com/acme/s", path: "skills/cost-report" }, version: { commit: "a1b2c3d4e5f6" }, scripts: 0, extra: [], on_in: [] };
@@ -160,7 +160,7 @@ const FULL = {
       { kind: "binaries", path: "binaries", command: "tool" },
     ],
     scripts: ["scripts/guard.sh", "scripts/notify.sh"], extra: ["privacyPolicyUrl", "themes/"], asks: ["api_base", "incident_token"],
-    runs: true, approves: true, taken: false,
+    runs: true, approves: true, manifest: true, taken: false,
   },
 };
 const PLAIN = {
@@ -168,7 +168,7 @@ const PLAIN = {
   plugin: {
     name: "style-guide", files: 3, lines: 40,
     skills: [{ name: "style-check", path: "skills/style-check/SKILL.md", extra: [] }], commands: [{ name: "style", path: "commands/style.md", extra: [] }], agents: [],
-    hooks: [], mcp: [], lsp: [], programs: [], scripts: [], extra: [], asks: [], runs: false, approves: false, taken: false,
+    hooks: [], mcp: [], lsp: [], programs: [], scripts: [], extra: [], asks: [], runs: false, approves: false, manifest: false, taken: false,
   },
 };
 const SKILL_CHECK = {
@@ -195,7 +195,8 @@ test("libRowsFor gives a plugin row P2 first in the sub-line, the has hooks chip
     ["deploy-tools", "Claude Code plugin · Checks a release before it goes out and keeps a deploy log", false, "has hooks", ["view", "remove"], "Added by you"],
     ["pr-notes", "Claude Code plugin · Write pull request notes from a diff", false, "", ["view", "remove"], "Added by you"],
     // no description: where it lives follows P2
-    ["bare-plugin", "Claude Code plugin · github.com/acme/ops-plugins", false, "", ["view", "remove"], "Added by you"],
+    // and no plugin.json (the file is optional): nothing to View, only Remove
+    ["bare-plugin", "Claude Code plugin · github.com/acme/ops-plugins", false, "", ["remove"], "Added by you"],
   ]);
   // The Version cell is 1c's libRowVersion: the tag, else the date first seen.
   assert.deepStrictEqual(rows.map((r) => r.version), ["v2.3.0", "9 Dec 2026", "c0ffee1"]);
@@ -573,13 +574,71 @@ test("P22 shows exactly when the plugin approves: without approves the hooks are
   await flow;
 });
 
-test("approves with no hook line (a plugin's permissions setting) still shows P22, in place of none: the warning is never dropped", async () => {
+// P22 and P44: the engine's `approves` has two sources (a hook that can approve, or the plugin's permissions setting). Whenever it is true,
+// at least one of the two sentences shows; each shows only for its own source.
+function approvalRows(over) {
+  const p = JSON.parse(JSON.stringify(PLAIN.plugin));
+  Object.assign(p, over);
+  const pg = page();
+  const rows = pg.run("libp2StepRows(" + JSON.stringify(p) + ")");
+  const by = Object.fromEntries(rows.map((r) => [r.key, r]));
+  const text = (r) => (r ? (r.lines ? r.lines.map((l) => l.lead + l.mono + l.tail) : [r.text]) : null);
+  return { hooks: text(by.hooks), extra: text(by.extra), by };
+}
+const P22 = "Some of its hooks can approve the agent's actions without asking you.";
+const P44 = "Its settings can approve the agent's actions without asking you.";
+const approvingHook = { event: "PreToolUse", type: "command", command: "x.sh", path: "hooks/hooks.json", approves: true };
+const quietHook = { event: "SessionStart", type: "command", command: "y.sh", path: "hooks/hooks.json", approves: false };
+
+test("P22 only from a hook that approves: hooks-only shows P22, no P44, and Extra settings is just its keys", () => {
+  const r = approvalRows({ approves: true, hooks: [approvingHook, quietHook], extra: ["themes/"] });
+  assert.deepStrictEqual(r.hooks, ["PreToolUse: x.sh", "SessionStart: y.sh", P22]);
+  assert.deepStrictEqual(r.extra, ["themes/"]);
+});
+
+test("settings-only approval shows P44 under Extra settings (amber, after the keys), and the Hooks row says none, with no P22", () => {
+  const r = approvalRows({ approves: true, hooks: [quietHook], extra: ["settings.permissions", "themes/"] });
+  assert.deepStrictEqual(r.hooks, ["SessionStart: y.sh"], "a hook that does not approve: no P22");
+  assert.deepStrictEqual(r.extra, ["settings.permissions, themes/", P44]);
+  assert.ok(r.by.extra.lines.every((l) => l.warn));
+  const none = approvalRows({ approves: true, hooks: [], extra: ["settings.permissions"] });
+  assert.deepStrictEqual(none.hooks, ["none"]);
+  assert.deepStrictEqual(none.extra, ["settings.permissions", P44]);
+  // The key is read in any letter case, as Approves reads it.
+  assert.deepStrictEqual(approvalRows({ approves: true, hooks: [], extra: ["settings.Permissions"] }).extra.slice(-1), [P44]);
+});
+
+test("both sources show both sentences: P22 under the hooks, P44 under Extra settings", () => {
+  const r = approvalRows({ approves: true, hooks: [approvingHook], extra: ["settings.permissions"] });
+  assert.deepStrictEqual(r.hooks, ["PreToolUse: x.sh", P22]);
+  assert.deepStrictEqual(r.extra, ["settings.permissions", P44]);
+});
+
+test("approves with no source the page can name shows P44 alone (a row of its own), never nothing; approves false shows neither", () => {
+  const r = approvalRows({ approves: true, hooks: [quietHook], extra: [] });
+  assert.deepStrictEqual(r.hooks, ["SessionStart: y.sh"]);
+  assert.deepStrictEqual(r.extra, [P44]);
+  assert.deepStrictEqual(approvalRows({ approves: true, hooks: [], extra: [] }).hooks, ["none"]);
+  const off = approvalRows({ approves: false, hooks: [quietHook], extra: ["themes/"] });
+  assert.deepStrictEqual(off.hooks, ["SessionStart: y.sh"]);
+  assert.deepStrictEqual(off.extra, ["themes/"]);
+  assert.strictEqual(approvalRows({ approves: false, hooks: [], extra: [] }).extra, null, "no Extra settings row at all");
+});
+
+test("P44 in the dialog: its own amber line under the keys, and the Extra settings View sits with the keys, not after the sentence", async () => {
   const perm = JSON.parse(JSON.stringify(PLAIN));
   perm.plugin.approves = true;
+  perm.plugin.manifest = true;
+  perm.plugin.extra = ["settings.permissions"];
   const { p, flow, ask } = await openStep2(perm);
+  const row = kvsRows(ask.opts.extra[ask.opts.extra.length - 1]).find((r) => r.label === "Extra settings");
+  const lines = row.cell.querySelectorAll("div.lib2-lines div");
+  assert.deepStrictEqual(lines.map((d) => d.textContent.replace(/View$/, "").trim()), ["settings.permissions", P44]);
+  assert.ok(lines[0].querySelector("button.link"), "View is on the keys line");
+  assert.strictEqual(lines[1].querySelector("button.link"), null);
+  assert.ok(lines.every((d) => classes(d).includes("lib-warn")));
   const hooks = kvsRows(ask.opts.extra[ask.opts.extra.length - 1]).find((r) => r.label === "Hooks");
-  assert.match(hooks.cell.textContent, /Some of its hooks can approve the agent's actions without asking you\./);
-  assert.doesNotMatch(hooks.cell.textContent, /none/);
+  assert.strictEqual(hooks.value, "none");
   answer(ask, "cancel");
   await flow;
 });
@@ -654,6 +713,9 @@ test("libp2StepRows: the keys in P20 order with View targets as paths inside the
   assert.deepStrictEqual(view.hooks, ["hooks/hooks.json", ".claude-plugin/plugin.json", "skills/incident-summary/SKILL.md"], "each hook file once, in order");
   assert.deepStrictEqual(view.scripts, ["scripts/guard.sh", "scripts/notify.sh"]);
   assert.deepStrictEqual(view.extra, ["skills/incident-summary/SKILL.md", "commands/incident.md", "agents/log-reader.md", ".claude-plugin/plugin.json"], "the files whose header carries a key, then the manifest for a manifest key");
+  // No plugin.json (the file is optional): it is never offered, whatever the other keys are.
+  const noManifest = p.run("libp2StepRows(" + JSON.stringify(Object.assign({}, FULL.plugin, { manifest: false })) + ")").find((r) => r.key === "extra");
+  assert.deepStrictEqual(noManifest.view, ["skills/incident-summary/SKILL.md", "commands/incident.md", "agents/log-reader.md"]);
   assert.strictEqual(view.mcp, null);
   assert.strictEqual(view.programs, null);
   assert.strictEqual(view.asks, null);
@@ -769,7 +831,15 @@ test("every LIBP_ word is its row of the Words table, exactly", () => {
     ["P24", "LIBP_ASKS", ["a, b"], "CuliBox does not fill these: a, b"],
     ["P25", "LIBP_CHIP_HOOKS", null, "has hooks"],
     ["P41", "LIBP_HEADER_HOOK", null, ": hooks or allowed tools in its header"],
-    ["P42", "LIBP_NONE", null, "none"],
+    ["P44", "LIBP_SETTINGS_APPROVE", null, "Its settings can approve the agent's actions without asking you."],
+    ["P42", "LIBP_MONITOR", null, "monitor: "],
+    ["P42", "LIBP_WORKFLOW", null, "workflow: "],
+    ["P42", "LIBP_LSP", null, "lsp: "],
+    ["P42", "LIBP_BINARIES", null, "binaries: "],
+    ["P42", "LIBP_MODULE", null, "module: "],
+    ["P42", "LIBP_SEP", null, ": "],
+    ["P23", "LIBP_SERVER_LEFT_OUT", ["feed", "uses http; a box connects over https only"], "feed — uses http; a box connects over https only"],
+    ["P21", "LIBP_HOOK", ["SessionStart", "prompt"], "SessionStart: prompt"],
     ["P43", "LIBP_CHECK_ADDRESS", null, "Check this address"],
   ];
   for (const [row, c, args, want] of W) {

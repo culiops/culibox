@@ -1387,6 +1387,7 @@ func pluginTestEntry() library.Entry {
 	return library.Entry{Name: "fmt-tools", Kind: library.KindPlugin, Origin: library.OriginAdded, Description: "Formatters",
 		Source: library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "plugins/fmt-tools"},
 		Version: library.Version{Commit: commit, Inventory: &library.Inventory{
+			Files:   []library.FileRec{{Path: ".claude-plugin/plugin.json"}, {Path: "bin/fmt.sh"}},
 			Scripts: []string{"bin/fmt.sh"},
 			Plugin: &library.PluginParts{
 				Manifest: []string{"name"},
@@ -1438,7 +1439,7 @@ func TestLibraryListShowsPlugin(t *testing.T) {
 			"programs": []any{
 				map[string]any{"kind": "bin", "path": "bin/fmt"},
 				map[string]any{"kind": "monitor", "path": "monitors/m.json", "command": "tail -f x"}},
-			"runs": true,
+			"runs": true, "manifest": true,
 		}}
 	if !reflect.DeepEqual(got.Entries[0], want) {
 		t.Errorf("plugin row:\n got %v\nwant %v", got.Entries[0], want)
@@ -1451,8 +1452,39 @@ func TestLibraryListPluginEmptyListsAreNotNull(t *testing.T) {
 		Source:  library.Source{Type: "git", Repo: "https://github.com/o/r"},
 		Version: library.Version{Commit: strings.Repeat("d", 40), Inventory: &library.Inventory{Plugin: &library.PluginParts{}}}}}
 	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
-	if !strings.Contains(w.Body.String(), `"plugin":{"skills":0,"commands":0,"agents":0,"hooks":[],"approves":false,"mcp":[],"lsp":0,"programs":[],"runs":false}`) {
+	if !strings.Contains(w.Body.String(), `"plugin":{"skills":0,"commands":0,"agents":0,"hooks":[],"approves":false,"mcp":[],"lsp":0,"programs":[],"runs":false,"manifest":false}`) {
 		t.Fatalf("%s", w.Body)
+	}
+}
+
+// TestLibraryListPluginManifestFollowsTheFile: the list says whether the stored plugin has its own plugin.json (the file is optional), so
+// the page offers View only when it is there.
+func TestLibraryListPluginManifestFollowsTheFile(t *testing.T) {
+	g := newLibRig(t)
+	with := pluginTestEntry()
+	without := pluginTestEntry()
+	without.Name = "no-manifest"
+	without.Version.Inventory = &library.Inventory{Files: []library.FileRec{{Path: "skills/a/SKILL.md"}, {Path: "plugin.json"}}, Plugin: &library.PluginParts{}}
+	g.lib.entries = []library.Entry{with, without}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	var got struct {
+		Entries []struct {
+			Name   string `json:"name"`
+			Plugin struct {
+				Manifest *bool `json:"manifest"`
+			} `json:"plugin"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Entries) != 2 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	for _, e := range got.Entries {
+		if e.Plugin.Manifest == nil {
+			t.Fatalf("%s: no manifest field in %s", e.Name, w.Body)
+		}
+		if want := e.Name == "fmt-tools"; *e.Plugin.Manifest != want {
+			t.Errorf("%s: manifest = %v, want %v", e.Name, *e.Plugin.Manifest, want)
+		}
 	}
 }
 

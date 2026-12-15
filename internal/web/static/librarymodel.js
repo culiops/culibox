@@ -146,6 +146,11 @@ function libPluginChip(e) {
   return Array.isArray(p.hooks) && p.hooks.length > 0 ? libpChipWord() : "";
 }
 
+// libPluginManifest: the plugin has its own .claude-plugin/plugin.json (the file is optional; absent or unknown reads as none).
+function libPluginManifest(e) {
+  return !!(e.plugin && typeof e.plugin === "object" && e.plugin.manifest === true);
+}
+
 // libRowsFor: the rows of one table, in the entries' order.
 //   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin"
 //   -> [{name, sub, subMono, chip, from, version, versionMono, versionMuted, on, onMuted, actions}]
@@ -159,7 +164,8 @@ function libRowsFor(entries, kind) {
     if (e.every_box === true) { on = LIB_EVERY_BOX; onMuted = false; }
     else if (onIn.length) { on = onIn.join(", "); onMuted = false; }
     let actions = [];
-    if (!shipped) actions = kind === "skill" || kind === "plugin" ? ["view", "remove"] : ["remove"];
+    // View: a skill's SKILL.md, a plugin's plugin.json (an optional file: the list says whether it is there, plugin.manifest).
+    if (!shipped) actions = kind === "skill" || (kind === "plugin" && libPluginManifest(e)) ? ["view", "remove"] : ["remove"];
     // A plugin's chip says it has hooks (P25); a skill's says it runs scripts.
     const chip = kind === "plugin" ? libPluginChip(e) : libScriptChip(Number(e.scripts));
     return Object.assign({ name: e.name }, libRowSub(e), {
@@ -419,7 +425,7 @@ function libTokenStep(res) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
-    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libPluginChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libPluginChip, libPluginManifest, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
     LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext,
   };
 }

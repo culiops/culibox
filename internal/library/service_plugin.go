@@ -66,7 +66,10 @@ type CheckPlugin struct {
 	Asks        []string       `json:"asks"`
 	Runs        bool           `json:"runs"`
 	Approves    bool           `json:"approves"`
-	Taken       bool           `json:"taken"`
+	// Manifest is true when the plugin has a .claude-plugin/plugin.json: the
+	// file is optional, and a View of it is offered only when it is there.
+	Manifest bool `json:"manifest"`
+	Taken    bool `json:"taken"`
 }
 
 // CheckPart is a skill, command or agent of a plugin.
@@ -214,7 +217,7 @@ func (s *Service) pluginView(p *stagedPlugin) *CheckPlugin {
 		Skills: []CheckPart{}, Commands: []CheckPart{}, Agents: []CheckPart{}, Hooks: []CheckHook{},
 		MCP: []CheckServer{}, LSP: []CheckLSP{}, Programs: []CheckProgram{},
 		Scripts: slices.Clone(p.inv.Scripts), Extra: []string{}, Asks: []string{},
-		Approves: Approves(&p.inv)}
+		Approves: Approves(&p.inv), Manifest: p.inv.HasPluginManifest()}
 	if v.Scripts == nil {
 		v.Scripts = []string{}
 	}

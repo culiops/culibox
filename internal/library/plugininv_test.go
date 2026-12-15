@@ -1068,3 +1068,28 @@ func TestPluginPartsRunsHeaderHooksSpellings(t *testing.T) {
 		}
 	}
 }
+
+// TestInventoryHasPluginManifest: the optional .claude-plugin/plugin.json is told apart from every other file, and an inventory that is
+// not a plugin's (or nil) has none.
+func TestInventoryHasPluginManifest(t *testing.T) {
+	with := pluginInv(t, map[string]string{".claude-plugin/plugin.json": `{"name":"p"}`, "skills/a/SKILL.md": "---\nname: a\ndescription: x\n---\nx\n"})
+	if !with.HasPluginManifest() {
+		t.Error("a plugin with plugin.json: no manifest")
+	}
+	without := pluginInv(t, map[string]string{"skills/a/SKILL.md": "---\nname: a\ndescription: x\n---\nx\n"})
+	if without.HasPluginManifest() {
+		t.Error("a plugin with no plugin.json: has a manifest")
+	}
+	decoy := pluginInv(t, map[string]string{"plugin.json": `{}`, "skills/a/SKILL.md": "---\nname: a\ndescription: x\n---\nx\n"})
+	if decoy.HasPluginManifest() {
+		t.Error("a plugin.json at the top is not the manifest")
+	}
+	skill := Inventory{Files: []FileRec{{Path: ".claude-plugin/plugin.json"}}}
+	if skill.HasPluginManifest() {
+		t.Error("an inventory with no plugin parts has a manifest")
+	}
+	var nilInv *Inventory
+	if nilInv.HasPluginManifest() {
+		t.Error("a nil inventory has a manifest")
+	}
+}

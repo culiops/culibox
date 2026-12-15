@@ -22,7 +22,17 @@ const LIBP_APPROVES = "Some of its hooks can approve the agent's actions without
 const LIBP_ASKS = (keys) => "CuliBox does not fill these: " + keys; // P24
 const LIBP_CHIP_HOOKS = "has hooks"; // P25
 const LIBP_HEADER_HOOK = ": hooks or allowed tools in its header"; // P41: after the file's name
-const LIBP_NONE = "none"; // P42: an empty Hooks or Programs row (1a's LIB_SCRIPTS_NONE says the same for Scripts)
+const LIBP_SETTINGS_APPROVE = "Its settings can approve the agent's actions without asking you."; // P44: under Extra settings
+// P42: the lead of a Programs line (bin/<file> is the path itself). binaries and module are the engine's two other kinds (draft forms).
+const LIBP_MONITOR = "monitor: ";
+const LIBP_WORKFLOW = "workflow: ";
+const LIBP_LSP = "lsp: ";
+const LIBP_BINARIES = "binaries: ";
+const LIBP_MODULE = "module: ";
+const LIBP_SEP = ": "; // the separator of a program line of a kind the engine may add later: kind, then command or file
+// P23: the server, a dash, the reason. P21: the event, then the command (a hook without one: the type).
+const LIBP_SERVER_LEFT_OUT = (name, reason) => name + " — " + reason;
+const LIBP_HOOK = (event, rest) => event + LIBP_SEP + rest;
 const LIBP_CHECK_ADDRESS = "Check this address"; // P43
 // P20: the step 2 row labels. Scripts and Extra settings are 1a's.
 const LIBP_LABELS = {
@@ -38,6 +48,11 @@ const libp2Objs = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === "
 const libp2Strs = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : []);
 const libp2Uniq = (list) => list.filter((x, i) => x !== "" && list.indexOf(x) === i);
 const libp2Plural = (n, one, many) => n + " " + (n === 1 ? one : many);
+
+// libp2None: "none" for an empty Hooks, Programs it starts or Scripts row: 1a's LIB_SCRIPTS_NONE (librarypage.js), read by bare name at call time.
+function libp2None() {
+  return typeof LIB_SCRIPTS_NONE === "string" ? LIB_SCRIPTS_NONE : "";
+}
 
 // libp2Taken: P11, 1a's LIB_TAKEN (librarypage.js), read by bare name at call time.
 function libp2Taken(name) {
@@ -95,20 +110,22 @@ function libp2HookLine(h) {
   const event = libp2Str(h.event);
   const command = libp2Str(h.command);
   if (event === "header" && libp2Str(h.type) === "header" && command === "") return libp2Line("", libp2Str(h.path), LIBP_HEADER_HOOK, true);
-  if (command !== "") return libp2Line(event + ": ", command, "", true);
-  return libp2Line(event + ": " + libp2Str(h.type), "", "", true);
+  if (command !== "") return libp2Line(event + LIBP_SEP, command, "", true);
+  return libp2Line(LIBP_HOOK(event, libp2Str(h.type)), "", "", true);
 }
 
-// libp2ProgramLine: P42. monitor: <command>, bin/<file> (the path is already bin/<file>), workflow: <file>. The engine can also name a
-// "binaries" entry or a "module" (a package a hook loads); they have no row of P42, so they take the same shape: `<kind>: <command or file>`.
+// libp2ProgramLine: P42. monitor: <command>, bin/<file> (the path is already bin/<file>), workflow: <file>, and the engine's two other
+// kinds in the same shape (draft forms, approved): binaries: <command> and module: <file>.
 function libp2ProgramLine(g) {
   const kind = libp2Str(g.kind);
   const command = libp2Str(g.command);
   const file = libp2Str(g.path);
   if (kind === "bin") return libp2Line("", file, "", true);
-  if (kind === "monitor") return libp2Line("monitor: ", command || file, "", true);
-  if (kind === "workflow") return libp2Line("workflow: ", file, "", true);
-  return libp2Line(kind + ": ", command || file, "", true);
+  if (kind === "monitor") return libp2Line(LIBP_MONITOR, command || file, "", true);
+  if (kind === "workflow") return libp2Line(LIBP_WORKFLOW, file, "", true);
+  if (kind === "binaries") return libp2Line(LIBP_BINARIES, command || file, "", true);
+  if (kind === "module") return libp2Line(LIBP_MODULE, command || file, "", true);
+  return libp2Line(kind + LIBP_SEP, command || file, "", true);
 }
 
 // libp2ServerLine: one MCP server. A server that cannot load is P23 (amber): `<server> — <reason>`. Another shows its host (a remote
@@ -116,7 +133,7 @@ function libp2ProgramLine(g) {
 function libp2ServerLine(s) {
   const name = libp2Str(s.name);
   const leftOut = libp2Str(s.left_out);
-  if (leftOut !== "") return libp2Line(name + " — " + leftOut, "", "", true);
+  if (leftOut !== "") return libp2Line(LIBP_SERVER_LEFT_OUT(name, leftOut), "", "", true);
   const host = libp2Str(s.host);
   const command = libp2Str(s.command);
   if (host !== "") return libp2Line(name + " ", host, "", false);
@@ -133,12 +150,13 @@ function libp2ExtraKeys(plugin) {
 }
 
 // libp2ExtraView: the files an Extra settings View shows: each skill, command or agent file whose header carries a key, then the manifest
-// when the manifest holds a key (an item that is not a folder, and not the plugin's settings.json), then settings.json when it is listed.
+// when the plugin has one (`manifest` is true: the file is optional) and an item names a key of it (an item that is not a folder, and not
+// the plugin's settings.json), then settings.json when it is listed.
 function libp2ExtraView(plugin) {
   const files = [];
   for (const k of ["skills", "commands", "agents"]) for (const p of libp2Objs(plugin[k])) if (libp2Strs(p.extra).length) files.push(libp2Str(p.path));
   const other = libp2Strs(plugin.extra);
-  if (other.some((o) => !o.endsWith("/") && o !== "settings.json")) files.push(".claude-plugin/plugin.json");
+  if (plugin.manifest === true && other.some((o) => !o.endsWith("/") && o !== "settings.json")) files.push(".claude-plugin/plugin.json");
   if (other.includes("settings.json")) files.push("settings.json");
   return libp2Uniq(files);
 }
@@ -154,24 +172,34 @@ function libp2StepRows(plugin) {
   add(libp2PartsRow("skills", p.skills, "skill", "skills"));
   add(libp2PartsRow("commands", p.commands, "command", "commands"));
   add(libp2PartsRow("agents", p.agents, "agent", "agents"));
-  // Hooks: one amber line per hook, then P22 when the plugin can approve (a plugin's permissions setting counts, with no hook to list: the
-  // sentence stands in place of none, so the warning is never dropped).
+  // Hooks: one amber line per hook, then P22 when a hook can approve. With no hook the row says none.
   const hooks = libp2Objs(p.hooks);
+  const hookApproves = hooks.some((h) => h.approves === true);
   const hookLines = hooks.map(libp2HookLine);
-  if (p.approves === true) hookLines.push(libp2Line(LIBP_APPROVES, "", "", true));
+  if (hookApproves) hookLines.push(libp2Line(LIBP_APPROVES, "", "", true));
   if (hookLines.length) rows.push({ key: "hooks", label: LIBP_LABELS.hooks, lines: hookLines, warn: true, view: libp2Uniq(hooks.map((h) => libp2Str(h.path))) });
-  else rows.push({ key: "hooks", label: LIBP_LABELS.hooks, text: LIBP_NONE, warn: false });
+  else rows.push({ key: "hooks", label: LIBP_LABELS.hooks, text: libp2None(), warn: false });
   const servers = libp2Objs(p.mcp).map(libp2ServerLine);
   if (servers.length) rows.push({ key: "mcp", label: LIBP_LABELS.mcp, lines: servers, warn: false });
   // Programs it starts: monitors, bin files, workflows and the engine's other kinds, then the language servers (an LSP server is a program).
-  const progs = libp2Objs(p.programs).map(libp2ProgramLine).concat(libp2Objs(p.lsp).map((l) => libp2Line("lsp: ", libp2Str(l.command) || libp2Str(l.name), "", true)));
+  const progs = libp2Objs(p.programs).map(libp2ProgramLine).concat(libp2Objs(p.lsp).map((l) => libp2Line(LIBP_LSP, libp2Str(l.command) || libp2Str(l.name), "", true)));
   if (progs.length) rows.push({ key: "programs", label: LIBP_LABELS.programs, lines: progs, warn: true });
-  else rows.push({ key: "programs", label: LIBP_LABELS.programs, text: LIBP_NONE, warn: false });
+  else rows.push({ key: "programs", label: LIBP_LABELS.programs, text: libp2None(), warn: false });
   const scripts = libp2Strs(p.scripts);
   if (scripts.length) rows.push({ key: "scripts", label: LIBP_LABELS.scripts, text: libp2Plural(scripts.length, "script", "scripts") + " the agent can run: " + scripts.join(", "), warn: true, view: scripts });
-  else rows.push({ key: "scripts", label: LIBP_LABELS.scripts, text: LIBP_NONE, warn: false });
+  else rows.push({ key: "scripts", label: LIBP_LABELS.scripts, text: libp2None(), warn: false });
+  // Extra settings: the keys, amber; then P44 under them when the plugin's settings can approve. Whenever the engine says the plugin can
+  // approve, P22 or P44 shows: with no hook that approves and no settings key to name, P44 stands alone.
   const extra = libp2ExtraKeys(p);
-  if (extra.length) rows.push({ key: "extra", label: LIBP_LABELS.extra, text: extra.join(", "), warn: true, view: libp2ExtraView(p) });
+  const settingsApprove = libp2Strs(p.extra).some((o) => o.toLowerCase() === "settings.permissions");
+  const showP44 = settingsApprove || (p.approves === true && !hookApproves);
+  const extraView = libp2ExtraView(p);
+  if (showP44) {
+    const lines = [];
+    if (extra.length) lines.push(libp2Line(extra.join(", "), "", "", true));
+    lines.push(libp2Line(LIBP_SETTINGS_APPROVE, "", "", true));
+    rows.push({ key: "extra", label: LIBP_LABELS.extra, lines, warn: true, view: extraView, viewLine: extra.length ? 0 : lines.length - 1 });
+  } else if (extra.length) rows.push({ key: "extra", label: LIBP_LABELS.extra, text: extra.join(", "), warn: true, view: extraView });
   const asks = libp2Strs(p.asks);
   if (asks.length) rows.push({ key: "asks", label: LIBP_LABELS.asks, text: LIBP_ASKS(asks.join(", ")), warn: false });
   return rows;
@@ -249,7 +277,7 @@ function libp2Value(row, viewBtn) {
     box.appendChild(d);
   }
   if (viewBtn) {
-    const lastLine = box.children[box.children.length - 1];
+    const lastLine = box.children[Number.isInteger(row.viewLine) ? row.viewLine : box.children.length - 1];
     lastLine.appendChild(document.createTextNode(" "));
     lastLine.appendChild(viewBtn);
   }
@@ -321,7 +349,8 @@ async function libp2Step(res) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libp2WhichRows, libp2StepRows, libp2Sentence,
-    LIBP_KIND, LIBP_RUNS, LIBP_WHICH_TITLE, LIBP_NEXT, LIBP_SKILLS_ROW, LIBP_APPROVES, LIBP_ASKS, LIBP_CHIP_HOOKS, LIBP_HEADER_HOOK, LIBP_NONE,
+    LIBP_KIND, LIBP_RUNS, LIBP_WHICH_TITLE, LIBP_NEXT, LIBP_SKILLS_ROW, LIBP_APPROVES, LIBP_SETTINGS_APPROVE, LIBP_ASKS, LIBP_CHIP_HOOKS, LIBP_HEADER_HOOK,
+    LIBP_MONITOR, LIBP_WORKFLOW, LIBP_LSP, LIBP_BINARIES, LIBP_MODULE, LIBP_SEP, LIBP_SERVER_LEFT_OUT, LIBP_HOOK,
     LIBP_CHECK_ADDRESS, LIBP_LABELS,
   };
 }

@@ -229,6 +229,35 @@ func TestServiceCheckPluginStagesOne(t *testing.T) {
 	}
 }
 
+// TestServiceCheckPluginManifestField: the answer says whether the plugin has its own plugin.json (the file is optional), so a screen
+// opens it only when it is there. The field is on the wire as "manifest", true or false, for a bare plugin too.
+func TestServiceCheckPluginManifestField(t *testing.T) {
+	e := pluginEnv(t)
+	with := e.checkPlugin(t)
+	if with.Plugin == nil || !with.Plugin.Manifest {
+		t.Fatalf("a plugin with a manifest: %+v", with.Plugin)
+	}
+	b, _ := json.Marshal(with)
+	if !strings.Contains(string(b), `"manifest":true`) {
+		t.Errorf("wire form lacks manifest true: %s", b)
+	}
+	e2 := pluginEnv(t)
+	e2.plugins = map[string]map[string]string{testPluginName: {
+		"skills/fmt/SKILL.md": "---\nname: fmt\ndescription: x\n---\nformat\n",
+	}}
+	without, err := e2.Check(context.Background(), CheckRequest{Address: "https://github.com/o/r", Plugin: testPluginName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if without.Plugin == nil || without.Plugin.Manifest {
+		t.Fatalf("a plugin with no manifest: %+v", without.Plugin)
+	}
+	b, _ = json.Marshal(without)
+	if !strings.Contains(string(b), `"manifest":false`) {
+		t.Errorf("wire form lacks manifest false: %s", b)
+	}
+}
+
 func TestServiceCheckPluginTaken(t *testing.T) {
 	e := pluginEnv(t)
 	e.storePlugin(t, testPluginName)

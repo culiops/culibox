@@ -169,6 +169,8 @@ type libraryPluginView struct {
 	LSP      int                    `json:"lsp"`
 	Programs []libraryPluginProgram `json:"programs"`
 	Runs     bool                   `json:"runs"`
+	// Manifest: the plugin has a .claude-plugin/plugin.json (the file is optional); the page offers View only then.
+	Manifest bool `json:"manifest"`
 }
 
 type libraryPluginServer struct {
@@ -193,7 +195,7 @@ func libraryPluginInfo(inv *library.Inventory) (*libraryPluginView, []string) {
 	}
 	v := &libraryPluginView{Skills: len(parts.Skills), Commands: len(parts.Commands), Agents: len(parts.Agents),
 		Hooks: []string{}, Approves: library.Approves(inv), MCP: []libraryPluginServer{}, LSP: len(parts.LSP),
-		Programs: []libraryPluginProgram{}, Runs: parts.Runs(*inv)}
+		Programs: []libraryPluginProgram{}, Runs: parts.Runs(*inv), Manifest: inv.HasPluginManifest()}
 	for _, h := range parts.Hooks {
 		v.Hooks = append(v.Hooks, h.Event)
 	}
