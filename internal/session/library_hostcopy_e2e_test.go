@@ -390,11 +390,31 @@ func TestSpawnHostCopyEndToEnd(t *testing.T) {
 		if n := sameTree(t, pluginDir, filepath.Join(folder, "plugins", hcPlugin), "plugin"); n != len(hcPluginFiles) {
 			t.Errorf("the plugin has %d files, the fixture %d", n, len(hcPluginFiles))
 		}
-		for rel, body := range hcSkillFiles {
-			if got := mustRead(t, filepath.Join(folder, ".claude", "skills", hcSkill, filepath.FromSlash(rel))); string(got) != body {
-				t.Errorf("skill %s = %q, the host's was %q", rel, got, body)
+		// Tied back to the host's own files, not only to the version folder:
+		// the same bytes, and a run bit exactly where the host file had one
+		// (the 0755 scripts).
+		hostSide := func(kind, base string, files map[string]string) {
+			t.Helper()
+			for rel, body := range files {
+				p := filepath.Join(base, filepath.FromSlash(rel))
+				if got := mustRead(t, p); string(got) != body {
+					t.Errorf("%s %s = %q, the host's was %q", kind, rel, got, body)
+				}
+				fi, err := os.Stat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				host, err := os.Stat(filepath.Join(hostDirOf(h, kind), filepath.FromSlash(rel)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if run, hostRun := fi.Mode()&0o111 != 0, host.Mode()&0o111 != 0; run != hostRun || hostRun != strings.HasSuffix(rel, ".sh") {
+					t.Errorf("%s %s: run bit %v (%v), the host's %v (%v)", kind, rel, run, fi.Mode(), hostRun, host.Mode())
+				}
 			}
 		}
+		hostSide("skill", filepath.Join(folder, ".claude", "skills", hcSkill), hcSkillFiles)
+		hostSide("plugin", filepath.Join(folder, "plugins", hcPlugin), hcPluginFiles)
 
 		// The flags: the skills folder by --add-dir, the plugins folder by --plugin-dir.
 		if argAfter(argv, "--plugin-dir") != libDir(s.ID)+"/plugins" || count(argv, "--plugin-dir") != 1 {
@@ -512,4 +532,13 @@ func TestSpawnHostCopyEndToEnd(t *testing.T) {
 			t.Errorf("%s changed on the host", p)
 		}
 	}
+}
+
+// hostDirOf is the folder on the fake host the skill or the plugin was copied
+// from.
+func hostDirOf(h *hcHost, kind string) string {
+	if kind == "plugin" {
+		return filepath.Join(h.source, "plugins", "cache", "mk", hcPlugin, "1.0")
+	}
+	return filepath.Join(h.source, "skills", hcSkill)
 }

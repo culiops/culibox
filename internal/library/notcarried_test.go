@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // notCarriedHost is a host with what the bundle carried before Library slice
@@ -218,5 +220,68 @@ func TestHostListPutsNotCarriedFirst(t *testing.T) {
 	}
 	if strings.Join(skills, ",") != "zz-old,aa-new,mm-new" || strings.Join(mcp, ",") != "zz,aa,mm" || strings.Join(plugins, ",") != "zz,aa" {
 		t.Fatalf("order: skills %v mcp %v plugins %v", skills, mcp, plugins)
+	}
+}
+
+// The record is read as a small regular file, through the Library folder's
+// root, opened without blocking and without following a link (final review
+// item 10, like the default account's tick file): a pipe, a link or an
+// oversized file at its name is no record, and nothing hangs.
+func TestNotCarriedReadRefusesPipesLinksAndBigFiles(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, NotCarriedFile)
+	read := func() ([]byte, error) {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		done := make(chan struct{})
+		var b []byte
+		go func() { b, err = readNotCarriedFile(root); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the read hung")
+		}
+		return b, err
+	}
+	if err := os.WriteFile(p, []byte(`{"accounts":["default"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := read(); err != nil || string(b) != `{"accounts":["default"]}` {
+		t.Fatalf("a plain record: %q %v", b, err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(p, 0o600); err == nil {
+		if _, err := read(); err == nil {
+			t.Fatal("a pipe read as the record")
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		t.Log("no mkfifo:", err)
+	}
+	other := filepath.Join(dir, "other.json")
+	if err := os.WriteFile(other, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(); err == nil {
+		t.Fatal("a link read as the record")
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, make([]byte, maxNotCarriedFile+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(); err == nil {
+		t.Fatal("an oversized file read as the record")
 	}
 }

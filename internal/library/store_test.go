@@ -1811,8 +1811,9 @@ func TestStoreFormatFollowsHostSource(t *testing.T) {
 	}
 }
 
-// A kept row that is a host copy keeps the file at 5.
-func TestStoreKeptHostRowKeepsVersion5(t *testing.T) {
+// rowIsHost tells a host copy's row (the rows that keep the file at format 5)
+// from a git row and a row with no source.
+func TestRowIsHost(t *testing.T) {
 	if !rowIsHost(json.RawMessage(`{"name":"x","kind":"skill","source":{"type":"host","path":"~/a"}}`)) ||
 		rowIsHost(json.RawMessage(`{"name":"x","kind":"skill","source":{"type":"git"}}`)) ||
 		rowIsHost(json.RawMessage(`{"name":"x","kind":"mcp"}`)) {

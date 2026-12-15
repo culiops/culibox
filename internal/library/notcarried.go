@@ -3,10 +3,12 @@ package library
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
 	"sort"
+	"syscall"
 	"time"
 )
 
@@ -134,11 +136,7 @@ func (s *Service) notCarried() (NotCarried, bool) {
 		return NotCarried{}, false
 	}
 	defer root.Close()
-	fi, err := root.Lstat(NotCarriedFile)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
-		return NotCarried{}, false
-	}
-	b, err := root.ReadFile(NotCarriedFile)
+	b, err := readNotCarriedFile(root)
 	if err != nil {
 		return NotCarried{}, false
 	}
@@ -147,6 +145,39 @@ func (s *Service) notCarried() (NotCarried, bool) {
 		return NotCarried{}, false
 	}
 	return rec, true
+}
+
+// maxNotCarriedFile bounds the record's size: names only, far below it.
+const maxNotCarriedFile = 1 << 20
+
+// readNotCarriedFile reads the record through root: a regular file no larger than
+// maxNotCarriedFile, opened without blocking and without following a link,
+// and still the file its Lstat saw, so a pipe or a link swapped in between
+// can neither hang the read nor lead it elsewhere.
+func readNotCarriedFile(root *os.Root) ([]byte, error) {
+	fi, err := root.Lstat(NotCarriedFile)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxNotCarriedFile {
+		return nil, errors.New("library: the record is not a small regular file")
+	}
+	f, err := root.OpenFile(NotCarriedFile, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || !os.SameFile(st, fi) {
+		return nil, errors.New("library: the record changed while it was read")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxNotCarriedFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxNotCarriedFile {
+		return nil, errors.New("library: the record is too large")
+	}
+	return b, nil
 }
 
 // NotCarriedFor is the counts for New session for an account named in the
