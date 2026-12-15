@@ -595,11 +595,11 @@ func (s *Service) stageHost(item HostItem, mk func(stageDir string, inv Inventor
 // link in the item that leads out of its own folder (links, from the copy's
 // own walk; D10), every one: they are never cut, so links planted as decoys
 // cannot push a real one out of sight, and the walk refuses an item with more
-// than bundle.MaxLinksOut of them, so they cannot bury it by volume either. Then bundle.ImportWarnings over the
-// files in inventory order (the words the imports row shows: a secret-looking
-// name at any depth, a line that looks like a credential), at most
-// maxHostSecrets, and when more were found one last line (HostMoreFormat)
-// says how many. It never echoes a value.
+// than bundle.MaxLinksOut of them, so they cannot bury it by volume either.
+// Then bundle.ImportWarnings over the files in inventory order (the words the
+// imports row shows: a secret-looking name at any depth, a line that looks
+// like a credential), at most maxHostSecrets, and when more were found one
+// last line (HostMoreFormat) says how many. It never echoes a value.
 func hostSecrets(stageDir string, inv Inventory, links []HostLink, fileMax int64) ([]string, error) {
 	root, err := os.OpenRoot(stageDir)
 	if err != nil {

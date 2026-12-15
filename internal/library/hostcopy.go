@@ -115,9 +115,9 @@ const maxHostDepth = 8
 //     plugin limits, and its files may be at most 8 folders deep.
 //
 // Each kind holds at most as many folders as files (its file limit), the top
-// folder counted; past that it is refused as too large. Both are held to the 1a shape rules (treeShape) on the copied paths. A
-// refusal with an existing word is a *Refusal; the others are the ErrHost*
-// errors above.
+// folder counted; past that it is refused as too large. Both are held to the
+// 1a shape rules (treeShape) on the copied paths. A refusal with an existing
+// word is a *Refusal; the others are the ErrHost* errors above.
 func CopyFromHost(src HostItem, stageDir string, lim Limits) (Inventory, error) {
 	inv, _, err := copyFromHost(src, stageDir, lim)
 	return inv, err

@@ -92,7 +92,7 @@ How to get each item back:
 
 Some items cannot be copied yet, and they no longer reach a box:
 
-- shown greyed, with the reason, and not counted in New session's lines: an MCP server that starts a program on this machine (a stdio server), one that sends its own headers, one that uses a kind of connection CuliBox cannot copy yet (such as `sse`), one whose address holds a password or a token, and a skill that is a link to a folder outside your home folder or into a credential folder (when your skills folder itself is such a link, the Skills group says so instead of listing them);
+- shown greyed, with the reason, and not counted in New session's lines: an MCP server that starts a program on this machine (a stdio server), one that sends its own headers, one that uses a kind of connection CuliBox cannot copy yet (such as `sse`), one whose address holds a password or a token, and a skill that is a link to a folder outside your home folder or into a credential folder, and a skill folder that is itself a link into a `.git` folder (when your skills folder itself is such a link, the Skills group says so instead of listing them);
 - refused at the second step, with the reason: a skill or plugin with a file that has more than one name (a hard link), a skill with more than 20 links that lead out of its own folder, and the other items [Security](SECURITY.md#library-from-this-machine) names. New session still counts these: the list cannot tell them apart until the copy is made.
 
 Limits:

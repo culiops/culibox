@@ -186,9 +186,12 @@ type Options struct {
 // Manager builds and caches bundles.
 type Manager struct {
 	opts Options
-	// gcMu makes Ensure's look-and-refresh of a bundle or snapshot, the publish of
-	// a new one and GC's look-and-rename exclude each other. See GC. Per root and not per process
-	// on purpose: one Manager exists per root, and one daemon per data dir.
+	// gcMu makes Ensure's look-and-refresh of a bundle, the publish of a new one
+	// and GC's look-and-rename of a bundle or an old plugin snapshot slot
+	// exclude each other (Ensure makes no snapshot since Library slice 2, but GC
+	// still collects the ones an earlier build left). See GC. Per root and not
+	// per process on purpose: one Manager exists per root, and one daemon per
+	// data dir.
 	gcMu sync.Mutex
 	// touch refreshes a dir's date; os.Chtimes outside a test of its failing.
 	touch func(path string, t time.Time) error
