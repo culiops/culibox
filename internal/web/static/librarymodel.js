@@ -174,24 +174,29 @@ function libRowsFor(entries, kind) {
   });
 }
 
-// libCount: the New session summary part, "library: 1 MCP server, 2 skills" (a zero kind left out); "" when both are zero.
-// Each argument is a count or the list of names it counts.
-function libCount(mcp, skills) {
+// libCount: the New session summary part, "library: 1 MCP server, 2 skills, 1 plugin" (a zero kind left out); "" when all are zero.
+// Each argument is a count or the list of names it counts. plugins is optional (P28).
+function libCount(mcp, skills, plugins) {
   const m = libN(mcp);
   const s = libN(skills);
+  const g = libN(plugins);
   const parts = [];
   if (m > 0) parts.push(m + (m === 1 ? " MCP server" : " MCP servers"));
   if (s > 0) parts.push(s + (s === 1 ? " skill" : " skills"));
+  if (g > 0) parts.push(g + (g === 1 ? " plugin" : " plugins"));
   return parts.length ? "library: " + parts.join(", ") : "";
 }
 
-// libReachValue: the New session Library row, "MCP grafana · Skills pre-flight, terraform-review"; "" when nothing is on.
-function libReachValue(mcp, skills) {
+// libReachValue: the New session Library row, "MCP grafana · Skills pre-flight, terraform-review · Plugins deploy-tools"; "" when nothing
+// is on (P29).
+function libReachValue(mcp, skills, plugins) {
   const m = libList(mcp);
   const s = libList(skills);
+  const g = libList(plugins);
   const parts = [];
   if (m.length) parts.push("MCP " + m.join(", "));
   if (s.length) parts.push("Skills " + s.join(", "));
+  if (g.length) parts.push("Plugins " + g.join(", "));
   return parts.join(" · ");
 }
 
@@ -294,7 +299,7 @@ function libTokenCands(entry, draft, tokensMeta) {
 
 // libProblems: what stops a ticked entry from loading in a box of this project, as lines to draw under its tick. A line with
 // an action has a button that fixes it; token_choice and token_stale have none (the tick group under the entry is the fix).
-//   entry        an /api/library entry
+//   entry        an /api/library entry (an MCP server; a plugin has only the Websites line of each remote server's host)
 //   draft        the project as the page has it (its view, or the form's draft): tokens (names), egress_allow, binding_hosts and
 //                the credential fields accHoldsCredentials reads; plus `tokens_chosen`, the names chosen for this entry (an array; [] for none)
 //   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port, private}]}]
@@ -306,6 +311,7 @@ function libTokenCands(entry, draft, tokensMeta) {
 //   candidate the entry also asks for the choice (a token_choice line first, as Go's drop); with none it needs a token. The choice is the
 //   candidates (libTokenCands).
 function libProblems(entry, draft, tokensMeta) {
+  if (entry && typeof entry === "object" && entry.kind === "plugin") return libPluginProblems(entry, draft, tokensMeta);
   if (!entry || typeof entry !== "object" || entry.kind !== "mcp") return [];
   const p = draft && typeof draft === "object" ? draft : {};
   const src = entry.source && typeof entry.source === "object" ? entry.source : {};
@@ -341,12 +347,34 @@ function libProblems(entry, draft, tokensMeta) {
     return [cands.length > 1 ? choose : { code: "token_choice", text: LIB_TOKEN_CHOOSE_ONE(label) }].concat(stale);
   }
   if (src.type === "url") {
-    const host = libStr(src.host) || libUrlHost(src.url);
-    if (host === "" || !libHolds(p)) return [];
-    if (libListed(p, host) || libList(p.binding_hosts).includes(host) || libTokenHosts(p, tokensMeta).includes(host)) return [];
-    return [{ code: "not_allowed", host, text: host + " is not in this project's websites, so a box cannot reach it.", action: LIB_ACTION_WEBSITES }];
+    const bad = libWebsitesProblem(libStr(src.host) || libUrlHost(src.url), p, tokensMeta);
+    return bad ? [bad] : [];
   }
   return [];
+}
+
+// libWebsitesProblem: the Websites line of a remote server's host (1a's: a url entry, and a plugin's remote server): null when the host is
+// empty, the project holds no credential (nothing limits its websites), or the project reaches the host (its own list, a binding, or a
+// bound token's host).
+function libWebsitesProblem(host, p, tokensMeta) {
+  if (host === "" || !libHolds(p)) return null;
+  if (libListed(p, host) || libList(p.binding_hosts).includes(host) || libTokenHosts(p, tokensMeta).includes(host)) return null;
+  return { code: "not_allowed", host, text: host + " is not in this project's websites, so a box cannot reach it.", action: LIB_ACTION_WEBSITES };
+}
+
+// libPluginProblems: what stops a ticked plugin from loading in a box of this project: one Websites line per distinct host of its remote
+// servers (the list view's plugin.mcp: [{name, host?, left_out?}]), by the rule of a url entry. A server the engine already leaves out
+// (left_out) never connects, so it makes no Websites line; a plugin has no token to choose or add.
+function libPluginProblems(entry, draft, tokensMeta) {
+  const p = draft && typeof draft === "object" ? draft : {};
+  const pl = entry.plugin && typeof entry.plugin === "object" ? entry.plugin : {};
+  const out = [];
+  for (const s of Array.isArray(pl.mcp) ? pl.mcp : []) {
+    if (!s || typeof s !== "object" || libStr(s.left_out) !== "") continue;
+    const bad = libWebsitesProblem(libStr(s.host), p, tokensMeta);
+    if (bad && !out.some((q) => q.host === bad.host)) out.push(bad);
+  }
+  return out;
 }
 
 // libTokenGroup: the tick group of a ticked MCP entry, the one the project page (pfv-library.js) and the phone editor (app.js) draw, so the

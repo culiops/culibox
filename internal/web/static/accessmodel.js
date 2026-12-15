@@ -109,6 +109,41 @@ function skillLeftOutWord(n) {
   return n === 1 ? ACC_SKILL_LEFT_OUT_ONE : ACC_SKILL_LEFT_OUT_MANY(n);
 }
 
+// Slice 2 (plugins). P30: the amber word counts the plugin lines a box left out (a plugin's server, or a whole plugin that is not in the
+// box): the plugin itself still loads when only a server is left out, so it says "parts" (founder 2026-12-15).
+const ACC_PLUGIN_LEFT_OUT_ONE = "1 plugin part left out";
+const ACC_PLUGIN_LEFT_OUT_MANY = (n) => n + " plugin parts left out";
+// P40: the reason for a plugin server whose composed name is over the cap (Go's library.ReasonPluginNameTooLongFmt); a plugin server has no
+// token to rename, so it never gets ACC_NAME_TOO_LONG_LINE.
+const ACC_PLUGIN_NAME_TOO_LONG = (composed) => composed + ": name too long";
+
+// pluginLeftOutWord: the amber phrase for N plugin lines a box left out (P30), beside skillLeftOutWord's.
+function pluginLeftOutWord(n) {
+  return n === 1 ? ACC_PLUGIN_LEFT_OUT_ONE : ACC_PLUGIN_LEFT_OUT_MANY(n);
+}
+
+// pluginLeftOutItems: the plugin lines of a library preview's left_out, as items mcpLeftOutLines can turn into lines (P27: "<plugin>/<server>
+// \u2014 <reason>"). Two shapes arrive: kind "plugin" (a whole plugin that is not in the box, name "<plugin>"; or one of its servers, name
+// "<plugin>/<server>") and kind "mcp" with plugin: true (a server the compose rules left out, named as the session's MCP config names it,
+// "plugin_<plugin>_<server>"). Both are drawn as "<plugin>/<server>". The preview sends no reason text (a reason can hold a secret), so a line
+// is worded by its code, as every left-out line is; `composed` carries the name P40 needs.
+function pluginLeftOutItems(items) {
+  const out = [];
+  for (const d of Array.isArray(items) ? items : []) {
+    if (!d || typeof d !== "object") continue;
+    if (!(d.kind === "plugin" || (d.kind === "mcp" && d.plugin === true))) continue;
+    const name = typeof d.name === "string" ? d.name : "";
+    const entry = typeof d.entry === "string" ? d.entry : "";
+    const composedPrefix = "plugin_" + entry + "_";
+    const server = d.kind === "mcp" && entry !== "" && name.startsWith(composedPrefix) ? name.slice(composedPrefix.length) : "";
+    const shown = server !== "" ? entry + "/" + server : name;
+    let composed = "";
+    if (d.code === "name_too_long") composed = server !== "" ? name : entry !== "" && name.startsWith(entry + "/") ? composedPrefix + name.slice(entry.length + 1) : shown;
+    out.push(Object.assign({}, d, { kind: undefined, name: shown, composed }));
+  }
+  return out;
+}
+
 // 1b: a Library server that needs a token is not reached by the box: CuliBox reaches it, so its line says so ("<host> through CuliBox").
 // The same words end the project page's Websites item (librarymodel.js libThrough).
 const ACC_THROUGH_CULIBOX = "through CuliBox";
@@ -162,7 +197,7 @@ function mcpLineText(it, listed) {
     case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider, host);
     case "token_stale": return name + " \u2014 " + ACC_TOKEN_STALE_LINE;
     case "name_clash": return name + " \u2014 " + ACC_NAME_CLASH_LINE;
-    case "name_too_long": return name + " \u2014 " + ACC_NAME_TOO_LONG_LINE;
+    case "name_too_long": return name + " \u2014 " + (it.composed ? ACC_PLUGIN_NAME_TOO_LONG(it.composed) : ACC_NAME_TOO_LONG_LINE);
     case "pipe_cap": return name + " \u2014 " + ACC_PIPE_CAP_LINE;
     case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
     case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
@@ -189,7 +224,7 @@ function mcpLeftOutLines(items, p, project) {
   const lines = raw.filter((d) => d && (d.kind === undefined || d.kind === "mcp") && typeof d.name === "string" && d.name !== "" && typeof d.code === "string" && d.code !== "").map((d) => {
     const host = typeof d.host === "string" ? d.host : "";
     const listed = d.code === "not_allowed" && host !== "" && accListed(p, host);
-    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "" };
+    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", composed: typeof d.composed === "string" ? d.composed : "" };
     return {
       name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry: typeof d.entry === "string" ? d.entry : "", text: mcpLineText(it, listed), listed,
       // #448: a saved token that is no longer in the project, or a choice still to make, has one fix, the ticks of the project's Library
@@ -606,5 +641,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
+  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, pluginLeftOutWord, pluginLeftOutItems, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
 }
