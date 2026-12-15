@@ -58,14 +58,15 @@ function libhRow(kind, r) {
 }
 
 // libhGroups: the groups the dialog draws, in the server's order within each -> [{key, kind, title, rows, note}]
-//   A group with no row is left out, unless the whole skills folder was refused (`skills_reason_text`): then Skills shows that sentence as
-//   its note. [] when there is nothing to show at all (the empty state, Q5).
+//   A group with no row is left out, unless the server refused the group as a whole (`<key>_reason_text`: the skills folder, or the MCP
+//   file or plugin list that cannot be read): then the group shows that sentence as its note. [] when there is nothing to show at all
+//   (the empty state, Q5).
 function libhGroups(list) {
   const l = list && typeof list === "object" ? list : {};
   const out = [];
   for (const g of LIBH_GROUPS) {
     const rows = libhObjs(l[g.key]).filter((r) => libhStr(r.name) !== "").map((r) => libhRow(g.kind, r));
-    const note = g.key === "skills" ? libhStr(l.skills_reason_text) : "";
+    const note = libhStr(l[g.key + "_reason_text"]);
     if (!rows.length && note === "") continue;
     out.push({ key: g.key, kind: g.kind, title: libhGroupTitle(g.key), rows, note });
   }

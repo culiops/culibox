@@ -249,6 +249,19 @@ test("a skills folder that is refused as a whole is the Skills group's one muted
   assert.deepStrictEqual(p.run("libhGroups(null)"), []);
 });
 
+test("an MCP file or a plugin list that cannot be read is its group's one muted line, the way the skills folder's is", () => {
+  const p = page();
+  const mcp = "CuliBox could not read ~/.claude.json, so nothing in it is listed.";
+  const plug = "CuliBox could not read ~/.claude/plugins/installed_plugins.json, so nothing in it is listed.";
+  const g = p.run("libhGroups(" + JSON.stringify({
+    skills: [{ name: "deploy" }], mcp: [], plugins: [], mcp_reason: "unreadable", mcp_reason_text: mcp, plugins_reason: "unreadable", plugins_reason_text: plug,
+  }) + ")");
+  assert.deepStrictEqual(g.map((x) => [x.key, x.rows.length, x.note]), [["skills", 1, ""], ["mcp", 0, mcp], ["plugins", 0, plug]]);
+  // With nothing else to show, the notes alone are not the empty state.
+  const only = p.run("libhGroups(" + JSON.stringify({ mcp_reason_text: mcp }) + ")");
+  assert.deepStrictEqual(only.map((x) => [x.key, x.note]), [["mcp", mcp]]);
+});
+
 test("the list dialog: Q2 title, Q4 as the lead outside the scroll area, a heading per group, one tick per row, P7 Next, nothing ticked at first", async () => {
   const { p, flow, ask } = await openList();
   const o = ask.opts;

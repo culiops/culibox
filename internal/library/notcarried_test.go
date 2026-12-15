@@ -62,9 +62,12 @@ func TestNotCarriedOverRecordedOnce(t *testing.T) {
 	want := NotCarried{
 		Accounts: []string{"default", "work"},
 		Skills:   []string{"Odd Name", "deploy"},
-		MCP:      []string{"local", "web"},
-		Plugins:  []string{"quiet"},
-		At:       rec.At,
+		// Final review M7: a skill whose header name is not its folder's
+		// keeps the folder name beside it (a name, no path).
+		SkillFolders: map[string]string{"Odd Name": "odd"},
+		MCP:          []string{"local", "web"},
+		Plugins:      []string{"quiet"},
+		At:           rec.At,
 	}
 	if !reflect.DeepEqual(rec, want) || rec.At.IsZero() {
 		t.Fatalf("record = %+v\nwant %+v", rec, want)
@@ -506,5 +509,206 @@ func TestHostListSkillFolderOverTheCapSaysTheSkillLimit(t *testing.T) {
 	g.Service.f.Limits.SkillFiles, g.Service.f.Limits.SkillBytes = 50, 2<<20
 	if got := text(); got != "This is too large to add (limit: 50 files, 2 MB)." {
 		t.Fatalf("with set limits: %q", got)
+	}
+}
+
+// Final review I1: a skills folder already refused at the first start (here a
+// link out of the home: the bundle before the trim followed it, so boxes had
+// those skills) lists no skill to record. The record notes that the folder was
+// refused, names only, and New session counts at least one skill it cannot
+// add while the folder stays refused. Once the folder is readable its skills
+// count (they are what was carried) until each is added, and none once it is
+// gone. A record written before the note counts as before.
+func TestNotCarriedSkillsFolderRefusedAtRecordCountsBlocked(t *testing.T) {
+	g := newHostSvc(t)
+	skills := filepath.Join(g.h.source, "skills")
+	if err := os.RemoveAll(skills); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(filepath.Dir(g.h.home), "elsewhere", "skills")
+	for _, n := range []string{"deploy", "notes"} {
+		p := filepath.Join(outside, n, "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(hostSkillBody(n)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, skills); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	b, rec := readNotCarried(t, g)
+	if !rec.SkillsFolderRefused || len(rec.Skills) != 0 || strings.Contains(string(b), outside) {
+		t.Fatalf("record = %s", b)
+	}
+	counts := func() NotCarriedCounts {
+		t.Helper()
+		c, ok := g.NotCarriedFor("default")
+		if !ok {
+			t.Fatal("default is in the record")
+		}
+		return c
+	}
+	if c := counts(); c != (NotCarriedCounts{SkillsBlocked: 1}) {
+		t.Fatalf("with the folder still refused: %+v, want one skill not addable", c)
+	}
+	// The folder made readable: its skills are what was carried.
+	if err := os.Remove(skills); err != nil {
+		t.Fatal(err)
+	}
+	g.skill(t, "deploy", hostSkillBody("deploy"), nil)
+	g.skill(t, "notes", hostSkillBody("notes"), nil)
+	if c := counts(); c != (NotCarriedCounts{Skills: 2}) {
+		t.Fatalf("with the folder readable: %+v", c)
+	}
+	g.storeSkill(t, "deploy")
+	g.storeSkill(t, "notes")
+	if c := counts(); c != (NotCarriedCounts{}) {
+		t.Fatalf("with both added: %+v", c)
+	}
+	g.st.Remove(KindSkill, "notes", "tester")
+	if err := os.RemoveAll(skills); err != nil {
+		t.Fatal(err)
+	}
+	if c := counts(); c != (NotCarriedCounts{}) {
+		t.Fatalf("with the folder gone: %+v", c)
+	}
+
+	// A record of an earlier build, without the note, counts as before.
+	old := `{"accounts":["default"],"skills":[],"mcp":[],"plugins":[],"at":"2026-12-15T00:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(g.Service.libDir, NotCarriedFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, skills); err != nil {
+		t.Fatal(err)
+	}
+	if c := counts(); c != (NotCarriedCounts{}) {
+		t.Fatalf("an old record: %+v", c)
+	}
+}
+
+// Final review I2: an MCP file or an installed plugins list that is there but
+// cannot be read lists nothing, with one reason for its group (the way the
+// skills folder's shows), and the recorded servers and plugins count as not
+// addable, never as gone, until the Library holds each by name.
+func TestNotCarriedMCPFileOrPluginListUnreadableCountsBlocked(t *testing.T) {
+	g := notCarriedHost(t)
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	g.h.write(t, ".claude.json", `{"mcpServers":`)
+	list := filepath.Join(g.h.source, "plugins", "installed_plugins.json")
+	if err := os.Rename(list, list+"-real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(list+"-real", list); err != nil {
+		t.Fatal(err)
+	}
+	l, err := g.HostList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.MCP) != 0 || l.MCPReason != HostReasonUnreadable ||
+		l.MCPReasonText != "CuliBox could not read ~/.claude.json, so nothing in it is listed." {
+		t.Fatalf("mcp = %+v, reason %q %q", l.MCP, l.MCPReason, l.MCPReasonText)
+	}
+	if len(l.Plugins) != 0 || l.PluginsReason != HostReasonUnreadable ||
+		l.PluginsReasonText != "CuliBox could not read ~/.claude/plugins/installed_plugins.json, so nothing in it is listed." {
+		t.Fatalf("plugins = %+v, reason %q %q", l.Plugins, l.PluginsReason, l.PluginsReasonText)
+	}
+	counts := func() NotCarriedCounts {
+		t.Helper()
+		c, ok := g.NotCarriedFor("default")
+		if !ok {
+			t.Fatal("default is in the record")
+		}
+		return c
+	}
+	// Recorded: local and web, quiet; the skills count as before.
+	if c := counts(); c != (NotCarriedCounts{Skills: 1, SkillsBlocked: 1, MCPBlocked: 2, PluginsBlocked: 1}) {
+		t.Fatalf("counts = %+v", c)
+	}
+	if err := g.st.Add(mcpEntry("web"), "", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	g.storePlugin(t, "quiet")
+	if c := counts(); c != (NotCarriedCounts{Skills: 1, SkillsBlocked: 1, MCPBlocked: 1}) {
+		t.Fatalf("with web and quiet in the Library: %+v", c)
+	}
+	// Readable again: the rows decide, as before; gone means gone.
+	if err := os.Remove(g.h.mcp); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := g.HostList(); err != nil || l.MCPReason != "" || l.MCPReasonText != "" {
+		t.Fatalf("no MCP file is no reason: %+v %v", l, err)
+	}
+	if c := counts(); c != (NotCarriedCounts{Skills: 1, SkillsBlocked: 1}) {
+		t.Fatalf("with the MCP file gone: %+v", c)
+	}
+}
+
+// Final review M7: a skill is recorded by its SKILL.md header name when it
+// could be ticked and by its folder name when it was refused. A skill that
+// changes state between the record and the count still counts: a recorded
+// name matches a row by its name or by its folder's.
+func TestNotCarriedSkillMatchesByHeaderOrFolderName(t *testing.T) {
+	g := newHostSvc(t)
+	g.skill(t, "fold", hostSkillBody("header-name"), nil)
+	outside := filepath.Join(filepath.Dir(g.h.home), "elsewhere", "linked")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "SKILL.md"), []byte(hostSkillBody("later-name")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g.h.link(t, ".claude/skills/linked", outside)
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	_, rec := readNotCarried(t, g)
+	if !reflect.DeepEqual(rec.Skills, []string{"header-name", "linked"}) ||
+		!reflect.DeepEqual(rec.SkillFolders, map[string]string{"header-name": "fold"}) {
+		t.Fatalf("record = %+v", rec)
+	}
+	counts := func() NotCarriedCounts {
+		t.Helper()
+		c, ok := g.NotCarriedFor("default")
+		if !ok {
+			t.Fatal("default is in the record")
+		}
+		return c
+	}
+	if c := counts(); c != (NotCarriedCounts{Skills: 1, SkillsBlocked: 1}) {
+		t.Fatalf("counts = %+v", c)
+	}
+	// Both change state: the tickable one becomes a link out of the home
+	// (listed by its folder name), the refused one a plain folder (listed by
+	// its header name).
+	fold := filepath.Join(g.h.source, "skills", "fold")
+	if err := os.Rename(fold, filepath.Join(filepath.Dir(g.h.home), "elsewhere", "fold")); err != nil {
+		t.Fatal(err)
+	}
+	g.h.link(t, ".claude/skills/fold", filepath.Join(filepath.Dir(g.h.home), "elsewhere", "fold"))
+	if err := os.Remove(filepath.Join(g.h.source, "skills", "linked")); err != nil {
+		t.Fatal(err)
+	}
+	g.skill(t, "linked", hostSkillBody("later-name"), nil)
+	l, err := g.HostList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	for _, r := range l.Skills {
+		names[r.Name] = r.Reason
+	}
+	if !reflect.DeepEqual(names, map[string]string{"fold": HostReasonPlace, "later-name": ""}) {
+		t.Fatalf("rows = %+v", l.Skills)
+	}
+	if c := counts(); c != (NotCarriedCounts{Skills: 1, SkillsBlocked: 1}) {
+		t.Fatalf("after both changed state: %+v, want neither counted as gone", c)
 	}
 }

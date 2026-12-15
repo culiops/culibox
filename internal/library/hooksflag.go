@@ -29,7 +29,10 @@ func pluginHasHooks(dir string) bool {
 	if err != nil {
 		return false
 	}
-	root, err := os.OpenRoot(abs)
+	// The trailing slash: the open refuses anything but a folder (a named
+	// pipe swapped in since the listing) instead of waiting on it, as an
+	// os.Root opens its last component without O_DIRECTORY.
+	root, err := os.OpenRoot(abs + "/")
 	if err != nil {
 		return false
 	}

@@ -218,3 +218,232 @@ func TestWalkNamesAFolderThatIsALink(t *testing.T) {
 		t.Fatalf("links out = %+v", out)
 	}
 }
+
+// hostListSetup is hostFifoSetup with the host MCP file beside the config
+// folder, as the daemon wires it.
+func hostListSetup(t *testing.T) (src, mcp string, m *Manager) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	src = filepath.Join(home, ".claude")
+	mcp = filepath.Join(home, ".claude.json")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	m, err = New(Options{Source: src, Root: filepath.Join(base, "bundles"), MCPFile: mcp, HostHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return src, mcp, m
+}
+
+// Final review I2 and M4: an MCP file that is there but cannot be read (not
+// valid JSON, a server list of the wrong shape, over the size cap, a named
+// pipe, a folder, no permission) lists no server and says so in MCPRefused,
+// never as an empty file; the pipe never blocks the listing. Only a file that
+// does not exist (a dangling link included) is no file. A link to a readable
+// file is read, as the bundle always read it.
+func TestHostSetupMCPFileThatCannotBeReadIsRefused(t *testing.T) {
+	type shape struct {
+		name string
+		make func(t *testing.T, p string)
+		want string
+	}
+	write := func(body string) func(*testing.T, string) {
+		return func(t *testing.T, p string) { impWrite(t, p, body) }
+	}
+	shapes := []shape{
+		{"not json", write(`{"mcpServers":`), ReasonHostNotJSON},
+		{"wrong shape", write(`{"mcpServers":["a"]}`), ReasonHostNotJSON},
+		{"over the cap", func(t *testing.T, p string) {
+			impWrite(t, p, `{"mcpServers":{}}`)
+			if err := os.Truncate(p, maxHostMCPFile+1); err != nil {
+				t.Fatal(err)
+			}
+		}, ReasonHostFileTooLarge},
+		{"named pipe", func(t *testing.T, p string) { mkfifo(t, p) }, ReasonHostUnreadable},
+		{"folder", func(t *testing.T, p string) {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, ReasonHostUnreadable},
+		{"link to a pipe", func(t *testing.T, p string) {
+			mkfifo(t, p+"-pipe")
+			if err := os.Symlink(p+"-pipe", p); err != nil {
+				t.Fatal(err)
+			}
+		}, ReasonHostUnreadable},
+	}
+	if os.Geteuid() != 0 {
+		shapes = append(shapes, shape{"no permission", func(t *testing.T, p string) {
+			impWrite(t, p, `{"mcpServers":{"web":{"url":"https://mcp.example.com/"}}}`)
+			if err := os.Chmod(p, 0); err != nil {
+				t.Fatal(err)
+			}
+		}, ReasonHostUnreadable})
+	}
+	for _, s := range shapes {
+		t.Run(s.name, func(t *testing.T) {
+			_, mcp, m := hostListSetup(t)
+			s.make(t, mcp)
+			var set HostSetup
+			within5s(t, "HostSetup", func() { set = m.HostSetup() })
+			if len(set.MCP) != 0 || set.MCPRefused != s.want {
+				t.Fatalf("servers = %+v, refused = %q, want none and %q", set.MCP, set.MCPRefused, s.want)
+			}
+		})
+	}
+	t.Run("absent or a dangling link", func(t *testing.T) {
+		_, mcp, m := hostListSetup(t)
+		if set := m.HostSetup(); len(set.MCP) != 0 || set.MCPRefused != "" {
+			t.Fatalf("no file: %+v %q", set.MCP, set.MCPRefused)
+		}
+		if err := os.Symlink(mcp+"-gone", mcp); err != nil {
+			t.Fatal(err)
+		}
+		if set := m.HostSetup(); len(set.MCP) != 0 || set.MCPRefused != "" {
+			t.Fatalf("a dangling link: %+v %q", set.MCP, set.MCPRefused)
+		}
+	})
+	t.Run("a link to a readable file", func(t *testing.T) {
+		_, mcp, m := hostListSetup(t)
+		impWrite(t, mcp+"-real", `{"mcpServers":{"web":{"url":"https://mcp.example.com/"}}}`)
+		if err := os.Symlink(mcp+"-real", mcp); err != nil {
+			t.Fatal(err)
+		}
+		if set := m.HostSetup(); len(set.MCP) != 1 || set.MCPRefused != "" {
+			t.Fatalf("a linked file: %+v %q", set.MCP, set.MCPRefused)
+		}
+	})
+}
+
+// Final review M4: the MCP file the bundle and the account provisioning read
+// is read without blocking and with a cap: a named pipe there is an error,
+// not a wait.
+func TestReadMCPSourceNamedPipeDoesNotBlock(t *testing.T) {
+	p := filepath.Join(t.TempDir(), ".claude.json")
+	mkfifo(t, p)
+	var src mcpSource
+	within5s(t, "readMCPSource", func() { src = readMCPSource(p) })
+	if src.err == nil {
+		t.Fatalf("a named pipe read as %q", src.raw)
+	}
+}
+
+// Final review I2: an installed plugins list that is there but cannot be
+// read (not valid JSON, the wrong shape, a link, over the size cap, a named
+// pipe, no permission) lists no plugin and says so in PluginsRefused; only a
+// list that does not exist is no list.
+func TestHostSetupPluginListThatCannotBeReadIsRefused(t *testing.T) {
+	list := func(src string) string { return filepath.Join(src, "plugins", "installed_plugins.json") }
+	type shape struct {
+		name string
+		make func(t *testing.T, src string)
+		want string
+	}
+	write := func(body string) func(*testing.T, string) {
+		return func(t *testing.T, src string) { impWrite(t, list(src), body) }
+	}
+	shapes := []shape{
+		{"not json", write(`{"plugins":`), ReasonHostNotJSON},
+		{"wrong shape", write(`{"plugins":["a"]}`), ReasonHostNotJSON},
+		{"over the cap", func(t *testing.T, src string) {
+			impWrite(t, list(src), `{"plugins":{}}`)
+			if err := os.Truncate(list(src), maxCredFile+1); err != nil {
+				t.Fatal(err)
+			}
+		}, ReasonHostFileTooLarge},
+		{"a link", func(t *testing.T, src string) {
+			impWrite(t, list(src)+"-real", `{"plugins":{}}`)
+			if err := os.Symlink(list(src)+"-real", list(src)); err != nil {
+				t.Fatal(err)
+			}
+		}, ReasonHostUnreadable},
+		{"named pipe", func(t *testing.T, src string) { mkfifo(t, list(src)) }, ReasonHostUnreadable},
+	}
+	if os.Geteuid() != 0 {
+		shapes = append(shapes, shape{"no permission", func(t *testing.T, src string) {
+			impWrite(t, list(src), `{"plugins":{}}`)
+			if err := os.Chmod(list(src), 0); err != nil {
+				t.Fatal(err)
+			}
+		}, ReasonHostUnreadable})
+	}
+	for _, s := range shapes {
+		t.Run(s.name, func(t *testing.T) {
+			src, _, m := hostListSetup(t)
+			s.make(t, src)
+			var set HostSetup
+			within5s(t, "HostSetup", func() { set = m.HostSetup() })
+			if len(set.Plugins) != 0 || set.PluginsRefused != s.want {
+				t.Fatalf("plugins = %+v, refused = %q, want none and %q", set.Plugins, set.PluginsRefused, s.want)
+			}
+		})
+	}
+	t.Run("absent", func(t *testing.T) {
+		_, _, m := hostListSetup(t)
+		if set := m.HostSetup(); len(set.Plugins) != 0 || set.PluginsRefused != "" {
+			t.Fatalf("no list: %+v %q", set.Plugins, set.PluginsRefused)
+		}
+	})
+}
+
+// Final review M5: only "it does not exist" is gone. A skills folder whose
+// place cannot be looked at (no search permission on the config folder) is
+// refused as a whole; a skill entry that cannot be looked at, or a skill link
+// that cannot be resolved for another reason than a missing target, is a
+// refused row; a dangling skill link is still no skill.
+func TestHostSkillsLookupErrorsAreRefusedNotGone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root looks up anything")
+	}
+	t.Run("the skills folder", func(t *testing.T) {
+		src, _, m := hostListSetup(t)
+		impWrite(t, filepath.Join(src, "skills", "ok", "SKILL.md"), "---\nname: ok\n---\n")
+		if err := os.Chmod(src, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(src, 0o755) })
+		if set := m.HostSetup(); len(set.Skills) != 0 || set.SkillsRefused != ReasonHostUnreadable {
+			t.Fatalf("skills = %+v, refused = %q", set.Skills, set.SkillsRefused)
+		}
+	})
+	t.Run("an entry", func(t *testing.T) {
+		src, _, m := hostListSetup(t)
+		impWrite(t, filepath.Join(src, "skills", "ok", "SKILL.md"), "---\nname: ok\n---\n")
+		if err := os.Chmod(filepath.Join(src, "skills"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(filepath.Join(src, "skills"), 0o755) })
+		set := m.HostSetup()
+		if set.SkillsRefused != "" || len(set.Skills) != 1 || set.Skills[0].Name != "ok" || set.Skills[0].Refused != ReasonHostUnreadable {
+			t.Fatalf("skills = %+v, refused = %q", set.Skills, set.SkillsRefused)
+		}
+	})
+	t.Run("a link", func(t *testing.T) {
+		src, _, m := hostListSetup(t)
+		home := filepath.Dir(src)
+		impWrite(t, filepath.Join(home, "locked", "s", "SKILL.md"), "---\nname: s\n---\n")
+		if err := os.Chmod(filepath.Join(home, "locked"), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(filepath.Join(home, "locked"), 0o755) })
+		if err := os.MkdirAll(filepath.Join(src, "skills"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(home, "locked", "s"), filepath.Join(src, "skills", "s")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(home, "nowhere"), filepath.Join(src, "skills", "dangling")); err != nil {
+			t.Fatal(err)
+		}
+		set := m.HostSetup()
+		if len(set.Skills) != 1 || set.Skills[0].Name != "s" || set.Skills[0].Refused != ReasonHostUnreadable {
+			t.Fatalf("skills = %+v", set.Skills)
+		}
+	})
+}

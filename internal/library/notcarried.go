@@ -26,11 +26,19 @@ const NotCarriedFile = "not-carried.json"
 // else its folder; a plugin by the part of its installed key before '@'; a
 // server by its key).
 type NotCarried struct {
-	Accounts []string  `json:"accounts"`
-	Skills   []string  `json:"skills"`
-	MCP      []string  `json:"mcp"`
-	Plugins  []string  `json:"plugins"`
-	At       time.Time `json:"at"`
+	Accounts []string `json:"accounts"`
+	Skills   []string `json:"skills"`
+	// SkillFolders is, for a recorded skill whose name (its SKILL.md header
+	// name) is not its folder's, that folder name: a skill that can no longer
+	// be ticked is listed by its folder name, and still matches.
+	SkillFolders map[string]string `json:"skill_folders,omitempty"`
+	// SkillsFolderRefused: the skills folder as a whole was refused at the
+	// record (HostSetup.SkillsRefused), so no skill name could be read, while
+	// the bundle before the trim may have carried them.
+	SkillsFolderRefused bool      `json:"skills_folder_refused,omitempty"`
+	MCP                 []string  `json:"mcp"`
+	Plugins             []string  `json:"plugins"`
+	At                  time.Time `json:"at"`
 }
 
 // NotCarriedCounts is, per kind, how many recorded items an account's New
@@ -73,8 +81,20 @@ func (s *Service) RecordNotCarried(accounts []string) (wrote bool, err error) {
 	}
 	rec := NotCarried{Accounts: sortedUnique(accounts), Skills: []string{}, MCP: []string{}, Plugins: []string{}, At: s.now().UTC()}
 	if len(rec.Accounts) > 0 {
+		// A refused skills folder lists no skill, but the bundle before the
+		// trim followed a link out of the home, so its skills may have been
+		// carried: the record says so instead of naming them.
+		rec.SkillsFolderRefused = set.SkillsRefused != ""
 		for _, r := range s.hostSkillRows(set) {
 			rec.Skills = append(rec.Skills, r.row.Name)
+			if f := hostDisplayName(r.folder); f != r.row.Name {
+				if rec.SkillFolders == nil {
+					rec.SkillFolders = map[string]string{}
+				}
+				if _, dup := rec.SkillFolders[r.row.Name]; !dup {
+					rec.SkillFolders[r.row.Name] = f
+				}
+			}
 		}
 		for _, m := range set.MCP {
 			if m.Reason == "" {
@@ -192,11 +212,19 @@ func readNotCarriedFile(root *os.Root) ([]byte, error) {
 // counts while this machine still lists it and the Library does not have it
 // (taken: by name, or a server by its address too), as addable when it can be
 // ticked and as blocked when it is listed with a reason (countNotCarried), so
-// each count goes to zero by itself as items are added or leave the host.
-// With the skills folder itself refused, every recorded skill the Library
-// does not hold by name is blocked (RW7). The MCP file and the plugin list
-// have no such refusal of their own: one that is missing or cannot be read
-// lists nothing, which counts as gone.
+// each count goes to zero by itself as items are added or leave the host. A
+// recorded skill matches a row by the row's name or its folder's (a skill is
+// recorded by its header name, and listed by its folder name once it cannot
+// be ticked).
+//
+// Only "it does not exist" means gone. With the skills folder itself refused,
+// every recorded skill the Library does not hold by name is blocked (RW7), and
+// at least one when the folder was already refused at the record
+// (SkillsFolderRefused: no name could be read then); once that folder can be
+// listed, every skill in it counts as recorded. Likewise, with the MCP file or
+// the installed plugins list there but unreadable (MCPRefused,
+// PluginsRefused), every recorded server or plugin the Library does not hold
+// by name is blocked.
 func (s *Service) NotCarriedFor(account string) (NotCarriedCounts, bool) {
 	rec, ok := s.notCarried()
 	if !ok || !slices.Contains(rec.Accounts, account) {
@@ -207,41 +235,79 @@ func (s *Service) NotCarriedFor(account string) (NotCarriedCounts, bool) {
 		return NotCarriedCounts{}, false
 	}
 	var out NotCarriedCounts
-	if len(rec.Skills) > 0 {
+	if len(rec.Skills) > 0 || rec.SkillsFolderRefused {
 		if set.SkillsRefused != "" {
 			// RW7: the skills folder itself is refused, so no skill is
 			// listed; the recorded skills are not gone from this machine,
 			// only unlisted. Each one the Library does not hold by name
 			// cannot be added, and Add from this machine says why for the
 			// whole group.
-			for _, name := range sortedUnique(rec.Skills) {
-				if _, ok := s.st.Get(KindSkill, name); !ok {
-					out.SkillsBlocked++
-				}
+			out.SkillsBlocked = s.notHeld(KindSkill, rec.Skills)
+			if rec.SkillsFolderRefused && out.SkillsBlocked == 0 {
+				out.SkillsBlocked = 1
 			}
 		} else {
-			var rows []HostRow
+			items := recordedItems(rec.Skills, rec.SkillFolders)
+			var rows []notCarriedRow
 			for _, r := range s.hostSkillRows(set) {
-				rows = append(rows, s.takenByName(KindSkill, r.row))
+				row := s.takenByName(KindSkill, r.row)
+				folder := hostDisplayName(r.folder)
+				rows = append(rows, notCarriedRow{HostRow: row, folder: folder})
+				if rec.SkillsFolderRefused {
+					items = append(items, []string{row.Name, folder})
+				}
 			}
-			out.Skills, out.SkillsBlocked = countNotCarried(rec.Skills, rows)
+			out.Skills, out.SkillsBlocked = countNotCarriedItems(items, rows)
 		}
 	}
 	if len(rec.MCP) > 0 {
-		var rows []HostRow
-		for _, r := range s.hostMCPRows(set) {
-			rows = append(rows, r.row.HostRow)
+		if set.MCPRefused != "" {
+			out.MCPBlocked = s.notHeld(KindMCP, rec.MCP)
+		} else {
+			var rows []HostRow
+			for _, r := range s.hostMCPRows(set) {
+				rows = append(rows, r.row.HostRow)
+			}
+			out.MCP, out.MCPBlocked = countNotCarried(rec.MCP, rows)
 		}
-		out.MCP, out.MCPBlocked = countNotCarried(rec.MCP, rows)
 	}
 	if len(rec.Plugins) > 0 {
-		var rows []HostRow
-		for _, r := range s.hostPluginRows(set, false) {
-			rows = append(rows, s.takenByName(KindPlugin, r.row.HostRow))
+		if set.PluginsRefused != "" {
+			out.PluginsBlocked = s.notHeld(KindPlugin, rec.Plugins)
+		} else {
+			var rows []HostRow
+			for _, r := range s.hostPluginRows(set, false) {
+				rows = append(rows, s.takenByName(KindPlugin, r.row.HostRow))
+			}
+			out.Plugins, out.PluginsBlocked = countNotCarried(rec.Plugins, rows)
 		}
-		out.Plugins, out.PluginsBlocked = countNotCarried(rec.Plugins, rows)
 	}
 	return out, true
+}
+
+// notHeld counts the distinct names the Library has no entry of, of kind.
+func (s *Service) notHeld(kind Kind, names []string) int {
+	n := 0
+	for _, name := range sortedUnique(names) {
+		if _, ok := s.st.Get(kind, name); !ok {
+			n++
+		}
+	}
+	return n
+}
+
+// recordedItems is one item per recorded name: the name, and its folder name
+// when the record holds one (NotCarried.SkillFolders).
+func recordedItems(names []string, folders map[string]string) [][]string {
+	out := make([][]string, 0, len(names))
+	for _, n := range names {
+		it := []string{n}
+		if f, ok := folders[n]; ok && f != n {
+			it = append(it, f)
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 // takenByName marks a skill or plugin row that cannot be ticked taken when
@@ -263,31 +329,55 @@ func (s *Service) takenByName(kind Kind, r HostRow) HostRow {
 // blocked when any of its rows carries a reason. A name with no row is gone
 // from this machine and counts in neither.
 func countNotCarried(recorded []string, rows []HostRow) (open, blocked int) {
-	type state struct{ tickable, taken, reason bool }
-	seen := map[string]*state{}
-	for _, r := range rows {
-		if !slices.Contains(recorded, r.Name) {
-			continue
-		}
-		st := seen[r.Name]
-		if st == nil {
-			st = &state{}
-			seen[r.Name] = st
-		}
-		switch {
-		case r.Taken:
-			st.taken = true
-		case r.Reason == "":
-			st.tickable = true
-		default:
-			st.reason = true
+	nr := make([]notCarriedRow, len(rows))
+	for i, r := range rows {
+		nr[i] = notCarriedRow{HostRow: r}
+	}
+	return countNotCarriedItems(recordedItems(recorded, nil), nr)
+}
+
+// notCarriedRow is a row of the host list, with the folder name of a skill
+// row ("" for the other kinds).
+type notCarriedRow struct {
+	HostRow
+	folder string
+}
+
+// countNotCarriedItems is countNotCarried for items that may go by more than
+// one name (a skill's header name and its folder name): an item's rows are
+// every row whose name or folder name is one of the item's names. Items are
+// distinct by their first name.
+func countNotCarriedItems(items [][]string, rows []notCarriedRow) (open, blocked int) {
+	index := map[string][]int{}
+	for i, r := range rows {
+		index[r.Name] = append(index[r.Name], i)
+		if r.folder != "" && r.folder != r.Name {
+			index[r.folder] = append(index[r.folder], i)
 		}
 	}
-	for _, st := range seen {
+	done := map[string]bool{}
+	for _, it := range items {
+		if len(it) == 0 || done[it[0]] {
+			continue
+		}
+		done[it[0]] = true
+		var tickable, taken, reason bool
+		for _, name := range it {
+			for _, i := range index[name] {
+				switch r := rows[i]; {
+				case r.Taken:
+					taken = true
+				case r.Reason == "":
+					tickable = true
+				default:
+					reason = true
+				}
+			}
+		}
 		switch {
-		case st.tickable:
+		case tickable:
 			open++
-		case !st.taken && st.reason:
+		case !taken && reason:
 			blocked++
 		}
 	}

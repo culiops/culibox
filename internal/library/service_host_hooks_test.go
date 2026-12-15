@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const hookFile = `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}`
@@ -142,5 +143,30 @@ func TestPluginHasHooksCountsOnlyFilesAgainstTheCap(t *testing.T) {
 	}
 	if !pluginHasHooks(dir) {
 		t.Fatal("folders counted against the file cap")
+	}
+}
+
+// Final review M4: a named pipe swapped in where the plugin folder was listed
+// is refused by the open (a trailing slash), never waited on.
+func TestPluginHasHooksNamedPipeFolderDoesNotBlock(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "plugin")
+	if err := syscall.Mkfifo(p, 0o644); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() {
+		// Release an open stuck on the pipe (a regression) so the test ends.
+		if f, err := os.OpenFile(p, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			f.Close()
+		}
+	})
+	done := make(chan bool, 1)
+	go func() { done <- pluginHasHooks(p) }()
+	select {
+	case got := <-done:
+		if got {
+			t.Fatal("a named pipe answered has hooks")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("pluginHasHooks did not return in 5 s: the named pipe blocked its open")
 	}
 }

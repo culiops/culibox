@@ -2,11 +2,14 @@ package bundle
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 // Prober answers whether a command would resolve inside the box image. It is an
@@ -87,9 +90,50 @@ type mcpSource struct {
 	err  error
 }
 
+// maxHostMCPFile caps the MCP file read. It is ~/.claude.json, which keeps
+// each project's history and is often over 1 MiB; the clone merge guard reads
+// the same file with the same 32 MiB cap (mergeUserJSONBytes).
+const maxHostMCPFile = 32 << 20
+
+// readMCPSource reads the MCP file without ever waiting: the open is
+// non-blocking, so a named pipe (or a link to one) where the file is expected
+// is not waited on, and anything but a regular file, or a file over
+// maxHostMCPFile, is an error. A link to a regular file is followed, as it
+// always was (the file is often a link a dotfiles tool made).
 func readMCPSource(path string) mcpSource {
-	raw, err := os.ReadFile(path)
+	raw, err := readCappedFile(path, maxHostMCPFile)
 	return mcpSource{path: path, raw: raw, err: err}
+}
+
+// errHostFileTooLarge is a list file over its read cap.
+var errHostFileTooLarge = errors.New("bundle: the file is larger than a listing reads")
+
+// errHostNotRegular is a list file that is not a regular file.
+var errHostNotRegular = errors.New("bundle: not a regular file")
+
+// readCappedFile reads the regular file at p (a link followed), opened
+// O_NONBLOCK so a pipe never blocks the open, at most max bytes.
+func readCappedFile(p string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errHostNotRegular
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, errHostFileTooLarge
+	}
+	return b, nil
 }
 
 func filterMCPSource(src mcpSource, prober Prober) (map[string]any, []Drop) {

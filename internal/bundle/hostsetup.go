@@ -34,6 +34,12 @@ const (
 	// ReasonHostUnreadable: the folder cannot be opened or listed (no
 	// permission, an I/O error).
 	ReasonHostUnreadable = "cannot be read"
+	// ReasonHostNotJSON: a list file (the MCP file, the installed plugins
+	// list) is not JSON of the shape it is read as.
+	ReasonHostNotJSON = "is not a list CuliBox can read"
+	// ReasonHostFileTooLarge: a list file is larger than a listing reads
+	// (maxHostMCPFile, maxCredFile).
+	ReasonHostFileTooLarge = "is larger than a listing reads"
 )
 
 // ReasonHostPluginPath is why a plugin cannot be copied: its installPath does
@@ -290,9 +296,19 @@ type HostSetup struct {
 	// not) somewhere the guard refuses, such as outside the home: then no
 	// skill is listed and nothing in it is read.
 	SkillsRefused string
-	Skills        []HostSkill
-	MCP           []HostMCP
-	Plugins       []HostPlugin
+	// MCPRefused and PluginsRefused are set when the MCP file or the installed
+	// plugins list is there but cannot be read (anything but "it does not
+	// exist"): then no server, or no plugin, is listed. A Reason* constant.
+	MCPRefused     string
+	PluginsRefused string
+	// MCPFilePath and PluginListPath are the MCP file and the installed
+	// plugins list as "~/...", or their base name when not below the home,
+	// for the words that say which file could not be read.
+	MCPFilePath    string
+	PluginListPath string
+	Skills         []HostSkill
+	MCP            []HostMCP
+	Plugins        []HostPlugin
 }
 
 // HostSkill is one folder under <source>/skills holding a SKILL.md, or one
@@ -346,15 +362,33 @@ func (m *Manager) HostSetup() HostSetup {
 	g := m.HostGuard()
 	out := HostSetup{Source: m.opts.Source, Guard: g}
 	out.Skills, out.SkillsRefused = hostSkills(m.opts.Source, g)
-	out.MCP = hostMCP(m.opts.MCPFile)
-	out.Plugins = hostPlugins(m.opts.Source, g)
+	out.MCP, out.MCPRefused = hostMCP(m.opts.MCPFile)
+	out.Plugins, out.PluginsRefused = hostPlugins(m.opts.Source, g)
+	out.MCPFilePath = g.shownPath(m.opts.MCPFile)
+	out.PluginListPath = g.shownPath(filepath.Join(m.opts.Source, "plugins", "installed_plugins.json"))
 	return out
+}
+
+// shownPath is p as "~/..." below the home, else its base name ("" for "").
+func (g *HostGuard) shownPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if r := g.homeRel(p); r != "" {
+		return r
+	}
+	return filepath.Base(p)
 }
 
 func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 	dir := filepath.Join(source, "skills")
 	if _, err := os.Lstat(dir); err != nil {
-		return []HostSkill{}, ""
+		// Only "it does not exist" is no skills folder; a place that cannot be
+		// looked at (no permission on the config folder) refuses the group.
+		if errors.Is(err, fs.ErrNotExist) {
+			return []HostSkill{}, ""
+		}
+		return []HostSkill{}, ReasonHostUnreadable
 	}
 	if reason, bad := g.ReachRefused(dir); bad {
 		return []HostSkill{}, reason
@@ -373,20 +407,33 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 	out := []HostSkill{}
 	for _, ent := range ents {
 		p := filepath.Join(dir, ent.Name())
+		s := HostSkill{Name: ent.Name(), Dir: p, Path: g.homeRel(p)}
+		// Only "it does not exist" is gone (removed since the listing, or a
+		// dangling link, which is no skill, as in the bundle); any other error
+		// looking at an entry or resolving its link is a refused row, so it is
+		// never mistaken for a skill that left this machine.
+		lookupErr := func(err error) {
+			if !errors.Is(err, fs.ErrNotExist) {
+				s.Refused = ReasonHostUnreadable
+				out = append(out, s)
+			}
+		}
 		fi, err := os.Lstat(p)
 		if err != nil {
+			lookupErr(err)
 			continue
 		}
-		s := HostSkill{Name: ent.Name(), Dir: p, Path: g.homeRel(p)}
 		at := p
 		if fi.Mode()&os.ModeSymlink != 0 {
 			s.Link = true
 			target, err := filepath.EvalSymlinks(p)
 			if err != nil {
-				continue // a dangling link is no skill, as in the bundle
+				lookupErr(err)
+				continue
 			}
 			tfi, err := os.Stat(target)
 			if err != nil {
+				lookupErr(err)
 				continue
 			}
 			if !tfi.IsDir() {
@@ -504,20 +551,24 @@ func hasSkillMD(dir string) (has bool, why string) {
 	return false, ""
 }
 
-func hostMCP(file string) []HostMCP {
-	out := []HostMCP{}
+// hostMCP lists the servers of the MCP file. refused is set (a Reason*) when
+// the file is there but cannot be read, or is not JSON of the shape the
+// bundle reads: then no server is listed, and the caller says why instead of
+// treating it as a file with no server. A file that does not exist is none.
+func hostMCP(file string) (out []HostMCP, refused string) {
+	out = []HostMCP{}
 	if file == "" {
-		return out
+		return out, ""
 	}
 	src := readMCPSource(file)
 	if src.err != nil {
-		return out
+		return out, hostFileReason(src.err)
 	}
 	var doc struct {
 		MCPServers map[string]mcpServer `json:"mcpServers"`
 	}
 	if json.Unmarshal(src.raw, &doc) != nil {
-		return out
+		return out, ReasonHostNotJSON
 	}
 	names := make([]string, 0, len(doc.MCPServers))
 	for n := range doc.MCPServers {
@@ -549,7 +600,20 @@ func hostMCP(file string) []HostMCP {
 		}
 		out = append(out, s)
 	}
-	return out
+	return out, ""
+}
+
+// hostFileReason is the Reason* for an error reading a list file, or "" when
+// the file does not exist (a dangling link included): that is the only error
+// that means there is no list.
+func hostFileReason(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return ""
+	case errors.Is(err, errHostFileTooLarge):
+		return ReasonHostFileTooLarge
+	}
+	return ReasonHostUnreadable
 }
 
 // noHeaders is true when srv has no headers key, or an empty object there.
@@ -568,17 +632,21 @@ type installEntry struct {
 	InstallPath string `json:"installPath"`
 }
 
-func hostPlugins(source string, g *HostGuard) []HostPlugin {
-	out := []HostPlugin{}
+// hostPlugins lists installed_plugins.json. refused is set (a Reason*) when
+// the list is there but cannot be read (a link, a pipe, over the cap, no
+// permission) or is not JSON of its shape: then no plugin is listed. A list
+// that does not exist is none.
+func hostPlugins(source string, g *HostGuard) (out []HostPlugin, refused string) {
+	out = []HostPlugin{}
 	b, err := readHostJSON(filepath.Join(source, "plugins", "installed_plugins.json"))
 	if err != nil {
-		return out
+		return out, hostFileReason(err)
 	}
 	var doc struct {
 		Plugins map[string]json.RawMessage `json:"plugins"`
 	}
 	if json.Unmarshal(b, &doc) != nil {
-		return out
+		return out, ReasonHostNotJSON
 	}
 	keys := make([]string, 0, len(doc.Plugins))
 	for k := range doc.Plugins {
@@ -600,7 +668,7 @@ func hostPlugins(source string, g *HostGuard) []HostPlugin {
 		}
 		out = append(out, p)
 	}
-	return out
+	return out, ""
 }
 
 // pickInstall is the installPath of the user-scope install, else of the first
@@ -761,7 +829,7 @@ func readHostJSON(p string) ([]byte, error) {
 		return nil, err
 	}
 	if len(b) > maxCredFile {
-		return nil, fmt.Errorf("bundle: %s is too large", filepath.Base(p))
+		return nil, fmt.Errorf("%w: %s", errHostFileTooLarge, filepath.Base(p))
 	}
 	return b, nil
 }

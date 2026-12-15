@@ -51,6 +51,9 @@ const (
 	// HostReasonRefused: a server the bundle's MCP rules refuse (a secret in
 	// its url or env, a ${VAR}); the words are the bundle's own.
 	HostReasonRefused = "refused"
+	// HostReasonUnreadable: the MCP file or the installed plugins list is
+	// there but cannot be read (a group reason: nothing of it is listed).
+	HostReasonUnreadable = "unreadable"
 )
 
 // Draft words (controller ruling R33), each in one constant so the founder
@@ -132,13 +135,21 @@ type HostPluginRow struct {
 }
 
 // HostList is the reply of GET /api/library/host. SkillsReason is set when
-// the skills folder as a whole is refused (then no skill is listed).
+// the skills folder as a whole is refused (then no skill is listed); MCPReason
+// and PluginsReason likewise for the file that lists that group.
 type HostList struct {
 	Skills           []HostRow       `json:"skills"`
 	MCP              []HostMCPRow    `json:"mcp"`
 	Plugins          []HostPluginRow `json:"plugins"`
 	SkillsReason     string          `json:"skills_reason,omitempty"`
 	SkillsReasonText string          `json:"skills_reason_text,omitempty"`
+	// MCPReason and PluginsReason are set when the MCP file, or the
+	// installed plugins list, is there but cannot be read (then none of that
+	// group is listed); the texts are their words.
+	MCPReason         string `json:"mcp_reason,omitempty"`
+	MCPReasonText     string `json:"mcp_reason_text,omitempty"`
+	PluginsReason     string `json:"plugins_reason,omitempty"`
+	PluginsReasonText string `json:"plugins_reason_text,omitempty"`
 }
 
 // hostFrom is what a staged check remembers of where it came from: the
@@ -167,6 +178,12 @@ func (s *Service) hostSetup() (bundle.HostSetup, bool) {
 	}
 	return f(), true
 }
+
+// HostListFileUnreadFormat is the group reason of the MCP servers or the
+// plugins when the file that lists them (the MCP file, the installed plugins
+// list; "~/..." or its base name) is there but cannot be read. DRAFT words,
+// [Q6].
+const HostListFileUnreadFormat = "CuliBox could not read %s, so nothing in it is listed."
 
 // reasonHostUnread is the plain reason (for UnsafeFormat) for a host folder
 // that cannot be listed (no permission, an I/O error). DRAFT words, [Q6].
@@ -411,6 +428,12 @@ func (s *Service) HostList() (HostList, error) {
 	out := HostList{Skills: []HostRow{}, MCP: []HostMCPRow{}, Plugins: []HostPluginRow{}}
 	if set.SkillsRefused != "" {
 		out.SkillsReason, out.SkillsReasonText = HostReasonPlace, hostListingText(set.SkillsRefused, true, s.f.Limits)
+	}
+	if set.MCPRefused != "" {
+		out.MCPReason, out.MCPReasonText = HostReasonUnreadable, fmt.Sprintf(HostListFileUnreadFormat, set.MCPFilePath)
+	}
+	if set.PluginsRefused != "" {
+		out.PluginsReason, out.PluginsReasonText = HostReasonUnreadable, fmt.Sprintf(HostListFileUnreadFormat, set.PluginListPath)
 	}
 	for _, r := range s.hostSkillRows(set) {
 		out.Skills = append(out.Skills, r.row)
