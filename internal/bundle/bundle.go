@@ -442,25 +442,19 @@ func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 	return w.walk(path, rel, depth, seen)
 }
 
-// linkWalk is the bundle's one link-following walk (walkAllowed). refuse is
-// the rule a link target must pass. A lenient walk (the bundle's) skips what
-// it cannot follow and ignores a child's error, so one bad file never costs
-// the rest of an entry. A strict walk (HostGuard.Walk, a copy into the
-// Library) returns a refused link, a walk too deep, a link it cannot resolve
-// (other than one to nothing) and a child's error as an error, and never
-// enters a .git. Both skip a link to nothing and a target already visited.
+// linkWalk is the bundle's link-following walk (walkAllowed). refuse is the
+// rule a link target must pass. It skips what it cannot follow and ignores a
+// child's error, so one bad file never costs the rest of an entry; it skips a
+// link to nothing and a target already visited. A copy into the Library walks
+// with HostGuard.Walk instead (hostwalk.go), which holds every folder open.
 type linkWalk struct {
 	refuse func(target string) (string, bool)
-	strict bool
 	visit  func(rel, path string, fi os.FileInfo) error
 	drop   func(Drop)
 }
 
 func (w *linkWalk) walk(path, rel string, depth int, seen map[string]bool) error {
 	if depth > maxLinkDepth {
-		if w.strict {
-			return &LinkError{Rel: filepath.ToSlash(rel), Err: ErrLinkTooDeep}
-		}
 		return nil
 	}
 	fi, err := os.Lstat(path)
@@ -470,17 +464,11 @@ func (w *linkWalk) walk(path, rel string, depth int, seen map[string]bool) error
 	if fi.Mode()&os.ModeSymlink != 0 {
 		target, err := filepath.EvalSymlinks(path)
 		if err != nil {
-			if w.strict && !errors.Is(err, fs.ErrNotExist) {
-				return &LinkError{Rel: filepath.ToSlash(rel), Reason: err.Error(), Err: ErrLinkUnresolved}
-			}
 			return nil
 		}
 		if reason, bad := w.refuse(target); bad {
 			if w.drop != nil {
 				w.drop(Drop{Kind: "symlink", Name: filepath.ToSlash(rel), Reason: reason})
-			}
-			if w.strict {
-				return &LinkError{Rel: filepath.ToSlash(rel), Reason: reason, Err: ErrLinkRefused}
 			}
 			return nil
 		}
@@ -499,13 +487,7 @@ func (w *linkWalk) walk(path, rel string, depth int, seen map[string]bool) error
 	}
 	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 	for _, ent := range ents {
-		if w.strict && strings.EqualFold(ent.Name(), ".git") {
-			continue // dir, or the gitlink file of a worktree or submodule
-		}
-		err := w.walk(filepath.Join(path, ent.Name()), filepath.Join(rel, ent.Name()), depth+1, seen)
-		if err != nil && w.strict {
-			return err
-		}
+		_ = w.walk(filepath.Join(path, ent.Name()), filepath.Join(rel, ent.Name()), depth+1, seen)
 	}
 	return nil
 }

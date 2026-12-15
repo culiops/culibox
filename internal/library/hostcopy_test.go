@@ -860,3 +860,104 @@ func TestCopyHostRefusesHardLinksAndUnresolvedLinks(t *testing.T) {
 		wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
 	}
 }
+
+// M2 (a), B6 security review: a file the copy reached through a link that
+// leaves the skill's own folder is named with its real place on this machine,
+// from the same walk that read the staged bytes. A link inside the skill, and
+// a skill folder that is itself a link, name nothing.
+func TestCopyHostSkillNamesLinksLeavingTheSkill(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, ".config/gcloud/adc.json", "{}\n")
+	e.write(t, ".claude/secrets.zsh", "x\n")
+	e.write(t, "code/shared/a.md", "shared\n")
+	e.write(t, "code/shared/sub/b.md", "b\n")
+	e.write(t, ".claude/skills/x/SKILL.md", hostSkillMD)
+	e.write(t, ".claude/skills/x/docs/own.md", "own\n")
+	e.link(t, ".claude/skills/x/ref/notes.md", filepath.Join(e.home, ".config", "gcloud", "adc.json"))
+	e.link(t, ".claude/skills/x/ref/env.sh", "../../../secrets.zsh")
+	e.link(t, ".claude/skills/x/shared", filepath.Join(e.home, "code", "shared"))
+	e.link(t, ".claude/skills/x/inner.md", "docs/own.md")
+	e.write(t, "code/top/SKILL.md", hostSkillMD)
+	e.write(t, "code/top/a.md", "a\n")
+	e.link(t, ".claude/skills/top", filepath.Join(e.home, "code", "top"))
+
+	dst := stageFor(t)
+	_, links, err := copyFromHost(e.skillItem("x"), dst, DefaultLimits())
+	if err != nil {
+		t.Fatalf("copyFromHost: %v", err)
+	}
+	want := []HostLink{
+		{Rel: "ref/env.sh", Origin: "~/.claude/secrets.zsh"},
+		{Rel: "ref/notes.md", Origin: "~/.config/gcloud/adc.json"},
+		{Rel: "shared/a.md", Origin: "~/code/shared/a.md"},
+		{Rel: "shared/sub/b.md", Origin: "~/code/shared/sub/b.md"},
+	}
+	if fmt.Sprint(links) != fmt.Sprint(want) {
+		t.Fatalf("links = %v\nwant %v", links, want)
+	}
+	if _, links, err := copyFromHost(e.skillItem("top"), stageFor(t), DefaultLimits()); err != nil || len(links) != 0 {
+		t.Fatalf("a skill folder that is a link: links = %v, err = %v", links, err)
+	}
+}
+
+// L1, B6 security review: a link whose resolved place has a .git step (the
+// folder, or a file in it) would copy git metadata under another name. It is
+// refused with the unsafe-link words, in a skill and in a plugin; the plugin's
+// in-plugin links still copy, and none of them is named as leaving it.
+func TestCopyHostRefusesLinksIntoGit(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, "repo/.git/config", "[remote \"origin\"]\n\turl = https://example.com/r.git\n")
+	e.write(t, "repo/README.md", "r\n")
+	for name, target := range map[string]string{
+		"cfg":   filepath.Join(e.home, "repo", ".git", "config"),
+		"dir":   filepath.Join(e.home, "repo", ".git"),
+		"rel":   "../../../repo/.git/config",
+		"upper": filepath.Join(e.home, "repo", ".GIT"),
+	} {
+		t.Run("skill-"+name, func(t *testing.T) {
+			if name == "upper" {
+				if _, err := os.Lstat(target); err != nil {
+					t.Skip("case-sensitive file system: .GIT does not resolve")
+				}
+			}
+			sk := "g-" + name
+			e.write(t, ".claude/skills/"+sk+"/SKILL.md", hostSkillMD)
+			e.link(t, ".claude/skills/"+sk+"/ref", target)
+			dst := stageFor(t)
+			_, err := CopyFromHost(e.skillItem(sk), dst, DefaultLimits())
+			wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+		})
+	}
+	// A link to the repository itself copies its files, never its .git.
+	e.write(t, ".claude/skills/repo/SKILL.md", hostSkillMD)
+	e.link(t, ".claude/skills/repo/r", filepath.Join(e.home, "repo"))
+	dst := stageFor(t)
+	if _, err := CopyFromHost(e.skillItem("repo"), dst, DefaultLimits()); err != nil {
+		t.Fatalf("a link to a repository: %v", err)
+	}
+	if got := stagedFiles(t, dst); fmt.Sprint(got) != fmt.Sprint(map[string]string{"SKILL.md": "f", "r/README.md": "f"}) {
+		t.Fatalf("staged = %v", got)
+	}
+
+	e.plugins(t, installed(map[string]string{
+		"pc@mk": "/x/plugins/cache/mk/pc/1", "pd@mk": "/x/plugins/cache/mk/pd/1", "ok@mk": "/x/plugins/cache/mk/ok/1",
+	}), knownClean)
+	for _, p := range []string{"pc", "pd", "ok"} {
+		d := ".claude/plugins/cache/mk/" + p + "/1/"
+		e.write(t, d+".claude-plugin/plugin.json", `{"name":"`+p+`"}`)
+		e.write(t, d+".git/config", "[core]\n")
+		e.write(t, d+"README.md", "r\n")
+	}
+	e.link(t, ".claude/plugins/cache/mk/pc/1/cfg", ".git/config")
+	e.link(t, ".claude/plugins/cache/mk/pd/1/meta", "./.git")
+	e.link(t, ".claude/plugins/cache/mk/ok/1/AGENTS.md", "README.md")
+	for _, p := range []string{"pc", "pd"} {
+		dst := stageFor(t)
+		_, _, err := copyFromHost(e.pluginItem(t, p), dst, DefaultLimits())
+		wantHostRefusal(t, err, "unsafe_content", reasonSymlink, dst)
+	}
+	_, links, err := copyFromHost(e.pluginItem(t, "ok"), stageFor(t), DefaultLimits())
+	if err != nil || links != nil {
+		t.Fatalf("a plugin with an in-plugin link: links = %v, err = %v", links, err)
+	}
+}

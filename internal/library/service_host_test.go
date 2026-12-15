@@ -788,3 +788,68 @@ func TestHostReadsFollowTheServiceLimits(t *testing.T) {
 		t.Fatalf("a SKILL.md over the limit is not read for its name: %+v, %v", got.Skills, err)
 	}
 }
+
+// M1 and M2 (a), B6 security review: step 2's facts flag a secret-looking
+// name at any depth (a plugin's files are nearly all nested), name a file that
+// came through a link leaving the skill (D10), flag a url with a password in a
+// file that is not json, and say how many were cut past maxHostSecrets.
+func TestHostCheckFactsNestedLinkedAndCut(t *testing.T) {
+	g := newHostSvc(t)
+	pass := "p4" + "ssw0rd"
+	g.h.write(t, ".config/gcloud/adc.json", "{}\n")
+	g.skill(t, "nested", hostSkillBody("nested"), map[string]string{
+		"refs/.env":     "A=1\n",
+		"certs/x.p12":   "x\n",
+		"docs/setup.md": "# setup\nclone https://deploy:" + pass + "@git.example.com/o/r.git\n",
+		"docs/fine.md":  "nothing here\n",
+	})
+	g.h.link(t, ".claude/skills/nested/ref/notes.md", filepath.Join(g.h.home, ".config", "gcloud", "adc.json"))
+	res, err := g.CheckHost(context.Background(), KindSkill, "nested")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"certs/x.p12 has a name that looks like a secret; the box can read and send it",
+		"docs/setup.md line 2 looks like a credential (userinfo (user:password@)); the box can read and send it",
+		"ref/notes.md is a link to ~/.config/gcloud/adc.json on this machine.",
+		"refs/.env has a name that looks like a secret; the box can read and send it",
+	}
+	if strings.Join(res.Secrets, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("facts = %q\nwant %q", res.Secrets, want)
+	}
+	if j := strings.Join(res.Secrets, "\n"); strings.Contains(j, pass) || strings.Contains(j, "example.com") {
+		t.Fatalf("a fact prints the url: %q", res.Secrets)
+	}
+
+	g.h.plugins(t, installed(map[string]string{"tok@mk": "/x/plugins/cache/mk/tok/1.0"}), knownClean)
+	g.plugin(t, "tok", map[string]string{
+		".claude-plugin/plugin.json": `{"name":"tok"}`,
+		"skills/x/SKILL.md":          hostSkillBody("x"),
+		"skills/x/token.txt":         "x\n",
+	})
+	res, err = g.CheckHost(context.Background(), KindPlugin, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(res.Secrets) != "[skills/x/token.txt has a name that looks like a secret; the box can read and send it]" {
+		t.Fatalf("plugin facts = %q", res.Secrets)
+	}
+
+	many := map[string]string{}
+	for i := 0; i < maxHostSecrets+5; i++ {
+		many[fmt.Sprintf("keys/k%02d/token.txt", i)] = "x\n"
+	}
+	g.skill(t, "many", hostSkillBody("many"), many)
+	res, err = g.CheckHost(context.Background(), KindSkill, "many")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Secrets) != maxHostSecrets+1 || res.Secrets[maxHostSecrets] != "and 5 more" ||
+		res.Secrets[0] != "keys/k00/token.txt has a name that looks like a secret; the box can read and send it" {
+		t.Fatalf("cut facts = %d %q", len(res.Secrets), res.Secrets)
+	}
+	if fmt.Sprintf(HostMoreFormat, 5) != "and 5 more" ||
+		fmt.Sprintf(HostLinkFormat, "a", "~/b") != "a is a link to ~/b on this machine." {
+		t.Fatal("D10/D11 words changed")
+	}
+}

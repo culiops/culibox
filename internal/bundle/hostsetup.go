@@ -75,7 +75,8 @@ func HasURLCredentials(b []byte) bool { return hasURLCredentials(b) }
 
 // ImportWarnings is importWarnings for a caller outside the bundle: what is
 // worth telling the user about a file the box can read (a secret-looking
-// name, a line that looks like a credential). It never echoes a value.
+// name, a line that looks like a credential). It never echoes a value. name
+// may be a slash path in a copied folder: the name rules match its base name.
 func ImportWarnings(name string, content []byte) []string { return importWarnings(name, content) }
 
 // HostDeny is the deny list a copy from this machine is held to: the one
@@ -235,40 +236,6 @@ func (g *HostGuard) placeRefused(p string) (string, bool) {
 // within is true when p is dir or below it, by spelling.
 func within(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, string(filepath.Separator))+string(filepath.Separator))
-}
-
-// Walk visits every regular file under dir with the bundle's own walk
-// (walkAllowed: links followed, a visited set, maxLinkDepth links and folders),
-// held to this guard on dir itself, on every link and on every file's identity
-// (a hard link to a deny file is refused), and strict: a refused link or file,
-// a walk too deep, a link that cannot be resolved for any reason but its
-// target being absent, an unreadable folder or an error visit returns ends
-// the walk with that error, and no .git is entered. path is the file to read
-// (links resolved); rel is its place under dir. Nothing is written.
-//
-// What it still skips, as the bundle does: a target reached a second time
-// through another link (visited once, so the copy lacks the second link's
-// files), and a link whose target does not exist.
-//
-// Known limit: the walk is by path. A folder swapped for a link between its
-// Lstat and its read is followed without the link rule; each file is still
-// held to the deny identities, and the copy opens it without following a
-// last-step link and checks it is the file listed. Winning that race needs a
-// writer inside the skill's own tree.
-func (g *HostGuard) Walk(dir string, visit func(rel, path string, fi os.FileInfo) error) error {
-	if g == nil {
-		return &LinkError{Rel: ".", Reason: ReasonImportOutsideHome, Err: ErrLinkRefused}
-	}
-	if reason, bad := g.ReachRefused(dir); bad {
-		return &LinkError{Rel: ".", Reason: reason, Err: ErrLinkRefused}
-	}
-	w := linkWalk{refuse: g.LinkRefused, strict: true, visit: func(rel, path string, fi os.FileInfo) error {
-		if g.FileDenied(fi) {
-			return &LinkError{Rel: filepath.ToSlash(rel), Reason: ReasonImportDenied, Err: ErrLinkRefused}
-		}
-		return visit(rel, path, fi)
-	}}
-	return w.walk(dir, ".", 0, map[string]bool{})
 }
 
 // homeRel is p as "~/<rel>" against one of the guard's home spellings, or ""

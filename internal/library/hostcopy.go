@@ -85,17 +85,24 @@ const maxHostLinks = 8
 // (reasonOddFile): its other name may be in a credential folder.
 //
 //   - A skill's Dir must be <Source>/skills/<name> as spelled; its resolved
-//     folder is held to the guard, link or not. It is walked with the
-//     bundle's own walk (bundle.HostGuard.Walk), which also refuses a file
-//     whose identity is a deny file (a hard link to a credential file):
-//     links followed up to 8 deep, each held to ruling R6 (not the home, the
-//     filesystem root or a folder above the config folder; nothing outside the
-//     home, under a credential or socket folder or CuliBox's data, or holding
-//     one), file contents copied and never a link, no .git. It must hold a
-//     SKILL.md at its top, and is held to the 1a skill limits.
+//     folder is held to the guard, link or not. It is walked with
+//     bundle.HostGuard.Walk, which holds every folder open while it reads it
+//     and resolves each link one step at a time, so a folder swapped for a
+//     link mid-copy is refused (ErrHostChanged) rather than followed. It also
+//     refuses a file whose identity is a deny file (a hard link to a
+//     credential file): links followed up to 8 deep, each held to ruling R6
+//     (not the home, the filesystem root or a folder above the config folder;
+//     nothing outside the home, under a credential or socket folder or
+//     CuliBox's data, or holding one) and refused when it ends in a .git
+//     folder, file contents copied and never a link, no .git. Each file is
+//     read while its folder is held. A file that came through a link leaving
+//     the skill's own folder is returned by copyFromHost with its real place
+//     (step 2 names it). It must hold a SKILL.md at its top, and is held to
+//     the 1a skill limits.
 //   - A plugin's folder must resolve inside <source>/plugins/cache (R8). It is
 //     copied without any .git; a link is followed only while every hop stays
-//     inside the plugin (bundle.LinkStaysInEntry), else the plugin is refused;
+//     inside the plugin (bundle.LinkStaysInEntry) and it does not end in a
+//     .git folder, else the plugin is refused (so no link leaves the plugin);
 //     a file whose identity is a deny file (Guard.FileDenied) is refused too.
 //     Every .json in it, and its marketplace's row, must hold no credentialed
 //     url (R7); a .json that is not valid json is refused (reasonPluginJSON,
@@ -106,50 +113,74 @@ const maxHostLinks = 8
 // refusal with an existing word is a *Refusal; the others are the ErrHost*
 // errors above.
 func CopyFromHost(src HostItem, stageDir string, lim Limits) (Inventory, error) {
+	inv, _, err := copyFromHost(src, stageDir, lim)
+	return inv, err
+}
+
+// HostLink is a copied file that came through a link leaving the item's own
+// folder: Rel is its path in the copy, Origin its real place ("~/...").
+type HostLink struct {
+	Rel, Origin string
+}
+
+// copyFromHost is CopyFromHost that also returns the files that came through
+// a link leaving the item's own folder, found by the same walk that read the
+// staged bytes (a skill's only: a plugin refuses such a link).
+func copyFromHost(src HostItem, stageDir string, lim Limits) (Inventory, []HostLink, error) {
 	lim = lim.withDefaults()
 	switch src.Kind {
 	case KindSkill:
 		return copyHostSkill(src, stageDir, lim)
 	case KindPlugin:
-		return copyHostPlugin(src, stageDir, lim)
+		inv, err := copyHostPlugin(src, stageDir, lim)
+		return inv, nil, err
 	}
-	return Inventory{}, ErrHostKind
+	return Inventory{}, nil, ErrHostKind
 }
 
-func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, error) {
+func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, []HostLink, error) {
 	if src.Guard == nil {
-		return Inventory{}, refuseUnsafe(reasonSymlink)
+		return Inventory{}, nil, refuseUnsafe(reasonSymlink)
 	}
 	// The folder must be the one the list names, <Source>/skills/<name>, as
 	// spelled: never another place handed in as Dir. Where it resolves is
 	// then held to the guard by Walk, link or not.
 	if base := filepath.Base(src.Dir); src.Source == "" || base == "." || base == ".." || base == string(filepath.Separator) ||
 		filepath.Clean(src.Dir) != filepath.Join(src.Source, "skills", base) {
-		return Inventory{}, refuseUnsafe(reasonEscape)
+		return Inventory{}, nil, refuseUnsafe(reasonEscape)
 	}
 	c := &hostCopy{fileBytes: lim.FileBytes, maxFiles: lim.SkillFiles, maxBytes: lim.SkillBytes}
-	err := src.Guard.Walk(src.Dir, func(rel, p string, fi os.FileInfo) error {
-		if rel == "." {
+	var links []HostLink
+	err := src.Guard.Walk(src.Dir, func(f bundle.HostFile) error {
+		if f.Rel == "." {
 			return refuseNoSkill() // a file, not a folder
 		}
-		return c.add(filepath.ToSlash(rel), fi, func() (*os.File, error) {
-			return os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-		})
+		if err := c.add(f.Rel, f.Info, f.Open); err != nil {
+			return err
+		}
+		// Read now, while the walk holds the file's folder open.
+		if err := c.readLast(); err != nil {
+			return err
+		}
+		if f.Origin != "" {
+			links = append(links, HostLink{Rel: f.Rel, Origin: f.Origin})
+		}
+		return nil
 	})
 	if err != nil {
-		return Inventory{}, hostWalkErr(err)
+		return Inventory{}, nil, hostWalkErr(err)
 	}
 	if !c.has("SKILL.md") {
-		return Inventory{}, refuseNoSkill()
+		return Inventory{}, nil, refuseNoSkill()
 	}
 	if err := c.stage(stageDir, nil); err != nil {
-		return Inventory{}, err
+		return Inventory{}, nil, err
 	}
 	inv, err := BuildInventory(stageDir)
 	if err != nil {
-		return Inventory{}, skillInventoryRefusal(err)
+		return Inventory{}, nil, skillInventoryRefusal(err)
 	}
-	return inv, nil
+	return inv, links, nil
 }
 
 // hostWalkErr is the copy's error for an error of the bundle's walk.
@@ -165,6 +196,8 @@ func hostWalkErr(err error) error {
 		return refuseUnsafe(reasonSymlink)
 	case errors.Is(err, bundle.ErrLinkTooDeep):
 		return ErrHostTooDeep
+	case errors.Is(err, bundle.ErrWalkChanged):
+		return ErrHostChanged
 	}
 	return err
 }
@@ -295,7 +328,8 @@ func (w *pluginCopyWalk) dir(at string, fi fs.FileInfo, out string, links int) e
 }
 
 // follow resolves the link at rel hop by hop, each hop held to the plugin's
-// folder, and returns where it ends (a path in the Root) and its Lstat.
+// folder, and returns where it ends (a path in the Root) and its Lstat. A
+// link that ends in a .git folder, or a file in one, is refused.
 func (w *pluginCopyWalk) follow(rel string, links int) (string, fs.FileInfo, int, error) {
 	for {
 		fi, err := w.root.Lstat(rel)
@@ -303,6 +337,9 @@ func (w *pluginCopyWalk) follow(rel string, links int) (string, fs.FileInfo, int
 			return "", nil, links, err
 		}
 		if fi.Mode()&os.ModeSymlink == 0 {
+			if bundle.HasGitStep(rel) {
+				return "", nil, links, refuseUnsafe(reasonSymlink) // git metadata under another name
+			}
 			return rel, fi, links, nil
 		}
 		if links++; links > maxHostLinks {
@@ -331,6 +368,7 @@ type hostFile struct {
 	fi   fs.FileInfo
 	open func() (*os.File, error)
 	data []byte
+	read bool // data holds the file (readLast); stage reads the others
 }
 
 // add lists one file, held to the limits and the path shape at once, so a
@@ -350,6 +388,18 @@ func (c *hostCopy) add(rel string, fi fs.FileInfo, open func() (*os.File, error)
 		return refuseTooLarge(c.maxFiles, c.maxBytes)
 	}
 	c.files = append(c.files, hostFile{rel: rel, fi: fi, open: open})
+	return nil
+}
+
+// readLast reads the file add listed last, now (readListed): a walk whose
+// open is valid only while it holds the file's folder calls it at once.
+func (c *hostCopy) readLast() error {
+	f := &c.files[len(c.files)-1]
+	b, err := readListed(f)
+	if err != nil {
+		return err
+	}
+	f.data, f.read = b, true
 	return nil
 }
 
@@ -376,9 +426,12 @@ func (c *hostCopy) stage(stageDir string, check func(rel string, b []byte) error
 	}
 	for i := range c.files {
 		f := &c.files[i]
-		b, err := readListed(f)
-		if err != nil {
-			return err
+		b := f.data
+		if !f.read {
+			var err error
+			if b, err = readListed(f); err != nil {
+				return err
+			}
 		}
 		if check != nil {
 			if err := check(f.rel, b); err != nil {

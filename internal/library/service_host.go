@@ -86,7 +86,17 @@ const (
 // <~/path> · <digest7>". The audit detail starts with it too.
 const HostWhere = "this machine"
 
-// maxHostSecrets bounds the findings of one check.
+// HostLinkFormat is D10: a copied file that came through a link leaving the
+// item's own folder (a fact in step 2, like a secret finding): the file's path
+// in the copy, then its real place on this machine ("~/...").
+const HostLinkFormat = "%s is a link to %s on this machine."
+
+// HostMoreFormat ends step 2's facts when maxHostSecrets cut them: the number
+// not shown. The words of the changes dock's "and N more" (dockchanges.js).
+const HostMoreFormat = "and %d more"
+
+// maxHostSecrets bounds the facts of one check that step 2 shows (one more
+// line, HostMoreFormat, says how many were cut).
 const maxHostSecrets = 20
 
 // HostRow is one skill of this machine's setup, as GET /api/library/host
@@ -413,8 +423,9 @@ func hostCopyErr(err error) error {
 // client sent is a path), refuses one that cannot be ticked, and:
 //   - skill, plugin: copies it into staging/<id>/<name> (CopyFromHost), stages
 //     the check for 15 minutes like a git check, and answers the same step 2
-//     with source "host", the digest as the commit and the findings of
-//     bundle.ImportWarnings over the copied files as secrets (facts, never a
+//     with source "host", the digest as the commit and step 2's facts as
+//     secrets (hostSecrets: a file that came through a link leaving the
+//     skill, and bundle.ImportWarnings over the copied files; facts, never a
 //     refusal). On any error staging/<id> is removed.
 //   - mcp: runs 1a's check of the server's url (ruling R9), with the host's
 //     name prefilled; the entry added from it is an ordinary url entry.
@@ -535,7 +546,7 @@ func (s *Service) stageHost(item HostItem, mk func(stageDir string, inv Inventor
 	if s.testBeforeHostCopy != nil {
 		s.testBeforeHostCopy()
 	}
-	inv, err := CopyFromHost(item, stageDir, s.f.Limits)
+	inv, links, err := copyFromHost(item, stageDir, s.f.Limits)
 	if err != nil {
 		return fail(hostCopyErr(err))
 	}
@@ -543,7 +554,7 @@ func (s *Service) stageHost(item HostItem, mk func(stageDir string, inv Inventor
 	if err != nil {
 		return fail(err)
 	}
-	secrets, err := hostSecrets(stageDir, inv, s.f.Limits.withDefaults().FileBytes)
+	secrets, err := hostSecrets(stageDir, inv, links, s.f.Limits.withDefaults().FileBytes)
 	if err != nil {
 		return fail(err)
 	}
@@ -558,17 +569,28 @@ func (s *Service) stageHost(item HostItem, mk func(stageDir string, inv Inventor
 	return s.result(Address{}, c), nil
 }
 
-// hostSecrets runs bundle.ImportWarnings (the words the imports row shows)
-// over every staged file: a secret-looking name, a line that looks like a
-// credential. It never echoes a value. At most maxHostSecrets findings.
-func hostSecrets(stageDir string, inv Inventory, fileMax int64) ([]string, error) {
+// hostSecrets is step 2's facts about the staged copy, file by file in
+// inventory order: a file that came through a link leaving the item's own
+// folder (links, from the copy's own walk; D10), then bundle.ImportWarnings
+// (the words the imports row shows: a secret-looking name at any depth, a line
+// that looks like a credential). It never echoes a value. Past maxHostSecrets
+// facts the rest are cut, and one last line (HostMoreFormat) says how many.
+func hostSecrets(stageDir string, inv Inventory, links []HostLink, fileMax int64) ([]string, error) {
 	root, err := os.OpenRoot(stageDir)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
+	origin := make(map[string]string, len(links))
+	for _, l := range links {
+		origin[l.Rel] = l.Origin
+	}
 	var out []string
 	for _, f := range inv.Files {
+		if o, ok := origin[f.Path]; ok {
+			out = append(out, fmt.Sprintf(HostLinkFormat, f.Path, o))
+			delete(origin, f.Path)
+		}
 		fh, err := root.Open(f.Path)
 		if err != nil {
 			return nil, err
@@ -579,9 +601,14 @@ func hostSecrets(stageDir string, inv Inventory, fileMax int64) ([]string, error
 			return nil, err
 		}
 		out = append(out, bundle.ImportWarnings(f.Path, b)...)
-		if len(out) >= maxHostSecrets {
-			return out[:maxHostSecrets], nil
+	}
+	for _, l := range links { // a linked file the inventory does not list
+		if o, ok := origin[l.Rel]; ok {
+			out = append(out, fmt.Sprintf(HostLinkFormat, l.Rel, o))
 		}
+	}
+	if len(out) > maxHostSecrets {
+		out = append(out[:maxHostSecrets:maxHostSecrets], fmt.Sprintf(HostMoreFormat, len(out)-maxHostSecrets))
 	}
 	return out, nil
 }
