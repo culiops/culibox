@@ -1,0 +1,98 @@
+package library
+
+import (
+	"errors"
+	"os"
+	"path"
+	"path/filepath"
+	"syscall"
+)
+
+// pluginHasHooks is the "has hooks" flag of a plugin folder in the host list
+// (ruling R12), answered without the full inventory's hashing of every file.
+// It uses the inventory's own rules for what declares a hook, so the answer
+// matches BuildPluginInventory's Hooks and never says no where that says yes:
+// plugin.json (an inline hooks value, or paths it names), hooks/hooks.json,
+// and the header of a skill or command file (headerHooks). It lists the
+// folder's names only and reads those files and nothing else.
+//
+// It never under-reports on what it cannot classify: a link or any entry that
+// is not a plain file or folder might be where a hook is read from, so it
+// answers true. A manifest or hooks file that cannot be read, or a folder it
+// cannot list, answers false, as the inventory's error did: the plugin's check
+// refuses such a plugin, so nothing passes on that answer.
+func pluginHasHooks(dir string) bool {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	root, err := os.OpenRoot(abs)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	inv, unknown, err := listPluginNames(root)
+	if err != nil {
+		return false
+	}
+	if unknown {
+		return true
+	}
+	b := newPluginBuilder(root, inv)
+	man, err := readPluginManifest(root)
+	if err != nil {
+		return false
+	}
+	if b.components(man) != nil || b.hooks(man) != nil {
+		return false
+	}
+	b.headerHooks()
+	return len(b.out.Hooks) > 0
+}
+
+// errPluginTooManyNames is a plugin folder with more entries than the
+// inventory lists (inventoryMaxFiles, files and folders together here).
+var errPluginTooManyNames = errors.New("library: too many files to list")
+
+// listPluginNames is an Inventory holding only the paths of the plugin's
+// regular files (no size, no hash), found without opening any of them.
+// unknown is true when an entry is neither a regular file nor a folder.
+func listPluginNames(root *os.Root) (inv Inventory, unknown bool, err error) {
+	inv.Files = []FileRec{}
+	n := 0
+	var walk func(rel string) error
+	walk = func(rel string) error {
+		// O_DIRECTORY|O_NONBLOCK: a pipe swapped in for a folder is refused,
+		// never waited on.
+		d, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		ents, err := d.ReadDir(inventoryMaxFiles + 1)
+		d.Close()
+		if err != nil {
+			return err
+		}
+		for _, ent := range ents {
+			if n++; n > inventoryMaxFiles {
+				return errPluginTooManyNames
+			}
+			p := path.Join(rel, ent.Name())
+			switch t := ent.Type(); {
+			case t.IsDir():
+				if err := walk(p); err != nil {
+					return err
+				}
+			case t.IsRegular():
+				inv.Files = append(inv.Files, FileRec{Path: p})
+			default:
+				unknown = true
+			}
+		}
+		return nil
+	}
+	if err := walk("."); err != nil {
+		return Inventory{}, false, err
+	}
+	return inv, unknown, nil
+}

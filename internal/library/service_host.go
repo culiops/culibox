@@ -289,7 +289,8 @@ func skillNameOfFile(p string, fi os.FileInfo, fileMax int64) (string, bool) {
 
 // hostPluginRows lists the installed plugins by the part of the installed
 // key before '@'. withHooks reads each tickable plugin's folder once for its
-// hooks flag (ruling R12).
+// hooks flag (ruling R12): the manifest and the files that can declare a hook,
+// not every file (pluginHasHooks).
 func (s *Service) hostPluginRows(set bundle.HostSetup, withHooks bool) []hostPluginRef {
 	out := []hostPluginRef{}
 	seen := map[string]bool{}
@@ -318,9 +319,7 @@ func (s *Service) hostPluginRows(set bundle.HostSetup, withHooks bool) []hostPlu
 			if dup {
 				r.row.Reason, r.row.ReasonText = HostReasonDuplicate, HostDuplicateText
 			} else if withHooks {
-				if inv, err := BuildPluginInventory(p.Dir); err == nil && inv.Plugin != nil {
-					r.row.Hooks = len(inv.Plugin.Hooks) > 0
-				}
+				r.row.Hooks = pluginHasHooks(p.Dir)
 			}
 		}
 		out = append(out, r)
