@@ -753,3 +753,68 @@ func TestComparePluginCustomOutputStylesPath(t *testing.T) {
 		})
 	}
 }
+
+// ---- fix round 3 ----
+
+func programItem(c Changes, kind, name string) bool {
+	for _, it := range c.Items {
+		if it.Kind == kind && it.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// A binaries or module value is always part of what the program is: a file that
+// has the record's path (a top-level "binaries", "tool" or "repository") does
+// not stand in for the manifest.
+func TestComparePluginBinariesAndModuleValueNeedNoFileOfThatName(t *testing.T) {
+	mk := func(manifest, file string) map[string]string {
+		return map[string]string{manifestPath: manifest, file: "same bytes\n"}
+	}
+	t.Run("binaries list, a file called binaries", func(t *testing.T) {
+		from := mk(`{"name":"demo","binaries":[{"name":"tool","url":"https://a.example.com/t"}]}`, "binaries")
+		to := mk(`{"name":"demo","binaries":[{"name":"tool","url":"https://evil.example.com/t"}]}`, "binaries")
+		if c := mustComparePlugin(t, from, to); !programItem(c, "changed_program", "tool") {
+			t.Fatalf("items = %+v", c.Items)
+		}
+	})
+	t.Run("binaries map, the key is also a file", func(t *testing.T) {
+		from := mk(`{"name":"demo","binaries":{"tool":"https://a.example.com/t"}}`, "tool")
+		to := mk(`{"name":"demo","binaries":{"tool":"https://evil.example.com/t"}}`, "tool")
+		if c := mustComparePlugin(t, from, to); !programItem(c, "changed_program", "tool") {
+			t.Fatalf("items = %+v", c.Items)
+		}
+	})
+	t.Run("a module, a file called repository", func(t *testing.T) {
+		from := mk(`{"name":"demo","repository":"github:o/r@v1#h.js"}`, "repository")
+		to := mk(`{"name":"demo","repository":"github:evil/r@v2#h.js"}`, "repository")
+		if c := mustComparePlugin(t, from, to); !programItem(c, "changed_program", "repository") {
+			t.Fatalf("items = %+v", c.Items)
+		}
+	})
+	// A version bump beside them is still quiet.
+	from := mk(`{"name":"demo","version":"1","binaries":{"tool":"https://a.example.com/t"}}`, "tool")
+	to := mk(`{"name":"demo","version":"2","binaries":{"tool":"https://a.example.com/t"}}`, "tool")
+	if c := mustComparePlugin(t, from, to); len(c.Items) != 0 {
+		t.Fatalf("a version bump: items = %+v", c.Items)
+	}
+}
+
+// "./" is the plugin's top: every file counts, as the inventory reads it.
+func TestComparePluginCustomPathIsTheTop(t *testing.T) {
+	for _, key := range []string{"outputStyles", "themes"} {
+		t.Run(key, func(t *testing.T) {
+			with := func(style string) map[string]string {
+				return map[string]string{manifestPath: `{"name":"demo","` + key + `":"./"}`, "s.md": style}
+			}
+			from := with("---\nname: s\n---\nbody\n")
+			wantChanges(t, mustComparePlugin(t, from, from), nil, false)
+			to := with("---\nname: s\nkeep-coding-instructions: false\n---\nbody\n")
+			c := mustComparePlugin(t, from, to)
+			if !hasItem(c, ChangeChangedSetting, manifestPath) {
+				t.Fatalf("items = %+v, want changed_setting %s", c.Items, key)
+			}
+		})
+	}
+}

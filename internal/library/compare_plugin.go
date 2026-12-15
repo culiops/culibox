@@ -569,22 +569,27 @@ func programName(p ProgramRec) string {
 func (s *pluginSide) programView(p ProgramRec) string { return s.viewOf(p.Path, pluginManifest) }
 
 // programFP is what a program is, beyond its record: its file's sha256 and
-// executable bit; for one that names no file, the plugin.json value that
-// declares it (a module: its manifest key; binaries and inline monitors: the
-// whole key), so a version bump beside it changes nothing.
+// executable bit and, for the kinds a manifest value declares, that value too
+// (a module: its manifest key; binaries and inline monitors: the whole key), so
+// a version bump beside it changes nothing. For binaries and module the value
+// is always part of it: a file that happens to have the record's path (a
+// top-level file called "binaries" or "repository") must not stand in for what
+// the manifest says.
 func (s *pluginSide) programFP(p ProgramRec) string {
-	switch {
-	case p.Kind == "monitor" && p.Path == pluginManifest:
+	if p.Kind == "monitor" && p.Path == pluginManifest {
 		return "m:" + s.manValue("monitors")
-	case p.Kind == "binaries" && !s.hasFile(p.Path):
-		return "m:" + s.manValue("binaries")
-	case p.Kind == "module" && !s.hasFile(p.Path):
-		return "m:" + s.manValue(p.Path)
+	}
+	fp := ""
+	switch p.Kind {
+	case "binaries":
+		fp = "m:" + s.manValue("binaries") + "|"
+	case "module":
+		fp = "m:" + s.manValue(p.Path) + "|"
 	}
 	if rec, ok := s.files[p.Path]; ok {
-		return fmt.Sprintf("f:%s:%v", rec.SHA256, rec.Exec)
+		fp += fmt.Sprintf("f:%s:%v", rec.SHA256, rec.Exec)
 	}
-	return ""
+	return fp
 }
 
 func (s *pluginSide) hasFile(p string) bool { _, ok := s.files[p]; return ok }
@@ -874,7 +879,8 @@ func (s *pluginSide) folderFP(prefix string) string {
 }
 
 // pathsFP is the files under the paths a manifest value names (a path or a
-// list of paths; "./" and a trailing "/" do not count), as their records.
+// list of paths; "./" before and "/" after a path do not count; "./" alone is
+// every file), as their records.
 func (s *pluginSide) pathsFP(v any) string {
 	var paths []string
 	switch t := v.(type) {
@@ -890,11 +896,13 @@ func (s *pluginSide) pathsFP(v any) string {
 	var parts []string
 	for _, raw := range paths {
 		p := path.Clean(strings.TrimPrefix(raw, "./"))
-		if p == "." || p == ".." || strings.HasPrefix(p, "../") {
+		if p == ".." || strings.HasPrefix(p, "../") {
 			continue
 		}
 		for _, f := range s.inv.Files {
-			if f.Path == p || strings.HasPrefix(f.Path, p+"/") {
+			// "." ("./") is the plugin's top: every file, as the inventory's
+			// filesUnder(".") reads it.
+			if p == "." || f.Path == p || strings.HasPrefix(f.Path, p+"/") {
 				parts = append(parts, fmt.Sprintf("%s:%s:%v", f.Path, f.SHA256, f.Exec))
 			}
 		}
