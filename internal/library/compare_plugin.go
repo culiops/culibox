@@ -217,7 +217,7 @@ func (s *pluginSide) namedFiles() map[string]bool {
 				continue
 			}
 			for _, f := range s.inv.Files {
-				if f.Path == tok || strings.HasPrefix(f.Path, tok+"/") {
+				if namesFile(f.Path, tok) {
 					out[f.Path] = true
 				}
 			}
@@ -231,6 +231,18 @@ func (s *pluginSide) namedFiles() map[string]bool {
 		}
 	}
 	return out
+}
+
+// namesFile is true when the word tok (a clean relative path) names the file
+// or folder p, or a folder holding it. The letters are matched in any case: on
+// a share that ignores case, a hook that writes NOTES.md runs notes.md, so a
+// changed notes.md must not pass as text. It can over-name (on a share that
+// keeps case two files differ), never under-name.
+func namesFile(p, tok string) bool {
+	if strings.EqualFold(p, tok) {
+		return true
+	}
+	return len(p) > len(tok) && p[len(tok)] == '/' && strings.EqualFold(p[:len(tok)], tok)
 }
 
 // declarations are the files CuliBox reads as data and compares by value, so a
@@ -882,7 +894,10 @@ func unionKeys(a, b map[string]headerBlock) []string {
 type settingView struct{ fp, view string }
 
 // settingFP is the value of key in the object doc, as JSON: a key cut for the
-// inventory (pluginCommandMax) matches every key it is the cut of.
+// inventory (pluginCommandMax) matches every key it is the cut of, and a key
+// given in full (a userConfig key, which the inventory does not cut) matches
+// itself: its name is longer than the cut, so it would match no key by the cut
+// alone and two such keys would compare as equal (#435 host minor 5).
 func settingFP(doc any, name string) string {
 	m, ok := doc.(map[string]any)
 	if !ok {
@@ -890,7 +905,7 @@ func settingFP(doc any, name string) string {
 	}
 	var parts []string
 	for _, k := range sortedMapKeys(m) {
-		if cutUTF8(k, pluginCommandMax) == name {
+		if k == name || cutUTF8(k, pluginCommandMax) == name {
 			parts = append(parts, k+"="+canonJSON(m[k], true))
 		}
 	}

@@ -965,3 +965,56 @@ func TestComparePluginDeclarationFileRunByAHook(t *testing.T) {
 		wantChanges(t, mustComparePlugin(t, mk(compact), mk(pretty)), nil, true)
 	})
 }
+
+// #435 host minor 4: a path a hook names in another letter case still names
+// the file (a share that ignores case opens it): a changed notes.md named as
+// NOTES.md is a changed script, and so is one under a folder named in another
+// case.
+func TestComparePluginNamedFilesMatchAnyLetterCase(t *testing.T) {
+	mk := func(cmd, file, body string) map[string]string {
+		return withFiles(pluginBase, map[string]string{
+			"hooks/hooks.json": `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + cmd + `"}]}]}}`,
+			file:               body,
+		})
+	}
+	wantChangedScript(t, mk("cat NOTES.md", "notes.md", "one\n"), mk("cat NOTES.md", "notes.md", "two\n"), "notes.md")
+	wantChangedScript(t, mk("cat ${CLAUDE_PLUGIN_ROOT}/Docs/", "docs/a.md", "one\n"), mk("cat ${CLAUDE_PLUGIN_ROOT}/Docs/", "docs/a.md", "two\n"), "docs/a.md")
+	// A new file named in another case is a new script; one nothing names stays text.
+	from := mk("cat NOTES.md", "other.md", "x\n")
+	to := withFiles(from, map[string]string{"notes.md": "n\n"})
+	if c := mustComparePlugin(t, from, to); !hasItem(c, ChangeNewScript, "notes.md") {
+		t.Fatalf("items = %+v", c.Items)
+	}
+	wantChanges(t, mustComparePlugin(t, mk("cat NOTES.md", "readme2.md", "one\n"), mk("cat NOTES.md", "readme2.md", "two\n")), nil, true)
+}
+
+// #435 host minor 5: userConfig keys longer than 200 bytes that differ only
+// past byte 200 are different settings: a change of one's value is a changed
+// setting, never equal.
+func TestComparePluginLongUserConfigKeysDifferingPastTheCut(t *testing.T) {
+	long := strings.Repeat("k", pluginCommandMax)
+	k1, k2 := long+"-one", long+"-two"
+	mk := func(key, desc string) map[string]string {
+		return withFiles(pluginBase, map[string]string{manifestPath: manifestJSON(`"userConfig":{"` + key + `":{"description":"` + desc + `"}}`)})
+	}
+	// The same long key with another value is a changed setting.
+	c := mustComparePlugin(t, mk(k1, "a"), mk(k1, "b"))
+	if len(c.Items) != 1 || c.Items[0].Kind != ChangeChangedSetting || c.Items[0].Key != "userConfig."+k1 {
+		t.Fatalf("items = %+v", c.Items)
+	}
+	// Two keys that share their first 200 bytes are two settings.
+	c = mustComparePlugin(t, mk(k1, "a"), mk(k2, "a"))
+	if !hasItem(c, ChangeNewSetting, manifestPath) || !hasItem(c, ChangeRemovedSetting, manifestPath) {
+		t.Fatalf("items = %+v", c.Items)
+	}
+	// The same long key, same value, is nothing.
+	wantChanges(t, mustComparePlugin(t, mk(k1, "a"), mk(k1, "a")), nil, false)
+	// Both long keys in one version: a change of the second's value is seen.
+	both := func(d2 string) map[string]string {
+		return withFiles(pluginBase, map[string]string{manifestPath: manifestJSON(`"userConfig":{"` + k1 + `":{"description":"a"},"` + k2 + `":{"description":"` + d2 + `"}}`)})
+	}
+	c = mustComparePlugin(t, both("x"), both("y"))
+	if !hasItem(c, ChangeChangedSetting, manifestPath) {
+		t.Fatalf("items = %+v", c.Items)
+	}
+}
