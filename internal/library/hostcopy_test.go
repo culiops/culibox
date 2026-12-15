@@ -869,13 +869,13 @@ func TestCopyHostRefusesHardLinksAndUnresolvedLinks(t *testing.T) {
 // nothing.
 func TestCopyHostSkillNamesLinksLeavingTheSkill(t *testing.T) {
 	e := newHostEnv(t)
-	e.write(t, ".config/gcloud/adc.json", "{}\n")
+	e.write(t, ".config/acme/adc.json", "{}\n")
 	e.write(t, ".claude/secrets.zsh", "x\n")
 	e.write(t, "code/shared/a.md", "shared\n")
 	e.write(t, "code/shared/sub/b.md", "b\n")
 	e.write(t, ".claude/skills/x/SKILL.md", hostSkillMD)
 	e.write(t, ".claude/skills/x/docs/own.md", "own\n")
-	e.link(t, ".claude/skills/x/ref/notes.md", filepath.Join(e.home, ".config", "gcloud", "adc.json"))
+	e.link(t, ".claude/skills/x/ref/notes.md", filepath.Join(e.home, ".config", "acme", "adc.json"))
 	e.link(t, ".claude/skills/x/ref/env.sh", "../../../secrets.zsh")
 	e.link(t, ".claude/skills/x/shared", filepath.Join(e.home, "code", "shared"))
 	e.link(t, ".claude/skills/x/inner.md", "docs/own.md")
@@ -891,7 +891,7 @@ func TestCopyHostSkillNamesLinksLeavingTheSkill(t *testing.T) {
 	}
 	want := []HostLink{
 		{Rel: "ref/env.sh", Origin: "~/.claude/secrets.zsh"},
-		{Rel: "ref/notes.md", Origin: "~/.config/gcloud/adc.json"},
+		{Rel: "ref/notes.md", Origin: "~/.config/acme/adc.json"},
 		{Rel: "shared", Origin: "~/code/shared"},
 	}
 	if fmt.Sprint(links) != fmt.Sprint(want) {

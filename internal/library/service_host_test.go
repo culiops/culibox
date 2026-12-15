@@ -611,6 +611,55 @@ func TestHostCheckRefusals(t *testing.T) {
 	}
 }
 
+// #435 host blocking 1: for a path the widened deny list holds, the list row
+// and step 2 agree. A skill folder linked into one is listed with the place
+// reason, never tickable, and step 2 refuses it with the same code and words;
+// one linked to a sibling folder is tickable and step 2 copies it. A plain
+// skill folder with a link inside it to one is refused at step 2 with the
+// link words (the list does not walk a skill, as for the older entries).
+func TestHostListAndCheckAgreeOnTheWidenedDenyList(t *testing.T) {
+	g := newHostSvc(t)
+	g.h.write(t, ".config/gcloud/x/SKILL.md", hostSkillBody("gc"))
+	g.h.write(t, ".claude/projects/-w/x/SKILL.md", hostSkillBody("proj"))
+	g.h.write(t, ".config/gcloud-tools/y/SKILL.md", hostSkillBody("gcsib"))
+	g.h.link(t, ".claude/skills/gc", filepath.Join(g.h.home, ".config", "gcloud", "x"))
+	g.h.link(t, ".claude/skills/proj", filepath.Join(g.h.home, ".claude", "projects", "-w", "x"))
+	g.h.link(t, ".claude/skills/gcsib", filepath.Join(g.h.home, ".config", "gcloud-tools", "y"))
+	g.h.write(t, ".npmrc", "registry=x\n")
+	g.skill(t, "npm", hostSkillBody("npm"), nil)
+	g.h.link(t, ".claude/skills/npm/rc", filepath.Join(g.h.home, ".npmrc"))
+
+	list, err := g.HostList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(r HostRow) string { return r.Name }
+	ctx := context.Background()
+	for _, name := range []string{"gc", "proj"} {
+		row := rowByName(t, list.Skills, name, get)
+		if row.Reason != HostReasonPlace || row.ReasonText != hostRefusalText(bundle.ReasonImportDenied) {
+			t.Errorf("%s: row %+v, want the place reason", name, row)
+		}
+		_, err := g.CheckHost(ctx, KindSkill, name)
+		if r := refusalOf(t, err); r.Code != "host_"+HostReasonPlace || r.Text != row.ReasonText {
+			t.Errorf("%s: step 2 %q %q, the row says %q %q", name, r.Code, r.Text, row.Reason, row.ReasonText)
+		}
+	}
+	if row := rowByName(t, list.Skills, "gcsib", get); row.Reason != "" {
+		t.Fatalf("a sibling folder: row %+v, want tickable", row)
+	}
+	if _, err := g.CheckHost(ctx, KindSkill, "gcsib"); err != nil {
+		t.Fatalf("a sibling folder: step 2 %v", err)
+	}
+	if row := rowByName(t, list.Skills, "npm", get); row.Reason != "" {
+		t.Fatalf("npm: row %+v", row)
+	}
+	_, err = g.CheckHost(ctx, KindSkill, "npm")
+	if r := refusalOf(t, err); r.Code != "unsafe_content" || r.Text != fmt.Sprintf(UnsafeFormat, reasonSymlink) {
+		t.Fatalf("a link inside to ~/.npmrc: step 2 %q %q", r.Code, r.Text)
+	}
+}
+
 func TestHostCheckErrorsRemoveTheStagingFolder(t *testing.T) {
 	g := newHostSvc(t)
 	g.skill(t, "foo", hostSkillBody("foo"), nil)
@@ -807,20 +856,20 @@ func TestHostReadsFollowTheServiceLimits(t *testing.T) {
 func TestHostCheckFactsNestedLinkedAndCut(t *testing.T) {
 	g := newHostSvc(t)
 	pass := "p4" + "ssw0rd"
-	g.h.write(t, ".config/gcloud/adc.json", "{}\n")
+	g.h.write(t, ".config/acme/adc.json", "{}\n")
 	g.skill(t, "nested", hostSkillBody("nested"), map[string]string{
 		"refs/.env":     "A=1\n",
 		"certs/x.p12":   "x\n",
 		"docs/setup.md": "# setup\nclone https://deploy:" + pass + "@git.example.com/o/r.git\n",
 		"docs/fine.md":  "nothing here\n",
 	})
-	g.h.link(t, ".claude/skills/nested/ref/notes.md", filepath.Join(g.h.home, ".config", "gcloud", "adc.json"))
+	g.h.link(t, ".claude/skills/nested/ref/notes.md", filepath.Join(g.h.home, ".config", "acme", "adc.json"))
 	res, err := g.CheckHost(context.Background(), KindSkill, "nested")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"ref/notes.md is a link to ~/.config/gcloud/adc.json on this machine.",
+		"ref/notes.md is a link to ~/.config/acme/adc.json on this machine.",
 		"certs/x.p12 has a name that looks like a secret; the box can read and send it",
 		"docs/setup.md line 2 looks like a credential (userinfo (user:password@)); the box can read and send it",
 		"refs/.env has a name that looks like a secret; the box can read and send it",
@@ -871,7 +920,7 @@ func TestHostCheckFactsNestedLinkedAndCut(t *testing.T) {
 // maxHostSecrets with "and N more".
 func TestHostCheckDecoyLinksNeverHideARealOne(t *testing.T) {
 	g := newHostSvc(t)
-	g.h.write(t, ".config/gcloud/adc.json", "{}\n")
+	g.h.write(t, ".config/acme/adc.json", "{}\n")
 	extra := map[string]string{}
 	for i := 0; i < maxHostSecrets+5; i++ {
 		extra[fmt.Sprintf("keys/k%02d/token.txt", i)] = "x\n"
@@ -883,7 +932,7 @@ func TestHostCheckDecoyLinksNeverHideARealOne(t *testing.T) {
 		g.h.write(t, fmt.Sprintf("decoys/d%02d.md", i), "d\n")
 		g.h.link(t, fmt.Sprintf(".claude/skills/decoy/a%02d.md", i), filepath.Join(g.h.home, "decoys", fmt.Sprintf("d%02d.md", i)))
 	}
-	g.h.link(t, ".claude/skills/decoy/zz/real.json", filepath.Join(g.h.home, ".config", "gcloud", "adc.json"))
+	g.h.link(t, ".claude/skills/decoy/zz/real.json", filepath.Join(g.h.home, ".config", "acme", "adc.json"))
 	res, err := g.CheckHost(context.Background(), KindSkill, "decoy")
 	if err != nil {
 		t.Fatal(err)
@@ -897,7 +946,7 @@ func TestHostCheckDecoyLinksNeverHideARealOne(t *testing.T) {
 			t.Fatalf("fact %d = %q, want %q", i, res.Secrets[i], want)
 		}
 	}
-	if res.Secrets[decoys] != "zz/real.json is a link to ~/.config/gcloud/adc.json on this machine." {
+	if res.Secrets[decoys] != "zz/real.json is a link to ~/.config/acme/adc.json on this machine." {
 		t.Fatalf("the real link is not shown: %q", res.Secrets[decoys])
 	}
 	if res.Secrets[decoys+1] != "keys/k00/token.txt has a name that looks like a secret; the box can read and send it" ||

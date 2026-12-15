@@ -257,7 +257,8 @@ func (m *Manager) hostHome() (string, bool) {
 
 // importDeny is the deny list Imports hands the resolver (which adds
 // box.HostSocketDirs itself): Options.ImportDeny (CuliBox's data and state),
-// the files the bundle sanitizes or replaces, and the credential stores.
+// the files the bundle sanitizes or replaces, the agent's transcripts, and the
+// credential stores. HostDeny holds a copy from this machine to the same list.
 func (m *Manager) importDeny(home string) []string {
 	deny := slices.Clone(m.opts.ImportDeny)
 	if m.opts.MCPFile != "" {
@@ -267,15 +268,40 @@ func (m *Manager) importDeny(home string) []string {
 		deny = append(deny, filepath.Join(m.opts.Source, f))
 	}
 	deny = append(deny, filepath.Join(home, ".claude", ".credentials.json"))
+	// The agent's transcripts and prompt history under a moved config folder;
+	// homeCredentialPaths holds the default spelling.
+	for _, f := range []string{"projects", "history.jsonl"} {
+		deny = append(deny, filepath.Join(m.opts.Source, f))
+	}
 	for _, p := range homeCredentialPaths {
-		deny = append(deny, filepath.Join(home, p))
+		deny = append(deny, filepath.Join(home, filepath.FromSlash(p)))
 	}
 	return deny
 }
 
-// homeCredentialPaths are credential stores under the home that are not already
-// covered by box.HostSocketDirs (which holds .ssh, .docker and the like).
-var homeCredentialPaths = []string{".aws", ".config/gh", ".kube", ".gnupg", ".netrc", ".git-credentials"}
+// homeCredentialPaths are credential stores (and other places that hold a
+// secret) under the home that are not already covered by box.HostSocketDirs
+// (which holds .ssh, .docker and the like). They are slash paths. A CLAUDE.md
+// import of a file in one is refused, and so is a link a copy from this
+// machine follows into one or to a folder holding one.
+var homeCredentialPaths = []string{
+	// Cloud, cluster and infrastructure CLI credentials.
+	".aws", ".config/gh", ".kube", ".config/gcloud", ".azure", ".terraform.d/credentials.tfrc.json",
+	// Git and package-registry tokens.
+	".netrc", ".git-credentials", ".npmrc", ".pypirc",
+	// Secret stores and keyrings (Linux and macOS).
+	".gnupg", ".vault-token", ".password-store", ".local/share/keyrings", ".local/share/kwalletd",
+	"Library/Keychains",
+	// Agent transcripts and prompt history, which hold whatever a session saw.
+	".claude/projects", ".claude/history.jsonl",
+	// Browser profiles (cookies and saved logins), Linux then macOS.
+	".mozilla", "snap/firefox", "snap/chromium", ".config/google-chrome", ".config/chromium",
+	".config/BraveSoftware", ".config/microsoft-edge",
+	"Library/Application Support/Google/Chrome", "Library/Application Support/Chromium",
+	"Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge",
+	"Library/Application Support/Firefox", "Library/Safari", "Library/Cookies",
+	"Library/Containers/com.apple.Safari",
+}
 
 // Ensure returns a bundle for the current source, building it if the source
 // changed. Reuse requires the lock file, which is written last — so a build that
