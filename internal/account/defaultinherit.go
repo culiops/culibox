@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
+	"syscall"
 )
 
 // DefaultAccountFile holds the default account's "inherit personal config"
@@ -17,6 +19,9 @@ import (
 // (Library slice 2). culibox init writes OFF on a fresh install.
 const DefaultAccountFile = "default-account.json"
 
+// maxDefaultAccountFile bounds the tick file read: the document is one member.
+const maxDefaultAccountFile = 64 << 10
+
 type defaultAccountDoc struct {
 	InheritPersonal *bool `json:"inherit_personal"`
 }
@@ -24,9 +29,11 @@ type defaultAccountDoc struct {
 // readDefaultInherit is the tick as root holds it: ON when the file is absent;
 // OFF, with a log line, when it cannot be read as the tick (the user's own
 // config then never reaches a box by accident, and ticking it again rewrites
-// the file).
+// the file). Only a regular file of at most maxDefaultAccountFile bytes is
+// read, opened without blocking and without following a link, and it must be
+// the file the Lstat saw: a named pipe there never holds up serve start.
 func readDefaultInherit(root *os.Root) bool {
-	b, err := root.ReadFile(DefaultAccountFile)
+	b, err := readTickFile(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true
 	}
@@ -42,6 +49,38 @@ func readDefaultInherit(root *os.Root) bool {
 		return false
 	}
 	return *doc.InheritPersonal
+}
+
+func readTickFile(root *os.Root) ([]byte, error) {
+	fi, err := root.Lstat(DefaultAccountFile)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	if fi.Size() > maxDefaultAccountFile {
+		return nil, fmt.Errorf("larger than %d bytes", maxDefaultAccountFile)
+	}
+	f, err := root.OpenFile(DefaultAccountFile, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, errors.New("removed while it was read")
+		}
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || !os.SameFile(st, fi) {
+		return nil, errors.New("changed while it was read")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxDefaultAccountFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxDefaultAccountFile {
+		return nil, fmt.Errorf("larger than %d bytes", maxDefaultAccountFile)
+	}
+	return b, nil
 }
 
 func defaultAccountJSON(on bool) ([]byte, error) {

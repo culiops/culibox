@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // Library slice 2 (B5, R17-R19): the default account follows its tick. No
@@ -145,6 +147,66 @@ func TestDefaultAccountTickUnreadableIsOff(t *testing.T) {
 			defer s.Close()
 			if r, _ := s.Resolve(Default); r.InheritPersonal {
 				t.Fatal("an unreadable tick file reads ON")
+			}
+		})
+	}
+}
+
+// A named pipe, a link or an oversized file at default-account.json never
+// holds up the store: it is not opened as the tick (no read blocks on a pipe
+// with no writer, serve start included) and the tick reads OFF, as for any
+// file that cannot be read as the tick.
+func TestDefaultAccountTickOddFileIsOffWithoutBlocking(t *testing.T) {
+	for _, name := range []string{"fifo", "link", "huge"} {
+		t.Run(name, func(t *testing.T) {
+			data := t.TempDir()
+			p := filepath.Join(data, DefaultAccountFile)
+			switch name {
+			case "fifo":
+				if err := syscall.Mkfifo(p, 0o600); err != nil {
+					t.Skipf("mkfifo: %v", err)
+				}
+			case "link":
+				real := filepath.Join(t.TempDir(), "tick.json")
+				if err := os.WriteFile(real, []byte(`{"inherit_personal":true}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(real, p); err != nil {
+					t.Fatal(err)
+				}
+			case "huge":
+				body := `{"inherit_personal":true}` + strings.Repeat(" ", 1<<20)
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			type opened struct {
+				s   *Store
+				err error
+			}
+			done := make(chan opened, 1)
+			go func() {
+				s, err := Open(filepath.Join(data, "accounts.json"), data, t.TempDir())
+				done <- opened{s, err}
+			}()
+			var o opened
+			select {
+			case o = <-done:
+			case <-time.After(5 * time.Second):
+				if name == "fifo" {
+					// Unblock the stuck open so the test process can end.
+					if f, err := os.OpenFile(p, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+						f.Close()
+					}
+				}
+				t.Fatal("Open blocked on the tick file")
+			}
+			if o.err != nil {
+				t.Fatalf("an odd tick file stopped the store: %v", o.err)
+			}
+			defer o.s.Close()
+			if r, _ := o.s.Resolve(Default); r.InheritPersonal {
+				t.Fatal("an odd tick file reads ON")
 			}
 		})
 	}
