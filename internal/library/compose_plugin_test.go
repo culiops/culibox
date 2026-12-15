@@ -171,7 +171,7 @@ func TestResolvePluginMCPLeftOut(t *testing.T) {
 		{name: "empty name", rec: planSrv("", `{"command":"acme-db"}`),
 			code: bundle.CodePluginServer, reason: "its name is not one CuliBox can use"},
 		{name: "name too long", rec: planSrv(long, `{"command":"acme-db"}`),
-			code: bundle.CodeNameTooLong, reason: "plugin_acme_" + long + ": name too long, rename the token"},
+			code: bundle.CodeNameTooLong, reason: "plugin_acme_" + long + ": name too long"},
 		{name: "inventory left it out", rec: ServerRec{Name: "web", Type: "http", Host: "mcp.example.com", LeftOut: "it does not use https",
 			Config: json.RawMessage(`{"type":"http","url":"http://mcp.example.com/mcp"}`)},
 			code: bundle.CodePluginServer, reason: "it does not use https"},

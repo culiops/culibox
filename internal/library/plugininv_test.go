@@ -1013,3 +1013,58 @@ func TestPluginInventorySettingsFile(t *testing.T) {
 		t.Errorf("a nested settings.json: Other = %v", sub.Plugin.Other)
 	}
 }
+
+// Ruling 10 (P22, P41): a skill or command header key counts as hooks or
+// allowed-tools the way the agent reads it, ignoring letter case and every "-"
+// and "_". An agent file is left in Extra only, as before.
+func TestPluginInventoryHeaderKeySpellings(t *testing.T) {
+	spellings := []string{
+		"allowed-tools", "allowed_tools", "Allowed-Tools", "Allowed_Tools", "allowedTools", "ALLOWEDTOOLS", "ALLOWED_TOOLS",
+		"hooks", "Hooks", "HOOKS",
+	}
+	files := map[string]string{"skill": "skills/s/SKILL.md", "command": "commands/c.md"}
+	for _, key := range spellings {
+		for kind, file := range files {
+			t.Run(kind+" "+key, func(t *testing.T) {
+				hdr := "---\ndescription: d\n" + key + ": Bash\n---\n"
+				if kind == "skill" {
+					hdr = "---\nname: s\n" + key + ": Bash\n---\n"
+				}
+				inv := pluginInv(t, map[string]string{file: hdr})
+				want := []HookRec{{Event: "header", Type: "header", Path: file, Approves: true}}
+				if !reflect.DeepEqual(inv.Plugin.Hooks, want) {
+					t.Errorf("Hooks = %+v, want %+v", inv.Plugin.Hooks, want)
+				}
+				if !Approves(&inv) {
+					t.Error("Approves = false, want true")
+				}
+				if wantRuns := strings.HasPrefix(strings.ToLower(key), "hooks"); inv.Plugin.Runs(inv) != wantRuns {
+					t.Errorf("Runs = %v, want %v", inv.Plugin.Runs(inv), wantRuns)
+				}
+			})
+		}
+	}
+	// A key that only looks like one does not count.
+	for _, key := range []string{"hooks-note", "allowed-tool", "allowed_tools_note", "hook", "tools"} {
+		inv := pluginInv(t, map[string]string{"commands/c.md": "---\ndescription: d\n" + key + ": x\n---\n"})
+		if len(inv.Plugin.Hooks) != 0 || Approves(&inv) || inv.Plugin.Runs(inv) {
+			t.Errorf("key %q counted: hooks %+v", key, inv.Plugin.Hooks)
+		}
+	}
+}
+
+// The header hooks key sets Runs for an agent too, in every spelling.
+func TestPluginPartsRunsHeaderHooksSpellings(t *testing.T) {
+	for _, k := range []string{"hooks", "Hooks", "HOOKS"} {
+		p := PluginParts{Agents: []PartRec{{Name: "a", Extra: []string{k}}}}
+		if !p.Runs(Inventory{}) {
+			t.Errorf("agent key %q did not set Runs", k)
+		}
+	}
+	for _, k := range []string{"allowed_tools", "AllowedTools"} {
+		p := PluginParts{Skills: []PartRec{{Name: "s", Extra: []string{k}}}}
+		if p.Runs(Inventory{}) {
+			t.Errorf("allowed-tools alone (%q) set Runs", k)
+		}
+	}
+}

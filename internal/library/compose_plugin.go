@@ -16,6 +16,12 @@ import (
 // can be given a token (slice 1b); a plugin's own server cannot.
 const ReasonPluginTokenSuffix = "; add it on its own in the Library"
 
+// ReasonPluginNameTooLongFmt is P40: a plugin server's name, with the plugin's
+// name in front, over MaxServerName characters; the argument is that name.
+// Token servers keep 1a's ReasonNameTooLongFmt, which tells the user to rename
+// the token (a plugin's server cannot be renamed).
+const ReasonPluginNameTooLongFmt = "%s: name too long"
+
 // pluginRootVar is the variable a plugin's declaration uses for its own folder.
 // It is the only variable CuliBox fills. CLAUDE_PLUGIN_DATA is never set: a
 // declaration that uses it is left out like any other ${VAR}.
@@ -117,7 +123,7 @@ func pluginServer(plugin string, rec ServerRec, env ResolveEnv) (bundle.LibServe
 	name := PluginServerName(plugin, rec.Name)
 	if rec.Name == "" || !ValidName(name) {
 		if rec.Name != "" && pluginServerPart.MatchString(rec.Name) && len(name) > MaxServerName {
-			return drop(bundle.CodeNameTooLong, fmt.Sprintf(ReasonNameTooLongFmt, name))
+			return drop(bundle.CodeNameTooLong, fmt.Sprintf(ReasonPluginNameTooLongFmt, name))
 		}
 		return drop(bundle.CodePluginServer, reasonPluginName)
 	}

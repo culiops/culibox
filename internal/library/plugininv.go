@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/egress"
@@ -356,8 +357,28 @@ func (b *pluginBuilder) settingsFile() error {
 
 // approvingHeaderKeys are the skill and command header keys that can let the
 // agent act without asking (security F2): a hook, or tools allowed with no
-// prompt. Matched in any letter case.
+// prompt. Matched by headerKeyIs.
 var approvingHeaderKeys = []string{"hooks", "allowed-tools"}
+
+// headerKeyIs reports whether a skill, command or agent header key is want
+// ("hooks" or "allowed-tools"), the way the agent reads a header key (ruling
+// 10): letter case does not count, and neither does any "-" or "_", so
+// allowed_tools, Allowed-Tools, allowedTools and ALLOWEDTOOLS are all
+// allowed-tools. The agent's own rule is inferred, not measured, so this errs
+// toward the key counting, the direction that shows the warning.
+func headerKeyIs(key, want string) bool {
+	return foldHeaderKey(key) == foldHeaderKey(want)
+}
+
+// foldHeaderKey lowercases a header key and drops every "-" and "_".
+func foldHeaderKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, key)
+}
 
 // headerHooks adds one "header" hook per skill or command file whose header
 // has an approving key, so Approves says so and step 2's Hooks row names the
@@ -367,7 +388,7 @@ func (b *pluginBuilder) headerHooks() {
 	for _, recs := range [][]PartRec{b.out.Skills, b.out.Commands} {
 		for _, r := range recs {
 			if slices.ContainsFunc(r.Extra, func(k string) bool {
-				return slices.ContainsFunc(approvingHeaderKeys, func(a string) bool { return strings.EqualFold(k, a) })
+				return slices.ContainsFunc(approvingHeaderKeys, func(a string) bool { return headerKeyIs(k, a) })
 			}) {
 				b.out.Hooks = append(b.out.Hooks, HookRec{Event: headerHookEvent, Type: headerHookEvent, Path: r.Path, Approves: true})
 			}

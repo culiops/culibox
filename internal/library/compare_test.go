@@ -181,16 +181,26 @@ func TestCompareHeaderKeyRemoved(t *testing.T) {
 		[]Change{{Kind: ChangeRemovedSetting, Key: "allowed-tools"}}, false)
 }
 
+// Every key is reported as written. An allowed-tools key in any spelling
+// (ruling 10) also carries its value for the "runs these tools" line; the
+// nested value here reads as its one line.
 func TestCompareHeaderKeySpellings(t *testing.T) {
 	for _, key := range []string{"Allowed-Tools", "allowed_tools", "hooks", "model", "context", "Description", "NAME"} {
 		t.Run(key, func(t *testing.T) {
+			value := ""
+			if headerKeyIs(key, "allowed-tools") {
+				value = "PreToolUse: x"
+			}
 			from := map[string]string{"SKILL.md": mdWith("", "body\n")}
 			to := map[string]string{"SKILL.md": mdWith(key+":\n  PreToolUse: x\n", "body\n")}
-			wantChanges(t, mustCompare(t, from, to), []Change{{Kind: ChangeNewSetting, Key: key}}, false)
+			wantChanges(t, mustCompare(t, from, to), []Change{{Kind: ChangeNewSetting, Key: key, Value: value}}, false)
 			// Changed in a nested line only.
 			from = map[string]string{"SKILL.md": mdWith(key+":\n  PreToolUse: x\n", "body\n")}
 			to = map[string]string{"SKILL.md": mdWith(key+":\n  PreToolUse: y\n", "body\n")}
-			wantChanges(t, mustCompare(t, from, to), []Change{{Kind: ChangeChangedSetting, Key: key}}, false)
+			if value != "" {
+				value = "PreToolUse: y"
+			}
+			wantChanges(t, mustCompare(t, from, to), []Change{{Kind: ChangeChangedSetting, Key: key, Value: value}}, false)
 		})
 	}
 }
@@ -685,5 +695,27 @@ func TestCompareAllowedToolsValueIsAList(t *testing.T) {
 		if len(c.Items) != 1 || c.Items[0].Value != want {
 			t.Errorf("%q: items = %+v, want value %q", hdr, c.Items, want)
 		}
+	}
+}
+
+// Ruling 10 (P41): the update compare names the tools of an allowed-tools
+// header key however the agent reads it: any letter case, "_" for "-".
+func TestCompareAllowedToolsKeySpellings(t *testing.T) {
+	for _, key := range []string{"allowed-tools", "allowed_tools", "Allowed-Tools", "allowedTools", "ALLOWEDTOOLS"} {
+		t.Run(key, func(t *testing.T) {
+			from := map[string]string{"SKILL.md": mdWith("", "body\n")}
+			to := map[string]string{"SKILL.md": mdWith(key+": Bash(*)\n", "body\n")}
+			wantChanges(t, mustCompare(t, from, to),
+				[]Change{{Kind: ChangeNewSetting, Key: key, Value: "Bash(*)"}}, false)
+			from = map[string]string{"SKILL.md": mdWith(key+": Read\n", "body\n")}
+			wantChanges(t, mustCompare(t, from, to),
+				[]Change{{Kind: ChangeChangedSetting, Key: key, Value: "Bash(*)"}}, false)
+		})
+	}
+	// Another key keeps no value.
+	from := map[string]string{"SKILL.md": mdWith("", "body\n")}
+	for _, key := range []string{"allowed-tool", "tools", "hooks"} {
+		to := map[string]string{"SKILL.md": mdWith(key+": Bash(*)\n", "body\n")}
+		wantChanges(t, mustCompare(t, from, to), []Change{{Kind: ChangeNewSetting, Key: key}}, false)
 	}
 }

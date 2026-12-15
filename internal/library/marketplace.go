@@ -30,6 +30,9 @@ const (
 	PluginElsewhereAddressFormat = "It lives in another repository. To add it, use this address: %s"
 	// NoPluginFormat is P19 and takes the plugin's name.
 	NoPluginFormat = "There is no plugin named %s in this repository."
+	// NoPluginAnyText is P38: the refusal when the name is empty or not one
+	// that can be shown.
+	NoPluginAnyText = "There is no plugin with that name in this repository."
 	// MarketTooLargeText is for a marketplace file over its size limit or one
 	// that lists more than MaxMarketPlugins. It is not in the Words table.
 	MarketTooLargeText = "This marketplace is too large to read."

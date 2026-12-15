@@ -128,7 +128,7 @@ func Compare(from, to Inventory, fromDir, toDir string) (Changes, error) {
 		default:
 			continue
 		}
-		if key == "allowed-tools" {
+		if headerKeyIs(key, "allowed-tools") {
 			ch.Value = cutUTF8(toolList(tb.val), changeValueMax)
 		}
 		c.Items = append(c.Items, ch)

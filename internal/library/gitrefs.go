@@ -54,7 +54,7 @@ func (f Fetcher) Refs(ctx context.Context, a Address, wantHeads bool) (RemoteRef
 
 	refs, err := r.listRefs(ctx, wantHeads)
 	if err != nil {
-		return RemoteRefs{}, netErr(err, r.stopProxy, lim)
+		return RemoteRefs{}, netErr(err, r.stopProxy, r.capRefusal)
 	}
 	if errors.Is(end(), egress.ErrTooLarge) {
 		return RemoteRefs{}, refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
@@ -300,7 +300,7 @@ func checkWant(w FetchWant, want []FoundSkill, lim Limits) error {
 func (r *fetchRun) fetchWant(ctx context.Context, w FetchWant, depth string) error {
 	if _, err := r.run(ctx, "fetch", depth, "--no-tags", "--no-write-fetch-head",
 		"--no-recurse-submodules", "--", r.url, "+"+w.Ref+":"+fetchedRef); err != nil {
-		return netErr(err, r.stopProxy, r.lim)
+		return netErr(err, r.stopProxy, r.capRefusal)
 	}
 	got, err := r.revParse(ctx, fetchedRef)
 	if err != nil {

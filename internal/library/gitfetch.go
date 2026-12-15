@@ -180,6 +180,18 @@ func refuseTooLarge(files, bytes int64) *Refusal {
 	return &Refusal{Code: "too_large", Text: fmt.Sprintf(TooLargeFormat, files, bytes>>20)}
 }
 
+// capRefusal is the too_large refusal for a fetch that ran past a transfer or
+// listing cap: the skill cap, or for a plugin fetch (P39) the plugin's own
+// limits of files and bytes.
+func (r *fetchRun) capRefusal() *Refusal { return capRefusal(r.lim, r.plugin) }
+
+func capRefusal(lim Limits, plugin bool) *Refusal {
+	if plugin {
+		return refuseTooLarge(lim.PluginFiles, lim.PluginBytes)
+	}
+	return refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
+}
+
 func refuseUnsafe(reason string) *Refusal {
 	return &Refusal{Code: "unsafe_content", Text: fmt.Sprintf(UnsafeFormat, reason), reason: reason}
 }
@@ -261,6 +273,10 @@ type fetchRun struct {
 	url   string
 	lim   Limits
 	repo  string // the fetch's own bare repository; every call runs in it
+
+	// plugin is set by Fetcher.Plugin: a refusal for a fetch past a cap then
+	// names the plugin's limits (P39), not the skill cap.
+	plugin bool
 
 	tmpRoot   string   // TmpRoot, absolute
 	tr        *os.Root // a Root on tmpRoot, open until end
@@ -433,17 +449,17 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 // a transfer past the byte cap, an object git cannot take: each is the error
 // (or refusal) netErr makes of it.
 func (r *fetchRun) fetchCommit(ctx context.Context, a Address) (refPick, string, error) {
-	lim, stopProxy := r.lim, r.stopProxy
+	stopProxy := r.stopProxy
 	p, err := r.pickRef(ctx, a)
 	if err != nil {
-		return refPick{}, "", netErr(err, stopProxy, lim)
+		return refPick{}, "", netErr(err, stopProxy, r.capRefusal)
 	}
 	if _, err := r.run(ctx, "fetch", "--depth=1", "--no-tags", "--no-write-fetch-head",
 		"--no-recurse-submodules", "--", r.url, "+"+p.ref+":"+fetchedRef); err != nil {
-		return refPick{}, "", netErr(err, stopProxy, lim)
+		return refPick{}, "", netErr(err, stopProxy, r.capRefusal)
 	}
 	if errors.Is(stopProxy(), egress.ErrTooLarge) {
-		return refPick{}, "", refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
+		return refPick{}, "", r.capRefusal()
 	}
 	got, err := r.revParse(ctx, fetchedRef)
 	if err != nil {
@@ -463,13 +479,13 @@ func (r *fetchRun) fetchCommit(ctx context.Context, a Address) (refPick, string,
 // proxy's byte cap, git's transfer fsck, or GIT_ALLOC_LIMIT. The two git
 // texts are git 2.39.5's (measured); another git's wording only loses the
 // specific words, never the refusal.
-func netErr(err error, stopProxy func() error, lim Limits) error {
+func netErr(err error, stopProxy func() error, tooLarge func() *Refusal) error {
 	var ref *Refusal
 	if errors.As(err, &ref) {
 		return err
 	}
 	if errors.Is(stopProxy(), egress.ErrTooLarge) || strings.Contains(err.Error(), "attempting to allocate") {
-		return refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
+		return tooLarge()
 	}
 	if strings.Contains(err.Error(), "fsck error") {
 		return refuseUnsafe(reasonGitRefused)
@@ -596,7 +612,7 @@ func (r *fetchRun) listRemote(ctx context.Context, opts []string, patterns ...st
 	out := &capWriter{max: listMaxBytes, maxLines: listMaxLines}
 	if err := r.stream(lctx, out, args...); err != nil {
 		if errors.Is(err, errOverCap) {
-			return "", refuseTooLarge(r.lim.AddSkills*r.lim.SkillFiles, r.lim.FetchBytes)
+			return "", r.capRefusal()
 		}
 		return "", fmt.Errorf("library: listing the repository: %w", err)
 	}
@@ -697,7 +713,7 @@ func (r *fetchRun) lsTree(ctx context.Context, commit string) ([]treeEntry, erro
 	out := &capWriter{max: treeMaxBytes}
 	if err := r.stream(ctx, out, "ls-tree", "-r", "-z", "-l", "--full-tree", commit); err != nil {
 		if errors.Is(err, errOverCap) {
-			return nil, refuseTooLarge(r.lim.AddSkills*r.lim.SkillFiles, r.lim.FetchBytes)
+			return nil, r.capRefusal()
 		}
 		return nil, fmt.Errorf("library: listing the fetched files: %w", err)
 	}

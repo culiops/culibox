@@ -112,7 +112,7 @@ func (p *PluginParts) Runs(inv Inventory) bool {
 	}
 	for _, recs := range [][]PartRec{p.Skills, p.Commands, p.Agents} {
 		for _, r := range recs {
-			if slices.ContainsFunc(r.Extra, func(k string) bool { return strings.EqualFold(k, "hooks") }) {
+			if slices.ContainsFunc(r.Extra, func(k string) bool { return headerKeyIs(k, "hooks") }) {
 				return true
 			}
 		}

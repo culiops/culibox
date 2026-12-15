@@ -115,6 +115,7 @@ func (f Fetcher) Plugin(ctx context.Context, a Address, name string) (found Foun
 		return Found{}, err
 	}
 	defer end()
+	r.plugin = true
 	p, commit, err := r.fetchCommit(ctx, a)
 	if err != nil {
 		return Found{}, err
@@ -177,7 +178,10 @@ func indexTree(tree []treeEntry) map[string]treeEntry {
 }
 
 func noPlugin(name string) *Refusal {
-	return &Refusal{Code: "no_plugin", Text: fmt.Sprintf(NoPluginFormat, cleanName(name))}
+	if n := cleanName(name); n != "" {
+		return &Refusal{Code: "no_plugin", Text: fmt.Sprintf(NoPluginFormat, n)}
+	}
+	return &Refusal{Code: "no_plugin", Text: NoPluginAnyText}
 }
 
 // readBlob reads one blob of the tree, at most max bytes, which must be what

@@ -1,10 +1,13 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/clone"
+	"github.com/culiops/culibox/internal/egress"
 )
 
 // pluginRepo is a repository whose top holds a marketplace of three plugins
@@ -112,7 +116,7 @@ func TestFetchPluginFromMarketplace(t *testing.T) {
 			name, code, text string
 		}{
 			{"nobody", "no_plugin", fmt.Sprintf(NoPluginFormat, "nobody")},
-			{"", "no_plugin", fmt.Sprintf(NoPluginFormat, "")},
+			{"", "no_plugin", NoPluginAnyText},
 			{"X", "no_plugin", fmt.Sprintf(NoPluginFormat, "X")},
 			{"gone", "no_plugin", fmt.Sprintf(NoPluginFormat, "gone")},
 			{"parts", "unsafe_content", unsafeText(reasonMarketParts)},
@@ -237,7 +241,7 @@ func TestFetchPluginBrowseFolder(t *testing.T) {
 			t.Fatalf("Marketplace = %v, want ErrNotPlugin", err)
 		}
 		_, err = f.Plugin(context.Background(), browseAddr("main", "plugins/y"), "")
-		wantFetchRefusal(t, f, err, "no_plugin", fmt.Sprintf(NoPluginFormat, ""))
+		wantFetchRefusal(t, f, err, "no_plugin", NoPluginAnyText)
 	})
 	t.Run("a browse address names no marketplace entry", func(t *testing.T) {
 		// The folder holds no manifest, so the marketplace at the top is not
@@ -705,4 +709,90 @@ func (g *failLaterBlobs) Stream(ctx context.Context, dir string, env []string, s
 		}
 	}
 	return g.real.(clone.StreamGit).Stream(ctx, dir, env, stdin, stdout, args...)
+}
+
+// P38: an empty cleaned name has its own text, with no double space.
+func TestFetchPluginEmptyNameText(t *testing.T) {
+	if NoPluginAnyText != "There is no plugin with that name in this repository." {
+		t.Fatalf("NoPluginAnyText = %q", NoPluginAnyText)
+	}
+	r := noPlugin("")
+	if r.Code != "no_plugin" || r.Text != NoPluginAnyText {
+		t.Fatalf("noPlugin(\"\") = %q %q", r.Code, r.Text)
+	}
+	for _, name := range []string{strings.Repeat("a", 101), "café", "a\nb"} {
+		if r := noPlugin(name); r.Text != NoPluginAnyText {
+			t.Errorf("noPlugin(%q) = %q, want the any-name text", name, r.Text)
+		}
+	}
+	if r := noPlugin("x"); r.Text != fmt.Sprintf(NoPluginFormat, "x") {
+		t.Errorf("a named refusal = %q", r.Text)
+	}
+}
+
+// P39: a plugin fetch past a transfer or listing cap reports the plugin's own
+// limits (1000 files, 16 MB), not the skill cap.
+func TestFetchPluginOutputCapsNameThePluginLimits(t *testing.T) {
+	lim := DefaultLimits()
+	text := fmt.Sprintf(TooLargeFormat, lim.PluginFiles, lim.PluginBytes>>20)
+	if text != "This is too large to add (limit: 1000 files, 16 MB)." {
+		t.Fatalf("text = %q", text)
+	}
+	okRun := func(ctx context.Context, sub string) ([]byte, error) {
+		if sub == "rev-parse" {
+			return []byte(fakeSHA + "\n"), nil
+		}
+		return nil, nil
+	}
+	tag := fakeSHA + "\trefs/tags/v1.0.0\n"
+	for name, stream := range map[string]func(ctx context.Context, sub string, w io.Writer) error{
+		"ls-remote bytes": func(_ context.Context, sub string, w io.Writer) error {
+			return floodLines(w, fakeSHA+"\trefs/tags/"+strings.Repeat("x", 148)+"\n", 6000)
+		},
+		"ls-remote lines": func(_ context.Context, sub string, w io.Writer) error {
+			return floodLines(w, fakeSHA+"\trefs/tags/t1234567890\n", 10001)
+		},
+		"ls-tree bytes": func(_ context.Context, sub string, w io.Writer) error {
+			if sub == "ls-remote" {
+				_, err := io.WriteString(w, tag)
+				return err
+			}
+			return floodLines(w, "100644 blob "+fakeSHA+"      1\tf/"+strings.Repeat("y", 200)+"\x00", 80000)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := Fetcher{Git: scriptGit{run: okRun, stream: stream}, TmpRoot: filepath.Join(t.TempDir(), "tmp"), testAnyGit: true,
+				Dialer: noNetwork(), Limits: lim}
+			_, err := f.Plugin(context.Background(), plainAddr, "x")
+			wantFetchRefusal(t, f, err, "too_large", text)
+		})
+	}
+}
+
+// The same for the transfer cap counted by the fetch's own proxy.
+func TestFetchPluginProxyCapNamesThePluginLimits(t *testing.T) {
+	d := egress.PinnedDialer{
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+		},
+		Dial: func(context.Context, netip.AddrPort) (net.Conn, error) {
+			client, remote := net.Pipe()
+			go func() {
+				defer remote.Close()
+				chunk := bytes.Repeat([]byte{0x16}, 64<<10)
+				for {
+					if _, err := remote.Write(chunk); err != nil {
+						return
+					}
+				}
+			}()
+			return client, nil
+		},
+		HostAddrs: func() ([]netip.Addr, error) { return nil, nil },
+	}
+	f := Fetcher{Git: execGit(t), TmpRoot: filepath.Join(t.TempDir(), "tmp"), Dialer: d,
+		Limits: Limits{FetchBytes: 16 << 10}}
+	_, err := f.Plugin(context.Background(), plainAddr, "x")
+	lim := f.Limits.withDefaults()
+	wantFetchRefusal(t, f, err, "too_large", fmt.Sprintf(TooLargeFormat, lim.PluginFiles, lim.PluginBytes>>20))
 }
