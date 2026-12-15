@@ -325,3 +325,104 @@ test("the LIBU_ words never say profile, commit, tag, SHA or diff (W1-W36)", () 
   const src = fs.readFileSync(path.join(__dirname, "..", "static", "libraryupdates.js"), "utf8");
   assert.ok(!/globalThis\[/.test(src), "bare names behind typeof, never globalThis[X]");
 });
+
+// ---- Library slice 2, Task 11: plugins in the update flow (all words draft) ----
+
+const PLUGIN_DOC = {
+  from: { commit: "a", tag: "v1.0.0" },
+  to: { commit: "b", tag: "v1.1.0" },
+  text: true,
+  used_by: ["infra-prod"],
+  items: [
+    { kind: "new_script", path: "tools/run.sh" },
+    { kind: "new_hook", key: "PreToolUse", value: "deny.sh", path: "hooks/hooks.json" },
+    { kind: "changed_hook", key: "Stop", value: "x.sh", path: "hooks/hooks.json" },
+    { kind: "removed_hook", key: "PreToolUse", value: "deny.sh", path: "hooks/hooks.json" },
+    { kind: "new_mcp", name: "grafana", path: ".mcp.json" },
+    { kind: "changed_mcp", name: "grafana", path: ".mcp.json" },
+    { kind: "removed_mcp", name: "grafana", path: ".mcp.json" },
+    { kind: "new_lsp", name: "go", path: ".lsp.json" },
+    { kind: "changed_lsp", name: "go", path: ".lsp.json" },
+    { kind: "removed_lsp", name: "go", path: ".lsp.json" },
+    { kind: "new_program", name: "bin/tool", path: "bin/tool" },
+    { kind: "changed_program", name: "watch.sh", path: "monitors/monitors.json" },
+    { kind: "new_part", key: "command", name: "deploy/run", value: "allowed-tools, model", path: "commands/deploy/run.md" },
+    { kind: "new_setting", key: "allowed_tools", value: "Bash(*)", path: "commands/run.md" },
+    { kind: "changed_setting", key: "settings.permissions", path: ".claude-plugin/plugin.json" },
+    { kind: "removed_setting", key: "userConfig.token", path: ".claude-plugin/plugin.json" },
+    { kind: "new_setting", key: "themes/" },
+  ],
+};
+
+test("libuWhatsNew for a plugin: the item words (the brief's, and a line each for a removed server and language server)", () => {
+  const r = U.libuWhatsNew(PLUGIN_DOC, "acme", "plugin");
+  assert.deepStrictEqual(r.items.map((i) => i.text), [
+    "New script: tools/run.sh",
+    "Adds a hook: PreToolUse: deny.sh",
+    "Changes a hook: Stop",
+    "Removes a hook: PreToolUse",
+    "Adds an MCP server: grafana",
+    "Changes an MCP server: grafana",
+    "Removes an MCP server: grafana",
+    "Starts a new program: go",
+    "Starts a new program: go",
+    "Removes a language server: go",
+    "Starts a new program: bin/tool",
+    "Starts a new program: watch.sh",
+    "Adds command deploy/run with settings: allowed-tools, model",
+    "New setting: runs these tools without asking: Bash(*)",
+    "Changed setting: settings.permissions",
+    "Removed setting: userConfig.token",
+    "New setting: themes/",
+  ]);
+  assert.strictEqual(r.title, "What is new in acme");
+  assert.strictEqual(r.line, "v1.0.0 → v1.1.0");
+  assert.strictEqual(r.text, "Everything else that changed is text.");
+});
+
+test("libuWhatsNew for a plugin: View opens the item's own file, the old version for a removed item, nothing with no file", () => {
+  const r = U.libuWhatsNew(PLUGIN_DOC, "acme", "plugin");
+  const view = r.items.map((i) => i.viewPath + "@" + i.viewVersion);
+  assert.deepStrictEqual(view, [
+    "tools/run.sh@to", "hooks/hooks.json@to", "hooks/hooks.json@to", "hooks/hooks.json@from", ".mcp.json@to", ".mcp.json@to", ".mcp.json@from",
+    ".lsp.json@to", ".lsp.json@to", ".lsp.json@from", "bin/tool@to", "monitors/monitors.json@to", "commands/deploy/run.md@to",
+    "commands/run.md@to", ".claude-plugin/plugin.json@to", ".claude-plugin/plugin.json@from", "@to",
+  ]);
+  // A skill's settings are in SKILL.md, whatever path the item carries.
+  const s = U.libuWhatsNew({ items: [{ kind: "new_setting", key: "model" }, { kind: "removed_setting", key: "model" }] }, "x", "skill");
+  assert.deepStrictEqual(s.items.map((i) => i.viewPath + "@" + i.viewVersion), ["SKILL.md@to", "SKILL.md@from"]);
+  const none = U.libuWhatsNew({ items: [{ kind: "new_setting", key: "model" }] }, "x");
+  assert.strictEqual(none.items[0].viewPath, "SKILL.md", "no kind is a skill");
+});
+
+test("libuWhatsNew for a plugin: a hook without a command says the event only; every plugin kind the server sends has a line", () => {
+  const r = U.libuWhatsNew({ items: [{ kind: "new_hook", key: "Stop", path: "hooks/hooks.json" }] }, "x", "plugin");
+  assert.strictEqual(r.items[0].text, "Adds a hook: Stop");
+  const kinds = ["new_script", "changed_script", "new_setting", "changed_setting", "removed_setting", "new_hook", "changed_hook", "removed_hook",
+    "new_mcp", "changed_mcp", "removed_mcp", "new_lsp", "changed_lsp", "removed_lsp", "new_program", "changed_program", "new_part"];
+  for (const k of kinds) {
+    assert.ok(U.libuWhatsNew({ items: [{ kind: k, key: "k", name: "n", path: "p" }] }, "x", "plugin").items.length === 1, k + " has a line");
+  }
+});
+
+test("libuCell: a plugin row has the skill row's states (offer with review, blocked with the plugin reasons, go back)", () => {
+  const plugin = (update, o) => Object.assign({ name: "acme", kind: "plugin", origin: "added", source: { type: "git" }, version: ver({ tag: "v1.0.0", seen: loc(2026, 11, 12) }), update }, o);
+  const c = U.libuCell(plugin({ state: "offer", review: true, to: ver({ tag: "v1.1.0" }) }), NOW);
+  assert.strictEqual(c.chip, "Update available");
+  assert.strictEqual(c.chipVersion, "v1.1.0");
+  assert.strictEqual(c.action, "review");
+  const b = U.libuCell(plugin({ state: "blocked", reason: "its plugin is no longer in the same folder", to: ver({ tag: "v1.1.0" }) }), NOW);
+  assert.deepStrictEqual(b.nameLines.map((l) => l.text), ["v1.1.0 cannot be offered: its plugin is no longer in the same folder."]);
+  const back = U.libuCell(plugin({ state: "none" }, { previous: ver({ tag: "v0.9.0" }) }), NOW);
+  assert.strictEqual(back.nameLines.at(-1).link, "Go back to the previous version");
+});
+
+test("the update routes are built from the entry's kind: skill, plugin, and a skill when no kind is given", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "libraryupdates.js"), "utf8");
+  const line = src.split("\n").find((l) => l.startsWith("const libuEntryUrl = "));
+  assert.ok(line, "libuEntryUrl is found");
+  const f = vm.runInNewContext("(" + line.replace(/^const libuEntryUrl = /, "").replace(/;$/, "") + ")");
+  assert.strictEqual(f({ kind: "plugin", name: "acme" }), "/api/library/entries/plugin/acme");
+  assert.strictEqual(f({ kind: "skill", name: "a b" }), "/api/library/entries/skill/a%20b");
+  assert.strictEqual(f({ name: "x" }), "/api/library/entries/skill/x");
+});

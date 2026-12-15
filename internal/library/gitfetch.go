@@ -157,6 +157,9 @@ type Found struct {
 type FoundSkill struct {
 	Name, Path string
 	Inventory  Inventory
+	// Plugin is set for a plugin entry (Fetcher.Version): Path is the plugin's
+	// folder and the fetch reads it by the plugin folder rule.
+	Plugin bool
 }
 
 // errRefMoved is a ref that pointed elsewhere when it was fetched than when it

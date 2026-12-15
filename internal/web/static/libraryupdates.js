@@ -46,6 +46,17 @@ const LIBU_CHANGED_TOOLS = (list) => "Changed setting: runs these tools without 
 const LIBU_NEW_SETTING = (key) => "New setting: " + key; // W21
 const LIBU_CHANGED_SETTING = (key) => "Changed setting: " + key; // W22
 const LIBU_REMOVED_SETTING = (key) => "Removed setting: " + key; // W23
+// A plugin's items (Library slice 2, Task 11; all draft). W24 is 1c's, now used. The two "Removes" lines and the part line are the
+// controller's rulings (a removed hook, server or language server is an item too; a new command, agent or skill with settings is one).
+const LIBU_NEW_MCP = (name) => "Adds an MCP server: " + name; // W24
+const LIBU_CHANGED_MCP = (name) => "Changes an MCP server: " + name;
+const LIBU_REMOVED_MCP = (name) => "Removes an MCP server: " + name;
+const LIBU_NEW_HOOK = (event, command) => "Adds a hook: " + event + (command !== "" ? ": " + command : "");
+const LIBU_CHANGED_HOOK = (event) => "Changes a hook: " + event;
+const LIBU_REMOVED_HOOK = (event) => "Removes a hook: " + event;
+const LIBU_NEW_PROGRAM = (name) => "Starts a new program: " + name; // a language server or a program the plugin starts, added or changed
+const LIBU_REMOVED_LSP = (name) => "Removes a language server: " + name;
+const LIBU_NEW_PART = (kind, name, keys) => "Adds " + kind + " " + name + " with settings: " + keys;
 const LIBU_TEXT_TOO = "Everything else that changed is text."; // W25
 const LIBU_USED_BY = (names) => "Used by: " + [].concat(names).join(", ") + ". Sessions that are running keep the version they started with."; // W26
 const LIBU_USED_BY_NONE = "No project uses it."; // W27: the same words as 1a's LIB_REMOVE_NONE
@@ -232,30 +243,49 @@ function libuHeaderKeyIs(key, want) {
 }
 
 // libuItem: one change of the "What is new" list -> {text, viewPath, viewVersion} or null for a kind this build does not know.
-// View opens viewPath of the new version ("to"); a removed setting is viewed in the version it was in ("from").
-function libuItem(it) {
+// View opens viewPath of the new version ("to"); a removed item is viewed in the version it was in ("from"). A skill's settings are all in
+// SKILL.md; a plugin's item names its own file (path), and with none ("") there is nothing to view. kind is the entry's ("skill" when
+// absent).
+function libuItem(it, kind) {
   const o = libuObj(it);
   const path = libuStr(o.path);
   const key = libuStr(o.key);
-  const tools = libuHeaderKeyIs(key, "allowed-tools") && libuStr(o.value) !== "";
+  const name = libuStr(o.name);
+  const value = libuStr(o.value);
+  const tools = libuHeaderKeyIs(key, "allowed-tools") && value !== "";
+  const file = kind === "plugin" ? path : "SKILL.md";
+  const to = (text, viewPath) => ({ text, viewPath, viewVersion: "to" });
+  const from = (text, viewPath) => ({ text, viewPath, viewVersion: "from" });
   switch (o.kind) {
-    case "new_script": return { text: LIBU_NEW_SCRIPT(path), viewPath: path, viewVersion: "to" };
-    case "changed_script": return { text: LIBU_CHANGED_SCRIPT(path), viewPath: path, viewVersion: "to" };
-    case "new_setting": return { text: tools ? LIBU_NEW_TOOLS(o.value) : LIBU_NEW_SETTING(key), viewPath: "SKILL.md", viewVersion: "to" };
-    case "changed_setting": return { text: tools ? LIBU_CHANGED_TOOLS(o.value) : LIBU_CHANGED_SETTING(key), viewPath: "SKILL.md", viewVersion: "to" };
-    case "removed_setting": return { text: LIBU_REMOVED_SETTING(key), viewPath: "SKILL.md", viewVersion: "from" };
+    case "new_script": return to(LIBU_NEW_SCRIPT(path), path);
+    case "changed_script": return to(LIBU_CHANGED_SCRIPT(path), path);
+    case "new_setting": return to(tools ? LIBU_NEW_TOOLS(value) : LIBU_NEW_SETTING(key), file);
+    case "changed_setting": return to(tools ? LIBU_CHANGED_TOOLS(value) : LIBU_CHANGED_SETTING(key), file);
+    case "removed_setting": return from(LIBU_REMOVED_SETTING(key), file);
+    case "new_hook": return to(LIBU_NEW_HOOK(key, value), path);
+    case "changed_hook": return to(LIBU_CHANGED_HOOK(key), path);
+    case "removed_hook": return from(LIBU_REMOVED_HOOK(key), path);
+    case "new_mcp": return to(LIBU_NEW_MCP(name), path);
+    case "changed_mcp": return to(LIBU_CHANGED_MCP(name), path);
+    case "removed_mcp": return from(LIBU_REMOVED_MCP(name), path);
+    case "new_lsp":
+    case "changed_lsp":
+    case "new_program":
+    case "changed_program": return to(LIBU_NEW_PROGRAM(name), path);
+    case "removed_lsp": return from(LIBU_REMOVED_LSP(name), path);
+    case "new_part": return to(LIBU_NEW_PART(key, name, value), path);
     default: return null;
   }
 }
 
-// libuWhatsNew (W15-W27): the "What is new" dialog from GET .../update's reply (doc) -> {title, line, items, text, usedBy}
+// libuWhatsNew (W15-W27): the "What is new" dialog from GET .../update's reply (doc) for an entry of kind `kind` -> {title, line, items, text, usedBy}
 //   text is W25 when text changed too, else "".
-function libuWhatsNew(doc, name) {
+function libuWhatsNew(doc, name, kind) {
   const d = libuObj(doc);
   return {
     title: LIBU_NEW_TITLE(name),
     line: LIBU_FROM_TO(libuVersionLabel(d.from), libuVersionLabel(d.to)),
-    items: (Array.isArray(d.items) ? d.items : []).map(libuItem).filter((x) => x !== null),
+    items: (Array.isArray(d.items) ? d.items : []).map((x) => libuItem(x, kind)).filter((x) => x !== null),
     text: d.text === true ? LIBU_TEXT_TOO : "",
     usedBy: libuUsedBy(d.used_by),
   };
@@ -305,14 +335,14 @@ function libuStep2Row(follows, tag) {
 // One update or go back at a time: its dialogs follow each other, and a second click while the view loads asks nothing twice.
 let libuRunning = false;
 
-const libuEntryUrl = (name) => "/api/library/entries/skill/" + encodeURIComponent(name);
+const libuEntryUrl = (entry) => "/api/library/entries/" + (entry.kind === "plugin" ? "plugin" : "skill") + "/" + encodeURIComponent(entry.name);
 
 // libuAskNews: the "What is new" dialog (mock C2) for the view `doc`. A View closes it, shows that file of the new version (of the
 // old one for a removed setting), and asks again with the same list, as step 2 of adding a skill does (askDialog holds one dialog at
 // a time). Cancel is the focused button (J1). -> true when the user chose Update. Closing it any other way (Cancel, Esc, the cross) is
 // recorded (libuDeclined, #446) with `to`, the commit the user saw.
 async function libuAskNews(entry, doc, to) {
-  const w = libuWhatsNew(doc, entry.name);
+  const w = libuWhatsNew(doc, entry.name, entry.kind);
   const commitOf = (side) => libuStr(libuObj(libuObj(doc)[side]).commit);
   for (;;) {
     let viewing = null;
@@ -323,10 +353,14 @@ async function libuAskNews(entry, doc, to) {
       for (const it of w.items) {
         const row = libpEl("span", "t-md lib-warn");
         row.appendChild(document.createTextNode(it.text));
+        if (it.viewPath === "") {
+          list.appendChild(row); // a plugin item with no file to open (a folder of themes)
+          continue;
+        }
         const b = libpEl("button", "link", LIBU_VIEW);
         b.type = "button";
         b.onclick = async () => {
-          const url = libuEntryUrl(entry.name) + "/file?path=" + encodeURIComponent(it.viewPath) + "&version=" + encodeURIComponent(commitOf(it.viewVersion));
+          const url = libuEntryUrl(entry) + "/file?path=" + encodeURIComponent(it.viewPath) + "&version=" + encodeURIComponent(commitOf(it.viewVersion));
           const items = await withPending(b, LIB_LOADING, async () => [Object.assign({ path: it.viewPath }, await libpFetchText(url))]);
           if (settled) return; // the dialog was closed while the file loaded
           viewing = { title: entry.name, items };
@@ -361,7 +395,7 @@ async function libuAskNews(entry, doc, to) {
 // still gets the app's usual signed-out note). The text-only confirmation and Go back send nothing.
 function libuDeclined(entry, to) {
   try {
-    const sent = api(libuEntryUrl(entry.name) + "/declined", libpPost({ to }));
+    const sent = api(libuEntryUrl(entry) + "/declined", libpPost({ to }));
     if (sent && typeof sent.catch === "function") sent.catch(() => {});
   } catch (e) {
     // dropped, as a failed request is
@@ -395,7 +429,7 @@ async function libuUpdate(entry, btn) {
     setLibraryErr("");
     let doc;
     try {
-      doc = await withPending(btn, LIB_LOADING, () => api(libuEntryUrl(entry.name) + "/update"));
+      doc = await withPending(btn, LIB_LOADING, () => api(libuEntryUrl(entry) + "/update"));
     } catch (e) {
       await libuRefused(e);
       return;
@@ -410,7 +444,7 @@ async function libuUpdate(entry, btn) {
     const review = typeof libuObj(doc).review === "boolean" ? doc.review : libuObj(entry.update).review === true;
     if (!(review ? await libuAskNews(entry, doc, to) : await libuAskText(entry, doc))) return;
     try {
-      await api(libuEntryUrl(entry.name) + "/update", libpPost({ to, review }));
+      await api(libuEntryUrl(entry) + "/update", libpPost({ to, review }));
     } catch (e) {
       await libuRefused(e);
       return;
@@ -435,7 +469,7 @@ async function libuBack(entry) {
     const r = await askDialog({ title: t.title, body: t.usedBy, confirmLabel: LIBU_GO_BACK, cancelLabel: LIBU_CANCEL });
     if (r.outcome !== "confirm") return;
     try {
-      await api(libuEntryUrl(entry.name) + "/back", libpPost({ to }));
+      await api(libuEntryUrl(entry) + "/back", libpPost({ to }));
     } catch (e) {
       await libuRefused(e);
       return;
@@ -481,7 +515,8 @@ if (typeof module !== "undefined" && module.exports) {
     LIBU_SEEN, LIBU_NEWER, LIBU_SEEN_TODAY, LIBU_SEEN_ONE_DAY, LIBU_SEEN_DAYS, LIBU_OFFERED_ON, LIBU_OFFERED_SOON,
     LIBU_UPDATED_TODAY, LIBU_UPDATED_ONE_DAY, LIBU_UPDATED_DAYS, LIBU_CANNOT_OFFER,
     LIBU_NEW_TITLE, LIBU_FROM_TO, LIBU_NEW_SCRIPT, LIBU_CHANGED_SCRIPT, LIBU_NEW_TOOLS, LIBU_CHANGED_TOOLS, LIBU_NEW_SETTING,
-    LIBU_CHANGED_SETTING, LIBU_REMOVED_SETTING, LIBU_TEXT_TOO, LIBU_USED_BY, LIBU_USED_BY_NONE, LIBU_CANCEL, LIBU_CONFIRM_UPDATE,
+    LIBU_CHANGED_SETTING, LIBU_REMOVED_SETTING, LIBU_NEW_MCP, LIBU_CHANGED_MCP, LIBU_REMOVED_MCP, LIBU_NEW_HOOK, LIBU_CHANGED_HOOK, LIBU_REMOVED_HOOK,
+    LIBU_NEW_PROGRAM, LIBU_REMOVED_LSP, LIBU_NEW_PART, LIBU_TEXT_TOO, LIBU_USED_BY, LIBU_USED_BY_NONE, LIBU_CANCEL, LIBU_CONFIRM_UPDATE,
     LIBU_CONFIRM_TITLE, LIBU_CONFIRM_TEXT_ONLY, LIBU_BACK_TITLE, LIBU_GO_BACK,
     LIBU_OFF_LINE, LIBU_COUNT_LABEL, LIBU_HEALTH_NAME, LIBU_HEALTH_OFFERS, LIBU_HEALTH_OFF, LIBU_HEALTH_OK, LIBU_OPEN_LIBRARY,
     LIBU_HEALTH_LOOK, LIBU_STEP2_NAME, LIBU_STEP2_TAGS, LIBU_STEP2_BRANCH, LIBU_STEP2_FIXED,

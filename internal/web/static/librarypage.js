@@ -126,8 +126,8 @@ function libpRow(r, kind) {
   const tb = libpEl("tbody", "crow");
   const tr = libpEl("tr");
   const entry = libpEntryOf(kind, r.name);
-  // An added skill carries its update states (the Version cell below is libRowVersion's alone); an MCP row has none.
-  const upd = kind === "skill" ? libuCell(entry, Date.now()) : null;
+  // An added skill or plugin carries its update states (the Version cell below is libRowVersion's alone); an MCP row has none.
+  const upd = kind === "skill" || kind === "plugin" ? libuCell(entry, Date.now()) : null;
   tr.appendChild(libpCell({ text: r.name, mono: true, sub: r.sub, subMono: r.subMono, chip: r.chip, lines: upd ? libpStateLines(upd, entry) : null }));
   tr.appendChild(libpCell({ text: r.from }));
   tr.appendChild(libpCell({ text: r.version, mono: r.versionMono, muted: r.versionMuted }));

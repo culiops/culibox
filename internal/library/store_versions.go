@@ -18,13 +18,17 @@ import (
 // (then the error is also ErrNotFound). The caller drops its result.
 var ErrChanged = errors.New("library: the entry changed meanwhile")
 
-// basedOnLocked is the index in s.added of the added skill name whose current
+// hasVersions reports a kind whose entries keep versions on disk and are
+// updated: a skill and a plugin (an MCP entry holds no files).
+func hasVersions(k Kind) bool { return k == KindSkill || k == KindPlugin }
+
+// basedOnLocked is the index in s.added of the added skill or plugin name whose current
 // commit is still basedOn. s.mu must be held.
 func (s *Store) basedOnLocked(k Kind, name, basedOn string) (int, error) {
 	if s.loadErr != nil {
 		return -1, s.loadErr
 	}
-	if k != KindSkill {
+	if !hasVersions(k) {
 		return -1, fmt.Errorf("library: a %s has no versions", k)
 	}
 	i := slices.IndexFunc(s.added, func(a Entry) bool { return a.Kind == k && a.Name == name })
@@ -454,7 +458,7 @@ func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, review bo
 		return Version{}, Version{}, fmt.Errorf("%w: %s", ErrShipped, name)
 	}
 	i := slices.IndexFunc(s.added, func(a Entry) bool { return a.Kind == k && a.Name == name })
-	if k != KindSkill || i < 0 {
+	if !hasVersions(k) || i < 0 {
 		return Version{}, Version{}, fmt.Errorf("%w: %s %s", ErrNotFound, k, name)
 	}
 	cur := s.added[i].clone()
@@ -568,7 +572,7 @@ func (s *Store) Decline(k Kind, name, to, actor string, now time.Time, wait time
 		return fmt.Errorf("%w: %s", ErrShipped, name)
 	}
 	i := slices.IndexFunc(s.added, func(a Entry) bool { return a.Kind == k && a.Name == name })
-	if k != KindSkill || i < 0 {
+	if !hasVersions(k) || i < 0 {
 		return fmt.Errorf("%w: %s %s", ErrNotFound, k, name)
 	}
 	cur := s.added[i].clone()

@@ -23,21 +23,22 @@ type LibraryUpdateService interface {
 	State(e library.Entry) library.State
 	// On reports whether updates are checked.
 	On() bool
-	// UpdateView is the added skill name with its update on offer and what
-	// the update changes; library.ErrNoUpdate when none is on offer.
-	UpdateView(name string) (library.Entry, library.Changes, error)
+	// UpdateView is the added skill or plugin (k) name with its update on
+	// offer and what the update changes; library.ErrNoUpdate when none is on
+	// offer.
+	UpdateView(k library.Kind, name string) (library.Entry, library.Changes, error)
 	// Switch updates to the ready version or goes back to the previous one,
 	// to being the commit the user saw and, for an update, review the review
 	// the page showed (library.ErrChanged when either differs), and returns
 	// the entry afterwards.
-	Switch(name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error)
+	Switch(k library.Kind, name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error)
 	// Decline records that the user closed "What is new" without updating
 	// (#446): one audit row, nothing else changes. library.ErrChanged unless
 	// the update of name is on offer with a review and its ready commit is
 	// to.
-	Decline(name, to, actor string) error
+	Decline(k library.Kind, name, to, actor string) error
 	// FileAt reads a file of the current, previous or ready version.
-	FileAt(name, commit, rel string) ([]byte, error)
+	FileAt(k library.Kind, name, commit, rel string) ([]byte, error)
 }
 
 // Words W37 and W38 (draft, plan): the refusals of a switch the user's page
@@ -48,7 +49,11 @@ const (
 	NoPreviousText    = "The previous version is no longer kept."
 )
 
-// libraryUpdateView is the "update" member of a git skill's row (the API
+// libraryUpdatable reports the kinds that have versions to update: an added
+// skill and an added plugin. An MCP entry has none.
+func libraryUpdatable(k library.Kind) bool { return k == library.KindSkill || k == library.KindPlugin }
+
+// libraryUpdateView is the "update" member of a git skill's or plugin's row (the API
 // contract): the state decided at this request with the server's clock. The
 // page never works it out itself.
 type libraryUpdateView struct {
@@ -91,7 +96,7 @@ func libraryUpdateFields(v *libraryEntryView, e library.Entry, svc LibraryUpdate
 		v.Update = &libraryUpdateView{State: "shipped"}
 		return false
 	}
-	if e.Kind != library.KindSkill || e.Source.Type != "git" {
+	if !libraryUpdatable(e.Kind) || e.Source.Type != "git" {
 		return false
 	}
 	v.Version = libraryVersionOf(e, e.Version)
@@ -200,17 +205,17 @@ type libraryUpdateDetailView struct {
 }
 
 // handleLibraryUpdate serves GET (what the update changes, browser only) and POST (update
-// to it, browser only) on /api/library/entries/skill/{name}/update.
+// to it, browser only) on /api/library/entries/{skill|plugin}/{name}/update.
 func (s *Server) handleLibraryUpdate(w http.ResponseWriter, r *http.Request, k library.Kind, name string) {
-	if k != library.KindSkill {
+	if !libraryUpdatable(k) {
 		writeErrCode(w, http.StatusNotFound, libNotFoundMsg, "not_found")
 		return
 	}
 	switch r.Method {
 	case http.MethodGet:
-		s.handleLibraryUpdateView(w, r, name)
+		s.handleLibraryUpdateView(w, r, k, name)
 	case http.MethodPost:
-		s.handleLibrarySwitch(w, r, name, library.SwitchUpdate)
+		s.handleLibrarySwitch(w, r, k, name, library.SwitchUpdate)
 	default:
 		libraryNotAllowed(w, "GET, POST")
 	}
@@ -222,11 +227,11 @@ func (s *Server) handleLibraryBack(w http.ResponseWriter, r *http.Request, k lib
 		libraryNotAllowed(w, "POST")
 		return
 	}
-	if k != library.KindSkill {
+	if !libraryUpdatable(k) {
 		writeErrCode(w, http.StatusNotFound, libNotFoundMsg, "not_found")
 		return
 	}
-	s.handleLibrarySwitch(w, r, name, library.SwitchBack)
+	s.handleLibrarySwitch(w, r, k, name, library.SwitchBack)
 }
 
 // handleLibraryDeclined serves POST .../declined: the user closed "What is new"
@@ -239,7 +244,7 @@ func (s *Server) handleLibraryDeclined(w http.ResponseWriter, r *http.Request, k
 		libraryNotAllowed(w, "POST")
 		return
 	}
-	if k != library.KindSkill {
+	if !libraryUpdatable(k) {
 		writeErrCode(w, http.StatusNotFound, libNotFoundMsg, "not_found")
 		return
 	}
@@ -256,14 +261,14 @@ func (s *Server) handleLibraryDeclined(w http.ResponseWriter, r *http.Request, k
 		writeErr(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	if err := s.LibraryUpdates.Decline(name, req.To, storeActor); err != nil {
+	if err := s.LibraryUpdates.Decline(k, name, req.To, storeActor); err != nil {
 		writeLibraryUpdateErr(w, "declined", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, r *http.Request, name string) {
+func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, r *http.Request, k library.Kind, name string) {
 	// "What is new" lists a stranger's script paths and header values, as the
 	// files of the ready version do: the same gate (1c-G, R39), before the
 	// service is asked, so a token learns neither the items nor whether an
@@ -271,7 +276,7 @@ func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, r *http.Request,
 	if !libraryCookieOnly(w, r) {
 		return
 	}
-	e, ch, err := s.LibraryUpdates.UpdateView(name)
+	e, ch, err := s.LibraryUpdates.UpdateView(k, name)
 	if err == nil && (e.Update == nil || e.Update.Ready == nil) {
 		err = library.ErrNoUpdate
 	}
@@ -299,7 +304,7 @@ func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, r *http.Request,
 	}
 	used := []string{}
 	if s.Profiles != nil {
-		used = append(used, s.Profiles.LibraryOn()[string(library.KindSkill)+"/"+name]...)
+		used = append(used, s.Profiles.LibraryOn()[string(k)+"/"+name]...)
 	}
 	writeJSON(w, http.StatusOK, libraryUpdateDetailView{From: from, To: to, Review: e.Update.Review, Items: items, Text: ch.Text, UsedBy: used})
 }
@@ -308,7 +313,7 @@ func (s *Server) handleLibraryUpdateView(w http.ResponseWriter, r *http.Request,
 // the commit the user saw and, for an update, the review the page showed
 // ("review": true when the page opened "What is new" first; absent is
 // false). Nothing else in CuliBox switches a version.
-func (s *Server) handleLibrarySwitch(w http.ResponseWriter, r *http.Request, name string, how library.SwitchKind) {
+func (s *Server) handleLibrarySwitch(w http.ResponseWriter, r *http.Request, k library.Kind, name string, how library.SwitchKind) {
 	if !browserOnly(w, r, libBrowserOnlyMsg) {
 		return
 	}
@@ -325,7 +330,7 @@ func (s *Server) handleLibrarySwitch(w http.ResponseWriter, r *http.Request, nam
 		writeErr(w, http.StatusBadRequest, "invalid request")
 		return
 	}
-	e, err := s.LibraryUpdates.Switch(name, how, req.To, req.Review, storeActor)
+	e, err := s.LibraryUpdates.Switch(k, name, how, req.To, req.Review, storeActor)
 	if err != nil {
 		writeLibraryUpdateErr(w, "switch", err)
 		return
@@ -339,13 +344,13 @@ func (s *Server) handleLibrarySwitch(w http.ResponseWriter, r *http.Request, nam
 	writeJSON(w, http.StatusOK, map[string]any{"entry": v})
 }
 
-// handleLibraryFileAt shows a file of one stored version of a skill: the
+// handleLibraryFileAt shows a file of one stored version of a skill or plugin: the
 // current or the previous one (any authenticated caller, as 1a's reader), or
 // the ready one, which the user has not accepted and is a stranger's: only
 // this page's cookie on the same origin (R39), as the staged-file route. Any
 // other commit is not found.
 func (s *Server) handleLibraryFileAt(w http.ResponseWriter, r *http.Request, k library.Kind, name, commit string) {
-	if s.LibraryUpdates == nil || k != library.KindSkill || commit == "" {
+	if s.LibraryUpdates == nil || !libraryUpdatable(k) || commit == "" {
 		writeErrCode(w, http.StatusNotFound, libNotFoundMsg, "not_found")
 		return
 	}
@@ -364,7 +369,7 @@ func (s *Server) handleLibraryFileAt(w http.ResponseWriter, r *http.Request, k l
 	if !kept && !libraryCookieOnly(w, r) {
 		return
 	}
-	b, err := s.LibraryUpdates.FileAt(name, commit, r.URL.Query().Get("path"))
+	b, err := s.LibraryUpdates.FileAt(k, name, commit, r.URL.Query().Get("path"))
 	if err != nil {
 		writeLibraryUpdateErr(w, "file", err)
 		return

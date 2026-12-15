@@ -74,26 +74,28 @@ func (u libraryUpdates) On() bool { return u.on() }
 // version changes (library.Compare of the two stored copies). A shipped entry
 // is ErrShipped, a name not added ErrNotFound, one with nothing on offer
 // ErrNoUpdate.
-func (u libraryUpdates) UpdateView(name string) (library.Entry, library.Changes, error) {
-	e, ok := u.st.Get(library.KindSkill, name)
+func (u libraryUpdates) UpdateView(k library.Kind, name string) (library.Entry, library.Changes, error) {
+	e, ok := u.st.Get(k, name)
 	switch {
+	case k != library.KindSkill && k != library.KindPlugin:
+		return library.Entry{}, library.Changes{}, fmt.Errorf("%w: a %s has no updates", library.ErrNotFound, k)
 	case !ok:
-		return library.Entry{}, library.Changes{}, fmt.Errorf("%w: skill %s", library.ErrNotFound, name)
+		return library.Entry{}, library.Changes{}, fmt.Errorf("%w: %s %s", library.ErrNotFound, k, name)
 	case e.Origin == library.OriginShipped:
 		return library.Entry{}, library.Changes{}, fmt.Errorf("%w: %s", library.ErrShipped, name)
 	}
 	if u.State(e).State != "offer" || e.Update == nil || e.Update.Ready == nil {
-		return library.Entry{}, library.Changes{}, fmt.Errorf("%w: skill %s", library.ErrNoUpdate, name)
+		return library.Entry{}, library.Changes{}, fmt.Errorf("%w: %s %s", library.ErrNoUpdate, k, name)
 	}
 	ready := e.Update.Ready
 	if e.Version.Inventory == nil || ready.Inventory == nil {
-		return library.Entry{}, library.Changes{}, fmt.Errorf("library: skill %s has no inventory to compare", name)
+		return library.Entry{}, library.Changes{}, fmt.Errorf("library: %s %s has no inventory to compare", k, name)
 	}
-	cur, err := u.st.VersionDir(library.KindSkill, name, e.Version.Commit)
+	cur, err := u.st.VersionDir(k, name, e.Version.Commit)
 	if err != nil {
 		return library.Entry{}, library.Changes{}, err
 	}
-	next, err := u.st.VersionDir(library.KindSkill, name, ready.Commit)
+	next, err := u.st.VersionDir(k, name, ready.Commit)
 	if err != nil {
 		return library.Entry{}, library.Changes{}, err
 	}
@@ -107,38 +109,40 @@ func (u libraryUpdates) UpdateView(name string) (library.Entry, library.Changes,
 // Switch updates to the ready version or goes back to the previous one, on the
 // user's click (the web's two browser-only routes call it), and returns the
 // entry afterwards.
-func (u libraryUpdates) Switch(name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error) {
-	if _, _, err := u.st.Switch(library.KindSkill, name, how, to, review, actor, u.now(), u.wait, u.on()); err != nil {
+func (u libraryUpdates) Switch(k library.Kind, name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error) {
+	if _, _, err := u.st.Switch(k, name, how, to, review, actor, u.now(), u.wait, u.on()); err != nil {
 		return library.Entry{}, err
 	}
-	e, ok := u.st.Get(library.KindSkill, name)
+	e, ok := u.st.Get(k, name)
 	if !ok {
-		return library.Entry{}, fmt.Errorf("%w: skill %s", library.ErrNotFound, name)
+		return library.Entry{}, fmt.Errorf("%w: %s %s", library.ErrNotFound, k, name)
 	}
 	return e, nil
 }
 
 // Decline records that the user closed "What is new" without updating (the
 // web's browser-only declined route calls it): one audit row, no switch.
-func (u libraryUpdates) Decline(name, to, actor string) error {
-	return u.st.Decline(library.KindSkill, name, to, actor, u.now(), u.wait, u.on())
+func (u libraryUpdates) Decline(k library.Kind, name, to, actor string) error {
+	return u.st.Decline(k, name, to, actor, u.now(), u.wait, u.on())
 }
 
-func (u libraryUpdates) FileAt(name, commit, rel string) ([]byte, error) {
-	return u.svc.FileAt(library.KindSkill, name, commit, rel)
+func (u libraryUpdates) FileAt(k library.Kind, name, commit, rel string) ([]byte, error) {
+	return u.svc.FileAt(k, name, commit, rel)
 }
 
 // Health is the Library's part of GET /api/health: whether updates are
-// checked, the added git skills with an update on offer, those that need a
-// look (the source changed, or not reached for a week) and the added git
-// skills in all. offers and look are counted independently, each from the
-// row's state; an offer needs a reached check within library.OfferFresh, so
-// today no row is in both. With updates off
-// nothing is on offer or needs a look.
+// checked, the added git skills and plugins with an update on offer, the
+// added git skills that need a look (the source changed, or not reached for a
+// week) and the added git skills and plugins in all. offers and look are
+// counted independently, each from the row's state; an offer needs a reached
+// check within library.OfferFresh, so today no row is in both. With updates off
+// nothing is on offer or needs a look. The look line says "skills" (Words W35),
+// so only a skill is counted there; a plugin that needs a look is on its own row
+// of the Library tab.
 func (u libraryUpdates) Health() (on bool, offers, look, entries int) {
 	on = u.on()
 	for _, e := range u.st.List() {
-		if e.Origin != library.OriginAdded || e.Kind != library.KindSkill || e.Source.Type != "git" {
+		if e.Origin != library.OriginAdded || (e.Kind != library.KindSkill && e.Kind != library.KindPlugin) || e.Source.Type != "git" {
 			continue
 		}
 		entries++
@@ -146,7 +150,7 @@ func (u libraryUpdates) Health() (on bool, offers, look, entries int) {
 		if st.State == "offer" {
 			offers++
 		}
-		if st.State == "source_changed" || st.Unreachable {
+		if e.Kind == library.KindSkill && (st.State == "source_changed" || st.Unreachable) {
 			look++
 		}
 	}

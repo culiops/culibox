@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -145,6 +146,12 @@ var (
 const (
 	RefusalSkillMoved   = "skill_moved"
 	RefusalSkillRenamed = "skill_renamed"
+	// RefusalPluginMoved, RefusalPluginRenamed and RefusalPluginElsewhere are
+	// the plugin's: its folder is gone or the marketplace points elsewhere, its
+	// name is another, or the marketplace now keeps it in another repository.
+	RefusalPluginMoved     = "plugin_moved"
+	RefusalPluginRenamed   = "plugin_renamed"
+	RefusalPluginElsewhere = "plugin_elsewhere"
 )
 
 // The ancestry walk of a branch follower deepens the fetch in growing steps
@@ -185,8 +192,10 @@ func deepenStep(i int) int { return 100 << min(i, 6) }
 // The tree read is w.Offer's. Each wanted folder must still hold exactly one
 // skill, whose name is the entry's: else a *Refusal with Code
 // RefusalSkillMoved or RefusalSkillRenamed. Every refusal of an add (unsafe
-// content, too large) applies as it is. Only Name and Path of want are read;
-// Inventory is ignored. A refusal or an error leaves nothing behind.
+// content, too large) applies as it is. Only Name, Path and Plugin of want are
+// read; Inventory is ignored. A want of plugins (Plugin set, none of them a
+// skill) reads each folder by the plugin rule (chooseEntryPlugin). A refusal
+// or an error leaves nothing behind.
 func (f Fetcher) Version(ctx context.Context, a Address, w FetchWant, want []FoundSkill) (found Found, err error) {
 	lim := f.Limits.withDefaults()
 	if err := checkWant(w, want, lim); err != nil {
@@ -200,6 +209,8 @@ func (f Fetcher) Version(ctx context.Context, a Address, w FetchWant, want []Fou
 		return Found{}, err
 	}
 	defer end()
+	plugins := slices.ContainsFunc(want, func(ws FoundSkill) bool { return ws.Plugin })
+	r.plugin = plugins
 
 	if err := r.fetchWant(ctx, w, "--depth=1"); err != nil {
 		return Found{}, err
@@ -210,17 +221,24 @@ func (f Fetcher) Version(ctx context.Context, a Address, w FetchWant, want []Fou
 		}
 	}
 	if errors.Is(r.stopProxy(), egress.ErrTooLarge) {
-		return Found{}, refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
+		return Found{}, r.capRefusal()
 	}
 
 	tree, err := r.lsTree(ctx, w.Offer)
 	if err != nil {
 		return Found{}, err
 	}
+	idx := indexTree(tree)
 	var skills []skillDir
 	var total int64
 	for _, ws := range want {
-		s, err := r.chooseEntrySkill(ctx, tree, ws, a)
+		var s skillDir
+		var err error
+		if plugins {
+			s, err = r.chooseEntryPlugin(ctx, tree, idx, ws, a)
+		} else {
+			s, err = r.chooseEntrySkill(ctx, tree, ws, a)
+		}
 		if err != nil {
 			return Found{}, err
 		}
@@ -229,7 +247,8 @@ func (f Fetcher) Version(ctx context.Context, a Address, w FetchWant, want []Fou
 			total += e.size
 		}
 	}
-	if total > lim.AddBytes {
+	// A plugin is bounded by its own limits (chooseEntryPlugin), one by one.
+	if !plugins && total > lim.AddBytes {
 		return Found{}, refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.AddBytes)
 	}
 
@@ -284,6 +303,9 @@ func checkWant(w FetchWant, want []FoundSkill, lim Limits) error {
 	if len(want) == 0 || int64(len(want)) > lim.AddSkills {
 		return bad("wants no skill, or too many")
 	}
+	if n := countPlugins(want); n != 0 && n != len(want) {
+		return bad("wants a plugin and a skill together")
+	}
 	names, paths := map[string]bool{}, map[string]bool{}
 	for _, s := range want {
 		if !ValidName(s.Name) || (s.Path != "" && pathShape(s.Path) != "") || names[s.Name] || paths[s.Path] {
@@ -292,6 +314,16 @@ func checkWant(w FetchWant, want []FoundSkill, lim Limits) error {
 		names[s.Name], paths[s.Path] = true, true
 	}
 	return nil
+}
+
+func countPlugins(want []FoundSkill) int {
+	n := 0
+	for _, ws := range want {
+		if ws.Plugin {
+			n++
+		}
+	}
+	return n
 }
 
 // fetchWant fetches w.Ref by name into fetchedRef (depth is --depth=1 or a
@@ -582,4 +614,77 @@ func (r *fetchRun) chooseEntrySkill(ctx context.Context, tree []treeEntry, want 
 		return skillDir{}, renamed
 	}
 	return skills[0], nil
+}
+
+// chooseEntryPlugin is the plugin of one entry in the fetched tree, read by the
+// rule of Fetcher.Plugin: the folder must still hold the plugin's files and its
+// name must be the entry's. When the repository's top holds a marketplace that
+// lists the entry's name, the listing decides first: the same folder and no
+// reason (another repository, parts it adds, a source CuliBox cannot read, a
+// name it cannot use) or the update is refused. A marketplace that does not
+// list the name leaves the folder to its own plugin.json (the entry may have
+// been added from the folder's address, or the marketplace dropped it). Refusals
+// carry RefusalPluginMoved, RefusalPluginRenamed or RefusalPluginElsewhere; the
+// shapes and limits are an add's, with the plugin's own caps.
+func (r *fetchRun) chooseEntryPlugin(ctx context.Context, tree []treeEntry, idx map[string]treeEntry, want FoundSkill, a Address) (skillDir, error) {
+	moved := &Refusal{Code: RefusalPluginMoved, Text: "library: the plugin " + want.Name + " is no longer in the folder it was added from"}
+	renamed := &Refusal{Code: RefusalPluginRenamed, Text: "library: the plugin " + want.Name + " has another name now"}
+	listed := false
+	if _, ok := idx[marketPath]; ok {
+		_, plugins, err := r.readMarket(ctx, idx)
+		if err != nil {
+			return skillDir{}, err
+		}
+		var mp *MarketPlugin
+		folderTaken := false
+		for i := range plugins {
+			switch {
+			case plugins[i].Name == want.Name:
+				mp = &plugins[i]
+			case plugins[i].local && plugins[i].Reason == "" && plugins[i].Dir == want.Path:
+				folderTaken = true
+			}
+		}
+		switch {
+		case mp != nil && mp.Reason != "" && mp.other:
+			return skillDir{}, &Refusal{Code: RefusalPluginElsewhere, Text: mp.Reason}
+		case mp != nil && mp.Reason != "":
+			return skillDir{}, refuseUnsafe(mp.plain)
+		case mp != nil && mp.Dir != want.Path:
+			return skillDir{}, moved
+		case mp != nil:
+			listed = true
+		case folderTaken:
+			return skillDir{}, renamed
+		}
+	}
+	files := entriesUnder(tree, want.Path)
+	if len(files) == 0 {
+		return skillDir{}, moved
+	}
+	if _, ok := idx[path.Join(want.Path, pluginJSONPath)]; !ok && !listed {
+		return skillDir{}, moved
+	}
+	if reason := treeShape(want.Path, files); reason != "" {
+		return skillDir{}, refuseUnsafe(reason)
+	}
+	var total int64
+	for _, e := range files {
+		total += e.size
+		if e.size > r.lim.FileBytes {
+			return skillDir{}, refuseTooLarge(r.lim.PluginFiles, r.lim.FileBytes)
+		}
+	}
+	if int64(len(files)) > r.lim.PluginFiles || total > r.lim.PluginBytes {
+		return skillDir{}, refuseTooLarge(r.lim.PluginFiles, r.lim.PluginBytes)
+	}
+	name, err := r.pluginName(ctx, idx, want.Path, want.Name, a)
+	var ref *Refusal
+	if errors.As(err, &ref) && ref.Code == "unsafe_content" && (ref.reason == reasonPluginMismatch || ref.reason == reasonPluginName) {
+		return skillDir{}, renamed
+	}
+	if err != nil {
+		return skillDir{}, err
+	}
+	return skillDir{dir: want.Path, name: name, files: files}, nil
 }
