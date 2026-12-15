@@ -1033,6 +1033,15 @@ test("mcpLeftOutLines: a running session's plugin server drop is named <plugin>/
   assert.strictEqual(pre.lines[0].text, m.lines[0].text);
 });
 
+test("accPluginServer: only the plugin's own composed name is renamed; a Library MCP drop named <entry> or <entry>-<token> never is (M4)", () => {
+  const { accPluginServer } = require("../static/accessmodel.js");
+  assert.strictEqual(accPluginServer({ name: "plugin_acme_feed", entry: "acme" }), "acme/feed");
+  for (const d of [
+    { name: "sentry", entry: "sentry" }, { name: "sentry-prod", entry: "sentry" }, { name: "plugin_acme_feed" }, { name: "plugin_acme_feed", entry: "" },
+    { name: "plugin_acme_feed", entry: "other" }, { name: "plugin_acme_", entry: "acme" }, { name: "plugin_x_y", entry: "plugin" }, null, { name: 3, entry: "a" },
+  ]) assert.strictEqual(accPluginServer(d), "", JSON.stringify(d));
+});
+
 test("mcpLeftOutLines: listed host reads allowed now", () => {
   const m = mcpLeftOutLines(MCP_ITEMS().slice(0, 1), MCP_PROJECT({ egress_allow: ["*.example-kb.com"] }), "work");
   assert.strictEqual(m.lines[0].text, "kb \u2014 mcp.example-kb.com is allowed now; back in the next session");

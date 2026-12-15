@@ -276,6 +276,22 @@ test("dropsRow: a coded skill drop reads in mcpLineText's words, grouped with th
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "skill", name: "", code: "image" }] }), null, "no name: no line");
 });
 
+test("dropsRow: a plugin's server drop is named <plugin>/<server> on the rail, as in the Access tab (M4); a Library entry's drops are never rewritten", () => {
+  const plug = { kind: "mcp", name: "plugin_acme_feed", entry: "acme", code: "not_allowed", host: "feed.example.com", port: 443, allowable: true };
+  assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [plug] }).v, "acme/feed \u2014 feed.example.com is not allowed");
+  const name = dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "plugin_acme_feed_and_more_long", entry: "acme", code: "name_too_long" }] }).v;
+  assert.ok(name.startsWith("acme/feed_and_more_long \u2014 "), name);
+  // The coupling: a Library MCP drop is named <entry> or <entry>-<token>, which never starts "plugin_<entry>_".
+  const own = [
+    { kind: "mcp", name: "sentry", entry: "sentry", code: "credential" },
+    { kind: "mcp", name: "sentry-prod", entry: "sentry", code: "credential" },
+    { kind: "mcp", name: "plugin_acme_feed", entry: "", code: "http", host: "h.example.com" },
+    { kind: "mcp", name: "plugin_acme_", entry: "acme", code: "http", host: "h.example.com" },
+  ];
+  const got = dropsRow({ id: "s1", bundle_drops: own }).v.split(/; (?=[a-z_-]+ \u2014 )/);
+  assert.deepStrictEqual(got.map((l) => l.split(" \u2014 ")[0]), ["sentry", "sentry-prod", "plugin_acme_feed", "plugin_acme_"]);
+});
+
 test("dropsRow: a coded MCP drop names its provider, as the Access tab does (R4)", () => {
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [SENTRY_DROP] }).v, "sentry \u2014 needs a Sentry token");
   assert.strictEqual(dropsRow({ id: "s1", bundle_drops: [{ kind: "mcp", name: "sentry", code: "token_choice", provider: "Sentry" }] }).v, "sentry \u2014 choose which Sentry tokens it uses");

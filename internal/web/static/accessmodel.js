@@ -215,6 +215,16 @@ function mcpLineText(it, listed) {
   }
 }
 
+// accPluginServer: M4. A running session's drop names a plugin's server as the session's MCP config does ("plugin_<plugin>_<server>", the
+// drop's entry the plugin); it is drawn as New session draws it, "<plugin>/<server>". "" for any other drop. The coupling is the name rule:
+// a Library MCP server is named <entry> or <entry>-<token> and never starts "plugin_<entry>_" (library.PluginServerName is the only
+// maker of that shape). One helper for the Access tab, the phone sheet and the rail (steerrail.js dropsRow reads it as a bare global).
+function accPluginServer(d) {
+  if (!d || typeof d !== "object" || typeof d.name !== "string" || typeof d.entry !== "string" || d.entry === "") return "";
+  const prefix = "plugin_" + d.entry + "_";
+  return d.name.length > prefix.length && d.name.startsWith(prefix) ? d.entry + "/" + d.name.slice(prefix.length) : "";
+}
+
 // mcpLeftOutLines: the remote MCP servers a box left out, as the lines the New session row, the Access tab and the phone
 // sheet draw (#409). items: a session's bundle_drops (kind "mcp" and a reason code) or the preview's rows (no kind); p: the
 // project's list entry (null when unknown); project: its name. Allow is offered as for a refused host (#388): the project holds
@@ -232,11 +242,9 @@ function mcpLeftOutLines(items, p, project) {
   const lines = raw.filter((d) => d && (d.kind === undefined || d.kind === "mcp") && typeof d.name === "string" && d.name !== "" && typeof d.code === "string" && d.code !== "").map((d) => {
     const host = typeof d.host === "string" ? d.host : "";
     const listed = d.code === "not_allowed" && host !== "" && accListed(p, host);
-    // M4: a running session's drop names a plugin's server as the session's MCP config does ("plugin_<plugin>_<server>", the drop's entry the
-    // plugin); it is drawn as New session draws it, "<plugin>/<server>", and is the plugin's (as the preview's plugin: true is).
     const entry = typeof d.entry === "string" ? d.entry : "";
-    const server = entry !== "" && d.name.startsWith("plugin_" + entry + "_") ? d.name.slice(("plugin_" + entry + "_").length) : "";
-    const it = { name: server !== "" ? entry + "/" + server : d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true || server !== "" };
+    const shown = accPluginServer(d);
+    const it = { name: shown !== "" ? shown : d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true || shown !== "" };
     return {
       name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry, text: mcpLineText(it, listed), listed,
       // #448: a saved token that is no longer in the project, or a choice still to make, has one fix, the ticks of the project's Library
@@ -653,5 +661,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, mcpLeftOutWord, skillLeftOutWord, pluginLeftOutWord, pluginLeftOutItems, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
+  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, accPluginServer, mcpLeftOutWord, skillLeftOutWord, pluginLeftOutWord, pluginLeftOutItems, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
 }
