@@ -37,13 +37,15 @@ const (
 // FormatVersion is the highest library.json version this build reads. A higher
 // one loads nothing and refuses writes (datacompat). Version 2 adds the bearer
 // sign-in of a remote MCP entry (Needs.Auth). Version 3 adds the token recipe
-// (Needs.Recipe). Version 4 adds the plugin kind. The file is written as
-// version 4 only while a row is a plugin, as version 3 only while a row carries
+// (Needs.Recipe). Version 4 adds the plugin kind. Version 5 adds the "host"
+// source of a skill or plugin copied from this machine. The file is written as
+// version 5 only while a row has a host source, as version 4 only while a row
+// is a plugin, as version 3 only while a row carries
 // a recipe, as version 2 only while a row carries an auth, and as version 1
 // otherwise, so a file with none of them stays readable by a build that knows
 // only version 1. An older build reads a newer version as "newer", never as
 // "damaged", and never rewrites the file without the plugin or the recipe.
-var FormatVersion = 4
+var FormatVersion = 5
 
 // maxPerKind is how many added entries kind k can hold.
 func maxPerKind(k Kind) int {
@@ -470,8 +472,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 	}
 	switch e.Kind {
 	case KindSkill:
-		if e.Source.Type != "git" {
-			return errors.New("library: an added skill comes from a git source")
+		if e.Source.Type != "git" && e.Source.Type != SourceHost {
+			return errors.New("library: an added skill comes from a git source or this machine")
 		}
 		if e.Version.Inventory == nil {
 			return errors.New("library: an added skill needs its inventory")
@@ -480,8 +482,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return errors.New("library: an added skill needs its staged files")
 		}
 	case KindPlugin:
-		if e.Source.Type != "git" {
-			return errors.New("library: an added plugin comes from a git source")
+		if e.Source.Type != "git" && e.Source.Type != SourceHost {
+			return errors.New("library: an added plugin comes from a git source or this machine")
 		}
 		if e.Version.Inventory == nil {
 			return errors.New("library: an added plugin needs its inventory")
@@ -884,6 +886,9 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if slices.ContainsFunc(rows, rowIsPlugin) {
 		version = 4
 	}
+	if slices.ContainsFunc(rows, rowIsHost) {
+		version = 5
+	}
 	b, err := json.Marshal(fileFormat{Version: version, Entries: rows})
 	if err != nil {
 		return err
@@ -931,6 +936,19 @@ func rowIsPlugin(raw json.RawMessage) bool {
 		Kind Kind `json:"kind"`
 	}
 	return json.Unmarshal(raw, &r) == nil && r.Kind == KindPlugin
+}
+
+// rowIsHost reports whether a row of the file has a host source: an entry this
+// build marshalled, or a kept row it did not load. A build before Part B would
+// refuse the source, so the file is then written as 5, which that reader
+// refuses as newer.
+func rowIsHost(raw json.RawMessage) bool {
+	var r struct {
+		Source struct {
+			Type string `json:"type"`
+		} `json:"source"`
+	}
+	return json.Unmarshal(raw, &r) == nil && r.Source.Type == SourceHost
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the

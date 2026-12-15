@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -609,5 +610,129 @@ func TestApproves(t *testing.T) {
 	}
 	if Approves(&Inventory{Plugin: &PluginParts{Other: []string{"settings.env", "themes", "permissions"}}}) {
 		t.Error("another setting counts")
+	}
+}
+
+func validHostSkill() Entry {
+	return Entry{
+		Name: "my-skill", Kind: KindSkill, Origin: OriginAdded,
+		Source: Source{Type: "host", Path: "~/.claude/skills/my-skill"},
+		Version: Version{Commit: strings.Repeat("c", 64), Inventory: &Inventory{
+			Files: []FileRec{{Path: "SKILL.md", Size: 5, SHA256: "ab"}},
+		}},
+	}
+}
+
+func validHostPlugin() Entry {
+	e := validPlugin()
+	e.Source = Source{Type: "host", Path: "~/.claude/plugins/cache/mk/fmt-tools/1.0.0"}
+	e.Version.Commit = strings.Repeat("d", 64)
+	return e
+}
+
+func TestEntryValidateHostSource(t *testing.T) {
+	cases := []struct {
+		name    string
+		base    func() Entry
+		mutate  func(e *Entry)
+		wantErr bool
+	}{
+		{"valid host skill", validHostSkill, func(e *Entry) {}, false},
+		{"valid host plugin", validHostPlugin, func(e *Entry) {}, false},
+		{"valid without inventory", validHostSkill, func(e *Entry) { e.Version.Inventory = nil }, false},
+		{"host mcp", func() Entry { return mcpEntry("hx") }, func(e *Entry) { e.Source = Source{Type: "host", Path: "~/.claude.json"} }, true},
+		{"git commit length 40", validHostSkill, func(e *Entry) { e.Version.Commit = strings.Repeat("c", 40) }, true},
+		{"no commit", validHostSkill, func(e *Entry) { e.Version.Commit = "" }, true},
+		{"upper-case digest", validHostSkill, func(e *Entry) { e.Version.Commit = strings.Repeat("C", 64) }, true},
+		{"no path", validHostSkill, func(e *Entry) { e.Source.Path = "" }, true},
+		{"absolute path", validHostSkill, func(e *Entry) { e.Source.Path = "/home/u/.claude/skills/x" }, true},
+		{"tilde only", validHostSkill, func(e *Entry) { e.Source.Path = "~" }, true},
+		{"other user home", validHostSkill, func(e *Entry) { e.Source.Path = "~root/.claude/skills/x" }, true},
+		{"dot-dot component", validHostSkill, func(e *Entry) { e.Source.Path = "~/.claude/../.ssh/x" }, true},
+		{"trailing dot-dot", validHostSkill, func(e *Entry) { e.Source.Path = "~/.claude/skills/.." }, true},
+		{"dotted name is not dot-dot", validHostSkill, func(e *Entry) { e.Source.Path = "~/.claude/skills/a..b" }, false},
+		{"NUL in path", validHostSkill, func(e *Entry) { e.Source.Path = "~/.claude/a\x00b" }, true},
+		{"newline in path", validHostSkill, func(e *Entry) { e.Source.Path = "~/.claude/a\nb" }, true},
+		{"DEL in path", validHostSkill, func(e *Entry) { e.Source.Path = "~/.claude/a\x7fb" }, true},
+		{"path at the cap", validHostSkill, func(e *Entry) { e.Source.Path = "~/" + strings.Repeat("a", MaxHostPath-2) }, false},
+		{"path over the cap", validHostSkill, func(e *Entry) { e.Source.Path = "~/" + strings.Repeat("a", MaxHostPath-1) }, true},
+		{"repo on a host source", validHostSkill, func(e *Entry) { e.Source.Repo = "github.com/o/r" }, true},
+		{"url on a host source", validHostSkill, func(e *Entry) { e.Source.URL = "https://example.com" }, true},
+		{"command on a host source", validHostSkill, func(e *Entry) { e.Source.Command = "x" }, true},
+		{"follows on a host source", validHostSkill, func(e *Entry) { e.Source.Follows = &Follows{Kind: "branch", Name: "main"} }, true},
+		{"inventory without Plugin on a host plugin", validHostPlugin, func(e *Entry) { e.Version.Inventory.Plugin = nil }, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := c.base()
+			c.mutate(&e)
+			if err := e.Validate(); (err != nil) != c.wantErr {
+				t.Fatalf("Validate() err = %v, wantErr %v", err, c.wantErr)
+			}
+		})
+	}
+	t.Run("a copy follows nothing", func(t *testing.T) {
+		for _, e := range []Entry{validHostSkill(), validHostPlugin()} {
+			if mode, name := FollowsOf(e); mode != "" || name != "" {
+				t.Errorf("FollowsOf(host %s) = %q, %q, want none", e.Kind, mode, name)
+			}
+			// Even a stray Follows (a damaged row) is not checked.
+			e.Source.Follows = &Follows{Kind: "branch", Name: "main"}
+			if mode, _ := FollowsOf(e); mode != "" {
+				t.Errorf("FollowsOf(host %s with Follows) = %q, want none", e.Kind, mode)
+			}
+		}
+	})
+}
+
+func TestHostDigestStable(t *testing.T) {
+	inv := func() Inventory {
+		return Inventory{
+			Files: []FileRec{
+				{Path: "SKILL.md", Size: 5, SHA256: "ab"},
+				{Path: "scripts/a.sh", Size: 3, Exec: true, SHA256: "cd", Script: true},
+			},
+			Scripts: []string{"scripts/a.sh"}, Extra: []string{}, Lines: 1,
+		}
+	}
+	hex64 := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	d := HostDigest(inv())
+	if !hex64.MatchString(d) {
+		t.Fatalf("HostDigest = %q, want 64 lower-case hex", d)
+	}
+	if d2 := HostDigest(inv()); d2 != d {
+		t.Errorf("same inventory, digests %q and %q", d, d2)
+	}
+	if !commitRE.MatchString(d) {
+		t.Errorf("digest %q does not pass commitRE", d)
+	}
+	// The order the caller lists files in does not change the digest.
+	rev := inv()
+	rev.Files[0], rev.Files[1] = rev.Files[1], rev.Files[0]
+	if HostDigest(rev) != d {
+		t.Error("file order changed the digest")
+	}
+	// HostDigest leaves its argument as it was.
+	if rev.Files[0].Path != "scripts/a.sh" {
+		t.Error("HostDigest reordered the caller's files")
+	}
+	changes := map[string]func(i *Inventory){
+		"content hash": func(i *Inventory) { i.Files[0].SHA256 = "ac" },
+		"size":         func(i *Inventory) { i.Files[0].Size++ },
+		"exec bit":     func(i *Inventory) { i.Files[0].Exec = true },
+		"path":         func(i *Inventory) { i.Files[0].Path = "SKILL2.md" },
+		"added file":   func(i *Inventory) { i.Files = append(i.Files, FileRec{Path: "z.md", Size: 1, SHA256: "ef"}) },
+		"removed file": func(i *Inventory) { i.Files = i.Files[:1] },
+		"script list":  func(i *Inventory) { i.Scripts = nil },
+		"plugin parts": func(i *Inventory) { i.Plugin = pluginParts() },
+	}
+	for name, mut := range changes {
+		i := inv()
+		mut(&i)
+		if got := HostDigest(i); got == d {
+			t.Errorf("%s changed but the digest did not", name)
+		} else if !hex64.MatchString(got) {
+			t.Errorf("%s: digest %q is not 64 lower-case hex", name, got)
+		}
 	}
 }

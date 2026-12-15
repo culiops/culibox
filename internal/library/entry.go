@@ -4,12 +4,17 @@
 package library
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/hostmatch"
@@ -63,7 +68,11 @@ type Entry struct {
 }
 
 // Source says where an entry's content comes from. Type is "image" (inside
-// the box image), "git" or "url".
+// the box image), "git", "url" or "host". "host" is a skill or a plugin copied
+// from this machine's own setup (slice 2 Part B): Path is then display text
+// only, "~/..." under the user's home, and is never used to read again; the
+// copy is pinned by Version.Commit, a content digest (see HostDigest). A host
+// url MCP server is an ordinary "url" entry, not "host".
 type Source struct {
 	Type    string   `json:"type"`
 	Command string   `json:"command,omitempty"`
@@ -80,7 +89,9 @@ type Follows struct {
 	Name string `json:"name"`
 }
 
-// Version pins what was fetched.
+// Version pins what was fetched. For a "host" source, Commit is a content
+// digest (see HostDigest), Label stays empty, and Seen and Since stay zero:
+// the time the copy was made is the entry's Added.At (SeenOf reads it).
 type Version struct {
 	Label     string     `json:"label,omitempty"`
 	Commit    string     `json:"commit,omitempty"`
@@ -215,11 +226,11 @@ func (e Entry) Validate() error {
 	}
 	switch e.Kind {
 	case KindSkill:
-		if e.Source.Type != "git" && e.Source.Type != "image" {
+		if e.Source.Type != "git" && e.Source.Type != "image" && e.Source.Type != SourceHost {
 			return fmt.Errorf("library: a skill cannot have a %q source", e.Source.Type)
 		}
 	case KindPlugin:
-		if e.Source.Type != "git" {
+		if e.Source.Type != "git" && e.Source.Type != SourceHost {
 			return fmt.Errorf("library: a plugin cannot have a %q source", e.Source.Type)
 		}
 	case KindMCP:
@@ -237,6 +248,10 @@ func (e Entry) Validate() error {
 		if !commitRE.MatchString(e.Version.Commit) {
 			return errors.New("library: a git source needs a full 40- or 64-hex commit")
 		}
+	case SourceHost:
+		if err := e.validateHost(); err != nil {
+			return err
+		}
 	}
 	if err := e.validateInventory(); err != nil {
 		return err
@@ -245,6 +260,62 @@ func (e Entry) Validate() error {
 		return err
 	}
 	return e.validateRecipe()
+}
+
+// SourceHost is the Source.Type of a skill or plugin copied from this machine.
+const SourceHost = "host"
+
+// MaxHostPath bounds Source.Path of a host source, in bytes.
+const MaxHostPath = 512
+
+var digestRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// HostDigest is the content digest that pins a copy made from this machine:
+// the sha256 of the canonical JSON of its inventory, as 64 lower-case hex
+// characters. It is Version.Commit of a "host" entry. It is a content digest,
+// not a git commit: no repository holds it. The files are sorted by path on a
+// copy, so the order the caller lists them in does not matter; the caller's
+// inventory is left as it was. Any change to a file's path, size, mode bit or
+// hash, or to the plugin parts, changes the digest.
+func HostDigest(inv Inventory) string {
+	inv.Files = slices.Clone(inv.Files)
+	slices.SortFunc(inv.Files, func(a, b FileRec) int { return strings.Compare(a.Path, b.Path) })
+	// Marshal of this fixed struct tree cannot fail: it holds no channel, func
+	// or cyclic value, and a json.RawMessage in it was valid when it was read.
+	b, err := json.Marshal(inv)
+	if err != nil {
+		panic("library: HostDigest: " + err.Error())
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// validateHost checks a host source: the pin is a 64-hex content digest, Path
+// is "~/..." display text, and the fields of the other source types are empty.
+func (e Entry) validateHost() error {
+	if !digestRE.MatchString(e.Version.Commit) {
+		return errors.New("library: a host source needs a 64-hex content digest")
+	}
+	s := e.Source
+	if s.Repo != "" || s.URL != "" || s.Command != "" || len(s.Args) > 0 || s.Follows != nil {
+		return errors.New("library: a host source has a path only")
+	}
+	p := s.Path
+	switch {
+	case p == "" || len(p) > MaxHostPath || !utf8.ValidString(p):
+		return errors.New("library: a host source path is empty, too long or not text")
+	case !strings.HasPrefix(p, "~/") || len(p) == 2:
+		return errors.New("library: a host source path starts with ~/")
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("library: a host source path holds a control character")
+		}
+	}
+	if slices.Contains(strings.Split(p, "/"), "..") {
+		return errors.New("library: a host source path has no .. part")
+	}
+	return nil
 }
 
 // validateInventory checks that the inventory holds the plugin parts exactly
