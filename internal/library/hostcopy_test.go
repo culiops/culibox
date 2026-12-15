@@ -963,3 +963,134 @@ func TestCopyHostRefusesLinksIntoGit(t *testing.T) {
 		t.Fatalf("a plugin with an in-plugin link: links = %v, err = %v", links, err)
 	}
 }
+
+// A skill folder that is itself a link into a .git folder copies git metadata
+// as surely as a link inside it: the list shows it refused and the copy
+// refuses it as a place CuliBox does not copy from (final review item 9).
+func TestCopyHostRefusesASkillFolderLinkedIntoGit(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, "repo/.git/hooks-skill/SKILL.md", hostSkillMD)
+	e.link(t, ".claude/skills/gitskill", filepath.Join(e.home, "repo", ".git", "hooks-skill"))
+	var listed *bundle.HostSkill
+	for _, s := range e.m.HostSetup().Skills {
+		if s.Name == "gitskill" {
+			listed = &s
+		}
+	}
+	if listed == nil || listed.Refused != bundle.ReasonLinkIntoGit {
+		t.Fatalf("listed = %+v, want refused: %s", listed, bundle.ReasonLinkIntoGit)
+	}
+	dst := stageFor(t)
+	_, err := CopyFromHost(e.skillItem("gitskill"), dst, DefaultLimits())
+	if !errors.Is(err, ErrHostRefusedPlace) {
+		t.Fatalf("err = %v, want ErrHostRefusedPlace", err)
+	}
+	if r := hostCopyErr(err); refusalCode(r) != "host_"+HostReasonPlace {
+		t.Fatalf("refusal = %v", r)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("a refused copy staged something")
+	}
+}
+
+func refusalCode(err error) string {
+	var r *Refusal
+	if errors.As(err, &r) {
+		return r.Code
+	}
+	return ""
+}
+
+// L4 (final review item 17): a skill or a plugin holds at most as many
+// folders as its file limit, the top folder counted (empty folders cost a walk
+// as much as files); past it the item is too large. A plugin's files are at
+// most 8 folders deep, as a skill's are (D3).
+func TestCopyHostCapsFoldersAndPluginDepth(t *testing.T) {
+	e := newHostEnv(t)
+	lim := Limits{SkillFiles: 5, PluginFiles: 5}
+	for _, n := range []int{4, 5} {
+		name := fmt.Sprintf("dirs%d", n)
+		e.write(t, ".claude/skills/"+name+"/SKILL.md", hostSkillMD)
+		for i := 0; i < n; i++ {
+			if err := os.MkdirAll(filepath.Join(e.source, "skills", name, fmt.Sprintf("d%d", i)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := CopyFromHost(e.skillItem("dirs4"), stageFor(t), lim); err != nil {
+		t.Fatalf("a skill with 5 folders: %v", err)
+	}
+	dst := stageFor(t)
+	_, err := CopyFromHost(e.skillItem("dirs5"), dst, lim)
+	wantHostRefusal(t, err, "too_large", "", dst)
+
+	deep := func(n int) string { // a file n folders deep
+		p := ""
+		for i := 0; i < n; i++ {
+			p += fmt.Sprintf("l%d/", i)
+		}
+		return p + "f.md"
+	}
+	e.plugins(t, installed(map[string]string{
+		"pdirs4@mk": "/x/plugins/cache/mk/pdirs4/1", "pdirs5@mk": "/x/plugins/cache/mk/pdirs5/1",
+		"deep8@mk": "/x/plugins/cache/mk/deep8/1", "deep9@mk": "/x/plugins/cache/mk/deep9/1",
+	}), knownClean)
+	for _, p := range []string{"pdirs4", "pdirs5", "deep8", "deep9"} {
+		e.write(t, ".claude/plugins/cache/mk/"+p+"/1/.claude-plugin/plugin.json", `{"name":"`+p+`"}`)
+	}
+	// .claude-plugin is one folder already: 3 more make 5 with the top.
+	for i := 0; i < 3; i++ {
+		e.write(t, fmt.Sprintf(".claude/plugins/cache/mk/pdirs4/1/d%d/x.md", i), "x\n")
+	}
+	for i := 0; i < 4; i++ {
+		e.write(t, fmt.Sprintf(".claude/plugins/cache/mk/pdirs5/1/d%d/x.md", i), "x\n")
+	}
+	e.write(t, ".claude/plugins/cache/mk/deep8/1/"+deep(7), "x\n")
+	e.write(t, ".claude/plugins/cache/mk/deep9/1/"+deep(8), "x\n")
+	if _, err := CopyFromHost(e.pluginItem(t, "pdirs4"), stageFor(t), lim); err != nil {
+		t.Fatalf("a plugin with 5 folders: %v", err)
+	}
+	dst = stageFor(t)
+	_, err = CopyFromHost(e.pluginItem(t, "pdirs5"), dst, lim)
+	wantHostRefusal(t, err, "too_large", "", dst)
+	if _, err := CopyFromHost(e.pluginItem(t, "deep8"), stageFor(t), DefaultLimits()); err != nil {
+		t.Fatalf("a plugin file 8 deep: %v", err)
+	}
+	dst = stageFor(t)
+	if _, err := CopyFromHost(e.pluginItem(t, "deep9"), dst, DefaultLimits()); !errors.Is(err, ErrHostTooDeep) {
+		t.Fatalf("a plugin file 9 deep: err = %v, want ErrHostTooDeep", err)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("a refused copy staged something")
+	}
+}
+
+// A url that cannot be parsed is refused by the MCP rules (D8), never called
+// a password or a token (D7) (final review item 11).
+func TestHostMCPUnparseableURLIsNotASecret(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, ".claude.json", `{"mcpServers":{"bad":{"url":"https://b.example.com/%zz"}}}`)
+	got := e.m.HostSetup().MCP
+	if len(got) != 1 || got[0].URLSecret || got[0].Tickable || got[0].Reason == "" {
+		t.Fatalf("listed = %+v, want refused by MCPRejectReason, not a url secret", got)
+	}
+}
+
+// A skill is listed only when its folder holds a file named exactly SKILL.md
+// (the copy wants that name): a skill.md is not one, even where the volume
+// folds case (final review item 13). A SKILL.md link to a file in it counts.
+func TestHostSkillsListOnlyAnExactSKILLMD(t *testing.T) {
+	e := newHostEnv(t)
+	e.write(t, ".claude/skills/lower/skill.md", hostSkillMD)
+	e.write(t, ".claude/skills/upper/SKILL.md", hostSkillMD)
+	e.write(t, ".claude/skills/linked/body.md", hostSkillMD)
+	e.link(t, ".claude/skills/linked/SKILL.md", "body.md")
+	var names []string
+	for _, s := range e.m.HostSetup().Skills {
+		names = append(names, s.Name)
+	}
+	sort.Strings(names)
+	if fmt.Sprint(names) != "[linked upper]" {
+		t.Fatalf("listed %v, want [linked upper]", names)
+	}
+}

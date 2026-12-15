@@ -363,6 +363,10 @@ const whatURLUserinfo = "userinfo (user:password@)"
 // A url that does not parse is refused: a check that can't see is not a pass.
 func urlCredential(raw string) (string, bool) { return urlCredentialShapes(raw, true) }
 
+// whatURLUnparsed is urlCredential's answer for a url it cannot parse: refused
+// because it cannot be vouched for, not because a secret was seen in it.
+const whatURLUnparsed = "a url that could not be parsed"
+
 func urlCredentialShapes(raw string, randomPath bool) (string, bool) {
 	raw = strings.TrimSpace(raw)
 	if tokenShaped.MatchString(raw) {
@@ -370,7 +374,7 @@ func urlCredentialShapes(raw string, randomPath bool) (string, bool) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "a url that could not be parsed", true
+		return whatURLUnparsed, true
 	}
 	if u.User != nil {
 		return whatURLUserinfo, true

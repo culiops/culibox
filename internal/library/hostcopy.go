@@ -57,9 +57,9 @@ var (
 	// ErrHostTooDeep: links or folders nest deeper than the copy follows (8).
 	ErrHostTooDeep = errors.New("library: links or folders nest deeper than CuliBox follows")
 	// ErrHostRefusedPlace: the skill folder resolves (through a link or not)
-	// somewhere the guard refuses. The error text ends with the same reason
-	// the list shows for that row (bundle.HostSkill.Refused, e.g. "resolves
-	// outside your home directory"), so B3 can use one word for both.
+	// somewhere the guard refuses. The error (a *hostPlaceError) carries the
+	// same reason the list shows for that row (bundle.HostSkill.Refused, e.g.
+	// "resolves outside your home directory"), so one word fits both.
 	ErrHostRefusedPlace = errors.New("library: this folder is in a place CuliBox does not copy from")
 	// ErrHostChanged: a file changed between the listing and the copy.
 	ErrHostChanged = errors.New("library: a file changed while it was copied; try again")
@@ -68,6 +68,11 @@ var (
 // maxHostLinks is how many links one path of a plugin may go through: the
 // bundle's walk cap (bundle.go maxLinkDepth).
 const maxHostLinks = 8
+
+// maxHostDepth is how many levels deep a plugin's files may be (a file at
+// a/b/c is 3 deep), the cap the skill walk holds a skill to (8 links and
+// folders, bundle.go maxLinkDepth), so D3 says the same for both.
+const maxHostDepth = 8
 
 // CopyFromHost copies one skill or plugin of this machine's setup into
 // stageDir, which must not exist yet (B3 passes staging/<id>/<name>), and
@@ -107,9 +112,10 @@ const maxHostLinks = 8
 //     Every .json in it, and its marketplace's row, must hold no credentialed
 //     url (R7); a .json that is not valid json is refused (reasonPluginJSON,
 //     or the R7 error when its raw bytes hold such a url). It is held to the
-//     plugin limits.
+//     plugin limits, and its files may be at most 8 folders deep.
 //
-// Both are held to the 1a shape rules (treeShape) on the copied paths. A
+// Each kind holds at most as many folders as files (its file limit), the top
+// folder counted; past that it is refused as too large. Both are held to the 1a shape rules (treeShape) on the copied paths. A
 // refusal with an existing word is a *Refusal; the others are the ErrHost*
 // errors above.
 func CopyFromHost(src HostItem, stageDir string, lim Limits) (Inventory, error) {
@@ -151,7 +157,9 @@ func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, []Host
 		return Inventory{}, nil, refuseUnsafe(reasonEscape)
 	}
 	c := &hostCopy{fileBytes: lim.FileBytes, maxFiles: lim.SkillFiles, maxBytes: lim.SkillBytes}
-	out, err := src.Guard.Walk(src.Dir, func(f bundle.HostFile) error {
+	// Folders are capped at the file limit: a tree of empty folders costs a
+	// walk as much as files do.
+	out, err := src.Guard.Walk(src.Dir, int(c.maxFiles), func(f bundle.HostFile) error {
 		if f.Rel == "." {
 			return refuseNoSkill() // a file, not a folder
 		}
@@ -161,6 +169,9 @@ func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, []Host
 		// Read now, while the walk holds the file's folder open.
 		return c.readLast()
 	})
+	if errors.Is(err, bundle.ErrWalkTooManyDirs) {
+		return Inventory{}, nil, refuseTooLarge(c.maxFiles, c.maxBytes)
+	}
 	if err != nil {
 		return Inventory{}, nil, hostWalkErr(err)
 	}
@@ -181,6 +192,13 @@ func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, []Host
 	return inv, links, nil
 }
 
+// hostPlaceError is ErrHostRefusedPlace with the reason the guard gave (the
+// one the list shows for that row), so hostCopyErr reads it with errors.As.
+type hostPlaceError struct{ reason string }
+
+func (e *hostPlaceError) Error() string { return ErrHostRefusedPlace.Error() + ": " + e.reason }
+func (e *hostPlaceError) Unwrap() error { return ErrHostRefusedPlace }
+
 // hostWalkErr is the copy's error for an error of the bundle's walk.
 // A start folder the guard refuses is ErrHostRefusedPlace with the reason the
 // list shows for that row; a link inside it is reasonSymlink, as is one that
@@ -189,7 +207,7 @@ func hostWalkErr(err error) error {
 	var le *bundle.LinkError
 	switch {
 	case errors.As(err, &le) && le.Rel == "." && errors.Is(err, bundle.ErrLinkRefused):
-		return fmt.Errorf("%w: %s", ErrHostRefusedPlace, le.Reason)
+		return &hostPlaceError{reason: le.Reason}
 	case errors.Is(err, bundle.ErrLinkRefused), errors.Is(err, bundle.ErrLinkUnresolved):
 		return refuseUnsafe(reasonSymlink)
 	case errors.Is(err, bundle.ErrLinkTooDeep):
@@ -232,7 +250,7 @@ func copyHostPlugin(src HostItem, stageDir string, lim Limits) (Inventory, error
 	}
 	c := &hostCopy{fileBytes: lim.FileBytes, maxFiles: lim.PluginFiles, maxBytes: lim.PluginBytes}
 	w := &pluginCopyWalk{root: root, c: c, guard: src.Guard}
-	if err := w.dir(base, top, "", 0); err != nil {
+	if err := w.dir(base, top, "", 0, 0); err != nil {
 		return Inventory{}, err
 	}
 	// R7 on every .json. One that is not valid json cannot be vouched for:
@@ -268,11 +286,17 @@ type pluginCopyWalk struct {
 	root  *os.Root
 	c     *hostCopy
 	guard *bundle.HostGuard
+	dirs  int64 // folders listed so far, the top one counted
 }
 
 // dir lists the folder at (a path in the Root, fi its Lstat) as out (its path
-// in the copy, "" for the top), having gone through links links.
-func (w *pluginCopyWalk) dir(at string, fi fs.FileInfo, out string, links int) error {
+// in the copy, "" for the top, depth folders deep), having gone through links
+// links. More folders than the file limit is too large; an entry deeper than
+// maxHostDepth is ErrHostTooDeep.
+func (w *pluginCopyWalk) dir(at string, fi fs.FileInfo, out string, depth, links int) error {
+	if w.dirs++; w.dirs > w.c.maxFiles {
+		return refuseTooLarge(w.c.maxFiles, w.c.maxBytes)
+	}
 	d, err := w.root.Open(at)
 	if err != nil {
 		return err
@@ -292,6 +316,9 @@ func (w *pluginCopyWalk) dir(at string, fi fs.FileInfo, out string, links int) e
 		if strings.EqualFold(ent.Name(), ".git") {
 			continue // dir, or the gitlink file of a worktree or submodule
 		}
+		if depth+1 > maxHostDepth {
+			return ErrHostTooDeep
+		}
 		child, rel := path.Join(at, ent.Name()), path.Join(out, ent.Name())
 		cfi, err := w.root.Lstat(child)
 		if err != nil {
@@ -308,7 +335,7 @@ func (w *pluginCopyWalk) dir(at string, fi fs.FileInfo, out string, links int) e
 		}
 		switch {
 		case cfi.IsDir():
-			if err := w.dir(child, cfi, rel, n); err != nil {
+			if err := w.dir(child, cfi, rel, depth+1, n); err != nil {
 				return err
 			}
 		default:

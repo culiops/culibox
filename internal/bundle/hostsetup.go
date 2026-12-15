@@ -364,6 +364,11 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 				out = append(out, s)
 				continue
 			}
+			if HasGitStep(target) {
+				s.Refused = ReasonLinkIntoGit // the copy's walk refuses it too
+				out = append(out, s)
+				continue
+			}
 			at = target
 		} else if !fi.IsDir() {
 			continue
@@ -372,12 +377,31 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 			out = append(out, s)
 			continue
 		}
-		if md, err := os.Stat(filepath.Join(at, "SKILL.md")); err != nil || !md.Mode().IsRegular() {
+		if !hasSkillMD(at) {
 			continue
 		}
 		out = append(out, s)
 	}
 	return out, ""
+}
+
+// hasSkillMD is true when the folder dir holds a file named exactly SKILL.md
+// (a link to a file counts, as the copy follows it). The name is matched in
+// the folder's own listing, not by a lookup: on a volume that folds case
+// (macOS) a lookup of SKILL.md also finds skill.md, which the copy refuses.
+func hasSkillMD(dir string) bool {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		if e.Name() != "SKILL.md" {
+			continue
+		}
+		fi, err := os.Stat(filepath.Join(dir, e.Name()))
+		return err == nil && fi.Mode().IsRegular()
+	}
+	return false
 }
 
 func hostMCP(file string) []HostMCP {
@@ -413,7 +437,10 @@ func hostMCP(file string) []HostMCP {
 		}
 		typ, hasType := srv["type"]
 		if url != "" {
-			_, s.URLSecret = urlCredential(url)
+			// A url that cannot be parsed is refused by MCPRejectReason
+			// (Reason, D8), not called a password or a token (D7).
+			what, found := urlCredential(url)
+			s.URLSecret = found && what != whatURLUnparsed
 			s.Headers = !noHeaders(srv)
 			s.OtherType = hasType && typ != "http"
 		}

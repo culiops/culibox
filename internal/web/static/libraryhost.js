@@ -36,20 +36,23 @@ function libhGroupTitle(key) {
 
 // libhRow: one row of the list -> {kind, name, enabled, sub, hooks}
 //   sub: the muted line under a name that cannot be ticked: the server's words (`reason_text`: N1 for a program, the D-words), else P11
-//   when the Library already has the name. A row with a reason is never tickable, even when its name is also taken (as libp2WhichRows).
+//   when the Library already has the item, naming the entry that holds it (`taken_by`: an MCP server's address can be held by an
+//   entry of another name), else the row's own name. A row with a reason is never tickable, even when it is also taken (as
+//   libp2WhichRows).
 //   hooks: a plugin that declares hooks (the P25 chip).
 function libhRow(kind, r) {
   const name = libhStr(r.name);
   const taken = r.taken === true;
+  const by = libhStr(r.taken_by) !== "" ? libhStr(r.taken_by) : name;
   const reason = libhStr(r.reason);
   const text = libhStr(r.reason_text);
   const row = { kind, name, enabled: true, sub: "", hooks: kind === "plugin" && r.hooks === true };
   if (reason !== "") {
     row.enabled = false;
-    row.sub = text !== "" ? text : taken ? LIB_TAKEN(name) : "";
+    row.sub = text !== "" ? text : taken ? LIB_TAKEN(by) : "";
   } else if (taken) {
     row.enabled = false;
-    row.sub = LIB_TAKEN(name);
+    row.sub = LIB_TAKEN(by);
   }
   return row;
 }

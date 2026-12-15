@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/culiops/culibox/internal/bundle"
 )
 
 // hostSvc is a Service over a throwaway data folder with a fake home beside
@@ -151,7 +153,7 @@ func TestHostListShape(t *testing.T) {
 	if r := byName("zeta"); r.Reason != "" {
 		t.Errorf("a header with no name uses the folder: %+v", r)
 	}
-	if r := byName("taken1"); !r.Taken {
+	if r := byName("taken1"); !r.Taken || r.TakenBy != "taken1" {
 		t.Errorf("taken1 = %+v", r)
 	}
 	if r := byName("awslink"); r.Reason != HostReasonPlace || r.ReasonText == "" || r.Taken {
@@ -205,11 +207,20 @@ func TestHostListShape(t *testing.T) {
 	if r := mc("web"); r.Taken || r.Reason != "" || r.Program {
 		t.Errorf("web = %+v", r)
 	}
-	if r := mc("named"); !r.Taken || r.Reason != "" {
+	if r := mc("named"); !r.Taken || r.TakenBy != "named" || r.Reason != "" {
 		t.Errorf("named (taken by name) = %+v", r)
 	}
-	if r := mc("dup"); !r.Taken {
+	// Taken by its url, by an entry of another name: the row names that entry.
+	if r := mc("dup"); !r.Taken || r.TakenBy != "elsewhere" {
 		t.Errorf("dup (taken by url) = %+v", r)
+	}
+	if r := mc("web"); r.TakenBy != "" {
+		t.Errorf("web names a holder: %+v", r)
+	}
+	if res, err := g.CheckHost(context.Background(), KindMCP, "dup"); err == nil {
+		t.Errorf("dup checked: %+v", res)
+	} else if r := refusalOf(t, err); r.Code != "name_taken" || r.Text != fmt.Sprintf(NameTakenFormat, "elsewhere") {
+		t.Errorf("dup refusal %q %q, want the entry that holds its url", r.Code, r.Text)
 	}
 	if r := mc("local"); !r.Program || r.Reason != HostReasonProgram || r.ReasonText != HostProgramText {
 		t.Errorf("local = %+v", r)
@@ -265,7 +276,7 @@ func TestHostListShape(t *testing.T) {
 	if r := pl("gone"); r.Reason != HostReasonInstallPath || r.ReasonText != HostInstallPathText {
 		t.Errorf("gone = %+v", r)
 	}
-	if r := pl("mine"); !r.Taken {
+	if r := pl("mine"); !r.Taken || r.TakenBy != "mine" {
 		t.Errorf("mine = %+v", r)
 	}
 	for i := 1; i < len(got.Plugins); i++ {
@@ -866,7 +877,9 @@ func TestHostCheckDecoyLinksNeverHideARealOne(t *testing.T) {
 		extra[fmt.Sprintf("keys/k%02d/token.txt", i)] = "x\n"
 	}
 	g.skill(t, "decoy", hostSkillBody("decoy"), extra)
-	for i := 0; i < 25; i++ {
+	// As many decoy links as leave room for the real one under the cap.
+	decoys := bundle.MaxLinksOut - 1
+	for i := 0; i < decoys; i++ {
 		g.h.write(t, fmt.Sprintf("decoys/d%02d.md", i), "d\n")
 		g.h.link(t, fmt.Sprintf(".claude/skills/decoy/a%02d.md", i), filepath.Join(g.h.home, "decoys", fmt.Sprintf("d%02d.md", i)))
 	}
@@ -875,20 +888,62 @@ func TestHostCheckDecoyLinksNeverHideARealOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Secrets) != 26+maxHostSecrets+1 {
+	if len(res.Secrets) != decoys+1+maxHostSecrets+1 {
 		t.Fatalf("%d facts: %q", len(res.Secrets), res.Secrets)
 	}
-	for i := 0; i < 25; i++ {
+	for i := 0; i < decoys; i++ {
 		want := fmt.Sprintf("a%02d.md is a link to ~/decoys/d%02d.md on this machine.", i, i)
 		if res.Secrets[i] != want {
 			t.Fatalf("fact %d = %q, want %q", i, res.Secrets[i], want)
 		}
 	}
-	if res.Secrets[25] != "zz/real.json is a link to ~/.config/gcloud/adc.json on this machine." {
-		t.Fatalf("the real link is not shown: %q", res.Secrets[25])
+	if res.Secrets[decoys] != "zz/real.json is a link to ~/.config/gcloud/adc.json on this machine." {
+		t.Fatalf("the real link is not shown: %q", res.Secrets[decoys])
 	}
-	if res.Secrets[26] != "keys/k00/token.txt has a name that looks like a secret; the box can read and send it" ||
+	if res.Secrets[decoys+1] != "keys/k00/token.txt has a name that looks like a secret; the box can read and send it" ||
 		res.Secrets[len(res.Secrets)-1] != "and 5 more" {
-		t.Fatalf("findings = %q", res.Secrets[26:])
+		t.Fatalf("findings = %q", res.Secrets[decoys+1:])
+	}
+}
+
+// More than bundle.MaxLinksOut (20) links leading out of a skill refuse it
+// whole with the 1a words for a link (controller ruling, final review): one
+// line each would let decoys hide a real one by volume. 20 are copied.
+func TestHostCheckRefusesMoreThanTwentyLinksOut(t *testing.T) {
+	for _, n := range []int{bundle.MaxLinksOut, bundle.MaxLinksOut + 1} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			g := newHostSvc(t)
+			g.skill(t, "many", hostSkillBody("many"), nil)
+			for i := 0; i < n; i++ {
+				g.h.write(t, fmt.Sprintf("notes/n%02d.md", i), "n\n")
+				g.h.link(t, fmt.Sprintf(".claude/skills/many/l%02d.md", i), filepath.Join(g.h.home, "notes", fmt.Sprintf("n%02d.md", i)))
+			}
+			res, err := g.CheckHost(context.Background(), KindSkill, "many")
+			if n <= bundle.MaxLinksOut {
+				if err != nil || len(res.Secrets) != n {
+					t.Fatalf("%d links: err %v, %d facts", n, err, len(res.Secrets))
+				}
+				return
+			}
+			r := refusalOf(t, err)
+			if r.Code != "unsafe_content" || r.Text != fmt.Sprintf(UnsafeFormat, reasonSymlink) {
+				t.Fatalf("%d links: refusal %q %q", n, r.Code, r.Text)
+			}
+			g.noLeftovers(t)
+		})
+	}
+}
+
+// An MCP server whose url cannot be parsed reads D8, never D7 (final review
+// item 11).
+func TestHostListUnparseableURLReadsRefused(t *testing.T) {
+	g := newHostSvc(t)
+	g.h.write(t, ".claude.json", `{"mcpServers":{"bad":{"url":"https://b.example.com/%zz"}}}`)
+	got, err := g.HostList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.MCP) != 1 || got.MCP[0].Reason != HostReasonRefused || got.MCP[0].ReasonText != HostRefusedText {
+		t.Fatalf("rows = %+v", got.MCP)
 	}
 }

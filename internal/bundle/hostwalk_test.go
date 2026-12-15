@@ -50,7 +50,7 @@ func walkHome(t *testing.T) (home, skill string, g *HostGuard) {
 func TestHostWalkHoldsFoldersOpen(t *testing.T) {
 	home, skill, g := walkHome(t)
 	got := map[string]string{}
-	_, err := g.Walk(skill, func(f HostFile) error {
+	_, err := g.Walk(skill, 1000, func(f HostFile) error {
 		fh, err := f.Open()
 		if err != nil {
 			return err
@@ -244,7 +244,7 @@ func TestHostWalkNamesLinksOutByIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.homes = []string{"/System/Volumes/Data" + home} // the guard's only spelling of home
-	out, err := g.Walk(skill, func(HostFile) error { return nil })
+	out, err := g.Walk(skill, 1000, func(HostFile) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

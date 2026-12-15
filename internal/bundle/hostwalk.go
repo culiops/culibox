@@ -35,6 +35,21 @@ type HostLinkOut struct {
 // a link or for another folder between its Lstat and its open).
 var ErrWalkChanged = errors.New("bundle: a folder changed while it was read")
 
+// ErrWalkTooManyDirs is a walked folder that holds more folders than the
+// walk's cap (Walk's maxDirs, the top folder counted).
+var ErrWalkTooManyDirs = errors.New("bundle: the folder holds too many folders")
+
+// MaxLinksOut is how many links may lead out of a walked folder: Walk refuses
+// the folder at the next one (ReasonTooManyLinksOut), so the lines a copy
+// shows for them (one each, never cut) stay few enough to read, and decoys
+// cannot hide a real one by volume (controller ruling, final review).
+const MaxLinksOut = 20
+
+// ReasonTooManyLinksOut is why a walk refuses a folder with more than
+// MaxLinksOut links leading out of it. A log text: the copy shows its own
+// unsafe-link words.
+const ReasonTooManyLinksOut = "has more than 20 links that lead out of it"
+
 // ReasonLinkIntoGit is why a walk refuses a link whose resolved place has a
 // .git step: it would copy git metadata (a remote url with a token in
 // .git/config, say) under another name. A log text: the copy shows its own
@@ -113,12 +128,17 @@ func (r *resolved) close() {
 // deny file (a hard link to a credential file) is refused; no .git is
 // entered; an unreadable folder or an error visit returns ends the walk with
 // that error. It skips, as the bundle does, a link to nothing and a target
-// already reached through another link. Nothing is written.
+// already reached through another link. A dir whose resolved place has a .git
+// step is refused as a link into one is. More than maxDirs folders (dir
+// itself counted, and a folder reached through a link) is ErrWalkTooManyDirs.
+// Nothing is written.
 //
 // It returns every link it followed out of the walked folder (HostLinkOut),
 // in walk order: one whose resolved place is not inside the folder, by the
-// identity of the folders it went through, not by spelling.
-func (g *HostGuard) Walk(dir string, visit func(HostFile) error) ([]HostLinkOut, error) {
+// identity of the folders it went through, not by spelling. One more than
+// MaxLinksOut of them refuses the folder (a LinkError at that link, reason
+// ReasonTooManyLinksOut) and ends the walk there.
+func (g *HostGuard) Walk(dir string, maxDirs int, visit func(HostFile) error) ([]HostLinkOut, error) {
 	notResolved := &LinkError{Rel: ".", Reason: "does not resolve", Err: ErrLinkRefused}
 	if g == nil {
 		return nil, &LinkError{Rel: ".", Reason: ReasonImportOutsideHome, Err: ErrLinkRefused}
@@ -131,7 +151,7 @@ func (g *HostGuard) Walk(dir string, visit func(HostFile) error) ([]HostLinkOut,
 		return nil, err
 	}
 	defer slash.Close()
-	w := &hostWalk{g: g, slash: slash, seen: map[string]bool{}, visit: visit}
+	w := &hostWalk{g: g, slash: slash, seen: map[string]bool{}, visit: visit, maxDirs: maxDirs}
 	parent, err := w.resolve(filepath.Dir(dir))
 	if err != nil {
 		if errors.Is(err, ErrWalkChanged) {
@@ -156,6 +176,8 @@ type hostWalk struct {
 	seen  map[string]bool
 	visit func(HostFile) error
 	out   []HostLinkOut
+	// dirs is how many folders the walk has listed; maxDirs its cap.
+	dirs, maxDirs int
 }
 
 // inside is true when chain (a held place) goes through the walked folder.
@@ -193,6 +215,9 @@ func (w *hostWalk) entry(parent heldDir, name, rel string, depth int) error {
 		if reason, bad := w.g.heldRefused(d.path, d.chain); bad {
 			return &LinkError{Rel: rel, Reason: reason, Err: ErrLinkRefused}
 		}
+		if rel == "." && HasGitStep(d.path) {
+			return &LinkError{Rel: rel, Reason: ReasonLinkIntoGit, Err: ErrLinkRefused}
+		}
 		return w.dir(d, rel, depth)
 	}
 	return w.file(parent, name, fi, rel)
@@ -222,7 +247,9 @@ func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
 	if reason, bad := w.g.heldRefused(r.path, r.chain()); bad {
 		return &LinkError{Rel: rel, Reason: reason, Err: ErrLinkRefused}
 	}
-	if rel != "." && HasGitStep(r.path) {
+	// The walked folder itself too: a skill folder that is a link into a
+	// .git folder copies git metadata as surely as a link inside it does.
+	if HasGitStep(r.path) {
 		return &LinkError{Rel: rel, Reason: ReasonLinkIntoGit, Err: ErrLinkRefused}
 	}
 	if w.seen[r.path] {
@@ -230,6 +257,9 @@ func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
 	}
 	w.seen[r.path] = true
 	if rel != "." && !w.inside(r.chain()) {
+		if len(w.out) >= MaxLinksOut {
+			return &LinkError{Rel: rel, Reason: ReasonTooManyLinksOut, Err: ErrLinkRefused}
+		}
 		w.out = append(w.out, HostLinkOut{Rel: rel, Origin: w.g.heldHomeRel(r.path, r.chain())})
 	}
 	if depth+1 > maxLinkDepth {
@@ -252,6 +282,9 @@ func (w *hostWalk) unresolved(rel string, err error) error {
 func (w *hostWalk) dir(d heldDir, rel string, depth int) error {
 	if rel == "." {
 		w.topID = d.chain[len(d.chain)-1]
+	}
+	if w.dirs++; w.dirs > w.maxDirs {
+		return ErrWalkTooManyDirs
 	}
 	f, err := d.root.Open(".")
 	if err != nil {

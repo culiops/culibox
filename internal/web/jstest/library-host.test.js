@@ -233,6 +233,14 @@ test("libhRow: taken is P11, a reason is the server's words and beats taken, not
   assert.strictEqual(p.run("libhGroups(" + JSON.stringify({ skills: [{ name: "x", hooks: true }] }) + ")")[0].rows[0].hooks, false);
 });
 
+test("libhRow: a server whose address an entry of another name holds names that entry in P11, never the server's own name", () => {
+  const p = page();
+  const row = p.run("libhGroups(" + JSON.stringify({ mcp: [{ name: "status-page", taken: true, taken_by: "renamed", program: false }] }) + ")")[0].rows[0];
+  assert.deepStrictEqual([row.enabled, row.sub], [false, "The library already has an entry named renamed."]);
+  const same = p.run("libhGroups(" + JSON.stringify({ mcp: [{ name: "status-page", taken: true, taken_by: "status-page" }] }) + ")")[0].rows[0];
+  assert.strictEqual(same.sub, "The library already has an entry named status-page.");
+});
+
 test("a skills folder that is refused as a whole is the Skills group's one muted line; with nothing else it is not the empty state", () => {
   const p = page();
   const g = p.run("libhGroups(" + JSON.stringify({ skills: [], skills_reason: "refused_place", skills_reason_text: "It resolves outside your home directory." }) + ")");

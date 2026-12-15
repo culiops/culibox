@@ -97,19 +97,26 @@ const HostMoreFormat = "and %d more"
 
 // maxHostSecrets bounds the secret findings of one check that step 2 shows
 // (one more line, HostMoreFormat, says how many were cut). D10 lines are not
-// counted and never cut.
+// counted and never cut: the copy's walk refuses an item with more than
+// bundle.MaxLinksOut (20) links leading out of it, so there are at most 20.
 const maxHostSecrets = 20
 
 // HostRow is one skill of this machine's setup, as GET /api/library/host
 // lists it. Taken: the Library has an entry the item would collide with
-// (ruling R29), which also greys the row. Reason is "" for a row that can be
-// ticked, else one of the HostReason* codes; ReasonText is its words.
+// (ruling R29), which also greys the row; TakenBy is that entry's name (an
+// MCP server's url can be held by an entry of another name). Reason is "" for
+// a row that can be ticked, else one of the HostReason* codes; ReasonText is
+// its words.
 type HostRow struct {
 	Name       string `json:"name"`
 	Taken      bool   `json:"taken"`
+	TakenBy    string `json:"taken_by,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	ReasonText string `json:"reason_text,omitempty"`
 }
+
+// take marks the row taken by the Library entry named by.
+func (r *HostRow) take(by string) { r.Taken, r.TakenBy = true, by }
 
 // HostMCPRow is an MCP server. Program is true for one that starts a program.
 type HostMCPRow struct {
@@ -209,7 +216,9 @@ func (s *Service) hostSkillRows(set bundle.HostSetup) []hostSkillRef {
 		case !ValidName(name):
 			r.row.Reason, r.row.ReasonText = HostReasonBadName, BadNameText
 		default:
-			_, r.row.Taken = s.st.Get(KindSkill, name)
+			if _, ok := s.st.Get(KindSkill, name); ok {
+				r.row.take(name)
+			}
 			if seen[name] {
 				r.row.Reason, r.row.ReasonText = HostReasonDuplicate, HostDuplicateText
 			}
@@ -301,7 +310,9 @@ func (s *Service) hostPluginRows(set bundle.HostSetup, withHooks bool) []hostPlu
 		case !ValidName(p.Name):
 			r.row.Reason, r.row.ReasonText = HostReasonBadName, BadNameText
 		default:
-			_, r.row.Taken = s.st.Get(KindPlugin, p.Name)
+			if _, ok := s.st.Get(KindPlugin, p.Name); ok {
+				r.row.take(p.Name)
+			}
 			dup := seen[p.Name]
 			seen[p.Name] = true
 			if dup {
@@ -319,13 +330,15 @@ func (s *Service) hostPluginRows(set bundle.HostSetup, withHooks bool) []hostPlu
 
 // hostMCPRows lists the servers of the host's MCP file, sorted by name. A
 // server is taken when the Library has an MCP entry of that name or with that
-// url.
+// url; TakenBy names that entry (the one of the same name first).
 func (s *Service) hostMCPRows(set bundle.HostSetup) []hostMCPRef {
 	out := []hostMCPRef{}
-	var urls []string
+	byURL := map[string]string{}
 	for _, e := range s.st.List() {
 		if e.Kind == KindMCP && e.Source.URL != "" {
-			urls = append(urls, e.Source.URL)
+			if _, ok := byURL[e.Source.URL]; !ok {
+				byURL[e.Source.URL] = e.Name
+			}
 		}
 	}
 	for _, m := range set.MCP {
@@ -344,9 +357,10 @@ func (s *Service) hostMCPRows(set bundle.HostSetup) []hostMCPRef {
 		default:
 			r.url = m.URL
 		}
-		_, r.row.Taken = s.st.Get(KindMCP, m.Name)
-		if r.url != "" && slices.Contains(urls, strings.TrimSpace(r.url)) {
-			r.row.Taken = true
+		if _, ok := s.st.Get(KindMCP, m.Name); ok {
+			r.row.take(m.Name)
+		} else if by, ok := byURL[strings.TrimSpace(r.url)]; ok && r.url != "" {
+			r.row.take(by)
 		}
 		out = append(out, r)
 	}
@@ -413,9 +427,13 @@ func hostCopyErr(err error) error {
 		return &Refusal{Code: "host_too_deep", Text: HostTooDeepText}
 	case errors.Is(err, ErrHostChanged):
 		return hostChanged()
-	case errors.Is(err, ErrHostRefusedPlace):
-		reason := strings.TrimPrefix(err.Error(), ErrHostRefusedPlace.Error()+": ")
-		return &Refusal{Code: "host_" + HostReasonPlace, Text: hostRefusalText(reason)}
+	}
+	var place *hostPlaceError
+	if errors.As(err, &place) {
+		return &Refusal{Code: "host_" + HostReasonPlace, Text: hostRefusalText(place.reason)}
+	}
+	if errors.Is(err, ErrHostRefusedPlace) {
+		return &Refusal{Code: "host_" + HostReasonPlace, Text: hostRefusalText("")}
 	}
 	return err
 }
@@ -521,6 +539,9 @@ func hostRowErr(row HostRow, k Kind) error {
 	case row.Reason != "":
 		return hostRowRefusal(row)
 	case row.Taken:
+		if row.TakenBy != "" {
+			return refuseTaken(row.TakenBy)
+		}
 		return refuseTaken(row.Name)
 	}
 	return nil
@@ -573,7 +594,8 @@ func (s *Service) stageHost(item HostItem, mk func(stageDir string, inv Inventor
 // hostSecrets is step 2's facts about the staged copy. First one line per
 // link in the item that leads out of its own folder (links, from the copy's
 // own walk; D10), every one: they are never cut, so links planted as decoys
-// cannot push a real one out of sight. Then bundle.ImportWarnings over the
+// cannot push a real one out of sight, and the walk refuses an item with more
+// than bundle.MaxLinksOut of them, so they cannot bury it by volume either. Then bundle.ImportWarnings over the
 // files in inventory order (the words the imports row shows: a secret-looking
 // name at any depth, a line that looks like a credential), at most
 // maxHostSecrets, and when more were found one last line (HostMoreFormat)
