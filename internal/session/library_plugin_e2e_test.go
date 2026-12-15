@@ -76,12 +76,18 @@ func keepE2E(t *testing.T, folder, tag string, argv []string) {
 	if keep == "" {
 		return
 	}
+	if !filepath.IsAbs(keep) {
+		t.Fatalf("CULIBOX_E2E_KEEP must be an absolute path, got %q", keep)
+	}
 	dst := filepath.Join(keep, tag)
 	err := filepath.WalkDir(folder, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(folder, p)
+		rel, err := filepath.Rel(folder, p)
+		if err != nil {
+			return err
+		}
 		info, err := d.Info()
 		if err != nil {
 			return err
@@ -136,11 +142,30 @@ func TestSpawnPluginEndToEnd(t *testing.T) {
 				if err != nil || d.IsDir() {
 					return err
 				}
-				rel, _ := filepath.Rel(vdir, p)
-				want, _ := os.ReadFile(p)
+				rel, err := filepath.Rel(vdir, p)
+				if err != nil {
+					return err
+				}
+				want, err := os.ReadFile(p)
+				if err != nil {
+					return err
+				}
+				if fix, ok := e2ePluginFiles[filepath.ToSlash(rel)]; !ok || string(want) != fix {
+					t.Errorf("%s in the version folder is %q, fixture %q (known %v)", rel, want, fix, ok)
+				}
 				got, err := os.ReadFile(filepath.Join(copyRoot, rel))
-				if err != nil || !bytes.Equal(got, want) {
+				if err != nil || !bytes.Equal(got, want) || string(got) != e2ePluginFiles[filepath.ToSlash(rel)] {
 					t.Errorf("%s copied as %q, %v", rel, got, err)
+				}
+				vi, err := d.Info()
+				if err != nil {
+					return err
+				}
+				ci, err := os.Stat(filepath.Join(copyRoot, rel))
+				if err != nil {
+					t.Errorf("%s: %v", rel, err)
+				} else if ci.Mode().Perm() != vi.Mode().Perm() {
+					t.Errorf("%s copied with mode %v, the version has %v", rel, ci.Mode().Perm(), vi.Mode().Perm())
 				}
 				n++
 				return nil
