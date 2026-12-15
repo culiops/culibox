@@ -232,9 +232,13 @@ function mcpLeftOutLines(items, p, project) {
   const lines = raw.filter((d) => d && (d.kind === undefined || d.kind === "mcp") && typeof d.name === "string" && d.name !== "" && typeof d.code === "string" && d.code !== "").map((d) => {
     const host = typeof d.host === "string" ? d.host : "";
     const listed = d.code === "not_allowed" && host !== "" && accListed(p, host);
-    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true };
+    // M4: a running session's drop names a plugin's server as the session's MCP config does ("plugin_<plugin>_<server>", the drop's entry the
+    // plugin); it is drawn as New session draws it, "<plugin>/<server>", and is the plugin's (as the preview's plugin: true is).
+    const entry = typeof d.entry === "string" ? d.entry : "";
+    const server = entry !== "" && d.name.startsWith("plugin_" + entry + "_") ? d.name.slice(("plugin_" + entry + "_").length) : "";
+    const it = { name: server !== "" ? entry + "/" + server : d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true || server !== "" };
     return {
-      name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry: typeof d.entry === "string" ? d.entry : "", text: mcpLineText(it, listed), listed,
+      name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry, text: mcpLineText(it, listed), listed,
       // #448: a saved token that is no longer in the project, or a choice still to make, has one fix, the ticks of the project's Library
       // block: the action's label.
       chooseTokens: d.code === "token_stale" || d.code === "token_choice" ? accChooseTokens() : "",

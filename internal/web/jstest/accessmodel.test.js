@@ -1011,6 +1011,28 @@ test("mcpLeftOutLines: one line per code, words verbatim", () => {
   assert.strictEqual(m.note, "");
 });
 
+test("mcpLeftOutLines: a running session's plugin server drop is named <plugin>/<server>, as New session names it (M4); Allow stays", () => {
+  const items = [
+    { kind: "mcp", name: "plugin_acme_feed", entry: "acme", host: "mcp.example-kb.com", port: 443, code: "not_allowed", allowable: true },
+    { kind: "mcp", name: "plugin_acme_local", entry: "acme", code: "image" },
+    { kind: "mcp", name: "plugin_x_y", entry: "other", host: "h.example.com", port: 80, code: "http" }, // the prefix is not this entry's: not a plugin server
+    { kind: "mcp", name: "kb", entry: "kb", host: "mcp.example-kb.com", port: 443, code: "not_allowed", allowable: true },
+  ];
+  const m = mcpLeftOutLines(items, MCP_PROJECT(), "work");
+  assert.deepStrictEqual(m.lines.map((l) => l.text), [
+    "acme/feed \u2014 mcp.example-kb.com is not allowed",
+    "acme/local \u2014 not available in this box",
+    "plugin_x_y \u2014 uses http; a box connects over https only",
+    "kb \u2014 mcp.example-kb.com is not allowed",
+  ]);
+  assert.deepStrictEqual(m.lines.map((l) => l.allow), [true, false, false, true]);
+  assert.deepStrictEqual(m.lines.map((l) => l.entry), ["acme", "acme", "other", "kb"]);
+  // The same text as the New session preview gives the same server (pluginLeftOutItems), once through each path.
+  const { pluginLeftOutItems } = require("../static/accessmodel.js");
+  const pre = mcpLeftOutLines(pluginLeftOutItems([{ kind: "mcp", plugin: true, name: "plugin_acme_feed", entry: "acme", host: "mcp.example-kb.com", port: 443, code: "not_allowed", allowable: true }]), MCP_PROJECT(), "work");
+  assert.strictEqual(pre.lines[0].text, m.lines[0].text);
+});
+
 test("mcpLeftOutLines: listed host reads allowed now", () => {
   const m = mcpLeftOutLines(MCP_ITEMS().slice(0, 1), MCP_PROJECT({ egress_allow: ["*.example-kb.com"] }), "work");
   assert.strictEqual(m.lines[0].text, "kb \u2014 mcp.example-kb.com is allowed now; back in the next session");
