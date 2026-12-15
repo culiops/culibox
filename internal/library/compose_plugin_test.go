@@ -10,6 +10,7 @@ import (
 
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/egress"
 )
 
 const testPluginsAt = "/library/pending/plugins"
@@ -142,22 +143,23 @@ func TestResolvePluginMCPLeftOut(t *testing.T) {
 		code   string
 		reason string // "" = any
 		pname  string // the drop's name, default acme/<rec name>
+		host   string // the drop's Host: the url's, for a url server whose reason has a code of its own
 	}{
 		{name: "${HOME} arg", rec: planSrv("db", `{"command":"acme-db","args":["${HOME}/x"]}`),
-			code: bundle.CodePluginServer, reason: bundle.ReasonUnresolvedVar},
+			code: bundle.CodeUnresolvedVar, reason: bundle.ReasonUnresolvedVar},
 		{name: "literal env", rec: planSrv("db", `{"command":"acme-db","env":{"MODE":"fast"}}`),
 			code: bundle.CodePluginServer, reason: "declares literal env values; materializing them would write a secret into the bundle"},
 		{name: "authorization header with a variable", rec: ServerRec{Name: "web", Type: "http", Host: "mcp.example.com",
 			Config: json.RawMessage(`{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer ${TOKEN}"}}`)},
-			code: bundle.CodePluginServer, reason: bundle.ReasonUnresolvedVar + ReasonPluginTokenSuffix},
+			code: bundle.CodeUnresolvedVar, host: "mcp.example.com", reason: bundle.ReasonUnresolvedVar + ReasonPluginTokenSuffix},
 		{name: "variable in a url", rec: ServerRec{Name: "web", Type: "http", Config: json.RawMessage(`{"type":"http","url":"https://mcp.example.com/${KEY}"}`)},
-			code: bundle.CodePluginServer, reason: bundle.ReasonUnresolvedVar + ReasonPluginTokenSuffix},
+			code: bundle.CodeUnresolvedVar, host: "mcp.example.com", reason: bundle.ReasonUnresolvedVar + ReasonPluginTokenSuffix},
 		{name: "stdio variable has no suffix", rec: planSrv("db", `{"command":"acme-db","args":["${KEY}"]}`),
-			code: bundle.CodePluginServer, reason: bundle.ReasonUnresolvedVar},
+			code: bundle.CodeUnresolvedVar, reason: bundle.ReasonUnresolvedVar},
 		{name: "plugin data variable", rec: planSrv("db", `{"command":"acme-db","args":["--data","${CLAUDE_PLUGIN_DATA}"]}`),
-			code: bundle.CodePluginServer, reason: bundle.ReasonUnresolvedVar},
+			code: bundle.CodeUnresolvedVar, reason: bundle.ReasonUnresolvedVar},
 		{name: "root with a default", rec: planSrv("db", `{"command":"acme-db","args":["${CLAUDE_PLUGIN_ROOT:-/x}"]}`),
-			code: bundle.CodePluginServer, reason: bundle.ReasonUnresolvedVar},
+			code: bundle.CodeUnresolvedVar, reason: bundle.ReasonUnresolvedVar},
 		{name: "args credential shape", rec: planSrv("db", `{"command":"acme-db","args":["--api-key","not-a-real-value"]}`),
 			code: bundle.CodePluginServer, reason: "arg 0 carries a value for --api-key; materializing it would write a secret into the bundle"},
 		{name: "literal header", rec: ServerRec{Name: "web", Type: "http", Config: json.RawMessage(`{"type":"http","url":"https://mcp.example.com/mcp","headers":{"X-Org":"acme"}}`)},
@@ -172,9 +174,12 @@ func TestResolvePluginMCPLeftOut(t *testing.T) {
 			code: bundle.CodePluginServer, reason: "its name is not one CuliBox can use"},
 		{name: "name too long", rec: planSrv(long, `{"command":"acme-db"}`),
 			code: bundle.CodeNameTooLong, reason: "plugin_acme_" + long + ": name too long"},
-		{name: "inventory left it out", rec: ServerRec{Name: "web", Type: "http", Host: "mcp.example.com", LeftOut: "it does not use https",
+		{name: "inventory left it out with words that are no verdict's", rec: ServerRec{Name: "web", Type: "http", Host: "mcp.example.com", LeftOut: "it does not use https",
 			Config: json.RawMessage(`{"type":"http","url":"http://mcp.example.com/mcp"}`)},
 			code: bundle.CodePluginServer, reason: "it does not use https"},
+		{name: "inventory left it out for http", rec: ServerRec{Name: "web", Type: "http", Host: "mcp.example.com", LeftOut: "uses http; a box connects over https only",
+			Config: json.RawMessage(`{"type":"http","url":"http://mcp.example.com/mcp"}`)},
+			code: egress.MCPHTTP, host: "mcp.example.com", reason: "uses http; a box connects over https only"},
 		{name: "config that is not JSON", rec: planSrv("db", `[1]`),
 			code: bundle.CodePluginServer, reason: bundle.ReasonNotInBox},
 	}
@@ -192,7 +197,7 @@ func TestResolvePluginMCPLeftOut(t *testing.T) {
 			if name == "" {
 				name = "acme/" + c.rec.Name
 			}
-			want := []bundle.Drop{{Kind: "plugin", Name: name, Entry: "acme", Code: c.code, Reason: c.reason}}
+			want := []bundle.Drop{{Kind: "plugin", Name: name, Entry: "acme", Code: c.code, Reason: c.reason, Host: c.host}}
 			if !reflect.DeepEqual(got.Drops, want) {
 				t.Fatalf("drops = %+v\nwant   %+v", got.Drops, want)
 			}
@@ -375,9 +380,12 @@ func TestResolvePluginURLVariableLeftOut(t *testing.T) {
 			for _, left := range []string{"", bundle.ReasonUnresolvedVar} {
 				e := planEntry("acme", ServerRec{Name: "web", Type: "http", Config: cfg, LeftOut: left})
 				got := resolvePlugins([]Entry{e}, pluginDir)
-				if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodePluginServer ||
+				if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodeUnresolvedVar ||
 					got.Drops[0].Kind != "plugin" || got.Drops[0].Name != "acme/web" {
 					t.Fatalf("left=%q: %+v", left, got)
+				}
+				if h := got.Drops[0].Host; h != "" && !hostWord.MatchString(h) {
+					t.Fatalf("left=%q: host %q is not a plain name", left, h)
 				}
 				if r := got.Drops[0].Reason; r != bundle.ReasonUnresolvedVar+ReasonPluginTokenSuffix {
 					t.Fatalf("left=%q: reason %q", left, r)
@@ -392,18 +400,24 @@ func TestResolvePluginURLVariableLeftOut(t *testing.T) {
 }
 
 func TestResolvePluginURLReachJudgedAtCompose(t *testing.T) {
-	// no variable at all: the inventory's own words are used when the record has none
-	for url, want := range map[string]string{
-		"http://mcp.example.com/mcp":         "uses http; a box connects over https only",
-		"https://mcp.example.com:9443/mcp":   "mcp.example.com uses port 9443; a box connects on port 443 only",
-		"https://10.0.0.1/mcp":               "",
-		"https://169.254.169.254/latest":     "",
-		"https://user:pw@mcp.example.com/mc": "",
+	// no variable at all: the inventory's own words are used when the record has none; a verdict has a code of its own, with the host and
+	// port a line names (never the reason, never a part of the url)
+	for url, want := range map[string]struct {
+		code, reason, host string
+		port               int
+	}{
+		"http://mcp.example.com/mcp":         {egress.MCPHTTP, "uses http; a box connects over https only", "mcp.example.com", 0},
+		"https://mcp.example.com:9443/mcp":   {egress.MCPPort, "mcp.example.com uses port 9443; a box connects on port 443 only", "mcp.example.com", 9443},
+		"https://10.0.0.1/mcp":               {egress.MCPLocal, "", "10.0.0.1", 443},
+		"https://169.254.169.254/latest":     {egress.MCPLocal, "", "169.254.169.254", 443},
+		"https://user:pw@mcp.example.com/mc": {bundle.CodePluginServer, "", "", 0}, // a credential in the url: no code of its own
+		"https://mcp.example.com/a b":        {egress.MCPBadURL, "its url is not valid", "", 0},
 	} {
 		cfg, _ := json.Marshal(map[string]any{"type": "http", "url": url})
 		got := resolvePlugins([]Entry{planEntry("acme", ServerRec{Name: "web", Type: "http", Config: cfg})}, pluginDir)
-		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != bundle.CodePluginServer ||
-			(want != "" && got.Drops[0].Reason != want) || strings.Contains(got.Drops[0].Reason, "pw") {
+		if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != want.code ||
+			(want.reason != "" && got.Drops[0].Reason != want.reason) || strings.Contains(got.Drops[0].Reason, "pw") ||
+			got.Drops[0].Host != want.host || got.Drops[0].Port != want.port {
 			t.Fatalf("%s: %+v", url, got)
 		}
 	}
@@ -477,7 +491,7 @@ func TestResolvePluginOAuthLeftOut(t *testing.T) {
 			for _, left := range []string{"", want} {
 				e := planEntry("acme", ServerRec{Name: "web", Type: "http", Host: "mcp.example.com", Config: json.RawMessage(cfg), LeftOut: left})
 				got := resolvePlugins([]Entry{e}, pluginDir)
-				wantDrop := []bundle.Drop{{Kind: "plugin", Name: "acme/web", Entry: "acme", Code: bundle.CodePluginServer, Reason: want}}
+				wantDrop := []bundle.Drop{{Kind: "plugin", Name: "acme/web", Entry: "acme", Code: bundle.CodePluginToken, Host: "mcp.example.com", Reason: want}}
 				if len(got.MCP) != 0 || !reflect.DeepEqual(got.Drops, wantDrop) {
 					t.Fatalf("left=%q: %+v", left, got)
 				}
@@ -486,7 +500,8 @@ func TestResolvePluginOAuthLeftOut(t *testing.T) {
 	}
 	// a stdio server that declares oauth: no host, no way-on sentence
 	got := resolvePlugins([]Entry{planEntry("acme", planSrv("db", `{"command":"acme-db","oauth":{}}`))}, pluginDir)
-	if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Reason != "needs a token" {
+	if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Reason != "needs a token" ||
+		got.Drops[0].Code != bundle.CodePluginToken || got.Drops[0].Host != "" {
 		t.Fatalf("stdio: %+v", got)
 	}
 }
@@ -547,5 +562,35 @@ func TestResolvePluginKeepsOnlyServerKeys(t *testing.T) {
 	doc, err := bundle.MarshalSessionMCP(map[string]any{"x": got.MCP[0].Server, "y": got.MCP[1].Server})
 	if err != nil || strings.Contains(string(doc), "permission_policy") || strings.Contains(string(doc), "toolPermissions") || strings.Contains(string(doc), "role") {
 		t.Errorf("doc = %s, %v", doc, err)
+	}
+}
+
+// One row per code of pluginDropCode: the closed code, host and port a plugin server's reason gets. The reason text is never the key a screen
+// reads; a reason that is no verdict's own words, or has no code of its own, is the fallback.
+func TestPluginDropCode(t *testing.T) {
+	for _, c := range []struct {
+		name, url, reason string
+		code, host        string
+		port              int
+	}{
+		{"oauth with a host", "https://mcp.example.com/mcp", "needs a token for mcp.example.com" + ReasonPluginTokenSuffix, bundle.CodePluginToken, "mcp.example.com", 0},
+		{"oauth stdio", "", "needs a token", bundle.CodePluginToken, "", 0},
+		{"variable in a url server", "https://mcp.example.com/mcp", bundle.ReasonUnresolvedVar + ReasonPluginTokenSuffix, bundle.CodeUnresolvedVar, "mcp.example.com", 0},
+		{"variable in a stdio server", "", bundle.ReasonUnresolvedVar, bundle.CodeUnresolvedVar, "", 0},
+		{"a host that is no plain name is not sent", "https://Bad_Host.example.com/mcp", bundle.ReasonUnresolvedVar + ReasonPluginTokenSuffix, bundle.CodeUnresolvedVar, "", 0},
+		{"http", "http://mcp.example.com/mcp", bundle.ReachReason(egress.MCPHTTP, "mcp.example.com", 0), egress.MCPHTTP, "mcp.example.com", 0},
+		{"port", "https://mcp.example.com:9443/mcp", bundle.ReachReason(egress.MCPPort, "mcp.example.com", 9443), egress.MCPPort, "mcp.example.com", 9443},
+		{"local", "https://10.0.0.1/mcp", bundle.ReachReason(egress.MCPLocal, "10.0.0.1", 443), egress.MCPLocal, "10.0.0.1", 443},
+		{"bad url", "https://mcp.example.com/a b", bundle.ReachReason(egress.MCPBadURL, "", 0), egress.MCPBadURL, "", 0},
+		{"a reach reason of another url", "https://mcp.example.com/mcp", bundle.ReachReason(egress.MCPHTTP, "other.example.com", 0), bundle.CodePluginServer, "", 0},
+		{"a credential in a header", "https://mcp.example.com/mcp", "declares literal headers (X-Org); materializing them would write a secret into the bundle", bundle.CodePluginServer, "", 0},
+		{"no url and no command", "", "has neither a url nor a command", bundle.CodePluginServer, "", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, host, port := pluginDropCode(c.url, c.reason)
+			if code != c.code || host != c.host || port != c.port {
+				t.Fatalf("got %q %q %d, want %q %q %d", code, host, port, c.code, c.host, c.port)
+			}
+		})
 	}
 }

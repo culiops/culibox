@@ -325,6 +325,7 @@ const prows = (p) => {
   }
   return out;
 };
+const byClsAll = (root, cls) => root.querySelectorAll("." + cls);
 const plib = (p) => JSON.parse(JSON.stringify(p.run("readForm()").library));
 const prow = (p, name) => p.$("pf-lib-list").children.filter((l) => l.tag === "label").find((l) => l.querySelector(".pf-st-text").children[0].textContent === name);
 const ptick = (p, name, on) => { const cb = prow(p, name).querySelector("input"); cb.checked = on; cb.dispatchEvent({ type: "change" }); };
@@ -352,6 +353,19 @@ test("PL1: the problem line follows the tick, and a plugin tick is saved with th
   assert.ok(/websites/.test(prows(p).join("\n")));
   ptick(p, "pr-notes", true);
   assert.deepStrictEqual(plib(p), [{ kind: "mcp", name: "grafana" }, { kind: "plugin", name: "deploy-tools" }, { kind: "plugin", name: "pr-notes" }, { kind: "skill", name: "pre-flight" }]);
+});
+
+test("PL1: a plugin with two unreachable hosts has one line each (a block span per line), kept in place as ticks change", async () => {
+  const two = plugin("deploy-tools", "Checks a release", { hooks: ["PreToolUse"], mcp: [{ name: "ci-status", host: "status.acme.example" }, { name: "logs", host: "logs.acme.example" }, { name: "dup", host: "logs.acme.example" }] });
+  const p = phone({ entries: ENTRIES.filter((e) => e.name !== "deploy-tools").concat([two]) });
+  p.open("work");
+  await p.flush();
+  const lines = () => byClsAll(prow(p, "deploy-tools"), "lib-need").map((n) => n.textContent);
+  assert.deepStrictEqual(lines(), ["status.acme.example is not in this project's websites.", "logs.acme.example is not in this project's websites."]);
+  ptick(p, "deploy-tools", false);
+  assert.deepStrictEqual(lines(), []);
+  ptick(p, "deploy-tools", true);
+  assert.strictEqual(lines().length, 2);
 });
 
 test("PL1: a plugin pick is kept when the form is saved without touching it, and one the library lacks is drawn ticked", async () => {
@@ -426,16 +440,35 @@ test("pfvReadView: the Plugins row follows Skills; the count of a plugin sits un
 
 // --- P27, P30: the left-out lines -----------------------------------------------------------------------------------------------
 
-test("mcpLineText: a plugin server's name-too-long line is Go's reason (P40), not the token's 'rename the token'", () => {
+test("a plugin server over the name cap reads '<plugin>/<server> — name too long' (P40), never the token's 'rename the token'; the page keeps no copy of Go's naming rule", () => {
   const long = "ci-status-with-a-name-that-is-far-too-long-for-a-server";
   const items = [{ name: "deploy-tools/" + long, entry: "deploy-tools", kind: "plugin", code: "name_too_long" }];
-  const got = AM.pluginLeftOutItems(items);
-  assert.deepStrictEqual(got.map((i) => i.name), ["deploy-tools/" + long]);
-  const lines = AM.mcpLeftOutLines(got, null, "").lines.map((l) => l.text);
-  assert.deepStrictEqual(lines, ["deploy-tools/" + long + " — plugin_deploy-tools_" + long + ": name too long"]);
-  assert.ok(!/rename the token/.test(lines[0]));
+  const lines = AM.mcpLeftOutLines(AM.pluginLeftOutItems(items), null, "").lines.map((l) => l.text);
+  assert.deepStrictEqual(lines, ["deploy-tools/" + long + " — name too long"]);
   // A server of a token entry keeps its own words.
   assert.strictEqual(AM.mcpLineText({ name: "sentry-x", code: "name_too_long" }, false), "sentry-x — name too long, rename the token");
+});
+
+// One case per closed code Go gives a plugin server left out when the picks are resolved (compose_plugin.go pluginDropCode): the line is
+// "<plugin>/<server> — <words for the code>" (P27) from the code, the host and the port; the preview sends no reason.
+test("P27: a plugin server's line is worded by its code, one case per code", () => {
+  const line = (over) => {
+    const items = AM.pluginLeftOutItems([Object.assign({ name: "deploy-tools/ci", entry: "deploy-tools", kind: "plugin" }, over)]);
+    return AM.mcpLeftOutLines(items, null, "").lines[0].text;
+  };
+  const P = "deploy-tools/ci — ";
+  assert.strictEqual(line({ code: "http", host: "mcp.example.com" }), P + "uses http; a box connects over https only");
+  assert.strictEqual(line({ code: "port", host: "mcp.example.com", port: 9443 }), P + "mcp.example.com uses port 9443; a box connects on port 443 only");
+  assert.strictEqual(line({ code: "local", host: "10.0.0.1", port: 443 }), P + "10.0.0.1 is a local or IP address; a box cannot reach it");
+  assert.strictEqual(line({ code: "bad_url" }), P + "its url is not valid");
+  assert.strictEqual(line({ code: "plugin_token", host: "mcp.example.com" }), P + "needs a token for mcp.example.com; add it on its own in the Library");
+  assert.strictEqual(line({ code: "plugin_token" }), P + "needs a token");
+  assert.strictEqual(line({ code: "unresolved_var", host: "mcp.example.com" }), P + "uses ${VAR} substitution; a boxed session has a curated environment where that variable is absent; add it on its own in the Library");
+  assert.strictEqual(line({ code: "unresolved_var" }), P + "uses ${VAR} substitution; a boxed session has a curated environment where that variable is absent");
+  assert.strictEqual(line({ code: "image" }), P + "not available in this box");
+  assert.strictEqual(line({ code: "name_too_long" }), P + "name too long");
+  assert.strictEqual(line({ code: "plugin_server" }), P + "not available in this box", "the fallback");
+  assert.strictEqual(line({ code: "a_code_of_a_newer_server" }), P + "not available in this box");
 });
 
 test("plugin_server and a whole plugin left out read 'not available in this box'; a compose-time drop of a plugin's server is named <plugin>/<server>", () => {
@@ -541,11 +574,6 @@ test("a preview with only plugin lines left out still draws the Library row; an 
   assert.strictEqual(row.v, "");
   assert.deepStrictEqual(row.libLines.lines.map((l) => l.text), ["other — not available in this box"]);
   assert.strictEqual(rowOf(SP.reachRows(reach({ mcp: [], skills: [], plugins: [], left_out: [] })), "library"), undefined);
-});
-
-test("spawnpanel.js keeps the preview's plugins when it stores the reply", () => {
-  const src = read("spawnpanel.js");
-  assert.ok(src.includes("plugins: Array.isArray(v.plugins) ? v.plugins : []"), "spawnLibFetch stores plugins");
 });
 
 // --- the words, one place each; no require, as the page runs them ---------------------------------------------------------------

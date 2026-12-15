@@ -170,6 +170,45 @@ func TestLibraryPreviewPlugins(t *testing.T) {
 	}
 }
 
+// A plugin server left out when the picks are resolved is sent with the closed code of its reason, and with the host and port a line names:
+// one case per code. The reason text is never sent, whatever it holds.
+func TestLibraryPreviewPluginServerCodes(t *testing.T) {
+	const secret = "S3CRET-https://x/?t=S3CRET"
+	for _, c := range []struct {
+		code, host string
+		port       int
+		want       string // the row as sent, without name/entry/kind
+	}{
+		{bundle.CodePluginToken, "mcp.example.com", 0, `"code":"plugin_token","host":"mcp.example.com"`},
+		{bundle.CodePluginToken, "", 0, `"code":"plugin_token"`},
+		{bundle.CodeUnresolvedVar, "mcp.example.com", 0, `"code":"unresolved_var","host":"mcp.example.com"`},
+		{bundle.CodeUnresolvedVar, "", 0, `"code":"unresolved_var"`},
+		{"http", "mcp.example.com", 0, `"code":"http","host":"mcp.example.com"`},
+		{"port", "mcp.example.com", 9443, `"code":"port","host":"mcp.example.com","port":9443`},
+		{"local", "10.0.0.1", 443, `"code":"local","host":"10.0.0.1","port":443`},
+		{"bad_url", "", 0, `"code":"bad_url"`},
+		{bundle.CodeImage, "", 0, `"code":"image"`},
+		{bundle.CodeNameTooLong, "", 0, `"code":"name_too_long"`},
+		{bundle.CodePluginServer, "", 0, `"code":"plugin_server"`},
+	} {
+		t.Run(c.code+"/"+c.host, func(t *testing.T) {
+			pv := session.LibraryPreview{
+				Plugins: []string{"acme"},
+				LeftOut: []bundle.Drop{{Kind: "plugin", Name: "acme/web", Entry: "acme", Code: c.code, Host: c.host, Port: c.port, Reason: secret}},
+			}
+			var calls []string
+			body := strings.TrimSpace(mcpLeftOutGet(libraryPreviewServer(t, pv, &calls), "lib/library").Body.String())
+			want := `{"mcp":[],"skills":[],"plugins":["acme"],"left_out":[{"name":"acme/web","entry":"acme","kind":"plugin",` + c.want + `}]}`
+			if body != want {
+				t.Fatalf("body\n%s\nwant\n%s", body, want)
+			}
+			if strings.Contains(body, "S3CRET") {
+				t.Fatalf("the reply leaks a reason: %s", body)
+			}
+		})
+	}
+}
+
 // A server a plugin brings that was left out at compose time is a kind "mcp"
 // row (the compose rules name it so); plugin:true says it is the plugin's. A
 // stand-alone entry's row, even of the same name, is not marked.

@@ -625,7 +625,7 @@ func TestPreviewLibraryPluginEqualsSpawn(t *testing.T) {
 			wantPlugins: []string{"acme"}, wantMCP: []string{"plugin_acme_run"}, wantCodes: map[string]string{"mcp/plugin_acme_web": "not_allowed"}},
 		{name: "a server that declares oauth", bin: "claude", acct: account.DefaultResolved(""),
 			picks: []config.LibraryPick{pick("plugin", "acme")}, plugins: map[string][]library.ServerRec{"acme": {oauth}},
-			wantPlugins: []string{"acme"}, wantCodes: map[string]string{"plugin/acme/db": bundle.CodePluginServer}},
+			wantPlugins: []string{"acme"}, wantCodes: map[string]string{"plugin/acme/db": bundle.CodePluginToken}},
 		{name: "a plugin the Library lost", bin: "claude", acct: account.DefaultResolved(""),
 			picks:     []config.LibraryPick{pick("plugin", "acme"), pick("plugin", "ghost")},
 			plugins:   map[string][]library.ServerRec{"acme": nil},

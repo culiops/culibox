@@ -5398,7 +5398,7 @@ function readStTicked() {
 // Under a ticked MCP entry or plugin the words libProblems gives for it (libPhoneProblemText, no links) follow the form: syncLibBlock re-reads them.
 let pfLibPicks = [];
 let pfLibHad = new Set(); // names of the MCP picks that had tokens saved when the editor was filled (libTokenNext's hadChoice)
-let pfLibRows = []; // [{entry | null, kind, name, cb, text, line, toks, tokKey, tokRows}] of the rows drawn
+let pfLibRows = []; // [{entry | null, kind, name, cb, text, lines, toks, tokKey, tokRows}] of the rows drawn
 let pfLibSeq = 0;
 let pfLibLoading = false;
 function renderLibPicker(p) {
@@ -5488,7 +5488,7 @@ function drawLibRow(r, chip, fixed) {
     toks.setAttribute("role", "group");
     toks.setAttribute("aria-label", LIB_TOKEN_LABEL + " for " + r.name);
   }
-  pfLibRows.push(Object.assign(r, { cb, text, line: null, fixed: fixed || "", toks, tokKey: null, tokRows: [] }));
+  pfLibRows.push(Object.assign(r, { cb, text, lines: [], fixed: fixed || "", toks, tokKey: null, tokRows: [] }));
   return lab;
 }
 // pfLibBase: the project as the form stands now, as libProblems and libTokenGroup read it (its draft, less the entry's own tokens_chosen).
@@ -5592,29 +5592,30 @@ function syncLibBlock() {
     r.cb.classList.toggle("off", off);
     r.cb.disabled = off;
     const pick = pfLibPicks.find((q) => q.kind === r.kind && q.name === r.name);
-    let want = "";
+    let want = [];
     let group = null;
-    if (pick && r.fixed) want = r.fixed;
+    if (pick && r.fixed) want = [r.fixed];
     else if (pick && r.entry && (r.entry.kind === "mcp" || r.entry.kind === "plugin")) {
       // A plugin has only the Websites line of each remote server's host (libProblems), in the same words, and no token ticks.
       const draft = Object.assign({ tokens_chosen: pick.tokens || [] }, base);
       // A stale token's line sits by its own tick; the rest are the entry's line.
       const probs = libProblems(r.entry, draft, stEntries).filter((q) => q.code !== "token_stale");
-      // An MCP entry has one such line at most; a plugin has one per host of its remote servers, told in one line.
-      want = probs.map(libPhoneProblemText).join(" ");
+      // An MCP entry has one such line at most; a plugin has one per host of its remote servers.
+      want = probs.map(libPhoneProblemText).filter((t) => t !== "");
       group = libTokenGroup(r.entry, draft, stEntries);
     }
     drawLibTokens(r, group, off);
-    if (want === "") {
-      if (r.line) { r.line.remove(); r.line = null; }
-    } else if (!r.line) {
-      r.line = document.createElement("span");
-      r.line.className = "tiny pf-st-line lib-need";
-      r.line.textContent = want;
-      r.text.append(r.line);
-    } else if (r.line.textContent !== want) {
-      r.line.textContent = want;
-    }
+    // One span per line (.pf-st-line is a block): an entry has one at most, a plugin one per host of its remote servers. Updated in place.
+    while (r.lines.length > want.length) r.lines.pop().remove();
+    want.forEach((text, i) => {
+      if (!r.lines[i]) {
+        const line = document.createElement("span");
+        line.className = "tiny pf-st-line lib-need";
+        r.lines.push(line);
+        r.text.append(line);
+      }
+      if (r.lines[i].textContent !== text) r.lines[i].textContent = text;
+    });
   }
 }
 

@@ -113,9 +113,18 @@ function skillLeftOutWord(n) {
 // box): the plugin itself still loads when only a server is left out, so it says "parts" (founder 2026-12-15).
 const ACC_PLUGIN_LEFT_OUT_ONE = "1 plugin part left out";
 const ACC_PLUGIN_LEFT_OUT_MANY = (n) => n + " plugin parts left out";
-// P40: the reason for a plugin server whose composed name is over the cap (Go's library.ReasonPluginNameTooLongFmt); a plugin server has no
-// token to rename, so it never gets ACC_NAME_TOO_LONG_LINE.
-const ACC_PLUGIN_NAME_TOO_LONG = (composed) => composed + ": name too long";
+// P40: a plugin server whose composed name is over the cap. The line already names the server ("<plugin>/<server>"), so it only says what is
+// wrong; a plugin server has no token to rename, so it never gets ACC_NAME_TOO_LONG_LINE. Go's own text for the session note
+// (library.ReasonPluginNameTooLongFmt) is not used here: the preview sends the code, never the reason.
+const ACC_PLUGIN_NAME_TOO_LONG_LINE = "name too long";
+// P34's way on (founder 2026-12-15, final text: "Library" is the tab's name here).
+const ACC_PLUGIN_WAY_ON = "; add it on its own in the Library";
+// P34: a plugin url server that declares oauth. With the url's host the line says what to do (a url server added on its own in the Library
+// can be given a token; a plugin's cannot); without one it is the plain "needs a token".
+const ACC_PLUGIN_NEEDS_TOKEN_LINE = "needs a token";
+const ACC_PLUGIN_NEEDS_TOKEN_FOR = (host) => "needs a token for " + host + ACC_PLUGIN_WAY_ON;
+// A plugin server that uses ${VAR} substitution (bundle.ReasonUnresolvedVar); a url server's line also says the way on (the host marks it).
+const ACC_UNRESOLVED_VAR_LINE = "uses ${VAR} substitution; a boxed session has a curated environment where that variable is absent";
 
 // pluginLeftOutWord: the amber phrase for N plugin lines a box left out (P30), beside skillLeftOutWord's.
 function pluginLeftOutWord(n) {
@@ -123,10 +132,10 @@ function pluginLeftOutWord(n) {
 }
 
 // pluginLeftOutItems: the plugin lines of a library preview's left_out, as items mcpLeftOutLines can turn into lines (P27: "<plugin>/<server>
-// \u2014 <reason>"). Two shapes arrive: kind "plugin" (a whole plugin that is not in the box, name "<plugin>"; or one of its servers, name
-// "<plugin>/<server>") and kind "mcp" with plugin: true (a server the compose rules left out, named as the session's MCP config names it,
-// "plugin_<plugin>_<server>"). Both are drawn as "<plugin>/<server>". The preview sends no reason text (a reason can hold a secret), so a line
-// is worded by its code, as every left-out line is; `composed` carries the name P40 needs.
+// \u2014 <words for the code>"). Two shapes arrive: kind "plugin" (a whole plugin that is not in the box, name "<plugin>"; or one of its
+// servers, name "<plugin>/<server>", with the closed code of its reason and the host and port a line names) and kind "mcp" with plugin: true (a
+// server the compose rules left out, named as the session's MCP config names it, "plugin_<plugin>_<server>"). Both are drawn as
+// "<plugin>/<server>". The preview sends no reason text (a reason can hold a secret): a line is worded by its code, as every left-out line is.
 function pluginLeftOutItems(items) {
   const out = [];
   for (const d of Array.isArray(items) ? items : []) {
@@ -134,12 +143,9 @@ function pluginLeftOutItems(items) {
     if (!(d.kind === "plugin" || (d.kind === "mcp" && d.plugin === true))) continue;
     const name = typeof d.name === "string" ? d.name : "";
     const entry = typeof d.entry === "string" ? d.entry : "";
-    const composedPrefix = "plugin_" + entry + "_";
-    const server = d.kind === "mcp" && entry !== "" && name.startsWith(composedPrefix) ? name.slice(composedPrefix.length) : "";
-    const shown = server !== "" ? entry + "/" + server : name;
-    let composed = "";
-    if (d.code === "name_too_long") composed = server !== "" ? name : entry !== "" && name.startsWith(entry + "/") ? composedPrefix + name.slice(entry.length + 1) : shown;
-    out.push(Object.assign({}, d, { kind: undefined, name: shown, composed }));
+    const prefix = "plugin_" + entry + "_";
+    const server = d.kind === "mcp" && entry !== "" && name.startsWith(prefix) ? name.slice(prefix.length) : "";
+    out.push(Object.assign({}, d, { kind: undefined, plugin: true, name: server !== "" ? entry + "/" + server : name }));
   }
   return out;
 }
@@ -197,7 +203,9 @@ function mcpLineText(it, listed) {
     case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider, host);
     case "token_stale": return name + " \u2014 " + ACC_TOKEN_STALE_LINE;
     case "name_clash": return name + " \u2014 " + ACC_NAME_CLASH_LINE;
-    case "name_too_long": return name + " \u2014 " + (it.composed ? ACC_PLUGIN_NAME_TOO_LONG(it.composed) : ACC_NAME_TOO_LONG_LINE);
+    case "name_too_long": return name + " \u2014 " + (it.plugin ? ACC_PLUGIN_NAME_TOO_LONG_LINE : ACC_NAME_TOO_LONG_LINE);
+    case "plugin_token": return name + " \u2014 " + (host ? ACC_PLUGIN_NEEDS_TOKEN_FOR(host) : ACC_PLUGIN_NEEDS_TOKEN_LINE);
+    case "unresolved_var": return name + " \u2014 " + ACC_UNRESOLVED_VAR_LINE + (host ? ACC_PLUGIN_WAY_ON : "");
     case "pipe_cap": return name + " \u2014 " + ACC_PIPE_CAP_LINE;
     case "host_skill": return name + " \u2014 " + ACC_HOST_SKILL_LINE;
     case "not_in_library": return name + " \u2014 " + ACC_NOT_IN_LIBRARY_LINE;
@@ -224,7 +232,7 @@ function mcpLeftOutLines(items, p, project) {
   const lines = raw.filter((d) => d && (d.kind === undefined || d.kind === "mcp") && typeof d.name === "string" && d.name !== "" && typeof d.code === "string" && d.code !== "").map((d) => {
     const host = typeof d.host === "string" ? d.host : "";
     const listed = d.code === "not_allowed" && host !== "" && accListed(p, host);
-    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", composed: typeof d.composed === "string" ? d.composed : "" };
+    const it = { name: d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true };
     return {
       name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry: typeof d.entry === "string" ? d.entry : "", text: mcpLineText(it, listed), listed,
       // #448: a saved token that is no longer in the project, or a choice still to make, has one fix, the ticks of the project's Library

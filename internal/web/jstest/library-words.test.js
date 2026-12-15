@@ -55,6 +55,8 @@ const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryp
 // Link labels that name a tab: "Library" is deliberately not a PROPER word (a sentence says "the library"), but the label of the Health
 // row's link is the tab's name, which is capitalised. Exactly this literal and no wider list (1c, ruling C5).
 const TAB_LINK_LABELS = new Set(["Open Library"]);
+// P34's way on, whose last word is the tab's name (founder 2026-12-15, final text). Exactly this literal.
+const FIXED_WORDS = new Set(["; add it on its own in the Library"]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
 const ADDED = { "accessmodel.js": /library|skill|tokens? it uses|choose tokens|your own Claude setup|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i };
 
@@ -90,7 +92,7 @@ test("(a) the Library's own scripts show literals", () => {
 test("(a) every user-visible literal of the Library screens is sentence case", () => {
   const hits = [];
   for (const [f, s] of checked()) {
-    const caps = TAB_LINK_LABELS.has(s) ? [] : capitalised(s);
+    const caps = TAB_LINK_LABELS.has(s) || FIXED_WORDS.has(s) ? [] : capitalised(s);
     if (caps.length) hits.push(f + ": " + JSON.stringify(s) + " has capitalised " + caps.join(", "));
     if (sentenceLike(s) && !/^[A-Z]/.test(s.trim())) hits.push(f + ": " + JSON.stringify(s) + " is a sentence that does not open with a capital");
   }
