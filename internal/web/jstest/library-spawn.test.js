@@ -446,10 +446,10 @@ test("R16: the counts alone make the Library row, valued Nothing turned on; zero
 
 test("N3: the closed line ends with the sum in amber while it is above 0", () => {
   const parts = reachSummary(input({ desktop: true, library: Object.assign({}, LIB, { not_carried: NC }) }));
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(parts[parts.length - 1])), { t: "20 of your own no longer come along", tone: "warn" });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(parts[parts.length - 1])), { t: "20 of your own no longer come along", tone: "warn", closed: true });
   assert.strictEqual(text(parts), "AWS sandbox · token grafana · websites: built-in list + 1 · library: 1 MCP server, 2 skills · 2 MCP servers left out · 20 of your own no longer come along");
   const only = reachSummary(input({ mcpRows: null, library: { mcp: [], skills: [], left_out: [], not_carried: { plugins: 1 } } }));
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(only[only.length - 1])), { t: "1 of your own no longer come along", tone: "warn" });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(only[only.length - 1])), { t: "1 of your own no longer come along", tone: "warn", closed: true });
   assert.ok(!text(reachSummary(input({ library: Object.assign({}, LIB, { not_carried: { skills: 0, mcp: 0, plugins: 0 } }) }))).includes("no longer"));
 });
 
@@ -466,4 +466,69 @@ test("renderSpawnReach keeps the preview's not_carried (spawnpanel.js rebuilds t
     assert.deepStrictEqual(JSON.parse(JSON.stringify(lib.libLines.lines.map((l) => l.text))), want, String(width));
     assert.ok(partsText(p).endsWith("20 of your own no longer come along"), partsText(p));
   }
+});
+
+// ---- B5b fix round 1 -----------------------------------------------------------------------------------------------------------------
+// The CLAUDE.md imports ride the config bundle, which a box gets only when its account brings the personal config (session.go gates
+// both on the account's tick): the Imports row follows the account on screen, the default's tick included (a new install's is off).
+test("the Imports row follows the chosen account's tick: default ticked and unticked, a named account ticked and unticked", () => {
+  const imports = (chosen, accounts, prof) => !!row(reachRows(input({ bundleImports: true, chosen, accounts, profile: prof || PROFILE, mcpRows: null })), "imports");
+  const on = [{ name: "default", default: true, inherit_personal: true }, { name: "work", inherit_personal: true }, { name: "side" }];
+  const off = [{ name: "default", default: true }, { name: "work", inherit_personal: true }, { name: "side" }];
+  assert.strictEqual(imports(undefined, on), true, "default ticked");
+  assert.strictEqual(imports("default", on), true);
+  assert.strictEqual(imports(undefined, off), false, "default unticked (a new install): no false Imports line");
+  assert.strictEqual(imports("default", off), false);
+  assert.strictEqual(imports("work", off), true, "a named account ticked");
+  assert.strictEqual(imports("side", on), false, "a named account unticked");
+  assert.strictEqual(imports(undefined, off, Object.assign({}, PROFILE, { account: "work" })), true, "nothing chosen: the project's pin");
+  assert.strictEqual(imports("side", on, Object.assign({}, PROFILE, { account: "work" })), false, "the account on screen wins over the pin");
+  assert.strictEqual(imports("default", on, Object.assign({}, PROFILE, { imports_off: true })), false, "imports off");
+  assert.strictEqual(imports("ghost", on), true, "an account the list lacks is not assumed to refuse (importsmodel.js' rule)");
+  assert.strictEqual(!!row(reachRows(input({ bundleImports: false, accounts: on, mcpRows: null })), "imports"), false, "no imports on this instance");
+});
+
+// N3 is the closed line's (mock B4c); the open box (mock B4) says it in its lines, so the part is marked closed and drawn only then.
+test("N3 is drawn only while the box is closed: hidden when it opens, shown again when it closes", () => {
+  const parts = reachSummary(input({ desktop: true, library: Object.assign({}, LIB, { not_carried: NC }) }));
+  assert.strictEqual(parts[parts.length - 1].closed, true, "N3 is marked closed");
+  assert.ok(parts.slice(0, -1).every((p) => p.closed === undefined), "no other part is");
+  const mk = (tag) => {
+    const n = new Node(tag);
+    const attrs = {};
+    n.classList = { add() {} };
+    n.setAttribute = (k, v) => { attrs[k] = String(v); };
+    n.getAttribute = (k) => (k in attrs ? attrs[k] : null);
+    return n;
+  };
+  const paint = (open) => {
+    const box = mk("div");
+    box.querySelectorAll = () => [];
+    const ctx = vm.createContext({
+      console, Object, Array, Set, String,
+      document: { createElement: (t) => mk(t), createTextNode: (t) => Object.assign(new Node("#text"), { textContent: t }) },
+      iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"), REACH_TITLE: "What it gets",
+      spawnPanelOn: () => false, spawnSSO: new Set(), closeDialog() {}, renderSpawnReach() {}, spawnMCP: { asked: null },
+      accMCPLines: () => mk("div"),
+    });
+    vm.runInContext(fnSrc("spawnpanel.js", "spawnPanelEl") + "\n" + fnSrc("spawnpanel.js", "paintReachRows"), ctx);
+    ctx.paintReachRows(box, [], { summary: { parts, open, onToggle() {} } });
+    const btn = box.children[0];
+    const wraps = btn.children.filter((c) => c.className === "reach-closed");
+    return { btn, wraps };
+  };
+  const shown = (w) => !w.hidden;
+  const closed = paint(false);
+  assert.strictEqual(closed.wraps.length, 1, "one closed-only span");
+  assert.deepStrictEqual(closed.wraps[0].children.map((c) => c.textContent), [" · ", "20 of your own no longer come along"], "the separator and the amber part");
+  assert.strictEqual(closed.wraps[0].children[1].className, "tone-warn");
+  assert.strictEqual(shown(closed.wraps[0]), true, "closed: shown");
+  closed.btn.onclick();
+  assert.strictEqual(shown(closed.wraps[0]), false, "opened by a click: hidden");
+  closed.btn.onclick();
+  assert.strictEqual(shown(closed.wraps[0]), true, "closed again: shown");
+  const open = paint(true);
+  assert.strictEqual(shown(open.wraps[0]), false, "drawn open: hidden");
+  // The other parts are drawn as before, outside the span.
+  assert.ok(open.btn.children.some((c) => c.textContent === "2 MCP servers left out"));
 });

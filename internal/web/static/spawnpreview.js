@@ -428,7 +428,11 @@ function reachModel(o) {
     for (const path of spawnNames(p.context_paths)) reachable.push(spawnItem("Folder", path, { kindId: "folder", scope: "Read only" }));
     // The original's shared files: a Files row like the imports item (the b-clone shot), told apart from it by `original`.
     for (const path of spawnNames(p.clone_share)) reachable.push(spawnItem("Files", path, { kindId: "files", scope: "From the original, read only", original: true }));
-    if (x.bundleImports === true && !p.imports_off) {
+    // The imports ride the config bundle, which a box gets only when its account brings the personal config (session.go gates both on
+    // the account's tick; Library slice 2 Part B: the default account too, and a new install's default is off). The account is the one
+    // on screen, else the project's pin, else default; importsmodel.js' rule (an account the list lacks is not assumed to refuse).
+    const acctName = String(x.chosen || p.account || "") || "default";
+    if (x.bundleImports === true && !p.imports_off && spawnDep("importsAccountInherits", "./importsmodel.js")(acctName, x.accounts)) {
       reachable.push(spawnItem("Files", "CLAUDE.md imports", { kindId: "files", sub: "The files your CLAUDE.md pulls in with @", scope: "Read-only copies" }));
     }
     for (const d of spawnNames(p.egress_allow)) reachable.push(spawnItem("Domain", d, { kindId: "domain", scope: d.startsWith("*.") ? "HTTPS, its subdomains" : "HTTPS" }));
@@ -717,9 +721,10 @@ function reachSummary(o) {
   if (mcp) out.push({ t: spawnDep("mcpLeftOutWord", "./accessmodel.js")(mcp.lines.length), tone: "warn" });
   // R16: the locked store is the Store row's "needs you", in amber.
   if (m.store && m.store.tone === "warn") out.push({ t: "credential store locked", tone: "warn" });
-  // N3 (mock B4c): the line ends with how many of the user's own items no longer come along, in amber: the Q6 lines are one click away.
+  // N3 (mock B4c): the closed line ends with how many of the user's own items no longer come along, in amber: the Q6 lines are one
+  // click away. `closed`: the part is drawn only while the box is closed (mock B4, open, has none: the lines say it there).
   const nc = lib && lib.notCarried ? spawnDep("notCarriedSum", "./accessmodel.js")(x.library.not_carried) : "";
-  if (nc) out.push({ t: nc, tone: "warn" });
+  if (nc) out.push({ t: nc, tone: "warn", closed: true });
   return out;
 }
 

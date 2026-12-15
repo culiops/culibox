@@ -69,5 +69,5 @@ function importsOffToSend(rowUsable, checked, stored) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { importsRowState, importsOffToSend };
+  module.exports = { importsRowState, importsOffToSend, importsAccountInherits };
 }

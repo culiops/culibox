@@ -141,13 +141,34 @@ test("acctBringsPersonal: the default account brings the personal config only wh
   assert.strictEqual(f.acctBringsPersonal("default", CARRY_ACCTS), true);
   const off = [{ name: "default", default: true }, { name: "work" }, { name: "mine", inherit_personal: true }];
   assert.strictEqual(f.acctBringsPersonal("default", off), false, "no inherit_personal on the default row: off");
-  assert.strictEqual(f.acctBringsPersonal("default", []), false, "a list without it brings nothing");
+  assert.strictEqual(f.acctBringsPersonal("default", []), true, "a list without it (empty, not loaded yet): assumed to bring it, as importsAccountInherits does");
   assert.strictEqual(f.acctBringsPersonal("mine", off), true);
   // Unticked, the default no longer widens over a plain pin, and a personal account widens over an unpinned project.
   assert.strictEqual(f.spawnCarryPlan({ account: "default" }, carryProf("manual", { account: "work" }), off).account, "default");
   const wide = f.spawnCarryPlan({ account: "mine" }, carryProf("manual"), off);
   assert.strictEqual(wide.account, undefined);
   assert.deepStrictEqual(wide.dropped, [{ label: "Agent account", value: "mine" }]);
+});
+
+// B5b fix round 1 (Minor 4): with the accounts list empty or not loaded, the carry plan fails closed: the account a start would switch to is
+// taken to bring the personal config (importsAccountInherits' side), a pin the list lacks is taken not to, so a widening is never missed.
+test("acctWidens fails closed on an unknown list: default over a pin is dropped with [] as with a ticked default", () => {
+  assert.strictEqual(f.acctBringsPersonal("ghost", []), true);
+  const wide = f.spawnCarryPlan({ account: "default" }, carryProf("manual", { account: "work" }), []);
+  assert.strictEqual(wide.account, undefined);
+  assert.deepStrictEqual(wide.dropped, [{ label: "Agent account", value: "default" }]);
+  // A pin the list lacks never counts as bringing it: a ticked account over it widens.
+  const r = f.spawnCarryPlan({ account: "mine" }, carryProf("manual", { account: "gone" }), CARRY_ACCTS);
+  assert.deepStrictEqual(r.dropped, [{ label: "Agent account", value: "mine" }]);
+  // spawnTouchedPlan follows the same rule.
+  const prof = { name: "x", claude: true, account: "claude-box", options: [] };
+  const t = f.spawnTouchedPlan({}, "default", prof, []);
+  assert.strictEqual(t.account, undefined);
+  assert.deepStrictEqual(t.dropped.map((d) => d.value), ["default"]);
+  // The known cases are unchanged: an unticked default carries over a plain pin, a ticked one does not.
+  const off = [{ name: "default", default: true }, { name: "work" }];
+  assert.strictEqual(f.spawnCarryPlan({ account: "default" }, carryProf("manual", { account: "work" }), off).account, "default");
+  assert.strictEqual(f.spawnCarryPlan({ account: "default" }, carryProf("manual", { account: "work" }), CARRY_ACCTS).account, undefined);
 });
 
 test("spawnCarryNote: empty for nothing, one line naming everything otherwise", () => {

@@ -1,6 +1,6 @@
 # CLAUDE.md imports in boxed sessions
 
-A boxed Claude gets your `CLAUDE.md` (see Config bundle in [Features › Contain](FEATURES.md#contain)). If that file `@`-imports other files (`@docs/style.md`, `@~/notes/team.md`), a box that got only the `CLAUDE.md` would show those lines pointing at nothing. So CuliBox also gives the box the files it imports, read-only. This is on by default for a boxed profile that uses your personal config, and each profile can turn it off.
+A boxed Claude gets your `CLAUDE.md` when its agent account's tick **Bring my own CLAUDE.md, settings, agents and commands into boxes** is on, the `default` account's included (see Config bundle in [Features › Contain](FEATURES.md#contain)). If that file `@`-imports other files (`@docs/style.md`, `@~/notes/team.md`), a box that got only the `CLAUDE.md` would show those lines pointing at nothing. So CuliBox also gives the box the files it imports, read-only. This is on by default for a boxed profile that uses your personal config, and each profile can turn it off.
 
 ## What is followed
 
@@ -12,7 +12,7 @@ A boxed Claude gets your `CLAUDE.md` (see Config bundle in [Features › Contain
 
 - `~` maps to `/home/agent`, so `@~/notes/team.md` is at `/home/agent/notes/team.md`. An absolute path keeps its spelling.
 - A relative import lands beside the file that imports it. From your `CLAUDE.md`, which the box has at `/home/agent/.claude/CLAUDE.md`, `@docs/style.md` lands at `/home/agent/.claude/docs/style.md`.
-- A file the box can already see (the workspace, a `context_paths` entry, a clone share, `skills/`) is not mounted a second time. The box sees the live file there.
+- A file the box can already see (the workspace, a `context_paths` entry, a clone share, or the `agents/` and `commands/` folders the bundle gives under `/home/agent/.claude`) is not mounted a second time. The box sees the file there. A box no longer has your `skills/` folder, so a file under `~/.claude/skills/` that your `CLAUDE.md` imports is given as a read-only copy like any other import.
 - CuliBox copies each file into a folder beside the bundle and mounts it read-only, one file at a time, so nothing else in that folder is exposed. The copy is what was hashed: `bundle.lock` has an `imports` list with each file's in-box path and sha256.
 
 **Refusals** (the file is left out and the profile editor says why)
