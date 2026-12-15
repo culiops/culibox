@@ -22,6 +22,20 @@ import (
 // the other way round, so the copy itself lives in the library package and
 // takes its rules from here.
 
+// Why a host folder cannot be listed (HostSetup.SkillsRefused, HostSkill.Refused).
+// Log texts: the Library shows its own words for each (hostRefusalText).
+const (
+	// ReasonHostNotFolder: where a folder is expected there is something else
+	// (a named pipe, a socket, a device).
+	ReasonHostNotFolder = "is not a folder"
+	// ReasonHostTooManyEntries: the folder holds more entries than a listing
+	// reads (maxHostDirEntries).
+	ReasonHostTooManyEntries = "holds more entries than a listing reads"
+	// ReasonHostUnreadable: the folder cannot be opened or listed (no
+	// permission, an I/O error).
+	ReasonHostUnreadable = "cannot be read"
+)
+
 // ReasonHostPluginPath is why a plugin cannot be copied: its installPath does
 // not resolve to a folder inside <source>/plugins/cache.
 const ReasonHostPluginPath = "its install folder is not inside the plugin cache"
@@ -339,9 +353,14 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 	}
 	ents, err := readHostDir(dir, maxHostDirEntries)
 	if err != nil {
-		// Unreadable, not a folder (a named pipe, say) or holding more than
-		// the cap: nothing in it is listed, so nothing in it is offered.
-		return []HostSkill{}, ""
+		// Nothing in it is listed, so nothing in it is offered. Anything but
+		// "it is gone" (a named pipe, too many entries, no permission) refuses
+		// the group with a reason, so it is never mistaken for an empty one
+		// (the recorded skills count as not addable, not as gone).
+		if errors.Is(err, fs.ErrNotExist) {
+			return []HostSkill{}, ""
+		}
+		return []HostSkill{}, hostDirReason(err)
 	}
 	out := []HostSkill{}
 	for _, ent := range ents {
@@ -358,7 +377,15 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 			if err != nil {
 				continue // a dangling link is no skill, as in the bundle
 			}
-			if tfi, err := os.Stat(target); err != nil || !tfi.IsDir() {
+			tfi, err := os.Stat(target)
+			if err != nil {
+				continue
+			}
+			if !tfi.IsDir() {
+				if !tfi.Mode().IsRegular() { // a pipe or the like where a folder is expected
+					s.Refused = ReasonHostNotFolder
+					out = append(out, s)
+				}
 				continue
 			}
 			if reason, bad := g.LinkRefused(target); bad {
@@ -373,13 +400,25 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 			}
 			at = target
 		} else if !fi.IsDir() {
+			// A plain file is no skill (a README beside them); a pipe, socket
+			// or device where a folder is expected is shown as refused.
+			if !fi.Mode().IsRegular() {
+				s.Refused = ReasonHostNotFolder
+				out = append(out, s)
+			}
 			continue
 		} else if reason, bad := g.ReachRefused(p); bad {
 			s.Refused = reason
 			out = append(out, s)
 			continue
 		}
-		if !hasSkillMD(at) {
+		has, why := hasSkillMD(at)
+		if why != "" {
+			s.Refused = why
+			out = append(out, s)
+			continue
+		}
+		if !has {
 			continue
 		}
 		out = append(out, s)
@@ -417,23 +456,41 @@ func readHostDir(dir string, max int) ([]os.DirEntry, error) {
 	return ents, nil
 }
 
+// hostDirReason is the Reason* for a readHostDir error.
+func hostDirReason(err error) string {
+	switch {
+	case errors.Is(err, errHostDirTooBig):
+		return ReasonHostTooManyEntries
+	case errors.Is(err, syscall.ENOTDIR):
+		return ReasonHostNotFolder
+	}
+	return ReasonHostUnreadable
+}
+
 // hasSkillMD is true when the folder dir holds a file named exactly SKILL.md
 // (a link to a file counts, as the copy follows it). The name is matched in
 // the folder's own listing, not by a lookup: on a volume that folds case
 // (macOS) a lookup of SKILL.md also finds skill.md, which the copy refuses.
-func hasSkillMD(dir string) bool {
+//
+// why is set, with has false, when the folder cannot be listed for a reason the
+// user should see (hostDirReason): a pipe in its place, more entries than a
+// listing reads, no permission. A folder that is gone is just not a skill.
+func hasSkillMD(dir string) (has bool, why string) {
 	ents, err := readHostDir(dir, maxHostDirEntries)
 	if err != nil {
-		return false
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, ""
+		}
+		return false, hostDirReason(err)
 	}
 	for _, e := range ents {
 		if e.Name() != "SKILL.md" {
 			continue
 		}
 		fi, err := os.Stat(filepath.Join(dir, e.Name()))
-		return err == nil && fi.Mode().IsRegular()
+		return err == nil && fi.Mode().IsRegular(), ""
 	}
-	return false
+	return false, ""
 }
 
 func hostMCP(file string) []HostMCP {

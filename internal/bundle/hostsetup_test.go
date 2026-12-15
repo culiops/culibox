@@ -71,12 +71,12 @@ func TestHostSetupNamedPipeAtTheSkillsFolderDoesNotBlock(t *testing.T) {
 	mkfifo(t, filepath.Join(src, "skills"))
 	var set HostSetup
 	within5s(t, "HostSetup", func() { set = m.HostSetup() })
-	if len(set.Skills) != 0 {
-		t.Fatalf("skills = %+v, want none", set.Skills)
+	if len(set.Skills) != 0 || set.SkillsRefused != ReasonHostNotFolder {
+		t.Fatalf("skills = %+v, refused = %q, want none and %q", set.Skills, set.SkillsRefused, ReasonHostNotFolder)
 	}
 }
 
-func TestHostSetupNamedPipeAtOneSkillFolderIsLeftOut(t *testing.T) {
+func TestHostSetupNamedPipeAtOneSkillFolderIsARefusedRow(t *testing.T) {
 	src, m := hostFifoSetup(t)
 	impWrite(t, filepath.Join(src, "skills", "ok", "SKILL.md"), "---\nname: ok\n---\n")
 	mkfifo(t, filepath.Join(src, "skills", "piped"))
@@ -85,8 +85,12 @@ func TestHostSetupNamedPipeAtOneSkillFolderIsLeftOut(t *testing.T) {
 	}
 	var set HostSetup
 	within5s(t, "HostSetup", func() { set = m.HostSetup() })
-	if len(set.Skills) != 1 || set.Skills[0].Name != "ok" {
-		t.Fatalf("skills = %+v, want only ok", set.Skills)
+	got := map[string]string{}
+	for _, sk := range set.Skills {
+		got[sk.Name] = sk.Refused
+	}
+	if len(got) != 3 || got["ok"] != "" || got["linked"] != ReasonHostNotFolder || got["piped"] != ReasonHostNotFolder {
+		t.Fatalf("skills = %+v, want ok, and linked and piped refused as %q", set.Skills, ReasonHostNotFolder)
 	}
 }
 
@@ -106,10 +110,10 @@ func TestHasSkillMDNamedPipeFolderDoesNotBlock(t *testing.T) {
 	src, _ := hostFifoSetup(t)
 	p := filepath.Join(src, "skills", "piped")
 	mkfifo(t, p)
-	got := true
-	within5s(t, "hasSkillMD", func() { got = hasSkillMD(p) })
-	if got {
-		t.Fatal("a named pipe has a SKILL.md")
+	got, why := true, ""
+	within5s(t, "hasSkillMD", func() { got, why = hasSkillMD(p) })
+	if got || why != ReasonHostNotFolder {
+		t.Fatalf("a named pipe: has = %v, why = %q", got, why)
 	}
 }
 
@@ -130,7 +134,8 @@ func TestReadHostDirCapsAndFailsClosed(t *testing.T) {
 	}
 }
 
-// A folder with more than the cap is not listed: no skill is offered from it.
+// A folder with more than the cap is not listed, and says why: no skill is
+// offered from it, and the group is refused as a whole.
 func TestHostSkillsOverTheCapOffersNothing(t *testing.T) {
 	src, m := hostFifoSetup(t)
 	impWrite(t, filepath.Join(src, "skills", "ok", "SKILL.md"), "---\nname: ok\n---\n")
@@ -139,8 +144,57 @@ func TestHostSkillsOverTheCapOffersNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if set := m.HostSetup(); len(set.Skills) != 0 {
-		t.Fatalf("%d skills from a folder over the cap", len(set.Skills))
+	if set := m.HostSetup(); len(set.Skills) != 0 || set.SkillsRefused != ReasonHostTooManyEntries {
+		t.Fatalf("%d skills, refused = %q, from a folder over the cap", len(set.Skills), set.SkillsRefused)
+	}
+}
+
+// One skill folder over the cap is a refused row, not a silent gap.
+func TestHostSkillFolderOverTheCapIsARefusedRow(t *testing.T) {
+	src, m := hostFifoSetup(t)
+	impWrite(t, filepath.Join(src, "skills", "ok", "SKILL.md"), "---\nname: ok\n---\n")
+	big := filepath.Join(src, "skills", "big")
+	if err := os.MkdirAll(big, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= maxHostDirEntries; i++ {
+		if err := os.Mkdir(filepath.Join(big, "d"+strconv.Itoa(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := m.HostSetup()
+	got := map[string]string{}
+	for _, sk := range set.Skills {
+		got[sk.Name] = sk.Refused
+	}
+	if len(got) != 2 || got["big"] != ReasonHostTooManyEntries || got["ok"] != "" {
+		t.Fatalf("skills = %+v", set.Skills)
+	}
+}
+
+// A skills folder or a skill folder that cannot be read is refused with its
+// own reason; a stray plain file is no skill and no row.
+func TestHostSkillsUnreadableIsRefusedAndStrayFilesAreNot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a folder with no permission")
+	}
+	src, m := hostFifoSetup(t)
+	impWrite(t, filepath.Join(src, "skills", "README.md"), "x\n")
+	impWrite(t, filepath.Join(src, "skills", "locked", "SKILL.md"), "---\nname: l\n---\n")
+	if err := os.Chmod(filepath.Join(src, "skills", "locked"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(src, "skills", "locked"), 0o755) })
+	set := m.HostSetup()
+	if len(set.Skills) != 1 || set.Skills[0].Name != "locked" || set.Skills[0].Refused != ReasonHostUnreadable {
+		t.Fatalf("skills = %+v", set.Skills)
+	}
+	if err := os.Chmod(filepath.Join(src, "skills"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(src, "skills"), 0o755) })
+	if set := m.HostSetup(); len(set.Skills) != 0 || set.SkillsRefused != ReasonHostUnreadable {
+		t.Fatalf("skills = %+v, refused = %q", set.Skills, set.SkillsRefused)
 	}
 }
 

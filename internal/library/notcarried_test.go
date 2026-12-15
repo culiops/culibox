@@ -2,9 +2,11 @@ package library
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -395,5 +397,82 @@ func TestNotCarriedReadRefusesPipesLinksAndBigFiles(t *testing.T) {
 	}
 	if _, err := read(); err == nil {
 		t.Fatal("an oversized file read as the record")
+	}
+}
+
+// #435 host review I2: a skills folder that is a named pipe, or holds more
+// entries than a listing reads, is refused as a whole with words, not listed
+// as empty: the recorded skills count as not addable, never as gone.
+func TestNotCarriedSkillsFolderPipeOrOverCapCountsBlocked(t *testing.T) {
+	for _, shape := range []string{"pipe", "over the cap"} {
+		t.Run(shape, func(t *testing.T) {
+			g := notCarriedHost(t)
+			if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+				t.Fatal(err)
+			}
+			skills := filepath.Join(g.h.source, "skills")
+			if err := os.RemoveAll(skills); err != nil {
+				t.Fatal(err)
+			}
+			if shape == "pipe" {
+				if err := syscall.Mkfifo(skills, 0o644); err != nil {
+					t.Skip(err)
+				}
+			} else {
+				if err := os.MkdirAll(skills, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i <= 4000; i++ {
+					if err := os.Mkdir(filepath.Join(skills, "d"+strconv.Itoa(i)), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			l, err := g.HostList()
+			if err != nil || l.SkillsReason != HostReasonPlace || l.SkillsReasonText == "" || len(l.Skills) != 0 {
+				t.Fatalf("the skills folder is not refused with words: %+v %v", l, err)
+			}
+			if shape == "pipe" && l.SkillsReasonText != fmt.Sprintf(UnsafeFormat, reasonOddFile) {
+				t.Errorf("words = %q", l.SkillsReasonText)
+			}
+			if shape != "pipe" && !strings.Contains(l.SkillsReasonText, "limit") {
+				t.Errorf("words = %q", l.SkillsReasonText)
+			}
+			c, ok := g.NotCarriedFor("default")
+			if !ok || c.Skills != 0 || c.SkillsBlocked != 2 {
+				t.Fatalf("counts = %+v %v, want the two recorded skills blocked and none gone", c, ok)
+			}
+		})
+	}
+}
+
+// A recorded skill whose folder is now a named pipe is a refused row (with
+// words), so it counts as blocked, not gone.
+func TestNotCarriedSkillFolderPipeIsARefusedRowAndCountsBlocked(t *testing.T) {
+	g := notCarriedHost(t)
+	g.skill(t, "pipe-skill", hostSkillBody("pipe-skill"), nil)
+	if _, err := g.RecordNotCarried([]string{"default"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(g.h.source, "skills", "pipe-skill")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(dir, 0o644); err != nil {
+		t.Skip(err)
+	}
+	l, err := g.HostList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := rowByName(t, l.Skills, "pipe-skill", func(r HostRow) string { return r.Name })
+	if row.Reason != HostReasonPlace || row.ReasonText != fmt.Sprintf(UnsafeFormat, reasonOddFile) {
+		t.Fatalf("row = %+v", row)
+	}
+	c, ok := g.NotCarriedFor("default")
+	// deploy is still addable; "Odd Name" and pipe-skill cannot be added;
+	// nothing is gone.
+	if !ok || c.Skills != 1 || c.SkillsBlocked != 2 {
+		t.Fatalf("counts = %+v %v, want pipe-skill blocked with Odd Name and nothing gone", c, ok)
 	}
 }

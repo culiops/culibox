@@ -2,6 +2,7 @@ package library
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,7 +19,9 @@ import (
 //
 // It never under-reports on what it cannot classify: a link or any entry that
 // is not a plain file or folder might be where a hook is read from, so it
-// answers true. A manifest or hooks file that cannot be read, or a folder it
+// answers true on purpose (fail closed). The full inventory refuses such a
+// plugin (a link or a special file is "not a file or folder"), so its row can
+// still not be ticked: the answer only decides whether the chip shows. A manifest or hooks file that cannot be read, or a folder it
 // cannot list, answers false, as the inventory's error did: the plugin's check
 // refuses such a plugin, so nothing passes on that answer.
 func pluginHasHooks(dir string) bool {
@@ -50,8 +53,8 @@ func pluginHasHooks(dir string) bool {
 	return len(b.out.Hooks) > 0
 }
 
-// errPluginTooManyNames is a plugin folder with more entries than the
-// inventory lists (inventoryMaxFiles, files and folders together here).
+// errPluginTooManyNames is a plugin folder with more files than the inventory
+// lists (inventoryMaxFiles; folders are not counted, as in the inventory).
 var errPluginTooManyNames = errors.New("library: too many files to list")
 
 // listPluginNames is an Inventory holding only the paths of the plugin's
@@ -59,7 +62,6 @@ var errPluginTooManyNames = errors.New("library: too many files to list")
 // unknown is true when an entry is neither a regular file nor a folder.
 func listPluginNames(root *os.Root) (inv Inventory, unknown bool, err error) {
 	inv.Files = []FileRec{}
-	n := 0
 	var walk func(rel string) error
 	walk = func(rel string) error {
 		// O_DIRECTORY|O_NONBLOCK: a pipe swapped in for a folder is refused,
@@ -68,15 +70,15 @@ func listPluginNames(root *os.Root) (inv Inventory, unknown bool, err error) {
 		if err != nil {
 			return err
 		}
-		ents, err := d.ReadDir(inventoryMaxFiles + 1)
+		// Read in one go: a folder is bounded by the files the plugin may
+		// hold, and an empty one ends with io.EOF, which is the end of the
+		// listing, not a failure.
+		ents, err := d.ReadDir(-1)
 		d.Close()
-		if err != nil {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
 		for _, ent := range ents {
-			if n++; n > inventoryMaxFiles {
-				return errPluginTooManyNames
-			}
 			p := path.Join(rel, ent.Name())
 			switch t := ent.Type(); {
 			case t.IsDir():
@@ -84,6 +86,9 @@ func listPluginNames(root *os.Root) (inv Inventory, unknown bool, err error) {
 					return err
 				}
 			case t.IsRegular():
+				if len(inv.Files) >= inventoryMaxFiles {
+					return errPluginTooManyNames
+				}
 				inv.Files = append(inv.Files, FileRec{Path: p})
 			default:
 				unknown = true

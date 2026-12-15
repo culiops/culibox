@@ -3,6 +3,7 @@ package library
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 )
@@ -109,5 +110,37 @@ func TestPluginHasHooksUnreadableDeclarationIsFalse(t *testing.T) {
 		if pluginHasHooks(hooksDir(t, files)) {
 			t.Errorf("%s: flag is true", name)
 		}
+	}
+}
+
+// Host review I1: an empty folder in the plugin ends its listing quietly; an
+// inline hook is still found.
+func TestPluginHasHooksWithAnEmptyFolder(t *testing.T) {
+	dir := hooksDir(t, map[string]string{".claude-plugin/plugin.json": `{"name":"p","hooks":` + hookFile + `}`})
+	for _, d := range []string{"empty", "a/b/empty"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !pluginHasHooks(dir) {
+		t.Fatal("an empty folder hid an inline hook")
+	}
+}
+
+// Host review M1: only files count against the cap, as in the full inventory,
+// so a plugin the full check accepts (4001 empty folders, one inline hook)
+// never answers no.
+func TestPluginHasHooksCountsOnlyFilesAgainstTheCap(t *testing.T) {
+	dir := hooksDir(t, map[string]string{".claude-plugin/plugin.json": `{"name":"p","hooks":` + hookFile + `}`})
+	for i := 0; i <= inventoryMaxFiles; i++ {
+		if err := os.Mkdir(filepath.Join(dir, "d"+strconv.Itoa(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := BuildPluginInventory(dir); err != nil {
+		t.Fatalf("the full inventory refuses it: %v", err)
+	}
+	if !pluginHasHooks(dir) {
+		t.Fatal("folders counted against the file cap")
 	}
 }

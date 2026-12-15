@@ -242,7 +242,16 @@ func namesFile(p, tok string) bool {
 	if strings.EqualFold(p, tok) {
 		return true
 	}
-	return len(p) > len(tok) && p[len(tok)] == '/' && strings.EqualFold(p[:len(tok)], tok)
+	// A folder: compare tok with each leading part of p that ends at a "/".
+	// The parts are cut at slashes, not at len(tok) bytes, because a letter can
+	// fold to one of another byte length (the Kelvin sign is "k"). A slash is
+	// always a character boundary, so no cut splits a character.
+	for i := 0; i < len(p); i++ {
+		if p[i] == '/' && strings.EqualFold(p[:i], tok) {
+			return true
+		}
+	}
+	return false
 }
 
 // declarations are the files CuliBox reads as data and compares by value, so a

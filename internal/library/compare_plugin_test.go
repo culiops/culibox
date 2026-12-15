@@ -1018,3 +1018,23 @@ func TestComparePluginLongUserConfigKeysDifferingPastTheCut(t *testing.T) {
 		t.Fatalf("items = %+v", c.Items)
 	}
 }
+
+// Host review M3: a folder named in a case that folds to a different byte
+// length (the Kelvin sign is "k") still names its files.
+func TestNamesFileFoldsUnicodeAcrossByteLengths(t *testing.T) {
+	for _, c := range []struct {
+		p, tok string
+		want   bool
+	}{
+		{"\u212Adir/a.md", "kdir", true},
+		{"\u212Adir", "kdir", true},
+		{"docs/a.md", "DOCS", true},
+		{"docs/a.md", "docs/A.md", true},
+		{"docsx/a.md", "docs", false},
+		{"docs", "docs/a.md", false},
+	} {
+		if got := namesFile(c.p, c.tok); got != c.want {
+			t.Errorf("namesFile(%q, %q) = %v, want %v", c.p, c.tok, got, c.want)
+		}
+	}
+}

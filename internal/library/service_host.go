@@ -168,6 +168,10 @@ func (s *Service) hostSetup() (bundle.HostSetup, bool) {
 	return f(), true
 }
 
+// reasonHostUnread is the plain reason (for UnsafeFormat) for a host folder
+// that cannot be listed (no permission, an I/O error). DRAFT words, [Q6].
+const reasonHostUnread = "its folder could not be read"
+
 // hostRefusalText is the words for a place the guard refuses. The bundle's two
 // import reasons read as "it <reason>"; anything else (a link that cannot be
 // followed) uses the 1a words for a link.
@@ -175,6 +179,13 @@ func hostRefusalText(reason string) string {
 	switch reason {
 	case bundle.ReasonImportOutsideHome, bundle.ReasonImportDenied:
 		return fmt.Sprintf(UnsafeFormat, "it "+reason)
+	case bundle.ReasonHostNotFolder: // a pipe, socket or device where a folder is expected
+		return fmt.Sprintf(UnsafeFormat, reasonOddFile)
+	case bundle.ReasonHostTooManyEntries: // the words of the file limit
+		lim := DefaultLimits()
+		return fmt.Sprintf(TooLargeFormat, lim.SkillFiles, lim.SkillBytes>>20)
+	case bundle.ReasonHostUnreadable:
+		return fmt.Sprintf(UnsafeFormat, reasonHostUnread)
 	}
 	return fmt.Sprintf(UnsafeFormat, reasonSymlink)
 }
