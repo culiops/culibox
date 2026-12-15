@@ -295,7 +295,7 @@ function libp2Value(row, viewBtn) {
 
 // libp2Step: step 2 for a plugin answer: title, where line, P3 on top when the plugin runs programs, the rows, the note and Add to library.
 // A View closes the dialog, shows the files, and asks step 2 again. -> "cancel" | "added" | {again: words}
-async function libp2Step(res) {
+async function libp2Step(res, run) {
   const plugin = res.plugin && typeof res.plugin === "object" ? res.plugin : null;
   const name = plugin ? libp2Str(plugin.name) : "";
   if (!plugin || name === "" || libp2Str(res.check) === "") return { again: LIB_BAD_ANSWER };
@@ -314,10 +314,13 @@ async function libp2Step(res) {
     const nodes = [libpEl("p", "lib-where", libpStr(res.where))];
     const sentence = libp2Sentence(plugin);
     if (sentence !== "") nodes.push(libpEl("p", "lib2-runs", sentence));
+    nodes.push(...libpHostFacts(res)); // a copy from this machine: what looks like a secret in it (R26), amber facts
     const kvs = libpEl("div", "ac-kvs lib-kvs");
     libpKv(kvs, "Kind", LIBP_KIND);
-    const up = libuStep2Row(res.follows, res.tag);
-    libpKv(kvs, up.k, up.v);
+    if (!libpIsHost(res)) {
+      const up = libuStep2Row(res.follows, res.tag);
+      libpKv(kvs, up.k, up.v);
+    } // a copy from this machine follows nothing (R13): no Updates row
     for (const row of rows) {
       const view = row.view && row.view.length ? viewOf(row.view) : null;
       if (row.lines) {
@@ -335,7 +338,7 @@ async function libp2Step(res) {
     nodes.push(kvs);
     if (libpBusy()) return "cancel"; // opens nothing: the scroll below must not touch another dialog
     const asked = askDialog({
-      title: LIB_STEP2_TITLE(name), body: "", extra: nodes, notes: [[LIB_NOTE_SKILL]], confirmLabel: LIB_ADD_CONFIRM, cancelLabel: "Cancel",
+      title: libpRunTitle(LIB_STEP2_TITLE(name), run), body: "", extra: nodes, notes: [[LIB_NOTE_SKILL]], confirmLabel: LIB_ADD_CONFIRM, cancelLabel: "Cancel",
       focusCancel: true, wide: true, cls: "lib-check",
     });
     libpScrollTop();

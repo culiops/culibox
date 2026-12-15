@@ -48,6 +48,7 @@ const LIB_ADD_NAMED_TOKEN_FOR = (token, host) => LIB_ADD_NAMED_TOKEN_LEAD(token,
 const LIB_FROM_SHIPPED = "CuliBox";
 const LIB_FROM_ADDED = "Added by you";
 const LIB_LIVE_SERVICE = "live service";
+const LIB_COPIED = (date) => "copied " + date; // Q3: the Version cell of a skill or plugin copied from this machine
 const LIB_EVERY_BOX = "every box";
 const LIB_NO_PROJECT = "no project";
 const LIB_ACTION_CREDENTIAL = "Add access";
@@ -126,13 +127,18 @@ function libW8(v) {
   return typeof module !== "undefined" && module.exports ? require("./libraryupdates.js").libuVersionLabel(v) : "";
 }
 
-// libRowVersion: the Version cell. A shipped label as is; the W8 label (the tag, else the date it was first seen) when the entry has
+// libRowVersion: the Version cell. A copy from this machine says "copied <date>" (Q3; the date is when CuliBox copied it, `seen`) and
+// wraps in its column (versionWrap, R14). A shipped label as is; the W8 label (the tag, else the date it was first seen) when the entry has
 // a tag or a seen time; otherwise a commit as its 7 characters (mono); a live service says so, muted, because a running service
 // cannot be pinned.
 function libRowVersion(e) {
   const v = e.version && typeof e.version === "object" ? e.version : {};
   const src = e.source && typeof e.source === "object" ? e.source : {};
   if (src.type === "url") return { version: LIB_LIVE_SERVICE, versionMono: false, versionMuted: true };
+  if (src.type === "host" && libStr(v.seen) !== "") {
+    const date = libW8({ seen: v.seen }); // no tag: the date label alone
+    if (date !== "") return { version: LIB_COPIED(date), versionMono: false, versionMuted: false, versionWrap: true };
+  }
   if (libStr(v.label) !== "") return { version: v.label, versionMono: false, versionMuted: false };
   const w8 = libStr(v.tag) !== "" || libStr(v.seen) !== "" ? libW8(v) : "";
   if (w8 !== "") return { version: w8, versionMono: false, versionMuted: false };

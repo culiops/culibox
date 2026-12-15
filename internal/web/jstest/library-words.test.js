@@ -51,7 +51,7 @@ function capitalised(s) {
 // sentenceLike: a literal that is a whole sentence or question (not a fragment a line is built from): it must open with a capital.
 const sentenceLike = (s) => /^[A-Za-z]/.test(s) && /[a-z]/.test(s) && /\s/.test(s) && /[.?…]$/.test(s.trim()) && s.trim().split(/\s+/).length >= 3;
 
-const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "pfv-library.js"];
+const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
 // Link labels that name a tab: "Library" is deliberately not a PROPER word (a sentence says "the library"), but the label of the Health
 // row's link is the tab's name, which is capitalised. Exactly this literal and no wider list (1c, ruling C5).
 const TAB_LINK_LABELS = new Set(["Open Library"]);
@@ -128,16 +128,17 @@ test("(b) no Library literal or index.html text says profile or an old network w
   }
 });
 
-// (c) The page's classic scripts share one global scope and have no require: load the five Library-related ones as index.html orders them.
+// (c) The page's classic scripts share one global scope and have no require: load the Library-related ones as index.html orders them.
 function pageOrder(files) {
   const order = [...read("index.html").matchAll(/<script src="\/([a-z-]+\.js)"/g)].map((m) => m[1]);
   return order.filter((f) => files.includes(f));
 }
 
 test("(c) the Library scripts run in index.html order in one vm context with no require and no module, and the model functions throw no ReferenceError", () => {
-  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "pfv-library.js"];
+  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
   const order = pageOrder(files);
-  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all seven are page scripts");
+  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all eight are page scripts");
+  assert.ok(order.indexOf("libraryplugins.js") < order.indexOf("libraryhost.js"), "libraryhost.js loads after libraryplugins.js");
   assert.ok(order.indexOf("librarypage.js") < order.indexOf("libraryupdates.js"), "libraryupdates.js loads after librarypage.js");
   assert.ok(order.indexOf("libraryupdates.js") < order.indexOf("libraryplugins.js"), "libraryplugins.js loads after libraryupdates.js");
   assert.ok(order.indexOf("libraryplugins.js") < order.indexOf("librarymodel.js"), "libraryplugins.js loads before librarymodel.js, which reads its words by bare name");

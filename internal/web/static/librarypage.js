@@ -47,9 +47,10 @@ function libpMonoSub(text, mono) {
 
 // libpCell: one cell, as credCellNode draws one: the main text in .c-main (mono when it is a machine word), a muted cell for
 // a state with nothing to say ("no project"), and an optional sub-line that may end in the chip.
-//   o: {text, mono, muted, sub, subMono, chip, lines}   lines: nodes drawn after the sub-line (the update states of a skill row)
+//   o: {text, mono, muted, sub, subMono, chip, lines, cls}   lines: nodes drawn after the sub-line (the update states of a skill row);
+//   cls: one more class on the td (the copied row's Version cell, R14)
 function libpCell(o) {
-  const td = libpEl("td", o.muted ? "muted" : "");
+  const td = libpEl("td", [o.muted ? "muted" : "", o.cls || ""].filter(Boolean).join(" "));
   const main = libpEl("div", "c-main" + (o.mono ? " mono" : ""));
   main.appendChild(libpEl("span", "c-nm", o.text));
   td.appendChild(main);
@@ -130,7 +131,8 @@ function libpRow(r, kind) {
   const upd = kind === "skill" || kind === "plugin" ? libuCell(entry, Date.now()) : null;
   tr.appendChild(libpCell({ text: r.name, mono: true, sub: r.sub, subMono: r.subMono, chip: r.chip, lines: upd ? libpStateLines(upd, entry) : null }));
   tr.appendChild(libpCell({ text: r.from }));
-  tr.appendChild(libpCell({ text: r.version, mono: r.versionMono, muted: r.versionMuted }));
+  // A copy from this machine says "copied <date>" (Q3), which is wider than the column: only that cell wraps (R14, desktop.css).
+  tr.appendChild(libpCell({ text: r.version, mono: r.versionMono, muted: r.versionMuted, cls: r.versionWrap ? "lib-copied" : "" }));
   tr.appendChild(libpCell({ text: r.on, muted: r.onMuted }));
   const act = libpEl("td", "ctab-act");
   const wrap = libpEl("div", "ent-act");
@@ -246,6 +248,7 @@ const LIB_REMOVE_TITLE = (name) => "Remove " + name + " from the library?"; // Q
 const LIB_REMOVE_ON = (projects) => "It is on in: " + projects.join(", ") + ". Removing it turns it off there for new sessions."; // Q2
 const LIB_REMOVE_NONE = "No project uses it."; // Q2
 const LIB_NOTE_MCP = "This is a live service: its owner can change what it offers at any time. It starts turned off in every project."; // Q1
+const LIB_RUN_TITLE = (title, i, n) => title + " (" + i + " of " + n + ")"; // N2: step 2's title when several items are ticked in "Add from this machine"
 const LIB_TAKEN = (name) => "The library already has an entry named " + name + "."; // Q5: a skill whose name is taken, unticked
 
 // The rest of the dialogs' words (the design's and the mocks').
@@ -427,6 +430,18 @@ function libpKv(kvs, label, value, o) {
 
 const libpPlural = (n, one, many) => n + " " + (n === 1 ? one : many);
 
+// Add from this machine (libraryhost.js) hands each ticked item to the same step 2 as an address does; these three are what differs.
+// libpIsHost: the check answer says the files came from this machine (source "host").
+const libpIsHost = (res) => !!(res && typeof res === "object" && res.source === "host");
+// libpRunTitle: N2, `<title> (<i> of <n>)` when several items were ticked (run = {i, n}); the plain title for one or no run.
+const libpRunTitle = (title, run) => (run && run.n > 1 ? LIB_RUN_TITLE(title, run.i, run.n) : title);
+// libpHostFacts: what the copy holds that looks like a secret, one amber line each, in the words Go sends (R26). They are facts, not a
+// block: Add still works. Nodes for a check from this machine, none otherwise.
+function libpHostFacts(res) {
+  if (!libpIsHost(res)) return [];
+  return libpNames(res.secrets).map((t) => libpEl("p", "lib-secret", t));
+}
+
 // libpSkillRows: the rows a skill adds to the step 2 grid (a skill declares no websites and no token: design 6.2). `view(paths, btn)`
 // shows files of this skill.
 function libpSkillRows(kvs, sk, view) {
@@ -455,7 +470,7 @@ async function libpAddFailed(e) {
 
 // libpSkillStep: step 2 for a repository of skills. A View closes the dialog, shows the files, and asks again with the ticks kept.
 // -> "cancel" | "added" | {again: words} (back to step 1 with these words)
-async function libpSkillStep(res) {
+async function libpSkillStep(res, run) {
   const skills = res.skills.filter((s) => s && typeof s === "object" && typeof s.name === "string");
   if (!skills.length) return { again: LIB_BAD_ANSWER }; // an answer whose entries are all unusable: nothing to ask about
   const many = skills.length > 1;
@@ -478,11 +493,13 @@ async function libpSkillStep(res) {
       viewing = { title: sk.name, items };
       libpCloseAsk();
     };
-    const nodes = [libpEl("p", "lib-where", libpStr(res.where))];
+    const nodes = [libpEl("p", "lib-where", libpStr(res.where)), ...libpHostFacts(res)];
     const top = libpEl("div", "ac-kvs lib-kvs");
     libpKv(top, "Kind", "Skill");
-    const upRow = libuStep2Row(res.follows, res.tag); // W36: how the address is followed (a string value: libpKv's text path)
-    libpKv(top, upRow.k, upRow.v);
+    if (!libpIsHost(res)) {
+      const upRow = libuStep2Row(res.follows, res.tag); // W36: how the address is followed (a string value: libpKv's text path)
+      libpKv(top, upRow.k, upRow.v);
+    } // a copy from this machine follows nothing (R13): no Updates row
     nodes.push(top);
     for (const sk of skills) {
       if (!many && !sk.taken) {
@@ -509,7 +526,7 @@ async function libpSkillStep(res) {
     }
     if (libpBusy()) return "cancel"; // opens nothing: sync() and the scroll below must not touch another dialog
     const asked = askDialog({
-      title: many ? LIB_ADD_SKILLS_TITLE : LIB_STEP2_TITLE(skills[0].name), body: "", extra: nodes, notes: [[LIB_NOTE_SKILL]],
+      title: libpRunTitle(many ? LIB_ADD_SKILLS_TITLE : LIB_STEP2_TITLE(skills[0].name), run), body: "", extra: nodes, notes: [[LIB_NOTE_SKILL]],
       confirmLabel: many ? LIB_ADD_SKILLS_BTN(ticked.size) : LIB_ADD_CONFIRM, cancelLabel: "Cancel", focusCancel: true, wide: true, cls: "lib-check",
     });
     ok = document.getElementById("ask-ok");
@@ -579,7 +596,7 @@ const LIB_TOKEN_KEEPS = ["token_refused", "token_check_failed", "store_locked", 
 // A server that asks for a token (res.auth "bearer": design 17.3) has a Token row of the tokens that list its host: Add waits for the name and for a
 // token. The add then carries {check, name, token} and verifies the token with the server (up to ~15 s: the page's Add button carries the pending line).
 // -> "cancel" | "added" | {again: words} (back to step 1 with these words)
-async function libpMcpStep(res) {
+async function libpMcpStep(res, run) {
   const tok = res.auth === "bearer" ? libTokenStep(res) : null;
   let name = libpStr(res.name);
   let note = "";
@@ -604,7 +621,7 @@ async function libpMcpStep(res) {
     if (note) nodes.push(libpHelp(note, true));
     if (libpBusy()) return "cancel"; // opens nothing: the gate below must not touch another dialog's input
     const asked = askDialog({
-      title: LIB_STEP2_TITLE(libpStr(res.name) || libpStr(res.host)), body: "", extra: nodes, notes: [[LIB_NOTE_MCP]], input: true, label: LIB_NAME_LABEL, value: name,
+      title: libpRunTitle(LIB_STEP2_TITLE(libpStr(res.name) || libpStr(res.host)), run), body: "", extra: nodes, notes: [[LIB_NOTE_MCP]], input: true, label: LIB_NAME_LABEL, value: name,
       confirmLabel: LIB_ADD_CONFIRM, cancelLabel: "Cancel", wide: true, cls: "lib-check",
     });
     const input = document.getElementById("ask-input");
