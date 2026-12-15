@@ -307,6 +307,31 @@ test("libp2WhichRows: one row per reason, the server's words kept, P11 for a tak
   assert.deepStrictEqual([both.enabled, both.reason, both.sub], [false, "unavailable", "R."]);
 });
 
+test("libp2WhichRows: an entry with no usable name is an unpickable row (P12 as its title, its reason as the sub-line), never dropped", () => {
+  const p = page();
+  const P12 = "Its name is not one CuliBox can use.";
+  const rows = p.run("libp2WhichRows(" + JSON.stringify({ plugins: [
+    { name: "", ok: false, reason: P12 }, { name: "good", ok: true, description: "d" }, { ok: false, reason: P12 },
+  ], skills: 0 }) + ")");
+  assert.deepStrictEqual(rows.map((r) => [r.name, r.enabled, r.reason, r.sub]), [
+    [P12, false, "unavailable", P12], ["good", true, "", "d"], [P12, false, "unavailable", P12],
+  ]);
+  // Only such entries: the list still opens (there is something to read), it is not the "lists no plugin" answer.
+  assert.strictEqual(p.run("libp2WhichRows({plugins:[{name:'', ok:false, reason:'R.'}], skills: 0})").length, 1);
+});
+
+test("a marketplace of only unreadable names opens the list with its reasons, and nothing can be ticked", async () => {
+  const bad = { kind: "marketplace", where: "acme/ops-plugins", skills: 0, plugins: [{ name: "", ok: false, reason: "Its name is not one CuliBox can use." }] };
+  const L = libApi({ "POST /api/library/check": bad });
+  const p = page({ api: L.api });
+  const flow = p.lex("libpAddStart")();
+  answer(await asks(p, 1), "confirm", "https://github.com/acme/ops-plugins");
+  const which = await asks(p, 2);
+  assert.strictEqual(which.opts.title, "Which plugin?");
+  answer(which, "cancel");
+  await flow;
+});
+
 test("a marketplace answer opens Which plugin?: P6 title, the where line, a one-tick radio list, Next, Cancel focused", async () => {
   const L = libApi({ "POST /api/library/check": MARKET });
   const p = page({ api: L.api });
@@ -451,7 +476,7 @@ test("a refusal of the picked plugin (plugin_elsewhere, no_plugin, unsafe_conten
   }
 });
 
-test("a marketplace with nothing listed and no skills reads as a bad answer; one with only unavailable rows still opens the list (the reasons and addresses are the help)", async () => {
+test("a marketplace with nothing listed and no skills says it lists no plugin CuliBox can add, not Try again; one with only unavailable rows still opens the list (the reasons and addresses are the help)", async () => {
   const empty = Object.assign({}, MARKET, { skills: 0, plugins: [] });
   const L = libApi({ "POST /api/library/check": empty });
   const p = page({ api: L.api });
@@ -460,7 +485,7 @@ test("a marketplace with nothing listed and no skills reads as a bad answer; one
   const again = await asks(p, 2);
   assert.strictEqual(again.opts.title, "Add from somewhere else", "nothing to show: step 1 again with the words");
   const kids = again.input.parent.children;
-  assert.strictEqual(kids[kids.indexOf(again.input) + 1].textContent, "CuliBox could not read the answer to this check. Try again.");
+  assert.strictEqual(kids[kids.indexOf(again.input) + 1].textContent, "This marketplace lists no plugin CuliBox can add.");
   answer(again, "cancel");
   await flow;
   // Only unavailable rows: the list opens, nothing is ticked, Next is off.
@@ -841,6 +866,8 @@ test("every LIBP_ word is its row of the Words table, exactly", () => {
     ["P23", "LIBP_SERVER_LEFT_OUT", ["feed", "uses http; a box connects over https only"], "feed — uses http; a box connects over https only"],
     ["P21", "LIBP_HOOK", ["SessionStart", "prompt"], "SessionStart: prompt"],
     ["P43", "LIBP_CHECK_ADDRESS", null, "Check this address"],
+    ["P12", "LIBP_NAME_UNUSABLE", null, "Its name is not one CuliBox can use."], // draft (final review M2): the title of a row with no usable name
+    ["M1", "LIBP_NO_PLUGIN", null, "This marketplace lists no plugin CuliBox can add."], // draft (final review M1)
   ];
   for (const [row, c, args, want] of W) {
     assert.ok(c in P, c + " is exported");

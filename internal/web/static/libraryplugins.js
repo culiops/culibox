@@ -34,6 +34,8 @@ const LIBP_SEP = ": "; // the separator of a program line of a kind the engine m
 const LIBP_SERVER_LEFT_OUT = (name, reason) => name + " — " + reason;
 const LIBP_HOOK = (event, rest) => event + LIBP_SEP + rest;
 const LIBP_CHECK_ADDRESS = "Check this address"; // P43
+const LIBP_NAME_UNUSABLE = "Its name is not one CuliBox can use."; // P12 as the title of a row whose entry has no usable name (draft, final review M2)
+const LIBP_NO_PLUGIN = "This marketplace lists no plugin CuliBox can add."; // a marketplace with nothing listed and no skills (draft, final review M1)
 // P20: the step 2 row labels. Scripts and Extra settings are 1a's.
 const LIBP_LABELS = {
   skills: "Skills", commands: "Commands", agents: "Agents", hooks: "Hooks", mcp: "MCP servers", programs: "Programs it starts",
@@ -60,6 +62,7 @@ function libp2Taken(name) {
 }
 
 // libp2WhichRows: the rows of "Which plugin?" -> [{name, sub, enabled, reason, address, skills}]
+//   An entry with no usable name is a row too: LIBP_NAME_UNUSABLE as its name, the server's reason as its sub, never pickable.
 //   reason: "" for a row that can be picked, "taken" (P11) or "unavailable" (the server's words, P8, P9, P12, P13, in `sub`).
 //   A row that has a reason is never pickable, even when its name is also taken: the reason says how to add it.
 //   address: where a plugin that lives in another repository can be added from ("" for the rest).
@@ -69,7 +72,11 @@ function libp2WhichRows(res) {
   const rows = [];
   for (const p of libp2Objs(r.plugins)) {
     const name = libp2Str(p.name);
-    if (name === "") continue;
+    if (name === "") {
+      // An entry with no usable name is never dropped: its row cannot be ticked, and says why in the server's words.
+      rows.push({ name: LIBP_NAME_UNUSABLE, sub: libp2Str(p.reason), enabled: false, reason: "unavailable", address: libp2Str(p.address), skills: false });
+      continue;
+    }
     const row = { name, sub: libp2Str(p.description), enabled: true, reason: "", address: libp2Str(p.address), skills: false };
     if (p.ok !== true) {
       row.enabled = false;
@@ -215,7 +222,7 @@ function libp2StepRows(plugin) {
 // -> "cancel" | {check: body} (the next request to /api/library/check) | {again: words} (back to step 1 with these words)
 async function libp2Which(res, address) {
   const rows = libp2WhichRows(res);
-  if (!rows.length) return { again: LIB_BAD_ANSWER };
+  if (!rows.length) return { again: LIBP_NO_PLUGIN };
   let picked = rows.findIndex((r) => r.enabled && !r.skills); // the first plugin that can be added is ticked; the skills row never is
   let recheck = "";
   let ok = null;
@@ -351,6 +358,6 @@ if (typeof module !== "undefined" && module.exports) {
     libp2WhichRows, libp2StepRows, libp2Sentence,
     LIBP_KIND, LIBP_RUNS, LIBP_WHICH_TITLE, LIBP_NEXT, LIBP_SKILLS_ROW, LIBP_APPROVES, LIBP_SETTINGS_APPROVE, LIBP_ASKS, LIBP_CHIP_HOOKS, LIBP_HEADER_HOOK,
     LIBP_MONITOR, LIBP_WORKFLOW, LIBP_LSP, LIBP_BINARIES, LIBP_MODULE, LIBP_SEP, LIBP_SERVER_LEFT_OUT, LIBP_HOOK,
-    LIBP_CHECK_ADDRESS, LIBP_LABELS,
+    LIBP_CHECK_ADDRESS, LIBP_NAME_UNUSABLE, LIBP_NO_PLUGIN, LIBP_LABELS,
   };
 }
