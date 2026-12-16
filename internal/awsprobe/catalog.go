@@ -423,4 +423,20 @@ var HarmlessMinting = map[string]string{
 	"route53:listvpcassociationauthorizations":                "session, service-access or tag-key metadata; no credential",
 	"tag:gettagkeys":                                          "session, service-access or tag-key metadata; no credential",
 	"wafv2:getratebasedstatementmanagedkeys":                  "session, service-access or tag-key metadata; no credential",
+	// Performance Insights (API_DimensionGroup, API_GetDimensionKeyDetails): the
+	// "key" is a dimension key. The reply holds dimension values, including the
+	// db.sql.statement text: query data, which may hold literals a user wrote,
+	// not a credential AWS issues (the same class as other data reads).
+	"pi:describedimensionkeys":  "returns Performance Insights dimension values (top SQL text, wait events, hosts); no credential",
+	"pi:getdimensionkeydetails": "returns the full text of one Performance Insights dimension, such as a SQL statement; no credential",
+	// EKS access entries (API_DescribeAccessEntry, API_ListAssociatedAccessPolicies):
+	// who may reach a cluster, never a token.
+	"eks:listaccessentries":            "lists the IAM principal ARNs that have an EKS access entry; no credential",
+	"eks:describeaccessentry":          "an EKS access entry: principal ARN, Kubernetes groups, username, type; no credential",
+	"eks:listaccesspolicies":           "lists the EKS access policy names and ARNs; no credential",
+	"eks:listassociatedaccesspolicies": "the access policy ARNs and scopes associated with an EKS access entry; no credential",
+	// AWS DevOps Agent IAM permissions guide: it lists the resources a registered
+	// service (such as GitHub) can reach. The registration stays server-side
+	// (inferred from the documented purpose; the reply is resource names).
+	"aidevops:searchserviceaccessibleresource": "lists the resources a registered service can reach, such as repository names; the registration is used server-side and no credential is returned (inferred)",
 }
