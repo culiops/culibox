@@ -444,7 +444,7 @@ type fakeBundles struct {
 	writeErr    error
 	mountErr    error // returned by SessionMCPMount when set
 
-	// dir is the Grant.Dir For answers (the bundle dir HasSkill looks in).
+	// dir is the Grant.Dir For answers.
 	dir string
 	// SessionMCPLib: what it was asked, and the sources it composes from as
 	// the real provider does (libUser only for an inheriting account).
@@ -751,7 +751,7 @@ func TestBoxedSpawnInfoCarriesBundleDrops(t *testing.T) {
 	m, _ := managerWithBoxes(t, []string{"sh", "-c", "sleep 30"})
 	want := []bundle.Drop{
 		{Kind: "mcp", Name: "github", Reason: "carries a credential"},
-		{Kind: "plugins", Name: "*", Reason: bundle.ReasonPluginsIncomplete},
+		{Kind: "plugins", Name: "*", Reason: "the host plugin dir is incomplete"},
 	}
 	m.SetBundles(&fakeBundles{drops: want})
 	s, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Runtime: config.RuntimeBox})
@@ -845,7 +845,7 @@ func TestBundleDropsSurviveRestore(t *testing.T) {
 	m.SetBoxes(&fakeBoxes{})
 	want := []bundle.Drop{
 		{Kind: "settings", Name: "apiKeyHelper", Reason: "runs a host command"},
-		{Kind: "plugins", Name: "cache", Reason: bundle.ReasonPluginSymlink},
+		{Kind: "plugins", Name: "cache", Reason: "is a symlink on the host"},
 	}
 	m.SetBundles(&fakeBundles{drops: want})
 	s, err := m.Spawn(launcher.SpawnSpec{Agent: "claude", Cwd: t.TempDir(), Runtime: config.RuntimeBox})

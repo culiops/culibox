@@ -25,8 +25,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/culiops/culibox/internal/box"
 )
 
 const (
@@ -44,8 +42,10 @@ const (
 	// bundle built before it rebuilds once. v5 puts the files CLAUDE.md imports
 	// beside the bundle (<dir>.imports) and lists them in the lock. v6 writes the
 	// attribution-off settings, so a cached v5 bundle must not outlive the upgrade.
+	// v7 leaves the host's skills, MCP servers and plugins out (Library slice
+	// 2: they come from the Library), so no cached bundle keeps carrying them.
 	// Bundle hashes are not part of the box key, so no box is recreated by that.
-	layoutMarker = "layout\x00v6\n"
+	layoutMarker = "layout\x00v7\n"
 	// maxLinkDepth bounds symlink following. A cycle must terminate rather than
 	// hang the daemon before a spawn.
 	maxLinkDepth = 8
@@ -59,22 +59,26 @@ const (
 
 // allowlist is every entry that may enter a bundle, and how it is treated.
 // Adding a key is a deliberate act; a new file in the source directory stays out
-// by default rather than leaking by default.
+// by default rather than leaking by default. The host's skills are not in it: a
+// box takes skills from the Library (Library slice 2), so the inherit tick
+// brings CLAUDE.md, the settings keep-list, agents and commands only.
 var allowlist = []entry{
 	{rel: "CLAUDE.md", dir: false},
-	{rel: "skills", dir: true},
 	{rel: "agents", dir: true},
 	{rel: "commands", dir: true},
 }
 
-// AllowlistNames is the personal-config allowlist, shared with agent accounts
-// that inherit the default account's config.
+// inheritNames is what an agent account that inherits the default account's
+// config links on the host (account provisioning, the host tier). It keeps
+// skills: the Library never reaches a host-tier session, so those skills
+// would have no way back.
+var inheritNames = []string{"CLAUDE.md", "skills", "agents", "commands"}
+
+// AllowlistNames is the personal-config list shared with host-tier agent
+// accounts that inherit the default account's config. It is not the box
+// bundle's allowlist, which leaves skills out.
 func AllowlistNames() []string {
-	out := make([]string, len(allowlist))
-	for i, e := range allowlist {
-		out[i] = e.rel
-	}
-	return out
+	return slices.Clone(inheritNames)
 }
 
 type entry struct {
@@ -150,13 +154,6 @@ type Built struct {
 	Hash   string
 	Lock   Lock
 	Reused bool
-
-	// The plugin verdict this bundle was built for. Not part of the lock: the
-	// plugin snapshot lives beside the bundle dirs, so the verdict is recomputed
-	// on every Ensure and carried here so the provider hands out exactly the
-	// mounts the bundle's settings were decided against.
-	pluginMounts []box.Mount
-	pluginDrops  []Drop
 }
 
 // Options configures a Manager.
@@ -189,9 +186,12 @@ type Options struct {
 // Manager builds and caches bundles.
 type Manager struct {
 	opts Options
-	// gcMu makes Ensure's look-and-refresh of a bundle or snapshot, the publish of
-	// a new one and GC's look-and-rename exclude each other. See GC. Per root and not per process
-	// on purpose: one Manager exists per root, and one daemon per data dir.
+	// gcMu makes Ensure's look-and-refresh of a bundle, the publish of a new one
+	// and GC's look-and-rename of a bundle or an old plugin snapshot slot
+	// exclude each other (Ensure makes no snapshot since Library slice 2, but GC
+	// still collects the ones an earlier build left). See GC. Per root and not
+	// per process on purpose: one Manager exists per root, and one daemon per
+	// data dir.
 	gcMu sync.Mutex
 	// touch refreshes a dir's date; os.Chtimes outside a test of its failing.
 	touch func(path string, t time.Time) error
@@ -232,17 +232,34 @@ func New(opts Options) (*Manager, error) {
 // hand over the unsanitized original. Claude Code's OAuth credentials need an
 // explicit entry too: the leading dot keeps them out of the credentials* glob.
 func (m *Manager) Imports() ImportSet {
-	home := m.opts.HostHome
-	if home == "" {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			return ImportSet{Files: []ImportFile{}}
-		}
-		if r, err := filepath.EvalSymlinks(h); err == nil {
-			h = r
-		}
-		home = h
+	home, ok := m.hostHome()
+	if !ok {
+		return ImportSet{Files: []ImportFile{}}
 	}
+	return resolveImports(importOpts{Source: m.opts.Source, HostHome: home, Deny: m.importDeny(home)})
+}
+
+// hostHome is Options.HostHome, or else the user's home with links resolved;
+// ok is false when neither is known.
+func (m *Manager) hostHome() (string, bool) {
+	if m.opts.HostHome != "" {
+		return m.opts.HostHome, true
+	}
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	if r, err := filepath.EvalSymlinks(h); err == nil {
+		h = r
+	}
+	return h, true
+}
+
+// importDeny is the deny list Imports hands the resolver (which adds
+// box.HostSocketDirs itself): Options.ImportDeny (CuliBox's data and state),
+// the files the bundle sanitizes or replaces, the agent's transcripts, and the
+// credential stores. HostDeny holds a copy from this machine to the same list.
+func (m *Manager) importDeny(home string) []string {
 	deny := slices.Clone(m.opts.ImportDeny)
 	if m.opts.MCPFile != "" {
 		deny = append(deny, m.opts.MCPFile)
@@ -251,30 +268,72 @@ func (m *Manager) Imports() ImportSet {
 		deny = append(deny, filepath.Join(m.opts.Source, f))
 	}
 	deny = append(deny, filepath.Join(home, ".claude", ".credentials.json"))
-	for _, p := range homeCredentialPaths {
-		deny = append(deny, filepath.Join(home, p))
+	// The agent's transcripts, prompt history and session data under a moved
+	// config folder, and its own .claude.json (Claude Code keeps it inside a
+	// CLAUDE_CONFIG_DIR); homeCredentialPaths holds the default spelling.
+	for _, f := range append([]string{"projects", "history.jsonl", ".claude.json"}, agentSessionData...) {
+		deny = append(deny, filepath.Join(m.opts.Source, f))
 	}
-	return resolveImports(importOpts{Source: m.opts.Source, HostHome: home, Deny: deny})
+	for _, p := range homeCredentialPaths {
+		deny = append(deny, filepath.Join(home, filepath.FromSlash(p)))
+	}
+	return deny
 }
 
-// homeCredentialPaths are credential stores under the home that are not already
-// covered by box.HostSocketDirs (which holds .ssh, .docker and the like).
-var homeCredentialPaths = []string{".aws", ".config/gh", ".kube", ".gnupg", ".netrc", ".git-credentials"}
+// agentSessionData are the folders of the agent's config folder that hold
+// what its sessions saw or ran, beside its transcripts: file edit history,
+// per-session environment, session state, shell snapshots and backups of its
+// state file.
+var agentSessionData = []string{"file-history", "session-env", "sessions", "shell-snapshots", "backups"}
+
+// homeCredentialPaths are credential stores (and other places that hold a
+// secret) under the home that are not already covered by box.HostSocketDirs
+// (which holds .ssh, .docker and the like). They are slash paths. A CLAUDE.md
+// import of a file in one is refused, and so is a link a copy from this
+// machine follows into one or to a folder holding one.
+var homeCredentialPaths = []string{
+	// Cloud, cluster and infrastructure CLI credentials.
+	".aws", ".config/gh", ".kube", ".config/gcloud", ".azure", ".terraform.d/credentials.tfrc.json",
+	".config/op", ".oci", ".config/doctl", ".pgpass",
+	// Git and package-registry tokens.
+	".netrc", ".git-credentials", ".npmrc", ".pypirc", ".cargo/credentials.toml", ".m2/settings.xml",
+	".gem/credentials",
+	// Secret stores and keyrings (Linux and macOS).
+	".gnupg", ".vault-token", ".password-store", ".local/share/keyrings", ".local/share/kwalletd",
+	"Library/Keychains",
+	// Agent transcripts, prompt history and session data, which hold whatever
+	// a session saw (agentSessionData under the default config folder), and
+	// another agent's folder whole.
+	".claude/projects", ".claude/history.jsonl",
+	".claude/file-history", ".claude/session-env", ".claude/sessions", ".claude/shell-snapshots", ".claude/backups",
+	".codex",
+	// Flatpak app data: each app's own home, browsers' profiles included.
+	".var/app",
+	// Browser profiles (cookies and saved logins), Linux then macOS.
+	".mozilla", ".config/mozilla", "snap/firefox", "snap/chromium",
+	".config/google-chrome", ".config/google-chrome-beta", ".config/google-chrome-unstable",
+	".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge",
+	// Google's folder whole: every Chrome channel and Google's other app data.
+	"Library/Application Support/Google", "Library/Application Support/Chromium",
+	"Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge",
+	"Library/Application Support/Firefox", "Library/Safari", "Library/Cookies",
+	"Library/Containers/com.apple.Safari",
+}
 
 // Ensure returns a bundle for the current source, building it if the source
 // changed. Reuse requires the lock file, which is written last — so a build that
 // died half-way cannot be mistaken for a complete one.
+//
+// The host's MCP servers and plugins are not part of a bundle (Library slice
+// 2): mcp.json holds the image's servers only, settings.json never carries
+// enabledPlugins, and no plugin snapshot is made or mounted.
 func (m *Manager) Ensure() (*Built, error) {
-	// Decided once per Ensure so the hash, the settings and the mounts agree
-	// even if the host plugin dir changes mid-call.
-	ps := pluginSnapshot(m.opts.Source, m.opts.Root, m.snapshotGuard())
-	mounted := len(ps.mounts) > 0
-	mcp := readMCPSource(m.opts.MCPFile)
+	mcp := noHostMCP()
 	imports := m.Imports()
 	// Read once: EntryCommandsFunc can answer differently on a second call (a
 	// plugin added mid-build), and the hash and the probe must see one list.
 	entryCmds := m.entryCommands()
-	hash, imageID, err := m.sourceHash(mounted, mcp, imports, entryCmds)
+	hash, imageID, err := m.sourceHash(mcp, imports, entryCmds)
 	if err != nil {
 		return nil, err
 	}
@@ -284,19 +343,21 @@ func (m *Manager) Ensure() (*Built, error) {
 		return nil, err
 	}
 	if built == nil {
-		if built, err = m.materialize(hash, imageID, dir, mounted, mcp, imports, entryCmds); err != nil {
+		if built, err = m.materialize(hash, imageID, dir, mcp, imports, entryCmds); err != nil {
 			return nil, err
 		}
 	}
-	built.pluginMounts, built.pluginDrops = ps.mounts, ps.drops
 	dirNow := built.Dir
 	m.last.Store(&dirNow)
 	return built, nil
 }
 
-// snapshotGuard is this Manager's lock and touch, for the plugin snapshots.
-func (m *Manager) snapshotGuard() snapshotGuard {
-	return snapshotGuard{mu: &m.gcMu, touch: m.touch}
+// noHostMCP is the MCP source a bundle is built from: no server of the host's
+// own. The image's servers are merged in as before (mergeImageMCP); the
+// host's come from the Library now (Library slice 2), so the host file is
+// never read for a bundle.
+func noHostMCP() mcpSource {
+	return mcpSource{raw: []byte(`{}`)}
 }
 
 // reuse returns the existing complete bundle at dir, or nil to build one. Handing
@@ -324,23 +385,14 @@ func (m *Manager) reuse(hash, dir string) (*Built, error) {
 // ImageProbe the box image ID is folded in too: the bundle depends on what the
 // image declares and contains, so a new image rebuilds it.
 //
-// pluginsMounted (the plugin VERDICT) is folded in because it decides whether
-// the bundle's settings carry enabledPlugins: a cached bundle must not keep the
-// key after the plugin set breaks, nor lack it after the set is fixed. Only the
-// verdict, never the snapshot fingerprints: the settings depend on nothing
-// else, and host claude rewrites known_marketplaces.json on routine checks, so
-// folding the snapshots in would make a new bundle dir per marketplace check.
-//
-// The mounts themselves come from the same Ensure (Built.pluginMounts), so a new
-// box always gets settings and snapshot mounts decided together. A live box that
-// is reused keeps the bundle dir and the snapshot dirs it was created with:
-// reuse compares mount destinations, not host paths, and neither kind of dir is
-// removed while a container mounts it, so its settings and its plugins still
-// match each other.
-// It sees a newer plugin snapshot only once it is recreated.
+// No host plugin set reaches a bundle (Library slice 2): settings.json never
+// carries enabledPlugins and nothing is mounted for plugins, so no plugin
+// state is folded in. A live box made before keeps the bundle dir and the
+// plugin snapshot dirs it was created with until it is recreated (GC keeps a
+// dir while a container mounts it).
 //
 // entryCmds is entryCommands as the caller read it, once per Ensure.
-func (m *Manager) sourceHash(pluginsMounted bool, mcp mcpSource, imports ImportSet, entryCmds []string) (hash, imageID string, err error) {
+func (m *Manager) sourceHash(mcp mcpSource, imports ImportSet, entryCmds []string) (hash, imageID string, err error) {
 	h := sha256.New()
 	io.WriteString(h, layoutMarker)
 	for _, c := range entryCmds {
@@ -365,7 +417,9 @@ func (m *Manager) sourceHash(pluginsMounted bool, mcp mcpSource, imports ImportS
 	if fi, err := os.Stat(filepath.Join(m.opts.Source, "settings.json")); err == nil {
 		fmt.Fprintf(h, "settings\x00%d\x00%d\n", fi.Size(), fi.ModTime().UnixNano())
 	}
-	fmt.Fprintf(h, "plugins\x00%t\n", pluginsMounted)
+	// A bundle mounts no plugin set any more; the line the plugin verdict
+	// wrote stays, fixed, so a bundle's hash is unchanged by that trim.
+	io.WriteString(h, "plugins\x00false\n")
 	// The imports' content and the refusals both reach the bundle (the files and
 	// the lock's drops), so both are folded in.
 	fmt.Fprintf(h, "imports\x00%s\n", imports.fingerprint())
@@ -413,6 +467,26 @@ func (m *Manager) entryCommands() []string {
 // resolves outside the source root.
 func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 	visit func(rel string, fi os.FileInfo) error, drop func(Drop)) error {
+	w := linkWalk{
+		refuse: func(target string) (string, bool) { return pathologicalTarget(m.opts.Source, target) },
+		visit:  func(rel, _ string, fi os.FileInfo) error { return visit(rel, fi) },
+		drop:   drop,
+	}
+	return w.walk(path, rel, depth, seen)
+}
+
+// linkWalk is the bundle's link-following walk (walkAllowed). refuse is the
+// rule a link target must pass. It skips what it cannot follow and ignores a
+// child's error, so one bad file never costs the rest of an entry; it skips a
+// link to nothing and a target already visited. A copy into the Library walks
+// with HostGuard.Walk instead (hostwalk.go), which holds every folder open.
+type linkWalk struct {
+	refuse func(target string) (string, bool)
+	visit  func(rel, path string, fi os.FileInfo) error
+	drop   func(Drop)
+}
+
+func (w *linkWalk) walk(path, rel string, depth int, seen map[string]bool) error {
 	if depth > maxLinkDepth {
 		return nil
 	}
@@ -425,9 +499,9 @@ func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 		if err != nil {
 			return nil
 		}
-		if reason, bad := pathologicalTarget(m.opts.Source, target); bad {
-			if drop != nil {
-				drop(Drop{Kind: "symlink", Name: filepath.ToSlash(rel), Reason: reason})
+		if reason, bad := w.refuse(target); bad {
+			if w.drop != nil {
+				w.drop(Drop{Kind: "symlink", Name: filepath.ToSlash(rel), Reason: reason})
 			}
 			return nil
 		}
@@ -435,10 +509,10 @@ func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 			return nil
 		}
 		seen[target] = true
-		return m.walkAllowed(target, rel, depth+1, seen, visit, drop)
+		return w.walk(target, rel, depth+1, seen)
 	}
 	if !fi.IsDir() {
-		return visit(rel, fi)
+		return w.visit(rel, path, fi)
 	}
 	ents, err := os.ReadDir(path)
 	if err != nil {
@@ -446,7 +520,7 @@ func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
 	}
 	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 	for _, ent := range ents {
-		_ = m.walkAllowed(filepath.Join(path, ent.Name()), filepath.Join(rel, ent.Name()), depth+1, seen, visit, drop)
+		_ = w.walk(filepath.Join(path, ent.Name()), filepath.Join(rel, ent.Name()), depth+1, seen)
 	}
 	return nil
 }
@@ -476,7 +550,7 @@ func pathologicalTarget(source, target string) (string, bool) {
 
 // materialize builds into a temp dir and renames, writing the lock last as the
 // completion sentinel. entryCmds is the list the hash was made from.
-func (m *Manager) materialize(hash, imageID, final string, pluginsMounted bool, mcp mcpSource, imports ImportSet, entryCmds []string) (*Built, error) {
+func (m *Manager) materialize(hash, imageID, final string, mcp mcpSource, imports ImportSet, entryCmds []string) (*Built, error) {
 	// The image is probed before anything is written. A failed probe publishes
 	// nothing: a cached bundle would pin "no image servers" and "every stdio
 	// server dropped" until the source changed, while an error lets the spawn
@@ -545,11 +619,10 @@ func (m *Manager) materialize(hash, imageID, final string, pluginsMounted bool, 
 
 	// settings.json: keep-list filtered, never copied verbatim.
 	settings, sdrops := filterSettings(filepath.Join(m.opts.Source, "settings.json"))
-	if !pluginsMounted {
-		// No extra drop row: the plugins drop (or the user's having no plugins)
-		// already explains why none load.
-		delete(settings, "enabledPlugins")
-	}
+	// Always stripped: a bundle mounts no plugin set (Library plugins load
+	// through their own flag), and without one a box would git-clone the
+	// marketplace and install unpinned plugins from the network.
+	delete(settings, "enabledPlugins")
 	lock.Dropped = append(lock.Dropped, sdrops...)
 	if err := m.applyStatusLine(tmp, settings, &lock); err != nil {
 		return nil, err

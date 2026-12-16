@@ -492,7 +492,9 @@ function spawnLibFetch(p, account) {
       }
       return;
     }
-    spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], plugins: Array.isArray(v.plugins) ? v.plugins : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [] };
+    spawnLib.rows = { mcp: Array.isArray(v.mcp) ? v.mcp : [], skills: Array.isArray(v.skills) ? v.skills : [], plugins: Array.isArray(v.plugins) ? v.plugins : [], left_out: Array.isArray(v.left_out) ? v.left_out : [], remote: Array.isArray(v.remote) ? v.remote : [],
+      // Library slice 2 Part B (Q6): the account's own items its boxes no longer get, {skills, mcp, plugins}; absent for an account the record does not name.
+      not_carried: v.not_carried && typeof v.not_carried === "object" ? v.not_carried : null };
     renderSpawnReach();
   })();
   return null;
@@ -680,9 +682,17 @@ function paintReachRows(box, rows, opts) {
   btn.setAttribute("type", "button");
   const chev = spawnPanelEl("span", "reach-chev", sum.open === true ? " \u25be" : " \u25b8");
   const head = [spawnPanelEl("span", "reach-t", REACH_TITLE + (sum.parts.length ? ": " : ""))];
+  // A part marked `closed` (N3) is drawn only while the box is closed: it and its separator are one span the toggle hides and shows.
+  const closedOnly = [];
   sum.parts.forEach((part, i) => {
-    if (i > 0) head.push(document.createTextNode(" \u00b7 "));
-    head.push(part.tone ? spawnPanelEl("span", "tone-" + part.tone, part.t) : document.createTextNode(part.t));
+    const sep = i > 0 ? [document.createTextNode(" \u00b7 ")] : [];
+    const text = part.tone ? spawnPanelEl("span", "tone-" + part.tone, part.t) : document.createTextNode(part.t);
+    if (part.closed !== true) { head.push(...sep, text); return; }
+    const wrap = spawnPanelEl("span", "reach-closed");
+    wrap.append(...sep, text);
+    wrap.hidden = sum.open === true;
+    closedOnly.push(wrap);
+    head.push(wrap);
   });
   btn.append(...head, chev);
   btn.setAttribute("aria-expanded", sum.open === true ? "true" : "false");
@@ -690,6 +700,7 @@ function paintReachRows(box, rows, opts) {
     const on = btn.getAttribute("aria-expanded") !== "true";
     btn.setAttribute("aria-expanded", on ? "true" : "false");
     body.hidden = !on;
+    for (const w of closedOnly) w.hidden = on;
     chev.textContent = on ? " \u25be" : " \u25b8";
     if (typeof sum.onToggle === "function") sum.onToggle(on);
   };

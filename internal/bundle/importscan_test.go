@@ -68,6 +68,77 @@ func TestImportWarnings(t *testing.T) {
 	}
 }
 
+// A copy from this machine passes a file's path in the item (refs/.env), not
+// its base name: the name rules match the base name at any depth, and the
+// warning names the whole path so the user can find the file.
+func TestImportWarningsNestedPaths(t *testing.T) {
+	for _, rel := range []string{
+		"refs/.env", "aws/credentials", "keys/id_rsa", "certs/client.p12", "certs/x.p12",
+		"data/secret.txt", "x/config.json", "deep/a/b/token.txt", "skills/x/token.txt",
+	} {
+		got := importWarnings(rel, []byte("hello\n"))
+		want := rel + " has a name that looks like a secret; the box can read and send it"
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%s: got %q, want %q", rel, got, want)
+		}
+	}
+	// Any letter case: on a case-folding file system .ENV is .env.
+	for _, rel := range []string{".ENV", "x/.Env.Local", "keys/ID_RSA", "Secrets.zsh", "aws/CREDENTIALS", "c/Client.P12", "API_KEY"} {
+		if got := importWarnings(rel, []byte("hello\n")); len(got) != 1 {
+			t.Errorf("%s: got %q", rel, got)
+		}
+	}
+	// A folder name alone never marks the files below it.
+	for _, rel := range []string{"tokens/readme.md", "secrets/notes.md", ".env/a.md"} {
+		if got := importWarnings(rel, []byte("hello\n")); len(got) != 0 {
+			t.Errorf("%s: unexpected %q", rel, got)
+		}
+	}
+	tok := "ghp_" + strings.Repeat("a1B2", 9)
+	got := importWarnings("deep/a/run.sh", []byte("x\ncurl "+tok+"\n"))
+	want := "deep/a/run.sh line 2 looks like a credential (a value shaped like an API token); the box can read and send it"
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("content: got %q, want %q", got, want)
+	}
+}
+
+// A url with a user name or password in it (scheme://user:pass@host) is a
+// credential in any file, not only in json: the warning says so on its line
+// and never prints the url. ssh's git@ is an account name, as in the plugin
+// json rule (hasURLCredentials).
+func TestImportWarningsUserinfoURL(t *testing.T) {
+	pass := "p4" + "ssw0rd"
+	for name, body := range map[string]string{
+		"notes.md":   "# setup\nclone https://" + "deploy:" + pass + "@git.example.com/o/r.git\n",
+		"run.sh":     "x=1\ncurl -s 'https://" + "tok" + pass + "@api.example.com/v1'\n",
+		"conf.toml":  "a = 1\nurl = \"postgres://app:" + pass + "@db.example.com:5432/app\"\n",
+		"proxy.conf": "a\nproxy=http://" + "bob@proxy.example.com:3128\n",
+	} {
+		got := importWarnings(name, []byte(body))
+		want := name + " line 2 looks like a credential (" + "userinfo (user:password@)" + "); the box can read and send it"
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+		for _, w := range got {
+			if strings.Contains(w, pass) || strings.Contains(w, "example.com") || strings.Contains(w, "bob") {
+				t.Errorf("%s: the warning prints the url: %q", name, w)
+			}
+		}
+	}
+	for _, body := range []string{
+		"git clone ssh://git@github.com/o/r.git\n",
+		"git clone git@github.com:o/r.git\n",
+		"mail bob@example.com\n",
+		"see https://www.npmjs.com/package/@types/node\n",
+		"https://@example.com/x\n",
+		"npm i @scope/pkg\n",
+	} {
+		if got := importWarnings("note.md", []byte(body)); len(got) != 0 {
+			t.Errorf("body %q: unexpected %q", body, got)
+		}
+	}
+}
+
 func TestImportWarningsRealInfra(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

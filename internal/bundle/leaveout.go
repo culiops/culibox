@@ -25,7 +25,7 @@ const (
 	CodeCredential    = "credential"     // no token of the entry's provider is bound, or none may go to its host
 	CodeTokenChoice   = "token_choice"   // more than one is bound and the pick names none
 	CodeImage         = "image"          // the box image lacks the program, or the skill copy is gone
-	CodeHostSkill     = "host_skill"     // the host's own skill of that name wins
+	CodeHostSkill     = "host_skill"     // inert since Library slice 2 (no host skill reaches a box); the page still knows the word
 	CodeNotInLibrary  = "not_in_library" // the pick names an entry the Library does not hold
 	CodeStoreLocked   = "store_locked"   // the token's value is in the credential store, which is locked
 	CodeVMNotShared   = "vm_not_shared"  // macOS: the box VM does not share the Library folder yet (one apply restarts it)

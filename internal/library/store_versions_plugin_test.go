@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -266,7 +267,7 @@ func TestSwitchPluginUpdateKeepsRunningSessionCopy(t *testing.T) {
 		}
 		return PluginCopy{Name: "p", Dir: dir, Inventory: inv}
 	}
-	left, err := s.Write(testBox, "claude-1", skillsAt, nil, pluginsAt, []PluginCopy{copyOf('a')}, nil)
+	left, err := s.Write(testBox, "claude-1", plainAt, nil, []PluginCopy{copyOf('a')}, nil)
 	if err != nil || len(left) != 0 {
 		t.Fatalf("left %+v, err %v", left, err)
 	}
@@ -300,7 +301,7 @@ func TestSwitchPluginUpdateKeepsRunningSessionCopy(t *testing.T) {
 		t.Fatal("the running session's copy changed by the update")
 	}
 	// A session started after the switch has the new version.
-	if left, err := s.Write(testBox, "claude-2", skillsAt, nil, pluginsAt, []PluginCopy{copyOf('b')}, nil); err != nil || len(left) != 0 {
+	if left, err := s.Write(testBox, "claude-2", plainAt, nil, []PluginCopy{copyOf('b')}, nil); err != nil || len(left) != 0 {
 		t.Fatalf("left %+v, err %v", left, err)
 	}
 	got := snapshot(filepath.Join(s.Root, testBox, "claude-2", "plugins", "p"))
@@ -350,5 +351,68 @@ func TestServiceFileAtPlugin(t *testing.T) {
 	}
 	if got, err := read('a'); err != nil || !strings.Contains(got, "current") {
 		t.Errorf("previous: %q, %v", got, err)
+	}
+}
+
+// #453: culibox-library is the plugin a session's Library skills come in, so
+// no Library plugin may take the name. Add refuses it with nothing written,
+// and a row a build from before kept is left out on load and kept in the file,
+// as a shipped name is (TestStoreLeavesOutAReservedRowAndKeepsItInTheFile).
+func TestStorePluginSkillsPluginNameReserved(t *testing.T) {
+	ts := newTestStore(t)
+	dir, inv := ts.stagePlugin(t, "add-r", pluginFiles("x", nil))
+	e := Entry{Name: "culibox-library", Kind: KindPlugin, Origin: OriginAdded,
+		Source:  Source{Type: "git", Repo: "github.com/o/r", Path: "plugins/culibox-library"},
+		Version: Version{Commit: commitOf('a'), Inventory: &inv}}
+	if err := ts.Add(e, dir, "web"); !errors.Is(err, ErrReserved) {
+		t.Fatalf("Add = %v, want ErrReserved", err)
+	}
+	if _, ok := ts.Get(KindPlugin, "culibox-library"); ok || len(*ts.rows) != 0 {
+		t.Fatalf("added anyway, audit %v", *ts.rows)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".claude-plugin", "plugin.json")); err != nil {
+		t.Fatalf("the staged folder was touched: %v", err)
+	}
+
+	ts.addPlugin(t, 'a', nil)
+	file := filepath.Join(ts.data, DirName, FileName)
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := regexp.MustCompile(`"name":\s*"p"`).ReplaceAll(b, []byte(`"name": "culibox-library"`))
+	if string(renamed) == string(b) {
+		t.Fatalf("no row to rename in %s", b)
+	}
+	if err := os.WriteFile(file, renamed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	versions := filepath.Join(ts.data, DirName, "versions", "plugin")
+	if err := os.Rename(filepath.Join(versions, "p"), filepath.Join(versions, "culibox-library")); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(ts.data, nil, nil)
+	if err != nil || s.LoadErr() != nil {
+		t.Fatalf("Open = %v, %v", err, s.LoadErr())
+	}
+	if got := s.LeftOut(); !reflect.DeepEqual(got, []string{"culibox-library is now a name CuliBox uses"}) {
+		t.Errorf("LeftOut = %v", got)
+	}
+	if _, ok := s.Get(KindPlugin, "culibox-library"); ok {
+		t.Error("the row was loaded")
+	}
+	// The boot sweep leaves the kept row's version folder alone: an earlier
+	// build that reads the row again still has its copy.
+	if err := s.SweepVersions(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(versions, "culibox-library", commitOf('a'))); err != nil {
+		t.Errorf("the sweep removed the kept row's version: %v", err)
+	}
+	if err := s.Add(mcpEntry("other-kb"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(file); !strings.Contains(string(after), `"culibox-library"`) {
+		t.Errorf("the left-out row was dropped: %s", after)
 	}
 }

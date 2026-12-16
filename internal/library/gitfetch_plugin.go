@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path"
-	"strings"
 )
 
 // ErrNotPlugin is what Marketplace answers for an address that is neither a
@@ -97,14 +96,15 @@ func (f Fetcher) Marketplace(ctx context.Context, a Address) (MarketResult, erro
 // and the folder). The plugin is the folder the address names when it holds
 // .claude-plugin/plugin.json; else, when the address names none, the
 // marketplace entry called name; else the top of a repository that holds a
-// plugin.json and no marketplace. name may be "" for a plugin that is not
-// chosen from a marketplace: it is then the name in plugin.json, or the
-// folder's name (the repository's for the top), and must be a Library name.
+// plugin.json and no marketplace. The plugin's name is the one in its
+// plugin.json, which must be there and not empty (the agent loads a plugin from
+// --plugin-dir only by it, #453) and must be a Library name; name may be "" for
+// a plugin that is not chosen from a marketplace, else it must be that name.
 //
 // Refusals: no_plugin (none of that name), plugin_elsewhere (the marketplace
 // keeps it in another repository; the text carries the address), unsafe_content
-// (a refused shape, a name that plugin.json contradicts, or the reason the
-// marketplace gives for the entry), too_large. Nothing is left behind on any
+// (a refused shape, no plugin.json name, a name that plugin.json contradicts,
+// or the reason the marketplace gives for the entry), too_large. Nothing is left behind on any
 // failure.
 func (f Fetcher) Plugin(ctx context.Context, a Address, name string) (found Found, err error) {
 	lim := f.Limits.withDefaults()
@@ -147,7 +147,7 @@ func (f Fetcher) Plugin(ctx context.Context, a Address, name string) (found Foun
 	if int64(len(files)) > lim.PluginFiles || total > lim.PluginBytes {
 		return Found{}, refuseTooLarge(lim.PluginFiles, lim.PluginBytes)
 	}
-	name, err = r.pluginName(ctx, idx, dir, name, a)
+	name, err = r.pluginName(ctx, idx, dir, name)
 	if err != nil {
 		return Found{}, err
 	}
@@ -263,10 +263,11 @@ func (r *fetchRun) pluginFolder(ctx context.Context, idx map[string]treeEntry, p
 	return "", noPlugin(name)
 }
 
-// pluginName settles the plugin's name. The name in plugin.json, when there is
-// one, must be the name asked for (P14). With none asked for, it is that name,
-// else the folder's (the repository's for the top). It must be a Library name.
-func (r *fetchRun) pluginName(ctx context.Context, idx map[string]treeEntry, dir, name string, a Address) (string, error) {
+// pluginName settles the plugin's name: the one in plugin.json, which must be
+// there and not empty (the agent loads a plugin from --plugin-dir only by it,
+// #453 review M3) and, when a name was asked for, be that name (P14). It must
+// be a Library name.
+func (r *fetchRun) pluginName(ctx context.Context, idx map[string]treeEntry, dir, name string) (string, error) {
 	pj := path.Join(dir, pluginJSONPath)
 	declared, has := "", false
 	if e, ok := idx[pj]; ok {
@@ -291,17 +292,13 @@ func (r *fetchRun) pluginName(ctx context.Context, idx map[string]treeEntry, dir
 		}
 	}
 	switch {
-	case has && name != "" && declared != name:
+	case !has || declared == "":
+		return "", refuseUnsafe(reasonPluginNoName)
+	case name != "" && declared != name:
 		return "", refuseUnsafe(reasonPluginMismatch)
-	case name != "":
-	case has:
-		name = declared
-	case dir != "":
-		name = path.Base(dir)
-	default:
-		name = path.Base(strings.TrimSuffix(GitURL(a), ".git"))
 	}
-	if !ValidName(name) {
+	name = declared
+	if !pluginNameOK(name) {
 		return "", refuseUnsafe(reasonPluginName)
 	}
 	return name, nil

@@ -18,6 +18,7 @@ import (
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
@@ -194,9 +195,16 @@ type Server struct {
 	// state of each row, GET/POST .../update, POST .../back and the version
 	// of the file route. Nil → none of them. Never a typed nil.
 	LibraryUpdates LibraryUpdateService
-	// LibraryHost counts the skills and MCP servers the host's own agent setup
-	// holds; ok false (no bundle yet) leaves "host" out of GET /api/library.
-	LibraryHost func() (skills, mcp int, ok bool)
+	// LibraryFromHost is "Add from this machine": GET /api/library/host and
+	// POST /api/library/host/check. Nil (no config bundle, so no host setup to
+	// read) → neither route. Never a typed nil.
+	LibraryFromHost LibraryHostService
+	// LibraryNotCarried counts, for an account named in the Library's record of
+	// what boxes no longer get from this machine (library.NotCarriedFile), the
+	// recorded skills, MCP servers and plugins still to add, and those that
+	// cannot be added (RW1); ok false for any other account. Nil → GET
+	// /api/profiles/{name}/library sends no not_carried.
+	LibraryNotCarried func(account string) (library.NotCarriedCounts, bool)
 	// LibraryPreview answers what a box session of a saved project would do with
 	// its Library entries (GET /api/profiles/{name}/library): the wiring calls
 	// session.PreviewLibrary with the project's picks and draft bindings. Nil →

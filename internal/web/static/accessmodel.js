@@ -131,6 +131,66 @@ function pluginLeftOutWord(n) {
   return n === 1 ? ACC_PLUGIN_LEFT_OUT_ONE : ACC_PLUGIN_LEFT_OUT_MANY(n);
 }
 
+// Library slice 2 Part B (Q6, N3): the user's own skills, MCP servers and plugins a box of this account no longer gets now that the
+// inherit tick brings CLAUDE.md, settings, agents and commands only (the preview's not_carried counts, B5a). One plain line per kind
+// with a count, in the Library's order; the phone's second sentence says to add them on a computer (the Library tab is desktop only).
+// Each [key, singular, plural]: key is the preview's member.
+const ACC_NOT_CARRIED_KINDS = [["skills", "skill", "skills"], ["mcp", "MCP server", "MCP servers"], ["plugins", "plugin", "plugins"]];
+const ACC_NOT_CARRIED_ONE = (kind) => "1 of your own " + kind + " no longer comes along.";
+const ACC_NOT_CARRIED_MANY = (n, kinds) => n + " of your own " + kinds + " no longer come along.";
+const ACC_NOT_CARRIED_ADD_ONE = "Add it in Settings, Library, Add from this machine.";
+const ACC_NOT_CARRIED_ADD_MANY = "Add them in Settings, Library, Add from this machine.";
+const ACC_NOT_CARRIED_ADD_ONE_PHONE = "Add it on a computer in Settings, Library, Add from this machine.";
+const ACC_NOT_CARRIED_ADD_MANY_PHONE = "Add them on a computer in Settings, Library, Add from this machine.";
+// Host review rework (RW1, RW2, RW4, RW7): the recorded items "Add from this machine" lists with a reason they cannot be added (a server
+// that starts a program, a skill linked into a refused place, ...), or does not list because their whole folder is refused (the skills
+// folder, RW7), get ONE line for every kind together, after the Q6 lines (the preview's
+// skills_blocked, mcp_blocked and plugins_blocked). "more" while a Q6 line is above it. DRAFT words for the founder, one sentence each.
+const ACC_NOT_CARRIED_BLOCKED_KEYS = ["skills_blocked", "mcp_blocked", "plugins_blocked"];
+const ACC_NOT_CARRIED_BLOCKED_ONE = "1 of your own items no longer comes along and cannot be added yet.";
+const ACC_NOT_CARRIED_BLOCKED_MANY = (n) => n + " of your own items no longer come along and cannot be added yet.";
+const ACC_NOT_CARRIED_BLOCKED_MORE_ONE = "1 more of your own items no longer comes along and cannot be added yet.";
+const ACC_NOT_CARRIED_BLOCKED_MORE_MANY = (n) => n + " more of your own items no longer come along and cannot be added yet.";
+const ACC_NOT_CARRIED_WHY = "Settings, Library, Add from this machine says why.";
+const ACC_NOT_CARRIED_WHY_PHONE = "On a computer, Settings, Library, Add from this machine says why.";
+// N3: the amber part at the end of New session's closed "What it gets" line (the lines themselves are one click away there). Its count is
+// every recorded item still to see to, those that can be added and those that cannot (RW3).
+const ACC_NOT_CARRIED_SUM = (n) => n + " of your own no longer come along";
+
+// notCarriedCount: one count of the preview's not_carried, a whole number above 0, else 0 (missing, null, not a number).
+const notCarriedCount = (counts, key) => {
+  const v = counts && typeof counts === "object" ? counts[key] : 0;
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+};
+
+// notCarriedBlocked: the sum of the preview's three counts of items that cannot be added (RW2), 0 when there are none.
+const notCarriedBlocked = (counts) => ACC_NOT_CARRIED_BLOCKED_KEYS.reduce((t, key) => t + notCarriedCount(counts, key), 0);
+
+// notCarriedLines: the Q6 lines of the preview's not_carried ({skills, mcp, plugins, skills_blocked, mcp_blocked, plugins_blocked}), as
+// accMCPLines draws them ({name, text, code}), skills, MCP servers, plugins, then the one line of the items that cannot be added; [] when
+// every count is 0. desktop false: the phone's second sentence.
+function notCarriedLines(counts, desktop) {
+  const out = [];
+  for (const [key, one, many] of ACC_NOT_CARRIED_KINDS) {
+    const n = notCarriedCount(counts, key);
+    if (!n) continue;
+    const add = n === 1 ? (desktop ? ACC_NOT_CARRIED_ADD_ONE : ACC_NOT_CARRIED_ADD_ONE_PHONE) : (desktop ? ACC_NOT_CARRIED_ADD_MANY : ACC_NOT_CARRIED_ADD_MANY_PHONE);
+    out.push({ name: key, code: "not_carried", text: (n === 1 ? ACC_NOT_CARRIED_ONE(one) : ACC_NOT_CARRIED_MANY(n, many)) + " " + add });
+  }
+  const b = notCarriedBlocked(counts);
+  if (b) {
+    const first = out.length ? (b === 1 ? ACC_NOT_CARRIED_BLOCKED_MORE_ONE : ACC_NOT_CARRIED_BLOCKED_MORE_MANY(b)) : (b === 1 ? ACC_NOT_CARRIED_BLOCKED_ONE : ACC_NOT_CARRIED_BLOCKED_MANY(b));
+    out.push({ name: "blocked", code: "not_carried", text: first + " " + (desktop ? ACC_NOT_CARRIED_WHY : ACC_NOT_CARRIED_WHY_PHONE) });
+  }
+  return out;
+}
+
+// notCarriedSum: N3 for the preview's not_carried, "" when the counts add up to 0 (RW3: both groups).
+function notCarriedSum(counts) {
+  const n = ACC_NOT_CARRIED_KINDS.reduce((t, [key]) => t + notCarriedCount(counts, key), 0) + notCarriedBlocked(counts);
+  return n ? ACC_NOT_CARRIED_SUM(n) : "";
+}
+
 // pluginLeftOutItems: the plugin lines of a library preview's left_out, as items mcpLeftOutLines can turn into lines (P27: "<plugin>/<server>
 // \u2014 <words for the code>"). Two shapes arrive: kind "plugin" (a whole plugin that is not in the box, name "<plugin>"; or one of its
 // servers, name "<plugin>/<server>", with the closed code of its reason and the host and port a line names) and kind "mcp" with plugin: true (a
@@ -661,5 +721,5 @@ function grantFormState(f) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, accPluginServer, mcpLeftOutWord, skillLeftOutWord, pluginLeftOutWord, pluginLeftOutItems, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
+  module.exports = { accArticle, accThrough, accLoadedLine, accessModel, accAllowText, accSharedHost, accQualifies, accHoldsCredentials, accListed, mcpLineText, mcpLeftOutLines, accPluginServer, mcpLeftOutWord, skillLeftOutWord, pluginLeftOutWord, pluginLeftOutItems, notCarriedLines, notCarriedSum, elevBanner, grantFormState, accEventTime, accReadReply, accLoadDone, accTone, ACCESS_EVENTS, ACC_PIPE_CAP, ACC_PIPE_CAP_LINE };
 }

@@ -172,13 +172,7 @@ func (s *Service) stagePlugin(ctx context.Context, a Address, c *check, name str
 	inv, err := BuildPluginInventory(dir)
 	if err != nil {
 		s.removeRel(rel)
-		if errors.Is(err, errPluginTooMany) {
-			return &Refusal{Code: "too_large", Text: TooManyHooksText}
-		}
-		if reason, ok := pluginRefusalReason(err); ok {
-			return refuseUnsafe(reason)
-		}
-		return refuseUnsafe(reasonOddFile)
+		return pluginInventoryRefusal(err)
 	}
 	desc, err := pluginDescription(dir)
 	if err != nil {
@@ -193,6 +187,28 @@ func (s *Service) stagePlugin(ctx context.Context, a Address, c *check, name str
 	c.kind = KindPlugin
 	c.plugin = &stagedPlugin{name: fp.Name, path: fp.Path, description: desc, inv: inv}
 	return nil
+}
+
+// pluginInventoryRefusal is the refusal for a staged plugin folder
+// BuildPluginInventory could not list.
+func pluginInventoryRefusal(err error) *Refusal {
+	if errors.Is(err, errPluginTooMany) {
+		return &Refusal{Code: "too_large", Text: TooManyHooksText}
+	}
+	if reason, ok := pluginRefusalReason(err); ok {
+		return refuseUnsafe(reason)
+	}
+	return refuseUnsafe(reasonOddFile)
+}
+
+// stagedManifestNameErr is manifestNameErr for the staged plugin folder dir.
+func stagedManifestNameErr(dir, name string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return refuseUnsafe(reasonPluginJSON)
+	}
+	defer root.Close()
+	return manifestNameErr(root, name)
 }
 
 // pluginDescription is the description in plugin.json, cleaned and cut to
@@ -280,12 +296,23 @@ func (s *Service) addPlugin(c *check, p AddPick, actor string) ([]Entry, error) 
 		s.dropLocked(c)
 		return nil, ErrCheckExpired
 	}
+	// The name the agent will give it is the plugin.json one: it must be the
+	// entry's, and never the skills plugin's (#453). A check that fails this
+	// cannot pass by choosing again, so it goes.
+	if err := stagedManifestNameErr(staged, sp.name); err != nil {
+		s.dropLocked(c)
+		return nil, err
+	}
 	e := Entry{Name: sp.name, Kind: KindPlugin, Origin: OriginAdded, Description: sp.description,
 		Source:  Source{Type: "git", Repo: c.repo, Path: sp.path},
 		Version: Version{Commit: c.commit, Tag: c.tag, Inventory: &inv}}
 	if c.follows.Kind != "" {
 		f := c.follows
 		e.Source.Follows = &f
+	}
+	if c.from != nil {
+		e.Source = Source{Type: SourceHost, Path: sp.path}
+		e.Version = Version{Commit: HostDigest(inv), Inventory: &inv}
 	}
 	if err := s.st.Add(e, staged, actor); err != nil {
 		return nil, storeErr(KindPlugin, sp.name, err)

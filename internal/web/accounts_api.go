@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -103,6 +104,10 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/api/accounts/")
 	switch r.Method {
 	case http.MethodPut:
+		if name == account.Default {
+			s.putDefaultAccount(w, r)
+			return
+		}
 		var body struct {
 			TokenSecret     string `json:"token_secret"`
 			InheritPersonal bool   `json:"inherit_personal"`
@@ -191,3 +196,27 @@ func tildePath(home, p string) string {
 }
 
 func fileExistsWeb(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// putDefaultAccount is PUT /api/accounts/default: the default account's tick
+// (Library slice 2) and nothing else. The body must be exactly
+// {"inherit_personal": bool}; any other member, or none, is 400, as for an
+// edit the default account never takes. The tick goes to its own file, never
+// to accounts.json.
+func (s *Server) putDefaultAccount(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		InheritPersonal *bool `json:"inherit_personal"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil || body.InheritPersonal == nil {
+		writeErr(w, http.StatusBadRequest, "the default account takes only inherit_personal")
+		return
+	}
+	res, err := s.Accounts.SetDefaultInherit(*body.InheritPersonal)
+	if err != nil {
+		log.Printf("accounts: default account tick: %v", err)
+		writeErr(w, http.StatusInternalServerError, "could not save the default account")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.accountView(res))
+}

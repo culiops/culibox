@@ -64,6 +64,25 @@ func AllowRules(rootRel string, rewrite func(string) string) []Rule {
 			CheckNew: newFolder(d),
 		})
 	}
+	// Library slice 2 (B5): the first start of a build with the trimmed
+	// bundle records once which of the host's skills, MCP servers and plugins
+	// no longer come along (names only, host-only); the default account's
+	// tick has its own file (culibox init or Settings writes it, a start
+	// never does, but a restore of a backup can bring it).
+	regularFile := func(name string) func(a *Entry) error {
+		return func(a *Entry) error {
+			if a.Type != "file" {
+				return fmt.Errorf("%s is %q, want a regular file", name, a.Type)
+			}
+			return nil
+		}
+	}
+	rules = append(rules,
+		Rule{Pattern: p("library/not-carried.json"), Why: "Library slice 2: the once-only record of what the trimmed bundle no longer carries",
+			AllowNew: true, CheckNew: regularFile("library/not-carried.json")},
+		Rule{Pattern: p("default-account.json"), Why: "Library slice 2: the default account's inherit tick",
+			AllowNew: true, CheckNew: regularFile("default-account.json")},
+	)
 	rules = append(rules,
 		Rule{Pattern: p("library-sessions"), Why: "runtime: per-session Library copies", AllowNew: true, AllowVanish: true},
 		Rule{Pattern: p("library-sessions/**"), Why: "runtime: per-session Library copies", AllowNew: true, AllowVanish: true},

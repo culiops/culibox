@@ -18,8 +18,6 @@ import (
 const (
 	// ReasonNotInLibrary is a pick the Library has no entry for [Q8].
 	ReasonNotInLibrary = "is not in the library"
-	// ReasonHostSkill is a Library skill whose name the host's own setup carries [Q7].
-	ReasonHostSkill = "your own Claude setup has a skill with this name"
 	// ReasonTokenChoiceFmt names the provider's label [Q3] (draft words, #448).
 	ReasonTokenChoiceFmt = "choose which %s tokens it uses"
 	// ReasonTokenStaleFmt is one chosen token that is no longer in the project:
@@ -136,13 +134,6 @@ type SessionSet struct {
 // has no Library part at all.
 func (s SessionSet) Empty() bool {
 	return len(s.MCP) == 0 && len(s.Skills) == 0 && len(s.Plugins) == 0 && len(s.Drops) == 0
-}
-
-// HostSkillClash is the drop for a Library skill whose name the host bundle
-// also carries (an account that inherits personal config): the host copy wins,
-// because the agent lists both and which one a name picks is not known.
-func HostSkillClash(name string) bundle.Drop {
-	return bundle.Drop{Kind: string(KindSkill), Name: name, Code: bundle.CodeHostSkill, Entry: name, Reason: ReasonHostSkill}
 }
 
 // varNameRe is what a name in a shipped mapping must match to enter the launch

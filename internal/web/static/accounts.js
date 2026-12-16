@@ -21,6 +21,10 @@ const ACCT_LOGIN_TOAST = "Run /login in the new session, then end it.";
 const ACCT_PASTE_LABEL = "Paste a setup-token (for boxes)";
 const ACCT_DEFAULT_LINE = "Boxes cannot use this login.";
 const ACCT_DEFAULT_ACTION = "Set up a token for boxes";
+// Library slice 2 Part B (Q7, Q8, N4): every account's tick, the default's included, and the line under it. The tick brings CLAUDE.md,
+// settings, agents and commands; skills, MCP servers and plugins come from the Library.
+const ACCT_INHERIT_LABEL = "Bring my own CLAUDE.md, settings, agents and commands into boxes";
+const ACCT_INHERIT_HELP = "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine.";
 function acctBoxSavedNote(name) {
   return 'Token saved for "' + name + '". New session now picks this account for claude.';
 }
@@ -185,9 +189,12 @@ function acctChoices(list, keep) {
 
 // acctPutBody: PUT /api/accounts/{name} replaces token_secret AND
 // inherit_personal wholesale, so every update sends both, the untouched one
-// copied from the row as last listed.
+// copied from the row as last listed. The default account takes its tick and
+// nothing else (PUT /api/accounts/default refuses any other member, token_secret
+// included), so its body is {inherit_personal} alone.
 function acctPutBody(a, patch) {
-  return Object.assign({ token_secret: (a && a.token_secret) || "", inherit_personal: !!(a && a.inherit_personal) }, patch || {});
+  const body = Object.assign({ token_secret: (a && a.token_secret) || "", inherit_personal: !!(a && a.inherit_personal) }, patch || {});
+  return a && a.name === ACCT_DEFAULT ? { inherit_personal: body.inherit_personal === true } : body;
 }
 
 // acctSpawnPick: the spawn select's starting value. A Duplicate's prefill
@@ -417,16 +424,12 @@ function acctRow(a, limits, now) {
   // today's line (acctTokenBox) after the actions.
   if (!a.default && page && acctCanToken(a)) li.appendChild(acctDeskSlot((slot) => acctDeskTokenFill(a, slot)));
 
-  if (!a.default) {
-    const row = document.createElement("div");
-    row.className = "acct-actions";
-    const inh = document.createElement("label");
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = !!a.inherit_personal;
-    cb.onchange = () => acctUpdate(a, { inherit_personal: cb.checked });
-    inh.append(cb, document.createTextNode(" inherit personal config (CLAUDE.md, skills, MCP)"));
-    row.appendChild(inh);
+  const row = document.createElement("div");
+  row.className = "acct-actions";
+  row.appendChild(acctTick(a));
+  // The default account's row has the tick alone (N4): it has no Log in and cannot be deleted.
+  if (a.default) li.appendChild(row);
+  else {
     // Only a claude account signs in, so any other stored provider gets no
     // Log in button.
     if (acctCanToken(a)) {
@@ -449,6 +452,24 @@ function acctRow(a, limits, now) {
     if (!page && acctCanToken(a)) li.appendChild(acctTokenBox(a, false));
   }
   return li;
+}
+
+// acctTick: the account's tick (Q7) with its line (Q8) right under it, one block, so the line stays by the tick when the row's buttons wrap
+// below it on the phone.
+function acctTick(a) {
+  const wrap = document.createElement("div");
+  wrap.className = "acct-tick";
+  const inh = document.createElement("label");
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = !!a.inherit_personal;
+  cb.onchange = () => acctUpdate(a, { inherit_personal: cb.checked });
+  inh.append(cb, document.createTextNode(" " + ACCT_INHERIT_LABEL));
+  const help = document.createElement("p");
+  help.className = "acct-help";
+  help.textContent = ACCT_INHERIT_HELP;
+  wrap.append(inh, help);
+  return wrap;
 }
 
 // acctDeskSlot: the desktop page's token line, one stable host. fill(slot) draws its resting state; the shared component
@@ -797,7 +818,7 @@ if (typeof document !== "undefined") {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    ACCT_DEFAULT, ACCT_STALE_SEC, ACCT_LOGIN_LABEL, ACCT_LOGIN_TITLE, ACCT_LOGIN_CONFIRM, ACCT_LOGIN_TOAST, ACCT_PASTE_LABEL, ACCT_DEFAULT_LINE, ACCT_DEFAULT_ACTION, acctBoxSavedNote, acctLimitsMap, acctFor, acctLimitsAge, acctBadge, acctOptionLabel,
+    ACCT_DEFAULT, ACCT_STALE_SEC, ACCT_LOGIN_LABEL, ACCT_LOGIN_TITLE, ACCT_LOGIN_CONFIRM, ACCT_LOGIN_TOAST, ACCT_PASTE_LABEL, ACCT_DEFAULT_LINE, ACCT_DEFAULT_ACTION, ACCT_INHERIT_LABEL, ACCT_INHERIT_HELP, acctBoxSavedNote, acctLimitsMap, acctFor, acctLimitsAge, acctBadge, acctOptionLabel,
     acctAgeNote, acctBestLimits, acctWinAge,
     acctChoices, acctPutBody, acctSpawnPick, acctLoginProfile, acctLoginText,
     acctTokenId, acctTokenOwned, acctTokenMode, acctTokenStateText, acctCanToken,

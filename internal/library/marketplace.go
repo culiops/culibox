@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/culiops/culibox/internal/bundle"
 )
 
 // The words of a marketplace row and of the refusals made from one. P8, P9,
@@ -132,7 +134,7 @@ func marketEntry(name string, m map[string]any) MarketPlugin {
 	src := classifySource(m["source"])
 	p.Dir, p.local, p.other = src.dir, src.kind == srcLocal, src.kind == srcRemote
 	switch {
-	case !ValidName(name):
+	case !pluginNameOK(name):
 		p.setReason(reasonPluginName)
 	case src.kind == srcBad:
 		p.setReason(reasonPluginSource)
@@ -148,6 +150,11 @@ func marketEntry(name string, m map[string]any) MarketPlugin {
 	}
 	return p
 }
+
+// pluginNameOK reports whether a plugin can take name in the Library: a
+// Library name that is not the plugin a session's Library skills come in
+// (bundle.ReservedPluginName, #453).
+func pluginNameOK(name string) bool { return ValidName(name) && !bundle.ReservedPluginName(name) }
 
 func (p *MarketPlugin) setReason(plain string) {
 	p.plain, p.Reason = plain, sentence(plain)

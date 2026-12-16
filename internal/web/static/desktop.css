@@ -3101,8 +3101,10 @@
   #page-host > #settings-modal.as-page #library .ctab col:nth-child(4) { width: 22%; }
   #page-host > #settings-modal.as-page #library .ctab col:nth-child(5) { width: 20%; }
   #page-host > #settings-modal.as-page #library .ctab td:nth-child(2), #page-host > #settings-modal.as-page #library .ctab td:nth-child(3) { white-space: nowrap; }
+  /* R14: "copied 15 Dec 2026" (Q3) is wider than the Version column, so only the copied row's cell wraps, at its spaces; every other Version cell
+     stays on one line. The selector is heavier than the nowrap rule above (it adds tbody.crow). */
+  #page-host > #settings-modal.as-page #library .ctab tbody.crow td.lib-copied { white-space: normal; }
   #page-host > #settings-modal.as-page #library .ctab .c-sub .chip { margin-left: 6px; font-family: var(--font-ui); vertical-align: 1px; }
-  #page-host > #settings-modal.as-page #library .lib-foot { margin: 0; padding: 4px 2px 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
 
   /* --- Audit page (UI plan 5, #175; frame M3.3, digest-design §B1-§B5, §B9) ----- */
   /* The page is the kit's: .page-head, .toolbar, .seg, .input, .kpi-row, .tbl and .btn draw it, so its markup
@@ -3657,6 +3659,15 @@
   #ask-modal .lib2-which .pfv-check-d .mono { font-family: var(--font-mono); overflow-wrap: anywhere; user-select: text; }
   #ask-modal .lib2-which .lib2-rowact { padding: 6px 0 0 22px; }
   #ask-modal .lib2-runs { margin: 0; padding: 0 0 var(--sp-3); color: var(--amber); font-size: var(--t-md); line-height: var(--lh-md); }
+  /* Add from this machine (slice 2 Part B, libraryhost.js; mocks B1, B2). The list is the Which plugin? list with a heading per kind: a small muted
+     line, the first one flush with the top, and no rule between a heading and its first row. The "has hooks" chip follows the name; the empty
+     state's sentence (Q5) is a plain paragraph. A copy's step 2 lists what looks like a secret in it as amber paragraphs above the rows. */
+  #ask-modal .libh-grp { margin: 0; padding: var(--sp-4) 0 var(--sp-2); font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
+  #ask-modal .libh-grp:first-child { padding-top: 0; }
+  #ask-modal .libh-grp + .lib-skill { border-top: 0; padding-top: 0; }
+  #ask-modal .libh-chip { margin-left: 2px; }
+  #ask-modal .libh-body { margin: 0; font-size: var(--t-md); line-height: var(--lh-md); color: var(--fg); }
+  #ask-modal .lib-secret { margin: 0; padding: 0 0 var(--sp-3); color: var(--amber); font-size: var(--t-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
   #ask-modal .lib2-lines { display: grid; row-gap: 2px; min-width: 0; }
   #ask-modal .lib2-lines .mono { font-family: var(--font-mono); font-size: var(--t-sm); overflow-wrap: anywhere; }
   #ask-modal .lib2-lines .lib-warn { color: var(--amber); }

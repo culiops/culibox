@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -103,35 +104,81 @@ func (s Sessions) BoxMount(boxName string) (box.Mount, error) {
 	return box.Mount{Host: filepath.Join(s.Root, boxName), Box: bundle.BoxLibraryDir, Optional: true}, nil
 }
 
-// Write makes the session's folder: each skill copied from its version folder
-// to <skillsDir>/<name> and each plugin to <pluginsDir>/<name> (folders 0700,
-// files 0600, or 0700 when the inventory marks them executable), then mcpDoc as
-// mcp.json (0600) when it is not nil. It is built in a temp folder and renamed
-// into place, so the box never sees half of it; a folder already there is not
-// replaced (a session id is never issued twice). With PipeScript set, the box's
-// pipe script is written first (writePipeScript); a script that cannot be
-// written fails the folder.
+// Folder is how a session's folder is laid out, the agent's convention
+// (bundle.Layout): each skill goes to <Skills>/<name> and each plugin to
+// <Plugins>/<name>, both relative slash paths. With SkillsPlugin set, the skills
+// are one plugin of that name in Plugins: Skills is a folder inside
+// <Plugins>/<SkillsPlugin>, and SkillsFiles (relative slash paths in that
+// folder, outside Skills: the plugin's manifest) are written with them. No
+// Library plugin of that name, in any letter case, is copied then.
+type Folder struct {
+	Skills       string
+	Plugins      string
+	SkillsPlugin string
+	SkillsFiles  map[string][]byte
+}
+
+// check refuses a layout the session's folder cannot hold whole: a folder
+// outside it, the MCP config's name, skills and plugins in one folder, or a
+// skills plugin whose skills or files are not inside its own folder.
+func (f Folder) check(skills, plugins bool) error {
+	if f.SkillsPlugin != "" {
+		if !ValidName(f.SkillsPlugin) || !validSkillsDir(f.Plugins) {
+			return fmt.Errorf("library: bad skills plugin %q in %q", f.SkillsPlugin, f.Plugins)
+		}
+		at := path.Join(f.Plugins, f.SkillsPlugin)
+		if !validSkillsDir(f.Skills) || !strings.HasPrefix(f.Skills, at+"/") {
+			return fmt.Errorf("library: the skills folder %q is not inside the skills plugin %q", f.Skills, at)
+		}
+		for rel := range f.SkillsFiles {
+			full := path.Join(at, rel)
+			if !fs.ValidPath(rel) || rel == "." || foldersOverlap(full, f.Skills) {
+				return fmt.Errorf("library: bad skills plugin file %q", rel)
+			}
+		}
+		return nil
+	}
+	if len(f.SkillsFiles) > 0 {
+		return errors.New("library: skills plugin files without a skills plugin")
+	}
+	if skills && !validSkillsDir(f.Skills) {
+		return fmt.Errorf("library: bad skills folder %q", f.Skills)
+	}
+	if plugins && !validSkillsDir(f.Plugins) {
+		return fmt.Errorf("library: bad plugins folder %q", f.Plugins)
+	}
+	if skills && plugins && foldersOverlap(f.Skills, f.Plugins) {
+		return fmt.Errorf("library: the skills folder %q and the plugins folder %q overlap", f.Skills, f.Plugins)
+	}
+	return nil
+}
+
+// Write makes the session's folder, laid out as f says: each skill copied from
+// its version folder to <f.Skills>/<name> and each plugin to <f.Plugins>/<name>
+// (folders 0700, files 0600, or 0700 when the inventory marks them
+// executable), then mcpDoc as mcp.json (0600) when it is not nil. With a skills
+// plugin, its files (0600) are written once at least one skill is copied; with
+// none copied, there is no skills plugin folder at all. It is built in a temp
+// folder and renamed into place, so the box never sees half of it; a folder
+// already there is not replaced (a session id is never issued twice). With
+// PipeScript set, the box's pipe script is written first (writePipeScript); a
+// script that cannot be written fails the folder.
 //
 // Each skill and plugin is read through an os.Root that refuses anything but
 // real folders and regular files, and every file is checked against the
 // version's inventory: its size and sha256, no file missing, none added. One
 // that fails is left out whole (nothing of it stays) and comes back as a drop;
-// the rest of the folder is still written. The plugins are checked before the
-// config is written: the servers a left-out plugin names (PluginCopy.Servers)
-// are taken out of mcpDoc, so the config never names a server of a plugin that
-// is not in the folder. The error is for the folder itself.
-func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy, pluginsDir string, plugins []PluginCopy, mcpDoc []byte) ([]bundle.Drop, error) {
+// the rest of the folder is still written. A plugin with the skills plugin's
+// name is left out the same way. The plugins are checked before the config is
+// written: the servers a left-out plugin names (PluginCopy.Servers) are taken
+// out of mcpDoc, so the config never names a server of a plugin that is not in
+// the folder. The error is for the folder itself.
+func (s Sessions) Write(boxName, sessionID string, f Folder, skills []SkillCopy, plugins []PluginCopy, mcpDoc []byte) ([]bundle.Drop, error) {
 	if !sessionIDRe.MatchString(sessionID) || sessionID == PipeScriptName {
 		return nil, fmt.Errorf("library: bad session id %q", sessionID)
 	}
-	if len(skills) > 0 && !validSkillsDir(skillsDir) {
-		return nil, fmt.Errorf("library: bad skills folder %q", skillsDir)
-	}
-	if len(plugins) > 0 && !validSkillsDir(pluginsDir) {
-		return nil, fmt.Errorf("library: bad plugins folder %q", pluginsDir)
-	}
-	if len(skills) > 0 && len(plugins) > 0 && foldersOverlap(skillsDir, pluginsDir) {
-		return nil, fmt.Errorf("library: the skills folder %q and the plugins folder %q overlap", skillsDir, pluginsDir)
+	if err := f.check(len(skills) > 0, len(plugins) > 0); err != nil {
+		return nil, err
 	}
 	root, err := s.openBox(boxName, true)
 	if err != nil {
@@ -159,6 +206,7 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 	}()
 	var left []bundle.Drop
 	seen := map[string]bool{}
+	var copied []string // the skills in the folder
 	for _, sk := range skills {
 		if seen[sk.Name] {
 			continue
@@ -167,12 +215,37 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 		var err error
 		if !ValidName(sk.Name) {
 			err = errors.New("not an entry name")
-		} else if err = copyTree(root, path.Join(tmp, skillsDir, sk.Name), sk.Dir, sk.Inventory); err != nil {
-			_ = removeIn(root, path.Join(tmp, skillsDir, sk.Name))
+		} else if err = copyTree(root, path.Join(tmp, f.Skills, sk.Name), sk.Dir, sk.Inventory); err != nil {
+			// A copy that cannot be removed would stay where the agent loads
+			// it: the folder fails, as for a plugin copy.
+			if rerr := removeIn(root, path.Join(tmp, f.Skills, sk.Name)); rerr != nil {
+				return nil, rerr
+			}
 		}
 		if err != nil {
 			log.Printf("library: box %s session %s: skill %q left out: %v", boxName, sessionID, sk.Name, err)
 			left = append(left, NotInBox(KindSkill, sk.Name, sk.Name))
+			continue
+		}
+		copied = append(copied, sk.Name)
+	}
+	if f.SkillsPlugin != "" {
+		at := path.Join(tmp, f.Plugins, f.SkillsPlugin)
+		var err error
+		if len(copied) > 0 {
+			err = writeSkillsFiles(root, at, f.SkillsFiles)
+		}
+		if err != nil {
+			// The skills are not a plugin without its files: none of them loads.
+			log.Printf("library: box %s session %s: the skills plugin's files: %v; its skills are left out", boxName, sessionID, err)
+			for _, n := range copied {
+				left = append(left, NotInBox(KindSkill, n, n))
+			}
+		}
+		if len(copied) == 0 || err != nil {
+			if err := removeIn(root, at); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var gone []string // the composed servers of the plugins left out
@@ -183,16 +256,34 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 		}
 		seenPlugin[pc.Name] = true
 		var err error
-		if !ValidName(pc.Name) {
+		switch {
+		case !ValidName(pc.Name):
 			err = errors.New("not an entry name")
-		} else if err = copyTree(root, path.Join(tmp, pluginsDir, pc.Name), pc.Dir, pc.Inventory); err != nil {
-			_ = removeIn(root, path.Join(tmp, pluginsDir, pc.Name))
+		case f.SkillsPlugin != "" && strings.EqualFold(pc.Name, f.SkillsPlugin):
+			err = errors.New("the name of the skills plugin")
+		default:
+			at := path.Join(tmp, f.Plugins, pc.Name)
+			if err = copyTree(root, at, pc.Dir, pc.Inventory); err == nil {
+				err = copiedManifestNameErr(root, at, pc.Name, f.SkillsPlugin)
+			}
+			if err != nil {
+				// A copy that cannot be removed would stay where the agent
+				// loads it: the folder fails, as for the skills plugin.
+				if rerr := removeIn(root, at); rerr != nil {
+					return nil, rerr
+				}
+			}
 		}
 		if err != nil {
 			log.Printf("library: box %s session %s: plugin %q left out: %v", boxName, sessionID, pc.Name, err)
 			left = append(left, NotInBox(KindPlugin, pc.Name, pc.Name))
 			gone = append(gone, pc.Servers...)
 		}
+	}
+	if f.Plugins != "" && validSkillsDir(f.Plugins) {
+		// A plugins folder with nothing in it is not left behind: Remove takes
+		// only an empty folder, and one that is not there is no error.
+		_ = root.Remove(path.Join(tmp, f.Plugins))
 	}
 	if mcpDoc != nil {
 		if len(gone) > 0 {
@@ -209,6 +300,51 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 	}
 	placed = true
 	return left, nil
+}
+
+// copiedManifestNameErr reads the plugin.json of the copy at rel under root:
+// Claude Code names the plugin by its name there and loads none without one
+// (measured), so no name, an empty one, a name other than the Library's, or
+// the skills plugin's in any letter case, leaves the copy out (#453 review I1
+// and M3; it also covers an entry added before Add checked it).
+func copiedManifestNameErr(root *os.Root, rel, name, skillsPlugin string) error {
+	pr, err := root.OpenRoot(rel)
+	if err != nil {
+		return err
+	}
+	defer pr.Close()
+	got, has, err := pluginManifestName(pr)
+	switch {
+	case err != nil:
+		return fmt.Errorf("its plugin.json: %w", err)
+	case !has || got == "":
+		return errors.New("it has no plugin.json name")
+	case skillsPlugin != "" && strings.EqualFold(got, skillsPlugin), bundle.ReservedPluginName(got):
+		return errors.New("its plugin.json names the skills plugin")
+	case got != name:
+		return errors.New("its plugin.json names another plugin")
+	}
+	return nil
+}
+
+// writeSkillsFiles writes the skills plugin's files (0600) into its folder at,
+// in name order, making their folders (0700).
+func writeSkillsFiles(root *os.Root, at string, files map[string][]byte) error {
+	names := make([]string, 0, len(files))
+	for rel := range files {
+		names = append(names, rel)
+	}
+	slices.Sort(names)
+	for _, rel := range names {
+		p := path.Join(at, rel)
+		if err := root.MkdirAll(path.Dir(p), 0o700); err != nil {
+			return err
+		}
+		if err := writeNew(root, p, files[rel]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // WithoutServers is an MCP config doc without the named servers; every other

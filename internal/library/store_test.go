@@ -790,8 +790,8 @@ func fileVersion(t *testing.T, data string) int {
 
 func TestStoreFormatVersionFollowsBearer(t *testing.T) {
 	ts := newTestStore(t)
-	if FormatVersion != 4 {
-		t.Fatalf("FormatVersion = %d, want 4", FormatVersion)
+	if FormatVersion != 5 {
+		t.Fatalf("FormatVersion = %d, want 5", FormatVersion)
 	}
 	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
 		t.Fatal(err)
@@ -1419,13 +1419,13 @@ func TestStoreFormatFollowsPlugin(t *testing.T) {
 		t.Errorf("recipe without the plugin has version %d, want 3", v)
 	}
 
-	// A file of version 5 is newer, not damaged.
+	// A file of version 6 is newer, not damaged.
 	data := t.TempDir()
 	lib := filepath.Join(data, DirName)
 	if err := os.MkdirAll(lib, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":5,"entries":[]}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":6,"entries":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s5, err := Open(data, nil, nil)
@@ -1433,7 +1433,7 @@ func TestStoreFormatFollowsPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !errors.Is(s5.LoadErr(), ErrNewerFile) || errors.Is(s5.LoadErr(), ErrCorrupt) {
-		t.Errorf("a version 5 file: LoadErr = %v, want ErrNewerFile and not ErrCorrupt", s5.LoadErr())
+		t.Errorf("a version 6 file: LoadErr = %v, want ErrNewerFile and not ErrCorrupt", s5.LoadErr())
 	}
 
 	// A build that knows only version 3 reads the 4 file as newer.
@@ -1709,5 +1709,139 @@ func TestStoreRefusesAnIndexTooLargeToLoad(t *testing.T) {
 	}
 	if _, ok := s2.Get(KindPlugin, "p1"); !ok {
 		t.Error("the old entry is gone")
+	}
+}
+
+func hostSkillEntry(name string, c byte) Entry {
+	e := skillEntry(name, c)
+	e.Source = Source{Type: "host", Path: "~/.claude/skills/" + name}
+	e.Version.Commit = strings.Repeat(string(c), 64)
+	return e
+}
+
+func hostPluginEntry(name string, c byte) Entry {
+	e := pluginEntry(name, c)
+	e.Source = Source{Type: "host", Path: "~/.claude/plugins/cache/mk/" + name + "/1.0.0"}
+	e.Version.Commit = strings.Repeat(string(c), 64)
+	return e
+}
+
+func TestStoreFormatFollowsHostSource(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(hostSkillEntry("hs", 'a'), ts.stage(t, "hs"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 5 {
+		t.Errorf("a file with a host skill has version %d, want 5", v)
+	}
+	// The folder is where VersionDir looks, as for a git version.
+	dir, err := ts.VersionDir(KindSkill, "hs", strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatalf("VersionDir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
+		t.Errorf("the staged files are not in the version folder: %v", err)
+	}
+	// A 5 file loads, the host row included, and the copy time is the add time.
+	s2, err := Open(ts.data, nil, nil)
+	if err != nil || s2.LoadErr() != nil {
+		t.Fatalf("Open = %v, LoadErr = %v", err, s2.LoadErr())
+	}
+	got, ok := s2.Get(KindSkill, "hs")
+	if !ok || got.Source.Type != "host" || got.Source.Path != "~/.claude/skills/hs" {
+		t.Fatalf("the host row did not read back: %+v, %v", got, ok)
+	}
+	if got.Added == nil || got.Added.At.IsZero() || got.SeenOf(got.Version) != got.Added.At {
+		t.Errorf("SeenOf = %v, Added = %+v: the copy time is the add time", got.SeenOf(got.Version), got.Added)
+	}
+	if !got.Version.Seen.IsZero() || !got.Version.Since.IsZero() || got.Version.Label != "" {
+		t.Errorf("a host version has no Seen, Since or Label: %+v", got.Version)
+	}
+	if err := ts.Remove(KindSkill, "hs", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 1 {
+		t.Errorf("after the host skill is removed the version is %d, want 1", v)
+	}
+
+	// A host plugin writes 5 too, and 5 outranks 4 (plugin), 3 and 2.
+	if err := ts.Add(hostPluginEntry("hp", 'b'), ts.stage(t, "hp"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 5 {
+		t.Errorf("a file with a host plugin has version %d, want 5", v)
+	}
+	if err := ts.Remove(KindPlugin, "hp", "a"); err != nil {
+		t.Fatal(err)
+	}
+	// A git plugin alone stays 4; a host row next to it makes 5; removing the
+	// host row returns to 4.
+	if err := ts.Add(pluginEntry("gp", 'c'), ts.stage(t, "gp"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 4 {
+		t.Errorf("a git plugin alone has version %d, want 4", v)
+	}
+	if err := ts.Add(hostSkillEntry("hs", 'a'), ts.stage(t, "hs2"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 5 {
+		t.Errorf("git plugin + host skill has version %d, want 5", v)
+	}
+	if err := ts.Remove(KindSkill, "hs", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 4 {
+		t.Errorf("after the host row goes the version is %d, want 4", v)
+	}
+
+	// A build that knows only format 4 reads the 5 file as newer, not damaged.
+	if err := ts.Add(hostSkillEntry("hs", 'a'), ts.stage(t, "hs3"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	was := FormatVersion
+	FormatVersion = 4
+	defer func() { FormatVersion = was }()
+	s4, err := Open(ts.data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(s4.LoadErr(), ErrNewerFile) || errors.Is(s4.LoadErr(), ErrCorrupt) {
+		t.Errorf("a format-4 build: LoadErr = %v, want ErrNewerFile and not ErrCorrupt", s4.LoadErr())
+	}
+}
+
+// rowIsHost tells a host copy's row (the rows that keep the file at format 5)
+// from a git row and a row with no source.
+func TestRowIsHost(t *testing.T) {
+	if !rowIsHost(json.RawMessage(`{"name":"x","kind":"skill","source":{"type":"host","path":"~/a"}}`)) ||
+		rowIsHost(json.RawMessage(`{"name":"x","kind":"skill","source":{"type":"git"}}`)) ||
+		rowIsHost(json.RawMessage(`{"name":"x","kind":"mcp"}`)) {
+		t.Fatal("rowIsHost misreads a row")
+	}
+}
+
+func TestStoreAddHostPinning(t *testing.T) {
+	ts := newTestStore(t)
+	// A host entry needs its staged files and its inventory, as a git one does.
+	e := hostSkillEntry("hs", 'a')
+	if err := ts.Add(e, "", "a"); err == nil {
+		t.Error("a host skill without staged files was added")
+	}
+	e.Version.Inventory = nil
+	if err := ts.Add(e, ts.stage(t, "x1"), "a"); err == nil {
+		t.Error("a host skill without an inventory was added")
+	}
+	// A 40-hex commit is a git shape, not a digest.
+	e = hostSkillEntry("hs", 'a')
+	e.Version.Commit = strings.Repeat("a", 40)
+	if err := ts.Add(e, ts.stage(t, "x2"), "a"); err == nil {
+		t.Error("a host skill pinned by a 40-hex commit was added")
+	}
+	// A host mcp entry is refused: a host url server is an ordinary url entry.
+	m := mcpEntry("hm")
+	m.Source = Source{Type: "host", Path: "~/.claude.json"}
+	if err := ts.Add(m, "", "a"); err == nil {
+		t.Error("a host mcp entry was added")
 	}
 }

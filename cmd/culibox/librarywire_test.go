@@ -25,6 +25,9 @@ import (
 
 var _ web.LibraryService = libraryService{}
 
+// The service itself is the web layer's "Add from this machine".
+var _ web.LibraryHostService = (*library.Service)(nil)
+
 func writeLibFile(t *testing.T, dataDir, body string) {
 	t.Helper()
 	d := filepath.Join(dataDir, library.DirName)
@@ -458,7 +461,7 @@ func TestLibraryWirePipeScript(t *testing.T) {
 		t.Fatalf("PipeScript is %d bytes, want the broker's script (%d)", len(sess.PipeScript), len(broker.MCPScript()))
 	}
 	hooks := newLibraryHooks(nil, sess, nil, nil)
-	if _, err := hooks.Sessions().Write("ab-box-0123456789ab", "claude-1", ".claude/skills", nil, "plugins", nil, []byte(`{"mcpServers":{}}`)); err != nil {
+	if _, err := hooks.Sessions().Write("ab-box-0123456789ab", "claude-1", library.Folder{Skills: ".claude/skills", Plugins: "plugins"}, nil, nil, []byte(`{"mcpServers":{}}`)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(sess.Root, "ab-box-0123456789ab", library.PipeScriptName))
@@ -566,5 +569,74 @@ func TestLibraryTokenFunc(t *testing.T) {
 	ts.Set([]config.StaticToken{{Name: "a"}, {Name: "b"}})
 	if got := f(); len(got) != 2 {
 		t.Fatalf("after a credential save: %v", got)
+	}
+}
+
+// Library slice 2 (B5): the start writes the record once, naming every
+// account whose tick is on (the default account, on with no stored tick, and
+// an inheriting named account); a later start, ticks changed, writes nothing.
+// The web counter answers for the recorded accounts only.
+func TestRecordLibraryNotCarriedAtStart(t *testing.T) {
+	data := t.TempDir()
+	home := t.TempDir()
+	src := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(filepath.Join(src, "skills", "deploy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "skills", "deploy", "SKILL.md"), []byte("---\nname: deploy\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	_, svc, _, err := newLibrary(data, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bm, err := bundle.New(bundle.Options{Source: src, Root: filepath.Join(t.TempDir(), "bundles"),
+		MCPFile: filepath.Join(home, ".claude.json"), HostHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetHost(bm.HostSetup)
+	accts, err := account.Open(filepath.Join(data, "accounts.json"), data, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accts.Close()
+	for _, a := range []account.Account{
+		{Name: "work", Provider: account.ProviderClaude, InheritPersonal: true},
+		{Name: "solo", Provider: account.ProviderClaude},
+	} {
+		if _, err := accts.Create(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logs []string
+	logf := func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	recordLibraryNotCarried(svc, accts, logf)
+	p := filepath.Join(data, library.DirName, library.NotCarriedFile)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("no record: %v (logs %q)", err, logs)
+	}
+	if !strings.Contains(string(b), `"default",`) || !strings.Contains(string(b), `"work"`) || strings.Contains(string(b), `"solo"`) ||
+		!strings.Contains(string(b), `"deploy"`) {
+		t.Fatalf("record = %s", b)
+	}
+	count := libraryNotCarriedFunc(svc)
+	if c, ok := count("work"); !ok || c != (library.NotCarriedCounts{Skills: 1}) {
+		t.Fatalf("work: %+v %v", c, ok)
+	}
+	if _, ok := count("solo"); ok {
+		t.Fatal("solo is not in the record")
+	}
+	if _, err := accts.SetDefaultInherit(false); err != nil {
+		t.Fatal(err)
+	}
+	recordLibraryNotCarried(svc, accts, logf)
+	if again, _ := os.ReadFile(p); string(again) != string(b) {
+		t.Fatalf("a later start rewrote the record:\n%s", again)
+	}
+	if len(logs) != 1 {
+		t.Fatalf("logs = %q", logs)
 	}
 }

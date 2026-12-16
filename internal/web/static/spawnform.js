@@ -176,10 +176,18 @@ function permModeWidens(last, def) {
   return PERM_MODE_RANK[last] > rankDef;
 }
 
-// acctBringsPersonal: the account mounts the personal config bundle (skills, MCP servers): the default account, or one set
-// inherit_personal (session.go and launcher.go).
+// acctBringsPersonal: the account mounts the personal config bundle (CLAUDE.md, settings, agents, commands): one set inherit_personal,
+// the default account included, which follows its own tick (Library slice 2 Part B, R19; session.go). An account the list does not carry
+// (an empty or not yet loaded list) is assumed to bring it, as importsmodel.js' importsAccountInherits assumes: for the account a start
+// would switch to, that is the fail-closed side of acctWidens.
 function acctBringsPersonal(name, accounts) {
-  if (name === "default") return true;
+  const a = (Array.isArray(accounts) ? accounts : []).find((x) => !!x && x.name === name);
+  return !a || a.inherit_personal === true;
+}
+
+// acctListedBringsPersonal: the strict reading, for the pin a start would leave: only an account the list carries with inherit_personal
+// set brings the personal config, so an unknown pin never hides a widening.
+function acctListedBringsPersonal(name, accounts) {
   return (Array.isArray(accounts) ? accounts : []).some((a) => !!a && a.name === name && a.inherit_personal === true);
 }
 
@@ -236,9 +244,10 @@ function carryModeDefault(profile) {
   return effectiveMode(cur, legacyKey);
 }
 
-// acctWidens: the account would bring the personal config (skills, MCP servers) over a pin `own` that does not.
+// acctWidens: the account would bring the personal config (CLAUDE.md, settings, agents, commands) over a pin `own` that does not. Both
+// unknowns lean to "widens": an account the list lacks is taken to bring it, a pin the list lacks is taken not to.
 function acctWidens(acct, own, accounts) {
-  return acctBringsPersonal(acct, accounts) && !acctBringsPersonal(own, accounts);
+  return acctBringsPersonal(acct, accounts) && !acctListedBringsPersonal(own, accounts);
 }
 
 // spawnTouchedPlan (C4, #414): the values the user touched in New session (`touched`: option key -> value; `account`: the account

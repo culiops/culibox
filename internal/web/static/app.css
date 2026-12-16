@@ -1779,14 +1779,17 @@
     .acct-meters { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
     .acct-age { color: var(--muted); font-size: 11px; }
     .acct-actions { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; }
+    /* The tick and its line (Q7, Q8) are one block, the row's first item: it takes the free width beside Log in / Delete, and the line
+       under the tick stays by it when the buttons wrap. */
+    .acct-actions .acct-tick { flex: 1 1 0; min-width: 200px; }
     /* The label is a flex row of its own: the checkbox is a fixed-size item
        pinned to the first text line and the text wraps under itself, instead of
        an inline box that a multi-line wrap pushed above the first line. */
-    .acct-actions label { flex: 1; min-width: 0; color: var(--muted); display: flex; align-items: flex-start; gap: 1ch; }
+    .acct-actions label { min-width: 0; color: var(--muted); display: flex; align-items: flex-start; gap: 1ch; }
     .acct-actions label input[type="checkbox"] { flex: none; margin: 2px 0 0; }
-    /* Phone width: the label takes its own full-width line, so Log in / Delete
-       sit on the line below rather than squeezing the wrapping text. */
-    @media (max-width: 700px) { .acct-actions label { flex: 1 1 100%; } }
+    /* The line under the tick, indented to the label's text, in the row's muted hint style. */
+    .acct-actions .acct-help { margin: var(--sp-1) 0 0 22px; font-size: var(--t-sm); line-height: 1.5; color: var(--muted); }
+    /* Phone width: the tick takes its own full-width line (phone.css). */
     /* The token line: state + Replace/Remove, or the paste field + Save. The
        field takes the free width and wraps under itself at phone width. */
     .acct-token { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; margin-top: 8px; }

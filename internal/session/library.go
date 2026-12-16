@@ -59,9 +59,9 @@ type libSession struct {
 	args       []string             // the spawn's extra args with the Library's flags
 	pending    string               // the in-box folder args name until the id is known
 	skills     []library.SkillCopy  // the skills to copy
-	skillsDir  string               // where the layout wants skills in the folder
 	plugins    []library.PluginCopy // the plugins to copy
-	pluginsDir string               // where the layout wants plugins in the folder
+	folder     library.Folder       // how the layout lays the folder out
+	skillAs    func(string) string  // the name the agent lists a skill under; nil: its own
 	doc        []byte               // the session's MCP config; nil without a Library server
 	mcpDrops   []bundle.Drop        // with doc, its drops, which stand for boxMCP's
 	mcpKept    []bundle.LibServer   // with doc, the Library servers it holds as the Library gave them
@@ -96,10 +96,14 @@ func (l *libSession) content() bool { return l.doc != nil || len(l.skills) > 0 |
 // check, a token entry's or the image's server of its name); else its args stay
 // the no-Library ones and only the drops say what was left out.
 //
-// A skill whose name the host bundle also carries is left out for an inheriting
-// account: the agent would list both (design section 12 item 3c, R7). When the
-// bundle failed for such an account, a reused box may still carry an older host
-// skills mount, so no clash can be ruled out and every Library skill is left out.
+// The skills reach the agent as one plugin of the layout's (#453: claude's
+// culibox-library), in the plugins folder with the Library's plugins, under
+// the one plugin flag; a skills-only session gets no --strict-mcp-config for it
+// (that plugin has no server). No host skill reaches a box since Library slice
+// 2 (the bundle carries none), so a Library skill never clashes with one. When
+// the bundle failed for an inheriting account, a reused box made before that
+// version may still carry an older host skills mount, so no clash can be ruled
+// out and every Library skill is left out.
 // broker is whether the spawn has a broker (LibraryHooks.Resolve).
 func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindings, bundles Bundles, grant *bundle.Grant,
 	includeUser, bundleFailed bool, grantDrops []bundle.Drop, plain boxMCPPlan, broker bool) *libSession {
@@ -113,13 +117,13 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	picks := lr.LibraryFor(agent)
 	takes := takesMCPConfig(bin)
 	layout, _ := bundle.LayoutFor(bin)
-	if len(picks) == 0 || (!takes && layout.LibraryFlags == nil && layout.LibraryPluginFlags == nil) {
+	if len(picks) == 0 || (!takes && !layout.TakesLibrarySkills() && layout.LibraryPluginFlags == nil) {
 		return nil
 	}
 	// The pending folder is named before Resolve: a plugin server's paths are
 	// composed with the plugins folder inside it, and libraryAtBox swaps the
 	// folder for the session's own in the config as it does in argv.
-	l := &libSession{pending: bundle.BoxLibraryDir + "/.pending-" + strings.ToLower(rand.Text()), skillsDir: layout.LibrarySkills, pluginsDir: layout.LibraryPlugins}
+	l := &libSession{pending: bundle.BoxLibraryDir + "/.pending-" + strings.ToLower(rand.Text()), folder: libFolder(layout), skillAs: layout.LibrarySkillAs}
 	set := h.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(l.pending, layout.LibraryPlugins))
 	// own is the Library's own lines, true in any box. mcpLines and skillLines
 	// are the fallback's: per entry the session gets, "not available in this
@@ -131,9 +135,11 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	// no plugin flag, or a bundle that failed for an inheriting account (a
 	// reused box may still mount an older host plugin set).
 	// An agent that takes no MCP config cannot be told to leave a plugin's own
-	// servers out (--strict-mcp-config), so it gets no plugin either.
+	// servers out (--strict-mcp-config), so it gets no plugin either. Nor does
+	// a plugin with the name the skills plugin takes (Sessions.Write would
+	// leave it out; the store never holds one).
 	for _, pc := range set.Plugins {
-		if layout.LibraryPluginFlags == nil || !takes || includeUser && bundleFailed {
+		if layout.LibraryPluginFlags == nil || !takes || includeUser && bundleFailed || bundle.ReservedPluginName(pc.Name) {
 			own = append(own, library.NotInBox(library.KindPlugin, pc.Name, pc.Name))
 			set.DropServers(pc.Servers)
 			continue
@@ -143,10 +149,8 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 	}
 	for _, sk := range set.Skills {
 		switch {
-		case layout.LibraryFlags == nil, includeUser && bundleFailed:
+		case !layout.TakesLibrarySkills(), includeUser && bundleFailed:
 			own = append(own, library.NotInBox(library.KindSkill, sk.Name, sk.Name))
-		case includeUser && grant != nil && grant.HasSkill(sk.Name):
-			own = append(own, library.HostSkillClash(sk.Name))
 		default:
 			l.skills = append(l.skills, sk)
 			skillLines = append(skillLines, library.NotInBox(library.KindSkill, sk.Name, sk.Name))
@@ -213,18 +217,28 @@ func (m *Manager) libraryPlan(h LibraryHooks, agent, bin string, bs config.Bindi
 		// empty one, so libArgs adds both flags. Only what CuliBox composes runs.
 		l.doc, l.mcpDrops = emptyMCPDoc(), plain.drops
 	}
-	var dirFlags []string
-	if len(l.skills) > 0 {
-		dirFlags = layout.LibraryFlags(l.pending)
-	}
+	// One plugin flag for the skills plugin and the Library's plugins: they
+	// share the plugins folder.
 	var pluginFlags []string
-	if len(l.plugins) > 0 {
+	if len(l.skills) > 0 || len(l.plugins) > 0 {
 		pluginFlags = layout.LibraryPluginFlags(path.Join(l.pending, layout.LibraryPlugins))
 	}
-	l.args, l.fb = libArgs(plain.args, path.Join(l.pending, library.SessionMCPName), l.doc != nil, dirFlags, pluginFlags)
+	l.args, l.fb = libArgs(plain.args, path.Join(l.pending, library.SessionMCPName), l.doc != nil, pluginFlags, len(l.plugins) > 0)
 	l.own, l.mcpLines, l.skillLines = own, mcpLines, skillLines
 	l.setLines()
 	return l
+}
+
+// libFolder is how the layout lays a session's folder out: its plugins folder,
+// and for an agent that takes Library skills, the skills plugin in it with its
+// manifest.
+func libFolder(layout bundle.Layout) library.Folder {
+	f := library.Folder{Plugins: layout.LibraryPlugins}
+	if layout.TakesLibrarySkills() {
+		rel, body := layout.LibrarySkillsManifest()
+		f.Skills, f.SkillsPlugin, f.SkillsFiles = layout.LibrarySkillsDir(), layout.LibrarySkillsPlugin, map[string][]byte{rel: body}
+	}
+	return f
 }
 
 // emptyMCPDoc is an MCP config with no server.
@@ -449,11 +463,12 @@ func composeLibraryMCP(bundles Bundles, haveBundle bool, grant *bundle.Grant, in
 
 // libArgs is args with the Library's flags: the config's path as the
 // --mcp-config value (or that flag and --strict-mcp-config added when args had
-// none) when doc, then the layout's skill flags, then its plugin flags. With
-// plugin flags, --strict-mcp-config is added when args still lack it (a
-// profile's own --mcp-config), so a plugin's own servers never start. The
-// fallback undoes exactly that. args is not modified.
-func libArgs(args []string, mcpPath string, doc bool, dirFlags, pluginFlags []string) ([]string, libFallback) {
+// none) when doc, then the layout's plugin flags (the skills plugin's and the
+// Library plugins' folder). With strict (a Library plugin, not only skills),
+// --strict-mcp-config is added when args still lack it (a profile's own
+// --mcp-config), so a plugin's own servers never start. The fallback undoes
+// exactly that. args is not modified.
+func libArgs(args []string, mcpPath string, doc bool, pluginFlags []string, strict bool) ([]string, libFallback) {
 	out := slices.Clone(args)
 	var fb libFallback
 	if doc {
@@ -466,14 +481,10 @@ func libArgs(args []string, mcpPath string, doc bool, dirFlags, pluginFlags []st
 			out = append(out, "--mcp-config", mcpPath, "--strict-mcp-config")
 		}
 	}
-	if len(dirFlags) > 0 {
-		fb.addDir = slices.Clone(dirFlags)
-		out = append(out, dirFlags...)
-	}
 	if len(pluginFlags) > 0 {
 		fb.addPlugins = slices.Clone(pluginFlags)
 		out = append(out, pluginFlags...)
-		if !slices.Contains(out, "--strict-mcp-config") {
+		if strict && !slices.Contains(out, "--strict-mcp-config") {
 			fb.addStrict = true
 			out = append(out, "--strict-mcp-config")
 		}
@@ -490,7 +501,6 @@ func libArgs(args []string, mcpPath string, doc bool, dirFlags, pluginFlags []st
 type libFallback struct {
 	mcpPath, plainMCP string   // the config's path in argv, and the value it replaced
 	addedMCP          bool     // the Library added --mcp-config <mcpPath> --strict-mcp-config
-	addDir            []string // the layout's skill flags, as added
 	addPlugins        []string // the layout's plugin flags, as added
 	addStrict         bool     // with addPlugins, the Library added --strict-mcp-config alone
 	lines             []bundle.Drop
@@ -498,7 +508,7 @@ type libFallback struct {
 
 // apply returns argv without the Library's flags. argv is not modified.
 func (f *libFallback) apply(argv []string) []string {
-	return f.applyStrict(deleteRun(deleteRun(f.applyMCP(argv), f.addDir), f.addPlugins))
+	return f.applyStrict(deleteRun(f.applyMCP(argv), f.addPlugins))
 }
 
 // applyStrict deletes the --strict-mcp-config the Library added alone for its
@@ -550,10 +560,12 @@ type libAtBox struct {
 	written bool // the session's folder was written (End removes it)
 	// mcp, skills and plugins are the Library entries the session really has: the
 	// servers its config holds and the skills and plugins that were copied. Empty with the fallback
-	// and when nothing loaded. They name what the start note says (guidance.go).
+	// and when nothing loaded. They name what the start note says (guidance.go),
+	// a skill under the name the agent lists it by (skillAs, nil: its own).
 	mcp     []libName
 	skills  []string
 	plugins []string
+	skillAs func(string) string
 	// grants are the grants of the pipe servers in that config: none with the
 	// fallback (Session.Library).
 	grants []config.LibraryGrant
@@ -608,7 +620,7 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 			doc = bytes.ReplaceAll(doc, []byte(l.pending), []byte(path.Join(bundle.BoxLibraryDir, id)))
 		}
 		var err error
-		if left, err = sessions.Write(boxName, id, l.skillsDir, l.skills, l.pluginsDir, l.plugins, doc); err != nil {
+		if left, err = sessions.Write(boxName, id, l.folder, l.skills, l.plugins, doc); err != nil {
 			log.Printf("spawn %s: writing its library folder: %v", agent, err)
 			why = "its library folder could not be written"
 		}
@@ -623,11 +635,12 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 	} else {
 		a := argv
 		skillsLeft, pluginsLeft := leftOf(left, library.KindSkill), leftOf(left, library.KindPlugin)
-		if len(l.skills) > 0 && len(skillsLeft) == len(l.skills) {
-			a = deleteRun(slices.Clone(a), l.fb.addDir) // no skill made it: no folder to point at
+		noPlugin := len(pluginsLeft) == len(l.plugins)
+		if len(l.plugins) > 0 && noPlugin {
+			a = l.fb.applyStrict(slices.Clone(a)) // no plugin made it: nothing needs the strict config
 		}
-		if len(l.plugins) > 0 && len(pluginsLeft) == len(l.plugins) {
-			a = l.fb.applyStrict(deleteRun(slices.Clone(a), l.fb.addPlugins)) // no plugin made it: the same
+		if noPlugin && len(skillsLeft) == len(l.skills) {
+			a = deleteRun(slices.Clone(a), l.fb.addPlugins) // nothing made it: no folder to point at
 		}
 		out.argv = placeLibraryDir(a, l.pending, path.Join(bundle.BoxLibraryDir, id))
 		out.lines = slices.Concat(l.own, left)
@@ -657,6 +670,7 @@ func libraryAtBox(h LibraryHooks, l *libSession, boxes Boxes, boxName, id, agent
 				out.skills = append(out.skills, sk.Name)
 			}
 		}
+		out.skillAs = l.skillAs
 		for _, pc := range l.plugins {
 			if !slices.Contains(pluginsLeft, pc.Name) && !slices.Contains(out.plugins, pc.Name) {
 				out.plugins = append(out.plugins, pc.Name)
@@ -773,8 +787,6 @@ type LibraryPreviewMCP struct {
 // builds or probes.
 type LibraryPreviewer interface {
 	PreviewLibraryMCP(includeUser bool, entries []bundle.EntryServer, lib []bundle.LibServer, reach bundle.Reach) (loaded []string, drops []bundle.Drop)
-	// HostHasSkill: the user's own skills folder carries a skill of this name.
-	HostHasSkill(name string) bool
 }
 
 // previewFolder stands for the session's folder in a preview, which has none:
@@ -787,8 +799,7 @@ const previewFolder = ".preview"
 // Library folder, without writing or probing anything (design section 6.3). It
 // resolves the picks as the spawn does, composes the servers as boxMCP and the
 // spawn do (token entries, the image's, a bound box's reach check, the programs
-// the last bundle's probe found), and leaves a skill out when the host's own
-// copy wins for an inheriting account. Left out for a box that was started
+// the last bundle's probe found). Left out for a box that was started
 // without the Library mount, for a bundle that fails to build and for a skill
 // whose copy fails its check are known only to the spawn. src is nil with the
 // bundle off. Only coded drops are in LeftOut; a Library server's drops come
@@ -798,14 +809,14 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 	var out LibraryPreview
 	takes := takesMCPConfig(bin)
 	layout, _ := bundle.LayoutFor(bin)
-	if lib == nil || len(picks) == 0 || (!takes && layout.LibraryFlags == nil && layout.LibraryPluginFlags == nil) {
+	if lib == nil || len(picks) == 0 || (!takes && !layout.TakesLibrarySkills() && layout.LibraryPluginFlags == nil) {
 		return out, nil
 	}
-	includeUser := acct.IsDefault || acct.InheritPersonal
+	includeUser := acct.InheritPersonal
 	set := lib.Resolve(picks, bs, boxEntryLauncher, broker, path.Join(bundle.BoxLibraryDir, previewFolder, layout.LibraryPlugins))
 	left := slices.Clone(set.Drops)
 	for _, pc := range set.Plugins {
-		if layout.LibraryPluginFlags == nil || !takes {
+		if layout.LibraryPluginFlags == nil || !takes || bundle.ReservedPluginName(pc.Name) {
 			left = append(left, library.NotInBox(library.KindPlugin, pc.Name, pc.Name))
 			set.DropServers(pc.Servers)
 			continue
@@ -820,10 +831,8 @@ func PreviewLibrary(src LibraryPreviewer, lib LibraryHooks, bin string, acct acc
 	}
 	for _, sk := range set.Skills {
 		switch {
-		case layout.LibraryFlags == nil:
+		case !layout.TakesLibrarySkills():
 			left = append(left, library.NotInBox(library.KindSkill, sk.Name, sk.Name))
-		case includeUser && src != nil && src.HostHasSkill(sk.Name):
-			left = append(left, library.HostSkillClash(sk.Name))
 		default:
 			out.Skills = append(out.Skills, sk.Name)
 		}

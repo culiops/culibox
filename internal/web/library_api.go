@@ -98,8 +98,20 @@ func libraryAuditSource(e library.Entry) string {
 		if e.Version.Tag != "" {
 			ver += " (" + e.Version.Tag + ")"
 		}
+	case library.SourceHost:
+		// A skill or plugin copied from this machine: its "~/..." path and the
+		// short content digest.
+		src = library.HostWhere + " " + e.Source.Path
+		if c := e.Version.Commit; c != "" {
+			ver = c[:min(len(c), 7)]
+		}
 	default:
 		src = libraryURLHost(e.Source.URL)
+		if e.FromHost {
+			// An MCP server copied from this machine is an ordinary url entry;
+			// only its audit row says where it came from.
+			src = library.HostWhere + " " + src
+		}
 		ver = "live service"
 	}
 	if ver == "" {
@@ -252,6 +264,11 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	if e.Source.URL != "" {
 		v.Source.Host = libraryURLHost(e.Source.URL)
 	}
+	if e.Source.Type == library.SourceHost {
+		// When this copy was made (the row's Version cell shows it): a copy is
+		// pinned by its content and never updates, so this is the only date.
+		v.Version.Seen = libraryTime(e.SeenOf(e.Version))
+	}
 	if inv := e.Version.Inventory; inv != nil {
 		v.Scripts = len(inv.Scripts)
 		v.Extra = append(v.Extra, inv.Extra...)
@@ -281,10 +298,9 @@ func (s *Server) libraryListView() map[string]any {
 	if s.LibraryUpdates != nil {
 		out["updates"] = libraryUpdateRows(rows, entries, s.LibraryUpdates)
 	}
-	if s.LibraryHost != nil {
-		if skills, mcp, ok := s.LibraryHost(); ok {
-			out["host"] = map[string]int{"skills": skills, "mcp": mcp}
-		}
+	// from_host: "Add from this machine" is wired, so the page draws its button (its routes answer 404 otherwise).
+	if s.LibraryFromHost != nil {
+		out["from_host"] = true
 	}
 	return out
 }
@@ -320,6 +336,10 @@ func (s *Server) handleLibrarySub(w http.ResponseWriter, r *http.Request) {
 		s.handleLibraryCheck(w, r)
 	case len(seg) == 1 && seg[0] == "add":
 		s.handleLibraryAdd(w, r)
+	case len(seg) == 1 && seg[0] == "host" && s.LibraryFromHost != nil:
+		s.handleLibraryHost(w, r)
+	case len(seg) == 2 && seg[0] == "host" && seg[1] == "check" && s.LibraryFromHost != nil:
+		s.handleLibraryHostCheck(w, r)
 	case len(seg) == 3 && seg[0] == "check" && seg[2] == "file" && seg[1] != "":
 		s.handleLibraryStagedFile(w, r, seg[1])
 	case len(seg) == 3 && seg[0] == "entries" && libraryEntryRef(seg[1], seg[2]):

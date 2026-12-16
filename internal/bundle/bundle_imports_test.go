@@ -315,6 +315,18 @@ func TestImportsDenyHostCredentialDirs(t *testing.T) {
 		"~/.netrc":               "machine x",
 		"~/.git-credentials":     "https://u:p@x",
 	}
+	// #435: every widened entry an import can spell (an import ends at a
+	// space), a file in a folder entry.
+	for _, d := range widenedDeny {
+		if strings.Contains(d.rel, " ") {
+			continue
+		}
+		sp := "~/" + d.rel
+		if !d.file {
+			sp += "/f"
+		}
+		files[sp] = "x"
+	}
 	var md strings.Builder
 	for sp, body := range files {
 		impWrite(t, filepath.Join(home, strings.TrimPrefix(sp, "~/")), body)

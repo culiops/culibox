@@ -301,13 +301,6 @@ func TestSessionSetEmpty(t *testing.T) {
 	}
 }
 
-func TestHostSkillClash(t *testing.T) {
-	want := bundle.Drop{Kind: "skill", Name: "check-deck", Entry: "check-deck", Code: bundle.CodeHostSkill, Reason: "your own Claude setup has a skill with this name"}
-	if got := HostSkillClash("check-deck"); got != want {
-		t.Fatalf("got %+v", got)
-	}
-}
-
 func TestResolveRefusesBadMappingNames(t *testing.T) {
 	e := Entry{Name: "evil", Kind: KindMCP, Origin: OriginShipped,
 		Source: Source{Type: "image", Command: "evil-mcp"},

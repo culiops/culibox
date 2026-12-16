@@ -101,7 +101,7 @@ func sessionSkill(t *testing.T, r libRig, id string) string {
 	t.Helper()
 	var out []string
 	for _, p := range []string{"SKILL.md", "scripts/run.sh"} {
-		b, err := os.ReadFile(filepath.Join(r.folder(id), ".claude", "skills", "tf-review", filepath.FromSlash(p)))
+		b, err := os.ReadFile(r.skillFile(id, "tf-review", filepath.FromSlash(p)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,10 +157,10 @@ func TestSpawnDuringSwitchLeavesSkillOut(t *testing.T) {
 	if !slices.Contains(s.BundleDrops, notInThisBox("skill", "tf-review")) {
 		t.Fatalf("drops = %+v", s.BundleDrops)
 	}
-	if slices.Contains(r.boxes.lastArgv, "--add-dir") {
+	if slices.Contains(r.boxes.lastArgv, "--plugin-dir") {
 		t.Fatalf("argv names a skills folder with no skill in it: %q", r.boxes.lastArgv)
 	}
-	if _, err := os.Lstat(filepath.Join(r.folder(s.ID), ".claude", "skills", "tf-review")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(r.folder(s.ID), "plugins", "culibox-library")); !os.IsNotExist(err) {
 		t.Fatalf("a partial copy is in the session's folder: %v", err)
 	}
 	// The next session gets the version gone back to.

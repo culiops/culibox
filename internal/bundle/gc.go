@@ -79,14 +79,14 @@ type gcScan struct {
 // and anything else in the root are not its business.
 //
 // It removes nothing when it cannot be sure: the current hash unknown or docker
-// unreadable, in any way, ends the pass before anything is touched. A host plugin
-// set that cannot be read leaves the current snapshots unknown, so that pass
-// removes no snapshot and says so.
+// unreadable, in any way, ends the pass before anything is touched.
 //
-// No bundle dir names a snapshot, in its lock or anywhere else: it holds only the
-// verdict that plugins are mounted, and every Ensure picks the snapshots afresh
-// from the host's fingerprint, republishing one that is gone. So a kept bundle
-// holds no snapshot alive, and only containers and the current fingerprint do.
+// Plugin snapshots: since Library slice 2 a bundle carries none of the host's
+// plugins and Ensure makes no snapshot, so no snapshot is current
+// (currentSnapshots is empty). Every snapshot an earlier build made is a
+// candidate, removed once it is old enough and no container mounts it; a live
+// box made before keeps the one it mounts until it is recreated. No bundle dir
+// names a snapshot, so a kept bundle holds none alive: only containers do.
 //
 // A pair is removed only when all of these hold, in order:
 //
@@ -230,46 +230,22 @@ func (m *Manager) GC(ctx context.Context, mounts MountLister) (GCReport, error) 
 	return rep, errors.Join(errs...)
 }
 
-// currentHashes is what the source hashes to now, under both plugin verdicts. The
-// verdict comes from pluginSnapshot, which publishes a snapshot dir, and a pass
-// must not write, so both hashes are protected: at worst one old dir stays.
+// currentHashes is what the source hashes to now, as Ensure hashes it: no
+// host MCP server and no plugin set (Library slice 2).
 func (m *Manager) currentHashes() (map[string]bool, error) {
-	mcp := readMCPSource(m.opts.MCPFile)
-	imports := m.Imports()
-	entryCmds := m.entryCommands()
-	out := map[string]bool{}
-	for _, mounted := range []bool{true, false} {
-		h, _, err := m.sourceHash(mounted, mcp, imports, entryCmds)
-		if err != nil {
-			return nil, err
-		}
-		out[h] = true
-	}
-	return out, nil
-}
-
-// currentSnapshots is the snapshot names the host plugin set fingerprints to now,
-// read without publishing anything. A set the verdict refuses or that cannot be
-// walked is an error rather than "none": it may be a passing state, and the next
-// spawn would then want what was removed. No plugins at all is a real none.
-func (m *Manager) currentSnapshots() (map[string]bool, error) {
-	pdir, fi, verdict, ok := pluginGate(m.opts.Source)
-	if !ok {
-		if len(verdict.drops) > 0 {
-			return nil, fmt.Errorf("%s %s", verdict.drops[0].Name, verdict.drops[0].Reason)
-		}
-		return nil, nil
-	}
-	src, states, err := fingerprintSlots(pdir, fi, m.opts.Root)
+	h, _, err := m.sourceHash(noHostMCP(), m.Imports(), m.entryCommands())
 	if err != nil {
 		return nil, err
 	}
-	defer src.Close()
-	out := map[string]bool{}
-	for _, st := range states {
-		out[filepath.Base(st.final)] = true
-	}
-	return out, nil
+	return map[string]bool{h: true}, nil
+}
+
+// currentSnapshots is the plugin snapshot names a spawn would want now: none.
+// A bundle no longer carries the host's plugins (Library slice 2), so every
+// snapshot left by an earlier build is a candidate, removed once it is old
+// enough and no container mounts it (a live box made before keeps its own).
+func (m *Manager) currentSnapshots() (map[string]bool, error) {
+	return map[string]bool{}, nil
 }
 
 // scanGC reads the root and sorts what it finds. It writes nothing. An entry that
@@ -474,10 +450,11 @@ func keyOf(name string) string {
 	return h
 }
 
-// isSnapshotName matches only what slotState.name produces: plugins-<slot>-<token>.
+// isSnapshotName matches only the names an earlier build gave its plugin
+// snapshots: plugins-<slot>-<token> (snapshotSlots).
 func isSnapshotName(name string) bool {
-	for _, sl := range pluginSlots {
-		if rest, ok := strings.CutPrefix(name, "plugins-"+sl.name+"-"); ok {
+	for _, sl := range snapshotSlots {
+		if rest, ok := strings.CutPrefix(name, "plugins-"+sl+"-"); ok {
 			return isHash(rest)
 		}
 	}

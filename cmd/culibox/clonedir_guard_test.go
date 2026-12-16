@@ -17,7 +17,6 @@ import (
 // reaches a clone. A new one fails here until someone shows it cannot, or makes
 // it refuse while clone.ReadReturnState reports branches not home.
 var removeAllSites = map[string]int{
-	"internal/bundle/plugins.go":           2, // bundle staging dirs (a temp tree and a replaced final tree)
 	"internal/bundle/bundle.go":            4, // bundle staging dirs, and the imports temp dir and its replaced final dir
 	"internal/bundle/importsfs.go":         1, // the imports temp dir, under the bundle root
 	"internal/bundle/gc.go":                1, // a condemned bundle or imports dir: a direct child of the bundle root, exact generated name

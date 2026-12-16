@@ -37,13 +37,15 @@ const (
 // FormatVersion is the highest library.json version this build reads. A higher
 // one loads nothing and refuses writes (datacompat). Version 2 adds the bearer
 // sign-in of a remote MCP entry (Needs.Auth). Version 3 adds the token recipe
-// (Needs.Recipe). Version 4 adds the plugin kind. The file is written as
-// version 4 only while a row is a plugin, as version 3 only while a row carries
+// (Needs.Recipe). Version 4 adds the plugin kind. Version 5 adds the "host"
+// source of a skill or plugin copied from this machine. The file is written as
+// version 5 only while a row has a host source, as version 4 only while a row
+// is a plugin, as version 3 only while a row carries
 // a recipe, as version 2 only while a row carries an auth, and as version 1
 // otherwise, so a file with none of them stays readable by a build that knows
 // only version 1. An older build reads a newer version as "newer", never as
 // "damaged", and never rewrites the file without the plugin or the recipe.
-var FormatVersion = 4
+var FormatVersion = 5
 
 // maxPerKind is how many added entries kind k can hold.
 func maxPerKind(k Kind) int {
@@ -54,7 +56,7 @@ func maxPerKind(k Kind) int {
 }
 
 var (
-	// ErrReserved: an MCP entry may not take a name CuliBox itself uses.
+	// ErrReserved: an MCP entry or a plugin may not take a name CuliBox itself uses.
 	ErrReserved = errors.New("library: that name is reserved")
 	// ErrNameTaken: the kind already has an entry of that name.
 	ErrNameTaken = errors.New("library: an entry with that name already exists")
@@ -216,8 +218,9 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		if e.Origin != OriginAdded {
 			return nil, nil, nil, corrupt(fmt.Sprintf("%s %q is not an added entry", e.Kind, e.Name))
 		}
-		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) {
-			// A later CuliBox started to use this name. The row is not loaded
+		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
+			// A later CuliBox started to use this name (for a plugin: the one
+			// a session's Library skills come in, #453). The row is not loaded
 			// and not dropped: it stays in the file for the user to sort out.
 			kept = append(kept, raw)
 			leftOut = append(leftOut, e.Name+" is now a name CuliBox uses")
@@ -470,8 +473,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 	}
 	switch e.Kind {
 	case KindSkill:
-		if e.Source.Type != "git" {
-			return errors.New("library: an added skill comes from a git source")
+		if e.Source.Type != "git" && e.Source.Type != SourceHost {
+			return errors.New("library: an added skill comes from a git source or this machine")
 		}
 		if e.Version.Inventory == nil {
 			return errors.New("library: an added skill needs its inventory")
@@ -480,8 +483,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return errors.New("library: an added skill needs its staged files")
 		}
 	case KindPlugin:
-		if e.Source.Type != "git" {
-			return errors.New("library: an added plugin comes from a git source")
+		if e.Source.Type != "git" && e.Source.Type != SourceHost {
+			return errors.New("library: an added plugin comes from a git source or this machine")
 		}
 		if e.Version.Inventory == nil {
 			return errors.New("library: an added plugin needs its inventory")
@@ -497,7 +500,7 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return errors.New("library: an MCP entry holds no files")
 		}
 	}
-	if e.Kind == KindMCP && slices.Contains(s.reserved(), e.Name) {
+	if e.Kind == KindMCP && slices.Contains(s.reserved(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
 		return fmt.Errorf("%w: %s", ErrReserved, e.Name)
 	}
 	if _, ok := s.get(e.Kind, e.Name); ok {
@@ -536,6 +539,7 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return err
 		}
 	}
+	e.FromHost = false
 	var undo func()
 	if hasFiles {
 		if undo, err = s.placeVersion(root, e, stagedRel); err != nil {
@@ -884,6 +888,9 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if slices.ContainsFunc(rows, rowIsPlugin) {
 		version = 4
 	}
+	if slices.ContainsFunc(rows, rowIsHost) {
+		version = 5
+	}
 	b, err := json.Marshal(fileFormat{Version: version, Entries: rows})
 	if err != nil {
 		return err
@@ -931,6 +938,19 @@ func rowIsPlugin(raw json.RawMessage) bool {
 		Kind Kind `json:"kind"`
 	}
 	return json.Unmarshal(raw, &r) == nil && r.Kind == KindPlugin
+}
+
+// rowIsHost reports whether a row of the file has a host source: an entry this
+// build marshalled, or a kept row it did not load. A build before Part B would
+// refuse the source, so the file is then written as 5, which that reader
+// refuses as newer.
+func rowIsHost(raw json.RawMessage) bool {
+	var r struct {
+		Source struct {
+			Type string `json:"type"`
+		} `json:"source"`
+	}
+	return json.Unmarshal(raw, &r) == nil && r.Source.Type == SourceHost
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the
@@ -1020,7 +1040,8 @@ func (v Version) clone() Version {
 // versions/<kind>/<name> of no entry, a commit folder that is not one of the
 // entry's live versions (liveCommits: current, previous and the stored
 // candidate), and a link or file where a folder belongs (removed as itself,
-// never followed). It is cleanup after a failed removal and is not audited. It
+// never followed). The folders of a row the file keeps but this build left
+// out are left alone. It is cleanup after a failed removal and is not audited. It
 // refuses to run when library.json was not loaded, since then nothing says
 // what is live. Kind folders this build does not know are left alone.
 func (s *Store) SweepVersions() error {
@@ -1040,6 +1061,18 @@ func (s *Store) SweepVersions() error {
 	live := map[[2]string]Entry{}
 	for _, e := range s.added {
 		live[[2]string{string(e.Kind), e.Name}] = e
+	}
+	// A row kept in the file but not loaded (a name CuliBox now uses) keeps
+	// its folders: a build that loads it again still has its copy.
+	kept := map[[2]string]bool{}
+	for _, raw := range s.kept {
+		var r struct {
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(raw, &r) == nil {
+			kept[[2]string{r.Kind, r.Name}] = true
+		}
 	}
 	var errs []error
 	list := func(rel string) []fs.DirEntry {
@@ -1065,6 +1098,9 @@ func (s *Store) SweepVersions() error {
 			continue
 		}
 		for _, nd := range list(kRel) {
+			if kept[[2]string{kd.Name(), nd.Name()}] && nd.IsDir() {
+				continue
+			}
 			e, isLive := live[[2]string{kd.Name(), nd.Name()}]
 			if !isLive || !nd.IsDir() {
 				remove(path.Join(kRel, nd.Name()))

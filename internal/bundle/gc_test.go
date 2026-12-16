@@ -930,42 +930,73 @@ func TestGCSweepsSnapshotLeftover(t *testing.T) {
 	}
 }
 
-// The snapshots the host plugin set fingerprints to now are what the next spawn
-// takes. Removing one only costs a recopy, on the spawn path, so they are kept.
-func TestGCKeepsCurrentSnapshotsHoweverOld(t *testing.T) {
-	g := newGCFixture(t)
-	pluginTree(t, g.src)
-	ps := pluginSnapshot(g.src, g.root, g.m.snapshotGuard())
-	names := snapshotDirs(t, ps)
-	if len(names) != 3 {
-		t.Fatalf("snapshots = %v", names)
+// Library slice 2 (B5): a bundle carries no plugin set, so no snapshot is
+// current. Every snapshot an earlier build left is collected once it is old
+// enough and no container mounts it, whatever the host's plugin set is now
+// (whole, unreadable or incomplete): a live box made before keeps its own.
+func TestGCCollectsHostPluginSnapshotsAfterTheTrim(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		after func(t *testing.T, g *gcFixture)
+	}{
+		{"set whole", func(*testing.T, *gcFixture) {}},
+		{"set unreadable", func(t *testing.T, g *gcFixture) {
+			if os.Getuid() == 0 {
+				t.Skip("root ignores modes")
+			}
+			cache := filepath.Join(g.src, "plugins", "cache")
+			if err := os.Chmod(cache, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(cache, 0o755) })
+		}},
+		{"set incomplete", func(t *testing.T, g *gcFixture) {
+			if err := os.RemoveAll(filepath.Join(g.src, "plugins", "marketplaces")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGCFixture(t)
+			pluginTree(t, g.src)
+			// What a build before the trim left beside its bundle: one
+			// snapshot per slot, old.
+			names := []string{snapJSON, snapCache, snapMkt}
+			for _, n := range names {
+				g.mk(n, longAgo)
+			}
+			// A live box made before the trim mounts the cache snapshot.
+			cache := snapCache
+			g.store.add("running", filepath.Join(g.path(cache), "cache"))
+			c.after(t, g)
+			b, err := g.m.Ensure()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep := g.mustGC()
+			g.wantKept(cache, b.Hash)
+			var gone []string
+			for _, n := range names {
+				if n != cache {
+					gone = append(gone, n)
+				}
+			}
+			g.wantGone(gone...)
+			if rep.Current != 0 || rep.SnapshotsUnsure != 0 {
+				t.Fatalf("report = %+v", rep)
+			}
+			// The spawn after the pass mounts no snapshot.
+			gr, err := NewProvider(g.m).For("claude", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, mt := range gr.Mounts {
+				if isSnapshotName(filepath.Base(filepath.Dir(mt.Host))) {
+					t.Errorf("a spawn mounts snapshot %s", mt.Host)
+				}
+			}
+		})
 	}
-	for _, n := range names {
-		g.date(n, longAgo)
-	}
-	rep := g.mustGC()
-	g.wantKept(names...)
-	if rep.Current != 3 {
-		t.Fatalf("report = %+v", rep)
-	}
-}
-
-// snapshotDirs is the distinct snapshot dirs a verdict mounts, as root children.
-func snapshotDirs(t *testing.T, ps pluginSet) []string {
-	t.Helper()
-	seen := map[string]bool{}
-	var out []string
-	for _, m := range ps.mounts {
-		n := filepath.Base(filepath.Dir(m.Host))
-		if !isSnapshotName(n) {
-			t.Fatalf("mount %s is not in a snapshot dir", m.Host)
-		}
-		if !seen[n] {
-			seen[n] = true
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 // A hash dir never names a snapshot: not in its lock and not in any file. The
@@ -977,9 +1008,6 @@ func TestHashDirNamesNoSnapshot(t *testing.T) {
 	b, err := g.m.Ensure()
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(b.pluginMounts) == 0 {
-		t.Fatal("want plugins mounted")
 	}
 	err = filepath.WalkDir(b.Dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -1000,114 +1028,6 @@ func TestHashDirNamesNoSnapshot(t *testing.T) {
 	}
 }
 
-// The proof that a kept hash dir does not need a snapshot GC removed: a spawn on
-// it takes the snapshots the host fingerprints to now, publishing them if they
-// are gone, and every mount it gets exists.
-func TestEnsureOnKeptHashDirSurvivesItsSnapshotsBeingRemoved(t *testing.T) {
-	g := newGCFixture(t)
-	pluginTree(t, g.src)
-	first, err := g.m.Ensure()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := snapshotDirs(t, pluginSet{mounts: first.pluginMounts})
-	for _, n := range old {
-		g.date(n, longAgo)
-	}
-	// The host set changes without the verdict changing: same hash, new snapshots.
-	writePluginFile(t, g.src, "cache/changed.md", "new")
-	writePluginFile(t, g.src, "marketplaces/changed.md", "new")
-	writePluginFile(t, g.src, "known_marketplaces.json", "{}")
-
-	g.mustGC()
-	g.wantGone(old...)
-	g.wantKept(first.Hash)
-
-	again, err := g.m.Ensure()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !again.Reused || again.Hash != first.Hash {
-		t.Fatalf("want a reuse of %s, got %+v", first.Hash, again)
-	}
-	if len(again.pluginMounts) != len(first.pluginMounts) {
-		t.Fatalf("mounts = %v", again.pluginMounts)
-	}
-	for _, m := range again.pluginMounts {
-		if _, err := os.Lstat(m.Host); err != nil {
-			t.Errorf("mount source gone: %v", err)
-		}
-	}
-}
-
-// The same when the plugins have gone from the host altogether: the verdict
-// flips, so the hash does, and no mount names a removed snapshot.
-func TestEnsureAfterPluginsLeftTheHostMountsNoSnapshot(t *testing.T) {
-	g := newGCFixture(t)
-	pluginTree(t, g.src)
-	first, err := g.m.Ensure()
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := snapshotDirs(t, pluginSet{mounts: first.pluginMounts})
-	for _, n := range old {
-		g.date(n, longAgo)
-	}
-	if err := os.RemoveAll(filepath.Join(g.src, "plugins")); err != nil {
-		t.Fatal(err)
-	}
-	g.mustGC()
-	g.wantGone(old...)
-	again, err := g.m.Ensure()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again.Hash == first.Hash || len(again.pluginMounts) != 0 {
-		t.Fatalf("got %+v", again)
-	}
-}
-
-// Without the host fingerprint the current snapshots are unknown, so that pass
-// removes no snapshot, and leaves hash dirs to their own rules.
-func TestGCUnreadableHostPluginSetRemovesNoSnapshot(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root ignores modes")
-	}
-	g := newGCFixture(t)
-	pluginTree(t, g.src)
-	cache := filepath.Join(g.src, "plugins", "cache")
-	if err := os.Chmod(cache, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(cache, 0o755) })
-	g.mk(snapCache, longAgo)
-	g.mk(gcPrefix+snapJSON, longAgo)
-	g.mk(hashA, longAgo)
-	rep, err := g.gc()
-	if err == nil {
-		t.Fatal("want the unknown plugin set reported")
-	}
-	g.wantKept(snapCache, gcPrefix+snapJSON)
-	g.wantGone(hashA)
-	if rep.SnapshotsUnsure != 2 {
-		t.Fatalf("report = %+v", rep)
-	}
-}
-
-// A plugin set the verdict refuses could be a transient state, so the same holds.
-func TestGCIncompleteHostPluginSetRemovesNoSnapshot(t *testing.T) {
-	g := newGCFixture(t)
-	pluginTree(t, g.src)
-	if err := os.RemoveAll(filepath.Join(g.src, "plugins", "marketplaces")); err != nil {
-		t.Fatal(err)
-	}
-	g.mk(snapCache, longAgo)
-	if _, err := g.gc(); err == nil {
-		t.Fatal("want the unknown plugin set reported")
-	}
-	g.wantKept(snapCache)
-}
-
 // A docker failure holds for snapshots as for everything else.
 func TestGCDockerFailureRemovesNoSnapshot(t *testing.T) {
 	g := newGCFixture(t)
@@ -1117,83 +1037,6 @@ func TestGCDockerFailureRemovesNoSnapshot(t *testing.T) {
 		t.Fatal("want the failure reported")
 	}
 	g.wantKept(snapCache)
-}
-
-// Reuse refreshes the marker, and the source of the dates is the shared lock.
-func TestSnapshotReuseRefreshesAgeSoItSurvives(t *testing.T) {
-	g := newGCFixture(t)
-	pluginTree(t, g.src)
-	first, err := g.m.Ensure()
-	if err != nil {
-		t.Fatal(err)
-	}
-	names := snapshotDirs(t, pluginSet{mounts: first.pluginMounts})
-	for _, n := range names {
-		g.date(n, longAgo)
-	}
-	if _, err := g.m.Ensure(); err != nil { // the reuse
-		t.Fatal(err)
-	}
-	// No longer current, so only the refreshed date can save them.
-	writePluginFile(t, g.src, "cache/changed.md", "new")
-	writePluginFile(t, g.src, "marketplaces/changed.md", "new")
-	writePluginFile(t, g.src, "known_marketplaces.json", "{}")
-	g.mustGC()
-	g.wantKept(names...)
-}
-
-func TestSnapshotReuseWaitsForTheGCLock(t *testing.T) {
-	g := newGCFixture(t)
-	pluginTree(t, g.src)
-	pluginSnapshot(g.src, g.root, g.m.snapshotGuard())
-	g.m.gcMu.Lock()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		pluginSnapshot(g.src, g.root, g.m.snapshotGuard())
-	}()
-	select {
-	case <-done:
-		g.m.gcMu.Unlock()
-		t.Fatal("a snapshot was reused while the GC held the lock")
-	case <-time.After(100 * time.Millisecond):
-	}
-	g.m.gcMu.Unlock()
-	<-done
-}
-
-// A snapshot whose date cannot be refreshed is not handed out: the set is
-// refused, as for any other snapshot failure.
-func TestSnapshotReuseFailsWhenTheAgeCannotBeRefreshed(t *testing.T) {
-	g := newGCFixture(t)
-	pluginTree(t, g.src)
-	guard := g.m.snapshotGuard()
-	pluginSnapshot(g.src, g.root, guard)
-	guard.touch = func(string, time.Time) error { return os.ErrPermission }
-	ps := pluginSnapshot(g.src, g.root, guard)
-	if len(ps.mounts) != 0 || len(ps.drops) == 0 {
-		t.Fatalf("verdict = %+v", ps)
-	}
-}
-
-// One that went between the marker read and the touch is copied again.
-func TestSnapshotReuseRecopiesWhenTheDirVanished(t *testing.T) {
-	g := newGCFixture(t)
-	pluginTree(t, g.src)
-	guard := g.m.snapshotGuard()
-	first := pluginSnapshot(g.src, g.root, guard)
-	names := snapshotDirs(t, first)
-	guard.touch = func(p string, _ time.Time) error {
-		if err := os.RemoveAll(p); err != nil {
-			t.Fatal(err)
-		}
-		return os.ErrNotExist
-	}
-	ps := pluginSnapshot(g.src, g.root, guard)
-	if len(ps.mounts) == 0 {
-		t.Fatalf("verdict = %+v", ps)
-	}
-	g.wantKept(names...)
 }
 
 func TestGCRereadsASnapshotsAgeBeforeCondemning(t *testing.T) {

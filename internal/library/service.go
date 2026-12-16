@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
 )
@@ -100,6 +101,15 @@ type CheckResult struct {
 	// token entries that may be sent to its host (see MarshalJSON).
 	Auth   string        `json:"auth,omitempty"`
 	Tokens []TokenChoice `json:"tokens,omitempty"`
+	// Source is "host" for a skill or plugin copied from this machine (the
+	// Updates row is then left out), else absent. Then Commit is the content
+	// digest, Path the item's "~/..." display path, Where the first line
+	// ("this machine · <path> · <digest7>") and Secrets step 2's facts, if
+	// any: each link leading out of the skill (D10), and
+	// bundle.ImportWarnings over the copied files (hostSecrets).
+	Source  string   `json:"source,omitempty"`
+	Path    string   `json:"path,omitempty"`
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 // MarshalJSON sends "name" for an MCP result even when it is empty (no usable
@@ -185,6 +195,8 @@ type check struct {
 	name         string
 	// auth is AuthBearer for an MCP check whose server asked for a token.
 	auth string
+	// from is set for a check made from this machine's setup (service_host.go).
+	from *hostFrom
 }
 
 // Service runs a check of an address (address rules, probe, hardened fetch,
@@ -214,6 +226,10 @@ type Service struct {
 	tokens       func() []config.StaticToken
 	resolveToken func(config.KeyRef) ([]byte, error)
 	randSrc      io.Reader
+	// host is this machine's setup (SetHost), guarded by mu; nil until set.
+	host func() bundle.HostSetup
+	// testBeforeHostCopy, when set, runs just before a host check copies.
+	testBeforeHostCopy func()
 }
 
 // NewService makes the service. client builds the probe's HTTP client for a
@@ -393,10 +409,7 @@ func (s *Service) stageSkills(ctx context.Context, a Address, c *check) error {
 		inv, err := BuildInventory(filepath.Join(found.Dir, sk.Name))
 		if err != nil {
 			s.removeRel(rel)
-			if errors.Is(err, errHeaderUnreadable) {
-				return refuseUnsafe(reasonSkillHeader)
-			}
-			return refuseUnsafe(reasonOddFile)
+			return skillInventoryRefusal(err)
 		}
 		c.skills = append(c.skills, stagedSkill{name: sk.Name, path: sk.Path, inv: inv})
 	}
@@ -406,6 +419,15 @@ func (s *Service) stageSkills(ctx context.Context, a Address, c *check) error {
 	}
 	c.repo, c.commit, c.tag, c.follows = found.Repo, found.Commit, found.Tag, found.Follows
 	return nil
+}
+
+// skillInventoryRefusal is the refusal for a staged skill folder
+// BuildInventory could not list.
+func skillInventoryRefusal(err error) *Refusal {
+	if errors.Is(err, errHeaderUnreadable) {
+		return refuseUnsafe(reasonSkillHeader)
+	}
+	return refuseUnsafe(reasonOddFile)
 }
 
 // relInLibrary is dir as a slash path under <data>/library, for a folder the
@@ -476,6 +498,11 @@ func (s *Service) result(a Address, c *check) CheckResult {
 		f := c.follows
 		r.Follows = &f
 	}
+	if c.from != nil {
+		r.Source, r.Path, r.Secrets = SourceHost, c.from.path, slices.Clone(c.from.secrets)
+		r.Where = HostWhere + " · " + c.from.path + " · " + c.commit[:min(len(c.commit), 7)]
+		r.Commit = c.commit
+	}
 	folder := a.Path
 	switch {
 	case c.plugin != nil && c.plugin.path != "":
@@ -483,14 +510,16 @@ func (s *Service) result(a Address, c *check) CheckResult {
 	case folder == "" && len(c.skills) == 1:
 		folder = c.skills[0].path
 	}
-	parts := []string{strings.TrimPrefix(c.repo, "https://")}
-	if folder != "" {
-		parts = append(parts, folder)
+	if c.from == nil {
+		parts := []string{strings.TrimPrefix(c.repo, "https://")}
+		if folder != "" {
+			parts = append(parts, folder)
+		}
+		if len(c.commit) >= 7 {
+			parts = append(parts, c.commit[:7])
+		}
+		r.Where = strings.Join(parts, " · ")
 	}
-	if len(c.commit) >= 7 {
-		parts = append(parts, c.commit[:7])
-	}
-	r.Where = strings.Join(parts, " · ")
 	if c.plugin != nil {
 		r.Plugin = s.pluginView(c.plugin)
 		return r
@@ -625,7 +654,7 @@ func (s *Service) addMCP(c *check, p AddPick, actor string) ([]Entry, error) {
 	if err := s.mcpNameErr(p.Name); err != nil {
 		return nil, err
 	}
-	e := Entry{Name: p.Name, Kind: KindMCP, Origin: OriginAdded,
+	e := Entry{Name: p.Name, Kind: KindMCP, Origin: OriginAdded, FromHost: c.from != nil,
 		Source: Source{Type: "url", URL: c.url}, Needs: Needs{Hosts: []string{c.host}}}
 	if err := s.st.Add(e, "", actor); err != nil {
 		return nil, storeErr(KindMCP, p.Name, err)
@@ -680,6 +709,12 @@ func (s *Service) addSkills(c *check, p AddPick, actor string) ([]Entry, error) 
 		if c.follows.Kind != "" {
 			f := c.follows
 			e.Source.Follows = &f
+		}
+		if c.from != nil {
+			// A copy from this machine: pinned by what was inventoried, which
+			// the re-inventory above found unchanged.
+			e.Source = Source{Type: SourceHost, Path: sk.path}
+			e.Version = Version{Commit: HostDigest(sk.inv), Inventory: &sk.inv}
 		}
 		err := s.st.Add(e, filepath.Join(s.libDir, stagingDir, c.id, sk.name), actor)
 		if err != nil {

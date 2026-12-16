@@ -356,4 +356,7 @@
   #settings-tabs .t[data-tab="library"] { display: none; }
   /* The Health tab's Library row is shown read-only: its Open Library link would lead to the tab the phone hides (1c, J5). */
   #health .hl-v .hl-lib-link { display: none; }
+  /* An account's tick and its line take their own full-width line, so Log in / Delete sit on the line below rather than squeezing
+     the wrapping text. Same weight as app.css's `.acct-actions .acct-tick` and loaded after it, so this wins at phone width. */
+  .acct-actions .acct-tick { flex: 1 1 100%; }
 }

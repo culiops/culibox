@@ -684,7 +684,7 @@ func (r *fetchRun) chooseEntryPlugin(ctx context.Context, tree []treeEntry, idx 
 	if int64(len(files)) > r.lim.PluginFiles || total > r.lim.PluginBytes {
 		return skillDir{}, refuseTooLarge(r.lim.PluginFiles, r.lim.PluginBytes)
 	}
-	name, err := r.pluginName(ctx, idx, want.Path, want.Name, a)
+	name, err := r.pluginName(ctx, idx, want.Path, want.Name)
 	var ref *Refusal
 	if errors.As(err, &ref) && ref.Code == "unsafe_content" && (ref.reason == reasonPluginMismatch || ref.reason == reasonPluginName) {
 		return skillDir{}, renamed

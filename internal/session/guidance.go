@@ -215,6 +215,13 @@ type libName struct {
 // loaded only libraryAsk is returned. It does not claim the list
 // is complete: an account that inherits personal config has the host's own too.
 func libraryGuidance(mcp []libName, skills, plugins []string) string {
+	return libraryGuidanceAs(mcp, skills, plugins, nil)
+}
+
+// libraryGuidanceAs is libraryGuidance with each skill named as the agent
+// lists it: skillAs (the layout's LibrarySkillAs) of the name, after the name
+// passed the entry-name rule; nil names it as it is.
+func libraryGuidanceAs(mcp []libName, skills, plugins []string, skillAs func(string) string) string {
 	var parts []string
 	if names := validLibraryServers(mcp); len(names) > 0 {
 		kind := "MCP server "
@@ -224,6 +231,11 @@ func libraryGuidance(mcp []libName, skills, plugins []string) string {
 		parts = append(parts, kind+guidanceNames(names))
 	}
 	if names := validLibraryNames(skills); len(names) > 0 {
+		if skillAs != nil {
+			for i, n := range names {
+				names[i] = skillAs(n)
+			}
+		}
 		kind := "skill "
 		if len(names) > 1 {
 			kind = "skills "

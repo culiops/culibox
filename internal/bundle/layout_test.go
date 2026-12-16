@@ -1,6 +1,7 @@
 package bundle
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,21 +64,60 @@ func TestMountsSkipAbsentSources(t *testing.T) {
 	}
 }
 
-// The claude layout hands a session's Library folder to the agent with
-// --add-dir: a read-only <dir>/.claude/skills/<name>/SKILL.md given that way
-// loads (measured in Task 0, design section 12 item 3b). Both the flag and the
-// skills folder are the layout's, never the session layer's.
+// The claude layout delivers a session's Library skills as one plugin,
+// culibox-library, in the session's plugins folder: --plugin-dir loads a
+// plugin's skills for every account, also under --setting-sources user, which
+// leaves an --add-dir folder's skills out (#453, measured on claude 2.1.325).
+// The plugin's name, its folders and its manifest are the layout's, never the
+// session layer's, and there is no --add-dir any more.
 func TestClaudeLayoutLibraryFlags(t *testing.T) {
 	l, ok := LayoutFor("/usr/local/bin/claude")
-	if !ok || l.LibraryFlags == nil {
-		t.Fatal("the claude layout has no Library flags")
+	if !ok || !l.TakesLibrarySkills() {
+		t.Fatal("the claude layout takes no Library skills")
 	}
-	dir := BoxLibraryDir + "/claude-3"
-	if got := l.LibraryFlags(dir); strings.Join(got, "\x00") != "--add-dir\x00"+dir {
-		t.Fatalf("flags = %q", got)
+	if BoxLibraryDir != "/opt/agent-library" || l.LibrarySkillsPlugin != "culibox-library" || l.LibrarySkills != "skills" {
+		t.Fatalf("dir %q plugin %q skills %q", BoxLibraryDir, l.LibrarySkillsPlugin, l.LibrarySkills)
 	}
-	if BoxLibraryDir != "/opt/agent-library" || l.LibrarySkills != ".claude/skills" {
-		t.Fatalf("dir %q skills %q", BoxLibraryDir, l.LibrarySkills)
+	if got := l.LibrarySkillsDir(); got != "plugins/culibox-library/skills" {
+		t.Fatalf("skills folder %q", got)
+	}
+	rel, body := l.LibrarySkillsManifest()
+	if rel != ".claude-plugin/plugin.json" {
+		t.Fatalf("manifest at %q", rel)
+	}
+	var man map[string]any
+	if err := json.Unmarshal(body, &man); err != nil || len(man) != 2 || man["name"] != "culibox-library" || man["version"] != "1.0.0" {
+		t.Fatalf("manifest %s: %v", body, err)
+	}
+	if got := l.LibrarySkillAs("tf-review"); got != "culibox-library:tf-review" {
+		t.Fatalf("listed as %q", got)
+	}
+	// Each call is a fresh copy: a caller cannot change the next session's manifest.
+	_, b1 := l.LibrarySkillsManifest()
+	b1[0] = 'x'
+	if _, b2 := l.LibrarySkillsManifest(); b2[0] != '{' {
+		t.Fatalf("manifest shared: %s", b2)
+	}
+	if sh, ok := LayoutFor("bash"); ok && sh.TakesLibrarySkills() {
+		t.Fatalf("a shell layout takes skills: %+v", sh)
+	}
+	if (Layout{}).TakesLibrarySkills() || (Layout{}).LibrarySkillsDir() != "" {
+		t.Fatal("an empty layout takes skills")
+	}
+}
+
+// No Library plugin may take the name of the plugin a layout delivers skills
+// in, in any letter case: the two would share one folder and one name.
+func TestReservedPluginName(t *testing.T) {
+	for _, n := range []string{"culibox-library", "CuliBox-Library", "CULIBOX-LIBRARY"} {
+		if !ReservedPluginName(n) {
+			t.Fatalf("%q is not reserved", n)
+		}
+	}
+	for _, n := range []string{"", "culibox", "culibox-library2", "acme", "culibox_library"} {
+		if ReservedPluginName(n) {
+			t.Fatalf("%q is reserved", n)
+		}
 	}
 }
 

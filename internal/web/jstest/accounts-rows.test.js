@@ -158,6 +158,60 @@ test("desktop page: the token line sits 8px above the actions line it precedes, 
   assert.ok(desk.indexOf(m[0]) > desk.indexOf("@media (min-width: 701px)"), "desktop only: the phone keeps its order (actions, then the token line)");
 });
 
+// Library slice 2 Part B (mock B3; Q7, Q8, N4): every account has the tick, the default's included, with the line right under it in one
+// block (.acct-tick), on the desktop page and the phone. The default's tick sends PUT /api/accounts/default with {inherit_personal} only.
+test("every account row has the tick (Q7) with its line (Q8) under it, the default's too; the default's PUT is its tick alone", async () => {
+  assert.equal(A.ACCT_INHERIT_LABEL, "Bring my own CLAUDE.md, settings, agents and commands into boxes");
+  assert.equal(A.ACCT_INHERIT_HELP, "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine.");
+  for (const asPage of [true, false]) {
+    const box = page({ asPage, store: { initialized: true } });
+    const puts = [];
+    box.api = async (url, opts) => { puts.push([url, opts.method, JSON.parse(opts.body)]); return {}; };
+    box.setAcctErr = () => {};
+    for (const [a, on] of [[{ ...DEFAULT, inherit_personal: true }, true], [DEFAULT, false], [{ ...WORK, inherit_personal: true }, true], [WORK, false]]) {
+      const li = box.acctRow(a, null, 0);
+      const ticks = all(li, ".acct-tick");
+      assert.equal(ticks.length, 1, a.name + ": one tick block");
+      const tick = ticks[0];
+      assert.equal(tick.parentNode.className, "acct-actions", "the block is in the actions row");
+      assert.equal(tick.parentNode.children[0], tick, "the row's first item");
+      assert.deepEqual(tick.children.map((c) => c.tag), ["label", "p"], "the tick, then the line right under it");
+      const cb = tick.querySelector("input");
+      assert.equal(cb.type, "checkbox");
+      assert.equal(cb.checked, on, a.name + (on ? " ticked" : " unticked"));
+      assert.equal(tick.children[0].textContent, " " + A.ACCT_INHERIT_LABEL);
+      assert.equal(tick.children[1].className, "acct-help");
+      assert.equal(tick.children[1].textContent, A.ACCT_INHERIT_HELP);
+      if (a.default) assert.deepEqual(buttons(tick.parentNode), [], "the default's actions row has the tick alone");
+      else assert.ok(labels(tick.parentNode).includes("Delete…"), "a named account keeps Delete beside the tick");
+    }
+    const li = box.acctRow({ ...DEFAULT, inherit_personal: true }, null, 0);
+    const cb = li.querySelector(".acct-tick input");
+    cb.checked = false;
+    await cb.onchange();
+    const w = box.acctRow({ ...WORK, token_secret: "ACCT_WORK_TOKEN" }, null, 0).querySelector(".acct-tick input");
+    w.checked = true;
+    await w.onchange();
+    assert.deepEqual(puts, [
+      ["/api/accounts/default", "PUT", { inherit_personal: false }],
+      ["/api/accounts/work", "PUT", { token_secret: "ACCT_WORK_TOKEN", inherit_personal: true }],
+    ]);
+  }
+});
+
+test("app.css: the tick block takes the free width beside the buttons and its own line on the phone; the help line is muted and indented", () => {
+  const css = fs.readFileSync(path.join(__dirname, "..", "static", "app.css"), "utf8");
+  const phone = fs.readFileSync(path.join(__dirname, "..", "static", "phone.css"), "utf8");
+  const rule = (sel) => { const m = new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}").exec(css); return m ? m[1] : ""; };
+  assert.match(rule(".acct-actions .acct-tick"), /flex:\s*1 1 0/);
+  assert.match(rule(".acct-actions .acct-help"), /color:\s*var\(--muted\)/);
+  assert.match(rule(".acct-actions .acct-help"), /margin:\s*var\(--sp-1\) 0 0 22px/);
+  // The phone rule lives in phone.css's one @media (max-width: 700px) block (loaded after app.css), not in app.css.
+  assert.doesNotMatch(css, /@media[^{]*\{\s*\.acct-actions \.acct-tick/);
+  const m = /\.acct-actions \.acct-tick \{ flex: 1 1 100%; \}/.exec(phone);
+  assert.ok(m && m.index > phone.indexOf("@media (max-width: 700px) {"), "the phone rule is inside phone.css's block");
+});
+
 test("#388: a saved token's row reads 'Token saved YYYY-MM-DD' on the desktop page; no date, no change", () => {
   const box = page({ asPage: true, store: { initialized: true } });
   const state = (a) => box.acctRow(a, null, 0).children[2].querySelector(".acct-token-state").textContent;

@@ -198,9 +198,11 @@ func (s *Store) syncInherit(cr *os.Root, on bool) error {
 var pluginEntries = []string{"installed_plugins.json", "cache", "known_marketplaces.json", "marketplaces"}
 
 // inheritLinkNames is what an inheriting host account links from the default:
-// the bundle allowlist plus plugins. plugins is linked for host accounts only (a
-// box gets plugins through the bundle provider's read-only mounts, never through
-// this path). Linked as a whole so Claude Code's own writes (atomic renames of
+// the host-tier names (bundle.AllowlistNames: CLAUDE.md, skills, agents,
+// commands) plus plugins. plugins is linked for host accounts only. A box never
+// gets the host's plugins (or its skills): since Library slice 2 the bundle
+// carries CLAUDE.md, settings, agents and commands, and plugins and skills reach
+// a box only from the Library. Linked as a whole so Claude Code's own writes (atomic renames of
 // installed_plugins.json) land in the default's dir, not in a diverging copy. If
 // the account already has a real plugins dir (marketplaces it fetched itself),
 // that dir is kept and only the pluginEntries it lacks are linked into it.

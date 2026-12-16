@@ -3076,11 +3076,15 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		bundles := m.bundles
 		libHooks = m.library
 		m.mu.Unlock()
-		// A non-default account gets the personal config only when it opted in:
-		// the bundle carries the default login's skills and MCP servers. The
-		// account is part of the box key, so this gate never differs between
-		// two sessions that share a box.
-		if bundles != nil && (acct.IsDefault || acct.InheritPersonal) {
+		// An account gets the personal config only when its tick is on (the
+		// default account too, since Library slice 2: its tick lives in
+		// default-account.json): the bundle carries the default login's
+		// CLAUDE.md, settings, agents and commands. The account is part of the
+		// box key but its tick is not: a tick flipped while a box lives changes
+		// this gate for the next session that shares that box, so two sessions
+		// of one box can differ here (a live box keeps the mounts it was made
+		// with until it is recreated).
+		if bundles != nil && acct.InheritPersonal {
 			stop := st.mark("bundle")
 			g, err := bundles.For(bin, !importsOff)
 			stop()
@@ -3107,7 +3111,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		// A token entry's MCP server lives in a config of this session's own,
 		// which replaces the shared bundle's path, and so does a bound box's
 		// config without the remote servers its websites list refuses (#409).
-		includeUser := acct.IsDefault || acct.InheritPersonal
+		includeUser := acct.InheritPersonal
 		plan, err := boxMCP(spec, brk, bs, bundles, grant, bin, includeUser, bundleFailed, bundleDrops)
 		if err != nil {
 			return nil, err
@@ -3298,7 +3302,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			}
 			argv, bundleDrops, libOwnsMCP, libLines, libGrants = got.argv, got.drops, got.ownsMCP, got.lines, got.grants
 			if noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0 || len(got.plugins) > 0) {
-				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidance(got.mcp, got.skills, got.plugins)), " "))
+				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidanceAs(got.mcp, got.skills, got.plugins, got.skillAs)), " "))
 			}
 			if got.mount != nil {
 				mounts = append(slices.Clip(mounts), *got.mount)

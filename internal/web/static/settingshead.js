@@ -21,7 +21,7 @@ function accountsLead(text) {
 // settingsHeadSpec(tab, info): what page `tab` says about itself, or null for a tab with no head here (Profiles).
 // info carries the two descriptions only the page knows: `version` (About: the live version line from /api/meta)
 // and `accountsLead` (Agent accounts). `mono` names parts of the description set in mono (machine text). Every
-// action is a secondary button; `menu: true` marks the one that opens a menu (Credentials' "Add credential ▾").
+// action is a secondary button (`more`: further ones beside it); `menu: true` marks the one that opens a menu (Credentials' "Add credential ▾").
 function settingsHeadSpec(tab, info) {
   const i = info || {};
   switch (tab) {
@@ -36,6 +36,9 @@ function settingsHeadSpec(tab, info) {
         title: "Library",
         desc: "MCP servers, skills and plugins an agent can use in a box. Each project turns on the ones it needs.",
         action: { id: "set-act-library", label: "Add from somewhere else…" },
+        // Q1: the second button, beside the first (libraryhost.js runs it), only where the server wires it (info.libraryFromHost). The head is
+        // painted on the desktop page only.
+        more: i.libraryFromHost === true ? [{ id: "set-act-library-host", label: "Add from this machine…" }] : [],
       };
     case "tokens":
       return {
@@ -86,6 +89,7 @@ const SETTINGS_HEAD_RUN = {
   "set-act-accounts": () => acctNew(),
   "set-act-tokens": () => createToken(),
   "set-act-library": () => libpAddStart(),
+  "set-act-library-host": () => libhAddStart(),
   "set-act-vmfolders": () => openVMFoldersAdd("", "rw", ""),
   "set-act-wsroots": () => openWsRootsAdd(""),
   "set-act-settings": () => { const b = document.getElementById("fs-reset"); if (b) b.click(); },
@@ -170,7 +174,10 @@ function paintSettingsHead(tab) {
   const slot = panel ? panel.querySelector(".set-head") : null;
   if (!slot) return;
   const about = document.getElementById("about-version");
-  const info = { version: about ? about.textContent.trim() : "", accountsLead: "" };
+  const info = {
+    version: about ? about.textContent.trim() : "", accountsLead: "",
+    libraryFromHost: typeof libpHostAvailable === "function" && libpHostAvailable(), // librarypage.js
+  };
   let rest = "";
   if (tab === "accounts") {
     const hint = settingsAccountsHint();
@@ -198,7 +205,9 @@ function paintSettingsHead(tab) {
     const sep = document.createElement("span");
     sep.className = "set-sep";
     sep.setAttribute("aria-hidden", "true");
-    actions.append(trigger, sep);
+    // Extra actions (spec.more) sit beside the first, each a secondary .btn of its own.
+    const more = (spec.more || []).map(settingsHeadAction);
+    actions.append(trigger, ...more, sep);
   }
   actions.appendChild(settingsEscButton());
   slot.replaceChildren(text, actions);

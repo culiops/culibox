@@ -7,7 +7,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { reachRows, reachSummary, reachLeftOut } = require("../static/spawnpreview.js");
+const { reachRows, reachSummary, reachLeftOut, reachNeedsYou: reachNeedsYouOf } = require("../static/spawnpreview.js");
 const { mcpLineText, mcpLeftOutLines, skillLeftOutWord } = require("../static/accessmodel.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -386,4 +386,217 @@ test("a plugin in the preview reaches the page: the Library row names it, the su
   assert.ok(partsText(p).includes("library: 1 MCP server, 1 plugin"), partsText(p));
   assert.ok(partsText(p).endsWith("1 plugin part left out"), partsText(p));
   assert.strictEqual(row(p.last().rows, "mcp"), undefined, "a plugin's line is not an MCP row");
+});
+
+// ---- Library slice 2 Part B (mock B4, B4c; Q6, N3; R16, R31) ------------------------------------------------------------------------
+// The account's own skills, MCP servers and plugins its boxes no longer get (the preview's not_carried counts, sent only for an account
+// the record names) are plain lines under the Library row, in the Library's order; the closed line ends with their sum in amber.
+const AM = require("../static/accessmodel.js");
+const NC = { skills: 3, mcp: 1, plugins: 16 };
+// The approved words, typed from the list (progress.md "Words (approved, verbatim)"), not read from the code.
+const Q6 = {
+  skills: "3 of your own skills no longer come along. Add them in Settings, Library, Add from this machine.",
+  mcp: "1 of your own MCP server no longer comes along. Add it in Settings, Library, Add from this machine.",
+  plugins: "16 of your own plugins no longer come along. Add them in Settings, Library, Add from this machine.",
+  skillsPhone: "3 of your own skills no longer come along. Add them on a computer in Settings, Library, Add from this machine.",
+  mcpPhone: "1 of your own MCP server no longer comes along. Add it on a computer in Settings, Library, Add from this machine.",
+};
+
+test("Q6 words: plural and singular, desktop and phone, one line per kind with a count, skills then MCP servers then plugins", () => {
+  const texts = (c, d) => JSON.parse(JSON.stringify(AM.notCarriedLines(c, d).map((l) => l.text)));
+  assert.deepStrictEqual(texts(NC, true), [Q6.skills, Q6.mcp, Q6.plugins]);
+  assert.deepStrictEqual(texts({ skills: 3, mcp: 1, plugins: 0 }, false), [Q6.skillsPhone, Q6.mcpPhone]);
+  assert.deepStrictEqual(texts({ skills: 1, mcp: 2, plugins: 1 }, true), [
+    "1 of your own skill no longer comes along. Add it in Settings, Library, Add from this machine.",
+    "2 of your own MCP servers no longer come along. Add them in Settings, Library, Add from this machine.",
+    "1 of your own plugin no longer comes along. Add it in Settings, Library, Add from this machine.",
+  ]);
+  assert.deepStrictEqual(texts({ plugins: 2 }, false), ["2 of your own plugins no longer come along. Add them on a computer in Settings, Library, Add from this machine."]);
+  // Nothing to say: no counts, zeros, or values that are not counts.
+  for (const c of [null, undefined, {}, { skills: 0, mcp: 0, plugins: 0 }, { skills: -1, mcp: "2", plugins: NaN }]) assert.deepStrictEqual(AM.notCarriedLines(c, true), [], JSON.stringify(c));
+  assert.deepStrictEqual(AM.notCarriedLines(NC, true).map((l) => [l.name, l.code, l.allow]), [["skills", "not_carried", undefined], ["mcp", "not_carried", undefined], ["plugins", "not_carried", undefined]], "never an Allow");
+  assert.strictEqual(AM.notCarriedSum(NC), "20 of your own no longer come along");
+  assert.strictEqual(AM.notCarriedSum({ skills: 1 }), "1 of your own no longer come along");
+  assert.strictEqual(AM.notCarriedSum({ skills: 0 }), "");
+  assert.strictEqual(AM.notCarriedSum(null), "");
+});
+
+test("Q6 lines sit under the Library row after its left-out lines, plain; the row is not amber; the phone gets its words", () => {
+  const lib = (desktop) => row(reachRows(withSkills({ desktop, library: Object.assign({}, withSkills().library, { not_carried: { skills: 3, mcp: 1, plugins: 0 } }) })), "library");
+  const d = lib(true);
+  assert.strictEqual(d.v, "MCP grafana · Skills terraform-review", "the picks are still the value");
+  assert.strictEqual(d.tone, undefined, "plain, not amber");
+  assert.deepStrictEqual(d.libLines.lines.map((l) => l.text).slice(2), [Q6.skills, Q6.mcp], "after the two skill lines");
+  assert.deepStrictEqual(lib(false).libLines.lines.map((l) => l.text).slice(2), [Q6.skillsPhone, Q6.mcpPhone]);
+  assert.strictEqual(reachNeedsYouOf(reachRows(input({ desktop: true, mcpRows: null, library: { mcp: [], skills: [], left_out: [], not_carried: NC } }))), false, "the lines alone never open the box");
+});
+
+test("R16: the counts alone make the Library row, valued Nothing turned on; zero counts or Host make none", () => {
+  const PV = require("../static/profileview.js");
+  const x = (not_carried, over) => input(Object.assign({ desktop: true, mcpRows: null, library: { mcp: [], skills: [], left_out: [], not_carried } }, over || {}));
+  const r = row(reachRows(x({ skills: 0, mcp: 0, plugins: 2 })), "library");
+  assert.strictEqual(PV.PFV_LIB_NOTHING_ON, "Nothing turned on");
+  assert.strictEqual(r.v, "Nothing turned on");
+  assert.deepStrictEqual(r.libLines.lines.map((l) => l.text), ["2 of your own plugins no longer come along. Add them in Settings, Library, Add from this machine."]);
+  assert.strictEqual(row(reachRows(x({ skills: 0, mcp: 0, plugins: 0 })), "library"), undefined, "the lines go away by themselves at 0");
+  assert.strictEqual(row(reachRows(x(null)), "library"), undefined, "an account the record does not name");
+  assert.strictEqual(row(reachRows(x(NC, { tier: "host" })), "library"), undefined, "Host gets everything of its own: no line");
+  assert.ok(!text(reachSummary(x(NC, { tier: "host" }))).includes("no longer"));
+});
+
+test("N3: the closed line ends with the sum in amber while it is above 0", () => {
+  const parts = reachSummary(input({ desktop: true, library: Object.assign({}, LIB, { not_carried: NC }) }));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(parts[parts.length - 1])), { t: "20 of your own no longer come along", tone: "warn", closed: true });
+  assert.strictEqual(text(parts), "AWS sandbox · token grafana · websites: built-in list + 1 · library: 1 MCP server, 2 skills · 2 MCP servers left out · 20 of your own no longer come along");
+  const only = reachSummary(input({ mcpRows: null, library: { mcp: [], skills: [], left_out: [], not_carried: { plugins: 1 } } }));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(only[only.length - 1])), { t: "1 of your own no longer come along", tone: "warn", closed: true });
+  assert.ok(!text(reachSummary(input({ library: Object.assign({}, LIB, { not_carried: { skills: 0, mcp: 0, plugins: 0 } }) }))).includes("no longer"));
+});
+
+test("renderSpawnReach keeps the preview's not_carried (spawnpanel.js rebuilds the reply) and draws the lines, desktop and phone words", async () => {
+  for (const [width, want] of [[1280, [Q6.skills, Q6.mcp, Q6.plugins]], [390, [Q6.skillsPhone, Q6.mcpPhone, Q6.plugins.replace("Add them in", "Add them on a computer in")]]]) {
+    const replies = [];
+    const p = page(replies, { window: { innerWidth: width } });
+    new vm.Script(read("profileview.js"), { filename: "profileview.js" }).runInContext(p.ctx); // the page's "Nothing turned on", by bare name
+    p.ctx.renderSpawnReach();
+    replies[0].resolve({ mcp: [], skills: [], left_out: [], not_carried: NC });
+    await tick();
+    const lib = row(p.last().rows, "library");
+    assert.strictEqual(lib.v, "Nothing turned on", "no picks: R16's value");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(lib.libLines.lines.map((l) => l.text))), want, String(width));
+    assert.ok(partsText(p).endsWith("20 of your own no longer come along"), partsText(p));
+  }
+});
+
+// ---- Library slice 2 Part B rework (host review, RW1-RW5) ----------------------------------------------------------------------------
+// The recorded items "Add from this machine" cannot add (a server that starts a program, a skill linked into a refused place, ...) no
+// longer vanish: one more line, after the Q6 lines, counts every kind of them together (RW2); without a Q6 line above it the line drops
+// "more". N3 counts both groups (RW3). The words are drafts for the founder (RW4), typed here from the brief, not read from the code.
+const BLOCKED = {
+  many: "3 more of your own items no longer come along and cannot be added yet. Settings, Library, Add from this machine says why.",
+  one: "1 more of your own items no longer comes along and cannot be added yet. Settings, Library, Add from this machine says why.",
+  manyPhone: "3 more of your own items no longer come along and cannot be added yet. On a computer, Settings, Library, Add from this machine says why.",
+  onePhone: "1 more of your own items no longer comes along and cannot be added yet. On a computer, Settings, Library, Add from this machine says why.",
+  manyAlone: "3 of your own items no longer come along and cannot be added yet. Settings, Library, Add from this machine says why.",
+  oneAlone: "1 of your own items no longer comes along and cannot be added yet. Settings, Library, Add from this machine says why.",
+  manyAlonePhone: "3 of your own items no longer come along and cannot be added yet. On a computer, Settings, Library, Add from this machine says why.",
+  oneAlonePhone: "1 of your own items no longer comes along and cannot be added yet. On a computer, Settings, Library, Add from this machine says why.",
+};
+const NCB = Object.assign({}, NC, { skills_blocked: 1, mcp_blocked: 1, plugins_blocked: 1 });
+
+test("RW2/RW4: one line for the items that cannot be added, after the Q6 lines; singular and plural, desktop and phone, with and without Q6 above", () => {
+  const texts = (c, d) => JSON.parse(JSON.stringify(AM.notCarriedLines(c, d).map((l) => l.text)));
+  // Three Q6 lines and the new one, its count the sum of the three kinds.
+  assert.deepStrictEqual(texts(NCB, true), [Q6.skills, Q6.mcp, Q6.plugins, BLOCKED.many]);
+  assert.deepStrictEqual(texts(NCB, false).slice(3), [BLOCKED.manyPhone]);
+  assert.deepStrictEqual(texts({ skills: 3, mcp_blocked: 1 }, true), [Q6.skills, BLOCKED.one]);
+  assert.deepStrictEqual(texts({ skills: 3, mcp_blocked: 1 }, false), [Q6.skillsPhone, BLOCKED.onePhone]);
+  // Only the new line: no "more".
+  assert.deepStrictEqual(texts({ skills_blocked: 2, plugins_blocked: 1 }, true), [BLOCKED.manyAlone]);
+  assert.deepStrictEqual(texts({ skills_blocked: 2, plugins_blocked: 1 }, false), [BLOCKED.manyAlonePhone]);
+  assert.deepStrictEqual(texts({ mcp: 0, plugins_blocked: 1 }, true), [BLOCKED.oneAlone]);
+  assert.deepStrictEqual(texts({ mcp: 0, plugins_blocked: 1 }, false), [BLOCKED.oneAlonePhone]);
+  // Not counts: no line.
+  for (const c of [{ skills_blocked: 0 }, { skills_blocked: -1, mcp_blocked: "2", plugins_blocked: NaN }]) assert.deepStrictEqual(AM.notCarriedLines(c, true), [], JSON.stringify(c));
+  const last = AM.notCarriedLines(NCB, true)[3];
+  assert.deepStrictEqual([last.code, last.allow], ["not_carried", undefined], "plain, never an Allow");
+  // The Q6 lines keep their approved words whatever the new counts say.
+  assert.deepStrictEqual(texts(Object.assign({ skills_blocked: 5 }, { skills: 1, mcp: 2, plugins: 1 }), true).slice(0, 3), [
+    "1 of your own skill no longer comes along. Add it in Settings, Library, Add from this machine.",
+    "2 of your own MCP servers no longer come along. Add them in Settings, Library, Add from this machine.",
+    "1 of your own plugin no longer comes along. Add it in Settings, Library, Add from this machine.",
+  ]);
+});
+
+test("RW3: N3 counts the items that can be added and those that cannot; the new line alone makes the row and N3", () => {
+  assert.strictEqual(AM.notCarriedSum(NCB), "23 of your own no longer come along");
+  assert.strictEqual(AM.notCarriedSum({ mcp_blocked: 1 }), "1 of your own no longer come along");
+  assert.strictEqual(AM.notCarriedSum({ mcp_blocked: 0, skills: 0 }), "");
+  const x = (not_carried) => input({ desktop: true, mcpRows: null, library: { mcp: [], skills: [], left_out: [], not_carried } });
+  const r = row(reachRows(x({ skills: 0, mcp_blocked: 2, plugins_blocked: 1 })), "library");
+  assert.strictEqual(r.v, "Nothing turned on");
+  assert.deepStrictEqual(r.libLines.lines.map((l) => l.text), [BLOCKED.manyAlone]);
+  const only = reachSummary(x({ mcp_blocked: 2, plugins_blocked: 1 }));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(only[only.length - 1])), { t: "3 of your own no longer come along", tone: "warn", closed: true });
+  assert.strictEqual(reachNeedsYouOf(reachRows(x(NCB))), false, "the lines alone never open the box");
+  assert.strictEqual(row(reachRows(Object.assign(x(NCB), { tier: "host" })), "library"), undefined, "Host: no line");
+});
+
+test("renderSpawnReach draws the new line from the preview's *_blocked counts, desktop and phone words", async () => {
+  for (const [width, want] of [[1280, [Q6.skills, Q6.mcp, Q6.plugins, BLOCKED.many]], [390, [Q6.skillsPhone, Q6.mcpPhone, Q6.plugins.replace("Add them in", "Add them on a computer in"), BLOCKED.manyPhone]]]) {
+    const replies = [];
+    const p = page(replies, { window: { innerWidth: width } });
+    new vm.Script(read("profileview.js"), { filename: "profileview.js" }).runInContext(p.ctx);
+    p.ctx.renderSpawnReach();
+    replies[0].resolve({ mcp: [], skills: [], left_out: [], not_carried: NCB });
+    await tick();
+    const lib = row(p.last().rows, "library");
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(lib.libLines.lines.map((l) => l.text))), want, String(width));
+    assert.ok(partsText(p).endsWith("23 of your own no longer come along"), partsText(p));
+  }
+});
+
+// ---- B5b fix round 1 -----------------------------------------------------------------------------------------------------------------
+// The CLAUDE.md imports ride the config bundle, which a box gets only when its account brings the personal config (session.go gates
+// both on the account's tick): the Imports row follows the account on screen, the default's tick included (a new install's is off).
+test("the Imports row follows the chosen account's tick: default ticked and unticked, a named account ticked and unticked", () => {
+  const imports = (chosen, accounts, prof) => !!row(reachRows(input({ bundleImports: true, chosen, accounts, profile: prof || PROFILE, mcpRows: null })), "imports");
+  const on = [{ name: "default", default: true, inherit_personal: true }, { name: "work", inherit_personal: true }, { name: "side" }];
+  const off = [{ name: "default", default: true }, { name: "work", inherit_personal: true }, { name: "side" }];
+  assert.strictEqual(imports(undefined, on), true, "default ticked");
+  assert.strictEqual(imports("default", on), true);
+  assert.strictEqual(imports(undefined, off), false, "default unticked (a new install): no false Imports line");
+  assert.strictEqual(imports("default", off), false);
+  assert.strictEqual(imports("work", off), true, "a named account ticked");
+  assert.strictEqual(imports("side", on), false, "a named account unticked");
+  assert.strictEqual(imports(undefined, off, Object.assign({}, PROFILE, { account: "work" })), true, "nothing chosen: the project's pin");
+  assert.strictEqual(imports("side", on, Object.assign({}, PROFILE, { account: "work" })), false, "the account on screen wins over the pin");
+  assert.strictEqual(imports("default", on, Object.assign({}, PROFILE, { imports_off: true })), false, "imports off");
+  assert.strictEqual(imports("ghost", on), true, "an account the list lacks is not assumed to refuse (importsmodel.js' rule)");
+  assert.strictEqual(!!row(reachRows(input({ bundleImports: false, accounts: on, mcpRows: null })), "imports"), false, "no imports on this instance");
+});
+
+// N3 is the closed line's (mock B4c); the open box (mock B4) says it in its lines, so the part is marked closed and drawn only then.
+test("N3 is drawn only while the box is closed: hidden when it opens, shown again when it closes", () => {
+  const parts = reachSummary(input({ desktop: true, library: Object.assign({}, LIB, { not_carried: NC }) }));
+  assert.strictEqual(parts[parts.length - 1].closed, true, "N3 is marked closed");
+  assert.ok(parts.slice(0, -1).every((p) => p.closed === undefined), "no other part is");
+  const mk = (tag) => {
+    const n = new Node(tag);
+    const attrs = {};
+    n.classList = { add() {} };
+    n.setAttribute = (k, v) => { attrs[k] = String(v); };
+    n.getAttribute = (k) => (k in attrs ? attrs[k] : null);
+    return n;
+  };
+  const paint = (open) => {
+    const box = mk("div");
+    box.querySelectorAll = () => [];
+    const ctx = vm.createContext({
+      console, Object, Array, Set, String,
+      document: { createElement: (t) => mk(t), createTextNode: (t) => Object.assign(new Node("#text"), { textContent: t }) },
+      iconOf: () => "", ICON_REACH: {}, uiIcon: () => new Node("svg"), REACH_TITLE: "What it gets",
+      spawnPanelOn: () => false, spawnSSO: new Set(), closeDialog() {}, renderSpawnReach() {}, spawnMCP: { asked: null },
+      accMCPLines: () => mk("div"),
+    });
+    vm.runInContext(fnSrc("spawnpanel.js", "spawnPanelEl") + "\n" + fnSrc("spawnpanel.js", "paintReachRows"), ctx);
+    ctx.paintReachRows(box, [], { summary: { parts, open, onToggle() {} } });
+    const btn = box.children[0];
+    const wraps = btn.children.filter((c) => c.className === "reach-closed");
+    return { btn, wraps };
+  };
+  const shown = (w) => !w.hidden;
+  const closed = paint(false);
+  assert.strictEqual(closed.wraps.length, 1, "one closed-only span");
+  assert.deepStrictEqual(closed.wraps[0].children.map((c) => c.textContent), [" · ", "20 of your own no longer come along"], "the separator and the amber part");
+  assert.strictEqual(closed.wraps[0].children[1].className, "tone-warn");
+  assert.strictEqual(shown(closed.wraps[0]), true, "closed: shown");
+  closed.btn.onclick();
+  assert.strictEqual(shown(closed.wraps[0]), false, "opened by a click: hidden");
+  closed.btn.onclick();
+  assert.strictEqual(shown(closed.wraps[0]), true, "closed again: shown");
+  const open = paint(true);
+  assert.strictEqual(shown(open.wraps[0]), false, "drawn open: hidden");
+  // The other parts are drawn as before, outside the span.
+  assert.ok(open.btn.children.some((c) => c.textContent === "2 MCP servers left out"));
 });

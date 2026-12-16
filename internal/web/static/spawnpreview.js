@@ -16,6 +16,8 @@ function spawnDep(name, file) {
 
 // spawnFullText: sessionrow.js' label for an acknowledged full-access connection (a const there, so not on globalThis).
 const spawnFullText = () => (typeof AWS_FULL_ACCESS_TEXT === "string" ? AWS_FULL_ACCESS_TEXT : require("./sessionrow.js").AWS_FULL_ACCESS_TEXT);
+// spawnNothingOn: profileview.js' "Nothing turned on" (a const there, so not on globalThis; it loads after this file, read when called).
+const spawnNothingOn = () => (typeof PFV_LIB_NOTHING_ON === "string" ? PFV_LIB_NOTHING_ON : require("./profileview.js").PFV_LIB_NOTHING_ON);
 const spawnNames = (l) => (Array.isArray(l) ? l.filter((x) => typeof x === "string" && x !== "") : []);
 // spawnAWS: the AWS entries a profile reaches, named connections first, then the
 // legacy inline binding (profile.aws_inline) named like one. An unnamed inline
@@ -426,7 +428,11 @@ function reachModel(o) {
     for (const path of spawnNames(p.context_paths)) reachable.push(spawnItem("Folder", path, { kindId: "folder", scope: "Read only" }));
     // The original's shared files: a Files row like the imports item (the b-clone shot), told apart from it by `original`.
     for (const path of spawnNames(p.clone_share)) reachable.push(spawnItem("Files", path, { kindId: "files", scope: "From the original, read only", original: true }));
-    if (x.bundleImports === true && !p.imports_off) {
+    // The imports ride the config bundle, which a box gets only when its account brings the personal config (session.go gates both on
+    // the account's tick; Library slice 2 Part B: the default account too, and a new install's default is off). The account is the one
+    // on screen, else the project's pin, else default; importsmodel.js' rule (an account the list lacks is not assumed to refuse).
+    const acctName = String(x.chosen || p.account || "") || "default";
+    if (x.bundleImports === true && !p.imports_off && spawnDep("importsAccountInherits", "./importsmodel.js")(acctName, x.accounts)) {
       reachable.push(spawnItem("Files", "CLAUDE.md imports", { kindId: "files", sub: "The files your CLAUDE.md pulls in with @", scope: "Read-only copies" }));
     }
     for (const d of spawnNames(p.egress_allow)) reachable.push(spawnItem("Domain", d, { kindId: "domain", scope: d.startsWith("*.") ? "HTTPS, its subdomains" : "HTTPS" }));
@@ -604,10 +610,13 @@ function reachMcpNames(l) {
 }
 
 // reachLibrary: what the Library adds to a Box start (Task 21), as the preview /api/profiles/<name>/library answered, or null: on Host
-// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, plugins?, left_out, remote?}.
+// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, plugins?, left_out,
+// remote?, not_carried?}.
 // R14: its skill-kind and plugin left_out entries are drawn under the Library row (`lines`, accessmodel.js' mcpLeftOutLines model, never an Allow).
 // A plugin's loaded server is an `mcp` item with plugin: true: it is the plugin's, so it is neither counted nor named as an MCP server (the
 // plugin is: `plugins`). skillLeft and pluginLeft are the lines of each kind, for the two amber words (P30 counts plugin lines, not plugins).
+// Library slice 2 Part B (Q6, R16): the account's own items its boxes no longer get (not_carried) are plain lines after those, phone words
+// when x.desktop is not set; they alone make the row (notCarried: their lines, for the row's value and N3).
 function reachLibrary(x) {
   const l = x.library && typeof x.library === "object" ? x.library : null;
   if (x.tier === "host" || !l) return null;
@@ -620,8 +629,11 @@ function reachLibrary(x) {
   // mcpLeftOutLines takes MCP items; a skill entry's kind is dropped so its code and name give the line. A plugin's are named "<plugin>/<server>".
   const sk = lineOf(left.filter((e) => e && e.kind === "skill").map((e) => Object.assign({}, e, { kind: undefined })), null, "");
   const pl = lineOf(spawnDep("pluginLeftOutItems", "./accessmodel.js")(left), null, "");
-  const lines = sk || pl ? { lines: (sk ? sk.lines : []).concat(pl ? pl.lines : []), note: "" } : null;
-  return mcp.length || skills.length || plugins.length || lines ? { mcp, skills, plugins, lines, skillLeft: sk ? sk.lines.length : 0, pluginLeft: pl ? pl.lines.length : 0 } : null;
+  const nc = spawnDep("notCarriedLines", "./accessmodel.js")(l.not_carried, !!x.desktop);
+  const lines = sk || pl || nc.length ? { lines: (sk ? sk.lines : []).concat(pl ? pl.lines : [], nc), note: "" } : null;
+  return mcp.length || skills.length || plugins.length || lines
+    ? { mcp, skills, plugins, lines, skillLeft: sk ? sk.lines.length : 0, pluginLeft: pl ? pl.lines.length : 0, notCarried: nc.length }
+    : null;
 }
 
 // reachVia: the Library servers that need a token and load, as lines of the MCP row ("<name> — <host> through CuliBox", mocks B4 and PB1),
@@ -707,8 +719,12 @@ function reachSummary(o) {
   }
   const mcp = reachMCP(x);
   if (mcp) out.push({ t: spawnDep("mcpLeftOutWord", "./accessmodel.js")(mcp.lines.length), tone: "warn" });
-  // R16: the locked store is the Store row's "needs you", last, in amber.
+  // R16: the locked store is the Store row's "needs you", in amber.
   if (m.store && m.store.tone === "warn") out.push({ t: "credential store locked", tone: "warn" });
+  // N3 (mock B4c): the closed line ends with how many of the user's own items no longer come along, in amber: the Q6 lines are one
+  // click away. `closed`: the part is drawn only while the box is closed (mock B4, open, has none: the lines say it there).
+  const nc = lib && lib.notCarried ? spawnDep("notCarriedSum", "./accessmodel.js")(x.library.not_carried) : "";
+  if (nc) out.push({ t: nc, tone: "warn", closed: true });
   return out;
 }
 
@@ -802,6 +818,8 @@ function reachRows(o) {
   const lib = reachLibrary(x);
   if (lib) {
     const row = { k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills, lib.plugins) };
+    // R16: a row made by the not-carried lines alone (nothing turned on, nothing left out) says so as the project's Library block does.
+    if (!row.v && lib.notCarried && !lib.skillLeft && !lib.pluginLeft) row.v = spawnNothingOn();
     if (lib.lines) row.libLines = lib.lines; // R14: the skills and plugin parts it left out, one line each under the value
     rows.push(row);
   }

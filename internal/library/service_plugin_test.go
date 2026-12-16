@@ -496,6 +496,43 @@ func TestServiceAddPluginStagedChanged(t *testing.T) {
 	}
 }
 
+// #453 review I1: Add reads the staged plugin.json name again. A check whose
+// copy names another plugin, or the skills plugin, is refused (P14, P12) even
+// when its listing is the one shown (a check staged before this rule), and
+// nothing is added.
+func TestServiceAddPluginManifestNameRechecked(t *testing.T) {
+	for manifest, want := range map[string]string{
+		`{"name":"other"}`:           unsafeText(reasonPluginMismatch),
+		`{"name":"culibox-library"}`: unsafeText(reasonPluginName),
+		`{"name":7}`:                 unsafeText(reasonPluginJSON),
+		`{"version":"1"}`:            unsafeText(reasonPluginNoName),
+		`{"name":""}`:                unsafeText(reasonPluginNoName),
+	} {
+		t.Run(manifest, func(t *testing.T) {
+			e := pluginEnv(t)
+			res := e.checkPlugin(t)
+			staged := filepath.Join(e.lib, "staging", res.Check, testPluginName)
+			if err := os.WriteFile(filepath.Join(staged, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			inv, err := BuildPluginInventory(staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.mu.Lock()
+			e.checks[res.Check].plugin.inv = inv
+			e.mu.Unlock()
+			_, err = e.Add(context.Background(), res.Check, AddPick{Plugin: testPluginName}, "u")
+			if r := refusalOf(t, err); r.Code != "unsafe_content" || r.Text != want {
+				t.Fatalf("refusal %q %q, want %q", r.Code, r.Text, want)
+			}
+			if _, ok := e.st.Get(KindPlugin, testPluginName); ok {
+				t.Error("added anyway")
+			}
+		})
+	}
+}
+
 func TestServiceAddPluginTaken(t *testing.T) {
 	e := pluginEnv(t)
 	res := e.checkPlugin(t)

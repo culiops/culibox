@@ -51,14 +51,29 @@ function capitalised(s) {
 // sentenceLike: a literal that is a whole sentence or question (not a fragment a line is built from): it must open with a capital.
 const sentenceLike = (s) => /^[A-Za-z]/.test(s) && /[a-z]/.test(s) && /\s/.test(s) && /[.?…]$/.test(s.trim()) && s.trim().split(/\s+/).length >= 3;
 
-const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "pfv-library.js"];
+const OWN = ["librarymodel.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
 // Link labels that name a tab: "Library" is deliberately not a PROPER word (a sentence says "the library"), but the label of the Health
 // row's link is the tab's name, which is capitalised. Exactly this literal and no wider list (1c, ruling C5).
 const TAB_LINK_LABELS = new Set(["Open Library"]);
 // P34's way on, whose last word is the tab's name (founder 2026-12-15, final text). Exactly this literal.
-const FIXED_WORDS = new Set(["; add it on its own in the Library"]);
+// Library slice 2 Part B (R28): Q6's second sentence names the way there, Settings, Library, Add from this machine (a tab, a tab, a button);
+// Q7 names CLAUDE.md, a file; Q8 names the Library tab and the button. Approved verbatim (founder 2026-12-15). Exactly these literals.
+const FIXED_WORDS = new Set([
+  "; add it on its own in the Library",
+  "Add them in Settings, Library, Add from this machine.",
+  "Add it in Settings, Library, Add from this machine.",
+  "Add them on a computer in Settings, Library, Add from this machine.",
+  "Add it on a computer in Settings, Library, Add from this machine.",
+  "Bring my own CLAUDE.md, settings, agents and commands into boxes",
+  "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine.",
+  // Host review rework (RW4, DRAFT words for the founder): the second sentence of the line for the items that cannot be added names the same
+  // way there as Q6's.
+  "Settings, Library, Add from this machine says why.",
+  "On a computer, Settings, Library, Add from this machine says why.",
+]);
 // The Library strings the screens added to older files: the literals that mention the Library, a skill or the token choice.
-const ADDED = { "accessmodel.js": /library|skill|tokens? it uses|choose tokens|your own Claude setup|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i };
+// accessmodel.js: "of your own" and "no longer come(s) along" are Q6's and N3's (slice 2 Part B); accounts.js: the tick's words, Q7 and Q8 (slice 2 Part B).
+const ADDED = { "accessmodel.js": /library|skill|tokens? it uses|choose tokens|your own|no longer come|a token for|credential store locked|through CuliBox/i, "spawnpreview.js": /library|skill/i, "profileform.js": /library/i, "profileview.js": /library|nothing turned on/i, "accounts.js": /library|claude\.md/i };
 
 function checked() {
   const out = [];
@@ -84,7 +99,12 @@ test("(a) the Library's own scripts show literals", () => {
   for (const f of [...OWN, ...Object.keys(ADDED)]) assert.ok(seen.some((x) => x[0] === f), f + " has checked literals (the scan finds them)");
   // The scan finds the words the design fixes.
   const all = seen.map((x) => x[1]);
-  for (const w of ["Add skills to the library?", "Not in the library.", "Save or discard the library change first", "No project uses it.", "Where is it?", "Token", "a token for ", "Add the token ", " for ", "credential store locked", "through CuliBox"]) {
+  for (const w of ["Add skills to the library?", "Not in the library.", "Save or discard the library change first", "No project uses it.", "Where is it?", "Token", "a token for ", "Add the token ", " for ", "credential store locked", "through CuliBox",
+    " of your own ", " no longer come along.", "Add them in Settings, Library, Add from this machine.", "Bring my own CLAUDE.md, settings, agents and commands into boxes",
+    "Skills, MCP servers and plugins now come from the Library. Add yours with Add from this machine.",
+    "1 of your own items no longer comes along and cannot be added yet.", "1 more of your own items no longer comes along and cannot be added yet.",
+    " of your own items no longer come along and cannot be added yet.", " more of your own items no longer come along and cannot be added yet.",
+    "Settings, Library, Add from this machine says why.", "On a computer, Settings, Library, Add from this machine says why."]) {
     assert.ok(all.includes(w), w + " is a checked literal");
   }
 });
@@ -128,16 +148,17 @@ test("(b) no Library literal or index.html text says profile or an old network w
   }
 });
 
-// (c) The page's classic scripts share one global scope and have no require: load the five Library-related ones as index.html orders them.
+// (c) The page's classic scripts share one global scope and have no require: load the Library-related ones as index.html orders them.
 function pageOrder(files) {
   const order = [...read("index.html").matchAll(/<script src="\/([a-z-]+\.js)"/g)].map((m) => m[1]);
   return order.filter((f) => files.includes(f));
 }
 
 test("(c) the Library scripts run in index.html order in one vm context with no require and no module, and the model functions throw no ReferenceError", () => {
-  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "pfv-library.js"];
+  const files = ["accessmodel.js", "librarymodel.js", "spawnpreview.js", "librarypage.js", "libraryupdates.js", "libraryplugins.js", "libraryhost.js", "pfv-library.js"];
   const order = pageOrder(files);
-  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all seven are page scripts");
+  assert.deepStrictEqual([...order].sort(), [...files].sort(), "all eight are page scripts");
+  assert.ok(order.indexOf("libraryplugins.js") < order.indexOf("libraryhost.js"), "libraryhost.js loads after libraryplugins.js");
   assert.ok(order.indexOf("librarypage.js") < order.indexOf("libraryupdates.js"), "libraryupdates.js loads after librarypage.js");
   assert.ok(order.indexOf("libraryupdates.js") < order.indexOf("libraryplugins.js"), "libraryplugins.js loads after libraryupdates.js");
   assert.ok(order.indexOf("libraryplugins.js") < order.indexOf("librarymodel.js"), "libraryplugins.js loads before librarymodel.js, which reads its words by bare name");
@@ -168,6 +189,17 @@ test("(c) the Library scripts run in index.html order in one vm context with no 
   const texts = sum.map((p) => p.t);
   assert.ok(texts.includes("library: 1 MCP server, 1 skill"), JSON.stringify(texts));
   assert.ok(texts.includes("1 skill left out"), JSON.stringify(texts));
+  // Slice 2 Part B: reachSummary and reachRows read notCarriedLines and notCarriedSum (accessmodel.js) by bare name too (Q6, N3).
+  const nc = run('reachSummary({ tier: "box", profile: { name: "p" }, library: { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [], not_carried: { skills: 2, mcp: 0, plugins: 1 } } })');
+  assert.deepStrictEqual(nc[nc.length - 1], { t: "3 of your own no longer come along", tone: "warn", closed: true });
+  const ncLib = run('reachLibrary({ tier: "box", desktop: true, library: { mcp: [{ name: "grafana", entry: "grafana" }], skills: [], left_out: [], not_carried: { skills: 2 } } })');
+  assert.deepStrictEqual(ncLib.lines.lines.map((l) => l.text), ["2 of your own skills no longer come along. Add them in Settings, Library, Add from this machine."]);
+  // RW2: the line for the items that cannot be added, read by bare name in the same scope.
+  const ncBlocked = run('reachLibrary({ tier: "box", desktop: true, library: { mcp: [], skills: [], left_out: [], not_carried: { skills: 2, mcp_blocked: 1 } } })');
+  assert.deepStrictEqual(ncBlocked.lines.lines.map((l) => l.text), ["2 of your own skills no longer come along. Add them in Settings, Library, Add from this machine.",
+    "1 more of your own items no longer comes along and cannot be added yet. Settings, Library, Add from this machine says why."]);
+  const ncBlockedSum = run('reachSummary({ tier: "box", profile: { name: "p" }, library: { mcp: [], skills: [], left_out: [], not_carried: { mcp_blocked: 1, plugins_blocked: 1 } } })');
+  assert.deepStrictEqual(ncBlockedSum[ncBlockedSum.length - 1], { t: "2 of your own no longer come along", tone: "warn", closed: true });
   // libraryupdates.js (1c): the row, the nav count and the Health row, as the page calls them, with the version label read by librarymodel.js
   // by bare name (libuVersionLabel).
   const NOW = Date.parse("2026-12-12T10:00:00Z");

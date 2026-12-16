@@ -85,6 +85,13 @@ test("acctPutBody always carries both replaced fields", () => {
   assert.deepEqual(acctPutBody({ name: "x" }, { token_secret: "T" }), { token_secret: "T", inherit_personal: false });
 });
 
+// Library slice 2 Part B: PUT /api/accounts/default takes only {inherit_personal}; any other member, token_secret included, is refused.
+test("acctPutBody: the default account's body is its tick alone", () => {
+  assert.deepEqual(acctPutBody({ name: "default", default: true, inherit_personal: true }, { inherit_personal: false }), { inherit_personal: false });
+  assert.deepEqual(acctPutBody({ name: "default", default: true }, { inherit_personal: true }), { inherit_personal: true });
+  assert.deepEqual(acctPutBody({ name: "default", default: true, token_secret: "X" }, {}), { inherit_personal: false });
+});
+
 test("acctSpawnPick: prefill wins, else the profile's, else default", () => {
   assert.equal(acctSpawnPick(undefined, ""), "default");
   assert.equal(acctSpawnPick(undefined, undefined), "default");

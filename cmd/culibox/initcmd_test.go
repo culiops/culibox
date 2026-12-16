@@ -780,6 +780,47 @@ func TestInitDataRootStampsOnlyWhatItCreated(t *testing.T) {
 	}
 }
 
+// Library slice 2 (B5, R18): a fresh install starts with the default
+// account's tick OFF. Init writes it when it creates the data root (the same
+// moment it stamps the version); a data root that already exists is an install
+// already in use, so its tick (absent = ON) is left as it is.
+func TestInitFreshInstallDefaultAccountOff(t *testing.T) {
+	home := initHome(t)
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	root := filepath.Join(home, ".local", "share", "culibox")
+	st, err := account.Open(filepath.Join(root, "accounts.json"), root, filepath.Join(home, ".claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if r, _ := st.Resolve(account.Default); r.InheritPersonal {
+		t.Fatal("a fresh install's default account inherits the personal config")
+	}
+	if fi, err := os.Lstat(filepath.Join(root, account.DefaultAccountFile)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("tick file: %v %v", fi, err)
+	}
+}
+
+func TestInitExistingDataRootLeavesTheDefaultTick(t *testing.T) {
+	home := initHome(t)
+	root := filepath.Join(home, ".local", "share", "culibox")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeInit{have: allHave("abduco", "docker", "claude")}
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader(wsAnswer+initRest), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	if _, err := os.Lstat(filepath.Join(root, account.DefaultAccountFile)); !os.IsNotExist(err) {
+		t.Fatalf("init wrote the tick into an existing data root: %v", err)
+	}
+}
+
 func TestInitDataRootStampFailureGoesOn(t *testing.T) {
 	home := initHome(t)
 	f := &fakeInit{have: allHave("abduco", "docker", "claude"), stampErr: errors.New("disk full")}

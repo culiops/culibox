@@ -68,7 +68,7 @@ const WORK_INPUTS = {
     context_paths: ["/home/you/code/shared-docs"],
   },
   meta, creds, boxRuntime: "runc", bundleImports: true, defs, replies: true,
-  accounts: [{ name: "claude-box", login_state: "token" }],
+  accounts: [{ name: "claude-box", login_state: "token", inherit_personal: true }],
   git: { repo: "/home/you/code/work", worktree: false, inside: false },
 };
 
@@ -195,6 +195,22 @@ test("More settings summary", () => withHome(() => {
   assert.strictEqual(at("Bring work home").name, "when you bring it home (automatic return is off)");
   assert.deepStrictEqual([at("Shared files").name, at("Shared files").scope], ["CLAUDE.md", "read only"]);
   assert.strictEqual(at("Environment and args"), undefined, "listed by what is set instead");
+}));
+
+test("the CLAUDE.md imports row is drawn only for an account that brings personal config", () => withHome(() => {
+  const rowOf = (inputs) => byId(pfvReadView(inputs), "more").rows.filter((r) => r.kind === "CLAUDE.md imports").map((r) => r.name);
+  const withAccounts = (accounts, doc) => ({ ...WORK_INPUTS, accounts, doc: { ...WORK_INPUTS.doc, ...(doc || {}) } });
+  const ticked = [{ name: "claude-box", login_state: "token", inherit_personal: true }];
+  const unticked = [{ name: "claude-box", login_state: "token" }];
+  assert.deepStrictEqual(rowOf(withAccounts(ticked)), ["read-only copies"]);
+  assert.deepStrictEqual(rowOf(withAccounts(ticked, { imports_off: true })), ["not given to the box"]);
+  assert.deepStrictEqual(rowOf(withAccounts(unticked)), [], "an account that does not bring personal config: no imports row");
+  assert.deepStrictEqual(rowOf(withAccounts(unticked, { imports_off: true })), [], "and no row for the switch either");
+  assert.deepStrictEqual(rowOf(withAccounts([])), ["read-only copies"], "a list that does not carry the account: the row stays, as importsAccountInherits assumes");
+  // The default account follows its own tick.
+  const dflt = { ...WORK_INPUTS.view, account: "" };
+  assert.deepStrictEqual(rowOf({ ...WORK_INPUTS, view: dflt, doc: { ...WORK_INPUTS.doc, account: "" }, accounts: [{ name: "default", inherit_personal: true }] }), ["read-only copies"]);
+  assert.deepStrictEqual(rowOf({ ...WORK_INPUTS, view: dflt, doc: { ...WORK_INPUTS.doc, account: "" }, accounts: [{ name: "default" }] }), []);
 }));
 
 test("the Cloud, Also reachable and Network values are reachModel's, unchanged", () => {

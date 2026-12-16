@@ -586,7 +586,11 @@ test("paintSettingsHead draws title, description, the one action, a divider and 
     assert.deepStrictEqual(classesOf(desc), ["page-desc"]);
     assert.strictEqual(desc.textContent, spec.desc, tab + ": the description reads exactly as the spec says");
     assert.deepStrictEqual(classesOf(actions), ["page-actions"]);
-    const [act, sep, esc] = kids(actions);
+    // The page's one action, then the buttons its spec lists as `more` (Library's second button, Q1), the divider and Esc.
+    const more = spec.more || [];
+    const [act, ...restOfActions] = kids(actions);
+    const [sep, esc] = restOfActions.slice(more.length);
+    assert.deepStrictEqual(restOfActions.slice(0, more.length).map((b) => [b.id, b.tag, b.textContent, classesOf(b)]), more.map((m) => [m.id, "button", m.label, ["btn"]]), tab + ": the extra actions sit beside the first");
     assert.strictEqual(act.id, spec.action.id);
     assert.strictEqual(act.tag, "button");
     assert.strictEqual(act.type, "button");
@@ -594,7 +598,7 @@ test("paintSettingsHead draws title, description, the one action, a divider and 
     assert.deepStrictEqual(classesOf(sep), ["set-sep"], "the 1x16 divider sits between the action and Esc");
     assert.strictEqual(sep.getAttribute("aria-hidden"), "true");
     assert.ok(classesOf(esc).includes("set-esc"), "Esc ✕ is last");
-    assert.strictEqual(kids(actions).length, 3);
+    assert.strictEqual(kids(actions).length, 3 + more.length);
   }
   // Painting again replaces the head, it does not stack a second one.
   ctx.paintSettingsHead("tokens");

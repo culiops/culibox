@@ -151,7 +151,7 @@ func (r previewRig) spawnSaw(t *testing.T, s *Session, picks []config.LibraryPic
 			}
 		}
 	}
-	if ents, err := os.ReadDir(filepath.Join(r.folder(s.ID), ".claude", "skills")); err == nil {
+	if ents, err := os.ReadDir(filepath.Join(append([]string{r.folder(s.ID)}, libSkillsAt...)...)); err == nil {
 		for _, e := range ents {
 			skills = append(skills, e.Name())
 		}
@@ -169,8 +169,8 @@ func (r previewRig) spawnSaw(t *testing.T, s *Session, picks []config.LibraryPic
 // The preview says what the spawn does: the Library entries a session loads,
 // and the coded reasons for those it leaves out. The cases are the spawn's own:
 // the reach check, a missing token, a token to choose, a program the image
-// lacks, an entry the Library lost, a host skill of the same name, a token entry
-// of the server's name.
+// lacks, an entry the Library lost, a host skill of the same name (no longer a
+// clash), a token entry of the server's name.
 func TestPreviewLibraryEqualsSpawn(t *testing.T) {
 	custom := grafanaEntry()
 	custom.MCP.Args = []string{"--disable-docs"} // its server of the name is not the Library's
@@ -221,12 +221,13 @@ func TestPreviewLibraryEqualsSpawn(t *testing.T) {
 			tokens:    []config.StaticToken{sentryProd, sentryStaging},
 			wantMCP:   []string{"sentry-prod"},
 			wantCodes: map[string]string{"mcp/sentry-gone": bundle.CodeTokenStale}},
-		{name: "a host skill of the name wins for an inheriting account", bin: "claude", acct: account.DefaultResolved(""),
-			picks:     []config.LibraryPick{pick("skill", "tf-review"), pick("skill", "other")},
+		// Library slice 2 (B5): no host skill reaches a box, so a host
+		// skill of the name no longer leaves the Library's out (R7 is gone).
+		{name: "a host skill of the name does not clash for an inheriting account", bin: "claude", acct: account.DefaultResolved(""),
+			picks:     []config.LibraryPick{pick("skill", "other"), pick("skill", "tf-review")},
 			skills:    []string{"tf-review", "other"},
 			host:      []string{"tf-review"},
-			wantSkill: []string{"other"},
-			wantCodes: map[string]string{"skill/tf-review": "host_skill"}},
+			wantSkill: []string{"other", "tf-review"}},
 		{name: "a skill and a server together", bin: "claude", acct: account.DefaultResolved(""),
 			picks:     []config.LibraryPick{pick("skill", "other"), pick("mcp", "docs-kb"), pick("skill", "gone")},
 			skills:    []string{"other"},
@@ -647,11 +648,21 @@ func TestPreviewLibraryPluginEqualsSpawn(t *testing.T) {
 			}
 			s := r.spawn(t, "")
 			gotMCP, gotSkills, gotDrops := r.spawnSaw(t, s, tc.picks)
+			// The skills come as the plugin culibox-library (#453): it is
+			// there exactly when a skill is, and it is no Library plugin.
 			var gotPlugins []string
+			skillsPlugin := false
 			if ents, err := os.ReadDir(filepath.Join(r.folder(s.ID), "plugins")); err == nil {
 				for _, e := range ents {
+					if e.Name() == "culibox-library" {
+						skillsPlugin = true
+						continue
+					}
 					gotPlugins = append(gotPlugins, e.Name())
 				}
+			}
+			if skillsPlugin != (len(gotSkills) > 0) {
+				t.Fatalf("skills plugin %v, skills %v", skillsPlugin, gotSkills)
 			}
 			if tc.bin == "bash" {
 				gotDrops = nil

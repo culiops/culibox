@@ -57,6 +57,19 @@ test("an account that does not use personal config disables the row", () => {
   assert.equal(importsRowState(base({ account: "ghost", accounts })).disabled, false);
 });
 
+// Library slice 2 Part B (R19): the default account follows its own tick ("" names it too); a list without it keeps the row usable.
+test("the default account's row follows its tick", () => {
+  const on = [{ name: "default", default: true, inherit_personal: true }];
+  const off = [{ name: "default", default: true }];
+  for (const account of ["default", ""]) {
+    assert.equal(importsRowState(base({ account, accounts: on })).disabled, false, account + " ticked");
+    const s = importsRowState(base({ account, accounts: off }));
+    assert.equal(s.disabled, true, account + " unticked");
+    assert.equal(s.list, "This account does not use your personal config, so its boxes get no CLAUDE.md imports.");
+    assert.equal(importsRowState(base({ account, accounts: [] })).disabled, false, account + " not in the list");
+  }
+});
+
 test("a failed read says so", () => {
   const s = importsRowState(base({ set: null, failed: true }));
   assert.equal(s.list, "Could not read your CLAUDE.md imports.");

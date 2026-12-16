@@ -18,8 +18,10 @@ import (
 // #409 with the real bundle provider: what a session leaves out, what the New
 // session preview says it would leave out, and where the file lands.
 
-// leftOutMCPFile is a user MCP config with four remote servers: two whose hosts
-// a token-only binding does not allow, one over http, one on a default host.
+// leftOutMCPFile is an MCP config with four remote servers: two whose hosts a
+// token-only binding does not allow, one over http, one on a default host. The
+// box image declares them: the host's own servers no longer reach a bundle
+// (Library slice 2), and the reach check holds for every remote server.
 const leftOutMCPFile = `{"mcpServers":{
 	"kb":{"url":"https://mcp.example-kb.com/mcp"},
 	"tr":{"type":"http","url":"https://mcp.tracker.example.net/v1"},
@@ -42,10 +44,8 @@ func leftOutProvider(t *testing.T) (*bundle.Provider, string) {
 		t.Fatal(err)
 	}
 	mcpFile := filepath.Join(dir, ".claude.json")
-	if err := os.WriteFile(mcpFile, []byte(leftOutMCPFile), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bm, err := bundle.New(bundle.Options{Source: src, Root: filepath.Join(dir, "bundle"), MCPFile: mcpFile, Prober: everythingResolves{}})
+	bm, err := bundle.New(bundle.Options{Source: src, Root: filepath.Join(dir, "bundle"), MCPFile: mcpFile,
+		Prober: &countingImageProbe{mcp: leftOutMCPFile}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,10 +148,11 @@ func TestLeftOutFileKeyFollowsPolicy(t *testing.T) {
 }
 
 // countingImageProbe resolves every command and counts the image lookups: one
-// per bundle Ensure.
+// per bundle Ensure. mcp, when set, is the image's own MCP file.
 type countingImageProbe struct {
 	everythingResolves
 	ids atomic.Int32
+	mcp string
 }
 
 func (p *countingImageProbe) ImageID() (string, error) {
@@ -160,7 +161,7 @@ func (p *countingImageProbe) ImageID() (string, error) {
 }
 
 func (p *countingImageProbe) Probe(_ string, cmds []string) (bundle.ImageFacts, error) {
-	return bundle.ImageFacts{Resolves: p.Resolves(cmds)}, nil
+	return bundle.ImageFacts{Resolves: p.Resolves(cmds), HasMCP: p.mcp != "", MCP: []byte(p.mcp)}, nil
 }
 
 // A bound spawn of the default account builds (or reuses) its bundle once: the
@@ -189,10 +190,9 @@ func TestBoundSpawnEnsuresTheBundleOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			mcpFile := filepath.Join(dir, ".claude.json")
-			if err := os.WriteFile(mcpFile, []byte(tc.mcp), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			probe := &countingImageProbe{}
+			// The remote servers are the image's: the host's own no longer
+			// reach a bundle (Library slice 2).
+			probe := &countingImageProbe{mcp: tc.mcp}
 			bm, err := bundle.New(bundle.Options{Source: src, Root: filepath.Join(dir, "bundle"), MCPFile: mcpFile, Prober: probe})
 			if err != nil {
 				t.Fatal(err)

@@ -49,8 +49,14 @@ var pathEscapes = map[string]int{
 	// symlinks resolve to the whole home, and the home CLAUDE.md imports resolve
 	// against (read-only).
 	"internal/bundle/bundle.go os.UserHomeDir": 4,
-	// ~/.config/gh in the import deny list (a deny, never a read or a write).
-	"internal/bundle/bundle.go literal .config": 1,
+	// homeCredentialPaths, the deny list of CLAUDE.md imports and of a copy from
+	// this machine (a deny, never a read or a write): ~/.config/gh, gcloud, op,
+	// doctl and seven browser profiles; ~/.local/share keyrings and kwalletd;
+	// ~/Library keychains, five browser folders under Application Support,
+	// Safari, Cookies and Safari's container (#435).
+	"internal/bundle/bundle.go literal .config": 11,
+	"internal/bundle/bundle.go literal .local":  2,
+	"internal/bundle/bundle.go literal Library": 9,
 	// The own-login detector reads the daemon user's gh hosts.yml (~/.config/gh unless
 	// GH_CONFIG_DIR or XDG_CONFIG_HOME say otherwise) for a `user:` line, presence only
 	// (a read of another program's file, never a write; #414).

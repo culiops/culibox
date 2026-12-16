@@ -17,10 +17,10 @@ import (
 // settings key would leak by default; with a keep-list it stays out until
 // someone decides otherwise.
 //
-// enabledPlugins is kept here but only reaches a box together with the plugin
-// mounts: without them the box git-clones the marketplace and installs unpinned
-// plugins from the network (measured 2026-10-19). materialize strips it unless
-// pluginMounts approved the set.
+// enabledPlugins is in the list but never reaches a box: a bundle mounts no
+// plugin set (Library slice 2), and without one the box git-clones the
+// marketplace and installs unpinned plugins from the network (measured
+// 2026-10-19). materialize always strips it.
 var settingsKeepList = []string{
 	"model",
 	"effortLevel",
