@@ -144,6 +144,44 @@ func readPluginManifest(root *os.Root) (map[string]any, error) {
 	return m, nil
 }
 
+// pluginManifestName is the name in the plugin.json of the plugin folder root,
+// and whether it has one: Claude Code names a plugin by it, not by its folder
+// (#453 review I1). No plugin.json, or one with no name, has none. A plugin.json
+// that cannot be read, or a name that is not a string, is an error.
+func pluginManifestName(root *os.Root) (string, bool, error) {
+	man, err := readPluginManifest(root)
+	if err != nil {
+		return "", false, err
+	}
+	v, has := man["name"]
+	if !has {
+		return "", false, nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", false, errPluginJSON
+	}
+	return s, true, nil
+}
+
+// manifestNameErr is the refusal for the plugin folder root of the Library
+// plugin name when its plugin.json names the skills plugin, in any letter case
+// (P12), or another plugin (P14); nil when it names none or name itself.
+func manifestNameErr(root *os.Root, name string) error {
+	got, has, err := pluginManifestName(root)
+	switch {
+	case err != nil:
+		return refuseUnsafe(reasonPluginJSON)
+	case !has:
+		return nil
+	case bundle.ReservedPluginName(got):
+		return refuseUnsafe(reasonPluginName)
+	case got != name:
+		return refuseUnsafe(reasonPluginMismatch)
+	}
+	return nil
+}
+
 // readRootFile reads the regular file p of root, at most max bytes (more is
 // an error), without following a link.
 func readRootFile(root *os.Root, p string, max int) ([]byte, error) {

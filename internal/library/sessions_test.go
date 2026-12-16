@@ -819,12 +819,19 @@ func TestBearerGrant(t *testing.T) {
 // servers named in Servers.
 func acmePlugin(t *testing.T) PluginCopy {
 	t.Helper()
+	return namedPlugin(t, "acme")
+}
+
+// namedPlugin is acmePlugin under another name, its plugin.json saying so:
+// the agent names a plugin by that file (#453 review I1).
+func namedPlugin(t *testing.T, name string) PluginCopy {
+	t.Helper()
 	dir, inv := versionDir(t, map[string]string{
-		".claude-plugin/plugin.json": "{\"name\":\"acme\"}\n",
+		".claude-plugin/plugin.json": "{\"name\":\"" + name + "\"}\n",
 		"skills/x/SKILL.md":          "---\nname: x\n---\nGo.\n",
 		"bin/run":                    "#!/bin/sh\necho ok\n",
 	}, "bin/run")
-	return PluginCopy{Name: "acme", Dir: dir, Inventory: inv, Servers: []string{PluginServerName("acme", "db"), PluginServerName("acme", "web")}}
+	return PluginCopy{Name: name, Dir: dir, Inventory: inv, Servers: []string{PluginServerName(name, "db"), PluginServerName(name, "web")}}
 }
 
 func notAvailablePlugin(name string) bundle.Drop {
@@ -941,8 +948,8 @@ func TestSessionsWritePluginMismatchLeftOut(t *testing.T) {
 			s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
 			bad := acmePlugin(t)
 			c.spoil(t, &bad)
-			good := acmePlugin(t)
-			good.Name, good.Servers = "good", []string{PluginServerName("good", "db")}
+			good := namedPlugin(t, "good")
+			good.Servers = []string{PluginServerName("good", "db")}
 			doc := []byte(`{"mcpServers":{"mine":{"command":"npx"},"plugin_acme_db":{"command":"a"},"plugin_acme_web":{"url":"https://mcp.example.com/mcp"},"plugin_good_db":{"command":"g"}}}` + "\n")
 			left, err := s.Write(testBox, "claude-3", plainAt, nil, []PluginCopy{bad, good}, doc)
 			if err != nil {
@@ -996,7 +1003,7 @@ func TestSessionsWritePluginAndSkills(t *testing.T) {
 		}
 	}
 	// A skill and a plugin of one name do not collide: they have their own folders.
-	pc.Name = "tf-review"
+	pc = namedPlugin(t, "tf-review")
 	if left, err := s.Write(testBox, "claude-4", plainAt, []SkillCopy{sk}, []PluginCopy{pc}, nil); err != nil || len(left) != 0 {
 		t.Fatalf("same name: left %+v, err %v", left, err)
 	}
@@ -1155,6 +1162,59 @@ func TestSessionsWriteSkillsPluginNameTaken(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(s.Root, testBox, "claude-3", "plugins", "culibox-library", ".claude-plugin", "plugin.json")); err != nil || string(b) != skillsPluginMan {
 		t.Fatalf("manifest %q, %v", b, err)
+	}
+}
+
+// #453 review I1: Claude Code names a plugin by its plugin.json name. A copy
+// whose manifest names another plugin, the skills plugin (any case), or holds a
+// name that is not a string is left out whole with its servers; one with no
+// manifest or no name in it is named by its folder and loads.
+func TestSessionsWritePluginManifestName(t *testing.T) {
+	cases := []struct {
+		manifest string // "" for no plugin.json
+		ok       bool
+	}{
+		{`{"name":"acme"}`, true},
+		{`{"version":"1"}`, true},
+		{"", true},
+		{`{"name":"other"}`, false},
+		{`{"name":"culibox-library"}`, false},
+		{`{"name":"CuliBox-Library"}`, false},
+		{`{"name":"ACME"}`, false},
+		{`{"name":7}`, false},
+		{`not json`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.manifest, func(t *testing.T) {
+			files := map[string]string{"skills/x/SKILL.md": "---\nname: x\n---\nGo.\n"}
+			if c.manifest != "" {
+				files[".claude-plugin/plugin.json"] = c.manifest
+			}
+			dir, inv := versionDir(t, files)
+			pc := PluginCopy{Name: "acme", Dir: dir, Inventory: inv, Servers: []string{PluginServerName("acme", "db")}}
+			s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
+			doc := []byte(`{"mcpServers":{"mine":{"command":"npx"},"plugin_acme_db":{"command":"a"}}}` + "\n")
+			left, err := s.Write(testBox, "claude-3", pluginAt(), []SkillCopy{otherSkill(t)}, []PluginCopy{pc}, doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess := filepath.Join(s.Root, testBox, "claude-3")
+			_, statErr := os.Lstat(filepath.Join(sess, "plugins", "acme"))
+			b, _ := os.ReadFile(filepath.Join(sess, "mcp.json"))
+			servers := mcpServerNames(t, b)
+			if c.ok {
+				if len(left) != 0 || statErr != nil || !reflect.DeepEqual(servers, []string{"mine", "plugin_acme_db"}) {
+					t.Fatalf("left %+v, stat %v, servers %v", left, statErr, servers)
+				}
+				return
+			}
+			if !reflect.DeepEqual(left, []bundle.Drop{notAvailablePlugin("acme")}) || !os.IsNotExist(statErr) || !reflect.DeepEqual(servers, []string{"mine"}) {
+				t.Fatalf("left %+v, stat %v, servers %v", left, statErr, servers)
+			}
+			if _, err := os.Stat(filepath.Join(sess, "plugins", "culibox-library", "skills", "pre-flight", "SKILL.md")); err != nil {
+				t.Fatalf("the skills plugin: %v", err)
+			}
+		})
 	}
 }
 

@@ -201,6 +201,16 @@ func pluginInventoryRefusal(err error) *Refusal {
 	return refuseUnsafe(reasonOddFile)
 }
 
+// stagedManifestNameErr is manifestNameErr for the staged plugin folder dir.
+func stagedManifestNameErr(dir, name string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return refuseUnsafe(reasonPluginJSON)
+	}
+	defer root.Close()
+	return manifestNameErr(root, name)
+}
+
 // pluginDescription is the description in plugin.json, cleaned and cut to
 // pluginDescriptionMax bytes; "" when there is none.
 func pluginDescription(dir string) (string, error) {
@@ -285,6 +295,13 @@ func (s *Service) addPlugin(c *check, p AddPick, actor string) ([]Entry, error) 
 	if err != nil || !reflect.DeepEqual(inv, sp.inv) {
 		s.dropLocked(c)
 		return nil, ErrCheckExpired
+	}
+	// The name the agent will give it is the plugin.json one: it must be the
+	// entry's, and never the skills plugin's (#453). A check that fails this
+	// cannot pass by choosing again, so it goes.
+	if err := stagedManifestNameErr(staged, sp.name); err != nil {
+		s.dropLocked(c)
+		return nil, err
 	}
 	e := Entry{Name: sp.name, Kind: KindPlugin, Origin: OriginAdded, Description: sp.description,
 		Source:  Source{Type: "git", Repo: c.repo, Path: sp.path},

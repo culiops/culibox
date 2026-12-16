@@ -1382,6 +1382,52 @@ func TestLibraryAtBoxPluginNotSharedNamesTheFix(t *testing.T) {
 	}
 }
 
+// #453 review I1: an entry added before Add checked the plugin.json name, whose
+// copy names the skills plugin (or another plugin), is left out at spawn with
+// its servers ("not available in this box"); the Library's skills still load
+// as culibox-library and nothing else claims that name.
+func TestSpawnLibraryPluginManifestNameLeftOut(t *testing.T) {
+	for _, manifest := range []string{`{"name":"culibox-library"}`, `{"name":"other"}`} {
+		t.Run(manifest, func(t *testing.T) {
+			r := libManager(t, "claude", account.DefaultResolved(""), libBundles(),
+				[]config.LibraryPick{pick("plugin", "acme"), pick("skill", "tf-review")})
+			r.addPlugin(t, "acme", pluginRun())
+			r.addSkill(t, "tf-review")
+			dir := r.lib.versions["plugin/acme"]
+			if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			inv, err := library.BuildInventory(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inv.Plugin = &library.PluginParts{MCP: []library.ServerRec{pluginRun()}}
+			for i := range r.lib.entries {
+				if r.lib.entries[i].Kind == library.KindPlugin && r.lib.entries[i].Name == "acme" {
+					r.lib.entries[i].Version.Inventory = &inv
+				}
+			}
+			s := r.spawn(t, "")
+			if !slices.Contains(s.BundleDrops, notInThisBox("plugin", "acme")) {
+				t.Fatalf("drops = %+v", s.BundleDrops)
+			}
+			ents, _ := os.ReadDir(filepath.Join(r.folder(s.ID), "plugins"))
+			if len(ents) != 1 || ents[0].Name() != "culibox-library" {
+				t.Fatalf("plugins folder %v", ents)
+			}
+			if b, err := os.ReadFile(r.skillFile(s.ID, "tf-review", "SKILL.md")); err != nil || !strings.Contains(string(b), "Do it.") {
+				t.Fatalf("the skill: %q, %v", b, err)
+			}
+			if doc := r.readLibDoc(t, s.ID); doc["plugin_acme_run"] != nil {
+				t.Fatalf("the left-out plugin's server is in the config: %v", doc)
+			}
+			if argAfter(r.boxes.lastArgv, "--plugin-dir") != libDir(s.ID)+"/plugins" {
+				t.Fatalf("argv = %q", r.boxes.lastArgv)
+			}
+		})
+	}
+}
+
 // A plugin and a skill of one name are both copied, each into its own folder.
 func TestSpawnLibraryPluginAndSkillOfOneName(t *testing.T) {
 	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("plugin", "same"), pick("skill", "same")})

@@ -576,8 +576,15 @@ func TestHostCheckRefusals(t *testing.T) {
 		"gone@mk":            "/opt/elsewhere/gone",
 		"cred@mk":            "/x/plugins/cache/mk/cred/1.0",
 		"culibox-library@mk": "/x/plugins/cache/mk/culibox-library/1.0",
+		"renamed@mk":         "/x/plugins/cache/mk/renamed/1.0",
+		"sneaky@mk":          "/x/plugins/cache/mk/sneaky/1.0",
 	}), knownClean)
 	g.plugin(t, "culibox-library", map[string]string{".claude-plugin/plugin.json": `{"name":"culibox-library"}`})
+	// #453 review I1: Claude Code names a plugin by its plugin.json name, not
+	// by the installed key, so a name there must be the row's and never the
+	// skills plugin's.
+	g.plugin(t, "renamed", map[string]string{".claude-plugin/plugin.json": `{"name":"other"}`})
+	g.plugin(t, "sneaky", map[string]string{".claude-plugin/plugin.json": `{"name":"CuliBox-Library"}`})
 	g.plugin(t, "cred", map[string]string{
 		".claude-plugin/plugin.json": `{"name":"cred"}`,
 		"x.json":                     `{"u":"https://` + "user:" + "pw" + `@git.example.com/r.git"}`,
@@ -596,6 +603,8 @@ func TestHostCheckRefusals(t *testing.T) {
 		{KindPlugin, "cred", "host_credential_url", HostCredentialURLText},
 		// #453: the plugin a session's Library skills come in.
 		{KindPlugin, "culibox-library", "host_" + HostReasonBadName, PluginBadNameText},
+		{KindPlugin, "renamed", "unsafe_content", unsafeText(reasonPluginMismatch)},
+		{KindPlugin, "sneaky", "unsafe_content", unsafeText(reasonPluginName)},
 		{KindMCP, "nothing-here", "host_changed", HostChangedText},
 	}
 	for _, c := range cases {

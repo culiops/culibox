@@ -258,8 +258,12 @@ func (s Sessions) Write(boxName, sessionID string, f Folder, skills []SkillCopy,
 		case f.SkillsPlugin != "" && strings.EqualFold(pc.Name, f.SkillsPlugin):
 			err = errors.New("the name of the skills plugin")
 		default:
-			if err = copyTree(root, path.Join(tmp, f.Plugins, pc.Name), pc.Dir, pc.Inventory); err != nil {
-				_ = removeIn(root, path.Join(tmp, f.Plugins, pc.Name))
+			at := path.Join(tmp, f.Plugins, pc.Name)
+			if err = copyTree(root, at, pc.Dir, pc.Inventory); err == nil {
+				err = copiedManifestNameErr(root, at, pc.Name, f.SkillsPlugin)
+			}
+			if err != nil {
+				_ = removeIn(root, at)
 			}
 		}
 		if err != nil {
@@ -288,6 +292,30 @@ func (s Sessions) Write(boxName, sessionID string, f Folder, skills []SkillCopy,
 	}
 	placed = true
 	return left, nil
+}
+
+// copiedManifestNameErr reads the plugin.json of the copy at rel under root:
+// Claude Code names the plugin by its name there, so a name other than the
+// Library's, or the skills plugin's in any letter case, leaves the copy out
+// (#453 review I1; it also covers an entry added before Add checked it).
+func copiedManifestNameErr(root *os.Root, rel, name, skillsPlugin string) error {
+	pr, err := root.OpenRoot(rel)
+	if err != nil {
+		return err
+	}
+	defer pr.Close()
+	got, has, err := pluginManifestName(pr)
+	switch {
+	case err != nil:
+		return fmt.Errorf("its plugin.json: %w", err)
+	case !has:
+		return nil
+	case skillsPlugin != "" && strings.EqualFold(got, skillsPlugin), bundle.ReservedPluginName(got):
+		return errors.New("its plugin.json names the skills plugin")
+	case got != name:
+		return errors.New("its plugin.json names another plugin")
+	}
+	return nil
 }
 
 // writeSkillsFiles writes the skills plugin's files (0600) into its folder at,

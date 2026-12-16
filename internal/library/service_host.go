@@ -580,6 +580,9 @@ func (s *Service) checkHostPlugin(set bundle.HostSetup, name string) (CheckResul
 	item := HostItem{Kind: KindPlugin, Name: name, Dir: ref.item.Dir, Path: ref.item.Path, Source: set.Source,
 		Market: ref.item.Market, Guard: set.Guard}
 	return s.stageHost(item, func(stageDir string, inv Inventory) (*check, error) {
+		if err := stagedManifestNameErr(stageDir, name); err != nil {
+			return nil, err
+		}
 		desc, err := pluginDescription(stageDir)
 		if err != nil {
 			return nil, refuseUnsafe(reasonPluginJSON)
