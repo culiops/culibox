@@ -421,7 +421,7 @@ func TestIAMGateSimulateResources(t *testing.T) {
 		}
 	})
 	// An explicitDeny whose matched statements are none of the role's own
-	// (an SCP or boundary, which MatchedStatements leaves out) never vouches
+	// (an SCP, which MatchedStatements leaves out) never vouches
 	// for the permission set (R17).
 	t.Run("deny not from the role's policies", func(t *testing.T) {
 		got := run(t, []res{{deny, nil}, {deny, own(iamtypes.PolicySourceTypeNone)}, {deny, own(iamtypes.PolicySourceTypeResource)},

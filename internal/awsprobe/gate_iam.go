@@ -292,8 +292,11 @@ func (g iamGate) Simulate(ctx context.Context, roleARN string, actions []string)
 
 // decisionDenyNotOwn is SimulateResources' decision for a resource the
 // simulation explicitly denies with no matched statement from the role's own
-// policies: a deny from an SCP or a permissions boundary, which the
-// simulation leaves out of MatchedStatements. It never counts as denied (R17).
+// policies: a deny from an SCP, which the simulation leaves out of
+// MatchedStatements. It never counts as denied (R17). A permissions boundary
+// is a managed policy, so its Deny can still show as aws-managed or
+// user-managed and pass this check; that is acceptable only because this
+// check can refuse but never pass on its own (the static proof decides).
 const decisionDenyNotOwn = "explicitDeny, but not by the permission set's own policies"
 
 // SimulateResources runs SimulatePrincipalPolicy for one action on
