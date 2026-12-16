@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -215,7 +216,46 @@ type merger struct {
 	pins           []string // filterPins once read; nil before
 }
 
-func (m *merger) env() []string { return CleanEnv() }
+// env is the environment of every auto-merge git call: CleanEnv, with
+// clone_of named as the work tree (#454). git reads GIT_WORK_TREE before the
+// repo's core.worktree (a -c core.worktree does not beat the repo's own;
+// measured, git 2.39.5), so a config that names another folder, even one
+// written after workTreeHere looked, cannot send the checkout there.
+//
+// GIT_DIR names clone_of's own .git as well: CheckOf requires it to be a real
+// folder there (no gitfile), so this changes nothing today, and a .git swapped
+// for a gitfile after that check still cannot send ref and index writes to
+// another repository.
+func (m *merger) env() []string {
+	return append(CleanEnv(), "GIT_WORK_TREE="+m.of, "GIT_DIR="+filepath.Join(m.of, ".git"))
+}
+
+// workTreeHere refuses when the repo's own config gives it a work tree other
+// than clone_of (core.worktree, also from config.worktree) or none (core.bare):
+// git would read and check files out there, so the guard's checks would be of
+// the wrong folder (#454; measured: the box's file landed in the other folder).
+// It asks git without the env pin, to see what the repo says; a work tree
+// that is clone_of itself, by file identity, is fine.
+func (m *merger) workTreeHere() *MergeResult {
+	const why = "the repository's git config puts its work tree outside this folder (core.worktree or core.bare); merge by hand"
+	if !filepath.IsAbs(m.of) {
+		return m.failed("the repository path is not absolute", nil)
+	}
+	out, err := m.g.Run(m.ctx, m.of, CleanEnv(), hardened("rev-parse", "--show-toplevel")...)
+	if err != nil {
+		if _, ok := exitCode(err); ok {
+			return m.result(MergeGuarded, why, nil) // a bare repo: no work tree at all
+		}
+		return m.failed("cannot read the work tree", err)
+	}
+	top := strings.TrimSuffix(string(out), "\n")
+	a, errA := os.Stat(top)
+	b, errB := os.Stat(m.of)
+	if errA != nil || errB != nil || !os.SameFile(a, b) {
+		return m.result(MergeGuarded, why, nil)
+	}
+	return nil
+}
 
 // filterPins are the -c pairs that turn off every filter driver the repo's
 // config names (see filterPins in gitexec.go), read once per merge, for the
@@ -546,7 +586,11 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 		return p
 	}
 
-	// 3. A clean tree (tracked files; git itself refuses to overwrite an untracked one).
+	// 3. The work tree is clone_of's own (#454), and clean (tracked files; git
+	// itself refuses to overwrite an untracked one).
+	if res := m.workTreeHere(); res != nil {
+		return res
+	}
 	if res := m.clean(); res != nil {
 		return res
 	}

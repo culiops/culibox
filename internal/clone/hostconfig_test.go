@@ -562,3 +562,99 @@ func TestFetchRefusesAShallowCutInTheBranch(t *testing.T) {
 		t.Fatal("box/feat was written despite the refusal")
 	}
 }
+
+// The auto-merge writes only into clone_of's own work tree (#454). A repo
+// config can name another one (core.worktree, also from config.worktree) or
+// call the repo bare; git would then check the box's files out there.
+func TestMergeRefusesAWorkTreeElsewhere(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, of, target string)
+	}{
+		{"core.worktree", func(t *testing.T, of, target string) {
+			fixtureGit(t, of, "config", "core.worktree", target)
+		}},
+		{"config.worktree", func(t *testing.T, of, target string) {
+			fixtureGit(t, of, "config", "extensions.worktreeConfig", "true")
+			fixtureGit(t, of, "config", "--worktree", "core.worktree", target)
+		}},
+		{"core.bare", func(t *testing.T, of, target string) {
+			fixtureGit(t, of, "config", "core.bare", "true")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newMergeFx(t, "main")
+			before := x.tip()
+			x.box("main", map[string]string{"evil.txt": "planted\n"})
+			// The other folder holds the tracked files, so it reads as clean.
+			target := t.TempDir()
+			if err := os.WriteFile(filepath.Join(target, "a.txt"), []byte("a"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			tc.plant(t, x.of, target)
+			a := &auditRec{}
+			res := x.run(hostExec(t), a)
+			if res == nil || res.Merged || res.Reason != MergeGuarded || !strings.Contains(res.Detail, "work tree") {
+				t.Fatalf("result = %+v, want refused: the work tree is elsewhere", res)
+			}
+			if _, err := os.Stat(filepath.Join(target, "evil.txt")); err == nil {
+				t.Fatal("the box's file was written into the other folder")
+			}
+			if _, err := os.Stat(filepath.Join(x.of, "evil.txt")); err == nil {
+				t.Fatal("the box's file was written although the merge was refused")
+			}
+			if x.tip() != before || len(a.calls) != 0 {
+				t.Fatalf("main moved or audited: %v", a.calls)
+			}
+		})
+	}
+}
+
+// A repo whose config names its own folder as the work tree (some tools write
+// core.worktree that way) merges as before.
+func TestMergeWithCoreWorktreeAtItself(t *testing.T) {
+	t.Parallel()
+	x := newMergeFx(t, "main")
+	x.box("main", map[string]string{"b.txt": "b\n"})
+	fixtureGit(t, x.of, "config", "core.worktree", x.of)
+	if res := x.run(hostExec(t), &auditRec{}); res == nil || !res.Merged {
+		t.Fatalf("result = %+v, want merged", res)
+	}
+	if x.read("b.txt") != "b\n" {
+		t.Fatal("b.txt not checked out in the repo")
+	}
+}
+
+// Every git call of the auto-merge names clone_of as the work tree in its
+// environment, which git reads before the repo's core.worktree (measured,
+// git 2.39.5: a -c core.worktree did not beat the repo's own; GIT_WORK_TREE
+// did), so a config changed after the check still cannot send the checkout
+// elsewhere.
+func TestMergeCallsPinTheWorkTree(t *testing.T) {
+	t.Parallel()
+	x := newMergeFx(t, "main")
+	x.box("main", map[string]string{"b.txt": "b\n"})
+	rec := newRec(t)
+	if res := x.run(rec, &auditRec{}); res == nil || !res.Merged {
+		t.Fatalf("result = %+v, want merged", res)
+	}
+	n := 0
+	for _, c := range rec.calls {
+		// The calls that read or write the work tree (the merge-base and log
+		// reads of objects and the hand-back scan do not).
+		sub := gitSubcommand(c.args)
+		if !slices.Contains([]string{"status", "merge", "check-attr", "check-ignore", "ls-files"}, sub) {
+			continue
+		}
+		if !slices.Contains(c.env, "GIT_WORK_TREE="+x.of) || !slices.Contains(c.env, "GIT_DIR="+filepath.Join(x.of, ".git")) {
+			t.Errorf("git %s runs without GIT_WORK_TREE=%s and its GIT_DIR: env %v", sub, x.of, c.env)
+		}
+		if sub == "merge" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d merge calls recorded, want 1", n)
+	}
+}
