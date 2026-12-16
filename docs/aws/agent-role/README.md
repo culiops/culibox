@@ -178,7 +178,8 @@ What it does, in plain words:
    denied, unless it is on a reviewed harmless list (for example `iam:GetAccessKeyLastUsed`).
    A second reviewed list adds secret-returning reads the name does not give away:
    `lambda:GetFunction` and `lambda:GetLayerVersion` (presigned code URLs),
-   `cognito-idp:DescribeUserPoolClient` (client secret), `apigateway:GET` (API key values),
+   `cognito-idp:DescribeUserPoolClient` (client secret), `apigateway:GET` (API key values; a
+   Deny scoped to the key paths is enough, see the example below),
    and `sts:AssumeRole`, `AssumeRoleWithSAML`, `AssumeRoleWithWebIdentity` and `AssumeRoot`.
 6. Runs an IAM policy simulation (`iam:SimulatePrincipalPolicy`, sent in batches of 100 actions)
    for the 11 broad write actions the base-role check uses, every side-effect action from step 4,
@@ -187,7 +188,8 @@ What it does, in plain words:
    the permission set's own policies must cover the action, or the simulation must say
    `implicitDeny` with no Allow in the permission set covering it. A conditional or tag-based
    Deny, a Deny that only lives in an SCP or a permission boundary, or a simulation that needs
-   condition values it cannot know, does not count.
+   condition values it cannot know, does not count. The one exception is `apigateway:GET`, which may instead be denied
+   on the key paths only (see the example below).
 7. Reports, without blocking, which data reads (Secrets Manager values, SSM parameters,
    DynamoDB items, S3 objects, KMS decrypt) the permission set denies and which it still allows.
 
@@ -254,8 +256,12 @@ message, because it depends on the policy version and on the catalog snapshot.
 }
 ```
 
-`apigateway:GET` is on the list because it also returns API key values, so a permission set
-passes only if it denies all API Gateway reads. That is the price of an unconditional rule.
+`apigateway:GET` is on the list because it also returns API key values. To keep the other API
+Gateway reads, deny it only on the key paths instead: an unconditional Deny of `apigateway:GET`
+on `arn:aws:apigateway:*::/apikeys*` and `arn:aws:apigateway:*::/usageplans/*/keys*` (your
+partition written out in place of `aws`, every region, no `Condition`, no `NotResource`) also passes. The gate
+matches those Resource patterns itself and confirms them with a simulation on the key paths.
+Stage variables and integration parameters stay readable then; a secret put there is not screened.
 
 ### Acknowledged full access
 

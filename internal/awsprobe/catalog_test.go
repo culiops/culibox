@@ -138,8 +138,6 @@ var guardrailMustDeny = []string{
 	"ecr:getdownloadurlforlayer",
 	"lambda:getfunction",
 	"lambda:getlayerversion",
-	"pi:describedimensionkeys",
-	"pi:getdimensionkeydetails",
 	"pricing:getpricelistfileurl",
 	"s3:getdataaccess",
 	"ssm:getaccesstoken",
@@ -303,5 +301,31 @@ func TestSecretReturningCatchesRealSecretReads(t *testing.T) {
 		if !slices.ContainsFunc(mustDeny, func(d string) bool { return strings.EqualFold(d, a) }) {
 			t.Errorf("%s is not in mustDeny under %s:*", a, service)
 		}
+	}
+}
+
+// TestHarmlessInvestigationReads pins the 2026-12-16 review of reads an SRE
+// needs (Performance Insights top SQL, EKS access entries): the screen words
+// "key" and "access" no longer hold them back. The DevOps Agent repo search
+// stays in mustDeny: its harmlessness is inferred, not documented, and the
+// table's bar is AWS documentation. aidevops:DiscoverTopology starts a
+// topology scan (AWS DevOps Agent IAM permissions guide), so it is not a read
+// and the gate keeps refusing it.
+func TestHarmlessInvestigationReads(t *testing.T) {
+	reads := []string{
+		"pi:DescribeDimensionKeys", "pi:GetDimensionKeyDetails",
+		"eks:ListAccessEntries", "eks:DescribeAccessEntry", "eks:ListAccessPolicies", "eks:ListAssociatedAccessPolicies",
+	}
+	if deny, unknown := MintingScreen(reads); len(deny) != 0 || len(unknown) != 0 {
+		t.Errorf("mustDeny %v, unknown %v; want none", deny, unknown)
+	}
+	if c := ClassifyResidual(reads); len(c.Refused) != 0 {
+		t.Errorf("refused %v; want none", c.Refused)
+	}
+	if deny, _ := MintingScreen([]string{"aidevops:SearchServiceAccessibleResource"}); !slices.Equal(lowerSorted(deny), []string{"aidevops:searchserviceaccessibleresource"}) {
+		t.Errorf("aidevops:SearchServiceAccessibleResource mustDeny = %v; want it there (inferred, not documented)", deny)
+	}
+	if c := ClassifyResidual([]string{"aidevops:DiscoverTopology"}); len(c.Refused) != 1 {
+		t.Errorf("aidevops:DiscoverTopology refused %v; want it refused (it starts a scan)", c.Refused)
 	}
 }

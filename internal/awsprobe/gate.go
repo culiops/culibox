@@ -97,6 +97,9 @@ type GateAPI interface {
 	RoleARN(ctx context.Context, roleName string) (string, error)      // iam:GetRole
 	PolicyDocs(ctx context.Context, roleName string) ([]string, error) // inline + attached default versions, all pages
 	Simulate(ctx context.Context, roleARN string, actions []string) (map[string]SimDecision, error)
+	// SimulateResources simulates one action on the given resource ARNs and
+	// returns each resource's own decision, keyed by ARN.
+	SimulateResources(ctx context.Context, roleARN, action string, resourceARNs []string) (map[string]SimDecision, error)
 }
 
 const ssoRolePrefix = "AWSReservedSSO_"
@@ -226,6 +229,7 @@ func Gate(ctx context.Context, api GateAPI, account string, now time.Time) GateR
 	}
 
 	var missingCtx []Verdict
+	var scoped []string // SecretResources actions statically denied on their secret resources
 	incomplete := false
 	for _, a := range actions {
 		k := strings.ToLower(a)
@@ -255,20 +259,63 @@ func Gate(ctx context.Context, api GateAPI, account string, now time.Time) GateR
 		if !must || denied {
 			continue
 		}
+		// An action whose secret comes back only on some resources is also
+		// denied when an unconditional Deny covers those resources (step 7b
+		// cross-checks it). Otherwise its refusal ends with both accepted
+		// forms (hint), after the decision.
+		hint := ""
+		sr, resourceScoped := SecretResources[k]
+		if resourceScoped {
+			if denies.DeniesResources(a, partition, sr.ARNs) {
+				scoped = append(scoped, a)
+				continue
+			}
+			hint = sr.hint(a, partition)
+		}
 		switch {
 		case d.Decision == "allowed" && d.MissingContext:
-			g.res.Refused = append(g.res.Refused, Verdict{Pattern: a, Why: w + " and is allowed under a condition the simulation could not evaluate"})
+			g.res.Refused = append(g.res.Refused, Verdict{Pattern: a, Why: w + " and is allowed under a condition the simulation could not evaluate" + hint})
 		case d.Decision == "allowed":
-			g.res.Refused = append(g.res.Refused, Verdict{Pattern: a, Why: w + " and is allowed"})
+			g.res.Refused = append(g.res.Refused, Verdict{Pattern: a, Why: w + " and is allowed" + hint})
+		case d.Decision == "explicitDeny" && resourceScoped:
+			g.res.Refused = append(g.res.Refused, Verdict{Pattern: a, Why: w + "; the simulation denies it, but no Deny in the permission set's own policies covers it outright " +
+				"or on the resources that return the secret (a Deny with a Condition or NotResource, or one in an SCP or boundary, does not count)" + hint})
 		case d.Decision == "explicitDeny":
 			g.res.Refused = append(g.res.Refused, Verdict{Pattern: a, Why: w + "; the simulation denies it, but no unconditional Deny (no Condition, no NotResource, " +
 				`Resource "*") in the permission set's own policies covers it: the deny is conditional, resource-scoped, or in an SCP or boundary. Make it unconditional`})
 		case d.MissingContext: // implicitDeny under a conditional covering Allow
 			missingCtx = append(missingCtx, Verdict{Pattern: a, Why: w + "; the Allow " + cover +
-				" covers it and the simulation needs condition context values it cannot know"})
+				" covers it and the simulation needs condition context values it cannot know" + hint})
 		default: // implicitDeny under a covering Allow
 			g.res.Refused = append(g.res.Refused, Verdict{Pattern: a, Why: w + "; implicitly denied, but the Allow " + cover +
-				" covers it (a resource- or condition-scoped grant the simulation cannot see)"})
+				" covers it (a resource- or condition-scoped grant the simulation cannot see)" + hint})
+		}
+	}
+
+	// Step 7b: the static proof of a resource-scoped Deny holds; the
+	// simulation on the same resources must agree for each one, so a policy
+	// the matcher reads differently from AWS is refused, never passed.
+	for _, a := range scoped {
+		k := strings.ToLower(a)
+		sr := SecretResources[k]
+		probes := sr.probes(partition)
+		got, err := api.SimulateResources(ctx, roleARN, a, probes)
+		if err != nil {
+			return g.unverified(gateReason(ctx, err, ReasonSimulateDenied))
+		}
+		var bad []string
+		for _, arn := range probes {
+			d, ok := got[arn]
+			switch {
+			case !ok:
+				bad = append(bad, arn+" (no result)")
+			case d.Decision != "explicitDeny":
+				bad = append(bad, arn+" ("+d.Decision+")")
+			}
+		}
+		if len(bad) > 0 {
+			g.res.Refused = append(g.res.Refused, Verdict{Pattern: a, Why: why[k] + "; the permission set's policy denies it on the resources that return the secret, " +
+				"but the simulation does not deny it on " + strings.Join(bad, ", ") + sr.hint(a, partition)})
 		}
 	}
 

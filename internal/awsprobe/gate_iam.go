@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/culiops/culibox/internal/awshost"
@@ -285,6 +288,68 @@ func (g iamGate) Simulate(ctx context.Context, roleARN string, actions []string)
 		}
 	}
 	return out, nil
+}
+
+// decisionDenyNotOwn is SimulateResources' decision for a resource the
+// simulation explicitly denies with no matched statement from the role's own
+// policies: a deny from an SCP, which the simulation leaves out of
+// MatchedStatements. It never counts as denied (R17). A permissions boundary
+// is a managed policy, so its Deny can still show as aws-managed or
+// user-managed and pass this check; that is acceptable only because this
+// check can refuse but never pass on its own (the static proof decides).
+const decisionDenyNotOwn = "explicitDeny, but not by the permission set's own policies"
+
+// SimulateResources runs SimulatePrincipalPolicy for one action on
+// resourceARNs and returns each resource's EvalResourceDecision from
+// ResourceSpecificResults, keyed by EvalResourceName (the top-level
+// EvalResourceName is the resource type's ARN template, not a probe). An
+// explicitDeny reads as explicitDeny only when MatchedStatements holds a
+// statement of the role's own policies (inline, AWS managed or customer
+// managed); otherwise it reads as decisionDenyNotOwn, since an SCP-only deny
+// in one region must not vouch for others. A resource with two entries that
+// disagree reads as "inconsistent", never as a deny; one with no entry is
+// absent from the map.
+func (g iamGate) SimulateResources(ctx context.Context, roleARN, action string, resourceARNs []string) (map[string]SimDecision, error) {
+	out := map[string]SimDecision{}
+	p := iam.NewSimulatePrincipalPolicyPaginator(g.iam, &iam.SimulatePrincipalPolicyInput{
+		PolicySourceArn: aws.String(roleARN),
+		ActionNames:     []string{action},
+		ResourceArns:    resourceARNs,
+	})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("iam:SimulatePrincipalPolicy: %w", err)
+		}
+		for _, e := range page.EvaluationResults {
+			if !strings.EqualFold(aws.ToString(e.EvalActionName), action) {
+				continue
+			}
+			for _, r := range e.ResourceSpecificResults {
+				name := aws.ToString(r.EvalResourceName)
+				d := SimDecision{Decision: string(r.EvalResourceDecision), MissingContext: len(r.MissingContextValues) > 0}
+				if r.EvalResourceDecision == iamtypes.PolicyEvaluationDecisionTypeExplicitDeny && !slices.ContainsFunc(r.MatchedStatements, ownStatement) {
+					d.Decision = decisionDenyNotOwn
+				}
+				if prev, dup := out[name]; dup && prev.Decision != d.Decision {
+					d.Decision = "inconsistent"
+				}
+				out[name] = d
+			}
+		}
+	}
+	return out, nil
+}
+
+// ownStatement reports whether a matched statement is from the role's own
+// identity policies: an inline role policy, an AWS managed or a customer
+// managed policy.
+func ownStatement(s iamtypes.Statement) bool {
+	switch s.SourcePolicyType {
+	case iamtypes.PolicySourceTypeRole, iamtypes.PolicySourceTypeAwsManaged, iamtypes.PolicySourceTypeUserManaged:
+		return true
+	}
+	return false
 }
 
 // SourceCallerARN is who the host profile is: sts:GetCallerIdentity with the credentials the profile resolves to, the

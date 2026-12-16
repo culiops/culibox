@@ -231,7 +231,12 @@ type DenySet struct {
 	actions [][]string // each: the Action list of one Deny
 	exempts [][]string // each: the NotAction list of one Deny
 	sids    []string   // the Sid of every Deny statement, conditional or resource-scoped included
+	// scoped is every Deny with Action, no Condition, no NotAction and no
+	// NotResource, whatever its Resource: what DeniesResources reads.
+	scoped []scopedDeny
 }
+
+type scopedDeny struct{ actions, resources []string }
 
 // HasSid reports whether a Deny statement of the documents carries Sid sid,
 // whatever its Action, Resource or Condition (the opted-out marker is a
@@ -303,6 +308,89 @@ func (d DenySet) Denies(action string) bool {
 	return false
 }
 
+// anyPart stands for a template's variable part (region, id) in the static
+// proof. It is a Unicode noncharacter, so no Resource text holds it and only a
+// "*" can match it: a literal or a "?" never stands for every value.
+const anyPart = '\uFFFF'
+
+// DeniesResources reports whether the set's unconditional Denies (Action, no
+// Condition, no NotAction, no NotResource; any Resource) deny the concrete
+// action on every resource each ARN template can name in partition. A Deny
+// counts for a template when an Action entry matches action (as Denies does)
+// and a Resource entry covers the template with ${Partition} filled in and
+// every other ${...} free; several statements may cover different templates.
+//
+// A Resource entry covers a template when it is exactly "*", or when it
+// starts with the literal "arn:<partition>:<service>:" of the template and
+// matchResource matches the rest. No wildcard is accepted in the partition or
+// service segment: AWS forbids one in the service segment, and a strict prefix
+// can only make the proof refuse more, never pass more.
+//
+// It is the static half of the resource-scoped proof; the gate also checks it
+// against a live simulation, which catches a matcher that disagrees with AWS.
+func (d DenySet) DeniesResources(action, partition string, templates []string) bool {
+	if len(templates) == 0 || partition == "" || strings.ContainsAny(partition, "*?:") {
+		return false
+	}
+	for _, t := range templates {
+		arn := fillTemplate(t, partition, string(anyPart))
+		seg := strings.SplitN(arn, ":", 4)
+		if len(seg) != 4 || seg[0] != "arn" || seg[2] == "" || strings.ContainsRune(seg[2], anyPart) {
+			return false
+		}
+		prefix := "arn:" + partition + ":" + seg[2] + ":"
+		covers := func(p string) bool {
+			return p == "*" || (strings.HasPrefix(p, prefix) && matchResource(p[len(prefix):], arn[len(prefix):]))
+		}
+		if !slices.ContainsFunc(d.scoped, func(s scopedDeny) bool {
+			return slices.ContainsFunc(s.actions, func(p string) bool { return MatchAction(p, action) }) &&
+				slices.ContainsFunc(s.resources, covers)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// matchResource reports whether the IAM Resource pattern p matches arn,
+// stricter than AWS and never looser: "*" is any run of characters other than
+// ":", "?" is one character other than ":", and anything else matches itself,
+// case-sensitively. AWS lets a wildcard work within an ARN segment, and a "*"
+// that ends a segment "can expand to match beyond the colon boundaries" (IAM
+// User Guide, Resource element, read 2026-12-16). That last rule is documented
+// vaguely, so it is not modelled: no wildcard here ever crosses ":", not even
+// a trailing "*". The proof's templates hold no ":" after the resource path,
+// so the documented Deny forms still match. An anyPart in arn matches only
+// inside a "*", and a pattern holding anyPart matches nothing.
+func matchResource(p, arn string) bool {
+	pr, ar := []rune(p), []rune(arn)
+	if slices.Contains(pr, anyPart) {
+		return false
+	}
+	pi, ai := 0, 0
+	star, mark := -1, 0
+	for ai < len(ar) {
+		switch {
+		case pi < len(pr) && pr[pi] == '*':
+			star, mark = pi, ai
+			pi++
+		case pi < len(pr) && ar[ai] != anyPart && ((pr[pi] == '?' && ar[ai] != ':') || pr[pi] == ar[ai]):
+			pi++
+			ai++
+		case star >= 0 && ar[mark] != ':': // the "*" absorbs one more character, never a ":"
+			pi = star + 1
+			mark++
+			ai = mark
+		default:
+			return false
+		}
+	}
+	for pi < len(pr) && pr[pi] == '*' {
+		pi++
+	}
+	return pi == len(pr)
+}
+
 // analyse parses every document once and returns the Allow action patterns
 // and the unconditional Denies. With strictAllow false, Allow statements are
 // skipped unchecked and allows is nil.
@@ -328,6 +416,9 @@ func analyse(docs []string, strictAllow bool) (allows []string, ds DenySet, err 
 			case s.effect == "Deny":
 				if s.sid != "" {
 					ds.sids = append(ds.sids, s.sid)
+				}
+				if s.hasAction && !s.hasCondn && !s.hasNotResource {
+					ds.scoped = append(ds.scoped, scopedDeny{actions: s.action, resources: s.resource})
 				}
 				if !s.unconditionalAll() {
 					continue

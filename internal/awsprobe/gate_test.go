@@ -43,10 +43,21 @@ type fakeGate struct {
 	simulated     []string
 	simulatedRole string
 	gotRoleName   string
+	// SimulateResources: resDec answers by resource ARN (default
+	// explicitDeny), resOmit leaves an ARN out of the reply.
+	resDec   map[string]SimDecision
+	resOmit  map[string]bool
+	resErr   error
+	resCalls []resCall
+}
+
+type resCall struct {
+	role, action string
+	resources    []string
 }
 
 func newFakeGate(t *testing.T, fixtures ...string) *fakeGate {
-	f := &fakeGate{caller: gateCaller, role: gateARN, def: SimDecision{Decision: "explicitDeny"}, dec: map[string]SimDecision{}}
+	f := &fakeGate{caller: gateCaller, role: gateARN, def: SimDecision{Decision: "explicitDeny"}, dec: map[string]SimDecision{}, resDec: map[string]SimDecision{}}
 	for _, n := range fixtures {
 		f.docs = append(f.docs, fixture(t, n))
 	}
@@ -95,6 +106,25 @@ func (f *fakeGate) Simulate(_ context.Context, roleARN string, actions []string)
 			d = f.def
 		}
 		out[a] = d
+	}
+	return out, nil
+}
+
+func (f *fakeGate) SimulateResources(_ context.Context, roleARN, action string, resources []string) (map[string]SimDecision, error) {
+	f.resCalls = append(f.resCalls, resCall{role: roleARN, action: action, resources: slices.Clone(resources)})
+	if f.resErr != nil {
+		return nil, f.resErr
+	}
+	out := map[string]SimDecision{}
+	for _, r := range resources {
+		if f.resOmit[r] {
+			continue
+		}
+		d, ok := f.resDec[r]
+		if !ok {
+			d = SimDecision{Decision: "explicitDeny"}
+		}
+		out[r] = d
 	}
 	return out, nil
 }
