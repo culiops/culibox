@@ -97,8 +97,12 @@ Some items cannot be copied yet, and they no longer reach a box:
 
 Limits:
 
-- **A box made before this version keeps what it was made with until it is recreated**: your own skills, MCP servers and plugins, and, after you untick its account, your `CLAUDE.md`, settings, agents and commands too. New session's lines count what a new box would lack, so they may not match an older box that is still running. In such a box, a Library skill with the name of one of your own may be listed twice.
+- **A box made before this version keeps what it was made with until it is recreated**: your own skills, MCP servers and plugins, and, after you untick its account, your `CLAUDE.md`, settings, agents and commands too. New session's lines count what a new box would lack, so they may not match an older box that is still running. In such a box, the agent lists your own skill as `<name>` and a Library skill of that name as `culibox-library:<name>`.
 - **Rolling back to an earlier build** makes the `default` account bring your own setup into boxes again whatever its tick says, skills, MCP servers and plugins included: an earlier build does not read `default-account.json`. Every other ticked account's boxes get your own skills, MCP servers and plugins again too, as before this version. While an item copied from this machine is in the Library, the earlier build reads `library.json` as written by a newer CuliBox: it lists the shipped entries only and refuses every change until you upgrade again, and your copies are kept (see the `library/` row above). `not-carried.json` is not written again when you upgrade again: New session keeps counting from the first record.
+
+## Library skills carry the `culibox-library:` prefix
+
+From this version a box session gets its Library skills as one plugin, `culibox-library`, in every box, for every agent account. The agent lists each skill as `culibox-library:<name>`, and its slash command is `/culibox-library:<name>`. Before, `/<name>` worked for an account without the tick **Bring my own CLAUDE.md, settings, agents and commands into boxes**, and an account with the tick did not load Library skills at all. There is nothing to do: each new session gets them this way, and a running session keeps what it started with. A Library plugin cannot be named `culibox-library`. If a build from before this version added one, it stays in `library.json` with its files, and this version leaves it out and says so once in its log at start ("culibox-library is now a name CuliBox uses").
 
 ## The automatic backup
 
