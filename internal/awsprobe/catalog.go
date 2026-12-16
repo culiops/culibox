@@ -133,7 +133,7 @@ var SecretReturning = map[string]string{
 	"lambda:getfunction":                        "Code.Location in the response is a presigned URL to the function's code package",
 	"lambda:getlayerversion":                    "Content.Location in the response is a presigned URL to the layer archive",
 	"cognito-idp:describeuserpoolclient":        "the response includes the app client's ClientSecret",
-	"apigateway:get":                            "GET /apikeys?includeValues=true returns API key values",
+	"apigateway:get":                            "GET /apikeys?includeValues=true returns API key values, and GET /usageplans/{id}/keys returns each UsagePlanKey.value",
 	"acm:exportcertificate":                     "PrivateKey in the response is the certificate's private key, under a passphrase the caller chooses",
 	"amplify:getapp":                            "basicAuthCredentials in the response is the app's basic-auth username and password",
 	"amplify:getbranch":                         "basicAuthCredentials in the response is the branch's basic-auth username and password",
@@ -157,6 +157,93 @@ var SecretReturning = map[string]string{
 	"sts:assumerolewithsaml":                    "mints temporary credentials from a SAML assertion",
 	"sts:assumerolewithwebidentity":             "mints temporary credentials from a web identity token",
 	"sts:assumeroot":                            "mints temporary root credentials for a member account",
+}
+
+// SecretResource is one SecretResources row.
+type SecretResource struct {
+	// ARNs are the resource ARN templates whose reply carries the secret, in
+	// the Service Authorization Reference's form: ${Partition} is the role's
+	// partition and every other ${...} is a part that can take any value.
+	ARNs []string
+	// Deny is the Resource list a refusal suggests for a scoped Deny, with
+	// ${Partition} to fill in. A test checks it passes the static proof.
+	Deny   []string
+	Source string
+}
+
+// SecretResources lists SecretReturning actions whose secret comes back only
+// on some resources (lowercased action -> row). The gate counts such an action
+// denied when an unconditional Deny in the permission set's own policies
+// covers every ARN template (DenySet.DeniesResources) and a simulation on
+// those resources agrees, so an admin need not deny the whole action. A row
+// needs AWS documentation for each template; no row without it.
+var SecretResources = map[string]SecretResource{
+	"apigateway:get": {
+		ARNs: []string{
+			"arn:${Partition}:apigateway:${Region}::/apikeys",                              // GetApiKeys, includeValues=true
+			"arn:${Partition}:apigateway:${Region}::/apikeys/${ApiKeyId}",                  // GetApiKey, includeValue=true
+			"arn:${Partition}:apigateway:${Region}::/usageplans/${UsagePlanId}/keys",       // GetUsagePlanKeys
+			"arn:${Partition}:apigateway:${Region}::/usageplans/${UsagePlanId}/keys/${Id}", // GetUsagePlanKey
+		},
+		Deny: []string{"arn:${Partition}:apigateway:*::/apikeys*", "arn:${Partition}:apigateway:*::/usageplans/*/keys*"},
+		Source: "AWS Service Authorization Reference, Amazon API Gateway Management resource types (read 2026-12-16); " +
+			"UsagePlanKey.value per the API Gateway API reference (API_UsagePlanKey)",
+	},
+}
+
+// probeRegion and probeID fill a template's ${Region} and other variable parts
+// for the live cross-check, which needs concrete ARNs. The simulator matches
+// an ARN against the policy as text and the gate does not know the binding's
+// region, so a fixed real region is used: us-east-1. The static proof does
+// not use them (it treats each variable part as any value).
+const (
+	probeRegion = "us-east-1"
+	probeID     = "culiboxprobe"
+)
+
+// probes is the row's ARN templates instantiated for the live cross-check.
+func (r SecretResource) probes(partition string) []string {
+	out := make([]string, len(r.ARNs))
+	for i, t := range r.ARNs {
+		t = strings.ReplaceAll(t, "${Region}", probeRegion)
+		out[i] = fillTemplate(t, partition, probeID)
+	}
+	return out
+}
+
+// hint is the refusal's fix for action: deny it outright, or on the row's
+// resources.
+func (r SecretResource) hint(action, partition string) string {
+	res := make([]string, len(r.Deny))
+	for i, d := range r.Deny {
+		res[i] = strings.ReplaceAll(d, "${Partition}", partition)
+	}
+	return "; to fix, deny " + action + " outright, or deny it unconditionally on " + strings.Join(res, " and ")
+}
+
+// fillTemplate replaces ${Partition} in an ARN template with partition and
+// every other ${...} with fill.
+func fillTemplate(t, partition, fill string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(t, "${")
+		if i < 0 {
+			b.WriteString(t)
+			return b.String()
+		}
+		j := strings.IndexByte(t[i:], '}')
+		if j < 0 {
+			b.WriteString(t)
+			return b.String()
+		}
+		b.WriteString(t[:i])
+		if t[i:i+j+1] == "${Partition}" {
+			b.WriteString(partition)
+		} else {
+			b.WriteString(fill)
+		}
+		t = t[i+j+1:]
+	}
 }
 
 // RetiredServices lists service prefixes AWS has retired and removed from the
