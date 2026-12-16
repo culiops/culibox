@@ -139,6 +139,7 @@ The UI states what you give up:
 - Resource-based policies (bucket, queue and key policies) are invisible: AWS cannot simulate them for roles.
 - Denies that live only in an SCP or a permission boundary do not count.
 - Secrets stored in configuration (Lambda environment variables, EC2 user data and launch templates, CloudFront origin headers, SSM parameters, and, with `apigateway:GET` allowed outside the key paths, API Gateway stage variables and integration static parameters) are only reported by the data-read report or not at all, never blocked.
+- Performance Insights reads (`pi:DescribeDimensionKeys`, `pi:GetDimensionKeyDetails`) return SQL text, which can hold literals such as a password in an `ALTER ROLE` statement. Like secrets put in configuration, the gate does not screen it.
 - The gate reads the source profile's settings from the host's AWS config, including `endpoint_url`. A local endpoint set on that profile answers the gate too.
 - The list of reads that return secrets is kept by hand and is not complete. Some reads whose replies may carry a secret are deliberately not blocked, because a deny would remove a core read: Redshift and RDS `PendingModifiedValues.MasterUserPassword`, which AWS documents as a response field and which may be masked (not verified against live AWS), EC2 VPN `PreSharedKey`, and DMS and DataSync `Password`.
 - Actions AWS adds after the catalog snapshot (2026-10-30) are unscreened under a wildcard the permission set already allows, until it is refreshed with `go run ./internal/awsprobe/gencatalog`.

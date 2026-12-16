@@ -435,8 +435,4 @@ var HarmlessMinting = map[string]string{
 	"eks:describeaccessentry":          "an EKS access entry: principal ARN, Kubernetes groups, username, type; no credential",
 	"eks:listaccesspolicies":           "lists the EKS access policy names and ARNs; no credential",
 	"eks:listassociatedaccesspolicies": "the access policy ARNs and scopes associated with an EKS access entry; no credential",
-	// AWS DevOps Agent IAM permissions guide: it lists the resources a registered
-	// service (such as GitHub) can reach. The registration stays server-side
-	// (inferred from the documented purpose; the reply is resource names).
-	"aidevops:searchserviceaccessibleresource": "lists the resources a registered service can reach, such as repository names; the registration is used server-side and no credential is returned (inferred)",
 }
