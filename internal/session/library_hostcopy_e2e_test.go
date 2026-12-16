@@ -384,7 +384,7 @@ func TestSpawnHostCopyEndToEnd(t *testing.T) {
 		}
 
 		// The skill and the plugin are the pinned versions, byte- and mode-equal.
-		if n := sameTree(t, skillDir, filepath.Join(folder, ".claude", "skills", hcSkill), "skill"); n != len(hcSkillFiles) {
+		if n := sameTree(t, skillDir, r.skillFile(s.ID, hcSkill), "skill"); n != len(hcSkillFiles) {
 			t.Errorf("the skill has %d files, the fixture %d", n, len(hcSkillFiles))
 		}
 		if n := sameTree(t, pluginDir, filepath.Join(folder, "plugins", hcPlugin), "plugin"); n != len(hcPluginFiles) {
@@ -413,14 +413,15 @@ func TestSpawnHostCopyEndToEnd(t *testing.T) {
 				}
 			}
 		}
-		hostSide("skill", filepath.Join(folder, ".claude", "skills", hcSkill), hcSkillFiles)
+		hostSide("skill", r.skillFile(s.ID, hcSkill), hcSkillFiles)
 		hostSide("plugin", filepath.Join(folder, "plugins", hcPlugin), hcPluginFiles)
 
-		// The flags: the skills folder by --add-dir, the plugins folder by --plugin-dir.
+		// The flags: one --plugin-dir for the plugins folder, which holds the
+		// skills as the plugin culibox-library (#453), and no --add-dir.
 		if argAfter(argv, "--plugin-dir") != libDir(s.ID)+"/plugins" || count(argv, "--plugin-dir") != 1 {
 			t.Fatalf("argv = %q", argv)
 		}
-		if argAfter(argv, "--add-dir") != libDir(s.ID) {
+		if slices.Contains(argv, "--add-dir") {
 			t.Fatalf("argv = %q", argv)
 		}
 		if end := slices.Index(argv, "--"); end < 0 || slices.Index(argv, "--plugin-dir") > end || slices.Index(argv, "--add-dir") > end {

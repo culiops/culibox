@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
 )
 
@@ -364,6 +365,21 @@ func TestLibraryGuidance(t *testing.T) {
 				t.Fatalf("got  %q\nwant %q", got, c.want)
 			}
 		})
+	}
+}
+
+// #453: a skill is named as the agent lists it (the layout's LibrarySkillAs,
+// culibox-library:<name> for claude). The name rule runs on the bare name
+// first, so a bad name never reaches the mapping or the note.
+func TestLibraryGuidanceSkillAs(t *testing.T) {
+	layout, _ := bundle.LayoutFor("claude")
+	got := libraryGuidanceAs(libNames("grafana"), []string{"pre-flight", "Bad Name", "../x", "tf-review"}, []string{"acme"}, layout.LibrarySkillAs)
+	want := "From the CuliBox library for this project: MCP server grafana; skills culibox-library:pre-flight, culibox-library:tf-review; plugin acme. " + libraryAskSentence
+	if got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	if got := libraryGuidanceAs(nil, []string{"pre-flight"}, nil, nil); got != libraryGuidance(nil, []string{"pre-flight"}, nil) {
+		t.Fatalf("no mapping: %q", got)
 	}
 }
 

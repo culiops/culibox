@@ -3302,7 +3302,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			}
 			argv, bundleDrops, libOwnsMCP, libLines, libGrants = got.argv, got.drops, got.ownsMCP, got.lines, got.grants
 			if noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0 || len(got.plugins) > 0) {
-				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidance(got.mcp, got.skills, got.plugins)), " "))
+				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidanceAs(got.mcp, got.skills, got.plugins, got.skillAs)), " "))
 			}
 			if got.mount != nil {
 				mounts = append(slices.Clip(mounts), *got.mount)

@@ -134,6 +134,7 @@ func TestMarketplaceSources(t *testing.T) {
 		{"name that is not a string", `{"name":7,"source":"./x"}`, PluginBadNameText, "x", ""},
 		{"name of 64 characters", `{"name":"` + strings.Repeat("a", 64) + `","source":"./x"}`, PluginBadNameText, "x", ""},
 		{"bad name beats a bad source", `{"name":"A","source":"/abs"}`, PluginBadNameText, "", ""},
+		{"the skills plugin's name (#453)", `{"name":"culibox-library","source":"./x"}`, PluginBadNameText, "x", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

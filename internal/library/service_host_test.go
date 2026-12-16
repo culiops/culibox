@@ -573,9 +573,11 @@ func TestHostCheckRefusals(t *testing.T) {
 	g.h.link(t, ".claude/skills/awslink", filepath.Join(g.h.home, ".aws", "x"))
 	g.storeSkill(t, "taken1")
 	g.h.plugins(t, installed(map[string]string{
-		"gone@mk": "/opt/elsewhere/gone",
-		"cred@mk": "/x/plugins/cache/mk/cred/1.0",
+		"gone@mk":            "/opt/elsewhere/gone",
+		"cred@mk":            "/x/plugins/cache/mk/cred/1.0",
+		"culibox-library@mk": "/x/plugins/cache/mk/culibox-library/1.0",
 	}), knownClean)
+	g.plugin(t, "culibox-library", map[string]string{".claude-plugin/plugin.json": `{"name":"culibox-library"}`})
 	g.plugin(t, "cred", map[string]string{
 		".claude-plugin/plugin.json": `{"name":"cred"}`,
 		"x.json":                     `{"u":"https://` + "user:" + "pw" + `@git.example.com/r.git"}`,
@@ -592,6 +594,8 @@ func TestHostCheckRefusals(t *testing.T) {
 		{KindSkill, "nothing-here", "host_changed", HostChangedText},
 		{KindPlugin, "gone", "host_" + HostReasonInstallPath, HostInstallPathText},
 		{KindPlugin, "cred", "host_credential_url", HostCredentialURLText},
+		// #453: the plugin a session's Library skills come in.
+		{KindPlugin, "culibox-library", "host_" + HostReasonBadName, PluginBadNameText},
 		{KindMCP, "nothing-here", "host_changed", HostChangedText},
 	}
 	for _, c := range cases {

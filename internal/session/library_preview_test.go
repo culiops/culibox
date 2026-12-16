@@ -151,7 +151,7 @@ func (r previewRig) spawnSaw(t *testing.T, s *Session, picks []config.LibraryPic
 			}
 		}
 	}
-	if ents, err := os.ReadDir(filepath.Join(r.folder(s.ID), ".claude", "skills")); err == nil {
+	if ents, err := os.ReadDir(filepath.Join(append([]string{r.folder(s.ID)}, libSkillsAt...)...)); err == nil {
 		for _, e := range ents {
 			skills = append(skills, e.Name())
 		}
@@ -648,11 +648,21 @@ func TestPreviewLibraryPluginEqualsSpawn(t *testing.T) {
 			}
 			s := r.spawn(t, "")
 			gotMCP, gotSkills, gotDrops := r.spawnSaw(t, s, tc.picks)
+			// The skills come as the plugin culibox-library (#453): it is
+			// there exactly when a skill is, and it is no Library plugin.
 			var gotPlugins []string
+			skillsPlugin := false
 			if ents, err := os.ReadDir(filepath.Join(r.folder(s.ID), "plugins")); err == nil {
 				for _, e := range ents {
+					if e.Name() == "culibox-library" {
+						skillsPlugin = true
+						continue
+					}
 					gotPlugins = append(gotPlugins, e.Name())
 				}
+			}
+			if skillsPlugin != (len(gotSkills) > 0) {
+				t.Fatalf("skills plugin %v, skills %v", skillsPlugin, gotSkills)
 			}
 			if tc.bin == "bash" {
 				gotDrops = nil

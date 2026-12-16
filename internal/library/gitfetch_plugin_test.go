@@ -189,6 +189,8 @@ func TestFetchPluginBrowseFolder(t *testing.T) {
 	fx.write("plugins/noname/a.md", "a\n", 0o644)
 	fx.write("plugins/Caps/.claude-plugin/plugin.json", `{"name":"Caps"}`, 0o644)
 	fx.write("plugins/mismatch/.claude-plugin/plugin.json", `{"name":"other"}`, 0o644)
+	fx.write("plugins/lib/.claude-plugin/plugin.json", `{"name":"culibox-library"}`, 0o644)
+	fx.write("plugins/culibox-library/.claude-plugin/plugin.json", `{"version":"1"}`, 0o644)
 	fx.commit("two")
 
 	t.Run("Marketplace says it is a plugin", func(t *testing.T) {
@@ -228,6 +230,14 @@ func TestFetchPluginBrowseFolder(t *testing.T) {
 		f := newFetcher(t, fx)
 		_, err := f.Plugin(context.Background(), browseAddr("main", "plugins/Caps"), "")
 		wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(reasonPluginName))
+	})
+	// #453: culibox-library is the plugin a session's Library skills come in.
+	t.Run("the skills plugin's name, from plugin.json or the folder", func(t *testing.T) {
+		for _, dir := range []string{"plugins/lib", "plugins/culibox-library"} {
+			f := newFetcher(t, fx)
+			_, err := f.Plugin(context.Background(), browseAddr("main", dir), "")
+			wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(reasonPluginName))
+		}
 	})
 	t.Run("a name that plugin.json contradicts", func(t *testing.T) {
 		f := newFetcher(t, fx)

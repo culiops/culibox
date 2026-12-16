@@ -357,6 +357,10 @@ func (s *Service) hostPluginRows(set bundle.HostSetup, withHooks bool) []hostPlu
 			r.row.Reason, r.row.ReasonText = HostReasonPlace, hostRefusalText(bundle.ReasonImportOutsideHome)
 		case !ValidName(p.Name):
 			r.row.Reason, r.row.ReasonText = HostReasonBadName, BadNameText
+		case !pluginNameOK(p.Name):
+			// The plugin a session's Library skills come in (#453): the
+			// marketplace row's words for a name a plugin cannot take.
+			r.row.Reason, r.row.ReasonText = HostReasonBadName, PluginBadNameText
 		default:
 			if _, ok := s.st.Get(KindPlugin, p.Name); ok {
 				r.row.take(p.Name)

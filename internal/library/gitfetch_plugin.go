@@ -301,7 +301,7 @@ func (r *fetchRun) pluginName(ctx context.Context, idx map[string]treeEntry, dir
 	default:
 		name = path.Base(strings.TrimSuffix(GitURL(a), ".git"))
 	}
-	if !ValidName(name) {
+	if !pluginNameOK(name) {
 		return "", refuseUnsafe(reasonPluginName)
 	}
 	return name, nil

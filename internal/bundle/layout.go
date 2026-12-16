@@ -1,6 +1,10 @@
 package bundle
 
-import "path/filepath"
+import (
+	"path"
+	"path/filepath"
+	"strings"
+)
 
 // Mount is a read-only bind mount a bundle needs inside the box. Declared here
 // rather than reusing the box package's type so the two packages stay
@@ -13,12 +17,21 @@ type Layout struct {
 	Bin    string
 	Mounts func(dir, home string) []Mount
 	Flags  func(dir string) []string
-	// LibraryFlags points the agent at one session's Library folder, an in-box
-	// path under BoxLibraryDir; nil for an agent that takes no Library skills.
-	// LibrarySkills is where, under that folder, the skills are laid out (a
-	// relative slash path): both are the agent's own convention (design §18).
-	LibraryFlags  func(dir string) []string
-	LibrarySkills string
+	// LibrarySkillsPlugin is the plugin a session's Library skills are
+	// delivered in: one folder of that name in LibraryPlugins, holding the
+	// skills in LibrarySkills (a relative slash path in the plugin's folder),
+	// one folder per skill, and LibrarySkillsManifest. The agent is pointed at
+	// it by LibraryPluginFlags, as at a Library plugin. No Library plugin may
+	// take the name in any letter case (ReservedPluginName). "" for an agent
+	// that takes no Library skills. All of it is the agent's own convention
+	// (design §18).
+	LibrarySkillsPlugin string
+	LibrarySkills       string
+	// LibrarySkillsManifest is that plugin's manifest: its relative slash path
+	// in the plugin's folder and its content, a fresh copy on each call.
+	LibrarySkillsManifest func() (rel string, body []byte)
+	// LibrarySkillAs is the name the agent lists a Library skill under.
+	LibrarySkillAs func(name string) string
 	// LibraryPluginFlags points the agent at a folder of plugins, one child
 	// folder per plugin (an in-box path under BoxLibraryDir); nil for an agent
 	// that takes no plugins, which leaves every Library plugin out. LibraryPlugins
@@ -37,6 +50,9 @@ const BoxBundleDir = "/opt/agent-bundle"
 // folder per box, holding one folder per session (library.Sessions).
 const BoxLibraryDir = "/opt/agent-library"
 
+// libraryPluginName is the claude layout's plugin of Library skills.
+const libraryPluginName = "culibox-library"
+
 // layouts is the registry. Only the Claude CLI is implemented; another agent
 // means another entry, not a redesign.
 var layouts = []Layout{
@@ -49,7 +65,7 @@ var layouts = []Layout{
 				{Host: dir, Box: BoxBundleDir},
 				{Host: filepath.Join(dir, "CLAUDE.md"), Box: filepath.Join(cfg, "CLAUDE.md")},
 				// No skills mount: a bundle carries no skills (they come from
-				// the Library, through LibraryFlags).
+				// the Library, as the skills plugin).
 				{Host: filepath.Join(dir, "agents"), Box: filepath.Join(cfg, "agents")},
 				{Host: filepath.Join(dir, "commands"), Box: filepath.Join(cfg, "commands")},
 			}
@@ -68,18 +84,23 @@ var layouts = []Layout{
 				"--strict-mcp-config",
 			}
 		},
-		// A read-only <dir>/.claude/skills/<name>/SKILL.md given by --add-dir
-		// <dir> loads, after the user's own skills (measured on claude 2.1.325,
-		// design section 12 item 3b). --add-dir is variadic too, so it is never
-		// the last option before a positional: Build puts "--" first.
-		LibraryFlags:  func(dir string) []string { return []string{"--add-dir", dir} },
-		LibrarySkills: ".claude/skills",
+		// The Library skills are one plugin of the session's plugins folder:
+		// a skill in an --add-dir folder is not loaded under --setting-sources
+		// user (#453), a plugin's skills are, for every account, listed as
+		// culibox-library:<name> (measured on claude 2.1.325). The manifest
+		// holds the name and a version only: no hook, server or other part.
+		LibrarySkillsPlugin: libraryPluginName,
+		LibrarySkills:       "skills",
+		LibrarySkillsManifest: func() (string, []byte) {
+			return ".claude-plugin/plugin.json", []byte(`{"name": "` + libraryPluginName + `", "version": "1.0.0"}` + "\n")
+		},
+		LibrarySkillAs: func(name string) string { return libraryPluginName + ":" + name },
 		// "--plugin-dir <folder of plugins>" loads each child of the folder as a
 		// plugin, from a read-only folder, and a Library plugin replaces a host
 		// plugin of its name; with --strict-mcp-config a plugin's own MCP servers
 		// are not loaded, so only the servers CuliBox composes run (design section
 		// 19.1, items 1, 2 and 4, measured). The flag is
-		// last before a positional either: Build puts "--" first, as for --add-dir.
+		// never last before a positional: Build puts "--" first.
 		LibraryPluginFlags: func(dir string) []string { return []string{"--plugin-dir", dir} },
 		LibraryPlugins:     "plugins",
 	},
@@ -109,4 +130,32 @@ func (l Layout) MountsFor(dir, home string, exists func(string) bool) []Mount {
 		}
 	}
 	return out
+}
+
+// TakesLibrarySkills reports whether the agent takes Library skills: as one
+// plugin of its plugins folder.
+func (l Layout) TakesLibrarySkills() bool {
+	return l.LibrarySkillsPlugin != "" && l.LibrarySkills != "" && l.LibrarySkillsManifest != nil &&
+		l.LibrarySkillAs != nil && l.LibraryPluginFlags != nil && l.LibraryPlugins != ""
+}
+
+// LibrarySkillsDir is where, under a session's Library folder, the skills are
+// laid out (a relative slash path): the skills folder of the skills plugin. ""
+// for an agent that takes no Library skills.
+func (l Layout) LibrarySkillsDir() string {
+	if !l.TakesLibrarySkills() {
+		return ""
+	}
+	return path.Join(l.LibraryPlugins, l.LibrarySkillsPlugin, l.LibrarySkills)
+}
+
+// ReservedPluginName reports whether name, in any letter case, is the plugin
+// some agent's layout delivers Library skills in: no Library plugin may take it.
+func ReservedPluginName(name string) bool {
+	for _, l := range layouts {
+		if l.LibrarySkillsPlugin != "" && strings.EqualFold(name, l.LibrarySkillsPlugin) {
+			return true
+		}
+	}
+	return false
 }

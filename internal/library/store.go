@@ -56,7 +56,7 @@ func maxPerKind(k Kind) int {
 }
 
 var (
-	// ErrReserved: an MCP entry may not take a name CuliBox itself uses.
+	// ErrReserved: an MCP entry or a plugin may not take a name CuliBox itself uses.
 	ErrReserved = errors.New("library: that name is reserved")
 	// ErrNameTaken: the kind already has an entry of that name.
 	ErrNameTaken = errors.New("library: an entry with that name already exists")
@@ -218,8 +218,9 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 		if e.Origin != OriginAdded {
 			return nil, nil, nil, corrupt(fmt.Sprintf("%s %q is not an added entry", e.Kind, e.Name))
 		}
-		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) {
-			// A later CuliBox started to use this name. The row is not loaded
+		if e.Kind == KindMCP && slices.Contains(shippedNames(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
+			// A later CuliBox started to use this name (for a plugin: the one
+			// a session's Library skills come in, #453). The row is not loaded
 			// and not dropped: it stays in the file for the user to sort out.
 			kept = append(kept, raw)
 			leftOut = append(leftOut, e.Name+" is now a name CuliBox uses")
@@ -499,7 +500,7 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			return errors.New("library: an MCP entry holds no files")
 		}
 	}
-	if e.Kind == KindMCP && slices.Contains(s.reserved(), e.Name) {
+	if e.Kind == KindMCP && slices.Contains(s.reserved(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
 		return fmt.Errorf("%w: %s", ErrReserved, e.Name)
 	}
 	if _, ok := s.get(e.Kind, e.Name); ok {
@@ -1039,7 +1040,8 @@ func (v Version) clone() Version {
 // versions/<kind>/<name> of no entry, a commit folder that is not one of the
 // entry's live versions (liveCommits: current, previous and the stored
 // candidate), and a link or file where a folder belongs (removed as itself,
-// never followed). It is cleanup after a failed removal and is not audited. It
+// never followed). The folders of a row the file keeps but this build left
+// out are left alone. It is cleanup after a failed removal and is not audited. It
 // refuses to run when library.json was not loaded, since then nothing says
 // what is live. Kind folders this build does not know are left alone.
 func (s *Store) SweepVersions() error {
@@ -1059,6 +1061,18 @@ func (s *Store) SweepVersions() error {
 	live := map[[2]string]Entry{}
 	for _, e := range s.added {
 		live[[2]string{string(e.Kind), e.Name}] = e
+	}
+	// A row kept in the file but not loaded (a name CuliBox now uses) keeps
+	// its folders: a build that loads it again still has its copy.
+	kept := map[[2]string]bool{}
+	for _, raw := range s.kept {
+		var r struct {
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(raw, &r) == nil {
+			kept[[2]string{r.Kind, r.Name}] = true
+		}
 	}
 	var errs []error
 	list := func(rel string) []fs.DirEntry {
@@ -1084,6 +1098,9 @@ func (s *Store) SweepVersions() error {
 			continue
 		}
 		for _, nd := range list(kRel) {
+			if kept[[2]string{kd.Name(), nd.Name()}] && nd.IsDir() {
+				continue
+			}
 			e, isLive := live[[2]string{kd.Name(), nd.Name()}]
 			if !isLive || !nd.IsDir() {
 				remove(path.Join(kRel, nd.Name()))

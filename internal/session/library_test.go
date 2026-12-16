@@ -218,6 +218,15 @@ func pick(kind, name string) config.LibraryPick { return config.LibraryPick{Kind
 
 func libDir(id string) string { return bundle.BoxLibraryDir + "/" + id }
 
+// libSkillsAt is where a session's folder holds the skills plugin's skills
+// (#453: the claude layout's plugins/culibox-library/skills), as path elements.
+var libSkillsAt = []string{"plugins", "culibox-library", "skills"}
+
+// skillFile is a file of a copied skill in a session's folder on the host.
+func (r libRig) skillFile(id, skill string, rel ...string) string {
+	return filepath.Join(append(append([]string{r.folder(id)}, libSkillsAt...), append([]string{skill}, rel...)...)...)
+}
+
 // readLibDoc reads a session's mcp.json from its folder.
 func (r libRig) readLibDoc(t *testing.T, id string) map[string]map[string]any {
 	t.Helper()
@@ -257,27 +266,34 @@ func notInThisBox(kind, name string) bundle.Drop {
 	return bundle.Drop{Kind: kind, Name: name, Entry: name, Code: bundle.CodeImage, Reason: "not available in this box"}
 }
 
-func TestSpawnLibrarySkillsAddDir(t *testing.T) {
+// #453: the Library skills are one plugin, culibox-library, in the session's
+// plugins folder, given by --plugin-dir: a skills-only session gets that one
+// flag, no --add-dir, and the MCP flags it would have had without them.
+func TestSpawnLibrarySkillsPluginDir(t *testing.T) {
 	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("skill", "tf-review")})
 	r.addSkill(t, "tf-review")
 	s := r.spawn(t, "hello")
 	argv := r.boxes.lastArgv
-	i := slices.Index(argv, "--add-dir")
-	if count(argv, "--add-dir") != 1 || i+1 >= len(argv) || argv[i+1] != libDir(s.ID) {
+	i := slices.Index(argv, "--plugin-dir")
+	if count(argv, "--plugin-dir") != 1 || i+1 >= len(argv) || argv[i+1] != libDir(s.ID)+"/plugins" || slices.Contains(argv, "--add-dir") {
 		t.Fatalf("argv = %q", argv)
 	}
 	if end := slices.Index(argv, "--"); end < 0 || i > end || argv[end+1] != "hello" {
-		t.Fatalf("--add-dir is not before --: %q", argv)
+		t.Fatalf("--plugin-dir is not before --: %q", argv)
 	}
-	if argAfter(argv, "--mcp-config") != "/opt/agent-bundle/mcp.json" {
-		t.Fatalf("a skills-only session changed the MCP config: %q", argv)
+	if argAfter(argv, "--mcp-config") != "/opt/agent-bundle/mcp.json" || count(argv, "--strict-mcp-config") != 1 {
+		t.Fatalf("a skills-only session changed the MCP flags: %q", argv)
 	}
 	for _, p := range []string{"SKILL.md", "scripts/run.sh"} {
 		want, _ := os.ReadFile(filepath.Join(r.lib.versions["tf-review"], p))
-		got, err := os.ReadFile(filepath.Join(r.folder(s.ID), ".claude", "skills", "tf-review", p))
+		got, err := os.ReadFile(r.skillFile(s.ID, "tf-review", p))
 		if err != nil || string(got) != string(want) {
 			t.Fatalf("%s copied as %q, %v", p, got, err)
 		}
+	}
+	man, err := os.ReadFile(filepath.Join(r.folder(s.ID), "plugins", "culibox-library", ".claude-plugin", "plugin.json"))
+	if err != nil || string(man) != `{"name": "culibox-library", "version": "1.0.0"}`+"\n" {
+		t.Fatalf("manifest %q, %v", man, err)
 	}
 	if _, err := os.Lstat(filepath.Join(r.folder(s.ID), "mcp.json")); !os.IsNotExist(err) {
 		t.Fatalf("a skills-only session got an MCP config: %v", err)
@@ -287,6 +303,34 @@ func TestSpawnLibrarySkillsAddDir(t *testing.T) {
 	}
 	if len(codedDrops(s.BundleDrops)) != 0 {
 		t.Fatalf("drops = %+v", s.BundleDrops)
+	}
+}
+
+// #453: both account kinds get the skills plugin by --plugin-dir and no
+// --add-dir. An inheriting account keeps --setting-sources user (it stops a
+// workspace settings.json from running hooks); under it Claude Code leaves an
+// --add-dir folder's skills out, a plugin's it loads.
+func TestSpawnLibrarySkillsEveryAccountKind(t *testing.T) {
+	for name, acct := range map[string]account.Resolved{
+		"default, tick on": account.DefaultResolved(""),
+		"inheriting":       workAccount(true),
+		"not inheriting":   workAccount(false),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := libManager(t, "claude", acct, libBundles(), []config.LibraryPick{pick("skill", "tf-review")})
+			r.addSkill(t, "tf-review")
+			s := r.spawn(t, "")
+			argv := r.boxes.lastArgv
+			if count(argv, "--plugin-dir") != 1 || argAfter(argv, "--plugin-dir") != libDir(s.ID)+"/plugins" || slices.Contains(argv, "--add-dir") {
+				t.Fatalf("argv = %q", argv)
+			}
+			if acct.InheritPersonal && argAfter(argv, "--setting-sources") != "user" {
+				t.Fatalf("an inheriting account lost --setting-sources user: %q", argv)
+			}
+			if _, err := os.Stat(r.skillFile(s.ID, "tf-review", "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -304,8 +348,8 @@ func TestSpawnLibraryMCPConfigPath(t *testing.T) {
 	if argAfter(argv, "--mcp-config") != libDir(s.ID)+"/mcp.json" || count(argv, "--mcp-config") != 1 || count(argv, "--strict-mcp-config") != 1 {
 		t.Fatalf("argv = %q", argv)
 	}
-	if slices.Contains(argv, "--add-dir") {
-		t.Fatalf("no skill, but --add-dir: %q", argv)
+	if slices.Contains(argv, "--add-dir") || slices.Contains(argv, "--plugin-dir") {
+		t.Fatalf("no skill and no plugin, but a folder flag: %q", argv)
 	}
 	doc := r.readLibDoc(t, s.ID)
 	if g := doc["grafana"]; g["command"] != bundle.EntryLauncher || !slices.Equal(anyStrings(g["args"]), []string{"grafana-tok", "--", "mcp-grafana"}) {
@@ -444,7 +488,7 @@ func TestSpawnLibrarySkillsLeftOutWhenTheBundleFailed(t *testing.T) {
 	r := libManager(t, "claude", account.DefaultResolved(""), b, []config.LibraryPick{pick("skill", "tf-review")})
 	r.addSkill(t, "tf-review")
 	s := r.spawn(t, "")
-	if !slices.Contains(s.BundleDrops, notInThisBox("skill", "tf-review")) || slices.Contains(r.boxes.lastArgv, "--add-dir") {
+	if !slices.Contains(s.BundleDrops, notInThisBox("skill", "tf-review")) || slices.Contains(r.boxes.lastArgv, "--plugin-dir") {
 		t.Fatalf("drops %+v, argv %q", s.BundleDrops, r.boxes.lastArgv)
 	}
 	if got := r.boxFolderEntries(t); len(got) != 0 {
@@ -509,7 +553,7 @@ func TestSpawnEveryBoxAsksTheLibraryMount(t *testing.T) {
 	r := libManager(t, "bash", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("mcp", "docs-kb")})
 	s := r.spawn(t, "")
 	mentions := slices.ContainsFunc(r.boxes.lastArgv, func(a string) bool { return strings.Contains(a, bundle.BoxLibraryDir) })
-	if libMount(r.boxes) == nil || mentions || slices.Contains(r.boxes.lastArgv, "--add-dir") || len(r.boxFolderEntries(t)) != 0 || len(s.BundleDrops) != 0 {
+	if libMount(r.boxes) == nil || mentions || slices.Contains(r.boxes.lastArgv, "--plugin-dir") || len(r.boxFolderEntries(t)) != 0 || len(s.BundleDrops) != 0 {
 		t.Fatalf("shell: argv %q, folder %q, drops %+v", r.boxes.lastArgv, r.boxFolderEntries(t), s.BundleDrops)
 	}
 }
@@ -526,7 +570,7 @@ func TestSpawnWithoutPicksKeepsMCPArgs(t *testing.T) {
 	if !slices.Equal(r.boxes.lastArgv, todayBoxes.lastArgv) {
 		t.Fatalf("argv = %q\ntoday %q", r.boxes.lastArgv, todayBoxes.lastArgv)
 	}
-	if slices.Contains(r.boxes.lastArgv, "--add-dir") || len(r.boxFolderEntries(t)) != 0 {
+	if slices.Contains(r.boxes.lastArgv, "--plugin-dir") || len(r.boxFolderEntries(t)) != 0 {
 		t.Fatalf("argv %q, folder %q", r.boxes.lastArgv, r.boxFolderEntries(t))
 	}
 	if len(s.BundleDrops) != 0 || r.bundles.libCalls != 0 {
@@ -649,7 +693,7 @@ func TestNoHostSkillClashAfterTrim(t *testing.T) {
 					t.Fatalf("drops = %+v", s.BundleDrops)
 				}
 			}
-			ents, _ := os.ReadDir(filepath.Join(r.folder(s.ID), ".claude", "skills"))
+			ents, _ := os.ReadDir(filepath.Join(append([]string{r.folder(s.ID)}, libSkillsAt...)...))
 			if len(ents) != 2 {
 				t.Fatalf("copied %v", ents)
 			}
@@ -658,7 +702,8 @@ func TestNoHostSkillClashAfterTrim(t *testing.T) {
 }
 
 // A skill whose copy fails its inventory check is left out, never half there;
-// when no skill is left the agent gets no --add-dir.
+// when no skill is left the agent gets no --plugin-dir and there is no skills
+// plugin.
 func TestSpawnLibrarySkillThatFailsItsCheck(t *testing.T) {
 	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("skill", "tf-review")})
 	r.addSkill(t, "tf-review")
@@ -666,14 +711,14 @@ func TestSpawnLibrarySkillThatFailsItsCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := r.spawn(t, "")
-	if slices.Contains(r.boxes.lastArgv, "--add-dir") {
+	if slices.Contains(r.boxes.lastArgv, "--plugin-dir") || slices.Contains(r.boxes.lastArgv, "--add-dir") {
 		t.Fatalf("argv = %q", r.boxes.lastArgv)
 	}
 	if !slices.Equal(s.BundleDrops, []bundle.Drop{notInThisBox("skill", "tf-review")}) {
 		t.Fatalf("drops = %+v", s.BundleDrops)
 	}
-	if _, err := os.Lstat(filepath.Join(r.folder(s.ID), ".claude", "skills", "tf-review")); !os.IsNotExist(err) {
-		t.Fatalf("a partial skill: %v", err)
+	if _, err := os.Lstat(filepath.Join(r.folder(s.ID), "plugins", "culibox-library")); !os.IsNotExist(err) {
+		t.Fatalf("a skills plugin with no skill: %v", err)
 	}
 }
 
@@ -767,14 +812,13 @@ func TestLibFallbackApply(t *testing.T) {
 	for _, c := range cases {
 		for _, skills := range []bool{false, true} {
 			for _, plugins := range []bool{false, true} {
-				var dirFlags, pluginFlags []string
-				if skills {
-					dirFlags = layout.LibraryFlags(pending)
-				}
-				if plugins {
+				// The skills and the plugins share one --plugin-dir (#453);
+				// only a Library plugin needs --strict-mcp-config.
+				var pluginFlags []string
+				if skills || plugins {
 					pluginFlags = layout.LibraryPluginFlags(pending + "/" + layout.LibraryPlugins)
 				}
-				args, fb := libArgs(c.plain, pending+"/mcp.json", true, dirFlags, pluginFlags)
+				args, fb := libArgs(c.plain, pending+"/mcp.json", true, pluginFlags, plugins)
 				with := slices.Concat([]string{"claude", "--model", "x"}, args, []string{"--append-system-prompt", "note", "--", "hi"})
 				without := slices.Concat([]string{"claude", "--model", "x"}, c.plain, []string{"--append-system-prompt", "note", "--", "hi"})
 				if got := fb.apply(with); !slices.Equal(got, without) {
@@ -783,19 +827,23 @@ func TestLibFallbackApply(t *testing.T) {
 				if count(args, "--strict-mcp-config") != 1 || argAfter(args, "--mcp-config") != pending+"/mcp.json" {
 					t.Fatalf("%s: args = %q", c.name, args)
 				}
-				if plugins != (argAfter(args, "--plugin-dir") == pending+"/plugins") {
-					t.Fatalf("%s (plugins %v): args = %q", c.name, plugins, args)
+				if (skills || plugins) != (argAfter(args, "--plugin-dir") == pending+"/plugins") || count(args, "--plugin-dir") > 1 || slices.Contains(args, "--add-dir") {
+					t.Fatalf("%s (skills %v, plugins %v): args = %q", c.name, skills, plugins, args)
 				}
 			}
 		}
 	}
-	// Skills only: the config flag is never touched.
-	args, fb := libArgs(bundleFlags, pending+"/mcp.json", false, layout.LibraryFlags(pending), nil)
-	if argAfter(args, "--mcp-config") != "/opt/agent-bundle/mcp.json" || !slices.Equal(fb.apply(args), bundleFlags) {
+	// Skills only: the config flags are never touched, and no --strict-mcp-config is added.
+	args, fb := libArgs(bundleFlags, pending+"/mcp.json", false, layout.LibraryPluginFlags(pending+"/plugins"), false)
+	if argAfter(args, "--mcp-config") != "/opt/agent-bundle/mcp.json" || argAfter(args, "--plugin-dir") != pending+"/plugins" || !slices.Equal(fb.apply(args), bundleFlags) {
 		t.Fatalf("args %q", args)
 	}
+	own := []string{"--mcp-config", "/home/u/own.json"}
+	if args, fb := libArgs(own, pending+"/mcp.json", false, layout.LibraryPluginFlags(pending+"/plugins"), false); slices.Contains(args, "--strict-mcp-config") || !slices.Equal(fb.apply(args), own) {
+		t.Fatalf("skills only, own config: args %q", args)
+	}
 	// Plugins only: the same.
-	args, fb = libArgs(bundleFlags, pending+"/mcp.json", false, nil, layout.LibraryPluginFlags(pending+"/plugins"))
+	args, fb = libArgs(bundleFlags, pending+"/mcp.json", false, layout.LibraryPluginFlags(pending+"/plugins"), true)
 	if argAfter(args, "--mcp-config") != "/opt/agent-bundle/mcp.json" || argAfter(args, "--plugin-dir") != pending+"/plugins" || !slices.Equal(fb.apply(args), bundleFlags) {
 		t.Fatalf("args %q", args)
 	}
@@ -825,7 +873,7 @@ func TestSpawnLibraryLinesSurviveC7(t *testing.T) {
 		r.addSkill(t, "tf-review")
 		r.boxes.liveWithoutPaths = []string{bundle.BoxSessionMCPDir}
 		s := r.spawn(t, "")
-		if argAfter(r.boxes.lastArgv, "--mcp-config") != "/opt/agent-bundle/mcp.json" || argAfter(r.boxes.lastArgv, "--add-dir") != libDir(s.ID) {
+		if argAfter(r.boxes.lastArgv, "--mcp-config") != "/opt/agent-bundle/mcp.json" || argAfter(r.boxes.lastArgv, "--plugin-dir") != libDir(s.ID)+"/plugins" {
 			t.Fatalf("argv = %q", r.boxes.lastArgv)
 		}
 		want := []bundle.Drop{{Kind: "mcp", Name: "atlassian", Entry: "atlassian", Code: bundle.CodeCredential, Provider: "Atlassian", Reason: "needs an Atlassian token"}}
@@ -869,10 +917,10 @@ func TestSpawnLibraryFromTheStore(t *testing.T) {
 	if sn := anyStrings(doc["sentry"]["args"]); doc["sentry"]["command"] != bundle.EntryLauncher || len(sn) < 3 || sn[0] != "sentry-tok" {
 		t.Fatalf("sentry = %v (doc %v)", doc["sentry"], doc)
 	}
-	if b, err := os.ReadFile(filepath.Join(r.folder(s.ID), ".claude", "skills", "tf-review", "SKILL.md")); err != nil || !strings.Contains(string(b), "Review.") {
+	if b, err := os.ReadFile(r.skillFile(s.ID, "tf-review", "SKILL.md")); err != nil || !strings.Contains(string(b), "Review.") {
 		t.Fatalf("skill copy %q, %v", b, err)
 	}
-	if argAfter(r.boxes.lastArgv, "--add-dir") != libDir(s.ID) || len(s.BundleDrops) != 0 {
+	if argAfter(r.boxes.lastArgv, "--plugin-dir") != libDir(s.ID)+"/plugins" || len(s.BundleDrops) != 0 {
 		t.Fatalf("argv %q, drops %+v", r.boxes.lastArgv, s.BundleDrops)
 	}
 }
@@ -896,9 +944,9 @@ func TestSpawnStartNoteHasLibraryLine(t *testing.T) {
 	r.spawn(t, "hello")
 	note := noteOf(t, r.boxes.lastArgv)
 	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " +
-		libraryGuidance(libNames("grafana"), []string{"tf-review"}, nil)
+		libraryGuidanceAs(libNames("grafana"), []string{"tf-review"}, nil, func(n string) string { return "culibox-library:" + n })
 	if note != want || !strings.HasSuffix(note, libraryAskSentence) ||
-		!strings.Contains(note, "From the CuliBox library for this project: MCP server grafana; skill tf-review. ") {
+		!strings.Contains(note, "From the CuliBox library for this project: MCP server grafana; skill culibox-library:tf-review. ") {
 		t.Fatalf("note = %q\nwant   %q", note, want)
 	}
 	if i, end := slices.Index(r.boxes.lastArgv, "--append-system-prompt"), slices.Index(r.boxes.lastArgv, "--"); end < 0 || i > end {
@@ -932,7 +980,7 @@ func TestLibraryGuidanceOnlyLoaded(t *testing.T) {
 	}
 	r.spawn(t, "")
 	note := noteOf(t, r.boxes.lastArgv)
-	if !strings.HasSuffix(note, "From the CuliBox library for this project: MCP server grafana; skill good. "+libraryAskSentence) {
+	if !strings.HasSuffix(note, "From the CuliBox library for this project: MCP server grafana; skill culibox-library:good. "+libraryAskSentence) {
 		t.Fatalf("note = %q", note)
 	}
 	for _, n := range []string{"sentry", "docs-kb", "bad"} {
@@ -979,7 +1027,7 @@ func TestLibraryGuidanceFromEntriesCarriesNoFreeText(t *testing.T) {
 			t.Fatalf("%q is in the note: %q", bad, note)
 		}
 	}
-	if !strings.Contains(note, "MCP server docs-kb; skill tf-review.") {
+	if !strings.Contains(note, "MCP server docs-kb; skill culibox-library:tf-review.") {
 		t.Fatalf("note = %q", note)
 	}
 }
@@ -1105,6 +1153,9 @@ func TestLibraryPlanPluginArgs(t *testing.T) {
 	}
 	if slices.Contains(argv, "--add-dir") {
 		t.Fatalf("a plugin-only session got --add-dir: %q", argv)
+	}
+	if _, err := os.Lstat(filepath.Join(r.folder(s.ID), "plugins", "culibox-library")); !os.IsNotExist(err) {
+		t.Fatalf("a plugin-only session got a skills plugin: %v", err)
 	}
 	if argAfter(argv, "--mcp-config") != libDir(s.ID)+"/mcp.json" || count(argv, "--mcp-config") != 1 || count(argv, "--strict-mcp-config") != 1 {
 		t.Fatalf("the MCP flags changed: %q", argv)
@@ -1235,8 +1286,11 @@ func TestSpawnLibraryPluginThatFailsItsCheck(t *testing.T) {
 	}
 	s := r.spawn(t, "")
 	argv := r.boxes.lastArgv
-	if argAfter(argv, "--plugin-dir") != libDir(s.ID)+"/plugins" || argAfter(argv, "--add-dir") != libDir(s.ID) {
+	if argAfter(argv, "--plugin-dir") != libDir(s.ID)+"/plugins" || count(argv, "--plugin-dir") != 1 || slices.Contains(argv, "--add-dir") {
 		t.Fatalf("the rest of the Library did not load: %q", argv)
+	}
+	if _, err := os.Stat(r.skillFile(s.ID, "tf-review", "SKILL.md")); err != nil {
+		t.Fatalf("the skill: %v", err)
 	}
 	if !slices.Contains(s.BundleDrops, notInThisBox("plugin", "acme")) {
 		t.Fatalf("drops = %+v", s.BundleDrops)
@@ -1258,8 +1312,10 @@ func TestSpawnLibraryPluginThatFailsItsCheck(t *testing.T) {
 	}
 }
 
-// When every plugin of a session fails its check, there is no plugins folder
-// to point at: --plugin-dir is taken out, as --add-dir is for skills.
+// When every plugin of a session fails its check and it has no skill, there is
+// no plugins folder to point at: --plugin-dir is taken out. With a skill, the
+// flag stays for the skills plugin, and the --strict-mcp-config the Library
+// added for its plugins goes (#453).
 func TestSpawnLibraryNoPluginMadeItTakesTheFlagOut(t *testing.T) {
 	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("plugin", "acme"), pick("mcp", "docs-kb")})
 	r.addPlugin(t, "acme", pluginWeb())
@@ -1272,6 +1328,22 @@ func TestSpawnLibraryNoPluginMadeItTakesTheFlagOut(t *testing.T) {
 	}
 	if doc := r.readLibDoc(t, s.ID); doc["plugin_acme_web"] != nil || doc["docs-kb"] == nil {
 		t.Fatalf("doc = %v", doc)
+	}
+
+	r2 := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("plugin", "acme"), pick("skill", "tf-review")})
+	r2.lib.entries = slices.Clone(r.lib.entries)
+	r2.lib.versions = maps.Clone(r.lib.versions)
+	r2.addSkill(t, "tf-review")
+	s2 := r2.spawn(t, "")
+	argv := r2.boxes.lastArgv
+	if argAfter(argv, "--plugin-dir") != libDir(s2.ID)+"/plugins" || count(argv, "--plugin-dir") != 1 {
+		t.Fatalf("skill kept: argv = %q", argv)
+	}
+	if _, err := os.Stat(r2.skillFile(s2.ID, "tf-review", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(r2.folder(s2.ID), "plugins")); len(ents) != 1 || ents[0].Name() != "culibox-library" {
+		t.Fatalf("plugins folder %v", ents)
 	}
 }
 
@@ -1319,7 +1391,7 @@ func TestSpawnLibraryPluginAndSkillOfOneName(t *testing.T) {
 	if len(codedDrops(s.BundleDrops)) != 0 {
 		t.Fatalf("drops = %+v", s.BundleDrops)
 	}
-	for _, p := range []string{".claude/skills/same/SKILL.md", "plugins/same/bin/run"} {
+	for _, p := range []string{"plugins/culibox-library/skills/same/SKILL.md", "plugins/same/bin/run"} {
 		if _, err := os.Stat(filepath.Join(r.folder(s.ID), p)); err != nil {
 			t.Fatal(err)
 		}
@@ -1332,7 +1404,7 @@ func TestSpawnLibraryPluginAndSkillOfOneName(t *testing.T) {
 	if !slices.Contains(s2.BundleDrops, notInThisBox("plugin", "same")) || slices.Contains(s2.BundleDrops, notInThisBox("skill", "same")) {
 		t.Fatalf("drops = %+v", s2.BundleDrops)
 	}
-	if _, err := os.Stat(filepath.Join(r.folder(s2.ID), ".claude", "skills", "same", "SKILL.md")); err != nil {
+	if _, err := os.Stat(r.skillFile(s2.ID, "same", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1437,7 +1509,7 @@ func TestLibraryAtBoxFallbackRemovesPluginStrictConfig(t *testing.T) {
 func TestLibArgsPluginAddsStrictToOwnConfig(t *testing.T) {
 	own := []string{"--mcp-config", "/home/agent/mine.json"}
 	pf := []string{"--plugin-dir", "/p/plugins"}
-	args, fb := libArgs(own, "/p/mcp.json", false, nil, pf)
+	args, fb := libArgs(own, "/p/mcp.json", false, pf, true)
 	if argAfter(args, "--mcp-config") != "/home/agent/mine.json" || count(args, "--strict-mcp-config") != 1 || argAfter(args, "--plugin-dir") != "/p/plugins" {
 		t.Fatalf("args = %q", args)
 	}
@@ -1445,7 +1517,7 @@ func TestLibArgsPluginAddsStrictToOwnConfig(t *testing.T) {
 		t.Fatalf("fallback = %q", back)
 	}
 	// Already strict: nothing more is added.
-	args, _ = libArgs(bundleFlags, "/p/mcp.json", false, nil, pf)
+	args, _ = libArgs(bundleFlags, "/p/mcp.json", false, pf, true)
 	if count(args, "--strict-mcp-config") != 1 {
 		t.Fatalf("args = %q", args)
 	}

@@ -461,7 +461,7 @@ func TestLibraryWirePipeScript(t *testing.T) {
 		t.Fatalf("PipeScript is %d bytes, want the broker's script (%d)", len(sess.PipeScript), len(broker.MCPScript()))
 	}
 	hooks := newLibraryHooks(nil, sess, nil, nil)
-	if _, err := hooks.Sessions().Write("ab-box-0123456789ab", "claude-1", ".claude/skills", nil, "plugins", nil, []byte(`{"mcpServers":{}}`)); err != nil {
+	if _, err := hooks.Sessions().Write("ab-box-0123456789ab", "claude-1", library.Folder{Skills: ".claude/skills", Plugins: "plugins"}, nil, nil, []byte(`{"mcpServers":{}}`)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(sess.Root, "ab-box-0123456789ab", library.PipeScriptName))
