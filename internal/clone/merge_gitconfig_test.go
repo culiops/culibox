@@ -46,7 +46,7 @@ func TestParseConfigListRealGit(t *testing.T) {
 	if err != nil {
 		t.Skip("no git on PATH")
 	}
-	out, err := g.Run(context.Background(), x.of, noReplaceEnv(), hardened("config", "-z", "--show-origin", "--show-scope", "--list")...)
+	out, err := g.Run(context.Background(), x.of, CleanEnv(), hardened("config", "-z", "--show-origin", "--show-scope", "--list")...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,8 @@ func TestMergeHomeGitConfigErrorFailsTheMerge(t *testing.T) {
 }
 
 // The reader costs one git call for the repo and one per global or system file
-// that exists: the same as the core.hooksPath read it replaced.
+// that exists: the same as the core.hooksPath read it replaced. One more reads
+// the repo's filter driver names, once per merge (#422).
 func TestMergeHomeGitConfigCallCount(t *testing.T) {
 	count := func(r *recGit) (n int) {
 		r.mu.Lock()
@@ -387,8 +388,8 @@ func TestMergeHomeGitConfigCallCount(t *testing.T) {
 	x.box("main", map[string]string{"b.txt": "b"})
 	rec := newRec(t)
 	wantMerged(t, x.run(rec, &auditRec{}))
-	if n := count(rec); n != 1 {
-		t.Errorf("no global or system file: %d config calls, want 1", n)
+	if n := count(rec); n != 2 {
+		t.Errorf("no global or system file: %d config calls, want 2", n)
 	}
 
 	home := t.TempDir()
@@ -406,8 +407,8 @@ func TestMergeHomeGitConfigCallCount(t *testing.T) {
 	y.box("main", map[string]string{"b.txt": "b"})
 	rec = newRec(t)
 	wantMerged(t, MergeHome(context.Background(), rec, MergeRequest{Of: y.of, Home: home, Audit: (&auditRec{}).fn, CloneTips: y.tips()}))
-	if n := count(rec); n != 3 {
-		t.Errorf("repo, ~/.gitconfig and system: %d config calls, want 3", n)
+	if n := count(rec); n != 4 {
+		t.Errorf("repo, ~/.gitconfig and system: %d config calls, want 4", n)
 	}
 }
 

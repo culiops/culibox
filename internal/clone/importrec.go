@@ -130,7 +130,7 @@ func seedImportRecord(ctx context.Context, g Git, dataDir, of string) error {
 	if _, exists, err := readImportList(dir, name); err != nil || exists {
 		return err
 	}
-	out, err := g.Run(ctx, of, noReplaceEnv(), hardened("rev-list", "--branches=box/*", "--not",
+	out, err := g.Run(ctx, of, CleanEnv(), hardened("rev-list", "--branches=box/*", "--not",
 		"--exclude=box/*", "--branches", "--tags")...)
 	if err != nil {
 		return err
@@ -290,10 +290,6 @@ func writeImportList(dir *os.Root, name string, list []string) error {
 	return nil
 }
 
-// noReplaceEnv is CleanEnv plus GIT_NO_REPLACE_OBJECTS: a refs/replace/ entry in
-// the user's repo must not change which commit these checks see.
-func noReplaceEnv() []string { return append(CleanEnv(), "GIT_NO_REPLACE_OBJECTS=1") }
-
 // missingBefore reads the objects of the pack whose index is idx (git
 // verify-pack -v, which prints each object's type) and returns those of lacks, and
 // the commits among them. It must run before the import moves any object into of:
@@ -305,7 +301,7 @@ func missingBefore(ctx context.Context, g Git, of, idx string) (missing map[stri
 	if !ok {
 		return nil, nil, errors.New("this git runner cannot take stdin")
 	}
-	out, err := g.Run(ctx, of, noReplaceEnv(), hardened("verify-pack", "-v", idx)...)
+	out, err := g.Run(ctx, of, CleanEnv(), hardened("verify-pack", "-v", idx)...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -346,7 +342,7 @@ func objectTypes(ctx context.Context, sg StdinGit, of string, shas []string) (ma
 	if len(shas) == 0 {
 		return types, nil
 	}
-	out, err := sg.RunStdin(ctx, of, noReplaceEnv(), strings.NewReader(strings.Join(shas, "\n")+"\n"), hardened("cat-file", "--batch-check")...)
+	out, err := sg.RunStdin(ctx, of, CleanEnv(), strings.NewReader(strings.Join(shas, "\n")+"\n"), hardened("cat-file", "--batch-check")...)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +378,7 @@ func rewrittenAway(ctx context.Context, g Git, of, tip string, missing, boxMade 
 	if !shaRE.MatchString(tip) {
 		return "", fmt.Errorf("tip %q is not a commit SHA", sanitize(tip))
 	}
-	out, err := sg.RunStdin(ctx, of, noReplaceEnv(), strings.NewReader(tip+"\n"), hardened("rev-list", "--topo-order", "--stdin",
+	out, err := sg.RunStdin(ctx, of, CleanEnv(), strings.NewReader(tip+"\n"), hardened("rev-list", "--topo-order", "--stdin",
 		"--not", "--exclude=box/*", "--branches", "--tags")...)
 	if err != nil {
 		return "", err

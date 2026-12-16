@@ -130,7 +130,7 @@ func (m *merger) gitConfig(home string) (*gitConfigScan, error) {
 		} else {
 			files = append(files, filepath.Join(home, ".config", "git", "config"))
 		}
-		env = append(globalEnv(home), "GIT_NO_REPLACE_OBJECTS=1")
+		env = globalEnv(home)
 	}
 	files = append(files, mergeSystemGitConfig)
 	for _, f := range files {

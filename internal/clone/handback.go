@@ -207,7 +207,7 @@ func (s *branchScan) stream(stdin io.Reader, w io.Writer, args ...string) error 
 // stdout to w. It returns errStop as is, ctx's error when ctx is done, and
 // otherwise git's own error cut and sanitized.
 func streamGit(ctx context.Context, sg StreamGit, of string, stdin io.Reader, w io.Writer, args ...string) error {
-	err := sg.Stream(ctx, of, noReplaceEnv(), stdin, w, hardened(args...)...)
+	err := sg.Stream(ctx, of, CleanEnv(), stdin, w, hardened(args...)...)
 	if err == nil || errors.Is(err, errStop) {
 		return err
 	}
@@ -237,6 +237,14 @@ func (s *branchScan) stopped() bool {
 }
 
 func (s *branchScan) run(base, ref string) {
+	// A shallow file that cuts the range hides commits from the log below:
+	// the scan says so, and still inspects what it can see.
+	if err := shallowCut(s.ctx, s.sg, s.of, base, ref); err != nil {
+		if s.stopped() {
+			return
+		}
+		s.reasons = append(s.reasons, "could not inspect: "+sanitize(err.Error()))
+	}
 	err := s.collect(base, ref)
 	if err != nil {
 		if s.stopped() {

@@ -8,6 +8,7 @@ import (
 	"log"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -177,8 +178,8 @@ func MergeFlaggedFound(detail string) bool { return strings.HasPrefix(detail, me
 // clean and the guard passes. It returns nil when there is nothing to do or
 // report: no box/X, a box/X this clone did not write, or box/X not ahead of X.
 //
-// Every git call is the hardened one in r.Of with CleanEnv plus
-// GIT_NO_REPLACE_OBJECTS, so the checks and the merge read the same objects the
+// Every git call is the hardened one in r.Of with CleanEnv (no replace refs,
+// grafts or commit-graph), so the checks and the merge read the same objects the
 // handback inspection reads (a refs/replace/ entry cannot make the merge check
 // out a commit other than the one checked). The merge is of the To SHA, not the
 // ref, so what lands is exactly what was checked.
@@ -211,9 +212,36 @@ type merger struct {
 	branch         string // X, as git printed it
 	from, to       string
 	commits, files int
+	pins           []string // filterPins once read; nil before
 }
 
-func (m *merger) env() []string { return noReplaceEnv() }
+func (m *merger) env() []string { return CleanEnv() }
+
+// filterPins are the -c pairs that turn off every filter driver the repo's
+// config names (see filterPins in gitexec.go), read once per merge, for the
+// calls that read or write work tree files: the status of clean() and the merge itself. The
+// merge refuses a change to a path with a filter attribute (4b), so turning
+// the drivers off changes nothing it writes; status would otherwise run a
+// clean filter on any tracked file whose times changed (#422). The user's
+// global config is not read by either call (CleanEnv), so this only reaches
+// the repo's own settings, as before for every other driver.
+func (m *merger) filterPins() ([]string, error) {
+	if m.pins != nil {
+		return m.pins, nil
+	}
+	out, err := m.run(m.env(), "config", "-z", "--name-only", "--get-regexp", `^filter\.`)
+	if code, ok := exitCode(err); ok && code == 1 && len(out) == 0 {
+		m.pins = []string{} // no filter key
+		return m.pins, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if m.pins, err = filterPins(out); err == nil && m.pins == nil {
+		m.pins = []string{}
+	}
+	return m.pins, err
+}
 
 func (m *merger) run(env []string, args ...string) ([]byte, error) {
 	return m.g.Run(m.ctx, m.of, env, hardened(args...)...)
@@ -621,8 +649,12 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	// through a checkout, with its own cap.
 	mctx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), mergeTimeout)
 	defer cancel()
+	pins, err := m.filterPins()
+	if err != nil {
+		return m.failed("cannot read git config (filter drivers)", err)
+	}
 	_, err = m.g.Run(mctx, m.of, append(m.env(), mergeReflog),
-		hardened("-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-stat", "-q", m.to)...)
+		hardened(append(slices.Clip(pins), "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-stat", "-q", m.to)...)...)
 	if err != nil {
 		_ = r.Audit("clone_merge_home_failed", detail)
 		// ExecGit names the subcommand ("merge", past the -c pairs of hardenFlags) in its error.
@@ -776,9 +808,18 @@ func (r *hostRules) kind(p string, gitlink bool) (Kind, bool) {
 }
 
 // clean returns nil when no tracked file has staged or unstaged changes, the
-// dirty (or failed) result otherwise.
+// dirty (or failed) result otherwise. A submodule counts when its commit
+// differs, not for edits inside it (--ignore-submodules=dirty): looking inside
+// starts a git in the submodule, which reads that submodule's own config and
+// would run its filter drivers (#422 review, measured on git 2.39.5). The
+// merge never touches a submodule (the guard refuses a gitlink change, and
+// submodule.recurse is off), so such edits cannot be overwritten.
 func (m *merger) clean() *MergeResult {
-	out, err := m.run(append(m.env(), "GIT_OPTIONAL_LOCKS=0"), "status", "--porcelain=v1", "-z", "--untracked-files=no")
+	pins, err := m.filterPins()
+	if err != nil {
+		return m.failed("cannot read git config (filter drivers)", err)
+	}
+	out, err := m.run(append(m.env(), "GIT_OPTIONAL_LOCKS=0"), append(slices.Clip(pins), "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=dirty")...)
 	if err != nil {
 		return m.failed("cannot read the work tree's status", err)
 	}

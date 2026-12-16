@@ -201,10 +201,8 @@ func refuseUnsafe(reason string) *Refusal {
 
 // fetchEnvExtra is what every fetch git call adds to clone.CleanEnv, whose
 // GIT_ALLOW_PROTOCOL becomes "https" (read before any config, so no config can
-// allow another transport):
-//   - GIT_NO_REPLACE_OBJECTS, GIT_GRAFT_FILE: replace refs and grafts never
-//     change what is read (the variable alone does not turn grafts off;
-//     host-git-hardening gotchas, measured on git 2.39.5).
+// allow another transport). CleanEnv itself already sets GIT_NO_REPLACE_OBJECTS
+// and GIT_GRAFT_FILE, so replace refs and grafts never change what is read.
 //   - GIT_ATTR_NOSYSTEM, GIT_LFS_SKIP_SMUDGE, GIT_LITERAL_PATHSPECS: no system
 //     attributes, no LFS download, no pathspec magic.
 //   - GIT_ALLOC_LIMIT: no single allocation over 64 MiB, so an object that
@@ -214,8 +212,6 @@ func refuseUnsafe(reason string) *Refusal {
 //     stopped at 10 MB. 64 MiB is the transfer cap: a real object larger than
 //     that cannot arrive whole anyway.
 var fetchEnvExtra = []string{
-	"GIT_NO_REPLACE_OBJECTS=1",
-	"GIT_GRAFT_FILE=/nonexistent/grafts",
 	"GIT_ATTR_NOSYSTEM=1",
 	"GIT_LFS_SKIP_SMUDGE=1",
 	"GIT_LITERAL_PATHSPECS=1",

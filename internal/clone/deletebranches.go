@@ -46,18 +46,6 @@ const deleteRereadTimeout = 5 * time.Second
 // the whole request is refused and nothing is audited or deleted.
 var ErrBoxRefsLinked = errors.New("a refs folder of this repo is a link, so nothing was deleted")
 
-// deleteEnv is the environment of every git call on the delete path: no replace
-// refs (GIT_NO_REPLACE_OBJECTS) and no grafts (GIT_GRAFT_FILE at a file that is
-// not there; GIT_NO_REPLACE_OBJECTS does not turn info/grafts off, measured on
-// git 2.39.5), so neither can make an unmerged branch look merged.
-func deleteEnv() []string { return append(noReplaceEnv(), "GIT_GRAFT_FILE=/nonexistent/grafts") }
-
-// deleteHardened is hardened plus core.commitGraph=false: a planted commit-graph
-// with false parents reads like a graft. The -c comes after hardenFlags.
-func deleteHardened(args ...string) []string {
-	return hardened(append([]string{"-c", "core.commitGraph=false"}, args...)...)
-}
-
 // refsLinked reports ErrBoxRefsLinked when refs/heads, refs/heads/box, the
 // folders between box/ and a requested branch, or the same folders under logs/
 // are symbolic links in the repo's common git dir (where refs live, also for a
@@ -65,7 +53,7 @@ func deleteHardened(args ...string) []string {
 // links it to the shared repo and is fine; a name can only be aliased through
 // refs/heads or below.
 func refsLinked(ctx context.Context, g Git, of string, list []BoxBranch) error {
-	out, err := g.Run(ctx, of, deleteEnv(), deleteHardened("rev-parse", "--git-common-dir")...)
+	out, err := g.Run(ctx, of, CleanEnv(), hardened("rev-parse", "--git-common-dir")...)
 	if err != nil {
 		return err
 	}
@@ -132,7 +120,7 @@ func refsFoldersLinked(dir string, list []BoxBranch) error {
 //
 // Only refs/heads/box/<name> can be named: a name must pass ValidBranch and a
 // tip a commit id before any git runs, names and ids travel on stdin and in
-// argv only after those checks. Host git, deleteEnv and deleteHardened.
+// argv only after those checks. Host git, CleanEnv and hardenFlags (no grafts, replace refs or commit-graph).
 func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string, want []BoxBranch, before func(del []BoxBranch) error) (DeleteResult, error) {
 	res := DeleteResult{Deleted: []string{}, Kept: []KeptBranch{}}
 	if err := ValidBranch(base); err != nil {
@@ -218,7 +206,7 @@ func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha 
 	// From here on the delete must not be cut short by the caller's context.
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTxTimeout)
 	defer cancel()
-	_, err = g.RunStdin(tctx, of, deleteEnv(), strings.NewReader(tx.String()), deleteHardened("update-ref", "--no-deref", "--stdin")...)
+	_, err = g.RunStdin(tctx, of, CleanEnv(), strings.NewReader(tx.String()), hardened("update-ref", "--no-deref", "--stdin")...)
 	if err != nil {
 		// Say what the repo now shows, not what git's exit code suggests: a
 		// ref that is gone may have been deleted by this transaction.
@@ -277,7 +265,7 @@ func boxRefTips(ctx context.Context, g Git, of, mergedInto string) (tips map[str
 		args = append(args, "--merged="+mergedInto)
 	}
 	args = append(args, boxRefPrefix)
-	out, err := g.Run(ctx, of, deleteEnv(), deleteHardened(args...)...)
+	out, err := g.Run(ctx, of, CleanEnv(), hardened(args...)...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -297,7 +285,7 @@ func boxRefTips(ctx context.Context, g Git, of, mergedInto string) (tips map[str
 
 // baseTip is the commit id of refs/heads/<base> ("" when it is gone).
 func baseTip(ctx context.Context, g Git, of, base string) (string, bool, error) {
-	out, err := g.Run(ctx, of, deleteEnv(), deleteHardened("rev-parse", "--verify", "--quiet", "--end-of-options", "refs/heads/"+base+"^{commit}")...)
+	out, err := g.Run(ctx, of, CleanEnv(), hardened("rev-parse", "--verify", "--quiet", "--end-of-options", "refs/heads/"+base+"^{commit}")...)
 	if err != nil {
 		return "", false, err
 	}

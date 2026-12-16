@@ -75,7 +75,7 @@ func BranchOnBase(ctx context.Context, g StreamGit, of, baseSha, tipSha string, 
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		out, err := g.Run(ctx, of, noReplaceEnv(), hardened(args...)...)
+		out, err := g.Run(ctx, of, CleanEnv(), hardened(args...)...)
 		if err != nil {
 			if cerr := ctx.Err(); cerr != nil {
 				return "", cerr
@@ -83,6 +83,17 @@ func BranchOnBase(ctx context.Context, g StreamGit, of, baseSha, tipSha string, 
 			return "", &boxBranchError{msg: "on base: " + sanitize(err.Error()), err: err}
 		}
 		return string(out), nil
+	}
+
+	// A shallow file that cuts the range hides commits whose patches the base
+	// may not have (#422): not provably the same, so waiting.
+	if err := shallowCut(ctx, g, of, baseSha, tipSha); errors.Is(err, errShallowCut) {
+		return OnBaseWaiting, nil
+	} else if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return OnBaseWaiting, cerr
+		}
+		return OnBaseWaiting, &boxBranchError{msg: "on base: " + sanitize(err.Error()), err: err}
 	}
 
 	// A merge commit has no patch id: the branch is waiting.
@@ -242,7 +253,7 @@ func branchPaths(ctx context.Context, g StreamGit, of, rng string, max int) (pat
 		paths = append(paths, p)
 		return nil
 	}}
-	err = g.Stream(ctx, of, noReplaceEnv(), nil, w, hardened("log", "--no-merges", "--no-renames", "--no-show-signature", "--ignore-submodules=none", "--name-only", "-z", "--format=", "--end-of-options", rng)...)
+	err = g.Stream(ctx, of, CleanEnv(), nil, w, hardened("log", "--no-merges", "--no-renames", "--no-show-signature", "--ignore-submodules=none", "--name-only", "-z", "--format=", "--end-of-options", rng)...)
 	if err == nil {
 		err = w.flush()
 	}
@@ -316,12 +327,12 @@ func patchIDs(ctx context.Context, g StreamGit, of string, logStdin io.Reader, l
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		logErr = g.Stream(ctx, of, noReplaceEnv(), logStdin, &countingWriter{w: pw, max: max}, hardened(logArgs...)...)
+		logErr = g.Stream(ctx, of, CleanEnv(), logStdin, &countingWriter{w: pw, max: max}, hardened(logArgs...)...)
 		pw.CloseWithError(logErr) // nil is io.EOF for the reader
 	}()
 	go func() {
 		defer wg.Done()
-		idErr = g.Stream(ctx, of, noReplaceEnv(), pr, &patchIDLines{emit: emit}, hardened("patch-id", "--verbatim")...)
+		idErr = g.Stream(ctx, of, CleanEnv(), pr, &patchIDLines{emit: emit}, hardened("patch-id", "--verbatim")...)
 		if idErr != nil {
 			pr.CloseWithError(idErr) // frees the log side if patch-id ended first
 		} else {
