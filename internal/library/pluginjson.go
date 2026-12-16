@@ -18,6 +18,13 @@ var errPluginJSON = errors.New("library: a plugin JSON file could not be read")
 // read. Task 3 uses it for the plugin's own JSON files.
 const reasonPluginJSON = "its plugin settings could not be read"
 
+// reasonPluginNoName: the plugin has no .claude-plugin/plugin.json, or one with
+// no name or an empty one. The agent loads a plugin from a --plugin-dir folder
+// only by that name (#453 review M3, measured on claude 2.1.325), so the
+// Library would show it as loading when it never does. Draft (founder): the
+// <reason> of UnsafeFormat, "CuliBox did not add this: <reason>.".
+const reasonPluginNoName = "it has no plugin.json with its name"
+
 // readStrictJSON reads one JSON document of untrusted content as data. It
 // refuses what encoding/json would accept without a word and a second reader
 // could take differently: more than maxBytes; bytes that are not UTF-8; a byte

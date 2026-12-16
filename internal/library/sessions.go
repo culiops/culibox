@@ -263,7 +263,11 @@ func (s Sessions) Write(boxName, sessionID string, f Folder, skills []SkillCopy,
 				err = copiedManifestNameErr(root, at, pc.Name, f.SkillsPlugin)
 			}
 			if err != nil {
-				_ = removeIn(root, at)
+				// A copy that cannot be removed would stay where the agent
+				// loads it: the folder fails, as for the skills plugin.
+				if rerr := removeIn(root, at); rerr != nil {
+					return nil, rerr
+				}
 			}
 		}
 		if err != nil {
@@ -295,9 +299,10 @@ func (s Sessions) Write(boxName, sessionID string, f Folder, skills []SkillCopy,
 }
 
 // copiedManifestNameErr reads the plugin.json of the copy at rel under root:
-// Claude Code names the plugin by its name there, so a name other than the
-// Library's, or the skills plugin's in any letter case, leaves the copy out
-// (#453 review I1; it also covers an entry added before Add checked it).
+// Claude Code names the plugin by its name there and loads none without one
+// (measured), so no name, an empty one, a name other than the Library's, or
+// the skills plugin's in any letter case, leaves the copy out (#453 review I1
+// and M3; it also covers an entry added before Add checked it).
 func copiedManifestNameErr(root *os.Root, rel, name, skillsPlugin string) error {
 	pr, err := root.OpenRoot(rel)
 	if err != nil {
@@ -308,8 +313,8 @@ func copiedManifestNameErr(root *os.Root, rel, name, skillsPlugin string) error 
 	switch {
 	case err != nil:
 		return fmt.Errorf("its plugin.json: %w", err)
-	case !has:
-		return nil
+	case !has || got == "":
+		return errors.New("it has no plugin.json name")
 	case skillsPlugin != "" && strings.EqualFold(got, skillsPlugin), bundle.ReservedPluginName(got):
 		return errors.New("its plugin.json names the skills plugin")
 	case got != name:

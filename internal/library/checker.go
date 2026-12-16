@@ -620,6 +620,7 @@ const (
 	blockedPluginPath      = "plugin_path"
 	blockedPluginHooks     = "plugin_hooks"
 	blockedPluginCase      = "plugin_case"
+	blockedPluginNoName    = "plugin_no_name"
 	blockedPluginHeader    = "plugin_header"
 	blockedPluginUnlisted  = "plugin_unlisted"
 )
@@ -659,6 +660,7 @@ const (
 	PluginPathWords      = reasonPluginPath
 	PluginHooksWords     = reasonPluginHooks
 	PluginCaseWords      = reasonPluginCase
+	PluginNoNameWords    = reasonPluginNoName
 	// PluginHeaderWords: a command, agent or skill header of a plugin that the
 	// comparison cannot read with certainty. Draft (founder).
 	PluginHeaderWords = "a command, agent or skill header could not be read"
@@ -691,6 +693,7 @@ var blockedReasons = []struct{ key, words string }{
 	{blockedPluginPath, PluginPathWords},
 	{blockedPluginHooks, PluginHooksWords},
 	{blockedPluginCase, PluginCaseWords},
+	{blockedPluginNoName, PluginNoNameWords},
 	// The first unsafeReasons rows are the reasons of an unsafe_content
 	// refusal.
 	{blockedSkillMoved, SkillMovedWords},
@@ -707,7 +710,7 @@ var blockedReasons = []struct{ key, words string }{
 }
 
 // unsafeReasons is how many rows of blockedReasons are refuseUnsafe reasons.
-const unsafeReasons = 18
+const unsafeReasons = 19
 
 // BlockedWords is the <reason> of Words W14 for a stored Blocked key, or ""
 // for a key this build does not know.

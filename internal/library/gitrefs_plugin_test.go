@@ -161,17 +161,19 @@ func TestVersionPluginMarketplaceGoneIsFine(t *testing.T) {
 	}
 }
 
-// A plugin whose own plugin.json is missing but which a marketplace lists is
-// still the plugin (the engine takes the manifest as optional).
+// A version of a listed plugin whose own plugin.json is missing is refused
+// (#453 review M3): the agent loads a plugin from --plugin-dir only by the name
+// in it (measured on claude 2.1.325), so the update would never load.
 func TestVersionPluginListedWithoutManifest(t *testing.T) {
 	f, w := pluginVersionFixture(t, func(fx *fixture) {
 		fx.write("plugins/y/NOTES.md", "n\n", 0o644)
 	})
-	found, err := f.Version(context.Background(), plainAddr, w, []FoundSkill{{Name: "y", Path: "plugins/y", Plugin: true}})
-	if err != nil {
-		t.Fatal(err)
+	_, err := f.Version(context.Background(), plainAddr, w, []FoundSkill{{Name: "y", Path: "plugins/y", Plugin: true}})
+	wantVersionRefusal(t, f, err, "unsafe_content")
+	var r *Refusal
+	if errors.As(err, &r); r.reason != reasonPluginNoName {
+		t.Fatalf("reason = %q", r.reason)
 	}
-	f.dropFound(found.Dir)
 }
 
 func TestVersionPluginRefusesWhatAddRefuses(t *testing.T) {

@@ -165,15 +165,16 @@ func pluginManifestName(root *os.Root) (string, bool, error) {
 }
 
 // manifestNameErr is the refusal for the plugin folder root of the Library
-// plugin name when its plugin.json names the skills plugin, in any letter case
-// (P12), or another plugin (P14); nil when it names none or name itself.
+// plugin name when it has no plugin.json name or an empty one (M3), or its
+// plugin.json names the skills plugin, in any letter case (P12), or another
+// plugin (P14); nil when it names name itself.
 func manifestNameErr(root *os.Root, name string) error {
 	got, has, err := pluginManifestName(root)
 	switch {
 	case err != nil:
 		return refuseUnsafe(reasonPluginJSON)
-	case !has:
-		return nil
+	case !has || got == "":
+		return refuseUnsafe(reasonPluginNoName)
 	case bundle.ReservedPluginName(got):
 		return refuseUnsafe(reasonPluginName)
 	case got != name:

@@ -578,7 +578,12 @@ func TestHostCheckRefusals(t *testing.T) {
 		"culibox-library@mk": "/x/plugins/cache/mk/culibox-library/1.0",
 		"renamed@mk":         "/x/plugins/cache/mk/renamed/1.0",
 		"sneaky@mk":          "/x/plugins/cache/mk/sneaky/1.0",
+		"bare@mk":            "/x/plugins/cache/mk/bare/1.0",
+		"noname@mk":          "/x/plugins/cache/mk/noname/1.0",
 	}), knownClean)
+	// #453 review M3: no plugin.json, or one with no name, does not load.
+	g.plugin(t, "bare", map[string]string{"skills/a/SKILL.md": hostSkillBody("a")})
+	g.plugin(t, "noname", map[string]string{".claude-plugin/plugin.json": `{"version":"1"}`})
 	g.plugin(t, "culibox-library", map[string]string{".claude-plugin/plugin.json": `{"name":"culibox-library"}`})
 	// #453 review I1: Claude Code names a plugin by its plugin.json name, not
 	// by the installed key, so a name there must be the row's and never the
@@ -605,6 +610,8 @@ func TestHostCheckRefusals(t *testing.T) {
 		{KindPlugin, "culibox-library", "host_" + HostReasonBadName, PluginBadNameText},
 		{KindPlugin, "renamed", "unsafe_content", unsafeText(reasonPluginMismatch)},
 		{KindPlugin, "sneaky", "unsafe_content", unsafeText(reasonPluginName)},
+		{KindPlugin, "bare", "unsafe_content", unsafeText(reasonPluginNoName)},
+		{KindPlugin, "noname", "unsafe_content", unsafeText(reasonPluginNoName)},
 		{KindMCP, "nothing-here", "host_changed", HostChangedText},
 	}
 	for _, c := range cases {

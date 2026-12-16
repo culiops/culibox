@@ -100,15 +100,13 @@ func TestFetchPluginFromMarketplace(t *testing.T) {
 		t.Fatalf("TmpRoot holds %v, want only Found.Dir", left)
 	}
 
+	// #453 review M3: the agent loads a plugin from --plugin-dir only by the
+	// name in its plugin.json (measured on claude 2.1.325), so a listed plugin
+	// with no plugin.json would be shown as loading and never load.
 	t.Run("a plugin with no manifest", func(t *testing.T) {
 		f := newFetcher(t, fx)
-		found, err := f.Plugin(context.Background(), plainAddr, "y")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if found.Skills[0].Name != "y" || readFound(t, found, "y/README.md") != "no manifest\n" {
-			t.Fatalf("found = %+v", found)
-		}
+		_, err := f.Plugin(context.Background(), plainAddr, "y")
+		wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(reasonPluginNoName))
 	})
 
 	t.Run("refusals of the marketplace's entries", func(t *testing.T) {
@@ -187,10 +185,11 @@ func TestFetchPluginBrowseFolder(t *testing.T) {
 	fx := pluginRepo(t)
 	fx.write("plugins/noname/.claude-plugin/plugin.json", `{"version":"2"}`, 0o644)
 	fx.write("plugins/noname/a.md", "a\n", 0o644)
+	fx.write("plugins/emptyname/.claude-plugin/plugin.json", `{"name":""}`, 0o644)
 	fx.write("plugins/Caps/.claude-plugin/plugin.json", `{"name":"Caps"}`, 0o644)
 	fx.write("plugins/mismatch/.claude-plugin/plugin.json", `{"name":"other"}`, 0o644)
 	fx.write("plugins/lib/.claude-plugin/plugin.json", `{"name":"culibox-library"}`, 0o644)
-	fx.write("plugins/culibox-library/.claude-plugin/plugin.json", `{"version":"1"}`, 0o644)
+	fx.write("plugins/culibox-library/.claude-plugin/plugin.json", `{"name":"CuliBox-Library"}`, 0o644)
 	fx.commit("two")
 
 	t.Run("Marketplace says it is a plugin", func(t *testing.T) {
@@ -216,14 +215,14 @@ func TestFetchPluginBrowseFolder(t *testing.T) {
 			t.Fatalf("found = %+v", found)
 		}
 	})
-	t.Run("a manifest with no name gives the folder's name", func(t *testing.T) {
-		f := newFetcher(t, fx)
-		found, err := f.Plugin(context.Background(), browseAddr("main", "plugins/noname"), "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if found.Skills[0].Name != "noname" || readFound(t, found, "noname/a.md") != "a\n" {
-			t.Fatalf("found = %+v", found)
+	// #453 review M3: a plugin.json with no name, or an empty one, does not
+	// load from --plugin-dir (measured), so it is refused, not named after its
+	// folder.
+	t.Run("a manifest with no name is refused", func(t *testing.T) {
+		for _, dir := range []string{"plugins/noname", "plugins/emptyname"} {
+			f := newFetcher(t, fx)
+			_, err := f.Plugin(context.Background(), browseAddr("main", dir), "")
+			wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(reasonPluginNoName))
 		}
 	})
 	t.Run("a name that is no Library name", func(t *testing.T) {
@@ -232,7 +231,7 @@ func TestFetchPluginBrowseFolder(t *testing.T) {
 		wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(reasonPluginName))
 	})
 	// #453: culibox-library is the plugin a session's Library skills come in.
-	t.Run("the skills plugin's name, from plugin.json or the folder", func(t *testing.T) {
+	t.Run("the skills plugin's name in plugin.json, in any letter case", func(t *testing.T) {
 		for _, dir := range []string{"plugins/lib", "plugins/culibox-library"} {
 			f := newFetcher(t, fx)
 			_, err := f.Plugin(context.Background(), browseAddr("main", dir), "")
@@ -284,15 +283,15 @@ func TestFetchPluginRepoRoot(t *testing.T) {
 		t.Fatalf("found = %+v", found)
 	}
 
-	t.Run("no name in the manifest gives the repository's", func(t *testing.T) {
+	// #453 review M3: no name in the manifest is refused, not named after the
+	// repository: the agent would not load it from --plugin-dir (measured).
+	t.Run("no name in the manifest is refused", func(t *testing.T) {
 		fx := newFixture(t, "main")
 		fx.write(".claude-plugin/plugin.json", `{}`, 0o644)
 		fx.commit("one")
 		f := newFetcher(t, fx)
-		found, err := f.Plugin(context.Background(), plainAddr, "")
-		if err != nil || found.Skills[0].Name != "skills" {
-			t.Fatalf("found = %+v, %v; want the name of https://example.com/o/skills", found, err)
-		}
+		_, err := f.Plugin(context.Background(), plainAddr, "")
+		wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(reasonPluginNoName))
 	})
 	t.Run("a marketplace at the top wins over a manifest at the top", func(t *testing.T) {
 		fx := newFixture(t, "main")
@@ -562,11 +561,16 @@ func TestFetchPluginRefusesShapes(t *testing.T) {
 	t.Run("16 MiB exactly", func(t *testing.T) {
 		fx := newFixture(t, "main")
 		fx.write(".claude-plugin/marketplace.json", marketOf(`{"name":"x","source":"./plugins/x"}`), 0o644)
+		// The plugin.json that names it (M3) is part of the 16 MiB: the last
+		// part is that much shorter.
+		const man = `{"name":"x"}`
 		fx.git("add", "-A")
+		fx.indexFile("plugins/x/.claude-plugin/plugin.json", man)
 		oid := fx.blob(make([]byte, lim.FileBytes))
-		for i := range 16 {
+		for i := range 15 {
 			fx.index("100644", oid, fmt.Sprintf("plugins/x/part%02d.bin", i))
 		}
+		fx.index("100644", fx.blob(make([]byte, lim.FileBytes-int64(len(man)))), "plugins/x/part15.bin")
 		fx.commitIndex("one")
 		f := newFetcher(t, fx)
 		if _, err := f.Plugin(context.Background(), plainAddr, "x"); err != nil {
@@ -594,7 +598,7 @@ func TestFetchPluginNameMismatch(t *testing.T) {
 	}{
 		{"another name", `{"name":"other"}`, "unsafe_content", unsafeText(reasonPluginMismatch)},
 		{"another case", `{"name":"X"}`, "unsafe_content", unsafeText(reasonPluginMismatch)},
-		{"an empty name", `{"name":""}`, "unsafe_content", unsafeText(reasonPluginMismatch)},
+		{"an empty name", `{"name":""}`, "unsafe_content", unsafeText(reasonPluginNoName)}, // M3: no name, not another one
 		{"a name that is not a string", `{"name":7}`, "unsafe_content", unsafeText(reasonPluginJSON)},
 		{"not JSON", `name: x`, "unsafe_content", unsafeText(reasonPluginJSON)},
 		{"not an object", `["x"]`, "unsafe_content", unsafeText(reasonPluginJSON)},

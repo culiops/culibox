@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path"
-	"strings"
 )
 
 // ErrNotPlugin is what Marketplace answers for an address that is neither a
@@ -263,9 +262,10 @@ func (r *fetchRun) pluginFolder(ctx context.Context, idx map[string]treeEntry, p
 	return "", noPlugin(name)
 }
 
-// pluginName settles the plugin's name. The name in plugin.json, when there is
-// one, must be the name asked for (P14). With none asked for, it is that name,
-// else the folder's (the repository's for the top). It must be a Library name.
+// pluginName settles the plugin's name: the one in plugin.json, which must be
+// there and not empty (the agent loads a plugin from --plugin-dir only by it,
+// #453 review M3) and, when a name was asked for, be that name (P14). It must
+// be a Library name.
 func (r *fetchRun) pluginName(ctx context.Context, idx map[string]treeEntry, dir, name string, a Address) (string, error) {
 	pj := path.Join(dir, pluginJSONPath)
 	declared, has := "", false
@@ -291,16 +291,12 @@ func (r *fetchRun) pluginName(ctx context.Context, idx map[string]treeEntry, dir
 		}
 	}
 	switch {
-	case has && name != "" && declared != name:
+	case !has || declared == "":
+		return "", refuseUnsafe(reasonPluginNoName)
+	case name != "" && declared != name:
 		return "", refuseUnsafe(reasonPluginMismatch)
-	case name != "":
-	case has:
-		name = declared
-	case dir != "":
-		name = path.Base(dir)
-	default:
-		name = path.Base(strings.TrimSuffix(GitURL(a), ".git"))
 	}
+	name = declared
 	if !pluginNameOK(name) {
 		return "", refuseUnsafe(reasonPluginName)
 	}

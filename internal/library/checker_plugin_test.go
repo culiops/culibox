@@ -258,6 +258,7 @@ func TestBlockedWordsOfPluginReasons(t *testing.T) {
 	for r, key := range map[string]string{
 		reasonMarketParts: "plugin_parts", reasonPluginName: "plugin_name", reasonPluginSource: "plugin_source",
 		reasonPluginJSON: "plugin_json", reasonPluginPath: "plugin_path", reasonPluginHooks: "plugin_hooks", reasonPluginCase: "plugin_case",
+		reasonPluginNoName: "plugin_no_name",
 	} {
 		if got := blockedKeyOf(refuseUnsafe(r)); got != key || BlockedWords(got) != r {
 			t.Errorf("%q -> %q (%q), want %q", r, got, BlockedWords(got), key)

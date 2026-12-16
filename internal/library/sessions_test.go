@@ -1165,18 +1165,22 @@ func TestSessionsWriteSkillsPluginNameTaken(t *testing.T) {
 	}
 }
 
-// #453 review I1: Claude Code names a plugin by its plugin.json name. A copy
-// whose manifest names another plugin, the skills plugin (any case), or holds a
-// name that is not a string is left out whole with its servers; one with no
-// manifest or no name in it is named by its folder and loads.
+// #453 review I1 and M3: Claude Code names a plugin by its plugin.json name,
+// and from a --plugin-dir folder it loads none without one (measured on claude
+// 2.1.325: no plugin.json, {}, a plugin.json with no name and "name": "" all
+// leave the plugin out). A copy whose manifest names another plugin, the
+// skills plugin (any case), no name, an empty name or a name that is not a
+// string, or that has no manifest, is left out whole with its servers.
 func TestSessionsWritePluginManifestName(t *testing.T) {
 	cases := []struct {
 		manifest string // "" for no plugin.json
 		ok       bool
 	}{
 		{`{"name":"acme"}`, true},
-		{`{"version":"1"}`, true},
-		{"", true},
+		{`{"version":"1"}`, false},
+		{"", false},
+		{`{"name":""}`, false},
+		{`{}`, false},
 		{`{"name":"other"}`, false},
 		{`{"name":"culibox-library"}`, false},
 		{`{"name":"CuliBox-Library"}`, false},

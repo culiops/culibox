@@ -505,6 +505,8 @@ func TestServiceAddPluginManifestNameRechecked(t *testing.T) {
 		`{"name":"other"}`:           unsafeText(reasonPluginMismatch),
 		`{"name":"culibox-library"}`: unsafeText(reasonPluginName),
 		`{"name":7}`:                 unsafeText(reasonPluginJSON),
+		`{"version":"1"}`:            unsafeText(reasonPluginNoName),
+		`{"name":""}`:                unsafeText(reasonPluginNoName),
 	} {
 		t.Run(manifest, func(t *testing.T) {
 			e := pluginEnv(t)
