@@ -81,6 +81,15 @@ func NewExecGit() (ExecGit, error) {
 // repo's protocol.file.allow=always beat -c protocol.allow=never and ran the
 // remote's command; with the empty variable git said "transport 'file' not
 // allowed" and ran nothing).
+//
+// GIT_NO_REPLACE_OBJECTS=1 and GIT_GRAFT_FILE at a file that is not there: a
+// refs/replace/ entry or an info/grafts file in the user's repo gives a commit
+// other parents or content than its own, so a range read through one can skip
+// a box commit (#422: the on-base check called a branch "same changes" and the
+// hand-back scan missed a program, both through a planted grafts file).
+// GIT_NO_REPLACE_OBJECTS does not turn grafts off (measured, git 2.39.5).
+// Every host call reads the real history; hardenFlags' core.commitGraph=false
+// does the same for a planted commit-graph.
 func CleanEnv() []string {
 	return []string{
 		"PATH=/usr/bin:/bin",
@@ -92,8 +101,13 @@ func CleanEnv() []string {
 		"GIT_PAGER=cat",
 		"GIT_NO_LAZY_FETCH=1",
 		"GIT_ALLOW_PROTOCOL=",
+		"GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_GRAFT_FILE=" + noGraftFile,
 	}
 }
+
+// noGraftFile is where CleanEnv points GIT_GRAFT_FILE: a path that is not there.
+const noGraftFile = "/nonexistent/grafts"
 
 // fileOnlyEnv is CleanEnv with the file transport allowed and no other. Only
 // two host calls get it, the two that read clone_of through git's transport:
@@ -144,9 +158,83 @@ func fileOnlyEnv() []string {
 // path, outside the quarantine ref and its checks (measured on git 2.43 by the
 // #372 host review; an empty fetch.bundleURI on the command line fetched
 // nothing extra). An older git ignores both keys.
+//
+// The rest keep a program the repo's config names from running during
+// CuliBox's own calls (#422), each measured on git 2.39.5 with the repo's key
+// set and the pin on the command line:
+//   - signatures: log.showSignature (git log), merge.verifySignatures (the
+//     auto-merge's merge --ff-only) and a %G format each run the signing
+//     program of the signature's format. Both switches are off, and every
+//     program key, the SSH default-key command too, names noProgram, so no
+//     path that reads or makes a signature can reach a program;
+//   - core.alternateRefsCommand: a fetch into a repo with alternates runs it.
+//     Fetch already refuses such a repo; empty runs nothing;
+//   - core.commitGraph=false: a planted commit-graph with false parents reads
+//     like a graft (see CleanEnv);
+//   - core.useReplaceRefs=false: the repo's own core.useReplaceRefs=true turns
+//     replace refs back on past CleanEnv's GIT_NO_REPLACE_OBJECTS (and past
+//     --no-replace-objects) on git before 2.42, Apple's 2.39 included
+//     (measured on 2.39.5 by the #422 review: an unmerged box branch read as
+//     merged).
+//
+// The keys a fixed flag cannot pin, because the repo names them: a diff
+// driver's command and textconv (every call that prints a patch passes
+// --no-ext-diff --no-textconv; diff.external is beaten by --no-ext-diff too)
+// and a filter driver (filterPins, for the two calls that read or write work
+// tree files). A pager never starts: git's stdout is never a terminal here,
+// and CleanEnv's GIT_PAGER=cat stands behind that. A credential helper or an
+// SSH command needs a transport, which CleanEnv does not allow.
 var hardenFlags = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 	"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.allow=never",
-	"-c", "fetch.bundleURI=", "-c", "transfer.bundleURI=false", "-c", "log.showSignature=false"}
+	"-c", "fetch.bundleURI=", "-c", "transfer.bundleURI=false", "-c", "log.showSignature=false",
+	"-c", "merge.verifySignatures=false",
+	"-c", "gpg.program=" + noProgram, "-c", "gpg.openpgp.program=" + noProgram,
+	"-c", "gpg.x509.program=" + noProgram, "-c", "gpg.ssh.program=" + noProgram,
+	"-c", "gpg.ssh.defaultKeyCommand=" + noProgram,
+	"-c", "core.alternateRefsCommand=", "-c", "core.commitGraph=false", "-c", "core.useReplaceRefs=false"}
+
+// noProgram is the program hardenFlags give every signing key: an absolute
+// path that does not exist, so git can never find a program there.
+const noProgram = "/nonexistent/culibox-no-program"
+
+// filterPins turns off each filter driver that out names: the NUL-separated
+// key names of `config -z --name-only --get-regexp ^filter\.`. A filter driver
+// is a program from the repo's config that git runs on a file's content: the
+// clean side when status looks at a file whose times changed, the smudge side
+// when a checkout writes one. The driver's name is the repo's own, so no fixed
+// flag can pin it (#422). An empty command is no filter (measured, git
+// 2.39.5: status ran neither an empty clean nor an empty process), and
+// required=false keeps git from refusing for the missing command. A name a -c
+// pair cannot carry (one with '=') is an error: the caller then runs nothing.
+func filterPins(out []byte) ([]string, error) {
+	var pins []string
+	seen := map[string]bool{}
+	s := string(out)
+	if s == "" {
+		return nil, nil
+	}
+	if !strings.HasSuffix(s, "\x00") {
+		return nil, errors.New("the filter list is cut short")
+	}
+	for _, key := range strings.Split(strings.TrimSuffix(s, "\x00"), "\x00") {
+		rest, ok := strings.CutPrefix(key, "filter.")
+		i := strings.LastIndexByte(rest, '.')
+		if !ok || i <= 0 {
+			return nil, fmt.Errorf("unexpected filter key %q", key)
+		}
+		name := rest[:i]
+		if strings.ContainsAny(name, "=\n") {
+			return nil, fmt.Errorf("a filter driver name git's -c cannot carry: %q", name)
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		pins = append(pins, "-c", "filter."+name+".clean=", "-c", "filter."+name+".smudge=",
+			"-c", "filter."+name+".process=", "-c", "filter."+name+".required=false")
+	}
+	return pins, nil
+}
 
 // hardened is args with hardenFlags in front, before the subcommand (and before
 // any caller -c, which is for the fetch's fsck options).

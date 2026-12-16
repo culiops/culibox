@@ -77,7 +77,7 @@ func TestDeleteMergedDeletesOnlyMerged(t *testing.T) {
 	}
 	for _, c := range g.calls {
 		// Every call that reads a commit sees no replace refs; the worktree list reads none.
-		wantEnv := deleteEnv()
+		wantEnv := CleanEnv()
 		if slices.Contains(c.args, "worktree") {
 			wantEnv = CleanEnv()
 		}
@@ -131,7 +131,7 @@ func TestDeleteMergedBeforeErrorDeletesNothing(t *testing.T) {
 	if !refExists(t, of, "refs/heads/box/m") {
 		t.Fatal("deleted although before failed")
 	}
-	// The -c core.commitGraph=false of deleteHardened sits before the subcommand,
+	// The -c pairs of hardenFlags sit before the subcommand,
 	// so the call is found by its word, not by its position.
 	n := 0
 	for _, c := range g.calls {
@@ -306,7 +306,7 @@ func TestDeleteMergedUsesStdinNotArgv(t *testing.T) {
 			ur = append(ur, c)
 		}
 	}
-	if len(ur) != 1 || strings.Join(ur[0].args[len(hardenFlags):], " ") != "-c core.commitGraph=false update-ref --no-deref --stdin" {
+	if len(ur) != 1 || strings.Join(ur[0].args[len(hardenFlags):], " ") != "update-ref --no-deref --stdin" {
 		t.Fatalf("update-ref calls = %+v", ur)
 	}
 }
@@ -431,6 +431,10 @@ func TestDeleteMergedIgnoresReplaceRefs(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixtureGit(t, of, "replace", base, strings.TrimSpace(string(fake)))
+	// The repo's own core.useReplaceRefs=true beats GIT_NO_REPLACE_OBJECTS on
+	// git before 2.42 (measured on 2.39.5, #422 review): only a command-line
+	// -c core.useReplaceRefs=false turns it off there.
+	fixtureGit(t, of, "config", "core.useReplaceRefs", "true")
 	res, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), w, func([]BoxBranch) error {
 		t.Fatal("before ran: the branch was taken for merged")
 		return nil
@@ -581,15 +585,15 @@ func TestDeleteMergedIgnoresGrafts(t *testing.T) {
 }
 
 // A planted commit-graph with a false parent reads like a graft: the delete
-// path reads commits without it.
+// path, like every host call since #422, reads commits without it.
 func TestDeleteHardenedTurnsOffCommitGraph(t *testing.T) {
 	t.Parallel()
-	a := deleteHardened("for-each-ref")
-	if !slices.Equal(a[:len(hardenFlags)], hardenFlags) || strings.Join(a[len(hardenFlags):], " ") != "-c core.commitGraph=false for-each-ref" {
+	a := hardened("for-each-ref")
+	if !slices.Equal(a[:len(hardenFlags)], hardenFlags) || !strings.Contains(strings.Join(hardenFlags, " "), "-c core.commitGraph=false") {
 		t.Fatalf("args = %v", a)
 	}
-	if !slices.Contains(deleteEnv(), "GIT_GRAFT_FILE=/nonexistent/grafts") || !slices.Contains(deleteEnv(), "GIT_NO_REPLACE_OBJECTS=1") {
-		t.Fatalf("env = %v", deleteEnv())
+	if !slices.Contains(CleanEnv(), "GIT_GRAFT_FILE=/nonexistent/grafts") || !slices.Contains(CleanEnv(), "GIT_NO_REPLACE_OBJECTS=1") {
+		t.Fatalf("env = %v", CleanEnv())
 	}
 }
 

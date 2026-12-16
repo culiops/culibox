@@ -653,6 +653,15 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 		return res, fmt.Errorf("clone fetch: refusing %s: the imported tip changed while it was checked (a concurrent fetch?); retry", r.Branch)
 	}
 
+	// 7a. A shallow file in clone_of that cuts the branch's own commits hides
+	// history from every walk below: 7b's ancestor check, 7d's rewritten-away
+	// walk, step 8's commit list and step 9's share listing (#422 review,
+	// measured: a cut at the box commit above a rewritten-away one made 7b and
+	// 7d both pass). A real shallow clone is cut behind its base and passes.
+	if err := shallowCut(ctx, g, c.Of, base, tip); err != nil {
+		return res, cannot(err)
+	}
+
 	// 7b. A recorded base that host history no longer has (a rewrite, e.g. a
 	// scrubbed secret) must not be an ancestor of the branch. A check that
 	// cannot run refuses even with the flag: it covers a known stale ancestor,
@@ -786,7 +795,8 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	// commit touching one (git add -f) would publish it on a push.
 	if len(c.Shares) > 0 {
 		// log, not a tree diff: a share file added then removed inside the
-		// branch is still in its history, and a push would publish it.
+		// branch is still in its history, and a push would publish it (a
+		// shallow file cannot cut it: 7a).
 		out, err = hostGit("log", "--no-ext-diff", "--no-textconv", "--format=", "--name-only", "-z",
 			"--diff-merges=first-parent", base+".."+ref)
 		if err != nil {
@@ -980,11 +990,11 @@ func refuseCheckedOut(ctx context.Context, g Git, of, branch, ref string) error 
 }
 
 // boxRefRun runs one git call of a daemon update of box/<branch> in of: hardened,
-// with no replace refs, no grafts and no commit-graph (deleteEnv,
-// deleteHardened), so neither can make the host's commits look like the tip's
+// with no replace refs, no grafts and no commit-graph (CleanEnv,
+// hardenFlags), so neither can make the host's commits look like the tip's
 // ancestors.
 func boxRefRun(ctx context.Context, g Git, of string, args ...string) ([]byte, error) {
-	return g.Run(ctx, of, deleteEnv(), deleteHardened(args...)...)
+	return g.Run(ctx, of, CleanEnv(), hardened(args...)...)
 }
 
 // readBoxRef is the object ref (refs/heads/box/<branch>) names, "" when there is

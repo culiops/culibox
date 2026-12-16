@@ -60,7 +60,7 @@ func ListBranchChanges(ctx context.Context, g Git, of, base, tip string) (bc Bra
 	ctx, cancel := context.WithTimeout(ctx, fileReadTimeout)
 	defer cancel()
 	run := func(args ...string) ([]byte, error) {
-		return g.Run(ctx, of, deleteEnv(), deleteHardened(args...)...)
+		return g.Run(ctx, of, CleanEnv(), hardened(args...)...)
 	}
 	fail := func(what string, err error) (BranchChanges, error) {
 		return BranchChanges{}, fmt.Errorf("%s: %s", what, sanitize(err.Error()))

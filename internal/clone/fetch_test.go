@@ -367,15 +367,15 @@ func TestFetchNeverRunsHostGitInTheClone(t *testing.T) {
 		if c.dir != x.of {
 			t.Errorf("git %v ran in %q, want only %q", c.args, c.dir, x.of)
 		}
-		// The bundle import alone gets the file transport (#372); the history
-		// checks add GIT_NO_REPLACE_OBJECTS=1 and nothing else.
+		// The bundle import alone gets the file transport (#372); every other
+		// call runs with CleanEnv exactly (no replace refs or grafts, #422).
 		if isBundleImport(c.args) {
 			imports++
 			if !slices.Equal(c.env, fileOnlyEnv()) {
 				t.Errorf("the bundle import %v: env = %v, want fileOnlyEnv()", c.args, c.env)
 			}
-		} else if !slices.Equal(c.env, clean) && !slices.Equal(c.env, append(slices.Clone(clean), "GIT_NO_REPLACE_OBJECTS=1")) {
-			t.Errorf("git %v: env is neither CleanEnv() nor CleanEnv()+GIT_NO_REPLACE_OBJECTS=1", c.args)
+		} else if !slices.Equal(c.env, clean) {
+			t.Errorf("git %v: env = %v, want CleanEnv()", c.args, c.env)
 		}
 		for _, a := range c.args {
 			if a == x.req.Clone.Dir || strings.HasPrefix(a, x.req.Clone.Dir+"/") {
