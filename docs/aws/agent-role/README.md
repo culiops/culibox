@@ -259,7 +259,7 @@ message, because it depends on the policy version and on the catalog snapshot.
 `apigateway:GET` is on the list because it also returns API key values. To keep the other API
 Gateway reads, deny it only on the key paths instead: an unconditional Deny of `apigateway:GET`
 on `arn:aws:apigateway:*::/apikeys*` and `arn:aws:apigateway:*::/usageplans/*/keys*` (your
-partition in place of `aws`, every region, no `Condition`, no `NotResource`) also passes. The gate
+partition written out in place of `aws`, every region, no `Condition`, no `NotResource`) also passes. The gate
 matches those Resource patterns itself and confirms them with a simulation on the key paths.
 Stage variables and integration parameters stay readable then; a secret put there is not screened.
 

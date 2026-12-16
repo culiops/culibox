@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -20,10 +21,16 @@ func TestMatchResource(t *testing.T) {
 		p, arn string
 		want   bool
 	}{
-		{"*", "arn:aws:apigateway:us-east-1::/apikeys", true},
 		{"arn:aws:apigateway:*::/apikeys*", "arn:aws:apigateway:us-east-1::/apikeys", true},
 		{"arn:aws:apigateway:*::/apikeys*", "arn:aws:apigateway:us-east-1::/apikeys/abc", true},
-		{"arn:aws:*", "arn:aws:apigateway:us-east-1::/usageplans/u/keys/k", true}, // * crosses ":" and "/"
+		{"arn:aws:apigateway:*::/u*", "arn:aws:apigateway:us-east-1::/usageplans/u/keys/k", true}, // * crosses "/"
+		// Neither wildcard crosses ":", not even a trailing "*": stricter than
+		// AWS, never looser.
+		{"arn:aws:*", "arn:aws:apigateway:us-east-1::/usageplans/u/keys/k", false},
+		{"arn:aws:apigateway:*/apikeys*", "arn:aws:apigateway:us-east-1::/apikeys", false},
+		{"arn:aws:apigateway:us-east-1?:/apikeys", "arn:aws:apigateway:us-east-1::/apikeys", false},
+		{"*", "arn:aws:apigateway:us-east-1::/apikeys", false},
+		{"*", "/apikeys", true},
 		{"arn:aws:apigateway:us-east-?::/apikeys", "arn:aws:apigateway:us-east-1::/apikeys", true},
 		{"a?c", "ac", false},
 		{"abc", "abcd", false},
@@ -40,6 +47,50 @@ func TestMatchResource(t *testing.T) {
 	} {
 		if got := matchResource(c.p, c.arn); got != c.want {
 			t.Errorf("matchResource(%q, %q) = %v, want %v", c.p, strings.ReplaceAll(c.arn, anyR, "<any>"), got, c.want)
+		}
+	}
+}
+
+// TestMatchResourceAgreesWithReference checks matchResource against a
+// regexp of the same rules ("*" = [^:]*, "?" = [^:]) over every short
+// pattern and text from a small alphabet, so the backtracking cannot let a
+// wildcard cross ":".
+func TestMatchResourceAgreesWithReference(t *testing.T) {
+	var all func(alpha string, n int) []string
+	all = func(alpha string, n int) []string {
+		if n == 0 {
+			return []string{""}
+		}
+		out := []string{""}
+		for _, s := range all(alpha, n-1) {
+			for _, c := range alpha {
+				if len(s) == n-1 {
+					out = append(out, s+string(c))
+				}
+			}
+		}
+		return append(out, all(alpha, n-1)[1:]...)
+	}
+	pats, texts := all("a:*?", 5), all("ab:", 5)
+	for _, p := range pats {
+		var re strings.Builder
+		re.WriteString("^")
+		for _, c := range p {
+			switch c {
+			case '*':
+				re.WriteString("[^:]*")
+			case '?':
+				re.WriteString("[^:]")
+			default:
+				re.WriteString(regexp.QuoteMeta(string(c)))
+			}
+		}
+		re.WriteString("$")
+		rx := regexp.MustCompile(re.String())
+		for _, x := range texts {
+			if got, want := matchResource(p, x), rx.MatchString(x); got != want {
+				t.Fatalf("matchResource(%q, %q) = %v, reference %v", p, x, got, want)
+			}
 		}
 	}
 }
@@ -77,7 +128,15 @@ func TestDeniesResourcesAPIGateway(t *testing.T) {
 		{"action apigateway:*", "aws", []string{scopedDoc("apigateway:*", both, nil)}, true},
 		{"action *", "aws", []string{scopedDoc("*", both, nil)}, true},
 		{"action case ignored", "aws", []string{scopedDoc("APIGateway:get", both, nil)}, true},
-		{"any partition pattern", "aws-cn", []string{scopedDoc(apigatewayGET, []string{"arn:*:apigateway:*::/apikeys*", "arn:*:apigateway:*::/usageplans/*/keys*"}, nil)}, true},
+		{"spelled out, * per variable part", "aws", []string{scopedDoc(apigatewayGET, []string{"arn:aws:apigateway:*::/apikeys", "arn:aws:apigateway:*::/apikeys/*",
+			"arn:aws:apigateway:*::/usageplans/*/keys", "arn:aws:apigateway:*::/usageplans/*/keys/*"}, nil)}, true},
+		{"partition by wildcard", "aws-cn", []string{scopedDoc(apigatewayGET, []string{"arn:*:apigateway:*::/apikeys*", "arn:*:apigateway:*::/usageplans/*/keys*"}, nil)}, false},
+		{"partition by aws*", "aws-cn", []string{scopedDoc(apigatewayGET, []string{"arn:aws*:apigateway:*::/apikeys*", "arn:aws*:apigateway:*::/usageplans/*/keys*"}, nil)}, false},
+		{"* across the colons", "aws", []string{scopedDoc(apigatewayGET, []string{"arn:aws:apigateway:*/apikeys*", "arn:aws:apigateway:*/usageplans/*/keys*"}, nil)}, false},
+		{"? for a colon", "aws", []string{scopedDoc(apigatewayGET, []string{"arn:aws:apigateway:*?:/apikeys*", "arn:aws:apigateway:*?:/usageplans/*/keys*"}, nil)}, false},
+		{"no arn prefix", "aws", []string{scopedDoc(apigatewayGET, []string{"*apikeys*", "*/keys*"}, nil)}, false},
+		{"wildcard service", "aws", []string{scopedDoc(apigatewayGET, []string{"arn:aws:*"}, nil)}, false},
+		{"service by wildcard", "aws", []string{scopedDoc(apigatewayGET, []string{"arn:aws:apigatewa?:*::/apikeys*", "arn:aws:api*:*::/usageplans/*/keys*"}, nil)}, false},
 		{"own partition", "aws-cn", []string{scopedDoc(apigatewayGET, []string{"arn:aws-cn:apigateway:*::/apikeys*", "arn:aws-cn:apigateway:*::/usageplans/*/keys*"}, nil)}, true},
 		{"mixed: one path broad, the other spelled out", "aws", []string{scopedDoc(apigatewayGET,
 			[]string{apikeysAll, "arn:aws:apigateway:*::/usageplans/*/keys", "arn:aws:apigateway:*::/usageplans/*/keys/*"}, nil)}, true},
@@ -208,6 +267,7 @@ func TestGateAPIGatewayScopedDenyProbeAllowedRefuses(t *testing.T) {
 		{"allowed", func(f *fakeGate) { f.resDec[probes[2]] = gateAllowed }, probes[2]},
 		{"implicitDeny", func(f *fakeGate) { f.resDec[probes[0]] = gateImplicit }, probes[0]},
 		{"no result", func(f *fakeGate) { f.resOmit = map[string]bool{probes[3]: true} }, probes[3]},
+		{"denied only outside the role's policies", func(f *fakeGate) { f.resDec[probes[1]] = SimDecision{Decision: decisionDenyNotOwn} }, probes[1]},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := scopedGate(t, scopedDoc(apigatewayGET, []string{apikeysAll, planKeysAll}, nil))
@@ -271,6 +331,35 @@ func TestGateAPIGatewayRefusalNamesAcceptedForms(t *testing.T) {
 	}
 }
 
+// TestGateAPIGatewayRefusalWording pins the whole refusal: the fix comes
+// last, after the decision, and never contradicts it.
+func TestGateAPIGatewayRefusalWording(t *testing.T) {
+	const fix = "; to fix, deny apigateway:GET outright, or deny it unconditionally on " +
+		"arn:aws:apigateway:*::/apikeys* and arn:aws:apigateway:*::/usageplans/*/keys*"
+	for _, c := range []struct {
+		name string
+		dec  SimDecision
+		want string
+	}{
+		{"allowed", gateAllowed, "can mint or return credentials and is allowed" + fix},
+		{"allowed under a condition", SimDecision{Decision: "allowed", MissingContext: true},
+			"can mint or return credentials and is allowed under a condition the simulation could not evaluate" + fix},
+		{"explicitDeny not backed", SimDecision{Decision: "explicitDeny"},
+			"can mint or return credentials; the simulation denies it, but no Deny in the permission set's own policies covers it outright " +
+				"or on the resources that return the secret (a Deny with a Condition or NotResource, or one in an SCP or boundary, does not count)" + fix},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := scopedGate(t)
+			f.set(c.dec, apigatewayGET)
+			r := Gate(context.Background(), f, gateAcct, time.Now())
+			v, ok := apigwVerdict(r)
+			if !ok || v.Why != c.want {
+				t.Errorf("Why = %q\nwant  %q", v.Why, c.want)
+			}
+		})
+	}
+}
+
 // TestGateAPIGatewayFullDenyStillPasses: an unconditional Resource "*" Deny of
 // apigateway:GET passes as before, with no resource simulation.
 func TestGateAPIGatewayFullDenyStillPasses(t *testing.T) {
@@ -283,48 +372,78 @@ func TestGateAPIGatewayFullDenyStillPasses(t *testing.T) {
 
 func TestIAMGateSimulateResources(t *testing.T) {
 	probes := SecretResources["apigateway:get"].probes("aws")
-	f := newFakeGateIAM(t)
-	f.sim = func(in *iam.SimulatePrincipalPolicyInput) (*iam.SimulatePrincipalPolicyOutput, error) {
-		var rs []iamtypes.ResourceSpecificResult
-		for i, a := range in.ResourceArns {
-			d := iamtypes.PolicyEvaluationDecisionTypeExplicitDeny
-			if i == 1 {
-				d = iamtypes.PolicyEvaluationDecisionTypeAllowed
+	own := func(ty iamtypes.PolicySourceType) []iamtypes.Statement {
+		return []iamtypes.Statement{{SourcePolicyId: aws.String("p"), SourcePolicyType: ty}}
+	}
+	type res struct {
+		dec     iamtypes.PolicyEvaluationDecisionType
+		matched []iamtypes.Statement
+	}
+	run := func(t *testing.T, answer []res, extra ...iamtypes.ResourceSpecificResult) map[string]SimDecision {
+		t.Helper()
+		f := newFakeGateIAM(t)
+		f.sim = func(in *iam.SimulatePrincipalPolicyInput) (*iam.SimulatePrincipalPolicyOutput, error) {
+			var rs []iamtypes.ResourceSpecificResult
+			for i, a := range in.ResourceArns {
+				rs = append(rs, iamtypes.ResourceSpecificResult{EvalResourceName: aws.String(a), EvalResourceDecision: answer[i].dec, MatchedStatements: answer[i].matched})
 			}
-			rs = append(rs, iamtypes.ResourceSpecificResult{EvalResourceName: aws.String(a), EvalResourceDecision: d})
+			rs = append(rs, extra...)
+			return &iam.SimulatePrincipalPolicyOutput{EvaluationResults: []iamtypes.EvaluationResult{{
+				EvalActionName: aws.String(in.ActionNames[0]), EvalDecision: iamtypes.PolicyEvaluationDecisionTypeAllowed,
+				EvalResourceName: aws.String("arn:${Partition}:apigateway:${Region}::${ApiGatewayResourcePath}"), ResourceSpecificResults: rs,
+			}}}, nil
 		}
-		// A second entry for a resource that disagrees with the first is not
-		// a deny.
-		rs = append(rs, iamtypes.ResourceSpecificResult{EvalResourceName: aws.String(in.ResourceArns[2]), EvalResourceDecision: iamtypes.PolicyEvaluationDecisionTypeAllowed})
-		return &iam.SimulatePrincipalPolicyOutput{EvaluationResults: []iamtypes.EvaluationResult{{
-			EvalActionName: aws.String(in.ActionNames[0]), EvalDecision: iamtypes.PolicyEvaluationDecisionTypeAllowed,
-			EvalResourceName: aws.String("arn:${Partition}:apigateway:${Region}::${ApiGatewayResourcePath}"), ResourceSpecificResults: rs,
-		}}}, nil
+		got, err := iamGate{iam: f}.SimulateResources(context.Background(), gateARN, apigatewayGET, probes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.simCalls) != 1 {
+			t.Fatalf("calls = %d", len(f.simCalls))
+		}
+		in := f.simCalls[0]
+		if aws.ToString(in.PolicySourceArn) != gateARN || !slices.Equal(in.ActionNames, []string{apigatewayGET}) || !slices.Equal(in.ResourceArns, probes) {
+			t.Errorf("input = %s %v %v", aws.ToString(in.PolicySourceArn), in.ActionNames, in.ResourceArns)
+		}
+		if _, ok := got["arn:${Partition}:apigateway:${Region}::${ApiGatewayResourcePath}"]; ok {
+			t.Error("the top-level EvalResourceName (a template) was read as a probe result")
+		}
+		return got
 	}
-	got, err := iamGate{iam: f}.SimulateResources(context.Background(), gateARN, apigatewayGET, probes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(f.simCalls) != 1 {
-		t.Fatalf("calls = %d", len(f.simCalls))
-	}
-	in := f.simCalls[0]
-	if aws.ToString(in.PolicySourceArn) != gateARN || !slices.Equal(in.ActionNames, []string{apigatewayGET}) || !slices.Equal(in.ResourceArns, probes) {
-		t.Errorf("input = %s %v %v", aws.ToString(in.PolicySourceArn), in.ActionNames, in.ResourceArns)
-	}
-	if got[probes[0]].Decision != "explicitDeny" || got[probes[3]].Decision != "explicitDeny" {
-		t.Errorf("denied probes = %+v", got)
-	}
-	if got[probes[1]].Decision != "allowed" {
-		t.Errorf("allowed probe = %+v", got[probes[1]])
-	}
-	if got[probes[2]].Decision == "explicitDeny" {
-		t.Errorf("disagreeing results read as a deny: %+v", got[probes[2]])
-	}
-	if _, ok := got["arn:${Partition}:apigateway:${Region}::${ApiGatewayResourcePath}"]; ok {
-		t.Error("the top-level EvalResourceName (a template) was read as a probe result")
-	}
+	deny, allow := iamtypes.PolicyEvaluationDecisionTypeExplicitDeny, iamtypes.PolicyEvaluationDecisionTypeAllowed
 
+	t.Run("own policy statements", func(t *testing.T) {
+		got := run(t, []res{{deny, own(iamtypes.PolicySourceTypeRole)}, {deny, own(iamtypes.PolicySourceTypeAwsManaged)},
+			{deny, own(iamtypes.PolicySourceTypeUserManaged)}, {allow, nil}})
+		for i, want := range []string{"explicitDeny", "explicitDeny", "explicitDeny", "allowed"} {
+			if got[probes[i]].Decision != want {
+				t.Errorf("probe %d = %+v, want %s", i, got[probes[i]], want)
+			}
+		}
+	})
+	// An explicitDeny whose matched statements are none of the role's own
+	// (an SCP or boundary, which MatchedStatements leaves out) never vouches
+	// for the permission set (R17).
+	t.Run("deny not from the role's policies", func(t *testing.T) {
+		got := run(t, []res{{deny, nil}, {deny, own(iamtypes.PolicySourceTypeNone)}, {deny, own(iamtypes.PolicySourceTypeResource)},
+			{deny, append(own(iamtypes.PolicySourceTypeNone), own(iamtypes.PolicySourceTypeRole)...)}})
+		for i, want := range []string{decisionDenyNotOwn, decisionDenyNotOwn, decisionDenyNotOwn, "explicitDeny"} {
+			if got[probes[i]].Decision != want {
+				t.Errorf("probe %d = %+v, want %s", i, got[probes[i]], want)
+			}
+		}
+	})
+	// A second entry for a resource that disagrees with the first is not a
+	// deny.
+	t.Run("disagreeing entries", func(t *testing.T) {
+		r := own(iamtypes.PolicySourceTypeRole)
+		got := run(t, []res{{deny, r}, {deny, r}, {deny, r}, {deny, r}},
+			iamtypes.ResourceSpecificResult{EvalResourceName: aws.String(probes[2]), EvalResourceDecision: allow})
+		if got[probes[2]].Decision == "explicitDeny" || got[probes[0]].Decision != "explicitDeny" {
+			t.Errorf("got %+v", got)
+		}
+	})
+
+	f := newFakeGateIAM(t)
 	f.sim = func(*iam.SimulatePrincipalPolicyInput) (*iam.SimulatePrincipalPolicyOutput, error) {
 		return nil, apiErr("AccessDenied")
 	}
