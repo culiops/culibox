@@ -216,7 +216,11 @@ func (s Sessions) Write(boxName, sessionID string, f Folder, skills []SkillCopy,
 		if !ValidName(sk.Name) {
 			err = errors.New("not an entry name")
 		} else if err = copyTree(root, path.Join(tmp, f.Skills, sk.Name), sk.Dir, sk.Inventory); err != nil {
-			_ = removeIn(root, path.Join(tmp, f.Skills, sk.Name))
+			// A copy that cannot be removed would stay where the agent loads
+			// it: the folder fails, as for a plugin copy.
+			if rerr := removeIn(root, path.Join(tmp, f.Skills, sk.Name)); rerr != nil {
+				return nil, rerr
+			}
 		}
 		if err != nil {
 			log.Printf("library: box %s session %s: skill %q left out: %v", boxName, sessionID, sk.Name, err)
