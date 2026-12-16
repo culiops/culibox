@@ -2611,7 +2611,8 @@ function awsBuildRow(row) {
   const s3f = awsField(row, "s3", "S3 buckets the agent may read", { area: true, full: true, placeholder: "one per line",
     hint: "The agent may read objects only in these buckets or prefixes (bucket, or bucket/prefix/). Other S3 object reads are denied, except in the box buckets an elevate window may use (set in the config file). Empty means no bucket of your own." });
   adv.appendChild(s3f.col);
-  const elf = awsField(row, "elevRole", "Elevate role ARN (optional)", { full: true, repaints: true, placeholder: "arn:aws:iam::<account>:role/<write role>" });
+  const elf = awsField(row, "elevRole", "Elevate role ARN (optional)", { full: true, repaints: true, placeholder: "arn:aws:iam::<account>:role/<write role>",
+    hint: "Write windows need the CuliBox guardrail on this account's write role (docs/aws/agent-role)." });
   adv.appendChild(elf.col);
   // A write role filled in by Find roles is shown, never silent: a note under the field, which goes once the operator edits the field.
   row.elevInput = elf.inp;

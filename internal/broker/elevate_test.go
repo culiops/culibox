@@ -130,6 +130,7 @@ func TestReasonIsCountedInCharactersAndStoredWhole(t *testing.T) {
 	defer a.Close()
 	now := time.Unix(1_800_000_000, 0)
 	b := New(secret, withTestBox(func(string) (SessionView, bool) { return liveElev(), true }), &fakeMinter{now: func() time.Time { return now }}, auditRec{a})
+	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
 	b.now = func() time.Time { return now }
 	withTimers(b)
 	reason := strings.Repeat("ệ", 200) // 3 bytes each: 600 bytes
@@ -353,6 +354,7 @@ func TestUnauditedExtendRemovesTheOverlay(t *testing.T) {
 
 func TestNoApprovalRecorderRefusesEveryGrant(t *testing.T) {
 	b := New(secret, withTestBox(func(string) (SessionView, bool) { return liveElev(), true }), &fakeMinter{now: time.Now}, onlyRows{})
+	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
 	if _, err := b.Elevate("aws-1", cookie(60)); !errors.Is(err, ErrElevateRefused) {
 		t.Fatalf("got %v", err)
 	}
@@ -383,6 +385,7 @@ func blockedBroker(t *testing.T) (*Broker, *blockRec, *time.Time) {
 	now := time.Unix(1_800_000_000, 0)
 	rec := &blockRec{memRec: &memRec{}, entered: make(chan struct{}), release: make(chan struct{})}
 	b := New(secret, withTestBox(func(string) (SessionView, bool) { return liveElev(), true }), &fakeMinter{now: func() time.Time { return now }}, rec)
+	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
 	b.now = func() time.Time { return now }
 	withTimers(b)
 	return b, rec, &now
@@ -559,10 +562,12 @@ func TestElevatedMintUsesTheWriteRoleAndPolicy(t *testing.T) {
 	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
 	b.Elevate("aws-1", cookie(60))
+	fm.forget() // the grant's guardrail check minted the read role
 	mintOnce(t, b)
 	in := fm.calls[0]
+	_, slim := policies(t) // the shared guardrail reader passes the check: the window is the slim one
 	if in.RoleARN != writeRole || in.Duration != 15*time.Minute || in.SessionName != "agentbox-aws-1" ||
-		!strings.Contains(in.Policy, "sts:AssumeRo*") || !strings.Contains(in.Policy, "iam:Create*") {
+		in.Policy != slim {
 		t.Fatalf("mint input %+v", in)
 	}
 	r := rec.rows[len(rec.rows)-1]
@@ -595,6 +600,8 @@ func TestDropDuringTheAuditWriteDiscardsTheElevatedCredential(t *testing.T) {
 	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
 	b.Elevate("aws-1", cookie(60))
+	fm.forget() // the grant's guardrail check minted the read role
+	rec.reset()
 	hr := &hookRec{memRec: rec}
 	b.rec = hr
 	var dropView ElevationView
@@ -651,6 +658,7 @@ func TestElevatedOnlyWithSixteenMinutesLeft(t *testing.T) {
 	b, fm, _, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
 	b.Elevate("aws-1", cookie(30))
+	fm.forget() // the grant's guardrail check minted the read role
 	start := *now
 	*now = start.Add(14 * time.Minute) // exactly 16 left
 	mintOnce(t, b)
@@ -714,17 +722,17 @@ func TestNoElevatedExpirationAfterUntil(t *testing.T) {
 func TestCacheKeyChangesOnGrantExtendDrop(t *testing.T) {
 	b, fm, _, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
-	mintOnce(t, b) // 1: read-only
-	mintOnce(t, b) //    cache hit
-	b.Elevate("aws-1", cookie(60))
-	mintOnce(t, b) // 2: elevated
-	mintOnce(t, b) //    cache hit
+	mintOnce(t, b)                 // 0: read-only
+	mintOnce(t, b)                 //    cache hit
+	b.Elevate("aws-1", cookie(60)) // 1: the grant's guardrail check (read role)
+	mintOnce(t, b)                 // 2: elevated
+	mintOnce(t, b)                 //    cache hit
 	*now = now.Add(time.Minute)
-	b.Elevate("aws-1", cookie(60)) // extend: new Until
-	mintOnce(t, b)                 // 3: elevated again
+	b.Elevate("aws-1", cookie(60)) // extend: new Until; 3: its guardrail check
+	mintOnce(t, b)                 // 4: elevated again
 	b.Drop("aws-1", CredCookie)
-	mintOnce(t, b) // 4: read-only
-	if len(fm.calls) != 4 || fm.calls[1].RoleARN != writeRole || fm.calls[2].RoleARN != writeRole || fm.calls[3].RoleARN == writeRole {
+	mintOnce(t, b) // 5: read-only
+	if len(fm.calls) != 6 || fm.calls[2].RoleARN != writeRole || fm.calls[4].RoleARN != writeRole || fm.calls[5].RoleARN == writeRole {
 		t.Fatalf("mints %d: %+v", len(fm.calls), fm.calls)
 	}
 }
@@ -733,6 +741,8 @@ func TestBackstopDiscardsAnOverlongElevatedCredential(t *testing.T) {
 	b, fm, rec, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
 	b.Elevate("aws-1", cookie(30))
+	fm.forget() // the grant's guardrail check minted the read role
+	rec.reset()
 	fm.exp = func(in MintInput) time.Time { return now.Add(31 * time.Minute) } // a lying or skewed STS
 	w := call(b, tokA("aws-1"))
 	if w.Code != 200 || len(fm.calls) != 2 || fm.calls[1].RoleARN == writeRole {
@@ -754,6 +764,8 @@ func TestWindowChangeDuringMintFallsBackToReadOnly(t *testing.T) {
 	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
 	b.Elevate("aws-1", cookie(60))
+	fm.forget() // the grant's guardrail check minted the read role
+	rec.reset()
 	fm.hook = func(in MintInput) {
 		if in.RoleARN == writeRole {
 			b.Drop("aws-1", CredCookie)
@@ -784,16 +796,19 @@ func TestExtendDuringMintFallsBackToReadOnly(t *testing.T) {
 	b, fm, rec, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
 	b.Elevate("aws-1", cookie(60))
+	fm.forget() // the grant's guardrail check minted the read role
+	rec.reset()
 	fm.hook = func(in MintInput) {
 		if in.RoleARN == writeRole {
 			*now = now.Add(time.Second)
 			b.Elevate("aws-1", cookie(60))
 		}
 	}
-	if w := call(b, tokA("aws-1")); w.Code != 200 || len(fm.calls) != 2 || fm.calls[1].RoleARN == writeRole {
+	// calls: the write mint, the extend's guardrail check (read role), the read-only fallback.
+	if w := call(b, tokA("aws-1")); w.Code != 200 || len(fm.calls) != 3 || fm.calls[2].RoleARN == writeRole {
 		t.Fatalf("calls %+v", fm.calls)
 	}
-	if d := rec.rows[0]; d.Outcome != OutcomeSTSError || !d.Elevated || !strings.Contains(d.Error, "changed during the mint") {
+	if d := rec.rows[1]; d.Outcome != OutcomeSTSError || !d.Elevated || !strings.Contains(d.Error, "changed during the mint") {
 		t.Fatalf("discard row %+v", d)
 	}
 	if got := lastExpOf(b, "aws-1"); !got.IsZero() {
@@ -813,11 +828,13 @@ func TestNewWindowWithTheSameEndDoesNotReuseTheDroppedCredential(t *testing.T) {
 	b.Drop("aws-1", CredCookie)
 	b.Elevate("aws-1", cookie(30)) // also ends start+60m
 	mintOnce(t, b)
-	if len(fm.calls) != 2 || fm.calls[1].RoleARN != writeRole {
+	// calls: 0 the first grant's guardrail check, 1 its elevated mint, 2 the
+	// second grant's check, 3 the new window's elevated mint.
+	if len(fm.calls) != 4 || fm.calls[3].RoleARN != writeRole {
 		t.Fatalf("want a fresh elevated mint for the new window, got %d calls", len(fm.calls))
 	}
-	if got := lastExpOf(b, "aws-1"); !got.Equal(fm.expOf(1)) {
-		t.Fatalf("lastExp %v, want %v", got, fm.expOf(1))
+	if got := lastExpOf(b, "aws-1"); !got.Equal(fm.expOf(3)) {
+		t.Fatalf("lastExp %v, want %v", got, fm.expOf(3))
 	}
 }
 
@@ -826,6 +843,8 @@ func TestBackstopDiscardsAnElevatedCredentialWithoutAnExpiration(t *testing.T) {
 	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
 	b.Elevate("aws-1", cookie(30))
+	fm.forget() // the grant's guardrail check minted the read role
+	rec.reset()
 	fm.exp = func(in MintInput) time.Time {
 		if in.RoleARN == writeRole {
 			return time.Time{}

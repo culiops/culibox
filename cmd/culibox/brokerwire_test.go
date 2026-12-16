@@ -209,6 +209,10 @@ func TestStartBrokerListenFailureIsNotFatal(t *testing.T) {
 	}
 }
 
+// guardrailUnverifiedLead is the start of the broker's refusal when the
+// guardrail check could not run (the broker's msgGuardrailUnverifiedLead).
+const guardrailUnverifiedLead = "CuliBox could not check the guardrail on this account's write role"
+
 // The lookup the broker uses carries Exclusive from the session: without it
 // every grant is refused "box is shared".
 func TestBrokerLookupCarriesExclusive(t *testing.T) {
@@ -236,9 +240,13 @@ func TestBrokerLookupCarriesExclusive(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "shared") {
 		t.Errorf("non-exclusive session: %v", err)
 	}
-	v, err := svc.Hooks.B.Elevate("aws-1", broker.ElevateRequest{Minutes: 30, Reason: "x", Cred: broker.CredCookie})
-	if err != nil || !v.Active {
-		t.Errorf("exclusive live bound session must be granted: %+v, %v", v, err)
+	// The service broker mints with the real STS minter, which cannot mint the
+	// read role here, so a window cannot get past the guardrail check (#392):
+	// the refusal is the check's own (unverified), which proves the grant got
+	// past the exclusive check, the point of this test.
+	_, err = svc.Hooks.B.Elevate("aws-1", broker.ElevateRequest{Minutes: 30, Reason: "x", Cred: broker.CredCookie})
+	if !errors.Is(err, broker.ErrElevateRefused) || !strings.Contains(err.Error(), guardrailUnverifiedLead) {
+		t.Errorf("exclusive live bound session must get as far as the guardrail check: %v", err)
 	}
 }
 
@@ -291,10 +299,11 @@ func TestGrantMapsReasonLabelAndCredIntoTheBrokerRequest(t *testing.T) {
 	}
 
 	blockMsg = ""
-	v, err := e.Grant("aws-1", broker.ElevateRequest{Minutes: 30, Reason: "apply vpc", ConfirmLabel: "x", Cred: broker.CredCookie})
-	if err != nil || !v.Active || v.Reason != "apply vpc" {
-		t.Fatalf("a correct grant: %+v, %v", v, err)
-	}
+	// A correct request passes every check above; the service broker's real STS
+	// minter then cannot mint the read role, so the guardrail check is the only
+	// thing left to refuse it (#392).
+	_, err = e.Grant("aws-1", broker.ElevateRequest{Minutes: 30, Reason: "apply vpc", ConfirmLabel: "x", Cred: broker.CredCookie})
+	refused("a correct grant", guardrailUnverifiedLead, err)
 }
 
 // Stop closes the sign-in runner before the audit store: a flow it kills writes

@@ -257,7 +257,9 @@ func TestWriteHoldNamesTheSession(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = audit.Close() })
 	sv := broker.SessionView{Agent: "aws", Boxed: true, Live: true, Exclusive: true, AWS: boundSess("aws-1").AWS}
-	brk := broker.New([]byte(strings.Repeat("s", 32)), func(string) (broker.SessionView, bool) { return sv, true }, noMinter{}, audit)
+	// A grant needs a current guardrail (#392): a minter and a reader that pass the check.
+	brk := broker.New([]byte(strings.Repeat("s", 32)), func(string) (broker.SessionView, bool) { return sv, true }, &guardMinter{}, audit)
+	brk.SetPolicyReader(guardReader(t, false))
 	named := boundSess("aws-1")
 	named.SetName("deploy")
 	// The hook runs under the box layer's opMu: one session lookup, never the
@@ -326,8 +328,11 @@ func hostBroker(t *testing.T, views map[string]broker.SessionView) *broker.Broke
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = audit.Close() })
-	return broker.New([]byte(strings.Repeat("s", 32)),
-		func(id string) (broker.SessionView, bool) { v, ok := views[id]; return v, ok }, noMinter{}, audit)
+	// A grant needs a current guardrail (#392): a minter and a reader that pass the check.
+	b := broker.New([]byte(strings.Repeat("s", 32)),
+		func(id string) (broker.SessionView, bool) { v, ok := views[id]; return v, ok }, &guardMinter{}, audit)
+	b.SetPolicyReader(guardReader(t, false))
+	return b
 }
 
 // Fix round 1 (#360): a Host session's write window closes its folder to
@@ -737,8 +742,13 @@ type guardDocs []string
 
 func (d guardDocs) PolicyDocs(context.Context, string) ([]string, error) { return d, nil }
 
+func (d guardDocs) ManagedPolicyDoc(context.Context, string) (string, error) {
+	return "", errors.New("not used")
+}
+
 // guardBroker is a broker whose guardrail check reads docs from a fake IAM:
-// the full deny set for attached, minus one entry for missing.
+// the full deny set and the irreversible class for attached, minus one #331
+// entry for missing.
 func guardBroker(t *testing.T, missing bool) (*broker.Broker, *guardMinter) {
 	t.Helper()
 	audit, err := broker.OpenAudit(filepath.Join(t.TempDir(), "audit.db"))
@@ -746,22 +756,30 @@ func guardBroker(t *testing.T, missing bool) (*broker.Broker, *guardMinter) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = audit.Close() })
+	m := &guardMinter{}
+	b := broker.New([]byte(strings.Repeat("s", 32)),
+		func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, m, audit)
+	b.SetPolicyReader(guardReader(t, missing))
+	return b, m
+}
+
+// guardReader is a policy reader over a fake IAM that holds the full deny set
+// and the irreversible class, minus one #331 entry when missing.
+func guardReader(t *testing.T, missing bool) broker.PolicyReader {
+	t.Helper()
 	denies := awsscope.GuardrailDenies()
 	if missing {
 		denies = denies[1:]
 	}
+	denies = append(slices.Clone(denies), awsscope.IrreversibleDenies()...)
 	doc, err := json.Marshal(map[string]any{"Version": "2012-10-17", "Statement": []any{
 		map[string]any{"Effect": "Deny", "Action": denies, "Resource": "*"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &guardMinter{}
-	b := broker.New([]byte(strings.Repeat("s", 32)),
-		func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, m, audit)
-	b.SetPolicyReader(func(context.Context, aws.Credentials, string, string) (broker.PolicyDocsAPI, error) {
+	return func(context.Context, aws.Credentials, string, string) (broker.PolicyDocsAPI, error) {
 		return guardDocs{string(doc)}, nil
-	})
-	return b, m
+	}
 }
 
 // A restart empties the broker's in-memory guardrail cache. A session that

@@ -157,6 +157,22 @@ var guardrailAdds = func() map[string]string {
 	add("boundary statements (allow_iam on): the guardrail and boundary policies stay as they are",
 		"iam:createpolicyversion", "iam:deletepolicy", "iam:deletepolicyversion", "iam:setdefaultpolicyversion")
 	add("boundary statements (allow_iam on): the guardrail stays attached", "iam:detachrolepolicy")
+	add("#392 irreversible class: deleting a database, instance, volume, snapshot, backup, VPC or KMS key",
+		"rds:deletedbinstance", "rds:deletedbcluster", "rds:deleteglobalcluster", "rds:deletedbsnapshot",
+		"rds:deletedbclustersnapshot", "rds:deletedbinstanceautomatedbackup", "rds:deletedbclusterautomatedbackup",
+		"rds:deletetenantdatabase", "rds:deletedbshardgroup", "dsql:deletecluster", "dynamodb:deletetable",
+		"dynamodb:deletebackup", "elasticache:deletecachecluster", "elasticache:deletereplicationgroup",
+		"elasticache:deleteglobalreplicationgroup", "elasticache:deleteserverlesscache",
+		"elasticache:deletesnapshot", "elasticache:deleteserverlesscachesnapshot", "memorydb:deletecluster",
+		"memorydb:deletemultiregioncluster", "memorydb:deletesnapshot", "redshift:deletecluster",
+		"redshift:deleteclustersnapshot", "redshift-serverless:deletenamespace",
+		"redshift-serverless:deletesnapshot", "docdb-elastic:deletecluster", "docdb-elastic:deleteclustersnapshot",
+		"es:deletedomain", "es:deleteelasticsearchdomain", "aoss:deletecollection", "ec2:terminateinstances",
+		"ec2:deletevolume", "ec2:deletesnapshot", "ec2:deletevpc", "elasticfilesystem:deletefilesystem",
+		"fsx:deletefilesystem", "fsx:deletevolume", "fsx:deletebackup", "fsx:deletesnapshot",
+		"kms:schedulekeydeletion", "kms:deleteimportedkeymaterial", "backup:deletebackupvault",
+		"backup:deleterecoverypoint", "backup:deletebackupvaultlockconfiguration",
+		"backup:updaterecoverypointlifecycle")
 	return m
 }()
 

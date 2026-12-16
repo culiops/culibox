@@ -679,6 +679,45 @@ var guardrailDenies = []string{
 // policy (ElevatedPolicyGuarded) leaves out the entries it replaces.
 func GuardrailDenies() []string { return slices.Clone(guardrailDenies) }
 
+// IrreversibleSid and DeletesAllowedSid are the Sids of the statement that
+// switches on allow_irreversible_deletes in the guardrail and boundary
+// templates (#392): with the variable false the template holds
+// IrreversibleSid; with it true it holds DeletesAllowedSid, a no-op marker.
+const (
+	IrreversibleSid   = "CuliBoxIrreversibleDenies"
+	DeletesAllowedSid = "CuliBoxDeletesAllowed"
+)
+
+// irreversibleDenies is the class of actions that delete data or its backups
+// with no undo (#392): databases, caches, search domains, instances, volumes,
+// snapshots, file systems, backups, VPCs and KMS keys. The guardrail and the
+// workload boundary deny them on Resource "*" unless the account sets
+// allow_irreversible_deletes. Template order (the class statement of
+// docs/aws/agent-role/guardrail.json.tftpl and boundary.json.tftpl);
+// TestIrreversibleDeniesMatchTemplates pins this list equal to both. It is a
+// separate list from guardrailDenies: GuardrailDenies is what every guarded
+// window needs, this class can be switched off.
+var irreversibleDenies = []string{
+	"rds:DeleteDBInstance", "rds:DeleteDBCluster", "rds:DeleteGlobalCluster", "rds:DeleteDBSnapshot",
+	"rds:DeleteDBClusterSnapshot", "rds:DeleteDBInstanceAutomatedBackup", "rds:DeleteDBClusterAutomatedBackup",
+	"rds:DeleteTenantDatabase", "rds:DeleteDBShardGroup", "dsql:DeleteCluster", "dynamodb:DeleteTable",
+	"dynamodb:DeleteBackup", "elasticache:DeleteCacheCluster", "elasticache:DeleteReplicationGroup",
+	"elasticache:DeleteGlobalReplicationGroup", "elasticache:DeleteServerlessCache", "elasticache:DeleteSnapshot",
+	"elasticache:DeleteServerlessCacheSnapshot", "memorydb:DeleteCluster", "memorydb:DeleteMultiRegionCluster",
+	"memorydb:DeleteSnapshot", "redshift:DeleteCluster", "redshift:DeleteClusterSnapshot",
+	"redshift-serverless:DeleteNamespace", "redshift-serverless:DeleteSnapshot", "docdb-elastic:DeleteCluster",
+	"docdb-elastic:DeleteClusterSnapshot", "es:DeleteDomain", "es:DeleteElasticsearchDomain",
+	"aoss:DeleteCollection", "ec2:TerminateInstances", "ec2:DeleteVolume", "ec2:DeleteSnapshot", "ec2:DeleteVpc",
+	"elasticfilesystem:DeleteFileSystem", "fsx:DeleteFileSystem", "fsx:DeleteVolume", "fsx:DeleteBackup",
+	"fsx:DeleteSnapshot", "kms:ScheduleKeyDeletion", "kms:DeleteImportedKeyMaterial", "backup:DeleteBackupVault",
+	"backup:DeleteRecoveryPoint", "backup:DeleteBackupVaultLockConfiguration",
+	"backup:UpdateRecoveryPointLifecycle",
+}
+
+// IrreversibleDenies returns the Deny actions of the irreversible-delete class,
+// in template order.
+func IrreversibleDenies() []string { return slices.Clone(irreversibleDenies) }
+
 // guardedMoved are the entries ElevatedPolicy writes into its Resource "*" Deny
 // that ElevatedPolicyGuarded leaves out because the guardrail denies them (spec
 // §3 "Moved"), spelled as ElevatedPolicy writes them before packActions. Each

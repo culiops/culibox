@@ -1726,6 +1726,7 @@
   .ac-err { color: var(--red); }
   .ac-warn { padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--raise); color: var(--fg); font-size: var(--t-sm); }
   .ac-warn ul { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); }
+  .ac-danger { color: var(--red); border-color: var(--red); }
   .ac-pbtns { display: flex; justify-content: flex-end; gap: var(--sp-2); }
 
   /* Recent credential events (§B6): the card clips the row tint to its corners; fixed columns of 120, 112, 160 and 96px, the

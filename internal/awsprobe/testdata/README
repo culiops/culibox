@@ -16,3 +16,6 @@ guardrail.json       an anonymised real-world all-Deny inline policy: a
 When AWS publishes a new default version, refresh the two managed-policy files
 and this README, then rerun the tests: a new non-read verb in either policy
 needs a reviewed NonStandard entry (verbs.go) before the tests pass again.
+
+agent-role-pre392/   guardrail.json.tftpl and boundary.json.tftpl exactly as on main
+                     cbef11c8, before the irreversible class (#392); verbatim copies.

@@ -92,10 +92,13 @@ type GrantContext struct {
 	ConnBlocked map[string]string `json:"conn_blocked,omitempty"`
 	// Guardrail is, per write-capable connection (key "" for the session's
 	// single legacy binding), the last check of its write role's CuliBox
-	// guardrail: "attached", "missing" or "unverified" (#331). A role never checked
-	// since CuliBox started is "unverified" with reason "not_checked", never
-	// absent; absent only when the session has no write-capable connection.
-	// The panel warns on "missing" and on "unverified".
+	// guardrail: "attached", "deletes_allowed", "outdated", "missing" or
+	// "unverified" (#331, #392). A role never checked since CuliBox started is
+	// "unverified" with reason "not_checked", never absent; absent only when the
+	// session has no write-capable connection. The panel shows the refusal
+	// ("missing", "outdated", and "deletes_allowed" on a production connection),
+	// the red line ("deletes_allowed") or the cannot line ("attached"); it shows
+	// nothing for "unverified", and Grant runs the live check.
 	Guardrail map[string]string `json:"guardrail,omitempty"`
 	// GuardrailReason is, for each key of Guardrail whose state is
 	// "unverified", why the check could not answer: an awsprobe.Reason enum

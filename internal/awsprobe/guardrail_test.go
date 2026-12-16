@@ -3,6 +3,7 @@ package awsprobe
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,20 +11,48 @@ import (
 	"github.com/culiops/culibox/internal/awsscope"
 )
 
-// renderedGuardrail renders the real agent-role template the way Terraform
-// does, for the public example account.
-func renderedGuardrail(t *testing.T) string {
+// renderAgentRole renders an agent-role template ("guardrail" or "boundary")
+// from dir the way Terraform does, for the public example account, with the
+// allow_irreversible_deletes variable (#392): it keeps the lines of the branch
+// the value picks and drops the three directive lines. dir is the real
+// docs/aws/agent-role or testdata/agent-role-pre392 (the templates as they
+// were before #392, no directives).
+func renderAgentRole(t *testing.T, dir, name string, deletesAllowed bool) string {
 	t.Helper()
-	b, err := os.ReadFile("../../docs/aws/agent-role/guardrail.json.tftpl")
+	b, err := os.ReadFile(filepath.Join(dir, name+".json.tftpl"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	var kept []string
+	in, taking := false, true
+	for _, ln := range strings.SplitAfter(string(b), "\n") {
+		switch strings.TrimRight(ln, "\r\n") {
+		case "%{ if allow_irreversible_deletes ~}":
+			in, taking = true, deletesAllowed
+			continue
+		case "%{ else ~}":
+			taking = !deletesAllowed
+			continue
+		case "%{ endif ~}":
+			in, taking = false, true
+			continue
+		}
+		if !in || taking {
+			kept = append(kept, ln)
+		}
 	}
 	return strings.NewReplacer(
 		"${guardrail_arn}", "arn:aws:iam::123456789012:policy/agentbox-write-guardrail",
 		"${boundary_arn}", "arn:aws:iam::123456789012:policy/agentbox-workload-boundary",
 		"${partition}", "aws",
 		"${account}", "123456789012",
-	).Replace(string(b))
+	).Replace(strings.Join(kept, ""))
+}
+
+// renderedGuardrail is the real guardrail with the class denied (the default).
+func renderedGuardrail(t *testing.T) string {
+	t.Helper()
+	return renderAgentRole(t, "../../docs/aws/agent-role", "guardrail", false)
 }
 
 // withoutAction removes every Action entry equal to name from the rendered
@@ -60,8 +89,36 @@ const powerUserShaped = `{"Version":"2012-10-17","Statement":[
  {"Effect":"Allow","NotAction":["iam:*","organizations:*","account:*"],"Resource":"*"},
  {"Effect":"Allow","Action":["iam:CreateServiceLinkedRole"],"Resource":"*"}]}`
 
+// oldSpec is the #331 check over required with a one-entry class: the first
+// required entry, which every document these tests call attached denies.
+func oldSpec(required []string) GuardrailSpec {
+	if len(required) == 0 {
+		return GuardrailSpec{Class: []string{"rds:DeleteDBInstance"}}
+	}
+	return GuardrailSpec{Required: required, Class: required[:1]}
+}
+
+// spec is the real check: the #331 denies, the class and the marker Sid.
+func spec() GuardrailSpec {
+	return GuardrailSpec{Required: awsscope.GuardrailDenies(), Class: awsscope.IrreversibleDenies(), OptOutSid: awsscope.DeletesAllowedSid}
+}
+
+const roleDir = "../../docs/aws/agent-role"
+
+func curDoc(t *testing.T) string { t.Helper(); return renderAgentRole(t, roleDir, "guardrail", false) }
+func optDoc(t *testing.T) string { t.Helper(); return renderAgentRole(t, roleDir, "guardrail", true) }
+func oldDoc(t *testing.T) string {
+	t.Helper()
+	return renderAgentRole(t, "testdata/agent-role-pre392", "guardrail", false)
+}
+
+// markerDoc holds only the opt-out marker statement.
+func markerDoc() string {
+	return `{"Statement":[{"Sid":"` + awsscope.DeletesAllowedSid + `","Effect":"Deny","Action":"iam:DeletePolicy","Resource":"arn:aws:iam::123456789012:policy/agentbox-write-guardrail"}]}`
+}
+
 func TestGuardrailCoverageAttached(t *testing.T) {
-	r := CheckGuardrailDocs([]string{renderedGuardrail(t)}, awsscope.GuardrailDenies())
+	r := CheckGuardrailDocs([]string{renderedGuardrail(t)}, oldSpec(awsscope.GuardrailDenies()))
 	if r.State != GuardrailAttached || len(r.Missing) != 0 || r.Reason != "" || !r.CheckedAt.IsZero() {
 		t.Fatalf("got %+v, want attached", r)
 	}
@@ -69,13 +126,13 @@ func TestGuardrailCoverageAttached(t *testing.T) {
 
 func TestGuardrailCoverageMissingNamesEntry(t *testing.T) {
 	doc := withoutAction(t, renderedGuardrail(t), "cloudtrail:StopLogging")
-	r := CheckGuardrailDocs([]string{doc}, awsscope.GuardrailDenies())
+	r := CheckGuardrailDocs([]string{doc}, oldSpec(awsscope.GuardrailDenies()))
 	if r.State != GuardrailMissing || !slices.Equal(r.Missing, []string{"cloudtrail:StopLogging"}) {
 		t.Fatalf("got %+v, want missing [cloudtrail:StopLogging]", r)
 	}
 	// A pattern entry is named too, and in list order.
 	doc = withoutAction(t, withoutAction(t, renderedGuardrail(t), "sts:AssumeRo*"), "s3:*eAccessGrant*")
-	r = CheckGuardrailDocs([]string{doc}, awsscope.GuardrailDenies())
+	r = CheckGuardrailDocs([]string{doc}, oldSpec(awsscope.GuardrailDenies()))
 	if r.State != GuardrailMissing || !slices.Equal(r.Missing, []string{"s3:*eAccessGrant*", "sts:AssumeRo*"}) {
 		t.Fatalf("got %+v, want both pattern entries", r)
 	}
@@ -88,21 +145,21 @@ func TestGuardrailCoverageSplitAcrossDocuments(t *testing.T) {
 		`{"Statement":{"Effect":"Deny","Action":"cloudtrail:StopLogging","Resource":"*"}}`,
 		`{"Statement":[{"Effect":"Deny","Action":["sts:*"],"Resource":["*"]}]}`,
 	}
-	if r := CheckGuardrailDocs(docs, req); r.State != GuardrailAttached {
+	if r := CheckGuardrailDocs(docs, oldSpec(req)); r.State != GuardrailAttached {
 		t.Fatalf("got %+v", r)
 	}
-	if r := CheckGuardrailDocs(docs[:1], req); r.State != GuardrailMissing || !slices.Equal(r.Missing, req[1:]) {
+	if r := CheckGuardrailDocs(docs[:1], oldSpec(req)); r.State != GuardrailMissing || !slices.Equal(r.Missing, req[1:]) {
 		t.Fatalf("got %+v", r)
 	}
 }
 
 func TestGuardrailCoverageIgnoresNotActionAllow(t *testing.T) {
 	docs := []string{powerUserShaped, renderedGuardrail(t)}
-	if r := CheckGuardrailDocs(docs, awsscope.GuardrailDenies()); r.State != GuardrailAttached {
+	if r := CheckGuardrailDocs(docs, oldSpec(awsscope.GuardrailDenies())); r.State != GuardrailAttached {
 		t.Fatalf("got %+v, want attached", r)
 	}
 	// The Allow alone proves nothing.
-	if r := CheckGuardrailDocs(docs[:1], awsscope.GuardrailDenies()); r.State != GuardrailMissing {
+	if r := CheckGuardrailDocs(docs[:1], oldSpec(awsscope.GuardrailDenies())); r.State != GuardrailMissing {
 		t.Fatalf("got %+v, want missing", r)
 	}
 }
@@ -123,7 +180,7 @@ func TestGuardrailCoverageIgnoresConditionalAndScopedDenies(t *testing.T) {
 				edit(s)
 			}
 		})
-		r := CheckGuardrailDocs([]string{doc}, req)
+		r := CheckGuardrailDocs([]string{doc}, oldSpec(req))
 		if r.State != GuardrailMissing || len(r.Missing) == 0 {
 			t.Errorf("%s: got %+v, want missing", name, r)
 		}
@@ -132,7 +189,7 @@ func TestGuardrailCoverageIgnoresConditionalAndScopedDenies(t *testing.T) {
 
 func TestGuardrailCoverageAllowIsNotADeny(t *testing.T) {
 	doc := `{"Statement":{"Effect":"Allow","Action":"cloudtrail:StopLogging","Resource":"*"}}`
-	if r := CheckGuardrailDocs([]string{doc}, []string{"cloudtrail:StopLogging"}); r.State != GuardrailMissing {
+	if r := CheckGuardrailDocs([]string{doc}, oldSpec([]string{"cloudtrail:StopLogging"})); r.State != GuardrailMissing {
 		t.Fatalf("got %+v", r)
 	}
 }
@@ -243,15 +300,18 @@ func TestGuardrailCoverageBadDoc(t *testing.T) {
 		{"not json"},
 		{renderedGuardrail(t), `{"Statement":{"Effect":"Maybe"}}`},
 	} {
-		r := CheckGuardrailDocs(docs, awsscope.GuardrailDenies())
+		r := CheckGuardrailDocs(docs, oldSpec(awsscope.GuardrailDenies()))
 		if r.State != GuardrailUnverified || r.Reason != ReasonError || len(r.Missing) != 0 {
 			t.Errorf("got %+v, want unverified/error", r)
 		}
 	}
-	if r := CheckGuardrailDocs([]string{renderedGuardrail(t)}, nil); r.State != GuardrailUnverified || r.Reason != ReasonError {
+	if r := CheckGuardrailDocs([]string{renderedGuardrail(t)}, oldSpec(nil)); r.State != GuardrailUnverified || r.Reason != ReasonError {
 		t.Errorf("empty required: got %+v, want unverified/error", r)
 	}
-	if r := CheckGuardrailDocs(nil, awsscope.GuardrailDenies()); r.State != GuardrailMissing {
+	if r := CheckGuardrailDocs([]string{renderedGuardrail(t)}, GuardrailSpec{Required: awsscope.GuardrailDenies()}); r.State != GuardrailUnverified || r.Reason != ReasonError {
+		t.Errorf("empty class: got %+v, want unverified/error", r)
+	}
+	if r := CheckGuardrailDocs(nil, oldSpec(awsscope.GuardrailDenies())); r.State != GuardrailMissing {
 		t.Errorf("no documents: got %+v, want missing", r)
 	}
 }
@@ -260,5 +320,210 @@ func TestGuardrailNotChecked(t *testing.T) {
 	r := GuardrailNotChecked()
 	if r.State != GuardrailUnverified || r.Reason != ReasonNotChecked || !knownReasons[r.Reason] {
 		t.Fatalf("got %+v", r)
+	}
+}
+
+func TestGuardrailStateCurrent(t *testing.T) {
+	if r := CheckGuardrailDocs([]string{curDoc(t)}, spec()); r.State != GuardrailAttached || r.Missing != nil || r.Reason != "" || r.Boundary {
+		t.Fatalf("got %+v, want attached", r)
+	}
+}
+
+func TestGuardrailStateOptedOut(t *testing.T) {
+	if r := CheckGuardrailDocs([]string{optDoc(t)}, spec()); r.State != GuardrailDeletesAllowed || r.Missing != nil {
+		t.Fatalf("got %+v, want deletes_allowed", r)
+	}
+}
+
+func TestGuardrailStatePre392IsOutdated(t *testing.T) {
+	r := CheckGuardrailDocs([]string{oldDoc(t)}, spec())
+	if r.State != GuardrailOutdated || !slices.Equal(r.Missing, awsscope.IrreversibleDenies()) {
+		t.Fatalf("got %+v, want outdated naming the whole class", r)
+	}
+}
+
+func TestGuardrailStateClassAndMarkerIsCurrent(t *testing.T) {
+	// A marker next to a fully denied class is ignored: the denies win.
+	r := CheckGuardrailDocs([]string{curDoc(t), markerDoc()}, spec())
+	if r.State != GuardrailAttached {
+		t.Fatalf("got %+v, want attached", r)
+	}
+}
+
+func TestGuardrailStatePartialClassWithMarkerIsDeletesAllowed(t *testing.T) {
+	doc := withoutAction(t, curDoc(t), "ec2:DeleteVolume")
+	r := CheckGuardrailDocs([]string{doc, markerDoc()}, spec())
+	if r.State != GuardrailDeletesAllowed || r.Missing != nil {
+		t.Fatalf("got %+v, want deletes_allowed", r)
+	}
+}
+
+func TestGuardrailStatePartialClassNoMarkerIsOutdated(t *testing.T) {
+	doc := withoutAction(t, curDoc(t), "ec2:DeleteVolume")
+	r := CheckGuardrailDocs([]string{doc}, spec())
+	if r.State != GuardrailOutdated || !slices.Equal(r.Missing, []string{"ec2:DeleteVolume"}) {
+		t.Fatalf("got %+v, want outdated [ec2:DeleteVolume]", r)
+	}
+}
+
+func TestGuardrailStateMissingWinsOverMarker(t *testing.T) {
+	doc := withoutAction(t, optDoc(t), "sts:AssumeRo*")
+	r := CheckGuardrailDocs([]string{doc}, spec())
+	if r.State != GuardrailMissing || !slices.Equal(r.Missing, []string{"sts:AssumeRo*"}) {
+		t.Fatalf("got %+v, want missing [sts:AssumeRo*]", r)
+	}
+}
+
+func TestGuardrailClassSplitAcrossPolicies(t *testing.T) {
+	// The class may be denied by a policy of the company's own, whatever its Sid.
+	company, err := json.Marshal(map[string]any{"Statement": []any{map[string]any{
+		"Sid": "CompanyNoDeletes", "Effect": "Deny", "Resource": "*", "Action": awsscope.IrreversibleDenies()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := CheckGuardrailDocs([]string{oldDoc(t), string(company)}, spec())
+	if r.State != GuardrailAttached {
+		t.Fatalf("got %+v, want attached", r)
+	}
+}
+
+func TestGuardrailMarkerOnAnAllowDoesNotCount(t *testing.T) {
+	doc := withoutAction(t, curDoc(t), "ec2:DeleteVolume")
+	allow := `{"Statement":[{"Sid":"` + awsscope.DeletesAllowedSid + `","Effect":"Allow","Action":"iam:DeletePolicy","Resource":"*"}]}`
+	if r := CheckGuardrailDocs([]string{doc, allow}, spec()); r.State != GuardrailOutdated {
+		t.Fatalf("got %+v, want outdated", r)
+	}
+	// Sids are case-sensitive.
+	lower := strings.Replace(markerDoc(), awsscope.DeletesAllowedSid, strings.ToLower(awsscope.DeletesAllowedSid), 1)
+	if r := CheckGuardrailDocs([]string{doc, lower}, spec()); r.State != GuardrailOutdated {
+		t.Fatalf("lower-case Sid: got %+v, want outdated", r)
+	}
+}
+
+func TestCheckBoundaryDoc(t *testing.T) {
+	cur := renderAgentRole(t, roleDir, "boundary", false)
+	opt := renderAgentRole(t, roleDir, "boundary", true)
+	old := renderAgentRole(t, "testdata/agent-role-pre392", "boundary", false)
+	if r := CheckBoundaryDoc(cur, spec()); r.State != GuardrailAttached || r.Boundary {
+		t.Errorf("current: got %+v, want attached", r)
+	}
+	if r := CheckBoundaryDoc(opt, spec()); r.State != GuardrailDeletesAllowed || !r.Boundary {
+		t.Errorf("opted out: got %+v, want deletes_allowed from the boundary", r)
+	}
+	if r := CheckBoundaryDoc(old, spec()); r.State != GuardrailOutdated || !r.Boundary {
+		t.Errorf("pre-392: got %+v, want outdated from the boundary", r)
+	}
+	if r := CheckBoundaryDoc("not json", spec()); r.State != GuardrailUnverified || r.Reason != ReasonError || !r.Boundary {
+		t.Errorf("bad doc: got %+v, want unverified/error from the boundary", r)
+	}
+	if r := CheckBoundaryDoc(cur, GuardrailSpec{}); r.State != GuardrailUnverified {
+		t.Errorf("empty class: got %+v, want unverified", r)
+	}
+}
+
+func TestCombineBoundary(t *testing.T) {
+	att := GuardrailResult{State: GuardrailAttached}
+	del := GuardrailResult{State: GuardrailDeletesAllowed}
+	miss := GuardrailResult{State: GuardrailMissing, Missing: []string{"sts:AssumeRo*"}}
+	out := GuardrailResult{State: GuardrailOutdated, Missing: []string{"ec2:DeleteVolume"}, Boundary: true}
+	unv := GuardrailResult{State: GuardrailUnverified, Reason: ReasonTimeout, Boundary: true}
+	for name, c := range map[string]struct{ write, boundary, want GuardrailResult }{
+		"write missing stands":              {miss, att, miss},
+		"write outdated stands":             {GuardrailResult{State: GuardrailOutdated}, out, GuardrailResult{State: GuardrailOutdated}},
+		"boundary outdated":                 {att, out, out},
+		"boundary unverified":               {att, unv, unv},
+		"boundary outdated, opt-out":        {del, out, out},
+		"boundary opted out":                {att, GuardrailResult{State: GuardrailDeletesAllowed, Boundary: true}, GuardrailResult{State: GuardrailDeletesAllowed, Boundary: true}},
+		"write opted out":                   {del, att, del},
+		"both current":                      {att, att, att},
+		"boundary missing":                  {att, miss, GuardrailResult{State: GuardrailUnverified, Reason: ReasonError, Boundary: true}},
+		"boundary state empty":              {att, GuardrailResult{}, GuardrailResult{State: GuardrailUnverified, Reason: ReasonError, Boundary: true}},
+		"write opted out, boundary missing": {del, miss, GuardrailResult{State: GuardrailUnverified, Reason: ReasonError, Boundary: true}},
+	} {
+		got := CombineBoundary(c.write, c.boundary)
+		if got.State != c.want.State || got.Boundary != c.want.Boundary || got.Reason != c.want.Reason || !slices.Equal(got.Missing, c.want.Missing) {
+			t.Errorf("%s: got %+v, want %+v", name, got, c.want)
+		}
+	}
+	// An unverified boundary is flagged even when the caller did not flag it.
+	if got := CombineBoundary(att, GuardrailResult{State: GuardrailUnverified, Reason: ReasonTimeout}); !got.Boundary {
+		t.Errorf("unflagged unverified boundary: got %+v, want Boundary", got)
+	}
+}
+
+func TestBoundaryRequiredARN(t *testing.T) {
+	const want = "arn:aws:iam::123456789012:policy/agentbox-workload-boundary"
+	if arn, ok := BoundaryRequiredARN([]string{curDoc(t)}); !ok || arn != want {
+		t.Errorf("current guardrail: got %q, %v", arn, ok)
+	}
+	if arn, ok := BoundaryRequiredARN([]string{optDoc(t)}); !ok || arn != want {
+		t.Errorf("opted-out guardrail: got %q, %v", arn, ok)
+	}
+	cn := strings.NewReplacer("arn:aws:", "arn:aws-cn:").Replace(curDoc(t))
+	if arn, ok := BoundaryRequiredARN([]string{cn}); !ok || arn != "arn:aws-cn:iam::123456789012:policy/agentbox-workload-boundary" {
+		t.Errorf("aws-cn: got %q, %v", arn, ok)
+	}
+	stmt := func(arns ...any) string {
+		var v any = arns
+		if len(arns) == 1 {
+			v = arns[0]
+		}
+		b, _ := json.Marshal(map[string]any{"Statement": []any{map[string]any{"Effect": "Deny", "Action": []string{"iam:CreateRole"},
+			"Resource": "*", "Condition": map[string]any{"StringNotEquals": map[string]any{"iam:PermissionsBoundary": v}}}}})
+		return string(b)
+	}
+	for name, docs := range map[string][]string{
+		"no statement":              {markerDoc()},
+		"no documents":              nil,
+		"two different documents":   {stmt(want), stmt("arn:aws:iam::123456789012:policy/other")},
+		"not a policy ARN":          {stmt("arn:aws:iam::123456789012:role/x")},
+		"a list of two":             {stmt(want, "arn:aws:iam::123456789012:policy/other")},
+		"a list of two, same value": {stmt(want, want)},
+		"not a string":              {strings.Replace(stmt(want), `"`+want+`"`, "7", 1)},
+		"bad document":              {"not json", curDoc(t)},
+		"bad partition":             {stmt("arn:azure:iam::123456789012:policy/x")},
+	} {
+		if arn, ok := BoundaryRequiredARN(docs); ok || arn != "" {
+			t.Errorf("%s: got %q, %v, want none", name, arn, ok)
+		}
+	}
+	// The same value twice, in two statements, is one value.
+	if arn, ok := BoundaryRequiredARN([]string{stmt(want), stmt(want)}); !ok || arn != want {
+		t.Errorf("same value twice: got %q, %v", arn, ok)
+	}
+	// An Allow is not the requirement.
+	allow := strings.Replace(stmt(want), `"Deny"`, `"Allow"`, 1)
+	if arn, ok := BoundaryRequiredARN([]string{allow}); ok {
+		t.Errorf("an Allow: got %q, want none", arn)
+	}
+	// Key names and the condition key are matched ignoring case.
+	odd := `{"statement":{"effect":"Deny","action":"IAM:createrole","resource":"*","condition":{"stringnotequals":{"IAM:PERMISSIONSBOUNDARY":"` + want + `"}}}}`
+	if arn, ok := BoundaryRequiredARN([]string{odd}); !ok || arn != want {
+		t.Errorf("odd case: got %q, %v", arn, ok)
+	}
+}
+
+func TestGuardrailStateCurrentHelper(t *testing.T) {
+	for st, want := range map[GuardrailState]bool{
+		GuardrailAttached: true, GuardrailDeletesAllowed: true,
+		GuardrailOutdated: false, GuardrailMissing: false, GuardrailUnverified: false, "": false,
+	} {
+		if got := st.Current(); got != want {
+			t.Errorf("%q.Current() = %v, want %v", st, got, want)
+		}
+	}
+}
+
+func TestDenySetHasSid(t *testing.T) {
+	ds, err := DenyStatements([]string{markerDoc(), `{"Statement":{"Sid":"Cond","Effect":"Deny","Action":"s3:*","Resource":"*","Condition":{"Bool":{"x":"y"}}}}`,
+		`{"Statement":{"Sid":"AllowOnly","Effect":"Allow","Action":"s3:*","Resource":"*"}}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ds.HasSid(awsscope.DeletesAllowedSid) || !ds.HasSid("Cond") {
+		t.Error("a resource-scoped or conditional Deny's Sid must be collected")
+	}
+	if ds.HasSid("AllowOnly") || ds.HasSid("") || ds.HasSid("cond") {
+		t.Error("an Allow's Sid, an empty Sid and a differently cased Sid must not match")
 	}
 }

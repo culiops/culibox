@@ -144,9 +144,12 @@ type ApprovalRow struct {
 	// Entry names the AWS connection a grant was for; empty for a session with
 	// the inline binding, and for every row written before connections existed.
 	Entry string `json:"entry,omitempty"`
-	// Guardrail is the write-role guardrail check result a grant or extend
-	// acted on ("attached", "missing" or "unverified"); empty on every other
-	// row, and on rows written before the check existed.
+	// Guardrail is the write-role guardrail check result a grant, an extend or
+	// a guardrail refusal acted on: "attached", "deletes_allowed", "outdated",
+	// "missing" or "unverified"; an extend that fell back to its window's last
+	// current result adds "_last_verified" ("attached_last_verified",
+	// "deletes_allowed_last_verified"). Empty on drop, expiry and every other
+	// refused row, and on rows written before the check existed.
 	Guardrail string `json:"guardrail,omitempty"`
 }
 

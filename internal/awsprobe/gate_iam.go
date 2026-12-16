@@ -57,6 +57,24 @@ func NewIAMGate(ctx context.Context, creds aws.Credentials, region, sourceProfil
 	return iamGate{iam: iam.NewFromConfig(cfg), sts: sts.NewFromConfig(cfg)}, nil
 }
 
+// PolicyDocReader is what the guardrail check reads from IAM: every policy
+// document of a role, and one managed policy's default document (the workload
+// boundary, which is attached to no role the check reads).
+type PolicyDocReader interface {
+	PolicyDocs(ctx context.Context, roleName string) ([]string, error)
+	ManagedPolicyDoc(ctx context.Context, arn string) (string, error)
+}
+
+// NewIAMPolicyDocs is the SDK-backed PolicyDocReader, built from the same
+// config as NewIAMGate.
+func NewIAMPolicyDocs(ctx context.Context, creds aws.Credentials, region, sourceProfile string) (PolicyDocReader, error) {
+	cfg, err := gateConfig(ctx, creds, region, sourceProfile)
+	if err != nil {
+		return nil, err
+	}
+	return iamGate{iam: iam.NewFromConfig(cfg), sts: sts.NewFromConfig(cfg)}, nil
+}
+
 // gateConfig loads sourceProfile with creds as a static provider (it wins over
 // any environment or profile credentials) and region. Naming the profile also
 // stops a daemon AWS_PROFILE that names a missing profile from failing the load.
@@ -166,7 +184,7 @@ func (g iamGate) PolicyDocs(ctx context.Context, roleName string) ([]string, err
 	}
 	for i, arn := range arns {
 		wg.Add(1)
-		go read(len(names)+i, func() (string, error) { return g.managedDoc(ctx, arn) })
+		go read(len(names)+i, func() (string, error) { return g.ManagedPolicyDoc(ctx, arn) })
 	}
 	wg.Wait()
 	if first != nil {
@@ -222,8 +240,9 @@ func (g iamGate) inlineDoc(ctx context.Context, roleName, name string) (string, 
 	return aws.ToString(out.PolicyDocument), nil
 }
 
-// managedDoc is the default version's document of one managed policy.
-func (g iamGate) managedDoc(ctx context.Context, arn string) (string, error) {
+// ManagedPolicyDoc is the default version's document of one managed policy.
+// The error wraps the SDK's, so a caller can tell NoSuchEntity from a failed read.
+func (g iamGate) ManagedPolicyDoc(ctx context.Context, arn string) (string, error) {
 	pol, err := g.iam.GetPolicy(ctx, &iam.GetPolicyInput{PolicyArn: aws.String(arn)})
 	if err != nil {
 		return "", fmt.Errorf("iam:GetPolicy %s: %w", arn, err)

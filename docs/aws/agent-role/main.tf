@@ -23,6 +23,12 @@ variable "write_role_name" {
   default = "agentbox-agent-write"
 }
 
+variable "allow_irreversible_deletes" {
+  type        = bool
+  default     = false
+  description = "true leaves out the CuliBox deny on deleting databases, instances, volumes, snapshots, backups, VPCs and KMS keys: write windows on this account can then delete them. CuliBox shows it in red and refuses windows for connections marked prod."
+}
+
 variable "write_policy_arns" {
   type        = list(string)
   description = "Managed policies on the write role, besides the agentbox-write-guardrail policy this template creates and attaches. The elevated session policy (M3b) trims IAM writes unless allow_iam, and always denies credential minting, edits to agentbox-* roles, CloudTrail changes and iam:PassRole (except on roles named elevate.pass_role_prefix*); the guardrail denies the same classes without the session policy's 2,048-character limit."
@@ -101,13 +107,16 @@ output "write_role_arn" {
 # config live here, in a managed policy attached to the write role (6,144
 # characters). The session policy cannot take them away, and an agent with
 # allow_iam cannot remove them (CuliBoxPoliciesKept, CuliBoxGuardrailAttached,
-# and the session policy's iam:* deny on agentbox-* roles).
+# and the session policy's iam:* deny on agentbox-* roles). Unless
+# allow_irreversible_deletes is true it also denies a fixed class of irreversible
+# deletes (#392).
 resource "aws_iam_policy" "write_guardrail" {
   name        = local.guardrail_name
   description = "CuliBox write window: credential, audit, billing, account and data-sharing denies the session policy has no room for."
   policy = templatefile("${path.module}/guardrail.json.tftpl", {
-    guardrail_arn = local.guardrail_arn
-    boundary_arn  = local.boundary_arn
+    guardrail_arn              = local.guardrail_arn
+    boundary_arn               = local.boundary_arn
+    allow_irreversible_deletes = var.allow_irreversible_deletes
   })
 }
 
@@ -123,8 +132,9 @@ resource "aws_iam_policy" "workload_boundary" {
   name        = local.boundary_name
   description = "CuliBox permissions boundary for roles and users an agent creates: no credential minting, no audit, billing or account changes, no unbounded roles."
   policy = templatefile("${path.module}/boundary.json.tftpl", {
-    guardrail_arn = local.guardrail_arn
-    boundary_arn  = local.boundary_arn
+    guardrail_arn              = local.guardrail_arn
+    boundary_arn               = local.boundary_arn
+    allow_irreversible_deletes = var.allow_irreversible_deletes
   })
 }
 

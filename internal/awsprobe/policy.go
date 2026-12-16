@@ -51,6 +51,8 @@ func literal(pattern string) string {
 // has* fields record a key's presence, whatever its value.
 type statement struct {
 	effect                   string
+	sid                      string
+	condition                json.RawMessage
 	action, notAction        []string
 	resource                 []string
 	hasAction, hasNotAction  bool
@@ -94,6 +96,11 @@ func parseDoc(doc string) ([]statement, error) {
 		if err := json.Unmarshal(f["effect"], &s.effect); err != nil {
 			return nil, errors.New("policy statement has no string Effect")
 		}
+		if raw, ok := f["sid"]; ok {
+			if json.Unmarshal(raw, &s.sid) != nil {
+				s.sid = "" // a Sid that is not a string names nothing
+			}
+		}
 		if s.action, s.hasAction, err = stringOrList(f, "action"); err != nil {
 			return nil, err
 		}
@@ -107,7 +114,7 @@ func parseDoc(doc string) ([]statement, error) {
 			return nil, errors.New("policy statement has both Action and NotAction")
 		}
 		_, s.hasNotResource = f["notresource"]
-		_, s.hasCondn = f["condition"]
+		s.condition, s.hasCondn = f["condition"]
 		out = append(out, s)
 	}
 	return out, nil
@@ -223,6 +230,15 @@ func Residual(docs []string) ([]string, error) {
 type DenySet struct {
 	actions [][]string // each: the Action list of one Deny
 	exempts [][]string // each: the NotAction list of one Deny
+	sids    []string   // the Sid of every Deny statement, conditional or resource-scoped included
+}
+
+// HasSid reports whether a Deny statement of the documents carries Sid sid,
+// whatever its Action, Resource or Condition (the opted-out marker is a
+// resource-scoped Deny). Matching is exact, as Sids are case-sensitive. An
+// Allow's Sid is never collected.
+func (d DenySet) HasSid(sid string) bool {
+	return sid != "" && slices.Contains(d.sids, sid)
 }
 
 // UnconditionalDenies collects the DenySet of the policy documents. It fails
@@ -310,6 +326,9 @@ func analyse(docs []string, strictAllow bool) (allows []string, ds DenySet, err 
 				}
 				allows = append(allows, s.action...)
 			case s.effect == "Deny":
+				if s.sid != "" {
+					ds.sids = append(ds.sids, s.sid)
+				}
 				if !s.unconditionalAll() {
 					continue
 				}

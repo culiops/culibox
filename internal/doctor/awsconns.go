@@ -187,8 +187,9 @@ func checkAWSConnsGuard(ctx context.Context, c config.Config, stored []config.Ag
 	}
 	// guardLines is the write guardrail line of a connection or a legacy binding
 	// (label names it) with an elevate role, none otherwise; one check per
-	// (source_profile, read role, write role).
-	checked := map[[3]string]awsprobe.GuardrailResult{}
+	// (source_profile, read role, write role, allow_iam): allow_iam decides
+	// whether the workload boundary is read too.
+	checked := map[[4]string]awsprobe.GuardrailResult{}
 	guardLines := func(label string, b config.AWSBinding, skip string) []Result {
 		t, ok := broker.GuardrailTargetOf(b)
 		if !ok || guard == nil {
@@ -198,13 +199,13 @@ func checkAWSConnsGuard(ctx context.Context, c config.Config, stored []config.Ag
 		if skip != "" {
 			return []Result{{Warn, check, "write guardrail not checked: " + skip}}
 		}
-		k := [3]string{t.SourceProfile, t.ReadRoleARN, t.WriteRoleARN}
+		k := [4]string{t.SourceProfile, t.ReadRoleARN, t.WriteRoleARN, strconv.FormatBool(t.AllowIAM)}
 		res, seen := checked[k]
 		if !seen {
 			res = guard(ctx, t)
 			checked[k] = res
 		}
-		return []Result{guardrailResult(check, t.WriteRoleARN, res)}
+		return []Result{guardrailResult(check, t.WriteRoleARN, b.Prod, res)}
 	}
 	var out []Result
 	for _, conn := range c.AWSConnections {
@@ -338,15 +339,27 @@ func baseRoleResult(check, roleARN string, res awsprobe.Result) Result {
 	return Result{Warn, check, d}
 }
 
-// guardrailResult renders a guardrail check as a doctor line. Never a FAIL:
-// without the guardrail a write window still works, on the older session
-// policy. Only the write role's name, the policy name, the count, the first
-// missing action (from awsscope's own list) and a reason enum's text are printed.
-func guardrailResult(check, writeRoleARN string, res awsprobe.GuardrailResult) Result {
+// guardrailResult renders a guardrail check as a doctor line. It FAILs where
+// broker.Elevate refuses a write window: a missing or outdated guardrail, and a
+// production connection whose account opted out of the delete denies. It WARNs
+// on an opted-out account that is not production (the window works, and can
+// delete) and on a check that could not finish (a grant checks again and is
+// refused until it can). Only the write role's name, the policy names, the
+// count, the first uncovered action (from awsscope's own list) and a reason
+// enum's text are printed.
+func guardrailResult(check, writeRoleARN string, prod bool, res awsprobe.GuardrailResult) Result {
 	role := broker.RoleNameOfARN(writeRoleARN)
+	const fix = "Fix: run terraform apply where you applied docs/aws/agent-role"
 	switch res.State {
 	case awsprobe.GuardrailAttached:
-		return Result{Pass, check, "attached to " + role}
+		return Result{Pass, check, "attached to " + role + "; write windows cannot delete databases, instances, volumes, snapshots, backups or VPCs, or schedule a key's deletion"}
+	case awsprobe.GuardrailDeletesAllowed:
+		d := role + ": this account allows deletes (allow_irreversible_deletes), so write windows can delete databases, instances, volumes, snapshots and backups"
+		if prod {
+			return Result{Fail, check, d + "; this connection is marked production, so its write windows are refused. " +
+				"Turn the opt-out off in docs/aws/agent-role, or remove the production mark"}
+		}
+		return Result{Warn, check, d}
 	case awsprobe.GuardrailMissing:
 		n := len(res.Missing)
 		d := role + " lacks agentbox-write-guardrail (" + strconv.Itoa(n) + " denies not found"
@@ -356,15 +369,27 @@ func guardrailResult(check, writeRoleARN string, res awsprobe.GuardrailResult) R
 		if n > 0 {
 			d += ", e.g. " + res.Missing[0]
 		}
-		return Result{Warn, check, d + "); write windows use the older session policy. " +
-			"Fix: run terraform apply where you applied docs/aws/agent-role"}
+		return Result{Fail, check, d + "); write windows are refused. " + fix}
+	case awsprobe.GuardrailOutdated:
+		if res.Boundary {
+			return Result{Fail, check, "agentbox-workload-boundary is missing, not named by the guardrail, or does not deny deletes, and allow_iam is on; write windows are refused. " + fix}
+		}
+		n := len(res.Missing)
+		d := role + " has an older agentbox-write-guardrail (" + strconv.Itoa(n) + " deletes not denied"
+		if n == 1 {
+			d = role + " has an older agentbox-write-guardrail (1 delete not denied"
+		}
+		if n > 0 {
+			d += ", e.g. " + res.Missing[0]
+		}
+		return Result{Fail, check, d + "); write windows are refused. " + fix}
 	}
 	why := gateReasonText(res.Reason)
 	if res.Reason == awsprobe.ReasonMissingPerms {
 		// The gate's text blames a permission set; here the read role reads the write role's policies.
 		why = "the read role cannot read the write role's IAM policies"
 	}
-	return Result{Warn, check, "could not check " + role + ": " + why}
+	return Result{Warn, check, "could not check " + role + ": " + why + "; a grant checks again and is refused until it can"}
 }
 
 // maxGateItems is how many refused items a doctor line names.

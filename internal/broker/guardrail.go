@@ -16,26 +16,33 @@ import (
 	"github.com/culiops/culibox/internal/config"
 )
 
-// guardrailGrantTimeout bounds the check a grant or extend runs (spec §5): the
-// mint of the read role plus the IAM reads. A grant is never refused for it.
-const guardrailGrantTimeout = 5 * time.Second // New's default for Broker.guardTimeout
+// guardrailGrantTimeout bounds one attempt of the check a grant or extend
+// runs (design §5.3): the mint of the read role plus the IAM reads. It covers
+// the boundary read too (host row H3 measures it).
+const guardrailGrantTimeout = 8 * time.Second // New's default for Broker.guardTimeout
+
+// guardrailGrantAttempts is how many times a grant runs the check when it
+// timed out or failed with an error (retryableGuardrail).
+const guardrailGrantAttempts = 2
 
 // PolicyDocsAPI is what the check needs from IAM: every policy document of a
-// role (awsprobe.GateAPI has it).
+// role, and one managed policy's default document (the workload boundary).
+// awsprobe.PolicyDocReader is the same set.
 type PolicyDocsAPI = interface {
 	PolicyDocs(ctx context.Context, roleName string) ([]string, error)
+	ManagedPolicyDoc(ctx context.Context, arn string) (string, error)
 }
 
 // PolicyReader builds an IAM reader from the read role's credentials, the
 // binding's region and its source profile (the SDK config the broker's own
-// clients use). The daemon installs awsprobe.NewIAMGate behind it.
+// clients use). The daemon installs awsprobe.NewIAMPolicyDocs behind it.
 type PolicyReader func(ctx context.Context, creds aws.Credentials, region, sourceProfile string) (PolicyDocsAPI, error)
 
-// IAMPolicyReader is the real PolicyReader: awsprobe.NewIAMGate behind the
+// IAMPolicyReader is the real PolicyReader: awsprobe.NewIAMPolicyDocs behind the
 // PolicyDocsAPI interface. The daemon installs it with SetPolicyReader and
 // doctor passes it to CheckGuardrail.
 func IAMPolicyReader(ctx context.Context, creds aws.Credentials, region, sourceProfile string) (PolicyDocsAPI, error) {
-	api, err := awsprobe.NewIAMGate(ctx, creds, region, sourceProfile)
+	api, err := awsprobe.NewIAMPolicyDocs(ctx, creds, region, sourceProfile)
 	if err != nil {
 		return nil, err
 	}
@@ -43,10 +50,12 @@ func IAMPolicyReader(ctx context.Context, creds aws.Credentials, region, sourceP
 }
 
 // GuardrailTarget is what the guardrail check needs from a binding: the read
-// role it mints and the write role whose policies it reads.
+// role it mints and the write role whose policies it reads. AllowIAM is the
+// binding's allow_iam: it makes the check read the workload boundary too.
 type GuardrailTarget struct {
 	SourceProfile, Region, ReadRoleARN, WriteRoleARN string
 	S3Read                                           []string
+	AllowIAM                                         bool
 }
 
 // GuardrailTargetOf is the check target of a binding. It is false for a
@@ -56,7 +65,7 @@ func GuardrailTargetOf(b config.AWSBinding) (GuardrailTarget, bool) {
 		return GuardrailTarget{}, false
 	}
 	return GuardrailTarget{SourceProfile: b.SourceProfile, Region: b.Region, ReadRoleARN: b.RoleARN,
-		WriteRoleARN: b.Elevate.RoleARN, S3Read: slices.Clone(b.S3Read)}, true
+		WriteRoleARN: b.Elevate.RoleARN, S3Read: slices.Clone(b.S3Read), AllowIAM: b.Elevate.AllowIAM}, true
 }
 
 // RoleNameOfARN is the IAM role name of a role ARN: the last segment after
@@ -75,9 +84,13 @@ func RoleNameOfARN(arn string) string {
 
 // CheckGuardrail mints the read role the way ProbeRole does (same session
 // policy, the given session name), reads the write role's policy documents
-// with that credential and reports whether the agent-role guardrail is
-// attached. The credential never leaves this function. Every failure is an
-// unverified result with an enum reason, never AWS error text.
+// with that credential and reports the guardrail state: current (attached, or
+// opted out of the irreversible-delete class), outdated, missing or unverified.
+// With allow_iam on and the write role current, it also reads the workload
+// boundary the guardrail names and applies the class rule to it. It reports;
+// the grant decides what to do with the state. The credential never leaves this
+// function. Every failure is an unverified result with an enum reason, never
+// AWS error text.
 func CheckGuardrail(ctx context.Context, m Minter, read PolicyReader, t GuardrailTarget, sessionName string, now func() time.Time) awsprobe.GuardrailResult {
 	fail := func(r awsprobe.Reason) awsprobe.GuardrailResult {
 		return awsprobe.GuardrailResult{State: awsprobe.GuardrailUnverified, Reason: r, CheckedAt: now()}
@@ -108,9 +121,39 @@ func CheckGuardrail(ctx context.Context, m Minter, read PolicyReader, t Guardrai
 	if err != nil {
 		return fail(guardrailReadReason(ctx, err))
 	}
-	res := awsprobe.CheckGuardrailDocs(docs, awsscope.GuardrailDenies())
+	res := awsprobe.CheckGuardrailDocs(docs, guardrailSpec())
+	if t.AllowIAM && res.State.Current() {
+		res = checkBoundary(ctx, api, docs, res)
+	}
 	res.CheckedAt = now()
 	return res
+}
+
+// guardrailSpec is what the check looks for: the #331 denies, the irreversible
+// class (#392) and the Sid of the opt-out marker.
+func guardrailSpec() awsprobe.GuardrailSpec {
+	return awsprobe.GuardrailSpec{Required: awsscope.GuardrailDenies(), Class: awsscope.IrreversibleDenies(),
+		OptOutSid: awsscope.DeletesAllowedSid}
+}
+
+// checkBoundary reads the workload boundary the write role's guardrail names
+// (its CuliBoxBoundaryRequired statement) and folds the class rule's answer
+// into write. No such statement, or a boundary policy that does not exist, is
+// outdated; any other read failure is unverified.
+func checkBoundary(ctx context.Context, api PolicyDocsAPI, docs []string, write awsprobe.GuardrailResult) awsprobe.GuardrailResult {
+	arn, ok := awsprobe.BoundaryRequiredARN(docs)
+	if !ok {
+		return awsprobe.GuardrailResult{State: awsprobe.GuardrailOutdated, Boundary: true}
+	}
+	doc, err := api.ManagedPolicyDoc(ctx, arn)
+	if err != nil {
+		var ae smithy.APIError
+		if errors.As(err, &ae) && ae.ErrorCode() == "NoSuchEntity" {
+			return awsprobe.GuardrailResult{State: awsprobe.GuardrailOutdated, Boundary: true}
+		}
+		return awsprobe.GuardrailResult{State: awsprobe.GuardrailUnverified, Reason: guardrailReadReason(ctx, err), Boundary: true}
+	}
+	return awsprobe.CombineBoundary(write, awsprobe.CheckBoundaryDoc(doc, guardrailSpec()))
 }
 
 // guardrailReadReason maps an IAM read failure to a Reason.
@@ -129,11 +172,14 @@ func guardrailReadReason(ctx context.Context, err error) awsprobe.Reason {
 }
 
 // guardKey is what a check measures: the write role as read through the read
-// role from a source profile.
-type guardKey struct{ src, readRole, writeRole string }
+// role from a source profile, and whether the boundary was read too.
+type guardKey struct {
+	src, readRole, writeRole string
+	allowIAM                 bool
+}
 
 func guardKeyOf(t GuardrailTarget) guardKey {
-	return guardKey{t.SourceProfile, t.ReadRoleARN, t.WriteRoleARN}
+	return guardKey{t.SourceProfile, t.ReadRoleARN, t.WriteRoleARN, t.AllowIAM}
 }
 
 func cloneGuardrail(r awsprobe.GuardrailResult) awsprobe.GuardrailResult {

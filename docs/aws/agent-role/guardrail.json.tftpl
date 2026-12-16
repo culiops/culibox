@@ -103,6 +103,67 @@
         "ec2:ModifyInstanceMetadataDefaults"
       ]
     },
+%{ if allow_irreversible_deletes ~}
+    {
+      "Sid": "CuliBoxDeletesAllowed",
+      "Effect": "Deny",
+      "Action": "iam:DeletePolicy",
+      "Resource": "${guardrail_arn}"
+    },
+%{ else ~}
+    {
+      "Sid": "CuliBoxIrreversibleDenies",
+      "Effect": "Deny",
+      "Resource": "*",
+      "Action": [
+        "rds:DeleteDBInstance",
+        "rds:DeleteDBCluster",
+        "rds:DeleteGlobalCluster",
+        "rds:DeleteDBSnapshot",
+        "rds:DeleteDBClusterSnapshot",
+        "rds:DeleteDBInstanceAutomatedBackup",
+        "rds:DeleteDBClusterAutomatedBackup",
+        "rds:DeleteTenantDatabase",
+        "rds:DeleteDBShardGroup",
+        "dsql:DeleteCluster",
+        "dynamodb:DeleteTable",
+        "dynamodb:DeleteBackup",
+        "elasticache:DeleteCacheCluster",
+        "elasticache:DeleteReplicationGroup",
+        "elasticache:DeleteGlobalReplicationGroup",
+        "elasticache:DeleteServerlessCache",
+        "elasticache:DeleteSnapshot",
+        "elasticache:DeleteServerlessCacheSnapshot",
+        "memorydb:DeleteCluster",
+        "memorydb:DeleteMultiRegionCluster",
+        "memorydb:DeleteSnapshot",
+        "redshift:DeleteCluster",
+        "redshift:DeleteClusterSnapshot",
+        "redshift-serverless:DeleteNamespace",
+        "redshift-serverless:DeleteSnapshot",
+        "docdb-elastic:DeleteCluster",
+        "docdb-elastic:DeleteClusterSnapshot",
+        "es:DeleteDomain",
+        "es:DeleteElasticsearchDomain",
+        "aoss:DeleteCollection",
+        "ec2:TerminateInstances",
+        "ec2:DeleteVolume",
+        "ec2:DeleteSnapshot",
+        "ec2:DeleteVpc",
+        "elasticfilesystem:DeleteFileSystem",
+        "fsx:DeleteFileSystem",
+        "fsx:DeleteVolume",
+        "fsx:DeleteBackup",
+        "fsx:DeleteSnapshot",
+        "kms:ScheduleKeyDeletion",
+        "kms:DeleteImportedKeyMaterial",
+        "backup:DeleteBackupVault",
+        "backup:DeleteRecoveryPoint",
+        "backup:DeleteBackupVaultLockConfiguration",
+        "backup:UpdateRecoveryPointLifecycle"
+      ]
+    },
+%{ endif ~}
     {
       "Sid": "CuliBoxBoundaryRequired",
       "Effect": "Deny",
