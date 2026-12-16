@@ -26,6 +26,8 @@ function pfvDep(name, file) {
 const PFV_CONFIG_NOTE = "Defined in config.json. Duplicate it to change it.";
 // Q2: the Library block when nothing is turned on (rule R12: the one place this word lives).
 const PFV_LIB_NOTHING_ON = "Nothing turned on";
+// P1: the Library block's read-view row for plugins (mock L3a), after the MCP and Skills rows.
+const PFV_LIB_PLUGINS = "Plugins";
 const PFV_MISSING = "Not found in Credentials";
 // The options the Agent block shows; any other option that is set is Advanced.
 // Kept in step with profileedit.js PFE_AGENT_OPTIONS (the keys the Agent block's form owns); a test pins that they agree.
@@ -541,13 +543,13 @@ function pfvDetailView(o) {
   return { header: { name: view.name || doc.name || "", tier, readOnly, source: view.source || "" }, blocks };
 }
 
-// pfvLibPicks: a project's `library` as picks, [{kind: "mcp" | "skill", name, tokens?}] in its own order. Tokens are kept only on an MCP
+// pfvLibPicks: a project's `library` as picks, [{kind: "mcp" | "skill" | "plugin", name, tokens?}] in its own order. Tokens are kept only on an MCP
 // pick, as the names in the order they are saved, each once; none left is no key. Anything that is not a pick of a known kind, or that
 // repeats one, is left out.
 function pfvLibPicks(v) {
   const out = [];
   for (const p of Array.isArray(v) ? v : []) {
-    if (!p || typeof p !== "object" || (p.kind !== "mcp" && p.kind !== "skill") || typeof p.name !== "string" || p.name === "") continue;
+    if (!p || typeof p !== "object" || (p.kind !== "mcp" && p.kind !== "skill" && p.kind !== "plugin") || typeof p.name !== "string" || p.name === "") continue;
     if (out.some((q) => q.kind === p.kind && q.name === p.name)) continue;
     const pick = { kind: p.kind, name: p.name };
     const names = p.kind === "mcp" && Array.isArray(p.tokens) ? p.tokens.filter((n, i) => typeof n === "string" && n !== "" && p.tokens.indexOf(n) === i) : [];
@@ -579,8 +581,9 @@ function pfvLibDraft(view, doc, chosen) {
 
 // pfvLibraryBlock: the Library block (design section 5, mock D3a), a box project's only. x.library is {entries, tokens}: the library's
 // entries (GET /api/library) and /api/meta's static_tokens; without it the page has no Library and neither has the model. The rows are
-// the names of what is turned on (the project's own picks, so a name the library has lost still shows), MCP then Skills, a kind with
-// none left out; on the MCP row (the Skills row when no MCP server is on) the count of picks that need attention: the library lacks the entry, or libProblems says it cannot load as things stand.
+// the names of what is turned on (the project's own picks, so a name the library has lost still shows), MCP, Skills, then Plugins, a kind
+// with none left out; on the MCP row (the Skills row when no MCP server is on) the count of picks that need attention: the library lacks
+// the entry, or libProblems says it cannot load as things stand. A plugin's count is its own, under the Plugins row (mock L3a).
 // Nothing on is one line, PFV_LIB_NOTHING_ON.
 function pfvLibraryBlock(x, view, doc, edit) {
   const lib = x.library && typeof x.library === "object" ? x.library : null;
@@ -592,11 +595,13 @@ function pfvLibraryBlock(x, view, doc, edit) {
   const attention = pfvDep("libAttention", "./librarymodel.js");
   const names = (kind) => picks.filter((p) => p.kind === kind).map((p) => p.name);
   // A pick counts when the library lacks its entry (entries known: a list not read yet counts nothing) or when libProblems says it cannot load.
-  const attn = picks.filter((p) => {
+  const needs = (p) => {
     const e = entries.find((q) => q && q.kind === p.kind && q.name === p.name);
     if (!e) return entries.length > 0;
-    return p.kind === "mcp" && problems(e, pfvLibDraft(view, doc, p.tokens), tokens).length > 0;
-  }).length;
+    return (p.kind === "mcp" || p.kind === "plugin") && problems(e, pfvLibDraft(view, doc, p.tokens), tokens).length > 0;
+  };
+  const attn = picks.filter((p) => p.kind !== "plugin" && needs(p)).length;
+  const pluginAttn = picks.filter((p) => p.kind === "plugin" && needs(p)).length;
   // The count sits under the MCP names, or under the Skills when no MCP server is on.
   const rows = [];
   // An MCP pick that chose tokens reads "sentry: sentry-prod (PROD), sentry-staging". Their commas are the names' own, so the picks are
@@ -605,6 +610,7 @@ function pfvLibraryBlock(x, view, doc, edit) {
   const mcpWords = picks.filter((p) => p.kind === "mcp").map((p) => (p.tokens ? p.name + ": " + p.tokens.map((n) => n + (prod.has(n) ? " (PROD)" : "")).join(", ") : p.name));
   if (names("mcp").length) rows.push({ kind: "MCP", line: mcpWords.join(picks.some((p) => p.kind === "mcp" && p.tokens) ? "; " : ", "), attn: attention(attn) });
   if (names("skill").length) rows.push({ kind: "Skills", line: names("skill").join(", "), attn: names("mcp").length ? "" : attention(attn) });
+  if (names("plugin").length) rows.push({ kind: PFV_LIB_PLUGINS, line: names("plugin").join(", "), attn: attention(pluginAttn) });
   return { id: "library", label: "Library", edit, add: "", lines: rows.length ? [] : [PFV_LIB_NOTHING_ON], rows, count: rows.length, note: "" };
 }
 

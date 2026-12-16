@@ -18,10 +18,11 @@ let libState = { entries: [], host: null, updates: null };
 let libLoadSeq = 0;
 
 const LIB_COLUMNS = ["Name", "From", "Version", "On in", ""];
-// The two tables: data-group, the title, the glyph (icons.js), and the entry kind libRowsFor takes.
+// The three tables: data-group, the title, the glyph (icons.js), and the entry kind libRowsFor takes.
 const LIB_GROUPS = [
   { key: "mcp", title: "MCP servers", glyph: "server", kind: "mcp" },
   { key: "skills", title: "Skills", glyph: "puzzle", kind: "skill" },
+  { key: "plugins", title: "Plugins", glyph: "plug", kind: "plugin" },
 ];
 
 function libpEl(tag, cls, text) {
@@ -125,8 +126,8 @@ function libpRow(r, kind) {
   const tb = libpEl("tbody", "crow");
   const tr = libpEl("tr");
   const entry = libpEntryOf(kind, r.name);
-  // An added skill carries its update states (the Version cell below is libRowVersion's alone); an MCP row has none.
-  const upd = kind === "skill" ? libuCell(entry, Date.now()) : null;
+  // An added skill or plugin carries its update states (the Version cell below is libRowVersion's alone); an MCP row has none.
+  const upd = kind === "skill" || kind === "plugin" ? libuCell(entry, Date.now()) : null;
   tr.appendChild(libpCell({ text: r.name, mono: true, sub: r.sub, subMono: r.subMono, chip: r.chip, lines: upd ? libpStateLines(upd, entry) : null }));
   tr.appendChild(libpCell({ text: r.from }));
   tr.appendChild(libpCell({ text: r.version, mono: r.versionMono, muted: r.versionMuted }));
@@ -251,7 +252,7 @@ const LIB_TAKEN = (name) => "The library already has an entry named " + name + "
 const LIB_ADD_TITLE = "Add from somewhere else";
 const LIB_ADD_LABEL = "Where is it?";
 const LIB_ADD_PLACEHOLDER = "https://github.com/owner/repo or https://mcp.example.com/mcp";
-const LIB_ADD_HELP = "A git repository that holds skills, or the address of an MCP server.";
+const LIB_ADD_HELP = "A git repository that holds skills or Claude Code plugins, or the address of an MCP server."; // P5
 const LIB_ADD_CHECK = "Check";
 const LIB_ADD_CONFIRM = "Add to library";
 const LIB_STEP2_TITLE = (name) => "Add " + name + " to the library?";
@@ -327,11 +328,12 @@ async function libpViewFiles(title, paths, urlFor, btn) {
   return libpFileDialog(title, items);
 }
 
-// The View of an added skill's row: its SKILL.md, from the stored copy.
+// The View of an added skill's or plugin's row: a skill's SKILL.md, a plugin's plugin.json, from the stored copy.
 async function libpView(entry, btn) {
-  if (!entry || entry.kind !== "skill" || typeof entry.name !== "string") return;
-  const base = "/api/library/entries/skill/" + encodeURIComponent(entry.name) + "/file?path=";
-  await libpViewFiles(entry.name, ["SKILL.md"], (path) => base + encodeURIComponent(path), btn);
+  if (!entry || (entry.kind !== "skill" && entry.kind !== "plugin") || typeof entry.name !== "string") return;
+  const base = "/api/library/entries/" + entry.kind + "/" + encodeURIComponent(entry.name) + "/file?path=";
+  const file = entry.kind === "plugin" ? ".claude-plugin/plugin.json" : "SKILL.md";
+  await libpViewFiles(entry.name, [file], (path) => base + encodeURIComponent(path), btn);
 }
 
 // libpRemove: the Remove dialog of an added entry. A refusal (an entry a config.json project names, 409 library_in_config) says its
@@ -642,34 +644,49 @@ const libpStr = (v) => (typeof v === "string" ? v : "");
 let libpAdding = false;
 
 // libpAddStart: the page head's one action. Step 1 asks for an address; a refusal asks again with the typed address; step 2 shows
-// what the check found (skills or an MCP server); adding reloads the list.
+// what the check found (skills, an MCP server or a plugin); adding reloads the list. A marketplace answer first asks which plugin
+// (libraryplugins.js): what it returns is the next request to check, which goes the same way as a typed address.
 async function libpAddStart() {
   if (libpAdding) return;
   libpAdding = true;
   try {
     let address = "";
     let note = "";
+    let next = null; // a request to check without asking for an address first
     for (;;) {
-      const r = await libpAskAddress(address, note);
-      if (r.outcome !== "confirm") return;
-      address = String(r.value).trim();
+      if (next === null) {
+        const r = await libpAskAddress(address, note);
+        if (r.outcome !== "confirm") return;
+        address = String(r.value).trim();
+        next = { address };
+      } else if (typeof next.address === "string") {
+        address = next.address; // a refusal below asks again with the address that was checked
+      }
+      const body = next;
+      next = null;
       // The page's Add button carries the pending line (the dialog is closed while the server checks).
       const btn = document.getElementById("set-act-library") || document.createElement("span");
       let res;
       try {
-        res = await withPending(btn, LIB_CHECKING, () => api("/api/library/check", libpPost({ address })));
+        res = await withPending(btn, LIB_CHECKING, () => api("/api/library/check", libpPost(body)));
       } catch (e) {
         note = e.message;
         continue;
       }
       let out;
       if (res && res.kind === "mcp") out = await libpMcpStep(res);
+      else if (res && res.kind === "marketplace") out = await libp2Which(res, address);
+      else if (res && res.kind === "plugin") out = await libp2Step(res);
       else if (res && Array.isArray(res.skills) && res.skills.length) out = await libpSkillStep(res);
       else out = { again: LIB_BAD_ANSWER };
       if (out === "cancel") return;
       if (out === "added") {
         await loadLibrary();
         return;
+      }
+      if (out.check) {
+        next = out.check;
+        continue;
       }
       note = out.again;
     }

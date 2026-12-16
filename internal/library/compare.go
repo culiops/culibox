@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -25,7 +24,12 @@ const (
 // changeOrder is the order Items are listed in, by kind.
 var changeOrder = map[string]int{
 	ChangeNewScript: 0, ChangeChangedScript: 1,
-	ChangeNewSetting: 2, ChangeChangedSetting: 3, ChangeRemovedSetting: 4,
+	ChangeNewHook: 2, ChangeChangedHook: 3, ChangeRemovedHook: 4,
+	ChangeNewMCP: 5, ChangeChangedMCP: 6, ChangeRemovedMCP: 7,
+	ChangeNewLSP: 8, ChangeChangedLSP: 9, ChangeRemovedLSP: 10,
+	ChangeNewProgram: 11, ChangeChangedProgram: 12,
+	ChangeNewPart:    13,
+	ChangeNewSetting: 14, ChangeChangedSetting: 15, ChangeRemovedSetting: 16,
 }
 
 // changeValueMax is the most of a setting's value a Change carries.
@@ -33,12 +37,18 @@ const changeValueMax = 200
 
 // Change is one thing a newer version adds or changes that can act. Path is
 // set for a script, Key for a setting; Value carries the new allowed-tools
-// value only (Words W19, W20).
+// value only (Words W19, W20). A plugin's items (compare_plugin.go) also set
+// Name (a server, a program or a part), Key (a hook's event, a part's kind)
+// and Value (a hook's command or type, a part's setting keys), and Path is the
+// file the item's View opens ("" when none).
 type Change struct {
 	Kind  string `json:"kind"`
 	Path  string `json:"path,omitempty"`
 	Key   string `json:"key,omitempty"`
+	Name  string `json:"name,omitempty"`
 	Value string `json:"value,omitempty"`
+	// Tools is a new part's allowed-tools value, as a setting's Value is.
+	Tools string `json:"tools,omitempty"`
 }
 
 // Changes is how a newer version of a skill differs from the one in use:
@@ -79,6 +89,12 @@ const plainIndicators = "-?:,[]{}#&*!|>'\"%@`"
 // cannot be read with certainty, or a SKILL.md that is not its inventory's is
 // an error: the comparison never guesses toward "text".
 func Compare(from, to Inventory, fromDir, toDir string) (Changes, error) {
+	if from.Plugin != nil || to.Plugin != nil {
+		if from.Plugin == nil || to.Plugin == nil {
+			return Changes{}, errOnePlugin
+		}
+		return comparePlugin(from, to, fromDir, toDir)
+	}
 	fromMD, err := readSkillMD(from, fromDir)
 	if err != nil {
 		return Changes{}, err
@@ -128,7 +144,7 @@ func Compare(from, to Inventory, fromDir, toDir string) (Changes, error) {
 		default:
 			continue
 		}
-		if key == "allowed-tools" {
+		if headerKeyIs(key, "allowed-tools") {
 			ch.Value = cutUTF8(toolList(tb.val), changeValueMax)
 		}
 		c.Items = append(c.Items, ch)
@@ -155,19 +171,19 @@ func Compare(from, to Inventory, fromDir, toDir string) (Changes, error) {
 	}
 	c.Items = append(c.Items, items...)
 	c.Text = c.Text || text
-	sort.Slice(c.Items, func(i, j int) bool {
-		a, b := c.Items[i], c.Items[j]
-		if changeOrder[a.Kind] != changeOrder[b.Kind] {
-			return changeOrder[a.Kind] < changeOrder[b.Kind]
-		}
-		return a.Path+a.Key < b.Path+b.Key
-	})
+	sortChanges(c.Items)
 	return c, nil
 }
 
 // compareFiles is the script changes between two inventories, and whether
 // any other file differs. SKILL.md's text is left to the header comparison.
 func compareFiles(from, to Inventory) ([]Change, bool, error) {
+	return compareFilesOpt(from, to, true)
+}
+
+// compareFilesOpt is compareFiles; skillMD is true for a skill, whose SKILL.md
+// is compared by its header (a plugin's every file is text when it differs).
+func compareFilesOpt(from, to Inventory, skillMD bool) ([]Change, bool, error) {
 	fromFiles, fromScripts, err := filesOf(from)
 	if err != nil {
 		return nil, false, err
@@ -191,7 +207,7 @@ func compareFiles(from, to Inventory) ([]Change, bool, error) {
 			continue
 		}
 		t, kept := toFiles[p]
-		if fromScripts[p] || !kept || (p != "SKILL.md" && (f.SHA256 != t.SHA256 || f.Exec != t.Exec)) {
+		if fromScripts[p] || !kept || (!(skillMD && p == "SKILL.md") && (f.SHA256 != t.SHA256 || f.Exec != t.Exec)) {
 			text = true
 		}
 	}

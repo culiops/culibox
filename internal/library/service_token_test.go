@@ -150,7 +150,7 @@ func TestServiceCheckBearerListsCandidates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBearerEnv(t, tc.tokens...)
-			res, err := b.Check(context.Background(), "https://example.com/mcp")
+			res, err := b.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,7 +173,7 @@ func TestServiceCheckBearerListsCandidates(t *testing.T) {
 func TestServiceCheckBearerWithoutTokenSource(t *testing.T) {
 	e := newSvcEnv(t)
 	e.probeErr = errSignIn()
-	res, err := e.Check(context.Background(), "https://example.com/mcp")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestServiceCheckOtherRefusalsStageNothing(t *testing.T) {
 	for _, code := range []string{"auth_form", "private_repo", "not_found", "private_address"} {
 		e := newSvcEnv(t)
 		e.probeErr = &Refusal{Code: code, Text: "words"}
-		if _, err := e.Check(context.Background(), "https://example.com/mcp"); refusalOf(t, err).Code != code {
+		if _, err := e.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"}); refusalOf(t, err).Code != code {
 			t.Errorf("%s: %v", code, err)
 		}
 		if n := len(e.Service.checks); n != 0 {
@@ -227,7 +227,7 @@ func TestServiceCheckResultBearerAlwaysHasTokens(t *testing.T) {
 func TestServiceAddBearerVerifies(t *testing.T) {
 	b := newBearerEnv(t, exampleToken("docs"))
 	var rows []string
-	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	res, err := b.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestServiceAddBearerRefusals(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBearerEnv(t, exampleToken("docs"), other)
-			res, err := b.Check(ctx, "https://example.com/mcp")
+			res, err := b.Check(ctx, CheckRequest{Address: "https://example.com/mcp"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -381,7 +381,7 @@ func TestServiceAddBearerRedirectNotFollowed(t *testing.T) {
 		w.Header().Set("Location", "/elsewhere")
 		w.WriteHeader(http.StatusFound)
 	}
-	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	res, err := b.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestServiceAddBearerPrivateAnswerNothingDialed(t *testing.T) {
 	}
 	b := newBearerEnv(t, exampleToken("docs"))
 	b.Service.client = func(host string) *http.Client { return egress.PinnedClient(host, d, 5*time.Second) }
-	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	res, err := b.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +433,7 @@ func TestServiceAddBearerPrivateAnswerNothingDialed(t *testing.T) {
 // The name rules are checked before the token is resolved or sent.
 func TestServiceAddBearerNameChecksComeFirst(t *testing.T) {
 	b := newBearerEnv(t, exampleToken("docs"))
-	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	res, err := b.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +450,7 @@ func TestServiceAddBearerNameChecksComeFirst(t *testing.T) {
 // all taken.
 func TestServiceAddBearerCountsAgainstInFlightCap(t *testing.T) {
 	b := newBearerEnv(t, exampleToken("docs"))
-	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	res, err := b.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +482,7 @@ func TestServiceAddBearerCountsAgainstInFlightCap(t *testing.T) {
 // check went away stores nothing.
 func TestServiceAddBearerCheckExpiresDuringVerify(t *testing.T) {
 	b := newBearerEnv(t, exampleToken("docs"))
-	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	res, err := b.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +531,7 @@ func TestServiceAddBearerCheckExpiresDuringVerify(t *testing.T) {
 // and stores nothing. Exactly one entry, the winner's.
 func TestServiceAddBearerTwoAddsOneWins(t *testing.T) {
 	b := newBearerEnv(t, exampleToken("docs"))
-	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	res, err := b.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +580,7 @@ func TestServiceAddBearerTwoAddsOneWins(t *testing.T) {
 // defer, so the panic cannot leave the service one place short for good.
 func TestServiceAddBearerPanicFreesSlot(t *testing.T) {
 	b := newBearerEnv(t, exampleToken("docs"))
-	res, err := b.Check(context.Background(), "https://example.com/mcp")
+	res, err := b.Check(context.Background(), CheckRequest{Address: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +604,7 @@ func TestServiceAddBearerPanicFreesSlot(t *testing.T) {
 func TestServiceAddNoTokenPathUnchanged(t *testing.T) {
 	e := newSvcEnv(t)
 	e.kind = KindMCP
-	res, err := e.Check(context.Background(), "https://mcp.example-kb.com/mcp")
+	res, err := e.Check(context.Background(), CheckRequest{Address: "https://mcp.example-kb.com/mcp"})
 	if err != nil {
 		t.Fatal(err)
 	}

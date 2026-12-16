@@ -24,7 +24,7 @@ type LibraryService interface {
 	// LoadErr is why the store refuses writes (library.ErrNewerFile or
 	// library.ErrCorrupt), or nil. It never changes anything.
 	LoadErr() error
-	Check(ctx context.Context, address string) (library.CheckResult, error)
+	Check(ctx context.Context, r library.CheckRequest) (library.CheckResult, error)
 	Add(ctx context.Context, checkID string, p library.AddPick, actor string) ([]library.Entry, error)
 	Remove(k library.Kind, name, actor string) error
 	File(k library.Kind, name, rel string) ([]byte, error)
@@ -151,6 +151,71 @@ type libraryEntryView struct {
 	// Slice 1c (library_update_api.go fills them; only with Server.LibraryUpdates).
 	Previous *libraryVersionView `json:"previous,omitempty"`
 	Update   *libraryUpdateView  `json:"update,omitempty"`
+	// Slice 2: a plugin entry's parts. Absent for every other kind.
+	Plugin *libraryPluginView `json:"plugin,omitempty"`
+}
+
+// libraryPluginView is what a plugin entry holds, as the list shows it. The
+// counts and the hook events are for a row; a plugin's server is named here and
+// again, once a session loads it, as an mcp row of the project preview whose
+// entry is the plugin.
+type libraryPluginView struct {
+	Skills   int                    `json:"skills"`
+	Commands int                    `json:"commands"`
+	Agents   int                    `json:"agents"`
+	Hooks    []string               `json:"hooks"`
+	Approves bool                   `json:"approves"`
+	MCP      []libraryPluginServer  `json:"mcp"`
+	LSP      int                    `json:"lsp"`
+	Programs []libraryPluginProgram `json:"programs"`
+	Runs     bool                   `json:"runs"`
+	// Manifest: the plugin has a .claude-plugin/plugin.json (the file is optional); the page offers View only then.
+	Manifest bool `json:"manifest"`
+}
+
+type libraryPluginServer struct {
+	Name    string `json:"name"`
+	Host    string `json:"host,omitempty"`
+	LeftOut string `json:"left_out,omitempty"`
+}
+
+type libraryPluginProgram struct {
+	Kind    string `json:"kind"`
+	Path    string `json:"path"`
+	Command string `json:"command,omitempty"`
+}
+
+// libraryPluginInfo is the plugin of an entry's inventory, nil for an entry
+// that holds none. Extra of the entry is the manifest's other settings plus
+// every part's header keys, de-duplicated and sorted.
+func libraryPluginInfo(inv *library.Inventory) (*libraryPluginView, []string) {
+	parts := inv.Plugin
+	if parts == nil {
+		return nil, nil
+	}
+	v := &libraryPluginView{Skills: len(parts.Skills), Commands: len(parts.Commands), Agents: len(parts.Agents),
+		Hooks: []string{}, Approves: library.Approves(inv), MCP: []libraryPluginServer{}, LSP: len(parts.LSP),
+		Programs: []libraryPluginProgram{}, Runs: parts.Runs(*inv), Manifest: inv.HasPluginManifest()}
+	for _, h := range parts.Hooks {
+		v.Hooks = append(v.Hooks, h.Event)
+	}
+	// One name per event: a row names what kinds of hooks run, not how many.
+	slices.Sort(v.Hooks)
+	v.Hooks = slices.Compact(v.Hooks)
+	for _, m := range parts.MCP {
+		v.MCP = append(v.MCP, libraryPluginServer{Name: m.Name, Host: m.Host, LeftOut: m.LeftOut})
+	}
+	for _, g := range parts.Programs {
+		v.Programs = append(v.Programs, libraryPluginProgram{Kind: g.Kind, Path: g.Path, Command: g.Command})
+	}
+	extra := slices.Clone(parts.Other)
+	for _, recs := range [][]library.PartRec{parts.Skills, parts.Commands, parts.Agents} {
+		for _, r := range recs {
+			extra = append(extra, r.Extra...)
+		}
+	}
+	slices.Sort(extra)
+	return v, slices.Compact(extra)
 }
 
 type librarySourceView struct {
@@ -190,6 +255,12 @@ func libraryView(e library.Entry, onIn []string) libraryEntryView {
 	if inv := e.Version.Inventory; inv != nil {
 		v.Scripts = len(inv.Scripts)
 		v.Extra = append(v.Extra, inv.Extra...)
+		if p, extra := libraryPluginInfo(inv); p != nil {
+			v.Plugin = p
+			v.Extra = append(v.Extra, extra...)
+			slices.Sort(v.Extra)
+			v.Extra = slices.Compact(v.Extra)
+		}
 	}
 	v.OnIn = append(v.OnIn, onIn...)
 	return v
@@ -280,13 +351,15 @@ func (s *Server) handleLibraryCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Address string `json:"address"`
+		Plugin  string `json:"plugin"`
+		Skills  bool   `json:"skills"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
 	defer cancel()
-	res, err := s.Library.Check(ctx, req.Address)
+	res, err := s.Library.Check(ctx, library.CheckRequest{Address: req.Address, Plugin: req.Plugin, Skills: req.Skills})
 	if err != nil {
 		writeLibraryErr(w, "check", err, nil)
 		return
@@ -307,6 +380,7 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 		Skills []string `json:"skills"`
 		Name   string   `json:"name"`
 		Token  string   `json:"token"`
+		Plugin string   `json:"plugin"`
 	}
 	if !decodeBodyMax(w, r, &req, libraryBodyMax) {
 		return
@@ -318,7 +392,7 @@ func (s *Server) handleLibraryAdd(w http.ResponseWriter, r *http.Request) {
 	// A token add asks the server once, so it has the same bound as a check.
 	ctx, cancel := context.WithTimeout(r.Context(), libraryCheckTimeout)
 	defer cancel()
-	added, err := s.Library.Add(ctx, req.Check, library.AddPick{Skills: req.Skills, Name: req.Name, Token: req.Token}, storeActor)
+	added, err := s.Library.Add(ctx, req.Check, library.AddPick{Skills: req.Skills, Name: req.Name, Token: req.Token, Plugin: req.Plugin}, storeActor)
 	if err != nil {
 		writeLibraryErr(w, "add", err, added)
 		return

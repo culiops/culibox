@@ -34,7 +34,7 @@ function settingsHeadSpec(tab, info) {
     case "library":
       return {
         title: "Library",
-        desc: "MCP servers and skills an agent can use in a box. Each project turns on the ones it needs.",
+        desc: "MCP servers, skills and plugins an agent can use in a box. Each project turns on the ones it needs.",
         action: { id: "set-act-library", label: "Add from somewhere else…" },
       };
     case "tokens":

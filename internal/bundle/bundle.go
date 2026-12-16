@@ -172,6 +172,11 @@ type Options struct {
 	// user's MCP commands and folded into the hash, so a new entry rebuilds the
 	// bundle and a session's MCP config can name what the image lacks.
 	EntryCommands []string
+	// EntryCommandsFunc, when set, names more such commands, asked at every
+	// build (the Library's plugin servers: a plugin added later changes the
+	// hash, so the next spawn probes its program). It is read the way
+	// EntryCommands is, once per Ensure: the hash and the probe use one answer.
+	EntryCommandsFunc func() []string
 	// HostHome is the home directory CLAUDE.md imports are resolved against.
 	// Empty means os.UserHomeDir(), symlinks resolved.
 	HostHome string
@@ -266,7 +271,10 @@ func (m *Manager) Ensure() (*Built, error) {
 	mounted := len(ps.mounts) > 0
 	mcp := readMCPSource(m.opts.MCPFile)
 	imports := m.Imports()
-	hash, imageID, err := m.sourceHash(mounted, mcp, imports)
+	// Read once: EntryCommandsFunc can answer differently on a second call (a
+	// plugin added mid-build), and the hash and the probe must see one list.
+	entryCmds := m.entryCommands()
+	hash, imageID, err := m.sourceHash(mounted, mcp, imports, entryCmds)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +284,7 @@ func (m *Manager) Ensure() (*Built, error) {
 		return nil, err
 	}
 	if built == nil {
-		if built, err = m.materialize(hash, imageID, dir, mounted, mcp, imports); err != nil {
+		if built, err = m.materialize(hash, imageID, dir, mounted, mcp, imports, entryCmds); err != nil {
 			return nil, err
 		}
 	}
@@ -330,10 +338,12 @@ func (m *Manager) reuse(hash, dir string) (*Built, error) {
 // removed while a container mounts it, so its settings and its plugins still
 // match each other.
 // It sees a newer plugin snapshot only once it is recreated.
-func (m *Manager) sourceHash(pluginsMounted bool, mcp mcpSource, imports ImportSet) (hash, imageID string, err error) {
+//
+// entryCmds is entryCommands as the caller read it, once per Ensure.
+func (m *Manager) sourceHash(pluginsMounted bool, mcp mcpSource, imports ImportSet, entryCmds []string) (hash, imageID string, err error) {
 	h := sha256.New()
 	io.WriteString(h, layoutMarker)
-	for _, c := range m.entryCommands() {
+	for _, c := range entryCmds {
 		fmt.Fprintf(h, "entrycmd\x00%s\n", c)
 	}
 	if ip, ok := m.opts.Prober.(ImageProbe); ok {
@@ -387,9 +397,13 @@ func mcpFingerprint(src mcpSource) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// entryCommands is the sorted, de-duplicated Options.EntryCommands.
+// entryCommands is the sorted, de-duplicated Options.EntryCommands and
+// EntryCommandsFunc's.
 func (m *Manager) entryCommands() []string {
 	out := slices.Clone(m.opts.EntryCommands)
+	if m.opts.EntryCommandsFunc != nil {
+		out = append(out, m.opts.EntryCommandsFunc()...)
+	}
 	sort.Strings(out)
 	return slices.Compact(out)
 }
@@ -461,14 +475,13 @@ func pathologicalTarget(source, target string) (string, bool) {
 }
 
 // materialize builds into a temp dir and renames, writing the lock last as the
-// completion sentinel.
-func (m *Manager) materialize(hash, imageID, final string, pluginsMounted bool, mcp mcpSource, imports ImportSet) (*Built, error) {
+// completion sentinel. entryCmds is the list the hash was made from.
+func (m *Manager) materialize(hash, imageID, final string, pluginsMounted bool, mcp mcpSource, imports ImportSet, entryCmds []string) (*Built, error) {
 	// The image is probed before anything is written. A failed probe publishes
 	// nothing: a cached bundle would pin "no image servers" and "every stdio
 	// server dropped" until the source changed, while an error lets the spawn
 	// run without a bundle and the next spawn retry.
 	prober := m.opts.Prober
-	entryCmds := m.entryCommands()
 	var facts ImageFacts
 	if ip, ok := m.opts.Prober.(ImageProbe); ok {
 		var err error

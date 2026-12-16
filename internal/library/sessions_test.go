@@ -3,11 +3,13 @@ package library
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,9 +21,10 @@ import (
 )
 
 const (
-	testBox  = "ab-box-0123456789ab"
-	testBox2 = "ab-box-ba9876543210"
-	skillsAt = ".claude/skills"
+	testBox   = "ab-box-0123456789ab"
+	testBox2  = "ab-box-ba9876543210"
+	skillsAt  = ".claude/skills"
+	pluginsAt = "plugins"
 )
 
 // versionDir makes a skill's version folder (as the store keeps it: files 0600,
@@ -175,7 +178,7 @@ func TestSessionsWriteCopies(t *testing.T) {
 	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
 	review, other := reviewSkill(t), otherSkill(t)
 	doc := []byte(`{"mcpServers":{}}` + "\n")
-	left, err := s.Write(testBox, "claude-3", skillsAt, []SkillCopy{review, other}, doc)
+	left, err := s.Write(testBox, "claude-3", skillsAt, []SkillCopy{review, other}, pluginsAt, nil, doc)
 	if err != nil || len(left) != 0 {
 		t.Fatalf("left %+v, err %v", left, err)
 	}
@@ -215,13 +218,13 @@ func TestSessionsWriteCopies(t *testing.T) {
 	noTemp(t, s, testBox)
 
 	// A session without a config gets no mcp.json; one without skills no skills folder.
-	if _, err := s.Write(testBox, "claude-4", skillsAt, []SkillCopy{other}, nil); err != nil {
+	if _, err := s.Write(testBox, "claude-4", skillsAt, []SkillCopy{other}, pluginsAt, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "claude-4", "mcp.json")); !os.IsNotExist(err) {
 		t.Fatalf("mcp.json without a document: %v", err)
 	}
-	if _, err := s.Write(testBox, "claude-5", skillsAt, nil, doc); err != nil {
+	if _, err := s.Write(testBox, "claude-5", skillsAt, nil, pluginsAt, nil, doc); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "claude-5", ".claude")); !os.IsNotExist(err) {
@@ -241,7 +244,7 @@ func TestSessionsWriteRefusesASymlinkInTheVersion(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(review.Dir, "ref", "link.md")); err != nil {
 		t.Fatal(err)
 	}
-	left, err := s.Write(testBox, "claude-3", skillsAt, []SkillCopy{review, other}, nil)
+	left, err := s.Write(testBox, "claude-3", skillsAt, []SkillCopy{review, other}, pluginsAt, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +345,7 @@ func TestSessionsWriteVerifiesTheInventory(t *testing.T) {
 			var err error
 			go func() {
 				defer close(done)
-				left, err = s.Write(testBox, "claude-3", skillsAt, []SkillCopy{review, other}, nil)
+				left, err = s.Write(testBox, "claude-3", skillsAt, []SkillCopy{review, other}, pluginsAt, nil, nil)
 			}()
 			select {
 			case <-done:
@@ -381,7 +384,7 @@ func TestSessionsWriteChecksTheSum(t *testing.T) {
 	}
 	sk.Inventory.Files[0].SHA256 = strings.Repeat("0", 64)
 	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
-	left, err := s.Write(testBox, "claude-3", skillsAt, []SkillCopy{sk}, nil)
+	left, err := s.Write(testBox, "claude-3", skillsAt, []SkillCopy{sk}, pluginsAt, nil, nil)
 	if err != nil || !reflect.DeepEqual(left, []bundle.Drop{notAvailable("pre-flight")}) {
 		t.Fatalf("left %+v, err %v", left, err)
 	}
@@ -401,7 +404,7 @@ func TestSessionsWriteRefusesBadNames(t *testing.T) {
 		{testBox, "claude-3", "mcp.json"},
 		{testBox, "claude-3", ""},
 	} {
-		if _, err := s.Write(c.box, c.id, c.skills, []SkillCopy{sk}, []byte("{}")); err == nil {
+		if _, err := s.Write(c.box, c.id, c.skills, []SkillCopy{sk}, pluginsAt, nil, []byte("{}")); err == nil {
 			t.Fatalf("%+v was taken", c)
 		}
 	}
@@ -414,10 +417,10 @@ func TestSessionsWriteRefusesBadNames(t *testing.T) {
 // session's: the write fails whole and leaves nothing behind.
 func TestSessionsWriteNeverReplacesAFolder(t *testing.T) {
 	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
-	if _, err := s.Write(testBox, "claude-3", skillsAt, nil, []byte("one")); err != nil {
+	if _, err := s.Write(testBox, "claude-3", skillsAt, nil, pluginsAt, nil, []byte("one")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Write(testBox, "claude-3", skillsAt, nil, []byte("two")); err == nil {
+	if _, err := s.Write(testBox, "claude-3", skillsAt, nil, pluginsAt, nil, []byte("two")); err == nil {
 		t.Fatal("a second write replaced the folder")
 	}
 	if b, _ := os.ReadFile(filepath.Join(s.Root, testBox, "claude-3", "mcp.json")); string(b) != "one" {
@@ -428,10 +431,10 @@ func TestSessionsWriteNeverReplacesAFolder(t *testing.T) {
 
 func TestSessionsEnd(t *testing.T) {
 	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
-	if _, err := s.Write(testBox, "claude-3", skillsAt, []SkillCopy{otherSkill(t)}, []byte("{}")); err != nil {
+	if _, err := s.Write(testBox, "claude-3", skillsAt, []SkillCopy{otherSkill(t)}, pluginsAt, nil, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Write(testBox, "claude-4", skillsAt, nil, []byte("{}")); err != nil {
+	if _, err := s.Write(testBox, "claude-4", skillsAt, nil, pluginsAt, nil, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 	s.End(testBox, "claude-3")
@@ -465,7 +468,7 @@ func TestSessionsEnd(t *testing.T) {
 func TestSessionsSweep(t *testing.T) {
 	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
 	for _, w := range []struct{ box, id string }{{testBox, "claude-1"}, {testBox, "claude-2"}, {testBox2, "claude-7"}} {
-		if _, err := s.Write(w.box, w.id, skillsAt, []SkillCopy{otherSkill(t)}, []byte("{}")); err != nil {
+		if _, err := s.Write(w.box, w.id, skillsAt, []SkillCopy{otherSkill(t)}, pluginsAt, nil, []byte("{}")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -530,7 +533,7 @@ func TestResolveGivesTheInventoryToCopy(t *testing.T) {
 // bind mount names that folder; one made again later would not show in it.
 func TestSessionsSweepKeepsARunningBoxsFolder(t *testing.T) {
 	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
-	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, pluginsAt, nil, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.BoxMount(testBox2); err != nil {
@@ -573,14 +576,14 @@ func readPipe(t *testing.T, s Sessions, boxName string) (string, fs.FileMode) {
 // next session. A link at its path is refused and not followed.
 func TestSessionsWriteKeepsPipeScript(t *testing.T) {
 	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions"), PipeScript: []byte("// one\n")}
-	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, pluginsAt, nil, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 	if body, m := readPipe(t, s, testBox); body != "// one\n" || !m.IsRegular() || m.Perm() != 0o644 {
 		t.Fatalf("script %q mode %v", body, m)
 	}
 	s.PipeScript = []byte("// two, longer\n")
-	if _, err := s.Write(testBox, "claude-2", skillsAt, nil, []byte("{}")); err != nil {
+	if _, err := s.Write(testBox, "claude-2", skillsAt, nil, pluginsAt, nil, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 	if body, m := readPipe(t, s, testBox); body != "// two, longer\n" || m.Perm() != 0o644 {
@@ -589,7 +592,7 @@ func TestSessionsWriteKeepsPipeScript(t *testing.T) {
 	noTemp(t, s, testBox)
 	// Without a script nothing is written: a box folder holds session folders only.
 	plain := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
-	if _, err := plain.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+	if _, err := plain.Write(testBox, "claude-1", skillsAt, nil, pluginsAt, nil, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(filepath.Join(plain.Root, testBox, PipeScriptName)); !os.IsNotExist(err) {
@@ -598,7 +601,7 @@ func TestSessionsWriteKeepsPipeScript(t *testing.T) {
 	// A session id that is the script's name is refused, with a script at hand
 	// or not: a folder there would block the script.
 	for _, w := range []Sessions{s, plain} {
-		if _, err := w.Write(testBox, PipeScriptName, skillsAt, nil, []byte("{}")); err == nil {
+		if _, err := w.Write(testBox, PipeScriptName, skillsAt, nil, pluginsAt, nil, []byte("{}")); err == nil {
 			t.Fatal("a session folder took the script's name")
 		}
 	}
@@ -618,7 +621,7 @@ func TestSessionsWriteKeepsPipeScript(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(s.Root, testBox, PipeScriptName)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Write(testBox, "claude-3", skillsAt, nil, []byte("{}")); err == nil {
+	if _, err := s.Write(testBox, "claude-3", skillsAt, nil, pluginsAt, nil, []byte("{}")); err == nil {
 		t.Fatal("a symlinked script path was taken")
 	}
 	if b, err := os.ReadFile(target); err != nil || string(b) != "keep" {
@@ -638,7 +641,7 @@ func TestSessionsWriteKeepsPipeScript(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(s.Root, testBox, PipeScriptName), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Write(testBox, "claude-4", skillsAt, nil, []byte("{}")); err == nil {
+	if _, err := s.Write(testBox, "claude-4", skillsAt, nil, pluginsAt, nil, []byte("{}")); err == nil {
 		t.Fatal("a folder at the script path was taken")
 	}
 }
@@ -649,7 +652,7 @@ func TestSessionsWriteKeepsPipeScript(t *testing.T) {
 // at its name is removed like any stray entry.
 func TestSweepKeepsPipeScriptForLiveBox(t *testing.T) {
 	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions"), PipeScript: []byte("// old\n")}
-	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, pluginsAt, nil, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 	live := map[string]map[string]bool{testBox: {"claude-1": true}}
@@ -711,7 +714,7 @@ func TestSweepKeepsPipeScriptForLiveBox(t *testing.T) {
 // A box with no live session loses its pipe script with its folder.
 func TestSweepRemovesPipeScriptWithBox(t *testing.T) {
 	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions"), PipeScript: []byte("// pipe\n")}
-	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+	if _, err := s.Write(testBox, "claude-1", skillsAt, nil, pluginsAt, nil, []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 	for _, live := range []map[string]map[string]bool{nil, {testBox: {"claude-1": false}}} {
@@ -721,7 +724,7 @@ func TestSweepRemovesPipeScriptWithBox(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(s.Root, testBox)); !os.IsNotExist(err) {
 			t.Fatalf("the box folder stayed: %v", err)
 		}
-		if _, err := s.Write(testBox, "claude-1", skillsAt, nil, []byte("{}")); err != nil {
+		if _, err := s.Write(testBox, "claude-1", skillsAt, nil, pluginsAt, nil, []byte("{}")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -752,21 +755,21 @@ func TestSpawnHooksForwardsTokensStoreLockedAndBroker(t *testing.T) {
 		return s.Drops[0].Code
 	}
 
-	got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true)
+	got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true, "")
 	if len(got.MCP) != 1 || len(got.Grants) != 1 || len(got.Drops) != 0 {
 		t.Fatalf("loaded: %+v", got)
 	}
-	if got := hooks(true, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true); code(got) != bundle.CodeStoreLocked || len(got.Grants) != 0 {
+	if got := hooks(true, tk).Resolve(picks, config.Bindings{}, "agentbox-env", true, ""); code(got) != bundle.CodeStoreLocked || len(got.Grants) != 0 {
 		t.Fatalf("store locked: %+v", got)
 	}
-	if got := hooks(false).Resolve(picks, config.Bindings{}, "agentbox-env", true); code(got) != bundle.CodeCredential || len(got.Grants) != 0 {
+	if got := hooks(false).Resolve(picks, config.Bindings{}, "agentbox-env", true, ""); code(got) != bundle.CodeCredential || len(got.Grants) != 0 {
 		t.Fatalf("no token: %+v", got)
 	}
-	if got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", false); code(got) == "none" || len(got.Grants) != 0 {
+	if got := hooks(false, tk).Resolve(picks, config.Bindings{}, "agentbox-env", false, ""); code(got) == "none" || len(got.Grants) != 0 {
 		t.Fatalf("no broker: %+v", got)
 	}
 	// Unset hooks read as no tokens: the entry is left out, not loaded.
-	if got := (SpawnHooks{Store: st}).Resolve(picks, config.Bindings{}, "agentbox-env", true); len(got.Grants) != 0 || code(got) != bundle.CodeCredential {
+	if got := (SpawnHooks{Store: st}).Resolve(picks, config.Bindings{}, "agentbox-env", true, ""); len(got.Grants) != 0 || code(got) != bundle.CodeCredential {
 		t.Fatalf("unset hooks: %+v", got)
 	}
 }
@@ -796,5 +799,222 @@ func TestBearerGrant(t *testing.T) {
 	e.Added = nil
 	if g, ok := BearerGrant(e); !ok || !g.Added.IsZero() {
 		t.Fatalf("no add time: %+v, %v", g, ok)
+	}
+}
+
+// acmePlugin is a plugin copy with a script, a nested folder and two composed
+// servers named in Servers.
+func acmePlugin(t *testing.T) PluginCopy {
+	t.Helper()
+	dir, inv := versionDir(t, map[string]string{
+		".claude-plugin/plugin.json": "{\"name\":\"acme\"}\n",
+		"skills/x/SKILL.md":          "---\nname: x\n---\nGo.\n",
+		"bin/run":                    "#!/bin/sh\necho ok\n",
+	}, "bin/run")
+	return PluginCopy{Name: "acme", Dir: dir, Inventory: inv, Servers: []string{PluginServerName("acme", "db"), PluginServerName("acme", "web")}}
+}
+
+func notAvailablePlugin(name string) bundle.Drop {
+	return bundle.Drop{Kind: "plugin", Name: name, Entry: name, Code: bundle.CodeImage, Reason: "not available in this box"}
+}
+
+// pluginDoc is a session MCP config with a plugin's two servers and another.
+func pluginDoc() []byte {
+	return []byte(`{"mcpServers":{"mine":{"command":"npx"},"plugin_acme_db":{"command":"/p/acme/bin/db"},"plugin_acme_web":{"type":"http","url":"https://mcp.example.com/mcp"}}}` + "\n")
+}
+
+func mcpServerNames(t *testing.T, doc []byte) []string {
+	t.Helper()
+	var d struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(doc, &d); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for n := range d.MCPServers {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestSessionsWritePlugin(t *testing.T) {
+	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
+	pc := acmePlugin(t)
+	doc := pluginDoc()
+	left, err := s.Write(testBox, "claude-3", skillsAt, nil, pluginsAt, []PluginCopy{pc}, doc)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("left %+v, err %v", left, err)
+	}
+	sess := filepath.Join(s.Root, testBox, "claude-3")
+	for _, p := range []string{filepath.Join(sess, "plugins"), filepath.Join(sess, "plugins", "acme"),
+		filepath.Join(sess, "plugins", "acme", ".claude-plugin"), filepath.Join(sess, "plugins", "acme", "skills", "x")} {
+		if m := modeOf(t, p); !m.IsDir() || m.Perm() != 0o700 {
+			t.Fatalf("%s: mode %v", p, m)
+		}
+	}
+	for _, f := range pc.Inventory.Files {
+		got := filepath.Join(sess, "plugins", "acme", filepath.FromSlash(f.Path))
+		b, err := os.ReadFile(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, _ := os.ReadFile(filepath.Join(pc.Dir, filepath.FromSlash(f.Path)))
+		if string(b) != string(src) {
+			t.Fatalf("%s differs from the version's", got)
+		}
+		want := fs.FileMode(0o600)
+		if f.Exec {
+			want = 0o700
+		}
+		if m := modeOf(t, got); !m.IsRegular() || m.Perm() != want {
+			t.Fatalf("%s: mode %v, want %v", got, m, want)
+		}
+	}
+	if m := modeOf(t, filepath.Join(sess, "plugins", "acme", "bin", "run")); m.Perm() != 0o700 {
+		t.Fatalf("the script lost its exec bit: %v", m)
+	}
+	if b, err := os.ReadFile(filepath.Join(sess, "mcp.json")); err != nil || string(b) != string(doc) {
+		t.Fatalf("mcp.json = %q, %v", b, err)
+	}
+	if _, err := os.Lstat(filepath.Join(sess, ".claude")); !os.IsNotExist(err) {
+		t.Fatalf("a skills folder without skills: %v", err)
+	}
+	noTemp(t, s, testBox)
+}
+
+// A plugin whose copy does not match its inventory is left out whole, with its
+// servers: nothing of it stays in the folder and its composed servers are not in
+// the session's MCP config. The other plugin and the other servers stay.
+func TestSessionsWritePluginMismatchLeftOut(t *testing.T) {
+	cases := []struct {
+		name  string
+		spoil func(t *testing.T, pc *PluginCopy)
+	}{
+		{"a changed file", func(t *testing.T, pc *PluginCopy) {
+			writeTo(t, filepath.Join(pc.Dir, "skills", "x", "SKILL.md"), "---\nname: x\n---\nGone.\n")
+		}},
+		{"an added file", func(t *testing.T, pc *PluginCopy) {
+			writeTo(t, filepath.Join(pc.Dir, "hooks.sh"), "#!/bin/sh\n")
+		}},
+		{"a missing file", func(t *testing.T, pc *PluginCopy) {
+			if err := os.Remove(filepath.Join(pc.Dir, "bin", "run")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a symlink planted in the version folder", func(t *testing.T, pc *PluginCopy) {
+			secret := filepath.Join(t.TempDir(), "secret")
+			writeTo(t, secret, "s3cret")
+			if err := os.Symlink(secret, filepath.Join(pc.Dir, "skills", "link.md")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a file swapped for a link", func(t *testing.T, pc *PluginCopy) {
+			secret := filepath.Join(t.TempDir(), "secret")
+			writeTo(t, secret, "s3cret")
+			p := filepath.Join(pc.Dir, "skills", "x", "SKILL.md")
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(secret, p); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"no inventory", func(t *testing.T, pc *PluginCopy) { pc.Inventory = nil }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
+			bad := acmePlugin(t)
+			c.spoil(t, &bad)
+			good := acmePlugin(t)
+			good.Name, good.Servers = "good", []string{PluginServerName("good", "db")}
+			doc := []byte(`{"mcpServers":{"mine":{"command":"npx"},"plugin_acme_db":{"command":"a"},"plugin_acme_web":{"url":"https://mcp.example.com/mcp"},"plugin_good_db":{"command":"g"}}}` + "\n")
+			left, err := s.Write(testBox, "claude-3", skillsAt, nil, pluginsAt, []PluginCopy{bad, good}, doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(left, []bundle.Drop{notAvailablePlugin("acme")}) {
+				t.Fatalf("left = %+v", left)
+			}
+			sess := filepath.Join(s.Root, testBox, "claude-3")
+			ents, _ := os.ReadDir(filepath.Join(sess, "plugins"))
+			if len(ents) != 1 || ents[0].Name() != "good" {
+				t.Fatalf("plugins folder holds %v", ents)
+			}
+			b, err := os.ReadFile(filepath.Join(sess, "mcp.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := mcpServerNames(t, b); !reflect.DeepEqual(got, []string{"mine", "plugin_good_db"}) {
+				t.Fatalf("servers of the written config = %v: the left-out plugin's must be gone", got)
+			}
+			noTemp(t, s, testBox)
+		})
+	}
+}
+
+// A plugin left out with no config to write leaves no config either.
+func TestSessionsWritePluginLeftOutWithoutADoc(t *testing.T) {
+	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
+	bad := acmePlugin(t)
+	writeTo(t, filepath.Join(bad.Dir, "extra"), "x")
+	left, err := s.Write(testBox, "claude-3", skillsAt, nil, pluginsAt, []PluginCopy{bad}, nil)
+	if err != nil || !reflect.DeepEqual(left, []bundle.Drop{notAvailablePlugin("acme")}) {
+		t.Fatalf("left %+v, err %v", left, err)
+	}
+	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "claude-3", "mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("mcp.json without a document: %v", err)
+	}
+}
+
+func TestSessionsWritePluginAndSkills(t *testing.T) {
+	s := Sessions{Root: filepath.Join(t.TempDir(), "library-sessions")}
+	pc, sk := acmePlugin(t), reviewSkill(t)
+	left, err := s.Write(testBox, "claude-3", skillsAt, []SkillCopy{sk}, pluginsAt, []PluginCopy{pc}, []byte("{}"))
+	if err != nil || len(left) != 0 {
+		t.Fatalf("left %+v, err %v", left, err)
+	}
+	sess := filepath.Join(s.Root, testBox, "claude-3")
+	for _, p := range []string{"mcp.json", ".claude/skills/tf-review/SKILL.md", "plugins/acme/bin/run"} {
+		if _, err := os.Stat(filepath.Join(sess, p)); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+	// A skill and a plugin of one name do not collide: they have their own folders.
+	pc.Name = "tf-review"
+	if left, err := s.Write(testBox, "claude-4", skillsAt, []SkillCopy{sk}, pluginsAt, []PluginCopy{pc}, nil); err != nil || len(left) != 0 {
+		t.Fatalf("same name: left %+v, err %v", left, err)
+	}
+	// The two folders may not be the same or nest.
+	for _, c := range [][2]string{{"plugins", "plugins"}, {".claude", ".claude/skills"}, {"plugins/x", "plugins"}, {"mcp.json", "mcp.json"}} {
+		if _, err := s.Write(testBox, "claude-5", c[0], []SkillCopy{sk}, c[1], []PluginCopy{pc}, nil); err == nil {
+			t.Errorf("folders %v were taken", c)
+		}
+	}
+	// A bad plugins folder is refused only when there is a plugin to copy.
+	if _, err := s.Write(testBox, "claude-6", skillsAt, []SkillCopy{sk}, "", nil, nil); err != nil {
+		t.Errorf("no plugin, no plugins folder: %v", err)
+	}
+	if _, err := s.Write(testBox, "claude-7", skillsAt, nil, "../plugins", []PluginCopy{pc}, nil); err == nil {
+		t.Error("a plugins folder out of the session was taken")
+	}
+	if _, err := os.Lstat(filepath.Join(s.Root, testBox, "claude-5")); !os.IsNotExist(err) {
+		t.Errorf("a refused write left a folder: %v", err)
+	}
+}
+
+func TestWithoutServers(t *testing.T) {
+	doc := []byte(`{"extra":1,"mcpServers":{"a":{"command":"x"},"b":{"url":"u"},"c":{}}}`)
+	got, err := WithoutServers(doc, []string{"b", "nope"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := mcpServerNames(t, got); !reflect.DeepEqual(names, []string{"a", "c"}) || !strings.Contains(string(got), `"extra"`) {
+		t.Fatalf("got %s", got)
+	}
+	if _, err := WithoutServers([]byte("not json"), []string{"a"}); err == nil {
+		t.Fatal("bad doc")
 	}
 }

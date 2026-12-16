@@ -604,18 +604,24 @@ function reachMcpNames(l) {
 }
 
 // reachLibrary: what the Library adds to a Box start (Task 21), as the preview /api/profiles/<name>/library answered, or null: on Host
-// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, left_out, remote?}.
-// R14: its skill-kind left_out entries are drawn under the Library row (`lines`, accessmodel.js' mcpLeftOutLines model, never an Allow).
+// nothing is added, and no answer (not asked, failed, or empty) says nothing. x is reachInput's; x.library = {mcp, skills, plugins?, left_out, remote?}.
+// R14: its skill-kind and plugin left_out entries are drawn under the Library row (`lines`, accessmodel.js' mcpLeftOutLines model, never an Allow).
+// A plugin's loaded server is an `mcp` item with plugin: true: it is the plugin's, so it is neither counted nor named as an MCP server (the
+// plugin is: `plugins`). skillLeft and pluginLeft are the lines of each kind, for the two amber words (P30 counts plugin lines, not plugins).
 function reachLibrary(x) {
   const l = x.library && typeof x.library === "object" ? x.library : null;
   if (x.tier === "host" || !l) return null;
   const names = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === "string" && n !== "") : []);
-  const mcp = reachMcpNames(l);
+  const mcp = (Array.isArray(l.mcp) ? l.mcp : []).filter((m) => m && typeof m === "object" && m.plugin !== true).map((m) => m.name).filter((n) => typeof n === "string" && n !== "");
   const skills = names(l.skills);
-  // mcpLeftOutLines takes MCP items; a skill entry's kind is dropped so its code and name give the line.
-  const out = (Array.isArray(l.left_out) ? l.left_out : []).filter((e) => e && e.kind === "skill").map((e) => Object.assign({}, e, { kind: undefined }));
-  const lines = out.length ? spawnDep("mcpLeftOutLines", "./accessmodel.js")(out, null, "") : null;
-  return mcp.length || skills.length || lines ? { mcp, skills, lines } : null;
+  const plugins = names(l.plugins);
+  const left = Array.isArray(l.left_out) ? l.left_out : [];
+  const lineOf = spawnDep("mcpLeftOutLines", "./accessmodel.js");
+  // mcpLeftOutLines takes MCP items; a skill entry's kind is dropped so its code and name give the line. A plugin's are named "<plugin>/<server>".
+  const sk = lineOf(left.filter((e) => e && e.kind === "skill").map((e) => Object.assign({}, e, { kind: undefined })), null, "");
+  const pl = lineOf(spawnDep("pluginLeftOutItems", "./accessmodel.js")(left), null, "");
+  const lines = sk || pl ? { lines: (sk ? sk.lines : []).concat(pl ? pl.lines : []), note: "" } : null;
+  return mcp.length || skills.length || plugins.length || lines ? { mcp, skills, plugins, lines, skillLeft: sk ? sk.lines.length : 0, pluginLeft: pl ? pl.lines.length : 0 } : null;
 }
 
 // reachVia: the Library servers that need a token and load, as lines of the MCP row ("<name> — <host> through CuliBox", mocks B4 and PB1),
@@ -642,7 +648,8 @@ function reachLeftOut(rows, library) {
   const own = (Array.isArray(rows) ? rows : []).filter((r) => !(r && typeof r === "object" && loaded.has(r.name)));
   for (const r of own.concat(lib)) {
     if (!r || typeof r !== "object") continue;
-    if (r.kind === "skill") continue;
+    // A skill's and a plugin's lines (a plugin's server too, kind "mcp" with plugin: true) are the Library row's, reachLibrary.
+    if (r.kind === "skill" || r.kind === "plugin" || r.plugin === true) continue;
     const key = [r.name, r.code, r.host || "", r.port || "", r.provider || ""].join("\u0000");
     if (seen.has(key)) continue;
     seen.add(key);
@@ -693,9 +700,10 @@ function reachSummary(o) {
   }
   const lib = reachLibrary(x);
   if (lib) {
-    const added = spawnDep("libCount", "./librarymodel.js")(lib.mcp, lib.skills);
+    const added = spawnDep("libCount", "./librarymodel.js")(lib.mcp, lib.skills, lib.plugins);
     if (added) out.push({ t: added });
-    if (lib.lines) out.push({ t: spawnDep("skillLeftOutWord", "./accessmodel.js")(lib.lines.lines.length), tone: "warn" });
+    if (lib.skillLeft) out.push({ t: spawnDep("skillLeftOutWord", "./accessmodel.js")(lib.skillLeft), tone: "warn" });
+    if (lib.pluginLeft) out.push({ t: spawnDep("pluginLeftOutWord", "./accessmodel.js")(lib.pluginLeft), tone: "warn" });
   }
   const mcp = reachMCP(x);
   if (mcp) out.push({ t: spawnDep("mcpLeftOutWord", "./accessmodel.js")(mcp.lines.length), tone: "warn" });
@@ -793,8 +801,8 @@ function reachRows(o) {
   // Task 21: what the Library adds to this Box start, right after Websites.
   const lib = reachLibrary(x);
   if (lib) {
-    const row = { k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills) };
-    if (lib.lines) row.libLines = lib.lines; // R14: the skills it left out, one line each under the value
+    const row = { k: "Library", id: "library", v: spawnDep("libReachValue", "./librarymodel.js")(lib.mcp, lib.skills, lib.plugins) };
+    if (lib.lines) row.libLines = lib.lines; // R14: the skills and plugin parts it left out, one line each under the value
     rows.push(row);
   }
 

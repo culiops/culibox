@@ -3645,6 +3645,22 @@
   #ask-modal .lib-skill .pfv-check { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
   #ask-modal .lib-skill .pfv-check input { margin: 0; accent-color: var(--accent); }
   #ask-modal .lib-skill .pfv-check-d { flex: 1 0 100%; padding-left: 22px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+  /* Plugins (slice 2, libraryplugins.js; mocks L2b, L2c, L2d). Which plugin? is a one-tick list drawn with the skill block above: a radio, the name,
+     the muted line; a row that cannot be picked is dimmed and its reason is the line (an address in it is mono and selectable), with a small button
+     under it that checks that address. Step 2: the P3 sentence is one amber paragraph above the rows (the .lib-warn colour is scoped to .lib-kvs,
+     so the paragraph carries it itself), and a value of several lines (hooks, servers, programs) is one block per line. */
+  #ask-modal .lib2-which .lib-skill { padding-bottom: var(--sp-3); }
+  #ask-modal .lib2-which .lib-skill:first-child { border-top: 0; padding-top: 0; }
+  #ask-modal .lib2-which .lib-skill:last-child { padding-bottom: 0; }
+  #ask-modal .lib2-which .pfv-check input { accent-color: var(--accent); }
+  #ask-modal .lib2-which .pfv-check.lib2-unpickable .pfv-check-t { color: var(--muted); }
+  #ask-modal .lib2-which .pfv-check-d .mono { font-family: var(--font-mono); overflow-wrap: anywhere; user-select: text; }
+  #ask-modal .lib2-which .lib2-rowact { padding: 6px 0 0 22px; }
+  #ask-modal .lib2-runs { margin: 0; padding: 0 0 var(--sp-3); color: var(--amber); font-size: var(--t-md); line-height: var(--lh-md); }
+  #ask-modal .lib2-lines { display: grid; row-gap: 2px; min-width: 0; }
+  #ask-modal .lib2-lines .mono { font-family: var(--font-mono); font-size: var(--t-sm); overflow-wrap: anywhere; }
+  #ask-modal .lib2-lines .lib-warn { color: var(--amber); }
+  #ask-modal .lib2-lines .link { font: inherit; margin-left: 0; }
   #ask-modal.lib-file { width: 720px; max-width: calc(100vw - 40px); }
   #ask-modal.lib-file #ask-extra { min-height: 0; overflow-y: auto; }
   #ask-modal .lib-file-path { margin: var(--sp-3) 0 var(--sp-1); font-family: var(--font-mono); font-size: var(--t-sm); color: var(--muted); overflow-wrap: anywhere; }

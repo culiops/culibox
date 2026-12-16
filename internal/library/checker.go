@@ -30,7 +30,7 @@ const (
 // under its own bound. A variable only so a test can make it short.
 var passTime = 10 * time.Minute
 
-// Checker is the daily look at each added git skill's source (design §22.2):
+// Checker is the daily look at each added git skill's and plugin's source (design §22.2):
 // it keeps each entry's update bookkeeping (Store.SetUpdate) and stores the
 // candidates that have waited (Store.PlaceVersion). It never switches a
 // version and writes nothing else.
@@ -89,7 +89,7 @@ type fetchUnit struct {
 
 // Pass is one run of the check: it does nothing when On is false, the store
 // did not load its file, or the fetch is off (no git or no fetch folder).
-// Due entries (an added git skill FollowsOf can read, not SourceChanged (R30),
+// Due entries (an added git skill or plugin FollowsOf can read, not SourceChanged (R30),
 // checked never, CheckEvery ago or later than now, or whose planned fetch an
 // earlier pass of this process skipped) are grouped by
 // repository, mode and followed name; at most passSources groups, oldest
@@ -164,7 +164,7 @@ func (c *Checker) prune(now time.Time) {
 
 // due reports whether e is checked at now.
 func (c *Checker) due(e Entry, now time.Time) bool {
-	if e.Kind != KindSkill || e.Origin != OriginAdded {
+	if (e.Kind != KindSkill && e.Kind != KindPlugin) || e.Origin != OriginAdded {
 		return false
 	}
 	if mode, _ := FollowsOf(e); mode == "" {
@@ -204,11 +204,13 @@ func (c *Checker) markSkipped(units []*fetchUnit) {
 	}
 }
 
-// groupKey is a fetch group's identity (R2): repository, mode, followed name
-// and pinned commit.
+// groupKey is a fetch group's identity (R2): repository, mode, followed name,
+// pinned commit and kind. Skills and plugins of one repository share the probe
+// and the listing (passGroup) but not a fetch: each reads its folders by its
+// own rule and limits.
 func groupKey(e Entry) string {
 	mode, name := FollowsOf(e)
-	return strings.Join([]string{e.Source.Repo, mode, name, e.Version.Commit}, "\x00")
+	return strings.Join([]string{e.Source.Repo, mode, name, e.Version.Commit, string(e.Kind)}, "\x00")
 }
 
 // entryKey is an entry's identity for the fetch order: its group and name.
@@ -314,7 +316,7 @@ func (c *Checker) checkGroup(ctx context.Context, g *passGroup) (units []*fetchU
 		if !ok || plan.Fetch == nil {
 			continue
 		}
-		key := fetchKey(g.repo, g.mode, g.name, e.Version.Commit, *plan.Fetch)
+		key := fetchKey(g.repo, g.mode, g.name, e.Version.Commit, string(e.Kind), *plan.Fetch)
 		u := byKey[key]
 		if u == nil {
 			u = &fetchUnit{key: key, group: groupKey(e), repo: g.repo, want: *plan.Fetch}
@@ -329,8 +331,8 @@ func (c *Checker) checkGroup(ctx context.Context, g *passGroup) (units []*fetchU
 // fetchKey names one fetch group (R2): the repository, the mode and followed
 // name, the pinned commit (an ancestry verdict is about one pin) and every
 // field of the version wanted.
-func fetchKey(repo, mode, name, pinned string, w FetchWant) string {
-	return strings.Join([]string{repo, mode, name, pinned, w.Ref, w.Object, w.Commit, w.Tag, w.Offer, w.Ancestor}, "\x00")
+func fetchKey(repo, mode, name, pinned, kind string, w FetchWant) string {
+	return strings.Join([]string{repo, mode, name, pinned, kind, w.Ref, w.Object, w.Commit, w.Tag, w.Offer, w.Ancestor}, "\x00")
 }
 
 // save writes u as e's bookkeeping when the stored entry is still e as this
@@ -427,7 +429,7 @@ func (c *Checker) fetchUnit(ctx context.Context, u *fetchUnit) (fetched, split, 
 	for _, e := range u.entries {
 		// Not atomic: it only spares a fetch; every write checks again under
 		// the store's lock.
-		if cur, ok := c.Store.Get(KindSkill, e.Name); ok && sameEntry(cur, e) {
+		if cur, ok := c.Store.Get(e.Kind, e.Name); ok && sameEntry(cur, e) {
 			live = append(live, e)
 		}
 	}
@@ -440,7 +442,7 @@ func (c *Checker) fetchUnit(ctx context.Context, u *fetchUnit) (fetched, split, 
 	}
 	want := make([]FoundSkill, len(live))
 	for i, e := range live {
-		want[i] = FoundSkill{Name: e.Name, Path: e.Source.Path}
+		want[i] = FoundSkill{Name: e.Name, Path: e.Source.Path, Plugin: e.Kind == KindPlugin}
 	}
 	if c.slot == nil {
 		c.slot = map[string]time.Time{}
@@ -497,20 +499,20 @@ func (c *Checker) place(e Entry, w FetchWant, found Found) {
 		c.save(e, nu)
 	}
 	staged := filepath.Join(found.Dir, e.Name)
-	inv, err := BuildInventory(staged)
+	build := BuildInventory
+	if e.Kind == KindPlugin {
+		build = BuildPluginInventory
+	}
+	inv, err := build(staged)
 	if err != nil {
-		if errors.Is(err, errHeaderUnreadable) {
-			block(blockedSkillHeader)
-		} else {
-			block(blockedOddFile)
-		}
+		block(blockedForInventory(e.Kind, err))
 		return
 	}
 	if e.Version.Inventory == nil {
 		block(blockedNotCompared)
 		return
 	}
-	cur, err := c.Store.VersionDir(KindSkill, e.Name, e.Version.Commit)
+	cur, err := c.Store.VersionDir(e.Kind, e.Name, e.Version.Commit)
 	if err != nil {
 		block(blockedNotCompared)
 		return
@@ -518,7 +520,14 @@ func (c *Checker) place(e Entry, w FetchWant, found Found) {
 	ch, err := Compare(*e.Version.Inventory, inv, cur, staged)
 	switch {
 	case errors.Is(err, errHeaderUnreadable):
-		block(blockedSkillHeader)
+		if e.Kind == KindPlugin {
+			block(blockedPluginHeader)
+		} else {
+			block(blockedSkillHeader)
+		}
+		return
+	case errors.Is(err, errPluginJSON):
+		block(blockedPluginJSON)
 		return
 	case errors.Is(err, ErrFileTooLarge):
 		block(blockedTooLarge)
@@ -542,6 +551,29 @@ func (c *Checker) place(e Entry, w FetchWant, found Found) {
 	nu.MarkReady(v, w)
 	nu.Review = ch.Review()
 	c.save(e, nu)
+}
+
+// blockedForInventory is the Blocked key of a staged folder whose inventory
+// could not be made: a plugin's refusal by its reason, a header that cannot be
+// read, a plugin that declares more than the Library allows, else an odd file.
+func blockedForInventory(k Kind, err error) string {
+	if k == KindPlugin && errors.Is(err, errHeaderUnreadable) {
+		return blockedPluginHeader
+	}
+	if reason, ok := pluginRefusalReason(err); ok {
+		for _, b := range blockedReasons[:unsafeReasons] {
+			if b.words == reason {
+				return b.key
+			}
+		}
+	}
+	switch {
+	case errors.Is(err, errHeaderUnreadable):
+		return blockedSkillHeader
+	case errors.Is(err, errPluginTooMany):
+		return blockedTooLarge
+	}
+	return blockedOddFile
 }
 
 // dropFound removes a found-* folder Version made: a direct child of TmpRoot
@@ -577,6 +609,19 @@ const (
 	blockedOddFile      = "odd_file"
 	blockedNotCompared  = "not_compared"
 	blockedRefused      = "refused"
+	// The plugin keys (Task 11).
+	blockedPluginMoved     = RefusalPluginMoved
+	blockedPluginRenamed   = RefusalPluginRenamed
+	blockedPluginElsewhere = RefusalPluginElsewhere
+	blockedPluginParts     = "plugin_parts"
+	blockedPluginName      = "plugin_name"
+	blockedPluginSource    = "plugin_source"
+	blockedPluginJSON      = "plugin_json"
+	blockedPluginPath      = "plugin_path"
+	blockedPluginHooks     = "plugin_hooks"
+	blockedPluginCase      = "plugin_case"
+	blockedPluginHeader    = "plugin_header"
+	blockedPluginUnlisted  = "plugin_unlisted"
 )
 
 // The W14 reasons 1a has no constant for. Words W14, draft (plan): the plan's
@@ -599,6 +644,29 @@ const NotComparedWords = "CuliBox could not compare it with the one you have"
 // seen it.
 const RefusedWords = "it holds something CuliBox does not add"
 
+// The <reason> of Words W14 a plugin candidate adds. Words, all draft (founder):
+// the first two are the plan's own (Task 11 brief); PluginElsewhereWords is the
+// short form of P8 ("It lives in another repository.") said of a plugin that
+// has moved; the others are P9, P12, P13, P15, P16, P17 and P18 as they are.
+const (
+	PluginMovedWords     = "its plugin is no longer in the same folder"
+	PluginRenamedWords   = "its plugin has another name now"
+	PluginElsewhereWords = "it lives in another repository now"
+	PluginPartsWords     = reasonMarketParts
+	PluginNameWords      = reasonPluginName
+	PluginSourceWords    = reasonPluginSource
+	PluginJSONWords      = reasonPluginJSON
+	PluginPathWords      = reasonPluginPath
+	PluginHooksWords     = reasonPluginHooks
+	PluginCaseWords      = reasonPluginCase
+	// PluginHeaderWords: a command, agent or skill header of a plugin that the
+	// comparison cannot read with certainty. Draft (founder).
+	PluginHeaderWords = "a command, agent or skill header could not be read"
+	// PluginUnlistedWords: the plugin's marketplace no longer lists it and its
+	// folder has no plugin.json of its own. Draft (founder).
+	PluginUnlistedWords = "it is no longer listed in its marketplace"
+)
+
 // blockedReasons is every Blocked key with its words: the 1a refusal reasons
 // a candidate can meet (gitfetch.go, inventory.go; not reasonCommit, which
 // only a browse address causes), then the ones a candidate adds.
@@ -614,18 +682,32 @@ var blockedReasons = []struct{ key, words string }{
 	{"attributes", reasonAttributes},
 	{"git_refused", reasonGitRefused},
 	{blockedSkillHeader, reasonSkillHeader},
+	// A plugin candidate's reasons: a marketplace entry that now has one, and
+	// what a plugin's own check refuses.
+	{blockedPluginParts, PluginPartsWords},
+	{blockedPluginName, PluginNameWords},
+	{blockedPluginSource, PluginSourceWords},
+	{blockedPluginJSON, PluginJSONWords},
+	{blockedPluginPath, PluginPathWords},
+	{blockedPluginHooks, PluginHooksWords},
+	{blockedPluginCase, PluginCaseWords},
 	// The first unsafeReasons rows are the reasons of an unsafe_content
 	// refusal.
 	{blockedSkillMoved, SkillMovedWords},
 	{blockedSkillRenamed, SkillRenamedWords},
+	{blockedPluginMoved, PluginMovedWords},
+	{blockedPluginRenamed, PluginRenamedWords},
+	{blockedPluginElsewhere, PluginElsewhereWords},
 	{blockedTooLarge, TooLargeWords},
 	{BlockedNotProven, NotProvenWords},
 	{blockedNotCompared, NotComparedWords},
 	{blockedRefused, RefusedWords},
+	{blockedPluginHeader, PluginHeaderWords},
+	{blockedPluginUnlisted, PluginUnlistedWords},
 }
 
 // unsafeReasons is how many rows of blockedReasons are refuseUnsafe reasons.
-const unsafeReasons = 11
+const unsafeReasons = 18
 
 // BlockedWords is the <reason> of Words W14 for a stored Blocked key, or ""
 // for a key this build does not know.
@@ -652,7 +734,7 @@ func blockedKeys() []string {
 // never its Text), the others by their code, anything else blockedRefused.
 func blockedKeyOf(r *Refusal) string {
 	switch r.Code {
-	case RefusalSkillMoved, RefusalSkillRenamed, "too_large":
+	case RefusalSkillMoved, RefusalSkillRenamed, RefusalPluginUnlisted, RefusalPluginMoved, RefusalPluginRenamed, RefusalPluginElsewhere, "too_large":
 		return r.Code
 	case "unsafe_content":
 		for _, b := range blockedReasons[:unsafeReasons] {

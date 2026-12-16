@@ -89,6 +89,13 @@ type CheckResult struct {
 	URL     string       `json:"url,omitempty"`
 	Host    string       `json:"host,omitempty"`
 	Name    string       `json:"name,omitempty"` // MCP only; see MarshalJSON
+	// Marketplace is a marketplace answer: its name, its plugins and how many
+	// skill folders the repository holds (sent as "skills", see MarshalJSON).
+	// Plugin is a plugin check's view of its one plugin.
+	Marketplace string       `json:"marketplace,omitempty"`
+	Plugins     []MarketRow  `json:"plugins,omitempty"`
+	SkillCount  int          `json:"-"`
+	Plugin      *CheckPlugin `json:"plugin,omitempty"`
 	// Auth is "bearer" for an MCP server that asks for a token; Tokens are the
 	// token entries that may be sent to its host (see MarshalJSON).
 	Auth   string        `json:"auth,omitempty"`
@@ -97,9 +104,24 @@ type CheckResult struct {
 
 // MarshalJSON sends "name" for an MCP result even when it is empty (no usable
 // prefill), and never for a skill result. It sends "tokens" (possibly []) when
-// Auth is "bearer", and never otherwise.
+// Auth is "bearer", and never otherwise. A marketplace answer sends its
+// skill-folder count as "skills" (a number, 0 included) and its "marketplace"
+// and "plugins" always; the tag "skills" is the skill list's, so the count
+// has no tag of its own.
 func (r CheckResult) MarshalJSON() ([]byte, error) {
 	type plain CheckResult
+	if r.Kind == kindMarketplace {
+		plugins := r.Plugins
+		if plugins == nil {
+			plugins = []MarketRow{}
+		}
+		return json.Marshal(struct {
+			plain
+			Skills      int         `json:"skills"`
+			Marketplace string      `json:"marketplace"`
+			Plugins     []MarketRow `json:"plugins"`
+		}{plain(r), r.SkillCount, r.Marketplace, plugins})
+	}
 	w := struct {
 		plain
 		Name   *string        `json:"name,omitempty"`
@@ -135,6 +157,8 @@ type CheckSkill struct {
 type AddPick struct {
 	Skills []string
 	Name   string
+	// Plugin is the name of the plugin of a plugin check.
+	Plugin string
 	// Token is the name of the token entry to send, for a check that asks for
 	// a token (Auth "bearer"); empty otherwise.
 	Token string
@@ -156,6 +180,7 @@ type check struct {
 	tag          string
 	follows      Follows
 	skills       []stagedSkill
+	plugin       *stagedPlugin
 	url, host    string
 	name         string
 	// auth is AuthBearer for an MCP check whose server asked for a token.
@@ -165,8 +190,9 @@ type check struct {
 // Service runs a check of an address (address rules, probe, hardened fetch,
 // staged for 15 minutes) and adds the ticked result to the store.
 //
-// probe and skills are the two network steps. They are fields only so a test
-// can replace them with fakes; NewService sets them to Probe and f.Skills.
+// probe, skills, market and plugin are the network steps. They are fields only
+// so a test can replace them with fakes; NewService sets them to Probe,
+// f.Skills, f.Marketplace and f.Plugin.
 type Service struct {
 	st      *Store
 	f       Fetcher
@@ -176,6 +202,8 @@ type Service struct {
 	now     func() time.Time
 	probe   func(ctx context.Context, a Address, c *http.Client) (Kind, error)
 	skills  func(ctx context.Context, a Address) (Found, error)
+	market  func(ctx context.Context, a Address) (MarketResult, error)
+	plugin  func(ctx context.Context, a Address, name string) (Found, error)
 	mu      sync.Mutex
 	checks  map[string]*check
 	// running is how many checks are between ParseAddress and their return,
@@ -214,6 +242,8 @@ func NewService(st *Store, f Fetcher, client func(host string) *http.Client, dat
 	}
 	s.probe = Probe
 	s.skills = f.Skills
+	s.market = f.Marketplace
+	s.plugin = f.Plugin
 	return s
 }
 
@@ -245,11 +275,15 @@ func failure(ctx context.Context, err error) error {
 }
 
 // Check runs the address through the address rules, the probe and (for a git
-// repository) the hardened fetch, and stages the result for 15 minutes. Every
-// refusal is a *Refusal; a ctx the caller ended gives its own error, and a host with the fetch off gives ErrFetchOff.
-func (s *Service) Check(ctx context.Context, address string) (CheckResult, error) {
+// repository) the hardened fetch, and stages the result for 15 minutes. A git
+// repository that holds a plugin gives a plugin check, one that holds a
+// marketplace gives the answer that lists its plugins (nothing staged, no
+// check id) unless r names a plugin or asks for skills. Every refusal is a
+// *Refusal; a ctx the caller ended gives its own error, and a host with the
+// fetch off gives ErrFetchOff.
+func (s *Service) Check(ctx context.Context, r CheckRequest) (CheckResult, error) {
 	s.Sweep()
-	a, err := ParseAddress(address)
+	a, err := ParseAddress(r.Address)
 	if err != nil {
 		return CheckResult{}, err
 	}
@@ -285,8 +319,12 @@ func (s *Service) Check(ctx context.Context, address string) (CheckResult, error
 			c.auth = AuthBearer
 		}
 	case KindSkill:
-		if err := s.stageSkills(ctx, a, c); err != nil {
+		answer, err := s.stageGit(ctx, a, c, r)
+		if err != nil {
 			return CheckResult{}, err
+		}
+		if answer != nil {
+			return *answer, nil
 		}
 	default:
 		return CheckResult{}, errNotFound()
@@ -334,7 +372,7 @@ func (s *Service) dropOldestLocked() {
 
 func (s *Service) dropLocked(c *check) {
 	delete(s.checks, c.id)
-	if c.kind == KindSkill {
+	if c.kind == KindSkill || c.kind == KindPlugin {
 		s.removeRel(path.Join(stagingDir, c.id))
 	}
 }
@@ -439,7 +477,10 @@ func (s *Service) result(a Address, c *check) CheckResult {
 		r.Follows = &f
 	}
 	folder := a.Path
-	if folder == "" && len(c.skills) == 1 {
+	switch {
+	case c.plugin != nil && c.plugin.path != "":
+		folder = c.plugin.path
+	case folder == "" && len(c.skills) == 1:
 		folder = c.skills[0].path
 	}
 	parts := []string{strings.TrimPrefix(c.repo, "https://")}
@@ -450,6 +491,10 @@ func (s *Service) result(a Address, c *check) CheckResult {
 		parts = append(parts, c.commit[:7])
 	}
 	r.Where = strings.Join(parts, " · ")
+	if c.plugin != nil {
+		r.Plugin = s.pluginView(c.plugin)
+		return r
+	}
 	r.Skills = []CheckSkill{}
 	for _, sk := range c.skills {
 		cs := CheckSkill{Name: sk.name, Path: sk.path, Files: len(sk.inv.Files), Lines: sk.inv.Lines,
@@ -502,10 +547,13 @@ func refuseBadPick(code, text string) *Refusal { return &Refusal{Code: code, Tex
 
 func refuseTooMany(k Kind) *Refusal {
 	word := "skills"
-	if k == KindMCP {
+	switch k {
+	case KindMCP:
 		word = "MCP servers"
+	case KindPlugin:
+		word = "plugins"
 	}
-	return &Refusal{Code: "too_many", Text: fmt.Sprintf(TooManyFormat, MaxPerKind, word)}
+	return &Refusal{Code: "too_many", Text: fmt.Sprintf(TooManyFormat, maxPerKind(k), word)}
 }
 
 // storeErr turns a store refusal into the refusal the API sends.
@@ -550,8 +598,11 @@ func (s *Service) Add(ctx context.Context, checkID string, p AddPick, actor stri
 		return s.addBearer(ctx, &cp, p, actor)
 	}
 	defer s.mu.Unlock()
-	if c.kind == KindMCP {
+	switch c.kind {
+	case KindMCP:
 		return s.addMCP(c, p, actor)
+	case KindPlugin:
+		return s.addPlugin(c, p, actor)
 	}
 	return s.addSkills(c, p, actor)
 }
@@ -609,7 +660,7 @@ func (s *Service) addSkills(c *check, p AddPick, actor string) ([]Entry, error) 
 			return nil, refuseTaken(sk.name)
 		}
 	}
-	if have+len(picks) > MaxPerKind {
+	if have+len(picks) > maxPerKind(KindSkill) {
 		return nil, refuseTooMany(KindSkill)
 	}
 	// What moves into the store is what the user was shown: a staged folder
@@ -668,19 +719,20 @@ func (s *Service) StagedFile(checkID, rel string) ([]byte, error) {
 		return nil, ErrCheckExpired
 	}
 	skill, _, _ := strings.Cut(rel, "/")
-	if !slices.ContainsFunc(c.skills, func(sk stagedSkill) bool { return sk.name == skill }) {
+	if !slices.ContainsFunc(c.skills, func(sk stagedSkill) bool { return sk.name == skill }) &&
+		(c.plugin == nil || c.plugin.name != skill) {
 		return nil, ErrNotFound
 	}
 	return readUnder(s.libDir, path.Join(stagingDir, c.id), rel)
 }
 
-// File is a file of an added skill, for viewing: rel is the path within the
-// skill's folder. Same limits as StagedFile.
+// File is a file of an added skill or plugin, for viewing: rel is the path
+// within its folder. Same limits as StagedFile.
 func (s *Service) File(k Kind, name, rel string) ([]byte, error) {
 	if err := validRel(rel); err != nil {
 		return nil, err
 	}
-	if k != KindSkill {
+	if k != KindSkill && k != KindPlugin {
 		return nil, fmt.Errorf("%w: a %s has no files", ErrNotFound, k)
 	}
 	e, ok := s.st.Get(k, name)
@@ -694,14 +746,14 @@ func (s *Service) File(k Kind, name, rel string) ([]byte, error) {
 	return readUnder(dir, "", rel)
 }
 
-// FileAt is a file of one stored version of an added skill, for viewing: the
+// FileAt is a file of one stored version of an added skill or plugin, for viewing: the
 // current version, the kept previous one or the ready one (the update on
 // offer); any other commit is ErrNotFound. rel is as for File.
 func (s *Service) FileAt(k Kind, name, commit, rel string) ([]byte, error) {
 	if err := validRel(rel); err != nil {
 		return nil, err
 	}
-	if k != KindSkill {
+	if !hasVersions(k) {
 		return nil, fmt.Errorf("%w: a %s has no files", ErrNotFound, k)
 	}
 	e, ok := s.st.Get(k, name)

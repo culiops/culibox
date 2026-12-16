@@ -27,6 +27,9 @@ const (
 	FileName = "library.json"
 	// MaxPerKind is how many added entries one kind can hold.
 	MaxPerKind = 64
+	// maxPlugins is how many added plugins the Library holds: 16 plugins of
+	// 16 MiB keep a session's copy at 256 MiB, as 64 skills of 4 MiB do.
+	maxPlugins = 16
 
 	maxFileBytes = 8 << 20
 )
@@ -34,12 +37,21 @@ const (
 // FormatVersion is the highest library.json version this build reads. A higher
 // one loads nothing and refuses writes (datacompat). Version 2 adds the bearer
 // sign-in of a remote MCP entry (Needs.Auth). Version 3 adds the token recipe
-// (Needs.Recipe). The file is written as version 3 only while a row carries a
-// recipe, as version 2 only while a row carries an auth, and as version 1
-// otherwise, so a file with neither stays readable by a build that knows only
-// version 1. An older build reads a newer version as "newer", never as
-// "damaged", and never rewrites the file without the recipe.
-var FormatVersion = 3
+// (Needs.Recipe). Version 4 adds the plugin kind. The file is written as
+// version 4 only while a row is a plugin, as version 3 only while a row carries
+// a recipe, as version 2 only while a row carries an auth, and as version 1
+// otherwise, so a file with none of them stays readable by a build that knows
+// only version 1. An older build reads a newer version as "newer", never as
+// "damaged", and never rewrites the file without the plugin or the recipe.
+var FormatVersion = 4
+
+// maxPerKind is how many added entries kind k can hold.
+func maxPerKind(k Kind) int {
+	if k == KindPlugin {
+		return maxPlugins
+	}
+	return MaxPerKind
+}
 
 var (
 	// ErrReserved: an MCP entry may not take a name CuliBox itself uses.
@@ -58,6 +70,10 @@ var (
 	// ErrCorrupt: library.json exists but cannot be trusted. It is never
 	// rewritten; the user fixes or removes it.
 	ErrCorrupt = errors.New("library.json is damaged")
+	// ErrIndexTooLarge: the change would make library.json larger than load
+	// reads (maxFileBytes). Nothing is written, so the file on disk stays the
+	// one that loads; the change is refused instead of making the store damaged.
+	ErrIndexTooLarge = errors.New("library: the change would make library.json too large")
 )
 
 // newerError is the load error for a file from a newer CuliBox.
@@ -212,7 +228,7 @@ func (s *Store) load(root *os.Root) (entries []Entry, kept []json.RawMessage, le
 			return nil, nil, nil, corrupt(fmt.Sprintf("%s %q is listed twice", e.Kind, e.Name))
 		}
 		seen[k] = true
-		if perKind[e.Kind]++; perKind[e.Kind] > MaxPerKind {
+		if perKind[e.Kind]++; perKind[e.Kind] > maxPerKind(e.Kind) {
 			return nil, nil, nil, corrupt("too many " + string(e.Kind) + " entries")
 		}
 		var damaged string
@@ -437,9 +453,9 @@ func (s *Store) reserved() []string {
 	return out
 }
 
-// Add adds an entry. A skill needs filesDir, a staged folder under the same
-// data dir (so the move is a rename), which becomes
-// versions/skill/<name>/<commit>/files with inventory.json beside it; an MCP
+// Add adds an entry. A skill or a plugin needs filesDir, a staged folder under
+// the same data dir (so the move is a rename), which becomes
+// versions/<kind>/<name>/<commit>/files with inventory.json beside it; an MCP
 // entry has none. The audit row is written first, and a failed row aborts
 // everything with the staged folder untouched.
 func (s *Store) Add(e Entry, filesDir, actor string) error {
@@ -463,6 +479,16 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 		if filesDir == "" {
 			return errors.New("library: an added skill needs its staged files")
 		}
+	case KindPlugin:
+		if e.Source.Type != "git" {
+			return errors.New("library: an added plugin comes from a git source")
+		}
+		if e.Version.Inventory == nil {
+			return errors.New("library: an added plugin needs its inventory")
+		}
+		if filesDir == "" {
+			return errors.New("library: an added plugin needs its staged files")
+		}
 	case KindMCP:
 		if e.Source.Type != "url" {
 			return errors.New("library: an added MCP server comes from a url source")
@@ -483,8 +509,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 			n++
 		}
 	}
-	if n >= MaxPerKind {
-		return fmt.Errorf("%w: %s (limit %d)", ErrTooMany, e.Kind, MaxPerKind)
+	if limit := maxPerKind(e.Kind); n >= limit {
+		return fmt.Errorf("%w: %s (limit %d)", ErrTooMany, e.Kind, limit)
 	}
 	root, err := os.OpenRoot(s.dir)
 	if err != nil {
@@ -492,7 +518,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 	}
 	defer root.Close()
 	var stagedRel string
-	if e.Kind == KindSkill {
+	hasFiles := e.Kind == KindSkill || e.Kind == KindPlugin
+	if hasFiles {
 		if stagedRel, err = s.stagedRel(filesDir); err != nil {
 			return err
 		}
@@ -510,8 +537,8 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 		}
 	}
 	var undo func()
-	if e.Kind == KindSkill {
-		if undo, err = s.placeSkill(root, e, stagedRel); err != nil {
+	if hasFiles {
+		if undo, err = s.placeVersion(root, e, stagedRel); err != nil {
 			return err
 		}
 	}
@@ -566,11 +593,11 @@ func (s *Store) Remove(k Kind, name, actor string) error {
 	return nil
 }
 
-// VersionDir is the files folder of one version of a skill. Every component
+// VersionDir is the files folder of one version of a skill or a plugin. Every component
 // below <data>/library is checked to be a real folder, never a symlink; a
 // version that is not there is ErrNotFound.
 func (s *Store) VersionDir(k Kind, name, commit string) (string, error) {
-	if k != KindSkill {
+	if k != KindSkill && k != KindPlugin {
 		return "", fmt.Errorf("%w: a %s has no version folder", ErrNotFound, k)
 	}
 	if !ValidName(name) || !commitRE.MatchString(commit) {
@@ -714,22 +741,24 @@ func checkStagedDir(root *os.Root, rel string) error {
 	return nil
 }
 
-// placeSkill moves the staged folder to versions/skill/<name>/<commit>/files,
-// sets the modes, and writes inventory.json. The folder of this name can only
-// be an orphan (the entry did not exist), so it is cleared first. undo puts
-// the staged folder back and clears what was made.
-func (s *Store) placeSkill(root *os.Root, e Entry, stagedRel string) (undo func(), err error) {
-	if err := removeVersions(root, KindSkill, e.Name); err != nil {
+// placeVersion moves the staged folder to
+// versions/<kind>/<name>/<commit>/files (kind is skill or plugin), sets the
+// modes, and writes inventory.json. The folder of this name can only be an
+// orphan (the entry did not exist), so it is cleared first; no other entry's
+// folder is touched. undo puts the staged folder back and clears what was
+// made.
+func (s *Store) placeVersion(root *os.Root, e Entry, stagedRel string) (undo func(), err error) {
+	if err := removeVersions(root, e.Kind, e.Name); err != nil {
 		return nil, err
 	}
-	in, err := moveIn(root, path.Join(versionsRel(KindSkill, e.Name), e.Version.Commit), stagedRel, e.Version.Inventory)
+	in, err := moveIn(root, path.Join(versionsRel(e.Kind, e.Name), e.Version.Commit), stagedRel, e.Version.Inventory)
 	if err != nil {
-		_ = removeVersions(root, KindSkill, e.Name)
+		_ = removeVersions(root, e.Kind, e.Name)
 		return nil, err
 	}
 	return func() {
 		in()
-		_ = removeVersions(root, KindSkill, e.Name)
+		_ = removeVersions(root, e.Kind, e.Name)
 	}, nil
 }
 
@@ -737,7 +766,7 @@ func (s *Store) placeSkill(root *os.Root, e Entry, stagedRel string) (undo func(
 // must not exist yet), moves the staged folder to rel/files, sets the modes,
 // and writes rel/inventory.json. On an error it puts the staged folder back
 // and removes rel; undo does the same later. It touches no other version
-// folder. Shared by Add (placeSkill) and PlaceVersion.
+// folder. Shared by Add (placeVersion) and PlaceVersion.
 func moveIn(root *os.Root, rel, stagedRel string, inv *Inventory) (undo func(), err error) {
 	if err := root.MkdirAll(rel, 0o700); err != nil {
 		return nil, err
@@ -852,11 +881,20 @@ func (s *Store) writeIndex(root *os.Root, entries []Entry) error {
 	if slices.ContainsFunc(rows, rowHasRecipe) {
 		version = 3
 	}
+	if slices.ContainsFunc(rows, rowIsPlugin) {
+		version = 4
+	}
 	b, err := json.Marshal(fileFormat{Version: version, Entries: rows})
 	if err != nil {
 		return err
 	}
-	return writeFile(root, FileName, append(b, '\n'))
+	b = append(b, '\n')
+	// load refuses a file over maxFileBytes as damaged, which would hide every
+	// entry: such a file is never written, whatever field made it so big.
+	if len(b) > maxFileBytes {
+		return ErrIndexTooLarge
+	}
+	return writeFile(root, FileName, b)
 }
 
 // rowHasAuth reports whether a row of the file carries an auth: an entry this
@@ -882,6 +920,17 @@ func rowHasRecipe(raw json.RawMessage) bool {
 		} `json:"needs"`
 	}
 	return json.Unmarshal(raw, &r) == nil && len(r.Needs.Recipe) > 0 && string(r.Needs.Recipe) != "null"
+}
+
+// rowIsPlugin reports whether a row of the file is a plugin: an entry this
+// build marshalled, or a kept row it did not load. A build before slice 2 would
+// not know the kind, so the file is then written as 4, which that reader
+// refuses as newer.
+func rowIsPlugin(raw json.RawMessage) bool {
+	var r struct {
+		Kind Kind `json:"kind"`
+	}
+	return json.Unmarshal(raw, &r) == nil && r.Kind == KindPlugin
 }
 
 // writeFile writes name (a slash path under root) by temp file and rename, the
@@ -961,6 +1010,7 @@ func (v Version) clone() Version {
 		inv.Files = slices.Clone(inv.Files)
 		inv.Scripts = slices.Clone(inv.Scripts)
 		inv.Extra = slices.Clone(inv.Extra)
+		inv.Plugin = inv.Plugin.clone()
 		v.Inventory = &inv
 	}
 	return v

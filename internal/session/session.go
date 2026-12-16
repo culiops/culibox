@@ -3143,7 +3143,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 			// entries loaded is only known at the box step, so the note is set
 			// here with none named and completed there (setStartNote).
 			noteParts = guide
-			noteValue = strings.Join(append(slices.Clone(guide), libraryGuidance(nil, nil)), " ")
+			noteValue = strings.Join(append(slices.Clone(guide), libraryGuidance(nil, nil, nil)), " ")
 			spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), "--append-system-prompt", noteValue)
 		}
 	}
@@ -3297,8 +3297,8 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 				return nil, err
 			}
 			argv, bundleDrops, libOwnsMCP, libLines, libGrants = got.argv, got.drops, got.ownsMCP, got.lines, got.grants
-			if noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0) {
-				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidance(got.mcp, got.skills)), " "))
+			if noteValue != "" && (len(got.mcp) > 0 || len(got.skills) > 0 || len(got.plugins) > 0) {
+				argv = setStartNote(argv, noteValue, strings.Join(append(slices.Clone(noteParts), libraryGuidance(got.mcp, got.skills, got.plugins)), " "))
 			}
 			if got.mount != nil {
 				mounts = append(slices.Clip(mounts), *got.mount)

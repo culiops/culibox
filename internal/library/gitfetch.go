@@ -52,16 +52,21 @@ const (
 // Limits bound one check of a skill repository.
 type Limits struct {
 	SkillFiles, SkillBytes, FileBytes, AddSkills, AddBytes, FetchBytes int64
-	FetchTime, ListTime                                                time.Duration
+	// PluginFiles and PluginBytes bound one plugin folder (FileBytes bounds
+	// each file of it, as for a skill); MarketBytes bounds marketplace.json.
+	PluginFiles, PluginBytes, MarketBytes int64
+	FetchTime, ListTime                   time.Duration
 }
 
 // DefaultLimits are the Library's limits (plan, Global Constraints; scaled
 // from the bundle's own caps): per skill 200 files, 1 MiB per file and 4 MiB
 // in all; per add 20 skills and 16 MiB; one fetch moves at most 64 MiB and
-// runs at most 60 s; each ls-remote at most 15 s.
+// runs at most 60 s; each ls-remote at most 15 s. A plugin holds at most 1000
+// files and 16 MiB, and marketplace.json is at most 1 MiB (slice 2).
 func DefaultLimits() Limits {
 	return Limits{SkillFiles: 200, SkillBytes: 4 << 20, FileBytes: 1 << 20, AddSkills: 20,
-		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60 * time.Second, ListTime: 15 * time.Second}
+		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60 * time.Second, ListTime: 15 * time.Second,
+		PluginFiles: 1000, PluginBytes: 16 << 20, MarketBytes: marketMaxBytes}
 }
 
 // withDefaults is l with every field that is not positive taken from
@@ -71,6 +76,7 @@ func (l Limits) withDefaults() Limits {
 	for _, p := range []struct{ v, def *int64 }{
 		{&l.SkillFiles, &d.SkillFiles}, {&l.SkillBytes, &d.SkillBytes}, {&l.FileBytes, &d.FileBytes},
 		{&l.AddSkills, &d.AddSkills}, {&l.AddBytes, &d.AddBytes}, {&l.FetchBytes, &d.FetchBytes},
+		{&l.PluginFiles, &d.PluginFiles}, {&l.PluginBytes, &d.PluginBytes}, {&l.MarketBytes, &d.MarketBytes},
 	} {
 		if *p.v <= 0 {
 			*p.v = *p.def
@@ -151,6 +157,9 @@ type Found struct {
 type FoundSkill struct {
 	Name, Path string
 	Inventory  Inventory
+	// Plugin is set for a plugin entry (Fetcher.Version): Path is the plugin's
+	// folder and the fetch reads it by the plugin folder rule.
+	Plugin bool
 }
 
 // errRefMoved is a ref that pointed elsewhere when it was fetched than when it
@@ -172,6 +181,18 @@ func refuseNoSkill() *Refusal { return &Refusal{Code: "no_skill", Text: NoSkillT
 
 func refuseTooLarge(files, bytes int64) *Refusal {
 	return &Refusal{Code: "too_large", Text: fmt.Sprintf(TooLargeFormat, files, bytes>>20)}
+}
+
+// capRefusal is the too_large refusal for a fetch that ran past a transfer or
+// listing cap: the skill cap, or for a plugin fetch (P39) the plugin's own
+// limits of files and bytes.
+func (r *fetchRun) capRefusal() *Refusal { return capRefusal(r.lim, r.plugin) }
+
+func capRefusal(lim Limits, plugin bool) *Refusal {
+	if plugin {
+		return refuseTooLarge(lim.PluginFiles, lim.PluginBytes)
+	}
+	return refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
 }
 
 func refuseUnsafe(reason string) *Refusal {
@@ -255,6 +276,10 @@ type fetchRun struct {
 	url   string
 	lim   Limits
 	repo  string // the fetch's own bare repository; every call runs in it
+
+	// plugin is set by Fetcher.Plugin: a refusal for a fetch past a cap then
+	// names the plugin's limits (P39), not the skill cap.
+	plugin bool
 
 	tmpRoot   string   // TmpRoot, absolute
 	tr        *os.Root // a Root on tmpRoot, open until end
@@ -388,27 +413,7 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 		return Found{}, err
 	}
 	defer end()
-	stopProxy := r.stopProxy
-
-	p, err := r.pickRef(ctx, a)
-	if err != nil {
-		return Found{}, netErr(err, stopProxy, lim)
-	}
-	if _, err := r.run(ctx, "fetch", "--depth=1", "--no-tags", "--no-write-fetch-head",
-		"--no-recurse-submodules", "--", r.url, "+"+p.ref+":"+fetchedRef); err != nil {
-		return Found{}, netErr(err, stopProxy, lim)
-	}
-	if errors.Is(stopProxy(), egress.ErrTooLarge) {
-		return Found{}, refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
-	}
-	got, err := r.revParse(ctx, fetchedRef)
-	if err != nil {
-		return Found{}, err
-	}
-	if got != p.sha {
-		return Found{}, errRefMoved
-	}
-	commit, err := r.revParse(ctx, fetchedRef+"^{commit}")
+	p, commit, err := r.fetchCommit(ctx, a)
 	if err != nil {
 		return Found{}, err
 	}
@@ -441,17 +446,49 @@ func (f Fetcher) Skills(ctx context.Context, a Address) (found Found, err error)
 	return found, nil
 }
 
+// fetchCommit picks the ref a names and fetches it, shallow, into the run's
+// repository: the one network step of every fetch (skills, a marketplace, a
+// plugin). It returns the pick and the id of the fetched commit. A moved ref,
+// a transfer past the byte cap, an object git cannot take: each is the error
+// (or refusal) netErr makes of it.
+func (r *fetchRun) fetchCommit(ctx context.Context, a Address) (refPick, string, error) {
+	stopProxy := r.stopProxy
+	p, err := r.pickRef(ctx, a)
+	if err != nil {
+		return refPick{}, "", netErr(err, stopProxy, r.capRefusal)
+	}
+	if _, err := r.run(ctx, "fetch", "--depth=1", "--no-tags", "--no-write-fetch-head",
+		"--no-recurse-submodules", "--", r.url, "+"+p.ref+":"+fetchedRef); err != nil {
+		return refPick{}, "", netErr(err, stopProxy, r.capRefusal)
+	}
+	if errors.Is(stopProxy(), egress.ErrTooLarge) {
+		return refPick{}, "", r.capRefusal()
+	}
+	got, err := r.revParse(ctx, fetchedRef)
+	if err != nil {
+		return refPick{}, "", err
+	}
+	if got != p.sha {
+		return refPick{}, "", errRefMoved
+	}
+	commit, err := r.revParse(ctx, fetchedRef+"^{commit}")
+	if err != nil {
+		return refPick{}, "", err
+	}
+	return p, commit, nil
+}
+
 // netErr turns a failed network step into the refusal it stands for: the
 // proxy's byte cap, git's transfer fsck, or GIT_ALLOC_LIMIT. The two git
 // texts are git 2.39.5's (measured); another git's wording only loses the
 // specific words, never the refusal.
-func netErr(err error, stopProxy func() error, lim Limits) error {
+func netErr(err error, stopProxy func() error, tooLarge func() *Refusal) error {
 	var ref *Refusal
 	if errors.As(err, &ref) {
 		return err
 	}
 	if errors.Is(stopProxy(), egress.ErrTooLarge) || strings.Contains(err.Error(), "attempting to allocate") {
-		return refuseTooLarge(lim.AddSkills*lim.SkillFiles, lim.FetchBytes)
+		return tooLarge()
 	}
 	if strings.Contains(err.Error(), "fsck error") {
 		return refuseUnsafe(reasonGitRefused)
@@ -578,7 +615,7 @@ func (r *fetchRun) listRemote(ctx context.Context, opts []string, patterns ...st
 	out := &capWriter{max: listMaxBytes, maxLines: listMaxLines}
 	if err := r.stream(lctx, out, args...); err != nil {
 		if errors.Is(err, errOverCap) {
-			return "", refuseTooLarge(r.lim.AddSkills*r.lim.SkillFiles, r.lim.FetchBytes)
+			return "", r.capRefusal()
 		}
 		return "", fmt.Errorf("library: listing the repository: %w", err)
 	}
@@ -679,7 +716,7 @@ func (r *fetchRun) lsTree(ctx context.Context, commit string) ([]treeEntry, erro
 	out := &capWriter{max: treeMaxBytes}
 	if err := r.stream(ctx, out, "ls-tree", "-r", "-z", "-l", "--full-tree", commit); err != nil {
 		if errors.Is(err, errOverCap) {
-			return nil, refuseTooLarge(r.lim.AddSkills*r.lim.SkillFiles, r.lim.FetchBytes)
+			return nil, r.capRefusal()
 		}
 		return nil, fmt.Errorf("library: listing the fetched files: %w", err)
 	}
@@ -729,7 +766,7 @@ func (r *fetchRun) chooseSkills(ctx context.Context, tree []treeEntry, base stri
 	var skills []skillDir
 	for _, d := range dirs {
 		s := skillDir{dir: d, files: entriesUnder(tree, d)}
-		if reason := skillShape(s); reason != "" {
+		if reason := treeShape(s.dir, s.files); reason != "" {
 			return nil, refuseUnsafe(reason)
 		}
 		var n, total int64
@@ -868,26 +905,35 @@ func entriesUnder(tree []treeEntry, dir string) []treeEntry {
 	return out
 }
 
-// skillShape is the reason a skill folder is refused, or "": an entry that is
-// not a regular file (a symlink, a gitlink, any other mode), a path shape
-// pathShape refuses, a .gitattributes, or two paths (files or the folders
-// above them) equal after lowercasing.
-func skillShape(s skillDir) string {
+// modeReason is the reason an entry of this mode is refused, or "" for a regular
+// file.
+func modeReason(mode string) string {
+	switch mode {
+	case "100644", "100755":
+		return ""
+	case "120000":
+		return reasonSymlink
+	case "160000":
+		return reasonGitlink
+	}
+	return reasonOddFile
+}
+
+// treeShape is the reason the folder dir (a skill's or a plugin's; "" for the
+// top) with these entries is refused, or "": an entry that is not a regular
+// file (a symlink, a gitlink, any other mode), a path shape pathShape refuses,
+// a .gitattributes, or two paths (files or the folders above them) equal after
+// lowercasing.
+func treeShape(dir string, files []treeEntry) string {
 	seen := map[string]string{}
-	for _, e := range s.files {
-		switch e.mode {
-		case "100644", "100755":
-		case "120000":
-			return reasonSymlink
-		case "160000":
-			return reasonGitlink
-		default:
-			return reasonOddFile
+	for _, e := range files {
+		if reason := modeReason(e.mode); reason != "" {
+			return reason
 		}
 		if reason := pathShape(e.path); reason != "" {
 			return reason
 		}
-		rel, _ := relTo(e.path, s.dir)
+		rel, _ := relTo(e.path, dir)
 		if strings.EqualFold(path.Base(rel), ".gitattributes") {
 			return reasonAttributes
 		}

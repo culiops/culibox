@@ -172,6 +172,8 @@ func TestLibraryUpdateDetail(t *testing.T) {
 type fakeLibUpdates struct {
 	mu    sync.Mutex
 	calls []string
+	// kinds is the kind each call was made for, in order.
+	kinds []library.Kind
 
 	on     bool
 	states map[string]library.State
@@ -209,25 +211,29 @@ func (f *fakeLibUpdates) called() []string {
 func (f *fakeLibUpdates) State(e library.Entry) library.State { return f.states[e.Name] }
 func (f *fakeLibUpdates) On() bool                            { return f.on }
 
-func (f *fakeLibUpdates) UpdateView(name string) (library.Entry, library.Changes, error) {
+func (f *fakeLibUpdates) UpdateView(k library.Kind, name string) (library.Entry, library.Changes, error) {
 	f.note("view " + name)
+	f.kinds = append(f.kinds, k)
 	return f.view, f.viewChange, f.viewErr
 }
 
-func (f *fakeLibUpdates) Switch(name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error) {
+func (f *fakeLibUpdates) Switch(k library.Kind, name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error) {
 	f.note(fmt.Sprintf("switch %s %d %s", name, how, to))
+	f.kinds = append(f.kinds, k)
 	f.how, f.to, f.review, f.actor = how, to, review, actor
 	return f.switchRes, f.switchErr
 }
 
-func (f *fakeLibUpdates) Decline(name, to, actor string) error {
+func (f *fakeLibUpdates) Decline(k library.Kind, name, to, actor string) error {
 	f.note("decline " + name + " " + to)
+	f.kinds = append(f.kinds, k)
 	f.declineName, f.declineTo, f.declineActor = name, to, actor
 	return f.declineErr
 }
 
-func (f *fakeLibUpdates) FileAt(name, commit, rel string) ([]byte, error) {
+func (f *fakeLibUpdates) FileAt(k library.Kind, name, commit, rel string) ([]byte, error) {
 	f.note("fileat " + name + " " + commit)
+	f.kinds = append(f.kinds, k)
 	f.fileName, f.fileAt, f.fileRel = name, commit, rel
 	return f.file, f.fileErr
 }
@@ -930,17 +936,19 @@ func (a updAdapter) State(e library.Entry) library.State {
 	return library.StateOf(e, a.on, a.now, library.DefaultUpdateWait)
 }
 func (a updAdapter) On() bool { return a.on }
-func (a updAdapter) UpdateView(string) (library.Entry, library.Changes, error) {
+func (a updAdapter) UpdateView(library.Kind, string) (library.Entry, library.Changes, error) {
 	return library.Entry{}, library.Changes{}, library.ErrNoUpdate
 }
-func (a updAdapter) Switch(name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error) {
-	_, _, err := a.st.Switch(library.KindSkill, name, how, to, review, actor, a.now, library.DefaultUpdateWait, a.on)
+func (a updAdapter) Switch(k library.Kind, name string, how library.SwitchKind, to string, review bool, actor string) (library.Entry, error) {
+	_, _, err := a.st.Switch(k, name, how, to, review, actor, a.now, library.DefaultUpdateWait, a.on)
 	return library.Entry{}, err
 }
-func (a updAdapter) Decline(name, to, actor string) error {
-	return a.st.Decline(library.KindSkill, name, to, actor, a.now, library.DefaultUpdateWait, a.on)
+func (a updAdapter) Decline(k library.Kind, name, to, actor string) error {
+	return a.st.Decline(k, name, to, actor, a.now, library.DefaultUpdateWait, a.on)
 }
-func (a updAdapter) FileAt(string, string, string) ([]byte, error) { return nil, library.ErrNotFound }
+func (a updAdapter) FileAt(library.Kind, string, string, string) ([]byte, error) {
+	return nil, library.ErrNotFound
+}
 
 // A close of "What is new" writes one audit row and nothing else: library.json
 // stays byte for byte, and the same request for an offer without a review, for

@@ -2,7 +2,7 @@
 
 // The project page's Library block (design 2026-12-10 section 5, mocks D3a and D3b). Read view: the MCP row (what is turned on, with an
 // amber count of what cannot load as things stand) and the Skills row; profileview.js builds the rows (pfvLibraryBlock), pflDrawRead
-// draws them. Edit: a tick per library entry, MCP servers then Skills, every box's own entries (playwright) left out because they are
+// draws them. Edit: a tick per library entry, MCP servers, Skills, then Plugins, every box's own entries (playwright) left out because they are
 // always on. Under a ticked MCP entry its problem line (librarymodel.js libProblems) with the link that fixes it, and, when the entry has
 // two or more candidate tokens (or a saved token that is no longer one), a tick per token to choose which ones the entry uses (#448).
 // The editor registers with profilepage.js (pfvRegisterEditor), so this file loads after it; what a save writes is profileedit.js's
@@ -24,6 +24,8 @@
 const PFL_SAVE_FIRST = "Save or discard the library change first";
 const PFL_MCP_GROUP = "MCP servers";
 const PFL_SKILL_GROUP = "Skills";
+// P1: the third group, after Skills (mock L3b).
+const PFL_PLUGIN_GROUP = "Plugins";
 // Q11: the footer line. A library change reaches new sessions only.
 const PFL_NOTE = "A library change reaches new sessions only.";
 const PFL_LOADING = "Loading the library…";
@@ -94,7 +96,8 @@ function pflInput() {
   return { entries: pflEntries(), tokens: tokens.filter((t) => t && typeof t === "object").map((t) => ({ name: t.name, provider: t.provider, label: t.label, prod: t.prod === true, hosts: t.hosts })) };
 }
 
-// pflDrawRead: the read view's body: a row per kind (MCP, Skills), the amber count under the MCP names; with nothing on, the one line.
+// pflDrawRead: the read view's body: a row per kind (MCP, Skills, Plugins), the amber count under the MCP names (a plugin's under its own);
+// with nothing on, the one line.
 function pflDrawRead(b, known) {
   if (!b.rows.length) return pfvDrawBody(b, known);
   const body = pfvMk("div", "pfv-body");
@@ -202,7 +205,8 @@ function pflTokenTicks(rec, e, pick, g, prod, hadChoice) {
   return wrap;
 }
 
-// pflEntry: one entry: its tick, its words, and, when ticked, what stops it from loading and the choice of token.
+// pflEntry: one entry: its tick, its words, and, when ticked, what stops it from loading and the choice of token. A plugin has the problem
+// lines (the Websites line of each remote server's host, with its link) and no token ticks.
 function pflEntry(rec, c, e, row, off) {
   const key = "library:" + e.kind + ":" + e.name;
   const pick = pflPickOf(rec, e);
@@ -223,7 +227,7 @@ function pflEntry(rec, c, e, row, off) {
   }
   lab.append(cb, t);
   ent.append(lab);
-  if (pick === null || e.kind !== "mcp") return ent;
+  if (pick === null || (e.kind !== "mcp" && e.kind !== "plugin")) return ent;
   const meta = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
   const saved = Array.isArray(pick.tokens) ? pick.tokens : [];
   const draft = pfvLibDraft(c.view, c.doc, saved);
@@ -285,7 +289,7 @@ function pflDraw(rec, c) {
   const entries = all.filter((e) => e && typeof e === "object" && e.every_box !== true && typeof e.name === "string");
   // Links wait while this block holds a change (decided here, at each draw: a tick redraws the form).
   const off = pfvEditDirty(rec);
-  return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off)];
+  return [...pflGroup(rec, c, "mcp", PFL_MCP_GROUP, entries, off), ...pflGroup(rec, c, "skill", PFL_SKILL_GROUP, entries, off), ...pflGroup(rec, c, "plugin", PFL_PLUGIN_GROUP, entries, off)];
 }
 
 // pflMerge: the values pfvMergeBlock is given: every pick the user did not untick, each with its tokens (copied: the editor keeps its own). A pick the library lacks is not

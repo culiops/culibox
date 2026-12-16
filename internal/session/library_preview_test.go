@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -54,12 +55,16 @@ func newPreviewRig(t *testing.T, bin string, acct account.Resolved, missing []st
 		t.Fatal(err)
 	}
 	probe := &countingImageProbe{everythingResolves: everythingResolves{}}
+	// The stored plugins' programs are probed as the wiring probes them
+	// (library.PluginCommands), from the rig's Library as it is at each build.
+	var r libRig
 	bm, err := bundle.New(bundle.Options{Source: src, Root: filepath.Join(dir, "bundle"), MCPFile: mcpFile,
-		Prober: &lackingProbe{countingImageProbe: probe, lacks: lacking(setOf(missing))}, EntryCommands: libEntryCmds})
+		Prober: &lackingProbe{countingImageProbe: probe, lacks: lacking(setOf(missing))}, EntryCommands: libEntryCmds,
+		EntryCommandsFunc: func() []string { return library.PluginCommands(r.lib.entries) }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := libManager(t, bin, acct, nil, picks, tokens...)
+	r = libManager(t, bin, acct, nil, picks, tokens...)
 	prov := bundle.NewProvider(bm)
 	r.m.SetBundles(prov)
 	return previewRig{libRig: r, prov: prov, hostDir: src, probe: probe}
@@ -84,6 +89,12 @@ func (p *lackingProbe) Probe(id string, cmds []string) (bundle.ImageFacts, error
 }
 
 func (p *lackingProbe) Resolves(cmds []string) map[string]bool { return p.lacks.Resolves(cmds) }
+
+// pickOwnsRow: the row is about the pick's entry: its own kind, or for a plugin
+// pick a row of one of its servers (kind mcp, the plugin as its entry).
+func pickOwnsRow(p config.LibraryPick, d bundle.Drop) bool {
+	return p.Name == d.Entry && (p.Kind == d.Kind || p.Kind == "plugin" && d.Kind == "mcp")
+}
 
 func (r previewRig) hostSkill(t *testing.T, name string) {
 	t.Helper()
@@ -133,7 +144,9 @@ func (r previewRig) spawnSaw(t *testing.T, s *Session, picks []config.LibraryPic
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(r.folder(s.ID), "mcp.json")); err == nil {
 		for n := range r.readLibDoc(t, s.ID) {
-			if slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == "mcp" && ownsServer(p, n) }) {
+			if slices.ContainsFunc(picks, func(p config.LibraryPick) bool {
+				return p.Kind == "mcp" && ownsServer(p, n) || p.Kind == "plugin" && strings.HasPrefix(n, library.PluginServerName(p.Name, ""))
+			}) {
 				mcp = append(mcp, n)
 			}
 		}
@@ -146,7 +159,7 @@ func (r previewRig) spawnSaw(t *testing.T, s *Session, picks []config.LibraryPic
 	slices.Sort(mcp)
 	slices.Sort(skills)
 	for _, d := range codedDrops(s.BundleDrops) {
-		if slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return p.Kind == d.Kind && p.Name == d.Entry }) {
+		if slices.ContainsFunc(picks, func(p config.LibraryPick) bool { return pickOwnsRow(p, d) }) {
 			drops = append(drops, d)
 		}
 	}
@@ -278,7 +291,7 @@ func TestPreviewLibraryEqualsSpawn(t *testing.T) {
 				}
 			}
 			for _, d := range pv.LeftOut {
-				if !slices.ContainsFunc(tc.picks, func(p config.LibraryPick) bool { return p.Kind == d.Kind && p.Name == d.Entry }) {
+				if !slices.ContainsFunc(tc.picks, func(p config.LibraryPick) bool { return pickOwnsRow(p, d) }) {
 					t.Fatalf("left-out row %+v names no pick's entry", d)
 				}
 			}
@@ -571,4 +584,202 @@ func TestSpawnLibraryRowOfThePlainPlanIsListedOnce(t *testing.T) {
 			t.Fatalf("fallback=%v: drops = %+v, want the replaced row once", fallback, s.BundleDrops)
 		}
 	}
+}
+
+// The preview says what the spawn does for plugins too: the plugins a session
+// copies, the servers they give, and the coded reasons for those left out. A
+// plugin whose servers all fail still loads; only the server rows are coded.
+func TestPreviewLibraryPluginEqualsSpawn(t *testing.T) {
+	oauth := library.ServerRec{Name: "db", Type: "http", Host: "mcp.example.com",
+		Config: json.RawMessage(`{"type":"http","url":"https://mcp.example.com/mcp","oauth":{"clientId":"x"}}`)}
+	imageProg := library.ServerRec{Name: "db", Type: "stdio", Command: "acme-db", Config: json.RawMessage(`{"command":"acme-db"}`)}
+	for _, tc := range []struct {
+		name        string
+		bin         string
+		acct        account.Resolved
+		missing     []string
+		picks       []config.LibraryPick
+		tokens      []config.StaticToken
+		plugins     map[string][]library.ServerRec // plugins added to the Library
+		skills      []string
+		wantMCP     []string
+		wantPlugins []string
+		wantSkill   []string
+		wantCodes   map[string]string
+	}{
+		{name: "a plugin with no server", bin: "claude", acct: account.DefaultResolved(""),
+			picks: []config.LibraryPick{pick("plugin", "acme")}, plugins: map[string][]library.ServerRec{"acme": nil},
+			wantPlugins: []string{"acme"}},
+		{name: "a plugin with a file of its own and a remote server", bin: "claude", acct: account.DefaultResolved(""),
+			picks: []config.LibraryPick{pick("plugin", "acme")}, plugins: map[string][]library.ServerRec{"acme": {pluginRun(), pluginWeb()}},
+			wantPlugins: []string{"acme"}, wantMCP: []string{"plugin_acme_run", "plugin_acme_web"}},
+		{name: "the image lacks a program a server runs", bin: "claude", acct: account.DefaultResolved(""), missing: []string{"acme-db"},
+			picks: []config.LibraryPick{pick("plugin", "acme")}, plugins: map[string][]library.ServerRec{"acme": {imageProg, pluginRun()}},
+			wantPlugins: []string{"acme"}, wantMCP: []string{"plugin_acme_run"}, wantCodes: map[string]string{"mcp/plugin_acme_db": "image"}},
+		{name: "the image has the program", bin: "claude", acct: account.DefaultResolved(""),
+			picks: []config.LibraryPick{pick("plugin", "acme")}, plugins: map[string][]library.ServerRec{"acme": {imageProg}},
+			wantPlugins: []string{"acme"}, wantMCP: []string{"plugin_acme_db"}},
+		{name: "a bound project's reach check leaves a remote server out", bin: "claude", acct: account.DefaultResolved(""),
+			picks: []config.LibraryPick{pick("plugin", "acme")}, tokens: []config.StaticToken{grafanaTok(t)},
+			plugins:     map[string][]library.ServerRec{"acme": {pluginRun(), pluginWeb()}},
+			wantPlugins: []string{"acme"}, wantMCP: []string{"plugin_acme_run"}, wantCodes: map[string]string{"mcp/plugin_acme_web": "not_allowed"}},
+		{name: "a server that declares oauth", bin: "claude", acct: account.DefaultResolved(""),
+			picks: []config.LibraryPick{pick("plugin", "acme")}, plugins: map[string][]library.ServerRec{"acme": {oauth}},
+			wantPlugins: []string{"acme"}, wantCodes: map[string]string{"plugin/acme/db": bundle.CodePluginToken}},
+		{name: "a plugin the Library lost", bin: "claude", acct: account.DefaultResolved(""),
+			picks:     []config.LibraryPick{pick("plugin", "acme"), pick("plugin", "ghost")},
+			plugins:   map[string][]library.ServerRec{"acme": nil},
+			wantCodes: map[string]string{"plugin/ghost": "not_in_library"}, wantPlugins: []string{"acme"}},
+		{name: "a plugin, a skill and a server together", bin: "claude", acct: workAccount(false),
+			picks:   []config.LibraryPick{pick("skill", "other"), pick("mcp", "docs-kb"), pick("plugin", "acme")},
+			plugins: map[string][]library.ServerRec{"acme": {pluginRun()}}, skills: []string{"other"},
+			wantMCP: []string{"docs-kb", "plugin_acme_run"}, wantPlugins: []string{"acme"}, wantSkill: []string{"other"}},
+		{name: "an agent with no Library part", bin: "bash", acct: account.DefaultResolved(""),
+			picks: []config.LibraryPick{pick("plugin", "acme")}, plugins: map[string][]library.ServerRec{"acme": {pluginRun()}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPreviewRig(t, tc.bin, tc.acct, tc.missing, tc.picks, tc.tokens...)
+			for n, recs := range tc.plugins {
+				r.addPlugin(t, n, recs...)
+			}
+			for _, n := range tc.skills {
+				r.addSkill(t, n)
+			}
+			s := r.spawn(t, "")
+			gotMCP, gotSkills, gotDrops := r.spawnSaw(t, s, tc.picks)
+			var gotPlugins []string
+			if ents, err := os.ReadDir(filepath.Join(r.folder(s.ID), "plugins")); err == nil {
+				for _, e := range ents {
+					gotPlugins = append(gotPlugins, e.Name())
+				}
+			}
+			if tc.bin == "bash" {
+				gotDrops = nil
+			}
+			pv, err := PreviewLibrary(r.prov, r.lib, tc.bin, tc.acct, s.Bindings(), tc.picks, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pvMCP := slices.Sorted(slices.Values(mcpNames(pv)))
+			if !slices.Equal(pvMCP, gotMCP) || !slices.Equal(pv.Skills, gotSkills) || !slices.Equal(slices.Sorted(slices.Values(pv.Plugins)), gotPlugins) {
+				t.Fatalf("preview loads mcp %v skills %v plugins %v; the spawn loaded mcp %v skills %v plugins %v", pvMCP, pv.Skills, pv.Plugins, gotMCP, gotSkills, gotPlugins)
+			}
+			if a, b := previewRows(pv.LeftOut), previewRows(gotDrops); !slices.Equal(a, b) {
+				t.Fatalf("preview left out %+v\nspawn left out   %+v", a, b)
+			}
+			if !slices.Equal(pvMCP, tc.wantMCP) || !slices.Equal(pv.Skills, tc.wantSkill) || !slices.Equal(gotPlugins, tc.wantPlugins) {
+				t.Fatalf("loads mcp %v skills %v plugins %v; want %v %v %v", pvMCP, pv.Skills, gotPlugins, tc.wantMCP, tc.wantSkill, tc.wantPlugins)
+			}
+			got := map[string]string{}
+			for _, d := range pv.LeftOut {
+				got[d.Kind+"/"+d.Name] = d.Code
+			}
+			if !reflect.DeepEqual(got, orEmptyCodes(tc.wantCodes)) {
+				t.Fatalf("left out %v, want %v", got, tc.wantCodes)
+			}
+		})
+	}
+}
+
+func orEmptyCodes(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+// The preview resolves plugins against a folder of the box's Library, so the
+// paths of its servers are judged as the spawn's (a file of the copy is not
+// probed), and names the plugins it would load.
+func TestPreviewLibraryPluginResolvesUnderTheLayoutsFolder(t *testing.T) {
+	picks := []config.LibraryPick{pick("plugin", "acme")}
+	r := newPreviewRig(t, "claude", account.DefaultResolved(""), nil, picks)
+	r.addPlugin(t, "acme", pluginRun())
+	pv, err := PreviewLibrary(r.prov, r.lib, "claude", account.DefaultResolved(""), config.Bindings{}, picks, true)
+	if err != nil || !slices.Equal(pv.Plugins, []string{"acme"}) {
+		t.Fatalf("%+v, %v", pv, err)
+	}
+	if len(r.lib.pluginsAts) == 0 || !strings.HasPrefix(r.lib.pluginsAts[len(r.lib.pluginsAts)-1], bundle.BoxLibraryDir+"/") {
+		t.Fatalf("Resolve's plugins folder: %q", r.lib.pluginsAts)
+	}
+}
+
+// A plugin's server is a preview row that says it is the plugin's, loaded or
+// left out at compose time, so a screen draws it under the plugin. A
+// stand-alone entry's server is never one, even when its name looks like a
+// plugin server's (plugin_<plugin>_<server>) and no plugin brings it.
+func TestPreviewLibraryMarksPluginServers(t *testing.T) {
+	acct := account.DefaultResolved("")
+	lookalike := library.Entry{Name: "plugin_x_y", Kind: library.KindMCP, Origin: library.OriginAdded,
+		Source: library.Source{Type: "url", URL: "https://x-y.example.com/mcp"}}
+	t.Run("loaded", func(t *testing.T) {
+		picks := []config.LibraryPick{pick("plugin", "acme"), pick("mcp", "docs-kb"), pick("mcp", "plugin_x_y")}
+		r := newPreviewRig(t, "claude", acct, nil, picks)
+		r.addPlugin(t, "acme", pluginRun())
+		r.lib.entries = append(r.lib.entries, lookalike)
+		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, config.Bindings{}, picks, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]LibraryPreviewMCP{}
+		for _, m := range pv.MCP {
+			got[m.Name] = m
+		}
+		for want, name := range map[LibraryPreviewMCP]string{
+			{Name: "plugin_acme_run", Entry: "acme", Plugin: true}: "plugin_acme_run",
+			{Name: "docs-kb", Entry: "docs-kb"}:                    "docs-kb",
+			{Name: "plugin_x_y", Entry: "plugin_x_y"}:              "plugin_x_y",
+		} {
+			if got[name] != want {
+				t.Errorf("row %q is %+v, want %+v (all %+v)", name, got[name], want, pv.MCP)
+			}
+		}
+	})
+	t.Run("left out at compose time", func(t *testing.T) {
+		imageProg := library.ServerRec{Name: "db", Type: "stdio", Command: "acme-db", Config: json.RawMessage(`{"command":"acme-db"}`)}
+		picks := []config.LibraryPick{pick("plugin", "acme")}
+		r := newPreviewRig(t, "claude", acct, []string{"acme-db"}, picks)
+		r.addPlugin(t, "acme", imageProg, pluginRun())
+		s := r.spawn(t, "") // the preview reads the programs the last bundle's probe found
+		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, s.Bindings(), picks, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var db *bundle.Drop
+		for i, d := range pv.LeftOut {
+			if d.Name == "plugin_acme_db" {
+				db = &pv.LeftOut[i]
+			}
+		}
+		if db == nil || db.Kind != "mcp" || db.Entry != "acme" || db.Code != "image" || !pv.OwnsServer(db.Name, db.Entry) {
+			t.Fatalf("left out %+v; want the plugin's server as a kind mcp drop the preview owns", pv.LeftOut)
+		}
+		if pv.OwnsServer("plugin_acme_db", "other") || pv.OwnsServer("docs-kb", "docs-kb") {
+			t.Error("OwnsServer is true for a row that is not the plugin's")
+		}
+	})
+	t.Run("a look-alike stand-alone entry left out is not the plugin's", func(t *testing.T) {
+		picks := []config.LibraryPick{pick("plugin", "acme"), pick("mcp", "plugin_x_y")}
+		r := newPreviewRig(t, "claude", acct, nil, picks, grafanaTok(t))
+		r.addPlugin(t, "acme", pluginRun())
+		r.lib.entries = append(r.lib.entries, library.Entry{Name: "plugin_x_y", Kind: library.KindMCP, Origin: library.OriginAdded,
+			Source: library.Source{Type: "url", URL: "https://x-y.example.com/mcp"}})
+		s := r.spawn(t, "")
+		pv, err := PreviewLibrary(r.prov, r.lib, "claude", acct, s.Bindings(), picks, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, d := range pv.LeftOut {
+			if d.Name == "plugin_x_y" {
+				found = true
+				if pv.OwnsServer(d.Name, d.Entry) {
+					t.Errorf("stand-alone drop %+v is marked as a plugin's", d)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("the look-alike was not left out (not_allowed under the binding); left out %+v", pv.LeftOut)
+		}
+	})
 }

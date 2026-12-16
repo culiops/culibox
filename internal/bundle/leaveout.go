@@ -16,20 +16,26 @@ type ReachVerdict struct {
 }
 
 // Codes of a Library drop (a Library entry a session could not get). They sit
-// beside the reach codes: a coded drop shows in New session. Every Library drop
-// carries Kind "mcp" or "skill".
+// beside the reach codes: a coded drop shows in New session. A Library drop
+// carries Kind "mcp", "skill" or "plugin". A plugin's server left out when the
+// picks are resolved is Kind "plugin", named "<plugin>/<server>"; one left out
+// when the session's servers are composed (image, reach, replaced) is Kind
+// "mcp", named as composed, with the plugin as its Entry.
 const (
-	CodeCredential   = "credential"     // no token of the entry's provider is bound, or none may go to its host
-	CodeTokenChoice  = "token_choice"   // more than one is bound and the pick names none
-	CodeImage        = "image"          // the box image lacks the program, or the skill copy is gone
-	CodeHostSkill    = "host_skill"     // the host's own skill of that name wins
-	CodeNotInLibrary = "not_in_library" // the pick names an entry the Library does not hold
-	CodeStoreLocked  = "store_locked"   // the token's value is in the credential store, which is locked
-	CodeVMNotShared  = "vm_not_shared"  // macOS: the box VM does not share the Library folder yet (one apply restarts it)
-	CodeTokenStale   = "token_stale"    // a chosen token is no longer bound to the project (or no longer fits the entry)
-	CodeNameClash    = "name_clash"     // another Library server of the session already has this name
-	CodeNameTooLong  = "name_too_long"  // the server name derived from the entry and the token is over 63 characters
-	CodePipeCap      = "pipe_cap"       // the session already has as many remote servers as the broker keeps open for one session
+	CodeCredential    = "credential"     // no token of the entry's provider is bound, or none may go to its host
+	CodeTokenChoice   = "token_choice"   // more than one is bound and the pick names none
+	CodeImage         = "image"          // the box image lacks the program, or the skill copy is gone
+	CodeHostSkill     = "host_skill"     // the host's own skill of that name wins
+	CodeNotInLibrary  = "not_in_library" // the pick names an entry the Library does not hold
+	CodeStoreLocked   = "store_locked"   // the token's value is in the credential store, which is locked
+	CodeVMNotShared   = "vm_not_shared"  // macOS: the box VM does not share the Library folder yet (one apply restarts it)
+	CodeTokenStale    = "token_stale"    // a chosen token is no longer bound to the project (or no longer fits the entry)
+	CodeNameClash     = "name_clash"     // another Library server of the session already has this name
+	CodeNameTooLong   = "name_too_long"  // the server name derived from the entry and the token is over 63 characters
+	CodePipeCap       = "pipe_cap"       // the session already has as many remote servers as the broker keeps open for one session
+	CodePluginServer  = "plugin_server"  // a plugin's MCP server CuliBox cannot give the session for a reason with no code of its own (the fallback; words: "not available in this box")
+	CodePluginToken   = "plugin_token"   // a plugin's MCP server declares oauth: it needs a token, which a plugin's server cannot be given (Host: the url's host, when it is a plain name)
+	CodeUnresolvedVar = "unresolved_var" // a plugin's MCP server uses ${VAR} substitution (Host: the url's host, for a url server)
 )
 
 // ReasonNotInBox is the words for CodeImage, without the entry's name.

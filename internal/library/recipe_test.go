@@ -151,8 +151,8 @@ func recipeEntry(name string) Entry {
 }
 
 func TestStoreFormatV3(t *testing.T) {
-	if FormatVersion != 3 {
-		t.Fatalf("FormatVersion = %d, want 3", FormatVersion)
+	if FormatVersion != 4 {
+		t.Fatalf("FormatVersion = %d, want 4", FormatVersion)
 	}
 	ts := newTestStore(t)
 	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {

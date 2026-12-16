@@ -129,7 +129,7 @@ func newLibUpdEnv(t *testing.T) *libUpdEnv {
 
 func TestLibraryUpdatesAdapterView(t *testing.T) {
 	env := newLibUpdEnv(t)
-	e, ch, err := env.u.UpdateView("x")
+	e, ch, err := env.u.UpdateView(library.KindSkill, "x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,22 +141,22 @@ func TestLibraryUpdatesAdapterView(t *testing.T) {
 	}
 	// Before the wait is over, with updates off, shipped and unknown: nothing.
 	*env.now = env.seen.Add(library.DefaultUpdateWait - time.Second)
-	if _, _, err := env.u.UpdateView("x"); !errors.Is(err, library.ErrNoUpdate) {
+	if _, _, err := env.u.UpdateView(library.KindSkill, "x"); !errors.Is(err, library.ErrNoUpdate) {
 		t.Errorf("before the wait: %v", err)
 	}
 	*env.now = env.seen.Add(library.DefaultUpdateWait)
 	*env.on = false
-	if _, _, err := env.u.UpdateView("x"); !errors.Is(err, library.ErrNoUpdate) {
+	if _, _, err := env.u.UpdateView(library.KindSkill, "x"); !errors.Is(err, library.ErrNoUpdate) {
 		t.Errorf("off: %v", err)
 	}
 	if st := env.u.State(e); st.State != "off" {
 		t.Errorf("state off = %+v", st)
 	}
 	*env.on = true
-	if _, _, err := env.u.UpdateView("nope"); !errors.Is(err, library.ErrNotFound) {
+	if _, _, err := env.u.UpdateView(library.KindSkill, "nope"); !errors.Is(err, library.ErrNotFound) {
 		t.Errorf("unknown: %v", err)
 	}
-	if _, _, err := env.u.UpdateView("docs"); err == nil {
+	if _, _, err := env.u.UpdateView(library.KindSkill, "docs"); err == nil {
 		t.Error("a shipped skill has an update view")
 	}
 }
@@ -165,27 +165,27 @@ func TestLibraryUpdatesAdapterSwitchAndFiles(t *testing.T) {
 	env := newLibUpdEnv(t)
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	// The ready version is readable before the click, the previous after.
-	if got, err := env.u.FileAt("x", b, "scripts/new.sh"); err != nil || string(got) != "#!/bin/sh\n" {
+	if got, err := env.u.FileAt(library.KindSkill, "x", b, "scripts/new.sh"); err != nil || string(got) != "#!/bin/sh\n" {
 		t.Fatalf("FileAt ready = %q, %v", got, err)
 	}
-	if _, err := env.u.FileAt("x", strings.Repeat("c", 40), "SKILL.md"); !errors.Is(err, library.ErrNotFound) {
+	if _, err := env.u.FileAt(library.KindSkill, "x", strings.Repeat("c", 40), "SKILL.md"); !errors.Is(err, library.ErrNotFound) {
 		t.Errorf("FileAt other = %v", err)
 	}
-	e, err := env.u.Switch("x", library.SwitchUpdate, b, true, "web")
+	e, err := env.u.Switch(library.KindSkill, "x", library.SwitchUpdate, b, true, "web")
 	if err != nil || e.Version.Commit != b || e.Previous == nil || e.Previous.Commit != a {
 		t.Fatalf("update: %+v, %v", e, err)
 	}
-	if _, err := env.u.Switch("x", library.SwitchUpdate, b, true, "web"); !errors.Is(err, library.ErrChanged) {
+	if _, err := env.u.Switch(library.KindSkill, "x", library.SwitchUpdate, b, true, "web"); !errors.Is(err, library.ErrChanged) {
 		t.Errorf("a second update: %v", err)
 	}
-	if got, err := env.u.FileAt("x", a, "SKILL.md"); err != nil || !strings.Contains(string(got), "version a") {
+	if got, err := env.u.FileAt(library.KindSkill, "x", a, "SKILL.md"); err != nil || !strings.Contains(string(got), "version a") {
 		t.Errorf("FileAt previous = %q, %v", got, err)
 	}
-	e, err = env.u.Switch("x", library.SwitchBack, a, false, "web")
+	e, err = env.u.Switch(library.KindSkill, "x", library.SwitchBack, a, false, "web")
 	if err != nil || e.Version.Commit != a || e.Previous != nil {
 		t.Fatalf("back: %+v, %v", e, err)
 	}
-	if _, err := env.u.Switch("x", library.SwitchBack, a, false, "web"); !errors.Is(err, library.ErrNoPrevious) {
+	if _, err := env.u.Switch(library.KindSkill, "x", library.SwitchBack, a, false, "web"); !errors.Is(err, library.ErrNoPrevious) {
 		t.Errorf("a second go back: %v", err)
 	}
 }
@@ -203,18 +203,18 @@ func TestLibraryUpdatesAdapterDecline(t *testing.T) {
 		return string(raw)
 	}
 	before := file()
-	if err := env.u.Decline("x", strings.Repeat("c", 40), "web"); !errors.Is(err, library.ErrChanged) {
+	if err := env.u.Decline(library.KindSkill, "x", strings.Repeat("c", 40), "web"); !errors.Is(err, library.ErrChanged) {
 		t.Errorf("another commit: %v", err)
 	}
 	*env.on = false
-	if err := env.u.Decline("x", b, "web"); !errors.Is(err, library.ErrChanged) {
+	if err := env.u.Decline(library.KindSkill, "x", b, "web"); !errors.Is(err, library.ErrChanged) {
 		t.Errorf("updates off: %v", err)
 	}
 	*env.on = true
-	if err := env.u.Decline("nope", b, "web"); !errors.Is(err, library.ErrNotFound) {
+	if err := env.u.Decline(library.KindSkill, "nope", b, "web"); !errors.Is(err, library.ErrNotFound) {
 		t.Errorf("unknown: %v", err)
 	}
-	if err := env.u.Decline("x", b, "web"); err != nil {
+	if err := env.u.Decline(library.KindSkill, "x", b, "web"); err != nil {
 		t.Fatalf("the offer: %v", err)
 	}
 	if file() != before {

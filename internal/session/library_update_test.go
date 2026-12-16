@@ -21,8 +21,8 @@ type updHooks struct {
 	during func()
 }
 
-func (h *updHooks) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool) library.SessionSet {
-	set := h.SpawnHooks.Resolve(picks, bs, launcher, broker)
+func (h *updHooks) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string) library.SessionSet {
+	set := h.SpawnHooks.Resolve(picks, bs, launcher, broker, pluginsAt)
 	if h.during != nil {
 		h.during()
 		h.during = nil

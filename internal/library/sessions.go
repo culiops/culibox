@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -75,9 +76,11 @@ type SpawnHooks struct {
 // server, so a record cut down to its name would leave every such server out.
 // broker is whether the spawn has a broker to forward for a server that needs
 // a token.
-func (h SpawnHooks) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool) SessionSet {
+// pluginsAt is the in-box folder of the session's plugin copies
+// (ResolveEnv.PluginsAt).
+func (h SpawnHooks) Resolve(picks []config.LibraryPick, bs config.Bindings, launcher string, broker bool, pluginsAt string) SessionSet {
 	return Resolve(h.Store.List(), picks, bs.Tokens, h.Store.VersionDir, launcher,
-		ResolveEnv{Tokens: h.Tokens, StoreLocked: h.StoreLocked, Broker: broker})
+		ResolveEnv{Tokens: h.Tokens, StoreLocked: h.StoreLocked, Broker: broker, PluginsAt: pluginsAt})
 }
 
 // Sessions is where the per-session folders live.
@@ -100,25 +103,35 @@ func (s Sessions) BoxMount(boxName string) (box.Mount, error) {
 	return box.Mount{Host: filepath.Join(s.Root, boxName), Box: bundle.BoxLibraryDir, Optional: true}, nil
 }
 
-// Write makes the session's folder: mcpDoc as mcp.json (0600) when it is not
-// nil, and each skill copied from its version folder to <skillsDir>/<name>
-// (folders 0700, files 0600, or 0700 when the inventory marks them
-// executable). It is built in a temp folder and renamed into place, so the box
-// never sees half of it; a folder already there is not replaced (a session id is
-// never issued twice). With PipeScript set, the box's pipe script is written
-// first (writePipeScript); a script that cannot be written fails the folder.
+// Write makes the session's folder: each skill copied from its version folder
+// to <skillsDir>/<name> and each plugin to <pluginsDir>/<name> (folders 0700,
+// files 0600, or 0700 when the inventory marks them executable), then mcpDoc as
+// mcp.json (0600) when it is not nil. It is built in a temp folder and renamed
+// into place, so the box never sees half of it; a folder already there is not
+// replaced (a session id is never issued twice). With PipeScript set, the box's
+// pipe script is written first (writePipeScript); a script that cannot be
+// written fails the folder.
 //
-// Each skill is read through an os.Root that refuses anything but real
-// folders and regular files, and every file is checked against the version's
-// inventory: its size and sha256, no file missing, none added. A skill that
-// fails is left out whole (nothing of it stays) and comes back as a drop; the
-// rest of the folder is still written. The error is for the folder itself.
-func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy, mcpDoc []byte) ([]bundle.Drop, error) {
+// Each skill and plugin is read through an os.Root that refuses anything but
+// real folders and regular files, and every file is checked against the
+// version's inventory: its size and sha256, no file missing, none added. One
+// that fails is left out whole (nothing of it stays) and comes back as a drop;
+// the rest of the folder is still written. The plugins are checked before the
+// config is written: the servers a left-out plugin names (PluginCopy.Servers)
+// are taken out of mcpDoc, so the config never names a server of a plugin that
+// is not in the folder. The error is for the folder itself.
+func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy, pluginsDir string, plugins []PluginCopy, mcpDoc []byte) ([]bundle.Drop, error) {
 	if !sessionIDRe.MatchString(sessionID) || sessionID == PipeScriptName {
 		return nil, fmt.Errorf("library: bad session id %q", sessionID)
 	}
 	if len(skills) > 0 && !validSkillsDir(skillsDir) {
 		return nil, fmt.Errorf("library: bad skills folder %q", skillsDir)
+	}
+	if len(plugins) > 0 && !validSkillsDir(pluginsDir) {
+		return nil, fmt.Errorf("library: bad plugins folder %q", pluginsDir)
+	}
+	if len(skills) > 0 && len(plugins) > 0 && foldersOverlap(skillsDir, pluginsDir) {
+		return nil, fmt.Errorf("library: the skills folder %q and the plugins folder %q overlap", skillsDir, pluginsDir)
 	}
 	root, err := s.openBox(boxName, true)
 	if err != nil {
@@ -144,11 +157,6 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 			_ = removeIn(root, tmp)
 		}
 	}()
-	if mcpDoc != nil {
-		if err := writeNew(root, path.Join(tmp, SessionMCPName), mcpDoc); err != nil {
-			return nil, err
-		}
-	}
 	var left []bundle.Drop
 	seen := map[string]bool{}
 	for _, sk := range skills {
@@ -159,7 +167,7 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 		var err error
 		if !ValidName(sk.Name) {
 			err = errors.New("not an entry name")
-		} else if err = copySkill(root, path.Join(tmp, skillsDir, sk.Name), sk); err != nil {
+		} else if err = copyTree(root, path.Join(tmp, skillsDir, sk.Name), sk.Dir, sk.Inventory); err != nil {
 			_ = removeIn(root, path.Join(tmp, skillsDir, sk.Name))
 		}
 		if err != nil {
@@ -167,11 +175,73 @@ func (s Sessions) Write(boxName, sessionID, skillsDir string, skills []SkillCopy
 			left = append(left, NotInBox(KindSkill, sk.Name, sk.Name))
 		}
 	}
+	var gone []string // the composed servers of the plugins left out
+	seenPlugin := map[string]bool{}
+	for _, pc := range plugins {
+		if seenPlugin[pc.Name] {
+			continue
+		}
+		seenPlugin[pc.Name] = true
+		var err error
+		if !ValidName(pc.Name) {
+			err = errors.New("not an entry name")
+		} else if err = copyTree(root, path.Join(tmp, pluginsDir, pc.Name), pc.Dir, pc.Inventory); err != nil {
+			_ = removeIn(root, path.Join(tmp, pluginsDir, pc.Name))
+		}
+		if err != nil {
+			log.Printf("library: box %s session %s: plugin %q left out: %v", boxName, sessionID, pc.Name, err)
+			left = append(left, NotInBox(KindPlugin, pc.Name, pc.Name))
+			gone = append(gone, pc.Servers...)
+		}
+	}
+	if mcpDoc != nil {
+		if len(gone) > 0 {
+			if mcpDoc, err = WithoutServers(mcpDoc, gone); err != nil {
+				return nil, fmt.Errorf("library: the session's MCP config: %w", err)
+			}
+		}
+		if err := writeNew(root, path.Join(tmp, SessionMCPName), mcpDoc); err != nil {
+			return nil, err
+		}
+	}
 	if err := root.Rename(tmp, sessionID); err != nil {
 		return nil, err
 	}
 	placed = true
 	return left, nil
+}
+
+// WithoutServers is an MCP config doc without the named servers; every other
+// key and server is kept as it was.
+func WithoutServers(doc []byte, names []string) ([]byte, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &top); err != nil {
+		return nil, err
+	}
+	var servers map[string]json.RawMessage
+	if err := json.Unmarshal(top["mcpServers"], &servers); err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		delete(servers, n)
+	}
+	raw, err := json.Marshal(servers)
+	if err != nil {
+		return nil, err
+	}
+	top["mcpServers"] = raw
+	out, err := json.MarshalIndent(top, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
+}
+
+// foldersOverlap reports that a and b, relative slash paths, are one folder or
+// one is inside the other.
+func foldersOverlap(a, b string) bool {
+	a, b = path.Clean(a)+"/", path.Clean(b)+"/"
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }
 
 // tempNonce is a random suffix for a temp name in a box's folder.
@@ -422,15 +492,16 @@ func sameFolder(p string, want, got fs.FileInfo) bool {
 	return a.Same(*b)
 }
 
-// copySkill copies the version folder of sk to rel under dst, checked against
-// its inventory. It stops at the first difference; the caller removes rel.
-func copySkill(dst *os.Root, rel string, sk SkillCopy) error {
-	if sk.Inventory == nil || len(sk.Inventory.Files) == 0 {
+// copyTree copies the version folder dir (a skill's or a plugin's) to rel under
+// dst, checked against its inventory inv. It stops at the first difference; the
+// caller removes rel.
+func copyTree(dst *os.Root, rel, dir string, inv *Inventory) error {
+	if inv == nil || len(inv.Files) == 0 {
 		return errors.New("the version has no inventory")
 	}
-	want := make(map[string]FileRec, len(sk.Inventory.Files))
+	want := make(map[string]FileRec, len(inv.Files))
 	dirs := map[string]bool{}
-	for _, f := range sk.Inventory.Files {
+	for _, f := range inv.Files {
 		if !fs.ValidPath(f.Path) || f.Path == "." || f.Size < 0 {
 			return fmt.Errorf("the inventory lists %q", f.Path)
 		}
@@ -442,7 +513,7 @@ func copySkill(dst *os.Root, rel string, sk SkillCopy) error {
 			dirs[d] = true
 		}
 	}
-	src, err := openVersion(sk.Dir)
+	src, err := openVersion(dir)
 	if err != nil {
 		return err
 	}

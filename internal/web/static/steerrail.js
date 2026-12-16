@@ -246,7 +246,7 @@ function dropsRow(s, opts) {
   if (!drops.length) return null;
   // A coded MCP drop is one line of its own in the Access tab's words (#424: one source, mcpLineText); every other drop is grouped
   // by kind + reason. The coded lines come first-seen with the groups, in the order their drops appear.
-  const am = typeof mcpLineText === "function" ? { mcpLineText, accListed } : require("./accessmodel.js");
+  const am = typeof mcpLineText === "function" ? { mcpLineText, accListed, accPluginServer: typeof accPluginServer === "function" ? accPluginServer : () => "" } : require("./accessmodel.js");
   // The session's project, when the page has it: a host it lists since the session began reads "allowed now", as on the Access tab.
   const prof = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles.find((p) => p && p.name === s.agent) || null : null;
   const groups = new Map();
@@ -254,7 +254,9 @@ function dropsRow(s, opts) {
   for (const d of drops) {
     if (isCoded(d)) {
       coded++;
-      const it = { name: d.name, host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "" };
+      // M4: a plugin's server is named <plugin>/<server>, as in the Access tab (accessmodel.js accPluginServer).
+      const shown = am.accPluginServer(d);
+      const it = { name: shown !== "" ? shown : d.name, host: typeof d.host === "string" ? d.host : "", port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: shown !== "" };
       groups.set("\u0001" + groups.size, { line: am.mcpLineText(it, d.code === "not_allowed" && it.host !== "" && am.accListed(prof, it.host)) });
       continue;
     }

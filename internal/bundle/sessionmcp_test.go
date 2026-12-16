@@ -282,15 +282,39 @@ func TestBundleWritesImageMCP(t *testing.T) {
 	}
 }
 
+// EntryCommandsFunc is asked at every build: what it adds moves the hash and is
+// probed with the rest, and a nil func adds nothing.
+func TestEntryCommandsFuncIsReadAtEveryBuild(t *testing.T) {
+	m, _ := entryManager(t, nil, []string{"agentbox-env"})
+	h0, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	extra := []string{"acme-db"}
+	m.opts.EntryCommandsFunc = func() []string { return extra }
+	h1, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	extra = []string{"acme-db", "acme-db", "other"}
+	h2, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	extra = nil
+	h3, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
+	if h0 == h1 || h1 == h2 || h0 != h3 {
+		t.Fatalf("hashes %s %s %s %s", h0, h1, h2, h3)
+	}
+	if got := strings.Join(m.entryCommands(), ","); got != "agentbox-env" {
+		t.Fatalf("entry commands = %q", got)
+	}
+	extra = []string{"zeta", "acme-db", "zeta"}
+	if got := strings.Join(m.entryCommands(), ","); got != "acme-db,agentbox-env,zeta" {
+		t.Fatalf("entry commands = %q", got)
+	}
+}
+
 func TestEntryCommandsChangeTheSourceHash(t *testing.T) {
 	m, _ := entryManager(t, nil, nil)
-	h0, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{})
+	h0, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	m.opts.EntryCommands = []string{"mcp-grafana", "agentbox-env"}
-	h1, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{})
+	h1, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	m.opts.EntryCommands = []string{"agentbox-env", "mcp-grafana", "agentbox-env"}
-	h2, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{})
+	h2, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	m.opts.EntryCommands = []string{"agentbox-env"}
-	h3, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{})
+	h3, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, m.entryCommands())
 	if h0 == h1 || h1 == h3 || h0 == h3 {
 		t.Fatalf("entry commands do not move the hash: %s %s %s", h0, h1, h3)
 	}
@@ -817,5 +841,31 @@ func TestHostHasSkillDoesNotFollowLoopsOrEnclosingLinks(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("the walk took %v: a link loop fans out", d)
+	}
+}
+
+// Final review item 2: EntryCommandsFunc is read once per Ensure, so the hash
+// and the probe see the same commands even when the func's answer changes
+// between calls (a plugin added mid-build): the bundle's lock never holds a
+// command its hash was not made from.
+func TestEnsureReadsEntryCommandsFuncOnce(t *testing.T) {
+	m, _ := entryManager(t, map[string]bool{"agentbox-env": true, "acme-db": true, "late": true}, []string{"agentbox-env"})
+	calls := 0
+	m.opts.EntryCommandsFunc = func() []string {
+		calls++
+		if calls == 1 {
+			return []string{"acme-db"}
+		}
+		return []string{"acme-db", "late"}
+	}
+	b := mustEnsure(t, m)
+	if calls != 1 {
+		t.Fatalf("EntryCommandsFunc was read %d times in one Ensure", calls)
+	}
+	if _, ok := b.Lock.EntryResolves["late"]; ok || !b.Lock.EntryResolves["acme-db"] {
+		t.Fatalf("the lock's commands are not the hash's: %v", b.Lock.EntryResolves)
+	}
+	if h, _, _ := m.sourceHash(false, readMCPSource(m.opts.MCPFile), ImportSet{}, []string{"acme-db", "agentbox-env"}); h != b.Hash {
+		t.Fatalf("hash %s is not the one of the probed commands (%s)", b.Hash, h)
 	}
 }

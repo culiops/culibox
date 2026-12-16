@@ -36,6 +36,7 @@ type fakeLibrary struct {
 
 	checkRes library.CheckResult
 	checkErr error
+	checkReq library.CheckRequest
 	ctx      context.Context
 
 	addRes   []library.Entry
@@ -79,9 +80,9 @@ func (f *fakeLibrary) LoadErr() error {
 	return f.loadErr
 }
 
-func (f *fakeLibrary) Check(ctx context.Context, address string) (library.CheckResult, error) {
-	f.note("check " + address)
-	f.ctx = ctx
+func (f *fakeLibrary) Check(ctx context.Context, r library.CheckRequest) (library.CheckResult, error) {
+	f.note("check " + r.Address)
+	f.ctx, f.checkReq = ctx, r
 	return f.checkRes, f.checkErr
 }
 
@@ -268,7 +269,7 @@ func TestLibraryAPIMethodsAnswer405WithAllow(t *testing.T) {
 	if c := g.lib.called(); len(c) != 0 {
 		t.Fatalf("a wrong method reached the service: %v", c)
 	}
-	for _, path := range []string{"/api/library/", "/api/library/nope", "/api/library/entries/plugin/x", "/api/library/entries/skill/Bad_Name",
+	for _, path := range []string{"/api/library/", "/api/library/nope", "/api/library/entries/widget/x", "/api/library/entries/skill/Bad_Name",
 		"/api/library/entries/skill", "/api/library/entries/skill/x/other", "/api/library/check//file", "/api/library/check/c1/other"} {
 		if w := g.call("GET", path, ""); w.Code != 404 {
 			t.Errorf("GET %s: %d, want 404", path, w.Code)
@@ -886,8 +887,8 @@ type realLibrary struct {
 
 func (r realLibrary) List() []library.Entry { return r.st.List() }
 func (r realLibrary) LoadErr() error        { return r.st.LoadErr() }
-func (r realLibrary) Check(ctx context.Context, a string) (library.CheckResult, error) {
-	return r.svc.Check(ctx, a)
+func (r realLibrary) Check(ctx context.Context, req library.CheckRequest) (library.CheckResult, error) {
+	return r.svc.Check(ctx, req)
 }
 func (r realLibrary) Add(ctx context.Context, id string, p library.AddPick, actor string) ([]library.Entry, error) {
 	return r.svc.Add(ctx, id, p, actor)
@@ -1260,5 +1261,288 @@ func TestLibraryEntryViewTokenForm(t *testing.T) {
 	b, _ = json.Marshal(libraryView(url, nil))
 	if strings.Contains(string(b), "token_form") {
 		t.Fatalf("a url entry has a token_form: %s", b)
+	}
+}
+
+func TestLibraryCheckBodyPlugin(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.checkRes = library.CheckResult{Kind: library.KindPlugin, Check: "c1"}
+	for _, c := range []struct {
+		body string
+		want library.CheckRequest
+	}{
+		{`{"address":"https://github.com/o/r"}`, library.CheckRequest{Address: "https://github.com/o/r"}},
+		{`{"address":"https://github.com/o/r","plugin":"fmt-tools"}`, library.CheckRequest{Address: "https://github.com/o/r", Plugin: "fmt-tools"}},
+		{`{"address":"https://github.com/o/r","skills":true}`, library.CheckRequest{Address: "https://github.com/o/r", Skills: true}},
+		{`{"address":"https://github.com/o/r","plugin":"p","skills":true}`, library.CheckRequest{Address: "https://github.com/o/r", Plugin: "p", Skills: true}},
+	} {
+		g.lib.checkReq = library.CheckRequest{}
+		if w := g.call("POST", "/api/library/check", c.body); w.Code != 200 {
+			t.Fatalf("%s: %d %s", c.body, w.Code, w.Body)
+		}
+		if g.lib.checkReq != c.want {
+			t.Errorf("%s: request %+v, want %+v", c.body, g.lib.checkReq, c.want)
+		}
+	}
+	// The strict decoder still refuses what the contract does not name.
+	for _, b := range []string{`{"address":"x","plugin":1}`, `{"address":"x","skills":"yes"}`, `{"address":"x","plugins":"a"}`} {
+		if w := g.call("POST", "/api/library/check", b); w.Code != 400 {
+			t.Errorf("body %s: %d", b, w.Code)
+		}
+	}
+	// The answers the plugin path adds: no_plugin and plugin_elsewhere are 422
+	// with their own words, a name clash is not among them.
+	for _, code := range []string{"plugin_elsewhere", "no_plugin", "too_large", "unsafe_content"} {
+		g.lib.checkErr = &library.Refusal{Code: code, Text: "words for " + code}
+		w := g.call("POST", "/api/library/check", `{"address":"https://example.com","plugin":"p"}`)
+		if gotCode, msg := libErr(t, w); w.Code != 422 || gotCode != code || msg != "words for "+code {
+			t.Errorf("%s: %d code %q msg %q", code, w.Code, gotCode, msg)
+		}
+	}
+	// A marketplace answer goes out as the service made it.
+	g.lib.checkErr = nil
+	g.lib.checkRes = library.CheckResult{Kind: "marketplace", Marketplace: "acme", SkillCount: 2,
+		Plugins: []library.MarketRow{{Name: "a", OK: true}}}
+	w := g.call("POST", "/api/library/check", `{"address":"https://github.com/o/r"}`)
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got["kind"] != "marketplace" || got["skills"] != float64(2) || got["check"] != "" {
+		t.Errorf("%d %s (%v)", w.Code, w.Body, err)
+	}
+}
+
+func TestLibraryAddPluginBrowserOnly(t *testing.T) {
+	g := newLibRig(t)
+	body := `{"check":"c1","plugin":"fmt-tools"}`
+	for name, r := range map[string]*http.Request{
+		"bearer":         storeReq("POST", "/api/library/add", body, "http://"+host, credBearer),
+		"no credential":  storeReq("POST", "/api/library/add", body, "http://"+host, credNone),
+		"foreign origin": storeReq("POST", "/api/library/add", body, "https://evil.example", credCookie),
+		"no origin":      storeReq("POST", "/api/library/add", body, "", credCookie),
+	} {
+		if w := do(g.s.handleLibrarySub, r); w.Code != 403 {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if c := g.lib.called(); len(c) != 0 {
+		t.Fatalf("a refused request reached the service: %v", c)
+	}
+	g.lib.addRes = []library.Entry{{Name: "fmt-tools", Kind: library.KindPlugin}}
+	w := g.call("POST", "/api/library/add", body)
+	if w.Code != 201 || strings.TrimSpace(w.Body.String()) != `{"added":[{"kind":"plugin","name":"fmt-tools"}]}` {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if g.lib.addPick.Plugin != "fmt-tools" || g.lib.addActor != storeActor {
+		t.Errorf("pick %+v actor %q", g.lib.addPick, g.lib.addActor)
+	}
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{&library.Refusal{Code: "name_taken", Text: "x"}, 409, "name_taken"},
+		{&library.Refusal{Code: "too_many", Text: "x"}, 422, "too_many"},
+		{&library.Refusal{Code: "no_plugin", Text: "x"}, 422, "no_plugin"},
+		{library.ErrCheckExpired, 410, "check_expired"},
+		{library.ErrNewerFile, 409, "library_newer"},
+		{library.ErrCorrupt, 409, "library_damaged"},
+	} {
+		g.lib.addErr = c.err
+		w := g.call("POST", "/api/library/add", body)
+		if code, _ := libErr(t, w); w.Code != c.status || code != c.code {
+			t.Errorf("%v: %d %s", c.err, w.Code, w.Body)
+		}
+	}
+}
+
+func TestLibraryEntryRefPlugin(t *testing.T) {
+	if !libraryEntryRef("plugin", "fmt-tools") || libraryEntryRef("plugin", "Bad Name") || libraryEntryRef("plugins", "fmt-tools") || libraryEntryRef("marketplace", "x") {
+		t.Error("libraryEntryRef(plugin, ...) is wrong")
+	}
+	g := newLibRig(t)
+	g.lib.file = []byte("# hooks\n")
+	w := do(g.s.handleLibrarySub, storeReq("GET", "/api/library/entries/plugin/fmt-tools/file?path=hooks/hooks.json", "", "", credBearer))
+	if w.Code != 200 || w.Body.String() != string(g.lib.file) || g.lib.filePath != "hooks/hooks.json" {
+		t.Fatalf("%d %q path %q", w.Code, w.Body, g.lib.filePath)
+	}
+	if c := g.lib.called(); !slices.Equal(c, []string{"file plugin/fmt-tools"}) {
+		t.Errorf("calls %v", c)
+	}
+	// The staged file of a plugin check goes through the same route as a skill's.
+	g.lib.staged = []byte("{}")
+	w = do(g.s.handleLibrarySub, storeReq("GET", "/api/library/check/c1/file?path=fmt-tools/hooks/hooks.json", "", "", credCookie))
+	if w.Code != 200 || g.lib.stagedPath != "fmt-tools/hooks/hooks.json" {
+		t.Errorf("%d %s path %q", w.Code, w.Body, g.lib.stagedPath)
+	}
+	// An unlisted plugin is not in the library: removing it is a 404 without a store call.
+	w = g.call("DELETE", "/api/library/entries/plugin/nope", "")
+	if w.Code != 404 {
+		t.Errorf("remove of an unknown plugin: %d %s", w.Code, w.Body)
+	}
+}
+
+// pluginTestEntry is a plugin of the library with every part kind, for the
+// list view tests.
+func pluginTestEntry() library.Entry {
+	commit := strings.Repeat("c", 40)
+	return library.Entry{Name: "fmt-tools", Kind: library.KindPlugin, Origin: library.OriginAdded, Description: "Formatters",
+		Source: library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "plugins/fmt-tools"},
+		Version: library.Version{Commit: commit, Inventory: &library.Inventory{
+			Files:   []library.FileRec{{Path: ".claude-plugin/plugin.json"}, {Path: "bin/fmt.sh"}},
+			Scripts: []string{"bin/fmt.sh"},
+			Plugin: &library.PluginParts{
+				Manifest: []string{"name"},
+				Skills:   []library.PartRec{{Name: "a", Path: "skills/a/SKILL.md", Extra: []string{"allowed-tools"}}},
+				Commands: []library.PartRec{{Name: "c1", Path: "commands/c1.md", Extra: []string{"allowed-tools", "model"}}, {Name: "c2", Path: "commands/c2.md", Extra: []string{}}},
+				Agents:   []library.PartRec{},
+				Hooks: []library.HookRec{
+					{Event: "PreToolUse", Type: "command", Command: "x", Path: "hooks/hooks.json", Approves: true},
+					{Event: "SessionStart", Type: "command", Command: "y", Path: "hooks/hooks.json"}},
+				MCP: []library.ServerRec{
+					{Name: "docs", Type: "http", Host: "docs.example.com", Config: json.RawMessage(`{}`)},
+					{Name: "local", Type: "stdio", Command: "node", Config: json.RawMessage(`{}`), LeftOut: "its command is not in the image"}},
+				LSP:      []library.ServerRec{{Name: "go", Command: "gopls", Config: json.RawMessage(`{}`)}},
+				Programs: []library.ProgramRec{{Kind: "bin", Path: "bin/fmt"}, {Kind: "monitor", Path: "monitors/m.json", Command: "tail -f x"}},
+				Asks:     []string{"token"},
+				Other:    []string{"themes", "settings.env"},
+			}}}}
+}
+
+func TestLibraryListShowsPlugin(t *testing.T) {
+	g := newLibRig(t)
+	g.project(t, "alpha", config.LibraryPick{Kind: "plugin", Name: "fmt-tools"})
+	g.lib.entries = []library.Entry{pluginTestEntry()}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Entries) != 1 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	want := map[string]any{"name": "fmt-tools", "kind": "plugin", "origin": "added", "description": "Formatters",
+		"source":  map[string]any{"type": "git", "repo": "https://github.com/o/r", "path": "plugins/fmt-tools"},
+		"version": map[string]any{"commit": strings.Repeat("c", 40)},
+		"scripts": float64(1),
+		// Manifest Other plus every part's header keys, de-duplicated and sorted.
+		"extra": []any{"allowed-tools", "model", "settings.env", "themes"},
+		"on_in": []any{"alpha"},
+		"plugin": map[string]any{
+			"skills": float64(1), "commands": float64(2), "agents": float64(0),
+			"hooks":    []any{"PreToolUse", "SessionStart"},
+			"approves": true,
+			"mcp": []any{
+				map[string]any{"name": "docs", "host": "docs.example.com"},
+				map[string]any{"name": "local", "left_out": "its command is not in the image"}},
+			"lsp": float64(1),
+			"programs": []any{
+				map[string]any{"kind": "bin", "path": "bin/fmt"},
+				map[string]any{"kind": "monitor", "path": "monitors/m.json", "command": "tail -f x"}},
+			"runs": true, "manifest": true,
+		}}
+	if !reflect.DeepEqual(got.Entries[0], want) {
+		t.Errorf("plugin row:\n got %v\nwant %v", got.Entries[0], want)
+	}
+}
+
+func TestLibraryListPluginEmptyListsAreNotNull(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.entries = []library.Entry{{Name: "bare", Kind: library.KindPlugin, Origin: library.OriginAdded,
+		Source:  library.Source{Type: "git", Repo: "https://github.com/o/r"},
+		Version: library.Version{Commit: strings.Repeat("d", 40), Inventory: &library.Inventory{Plugin: &library.PluginParts{}}}}}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if !strings.Contains(w.Body.String(), `"plugin":{"skills":0,"commands":0,"agents":0,"hooks":[],"approves":false,"mcp":[],"lsp":0,"programs":[],"runs":false,"manifest":false}`) {
+		t.Fatalf("%s", w.Body)
+	}
+}
+
+// TestLibraryListPluginManifestFollowsTheFile: the list says whether the stored plugin has its own plugin.json (the file is optional), so
+// the page offers View only when it is there.
+func TestLibraryListPluginManifestFollowsTheFile(t *testing.T) {
+	g := newLibRig(t)
+	with := pluginTestEntry()
+	without := pluginTestEntry()
+	without.Name = "no-manifest"
+	without.Version.Inventory = &library.Inventory{Files: []library.FileRec{{Path: "skills/a/SKILL.md"}, {Path: "plugin.json"}}, Plugin: &library.PluginParts{}}
+	g.lib.entries = []library.Entry{with, without}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	var got struct {
+		Entries []struct {
+			Name   string `json:"name"`
+			Plugin struct {
+				Manifest *bool `json:"manifest"`
+			} `json:"plugin"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got.Entries) != 2 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	for _, e := range got.Entries {
+		if e.Plugin.Manifest == nil {
+			t.Fatalf("%s: no manifest field in %s", e.Name, w.Body)
+		}
+		if want := e.Name == "fmt-tools"; *e.Plugin.Manifest != want {
+			t.Errorf("%s: manifest = %v, want %v", e.Name, *e.Plugin.Manifest, want)
+		}
+	}
+}
+
+func TestLibraryListPluginApprovesBySetting(t *testing.T) {
+	g := newLibRig(t)
+	e := pluginTestEntry()
+	e.Version.Inventory.Plugin.Hooks = nil
+	e.Version.Inventory.Plugin.Other = []string{"settings.permissions"}
+	g.lib.entries = []library.Entry{e}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if !strings.Contains(w.Body.String(), `"hooks":[],"approves":true`) {
+		t.Fatalf("%s", w.Body)
+	}
+}
+
+// A skill row is byte for byte what the base sent: no plugin key, no new field.
+func TestLibraryListSkillUnchanged(t *testing.T) {
+	g := newLibRig(t)
+	g.lib.entries = []library.Entry{{Name: "pre-flight", Kind: library.KindSkill, Origin: library.OriginAdded,
+		Source:  library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "skills/pre-flight"},
+		Version: library.Version{Commit: strings.Repeat("a", 40), Inventory: &library.Inventory{Scripts: []string{"a.sh"}, Extra: []string{"allowed-tools"}}}}}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	want := `{"entries":[{"name":"pre-flight","kind":"skill","origin":"added","source":{"type":"git","repo":"https://github.com/o/r","path":"skills/pre-flight"},` +
+		`"version":{"commit":"` + strings.Repeat("a", 40) + `"},"scripts":1,"extra":["allowed-tools"],"on_in":[]}]}`
+	if got := strings.TrimSpace(w.Body.String()); got != want {
+		t.Fatalf("skill row\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestLibraryAuditPluginDetail(t *testing.T) {
+	rec := &fakeCredRec{}
+	f := LibraryAudit(rec)
+	commit := strings.Repeat("a1b2c3d4", 5)
+	e := library.Entry{Name: "fmt-tools", Kind: library.KindPlugin, Source: library.Source{Type: "git", Repo: "https://github.com/o/r", Path: "plugins/fmt-tools"}, Version: library.Version{Commit: commit}}
+	if err := f("created", e, "web"); err != nil {
+		t.Fatal(err)
+	}
+	want := broker.CredEvent{Action: "created", Kind: "library", Name: "plugin/fmt-tools", Actor: "web", Detail: "github.com/o/r plugins/fmt-tools @ a1b2c3d"}
+	if len(rec.events) != 1 || rec.events[0] != want {
+		t.Fatalf("%+v, want %+v", rec.events, want)
+	}
+}
+
+// Final review item 6: the row's hook events are named once each, however
+// many hooks of one event the plugin has (header hooks included).
+func TestLibraryListPluginHookEventsOnce(t *testing.T) {
+	g := newLibRig(t)
+	e := pluginTestEntry()
+	e.Version.Inventory.Plugin.Hooks = []library.HookRec{
+		{Event: "PreToolUse", Type: "command", Command: "a", Path: "hooks/hooks.json", Approves: true},
+		{Event: "PreToolUse", Type: "command", Command: "b", Path: "hooks/hooks.json", Approves: true},
+		{Event: "SessionStart", Type: "command", Command: "c", Path: "hooks/hooks.json"},
+		{Event: "header", Type: "header", Path: "commands/c1.md", Approves: true},
+		{Event: "header", Type: "header", Path: "skills/a/SKILL.md", Approves: true},
+	}
+	g.lib.entries = []library.Entry{e}
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if !strings.Contains(w.Body.String(), `"hooks":["PreToolUse","SessionStart","header"],"approves":true`) {
+		t.Fatalf("%s", w.Body)
 	}
 }

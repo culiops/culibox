@@ -80,3 +80,22 @@ func TestClaudeLayoutLibraryFlags(t *testing.T) {
 		t.Fatalf("dir %q skills %q", BoxLibraryDir, l.LibrarySkills)
 	}
 }
+
+// The claude layout hands a session's plugins folder to the agent with
+// --plugin-dir; an agent without the capability (a shell) has neither field.
+func TestClaudeLayoutLibraryPluginFlags(t *testing.T) {
+	l, ok := LayoutFor("/usr/local/bin/claude")
+	if !ok || l.LibraryPluginFlags == nil {
+		t.Fatal("the claude layout has no plugin flags")
+	}
+	dir := BoxLibraryDir + "/claude-3/" + l.LibraryPlugins
+	if got := l.LibraryPluginFlags(dir); strings.Join(got, "\x00") != "--plugin-dir\x00"+dir {
+		t.Fatalf("flags = %q", got)
+	}
+	if l.LibraryPlugins != "plugins" {
+		t.Fatalf("plugins folder %q", l.LibraryPlugins)
+	}
+	if sh, ok := LayoutFor("bash"); ok && (sh.LibraryPluginFlags != nil || sh.LibraryPlugins != "") {
+		t.Fatalf("a shell layout takes plugins: %+v", sh)
+	}
+}

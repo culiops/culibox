@@ -693,7 +693,7 @@ func TestStoreSweepVersions(t *testing.T) {
 	if err := os.MkdirAll(mcpDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	unknownKind := filepath.Join(ts.data, DirName, "versions", "plugin", "p")
+	unknownKind := filepath.Join(ts.data, DirName, "versions", "tool", "p")
 	if err := os.MkdirAll(unknownKind, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -790,8 +790,8 @@ func fileVersion(t *testing.T, data string) int {
 
 func TestStoreFormatVersionFollowsBearer(t *testing.T) {
 	ts := newTestStore(t)
-	if FormatVersion != 3 {
-		t.Fatalf("FormatVersion = %d, want 3", FormatVersion)
+	if FormatVersion != 4 {
+		t.Fatalf("FormatVersion = %d, want 4", FormatVersion)
 	}
 	if err := ts.Add(mcpEntry("plain"), "", "a"); err != nil {
 		t.Fatal(err)
@@ -1336,5 +1336,378 @@ func TestStoreLoadSanitisesUpdate(t *testing.T) {
 	s, _ := openRaw(t, `{"version":1,"entries":[`+rowOf(t, e)+`]}`)
 	if len(s.LeftOut()) != 0 {
 		t.Errorf("a clean Update was reported: %v", s.LeftOut())
+	}
+}
+
+func pluginParts() *PluginParts {
+	return &PluginParts{
+		Manifest: []string{"name", "version"},
+		Skills:   []PartRec{{Name: "s", Path: "skills/s/SKILL.md", Extra: []string{"allowed-tools"}}},
+		Commands: []PartRec{{Name: "c", Path: "commands/c.md", Extra: []string{}}},
+		Agents:   []PartRec{{Name: "a", Path: "agents/a.md", Extra: []string{}}},
+		Hooks:    []HookRec{{Event: "PreToolUse", Matcher: "Bash", Type: "command", Command: "./check.sh", Path: "hooks/hooks.json", Approves: true}},
+		MCP:      []ServerRec{{Name: "m", Type: "http", Host: "mcp.example.com", Config: json.RawMessage(`{"type":"http","url":"https://mcp.example.com/mcp"}`)}},
+		LSP:      []ServerRec{{Name: "l", Type: "stdio", Command: "lsp-bin", Config: json.RawMessage(`{"command":"lsp-bin"}`), LeftOut: "not in the image"}},
+		Programs: []ProgramRec{{Kind: "monitor", Path: "monitors/m.json", Command: "tail -f x"}},
+		Asks:     []string{"ask one"},
+		Other:    []string{"themes"},
+	}
+}
+
+func pluginEntry(name string, c byte) Entry {
+	return Entry{
+		Name: name, Kind: KindPlugin, Origin: OriginAdded,
+		Source: Source{Type: "git", Repo: "github.com/o/r", Path: "plugins/" + name},
+		Version: Version{Commit: commitOf(c), Inventory: &Inventory{
+			Files:   []FileRec{{Path: "SKILL.md", Size: 5, SHA256: "ab"}, {Path: "scripts/a.sh", Size: 3, Exec: true, SHA256: "cd", Script: true}},
+			Scripts: []string{"scripts/a.sh"}, Extra: []string{}, Lines: 1,
+			Plugin: pluginParts(),
+		}},
+	}
+}
+
+func TestStoreFormatFollowsPlugin(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(pluginEntry("p1", 'a'), ts.stage(t, "p1"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 4 {
+		t.Errorf("a file with a plugin has version %d, want 4", v)
+	}
+	// A 4 file loads, the plugin included.
+	s2, err := Open(ts.data, nil, nil)
+	if err != nil || s2.LoadErr() != nil {
+		t.Fatalf("Open = %v, LoadErr = %v", err, s2.LoadErr())
+	}
+	got, ok := s2.Get(KindPlugin, "p1")
+	if !ok || !reflect.DeepEqual(got.Version.Inventory.Plugin, pluginParts()) {
+		t.Errorf("the plugin did not read back: %+v, %v", got, ok)
+	}
+	if err := ts.Remove(KindPlugin, "p1", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 1 {
+		t.Errorf("after the plugin is removed the version is %d, want 1", v)
+	}
+
+	// The base rule holds under it: 2 with a bearer row, 3 with a recipe row.
+	if err := ts.Add(bearerEntry("kb"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Add(pluginEntry("p1", 'a'), ts.stage(t, "p1b"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 4 {
+		t.Errorf("bearer + plugin has version %d, want 4", v)
+	}
+	if err := ts.Remove(KindPlugin, "p1", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 2 {
+		t.Errorf("bearer without the plugin has version %d, want 2", v)
+	}
+	if err := ts.Add(recipeEntry("gx"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Add(pluginEntry("p1", 'a'), ts.stage(t, "p1c"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Remove(KindPlugin, "p1", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, ts.data); v != 3 {
+		t.Errorf("recipe without the plugin has version %d, want 3", v)
+	}
+
+	// A file of version 5 is newer, not damaged.
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":5,"entries":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s5, err := Open(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(s5.LoadErr(), ErrNewerFile) || errors.Is(s5.LoadErr(), ErrCorrupt) {
+		t.Errorf("a version 5 file: LoadErr = %v, want ErrNewerFile and not ErrCorrupt", s5.LoadErr())
+	}
+
+	// A build that knows only version 3 reads the 4 file as newer.
+	if err := ts.Add(pluginEntry("p2", 'b'), ts.stage(t, "p2"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	was := FormatVersion
+	FormatVersion = 3
+	defer func() { FormatVersion = was }()
+	s3, err := Open(ts.data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(s3.LoadErr(), ErrNewerFile) || errors.Is(s3.LoadErr(), ErrCorrupt) {
+		t.Errorf("a format-3 build: LoadErr = %v, want ErrNewerFile and not ErrCorrupt", s3.LoadErr())
+	}
+}
+
+// A kept row that is a plugin keeps the file at 4, as a kept auth row keeps 2.
+func TestStoreKeptPluginRowKeepsVersion4(t *testing.T) {
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kept := `{"name":"grafana","kind":"mcp","origin":"added","source":{"type":"url","url":"https://grafana.example.com/mcp"}}`
+	rows := []string{kept}
+	// rowIsPlugin sees a row this build did not load, as it sees a loaded one.
+	if !rowIsPlugin(json.RawMessage(`{"name":"x","kind":"plugin"}`)) || rowIsPlugin(json.RawMessage(kept)) {
+		t.Fatal("rowIsPlugin misreads a row")
+	}
+	body := `{"version":1,"entries":[` + strings.Join(rows, ",") + `]}`
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, func(string, Entry, string) error { return nil }, nil)
+	if err != nil || s.LoadErr() != nil {
+		t.Fatalf("Open = %v, LoadErr = %v", err, s.LoadErr())
+	}
+	s.kept = append(s.kept, json.RawMessage(`{"name":"later","kind":"plugin","origin":"added"}`))
+	if err := s.Add(mcpEntry("plain"), "", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if v := fileVersion(t, data); v != 4 {
+		t.Errorf("a file that keeps a plugin row has version %d, want 4", v)
+	}
+}
+
+func TestStoreAddPluginPlacesVersion(t *testing.T) {
+	ts := newTestStore(t)
+	staged := ts.stage(t, "p")
+	e := pluginEntry("fmt-tools", 'a')
+	if err := ts.Add(e, staged, "founder"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(staged); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("staged folder was not moved: %v", err)
+	}
+	base := filepath.Join(ts.data, DirName, "versions", "plugin", "fmt-tools", commitOf('a'))
+	for _, p := range []string{"files/SKILL.md", "files/scripts/a.sh", "inventory.json"} {
+		if _, err := os.Stat(filepath.Join(base, p)); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(ts.data, DirName, "versions", "skill")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a plugin made a skill folder: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(base, "inventory.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv Inventory
+	if err := json.Unmarshal(b, &inv); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(inv.Plugin, pluginParts()) {
+		t.Errorf("inventory.json plugin = %+v", inv.Plugin)
+	}
+	dir, err := ts.VersionDir(KindPlugin, "fmt-tools", commitOf('a'))
+	if err != nil || dir != filepath.Join(base, "files") {
+		t.Errorf("VersionDir = %q, %v", dir, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "scripts", "a.sh")); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the script mode: %v %v", fi, err)
+	}
+
+	// A skill of the same name has its own folder, and removing the plugin
+	// clears only the plugin's.
+	if err := ts.Add(skillEntry("fmt-tools", 'b'), ts.stage(t, "s"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.Remove(KindPlugin, "fmt-tools", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ts.data, DirName, "versions", "plugin", "fmt-tools")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the plugin folder survived Remove: %v", err)
+	}
+	if _, err := ts.VersionDir(KindSkill, "fmt-tools", commitOf('b')); err != nil {
+		t.Errorf("Remove of the plugin cleared the skill: %v", err)
+	}
+}
+
+func TestStoreRefusesBadPluginAdds(t *testing.T) {
+	ts := newTestStore(t)
+	noInv := pluginEntry("a", 'a')
+	noInv.Version.Inventory = nil
+	if err := ts.Add(noInv, ts.stage(t, "a"), "a"); err == nil {
+		t.Error("a plugin with no inventory was added")
+	}
+	if err := ts.Add(pluginEntry("b", 'a'), "", "a"); err == nil {
+		t.Error("a plugin with no staged files was added")
+	}
+	if got := len(*ts.rows); got != 0 {
+		t.Errorf("a refused add wrote audit rows: %v", *ts.rows)
+	}
+}
+
+func TestStoreMaxPlugins(t *testing.T) {
+	ts := newTestStore(t)
+	for i := 0; i < 16; i++ {
+		n := fmt.Sprintf("p%02d", i)
+		if err := ts.Add(pluginEntry(n, 'a'), ts.stage(t, n), "a"); err != nil {
+			t.Fatalf("add %d: %v", i, err)
+		}
+	}
+	if err := ts.Add(pluginEntry("p99", 'a'), ts.stage(t, "p99"), "a"); !errors.Is(err, ErrTooMany) {
+		t.Errorf("17th plugin = %v, want ErrTooMany", err)
+	}
+	// The limit is per kind: skills still have their own 64.
+	if err := ts.Add(skillEntry("s", 'a'), ts.stage(t, "s"), "a"); err != nil {
+		t.Errorf("skill after 16 plugins: %v", err)
+	}
+	if maxPerKind(KindPlugin) != 16 || maxPerKind(KindSkill) != MaxPerKind || maxPerKind(KindMCP) != MaxPerKind {
+		t.Error("maxPerKind is wrong")
+	}
+
+	// A file holding 17 plugins is damaged, as 65 skills are.
+	data := t.TempDir()
+	lib := filepath.Join(data, DirName)
+	if err := os.MkdirAll(lib, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for i := 0; i < 17; i++ {
+		b, _ := json.Marshal(pluginEntry(fmt.Sprintf("p%02d", i), 'a'))
+		rows = append(rows, string(b))
+	}
+	if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":4,"entries":[`+strings.Join(rows, ",")+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(s.LoadErr(), ErrCorrupt) {
+		t.Errorf("17 plugins: LoadErr = %v, want ErrCorrupt", s.LoadErr())
+	}
+}
+
+func TestSweepKeepsPluginVersions(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(pluginEntry("live", 'a'), ts.stage(t, "a"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	vk := filepath.Join(ts.data, DirName, "versions", "plugin")
+	stale := filepath.Join(vk, "live", commitOf('b'))
+	orphan := filepath.Join(vk, "gone", commitOf('a'))
+	for _, d := range []string{stale, orphan} {
+		if err := os.MkdirAll(filepath.Join(d, "files"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ts.SweepVersions(); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{stale, orphan, filepath.Dir(orphan)} {
+		if _, err := os.Lstat(gone); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s survived the sweep: %v", gone, err)
+		}
+	}
+	if _, err := ts.VersionDir(KindPlugin, "live", commitOf('a')); err != nil {
+		t.Errorf("the live plugin version was swept: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(vk, "live", commitOf('a'), "inventory.json")); err != nil {
+		t.Errorf("the live inventory was swept: %v", err)
+	}
+}
+
+func TestClonePluginParts(t *testing.T) {
+	ts := newTestStore(t)
+	e := pluginEntry("p", 'a')
+	if err := ts.Add(e, ts.stage(t, "p"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	// Previous and a stored candidate carry plugin parts too.
+	cur, _ := ts.Get(KindPlugin, "p")
+	cur.Previous = &Version{Commit: commitOf('b'), Inventory: &Inventory{Plugin: pluginParts()}}
+	cur.Update = &Update{Ready: &Version{Commit: commitOf('c'), Inventory: &Inventory{Plugin: pluginParts()}}}
+
+	mutate := func(p *PluginParts) {
+		p.Manifest[0] = "X"
+		p.Skills[0].Name, p.Skills[0].Extra[0] = "X", "X"
+		p.Commands[0].Name = "X"
+		p.Agents[0].Name = "X"
+		p.Hooks[0].Command = "X"
+		p.MCP[0].Name, p.MCP[0].Config[2] = "X", 'X'
+		p.LSP[0].Name, p.LSP[0].Config[2] = "X", 'X'
+		p.Programs[0].Command = "X"
+		p.Asks[0] = "X"
+		p.Other[0] = "X"
+	}
+	c := cur.clone()
+	for _, p := range []*PluginParts{c.Version.Inventory.Plugin, c.Previous.Inventory.Plugin, c.Update.Ready.Inventory.Plugin} {
+		mutate(p)
+	}
+	if !reflect.DeepEqual(cur.Version.Inventory.Plugin, pluginParts()) ||
+		!reflect.DeepEqual(cur.Previous.Inventory.Plugin, pluginParts()) ||
+		!reflect.DeepEqual(cur.Update.Ready.Inventory.Plugin, pluginParts()) {
+		t.Error("mutating a clone changed the original")
+	}
+	// What the store hands out is a copy as well.
+	got, _ := ts.Get(KindPlugin, "p")
+	mutate(got.Version.Inventory.Plugin)
+	again, _ := ts.Get(KindPlugin, "p")
+	if !reflect.DeepEqual(again.Version.Inventory.Plugin, pluginParts()) {
+		t.Error("Get shares the plugin parts with the store")
+	}
+	// Empty stays empty and nil stays nil.
+	var np *PluginParts
+	if np.clone() != nil {
+		t.Error("a nil plugin cloned to non-nil")
+	}
+	empty := (&PluginParts{Hooks: []HookRec{}, Asks: []string{}}).clone()
+	if empty.Hooks == nil || empty.Asks == nil || empty.MCP != nil {
+		t.Errorf("clone changed nil-ness: %+v", empty)
+	}
+}
+
+// Final review item 7 (security F1): a library.json that would be over the
+// size load reads is never written: the add is refused with an error, the old
+// file stays as it was and still loads, and nothing of the entry is kept.
+func TestStoreRefusesAnIndexTooLargeToLoad(t *testing.T) {
+	ts := newTestStore(t)
+	if err := ts.Add(pluginEntry("p1", 'a'), ts.stage(t, "p1"), "a"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(ts.data, DirName, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := pluginEntry("p2", 'b')
+	for i := 0; i < 60000; i++ {
+		big.Version.Inventory.Plugin.Programs = append(big.Version.Inventory.Plugin.Programs,
+			ProgramRec{Kind: "monitor", Path: "monitors/monitors.json", Command: strings.Repeat("x", 150)})
+	}
+	err = ts.Add(big, ts.stage(t, "p2"), "a")
+	if !errors.Is(err, ErrIndexTooLarge) {
+		t.Fatalf("Add = %v, want ErrIndexTooLarge", err)
+	}
+	after, err := os.ReadFile(filepath.Join(ts.data, DirName, FileName))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("library.json changed (%d -> %d bytes), %v", len(before), len(after), err)
+	}
+	if _, ok := ts.Get(KindPlugin, "p2"); ok {
+		t.Error("the refused entry is listed")
+	}
+	if _, err := os.Stat(filepath.Join(ts.data, DirName, "versions", "plugin", "p2")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refused entry's files stayed: %v", err)
+	}
+	s2, err := Open(ts.data, nil, nil)
+	if err != nil || s2.LoadErr() != nil {
+		t.Fatalf("Open = %v, LoadErr = %v", err, s2.LoadErr())
+	}
+	if _, ok := s2.Get(KindPlugin, "p1"); !ok {
+		t.Error("the old entry is gone")
 	}
 }

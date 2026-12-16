@@ -15,16 +15,19 @@ import (
 	"github.com/culiops/culibox/internal/hostmatch"
 )
 
-// Kind is what an entry is. Later slices add "plugin" and "tool".
+// Kind is what an entry is. A later slice adds "tool".
 type Kind string
 
 const (
 	KindMCP   Kind = "mcp"
 	KindSkill Kind = "skill"
+	// KindPlugin is a plugin: a folder of skills, commands, agents, hooks and
+	// servers, stored like a skill version.
+	KindPlugin Kind = "plugin"
 )
 
 // Known reports whether k is a kind this build handles.
-func (k Kind) Known() bool { return k == KindMCP || k == KindSkill }
+func (k Kind) Known() bool { return k == KindMCP || k == KindSkill || k == KindPlugin }
 
 const (
 	// OriginShipped marks an entry compiled into CuliBox.
@@ -97,6 +100,9 @@ type Inventory struct {
 	Scripts []string  `json:"scripts"`
 	Extra   []string  `json:"extra"`
 	Lines   int       `json:"lines"`
+	// Plugin is what a plugin entry holds. A skill's inventory has none and
+	// marshals as it did in slice 1a.
+	Plugin *PluginParts `json:"plugin,omitempty"`
 }
 
 // FileRec describes one file of a skill.
@@ -212,6 +218,10 @@ func (e Entry) Validate() error {
 		if e.Source.Type != "git" && e.Source.Type != "image" {
 			return fmt.Errorf("library: a skill cannot have a %q source", e.Source.Type)
 		}
+	case KindPlugin:
+		if e.Source.Type != "git" {
+			return fmt.Errorf("library: a plugin cannot have a %q source", e.Source.Type)
+		}
 	case KindMCP:
 		if e.Source.Type != "image" && e.Source.Type != "url" {
 			return fmt.Errorf("library: an mcp entry cannot have a %q source", e.Source.Type)
@@ -228,10 +238,36 @@ func (e Entry) Validate() error {
 			return errors.New("library: a git source needs a full 40- or 64-hex commit")
 		}
 	}
+	if err := e.validateInventory(); err != nil {
+		return err
+	}
 	if err := e.validateAuth(); err != nil {
 		return err
 	}
 	return e.validateRecipe()
+}
+
+// validateInventory checks that the inventory holds the plugin parts exactly
+// when the entry is a plugin: a plugin's inventory, when set, carries them, and
+// a skill's never does.
+func (e Entry) validateInventory() error {
+	vs := []*Version{&e.Version, e.Previous}
+	if e.Update != nil {
+		vs = append(vs, e.Update.Ready)
+	}
+	for _, v := range vs {
+		if v == nil || v.Inventory == nil {
+			continue
+		}
+		hasPlugin := v.Inventory.Plugin != nil
+		switch {
+		case e.Kind == KindPlugin && !hasPlugin:
+			return errors.New("library: a plugin's inventory carries its plugin parts")
+		case e.Kind != KindPlugin && hasPlugin:
+			return fmt.Errorf("library: a %s's inventory cannot carry plugin parts", e.Kind)
+		}
+	}
+	return nil
 }
 
 // validateRecipe checks Needs.Recipe: the recipe is valid, the entry is an mcp

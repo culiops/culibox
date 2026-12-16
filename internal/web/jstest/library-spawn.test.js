@@ -371,3 +371,19 @@ test("#448: two servers of one entry are two rows by server name, and a stale or
   const two = reachLeftOut(null, { left_out: [{ name: "sentry-a", entry: "sentry", code: "token_stale" }, { name: "sentry-b", entry: "sentry", code: "token_stale" }] });
   assert.deepStrictEqual(two.map((r) => r.name), ["sentry-a", "sentry-b"]);
 });
+
+test("a plugin in the preview reaches the page: the Library row names it, the summary counts it, its left-out server is a Library line", async () => {
+  const replies = [];
+  const p = page(replies);
+  p.ctx.renderSpawnReach();
+  replies[0].resolve({
+    mcp: [{ name: "grafana", entry: "grafana" }, { name: "plugin_deploy-tools_ci", entry: "deploy-tools", plugin: true }], skills: [], plugins: ["deploy-tools"],
+    left_out: [{ name: "deploy-tools/logs", entry: "deploy-tools", kind: "plugin", code: "plugin_token", host: "logs.acme.example" }],
+  });
+  await tick();
+  assert.strictEqual(row(p.last().rows, "library").v, "MCP grafana · Plugins deploy-tools");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(row(p.last().rows, "library").libLines.lines.map((l) => l.text))), ["deploy-tools/logs — needs a token for logs.acme.example; add it on its own in the Library"]);
+  assert.ok(partsText(p).includes("library: 1 MCP server, 1 plugin"), partsText(p));
+  assert.ok(partsText(p).endsWith("1 plugin part left out"), partsText(p));
+  assert.strictEqual(row(p.last().rows, "mcp"), undefined, "a plugin's line is not an MCP row");
+});

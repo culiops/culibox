@@ -18,13 +18,17 @@ import (
 // (then the error is also ErrNotFound). The caller drops its result.
 var ErrChanged = errors.New("library: the entry changed meanwhile")
 
-// basedOnLocked is the index in s.added of the added skill name whose current
+// hasVersions reports a kind whose entries keep versions on disk and are
+// updated: a skill and a plugin (an MCP entry holds no files).
+func hasVersions(k Kind) bool { return k == KindSkill || k == KindPlugin }
+
+// basedOnLocked is the index in s.added of the added skill or plugin name whose current
 // commit is still basedOn. s.mu must be held.
 func (s *Store) basedOnLocked(k Kind, name, basedOn string) (int, error) {
 	if s.loadErr != nil {
 		return -1, s.loadErr
 	}
-	if k != KindSkill {
+	if !hasVersions(k) {
 		return -1, fmt.Errorf("library: a %s has no versions", k)
 	}
 	i := slices.IndexFunc(s.added, func(a Entry) bool { return a.Kind == k && a.Name == name })
@@ -62,7 +66,7 @@ func (s *Store) basedOnLocked(k Kind, name, basedOn string) (int, error) {
 // leaves that commit's folder missing or partial; the boot sweep keeps it,
 // since the commit is live. Nothing trusts it as it is: the switch
 // inventories a folder again before it uses it (Task 9), and a session's copy
-// checks every file's sha256 against the inventory (copySkill). The next
+// checks every file's sha256 against the inventory (copyTree). The next
 // PlaceVersion of that commit replaces it.
 func (s *Store) PlaceVersion(k Kind, name, basedOn string, v Version, staged string) error {
 	s.mu.Lock()
@@ -163,10 +167,10 @@ func (s *Store) placeVersionLocked(i int, v Version, staged string) error {
 }
 
 // copyMatches checks the store folder rel, a version's files folder, against
-// inv, as a session's copy (copySkill) would: its inventory (inventoryAt)
+// inv, as a session's copy (copyTree) would: its inventory (inventoryAt)
 // must be inv exactly, and every folder in it must hold an inventoried file
 // below it. An empty folder, or one holding only such folders, is a
-// difference: the inventory does not list folders, and copySkill refuses
+// difference: the inventory does not list folders, and copyTree refuses
 // them.
 func copyMatches(root *os.Root, rel string, inv Inventory) error {
 	got, err := inventoryAt(root, rel)
@@ -433,7 +437,7 @@ var (
 // through the store's Root, refusing links, and must give the version's
 // inventory exactly, with no folder that holds no inventoried file
 // (copyMatches; else ErrCopyDamaged): the copy that was compared is the copy
-// that is switched to, and a session's copy (copySkill) takes it. Then the audit row (action "updated" or "went_back")
+// that is switched to, and a session's copy (copyTree) takes it. Then the audit row (action "updated" or "went_back")
 // is written; a failed row aborts with nothing changed. The audited entry is
 // the entry as it is after the switch, except that for a go back its
 // Previous is the version left (as read before the switch, with its tag), so
@@ -454,7 +458,7 @@ func (s *Store) Switch(k Kind, name string, how SwitchKind, to string, review bo
 		return Version{}, Version{}, fmt.Errorf("%w: %s", ErrShipped, name)
 	}
 	i := slices.IndexFunc(s.added, func(a Entry) bool { return a.Kind == k && a.Name == name })
-	if k != KindSkill || i < 0 {
+	if !hasVersions(k) || i < 0 {
 		return Version{}, Version{}, fmt.Errorf("%w: %s %s", ErrNotFound, k, name)
 	}
 	cur := s.added[i].clone()
@@ -568,7 +572,7 @@ func (s *Store) Decline(k Kind, name, to, actor string, now time.Time, wait time
 		return fmt.Errorf("%w: %s", ErrShipped, name)
 	}
 	i := slices.IndexFunc(s.added, func(a Entry) bool { return a.Kind == k && a.Name == name })
-	if k != KindSkill || i < 0 {
+	if !hasVersions(k) || i < 0 {
 		return fmt.Errorf("%w: %s %s", ErrNotFound, k, name)
 	}
 	cur := s.added[i].clone()
