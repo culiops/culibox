@@ -454,11 +454,11 @@ func (s *Service) Enable(project, app string, picks map[string]string, params ma
 	if r.existing != nil {
 		id := r.existing.ID
 		// A fresh confirm of the current summary answers a waiting reconfirm.
+		// One write: the new confirm and the switch land together or not at all.
 		c.ClearPaused = PausedNeedReconfirm
+		on := true
+		c.Enabled = &on
 		if err := s.cfg.Store.SetConfirmed(id, c); err != nil {
-			return store.Instance{}, err
-		}
-		if err := s.cfg.Store.SetEnabled(id, true); err != nil {
 			return store.Instance{}, err
 		}
 		return s.cfg.Store.GetInstance(id)
@@ -500,8 +500,9 @@ func (s *Service) Disable(project, app, actor string) error {
 
 // Reconfirm confirms what an upgrade asks for. The instance must be waiting
 // (paused need_reconfirm); shownNeedsHash binds the confirm to the Preview the
-// person saw.
-func (s *Service) Reconfirm(project, app string, picks map[string]string, shownNeedsHash, actor string) error {
+// person saw. params carries the answer to a setting the new version added and
+// the instance has no value for (nil when there is none).
+func (s *Service) Reconfirm(project, app string, picks map[string]string, params map[string]any, shownNeedsHash, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	in, err := s.find(project, app)
@@ -518,7 +519,7 @@ func (s *Service) Reconfirm(project, app string, picks map[string]string, shownN
 	if err := r.bind(shownNeedsHash); err != nil {
 		return err
 	}
-	pj, err := resolveParams(r.app.Manifest, in.Params, nil)
+	pj, err := resolveParams(r.app.Manifest, in.Params, params)
 	if err != nil {
 		return err
 	}
@@ -701,7 +702,9 @@ func (s *Service) OnCatalogLoad() error {
 	var errs []error
 	for _, in := range list {
 		app, err := s.app(in.App)
-		if err != nil || app.Version == in.Version {
+		// An instance at the catalog's version is left alone, unless it is waiting
+		// for a confirm: the catalog may be back at the version that was confirmed.
+		if err != nil || (app.Version == in.Version && in.Paused != PausedNeedReconfirm) {
 			continue
 		}
 		if err := s.upgradeLocked(in, app); err != nil {
@@ -716,19 +719,12 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	// What was confirmed cannot be read: nothing proves the new version asks for
 	// no more, so it waits for a confirm.
 	if perr != nil || needs.Grows(old, app.Manifest) {
-		if in.Paused == PausedNeedReconfirm {
-			return nil // already waiting; the Preview shows the latest version
-		}
-		reason := "needs to be confirmed again: v" + app.Version + " asks for more"
-		aerr := s.record(ActionPaused, in.Project, in.App, "catalog", reason)
-		// A pause only tightens: it holds even when its audit row cannot be written.
-		if err := s.cfg.Store.SetPaused(in.ID, PausedNeedReconfirm, reason); err != nil {
-			return err
-		}
-		if aerr != nil {
-			return fmt.Errorf("the app was paused, but the audit row could not be written: %w", aerr)
-		}
-		return nil
+		return s.pauseLocked(in, app, "needs to be confirmed again: v"+app.Version+" asks for more")
+	}
+	// A new setting without a default and without an answer cannot run: it waits.
+	params, perr := resolveParams(app.Manifest, in.Params, nil)
+	if perr != nil {
+		return s.pauseLocked(in, app, "needs a new setting answered: v"+app.Version)
 	}
 	p, err := s.project(in.Project)
 	if err != nil {
@@ -745,13 +741,33 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		return err
 	}
 	detail := "v" + in.Version + " to v" + app.Version
+	if app.Version == in.Version {
+		detail = "back to v" + app.Version + ", the version that was confirmed"
+	}
 	if err := s.record(ActionUpgrade, in.Project, in.App, "catalog", detail); err != nil {
 		return fmt.Errorf("the audit row could not be written, so nothing was changed: %w", err)
 	}
 	return s.cfg.Store.SetConfirmed(in.ID, store.Confirmed{
 		Version: app.Version, ConfirmedNeeds: string(b), NeedsHash: res.NeedsHash,
-		Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn,
+		Params: params, Picks: in.Picks, SourcesOn: in.SourcesOn,
 		// A catalog that is back to what was confirmed ends a wait it caused.
 		ClearPaused: PausedNeedReconfirm,
 	})
+}
+
+// pauseLocked pauses the instance for a confirm (need_reconfirm), with an
+// app_paused audit row. A pause only tightens, so it holds even when its audit
+// row cannot be written; that error is returned. Already waiting: nothing.
+func (s *Service) pauseLocked(in store.Instance, app *catalog.App, reason string) error {
+	if in.Paused == PausedNeedReconfirm {
+		return nil // already waiting; the Preview shows the latest version
+	}
+	aerr := s.record(ActionPaused, in.Project, in.App, "catalog", reason)
+	if err := s.cfg.Store.SetPaused(in.ID, PausedNeedReconfirm, reason); err != nil {
+		return err
+	}
+	if aerr != nil {
+		return fmt.Errorf("the app was paused, but the audit row could not be written: %w", aerr)
+	}
+	return nil
 }

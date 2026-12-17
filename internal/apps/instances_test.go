@@ -637,7 +637,7 @@ func TestReconfirmAudited(t *testing.T) {
 	in := r.enable(t, "proj")
 	// Nothing to confirm yet.
 	res, _ := r.svc.Preview("proj", "fixture", nil)
-	if err := r.svc.Reconfirm("proj", "fixture", nil, res.NeedsHash, "web"); !errors.Is(err, ErrNotPaused) {
+	if err := r.svc.Reconfirm("proj", "fixture", nil, nil, res.NeedsHash, "web"); !errors.Is(err, ErrNotPaused) {
 		t.Errorf("not paused: %v", err)
 	}
 	r.svc.SetCatalog(growing(t))
@@ -653,11 +653,11 @@ func TestReconfirmAudited(t *testing.T) {
 		t.Fatalf("preview does not show the new action: %v", res.Actions)
 	}
 
-	if err := r.svc.Reconfirm("proj", "fixture", nil, "stale", "web"); !errors.Is(err, ErrNeedsChanged) {
+	if err := r.svc.Reconfirm("proj", "fixture", nil, nil, "stale", "web"); !errors.Is(err, ErrNeedsChanged) {
 		t.Errorf("stale hash: %v", err)
 	}
 	r.au.failOn = "app_reconfirm"
-	if err := r.svc.Reconfirm("proj", "fixture", nil, res.NeedsHash, "web"); err == nil {
+	if err := r.svc.Reconfirm("proj", "fixture", nil, nil, res.NeedsHash, "web"); err == nil {
 		t.Error("Reconfirm succeeded with the audit down")
 	}
 	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" || got.Version != "1.0.0" {
@@ -665,7 +665,7 @@ func TestReconfirmAudited(t *testing.T) {
 	}
 	r.au.failOn = ""
 
-	if err := r.svc.Reconfirm("proj", "fixture", nil, res.NeedsHash, "bearer"); err != nil {
+	if err := r.svc.Reconfirm("proj", "fixture", nil, nil, res.NeedsHash, "bearer"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := r.st.GetInstance(in.ID)
@@ -814,5 +814,104 @@ func TestMessagesSayProject(t *testing.T) {
 		if strings.Contains(strings.ToLower(err.Error()), "profile") {
 			t.Errorf("%q says profile", err)
 		}
+	}
+}
+
+// withParam is the fixture with one more setting that has no default.
+func withParam(t *testing.T, version string, extra string) *catalog.Catalog {
+	return fixtureCatalog(t, func(y string) string {
+		y = replaceOnce(t, y, "version: 1.0.0", "version: "+version)
+		return replaceOnce(t, y, "params:\n", "params:\n"+extra)
+	})
+}
+
+const requiredParam = "  region_label:\n    type: string\n    label: Region label\n"
+const defaultedParam = "  top_n:\n    type: number\n    default: 5\n    label: How many\n"
+
+// An upgrade that adds a setting nobody has answered cannot run as it is: it
+// waits for a confirm, and the confirm takes the answer.
+func TestUpgradeNewRequiredParamPausesAndReconfirmTakesIt(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.svc.SetCatalog(withParam(t, "1.0.2", requiredParam))
+	r.au.events = nil
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.Paused != "need_reconfirm" || got.Version != "1.0.0" {
+		t.Fatalf("instance %+v", got)
+	}
+	if a := r.au.actions(); len(a) != 1 || a[0] != "app_paused" {
+		t.Errorf("audit %v", a)
+	}
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	// The confirm without the answer is refused and changes nothing.
+	if err := r.svc.Reconfirm("proj", "fixture", nil, nil, res.NeedsHash, "web"); !errors.Is(err, ErrBadParam) {
+		t.Fatalf("no answer: %v", err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" {
+		t.Fatalf("changed by a refused confirm: %+v", got)
+	}
+	if err := r.svc.Reconfirm("proj", "fixture", nil, map[string]any{"region_label": "eu"}, res.NeedsHash, "web"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = r.st.GetInstance(in.ID)
+	var params map[string]any
+	json.Unmarshal([]byte(got.Params), &params)
+	if got.Paused != "" || got.Version != "1.0.2" || params["region_label"] != "eu" || params["window_days"] != float64(30) {
+		t.Errorf("after confirm: %+v params %v", got, params)
+	}
+}
+
+// A new setting with a default is filled in by a quiet upgrade.
+func TestUpgradeNewDefaultedParamIsFilled(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.svc.SetCatalog(withParam(t, "1.0.2", defaultedParam))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	var params map[string]any
+	json.Unmarshal([]byte(got.Params), &params)
+	if got.Paused != "" || got.Version != "1.0.2" || params["top_n"] != float64(5) {
+		t.Errorf("instance %+v params %v", got, params)
+	}
+}
+
+// Money is growth: a higher monthly limit pauses the upgrade for a confirm.
+func TestUpgradeHigherCapPauses(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.svc.SetCatalog(fixtureCatalog(t, func(y string) string {
+		y = replaceOnce(t, y, "version: 1.0.0", "version: 1.0.3")
+		return replaceOnce(t, y, "per_month_usd: 5", "per_month_usd: 9")
+	}))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" || got.Version != "1.0.0" {
+		t.Fatalf("instance %+v", got)
+	}
+}
+
+// The catalog going back to the version that was confirmed ends the wait, even
+// though the instance's version already equals the catalog's.
+func TestRollbackToConfirmedVersionClearsTheWait(t *testing.T) {
+	orig := fixtureCatalog(t, nil)
+	r := newRig(t, orig)
+	in := r.enable(t, "proj")
+	r.svc.SetCatalog(growing(t))
+	r.svc.OnCatalogLoad()
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" || got.Version != "1.0.0" {
+		t.Fatalf("growth did not pause: %+v", got)
+	}
+	r.svc.SetCatalog(orig)
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "" || got.PauseReason != "" || got.Version != "1.0.0" {
+		t.Errorf("wait not cleared: %+v", got)
 	}
 }

@@ -44,6 +44,9 @@ var (
 	// ErrBusy: the instance already has a running run, or has one and cannot be
 	// deleted.
 	ErrBusy = errors.New("apps store: the instance already has a running run")
+	// ErrNotRunnable: a run cannot start because the instance is turned off or
+	// paused.
+	ErrNotRunnable = errors.New("apps store: the instance is turned off or paused")
 )
 
 // Store is an open apps.db. It is safe for concurrent use.
@@ -429,8 +432,9 @@ func scanRun(r scanner) (Run, error) {
 	return x, err
 }
 
-// InsertRun adds a run. With State running it is the claim: ErrBusy if the
-// instance already has a running run (one run at a time per instance, spec §8
+// InsertRun adds a run. The instance must exist (ErrNotFound). With State
+// running it is the claim: ErrNotRunnable if the instance is turned off or
+// paused, ErrBusy if the instance already has a running run (one run at a time per instance, spec §8
 // layer 6). Rows in any other state, such as a skipped slot, never claim.
 // ErrExists for a duplicate id.
 func (s *Store) InsertRun(r Run) error {
@@ -438,6 +442,20 @@ func (s *Store) InsertRun(r Run) error {
 		r.CreatedAt = s.now()
 	}
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
+		// The instance is read in the same write transaction (it holds the write
+		// lock from BEGIN), so a delete, a turn-off or a pause that already
+		// happened is seen, and one that comes next waits for this insert.
+		var enabled int
+		var paused string
+		switch err := tx.QueryRow(`SELECT enabled, paused FROM instances WHERE id = ?`, r.InstanceID).Scan(&enabled, &paused); {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return err
+		}
+		if r.State == StateRunning && (enabled == 0 || paused != "") {
+			return ErrNotRunnable
+		}
 		_, err := tx.Exec(`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.ID, r.InstanceID, r.Trigger, toUnix(r.Slot), r.State, r.Class, r.Reason, r.AppVersion,
 			orDefault(r.PromptVersions, "{}"), r.Model, r.AgentRetries, r.CheckResult, r.CostUSD,
@@ -689,19 +707,26 @@ type Confirmed struct {
 	Picks          string // JSON object, "" = {}
 	SourcesOn      string // JSON array, "" = []
 	ClearPaused    string
+	// Enabled, when set, also turns the instance on or off in the same write.
+	Enabled *bool
 }
 
 // SetConfirmed rewrites the confirmed columns (version, confirmed_needs,
-// needs_hash, params, picks, sources_on) and nothing else. ErrNotFound for an
+// needs_hash, params, picks, sources_on), the pause it is told to clear and, if
+// Enabled is set, the switch, and nothing else. ErrNotFound for an
 // unknown id.
 func (s *Store) SetConfirmed(id string, c Confirmed) error {
 	return s.tx(func(tx *sql.Tx) error {
+		var enabled any // NULL keeps the switch as it is
+		if c.Enabled != nil {
+			enabled = b2i(*c.Enabled)
+		}
 		res, err := tx.Exec(`UPDATE instances SET version = ?, confirmed_needs = ?, needs_hash = ?,
-  params = ?, picks = ?, sources_on = ?,
+  params = ?, picks = ?, sources_on = ?, enabled = COALESCE(?, enabled),
   paused = CASE WHEN ? <> '' AND paused = ? THEN '' ELSE paused END,
   pause_reason = CASE WHEN ? <> '' AND paused = ? THEN '' ELSE pause_reason END
   WHERE id = ?`, c.Version, c.ConfirmedNeeds, c.NeedsHash, orDefault(c.Params, "{}"), orDefault(c.Picks, "{}"),
-			orDefault(c.SourcesOn, "[]"), c.ClearPaused, c.ClearPaused, c.ClearPaused, c.ClearPaused, id)
+			orDefault(c.SourcesOn, "[]"), enabled, c.ClearPaused, c.ClearPaused, c.ClearPaused, c.ClearPaused, id)
 		if err != nil {
 			return err
 		}

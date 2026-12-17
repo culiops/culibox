@@ -393,9 +393,11 @@ func sortedUnique(in []string) []string {
 // Grows reports whether next asks for more than old already had confirmed: an
 // action, a host (not already covered by a wildcard old held), a source, a
 // credential kind (AWS access or a paid API on a source that had none, a first
-// agent step), or a schedule that fires more often (see scheduleGrows).
-// Fewer or equal needs, caps, models, limits and a change of the time of day
-// are not growth. A nil old is "nothing confirmed yet", a nil next asks for
+// agent step), a schedule that fires more often (see scheduleGrows), or more
+// money or time: a higher paid-API price or cap (per_month_usd, per_run_requests,
+// usd_per_request, backfill_requests) or step limit (usd, minutes).
+// Fewer or equal needs, lower caps and limits, a model change and a change of the
+// time of day are not growth. A nil old is "nothing confirmed yet", a nil next asks for
 // nothing.
 //
 // Grows and NeedsHash have different jobs. need_reconfirm on a CuliBox
@@ -435,6 +437,12 @@ func Grows(old, next *manifest.Manifest) bool {
 		if ns.PaidAPI != nil && (os.PaidAPI == nil || os.PaidAPI.Name != ns.PaidAPI.Name) {
 			return true
 		}
+		if ns.PaidAPI != nil && os.PaidAPI != nil && paidGrows(*os.PaidAPI, *ns.PaidAPI) {
+			return true
+		}
+	}
+	if stepLimitsGrow(old, next) {
+		return true
 	}
 	if hasAgent(next) && !hasAgent(old) {
 		return true
@@ -444,6 +452,32 @@ func Grows(old, next *manifest.Manifest) bool {
 		oldCron = old.Schedule.Default
 	}
 	return scheduleGrows(oldCron, next.Schedule.Default)
+}
+
+// paidGrows reports whether a paid API's price or any of its caps went up:
+// money the person did not agree to. A lower or equal value is not growth.
+func paidGrows(old, next manifest.PaidAPI) bool {
+	return next.PerMonthUSD > old.PerMonthUSD || next.PerRunRequests > old.PerRunRequests ||
+		next.USDPerRequest > old.USDPerRequest || next.BackfillRequests > old.BackfillRequests
+}
+
+// stepLimitsGrow reports whether a step may now spend more money or run longer
+// than the confirmed manifest allowed. A step the old manifest did not have
+// counts from zero, so a new step with a limit is growth.
+func stepLimitsGrow(old, next *manifest.Manifest) bool {
+	oldLimits := map[string]manifest.Limits{}
+	if old != nil {
+		for _, st := range old.Steps {
+			oldLimits[st.ID] = st.Limits
+		}
+	}
+	for _, st := range next.Steps {
+		ol := oldLimits[st.ID]
+		if st.Limits.USD > ol.USD || st.Limits.Minutes > ol.Minutes {
+			return true
+		}
+	}
+	return false
 }
 
 // scheduleGrows reports whether next fires more often than old. Only the

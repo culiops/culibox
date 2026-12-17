@@ -157,3 +157,27 @@ func TestSettersDoNotOverwriteEachOther(t *testing.T) {
 		}
 	}
 }
+
+// SetConfirmed can turn the instance on in the same write, so a re-enable is
+// one statement: either the new confirm and the switch land together or neither.
+func TestSetConfirmedCanEnableInTheSameWrite(t *testing.T) {
+	s, _ := openTemp(t)
+	in := inst("i1", "proj", "app")
+	in.Enabled = false
+	s.InsertInstance(in)
+	c := Confirmed{Version: "1.1.0", ConfirmedNeeds: "{}", NeedsHash: "h2"}
+	if err := s.SetConfirmed("i1", c); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetInstance("i1"); got.Enabled {
+		t.Fatal("a nil Enabled changed the switch")
+	}
+	on := true
+	c.Enabled = &on
+	if err := s.SetConfirmed("i1", c); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetInstance("i1"); !got.Enabled || got.NeedsHash != "h2" {
+		t.Fatalf("after: %+v", got)
+	}
+}

@@ -505,18 +505,13 @@ func TestShrinkingAndCapsAndModelAreNotGrowth(t *testing.T) {
 	caps := fixture(t)
 	s = caps.Sources["demo"]
 	pa := *s.PaidAPI
-	pa.PerRunRequests = 500
-	pa.PerMonthUSD = 500
-	pa.BackfillRequests = 5000
-	pa.USDPerRequest = 0.5
-	pa.TypicalRequests = 20
+	pa.TypicalRequests = 20 // the expected count is shown, not a cap
 	s.PaidAPI = &pa
 	caps.Sources["demo"] = s
 	caps.Steps[1].Model = "opus"
-	caps.Steps[1].Limits.USD = 50
 	caps.Schedule.Default = "30 9 * * 1"
 	if Grows(old, caps) {
-		t.Error("caps, model, limits and the time of day are not growth")
+		t.Error("the typical count, the model and the time of day are not growth")
 	}
 
 	// Same set of actions in another order.
@@ -526,6 +521,52 @@ func TestShrinkingAndCapsAndModelAreNotGrowth(t *testing.T) {
 	re.Sources["demo"] = s
 	if Grows(old, re) {
 		t.Error("order is not growth")
+	}
+}
+
+// Money is a need: a higher cap or limit asks the person for more than they
+// confirmed. Lower or equal ones are not growth.
+func TestMoneyIncreasesAreGrowth(t *testing.T) {
+	paid := func(f func(pa *manifest.PaidAPI)) func(m *manifest.Manifest) {
+		return func(m *manifest.Manifest) {
+			s := m.Sources["demo"]
+			pa := *s.PaidAPI
+			f(&pa)
+			s.PaidAPI = &pa
+			m.Sources["demo"] = s
+		}
+	}
+	for name, change := range map[string]func(m *manifest.Manifest){
+		"per_month_usd":     paid(func(pa *manifest.PaidAPI) { pa.PerMonthUSD *= 2 }),
+		"per_run_requests":  paid(func(pa *manifest.PaidAPI) { pa.PerRunRequests++ }),
+		"usd_per_request":   paid(func(pa *manifest.PaidAPI) { pa.USDPerRequest += 0.01 }),
+		"backfill_requests": paid(func(pa *manifest.PaidAPI) { pa.BackfillRequests++ }),
+		"step usd":          func(m *manifest.Manifest) { m.Steps[1].Limits.USD += 0.5 },
+		"step minutes":      func(m *manifest.Manifest) { m.Steps[0].Limits.Minutes++ },
+		"a new step": func(m *manifest.Manifest) {
+			m.Steps = append(m.Steps, manifest.Step{ID: "extra", Kind: "code", Limits: manifest.Limits{Minutes: 1}})
+		},
+	} {
+		next := fixture(t)
+		change(next)
+		if !Grows(fixture(t), next) {
+			t.Errorf("%s: a higher value is not growth", name)
+		}
+	}
+	for name, change := range map[string]func(m *manifest.Manifest){
+		"per_month_usd":     paid(func(pa *manifest.PaidAPI) { pa.PerMonthUSD /= 2 }),
+		"per_run_requests":  paid(func(pa *manifest.PaidAPI) { pa.PerRunRequests-- }),
+		"usd_per_request":   paid(func(pa *manifest.PaidAPI) { pa.USDPerRequest /= 2 }),
+		"backfill_requests": paid(func(pa *manifest.PaidAPI) { pa.BackfillRequests-- }),
+		"step usd":          func(m *manifest.Manifest) { m.Steps[1].Limits.USD -= 0.5 },
+		"step minutes":      func(m *manifest.Manifest) { m.Steps[0].Limits.Minutes-- },
+		"a dropped step":    func(m *manifest.Manifest) { m.Steps = m.Steps[:len(m.Steps)-1] },
+	} {
+		next := fixture(t)
+		change(next)
+		if Grows(fixture(t), next) {
+			t.Errorf("%s: a lower value is growth", name)
+		}
 	}
 }
 
