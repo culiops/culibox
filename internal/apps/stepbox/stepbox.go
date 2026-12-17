@@ -411,7 +411,46 @@ func (r *Runner) removeRel(rel string) error {
 		return err
 	}
 	defer root.Close()
+	openFolders(root, rel)
 	return root.RemoveAll(rel)
+}
+
+// openFolders gives every real folder at and under rel mode 0700, so a step
+// that ran chmod 000 on a folder it wrote cannot stop the removal. It never
+// follows a link (each entry is Lstat-ed first, a link is left alone) and
+// stays inside root. Best effort: what it cannot open, RemoveAll reports.
+func openFolders(root *os.Root, rel string) {
+	st, err := root.Lstat(rel)
+	if err != nil || !st.IsDir() {
+		return
+	}
+	if st.Mode().Perm() != 0o700 {
+		if root.Chmod(rel, 0o700) != nil {
+			return
+		}
+	}
+	d, err := root.Open(rel)
+	if err != nil {
+		return
+	}
+	// Only the folder names are kept, and the handle is closed before the
+	// descent, so a deep tree holds one open file at a time.
+	var dirs []string
+	for {
+		ents, err := d.ReadDir(256)
+		for _, e := range ents {
+			if e.IsDir() { // from the entry's own type: a link is not a folder here
+				dirs = append(dirs, e.Name())
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	d.Close()
+	for _, n := range dirs {
+		openFolders(root, filepath.Join(rel, n))
+	}
 }
 
 // Step is what to run in a prepared folder.

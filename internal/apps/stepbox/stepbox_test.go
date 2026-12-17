@@ -726,3 +726,62 @@ func TestWriteAgentFile(t *testing.T) {
 		t.Error("a code step took an agent file")
 	}
 }
+
+// Review C minor 2: a step that makes a folder unreadable (chmod 000) in a
+// folder it writes must not leave the step folder behind. A planted link in
+// such a folder is still removed, not followed.
+func TestRemoveFolderWithNoPermissions(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores folder modes")
+	}
+	r, _ := newRunner(t, &fakeDocker{}, nil)
+	fo, err := r.Prepare(agentSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	keep := filepath.Join(outside, "keep")
+	if err := os.WriteFile(keep, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(outside, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	var locked []string
+	for _, top := range []string{"out", "home"} {
+		deep := filepath.Join(fo.Dir(), top, "a", "b")
+		if err := os.MkdirAll(deep, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(deep, "f"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// A link to a folder outside, below a locked folder.
+		if err := os.Symlink(outside, filepath.Join(deep, "link")); err != nil {
+			t.Fatal(err)
+		}
+		locked = append(locked, deep, filepath.Join(fo.Dir(), top, "a"))
+	}
+	for _, p := range locked {
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, p := range locked {
+			os.Chmod(p, 0o700)
+		}
+	})
+	if err := r.Remove(fo); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := os.Lstat(fo.Dir()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("step folder still there: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("Remove followed a link out: %v", err)
+	}
+	if st, err := os.Stat(outside); err != nil || st.Mode().Perm() != 0o750 {
+		t.Fatalf("a link target had its mode changed: %v %v", st, err)
+	}
+}
