@@ -20,7 +20,7 @@ func memorySplitRows(dataDir string) []doctor.Result {
 	var rows []doctor.Result
 	for _, p := range split {
 		rows = append(rows, doctor.Result{Status: doctor.Warn, Check: "memory-split",
-			Detail: fmt.Sprintf("account %q keeps its own memory of project %s, apart from the default account's: %s. "+
+			Detail: fmt.Sprintf("account %q, project %s: its memory is not shared with the default account's yet: %s. "+
 				"CuliBox merges it when culibox serve starts and at the account's next host session",
 				p.Account, p.Slug, p.Reason)})
 	}

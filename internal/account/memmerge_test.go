@@ -185,8 +185,11 @@ func TestMergeSplitMemory(t *testing.T) {
 		t.Errorf("moved folder a.md = %q", got)
 	}
 	wantLink(t, am, dm)
-	if rows := a.list(); len(rows) != 1 || rows[0] != "work|s: 2 notes" {
+	if rows := a.list(); len(rows) != 1 || rows[0] != "work|s: 2 notes, 1 other file kept in backup" {
 		t.Errorf("audit = %v", rows)
+	}
+	if outs[0].Kept != 1 {
+		t.Errorf("kept = %d", outs[0].Kept)
 	}
 	if st := readStatus(t, data); len(st) != 0 {
 		t.Errorf("status after a merge = %v", st)
@@ -316,6 +319,160 @@ func TestMergeNoRoomStaysSplit(t *testing.T) {
 	}
 	if len(a.list()) != 0 {
 		t.Fatalf("audit = %v", a.list())
+	}
+	// The pre-check fails before any backup: a retry writes no tar.
+	s.MergeSplitMemory()
+	if tars := backupTars(t, data); len(tars) != 0 {
+		t.Fatalf("a failing merge wrote backups: %v", tars)
+	}
+}
+
+func backupTars(t *testing.T, data string) []string {
+	t.Helper()
+	m, err := filepath.Glob(filepath.Join(data, "backups", "*", "*.tar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// The user's own notes keep any file name and any size: a Vietnamese name with
+// a space and a 300 KiB note are merged, and the account's index line is
+// rewritten to the escaped clash name.
+func TestMergeOwnNoteNamesAndSizes(t *testing.T) {
+	s, _, r := splitFixture(t)
+	am, dm := acctMem(r, "s"), defMem(s, "s")
+	writeNote(t, filepath.Join(am, "ghi chú.md"), "vn mine")
+	big := strings.Repeat("z", 300<<10)
+	writeNote(t, filepath.Join(am, "big.md"), big)
+	writeNote(t, filepath.Join(am, "MEMORY.md"), "- [A](a.md) — a thing\n- [B](b.md) — b thing\n- [Ghi chú](ghi%20chú.md) — vn\n")
+	writeNote(t, filepath.Join(dm, "ghi chú.md"), "vn other")
+	var a auditRec
+	s.SetMemoryMerge(hooks(&a, nil))
+	outs := s.MergeSplitMemory()
+	if len(outs) != 1 || !outs[0].Merged || outs[0].Reason != "" {
+		t.Fatalf("outcomes = %+v", outs)
+	}
+	if got := readStr(t, filepath.Join(dm, "ghi chú.work.md")); got != "vn mine" {
+		t.Fatalf("ghi chú.work.md = %q", got)
+	}
+	if got := readStr(t, filepath.Join(dm, "big.md")); got != big {
+		t.Fatalf("big.md has %d bytes", len(got))
+	}
+	idx := readStr(t, filepath.Join(dm, "MEMORY.md"))
+	for _, want := range []string{"- [Ghi chú](ghi%20chú.work.md) — vn\n", "- [big](big.md) — note from account work\n"} {
+		if !strings.Contains(idx, want) {
+			t.Errorf("index lacks %q:\n%s", want, idx)
+		}
+	}
+	if rows := a.list(); len(rows) != 1 || rows[0] != "work|s: 4 notes" {
+		t.Errorf("audit = %v", rows)
+	}
+}
+
+// A top-level note that still cannot be copied (a control character in its
+// name) keeps the whole project split, named in the reason, with no backup.
+func TestMergeUncopyableNoteStaysSplit(t *testing.T) {
+	s, data, r := splitFixture(t)
+	writeNote(t, filepath.Join(acctMem(r, "s"), "a\tb.md"), "x")
+	var a auditRec
+	s.SetMemoryMerge(hooks(&a, nil))
+	outs := s.MergeSplitMemory()
+	if len(outs) != 1 || outs[0].Merged || !strings.Contains(outs[0].Reason, `"a\tb.md"`) {
+		t.Fatalf("outcomes = %+v", outs)
+	}
+	if fi, err := os.Lstat(acctMem(r, "s")); err != nil || !fi.IsDir() {
+		t.Fatalf("moved: %v %v", fi, err)
+	}
+	if _, err := os.Lstat(filepath.Join(defMem(s, "s"), "a.md")); !os.IsNotExist(err) {
+		t.Fatalf("copied before the check: %v", err)
+	}
+	if st := readStatus(t, data); st["work/s"].Reason != outs[0].Reason {
+		t.Fatalf("status = %v", st)
+	}
+	if tars := backupTars(t, data); len(tars) != 0 {
+		t.Fatalf("backups = %v", tars)
+	}
+}
+
+// A default MEMORY.md that is a link fails the pre-check: no tar, stays split.
+func TestMergePrecheckDefaultIndexLink(t *testing.T) {
+	s, data, r := splitFixture(t)
+	idx := filepath.Join(defMem(s, "s"), "MEMORY.md")
+	other := filepath.Join(t.TempDir(), "elsewhere.md")
+	writeNote(t, other, "x")
+	if err := os.Remove(idx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, idx); err != nil {
+		t.Fatal(err)
+	}
+	var a auditRec
+	s.SetMemoryMerge(hooks(&a, nil))
+	if outs := s.MergeSplitMemory(); len(outs) != 1 || outs[0].Merged || !strings.Contains(outs[0].Reason, "MEMORY.md") {
+		t.Fatalf("outcomes = %+v", outs)
+	}
+	if tars := backupTars(t, data); len(tars) != 0 {
+		t.Fatalf("backups = %v", tars)
+	}
+	if fi, err := os.Lstat(acctMem(r, "s")); err != nil || !fi.IsDir() {
+		t.Fatalf("moved: %v %v", fi, err)
+	}
+}
+
+// An account index line linking several notes is appended once, with every
+// target rewritten.
+func TestMergeMultiLinkLine(t *testing.T) {
+	s, _, r := splitFixture(t)
+	am, dm := acctMem(r, "s"), defMem(s, "s")
+	writeNote(t, filepath.Join(am, "c.md"), "C-acct")
+	writeNote(t, filepath.Join(dm, "c.md"), "C-def")
+	writeNote(t, filepath.Join(am, "MEMORY.md"), "- [A](a.md) and [C](c.md) — both\n- [B](b.md) — b thing\n")
+	var a auditRec
+	s.SetMemoryMerge(hooks(&a, nil))
+	s.MergeSplitMemory()
+	idx := readStr(t, filepath.Join(dm, "MEMORY.md"))
+	if !strings.Contains(idx, "- [A](a.md) and [C](c.work.md) — both\n") {
+		t.Fatalf("index = %q", idx)
+	}
+	if strings.Count(idx, "(a.md)") != 1 || strings.Count(idx, "(c.work.md)") != 1 {
+		t.Fatalf("a line is repeated: %q", idx)
+	}
+}
+
+// The folder moved but the link failed: the notes did move, so the audit row
+// is written, and a status entry keeps the reason.
+func TestMergeLinkFailsAfterMove(t *testing.T) {
+	s, data, r := splitFixture(t)
+	am := acctMem(r, "s")
+	afterMemoryMove = func() { writeNote(t, am, "in the way") }
+	t.Cleanup(func() { afterMemoryMove = nil })
+	var a auditRec
+	s.SetMemoryMerge(hooks(&a, nil))
+	outs := s.MergeSplitMemory()
+	if len(outs) != 1 || !outs[0].Merged || !strings.Contains(outs[0].Reason, "link") {
+		t.Fatalf("outcomes = %+v", outs)
+	}
+	if rows := a.list(); len(rows) != 1 || !strings.HasPrefix(rows[0], "work|s: 2 notes") {
+		t.Fatalf("audit = %v", rows)
+	}
+	if st := readStatus(t, data); st["work/s"].Reason != outs[0].Reason {
+		t.Fatalf("status = %v", st)
+	}
+}
+
+// An unreadable status file is kept aside as .bad, never silently emptied.
+func TestMergeBadStatusFileKeptAside(t *testing.T) {
+	s, data, _ := splitFixture(t)
+	writeNote(t, filepath.Join(data, mergeStatusFile), "not json")
+	var a auditRec
+	s.SetMemoryMerge(hooks(&a, func(string) bool { return true }))
+	s.MergeSplitMemory()
+	if got := readStr(t, filepath.Join(data, mergeStatusFile+".bad")); got != "not json" {
+		t.Fatalf(".bad = %q", got)
+	}
+	if st := readStatus(t, data); st["work/s"].Reason != reasonLive {
+		t.Fatalf("status = %v", st)
 	}
 }
 

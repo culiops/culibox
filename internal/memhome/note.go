@@ -31,6 +31,50 @@ func NoteNameOK(name string) bool {
 	return !strings.EqualFold(name, "MEMORY.md") && noteNameRE.MatchString(name)
 }
 
+// ownNameMax is the longest file name most file systems take (bytes).
+const ownNameMax = 255
+
+// OwnNoteNameOK reports whether name may be a note a person's own Claude Code
+// session wrote, which keeps any name a file can have: it refuses only an
+// empty name, "." and "..", a path separator, a control character, a name
+// longer than 255 bytes, and MEMORY.md in any letter case (the index).
+func OwnNoteNameOK(name string) bool {
+	if name == "" || name == "." || name == ".." || len(name) > ownNameMax || strings.EqualFold(name, "MEMORY.md") {
+		return false
+	}
+	for _, r := range name {
+		if r == '/' || r == '\\' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// PickName is the name CopyOwnNote would use for data, without writing: the
+// first of names that is free (same false) or holds equal bytes (same true).
+// Every name taken by other content: ErrNoRoom.
+func PickName(dst *os.Root, names []string, data []byte) (name string, same bool, err error) {
+	for _, n := range names {
+		if !OwnNoteNameOK(n) {
+			return "", false, ErrBadName
+		}
+		exists, eq, err := existing(dst, n, data)
+		if err != nil {
+			return "", false, err
+		}
+		if !exists || eq {
+			return n, eq, nil
+		}
+	}
+	return "", false, ErrNoRoom
+}
+
+// CopyOwnNote is CopyNote for a person's own note: names are checked with
+// OwnNoteNameOK, and no size cap applies here (the caller sets one).
+func CopyOwnNote(dst *os.Root, names []string, data []byte) (written string, same bool, err error) {
+	return copyNote(dst, names, data, OwnNoteNameOK)
+}
+
 // SHA is the lowercase hex sha256 of b.
 func SHA(b []byte) string { return sha(b) }
 
@@ -77,6 +121,10 @@ func existing(dst *os.Root, name string, data []byte) (exists, same bool, err er
 // a file: a name that holds equal bytes is reported as same, a name that holds
 // anything else (or a link) is skipped. All taken: ErrNoRoom.
 func CopyNote(dst *os.Root, names []string, data []byte) (written string, same bool, err error) {
+	return copyNote(dst, names, data, NoteNameOK)
+}
+
+func copyNote(dst *os.Root, names []string, data []byte, nameOK func(string) bool) (written string, same bool, err error) {
 	var tmp string
 	defer func() {
 		if tmp != "" {
@@ -84,7 +132,7 @@ func CopyNote(dst *os.Root, names []string, data []byte) (written string, same b
 		}
 	}()
 	for _, name := range names {
-		if !NoteNameOK(name) {
+		if !nameOK(name) {
 			return "", false, ErrBadName
 		}
 		exists, eq, err := existing(dst, name, data)

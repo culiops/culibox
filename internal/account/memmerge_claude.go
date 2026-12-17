@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -34,6 +35,9 @@ const (
 	// projectsMax caps the project folders looked at per account.
 	projectsMax = 10000
 )
+
+// afterMemoryMove lets a test act between the move and the link.
+var afterMemoryMove func()
 
 // memRel is projects/<slug>/memory, slash-separated, as boxread wants it.
 func memRel(slug string) string { return path.Join(projectsDir, slug, memoryDir) }
@@ -73,11 +77,16 @@ func splitSlugs(cr *os.Root) []string {
 }
 
 // mergeProjectLocked merges the account's split projects/<slug>/memory into
-// the default's (spec E): tar it into the backup folder, copy each note under
-// a name that never replaces one (<stem>.<account>.md when the name holds other
-// content), append the index lines the default lacks, move the folder into the
-// backup folder and link it. Any failure before the move leaves the account's
-// folder where it is; a later run repeats the steps, which copy nothing twice.
+// the default's (spec E). A dry check comes first (every top-level note
+// readable and given a free name, both indexes readable, the default index not
+// a link), so a project that cannot merge stays split with no backup written.
+// Then: tar it into the backup folder, copy each note under a name that never
+// replaces one (<stem>.<account>.md when the name holds other content), append
+// the index lines the default lacks, move the folder into the backup folder
+// and link it. Any failure before the move leaves the account's folder where it
+// is; a later run repeats the steps, which copy nothing twice. The person's own
+// notes keep any file name and size up to ownNoteMax: only a name no file
+// should have (a path separator, a control character) keeps the project split.
 func (s *Store) mergeProjectLocked(cr *os.Root, acct, slug string, now time.Time) MergeOutcome {
 	out := MergeOutcome{Account: acct, Slug: slug}
 	fail := func(format string, a ...any) MergeOutcome {
@@ -103,6 +112,12 @@ func (s *Store) mergeProjectLocked(cr *os.Root, acct, slug string, now time.Time
 	}
 	defer dr.Close()
 
+	plan, err := planMerge(cr, dr, mem, acct)
+	if err != nil {
+		return fail("%v", err)
+	}
+	out.Kept = len(plan.kept)
+
 	bdir := filepath.Join("backups", mergeBackupPrefix+now.UTC().Format("2006-01-02"))
 	if err := s.root.MkdirAll(bdir, 0o700); err != nil {
 		return fail("the backup folder could not be made: %v", err)
@@ -121,16 +136,23 @@ func (s *Store) mergeProjectLocked(cr *os.Root, acct, slug string, now time.Time
 		return fail("the backup could not be written: %v", err)
 	}
 
-	written, lines, left, newNotes, err := copyNotes(cr, dr, mem, acct)
-	if err != nil {
-		return fail("%v", err)
+	written := map[string]string{}
+	for _, n := range plan.notes {
+		host, same, err := memhome.CopyOwnNote(dr, memhome.ClashNames(n.name, acct), n.data)
+		if err != nil {
+			return fail("%q could not be copied: %v", n.name, err)
+		}
+		if !same {
+			out.Notes++
+		}
+		written[n.name] = host
 	}
-	if err := appendMissingLines(cr, dr, mem, written, lines); err != nil {
+	if err := appendMissingLines(dr, plan, written, acct); err != nil {
 		return fail("the index could not be updated: %v", err)
 	}
-	if len(left) > 0 {
-		log.Printf("memory merge: account %q project %s: %d entries are not notes CuliBox copies and stay in the backup only: %s",
-			acct, slug, len(left), quoteNames(left, 5))
+	if len(plan.kept) > 0 {
+		log.Printf("memory merge: account %q project %s: %d entries are not notes and stay in the backup only: %s",
+			acct, slug, len(plan.kept), quoteNames(plan.kept, 5))
 	}
 
 	// The folder the data root renames must be the very one read above.
@@ -142,13 +164,20 @@ func (s *Store) mergeProjectLocked(cr *os.Root, acct, slug string, now time.Time
 	if err := s.root.Rename(from, filepath.Join(bdir, base)); err != nil {
 		return fail("the memory folder could not be moved into the backup: %v", err)
 	}
+	// From here the notes have moved: the outcome is merged (audited) even
+	// when the link fails, and the reason keeps a status entry.
+	out.Merged, out.Backup = true, filepath.Join(s.dataDir, bdir)
+	if afterMemoryMove != nil {
+		afterMemoryMove()
+	}
 	if err := s.linkMemory(cr, slug); err != nil {
-		return fail("moved into the backup, but the link could not be made: %v", err)
+		out.Reason = fmt.Sprintf("the notes were moved, but the memory link could not be made: %v", err)
+		return out
 	}
 	if t, err := cr.Readlink(mem); err != nil || t != s.defaultMemory(slug) {
-		return fail("moved into the backup, but the link could not be made")
+		out.Reason = "the notes were moved, but the memory link could not be made: something else is at " +
+			filepath.Join(s.Root(acct), "claude", projectsDir, slug, memoryDir)
 	}
-	out.Merged, out.Notes, out.Backup = true, newNotes, filepath.Join(s.dataDir, bdir)
 	return out
 }
 
@@ -270,53 +299,103 @@ func tarDir(cr *os.Root, mem, sub string, tw *tar.Writer, b *tarBudget, depth in
 	return nil
 }
 
-// copyNotes copies each top-level note of cr/mem into dr. written maps an
-// account note name to the name it has in the default (new or equal there);
-// lines holds a generated index line per written note; left names the entries
-// that are not copied (MEMORY.md aside); n counts the notes newly written.
-func copyNotes(cr, dr *os.Root, mem, acct string) (written, lines map[string]string, left []string, n int, err error) {
+// ownNoteMax caps one of the person's own notes the merge copies.
+const ownNoteMax = 16 << 20
+
+type planNote struct {
+	name string
+	data []byte
+}
+
+// mergePlan is what the dry check found: the notes to copy with their bytes,
+// the top-level entries that are not notes (kept in the backup only), and the
+// account's index.
+type mergePlan struct {
+	notes   []planNote
+	kept    []string
+	acctIdx []byte
+}
+
+// isNoteName reports whether a top-level entry name is a note: *.md (any
+// letter case), MEMORY.md aside.
+func isNoteName(name string) bool {
+	return strings.HasSuffix(strings.ToLower(name), ".md") && !strings.EqualFold(name, indexName)
+}
+
+// planMerge reads every top-level note of cr/mem and checks, writing nothing,
+// that the merge can finish: each regular *.md is readable, within ownNoteMax
+// and has a free name in dr, the account index is readable, and the default
+// MEMORY.md is a regular file (or missing) within mergeIndexMax. A failure
+// names the notes it is about.
+func planMerge(cr, dr *os.Root, mem, acct string) (*mergePlan, error) {
 	ents, more, ok := boxread.ReadDirIn(cr, mem, tarMaxFiles)
 	if !ok || more {
-		return nil, nil, nil, 0, errors.New("the memory folder could not be listed")
+		return nil, errors.New("the memory folder could not be listed")
 	}
 	sort.Slice(ents, func(i, j int) bool { return ents[i].Name < ents[j].Name })
-	written, lines = map[string]string{}, map[string]string{}
+	p := &mergePlan{}
+	var bad, tooBig, noRoom []string
+	total := 0
 	for _, e := range ents {
-		if strings.EqualFold(e.Name, indexName) {
+		switch {
+		case strings.EqualFold(e.Name, indexName):
 			continue
-		}
-		if e.Mode != 0 || !memhome.NoteNameOK(e.Name) || e.Size > memhome.NoteMax {
-			left = append(left, e.Name)
+		case !isNoteName(e.Name) || e.Mode != 0:
+			p.kept = append(p.kept, e.Name) // a folder, a link, another file
+			continue
+		case !memhome.OwnNoteNameOK(e.Name):
+			bad = append(bad, e.Name)
+			continue
+		case e.Size > ownNoteMax:
+			tooBig = append(tooBig, e.Name)
 			continue
 		}
 		f, _, ok := boxread.OpenIn(cr, path.Join(mem, e.Name))
 		if !ok {
-			return nil, nil, nil, 0, fmt.Errorf("%s could not be read", e.Name)
+			return nil, fmt.Errorf("%q could not be read", e.Name)
 		}
-		data, rerr := io.ReadAll(io.LimitReader(f, memhome.NoteMax+1))
+		data, err := io.ReadAll(io.LimitReader(f, ownNoteMax+1))
 		f.Close()
-		if rerr != nil {
-			return nil, nil, nil, 0, fmt.Errorf("%s could not be read: %v", e.Name, rerr)
+		if err != nil {
+			return nil, fmt.Errorf("%q could not be read: %v", e.Name, err)
 		}
-		if len(data) > memhome.NoteMax {
-			left = append(left, e.Name)
+		if len(data) > ownNoteMax {
+			tooBig = append(tooBig, e.Name)
 			continue
 		}
+		if total += len(data); total > tarMaxBytes {
+			return nil, fmt.Errorf("the notes are larger than %d MiB in all", tarMaxBytes>>20)
+		}
 		names := memhome.ClashNames(e.Name, acct)
-		host, same, cerr := memhome.CopyNote(dr, names, data)
-		if errors.Is(cerr, memhome.ErrNoRoom) {
-			return nil, nil, nil, 0, fmt.Errorf("%s could not be copied: %s and %s in the default memory hold other notes", e.Name, names[0], names[1])
+		if _, _, err := memhome.PickName(dr, names, data); errors.Is(err, memhome.ErrNoRoom) {
+			noRoom = append(noRoom, e.Name)
+			continue
+		} else if err != nil {
+			return nil, fmt.Errorf("%q has no name it can take in the default memory: %v", e.Name, err)
 		}
-		if cerr != nil {
-			return nil, nil, nil, 0, fmt.Errorf("%s could not be copied: %v", e.Name, cerr)
-		}
-		if !same {
-			n++
-		}
-		written[e.Name] = host
-		lines[e.Name] = memhome.NoteLine(e.Name, host, data, "note from account "+acct)
+		p.notes = append(p.notes, planNote{e.Name, data})
 	}
-	return written, lines, left, n, nil
+	var why []string
+	if len(bad) > 0 {
+		why = append(why, "notes with a name CuliBox does not copy (a path separator, a control character or over 255 bytes): "+quoteNames(bad, 5))
+	}
+	if len(tooBig) > 0 {
+		why = append(why, fmt.Sprintf("notes over %d MiB: %s", ownNoteMax>>20, quoteNames(tooBig, 5)))
+	}
+	if len(noRoom) > 0 {
+		why = append(why, "notes whose name and <name>."+acct+".md both hold other notes in the default memory: "+quoteNames(noRoom, 5))
+	}
+	if len(why) > 0 {
+		return nil, errors.New(strings.Join(why, "; "))
+	}
+	var err error
+	if p.acctIdx, err = readIndex(cr, path.Join(mem, indexName)); err != nil {
+		return nil, fmt.Errorf("the account's MEMORY.md could not be read: %v", err)
+	}
+	if _, err := readIndex(dr, indexName); err != nil {
+		return nil, fmt.Errorf("the default MEMORY.md could not be read: %v", err)
+	}
+	return p, nil
 }
 
 // readIndex reads root/rel (a regular file, no link followed); a missing file
@@ -340,50 +419,74 @@ func readIndex(root *os.Root, rel string) ([]byte, error) {
 	return b, nil
 }
 
-// appendMissingLines appends to the default index one line for each written
-// note it does not link yet: the account's own line with its link pointed at
-// the written name, in the account index's order, else the generated line.
-func appendMissingLines(cr, dr *os.Root, mem string, written, lines map[string]string) error {
-	acctIdx, err := readIndex(cr, path.Join(mem, indexName))
-	if err != nil {
-		return err
+// linkedTargets is every relative link target of index, as written and
+// percent-decoded.
+func linkedTargets(index []byte) map[string]bool {
+	linked := map[string]bool{}
+	for _, l := range strings.Split(string(index), "\n") {
+		for _, t := range memhome.LineTargets(l) {
+			linked[t] = true
+			if u, err := url.PathUnescape(t); err == nil {
+				linked[u] = true
+			}
+		}
 	}
+	return linked
+}
+
+// appendMissingLines appends to the default index the lines for the written
+// notes it does not link yet: each account index line that links one or more
+// of them, once, with every such link pointed at the written name, in the
+// account index's order; then a generated line for each note no account line
+// covered.
+func appendMissingLines(dr *os.Root, p *mergePlan, written map[string]string, acct string) error {
 	defIdx, err := readIndex(dr, indexName)
 	if err != nil {
 		return err
 	}
-	linked := map[string]bool{}
-	for _, e := range memhome.IndexLinks(defIdx) {
-		linked[e.Target] = true
-	}
-	add := func(host, line string) error {
-		if linked[host] {
-			return nil
+	linked := linkedTargets(defIdx)
+	covered := map[string]bool{}
+	for _, l := range strings.Split(string(p.acctIdx), "\n") {
+		l = strings.TrimRight(l, "\r")
+		line, missing := l, false
+		var hit bool
+		for _, t := range memhome.LineTargets(l) {
+			name := t
+			if u, err := url.PathUnescape(t); err == nil {
+				name = u
+			}
+			host, ok := written[name]
+			if !ok {
+				continue
+			}
+			hit, covered[name] = true, true
+			if to := memhome.LinkPath(host); to != t {
+				line = memhome.RewriteLinkTarget(line, t, to)
+			}
+			if !linked[host] {
+				missing = true
+			}
+		}
+		if !hit || !missing {
+			continue
 		}
 		if err := memhome.AppendIndexLine(dr, line); err != nil {
 			return err
 		}
-		linked[host] = true
-		return nil
+		for k, v := range linkedTargets([]byte(line)) {
+			linked[k] = v
+		}
 	}
-	for _, e := range memhome.IndexLinks(acctIdx) {
-		host, ok := written[e.Target]
-		if !ok {
+	for _, n := range p.notes {
+		host := written[n.name]
+		if covered[n.name] || linked[host] {
 			continue
 		}
-		if err := add(host, memhome.RewriteLinkTarget(e.Line, e.Target, host)); err != nil {
+		line := memhome.NoteLine(n.name, memhome.LinkPath(host), n.data, "note from account "+acct)
+		if err := memhome.AppendIndexLine(dr, line); err != nil {
 			return err
 		}
-	}
-	names := make([]string, 0, len(written))
-	for n := range written {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		if err := add(written[n], lines[n]); err != nil {
-			return err
-		}
+		linked[host] = true
 	}
 	return nil
 }

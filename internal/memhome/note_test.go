@@ -245,3 +245,62 @@ func TestNoteLineFallback(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A user's own note keeps any name a file can have, but never a path, a
+// control character or the index's name.
+func TestOwnNoteNameOK(t *testing.T) {
+	for _, n := range []string{"a.md", "ghi chú.md", "Quy tắc (cũ).md", strings.Repeat("x", 230) + ".md", ".x.md"} {
+		if !OwnNoteNameOK(n) {
+			t.Errorf("%q refused", n)
+		}
+	}
+	for _, n := range []string{"", ".", "..", "MEMORY.md", "memory.MD", "a/b.md", `a\b.md`, "a\tb.md", "a\x7fb.md", strings.Repeat("x", 254) + ".md"} {
+		if OwnNoteNameOK(n) {
+			t.Errorf("%q accepted", n)
+		}
+	}
+}
+
+func TestCopyOwnNoteAndPickName(t *testing.T) {
+	d := t.TempDir()
+	r := openRoot(t, d)
+	if err := os.WriteFile(filepath.Join(d, "ghi chú.md"), []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	names := ClashNames("ghi chú.md", "work")
+	if got, same, err := PickName(r, names, []byte("mine")); err != nil || same || got != "ghi chú.work.md" {
+		t.Fatalf("PickName = %q %v %v", got, same, err)
+	}
+	if _, err := os.Lstat(filepath.Join(d, "ghi chú.work.md")); !os.IsNotExist(err) {
+		t.Fatal("PickName wrote a file")
+	}
+	big := []byte(strings.Repeat("y", 300<<10))
+	if got, same, err := CopyOwnNote(r, names, big); err != nil || same || got != "ghi chú.work.md" {
+		t.Fatalf("CopyOwnNote = %q %v %v", got, same, err)
+	}
+	if got, same, err := PickName(r, names, big); err != nil || !same || got != "ghi chú.work.md" {
+		t.Fatalf("PickName after copy = %q %v %v", got, same, err)
+	}
+	if _, _, err := PickName(r, []string{"a/b.md"}, big); !errors.Is(err, ErrBadName) {
+		t.Fatalf("a path: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "x.md"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "x.work.md"), []byte("2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := PickName(r, ClashNames("x.md", "work"), []byte("3")); !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("no room: %v", err)
+	}
+}
+
+func TestLineTargetsAndLinkPath(t *testing.T) {
+	got := LineTargets("- [A](a.md) and [C](ghi%20chú.md), [web](https://x.y/z.md), [top](#t), [abs](/etc/p.md)")
+	if strings.Join(got, "|") != "a.md|ghi%20chú.md" {
+		t.Fatalf("LineTargets = %q", got)
+	}
+	if got := LinkPath("ghi chú (1)%.md"); got != "ghi%20chú%20%281%29%25.md" {
+		t.Fatalf("LinkPath = %q", got)
+	}
+}

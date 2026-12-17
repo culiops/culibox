@@ -237,6 +237,24 @@ func IndexLinks(index []byte) []IndexEntry {
 	return out
 }
 
+// LineTargets lists every relative link target of line (not a URL, an anchor
+// or an absolute path), in order, as written (percent-escapes kept).
+func LineTargets(line string) []string {
+	var out []string
+	for _, m := range anyRelLink.FindAllStringSubmatch(line, -1) {
+		if !urlScheme.MatchString(m[1]) {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+var linkEscaper = strings.NewReplacer("%", "%25", " ", "%20", "(", "%28", ")", "%29")
+
+// LinkPath is a note file name as a markdown link target: "%", space and
+// parentheses percent-escaped, so a name like "ghi chú.md" stays one link.
+func LinkPath(name string) string { return linkEscaper.Replace(name) }
+
 // RewriteLinkTarget changes every link `](from)` in line to `](to)`.
 func RewriteLinkTarget(line, from, to string) string {
 	return strings.ReplaceAll(line, "]("+from+")", "]("+to+")")

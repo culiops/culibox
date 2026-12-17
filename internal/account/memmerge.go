@@ -53,22 +53,40 @@ func (h *MergeHooks) now() time.Time {
 	return h.Now()
 }
 
-// MergeOutcome is what happened to one split project. Reason says why it was
-// not merged; Notes and Backup are set for a merged one.
+// MergeOutcome is what happened to one split project. Merged means the notes
+// moved into the default memory (audited); Reason, when set, is why the
+// project is not shared yet: not merged, or merged but not linked. It keeps a
+// status entry either way.
 type MergeOutcome struct {
 	Account, Slug, Reason string
 	Merged                bool
 	Notes                 int    // notes newly written into the default memory
+	Kept                  int    // top-level entries that are not notes, kept in the backup only
 	Backup                string // the backup folder holding the tar and the old folder
 }
 
 // LogLine is the outcome as one log line.
 func (o MergeOutcome) LogLine() string {
+	if o.Merged && o.Reason != "" {
+		return fmt.Sprintf("memory merge: account %q project %s: %s; backup in %s", o.Account, o.Slug, o.Reason, o.Backup)
+	}
 	if o.Merged {
 		return fmt.Sprintf("memory merge: account %q project %s: %s written into the default memory; backup in %s",
-			o.Account, o.Slug, notesWord(o.Notes), o.Backup)
+			o.Account, o.Slug, o.detail(), o.Backup)
 	}
 	return fmt.Sprintf("memory merge: account %q project %s keeps its own memory: %s", o.Account, o.Slug, o.Reason)
+}
+
+// detail is the audit row's text: counts only, never content.
+func (o MergeOutcome) detail() string {
+	d := notesWord(o.Notes)
+	switch {
+	case o.Kept == 1:
+		d += ", 1 other file kept in backup"
+	case o.Kept > 1:
+		d += fmt.Sprintf(", %d other files kept in backup", o.Kept)
+	}
+	return d
 }
 
 func notesWord(n int) string {
@@ -155,7 +173,7 @@ func auditMerged(h *MergeHooks, outs []MergeOutcome) {
 		if !o.Merged {
 			continue
 		}
-		if err := h.Audit(o.Account, fmt.Sprintf("%s: %s", o.Slug, notesWord(o.Notes))); err != nil {
+		if err := h.Audit(o.Account, o.Slug+": "+o.detail()); err != nil {
 			log.Printf("memory merge: audit row for account %q project %s not written: %v", o.Account, o.Slug, err)
 		}
 	}
@@ -248,12 +266,17 @@ func readMergeStatus(root *os.Root) (st mergeStatus, present bool, err error) {
 }
 
 // recordStatusLocked drops every entry drop matches, then adds one for each
-// outcome that was not merged. An unreadable file is started afresh.
+// outcome with a reason (not merged, or moved but not linked). An unreadable
+// file is kept aside as <name>.bad, never emptied in place.
 func (s *Store) recordStatusLocked(outs []MergeOutcome, drop func(key string) bool, now time.Time) {
 	st, present, err := readMergeStatus(s.root)
 	if err != nil {
-		log.Printf("memory merge: %v (writing it afresh)", err)
-		st = mergeStatus{Split: map[string]splitEntry{}}
+		if rerr := s.root.Rename(mergeStatusFile, mergeStatusFile+".bad"); rerr != nil {
+			log.Printf("memory merge: %v; it could not be kept aside (%v), so it is left as it is", err, rerr)
+			return
+		}
+		log.Printf("memory merge: %v; kept aside as %s.bad, a new one is written", err, mergeStatusFile)
+		st, present, err = mergeStatus{Split: map[string]splitEntry{}}, false, nil
 	}
 	st.Version = 1
 	before := len(st.Split)
@@ -263,14 +286,14 @@ func (s *Store) recordStatusLocked(outs []MergeOutcome, drop func(key string) bo
 		}
 	}
 	for _, o := range outs {
-		if !o.Merged {
+		if o.Reason != "" {
 			st.Split[o.Account+"/"+o.Slug] = splitEntry{Reason: o.Reason, At: now.UTC().Format(time.RFC3339)}
 		}
 	}
 	if !present && len(st.Split) == 0 {
 		return
 	}
-	if present && err == nil && before == 0 && len(st.Split) == 0 {
+	if present && before == 0 && len(st.Split) == 0 {
 		return // nothing was split and nothing is
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
