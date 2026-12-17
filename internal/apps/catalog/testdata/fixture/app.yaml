@@ -1,0 +1,76 @@
+app: fixture
+version: 1.0.0
+summary: A small test app that collects numbers, thinks about them and writes a short report.
+workspace: none
+schedule:
+  default: "0 7 * * 1"
+  timezone: host
+  missed: catch_up_once
+params:
+  window_days:
+    type: int
+    default: 30
+    label: Days to look back
+  note:
+    type: string
+    optional: true
+    label: A note for the report
+state:
+  migrate: [python3, scripts/migrate.py]
+sources:
+  demo:
+    label: Demo account
+    aws:
+      actions:
+        - ce:GetCostAndUsage
+        - ce:GetDimensionValues
+    egress:
+      - ce.us-east-1.amazonaws.com
+      - sts.us-east-1.amazonaws.com
+    paid_api:
+      name: Cost Explorer API
+      usd_per_request: 0.01
+      per_run_requests: 20
+      per_month_usd: 5
+      backfill_requests: 100
+      typical_requests: 6
+steps:
+  - id: collect
+    kind: code
+    command: [python3, scripts/collect.py]
+    sources: demo
+    state: write
+    limits:
+      minutes: 10
+  - id: think
+    kind: agent
+    inputs: [collect]
+    when: "collect.count > 0"
+    sources: none
+    state: read
+    prompt: prompts/think.md
+    output_schema: schemas/think.json
+    model: sonnet
+    limits:
+      usd: 1.5
+      minutes: 15
+  - id: check
+    kind: code
+    command: [python3, scripts/check.py]
+    inputs: [think]
+    sources: none
+    state: read
+    retry_agent:
+      step: think
+      max: 1
+    limits:
+      minutes: 2
+  - id: report
+    kind: code
+    command: [python3, scripts/report.py]
+    inputs: [collect, think, check]
+    sources: none
+    state: read
+    files: [report.md, report.json]
+    limits:
+      minutes: 2

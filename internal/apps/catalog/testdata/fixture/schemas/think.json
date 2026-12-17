@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["headline", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "headline": {"type": "string", "minLength": 1, "maxLength": 200},
+    "notes": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 300}}
+  }
+}
