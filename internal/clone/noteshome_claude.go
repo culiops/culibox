@@ -73,6 +73,19 @@ func NotesHome(dataDir, stateRoot, cloneDir string) NotesResult {
 	return res
 }
 
+// ownedName is the host name the ledger may claim for a note CopyNote placed
+// at written. A box owns only a file it wrote: a name that already held the
+// same bytes (the host's note, another clone's, a racing writer's) is never
+// claimed, or the box's next edit would replace it. An entry that already
+// owned written from an earlier real write keeps it. "" claims nothing: the
+// note counts as home under the host's name and a later edit gets a clash name.
+func ownedName(entry noteEntry, has bool, written string, same bool) string {
+	if !same || (has && entry.Host == written) {
+		return written
+	}
+	return ""
+}
+
 func resolvedDir(p string) string {
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return r
@@ -216,7 +229,7 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesRe
 				continue // not in the ledger: the next run adds the line
 			}
 		}
-		changes[name] = noteEntry{Host: written, SHA: sum}
+		changes[name] = noteEntry{Host: ownedName(entry, has, written, same), SHA: sum}
 	}
 	if len(changes) > 0 {
 		if err := updateMemRecord(dataDir, key, func(r *memRecord) error {

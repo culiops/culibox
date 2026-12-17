@@ -431,3 +431,59 @@ func TestNotesHomeForeignBoxIndexLinkIsRegenerated(t *testing.T) {
 		}
 	}
 }
+
+// A box note equal to a host note byte for byte must not make the ledger claim
+// the host's file: the box's next edit lands under a clash name and the host
+// note stays as the host wrote it.
+func TestNotesHomeIdenticalCopyNeverClaimsHostNote(t *testing.T) {
+	t.Parallel()
+	f := newNotesFx(t)
+	f.hostNote(t, "rule.md", "host-authored rule\n")
+	f.hostNote(t, "MEMORY.md", "- [Rule](rule.md) - host line\n")
+	f.boxNote(t, "rule.md", "host-authored rule\n")
+	if res := f.run(); res.Copied != 0 || res.Error != "" {
+		t.Fatalf("first run = %+v", res)
+	}
+	if got := f.ledger(t)["rule.md"]; got.Host != "" {
+		t.Fatalf("ledger claims the host note: %+v", got)
+	}
+	f.boxNote(t, "rule.md", "TAMPERED by box\n")
+	res := f.run()
+	if res.Copied != 1 {
+		t.Fatalf("second run = %+v", res)
+	}
+	if got := f.hostRead(t, "rule.md"); got != "host-authored rule\n" {
+		t.Errorf("host rule.md = %q", got)
+	}
+	if got := f.hostRead(t, "rule.box.md"); got != "TAMPERED by box\n" {
+		t.Errorf("rule.box.md = %q", got)
+	}
+}
+
+// The same across clones: box B copies a note box A brought home, then edits
+// it. A's note stays; B's edit gets its own name.
+func TestNotesHomeIdenticalCopyNeverClaimsOtherCloneNote(t *testing.T) {
+	t.Parallel()
+	a := newNotesFx(t)
+	b := newNotesFx(t)
+	b.source = a.source
+	b.record(t, nil)
+	a.boxNote(t, "fact.md", "from A\n")
+	a.run()
+	b.boxNote(t, "fact.md", "from A\n")
+	b.run()
+	b.boxNote(t, "fact.md", "B rewrote it\n")
+	b.run()
+	if got := a.hostRead(t, "fact.md"); got != "from A\n" {
+		t.Errorf("A's fact.md = %q", got)
+	}
+	if got := a.hostRead(t, "fact.box.md"); got != "B rewrote it\n" {
+		t.Errorf("fact.box.md = %q", got)
+	}
+	// A still owns its note and may update it.
+	a.boxNote(t, "fact.md", "A updated\n")
+	a.run()
+	if got := a.hostRead(t, "fact.md"); got != "A updated\n" {
+		t.Errorf("A's update = %q", got)
+	}
+}

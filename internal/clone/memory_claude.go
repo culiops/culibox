@@ -43,7 +43,8 @@ type memRecord struct {
 }
 
 // noteEntry ties a box note to the host note it was brought home as. Host ""
-// means the box note was seeded as already home under its own name.
+// means the box note was seeded as already home under its own name, or matched
+// a host file byte for byte that the box did not write: it owns no host file.
 type noteEntry struct {
 	Host string `json:"host"`
 	SHA  string `json:"sha256"`
