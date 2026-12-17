@@ -2,12 +2,15 @@
 import json
 import os
 
-with open(os.path.join("in", "think", "output.json")) as f:
-    think = json.load(f)
-
 verdict = {"check": "pass", "message": ""}
-if not think.get("headline"):
-    verdict = {"check": "retry", "message": "The headline is empty. Write one sentence."}
+
+# The agent step can be skipped by its when; then there is nothing to check.
+path = os.path.join("in", "think", "output.json")
+if os.path.exists(path):
+    with open(path) as f:
+        think = json.load(f)
+    if not think.get("headline"):
+        verdict = {"check": "retry", "message": "The headline is empty. Write one sentence."}
 
 os.makedirs("out", exist_ok=True)
 with open(os.path.join("out", "output.json"), "w") as f:

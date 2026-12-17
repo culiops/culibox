@@ -107,7 +107,7 @@ type Retry struct {
 // declare. It does not check values; see Validate.
 func Parse(data []byte) (*Manifest, error) {
 	if len(data) > MaxBytes {
-		return nil, fmt.Errorf("app.yaml is %d bytes, over the 64 KiB limit", len(data))
+		return nil, fmt.Errorf("app.yaml is %d bytes, over the %d KiB limit", len(data), MaxBytes>>10)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)

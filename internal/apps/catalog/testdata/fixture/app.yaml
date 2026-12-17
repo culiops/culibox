@@ -23,7 +23,7 @@ sources:
     aws:
       actions:
         - ce:GetCostAndUsage
-        - ce:GetDimensionValues
+        - ce:GetTags
     egress:
       - ce.us-east-1.amazonaws.com
       - sts.us-east-1.amazonaws.com

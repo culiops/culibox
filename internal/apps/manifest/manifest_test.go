@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -96,8 +97,12 @@ func TestParseRefusesShellString(t *testing.T) {
 	if data == string(fixtureBytes(t)) {
 		t.Fatal("test fixture edit did not apply")
 	}
-	if _, err := Parse([]byte(data)); err == nil {
+	_, err := Parse([]byte(data))
+	if err == nil {
 		t.Fatal("a shell string for command was accepted")
+	}
+	if !strings.Contains(err.Error(), "command") && !strings.Contains(err.Error(), "unmarshal") {
+		t.Errorf("error does not say why: %v", err)
 	}
 }
 
@@ -107,8 +112,8 @@ func TestParseSizeCap(t *testing.T) {
 	if err == nil {
 		t.Fatal("manifest over the cap accepted")
 	}
-	if !strings.Contains(err.Error(), "64 KiB") {
-		t.Errorf("error = %v", err)
+	if want := fmt.Sprintf("%d KiB", MaxBytes>>10); !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %v, want it to say %q", err, want)
 	}
 	// Exactly at the cap is fine for the size check (padding with comment lines).
 	pad := MaxBytes - len(fixtureBytes(t)) - 3 // "\n# " is 3 bytes
