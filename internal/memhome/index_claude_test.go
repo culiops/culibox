@@ -322,3 +322,14 @@ func TestWrittenBlockWithinByteCap(t *testing.T) {
 		}
 	}
 }
+
+// An index line from a box loses Unicode line and paragraph separators and
+// bidi controls too, as clone.Sanitize does: no visual line break or reorder
+// reaches the host MEMORY.md.
+func TestCleanLineDropsUnicodeSeparatorsAndBidi(t *testing.T) {
+	in := "- [a](a.md) x\u2028y\u2029z \u202aA\u202bB\u202cC\u202dD\u202eE \u2066F\u2067G\u2068H\u2069I"
+	got := cleanLine(in)
+	if got != "- [a](a.md) xyz ABCDE FGHI" {
+		t.Fatalf("cleanLine = %q", got)
+	}
+}

@@ -262,11 +262,15 @@ func RewriteLinkTarget(line, from, to string) string {
 
 const indexLineMax = 300
 
-// cleanLine drops control characters and caps the line at indexLineMax bytes
+// cleanLine drops control characters, Unicode line and paragraph separators
+// and bidi controls (the set clone.Sanitize replaces), and caps the line at indexLineMax bytes
 // on a rune boundary.
 func cleanLine(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+		switch {
+		case r < 0x20, r == 0x7f, r >= 0x80 && r < 0xa0, // C0, DEL, C1
+			r == 0x2028, r == 0x2029, // line and paragraph separators
+			r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069: // bidi embeddings, overrides, isolates
 			return -1
 		}
 		return r
