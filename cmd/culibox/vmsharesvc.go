@@ -16,7 +16,6 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/broker"
-	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/vmshares"
@@ -97,8 +96,7 @@ var _ web.VMFolders = (*vmShareSvc)(nil)
 // newVMShareSvc loads vm-shares.json, or derives and saves it on the first run
 // (the narrowest list that keeps today's profiles working). A damaged file is
 // never overwritten: the service reports it and refuses every write and apply.
-// memoryDirs may be nil.
-func newVMShareSvc(dataDir string, env vmshares.Env, ctl vmControl, profiles func() []vmshares.Profile, recorded func() []string, memoryDirs func() []string, audit vmAuditFunc, logf func(string, ...any)) (*vmShareSvc, error) {
+func newVMShareSvc(dataDir string, env vmshares.Env, ctl vmControl, profiles func() []vmshares.Profile, recorded func() []string, audit vmAuditFunc, logf func(string, ...any)) (*vmShareSvc, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -125,9 +123,6 @@ func newVMShareSvc(dataDir string, env vmshares.Env, ctl vmControl, profiles fun
 		in := vmshares.DeriveInput{Profiles: profiles(), Env: env}
 		if recorded != nil {
 			in.Recorded = recorded()
-		}
-		if memoryDirs != nil {
-			in.MemoryDirs = memoryDirs()
 		}
 		out, skipped := vmshares.Derive(in)
 		for _, k := range skipped {
@@ -663,7 +658,6 @@ func (s *vmShareSvc) Check(path string) (string, bool, error) {
 }
 
 // vmProfiles maps the merged profiles to what shares care about: boxed ones only.
-// memRoot is the config bundle source ("" with the bundle off).
 func vmProfiles(cfg config.Config, all []config.AgentConfig) []vmshares.Profile {
 	out := []vmshares.Profile{}
 	for _, a := range all {
@@ -675,24 +669,10 @@ func vmProfiles(cfg config.Config, all []config.AgentConfig) []vmshares.Profile 
 	return out
 }
 
-// vmMemoryDirs are the project-memory folders of the clone profiles' originals.
-func vmMemoryDirs(memRoot string, profiles []vmshares.Profile) []string {
-	out := []string{}
-	if !filepath.IsAbs(memRoot) {
-		return out
-	}
-	for _, p := range profiles {
-		if p.Clone {
-			out = append(out, clone.MemoryDir(memRoot, p.CloneOf))
-		}
-	}
-	return out
-}
-
 // bootVMFolders builds the folder service on macOS and logs the whole-home
 // warning; nil (never a typed nil) without a VM. A failure to build is logged and
 // leaves the VM with the list bootShares read.
-func bootVMFolders(layer *boxLayer, cfg config.Config, all func() []config.AgentConfig, recorded func() []string, memRoot string, sessions func() []session.Info, audit vmAuditFunc) web.VMFolders {
+func bootVMFolders(layer *boxLayer, cfg config.Config, all func() []config.AgentConfig, recorded func() []string, sessions func() []session.Info, audit vmAuditFunc) web.VMFolders {
 	if layer == nil || layer.vm == nil {
 		return nil
 	}
@@ -700,7 +680,7 @@ func bootVMFolders(layer *boxLayer, cfg config.Config, all func() []config.Agent
 	ctl := newLayerVMControl(layer, sessions)
 	profiles := func() []vmshares.Profile { return vmProfiles(cfg, all()) }
 	svc, err := newVMShareSvc(layer.dataDir, vmshares.Env{Home: vc.Home, DataRoot: vc.Root, Fold: vc.Fold, Protected: layer.protected}, ctl, profiles, recorded,
-		func() []string { return vmMemoryDirs(memRoot, profiles()) }, audit, log.Printf)
+		audit, log.Printf)
 	if err != nil {
 		log.Printf("box VM folders: %v; the folder list cannot be managed from here", err)
 		// Every share refusal points to Settings › VM folders: keep the page,

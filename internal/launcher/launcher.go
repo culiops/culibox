@@ -382,6 +382,24 @@ func (l *AgentLauncher) LoginDir(name string) (string, error) {
 	return "", errors.New("launcher: these accounts have no login folder")
 }
 
+// memoryLinker is optionally implemented by the account resolver:
+// LinkProjectMemory links a host session's project memory (*account.Store does).
+type memoryLinker interface {
+	LinkProjectMemory(name, cwd string) error
+}
+
+// LinkProjectMemory delegates to the account resolver. A resolver without it
+// (or none) has nothing to link: nil.
+func (l *AgentLauncher) LinkProjectMemory(name, cwd string) error {
+	l.mu.Lock()
+	r := l.accounts
+	l.mu.Unlock()
+	if ml, ok := r.(memoryLinker); ok {
+		return ml.LinkProjectMemory(name, cwd)
+	}
+	return nil
+}
+
 // SetAccountTokenStore installs the store-only resolver behind an account's own
 // pasted token (see acctTokenStore). Call at boot.
 func (l *AgentLauncher) SetAccountTokenStore(r SecretResolver) {

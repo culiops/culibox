@@ -2937,6 +2937,12 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
   // Work that has not come home: a line of its own under the sub-line (no chip: the row keeps one) and a line of the tooltip.
   const nhl = s.clone_of && !li.classList.contains("nested") ? notHomeRowLine(s) : null;
   if (nhl) facts.push(nhl.textContent);
+  // What came home besides branches, and what did not (#459, #316): one line each, from the latest return. That is the
+  // session's own s.return (after an agent turn, at exit, Bring work home now), else the spawn-time s.clone.return. A
+  // later return that brought nothing shows none. Server and box strings: text only.
+  const lastRet = s.return || (s.clone && s.clone.return);
+  const hcl = s.clone_of && !li.classList.contains("nested") ? homeCopyLines(lastRet && lastRet.copied) : [];
+  for (const l of hcl) facts.push(l.text);
   li.title = facts.join("\n");
   // No per-session cost on the row (the M1 frames draw none; founder 2026-11-08): the pane
   // header's meta and Analytics show it.
@@ -2986,6 +2992,13 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
   }
   // Work that has not come home (#424): its own line, whether or not the sub-line above is amber. It opens the project's Branches.
   if (nhl) grow.appendChild(nhl);
+  for (const l of hcl) {
+    const d = document.createElement("div");
+    d.className = "sub home-line";
+    d.textContent = l.text;
+    if (l.title) d.title = l.title;
+    grow.appendChild(d);
+  }
   // Its CPU and memory, then the box's memory-cap and OOM warnings (#130, resline.js). The phone keeps only the guard
   // warning (#400): it comes from the session record, so it needs no poll.
   if (typeof resRowEls === "function") grow.append(...(phone ? resRowEls(s, { guardOnly: true }) : resRowEls(s)));

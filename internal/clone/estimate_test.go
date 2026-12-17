@@ -381,7 +381,7 @@ func TestPrepareRefusesNotEnough(t *testing.T) {
 	e.Estimate = func(context.Context, string, string) (Estimate, error) {
 		return Estimate{GitBytes: 1, Enough: false}, nil
 	}
-	if _, _, err := Prepare(context.Background(), e, f.c, false); !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "not enough free disk") {
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{}); !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "not enough free disk") {
 		t.Fatalf("Prepare = %v, want the not-enough refusal", err)
 	}
 }

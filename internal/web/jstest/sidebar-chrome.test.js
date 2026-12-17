@@ -398,7 +398,7 @@ function paintRow(s, over) {
     ...iconStubs(() => new El("svg")),
     rowChip: () => null, acctBadge: () => null, awsBadge: () => null, fmtSessionCost: () => "", tierBadge: () => null,
     rowSubline: D.rowSubline, rowMenuOpenFor: () => false, openSessionMenu: () => {}, openTerminal: () => {}, openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "", handbackLine: () => null,
-    sessionNotHomeLine: () => "", profiles: [], sessionNotHomeState: WH.sessionNotHomeState, notHomeTitle: WH.notHomeTitle,
+    sessionNotHomeLine: () => "", profiles: [], sessionNotHomeState: WH.sessionNotHomeState, notHomeTitle: WH.notHomeTitle, homeCopyLines: WH.homeCopyLines,
   };
   vm.runInNewContext(fn(app, "rowChipEls") + "\n" + fn(read("safetyhome.js"), "safetyHomeLink") + "\n" + fn(app, "notHomeRowLine") + "\n" + fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", Object.assign(ctx, { li, sname, grow, s }, over && over.ctx));
   return { li, sname, grow, sub: grow.children[0] };
@@ -603,4 +603,29 @@ test("a clone row's not-home line is drawn from a session's return.not_home or i
   assert.equal(nhLine(draw({ ...base, return: { not_home: nh } }, [], true)), undefined, "nested");
   assert.equal(nhLine(draw(base, [{ name: "other", not_home: { branches: nh } }])), undefined, "agent does not match a listed project");
   assert.equal(nhLine(draw({ ...base, return: { not_home: 2 } })), undefined, "a count is not a list of branches");
+});
+
+// What came home (#459, #316) is read from the session's latest return: the top-level s.return after an agent
+// turn, at exit or Bring work home now; s.clone.return is only the spawn-time one.
+const homeLines = (r) => r.grow.children.filter((c) => /\bhome-line\b/.test(c.className || "")).map((c) => c.textContent);
+test("the row's home-copy lines come from the latest return and go away with it", () => {
+  const base = { id: "c", name: "c", clone_of: "/r", activity: "idle" };
+  const spawn = { copied: { docs: 2 } };
+  const turn = paintRow({ ...base, clone: { return: spawn }, return: { copied: { notes: 1 } } });
+  assert.deepEqual(homeLines(turn), ["Brought home: 1 memory note"]);
+  const later = paintRow({ ...base, clone: { return: spawn }, return: { at: "2026-12-17T10:00:00Z" } });
+  assert.deepEqual(homeLines(later), [], "a later return that brought nothing shows no line, whatever the spawn return held");
+  const spawnOnly = paintRow({ ...base, clone: { return: spawn } });
+  assert.deepEqual(homeLines(spawnOnly), ["Brought home: 2 docs"], "before any turn the spawn return is the latest");
+});
+
+test("the home-copy line wraps on desktop and phone instead of being cut", () => {
+  const css = (f) => read(f).match(/#sessions \.drow \.sub\.home-line \{[^}]*\}/);
+  for (const f of ["desktop.css", "phone.css"]) {
+    const rule = css(f);
+    assert.ok(rule, f + " has a .home-line rule");
+    assert.match(rule[0], /white-space: normal/, f);
+    assert.match(rule[0], /overflow-wrap: anywhere/, f);
+    assert.doesNotMatch(rule[0], /text-overflow: ellipsis/, f);
+  }
 });

@@ -42,7 +42,7 @@ func TestNewCloneHooks(t *testing.T) {
 	if _, owned := h.BoxOwned(dir); owned {
 		t.Fatal("nothing owns the dir yet")
 	}
-	_, _, perr := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "r"), Dir: dir}, false)
+	_, _, perr := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "r"), Dir: dir}, session.CloneMemory{})
 	if !errors.Is(perr, box.ErrBoxUnavailable) {
 		t.Fatalf("Prepare without a layer: want ErrBoxUnavailable, got %v", perr)
 	}
@@ -91,7 +91,7 @@ func testHooks(t *testing.T, clones func() []config.Clone) *cloneHooks {
 	return &cloneHooks{
 		clones: clones,
 		file:   filepath.Join(t.TempDir(), cloneDirsFile),
-		prepare: func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+		prepare: func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 			return box.CloneMounts{}, false, nil
 		},
 		// A host git that honours GIT_NO_LAZY_FETCH, whatever git the test host
@@ -129,11 +129,11 @@ func TestPreparedDirStaysOwnedWithoutTheProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := testHooks(t, noClones)
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "r"), Dir: dir}, false); err != nil {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "r"), Dir: dir}, session.CloneMemory{}); err != nil {
 		t.Fatal(err)
 	}
 	// Idempotent: a second Prepare adds no second line.
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "r"), Dir: dir}, false); err != nil {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "r"), Dir: dir}, session.CloneMemory{}); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(h.file); string(b) != dir+"\n" {
@@ -157,13 +157,13 @@ func TestRecordWrittenBeforePrepareRuns(t *testing.T) {
 	dir := filepath.Join(home, "clone")
 	h := testHooks(t, noClones)
 	boom := errors.New("clone failed midway")
-	h.prepare = func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	h.prepare = func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		if b, _ := os.ReadFile(h.file); string(b) != dir+"\n" {
 			t.Errorf("record at prepare time = %q, want %q", b, dir+"\n")
 		}
 		return box.CloneMounts{}, false, boom
 	}
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "r"), Dir: dir}, false); !errors.Is(err, boom) {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "r"), Dir: dir}, session.CloneMemory{}); !errors.Is(err, boom) {
 		t.Fatalf("want the prepare error, got %v", err)
 	}
 	if _, owned := h.BoxOwned(dir); !owned {
@@ -176,14 +176,14 @@ func TestRecordFailureFailsPrepareClosed(t *testing.T) {
 	h := testHooks(t, noClones)
 	h.file = filepath.Join(home, "missing-dir", cloneDirsFile) // tmp file cannot be created
 	called := false
-	h.prepare = func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	h.prepare = func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		called = true
 		return box.CloneMounts{}, false, nil
 	}
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: "/r", Dir: filepath.Join(home, "c")}, false); err == nil || called {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: "/r", Dir: filepath.Join(home, "c")}, session.CloneMemory{}); err == nil || called {
 		t.Fatalf("an unwritable record must refuse before creating anything: err=%v called=%v", err, called)
 	}
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: "/r", Dir: "relative/dir"}, false); err == nil || called {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: "/r", Dir: "relative/dir"}, session.CloneMemory{}); err == nil || called {
 		t.Fatalf("a non-absolute dir must be refused: err=%v called=%v", err, called)
 	}
 }
@@ -200,7 +200,7 @@ func TestUnreadableRecordFailsClosed(t *testing.T) {
 	if !owned || !strings.Contains(why, h.file) {
 		t.Fatalf("a corrupt record must report owned naming the file, got %q, %v", why, owned)
 	}
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: "/r", Dir: filepath.Join(home, "c")}, false); err == nil {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: "/r", Dir: filepath.Join(home, "c")}, session.CloneMemory{}); err == nil {
 		t.Fatal("Prepare must refuse over a corrupt record")
 	}
 
@@ -229,7 +229,7 @@ func TestPrepareRefusesBoxOwnedCloneOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	prep := func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	prep := func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		called = true
 		return box.CloneMounts{}, false, nil
 	}
@@ -240,7 +240,7 @@ func TestPrepareRefusesBoxOwnedCloneOf(t *testing.T) {
 	})
 	h.prepare = prep
 	for _, of := range []string{otherClone, filepath.Join(otherClone, "nested", "repo")} {
-		_, _, err := h.Prepare(context.Background(), config.Clone{Of: of, Dir: mine}, false)
+		_, _, err := h.Prepare(context.Background(), config.Clone{Of: of, Dir: mine}, session.CloneMemory{})
 		if !errors.Is(err, box.ErrUnboxableWorkspace) || !strings.Contains(err.Error(), "is box-owned") ||
 			!strings.Contains(err.Error(), "a clone must be made from a host-owned repo") {
 			t.Errorf("clone_of %s: want the box-owned refusal, got %v", of, err)
@@ -259,7 +259,7 @@ func TestPrepareRefusesBoxOwnedCloneOf(t *testing.T) {
 	if err := h.record(otherClone); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: otherClone, Dir: mine}, false); !errors.Is(err, box.ErrUnboxableWorkspace) {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: otherClone, Dir: mine}, session.CloneMemory{}); !errors.Is(err, box.ErrUnboxableWorkspace) {
 		t.Fatalf("a recorded clone dir as clone_of: want ErrUnboxableWorkspace, got %v", err)
 	}
 	if called {
@@ -267,7 +267,7 @@ func TestPrepareRefusesBoxOwnedCloneOf(t *testing.T) {
 	}
 
 	// A host-owned repo is fine.
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "repo"), Dir: mine}, false); err != nil || !called {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: filepath.Join(home, "repo"), Dir: mine}, session.CloneMemory{}); err != nil || !called {
 		t.Fatalf("a host-owned clone_of must pass: err=%v called=%v", err, called)
 	}
 }
@@ -308,7 +308,7 @@ func darwinCloneHooks(t *testing.T) (h *cloneHooks, shared string, called *bool)
 		return box.ShareView{Applied: []box.VMShare{{Path: shared, Writable: true}}, Home: shared, Fold: true}, nil
 	}
 	called = new(bool)
-	h.prepare = func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	h.prepare = func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		*called = true
 		return box.CloneMounts{}, false, nil
 	}
@@ -346,7 +346,7 @@ func TestCloneRefusesPathsTheVMDoesNotShare(t *testing.T) {
 		{"clone_of through a link out", config.Clone{Of: filepath.Join(link, "repo"), Dir: filepath.Join(shared, "c2")}, "clone_of"},
 		{"clone dir outside", config.Clone{Of: in, Dir: filepath.Join(outside, "c3")}, "default_cwd"},
 	} {
-		_, _, err := h.Prepare(context.Background(), c.clone, false)
+		_, _, err := h.Prepare(context.Background(), c.clone, session.CloneMemory{})
 		var ns *box.NotSharedError
 		if !errors.Is(err, box.ErrUnboxableWorkspace) || !errors.As(err, &ns) {
 			t.Errorf("%s: Prepare = %v; want a *NotSharedError", c.name, err)
@@ -366,7 +366,7 @@ func TestCloneRefusesPathsTheVMDoesNotShare(t *testing.T) {
 	if err := cloneSaveCheck(h, shared, nil)(ok); err != nil {
 		t.Fatalf("shared paths: save check = %v", err)
 	}
-	if _, _, err := h.Prepare(context.Background(), ok, false); err != nil || !*called {
+	if _, _, err := h.Prepare(context.Background(), ok, session.CloneMemory{}); err != nil || !*called {
 		t.Fatalf("shared paths: Prepare = %v, called = %v", err, *called)
 	}
 }
@@ -380,7 +380,7 @@ func TestCloneWithoutAVMHasNoShareCheck(t *testing.T) {
 	if err := cloneSaveCheck(h, home, nil)(c); err != nil {
 		t.Fatalf("save check = %v", err)
 	}
-	if _, _, err := h.Prepare(context.Background(), c, false); err != nil {
+	if _, _, err := h.Prepare(context.Background(), c, session.CloneMemory{}); err != nil {
 		t.Fatalf("Prepare = %v", err)
 	}
 }
@@ -1961,14 +1961,14 @@ func TestCheckOfRefusesFolderBoxedInPlaceWithoutGit(t *testing.T) {
 
 	// Prepare, HostOrigin, the save check and a return all refuse it.
 	ran := false
-	h.prepare = func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	h.prepare = func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		ran = true
 		return box.CloneMounts{}, false, nil
 	}
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: nongit, Dir: filepath.Join(home, "copy")}, false); !errors.Is(err, box.ErrUnboxableWorkspace) || ran {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: nongit, Dir: filepath.Join(home, "copy")}, session.CloneMemory{}); !errors.Is(err, box.ErrUnboxableWorkspace) || ran {
 		t.Fatalf("Prepare: err=%v ran=%v", err, ran)
 	}
-	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: legacy, Dir: filepath.Join(home, "copy")}, false); err != nil || !ran {
+	if _, _, err := h.Prepare(context.Background(), config.Clone{Of: legacy, Dir: filepath.Join(home, "copy")}, session.CloneMemory{}); err != nil || !ran {
 		t.Fatalf("Prepare of an unknown entry: err=%v ran=%v", err, ran)
 	}
 	if err := cloneSaveCheck(h, home, nil)(config.Clone{Of: nongit, Dir: filepath.Join(home, "copy2")}); !errors.Is(err, box.ErrUnboxableWorkspace) {
@@ -2372,7 +2372,7 @@ func TestCheckOfRefusesAPartialCloneABoxMayHaveWritten(t *testing.T) {
 	t.Run("checkOf", func(t *testing.T) { refused(t, h.checkOf(of)) })
 	t.Run("Prepare: the first copy", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "copy")
-		_, _, err := h.Prepare(ctx, config.Clone{Of: of, Dir: dir}, false)
+		_, _, err := h.Prepare(ctx, config.Clone{Of: of, Dir: dir}, session.CloneMemory{})
 		noMarker(t)
 		refused(t, err)
 		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
@@ -2490,7 +2490,7 @@ func TestCheckOfRefusesAnIncludeABoxMayHaveWritten(t *testing.T) {
 				t.Fatalf("checkOf = %v, want the ways out named", err)
 			}
 			dir := filepath.Join(t.TempDir(), "copy")
-			if _, _, err := h.Prepare(ctx, config.Clone{Of: of, Dir: dir}, false); !errors.Is(err, box.ErrUnboxableWorkspace) {
+			if _, _, err := h.Prepare(ctx, config.Clone{Of: of, Dir: dir}, session.CloneMemory{}); !errors.Is(err, box.ErrUnboxableWorkspace) {
 				t.Fatalf("Prepare = %v, want the refusal", err)
 			}
 			if _, err := os.Stat(marker); err == nil {

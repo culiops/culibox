@@ -71,6 +71,11 @@ func ConversationsRoot(stateRoot string) string {
 	return filepath.Join(stateRoot, stateDirName, conversationsDirName)
 }
 
+// EnsureConversationsDir is ensureConversationsDir for the clone package.
+func EnsureConversationsDir(stateRoot, key string) (string, error) {
+	return ensureConversationsDir(stateRoot, key)
+}
+
 // ensureConversationsDir creates key's folder (and .conversations) as 0700
 // directories owned by the daemon user, and returns its path. Both are made and
 // checked through an os.Root on boxstate with Lstat, so a symlink or a file where

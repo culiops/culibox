@@ -271,6 +271,23 @@ type LoginDirResolver interface {
 	LoginDir(account string) (string, error)
 }
 
+// ProjectMemoryLinker is implemented by launchers that can link a host
+// session's project memory folder on an account that inherits the personal
+// config (#459). Optional, like LoginDirResolver: without it nothing is linked.
+type ProjectMemoryLinker interface {
+	LinkProjectMemory(account, cwd string) error
+}
+
+// CloneMemory is what Prepare needs of the spawn's account to give a box its
+// memory. The zero value is the default account. Account is the name the box
+// layer keys conversations on, Dir the account's config folder, Inherit its
+// "inherit personal config" tick.
+type CloneMemory struct {
+	Account string
+	Dir     string
+	Inherit bool
+}
+
 // ReplyResolver is implemented by launchers that know a profile's reply
 // default. Optional, like BinResolver: without it every session starts with
 // replies off.
@@ -385,10 +402,11 @@ const spawnBoxOwnedHint = "; in the web UI, pick a folder outside the copy, such
 // means clone mode is unavailable, and clone profiles are refused.
 type CloneHooks interface {
 	// Prepare makes the clone ready on the host (creating it if absent) and
-	// returns the box identity and read-only mounts for it. withMemory adds the
-	// clone's claude memory mount, which only the default account gets.
-	// created reports that this call made the clone (it did not exist before).
-	Prepare(ctx context.Context, c config.Clone, withMemory bool) (box.CloneMounts, bool, error)
+	// returns the box identity and read-only mounts for it. mem names the
+	// spawn's account (zero for the default one) so the clone layer can give
+	// the box that account's memory. created reports that this call made the
+	// clone (it did not exist before).
+	Prepare(ctx context.Context, c config.Clone, mem CloneMemory) (box.CloneMounts, bool, error)
 	// Refresh brings an existing clone up to date with host main before the box
 	// starts. Never an error: failures are in the result. release must be
 	// called once the new session is published in m.sessions, or the spawn
@@ -2998,6 +3016,18 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 		}
 	}
 
+	// A host session on a linked account that inherits the personal config
+	// reaches that config's project memory through a link the launcher makes
+	// (#459). A failure is logged and never stops the spawn: the session runs,
+	// only without the shared memory. Not under m.mu.
+	if runtime != config.RuntimeBox && !spec.Login && !acct.IsDefault && acct.InheritPersonal && spec.Cwd != "" {
+		if pl, ok := m.launcher.(ProjectMemoryLinker); ok {
+			if err := pl.LinkProjectMemory(acct.Name, spec.Cwd); err != nil {
+				log.Printf("session: project memory of account %q not linked: %v", acct.Name, err)
+			}
+		}
+	}
+
 	if runtime == config.RuntimeBox {
 		m.mu.Lock()
 		boxes := m.boxes
@@ -3026,7 +3056,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer) (*Session, erro
 	if cl != nil {
 		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		stop := st.mark("clone-prepare")
-		cm, created, err := ch.Prepare(cctx, *cl, acct.IsDefault)
+		var mem CloneMemory
+		if !acct.IsDefault {
+			mem = CloneMemory{Account: acctName, Dir: acct.ConfigDir, Inherit: acct.InheritPersonal}
+		}
+		cm, created, err := ch.Prepare(cctx, *cl, mem)
 		stop()
 		cancel()
 		if err != nil {

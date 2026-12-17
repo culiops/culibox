@@ -69,7 +69,7 @@ func (s *Store) provision(r Resolved) error {
 			log.Printf("account %q: .claude.json left as it is: %v", r.Name, err)
 		}
 	}
-	return s.syncInherit(cr, r.InheritPersonal)
+	return s.syncInherit(cr, r.InheritPersonal, r.Provider == ProviderClaude)
 }
 
 // writeScript extracts the statusLine script, rewriting it only when the
@@ -119,7 +119,7 @@ func (s *Store) mergeSettings(cr *os.Root) error {
 	return writeFileAtomic(cr, "settings.json", b, 0o600)
 }
 
-func (s *Store) syncInherit(cr *os.Root, on bool) error {
+func (s *Store) syncInherit(cr *os.Root, on, claude bool) error {
 	var man manifest
 	if b, err := cr.ReadFile(manifestName); err == nil {
 		_ = json.Unmarshal(b, &man)
@@ -145,6 +145,7 @@ func (s *Store) syncInherit(cr *os.Root, on bool) error {
 		if err := s.syncSettings(cr, false, &man); err != nil {
 			return err
 		}
+		s.syncMemoryLinksBestEffort(cr, false, claude)
 		return writeManifest(cr, manifest{})
 	}
 	for _, n := range inheritLinkNames(cr) {
@@ -187,6 +188,7 @@ func (s *Store) syncInherit(cr *os.Root, on bool) error {
 	if err := s.syncSettings(cr, true, &man); err != nil {
 		return err
 	}
+	s.syncMemoryLinksBestEffort(cr, true, claude)
 	return writeManifest(cr, man)
 }
 
@@ -396,4 +398,16 @@ func rewriteStatusLine(root *os.Root, cfgRel, oldRoot, newRoot string) error {
 		return err
 	}
 	return cr.Chmod("settings.json", perm) // the umask may have narrowed the create mode
+}
+
+// syncMemoryLinksBestEffort runs the per-project memory links of a Claude
+// account. A failure is logged and never stops the rest of provisioning: the
+// other links must reach the manifest, or inherit-off could not remove them.
+func (s *Store) syncMemoryLinksBestEffort(cr *os.Root, on, claude bool) {
+	if !claude {
+		return
+	}
+	if err := s.syncMemoryLinks(cr, on); err != nil {
+		log.Printf("account: project memory links left as they are: %v", err)
+	}
 }

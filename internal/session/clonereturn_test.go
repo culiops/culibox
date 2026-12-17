@@ -1,8 +1,10 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -488,5 +490,38 @@ func TestUnavailableReturnKeepsHostRunNotes(t *testing.T) {
 			t.Fatal("no unavailable summary")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestReturnSummaryCopyDeepCopiesCopied(t *testing.T) {
+	r := &ReturnSummary{Copied: &HomeCopy{Docs: 1, Notes: 2, Paths: []string{"a.md"}, KeptPaths: []string{"k.md"}}}
+	c := r.copy()
+	if c.Copied == r.Copied {
+		t.Fatal("copy shares the Copied pointer")
+	}
+	c.Copied.Paths[0] = "x"
+	c.Copied.KeptPaths[0] = "x"
+	c.Copied.Docs = 9
+	if r.Copied.Paths[0] != "a.md" || r.Copied.KeptPaths[0] != "k.md" || r.Copied.Docs != 1 {
+		t.Fatalf("the original changed: %+v", r.Copied)
+	}
+	if (&ReturnSummary{}).copy().Copied != nil {
+		t.Fatal("a nil Copied must stay nil")
+	}
+}
+
+func TestHomeCopyErrorJSON(t *testing.T) {
+	b, err := json.Marshal(&HomeCopy{Error: "host memory dir is not a plain directory"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"error":"host memory dir is not a plain directory"`) {
+		t.Fatalf("json = %s", b)
+	}
+	if b, _ := json.Marshal(&HomeCopy{Docs: 1}); strings.Contains(string(b), "error") {
+		t.Fatalf("an empty Error is in the json: %s", b)
+	}
+	if c := (&HomeCopy{Error: "x"}).copy(); c.Error != "x" {
+		t.Fatalf("copy dropped Error: %+v", c)
 	}
 }

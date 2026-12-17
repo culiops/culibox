@@ -253,9 +253,14 @@ The list is kept in `vm-shares.json` in the data folder, written only by
 CuliBox (it is not a `config.json` key; see [Configuration](CONFIG.md#vm-folders)).
 On the first run CuliBox builds it from what your profiles already use: their
 workspaces, clone sources (read-only) and clone parents, context paths
-(read-only), and Claude's project memory folders (read-only), plus the folders
+(read-only), plus the folders
 boxed sessions have already run in.
 
+- Memory needs no folder here. A box sees the host's Claude memory through a copy
+  CuliBox keeps under `boxstate`, which the VM already shares, and box notes and
+  docs are copied by CuliBox on the Mac itself. A `~/.claude/projects/<slug>/memory`
+  folder that an earlier CuliBox put on the list stays shared read-only and
+  does nothing now; you can remove it in Settings › VM folders.
 - Manage it in Settings › VM folders, or with `culibox box share list`,
   `add <dir> [-ro]`, `rm <dir>` and `apply [-force]`. A change is saved at
   once but reaches the VM only when you apply it.

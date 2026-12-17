@@ -13,6 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/session"
 )
 
 // fakeProbe is a lazyGate probe with a fixed answer that counts its runs.
@@ -190,7 +191,7 @@ func TestCheckOfRefusesLazySourcesOnAnOldGit(t *testing.T) {
 		t.Run("old git: "+filepath.Base(of), func(t *testing.T) {
 			refused(t, h.checkOf(of), of)
 			dir := filepath.Join(t.TempDir(), "copy")
-			_, _, err := h.Prepare(ctx, config.Clone{Of: of, Dir: dir}, false)
+			_, _, err := h.Prepare(ctx, config.Clone{Of: of, Dir: dir}, session.CloneMemory{})
 			noMarker(t)
 			refused(t, err, of)
 			if _, err := os.Lstat(dir); err == nil {

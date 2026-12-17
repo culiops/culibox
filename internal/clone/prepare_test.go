@@ -1,11 +1,9 @@
 package clone
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/memhome"
 )
 
 func mustMkdir(t *testing.T, p string) {
@@ -44,8 +43,8 @@ func mustSymlink(t *testing.T, target, link string) {
 // local-only CLAUDE.md and docs/superpowers are), a memory root holding the
 // repo's project memory, and a not-yet-created clone dir.
 type shareFixture struct {
-	of, dir, home, mem string
-	c                  config.Clone
+	of, dir, home, mem, state string
+	c                         config.Clone
 }
 
 func newShareFixture(t *testing.T) shareFixture {
@@ -54,10 +53,10 @@ func newShareFixture(t *testing.T) shareFixture {
 	mustWrite(t, filepath.Join(of, "CLAUDE.md"), "rules")
 	mustWrite(t, filepath.Join(of, "docs", "superpowers", "plan.md"), "plan")
 	mem := t.TempDir()
-	mustWrite(t, filepath.Join(mem, "projects", claudeProjectSlug(of), "memory", "MEMORY.md"), "m")
+	mustWrite(t, filepath.Join(mem, "projects", memhome.ClaudeProjectSlug(memhome.ClaudeProjectRoot(of)), "memory", "MEMORY.md"), "m")
 	dir := filepath.Join(t.TempDir(), "box-clones", "work")
 	return shareFixture{
-		of: of, dir: dir, home: t.TempDir(), mem: mem,
+		of: of, dir: dir, home: t.TempDir(), mem: mem, state: t.TempDir(),
 		c: config.Clone{Of: of, Dir: dir, Shares: []string{"CLAUDE.md", "docs/superpowers"}},
 	}
 }
@@ -68,7 +67,7 @@ func (f shareFixture) env(t *testing.T) Env {
 	if err != nil {
 		t.Skip("no git on PATH")
 	}
-	return Env{Git: g, Home: f.home, MemoryRoot: f.mem}
+	return Env{Git: g, Home: f.home, DefaultDir: f.mem, StateRoot: f.state, Instance: "T"}
 }
 
 // ensure creates the clone up front, for cases that plant something in it.
@@ -196,19 +195,20 @@ func roByBox(ms []box.Mount) map[string]box.Mount {
 func TestPrepareMounts(t *testing.T) {
 	t.Parallel()
 	f := newShareFixture(t)
-	cm, _, err := Prepare(context.Background(), f.env(t), f.c, true)
+	cm, _, err := Prepare(context.Background(), f.env(t), f.c, Memory{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cm.Hash != f.c.Hash() {
 		t.Errorf("Hash = %q, want %q", cm.Hash, f.c.Hash())
 	}
-	memBox := "/home/agent/.claude/projects/" + claudeProjectSlug(f.dir) + "/memory"
+	memBox := "/home/agent/.claude/projects/" + memhome.ClaudeProjectSlug(f.dir) + "/memory/host"
+	memKey := box.ConversationsKey("T", f.dir, "", f.c.Profile)
 	want := map[string]box.Mount{
 		filepath.Join(f.of, ".git"):                 {Host: filepath.Join(f.of, ".git"), Box: filepath.Join(f.of, ".git")},
 		filepath.Join(f.dir, "CLAUDE.md"):           {Host: filepath.Join(f.of, "CLAUDE.md"), Box: filepath.Join(f.dir, "CLAUDE.md")},
 		filepath.Join(f.dir, "docs", "superpowers"): {Host: filepath.Join(f.of, "docs", "superpowers"), Box: filepath.Join(f.dir, "docs", "superpowers")},
-		memBox: {Host: filepath.Join(f.mem, "projects", claudeProjectSlug(f.of), "memory"), Box: memBox, Optional: true},
+		memBox: {Host: HostMemoryDir(f.state, memKey), Box: memBox, Optional: true},
 	}
 	got := roByBox(cm.RO)
 	if len(cm.RO) != len(want) || len(got) != len(want) {
@@ -226,7 +226,7 @@ func TestPrepareMounts(t *testing.T) {
 		t.Errorf("docs/superpowers mountpoint: %v %v, want a directory", st, err)
 	}
 	// A second Prepare (the next spawn) accepts the mountpoints it made.
-	if _, _, err := Prepare(context.Background(), f.env(t), f.c, true); err != nil {
+	if _, _, err := Prepare(context.Background(), f.env(t), f.c, Memory{}); err != nil {
 		t.Errorf("second Prepare: %v", err)
 	}
 }
@@ -234,23 +234,24 @@ func TestPrepareMounts(t *testing.T) {
 func TestPrepareNoMemory(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name       string
-		withMemory bool
-		edit       func(t *testing.T, f *shareFixture, e *Env)
+		name string
+		edit func(t *testing.T, f *shareFixture, e *Env)
 	}{
-		{"withMemory false", false, func(*testing.T, *shareFixture, *Env) {}},
-		{"no memory root", true, func(_ *testing.T, _ *shareFixture, e *Env) { e.MemoryRoot = "" }},
-		{"memory dir absent", true, func(t *testing.T, f *shareFixture, _ *Env) {
+		{"memory off (no default dir)", func(_ *testing.T, _ *shareFixture, e *Env) { e.DefaultDir = "" }},
+		{"no state root", func(_ *testing.T, _ *shareFixture, e *Env) { e.StateRoot = "" }},
+		{"memory dir absent", func(t *testing.T, f *shareFixture, _ *Env) {
 			if err := os.RemoveAll(filepath.Join(f.mem, "projects")); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"memory dir a symlink", true, func(t *testing.T, f *shareFixture, _ *Env) {
-			p := filepath.Join(f.mem, "projects", claudeProjectSlug(f.of), "memory")
+		{"memory dir a symlink to a file", func(t *testing.T, f *shareFixture, _ *Env) {
+			p := filepath.Join(f.mem, "projects", memhome.ClaudeProjectSlug(memhome.ClaudeProjectRoot(f.of)), "memory")
 			if err := os.RemoveAll(p); err != nil {
 				t.Fatal(err)
 			}
-			mustSymlink(t, t.TempDir(), p)
+			file := filepath.Join(t.TempDir(), "f")
+			mustWrite(t, file, "x")
+			mustSymlink(t, file, p)
 		}},
 	}
 	for _, tc := range cases {
@@ -258,7 +259,7 @@ func TestPrepareNoMemory(t *testing.T) {
 			f := newShareFixture(t)
 			e := f.env(t)
 			tc.edit(t, &f, &e)
-			cm, _, err := Prepare(context.Background(), e, f.c, tc.withMemory)
+			cm, _, err := Prepare(context.Background(), e, f.c, Memory{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -339,7 +340,7 @@ func TestPrepareRefuses(t *testing.T) {
 			if tc.protected != nil {
 				e.Protected = tc.protected(f)
 			}
-			_, _, err := Prepare(context.Background(), e, f.c, true)
+			_, _, err := Prepare(context.Background(), e, f.c, Memory{})
 			if !errors.Is(err, box.ErrUnboxableWorkspace) {
 				t.Fatalf("Prepare = %v, want ErrUnboxableWorkspace", err)
 			}
@@ -404,42 +405,11 @@ func TestCheckProfile(t *testing.T) {
 	}
 }
 
-func TestMemoryMountNeedsAnAbsoluteRoot(t *testing.T) {
-	f := newShareFixture(t)
-	if _, ok := MemoryMount(f.mem, f.of, f.dir); !ok {
-		t.Fatal("absolute memory root: no mount")
-	}
-	// A relative root would be Lstat'd against the daemon's cwd: run from a dir
-	// where it resolves, so only the IsAbs check can refuse it.
-	rel, err := filepath.Rel(filepath.Dir(f.mem), f.mem)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(filepath.Dir(f.mem))
-	for _, root := range []string{"", rel} {
-		if m, ok := MemoryMount(root, f.of, f.dir); ok {
-			t.Errorf("MemoryMount(%q) = %+v, want none", root, m)
-		}
-	}
-}
-
-func TestClaudeProjectSlug(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string]string{
-		"/home/user/culiops-agent-box/.worktrees/m3a": "-home-user-culiops-agent-box--worktrees-m3a",
-		"/home/user/box-clones/culiops-agent-box":     "-home-user-box-clones-culiops-agent-box",
-	} {
-		if got := claudeProjectSlug(in); got != want {
-			t.Errorf("claudeProjectSlug(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestPrepareReportsCreated(t *testing.T) {
 	t.Parallel()
 	f := newShareFixture(t)
 	for i, want := range []bool{true, false} {
-		_, created, err := Prepare(context.Background(), f.env(t), f.c, false)
+		_, created, err := Prepare(context.Background(), f.env(t), f.c, Memory{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -458,7 +428,7 @@ func TestPrepareStartsTrustedRecord(t *testing.T) {
 	if err != nil || tip == "" {
 		t.Fatalf("BaseBranch = %q, %v", tip, err)
 	}
-	if _, _, err := Prepare(context.Background(), e, f.c, false); err != nil {
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{}); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := ReadBaseRecord(e.DataDir, f.dir)
@@ -483,7 +453,7 @@ func TestPrepareResetsRecordOnRecreate(t *testing.T) {
 	if rec, _ := ReadBaseRecord(e.DataDir, f.dir); !rec.Unverified {
 		t.Fatalf("setup: want an unverified record, got %+v", rec)
 	}
-	if _, created, err := Prepare(context.Background(), e, f.c, false); err != nil || !created {
+	if _, created, err := Prepare(context.Background(), e, f.c, Memory{}); err != nil || !created {
 		t.Fatalf("Prepare created=%v err=%v", created, err)
 	}
 	rec, err := ReadBaseRecord(e.DataDir, f.dir)
@@ -503,7 +473,7 @@ func TestPrepareDropsStaleRecordWithoutTip(t *testing.T) {
 	if err := ResetBaseRecord(e.DataDir, f.dir, shaN(7)); err != nil {
 		t.Fatal(err)
 	}
-	if _, created, err := Prepare(context.Background(), e, f.c, false); err != nil || !created {
+	if _, created, err := Prepare(context.Background(), e, f.c, Memory{}); err != nil || !created {
 		t.Fatalf("Prepare created=%v err=%v", created, err)
 	}
 	if rec, err := ReadBaseRecord(e.DataDir, f.dir); err != nil || rec.Exists {
@@ -520,49 +490,11 @@ func TestPrepareNoRecordWithoutDataDir(t *testing.T) {
 	e := f.env(t)
 	// An empty DataDir must not become a relative path in the working directory.
 	t.Chdir(t.TempDir())
-	if _, _, err := Prepare(context.Background(), e, f.c, false); err != nil {
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(baseRecordDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Lstat(%s) = %v, want not exist", baseRecordDir, err)
-	}
-}
-
-func TestPrepareSkipsUnsharedMemoryMount(t *testing.T) {
-	f := newShareFixture(t)
-	e := f.env(t)
-	var asked []string
-	e.Visible = func(host string) bool { asked = append(asked, host); return false }
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
-	for i := 0; i < 2; i++ {
-		cm, _, err := Prepare(context.Background(), e, f.c, true)
-		if err != nil {
-			t.Fatalf("prepare %d: %v", i, err)
-		}
-		for _, m := range cm.RO {
-			if strings.HasPrefix(m.Box, "/home/agent/.claude/projects/") {
-				t.Errorf("unshared memory folder was mounted: %+v", m)
-			}
-		}
-	}
-	host := MemoryDir(f.mem, f.of)
-	if len(asked) != 2 || asked[0] != host {
-		t.Errorf("Visible asked %q, want the memory dir %q twice", asked, host)
-	}
-	want := "clone: the clone memory folder " + host + " is not shared with the box VM; boxes start without it (add it in Settings › VM folders)"
-	if got := strings.Count(buf.String(), want); got != 1 {
-		t.Errorf("log line count = %d, want 1; log:\n%s", got, buf.String())
-	}
-	// A visible folder is still mounted.
-	e.Visible = func(string) bool { return true }
-	cm, _, err := Prepare(context.Background(), e, f.c, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cm.RO) != 4 {
-		t.Errorf("RO = %+v, want .git, two shares and the memory mount", cm.RO)
 	}
 }
 

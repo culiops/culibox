@@ -38,7 +38,7 @@ func shortenApplyTimeouts(t *testing.T, job, check time.Duration) {
 
 func realSvc(t *testing.T, l *boxLayer) *vmShareSvc {
 	t.Helper()
-	f := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, "", noSessionInfo, func(string, string, string, string) error { return nil })
+	f := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, noSessionInfo, func(string, string, string, string) error { return nil })
 	svc, ok := f.(*vmShareSvc)
 	if !ok {
 		t.Fatalf("bootVMFolders returned %T", f)
