@@ -371,7 +371,7 @@ func Export(w io.Writer, instanceDir string) (ExportResult, error) {
 		if reportOpenHook != nil {
 			reportOpenHook(rel)
 		}
-		ok, err := addReport(zw, rel, f)
+		ok, err := addReport(zw, instanceDir, rel, f)
 		if err != nil {
 			return err
 		}
@@ -408,14 +408,17 @@ func addReader(zw *zip.Writer, name string, r io.Reader, mod time.Time, max int6
 
 // addReport adds one report to the zip. A report can grow after the size check;
 // a zip entry that was started cannot be taken back, so the report is copied to
-// a temp file first (capped) and the entry is written from that. It returns
-// false, with the zip untouched, when the report grew past the cap.
-func addReport(zw *zip.Writer, rel string, f *os.File) (bool, error) {
+// a temp file first (capped) and the entry is written from that. The temp file
+// is a 0600 file in instanceDir (under the data root, host-only) named with
+// tmpPrefix: walkReports only reads runs/, so the export never takes it for a
+// report, and sweepTemps removes one a crash left behind. It returns false,
+// with the zip untouched, when the report grew past the cap.
+func addReport(zw *zip.Writer, instanceDir, rel string, f *os.File) (bool, error) {
 	st, err := f.Stat()
 	if err != nil {
 		return false, err
 	}
-	tmp, err := os.CreateTemp("", "culibox-export-*")
+	tmp, err := os.CreateTemp(instanceDir, tmpPrefix+"export-*")
 	if err != nil {
 		return false, err
 	}

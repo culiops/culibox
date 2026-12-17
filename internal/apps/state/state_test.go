@@ -795,3 +795,51 @@ func TestExportSkipsAReportThatGrowsDuringTheCopy(t *testing.T) {
 		t.Fatal("the grown report is in the zip")
 	}
 }
+
+// Export copies each report through a temp file, and that file lives in the
+// instance folder (under the data root), never in the OS temp dir. It is gone
+// after the export, and a leftover from a crash is swept by the next BeginRun
+// without ever being taken for a report.
+func TestExportTempFileStaysInTheInstanceFolder(t *testing.T) {
+	inst, _ := mkdirs(t)
+	makeDB(t, filepath.Join(inst, StateFile), "a")
+	putRun(t, inst, "r1", "a", map[string]string{"report.md": "one"})
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "no-such-dir"))
+
+	var seen []string
+	reportOpenHook = func(string) {}
+	t.Cleanup(func() { reportOpenHook = nil })
+	leftover := filepath.Join(inst, tmpPrefix+"crashed")
+	if err := os.WriteFile(leftover, []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	res, err := Export(&buf, inst)
+	if err != nil {
+		t.Fatalf("Export needs the OS temp dir: %v", err)
+	}
+	if res.Reports != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("result %+v", res)
+	}
+	for name := range zipNames(t, buf.Bytes()) {
+		seen = append(seen, name)
+		if strings.HasPrefix(filepath.Base(name), tmpPrefix) {
+			t.Fatalf("a temp file is in the zip: %s", name)
+		}
+	}
+	ents, err := os.ReadDir(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), tmpPrefix) && e.Name() != tmpPrefix+"crashed" {
+			t.Fatalf("export left %s behind (zip had %v)", e.Name(), seen)
+		}
+	}
+	if err := BeginRun(inst, "run-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("leftover temp not swept: %v", err)
+	}
+}
