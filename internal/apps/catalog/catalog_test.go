@@ -1,0 +1,304 @@
+package catalog
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func TestCatalogEmptyShipsNothing(t *testing.T) {
+	c := Default()
+	apps, err := c.List()
+	if err != nil {
+		t.Fatalf("List on the shipped catalog: %v", err)
+	}
+	if len(apps) != 0 {
+		t.Fatalf("phase 1 ships no app, got %d", len(apps))
+	}
+	if _, ok := c.Get("fixture"); ok {
+		t.Fatal("Get found an app in an empty catalog")
+	}
+}
+
+// A stray top-level file (the .keep) is not an app, and not an error.
+func TestStrayFileIsNotAnApp(t *testing.T) {
+	c := New(fstest.MapFS{".keep": {Data: []byte{}}, "README": {Data: []byte("x")}})
+	apps, err := c.List()
+	if err != nil || len(apps) != 0 {
+		t.Fatalf("got %d apps, err %v", len(apps), err)
+	}
+}
+
+// wantHash is the documented encoding, written out independently of the code.
+func wantHash(files map[string][]byte) string {
+	var names []string
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	h := sha256.New()
+	for _, n := range names {
+		var l [8]byte
+		binary.BigEndian.PutUint64(l[:], uint64(len(n)))
+		h.Write(l[:])
+		h.Write([]byte(n))
+		binary.BigEndian.PutUint64(l[:], uint64(len(files[n])))
+		h.Write(l[:])
+		h.Write(files[n])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func TestLoadFromFS(t *testing.T) {
+	c := New(os.DirFS("testdata"))
+	apps, err := c.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(apps) != 1 {
+		t.Fatalf("want 1 app, got %d", len(apps))
+	}
+	a := apps[0]
+	if a.Name != "fixture" || a.Version != "1.0.0" || a.Manifest == nil || a.Manifest.App != "fixture" {
+		t.Fatalf("app fields: %q %q %v", a.Name, a.Version, a.Manifest)
+	}
+	got, ok := c.Get("fixture")
+	if !ok || got != a {
+		t.Fatal("Get did not return the listed app")
+	}
+	// Files() is rooted at the app folder and holds every file.
+	want := map[string][]byte{}
+	root := filepath.Join("testdata", "fixture")
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		rel, _ := filepath.Rel(root, p)
+		want[filepath.ToSlash(rel)] = b
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range want {
+		g, err := fs.ReadFile(a.Files(), name)
+		if err != nil || !bytes.Equal(g, b) {
+			t.Fatalf("Files() %s: err %v, equal %v", name, err, bytes.Equal(g, b))
+		}
+	}
+	if a.ContentHash != wantHash(want) {
+		t.Fatalf("ContentHash %s, want %s", a.ContentHash, wantHash(want))
+	}
+}
+
+func TestContentHashIsUnambiguous(t *testing.T) {
+	// "a"+"bc" and "ab"+"c" would collide under plain path+bytes concatenation.
+	if wantHash(map[string][]byte{"a": []byte("bc")}) == wantHash(map[string][]byte{"ab": []byte("c")}) {
+		t.Fatal("test encoding is ambiguous")
+	}
+	m1 := fixtureMap(t)
+	m1["x"] = &fstest.MapFile{Data: []byte("bc")}
+	m2 := fixtureMap(t)
+	m2["xb"] = &fstest.MapFile{Data: []byte("c")}
+	a1 := loadOne(t, m1)
+	a2 := loadOne(t, m2)
+	if a1.ContentHash == a2.ContentHash {
+		t.Fatal("different files gave the same hash")
+	}
+	if a1.ContentHash != loadOne(t, fixtureMap(t), "x", "bc").ContentHash {
+		t.Fatal("same files gave different hashes")
+	}
+}
+
+// fixtureMap returns the fixture as a MapFS rooted at the app folder.
+func fixtureMap(t *testing.T) fstest.MapFS {
+	t.Helper()
+	m := fstest.MapFS{}
+	root := filepath.Join("testdata", "fixture")
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		rel, _ := filepath.Rel(root, p)
+		m[filepath.ToSlash(rel)] = &fstest.MapFile{Data: b}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// loadOne loads the files as the app folder "fixture"; an optional extra
+// name/data pair is added first.
+func loadOne(t *testing.T, files fstest.MapFS, extra ...string) *App {
+	t.Helper()
+	root := fstest.MapFS{}
+	for n, f := range files {
+		root["fixture/"+n] = f
+	}
+	if len(extra) == 2 {
+		root["fixture/"+extra[0]] = &fstest.MapFile{Data: []byte(extra[1])}
+	}
+	apps, err := New(root).List()
+	if err != nil || len(apps) != 1 {
+		t.Fatalf("load: %d apps, err %v", len(apps), err)
+	}
+	return apps[0]
+}
+
+func loadErr(t *testing.T, root fs.FS) error {
+	t.Helper()
+	c := New(root)
+	apps, err := c.List()
+	if len(apps) != 0 {
+		t.Fatalf("a broken app was offered: %d apps", len(apps))
+	}
+	if err == nil {
+		t.Fatal("no error for a broken app")
+	}
+	return err
+}
+
+func TestLoadRejectsSymlinkAndBigFile(t *testing.T) {
+	t.Run("symlinked file", func(t *testing.T) {
+		dir := t.TempDir()
+		copyFixture(t, filepath.Join(dir, "fixture"))
+		target := filepath.Join(t.TempDir(), "x.py")
+		os.WriteFile(target, []byte("print(1)\n"), 0o644)
+		os.Remove(filepath.Join(dir, "fixture", "scripts", "check.py"))
+		if err := os.Symlink(target, filepath.Join(dir, "fixture", "scripts", "check.py")); err != nil {
+			t.Skip("no symlinks:", err)
+		}
+		err := loadErr(t, os.DirFS(dir))
+		if !strings.Contains(err.Error(), "check.py") {
+			t.Fatalf("error does not name the link: %v", err)
+		}
+	})
+	t.Run("symlinked parent folder", func(t *testing.T) {
+		dir := t.TempDir()
+		copyFixture(t, filepath.Join(dir, "fixture"))
+		other := t.TempDir()
+		for _, n := range []string{"check.py", "collect.py", "migrate.py", "report.py"} {
+			b, _ := os.ReadFile(filepath.Join(dir, "fixture", "scripts", n))
+			os.WriteFile(filepath.Join(other, n), b, 0o644)
+		}
+		os.RemoveAll(filepath.Join(dir, "fixture", "scripts"))
+		if err := os.Symlink(other, filepath.Join(dir, "fixture", "scripts")); err != nil {
+			t.Skip("no symlinks:", err)
+		}
+		err := loadErr(t, os.DirFS(dir))
+		if !strings.Contains(err.Error(), "scripts") {
+			t.Fatalf("error does not name the link: %v", err)
+		}
+	})
+	t.Run("symlinked app folder", func(t *testing.T) {
+		dir := t.TempDir()
+		real := t.TempDir()
+		copyFixture(t, real)
+		if err := os.Symlink(real, filepath.Join(dir, "fixture")); err != nil {
+			t.Skip("no symlinks:", err)
+		}
+		loadErr(t, os.DirFS(dir))
+	})
+	t.Run("file over 1 MiB", func(t *testing.T) {
+		m := fixtureMap(t)
+		m["scripts/big.bin"] = &fstest.MapFile{Data: make([]byte, MaxFileBytes+1)}
+		err := loadErr(t, prefixed(m))
+		if !strings.Contains(err.Error(), "big.bin") {
+			t.Fatalf("error does not name the file: %v", err)
+		}
+	})
+	t.Run("file of exactly 1 MiB is fine", func(t *testing.T) {
+		m := fixtureMap(t)
+		m["scripts/ok.bin"] = &fstest.MapFile{Data: make([]byte, MaxFileBytes)}
+		loadOne(t, m)
+	})
+	t.Run("app over 8 MiB", func(t *testing.T) {
+		m := fixtureMap(t)
+		for i := 0; i < 9; i++ {
+			m["scripts/part"+string(rune('a'+i))+".bin"] = &fstest.MapFile{Data: make([]byte, MaxFileBytes)}
+		}
+		loadErr(t, prefixed(m))
+	})
+	t.Run("non-regular entry", func(t *testing.T) {
+		m := fixtureMap(t)
+		m["scripts/pipe"] = &fstest.MapFile{Mode: fs.ModeNamedPipe}
+		loadErr(t, prefixed(m))
+	})
+}
+
+func prefixed(files fstest.MapFS) fstest.MapFS {
+	root := fstest.MapFS{}
+	for n, f := range files {
+		root["fixture/"+n] = f
+	}
+	return root
+}
+
+func copyFixture(t *testing.T, dst string) {
+	t.Helper()
+	for n, f := range fixtureMap(t) {
+		p := filepath.Join(dst, filepath.FromSlash(n))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, f.Data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFolderNameMustEqualManifestApp(t *testing.T) {
+	root := fstest.MapFS{}
+	for n, f := range fixtureMap(t) {
+		root["other/"+n] = f
+	}
+	err := loadErr(t, root)
+	if !strings.Contains(err.Error(), "other") || !strings.Contains(err.Error(), "fixture") {
+		t.Fatalf("error should name the folder and the app: %v", err)
+	}
+}
+
+func TestInvalidManifestIsRefused(t *testing.T) {
+	m := fixtureMap(t)
+	delete(m, "scripts/check.py") // the manifest names it, Validate must object
+	err := loadErr(t, prefixed(m))
+	if !strings.Contains(err.Error(), "check.py") {
+		t.Fatalf("error: %v", err)
+	}
+}
+
+func TestMissingAppYaml(t *testing.T) {
+	loadErr(t, fstest.MapFS{"empty/readme.txt": {Data: []byte("x")}})
+}
+
+// A broken app does not take the good ones down; its error is kept per app.
+func TestBrokenAppDoesNotHideOthers(t *testing.T) {
+	root := prefixed(fixtureMap(t))
+	root["broken/app.yaml"] = &fstest.MapFile{Data: []byte("not: [valid")}
+	c := New(root)
+	apps, err := c.List()
+	if len(apps) != 1 || apps[0].Name != "fixture" {
+		t.Fatalf("good app missing: %d apps", len(apps))
+	}
+	if err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("broken app error not surfaced: %v", err)
+	}
+	if _, ok := c.Get("broken"); ok {
+		t.Fatal("Get returned a broken app")
+	}
+	if e := c.Errors()["broken"]; e == nil {
+		t.Fatal("Errors() lacks the broken app")
+	}
+}
