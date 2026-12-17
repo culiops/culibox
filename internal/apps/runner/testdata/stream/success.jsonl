@@ -1,0 +1,5 @@
+# INFERRED fixture (R21): synthesized from documented stream-json fields (12-05 spec 7.1/12), not a recorded session.
+# The parser ignores lines that are not JSON, so these comment lines are inert. H1/H3 replace this file with a real line.
+{"type":"system","subtype":"init","session_id":"11111111-2222-3333-4444-555555555555","model":"claude-haiku"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]},"session_id":"11111111-2222-3333-4444-555555555555"}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":4100,"num_turns":3,"result":"done","session_id":"11111111-2222-3333-4444-555555555555","total_cost_usd":0.0213,"permission_denials":[],"structured_output":{"findings":2,"summary":"two items"}}

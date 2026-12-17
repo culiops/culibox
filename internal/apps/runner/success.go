@@ -1,0 +1,190 @@
+package runner
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+
+	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// MaxOutputJSON is the largest out/output.json a code step may leave (1 MiB).
+const MaxOutputJSON = 1 << 20
+
+// maxReasonText bounds the schema-mismatch detail copied into a reason.
+const maxReasonText = 300
+
+// ErrOutputTooLarge is what an OutFiles reader returns for a file over the
+// size it was asked to allow.
+var ErrOutputTooLarge = errors.New("file is over the size limit")
+
+// OutFiles is the runner's safe view of one step's out/ folder. The folder is
+// untrusted (an agent step, or the macOS VM, can write it), so the real
+// implementation opens through an os.Root, refuses links and non-regular
+// files, and caps sizes (R11). The success rule only asks these two questions.
+type OutFiles interface {
+	// Has reports whether out/<name> is there as a plain file. An error is
+	// "could not be sure", which the rule treats as missing.
+	Has(name string) (bool, error)
+	// Read returns out/<name>. A missing file returns an error wrapping
+	// fs.ErrNotExist; one larger than max returns ErrOutputTooLarge.
+	Read(name string, max int64) ([]byte, error)
+}
+
+// AgentResult is what one agent step reported, in provider-neutral words. A
+// provider file (result_claude.go) fills the stream-derived fields; the
+// process runner fills ExitCode and TimedOut.
+type AgentResult struct {
+	ExitCode int
+	TimedOut bool // the step hit its time limit and was stopped
+
+	HasResult bool   // the stream had a final result line
+	Completed bool   // that line reports a normal finish
+	IsError   bool   // that line says the run was an error
+	Subtype   string // the provider's own result label, for logs and the report
+	APIError  string // the provider's own error word, if it gave a string
+
+	// Normalised from the provider's markers by the provider file, so this
+	// file never learns one vendor's spellings.
+	Auth      bool // not signed in, or the token was refused
+	Quota     bool // the account's usage limit is used up
+	BudgetHit bool // the per-step spending cap stopped the run
+
+	PermissionDenials int
+	StructuredOutput  json.RawMessage
+	CostUSD           float64
+	NumTurns          int
+	SessionID         string
+
+	// StreamError is set when the stream itself could not be trusted: a line over
+	// the cap, a read failure, a malformed result line. It always means crash.
+	StreamError string
+}
+
+// ClassifyAgent applies the strict success rule (12-05 §7.1) to an agent
+// step. The step succeeds only when every part holds: exit 0, a final result
+// that finished normally, no error flag, no permission denials, structured
+// output valid against the schema, and every declared file present.
+//
+// The order matters. A budget stop, a sign-in problem or a usage limit is
+// named even when the process exited non-zero (Claude Code exits 1 for an
+// error result), so the person sees the cause and not a bare "crash".
+func ClassifyAgent(res AgentResult, schemaJSON []byte, files []string, out OutFiles) Outcome {
+	switch {
+	case res.TimedOut:
+		return Outcome{ClassTimeout, "the step ran past its time limit and was stopped"}
+	case res.StreamError != "":
+		return Outcome{ClassCrash, res.StreamError}
+	case !res.HasResult:
+		return Outcome{ClassCrash, "the agent ended without a final result"}
+	case res.Auth:
+		return Outcome{ClassAuth, "the agent account is not signed in"}
+	case res.Quota:
+		return Outcome{ClassQuota, "the agent account's usage limit is used up"}
+	case res.BudgetHit:
+		return Outcome{ClassBudgetHit, "the agent reached its spending cap for this step"}
+	case res.ExitCode != 0:
+		return Outcome{ClassCrash, fmt.Sprintf("the agent exited with code %d", res.ExitCode)}
+	case res.IsError:
+		return Outcome{ClassCrash, "the agent reported an error" + subtypeNote(res.Subtype)}
+	case !res.Completed:
+		return Outcome{ClassCrash, "the agent did not finish normally" + subtypeNote(res.Subtype)}
+	case res.PermissionDenials > 0:
+		return Outcome{ClassDeniedTool, fmt.Sprintf("the agent asked for a tool it may not use (%d denied)", res.PermissionDenials)}
+	}
+	if o := checkShape(res.StructuredOutput, schemaJSON); !o.OK() {
+		return o
+	}
+	if o := checkFiles(files, out); !o.OK() {
+		return o
+	}
+	return Outcome{Class: ClassOK}
+}
+
+// checkShape validates the agent's structured output against the step's
+// schema. The schema compiles through manifest.CompileSchema only (D6).
+func checkShape(structured json.RawMessage, schemaJSON []byte) Outcome {
+	schema, err := manifest.CompileSchema(schemaJSON)
+	if err != nil {
+		return Outcome{ClassCrash, "the step's output schema could not be compiled"}
+	}
+	trimmed := bytes.TrimSpace(structured)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return Outcome{ClassSchemaInvalid, "the agent gave no structured output"}
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(trimmed))
+	if err != nil {
+		return Outcome{ClassSchemaInvalid, "the agent's structured output is not valid JSON"}
+	}
+	if err := schema.Validate(doc); err != nil {
+		return Outcome{ClassSchemaInvalid, "the agent's output does not match its schema: " + clip(err.Error())}
+	}
+	return Outcome{Class: ClassOK}
+}
+
+// checkFiles requires each declared file to be present in out/.
+func checkFiles(files []string, out OutFiles) Outcome {
+	for _, name := range files {
+		ok, err := out.Has(name)
+		if err != nil || !ok {
+			return Outcome{ClassMissingFile, "the step did not produce " + name}
+		}
+	}
+	return Outcome{Class: ClassOK}
+}
+
+// ClassifyCode applies the success rule to a code step: exit 0, every declared
+// file present, and out/output.json (when the step wrote one) a JSON object of
+// at most MaxOutputJSON bytes.
+func ClassifyCode(exitCode int, timedOut bool, files []string, out OutFiles) Outcome {
+	switch {
+	case timedOut:
+		return Outcome{ClassTimeout, "the step ran past its time limit and was stopped"}
+	case exitCode != 0:
+		return Outcome{ClassCrash, fmt.Sprintf("the step exited with code %d", exitCode)}
+	}
+	if o := checkFiles(files, out); !o.OK() {
+		return o
+	}
+	b, err := out.Read("output.json", MaxOutputJSON)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return Outcome{Class: ClassOK} // output.json is optional
+	case errors.Is(err, ErrOutputTooLarge):
+		return Outcome{ClassCrash, "output.json is over 1 MiB"}
+	case err != nil:
+		return Outcome{ClassCrash, "output.json could not be read safely"}
+	}
+	var v any
+	if err := json.Unmarshal(b, &v); err != nil {
+		return Outcome{ClassCrash, "output.json is not valid JSON"}
+	}
+	if _, isObject := v.(map[string]any); !isObject {
+		return Outcome{ClassCrash, "output.json is not a JSON object"}
+	}
+	return Outcome{Class: ClassOK}
+}
+
+func subtypeNote(s string) string {
+	if s == "" {
+		return ""
+	}
+	return " (" + clip(s) + ")"
+}
+
+// clip bounds text that came from outside and keeps it to one printable line.
+func clip(s string) string {
+	r := []rune(s)
+	if len(r) > maxReasonText {
+		r = append(r[:maxReasonText], '…')
+	}
+	for i, c := range r {
+		if c < 0x20 || c == 0x7f {
+			r[i] = ' '
+		}
+	}
+	return string(r)
+}
