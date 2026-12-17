@@ -91,7 +91,7 @@ func testHooks(t *testing.T, clones func() []config.Clone) *cloneHooks {
 	return &cloneHooks{
 		clones: clones,
 		file:   filepath.Join(t.TempDir(), cloneDirsFile),
-		prepare: func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+		prepare: func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 			return box.CloneMounts{}, false, nil
 		},
 		// A host git that honours GIT_NO_LAZY_FETCH, whatever git the test host
@@ -157,7 +157,7 @@ func TestRecordWrittenBeforePrepareRuns(t *testing.T) {
 	dir := filepath.Join(home, "clone")
 	h := testHooks(t, noClones)
 	boom := errors.New("clone failed midway")
-	h.prepare = func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	h.prepare = func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		if b, _ := os.ReadFile(h.file); string(b) != dir+"\n" {
 			t.Errorf("record at prepare time = %q, want %q", b, dir+"\n")
 		}
@@ -176,7 +176,7 @@ func TestRecordFailureFailsPrepareClosed(t *testing.T) {
 	h := testHooks(t, noClones)
 	h.file = filepath.Join(home, "missing-dir", cloneDirsFile) // tmp file cannot be created
 	called := false
-	h.prepare = func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	h.prepare = func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		called = true
 		return box.CloneMounts{}, false, nil
 	}
@@ -229,7 +229,7 @@ func TestPrepareRefusesBoxOwnedCloneOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	prep := func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	prep := func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		called = true
 		return box.CloneMounts{}, false, nil
 	}
@@ -308,7 +308,7 @@ func darwinCloneHooks(t *testing.T) (h *cloneHooks, shared string, called *bool)
 		return box.ShareView{Applied: []box.VMShare{{Path: shared, Writable: true}}, Home: shared, Fold: true}, nil
 	}
 	called = new(bool)
-	h.prepare = func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	h.prepare = func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		*called = true
 		return box.CloneMounts{}, false, nil
 	}
@@ -1961,7 +1961,7 @@ func TestCheckOfRefusesFolderBoxedInPlaceWithoutGit(t *testing.T) {
 
 	// Prepare, HostOrigin, the save check and a return all refuse it.
 	ran := false
-	h.prepare = func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) {
+	h.prepare = func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) {
 		ran = true
 		return box.CloneMounts{}, false, nil
 	}

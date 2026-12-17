@@ -6,11 +6,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/memhome"
 )
 
 // boxProjects is where the box's claude keeps per-project state.
@@ -139,31 +139,5 @@ func mountpoint(dir, rel string, isDir bool) error {
 // MemoryDir is where Claude Code keeps the project memory of of under memRoot:
 // memRoot/projects/<slug(of)>/memory. It does not check that it exists.
 func MemoryDir(memRoot, of string) string {
-	return filepath.Join(memRoot, "projects", claudeProjectSlug(of), "memory")
-}
-
-// MemoryMount is the host project memory of of, read-only at the box claude's
-// memory dir for dir (spec §6.3, correction 5): memRoot/projects/<slug(of)>/memory
-// when memRoot is absolute and it is a real directory (Lstat). Optional: a convenience the session runs
-// without, never a reason to refuse a spawn.
-func MemoryMount(memRoot, of, dir string) (box.Mount, bool) {
-	if !filepath.IsAbs(memRoot) { // "" or relative would be read against the daemon's cwd
-		return box.Mount{}, false
-	}
-	host := MemoryDir(memRoot, of)
-	if st, err := os.Lstat(host); err != nil || !st.IsDir() {
-		return box.Mount{}, false
-	}
-	if box.MountUnsafe(host) != "" {
-		return box.Mount{}, false
-	}
-	return box.Mount{Host: host, Box: boxProjects + "/" + claudeProjectSlug(dir) + "/memory", Optional: true}, true
-}
-
-var slugUnsafe = regexp.MustCompile(`[^A-Za-z0-9]`)
-
-// claudeProjectSlug is Claude Code's project-dir name for p, measured (A2a
-// Task 1, V3): every character outside [A-Za-z0-9] becomes "-".
-func claudeProjectSlug(p string) string {
-	return slugUnsafe.ReplaceAllString(p, "-")
+	return filepath.Join(memRoot, "projects", memhome.ClaudeProjectSlug(of), "memory")
 }

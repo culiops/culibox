@@ -56,7 +56,7 @@ type cloneHooks struct {
 
 	file    string // <dataDir>/clone-dirs
 	mu      sync.Mutex
-	prepare func(context.Context, clone.Env, config.Clone, bool) (box.CloneMounts, bool, error) // swappable for tests
+	prepare func(context.Context, clone.Env, config.Clone, clone.Memory) (box.CloneMounts, bool, error) // swappable for tests
 
 	// The spawn-time refresh. listBoxes is the docker-level listing of every
 	// instance's boxes; refresh is clone.Refresh, swappable for tests.
@@ -119,7 +119,11 @@ func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, withMemory boo
 	if err := h.record(c.Dir); err != nil {
 		return box.CloneMounts{}, false, fmt.Errorf("%w: cannot record the clone dir in %s: %v", box.ErrBoxUnavailable, h.file, err)
 	}
-	return h.prepare(ctx, h.env, c, withMemory)
+	env, mem := h.env, clone.Memory{}
+	if !withMemory {
+		env.DefaultDir = "" // Task 9 replaces this: host memory off for this spawn
+	}
+	return h.prepare(ctx, env, c, mem)
 }
 
 // lockClone takes the clone's lock, waiting at most until ctx is done; ok is
@@ -1049,7 +1053,7 @@ func cloneTrackedSharesFunc(h *cloneHooks) func(context.Context, string, string,
 // compares boxes by.
 func newCloneHooks(layer *boxLayer, home, memRoot, dataDir, instance string, protected []box.ProtectedDir, clones func() []config.Clone) (*cloneHooks, error) {
 	h := &cloneHooks{
-		env:      clone.Env{Home: home, Protected: protected, MemoryRoot: memRoot, DataDir: dataDir},
+		env:      clone.Env{Home: home, Protected: protected, DefaultDir: memRoot, Instance: instance, DataDir: dataDir},
 		clones:   clones,
 		file:     filepath.Join(dataDir, cloneDirsFile),
 		prepare:  clone.Prepare,
@@ -1067,21 +1071,9 @@ func newCloneHooks(layer *boxLayer, home, memRoot, dataDir, instance string, pro
 	// The layer's global flags: on macOS they pin every clone container to the
 	// box VM's docker, where the clone is shared; without them a call reaches
 	// the user's own daemon.
+	h.env.StateRoot = layer.stateRoot
 	h.docker = clone.ExecDocker{Bin: layer.dockerBin, Args: layer.dockerArgs}
 	h.shares = layer.sharesFunc()
-	if h.shares != nil {
-		// The memory folder lives under ~/.claude, which the VM may not share.
-		h.env.Visible = func(host string) bool {
-			view, err := h.shares()
-			if err != nil {
-				return false
-			}
-			if r, err := filepath.EvalSymlinks(host); err == nil {
-				host = r
-			}
-			return view.Check(host, false) == nil
-		}
-	}
 	h.image = layer.image
 	cli := layer.cli
 	h.listBoxes = func(ctx context.Context) ([]box.BoxInfo, error) {

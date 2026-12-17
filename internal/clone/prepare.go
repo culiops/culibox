@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
-	"sync"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
@@ -16,23 +14,19 @@ import (
 
 // Env is what Prepare needs from the daemon.
 type Env struct {
-	Git        Git                // the host git, used only to create the clone
-	Home       string             // the host user's home
-	Protected  []box.ProtectedDir // dirs no mount may be, contain or (Inside) sit in
-	MemoryRoot string             // the bundle source dir (~/.claude); "" = no memory mount
-	DataDir    string             // the daemon's data dir, for the base record; "" = no base record
-	// Visible reports whether the box VM can read a host path (macOS: the path
-	// is under a folder the VM shares). nil = every path is visible. An invisible
-	// memory folder is skipped, never a reason to refuse a spawn.
-	Visible func(host string) bool
+	Git       Git                // the host git, used only to create the clone
+	Home      string             // the host user's home
+	Protected []box.ProtectedDir // dirs no mount may be, contain or (Inside) sit in
+	DataDir   string             // the daemon's data dir, for the base record; "" = no base record
+	// DefaultDir is the default account's config dir (bundle.DefaultSource()):
+	// the host memory is read from under it. "" = host memory off.
+	DefaultDir string
+	StateRoot  string // the box state root: snapshot and conversations folders live under it
+	Instance   string // this daemon's box instance label, part of the conversations key
 	// Estimate sizes the copy before the first clone is made and refuses one the
 	// disk cannot hold (EstimateCopy with the host git). nil = no check.
 	Estimate EstimateFunc
 }
-
-// memorySkipLogged remembers the memory folders already reported as unshared,
-// so a spawn per session does not repeat the line.
-var memorySkipLogged sync.Map
 
 // CheckOf refuses a clone_of agent-box must not clone from or mount the .git of
 // (spec correction 8): it must be a real directory (not a symlink), not /, the
@@ -225,11 +219,12 @@ func CheckProfile(c config.Clone, home string, protected []box.ProtectedDir) err
 // clone_of, creates the clone if absent, checks every share source and makes
 // its mountpoint in the clone, and returns the box's clone mounts. Every mount
 // is a read-only bind (D12); there is no other list. Any error refuses the
-// spawn: a required mount is never dropped. withMemory is the caller's call
-// (default account only); the memory mount is added only when the dir exists.
+// spawn: a required mount is never dropped, except host memory (a read-only
+// snapshot at memory/host, added only when the account has host memory). A
+// memory error is logged and never refuses the spawn.
 // created reports that this call made the clone; a new clone starts a trusted
 // base record holding the host's base tip taken before the clone.
-func Prepare(ctx context.Context, e Env, c config.Clone, withMemory bool) (cm box.CloneMounts, created bool, err error) {
+func Prepare(ctx context.Context, e Env, c config.Clone, mem Memory) (cm box.CloneMounts, created bool, err error) {
 	if err := CheckOf(c.Of, e.Home, e.Protected); err != nil {
 		return box.CloneMounts{}, false, err
 	}
@@ -266,14 +261,8 @@ func Prepare(ctx context.Context, e Env, c config.Clone, withMemory bool) (cm bo
 		}
 		ro = append(ro, box.Mount{Host: filepath.Join(c.Of, rel), Box: dst})
 	}
-	if withMemory && e.MemoryRoot != "" {
-		if m, ok := MemoryMount(e.MemoryRoot, c.Of, c.Dir); ok {
-			if e.Visible == nil || e.Visible(m.Host) {
-				ro = append(ro, m)
-			} else if _, seen := memorySkipLogged.LoadOrStore(m.Host, true); !seen {
-				log.Printf("clone: the clone memory folder %s is not shared with the box VM; boxes start without it (add it in Settings › VM folders)", m.Host)
-			}
-		}
+	if m, ok := prepareMemory(e, c, mem); ok {
+		ro = append(ro, m)
 	}
 	return box.CloneMounts{Hash: c.Hash(), RO: ro}, created, nil
 }
