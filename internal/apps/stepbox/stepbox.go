@@ -440,7 +440,7 @@ func openFolders(root *os.Root, rel string) {
 			return
 		}
 	}
-	d, err := root.Open(rel)
+	d, err := openDir(root, rel)
 	if err != nil {
 		return
 	}
@@ -694,10 +694,10 @@ func folderOver(ctx context.Context, base, rel string, limit int64) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		d, err := root.Open(dir)
+		d, err := openDir(root, dir)
 		if errors.Is(err, fs.ErrPermission) {
 			if st, serr := root.Lstat(dir); serr == nil && st.IsDir() && root.Chmod(dir, 0o700) == nil {
-				d, err = root.Open(dir)
+				d, err = openDir(root, dir)
 			}
 		}
 		if err != nil {
@@ -925,4 +925,24 @@ func (w *capWriter) bytes() []byte {
 		return append(w.b, StdoutMarker...)
 	}
 	return w.b
+}
+
+// openDir opens rel (in root) as a folder to read its entries. The box can
+// swap a folder for a FIFO or a link between the listing that named it and
+// this open. O_DIRECTORY refuses a FIFO (a plain open of one waits for a
+// writer, for ever) and O_NONBLOCK keeps any other special file from waiting.
+// os.Root follows a link below root whatever O_NOFOLLOW says, so a link is
+// refused by comparing what was opened with what Lstat sees at that name.
+func openDir(root *os.Root, rel string) (*os.File, error) {
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	got, gerr := f.Stat()
+	want, werr := root.Lstat(rel)
+	if gerr != nil || werr != nil || !os.SameFile(got, want) {
+		f.Close()
+		return nil, &fs.PathError{Op: "open", Path: rel, Err: errors.New("not the real folder it was listed as")}
+	}
+	return f, nil
 }
