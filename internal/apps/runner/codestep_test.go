@@ -417,6 +417,13 @@ func TestCodeStepStateReadNeverCommits(t *testing.T) {
 
 func TestCodeStepParamsAsEnv(t *testing.T) {
 	r := newRig(t)
+	m := *r.app.Manifest
+	m.Params = map[string]manifest.Param{
+		"window_days": {Type: "number"}, "note": {Type: "string"}, "ratio": {Type: "number"}, "flag": {Type: "bool"},
+	}
+	app := *r.app
+	app.Manifest = &m
+	r.app = &app
 	r.instr.Params = `{"window_days":30,"note":"hi there","ratio":0.5,"flag":true}`
 	var env map[string]string
 	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
@@ -994,5 +1001,121 @@ func TestCodeStepRefusesBadInput(t *testing.T) {
 	cs.Instance.ID = "../../x"
 	if _, err := r.exec.Run(context.Background(), cs); err == nil {
 		t.Fatal("a bad instance id ran")
+	}
+}
+
+// Params the manifest does not declare are never handed to a step: the row
+// is the instance's own data, and only what the app declared is the app's.
+func TestCodeStepRefusesUndeclaredParam(t *testing.T) {
+	r := newRig(t)
+	r.instr.Params = `{"window_days":30,"sneaky":"x"}`
+	ran := false
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		ran = true
+		return stepbox.Result{}, nil
+	}
+	res := r.run("check")
+	if res.Outcome.Class != ClassCrash || ran {
+		t.Fatalf("outcome = %+v, ran = %v", res.Outcome, ran)
+	}
+	if strings.Contains(res.Outcome.Reason, "sneaky") {
+		t.Fatalf("the reason echoes the setting's name: %s", res.Outcome.Reason)
+	}
+}
+
+// A failed step keeps no declared output: not its own, and not an earlier
+// attempt's either.
+func TestCodeStepFailedAttemptKeepsNoDeclaredOutput(t *testing.T) {
+	r := newRig(t)
+	r.earlier("collect", map[string]string{"output.json": `{"count":3}`})
+	fail := false
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		r.writeOut(f, "report.md", "# R "+map[bool]string{false: "one", true: "two"}[fail])
+		r.writeOut(f, "report.json", `{}`)
+		r.writeOut(f, "output.json", `{"n":1}`)
+		if fail {
+			return stepbox.Result{ExitCode: 1}, nil
+		}
+		return stepbox.Result{}, nil
+	}
+	if res := r.run("report"); !res.Outcome.OK() {
+		t.Fatalf("attempt 1 = %+v", res.Outcome)
+	}
+	if _, ok := r.kept("report", "report.md"); !ok {
+		t.Fatal("attempt 1 kept no report.md")
+	}
+	fail = true
+	cs := r.cs("report")
+	cs.Attempt = 2
+	if res := r.runCS(cs); res.Outcome.OK() {
+		t.Fatal("attempt 2 should have failed")
+	}
+	for _, n := range []string{"report.md", "report.json"} {
+		if got, ok := r.kept("report", n); ok {
+			t.Fatalf("a failed attempt left %s from an earlier one: %q", n, got)
+		}
+	}
+	// The failed attempt's own output.json is what stays, for the log.
+	if got, ok := r.kept("report", "output.json"); !ok || got != `{"n":1}` {
+		t.Fatalf("output.json = %q, %v", got, ok)
+	}
+}
+
+func TestCodeStepFailedCommitKeepsNoDeclaredOutput(t *testing.T) {
+	r := newRig(t)
+	cs := r.cs("collect")
+	cs.Step.Files = []string{"data.txt"} // a state: write step that declares a file
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		os.WriteFile(filepath.Join(f.Dir(), "state", "state.db"), bytes.Repeat([]byte("not sqlite "), 500), 0o600)
+		r.writeOut(f, "data.txt", "partial")
+		return stepbox.Result{}, nil
+	}
+	res := r.runCS(cs)
+	if res.Outcome.Class != ClassCrash {
+		t.Fatalf("outcome = %+v", res.Outcome)
+	}
+	if got, ok := r.kept("collect", "data.txt"); ok {
+		t.Fatalf("the declared file of a step whose state commit failed was kept: %q", got)
+	}
+}
+
+func TestCodeStepDuplicateDeclaredFilesAreKeptOnce(t *testing.T) {
+	r := newRig(t)
+	r.earlier("collect", map[string]string{"output.json": `{"count":3}`})
+	cs := r.cs("report")
+	cs.Step.Files = []string{"report.md", "report.md", "report.json"}
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		r.writeOut(f, "report.md", "x")
+		r.writeOut(f, "report.json", "{}")
+		return stepbox.Result{}, nil
+	}
+	if res := r.runCS(cs); !res.Outcome.OK() {
+		t.Fatalf("outcome = %+v", res.Outcome)
+	}
+	if got, _ := r.kept("report", "report.md"); got != "x" {
+		t.Fatalf("report.md = %q", got)
+	}
+}
+
+// keep re-checks every name it writes, whatever the manifest check said.
+func TestKeepRefusesNamesThatEscape(t *testing.T) {
+	r := newRig(t)
+	base := t.TempDir()
+	rel := filepath.Join(".appsteps", testRun, "s")
+	os.MkdirAll(filepath.Join(base, rel, "out"), 0o700)
+	o, err := openStepOut(base, rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	for _, bad := range []string{"../evil", "/etc/evil", "a/../../evil", "./x", "a//b", ""} {
+		cs := r.cs("report")
+		err := r.exec.keep(o, r.inst, cs, []string{bad})
+		if err == nil || !strings.Contains(err.Error(), "not a clean relative name") {
+			t.Fatalf("keep(%q) = %v, want the name check to refuse it", bad, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.inst, "evil")); err == nil {
+		t.Fatal("a file was written outside the step's run folder")
 	}
 }

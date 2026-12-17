@@ -37,10 +37,20 @@ func openStepOut(base, rel string) (*stepOut, error) {
 // Close closes the folder.
 func (o *stepOut) Close() error { return o.root.Close() }
 
+// checkOutName refuses a name that is not a clean path relative to out/: empty,
+// absolute, or one with a "." or ".." or empty part.
+func checkOutName(name string) error {
+	if name == "" || filepath.IsAbs(name) || filepath.Clean(name) != name || name == "." ||
+		name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("out/%s: not a clean relative name: %w", name, state.ErrNotRegular)
+	}
+	return nil
+}
+
 // open opens out/<name> under the checks above.
 func (o *stepOut) open(name string, max int64) (*os.File, error) {
-	if name == "" || filepath.IsAbs(name) || filepath.Clean(name) != name {
-		return nil, fmt.Errorf("out/%s: not a clean relative name: %w", name, state.ErrNotRegular)
+	if err := checkOutName(name); err != nil {
+		return nil, err
 	}
 	parts := strings.Split(name, string(filepath.Separator))
 	for i := 1; i < len(parts); i++ {

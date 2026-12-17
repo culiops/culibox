@@ -174,9 +174,18 @@ func (v *validator) params() {
 	}
 	sort.Strings(names)
 	var req []string
+	envOf := map[string]string{} // APP_PARAM_ spelling -> the first param that has it
 	for _, name := range names {
 		p := v.m.Params[name]
 		where := fmt.Sprintf("param %q", name)
+		// A step gets each param as APP_PARAM_<NAME>, upper case with - as _, so
+		// two names that spell the same would overwrite each other.
+		env := "APP_PARAM_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+		if first, dup := envOf[env]; dup {
+			v.add(where, "name", "becomes %s, the same as param %q: rename one", env, first)
+		} else {
+			envOf[env] = name
+		}
 		if !nameRE.MatchString(name) {
 			v.add(where, "name", "must be 1-63 lowercase letters, digits, - or _, starting with a letter or digit")
 		}
@@ -363,10 +372,14 @@ func (v *validator) steps() {
 				v.add(where, "when", "%q: %q %s", s.When, w.Step, why)
 			}
 		}
+		seenFile := map[string]bool{}
 		for k, f := range s.Files {
 			if why := checkOutName(f); why != "" {
 				v.add(where, fmt.Sprintf("files[%d]", k), "%q %s", f, why)
+			} else if seenFile[f] {
+				v.add(where, fmt.Sprintf("files[%d]", k), "%q is listed twice", f)
 			}
+			seenFile[f] = true
 		}
 
 		switch s.Kind {

@@ -127,6 +127,9 @@ func TestValidate(t *testing.T) {
 		{"files escape", func(t *testing.T, m *Manifest, f fstest.MapFS) { step(t, m, "report").Files = []string{"../x"} }, []string{`step "report"`, "files[0]", "../x"}},
 		{"files absolute", func(t *testing.T, m *Manifest, f fstest.MapFS) { step(t, m, "report").Files = []string{"/etc/x"} }, []string{`step "report"`, "files[0]"}},
 		{"files empty", func(t *testing.T, m *Manifest, f fstest.MapFS) { step(t, m, "report").Files = []string{""} }, []string{`step "report"`, "files[0]"}},
+		{"files twice", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			step(t, m, "report").Files = []string{"report.md", "report.json", "report.md"}
+		}, []string{`step "report"`, "files[2]", "report.md", "twice"}},
 
 		// state.migrate is a code step
 		{"migrate tool", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.State.Migrate[0] = "sqlite3" }, []string{"state.migrate[0]", "sqlite3"}},
@@ -625,6 +628,10 @@ func TestValidateParamsAndSummary(t *testing.T) {
 		{"default string for bool", func(m *Manifest) { m.Params["n"] = Param{Type: "bool", Default: "true", Label: "x"} }, []string{`param "n"`, "default", "bool"}},
 		{"default list", func(m *Manifest) { m.Params["n"] = Param{Type: "string", Default: []any{"a"}, Label: "x"} }, []string{`param "n"`, "default"}},
 		{"label too long", func(m *Manifest) { m.Params["n"] = Param{Type: "bool", Optional: true, Label: long(81)} }, []string{`param "n"`, "label", "80"}},
+		{"two names, one env name", func(m *Manifest) {
+			m.Params["a-b"] = Param{Type: "string", Optional: true, Label: "x"}
+			m.Params["a_b"] = Param{Type: "string", Optional: true, Label: "x"}
+		}, []string{"param", `"a_b"`, `"a-b"`, "APP_PARAM_A_B"}},
 		{"summary empty", func(m *Manifest) { m.Summary = "" }, []string{"summary"}},
 		{"summary blank", func(m *Manifest) { m.Summary = "  \n " }, []string{"summary"}},
 		{"summary too long", func(m *Manifest) { m.Summary = long(301) }, []string{"summary", "300"}},

@@ -246,7 +246,7 @@ func envName(s string) string { return strings.ToUpper(strings.ReplaceAll(s, "-"
 // stepEnv is the step's env: APP_PARAM_<NAME> per param and
 // APP_PAID_<SOURCE>_PER_RUN per paid source. Two sources whose names spell the
 // same env name share the smaller cap.
-func stepEnv(params string, srcs []paidSource) ([]string, error) {
+func stepEnv(params string, declared map[string]manifest.Param, srcs []paidSource) ([]string, error) {
 	dec := json.NewDecoder(strings.NewReader(params))
 	dec.UseNumber()
 	have := map[string]any{}
@@ -262,8 +262,10 @@ func stepEnv(params string, srcs []paidSource) ([]string, error) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if !names.MatchString(k) {
-			return nil, errors.New("a setting has a name that cannot be passed to a step")
+		// Only what the app declared: the stored row is data, not a way to add env.
+		// (The manifest check keeps two declared names from spelling one env name.)
+		if _, ok := declared[k]; !ok || !names.MatchString(k) {
+			return nil, errors.New("a stored setting is not one the app declares")
 		}
 		var v string
 		switch x := have[k].(type) {
@@ -304,7 +306,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	crash := func(reason string, err error) (CodeResult, error) {
 		return CodeResult{Outcome: Outcome{Class: ClassCrash, Reason: reason, Err: err}}, nil
 	}
-	env, err := stepEnv(cs.Instance.Params, srcs)
+	env, err := stepEnv(cs.Instance.Params, cs.App.Manifest.Params, srcs)
 	if err != nil {
 		return crash(err.Error(), nil)
 	}
@@ -378,10 +380,15 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the paid-request count could not be recorded", Err: ledgerErr}
 	}
 
+	// What a step keeps is decided once, at its end. Whatever an earlier attempt
+	// left (declared files and output.json) goes first, whatever this attempt's
+	// outcome. Success then keeps every declared file and output.json; a failed
+	// step keeps only output.json (the log and the checker's message need it),
+	// so a partial or stale report never reaches Export.
+	if err := e.clearKept(instDir, cs, true); err != nil && result.Outcome.OK() {
+		result.Outcome = Outcome{Class: ClassCrash, Reason: "an output file could not be saved", Err: err}
+	}
 	if real != nil {
-		// Success keeps every declared file and output.json. A failed step keeps
-		// only output.json (the log and the checker's message need it); a partial
-		// report must never reach Export.
 		files := cs.Step.Files
 		if !result.Outcome.OK() {
 			files = nil
@@ -402,6 +409,13 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 			result.Outcome = Outcome{Class: ClassCrash, Reason: "the step left a damaged state file", Err: err}
 		case err != nil:
 			result.Outcome = Outcome{Class: ClassCrash, Reason: "the step's state file could not be saved", Err: err}
+		}
+		if !result.Outcome.OK() {
+			// The step is a crash now: its declared files were kept before the
+			// commit and must not outlive it.
+			if err := e.clearKept(instDir, cs, false); err != nil {
+				log.Printf("apps: removing the kept files of %s/%s: %v", cs.RunID, cs.Step.ID, err)
+			}
 		}
 	}
 	return result, ledgerErr
@@ -536,10 +550,10 @@ func readPaid(out OutFiles, srcs []paidSource) (counts map[string]int, bad map[s
 // keep copies output.json and the declared files from out/ into
 // <instance>/runs/<run>/<step>/ through the safe reader, as new 0600 files in
 // a folder only CuliBox writes: never a rename of anything the box could write
-// (R11). It is where state.Export reads report.md and report.json. A later
-// attempt first removes its own earlier files, so a file the new attempt did
-// not write does not outlive it. A declared file that is not there is an
-// error; output.json is optional.
+// (R11). It is where state.Export reads report.md and report.json. The caller
+// has cleared the step's earlier files (clearKept). Every name is re-checked
+// (clean, relative, inside out/) and kept once. A declared file that is not
+// there is an error; output.json is optional.
 func (e *CodeExecutor) keep(out *stepOut, instDir string, cs CodeStep, files []string) error {
 	if err := os.MkdirAll(instDir, 0o700); err != nil {
 		return err
@@ -553,14 +567,9 @@ func (e *CodeExecutor) keep(out *stepOut, instDir string, cs CodeStep, files []s
 	if err := root.MkdirAll(rel, 0o700); err != nil {
 		return err
 	}
-	list := []string{"output.json"}
-	for _, f := range files {
-		if f != "output.json" {
-			list = append(list, f)
-		}
-	}
+	list := keptNames(files)
 	for _, name := range list {
-		if err := root.Remove(filepath.Join(rel, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := checkOutName(name); err != nil {
 			return err
 		}
 	}
@@ -580,6 +589,45 @@ func (e *CodeExecutor) keep(out *stepOut, instDir string, cs CodeStep, files []s
 		src.Close()
 		if err != nil {
 			return fmt.Errorf("keeping %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// keptNames is output.json and the declared files, each once, in order.
+func keptNames(files []string) []string {
+	list := []string{"output.json"}
+	seen := map[string]bool{"output.json": true}
+	for _, f := range files {
+		if !seen[f] {
+			seen[f] = true
+			list = append(list, f)
+		}
+	}
+	return list
+}
+
+// clearKept removes this step's kept declared files from the run folder, and
+// output.json too when withOutput is set. A file that is not there is fine.
+func (e *CodeExecutor) clearKept(instDir string, cs CodeStep, withOutput bool) error {
+	root, err := os.OpenRoot(instDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rel := filepath.Join("runs", cs.RunID, cs.Step.ID)
+	for _, name := range keptNames(cs.Step.Files) {
+		if name == "output.json" && !withOutput {
+			continue
+		}
+		if err := checkOutName(name); err != nil {
+			return err
+		}
+		if err := root.Remove(filepath.Join(rel, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
 	return nil
