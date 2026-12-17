@@ -1166,6 +1166,10 @@ func (m *merger) filtered(paths []string) ([]string, error) {
 // (measured: ":(top):(top)foo" is checked as ":(top)foo").
 const ignoreTop = ":(top)"
 
+// errIgnoreUnknownPath is ignored's answer when git printed a path it was not
+// given (on macOS a name can come back in another Unicode normal form).
+var errIgnoreUnknownPath = errors.New("check-ignore printed a path it was not given")
+
 // ignored returns the paths the host's ignore rules match: the work tree's
 // .gitignore files, info/exclude and the user's global excludes file
 // (core.excludesFile from gc when the repo sets none, else git's default
@@ -1215,7 +1219,7 @@ func (m *merger) ignored(paths []string, gc *gitConfigScan, home string) ([]stri
 	for _, tok := range strings.Split(string(out[:len(out)-1]), "\x00") {
 		p, ok := strings.CutPrefix(tok, ignoreTop)
 		if !ok || !given[p] {
-			return nil, errors.New("check-ignore printed a path it was not given")
+			return nil, errIgnoreUnknownPath
 		}
 		if !seen[p] {
 			seen[p] = true

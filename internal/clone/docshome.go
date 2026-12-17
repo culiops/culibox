@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/culiops/culibox/internal/boxread"
@@ -43,7 +44,8 @@ type DocsRequest struct {
 
 // DocsResult is what one DocsHome run did. Every count is of what this run
 // newly found: a file reported once is not reported again until its content
-// changes. Paths and KeptPaths hold the first 5, sanitized.
+// changes (or, for a doc looked at again because the home side changed, until
+// its outcome changes). Paths and KeptPaths hold the first 5, sanitized.
 type DocsResult struct {
 	Copied     int // written to clone_of (new or an update of CuliBox's own copy)
 	Kept       int // the host's file differs and was not CuliBox's: the box version stays in the clone
@@ -51,7 +53,8 @@ type DocsResult struct {
 	HostLoaded int // a file host tools load or run by themselves: not copied
 	Paths      []string
 	KeptPaths  []string
-	// HostLoadedWhere is the first refused path's top dir with a trailing "/"
+	// HostLoadedWhere names the first refused path: the file name of an agent
+	// instruction file ("CLAUDE.md"), else its top dir with a trailing "/"
 	// (".claude/"), or its file name when it sits at the top.
 	HostLoadedWhere string
 	Error           string
@@ -64,16 +67,26 @@ const (
 	docsFileMax      = 16 << 20
 	docsCopyFiles    = 1000
 	docsCopyBytes    = 64 << 20
-	docsListBatch    = 200
 	docsPathsShown   = 5
 	docsLedgerDir    = "docs-home"
 	docsLedgerMax    = 32 << 20
 	docsLedgerKeyLen = 16
 )
 
-// docsExts are the document-like extensions, compared lowercase.
+// docsListBatch is how many paths one ls-files or check-ignore call gets (a var for a test).
+var docsListBatch = 200
+
+// Test seams: the clock of the walk budget, and every read of a box doc.
+var (
+	docsNow     = time.Now
+	hookDocRead func(rel string)
+)
+
+// docsExts are the document-like extensions, compared lowercase. No .json
+// (ruling R14): gitignored JSON is often config a tool loads by itself
+// (*.auto.tfvars.json, local.settings.json).
 var docsExts = map[string]bool{".md": true, ".txt": true, ".html": true, ".pdf": true, ".png": true,
-	".jpg": true, ".jpeg": true, ".svg": true, ".csv": true, ".json": true}
+	".jpg": true, ".jpeg": true, ".svg": true, ".csv": true}
 
 // docsSkipDirs are never entered: build output, caches, dependencies, git.
 var docsSkipDirs = []string{".git", "node_modules", ".cache", "target", "dist", "build", "vendor",
@@ -131,8 +144,8 @@ func underShare(rel string, shares []string) bool {
 // dotDirWanted reports whether the walk enters the dot dir rel: only when the
 // merge guard denies what is under it (.claude/, .vscode/), or a denied top
 // path lies under it (.github/instructions), so a file there can be counted.
-// Other dot dirs (.next/) hold nothing that is ever copied or counted by
-// name alone worth the walk budget.
+// Other dot dirs (.next/) hold nothing that is ever copied, and are not worth
+// the walk budget.
 func dotDirWanted(rel string) bool {
 	if _, ok := mergeDeniedKind(rel+"/\x00", nil); ok {
 		return true
@@ -146,79 +159,6 @@ func dotDirWanted(rel string) bool {
 	return false
 }
 
-type docCand struct {
-	rel  string
-	size int64
-	sum  string
-}
-
-// docsWalk lists the candidate docs of the clone: regular files, doc-like or
-// an agent instruction name, at most docsFileMax, not under a share, with no
-// control character in the path. It never enters a link, a skipped dir or a
-// dir holding CACHEDIR.TAG. complete is false when a cap or the deadline cut it.
-type docsWalk struct {
-	root     *os.Root
-	shares   []string
-	deadline time.Time
-	ctx      context.Context
-	visited  int
-	cut      bool
-	cands    []docCand
-}
-
-func (w *docsWalk) stop() bool {
-	if w.cut || w.visited >= docsWalkEntries || time.Now().After(w.deadline) || w.ctx.Err() != nil {
-		w.cut = true
-	}
-	return w.cut
-}
-
-func (w *docsWalk) dir(rel string) {
-	if w.stop() {
-		return
-	}
-	ents, more, ok := boxread.ReadDirIn(w.root, rel, docsWalkEntries-w.visited)
-	if !ok {
-		return
-	}
-	w.visited += len(ents)
-	if more {
-		w.cut = true
-	}
-	for _, e := range ents {
-		if e.Name == "CACHEDIR.TAG" {
-			return
-		}
-	}
-	sort.Slice(ents, func(i, j int) bool { return ents[i].Name < ents[j].Name })
-	for _, e := range ents {
-		if w.stop() {
-			return
-		}
-		if hasControl(e.Name) {
-			continue
-		}
-		child := e.Name
-		if rel != "." {
-			child = rel + "/" + e.Name
-		}
-		if underShare(child, w.shares) {
-			continue
-		}
-		switch {
-		case e.Mode == fs.ModeDir:
-			if skipDocsDir(e.Name) || (strings.HasPrefix(e.Name, ".") && !dotDirWanted(child)) {
-				continue
-			}
-			w.dir(child)
-		case e.Mode == 0: // a regular file, as lstat saw it
-			if e.Size <= docsFileMax && (docLike(e.Name) || agentInstructionName(e.Name)) {
-				w.cands = append(w.cands, docCand{rel: child, size: e.Size})
-			}
-		}
-	}
-}
-
 func skipDocsDir(name string) bool {
 	for _, d := range docsSkipDirs {
 		if strings.EqualFold(name, d) {
@@ -228,34 +168,99 @@ func skipDocsDir(name string) bool {
 	return false
 }
 
-// hashIn is the sha256 of the regular file rel under root, read with no link
-// followed, at most max bytes; ok is false for anything else.
-func hashIn(root *os.Root, rel string, max int64) (string, bool) {
-	f, fi, ok := boxread.OpenIn(root, rel)
-	if !ok {
-		return "", false
+// cmpPath orders two slash paths the way the sorted walk meets them: by
+// component, each compared as bytes.
+func cmpPath(a, b string) int {
+	ac, bc := strings.Split(a, "/"), strings.Split(b, "/")
+	for i := 0; i < len(ac) && i < len(bc); i++ {
+		if c := strings.Compare(ac[i], bc[i]); c != 0 {
+			return c
+		}
 	}
-	defer f.Close()
-	if fi.Size() > max {
-		return "", false
+	return len(ac) - len(bc)
+}
+
+// pathAbove reports whether dir is a strict ancestor of rel.
+func pathAbove(dir, rel string) bool { return strings.HasPrefix(rel, dir+"/") }
+
+// statKey is what says a file did not change since it was last read: size,
+// modification time and inode, as Lstat sees them.
+type statKey struct {
+	Size    int64  `json:"size"`
+	MtimeNs int64  `json:"mtime_ns"`
+	Ino     uint64 `json:"ino"`
+}
+
+func keyOf(fi fs.FileInfo) statKey {
+	k := statKey{Size: fi.Size(), MtimeNs: fi.ModTime().UnixNano()}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		k.Ino = uint64(st.Ino)
 	}
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, max+1))
-	if err != nil || n > max {
-		return "", false
+	return k
+}
+
+// destKey is the Lstat of rel under root in one string: "-" when missing.
+func destKey(root *os.Root, rel string) string {
+	fi, err := root.Lstat(rel)
+	if err != nil {
+		return "-"
 	}
-	return hex.EncodeToString(h.Sum(nil)), true
+	k := keyOf(fi)
+	return fmt.Sprintf("%d:%d:%d:%o", k.Size, k.MtimeNs, k.Ino, uint32(fi.Mode().Type()))
+}
+
+// homeStamp is the Lstat of the files that decide what git tracks and ignores
+// at clone_of's top: .git/index, .gitignore and .git/info/exclude.
+func homeStamp(root *os.Root) string {
+	var b strings.Builder
+	for _, p := range []string{".git/index", ".gitignore", ".git/info/exclude"} {
+		if fi, err := root.Lstat(p); err == nil {
+			fmt.Fprintf(&b, "%d:%d;", fi.Size(), fi.ModTime().UnixNano())
+		} else {
+			b.WriteString("-;")
+		}
+	}
+	return b.String()
+}
+
+// The states a box doc of one clone is left in (docsSeen.State).
+const (
+	seenCopied     = "copied"      // CuliBox wrote it at Dest
+	seenHome       = "home"        // another clone already wrote these bytes at its path
+	seenTracked    = "tracked"     // tracked at home: travels by commits
+	seenHostLoaded = "host_loaded" // host tools load it: never copied, counted
+	seenDot        = "dot"         // a dot path the guard does not deny: never copied, never counted
+	seenNotIgnored = "not_ignored" // untracked and not ignored at home: counted
+	seenUnanswered = "unanswered"  // the ignore check did not answer for it: treated as not ignored, not counted
+	seenKept       = "kept"        // the host's file at Dest stays: counted
+	seenSame       = "same"        // the host's file at Dest holds these bytes
+	seenRefused    = "refused"     // a dir on the way at home is a link or a file
+)
+
+// docsSeen is what one clone's doc was found to be, for its content and its
+// stat key: the doc is not read again while the key holds, and is looked at
+// again (silently) when the home side changes (DestKey, the home stamp, the
+// destination dirs).
+type docsSeen struct {
+	SHA string `json:"sha256"`
+	statKey
+	State   string `json:"state"`
+	Dest    string `json:"dest,omitempty"`
+	DestKey string `json:"dest_key,omitempty"`
 }
 
 // docsLedger is the record of one clone_of: which files CuliBox wrote there
-// (files, by destination path) and which box files each clone already had
-// handled with their content (reported: refused, kept, not ignored, tracked,
-// copied under another name), so the same content is never reported twice.
+// (files, by destination path), what each clone's docs were found to be
+// (reported, by clone dir then path), where a cut walk resumes (cursor) and
+// the home stamp each clone's not-ignored and tracked answers were given
+// under (home_stamp).
 type docsLedger struct {
-	Version  int                          `json:"version"`
-	Of       string                       `json:"of"`
-	Files    map[string]docsLedgerFile    `json:"files"`
-	Reported map[string]map[string]string `json:"reported"`
+	Version   int                            `json:"version"`
+	Of        string                         `json:"of"`
+	Files     map[string]docsLedgerFile      `json:"files"`
+	Reported  map[string]map[string]docsSeen `json:"reported"`
+	Cursor    map[string]string              `json:"cursor,omitempty"`
+	HomeStamp map[string]string              `json:"home_stamp,omitempty"`
 }
 
 type docsLedgerFile struct {
@@ -289,7 +294,7 @@ func readDocsLedger(root *os.Root, name, of string) docsLedger {
 			if err := json.Unmarshal(b, &got); err != nil {
 				log.Printf("clone: docs ledger %s: %v; starting a new one", name, err)
 			} else {
-				l.Files, l.Reported = got.Files, got.Reported
+				l.Files, l.Reported, l.Cursor, l.HomeStamp = got.Files, got.Reported, got.Cursor, got.HomeStamp
 			}
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -299,7 +304,13 @@ func readDocsLedger(root *os.Root, name, of string) docsLedger {
 		l.Files = map[string]docsLedgerFile{}
 	}
 	if l.Reported == nil {
-		l.Reported = map[string]map[string]string{}
+		l.Reported = map[string]map[string]docsSeen{}
+	}
+	if l.Cursor == nil {
+		l.Cursor = map[string]string{}
+	}
+	if l.HomeStamp == nil {
+		l.HomeStamp = map[string]string{}
 	}
 	return l
 }
@@ -348,30 +359,38 @@ func writeDocsLedger(root *os.Root, name string, l docsLedger) error {
 	return nil
 }
 
+// docCand is a box doc this run decides about.
+type docCand struct {
+	rel  string
+	size int64
+	key  statKey
+	sum  string
+	prev string // the state it was in before, when it is looked at again with the same content
+}
+
 // docsRun is the state of one DocsHome call.
 type docsRun struct {
 	r         DocsRequest
+	ctx       context.Context
 	src, dst  *os.Root
 	clone     string // the resolved clone dir: the ledger's clone_dir and reported key
 	base      string // its base name, for another clone's copy
 	led       docsLedger
+	seen      map[string]docsSeen // led.Reported[clone]
+	stamp     string              // homeStamp now
+	stampOld  bool                // the not-ignored and tracked answers were given under another stamp
 	dirty     bool
 	rules     *hostRules
-	inClone   map[string]bool // every candidate path of the walk
 	res       DocsResult
 	copiedLen int64
-}
 
-func (d *docsRun) report(rel, sum string) {
-	m := d.led.Reported[d.clone]
-	if m == nil {
-		m = map[string]string{}
-		d.led.Reported[d.clone] = m
-	}
-	if m[rel] != sum {
-		m[rel] = sum
-		d.dirty = true
-	}
+	// the walk
+	deadline time.Time
+	visited  int
+	cut      bool
+	last     string          // the last doc path the walk reached
+	met      map[string]bool // every doc path the walk reached
+	pending  []docCand
 }
 
 func appendShown(list []string, p string) []string {
@@ -379,6 +398,187 @@ func appendShown(list []string, p string) []string {
 		list = append(list, Sanitize(p))
 	}
 	return list
+}
+
+// settle records what c was found to be and counts it, once per content: a
+// doc looked at again with the same content counts only when its state changed.
+func (d *docsRun) settle(c docCand, state, dest string) {
+	s := docsSeen{SHA: c.sum, statKey: c.key, State: state}
+	switch state {
+	case seenCopied, seenKept, seenSame:
+		s.Dest = dest
+		s.DestKey = destKey(d.dst, dest)
+	}
+	if old, ok := d.seen[c.rel]; !ok || old != s {
+		d.seen[c.rel] = s
+		d.dirty = true
+	}
+	count := c.prev == "" || c.prev != state
+	switch state {
+	case seenCopied:
+		d.res.Copied++
+		d.res.Paths = appendShown(d.res.Paths, dest)
+		d.led.Files[dest] = docsLedgerFile{SHA: c.sum, CloneDir: d.clone}
+	case seenHostLoaded:
+		if count {
+			d.res.HostLoaded++
+			if d.res.HostLoadedWhere == "" {
+				d.res.HostLoadedWhere = Sanitize(where(c.rel))
+			}
+		}
+	case seenNotIgnored:
+		if count {
+			d.res.NotIgnored++
+		}
+	case seenKept:
+		if count {
+			d.res.Kept++
+			d.res.KeptPaths = appendShown(d.res.KeptPaths, dest)
+		}
+	}
+}
+
+func (d *docsRun) stop() bool {
+	if d.cut || d.visited >= docsWalkEntries || docsNow().After(d.deadline) || d.ctx.Err() != nil {
+		d.cut = true
+	}
+	return d.cut
+}
+
+// walk visits the docs of the dir rel whose paths lie after lo and at or
+// before hi in walk order ("" = no bound), sorted, never entering a link, a
+// skipped dir, a dir holding CACHEDIR.TAG, a share or a dot dir the guard does
+// not deny.
+func (d *docsRun) walk(rel, lo, hi string) {
+	if d.stop() {
+		return
+	}
+	ents, more, ok := boxread.ReadDirIn(d.src, rel, docsWalkEntries-d.visited)
+	if !ok {
+		return
+	}
+	d.visited += len(ents)
+	if more {
+		d.cut = true // the rest of this dir would be skipped: resume here next run
+	}
+	for _, e := range ents {
+		if e.Name == "CACHEDIR.TAG" {
+			return
+		}
+	}
+	sort.Slice(ents, func(i, j int) bool { return ents[i].Name < ents[j].Name })
+	for _, e := range ents {
+		if d.stop() {
+			return
+		}
+		if hasControl(e.Name) {
+			continue
+		}
+		child := e.Name
+		if rel != "." {
+			child = rel + "/" + e.Name
+		}
+		if underShare(child, d.r.Shares) {
+			continue
+		}
+		switch {
+		case e.Mode == fs.ModeDir:
+			if skipDocsDir(e.Name) || (strings.HasPrefix(e.Name, ".") && !dotDirWanted(child)) {
+				continue
+			}
+			if lo != "" && cmpPath(child, lo) < 0 && !pathAbove(child, lo) {
+				continue // all of it lies before lo
+			}
+			if hi != "" && cmpPath(child, hi) > 0 {
+				continue // all of it lies after hi
+			}
+			d.walk(child, lo, hi)
+		case e.Mode == 0: // a regular file, as lstat saw it
+			if (lo != "" && cmpPath(child, lo) <= 0) || (hi != "" && cmpPath(child, hi) > 0) {
+				continue
+			}
+			if e.Size <= docsFileMax && (docLike(e.Name) || agentInstructionName(e.Name)) {
+				d.visit(child)
+			}
+		}
+	}
+}
+
+// visit decides whether the doc rel needs a decision this run: new or changed
+// content, or the same content whose home side changed. It reads the doc only
+// when its stat key changed.
+func (d *docsRun) visit(rel string) {
+	d.last = rel
+	d.met[rel] = true
+	fi, err := d.src.Lstat(rel)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > docsFileMax {
+		return
+	}
+	c := docCand{rel: rel, size: fi.Size(), key: keyOf(fi)}
+	s, has := d.seen[rel]
+	if has && s.statKey == c.key {
+		c.sum = s.SHA
+	} else {
+		sum, ok := hashIn(d.src, rel, docsFileMax)
+		if !ok {
+			return
+		}
+		c.sum = sum
+		if has && s.SHA == sum { // touched, not changed
+			s.statKey = c.key
+			d.seen[rel] = s
+			d.dirty = true
+		}
+	}
+	if has && s.SHA == c.sum {
+		if d.homeChanged(s, rel) {
+			c.prev = s.State
+			d.pending = append(d.pending, c)
+		}
+		return
+	}
+	if f, ok := d.led.Files[rel]; ok && f.SHA == c.sum {
+		d.seen[rel] = docsSeen{SHA: c.sum, statKey: c.key, State: seenHome}
+		d.dirty = true
+		return
+	}
+	d.pending = append(d.pending, c)
+}
+
+// homeChanged reports whether the home side of a doc whose content is
+// unchanged moved since its state was decided: no git call.
+func (d *docsRun) homeChanged(s docsSeen, rel string) bool {
+	switch s.State {
+	case seenKept, seenSame:
+		return destKey(d.dst, s.Dest) != s.DestKey
+	case seenRefused:
+		return destDirsOK(d.dst, path.Dir(rel))
+	case seenTracked, seenNotIgnored, seenUnanswered:
+		return d.stampOld
+	}
+	return false
+}
+
+// hashIn is the sha256 of the regular file rel under root, read with no link
+// followed, at most max bytes; ok is false for anything else.
+func hashIn(root *os.Root, rel string, max int64) (string, bool) {
+	if hookDocRead != nil {
+		hookDocRead(rel)
+	}
+	f, fi, ok := boxread.OpenIn(root, rel)
+	if !ok {
+		return "", false
+	}
+	defer f.Close()
+	if fi.Size() > max {
+		return "", false
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, max+1))
+	if err != nil || n > max {
+		return "", false
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
 }
 
 // DocsHome copies the docs a box wrote in gitignored paths of its clone to
@@ -398,7 +598,7 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 			res = DocsResult{Error: "bringing docs home stopped with an internal error"}
 		}
 	}()
-	d := &docsRun{r: r, clone: resolvedDir(r.Dir)}
+	d := &docsRun{r: r, ctx: ctx, clone: resolvedDir(r.Dir), met: map[string]bool{}}
 	d.base = filepath.Base(d.clone)
 	if hasControl(d.base) || d.base == "" || d.base == "." || d.base == "/" {
 		d.base = "box"
@@ -419,56 +619,60 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 		return res // no clone dir: nothing to bring home
 	}
 	defer d.src.Close()
-	w := &docsWalk{root: d.src, shares: r.Shares, deadline: time.Now().Add(r.Budget), ctx: ctx}
-	w.dir(".")
-	d.inClone = make(map[string]bool, len(w.cands))
-	var hashed []docCand
-	for _, c := range w.cands {
-		d.inClone[c.rel] = true
+	if d.dst, err = os.OpenRoot(r.Of); err != nil {
+		return DocsResult{Error: Sanitize(err.Error())}
 	}
-	complete := !w.cut
-	for _, c := range w.cands {
-		if time.Now().After(w.deadline) || ctx.Err() != nil {
-			complete = false
-			break
-		}
-		sum, ok := hashIn(d.src, c.rel, docsFileMax)
-		if !ok {
-			continue
-		}
-		c.sum = sum
-		hashed = append(hashed, c)
-	}
+	defer d.dst.Close()
 
 	d.led = readDocsLedger(data, name, of)
-	var pending []docCand
-	seen := d.led.Reported[d.clone]
-	for _, c := range hashed {
-		if f, ok := d.led.Files[c.rel]; ok && f.SHA == c.sum {
-			continue // CuliBox already wrote this content here
-		}
-		if seen != nil && seen[c.rel] == c.sum {
-			continue // handled before with this content
-		}
-		pending = append(pending, c)
+	if d.seen = d.led.Reported[d.clone]; d.seen == nil {
+		d.seen = map[string]docsSeen{}
+		d.led.Reported[d.clone] = d.seen
 	}
-	if complete && seen != nil {
-		for rel := range seen {
-			if !d.inClone[rel] {
-				delete(seen, rel) // gone from the clone
+	d.stamp = homeStamp(d.dst)
+	d.stampOld = d.led.HomeStamp[d.clone] != d.stamp
+
+	// From where the last cut run stopped to the end, then from the start to
+	// there: every doc is reached in turn, however often runs are cut.
+	d.deadline = docsNow().Add(r.Budget)
+	cursor := d.led.Cursor[d.clone]
+	d.walk(".", cursor, "")
+	if cursor != "" && !d.cut {
+		d.walk(".", "", cursor)
+	}
+	complete := !d.cut
+	if complete {
+		if _, ok := d.led.Cursor[d.clone]; ok {
+			delete(d.led.Cursor, d.clone)
+			d.dirty = true
+		}
+		for rel := range d.seen {
+			if !d.met[rel] {
+				delete(d.seen, rel) // gone from the clone
 				d.dirty = true
 			}
 		}
+	} else if d.last != "" && d.last != cursor {
+		d.led.Cursor[d.clone] = d.last
+		d.dirty = true
 	}
-	if len(pending) > 0 {
-		if msg := d.process(ctx, g, pending); msg != "" {
+
+	if len(d.pending) > 0 {
+		if msg := d.process(g); msg != "" {
 			return DocsResult{Error: msg}
 		}
+	}
+	// The answers are now those of this stamp, for every doc, once a whole walk saw them.
+	if complete && d.stampOld {
+		d.led.HomeStamp[d.clone] = d.stamp
+		d.dirty = true
 	}
 	if d.dirty {
 		for dir := range d.led.Reported {
 			if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 				delete(d.led.Reported, dir) // a clone that is gone
+				delete(d.led.Cursor, dir)
+				delete(d.led.HomeStamp, dir)
 			}
 		}
 		if err := writeDocsLedger(data, name, d.led); err != nil {
@@ -478,89 +682,140 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 	return d.res
 }
 
-// process filters the pending candidates with git on clone_of and copies what
-// is left. A non-empty return is the error of a step that failed before
-// anything was written; the ledger is then left as it was.
-func (d *docsRun) process(ctx context.Context, g Git, pending []docCand) string {
-	m := &merger{ctx: ctx, g: g, of: d.r.Of}
+// process filters the pending docs with git on clone_of and copies what is
+// left. A non-empty return is the error of a step that failed before anything
+// was written; the ledger is then left as it was.
+func (d *docsRun) process(g Git) string {
+	m := &merger{ctx: d.ctx, g: g, of: d.r.Of}
 	rules, mres := m.hostRules(d.r.Home)
 	if mres != nil {
 		return Sanitize(mres.Detail)
 	}
 	d.rules = rules
-	var err error
-	if d.dst, err = os.OpenRoot(d.r.Of); err != nil {
-		return Sanitize(err.Error())
-	}
-	defer d.dst.Close()
 	// A dir of the destination that is a link or a file: git refuses every path
 	// beyond a link ("beyond a symbolic link"), which would fail the whole run,
 	// and nothing is written through one anyway.
-	dirOK := map[string]bool{}
-	reachable := pending[:0:0]
-	for _, c := range pending {
-		dir := path.Dir(c.rel)
-		ok, seen := dirOK[dir]
-		if !seen {
-			ok = destDirsOK(d.dst, dir)
-			dirOK[dir] = ok
-		}
-		if !ok {
-			log.Printf("clone: doc %s not brought home: a folder on its path in the repository is a link or a file", Sanitize(c.rel))
-			d.report(c.rel, c.sum)
-			continue
-		}
-		reachable = append(reachable, c)
-	}
-	pending = reachable
-	tracked, err := d.tracked(m, pending)
+	pending := d.reachable(d.pending, func(c docCand) {
+		log.Printf("clone: doc %s not brought home: a folder on its path in the repository is a link or a file", Sanitize(c.rel))
+		d.settle(c, seenRefused, "")
+	})
+	tracked, err := d.tracked(m, relsOf(pending))
 	if err != nil {
 		return Sanitize("cannot list the files tracked at home: " + err.Error())
 	}
 	var rest []docCand
 	for _, c := range pending {
 		if tracked[foldKey(c.rel)] {
-			d.report(c.rel, c.sum) // travels by commits
+			d.settle(c, seenTracked, "")
 			continue
 		}
-		if counted := d.hostLoaded(c.rel); counted || hasDotComponent(c.rel) {
-			d.report(c.rel, c.sum)
-			if counted {
-				d.res.HostLoaded++
-				if d.res.HostLoadedWhere == "" {
-					d.res.HostLoadedWhere = Sanitize(where(c.rel))
-				}
-			}
+		if d.hostLoaded(c.rel) {
+			d.settle(c, seenHostLoaded, "")
+			continue
+		}
+		if hasDotComponent(c.rel) {
+			d.settle(c, seenDot, "")
 			continue
 		}
 		rest = append(rest, c)
 	}
-	paths := make([]string, len(rest))
-	for i, c := range rest {
-		paths[i] = c.rel
-	}
-	hits, err := m.ignored(paths, rules.gc, d.r.Home)
+	ignored, unanswered, err := d.ignored(m, relsOf(rest))
 	if err != nil {
 		return Sanitize("cannot check ignore rules: " + err.Error())
 	}
-	ignored := make(map[string]bool, len(hits))
-	for _, p := range hits {
-		ignored[p] = true
-	}
-	var copyList []docCand
+	var alts []docCand
 	for _, c := range rest {
-		if !ignored[c.rel] {
-			d.res.NotIgnored++
-			d.report(c.rel, c.sum)
+		switch {
+		case unanswered[c.rel]:
+			log.Printf("clone: doc %s not brought home: git's ignore check did not answer for it", Sanitize(c.rel))
+			d.settle(c, seenUnanswered, "")
+		case !ignored[c.rel]:
+			d.settle(c, seenNotIgnored, "")
+		case d.full(c):
+			// the rest go in the next run
+		default:
+			if d.copyOne(c, c.rel, true) {
+				alts = append(alts, c)
+			}
+		}
+	}
+	if len(alts) > 0 {
+		return d.copyAlts(m, alts)
+	}
+	return ""
+}
+
+func relsOf(cs []docCand) []string {
+	out := make([]string, len(cs))
+	for i, c := range cs {
+		out[i] = c.rel
+	}
+	return out
+}
+
+// reachable is the docs whose destination dirs at home are real dirs (or not
+// there yet); refuse gets each of the others.
+func (d *docsRun) reachable(cs []docCand, refuse func(docCand)) []docCand {
+	dirOK := map[string]bool{}
+	var out []docCand
+	for _, c := range cs {
+		dir := path.Dir(c.rel)
+		ok, known := dirOK[dir]
+		if !known {
+			ok = destDirsOK(d.dst, dir)
+			dirOK[dir] = ok
+		}
+		if !ok {
+			refuse(c)
 			continue
 		}
-		copyList = append(copyList, c)
+		out = append(out, c)
 	}
-	for _, c := range copyList {
-		if d.res.Copied >= docsCopyFiles || d.copiedLen+c.size > docsCopyBytes || ctx.Err() != nil {
-			break // the rest go in the next run
+	return out
+}
+
+// full reports whether this run copied its share (1,000 files or 64 MiB).
+func (d *docsRun) full(c docCand) bool {
+	return d.res.Copied >= docsCopyFiles || d.copiedLen+c.size > docsCopyBytes || d.ctx.Err() != nil
+}
+
+// copyAlts writes the docs whose path holds another clone's unedited copy
+// under <stem>.<clone base><ext>, only where git at home says that name, too,
+// is untracked and ignored; anywhere else the host's file is kept.
+func (d *docsRun) copyAlts(m *merger, alts []docCand) string {
+	kept := func(c docCand) { d.settle(c, seenKept, c.rel) }
+	var cands []docCand
+	altOf := map[string]string{}
+	for _, c := range alts {
+		other := altName(c.rel, d.base)
+		if _, err := d.src.Lstat(other); err == nil || hasDotComponent(other) || d.hostLoaded(other) {
+			kept(c) // the clone has its own file of that name, or the name is one host tools load
+			continue
 		}
-		d.copyOne(c)
+		altOf[c.rel] = other
+		cands = append(cands, c)
+	}
+	others := make([]string, len(cands))
+	for i, c := range cands {
+		others[i] = altOf[c.rel]
+	}
+	tracked, err := d.tracked(m, others)
+	if err != nil {
+		return Sanitize("cannot list the files tracked at home: " + err.Error())
+	}
+	ignored, _, err := d.ignored(m, others)
+	if err != nil {
+		return Sanitize("cannot check ignore rules: " + err.Error())
+	}
+	for _, c := range cands {
+		other := altOf[c.rel]
+		switch {
+		case tracked[foldKey(other)] || !ignored[other]:
+			kept(c)
+		case d.full(c):
+		default:
+			d.copyOne(c, other, false)
+		}
 	}
 	return ""
 }
@@ -575,22 +830,27 @@ func (d *docsRun) hostLoaded(rel string) bool {
 	return denied
 }
 
-// where is rel's top dir with a trailing "/", or its name at the top.
+// where names a refused path in the end-state line: the file name of an agent
+// instruction file (refused by its name), else the top dir with a trailing
+// "/", or the name of a file at the top.
 func where(rel string) string {
+	if base := path.Base(rel); agentInstructionName(base) {
+		return base
+	}
 	if top, _, ok := strings.Cut(rel, "/"); ok {
 		return top + "/"
 	}
 	return rel
 }
 
-// tracked is the set (case folded) of the candidates git tracks in clone_of,
-// asked with literal pathspecs in batches.
-func (d *docsRun) tracked(m *merger, cands []docCand) (map[string]bool, error) {
+// tracked is the set (case folded) of the paths git tracks in clone_of, asked
+// with literal pathspecs in batches.
+func (d *docsRun) tracked(m *merger, rels []string) (map[string]bool, error) {
 	out := map[string]bool{}
-	for i := 0; i < len(cands); i += docsListBatch {
+	for i := 0; i < len(rels); i += docsListBatch {
 		args := []string{"ls-files", "-z", "--"}
-		for _, c := range cands[i:min(i+docsListBatch, len(cands))] {
-			args = append(args, ":(literal)"+c.rel)
+		for _, rel := range rels[i:min(i+docsListBatch, len(rels))] {
+			args = append(args, ":(literal)"+rel)
 		}
 		b, err := m.run(m.env(), args...)
 		if err != nil {
@@ -605,32 +865,58 @@ func (d *docsRun) tracked(m *merger, cands []docCand) (map[string]bool, error) {
 	return out, nil
 }
 
-// copyOne brings one ignored candidate home and records the outcome.
-func (d *docsRun) copyOne(c docCand) {
+// ignored asks the host's ignore rules about rels in batches. A batch git
+// answered with a path it was not given (on macOS, a name in another Unicode
+// form) is left unanswered rather than failing the run.
+func (d *docsRun) ignored(m *merger, rels []string) (hit, unanswered map[string]bool, err error) {
+	hit, unanswered = map[string]bool{}, map[string]bool{}
+	for i := 0; i < len(rels); i += docsListBatch {
+		batch := rels[i:min(i+docsListBatch, len(rels))]
+		got, err := m.ignored(batch, d.rules.gc, d.r.Home)
+		if errors.Is(err, errIgnoreUnknownPath) {
+			for _, p := range batch {
+				unanswered[p] = true
+			}
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, p := range got {
+			hit[p] = true
+		}
+	}
+	return hit, unanswered, nil
+}
+
+// copyOne brings the ignored doc c home at dest and settles it. It reports
+// true when dest holds another clone's unedited copy and alt is allowed: the
+// caller then tries the alternate name.
+func (d *docsRun) copyOne(c docCand, dest string, alt bool) (needAlt bool) {
+	if hookDocRead != nil {
+		hookDocRead(c.rel)
+	}
 	data := readRoot(d.src, c.rel, docsFileMax)
 	if data == nil || memhome.SHA(data) != c.sum {
-		return // changed or gone since it was hashed: the next run sees it
+		return false // changed or gone since it was hashed: the next run sees it
 	}
-	dest, outcome := d.place(c.rel, data, c.sum, true)
+	outcome := d.place(dest, data, c.sum, alt)
 	switch outcome {
 	case placeCopied:
-		d.res.Copied++
 		d.copiedLen += int64(len(data))
-		d.res.Paths = appendShown(d.res.Paths, dest)
-		d.led.Files[dest] = docsLedgerFile{SHA: c.sum, CloneDir: d.clone}
-		d.dirty = true
-		if dest != c.rel {
-			d.report(c.rel, c.sum)
-		}
+		d.settle(c, seenCopied, dest)
 	case placeKept:
-		d.res.Kept++
-		d.res.KeptPaths = appendShown(d.res.KeptPaths, dest)
-		d.report(c.rel, c.sum)
-	case placeSame, placeRefused:
-		d.report(c.rel, c.sum)
+		d.settle(c, seenKept, dest)
+	case placeSame:
+		d.settle(c, seenSame, dest)
+	case placeRefused:
+		d.settle(c, seenRefused, "")
+	case placeNeedAlt:
+		return true
 	case placeFailed:
 		// not recorded: the next run tries again
 	}
+	return false
 }
 
 type placeOutcome int
@@ -641,22 +927,22 @@ const (
 	placeKept                 // the host's file stays
 	placeRefused              // a destination dir is a link or not a dir
 	placeFailed               // a write failed
+	placeNeedAlt              // another clone's unedited copy is there
 )
 
 // place writes data at rel in clone_of when rel is free, or replaces it when
-// it still holds CuliBox's own copy from this clone. A copy another clone
-// wrote, unedited, sends this clone's version to <stem>.<clone base><ext>
-// (alt is false there: no third name).
-func (d *docsRun) place(rel string, data []byte, sum string, alt bool) (string, placeOutcome) {
+// it still holds CuliBox's own copy from this clone. Another clone's unedited
+// copy is placeNeedAlt when alt is allowed, else the host's file is kept.
+func (d *docsRun) place(rel string, data []byte, sum string, alt bool) placeOutcome {
 	if err := ensureDocsDirs(d.dst, path.Dir(rel)); err != nil {
 		log.Printf("clone: doc %s not brought home: %v", Sanitize(rel), err)
-		return rel, placeRefused
+		return placeRefused
 	}
 	for try := 0; try < 2; try++ {
 		exists, cur, err := destSHA(d.dst, rel)
 		if err != nil {
 			log.Printf("clone: doc %s not brought home: %v", Sanitize(rel), err)
-			return rel, placeFailed
+			return placeFailed
 		}
 		if !exists {
 			err := linkNew(d.dst, rel, data)
@@ -665,38 +951,34 @@ func (d *docsRun) place(rel string, data []byte, sum string, alt bool) (string, 
 			}
 			if err != nil {
 				log.Printf("clone: doc %s not brought home: %v", Sanitize(rel), err)
-				return rel, placeFailed
+				return placeFailed
 			}
-			return rel, placeCopied
+			return placeCopied
 		}
 		if cur == sum {
-			return rel, placeSame
+			return placeSame
 		}
 		own, ok := d.led.Files[rel]
 		if !ok || cur == "" || cur != own.SHA {
-			return rel, placeKept // the host wrote or edited it
+			return placeKept // the host wrote or edited it
 		}
 		if own.CloneDir == d.clone {
 			done, err := replaceOwn(d.dst, rel, data, own.SHA)
 			if err != nil {
 				log.Printf("clone: doc %s not brought home: %v", Sanitize(rel), err)
-				return rel, placeFailed
+				return placeFailed
 			}
 			if !done {
-				return rel, placeKept
+				return placeKept
 			}
-			return rel, placeCopied
+			return placeCopied
 		}
-		if !alt {
-			return rel, placeKept
+		if alt {
+			return placeNeedAlt
 		}
-		other := altName(rel, d.base)
-		if d.inClone[other] || hasDotComponent(other) || d.hostLoaded(other) {
-			return rel, placeKept
-		}
-		return d.place(other, data, sum, false)
+		return placeKept
 	}
-	return rel, placeKept
+	return placeKept
 }
 
 // altName is rel with "."+base inserted before its extension.
@@ -772,8 +1054,26 @@ func destSHA(root *os.Root, rel string) (bool, string, error) {
 	if !fi.Mode().IsRegular() {
 		return true, "", nil
 	}
-	sum, _ := hashIn(root, rel, docsFileMax)
+	sum, _ := hashHome(root, rel)
 	return true, sum, nil
+}
+
+// hashHome is the sha256 of a file at home (not a box read: no test hook).
+func hashHome(root *os.Root, rel string) (string, bool) {
+	f, fi, ok := boxread.OpenIn(root, rel)
+	if !ok {
+		return "", false
+	}
+	defer f.Close()
+	if fi.Size() > docsFileMax {
+		return "", false
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, docsFileMax+1))
+	if err != nil || n > docsFileMax {
+		return "", false
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
 }
 
 // docsTemp writes data to a new temp file .culibox-<rand>.tmp (O_EXCL, 0644)

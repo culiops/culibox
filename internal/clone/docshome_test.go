@@ -1,14 +1,18 @@
 package clone
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/memhome"
 	"golang.org/x/sys/unix"
@@ -178,11 +182,12 @@ func TestDocsHomeNotIgnoredCounted(t *testing.T) {
 func TestDocsHomeHostLoadedRefused(t *testing.T) {
 	t.Parallel()
 	f := newDocsFx(t)
-	f.box(".claude/settings.local.json", `{"hooks":{}}`)
+	f.box(".claude/notes.md", "n\n")
+	f.box(".claude/settings.local.json", `{"hooks":{}}`) // not doc-like (R14): never a candidate
 	f.box("sub/CLAUDE.md", "c\n")
 	f.box("x.mdc", "m\n")
 	f.box(".vscode/notes.md", "v\n") // .vscode is a MergeDenyTop dir: the guard denies it
-	f.box(".next/a.json", "{}")      // a dot dir the guard does not deny: never copied, never counted
+	f.box(".next/a.md", "{}")        // a dot dir the guard does not deny: never copied, never counted
 	f.box("docs/handover/.draft.md", "d\n")
 	f.box("docs/handover/AGENTS.md", "a\n")
 	res := f.run()
@@ -190,8 +195,8 @@ func TestDocsHomeHostLoadedRefused(t *testing.T) {
 	if res.HostLoadedWhere != ".claude/" {
 		t.Fatalf("where %q", res.HostLoadedWhere)
 	}
-	for _, rel := range []string{".claude/settings.local.json", "sub/CLAUDE.md", "x.mdc", ".vscode/notes.md",
-		".next/a.json", "docs/handover/.draft.md", "docs/handover/AGENTS.md"} {
+	for _, rel := range []string{".claude/notes.md", ".claude/settings.local.json", "sub/CLAUDE.md", "x.mdc", ".vscode/notes.md",
+		".next/a.md", "docs/handover/.draft.md", "docs/handover/AGENTS.md"} {
 		if _, ok := f.read(rel); ok {
 			t.Fatalf("%s reached of", rel)
 		}
@@ -399,7 +404,7 @@ func TestDocsHomeReportsOncePerContent(t *testing.T) {
 	t.Parallel()
 	f := newDocsFx(t)
 	f.box("notes.md", "n1\n")
-	f.box(".claude/settings.local.json", "{}")
+	f.box(".claude/notes.md", "c\n")
 	f.host("docs/handover/k.md", "host\n")
 	f.box("docs/handover/k.md", "box\n")
 	f.box("README.md", "readme\n")
@@ -565,4 +570,193 @@ func TestDocsHomeForgetsGoneClones(t *testing.T) {
 	if _, ok := l.Reported[resolvedDir(gone)]; ok || len(l.Reported) != 1 {
 		t.Fatalf("a gone clone stays in the ledger: %+v", l.Reported)
 	}
+}
+
+func TestDocsHomeJSONNotCopied(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	f.box("out/terraform.auto.tfvars.json", `{"a":1}`)
+	f.box("out/local.settings.json", `{}`)
+	f.box("out/ok.md", "ok\n")
+	res := f.run()
+	wantCounts(t, res, 1, 0, 0, 0)
+	for _, rel := range []string{"out/terraform.auto.tfvars.json", "out/local.settings.json"} {
+		if _, ok := f.read(rel); ok {
+			t.Fatalf("%s reached of", rel)
+		}
+	}
+}
+
+func TestDocsHomeAltNameNeedsIgnore(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	writeMode(t, filepath.Join(f.of, ".gitignore"), "docs/handover/x.md\n") // only that exact file
+	f.box("docs/handover/x.md", "from a\n")
+	wantCounts(t, f.run(), 1, 0, 0, 0)
+	other := filepath.Join(filepath.Dir(f.dir), "box-b")
+	writeMode(t, filepath.Join(other, "docs/handover/x.md"), "from b\n")
+	res := f.runDir(other)
+	wantCounts(t, res, 0, 1, 0, 0)
+	if _, ok := f.read("docs/handover/x.box-b.md"); ok {
+		t.Fatal("an alternate name git does not ignore was written")
+	}
+	if got, _ := f.read("docs/handover/x.md"); got != "from a\n" {
+		t.Fatalf("original changed: %q", got)
+	}
+}
+
+func TestDocsHomeAltNameTrackedKept(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	f.box("docs/handover/x.md", "from a\n")
+	wantCounts(t, f.run(), 1, 0, 0, 0)
+	f.host("docs/handover/x.box-b.md", "tracked\n")
+	fixtureGit(t, f.of, "add", "-f", "--", "docs/handover/x.box-b.md")
+	other := filepath.Join(filepath.Dir(f.dir), "box-b")
+	writeMode(t, filepath.Join(other, "docs/handover/x.md"), "from b\n")
+	wantCounts(t, f.runDir(other), 0, 1, 0, 0)
+	if got, _ := f.read("docs/handover/x.box-b.md"); got != "tracked\n" {
+		t.Fatalf("tracked alt name changed: %q", got)
+	}
+}
+
+func TestDocsHomeHostLoadedWhereAgentName(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	f.box("sub/CLAUDE.md", "c\n")
+	res := f.run()
+	if res.HostLoaded != 1 || res.HostLoadedWhere != "CLAUDE.md" {
+		t.Fatalf("%+v", res)
+	}
+	g := newDocsFx(t)
+	g.box("docs/handover/rules.mdc", "r\n")
+	if res := g.run(); res.HostLoadedWhere != "rules.mdc" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// mangleGit answers check-ignore for a batch holding "bad" with a name it was
+// not given (as an NFD spelling of an NFC name would come back).
+type mangleGit struct{ *recGit }
+
+func (m mangleGit) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	b, err := io.ReadAll(stdin)
+	if err != nil {
+		return nil, err
+	}
+	if slices.Contains(args, "check-ignore") && bytes.Contains(b, []byte("bad")) {
+		return []byte(":(top)out/BAD-other.md\x00"), nil
+	}
+	return m.recGit.RunStdin(ctx, dir, env, bytes.NewReader(b), args...)
+}
+
+// Not parallel: it sets docsListBatch.
+func TestDocsHomeIgnoreOutputMismatch(t *testing.T) {
+	f := newDocsFx(t)
+	old := docsListBatch
+	docsListBatch = 1
+	t.Cleanup(func() { docsListBatch = old })
+	f.box("out/bad.md", "b\n")
+	f.box("out/good.md", "g\n")
+	res := DocsHome(context.Background(), mangleGit{f.rec}, DocsRequest{Of: f.of, Dir: f.dir, DataDir: f.data, Home: f.home})
+	if res.Error != "" || res.Copied != 1 || len(res.Paths) != 1 || res.Paths[0] != "out/good.md" {
+		t.Fatalf("one odd batch failed the run: %+v", res)
+	}
+	if _, ok := f.read("out/bad.md"); ok {
+		t.Fatal("a path the ignore check did not answer for was copied")
+	}
+}
+
+// Not parallel: it sets hookDocRead.
+func TestDocsHomeUnchangedNotReread(t *testing.T) {
+	f := newDocsFx(t)
+	var reads []string
+	hookDocRead = func(rel string) { reads = append(reads, rel) }
+	t.Cleanup(func() { hookDocRead = nil })
+	f.box("out/a.md", "a\n")
+	f.box("notes.md", "n\n")
+	f.box("README.md", "readme\n")
+	f.run()
+	reads = nil
+	f.run()
+	if len(reads) != 0 {
+		t.Fatalf("unchanged docs read again: %v", reads)
+	}
+	f.box("out/a.md", "a2\n")
+	f.run()
+	if !slices.Contains(reads, "out/a.md") {
+		t.Fatalf("a changed doc was not read: %v", reads)
+	}
+}
+
+// Not parallel: it sets docsNow and hookDocRead.
+func TestDocsHomeResumesAfterCut(t *testing.T) {
+	f := newDocsFx(t)
+	now := time.Unix(1e9, 0)
+	docsNow = func() time.Time { return now }
+	hookDocRead = func(string) { now = now.Add(time.Second) }
+	t.Cleanup(func() { docsNow, hookDocRead = time.Now, nil })
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		f.box("out/"+n+".md", n+"\n")
+	}
+	run := func() DocsResult {
+		return DocsHome(context.Background(), f.rec, DocsRequest{Of: f.of, Dir: f.dir, DataDir: f.data, Home: f.home, Budget: 2500 * time.Millisecond})
+	}
+	r1 := run()
+	if r1.Error != "" || r1.Copied == 0 || r1.Copied == 5 {
+		t.Fatalf("first run should be cut part way: %+v", r1)
+	}
+	r2 := run()
+	if r2.Error != "" || r2.Copied == 0 {
+		t.Fatalf("the second run did not resume past the cut: %+v", r2)
+	}
+	for i := 0; i < 3; i++ {
+		run()
+	}
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		if _, ok := f.read("out/" + n + ".md"); !ok {
+			t.Fatalf("out/%s.md never came home", n)
+		}
+	}
+}
+
+func TestDocsHomeNotIgnoredThenIgnored(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	f.box("notes/n.md", "n\n")
+	wantCounts(t, f.run(), 0, 0, 1, 0)
+	writeMode(t, filepath.Join(f.of, ".gitignore"), "docs/handover/\nout/\nnotes/\n")
+	wantCounts(t, f.run(), 1, 0, 0, 0)
+	if got, _ := f.read("notes/n.md"); got != "n\n" {
+		t.Fatalf("not copied after the user ignored it: %q", got)
+	}
+}
+
+func TestDocsHomeKeptThenHostDeletes(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	f.host("docs/handover/k.md", "host\n")
+	f.box("docs/handover/k.md", "box\n")
+	wantCounts(t, f.run(), 0, 1, 0, 0)
+	wantCounts(t, f.run(), 0, 0, 0, 0)
+	if err := os.Remove(filepath.Join(f.of, "docs/handover/k.md")); err != nil {
+		t.Fatal(err)
+	}
+	wantCounts(t, f.run(), 1, 0, 0, 0)
+	if got, _ := f.read("docs/handover/k.md"); got != "box\n" {
+		t.Fatalf("not copied after the host deleted its file: %q", got)
+	}
+}
+
+func TestDocsHomeRefusedThenFixed(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	f.box("docs/handover/box/x.md", "x\n")
+	mkdirMode(t, filepath.Join(f.of, "docs/handover"))
+	writeMode(t, filepath.Join(f.of, "docs/handover/box"), "a file where a dir belongs\n")
+	wantCounts(t, f.run(), 0, 0, 0, 0)
+	if err := os.Remove(filepath.Join(f.of, "docs/handover/box")); err != nil {
+		t.Fatal(err)
+	}
+	wantCounts(t, f.run(), 1, 0, 0, 0)
 }
