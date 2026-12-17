@@ -605,3 +605,26 @@ func TestBackupNameOutsideRetention(t *testing.T) {
 		}
 	}
 }
+
+// Two notes whose free names in the default memory are the same name: the
+// plan gives it to the first and refuses before any backup, instead of the
+// copy failing after the tar (a new tar at every retry).
+func TestMergePlanReservesNames(t *testing.T) {
+	s, data, r := splitFixture(t)
+	writeNote(t, filepath.Join(acctMem(r, "s"), "b.work.md"), "BW")
+	writeNote(t, filepath.Join(defMem(s, "s"), "b.work.work.md"), "other")
+	var a auditRec
+	s.SetMemoryMerge(hooks(&a, nil))
+	for i := 0; i < 2; i++ {
+		outs := s.MergeSplitMemory()
+		if len(outs) != 1 || outs[0].Merged || !strings.Contains(outs[0].Reason, "b.work.md") {
+			t.Fatalf("outcomes = %+v", outs)
+		}
+	}
+	if tars := backupTars(t, data); len(tars) != 0 {
+		t.Fatalf("a merge the plan should refuse wrote backups: %v", tars)
+	}
+	if _, err := os.Lstat(filepath.Join(defMem(s, "s"), "b.work.md")); err == nil {
+		t.Fatal("a note was copied by a merge that cannot finish")
+	}
+}

@@ -2,6 +2,7 @@ package account
 
 import (
 	"archive/tar"
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -334,6 +335,7 @@ func planMerge(cr, dr *os.Root, mem, acct string) (*mergePlan, error) {
 	}
 	sort.Slice(ents, func(i, j int) bool { return ents[i].Name < ents[j].Name })
 	p := &mergePlan{}
+	reserved := map[string][]byte{} // names the notes planned before take, with their bytes
 	var bad, tooBig, noRoom []string
 	total := 0
 	for _, e := range ents {
@@ -367,7 +369,7 @@ func planMerge(cr, dr *os.Root, mem, acct string) (*mergePlan, error) {
 			return nil, fmt.Errorf("the notes are larger than %d MiB in all", tarMaxBytes>>20)
 		}
 		names := memhome.ClashNames(e.Name, acct)
-		if _, _, err := memhome.PickName(dr, names, data); errors.Is(err, memhome.ErrNoRoom) {
+		if _, err := planPick(dr, names, data, reserved); errors.Is(err, memhome.ErrNoRoom) {
 			noRoom = append(noRoom, e.Name)
 			continue
 		} else if err != nil {
@@ -396,6 +398,31 @@ func planMerge(cr, dr *os.Root, mem, acct string) (*mergePlan, error) {
 		return nil, fmt.Errorf("the default MEMORY.md could not be read: %v", err)
 	}
 	return p, nil
+}
+
+// planPick is the name the copy step will give data, as CopyOwnNote does in
+// the same order: the first of names that is free or holds these bytes, in dr
+// or among the names the notes before it were given (reserved). It reserves
+// the name, so two notes never plan the same one.
+func planPick(dr *os.Root, names []string, data []byte, reserved map[string][]byte) (string, error) {
+	for _, n := range names {
+		if got, ok := reserved[n]; ok {
+			if bytes.Equal(got, data) {
+				return n, nil
+			}
+			continue
+		}
+		name, _, err := memhome.PickName(dr, []string{n}, data)
+		if errors.Is(err, memhome.ErrNoRoom) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		reserved[name] = data
+		return name, nil
+	}
+	return "", memhome.ErrNoRoom
 }
 
 // readIndex reads root/rel (a regular file, no link followed); a missing file
