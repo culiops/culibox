@@ -28,6 +28,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -57,6 +58,11 @@ const (
 	// step's limits.minutes (manifest, A2). A step with no time limit gets it.
 	MaxStepTime = 60 * time.Minute
 
+	// DefaultDiskCap is what a step's folder may hold before the step is
+	// stopped (the writable folders are on the host data disk). DefaultDiskPoll
+	// is how often it is measured.
+	DefaultDiskCap  int64 = 4 << 30
+	DefaultDiskPoll       = 5 * time.Second
 	// removeTimeout bounds the rm -f of a box whose run was cut short.
 	removeTimeout = 30 * time.Second
 	// waitDelay is how long the docker CLI's pipes may outlive it (a helper
@@ -143,6 +149,11 @@ type Options struct {
 	CABundle func(ctx context.Context) (string, error)
 	// Now is the clock of the sweep; nil = time.Now.
 	Now func() time.Time
+	// DiskCap is how many bytes a step's folder may hold while it runs (0 =
+	// DefaultDiskCap), checked every DiskPoll (0 = DefaultDiskPoll). Tests set
+	// both small.
+	DiskCap  int64
+	DiskPoll time.Duration
 }
 
 // Runner prepares step folders and runs step boxes.
@@ -583,7 +594,25 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		stdout = io.MultiWriter(kept, pw)
 	}
 	stderr := &capWriter{max: maxStderr}
+	// The disk poller ends with the step on every way out (pollCtx is cancelled
+	// below, and by runCtx), and Run waits for it.
+	diskCap, diskPoll := r.opts.DiskCap, r.opts.DiskPoll
+	if diskCap <= 0 {
+		diskCap = DefaultDiskCap
+	}
+	if diskPoll <= 0 {
+		diskPoll = DefaultDiskPoll
+	}
+	var diskHit atomic.Bool
+	pollCtx, pollStop := context.WithCancel(runCtx)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		watchDisk(pollCtx, f, diskCap, diskPoll, func() { diskHit.Store(true); stop() })
+	}()
 	runErr := r.opts.Docker.Run(runCtx, args, env, s.Stdin, stdout, stderr)
+	pollStop()
+	<-pollDone
 	if pw != nil {
 		pw.Close()
 		<-liveDone
@@ -592,6 +621,8 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	res := Result{Name: name, ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
 		Stderr: string(stderr.b), Err: runErr}
 	switch {
+	case diskHit.Load():
+		res.Fail, res.Reason = FailCrash, "the step wrote more than "+sizeWords(diskCap)
 	case errors.Is(limitCtx.Err(), context.DeadlineExceeded): // the step's limit or the caller's deadline
 		res.Fail, res.Reason = FailTimeout, "the step ran past its time limit"
 	case ctx.Err() != nil:
@@ -601,10 +632,96 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	case res.ExitCode == -1:
 		res.Fail, res.Reason = FailCrash, "the step box did not run to its end"
 	}
-	if runCtx.Err() != nil || res.ExitCode != 0 || kept.cut {
+	if runCtx.Err() != nil || res.ExitCode != 0 || kept.cut || diskHit.Load() {
 		r.removeFresh(ctx, name)
 	}
 	return res, nil
+}
+
+// sizeWords writes a cap in whole GiB or MiB when it is one, else in bytes.
+func sizeWords(n int64) string {
+	switch {
+	case n >= 1<<30 && n%(1<<30) == 0:
+		return fmt.Sprintf("%d GiB", n>>30)
+	case n >= 1<<20 && n%(1<<20) == 0:
+		return fmt.Sprintf("%d MiB", n>>20)
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// watchDisk measures the step folder every poll until ctx ends, and calls over
+// once, then returns, when it holds more than limit bytes.
+func watchDisk(ctx context.Context, f *Folder, limit int64, poll time.Duration, over func()) {
+	t := time.NewTicker(poll)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if folderOver(ctx, f.base, f.rel, limit) {
+			over()
+			return
+		}
+	}
+}
+
+// folderOver reports whether the regular files under rel (in base) add up to
+// more than limit bytes. It walks through an os.Root on base and never follows
+// a link (a link is not counted), and stops counting once the limit is passed.
+// A folder the step made unreadable is opened to 0700 first: its content
+// counts. Whatever cannot be read is not counted.
+func folderOver(ctx context.Context, base, rel string, limit int64) bool {
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	var total int64
+	var walk func(dir string) bool
+	walk = func(dir string) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		d, err := root.Open(dir)
+		if errors.Is(err, fs.ErrPermission) {
+			if st, serr := root.Lstat(dir); serr == nil && st.IsDir() && root.Chmod(dir, 0o700) == nil {
+				d, err = root.Open(dir)
+			}
+		}
+		if err != nil {
+			return false
+		}
+		var subs []string
+		for {
+			ents, rerr := d.ReadDir(256)
+			for _, e := range ents {
+				switch {
+				case e.IsDir():
+					subs = append(subs, e.Name())
+				case e.Type().IsRegular():
+					if info, ierr := e.Info(); ierr == nil {
+						if total += info.Size(); total > limit {
+							d.Close()
+							return true
+						}
+					}
+				}
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		d.Close() // before the descent: a deep tree holds one handle at a time
+		for _, n := range subs {
+			if walk(filepath.Join(dir, n)) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(rel)
 }
 
 // mounts lists the step box's binds: the step folder's pieces, then the extra
