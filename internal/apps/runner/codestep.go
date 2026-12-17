@@ -439,7 +439,10 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		// No box ran (CuliBox stopped before the docker CLI started): the step
 		// did nothing, so nothing is charged, not even the cap a crash
 		// without a count costs. A step that ran and has no count still is.
-		result.Outcome = Outcome{Class: ClassCrash, Reason: "CuliBox stopped"}
+		result.Outcome = Outcome{Class: ClassCrash, Reason: "CuliBox stopped", Err: res.Err}
+		if !res.Stopped {
+			result.Outcome.Reason = "the step could not be started"
+		}
 	} else {
 		result.Paid, result.Outcome, ledgerErr = e.settlePaid(cs, now, srcs, out, result.Outcome)
 	}

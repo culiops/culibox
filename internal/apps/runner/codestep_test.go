@@ -832,6 +832,16 @@ func TestCodeStepResultErrors(t *testing.T) {
 			t.Fatalf("step row = %+v", row)
 		}
 	})
+	t.Run("a docker CLI that could not be started is a crash, nothing charged, not worded as a stop", func(t *testing.T) {
+		r := newRig(t)
+		r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{ExitCode: -1, Fail: stepbox.FailCrash, Reason: "the step box did not run to its end", NeverStarted: true}, nil
+		}
+		res := r.run("collect")
+		if res.Outcome.Class != ClassCrash || res.Outcome.Reason != "the step could not be started" || len(res.Paid) != 0 {
+			t.Fatalf("outcome = %+v, paid %v", res.Outcome, res.Paid)
+		}
+	})
 	t.Run("a declared file that is missing", func(t *testing.T) {
 		r := newRig(t)
 		r.earlier("collect", map[string]string{"output.json": `{"count":3}`})

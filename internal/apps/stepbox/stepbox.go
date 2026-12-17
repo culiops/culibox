@@ -84,6 +84,12 @@ const (
 // never started on the default bridge.
 var ErrNoNetwork = errors.New("the box layer's egress network is not available")
 
+// ErrNotStarted is what a Docker returns when the docker CLI was not started:
+// the context was already done, or the process could not be started. Nothing
+// else may claim it: Result.NeverStarted comes only from this error, so a CLI
+// that ran (and was cancelled as it ended) is never taken for one that did not.
+var ErrNotStarted = errors.New("the docker CLI was not started")
+
 // Docker runs one docker CLI call: args after the binary (global flags
 // first), env added to the CLI's own environment (the values the box gets by
 // name), stdin (nil = none), stdout and stderr. An error that carries the
@@ -98,11 +104,22 @@ type Exec struct{ Bin string }
 // Run runs Bin with args. The context's end kills the CLI; the box it started
 // keeps running until someone removes it by name (Runner.Run does).
 func (e Exec) Run(ctx context.Context, args, env []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	// Start and Wait are apart so that ErrNotStarted is said only when no
+	// process was made: a done context before Start, or Start failing. From
+	// the moment Start succeeds the CLI counts as started, whatever Wait says
+	// (os/exec returns the context's error, with no exit status, when the CLI
+	// exits 0 as the context is cancelled).
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
 	cmd := exec.CommandContext(ctx, e.Bin, args...)
 	cmd.Env = append(cmd.Environ(), env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	cmd.WaitDelay = waitDelay
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
+	err := cmd.Wait()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil // the CLI exited 0; a child kept a pipe
 	}
@@ -500,9 +517,10 @@ type Result struct {
 	Reason string
 	// Stopped: the caller's context ended the step (CuliBox stopping, R19).
 	Stopped bool
-	// NeverStarted: the docker CLI returned without any exit status (it was not
-	// started: the caller's context was already done), so no box ran and the
-	// step did nothing. A killed CLI has an exit status and is not this.
+	// NeverStarted: the docker CLI was not started (its Docker returned
+	// ErrNotStarted: the context was already done, or the process could not be
+	// made), so no box ran and the step did nothing. Anything else counts as
+	// started, a cancelled CLI included.
 	NeverStarted bool
 	// Stdout is the kept stdout, cut at MaxStdout and then ending in
 	// StdoutMarker when Truncated.
@@ -622,13 +640,9 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		<-liveDone
 	}
 
-	// No exit status at all, with the caller's context done: the CLI was not
-	// started (exec.Cmd.Start returns the context's error). A CLI that was
-	// killed after it started has an exit status (-1 from a signal).
-	var hasStatus interface{ ExitCode() int }
-	neverStarted := runErr != nil && ctx.Err() != nil && !errors.As(runErr, &hasStatus)
-
-	res := Result{Name: name, NeverStarted: neverStarted, ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
+	// NeverStarted only from the typed error, never from "context done and no
+	// exit status": every other path counts as started (fail closed).
+	res := Result{Name: name, NeverStarted: errors.Is(runErr, ErrNotStarted), ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
 		Stderr: string(stderr.b), Err: runErr}
 	switch {
 	case diskHit.Load():

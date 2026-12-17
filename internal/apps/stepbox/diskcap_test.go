@@ -2,6 +2,8 @@ package stepbox_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -196,10 +198,12 @@ func settledGoroutines() int {
 	return n
 }
 
-// Review C minor 7: a Run that ends because the caller's context was already
-// done, with no exit status from the docker CLI (it never started), says so. A
-// CLI that was started and killed has an exit status, and is not that.
-func TestNeverStartedMeansNoExitStatusAndDoneContext(t *testing.T) {
+// Review C minor 7, round 2: NeverStarted comes only from the docker CLI
+// wrapper's typed ErrNotStarted (Start failed, or the context was done before
+// it). A Run that returns the context's error with no exit status, with no
+// such type, counts as started: the whole cap is charged, never less (os/exec
+// returns ctx.Err() when the CLI exits 0 just as the context is cancelled).
+func TestNeverStartedComesOnlyFromTheTypedError(t *testing.T) {
 	step := stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: 2 * time.Second}
 	cases := []struct {
 		name    string
@@ -208,10 +212,12 @@ func TestNeverStartedMeansNoExitStatusAndDoneContext(t *testing.T) {
 		want    bool
 		stopped bool
 	}{
-		{"never started", true, func(ctx context.Context) error { return ctx.Err() }, true, true},
+		{"never started", true, func(ctx context.Context) error { return fmt.Errorf("%w: %w", stepbox.ErrNotStarted, ctx.Err()) }, true, true},
+		{"not started with a live context", false, func(ctx context.Context) error { return fmt.Errorf("%w: no such file", stepbox.ErrNotStarted) }, true, false},
+		{"context error and no exit status", true, func(ctx context.Context) error { return ctx.Err() }, false, true},
 		{"started then killed", true, func(ctx context.Context) error { return exitErr{-1} }, false, true},
 		{"started and ended on its own", false, func(ctx context.Context) error { return exitErr{3} }, false, false},
-		{"a start error with a live context", false, func(ctx context.Context) error { return os.ErrPermission }, false, false},
+		{"another error with a live context", false, func(ctx context.Context) error { return os.ErrPermission }, false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -233,18 +239,62 @@ func TestNeverStartedMeansNoExitStatusAndDoneContext(t *testing.T) {
 	}
 }
 
-// The real docker CLI wrapper: a context that is done before the call starts
-// nothing, and returns no exit status.
-func TestNeverStartedWithTheRealExec(t *testing.T) {
-	r, _ := newRunner(t, nil, func(o *stepbox.Options) { o.Docker, o.DockerBin = stepbox.Exec{Bin: "/bin/true"}, "/bin/true" })
+// fakeCLI writes an executable stand-in for the docker CLI.
+func fakeCLI(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func realExecRunner(t *testing.T, bin string) (*stepbox.Runner, *stepbox.Folder) {
+	t.Helper()
+	r, _ := newRunner(t, nil, func(o *stepbox.Options) { o.Docker, o.DockerBin = stepbox.Exec{Bin: bin}, bin })
 	fo, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return r, fo
+}
+
+var execStep = stepbox.Step{Argv: []string{"/usr/bin/python3", "x"}, Timeout: 10 * time.Second}
+
+// The real wrapper: a context already done starts nothing, and says so.
+func TestNeverStartedWithTheRealExec(t *testing.T) {
+	r, fo := realExecRunner(t, fakeCLI(t, "exit 0"))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	res, err := r.Run(ctx, fo, stepbox.Step{Argv: []string{"/usr/bin/python3", "x"}})
-	if err != nil || !res.NeverStarted {
+	res, err := r.Run(ctx, fo, execStep)
+	if err != nil || !res.NeverStarted || !res.Stopped || !errors.Is(res.Err, stepbox.ErrNotStarted) {
 		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+// A CLI that cannot be started (no such program) never ran either.
+func TestNeverStartedWhenTheCLICannotBeStarted(t *testing.T) {
+	r, fo := realExecRunner(t, filepath.Join(t.TempDir(), "no-such-docker"))
+	res, err := r.Run(context.Background(), fo, execStep)
+	if err != nil || !res.NeverStarted || res.Stopped {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+// The process starts and the context is cancelled while it runs: it ran, so
+// it is not NeverStarted (and its whole cap would be charged).
+func TestRealExecCancelledWhileRunningIsNotNeverStarted(t *testing.T) {
+	r, fo := realExecRunner(t, fakeCLI(t, "[ \"$1\" = rm ] && exit 0; exec sleep 30"))
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	res, err := r.Run(ctx, fo, execStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NeverStarted || !res.Stopped || res.Fail != stepbox.FailCrash {
+		t.Fatalf("res %+v", res)
+	}
+	if errors.Is(res.Err, stepbox.ErrNotStarted) {
+		t.Fatalf("a started process reported ErrNotStarted: %v", res.Err)
 	}
 }
