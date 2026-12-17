@@ -687,3 +687,11 @@ func TestSchemaCapIs64KiB(t *testing.T) {
 		t.Fatalf("a schema over 64 KiB: %v", err)
 	}
 }
+
+func TestValidModel(t *testing.T) {
+	for m, want := range map[string]bool{"sonnet": true, "claude-sonnet-4-5[1m]": true, "": false, "-x": false, "Sonnet": false, "a_b": false} {
+		if got := ValidModel(m); got != want {
+			t.Errorf("ValidModel(%q) = %v, want %v", m, got, want)
+		}
+	}
+}

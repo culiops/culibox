@@ -12,6 +12,8 @@ import (
 	"errors"
 	"io"
 	"strings"
+
+	"github.com/culiops/culibox/internal/apps/manifest"
 )
 
 // MaxLineBytes is the longest stream line that is parsed (1 MiB). A longer line
@@ -236,8 +238,10 @@ func (res *AgentResult) take(body []byte) (isResult, ok bool) {
 	}
 	if head.Type == claudeTypeSystem && head.Subtype == claudeSubtypeInit {
 		// DOCUMENTED (R21 fixture): the init line names the model the session runs.
-		if m, ok := head.Model.(string); ok {
-			res.Model = clip(m)
+		// The line is stream text the agent can forge, so only the shape of a
+		// manifest model is kept: no token, no flag, no free text.
+		if m, ok := head.Model.(string); ok && manifest.ValidModel(m) {
+			res.Model = m
 		}
 		return false, true
 	}

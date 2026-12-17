@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -850,5 +851,33 @@ func TestAgentReasonTokenRedacted(t *testing.T) {
 	}
 	if res.Outcome.Err != nil && strings.Contains(res.Outcome.Err.Error(), testToken) {
 		t.Fatalf("err %v", res.Outcome.Err)
+	}
+}
+
+// Review C minor 1: the token never reaches the run row or the log. A token
+// that has the shape of a model, forged on the init line, is dropped; the
+// conv copy error of a failed step is logged with the token taken out.
+func TestAgentTokenNotInModelOrLog(t *testing.T) {
+	a := newAgentRig(t)
+	a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		// The folder holds a link named for the token: the copy refuses it.
+		plantConv(t, f, "-work/a.jsonl", "a")
+		os.Symlink("/nowhere", filepath.Join(f.ConvDir(), "-work", testToken))
+		init := `{"type":"system","subtype":"init","model":"` + testToken + `"}` + "\n"
+		bad := stream(sessionOf(s), `{"headline":1}`, 0.1)
+		return stepbox.Result{Stdout: []byte(init + bad)}, nil
+	}
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	res := a.runAgent(a.as(1, ""))
+	if res.Outcome.OK() {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	if strings.Contains(res.Model, testToken) {
+		t.Errorf("model %q holds the token", res.Model)
+	}
+	if strings.Contains(logs.String(), testToken) || !strings.Contains(logs.String(), "keeping the conversation") {
+		t.Errorf("log %q", logs.String())
 	}
 }

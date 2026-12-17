@@ -296,6 +296,9 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		return fail(ClassCrash, "the step could not be started", runErr)
 	}
 	result.CostUSD, result.Model = parsed.CostUSD, parsed.Model
+	if token != "" && strings.Contains(result.Model, token) {
+		result.Model = "" // a forged init line: the row records no model, never the token
+	}
 	// The token can come back in what the agent printed or wrote (m1): the kept
 	// copies have the literal value taken out. Only the literal value: an
 	// encoded copy gets past it (docs/SECURITY.md, Known limits).
@@ -326,7 +329,7 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		if result.Outcome.OK() {
 			result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's conversation could not be kept safely", Err: convErr}
 		} else {
-			log.Printf("apps: keeping the conversation of %s/%s: %v", as.RunID, as.Step.ID, convErr)
+			log.Printf("apps: keeping the conversation of %s/%s: %v", as.RunID, as.Step.ID, redactedErr{err: convErr, token: token})
 		}
 	}
 	if !result.Outcome.OK() {

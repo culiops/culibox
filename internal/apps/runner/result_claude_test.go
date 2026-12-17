@@ -260,3 +260,19 @@ func TestParseClaudeStreamModelFromInit(t *testing.T) {
 		t.Fatalf("model %q", res.Model)
 	}
 }
+
+// Review C minor 1: the init line is stream text the agent can forge, so its
+// model is kept only when it has the shape of a manifest model. A token-shaped
+// value (capitals, underscore, too long) is no model.
+func TestParseClaudeStreamModelMustHaveModelShape(t *testing.T) {
+	for _, m := range []string{"sk-ant-OAT01_abcDEF", "-flag", "Claude-Sonnet", strings.Repeat("a", 65), "a b", ""} {
+		in := `{"type":"system","subtype":"init","model":"` + m + `"}` + "\n" + goodResult
+		if res := ParseClaudeStream(strings.NewReader(in)); res.Model != "" {
+			t.Errorf("model %q kept as %q", m, res.Model)
+		}
+	}
+	in := `{"type":"system","subtype":"init","model":"claude-sonnet-4-5[1m]"}` + "\n" + goodResult
+	if res := ParseClaudeStream(strings.NewReader(in)); res.Model != "claude-sonnet-4-5[1m]" {
+		t.Errorf("model %q", res.Model)
+	}
+}

@@ -43,6 +43,10 @@ var (
 	modelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.\[\]-]{0,63}$`)
 )
 
+// ValidModel reports whether s has the shape of an agent step's model. The
+// runner uses it on the model a stream names, which the agent can forge.
+func ValidModel(s string) bool { return modelRE.MatchString(s) }
+
 // Bounds on what the enable dialog and the Library show.
 const (
 	maxSummaryRunes = 300
