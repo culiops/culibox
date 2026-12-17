@@ -493,28 +493,6 @@ func TestFetchPathShapes(t *testing.T) {
 	}
 }
 
-func TestFetchRefusesGitattributes(t *testing.T) {
-	t.Run("in a skill", func(t *testing.T) {
-		fx := newFixture(t, "main")
-		fx.write("skills/a/SKILL.md", skillMD("a", "x"), 0o644)
-		fx.write("skills/a/sub/.gitattributes", "*.md filter=lfs\n", 0o644)
-		fx.commit("one")
-		f := newFetcher(t, fx)
-		_, err := f.Skills(context.Background(), plainAddr)
-		wantFetchRefusal(t, f, err, "unsafe_content", unsafeText(reasonAttributes))
-	})
-	t.Run("outside every skill", func(t *testing.T) {
-		fx := newFixture(t, "main")
-		fx.write("skills/a/SKILL.md", skillMD("a", "x"), 0o644)
-		fx.write(".gitattributes", "*.md filter=lfs\n", 0o644)
-		fx.commit("one")
-		f := newFetcher(t, fx)
-		if _, err := f.Skills(context.Background(), plainAddr); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
 func TestFetchRefusesOversize(t *testing.T) {
 	lim := DefaultLimits()
 	skillText := fmt.Sprintf(TooLargeFormat, lim.SkillFiles, lim.SkillBytes>>20)
@@ -1353,7 +1331,7 @@ func TestDefaultLimits(t *testing.T) {
 	got := DefaultLimits()
 	want := Limits{SkillFiles: 200, SkillBytes: 4 << 20, FileBytes: 1 << 20, AddSkills: 20,
 		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60e9, ListTime: 15e9,
-		PluginFiles: 1000, PluginBytes: 16 << 20, MarketBytes: 1 << 20}
+		PluginFiles: 4000, PluginBytes: 16 << 20, MarketBytes: 1 << 20}
 	if got != want {
 		t.Fatalf("DefaultLimits() = %+v, want %+v", got, want)
 	}

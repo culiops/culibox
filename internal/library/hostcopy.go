@@ -99,13 +99,14 @@ const maxHostDepth = 8
 //     (not the home, the filesystem root or a folder above the config folder;
 //     nothing outside the home, under a credential or socket folder or
 //     CuliBox's data, or holding one) and refused when it ends in a .git
-//     folder, file contents copied and never a link, no .git. Each file is
+//     folder, file contents copied and never a link, no .git and no
+//     .gitattributes (leftOutFile). Each file is
 //     read while its folder is held. Each link that leads out of the skill's
 //     own folder is returned by copyFromHost with where it leads (step 2
 //     names it). It must hold a SKILL.md at its top, and is held to the 1a
 //     skill limits.
 //   - A plugin's folder must resolve inside <source>/plugins/cache (R8). It is
-//     copied without any .git; a link is followed only while every hop stays
+//     copied without any .git or .gitattributes; a link is followed only while every hop stays
 //     inside the plugin (bundle.LinkStaysInEntry) and it does not end in a
 //     .git folder, else the plugin is refused (so no link leaves the plugin);
 //     a file whose identity is a deny file (Guard.FileDenied) is refused too.
@@ -163,6 +164,9 @@ func copyHostSkill(src HostItem, stageDir string, lim Limits) (Inventory, []Host
 	out, err := src.Guard.Walk(src.Dir, int(c.maxFiles), func(f bundle.HostFile) error {
 		if f.Rel == "." {
 			return refuseNoSkill() // a file, not a folder
+		}
+		if leftOutFile(f.Rel) {
+			return nil
 		}
 		if err := c.add(f.Rel, f.Info, f.Open); err != nil {
 			return err
@@ -320,6 +324,9 @@ func (w *pluginCopyWalk) dir(at string, fi fs.FileInfo, out string, depth, links
 	for _, ent := range ents {
 		if strings.EqualFold(ent.Name(), ".git") {
 			continue // dir, or the gitlink file of a worktree or submodule
+		}
+		if leftOutFile(ent.Name()) {
+			continue
 		}
 		if depth+1 > maxHostDepth {
 			return ErrHostTooDeep

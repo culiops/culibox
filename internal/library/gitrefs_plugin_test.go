@@ -233,8 +233,8 @@ func TestVersionRefusesAMixedWant(t *testing.T) {
 }
 
 // The shapes an add refuses are refused in the plugin branch too: a gitlink, a
-// .gitattributes, a case clash and a path that is not ASCII, each with the
-// reason the add gives.
+// case clash and a path that is not ASCII, each with the reason the add gives.
+// (A .gitattributes is left out, not refused: TestVersionLeavesOutGitattributes.)
 func TestVersionPluginRefusesEachShapeAnAddRefuses(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -247,7 +247,6 @@ func TestVersionPluginRefusesEachShapeAnAddRefuses(t *testing.T) {
 			fx.indexFile("plugins/x/Read.md", "x")
 			fx.indexFile("plugins/x/read.md", "y")
 		}, reasonCaseClash, true},
-		{".gitattributes", func(fx *fixture) { fx.write("plugins/x/.gitattributes", "*.md filter=lfs\n", 0o644) }, reasonAttributes, false},
 		{"non-ASCII path", func(fx *fixture) { fx.write("plugins/x/café.md", "x", 0o644) }, reasonCharacters, false},
 	}
 	for _, tc := range cases {
