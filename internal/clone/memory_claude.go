@@ -1,6 +1,8 @@
 package clone
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxread"
@@ -162,9 +165,7 @@ func writeMemRecord(dataDir, key string, r memRecord) error {
 	if err != nil {
 		return err
 	}
-	tmp := path.Join(memRecordDir, ".tmp-"+key+".json")
-	_ = root.Remove(tmp)
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, tmp, err := createTemp(root, memRecordDir)
 	if err != nil {
 		return err
 	}
@@ -186,6 +187,45 @@ func writeMemRecord(dataDir, key string, r memRecord) error {
 		return err
 	}
 	return nil
+}
+
+// createTemp makes a new 0600 file with a random name under dir, never one
+// another writer made (O_EXCL), and returns it with its path.
+func createTemp(root *os.Root, dir string) (*os.File, string, error) {
+	for i := 0; i < 10; i++ {
+		var rnd [8]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return nil, "", err
+		}
+		tmp := path.Join(dir, ".tmp-"+hex.EncodeToString(rnd[:])+".json")
+		f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return f, tmp, err
+	}
+	return nil, "", errors.New("no free temp name")
+}
+
+var memRecordLocks sync.Map // key -> *sync.Mutex
+
+// updateMemRecord reads the record of key, applies f and writes it back, all
+// under a per-key mutex: two writers in this process never lose each other's
+// notes. A record that cannot be read starts from the zero record.
+func updateMemRecord(dataDir, key string, f func(*memRecord) error) error {
+	mu, _ := memRecordLocks.LoadOrStore(dataDir+"\x00"+key, &sync.Mutex{})
+	m := mu.(*sync.Mutex)
+	m.Lock()
+	defer m.Unlock()
+	r, err := readMemRecord(dataDir, key)
+	if err != nil {
+		log.Printf("clone: memory record %s: %v; starting a new one", key, err)
+		r = memRecord{}
+	}
+	if err := f(&r); err != nil {
+		return err
+	}
+	return writeMemRecord(dataDir, key, r)
 }
 
 // snapshotRoot makes <stateRoot>/boxstate/.host-memory/<key> (0700 dirs, no
@@ -269,19 +309,13 @@ func prepareMemory(e Env, c config.Clone, mem Memory) (box.Mount, bool) {
 		dir = r
 	}
 	key := box.ConversationsKey(e.Instance, dir, mem.Account, c.Profile)
+	// The slug of the unresolved c.Dir: Claude names the project dir after the cwd the box sees, which is c.Dir as spelled.
 	slug := memhome.ClaudeProjectSlug(c.Dir)
 	memRel := slug + "/memory"
 	src, exists, err := MemorySource(mem.AcctDir, e.DefaultDir, mem.Inherit, c.Of)
 	if err != nil {
 		log.Printf("clone: host memory for %s: %v; the box starts without it", c.Dir, err)
 		exists = false
-	}
-	var rec memRecord
-	if e.DataDir != "" {
-		if rec, err = readMemRecord(e.DataDir, key); err != nil {
-			log.Printf("clone: memory record of %s: %v; starting a new one", c.Dir, err)
-			rec = memRecord{}
-		}
 	}
 	convDir, err := box.EnsureConversationsDir(e.StateRoot, key)
 	if err != nil {
@@ -295,6 +329,14 @@ func prepareMemory(e Env, c config.Clone, mem Memory) (box.Mount, bool) {
 	}
 	defer conv.Close()
 
+	var ledger memRecord
+	if e.DataDir != "" {
+		if r, err := readMemRecord(e.DataDir, key); err != nil {
+			log.Printf("clone: memory record of %s: %v; starting a new one", c.Dir, err)
+		} else {
+			ledger = r
+		}
+	}
 	var mount box.Mount
 	mounted := false
 	var block []byte
@@ -308,7 +350,7 @@ func prepareMemory(e Env, c config.Clone, mem Memory) (box.Mount, bool) {
 				if len(res.Left) > 0 {
 					log.Printf("clone: host memory %s: %d entries left out of the snapshot by a cap", src, len(res.Left))
 				}
-				block = memhome.HostBlock(readRoot(snap, "MEMORY.md", memhome.SnapshotMaxFile), excluded(conv, memRel, rec))
+				block = memhome.HostBlock(readRoot(snap, "MEMORY.md", memhome.SnapshotMaxFile), excluded(conv, memRel, ledger))
 			}
 		}
 		if err != nil {
@@ -326,15 +368,17 @@ func prepareMemory(e Env, c config.Clone, mem Memory) (box.Mount, bool) {
 			mounted = true
 		}
 	}
-	if snapOK {
-		if _, err := memhome.WriteBlock(conv, memRel, block); err != nil {
-			log.Printf("clone: host memory index block in %s: %v", convDir, err)
-		}
+	if !snapOK {
+		block = nil // no mount: a block would point at host/ links nobody can open
+	}
+	if _, err := memhome.WriteBlock(conv, memRel, block); err != nil {
+		log.Printf("clone: host memory index block in %s: %v", convDir, err)
 	}
 	if e.DataDir != "" {
-		rec.Account, rec.CloneDir, rec.Slug = mem.Account, c.Dir, slug
-		rec.Source = src
-		if err := writeMemRecord(e.DataDir, key, rec); err != nil {
+		if err := updateMemRecord(e.DataDir, key, func(rec *memRecord) error {
+			rec.Account, rec.CloneDir, rec.Slug, rec.Source = mem.Account, c.Dir, slug, src
+			return nil
+		}); err != nil {
 			log.Printf("clone: memory record of %s: %v", c.Dir, err)
 		}
 	}
@@ -353,11 +397,10 @@ func excluded(conv *os.Root, memRel string, rec memRecord) map[string]bool {
 		if b == nil || memhome.SHA(b) != n.SHA {
 			continue
 		}
-		host := n.Host
-		if host == "" {
-			host = boxName
+		if n.Host == "" {
+			continue // seeded as already home: no host note was written for it
 		}
-		out[host] = true
+		out[n.Host] = true
 	}
 	return out
 }

@@ -2,9 +2,11 @@ package clone
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/culiops/culibox/internal/box"
@@ -304,5 +306,93 @@ func TestPrepareMemoryKeepsLedgerOnRewrite(t *testing.T) {
 	}
 	if rec.Notes["z.md"] != notes["z.md"] || rec.Slug == "" {
 		t.Errorf("record = %+v, want the ledger kept and the spawn fields set", rec)
+	}
+}
+
+func TestPrepareMemorySeededEntryExcludesNothing(t *testing.T) {
+	t.Parallel()
+	f := memFixture(t)
+	e := f.env(t)
+	e.DataDir = t.TempDir()
+	d := filepath.Join(f.mem, memRel(f.of))
+	mustWrite(t, filepath.Join(d, "MEMORY.md"), "- [N](n.md) - n\n")
+	mustWrite(t, filepath.Join(d, "n.md"), "n\n")
+	conv := f.convMemory("")
+	mustWrite(t, filepath.Join(conv, "n.md"), "n\n")
+	if err := writeMemRecord(e.DataDir, f.key(""), memRecord{Notes: map[string]noteEntry{
+		"n.md": {Host: "", SHA: memhome.SHA([]byte("n\n"))},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, filepath.Join(conv, "MEMORY.md")); !strings.Contains(got, "](host/n.md)") {
+		t.Errorf("a seeded entry hid the host note: %q", got)
+	}
+}
+
+func TestPrepareMemorySnapshotFailureRemovesOldBlock(t *testing.T) {
+	t.Parallel()
+	f := memFixture(t)
+	e := f.env(t)
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{}); err != nil {
+		t.Fatal(err)
+	}
+	idx := filepath.Join(f.convMemory(""), "MEMORY.md")
+	if !strings.Contains(mustRead(t, idx), memhome.BlockStart) {
+		t.Fatal("no block to start with")
+	}
+	snap := HostMemoryDir(f.state, f.key(""))
+	if err := os.RemoveAll(snap); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, snap, "a file where the snapshot folder belongs")
+	cm, _, err := Prepare(context.Background(), e, f.c, Memory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cm.RO) != 3 {
+		t.Errorf("RO = %+v, want no memory mount", cm.RO)
+	}
+	if got := mustRead(t, idx); strings.Contains(got, memhome.BlockStart) {
+		t.Errorf("a dead block was left: %q", got)
+	}
+}
+
+func TestUpdateMemRecordKeepsConcurrentNotes(t *testing.T) {
+	t.Parallel()
+	data := t.TempDir()
+	key := "0123456789ab"
+	const n = 20
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name := fmt.Sprintf("n%d.md", i)
+			err := updateMemRecord(data, key, func(r *memRecord) error {
+				if r.Notes == nil {
+					r.Notes = map[string]noteEntry{}
+				}
+				r.Notes[name] = noteEntry{Host: name, SHA: "x"}
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	rec, err := readMemRecord(data, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Notes) != n {
+		t.Errorf("record holds %d notes, want %d: a writer overwrote another", len(rec.Notes), n)
+	}
+	ents, _ := os.ReadDir(filepath.Join(data, "memory-home"))
+	if len(ents) != 1 {
+		t.Errorf("memory-home holds %d entries, want only the record", len(ents))
 	}
 }
