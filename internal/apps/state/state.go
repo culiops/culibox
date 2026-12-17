@@ -68,17 +68,27 @@ var (
 	ErrCorrupt = errors.New("state copy failed the integrity check")
 )
 
+// stateCap is MaxStateBytes; a variable only so tests can lower it.
+var stateCap = MaxStateBytes
+
+// hopHook, when set by a test, runs inside subRoot between the Lstat and the
+// open of one folder, where a box could swap that folder.
+var hopHook func(name string)
+
 // integrityTimeout bounds checkpoint + integrity_check on a copy of up to
-// MaxStateBytes.
+// stateCap.
 const integrityTimeout = 10 * time.Minute
 
-// CopyIn makes the step's working copy <stepStateDir>/state.db: an empty file
-// when the instance has no state yet (first run), otherwise a byte copy of
-// <instanceDir>/state.db. The step folder must exist (the caller creates it);
-// the copy is created exclusively, mode 0600, and a link or file already at
-// that name is an error.
-func CopyIn(instanceDir, stepStateDir string) error {
-	dst, err := openStepRoot(stepStateDir)
+// CopyIn makes the step's working copy <base>/<rel>/state.db: an empty file
+// when the instance has no state yet (first run, including no instance folder),
+// otherwise a byte copy of <instanceDir>/state.db. base is the trusted host
+// folder (<data>/boxstate/.appsteps, resolved once by the caller) and rel the
+// box-writable step path below it (<run>/<step>/state); the step folder must
+// exist (the caller creates it). The path is descended one checked level at a
+// time, the copy is created exclusively, mode 0600, and a link or file already
+// at that name is an error.
+func CopyIn(instanceDir, base, rel string) error {
+	dst, err := openStepRoot(base, rel)
 	if err != nil {
 		return err
 	}
@@ -96,11 +106,15 @@ func CopyIn(instanceDir, stepStateDir string) error {
 	}()
 
 	src, err := os.OpenRoot(instanceDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		ok = true // no instance folder yet: first run
+		return out.Close()
+	}
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	in, _, err := openRegular(src, StateFile, MaxStateBytes)
+	in, _, err := openRegular(src, StateFile, stateCap)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		ok = true // first run: the empty file is the state
@@ -109,7 +123,7 @@ func CopyIn(instanceDir, stepStateDir string) error {
 		return fmt.Errorf("reading state.db: %w", err)
 	}
 	defer in.Close()
-	if err := copyCapped(out, in, MaxStateBytes); err != nil {
+	if err := copyCapped(out, in, stateCap); err != nil {
 		return err
 	}
 	ok = true
@@ -138,7 +152,7 @@ func BeginRun(instanceDir, runID string) error {
 	if b, err := readSmall(root, prevRunMarker); err == nil && string(b) == runID {
 		return nil
 	}
-	in, _, err := openRegular(root, StateFile, MaxStateBytes)
+	in, _, err := openRegular(root, StateFile, stateCap)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if err := root.Remove(PrevFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -148,7 +162,7 @@ func BeginRun(instanceDir, runID string) error {
 		return fmt.Errorf("reading state.db: %w", err)
 	default:
 		defer in.Close()
-		tmp, err := tempCopy(instanceDir, in, MaxStateBytes)
+		tmp, err := tempCopy(instanceDir, in, stateCap)
 		if err != nil {
 			return err
 		}
@@ -176,7 +190,7 @@ func RestorePrev(instanceDir string) error {
 		return err
 	}
 	defer root.Close()
-	in, _, err := openRegular(root, PrevFile, MaxStateBytes)
+	in, _, err := openRegular(root, PrevFile, stateCap)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ErrNoPrev
 	}
@@ -184,7 +198,7 @@ func RestorePrev(instanceDir string) error {
 		return fmt.Errorf("reading state.prev.db: %w", err)
 	}
 	defer in.Close()
-	tmp, err := tempCopy(instanceDir, in, MaxStateBytes)
+	tmp, err := tempCopy(instanceDir, in, stateCap)
 	if err != nil {
 		return err
 	}
@@ -197,15 +211,17 @@ func RestorePrev(instanceDir string) error {
 	return nil
 }
 
-// Commit makes the step's state copy the instance's state.db. The step may
+// Commit makes the step's state copy (<base>/<rel>, as for CopyIn) the instance's
+// state.db. The step may
 // have left a -wal next to its copy: both files are read through the safe open
-// (each capped at MaxStateBytes) into a host temp folder inside instanceDir,
+// (each capped at stateCap) into a host temp folder inside instanceDir,
 // SQLite replays the WAL there, the log is checkpointed into the main file,
 // PRAGMA integrity_check must say ok, and only then is the file fsynced and
-// renamed over state.db. Any failure leaves state.db as it was; an over-cap
+// renamed over state.db. The checkpointed file must still be within the cap
+// (a main file and a WAL can fold into more than either). Any failure leaves state.db as it was; an over-cap
 // file is ErrTooLarge, garbage is ErrCorrupt (or the SQLite error).
-func Commit(instanceDir, stepStateDir string) error {
-	src, err := openStepRoot(stepStateDir)
+func Commit(instanceDir, base, rel string) error {
+	src, err := openStepRoot(base, rel)
 	if err != nil {
 		return err
 	}
@@ -229,6 +245,12 @@ func Commit(instanceDir, stepStateDir string) error {
 	if err := checkpointAndVerify(tmpDB); err != nil {
 		return err
 	}
+	// The checkpoint can fold a WAL into a main file larger than either was.
+	if st, err := os.Stat(tmpDB); err != nil {
+		return err
+	} else if st.Size() > stateCap {
+		return fmt.Errorf("state is %d bytes after the checkpoint, over %d: %w", st.Size(), stateCap, ErrTooLarge)
+	}
 	// The checkpoint left everything in the main file; nothing else may travel.
 	os.Remove(tmpDB + walSuffix)
 	os.Remove(tmpDB + "-shm")
@@ -236,7 +258,7 @@ func Commit(instanceDir, stepStateDir string) error {
 }
 
 func copyFromStep(src *os.Root, name, dst string, required bool) error {
-	in, _, err := openRegular(src, name, MaxStateBytes)
+	in, _, err := openRegular(src, name, stateCap)
 	if errors.Is(err, fs.ErrNotExist) && !required {
 		return nil
 	}
@@ -247,11 +269,14 @@ func copyFromStep(src *os.Root, name, dst string, required bool) error {
 		return fmt.Errorf("reading %s from the step: %w", name, err)
 	}
 	defer in.Close()
+	if st, err := in.Stat(); err != nil || linkCount(st) != 1 {
+		return fmt.Errorf("%s has more than one hard link: %w", name, ErrNotRegular)
+	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	if err := copyCapped(out, in, MaxStateBytes); err != nil {
+	if err := copyCapped(out, in, stateCap); err != nil {
 		out.Close()
 		return err
 	}
@@ -261,7 +286,7 @@ func copyFromStep(src *os.Root, name, dst string, required bool) error {
 // checkpointAndVerify opens the host copy (SQLite replays a WAL beside it),
 // folds the log into the main file and requires integrity_check = ok.
 func checkpointAndVerify(path string) error {
-	db, err := sql.Open("sqlite", "file:"+dsnPath(path)+"?_pragma=busy_timeout(5000)&_pragma=trusted_schema(0)")
+	db, err := sql.Open("sqlite", "file:"+dsnPath(path)+"?_pragma=busy_timeout(5000)&_pragma=trusted_schema(0)&_pragma=cell_size_check(1)")
 	if err != nil {
 		return err
 	}
@@ -312,13 +337,13 @@ func Export(w io.Writer, instanceDir string) (ExportResult, error) {
 	defer root.Close()
 	zw := zip.NewWriter(w)
 
-	in, _, err := openRegular(root, StateFile, MaxStateBytes)
+	in, _, err := openRegular(root, StateFile, stateCap)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
 		return res, fmt.Errorf("reading state.db: %w", err)
 	default:
-		err := addEntry(zw, StateFile, in, MaxStateBytes)
+		err := addEntry(zw, StateFile, in, stateCap)
 		in.Close()
 		if err != nil {
 			return res, err
@@ -466,6 +491,9 @@ func subRoot(r *os.Root, name string) (*os.Root, error) {
 	if st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
 		return nil, fmt.Errorf("%s: %w", name, ErrNotRegular)
 	}
+	if hopHook != nil {
+		hopHook(name)
+	}
 	sub, err := r.OpenRoot(name + "/")
 	if err != nil {
 		return nil, err
@@ -498,65 +526,38 @@ func dirNames(r *os.Root) ([]string, error) {
 	return names, nil
 }
 
-// openStepRoot opens the untrusted step state folder. The folder itself must
-// be a real one (not a link); a symlink in its parent chain is refused unless
-// root owns it (macOS /var, /tmp). The open goes through "/" with a trailing
-// slash, so a FIFO swapped in cannot hang it, and the folder opened must be
-// the one inspected.
-func openStepRoot(dir string) (*os.Root, error) {
-	if !filepath.IsAbs(dir) {
-		return nil, fmt.Errorf("step folder %q is not absolute", dir)
+// openStepRoot opens the step state folder rel under base. base is the trusted
+// host folder (<data>/boxstate/.appsteps), resolved once by the caller; rel
+// (<run>/<step>/state) is box-writable, so it is never resolved in one call.
+// Every component is descended one checked level at a time (subRoot: Lstat
+// says real folder, open it under the previous level, same folder), so a
+// folder the box swaps for a link mid-walk is refused, never followed.
+func openStepRoot(base, rel string) (*os.Root, error) {
+	if rel == "" || filepath.IsAbs(rel) || filepath.Clean(rel) != rel {
+		return nil, fmt.Errorf("step folder %q is not a clean relative path", rel)
 	}
-	dir = filepath.Clean(dir)
-	cur := string(filepath.Separator)
-	parts := strings.Split(dir, string(filepath.Separator))
-	for i, part := range parts {
-		if part == "" {
-			continue
+	parts := strings.Split(rel, string(filepath.Separator))
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			return nil, fmt.Errorf("step folder %q is not a clean relative path", rel)
 		}
-		cur = filepath.Join(cur, part)
-		st, err := os.Lstat(cur)
+	}
+	if st, err := os.Stat(base); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("step base %s is not a folder", base)
+	}
+	cur, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range parts {
+		next, err := subRoot(cur, p)
+		cur.Close()
 		if err != nil {
-			return nil, fmt.Errorf("inspecting %s: %w", cur, err)
+			return nil, fmt.Errorf("step folder %s: %w", rel, err)
 		}
-		if st.Mode()&fs.ModeSymlink == 0 {
-			continue
-		}
-		if i == len(parts)-1 || !rootOwned(st) {
-			return nil, fmt.Errorf("%s is a symlink: %w", cur, ErrNotRegular)
-		}
+		cur = next
 	}
-	st, err := os.Lstat(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !st.IsDir() {
-		return nil, fmt.Errorf("step folder %s: %w", dir, ErrNotRegular)
-	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return nil, err
-	}
-	slash, err := os.OpenRoot("/")
-	if err != nil {
-		return nil, err
-	}
-	defer slash.Close()
-	r, err := slash.OpenRoot(strings.TrimPrefix(real, "/") + "/")
-	if err != nil {
-		return nil, fmt.Errorf("opening %s: %w", dir, err)
-	}
-	got, err := r.Stat(".")
-	if err != nil || !os.SameFile(got, st) {
-		r.Close()
-		return nil, fmt.Errorf("step folder %s changed while it was opened", dir)
-	}
-	return r, nil
-}
-
-func rootOwned(st fs.FileInfo) bool {
-	s, ok := st.Sys().(*syscall.Stat_t)
-	return ok && s.Uid == 0
+	return cur, nil
 }
 
 // openRegular opens name (a single file name) in r for reading: Lstat must
@@ -663,4 +664,12 @@ func sweepTemps(dir string) {
 			os.RemoveAll(filepath.Join(dir, n))
 		}
 	}
+}
+
+// linkCount is the number of hard links to the file (0 when unknown).
+func linkCount(st fs.FileInfo) uint64 {
+	if s, ok := st.Sys().(*syscall.Stat_t); ok {
+		return uint64(s.Nlink)
+	}
+	return 0
 }

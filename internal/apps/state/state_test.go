@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +15,17 @@ import (
 	"testing"
 	"time"
 )
+
+// split gives the trusted base and the relative step path of a step folder
+// made by mkdirs (base/run1/s1/state).
+func split(step string) (base, rel string) {
+	base = filepath.Dir(filepath.Dir(filepath.Dir(step)))
+	rel, _ = filepath.Rel(base, step)
+	return
+}
+
+func commit(inst, step string) error { b, r := split(step); return Commit(inst, b, r) }
+func copyIn(inst, step string) error { b, r := split(step); return CopyIn(inst, b, r) }
 
 func mkdirs(t *testing.T) (inst, step string) {
 	t.Helper()
@@ -74,7 +86,7 @@ func same(a, b []string) bool { return strings.Join(a, "|") == strings.Join(b, "
 
 func TestCopyInCreatesEmptyOnFirstRun(t *testing.T) {
 	inst, step := mkdirs(t)
-	if err := CopyIn(inst, step); err != nil {
+	if err := copyIn(inst, step); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(filepath.Join(step, StateFile))
@@ -87,7 +99,7 @@ func TestCopyInCreatesEmptyOnFirstRun(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(inst, StateFile)); err == nil {
 		t.Fatal("CopyIn must not create the instance state.db")
 	}
-	if err := CopyIn(inst, step); err == nil {
+	if err := copyIn(inst, step); err == nil {
 		t.Fatal("a second CopyIn over an existing copy must fail")
 	}
 }
@@ -96,7 +108,7 @@ func TestCopyInIsACopy(t *testing.T) {
 	inst, step := mkdirs(t)
 	makeDB(t, filepath.Join(inst, StateFile), "a")
 	before, _ := os.ReadFile(filepath.Join(inst, StateFile))
-	if err := CopyIn(inst, step); err != nil {
+	if err := copyIn(inst, step); err != nil {
 		t.Fatal(err)
 	}
 	cp := filepath.Join(step, StateFile)
@@ -112,11 +124,11 @@ func TestCopyInIsACopy(t *testing.T) {
 
 func TestCopyInRefusesSymlinkedStepFolder(t *testing.T) {
 	inst, step := mkdirs(t)
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(step, link); err != nil {
+	base, _ := split(step)
+	if err := os.Symlink(step, filepath.Join(base, "run1", "s1", "link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyIn(inst, link); err == nil {
+	if err := CopyIn(inst, base, "run1/s1/link"); err == nil {
 		t.Fatal("a step folder that is a symlink must be refused")
 	}
 	// A planted link where the copy belongs is not followed either.
@@ -125,7 +137,7 @@ func TestCopyInRefusesSymlinkedStepFolder(t *testing.T) {
 	if err := os.Symlink(victim, filepath.Join(step, StateFile)); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyIn(inst, step); err == nil {
+	if err := copyIn(inst, step); err == nil {
 		t.Fatal("CopyIn over a planted symlink must fail")
 	}
 	if b, _ := os.ReadFile(victim); string(b) != "keep" {
@@ -136,11 +148,11 @@ func TestCopyInRefusesSymlinkedStepFolder(t *testing.T) {
 func TestCommitRunsIntegrityCheckAndRenames(t *testing.T) {
 	inst, step := mkdirs(t)
 	makeDB(t, filepath.Join(inst, StateFile), "old")
-	if err := CopyIn(inst, step); err != nil {
+	if err := copyIn(inst, step); err != nil {
 		t.Fatal(err)
 	}
 	makeDB(t, filepath.Join(step, StateFile), "new")
-	if err := Commit(inst, step); err != nil {
+	if err := commit(inst, step); err != nil {
 		t.Fatal(err)
 	}
 	if got := rows(t, filepath.Join(inst, StateFile)); !same(got, []string{"old", "new"}) {
@@ -182,7 +194,7 @@ func TestCommitKeepsWriteLeftInWAL(t *testing.T) {
 	if st, _ := os.Stat(filepath.Join(snap, StateFile+"-wal")); st.Size() == 0 {
 		t.Fatal("test setup: wal is empty")
 	}
-	if err := Commit(inst, snap); err != nil {
+	if err := commit(inst, snap); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(inst, StateFile+"-wal")); err == nil {
@@ -198,7 +210,7 @@ func TestCommitRefusesCorruptCopy(t *testing.T) {
 	makeDB(t, filepath.Join(inst, StateFile), "keep")
 	before, _ := os.ReadFile(filepath.Join(inst, StateFile))
 	os.WriteFile(filepath.Join(step, StateFile), bytes.Repeat([]byte("garbage!"), 1000), 0o600)
-	err := Commit(inst, step)
+	err := commit(inst, step)
 	if err == nil || !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("err %v, want ErrCorrupt", err)
 	}
@@ -222,7 +234,7 @@ func TestCommitRefusesSymlinkOrNonRegular(t *testing.T) {
 	if err := os.Symlink(outside, cp); err != nil {
 		t.Fatal(err)
 	}
-	if err := Commit(inst, step); !errors.Is(err, ErrNotRegular) {
+	if err := commit(inst, step); !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("symlink: err %v, want ErrNotRegular", err)
 	}
 	os.Remove(cp)
@@ -232,7 +244,7 @@ func TestCommitRefusesSymlinkOrNonRegular(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- Commit(inst, step) }()
+	go func() { done <- commit(inst, step) }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrNotRegular) {
@@ -248,7 +260,7 @@ func TestCommitRefusesSymlinkOrNonRegular(t *testing.T) {
 	if err := syscall.Mkfifo(cp+"-wal", 0o600); err != nil {
 		t.Fatal(err)
 	}
-	go func() { done <- Commit(inst, step) }()
+	go func() { done <- commit(inst, step) }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrNotRegular) {
@@ -257,9 +269,9 @@ func TestCommitRefusesSymlinkOrNonRegular(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Commit hung on a FIFO wal")
 	}
-	fifoDir := filepath.Join(t.TempDir(), "fifodir")
-	syscall.Mkfifo(fifoDir, 0o600)
-	go func() { done <- Commit(inst, fifoDir) }()
+	base, _ := split(step)
+	syscall.Mkfifo(filepath.Join(base, "fifodir"), 0o600)
+	go func() { done <- Commit(inst, base, "fifodir") }()
 	select {
 	case err := <-done:
 		if err == nil {
@@ -278,11 +290,11 @@ func TestCommitRefusesSymlinkOrNonRegular(t *testing.T) {
 func TestCommitRefusesSymlinkInParentChain(t *testing.T) {
 	inst, step := mkdirs(t)
 	makeDB(t, filepath.Join(step, StateFile), "x")
-	via := filepath.Join(t.TempDir(), "via")
-	if err := os.Symlink(filepath.Dir(step), via); err != nil {
+	base, _ := split(step)
+	if err := os.Symlink(filepath.Dir(step), filepath.Join(base, "via")); err != nil {
 		t.Fatal(err)
 	}
-	if err := Commit(inst, filepath.Join(via, "state")); !errors.Is(err, ErrNotRegular) {
+	if err := Commit(inst, base, "via/state"); !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("err %v, want ErrNotRegular", err)
 	}
 }
@@ -297,26 +309,24 @@ func TestCommitRefusesTooLarge(t *testing.T) {
 		t.Skip("no sparse files here:", err)
 	}
 	f.Close()
-	if err := Commit(inst, step); !errors.Is(err, ErrTooLarge) {
+	if err := commit(inst, step); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("err %v, want ErrTooLarge", err)
 	}
-	if err := CopyCappedForTest(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// CopyCappedForTest pins that a stream longer than its cap fails even when the
-// size check was passed (a file that grew while it was read).
-func CopyCappedForTest() error {
-	if err := copyCapped(io.Discard, strings.NewReader("12345"), 4); !errors.Is(err, ErrTooLarge) {
-		return errors.New("copyCapped let 5 bytes through a cap of 4")
-	}
-	return copyCapped(io.Discard, strings.NewReader("1234"), 4)
+	// A stream longer than its cap fails even when the size check was passed
+	// (a file that grew while it was read).
+	t.Run("copyCapped", func(t *testing.T) {
+		if err := copyCapped(io.Discard, strings.NewReader("12345"), 4); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("5 bytes through a cap of 4: err %v", err)
+		}
+		if err := copyCapped(io.Discard, strings.NewReader("1234"), 4); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestCommitMissingCopy(t *testing.T) {
 	inst, step := mkdirs(t)
-	if err := Commit(inst, step); err == nil {
+	if err := commit(inst, step); err == nil {
 		t.Fatal("no copy must be an error")
 	}
 }
@@ -333,11 +343,11 @@ func TestPrevTakenOncePerRun(t *testing.T) {
 	}
 	for _, v := range []string{"v1", "v2"} {
 		os.Remove(filepath.Join(step, StateFile))
-		if err := CopyIn(inst, step); err != nil {
+		if err := copyIn(inst, step); err != nil {
 			t.Fatal(err)
 		}
 		makeDB(t, filepath.Join(step, StateFile), v)
-		if err := Commit(inst, step); err != nil {
+		if err := commit(inst, step); err != nil {
 			t.Fatal(err)
 		}
 		if err := BeginRun(inst, "r1"); err != nil { // same run: no new snapshot
@@ -375,11 +385,11 @@ func TestRestorePrev(t *testing.T) {
 	if err := BeginRun(inst, "r1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyIn(inst, step); err != nil {
+	if err := copyIn(inst, step); err != nil {
 		t.Fatal(err)
 	}
 	makeDB(t, filepath.Join(step, StateFile), "bad")
-	if err := Commit(inst, step); err != nil {
+	if err := commit(inst, step); err != nil {
 		t.Fatal(err)
 	}
 	if err := RestorePrev(inst); err != nil {
@@ -465,9 +475,21 @@ func mustRead(t *testing.T, p string) []byte {
 	return b
 }
 
-type countWriter struct{ n int }
+// firstWrite runs fn on the first Write, as the zip's first bytes reach it.
+type firstWrite struct {
+	fn   func()
+	done bool
+	n    int
+}
 
-func (c *countWriter) Write(p []byte) (int, error) { c.n += len(p); return len(p), nil }
+func (w *firstWrite) Write(p []byte) (int, error) {
+	if !w.done {
+		w.done = true
+		w.fn()
+	}
+	w.n += len(p)
+	return len(p), nil
+}
 
 func TestExportSkipsUnsafeReports(t *testing.T) {
 	inst, _ := mkdirs(t)
@@ -514,15 +536,22 @@ func TestExportSkipsUnsafeReports(t *testing.T) {
 	}
 }
 
+// Streaming: the first bytes reach the writer while the first report is still
+// being copied, so the second report (removed at that moment) is never read.
+// A buffering Export would already hold it and put it in the zip.
 func TestExportStreams(t *testing.T) {
 	inst, _ := mkdirs(t)
-	putRun(t, inst, "r1", "a", map[string]string{"report.md": strings.Repeat("x", 1<<20)})
-	cw := &countWriter{}
-	if _, err := Export(cw, inst); err != nil {
+	big := make([]byte, 4<<20)
+	rand.New(rand.NewSource(1)).Read(big) // incompressible, so deflate emits as it reads
+	putRun(t, inst, "r1", "a", map[string]string{"report.md": string(big)})
+	putRun(t, inst, "r2", "a", map[string]string{"report.md": "second"})
+	w := &firstWrite{fn: func() { os.RemoveAll(filepath.Join(inst, "runs", "r2")) }}
+	res, err := Export(w, inst)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if cw.n == 0 {
-		t.Fatal("nothing written")
+	if !w.done || res.Reports != 1 {
+		t.Fatalf("reports %d (done %v): the second report was read before output started", res.Reports, w.done)
 	}
 }
 
@@ -546,5 +575,165 @@ func TestDeleteFacts(t *testing.T) {
 	empty, err := DeleteFacts(filepath.Join(t.TempDir(), "gone"), nil)
 	if err != nil || empty.Runs != 0 || !empty.FirstRun.IsZero() || empty.Reports != 0 {
 		t.Fatalf("empty facts %+v %v", empty, err)
+	}
+}
+
+// I1: a box can swap a folder on the path between the walk and the open. Each
+// hop is Lstat'd, opened under the previous hop's root, and compared.
+func TestDescentRefusesFolderSwappedBetweenLstatAndOpen(t *testing.T) {
+	for _, op := range []string{"commit", "copyin"} {
+		for _, victim := range []string{"run1", "s1", "state"} {
+			t.Run(op+"/"+victim, func(t *testing.T) {
+				inst, step := mkdirs(t)
+				base, rel := split(step)
+				makeDB(t, filepath.Join(step, StateFile), "mine")
+				makeDB(t, filepath.Join(inst, StateFile), "instance")
+				parts := strings.Split(rel, "/")
+				parent := base
+				var rest []string
+				for i, p := range parts {
+					if p == victim {
+						rest = parts[i+1:]
+						break
+					}
+					parent = filepath.Join(parent, p)
+				}
+				// A look-alike folder, next to the real one, holding another
+				// instance's state (commit) or nothing (copy-in).
+				evil := filepath.Join(parent, victim+"-evil")
+				evilStep := filepath.Join(append([]string{evil}, rest...)...)
+				os.MkdirAll(evilStep, 0o700)
+				if op == "commit" {
+					makeDB(t, filepath.Join(evilStep, StateFile), "other-instance")
+				}
+				swapped := false
+				hopHook = func(name string) {
+					if name != victim || swapped {
+						return
+					}
+					swapped = true
+					os.Rename(filepath.Join(parent, victim), filepath.Join(parent, victim+"-orig"))
+					os.Symlink(victim+"-evil", filepath.Join(parent, victim))
+				}
+				defer func() { hopHook = nil }()
+				var err error
+				if op == "commit" {
+					err = Commit(inst, base, rel)
+				} else {
+					os.Remove(filepath.Join(step, StateFile))
+					err = CopyIn(inst, base, rel)
+				}
+				if !swapped {
+					t.Fatal("hook never ran")
+				}
+				if err == nil {
+					t.Fatalf("%s went through a swapped %s", op, victim)
+				}
+				if got := rows(t, filepath.Join(inst, StateFile)); !same(got, []string{"instance"}) {
+					t.Fatalf("state.db changed: %v", got)
+				}
+				if op == "copyin" {
+					if _, serr := os.Lstat(filepath.Join(evilStep, StateFile)); serr == nil {
+						t.Fatal("CopyIn created a file in the look-alike folder")
+					}
+				}
+			})
+		}
+	}
+}
+
+// I2: a 1 GiB main file plus a 1 GiB WAL can checkpoint to more than the cap;
+// that state would wedge every later BeginRun/CopyIn/Export.
+func TestCommitRefusesStateThatGrowsPastTheCapOnCheckpoint(t *testing.T) {
+	inst, step := mkdirs(t)
+	makeDB(t, filepath.Join(inst, StateFile), "keep")
+	live := filepath.Join(step, StateFile)
+	db, err := sql.Open("sqlite", "file:"+live+"?_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ins := `INSERT INTO t SELECT zeroblob(1000) FROM (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<100) SELECT x FROM c)`
+	for _, q := range []string{`CREATE TABLE t(v)`, ins, `PRAGMA wal_checkpoint(TRUNCATE)`, ins} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := filepath.Join(filepath.Dir(step), "snap")
+	os.MkdirAll(snap, 0o700)
+	for _, suffix := range []string{"", "-wal"} {
+		os.WriteFile(filepath.Join(snap, StateFile+suffix), mustRead(t, live+suffix), 0o600)
+	}
+	mainSize := int64(len(mustRead(t, filepath.Join(snap, StateFile))))
+	walSize := int64(len(mustRead(t, filepath.Join(snap, StateFile+"-wal"))))
+	// Each file fits under the cap; their checkpointed sum does not.
+	old := stateCap
+	stateCap = max(mainSize, walSize) + 20_000
+	defer func() { stateCap = old }()
+	if mainSize+walSize <= stateCap {
+		t.Fatalf("test setup: main %d + wal %d fits the cap %d", mainSize, walSize, stateCap)
+	}
+	base, rel := split(snap)
+	if err := Commit(inst, base, rel); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err %v, want ErrTooLarge", err)
+	}
+	if got := rows(t, filepath.Join(inst, StateFile)); !same(got, []string{"keep"}) {
+		t.Fatalf("state.db changed: %v", got)
+	}
+}
+
+// I3: a valid file with a damaged table page opens and checkpoints fine; only
+// integrity_check sees it.
+func TestCommitRefusesDamagedPageViaIntegrityCheck(t *testing.T) {
+	inst, step := mkdirs(t)
+	makeDB(t, filepath.Join(inst, StateFile), "keep")
+	before := mustRead(t, filepath.Join(inst, StateFile))
+	cp := filepath.Join(step, StateFile)
+	var vals []string
+	for i := 0; i < 300; i++ {
+		vals = append(vals, strings.Repeat("row-data-", 12))
+	}
+	makeDB(t, cp, vals...)
+	b := mustRead(t, cp)
+	const page = 4096
+	if len(b) < 4*page {
+		t.Fatalf("test setup: only %d pages", len(b)/page)
+	}
+	// Page 3 is a table leaf (page 1 = schema, page 2 = the table's root).
+	for i := 3*page - 3000; i < 3*page-2000; i++ {
+		b[i] = 0xFF
+	}
+	os.WriteFile(cp, b, 0o600)
+	err := commit(inst, step)
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("err %v, want ErrCorrupt from integrity_check", err)
+	}
+	if after := mustRead(t, filepath.Join(inst, StateFile)); !bytes.Equal(before, after) {
+		t.Fatal("state.db changed")
+	}
+}
+
+// Minor 4: a step-side file with a second hard link is refused.
+func TestCommitRefusesHardLinkedCopy(t *testing.T) {
+	inst, step := mkdirs(t)
+	other := filepath.Join(t.TempDir(), "elsewhere.db")
+	makeDB(t, other, "x")
+	if err := os.Link(other, filepath.Join(step, StateFile)); err != nil {
+		t.Skip("no hard links here:", err)
+	}
+	if err := commit(inst, step); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("err %v, want ErrNotRegular", err)
+	}
+}
+
+// Minor 6: an instance folder that does not exist yet is a first run.
+func TestCopyInMissingInstanceFolderIsFirstRun(t *testing.T) {
+	_, step := mkdirs(t)
+	if err := copyIn(filepath.Join(t.TempDir(), "not-yet"), step); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(filepath.Join(step, StateFile)); err != nil || st.Size() != 0 {
+		t.Fatalf("copy: %v %v", st, err)
 	}
 }
