@@ -387,24 +387,64 @@ func setAside(instDir string, as AgentStep) error {
 		}
 	}
 	if as.Attempt > 1 {
-		dst := filepath.Join(rel, fmt.Sprintf("a%d", as.Attempt-1))
-		for _, name := range slices.Concat(list, []string{keptConvDir}) {
-			src := filepath.Join(rel, name)
-			if _, err := root.Lstat(src); errors.Is(err, fs.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return err
-			}
-			to := filepath.Join(dst, name)
-			if err := root.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-				return err
-			}
-			if err := root.Rename(src, to); err != nil {
-				return err
-			}
+		if err := moveToAttempt(root, rel, as.Attempt-1, slices.Concat(list, []string{keptConvDir})); err != nil {
+			return err
 		}
 	}
 	return clearNames(instDir, as.RunID, as.Step.ID, list)
+}
+
+// moveToAttempt moves each of names that exists in rel (a step's folder under
+// the instance root) into rel/a<attempt>/. Missing names are skipped; no
+// folder is made for an attempt with nothing to move.
+func moveToAttempt(root *os.Root, rel string, attempt int, names []string) error {
+	dst := filepath.Join(rel, fmt.Sprintf("a%d", attempt))
+	for _, name := range names {
+		src := filepath.Join(rel, name)
+		if _, err := root.Lstat(src); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		to := filepath.Join(dst, name)
+		if err := root.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+			return err
+		}
+		if err := root.Rename(src, to); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// setAsideRefused moves the output.json and declared files an agent step kept
+// at the top of its folder into the folder of its last attempt (a<N>/), when
+// the checks refused the answer: state.Export reads only the top of a step
+// folder, so a refused report is never exported (§6.3). The files stay in the
+// run folder for review (§7.1). If they cannot be moved they are removed.
+func setAsideRefused(instDir string, as AgentStep) error {
+	names := keptNames(as.Step.Files)
+	for _, name := range names {
+		if err := checkOutName(name); err != nil {
+			return err
+		}
+	}
+	root, err := os.OpenRoot(instDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rel := filepath.Join("runs", as.RunID, as.Step.ID)
+	if err := moveToAttempt(root, rel, as.Attempt, names); err != nil {
+		if cerr := clearNames(instDir, as.RunID, as.Step.ID, names); cerr != nil {
+			return errors.Join(err, cerr)
+		}
+		return err
+	}
+	return nil
 }
 
 // keepHostState copies the instance's state.db (empty on a first run) to

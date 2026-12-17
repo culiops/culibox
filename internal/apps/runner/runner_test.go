@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -660,8 +662,9 @@ func TestCheckerSecondRetryIsCheckFailedAndReportStillRuns(t *testing.T) {
 			if !ok || !strings.Contains(report, "analysis failed its checks") {
 				t.Fatalf("report %q (%v)", report, ok)
 			}
-			// The refused answer stays in the run folder for review (§7.1).
-			if _, ok := r.kept(row.ID, "think", "output.json"); !ok {
+			// The refused answer stays in the run folder for review (§7.1), in
+			// its attempt's own folder (review C minor 5).
+			if _, ok := r.kept(row.ID, "think", fmt.Sprintf("a%d/output.json", c.thinks)); !ok {
 				t.Fatal("the refused answer was not kept")
 			}
 		})
@@ -1144,5 +1147,68 @@ func TestRunStopsWhenCancelled(t *testing.T) {
 	}
 	if in := r.instance(); in.Paused != "" {
 		t.Fatalf("paused %q", in.Paused)
+	}
+}
+
+// Review C minor 5: the answer of an agent step the checks refused must not
+// reach the export: its declared report.md moves, with its output.json, into
+// the attempt's own folder (a<N>/), where state.Export does not look, and
+// stays in the run folder for review (§7.1).
+func TestCheckFailedAgentFilesAreSetAsideAndNotExported(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		verdicts []string
+		attempt  string
+	}{
+		{"fail", []string{`{"check":"fail","message":"made up"}`}, "a1"},
+		{"second retry", []string{`{"check":"retry","message":"again"}`}, "a2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRunRig(t)
+			r.withSteps(func(st *manifest.Step) {
+				if st.ID == "think" {
+					st.Files = []string{"report.md"}
+				}
+			})
+			think := r.play["think"]
+			r.play["think"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				r.out(f, "report.md", "REFUSED ANSWER\n")
+				return think(f, s)
+			}
+			r.play["check"] = r.verdicts(c.verdicts...)
+			row := r.runNow()
+			wantRun(t, row, store.StateFailed, ClassCheckFailed)
+			var buf bytes.Buffer
+			if _, err := state.Export(&buf, r.inst); err != nil {
+				t.Fatal(err)
+			}
+			zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := map[string]bool{}
+			for _, f := range zr.File {
+				names[f.Name] = true
+				rc, _ := f.Open()
+				b, _ := io.ReadAll(rc)
+				rc.Close()
+				if bytes.Contains(b, []byte("REFUSED ANSWER")) {
+					t.Errorf("the zip entry %s holds the refused answer", f.Name)
+				}
+			}
+			if !names["runs/"+row.ID+"/report/report.md"] {
+				t.Errorf("the code-only report is not in the zip: %v", names)
+			}
+			for _, name := range []string{"report.md", "output.json"} {
+				if got, ok := r.kept(row.ID, "think", c.attempt+"/"+name); !ok {
+					t.Errorf("%s/%s was not kept for review", c.attempt, name)
+				} else if name == "report.md" && got != "REFUSED ANSWER\n" {
+					t.Errorf("kept %q", got)
+				}
+				if _, ok := r.kept(row.ID, "think", name); ok {
+					t.Errorf("%s is still at the top of the step folder", name)
+				}
+			}
+		})
 	}
 }

@@ -447,6 +447,14 @@ func (x *run) stopped(step string) error {
 
 // checkFailed notes an agent step whose answer the checks refused.
 func (x *run) checkFailed(step, reason string) {
+	for _, st := range x.app.Manifest.Steps {
+		if st.ID == step && st.Kind == "agent" {
+			as := AgentStep{Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[step]}
+			if err := setAsideRefused(x.instDir, as); err != nil {
+				log.Printf("apps: run %s: setting aside the refused answer of %s: %v", x.row.ID, step, err)
+			}
+		}
+	}
 	x.ends[step] = stepEnd{state: store.StateFailed, class: ClassCheckFailed, reason: reason}
 	x.fail(step, ClassCheckFailed, reason)
 }
