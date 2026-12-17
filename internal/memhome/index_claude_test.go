@@ -287,3 +287,21 @@ func TestBoxLines(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestIndexLinks(t *testing.T) {
+	idx := "# Memory\n- [A](a.md) — x\n- [W](https://x/y.md)\n- [S](#s)\n- [R](/abs.md)\n- [M](mailto:a@b.c)\n- [B](sub/b.md) and [C](c.md)\nplain\n"
+	got := IndexLinks([]byte(idx))
+	want := []IndexEntry{{"- [A](a.md) — x", "a.md"}, {"- [B](sub/b.md) and [C](c.md)", "sub/b.md"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+func TestRewriteLinkTarget(t *testing.T) {
+	if got := RewriteLinkTarget("- [A](a.md) — x [a.md](a.md)", "a.md", "a.box.md"); got != "- [A](a.box.md) — x [a.md](a.box.md)" {
+		t.Fatalf("got %q", got)
+	}
+	if got := RewriteLinkTarget("- [A](ba.md)", "a.md", "z.md"); got != "- [A](ba.md)" {
+		t.Fatalf("got %q", got)
+	}
+}

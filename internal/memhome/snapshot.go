@@ -2,6 +2,8 @@ package memhome
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -154,4 +156,9 @@ func writeReplace(root *os.Root, name string, data []byte) error {
 		return err
 	}
 	return nil
+}
+
+func sha(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }

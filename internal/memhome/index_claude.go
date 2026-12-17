@@ -10,6 +10,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/boxread"
 )
@@ -208,4 +209,96 @@ func WriteBlock(conv *os.Root, dirRel string, block []byte) (changed bool, err e
 		return false, err
 	}
 	return true, nil
+}
+
+// IndexEntry is one index line holding a relative markdown link, with its
+// (first) target.
+type IndexEntry struct{ Line, Target string }
+
+var anyRelLink = regexp.MustCompile(`\]\(([^)\s#/][^)\s]*)\)`)
+var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
+// IndexLinks lists every line of index that holds a relative markdown link
+// (not a URL, an anchor or an absolute path), with the first such target. It
+// looks at every line, the managed block included.
+func IndexLinks(index []byte) []IndexEntry {
+	var out []IndexEntry
+	for _, l := range strings.Split(string(index), "\n") {
+		l = strings.TrimRight(l, "\r")
+		for _, m := range anyRelLink.FindAllStringSubmatch(l, -1) {
+			if urlScheme.MatchString(m[1]) {
+				continue
+			}
+			out = append(out, IndexEntry{Line: l, Target: m[1]})
+			break
+		}
+	}
+	return out
+}
+
+// RewriteLinkTarget changes every link `](from)` in line to `](to)`.
+func RewriteLinkTarget(line, from, to string) string {
+	return strings.ReplaceAll(line, "]("+from+")", "]("+to+")")
+}
+
+const indexLineMax = 300
+
+// cleanLine drops control characters and caps the line at indexLineMax bytes
+// on a rune boundary.
+func cleanLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s)
+	if len(s) > indexLineMax {
+		s = s[:indexLineMax]
+		for !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+	}
+	return s
+}
+
+// noteDescription reads `description:` from a note's front matter.
+func noteDescription(note []byte) string {
+	s := string(note)
+	if !strings.HasPrefix(s, "---\n") {
+		return ""
+	}
+	rest := s[4:]
+	end := strings.Index(rest, "\n---")
+	if end < 0 {
+		return ""
+	}
+	for _, l := range strings.Split(rest[:end], "\n") {
+		if v, ok := strings.CutPrefix(l, "description:"); ok {
+			return strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return ""
+}
+
+// IndexLine is the index line for a note the box wrote as boxName that lands
+// on the host as hostName: the box's own line (outside the managed block) with
+// its target renamed, or a generated "- [stem](hostName) — description".
+func IndexLine(boxIndex []byte, boxName, hostName string, note []byte) string {
+	for _, l := range strings.Split(string(BoxLines(boxIndex)), "\n") {
+		l = strings.TrimRight(l, "\r")
+		if linkTarget(l) == boxName {
+			return cleanLine(RewriteLinkTarget(l, boxName, hostName))
+		}
+	}
+	desc := cleanLine(noteDescription(note))
+	if len(desc) > 120 {
+		desc = desc[:120]
+		for !utf8.ValidString(desc) {
+			desc = desc[:len(desc)-1]
+		}
+	}
+	if desc == "" {
+		desc = "box note"
+	}
+	return cleanLine("- [" + strings.TrimSuffix(boxName, ".md") + "](" + hostName + ") — " + desc)
 }
