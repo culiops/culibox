@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,8 +13,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/launcher"
@@ -133,6 +136,7 @@ func TestAgentArgv(t *testing.T) {
 		"--json-schema", compactFile(t, a, "schemas/think.json"),
 		"--max-budget-usd", "1.5",
 		"--model", "sonnet",
+		"--tools", "Read,Glob,Grep,Bash,Write,Edit",
 		"--settings", "/work/agent/settings.json",
 		"--setting-sources", "user",
 		"--strict-mcp-config",
@@ -204,9 +208,10 @@ func TestAgentSettings(t *testing.T) {
 	for _, x := range allow {
 		names = append(names, x.(string))
 	}
-	// Bash is allowed whole: python3 and duckdb on the inputs and the state copy
-	// must never turn into denied_tool (§6.2); the box is the fence.
-	if !slices.Equal(names, []string{"Read", "Glob", "Grep", "Bash"}) {
+	// The same six tools --tools offers: Bash whole (python3 and duckdb on the
+	// inputs and the state copy never turn into denied_tool, §6.2), Write and
+	// Edit reach nothing Bash does not; the box is the fence.
+	if !slices.Equal(names, []string{"Read", "Glob", "Grep", "Bash", "Write", "Edit"}) {
 		t.Errorf("permissions.allow %q", names)
 	}
 	for k := range got {
@@ -568,5 +573,181 @@ func TestAgentClassifiesAndCleansUp(t *testing.T) {
 	}
 	if left := walk(t, filepath.Join(a.data, "boxstate", ".appsteps", testRun)); len(left) != 0 {
 		t.Fatalf("step folders left: %v", left)
+	}
+}
+
+// A project whose named account was removed is a need not met, pointing at
+// Accounts, not a crash.
+func TestAgentAccountGoneIsNeedUnmet(t *testing.T) {
+	a := newAgentRig(t)
+	a.auth.err = fmt.Errorf("%w %q", account.ErrUnknown, "work")
+	res := a.runAgent(a.as(1, ""))
+	if res.Outcome.Class != ClassNeedUnmet || !strings.Contains(res.Outcome.Reason, "Accounts") {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	if len(a.box.steps) != 0 {
+		t.Fatal("a box ran")
+	}
+}
+
+// plantConv plays Claude Code writing its conversation into the conv mount.
+func plantConv(t *testing.T, f *stepbox.Folder, rel, content string) {
+	t.Helper()
+	p := filepath.Join(f.ConvDir(), filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const testToken = "sk-test-token"
+
+// D14 ruling: the agent's conversation folder is copied to the run folder
+// (replay, F6), every file new and 0600, the token taken out.
+func TestAgentConvKept(t *testing.T) {
+	a := newAgentRig(t)
+	var sid string
+	a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		sid = sessionOf(s)
+		plantConv(t, f, "-work/"+sid+".jsonl", `{"type":"user","env":"`+testToken+`"}`+"\n")
+		plantConv(t, f, "-work/"+sid+"/subagents/x.jsonl", "sub\n")
+		return stepbox.Result{Stdout: []byte(stream(sid, goodOutput, 0.1))}, nil
+	}
+	if res := a.runAgent(a.as(1, "")); !res.Outcome.OK() {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	dir := filepath.Join(a.inst, "runs", testRun, "think", "conv")
+	want := []string{"-work/", "-work/" + sid + "/", "-work/" + sid + "/subagents/", "-work/" + sid + "/subagents/x.jsonl", "-work/" + sid + ".jsonl"}
+	slices.Sort(want)
+	if got := walk(t, dir); !slices.Equal(got, want) {
+		t.Fatalf("kept conv = %v, want %v", got, want)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "-work", sid+".jsonl"))
+	if bytes.Contains(b, []byte(testToken)) || !bytes.Contains(b, []byte("[redacted]")) {
+		t.Fatalf("kept conversation %q: the token must be redacted", b)
+	}
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		st, _ := os.Lstat(p)
+		want := os.FileMode(0o600)
+		if d.IsDir() {
+			want = 0o700 | fs.ModeDir
+		}
+		if st.Mode() != want {
+			t.Errorf("%s: mode %v, want %v", p, st.Mode(), want)
+		}
+		return nil
+	})
+	// A retry moves it with the attempt's other files.
+	first := sid
+	a.runAgent(a.as(2, "again"))
+	if _, err := os.Stat(filepath.Join(a.inst, "runs", testRun, "think", "a1", "conv", "-work", first+".jsonl")); err != nil {
+		t.Fatalf("attempt 1's conversation not under a1/: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "-work", sid+".jsonl")); err != nil || sid == first {
+		t.Fatalf("attempt 2's conversation not on top: %v", err)
+	}
+}
+
+// The conversation folder is VM-writable: a link, a hard link or a cap hit
+// stops the step (crash) and nothing of it is kept, not even partway.
+func TestAgentConvUnsafeOrTooBig(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("host secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		plant func(t *testing.T, f *stepbox.Folder)
+		caps  func()
+	}{
+		"symlink": {plant: func(t *testing.T, f *stepbox.Folder) {
+			plantConv(t, f, "-work/a.jsonl", "a")
+			os.Symlink(outside, filepath.Join(f.ConvDir(), "-work", "b.jsonl"))
+		}},
+		"folder link": {plant: func(t *testing.T, f *stepbox.Folder) {
+			plantConv(t, f, "-work/a.jsonl", "a")
+			os.Symlink(filepath.Dir(outside), filepath.Join(f.ConvDir(), "dir"))
+		}},
+		"hard link": {plant: func(t *testing.T, f *stepbox.Folder) {
+			plantConv(t, f, "-work/a.jsonl", "a")
+			if err := os.Link(outside, filepath.Join(f.ConvDir(), "-work", "b.jsonl")); err != nil {
+				t.Skip("no hard links across these folders:", err)
+			}
+		}},
+		"fifo": {plant: func(t *testing.T, f *stepbox.Folder) {
+			plantConv(t, f, "-work/a.jsonl", "a")
+			syscall.Mkfifo(filepath.Join(f.ConvDir(), "-work", "p"), 0o600)
+		}},
+		"too many files": {plant: func(t *testing.T, f *stepbox.Folder) {
+			for i := range 5 {
+				plantConv(t, f, fmt.Sprintf("-work/%d.jsonl", i), "x")
+			}
+		}, caps: func() { maxConvEntries = 4 }},
+		"file too big": {plant: func(t *testing.T, f *stepbox.Folder) {
+			plantConv(t, f, "-work/a.jsonl", "a")
+			plantConv(t, f, "-work/b.jsonl", strings.Repeat("x", 11))
+		}, caps: func() { maxConvFile = 10 }},
+		"total too big": {plant: func(t *testing.T, f *stepbox.Folder) {
+			plantConv(t, f, "-work/a.jsonl", strings.Repeat("x", 8))
+			plantConv(t, f, "-work/b.jsonl", strings.Repeat("x", 8))
+		}, caps: func() { maxConvTotal = 10 }},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e, fl, tot := maxConvEntries, maxConvFile, maxConvTotal
+			t.Cleanup(func() { maxConvEntries, maxConvFile, maxConvTotal = e, fl, tot })
+			if c.caps != nil {
+				c.caps()
+			}
+			a := newAgentRig(t)
+			a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				c.plant(t, f)
+				return stepbox.Result{Stdout: []byte(stream(sessionOf(s), goodOutput, 0.1))}, nil
+			}
+			res := a.runAgent(a.as(1, ""))
+			if res.Outcome.Class != ClassCrash || !strings.Contains(res.Outcome.Reason, "conversation") {
+				t.Fatalf("outcome %+v", res.Outcome)
+			}
+			if _, err := os.Lstat(filepath.Join(a.inst, "runs", testRun, "think", "conv")); err == nil {
+				t.Fatal("part of the conversation was kept")
+			}
+			if _, ok := a.kept("think", "output.json"); ok {
+				t.Fatal("a crashed step kept output.json")
+			}
+		})
+	}
+}
+
+// m1: the account token never lands in a kept file as written: the stream is
+// redacted, and a structured output holding it is a crash with no output kept.
+func TestAgentTokenNotKept(t *testing.T) {
+	a := newAgentRig(t)
+	a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		echo := `{"type":"assistant","message":"my token is ` + testToken + `"}` + "\n"
+		return stepbox.Result{Stdout: []byte(echo + stream(sessionOf(s), goodOutput, 0.1))}, nil
+	}
+	if res := a.runAgent(a.as(1, "")); !res.Outcome.OK() {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	got, _ := a.kept("think", "stream.jsonl")
+	if strings.Contains(got, testToken) || !strings.Contains(got, "my token is [redacted]") {
+		t.Fatalf("stream.jsonl = %q", got)
+	}
+
+	a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		out := `{"headline":"` + testToken + `","notes":[]}`
+		return stepbox.Result{Stdout: []byte(stream(sessionOf(s), out, 0.1))}, nil
+	}
+	res := a.runAgent(a.as(2, ""))
+	if res.Outcome.Class != ClassCrash || !strings.Contains(res.Outcome.Reason, "token") {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	if _, ok := a.kept("think", "output.json"); ok {
+		t.Fatal("an output holding the token was kept")
+	}
+	got, _ = a.kept("think", "stream.jsonl")
+	if strings.Contains(got, testToken) {
+		t.Fatalf("stream.jsonl holds the token: %q", got)
 	}
 }

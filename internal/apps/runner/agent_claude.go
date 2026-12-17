@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 )
 
@@ -26,26 +27,26 @@ const (
 	headlessMCPFile      = "mcp.json"
 )
 
-// claudeAllowedTools is the pinned permissions.allow (R8). Bash is allowed
-// whole: the agent reads the inputs and the state copy with python3 and duckdb
-// (R23 dropped sqlite3, it is not in the image), and a narrow Bash list would
-// turn a harmless `ls` into denied_tool, which is never retried (D9). The box
-// is the fence: no credentials, API-only egress, a state copy thrown away.
-var claudeAllowedTools = []string{"Read", "Glob", "Grep", "Bash"}
+// claudeTools are the only built-in tools the agent is offered (--tools) and
+// the pinned permissions.allow, the same list (R8, amended in C4 fix round 1).
+// A tool never offered cannot be attempted, so WebFetch and WebSearch never
+// become denied_tool (WebSearch runs server-side through the API host, so it
+// must stay off). Bash is allowed whole: the agent reads the inputs and the
+// state copy with python3 and duckdb (R23 dropped sqlite3, it is not in the
+// image), and a narrow Bash list would turn a harmless `ls` into denied_tool,
+// which is never retried (D9). Write and Edit reach nothing Bash does not. The
+// box is the fence: no credentials, API-only egress, a state copy thrown away.
+var claudeTools = []string{"Read", "Glob", "Grep", "Bash", "Write", "Edit"}
 
 // claudeTrafficEnv keeps Claude Code to its API host (H1: with it, -p needs
 // only api.anthropic.com, needs.AgentHosts).
 const claudeTrafficEnv = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
 
-// claudeTokenEnv is the one name the launcher's headless capability returns
-// (account.TokenEnv).
-const claudeTokenEnv = "CLAUDE_CODE_OAUTH_TOKEN"
-
 // headlessArgv is the agent's argv: one unattended prompt read from stdin (R9:
 // the prompt never goes into argv), a known session id, the result stream, the
-// output schema, the step's money cap, the model, and the pinned config with
-// only user settings (the fresh step home has none) and no MCP server. An empty
-// model leaves the account's default.
+// output schema, the step's money cap, the model, only the claudeTools, and the
+// pinned config with only user settings (the fresh step home has none) and no
+// MCP server. An empty model leaves the account's default.
 func headlessArgv(sessionID string, schema []byte, usd float64, model string) []string {
 	argv := []string{
 		claudeBin, "-p",
@@ -58,6 +59,7 @@ func headlessArgv(sessionID string, schema []byte, usd float64, model string) []
 		argv = append(argv, "--model", model)
 	}
 	return append(argv,
+		"--tools", strings.Join(claudeTools, ","),
 		"--settings", stepbox.AgentDir+"/"+headlessSettingsFile,
 		"--setting-sources", "user",
 		"--strict-mcp-config",
@@ -80,7 +82,7 @@ type claudeSettings struct {
 func headlessConfig(model string) (map[string][]byte, error) {
 	var s claudeSettings
 	s.Model = model
-	s.Permissions.Allow = claudeAllowedTools
+	s.Permissions.Allow = claudeTools
 	settings, err := json.Marshal(s)
 	if err != nil {
 		return nil, err
@@ -97,7 +99,7 @@ func headlessConfig(model string) (map[string][]byte, error) {
 func headlessEnv(auth []string) []string {
 	var env []string
 	for _, kv := range auth {
-		if strings.HasPrefix(kv, claudeTokenEnv+"=") {
+		if strings.HasPrefix(kv, account.TokenEnv+"=") {
 			env = append(env, kv)
 		}
 	}

@@ -126,6 +126,7 @@ CuliBox starts shells and agents on your machine, so authentication is never opt
 - The credential broker holds access to your SSO session. Treat the machine running CuliBox accordingly.
 - Persistence covers the daemon restarting, not the whole container or machine being destroyed. After a restart the terminal repaints, but earlier scrollback is not replayed.
 - Claude Code is the supported agent.
+- An app's agent step signs in with the project account's token. CuliBox takes that token out of what it keeps of the step (the saved stream and conversation) and refuses an answer that holds it, but it matches only the literal token: a copy the agent encoded (base64, split, escaped) gets past it.
 
 
 <a id="host-services"></a>

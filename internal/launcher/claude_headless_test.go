@@ -113,3 +113,13 @@ func TestHeadlessAuthRefusals(t *testing.T) {
 		t.Fatalf("codex project: err %v, want ErrNoHeadless", err)
 	}
 }
+
+// A project whose named account is gone says so (account.ErrUnknown), so the
+// runner can point at Accounts.
+func TestHeadlessAuthAccountGone(t *testing.T) {
+	l := New([]config.AgentConfig{headlessProject("gone")}, fakeResolver{}, nil)
+	l.SetAccounts(fakeAccounts{})
+	if _, err := l.HeadlessAuth("p"); !errors.Is(err, account.ErrUnknown) {
+		t.Fatalf("err %v, want account.ErrUnknown", err)
+	}
+}

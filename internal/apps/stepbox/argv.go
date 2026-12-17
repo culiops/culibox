@@ -34,7 +34,10 @@ import (
 //
 // AgentDir (/work/agent, read-only) is an agent step's pinned config, which
 // CuliBox writes into the step folder's agent/ before the box starts
-// (Folder.WriteAgentFile, R8): the box reads it and cannot change it.
+// (Folder.WriteAgentFile, R8). Read-only keeps the files as the engine wrote
+// them; it is not a fence: --setting-sources user still reads
+// ~/.claude/settings.json from the writable step home, so the agent can add
+// settings there. The box is the fence (no credentials, API-only egress).
 //
 // HomeDir is a fresh writable home per step (the image's HOME), and an agent
 // step's conversations folder is mounted inside it at the session layout's

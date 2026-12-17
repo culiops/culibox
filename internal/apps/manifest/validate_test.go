@@ -659,3 +659,23 @@ func TestValidateParamsAndSummary(t *testing.T) {
 		})
 	}
 }
+
+// The output schema travels in the agent's argv, where Linux allows 128 KiB
+// per argument: the manifest caps it at 64 KiB, so an oversized schema fails
+// when the app loads, not when a run starts.
+func TestSchemaCapIs64KiB(t *testing.T) {
+	schema := func(n int) []byte {
+		head := `{"description": "`
+		return []byte(head + strings.Repeat("x", n-len(head)-2) + `"}`)
+	}
+	m, files := loadFixture(t)
+	files["schemas/think.json"] = &fstest.MapFile{Data: schema(64 << 10)}
+	if err := Validate(m, files); err != nil {
+		t.Fatalf("a 64 KiB schema was refused: %v", err)
+	}
+	files["schemas/think.json"] = &fstest.MapFile{Data: schema(64<<10 + 1)}
+	err := Validate(m, files)
+	if err == nil || !strings.Contains(err.Error(), "too big (over 64 KiB)") {
+		t.Fatalf("a schema over 64 KiB: %v", err)
+	}
+}

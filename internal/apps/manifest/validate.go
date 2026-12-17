@@ -22,8 +22,10 @@ import (
 // the same rule as a Library entry name (internal/library/entry.go).
 const NamePattern = "^[a-z0-9][a-z0-9_-]{0,62}$"
 
-// MaxSchemaBytes is the largest output schema Validate reads.
-const MaxSchemaBytes = 256 << 10
+// MaxSchemaBytes is the largest output schema Validate reads. The schema goes
+// into the agent's argv, where Linux allows 128 KiB per argument, so an
+// oversized one fails when the app loads (the runner keeps its own backstop).
+const MaxSchemaBytes = 64 << 10
 
 var (
 	nameRE    = regexp.MustCompile(NamePattern)

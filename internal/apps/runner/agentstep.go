@@ -18,11 +18,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/catalog"
 	"github.com/culiops/culibox/internal/apps/manifest"
@@ -47,6 +49,7 @@ const (
 	keptStateName  = "in-state.db"  // the host's state copy from before the step
 	keptPromptName = "prompt.txt"   // the prompt as sent on stdin
 	keptStreamName = "stream.jsonl" // the agent's stdout, capped
+	keptConvDir    = "conv"         // the agent's conversation folder (D14, F6)
 )
 
 const (
@@ -55,7 +58,8 @@ const (
 	// maxRetryMessage bounds the checker's message appended on a retry (D9).
 	maxRetryMessage = 16 << 10
 	// maxSchemaArg bounds the output schema handed in argv: Linux refuses one
-	// argument over 128 KiB (MAX_ARG_STRLEN), and the manifest allows 256 KiB.
+	// argument over 128 KiB (MAX_ARG_STRLEN). The manifest caps the file at
+	// 64 KiB; this is the backstop.
 	maxSchemaArg = 120 << 10
 )
 
@@ -63,6 +67,15 @@ const (
 // step box's own kept copy is cut there too); a variable only so a test can
 // lower it. The parser reads the live pipe to its end, never this copy.
 var savedStreamCap = stepbox.MaxStdout
+
+// Caps on the copy of the agent's conversation folder (conv/) into the run
+// folder: entries (files and folders), one file, and all files together.
+// Variables only so a test can lower them.
+var (
+	maxConvEntries       = 500
+	maxConvFile    int64 = 16 << 20
+	maxConvTotal   int64 = 32 << 20
+)
 
 // streamCutMarker ends a stream.jsonl that was cut at savedStreamCap.
 const streamCutMarker = "\n[culibox: the stream was longer than the saved copy keeps; the rest was not saved]\n"
@@ -129,7 +142,7 @@ func (a *AgentExecutor) Run(ctx context.Context, as AgentStep) (AgentStepResult,
 	for _, f := range as.Step.Files {
 		first, _, _ := strings.Cut(filepath.ToSlash(f), "/")
 		if f == "output.json" || first == keptStateName || first == keptPromptName ||
-			first == keptStreamName || attemptDirRE.MatchString(first) {
+			first == keptStreamName || first == keptConvDir || attemptDirRE.MatchString(first) {
 			return AgentStepResult{}, fmt.Errorf("runner: agent step %q declares %q, a name the engine keeps itself", as.Step.ID, f)
 		}
 	}
@@ -176,6 +189,8 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		return fail(ClassNeedUnmet, launcher.ErrNoHeadless.Error(), err)
 	case errors.Is(err, launcher.ErrStoreLocked), errors.Is(err, launcher.ErrStoreUnavailable):
 		return fail(ClassNeedUnmet, "the credential store is locked or not available", err)
+	case errors.Is(err, account.ErrUnknown):
+		return fail(ClassNeedUnmet, "this project's account no longer exists: choose one for the project, or add it again in Accounts", err)
 	case err != nil:
 		return fail(ClassCrash, "the agent account's token could not be read", err)
 	}
@@ -267,7 +282,12 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		return fail(ClassCrash, "the step could not be started", runErr)
 	}
 	result.CostUSD = parsed.CostUSD
-	streamErr := keepStream(instDir, rel, res.Stdout)
+	// The token can come back in what the agent printed or wrote (m1): the kept
+	// copies have the literal value taken out. Only the literal value: an
+	// encoded copy gets past it (docs/SECURITY.md, Known limits).
+	token := tokenOf(authEnv)
+	streamErr := keepStream(instDir, rel, redact(res.Stdout, token))
+	convErr := keepConv(folder, instDir, rel, token)
 
 	var out OutFiles
 	var real *stepOut
@@ -283,8 +303,18 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	} else {
 		result.Outcome = ClassifyAgent(parsed, rawSchema, as.Step.Files, out)
 	}
+	if result.Outcome.OK() && token != "" && bytes.Contains(parsed.StructuredOutput, []byte(token)) {
+		result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's output holds the account token, so it is not kept"}
+	}
 	if streamErr != nil && result.Outcome.OK() {
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's stream could not be kept", Err: streamErr}
+	}
+	if convErr != nil {
+		if result.Outcome.OK() {
+			result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's conversation could not be kept safely", Err: convErr}
+		} else {
+			log.Printf("apps: keeping the conversation of %s/%s: %v", as.RunID, as.Step.ID, convErr)
+		}
 	}
 	if !result.Outcome.OK() {
 		return result // a failed attempt keeps no output.json and no declared file
@@ -334,7 +364,7 @@ func setAside(instDir string, as AgentStep) error {
 	}
 	if as.Attempt > 1 {
 		dst := filepath.Join(rel, fmt.Sprintf("a%d", as.Attempt-1))
-		for _, name := range list {
+		for _, name := range slices.Concat(list, []string{keptConvDir}) {
 			src := filepath.Join(rel, name)
 			if _, err := root.Lstat(src); errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -457,4 +487,158 @@ func newSessionID() string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// tokenOf is the account token's value in the headless env, "" if none.
+func tokenOf(env []string) string {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, account.TokenEnv+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// redactedToken replaces the token in kept copies.
+const redactedToken = "[redacted]"
+
+// redact returns b with every literal copy of token replaced.
+func redact(b []byte, token string) []byte {
+	if token == "" || !bytes.Contains(b, []byte(token)) {
+		return b
+	}
+	return bytes.ReplaceAll(b, []byte(token), []byte(redactedToken))
+}
+
+// convEntry is one entry of the agent's conversation folder, read into memory.
+type convEntry struct {
+	rel  string // below conv/, no "." part
+	dir  bool
+	data []byte
+}
+
+// keepConv copies the step folder's conv/ (the agent's conversation, D14) to
+// <rel>/conv/ in the run folder, with the token redacted. The folder is
+// box-written (and VM-writable on macOS), so it is read first, whole, through
+// the checked descent: real folders only, regular files with one link opened
+// O_NOFOLLOW|O_NONBLOCK, within the entry, file and total caps. A link, any
+// other kind of file or a cap hit is an error and nothing is written; a write
+// that fails partway removes what it wrote.
+func keepConv(folder *stepbox.Folder, instDir, rel, token string) error {
+	convRel := filepath.Join(filepath.Dir(folder.StateRel()), keptConvDir)
+	list, err := readConv(folder.Base(), convRel)
+	if err != nil {
+		return err
+	}
+	return writeConv(instDir, filepath.Join(rel, keptConvDir), list, token)
+}
+
+func readConv(base, convRel string) ([]convEntry, error) {
+	var list []convEntry
+	var total int64
+	var walk func(dirRel string) error
+	walk = func(dirRel string) error {
+		root, err := state.OpenStepRoot(base, filepath.Join(convRel, dirRel))
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		d, err := root.Open(".")
+		if err != nil {
+			return err
+		}
+		ents, err := d.ReadDir(maxConvEntries - len(list) + 1)
+		d.Close()
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
+		for _, ent := range ents {
+			if len(list) >= maxConvEntries {
+				return fmt.Errorf("more than %d files and folders", maxConvEntries)
+			}
+			name := ent.Name()
+			child := filepath.Join(dirRel, name)
+			st, err := root.Lstat(name)
+			if err != nil {
+				return err
+			}
+			switch {
+			case st.Mode()&fs.ModeSymlink != 0:
+				return fmt.Errorf("%s is a link: %w", child, state.ErrNotRegular)
+			case st.IsDir():
+				list = append(list, convEntry{rel: child, dir: true})
+				if err := walk(child); err != nil {
+					return err
+				}
+			case st.Mode().IsRegular():
+				f, err := state.OpenPlain(root, name, maxConvFile)
+				if err != nil {
+					return fmt.Errorf("%s: %w", child, err)
+				}
+				data, err := io.ReadAll(io.LimitReader(f, maxConvFile+1))
+				f.Close()
+				if err != nil {
+					return err
+				}
+				if int64(len(data)) > maxConvFile {
+					return fmt.Errorf("%s is over %d bytes", child, maxConvFile)
+				}
+				if total += int64(len(data)); total > maxConvTotal {
+					return fmt.Errorf("the conversation is over %d bytes", maxConvTotal)
+				}
+				list = append(list, convEntry{rel: child, data: data})
+			default:
+				return fmt.Errorf("%s is not a regular file or folder: %w", child, state.ErrNotRegular)
+			}
+		}
+		return nil
+	}
+	return list, walk("")
+}
+
+// writeConv writes list under <dst> in the instance folder (a folder only
+// CuliBox writes): new 0700 folders and new 0600 files. On an error it removes
+// what it wrote, one entry at a time, last first.
+func writeConv(instDir, dst string, list []convEntry, token string) (err error) {
+	if err := os.MkdirAll(instDir, 0o700); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(instDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	if err := root.Mkdir(dst, 0o700); err != nil {
+		return err
+	}
+	made := []string{dst}
+	defer func() {
+		if err != nil {
+			for i := len(made) - 1; i >= 0; i-- {
+				if rerr := root.Remove(made[i]); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+					log.Printf("apps: removing a partial conversation copy %s: %v", made[i], rerr)
+				}
+			}
+		}
+	}()
+	for _, e := range list {
+		p := filepath.Join(dst, e.rel)
+		if e.dir {
+			if err = root.Mkdir(p, 0o700); err != nil {
+				return err
+			}
+			made = append(made, p)
+			continue
+		}
+		data := redact(e.data, token)
+		if err = copyKept(root, p, bytes.NewReader(data), int64(len(data))); err != nil {
+			return err
+		}
+		made = append(made, p)
+	}
+	return nil
 }
