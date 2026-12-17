@@ -27,11 +27,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/apps/catalog"
@@ -61,6 +63,12 @@ const (
 	PausedBudgetCeiling = "budget_ceiling"
 
 	maxAuditDetail = 200 // the audit keeps 200 bytes of a detail
+
+	// systemActor is the actor of a row CuliBox writes itself (a catalog load),
+	// the same name the clone merge audit uses.
+	systemActor = "culibox"
+	// maxParamBytes bounds a text setting.
+	maxParamBytes = 1024
 )
 
 // Errors a caller can test with errors.Is. Their text is what a person reads.
@@ -131,14 +139,18 @@ func newID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// instanceDir is the folder of an instance. The id is checked, so a damaged row
-// cannot point the delete outside <DataDir>/apps.
-func (s *Service) instanceDir(id string) (string, error) {
+// InstanceDir is the folder of an instance, <dataDir>/apps/<id>. The id must be
+// one this build made (16 hex), so a damaged row or a request cannot point a
+// read or a delete outside <dataDir>/apps. The runner and the boot sweep use it
+// too.
+func InstanceDir(dataDir, id string) (string, error) {
 	if !idRE.MatchString(id) {
 		return "", fmt.Errorf("apps: instance id %q is not an id this build made", id)
 	}
-	return filepath.Join(s.cfg.DataDir, "apps", id), nil
+	return filepath.Join(dataDir, "apps", id), nil
 }
+
+func (s *Service) instanceDir(id string) (string, error) { return InstanceDir(s.cfg.DataDir, id) }
 
 func auditName(project, app string) string { return project + "/" + app }
 
@@ -297,20 +309,38 @@ func (r *resolved) confirmedColumns(params string) (store.Confirmed, error) {
 	if err != nil {
 		return store.Confirmed{}, err
 	}
-	picks := map[string]string{}
-	on := []string{}
-	for _, st := range r.res.Sources {
+	pb, ob := picksAndOn(r.res)
+	return store.Confirmed{Version: r.app.Version, ConfirmedNeeds: string(b), NeedsHash: r.res.NeedsHash,
+		Params: params, Picks: pb, SourcesOn: ob}, nil
+}
+
+// picksAndOn is what a resolution stores: the connection of each AWS source that
+// is on (JSON object) and the names of the sources that are on (JSON array).
+func picksAndOn(res *needs.Resolution) (picks, on string) {
+	p := map[string]string{}
+	o := []string{}
+	for _, st := range res.Sources {
 		if st.On {
-			on = append(on, st.Name)
+			o = append(o, st.Name)
 		}
 		if st.AWS {
-			picks[st.Name] = st.Connection
+			p[st.Name] = st.Connection
 		}
 	}
-	pb, _ := json.Marshal(picks)
-	ob, _ := json.Marshal(on)
-	return store.Confirmed{Version: r.app.Version, ConfirmedNeeds: string(b), NeedsHash: r.res.NeedsHash,
-		Params: params, Picks: string(pb), SourcesOn: string(ob)}, nil
+	pb, _ := json.Marshal(p)
+	ob, _ := json.Marshal(o)
+	return string(pb), string(ob)
+}
+
+// turnsOnUnconfirmed reports whether res has a source on that was not in the
+// confirmed set.
+func turnsOnUnconfirmed(res *needs.Resolution, confirmed []string) bool {
+	for _, st := range res.Sources {
+		if st.On && !slices.Contains(confirmed, st.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 // needsDetail is the audit detail of a confirm: version, hash prefix, the
@@ -375,6 +405,14 @@ func resolveParams(m *manifest.Manifest, stored string, given map[string]any) (s
 		}
 		if !paramFits(p.Type, v) {
 			return "", fmt.Errorf("%w: %q must be a %s", ErrBadParam, k, p.Type)
+		}
+		if str, ok := v.(string); ok {
+			if len(str) > maxParamBytes {
+				return "", fmt.Errorf("%w: %q is longer than %d bytes", ErrBadParam, k, maxParamBytes)
+			}
+			if strings.IndexFunc(str, unicode.IsControl) >= 0 {
+				return "", fmt.Errorf("%w: %q has a line break or another control character", ErrBadParam, k)
+			}
 		}
 		have[k] = v
 	}
@@ -732,10 +770,30 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	}
 	var picks map[string]string
 	_ = json.Unmarshal([]byte(in.Picks), &picks)
-	res, err := needs.Resolve(app.Manifest, p, picks)
+	var on []string
+	_ = json.Unmarshal([]byte(in.SourcesOn), &on)
+	// The hash stored with the upgrade must be one the person could have seen.
+	// The confirmed manifest against the project as it is now must still give the
+	// confirmed hash (same connections, accounts, kinds), and no source that was
+	// off may have become possible: either one means the project is not what was
+	// confirmed, so the upgrade waits for a confirm instead of recording a hash
+	// for needs nobody saw.
+	confirmed, err := needs.ResolveConfirmed(old, p, picks, on)
 	if err != nil {
 		return err
 	}
+	free, err := needs.Resolve(app.Manifest, p, picks)
+	if err != nil {
+		return err
+	}
+	if confirmed.NeedsHash != in.NeedsHash || turnsOnUnconfirmed(free, on) {
+		return s.pauseLocked(in, app, "needs to be confirmed again: what this project provides changed since you confirmed")
+	}
+	res, err := needs.ResolveConfirmed(app.Manifest, p, picks, on)
+	if err != nil {
+		return err
+	}
+	picksJSON, onJSON := picksAndOn(res)
 	b, err := json.Marshal(app.Manifest)
 	if err != nil {
 		return err
@@ -744,12 +802,12 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	if app.Version == in.Version {
 		detail = "back to v" + app.Version + ", the version that was confirmed"
 	}
-	if err := s.record(ActionUpgrade, in.Project, in.App, "catalog", detail); err != nil {
+	if err := s.record(ActionUpgrade, in.Project, in.App, systemActor, detail); err != nil {
 		return fmt.Errorf("the audit row could not be written, so nothing was changed: %w", err)
 	}
 	return s.cfg.Store.SetConfirmed(in.ID, store.Confirmed{
 		Version: app.Version, ConfirmedNeeds: string(b), NeedsHash: res.NeedsHash,
-		Params: params, Picks: in.Picks, SourcesOn: in.SourcesOn,
+		Params: params, Picks: picksJSON, SourcesOn: onJSON,
 		// A catalog that is back to what was confirmed ends a wait it caused.
 		ClearPaused: PausedNeedReconfirm,
 	})
@@ -762,7 +820,7 @@ func (s *Service) pauseLocked(in store.Instance, app *catalog.App, reason string
 	if in.Paused == PausedNeedReconfirm {
 		return nil // already waiting; the Preview shows the latest version
 	}
-	aerr := s.record(ActionPaused, in.Project, in.App, "catalog", reason)
+	aerr := s.record(ActionPaused, in.Project, in.App, systemActor, reason)
 	if err := s.cfg.Store.SetPaused(in.ID, PausedNeedReconfirm, reason); err != nil {
 		return err
 	}

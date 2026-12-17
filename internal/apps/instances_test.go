@@ -560,6 +560,9 @@ func TestUpgradeWithoutGrowthUpdatesQuietly(t *testing.T) {
 	if got.ScheduleHHMM != "07:00" {
 		t.Errorf("the person's time of day changed to %s", got.ScheduleHHMM)
 	}
+	if got.SourcesOn != `["demo"]` || got.Picks != `{"demo":"prod"}` {
+		t.Errorf("sources on %s picks %s", got.SourcesOn, got.Picks)
+	}
 	if a := r.au.actions(); len(a) != 1 || a[0] != "app_upgrade" || !strings.Contains(r.au.events[0].Detail, "1.0.0") ||
 		!strings.Contains(r.au.events[0].Detail, "1.0.1") {
 		t.Errorf("audit %+v", r.au.events)
@@ -913,5 +916,144 @@ func TestRollbackToConfirmedVersionClearsTheWait(t *testing.T) {
 	}
 	if got, _ := r.st.GetInstance(in.ID); got.Paused != "" || got.PauseReason != "" || got.Version != "1.0.0" {
 		t.Errorf("wait not cleared: %+v", got)
+	}
+}
+
+// ---- slice B review fixes ----
+
+// sourcesCatalog is the fixture with one more always-on source ("extra", a host
+// only), at the given version; dropExtra leaves it out.
+func sourcesCatalog(t *testing.T, version string, withExtra bool) *catalog.Catalog {
+	return fixtureCatalog(t, func(y string) string {
+		y = replaceOnce(t, y, "version: 1.0.0", "version: "+version)
+		if !withExtra {
+			return y
+		}
+		return replaceOnce(t, y, "sources:\n  demo:", "sources:\n  extra:\n    label: Extra\n    egress:\n      - example.com\n  demo:")
+	})
+}
+
+// I1: a source the person never confirmed is not turned on by an upgrade, even
+// when the project grew a connection since.
+func TestUpgradeNeverTurnsOnAnUnconfirmedSource(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	// The project has no AWS connection: the demo source is off when confirmed.
+	r.proj.AWSConnections = nil
+	in := r.enable(t, "proj")
+	if in.SourcesOn != "[]" {
+		t.Fatalf("sources on = %s, want none", in.SourcesOn)
+	}
+	// Later the project gets a connection, then a version that asks for nothing new.
+	r.proj.AWSConnections = []needs.AWSConn{{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1"}}
+	r.au.events = nil
+	r.svc.SetCatalog(moved(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.Paused != "need_reconfirm" || got.Version != "1.0.0" || got.NeedsHash != in.NeedsHash || got.SourcesOn != "[]" {
+		t.Fatalf("an upgrade turned on or hashed a source nobody confirmed: %+v", got)
+	}
+	if a := r.au.actions(); len(a) != 1 || a[0] != "app_paused" {
+		t.Errorf("audit %v", a)
+	}
+	// The person confirms what is now shown: the source is on, with the connection.
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	if err := r.svc.Reconfirm("proj", "fixture", nil, nil, res.NeedsHash, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.SourcesOn != `["demo"]` || got.Picks != `{"demo":"prod"}` || got.Paused != "" {
+		t.Errorf("after confirm: %+v", got)
+	}
+}
+
+// A connection whose account changed since the confirm is not what was shown.
+func TestUpgradePausesWhenTheConnectionChanged(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.proj.AWSConnections = []needs.AWSConn{{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "210987654321", Region: "us-east-1"}}
+	r.svc.SetCatalog(moved(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" || got.Version != "1.0.0" || got.NeedsHash != in.NeedsHash {
+		t.Fatalf("instance %+v", got)
+	}
+}
+
+// A source the new version dropped does not stay in sources_on.
+func TestUpgradeRewritesSourcesOnFromTheResolution(t *testing.T) {
+	r := newRig(t, sourcesCatalog(t, "1.0.0", true))
+	in := r.enable(t, "proj")
+	if in.SourcesOn != `["demo","extra"]` {
+		t.Fatalf("sources on = %s", in.SourcesOn)
+	}
+	r.svc.SetCatalog(sourcesCatalog(t, "1.0.1", false))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.Paused != "" || got.Version != "1.0.1" || got.SourcesOn != `["demo"]` {
+		t.Fatalf("instance %+v", got)
+	}
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	if got.NeedsHash != res.NeedsHash {
+		t.Errorf("hash %s, a fresh resolution gives %s", got.NeedsHash, res.NeedsHash)
+	}
+}
+
+// Minor 2: the system actor of a catalog-driven row is "culibox".
+func TestCatalogRowsUseTheSystemActor(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	r.enable(t, "proj")
+	r.au.events = nil
+	r.svc.SetCatalog(moved(t))
+	r.svc.OnCatalogLoad()
+	r.svc.SetCatalog(growing(t))
+	r.svc.OnCatalogLoad()
+	if a := r.au.actions(); len(a) != 2 || a[0] != "app_upgrade" || a[1] != "app_paused" {
+		t.Fatalf("audit %v", a)
+	}
+	for _, e := range r.au.events {
+		if e.Actor != "culibox" {
+			t.Errorf("%s actor %q, want culibox", e.Action, e.Actor)
+		}
+	}
+}
+
+// Minor 4: one checked helper for an instance folder.
+func TestInstanceDirChecksTheID(t *testing.T) {
+	got, err := InstanceDir("/data", "0123456789abcdef")
+	if err != nil || got != filepath.Join("/data", "apps", "0123456789abcdef") {
+		t.Fatalf("InstanceDir = %q, %v", got, err)
+	}
+	for _, bad := range []string{"", "../etc", "0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", "01234567/9abcdef", "apps.db"} {
+		if _, err := InstanceDir("/data", bad); err == nil {
+			t.Errorf("id %q accepted", bad)
+		}
+	}
+}
+
+// Minor 8: a text setting is short and has no control characters.
+func TestEnableParamsAreBoundedText(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	for name, v := range map[string]string{
+		"newline":  "a\nb",
+		"NUL":      "a\x00b",
+		"tab":      "a\tb",
+		"escape":   "\x1b[31m",
+		"too long": strings.Repeat("x", 1025),
+	} {
+		if _, err := r.svc.Enable("proj", "fixture", nil, map[string]any{"note": v}, res.NeedsHash, "web"); !errors.Is(err, ErrBadParam) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if len(r.au.events) != 0 {
+		t.Errorf("a refused setting wrote audit rows: %+v", r.au.events)
+	}
+	ok := strings.Repeat("é", 512) // 1024 bytes
+	if _, err := r.svc.Enable("proj", "fixture", nil, map[string]any{"note": ok}, res.NeedsHash, "web"); err != nil {
+		t.Errorf("a 1024-byte setting was refused: %v", err)
 	}
 }

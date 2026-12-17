@@ -757,3 +757,41 @@ func TestBaseIsOpenedOnceWithoutFollowing(t *testing.T) {
 		t.Fatalf("the real base: %v", err)
 	}
 }
+
+// A report that grows past the cap while it is being copied is left out and
+// named in Skipped: the zip is still whole, and the other entries are in it.
+func TestExportSkipsAReportThatGrowsDuringTheCopy(t *testing.T) {
+	inst, _ := mkdirs(t)
+	makeDB(t, filepath.Join(inst, StateFile), "a")
+	putRun(t, inst, "r1", "a", map[string]string{"report.md": "small"})
+	putRun(t, inst, "r1", "b", map[string]string{"report.md": "grows"})
+	putRun(t, inst, "r1", "c", map[string]string{"report.md": "after"})
+	reportCap = 16
+	t.Cleanup(func() { reportCap = MaxReportBytes; reportOpenHook = nil })
+	reportOpenHook = func(rel string) {
+		if rel == "runs/r1/b/report.md" {
+			f, err := os.OpenFile(filepath.Join(inst, rel), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			f.Write(bytes.Repeat([]byte("x"), 100))
+			f.Close()
+		}
+	}
+	var buf bytes.Buffer
+	res, err := Export(&buf, inst)
+	if err != nil {
+		t.Fatalf("Export failed on one report: %v", err)
+	}
+	if len(res.Skipped) != 1 || res.Skipped[0] != "runs/r1/b/report.md" || res.Reports != 2 {
+		t.Fatalf("result %+v", res)
+	}
+	got := zipNames(t, buf.Bytes())
+	if string(got["runs/r1/a/report.md"]) != "small" || string(got["runs/r1/c/report.md"]) != "after" || got[StateFile] == nil {
+		t.Fatalf("zip %v", got)
+	}
+	if _, ok := got["runs/r1/b/report.md"]; ok {
+		t.Fatal("the grown report is in the zip")
+	}
+}

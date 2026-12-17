@@ -1663,7 +1663,10 @@ func (m *ProfileManager) remove(name string, rev *string) error {
 			return ErrProfileChanged
 		}
 	}
-	if m.deleteGuard != nil {
+	// A config seed is not deleted: removing its stored override reverts it to
+	// the seed, and the project (with its apps) stays. Only a runtime project
+	// that really goes away is guarded.
+	if _, isSeed := m.seeds[name]; !isSeed && m.deleteGuard != nil {
 		if err := m.deleteGuard(name); err != nil {
 			return err
 		}

@@ -69,3 +69,26 @@ func TestProjectDeleteGuardErrorRefuses(t *testing.T) {
 		t.Fatal("the project was deleted although the guard failed")
 	}
 }
+
+// Reverting an edited config seed is not deleting the project: the seed (and so
+// the project with its apps) stays, so the guard does not refuse it. A project
+// that is not a seed is still refused.
+func TestProjectDeleteGuardLetsASeedRevertPass(t *testing.T) {
+	seed := config.AgentConfig{Name: "bash", Bin: "bash"}
+	pm := NewProfileManager([]config.AgentConfig{seed}, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	pm.SetDeleteGuard(func(string) error { return apps.ErrProjectHasApps })
+
+	edited, _ := pm.Get("bash")
+	edited.Env = map[string]string{"APP_NOTE": "edited"}
+	if err := pm.Save(edited); err != nil {
+		t.Fatalf("save override: %v", err)
+	}
+	cur, _ := pm.Get("bash")
+	if err := pm.Remove("bash", profileRev(cur)); err != nil {
+		t.Fatalf("reverting the seed override was refused: %v", err)
+	}
+	back, ok := pm.Get("bash")
+	if !ok || back.Env != nil {
+		t.Fatalf("seed not back to its config: %+v ok=%v", back, ok)
+	}
+}

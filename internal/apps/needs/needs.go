@@ -47,13 +47,6 @@ const (
 	FixAddConnection    = "add_connection"    // the project has no AWS connection left
 )
 
-// AgentHosts is every host an agent step reaches: Claude Code in -p mode with
-// CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 needs only the Claude API
-// (founder measurement, phase 0). The summary calls it "the Claude API". The
-// egress principal of a step box reuses this list, so it is read-only: copy it
-// before changing anything.
-var AgentHosts = []string{"api.anthropic.com"}
-
 // AWSConn is one named AWS connection of the project, as config has it. The
 // adapter maps config's empty mode to KindAssumeRole. A legacy inline aws
 // binding is not a connection and is left out by the adapter (R13).
@@ -170,6 +163,24 @@ type Resolution struct {
 // for nothing. It never changes m, and the same inputs give the same output.
 // A nil manifest is an error.
 func Resolve(m *manifest.Manifest, p Project, choices map[string]string) (*Resolution, error) {
+	return resolve(m, p, choices, nil)
+}
+
+// ResolveConfirmed is Resolve with every source not named in on forced off, so
+// the result holds only sources the person already confirmed: a source that
+// became possible since (a connection the project gained) stays off and is not
+// in the hash. An upgrade that asks for nothing new uses it, so the hash it
+// stores is one the person could have seen. An empty on forces every source off.
+func ResolveConfirmed(m *manifest.Manifest, p Project, choices map[string]string, on []string) (*Resolution, error) {
+	only := make(map[string]bool, len(on))
+	for _, n := range on {
+		only[n] = true
+	}
+	return resolve(m, p, choices, only)
+}
+
+// resolve is Resolve; a non-nil only forces off every source it does not name.
+func resolve(m *manifest.Manifest, p Project, choices map[string]string, only map[string]bool) (*Resolution, error) {
 	if m == nil {
 		return nil, errors.New("needs: no manifest to resolve")
 	}
@@ -188,7 +199,9 @@ func Resolve(m *manifest.Manifest, p Project, choices map[string]string) (*Resol
 	for _, name := range names {
 		src := m.Sources[name]
 		st := SourceState{Name: name, Label: src.Label}
-		if src.AWS == nil {
+		if only != nil && !only[name] {
+			// Not confirmed: off, whatever the project could serve now.
+		} else if src.AWS == nil {
 			st.On = true
 		} else {
 			st = resolveAWSSource(st, name, eligible, choices[name], r)

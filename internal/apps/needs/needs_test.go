@@ -632,3 +632,25 @@ func TestGrowsWhenTheScheduleFiresMoreOften(t *testing.T) {
 		t.Error("a schedule against no old version is growth")
 	}
 }
+
+// One-agent rule: the Claude-specific host and words live in a Claude-named
+// file; the generic files name only the seam.
+func TestClaudeWordsLiveInAClaudeNamedFile(t *testing.T) {
+	for _, f := range []string{"needs.go", "summary.go"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, word := range []string{"anthropic", "Claude"} {
+			for i, line := range strings.Split(string(b), "\n") {
+				if strings.Contains(line, word) && !strings.HasPrefix(strings.TrimSpace(line), "//") {
+					t.Errorf("%s:%d names %s outside a comment: %s", f, i+1, word, line)
+				}
+			}
+		}
+	}
+	b, err := os.ReadFile("agent_claude.go")
+	if err != nil || !strings.Contains(string(b), "api.anthropic.com") || !strings.Contains(string(b), "the Claude API") {
+		t.Fatalf("agent_claude.go: %v", err)
+	}
+}

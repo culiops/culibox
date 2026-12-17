@@ -71,6 +71,13 @@ var (
 // stateCap is MaxStateBytes; a variable only so tests can lower it.
 var stateCap = MaxStateBytes
 
+// reportCap is MaxReportBytes; a variable only so tests can lower it.
+var reportCap = MaxReportBytes
+
+// reportOpenHook, when set by a test, runs in Export after a report was opened
+// and before it is copied, where the file could still grow.
+var reportOpenHook func(rel string)
+
 // hopHook, when set by a test, runs inside subRoot between the Lstat and the
 // open of one folder, where a box could swap that folder.
 var hopHook func(name string)
@@ -326,7 +333,8 @@ type ExportResult struct {
 // Export streams a zip to w: state.db and every kept runs/*/*/report.md and
 // report.json (entry names are the relative paths). Transcripts (stream.jsonl,
 // conv/) are never read. Each file goes through the safe open; a report that
-// is a link, FIFO or over MaxReportBytes is left out and named in Skipped. A
+// is a link, FIFO or over MaxReportBytes (also one that grows past it while it
+// is copied) is left out and named in Skipped. A
 // state.db that is missing (the app never ran) is simply absent from the zip.
 func Export(w io.Writer, instanceDir string) (ExportResult, error) {
 	var res ExportResult
@@ -351,7 +359,7 @@ func Export(w io.Writer, instanceDir string) (ExportResult, error) {
 	}
 
 	err = walkReports(root, func(rel string, stepRoot *os.Root, name string) error {
-		f, _, err := openRegular(stepRoot, name, MaxReportBytes)
+		f, _, err := openRegular(stepRoot, name, reportCap)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -360,8 +368,16 @@ func Export(w io.Writer, instanceDir string) (ExportResult, error) {
 			return nil
 		}
 		defer f.Close()
-		if err := addEntry(zw, rel, f, MaxReportBytes); err != nil {
+		if reportOpenHook != nil {
+			reportOpenHook(rel)
+		}
+		ok, err := addReport(zw, rel, f)
+		if err != nil {
 			return err
+		}
+		if !ok {
+			res.Skipped = append(res.Skipped, rel)
+			return nil
 		}
 		res.Reports++
 		return nil
@@ -377,13 +393,46 @@ func addEntry(zw *zip.Writer, name string, f *os.File, max int64) error {
 	if err != nil {
 		return err
 	}
-	h := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: st.ModTime()}
+	return addReader(zw, name, f, st.ModTime(), max)
+}
+
+func addReader(zw *zip.Writer, name string, r io.Reader, mod time.Time, max int64) error {
+	h := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: mod}
 	h.SetMode(0o600)
 	ew, err := zw.CreateHeader(h)
 	if err != nil {
 		return err
 	}
-	return copyCapped(ew, f, max)
+	return copyCapped(ew, r, max)
+}
+
+// addReport adds one report to the zip. A report can grow after the size check;
+// a zip entry that was started cannot be taken back, so the report is copied to
+// a temp file first (capped) and the entry is written from that. It returns
+// false, with the zip untouched, when the report grew past the cap.
+func addReport(zw *zip.Writer, rel string, f *os.File) (bool, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	tmp, err := os.CreateTemp("", "culibox-export-*")
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		tmp.Close()
+		os.Remove(tmp.Name())
+	}()
+	if err := copyCapped(tmp, f, reportCap); err != nil {
+		if errors.Is(err, ErrTooLarge) {
+			return false, nil
+		}
+		return false, err
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	return true, addReader(zw, rel, tmp, st.ModTime(), reportCap)
 }
 
 // Facts are the generic numbers the delete warning shows (spec section 7).

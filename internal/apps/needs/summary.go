@@ -53,7 +53,7 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 		}
 	}
 	if r.Agent {
-		reach = append(reach, "the Claude API")
+		reach = append(reach, agentAPIWords)
 	}
 	if len(reach) == 0 {
 		parts = append(parts, "reaches no outside host")
