@@ -1,0 +1,79 @@
+package launcher
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/culiops/culibox/internal/account"
+)
+
+// This file is the launcher's `headless` capability (one-agent rule: a named
+// capability in a Claude-named file, not an "is Claude" gate in generic code).
+// An app's agent step (internal/apps/runner) runs one unattended prompt in a
+// throwaway box; it takes from the project only the account's token.
+
+var (
+	// ErrNoHeadlessToken: the project's account has nothing an unattended run
+	// can sign in with (D17). The words are the card's.
+	ErrNoHeadlessToken = errors.New("this project's account has no token for unattended runs")
+	// ErrNoHeadless: the project's agent cannot run an unattended prompt.
+	ErrNoHeadless = errors.New("this project's agent cannot run unattended")
+)
+
+// Headless is the capability "this agent binary runs one prompt unattended
+// (-p) with a JSON result stream and a JSON-schema output". Claude only:
+// enable it for another CLI when it has both.
+func Headless(bin string) bool { return IsClaudeBin(bin) }
+
+// HeadlessAuth returns the env an unattended agent step of the project gets
+// to sign in: only account.TokenEnv, never the project's env, secrets, args or
+// options (Build adds those; an app step runs a pinned config, R7). A named
+// account gives its own token. A project on the default account counts only
+// when its own secrets carry account.TokenEnv: the daemon's login never reaches
+// a step. No token is ErrNoHeadlessToken; a locked or unavailable store is
+// ErrStoreLocked / ErrStoreUnavailable, as in Build.
+func (l *AgentLauncher) HeadlessAuth(project string) ([]string, error) {
+	cfg, ok := l.agent(project)
+	if !ok {
+		return nil, fmt.Errorf("%w %q", ErrUnknownAgent, project)
+	}
+	if !Headless(cfg.Bin) {
+		return nil, ErrNoHeadless
+	}
+	acct, err := l.AccountFor(SpawnSpec{Agent: project})
+	if err != nil {
+		return nil, err
+	}
+	var v string
+	var have bool
+	switch {
+	case acct.IsDefault:
+		if !slices.Contains(cfg.Secrets, account.TokenEnv) {
+			return nil, ErrNoHeadlessToken
+		}
+		v, have, err = l.secrets.Resolve(account.TokenEnv)
+		if err != nil {
+			if locked := storeLocked(account.TokenEnv, err); locked != nil {
+				return nil, locked
+			}
+			return nil, fmt.Errorf("launcher: project %q: resolving %s: %w", project, account.TokenEnv, err)
+		}
+	case acct.Provider == account.ProviderCodex:
+		return nil, ErrNoHeadless
+	case acct.TokenSecret == "":
+		return nil, ErrNoHeadlessToken
+	default:
+		v, have, err = l.resolveAccountToken(acct.Account)
+		if err != nil {
+			if locked := storeLocked(acct.TokenSecret, err); locked != nil {
+				return nil, locked
+			}
+			return nil, fmt.Errorf("launcher: account %q: resolving token secret %s: %w", acct.Name, acct.TokenSecret, err)
+		}
+	}
+	if !have || v == "" {
+		return nil, ErrNoHeadlessToken
+	}
+	return []string{account.TokenEnv + "=" + v}, nil
+}

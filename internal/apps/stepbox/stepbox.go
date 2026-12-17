@@ -196,7 +196,9 @@ type Spec struct {
 	// with state.CopyIn(instanceDir, Folder.Base(), Folder.StateRel()).
 	State bool
 	// Agent makes conv/, the step's conversations folder, mounted at convBox
-	// (conv_claude.go), and allows Step.Mounts.
+	// (agent_claude.go), and agent/, the pinned config CuliBox writes
+	// (WriteAgentFile) and the box sees read-only at AgentDir; it allows
+	// Step.Mounts.
 	Agent bool
 }
 
@@ -294,7 +296,7 @@ func (f *Folder) fill() error {
 		mk = append(mk, "state")
 	}
 	if f.spec.Agent {
-		mk = append(mk, "conv")
+		mk = append(mk, "conv", "agent")
 	}
 	for _, n := range mk {
 		if err := dir.Mkdir(n, 0o700); err != nil {
@@ -314,6 +316,33 @@ func (f *Folder) fill() error {
 		}
 	}
 	return nil
+}
+
+// WriteAgentFile writes name (a plain file name) into an agent step's agent/
+// folder, which the box sees read-only at AgentDir. It is written once, 0600,
+// through the checked descent and O_NOFOLLOW, so a link planted there (the VM
+// shares the folder on macOS) is never followed.
+func (f *Folder) WriteAgentFile(name string, data []byte) error {
+	if !f.spec.Agent {
+		return errors.New("stepbox: only an agent step has an agent folder")
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, "-") {
+		return fmt.Errorf("stepbox: bad agent file name %q", name)
+	}
+	dir, err := state.OpenStepRoot(f.base, filepath.Join(f.rel, "agent"))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	out, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return fmt.Errorf("stepbox: writing %s: %w", name, err)
+	}
+	if _, err := out.Write(data); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // copyFS copies src into the folder into of dst: folders 0700, regular files
@@ -555,7 +584,7 @@ func (r *Runner) mounts(f *Folder, extra []box.Mount, caPath string) ([]mount, e
 	}
 	ms = append(ms, mount{filepath.Join(dir, "out"), OutDir, false}, mount{filepath.Join(dir, "home"), HomeDir, false})
 	if f.spec.Agent {
-		ms = append(ms, mount{filepath.Join(dir, "conv"), convBox, false})
+		ms = append(ms, mount{filepath.Join(dir, "conv"), convBox, false}, mount{filepath.Join(dir, "agent"), AgentDir, true})
 	}
 	// Extra mounts come only from the data folders the box layer composes
 	// read-only for sessions (bundle/, library-sessions/), never from boxstate

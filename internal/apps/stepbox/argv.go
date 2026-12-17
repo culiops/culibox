@@ -32,9 +32,13 @@ import (
 // APP_PARAM_* env). /work itself is on the read-only root, so a step can write
 // only out/, state/, its home and /tmp.
 //
+// AgentDir (/work/agent, read-only) is an agent step's pinned config, which
+// CuliBox writes into the step folder's agent/ before the box starts
+// (Folder.WriteAgentFile, R8): the box reads it and cannot change it.
+//
 // HomeDir is a fresh writable home per step (the image's HOME), and an agent
 // step's conversations folder is mounted inside it at the session layout's
-// path (convBox, conv_claude.go), so a run's conversation can later be opened
+// path (convBox, agent_claude.go), so a run's conversation can later be opened
 // as a session (F6). Nothing in a step home outlives the step.
 const (
 	Workdir  = "/work"
@@ -42,6 +46,7 @@ const (
 	InDir    = Workdir + "/in"
 	StateDir = Workdir + "/state"
 	OutDir   = Workdir + "/out"
+	AgentDir = Workdir + "/agent"
 	HomeDir  = "/home/agent"
 )
 

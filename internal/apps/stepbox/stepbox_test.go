@@ -160,6 +160,7 @@ func TestArgvShape(t *testing.T) {
 		"type=bind,src=" + filepath.Join(dir, "out") + ",dst=/work/out",
 		"type=bind,src=" + filepath.Join(dir, "home") + ",dst=/home/agent",
 		"type=bind,src=" + filepath.Join(dir, "conv") + ",dst=" + box.ConversationsBox,
+		"type=bind,src=" + filepath.Join(dir, "agent") + ",dst=/work/agent,readonly",
 		"type=bind,src=" + bundleSrc + ",dst=/home/agent/.claude/settings.json,readonly",
 		"type=bind,src=" + filepath.Join(data, "ca", "bundle-x.pem") + ",dst=" + extraca.ContainerBundle + ",readonly",
 	}
@@ -668,5 +669,60 @@ func TestCommandArgv(t *testing.T) {
 	}
 	if !strings.HasPrefix(box.ConversationsBox, stepbox.HomeDir+"/") {
 		t.Fatalf("ConversationsBox %q is not inside the step home %q", box.ConversationsBox, stepbox.HomeDir)
+	}
+}
+
+// An agent step's pinned config (C4, R8) is written by CuliBox into agent/
+// before the box starts, and the box sees it read-only at AgentDir. Names are
+// plain file names, written once, 0600; a code step has no agent/ folder.
+func TestWriteAgentFile(t *testing.T) {
+	r, _ := newRunner(t, &fakeDocker{}, nil)
+	fo, err := r.Prepare(agentSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stepbox.AgentDir != "/work/agent" {
+		t.Fatalf("AgentDir = %q", stepbox.AgentDir)
+	}
+	if err := fo.WriteAgentFile("settings.json", []byte(`{"a":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(fo.Dir(), "agent", "settings.json")
+	st, err := os.Lstat(p)
+	if err != nil || st.Mode() != 0o600 {
+		t.Fatalf("agent/settings.json: %v %v, want a 0600 file", st, err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != `{"a":1}` {
+		t.Fatalf("content %q", b)
+	}
+	if err := fo.WriteAgentFile("settings.json", []byte("x")); err == nil {
+		t.Error("a second write of the same file must fail")
+	}
+	for _, bad := range []string{"", ".", "..", "../x", "a/b", "/abs", "-x"} {
+		if err := fo.WriteAgentFile(bad, []byte("x")); err == nil {
+			t.Errorf("WriteAgentFile(%q) accepted", bad)
+		}
+	}
+	// A planted link in agent/ is never followed.
+	outside := filepath.Join(t.TempDir(), "target")
+	if err := os.Symlink(outside, filepath.Join(fo.Dir(), "agent", "mcp.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := fo.WriteAgentFile("mcp.json", []byte("x")); err == nil {
+		t.Error("write through a planted link accepted")
+	}
+	if _, err := os.Lstat(outside); err == nil {
+		t.Error("the link target was created")
+	}
+
+	code, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(code.Dir(), "agent")); err == nil {
+		t.Error("a code step has an agent/ folder")
+	}
+	if err := code.WriteAgentFile("settings.json", []byte("x")); err == nil {
+		t.Error("a code step took an agent file")
 	}
 }

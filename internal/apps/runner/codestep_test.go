@@ -53,7 +53,12 @@ func (b *fakeBox) Run(ctx context.Context, f *stepbox.Folder, s stepbox.Step) (s
 	b.mu.Lock()
 	b.steps = append(b.steps, s)
 	b.mu.Unlock()
-	return b.run(f, s)
+	res, err := b.run(f, s)
+	if err == nil && s.Live != nil {
+		// The real runner tees the whole stdout to Live before Run returns.
+		s.Live(bytes.NewReader(res.Stdout))
+	}
+	return res, err
 }
 
 type rig struct {
@@ -1110,7 +1115,7 @@ func TestKeepRefusesNamesThatEscape(t *testing.T) {
 	defer o.Close()
 	for _, bad := range []string{"../evil", "/etc/evil", "a/../../evil", "./x", "a//b", ""} {
 		cs := r.cs("report")
-		err := r.exec.keep(o, r.inst, cs, []string{bad})
+		err := r.exec.keep(o, r.inst, cs.RunID, cs.Step.ID, keptNames([]string{bad}))
 		if err == nil || !strings.Contains(err.Error(), "not a clean relative name") {
 			t.Fatalf("keep(%q) = %v, want the name check to refuse it", bad, err)
 		}

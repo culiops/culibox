@@ -76,9 +76,9 @@ type claudeResult struct {
 // ParseClaudeStream reads a stream-json stream and returns what its last
 // `result` line says. Lines that are not JSON, and JSON lines of other types,
 // are skipped. A line over MaxLineBytes is drained without being kept: it is
-// counted in SkippedOversize, unless its head shows it is a result line, in
-// which case the run is a stream error (unless a later result line replaces
-// it). A malformed result line also sets StreamError, so an earlier good
+// counted in SkippedOversize, unless a scan of the whole line (markerScan, no
+// byte kept) finds it is a result line, in which case the run is a stream
+// error (unless a later result line replaces it). A malformed result line also sets StreamError, so an earlier good
 // result cannot win over it. The stream is read to its end.
 func ParseClaudeStream(r io.Reader) AgentResult {
 	var res AgentResult

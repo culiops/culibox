@@ -11,6 +11,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -320,7 +321,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	if err != nil {
 		return crash("the step's command could not be built", err)
 	}
-	inputs, err := e.inputs(instDir, cs)
+	inputs, err := e.inputs(instDir, cs.RunID, cs.App.Manifest, cs.Step.Inputs)
 	if err != nil {
 		return crash("an earlier step's outputs could not be read", err)
 	}
@@ -394,7 +395,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		if !result.Outcome.OK() {
 			files = nil
 		}
-		if err := e.keep(real, instDir, cs, files); err != nil && result.Outcome.OK() {
+		if err := e.keep(real, instDir, cs.RunID, cs.Step.ID, keptNames(files)); err != nil && result.Outcome.OK() {
 			result.Outcome = Outcome{Class: ClassCrash, Reason: "an output file could not be saved", Err: err}
 			// Some declared files may already be copied: a crashed step keeps none.
 			if err := e.clearKept(instDir, cs, false); err != nil {
@@ -426,13 +427,15 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	return result, ledgerErr
 }
 
-// inputs gives each declared input's kept outputs from the run folder. A step
-// that left no folder (its `when` was false) is absent, so its dependants see
-// no input from it (D10).
-func (e *CodeExecutor) inputs(instDir string, cs CodeStep) (map[string]fs.FS, error) {
+// inputs gives each declared input's kept outputs from the run folder: its
+// output.json and its declared files, nothing else (an agent step's replay
+// files and earlier attempts are the engine's, not an input). A step that left
+// no folder (its `when` was false) is absent, so its dependants see no input
+// from it (D10).
+func (e *CodeExecutor) inputs(instDir, runID string, m *manifest.Manifest, deps []string) (map[string]fs.FS, error) {
 	in := map[string]fs.FS{}
-	for _, dep := range cs.Step.Inputs {
-		p := filepath.Join(instDir, "runs", cs.RunID, dep)
+	for _, dep := range deps {
+		p := filepath.Join(instDir, "runs", runID, dep)
 		st, err := os.Lstat(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -443,9 +446,60 @@ func (e *CodeExecutor) inputs(instDir string, cs CodeStep) (map[string]fs.FS, er
 		if !st.IsDir() {
 			return nil, fmt.Errorf("%s is not a folder", dep)
 		}
-		in[dep] = os.DirFS(p)
+		var files []string
+		for _, s := range m.Steps {
+			if s.ID == dep {
+				files = s.Files
+			}
+		}
+		in[dep] = newKeptFS(os.DirFS(p), keptNames(files))
 	}
 	return in, nil
+}
+
+// keptFS shows only the named files of a folder (slash paths) and the folders
+// on their way. Anything else is not there.
+type keptFS struct {
+	fsys  fs.FS
+	files map[string]bool
+	dirs  map[string]bool
+}
+
+func newKeptFS(fsys fs.FS, names []string) keptFS {
+	k := keptFS{fsys: fsys, files: map[string]bool{}, dirs: map[string]bool{".": true}}
+	for _, n := range names {
+		n = filepath.ToSlash(n)
+		k.files[n] = true
+		for d := path.Dir(n); d != "."; d = path.Dir(d) {
+			k.dirs[d] = true
+		}
+	}
+	return k
+}
+
+func (k keptFS) Open(name string) (fs.File, error) {
+	if !fs.ValidPath(name) || !(k.files[name] || k.dirs[name]) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	return k.fsys.Open(name)
+}
+
+func (k keptFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if !fs.ValidPath(name) || !k.dirs[name] {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrNotExist}
+	}
+	ents, err := fs.ReadDir(k.fsys, name)
+	if err != nil {
+		return nil, err
+	}
+	out := ents[:0]
+	for _, e := range ents {
+		child := path.Join(name, e.Name())
+		if k.files[child] || k.dirs[child] {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 // settlePaid reads the step's own paid count and charges the ledger (R14).
@@ -552,14 +606,14 @@ func readPaid(out OutFiles, srcs []paidSource) (counts map[string]int, bad map[s
 	return
 }
 
-// keep copies output.json and the declared files from out/ into
-// <instance>/runs/<run>/<step>/ through the safe reader, as new 0600 files in
-// a folder only CuliBox writes: never a rename of anything the box could write
-// (R11). It is where state.Export reads report.md and report.json. The caller
-// has cleared the step's earlier files (clearKept). Every name is re-checked
-// (clean, relative, inside out/) and kept once. A declared file that is not
-// there is an error; output.json is optional.
-func (e *CodeExecutor) keep(out *stepOut, instDir string, cs CodeStep, files []string) error {
+// keep copies the named files (output.json and the declared files, keptNames)
+// from out/ into <instance>/runs/<run>/<step>/ through the safe reader, as new
+// 0600 files in a folder only CuliBox writes: never a rename of anything the
+// box could write (R11). It is where state.Export reads report.md and
+// report.json. The caller has cleared the step's earlier files (clearKept).
+// Every name is re-checked (clean, relative, inside out/). A declared file that
+// is not there is an error; output.json is optional.
+func (e *CodeExecutor) keep(out *stepOut, instDir, runID, stepID string, list []string) error {
 	if err := os.MkdirAll(instDir, 0o700); err != nil {
 		return err
 	}
@@ -568,11 +622,10 @@ func (e *CodeExecutor) keep(out *stepOut, instDir string, cs CodeStep, files []s
 		return err
 	}
 	defer root.Close()
-	rel := filepath.Join("runs", cs.RunID, cs.Step.ID)
+	rel := filepath.Join("runs", runID, stepID)
 	if err := root.MkdirAll(rel, 0o700); err != nil {
 		return err
 	}
-	list := keptNames(files)
 	for _, name := range list {
 		if err := checkOutName(name); err != nil {
 			return err
@@ -622,6 +675,16 @@ func keptNames(files []string) []string {
 // clearKept removes this step's kept declared files from the run folder, and
 // output.json too when withOutput is set. A file that is not there is fine.
 func (e *CodeExecutor) clearKept(instDir string, cs CodeStep, withOutput bool) error {
+	names := cs.Step.Files
+	if withOutput {
+		names = keptNames(cs.Step.Files)
+	}
+	return clearNames(instDir, cs.RunID, cs.Step.ID, names)
+}
+
+// clearNames removes the named files from runs/<run>/<step>/. A file that is
+// not there is fine.
+func clearNames(instDir, runID, stepID string, names []string) error {
 	root, err := os.OpenRoot(instDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -630,11 +693,8 @@ func (e *CodeExecutor) clearKept(instDir string, cs CodeStep, withOutput bool) e
 		return err
 	}
 	defer root.Close()
-	rel := filepath.Join("runs", cs.RunID, cs.Step.ID)
-	for _, name := range keptNames(cs.Step.Files) {
-		if name == "output.json" && !withOutput {
-			continue
-		}
+	rel := filepath.Join("runs", runID, stepID)
+	for _, name := range names {
 		if err := checkOutName(name); err != nil {
 			return err
 		}
