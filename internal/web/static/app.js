@@ -2937,9 +2937,11 @@ function paintCompactRow(li, sname, grow, s, conn, phone) {
   // Work that has not come home: a line of its own under the sub-line (no chip: the row keeps one) and a line of the tooltip.
   const nhl = s.clone_of && !li.classList.contains("nested") ? notHomeRowLine(s) : null;
   if (nhl) facts.push(nhl.textContent);
-  // What came home besides branches, and what did not (#459, #316): one line each, from the last return. Server and box
-  // strings: text only.
-  const hcl = s.clone_of && !li.classList.contains("nested") ? homeCopyLines(s.clone && s.clone.return && s.clone.return.copied) : [];
+  // What came home besides branches, and what did not (#459, #316): one line each, from the latest return. That is the
+  // session's own s.return (after an agent turn, at exit, Bring work home now), else the spawn-time s.clone.return. A
+  // later return that brought nothing shows none. Server and box strings: text only.
+  const lastRet = s.return || (s.clone && s.clone.return);
+  const hcl = s.clone_of && !li.classList.contains("nested") ? homeCopyLines(lastRet && lastRet.copied) : [];
   for (const l of hcl) facts.push(l.text);
   li.title = facts.join("\n");
   // No per-session cost on the row (the M1 frames draw none; founder 2026-11-08): the pane
