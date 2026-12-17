@@ -73,7 +73,7 @@ const (
 	docsLedgerKeyLen = 16
 )
 
-// docsListBatch is how many paths one ls-files or check-ignore call gets (a var for a test).
+// docsListBatch is how many paths one check-ignore call gets (a var for a test).
 var docsListBatch = 200
 
 // Test seams: the clock of the walk budget, and every read of a box doc.
@@ -252,7 +252,7 @@ type docsSeen struct {
 // docsLedger is the record of one clone_of: which files CuliBox wrote there
 // (files, by destination path), what each clone's docs were found to be
 // (reported, by clone dir then path), where a cut walk resumes (cursor) and
-// the home stamp each clone's not-ignored and tracked answers were given
+// the home stamp each clone's not-ignored answers were given
 // under (home_stamp).
 type docsLedger struct {
 	Version   int                            `json:"version"`
@@ -378,9 +378,12 @@ type docsRun struct {
 	led       docsLedger
 	seen      map[string]docsSeen // led.Reported[clone]
 	stamp     string              // homeStamp now
-	stampOld  bool                // the not-ignored and tracked answers were given under another stamp
+	stampOld  bool                // the not-ignored answers were given under another stamp
 	dirty     bool
+	m         *merger
 	rules     *hostRules
+	tracked   *trackedDocs // the doc-like paths git tracks in clone_of, loaded at first need
+	trackErr  error
 	res       DocsResult
 	copiedLen int64
 
@@ -510,6 +513,18 @@ func (d *docsRun) walk(rel, lo, hi string) {
 func (d *docsRun) visit(rel string) {
 	d.last = rel
 	d.met[rel] = true
+	// A tracked doc travels by commits: it is never read, never copied and
+	// gets no ledger entry, so a big repo's docs cost nothing per run.
+	if d.isTracked(rel) {
+		if _, ok := d.seen[rel]; ok {
+			delete(d.seen, rel)
+			d.dirty = true
+		}
+		return
+	}
+	if d.trackErr != nil {
+		return
+	}
 	fi, err := d.src.Lstat(rel)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > docsFileMax {
 		return
@@ -553,8 +568,10 @@ func (d *docsRun) homeChanged(s docsSeen, rel string) bool {
 		return destKey(d.dst, s.Dest) != s.DestKey
 	case seenRefused:
 		return destDirsOK(d.dst, path.Dir(rel))
-	case seenTracked, seenNotIgnored, seenUnanswered:
+	case seenNotIgnored, seenUnanswered:
 		return d.stampOld
+	case seenTracked:
+		return true // an entry of an older ledger, of a doc no longer tracked: decide it again
 	}
 	return false
 }
@@ -599,6 +616,7 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 		}
 	}()
 	d := &docsRun{r: r, ctx: ctx, clone: resolvedDir(r.Dir), met: map[string]bool{}}
+	d.m = &merger{ctx: ctx, g: g, of: r.Of}
 	d.base = filepath.Base(d.clone)
 	if hasControl(d.base) || d.base == "" || d.base == "." || d.base == "/" {
 		d.base = "box"
@@ -640,6 +658,9 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 	if cursor != "" && !d.cut {
 		d.walk(".", "", cursor)
 	}
+	if d.trackErr != nil {
+		return DocsResult{Error: Sanitize("cannot list the files tracked at home: " + d.trackErr.Error())}
+	}
 	complete := !d.cut
 	if complete {
 		if _, ok := d.led.Cursor[d.clone]; ok {
@@ -658,7 +679,7 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 	}
 
 	if len(d.pending) > 0 {
-		if msg := d.process(g); msg != "" {
+		if msg := d.process(); msg != "" {
 			return DocsResult{Error: msg}
 		}
 	}
@@ -688,8 +709,8 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 // name step, which comes after the first copies, is d.res.Error instead, and
 // the caller still saves the ledger. The docs of that step stay unsettled and
 // are tried again next run.
-func (d *docsRun) process(g Git) string {
-	m := &merger{ctx: d.ctx, g: g, of: d.r.Of}
+func (d *docsRun) process() string {
+	m := d.m
 	rules, mres := m.hostRules(d.r.Home)
 	if mres != nil {
 		return Sanitize(mres.Detail)
@@ -702,15 +723,14 @@ func (d *docsRun) process(g Git) string {
 		log.Printf("clone: doc %s not brought home: a folder on its path in the repository is a link or a file", Sanitize(c.rel))
 		d.settle(c, seenRefused, "")
 	})
-	tracked, err := d.tracked(m, relsOf(pending))
-	if err != nil {
+	// The index may have moved since the walk: look again (no git call when it did not).
+	if err := d.refreshTracked(); err != nil {
 		return Sanitize("cannot list the files tracked at home: " + err.Error())
 	}
 	var rest []docCand
 	for _, c := range pending {
-		if tracked[foldKey(c.rel)] {
-			d.settle(c, seenTracked, "")
-			continue
+		if d.isTracked(c.rel) {
+			continue // tracked since the walk: the next run drops it
 		}
 		if d.hostLoaded(c.rel) {
 			d.settle(c, seenHostLoaded, "")
@@ -807,8 +827,7 @@ func (d *docsRun) copyAlts(m *merger, alts []docCand) string {
 	for i, c := range cands {
 		others[i] = altOf[c.rel]
 	}
-	tracked, err := d.tracked(m, others)
-	if err != nil {
+	if err := d.refreshTracked(); err != nil {
 		return Sanitize("cannot list the files tracked at home: " + err.Error())
 	}
 	ignored, _, err := d.ignored(m, others)
@@ -818,7 +837,7 @@ func (d *docsRun) copyAlts(m *merger, alts []docCand) string {
 	for _, c := range cands {
 		other := altOf[c.rel]
 		switch {
-		case tracked[foldKey(other)] || !ignored[other]:
+		case d.isTracked(other) || !ignored[other]:
 			kept(c)
 		case d.full(c):
 		default:
@@ -851,26 +870,109 @@ func where(rel string) string {
 	return rel
 }
 
-// tracked is the set (case folded) of the paths git tracks in clone_of, asked
-// with literal pathspecs in batches.
-func (d *docsRun) tracked(m *merger, rels []string) (map[string]bool, error) {
-	out := map[string]bool{}
-	for i := 0; i < len(rels); i += docsListBatch {
-		args := []string{"ls-files", "-z", "--"}
-		for _, rel := range rels[i:min(i+docsListBatch, len(rels))] {
-			args = append(args, ":(literal)"+rel)
-		}
-		b, err := m.run(m.env(), args...)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range bytes.Split(b, []byte{0}) {
-			if len(p) > 0 {
-				out[foldKey(string(p))] = true
-			}
+// trackedDocs is the set (case folded) of the doc-like paths git tracks in
+// clone_of, and the stamp of the index it was listed under.
+type trackedDocs struct {
+	stamp string
+	set   map[string]bool
+}
+
+// docsTrackedCache keeps the last listing per clone_of (resolved path): an
+// index that did not move since is not listed again, so a run on an unchanged
+// repo runs no git at all.
+var docsTrackedCache sync.Map // of -> *trackedDocs
+
+// indexStamp is the Lstat of clone_of's .git/index (size, mtime, inode), ""
+// when it cannot be read: then the listing is never reused. Git writes a new
+// index by rename, so any change gives a new inode.
+func indexStamp(root *os.Root) string {
+	fi, err := root.Lstat(".git/index")
+	if err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	k := keyOf(fi)
+	return fmt.Sprintf("%d:%d:%d", k.Size, k.MtimeNs, k.Ino)
+}
+
+// isTracked reports whether git tracks rel in clone_of, listing the index at
+// the first call. A listing that fails stops the walk (d.trackErr).
+func (d *docsRun) isTracked(rel string) bool {
+	if d.tracked == nil && d.trackErr == nil {
+		if err := d.refreshTracked(); err != nil {
+			d.trackErr, d.cut = err, true
 		}
 	}
-	return out, nil
+	return d.tracked != nil && d.tracked.set[foldKey(rel)]
+}
+
+// refreshTracked makes d.tracked the listing of the index as it is now: the
+// cached one when the index stamp did not change, else one new ls-files.
+func (d *docsRun) refreshTracked() error {
+	of := resolvedDir(d.r.Of)
+	stamp := indexStamp(d.dst) // taken before the listing: a change during it lists again next time
+	if d.tracked != nil && stamp != "" && d.tracked.stamp == stamp {
+		return nil
+	}
+	if v, ok := docsTrackedCache.Load(of); ok && stamp != "" && v.(*trackedDocs).stamp == stamp {
+		d.tracked = v.(*trackedDocs)
+		return nil
+	}
+	set, err := d.listTracked()
+	if err != nil {
+		return err
+	}
+	d.tracked = &trackedDocs{stamp: stamp, set: set}
+	if stamp != "" {
+		docsTrackedCache.Store(of, d.tracked)
+	} else {
+		docsTrackedCache.Delete(of)
+	}
+	return nil
+}
+
+// listTracked is one `git ls-files -z` of the whole index of clone_of, kept to
+// the doc-like names a run can ask about (case folded). Streamed when the git
+// can, so a big index is never held whole.
+func (d *docsRun) listTracked() (map[string]bool, error) {
+	set := map[string]bool{}
+	add := func(p []byte) {
+		if base := path.Base(string(p)); docLike(base) || agentInstructionName(base) {
+			set[foldKey(string(p))] = true
+		}
+	}
+	m := d.m
+	if sg, ok := m.g.(StreamGit); ok {
+		var bad error
+		split := &nulSplitter{max: maxRawToken, fn: func(tok []byte, over bool) error {
+			if over {
+				bad = errors.New("an entry of the file list is too long")
+				return bad
+			}
+			add(tok)
+			return nil
+		}}
+		err := sg.Stream(m.ctx, m.of, m.env(), nil, split, hardened("ls-files", "-z")...)
+		switch {
+		case bad != nil:
+			return nil, bad
+		case err != nil:
+			return nil, err
+		}
+		if err := split.close(); err != nil {
+			return nil, errors.New("the file list is cut short")
+		}
+		return set, nil
+	}
+	b, err := m.run(m.env(), "ls-files", "-z")
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range bytes.Split(b, []byte{0}) {
+		if len(p) > 0 {
+			add(p)
+		}
+	}
+	return set, nil
 }
 
 // ignored asks the host's ignore rules about rels in batches. A batch git

@@ -762,16 +762,19 @@ func TestDocsHomeRefusedThenFixed(t *testing.T) {
 	wantCounts(t, f.run(), 1, 0, 0, 0)
 }
 
-// failAltGit fails every ls-files call that names an alternate name of box-b.
+// failAltGit fails every ignore check that names an alternate name of box-b
+// (the alt step's first git call: tracked paths come from one listing).
 type failAltGit struct{ *recGit }
 
-func (f failAltGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
-	for _, a := range args {
-		if strings.Contains(a, ".box-b.md") {
-			return nil, errors.New("git failed")
-		}
+func (f failAltGit) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	b, err := io.ReadAll(stdin)
+	if err != nil {
+		return nil, err
 	}
-	return f.recGit.Run(ctx, dir, env, args...)
+	if bytes.Contains(b, []byte(".box-b.md")) {
+		return nil, errors.New("git failed")
+	}
+	return f.recGit.RunStdin(ctx, dir, env, bytes.NewReader(b), args...)
 }
 
 func TestDocsHomeAltStepErrorKeepsFirstPassCopies(t *testing.T) {
@@ -797,5 +800,79 @@ func TestDocsHomeAltStepErrorKeepsFirstPassCopies(t *testing.T) {
 	}
 	if got, _ := f.read("docs/handover/y.md"); got != "y2\n" {
 		t.Fatalf("own copy not updated: %q", got)
+	}
+}
+
+// A clone with many tracked doc-like files and a host index that changed
+// (git status, an IDE, the auto-merge): one run costs one git call, not one
+// per batch of tracked docs plus the host rules, and the ledger holds no
+// entry per tracked doc.
+func TestDocsHomeTrackedDocsCostOneGitCall(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	const n = 450
+	for i := 0; i < n; i++ {
+		rel := fmt.Sprintf("d%d/f%03d.md", i%7, i)
+		f.host(rel, fmt.Sprintf("doc %d\n", i))
+		f.box(rel, fmt.Sprintf("doc %d\n", i))
+	}
+	fixtureGit(t, f.of, "add", "-A")
+	fixtureGit(t, f.of, "commit", "-q", "-m", "many")
+	f.box("out/new.md", "new\n")
+	wantCounts(t, f.run(), 1, 0, 0, 0)
+	if got := len(f.ledger().Reported[resolvedDir(f.dir)]); got > 2 {
+		t.Errorf("ledger holds %d reported entries, want none per tracked doc", got)
+	}
+	calls := func() []call {
+		f.rec.mu.Lock()
+		defer f.rec.mu.Unlock()
+		return slices.Clone(f.rec.calls)
+	}
+	for i := 0; i < 2; i++ {
+		now := time.Now().Add(time.Duration(i+1) * time.Second)
+		if err := os.Chtimes(filepath.Join(f.of, ".git", "index"), now, now); err != nil {
+			t.Fatal(err)
+		}
+		f.rec.reset()
+		wantCounts(t, f.run(), 0, 0, 0, 0)
+		if got := calls(); len(got) > 1 {
+			t.Fatalf("index touched: %d git calls, want at most 1", len(got))
+		}
+	}
+	// Nothing changed at home: no git call at all.
+	f.rec.reset()
+	wantCounts(t, f.run(), 0, 0, 0, 0)
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("idle run: %d git calls, want 0: %v", len(got), got)
+	}
+}
+
+// A path git tracks is never written, even when it is gitignored, missing
+// from the work tree, or became tracked after an earlier run listed the index.
+func TestDocsHomeNeverWritesATrackedPath(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	f.host("out/forced.md", "host\n")
+	fixtureGit(t, f.of, "add", "-f", "--", "out/forced.md")
+	fixtureGit(t, f.of, "commit", "-q", "-m", "forced")
+	if err := os.Remove(filepath.Join(f.of, "out/forced.md")); err != nil {
+		t.Fatal(err)
+	}
+	f.box("out/forced.md", "box\n")
+	f.box("out/first.md", "first\n")
+	wantCounts(t, f.run(), 1, 0, 0, 0)
+	if _, ok := f.read("out/forced.md"); ok {
+		t.Fatal("a tracked path missing from the work tree was written")
+	}
+	// Tracked after the listing was cached: the moved index is listed again.
+	f.host("out/later.md", "host later\n")
+	fixtureGit(t, f.of, "add", "-f", "--", "out/later.md")
+	if err := os.Remove(filepath.Join(f.of, "out/later.md")); err != nil {
+		t.Fatal(err)
+	}
+	f.box("out/later.md", "box later\n")
+	wantCounts(t, f.run(), 0, 0, 0, 0)
+	if _, ok := f.read("out/later.md"); ok {
+		t.Fatal("a path tracked since the last listing was written")
 	}
 }
