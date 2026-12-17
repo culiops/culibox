@@ -480,12 +480,12 @@ func TestCodeStepPaidCapsAsEnv(t *testing.T) {
 			t.Fatalf("cap = %q, want 14", v)
 		}
 	})
-	t.Run("the whole cap used up leaves 0, never below", func(t *testing.T) {
+	t.Run("the whole cap used up: the step does not start (never a cap of 0 or below)", func(t *testing.T) {
 		r := newRig(t)
 		cs := r.cs("collect")
 		cs.PaidSoFar = map[string]int{"demo": 25}
-		if v, _ := paidEnv(t, r, cs); v != "0" {
-			t.Fatalf("cap = %q, want 0", v)
+		if v, ok := paidEnv(t, r, cs); ok {
+			t.Fatalf("the step started with cap %q", v)
 		}
 	})
 	t.Run("the first run uses the backfill cap", func(t *testing.T) {
@@ -524,11 +524,11 @@ func TestCodeStepPaidCapsAsEnv(t *testing.T) {
 			t.Fatalf("cap = %q, want 100 ($5.10 left)", v)
 		}
 	})
-	t.Run("a spent-out month leaves 0", func(t *testing.T) {
+	t.Run("a spent-out month: the step does not start", func(t *testing.T) {
 		r := newRig(t)
 		r.st.AddLedger(testInst, "2026-12", "demo", 500, 5)
-		if v, _ := paidEnv(t, r, r.cs("collect")); v != "0" {
-			t.Fatalf("cap = %q, want 0", v)
+		if v, ok := paidEnv(t, r, r.cs("collect")); ok {
+			t.Fatalf("the step started with cap %q", v)
 		}
 	})
 	t.Run("a step with no paid source gets no paid env", func(t *testing.T) {
@@ -1200,5 +1200,59 @@ func TestCodeStepKeepFailingMidwayKeepsNone(t *testing.T) {
 		if got, ok := r.kept("report", n); ok {
 			t.Fatalf("a crashed step kept %s: %q", n, got)
 		}
+	}
+}
+
+// Carry C5 #2: a paid step whose cap is 0 never starts: no folder, no box, no
+// charge. When the month's ceiling is the cause, the result says so (the run
+// pauses the instance); a used-up run cap does not.
+func TestCodeStepCapZeroDoesNotStart(t *testing.T) {
+	cases := []struct {
+		name        string
+		ledgerUSD   float64
+		soFar       int
+		wantCeiling bool
+		wantWords   string
+	}{
+		{"the month's ceiling is reached", 5, 0, true, "ceiling"},
+		{"the month has less than one request left", 4.995, 0, true, "ceiling"},
+		{"the run's cap is used up", 0, 20, false, "run"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			if c.ledgerUSD > 0 {
+				r.st.AddLedger(testInst, "2026-12", "demo", 500, c.ledgerUSD)
+			}
+			ran, prepared := false, false
+			r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				ran = true
+				return stepbox.Result{}, nil
+			}
+			cs := r.cs("collect")
+			cs.PaidSoFar = map[string]int{"demo": c.soFar}
+			res := r.runCS(cs)
+			if _, err := os.Stat(filepath.Join(r.data, "boxstate", ".appsteps", testRun)); err == nil {
+				prepared = true
+			}
+			if ran || prepared {
+				t.Fatalf("the step started (ran=%v, folder=%v)", ran, prepared)
+			}
+			if res.Outcome.Class != ClassBudgetHit || !strings.Contains(res.Outcome.Reason, c.wantWords) {
+				t.Fatalf("outcome %+v", res.Outcome)
+			}
+			if res.CeilingReached != c.wantCeiling {
+				t.Fatalf("CeilingReached = %v, want %v", res.CeilingReached, c.wantCeiling)
+			}
+			if len(res.Paid) != 0 {
+				t.Fatalf("charged %v", res.Paid)
+			}
+			if usd, _ := r.st.MonthUSD(testInst, "2026-12"); usd != c.ledgerUSD {
+				t.Fatalf("ledger %v, want %v", usd, c.ledgerUSD)
+			}
+			if row := r.stepRow("collect"); row.State != store.StateFailed || row.Class != string(ClassBudgetHit) {
+				t.Fatalf("step row %+v", row)
+			}
+		})
 	}
 }

@@ -809,3 +809,46 @@ func TestKeptHoldsTokenAcrossReads(t *testing.T) {
 		t.Errorf("no token: leak %v err %v", leak, err)
 	}
 }
+
+// Carry C5 (token class m1): the account token never reaches the next prompt
+// through a retry message, nor the run row, UI or log through the reason.
+func TestAgentRetryMessageTokenRedacted(t *testing.T) {
+	a := newAgentRig(t)
+	var stdin string
+	a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		b := new(bytes.Buffer)
+		b.ReadFrom(s.Stdin)
+		stdin = b.String()
+		return stepbox.Result{Stdout: []byte(stream(sessionOf(s), goodOutput, 0.1))}, nil
+	}
+	if res := a.runAgent(a.as(2, "the key "+testToken+" looked wrong")); !res.Outcome.OK() {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	if strings.Contains(stdin, testToken) || !strings.Contains(stdin, "the key [redacted] looked wrong") {
+		t.Fatalf("stdin = %q", stdin)
+	}
+	if got, _ := a.kept("think", "prompt.txt"); strings.Contains(got, testToken) || !strings.Contains(got, "[redacted]") {
+		t.Fatalf("prompt.txt = %q", got)
+	}
+}
+
+func TestAgentReasonTokenRedacted(t *testing.T) {
+	a := newAgentRig(t)
+	a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		out := `{"headline":"h","notes":[],"` + testToken + `":1}`
+		return stepbox.Result{Stdout: []byte(stream(sessionOf(s), out, 0.1))}, nil
+	}
+	res := a.runAgent(a.as(1, ""))
+	if res.Outcome.Class != ClassSchemaInvalid {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	if strings.Contains(res.Outcome.Reason, testToken) || !strings.Contains(res.Outcome.Reason, "[redacted]") {
+		t.Fatalf("reason %q", res.Outcome.Reason)
+	}
+	if row := a.stepRow("think"); strings.Contains(row.Reason, testToken) {
+		t.Fatalf("step row reason %q", row.Reason)
+	}
+	if res.Outcome.Err != nil && strings.Contains(res.Outcome.Err.Error(), testToken) {
+		t.Fatalf("err %v", res.Outcome.Err)
+	}
+}

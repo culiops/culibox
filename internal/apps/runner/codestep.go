@@ -120,6 +120,9 @@ type CodeResult struct {
 	// Stdout is the step's kept stdout, for the caller's log. It is the app's
 	// own text: untrusted. The step's stderr is deliberately not returned.
 	Stdout []byte
+	// CeilingReached: the step did not start because a paid source has nothing
+	// left of this month's ceiling (the run pauses the instance, §8 layer 5).
+	CeilingReached bool
 }
 
 // Run runs one code step and records it. The error is for what the caller must
@@ -173,6 +176,9 @@ type paidSource struct {
 	name  string
 	price float64
 	cap   int
+	// monthLeft is the requests this month's ceiling still allows; 0 means
+	// the ceiling, not the run's cap, is what stops the step.
+	monthLeft int
 }
 
 // paidSources works out which paid sources the step gets and each one's cap
@@ -236,7 +242,7 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, er
 		}
 		runLeft := max(runCap-cs.PaidSoFar[n], 0)
 		monthLeft := max(int(math.Floor((ceiling-spent)/pa.USDPerRequest+1e-6)), 0)
-		out = append(out, paidSource{name: n, price: pa.USDPerRequest, cap: min(runLeft, monthLeft)})
+		out = append(out, paidSource{name: n, price: pa.USDPerRequest, cap: min(runLeft, monthLeft), monthLeft: monthLeft})
 	}
 	return out, nil
 }
@@ -312,6 +318,19 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	// at any point, even before its box runs, leaves nothing of an earlier one.
 	if err := e.clearKept(instDir, cs, true); err != nil {
 		return crash("the step's earlier outputs could not be cleared", err)
+	}
+	// A paid source with nothing left: the step never starts (no folder, no
+	// box, no charge), so it cannot spend past a cap it was handed as 0.
+	for _, s := range srcs {
+		if s.cap > 0 {
+			continue
+		}
+		if s.monthLeft <= 0 {
+			return CodeResult{Outcome: Outcome{Class: ClassBudgetHit,
+				Reason: "this month's paid-API ceiling is reached, so the step did not start"}, CeilingReached: true}, nil
+		}
+		return CodeResult{Outcome: Outcome{Class: ClassBudgetHit,
+			Reason: "the run's paid-request cap is used up, so the step did not start"}}, nil
 	}
 	env, err := stepEnv(cs.Instance.Params, cs.App.Manifest.Params, srcs)
 	if err != nil {

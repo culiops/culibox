@@ -169,13 +169,18 @@ func (a *AgentExecutor) Run(ctx context.Context, as AgentStep) (AgentStepResult,
 	return res, e.store.UpdateStep(row)
 }
 
-func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid string) AgentStepResult {
+func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid string) (result AgentStepResult) {
 	e := a.e
-	result := AgentStepResult{SessionID: sid}
+	result = AgentStepResult{SessionID: sid}
 	fail := func(c Class, reason string, err error) AgentStepResult {
 		result.Outcome = Outcome{Class: c, Reason: reason, Err: err}
 		return result
 	}
+	// The reason can quote the agent's output (a schema mismatch names its
+	// keys): the token is taken out before the reason reaches the step row, the
+	// run row, the UI or the log.
+	var token string
+	defer func() { result.Outcome = redactOutcome(result.Outcome, token) }()
 	// The earlier attempt's files go aside before anything can fail, so the
 	// top of the step's run folder only ever holds this attempt's.
 	if err := setAside(instDir, as); err != nil {
@@ -195,6 +200,7 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	case err != nil:
 		return fail(ClassCrash, "the agent account's token could not be read", err)
 	}
+	token = tokenOf(authEnv)
 
 	prompt, err := readAppFile(as.App.Files(), as.Step.Prompt, maxPromptBytes)
 	if err != nil {
@@ -212,7 +218,8 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		return fail(ClassCrash, "the step's output schema is too large to hand to the agent", nil)
 	}
 	text := string(prompt)
-	if msg := clipMessage(as.RetryMessage); msg != "" {
+	// The checker's message is app text that may quote what the agent saw.
+	if msg := clipMessage(string(redact([]byte(as.RetryMessage), token))); msg != "" {
 		text += "\n\n" + msg
 	}
 	cfg, err := headlessConfig(as.Step.Model)
@@ -286,7 +293,6 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	// The token can come back in what the agent printed or wrote (m1): the kept
 	// copies have the literal value taken out. Only the literal value: an
 	// encoded copy gets past it (docs/SECURITY.md, Known limits).
-	token := tokenOf(authEnv)
 	streamErr := keepStream(instDir, rel, redact(res.Stdout, token))
 	convErr := keepConv(folder, instDir, rel, token)
 
@@ -518,6 +524,28 @@ func redact(b []byte, token string) []byte {
 	}
 	return bytes.ReplaceAll(b, []byte(token), []byte(redactedToken))
 }
+
+// redactOutcome takes the token out of the reason and the error's text.
+func redactOutcome(o Outcome, token string) Outcome {
+	if token == "" {
+		return o
+	}
+	o.Reason = string(redact([]byte(o.Reason), token))
+	if o.Err != nil && strings.Contains(o.Err.Error(), token) {
+		o.Err = redactedErr{err: o.Err, token: token}
+	}
+	return o
+}
+
+// redactedErr is an error whose text has the token taken out; errors.Is and
+// errors.As still see the cause.
+type redactedErr struct {
+	err   error
+	token string
+}
+
+func (r redactedErr) Error() string { return string(redact([]byte(r.err.Error()), r.token)) }
+func (r redactedErr) Unwrap() error { return r.err }
 
 // convEntry is one entry of the agent's conversation folder, read into memory.
 type convEntry struct {

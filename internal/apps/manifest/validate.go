@@ -22,6 +22,11 @@ import (
 // the same rule as a Library entry name (internal/library/entry.go).
 const NamePattern = "^[a-z0-9][a-z0-9_-]{0,62}$"
 
+// MigrateStepID is the id of the engine's own migration step (D12): the step
+// that runs state.migrate first in a run. Its rows and run folder use the id,
+// so no app step may take it.
+const MigrateStepID = "migrate"
+
 // MaxSchemaBytes is the largest output schema Validate reads. The schema goes
 // into the agent's argv, where Linux allows 128 KiB per argument, so an
 // oversized one fails when the app loads (the runner keeps its own backstop).
@@ -340,6 +345,9 @@ func (v *validator) steps() {
 			where = fmt.Sprintf("step %q", s.ID)
 			if seen[s.ID] {
 				v.add(where, "id", "%q is used twice; step ids must be unique", s.ID)
+			}
+			if s.ID == MigrateStepID {
+				v.add(where, "id", "%q is reserved for the engine's state migration step", s.ID)
 			}
 			seen[s.ID] = true
 		} else {
