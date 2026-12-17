@@ -1,0 +1,818 @@
+package apps
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
+)
+
+var testNow = time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+
+// fakeAudit records every event; failOn ("" = none, "*" = all) makes the
+// recorder fail for that action; onRecord runs before each write.
+type fakeAudit struct {
+	mu       sync.Mutex
+	events   []broker.CredEvent
+	failOn   string
+	onRecord func(broker.CredEvent)
+}
+
+func (f *fakeAudit) RecordCred(e broker.CredEvent) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.onRecord != nil {
+		f.onRecord(e)
+	}
+	if f.failOn == "*" || f.failOn == e.Action {
+		return errors.New("audit down")
+	}
+	f.events = append(f.events, e)
+	return nil
+}
+
+func (f *fakeAudit) actions() []string {
+	var out []string
+	for _, e := range f.events {
+		out = append(out, e.Action)
+	}
+	return out
+}
+
+// fixtureCatalog loads the fixture app from the catalog package's testdata,
+// with edit applied to its app.yaml text.
+func fixtureCatalog(t *testing.T, edit func(string) string) *catalog.Catalog {
+	t.Helper()
+	root := fstest.MapFS{}
+	src := os.DirFS("catalog/testdata/fixture")
+	err := fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := fs.ReadFile(src, p)
+		if p == "app.yaml" && edit != nil {
+			b = []byte(edit(string(b)))
+		}
+		root["fixture/"+p] = &fstest.MapFile{Data: b}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := catalog.New(root)
+	if errs := c.Errors(); len(errs) != 0 {
+		t.Fatalf("fixture catalog: %v", errs)
+	}
+	return c
+}
+
+func replaceOnce(t *testing.T, s, old, new string) string {
+	t.Helper()
+	if !strings.Contains(s, old) {
+		t.Fatalf("fixture has no %q", old)
+	}
+	return strings.Replace(s, old, new, 1)
+}
+
+// growing is v1.1.0: one more AWS action, so it asks for more.
+func growing(t *testing.T) *catalog.Catalog {
+	return fixtureCatalog(t, func(y string) string {
+		y = replaceOnce(t, y, "version: 1.0.0", "version: 1.1.0")
+		return replaceOnce(t, y, "        - ce:GetTags\n", "        - ce:GetTags\n        - ce:GetDimensionValues\n")
+	})
+}
+
+// moved is v1.0.1: the same needs, a later time of day.
+func moved(t *testing.T) *catalog.Catalog {
+	return fixtureCatalog(t, func(y string) string {
+		y = replaceOnce(t, y, "version: 1.0.0", "version: 1.0.1")
+		return replaceOnce(t, y, `default: "0 7 * * 1"`, `default: "0 8 * * 1"`)
+	})
+}
+
+type rig struct {
+	svc   *Service
+	st    *store.Store
+	au    *fakeAudit
+	data  string
+	proj  needs.Project
+	pmu   sync.Mutex
+	known map[string]bool
+}
+
+func newRig(t *testing.T, cat *catalog.Catalog) *rig {
+	t.Helper()
+	data := t.TempDir()
+	st, err := store.Open(filepath.Join(data, "apps", "apps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	r := &rig{st: st, au: &fakeAudit{}, data: data, known: map[string]bool{"proj": true, "other": true}}
+	r.proj = needs.Project{
+		AWSConnections:  []needs.AWSConn{{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1"}},
+		Account:         "work",
+		AccountHasToken: true,
+		EffectiveEgress: needs.Egress{Open: true},
+	}
+	r.svc = New(Config{
+		Store: st, Catalog: cat, DataDir: data, Audit: r.au,
+		Project: func(name string) (needs.Project, error) {
+			r.pmu.Lock()
+			defer r.pmu.Unlock()
+			if !r.known[name] {
+				return needs.Project{}, ErrNoProject
+			}
+			return r.proj, nil
+		},
+		Now: func() time.Time { return testNow },
+	})
+	return r
+}
+
+func (r *rig) enable(t *testing.T, project string) store.Instance {
+	t.Helper()
+	res, err := r.svc.Preview(project, "fixture", nil)
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	in, err := r.svc.Enable(project, "fixture", nil, nil, res.NeedsHash, "web")
+	if err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+	return in
+}
+
+func (r *rig) instanceDir(id string) string { return filepath.Join(r.data, "apps", id) }
+
+func TestEnableWritesAuditBeforeInstance(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	res, err := r.svc.Preview("proj", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var instanceAtAudit = -1
+	r.au.onRecord = func(e broker.CredEvent) {
+		list, _ := r.st.ListInstances()
+		instanceAtAudit = len(list)
+	}
+	in, err := r.svc.Enable("proj", "fixture", nil, nil, res.NeedsHash, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if instanceAtAudit != 0 {
+		t.Fatalf("instances present when the audit row was written: %d, want 0", instanceAtAudit)
+	}
+	if len(r.au.events) != 1 {
+		t.Fatalf("audit rows = %+v", r.au.events)
+	}
+	e := r.au.events[0]
+	if e.Action != "app_enable" || e.Kind != "app" || e.Name != "proj/fixture" || e.Actor != "web" {
+		t.Fatalf("audit event %+v", e)
+	}
+	for _, want := range []string{"v1.0.0", res.NeedsHash[:12], "prod", "123456789012"[:4], "ce:GetCostAndUsage"} {
+		if !strings.Contains(e.Detail, want) {
+			t.Errorf("detail %q lacks %q", e.Detail, want)
+		}
+	}
+	if len(e.Detail) > 200 {
+		t.Errorf("detail is %d bytes, the audit keeps 200", len(e.Detail))
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(in.ID) {
+		t.Errorf("id %q", in.ID)
+	}
+	got, err := r.st.GetInstance(in.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Enabled || got.Paused != "" || got.Version != "1.0.0" || got.NeedsHash != res.NeedsHash ||
+		got.Project != "proj" || got.App != "fixture" || got.ScheduleHHMM != "07:00" {
+		t.Errorf("instance %+v", got)
+	}
+	if got.Picks != `{"demo":"prod"}` || got.SourcesOn != `["demo"]` || got.Params != `{"window_days":30}` {
+		t.Errorf("picks %s sources %s params %s", got.Picks, got.SourcesOn, got.Params)
+	}
+	// What was confirmed is kept in a form Grows can use.
+	m, err := ConfirmedManifest(got)
+	if err != nil || m.App != "fixture" || m.Version != "1.0.0" || len(m.Sources["demo"].AWS.Actions) != 2 {
+		t.Fatalf("ConfirmedManifest = %+v, %v", m, err)
+	}
+}
+
+func TestEnableAuditFailureLeavesNoInstance(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	r.au.failOn = "app_enable"
+	if _, err := r.svc.Enable("proj", "fixture", nil, nil, res.NeedsHash, "web"); err == nil {
+		t.Fatal("Enable succeeded with the audit down")
+	}
+	if list, _ := r.st.ListInstances(); len(list) != 0 {
+		t.Fatalf("instance written with the audit down: %+v", list)
+	}
+	// With the audit back, the same confirm works.
+	r.au.failOn = ""
+	if _, err := r.svc.Enable("proj", "fixture", nil, nil, res.NeedsHash, "web"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+func TestEnableBindsWhatWasShown(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	// A hash the person never saw.
+	if _, err := r.svc.Enable("proj", "fixture", nil, nil, "0000", "web"); !errors.Is(err, ErrNeedsChanged) {
+		t.Fatalf("stale hash err = %v", err)
+	}
+	// The project changes between preview and confirm: the connection goes away.
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	r.pmu.Lock()
+	r.proj.AWSConnections = []needs.AWSConn{{Name: "dev", Kind: needs.KindAssumeRole, AccountID: "999999999999", Region: "us-east-1"}}
+	r.pmu.Unlock()
+	if _, err := r.svc.Enable("proj", "fixture", nil, nil, res.NeedsHash, "web"); !errors.Is(err, ErrNeedsChanged) {
+		t.Fatalf("changed project err = %v", err)
+	}
+	if len(r.au.events) != 0 {
+		t.Errorf("a refused confirm wrote audit rows: %+v", r.au.events)
+	}
+	if list, _ := r.st.ListInstances(); len(list) != 0 {
+		t.Errorf("a refused confirm made an instance: %+v", list)
+	}
+}
+
+func TestEnableRefusals(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	if _, err := r.svc.Preview("proj", "nope", nil); !errors.Is(err, ErrNoSuchApp) {
+		t.Errorf("unknown app: %v", err)
+	}
+	if _, err := r.svc.Preview("ghost", "fixture", nil); !errors.Is(err, ErrNoProject) {
+		t.Errorf("unknown project: %v", err)
+	}
+	// Two connections and no pick: the person has to choose.
+	r.pmu.Lock()
+	r.proj.AWSConnections = append(r.proj.AWSConnections, needs.AWSConn{Name: "dev", Kind: needs.KindAssumeRole, AccountID: "999999999999", Region: "us-east-1"})
+	r.pmu.Unlock()
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	if _, err := r.svc.Enable("proj", "fixture", nil, nil, res.NeedsHash, "web"); !errors.Is(err, ErrNeedsPick) {
+		t.Errorf("no pick: %v", err)
+	}
+	picks := map[string]string{"demo": "dev"}
+	res, _ = r.svc.Preview("proj", "fixture", picks)
+	in, err := r.svc.Enable("proj", "fixture", picks, nil, res.NeedsHash, "web")
+	if err != nil || in.Picks != `{"demo":"dev"}` {
+		t.Fatalf("with a pick: %+v %v", in, err)
+	}
+	// Already on.
+	if _, err := r.svc.Enable("proj", "fixture", picks, nil, res.NeedsHash, "web"); !errors.Is(err, ErrAlreadyEnabled) {
+		t.Errorf("twice: %v", err)
+	}
+}
+
+func TestEnableParams(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	for name, params := range map[string]map[string]any{
+		"unknown name": {"nope": 1},
+		"wrong type":   {"window_days": "thirty"},
+		"bool as text": {"note": true},
+	} {
+		if _, err := r.svc.Enable("proj", "fixture", nil, params, res.NeedsHash, "web"); !errors.Is(err, ErrBadParam) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if len(r.au.events) != 0 {
+		t.Errorf("refused params wrote audit rows: %+v", r.au.events)
+	}
+	in, err := r.svc.Enable("proj", "fixture", nil, map[string]any{"window_days": 7, "note": "hi"}, res.NeedsHash, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(in.Params), &got); err != nil || got["window_days"] != float64(7) || got["note"] != "hi" {
+		t.Errorf("params = %s %v", in.Params, err)
+	}
+}
+
+func TestDisableKeepsData(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	dir := r.instanceDir(in.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, "state.db")
+	if err := os.WriteFile(statePath, []byte("rows"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.InsertRun(store.Run{ID: "r1", InstanceID: in.ID, Trigger: "now", State: store.StateSucceeded, AppVersion: "1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	r.au.events = nil
+
+	// The audit is down: nothing changes.
+	r.au.failOn = "app_disable"
+	if err := r.svc.Disable("proj", "fixture", "web"); err == nil {
+		t.Fatal("Disable succeeded with the audit down")
+	}
+	if got, _ := r.st.GetInstance(in.ID); !got.Enabled {
+		t.Fatal("disabled with the audit down")
+	}
+	r.au.failOn = ""
+
+	if err := r.svc.Disable("proj", "fixture", "web"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.Enabled {
+		t.Error("still enabled")
+	}
+	if b, err := os.ReadFile(statePath); err != nil || string(b) != "rows" {
+		t.Errorf("state file after disable: %q %v", b, err)
+	}
+	if runs, _ := r.st.ListRuns(in.ID, 0); len(runs) != 1 {
+		t.Errorf("runs after disable: %d", len(runs))
+	}
+	if a := r.au.actions(); len(a) != 1 || a[0] != "app_disable" || r.au.events[0].Name != "proj/fixture" || r.au.events[0].Actor != "web" {
+		t.Errorf("audit %+v", r.au.events)
+	}
+	// Turning off what is off changes nothing and writes nothing.
+	if err := r.svc.Disable("proj", "fixture", "web"); err != nil || len(r.au.events) != 1 {
+		t.Errorf("second disable: err %v, audit %d", err, len(r.au.events))
+	}
+	if err := r.svc.Disable("proj", "nope", "web"); !errors.Is(err, ErrNoInstance) {
+		t.Errorf("no instance: %v", err)
+	}
+}
+
+func TestReenableContinues(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	dir := r.instanceDir(in.ID)
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "state.db"), []byte("rows"), 0o600)
+	r.st.InsertRun(store.Run{ID: "r1", InstanceID: in.ID, Trigger: "now", State: store.StateSucceeded, AppVersion: "1.0.0"})
+	if err := r.svc.Disable("proj", "fixture", "web"); err != nil {
+		t.Fatal(err)
+	}
+
+	again := r.enable(t, "proj")
+	if again.ID != in.ID || !again.CreatedAt.Equal(in.CreatedAt) {
+		t.Fatalf("re-enable made a new instance: %q then %q", in.ID, again.ID)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if !got.Enabled {
+		t.Error("not enabled again")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "state.db")); err != nil || string(b) != "rows" {
+		t.Errorf("state after re-enable: %q %v", b, err)
+	}
+	if runs, _ := r.st.ListRuns(in.ID, 0); len(runs) != 1 {
+		t.Errorf("runs after re-enable: %d", len(runs))
+	}
+	if list, _ := r.st.ListInstances(); len(list) != 1 {
+		t.Errorf("instances = %d", len(list))
+	}
+	if a := r.au.actions(); len(a) != 3 || a[2] != "app_enable" {
+		t.Errorf("audit actions %v", a)
+	}
+}
+
+func seedInstanceData(t *testing.T, r *rig, in store.Instance) {
+	t.Helper()
+	dir := r.instanceDir(in.ID)
+	if err := os.MkdirAll(filepath.Join(dir, "runs", "r1", "report"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "state.db"), []byte("rows"), 0o600)
+	os.WriteFile(filepath.Join(dir, "runs", "r1", "report", "report.md"), []byte("# hi"), 0o600)
+	for i, id := range []string{"r1", "r2"} {
+		started := time.Date(2026, 12, 1+i, 8, 0, 0, 0, time.UTC)
+		if err := r.st.InsertRun(store.Run{ID: id, InstanceID: in.ID, Trigger: "schedule", State: store.StateSucceeded,
+			AppVersion: "1.0.0", StartedAt: started, CreatedAt: started}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.st.AddLedger(in.ID, "2026-12", "demo", 3, 0.03); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteNeedsFactsConfirm(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	seedInstanceData(t, r, in)
+	r.au.events = nil
+
+	facts, token, err := r.svc.DeleteFacts("proj", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.Runs != 2 || facts.Reports != 1 || facts.StateBytes != 4 || token == "" {
+		t.Fatalf("facts %+v token %q", facts, token)
+	}
+	if _, again, _ := r.svc.DeleteFacts("proj", "fixture"); again != token {
+		t.Errorf("token is not stable: %q then %q", token, again)
+	}
+
+	for name, tok := range map[string]string{"none": "", "wrong": "deadbeef"} {
+		if err := r.svc.Delete("proj", "fixture", tok, "web"); !errors.Is(err, ErrFactsChanged) {
+			t.Errorf("%s token: err = %v", name, err)
+		}
+	}
+	if _, err := os.Stat(r.instanceDir(in.ID)); err != nil {
+		t.Errorf("folder gone after a refused delete: %v", err)
+	}
+	if _, err := r.st.GetInstance(in.ID); err != nil {
+		t.Errorf("instance gone after a refused delete: %v", err)
+	}
+	if len(r.au.events) != 0 {
+		t.Errorf("refused deletes wrote audit rows: %+v", r.au.events)
+	}
+
+	// The facts moved on since the warning: another run happened.
+	r.st.InsertRun(store.Run{ID: "r3", InstanceID: in.ID, Trigger: "now", State: store.StateSucceeded,
+		AppVersion: "1.0.0", StartedAt: testNow, CreatedAt: testNow})
+	if err := r.svc.Delete("proj", "fixture", token, "web"); !errors.Is(err, ErrFactsChanged) {
+		t.Fatalf("stale token: err = %v", err)
+	}
+	_, token, _ = r.svc.DeleteFacts("proj", "fixture")
+
+	// The audit is down: nothing is removed.
+	r.au.failOn = "app_delete"
+	if err := r.svc.Delete("proj", "fixture", token, "web"); err == nil {
+		t.Fatal("Delete succeeded with the audit down")
+	}
+	if _, err := os.Stat(r.instanceDir(in.ID)); err != nil {
+		t.Errorf("folder removed with the audit down: %v", err)
+	}
+	if _, err := r.st.GetInstance(in.ID); err != nil {
+		t.Errorf("instance removed with the audit down: %v", err)
+	}
+	r.au.failOn = ""
+
+	if err := r.svc.Delete("proj", "fixture", token, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.instanceDir(in.ID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("folder still there: %v", err)
+	}
+	if _, err := r.st.GetInstance(in.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("instance still there: %v", err)
+	}
+	if runs, _ := r.st.ListRuns(in.ID, 0); len(runs) != 0 {
+		t.Errorf("runs still there: %d", len(runs))
+	}
+	if a := r.au.actions(); len(a) != 1 || a[0] != "app_delete" {
+		t.Fatalf("audit %v", a)
+	}
+	if e := r.au.events[0]; e.Name != "proj/fixture" || e.Actor != "web" || !strings.Contains(e.Detail, "3 runs") {
+		t.Errorf("event %+v", e)
+	}
+	if err := r.svc.Delete("proj", "fixture", token, "web"); !errors.Is(err, ErrNoInstance) {
+		t.Errorf("delete twice: %v", err)
+	}
+}
+
+func TestDeleteRefusedWhileRunning(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.st.InsertRun(store.Run{ID: "live", InstanceID: in.ID, Trigger: "now", State: store.StateRunning, AppVersion: "1.0.0", StartedAt: testNow})
+	_, token, err := r.svc.DeleteFacts("proj", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.au.events = nil
+	if err := r.svc.Delete("proj", "fixture", token, "web"); !errors.Is(err, store.ErrBusy) {
+		t.Fatalf("err = %v, want ErrBusy", err)
+	}
+	if len(r.au.events) != 0 {
+		t.Errorf("a refused delete wrote audit rows: %+v", r.au.events)
+	}
+}
+
+func TestUpgradeGrowthPauses(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	// A second project that has the app turned off keeps the pause too.
+	other := r.enable(t, "other")
+	r.svc.Disable("other", "fixture", "web")
+	r.au.events = nil
+
+	r.svc.SetCatalog(growing(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{in.ID, other.ID} {
+		got, _ := r.st.GetInstance(id)
+		if got.Paused != "need_reconfirm" || got.PauseReason == "" {
+			t.Errorf("%s: paused %q reason %q", id, got.Paused, got.PauseReason)
+		}
+		if got.Version != "1.0.0" {
+			t.Errorf("%s: version moved to %s before the person confirmed", id, got.Version)
+		}
+	}
+	if a := r.au.actions(); len(a) != 2 || a[0] != "app_paused" || a[1] != "app_paused" {
+		t.Fatalf("audit %v", a)
+	}
+	if e := r.au.events[0]; e.Kind != "app" || !strings.Contains(e.Detail, "1.1.0") {
+		t.Errorf("event %+v", e)
+	}
+	// A second load of the same catalog does not pause or write again.
+	if err := r.svc.OnCatalogLoad(); err != nil || len(r.au.events) != 2 {
+		t.Errorf("second load: err %v, audit rows %d", err, len(r.au.events))
+	}
+	if strings.Contains(strings.ToLower(r.au.events[0].Detail), "profile") {
+		t.Errorf("detail says profile: %q", r.au.events[0].Detail)
+	}
+}
+
+func TestUpgradeWithoutGrowthUpdatesQuietly(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.au.events = nil
+
+	r.svc.SetCatalog(moved(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.Paused != "" || got.Version != "1.0.1" || !got.Enabled {
+		t.Fatalf("instance %+v", got)
+	}
+	m, err := ConfirmedManifest(got)
+	if err != nil || m.Version != "1.0.1" || m.Schedule.Default != "0 8 * * 1" {
+		t.Errorf("confirmed manifest %+v %v", m, err)
+	}
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	if got.NeedsHash != res.NeedsHash {
+		t.Errorf("needs hash %s, a fresh resolution gives %s", got.NeedsHash, res.NeedsHash)
+	}
+	if got.ScheduleHHMM != "07:00" {
+		t.Errorf("the person's time of day changed to %s", got.ScheduleHHMM)
+	}
+	if a := r.au.actions(); len(a) != 1 || a[0] != "app_upgrade" || !strings.Contains(r.au.events[0].Detail, "1.0.0") ||
+		!strings.Contains(r.au.events[0].Detail, "1.0.1") {
+		t.Errorf("audit %+v", r.au.events)
+	}
+	// Growth is measured against what was confirmed, not against the last
+	// upgrade: 1.1.0 over the confirmed 1.0.1 still grows.
+	r.svc.SetCatalog(growing(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" {
+		t.Errorf("after growth: %+v", got)
+	}
+}
+
+// A catalog that is back to something that asks for no more than was confirmed
+// ends a wait the catalog caused.
+func TestUpgradeBackToConfirmedEndsTheWait(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.svc.SetCatalog(growing(t))
+	r.svc.OnCatalogLoad()
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" {
+		t.Fatalf("growth did not pause: %+v", got)
+	}
+	r.svc.SetCatalog(moved(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "" || got.PauseReason != "" || got.Version != "1.0.1" {
+		t.Errorf("rollback did not end the wait: %+v", got)
+	}
+}
+
+func TestUpgradeEdges(t *testing.T) {
+	// Same version: no change, no audit row.
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.au.events = nil
+	r.svc.SetCatalog(fixtureCatalog(t, nil))
+	if err := r.svc.OnCatalogLoad(); err != nil || len(r.au.events) != 0 {
+		t.Errorf("same version: err %v audit %d", err, len(r.au.events))
+	}
+	// An app that left the catalog is left as it is.
+	r.svc.SetCatalog(catalog.New(fstest.MapFS{}))
+	if err := r.svc.OnCatalogLoad(); err != nil || len(r.au.events) != 0 {
+		t.Errorf("app gone: err %v audit %d", err, len(r.au.events))
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "" || got.Version != "1.0.0" {
+		t.Errorf("instance changed: %+v", got)
+	}
+
+	// The audit is down: a quiet upgrade changes nothing, and says so.
+	r.svc.SetCatalog(moved(t))
+	r.au.failOn = "*"
+	if err := r.svc.OnCatalogLoad(); err == nil {
+		t.Error("no error with the audit down")
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Version != "1.0.0" {
+		t.Errorf("upgraded with the audit down: %+v", got)
+	}
+	// A growth pause tightens, so it holds even when the audit cannot be
+	// written; the error still comes back.
+	r.svc.SetCatalog(growing(t))
+	if err := r.svc.OnCatalogLoad(); err == nil {
+		t.Error("no error with the audit down")
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" {
+		t.Errorf("not paused with the audit down: %+v", got)
+	}
+}
+
+func TestReconfirmAudited(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	// Nothing to confirm yet.
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	if err := r.svc.Reconfirm("proj", "fixture", nil, res.NeedsHash, "web"); !errors.Is(err, ErrNotPaused) {
+		t.Errorf("not paused: %v", err)
+	}
+	r.svc.SetCatalog(growing(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	r.au.events = nil
+	res, err := r.svc.Preview("proj", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Summary, "ce:GetDimensionValues") && !containsStr(res.Actions, "ce:GetDimensionValues") {
+		t.Fatalf("preview does not show the new action: %v", res.Actions)
+	}
+
+	if err := r.svc.Reconfirm("proj", "fixture", nil, "stale", "web"); !errors.Is(err, ErrNeedsChanged) {
+		t.Errorf("stale hash: %v", err)
+	}
+	r.au.failOn = "app_reconfirm"
+	if err := r.svc.Reconfirm("proj", "fixture", nil, res.NeedsHash, "web"); err == nil {
+		t.Error("Reconfirm succeeded with the audit down")
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" || got.Version != "1.0.0" {
+		t.Errorf("changed with the audit down: %+v", got)
+	}
+	r.au.failOn = ""
+
+	if err := r.svc.Reconfirm("proj", "fixture", nil, res.NeedsHash, "bearer"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.Paused != "" || got.PauseReason != "" || got.Version != "1.1.0" || got.NeedsHash != res.NeedsHash || !got.Enabled {
+		t.Fatalf("instance %+v", got)
+	}
+	m, _ := ConfirmedManifest(got)
+	if m == nil || len(m.Sources["demo"].AWS.Actions) != 3 {
+		t.Errorf("confirmed manifest %+v", m)
+	}
+	if a := r.au.actions(); len(a) != 1 || a[0] != "app_reconfirm" || r.au.events[0].Actor != "bearer" ||
+		r.au.events[0].Name != "proj/fixture" || !strings.Contains(r.au.events[0].Detail, "1.1.0") {
+		t.Errorf("audit %+v", r.au.events)
+	}
+	// Once confirmed, the upgrade is not asked again.
+	r.au.events = nil
+	if err := r.svc.OnCatalogLoad(); err != nil || len(r.au.events) != 0 {
+		t.Errorf("load after confirm: err %v audit %d", err, len(r.au.events))
+	}
+}
+
+func containsStr(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestReenableAfterGrowthIsAFreshConfirm(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.svc.Disable("proj", "fixture", "web")
+	r.svc.SetCatalog(growing(t))
+	r.svc.OnCatalogLoad()
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" {
+		t.Fatalf("not paused: %+v", got)
+	}
+	// Turning it on again shows the new summary, so that confirm clears the pause.
+	again := r.enable(t, "proj")
+	if again.ID != in.ID {
+		t.Fatalf("new instance %s", again.ID)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.Paused != "" || got.Version != "1.1.0" || !got.Enabled {
+		t.Errorf("after re-enable: %+v", got)
+	}
+}
+
+func TestRaiseCeiling(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.st.SetPaused(in.ID, "budget_ceiling", "monthly limit")
+	r.au.events = nil
+
+	// The fixture's ceiling is $5 a month; the raise is to twice that, this month only.
+	if err := r.svc.RaiseCeiling("proj", "fixture", "2026-12", 5, "web"); !errors.Is(err, ErrCeilingMismatch) {
+		t.Errorf("wrong amount: %v", err)
+	}
+	for _, month := range []string{"2026-11", "2027-01", "December", ""} {
+		if err := r.svc.RaiseCeiling("proj", "fixture", month, 10, "web"); !errors.Is(err, ErrBadMonth) {
+			t.Errorf("month %q: %v", month, err)
+		}
+	}
+	r.au.failOn = "app_ceiling_raise"
+	if err := r.svc.RaiseCeiling("proj", "fixture", "2026-12", 10, "web"); err == nil {
+		t.Error("raised with the audit down")
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.CeilingOverride != "{}" || got.Paused != "budget_ceiling" {
+		t.Errorf("changed with the audit down: %+v", got)
+	}
+	r.au.failOn = ""
+
+	if err := r.svc.RaiseCeiling("proj", "fixture", "2026-12", 10, "web"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.CeilingOverride != `{"2026-12":10}` {
+		t.Errorf("override %s", got.CeilingOverride)
+	}
+	if got.Paused != "" {
+		t.Errorf("the ceiling pause stayed: %q", got.Paused)
+	}
+	if a := r.au.actions(); len(a) != 1 || a[0] != "app_ceiling_raise" || !strings.Contains(r.au.events[0].Detail, "2026-12") ||
+		!strings.Contains(r.au.events[0].Detail, "$10.00") {
+		t.Errorf("audit %+v", r.au.events)
+	}
+	// A different pause is not the ceiling's to clear.
+	r.st.SetPaused(in.ID, "need_reconfirm", "asks for more")
+	if err := r.svc.RaiseCeiling("proj", "fixture", "2026-12", 10, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "need_reconfirm" {
+		t.Errorf("another pause was cleared: %+v", got)
+	}
+}
+
+func TestRaiseCeilingNeedsAPaidSource(t *testing.T) {
+	cat := fixtureCatalog(t, nil)
+	r := newRig(t, cat)
+	in := r.enable(t, "proj")
+	// The demo source is off in this instance: no paid API is on, so no ceiling.
+	r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash, SourcesOn: "[]"})
+	if err := r.svc.RaiseCeiling("proj", "fixture", "2026-12", 10, "web"); !errors.Is(err, ErrNoCeiling) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestProjectDeleteRefusedWhileInstanceExists(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	if err := r.svc.CheckProjectDelete("proj"); err != nil {
+		t.Fatalf("no instance: %v", err)
+	}
+	in := r.enable(t, "proj")
+	if err := r.svc.CheckProjectDelete("proj"); !errors.Is(err, ErrProjectHasApps) {
+		t.Fatalf("enabled: %v", err)
+	}
+	// Turned off still counts: its data and history are there.
+	r.svc.Disable("proj", "fixture", "web")
+	err := r.svc.CheckProjectDelete("proj")
+	if !errors.Is(err, ErrProjectHasApps) {
+		t.Fatalf("disabled: %v", err)
+	}
+	if !strings.Contains(err.Error(), "project") || strings.Contains(strings.ToLower(err.Error()), "profile") {
+		t.Errorf("message %q", err)
+	}
+	// Another project is not held back.
+	if err := r.svc.CheckProjectDelete("other"); err != nil {
+		t.Errorf("other project: %v", err)
+	}
+	// Deleting the app frees the project.
+	_, token, _ := r.svc.DeleteFacts("proj", "fixture")
+	if err := r.svc.Delete("proj", "fixture", token, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = in
+}
+
+func TestMessagesSayProject(t *testing.T) {
+	for _, err := range []error{ErrNoProject, ErrNoSuchApp, ErrNoInstance, ErrNeedsChanged, ErrNeedsPick, ErrAlreadyEnabled,
+		ErrBadParam, ErrNotPaused, ErrFactsChanged, ErrCeilingMismatch, ErrBadMonth, ErrNoCeiling, ErrProjectHasApps} {
+		if strings.Contains(strings.ToLower(err.Error()), "profile") {
+			t.Errorf("%q says profile", err)
+		}
+	}
+}

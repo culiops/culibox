@@ -7,6 +7,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -628,4 +629,114 @@ func (s *Store) MonthUSD(instanceID, month string) (float64, error) {
 	var usd float64
 	err := s.db.QueryRow(`SELECT COALESCE(SUM(usd), 0) FROM ledger WHERE instance_id = ? AND month = ?`, instanceID, month).Scan(&usd)
 	return usd, err
+}
+
+// ---- narrow setters ----
+//
+// Each setter writes only its own columns, in one statement, so a runner that
+// pauses an instance and a person who turns it off from the UI cannot undo each
+// other the way a read-modify-write through UpdateInstance can.
+
+// SetEnabled turns the instance on or off. ErrNotFound for an unknown id.
+func (s *Store) SetEnabled(id string, enabled bool) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET enabled = ? WHERE id = ?`, b2i(enabled), id)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
+// SetPaused sets the pause ("" clears it) and its reason. ErrNotFound for an
+// unknown id.
+func (s *Store) SetPaused(id, paused, reason string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ? WHERE id = ?`, paused, reason, id)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
+// ClearPaused clears the pause only while it is still ifPaused, and reports
+// whether it did. A pause another writer set in the meantime stays; an unknown
+// id is (false, nil).
+func (s *Store) ClearPaused(id, ifPaused string) (bool, error) {
+	var done bool
+	err := s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET paused = '', pause_reason = '' WHERE id = ? AND paused = ?`, id, ifPaused)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		done = n > 0
+		return err
+	})
+	return done, err
+}
+
+// Confirmed is what a person confirmed: the app version, the needs they saw
+// (JSON the store does not interpret), the hash of that summary, and the
+// choices behind it. ClearPaused, when set, clears the pause in the same
+// statement if it is still that one.
+type Confirmed struct {
+	Version        string
+	ConfirmedNeeds string
+	NeedsHash      string
+	Params         string // JSON object, "" = {}
+	Picks          string // JSON object, "" = {}
+	SourcesOn      string // JSON array, "" = []
+	ClearPaused    string
+}
+
+// SetConfirmed rewrites the confirmed columns (version, confirmed_needs,
+// needs_hash, params, picks, sources_on) and nothing else. ErrNotFound for an
+// unknown id.
+func (s *Store) SetConfirmed(id string, c Confirmed) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET version = ?, confirmed_needs = ?, needs_hash = ?,
+  params = ?, picks = ?, sources_on = ?,
+  paused = CASE WHEN ? <> '' AND paused = ? THEN '' ELSE paused END,
+  pause_reason = CASE WHEN ? <> '' AND paused = ? THEN '' ELSE pause_reason END
+  WHERE id = ?`, c.Version, c.ConfirmedNeeds, c.NeedsHash, orDefault(c.Params, "{}"), orDefault(c.Picks, "{}"),
+			orDefault(c.SourcesOn, "[]"), c.ClearPaused, c.ClearPaused, c.ClearPaused, c.ClearPaused, id)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
+// SetCeilingOverride raises the paid-API ceiling of one month ("2026-12") to
+// usd, keeping the other months. The read and the write are one transaction.
+// ErrNotFound for an unknown id; an error for a month that is not YYYY-MM or a
+// usd that is not above zero.
+func (s *Store) SetCeilingOverride(id, month string, usd float64) error {
+	if _, err := time.Parse("2006-01", month); err != nil || len(month) != 7 {
+		return fmt.Errorf("apps store: ceiling month %q is not YYYY-MM", month)
+	}
+	if !(usd > 0) {
+		return fmt.Errorf("apps store: ceiling %v is not above zero", usd)
+	}
+	return s.tx(func(tx *sql.Tx) error {
+		var cur string
+		if err := tx.QueryRow(`SELECT ceiling_override FROM instances WHERE id = ?`, id).Scan(&cur); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		m := map[string]float64{}
+		if err := json.Unmarshal([]byte(cur), &m); err != nil {
+			return fmt.Errorf("apps store: ceiling_override of %s is not JSON: %w", id, err)
+		}
+		m[month] = usd
+		b, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE instances SET ceiling_override = ? WHERE id = ?`, string(b), id)
+		return err
+	})
 }

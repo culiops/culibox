@@ -206,6 +206,9 @@ func settingsParts(r rawRow) []Part {
 	if p := libraryParts(r); p != nil {
 		return p
 	}
+	if p := appParts(r); p != nil {
+		return p
+	}
 	if r.a == handbackReviewedAction && (r.b == "clone" || r.b == "in-place") {
 		return compact(txt("Marked reviewed: " + r.e))
 	}
@@ -1021,4 +1024,50 @@ func byteSize(b int64) string {
 		return fmt.Sprintf("%.1f KB", float64(b)/(1<<10))
 	}
 	return strconv.FormatInt(b, 10) + " B"
+}
+
+// appKind is the cred_audit kind of an app lifecycle row (apps.Service); name is
+// "<project>/<app>" and detail is plain words (a version, a hash prefix, counts).
+const appKind = "app"
+
+// appParts: "Turned on app cost-watch in project infra-prod · v1.0.0 · ...", and
+// the same shape for confirm, upgrade, turn off, delete, ceiling raise and pause.
+// nil for any other row (an app action this build does not know falls back to
+// the generic line).
+func appParts(r rawRow) []Part {
+	if r.b != appKind {
+		return nil
+	}
+	var head, tail string
+	switch r.a {
+	case "app_enable":
+		head = "Turned on app "
+	case "app_reconfirm":
+		head = "Confirmed the new needs of app "
+	case "app_upgrade":
+		head = "Upgraded app "
+	case "app_disable":
+		head = "Turned off app "
+	case "app_delete":
+		head, tail = "Deleted app ", " with its data"
+	case "app_ceiling_raise":
+		head = "Raised the paid-API ceiling of app "
+	case "app_paused":
+		head = "Paused app "
+	default:
+		return nil
+	}
+	project, app := "", r.c
+	if i := strings.LastIndex(r.c, "/"); i >= 0 {
+		project, app = r.c[:i], r.c[i+1:]
+	}
+	p := []Part{txt(head), ident(app)}
+	if project != "" {
+		p = append(p, txt(" in project "), ident(project))
+	}
+	p = append(p, txt(tail))
+	if r.e != "" {
+		p = append(p, txt(" · "+r.e))
+	}
+	return compact(p...)
 }
