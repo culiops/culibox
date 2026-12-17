@@ -680,19 +680,6 @@ func TestAgentConvUnsafeOrTooBig(t *testing.T) {
 			plantConv(t, f, "-work/a.jsonl", "a")
 			syscall.Mkfifo(filepath.Join(f.ConvDir(), "-work", "p"), 0o600)
 		}},
-		"too many files": {plant: func(t *testing.T, f *stepbox.Folder) {
-			for i := range 5 {
-				plantConv(t, f, fmt.Sprintf("-work/%d.jsonl", i), "x")
-			}
-		}, caps: func() { maxConvEntries = 4 }},
-		"file too big": {plant: func(t *testing.T, f *stepbox.Folder) {
-			plantConv(t, f, "-work/a.jsonl", "a")
-			plantConv(t, f, "-work/b.jsonl", strings.Repeat("x", 11))
-		}, caps: func() { maxConvFile = 10 }},
-		"total too big": {plant: func(t *testing.T, f *stepbox.Folder) {
-			plantConv(t, f, "-work/a.jsonl", strings.Repeat("x", 8))
-			plantConv(t, f, "-work/b.jsonl", strings.Repeat("x", 8))
-		}, caps: func() { maxConvTotal = 10 }},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -879,5 +866,58 @@ func TestAgentTokenNotInModelOrLog(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), testToken) || !strings.Contains(logs.String(), "keeping the conversation") {
 		t.Errorf("log %q", logs.String())
+	}
+}
+
+// Review C minor 4: a conversation over a size or count cap keeps no conv/ at
+// all (never part of it) and does not fail an analysis that was good: the class
+// stays ok. The line in the log has the token taken out.
+func TestAgentConvOverCapKeepsNothingAndKeepsClass(t *testing.T) {
+	cases := map[string]struct {
+		plant func(t *testing.T, f *stepbox.Folder)
+		caps  func()
+	}{
+		"too many files": {plant: func(t *testing.T, f *stepbox.Folder) {
+			for i := range 5 {
+				plantConv(t, f, fmt.Sprintf("-work/%d.jsonl", i), "x")
+			}
+		}, caps: func() { maxConvEntries = 4 }},
+		"file too big": {plant: func(t *testing.T, f *stepbox.Folder) {
+			plantConv(t, f, "-work/a.jsonl", "a")
+			plantConv(t, f, "-work/b.jsonl", strings.Repeat("x", 11))
+		}, caps: func() { maxConvFile = 10 }},
+		"total too big": {plant: func(t *testing.T, f *stepbox.Folder) {
+			plantConv(t, f, "-work/a.jsonl", strings.Repeat("x", 8))
+			plantConv(t, f, "-work/b.jsonl", strings.Repeat("x", 8))
+		}, caps: func() { maxConvTotal = 10 }},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e, fl, tot := maxConvEntries, maxConvFile, maxConvTotal
+			t.Cleanup(func() { maxConvEntries, maxConvFile, maxConvTotal = e, fl, tot })
+			c.caps()
+			a := newAgentRig(t)
+			a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				c.plant(t, f)
+				plantConv(t, f, "-work/"+testToken, strings.Repeat("y", 40))
+				return stepbox.Result{Stdout: []byte(stream(sessionOf(s), goodOutput, 0.1))}, nil
+			}
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			res := a.runAgent(a.as(1, ""))
+			if !res.Outcome.OK() {
+				t.Fatalf("outcome %+v", res.Outcome)
+			}
+			if _, err := os.Lstat(filepath.Join(a.inst, "runs", testRun, "think", "conv")); err == nil {
+				t.Fatal("part of the conversation was kept")
+			}
+			if _, ok := a.kept("think", "output.json"); !ok {
+				t.Fatal("the good output was not kept")
+			}
+			if !strings.Contains(logs.String(), "keeping the conversation") || strings.Contains(logs.String(), testToken) {
+				t.Fatalf("log %q", logs.String())
+			}
+		})
 	}
 }

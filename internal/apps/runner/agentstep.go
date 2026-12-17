@@ -326,7 +326,7 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's stream could not be kept", Err: streamErr}
 	}
 	if convErr != nil {
-		if result.Outcome.OK() {
+		if result.Outcome.OK() && !errors.Is(convErr, errConvCap) {
 			result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's conversation could not be kept safely", Err: convErr}
 		} else {
 			log.Printf("apps: keeping the conversation of %s/%s: %v", as.RunID, as.Step.ID, redactedErr{err: convErr, token: token})
@@ -568,8 +568,9 @@ type convEntry struct {
 // box-written (and VM-writable on macOS), so it is read first, whole, through
 // the checked descent: real folders only, regular files with one link opened
 // O_NOFOLLOW|O_NONBLOCK, within the entry, file and total caps. A link, any
-// other kind of file or a cap hit is an error and nothing is written; a write
-// that fails partway removes what it wrote.
+// other kind of file is an error and nothing is written. A cap hit is
+// errConvCap: nothing is written either, and the caller keeps the step's class.
+// A write that fails partway removes what it wrote.
 func keepConv(folder *stepbox.Folder, instDir, rel, token string) error {
 	convRel := filepath.Join(filepath.Dir(folder.StateRel()), keptConvDir)
 	list, err := readConv(folder.Base(), convRel)
@@ -578,6 +579,10 @@ func keepConv(folder *stepbox.Folder, instDir, rel, token string) error {
 	}
 	return writeConv(instDir, filepath.Join(rel, keptConvDir), list, token)
 }
+
+// errConvCap marks a conversation over a size or count cap. It is no unsafe
+// entry: the step's class stays, and conv/ is not kept.
+var errConvCap = errors.New("the conversation is over a cap")
 
 func readConv(base, convRel string) ([]convEntry, error) {
 	var list []convEntry
@@ -601,7 +606,7 @@ func readConv(base, convRel string) ([]convEntry, error) {
 		sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 		for _, ent := range ents {
 			if len(list) >= maxConvEntries {
-				return fmt.Errorf("more than %d files and folders", maxConvEntries)
+				return fmt.Errorf("more than %d files and folders: %w", maxConvEntries, errConvCap)
 			}
 			name := ent.Name()
 			child := filepath.Join(dirRel, name)
@@ -619,6 +624,9 @@ func readConv(base, convRel string) ([]convEntry, error) {
 				}
 			case st.Mode().IsRegular():
 				f, err := state.OpenPlain(root, name, maxConvFile)
+				if errors.Is(err, state.ErrTooLarge) {
+					return fmt.Errorf("%s is over %d bytes: %w", child, maxConvFile, errConvCap)
+				}
 				if err != nil {
 					return fmt.Errorf("%s: %w", child, err)
 				}
@@ -628,10 +636,10 @@ func readConv(base, convRel string) ([]convEntry, error) {
 					return err
 				}
 				if int64(len(data)) > maxConvFile {
-					return fmt.Errorf("%s is over %d bytes", child, maxConvFile)
+					return fmt.Errorf("%s is over %d bytes: %w", child, maxConvFile, errConvCap)
 				}
 				if total += int64(len(data)); total > maxConvTotal {
-					return fmt.Errorf("the conversation is over %d bytes", maxConvTotal)
+					return fmt.Errorf("the conversation is over %d bytes: %w", maxConvTotal, errConvCap)
 				}
 				list = append(list, convEntry{rel: child, data: data})
 			default:
