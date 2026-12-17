@@ -657,6 +657,25 @@ func openRegular(r *os.Root, name string, max int64) (*os.File, int64, error) {
 	return f, st.Size(), nil
 }
 
+// OpenPlain opens name in r for reading by the runner, for files a step box
+// (or the macOS VM) wrote: the checks of the state commit's own reads. Lstat
+// must say regular file, the open is O_NOFOLLOW|O_NONBLOCK, what opened must
+// be the file Lstat'd, the size is within max (ErrTooLarge) and the file has
+// exactly one hard link, so a link to a host file the box could reach is never
+// read (ErrNotRegular). A missing file wraps fs.ErrNotExist. name may have
+// folders; os.Root keeps the whole path inside r.
+func OpenPlain(r *os.Root, name string, max int64) (*os.File, error) {
+	f, _, err := openRegular(r, name, max)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || linkCount(st) != 1 {
+		f.Close()
+		return nil, fmt.Errorf("%s has more than one hard link: %w", name, ErrNotRegular)
+	}
+	return f, nil
+}
+
 // copyCapped copies src to dst and fails with ErrTooLarge if src yields more
 // than max bytes (a file that grew after the size check).
 func copyCapped(dst io.Writer, src io.Reader, max int64) error {
