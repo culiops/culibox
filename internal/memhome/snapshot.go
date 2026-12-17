@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"sort"
 	"strings"
 
@@ -130,7 +131,8 @@ func SyncSnapshot(src string, dst *os.Root) (SnapshotResult, error) {
 
 // writeReplace writes data to name through a temp file and rename, mode 0600.
 func writeReplace(root *os.Root, name string, data []byte) error {
-	tmp := ".tmp-" + name
+	dir, base := path.Split(name)
+	tmp := dir + ".culibox-" + base + ".tmp"
 	_ = root.Remove(tmp)
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
