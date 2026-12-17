@@ -893,3 +893,214 @@ func TestDocsHomeOtherAgentInstructionNames(t *testing.T) {
 		}
 	}
 }
+
+// trackedCalls counts the whole-index listings recorded since the last reset.
+func (f *docsFx) trackedCalls() int {
+	f.rec.mu.Lock()
+	defer f.rec.mu.Unlock()
+	n := 0
+	for _, c := range f.rec.calls {
+		if i := slices.Index(c.args, "ls-files"); i >= 0 && len(c.args) == i+2 && c.args[i+1] == "-z" {
+			n++
+		}
+	}
+	return n
+}
+
+// An index replaced in place by one of the same size, in the same mtime tick
+// and on the same inode, still gets listed again: the key holds its checksum.
+func TestDocsHomeTrackedCacheKeysOnIndexChecksum(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	idx := filepath.Join(f.of, ".git", "index")
+	f.host("out/a.md", "same\n")
+	f.host("out/b.md", "same\n")
+	fixtureGit(t, f.of, "add", "-f", "--", "out/a.md")
+	withA, err := os.ReadFile(idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, f.of, "rm", "-q", "--cached", "--", "out/a.md")
+	fixtureGit(t, f.of, "add", "-f", "--", "out/b.md")
+	withB, err := os.ReadFile(idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withA) != len(withB) || bytes.Equal(withA, withB) {
+		t.Fatalf("fixture: want two indexes of one size, %d and %d bytes", len(withA), len(withB))
+	}
+	for _, p := range []string{"out/a.md", "out/b.md"} {
+		if err := os.Remove(filepath.Join(f.of, p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick := time.Unix(1_700_000_000, 0)
+	put := func(b []byte) {
+		t.Helper()
+		fh, err := os.OpenFile(idx, os.O_WRONLY|os.O_TRUNC, 0) // in place: the same inode
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fh.Write(b); err != nil {
+			t.Fatal(err)
+		}
+		if err := fh.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(idx, tick, tick); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(withA)
+	f.box("out/c.md", "c\n")
+	f.run() // lists the index with out/a.md tracked
+	f.rec.reset()
+	f.run()
+	if n := f.trackedCalls(); n != 0 {
+		t.Fatalf("fixture: an unchanged index was listed again: %d", n)
+	}
+	put(withB)
+	f.box("out/b.md", "box\n")
+	f.rec.reset()
+	f.run()
+	if n := f.trackedCalls(); n != 1 {
+		t.Fatalf("an index with another checksum was not listed again: %d listings", n)
+	}
+	if _, ok := f.read("out/b.md"); ok {
+		t.Fatal("a path the new index tracks was written")
+	}
+}
+
+// failListGit fails, or garbles, the whole-index listing; every other call goes to git.
+type failListGit struct {
+	*recGit
+	mode string // "error", "over" (one entry past the token cap), "cut" (no final NUL)
+}
+
+func isListing(args []string) bool {
+	i := slices.Index(args, "ls-files")
+	return i >= 0 && len(args) == i+2 && args[i+1] == "-z"
+}
+
+func (g failListGit) Stream(ctx context.Context, dir string, env []string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	if !isListing(args) {
+		return g.recGit.Stream(ctx, dir, env, stdin, stdout, args...)
+	}
+	switch g.mode {
+	case "over":
+		_, err := stdout.Write(append(bytes.Repeat([]byte("a"), maxRawToken+1), 0))
+		if err != nil {
+			return err
+		}
+		return nil
+	case "cut":
+		_, err := stdout.Write([]byte("out/x.md\x00out/y"))
+		return err
+	}
+	return errors.New("git ls-files failed")
+}
+
+// listRunOnlyGit is a git that cannot stream: the listing goes through Run, whose
+// output cap (maxGitStdout) the real runner enforces as an error.
+type listRunOnlyGit struct{ g *recGit }
+
+func (r listRunOnlyGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	if isListing(args) {
+		return nil, errors.New("git output is larger than the cap")
+	}
+	return r.g.Run(ctx, dir, env, args...)
+}
+
+func (r listRunOnlyGit) RunStdin(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	return r.g.RunStdin(ctx, dir, env, stdin, args...)
+}
+
+// A listing that fails, overflows or is cut short copies nothing, writes
+// nothing into clone_of or the ledger, and says so.
+func TestDocsHomeTrackedListingFailsClosed(t *testing.T) {
+	t.Parallel()
+	for name, mk := range map[string]func(*recGit) Git{
+		"error":    func(r *recGit) Git { return failListGit{r, "error"} },
+		"over cap": func(r *recGit) Git { return failListGit{r, "over"} },
+		"cut":      func(r *recGit) Git { return failListGit{r, "cut"} },
+		"run cap":  func(r *recGit) Git { return listRunOnlyGit{r} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDocsFx(t)
+			f.box("out/x.md", "x\n")
+			res := DocsHome(context.Background(), mk(f.rec), DocsRequest{Of: f.of, Dir: f.dir, DataDir: f.data, Home: f.home})
+			if !strings.Contains(res.Error, "cannot list the files tracked at home") || res.Copied != 0 {
+				t.Fatalf("res = %+v, want the listing error and no copy", res)
+			}
+			if _, ok := f.read("out/x.md"); ok {
+				t.Fatal("a doc was copied without a listing")
+			}
+			if _, err := os.Stat(filepath.Join(f.data, "docs-home")); err == nil {
+				t.Fatal("a ledger was written by a run that could not list")
+			}
+		})
+	}
+}
+
+// An index CuliBox cannot key (missing, a symlink, or behind a .git file of a
+// linked worktree) is listed at every run, never reused: a path tracked since
+// the last run is still never written.
+func TestDocsHomeUnkeyedIndexIsListedEveryRun(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(t *testing.T, f *docsFx){
+		"missing": func(t *testing.T, f *docsFx) {
+			if err := os.Rename(filepath.Join(f.of, ".git", "index"), filepath.Join(f.of, ".git", "index.saved")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"symlink": func(t *testing.T, f *docsFx) {
+			idx := filepath.Join(f.of, ".git", "index")
+			if err := os.Rename(idx, idx+".real"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("index.real", idx); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newDocsFx(t)
+			setup(t, f)
+			f.box("out/first.md", "1\n")
+			f.run()
+			f.rec.reset()
+			f.run()
+			if n := f.trackedCalls(); n != 1 {
+				t.Fatalf("an unkeyed index was reused: %d listings on the second run", n)
+			}
+		})
+	}
+	t.Run("linked worktree", func(t *testing.T) {
+		f := newDocsFx(t)
+		wt := filepath.Join(filepath.Dir(f.of), "linked")
+		fixtureGit(t, f.of, "worktree", "add", "-q", wt)
+		if fi, err := os.Lstat(filepath.Join(wt, ".git")); err != nil || fi.IsDir() {
+			t.Fatalf("fixture: .git of a linked worktree should be a file: %v %v", fi, err)
+		}
+		run := func() DocsResult {
+			return DocsHome(context.Background(), f.rec, DocsRequest{Of: wt, Dir: f.dir, DataDir: f.data, Home: f.home})
+		}
+		writeMode(t, filepath.Join(wt, "out/later.md"), "host\n")
+		f.box("out/first.md", "1\n")
+		run()
+		fixtureGit(t, wt, "add", "-f", "--", "out/later.md")
+		if err := os.Remove(filepath.Join(wt, "out/later.md")); err != nil {
+			t.Fatal(err)
+		}
+		f.box("out/later.md", "box\n")
+		f.rec.reset()
+		run()
+		if n := f.trackedCalls(); n != 1 {
+			t.Fatalf("the linked worktree's index was reused: %d listings", n)
+		}
+		if _, err := os.Lstat(filepath.Join(wt, "out/later.md")); err == nil {
+			t.Fatal("a path the worktree tracks was written")
+		}
+	})
+}

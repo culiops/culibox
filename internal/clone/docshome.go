@@ -888,16 +888,24 @@ type trackedDocs struct {
 // repo runs no git at all.
 var docsTrackedCache sync.Map // of -> *trackedDocs
 
-// indexStamp is the Lstat of clone_of's .git/index (size, mtime, inode), ""
-// when it cannot be read: then the listing is never reused. Git writes a new
-// index by rename, so any change gives a new inode.
+// indexStamp keys clone_of's .git/index: its size, mtime and inode, and its
+// trailing checksum (the last 32 bytes hold the SHA-1 trailer of 20 bytes, or
+// the SHA-256 one), so an index rewritten in place within one mtime tick at
+// the same size still gets a new key. It is read with no link followed; ""
+// when it cannot be (missing, a link, not a regular file, behind a .git file):
+// then the listing is never reused.
 func indexStamp(root *os.Root) string {
-	fi, err := root.Lstat(".git/index")
-	if err != nil || !fi.Mode().IsRegular() {
+	f, fi, ok := boxread.OpenIn(root, ".git/index")
+	if !ok {
 		return ""
 	}
+	defer f.Close()
 	k := keyOf(fi)
-	return fmt.Sprintf("%d:%d:%d", k.Size, k.MtimeNs, k.Ino)
+	tail := make([]byte, min(k.Size, 32))
+	if _, err := f.ReadAt(tail, k.Size-int64(len(tail))); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d:%d:%x", k.Size, k.MtimeNs, k.Ino, tail)
 }
 
 // isTracked reports whether git tracks rel in clone_of, listing the index at
