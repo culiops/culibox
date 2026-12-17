@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/culiops/culibox/internal/memhome"
 )
@@ -34,28 +35,28 @@ func (s *Store) syncMemoryLinks(cr *os.Root, on bool) error {
 	if !on {
 		return s.unlinkMemory(cr)
 	}
-	dr, err := os.OpenRoot(s.defaultDir)
+	// The default dir is the user's own: its projects dir or a memory dir may be
+	// a symlink (another disk, a dotfiles repo), so resolve and read the real path.
+	proj, err := filepath.EvalSymlinks(filepath.Join(s.defaultDir, projectsDir))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			if _, lerr := os.Lstat(filepath.Join(s.defaultDir, projectsDir)); lerr != nil {
+				return nil // really absent; a dangling link is an error below
+			}
 		}
 		return err
 	}
-	defer dr.Close()
-	ents, err := fs.ReadDir(dr.FS(), projectsDir)
+	ents, err := os.ReadDir(proj)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
 		return err
 	}
 	var errs []error
 	for _, e := range ents {
 		slug := e.Name()
-		if !e.IsDir() { // a symlinked or plain file entry is not a project folder
-			continue
+		if fi, err := os.Stat(filepath.Join(proj, slug)); err != nil || !fi.IsDir() {
+			continue // not a project folder
 		}
-		if fi, err := dr.Lstat(filepath.Join(projectsDir, slug, memoryDir)); err != nil || !fi.IsDir() {
+		if fi, err := os.Stat(filepath.Join(proj, slug, memoryDir)); err != nil || !fi.IsDir() {
 			continue // no memory to share yet
 		}
 		if err := s.linkMemory(cr, slug); err != nil {
@@ -88,7 +89,11 @@ func (s *Store) linkMemory(cr *os.Root, slug string) error {
 			return err
 		}
 		if absent {
-			if err := cr.Mkdir(rel, 0o700); err != nil {
+			// A live host session may have made it since the Lstat.
+			if err := cr.Mkdir(rel, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			if ok, _, err := realDirOrAbsent(cr, rel); err != nil || !ok {
 				return err
 			}
 		} else if !ok {
@@ -105,7 +110,10 @@ func (s *Store) linkMemory(cr *os.Root, slug string) error {
 		// Files in it are the account's own notes: Task 11 merges them. Remove
 		// fails on a non-empty folder, which is exactly "leave it".
 		if err := cr.Remove(mem); err != nil {
-			return nil
+			if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, fs.ErrExist) {
+				return nil
+			}
+			return err
 		}
 	default:
 		return nil // a link elsewhere, or a file
@@ -169,12 +177,7 @@ func (s *Store) LinkProjectMemory(name, cwd string) error {
 	if err := os.MkdirAll(s.defaultDir, 0o700); err != nil {
 		return err
 	}
-	dr, err := os.OpenRoot(s.defaultDir)
-	if err != nil {
-		return err
-	}
-	defer dr.Close()
-	if err := dr.MkdirAll(filepath.Join(projectsDir, slug, memoryDir), 0o700); err != nil {
+	if err := s.ensureDefaultMemory(slug); err != nil {
 		return err
 	}
 	cfgRel := filepath.Join(accountsDir, name, "claude")
@@ -187,4 +190,39 @@ func (s *Store) LinkProjectMemory(name, cwd string) error {
 	}
 	defer cr.Close()
 	return s.linkMemory(cr, slug)
+}
+
+// ensureDefaultMemory makes the default's projects/<slug>/memory (0700), going
+// through symlinks in the user's own dir the way Claude Code does.
+func (s *Store) ensureDefaultMemory(slug string) error {
+	proj := filepath.Join(s.defaultDir, projectsDir)
+	if _, err := os.Lstat(proj); errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(proj, 0o700); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(proj)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(real, slug)
+	mem := filepath.Join(dir, memoryDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(mem); errors.Is(err, fs.ErrNotExist) {
+		return os.Mkdir(mem, 0o700)
+	} else if err != nil {
+		return err
+	}
+	fi, err := os.Stat(mem) // follows a link; a dangling one fails here
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a folder", mem)
+	}
+	return nil
 }

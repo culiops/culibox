@@ -63,17 +63,6 @@ func TestInheritLinksEveryProjectMemory(t *testing.T) {
 	}
 }
 
-func contains(s, sub string) bool { return len(sub) > 0 && filepathContains(s, sub) }
-
-func filepathContains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
-}
-
 func TestInheritLinkReplacesOnlyAnEmptyDir(t *testing.T) {
 	s, _ := newStore(t)
 	for _, n := range []string{"empty", "full", "ok", "else"} {
@@ -192,9 +181,13 @@ func TestLinkProjectMemoryAtHostSpawn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+filepath.Join(repo, ".git", "worktrees", "wt")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(acctMem(r, slug)); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.LinkProjectMemory("work", wt); err != nil {
 		t.Fatal(err)
 	}
+	wantLink(t, acctMem(r, slug), defMem(s, slug))
 	if got := memhome.ClaudeProjectSlug(memhome.ClaudeProjectRoot(wt)); got != slug {
 		t.Fatalf("worktree slug %q != main %q", got, slug)
 	}
@@ -249,5 +242,62 @@ func TestInheritLinkDoesNotFollowPlantedSlugDir(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(out); len(ents) != 0 {
 		t.Fatalf("wrote through a symlink: %v", ents)
+	}
+}
+
+func TestInheritMemoryErrorKeepsOtherLinksTracked(t *testing.T) {
+	s, _ := newStore(t)
+	mustFile(t, filepath.Join(s.defaultDir, "CLAUDE.md"))
+	// a default projects dir that is a dangling link: the memory pass fails
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), filepath.Join(s.defaultDir, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Create(Account{Name: "work", Provider: ProviderClaude, InheritPersonal: true})
+	if err != nil {
+		t.Fatalf("Create must not fail on memory links: %v", err)
+	}
+	wantLink(t, filepath.Join(r.ConfigDir, "CLAUDE.md"), filepath.Join(s.defaultDir, "CLAUDE.md"))
+	b, err := os.ReadFile(filepath.Join(r.ConfigDir, manifestName))
+	if err != nil || !strings.Contains(string(b), "CLAUDE.md") {
+		t.Fatalf("manifest must track the links: %s %v", b, err)
+	}
+	if _, err := s.Update("work", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(r.ConfigDir, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Fatalf("inherit off leaves a link: %v", err)
+	}
+}
+
+// The default dir is the user's own: a symlinked projects dir or memory dir
+// there is resolved and linked; the link target stays the unresolved path.
+func TestInheritLinksThroughSymlinkedDefaultSide(t *testing.T) {
+	s, _ := newStore(t)
+	other := t.TempDir()
+	mustDir(t, filepath.Join(other, "p", "a", "memory"))
+	if err := os.Symlink(filepath.Join(other, "p"), filepath.Join(s.defaultDir, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	mem := t.TempDir()
+	mustDir(t, filepath.Join(other, "p", "b"))
+	if err := os.Symlink(mem, filepath.Join(other, "p", "b", "memory")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Create(Account{Name: "work", Provider: ProviderClaude, InheritPersonal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLink(t, acctMem(r, "a"), defMem(s, "a"))
+	wantLink(t, acctMem(r, "b"), defMem(s, "b"))
+
+	// at spawn: a new repo creates its memory through the symlinked projects dir
+	repo := t.TempDir()
+	if err := s.LinkProjectMemory("work", repo); err != nil {
+		t.Fatal(err)
+	}
+	slug := memhome.ClaudeProjectSlug(memhome.ClaudeProjectRoot(repo))
+	wantLink(t, acctMem(r, slug), defMem(s, slug))
+	if fi, err := os.Stat(filepath.Join(other, "p", slug, "memory")); err != nil || !fi.IsDir() {
+		t.Fatalf("memory made behind the symlink: %v", err)
 	}
 }
