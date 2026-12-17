@@ -16,7 +16,6 @@ import (
 // NeedsHash.
 func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	var reads, writes []string
-	var limited bool
 	for _, st := range r.Sources {
 		src := m.Sources[st.Name]
 		if !st.On || src.AWS == nil {
@@ -26,6 +25,11 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 		if st.AWS {
 			where = "account " + shortAccount(st.AccountID)
 		}
+		// The caveat stays with the source it is about, on its reads and on
+		// its changes alike.
+		if st.AWS && !st.Narrowed {
+			where += " " + notNarrowed
+		}
 		rd, wr := splitActions(src.AWS.Actions)
 		if len(rd) > 0 {
 			reads = append(reads, joinWords(rd)+" of "+where)
@@ -33,20 +37,13 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 		if len(wr) > 0 {
 			writes = append(writes, joinWords(wr)+" of "+where)
 		}
-		if st.AWS && !st.Narrowed {
-			limited = true
-		}
 	}
 
 	parts := make([]string, 0, 8)
 	if len(reads) == 0 {
 		parts = append(parts, "Reads no cloud account")
 	} else {
-		s := "Reads " + joinWords(reads)
-		if limited {
-			s += " (this connection cannot be limited to these actions)"
-		}
-		parts = append(parts, s)
+		parts = append(parts, "Reads "+joinWords(reads))
 	}
 
 	reach := make([]string, 0, len(r.Hosts)+1)
@@ -80,7 +77,7 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	}
 	parts = append(parts, when)
 
-	var costs []string
+	var costs, firsts []string
 	for _, st := range r.Sources {
 		pa := m.Sources[st.Name].PaidAPI
 		if !st.On || pa == nil {
@@ -91,11 +88,17 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 			run = "about " + money(float64(pa.TypicalRequests)*pa.USDPerRequest)
 		}
 		costs = append(costs, fmt.Sprintf("%s a run in %s fees, at most %s a month", run, pa.Name, money(pa.PerMonthUSD)))
+		// R14: the first run's cap is the backfill, well above a normal run.
+		if pa.BackfillRequests > 0 {
+			firsts = append(firsts, fmt.Sprintf("the first run may use up to %d %s requests (%s) to fill history",
+				pa.BackfillRequests, pa.Name, money(float64(pa.BackfillRequests)*pa.USDPerRequest)))
+		}
 	}
 	if len(costs) == 0 {
 		parts = append(parts, "no paid API fees")
 	} else {
 		parts = append(parts, costs...)
+		parts = append(parts, firsts...)
 	}
 
 	n := 0
@@ -114,6 +117,9 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	}
 	return strings.Join(parts, " · ")
 }
+
+// notNarrowed is the known limit of an sso_direct connection (§8 layer 2).
+const notNarrowed = "(this connection cannot be limited to these actions)"
 
 // perRun is what "one agent run ..." says when the schedule is not weekly.
 const perRun = "each time it runs"

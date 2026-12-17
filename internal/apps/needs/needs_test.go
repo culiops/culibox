@@ -43,6 +43,22 @@ func okProject(conns ...AWSConn) Project {
 	}
 }
 
+func mustResolve(t *testing.T, m *manifest.Manifest, p Project, choices map[string]string) *Resolution {
+	t.Helper()
+	r, err := Resolve(m, p, choices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestResolveNilManifestIsAnError(t *testing.T) {
+	r, err := Resolve(nil, okProject(connA), nil)
+	if err == nil || r != nil {
+		t.Fatalf("got %v, %v", r, err)
+	}
+}
+
 func source(t *testing.T, r *Resolution, name string) SourceState {
 	t.Helper()
 	for _, s := range r.Sources {
@@ -61,7 +77,7 @@ func TestKindsMatchConfig(t *testing.T) {
 }
 
 func TestResolveOneConnectionFills(t *testing.T) {
-	r := Resolve(fixture(t), okProject(connA), nil)
+	r := mustResolve(t, fixture(t), okProject(connA), nil)
 	s := source(t, r, "demo")
 	if !s.On || s.Connection != "main-read" || s.AccountID != "123456789012" {
 		t.Fatalf("source = %+v", s)
@@ -76,7 +92,7 @@ func TestResolveOneConnectionFills(t *testing.T) {
 
 func TestResolveTwoConnectionsAsksOnePick(t *testing.T) {
 	// Options come back sorted, whatever order the project lists them in.
-	r := Resolve(fixture(t), okProject(connB, connA), nil)
+	r := mustResolve(t, fixture(t), okProject(connB, connA), nil)
 	if len(r.Picks) != 1 {
 		t.Fatalf("picks = %+v", r.Picks)
 	}
@@ -91,7 +107,7 @@ func TestResolveTwoConnectionsAsksOnePick(t *testing.T) {
 	pending := r.NeedsHash
 
 	// A valid choice fills it and changes what was shown.
-	r2 := Resolve(fixture(t), okProject(connB, connA), map[string]string{"demo": "side-read"})
+	r2 := mustResolve(t, fixture(t), okProject(connB, connA), map[string]string{"demo": "side-read"})
 	if len(r2.Picks) != 0 {
 		t.Fatalf("picks after a choice = %+v", r2.Picks)
 	}
@@ -102,7 +118,7 @@ func TestResolveTwoConnectionsAsksOnePick(t *testing.T) {
 	if r2.NeedsHash == pending {
 		t.Fatal("a pick must change the needs hash")
 	}
-	r3 := Resolve(fixture(t), okProject(connB, connA), map[string]string{"demo": "main-read"})
+	r3 := mustResolve(t, fixture(t), okProject(connB, connA), map[string]string{"demo": "main-read"})
 	if r3.NeedsHash == r2.NeedsHash {
 		t.Fatal("a different connection must give a different hash")
 	}
@@ -111,7 +127,7 @@ func TestResolveTwoConnectionsAsksOnePick(t *testing.T) {
 func TestResolveChoiceOfMissingConnection(t *testing.T) {
 	// A connection confirmed earlier and since removed: unmet, and the other
 	// connection is offered again.
-	r := Resolve(fixture(t), okProject(connA, connB), map[string]string{"demo": "gone"})
+	r := mustResolve(t, fixture(t), okProject(connA, connB), map[string]string{"demo": "gone"})
 	if len(r.Unmet) != 1 || r.Unmet[0].Kind != UnmetConnection || r.Unmet[0].Connection != "gone" || r.Unmet[0].Source != "demo" {
 		t.Fatalf("unmet = %+v", r.Unmet)
 	}
@@ -122,14 +138,14 @@ func TestResolveChoiceOfMissingConnection(t *testing.T) {
 		t.Fatalf("picks = %+v", r.Picks)
 	}
 	// No connection left at all: add one.
-	r = Resolve(fixture(t), okProject(), map[string]string{"demo": "gone"})
+	r = mustResolve(t, fixture(t), okProject(), map[string]string{"demo": "gone"})
 	if len(r.Unmet) != 1 || r.Unmet[0].Fix != FixAddConnection {
 		t.Fatalf("unmet = %+v", r.Unmet)
 	}
 }
 
 func TestResolveNoConnectionSourceOff(t *testing.T) {
-	r := Resolve(fixture(t), okProject(), nil)
+	r := mustResolve(t, fixture(t), okProject(), nil)
 	s := source(t, r, "demo")
 	if s.On || s.Connection != "" {
 		t.Fatalf("source = %+v", s)
@@ -145,7 +161,7 @@ func TestResolveNoConnectionSourceOff(t *testing.T) {
 	// An off source needs no host: the project may lack ce.us-east-1 entirely.
 	p := okProject()
 	p.EffectiveEgress = Egress{Allow: []string{"api.anthropic.com"}}
-	if r := Resolve(fixture(t), p, nil); len(r.Unmet) != 0 {
+	if r := mustResolve(t, fixture(t), p, nil); len(r.Unmet) != 0 {
 		t.Fatalf("unmet = %+v", r.Unmet)
 	}
 	if strings.Contains(r.Summary, "ce.us-east-1") || strings.Contains(r.Summary, "Cost Explorer") {
@@ -155,14 +171,14 @@ func TestResolveNoConnectionSourceOff(t *testing.T) {
 
 func TestResolveUnknownKindIsNotASource(t *testing.T) {
 	odd := AWSConn{Name: "odd", Kind: "future_kind", AccountID: "111122223333"}
-	r := Resolve(fixture(t), okProject(odd), nil)
+	r := mustResolve(t, fixture(t), okProject(odd), nil)
 	if s := source(t, r, "demo"); s.On {
 		t.Fatalf("a kind the engine does not know must not serve a source: %+v", s)
 	}
 }
 
 func TestResolveSSODirectFlagsNoNarrowing(t *testing.T) {
-	r := Resolve(fixture(t), okProject(connS), nil)
+	r := mustResolve(t, fixture(t), okProject(connS), nil)
 	s := source(t, r, "demo")
 	if !s.On || s.Connection != "sso-all" || !s.AWS || s.Narrowed {
 		t.Fatalf("source = %+v", s)
@@ -170,7 +186,7 @@ func TestResolveSSODirectFlagsNoNarrowing(t *testing.T) {
 	if !strings.Contains(r.Summary, "this connection cannot be limited to these actions") {
 		t.Fatalf("summary lacks the known limit: %s", r.Summary)
 	}
-	ok := Resolve(fixture(t), okProject(connA), nil)
+	ok := mustResolve(t, fixture(t), okProject(connA), nil)
 	if strings.Contains(ok.Summary, "cannot be limited") {
 		t.Fatalf("assume_role can be limited: %s", ok.Summary)
 	}
@@ -182,7 +198,7 @@ func TestResolveSSODirectFlagsNoNarrowing(t *testing.T) {
 func TestResolveHostNotAllowed(t *testing.T) {
 	p := okProject(connA)
 	p.EffectiveEgress = Egress{Allow: []string{"api.anthropic.com", "ce.us-east-1.amazonaws.com"}}
-	r := Resolve(fixture(t), p, nil)
+	r := mustResolve(t, fixture(t), p, nil)
 	if len(r.Unmet) != 1 {
 		t.Fatalf("unmet = %+v", r.Unmet)
 	}
@@ -198,7 +214,7 @@ func TestResolveHostNotAllowed(t *testing.T) {
 func TestResolveAgentHostNeedsCeiling(t *testing.T) {
 	p := okProject(connA)
 	p.EffectiveEgress = Egress{Allow: []string{"*.amazonaws.com"}}
-	r := Resolve(fixture(t), p, nil)
+	r := mustResolve(t, fixture(t), p, nil)
 	if len(r.Unmet) != 1 || r.Unmet[0].Host != "api.anthropic.com" || r.Unmet[0].Fix != FixAddHost || r.Unmet[0].Source != "" {
 		t.Fatalf("unmet = %+v", r.Unmet)
 	}
@@ -207,7 +223,7 @@ func TestResolveAgentHostNeedsCeiling(t *testing.T) {
 func TestResolveOpenEgressCoversEverything(t *testing.T) {
 	p := okProject(connA)
 	p.EffectiveEgress = Egress{Open: true}
-	if r := Resolve(fixture(t), p, nil); len(r.Unmet) != 0 {
+	if r := mustResolve(t, fixture(t), p, nil); len(r.Unmet) != 0 {
 		t.Fatalf("unmet = %+v", r.Unmet)
 	}
 }
@@ -215,7 +231,7 @@ func TestResolveOpenEgressCoversEverything(t *testing.T) {
 func TestResolveAccountWithoutToken(t *testing.T) {
 	p := okProject(connA)
 	p.AccountHasToken = false
-	r := Resolve(fixture(t), p, nil)
+	r := mustResolve(t, fixture(t), p, nil)
 	if len(r.Unmet) != 1 {
 		t.Fatalf("unmet = %+v", r.Unmet)
 	}
@@ -225,7 +241,7 @@ func TestResolveAccountWithoutToken(t *testing.T) {
 	// An app with no agent step needs no account token.
 	m := fixture(t)
 	m.Steps = slices.DeleteFunc(m.Steps, func(s manifest.Step) bool { return s.Kind == "agent" })
-	if r := Resolve(m, p, nil); len(r.Unmet) != 0 {
+	if r := mustResolve(t, m, p, nil); len(r.Unmet) != 0 {
 		t.Fatalf("code-only app: unmet = %+v", r.Unmet)
 	}
 }
@@ -274,16 +290,16 @@ func TestResolveDoesNotChangeTheManifest(t *testing.T) {
 	m := fixture(t)
 	before := *m
 	beforeHosts := slices.Clone(m.Sources["demo"].Egress)
-	Resolve(m, okProject(connA), nil)
+	mustResolve(t, m, okProject(connA), nil)
 	if !slices.Equal(beforeHosts, m.Sources["demo"].Egress) || before.Steps[0].ID != m.Steps[0].ID {
 		t.Fatal("Resolve changed the manifest")
 	}
 }
 
 func TestResolveIsDeterministic(t *testing.T) {
-	a := Resolve(fixture(t), okProject(connB, connA), map[string]string{"demo": "main-read"})
+	a := mustResolve(t, fixture(t), okProject(connB, connA), map[string]string{"demo": "main-read"})
 	for i := 0; i < 20; i++ {
-		b := Resolve(fixture(t), okProject(connA, connB), map[string]string{"demo": "main-read"})
+		b := mustResolve(t, fixture(t), okProject(connA, connB), map[string]string{"demo": "main-read"})
 		if a.NeedsHash != b.NeedsHash || a.Summary != b.Summary {
 			t.Fatalf("run %d differs", i)
 		}
@@ -291,7 +307,7 @@ func TestResolveIsDeterministic(t *testing.T) {
 }
 
 func TestNeedsHashBindsWhatIsShown(t *testing.T) {
-	base := Resolve(fixture(t), okProject(connA), nil).NeedsHash
+	base := mustResolve(t, fixture(t), okProject(connA), nil).NeedsHash
 	if len(base) != 64 {
 		t.Fatalf("hash = %q", base)
 	}
@@ -327,6 +343,15 @@ func TestNeedsHashBindsWhatIsShown(t *testing.T) {
 			s.PaidAPI = &pa
 			m.Sources["demo"] = s
 		},
+		"schedule time":       func(m *manifest.Manifest, p *Project) { m.Schedule.Default = "30 8 * * 1" },
+		"schedule more often": func(m *manifest.Manifest, p *Project) { m.Schedule.Default = "* * * * *" },
+		"backfill": func(m *manifest.Manifest, p *Project) {
+			s := m.Sources["demo"]
+			pa := *s.PaidAPI
+			pa.BackfillRequests = 101
+			s.PaidAPI = &pa
+			m.Sources["demo"] = s
+		},
 		"account": func(m *manifest.Manifest, p *Project) { p.Account = "other" },
 		"connection": func(m *manifest.Manifest, p *Project) {
 			p.AWSConnections = []AWSConn{connS}
@@ -341,7 +366,7 @@ func TestNeedsHashBindsWhatIsShown(t *testing.T) {
 		m := fixture(t)
 		p := okProject(connA)
 		f(m, &p)
-		h := Resolve(m, p, nil).NeedsHash
+		h := mustResolve(t, m, p, nil).NeedsHash
 		if h == base {
 			t.Errorf("%s: hash did not change", name)
 		}
@@ -351,12 +376,11 @@ func TestNeedsHashBindsWhatIsShown(t *testing.T) {
 		seen[h] = name
 	}
 
-	// Not shown, so not bound: caps nobody sees do not matter, nor the model,
-	// the schedule time, the connection region, or the project's own spare hosts.
+	// Not shown, so not bound: the model,
+	// the connection region, or the project's own spare hosts.
 	same := map[string]func(m *manifest.Manifest, p *Project){
-		"model":    func(m *manifest.Manifest, p *Project) { m.Steps[1].Model = "opus" },
-		"schedule": func(m *manifest.Manifest, p *Project) { m.Schedule.Default = "30 8 * * 2" },
-		"region":   func(m *manifest.Manifest, p *Project) { p.AWSConnections[0].Region = "ap-southeast-1" },
+		"model":  func(m *manifest.Manifest, p *Project) { m.Steps[1].Model = "opus" },
+		"region": func(m *manifest.Manifest, p *Project) { p.AWSConnections[0].Region = "ap-southeast-1" },
 		"ceiling": func(m *manifest.Manifest, p *Project) {
 			p.EffectiveEgress.Allow = append(p.EffectiveEgress.Allow, "extra.example.com")
 		},
@@ -369,7 +393,7 @@ func TestNeedsHashBindsWhatIsShown(t *testing.T) {
 		m := fixture(t)
 		p := okProject(connA)
 		f(m, &p)
-		if h := Resolve(m, p, nil).NeedsHash; h != base {
+		if h := mustResolve(t, m, p, nil).NeedsHash; h != base {
 			t.Errorf("%s: hash changed", name)
 		}
 	}
@@ -490,9 +514,9 @@ func TestShrinkingAndCapsAndModelAreNotGrowth(t *testing.T) {
 	caps.Sources["demo"] = s
 	caps.Steps[1].Model = "opus"
 	caps.Steps[1].Limits.USD = 50
-	caps.Schedule.Default = "0 9 * * 5"
+	caps.Schedule.Default = "30 9 * * 1"
 	if Grows(old, caps) {
-		t.Error("caps, model, limits and schedule are not growth")
+		t.Error("caps, model, limits and the time of day are not growth")
 	}
 
 	// Same set of actions in another order.
@@ -517,5 +541,53 @@ func TestGrowsWithNoOldManifest(t *testing.T) {
 	}
 	if Grows(nil, &manifest.Manifest{App: "x"}) {
 		t.Error("a manifest with no needs asks for nothing")
+	}
+}
+
+func TestGrowsWhenTheScheduleFiresMoreOften(t *testing.T) {
+	with := func(cron string) *manifest.Manifest {
+		m := fixture(t)
+		m.Schedule.Default = cron
+		return m
+	}
+	cases := []struct {
+		old, next string
+		want      bool
+	}{
+		// A pure time-of-day change is not growth.
+		{"0 7 * * 1", "30 18 * * 1", false},
+		{"0 7 * * 1", "0 7 * * 1", false},
+		{"5 0 * * 1", "59 23 * * 1", false},
+		// Day, month or weekday fields change: growth.
+		{"0 7 * * 1", "0 7 * * *", true},
+		{"0 7 * * 1", "0 7 * * 1,3", true},
+		{"0 7 * * 1", "0 7 * * 2", true},
+		{"0 7 * * 1", "0 7 1 * 1", true},
+		{"0 7 * * 1", "0 7 * 6 1", true},
+		{"0 7 * * *", "0 7 * * 1", true}, // the field changed, however narrower: the ruling is by field
+		// Minute or hour stop being single values.
+		{"0 7 * * 1", "*/15 7 * * 1", true},
+		{"0 7 * * 1", "0 * * * 1", true},
+		{"0 7 * * 1", "* * * * *", true},
+		{"0 7 * * 1", "0,30 7 * * 1", true},
+		// Unchanged multi-value minute or hour: nothing new.
+		{"*/15 7 * * 1", "*/15 7 * * 1", false},
+		// Not single before, single after: less often.
+		{"*/15 7 * * 1", "0 7 * * 1", false},
+		// A schedule where there was none is more often than never.
+		{"", "0 7 * * 1", true},
+		{"0 7 * * 1", "", false},
+		{"", "", false},
+		// Not a 5-field cron: any change is growth.
+		{"0 7 * * 1", "0 7 * *", true},
+	}
+	for _, c := range cases {
+		if got := Grows(with(c.old), with(c.next)); got != c.want {
+			t.Errorf("Grows(%q -> %q) = %v, want %v", c.old, c.next, got, c.want)
+		}
+	}
+	// Nothing confirmed yet, and a schedule: new.
+	if !Grows(nil, &manifest.Manifest{App: "x", Schedule: manifest.Schedule{Default: "0 7 * * 1"}}) {
+		t.Error("a schedule against no old version is growth")
 	}
 }

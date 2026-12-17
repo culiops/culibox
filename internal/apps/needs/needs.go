@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -167,7 +168,11 @@ type Resolution struct {
 // Resolve intersects the app's needs with the project. choices maps a source
 // name to the connection the person picked (or confirmed earlier); nil asks
 // for nothing. It never changes m, and the same inputs give the same output.
-func Resolve(m *manifest.Manifest, p Project, choices map[string]string) *Resolution {
+// A nil manifest is an error.
+func Resolve(m *manifest.Manifest, p Project, choices map[string]string) (*Resolution, error) {
+	if m == nil {
+		return nil, errors.New("needs: no manifest to resolve")
+	}
 	r := &Resolution{}
 	eligible := eligibleConns(p.AWSConnections)
 
@@ -231,7 +236,7 @@ func Resolve(m *manifest.Manifest, p Project, choices map[string]string) *Resolu
 
 	r.Summary = summarize(m, p, r)
 	r.NeedsHash = needsHash(m, p, r)
-	return r
+	return r, nil
 }
 
 // resolveAWSSource fills one source that asks for AWS access.
@@ -312,6 +317,7 @@ func sortedKeys(set map[string]bool) []string {
 // because the summary shows none of its needs.
 type hashDoc struct {
 	V       string       `json:"v"`
+	Cron    string       `json:"cron"` // the schedule the summary words
 	Sources []hashSource `json:"sources"`
 	Agent   *hashAgent   `json:"agent"`
 }
@@ -333,6 +339,7 @@ type hashPaid struct {
 	PerRun   int     `json:"per_run_requests"`
 	PerMonth float64 `json:"per_month_usd"`
 	Typical  int     `json:"typical_requests"`
+	Backfill int     `json:"backfill_requests"`
 }
 
 type hashAgent struct {
@@ -342,7 +349,7 @@ type hashAgent struct {
 }
 
 func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
-	doc := hashDoc{V: "needs/1"}
+	doc := hashDoc{V: "needs/2", Cron: m.Schedule.Default}
 	for _, st := range r.Sources {
 		hs := hashSource{Name: st.Name, On: st.On}
 		if st.On {
@@ -353,7 +360,7 @@ func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
 			}
 			hs.Hosts = sortedUnique(src.Egress)
 			if pa := src.PaidAPI; pa != nil {
-				hs.Paid = &hashPaid{Name: pa.Name, USDPer: pa.USDPerRequest, PerRun: pa.PerRunRequests, PerMonth: pa.PerMonthUSD, Typical: pa.TypicalRequests}
+				hs.Paid = &hashPaid{Name: pa.Name, USDPer: pa.USDPerRequest, PerRun: pa.PerRunRequests, PerMonth: pa.PerMonthUSD, Typical: pa.TypicalRequests, Backfill: pa.BackfillRequests}
 			}
 		}
 		doc.Sources = append(doc.Sources, hs)
@@ -386,9 +393,16 @@ func sortedUnique(in []string) []string {
 // Grows reports whether next asks for more than old already had confirmed: an
 // action, a host (not already covered by a wildcard old held), a source, a
 // credential kind (AWS access or a paid API on a source that had none, a first
-// agent step). Fewer or equal needs, caps, models, limits and the schedule are
-// not growth. A nil old is "nothing confirmed yet", a nil next asks for
-// nothing. Growth pauses the instance until the person confirms again.
+// agent step), or a schedule that fires more often (see scheduleGrows).
+// Fewer or equal needs, caps, models, limits and a change of the time of day
+// are not growth. A nil old is "nothing confirmed yet", a nil next asks for
+// nothing.
+//
+// Grows and NeedsHash have different jobs. need_reconfirm on a CuliBox
+// upgrade is decided by Grows (old version against new version: the app asks
+// for more, so the instance pauses). NeedsHash is the enable-time "what was
+// shown" binding: the confirm stores the hash of the summary the person saw,
+// and a later resolution with another hash is not what was confirmed.
 func Grows(old, next *manifest.Manifest) bool {
 	if next == nil {
 		return false
@@ -422,5 +436,45 @@ func Grows(old, next *manifest.Manifest) bool {
 			return true
 		}
 	}
-	return hasAgent(next) && !hasAgent(old)
+	if hasAgent(next) && !hasAgent(old) {
+		return true
+	}
+	oldCron := ""
+	if old != nil {
+		oldCron = old.Schedule.Default
+	}
+	return scheduleGrows(oldCron, next.Schedule.Default)
+}
+
+// scheduleGrows reports whether next fires more often than old. Only the
+// minute and hour values may change without growth (a time-of-day change); a
+// change of day-of-month, month or day-of-week is growth, and so is a minute
+// or hour that is not a single value unless it is exactly what old had. No
+// schedule (manual runs only) to a schedule is growth; a schedule that is
+// dropped is not. Anything that is not a 5-field cron counts as changed when
+// the text differs.
+func scheduleGrows(old, next string) bool {
+	old, next = strings.TrimSpace(old), strings.TrimSpace(next)
+	if next == "" || old == next {
+		return false
+	}
+	if old == "" {
+		return true
+	}
+	of, nf := strings.Fields(old), strings.Fields(next)
+	if len(of) != 5 || len(nf) != 5 {
+		return true
+	}
+	for i := 2; i < 5; i++ {
+		if of[i] != nf[i] {
+			return true
+		}
+	}
+	if _, ok := digits(nf[0], 59); !ok && nf[0] != of[0] {
+		return true
+	}
+	if _, ok := digits(nf[1], 23); !ok && nf[1] != of[1] {
+		return true
+	}
+	return false
 }
