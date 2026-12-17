@@ -281,6 +281,13 @@ type Config struct {
 	// table is pruned; every other audit table is kept forever.
 	AuditEgressRetentionDays *int `json:"audit_egress_retention_days,omitempty"`
 
+	// AppsRunRetentionDays is how long an app run keeps its output folder
+	// (<data>/apps/<id>/runs/<run>/) after the run ended; a daemon job removes
+	// older folders once a day. The run rows stay. A pointer for the same reason
+	// as AuditEgressRetentionDays: unset → 90 days, explicit 0 → keep forever.
+	// Range 0-36500.
+	AppsRunRetentionDays *int `json:"apps_run_retention_days,omitempty"`
+
 	// ExtraCACerts are PEM files of CA certificates every box trusts on top of
 	// the image's own (a corporate TLS-inspection root). Operator-only: there is
 	// no per-profile equivalent. Read at daemon start.
@@ -427,6 +434,22 @@ func (c Config) EgressRetentionDays() int {
 	return *c.AuditEgressRetentionDays
 }
 
+// DefaultAppsRetentionDays is how long an app run keeps its output folder when
+// apps_run_retention_days is unset.
+const DefaultAppsRetentionDays = 90
+
+// MaxAppsRetentionDays is the largest apps_run_retention_days (100 years).
+const MaxAppsRetentionDays = 36500
+
+// AppsRetentionDays is how many days an app run keeps its output folder: unset
+// → 90, 0 → 0, which means keep forever.
+func (c Config) AppsRetentionDays() int {
+	if c.AppsRunRetentionDays == nil {
+		return DefaultAppsRetentionDays
+	}
+	return *c.AppsRunRetentionDays
+}
+
 // Load reads and parses a JSON config file.
 func Load(path string) (Config, error) {
 	b, err := os.ReadFile(path)
@@ -541,6 +564,9 @@ func (c Config) validateInto(tolerate func(UndefinedRefError) bool, tolerated *[
 	}
 	if d := c.EgressRetentionDays(); d < 0 || d > MaxEgressRetentionDays {
 		return fmt.Errorf("config: audit_egress_retention_days %d out of range (0 = keep forever, max %d)", d, MaxEgressRetentionDays)
+	}
+	if d := c.AppsRetentionDays(); d < 0 || d > MaxAppsRetentionDays {
+		return fmt.Errorf("config: apps_run_retention_days %d out of range (0 = keep forever, max %d)", d, MaxAppsRetentionDays)
 	}
 	if c.EgressPortOrDefault() == c.BrokerPortOrDefault() {
 		return fmt.Errorf("config: egress_port %d must differ from broker_port", c.EgressPortOrDefault())

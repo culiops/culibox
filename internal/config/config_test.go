@@ -757,3 +757,38 @@ func TestLibraryUpdateCheckOn(t *testing.T) {
 		t.Fatalf("library_update_check:false parsed to LibraryUpdateCheckOn=%v (err %v)", c.LibraryUpdateCheckOn(), err)
 	}
 }
+
+// apps_run_retention_days is a pointer like audit_egress_retention_days: unset
+// → 90, explicit 0 → keep forever, range 0-36500.
+func TestAppsRunRetentionDays(t *testing.T) {
+	iptr := func(n int) *int { return &n }
+	if got := (Config{}).AppsRetentionDays(); got != 90 {
+		t.Errorf("unset = %d, want 90", got)
+	}
+	if got := (Config{AppsRunRetentionDays: iptr(0)}).AppsRetentionDays(); got != 0 {
+		t.Errorf("explicit 0 = %d, want 0 (keep forever)", got)
+	}
+	if got := (Config{AppsRunRetentionDays: iptr(30)}).AppsRetentionDays(); got != 30 {
+		t.Errorf("30 = %d", got)
+	}
+	base := Config{BindAddr: "127.0.0.1:8080", Agents: []AgentConfig{{Name: "a", Bin: "a"}}}
+	for _, ok := range []int{0, 1, 36500} {
+		c := base
+		c.AppsRunRetentionDays = iptr(ok)
+		if err := c.Validate(); err != nil {
+			t.Errorf("%d should validate: %v", ok, err)
+		}
+	}
+	for _, bad := range []int{-1, 36501} {
+		c := base
+		c.AppsRunRetentionDays = iptr(bad)
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "apps_run_retention_days") {
+			t.Errorf("%d: err = %v, want apps_run_retention_days out of range", bad, err)
+		}
+	}
+	c, err := Load(writeTemp(t, `{"bind_addr":"127.0.0.1:8080","agents":[{"name":"a","bin":"a"}],"apps_run_retention_days":0}`))
+	if err != nil || c.AppsRunRetentionDays == nil || c.AppsRetentionDays() != 0 {
+		t.Errorf("explicit 0 from JSON: %+v, %v", c.AppsRunRetentionDays, err)
+	}
+}
