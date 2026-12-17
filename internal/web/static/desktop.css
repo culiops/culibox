@@ -3530,6 +3530,8 @@
     font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   #sessions .drow .sub.nh-line:hover { text-decoration: underline; }
+  /* What came home besides branches (#459): plain text under the not-home line, same tone, one line, full text in the tooltip. */
+  #sessions .drow .sub.home-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 
   /* Ask / confirm / prompt dialog (shell.js askDialog), frame M5.2 (#173): a plain card, the title as the
      head, the body, and a footer that carries the "Esc to cancel" hint and the buttons. The box frame is hidden. */

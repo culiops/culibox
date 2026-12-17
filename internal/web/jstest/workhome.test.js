@@ -2,7 +2,7 @@
 // workhome.js: the wording for where a private copy's work goes and what is not home.
 const test = require("node:test");
 const assert = require("node:assert");
-const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeHomeTarget } = require("../static/workhome.js");
+const { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeHomeTarget, homeCopyLines } = require("../static/workhome.js");
 
 const ON = " · work comes home as box/* branches";
 const OFF = " · work stays in the copy (auto-return off)";
@@ -853,4 +853,38 @@ test("notHomeDetail: the host's reason as the row shows it, without the CLI's \"
   assert.strictEqual(w.notHomeDetail({ detail: 7 }), "");
   // The confirm builds on it: lead and closing full stop gone.
   assert.strictEqual(w.notHomeOldHistoryAsk({ branch: "b", detail: "clone fetch: refusing b: x." }).body, "The host refused its history: refusing b: x.");
+});
+
+test("home copy: one line for docs and notes, paths in the title", () => {
+  assert.deepStrictEqual(homeCopyLines({ docs: 3, notes: 2, paths: ["a.md", "b.md"] }),
+    [{ text: "Brought home: 3 docs, 2 memory notes", title: "a.md\nb.md" }]);
+  assert.strictEqual(homeCopyLines({ docs: 1 })[0].text, "Brought home: 1 doc");
+  assert.strictEqual(homeCopyLines({ notes: 1 })[0].text, "Brought home: 1 memory note");
+});
+test("home copy: not ignored, kept and host-loaded lines", () => {
+  const l = homeCopyLines({ not_ignored: 2, kept: 1, kept_paths: ["docs/x.md"], host_loaded: 1, host_loaded_where: ".claude/" });
+  assert.deepStrictEqual(l.map((x) => x.text), [
+    "2 box docs are not gitignored at home: commit them in the box",
+    "1 doc kept the host's version (edited on both sides)",
+    "1 box file not copied: host tools load .claude/ by themselves"]);
+  assert.strictEqual(l[1].title, "docs/x.md");
+  assert.strictEqual(homeCopyLines({ not_ignored: 1 })[0].text, "1 box doc is not gitignored at home: commit it in the box");
+});
+test("home copy: plural kept and host-loaded, file name as where", () => {
+  const l = homeCopyLines({ kept: 2, host_loaded: 2, host_loaded_where: "CLAUDE.md" });
+  assert.deepStrictEqual(l.map((x) => x.text), [
+    "2 docs kept the host's version (edited on both sides)",
+    "2 box files not copied: host tools load CLAUDE.md by themselves"]);
+});
+test("home copy: an error is its own line, alone when nothing else", () => {
+  assert.deepStrictEqual(homeCopyLines({ error: "disk full" }),
+    [{ text: "Bringing box work home failed: disk full", title: "Bringing box work home failed: disk full" }]);
+  const l = homeCopyLines({ docs: 1, error: "x" });
+  assert.strictEqual(l.length, 2);
+  assert.strictEqual(l[1].text, "Bringing box work home failed: x");
+});
+test("home copy: nothing to report is no line", () => {
+  assert.deepStrictEqual(homeCopyLines(null), []);
+  assert.deepStrictEqual(homeCopyLines({}), []);
+  assert.deepStrictEqual(homeCopyLines({ docs: 0, notes: 0 }), []);
 });

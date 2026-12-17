@@ -560,6 +560,43 @@ function returnNews(seen, cloneIds, sessions, nhKnown) {
   return { toasts, links, nhLinks, mergeLinks, sigs, seen: nextSeen, cloneIds: nextClones, refetch: fresh || left };
 }
 
+// homeCopyLines: what a clone return copied out of the box besides branches (s.clone.return.copied, #459, #316), as
+// short plain lines: { text, title } each, [] for nothing. Counts and paths only; the strings are box-written, so the
+// caller sets them as text.
+function homeCopyLines(c) {
+  if (!c || typeof c !== "object") return [];
+  const out = [];
+  const n = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  const docs = n(c.docs);
+  const notes = n(c.notes);
+  if (docs || notes) {
+    const parts = [];
+    if (docs) parts.push(docs + (docs === 1 ? " doc" : " docs"));
+    if (notes) parts.push(notes + (notes === 1 ? " memory note" : " memory notes"));
+    out.push({ text: "Brought home: " + parts.join(", "), title: list(c.paths).join("\n") });
+  }
+  const ni = n(c.not_ignored);
+  if (ni) {
+    out.push({
+      text: ni === 1 ? "1 box doc is not gitignored at home: commit it in the box" : ni + " box docs are not gitignored at home: commit them in the box",
+      title: "",
+    });
+  }
+  const kept = n(c.kept);
+  if (kept) out.push({ text: kept + (kept === 1 ? " doc" : " docs") + " kept the host's version (edited on both sides)", title: list(c.kept_paths).join("\n") });
+  const hl = n(c.host_loaded);
+  if (hl) {
+    const where = typeof c.host_loaded_where === "string" && c.host_loaded_where ? c.host_loaded_where : ".claude/";
+    out.push({ text: hl + (hl === 1 ? " box file" : " box files") + " not copied: host tools load " + where + " by themselves", title: "" });
+  }
+  if (typeof c.error === "string" && c.error) {
+    const t = "Bringing box work home failed: " + c.error;
+    out.push({ text: t, title: t });
+  }
+  return out;
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeDetail, notHomeAction, notHomeOverride, notHomeOverrideLabel, notHomeOverrideAsk, notHomeOldHistoryAsk, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, mergeHomeTarget, pathBreakParts, pathBreakNodes };
+  module.exports = { workHomeSuffix, notHomeCount, notHomeLabel, notHomeReasonText, notHomeTitle, notHomeFix, notHomeDetail, notHomeAction, notHomeOverride, notHomeOverrideLabel, notHomeOverrideAsk, notHomeOldHistoryAsk, notHomeBring, notHomeNotFF, notHomeOverwriteAsk, returnToastText, returnSig, notHomeNews, returnNews, uncommittedLabel, notHomeLine, hostReturnToast, notHomeSig, notHomeAnnounceSig, sessionNotHome, sessionNotHomeState, notHomeHostSigs, mergeReasonText, mergeToastPart, mergeSig, mergeLastLine, mergeHomeLine, mergeRefused, mergeHomeTarget, pathBreakParts, pathBreakNodes, homeCopyLines };
 }

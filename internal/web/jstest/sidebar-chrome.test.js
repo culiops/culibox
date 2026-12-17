@@ -398,7 +398,7 @@ function paintRow(s, over) {
     ...iconStubs(() => new El("svg")),
     rowChip: () => null, acctBadge: () => null, awsBadge: () => null, fmtSessionCost: () => "", tierBadge: () => null,
     rowSubline: D.rowSubline, rowMenuOpenFor: () => false, openSessionMenu: () => {}, openTerminal: () => {}, openPaneView: () => false, wmCopyLine: () => "", sessionWorkHome: () => "", handbackLine: () => null,
-    sessionNotHomeLine: () => "", profiles: [], sessionNotHomeState: WH.sessionNotHomeState, notHomeTitle: WH.notHomeTitle,
+    sessionNotHomeLine: () => "", profiles: [], sessionNotHomeState: WH.sessionNotHomeState, notHomeTitle: WH.notHomeTitle, homeCopyLines: WH.homeCopyLines,
   };
   vm.runInNewContext(fn(app, "rowChipEls") + "\n" + fn(read("safetyhome.js"), "safetyHomeLink") + "\n" + fn(app, "notHomeRowLine") + "\n" + fn(app, "paintCompactRow") + "\npaintCompactRow(li, sname, grow, s, {});", Object.assign(ctx, { li, sname, grow, s }, over && over.ctx));
   return { li, sname, grow, sub: grow.children[0] };
