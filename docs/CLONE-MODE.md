@@ -42,12 +42,43 @@ A boxed session never runs in place in a git repo. If the folder is a git repo, 
 | the clone's `.git` | read-write | Part of that copy. The box commits here. |
 | `<clone_of>/.git` | read-only | The original's history, so `git fetch origin` inside the box works. The box cannot change it. |
 | each `clone_share` path | read-only | The original's file, shown at the same path inside the clone. |
-| the host's Claude memory for `clone_of`, if any | read-only | So the boxed agent starts with what you already told Claude about this repo. |
+| a copy of the host's Claude memory for `clone_of`, if any | read-only | Shown at `memory/host/` inside the box's own memory folder, so the boxed agent starts with what you already told Claude about this repo. The box's own memory folder stays writable. See [Memory and docs come home](#memory-and-docs-come-home). |
 | the profile's kept box folders, if any | read-write | `~/.<app>`, `~/.config/<app>` and similar folders earlier boxes of the profile wrote, kept per profile and mounted back (see [Features](FEATURES.md)). Held folders are not mounted. |
 
-Claude's memory notes for `clone_of` are readable by the box, which has internet egress. Keep secrets out of them, or set `bundle_source: "off"`, which also turns the memory mount off.
+Claude's memory notes for `clone_of` are readable by the box, which has internet egress. Keep secrets out of them, or set `bundle_source: "off"`, which stops memory from crossing in either direction: the box gets no `host/` copy and nothing it saves comes home.
 
 Everything else is as in any boxed session: no host home, no Docker socket, egress only through the proxy (except [services listening on all addresses on this host](SECURITY.md#host-services)).
+
+## Memory and docs come home
+
+A repo has one Claude Code memory on the host. A boxed session on any agent account sees it, keeps a writable memory of its own, and what the box learns or writes comes home by itself. There is nothing to copy and no list to review.
+
+**Which memory a box sees.** It follows `bundle_source`: unset, the default Claude config folder; a custom path, that path; `"off"`, no memory crosses at all. A box on a linked account sees the same host memory for `clone_of` as one on the default account. An account that inherits the default account's config also shares its memory with host sessions (see [Upgrading](UPGRADING.md#one-memory-per-repo-for-inheriting-accounts)).
+
+**What the box gets.** The box's memory folder for the clone is writable and holds its own notes, which carry over between its sessions. The host's notes are a read-only copy at `memory/host/`, taken when the session starts and kept in step while the box runs. The top of the box's `MEMORY.md` carries a block between `culibox:host-memory` markers: the host index's lines, linked to `host/<file>`. CuliBox replaces that block at every session start. A very long host index is cut to about 150 lines and 16 KB, with a last line that points at `host/MEMORY.md`, so the box keeps room for its own index. Lines the box adds below the block stay as they are.
+
+**Box notes go to the host memory.** After each agent turn, when a session ends and on "Bring work home now", CuliBox copies the box's notes (top-level `.md` files in its memory folder) into the host memory for that repo, and adds the note's index line to the host `MEMORY.md`.
+- A note never replaces a host file. When the name is taken by a file with other content, the box's note is written as `<name>.box.md`.
+- When the box changes a note that CuliBox brought home, the host copy is updated only if you did not edit it. If you did, the box's version goes to the `.box` name.
+- A file named `MEMORY.md`, in any letter case, is never copied.
+- Names must be plain file names; a symlink, a note over 256 KiB and more than 500 notes in one run are skipped.
+- Each run is one audit row, `memory_home`, with counts and file names, never content.
+
+**Box docs go to `clone_of`.** The same moments copy documents the box wrote in the clone into the same relative path in `clone_of`: `.md`, `.txt`, `.html`, `.pdf`, `.png`, `.jpg`, `.jpeg`, `.svg` and `.csv`. `.json` is not a doc type: a gitignored JSON file is often config that a tool loads by itself.
+- Only into paths that `clone_of` gitignores and does not track. CuliBox asks git in `clone_of` (never in the clone). Files git tracks travel by commits; an untracked file that is not ignored is not copied, and the session row says so.
+- Never over a file the host wrote. A destination that holds your content stays, and the box's version is skipped. CuliBox's own earlier copy, if you did not edit it, is updated.
+- Every destination folder is checked, and a symlink or a file where a folder should be is refused.
+- Never copied, because host tools load or run them by themselves: any path with a component that starts with a dot (`.claude/`, `.github/`, `.vscode/`, `.mcp.json`), agent instruction files (`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `*.mdc`), any path the auto-merge guard denies (see [Bringing code home](#bringing-code-home)), and anything under a `clone_share` path. The file stays in the clone.
+- Build and cache folders (`node_modules`, `.cache`, `target`, `dist`, `build`, `vendor`, `__pycache__`, `.venv`, `.terraform`) are not walked. A run is capped in files, size and time; the rest follow in the next run, so an old clone catches up over a few turns.
+- Each run that copies or reports something is one audit row, `docs_home`.
+
+**What the session row says.** One line per fact, and it goes away when the next return has nothing to report:
+- `Brought home: 3 docs, 2 memory notes`, with the first paths in its tooltip.
+- `2 box docs are not gitignored at home: commit them in the box`.
+- `1 doc kept the host's version (edited on both sides)`.
+- `1 box file not copied: host tools load .claude/ by themselves`. Informational; the file stays in the clone.
+
+Not covered: a box that has no `clone_of` (a boxed session in place) has nowhere to bring anything home to. The risks of this flow are in [Known limits](SECURITY.md#known-limits).
 
 **Shares are read-only, and readable.** There is no writable share: a `:rw` suffix is refused by name, and so is any other `:`. A share path must be relative and clean, cannot be `.git`, cannot nest inside another share, and no part of its path may be a symlink. The box can read everything you share and has internet egress, so never share secrets. CuliBox warns for names like `.env*`, `*.pem`, `*.key` and `config*.json`, but it does not stop you. A shared `CLAUDE.md` is readable in the box but is **not** loaded as project instructions: boxed Claude runs with `--setting-sources user`. Tell the agent to read it first, or put box guidance in your user-level `CLAUDE.md`. Files the box writes for you (plans, notes) go in a directory inside the clone, such as `docs/handover/box/`, that your `.gitignore` excludes; they never travel in a fetch.
 
@@ -208,6 +239,6 @@ Clone mode works as on Linux, with the boxes in CuliBox's box VM (see [Running C
 - A box does not see what git does not carry: uncommitted, untracked and gitignored files stay out of the copy. A repo that uses Git LFS arrives with pointer files, not the large files.
 - Never run a host-tier agent session in a directory above the clones (for example your home). Claude Code lazily loads nested `CLAUDE.md` and `.claude/` files from any subdirectory it reads, so files a box wrote under a clone could steer a host agent. Keep clones outside every tree where host sessions run.
 - Your own shell inside a clone cannot be policed. A box can plant git hooks, config and aliases in the clone's `.git`, so never run git or other host tools there. Review through `clone_of` after a fetch, not in the clone.
-- A file you copy out of a clone by hand might be a symlink the box planted, and `cp` would copy its target. Check that it is a regular file first.
+- A file you copy out of a clone by hand might be a symlink the box planted, and `cp` would copy its target. Check that it is a regular file first. Box docs and memory notes do not need this: CuliBox copies them itself and refuses symlinks (see [Memory and docs come home](#memory-and-docs-come-home)).
 - The box and the host share a disk. A box can fill it; there is no per-box quota.
 - CuliBox's file editor follows links inside box-written directories. Treat a clone's contents as untrusted when you open them in the UI.
