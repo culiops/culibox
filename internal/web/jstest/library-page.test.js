@@ -415,10 +415,27 @@ test("phone.css hides the Library tab button inside its one phone media block", 
 test("the page keeps no hand-written word of a model cell: it draws what libRowsFor says (a changed model changes the page)", async () => {
   const p = page();
   // Replace the model's rows: the page must show them, not its own idea of the cells.
-  p.box.libRowsFor = (entries, kind) => [{ name: kind + "-x", sub: "", subMono: false, chip: "", from: "F", version: "V", versionMono: true, versionMuted: false, on: "O", onMuted: true, actions: ["remove"] }];
+  p.box.libRowsFor = (entries, kind) => kind === "app" ? [] : [{ name: kind + "-x", sub: "", subMono: false, chip: "", from: "F", version: "V", versionMono: true, versionMuted: false, on: "O", onMuted: true, actions: ["remove"] }];
   await p.lex("loadLibrary")();
   const rows = p.body.querySelectorAll("tbody.crow").map((tb) => tb.children[0].children.slice(0, 4).map((td) => td.textContent));
   assert.deepStrictEqual(rows, [["mcp-x", "F", "V", "O"], ["skill-x", "F", "V", "O"], ["plugin-x", "F", "V", "O"]]);
+});
+
+// Task A4: the catalog's apps are a fourth, read-only table, drawn only when the Library lists one: no View, no Remove, and the row's action is
+// the words that say where an app is turned on.
+test("an app of the catalog is a read-only row in an Apps table, drawn only when there is one", async () => {
+  const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
+  const none = page();
+  await none.lex("loadLibrary")();
+  assert.deepStrictEqual(none.body.querySelectorAll("section.sec").map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins"]);
+  const p = page({ api: async () => ({ entries: [app] }) });
+  await p.lex("loadLibrary")();
+  const secs = p.body.querySelectorAll("section.sec");
+  assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "apps"]);
+  const rows = secs[3].querySelectorAll("tbody.crow");
+  assert.strictEqual(rows.length, 1);
+  assert.strictEqual(rows[0].querySelectorAll("button").length, 0, "no View, no Remove");
+  assert.ok(rows[0].textContent.includes("weekly") && rows[0].textContent.includes("Turn on from the project's Apps block"));
 });
 
 

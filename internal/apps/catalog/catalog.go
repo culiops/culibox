@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"path"
 	"sort"
+	"sync"
 	"testing/fstest"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
@@ -63,13 +64,23 @@ type Catalog struct {
 	errs map[string]error
 }
 
-// Default is the catalog compiled into the binary.
+var (
+	defaultOnce    sync.Once
+	defaultCatalog *Catalog
+)
+
+// Default is the catalog compiled into the binary. It is loaded once, on the
+// first call, and every call returns that same catalog (it is read-only).
 func Default() *Catalog {
-	sub, err := fs.Sub(shippedFS, "shipped")
-	if err != nil { // cannot happen: the embed directive names the folder
-		return &Catalog{apps: map[string]*App{}, errs: map[string]error{"shipped": err}}
-	}
-	return New(sub)
+	defaultOnce.Do(func() {
+		sub, err := fs.Sub(shippedFS, "shipped")
+		if err != nil { // cannot happen: the embed directive names the folder
+			defaultCatalog = &Catalog{apps: map[string]*App{}, errs: map[string]error{"shipped": err}}
+			return
+		}
+		defaultCatalog = New(sub)
+	})
+	return defaultCatalog
 }
 
 // New loads every app folder at the top of root. A regular file at the top

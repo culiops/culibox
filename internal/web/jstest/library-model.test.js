@@ -4,7 +4,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const {
-  libRowsFor, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+  libRowsFor, LIB_APP_TURN_ON, libScriptChip, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
   LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext, libBearerHosts,
   LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff,
 } = require("../static/librarymodel.js");
@@ -461,4 +461,17 @@ test("the tick-group names work in a context with no require and no module (the 
   for (const f of ["accessmodel.js", "librarymodel.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "../static", f), "utf8"), ctx, { filename: f });
   const out = vm.runInContext(`JSON.stringify([LIB_CHOOSE_TOKENS, libTokenGroup(${JSON.stringify(BEARER)}, {}, ${JSON.stringify(BMETA)}).rows, libTokenNext(${JSON.stringify(BEARER)}, libTokenGroup(${JSON.stringify(BEARER)}, { tokens_chosen: ["kb-a", "kb-b"] }, ${JSON.stringify(BMETA)}), "kb-b", false, true), mcpLeftOutLines([{ name: "s", code: "token_stale" }], null, "p").lines[0].chooseTokens])`, ctx);
   assert.deepStrictEqual(JSON.parse(out), ["Choose tokens", ["kb-a", "kb-b"], ["kb-a"], "Choose tokens"]);
+});
+
+// Task A4: an app of the catalog is a read-only row (kind "app", origin shipped, source builtin): no View, no Remove, and its action
+// says where it is turned on. It is in no other table.
+test("libRowsFor: an app row is read-only and says to turn it on from the project's Apps block", () => {
+  assert.strictEqual(LIB_APP_TURN_ON, "Turn on from the project's Apps block");
+  const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
+  assert.deepStrictEqual(libRowsFor([app], "app"), [
+    ROW({ name: "weekly", sub: "A weekly report", from: "CuliBox", version: "1.0.0", on: "no project", onMuted: true, actions: [], note: LIB_APP_TURN_ON }),
+  ]);
+  for (const kind of ["mcp", "skill", "plugin"]) assert.deepStrictEqual(libRowsFor([app], kind), [], kind + " table holds no app");
+  assert.deepStrictEqual(libRowsFor(ENTRIES, "app"), [], "no app entry, no app row");
+  assert.ok(libRowsFor(ENTRIES, "mcp").every((r) => !("note" in r)), "only an app row has a note");
 });

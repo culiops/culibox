@@ -302,3 +302,11 @@ func TestBrokenAppDoesNotHideOthers(t *testing.T) {
 		t.Fatal("Errors() lacks the broken app")
 	}
 }
+
+// Default is read once: a caller that asks for it on every list gets the same
+// catalog, not a re-parse of the embedded folders.
+func TestDefaultIsCached(t *testing.T) {
+	if Default() != Default() {
+		t.Fatal("Default returned two catalogs")
+	}
+}

@@ -23,7 +23,18 @@ const (
 	LibraryKindMCP    = "mcp"
 	LibraryKindSkill  = "skill"
 	LibraryKindPlugin = "plugin"
+	// LibraryKindApp names an app of the catalog. It is a Library kind but never
+	// a pick: a project turns an app on from its Apps block.
+	LibraryKindApp = "app"
 )
+
+// LibraryPickKinds is the kinds a pick may name. internal/library keeps the
+// list of every Library kind; TestKindListsAgree there pins the two together:
+// each Library kind is one of these or is LibraryKindApp.
+var LibraryPickKinds = []string{LibraryKindMCP, LibraryKindSkill, LibraryKindPlugin}
+
+// LibraryAppPickText is the words of the refusal of a pick of kind app.
+const LibraryAppPickText = "apps are turned on from the project's Apps block"
 
 var libraryNameRe = regexp.MustCompile(LibraryNamePattern)
 
@@ -103,7 +114,10 @@ func validateLibrary(a AgentConfig) error {
 	seen := make(map[key]bool, len(a.Library))
 	for i, p := range a.Library {
 		field := fmt.Sprintf("library[%d]", i)
-		if p.Kind != LibraryKindMCP && p.Kind != LibraryKindSkill && p.Kind != LibraryKindPlugin {
+		switch {
+		case p.Kind == LibraryKindApp:
+			return WithField(field, fmt.Errorf("library[%d] %s/%s: %s", i, p.Kind, p.Name, LibraryAppPickText))
+		case !slices.Contains(LibraryPickKinds, p.Kind):
 			return WithField(field, fmt.Errorf("library[%d] has kind %q (want mcp|skill|plugin)", i, p.Kind))
 		}
 		if !libraryNameRe.MatchString(p.Name) {

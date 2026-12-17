@@ -158,6 +158,13 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 	seen := map[string]bool{} // the server names taken so far, in pick order
 	for _, p := range picks {
 		kind := Kind(p.Kind)
+		if kind == KindApp {
+			// An app is turned on from the project's Apps block and is never
+			// composed into a session (config refuses such a pick; this is the
+			// second line). It adds no server, skill or plugin.
+			set.Drops = append(set.Drops, bundle.Drop{Kind: p.Kind, Name: p.Name, Code: bundle.CodeNotInLibrary, Entry: p.Name, Reason: ReasonNotInLibrary})
+			continue
+		}
 		i := slices.IndexFunc(entries, func(e Entry) bool { return e.Kind == kind && e.Name == p.Name })
 		if i < 0 {
 			set.Drops = append(set.Drops, bundle.Drop{Kind: p.Kind, Name: p.Name, Code: bundle.CodeNotInLibrary, Entry: p.Name, Reason: ReasonNotInLibrary})

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -322,5 +323,26 @@ func TestValidateLibraryPluginKind(t *testing.T) {
 				t.Fatalf("validateLibrary = %v, want a library[0] token error", err)
 			}
 		})
+	}
+}
+
+// An app is not a Library pick: it is turned on from the project's Apps block,
+// so a pick of kind app is refused with those words (Task A4). The list of
+// kinds a pick may name is pinned to the Library's own in
+// internal/library.TestKindListsAgree.
+func TestConfigRefusesAppPick(t *testing.T) {
+	if LibraryKindApp != "app" {
+		t.Fatalf("LibraryKindApp = %q", LibraryKindApp)
+	}
+	err := validateLibrary(libProfile(RuntimeBox, LibraryPick{Kind: LibraryKindApp, Name: "x"}))
+	var fe *FieldError
+	if err == nil || !errors.As(err, &fe) || fe.Path != "library[0]" {
+		t.Fatalf("validateLibrary = %v, want a library[0] error", err)
+	}
+	if !strings.Contains(err.Error(), "apps are turned on from the project's Apps block") {
+		t.Fatalf("error = %q", err)
+	}
+	if want := []string{"mcp", "skill", "plugin"}; !slices.Equal(LibraryPickKinds, want) {
+		t.Fatalf("LibraryPickKinds = %v, want %v", LibraryPickKinds, want)
 	}
 }
