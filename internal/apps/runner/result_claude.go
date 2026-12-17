@@ -86,23 +86,25 @@ func ParseClaudeStream(r io.Reader) AgentResult {
 	var line []byte
 	skipping := false       // inside an oversized line: drop bytes to the newline
 	oversizeResult := false // the latest result line was over the cap
+	var scan markerScan     // looks for the result marker in the oversized line
+	endOversize := func() {
+		res.SkippedOversize++
+		if scan.found {
+			oversizeResult = true
+			res = AgentResult{SkippedOversize: res.SkippedOversize}
+		}
+	}
 	for {
 		chunk, err := br.ReadSlice('\n')
 		full := errors.Is(err, bufio.ErrBufferFull)
 		switch {
 		case skipping:
-			// drop the chunk; the line ends at the first chunk that is not full
+			scan.feed(chunk)
 		case len(line)+len(chunk) > MaxLineBytes+2: // +2: a trailing \r\n
 			skipping = true
-			res.SkippedOversize++
-			head := line
-			if len(head) == 0 {
-				head = chunk
-			}
-			if oversizeHead(head) {
-				oversizeResult = true
-				res = AgentResult{SkippedOversize: res.SkippedOversize}
-			}
+			scan = markerScan{}
+			scan.feed(line)
+			scan.feed(chunk)
 			line = line[:0]
 		default:
 			line = append(line, chunk...)
@@ -110,15 +112,15 @@ func ParseClaudeStream(r io.Reader) AgentResult {
 		if full {
 			continue
 		}
-		if !skipping {
+		if skipping {
+			endOversize()
+		} else {
 			body := bytes.TrimRight(line, "\r\n")
 			switch {
 			case len(body) > MaxLineBytes:
-				res.SkippedOversize++
-				if oversizeHead(body) {
-					oversizeResult = true
-					res = AgentResult{SkippedOversize: res.SkippedOversize}
-				}
+				scan = markerScan{}
+				scan.feed(body)
+				endOversize()
 			case len(body) > 0:
 				isResult, ok := res.take(body)
 				if isResult {
@@ -144,25 +146,80 @@ func ParseClaudeStream(r io.Reader) AgentResult {
 	return res
 }
 
-// oversizeHead reports whether the first bytes of an over-long line show it is
-// a result line (the type key leads in Claude Code's output). An over-long line
-// whose type cannot be seen is treated as not a result line; the end of the
-// stream still has to bring a parsed result or the run is a crash.
-func oversizeHead(head []byte) bool {
-	if len(head) > 512 {
-		head = head[:512]
-	}
-	i := bytes.Index(head, []byte(`"type"`))
-	if i < 0 {
-		return false
-	}
-	rest := bytes.TrimLeft(head[i+len(`"type"`):], " \t")
-	if len(rest) == 0 || rest[0] != ':' {
-		return false
-	}
-	rest = bytes.TrimLeft(rest[1:], " \t")
-	return bytes.HasPrefix(rest, []byte(`"result"`))
+// markerScan looks through a line it never keeps for the structural marker
+// `"type"` `:` `"result"`, with any JSON whitespace between the parts, fed in
+// pieces of any size (a byte-at-a-time state machine, so a marker split across
+// reads is found and nothing is retained). A marker inside a JSON string is
+// escaped (\"), so it cannot match. A false positive from a nested object fails
+// safe: the run is a crash unless a later result line replaces it.
+type markerScan struct {
+	state int // scanType, scanColon or scanResult
+	at    int // bytes matched of the current literal
+	found bool
 }
+
+const (
+	scanType   = iota // matching the literal "type"
+	scanColon         // after "type": whitespace, then ':'
+	scanResult        // after ':': whitespace, then the literal "result"
+)
+
+func (m *markerScan) feed(p []byte) {
+	const typeLit, resultLit = `"type"`, `"result"`
+	for i := 0; i < len(p) && !m.found; i++ {
+		c := p[i]
+		switch m.state {
+		case scanType:
+			if m.at == 0 {
+				// fast path: jump to the next quote
+				j := bytes.IndexByte(p[i:], '"')
+				if j < 0 {
+					return
+				}
+				i += j
+				c = '"'
+			}
+			if c == typeLit[m.at] {
+				m.at++
+				if m.at == len(typeLit) {
+					m.state, m.at = scanColon, 0
+				}
+			} else {
+				m.restart(c)
+			}
+		case scanColon:
+			switch {
+			case isJSONSpace(c):
+			case c == ':':
+				m.state, m.at = scanResult, 0
+			default:
+				m.restart(c)
+			}
+		case scanResult:
+			if m.at == 0 && isJSONSpace(c) {
+				continue
+			}
+			if c == resultLit[m.at] {
+				m.at++
+				if m.at == len(resultLit) {
+					m.found = true
+				}
+			} else {
+				m.restart(c)
+			}
+		}
+	}
+}
+
+// restart handles a mismatch: c may itself begin a new "type" literal.
+func (m *markerScan) restart(c byte) {
+	m.state, m.at = scanType, 0
+	if c == '"' {
+		m.at = 1
+	}
+}
+
+func isJSONSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
 // take handles one stream line. isResult is true for a result line; ok is
 // false when the parse must stop.

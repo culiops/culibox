@@ -60,6 +60,38 @@ func TestParseClaudeStreamOversizedFinalResultLineIsCrash(t *testing.T) {
 	}
 }
 
+func TestParseClaudeStreamOversizedResultMarkerAnywhereInTheLine(t *testing.T) {
+	big := strings.Repeat("a", 2<<20)
+	// the marker's first byte at offset 65536-3, so it straddles the first read chunk
+	head := `{"subtype":"success","pad":"`
+	straddle := head + strings.Repeat("p", 65536-3-len(head)-2) + `","type":"result","is_error":true}`
+	cases := map[string]string{
+		"marker after a long pad (probe)": `{"subtype":"success","pad":"` + strings.Repeat("p", 600) + `","type":"result","is_error":true,"result":"` + big + `"}`,
+		"marker with spaces, after pad":   `{"subtype":"success","pad":"` + strings.Repeat("p", 600) + `","type" :   "result","is_error":true,"result":"` + big + `"}`,
+		"marker with 5000 spaces":         `{"pad":"` + strings.Repeat("p", 600) + `","type"` + strings.Repeat(" ", 5000) + `:` + strings.Repeat(" ", 5000) + `"result","result":"` + big + `"}`,
+		"marker after the 1 MiB point":    `{"subtype":"success","result":"` + big + `","type":"result","is_error":true}`,
+		"marker straddling a read chunk":  straddle[:len(straddle)-1] + `,"result":"` + big + `"}`,
+	}
+	for name, line := range cases {
+		t.Run(name, func(t *testing.T) {
+			res := ParseClaudeStream(strings.NewReader(goodResult + line + "\n"))
+			got := ClassifyAgent(res, []byte(findingsSchema), nil, fakeOut{})
+			if got.Class != ClassCrash || !strings.Contains(got.Reason, "result line over 1 MiB") {
+				t.Fatalf("class = %q (%s); the earlier good result must not win", got.Class, got.Reason)
+			}
+		})
+	}
+}
+
+func TestParseClaudeStreamOversizedLineWithEscapedMarkerIsSkipped(t *testing.T) {
+	// A marker inside a JSON string is escaped (\"), so it is content, not structure.
+	line := `{"type":"user","message":"` + `\"type\":\"result\"` + strings.Repeat("a", MaxLineBytes) + `"}`
+	res := ParseClaudeStream(strings.NewReader(goodResult + line + "\n"))
+	if res.StreamError != "" || !res.HasResult || res.SkippedOversize != 1 {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
 func TestParseClaudeStreamLaterGoodResultSupersedesOversizedOne(t *testing.T) {
 	big := `{"type":"result","subtype":"success","is_error":false,"result":"` + strings.Repeat("a", 2<<20) + `"}` + "\n"
 	res := ParseClaudeStream(strings.NewReader(big + goodResult))
