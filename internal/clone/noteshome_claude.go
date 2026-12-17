@@ -74,16 +74,16 @@ func NotesHome(dataDir, stateRoot, cloneDir string) NotesResult {
 }
 
 // ownedName is the host name the ledger may claim for a note CopyNote placed
-// at written. A box owns only a file it wrote: a name that already held the
-// same bytes (the host's note, another clone's, a racing writer's) is never
-// claimed, or the box's next edit would replace it. An entry that already
-// owned written from an earlier real write keeps it. "" claims nothing: the
-// note counts as home under the host's name and a later edit gets a clash name.
-func ownedName(entry noteEntry, has bool, written string, same bool) string {
-	if !same || (has && entry.Host == written) {
-		return written
+// at written: only a file this run wrote. A name that already held the same
+// bytes (the host's note, another clone's, a racing writer's, or a note the
+// host edited to match the box) is never claimed or kept, or the box's next
+// edit would replace it. Ownership carries over only through ReplaceNote. ""
+// claims nothing: the note counts as home and a later edit gets a clash name.
+func ownedName(written string, same bool) string {
+	if same {
+		return ""
 	}
-	return ""
+	return written
 }
 
 func resolvedDir(p string) string {
@@ -229,7 +229,7 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesRe
 				continue // not in the ledger: the next run adds the line
 			}
 		}
-		changes[name] = noteEntry{Host: ownedName(entry, has, written, same), SHA: sum}
+		changes[name] = noteEntry{Host: ownedName(written, same), SHA: sum}
 	}
 	if len(changes) > 0 {
 		if err := updateMemRecord(dataDir, key, func(r *memRecord) error {

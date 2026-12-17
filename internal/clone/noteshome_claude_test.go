@@ -487,3 +487,30 @@ func TestNotesHomeIdenticalCopyNeverClaimsOtherCloneNote(t *testing.T) {
 		t.Errorf("A's update = %q", got)
 	}
 }
+
+// The box owned X; the host edits X (ReplaceNote refuses); the box copies the
+// host's new bytes exactly. That match must not renew the box's claim: its
+// next edit lands under a clash name and the host's version stays.
+func TestNotesHomeMatchingAHostEditNeverRenewsOwnership(t *testing.T) {
+	t.Parallel()
+	f := newNotesFx(t)
+	f.boxNote(t, "fact.md", "box v1\n")
+	f.run()
+	if got := f.ledger(t)["fact.md"]; got.Host != "fact.md" {
+		t.Fatalf("ledger after a real write = %+v", got)
+	}
+	f.hostNote(t, "fact.md", "host edit\n")
+	f.boxNote(t, "fact.md", "host edit\n")
+	f.run()
+	if got := f.ledger(t)["fact.md"]; got.Host != "" {
+		t.Fatalf("ledger renewed the claim on the host's edit: %+v", got)
+	}
+	f.boxNote(t, "fact.md", "box overwrite\n")
+	f.run()
+	if got := f.hostRead(t, "fact.md"); got != "host edit\n" {
+		t.Errorf("host fact.md = %q", got)
+	}
+	if got := f.hostRead(t, "fact.box.md"); got != "box overwrite\n" {
+		t.Errorf("fact.box.md = %q", got)
+	}
+}
