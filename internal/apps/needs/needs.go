@@ -1,0 +1,426 @@
+// Package needs resolves what an app asks for against what a project allows.
+//
+// The project is the ceiling (spec §5.2): the app's declared needs are
+// intersected with the project's AWS connections, agent account and egress
+// allowlist, and the result is one Resolution holding what is on, what the
+// person still has to pick, what is unmet, the plain summary the person
+// confirms, and NeedsHash, the binding between that confirm and what was shown.
+// A wider project never widens an app: nothing here adds a need the manifest
+// does not declare.
+//
+// The package holds no project state of its own. A caller (cmd/culibox wiring,
+// one adapter used by both the web layer and the runner) fills Project from
+// the project's config; needs imports neither internal/web nor
+// internal/session.
+package needs
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/hostmatch"
+)
+
+// AWS connection kinds a source can be served by. KindSSODirect is the string
+// config.AWSModeSSODirect ("sso_direct"); a test pins that. KindAssumeRole is
+// what config calls the empty mode.
+const (
+	KindAssumeRole = "assume_role"
+	KindSSODirect  = "sso_direct"
+)
+
+// Unmet kinds and the fix each one names. The UI maps a Fix to one button.
+const (
+	UnmetEgress     = "egress"
+	UnmetAccount    = "account"
+	UnmetConnection = "connection"
+
+	FixAddHost          = "add_host"          // add Host to this project's allowed hosts
+	FixOpenAccounts     = "open_accounts"     // open Accounts to give this project's account a token
+	FixChooseConnection = "choose_connection" // the confirmed connection is gone, others exist
+	FixAddConnection    = "add_connection"    // the project has no AWS connection left
+)
+
+// AgentHosts is every host an agent step reaches: Claude Code in -p mode with
+// CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 needs only the Claude API
+// (founder measurement, phase 0). The summary calls it "the Claude API". The
+// egress principal of a step box reuses this list, so it is read-only: copy it
+// before changing anything.
+var AgentHosts = []string{"api.anthropic.com"}
+
+// AWSConn is one named AWS connection of the project, as config has it. The
+// adapter maps config's empty mode to KindAssumeRole. A legacy inline aws
+// binding is not a connection and is left out by the adapter (R13).
+type AWSConn struct {
+	Name      string
+	Kind      string // KindAssumeRole | KindSSODirect
+	AccountID string // 12 digits
+	Region    string
+}
+
+// Egress is the project's egress ceiling, by the proxy's own rule (R13): an
+// unbound project, or one with egress_open, is open; otherwise Allow holds the
+// effective allowlist (egress.Effective) as exact hosts and *.suffix patterns.
+type Egress struct {
+	Open  bool
+	Allow []string
+}
+
+// Covers reports whether the project lets a box reach host, an exact host or
+// a *.suffix pattern as an app declares it. An exact host needs the proxy's
+// own match; a declared wildcard needs an equal or broader project pattern,
+// since an exact entry or a narrower pattern would admit less than the app
+// asked for. A name the matcher does not accept is never covered, even when
+// the project is open.
+func (e Egress) Covers(host string) bool {
+	if hostmatch.ValidPattern(host) != nil {
+		return false
+	}
+	if e.Open {
+		return true
+	}
+	base, wild := strings.CutPrefix(host, "*.")
+	if !wild {
+		return hostmatch.Match(e.Allow, host)
+	}
+	for _, p := range e.Allow {
+		pb, pw := strings.CutPrefix(p, "*.")
+		if !pw || hostmatch.ValidPattern(p) != nil {
+			continue
+		}
+		if base == pb || strings.HasSuffix(base, "."+pb) {
+			return true
+		}
+	}
+	return false
+}
+
+// Project is what the project allows, a plain value the adapter fills.
+type Project struct {
+	AWSConnections []AWSConn
+	// Account is the name of the project's agent account; "" is the default
+	// login.
+	Account string
+	// AccountHasToken is whether that account can run an agent unattended: it
+	// carries a token (R7: a project on the default account counts only when
+	// its own secrets carry one). Resolve only consumes the bool.
+	AccountHasToken bool
+	EffectiveEgress Egress
+}
+
+// SourceState is one manifest source after resolution.
+type SourceState struct {
+	Name  string
+	Label string
+	// On: the source will be used. A source with an AWS need is on when the
+	// project has a connection that fits (or one was chosen), a source with
+	// none is always on. An off source is not an error (§5.2).
+	On bool
+	// AWS: the source carries an AWS need and is on with a connection filled
+	// in. Connection and AccountID are set only then.
+	AWS        bool
+	Connection string
+	AccountID  string
+	Kind       string // the connection's kind, when AWS
+	// Narrowed: the connection can be limited to the declared actions. False
+	// for sso_direct (§8 layer 2 known limit). Meaningful when AWS is true:
+	// "not narrowed" is AWS && !Narrowed.
+	Narrowed bool
+}
+
+// Pick asks the person to choose one connection for a source.
+type Pick struct {
+	Source  string
+	Options []string // connection names, sorted
+}
+
+// Unmet is one thing the project does not provide.
+type Unmet struct {
+	Kind       string // UnmetEgress | UnmetAccount | UnmetConnection
+	Source     string // the source that asks, "" for the agent step
+	Host       string // egress
+	Connection string // connection: the name that is gone
+	Fix        string // Fix*
+	Text       string // plain words for the card
+}
+
+// Resolution is the result of Resolve.
+type Resolution struct {
+	Sources []SourceState // every manifest source, sorted by name
+	Picks   []Pick        // sources waiting for the person to choose a connection
+	Unmet   []Unmet
+	Actions []string // AWS actions of the sources that are on, sorted, once each
+	Hosts   []string // hosts reached (sources that are on, plus AgentHosts), sorted
+	Agent   bool     // the app has an agent step
+	Summary string   // what the person confirms
+	// NeedsHash is the sha256 (hex) of a canonical encoding of what Summary
+	// shows. The confirm stores it; a later resolution with another hash means
+	// the app is asking for something that was not confirmed.
+	NeedsHash string
+}
+
+// Resolve intersects the app's needs with the project. choices maps a source
+// name to the connection the person picked (or confirmed earlier); nil asks
+// for nothing. It never changes m, and the same inputs give the same output.
+func Resolve(m *manifest.Manifest, p Project, choices map[string]string) *Resolution {
+	r := &Resolution{}
+	eligible := eligibleConns(p.AWSConnections)
+
+	names := make([]string, 0, len(m.Sources))
+	for n := range m.Sources {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+
+	actions := map[string]bool{}
+	hosts := map[string]bool{}
+	hostSource := map[string]string{} // first source that asks for a host
+	for _, name := range names {
+		src := m.Sources[name]
+		st := SourceState{Name: name, Label: src.Label}
+		if src.AWS == nil {
+			st.On = true
+		} else {
+			st = resolveAWSSource(st, name, eligible, choices[name], r)
+		}
+		r.Sources = append(r.Sources, st)
+		if !st.On {
+			continue
+		}
+		if src.AWS != nil {
+			for _, a := range src.AWS.Actions {
+				actions[a] = true
+			}
+		}
+		for _, h := range src.Egress {
+			hosts[h] = true
+			if _, seen := hostSource[h]; !seen {
+				hostSource[h] = name
+			}
+		}
+	}
+
+	r.Agent = hasAgent(m)
+	if r.Agent {
+		for _, h := range AgentHosts {
+			hosts[h] = true
+		}
+	}
+	r.Actions = sortedKeys(actions)
+	r.Hosts = sortedKeys(hosts)
+
+	for _, h := range r.Hosts {
+		if !p.EffectiveEgress.Covers(h) {
+			r.Unmet = append(r.Unmet, Unmet{
+				Kind: UnmetEgress, Source: hostSource[h], Host: h, Fix: FixAddHost,
+				Text: "this project does not allow " + h,
+			})
+		}
+	}
+	if r.Agent && !p.AccountHasToken {
+		r.Unmet = append(r.Unmet, Unmet{
+			Kind: UnmetAccount, Fix: FixOpenAccounts,
+			Text: "this project's account has no token for unattended runs",
+		})
+	}
+
+	r.Summary = summarize(m, p, r)
+	r.NeedsHash = needsHash(m, p, r)
+	return r
+}
+
+// resolveAWSSource fills one source that asks for AWS access.
+func resolveAWSSource(st SourceState, name string, eligible []AWSConn, choice string, r *Resolution) SourceState {
+	options := make([]string, len(eligible))
+	for i, c := range eligible {
+		options[i] = c.Name
+	}
+	fill := func(c AWSConn) SourceState {
+		st.On, st.AWS = true, true
+		st.Connection, st.AccountID, st.Kind = c.Name, c.AccountID, c.Kind
+		st.Narrowed = c.Kind == KindAssumeRole
+		return st
+	}
+	if choice != "" {
+		for _, c := range eligible {
+			if c.Name == choice {
+				return fill(c)
+			}
+		}
+		// The connection that was chosen is gone.
+		u := Unmet{Kind: UnmetConnection, Source: name, Connection: choice}
+		if len(eligible) == 0 {
+			u.Fix = FixAddConnection
+			u.Text = "the AWS connection " + choice + " is no longer in this project, and it has no other"
+		} else {
+			u.Fix = FixChooseConnection
+			u.Text = "the AWS connection " + choice + " is no longer in this project: choose another"
+			st.On = true
+			r.Picks = append(r.Picks, Pick{Source: name, Options: options})
+		}
+		r.Unmet = append(r.Unmet, u)
+		return st
+	}
+	switch len(eligible) {
+	case 0:
+		// Optional source the project cannot serve: off, not an error.
+	case 1:
+		return fill(eligible[0])
+	default:
+		st.On = true
+		r.Picks = append(r.Picks, Pick{Source: name, Options: options})
+	}
+	return st
+}
+
+// eligibleConns keeps the connections of a kind a source can use, sorted by
+// name. A kind this engine does not know cannot serve a source.
+func eligibleConns(conns []AWSConn) []AWSConn {
+	var out []AWSConn
+	for _, c := range conns {
+		if c.Kind == KindAssumeRole || c.Kind == KindSSODirect {
+			out = append(out, c)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func hasAgent(m *manifest.Manifest) bool {
+	if m == nil {
+		return false
+	}
+	return slices.ContainsFunc(m.Steps, func(s manifest.Step) bool { return s.Kind == "agent" })
+}
+
+func sortedKeys(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// hashDoc is the canonical encoding NeedsHash covers: exactly what the summary
+// shows, in a fixed order. A source that is off is its name and nothing else,
+// because the summary shows none of its needs.
+type hashDoc struct {
+	V       string       `json:"v"`
+	Sources []hashSource `json:"sources"`
+	Agent   *hashAgent   `json:"agent"`
+}
+
+type hashSource struct {
+	Name    string    `json:"name"`
+	On      bool      `json:"on"`
+	Conn    string    `json:"conn,omitempty"`
+	Account string    `json:"account,omitempty"`
+	Kind    string    `json:"kind,omitempty"`
+	Actions []string  `json:"actions,omitempty"`
+	Hosts   []string  `json:"hosts,omitempty"`
+	Paid    *hashPaid `json:"paid,omitempty"`
+}
+
+type hashPaid struct {
+	Name     string  `json:"name"`
+	USDPer   float64 `json:"usd_per_request"`
+	PerRun   int     `json:"per_run_requests"`
+	PerMonth float64 `json:"per_month_usd"`
+	Typical  int     `json:"typical_requests"`
+}
+
+type hashAgent struct {
+	Hosts   []string `json:"hosts"`
+	Account string   `json:"account"`
+	Steps   int      `json:"steps"`
+}
+
+func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
+	doc := hashDoc{V: "needs/1"}
+	for _, st := range r.Sources {
+		hs := hashSource{Name: st.Name, On: st.On}
+		if st.On {
+			src := m.Sources[st.Name]
+			hs.Conn, hs.Account, hs.Kind = st.Connection, st.AccountID, st.Kind
+			if src.AWS != nil {
+				hs.Actions = sortedUnique(src.AWS.Actions)
+			}
+			hs.Hosts = sortedUnique(src.Egress)
+			if pa := src.PaidAPI; pa != nil {
+				hs.Paid = &hashPaid{Name: pa.Name, USDPer: pa.USDPerRequest, PerRun: pa.PerRunRequests, PerMonth: pa.PerMonthUSD, Typical: pa.TypicalRequests}
+			}
+		}
+		doc.Sources = append(doc.Sources, hs)
+	}
+	if r.Agent {
+		n := 0
+		for _, s := range m.Steps {
+			if s.Kind == "agent" {
+				n++
+			}
+		}
+		doc.Agent = &hashAgent{Hosts: sortedUnique(AgentHosts), Account: p.Account, Steps: n}
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		// Plain strings, numbers and bools: cannot fail. A hash of nothing
+		// would match nothing the person confirmed.
+		panic("needs: encoding the hash input: " + err.Error())
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func sortedUnique(in []string) []string {
+	out := slices.Clone(in)
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// Grows reports whether next asks for more than old already had confirmed: an
+// action, a host (not already covered by a wildcard old held), a source, a
+// credential kind (AWS access or a paid API on a source that had none, a first
+// agent step). Fewer or equal needs, caps, models, limits and the schedule are
+// not growth. A nil old is "nothing confirmed yet", a nil next asks for
+// nothing. Growth pauses the instance until the person confirms again.
+func Grows(old, next *manifest.Manifest) bool {
+	if next == nil {
+		return false
+	}
+	var oldSources map[string]manifest.Source
+	if old != nil {
+		oldSources = old.Sources
+	}
+	for name, ns := range next.Sources {
+		os, ok := oldSources[name]
+		if !ok {
+			return true
+		}
+		if ns.AWS != nil {
+			if os.AWS == nil {
+				return true
+			}
+			for _, a := range ns.AWS.Actions {
+				if !slices.ContainsFunc(os.AWS.Actions, func(o string) bool { return strings.EqualFold(o, a) }) {
+					return true
+				}
+			}
+		}
+		oldEgress := Egress{Allow: os.Egress}
+		for _, h := range ns.Egress {
+			if !oldEgress.Covers(h) {
+				return true
+			}
+		}
+		if ns.PaidAPI != nil && (os.PaidAPI == nil || os.PaidAPI.Name != ns.PaidAPI.Name) {
+			return true
+		}
+	}
+	return hasAgent(next) && !hasAgent(old)
+}
