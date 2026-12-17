@@ -2,6 +2,8 @@ package runner
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -22,18 +24,56 @@ func TestParseClaudeStreamNoTrailingNewline(t *testing.T) {
 	}
 }
 
-func TestParseClaudeStreamLineCap(t *testing.T) {
-	long := `{"type":"assistant","x":"` + strings.Repeat("a", MaxLineBytes) + `"}` + "\n"
-	in := long + `{"type":"result","subtype":"success","is_error":false}` + "\n"
-	res := ParseClaudeStream(strings.NewReader(in))
-	if res.StreamError == "" {
-		t.Fatalf("a line over %d bytes must be an error: %+v", MaxLineBytes, res)
+const goodResult = `{"type":"result","subtype":"success","is_error":false,"permission_denials":[],"structured_output":{"findings":1,"summary":"s"}}` + "\n"
+
+func TestParseClaudeStreamSkipsOversizedNonResultLine(t *testing.T) {
+	long := `{"type":"user","message":"` + strings.Repeat("a", MaxLineBytes) + `"}` + "\n"
+	res := ParseClaudeStream(strings.NewReader(long + long + goodResult))
+	if res.StreamError != "" || !res.HasResult || res.SkippedOversize != 2 {
+		t.Fatalf("an oversized tool/user line is normal and skipped: %+v", res)
 	}
-	if res.HasResult {
-		t.Fatal("reading must stop at the over-long line")
+	if got := ClassifyAgent(res, []byte(findingsSchema), nil, fakeOut{}); got.Class != ClassOK {
+		t.Fatalf("class = %q (%s), want ok", got.Class, got.Reason)
 	}
-	if got := ClassifyAgent(res, []byte(`{}`), nil, fakeOut{}); got.Class != ClassCrash {
-		t.Fatalf("class = %q, want crash", got.Class)
+}
+
+func TestParseClaudeStreamOversizedLineAtEOFWithoutNewline(t *testing.T) {
+	long := `{"type":"user","message":"` + strings.Repeat("a", MaxLineBytes) + `"}`
+	res := ParseClaudeStream(strings.NewReader(goodResult + long))
+	if res.StreamError != "" || !res.HasResult || res.SkippedOversize != 1 {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestParseClaudeStreamOversizedFinalResultLineIsCrash(t *testing.T) {
+	for name, line := range map[string]string{
+		"type first":     `{"type":"result","subtype":"success","is_error":false,"result":"` + strings.Repeat("a", 2<<20) + `"}`,
+		"spaces in head": `{ "type" : "result", "subtype":"success","result":"` + strings.Repeat("a", 2<<20) + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := ParseClaudeStream(strings.NewReader(goodResult + line + "\n"))
+			got := ClassifyAgent(res, []byte(findingsSchema), nil, fakeOut{})
+			if got.Class != ClassCrash || !strings.Contains(got.Reason, "result line over 1 MiB") {
+				t.Fatalf("class = %q (%s); an earlier good result must not win over an oversized final one", got.Class, got.Reason)
+			}
+		})
+	}
+}
+
+func TestParseClaudeStreamLaterGoodResultSupersedesOversizedOne(t *testing.T) {
+	big := `{"type":"result","subtype":"success","is_error":false,"result":"` + strings.Repeat("a", 2<<20) + `"}` + "\n"
+	res := ParseClaudeStream(strings.NewReader(big + goodResult))
+	if res.StreamError != "" || !res.HasResult {
+		t.Fatalf("last result line wins: %+v", res)
+	}
+}
+
+func TestParseClaudeStreamOnlyOversizedLinesIsNoResultLine(t *testing.T) {
+	long := `{"type":"user","message":"` + strings.Repeat("a", MaxLineBytes) + `"}` + "\n"
+	res := ParseClaudeStream(strings.NewReader(long))
+	got := ClassifyAgent(res, []byte(findingsSchema), nil, fakeOut{})
+	if got.Class != ClassCrash || !strings.Contains(got.Reason, "no result line") {
+		t.Fatalf("class = %q (%s)", got.Class, got.Reason)
 	}
 }
 
@@ -49,27 +89,82 @@ func TestParseClaudeStreamLineExactlyAtCap(t *testing.T) {
 	}
 }
 
-type endlessReader struct{ n int64 }
+// lineFiller yields n bytes of 1000-byte lines.
+type lineFiller struct{ left, pos int64 }
 
-func (e *endlessReader) Read(p []byte) (int, error) {
-	e.n += int64(len(p))
+func (l *lineFiller) Read(p []byte) (int, error) {
+	if l.left <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > l.left {
+		p = p[:l.left]
+	}
 	for i := range p {
 		p[i] = 'z'
-		if i%1000 == 999 {
+		if (l.pos+int64(i))%1000 == 999 {
 			p[i] = '\n'
 		}
 	}
+	l.pos += int64(len(p))
+	l.left -= int64(len(p))
 	return len(p), nil
 }
 
-func TestParseClaudeStreamTotalCap(t *testing.T) {
-	e := &endlessReader{}
-	res := ParseClaudeStream(e)
-	if res.StreamError == "" {
-		t.Fatal("an endless stream must stop with an error")
+func TestParseClaudeStreamReadsPastThirtyTwoMiB(t *testing.T) {
+	// What is retained is bounded by one line; what is read is not, so a result
+	// line at the very end is always seen.
+	in := io.MultiReader(&lineFiller{left: 42000 * 1000}, strings.NewReader(goodResult))
+	res := ParseClaudeStream(in)
+	if res.StreamError != "" || !res.HasResult {
+		t.Fatalf("res = %+v", res)
 	}
-	if e.n > MaxStreamBytes+(1<<20) {
-		t.Fatalf("read %d bytes, cap is %d", e.n, MaxStreamBytes)
+	if got := ClassifyAgent(res, []byte(findingsSchema), nil, fakeOut{}); got.Class != ClassOK {
+		t.Fatalf("class = %q (%s)", got.Class, got.Reason)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("pipe broke") }
+
+func TestParseClaudeStreamReadErrorIsStreamError(t *testing.T) {
+	res := ParseClaudeStream(io.MultiReader(strings.NewReader(goodResult), failingReader{}))
+	if res.StreamError == "" {
+		t.Fatalf("a read failure must not pass: %+v", res)
+	}
+}
+
+func TestParseClaudeStreamTolerantInfoFields(t *testing.T) {
+	in := `{"type":"result","subtype":"success","is_error":false,"num_turns":"three","total_cost_usd":"free","session_id":7,"permission_denials":[],"structured_output":{"findings":1,"summary":"s"}}` + "\n"
+	res := ParseClaudeStream(strings.NewReader(in))
+	if res.StreamError != "" || !res.HasResult || res.CostUSD != 0 || res.NumTurns != 0 {
+		t.Fatalf("a type surprise in an unused field must not fail the run: %+v", res)
+	}
+	if got := ClassifyAgent(res, []byte(findingsSchema), nil, fakeOut{}); got.Class != ClassOK {
+		t.Fatalf("class = %q (%s)", got.Class, got.Reason)
+	}
+	res = ParseClaudeStream(strings.NewReader(`{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.5,"num_turns":4.0}` + "\n"))
+	if res.CostUSD != 0.5 || res.NumTurns != 4 {
+		t.Fatalf("numbers still feed the fields: %+v", res)
+	}
+}
+
+func TestQuotaReasonWording(t *testing.T) {
+	byCode := ParseClaudeStream(strings.NewReader(`{"type":"result","subtype":"success","is_error":true,"api_error_status":429}` + "\n"))
+	byText := ParseClaudeStream(strings.NewReader(`{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1766000000"}` + "\n"))
+	both := ParseClaudeStream(strings.NewReader(`{"type":"result","subtype":"success","is_error":true,"api_error":"rate_limit","result":"usage limit reached"}` + "\n"))
+	for name, tc := range map[string]struct {
+		res  AgentResult
+		want string
+	}{
+		"status":      {byCode, "the agent account hit a rate or usage limit"},
+		"text":        {byText, "the agent account's usage limit is used up"},
+		"code + text": {both, "the agent account hit a rate or usage limit"},
+	} {
+		got := ClassifyAgent(tc.res, []byte(`{}`), nil, fakeOut{})
+		if got.Class != ClassQuota || got.Reason != tc.want {
+			t.Errorf("%s: %q / %q, want quota / %q", name, got.Class, got.Reason, tc.want)
+		}
 	}
 }
 

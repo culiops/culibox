@@ -49,9 +49,12 @@ type AgentResult struct {
 
 	// Normalised from the provider's markers by the provider file, so this
 	// file never learns one vendor's spellings.
-	Auth      bool // not signed in, or the token was refused
-	Quota     bool // the account's usage limit is used up
-	BudgetHit bool // the per-step spending cap stopped the run
+	Auth  bool // not signed in, or the token was refused
+	Quota bool // the account's usage limit is used up
+	// QuotaByCode: the quota signal came from a status or error code, which
+	// cannot tell a rate limit from a usage limit; the reason words say so.
+	QuotaByCode bool
+	BudgetHit   bool // the per-step spending cap stopped the run
 
 	PermissionDenials int
 	StructuredOutput  json.RawMessage
@@ -61,7 +64,8 @@ type AgentResult struct {
 
 	// StreamError is set when the stream itself could not be trusted: a line over
 	// the cap, a read failure, a malformed result line. It always means crash.
-	StreamError string
+	StreamError     string
+	SkippedOversize int
 }
 
 // ClassifyAgent applies the strict success rule (12-05 §7.1) to an agent
@@ -75,25 +79,27 @@ type AgentResult struct {
 func ClassifyAgent(res AgentResult, schemaJSON []byte, files []string, out OutFiles) Outcome {
 	switch {
 	case res.TimedOut:
-		return Outcome{ClassTimeout, "the step ran past its time limit and was stopped"}
+		return Outcome{Class: ClassTimeout, Reason: "the step ran past its time limit and was stopped"}
 	case res.StreamError != "":
-		return Outcome{ClassCrash, res.StreamError}
+		return Outcome{Class: ClassCrash, Reason: res.StreamError}
 	case !res.HasResult:
-		return Outcome{ClassCrash, "the agent ended without a final result"}
+		return Outcome{Class: ClassCrash, Reason: "no result line: the agent ended without a final result"}
 	case res.Auth:
-		return Outcome{ClassAuth, "the agent account is not signed in"}
+		return Outcome{Class: ClassAuth, Reason: "the agent account is not signed in"}
+	case res.Quota && res.QuotaByCode:
+		return Outcome{Class: ClassQuota, Reason: "the agent account hit a rate or usage limit"}
 	case res.Quota:
-		return Outcome{ClassQuota, "the agent account's usage limit is used up"}
+		return Outcome{Class: ClassQuota, Reason: "the agent account's usage limit is used up"}
 	case res.BudgetHit:
-		return Outcome{ClassBudgetHit, "the agent reached its spending cap for this step"}
+		return Outcome{Class: ClassBudgetHit, Reason: "the agent reached its spending cap for this step"}
 	case res.ExitCode != 0:
-		return Outcome{ClassCrash, fmt.Sprintf("the agent exited with code %d", res.ExitCode)}
+		return Outcome{Class: ClassCrash, Reason: fmt.Sprintf("the agent exited with code %d", res.ExitCode)}
 	case res.IsError:
-		return Outcome{ClassCrash, "the agent reported an error" + subtypeNote(res.Subtype)}
+		return Outcome{Class: ClassCrash, Reason: "the agent reported an error" + subtypeNote(res.Subtype)}
 	case !res.Completed:
-		return Outcome{ClassCrash, "the agent did not finish normally" + subtypeNote(res.Subtype)}
+		return Outcome{Class: ClassCrash, Reason: "the agent did not finish normally" + subtypeNote(res.Subtype)}
 	case res.PermissionDenials > 0:
-		return Outcome{ClassDeniedTool, fmt.Sprintf("the agent asked for a tool it may not use (%d denied)", res.PermissionDenials)}
+		return Outcome{Class: ClassDeniedTool, Reason: fmt.Sprintf("the agent asked for a tool it may not use (%d denied)", res.PermissionDenials)}
 	}
 	if o := checkShape(res.StructuredOutput, schemaJSON); !o.OK() {
 		return o
@@ -109,18 +115,18 @@ func ClassifyAgent(res AgentResult, schemaJSON []byte, files []string, out OutFi
 func checkShape(structured json.RawMessage, schemaJSON []byte) Outcome {
 	schema, err := manifest.CompileSchema(schemaJSON)
 	if err != nil {
-		return Outcome{ClassCrash, "the step's output schema could not be compiled"}
+		return Outcome{Class: ClassCrash, Reason: "the step's output schema could not be compiled"}
 	}
 	trimmed := bytes.TrimSpace(structured)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return Outcome{ClassSchemaInvalid, "the agent gave no structured output"}
+		return Outcome{Class: ClassSchemaInvalid, Reason: "the agent gave no structured output"}
 	}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(trimmed))
 	if err != nil {
-		return Outcome{ClassSchemaInvalid, "the agent's structured output is not valid JSON"}
+		return Outcome{Class: ClassSchemaInvalid, Reason: "the agent's structured output is not valid JSON"}
 	}
 	if err := schema.Validate(doc); err != nil {
-		return Outcome{ClassSchemaInvalid, "the agent's output does not match its schema: " + clip(err.Error())}
+		return Outcome{Class: ClassSchemaInvalid, Reason: "the agent's output does not match its schema: " + clip(err.Error())}
 	}
 	return Outcome{Class: ClassOK}
 }
@@ -130,7 +136,8 @@ func checkFiles(files []string, out OutFiles) Outcome {
 	for _, name := range files {
 		ok, err := out.Has(name)
 		if err != nil || !ok {
-			return Outcome{ClassMissingFile, "the step did not produce " + name}
+			// err (a path, an OS message) stays out of the reason and travels in Err.
+			return Outcome{Class: ClassMissingFile, Reason: "the step did not produce " + name, Err: err}
 		}
 	}
 	return Outcome{Class: ClassOK}
@@ -142,9 +149,9 @@ func checkFiles(files []string, out OutFiles) Outcome {
 func ClassifyCode(exitCode int, timedOut bool, files []string, out OutFiles) Outcome {
 	switch {
 	case timedOut:
-		return Outcome{ClassTimeout, "the step ran past its time limit and was stopped"}
+		return Outcome{Class: ClassTimeout, Reason: "the step ran past its time limit and was stopped"}
 	case exitCode != 0:
-		return Outcome{ClassCrash, fmt.Sprintf("the step exited with code %d", exitCode)}
+		return Outcome{Class: ClassCrash, Reason: fmt.Sprintf("the step exited with code %d", exitCode)}
 	}
 	if o := checkFiles(files, out); !o.OK() {
 		return o
@@ -154,16 +161,16 @@ func ClassifyCode(exitCode int, timedOut bool, files []string, out OutFiles) Out
 	case errors.Is(err, fs.ErrNotExist):
 		return Outcome{Class: ClassOK} // output.json is optional
 	case errors.Is(err, ErrOutputTooLarge):
-		return Outcome{ClassCrash, "output.json is over 1 MiB"}
+		return Outcome{Class: ClassCrash, Reason: "output.json is over 1 MiB"}
 	case err != nil:
-		return Outcome{ClassCrash, "output.json could not be read safely"}
+		return Outcome{Class: ClassCrash, Reason: "output.json could not be read safely", Err: err}
 	}
 	var v any
 	if err := json.Unmarshal(b, &v); err != nil {
-		return Outcome{ClassCrash, "output.json is not valid JSON"}
+		return Outcome{Class: ClassCrash, Reason: "output.json is not valid JSON"}
 	}
 	if _, isObject := v.(map[string]any); !isObject {
-		return Outcome{ClassCrash, "output.json is not a JSON object"}
+		return Outcome{Class: ClassCrash, Reason: "output.json is not a JSON object"}
 	}
 	return Outcome{Class: ClassOK}
 }

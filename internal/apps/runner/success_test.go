@@ -81,6 +81,27 @@ func TestAgentResultFields(t *testing.T) {
 	}
 }
 
+func TestHasErrorStaysOutOfReason(t *testing.T) {
+	cause := errors.New("lstat /home/agent/secret/path: boom")
+	out := fakeOut{errs: map[string]error{"report.md": cause}}
+	res := agentFromFixture(t, "success.jsonl", 0, false)
+	got := ClassifyAgent(res, []byte(findingsSchema), []string{"report.md"}, out)
+	if got.Class != ClassMissingFile || strings.Contains(got.Reason, "secret") || strings.Contains(got.Reason, "boom") {
+		t.Fatalf("outcome = %+v", got)
+	}
+	if !errors.Is(got.Err, cause) {
+		t.Fatalf("the cause must travel beside the reason for the log: %v", got.Err)
+	}
+	code := ClassifyCode(0, false, []string{"report.md"}, out)
+	if code.Class != ClassMissingFile || strings.Contains(code.Reason, "secret") || !errors.Is(code.Err, cause) {
+		t.Fatalf("code outcome = %+v", code)
+	}
+	rd := ClassifyCode(0, false, nil, fakeOut{errs: map[string]error{"output.json": cause}})
+	if rd.Class != ClassCrash || strings.Contains(rd.Reason, "secret") || !errors.Is(rd.Err, cause) {
+		t.Fatalf("read outcome = %+v", rd)
+	}
+}
+
 func TestAgentResultBadSchemaIsCrash(t *testing.T) {
 	res := agentFromFixture(t, "success.jsonl", 0, false)
 	got := ClassifyAgent(res, []byte(`{"$ref":"https://example.com/x.json"}`), nil, fakeOut{})

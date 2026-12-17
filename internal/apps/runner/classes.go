@@ -55,10 +55,13 @@ func AllClasses() []Class {
 
 // Outcome is the verdict on one step: its class and a short plain reason.
 // Reason is built from fixed words, never from text the step or the agent
-// wrote, except a bounded schema-mismatch message.
+// wrote, except a bounded schema-mismatch message. Err is the underlying cause
+// when there is one (an OS error with paths): for the log, never for the UI,
+// never stored in the run row.
 type Outcome struct {
 	Class  Class
 	Reason string
+	Err    error
 }
 
 // OK reports whether the step succeeded.
