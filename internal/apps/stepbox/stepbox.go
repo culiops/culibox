@@ -1,0 +1,680 @@
+// Package stepbox runs one app step in one throwaway box (D13): `docker run
+// --rm` with the session box's hardening, the step's folder (D14) mounted piece
+// by piece, the egress network, and env by name only. It knows nothing of
+// manifests, classes or state: the runner (internal/apps/runner) prepares a
+// folder here, copies the state in, runs the step, judges the result and moves
+// the outputs out.
+//
+// The step folder is <data>/boxstate/.appsteps/<run>/<step>/ (R3): boxstate is
+// the one data folder the box VM shares read-write on macOS, so the same path
+// works on both OSes and nothing new has to be shared. On macOS the VM can
+// write there, so everything a caller reads back from a step folder is
+// untrusted (R11).
+package stepbox
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/apps/state"
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/boxvm"
+	"github.com/culiops/culibox/internal/extraca"
+)
+
+const (
+	// shareDir is the data folder the box layer keeps box homes in and the VM
+	// shares read-write (boxvm.DataMounts); stepsDir holds the step folders in
+	// it. stepsDir is not a box name, so the box reclaim never considers it.
+	shareDir = "boxstate"
+	stepsDir = ".appsteps"
+
+	// MaxStdout is how much of a step's stdout is kept. More fails the step
+	// (crash); a Live reader still sees every byte.
+	MaxStdout = 32 << 20
+	// StdoutMarker ends a kept stdout that was cut at MaxStdout.
+	StdoutMarker = "\n[culibox: the step printed more than 32 MiB; the rest was not kept]\n"
+	// maxStderr bounds the docker CLI's stderr kept for the log.
+	maxStderr = 64 << 10
+
+	// MaxStepTime is the longest a step may run: the 60 minute ceiling of a
+	// step's limits.minutes (manifest, A2). A step with no time limit gets it.
+	MaxStepTime = 60 * time.Minute
+
+	// removeTimeout bounds the rm -f of a box whose run was cut short.
+	removeTimeout = 30 * time.Second
+	// waitDelay is how long the docker CLI's pipes may outlive it (a helper
+	// child holding them) before the call returns anyway.
+	waitDelay = 5 * time.Second
+)
+
+// Fail is what the step box runner alone can tell about a step. Its values
+// are runner.Class values (a test pins it); "" leaves the verdict to the
+// success rule (exit code, outputs).
+type Fail string
+
+const (
+	FailTimeout Fail = "timeout"
+	FailCrash   Fail = "crash"
+)
+
+// ErrNoNetwork: no egress network is set, so no step runs (R23): a step box is
+// never started on the default bridge.
+var ErrNoNetwork = errors.New("the box layer's egress network is not available")
+
+// Docker runs one docker CLI call: args after the binary (global flags
+// first), env added to the CLI's own environment (the values the box gets by
+// name), stdin (nil = none), stdout and stderr. An error that carries the
+// CLI's exit status has an ExitCode() int method (*exec.ExitError does).
+type Docker interface {
+	Run(ctx context.Context, args, env []string, stdin io.Reader, stdout, stderr io.Writer) error
+}
+
+// Exec is the real Docker: the docker CLI at Bin, through os/exec (R6).
+type Exec struct{ Bin string }
+
+// Run runs Bin with args. The context's end kills the CLI; the box it started
+// keeps running until someone removes it by name (Runner.Run does).
+func (e Exec) Run(ctx context.Context, args, env []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	cmd := exec.CommandContext(ctx, e.Bin, args...)
+	cmd.Env = append(cmd.Environ(), env...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	cmd.WaitDelay = waitDelay
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the CLI exited 0; a child kept a pipe
+	}
+	return err
+}
+
+// Options configure a Runner.
+type Options struct {
+	// Docker runs the docker CLI; nil = Exec{Bin: DockerBin}.
+	Docker    Docker
+	DockerBin string
+	// DockerArgs are global docker flags put before every call (on macOS
+	// `--context colima-agent-box`), the box layer's own (box.Options.DockerArgs).
+	DockerArgs []string
+	Image      string
+	// Instance is this CuliBox's instance (box.Options.Instance), on LabelOwner.
+	Instance string
+	// DataDir is the data root. Step folders live in <DataDir>/boxstate, and
+	// every mount source must lie in a folder the box VM shares
+	// (boxvm.DataMounts), on both OSes.
+	DataDir string
+	// Network is the egress network every step box joins; "" refuses every
+	// step (ErrNoNetwork). AddHosts are --add-host values. Slice D fills both.
+	Network  string
+	AddHosts []string
+	// PidsLimit, TmpSize and Memory are the caps (box.Hardening; zero values
+	// take the box defaults).
+	PidsLimit int
+	TmpSize   string
+	Memory    string
+	// Runtime is the session layer's isolation runtime (box.Manager.Runtime);
+	// sysbox there means sysbox here. nil = runc.
+	Runtime func() string
+	// CABundle returns the host path of the trust bundle session boxes mount
+	// ("" = extra CAs off). An error refuses the step, as it refuses a boxed
+	// spawn. nil = off.
+	CABundle func(ctx context.Context) (string, error)
+	// Now is the clock of the sweep; nil = time.Now.
+	Now func() time.Time
+}
+
+// Runner prepares step folders and runs step boxes.
+type Runner struct {
+	opts Options
+}
+
+// New checks o and returns a Runner.
+func New(o Options) (*Runner, error) {
+	if o.DataDir == "" || !filepath.IsAbs(o.DataDir) || filepath.Clean(o.DataDir) != o.DataDir {
+		return nil, fmt.Errorf("stepbox: data folder %q must be a clean absolute path", o.DataDir)
+	}
+	if o.Image == "" || strings.HasPrefix(o.Image, "-") {
+		return nil, fmt.Errorf("stepbox: bad image %q", o.Image)
+	}
+	if o.Instance == "" {
+		return nil, errors.New("stepbox: no instance")
+	}
+	if o.Docker == nil {
+		if !filepath.IsAbs(o.DockerBin) {
+			return nil, fmt.Errorf("stepbox: docker binary %q must be an absolute path", o.DockerBin)
+		}
+		o.Docker = Exec{Bin: o.DockerBin}
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	o.DockerArgs = slices.Clone(o.DockerArgs)
+	o.AddHosts = slices.Clone(o.AddHosts)
+	return &Runner{opts: o}, nil
+}
+
+// Spec is what a step folder holds.
+type Spec struct {
+	// RunID is the run's id: 16 lowercase hex. StepID is the manifest step id.
+	// AppInstance is the app instance id (16 hex), on LabelStep.
+	RunID, StepID, AppInstance string
+	// App is the app's files, copied into app/ (mounted read-only at AppDir).
+	App fs.FS
+	// Inputs are earlier steps' outputs by step id, each copied into in/<id>
+	// (mounted read-only at InDir/<id>). Regular files and folders only.
+	Inputs map[string]fs.FS
+	// State makes state/ (mounted read-write at StateDir). The caller fills it
+	// with state.CopyIn(instanceDir, Folder.Base(), Folder.StateRel()).
+	State bool
+	// Agent makes conv/, the step's conversations folder, mounted at convBox
+	// (conv_claude.go), and allows Step.Mounts.
+	Agent bool
+}
+
+// Folder is one prepared step folder.
+type Folder struct {
+	spec   Spec
+	base   string // <data>/boxstate
+	rel    string // .appsteps/<run>/<step>
+	inputs []string
+}
+
+// Dir is the step folder's host path.
+func (f *Folder) Dir() string { return filepath.Join(f.base, f.rel) }
+
+// Base is the share root the step folder lies in, <data>/boxstate: the base
+// state.CopyIn and state.Commit descend from.
+func (f *Folder) Base() string { return f.base }
+
+// StateRel is the state folder below Base, for state.CopyIn and state.Commit.
+func (f *Folder) StateRel() string { return filepath.Join(f.rel, "state") }
+
+// OutDir is the host path of out/; ConvDir of conv/ (agent steps).
+func (f *Folder) OutDir() string  { return filepath.Join(f.Dir(), "out") }
+func (f *Folder) ConvDir() string { return filepath.Join(f.Dir(), "conv") }
+
+var (
+	hex16RE = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	idRE    = regexp.MustCompile(manifest.NamePattern)
+)
+
+// Prepare makes the step folder <data>/boxstate/.appsteps/<run>/<step>/ with
+// app/, in/<dep>/..., out/, home/ and, as asked, state/ and conv/. Folders are
+// 0700 and files 0600, owned by this process's user: the box runs as that same
+// user (box.BoxUser), so it can read and write them with no chown and no
+// wider mode, as it does its session home under boxstate. A step folder is
+// made once: an existing one is an error (Remove it before a retry).
+func (r *Runner) Prepare(s Spec) (*Folder, error) {
+	if !hex16RE.MatchString(s.RunID) {
+		return nil, fmt.Errorf("stepbox: bad run id %q", s.RunID)
+	}
+	if !idRE.MatchString(s.StepID) {
+		return nil, fmt.Errorf("stepbox: bad step id %q", s.StepID)
+	}
+	if !hex16RE.MatchString(s.AppInstance) {
+		return nil, fmt.Errorf("stepbox: bad app instance id %q", s.AppInstance)
+	}
+	if s.App == nil {
+		return nil, errors.New("stepbox: no app files")
+	}
+	var inputs []string
+	for dep := range s.Inputs {
+		if !idRE.MatchString(dep) {
+			return nil, fmt.Errorf("stepbox: bad input step id %q", dep)
+		}
+		inputs = append(inputs, dep)
+	}
+	sort.Strings(inputs)
+
+	base := filepath.Join(r.opts.DataDir, shareDir)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(filepath.Join(stepsDir, s.RunID), 0o700); err != nil {
+		return nil, fmt.Errorf("stepbox: making the run folder: %w", err)
+	}
+	rel := filepath.Join(stepsDir, s.RunID, s.StepID)
+	if err := root.Mkdir(rel, 0o700); err != nil {
+		return nil, fmt.Errorf("stepbox: making the step folder: %w", err)
+	}
+	f := &Folder{spec: s, base: base, rel: rel, inputs: inputs}
+	if err := f.fill(); err != nil {
+		if rerr := r.Remove(f); rerr != nil {
+			log.Printf("stepbox: removing a half-made step folder: %v", rerr)
+		}
+		return nil, err
+	}
+	return f, nil
+}
+
+// fill makes the folders and copies the files, through the step folder opened
+// by state's checked descent (no component followed as a link).
+func (f *Folder) fill() error {
+	dir, err := state.OpenStepRoot(f.base, f.rel)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	mk := []string{"app", "in", "out", "home"}
+	if f.spec.State {
+		mk = append(mk, "state")
+	}
+	if f.spec.Agent {
+		mk = append(mk, "conv")
+	}
+	for _, n := range mk {
+		if err := dir.Mkdir(n, 0o700); err != nil {
+			return err
+		}
+	}
+	if err := copyFS(dir, "app", f.spec.App); err != nil {
+		return fmt.Errorf("stepbox: copying the app files: %w", err)
+	}
+	for _, dep := range f.inputs {
+		into := filepath.Join("in", dep)
+		if err := dir.Mkdir(into, 0o700); err != nil {
+			return err
+		}
+		if err := copyFS(dir, into, f.spec.Inputs[dep]); err != nil {
+			return fmt.Errorf("stepbox: copying the outputs of %s: %w", dep, err)
+		}
+	}
+	return nil
+}
+
+// copyFS copies src into the folder into of dst: folders 0700, regular files
+// 0600, created exclusively. Anything else (a link, a device) is an error.
+func copyFS(dst *os.Root, into string, src fs.FS) error {
+	return fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == "." {
+			return nil
+		}
+		target := filepath.Join(into, filepath.FromSlash(p))
+		switch {
+		case d.IsDir():
+			return dst.Mkdir(target, 0o700)
+		case d.Type().IsRegular():
+			return copyFile(dst, target, src, p)
+		default:
+			return fmt.Errorf("%s is not a regular file or folder", p)
+		}
+	})
+}
+
+func copyFile(dst *os.Root, target string, src fs.FS, p string) error {
+	in, err := src.Open(p)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if st, err := in.Stat(); err != nil || !st.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", p)
+	}
+	out, err := dst.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// Remove removes the step folder. RemoveRun removes a whole run folder
+// (.appsteps/<run>), for the runner's end of run and a leftover after a crash.
+func (r *Runner) Remove(f *Folder) error { return r.removeRel(f.rel) }
+
+// RemoveRun: see Remove.
+func (r *Runner) RemoveRun(runID string) error {
+	if !hex16RE.MatchString(runID) {
+		return fmt.Errorf("stepbox: bad run id %q", runID)
+	}
+	return r.removeRel(filepath.Join(stepsDir, runID))
+}
+
+// removeRel removes rel (always under .appsteps, built from checked ids) under
+// the share root, through an os.Root, so a link a box or the VM planted in the
+// folder is removed, never followed.
+func (r *Runner) removeRel(rel string) error {
+	root, err := os.OpenRoot(filepath.Join(r.opts.DataDir, shareDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.RemoveAll(rel)
+}
+
+// Step is what to run in a prepared folder.
+type Step struct {
+	// Argv is the command in the box: an absolute image path, then its words
+	// (CommandArgv for a code step).
+	Argv []string
+	// Env is NAME=VALUE. Names go into argv (-e NAME), values only into the
+	// docker CLI's env. Code-loading and host-only names are dropped.
+	Env []string
+	// Stdin feeds the step (an agent's prompt, R9); nil = none.
+	Stdin io.Reader
+	// Live, when set, reads the step's whole stdout as it comes, to EOF, in its
+	// own goroutine (the agent stream parser); Run returns after it does. What
+	// it leaves unread is drained, so it may stop early.
+	Live func(io.Reader)
+	// Mounts are extra read-only binds (an agent step's pinned config, C4).
+	// Code steps may have none.
+	Mounts []box.Mount
+	// Timeout is the step's limit; 0 or more than MaxStepTime = MaxStepTime.
+	Timeout time.Duration
+}
+
+// Result is how one step box ended.
+type Result struct {
+	// Name is the step box's name.
+	Name string
+	// ExitCode is the docker CLI's exit status, which is the command's (125 to
+	// 127 are docker's own failures); -1 when there is none (killed, never
+	// started).
+	ExitCode int
+	// Fail: FailTimeout (the limit was reached), FailCrash (stopped by the
+	// caller, never ran, or stdout over MaxStdout), or "" (the box ended on its
+	// own; the success rule judges).
+	Fail   Fail
+	Reason string
+	// Stopped: the caller's context ended the step (CuliBox stopping, R19).
+	Stopped bool
+	// Stdout is the kept stdout, cut at MaxStdout and then ending in
+	// StdoutMarker when Truncated.
+	Stdout    []byte
+	Truncated bool
+	// Stderr is the docker CLI's stderr, capped, and Err its error: for the log,
+	// never the UI.
+	Stderr string
+	Err    error
+}
+
+// Run runs one step box in f and waits for it. The error is set only when no
+// box was started (the step is refused); everything after the start is in
+// the Result. The box is removed by name, on a fresh context, whenever the run
+// did not end on its own (timeout, cancel, a cut-off client).
+func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
+	if f == nil {
+		return Result{}, errors.New("stepbox: no step folder")
+	}
+	if r.opts.Network == "" {
+		return Result{}, ErrNoNetwork
+	}
+	if len(s.Argv) == 0 || !strings.HasPrefix(s.Argv[0], "/") {
+		return Result{}, errors.New("stepbox: the command must start with an absolute image path")
+	}
+	if len(s.Mounts) > 0 && !f.spec.Agent {
+		return Result{}, errors.New("stepbox: only an agent step takes extra mounts")
+	}
+	caPath := ""
+	if r.opts.CABundle != nil {
+		p, err := r.opts.CABundle(ctx)
+		if err != nil {
+			return Result{}, fmt.Errorf("stepbox: the trust bundle: %w", err)
+		}
+		caPath = p
+	}
+	names, env, err := stepEnv(s.Env, caPath != "")
+	if err != nil {
+		return Result{}, err
+	}
+	mounts, err := r.mounts(f, s.Mounts, caPath)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := f.homeMountpoints(s.Mounts); err != nil {
+		return Result{}, err
+	}
+	runtime := ""
+	if r.opts.Runtime != nil {
+		runtime = r.opts.Runtime()
+	}
+	name := newName()
+	args := append(slices.Clone(r.opts.DockerArgs),
+		r.runArgs(name, f.spec.AppInstance, mounts, names, s.Stdin != nil, runtime, s.Argv)...)
+
+	timeout := s.Timeout
+	if timeout <= 0 || timeout > MaxStepTime {
+		timeout = MaxStepTime
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	kept := &capWriter{max: MaxStdout}
+	var stdout io.Writer = kept
+	var pw *io.PipeWriter
+	var liveDone chan struct{}
+	if s.Live != nil {
+		var pr *io.PipeReader
+		pr, pw = io.Pipe()
+		liveDone = make(chan struct{})
+		go func() {
+			defer close(liveDone)
+			s.Live(pr)
+			_, _ = io.Copy(io.Discard, pr) // whatever Live left, so the step never blocks
+		}()
+		stdout = io.MultiWriter(kept, pw)
+	}
+	stderr := &capWriter{max: maxStderr}
+	runErr := r.opts.Docker.Run(runCtx, args, env, s.Stdin, stdout, stderr)
+	if pw != nil {
+		pw.Close()
+		<-liveDone
+	}
+
+	res := Result{Name: name, ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
+		Stderr: string(stderr.b), Err: runErr}
+	switch {
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+		res.Fail, res.Reason = FailTimeout, "the step ran past its time limit"
+	case ctx.Err() != nil:
+		res.Fail, res.Reason, res.Stopped = FailCrash, "CuliBox stopped the step", true
+	case res.ExitCode == -1:
+		res.Fail, res.Reason = FailCrash, "the step box did not run to its end"
+	case kept.cut:
+		res.Fail, res.Reason = FailCrash, "the step printed more than 32 MiB"
+	}
+	if runCtx.Err() != nil || res.ExitCode == -1 {
+		r.remove(ctx, name)
+	}
+	return res, nil
+}
+
+// mounts lists the step box's binds: the step folder's pieces, then the extra
+// read-only ones, then the trust bundle. Every source must lie in a folder the
+// box VM shares (on macOS nothing else exists in the VM; on Linux it keeps a
+// step from ever mounting a host folder outside the data root), and every
+// path must be safe in docker's --mount CSV.
+func (r *Runner) mounts(f *Folder, extra []box.Mount, caPath string) ([]mount, error) {
+	dir := f.Dir()
+	ms := []mount{{filepath.Join(dir, "app"), AppDir, true}}
+	for _, dep := range f.inputs {
+		ms = append(ms, mount{filepath.Join(dir, "in", dep), InDir + "/" + dep, true})
+	}
+	if f.spec.State {
+		ms = append(ms, mount{filepath.Join(dir, "state"), StateDir, false})
+	}
+	ms = append(ms, mount{filepath.Join(dir, "out"), OutDir, false}, mount{filepath.Join(dir, "home"), HomeDir, false})
+	if f.spec.Agent {
+		ms = append(ms, mount{filepath.Join(dir, "conv"), convBox, false})
+	}
+	for _, m := range extra {
+		if !filepath.IsAbs(m.Box) || filepath.Clean(m.Box) != m.Box || m.Box == HomeDir ||
+			m.Box == convBox || m.Box == Workdir || strings.HasPrefix(m.Box, Workdir+"/") {
+			return nil, fmt.Errorf("stepbox: extra mount target %q is not allowed", m.Box)
+		}
+		ms = append(ms, mount{m.Host, m.Box, true})
+	}
+	if caPath != "" {
+		ms = append(ms, mount{caPath, extraca.ContainerBundle, true})
+	}
+	shares := boxvm.DataMounts(r.opts.DataDir)
+	for _, m := range ms {
+		if why := box.MountUnsafe(m.host); why != "" {
+			return nil, fmt.Errorf("stepbox: mount %s: %s", m.host, why)
+		}
+		if why := box.MountUnsafe(m.box); why != "" {
+			return nil, fmt.Errorf("stepbox: mount target %s: %s", m.box, why)
+		}
+		if !filepath.IsAbs(m.host) || filepath.Clean(m.host) != m.host || !underShare(m.host, shares) {
+			return nil, fmt.Errorf("stepbox: mount %s is not in a folder the box VM shares", m.host)
+		}
+	}
+	return ms, nil
+}
+
+func underShare(p string, shares []boxvm.Mount) bool {
+	for _, s := range shares {
+		if p == s.Location || strings.HasPrefix(p, s.Location+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// homeMountpoints makes, in the step home, the mountpoints of the binds that
+// land inside it (conv at convBox, extra mounts under HomeDir), so the docker
+// daemon does not create them as root: a root-owned folder in the home would
+// leave the agent unable to write its own config there. A folder for a
+// folder source, an empty file for a file source.
+func (f *Folder) homeMountpoints(extra []box.Mount) error {
+	type point struct {
+		rel string
+		dir bool
+	}
+	var pts []point
+	if f.spec.Agent {
+		pts = append(pts, point{strings.TrimPrefix(convBox, HomeDir+"/"), true})
+	}
+	for _, m := range extra {
+		if !strings.HasPrefix(m.Box, HomeDir+"/") {
+			continue
+		}
+		st, err := os.Stat(m.Host)
+		if err != nil {
+			return fmt.Errorf("stepbox: mount %s: %w", m.Host, err)
+		}
+		pts = append(pts, point{strings.TrimPrefix(m.Box, HomeDir+"/"), st.IsDir()})
+	}
+	if len(pts) == 0 {
+		return nil
+	}
+	home, err := state.OpenStepRoot(f.base, filepath.Join(f.rel, "home"))
+	if err != nil {
+		return err
+	}
+	defer home.Close()
+	for _, p := range pts {
+		rel := filepath.FromSlash(p.rel)
+		if p.dir {
+			if err := home.MkdirAll(rel, 0o700); err != nil {
+				return fmt.Errorf("stepbox: making mountpoint %s: %w", p.rel, err)
+			}
+			continue
+		}
+		if parent := filepath.Dir(rel); parent != "." {
+			if err := home.MkdirAll(parent, 0o700); err != nil {
+				return fmt.Errorf("stepbox: making mountpoint %s: %w", p.rel, err)
+			}
+		}
+		fh, err := home.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("stepbox: making mountpoint %s: %w", p.rel, err)
+		}
+		if err := fh.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// remove force-removes a step box by name on a fresh context (the step's own
+// is done). docker rm -f of a box that is gone is not an error worth more than
+// a log line, and the sweep catches what this misses.
+func (r *Runner) remove(ctx context.Context, name string) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
+	defer cancel()
+	args := append(slices.Clone(r.opts.DockerArgs), "rm", "-f", name)
+	if err := r.opts.Docker.Run(rctx, args, nil, nil, io.Discard, io.Discard); err != nil {
+		log.Printf("stepbox: removing %s: %v", name, err)
+	}
+}
+
+func newName() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("stepbox: crypto/rand: " + err.Error())
+	}
+	return NamePrefix + hex.EncodeToString(b[:])
+}
+
+// exitCode is the exit status err carries: 0 for nil, -1 when there is none
+// (the gitview pattern, through the ExitCode method *exec.ExitError has).
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ec interface{ ExitCode() int }
+	if errors.As(err, &ec) {
+		return ec.ExitCode()
+	}
+	return -1
+}
+
+// capWriter keeps the first max bytes and accepts (drops) the rest, so the
+// writer before it never stops and a tee beside it sees everything.
+type capWriter struct {
+	max int
+	b   []byte
+	cut bool
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	room := w.max - len(w.b)
+	if len(p) > room {
+		w.b = append(w.b, p[:max(room, 0)]...)
+		w.cut = true
+		return len(p), nil
+	}
+	w.b = append(w.b, p...)
+	return len(p), nil
+}
+
+// bytes is the kept output, with StdoutMarker after a cut.
+func (w *capWriter) bytes() []byte {
+	if w.cut {
+		return append(w.b, StdoutMarker...)
+	}
+	return w.b
+}

@@ -578,6 +578,10 @@ func dirNames(r *os.Root) ([]string, error) {
 	return names, nil
 }
 
+// OpenStepRoot is openStepRoot for the step box runner (internal/apps/stepbox),
+// which makes the rest of the step folder through the same checked descent.
+func OpenStepRoot(base, rel string) (*os.Root, error) { return openStepRoot(base, rel) }
+
 // openStepRoot opens the step state folder rel under base. base is the share
 // root <data>/boxstate: the VM shares it read-write on macOS, but its parent is
 // host-only, so it is the first folder the box cannot replace. Everything below

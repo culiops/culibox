@@ -574,6 +574,41 @@ func (v *validator) argv(where, field string, argv []string) {
 	}
 }
 
+// ScriptIndex is the index of the one word of a command that names an app
+// file, or -1 when there is none: the script after a python3 or bash tool and
+// its allowed options (and bash's "-o pipefail"), or the file after duckdb's
+// -f. It walks the command the way Validate does, so for a valid command it is
+// the word Validate checked as an app file; every other word is data. The step
+// box mounts the app files apart from the run's folders and rewrites only this
+// word (internal/apps/stepbox, CommandArgv).
+func ScriptIndex(argv []string) int {
+	if len(argv) == 0 {
+		return -1
+	}
+	tool := argv[0]
+	switch tool {
+	case "python3", "bash":
+		for i := 1; i < len(argv); i++ {
+			switch {
+			case toolOptions[tool][argv[i]]:
+			case tool == "bash" && argv[i] == "-o" && i+1 < len(argv) && argv[i+1] == "pipefail":
+				i++
+			case strings.HasPrefix(argv[i], "-"):
+				return -1
+			default:
+				return i
+			}
+		}
+	case "duckdb":
+		for i := 1; i+1 < len(argv); i++ {
+			if argv[i] == "-f" {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
 // scriptFile checks the script of a command: an app file under dir with ext.
 func (v *validator) scriptFile(where, f, p, dir, ext string) {
 	if why := v.checkFile(p); why != "" {
