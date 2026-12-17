@@ -1,0 +1,315 @@
+package account
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/culiops/culibox/internal/boxread"
+)
+
+// An inheriting account whose project memory is still a folder of its own
+// ("split", from before #459 or made while inherit was off) is merged into the
+// default account's same project memory. It is a migration (docs/UPGRADING.md,
+// "the migration rule"): it runs only once serve has set the hooks, after the
+// upgrade backup, never from Open, and so never from init or doctor.
+
+const (
+	// mergeStatusFile records, per "<account>/<slug>", why a project stays
+	// split. culibox doctor reads it; an entry goes away once merged.
+	mergeStatusFile = "memory-merge-status.json"
+	// mergeBackupPrefix names <data>/backups/memory-merge-<YYYY-MM-DD>. It must
+	// never end in upgradebackup's "-<UTC stamp>", or its retention removes it.
+	mergeBackupPrefix = "memory-merge-"
+	// reasonLive is why an account with a running host session is skipped.
+	reasonLive = "a host session of this account is running"
+	// statusReadMax caps the status file a reader loads.
+	statusReadMax = 1 << 20
+)
+
+// MergeHooks are what serve hands the Store so it may merge split memory:
+// Live says whether a host session of the account runs (asked without the
+// Store's lock held), Audit records one memory_merge row, Now is the clock.
+type MergeHooks struct {
+	Live  func(account string) bool
+	Audit func(account, detail string) error
+	Now   func() time.Time
+}
+
+func (h *MergeHooks) live(name string) bool { return h.Live != nil && h.Live(name) }
+
+func (h *MergeHooks) now() time.Time {
+	if h.Now == nil {
+		return time.Now()
+	}
+	return h.Now()
+}
+
+// MergeOutcome is what happened to one split project. Reason says why it was
+// not merged; Notes and Backup are set for a merged one.
+type MergeOutcome struct {
+	Account, Slug, Reason string
+	Merged                bool
+	Notes                 int    // notes newly written into the default memory
+	Backup                string // the backup folder holding the tar and the old folder
+}
+
+// LogLine is the outcome as one log line.
+func (o MergeOutcome) LogLine() string {
+	if o.Merged {
+		return fmt.Sprintf("memory merge: account %q project %s: %s written into the default memory; backup in %s",
+			o.Account, o.Slug, notesWord(o.Notes), o.Backup)
+	}
+	return fmt.Sprintf("memory merge: account %q project %s keeps its own memory: %s", o.Account, o.Slug, o.Reason)
+}
+
+func notesWord(n int) string {
+	if n == 1 {
+		return "1 note"
+	}
+	return fmt.Sprintf("%d notes", n)
+}
+
+// SetMemoryMerge turns the merge on. Only serve calls it.
+func (s *Store) SetMemoryMerge(h MergeHooks) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.merge = &h
+}
+
+func (s *Store) currentMerge() *MergeHooks {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.merge == nil {
+		return nil
+	}
+	h := *s.merge
+	return &h
+}
+
+// MergeSplitMemory merges every split project of every inheriting Claude
+// account and returns what happened to each; nil when the hooks are not set.
+// The status file is rewritten to hold exactly the projects that stay split.
+func (s *Store) MergeSplitMemory() []MergeOutcome {
+	h := s.currentMerge()
+	if h == nil {
+		return nil
+	}
+	s.mu.Lock()
+	var names []string
+	for n, a := range s.byName {
+		if a.InheritPersonal && a.Provider == ProviderClaude {
+			names = append(names, n)
+		}
+	}
+	s.mu.Unlock()
+	sort.Strings(names)
+	live := make(map[string]bool, len(names))
+	for _, n := range names {
+		live[n] = h.live(n) // never under s.mu: Live may ask the Store
+	}
+	now := h.now()
+	s.mu.Lock()
+	var outs []MergeOutcome
+	for _, n := range names {
+		outs = append(outs, s.mergeAccountLocked(n, live[n], now)...)
+	}
+	s.recordStatusLocked(outs, func(string) bool { return true }, now)
+	s.mu.Unlock()
+	auditMerged(h, outs)
+	return outs
+}
+
+// mergeAccount is MergeSplitMemory for one account (inherit turned on), with
+// each outcome logged.
+func (s *Store) mergeAccount(name string) {
+	h := s.currentMerge()
+	if h == nil {
+		return
+	}
+	live := h.live(name)
+	now := h.now()
+	s.mu.Lock()
+	outs := s.mergeAccountLocked(name, live, now)
+	s.recordStatusLocked(outs, func(k string) bool { return strings.HasPrefix(k, name+"/") }, now)
+	s.mu.Unlock()
+	for _, o := range outs {
+		log.Print(o.LogLine())
+	}
+	auditMerged(h, outs)
+}
+
+func auditMerged(h *MergeHooks, outs []MergeOutcome) {
+	if h.Audit == nil {
+		return
+	}
+	for _, o := range outs {
+		if !o.Merged {
+			continue
+		}
+		if err := h.Audit(o.Account, fmt.Sprintf("%s: %s", o.Slug, notesWord(o.Notes))); err != nil {
+			log.Printf("memory merge: audit row for account %q project %s not written: %v", o.Account, o.Slug, err)
+		}
+	}
+}
+
+// mergeAccountLocked merges each split project of name, or reports each as
+// skipped when live. An account that does not inherit, is not Claude, or has
+// no plain config folder has nothing to merge.
+func (s *Store) mergeAccountLocked(name string, live bool, now time.Time) []MergeOutcome {
+	a, ok := s.byName[name]
+	if !ok || !a.InheritPersonal || a.Provider != ProviderClaude {
+		return nil
+	}
+	cr, err := s.openAccountClaude(name)
+	if err != nil {
+		log.Printf("memory merge: account %q: %v", name, err)
+		return nil
+	}
+	if cr == nil {
+		return nil
+	}
+	defer cr.Close()
+	var outs []MergeOutcome
+	for _, slug := range splitSlugs(cr) {
+		if live {
+			outs = append(outs, MergeOutcome{Account: name, Slug: slug, Reason: reasonLive})
+			continue
+		}
+		outs = append(outs, s.mergeProjectLocked(cr, name, slug, now))
+	}
+	return outs
+}
+
+// openAccountClaude opens <data>/accounts/<name>/claude when every part of it
+// is a plain folder; nil when any part is missing or is not one.
+func (s *Store) openAccountClaude(name string) (*os.Root, error) {
+	rels := []string{accountsDir, filepath.Join(accountsDir, name), filepath.Join(accountsDir, name, "claude")}
+	for _, rel := range rels {
+		ok, _, err := realDirOrAbsent(s.root, rel)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, nil
+		}
+	}
+	return s.root.OpenRoot(rels[2])
+}
+
+type splitEntry struct {
+	Reason string `json:"reason"`
+	At     string `json:"at"`
+}
+
+type mergeStatus struct {
+	Version int                   `json:"version"`
+	Split   map[string]splitEntry `json:"split"`
+}
+
+// readMergeStatus loads the status file from root. present is false when it
+// does not exist.
+func readMergeStatus(root *os.Root) (st mergeStatus, present bool, err error) {
+	if _, err := root.Lstat(mergeStatusFile); errors.Is(err, fs.ErrNotExist) {
+		return mergeStatus{Version: 1, Split: map[string]splitEntry{}}, false, nil
+	} else if err != nil {
+		return st, true, err
+	}
+	f, _, ok := boxread.OpenIn(root, mergeStatusFile)
+	if !ok {
+		return st, true, fmt.Errorf("%s is not a regular file", mergeStatusFile)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, statusReadMax+1))
+	if err != nil {
+		return st, true, err
+	}
+	if len(b) > statusReadMax {
+		return st, true, fmt.Errorf("%s is larger than %d bytes", mergeStatusFile, statusReadMax)
+	}
+	if err := json.Unmarshal(b, &st); err != nil {
+		return st, true, fmt.Errorf("%s: %w", mergeStatusFile, err)
+	}
+	if st.Version != 1 {
+		return st, true, fmt.Errorf("%s has version %d, this build reads 1", mergeStatusFile, st.Version)
+	}
+	if st.Split == nil {
+		st.Split = map[string]splitEntry{}
+	}
+	return st, true, nil
+}
+
+// recordStatusLocked drops every entry drop matches, then adds one for each
+// outcome that was not merged. An unreadable file is started afresh.
+func (s *Store) recordStatusLocked(outs []MergeOutcome, drop func(key string) bool, now time.Time) {
+	st, present, err := readMergeStatus(s.root)
+	if err != nil {
+		log.Printf("memory merge: %v (writing it afresh)", err)
+		st = mergeStatus{Split: map[string]splitEntry{}}
+	}
+	st.Version = 1
+	before := len(st.Split)
+	for k := range st.Split {
+		if drop(k) {
+			delete(st.Split, k)
+		}
+	}
+	for _, o := range outs {
+		if !o.Merged {
+			st.Split[o.Account+"/"+o.Slug] = splitEntry{Reason: o.Reason, At: now.UTC().Format(time.RFC3339)}
+		}
+	}
+	if !present && len(st.Split) == 0 {
+		return
+	}
+	if present && err == nil && before == 0 && len(st.Split) == 0 {
+		return // nothing was split and nothing is
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return
+	}
+	if err := writeFileAtomic(s.root, mergeStatusFile, append(b, '\n'), 0o600); err != nil {
+		log.Printf("memory merge: %s not written: %v", mergeStatusFile, err)
+	}
+}
+
+// SplitProject is one project the status file says stays split.
+type SplitProject struct{ Account, Slug, Reason, At string }
+
+// ReadSplitStatus reads <dataDir>/memory-merge-status.json for culibox doctor.
+// It reads nothing else and writes nothing. A missing file is no projects.
+func ReadSplitStatus(dataDir string) ([]SplitProject, error) {
+	root, err := os.OpenRoot(dataDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	st, _, err := readMergeStatus(root)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SplitProject, 0, len(st.Split))
+	for k, e := range st.Split {
+		acct, slug, _ := strings.Cut(k, "/")
+		out = append(out, SplitProject{Account: acct, Slug: slug, Reason: e.Reason, At: e.At})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Account != out[j].Account {
+			return out[i].Account < out[j].Account
+		}
+		return out[i].Slug < out[j].Slug
+	})
+	return out, nil
+}

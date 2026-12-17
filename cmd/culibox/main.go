@@ -926,6 +926,14 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if err := mgr.Reconcile(); err != nil {
 		log.Printf("session reconcile: %v (continuing; some sessions may not have been recovered)", err)
 	}
+	// Split project memory of inheriting accounts is merged into the default
+	// account's (#459). A migration: serve only, after the upgrade backup, and
+	// after Reconcile so the host sessions that survived the restart count as
+	// live. From here on, inherit-on and a host spawn merge too.
+	accts.SetMemoryMerge(memoryMergeHooks(mgr.List, storeAudit.RecordCred))
+	for _, o := range accts.MergeSplitMemory() {
+		log.Print(o.LogLine())
+	}
 	// The per-box Library folders no live boxed session uses are removed now,
 	// after the session Reconcile (which only adopts). The box layer's own
 	// Reconcile, which stops the boxes with no live session, runs later

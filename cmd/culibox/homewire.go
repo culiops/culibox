@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/clone"
 	"github.com/culiops/culibox/internal/config"
@@ -174,3 +176,24 @@ func auditNames(list []string, total int) string {
 // is where boxes read memory too, never ~/.claude behind it; unset, the
 // default source ($CLAUDE_CONFIG_DIR or ~/.claude); "off", "" (memory off).
 func memoryDefaultDir(cfg config.Config) string { return bundleSourceOf(cfg) }
+
+// memoryMergeHooks are the serve-only hooks of the split-memory merge (#459):
+// an account is live while any of its sessions on the host tier has not
+// exited (a running Claude Code would write into the folder being moved), and
+// each merged project is one memory_merge audit row naming only counts.
+func memoryMergeHooks(list func() []session.Info, rec func(broker.CredEvent) error) account.MergeHooks {
+	return account.MergeHooks{
+		Live: func(name string) bool {
+			for _, i := range list() {
+				if i.Account == name && i.Runtime != config.RuntimeBox && !i.Exited {
+					return true
+				}
+			}
+			return false
+		},
+		Audit: func(name, detail string) error {
+			return rec(broker.CredEvent{Action: "memory_merge", Kind: "account", Name: name, Actor: "culibox", Detail: detail})
+		},
+		Now: time.Now,
+	}
+}

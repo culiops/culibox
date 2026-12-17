@@ -33,11 +33,16 @@ var doctorLazyFetch = func(ctx context.Context) (honoured, found bool, err error
 }
 
 // cloneDoctorRows is the CLI doctor's rows about private copies: the host git
-// they rely on, then each clone profile's box/* branches.
+// they rely on, then each clone profile's box/* branches, then the project
+// memories the boot merge left split (#459).
 func cloneDoctorRows(cfg config.Config, home string) func(ctx context.Context) []doctor.Result {
 	branches := cloneBranchRows(cfg, home)
 	return func(ctx context.Context) []doctor.Result {
-		return append(cloneGitRows(ctx), branches(ctx)...)
+		rows := append(cloneGitRows(ctx), branches(ctx)...)
+		if dataDir, err := filepath.Abs(cfg.ResolvedDataDir(home)); err == nil {
+			rows = append(rows, memorySplitRows(dataDir)...)
+		}
+		return rows
 	}
 }
 

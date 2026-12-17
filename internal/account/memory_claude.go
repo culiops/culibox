@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -160,10 +161,26 @@ func (s *Store) unlinkMemory(cr *os.Root) error {
 // account name (#459). An unknown account is an error; the default account, an
 // account that does not inherit and a non-Claude account are a no-op. The
 // default's memory folder is made 0700 when missing, as Claude Code would.
+// With the merge hooks set (serve) a split memory of that project is merged
+// first, unless another host session of the account runs.
 func (s *Store) LinkProjectMemory(name, cwd string) error {
 	if name == "" || name == Default {
 		return nil
 	}
+	h := s.currentMerge()
+	live := h != nil && h.live(name) // before s.mu: Live may ask the Store
+	var outs []MergeOutcome
+	err := s.linkProjectMemory(name, cwd, h, live, &outs)
+	for _, o := range outs {
+		log.Print(o.LogLine())
+	}
+	if h != nil {
+		auditMerged(h, outs)
+	}
+	return err
+}
+
+func (s *Store) linkProjectMemory(name, cwd string, h *MergeHooks, live bool, outs *[]MergeOutcome) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, ok := s.byName[name]
@@ -189,6 +206,16 @@ func (s *Store) LinkProjectMemory(name, cwd string) error {
 		return err
 	}
 	defer cr.Close()
+	if h != nil && isSplit(cr, slug) {
+		now := h.now()
+		o := MergeOutcome{Account: name, Slug: slug, Reason: reasonLive}
+		if !live {
+			o = s.mergeProjectLocked(cr, name, slug, now)
+		}
+		*outs = append(*outs, o)
+		key := name + "/" + slug
+		s.recordStatusLocked(*outs, func(k string) bool { return k == key }, now)
+	}
 	return s.linkMemory(cr, slug)
 }
 

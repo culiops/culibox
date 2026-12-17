@@ -234,3 +234,14 @@ func TestReplaceNoteReturnsLstatErrors(t *testing.T) {
 		t.Fatal("want the Lstat error")
 	}
 }
+
+// NoteLine generates a line with the caller's fallback description.
+func TestNoteLineFallback(t *testing.T) {
+	if got := NoteLine("fact.md", "fact.work.md", []byte("no front matter"), "note from account work"); got != "- [fact](fact.work.md) — note from account work" {
+		t.Fatalf("got %q", got)
+	}
+	note := []byte("---\ndescription: Kiwi rule\n---\n")
+	if got := NoteLine("fact.md", "fact.md", note, "x"); got != "- [fact](fact.md) — Kiwi rule" {
+		t.Fatalf("got %q", got)
+	}
+}

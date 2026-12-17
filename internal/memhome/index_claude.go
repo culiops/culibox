@@ -305,6 +305,13 @@ func IndexLine(boxIndex []byte, boxName, hostName string, note []byte) string {
 			return cleanLine(RewriteLinkTarget(l, boxName, hostName))
 		}
 	}
+	return NoteLine(boxName, hostName, note, "box note")
+}
+
+// NoteLine is a generated index line for a note named name that lands as
+// hostName: "- [stem](hostName) — description", the description read from the
+// note's front matter, else fallback.
+func NoteLine(name, hostName string, note []byte, fallback string) string {
 	desc := cleanLine(noteDescription(note))
 	if len(desc) > 120 {
 		desc = desc[:120]
@@ -313,9 +320,9 @@ func IndexLine(boxIndex []byte, boxName, hostName string, note []byte) string {
 		}
 	}
 	if desc == "" {
-		desc = "box note"
+		desc = fallback
 	}
-	return cleanLine("- [" + strings.TrimSuffix(boxName, ".md") + "](" + hostName + ") — " + desc)
+	return cleanLine("- [" + strings.TrimSuffix(name, ".md") + "](" + hostName + ") — " + desc)
 }
 
 // AppendIndexLine appends line to dst/MEMORY.md on a line of its own, creating

@@ -30,6 +30,9 @@ type Store struct {
 	// defaultInherit is the default account's tick (DefaultAccountFile).
 	defaultInherit bool
 	byName         map[string]Account
+	// merge, set by serve only, lets the Store merge split project memory
+	// (memmerge.go). nil: never merged.
+	merge *MergeHooks
 }
 
 // Open loads accounts.json (path must live inside dataDir). A missing file is
@@ -185,6 +188,14 @@ func (s *Store) Resolve(name string) (Resolved, error) {
 }
 
 func (s *Store) Create(a Account) (Resolved, error) {
+	r, err := s.create(a)
+	if err == nil && a.InheritPersonal {
+		s.mergeAccount(a.Name) // a folder left by a deleted account of that name
+	}
+	return r, err
+}
+
+func (s *Store) create(a Account) (Resolved, error) {
 	if err := a.Validate(); err != nil {
 		return Resolved{}, err
 	}
@@ -205,7 +216,18 @@ func (s *Store) Create(a Account) (Resolved, error) {
 	return r, nil
 }
 
+// Update changes an account's token and inherit tick. With inherit on and the
+// merge hooks set (serve), its split project memory is merged after the
+// account is saved, outside the Store's lock.
 func (s *Store) Update(name, tokenSecret string, inherit bool) (Resolved, error) {
+	r, err := s.update(name, tokenSecret, inherit)
+	if err == nil && inherit {
+		s.mergeAccount(name)
+	}
+	return r, err
+}
+
+func (s *Store) update(name, tokenSecret string, inherit bool) (Resolved, error) {
 	if name == "" || name == Default {
 		return Resolved{}, errors.New("the default account cannot be edited")
 	}
