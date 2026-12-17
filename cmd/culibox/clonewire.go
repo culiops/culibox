@@ -97,7 +97,7 @@ type cloneHooks struct {
 	lazy *lazyGate
 }
 
-func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, withMemory bool) (box.CloneMounts, bool, error) {
+func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, mem session.CloneMemory) (box.CloneMounts, bool, error) {
 	if h.unavailable != "" {
 		return box.CloneMounts{}, false, fmt.Errorf("%w: clone mode is unavailable (%s)", box.ErrBoxUnavailable, h.unavailable)
 	}
@@ -119,11 +119,11 @@ func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, withMemory boo
 	if err := h.record(c.Dir); err != nil {
 		return box.CloneMounts{}, false, fmt.Errorf("%w: cannot record the clone dir in %s: %v", box.ErrBoxUnavailable, h.file, err)
 	}
-	env, mem := h.env, clone.Memory{}
-	if !withMemory {
-		env.DefaultDir = "" // Task 9 replaces this: host memory off for this spawn
+	env, cmem := h.env, clone.Memory{}
+	if mem.Account != "" {
+		env.DefaultDir = "" // Task 9 replaces this: host memory off for a linked account
 	}
-	return h.prepare(ctx, env, c, mem)
+	return h.prepare(ctx, env, c, cmem)
 }
 
 // lockClone takes the clone's lock, waiting at most until ctx is done; ok is

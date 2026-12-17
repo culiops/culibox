@@ -128,6 +128,31 @@ type HostRunNote struct {
 	Failed bool   `json:"failed,omitempty"`
 }
 
+// HomeCopy is what a return copied out of the box besides branches: docs and
+// notes that came home, copies kept, and what the host loads in the box's
+// place (#459, #316). Counts and paths only, never content. Paths are as the
+// clone layer sanitized them.
+type HomeCopy struct {
+	Docs            int      `json:"docs,omitempty"`
+	Notes           int      `json:"notes,omitempty"`
+	Kept            int      `json:"kept,omitempty"`
+	NotIgnored      int      `json:"not_ignored,omitempty"`
+	HostLoaded      int      `json:"host_loaded,omitempty"`
+	HostLoadedWhere string   `json:"host_loaded_where,omitempty"`
+	Paths           []string `json:"paths,omitempty"`
+	KeptPaths       []string `json:"kept_paths,omitempty"`
+}
+
+func (h *HomeCopy) copy() *HomeCopy {
+	if h == nil {
+		return nil
+	}
+	out := *h
+	out.Paths = slices.Clone(h.Paths)
+	out.KeptPaths = slices.Clone(h.KeptPaths)
+	return &out
+}
+
 // ReturnSummary is the outcome of one return. Skipped is why nothing was
 // attempted ("in-use", "other-instance", "unavailable"). Immutable once stored
 // on a session; Info hands out copies.
@@ -157,6 +182,9 @@ type ReturnSummary struct {
 	// Merge is what the automatic merge into the checked-out branch did; absent
 	// when the profile does not opt in or the return did not reach it.
 	Merge *MergeNote `json:"merge,omitempty"`
+	// Copied is what came home besides branches (docs, notes); absent when
+	// nothing did.
+	Copied *HomeCopy `json:"copied,omitempty"`
 }
 
 // copy returns an independent ReturnSummary, nil for nil.
@@ -175,6 +203,7 @@ func (r *ReturnSummary) copy() *ReturnSummary {
 		out.Uncommitted = &n
 	}
 	out.Merge = r.Merge.copy()
+	out.Copied = r.Copied.copy()
 	return &out
 }
 

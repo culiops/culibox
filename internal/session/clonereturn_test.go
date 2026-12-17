@@ -490,3 +490,20 @@ func TestUnavailableReturnKeepsHostRunNotes(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestReturnSummaryCopyDeepCopiesCopied(t *testing.T) {
+	r := &ReturnSummary{Copied: &HomeCopy{Docs: 1, Notes: 2, Paths: []string{"a.md"}, KeptPaths: []string{"k.md"}}}
+	c := r.copy()
+	if c.Copied == r.Copied {
+		t.Fatal("copy shares the Copied pointer")
+	}
+	c.Copied.Paths[0] = "x"
+	c.Copied.KeptPaths[0] = "x"
+	c.Copied.Docs = 9
+	if r.Copied.Paths[0] != "a.md" || r.Copied.KeptPaths[0] != "k.md" || r.Copied.Docs != 1 {
+		t.Fatalf("the original changed: %+v", r.Copied)
+	}
+	if (&ReturnSummary{}).copy().Copied != nil {
+		t.Fatal("a nil Copied must stay nil")
+	}
+}

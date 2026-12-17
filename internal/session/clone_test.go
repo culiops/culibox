@@ -54,7 +54,7 @@ func (l cloneLauncher) AccountFor(launcher.SpawnSpec) (account.Resolved, error) 
 type fakeCloneHooks struct {
 	mu           sync.Mutex
 	prepares     []config.Clone
-	withMemory   []bool
+	mems         []CloneMemory
 	prepareErr   error
 	owned        string // non-empty = BoxOwned reports this reason
 	copyDir      string // non-empty = CopyDirOf matches a cwd at or under it
@@ -145,11 +145,11 @@ func (f *fakeCloneHooks) HostOrigin(_ context.Context, of string) (string, error
 	return f.origin, f.originErr
 }
 
-func (f *fakeCloneHooks) Prepare(_ context.Context, c config.Clone, withMemory bool) (box.CloneMounts, bool, error) {
+func (f *fakeCloneHooks) Prepare(_ context.Context, c config.Clone, mem CloneMemory) (box.CloneMounts, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prepares = append(f.prepares, c)
-	f.withMemory = append(f.withMemory, withMemory)
+	f.mems = append(f.mems, mem)
 	if f.prepareErr != nil {
 		return box.CloneMounts{}, false, f.prepareErr
 	}
@@ -279,8 +279,8 @@ func TestCloneSpawnPreparesAndKeysTheBox(t *testing.T) {
 	if got := hooks.prepares[0]; got.Of != "/home/u/repo" || got.Dir != dir {
 		t.Fatalf("Prepare got %+v", got)
 	}
-	if !hooks.withMemory[0] {
-		t.Fatal("the default account must get the memory mount")
+	if hooks.mems[0] != (CloneMemory{}) {
+		t.Fatalf("the default account must get an empty CloneMemory, got %+v", hooks.mems[0])
 	}
 	if boxes.lastKey.Clone == nil || boxes.lastKey.Clone.Hash != "h" {
 		t.Fatalf("Wrap key.Clone = %+v, want hash h", boxes.lastKey.Clone)
@@ -304,7 +304,25 @@ func TestCloneSpawnAcceptsAnUncleanSpelling(t *testing.T) {
 	_ = m.Kill(s.ID)
 }
 
-func TestCloneSpawnNonDefaultAccountGetsNoMemory(t *testing.T) {
+func TestCloneSpawnPassesTheAccountToPrepare(t *testing.T) {
+	l, dir := testCloneLauncher(t, config.RuntimeBox)
+	w := workAccount(true)
+	l.acct = &w
+	hooks := &fakeCloneHooks{}
+	m, _ := cloneManager(t, l, hooks)
+
+	s, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Cwd: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	want := CloneMemory{Account: "work", Dir: "/d/work/claude", Inherit: true}
+	if hooks.nPrepares() != 1 || hooks.mems[0] != want {
+		t.Fatalf("prepares=%d mems=%+v, want one call with %+v", hooks.nPrepares(), hooks.mems, want)
+	}
+}
+
+func TestCloneSpawnPassesInheritOffToPrepare(t *testing.T) {
 	l, dir := testCloneLauncher(t, config.RuntimeBox)
 	w := workAccount(false)
 	l.acct = &w
@@ -316,8 +334,9 @@ func TestCloneSpawnNonDefaultAccountGetsNoMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Kill(s.ID) })
-	if hooks.nPrepares() != 1 || hooks.withMemory[0] {
-		t.Fatalf("prepares=%d withMemory=%v, want 1 call without memory", hooks.nPrepares(), hooks.withMemory)
+	want := CloneMemory{Account: "work", Dir: "/d/work/claude"}
+	if hooks.mems[0] != want {
+		t.Fatalf("mem = %+v, want %+v", hooks.mems[0], want)
 	}
 }
 
