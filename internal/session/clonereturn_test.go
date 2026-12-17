@@ -1,8 +1,10 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -505,5 +507,21 @@ func TestReturnSummaryCopyDeepCopiesCopied(t *testing.T) {
 	}
 	if (&ReturnSummary{}).copy().Copied != nil {
 		t.Fatal("a nil Copied must stay nil")
+	}
+}
+
+func TestHomeCopyErrorJSON(t *testing.T) {
+	b, err := json.Marshal(&HomeCopy{Error: "host memory dir is not a plain directory"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"error":"host memory dir is not a plain directory"`) {
+		t.Fatalf("json = %s", b)
+	}
+	if b, _ := json.Marshal(&HomeCopy{Docs: 1}); strings.Contains(string(b), "error") {
+		t.Fatalf("an empty Error is in the json: %s", b)
+	}
+	if c := (&HomeCopy{Error: "x"}).copy(); c.Error != "x" {
+		t.Fatalf("copy dropped Error: %+v", c)
 	}
 }

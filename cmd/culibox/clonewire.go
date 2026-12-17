@@ -95,6 +95,11 @@ type cloneHooks struct {
 	// lazy says whether the host git honours GIT_NO_LAZY_FETCH, for checkOf
 	// (#372); nil is the process-wide hostLazyGate.
 	lazy *lazyGate
+
+	// homeErrs is each clone's (cloneKey) last bring-home error, so a repeated
+	// one is neither logged nor reported again (bringHome).
+	homeErrMu sync.Mutex
+	homeErrs  map[string]string
 }
 
 func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, mem session.CloneMemory) (box.CloneMounts, bool, error) {
@@ -225,7 +230,7 @@ func (h *cloneHooks) Refresh(ctx context.Context, c config.Clone, o session.Refr
 	if locked {
 		if cp := h.bringHome(rctx, c); cp != nil {
 			if ret == nil {
-				ret = &session.ReturnSummary{Trigger: session.ReturnOnSpawn, At: time.Now(), Profile: c.Profile}
+				ret = &session.ReturnSummary{Trigger: session.ReturnOnSpawn, At: time.Now(), Profile: c.Profile, Skipped: skip}
 			}
 			ret.Copied = cp
 		}
@@ -1056,9 +1061,9 @@ func cloneTrackedSharesFunc(h *cloneHooks) func(context.Context, string, string,
 // box layer nor git, and must stay on when docker is down or git is missing.
 // When Prepare cannot run (no layer, no git) the hooks are still returned, with
 // a non-nil error saying why, and Prepare refuses with box.ErrBoxUnavailable.
-// defaultDir is the default account's config dir the host memory is read from
-// (bundle.DefaultSource(), never a custom bundle source), "" with the bundle
-// off: host memory is then off. instance is this daemon's box instance label,
+// defaultDir is the config dir the host memory is read from
+// (memoryDefaultDir: the bundle source), "" with the bundle off: host memory
+// is then off. instance is this daemon's box instance label,
 // which the refresh compares boxes by.
 func newCloneHooks(layer *boxLayer, home, defaultDir, dataDir, instance string, protected []box.ProtectedDir, clones func() []config.Clone) (*cloneHooks, error) {
 	h := &cloneHooks{

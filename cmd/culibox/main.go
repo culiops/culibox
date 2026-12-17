@@ -809,13 +809,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// creation is unavailable (no layer, no git): the host-tier box-owned guard
 	// needs neither. The interface must never hold a nil *cloneHooks, so
 	// SetClone runs only for a real value.
-	// Host memory is read from the default account's config dir, never a
-	// custom bundle source; it is off only with the bundle off.
-	memDefault := ""
-	if bundleSourceOf(cfg) != "" {
-		memDefault = bundle.DefaultSource()
-	}
-	h, err := newCloneHooks(layer, home, memDefault, dataDir, cfg.BoxInstance(), protected, lnch.Clones)
+	h, err := newCloneHooks(layer, home, memoryDefaultDir(cfg), dataDir, cfg.BoxInstance(), protected, lnch.Clones)
 	if err != nil {
 		log.Printf("clone mode unavailable (%v); clone-mode profiles are refused", err)
 	}

@@ -18,8 +18,10 @@ type Env struct {
 	Home      string             // the host user's home
 	Protected []box.ProtectedDir // dirs no mount may be, contain or (Inside) sit in
 	DataDir   string             // the daemon's data dir, for the base record; "" = no base record
-	// DefaultDir is the default account's config dir (bundle.DefaultSource()):
-	// the host memory is read from under it. "" = host memory off.
+	// DefaultDir is the default account's config dir as the box config bundle
+	// reads it (the bundle source: a custom bundle_source, else
+	// bundle.DefaultSource()): the host memory is read from under it. "" = host
+	// memory off.
 	DefaultDir string
 	StateRoot  string // the box state root: snapshot and conversations folders live under it
 	Instance   string // this daemon's box instance label, part of the conversations key

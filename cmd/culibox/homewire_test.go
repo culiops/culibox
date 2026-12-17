@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -256,7 +257,7 @@ func TestRefreshBringsHomeAtSpawn(t *testing.T) {
 	info, release = g.h.Refresh(context.Background(), g.c, session.RefreshOpts{LiveSession: func() bool { return true }, ReturnBudget: time.Minute})
 	release()
 	if g.rets != 0 || info.Return == nil || info.Return.Trigger != session.ReturnOnSpawn || info.Return.Profile != "p" ||
-		!reflect.DeepEqual(info.Return.Copied, wantHomeCopy) {
+		info.Return.Skipped != clone.SkipInUse || !reflect.DeepEqual(info.Return.Copied, wantHomeCopy) {
 		t.Fatalf("in-use spawn: %d return call(s), Return %+v", g.rets, info.Return)
 	}
 
@@ -275,8 +276,8 @@ func TestBringHomeAudits(t *testing.T) {
 		t.Fatalf("bringHome = %+v", got)
 	}
 	want := []broker.CredEvent{
-		{Action: "memory_home", Kind: "clone", Name: "p", Actor: "culibox", Detail: "notes=1 fact.md"},
-		{Action: "docs_home", Kind: "clone", Name: "p", Actor: "culibox", Detail: "docs=1 kept=0 not_ignored=0 host_loaded=0 docs/handover/box/x.md"},
+		{Action: "memory_home", Kind: "clone", Name: "p", Actor: "culibox", Detail: `notes=1 "fact.md"`},
+		{Action: "docs_home", Kind: "clone", Name: "p", Actor: "culibox", Detail: `docs=1 kept=0 not_ignored=0 host_loaded=0 "docs/handover/box/x.md"`},
 	}
 	rows := f.auditRows()
 	if !reflect.DeepEqual(rows, want) {
@@ -304,18 +305,102 @@ func TestBringHomeAudits(t *testing.T) {
 }
 
 func TestHomeAuditRows(t *testing.T) {
-	n := clone.NotesResult{Copied: 2, Names: []string{"a.md", "b\x1b.md"}}
+	n := clone.NotesResult{Copied: 2, Names: []string{"a b.md", "b\x1b.md"}}
 	d := clone.DocsResult{NotIgnored: 1, Kept: 1, KeptPaths: []string{"docs/k\nx.md"}, HostLoaded: 1, HostLoadedWhere: ".claude/"}
 	got := homeAuditRows("p", n, d)
 	want := []broker.CredEvent{
-		{Action: "memory_home", Kind: "clone", Name: "p", Actor: "culibox", Detail: "notes=2 a.md b?.md"},
-		{Action: "docs_home", Kind: "clone", Name: "p", Actor: "culibox", Detail: "docs=0 kept=1 not_ignored=1 host_loaded=1 kept: docs/k?x.md host_loaded_where: .claude/"},
+		{Action: "memory_home", Kind: "clone", Name: "p", Actor: "culibox", Detail: `notes=2 "a b.md" "b?.md"`},
+		{Action: "docs_home", Kind: "clone", Name: "p", Actor: "culibox", Detail: `docs=0 kept=1 not_ignored=1 host_loaded=1 kept: "docs/k?x.md" host_loaded_where: ".claude/"`},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("rows = %+v\nwant %+v", got, want)
 	}
 	if got := homeAuditRows("p", clone.NotesResult{Error: "boom"}, clone.DocsResult{Error: "boom"}); len(got) != 0 {
 		t.Fatalf("errors only: %+v, want no row", got)
+	}
+
+	// Long lists: the first 5 names, then how many more.
+	seven := []string{"1.md", "2.md", "3.md", "4.md", "5.md", "6.md", "7.md"}
+	got = homeAuditRows("p", clone.NotesResult{Copied: 7, Names: seven},
+		clone.DocsResult{Copied: 7, Paths: seven[:5], Kept: 6, KeptPaths: seven[:5]})
+	want = []broker.CredEvent{
+		{Action: "memory_home", Kind: "clone", Name: "p", Actor: "culibox", Detail: `notes=7 "1.md" "2.md" "3.md" "4.md" "5.md" +2 more`},
+		{Action: "docs_home", Kind: "clone", Name: "p", Actor: "culibox",
+			Detail: `docs=7 kept=6 not_ignored=0 host_loaded=0 "1.md" "2.md" "3.md" "4.md" "5.md" +2 more kept: "1.md" "2.md" "3.md" "4.md" "5.md" +1 more`},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("long lists: rows = %+v\nwant %+v", got, want)
+	}
+}
+
+// A notes or docs error reaches the summary once: a run that repeats the same
+// error reports and logs nothing, a changed one is reported again.
+func TestBringHomeReportsANewErrorOnce(t *testing.T) {
+	f := newHomeFx(t)
+	f.c.Profile = "errprofile"
+	var buf strings.Builder
+	var bufMu sync.Mutex
+	log.SetOutput(writerFunc(func(b []byte) (int, error) { bufMu.Lock(); defer bufMu.Unlock(); return buf.Write(b) }))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	logged := func() int {
+		bufMu.Lock()
+		defer bufMu.Unlock()
+		return strings.Count(buf.String(), "clone errprofile: bringing memory notes home")
+	}
+	// The host memory dir is a symlink: NotesHome refuses it.
+	real := filepath.Join(filepath.Dir(f.source), "real")
+	mkdir0755(t, real)
+	if err := os.Symlink(real, f.source); err != nil {
+		t.Fatal(err)
+	}
+	write0644(t, filepath.Join(f.conv, "fact.md"), "body\n")
+
+	got := f.h.bringHome(context.Background(), f.c)
+	if got == nil || got.Error == "" || got.Notes != 0 || strings.ContainsAny(got.Error, "\n\r") {
+		t.Fatalf("first failing run = %+v, want a one-line Error", got)
+	}
+	if logged() != 1 {
+		t.Fatalf("logged %d times, want 1", logged())
+	}
+	if again := f.h.bringHome(context.Background(), f.c); again != nil {
+		t.Fatalf("the same error again = %+v, want nothing to report", again)
+	}
+	if logged() != 1 {
+		t.Fatalf("a repeated error was logged again (%d)", logged())
+	}
+	// Fixed: the note comes home, no Error.
+	if err := os.Remove(f.source); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.h.bringHome(context.Background(), f.c); got == nil || got.Notes != 1 || got.Error != "" {
+		t.Fatalf("after the fix = %+v", got)
+	}
+	// Broken again: new against the last run, so reported again.
+	if err := os.Rename(f.source, real+"2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real+"2", f.source); err != nil {
+		t.Fatal(err)
+	}
+	write0644(t, filepath.Join(f.conv, "fact2.md"), "body2\n")
+	if got := f.h.bringHome(context.Background(), f.c); got == nil || got.Error == "" {
+		t.Fatalf("broken again = %+v, want the Error reported", got)
+	}
+	if logged() != 2 {
+		t.Fatalf("logged %d times, want 2", logged())
+	}
+}
+
+func TestMemoryDefaultDir(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "/cfg/claude")
+	for _, c := range []struct{ setting, want string }{
+		{"", "/cfg/claude"},
+		{"/custom/box-config", "/custom/box-config"},
+		{"off", ""},
+	} {
+		if got := memoryDefaultDir(config.Config{BundleSource: c.setting}); got != c.want {
+			t.Errorf("bundle_source %q: memory dir %q, want %q", c.setting, got, c.want)
+		}
 	}
 }
 
@@ -394,4 +479,49 @@ func TestPrepareComputesTheBoxConversationsKey(t *testing.T) {
 			}
 		})
 	}
+
+	// The default account gets the default memory, mounted read-only.
+	dir := filepath.Join(base, "box-default")
+	cm, _, err := h.Prepare(context.Background(), config.Clone{Profile: "p", Of: of, Dir: dir}, session.CloneMemory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := box.ConversationsKey(cfg.BoxInstance(), cloneKey(dir), "", "p")
+	if b, err := os.ReadFile(filepath.Join(data, "memory-home", key+".json")); err != nil || !strings.Contains(string(b), defMem) {
+		t.Fatalf("default account record: %s %v, want source %s", b, err, defMem)
+	}
+	if !hasMemoryMount(cm) {
+		t.Fatalf("default account: no host memory mount in %+v", cm.RO)
+	}
+
+	// The bundle off (defaultDir ""): no host memory for anyone.
+	off, err := newCloneHooks(&boxLayer{dockerBin: "/usr/bin/docker", image: "img:1", stateRoot: state}, home, "", data, "DEV", nil, noClones)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off.lazy = h.lazy
+	for _, mem := range []session.CloneMemory{{}, {Account: "work", Dir: acct, Inherit: true}} {
+		dir := filepath.Join(base, "box-off-"+mem.Account)
+		cm, _, err := off.Prepare(context.Background(), config.Clone{Profile: "q", Of: of, Dir: dir}, mem)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := box.ConversationsKey("DEV", cloneKey(dir), mem.Account, "q")
+		if _, err := os.Stat(filepath.Join(data, "memory-home", key+".json")); err == nil {
+			t.Errorf("bundle off, account %q: a memory record was written", mem.Account)
+		}
+		if hasMemoryMount(cm) {
+			t.Errorf("bundle off, account %q: host memory mounted: %+v", mem.Account, cm.RO)
+		}
+	}
+}
+
+// hasMemoryMount reports whether a clone's mounts carry the host memory.
+func hasMemoryMount(cm box.CloneMounts) bool {
+	for _, m := range cm.RO {
+		if strings.HasSuffix(m.Box, "/memory/host") {
+			return true
+		}
+	}
+	return false
 }

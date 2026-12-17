@@ -24,18 +24,24 @@ const homePathsShown = 5
 // are skipped when there is none or checkOf refuses clone_of; the notes never
 // touch clone_of and still come home. Each run that copied or newly reported
 // something writes its audit rows. An error never fails the return: it is
-// logged. nil when there is nothing to report.
+// logged and put on the HomeCopy's Error, but only when it differs from the
+// clone's previous run, so one that repeats at every turn is said once. nil
+// when there is nothing to report.
 func (h *cloneHooks) bringHome(ctx context.Context, c config.Clone) *session.HomeCopy {
 	n := clone.NotesHome(h.dataDir, h.env.StateRoot, c.Dir)
-	if n.Error != "" {
-		log.Printf("clone %s: bringing memory notes home: %s", clone.Sanitize(c.Profile), n.Error)
-	}
 	var d clone.DocsResult
 	if h.env.Git != nil && h.checkOf(c.Of) == nil {
 		d = clone.DocsHome(ctx, h.env.Git, clone.DocsRequest{Of: c.Of, Dir: c.Dir, Shares: c.Shares, DataDir: h.dataDir, Home: h.env.Home})
-		if d.Error != "" {
-			log.Printf("clone %s: bringing docs home: %s", clone.Sanitize(c.Profile), d.Error)
+	}
+	newErr := ""
+	if h.homeErrChanged(cloneKey(c.Dir), homeErrorOf(n, d)) {
+		if n.Error != "" {
+			log.Printf("clone %s: bringing memory notes home: %s", clone.Sanitize(c.Profile), clone.Sanitize(n.Error))
 		}
+		if d.Error != "" {
+			log.Printf("clone %s: bringing docs home: %s", clone.Sanitize(c.Profile), clone.Sanitize(d.Error))
+		}
+		newErr = homeErrorOf(n, d)
 	}
 	for _, row := range homeAuditRows(c.Profile, n, d) {
 		if h.audit == nil {
@@ -46,7 +52,43 @@ func (h *cloneHooks) bringHome(ctx context.Context, c config.Clone) *session.Hom
 			log.Printf("clone %s: cannot write the %s audit row: %s", clone.Sanitize(c.Profile), row.Action, clone.Sanitize(err.Error()))
 		}
 	}
-	return homeCopyOf(n, d)
+	cp := homeCopyOf(n, d)
+	if newErr != "" {
+		if cp == nil {
+			cp = &session.HomeCopy{}
+		}
+		cp.Error = newErr
+	}
+	return cp
+}
+
+// homeErrorOf is one run's error as one sanitized line, "" for none.
+func homeErrorOf(n clone.NotesResult, d clone.DocsResult) string {
+	var parts []string
+	if n.Error != "" {
+		parts = append(parts, "memory notes: "+n.Error)
+	}
+	if d.Error != "" {
+		parts = append(parts, "docs: "+d.Error)
+	}
+	return clone.Sanitize(strings.Join(parts, "; "))
+}
+
+// homeErrChanged records err as the clone's last bring-home error and says
+// whether it is a new, non-empty one: different from the previous run's.
+func (h *cloneHooks) homeErrChanged(key, err string) bool {
+	h.homeErrMu.Lock()
+	defer h.homeErrMu.Unlock()
+	if h.homeErrs == nil {
+		h.homeErrs = map[string]string{}
+	}
+	prev := h.homeErrs[key]
+	if err == "" {
+		delete(h.homeErrs, key)
+	} else {
+		h.homeErrs[key] = err
+	}
+	return err != "" && err != prev
 }
 
 // docsReported says whether a docs run copied or newly reported anything.
@@ -92,27 +134,43 @@ func homeAuditRows(profile string, n clone.NotesResult, d clone.DocsResult) []br
 		rows = append(rows, broker.CredEvent{Action: action, Kind: "clone", Name: profile, Actor: "culibox", Detail: detail})
 	}
 	if n.Copied > 0 {
-		row("memory_home", fmt.Sprintf("notes=%d", n.Copied)+auditNames(n.Names))
+		row("memory_home", fmt.Sprintf("notes=%d", n.Copied)+auditNames(n.Names, n.Copied))
 	}
 	if docsReported(d) {
-		detail := fmt.Sprintf("docs=%d kept=%d not_ignored=%d host_loaded=%d", d.Copied, d.Kept, d.NotIgnored, d.HostLoaded) + auditNames(d.Paths)
+		detail := fmt.Sprintf("docs=%d kept=%d not_ignored=%d host_loaded=%d", d.Copied, d.Kept, d.NotIgnored, d.HostLoaded) +
+			auditNames(d.Paths, d.Copied)
 		if len(d.KeptPaths) > 0 {
-			detail += " kept:" + auditNames(d.KeptPaths)
+			detail += " kept:" + auditNames(d.KeptPaths, d.Kept)
 		}
 		if d.HostLoadedWhere != "" {
-			detail += " host_loaded_where: " + clone.Sanitize(d.HostLoadedWhere)
+			detail += fmt.Sprintf(" host_loaded_where: %q", clone.Sanitize(d.HostLoadedWhere))
 		}
 		row("docs_home", detail)
 	}
 	return rows
 }
 
-// auditNames is " a b c" for the sanitized names, "" for none.
-func auditNames(list []string) string {
+// auditNames is ` "a" "b"` for the first homePathsShown names, each
+// sanitized and quoted (a name may hold a space), then " +N more" when total
+// counts more than were shown; "" for none.
+func auditNames(list []string, total int) string {
 	var b strings.Builder
+	shown := 0
 	for _, s := range list {
-		b.WriteString(" ")
-		b.WriteString(clone.Sanitize(s))
+		if shown == homePathsShown {
+			break
+		}
+		fmt.Fprintf(&b, " %q", clone.Sanitize(s))
+		shown++
+	}
+	if more := total - shown; more > 0 && shown > 0 {
+		fmt.Fprintf(&b, " +%d more", more)
 	}
 	return b.String()
 }
+
+// memoryDefaultDir is the config dir host memory is read from (ruling R15):
+// the bundle source, so a custom bundle_source (the user's curated box config)
+// is where boxes read memory too, never ~/.claude behind it; unset, the
+// default source ($CLAUDE_CONFIG_DIR or ~/.claude); "off", "" (memory off).
+func memoryDefaultDir(cfg config.Config) string { return bundleSourceOf(cfg) }

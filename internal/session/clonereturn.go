@@ -141,6 +141,9 @@ type HomeCopy struct {
 	HostLoadedWhere string   `json:"host_loaded_where,omitempty"`
 	Paths           []string `json:"paths,omitempty"`
 	KeptPaths       []string `json:"kept_paths,omitempty"`
+	// Error is why bringing notes or docs home failed, one sanitized line; set
+	// only when it is new against the clone's previous run.
+	Error string `json:"error,omitempty"`
 }
 
 func (h *HomeCopy) copy() *HomeCopy {
