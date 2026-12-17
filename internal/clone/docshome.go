@@ -684,7 +684,10 @@ func DocsHome(ctx context.Context, g Git, r DocsRequest) (res DocsResult) {
 
 // process filters the pending docs with git on clone_of and copies what is
 // left. A non-empty return is the error of a step that failed before anything
-// was written; the ledger is then left as it was.
+// was written; the ledger is then left as it was. A failure of the alternate
+// name step, which comes after the first copies, is d.res.Error instead, and
+// the caller still saves the ledger. The docs of that step stay unsettled and
+// are tried again next run.
 func (d *docsRun) process(g Git) string {
 	m := &merger{ctx: d.ctx, g: g, of: d.r.Of}
 	rules, mres := m.hostRules(d.r.Home)
@@ -740,7 +743,11 @@ func (d *docsRun) process(g Git) string {
 		}
 	}
 	if len(alts) > 0 {
-		return d.copyAlts(m, alts)
+		// The first pass may have written files: a failure now is the run's
+		// Error, and the ledger is still saved for what was written.
+		if msg := d.copyAlts(m, alts); msg != "" {
+			d.res.Error = msg
+		}
 	}
 	return ""
 }
@@ -781,7 +788,8 @@ func (d *docsRun) full(c docCand) bool {
 
 // copyAlts writes the docs whose path holds another clone's unedited copy
 // under <stem>.<clone base><ext>, only where git at home says that name, too,
-// is untracked and ignored; anywhere else the host's file is kept.
+// is untracked and ignored; anywhere else the host's file is kept. A non-empty
+// return is the error of its git checks, which come before it writes anything.
 func (d *docsRun) copyAlts(m *merger, alts []docCand) string {
 	kept := func(c docCand) { d.settle(c, seenKept, c.rel) }
 	var cands []docCand

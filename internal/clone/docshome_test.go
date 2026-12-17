@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -759,4 +760,42 @@ func TestDocsHomeRefusedThenFixed(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCounts(t, f.run(), 1, 0, 0, 0)
+}
+
+// failAltGit fails every ls-files call that names an alternate name of box-b.
+type failAltGit struct{ *recGit }
+
+func (f failAltGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	for _, a := range args {
+		if strings.Contains(a, ".box-b.md") {
+			return nil, errors.New("git failed")
+		}
+	}
+	return f.recGit.Run(ctx, dir, env, args...)
+}
+
+func TestDocsHomeAltStepErrorKeepsFirstPassCopies(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	f.box("docs/handover/x.md", "from a\n")
+	wantCounts(t, f.run(), 1, 0, 0, 0)
+	other := filepath.Join(filepath.Dir(f.dir), "box-b")
+	writeMode(t, filepath.Join(other, "docs/handover/x.md"), "from b\n")
+	writeMode(t, filepath.Join(other, "docs/handover/y.md"), "y1\n")
+	res := DocsHome(context.Background(), failAltGit{f.rec}, DocsRequest{Of: f.of, Dir: other, DataDir: f.data, Home: f.home})
+	if res.Error == "" || res.Copied != 1 {
+		t.Fatalf("want the first-pass copy and an error: %+v", res)
+	}
+	if e := f.ledger().Files["docs/handover/y.md"]; e.SHA != memhome.SHA([]byte("y1\n")) || e.CloneDir != resolvedDir(other) {
+		t.Fatalf("first-pass copy not in the ledger: %+v", e)
+	}
+	// The box edits it: CuliBox's own copy is updated, not kept.
+	writeMode(t, filepath.Join(other, "docs/handover/y.md"), "y2\n")
+	res = f.runDir(other)
+	if res.Kept != 0 {
+		t.Fatalf("CuliBox's own copy counted as the host's: %+v", res)
+	}
+	if got, _ := f.read("docs/handover/y.md"); got != "y2\n" {
+		t.Fatalf("own copy not updated: %q", got)
+	}
 }

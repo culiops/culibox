@@ -154,6 +154,9 @@ var pathEscapes = map[string]int{
 	"internal/web/fssearch.go literal .local":  1,
 	"internal/web/fssearch.go literal .config": 3,
 	"internal/web/fssearch.go literal .cache":  1,
+	// The box docs walk (#316) skips a dir named .cache INSIDE the clone, read through
+	// an os.Root on the clone dir: a name compared with, never the user's ~/.cache.
+	"internal/clone/docshome.go literal .cache": 1,
 }
 
 func TestOutOfRootLocationsAreAllowlisted(t *testing.T) {
