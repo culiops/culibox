@@ -58,6 +58,12 @@ func (s *Service) extraEnv() []string {
 // nothing else, so HTTP_PROXY is deliberately left unset. Any failure returns no
 // env at all, and the spawn is refused.
 func (s *Service) SpawnEnv(ctx context.Context, sessionID, nonce string) ([]string, error) {
+	return s.proxyEnv(ctx, sessionID, s.o.Proxy.Token(sessionID, nonce))
+}
+
+// proxyEnv is SpawnEnv for any principal: user and pass go in the HTTPS_PROXY
+// userinfo.
+func (s *Service) proxyEnv(ctx context.Context, user, pass string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
 	ep, err := s.Ready(ctx)
@@ -66,7 +72,7 @@ func (s *Service) SpawnEnv(ctx context.Context, sessionID, nonce string) ([]stri
 	}
 	u := url.URL{
 		Scheme: "http",
-		User:   url.UserPassword(sessionID, s.o.Proxy.Token(sessionID, nonce)),
+		User:   url.UserPassword(user, pass),
 		Host:   net.JoinHostPort(ep.ProxyHost, strconv.Itoa(ep.Port)),
 	}
 	env := []string{"HTTPS_PROXY=" + u.String(), "https_proxy=" + u.String()}
