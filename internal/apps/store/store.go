@@ -1,0 +1,629 @@
+// Package store is the durable home of CuliBox apps: the instances a person
+// turned on, their runs and steps, and the paid-request ledger. It is one
+// SQLite file, <data>/apps/apps.db, versioned with PRAGMA user_version. It knows
+// nothing about boxes, sessions or the web layer; the runner, the schedule and
+// the API read and write it.
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/culiops/culibox/internal/datacompat"
+	"modernc.org/sqlite"
+)
+
+// Run and step states and the run classes the store itself writes or reads.
+// Other classes (quota, auth, check_failed, budget_hit, ...) are the runner's
+// words; the store keeps them as text.
+const (
+	StateRunning   = "running"
+	StateSucceeded = "succeeded"
+	StateFailed    = "failed"
+	StateSkipped   = "skipped"
+
+	ClassCrash          = "crash"
+	ClassSkippedMissed  = "skipped_missed"
+	ClassSkippedOverlap = "skipped_overlap"
+	ClassSkippedReconf  = "skipped_reconfirm"
+
+	crashReason = "CuliBox stopped during the run"
+)
+
+var (
+	// ErrNotFound: no such instance, run or step.
+	ErrNotFound = errors.New("apps store: not found")
+	// ErrExists: the id, the (project, app) pair or the step key is taken.
+	ErrExists = errors.New("apps store: already exists")
+	// ErrBusy: the instance already has a running run, or has one and cannot be
+	// deleted.
+	ErrBusy = errors.New("apps store: the instance already has a running run")
+)
+
+// Store is an open apps.db. It is safe for concurrent use.
+type Store struct {
+	db       *sql.DB
+	path     string
+	newerErr error // non-nil: the file is from a newer CuliBox; every write returns it
+	now      func() time.Time
+}
+
+// Open opens (creating if needed) the apps database at path.
+//
+// A file whose user_version is higher than this build understands is opened
+// read-only and Open returns BOTH the store, so reads keep working, and an
+// error with errors.Is(err, datacompat.ErrNewer). Every write on that store
+// returns the same error; nothing in the file is changed. Callers that cannot
+// live with a read-only store check the error and Close the store.
+//
+// The file and its -wal and -shm are 0600, its folder 0700.
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); err == nil {
+		if s, err := openNewer(path); s != nil || err != nil {
+			return s, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	// Create the file 0600 first: SQLite gives -wal and -shm the main file's mode.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
+
+	// Pragmas in the DSN so every pooled connection has them; _txlock=immediate
+	// makes a write transaction take the write lock at BEGIN, where busy_timeout
+	// applies, instead of failing at its first write with a stale snapshot.
+	db, err := sql.Open("sqlite", "file:"+dsnPath(path)+
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_txlock=immediate")
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{db: db, path: path, now: time.Now}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	tighten(path)
+	return s, nil
+}
+
+// dsnPath escapes the characters that would end the path part of a file: URI.
+var dsnEscaper = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23")
+
+func dsnPath(p string) string { return dsnEscaper.Replace(p) }
+
+// openNewer returns a read-only store plus datacompat.ErrNewer when the file's
+// user_version is above schemaVersion. It returns (nil, nil) when the file is
+// not newer, and (nil, err) when it cannot tell. The probe is a mode=ro
+// connection, so nothing is written to a file this build does not understand.
+func openNewer(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", "file:"+dsnPath(path)+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("read user_version of %s: %w", path, err)
+	}
+	if v <= schemaVersion {
+		db.Close()
+		return nil, nil
+	}
+	nerr := datacompat.Newer(path, fmt.Sprintf("schema version %d, this build understands %d", v, schemaVersion))
+	return &Store{db: db, path: path, newerErr: nerr, now: time.Now}, nerr
+}
+
+// migrate brings the database to schemaVersion. Version 1 is the first, so a
+// new file is the only case today; a later version adds a step here that backs
+// the file up (VACUUM INTO) first and changes schema and user_version in one
+// transaction, as analytics does.
+func (s *Store) migrate() error {
+	var v int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return fmt.Errorf("read user_version: %w", err)
+	}
+	if v >= schemaVersion {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.Exec(schemaV1); err != nil {
+		return fmt.Errorf("apps schema: %w", err)
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+		return fmt.Errorf("set user_version: %w", err)
+	}
+	return tx.Commit()
+}
+
+// tighten makes the database and its sidecars owner-only. Best effort: a
+// missing sidecar is normal, and the files were created 0600 already.
+func tighten(path string) {
+	for _, f := range []string{path, path + "-wal", path + "-shm"} {
+		if fi, err := os.Stat(f); err == nil && fi.Mode().Perm() != 0o600 {
+			_ = os.Chmod(f, 0o600)
+		}
+	}
+}
+
+// ReadOnly reports whether the file came from a newer CuliBox, so every write
+// is refused.
+func (s *Store) ReadOnly() bool { return s.newerErr != nil }
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) writable() error { return s.newerErr }
+
+// tx runs fn in one write transaction.
+func (s *Store) tx(fn func(*sql.Tx) error) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	tighten(s.path) // -wal and -shm appear on the first write
+	return nil
+}
+
+// uniqueViolation returns the SQLite message of a UNIQUE or PRIMARY KEY failure.
+func uniqueViolation(err error) (string, bool) {
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		switch se.Code() {
+		case 1555, 2067: // SQLITE_CONSTRAINT_PRIMARYKEY, SQLITE_CONSTRAINT_UNIQUE
+			return se.Error(), true
+		}
+	}
+	return "", false
+}
+
+// mapWrite turns a unique failure into ErrExists, or ErrBusy when it is the
+// one-running-run index.
+func mapWrite(err error) error {
+	if msg, ok := uniqueViolation(err); ok {
+		if strings.Contains(msg, "runs.instance_id") {
+			return ErrBusy
+		}
+		return ErrExists
+	}
+	return err
+}
+
+func toUnix(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.Unix()
+}
+
+func fromUnix(n sql.NullInt64) time.Time {
+	if !n.Valid {
+		return time.Time{}
+	}
+	return time.Unix(n.Int64, 0)
+}
+
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ---- instances ----
+
+// Instance is one app turned on in one project. The JSON fields hold JSON text
+// the store does not interpret; empty ones are stored as their default
+// ("{}" or "[]").
+type Instance struct {
+	ID, Project, App, Version string
+	StateVersion              string
+	Enabled                   bool
+	Paused                    string // "" | need_reconfirm | migration_failed | budget_ceiling
+	PauseReason               string
+	ConfirmedNeeds, NeedsHash string
+	Params                    string // JSON object
+	Picks                     string // JSON object: source -> connection name
+	SourcesOn                 string // JSON array
+	ScheduleHHMM              string
+	CeilingOverride           string // JSON object
+	CreatedAt                 time.Time
+}
+
+const instanceCols = `id, project, app, version, state_version, enabled, paused, pause_reason,
+  confirmed_needs, needs_hash, params, picks, sources_on, schedule_hhmm, ceiling_override, created_at`
+
+type scanner interface{ Scan(...any) error }
+
+func scanInstance(r scanner) (Instance, error) {
+	var in Instance
+	var enabled int
+	var created int64
+	err := r.Scan(&in.ID, &in.Project, &in.App, &in.Version, &in.StateVersion, &enabled, &in.Paused,
+		&in.PauseReason, &in.ConfirmedNeeds, &in.NeedsHash, &in.Params, &in.Picks, &in.SourcesOn,
+		&in.ScheduleHHMM, &in.CeilingOverride, &created)
+	in.Enabled = enabled != 0
+	in.CreatedAt = time.Unix(created, 0)
+	return in, err
+}
+
+func (in Instance) args() []any {
+	created := in.CreatedAt
+	return []any{in.ID, in.Project, in.App, in.Version, in.StateVersion, b2i(in.Enabled), in.Paused,
+		in.PauseReason, in.ConfirmedNeeds, in.NeedsHash, orDefault(in.Params, "{}"), orDefault(in.Picks, "{}"),
+		orDefault(in.SourcesOn, "[]"), in.ScheduleHHMM, orDefault(in.CeilingOverride, "{}"), created.Unix()}
+}
+
+// InsertInstance adds an instance. ErrExists when the id or the (project, app)
+// pair is taken. A zero CreatedAt is the current time.
+func (s *Store) InsertInstance(in Instance) error {
+	if in.CreatedAt.IsZero() {
+		in.CreatedAt = s.now()
+	}
+	return mapWrite(s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO instances (`+instanceCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.args()...)
+		return err
+	}))
+}
+
+// GetInstance returns the instance with this id, or ErrNotFound.
+func (s *Store) GetInstance(id string) (Instance, error) {
+	in, err := scanInstance(s.db.QueryRow(`SELECT `+instanceCols+` FROM instances WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Instance{}, ErrNotFound
+	}
+	return in, err
+}
+
+// FindInstance returns the instance of app in project, or ErrNotFound.
+func (s *Store) FindInstance(project, app string) (Instance, error) {
+	in, err := scanInstance(s.db.QueryRow(`SELECT `+instanceCols+` FROM instances WHERE project = ? AND app = ?`, project, app))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Instance{}, ErrNotFound
+	}
+	return in, err
+}
+
+// ListInstances returns every instance, ordered by project then app.
+func (s *Store) ListInstances() ([]Instance, error) {
+	rows, err := s.db.Query(`SELECT ` + instanceCols + ` FROM instances ORDER BY project, app`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Instance
+	for rows.Next() {
+		in, err := scanInstance(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, in)
+	}
+	return out, rows.Err()
+}
+
+// UpdateInstance rewrites every field of the instance with in.ID except its
+// creation time. ErrNotFound for an unknown id, ErrExists if the new (project,
+// app) belongs to another instance.
+func (s *Store) UpdateInstance(in Instance) error {
+	return mapWrite(s.tx(func(tx *sql.Tx) error {
+		a := in.args()
+		// SET columns in table order, then the id; created_at (last) is left alone.
+		res, err := tx.Exec(`UPDATE instances SET project=?, app=?, version=?, state_version=?, enabled=?, paused=?,
+  pause_reason=?, confirmed_needs=?, needs_hash=?, params=?, picks=?, sources_on=?, schedule_hhmm=?, ceiling_override=?
+  WHERE id = ?`, append(a[1:len(a)-1:len(a)-1], in.ID)...)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	}))
+}
+
+func needOne(res sql.Result) error {
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteInstance removes the instance with its runs, steps and ledger rows.
+// ErrBusy while it has a running run, ErrNotFound for an unknown id.
+func (s *Store) DeleteInstance(id string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		var running int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM runs WHERE instance_id = ? AND state = 'running'`, id).Scan(&running); err != nil {
+			return err
+		}
+		if running > 0 {
+			return ErrBusy
+		}
+		if _, err := tx.Exec(`DELETE FROM steps WHERE run_id IN (SELECT id FROM runs WHERE instance_id = ?)`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM runs WHERE instance_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ?`, id); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`DELETE FROM instances WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
+// ---- runs ----
+
+// Run is one execution (or one skipped slot) of an instance. Zero times are
+// stored as NULL (Slot, StartedAt, EndedAt) or the current time (CreatedAt).
+type Run struct {
+	ID, InstanceID string
+	Trigger        string // schedule | now | catch_up
+	Slot           time.Time
+	State          string
+	Class, Reason  string
+	AppVersion     string
+	PromptVersions string // JSON object
+	Model          string
+	AgentRetries   int
+	CheckResult    string
+	CostUSD        float64
+	PaidRequests   string // JSON object
+	Tunnels        string // JSON object
+	CreatedAt      time.Time
+	StartedAt      time.Time
+	EndedAt        time.Time
+	Kept           bool
+}
+
+const runCols = `id, instance_id, trigger, slot, state, class, reason, app_version, prompt_versions, model,
+  agent_retries, check_result, cost_usd, paid_requests, tunnels, created_at, started_at, ended_at, kept`
+
+func scanRun(r scanner) (Run, error) {
+	var x Run
+	var slot, started, ended sql.NullInt64
+	var created int64
+	var kept int
+	err := r.Scan(&x.ID, &x.InstanceID, &x.Trigger, &slot, &x.State, &x.Class, &x.Reason, &x.AppVersion,
+		&x.PromptVersions, &x.Model, &x.AgentRetries, &x.CheckResult, &x.CostUSD, &x.PaidRequests, &x.Tunnels,
+		&created, &started, &ended, &kept)
+	x.Slot, x.StartedAt, x.EndedAt = fromUnix(slot), fromUnix(started), fromUnix(ended)
+	x.CreatedAt = time.Unix(created, 0)
+	x.Kept = kept != 0
+	return x, err
+}
+
+// InsertRun adds a run. With State running it is the claim: ErrBusy if the
+// instance already has a running run (one run at a time per instance, spec §8
+// layer 6). Rows in any other state, such as a skipped slot, never claim.
+// ErrExists for a duplicate id.
+func (s *Store) InsertRun(r Run) error {
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = s.now()
+	}
+	return mapWrite(s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.ID, r.InstanceID, r.Trigger, toUnix(r.Slot), r.State, r.Class, r.Reason, r.AppVersion,
+			orDefault(r.PromptVersions, "{}"), r.Model, r.AgentRetries, r.CheckResult, r.CostUSD,
+			orDefault(r.PaidRequests, "{}"), orDefault(r.Tunnels, "{}"), r.CreatedAt.Unix(),
+			toUnix(r.StartedAt), toUnix(r.EndedAt), b2i(r.Kept))
+		return err
+	}))
+}
+
+// UpdateRun rewrites the mutable fields of run r.ID: state, class, reason,
+// prompt versions, model, retries, check result, cost, paid requests, tunnels,
+// started, ended and kept. The instance, trigger, slot, app version and creation
+// time are fixed at insert. ErrNotFound for an unknown id; ErrBusy if it sets
+// state running while another run of the instance is running.
+func (s *Store) UpdateRun(r Run) error {
+	return mapWrite(s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE runs SET state=?, class=?, reason=?, prompt_versions=?, model=?, agent_retries=?,
+  check_result=?, cost_usd=?, paid_requests=?, tunnels=?, started_at=?, ended_at=?, kept=? WHERE id = ?`,
+			r.State, r.Class, r.Reason, orDefault(r.PromptVersions, "{}"), r.Model, r.AgentRetries, r.CheckResult,
+			r.CostUSD, orDefault(r.PaidRequests, "{}"), orDefault(r.Tunnels, "{}"), toUnix(r.StartedAt),
+			toUnix(r.EndedAt), b2i(r.Kept), r.ID)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	}))
+}
+
+// GetRun returns the run with this id, or ErrNotFound.
+func (s *Store) GetRun(id string) (Run, error) {
+	r, err := scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Run{}, ErrNotFound
+	}
+	return r, err
+}
+
+// ListRuns returns the runs of an instance, newest first. limit <= 0 means all.
+func (s *Store) ListRuns(instanceID string, limit int) ([]Run, error) {
+	q := `SELECT ` + runCols + ` FROM runs WHERE instance_id = ? ORDER BY created_at DESC, rowid DESC`
+	args := []any{instanceID}
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RunsToday counts the runs of instanceID with this trigger created since
+// midnight in loc (and before the next one), by the store's clock. Skipped
+// rows never count: a skipped slot is not a run the person asked for.
+func (s *Store) RunsToday(instanceID, trigger string, loc *time.Location) (int, error) {
+	if loc == nil {
+		loc = time.Local
+	}
+	y, m, d := s.now().In(loc).Date()
+	start := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	end := time.Date(y, m, d+1, 0, 0, 0, 0, loc)
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM runs WHERE instance_id = ? AND trigger = ? AND state <> 'skipped'
+  AND created_at >= ? AND created_at < ?`, instanceID, trigger, start.Unix(), end.Unix()).Scan(&n)
+	return n, err
+}
+
+// MarkOrphansCrashed ends every run still marked running, and its running
+// steps, as failed with class crash: no run can be live in a process that has
+// just started, so those belong to a CuliBox that stopped mid-run. It returns
+// how many runs it ended.
+func (s *Store) MarkOrphansCrashed(now time.Time) (int, error) {
+	var n int
+	err := s.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE steps SET state = ?, class = ?, reason = ?, ended_at = ?
+  WHERE state = 'running' AND run_id IN (SELECT id FROM runs WHERE state = 'running')`,
+			StateFailed, ClassCrash, crashReason, now.Unix()); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE runs SET state = ?, class = ?, reason = ?, ended_at = ? WHERE state = 'running'`,
+			StateFailed, ClassCrash, crashReason, now.Unix())
+		if err != nil {
+			return err
+		}
+		c, err := res.RowsAffected()
+		n = int(c)
+		return err
+	})
+	return n, err
+}
+
+// ---- steps ----
+
+// Step is one attempt of one step of a run. Narrowed is true when the step's
+// AWS credentials were narrowed by an Allow-list policy, false for sso_direct
+// (not narrowable). A zero Step is therefore "not narrowed": set it.
+type Step struct {
+	RunID, Step    string
+	Attempt        int
+	State          string
+	Class, Reason  string
+	AgentSessionID string
+	CostUSD        float64
+	PaidRequests   int
+	Narrowed       bool
+	StartedAt      time.Time
+	EndedAt        time.Time
+}
+
+const stepCols = `run_id, step, attempt, state, class, reason, agent_session_id, cost_usd, paid_requests, narrowed, started_at, ended_at`
+
+// InsertStep adds a step attempt. ErrExists for a duplicate (run, step, attempt).
+func (s *Store) InsertStep(st Step) error {
+	return mapWrite(s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+			st.RunID, st.Step, st.Attempt, st.State, st.Class, st.Reason, st.AgentSessionID, st.CostUSD,
+			st.PaidRequests, b2i(st.Narrowed), toUnix(st.StartedAt), toUnix(st.EndedAt))
+		return err
+	}))
+}
+
+// UpdateStep rewrites the mutable fields of the step attempt named by its key:
+// state, class, reason, session, cost, paid requests, started, ended. ErrNotFound
+// for an unknown key.
+func (s *Store) UpdateStep(st Step) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE steps SET state=?, class=?, reason=?, agent_session_id=?, cost_usd=?, paid_requests=?,
+  started_at=?, ended_at=? WHERE run_id=? AND step=? AND attempt=?`,
+			st.State, st.Class, st.Reason, st.AgentSessionID, st.CostUSD, st.PaidRequests,
+			toUnix(st.StartedAt), toUnix(st.EndedAt), st.RunID, st.Step, st.Attempt)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
+// ListSteps returns the step attempts of a run in the order they were added.
+func (s *Store) ListSteps(runID string) ([]Step, error) {
+	rows, err := s.db.Query(`SELECT `+stepCols+` FROM steps WHERE run_id = ? ORDER BY rowid`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Step
+	for rows.Next() {
+		var st Step
+		var narrowed int
+		var started, ended sql.NullInt64
+		if err := rows.Scan(&st.RunID, &st.Step, &st.Attempt, &st.State, &st.Class, &st.Reason, &st.AgentSessionID,
+			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended); err != nil {
+			return nil, err
+		}
+		st.Narrowed = narrowed != 0
+		st.StartedAt, st.EndedAt = fromUnix(started), fromUnix(ended)
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// ---- ledger ----
+
+// AddLedger adds requests and usd to the (instance, month, source) row,
+// creating it if needed, in one transaction. month is "2006-01".
+func (s *Store) AddLedger(instanceID, month, source string, requests int, usd float64) error {
+	return s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO ledger (instance_id, month, source, requests, usd) VALUES (?,?,?,?,?)
+  ON CONFLICT(instance_id, month, source) DO UPDATE SET requests = requests + excluded.requests, usd = usd + excluded.usd`,
+			instanceID, month, source, requests, usd)
+		return err
+	})
+}
+
+// MonthUSD is the total usd the ledger holds for the instance in month
+// ("2006-01"), across sources. 0 when there is nothing.
+func (s *Store) MonthUSD(instanceID, month string) (float64, error) {
+	var usd float64
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(usd), 0) FROM ledger WHERE instance_id = ? AND month = ?`, instanceID, month).Scan(&usd)
+	return usd, err
+}
