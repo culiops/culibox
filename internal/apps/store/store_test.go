@@ -444,8 +444,8 @@ func TestStepsRoundTrip(t *testing.T) {
 	s, _ := openTemp(t)
 	s.InsertInstance(inst("i1", "p", "a"))
 	s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1"})
-	a := Step{RunID: "r1", Step: "fetch", Attempt: 1, State: StateRunning, Narrowed: true, StartedAt: time.Unix(1_700_000_001, 0)}
-	b := Step{RunID: "r1", Step: "fetch", Attempt: 2, State: StateRunning, Narrowed: false}
+	a := Step{RunID: "r1", Step: "fetch", Attempt: 1, State: StateRunning, StartedAt: time.Unix(1_700_000_001, 0)}
+	b := Step{RunID: "r1", Step: "fetch", Attempt: 2, State: StateRunning, NotNarrowed: true}
 	if err := s.InsertStep(a); err != nil {
 		t.Fatal(err)
 	}
@@ -470,8 +470,20 @@ func TestStepsRoundTrip(t *testing.T) {
 	if got[0] != a {
 		t.Errorf("step 1:\n got %+v\nwant %+v", got[0], a)
 	}
-	if got[1].Narrowed || got[1].Attempt != 2 {
-		t.Errorf("step 2: %+v (narrowed must round-trip as false)", got[1])
+	if !got[1].NotNarrowed || got[1].Attempt != 2 {
+		t.Errorf("step 2: %+v (NotNarrowed must round-trip as true)", got[1])
+	}
+	var n1, n2 int
+	s.db.QueryRow(`SELECT narrowed FROM steps WHERE step='fetch' AND attempt=1`).Scan(&n1)
+	s.db.QueryRow(`SELECT narrowed FROM steps WHERE step='fetch' AND attempt=2`).Scan(&n2)
+	if n1 != 1 {
+		t.Errorf("a zero-value step stored narrowed=%d, want 1", n1)
+	}
+	if n2 != 0 {
+		t.Errorf("NotNarrowed:true stored narrowed=%d, want 0", n2)
+	}
+	if got[0].NotNarrowed {
+		t.Errorf("zero-value step reads back NotNarrowed")
 	}
 }
 

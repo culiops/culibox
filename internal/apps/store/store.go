@@ -450,7 +450,8 @@ func (s *Store) InsertRun(r Run) error {
 // prompt versions, model, retries, check result, cost, paid requests, tunnels,
 // started, ended and kept. The instance, trigger, slot, app version and creation
 // time are fixed at insert. ErrNotFound for an unknown id; ErrBusy if it sets
-// state running while another run of the instance is running.
+// state running while another run of the instance is running. A caller must not
+// move an ended run back to running.
 func (s *Store) UpdateRun(r Run) error {
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE runs SET state=?, class=?, reason=?, prompt_versions=?, model=?, agent_retries=?,
@@ -540,9 +541,10 @@ func (s *Store) MarkOrphansCrashed(now time.Time) (int, error) {
 
 // ---- steps ----
 
-// Step is one attempt of one step of a run. Narrowed is true when the step's
-// AWS credentials were narrowed by an Allow-list policy, false for sso_direct
-// (not narrowable). A zero Step is therefore "not narrowed": set it.
+// Step is one attempt of one step of a run. NotNarrowed is true only when the
+// step had AWS credentials that could not be limited (sso_direct); steps with
+// narrowed credentials and steps without AWS leave it false. The zero value
+// matches the column default (narrowed = 1).
 type Step struct {
 	RunID, Step    string
 	Attempt        int
@@ -551,7 +553,7 @@ type Step struct {
 	AgentSessionID string
 	CostUSD        float64
 	PaidRequests   int
-	Narrowed       bool
+	NotNarrowed    bool
 	StartedAt      time.Time
 	EndedAt        time.Time
 }
@@ -563,7 +565,7 @@ func (s *Store) InsertStep(st Step) error {
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 			st.RunID, st.Step, st.Attempt, st.State, st.Class, st.Reason, st.AgentSessionID, st.CostUSD,
-			st.PaidRequests, b2i(st.Narrowed), toUnix(st.StartedAt), toUnix(st.EndedAt))
+			st.PaidRequests, b2i(!st.NotNarrowed), toUnix(st.StartedAt), toUnix(st.EndedAt))
 		return err
 	}))
 }
@@ -600,7 +602,7 @@ func (s *Store) ListSteps(runID string) ([]Step, error) {
 			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended); err != nil {
 			return nil, err
 		}
-		st.Narrowed = narrowed != 0
+		st.NotNarrowed = narrowed == 0
 		st.StartedAt, st.EndedAt = fromUnix(started), fromUnix(ended)
 		out = append(out, st)
 	}
