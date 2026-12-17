@@ -118,7 +118,7 @@ Before, a repo's Claude Code memory could sit in two places: the default account
 - **Retention.** The backup folder is named `memory-merge-<date>`, which the [automatic backup](#the-automatic-backup) retention does not match, so it is never pruned. Delete it yourself when you are sure.
 - **Roll back one project.** Stop host sessions of the account. The account's folder is `<R>/accounts/<account>/claude/projects/<slug>/memory`; the default account's is `<default dir>/projects/<slug>/memory`. The audit row holds counts only, so find the merged notes by comparing with the backup:
   1. Remove the link at the account's folder and move the backup's `<account>-<slug>/` folder (list `<R>/backups/memory-merge-<date>/`) back to that path.
-  2. In the default folder, delete each note that also exists in the moved-back folder with the same name and content, and each `<name>.<account>.md` clash copy of one.
+  2. Optional. In the default folder, delete each `<name>.<account>.md` clash copy, and each note that also exists in the moved-back folder with the same name and content. A note with the same name and content may already have been in the default folder before the merge, so when unsure keep it: an extra note loses nothing.
   3. In the default `MEMORY.md`, delete the index lines that link the notes you deleted.
   Turning inherit off removes the links by itself and loses nothing, because the notes live in the default account's folder.
 - **Folders already shared on a Mac.** A `~/.claude` memory folder listed in Settings › VM folders stays shared read-only. It is not needed any more and can be removed there.
