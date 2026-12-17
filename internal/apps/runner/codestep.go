@@ -435,7 +435,14 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	result := CodeResult{Outcome: o, Stdout: res.Stdout}
 
 	var ledgerErr error
-	result.Paid, result.Outcome, ledgerErr = e.settlePaid(cs, now, srcs, out, result.Outcome)
+	if res.NeverStarted {
+		// No box ran (CuliBox stopped before the docker CLI started): the step
+		// did nothing, so nothing is charged, not even the cap a crash
+		// without a count costs. A step that ran and has no count still is.
+		result.Outcome = Outcome{Class: ClassCrash, Reason: "CuliBox stopped"}
+	} else {
+		result.Paid, result.Outcome, ledgerErr = e.settlePaid(cs, now, srcs, out, result.Outcome)
+	}
 	if ledgerErr != nil {
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the paid-request count could not be recorded", Err: ledgerErr}
 	}

@@ -625,6 +625,8 @@ func TestCodeStepPaidAccounting(t *testing.T) {
 		{"failed with output.json but no paid: the whole cap", stepbox.Result{ExitCode: 1}, `{"count":2}`, false, ClassCrash, 20},
 		{"failed with unparsable output.json: the whole cap", stepbox.Result{ExitCode: 1}, `{nope`, false, ClassCrash, 20},
 		{"timed out with no count: the whole cap", stepbox.Result{ExitCode: -1, Fail: stepbox.FailTimeout}, ``, false, ClassTimeout, 20},
+		{"a stop before any box ran: nothing is charged", stepbox.Result{ExitCode: -1, Fail: stepbox.FailCrash, Reason: "CuliBox stopped the step", Stopped: true, NeverStarted: true}, ``, false, ClassCrash, 0},
+		{"a stop of a box that ran, no count: the whole cap", stepbox.Result{ExitCode: -1, Fail: stepbox.FailCrash, Reason: "CuliBox stopped the step", Stopped: true}, ``, false, ClassCrash, 20},
 		{"a source this step has no cap for is ignored", stepbox.Result{}, `{"paid":{"other":999}}`, true, ClassOK, 0},
 	}
 	for _, c := range cases {
@@ -815,6 +817,19 @@ func TestCodeStepResultErrors(t *testing.T) {
 		res := r.run("collect")
 		if res.Outcome.Class != ClassCrash || res.Outcome.Reason != "CuliBox stopped the step" {
 			t.Fatalf("outcome = %+v", res.Outcome)
+		}
+	})
+	t.Run("CuliBox stopping before any box ran is a crash worded CuliBox stopped", func(t *testing.T) {
+		r := newRig(t)
+		r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{ExitCode: -1, Fail: stepbox.FailCrash, Reason: "CuliBox stopped the step", Stopped: true, NeverStarted: true}, nil
+		}
+		res := r.run("collect")
+		if res.Outcome.Class != ClassCrash || res.Outcome.Reason != "CuliBox stopped" || len(res.Paid) != 0 {
+			t.Fatalf("outcome = %+v, paid %v", res.Outcome, res.Paid)
+		}
+		if row := r.stepRow("collect"); row.Class != string(ClassCrash) || row.Reason != "CuliBox stopped" || row.PaidRequests != 0 {
+			t.Fatalf("step row = %+v", row)
 		}
 	})
 	t.Run("a declared file that is missing", func(t *testing.T) {

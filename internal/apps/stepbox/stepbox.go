@@ -500,6 +500,10 @@ type Result struct {
 	Reason string
 	// Stopped: the caller's context ended the step (CuliBox stopping, R19).
 	Stopped bool
+	// NeverStarted: the docker CLI returned without any exit status (it was not
+	// started: the caller's context was already done), so no box ran and the
+	// step did nothing. A killed CLI has an exit status and is not this.
+	NeverStarted bool
 	// Stdout is the kept stdout, cut at MaxStdout and then ending in
 	// StdoutMarker when Truncated.
 	Stdout    []byte
@@ -618,7 +622,13 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		<-liveDone
 	}
 
-	res := Result{Name: name, ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
+	// No exit status at all, with the caller's context done: the CLI was not
+	// started (exec.Cmd.Start returns the context's error). A CLI that was
+	// killed after it started has an exit status (-1 from a signal).
+	var hasStatus interface{ ExitCode() int }
+	neverStarted := runErr != nil && ctx.Err() != nil && !errors.As(runErr, &hasStatus)
+
+	res := Result{Name: name, NeverStarted: neverStarted, ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
 		Stderr: string(stderr.b), Err: runErr}
 	switch {
 	case diskHit.Load():

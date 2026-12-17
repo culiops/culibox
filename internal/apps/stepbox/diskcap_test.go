@@ -195,3 +195,56 @@ func settledGoroutines() int {
 	}
 	return n
 }
+
+// Review C minor 7: a Run that ends because the caller's context was already
+// done, with no exit status from the docker CLI (it never started), says so. A
+// CLI that was started and killed has an exit status, and is not that.
+func TestNeverStartedMeansNoExitStatusAndDoneContext(t *testing.T) {
+	step := stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: 2 * time.Second}
+	cases := []struct {
+		name    string
+		cancel  bool
+		err     func(ctx context.Context) error
+		want    bool
+		stopped bool
+	}{
+		{"never started", true, func(ctx context.Context) error { return ctx.Err() }, true, true},
+		{"started then killed", true, func(ctx context.Context) error { return exitErr{-1} }, false, true},
+		{"started and ended on its own", false, func(ctx context.Context) error { return exitErr{3} }, false, false},
+		{"a start error with a live context", false, func(ctx context.Context) error { return os.ErrPermission }, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakeDocker{run: func(ctx context.Context, _ io.Writer) error { return c.err(ctx) }}
+			r, fo := diskRunner(t, f, 1<<30)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if c.cancel {
+				cancel()
+			}
+			res, err := r.Run(ctx, fo, step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.NeverStarted != c.want || res.Stopped != c.stopped {
+				t.Fatalf("NeverStarted %v Stopped %v, want %v %v (%+v)", res.NeverStarted, res.Stopped, c.want, c.stopped, res)
+			}
+		})
+	}
+}
+
+// The real docker CLI wrapper: a context that is done before the call starts
+// nothing, and returns no exit status.
+func TestNeverStartedWithTheRealExec(t *testing.T) {
+	r, _ := newRunner(t, nil, func(o *stepbox.Options) { o.Docker, o.DockerBin = stepbox.Exec{Bin: "/bin/true"}, "/bin/true" })
+	fo, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := r.Run(ctx, fo, stepbox.Step{Argv: []string{"/usr/bin/python3", "x"}})
+	if err != nil || !res.NeverStarted {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}
