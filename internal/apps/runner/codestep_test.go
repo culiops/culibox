@@ -1164,3 +1164,36 @@ func TestCodeStepEarlyFailureKeepsNoEarlierOutput(t *testing.T) {
 		})
 	}
 }
+
+// keep can still fail after the success rule passed (a file swapped in
+// between): the step is then a crash and keeps none of its declared files,
+// not the ones already copied.
+func TestCodeStepKeepFailingMidwayKeepsNone(t *testing.T) {
+	r := newRig(t)
+	r.earlier("collect", map[string]string{"output.json": `{"count":3}`})
+	secret := filepath.Join(t.TempDir(), "credentials")
+	os.WriteFile(secret, []byte("AKIAxxxx"), 0o600)
+	var outDir string
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		outDir = f.OutDir()
+		r.writeOut(f, "report.md", "# R")
+		r.writeOut(f, "report.json", "{}")
+		return stepbox.Result{}, nil
+	}
+	keepHook = func(name string) { // after report.md was copied, before report.json is opened
+		if name == "report.json" {
+			os.Remove(filepath.Join(outDir, name))
+			os.Symlink(secret, filepath.Join(outDir, name))
+		}
+	}
+	t.Cleanup(func() { keepHook = nil })
+	res := r.run("report")
+	if res.Outcome.Class != ClassCrash || res.Outcome.Reason != "an output file could not be saved" {
+		t.Fatalf("outcome = %+v", res.Outcome)
+	}
+	for _, n := range []string{"report.md", "report.json"} {
+		if got, ok := r.kept("report", n); ok {
+			t.Fatalf("a crashed step kept %s: %q", n, got)
+		}
+	}
+}

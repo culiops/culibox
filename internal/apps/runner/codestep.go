@@ -396,6 +396,10 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		}
 		if err := e.keep(real, instDir, cs, files); err != nil && result.Outcome.OK() {
 			result.Outcome = Outcome{Class: ClassCrash, Reason: "an output file could not be saved", Err: err}
+			// Some declared files may already be copied: a crashed step keeps none.
+			if err := e.clearKept(instDir, cs, false); err != nil {
+				log.Printf("apps: removing the kept files of %s/%s: %v", cs.RunID, cs.Step.ID, err)
+			}
 		}
 	}
 
@@ -579,6 +583,9 @@ func (e *CodeExecutor) keep(out *stepOut, instDir string, cs CodeStep, files []s
 		if name == "output.json" {
 			max = MaxOutputJSON
 		}
+		if keepHook != nil {
+			keepHook(name)
+		}
 		src, err := out.open(name, int64(max))
 		if errors.Is(err, fs.ErrNotExist) && name == "output.json" {
 			continue
@@ -594,6 +601,10 @@ func (e *CodeExecutor) keep(out *stepOut, instDir string, cs CodeStep, files []s
 	}
 	return nil
 }
+
+// keepHook, when set by a test, runs in keep before each file is opened, where
+// the box (or the macOS VM) could still change out/.
+var keepHook func(name string)
 
 // keptNames is output.json and the declared files, each once, in order.
 func keptNames(files []string) []string {
