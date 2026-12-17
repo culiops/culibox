@@ -135,25 +135,60 @@ func TestClaudeProjectRootGitFifo(t *testing.T) {
 	rootOrFast(t, d, d)
 }
 
-func TestClaudeProjectRootGitSymlink(t *testing.T) {
+// worktreeOf makes a real worktree wt of main and returns its path.
+func worktreeOf(t *testing.T) (main, wt string) {
 	base, main := mainRepo(t)
-	d := filepath.Join(base, "proj")
+	wt = filepath.Join(base, "wt")
+	gitIn(t, main, "worktree", "add", "-q", wt)
+	return main, wt
+}
+
+func TestClaudeProjectRootGitSymlink(t *testing.T) {
+	main, wt := worktreeOf(t)
+	d := filepath.Join(filepath.Dir(wt), "proj")
 	if err := os.Mkdir(d, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(main, ".git"), filepath.Join(d, ".git")); err != nil {
+	// .git is a link to a valid worktree .git FILE: following it would give main
+	if err := os.Symlink(filepath.Join(wt, ".git"), filepath.Join(d, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	rootOrFast(t, d, d) // never followed: the dir holding the link
+	if got := ClaudeProjectRoot(wt); got != main {
+		t.Fatalf("sanity: worktree gives %q", got)
+	}
+	rootOrFast(t, d, d)
 }
 
 func TestClaudeProjectRootOversize(t *testing.T) {
-	d := realTemp(t)
-	big := "gitdir: /x\n" + strings.Repeat("a", 5000)
-	if err := os.WriteFile(filepath.Join(d, ".git"), []byte(big), 0o644); err != nil {
+	main, wt := worktreeOf(t)
+	b, err := os.ReadFile(filepath.Join(wt, ".git"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	rootOrFast(t, d, d)
+	line := strings.TrimRight(string(b), "\n")
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte(line+strings.Repeat(" ", 5000)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = main
+	rootOrFast(t, wt, wt) // padded past 4 KiB: refused, not resolved to main
+}
+
+func TestClaudeProjectRootCommondirSymlink(t *testing.T) {
+	_, wt := worktreeOf(t)
+	b, _ := os.ReadFile(filepath.Join(wt, ".git"))
+	admin := strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir:"))
+	cd := filepath.Join(admin, "commondir")
+	real := filepath.Join(realTemp(t), "cd")
+	if err := os.WriteFile(real, []byte("../..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cd); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, cd); err != nil {
+		t.Fatal(err)
+	}
+	rootOrFast(t, wt, wt)
 }
 
 func TestClaudeProjectRootCommondirFifoOrSymlink(t *testing.T) {

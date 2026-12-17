@@ -11,6 +11,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/culiops/culibox/internal/boxread"
 )
@@ -30,10 +31,18 @@ type SnapshotResult struct {
 
 // snapListMax bounds how many src entries are listed; SnapshotOverflow is put
 // in Left when the directory held more.
-const (
-	snapListMax      = SnapshotMaxFiles * 4
-	SnapshotOverflow = "(more entries than the listing limit)"
-)
+const SnapshotOverflow = "(more entries than the listing limit)"
+
+// snapListMax is a var so a test can use a tiny limit.
+var snapListMax = SnapshotMaxFiles * 4
+
+// staleTemp is how old a temp file must be before a sync removes it: a
+// younger one may belong to a concurrent sync of the same dst.
+const staleTemp = 10 * time.Minute
+
+func isTempName(n string) bool {
+	return strings.HasPrefix(n, ".tmp-") || (strings.HasPrefix(n, ".culibox-") && strings.HasSuffix(n, ".tmp"))
+}
 
 type snapCand struct {
 	name string
@@ -122,12 +131,15 @@ func SyncSnapshot(src string, dst *os.Root) (SnapshotResult, error) {
 	for _, k := range keep {
 		want[k.name] = true
 	}
-	// Remove what is not kept: gone files, stale .tmp-* leftovers, anything foreign (dst only).
+	// Remove what is not kept: gone files, stale (> 10 min) temp leftovers, anything foreign (dst only).
 	cur, _, ok := boxread.ReadDirIn(dst, ".", 1<<20)
 	if !ok {
 		return res, errors.New("memhome: cannot list snapshot dir")
 	}
 	for _, e := range cur {
+		if isTempName(e.Name) && time.Since(e.ModTime) < staleTemp {
+			continue // maybe a concurrent sync's live temp
+		}
 		if !want[e.Name] {
 			if err := dst.RemoveAll(e.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return res, err

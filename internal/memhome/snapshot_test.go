@@ -8,6 +8,9 @@ import (
 	"sort"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/boxread"
 )
 
 func writeF(t *testing.T, p string, b []byte) {
@@ -107,6 +110,10 @@ func TestSyncSnapshotRemovesGoneFiles(t *testing.T) {
 	}
 	ino := inode(t, filepath.Join(dst, "b.md"))
 	writeF(t, filepath.Join(dst, ".tmp-stale.md"), []byte("x"))
+	oldT := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(dst, ".tmp-stale.md"), oldT, oldT); err != nil {
+		t.Fatal(err)
+	}
 	os.Remove(filepath.Join(src, "a.md"))
 	if _, err := SyncSnapshot(src, r); err != nil {
 		t.Fatal(err)
@@ -210,25 +217,48 @@ func TestWriteReplaceInterleavedWritersBothComplete(t *testing.T) {
 	}
 }
 
-func TestSyncSnapshotSweepsStaleTemps(t *testing.T) {
+func TestSyncSnapshotSweepsOnlyStaleTemps(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	writeF(t, filepath.Join(src, "a.md"), []byte("a"))
-	writeF(t, filepath.Join(dst, ".culibox-a.md.tmp"), []byte("x"))
-	writeF(t, filepath.Join(dst, ".tmp-abc"), []byte("x"))
+	for _, n := range []string{".tmp-fresh", ".culibox-fresh.tmp", ".tmp-old", ".culibox-old.tmp"} {
+		writeF(t, filepath.Join(dst, n), []byte("x"))
+	}
+	old := time.Now().Add(-11 * time.Minute)
+	for _, n := range []string{".tmp-old", ".culibox-old.tmp"} {
+		if err := os.Chtimes(filepath.Join(dst, n), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := SyncSnapshot(src, openRoot(t, dst)); err != nil {
 		t.Fatal(err)
 	}
-	if got := names(t, dst); !eq(got, []string{"a.md"}) {
+	if got := names(t, dst); !eq(got, []string{".culibox-fresh.tmp", ".tmp-fresh", "a.md"}) {
 		t.Fatalf("dst = %v", got)
 	}
 }
 
 func TestSyncSnapshotHugeDirKeepsMemoryIndex(t *testing.T) {
+	old := snapListMax
+	snapListMax = 2
+	t.Cleanup(func() { snapListMax = old })
 	src, dst := t.TempDir(), t.TempDir()
-	for i := 0; i < snapListMax+100; i++ {
-		writeF(t, filepath.Join(src, fmt.Sprintf("n%05d.md", i)), []byte("x"))
-	}
 	writeF(t, filepath.Join(src, "MEMORY.md"), []byte("# idx\n"))
+	sroot := openRoot(t, src)
+	// add files until MEMORY.md is beyond the first two entries the listing returns
+	beyond := false
+	for i := 0; i < 300 && !beyond; i++ {
+		writeF(t, filepath.Join(src, fmt.Sprintf("n%03d.md", i)), []byte("x"))
+		es, _, _ := boxread.ReadDirIn(sroot, ".", 2)
+		beyond = true
+		for _, e := range es {
+			if e.Name == "MEMORY.md" {
+				beyond = false
+			}
+		}
+	}
+	if !beyond {
+		t.Fatal("could not place MEMORY.md beyond the listing limit")
+	}
 	res, err := SyncSnapshot(src, openRoot(t, dst))
 	if err != nil {
 		t.Fatal(err)
@@ -243,6 +273,6 @@ func TestSyncSnapshotHugeDirKeepsMemoryIndex(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("overflow not recorded: Left has %d entries", len(res.Left))
+		t.Fatalf("overflow not recorded: %v", res.Left)
 	}
 }
