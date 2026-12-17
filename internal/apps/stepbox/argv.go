@@ -105,10 +105,13 @@ func mountArg(m mount) string {
 // network (never the default bridge), only the step folder's pieces and the
 // read-only extras mounted, and env by name only (values reach the docker CLI
 // through its env, never argv, which ps shows to every user of the host).
-// --rm removes the box when it ends; a box whose client was cut off is removed
+// --rm removes the box when it ends; a box that did not end cleanly is removed
 // by name (Run) or by the sweep.
-func (r *Runner) runArgs(name, appInstance string, mounts []mount, envNames []string, stdin bool, runtime string, argv []string) []string {
-	args := []string{"run", "--rm", "--init", "--pull=never"}
+func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNames []string, stdin bool, runtime string, argv []string) []string {
+	// --log-driver none: the daemon keeps no copy of the step's output (a
+	// json-file log would grow on the docker disk, shared with every box,
+	// while a runaway step prints); the runner reads it from the CLI.
+	args := []string{"run", "--rm", "--init", "--pull=never", "--log-driver", "none"}
 	if stdin {
 		args = append(args, "-i")
 	}
@@ -122,7 +125,7 @@ func (r *Runner) runArgs(name, appInstance string, mounts []mount, envNames []st
 		args = append(args, "--add-host", h)
 	}
 	args = append(args, box.HardeningArgs(box.Hardening{
-		PidsLimit: r.opts.PidsLimit, TmpSize: r.opts.TmpSize, Memory: r.opts.Memory,
+		PidsLimit: r.opts.PidsLimit, TmpSize: r.opts.TmpSize, Memory: memory, CPUs: r.opts.CPUs,
 	})...)
 	if runtime == box.RuntimeSysbox {
 		args = append(args, "--runtime="+box.RuntimeSysbox)
@@ -138,31 +141,45 @@ func (r *Runner) runArgs(name, appInstance string, mounts []mount, envNames []st
 	return append(args, argv...)
 }
 
-// droppedEnv are names a step never gets. Host-only names would point the box
-// at host paths or (DOCKER_*, HOME, PATH) steer the docker CLI that carries the
-// env; the rest make an interpreter or the shell load code the app did not
-// ship before its script runs (carry-C). The CA names are set by Run alone.
-var droppedEnv = map[string]bool{
-	"PATH": true, "HOME": true, "SHELL": true, "USER": true, "LOGNAME": true, "PWD": true, "OLDPWD": true,
-	"TMPDIR": true, "ABDUCO_SOCKET_DIR": true, "CLAUDE_CONFIG_DIR": true, "CODEX_HOME": true,
-	"BASH_ENV": true, "ENV": true, "SHELLOPTS": true, "BASHOPTS": true, "PS4": true, "PROMPT_COMMAND": true,
-	"CDPATH": true, "GLOBIGNORE": true, "IFS": true, "GCONV_PATH": true,
-	"NODE_OPTIONS": true, "NODE_PATH": true, "NODE_REPL_EXTERNAL_MODULE": true,
-}
-
-// droppedEnvPrefixes: every PYTHON* (PYTHONSTARTUP, PYTHONPATH, PYTHONHOME,
-// PYTHONWARNINGS and PYTHONBREAKPOINT import modules), Perl and Ruby load
-// paths and options, the dynamic loader's, exported bash functions and the
-// docker CLI's own settings.
-var droppedEnvPrefixes = []string{"PYTHON", "PERL", "RUBY", "LD_", "DYLD_", "BASH_FUNC_", "DOCKER_"}
+// EnvAllow is every env name a step may get: an exact name, or a prefix
+// ending in "*" (the name must be longer than the prefix). It is an
+// allow-list, not a strip list: the engine sets a step's env itself, so a
+// name not on it is a mistake and refuses the step. Tasks that hand a step a
+// new name add it here (C3/C4/D2). HOME and PATH are deliberately absent: the
+// image sets both, and in the docker CLI's env (where the values travel) they
+// would steer the CLI itself (its contexts under $HOME/.docker, its helpers on
+// PATH). The CA names are absent too: Run alone sets them, to the mounted
+// bundle, and drops a caller's.
+var EnvAllow = append([]string{
+	"APP_PARAM_*", "APP_PAID_*",
+	"LANG", "LC_*", "TZ",
+	"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+}, claudeEnv...)
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// stepEnv filters env (NAME=VALUE) for a step: dropped names go, the CA names
-// are dropped and then set to the mounted bundle when ca is on, and every
-// other name must be a plain shell name. It returns the sorted unique names
-// (for -e) and the NAME=VALUE list for the docker CLI's env (a later value of
-// a name wins, as in exec).
+// envAllowed reports whether n is on EnvAllow.
+func envAllowed(n string) bool {
+	if !envNameRE.MatchString(n) {
+		return false
+	}
+	for _, a := range EnvAllow {
+		if p, ok := strings.CutSuffix(a, "*"); ok {
+			if len(n) > len(p) && strings.HasPrefix(n, p) {
+				return true
+			}
+		} else if n == a {
+			return true
+		}
+	}
+	return false
+}
+
+// stepEnv checks env (NAME=VALUE) for a step: the CA names are dropped and
+// then set to the mounted bundle when ca is on; every other name must be on
+// EnvAllow, or the step is refused. It returns the sorted unique names (for
+// -e) and the NAME=VALUE list for the docker CLI's env (a later value of a name
+// wins, as in exec).
 func stepEnv(env []string, ca bool) (names, values []string, err error) {
 	denied := map[string]bool{}
 	for _, n := range extraca.DeniedEnvNames {
@@ -174,11 +191,11 @@ func stepEnv(env []string, ca bool) (names, values []string, err error) {
 		if !ok || n == "" {
 			return nil, nil, fmt.Errorf("step env entry is not NAME=VALUE")
 		}
-		if droppedEnv[n] || denied[n] || hasAnyPrefix(n, droppedEnvPrefixes) {
+		if denied[n] {
 			continue
 		}
-		if !envNameRE.MatchString(n) {
-			return nil, nil, fmt.Errorf("step env name %q is not a plain name", n)
+		if !envAllowed(n) {
+			return nil, nil, fmt.Errorf("step env name %q is not on the step allow-list", n)
 		}
 		values = append(values, kv)
 		if !seen[n] {
@@ -197,13 +214,4 @@ func stepEnv(env []string, ca bool) (names, values []string, err error) {
 	}
 	sort.Strings(names)
 	return names, values, nil
-}
-
-func hasAnyPrefix(s string, prefixes []string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(s, p) {
-			return true
-		}
-	}
-	return false
 }

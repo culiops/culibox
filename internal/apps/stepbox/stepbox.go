@@ -45,8 +45,8 @@ const (
 	shareDir = "boxstate"
 	stepsDir = ".appsteps"
 
-	// MaxStdout is how much of a step's stdout is kept. More fails the step
-	// (crash); a Live reader still sees every byte.
+	// MaxStdout is how much of a step's stdout is kept. One byte more stops the
+	// step (crash); a Live reader sees every byte up to the stop.
 	MaxStdout = 32 << 20
 	// StdoutMarker ends a kept stdout that was cut at MaxStdout.
 	StdoutMarker = "\n[culibox: the step printed more than 32 MiB; the rest was not kept]\n"
@@ -122,11 +122,18 @@ type Options struct {
 	// step (ErrNoNetwork). AddHosts are --add-host values. Slice D fills both.
 	Network  string
 	AddHosts []string
-	// PidsLimit, TmpSize and Memory are the caps (box.Hardening; zero values
-	// take the box defaults).
+	// PidsLimit, TmpSize and CPUs are the session boxes' caps (box_pids_limit,
+	// box_tmp_size, box_cpus; zero values take the box defaults), checked by
+	// New as the box layer checks them.
 	PidsLimit int
 	TmpSize   string
-	Memory    string
+	CPUs      float64
+	// MemoryCap resolves --memory for each step: the box layer's own value
+	// (box.Manager.MemoryCap: box_memory, or half of docker's memory, or all of
+	// it for "max"), so a step box gets the session limit. Its answer must be a
+	// size of at least 1g; anything else ("max", "") refuses the step. nil =
+	// box.DefaultMemory.
+	MemoryCap func(ctx context.Context) (string, error)
 	// Runtime is the session layer's isolation runtime (box.Manager.Runtime);
 	// sysbox there means sysbox here. nil = runc.
 	Runtime func() string
@@ -153,6 +160,13 @@ func New(o Options) (*Runner, error) {
 	}
 	if o.Instance == "" {
 		return nil, errors.New("stepbox: no instance")
+	}
+	// TmpSize is spliced into the --tmpfs option list: the box layer's check.
+	if err := box.ValidateLimits(o.PidsLimit, o.TmpSize, ""); err != nil {
+		return nil, fmt.Errorf("stepbox: %w", err)
+	}
+	if err := box.ValidateCPUs(o.CPUs); err != nil {
+		return nil, fmt.Errorf("stepbox: %w", err)
 	}
 	if o.Docker == nil {
 		if !filepath.IsAbs(o.DockerBin) {
@@ -401,8 +415,8 @@ type Result struct {
 	// started).
 	ExitCode int
 	// Fail: FailTimeout (the limit was reached), FailCrash (stopped by the
-	// caller, never ran, or stdout over MaxStdout), or "" (the box ended on its
-	// own; the success rule judges).
+	// caller, never ran, or stdout over MaxStdout, which stops the step at
+	// once), or "" (the box ended on its own; the success rule judges).
 	Fail   Fail
 	Reason string
 	// Stopped: the caller's context ended the step (CuliBox stopping, R19).
@@ -411,16 +425,20 @@ type Result struct {
 	// StdoutMarker when Truncated.
 	Stdout    []byte
 	Truncated bool
-	// Stderr is the docker CLI's stderr, capped, and Err its error: for the log,
-	// never the UI.
+	// Stderr is the attached step's own stderr (docker run passes the box's
+	// stderr through) plus the docker CLI's messages, capped. It is app or agent
+	// output, as untrusted as stdout: never log it raw and never show it as
+	// CuliBox's words. Err is the CLI's error, for the log.
 	Stderr string
 	Err    error
 }
 
 // Run runs one step box in f and waits for it. The error is set only when no
 // box was started (the step is refused); everything after the start is in
-// the Result. The box is removed by name, on a fresh context, whenever the run
-// did not end on its own (timeout, cancel, a cut-off client).
+// the Result. Stdout past MaxStdout stops the step at once. The box is removed
+// by name, on a fresh bounded context, whenever the run did not end cleanly
+// (timeout, cancel, the output cap, any non-zero exit: 125 is docker's own
+// failure, which can leave a created box behind).
 func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if f == nil {
 		return Result{}, errors.New("stepbox: no step folder")
@@ -446,6 +464,15 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	memory := box.DefaultMemory
+	if r.opts.MemoryCap != nil {
+		if memory, err = r.opts.MemoryCap(ctx); err != nil {
+			return Result{}, fmt.Errorf("stepbox: the memory limit: %w", err)
+		}
+	}
+	if memory == "" || memory == box.MemoryMax || box.ValidateLimits(0, "", memory) != nil {
+		return Result{}, fmt.Errorf("stepbox: memory limit %q is not a size of at least 1g", memory)
+	}
 	mounts, err := r.mounts(f, s.Mounts, caPath)
 	if err != nil {
 		return Result{}, err
@@ -459,16 +486,20 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	}
 	name := newName()
 	args := append(slices.Clone(r.opts.DockerArgs),
-		r.runArgs(name, f.spec.AppInstance, mounts, names, s.Stdin != nil, runtime, s.Argv)...)
+		r.runArgs(name, f.spec.AppInstance, memory, mounts, names, s.Stdin != nil, runtime, s.Argv)...)
 
 	timeout := s.Timeout
 	if timeout <= 0 || timeout > MaxStepTime {
 		timeout = MaxStepTime
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	limitCtx, cancelLimit := context.WithTimeout(ctx, timeout)
+	defer cancelLimit()
+	// runCtx also ends at the output cap: a runaway printer is stopped at
+	// once, not at its time limit.
+	runCtx, stop := context.WithCancel(limitCtx)
+	defer stop()
 
-	kept := &capWriter{max: MaxStdout}
+	kept := &capWriter{max: MaxStdout, onCut: stop}
 	var stdout io.Writer = kept
 	var pw *io.PipeWriter
 	var liveDone chan struct{}
@@ -493,17 +524,17 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	res := Result{Name: name, ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
 		Stderr: string(stderr.b), Err: runErr}
 	switch {
-	case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+	case errors.Is(limitCtx.Err(), context.DeadlineExceeded): // the step's limit or the caller's deadline
 		res.Fail, res.Reason = FailTimeout, "the step ran past its time limit"
 	case ctx.Err() != nil:
 		res.Fail, res.Reason, res.Stopped = FailCrash, "CuliBox stopped the step", true
+	case kept.cut:
+		res.Fail, res.Reason = FailCrash, "the step's output was over 32 MiB"
 	case res.ExitCode == -1:
 		res.Fail, res.Reason = FailCrash, "the step box did not run to its end"
-	case kept.cut:
-		res.Fail, res.Reason = FailCrash, "the step printed more than 32 MiB"
 	}
-	if runCtx.Err() != nil || res.ExitCode == -1 {
-		r.remove(ctx, name)
+	if runCtx.Err() != nil || res.ExitCode != 0 || kept.cut {
+		r.removeFresh(ctx, name)
 	}
 	return res, nil
 }
@@ -526,10 +557,21 @@ func (r *Runner) mounts(f *Folder, extra []box.Mount, caPath string) ([]mount, e
 	if f.spec.Agent {
 		ms = append(ms, mount{filepath.Join(dir, "conv"), convBox, false})
 	}
+	// Extra mounts come only from the data folders the box layer composes
+	// read-only for sessions (bundle/, library-sessions/), never from boxstate
+	// (other boxes' homes, other steps) or ca/, and land inside the step home,
+	// never on or under its conversations folder.
+	extraSrc := []boxvm.Mount{
+		{Location: filepath.Join(r.opts.DataDir, "bundle")},
+		{Location: filepath.Join(r.opts.DataDir, "library-sessions")},
+	}
 	for _, m := range extra {
-		if !filepath.IsAbs(m.Box) || filepath.Clean(m.Box) != m.Box || m.Box == HomeDir ||
-			m.Box == convBox || m.Box == Workdir || strings.HasPrefix(m.Box, Workdir+"/") {
-			return nil, fmt.Errorf("stepbox: extra mount target %q is not allowed", m.Box)
+		if filepath.Clean(m.Box) != m.Box || !strings.HasPrefix(m.Box, HomeDir+"/") ||
+			m.Box == convBox || strings.HasPrefix(m.Box, convBox+"/") {
+			return nil, fmt.Errorf("stepbox: extra mount target %q must be inside %s and not in its conversations folder", m.Box, HomeDir)
+		}
+		if filepath.Clean(m.Host) != m.Host || !underShare(m.Host, extraSrc) {
+			return nil, fmt.Errorf("stepbox: extra mount %s must come from the bundle or library-sessions data folder", m.Host)
 		}
 		ms = append(ms, mount{m.Host, m.Box, true})
 	}
@@ -619,16 +661,22 @@ func (f *Folder) homeMountpoints(extra []box.Mount) error {
 	return nil
 }
 
-// remove force-removes a step box by name on a fresh context (the step's own
-// is done). docker rm -f of a box that is gone is not an error worth more than
-// a log line, and the sweep catches what this misses.
-func (r *Runner) remove(ctx context.Context, name string) {
+// removeFresh force-removes a step box by name on a fresh context bounded by
+// removeTimeout (the step's own is done). A failure is logged; the sweep
+// catches what this misses.
+func (r *Runner) removeFresh(ctx context.Context, name string) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
 	defer cancel()
-	args := append(slices.Clone(r.opts.DockerArgs), "rm", "-f", name)
-	if err := r.opts.Docker.Run(rctx, args, nil, nil, io.Discard, io.Discard); err != nil {
+	if err := r.remove(rctx, name); err != nil {
 		log.Printf("stepbox: removing %s: %v", name, err)
 	}
+}
+
+// remove is docker rm -f <name> under ctx. docker rm -f of a box that is gone
+// is not an error.
+func (r *Runner) remove(ctx context.Context, name string) error {
+	args := append(slices.Clone(r.opts.DockerArgs), "rm", "-f", name)
+	return r.opts.Docker.Run(ctx, args, nil, nil, io.Discard, io.Discard)
 }
 
 func newName() string {
@@ -653,17 +701,22 @@ func exitCode(err error) int {
 }
 
 // capWriter keeps the first max bytes and accepts (drops) the rest, so the
-// writer before it never stops and a tee beside it sees everything.
+// writer before it never stops and a tee beside it sees everything that came.
+// onCut, when set, runs once, at the first byte over max.
 type capWriter struct {
-	max int
-	b   []byte
-	cut bool
+	max   int
+	b     []byte
+	cut   bool
+	onCut func()
 }
 
 func (w *capWriter) Write(p []byte) (int, error) {
 	room := w.max - len(w.b)
 	if len(p) > room {
 		w.b = append(w.b, p[:max(room, 0)]...)
+		if !w.cut && w.onCut != nil {
+			w.onCut()
+		}
 		w.cut = true
 		return len(p), nil
 	}

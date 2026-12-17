@@ -15,10 +15,11 @@ import (
 // given to the docker CLI, what stdin carried, and whether ctx was already
 // done when the call started.
 type call struct {
-	args   []string
-	env    []string
-	stdin  string
-	ctxErr error
+	args     []string
+	env      []string
+	stdin    string
+	ctxErr   error
+	deadline time.Time // zero = none
 }
 
 // exitErr is what the docker CLI's exit status looks like to the runner.
@@ -28,16 +29,18 @@ func (e exitErr) Error() string { return "exit status" }
 func (e exitErr) ExitCode() int { return e.code }
 
 // fakeDocker records every call. run serves `docker run`, ps serves
-// `docker ps`; rm always succeeds.
+// `docker ps`, rm serves `docker rm -f <name>` (nil = success).
 type fakeDocker struct {
 	mu    sync.Mutex
 	calls []call
 	run   func(ctx context.Context, stdout io.Writer) error
 	ps    string
+	rm    func(name string) error
 }
 
 func (f *fakeDocker) Run(ctx context.Context, args, env []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	c := call{args: append([]string(nil), args...), env: append([]string(nil), env...), ctxErr: ctx.Err()}
+	c.deadline, _ = ctx.Deadline()
 	if stdin != nil {
 		b, _ := io.ReadAll(stdin)
 		c.stdin = string(b)
@@ -52,6 +55,10 @@ func (f *fakeDocker) Run(ctx context.Context, args, env []string, stdin io.Reade
 		}
 	case "ps":
 		_, _ = io.WriteString(stdout, f.ps)
+	case "rm":
+		if f.rm != nil {
+			return f.rm(args[len(args)-1])
+		}
 	}
 	return nil
 }

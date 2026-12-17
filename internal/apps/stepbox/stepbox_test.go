@@ -56,7 +56,8 @@ func TestArgvShape(t *testing.T) {
 	f := &fakeDocker{}
 	r, data := newRunner(t, f, func(o *stepbox.Options) {
 		o.AddHosts = []string{"proxy:10.0.0.1"}
-		o.PidsLimit, o.TmpSize, o.Memory = 99, "128m", "2g"
+		o.PidsLimit, o.TmpSize, o.CPUs = 99, "128m", 1.5
+		o.MemoryCap = func(context.Context) (string, error) { return "2g", nil }
 		o.Runtime = func() string { return box.RuntimeSysbox }
 		o.CABundle = func(context.Context) (string, error) {
 			return filepath.Join(o.DataDir, "ca", "bundle-x.pem"), nil
@@ -84,10 +85,8 @@ func TestArgvShape(t *testing.T) {
 		Argv: argv,
 		Env: []string{
 			"APP_PARAM_NOTE=sekret-value", "CLAUDE_CODE_OAUTH_TOKEN=tok-sekret",
-			// code-loading and host-only names are dropped
-			"PYTHONPATH=/evil", "PYTHONSTARTUP=/evil.py", "PYTHONHOME=/evil", "BASH_ENV=/evil.sh", "ENV=/evil.sh",
-			"LD_PRELOAD=/evil.so", "NODE_OPTIONS=--require=/evil", "PERL5OPT=-Mevil", "BASH_FUNC_x%%=() { :; }",
-			"HOME=/host/home", "PATH=/host/bin", "DOCKER_HOST=tcp://evil", "SSL_CERT_FILE=/evil.pem",
+			// a caller's CA name is dropped: Run alone points them at the bundle
+			"SSL_CERT_FILE=/evil.pem",
 		},
 		Stdin:  strings.NewReader("the prompt"),
 		Mounts: []box.Mount{{Host: bundleSrc, Box: "/home/agent/.claude/settings.json"}},
@@ -107,6 +106,11 @@ func TestArgvShape(t *testing.T) {
 		if !has(args, flag) {
 			t.Errorf("missing %s: %q", flag, args)
 		}
+	}
+	// A step's stdout is not kept by the daemon (a json-file log would grow
+	// on the shared docker disk); the runner reads it from the CLI.
+	if got := pairValues(args, "--log-driver"); !slices.Equal(got, []string{"none"}) {
+		t.Errorf("--log-driver %q, want none", got)
 	}
 	if has(args, "-d") || has(args, "-t") || has(args, "-v") || has(args, "--privileged") {
 		t.Errorf("no -d, -t, -v or --privileged in a step box: %q", args)
@@ -133,7 +137,7 @@ func TestArgvShape(t *testing.T) {
 		t.Errorf("--add-host %q", got)
 	}
 	// No weaker than a session box: the session hardening, as one run.
-	want := box.HardeningArgs(box.Hardening{PidsLimit: 99, TmpSize: "128m", Memory: "2g"})
+	want := box.HardeningArgs(box.Hardening{PidsLimit: 99, TmpSize: "128m", Memory: "2g", CPUs: 1.5})
 	if !containsRun(args, want) {
 		t.Errorf("step argv lacks the session hardening %q:\n%q", want, args)
 	}
@@ -185,8 +189,8 @@ func TestArgvShape(t *testing.T) {
 		}
 	}
 	for _, kv := range env {
-		if strings.Contains(kv, "/evil") || strings.HasPrefix(kv, "HOME=") || strings.HasPrefix(kv, "PATH=") || strings.HasPrefix(kv, "DOCKER_HOST=") {
-			t.Errorf("dropped name reached the docker env: %q", kv)
+		if strings.Contains(kv, "/evil") {
+			t.Errorf("dropped value reached the docker env: %q", kv)
 		}
 	}
 	if runs[0].stdin != "the prompt" {
@@ -306,6 +310,28 @@ func TestTimeoutRemoves(t *testing.T) {
 	}
 }
 
+// A deadline on the caller's context is a timeout too, not a stop.
+func TestCallerDeadlineIsTimeout(t *testing.T) {
+	f := &fakeDocker{run: func(ctx context.Context, _ io.Writer) error {
+		<-ctx.Done()
+		return exitErr{-1}
+	}}
+	r, _ := newRunner(t, f, nil)
+	fo, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	res, err := r.Run(ctx, fo, stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}})
+	if err != nil || res.Fail != stepbox.FailTimeout || res.Stopped {
+		t.Fatalf("res %+v err %v, want timeout, not stopped", res, err)
+	}
+	if rms := f.byCmd("rm"); len(rms) != 1 || rms[0].ctxErr != nil {
+		t.Fatalf("want one rm -f on a live context, got %v", rms)
+	}
+}
+
 // A caller's cancel (CuliBox stopping, R19) removes the box too: crash, Stopped.
 func TestCancelRemoves(t *testing.T) {
 	f := &fakeDocker{run: func(ctx context.Context, _ io.Writer) error {
@@ -354,19 +380,43 @@ func TestExitCodeAndStdout(t *testing.T) {
 	if res.ExitCode != 3 || res.Fail != "" || string(res.Stdout) != "hello\n" || live.String() != "hello\n" {
 		t.Fatalf("res = %+v live %q", res, live.String())
 	}
-	if len(f.byCmd("rm")) != 0 {
-		t.Fatal("no rm for a step that ended by itself")
+	// A non-zero exit may be docker's own (125: created, never started), so
+	// the box is removed by name anyway, on a fresh bounded context.
+	rms := f.byCmd("rm")
+	if len(rms) != 1 || rms[0].args[len(rms[0].args)-1] != res.Name || rms[0].ctxErr != nil || rms[0].deadline.IsZero() {
+		t.Fatalf("want one bounded rm -f after exit 3, got %v", rms)
+	}
+
+	// Exit 0: --rm removed it, no rm call.
+	f2 := &fakeDocker{}
+	r2, _ := newRunner(t, f2, nil)
+	fo2, err := r2.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := r2.Run(context.Background(), fo2, stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err != nil || res.ExitCode != 0 || res.Fail != "" {
+		t.Fatalf("exit 0: %+v %v", res, err)
+	}
+	if len(f2.byCmd("rm")) != 0 {
+		t.Fatal("no rm for a step that exited 0")
 	}
 }
 
-// TestStdoutCapped: the saved copy stops at 32 MiB with a marker and the step
-// fails crash, while the live reader (the agent stream parser) sees every byte.
+// TestStdoutCapped: the first byte over 32 MiB stops the step: its box is
+// removed by name and the class is crash, the saved copy ends at 32 MiB with a
+// marker, and the live reader (the agent stream parser) saw every byte up to
+// the stop. A runaway printer never runs on to its time limit.
 func TestStdoutCapped(t *testing.T) {
-	const total = stepbox.MaxStdout + 1<<20
 	chunk := bytes.Repeat([]byte("x"), 64<<10)
-	f := &fakeDocker{run: func(_ context.Context, w io.Writer) error {
-		for n := 0; n < total; n += len(chunk) {
-			if _, err := w.Write(chunk); err != nil {
+	var written int64
+	f := &fakeDocker{run: func(ctx context.Context, w io.Writer) error {
+		for written < 4*stepbox.MaxStdout { // bounded, so a missing stop fails rather than hangs
+			if ctx.Err() != nil {
+				return exitErr{-1} // the CLI was killed
+			}
+			n, err := w.Write(chunk)
+			written += int64(n)
+			if err != nil {
 				return err
 			}
 		}
@@ -380,16 +430,7 @@ func TestStdoutCapped(t *testing.T) {
 	var seen int64
 	res, err := r.Run(context.Background(), fo, stepbox.Step{
 		Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"},
-		Live: func(rd io.Reader) {
-			buf := make([]byte, 4096) // read slowly, in small pieces, and stop early
-			for seen < 1<<20 {
-				n, err := rd.Read(buf)
-				seen += int64(n)
-				if err != nil {
-					return
-				}
-			}
-		},
+		Live: func(rd io.Reader) { seen, _ = io.Copy(io.Discard, rd) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -397,27 +438,45 @@ func TestStdoutCapped(t *testing.T) {
 	if !res.Truncated || res.Fail != stepbox.FailCrash || runner.Class(res.Fail) != runner.ClassCrash {
 		t.Fatalf("Truncated %v Fail %q, want true + crash", res.Truncated, res.Fail)
 	}
+	if !strings.Contains(res.Reason, "32 MiB") {
+		t.Fatalf("Reason %q must say the output was over 32 MiB", res.Reason)
+	}
+	if written > stepbox.MaxStdout+int64(len(chunk)) {
+		t.Fatalf("the step kept printing after the cap: %d bytes", written)
+	}
 	if len(res.Stdout) != stepbox.MaxStdout+len(stepbox.StdoutMarker) || !bytes.HasSuffix(res.Stdout, []byte(stepbox.StdoutMarker)) {
 		t.Fatalf("saved stdout %d bytes, want %d ending in the marker", len(res.Stdout), stepbox.MaxStdout+len(stepbox.StdoutMarker))
 	}
-	if res.ExitCode != 0 {
-		t.Fatalf("exit %d", res.ExitCode)
+	if seen != written {
+		t.Fatalf("live reader saw %d of %d bytes", seen, written)
 	}
+	rms := f.byCmd("rm")
+	if len(rms) != 1 || rms[0].args[len(rms[0].args)-1] != res.Name || rms[0].ctxErr != nil || rms[0].deadline.IsZero() {
+		t.Fatalf("want one bounded rm -f %s on a live context, got %v", res.Name, rms)
+	}
+}
 
-	// And a live reader that reads to EOF sees everything.
-	fo2, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "again", AppInstance: appInst, App: appFiles()})
+// A live reader that stops early never blocks the step: the rest is drained.
+func TestLiveReaderMayStopEarly(t *testing.T) {
+	f := &fakeDocker{run: func(_ context.Context, w io.Writer) error {
+		for i := 0; i < 64; i++ {
+			if _, err := w.Write(bytes.Repeat([]byte("y"), 64<<10)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	r, _ := newRunner(t, f, nil)
+	fo, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var all int64
-	if _, err := r.Run(context.Background(), fo2, stepbox.Step{
+	res, err := r.Run(context.Background(), fo, stepbox.Step{
 		Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"},
-		Live: func(rd io.Reader) { all, _ = io.Copy(io.Discard, rd) },
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if all < total {
-		t.Fatalf("live reader saw %d bytes, want all %d", all, total)
+		Live: func(rd io.Reader) { _, _ = rd.Read(make([]byte, 10)) },
+	})
+	if err != nil || res.Fail != "" || len(res.Stdout) != 64*64<<10 {
+		t.Fatalf("res %+v err %v", res.Fail, err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package box
 
 import (
+	"context"
 	"os"
 	"slices"
 	"strconv"
@@ -13,12 +14,12 @@ import (
 // limits it was given.
 func TestRunArgsCarryHardeningArgs(t *testing.T) {
 	m, err := New(Options{DockerBin: "/usr/bin/docker", Image: "img", Instance: "TEST", IdleTTL: 1,
-		StateRoot: t.TempDir(), Client: newFake(), PidsLimit: 77, TmpSize: "64m"})
+		StateRoot: t.TempDir(), Client: newFake(), PidsLimit: 77, TmpSize: "64m", CPUs: 1.5})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := m.runArgs("ab-box-abc", "/w", nil, false, false, "", "6g", "", nil)
-	want := HardeningArgs(Hardening{PidsLimit: 77, TmpSize: "64m", Memory: "6g"})
+	want := HardeningArgs(Hardening{PidsLimit: 77, TmpSize: "64m", Memory: "6g", CPUs: 1.5})
 	if !containsRun(got, want) {
 		t.Fatalf("runArgs does not carry HardeningArgs as one run:\n got %q\nwant run %q", got, want)
 	}
@@ -44,6 +45,34 @@ func TestHardeningArgsDefaults(t *testing.T) {
 	}
 	if BoxUser() != uid {
 		t.Fatalf("BoxUser() = %q, want %q", BoxUser(), uid)
+	}
+}
+
+// box_cpus is part of the hardening, so a step box gets the same CPU cap by
+// construction; 0 = no cap, no flag.
+func TestHardeningArgsCPUs(t *testing.T) {
+	got := HardeningArgs(Hardening{CPUs: 1.25})
+	if !slices.Equal(got[len(got)-2:], []string{"--cpus", "1.25"}) {
+		t.Fatalf("--cpus 1.25 must end the hardening: %q", got)
+	}
+	if slices.Contains(HardeningArgs(Hardening{}), "--cpus") {
+		t.Fatal("no CPUs, no --cpus")
+	}
+}
+
+// MemoryCap is the session boxes' own resolved --memory value, for the step
+// boxes (never "" or "max").
+func TestMemoryCapExported(t *testing.T) {
+	m, f := newTestManagerWithFake(t)
+	var calls int
+	memInfo(f, &calls, strconv.Itoa(8<<30), nil)
+	got, err := m.MemoryCap(context.Background())
+	if err != nil || got != "4096m" {
+		t.Fatalf("MemoryCap = %q, %v; want half of docker's 8 GiB", got, err)
+	}
+	m.opts.Memory = "6g"
+	if got, err := m.MemoryCap(context.Background()); err != nil || got != "6g" {
+		t.Fatalf("MemoryCap with box_memory 6g = %q, %v", got, err)
 	}
 }
 

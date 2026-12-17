@@ -20,9 +20,9 @@ const (
 	// its own run at its limit, so a box this old has lost its runner (CuliBox
 	// crashed or was killed mid-step).
 	sweepRunningAge = 2 * MaxStepTime
-	// sweepTimeout bounds one sweep's docker ps; maxSweepBytes its listing (rows
-	// past it wait for the next sweep).
-	sweepTimeout  = 30 * time.Second
+	// sweepTimeout bounds one whole sweep, the listing and every removal;
+	// maxSweepBytes its listing (rows past either wait for the next sweep).
+	sweepTimeout  = 2 * time.Minute
 	maxSweepBytes = 1 << 20
 
 	// psFormat is the sweep's docker ps --format; psTime the layout of
@@ -37,7 +37,8 @@ const (
 // than sweepGrace, and running ones older than twice the longest step limit,
 // because DEV and PROD share one docker daemon here and a crash mid-step leaves
 // a running box nobody removes. Young boxes, other names and rows it cannot
-// read are kept. It returns how many it removed.
+// read are kept. One deadline bounds the whole sweep. It returns how many it
+// removed (a removal that failed is not counted).
 func (r *Runner) Sweep(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	defer cancel()
@@ -81,7 +82,13 @@ func (r *Runner) Sweep(ctx context.Context) (int, error) {
 		default: // removing, or a state this build does not know
 			continue
 		}
-		r.remove(ctx, f[0])
+		if ctx.Err() != nil {
+			break // out of time: the rest wait for the next sweep
+		}
+		if err := r.remove(ctx, f[0]); err != nil {
+			log.Printf("stepbox: removing leftover step box %s: %v", f[0], err)
+			continue
+		}
 		log.Printf("stepbox: removed leftover step box %s (%s, %s old)", f[0], f[1], age.Round(time.Second))
 		n++
 	}

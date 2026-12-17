@@ -2,6 +2,7 @@ package stepbox_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -30,7 +31,13 @@ func TestSweepRemovesOldByLabel(t *testing.T) {
 		"ab-step-00000000000000a7\texited\tnot a time",                      // unreadable: kept
 		"ab-step-00000000000000a8\texited",                                  // short row: kept
 	}
-	f := &fakeDocker{ps: strings.Join(rows, "\n") + "\n"}
+	f := &fakeDocker{ps: strings.Join(rows, "\n") + "\n",
+		rm: func(name string) error {
+			if name == "ab-step-00000000000000a2" {
+				return errors.New("daemon said no")
+			}
+			return nil
+		}}
 	r, _ := newRunner(t, f, func(o *stepbox.Options) {
 		o.Instance = "PROD"
 		o.Now = func() time.Time { return now }
@@ -54,8 +61,20 @@ func TestSweepRemovesOldByLabel(t *testing.T) {
 	}
 	slices.Sort(removed)
 	want := []string{"ab-step-00000000000000a1", "ab-step-00000000000000a2", "ab-step-00000000000000a4"}
-	if !slices.Equal(removed, want) || n != len(want) {
-		t.Fatalf("removed %q (n=%d), want %q", removed, n, want)
+	if !slices.Equal(removed, want) {
+		t.Fatalf("tried %q, want %q", removed, want)
+	}
+	if n != 2 { // a2's rm failed: only removals that worked count
+		t.Fatalf("n = %d, want 2", n)
+	}
+	// One deadline bounds the whole sweep: every rm runs under the ps's.
+	if ps[0].deadline.IsZero() {
+		t.Fatal("the sweep has no deadline")
+	}
+	for _, c := range f.byCmd("rm") {
+		if !c.deadline.Equal(ps[0].deadline) {
+			t.Fatalf("rm deadline %v, want the sweep's %v", c.deadline, ps[0].deadline)
+		}
 	}
 	if stepbox.MaxStepTime != 60*time.Minute {
 		t.Fatalf("MaxStepTime = %v, want the 60 min step limit (A2)", stepbox.MaxStepTime)

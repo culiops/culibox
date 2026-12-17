@@ -8,3 +8,7 @@ import "github.com/culiops/culibox/internal/box"
 // session (F6). It lies inside HomeDir, so its mountpoint is made in the step
 // home before docker runs.
 const convBox = box.ConversationsBox
+
+// claudeEnv are the env names a Claude agent step gets (D17, H1): the
+// account's token and the switch that keeps Claude Code to its API host.
+var claudeEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"}

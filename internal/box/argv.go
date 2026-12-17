@@ -57,7 +57,7 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 		"--label", LabelClaims + "=1",
 		"--label", LabelIdentity + "=1",
 	}
-	args = append(args, HardeningArgs(Hardening{PidsLimit: m.opts.PidsLimit, TmpSize: m.opts.TmpSize, Memory: memory})...)
+	args = append(args, HardeningArgs(Hardening{PidsLimit: m.opts.PidsLimit, TmpSize: m.opts.TmpSize, Memory: memory, CPUs: m.opts.CPUs})...)
 	args = append(args,
 		"--mount", bindMount(cwd, cwd, false),
 		// The WHOLE home, not just ~/.claude. Claude Code's primary state file is
@@ -85,10 +85,6 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 	// hold (#400); extraRO is already after fillMountIDs. Always, "[]" with none:
 	// a box without it is an older CuliBox's.
 	args = append(args, "--label", LabelFileIDs+"="+encodeFileIDs(extraRO))
-	// No box_cpus, no flag: the box can use every core docker has.
-	if m.opts.CPUs > 0 {
-		args = append(args, "--cpus", strconv.FormatFloat(m.opts.CPUs, 'f', -1, 64))
-	}
 	if exclusive {
 		args = append(args, "--label", LabelExclusive+"=1")
 	}
@@ -132,7 +128,8 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 type Hardening struct {
 	PidsLimit int
 	TmpSize   string
-	Memory    string // a resolved --memory value (see memoryCap), never "max"
+	Memory    string  // a resolved --memory value (see memoryCap), never "max"
+	CPUs      float64 // --cpus; 0 = no cap, no flag
 }
 
 // HardeningArgs is the hardening every container that runs agent or app code
@@ -140,7 +137,8 @@ type Hardening struct {
 // size-capped /tmp, a process cap, a memory cap with no swap beyond it, and the
 // host user (BoxUser). Session boxes (runArgs) and app step boxes
 // (internal/apps/stepbox) both take it from here, so a step box is never
-// weaker than a session box (R4). The flags come out in this fixed order.
+// weaker than a session box (R4). The flags come out in this fixed order,
+// --cpus last (box_cpus; none at 0).
 func HardeningArgs(h Hardening) []string {
 	pids, tmpSize, memory := h.PidsLimit, h.TmpSize, h.Memory
 	if pids == 0 {
@@ -152,7 +150,7 @@ func HardeningArgs(h Hardening) []string {
 	if memory == "" {
 		memory = DefaultMemory
 	}
-	return []string{
+	args := []string{
 		"--cap-drop=ALL",
 		"--security-opt", "no-new-privileges",
 		"--read-only",
@@ -163,6 +161,11 @@ func HardeningArgs(h Hardening) []string {
 		"--memory", memory, "--memory-swap", memory,
 		"--user", BoxUser(),
 	}
+	// No box_cpus, no flag: the box can use every core docker has.
+	if h.CPUs > 0 {
+		args = append(args, "--cpus", strconv.FormatFloat(h.CPUs, 'f', -1, 64))
+	}
+	return args
 }
 
 // BoxUser is the uid:gid every box runs as: the host user's own. On Linux the
