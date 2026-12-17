@@ -262,17 +262,33 @@ func TestCatalogEntriesBuiltOnce(t *testing.T) {
 	}
 }
 
-// A caller that edits an entry it got must not change the catalog's.
+// A caller that edits an entry it got must not change the catalog's: List,
+// Get and Remove hand out clones. (A range copies the struct, so the check
+// mutates a field the struct shares by reference.)
 func TestCatalogEntriesAreCopies(t *testing.T) {
 	ts := newTestStore(t)
 	ts.SetCatalog(fixtureCatalog())
+	// Give the stored entry shared state to find: SetCatalog's entries are
+	// reached through the store's own field.
+	ts.mu.Lock()
+	ts.catalog[0].Source.Args = []string{"a"}
+	ts.catalog[0].Needs.Hosts = []string{"h.example.com"}
+	ts.catalog[0].Source.Follows = &Follows{}
+	ts.mu.Unlock()
+	mutate := func(e Entry) {
+		e.Source.Args[0] = "changed"
+		e.Needs.Hosts[0] = "changed"
+		e.Source.Follows.Name = "changed"
+	}
 	for _, e := range ts.List() {
 		if e.Kind == KindApp {
-			e.Description = "changed"
+			mutate(e)
 		}
 	}
-	got, _ := ts.Get(KindApp, "fixture")
-	if got.Description != "A small test app" {
-		t.Errorf("description = %q", got.Description)
+	g, _ := ts.Get(KindApp, "fixture")
+	mutate(g)
+	stored := ts.catalog[0]
+	if stored.Source.Args[0] != "a" || stored.Needs.Hosts[0] != "h.example.com" || stored.Source.Follows.Name != "" {
+		t.Errorf("a caller changed the stored entry: %+v", stored)
 	}
 }

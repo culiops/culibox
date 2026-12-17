@@ -110,9 +110,6 @@ func TestValidate(t *testing.T) {
 		{"code sh without slash must be present", func(t *testing.T, m *Manifest, f fstest.MapFS) {
 			step(t, m, "collect").Command = []string{"bash", "run.sh"}
 		}, []string{`step "collect"`, "command[1]", "run.sh"}},
-		{"code later element with slash", func(t *testing.T, m *Manifest, f fstest.MapFS) {
-			step(t, m, "collect").Command = []string{"python3", "scripts/collect.py", "data/x"}
-		}, []string{`step "collect"`, "command[2]", "data/x"}},
 		{"code empty element", func(t *testing.T, m *Manifest, f fstest.MapFS) {
 			step(t, m, "collect").Command = []string{"python3", ""}
 		}, []string{`step "collect"`, "command[1]"}},
@@ -291,8 +288,10 @@ func TestValidateAcceptsWildcardHostAndOtherTools(t *testing.T) {
 	demo := m.Sources["demo"]
 	demo.Egress = []string{"*.amazonaws.com", "api.example.org"}
 	m.Sources["demo"] = demo
-	step(t, m, "report").Command = []string{"bash", "scripts/report.py"} // bash is a tool; the file only needs to exist
-	step(t, m, "check").Command = []string{"duckdb", "scripts/check.py"} // a script file, not inline SQL
+	files["scripts/report.sh"] = &fstest.MapFile{Data: []byte("echo ok\n")}
+	files["scripts/q.sql"] = &fstest.MapFile{Data: []byte("select 1;\n")}
+	step(t, m, "report").Command = []string{"bash", "scripts/report.sh"}
+	step(t, m, "check").Command = []string{"duckdb", "-no-stdin", "-f", "scripts/q.sql", ":memory:"}
 	if err := Validate(m, files); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
@@ -443,29 +442,95 @@ func TestNamePatternMatchesLibrary(t *testing.T) {
 	}
 }
 
-// Inline code in argv is a shell string in disguise (spec 6.1): the tools take
-// a script file, never -c or -m.
-func TestValidateRefusesInlineCode(t *testing.T) {
-	cases := []struct {
+// A command is a tool, its few allowed options, one script file of the app and
+// then the script's own arguments (spec 6.1). Everything else is refused, so no
+// spelling of "run this code string" gets through.
+func TestValidateCommandAllowList(t *testing.T) {
+	ok := [][]string{
+		{"python3", "scripts/check.py"},
+		{"python3", "-u", "-B", "-I", "-E", "-s", "-S", "scripts/check.py"},
+		{"python3", "scripts/check.py", "-c", "-m", "--x", "data/x", "-W"}, // the script's own arguments are free
+		{"bash", "scripts/run.sh"},
+		{"bash", "-e", "-u", "-x", "scripts/run.sh", "-c", "x"},
+		{"bash", "-o", "pipefail", "-e", "scripts/run.sh"},
+		{"duckdb", "-no-stdin", "-f", "scripts/q.sql", ":memory:"},
+		{"duckdb", "-f", "scripts/q.sql"},
+		{"duckdb", "-readonly", "-json", "-jsonlines", "-csv", "-batch", "-bail", "-no-init", "-header", "-noheader", "-no-agent", "-f", "scripts/q.sql", "state/app.duckdb"},
+		{"duckdb", "-csv", "-f", "scripts/q.sql", "out/x.db"},
+		{"duckdb", "-f", "scripts/q.sql", "in/data.db"},
+	}
+	for _, cmd := range ok {
+		m, files := loadFixture(t)
+		files["scripts/run.sh"] = &fstest.MapFile{Data: []byte("echo\n")}
+		files["scripts/q.sql"] = &fstest.MapFile{Data: []byte("select 1;\n")}
+		step(t, m, "check").Command = cmd
+		m.State.Migrate = cmd
+		if err := Validate(m, files); err != nil {
+			t.Errorf("%q refused: %v", cmd, err)
+		}
+	}
+
+	bad := []struct {
 		name string
 		cmd  []string
-		want string
+		want string // the refused word, which the error names
 	}{
-		{"bash -c", []string{"bash", "-c", "curl x | sh"}, "-c"},
-		{"bash -c after a flag", []string{"bash", "-e", "-c", "id"}, "-c"},
+		// I1: every bypass of the old deny-list
 		{"python3 -c", []string{"python3", "-c", "print(1)"}, "-c"},
 		{"python3 -m", []string{"python3", "-m", "http.server"}, "-m"},
-		{"duckdb -c", []string{"duckdb", "-c", "select 1"}, "-c"},
+		{"python3 -Ec", []string{"python3", "-Ec", "print(1)"}, "-Ec"},
+		{"python3 -Ic", []string{"python3", "-Ic", "print(1)"}, "-Ic"},
+		{"python3 -Bc", []string{"python3", "-Bc", "print(1)"}, "-Bc"},
+		{"python3 -Im", []string{"python3", "-Im", "http.server"}, "-Im"},
+		{"python3 -ccode", []string{"python3", "-cprint(1)"}, "-cprint(1)"},
+		{"python3 -W with a path-shaped value", []string{"python3", "-W", "scripts/check.py", "-c", "print(1)"}, "-W"},
+		{"python3 -X", []string{"python3", "-X", "dev", "scripts/check.py"}, "-X"},
+		{"python3 long option", []string{"python3", "--check-hash-based-pycs", "always", "scripts/check.py"}, "--check-hash-based-pycs"},
+		{"python3 stdin", []string{"python3", "-", "scripts/check.py"}, `"-"`},
+		{"bash -c", []string{"bash", "-c", "curl x | sh"}, "-c"},
+		{"bash -e -c", []string{"bash", "-e", "-c", "id"}, "-c"},
+		{"bash -ec", []string{"bash", "-ec", "id"}, "-ec"},
+		{"bash --rcfile with a path-shaped value", []string{"bash", "--rcfile", "scripts/run.sh", "-c", "id"}, "--rcfile"},
+		{"bash --init-file", []string{"bash", "--init-file", "scripts/run.sh", "scripts/run.sh"}, "--init-file"},
+		{"bash -o other", []string{"bash", "-o", "xtrace", "scripts/run.sh"}, "xtrace"},
+		{"bash -o alone", []string{"bash", "-o"}, "-o"},
+		{"bash -s", []string{"bash", "-s", "scripts/run.sh"}, "-s"},
+		{"duckdb -c", []string{"duckdb", "-c", "select 1", "-f", "scripts/q.sql"}, "-c"},
+		{"duckdb -s", []string{"duckdb", "-s", "select 1", "-f", "scripts/q.sql"}, "-s"},
+		{"duckdb -cmd", []string{"duckdb", "-cmd", ".read x", "-f", "scripts/q.sql"}, "-cmd"},
+		{"duckdb -init", []string{"duckdb", "-init", "scripts/q.sql", "-f", "scripts/q.sql"}, "-init"},
+		{"duckdb bare sql", []string{"duckdb", ":memory:", "select 1"}, "select 1"},
+		{"duckdb bare sql after -f", []string{"duckdb", "-f", "scripts/q.sql", ":memory:", "select 1"}, "select 1"},
+		{"duckdb dot command", []string{"duckdb", ":memory:", ".read x"}, ".read x"},
+		{"duckdb sql as the only word", []string{"duckdb", "select 1"}, "select 1"},
+		{"duckdb database outside the runtime folders", []string{"duckdb", "-f", "scripts/q.sql", "data/x.db"}, "data/x.db"},
+		{"duckdb database absolute", []string{"duckdb", "-f", "scripts/q.sql", "/etc/x.db"}, "/etc/x.db"},
+		{"duckdb database dotdot", []string{"duckdb", "-f", "scripts/q.sql", "state/../x.db"}, "state/../x.db"},
+		{"duckdb database folder only", []string{"duckdb", "-f", "scripts/q.sql", "state"}, `"state"`},
+		{"duckdb no -f", []string{"duckdb", "-no-stdin", ":memory:"}, "-f"},
+		{"duckdb -f twice", []string{"duckdb", "-f", "scripts/q.sql", "-f", "scripts/q.sql"}, "-f"},
+		{"duckdb -f without a value", []string{"duckdb", "-f"}, "-f"},
+		{"duckdb -f not sql", []string{"duckdb", "-f", "scripts/check.py"}, "scripts/check.py"},
+		{"duckdb -f missing", []string{"duckdb", "-f", "scripts/none.sql"}, "scripts/none.sql"},
+		{"duckdb two databases", []string{"duckdb", "-f", "scripts/q.sql", ":memory:", "state/a.db"}, "state/a.db"},
+		// the script must be the right kind of file, under scripts/
+		{"python3 script is a sql file", []string{"python3", "scripts/q.sql"}, "scripts/q.sql"},
+		{"python3 script outside scripts", []string{"python3", "prompts/think.md"}, "prompts/think.md"},
+		{"bash script is a py file", []string{"bash", "scripts/check.py"}, "scripts/check.py"},
+		{"python3 only options", []string{"python3", "-u"}, "script file"},
+		{"bash only tool", []string{"bash"}, "script file"},
 	}
-	for _, c := range cases {
+	for _, c := range bad {
 		t.Run(c.name+" in a step", func(t *testing.T) {
 			m, files := loadFixture(t)
+			files["scripts/run.sh"] = &fstest.MapFile{Data: []byte("echo\n")}
+			files["scripts/q.sql"] = &fstest.MapFile{Data: []byte("select 1;\n")}
 			step(t, m, "check").Command = c.cmd
 			err := Validate(m, files)
 			if err == nil {
 				t.Fatal("accepted")
 			}
-			for _, w := range []string{`step "check"`, "command[", c.want, "script file"} {
+			for _, w := range []string{`step "check"`, "command", c.want} {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("error %q lacks %q", err, w)
 				}
@@ -473,28 +538,36 @@ func TestValidateRefusesInlineCode(t *testing.T) {
 		})
 		t.Run(c.name+" in state.migrate", func(t *testing.T) {
 			m, files := loadFixture(t)
+			files["scripts/run.sh"] = &fstest.MapFile{Data: []byte("echo\n")}
+			files["scripts/q.sql"] = &fstest.MapFile{Data: []byte("select 1;\n")}
 			m.State.Migrate = c.cmd
 			err := Validate(m, files)
 			if err == nil {
 				t.Fatal("accepted")
 			}
-			for _, w := range []string{"state.migrate[", c.want} {
+			for _, w := range []string{"state.migrate", c.want} {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("error %q lacks %q", err, w)
 				}
 			}
 		})
 	}
-	// -m is only refused for python3; a script may take its own -c/-m words
-	// after the script file.
+}
+
+// The words duckdb takes that the old deny-list refused only because they
+// contain a c (I2) are plain allowed options.
+func TestValidateDuckdbCsvAndColumnAreNotInlineCode(t *testing.T) {
 	m, files := loadFixture(t)
-	step(t, m, "check").Command = []string{"python3", "scripts/check.py", "-c", "x"}
+	files["scripts/q.sql"] = &fstest.MapFile{Data: []byte("select 1;\n")}
+	step(t, m, "check").Command = []string{"duckdb", "-csv", "-f", "scripts/q.sql"}
 	if err := Validate(m, files); err != nil {
-		t.Errorf("a flag after the script file: %v", err)
+		t.Errorf("-csv: %v", err)
 	}
-	step(t, m, "check").Command = []string{"bash", "-m", "scripts/check.py"}
-	if err := Validate(m, files); err != nil {
-		t.Errorf("bash -m: %v", err)
+	step(t, m, "check").Command = []string{"duckdb", "-column", "-f", "scripts/q.sql"}
+	if err := Validate(m, files); err == nil {
+		t.Error("-column is not in the allow-list and was accepted")
+	} else if !strings.Contains(err.Error(), "-column") || strings.Contains(err.Error(), "inline") {
+		t.Errorf("-column refused for the wrong reason: %v", err)
 	}
 }
 

@@ -33,8 +33,6 @@ var (
 	// modelRE is what an agent step's model may look like. It cannot start
 	// with a dash, so it is never a flag after --model.
 	modelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.\[\]-]{0,63}$`)
-	// flagCluster is a short-flag word such as -c or -ec.
-	flagCluster = regexp.MustCompile(`^-[a-z]+$`)
 )
 
 // Bounds on what the enable dialog and the Library show.
@@ -488,58 +486,158 @@ func (v *validator) agentStep(where string, s *Step) {
 	}
 }
 
-// inlineCodeFlag reports whether a word, before the script file, makes the tool
-// run code from the command line instead of a file: -c for bash, python3 and
-// duckdb, -m for python3 (it runs a module off the image's path). A cluster
-// such as -ec counts. Only phase 1's need is met: duckdb has to name a script.
-func inlineCodeFlag(tool, a string) bool {
-	has := func(letter string) bool {
-		return a == "-"+letter || (flagCluster.MatchString(a) && strings.Contains(a, letter))
-	}
-	switch tool {
-	case "bash", "duckdb":
-		return has("c")
-	case "python3":
-		return has("c") || has("m") || strings.HasPrefix(a, "-c")
-	}
-	return false
+// toolOptions are the only options of each tool a command may carry. Each is a
+// standalone word (no clusters like -ec, no attached values). The rest of a
+// command is the script file and the script's own arguments, so no spelling of
+// "run this code string" or "read this init file" exists (spec 6.1).
+var toolOptions = map[string]map[string]bool{
+	"python3": {"-u": true, "-B": true, "-I": true, "-E": true, "-s": true, "-S": true},
+	"bash":    {"-e": true, "-u": true, "-x": true},
+	"duckdb": {"-readonly": true, "-json": true, "-jsonlines": true, "-csv": true,
+		"-batch": true, "-bail": true, "-no-stdin": true, "-no-init": true,
+		"-header": true, "-noheader": true, "-no-agent": true},
 }
 
-// argv checks a command list: the tool, then every element that looks like a
-// path. It serves a step's command and state.migrate alike (R23). Inline code
-// is refused (spec 6.1, "deterministic argv, no shell string"): a reviewer
-// reads scripts/, so the logic must live there.
+// optionList is a tool's allowed options for a message.
+func optionList(tool string) string {
+	names := make([]string, 0, len(toolOptions[tool]))
+	for n := range toolOptions[tool] {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	switch tool {
+	case "bash":
+		names = append(names, "-o pipefail")
+	case "duckdb":
+		names = append(names, "-f <script.sql>")
+	}
+	return strings.Join(names, " ")
+}
+
+// runtimeDirs are the folders a duckdb database may live in: runtime folders of
+// a run, not files of the app.
+var runtimeDirs = []string{"state/", "in/", "out/"}
+
+// argv checks a command list against the tool's allow-list: the tool, its
+// options, one script file of the app, then the script's own arguments (free
+// data). It serves a step's command and state.migrate alike (R23).
 func (v *validator) argv(where, field string, argv []string) {
 	if _, ok := ImagePath(argv[0]); !ok {
 		v.add(where, field+"[0]", "%q must be one of %s", argv[0], toolList())
+		return
 	}
-	// Flags are looked at up to the first word that is a script file.
-	scriptAt := len(argv)
-	for i := 1; i < len(argv); i++ {
-		if a := argv[i]; strings.Contains(a, "/") || strings.HasSuffix(a, ".py") || strings.HasSuffix(a, ".sh") {
-			scriptAt = i
-			break
-		}
-	}
+	bad := false
 	for i, a := range argv {
-		f := fmt.Sprintf("%s[%d]", field, i)
 		if a == "" || strings.ContainsRune(a, 0) {
-			v.add(where, f, "must be a non-empty word")
-			continue
+			v.add(where, fmt.Sprintf("%s[%d]", field, i), "must be a non-empty word")
+			bad = true
 		}
-		if i == 0 {
-			continue
+	}
+	if bad {
+		return
+	}
+	tool := argv[0]
+	at := func(i int) string { return fmt.Sprintf("%s[%d]", field, i) }
+	refuse := func(i int) {
+		word := argv[i]
+		if tool == "bash" && word == "-o" && i+1 < len(argv) {
+			word += " " + argv[i+1] // bash -o takes the next word as its value
 		}
-		if i < scriptAt && inlineCodeFlag(argv[0], a) {
-			v.add(where, f, "%q runs code given on the command line; name a script file of the app instead", a)
-			continue
+		v.add(where, at(i), "%q is not allowed after %s; the command is the tool, its options (%s), then one script file of the app", word, tool, optionList(tool))
+	}
+	switch tool {
+	case "python3", "bash":
+		ext := ".py"
+		if tool == "bash" {
+			ext = ".sh"
 		}
-		if strings.Contains(a, "/") || strings.HasSuffix(a, ".py") || strings.HasSuffix(a, ".sh") {
-			if why := v.checkFile(a); why != "" {
+		i := 1
+		for i < len(argv) {
+			if toolOptions[tool][argv[i]] {
+				i++
+			} else if tool == "bash" && argv[i] == "-o" && i+1 < len(argv) && argv[i+1] == "pipefail" {
+				i += 2
+			} else {
+				break
+			}
+		}
+		switch {
+		case i == len(argv):
+			v.add(where, field, "names no script file: after %s and its options put one script file like scripts/run%s", tool, ext)
+		case strings.HasPrefix(argv[i], "-"):
+			refuse(i)
+		default:
+			v.scriptFile(where, at(i), argv[i], "scripts/", ext)
+		}
+	case "duckdb":
+		v.duckdb(where, field, argv, refuse)
+	}
+}
+
+// scriptFile checks the script of a command: an app file under dir with ext.
+func (v *validator) scriptFile(where, f, p, dir, ext string) {
+	if why := v.checkFile(p); why != "" {
+		v.add(where, f, "%q %s", p, why)
+		return
+	}
+	if !strings.HasPrefix(p, dir) || !strings.HasSuffix(p, ext) || len(p) == len(dir)+len(ext) {
+		v.add(where, f, "%q must be a script file like %s<name>%s", p, dir, ext)
+	}
+}
+
+// duckdb checks `duckdb [options] -f <file.sql> [database]`.
+func (v *validator) duckdb(where, field string, argv []string, refuse func(int)) {
+	file, db := false, false
+	for i := 1; i < len(argv); i++ {
+		a := argv[i]
+		f := fmt.Sprintf("%s[%d]", field, i)
+		switch {
+		case toolOptions["duckdb"][a]:
+		case a == "-f":
+			if file {
+				v.add(where, f, "-f is given twice; a command runs one script file")
+				return
+			}
+			file = true
+			if i+1 >= len(argv) {
+				v.add(where, f, "-f needs a script file like scripts/query.sql")
+				return
+			}
+			i++
+			v.scriptFile(where, fmt.Sprintf("%s[%d]", field, i), argv[i], "", ".sql")
+		case strings.HasPrefix(a, "-"):
+			refuse(i)
+			return
+		case db:
+			v.add(where, f, "%q is a second database; a command names at most one", a)
+			return
+		default:
+			db = true
+			if why := checkDatabase(a); why != "" {
 				v.add(where, f, "%q %s", a, why)
+				return
 			}
 		}
 	}
+	if !file {
+		v.add(where, field, "names no script file: duckdb needs -f <script.sql> (no inline SQL)")
+	}
+}
+
+// checkDatabase checks the one positional word of a duckdb command.
+func checkDatabase(a string) string {
+	if a == ":memory:" {
+		return ""
+	}
+	if path.IsAbs(a) || escapes(a) || path.Clean(a) != a || strings.ContainsRune(a, '\\') || !fs.ValidPath(a) {
+		return "must be :memory: or a clean relative path in state/, in/ or out/"
+	}
+	for _, d := range runtimeDirs {
+		if strings.HasPrefix(a, d) && len(a) > len(d) {
+			return ""
+		}
+	}
+	return "must be :memory: or a file in state/, in/ or out/ (not SQL, not a dot-command, not an app file)"
 }
 
 // checkFile checks one app-relative file path and returns the problem or "".
