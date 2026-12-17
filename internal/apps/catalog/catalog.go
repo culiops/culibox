@@ -44,7 +44,11 @@ const (
 //go:embed all:shipped
 var shippedFS embed.FS
 
-// App is one loaded, validated shipped app.
+// App is one loaded, validated shipped app. The catalog is process-wide and
+// shared by every caller: Manifest (and what it points to) and Files() are
+// read-only. A caller that needs to change a step, a command or a file copies
+// it first; editing in place would change what was validated and hashed, for
+// every user.
 type App struct {
 	Name        string             // the folder name, equal to Manifest.App
 	Version     string             // Manifest.Version
@@ -70,7 +74,8 @@ var (
 )
 
 // Default is the catalog compiled into the binary. It is loaded once, on the
-// first call, and every call returns that same catalog (it is read-only).
+// first call, and every call returns that same catalog. The catalog, its apps,
+// their manifests and Files() are shared and read-only (see App).
 func Default() *Catalog {
 	defaultOnce.Do(func() {
 		sub, err := fs.Sub(shippedFS, "shipped")

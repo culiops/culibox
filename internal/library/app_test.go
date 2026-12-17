@@ -235,3 +235,44 @@ func TestServiceFileRefusesAnApp(t *testing.T) {
 		t.Fatalf("FileAt(app) = %v, want ErrNotFound", err)
 	}
 }
+
+// The catalog never changes at run time: the entries are built once, in
+// SetCatalog, not on every List, Get or Remove.
+func TestCatalogEntriesBuiltOnce(t *testing.T) {
+	ts := newTestStore(t)
+	calls := 0
+	ts.SetCatalog(func() []CatalogApp {
+		calls++
+		return []CatalogApp{{Name: "fixture", Summary: "A small test app", Version: "1.0.0"}}
+	})
+	after := calls
+	for i := 0; i < 3; i++ {
+		if got := countKind(ts.List(), KindApp); got != 1 {
+			t.Fatalf("apps listed = %d", got)
+		}
+		if _, ok := ts.Get(KindApp, "fixture"); !ok {
+			t.Fatal("Get lost the app")
+		}
+		if err := ts.Remove(KindApp, "fixture", "web"); !errors.Is(err, ErrShipped) {
+			t.Fatalf("Remove(app) = %v", err)
+		}
+	}
+	if calls != after {
+		t.Errorf("the catalog func ran %d more times after SetCatalog", calls-after)
+	}
+}
+
+// A caller that edits an entry it got must not change the catalog's.
+func TestCatalogEntriesAreCopies(t *testing.T) {
+	ts := newTestStore(t)
+	ts.SetCatalog(fixtureCatalog())
+	for _, e := range ts.List() {
+		if e.Kind == KindApp {
+			e.Description = "changed"
+		}
+	}
+	got, _ := ts.Get(KindApp, "fixture")
+	if got.Description != "A small test app" {
+		t.Errorf("description = %q", got.Description)
+	}
+}

@@ -37,7 +37,7 @@ func TestParseFixture(t *testing.T) {
 	if !reflect.DeepEqual(m.State.Migrate, []string{"python3", "scripts/migrate.py"}) {
 		t.Errorf("migrate = %v", m.State.Migrate)
 	}
-	if len(m.Params) != 2 || m.Params["window_days"].Type != "int" || m.Params["window_days"].Default != 30 ||
+	if len(m.Params) != 2 || m.Params["window_days"].Type != "number" || m.Params["window_days"].Default != 30 ||
 		!m.Params["note"].Optional || m.Params["note"].Label == "" {
 		t.Errorf("params = %+v", m.Params)
 	}

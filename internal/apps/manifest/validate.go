@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/robfig/cron/v3"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -29,6 +30,17 @@ var (
 	semverRE  = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	actionRE  = regexp.MustCompile(`^[a-z0-9-]+:[A-Za-z0-9]+$`)
 	hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	// modelRE is what an agent step's model may look like. It cannot start
+	// with a dash, so it is never a flag after --model.
+	modelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.\[\]-]{0,63}$`)
+	// flagCluster is a short-flag word such as -c or -ec.
+	flagCluster = regexp.MustCompile(`^-[a-z]+$`)
+)
+
+// Bounds on what the enable dialog and the Library show.
+const (
+	maxSummaryRunes = 300
+	maxLabelRunes   = 80
 )
 
 // imagePaths maps the tools a code step may name to where the step image holds
@@ -110,6 +122,12 @@ func (v *validator) add(where, field, format string, args ...any) {
 
 func (v *validator) header() {
 	m := v.m
+	switch n := utf8.RuneCountInString(m.Summary); {
+	case strings.TrimSpace(m.Summary) == "":
+		v.add("app.yaml", "summary", "is required: one or two sentences about what the app does")
+	case n > maxSummaryRunes:
+		v.add("app.yaml", "summary", "is %d characters; at most %d are allowed", n, maxSummaryRunes)
+	}
 	if !nameRE.MatchString(m.App) {
 		v.add("app.yaml", "app", "%q must be 1-63 characters: lowercase letters, digits, - and _, starting with a letter or digit", m.App)
 	}
@@ -152,16 +170,54 @@ func (v *validator) schedule() {
 }
 
 func (v *validator) params() {
+	names := make([]string, 0, len(v.m.Params))
+	for n := range v.m.Params {
+		names = append(names, n)
+	}
+	sort.Strings(names)
 	var req []string
-	for name, p := range v.m.Params {
+	for _, name := range names {
+		p := v.m.Params[name]
+		where := fmt.Sprintf("param %q", name)
+		if !nameRE.MatchString(name) {
+			v.add(where, "name", "must be 1-63 lowercase letters, digits, - or _, starting with a letter or digit")
+		}
+		switch p.Type {
+		case "number", "string", "bool":
+			if p.Default != nil && !defaultMatches(p.Type, p.Default) {
+				v.add(where, "default", "%v does not fit type %s", p.Default, p.Type)
+			}
+		default:
+			v.add(where, "type", "%q must be number, string or bool", p.Type)
+		}
+		if n := utf8.RuneCountInString(p.Label); n > maxLabelRunes {
+			v.add(where, "label", "is %d characters; at most %d are allowed", n, maxLabelRunes)
+		}
 		if p.Default == nil && !p.Optional {
 			req = append(req, name)
 		}
 	}
 	if len(req) > 2 {
-		sort.Strings(req)
 		v.add("app.yaml", "params", "%d settings have no default and are not optional (%s); at most 2 are allowed", len(req), strings.Join(req, ", "))
 	}
+}
+
+// defaultMatches reports whether a decoded YAML value fits a param type.
+func defaultMatches(typ string, d any) bool {
+	switch typ {
+	case "string":
+		_, ok := d.(string)
+		return ok
+	case "bool":
+		_, ok := d.(bool)
+		return ok
+	case "number":
+		switch d.(type) {
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+			return true
+		}
+	}
+	return false
 }
 
 func (v *validator) migrate() {
@@ -376,6 +432,9 @@ func (v *validator) codeStep(where string, s *Step) {
 		v.add(where, "state", "%q must be none, read or write", s.State)
 	}
 	v.codeSources(where, s)
+	if s.Model != "" {
+		v.add(where, "model", "is for agent steps only")
+	}
 	if s.Limits.USD != 0 {
 		v.add(where, "limits.usd", "%v: only an agent step has a money limit", s.Limits.USD)
 	}
@@ -418,6 +477,9 @@ func (v *validator) agentStep(where string, s *Step) {
 	} else if why := v.checkSchema(s.OutputSchema); why != "" {
 		v.add(where, "output_schema", "%q %s", s.OutputSchema, why)
 	}
+	if s.Model != "" && !modelRE.MatchString(s.Model) {
+		v.add(where, "model", "%q must be 1-64 lowercase letters, digits, . - [ ], starting with a letter or digit", s.Model)
+	}
 	if u := s.Limits.USD; !(u > 0 && u <= 5) {
 		v.add(where, "limits.usd", "%v must be above 0 and at most 5", u)
 	}
@@ -426,11 +488,38 @@ func (v *validator) agentStep(where string, s *Step) {
 	}
 }
 
+// inlineCodeFlag reports whether a word, before the script file, makes the tool
+// run code from the command line instead of a file: -c for bash, python3 and
+// duckdb, -m for python3 (it runs a module off the image's path). A cluster
+// such as -ec counts. Only phase 1's need is met: duckdb has to name a script.
+func inlineCodeFlag(tool, a string) bool {
+	has := func(letter string) bool {
+		return a == "-"+letter || (flagCluster.MatchString(a) && strings.Contains(a, letter))
+	}
+	switch tool {
+	case "bash", "duckdb":
+		return has("c")
+	case "python3":
+		return has("c") || has("m") || strings.HasPrefix(a, "-c")
+	}
+	return false
+}
+
 // argv checks a command list: the tool, then every element that looks like a
-// path. It serves a step's command and state.migrate alike (R23).
+// path. It serves a step's command and state.migrate alike (R23). Inline code
+// is refused (spec 6.1, "deterministic argv, no shell string"): a reviewer
+// reads scripts/, so the logic must live there.
 func (v *validator) argv(where, field string, argv []string) {
 	if _, ok := ImagePath(argv[0]); !ok {
 		v.add(where, field+"[0]", "%q must be one of %s", argv[0], toolList())
+	}
+	// Flags are looked at up to the first word that is a script file.
+	scriptAt := len(argv)
+	for i := 1; i < len(argv); i++ {
+		if a := argv[i]; strings.Contains(a, "/") || strings.HasSuffix(a, ".py") || strings.HasSuffix(a, ".sh") {
+			scriptAt = i
+			break
+		}
 	}
 	for i, a := range argv {
 		f := fmt.Sprintf("%s[%d]", field, i)
@@ -439,6 +528,10 @@ func (v *validator) argv(where, field string, argv []string) {
 			continue
 		}
 		if i == 0 {
+			continue
+		}
+		if i < scriptAt && inlineCodeFlag(argv[0], a) {
+			v.add(where, f, "%q runs code given on the command line; name a script file of the app instead", a)
 			continue
 		}
 		if strings.Contains(a, "/") || strings.HasSuffix(a, ".py") || strings.HasSuffix(a, ".sh") {

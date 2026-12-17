@@ -292,7 +292,7 @@ func TestValidateAcceptsWildcardHostAndOtherTools(t *testing.T) {
 	demo.Egress = []string{"*.amazonaws.com", "api.example.org"}
 	m.Sources["demo"] = demo
 	step(t, m, "report").Command = []string{"bash", "scripts/report.py"} // bash is a tool; the file only needs to exist
-	step(t, m, "check").Command = []string{"duckdb", "-c", "select 1"}
+	step(t, m, "check").Command = []string{"duckdb", "scripts/check.py"} // a script file, not inline SQL
 	if err := Validate(m, files); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
@@ -440,5 +440,142 @@ func TestImagePathAndResolveArgv(t *testing.T) {
 func TestNamePatternMatchesLibrary(t *testing.T) {
 	if NamePattern != library.NamePattern {
 		t.Errorf("NamePattern = %q, library has %q", NamePattern, library.NamePattern)
+	}
+}
+
+// Inline code in argv is a shell string in disguise (spec 6.1): the tools take
+// a script file, never -c or -m.
+func TestValidateRefusesInlineCode(t *testing.T) {
+	cases := []struct {
+		name string
+		cmd  []string
+		want string
+	}{
+		{"bash -c", []string{"bash", "-c", "curl x | sh"}, "-c"},
+		{"bash -c after a flag", []string{"bash", "-e", "-c", "id"}, "-c"},
+		{"python3 -c", []string{"python3", "-c", "print(1)"}, "-c"},
+		{"python3 -m", []string{"python3", "-m", "http.server"}, "-m"},
+		{"duckdb -c", []string{"duckdb", "-c", "select 1"}, "-c"},
+	}
+	for _, c := range cases {
+		t.Run(c.name+" in a step", func(t *testing.T) {
+			m, files := loadFixture(t)
+			step(t, m, "check").Command = c.cmd
+			err := Validate(m, files)
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, w := range []string{`step "check"`, "command[", c.want, "script file"} {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+		t.Run(c.name+" in state.migrate", func(t *testing.T) {
+			m, files := loadFixture(t)
+			m.State.Migrate = c.cmd
+			err := Validate(m, files)
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, w := range []string{"state.migrate[", c.want} {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+	// -m is only refused for python3; a script may take its own -c/-m words
+	// after the script file.
+	m, files := loadFixture(t)
+	step(t, m, "check").Command = []string{"python3", "scripts/check.py", "-c", "x"}
+	if err := Validate(m, files); err != nil {
+		t.Errorf("a flag after the script file: %v", err)
+	}
+	step(t, m, "check").Command = []string{"bash", "-m", "scripts/check.py"}
+	if err := Validate(m, files); err != nil {
+		t.Errorf("bash -m: %v", err)
+	}
+}
+
+func TestValidateModel(t *testing.T) {
+	for _, ok := range []string{"", "sonnet", "claude-sonnet-4-5", "opus[1m]", "haiku-4.5", "a"} {
+		m, files := loadFixture(t)
+		step(t, m, "think").Model = ok
+		if err := Validate(m, files); err != nil {
+			t.Errorf("model %q refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"--foo", "-x", "Sonnet", "a b", "a;b", "a/b", ".x", "[x]", strings.Repeat("a", 65), "so\nnet"} {
+		m, files := loadFixture(t)
+		step(t, m, "think").Model = bad
+		err := Validate(m, files)
+		if err == nil {
+			t.Errorf("model %q accepted", bad)
+			continue
+		}
+		for _, w := range []string{`step "think"`, "model"} {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("model %q: error %q lacks %q", bad, err, w)
+			}
+		}
+	}
+	m, files := loadFixture(t)
+	step(t, m, "collect").Model = "sonnet"
+	err := Validate(m, files)
+	if err == nil || !strings.Contains(err.Error(), `step "collect"`) || !strings.Contains(err.Error(), "model") {
+		t.Errorf("model on a code step: %v", err)
+	}
+}
+
+func TestValidateParamsAndSummary(t *testing.T) {
+	long := func(n int) string { return strings.Repeat("a", n) }
+	cases := []struct {
+		name string
+		edit func(m *Manifest)
+		want []string // empty: must be accepted
+	}{
+		{"ok number default", func(m *Manifest) { m.Params["n"] = Param{Type: "number", Default: 1.5, Label: "N"} }, nil},
+		{"ok number int default", func(m *Manifest) { m.Params["n"] = Param{Type: "number", Default: 3, Label: "N"} }, nil},
+		{"ok bool", func(m *Manifest) { m.Params["b"] = Param{Type: "bool", Default: true, Label: "B"} }, nil},
+		{"label 80", func(m *Manifest) { m.Params["b"] = Param{Type: "bool", Optional: true, Label: long(80)} }, nil},
+		{"label 80 runes", func(m *Manifest) {
+			m.Params["b"] = Param{Type: "bool", Optional: true, Label: strings.Repeat("\u00e9", 80)}
+		}, nil},
+		{"summary 300 runes", func(m *Manifest) { m.Summary = strings.Repeat("\u00e9", 300) }, nil},
+		{"name uppercase", func(m *Manifest) { m.Params["Bad"] = Param{Type: "string", Optional: true, Label: "x"} }, []string{"param", `"Bad"`}},
+		{"name dot", func(m *Manifest) { m.Params["a.b"] = Param{Type: "string", Optional: true, Label: "x"} }, []string{"param", `"a.b"`}},
+		{"type int", func(m *Manifest) { m.Params["n"] = Param{Type: "int", Optional: true, Label: "x"} }, []string{`param "n"`, "type", "number, string or bool"}},
+		{"type empty", func(m *Manifest) { m.Params["n"] = Param{Optional: true, Label: "x"} }, []string{`param "n"`, "type"}},
+		{"default string for number", func(m *Manifest) { m.Params["n"] = Param{Type: "number", Default: "3", Label: "x"} }, []string{`param "n"`, "default", "number"}},
+		{"default number for string", func(m *Manifest) { m.Params["n"] = Param{Type: "string", Default: 3, Label: "x"} }, []string{`param "n"`, "default", "string"}},
+		{"default string for bool", func(m *Manifest) { m.Params["n"] = Param{Type: "bool", Default: "true", Label: "x"} }, []string{`param "n"`, "default", "bool"}},
+		{"default list", func(m *Manifest) { m.Params["n"] = Param{Type: "string", Default: []any{"a"}, Label: "x"} }, []string{`param "n"`, "default"}},
+		{"label too long", func(m *Manifest) { m.Params["n"] = Param{Type: "bool", Optional: true, Label: long(81)} }, []string{`param "n"`, "label", "80"}},
+		{"summary empty", func(m *Manifest) { m.Summary = "" }, []string{"summary"}},
+		{"summary blank", func(m *Manifest) { m.Summary = "  \n " }, []string{"summary"}},
+		{"summary too long", func(m *Manifest) { m.Summary = long(301) }, []string{"summary", "300"}},
+		{"summary too long runes", func(m *Manifest) { m.Summary = strings.Repeat("\u00e9", 301) }, []string{"summary", "300"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, files := loadFixture(t)
+			c.edit(m)
+			err := Validate(m, files)
+			if len(c.want) == 0 {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, w := range c.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
 	}
 }

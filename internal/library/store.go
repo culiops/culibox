@@ -112,7 +112,7 @@ type Store struct {
 	audit        AuditFunc
 	now          func() time.Time
 	imageServers func() []string
-	catalog      func() []CatalogApp
+	catalog      []Entry              // built once by SetCatalog; read-only
 	logf         func(string, ...any) // SetLogf; nil logs nothing
 	added        []Entry              // sorted by kind, then name
 	kept         []json.RawMessage    // rows left out of added, written back untouched
@@ -166,28 +166,22 @@ type CatalogApp struct {
 // SetCatalog sets the func that lists the apps shipped inside CuliBox. Each is
 // listed as a read-only entry of kind app, source builtin, origin shipped (it
 // cannot be removed). A row whose name or shape no entry may have is left out.
-// The default (nil) lists no app.
+// The func is called once, here: the catalog does not change at run time. The
+// default (nil) lists no app.
 func (s *Store) SetCatalog(f func() []CatalogApp) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.catalog = f
-}
-
-// catalogEntries is the catalog's apps as Library entries, in the catalog's
-// order. The caller holds s.mu.
-func (s *Store) catalogEntries() []Entry {
-	if s.catalog == nil {
-		return nil
-	}
-	var out []Entry
-	for _, a := range s.catalog() {
-		e := Entry{Name: a.Name, Kind: KindApp, Origin: OriginShipped, Description: a.Summary,
-			Source: Source{Type: SourceBuiltin}, Version: Version{Label: a.Version}}
-		if e.Validate() == nil {
-			out = append(out, e)
+	var entries []Entry
+	if f != nil {
+		for _, a := range f() {
+			e := Entry{Name: a.Name, Kind: KindApp, Origin: OriginShipped, Description: a.Summary,
+				Source: Source{Type: SourceBuiltin}, Version: Version{Label: a.Version}}
+			if e.Validate() == nil {
+				entries = append(entries, e)
+			}
 		}
 	}
-	return out
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.catalog = entries
 }
 
 // SetLogf sets where the store logs what it cannot return to its caller: a
@@ -447,7 +441,10 @@ func shippedNames() []string {
 func (s *Store) List() []Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := append(Shipped(), s.catalogEntries()...)
+	out := Shipped()
+	for _, e := range s.catalog {
+		out = append(out, e.clone())
+	}
 	for _, e := range s.added {
 		out = append(out, e.clone())
 	}
@@ -467,9 +464,9 @@ func (s *Store) get(k Kind, name string) (Entry, bool) {
 			return e, true
 		}
 	}
-	for _, e := range s.catalogEntries() {
+	for _, e := range s.catalog {
 		if e.Kind == k && e.Name == name {
-			return e, true
+			return e.clone(), true
 		}
 	}
 	for _, e := range s.added {
@@ -621,7 +618,7 @@ func (s *Store) Remove(k Kind, name, actor string) error {
 			return fmt.Errorf("%w: %s", ErrShipped, name)
 		}
 	}
-	for _, ca := range s.catalogEntries() {
+	for _, ca := range s.catalog {
 		if ca.Kind == k && ca.Name == name {
 			return fmt.Errorf("%w: %s", ErrShipped, name)
 		}
