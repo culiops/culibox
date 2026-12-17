@@ -67,7 +67,7 @@ func newCLIShareSvc(ctx context.Context, cfg config.Config, l *boxLayer) (*vmSha
 	// none creates nothing; the CLI's answers are recorded as "cli".
 	audit := &lazyAudit{path: filepath.Join(l.dataDir, "audit.db")}
 	svc, err := newVMShareSvc(l.dataDir, vmshares.Env{Home: vc.Home, DataRoot: vc.Root, Fold: vc.Fold, Protected: l.protected}, ctl, profiles, reg.List,
-		func() []string { return vmMemoryDirs(bundleSourceOf(cfg), profiles()) }, vmAuditOf(audit), nil)
+		vmAuditOf(audit), nil)
 	if err != nil {
 		audit.Close()
 		return nil, err

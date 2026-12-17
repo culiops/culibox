@@ -119,11 +119,7 @@ func (h *cloneHooks) Prepare(ctx context.Context, c config.Clone, mem session.Cl
 	if err := h.record(c.Dir); err != nil {
 		return box.CloneMounts{}, false, fmt.Errorf("%w: cannot record the clone dir in %s: %v", box.ErrBoxUnavailable, h.file, err)
 	}
-	env, cmem := h.env, clone.Memory{}
-	if mem.Account != "" {
-		env.DefaultDir = "" // Task 9 replaces this: host memory off for a linked account
-	}
-	return h.prepare(ctx, env, c, cmem)
+	return h.prepare(ctx, h.env, c, clone.Memory{Account: mem.Account, AcctDir: mem.Dir, Inherit: mem.Inherit})
 }
 
 // lockClone takes the clone's lock, waiting at most until ctx is done; ok is
@@ -223,6 +219,16 @@ func (h *cloneHooks) Refresh(ctx context.Context, c config.Clone, o session.Refr
 			ret = &sum
 		}
 		res = h.refresh(rctx, h.env.Git, h.docker, freq)
+	}
+	// Notes and docs the box left come home under the same lock, after the
+	// return (and its merge into clone_of) has finished.
+	if locked {
+		if cp := h.bringHome(rctx, c); cp != nil {
+			if ret == nil {
+				ret = &session.ReturnSummary{Trigger: session.ReturnOnSpawn, At: time.Now(), Profile: c.Profile}
+			}
+			ret.Copied = cp
+		}
 	}
 	info := cloneInfoOf(res, ret)
 	if listErr != "" {
@@ -583,7 +589,9 @@ func returnSummaryOf(trigger, of string, hb *handbackHooks, r clone.ReturnResult
 // instance uses the clone (asked once the lock is held): idle, host and "now"
 // returns are fast-forward only or forced and run beside a live session. Every
 // trigger skips when a box of another instance may hold it. Never an error: the outcome,
-// failures included, is in the summary.
+// failures included, is in the summary. Whenever the lock is held, skipped
+// branches included, the notes and docs the box left come home after the
+// return (bringHome), on the summary's Copied.
 func (h *cloneHooks) ReturnWork(ctx context.Context, c config.Clone, o session.ReturnOpts) session.ReturnSummary {
 	sum := session.ReturnSummary{Trigger: o.Trigger, At: time.Now(), Profile: c.Profile}
 	if h.unavailable != "" {
@@ -599,13 +607,13 @@ func (h *cloneHooks) ReturnWork(ctx context.Context, c config.Clone, o session.R
 	}
 	if o.Trigger == session.ReturnOnExit && o.LiveSession != nil && o.LiveSession() {
 		sum.Skipped = clone.SkipInUse
-		return sum
-	}
-	if skip, listErr := h.otherInstanceSkip(ctx, key); skip != "" {
+	} else if skip, listErr := h.otherInstanceSkip(ctx, key); skip != "" {
 		sum.Skipped, sum.Error = skip, listErr
-		return sum
+	} else {
+		sum = h.doReturn(ctx, c, o.Trigger, returnModeFor(c, o), overridesOf(o), o.HostRunPrev)
 	}
-	return h.doReturn(ctx, c, o.Trigger, returnModeFor(c, o), overridesOf(o), o.HostRunPrev)
+	sum.Copied = h.bringHome(ctx, c)
+	return sum
 }
 
 // ReturnForRepo brings home the clones whose clone_of is cwd or holds it, before
@@ -1048,12 +1056,13 @@ func cloneTrackedSharesFunc(h *cloneHooks) func(context.Context, string, string,
 // box layer nor git, and must stay on when docker is down or git is missing.
 // When Prepare cannot run (no layer, no git) the hooks are still returned, with
 // a non-nil error saying why, and Prepare refuses with box.ErrBoxUnavailable.
-// memRoot is the config bundle source ("" with the bundle off), absolute when
-// set. instance is this daemon's box instance label, which the refresh
-// compares boxes by.
-func newCloneHooks(layer *boxLayer, home, memRoot, dataDir, instance string, protected []box.ProtectedDir, clones func() []config.Clone) (*cloneHooks, error) {
+// defaultDir is the default account's config dir the host memory is read from
+// (bundle.DefaultSource(), never a custom bundle source), "" with the bundle
+// off: host memory is then off. instance is this daemon's box instance label,
+// which the refresh compares boxes by.
+func newCloneHooks(layer *boxLayer, home, defaultDir, dataDir, instance string, protected []box.ProtectedDir, clones func() []config.Clone) (*cloneHooks, error) {
 	h := &cloneHooks{
-		env:      clone.Env{Home: home, Protected: protected, DefaultDir: memRoot, Instance: instance, DataDir: dataDir},
+		env:      clone.Env{Home: home, Protected: protected, DefaultDir: defaultDir, Instance: instance, DataDir: dataDir},
 		clones:   clones,
 		file:     filepath.Join(dataDir, cloneDirsFile),
 		prepare:  clone.Prepare,

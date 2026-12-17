@@ -146,7 +146,7 @@ func newSvcFixture(t *testing.T) *svcFixture {
 
 func (f *svcFixture) svc(t *testing.T) *vmShareSvc {
 	t.Helper()
-	s, err := newVMShareSvc(f.dir, f.env, f.ctl, func() []vmshares.Profile { return f.profiles }, func() []string { return nil }, nil, f.audit.fn, t.Logf)
+	s, err := newVMShareSvc(f.dir, f.env, f.ctl, func() []vmshares.Profile { return f.profiles }, func() []string { return nil }, f.audit.fn, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,12 +535,6 @@ func TestVMProfilesMapsBoxedOnly(t *testing.T) {
 	if len(got) != 2 || got[0].Clone || !got[1].Clone || got[1].CloneOf != "/orig" || got[1].Workspace != "/copies/c" {
 		t.Fatalf("%+v", got)
 	}
-	if d := vmMemoryDirs("/mem", got); len(d) != 1 || !strings.HasPrefix(d[0], "/mem/projects/") {
-		t.Fatalf("%v", d)
-	}
-	if d := vmMemoryDirs("", got); len(d) != 0 {
-		t.Fatalf("%v", d)
-	}
 }
 
 // A failed start is held while the VM is down, forgotten once it runs with the saved list (a terminal apply worked); a failed
@@ -677,7 +671,7 @@ func TestBootVMFoldersFailureServesAStub(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(l.dataDir, vmshares.FileName), 0o700); err != nil {
 		t.Fatal(err) // a directory where the list file goes: Load fails, not as corrupt
 	}
-	vf := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, "",
+	vf := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil },
 		func() []session.Info { return nil }, nil)
 	if vf == nil {
 		t.Fatal("no VM folders page after a boot failure")
@@ -1114,7 +1108,7 @@ func TestLayerApplyAuditedBeforeTheVMIsTouched(t *testing.T) {
 	sessions := func() []session.Info {
 		return []session.Info{{Name: "ops", Runtime: "box"}, {Name: "gone", Runtime: "box", Exited: true}, {Name: "host", Runtime: "host"}}
 	}
-	f := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, "", sessions, nil)
+	f := bootVMFolders(l, config.Config{}, func() []config.AgentConfig { return nil }, func() []string { return nil }, sessions, nil)
 	svc := f.(*vmShareSvc)
 	callsBefore := len(fc.calls)
 	if _, err := svc.Apply("web"); !errors.Is(err, web.ErrApplyNotRecorded) {

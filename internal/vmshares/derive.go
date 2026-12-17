@@ -1,7 +1,6 @@
 package vmshares
 
 import (
-	"os"
 	"path/filepath"
 	"sort"
 )
@@ -16,10 +15,9 @@ type Profile struct {
 
 // DeriveInput is everything the first-run list is made from.
 type DeriveInput struct {
-	Profiles   []Profile
-	Recorded   []string // workspaces boxed sessions ran in (boxedws)
-	MemoryDirs []string // project-memory dirs; kept only if they exist
-	Env        Env
+	Profiles []Profile
+	Recorded []string // workspaces boxed sessions ran in (boxedws)
+	Env      Env
 }
 
 // Derive builds the narrowest list that keeps existing profiles working.
@@ -86,11 +84,6 @@ func Derive(in DeriveInput) (list []Share, skipped []Skip) {
 	for _, p := range in.Profiles {
 		for _, c := range p.ContextPaths {
 			add(c, RO)
-		}
-	}
-	for _, m := range in.MemoryDirs {
-		if fi, err := os.Lstat(m); err == nil && fi.IsDir() {
-			add(m, RO)
 		}
 	}
 	list, skipped = Normalize(raw, in.Env)

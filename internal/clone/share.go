@@ -10,7 +10,6 @@ import (
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
-	"github.com/culiops/culibox/internal/memhome"
 )
 
 // boxProjects is where the box's claude keeps per-project state.
@@ -134,10 +133,4 @@ func mountpoint(dir, rel string, isDir bool) error {
 			box.ErrUnboxableWorkspace, filepath.Join(dir, rel))
 	}
 	return nil
-}
-
-// MemoryDir is where Claude Code keeps the project memory of of under memRoot:
-// memRoot/projects/<slug(of)>/memory. It does not check that it exists.
-func MemoryDir(memRoot, of string) string {
-	return filepath.Join(memRoot, "projects", memhome.ClaudeProjectSlug(of), "memory")
 }

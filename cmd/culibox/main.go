@@ -737,9 +737,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	}
 
 	// Config bundle: what a boxed agent is allowed to see of the user's config.
-	// bundleSrc stays empty with the bundle off or no layer; clone mode reads it
-	// below as the memory root.
-	bundleSrc := ""
 	var bundleImports func() bundle.ImportSet
 	var bundles *bundle.Manager
 	// mcpPreview answers the MCP left-out preview (#409). It is set only when the
@@ -750,7 +747,6 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// the bundle manager (never a typed nil).
 	var libPreviewSrc session.LibraryPreviewer
 	if src := bundleSourceOf(cfg); layer != nil && src != "" {
-		bundleSrc = src
 		// Root is under the layer's state root: on macOS the symlink-resolved
 		// data root, the spelling the VM mounts, since the bundle is mounted
 		// into boxes.
@@ -813,7 +809,13 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// creation is unavailable (no layer, no git): the host-tier box-owned guard
 	// needs neither. The interface must never hold a nil *cloneHooks, so
 	// SetClone runs only for a real value.
-	h, err := newCloneHooks(layer, home, bundleSrc, dataDir, cfg.BoxInstance(), protected, lnch.Clones)
+	// Host memory is read from the default account's config dir, never a
+	// custom bundle source; it is off only with the bundle off.
+	memDefault := ""
+	if bundleSourceOf(cfg) != "" {
+		memDefault = bundle.DefaultSource()
+	}
+	h, err := newCloneHooks(layer, home, memDefault, dataDir, cfg.BoxInstance(), protected, lnch.Clones)
 	if err != nil {
 		log.Printf("clone mode unavailable (%v); clone-mode profiles are refused", err)
 	}
@@ -1053,7 +1055,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if layer != nil && layer.vm != nil {
 		layer.vm.SetDataMountsHook(vmDataMountsHook(vmAuditOf(storeAudit)))
 	}
-	vmFolders := bootVMFolders(layer, cfg, pm.All, boxedReg.List, bundleSrc, mgr.List, vmAuditOf(storeAudit))
+	vmFolders := bootVMFolders(layer, cfg, pm.All, boxedReg.List, mgr.List, vmAuditOf(storeAudit))
 	if vmFolders == nil && uidemoVMFolders != nil {
 		vmFolders = uidemoVMFolders(home) // nil unless a `-tags uidemo` build asks for it
 	}
