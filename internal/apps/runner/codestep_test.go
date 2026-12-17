@@ -1119,3 +1119,48 @@ func TestKeepRefusesNamesThatEscape(t *testing.T) {
 		t.Fatal("a file was written outside the step's run folder")
 	}
 }
+
+// An attempt that fails before its box ever runs (refused, bad env, no step
+// folder) still leaves no declared output from an earlier attempt.
+func TestCodeStepEarlyFailureKeepsNoEarlierOutput(t *testing.T) {
+	early := map[string]func(r *rig, cs *CodeStep){
+		"the box is refused": func(r *rig, cs *CodeStep) {
+			r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				return stepbox.Result{}, stepbox.ErrNoNetwork
+			}
+		},
+		"the box cannot start": func(r *rig, cs *CodeStep) {
+			r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				return stepbox.Result{}, errors.New("stepbox: no")
+			}
+		},
+		"a stored setting is not declared": func(r *rig, cs *CodeStep) { cs.Instance.Params = `{"sneaky":"x"}` },
+		"the command cannot be built":      func(r *rig, cs *CodeStep) { cs.Step.Command = []string{"python3"} },
+	}
+	for name, setup := range early {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.earlier("collect", map[string]string{"output.json": `{"count":3}`})
+			r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				r.writeOut(f, "report.md", "# R one")
+				r.writeOut(f, "report.json", `{}`)
+				r.writeOut(f, "output.json", `{"n":1}`)
+				return stepbox.Result{}, nil
+			}
+			if res := r.run("report"); !res.Outcome.OK() {
+				t.Fatalf("attempt 1 = %+v", res.Outcome)
+			}
+			cs := r.cs("report")
+			cs.Attempt = 2
+			setup(r, &cs)
+			if res := r.runCS(cs); res.Outcome.OK() {
+				t.Fatal("attempt 2 should have failed")
+			}
+			for _, n := range []string{"report.md", "report.json", "output.json"} {
+				if got, ok := r.kept("report", n); ok {
+					t.Fatalf("attempt 2 failed early and %s from attempt 1 is still there: %q", n, got)
+				}
+			}
+		})
+	}
+}

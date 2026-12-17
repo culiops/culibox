@@ -306,6 +306,12 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	crash := func(reason string, err error) (CodeResult, error) {
 		return CodeResult{Outcome: Outcome{Class: ClassCrash, Reason: reason, Err: err}}, nil
 	}
+	// Whatever an earlier attempt of this step kept (declared files and
+	// output.json) goes first, before anything can fail: an attempt that fails
+	// at any point, even before its box runs, leaves nothing of an earlier one.
+	if err := e.clearKept(instDir, cs, true); err != nil {
+		return crash("the step's earlier outputs could not be cleared", err)
+	}
 	env, err := stepEnv(cs.Instance.Params, cs.App.Manifest.Params, srcs)
 	if err != nil {
 		return crash(err.Error(), nil)
@@ -380,14 +386,9 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the paid-request count could not be recorded", Err: ledgerErr}
 	}
 
-	// What a step keeps is decided once, at its end. Whatever an earlier attempt
-	// left (declared files and output.json) goes first, whatever this attempt's
-	// outcome. Success then keeps every declared file and output.json; a failed
-	// step keeps only output.json (the log and the checker's message need it),
-	// so a partial or stale report never reaches Export.
-	if err := e.clearKept(instDir, cs, true); err != nil && result.Outcome.OK() {
-		result.Outcome = Outcome{Class: ClassCrash, Reason: "an output file could not be saved", Err: err}
-	}
+	// Success keeps every declared file and output.json (the attempt started
+	// with none). A failed step keeps only output.json (the log and the
+	// checker's message need it), so a partial report never reaches Export.
 	if real != nil {
 		files := cs.Step.Files
 		if !result.Outcome.OK() {
