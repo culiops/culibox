@@ -25,10 +25,10 @@ const NoteMax = 256 << 10
 
 var noteNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md$`)
 
-// NoteNameOK reports whether name is an acceptable note file name. MEMORY.md is
-// the index, not a note.
+// NoteNameOK reports whether name is an acceptable note file name. MEMORY.md, in any letter case, is
+// the index (a case-insensitive disk would make it the same file), not a note.
 func NoteNameOK(name string) bool {
-	return name != "MEMORY.md" && noteNameRE.MatchString(name)
+	return !strings.EqualFold(name, "MEMORY.md") && noteNameRE.MatchString(name)
 }
 
 // SHA is the lowercase hex sha256 of b.

@@ -146,6 +146,9 @@ func TestNotesHomeHostEdited(t *testing.T) {
 	if got := f.hostRead(t, "fact.box.md"); got != "v2\n" {
 		t.Errorf("fact.box.md = %q", got)
 	}
+	if idx := f.hostRead(t, "MEMORY.md"); !strings.Contains(idx, "](fact.box.md)") {
+		t.Errorf("index = %q, want a line for fact.box.md", idx)
+	}
 	if got := f.ledger(t)["fact.md"]; got.Host != "fact.box.md" || got.SHA != memhome.SHA([]byte("v2\n")) {
 		t.Errorf("ledger = %+v", got)
 	}
@@ -332,5 +335,99 @@ func TestNotesHomeSymlinkedSource(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(target); len(ents) != 0 {
 		t.Errorf("wrote through the symlink: %v", ents)
+	}
+}
+
+func TestNotesHomeIndexNameInAnyCase(t *testing.T) {
+	t.Parallel()
+	for _, n := range []string{"memory.md", "Memory.MD", "MEMORY.md"} {
+		if memhome.NoteNameOK(n) {
+			t.Errorf("NoteNameOK(%q) = true", n)
+		}
+	}
+	f := newNotesFx(t)
+	f.boxNote(t, "memory.md", "I would be the index\n")
+	f.boxNote(t, "Memory.MD", "me too\n")
+	res := f.run()
+	if res.Copied != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+	if _, err := os.Lstat(filepath.Join(f.source, "MEMORY.md")); err == nil {
+		t.Error("host MEMORY.md was created from a box note")
+	}
+}
+
+func TestNotesHomeIndexLineNotDoubledByAnotherWriter(t *testing.T) {
+	f := newNotesFx(t) // not parallel: sets a package hook
+	f.boxNote(t, "fact.md", "same\n")
+	line := "- [fact](fact.md) — box note\n"
+	hookBeforeIndexAppend = func() {
+		hookBeforeIndexAppend = nil
+		f.hostNote(t, "MEMORY.md", line)
+	}
+	t.Cleanup(func() { hookBeforeIndexAppend = nil })
+	f.run()
+	if got := f.hostRead(t, "MEMORY.md"); strings.Count(got, "](fact.md)") != 1 {
+		t.Errorf("index = %q, want one line for fact.md", got)
+	}
+}
+
+func TestNotesHomeTwoClonesSameSourceOneLine(t *testing.T) {
+	t.Parallel()
+	a := newNotesFx(t)
+	b := newNotesFx(t)
+	b.source = a.source
+	b.record(t, nil)
+	a.boxNote(t, "fact.md", "same\n")
+	b.boxNote(t, "fact.md", "same\n")
+	a.run()
+	b.run()
+	if got := a.hostRead(t, "MEMORY.md"); strings.Count(got, "](fact.md)") != 1 {
+		t.Errorf("index = %q, want one line", got)
+	}
+}
+
+func TestNotesHomeCountsNoteWhenIndexAppendFails(t *testing.T) {
+	t.Parallel()
+	f := newNotesFx(t)
+	f.hostNote(t, "target.md", "x")
+	mustSymlink(t, filepath.Join(f.source, "target.md"), filepath.Join(f.source, "MEMORY.md"))
+	f.boxNote(t, "fact.md", "body\n")
+	res := f.run()
+	if res.Error == "" || res.Copied != 1 || len(res.Names) != 1 {
+		t.Fatalf("res = %+v, want the written note counted and an error", res)
+	}
+	if got := f.hostRead(t, "fact.md"); got != "body\n" {
+		t.Errorf("host fact.md = %q", got)
+	}
+}
+
+func TestNotesHomeListingOverflowIsReported(t *testing.T) {
+	t.Parallel()
+	f := newNotesFx(t)
+	for i := 0; i < 601; i++ {
+		f.boxNote(t, fmt.Sprintf("n%03d.md", i), "x\n")
+	}
+	res := f.run()
+	if !strings.Contains(res.Error, "more than 600 entries") {
+		t.Errorf("Error = %q", res.Error)
+	}
+}
+
+func TestNotesHomeForeignBoxIndexLinkIsRegenerated(t *testing.T) {
+	t.Parallel()
+	for _, line := range []string{
+		"- [x](fact.md) and [y](../../x)",
+		"- [x](fact.md) [y](/etc/passwd)",
+		"- [x](fact.md) [y](https://evil.example/x)",
+	} {
+		f := newNotesFx(t)
+		f.boxNote(t, "fact.md", "---\ndescription: a fact\n---\nbody\n")
+		f.boxNote(t, "MEMORY.md", line+"\n")
+		f.run()
+		got := f.hostRead(t, "MEMORY.md")
+		if strings.Contains(got, "..") || strings.Contains(got, "passwd") || strings.Contains(got, "evil") || !strings.Contains(got, "](fact.md)") {
+			t.Errorf("line %q: host index = %q", line, got)
+		}
 	}
 }

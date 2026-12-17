@@ -84,6 +84,20 @@ func slugOK(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00")
 }
 
+// hookBeforeIndexAppend lets a test race a writer in before the index re-read.
+var hookBeforeIndexAppend func()
+
+// hostIndexLinks is the set of relative link targets in dst/MEMORY.md now.
+func hostIndexLinks(dst *os.Root) map[string]bool {
+	out := map[string]bool{}
+	if b := readRoot(dst, "MEMORY.md", notesIdxMax); b != nil {
+		for _, l := range memhome.IndexLinks(b) {
+			out[l.Target] = true
+		}
+	}
+	return out
+}
+
 func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesResult) error {
 	if !slugOK(rec.Slug) || rec.Source == "" {
 		return errors.New("memory record is incomplete")
@@ -94,7 +108,7 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesRe
 	}
 	defer conv.Close()
 	memRel := rec.Slug + "/memory"
-	ents, _, ok := boxread.ReadDirIn(conv, memRel, notesListMax)
+	ents, more, ok := boxread.ReadDirIn(conv, memRel, notesListMax)
 	if !ok {
 		return nil
 	}
@@ -105,8 +119,17 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesRe
 			cands = append(cands, e.Name)
 		}
 	}
+	var firstErr error
+	fail := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if more {
+		fail(fmt.Errorf("box memory holds more than %d entries; some notes were not looked at", notesListMax))
+	}
 	if len(cands) == 0 {
-		return nil
+		return firstErr
 	}
 	boxIndex := readRoot(conv, memRel+"/MEMORY.md", notesIdxMax)
 
@@ -139,22 +162,10 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesRe
 			return err
 		}
 		dst = r
-		hostLinks = map[string]bool{}
-		if b := readRoot(dst, "MEMORY.md", notesIdxMax); b != nil {
-			for _, l := range memhome.IndexLinks(b) {
-				hostLinks[l.Target] = true
-			}
-		}
 		return nil
 	}
 
 	changes := map[string]noteEntry{}
-	var firstErr error
-	fail := func(err error) {
-		if firstErr == nil {
-			firstErr = err
-		}
-	}
 	for _, name := range cands {
 		if res.Copied >= notesPerRun {
 			break
@@ -190,18 +201,22 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesRe
 			fail(err)
 			continue
 		}
+		if !same {
+			res.Copied++
+			res.Names = append(res.Names, Sanitize(written))
+		}
+		// Another writer may have added the line since the record was opened.
+		if hookBeforeIndexAppend != nil {
+			hookBeforeIndexAppend()
+		}
+		hostLinks = hostIndexLinks(dst)
 		if !hostLinks[written] {
 			if err := memhome.AppendIndexLine(dst, memhome.IndexLine(boxIndex, name, written, data)); err != nil {
 				fail(err)
 				continue // not in the ledger: the next run adds the line
 			}
-			hostLinks[written] = true
 		}
 		changes[name] = noteEntry{Host: written, SHA: sum}
-		if !same {
-			res.Copied++
-			res.Names = append(res.Names, Sanitize(written))
-		}
 	}
 	if len(changes) > 0 {
 		if err := updateMemRecord(dataDir, key, func(r *memRecord) error {

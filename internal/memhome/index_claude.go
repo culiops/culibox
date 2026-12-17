@@ -281,13 +281,27 @@ func noteDescription(note []byte) string {
 	return ""
 }
 
+var anyLink = regexp.MustCompile(`\]\(([^)]*)\)`)
+
+// onlyLinksTo reports whether every markdown link in line points at name, so a
+// box line that also points elsewhere (../../x, /etc/passwd, a URL) is never
+// copied to the host.
+func onlyLinksTo(line, name string) bool {
+	for _, m := range anyLink.FindAllStringSubmatch(line, -1) {
+		if m[1] != name {
+			return false
+		}
+	}
+	return true
+}
+
 // IndexLine is the index line for a note the box wrote as boxName that lands
 // on the host as hostName: the box's own line (outside the managed block) with
 // its target renamed, or a generated "- [stem](hostName) — description".
 func IndexLine(boxIndex []byte, boxName, hostName string, note []byte) string {
 	for _, l := range strings.Split(string(BoxLines(boxIndex)), "\n") {
 		l = strings.TrimRight(l, "\r")
-		if linkTarget(l) == boxName {
+		if linkTarget(l) == boxName && onlyLinksTo(l, boxName) {
 			return cleanLine(RewriteLinkTarget(l, boxName, hostName))
 		}
 	}
