@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -39,7 +40,6 @@ type RunStore interface {
 	InsertRun(store.Run) error
 	UpdateRun(store.Run) error
 	GetRun(id string) (store.Run, error)
-	StartedRuns(instanceID string) (int, error)
 	SetPausedIfClear(id, paused, reason string) (bool, error)
 	SetStateVersion(id, version string) error
 }
@@ -195,7 +195,6 @@ type run struct {
 	row     store.Run
 	instDir string
 
-	firstRun bool
 	ends     map[string]stepEnd
 	attempts map[string]int    // by step id, the last attempt number used
 	retried  map[string]bool   // agent steps that used their one retry (D9)
@@ -220,16 +219,10 @@ func (x *run) fail(step string, c Class, reason string) {
 // steps runs the snapshot, the migration and the app's steps. The error is
 // fatal for the run (the store failing); everything else is in x.
 func (x *run) steps() error {
-	n, err := x.r.cfg.Store.StartedRuns(x.in.ID)
-	if err != nil {
-		return err
-	}
-	x.firstRun = n <= 1
-
 	m := x.app.Manifest
 	// The run's one snapshot (§7 point 4), before any step can write.
 	unlock := x.r.code.locks.lock(x.in.ID)
-	err = state.BeginRun(x.instDir, x.row.ID)
+	err := state.BeginRun(x.instDir, x.row.ID)
 	unlock()
 	if err != nil {
 		log.Printf("apps: run %s: the state snapshot: %v", x.row.ID, err)
@@ -260,7 +253,9 @@ func (x *run) steps() error {
 }
 
 // migrate runs state.migrate as a state-writing code step (D12) and records
-// the version the state is at. ok is false when the run must stop: the
+// the version the state is at. The commit and the version are two writes: a
+// crash between them runs the migration again, which is why a migrate command
+// must be idempotent (manifest.StateSpec). ok is false when the run must stop: the
 // migration failed (the instance pauses, the state is as it was) or it could
 // not start.
 func (x *run) migrate() (ok bool, err error) {
@@ -295,6 +290,7 @@ func (x *run) step(st manifest.Step) error {
 	if st.When != "" {
 		w, err := manifest.ParseWhen(st.When)
 		if err != nil { // the manifest check refuses this; never run on it
+			x.fail(st.ID, ClassCrash, "its condition cannot be read")
 			return x.record(st, store.StateFailed, ClassCrash, "its condition cannot be read")
 		}
 		when = &w
@@ -308,14 +304,23 @@ func (x *run) step(st manifest.Step) error {
 		}
 	}
 	if when != nil {
-		if holds, why := x.whenHolds(*when); !holds {
+		holds, why, broken := x.whenHolds(*when)
+		if broken != "" {
+			x.fail(st.ID, broken, why)
+			return x.record(st, store.StateFailed, broken, why)
+		}
+		if !holds {
 			return x.record(st, store.StateSkipped, "", why)
 		}
 	}
 	if reason, err := x.unmet(st); err != nil {
 		log.Printf("apps: run %s: reading the project for step %s: %v", x.row.ID, st.ID, err)
-		x.fail(st.ID, ClassCrash, "this project's settings could not be read")
-		return x.record(st, store.StateFailed, ClassCrash, "this project's settings could not be read")
+		why := "this project's settings could not be read"
+		if errors.Is(err, errChoices) {
+			why = "the choices confirmed for this app could not be read"
+		}
+		x.fail(st.ID, ClassCrash, why)
+		return x.record(st, store.StateFailed, ClassCrash, why)
 	} else if reason != "" {
 		x.fail(st.ID, ClassNeedUnmet, reason)
 		return x.record(st, store.StateFailed, ClassNeedUnmet, reason)
@@ -360,7 +365,7 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	}
 	res, err := x.r.code.Run(x.ctx, CodeStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
-		FirstRun: x.firstRun, PaidSoFar: soFar,
+		PaidSoFar: soFar,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
@@ -386,7 +391,11 @@ func (x *run) agentStep(st manifest.Step, msg string, shapeRetry bool) (ok bool,
 	if err != nil {
 		return false, err
 	}
-	if isShape(o.Class) && shapeRetry && !x.retried[st.ID] && x.ctx.Err() == nil {
+	if isShape(o.Class) && shapeRetry && !x.retried[st.ID] {
+		if x.ctx.Err() != nil { // R19: a stop is not a refused answer
+			x.stopped(st.ID)
+			return false, nil
+		}
 		x.retried[st.ID] = true
 		x.retries++
 		if o, err = x.runAgent(st, shapeMessage(o)); err != nil {
@@ -409,6 +418,12 @@ func (x *run) agentStep(st manifest.Step, msg string, shapeRetry bool) (ok bool,
 	}
 }
 
+// stopped notes an agent step whose retry CuliBox stopping prevented (R19).
+func (x *run) stopped(step string) {
+	x.ends[step] = stepEnd{state: store.StateFailed, class: ClassCrash, reason: "CuliBox stopped"}
+	x.fail(step, ClassCrash, "CuliBox stopped")
+}
+
 // checkFailed notes an agent step whose answer the checks refused.
 func (x *run) checkFailed(step, reason string) {
 	x.ends[step] = stepEnd{state: store.StateFailed, class: ClassCheckFailed, reason: reason}
@@ -423,14 +438,23 @@ func (x *run) runAgent(st manifest.Step, msg string) (Outcome, error) {
 			sum := sha256.Sum256(b)
 			x.prompts[st.ID] = hex.EncodeToString(sum[:])[:12]
 		}
-		if st.Model != "" && !slices.Contains(x.models, st.Model) {
-			x.models = append(x.models, st.Model)
-		}
 	}
 	res, err := x.r.agent.Run(x.ctx, AgentStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID], RetryMessage: msg,
 	})
 	x.cost += res.CostUSD
+	// The manifest's model, else the one the stream named (the account's
+	// default), else "default" (§7.1: a run is compared by its model).
+	model := st.Model
+	if model == "" {
+		model = res.Model
+	}
+	if model == "" {
+		model = "default"
+	}
+	if !slices.Contains(x.models, model) {
+		x.models = append(x.models, model)
+	}
 	if !res.Outcome.OK() && res.Outcome.Err != nil {
 		log.Printf("apps: run %s: step %s: %s: %v", x.row.ID, st.ID, res.Outcome.Reason, res.Outcome.Err)
 	}
@@ -480,7 +504,11 @@ func (x *run) checker(chk manifest.Step) error {
 			return nil
 		}
 		// retry
-		if chk.RetryAgent.Max < 1 || x.retried[target] || x.ctx.Err() != nil {
+		if x.ctx.Err() != nil { // R19: a stop is not a refused answer
+			x.stopped(target)
+			return nil
+		}
+		if chk.RetryAgent.Max < 1 || x.retried[target] {
 			x.checkFailed(target, "the checker "+chk.ID+" asked for another answer after its one retry")
 			return nil
 		}
@@ -519,36 +547,43 @@ func (x *run) readVerdict(step string) (verdict, bool) {
 }
 
 // whenHolds evaluates a step's `when` (D10) on the when-step's kept
-// output.json, read from the run folder (not from in/). A value that cannot be
-// read makes it false; why says which.
-func (x *run) whenHolds(w manifest.When) (bool, string) {
+// output.json, read from the run folder (not from in/). A when-step that was
+// skipped or whose answer was refused left nothing: the condition is false.
+// A when-step that finished but whose value cannot be checked broke its
+// contract: broken is schema_invalid (missing, not an object, no such field,
+// not a number) or crash (not safe to read), with why.
+func (x *run) whenHolds(w manifest.When) (holds bool, why string, broken Class) {
 	cond := w.Step + "." + w.Field + " " + w.Op + " " + fmt.Sprint(w.Value)
-	notChecked := func(what string) (bool, string) {
-		return false, "its condition " + cond + " could not be checked: " + what
+	notChecked := func(c Class, what string) (bool, string, Class) {
+		return false, "its condition " + cond + " could not be checked: " + what, c
 	}
 	if !x.ends[w.Step].hasOutput() {
-		return notChecked(w.Step + " gave no output")
+		return false, "its condition " + cond + " is false: " + w.Step + " left no output", ""
 	}
 	b, err := x.readKept(w.Step)
-	if err != nil {
-		return notChecked(w.Step + " gave no output")
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return notChecked(ClassSchemaInvalid, w.Step+" wrote no output.json")
+	case err != nil:
+		log.Printf("apps: run %s: reading the output of %s: %v", x.row.ID, w.Step, err)
+		return notChecked(ClassCrash, w.Step+"'s output.json could not be read safely")
 	}
 	var doc map[string]json.RawMessage
 	if json.Unmarshal(b, &doc) != nil {
-		return notChecked(w.Step + "'s output is not a JSON object")
+		return notChecked(ClassSchemaInvalid, w.Step+"'s output is not a JSON object")
 	}
 	raw, ok := doc[w.Field]
 	if !ok {
-		return notChecked(w.Step + "." + w.Field + " is not in its output")
+		return notChecked(ClassSchemaInvalid, w.Step+"."+w.Field+" is not in its output")
 	}
 	var v float64
 	if json.Unmarshal(raw, &v) != nil {
-		return notChecked(w.Step + "." + w.Field + " is not a number")
+		return notChecked(ClassSchemaInvalid, w.Step+"."+w.Field+" is not a number")
 	}
 	if !w.Holds(v) {
-		return false, "its condition " + cond + " is false"
+		return false, "its condition " + cond + " is false", ""
 	}
-	return true, ""
+	return true, "", ""
 }
 
 // readKept reads runs/<run>/<step>/output.json from the instance folder,
@@ -575,6 +610,10 @@ func (x *run) readKept(step string) ([]byte, error) {
 	return b, nil
 }
 
+// errChoices: the instance's stored choices (picks, sources on) are not
+// readable JSON.
+var errChoices = errors.New("the stored choices could not be read")
+
 // unmet checks, just before the step, that the project still provides what
 // the person confirmed and this step uses. It returns the reason when not.
 func (x *run) unmet(st manifest.Step) (string, error) {
@@ -588,10 +627,15 @@ func (x *run) unmet(st manifest.Step) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Stored choices that cannot be read never fail open (no source, no cap).
 	var picks map[string]string
-	_ = json.Unmarshal([]byte(x.in.Picks), &picks)
+	if err := json.Unmarshal([]byte(x.in.Picks), &picks); err != nil {
+		return "", fmt.Errorf("%w: picks: %v", errChoices, err)
+	}
 	var on []string
-	_ = json.Unmarshal([]byte(x.in.SourcesOn), &on)
+	if err := json.Unmarshal([]byte(x.in.SourcesOn), &on); err != nil {
+		return "", fmt.Errorf("%w: sources on: %v", errChoices, err)
+	}
 	res, err := needs.ResolveConfirmed(x.app.Manifest, p, picks, on)
 	if err != nil {
 		return "", err

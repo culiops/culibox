@@ -45,7 +45,9 @@ type Param struct {
 	Label    string `yaml:"label"`
 }
 
-// StateSpec names how the app upgrades its own state file.
+// StateSpec names how the app upgrades its own state file. The migrate
+// command must be idempotent: a crash after its state is committed but before
+// the engine records the new version runs it again on the next run (D12).
 type StateSpec struct {
 	Migrate []string `yaml:"migrate"`
 }

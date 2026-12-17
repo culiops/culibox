@@ -243,3 +243,20 @@ func TestClaudeMarkers(t *testing.T) {
 		})
 	}
 }
+
+// M6: the model the agent ran with comes from the init line (recorded when the
+// manifest leaves the model to the account's default). The last init wins; a
+// non-string model is no model.
+func TestParseClaudeStreamModelFromInit(t *testing.T) {
+	in := `{"type":"system","subtype":"init","session_id":"s","model":"claude-sonnet-4-5"}` + "\n" + goodResult
+	if res := ParseClaudeStream(strings.NewReader(in)); res.Model != "claude-sonnet-4-5" {
+		t.Fatalf("model %q", res.Model)
+	}
+	in = `{"type":"system","subtype":"init","model":7}` + "\n" + goodResult
+	if res := ParseClaudeStream(strings.NewReader(in)); res.Model != "" {
+		t.Fatalf("model %q", res.Model)
+	}
+	if res := ParseClaudeStream(strings.NewReader(goodResult)); res.Model != "" {
+		t.Fatalf("model %q", res.Model)
+	}
+}

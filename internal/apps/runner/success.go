@@ -61,6 +61,9 @@ type AgentResult struct {
 	CostUSD           float64
 	NumTurns          int
 	SessionID         string
+	// Model is the model the agent says it ran with (the provider's own word),
+	// "" when the stream did not say.
+	Model string
 
 	// StreamError is set when the stream itself could not be trusted: a line over
 	// the cap, a read failure, a malformed result line. It always means crash.

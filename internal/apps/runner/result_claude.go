@@ -28,6 +28,8 @@ const MaxLineBytes = 1 << 20
 const (
 	claudeSubtypeSuccess = "success"              // DOCUMENTED
 	claudeSubtypeBudget  = "error_max_budget_usd" // DOCUMENTED
+	claudeTypeSystem     = "system"               // DOCUMENTED
+	claudeSubtypeInit    = "init"                 // DOCUMENTED
 )
 
 // claudeAuthMarker reports a sign-in problem. Only read when is_error is true.
@@ -225,17 +227,29 @@ func isJSONSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c =
 // false when the parse must stop.
 func (res *AgentResult) take(body []byte) (isResult, ok bool) {
 	var head struct {
-		Type string `json:"type"`
+		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
+		Model   any    `json:"model"`
 	}
-	if json.Unmarshal(body, &head) != nil || head.Type != "result" {
-		return false, true // noise, or another event type
+	if json.Unmarshal(body, &head) != nil {
+		return false, true // noise
+	}
+	if head.Type == claudeTypeSystem && head.Subtype == claudeSubtypeInit {
+		// DOCUMENTED (R21 fixture): the init line names the model the session runs.
+		if m, ok := head.Model.(string); ok {
+			res.Model = clip(m)
+		}
+		return false, true
+	}
+	if head.Type != "result" {
+		return false, true // another event type
 	}
 	var cr claudeResult
 	if err := json.Unmarshal(body, &cr); err != nil {
 		res.StreamError = "the agent's final result line is malformed"
 		return true, false
 	}
-	*res = AgentResult{SkippedOversize: res.SkippedOversize} // the last result line wins
+	*res = AgentResult{SkippedOversize: res.SkippedOversize, Model: res.Model} // the last result line wins
 	res.HasResult = true
 	res.Subtype = cr.Subtype
 	res.IsError = cr.IsError

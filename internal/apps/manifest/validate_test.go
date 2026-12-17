@@ -77,6 +77,9 @@ func TestValidate(t *testing.T) {
 
 		// steps: ids, order, when
 		{"step id duplicate", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Steps[3].ID = "collect" }, []string{`step "collect"`, "id", "twice"}},
+		{"agent answer read before its checker", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			step(t, m, "report").Inputs = []string{"collect", "think"}
+		}, []string{`step "report"`, "inputs", "think", "check"}},
 		{"step id reserved for the migration", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Steps[0].ID = MigrateStepID }, []string{`step "migrate"`, "id", "reserved"}},
 		{"step id bad", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Steps[0].ID = "Collect.1" }, []string{"steps[0]", "id"}},
 		{"step kind unknown", func(t *testing.T, m *Manifest, f fstest.MapFS) { step(t, m, "collect").Kind = "shell" }, []string{`step "collect"`, "kind", "shell"}},

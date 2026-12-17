@@ -119,6 +119,8 @@ type AgentStepResult struct {
 	// row as agent_session_id).
 	SessionID string
 	CostUSD   float64
+	// Model is the model the agent's stream says it ran with ("" if none).
+	Model string
 }
 
 // Run runs one agent step and records it. As CodeExecutor.Run: the error is
@@ -289,7 +291,7 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		}
 		return fail(ClassCrash, "the step could not be started", runErr)
 	}
-	result.CostUSD = parsed.CostUSD
+	result.CostUSD, result.Model = parsed.CostUSD, parsed.Model
 	// The token can come back in what the agent printed or wrote (m1): the kept
 	// copies have the literal value taken out. Only the literal value: an
 	// encoded copy gets past it (docs/SECURITY.md, Known limits).

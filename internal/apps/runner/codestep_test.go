@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -73,7 +74,19 @@ type rig struct {
 	instr store.Instance
 }
 
+// newRig is a rig whose demo source was charged before (a ledger row of an
+// earlier month), so a step gets the per-run cap; newFirstRig has no ledger
+// row, the instance's first paid run (R14 backfill).
 func newRig(t *testing.T) *rig {
+	t.Helper()
+	r := newFirstRig(t)
+	if err := r.st.AddLedger(testInst, "2026-11", "demo", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func newFirstRig(t *testing.T) *rig {
 	t.Helper()
 	data := t.TempDir()
 	sb, err := stepbox.New(stepbox.Options{Docker: nopDocker{}, Image: "culibox-test", Instance: "dev", DataDir: data})
@@ -488,23 +501,21 @@ func TestCodeStepPaidCapsAsEnv(t *testing.T) {
 			t.Fatalf("the step started with cap %q", v)
 		}
 	})
-	t.Run("the first run uses the backfill cap", func(t *testing.T) {
-		r := newRig(t)
+	t.Run("a source with no ledger row yet gets the backfill cap", func(t *testing.T) {
+		r := newFirstRig(t)
 		cs := r.cs("collect")
-		cs.FirstRun = true
 		if v, _ := paidEnv(t, r, cs); v != "100" {
 			t.Fatalf("cap = %q, want 100", v)
 		}
 	})
 	t.Run("the month's remainder can be the smaller one", func(t *testing.T) {
 		r := newRig(t)
-		if err := r.st.AddLedger(testInst, "2026-12", "demo", 450, 4.50); err != nil {
+		if err := r.st.AddLedger(testInst, "2026-12", "demo", 490, 4.90); err != nil {
 			t.Fatal(err)
 		}
 		cs := r.cs("collect")
-		cs.FirstRun = true
-		if v, _ := paidEnv(t, r, cs); v != "50" {
-			t.Fatalf("cap = %q, want 50 ($0.50 left at $0.01)", v)
+		if v, _ := paidEnv(t, r, cs); v != "10" {
+			t.Fatalf("cap = %q, want 10 ($0.10 left at $0.01)", v)
 		}
 	})
 	t.Run("another month's spend does not count", func(t *testing.T) {
@@ -519,9 +530,8 @@ func TestCodeStepPaidCapsAsEnv(t *testing.T) {
 		r.st.AddLedger(testInst, "2026-12", "demo", 490, 4.90)
 		r.instr.CeilingOverride = `{"2026-12":10}`
 		cs := r.cs("collect")
-		cs.FirstRun = true
-		if v, _ := paidEnv(t, r, cs); v != "100" {
-			t.Fatalf("cap = %q, want 100 ($5.10 left)", v)
+		if v, _ := paidEnv(t, r, cs); v != "20" {
+			t.Fatalf("cap = %q, want the run's 20 ($5.10 left, not $0.10)", v)
 		}
 	})
 	t.Run("a spent-out month: the step does not start", func(t *testing.T) {
@@ -1252,6 +1262,57 @@ func TestCodeStepCapZeroDoesNotStart(t *testing.T) {
 			}
 			if row := r.stepRow("collect"); row.State != store.StateFailed || row.Class != string(ClassBudgetHit) {
 				t.Fatalf("step row %+v", row)
+			}
+		})
+	}
+}
+
+// M4 ruling: the backfill cap holds until the source's first ledger row, also
+// one of 0 requests; a step that never started leaves none.
+func TestCodeStepBackfillUntilTheFirstLedgerRow(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		out  string
+	}{{"charged 3", `{"paid":{"demo":3}}`}, {"reported 0", `{"paid":{"demo":0}}`}, {"reported nothing", `{"count":1}`}} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newFirstRig(t)
+			var caps []string
+			r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				caps = append(caps, envOf(s)["APP_PAID_DEMO_PER_RUN"])
+				writeDB(t, filepath.Join(f.Dir(), "state", "state.db"), "x")
+				r.writeOut(f, "output.json", c.out)
+				return stepbox.Result{}, nil
+			}
+			r.run("collect")
+			cs := r.cs("collect")
+			cs.Attempt = 2
+			r.runCS(cs)
+			if !slices.Equal(caps, []string{"100", "20"}) {
+				t.Fatalf("caps %v, want the backfill once", caps)
+			}
+		})
+	}
+}
+
+// M5 ruling (§8 "reaching the ceiling pauses"): the charge that brings the
+// month to its ceiling says so, so the run pauses at once.
+func TestCodeStepChargeReachingTheCeiling(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		paid  int
+		reach bool
+	}{{"to the ceiling", 10, true}, {"below it", 9, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			r.st.AddLedger(testInst, "2026-12", "demo", 490, 4.90)
+			r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				writeDB(t, filepath.Join(f.Dir(), "state", "state.db"), "x")
+				r.writeOut(f, "output.json", fmt.Sprintf(`{"paid":{"demo":%d}}`, c.paid))
+				return stepbox.Result{}, nil
+			}
+			res := r.run("collect")
+			if !res.Outcome.OK() || res.CeilingReached != c.reach {
+				t.Fatalf("outcome %+v, CeilingReached %v, want %v", res.Outcome, res.CeilingReached, c.reach)
 			}
 		})
 	}

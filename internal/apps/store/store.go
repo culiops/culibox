@@ -537,16 +537,6 @@ func (s *Store) RunsToday(instanceID, trigger string, loc *time.Location) (int, 
 	return n, err
 }
 
-// StartedRuns counts the runs of instanceID that were claimed: every state but
-// skipped (a skipped slot never ran). The runner reads it after its own claim,
-// so 1 means the run is the instance's first (R14: its paid cap is the
-// backfill).
-func (s *Store) StartedRuns(instanceID string) (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM runs WHERE instance_id = ? AND state <> 'skipped'`, instanceID).Scan(&n)
-	return n, err
-}
-
 // MarkOrphansCrashed ends every run still marked running, and its running
 // steps, as failed with class crash: no run can be live in a process that has
 // just started, so those belong to a CuliBox that stopped mid-run. It returns
@@ -652,6 +642,15 @@ func (s *Store) AddLedger(instanceID, month, source string, requests int, usd fl
 			instanceID, month, source, requests, usd)
 		return err
 	})
+}
+
+// HasLedger reports whether the instance's source has a ledger row in any
+// month, even one of 0 requests: the source was charged before, so a run is
+// no longer its first (R14 backfill).
+func (s *Store) HasLedger(instanceID, source string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM ledger WHERE instance_id = ? AND source = ?`, instanceID, source).Scan(&n)
+	return n > 0, err
 }
 
 // MonthUSD is the total usd the ledger holds for the instance in month

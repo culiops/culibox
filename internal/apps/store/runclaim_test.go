@@ -80,29 +80,3 @@ func TestInsertRunAfterDeleteInstanceIsRefused(t *testing.T) {
 		t.Fatalf("orphan runs: %+v", runs)
 	}
 }
-
-// StartedRuns counts the runs of an instance that were claimed (any state but
-// skipped): a skipped slot never ran, so it does not make a later run "not the
-// first" (R14 backfill).
-func TestStartedRunsSkipsSkippedSlots(t *testing.T) {
-	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "proj", "a"))
-	s.InsertInstance(inst("i2", "proj", "b"))
-	if n, err := s.StartedRuns("i1"); err != nil || n != 0 {
-		t.Fatalf("no runs: %d, %v", n, err)
-	}
-	s.InsertRun(claim("s1", "i1", StateSkipped))
-	if n, _ := s.StartedRuns("i1"); n != 0 {
-		t.Fatalf("a skipped slot counted: %d", n)
-	}
-	s.InsertRun(claim("r1", "i1", StateRunning))
-	s.InsertRun(claim("r2", "i2", StateRunning))
-	if n, _ := s.StartedRuns("i1"); n != 1 {
-		t.Fatalf("one claimed run: %d", n)
-	}
-	r := claim("r1", "i1", StateFailed)
-	s.UpdateRun(r)
-	if n, _ := s.StartedRuns("i1"); n != 1 {
-		t.Fatalf("an ended run still counts: %d", n)
-	}
-}

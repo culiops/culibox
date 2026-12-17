@@ -20,6 +20,7 @@ import (
 
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/stepbox"
@@ -39,6 +40,9 @@ type countingBox struct {
 	prepared []string
 	removed  []string
 	runsGone []string
+	// onRemove runs before a step folder is removed: the step's outputs are
+	// kept by then.
+	onRemove func(f *stepbox.Folder)
 }
 
 func (b *countingBox) Prepare(s stepbox.Spec) (*stepbox.Folder, error) {
@@ -54,7 +58,11 @@ func (b *countingBox) Prepare(s stepbox.Spec) (*stepbox.Folder, error) {
 func (b *countingBox) Remove(f *stepbox.Folder) error {
 	b.mu.Lock()
 	b.removed = append(b.removed, filepath.Base(f.Dir()))
+	hook := b.onRemove
 	b.mu.Unlock()
+	if hook != nil {
+		hook(f)
+	}
 	return b.fakeBox.Remove(f)
 }
 
@@ -514,8 +522,10 @@ func TestWhenFalseSkipsVisible(t *testing.T) {
 	}
 }
 
-// D10: a `when` that cannot be read is false (the step is skipped and says why).
-func TestWhenUnreadableSkips(t *testing.T) {
+// D10 (I1): a `when` whose value cannot be checked is the when-step breaking
+// its contract, not a false condition: the step fails schema_invalid, the run
+// fails, its dependants do not start.
+func TestWhenUnreadableFailsTheStep(t *testing.T) {
 	for name, out := range map[string]string{
 		"field missing":    `{"paid":{"demo":1}}`,
 		"not a number":     `{"count":"three","paid":{"demo":1}}`,
@@ -531,12 +541,53 @@ func TestWhenUnreadableSkips(t *testing.T) {
 				return stepbox.Result{}, nil
 			}
 			row := r.runNow()
-			wantStep(t, r.steps(row.ID)["think"], store.StateSkipped, "", "collect.count")
-			if r.callsOf("think") != 0 {
-				t.Fatal("the agent ran")
+			wantRun(t, row, store.StateFailed, ClassSchemaInvalid)
+			steps := r.steps(row.ID)
+			wantStep(t, steps["think"], store.StateFailed, ClassSchemaInvalid, "collect.count")
+			wantStep(t, steps["check"], store.StateNotRun, "", "input step think did not finish")
+			wantStep(t, steps["report"], store.StateNotRun, "", "input step")
+			if r.callsOf("think") != 0 || r.callsOf("report") != 0 {
+				t.Fatalf("calls %v", r.calls)
 			}
 		})
 	}
+}
+
+// I1: a kept output.json that is not safe to read fails the `when` step as a
+// crash.
+func TestWhenUnsafeReadIsCrash(t *testing.T) {
+	r := newRunRig(t)
+	secret := filepath.Join(t.TempDir(), "secret.json")
+	os.WriteFile(secret, []byte(`{"count":5}`), 0o600)
+	r.box.onRemove = func(f *stepbox.Folder) {
+		if filepath.Base(f.Dir()) != "collect" {
+			return
+		}
+		kept := filepath.Join(r.inst, "runs", filepath.Base(filepath.Dir(f.Dir())), "collect", "output.json")
+		os.Remove(kept)
+		if err := os.Symlink(secret, kept); err != nil {
+			t.Error(err)
+		}
+	}
+	row := r.runNow()
+	wantRun(t, row, store.StateFailed, ClassCrash)
+	wantStep(t, r.steps(row.ID)["think"], store.StateFailed, ClassCrash, "collect")
+	if r.callsOf("think") != 0 {
+		t.Fatal("the agent ran on a value read through a link")
+	}
+}
+
+// M1: a `when` that does not parse fails the run, not only the step row.
+func TestWhenThatDoesNotParseFailsTheRun(t *testing.T) {
+	r := newRunRig(t)
+	r.withSteps(func(st *manifest.Step) {
+		if st.ID == "think" {
+			st.When = "collect.count is big"
+		}
+	})
+	row := r.runNow()
+	wantRun(t, row, store.StateFailed, ClassCrash)
+	wantStep(t, r.steps(row.ID)["think"], store.StateFailed, ClassCrash, "condition")
 }
 
 // D9: the checker's `retry` re-runs the agent once, as a new session with the
@@ -734,11 +785,53 @@ func TestRunRecordsVersions(t *testing.T) {
 	}
 }
 
-// R14: the instance's first run gets the backfill cap; later runs the per-run
-// cap. Skipped slots do not count as runs.
+// withSteps runs the rig on a copy of the fixture whose steps edit changed.
+func (r *runRig) withSteps(edit func(st *manifest.Step)) {
+	m := *r.app.Manifest
+	m.Steps = slices.Clone(m.Steps)
+	for i := range m.Steps {
+		edit(&m.Steps[i])
+	}
+	app := *r.app
+	app.Manifest = &m
+	r.runner.cfg.App = func(string) (*catalog.App, bool) { return &app, true }
+}
+
+// M6: an agent step that leaves the model to the account records the model
+// the stream's init line names, or "default" when it names none.
+func TestRunRecordsTheModelTheAgentRanWith(t *testing.T) {
+	for _, c := range []struct{ name, init, want string }{
+		{"named in the init line", `{"type":"system","subtype":"init","model":"claude-sonnet-4-5"}`, "claude-sonnet-4-5"},
+		{"not named", `{"type":"system","subtype":"init"}`, "default"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRunRig(t)
+			r.withSteps(func(st *manifest.Step) {
+				if st.ID == "think" {
+					st.Model = ""
+				}
+			})
+			r.play["think"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				return stepbox.Result{Stdout: []byte(c.init + "\n" + stream(sessionOf(s), goodOutput, 0.25))}, nil
+			}
+			row := r.runNow()
+			wantRun(t, row, store.StateSucceeded, ClassOK)
+			if row.Model != c.want {
+				t.Fatalf("model %q, want %q", row.Model, c.want)
+			}
+		})
+	}
+}
+
+// R14 (M4 ruling): a paid source gets the backfill cap until its first ledger
+// row. A run that failed before its paid step does not use the backfill up.
 func TestRunFirstRunGetsTheBackfillCap(t *testing.T) {
 	r := newRunRig(t)
-	r.st.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaaa", InstanceID: testInst, Trigger: "schedule", State: store.StateSkipped, AppVersion: "1.0.0"})
+	r.setProject(func(p *needs.Project) { p.AWSConnections = nil })
+	wantRun(t, r.runNow(), store.StateFailed, ClassNeedUnmet)
+	r.setProject(func(p *needs.Project) {
+		p.AWSConnections = []needs.AWSConn{{Name: "main", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1"}}
+	})
 	r.runNow()
 	r.runNow()
 	if got := r.envs["collect"]; len(got) != 2 || got[0]["APP_PAID_DEMO_PER_RUN"] != "100" || got[1]["APP_PAID_DEMO_PER_RUN"] != "20" {
@@ -763,6 +856,26 @@ func TestRunAtCeilingPausesBeforeTheStep(t *testing.T) {
 		t.Fatalf("audit %+v", r.audit.rows)
 	}
 	wantStep(t, r.steps(row.ID)["think"], store.StateNotRun, "", "input step collect")
+}
+
+// M5 ruling: the charge that brings the month to its ceiling pauses the
+// instance in the same run (audited); the rest of the run, which spends
+// nothing paid, still goes out.
+func TestRunPausesWhenAChargeReachesTheCeiling(t *testing.T) {
+	r := newRunRig(t)
+	r.st.AddLedger(testInst, "2026-12", "demo", 490, 4.90)
+	r.play["collect"] = r.collectWith(`{"count":3,"paid":{"demo":10}}`)
+	row := r.runNow()
+	wantRun(t, row, store.StateSucceeded, ClassOK)
+	if in := r.instance(); in.Paused != apps.PausedBudgetCeiling {
+		t.Fatalf("paused %q, want budget_ceiling now", in.Paused)
+	}
+	if len(r.audit.rows) != 1 || r.audit.rows[0].Action != apps.ActionPaused {
+		t.Fatalf("audit %+v", r.audit.rows)
+	}
+	if r.callsOf("report") != 1 {
+		t.Fatalf("calls %v", r.calls)
+	}
 }
 
 // A need the person confirmed that is gone at run time fails its step as
@@ -813,6 +926,69 @@ func TestStepNeedUnmetAtRunTime(t *testing.T) {
 	wantStep(t, r.steps(row.ID)["collect"], store.StateFailed, ClassNeedUnmet, "ce.us-east-1.amazonaws.com")
 	if len(r.calls) != 0 {
 		t.Fatalf("calls %v", r.calls)
+	}
+}
+
+// M2: CuliBox stopping at the retry decision is crash "CuliBox stopped"
+// (R19), never check_failed "after its one retry".
+func TestStopAtTheRetryDecisionIsCrash(t *testing.T) {
+	t.Run("shape retry", func(t *testing.T) {
+		r := newRunRig(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r.play["think"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			cancel()
+			return stepbox.Result{Stdout: []byte(stream(sessionOf(s), `{"headline":"","notes":[]}`, 0.1))}, nil
+		}
+		row, err := r.runner.Run(ctx, Request{InstanceID: testInst, Trigger: "now"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantRun(t, row, store.StateFailed, ClassCrash)
+		if !strings.Contains(row.Reason, "CuliBox stopped") || r.callsOf("think") != 1 {
+			t.Fatalf("reason %q, calls %v", row.Reason, r.calls)
+		}
+	})
+	t.Run("checker retry", func(t *testing.T) {
+		r := newRunRig(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r.play["check"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			cancel()
+			r.out(f, "output.json", `{"check":"retry","message":"again"}`)
+			return stepbox.Result{}, nil
+		}
+		row, err := r.runner.Run(ctx, Request{InstanceID: testInst, Trigger: "now"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantRun(t, row, store.StateFailed, ClassCrash)
+		if !strings.Contains(row.Reason, "CuliBox stopped") || r.callsOf("think") != 1 {
+			t.Fatalf("reason %q, calls %v", row.Reason, r.calls)
+		}
+	})
+}
+
+// M3: stored choices that cannot be read never fail open: the step crashes
+// before any box.
+func TestUnreadableStoredChoicesCrash(t *testing.T) {
+	for name, c := range map[string]store.Confirmed{
+		"picks":      {Picks: `{"demo":`, SourcesOn: `["demo"]`},
+		"sources on": {Picks: `{"demo":"main"}`, SourcesOn: `["demo"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRunRig(t)
+			c.Version, c.ConfirmedNeeds, c.NeedsHash = "1.0.0", "{}", "h"
+			if err := r.st.SetConfirmed(testInst, c); err != nil {
+				t.Fatal(err)
+			}
+			row := r.runNow()
+			wantRun(t, row, store.StateFailed, ClassCrash)
+			wantStep(t, r.steps(row.ID)["collect"], store.StateFailed, ClassCrash, "")
+			if len(r.calls) != 0 {
+				t.Fatalf("calls %v", r.calls)
+			}
+		})
 	}
 }
 
@@ -892,16 +1068,11 @@ func TestRunStopsWhenCancelled(t *testing.T) {
 	r := newRunRig(t)
 	// A copy of the fixture where think depends on nothing, so only the stop
 	// keeps it from starting.
-	m := *r.app.Manifest
-	m.Steps = slices.Clone(m.Steps)
-	for i := range m.Steps {
-		if m.Steps[i].ID == "think" {
-			m.Steps[i].Inputs, m.Steps[i].When = nil, ""
+	r.withSteps(func(st *manifest.Step) {
+		if st.ID == "think" {
+			st.Inputs, st.When = nil, ""
 		}
-	}
-	app := *r.app
-	app.Manifest = &m
-	r.runner.cfg.App = func(string) (*catalog.App, bool) { return &app, true }
+	})
 
 	stopped := func(cancel func()) player {
 		return func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {

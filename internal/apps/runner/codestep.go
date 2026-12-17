@@ -45,6 +45,7 @@ type StepStore interface {
 	UpdateStep(store.Step) error
 	AddLedger(instanceID, month, source string, requests int, usd float64) error
 	MonthUSD(instanceID, month string) (float64, error)
+	HasLedger(instanceID, source string) (bool, error)
 }
 
 const (
@@ -102,9 +103,6 @@ type CodeStep struct {
 	// Attempt is 1 for the first try of this step in this run, 2 for the
 	// checker's re-run (D9). A later attempt replaces the kept outputs.
 	Attempt int
-	// FirstRun: this is the instance's first run, so a paid source's run cap is
-	// its backfill_requests instead of per_run_requests (R14).
-	FirstRun bool
 	// PaidSoFar is what earlier steps of this run were charged, by source: the
 	// run's request cap is shared across its steps (spec §10.2). The caller adds
 	// each CodeResult.Paid to it.
@@ -120,8 +118,9 @@ type CodeResult struct {
 	// Stdout is the step's kept stdout, for the caller's log. It is the app's
 	// own text: untrusted. The step's stderr is deliberately not returned.
 	Stdout []byte
-	// CeilingReached: the step did not start because a paid source has nothing
-	// left of this month's ceiling (the run pauses the instance, §8 layer 5).
+	// CeilingReached: this month's paid-API ceiling is reached, either before
+	// the step (a paid source had nothing left, so it did not start) or by its
+	// own charge. The run pauses the instance (§8 layer 5).
 	CeilingReached bool
 }
 
@@ -146,7 +145,7 @@ func (e *CodeExecutor) Run(ctx context.Context, cs CodeStep) (CodeResult, error)
 		cs.Attempt = 1
 	}
 	now := e.now()
-	srcs, err := e.paidSources(cs, now)
+	srcs, ceiling, err := e.paidSources(cs, now)
 	if err != nil {
 		return CodeResult{}, err
 	}
@@ -155,6 +154,15 @@ func (e *CodeExecutor) Run(ctx context.Context, cs CodeStep) (CodeResult, error)
 		return CodeResult{}, err
 	}
 	res, ledgerErr := e.attempt(ctx, cs, instDir, now, srcs)
+	if ledgerErr == nil && len(res.Paid) > 0 && !res.CeilingReached {
+		// §8 layer 5: the charge that brings the month to its ceiling pauses
+		// the instance now, not when the next run is refused.
+		spent, err := e.store.MonthUSD(cs.Instance.ID, now.Format("2006-01"))
+		if err != nil {
+			log.Printf("apps: reading the month's paid total of %s: %v", cs.Instance.ID, err)
+		}
+		res.CeilingReached = err != nil || spent >= ceiling-1e-9 // an unreadable total fails closed
+	}
 	paid := 0
 	for _, n := range res.Paid {
 		paid += n
@@ -182,12 +190,12 @@ type paidSource struct {
 }
 
 // paidSources works out which paid sources the step gets and each one's cap
-// (R14): the run's cap (backfill on the first run, else per_run_requests) less
+// (R14): the run's cap (backfill while the source has no ledger row, else per_run_requests) less
 // what earlier steps were charged, or the month's remainder divided by the
 // price, whichever is smaller. The month's ceiling is the total of the on
 // sources' per_month_usd, or this month's raised ceiling; the spend is the
 // ledger's total, which is what the ceiling is checked against everywhere.
-func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, error) {
+func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, float64, error) {
 	m := cs.App.Manifest
 	var on []string
 	_ = json.Unmarshal([]byte(cs.Instance.SourcesOn), &on)
@@ -232,19 +240,25 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, er
 		if !haveSpent {
 			var err error
 			if spent, err = e.store.MonthUSD(cs.Instance.ID, month); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			haveSpent = true
 		}
+		// A source with no ledger row yet is on its first paid run (R14): its
+		// cap is the backfill until a step of it is settled.
+		charged, err := e.store.HasLedger(cs.Instance.ID, n)
+		if err != nil {
+			return nil, 0, err
+		}
 		runCap := pa.PerRunRequests
-		if cs.FirstRun {
+		if !charged {
 			runCap = pa.BackfillRequests
 		}
 		runLeft := max(runCap-cs.PaidSoFar[n], 0)
 		monthLeft := max(int(math.Floor((ceiling-spent)/pa.USDPerRequest+1e-6)), 0)
 		out = append(out, paidSource{name: n, price: pa.USDPerRequest, cap: min(runLeft, monthLeft), monthLeft: monthLeft})
 	}
-	return out, nil
+	return out, ceiling, nil
 }
 
 // envName makes a source or param name into its env spelling.
@@ -559,12 +573,14 @@ func (e *CodeExecutor) settlePaid(cs CodeStep, now time.Time, srcs []paidSource,
 	if over != nil {
 		o = Outcome{Class: ClassBudgetHit, Reason: fmt.Sprintf("the step reported %d paid requests, over its cap of %d", overN, over.cap)}
 	}
+	// Every settled source gets its ledger row, also one of 0 requests: the
+	// row ends the source's backfill (R14), and a step that never started
+	// (a cap of 0, a refusal) never gets here.
 	month := now.Format("2006-01")
 	for _, s := range srcs {
-		if n := paid[s.name]; n > 0 {
-			if err := e.store.AddLedger(cs.Instance.ID, month, s.name, n, float64(n)*s.price); err != nil {
-				return paid, o, err
-			}
+		n := paid[s.name]
+		if err := e.store.AddLedger(cs.Instance.ID, month, s.name, n, float64(n)*s.price); err != nil {
+			return paid, o, err
 		}
 	}
 	return paid, o, nil

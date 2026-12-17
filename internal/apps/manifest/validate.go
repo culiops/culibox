@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -413,6 +414,32 @@ func (v *validator) steps() {
 				v.add(where, "retry_agent.step", "%q %s", r.Step, why)
 			} else if kind[r.Step] != "agent" {
 				v.add(where, "retry_agent.step", "%q must be an agent step", r.Step)
+			}
+		}
+	}
+	v.readAfterChecker()
+}
+
+// readAfterChecker: a step that takes a checked agent step as input must also
+// take its checker, so it runs after the checker's one retry (D9) and never
+// keeps an answer the retry replaced.
+func (v *validator) readAfterChecker() {
+	checkers := map[string][]string{} // agent step -> its checkers
+	for _, s := range v.m.Steps {
+		if s.RetryAgent != nil {
+			checkers[s.RetryAgent.Step] = append(checkers[s.RetryAgent.Step], s.ID)
+		}
+	}
+	for i, s := range v.m.Steps {
+		for k, in := range s.Inputs {
+			for _, c := range checkers[in] {
+				if c != s.ID && !slices.Contains(s.Inputs, c) {
+					where := fmt.Sprintf("steps[%d]", i)
+					if nameRE.MatchString(s.ID) {
+						where = fmt.Sprintf("step %q", s.ID)
+					}
+					v.add(where, fmt.Sprintf("inputs[%d]", k), "%q is checked by %q: take %q as an input too, so this step runs after the check", in, c, c)
+				}
 			}
 		}
 	}
