@@ -10,10 +10,12 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"syscall"
 
 	"github.com/culiops/culibox/internal/boxread"
 )
+
+// ErrBadName means a candidate note name is not acceptable.
+var ErrBadName = errors.New("memhome: bad note name")
 
 // ErrNoRoom means every candidate name for a note was taken by other content.
 var ErrNoRoom = errors.New("memhome: every candidate note name is taken")
@@ -83,7 +85,7 @@ func CopyNote(dst *os.Root, names []string, data []byte) (written string, same b
 	}()
 	for _, name := range names {
 		if !NoteNameOK(name) {
-			continue
+			return "", false, ErrBadName
 		}
 		exists, eq, err := existing(dst, name, data)
 		if err != nil {
@@ -96,7 +98,7 @@ func CopyNote(dst *os.Root, names []string, data []byte) (written string, same b
 			continue
 		}
 		if tmp == "" {
-			if tmp, err = writeTemp(dst, data); err != nil {
+			if tmp, err = writeTemp(dst, "", data); err != nil {
 				tmp = ""
 				return "", false, err
 			}
@@ -121,13 +123,15 @@ func CopyNote(dst *os.Root, names []string, data []byte) (written string, same b
 	return "", false, ErrNoRoom
 }
 
-func writeTemp(dst *os.Root, data []byte) (string, error) {
+// writeTemp creates a private random temp file ".tmp-<rand>" in dir ("" or
+// "a/b/") under dst, O_EXCL, 0600, and returns its path.
+func writeTemp(dst *os.Root, dir string, data []byte) (string, error) {
 	for i := 0; i < 5; i++ {
 		var r [6]byte
 		if _, err := rand.Read(r[:]); err != nil {
 			return "", err
 		}
-		tmp := ".tmp-" + hex.EncodeToString(r[:])
+		tmp := dir + ".tmp-" + hex.EncodeToString(r[:])
 		f, err := dst.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if errors.Is(err, fs.ErrExist) {
 			continue
@@ -155,10 +159,16 @@ func writeTemp(dst *os.Root, data []byte) (string, error) {
 // is wantSHA (the copy was never edited). It reports whether it replaced.
 func ReplaceNote(dst *os.Root, name string, data []byte, wantSHA string) (bool, error) {
 	if !NoteNameOK(name) {
-		return false, errors.New("memhome: bad note name")
+		return false, ErrBadName
 	}
 	fi, err := dst.Lstat(name)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > NoteMax {
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > NoteMax {
 		return false, nil
 	}
 	f, _, ok := boxread.OpenIn(dst, name)
@@ -174,51 +184,4 @@ func ReplaceNote(dst *os.Root, name string, data []byte, wantSHA string) (bool, 
 		return false, err
 	}
 	return true, nil
-}
-
-// AppendIndexLine appends line to dst/MEMORY.md on a line of its own, creating
-// the file 0600. A symlink or non-regular MEMORY.md is refused.
-func AppendIndexLine(dst *os.Root, line string) error {
-	line = cleanLine(line)
-	fi, err := dst.Lstat("MEMORY.md")
-	needNL := false
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return err
-	case !fi.Mode().IsRegular():
-		return errors.New("memhome: MEMORY.md is not a regular file")
-	default:
-		if fi.Size() > 0 {
-			rf, _, ok := boxread.OpenIn(dst, "MEMORY.md")
-			if !ok {
-				return errors.New("memhome: cannot read MEMORY.md")
-			}
-			var last [1]byte
-			_, rerr := rf.ReadAt(last[:], fi.Size()-1)
-			rf.Close()
-			if rerr != nil {
-				return rerr
-			}
-			needNL = last[0] != '\n'
-		}
-	}
-	f, err := dst.OpenFile("MEMORY.md", os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !st.Mode().IsRegular() {
-		return errors.New("memhome: MEMORY.md is not a regular file")
-	}
-	out := line + "\n"
-	if needNL {
-		out = "\n" + out
-	}
-	_, err = f.Write([]byte(out))
-	return err
 }

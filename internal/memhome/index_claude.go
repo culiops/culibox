@@ -10,6 +10,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/boxread"
@@ -72,7 +73,7 @@ func HostBlock(index []byte, exclude map[string]bool) []byte {
 		kept = append(kept, rewriteLinks(l))
 	}
 	out := []string{BlockStart}
-	size := len(BlockStart) + 1 + len(BlockEnd)
+	size := len(BlockStart) + 1 + len(BlockEnd) + 1 // each line and the end marker end in a newline on disk
 	for i, l := range kept {
 		rest := len(kept) - i
 		need, needB := 1, len(l)+1
@@ -301,4 +302,51 @@ func IndexLine(boxIndex []byte, boxName, hostName string, note []byte) string {
 		desc = "box note"
 	}
 	return cleanLine("- [" + strings.TrimSuffix(boxName, ".md") + "](" + hostName + ") — " + desc)
+}
+
+// AppendIndexLine appends line to dst/MEMORY.md on a line of its own, creating
+// the file 0600. A symlink or non-regular MEMORY.md is refused.
+func AppendIndexLine(dst *os.Root, line string) error {
+	line = cleanLine(line)
+	fi, err := dst.Lstat("MEMORY.md")
+	needNL := false
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case !fi.Mode().IsRegular():
+		return errors.New("memhome: MEMORY.md is not a regular file")
+	default:
+		if fi.Size() > 0 {
+			rf, _, ok := boxread.OpenIn(dst, "MEMORY.md")
+			if !ok {
+				return errors.New("memhome: cannot read MEMORY.md")
+			}
+			var last [1]byte
+			_, rerr := rf.ReadAt(last[:], fi.Size()-1)
+			rf.Close()
+			if rerr != nil {
+				return rerr
+			}
+			needNL = last[0] != '\n'
+		}
+	}
+	f, err := dst.OpenFile("MEMORY.md", os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("memhome: MEMORY.md is not a regular file")
+	}
+	out := line + "\n"
+	if needNL {
+		out = "\n" + out
+	}
+	_, err = f.Write([]byte(out))
+	return err
 }

@@ -211,3 +211,26 @@ func TestAppendIndexLineRefusesSymlink(t *testing.T) {
 		t.Fatalf("target changed: %q", b)
 	}
 }
+
+func TestCopyNoteBadNameIsNotNoRoom(t *testing.T) {
+	_, _, err := CopyNote(openRoot(t, t.TempDir()), []string{"../x.md"}, []byte("x"))
+	if !errors.Is(err, ErrBadName) || errors.Is(err, ErrNoRoom) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReplaceNoteReturnsLstatErrors(t *testing.T) {
+	d := t.TempDir()
+	if ok, err := ReplaceNote(openRoot(t, d), "gone.md", []byte("x"), "s"); ok || err != nil {
+		t.Fatalf("missing file: %v %v", ok, err)
+	}
+	// a closed root gives an Lstat error that is not NotExist
+	r, err := os.OpenRoot(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	if _, err := ReplaceNote(r, "a.md", []byte("x"), "s"); err == nil {
+		t.Fatal("want the Lstat error")
+	}
+}

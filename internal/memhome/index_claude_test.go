@@ -63,8 +63,8 @@ func TestHostBlockBudget(t *testing.T) {
 		fmt.Fprintf(&sb, "- [N%d](n%d.md) — %s\n", i, i, strings.Repeat("x", 600))
 	}
 	got = HostBlock([]byte(sb.String()), nil)
-	if len(got) > BlockMaxBytes {
-		t.Fatalf("bytes = %d", len(got))
+	if len(got)+1 > BlockMaxBytes {
+		t.Fatalf("bytes = %d", len(got)+1)
 	}
 	if !strings.Contains(string(got), "[More host notes](host/MEMORY.md)") {
 		t.Fatal("no pointer")
@@ -303,5 +303,22 @@ func TestRewriteLinkTarget(t *testing.T) {
 	}
 	if got := RewriteLinkTarget("- [A](ba.md)", "a.md", "z.md"); got != "- [A](ba.md)" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestWrittenBlockWithinByteCap(t *testing.T) {
+	for n := 90; n < 700; n += 13 {
+		var sb strings.Builder
+		for i := 0; i < 60; i++ {
+			fmt.Fprintf(&sb, "- [N%d](n%d.md) — %s\n", i, i, strings.Repeat("x", n))
+		}
+		d, r := convRoot(t)
+		blk := HostBlock([]byte(sb.String()), nil)
+		if _, err := WriteBlock(r, memRel, blk); err != nil {
+			t.Fatal(err)
+		}
+		if got := readIdx(t, d); len(got) > BlockMaxBytes {
+			t.Fatalf("n=%d: block on disk is %d bytes", n, len(got))
+		}
 	}
 }

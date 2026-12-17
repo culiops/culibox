@@ -28,6 +28,13 @@ type SnapshotResult struct {
 	Left  []string // names left out by a cap, sorted
 }
 
+// snapListMax bounds how many src entries are listed; SnapshotOverflow is put
+// in Left when the directory held more.
+const (
+	snapListMax      = SnapshotMaxFiles * 4
+	SnapshotOverflow = "(more entries than the listing limit)"
+)
+
 type snapCand struct {
 	name string
 	size int64
@@ -48,9 +55,22 @@ func SyncSnapshot(src string, dst *os.Root) (SnapshotResult, error) {
 		return res, err
 	}
 	defer sroot.Close()
-	ents, _, ok := boxread.ReadDirIn(sroot, ".", SnapshotMaxFiles*4)
+	ents, more, ok := boxread.ReadDirIn(sroot, ".", snapListMax)
 	if !ok {
 		return res, errors.New("memhome: cannot list " + src)
+	}
+	if more {
+		// The listing is partial: MEMORY.md must still be considered.
+		res.Left = append(res.Left, SnapshotOverflow)
+		listed := false
+		for _, e := range ents {
+			if e.Name == "MEMORY.md" {
+				listed = true
+			}
+		}
+		if fi, err := sroot.Lstat("MEMORY.md"); !listed && err == nil && fi.Mode().IsRegular() {
+			ents = append(ents, boxread.Entry{Name: "MEMORY.md", Size: fi.Size()})
+		}
 	}
 	var cands []snapCand
 	for _, e := range ents {
@@ -102,7 +122,7 @@ func SyncSnapshot(src string, dst *os.Root) (SnapshotResult, error) {
 	for _, k := range keep {
 		want[k.name] = true
 	}
-	// Remove what is not kept (gone files, stale temp files, anything foreign).
+	// Remove what is not kept: gone files, stale .tmp-* leftovers, anything foreign (dst only).
 	cur, _, ok := boxread.ReadDirIn(dst, ".", 1<<20)
 	if !ok {
 		return res, errors.New("memhome: cannot list snapshot dir")
@@ -131,25 +151,19 @@ func SyncSnapshot(src string, dst *os.Root) (SnapshotResult, error) {
 	return res, nil
 }
 
-// writeReplace writes data to name through a temp file and rename, mode 0600.
+// hookBeforeRename lets a test interleave a second writer.
+var hookBeforeRename func()
+
+// writeReplace writes data to name through a private random temp file in the
+// same directory and a rename, mode 0600. It never touches another writer's temp.
 func writeReplace(root *os.Root, name string, data []byte) error {
-	dir, base := path.Split(name)
-	tmp := dir + ".culibox-" + base + ".tmp"
-	_ = root.Remove(tmp)
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	dir, _ := path.Split(name)
+	tmp, err := writeTemp(root, dir, data)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Chmod(0o600)
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = root.Remove(tmp)
-		return err
+	if hookBeforeRename != nil {
+		hookBeforeRename()
 	}
 	if err := root.Rename(tmp, name); err != nil {
 		_ = root.Remove(tmp)

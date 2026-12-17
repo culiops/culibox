@@ -183,3 +183,66 @@ func TestSyncSnapshotUpdatesInPlace(t *testing.T) {
 		t.Fatalf("dst = %v", got)
 	}
 }
+
+func TestWriteReplaceInterleavedWritersBothComplete(t *testing.T) {
+	d := t.TempDir()
+	r := openRoot(t, d)
+	inner := false
+	hookBeforeRename = func() {
+		if inner {
+			return
+		}
+		inner = true
+		if err := writeReplace(r, "a.md", []byte("second writer")); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { hookBeforeRename = nil })
+	if err := writeReplace(r, "a.md", []byte("first writer")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(d, "a.md"))
+	if err != nil || (string(b) != "first writer" && string(b) != "second writer") {
+		t.Fatalf("got %q %v", b, err)
+	}
+	if got := names(t, d); !eq(got, []string{"a.md"}) {
+		t.Fatalf("temp left over: %v", got)
+	}
+}
+
+func TestSyncSnapshotSweepsStaleTemps(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeF(t, filepath.Join(src, "a.md"), []byte("a"))
+	writeF(t, filepath.Join(dst, ".culibox-a.md.tmp"), []byte("x"))
+	writeF(t, filepath.Join(dst, ".tmp-abc"), []byte("x"))
+	if _, err := SyncSnapshot(src, openRoot(t, dst)); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, dst); !eq(got, []string{"a.md"}) {
+		t.Fatalf("dst = %v", got)
+	}
+}
+
+func TestSyncSnapshotHugeDirKeepsMemoryIndex(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	for i := 0; i < snapListMax+100; i++ {
+		writeF(t, filepath.Join(src, fmt.Sprintf("n%05d.md", i)), []byte("x"))
+	}
+	writeF(t, filepath.Join(src, "MEMORY.md"), []byte("# idx\n"))
+	res, err := SyncSnapshot(src, openRoot(t, dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, "MEMORY.md")); err != nil || string(b) != "# idx\n" {
+		t.Fatalf("MEMORY.md = %q %v", b, err)
+	}
+	found := false
+	for _, l := range res.Left {
+		if l == SnapshotOverflow {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("overflow not recorded: Left has %d entries", len(res.Left))
+	}
+}

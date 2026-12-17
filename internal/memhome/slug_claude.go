@@ -4,9 +4,11 @@
 package memhome
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // ClaudeProjectSlug is Claude Code's project-dir name for p: every rune outside
@@ -50,8 +52,8 @@ func ClaudeProjectRoot(cwd string) string {
 // gitfileRoot resolves the .git file in dir: the main tree when it names a
 // worktree admin dir whose commondir is a ".git", else dir itself.
 func gitfileRoot(dir string) string {
-	b, err := os.ReadFile(filepath.Join(dir, ".git"))
-	if err != nil {
+	b, ok := readSmall(filepath.Join(dir, ".git"))
+	if !ok {
 		return dir
 	}
 	line, _, _ := strings.Cut(string(b), "\n")
@@ -63,8 +65,8 @@ func gitfileRoot(dir string) string {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(dir, p)
 	}
-	cd, err := os.ReadFile(filepath.Join(p, "commondir"))
-	if err != nil {
+	cd, ok := readSmall(filepath.Join(p, "commondir"))
+	if !ok {
 		return dir
 	}
 	common := strings.TrimSpace(string(cd))
@@ -76,4 +78,28 @@ func gitfileRoot(dir string) string {
 		return dir
 	}
 	return filepath.Dir(common)
+}
+
+const smallMax = 4 << 10
+
+// readSmall reads a regular file of at most 4 KiB without following a symlink
+// and without blocking on a FIFO. Anything else is ok=false.
+func readSmall(p string) ([]byte, bool) {
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > smallMax {
+		return nil, false
+	}
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(f, smallMax+1))
+	if err != nil || len(b) > smallMax {
+		return nil, false
+	}
+	return b, true
 }

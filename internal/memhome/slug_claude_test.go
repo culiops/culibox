@@ -4,7 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func gitIn(t *testing.T, dir string, args ...string) {
@@ -108,4 +111,61 @@ func TestClaudeProjectRootGitfileWithoutCommondir(t *testing.T) {
 	if got := ClaudeProjectRoot(sub); got != proj {
 		t.Fatalf("got %q want %q", got, proj)
 	}
+}
+
+func rootOrFast(t *testing.T, dir, want string) {
+	t.Helper()
+	done := make(chan string, 1)
+	go func() { done <- ClaudeProjectRoot(dir) }()
+	select {
+	case got := <-done:
+		if got != want {
+			t.Fatalf("got %q want %q", got, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ClaudeProjectRoot blocked")
+	}
+}
+
+func TestClaudeProjectRootGitFifo(t *testing.T) {
+	d := realTemp(t)
+	if err := syscall.Mkfifo(filepath.Join(d, ".git"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rootOrFast(t, d, d)
+}
+
+func TestClaudeProjectRootGitSymlink(t *testing.T) {
+	base, main := mainRepo(t)
+	d := filepath.Join(base, "proj")
+	if err := os.Mkdir(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(main, ".git"), filepath.Join(d, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	rootOrFast(t, d, d) // never followed: the dir holding the link
+}
+
+func TestClaudeProjectRootOversize(t *testing.T) {
+	d := realTemp(t)
+	big := "gitdir: /x\n" + strings.Repeat("a", 5000)
+	if err := os.WriteFile(filepath.Join(d, ".git"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rootOrFast(t, d, d)
+}
+
+func TestClaudeProjectRootCommondirFifoOrSymlink(t *testing.T) {
+	base, main := mainRepo(t)
+	wt := filepath.Join(base, "wt")
+	gitIn(t, main, "worktree", "add", "-q", wt)
+	cd := filepath.Join(main, ".git", "worktrees", "wt", "commondir")
+	if err := os.Remove(cd); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(cd, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rootOrFast(t, wt, wt)
 }
