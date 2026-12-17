@@ -69,7 +69,7 @@ func (s *Store) provision(r Resolved) error {
 			log.Printf("account %q: .claude.json left as it is: %v", r.Name, err)
 		}
 	}
-	return s.syncInherit(cr, r.InheritPersonal)
+	return s.syncInherit(cr, r.InheritPersonal, r.Provider == ProviderClaude)
 }
 
 // writeScript extracts the statusLine script, rewriting it only when the
@@ -119,7 +119,7 @@ func (s *Store) mergeSettings(cr *os.Root) error {
 	return writeFileAtomic(cr, "settings.json", b, 0o600)
 }
 
-func (s *Store) syncInherit(cr *os.Root, on bool) error {
+func (s *Store) syncInherit(cr *os.Root, on, claude bool) error {
 	var man manifest
 	if b, err := cr.ReadFile(manifestName); err == nil {
 		_ = json.Unmarshal(b, &man)
@@ -144,6 +144,11 @@ func (s *Store) syncInherit(cr *os.Root, on bool) error {
 		}
 		if err := s.syncSettings(cr, false, &man); err != nil {
 			return err
+		}
+		if claude {
+			if err := s.syncMemoryLinks(cr, false); err != nil {
+				return err
+			}
 		}
 		return writeManifest(cr, manifest{})
 	}
@@ -186,6 +191,11 @@ func (s *Store) syncInherit(cr *os.Root, on bool) error {
 	}
 	if err := s.syncSettings(cr, true, &man); err != nil {
 		return err
+	}
+	if claude {
+		if err := s.syncMemoryLinks(cr, true); err != nil {
+			return err
+		}
 	}
 	return writeManifest(cr, man)
 }

@@ -585,3 +585,35 @@ func TestBuild_LoginModePromptCannotFakeAskFirst(t *testing.T) {
 		t.Fatalf("err = %v, want ErrAccountConflict", err)
 	}
 }
+
+type fakeMemoryAccounts struct {
+	fakeAccounts
+	gotName, gotCwd string
+	err             error
+}
+
+func (f *fakeMemoryAccounts) LinkProjectMemory(name, cwd string) error {
+	f.gotName, f.gotCwd = name, cwd
+	return f.err
+}
+
+func TestLauncherLinkProjectMemoryDelegates(t *testing.T) {
+	l := New(nil, fakeResolver{}, nil)
+	if err := l.LinkProjectMemory("work", "/r"); err != nil {
+		t.Fatalf("no accounts installed: nothing to link, got %v", err)
+	}
+	l.SetAccounts(fakeAccounts{})
+	if err := l.LinkProjectMemory("work", "/r"); err != nil {
+		t.Fatalf("a resolver without it: no-op, got %v", err)
+	}
+	f := &fakeMemoryAccounts{fakeAccounts: fakeAccounts{}}
+	l.SetAccounts(f)
+	if err := l.LinkProjectMemory("work", "/r"); err != nil || f.gotName != "work" || f.gotCwd != "/r" {
+		t.Fatalf("delegate: %v %q %q", err, f.gotName, f.gotCwd)
+	}
+	boom := errors.New("boom")
+	f.err = boom
+	if err := l.LinkProjectMemory("work", "/r"); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the resolver's", err)
+	}
+}

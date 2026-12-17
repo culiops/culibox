@@ -454,6 +454,7 @@ func TestReconcileRestoresLogin(t *testing.T) {
 // The production launcher is the one object the Manager holds, so it must keep
 // answering both resolvers, or a real login spawn would be refused.
 var (
-	_ LoginDirResolver   = (*launcher.AgentLauncher)(nil)
-	_ AccountForResolver = (*launcher.AgentLauncher)(nil)
+	_ LoginDirResolver    = (*launcher.AgentLauncher)(nil)
+	_ ProjectMemoryLinker = (*launcher.AgentLauncher)(nil)
+	_ AccountForResolver  = (*launcher.AgentLauncher)(nil)
 )
