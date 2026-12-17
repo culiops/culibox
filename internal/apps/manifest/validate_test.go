@@ -77,6 +77,10 @@ func TestValidate(t *testing.T) {
 
 		// steps: ids, order, when
 		{"step id duplicate", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Steps[3].ID = "collect" }, []string{`step "collect"`, "id", "twice"}},
+		{"agent answer tested by a when before its checker", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			r := step(t, m, "report")
+			r.Inputs, r.When = []string{"collect"}, "think.count > 0"
+		}, []string{`step "report"`, "when", "think", "check"}},
 		{"agent answer read before its checker", func(t *testing.T, m *Manifest, f fstest.MapFS) {
 			step(t, m, "report").Inputs = []string{"collect", "think"}
 		}, []string{`step "report"`, "inputs", "think", "check"}},

@@ -645,8 +645,8 @@ func (s *Store) AddLedger(instanceID, month, source string, requests int, usd fl
 }
 
 // HasLedger reports whether the instance's source has a ledger row in any
-// month, even one of 0 requests: the source was charged before, so a run is
-// no longer its first (R14 backfill).
+// month: a request of it was paid for, so a run is no longer its first (R14
+// backfill).
 func (s *Store) HasLedger(instanceID, source string) (bool, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM ledger WHERE instance_id = ? AND source = ?`, instanceID, source).Scan(&n)

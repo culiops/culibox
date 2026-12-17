@@ -420,9 +420,9 @@ func (v *validator) steps() {
 	v.readAfterChecker()
 }
 
-// readAfterChecker: a step that takes a checked agent step as input must also
-// take its checker, so it runs after the checker's one retry (D9) and never
-// keeps an answer the retry replaced.
+// readAfterChecker: a step that takes a checked agent step as input, or names
+// it in its `when`, must also take its checker as input, so it runs after the
+// checker's one retry (D9) and never uses an answer the retry replaced.
 func (v *validator) readAfterChecker() {
 	checkers := map[string][]string{} // agent step -> its checkers
 	for _, s := range v.m.Steps {
@@ -431,15 +431,28 @@ func (v *validator) readAfterChecker() {
 		}
 	}
 	for i, s := range v.m.Steps {
+		where := fmt.Sprintf("steps[%d]", i)
+		if nameRE.MatchString(s.ID) {
+			where = fmt.Sprintf("step %q", s.ID)
+		}
 		for k, in := range s.Inputs {
 			for _, c := range checkers[in] {
 				if c != s.ID && !slices.Contains(s.Inputs, c) {
-					where := fmt.Sprintf("steps[%d]", i)
-					if nameRE.MatchString(s.ID) {
-						where = fmt.Sprintf("step %q", s.ID)
-					}
 					v.add(where, fmt.Sprintf("inputs[%d]", k), "%q is checked by %q: take %q as an input too, so this step runs after the check", in, c, c)
 				}
+			}
+		}
+		// A `when` reads the agent's answer too (D10).
+		if s.When == "" {
+			continue
+		}
+		w, err := ParseWhen(s.When)
+		if err != nil {
+			continue // reported by steps()
+		}
+		for _, c := range checkers[w.Step] {
+			if c != s.ID && !slices.Contains(s.Inputs, c) {
+				v.add(where, "when", "%q reads %q, which is checked by %q: take %q as an input too, so this step runs after the check", s.When, w.Step, c, c)
 			}
 		}
 	}

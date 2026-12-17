@@ -858,6 +858,36 @@ func TestRunAtCeilingPausesBeforeTheStep(t *testing.T) {
 	wantStep(t, r.steps(row.ID)["think"], store.StateNotRun, "", "input step collect")
 }
 
+// Round 2 #1: "the source has a ledger row" is decided once per run. On a
+// first run, a second paid step of the same source still shares the backfill
+// cap, less what the first one was charged.
+func TestRunFirstRunTwoPaidStepsShareTheBackfill(t *testing.T) {
+	r := newRunRig(t)
+	m := *r.app.Manifest
+	m.Steps = slices.Clone(m.Steps)
+	more := m.Steps[0]
+	more.ID, more.State = "collect2", "read"
+	m.Steps = slices.Insert(m.Steps, 1, more)
+	app := *r.app
+	app.Manifest = &m
+	r.runner.cfg.App = func(string) (*catalog.App, bool) { return &app, true }
+	r.play["collect"] = r.collectWith(`{"count":3,"paid":{"demo":25}}`)
+	r.play["collect2"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		r.out(f, "output.json", `{"paid":{"demo":5}}`)
+		return stepbox.Result{}, nil
+	}
+	row := r.runNow()
+	wantRun(t, row, store.StateSucceeded, ClassOK)
+	if got := r.envs["collect2"]; len(got) != 1 || got[0]["APP_PAID_DEMO_PER_RUN"] != "75" {
+		t.Fatalf("collect2 env %v, want the backfill's 100 less 25", got)
+	}
+	var paid map[string]int
+	json.Unmarshal([]byte(row.PaidRequests), &paid)
+	if paid["demo"] != 30 {
+		t.Fatalf("paid %v", paid)
+	}
+}
+
 // M5 ruling: the charge that brings the month to its ceiling pauses the
 // instance in the same run (audited); the rest of the run, which spends
 // nothing paid, still goes out.
@@ -948,6 +978,8 @@ func TestStopAtTheRetryDecisionIsCrash(t *testing.T) {
 		if !strings.Contains(row.Reason, "CuliBox stopped") || r.callsOf("think") != 1 {
 			t.Fatalf("reason %q, calls %v", row.Reason, r.calls)
 		}
+		// The step row says what the run row says.
+		wantStep(t, r.steps(row.ID)["think"], store.StateFailed, ClassCrash, "CuliBox stopped")
 	})
 	t.Run("checker retry", func(t *testing.T) {
 		r := newRunRig(t)

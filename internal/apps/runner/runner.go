@@ -150,7 +150,8 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	x := &run{
 		r: r, ctx: ctx, in: in, app: app, row: row, instDir: instDir,
 		ends: map[string]stepEnd{}, attempts: map[string]int{}, retried: map[string]bool{},
-		paid: map[string]int{}, prompts: map[string]string{},
+		lastRow: map[string]store.Step{},
+		paid:    map[string]int{}, prompts: map[string]string{},
 	}
 	fatal := x.steps()
 	if err := r.cfg.Box.RemoveRun(row.ID); err != nil {
@@ -196,10 +197,12 @@ type run struct {
 	instDir string
 
 	ends     map[string]stepEnd
-	attempts map[string]int    // by step id, the last attempt number used
-	retried  map[string]bool   // agent steps that used their one retry (D9)
-	paid     map[string]int    // by source, what the run was charged (R14)
-	prompts  map[string]string // by agent step, sha256[:12] of its prompt file
+	attempts map[string]int        // by step id, the last attempt number used
+	retried  map[string]bool       // agent steps that used their one retry (D9)
+	charged  map[string]bool       // paid sources with a ledger row at run start (R14)
+	lastRow  map[string]store.Step // by agent step, its last attempt's row
+	paid     map[string]int        // by source, what the run was charged (R14)
+	prompts  map[string]string     // by agent step, sha256[:12] of its prompt file
 	models   []string
 	cost     float64
 	retries  int
@@ -220,6 +223,19 @@ func (x *run) fail(step string, c Class, reason string) {
 // fatal for the run (the store failing); everything else is in x.
 func (x *run) steps() error {
 	m := x.app.Manifest
+	// The run's one backfill decision (R14): which paid sources were paid for
+	// before this run. Every step of the run uses it.
+	x.charged = map[string]bool{}
+	for name, src := range m.Sources {
+		if src.PaidAPI == nil {
+			continue
+		}
+		ok, err := x.r.cfg.Store.HasLedger(x.in.ID, name)
+		if err != nil {
+			return err
+		}
+		x.charged[name] = ok
+	}
 	// The run's one snapshot (§7 point 4), before any step can write.
 	unlock := x.r.code.locks.lock(x.in.ID)
 	err := state.BeginRun(x.instDir, x.row.ID)
@@ -365,7 +381,7 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	}
 	res, err := x.r.code.Run(x.ctx, CodeStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
-		PaidSoFar: soFar,
+		PaidSoFar: soFar, Charged: x.charged,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
@@ -393,8 +409,7 @@ func (x *run) agentStep(st manifest.Step, msg string, shapeRetry bool) (ok bool,
 	}
 	if isShape(o.Class) && shapeRetry && !x.retried[st.ID] {
 		if x.ctx.Err() != nil { // R19: a stop is not a refused answer
-			x.stopped(st.ID)
-			return false, nil
+			return false, x.stopped(st.ID)
 		}
 		x.retried[st.ID] = true
 		x.retries++
@@ -419,9 +434,15 @@ func (x *run) agentStep(st manifest.Step, msg string, shapeRetry bool) (ok bool,
 }
 
 // stopped notes an agent step whose retry CuliBox stopping prevented (R19).
-func (x *run) stopped(step string) {
+// Its last attempt's row says so too, so the step row and the run row agree.
+func (x *run) stopped(step string) error {
 	x.ends[step] = stepEnd{state: store.StateFailed, class: ClassCrash, reason: "CuliBox stopped"}
 	x.fail(step, ClassCrash, "CuliBox stopped")
+	if row, ok := x.lastRow[step]; ok && row.State == store.StateFailed {
+		row.Class, row.Reason = string(ClassCrash), "CuliBox stopped"
+		return x.r.cfg.Store.UpdateStep(row)
+	}
+	return nil
 }
 
 // checkFailed notes an agent step whose answer the checks refused.
@@ -443,6 +464,7 @@ func (x *run) runAgent(st manifest.Step, msg string) (Outcome, error) {
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID], RetryMessage: msg,
 	})
 	x.cost += res.CostUSD
+	x.lastRow[st.ID] = res.row
 	// The manifest's model, else the one the stream named (the account's
 	// default), else "default" (§7.1: a run is compared by its model).
 	model := st.Model
@@ -505,8 +527,7 @@ func (x *run) checker(chk manifest.Step) error {
 		}
 		// retry
 		if x.ctx.Err() != nil { // R19: a stop is not a refused answer
-			x.stopped(target)
-			return nil
+			return x.stopped(target)
 		}
 		if chk.RetryAgent.Max < 1 || x.retried[target] {
 			x.checkFailed(target, "the checker "+chk.ID+" asked for another answer after its one retry")

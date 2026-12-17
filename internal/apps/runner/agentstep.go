@@ -121,6 +121,9 @@ type AgentStepResult struct {
 	CostUSD   float64
 	// Model is the model the agent's stream says it ran with ("" if none).
 	Model string
+	// row is the attempt's step row as recorded, for a caller that must
+	// correct it (the run, when CuliBox stops at the retry decision).
+	row store.Step
 }
 
 // Run runs one agent step and records it. As CodeExecutor.Run: the error is
@@ -168,6 +171,7 @@ func (a *AgentExecutor) Run(ctx context.Context, as AgentStep) (AgentStepResult,
 		row.State = store.StateSucceeded
 	}
 	row.CostUSD, row.EndedAt = res.CostUSD, e.now()
+	res.row = row
 	return res, e.store.UpdateStep(row)
 }
 

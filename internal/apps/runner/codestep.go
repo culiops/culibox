@@ -107,6 +107,11 @@ type CodeStep struct {
 	// run's request cap is shared across its steps (spec §10.2). The caller adds
 	// each CodeResult.Paid to it.
 	PaidSoFar map[string]int
+	// Charged is the run's one decision, taken before its first step, of which
+	// paid sources already had a ledger row (R14): a source not in it gets its
+	// backfill cap for the whole run, however many of the run's steps use it.
+	// nil (a caller outside a run) reads the ledger now.
+	Charged map[string]bool
 }
 
 // CodeResult is how one code step ended.
@@ -146,14 +151,23 @@ func (e *CodeExecutor) Run(ctx context.Context, cs CodeStep) (CodeResult, error)
 	}
 	now := e.now()
 	srcs, ceiling, err := e.paidSources(cs, now)
-	if err != nil {
+	choicesErr := err
+	if err != nil && !errors.Is(err, errChoices) {
 		return CodeResult{}, err
 	}
 	row := store.Step{RunID: cs.RunID, Step: cs.Step.ID, Attempt: cs.Attempt, State: store.StateRunning, StartedAt: now}
 	if err := e.store.InsertStep(row); err != nil {
 		return CodeResult{}, err
 	}
-	res, ledgerErr := e.attempt(ctx, cs, instDir, now, srcs)
+	var res CodeResult
+	var ledgerErr error
+	if choicesErr != nil {
+		// Unreadable stored sources never fail open (no source, so no cap):
+		// the step crashes before anything starts.
+		res.Outcome = Outcome{Class: ClassCrash, Reason: "the choices confirmed for this app could not be read", Err: choicesErr}
+	} else {
+		res, ledgerErr = e.attempt(ctx, cs, instDir, now, srcs)
+	}
 	if ledgerErr == nil && len(res.Paid) > 0 && !res.CeilingReached {
 		// §8 layer 5: the charge that brings the month to its ceiling pauses
 		// the instance now, not when the next run is refused.
@@ -198,7 +212,9 @@ type paidSource struct {
 func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, float64, error) {
 	m := cs.App.Manifest
 	var on []string
-	_ = json.Unmarshal([]byte(cs.Instance.SourcesOn), &on)
+	if err := json.Unmarshal([]byte(cs.Instance.SourcesOn), &on); err != nil {
+		return nil, 0, fmt.Errorf("%w: sources on: %v", errChoices, err)
+	}
 	isOn := map[string]bool{}
 	for _, n := range on {
 		isOn[n] = true
@@ -244,11 +260,15 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, fl
 			}
 			haveSpent = true
 		}
-		// A source with no ledger row yet is on its first paid run (R14): its
-		// cap is the backfill until a step of it is settled.
-		charged, err := e.store.HasLedger(cs.Instance.ID, n)
-		if err != nil {
-			return nil, 0, err
+		// A source with no ledger row is on its first paid run (R14): its cap
+		// is the backfill until a request of it has been paid for. The run
+		// decides it once (Charged), so all its steps share one cap.
+		charged, decided := cs.Charged[n]
+		if !decided && cs.Charged == nil {
+			var err error
+			if charged, err = e.store.HasLedger(cs.Instance.ID, n); err != nil {
+				return nil, 0, err
+			}
 		}
 		runCap := pa.PerRunRequests
 		if !charged {
@@ -573,14 +593,15 @@ func (e *CodeExecutor) settlePaid(cs CodeStep, now time.Time, srcs []paidSource,
 	if over != nil {
 		o = Outcome{Class: ClassBudgetHit, Reason: fmt.Sprintf("the step reported %d paid requests, over its cap of %d", overN, over.cap)}
 	}
-	// Every settled source gets its ledger row, also one of 0 requests: the
-	// row ends the source's backfill (R14), and a step that never started
-	// (a cap of 0, a refusal) never gets here.
+	// Only a paid request makes a ledger row: a step that reported 0 leaves
+	// the source's backfill as it was (R14, round 2 ruling). A failed step
+	// with no readable count was charged its whole cap above.
 	month := now.Format("2006-01")
 	for _, s := range srcs {
-		n := paid[s.name]
-		if err := e.store.AddLedger(cs.Instance.ID, month, s.name, n, float64(n)*s.price); err != nil {
-			return paid, o, err
+		if n := paid[s.name]; n > 0 {
+			if err := e.store.AddLedger(cs.Instance.ID, month, s.name, n, float64(n)*s.price); err != nil {
+				return paid, o, err
+			}
 		}
 	}
 	return paid, o, nil

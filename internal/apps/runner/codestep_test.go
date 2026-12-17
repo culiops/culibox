@@ -1267,13 +1267,18 @@ func TestCodeStepCapZeroDoesNotStart(t *testing.T) {
 	}
 }
 
-// M4 ruling: the backfill cap holds until the source's first ledger row, also
-// one of 0 requests; a step that never started leaves none.
+// M4 ruling (round 2): the backfill cap holds until a request was paid for:
+// a step that reports 0 (or nothing) on a success writes no ledger row.
 func TestCodeStepBackfillUntilTheFirstLedgerRow(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		out  string
-	}{{"charged 3", `{"paid":{"demo":3}}`}, {"reported 0", `{"paid":{"demo":0}}`}, {"reported nothing", `{"count":1}`}} {
+		want []string
+	}{
+		{"charged 3", `{"paid":{"demo":3}}`, []string{"100", "20"}},
+		{"reported 0", `{"paid":{"demo":0}}`, []string{"100", "100"}},
+		{"reported nothing", `{"count":1}`, []string{"100", "100"}},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newFirstRig(t)
 			var caps []string
@@ -1287,8 +1292,8 @@ func TestCodeStepBackfillUntilTheFirstLedgerRow(t *testing.T) {
 			cs := r.cs("collect")
 			cs.Attempt = 2
 			r.runCS(cs)
-			if !slices.Equal(caps, []string{"100", "20"}) {
-				t.Fatalf("caps %v, want the backfill once", caps)
+			if !slices.Equal(caps, c.want) {
+				t.Fatalf("caps %v, want %v", caps, c.want)
 			}
 		})
 	}
@@ -1315,5 +1320,27 @@ func TestCodeStepChargeReachingTheCeiling(t *testing.T) {
 				t.Fatalf("outcome %+v, CeilingReached %v, want %v", res.Outcome, res.CeilingReached, c.reach)
 			}
 		})
+	}
+}
+
+// Round 2 #5: stored sources that cannot be read crash the step before any box;
+// never a run with no paid source and no cap.
+func TestCodeStepUnreadableSourcesOnCrash(t *testing.T) {
+	r := newRig(t)
+	r.instr.SourcesOn = `["demo"`
+	ran := false
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		ran = true
+		return stepbox.Result{}, nil
+	}
+	res, err := r.exec.Run(context.Background(), r.cs("collect"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ran || res.Outcome.Class != ClassCrash {
+		t.Fatalf("ran %v, outcome %+v", ran, res.Outcome)
+	}
+	if row := r.stepRow("collect"); row.State != store.StateFailed || row.Class != string(ClassCrash) {
+		t.Fatalf("step row %+v", row)
 	}
 }
