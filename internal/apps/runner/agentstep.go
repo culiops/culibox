@@ -21,6 +21,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -323,14 +324,22 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	// Success: the declared files through the safe reader, then the agent's
 	// structured output, which the engine itself writes as output.json; the
 	// box's own out/output.json is never read.
+	// Each kept declared file is scanned for the account token (m1): one that
+	// holds it crashes the step, and nothing of it is kept.
 	err = nil
+	leak := false
 	if real == nil {
 		err = errors.New("the step's out folder could not be opened")
 	} else if err = e.keep(real, instDir, as.RunID, as.Step.ID, as.Step.Files); err == nil {
-		err = keepStructured(instDir, rel, parsed.StructuredOutput)
+		if leak, err = keptHoldsToken(instDir, rel, as.Step.Files, token); err == nil && !leak {
+			err = keepStructured(instDir, rel, parsed.StructuredOutput)
+		}
 	}
-	if err != nil {
+	if leak || err != nil {
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "an output file could not be saved", Err: err}
+		if leak {
+			result.Outcome.Reason = "an output file holds the account token, so nothing is kept"
+		}
 		if cerr := clearNames(instDir, as.RunID, as.Step.ID, keptNames(as.Step.Files)); cerr != nil {
 			log.Printf("apps: removing the kept files of %s/%s: %v", as.RunID, as.Step.ID, cerr)
 		}
@@ -641,4 +650,50 @@ func writeConv(instDir, dst string, list []convEntry, token string) (err error) 
 		made = append(made, p)
 	}
 	return nil
+}
+
+// keptHoldsToken reports whether any of the step's kept declared files (in
+// <rel> under the instance folder, which only CuliBox writes) holds the
+// literal token. Each file is read once, in chunks, with an overlap of one
+// token length so a copy split across two reads is still found.
+func keptHoldsToken(instDir, rel string, files []string, token string) (bool, error) {
+	if token == "" || len(files) == 0 {
+		return false, nil
+	}
+	root, err := os.OpenRoot(instDir)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	tok := []byte(token)
+	buf := make([]byte, 64<<10+len(tok))
+	for _, name := range files {
+		f, err := root.OpenFile(filepath.Join(rel, name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return false, err
+		}
+		keep := 0 // bytes carried over from the last read
+		for {
+			n, rerr := f.Read(buf[keep:])
+			if bytes.Contains(buf[:keep+n], tok) {
+				f.Close()
+				return true, nil
+			}
+			if tail := len(tok) - 1; keep+n > tail {
+				copy(buf, buf[keep+n-tail:keep+n])
+				keep = tail
+			} else {
+				keep += n
+			}
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				f.Close()
+				return false, rerr
+			}
+		}
+		f.Close()
+	}
+	return false, nil
 }

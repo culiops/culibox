@@ -751,3 +751,61 @@ func TestAgentTokenNotKept(t *testing.T) {
 		t.Fatalf("stream.jsonl holds the token: %q", got)
 	}
 }
+
+// m1: a declared output file that holds the account token crashes the step,
+// and (the C3 rule) nothing of it is kept: no declared file, no output.json.
+func TestAgentDeclaredFileWithTokenNotKept(t *testing.T) {
+	a := newAgentRig(t)
+	as := a.as(1, "")
+	as.Step.Files = []string{"clean.md", "sub/leak.md"}
+	a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		a.writeOut(f, "clean.md", "nothing secret")
+		a.writeOut(f, "sub/leak.md", strings.Repeat("x", 70000)+testToken+"\n")
+		return stepbox.Result{Stdout: []byte(stream(sessionOf(s), goodOutput, 0.1))}, nil
+	}
+	res := a.runAgent(as)
+	if res.Outcome.Class != ClassCrash || !strings.Contains(res.Outcome.Reason, "token") {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	for _, n := range []string{"clean.md", "sub/leak.md", "output.json"} {
+		if _, ok := a.kept("think", n); ok {
+			t.Errorf("%s kept after a token leak", n)
+		}
+	}
+	// Without the token both files are kept.
+	a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		a.writeOut(f, "clean.md", "nothing secret")
+		a.writeOut(f, "sub/leak.md", "fine")
+		return stepbox.Result{Stdout: []byte(stream(sessionOf(s), goodOutput, 0.1))}, nil
+	}
+	as.Attempt = 2
+	if res := a.runAgent(as); !res.Outcome.OK() {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	for _, n := range []string{"clean.md", "sub/leak.md", "output.json"} {
+		if _, ok := a.kept("think", n); !ok {
+			t.Errorf("%s not kept", n)
+		}
+	}
+}
+
+// A token split across two reads of the scan is still found.
+func TestKeptHoldsTokenAcrossReads(t *testing.T) {
+	inst := t.TempDir()
+	rel := filepath.Join("runs", testRun, "think")
+	if err := os.MkdirAll(filepath.Join(inst, rel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	first := 64<<10 + len(testToken) // the scan's first read
+	for _, at := range []int{0, first - 5, first - 1, first, 3 * first} {
+		data := append(bytes.Repeat([]byte("x"), at), testToken+"yyy"...)
+		os.WriteFile(filepath.Join(inst, rel, "r.md"), data, 0o600)
+		if leak, err := keptHoldsToken(inst, rel, []string{"r.md"}, testToken); err != nil || !leak {
+			t.Errorf("token at %d: leak %v err %v", at, leak, err)
+		}
+	}
+	os.WriteFile(filepath.Join(inst, rel, "r.md"), bytes.Repeat([]byte("sk-test-toke"), 20000), 0o600)
+	if leak, err := keptHoldsToken(inst, rel, []string{"r.md"}, testToken); err != nil || leak {
+		t.Errorf("no token: leak %v err %v", leak, err)
+	}
+}
