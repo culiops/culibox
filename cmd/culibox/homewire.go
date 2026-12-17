@@ -30,7 +30,13 @@ const homePathsShown = 5
 // clone's previous run, so one that repeats at every turn is said once. nil
 // when there is nothing to report.
 func (h *cloneHooks) bringHome(ctx context.Context, c config.Clone) *session.HomeCopy {
-	n := clone.NotesHome(h.dataDir, h.env.StateRoot, c.Dir)
+	var n clone.NotesResult
+	if h.env.DefaultDir != "" {
+		n = clone.NotesHome(h.dataDir, h.env.StateRoot, c.Dir)
+	} else {
+		// bundle_source "off": a record left by a spawn with memory names no host dir from now on.
+		clone.MemoryOff(h.dataDir, h.env.StateRoot, c.Dir)
+	}
 	var d clone.DocsResult
 	if h.env.Git != nil && h.checkOf(c.Of) == nil {
 		d = clone.DocsHome(ctx, h.env.Git, clone.DocsRequest{Of: c.Of, Dir: c.Dir, Shares: c.Shares, DataDir: h.dataDir, Home: h.env.Home})

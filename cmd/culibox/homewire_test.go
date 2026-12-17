@@ -112,7 +112,7 @@ func newHomeFx(t *testing.T) *homeFx {
 	f.git = &stdinRecGit{g: clone.ExecGit{Bin: bin}}
 	h := testHooks(t, noClones)
 	h.instance, h.dataDir = "DEV", f.data
-	h.env = clone.Env{Git: f.git, Home: f.home, DataDir: f.data, StateRoot: f.state, Instance: "DEV"}
+	h.env = clone.Env{Git: f.git, Home: f.home, DataDir: f.data, StateRoot: f.state, Instance: "DEV", DefaultDir: filepath.Join(base, "claude")}
 	h.listBoxes = func(context.Context) ([]box.BoxInfo, error) { return nil, nil }
 	h.ret = func(context.Context, clone.Git, clone.Docker, clone.ReturnRequest) clone.ReturnResult {
 		f.mu.Lock()
@@ -524,4 +524,34 @@ func hasMemoryMount(cm box.CloneMounts) bool {
 		}
 	}
 	return false
+}
+
+// bundle_source "off" after a spawn with memory: the clone's old record still
+// names the host memory dir, yet no note comes home and the managed block
+// leaves the box's MEMORY.md. Docs still come home (they have no off switch).
+func TestBringHomeMemoryOffStopsNotesOfAnOldRecord(t *testing.T) {
+	f := newHomeFx(t)
+	f.boxWrites()
+	idx := filepath.Join(f.conv, "MEMORY.md")
+	write0644(t, idx, memhome.BlockStart+"\n- [A](host/a.md) - a\n"+memhome.BlockEnd+"\n- [mine](mine.md)\n")
+	f.h.env.DefaultDir = ""
+	got := f.h.bringHome(context.Background(), f.c)
+	if note, _ := f.landed(); note {
+		t.Fatal("a box note came home with memory off")
+	}
+	if got != nil && got.Notes != 0 {
+		t.Fatalf("bringHome = %+v, want no notes", got)
+	}
+	b, err := os.ReadFile(idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "culibox:host-memory") || !strings.Contains(string(b), "mine.md") {
+		t.Errorf("box MEMORY.md = %q, want the block gone and the box's line kept", b)
+	}
+	for _, r := range f.auditRows() {
+		if r.Action == "memory_home" {
+			t.Errorf("memory_home audit row with memory off: %+v", r)
+		}
+	}
 }

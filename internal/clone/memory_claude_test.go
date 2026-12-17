@@ -396,3 +396,56 @@ func TestUpdateMemRecordKeepsConcurrentNotes(t *testing.T) {
 		t.Errorf("memory-home holds %d entries, want only the record", len(ents))
 	}
 }
+
+// Memory turned off after a spawn with memory: the next prepare removes the
+// managed block, keeps the box's own lines, and the old record no longer
+// names a host dir, so no note of that clone comes home.
+func TestPrepareMemoryTurnedOffClearsBlockAndRecord(t *testing.T) {
+	t.Parallel()
+	f := memFixture(t)
+	e := f.env(t)
+	e.DataDir = t.TempDir()
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{}); err != nil {
+		t.Fatal(err)
+	}
+	idx := filepath.Join(f.convMemory(""), "MEMORY.md")
+	mustWrite(t, idx, mustRead(t, idx)+"- [mine](mine.md)\n")
+	e.DefaultDir = ""
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, idx); strings.Contains(got, memhome.BlockStart) || !strings.Contains(got, "mine.md") {
+		t.Errorf("MEMORY.md = %q, want the block gone and the box's line kept", got)
+	}
+	rec, err := readMemRecord(e.DataDir, f.key(""))
+	if err != nil || rec.Source != "" {
+		t.Fatalf("record = %+v %v, want no source", rec, err)
+	}
+	mustWrite(t, filepath.Join(f.convMemory(""), "fact.md"), "box fact\n")
+	if res := NotesHome(e.DataDir, e.StateRoot, f.dir); res.Copied != 0 || res.Error != "" {
+		t.Errorf("NotesHome = %+v, want nothing and no error", res)
+	}
+}
+
+// MemoryOff, at a return with memory off, does the same for a box that is
+// still running: its block goes and its records stop naming a host dir.
+func TestMemoryOffClearsEveryRecordOfTheClone(t *testing.T) {
+	t.Parallel()
+	f := memFixture(t)
+	e := f.env(t)
+	e.DataDir = t.TempDir()
+	if _, _, err := Prepare(context.Background(), e, f.c, Memory{}); err != nil {
+		t.Fatal(err)
+	}
+	idx := filepath.Join(f.convMemory(""), "MEMORY.md")
+	if !strings.Contains(mustRead(t, idx), memhome.BlockStart) {
+		t.Fatal("no block after a prepare with memory")
+	}
+	MemoryOff(e.DataDir, e.StateRoot, f.dir)
+	if got := mustRead(t, idx); strings.Contains(got, memhome.BlockStart) {
+		t.Errorf("MEMORY.md = %q, want the block gone", got)
+	}
+	if rec, err := readMemRecord(e.DataDir, f.key("")); err != nil || rec.Source != "" {
+		t.Errorf("record = %+v %v, want no source", rec, err)
+	}
+}

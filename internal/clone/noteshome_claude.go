@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -38,18 +39,42 @@ func NotesHome(dataDir, stateRoot, cloneDir string) NotesResult {
 	if dataDir == "" || stateRoot == "" || cloneDir == "" {
 		return res
 	}
+	recs, err := cloneRecords(dataDir, cloneDir)
+	if err != nil {
+		res.Error = Sanitize(err.Error())
+		return res
+	}
+	for _, r := range recs {
+		if res.Copied >= notesPerRun {
+			break
+		}
+		if err := notesHomeRecord(dataDir, stateRoot, r.key, r.rec, &res); err != nil && res.Error == "" {
+			res.Error = Sanitize(err.Error())
+		}
+	}
+	return res
+}
+
+type keyedRecord struct {
+	key string
+	rec memRecord
+}
+
+// cloneRecords is every spawn record of cloneDir, by key. No data dir yet is
+// no record.
+func cloneRecords(dataDir, cloneDir string) ([]keyedRecord, error) {
 	want := resolvedDir(cloneDir)
 	root, err := os.OpenRoot(dataDir)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			res.Error = Sanitize(err.Error())
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
 		}
-		return res
+		return nil, err
 	}
 	defer root.Close()
 	ents, _, ok := boxread.ReadDirIn(root, memRecordDir, 10000)
 	if !ok {
-		return res
+		return nil, nil
 	}
 	names := make([]string, 0, len(ents))
 	for _, e := range ents {
@@ -58,19 +83,58 @@ func NotesHome(dataDir, stateRoot, cloneDir string) NotesResult {
 		}
 	}
 	sort.Strings(names)
+	var out []keyedRecord
 	for _, key := range names {
-		if res.Copied >= notesPerRun {
-			break
-		}
 		rec, err := readMemRecord(dataDir, key)
 		if err != nil || rec.CloneDir == "" || resolvedDir(rec.CloneDir) != want {
 			continue
 		}
-		if err := notesHomeRecord(dataDir, stateRoot, key, rec, &res); err != nil && res.Error == "" {
-			res.Error = Sanitize(err.Error())
+		out = append(out, keyedRecord{key, rec})
+	}
+	return out, nil
+}
+
+// MemoryOff is a return with memory off (bundle_source "off"): every spawn
+// record of cloneDir stops naming a host memory dir, so no note of it comes
+// home, and the managed block leaves the box's MEMORY.md. A box spawned while
+// memory was on keeps its read-only snapshot mount until it is recreated.
+func MemoryOff(dataDir, stateRoot, cloneDir string) {
+	if dataDir == "" || stateRoot == "" || cloneDir == "" {
+		return
+	}
+	recs, err := cloneRecords(dataDir, cloneDir)
+	if err != nil {
+		log.Printf("clone: memory records of %s: %s", Sanitize(cloneDir), Sanitize(err.Error()))
+		return
+	}
+	for _, r := range recs {
+		memoryOffKey(dataDir, stateRoot, r.key, r.rec.Slug)
+	}
+}
+
+// memoryOffKey removes the managed block from conversations folder key (never
+// creating it) and clears the source of its record, when there is one.
+func memoryOffKey(dataDir, stateRoot, key, slug string) {
+	if slugOK(slug) {
+		if conv, err := os.OpenRoot(box.ConversationsDir(stateRoot, key)); err == nil {
+			if _, err := memhome.WriteBlock(conv, slug+"/memory", nil); err != nil {
+				log.Printf("clone: host memory index block of %s: %s", key, Sanitize(err.Error()))
+			}
+			conv.Close()
 		}
 	}
-	return res
+	if dataDir == "" {
+		return
+	}
+	if rec, err := readMemRecord(dataDir, key); err != nil || rec.Source == "" {
+		return
+	}
+	if err := updateMemRecord(dataDir, key, func(r *memRecord) error {
+		r.Source = ""
+		return nil
+	}); err != nil {
+		log.Printf("clone: memory record %s: %s", key, Sanitize(err.Error()))
+	}
 }
 
 // ownedName is the host name the ledger may claim for a note CopyNote placed
@@ -112,7 +176,10 @@ func hostIndexLinks(dst *os.Root) map[string]bool {
 }
 
 func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, res *NotesResult) error {
-	if !slugOK(rec.Slug) || rec.Source == "" {
+	if rec.Source == "" {
+		return nil // memory off for this record: nothing comes home
+	}
+	if !slugOK(rec.Slug) {
 		return errors.New("memory record is incomplete")
 	}
 	conv, err := os.OpenRoot(box.ConversationsDir(stateRoot, key))

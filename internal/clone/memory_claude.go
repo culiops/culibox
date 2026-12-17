@@ -302,7 +302,7 @@ func mountpointIn(conv *os.Root, dirRel string) error {
 // at memory/host, the managed block in the box's own MEMORY.md and the spawn
 // record. Every failure is logged and leaves the spawn without that part.
 func prepareMemory(e Env, c config.Clone, mem Memory) (box.Mount, bool) {
-	if e.DefaultDir == "" || e.StateRoot == "" {
+	if e.StateRoot == "" {
 		return box.Mount{}, false
 	}
 	dir := c.Dir
@@ -312,6 +312,11 @@ func prepareMemory(e Env, c config.Clone, mem Memory) (box.Mount, bool) {
 	key := box.ConversationsKey(e.Instance, dir, mem.Account, c.Profile)
 	// The slug of the unresolved c.Dir: Claude names the project dir after the cwd the box sees, which is c.Dir as spelled.
 	slug := memhome.ClaudeProjectSlug(c.Dir)
+	if e.DefaultDir == "" {
+		// Memory off: a block or record left by a spawn with memory goes too.
+		memoryOffKey(e.DataDir, e.StateRoot, key, slug)
+		return box.Mount{}, false
+	}
 	memRel := slug + "/memory"
 	src, exists, err := MemorySource(mem.AcctDir, e.DefaultDir, mem.Inherit, c.Of)
 	if err != nil {

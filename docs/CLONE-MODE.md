@@ -45,7 +45,7 @@ A boxed session never runs in place in a git repo. If the folder is a git repo, 
 | a copy of the host's Claude memory for `clone_of`, if any | read-only | Shown at `memory/host/` inside the box's own memory folder, so the boxed agent starts with what you already told Claude about this repo. The box's own memory folder stays writable. See [Memory and docs come home](#memory-and-docs-come-home). |
 | the profile's kept box folders, if any | read-write | `~/.<app>`, `~/.config/<app>` and similar folders earlier boxes of the profile wrote, kept per profile and mounted back (see [Features](FEATURES.md)). Held folders are not mounted. |
 
-Claude's memory notes for `clone_of` are readable by the box, which has internet egress. Keep secrets out of them, or set `bundle_source: "off"`, which stops memory from crossing in either direction: the box gets no `host/` copy and nothing it saves comes home.
+Claude's memory notes for `clone_of` are readable by the box, which has internet egress. Keep secrets out of them, or set `bundle_source: "off"`, which stops memory from crossing in either direction: the box gets no `host/` copy and nothing it saves comes home. It takes effect at the next return of a box that was started with memory on: its notes stop coming home and its `MEMORY.md` loses the host block. The read-only `host/` copy that box already has stays until the box is created again.
 
 Everything else is as in any boxed session: no host home, no Docker socket, egress only through the proxy (except [services listening on all addresses on this host](SECURITY.md#host-services)).
 
