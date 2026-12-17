@@ -876,3 +876,20 @@ func TestDocsHomeNeverWritesATrackedPath(t *testing.T) {
 		t.Fatal("a path tracked since the last listing was written")
 	}
 }
+
+// Instruction files other agent tools load by themselves (Warp, Qwen Code,
+// Crush, Amp, Codex) are never copied, in any letter case.
+func TestDocsHomeOtherAgentInstructionNames(t *testing.T) {
+	t.Parallel()
+	f := newDocsFx(t)
+	names := []string{"WARP.md", "QWEN.md", "CRUSH.md", "crush.local.md", "AGENT.md", "AGENTS.override.md"}
+	for _, n := range names {
+		f.box("docs/handover/"+n, "x\n")
+	}
+	wantCounts(t, f.run(), 0, 0, 0, len(names))
+	for _, n := range names {
+		if _, ok := f.read("docs/handover/" + n); ok {
+			t.Fatalf("%s reached of", n)
+		}
+	}
+}

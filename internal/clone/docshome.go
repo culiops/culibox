@@ -92,8 +92,14 @@ var docsExts = map[string]bool{".md": true, ".txt": true, ".html": true, ".pdf":
 var docsSkipDirs = []string{".git", "node_modules", ".cache", "target", "dist", "build", "vendor",
 	"__pycache__", ".venv", ".terraform"}
 
-// agentInstructionNames are files agents load as instructions by name, in any letter case.
-var agentInstructionNames = []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md"}
+// agentInstructionNames are files agent tools load as instructions by name,
+// in any letter case. Only names a tool's own docs or code show it loading by
+// itself: Claude Code (CLAUDE.md, CLAUDE.local.md), Codex (AGENTS.md,
+// AGENTS.override.md), Gemini CLI (GEMINI.md), Warp (WARP.md), Qwen Code
+// (QWEN.md), Crush (CRUSH.md, CRUSH.local.md) and Amp (AGENT.md). Dot names
+// (.cursorrules, .github/copilot-instructions.md) are never copied anyway.
+var agentInstructionNames = []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", "GEMINI.md",
+	"WARP.md", "QWEN.md", "CRUSH.md", "CRUSH.local.md", "AGENT.md"}
 
 func agentInstructionName(name string) bool {
 	for _, n := range agentInstructionNames {
