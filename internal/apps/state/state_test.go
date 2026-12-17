@@ -16,10 +16,11 @@ import (
 	"time"
 )
 
-// split gives the trusted base and the relative step path of a step folder
-// made by mkdirs (base/run1/s1/state).
+// split gives the share root (the boxstate folder, whose parent is host-only)
+// and the relative step path of a step folder made by mkdirs
+// (boxstate/.appsteps/run1/s1/state).
 func split(step string) (base, rel string) {
-	base = filepath.Dir(filepath.Dir(filepath.Dir(step)))
+	base = filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(step))))
 	rel, _ = filepath.Rel(base, step)
 	return
 }
@@ -31,7 +32,7 @@ func mkdirs(t *testing.T) (inst, step string) {
 	t.Helper()
 	base := t.TempDir()
 	inst = filepath.Join(base, "apps", "app1")
-	step = filepath.Join(base, "steps", "run1", "s1", "state")
+	step = filepath.Join(base, "boxstate", ".appsteps", "run1", "s1", "state")
 	for _, d := range []string{inst, step} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -125,10 +126,10 @@ func TestCopyInIsACopy(t *testing.T) {
 func TestCopyInRefusesSymlinkedStepFolder(t *testing.T) {
 	inst, step := mkdirs(t)
 	base, _ := split(step)
-	if err := os.Symlink(step, filepath.Join(base, "run1", "s1", "link")); err != nil {
+	if err := os.Symlink(step, filepath.Join(base, ".appsteps", "run1", "s1", "link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyIn(inst, base, "run1/s1/link"); err == nil {
+	if err := CopyIn(inst, base, ".appsteps/run1/s1/link"); err == nil {
 		t.Fatal("a step folder that is a symlink must be refused")
 	}
 	// A planted link where the copy belongs is not followed either.
@@ -582,7 +583,7 @@ func TestDeleteFacts(t *testing.T) {
 // hop is Lstat'd, opened under the previous hop's root, and compared.
 func TestDescentRefusesFolderSwappedBetweenLstatAndOpen(t *testing.T) {
 	for _, op := range []string{"commit", "copyin"} {
-		for _, victim := range []string{"run1", "s1", "state"} {
+		for _, victim := range []string{".appsteps", "run1", "s1", "state"} {
 			t.Run(op+"/"+victim, func(t *testing.T) {
 				inst, step := mkdirs(t)
 				base, rel := split(step)
@@ -735,5 +736,24 @@ func TestCopyInMissingInstanceFolderIsFirstRun(t *testing.T) {
 	}
 	if st, err := os.Stat(filepath.Join(step, StateFile)); err != nil || st.Size() != 0 {
 		t.Fatalf("copy: %v %v", st, err)
+	}
+}
+
+// The share root is the first folder whose parent is host-only; .appsteps lies
+// below it, box-writable, and is walked like every other level. A base that is
+// itself a link is refused too (opened once, no follow).
+func TestBaseIsOpenedOnceWithoutFollowing(t *testing.T) {
+	inst, step := mkdirs(t)
+	base, rel := split(step)
+	makeDB(t, filepath.Join(step, StateFile), "x")
+	link := base + "-link"
+	if err := os.Symlink(base, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Commit(inst, link, rel); err == nil {
+		t.Fatal("a base that is a symlink must be refused")
+	}
+	if err := Commit(inst, base, rel); err != nil {
+		t.Fatalf("the real base: %v", err)
 	}
 }

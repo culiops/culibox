@@ -81,10 +81,10 @@ const integrityTimeout = 10 * time.Minute
 
 // CopyIn makes the step's working copy <base>/<rel>/state.db: an empty file
 // when the instance has no state yet (first run, including no instance folder),
-// otherwise a byte copy of <instanceDir>/state.db. base is the trusted host
-// folder (<data>/boxstate/.appsteps, resolved once by the caller) and rel the
-// box-writable step path below it (<run>/<step>/state); the step folder must
-// exist (the caller creates it). The path is descended one checked level at a
+// otherwise a byte copy of <instanceDir>/state.db. base is the share root
+// <data>/boxstate (its parent is host-only) and rel the whole box-writable path
+// below it (.appsteps/<run>/<step>/state, .appsteps included); the step folder
+// must exist (the caller creates it). The path is descended one checked level at a
 // time, the copy is created exclusively, mode 0600, and a link or file already
 // at that name is an error.
 func CopyIn(instanceDir, base, rel string) error {
@@ -526,12 +526,14 @@ func dirNames(r *os.Root) ([]string, error) {
 	return names, nil
 }
 
-// openStepRoot opens the step state folder rel under base. base is the trusted
-// host folder (<data>/boxstate/.appsteps), resolved once by the caller; rel
-// (<run>/<step>/state) is box-writable, so it is never resolved in one call.
-// Every component is descended one checked level at a time (subRoot: Lstat
-// says real folder, open it under the previous level, same folder), so a
-// folder the box swaps for a link mid-walk is refused, never followed.
+// openStepRoot opens the step state folder rel under base. base is the share
+// root <data>/boxstate: the VM shares it read-write on macOS, but its parent is
+// host-only, so it is the first folder the box cannot replace. Everything below
+// it, .appsteps included, is box-writable, so rel (.appsteps/<run>/<step>/state)
+// is never resolved in one call: every component is descended one checked
+// level at a time (subRoot: Lstat says real folder, open it under the previous
+// level, same folder), and a folder the box swaps for a link mid-walk is
+// refused, never followed.
 func openStepRoot(base, rel string) (*os.Root, error) {
 	if rel == "" || filepath.IsAbs(rel) || filepath.Clean(rel) != rel {
 		return nil, fmt.Errorf("step folder %q is not a clean relative path", rel)
@@ -542,12 +544,23 @@ func openStepRoot(base, rel string) (*os.Root, error) {
 			return nil, fmt.Errorf("step folder %q is not a clean relative path", rel)
 		}
 	}
-	if st, err := os.Stat(base); err != nil || !st.IsDir() {
-		return nil, fmt.Errorf("step base %s is not a folder", base)
+	// base is opened once: Lstat says a real folder, and the folder opened is
+	// that one (its parent is host-only, so this is a sanity check, not a race
+	// defence).
+	bst, err := os.Lstat(base)
+	if err != nil {
+		return nil, err
+	}
+	if !bst.IsDir() {
+		return nil, fmt.Errorf("step base %s is not a real folder: %w", base, ErrNotRegular)
 	}
 	cur, err := os.OpenRoot(base)
 	if err != nil {
 		return nil, err
+	}
+	if got, err := cur.Stat("."); err != nil || !os.SameFile(got, bst) {
+		cur.Close()
+		return nil, fmt.Errorf("step base %s changed while it was opened: %w", base, ErrNotRegular)
 	}
 	for _, p := range parts {
 		next, err := subRoot(cur, p)
