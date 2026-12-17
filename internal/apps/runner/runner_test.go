@@ -28,6 +28,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // player plays one step of the fixture app in its prepared folder.
@@ -1211,4 +1212,46 @@ func TestCheckFailedAgentFilesAreSetAsideAndNotExported(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Review C minor 6 (the C1 carry): the output schema is compiled once per step
+// in a run and reused by every attempt, whether the retry comes from a shape
+// failure or from the checker.
+func TestOutputSchemaCompiledOncePerStep(t *testing.T) {
+	var mu sync.Mutex
+	compiles := 0
+	orig := compileSchema
+	compileSchema = func(b []byte) (*jsonschema.Schema, error) {
+		mu.Lock()
+		compiles++
+		mu.Unlock()
+		return orig(b)
+	}
+	t.Cleanup(func() { compileSchema = orig })
+
+	t.Run("shape retry", func(t *testing.T) {
+		compiles = 0
+		r := newRunRig(t)
+		n := 0
+		r.play["think"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			out := goodOutput
+			if n++; n == 1 {
+				out = `{"headline":"","notes":[]}`
+			}
+			return stepbox.Result{Stdout: []byte(stream(sessionOf(s), out, 0.1))}, nil
+		}
+		wantRun(t, r.runNow(), store.StateSucceeded, ClassOK)
+		if r.callsOf("think") != 2 || compiles != 1 {
+			t.Fatalf("think ran %d times, schema compiled %d times, want 2 and 1", r.callsOf("think"), compiles)
+		}
+	})
+	t.Run("checker retry", func(t *testing.T) {
+		compiles = 0
+		r := newRunRig(t)
+		r.play["check"] = r.verdicts(`{"check":"retry","message":"again"}`, `{"check":"pass","message":""}`)
+		wantRun(t, r.runNow(), store.StateSucceeded, ClassOK)
+		if r.callsOf("think") != 2 || compiles != 1 {
+			t.Fatalf("think ran %d times, schema compiled %d times, want 2 and 1", r.callsOf("think"), compiles)
+		}
+	})
 }

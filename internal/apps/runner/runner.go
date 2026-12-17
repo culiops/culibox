@@ -149,7 +149,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	}
 	x := &run{
 		r: r, ctx: ctx, in: in, app: app, row: row, instDir: instDir,
-		ends: map[string]stepEnd{}, attempts: map[string]int{}, retried: map[string]bool{},
+		ends: map[string]stepEnd{}, attempts: map[string]int{}, schemas: map[string]*SchemaCache{}, retried: map[string]bool{},
 		lastRow: map[string]store.Step{},
 		paid:    map[string]int{}, prompts: map[string]string{},
 	}
@@ -197,12 +197,13 @@ type run struct {
 	instDir string
 
 	ends     map[string]stepEnd
-	attempts map[string]int        // by step id, the last attempt number used
-	retried  map[string]bool       // agent steps that used their one retry (D9)
-	charged  map[string]bool       // paid sources with a ledger row at run start (R14)
-	lastRow  map[string]store.Step // by agent step, its last attempt's row
-	paid     map[string]int        // by source, what the run was charged (R14)
-	prompts  map[string]string     // by agent step, sha256[:12] of its prompt file
+	attempts map[string]int          // by step id, the last attempt number used
+	retried  map[string]bool         // agent steps that used their one retry (D9)
+	charged  map[string]bool         // paid sources with a ledger row at run start (R14)
+	lastRow  map[string]store.Step   // by agent step, its last attempt's row
+	paid     map[string]int          // by source, what the run was charged (R14)
+	prompts  map[string]string       // by agent step, sha256[:12] of its prompt file
+	schemas  map[string]*SchemaCache // by agent step, its output schema compiled once
 	models   []string
 	cost     float64
 	retries  int
@@ -468,8 +469,12 @@ func (x *run) runAgent(st manifest.Step, msg string) (Outcome, error) {
 			x.prompts[st.ID] = hex.EncodeToString(sum[:])[:12]
 		}
 	}
+	if x.schemas[st.ID] == nil {
+		x.schemas[st.ID] = &SchemaCache{}
+	}
 	res, err := x.r.agent.Run(x.ctx, AgentStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID], RetryMessage: msg,
+		Schema: x.schemas[st.ID],
 	})
 	x.cost += res.CostUSD
 	x.lastRow[st.ID] = res.row

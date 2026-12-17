@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"sync"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -80,6 +81,31 @@ type AgentResult struct {
 // named even when the process exited non-zero (Claude Code exits 1 for an
 // error result), so the person sees the cause and not a bare "crash".
 func ClassifyAgent(res AgentResult, schemaJSON []byte, files []string, out OutFiles) Outcome {
+	return classifyAgent(res, &SchemaCache{}, schemaJSON, files, out)
+}
+
+// SchemaCache holds a step's compiled output schema, so the attempts of one
+// step in a run compile it once. The zero value is ready; an app's schema file
+// does not change within a run, but a different schema text is compiled anew.
+type SchemaCache struct {
+	mu     sync.Mutex
+	raw    []byte
+	schema *jsonschema.Schema
+	err    error
+	done   bool
+}
+
+func (c *SchemaCache) get(raw []byte) (*jsonschema.Schema, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.done || !bytes.Equal(c.raw, raw) {
+		c.raw, c.done = bytes.Clone(raw), true
+		c.schema, c.err = compileSchema(raw)
+	}
+	return c.schema, c.err
+}
+
+func classifyAgent(res AgentResult, cache *SchemaCache, schemaJSON []byte, files []string, out OutFiles) Outcome {
 	switch {
 	case res.TimedOut:
 		return Outcome{Class: ClassTimeout, Reason: "the step ran past its time limit and was stopped"}
@@ -104,7 +130,7 @@ func ClassifyAgent(res AgentResult, schemaJSON []byte, files []string, out OutFi
 	case res.PermissionDenials > 0:
 		return Outcome{Class: ClassDeniedTool, Reason: fmt.Sprintf("the agent asked for a tool it may not use (%d denied)", res.PermissionDenials)}
 	}
-	if o := checkShape(res.StructuredOutput, schemaJSON); !o.OK() {
+	if o := checkShape(res.StructuredOutput, cache, schemaJSON); !o.OK() {
 		return o
 	}
 	if o := checkFiles(files, out); !o.OK() {
@@ -113,10 +139,14 @@ func ClassifyAgent(res AgentResult, schemaJSON []byte, files []string, out OutFi
 	return Outcome{Class: ClassOK}
 }
 
+// compileSchema is manifest.CompileSchema (the only compile path, D6); a test
+// swaps it to count compiles.
+var compileSchema = manifest.CompileSchema
+
 // checkShape validates the agent's structured output against the step's
 // schema. The schema compiles through manifest.CompileSchema only (D6).
-func checkShape(structured json.RawMessage, schemaJSON []byte) Outcome {
-	schema, err := manifest.CompileSchema(schemaJSON)
+func checkShape(structured json.RawMessage, cache *SchemaCache, schemaJSON []byte) Outcome {
+	schema, err := cache.get(schemaJSON)
 	if err != nil {
 		return Outcome{Class: ClassCrash, Reason: "the step's output schema could not be compiled"}
 	}

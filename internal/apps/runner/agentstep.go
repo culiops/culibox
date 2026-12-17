@@ -110,6 +110,9 @@ type AgentStep struct {
 	// RetryMessage is the checker's message (or the engine's own, for a shape
 	// failure), appended to the prompt on a retry. Untrusted app text.
 	RetryMessage string
+	// Schema, when set, holds the step's compiled output schema across its
+	// attempts (the run keeps one per step); nil compiles it for this attempt.
+	Schema *SchemaCache
 }
 
 // AgentStepResult is how one agent step ended.
@@ -317,7 +320,11 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	if res.Fail == stepbox.FailCrash {
 		result.Outcome = Outcome{Class: ClassCrash, Reason: res.Reason, Err: res.Err}
 	} else {
-		result.Outcome = ClassifyAgent(parsed, rawSchema, as.Step.Files, out)
+		cache := as.Schema
+		if cache == nil {
+			cache = &SchemaCache{}
+		}
+		result.Outcome = classifyAgent(parsed, cache, rawSchema, as.Step.Files, out)
 	}
 	if result.Outcome.OK() && token != "" && bytes.Contains(parsed.StructuredOutput, []byte(token)) {
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's output holds the account token, so it is not kept"}
