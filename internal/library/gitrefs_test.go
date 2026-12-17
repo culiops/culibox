@@ -1114,8 +1114,6 @@ func TestVersionRefusesWhatAddRefuses(t *testing.T) {
 			fx.indexFile("skills/a/Read.md", "x")
 			fx.indexFile("skills/a/read.md", "y")
 		}, "unsafe_content", unsafeText(reasonCaseClash), true},
-		{".gitattributes", func(fx *fixture) { fx.write("skills/a/.gitattributes", "*.md filter=lfs\n", 0o644) },
-			"unsafe_content", unsafeText(reasonAttributes), false},
 		{"non-ASCII path", func(fx *fixture) { fx.write("skills/a/café.md", "x", 0o644) },
 			"unsafe_content", unsafeText(reasonCharacters), false},
 		{"oversize", func(fx *fixture) {

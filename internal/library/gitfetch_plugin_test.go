@@ -449,8 +449,6 @@ func TestFetchPluginRefusesShapes(t *testing.T) {
 			fx.index("120000", fx.blob([]byte("../../y.json")), "plugins/x/.claude-plugin/plugin.json")
 		}, "unsafe_content", unsafeText(reasonSymlink)},
 		{"gitlink", func(fx *fixture) { fx.index("160000", strings.Repeat("a", 40), "plugins/x/vendor") }, "unsafe_content", unsafeText(reasonGitlink)},
-		{"gitattributes", func(fx *fixture) { fx.indexFile("plugins/x/sub/.gitattributes", "* filter=x\n") }, "unsafe_content", unsafeText(reasonAttributes)},
-		{"gitattributes in another case", func(fx *fixture) { fx.indexFile("plugins/x/.GitAttributes", "x\n") }, "unsafe_content", unsafeText(reasonAttributes)},
 		{"case clash", func(fx *fixture) {
 			fx.indexFile("plugins/x/Docs/a.md", "a")
 			fx.indexFile("plugins/x/docs/b.md", "b")
@@ -461,9 +459,9 @@ func TestFetchPluginRefusesShapes(t *testing.T) {
 		}, "unsafe_content", unsafeText(reasonCaseClash)},
 		{"non-ASCII path", func(fx *fixture) { fx.indexFile("plugins/x/café.md", "x") }, "unsafe_content", unsafeText(reasonCharacters)},
 		{"backslash path", func(fx *fixture) { fx.indexFile(`plugins/x/a\b.md`, "x") }, "unsafe_content", unsafeText(reasonBackslash)},
-		{"1001 files", func(fx *fixture) {
+		{"4001 files", func(fx *fixture) {
 			oid := fx.blob([]byte("x"))
-			for i := range 1000 { // plus plugin.json
+			for i := range lim.PluginFiles { // plus plugin.json
 				fx.index("100644", oid, fmt.Sprintf("plugins/x/f/%04d.txt", i))
 			}
 		}, "too_large", fmt.Sprintf(TooLargeFormat, lim.PluginFiles, lim.PluginBytes>>20)},
@@ -544,10 +542,10 @@ func TestFetchPluginRefusesShapes(t *testing.T) {
 		fx.write("plugins/x/.claude-plugin/plugin.json", `{"name":"x"}`, 0o644)
 		fx.git("add", "-A")
 		small := fx.blob([]byte("x"))
-		for i := range 998 {
+		for i := range lim.PluginFiles - 2 {
 			fx.index("100644", small, fmt.Sprintf("plugins/x/f/%04d.txt", i))
 		}
-		fx.index("100644", fx.blob(make([]byte, lim.FileBytes)), "plugins/x/one-mib.bin") // 1000 files in all
+		fx.index("100644", fx.blob(make([]byte, lim.FileBytes)), "plugins/x/one-mib.bin") // 4000 files in all
 		fx.commitIndex("one")
 		f := newFetcher(t, fx)
 		found, err := f.Plugin(context.Background(), plainAddr, "x")
@@ -585,7 +583,7 @@ func TestFetchPluginRefusesShapes(t *testing.T) {
 		if got != want {
 			t.Fatalf("withDefaults = %+v, want %+v", got, want)
 		}
-		if d.PluginFiles != 1000 || d.PluginBytes != 16<<20 || d.MarketBytes != 1<<20 || d.FileBytes != 1<<20 {
+		if d.PluginFiles != 4000 || d.PluginBytes != 16<<20 || d.MarketBytes != 1<<20 || d.FileBytes != 1<<20 {
 			t.Fatalf("default plugin limits = %+v", d)
 		}
 	})
@@ -754,11 +752,11 @@ func TestFetchPluginEmptyNameText(t *testing.T) {
 }
 
 // P39: a plugin fetch past a transfer or listing cap reports the plugin's own
-// limits (1000 files, 16 MB), not the skill cap.
+// limits (4000 files, 16 MB), not the skill cap.
 func TestFetchPluginOutputCapsNameThePluginLimits(t *testing.T) {
 	lim := DefaultLimits()
 	text := fmt.Sprintf(TooLargeFormat, lim.PluginFiles, lim.PluginBytes>>20)
-	if text != "This is too large to add (limit: 1000 files, 16 MB)." {
+	if text != "This is too large to add (limit: 4000 files, 16 MB)." {
 		t.Fatalf("text = %q", text)
 	}
 	okRun := func(ctx context.Context, sub string) ([]byte, error) {

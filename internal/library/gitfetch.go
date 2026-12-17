@@ -61,12 +61,14 @@ type Limits struct {
 // DefaultLimits are the Library's limits (plan, Global Constraints; scaled
 // from the bundle's own caps): per skill 200 files, 1 MiB per file and 4 MiB
 // in all; per add 20 skills and 16 MiB; one fetch moves at most 64 MiB and
-// runs at most 60 s; each ls-remote at most 15 s. A plugin holds at most 1000
-// files and 16 MiB, and marketplace.json is at most 1 MiB (slice 2).
+// runs at most 60 s; each ls-remote at most 15 s. A plugin holds at most 4000
+// files (the inventory's and the bundle's own file cap: a real plugin repo,
+// culiops-skills, holds 2833 with its test fixtures) and 16 MiB, and
+// marketplace.json is at most 1 MiB (slice 2).
 func DefaultLimits() Limits {
 	return Limits{SkillFiles: 200, SkillBytes: 4 << 20, FileBytes: 1 << 20, AddSkills: 20,
 		AddBytes: 16 << 20, FetchBytes: 64 << 20, FetchTime: 60 * time.Second, ListTime: 15 * time.Second,
-		PluginFiles: 1000, PluginBytes: 16 << 20, MarketBytes: marketMaxBytes}
+		PluginFiles: inventoryMaxFiles, PluginBytes: 16 << 20, MarketBytes: marketMaxBytes}
 }
 
 // withDefaults is l with every field that is not positive taken from
@@ -894,6 +896,9 @@ func joinRepo(base, d string) string {
 func entriesUnder(tree []treeEntry, dir string) []treeEntry {
 	var out []treeEntry
 	for _, e := range tree {
+		if leftOutFile(e.path) {
+			continue
+		}
 		if _, ok := relTo(e.path, dir); ok {
 			out = append(out, e)
 		}
@@ -915,6 +920,16 @@ func modeReason(mode string) string {
 	return reasonOddFile
 }
 
+// leftOutFile is whether a file at this path is left out of what the Library
+// copies, without refusing the skill or plugin: a .gitattributes (any case).
+// It means nothing to the agent, and a copy that does not hold one cannot set
+// git attributes (a filter, say) for any git that later reads the folder. Many
+// real repositories hold one at their top (obra/superpowers does), so refusing
+// it refused them whole.
+func leftOutFile(p string) bool {
+	return strings.EqualFold(path.Base(p), ".gitattributes")
+}
+
 // treeShape is the reason the folder dir (a skill's or a plugin's; "" for the
 // top) with these entries is refused, or "": an entry that is not a regular
 // file (a symlink, a gitlink, any other mode), a path shape pathShape refuses,
@@ -930,9 +945,6 @@ func treeShape(dir string, files []treeEntry) string {
 			return reason
 		}
 		rel, _ := relTo(e.path, dir)
-		if strings.EqualFold(path.Base(rel), ".gitattributes") {
-			return reasonAttributes
-		}
 		for p := rel; p != "."; p = path.Dir(p) {
 			low := strings.ToLower(p)
 			if o, ok := seen[low]; ok && o != p {
