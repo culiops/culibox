@@ -313,6 +313,9 @@ func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit in
 	if e.Svc != nil {
 		w.Store = e.Store
 	}
+	if appsFixture != nil {
+		appsFixture.Web(w) // nil in every normal build (appsfixture_hook.go)
+	}
 	return w
 }
 
@@ -384,6 +387,9 @@ type appsEngine struct {
 // refuses every project delete with the reason (whether a project has apps
 // cannot be read).
 func startApps(d appsDeps) *appsEngine {
+	if appsFixture != nil {
+		appsFixture.Deps(&d) // nil in every normal build (appsfixture_hook.go)
+	}
 	logf := d.logf
 	e := &appsEngine{logf: logf, done: make(chan struct{}), ticker: d.ticker, deps: d}
 	if e.ticker == nil {
@@ -487,7 +493,19 @@ func startApps(d appsDeps) *appsEngine {
 		}, logf)
 	}
 	sweepAppFolders(d.dataDir, st, logf)
-	e.Sched = schedule.New(appsScheduleConfig(st, e.runner, e.Svc, d))
+	sc := appsScheduleConfig(st, e.runner, e.Svc, d)
+	if appsFixture != nil {
+		appsFixture.Sched(&sc)
+	}
+	e.Sched = schedule.New(sc)
+	if appsFixture != nil {
+		// The fixture: seeded, never started. No slot, pass or run happens.
+		// Begin ends it (Sched is set), and that closes e.done.
+		if err := appsFixture.Seed(e); err != nil {
+			logf("apps fixture: %v", err)
+		}
+		return e
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel

@@ -1,0 +1,202 @@
+//go:build appsfixture
+
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/config"
+)
+
+// fxAWSConfig is the host AWS config the fixture's sso_direct connections read
+// their account from (local file, no network).
+const fxAWSConfig = `[profile fx-full]
+sso_account_id = 111122223333
+sso_region = us-east-1
+sso_start_url = https://fixture.awsapps.com/start
+sso_role_name = Fixture
+
+[profile fx-open]
+sso_account_id = 444455556666
+sso_region = us-east-1
+sso_start_url = https://fixture.awsapps.com/start
+sso_role_name = Fixture
+
+[profile fx-unread]
+sso_account_id = 111122223333
+sso_region = us-east-1
+sso_start_url = https://fixture.awsapps.com/start
+sso_role_name = Fixture
+`
+
+// startFixture runs the engine the way serve does, with the fixture world.
+func startFixture(t *testing.T, dir string) (*appsEngine, appsDeps) {
+	t.Helper()
+	cfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfg, []byte(fxAWSConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", cfg)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "none"))
+	prev := appsFixture
+	appsFixture = newAppsFixture(true)
+	t.Cleanup(func() { appsFixture = prev })
+	d, _, _ := appsTestDeps(t)
+	if dir != "" {
+		d.dataDir = dir
+	}
+	eng := startApps(d)
+	t.Cleanup(func() { eng.Begin(); eng.Wait(5 * time.Second) })
+	return eng, d
+}
+
+func TestAppsFixtureSeedsEveryCardState(t *testing.T) {
+	eng, _ := startFixture(t, "")
+	if eng.Svc == nil {
+		t.Fatal("no service")
+	}
+	if a, ok := eng.Svc.Catalog().Get("fixture"); !ok || a.Version == "" {
+		t.Fatal("the fixture catalog has no fixture app")
+	}
+	byProject := func(p string) store.Instance {
+		t.Helper()
+		in, err := eng.Store.FindInstance(p, "fixture")
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		return in
+	}
+	// Bare projects have no instance: the Apps block shows "Not on".
+	for _, p := range fxWorldList() {
+		if p.seed == "" {
+			if _, err := eng.Store.FindInstance(p.name, "fixture"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("%s: a bare project has an instance (%v)", p.name, err)
+			}
+		}
+	}
+	// Trial: on, not approved, no run yet.
+	in := byProject("fx-trial")
+	if !in.Enabled || in.Paused != "" || in.ApprovedHash != "" {
+		t.Errorf("fx-trial: %+v", in)
+	}
+	if runs, _ := eng.Store.ListRuns(in.ID, 0); len(runs) != 0 {
+		t.Errorf("fx-trial has %d runs", len(runs))
+	}
+	// Waiting: a finished trial that Approve accepts.
+	in = byProject("fx-waiting")
+	tr, err := eng.Store.LatestTrial(in.ID)
+	if err != nil {
+		t.Fatalf("fx-waiting trial: %v", err)
+	}
+	if _, err := eng.Svc.Approvable("fx-waiting", "fixture", tr.ID); err != nil || in.ApprovedHash != "" {
+		t.Errorf("fx-waiting: approvable %v, approved %q", err, in.ApprovedHash)
+	}
+	// Approved ones carry the hash they were approved under.
+	for _, p := range []string{"fx-approved", "fx-signin", "fx-running", "fx-drift", "fx-unread", "fx-gone", "fx-hostile"} {
+		in := byProject(p)
+		if in.ApprovedHash == "" || in.ApprovedHash != in.NeedsHash || !in.Enabled {
+			t.Errorf("%s is not approved: %+v", p, in)
+		}
+	}
+	// The three pauses and the off one.
+	for p, paused := range map[string]string{"fx-ceiling": apps.PausedBudgetCeiling, "fx-reconfirm": apps.PausedNeedReconfirm, "fx-migration": apps.PausedMigrationFailed} {
+		if in := byProject(p); in.Paused != paused {
+			t.Errorf("%s paused %q, want %q", p, in.Paused, paused)
+		}
+	}
+	if in := byProject("fx-off"); in.Enabled {
+		t.Error("fx-off is on")
+	}
+	// The budget is over its ceiling, so the raise is offered.
+	if b, err := eng.Svc.Budget("fx-ceiling", "fixture"); err != nil || !b.HasCeiling || b.SpentUSD < b.CeilingUSD {
+		t.Errorf("fx-ceiling budget %+v, %v", b, err)
+	}
+	// A running run, and runs of every class on the history project.
+	in = byProject("fx-running")
+	if rr, _ := eng.Store.RunningRuns(); len(rr) != 1 || rr[0].InstanceID != in.ID {
+		t.Errorf("running runs %+v", rr)
+	}
+	in = byProject("fx-approved")
+	runs, err := eng.Store.ListRuns(in.ID, 0)
+	if err != nil || len(runs) < 60 {
+		t.Fatalf("fx-approved has %d runs (%v), want more than one page", len(runs), err)
+	}
+	classes := map[string]bool{}
+	for _, r := range runs {
+		classes[r.Class] = true
+	}
+	for _, c := range []string{"ok", "quota", "crash", "auth", "timeout", "denied_tool", "schema_invalid", "need_unmet", "check_failed", "skipped_vm_off", "skipped_paused", "skipped_missed"} {
+		if !classes[c] {
+			t.Errorf("fx-approved has no run of class %q", c)
+		}
+	}
+	// The failed check has its report on disk.
+	for _, r := range runs {
+		if r.Class == "check_failed" {
+			dir, _ := apps.InstanceDir(eng.deps.dataDir, in.ID)
+			if _, err := os.Stat(filepath.Join(dir, "runs", r.ID, "report", "report.md")); err != nil {
+				t.Errorf("the check_failed run has no report: %v", err)
+			}
+		}
+	}
+	// The world moves on after the seed: gone, drifted.
+	if _, _, ok := (&fxProjects{real: eng.deps.projects, byName: fxCurrent}).GetWithBindings("fx-gone"); ok {
+		t.Error("fx-gone still reads as a project")
+	}
+	var live config.Bindings
+	_, live, _ = (&fxProjects{real: eng.deps.projects, byName: fxCurrent}).GetWithBindings("fx-drift")
+	if len(live.AWSConns) != 1 || !strings.Contains(live.AWSConns[0].RoleARN, "210987654321") {
+		t.Errorf("fx-drift bindings %+v: the account did not move on", live)
+	}
+}
+
+// A second start on the same data does not seed again.
+func TestAppsFixtureSeedsOnce(t *testing.T) {
+	dir := t.TempDir()
+	eng, d := startFixture(t, dir)
+	first, _ := eng.Store.ListInstances()
+	eng.Begin()
+	eng.Wait(5 * time.Second)
+	d.dataDir = dir
+	eng2 := startApps(d)
+	defer func() { eng2.Begin(); eng2.Wait(5 * time.Second) }()
+	second, _ := eng2.Store.ListInstances()
+	if len(first) == 0 || len(first) != len(second) {
+		t.Fatalf("instances %d then %d", len(first), len(second))
+	}
+}
+
+// Nothing runs under the fixture: the scheduler is never started, so a slot
+// cannot fire and no step can reach the box layer or the network.
+func TestAppsFixtureStartsNothing(t *testing.T) {
+	eng, _ := startFixture(t, "")
+	if eng.Sched == nil {
+		t.Fatal("no scheduler")
+	}
+	if rr, _ := eng.Store.RunningRuns(); len(rr) != 1 {
+		t.Fatalf("the seed holds one running row, got %d", len(rr))
+	}
+}
+
+// The catalog-only mode seeds nothing and keeps the real projects.
+func TestAppsFixtureCatalogMode(t *testing.T) {
+	prev := appsFixture
+	appsFixture = newAppsFixture(false)
+	defer func() { appsFixture = prev }()
+	d, _, _ := appsTestDeps(t)
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	if list, _ := eng.Store.ListInstances(); len(list) != 0 {
+		t.Fatalf("catalog mode seeded %d instances", len(list))
+	}
+	if _, ok := eng.Svc.Catalog().Get("fixture"); !ok {
+		t.Fatal("no fixture app")
+	}
+}
