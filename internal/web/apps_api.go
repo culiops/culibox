@@ -101,13 +101,13 @@ type AppsEngine struct {
 	// VMOffByHand is appsEngine.VMOffByHand (founder F5), served cached like
 	// /api/vm-state. Nil: never off.
 	VMOffByHand func(context.Context) bool
-	// StepMints reads the credential rows of an instance's step principals in
-	// a time range (broker.Audit.StepRows). Nil: the minted credentials are
-	// unknown.
-	StepMints func(actor string, from, to time.Time, limit int) ([]broker.Row, error)
+	// StepMints reads up to limit credential rows of the named step
+	// principals (sessions) of an instance (actor, broker.StepActor), oldest
+	// first (broker.Audit.StepRows). Nil: the minted credentials are unknown.
+	StepMints func(actor string, sessions []string, limit int) ([]broker.Row, error)
 	// SSOConns names those of the project's connections that sign in through
 	// IAM Identity Center (the founder's F2 line). Nil: none known.
-	SSOConns func(project string, conns []string) []string
+	SSOConns func(ctx context.Context, project string, conns []string) []string
 	// Location is the host zone the schedule runs in (D7); nil = time.Local.
 	Location *time.Location
 	// Now is the clock; nil = time.Now.
@@ -117,6 +117,18 @@ type AppsEngine struct {
 	refuseMu sync.Mutex
 	refused  map[string]time.Time
 	pruned   time.Time
+
+	// findCache is, per instance, the open-finding count of the newest run
+	// whose report.json was parsed (a finished run's files do not change);
+	// list drops the instances it no longer has.
+	findMu    sync.Mutex
+	findCache map[string]findingsHit
+}
+
+// findingsHit is a parsed report.json: its run, step and count.
+type findingsHit struct {
+	run, step string
+	n         int
 }
 
 func (e *AppsEngine) available() bool { return e != nil && e.Svc != nil && e.Store != nil }
@@ -378,7 +390,7 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 			writeAppsErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, e.previewView(rt, res))
+		writeJSON(w, http.StatusOK, e.previewView(r.Context(), rt, res))
 		return
 	case "enable", "reconfirm":
 		var req appsConfirmReq
@@ -540,6 +552,7 @@ func writeAppsErr(w http.ResponseWriter, err error) {
 		{apps.ErrNothingToRaise, http.StatusConflict, "nothing_to_raise"},
 		{apps.ErrCeilingAlreadyRaised, http.StatusConflict, "already_raised"},
 		{apps.ErrTrialIncomplete, http.StatusConflict, "trial_incomplete"},
+		{apps.ErrTrialNotNewest, http.StatusConflict, "trial_outdated"}, // before ErrTrialOutdated: it is one
 		{apps.ErrTrialOutdated, http.StatusConflict, "trial_outdated"},
 		{apps.ErrApproveReconfirm, http.StatusConflict, "reconfirm_first"},
 		{apps.ErrBadTime, http.StatusUnprocessableEntity, "bad_time"},
@@ -697,6 +710,7 @@ func (e *AppsEngine) list(w http.ResponseWriter, r *http.Request, project string
 		writeErrCode(w, http.StatusInternalServerError, "the apps could not be read; the CuliBox log has the reason", "failed")
 		return
 	}
+	e.pruneFindings(all)
 	p, perr := e.project(project)
 	cards := []appCard{}
 	for _, in := range all {
@@ -809,7 +823,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 			c.Problems = append(c.Problems, AppsProblem{Kind: u.Kind, Text: u.Text, Fix: u.Fix,
 				Source: u.Source, Host: u.Host, Connection: u.Connection})
 		}
-		c.SSOConnections = e.ssoConns(in.Project, res)
+		c.SSOConnections = e.ssoConns(ctx, in.Project, res)
 	}
 	if e.Sched != nil && in.Enabled && in.Paused == "" {
 		if pr, ok := e.Sched.SignInProblem(in.ID); ok {
@@ -876,7 +890,7 @@ func pauseProblem(in store.Instance, b *appBudgetView) AppsProblem {
 
 // ssoConns names the connections of res that sign in through IAM Identity
 // Center.
-func (e *AppsEngine) ssoConns(project string, res *needs.Resolution) []string {
+func (e *AppsEngine) ssoConns(ctx context.Context, project string, res *needs.Resolution) []string {
 	out := []string{}
 	if e.SSOConns == nil || res == nil {
 		return out
@@ -890,7 +904,7 @@ func (e *AppsEngine) ssoConns(project string, res *needs.Resolution) []string {
 	if len(names) == 0 {
 		return out
 	}
-	if got := e.SSOConns(project, names); got != nil {
+	if got := e.SSOConns(ctx, project, names); got != nil {
 		out = got
 	}
 	return out
@@ -927,10 +941,7 @@ func (e *AppsEngine) openInstanceRoot(in store.Instance) (*os.Root, error) {
 // max bytes (state.ErrTooLarge past it, also when it grew). Run folders hold
 // what step boxes and the macOS VM wrote.
 func readRunFile(root *os.Root, run, step, name string, max int64) ([]byte, error) {
-	if !appRunRe.MatchString(run) || !appNameRe.MatchString(step) {
-		return nil, fs.ErrNotExist
-	}
-	f, err := state.OpenPlain(root, filepath.Join("runs", run, step, name), max)
+	f, err := openRunFile(root, run, step, name, max)
 	if err != nil {
 		return nil, err
 	}
@@ -943,6 +954,15 @@ func readRunFile(root *os.Root, run, step, name string, max int64) ([]byte, erro
 		return nil, state.ErrTooLarge
 	}
 	return b, nil
+}
+
+// openRunFile opens runs/<run>/<step>/<name> under root the safe way
+// (readRunFile's rules); the caller reads at most max bytes of it.
+func openRunFile(root *os.Root, run, step, name string, max int64) (*os.File, error) {
+	if !appRunRe.MatchString(run) || !appNameRe.MatchString(step) {
+		return nil, fs.ErrNotExist
+	}
+	return state.OpenPlain(root, filepath.Join("runs", run, step, name), max)
 }
 
 // stepIDs are the distinct step ids of a run's rows, last added first.
@@ -970,12 +990,23 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 	}
 	defer root.Close()
 	looked := 0
+	e.findMu.Lock()
+	hit, cached := e.findCache[in.ID]
+	e.findMu.Unlock()
 	for _, r := range runs {
 		if r.State == store.StateRunning || r.State == store.StateSkipped {
 			continue
 		}
 		if looked++; looked > appsFindingsRuns {
 			break
+		}
+		// The run parsed before: its file is still there (retention may
+		// have removed it), so its count stands (F1 review m3).
+		if cached && hit.run == r.ID {
+			if fi, err := root.Lstat(filepath.Join("runs", r.ID, hit.step, "report.json")); err == nil && fi.Mode().IsRegular() {
+				n := hit.n
+				return &n, r.ID
+			}
 		}
 		steps, err := e.Store.ListSteps(r.ID)
 		if err != nil {
@@ -996,10 +1027,27 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 				return nil, r.ID
 			}
 			n := len(doc.Findings)
+			e.findMu.Lock()
+			if e.findCache == nil {
+				e.findCache = map[string]findingsHit{}
+			}
+			e.findCache[in.ID] = findingsHit{run: r.ID, step: st, n: n}
+			e.findMu.Unlock()
 			return &n, r.ID
 		}
 	}
 	return &zero, ""
+}
+
+// pruneFindings drops the cached counts of instances no longer there.
+func (e *AppsEngine) pruneFindings(all []store.Instance) {
+	e.findMu.Lock()
+	defer e.findMu.Unlock()
+	for id := range e.findCache {
+		if !slices.ContainsFunc(all, func(in store.Instance) bool { return in.ID == id }) {
+			delete(e.findCache, id)
+		}
+	}
 }
 
 // report serves GET …/runs/{run}/report.md as text a page cannot run
@@ -1018,7 +1066,7 @@ func (e *AppsEngine) report(w http.ResponseWriter, rt appsRoute) {
 	if err == nil {
 		defer root.Close()
 		for _, st := range stepIDs(steps) {
-			b, err := readRunFile(root, run.ID, st, "report.md", state.MaxReportBytes)
+			f, err := openRunFile(root, run.ID, st, "report.md", state.MaxReportBytes)
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
@@ -1027,7 +1075,14 @@ func (e *AppsEngine) report(w http.ResponseWriter, rt appsRoute) {
 				writeErrCode(w, http.StatusUnprocessableEntity, "this run's report could not be read safely (a link, not a plain file, or too large)", "report_unsafe")
 				return
 			}
-			writeLibraryText(w, b)
+			// Streamed, never held whole (F1 review m3): the size was checked
+			// at the open, and the copy stops at the cap if the file grew.
+			defer f.Close()
+			setLibraryTextHeaders(w.Header())
+			w.WriteHeader(http.StatusOK)
+			if _, err := io.Copy(w, io.LimitReader(f, state.MaxReportBytes)); err != nil {
+				log.Printf("apps: sending the report of run %s: %v", run.ID, err)
+			}
 			return
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -1213,6 +1268,9 @@ type appMeasured struct {
 	// Mints are the credentials the run's step principals were minted or
 	// refused (broker audit), by connection and outcome; nil when unknown.
 	Mints []appMintView `json:"mints"`
+	// MintsTruncated: the run's steps had more credential rows than the API
+	// reads (appsMintsMax), so Mints counts only the first ones.
+	MintsTruncated bool `json:"mints_truncated"`
 }
 
 type appRunDetail struct {
@@ -1225,6 +1283,11 @@ type appRunDetail struct {
 	Map       []appMapStep  `json:"map"`
 	Measured  appMeasured   `json:"measured"`
 	HasReport bool          `json:"has_report"`
+	// DeclaredIsCurrent: the run ran under the needs the instance has
+	// confirmed now, so the declared hosts, actions and caps shown (today's:
+	// a run keeps no copy) are the ones it ran with. False: F4 says the
+	// declared values are for today's settings (F1 review m6).
+	DeclaredIsCurrent bool `json:"declared_is_current"`
 }
 
 // runManifest is the manifest the run ran: the confirmed one when the
@@ -1264,7 +1327,8 @@ func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
 		}
 	}
 	d := appRunDetail{Run: runView(run), NeedsHash: run.NeedsHash, Model: run.Model, Retries: run.AgentRetries,
-		Check: run.CheckResult, Steps: []appStepView{}, Map: []appMapStep{}}
+		Check: run.CheckResult, Steps: []appStepView{}, Map: []appMapStep{},
+		DeclaredIsCurrent: run.NeedsHash != "" && run.NeedsHash == in.NeedsHash}
 	last := map[string]store.Step{}
 	for _, st := range rows {
 		v := appStepView{Step: st.Step, Attempt: st.Attempt, Kind: kind[st.Step], State: st.State, Class: st.Class,
@@ -1358,32 +1422,38 @@ func (e *AppsEngine) measured(in store.Instance, run store.Run, rows []store.Ste
 		ms.Ledger = &appBudgetView{Month: b.Month, SpentUSD: b.SpentUSD, CeilingUSD: b.CeilingUSD, BaseUSD: b.BaseUSD,
 			RaiseToUSD: b.RaiseToUSD, Raised: b.Raised, CanRaise: in.Paused == apps.PausedBudgetCeiling && !b.Raised}
 	}
-	ms.Mints = e.mints(in, run)
+	ms.Mints, ms.MintsTruncated = e.mints(in, run, rows)
 	return ms
 }
 
-// mints are the credential rows of the instance's step principals while the
-// run ran (one instance runs one run at a time, so the time range is the
-// run's), grouped by connection, outcome and full access; nil when unknown.
-func (e *AppsEngine) mints(in store.Instance, run store.Run) []appMintView {
-	if e.StepMints == nil || run.StartedAt.IsZero() {
-		if e.StepMints != nil {
-			return []appMintView{}
+// mints are the credential rows of the run's step principals (the session
+// ids its step rows recorded, F1 review m4), grouped by connection, outcome
+// and full access; nil when unknown. truncated: there were more rows than
+// appsMintsMax, and only those were counted.
+func (e *AppsEngine) mints(in store.Instance, run store.Run, rows []store.Step) (out []appMintView, truncated bool) {
+	if e.StepMints == nil {
+		return nil, false
+	}
+	var sessions []string
+	for _, st := range rows {
+		if st.Principal != "" && !slices.Contains(sessions, st.Principal) {
+			sessions = append(sessions, st.Principal)
 		}
-		return nil
 	}
-	end := run.EndedAt
-	if end.IsZero() {
-		end = e.now()
+	out = []appMintView{}
+	if len(sessions) == 0 {
+		return out, false
 	}
-	rows, err := e.StepMints(broker.StepActor(in.ID), run.StartedAt, end, appsMintsMax)
+	got, err := e.StepMints(broker.StepActor(in.ID), sessions, appsMintsMax+1)
 	if err != nil {
 		log.Printf("apps: credentials of run %s: %v", run.ID, err)
-		return nil
+		return nil, false
 	}
-	out := []appMintView{}
+	if len(got) > appsMintsMax {
+		got, truncated = got[:appsMintsMax], true
+	}
 	idx := map[string]int{}
-	for _, r := range rows {
+	for _, r := range got {
 		full := r.FullAccess != ""
 		key := fmt.Sprintf("%s|%s|%s|%s|%t", r.Entry, r.Outcome, r.AccountID, r.RoleARN, full)
 		if i, ok := idx[key]; ok {
@@ -1394,7 +1464,7 @@ func (e *AppsEngine) mints(in store.Instance, run store.Run) []appMintView {
 		out = append(out, appMintView{Connection: r.Entry, Outcome: string(r.Outcome), AccountID: r.AccountID,
 			RoleARN: r.RoleARN, FullAccess: full, Count: 1})
 	}
-	return out
+	return out, truncated
 }
 
 // ---- catalog and preview ----
@@ -1501,7 +1571,7 @@ type appPreview struct {
 
 // previewView is the preview reply. It reads (the instance's stored values),
 // never writes.
-func (e *AppsEngine) previewView(rt appsRoute, res *needs.Resolution) appPreview {
+func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.Resolution) appPreview {
 	v := appPreview{App: rt.app, NeedsHash: res.NeedsHash, Summary: res.Summary, Sources: []appPreviewSource{},
 		Picks: []appPick{}, Unmet: []AppsProblem{}, Actions: append([]string{}, res.Actions...),
 		Hosts: append([]string{}, res.Hosts...), Agent: res.Agent, Params: []appParamView{}}
@@ -1528,6 +1598,6 @@ func (e *AppsEngine) previewView(rt appsRoute, res *needs.Resolution) appPreview
 			v.Schedule = scheduleView(a.Manifest.Schedule, hhmm, e.loc(), e.now())
 		}
 	}
-	v.SSOConnections = e.ssoConns(rt.project, res)
+	v.SSOConnections = e.ssoConns(ctx, rt.project, res)
 	return v
 }

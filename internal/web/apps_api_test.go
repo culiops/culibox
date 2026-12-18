@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -105,10 +106,10 @@ func newAppsRig(t *testing.T) *appsRig {
 	t.Cleanup(sch.Stop)
 	g.e = &AppsEngine{Svc: svc, Sched: sch, Store: st, DataDir: data, Audit: g.rec, Project: project,
 		Now: func() time.Time { return g.now },
-		StepMints: func(actor string, from, to time.Time, limit int) ([]broker.Row, error) {
+		StepMints: func(actor string, sessions []string, limit int) ([]broker.Row, error) {
 			var out []broker.Row
 			for _, r := range g.mints {
-				if r.Profile == actor && !r.Time.Before(from) && !r.Time.After(to) {
+				if r.Profile == actor && slices.Contains(sessions, r.SessionID) && len(out) < limit {
 					out = append(out, r)
 				}
 			}
@@ -194,7 +195,8 @@ func (g *appsRig) trialRun(in store.Instance, state, class string, rows map[stri
 		st, cl, _ := strings.Cut(sc, "/")
 		row := store.Step{RunID: run.ID, Step: s, Attempt: 1, State: st, Class: cl, StartedAt: t0, EndedAt: t0.Add(time.Minute)}
 		if s == "collect" {
-			row.PaidRequests, row.NotNarrowed = 6, true
+			// Its box principal: the run's mints are this session's rows.
+			row.PaidRequests, row.NotNarrowed, row.Principal = 6, true, "step-1"+run.ID[1:]
 		}
 		if s == "think" {
 			row.CostUSD = 0.42
@@ -682,13 +684,18 @@ func TestAppsRunDetailMeasurements(t *testing.T) {
 	in := g.enable("proj")
 	run := g.trialRun(in, store.StateSucceeded, "ok", map[string]string{"think": "skipped/", "check": "skipped/"})
 	t0 := run.StartedAt
+	collect := "step-1" + run.ID[1:] // the collect row's principal (trialRun)
 	g.mints = []broker.Row{
-		{Time: t0.Add(time.Minute), SessionID: "step-1111111111111111", Profile: broker.StepActor(in.ID), Entry: "prod",
+		{Time: t0.Add(time.Minute), SessionID: collect, Profile: broker.StepActor(in.ID), Entry: "prod",
 			AccountID: "123456789012", RoleARN: "arn:aws:iam::123456789012:role/reader", Outcome: broker.OutcomeMinted},
-		{Time: t0.Add(2 * time.Minute), SessionID: "step-1111111111111111", Profile: broker.StepActor(in.ID), Entry: "prod",
+		{Time: t0.Add(2 * time.Minute), SessionID: collect, Profile: broker.StepActor(in.ID), Entry: "prod",
 			AccountID: "123456789012", RoleARN: "arn:aws:iam::123456789012:role/reader", Outcome: broker.OutcomeMinted},
 		{Time: t0.Add(-time.Hour), SessionID: "step-2222222222222222", Profile: broker.StepActor(in.ID), Entry: "prod",
-			Outcome: broker.OutcomeMinted}, // before the run
+			Outcome: broker.OutcomeMinted}, // another run's step, before this one
+		{Time: run.EndedAt.Add(time.Minute), SessionID: "step-3333333333333333", Profile: broker.StepActor(in.ID), Entry: "late",
+			Outcome: broker.OutcomeMinted}, // another run's step, after this one ended
+		{Time: t0.Add(3 * time.Minute), SessionID: "step-4444444444444444", Profile: broker.StepActor(in.ID), Entry: "during",
+			Outcome: broker.OutcomeMinted}, // in the run's time, but no step of it
 	}
 	g.keep(in, run.ID, "report", "report.md", "# report")
 	var d appRunDetail
@@ -719,8 +726,25 @@ func TestAppsRunDetailMeasurements(t *testing.T) {
 		len(m.DeclaredActions["demo"]) != 2 || m.Ledger == nil {
 		t.Fatalf("measured %+v", m)
 	}
-	if len(m.Mints) != 1 || m.Mints[0].Count != 2 || m.Mints[0].Connection != "prod" || m.Mints[0].Outcome != "minted" {
+	if len(m.Mints) != 1 || m.Mints[0].Count != 2 || m.Mints[0].Connection != "prod" || m.Mints[0].Outcome != "minted" ||
+		m.MintsTruncated {
 		t.Fatalf("mints %+v", m.Mints)
+	}
+	// More rows than the API reads: the list says it is cut short.
+	g.mints = nil
+	for i := 0; i <= appsMintsMax; i++ {
+		g.mints = append(g.mints, broker.Row{Time: t0.Add(time.Second), SessionID: collect, Profile: broker.StepActor(in.ID),
+			Entry: "prod", Outcome: broker.OutcomeMinted})
+	}
+	var cut appRunDetail
+	g.decode(g.call("GET", "/api/projects/proj/apps/fixture/runs/"+run.ID, ""), &cut)
+	if !cut.Measured.MintsTruncated || len(cut.Measured.Mints) != 1 || cut.Measured.Mints[0].Count != appsMintsMax {
+		t.Fatalf("truncated mints %+v %v", cut.Measured.Mints, cut.Measured.MintsTruncated)
+	}
+	g.mints = g.mints[:appsMintsMax]
+	g.decode(g.call("GET", "/api/projects/proj/apps/fixture/runs/"+run.ID, ""), &cut)
+	if cut.Measured.MintsTruncated || cut.Measured.Mints[0].Count != appsMintsMax {
+		t.Fatalf("exactly the most: %+v %v", cut.Measured.Mints, cut.Measured.MintsTruncated)
 	}
 	// Mints unknown without the audit reader: null, not an empty list.
 	g.e.StepMints = nil
@@ -907,7 +931,9 @@ func TestAppsCeilingDeleteExport(t *testing.T) {
 	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
 	g.keep(in, run.ID, "report", "report.md", "# r")
 	zw := g.call("GET", "/api/projects/proj/apps/fixture/export", "")
-	if zw.Code != 200 || zw.Header().Get("Content-Type") != "application/zip" {
+	if h := zw.Header(); zw.Code != 200 || h.Get("Content-Type") != "application/zip" ||
+		h.Get("Content-Disposition") != `attachment; filename="culibox-app-fixture.zip"` ||
+		h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-store" {
 		t.Fatalf("export: %d %v", zw.Code, zw.Header())
 	}
 	zr, err := zip.NewReader(bytes.NewReader(zw.Body.Bytes()), int64(zw.Body.Len()))

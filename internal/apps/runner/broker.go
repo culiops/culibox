@@ -231,7 +231,7 @@ func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Durati
 	if e.broker == nil {
 		return nil, "", Outcome{Class: ClassNeedUnmet, Reason: reasonNoBroker, Err: errNoBroker}, false
 	}
-	id = "step-" + strings.TrimPrefix(boxName, stepbox.NamePrefix)
+	id = principalID(boxName)
 	aws := make([]StepAWS, len(cs.AWS))
 	for i, a := range cs.AWS {
 		aws[i] = StepAWS{Connection: a.Connection, Actions: slices.Clone(a.Actions), Narrowed: a.Narrowed, Ack: a.Ack, AccountID: a.AccountID}

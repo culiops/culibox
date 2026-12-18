@@ -192,7 +192,7 @@ func (e *CodeExecutor) openNet(ctx context.Context, hosts []string, limit time.D
 	}
 	// The principal shares the box name's hex: one id for the box, its egress
 	// audit rows and (D4) its broker principal.
-	id := "step-" + strings.TrimPrefix(n.name, stepbox.NamePrefix)
+	id := principalID(n.name)
 	pass, err := e.egress.AddStep(egress.StepGrant{ID: id, Box: n.name, Hosts: slices.Clone(hosts), TTL: stepTTL(limit)})
 	if err != nil {
 		return stepNet{}, Outcome{Class: ClassCrash, Reason: "the step's network access could not be set up", Err: err}, false
@@ -205,6 +205,12 @@ func (e *CodeExecutor) openNet(ctx context.Context, hosts []string, limit time.D
 	}
 	n.env = env
 	return n, Outcome{}, true
+}
+
+// principalID is the principal id of a step box: step-<the box name's hex>,
+// one id for the box, its egress principal and its broker principal.
+func principalID(boxName string) string {
+	return "step-" + strings.TrimPrefix(boxName, stepbox.NamePrefix)
 }
 
 // stepTTL is a step principal's lifetime (egress and broker): the step's

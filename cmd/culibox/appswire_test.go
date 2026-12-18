@@ -976,7 +976,7 @@ func TestAppsEngineBeginStopsRunsAtOnce(t *testing.T) {
 // answers "apps unavailable".
 func TestAppsWebFromTheEngine(t *testing.T) {
 	d, pj, _ := appsTestDeps(t)
-	mints := func(string, time.Time, time.Time, int) ([]broker.Row, error) { return nil, nil }
+	mints := func(string, []string, int) ([]broker.Row, error) { return nil, nil }
 	eng := startApps(d)
 	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
 	w := appsWeb(eng, mints)
@@ -1001,7 +1001,7 @@ func TestAppsWebFromTheEngine(t *testing.T) {
 	pj.mu.Unlock()
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "none"))
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "none"))
-	if got := w.SSOConns("proj", []string{"main", "sso", "nope"}); !slices.Equal(got, []string{"sso"}) {
+	if got := w.SSOConns(context.Background(), "proj", []string{"main", "sso", "nope"}); !slices.Equal(got, []string{"sso"}) {
 		t.Fatalf("SSO connections %v", got)
 	}
 
@@ -1014,5 +1014,29 @@ func TestAppsWebFromTheEngine(t *testing.T) {
 	broken.Wait(time.Second)
 	if w := appsWeb(broken, mints); w.Svc != nil || w.Store != nil || w.Sched != nil {
 		t.Fatalf("web engine on a broken store %+v", w)
+	}
+}
+
+// F1 review m5: the card's sign-in reads run on the request's context, so a
+// browser that went away stops them; each is still bounded by its timeout.
+func TestAppsSSOConnsUseTheRequestContext(t *testing.T) {
+	type key struct{}
+	conns := func(string) ([]config.AWSConnection, error) {
+		return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p", Region: "eu-west-1"}}}, nil
+	}
+	var got []any
+	var bounded []bool
+	signIn := func(ctx context.Context, c config.AWSConnection, _ time.Time) broker.SignIn {
+		got = append(got, ctx.Value(key{}))
+		_, ok := ctx.Deadline()
+		bounded = append(bounded, ok)
+		return broker.SignIn{State: broker.SignedIn}
+	}
+	ctx := context.WithValue(context.Background(), key{}, "request")
+	if out := appsSSOConns(conns, signIn)(ctx, "proj", []string{"main"}); !slices.Equal(out, []string{"main"}) {
+		t.Fatalf("SSO connections %v", out)
+	}
+	if len(got) != 1 || got[0] != "request" || !bounded[0] {
+		t.Fatalf("sign-in read on %v (deadline %v); want the request's context with a timeout", got, bounded)
 	}
 }

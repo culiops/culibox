@@ -43,6 +43,8 @@ type StepBox interface {
 type StepStore interface {
 	InsertStep(store.Step) error
 	UpdateStep(store.Step) error
+	// SetStepPrincipal records the step box's principal id on its row.
+	SetStepPrincipal(runID, step string, attempt int, principal string) error
 	// ChargeStep settles a step: its charges and the end of its caps in one
 	// write, so the boot sweep never charges a settled step again.
 	ChargeStep(runID, step string, attempt int, instanceID, month string, trial bool, charges []store.Charge) error
@@ -441,6 +443,12 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	sn, refused, ok := e.openNet(ctx, cs.Hosts, timeout, cs.Containment)
 	if !ok {
 		return CodeResult{Outcome: refused}, nil // nothing ran, so nothing is charged
+	}
+	// The row names the principal before anything can use it (F1 review m4):
+	// the run's minted credentials are the broker rows of these sessions.
+	if err := e.store.SetStepPrincipal(cs.RunID, cs.Step.ID, cs.Attempt, principalID(sn.name)); err != nil {
+		e.closeNet(ctx, sn)
+		return crash("the step could not be recorded", err)
 	}
 	// And its own broker principal when it uses AWS, bound to the same name (D4).
 	ba, brokerID, refused, ok := e.openBroker(cs, sn.name, timeout)

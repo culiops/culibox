@@ -55,7 +55,19 @@ var (
 	// ErrApproveReconfirm: the instance waits for a reconfirm; that comes first,
 	// then a new trial.
 	ErrApproveReconfirm = errors.New("confirm what the new version asks for first, then run a new trial")
+	// ErrTrialNotNewest: a newer trial of the instance ran (or runs) after
+	// this one; only the newest trial can be approved, since that is what the
+	// person looks at (F1 review m1). It is an ErrTrialOutdated.
+	ErrTrialNotNewest error = trialNotNewest{}
 )
+
+type trialNotNewest struct{}
+
+func (trialNotNewest) Error() string {
+	return "a newer trial of this app ran after that one: look at the newest trial, or run a new one"
+}
+
+func (trialNotNewest) Is(target error) bool { return target == ErrTrialOutdated }
 
 // approvableClasses are the step failure classes a trial may end with and
 // still be approved: the agent's answer failed its checks (check_failed, and
@@ -216,6 +228,13 @@ func (s *Service) approveChecks(project, app, trialRun string) (in store.Instanc
 	}
 	if err != nil {
 		return in, run, "", err
+	}
+	// Only the newest trial: a newer one, crashed or still running, is what
+	// the card shows (F1 review m1).
+	if latest, err := s.cfg.Store.LatestTrial(in.ID); err != nil {
+		return in, run, "", err
+	} else if latest.ID != run.ID {
+		return in, run, "", ErrTrialNotNewest
 	}
 	if run.AppVersion != in.Version || run.NeedsHash == "" ||
 		subtle.ConstantTimeCompare([]byte(run.NeedsHash), []byte(in.NeedsHash)) != 1 {

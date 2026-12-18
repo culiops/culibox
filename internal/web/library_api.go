@@ -560,12 +560,18 @@ func (s *Server) handleLibraryStagedFile(w http.ResponseWriter, r *http.Request,
 // writeLibraryText sends a library file as plain text. nosniff keeps a browser
 // from reading a script or a page out of it.
 func writeLibraryText(w http.ResponseWriter, b []byte) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "sandbox")
-	w.Header().Set("Cache-Control", "no-store")
+	setLibraryTextHeaders(w.Header())
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
+}
+
+// setLibraryTextHeaders are writeLibraryText's headers, for a reply that
+// streams its text (the apps API's report.md).
+func setLibraryTextHeaders(h http.Header) {
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "sandbox")
+	h.Set("Cache-Control", "no-store")
 }
 
 // writeLibraryErr maps a service error to the coded reply the page acts on.

@@ -683,6 +683,17 @@ func (s *Store) ListRuns(instanceID string, limit int) ([]Run, error) {
 	return out, rows.Err()
 }
 
+// LatestTrial returns the newest trial run of an instance, in ListRuns'
+// order, whatever its state (ErrNotFound without one).
+func (s *Store) LatestTrial(instanceID string) (Run, error) {
+	r, err := scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE instance_id = ? AND trigger = ?
+  ORDER BY created_at DESC, rowid DESC LIMIT 1`, instanceID, TriggerTrial))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Run{}, ErrNotFound
+	}
+	return r, err
+}
+
 // RunsToday counts the runs of instanceID with this trigger created since
 // midnight in loc (and before the next one), by the store's clock. Skipped
 // rows never count: a skipped slot is not a run the person asked for.
@@ -859,6 +870,12 @@ type Step struct {
 	// (ChargeStep), or its column cannot be read. A step a stopped CuliBox left running is charged these
 	// caps at the next start (MarkOrphansCrashed). UpdateStep never writes it.
 	PaidCaps *PaidCaps
+	// Principal is the step's box principal (step-<hex>: its egress and
+	// broker session), set before the box runs (SetStepPrincipal); "" for a
+	// step that never got that far, or an agent step. A run's minted
+	// credentials are the broker rows of its steps' principals (F1 review
+	// m4). UpdateStep never writes it.
+	Principal string
 }
 
 // PaidCaps is what a code step started with of each paid source, and whether
@@ -882,7 +899,7 @@ type Charge struct {
 	USD      float64
 }
 
-const stepCols = `run_id, step, attempt, state, class, reason, agent_session_id, cost_usd, paid_requests, narrowed, started_at, ended_at, paid_caps`
+const stepCols = `run_id, step, attempt, state, class, reason, agent_session_id, cost_usd, paid_requests, narrowed, started_at, ended_at, paid_caps, principal`
 
 func capsText(c *PaidCaps) (string, error) {
 	if c == nil {
@@ -910,11 +927,23 @@ func (s *Store) InsertStep(st Step) error {
 		return err
 	}
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			st.RunID, st.Step, st.Attempt, st.State, st.Class, st.Reason, st.AgentSessionID, st.CostUSD,
-			st.PaidRequests, b2i(!st.NotNarrowed), toUnix(st.StartedAt), toUnix(st.EndedAt), caps)
+			st.PaidRequests, b2i(!st.NotNarrowed), toUnix(st.StartedAt), toUnix(st.EndedAt), caps, st.Principal)
 		return err
 	}))
+}
+
+// SetStepPrincipal records the principal id of a step attempt's box, before
+// the box runs. ErrNotFound for an unknown step key.
+func (s *Store) SetStepPrincipal(runID, step string, attempt int, principal string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE steps SET principal = ? WHERE run_id = ? AND step = ? AND attempt = ?`, principal, runID, step, attempt)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
 }
 
 // ChargeStep settles a step's paid requests (R14): each charge is added to
@@ -971,7 +1000,7 @@ func (s *Store) ListSteps(runID string) ([]Step, error) {
 		var started, ended sql.NullInt64
 		var caps string
 		if err := rows.Scan(&st.RunID, &st.Step, &st.Attempt, &st.State, &st.Class, &st.Reason, &st.AgentSessionID,
-			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended, &caps); err != nil {
+			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended, &caps, &st.Principal); err != nil {
 			return nil, err
 		}
 		// Caps that cannot be read (a hand edit) are unknown, not an error:

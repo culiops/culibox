@@ -191,22 +191,23 @@ func TestApproveBoundToHash(t *testing.T) {
 	r.pmu.Lock()
 	r.proj = saved
 	r.pmu.Unlock()
-	// A trial that ran under another confirm or another version is not this one.
-	old := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
+	// A trial that ran under another confirm or another version is not this
+	// one (each the newest trial when asked about: not ErrTrialNotNewest).
 	stale := store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: store.TriggerTrial, State: store.StateSucceeded, Class: "ok",
 		AppVersion: in.Version, NeedsHash: "an-older-hash", CreatedAt: testNow}
 	r.st.InsertRun(stale)
 	for _, s := range fixtureSteps {
 		r.st.InsertStep(store.Step{RunID: stale.ID, Step: s, Attempt: 1, State: store.StateSucceeded, Class: "ok"})
 	}
-	if err := r.svc.Approve("proj", "fixture", stale.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) {
+	if err := r.svc.Approve("proj", "fixture", stale.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) || errors.Is(err, ErrTrialNotNewest) {
 		t.Errorf("trial under another hash: %v", err)
 	}
+	old := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
 	if err := r.st.SetConfirmed(in.ID, store.Confirmed{Version: "0.9.0", ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash,
 		Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: in.Acks}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.svc.Approve("proj", "fixture", old.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) {
+	if err := r.svc.Approve("proj", "fixture", old.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) || errors.Is(err, ErrTrialNotNewest) {
 		t.Errorf("trial at another version: %v", err)
 	}
 	r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash,
@@ -221,6 +222,7 @@ func TestApproveBoundToHash(t *testing.T) {
 		t.Fatalf("refusals approved %q or wrote audit rows %v", got.ApprovedHash, r.au.actions())
 	}
 	// The audit row first: when it cannot be written nothing is approved.
+	run = r.trialRun(t, in, store.StateSucceeded, "ok", nil) // the newest trial again
 	r.au.failOn = ActionApproved
 	if err := r.svc.Approve("proj", "fixture", run.ID, in.NeedsHash, "web"); err == nil {
 		t.Fatal("approved with the audit down")

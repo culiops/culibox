@@ -301,7 +301,7 @@ func appsSignInConns(project func(string) (needs.Project, error), conns func(str
 // (R13; the card's problems), the VM-off mark (F5), the credential rows of
 // the step principals (mints, broker.Audit.StepRows) and the names of the
 // connections that sign in through IAM Identity Center (founder F2 line).
-func appsWeb(e *appsEngine, mints func(actor string, from, to time.Time, limit int) ([]broker.Row, error)) *web.AppsEngine {
+func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit int) ([]broker.Row, error)) *web.AppsEngine {
 	if e == nil {
 		return &web.AppsEngine{}
 	}
@@ -321,9 +321,10 @@ const appsSSOReadTimeout = 2 * time.Second
 // appsSSOConns names, of the given connections of a project, those that sign
 // in through IAM Identity Center: every sso_direct one, and an assume_role
 // one whose source profile is an SSO one (a local read of the host's AWS
-// files, no network). A connection the project does not have is left out.
-func appsSSOConns(conns func(string) ([]config.AWSConnection, error), signIn func(context.Context, config.AWSConnection, time.Time) broker.SignIn) func(string, []string) []string {
-	return func(project string, names []string) []string {
+// files, no network), each read on the request's context (ctx) and bounded
+// by appsSSOReadTimeout. A connection the project does not have is left out.
+func appsSSOConns(conns func(string) ([]config.AWSConnection, error), signIn func(context.Context, config.AWSConnection, time.Time) broker.SignIn) func(context.Context, string, []string) []string {
+	return func(rctx context.Context, project string, names []string) []string {
 		all, err := conns(project)
 		if err != nil {
 			return nil
@@ -338,7 +339,7 @@ func appsSSOConns(conns func(string) ([]config.AWSConnection, error), signIn fun
 				out = append(out, n)
 				continue
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), appsSSOReadTimeout)
+			ctx, cancel := context.WithTimeout(rctx, appsSSOReadTimeout)
 			st := signIn(ctx, c, time.Now())
 			cancel()
 			switch st.State {

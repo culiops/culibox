@@ -6,11 +6,12 @@ import (
 	"time"
 )
 
-// StepRows reads the credential rows of an app instance's step principals
-// (session ids step-<16 hex>, profile app:<instance>) in a time range, oldest
-// first: what the trial measurements show as "AWS credentials minted"
-// (slice F1). Other sessions, other instances and rows outside the range are
-// left out, and the limit holds.
+// StepRows reads the credential rows of the named step principals of an app
+// instance (the session ids a run's step rows recorded, profile
+// app:<instance>), oldest first: what the trial measurements show as "AWS
+// credentials minted" (slice F1, review m4: by session, not by time). Other
+// sessions, other instances and a step session under another profile are left
+// out, and the limit holds; no session reads nothing.
 func TestStepRowsOfAnInstance(t *testing.T) {
 	a, err := OpenAudit(filepath.Join(t.TempDir(), "audit.db"))
 	if err != nil {
@@ -26,14 +27,16 @@ func TestStepRowsOfAnInstance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rec(-time.Minute, "step-1111111111111111", StepActor(inst), OutcomeMinted, "prod")     // before the range
+	rec(-time.Minute, "step-4444444444444444", StepActor(inst), OutcomeMinted, "prod")     // another run's step
 	rec(0, "step-1111111111111111", StepActor(inst), OutcomeMinted, "prod")                // first
 	rec(time.Second, "step-2222222222222222", StepActor(inst), OutcomeDeniedScope, "prod") // second
 	rec(2*time.Second, "step-3333333333333333", StepActor(other), OutcomeMinted, "prod")   // another instance
+	rec(2*time.Second, "step-2222222222222222", StepActor(other), OutcomeMinted, "prod")   // its id, another profile
 	rec(3*time.Second, "claude-1", StepActor(inst), OutcomeMinted, "prod")                 // not a step session
 	rec(4*time.Second, "step-1111111111111111", StepActor(inst), OutcomeMinted, "sbx")     // third
-	rec(time.Hour, "step-1111111111111111", StepActor(inst), OutcomeMinted, "prod")        // after the range
-	rows, err := a.StepRows(StepActor(inst), t0, t0.Add(time.Minute), 10)
+	rec(time.Hour, "step-5555555555555555", StepActor(inst), OutcomeMinted, "prod")        // a later run's step
+	run := []string{"step-1111111111111111", "step-2222222222222222", "step-3333333333333333"}
+	rows, err := a.StepRows(StepActor(inst), run, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +44,10 @@ func TestStepRowsOfAnInstance(t *testing.T) {
 		rows[1].Outcome != OutcomeDeniedScope || rows[2].Entry != "sbx" || !rows[0].Time.Equal(t0) {
 		t.Fatalf("rows %+v", rows)
 	}
-	if rows, err := a.StepRows(StepActor(inst), t0, t0.Add(time.Minute), 2); err != nil || len(rows) != 2 {
+	if rows, err := a.StepRows(StepActor(inst), run, 2); err != nil || len(rows) != 2 {
 		t.Fatalf("limit 2: %d rows, %v", len(rows), err)
+	}
+	if rows, err := a.StepRows(StepActor(inst), nil, 10); err != nil || len(rows) != 0 {
+		t.Fatalf("no session: %+v, %v", rows, err)
 	}
 }
