@@ -200,7 +200,7 @@ func TestAppsStepOptionsFromTheBoxLayer(t *testing.T) {
 	}
 	// The image the layer probes with, whatever the config says.
 	l.image = "img:layer"
-	o := appsStepOptions(l, nil, cfg, link)
+	o := appsStepOptions(l, nil, cfg)
 	if o.DataDir != l.stateRoot {
 		t.Errorf("DataDir = %q, want the broker's state root %q", o.DataDir, l.stateRoot)
 	}
@@ -231,12 +231,6 @@ func TestAppsStepOptionsFromTheBoxLayer(t *testing.T) {
 	wc, werr := l.boxes.CABundle(ctx)
 	if gc != wc || gerr == nil || werr == nil || gerr.Error() != werr.Error() {
 		t.Errorf("CABundle = %q, %v; box layer %q, %v", gc, gerr, wc, werr)
-	}
-	// No layer: a folder root that exists, and nothing that reaches docker
-	// (the runner refuses every step without egress first).
-	o = appsStepOptions(nil, nil, cfg, real)
-	if o.DataDir != real || o.Image != "img:pinned" || o.Instance != cfg.BoxInstance() {
-		t.Errorf("without a layer: %+v", o)
 	}
 }
 
@@ -406,6 +400,13 @@ func TestStartAppsWithoutDependencies(t *testing.T) {
 	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
 	if eng.Svc == nil || eng.Sched == nil {
 		t.Fatalf("engine did not start: %+v", eng)
+	}
+	// No box layer: every run is refused before its claim, with the reason
+	// (the scheduler records it on the slot's row); nothing is run.
+	in := enableFixture(t, eng.Svc)
+	row, err := eng.runner.Run(context.Background(), runner.Request{InstanceID: in.ID, Trigger: "now"})
+	if !errors.Is(err, errNoBoxLayer) || row.ID != "" {
+		t.Fatalf("Run without a box layer = %+v, %v", row, err)
 	}
 }
 

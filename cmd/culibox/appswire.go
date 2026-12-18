@@ -17,7 +17,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"time"
 
@@ -28,6 +31,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
@@ -42,11 +46,15 @@ import (
 // (MarkOrphansCrashed) and their boxes swept.
 const appsStopWait = 5 * time.Second
 
-// appsRetentionEvery is how often the run-folder retention and the step box
-// sweep run; the first pass is at start.
+// appsRetentionEvery is how often the run-folder retention runs and
+// appsStepSweepEvery is how often leftover step boxes are swept.
 const (
 	appsRetentionEvery = 24 * time.Hour
+	appsStepSweepEvery = 30 * time.Minute
 )
+
+// errNoBoxLayer refuses every run when serve has no box layer.
+var errNoBoxLayer = errors.New("the box layer is not available, so app steps cannot run")
 
 // appsProjects is what the engine reads of the projects: the live merged
 // project (config seeds and the stored ones), its bindings resolved against
@@ -123,15 +131,10 @@ func appsConns(pj appsProjects) func(string) ([]config.AWSConnection, error) {
 // image (the one stepVerify probes with), caps, memory, runtime and trust
 // bundle, and its state root, spelled exactly as the broker's (on macOS the
 // symlink-resolved VM root), so a step's broker mounts lie under it. The
-// network comes per step from the egress seam. Without a layer the runner
-// gets a folder root and the configured image only: with no egress seam every
-// step is refused before docker.
-func appsStepOptions(l *boxLayer, eg *egressService, cfg config.Config, dataDir string) stepbox.Options {
+// network comes per step from the egress seam. Without a box layer there are
+// no step boxes (startApps refuses every run).
+func appsStepOptions(l *boxLayer, eg *egressService, cfg config.Config) stepbox.Options {
 	o := stepbox.Options{Instance: cfg.BoxInstance(), PidsLimit: cfg.BoxPidsLimit, TmpSize: cfg.BoxTmpSize, CPUs: cfg.BoxCPUs}
-	if l == nil {
-		o.DataDir, o.Image = dataDir, cfg.BoxImageOrDefault()
-		return o
-	}
 	o.DockerBin, o.DockerArgs, o.Image, o.DataDir = l.dockerBin, l.dockerArgs, l.image, l.stateRoot
 	o.MemoryCap, o.Runtime, o.CABundle = l.boxes.MemoryCap, l.boxes.Runtime, l.boxes.CABundle
 	if eg != nil {
@@ -178,15 +181,17 @@ type appsDeps struct {
 // appsParts are the configs the engine is built from (tests read them).
 type appsParts struct {
 	svc   apps.Config
-	steps stepbox.Options
-	run   runner.Config // Box and Store are set by startApps
+	steps stepbox.Options // zero without a box layer
+	run   runner.Config   // Box and Store are set by startApps
 }
 
 func appsWiring(d appsDeps) appsParts {
 	project := appsProject(d.projects, d.headless)
 	var p appsParts
 	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project}
-	p.steps = appsStepOptions(d.layer, d.egress, d.cfg, d.dataDir)
+	if d.layer != nil {
+		p.steps = appsStepOptions(d.layer, d.egress, d.cfg)
+	}
 	p.run = runner.Config{
 		Auth:    d.auth,
 		Egress:  appsEgress(d.layer, d.egress),
@@ -273,20 +278,64 @@ func startApps(d appsDeps) *appsEngine {
 	if err := e.Svc.OnCatalogLoad(); err != nil {
 		logf("apps: comparing the app instances with the catalog: %v", err)
 	}
-	sb, err := stepbox.New(parts.steps)
-	if err != nil {
-		// Only a config the box layer refused too (a bad tmp size); every run
-		// is then refused before its claim, and each slot gets its row.
-		logf("apps: step boxes cannot run: %v", err)
-		e.runner = refusingRunner{err: err}
-	} else {
-		parts.run.Box, parts.run.Store = sb, st
-		e.runner = runner.New(parts.run)
+	var sb *stepbox.Runner
+	switch {
+	case d.layer == nil:
+		// No containment: every run is refused before its claim, and each
+		// slot gets its row with the reason.
+		e.runner = refusingRunner{err: errNoBoxLayer}
+	default:
+		sb, err = stepbox.New(parts.steps)
+		if err != nil {
+			// Only a config the box layer refused too (a bad tmp size).
+			logf("apps: step boxes cannot run: %v", err)
+			e.runner = refusingRunner{err: err}
+			sb = nil
+		} else {
+			parts.run.Box, parts.run.Store = sb, st
+			e.runner = runner.New(parts.run)
+		}
 	}
+	// Leftovers of a CuliBox that stopped mid-run, before any new run can make
+	// its own: step folders of runs not running, step socket dirs no step box
+	// holds, instance folders with no row.
+	if sb != nil {
+		sweepAppSteps(st, sb, logf)
+		cli := d.layer.cli
+		sweepStepSockets(d.layer.stateRoot, func(ctx context.Context) ([]box.BoxInfo, error) {
+			return cli.ListBoxes(ctx, stepbox.LabelStep)
+		}, logf)
+	}
+	sweepAppFolders(d.dataDir, st, logf)
 	e.Sched = schedule.New(appsScheduleConfig(st, e.runner, e.Svc, d))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
+	if sb != nil {
+		// Step boxes left by a crash: this instance's, by label, at start and
+		// then periodically (a running orphan goes only once it is older than
+		// twice the longest step limit, so a boot-only sweep would miss it).
+		var said logOnChange
+		e.bg.Add(1)
+		go func() {
+			defer e.bg.Done()
+			e.every(ctx, appsStepSweepEvery, func() {
+				n, err := sb.Sweep(ctx)
+				switch {
+				case err != nil && ctx.Err() != nil:
+				case err != nil:
+					if said.changed(err.Error()) {
+						logf("apps: sweeping leftover step boxes: %v", err)
+					}
+				case n > 0:
+					said.changed("")
+					logf("apps: removed %d leftover step box(es)", n)
+				default:
+					said.changed("")
+				}
+			})
+		}()
+	}
 	days := d.cfg.AppsRetentionDays()
 	e.bg.Add(1)
 	go func() {
@@ -376,4 +425,156 @@ type refusingRunner struct{ err error }
 
 func (r refusingRunner) Run(context.Context, runner.Request) (store.Run, error) {
 	return store.Run{}, fmt.Errorf("apps: step boxes cannot run: %w", r.err)
+}
+
+// appsSocketListWait bounds the docker listing the socket dir sweep asks for.
+const appsSocketListWait = 10 * time.Second
+
+// sweepAppSteps removes the step folders (<state>/boxstate/.appsteps/<run>) of
+// every run that is not running, through the step box runner (an os.Root on
+// boxstate, with a chmod pass first, so neither a planted link nor a folder a
+// step made unreadable stops or redirects it). Run ids come from
+// LeftoverRuns (16 hex, real folders only).
+func sweepAppSteps(st *store.Store, sb *stepbox.Runner, logf func(string, ...any)) {
+	ids, err := sb.LeftoverRuns()
+	if err != nil {
+		logf("apps: listing leftover step folders: %v", err)
+		return
+	}
+	n := 0
+	for _, id := range ids {
+		r, err := st.GetRun(id)
+		switch {
+		case err == nil && r.State == store.StateRunning:
+			continue
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			logf("apps: leftover step folder of run %s kept: %v", id, err)
+			continue
+		}
+		if err := sb.RemoveRun(id); err != nil {
+			logf("apps: removing the leftover step folder of run %s: %v", id, err)
+			continue
+		}
+		n++
+	}
+	if n > 0 {
+		logf("apps: removed the leftover step folders of %d run(s)", n)
+	}
+}
+
+// sweepStepSockets removes the broker socket dirs a crash left behind for app
+// step boxes: <stateRoot>/broker/b/<16 hex> (a session box's are 12 hex and
+// stay), real folders only, through an os.Root on the state root: the stale
+// socket "s", then the folder, which must then be empty (never RemoveAll). A
+// dir whose step box docker still lists (any state) stays; when docker cannot
+// be asked, every dir stays. Docker is asked only when there is a candidate.
+// Called before the scheduler starts, so no step of this process holds one.
+func sweepStepSockets(stateRoot string, list func(context.Context) ([]box.BoxInfo, error), logf func(string, ...any)) {
+	root, err := os.OpenRoot(stateRoot)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	rel := box.BrokerDirRel
+	if !rootRealDir(root, path.Dir(rel)) || !rootRealDir(root, rel) {
+		return
+	}
+	d, err := root.Open(rel)
+	if err != nil {
+		return
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		logf("apps: listing %s: %v", rel, err)
+		return
+	}
+	var cands []string
+	for _, e := range ents {
+		if e.IsDir() && hex16.MatchString(e.Name()) {
+			cands = append(cands, e.Name())
+		}
+	}
+	if len(cands) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), appsSocketListWait)
+	boxes, err := list(ctx)
+	cancel()
+	if err != nil {
+		logf("apps: leftover step socket dirs kept: the step boxes cannot be listed (%v)", err)
+		return
+	}
+	held := map[string]bool{}
+	for _, b := range boxes {
+		held[b.Name] = true
+	}
+	for _, c := range cands {
+		if held[box.StepNamePrefix+c] {
+			continue
+		}
+		dir := path.Join(rel, c)
+		if !rootRealDir(root, dir) {
+			continue
+		}
+		sock := path.Join(dir, "s")
+		if fi, err := root.Lstat(sock); err == nil && !fi.IsDir() {
+			if err := root.Remove(sock); err != nil {
+				logf("apps: removing the stale step socket %s: %v", sock, err)
+				continue
+			}
+		}
+		if err := root.Remove(dir); err != nil {
+			logf("apps: leftover step socket dir %s kept: %v", dir, err)
+		}
+	}
+}
+
+// sweepAppFolders removes the instance folders <data>/apps/<16 hex> that have
+// no instance row (a delete that stopped after the row went), through an
+// os.Root on <data>/apps. Real folders only; the store's own files
+// (apps.db*) and every other name stay. Called before the service takes a
+// request, so no Enable can be between its insert and its folder.
+func sweepAppFolders(dataDir string, st *store.Store, logf func(string, ...any)) {
+	root, err := os.OpenRoot(filepath.Join(dataDir, "apps"))
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	d, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		logf("apps: listing the instance folders: %v", err)
+		return
+	}
+	for _, e := range ents {
+		name := e.Name()
+		if !e.IsDir() || !hex16.MatchString(name) || !rootRealDir(root, name) {
+			continue
+		}
+		_, err := st.GetInstance(name)
+		if !errors.Is(err, store.ErrNotFound) {
+			if err != nil {
+				logf("apps: instance folder %s kept: %v", name, err)
+			}
+			continue
+		}
+		if err := root.RemoveAll(name); err != nil {
+			logf("apps: removing the instance folder %s, which has no instance: %v", name, err)
+			continue
+		}
+		logf("apps: removed the instance folder %s, which has no instance (a delete that did not finish)", name)
+	}
+}
+
+var hex16 = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// rootRealDir reports whether rel (in root) is a folder and not a link.
+func rootRealDir(root *os.Root, rel string) bool {
+	fi, err := root.Lstat(rel)
+	return err == nil && fi.IsDir()
 }

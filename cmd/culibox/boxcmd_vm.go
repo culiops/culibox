@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
@@ -88,16 +89,30 @@ func liveBoxes(ctx context.Context, l *boxLayer) (vmRunning, stopped bool, runni
 	if !st.Running {
 		return false, st.Stopped, nil, nil
 	}
-	bs, err := l.cli.ListBoxes(ctx, box.LabelInstance)
+	running, err = runningBoxes(ctx, l.cli)
 	if err != nil {
 		return true, false, nil, fmt.Errorf("listing boxes failed (%v)", err)
 	}
-	for _, b := range bs {
-		if b.State == "running" {
-			running = append(running, b)
+	return true, false, running, nil
+}
+
+// runningBoxes lists the running boxes of the VM: the session boxes, and the
+// app step boxes (stepbox.LabelStep), every CuliBox instance's, since a VM
+// restart ends them all. Either listing failing is an error.
+func runningBoxes(ctx context.Context, cli box.CLIClient) ([]box.BoxInfo, error) {
+	var running []box.BoxInfo
+	for _, label := range []string{box.LabelInstance, stepbox.LabelStep} {
+		bs, err := cli.ListBoxes(ctx, label)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bs {
+			if b.State == "running" {
+				running = append(running, b)
+			}
 		}
 	}
-	return true, false, running, nil
+	return running, nil
 }
 
 // liveBoxFolders names the workspace folders of the boxes a VM restart would
