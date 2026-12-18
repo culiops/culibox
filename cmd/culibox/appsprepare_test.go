@@ -137,6 +137,10 @@ func TestAppsRunStartsTheVM(t *testing.T) {
 	}
 
 	// The VM is restarting for a folder apply: the Run now is not started.
+	// (Approved first: an instance in trial gets no Run now, E5.)
+	if done, err := eng.Store.SetApproval(in.ID, in.Version, in.NeedsHash, "0123456789abcdef"); err != nil || !done {
+		t.Fatalf("SetApproval: %v, %v", done, err)
+	}
 	ctl := newLayerVMControl(l, nil)
 	ctl.applying.Store(true)
 	before, _ := eng.Store.ListRuns(in.ID, 0)

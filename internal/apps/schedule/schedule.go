@@ -13,7 +13,9 @@
 //
 // Before a slot runs or a Run now starts, the scheduler asks the gate (E5:
 // trial and approval). A closed gate runs nothing and records no row for the
-// slot; a Run now is refused with the gate's words.
+// slot; a Run now is refused with the gate's words. Run trial is the other
+// way round: allowed only while the gate is closed, and it shares Run now's
+// daily allowance (a trial is a manual run, and the limit bounds cost).
 package schedule
 
 import (
@@ -43,6 +45,9 @@ const (
 	TriggerSchedule = "schedule"
 	TriggerNow      = "now"
 	TriggerCatchUp  = "catch_up"
+	// TriggerTrial is a supervised trial run (plan §8 A2): the runner gives it
+	// no backfill and does not use the backfill up.
+	TriggerTrial = store.TriggerTrial
 )
 
 const (
@@ -108,9 +113,9 @@ type Timer interface {
 }
 
 // Gate says whether an instance may run (E5: trial and approval). ok false:
-// its slots run nothing and record no row, and Run now is refused with reason.
-// It is called with the scheduler's lock held: it must not call back into the
-// Scheduler.
+// its slots run nothing and record no row, Run now is refused with reason,
+// and Run trial is allowed; ok true: Run trial is refused. It is called with
+// the scheduler's lock held: it must not call back into the Scheduler.
 type Gate func(in store.Instance) (ok bool, reason string)
 
 // Config wires a Scheduler.
@@ -470,7 +475,7 @@ func (s *Scheduler) live(in store.Instance, missedPolicy string, d due, now time
 		want = &job{instanceID: in.ID, trigger: TriggerCatchUp, slot: newest}
 	}
 	// A run still waiting for a place when its next slot comes was missed.
-	if p := s.pending[in.ID]; p != nil && !p.running && p.trigger != TriggerNow {
+	if p := s.pending[in.ID]; p != nil && !p.running && !manual(p.trigger) {
 		s.unqueue(p)
 		if p.trigger == TriggerSchedule { // a catch_up's slot already has its row
 			s.skipped(in, one(p.slot), store.ClassSkippedMissed, reasonQueued)
@@ -600,8 +605,8 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		return
 	}
 	log.Printf("apps: %s run of %s/%s not started: %v", j.trigger, in.Project, in.App, err)
-	if j.trigger == TriggerNow {
-		s.lostRunNow(in, err.Error())
+	if manual(j.trigger) {
+		s.lostManual(in, j.trigger, err.Error())
 		return
 	}
 	if j.trigger != TriggerSchedule {
@@ -623,21 +628,62 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 
 // ---- Run now ----
 
-// lostRunNow writes the second app_run_now row of an accepted Run now that
+// manual says whether a run was asked for by a person (Run now, Run trial):
+// it has an audit row and counts toward the daily allowance.
+func manual(trigger string) bool { return trigger == TriggerNow || trigger == TriggerTrial }
+
+// manualAction is the audit action of a person's run: app_run_trial for a
+// trial, app_run_now for a Run now.
+func manualAction(trigger string) string {
+	if trigger == TriggerTrial {
+		return apps.ActionRunTrial
+	}
+	return apps.ActionRunNow
+}
+
+func manualWords(trigger string) string {
+	if trigger == TriggerTrial {
+		return "Run trial"
+	}
+	return "Run now"
+}
+
+// lostManual writes the second row of an accepted Run now or Run trial that
 // never started, so the started row is not left alone; s.mu held.
-func (s *Scheduler) lostRunNow(in store.Instance, reason string) {
-	if err := s.audit(in, systemActor, "not started: "+reason); err != nil {
-		log.Printf("apps: Run now of %s/%s not started (%s); the audit row could not be written: %v", in.Project, in.App, reason, err)
+func (s *Scheduler) lostManual(in store.Instance, trigger, reason string) {
+	if err := s.audit(in, manualAction(trigger), systemActor, "not started: "+reason); err != nil {
+		log.Printf("apps: %s of %s/%s not started (%s); the audit row could not be written: %v", manualWords(trigger), in.Project, in.App, reason, err)
 	}
 }
 
+// reasonApproved refuses a Run trial of an instance approved for what it may
+// do now.
+const reasonApproved = "this app's trial is already approved: use Run now, or let the schedule run it"
+
 // RunNow starts one run of the instance now, or queues it for a free place.
 // It is refused up front, with an audited app_run_now row, when the
-// instance is turned off, paused, closed by the gate, already running, or has
-// used its Run now allowance for the host's day. A started Run now is audited
-// first; when that row cannot be written nothing starts. store.ErrNotFound for
-// an unknown instance.
+// instance is turned off, paused, closed by the gate (in trial: "Waiting for
+// your trial and approval"), already running, or has used its allowance for
+// the host's day (Run now and Run trial share it). A started Run now is
+// audited first; when that row cannot be written nothing starts.
+// store.ErrNotFound for an unknown instance.
 func (s *Scheduler) RunNow(instanceID, actor string) error {
+	return s.manualRun(instanceID, actor, TriggerNow)
+}
+
+// RunTrial starts the supervised trial run of an instance (plan §8 A2): a
+// real run with trigger trial, which the runner gives no backfill. It is
+// allowed only while the instance is in trial (the gate is closed: never
+// approved, or approved for another live needs hash) and goes through the
+// same checks as Run now otherwise: turned off, paused (with the pause's
+// words), already running or waiting, and the daily allowance it shares with
+// Run now. Audited like Run now, as app_run_trial. store.ErrNotFound for an
+// unknown instance.
+func (s *Scheduler) RunTrial(instanceID, actor string) error {
+	return s.manualRun(instanceID, actor, TriggerTrial)
+}
+
+func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	in, err := s.cfg.Store.GetInstance(instanceID)
@@ -645,8 +691,8 @@ func (s *Scheduler) RunNow(instanceID, actor string) error {
 		return err
 	}
 	refuse := func(reason string) error {
-		if err := s.audit(in, actor, "refused: "+reason); err != nil {
-			log.Printf("apps: Run now of %s/%s refused (%s); the audit row could not be written: %v", in.Project, in.App, reason, err)
+		if err := s.audit(in, manualAction(trigger), actor, "refused: "+reason); err != nil {
+			log.Printf("apps: %s of %s/%s refused (%s); the audit row could not be written: %v", manualWords(trigger), in.Project, in.App, reason, err)
 		}
 		return &Refused{Reason: reason}
 	}
@@ -661,7 +707,10 @@ func (s *Scheduler) RunNow(instanceID, actor string) error {
 		_, why := pausedRow(in)
 		return refuse("this app is " + why)
 	}
-	if ok, why := s.cfg.Gate(in); !ok {
+	switch open, why := s.cfg.Gate(in); {
+	case trigger == TriggerTrial && open:
+		return refuse(reasonApproved)
+	case trigger != TriggerTrial && !open:
 		return refuse(why)
 	}
 	if p := s.pending[in.ID]; p != nil {
@@ -670,39 +719,53 @@ func (s *Scheduler) RunNow(instanceID, actor string) error {
 		}
 		return refuse("this app is already waiting to run")
 	}
-	n, err := s.cfg.Store.RunsToday(in.ID, TriggerNow, s.loc)
+	n, err := s.manualToday(in.ID)
 	if err != nil {
 		return err
 	}
 	limit := s.cfg.RunNowPerDay
 	if n >= limit {
+		if trigger == TriggerTrial {
+			return refuse(fmt.Sprintf("a trial run counts toward the Run now limit of %d runs a day, and today's are used", limit))
+		}
 		return refuse(fmt.Sprintf("Run now is limited to %d runs a day, and today's are used; the schedule still runs", limit))
 	}
-	if err := s.audit(in, actor, fmt.Sprintf("started · %d of %d today", n+1, limit)); err != nil {
+	if err := s.audit(in, manualAction(trigger), actor, fmt.Sprintf("started · %d of %d today", n+1, limit)); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so the run was not started: %w", err)
 	}
-	s.enqueue(&job{instanceID: in.ID, trigger: TriggerNow})
+	s.enqueue(&job{instanceID: in.ID, trigger: trigger})
 	return nil
 }
 
-// RunNowLeft is how many Run now clicks the instance has left today (host
-// day), for the card.
-func (s *Scheduler) RunNowLeft(instanceID string) (int, error) {
+// manualToday is how many runs a person asked for today (host day): Run now
+// and Run trial together.
+func (s *Scheduler) manualToday(instanceID string) (int, error) {
 	n, err := s.cfg.Store.RunsToday(instanceID, TriggerNow, s.loc)
+	if err != nil {
+		return 0, err
+	}
+	t, err := s.cfg.Store.RunsToday(instanceID, TriggerTrial, s.loc)
+	return n + t, err
+}
+
+// RunNowLeft is how many Run now or Run trial clicks the instance has left
+// today (host day), for the card.
+func (s *Scheduler) RunNowLeft(instanceID string) (int, error) {
+	n, err := s.manualToday(instanceID)
 	if err != nil {
 		return 0, err
 	}
 	return max(s.cfg.RunNowPerDay-n, 0), nil
 }
 
-func (s *Scheduler) audit(in store.Instance, actor, detail string) error {
+func (s *Scheduler) audit(in store.Instance, action, actor, detail string) error {
 	if s.cfg.Audit == nil {
 		return errors.New("apps: no audit log")
 	}
 	if len(detail) > 200 {
 		detail = strings.ToValidUTF8(detail[:197], "") + "…"
 	}
-	return s.cfg.Audit.RecordCred(broker.CredEvent{Action: apps.ActionRunNow, Kind: auditKind,
+	return s.cfg.Audit.RecordCred(broker.CredEvent{Action: action, Kind: auditKind,
 		Name: in.Project + "/" + in.App, Actor: actor, Detail: detail})
 }
 
@@ -747,7 +810,7 @@ func (s *Scheduler) loop() {
 }
 
 // Stop stops the ticker, records each queued slot as skipped_missed (a queued
-// Run now gets a "not started" app_run_now row), cancels the running runs (the runner ends
+// Run now or Run trial gets a "not started" row), cancels the running runs (the runner ends
 // them failed/crash "CuliBox stopped") and waits until the ticker and every
 // run have returned. Call it before the box layer, broker and egress stop.
 // Safe to call more than once.
@@ -775,8 +838,8 @@ func (s *Scheduler) Halt() {
 			switch j.trigger {
 			case TriggerSchedule:
 				s.skipped(in, one(j.slot), store.ClassSkippedMissed, reasonStopped)
-			case TriggerNow:
-				s.lostRunNow(in, "CuliBox stopped before a run place was free")
+			case TriggerNow, TriggerTrial:
+				s.lostManual(in, j.trigger, "CuliBox stopped before a run place was free")
 			default: // a catch_up's slot already has its row
 				log.Printf("apps: a queued %s run of %s/%s was dropped: CuliBox is stopping", j.trigger, in.Project, in.App)
 			}

@@ -44,6 +44,7 @@ type StepStore interface {
 	InsertStep(store.Step) error
 	UpdateStep(store.Step) error
 	AddLedger(instanceID, month, source string, requests int, usd float64) error
+	AddTrialLedger(instanceID, month, source string, requests int, usd float64) error
 	MonthUSD(instanceID, month string) (float64, error)
 	HasLedger(instanceID, source string) (bool, error)
 }
@@ -115,6 +116,11 @@ type CodeStep struct {
 	// backfill cap for the whole run, however many of the run's steps use it.
 	// nil (a caller outside a run) reads the ledger now.
 	Charged map[string]bool
+	// Trial: the step is part of a supervised trial run (plan §8 A2). It
+	// never gets the backfill cap (every paid source is capped at its
+	// per_run_requests) and its charges never use the backfill up
+	// (AddTrialLedger), so the first approved run with a paid charge does.
+	Trial bool
 	// Hosts is everything the step's box may reach (its egress principal's
 	// whole allowlist): the declared hosts of the sources it uses, as the run
 	// resolved them against the project. None = no principal, no egress.
@@ -272,6 +278,9 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, fl
 		// is the backfill until a request of it has been paid for. The run
 		// decides it once (Charged), so all its steps share one cap.
 		charged, decided := cs.Charged[n]
+		if cs.Trial {
+			charged, decided = true, true
+		}
 		if !decided && cs.Charged == nil {
 			var err error
 			if charged, err = e.store.HasLedger(cs.Instance.ID, n); err != nil {
@@ -638,7 +647,11 @@ func (e *CodeExecutor) settlePaid(cs CodeStep, now time.Time, srcs []paidSource,
 	month := now.Format("2006-01")
 	for _, s := range srcs {
 		if n := paid[s.name]; n > 0 {
-			if err := e.store.AddLedger(cs.Instance.ID, month, s.name, n, float64(n)*s.price); err != nil {
+			add := e.store.AddLedger
+			if cs.Trial {
+				add = e.store.AddTrialLedger
+			}
+			if err := add(cs.Instance.ID, month, s.name, n, float64(n)*s.price); err != nil {
 				return paid, o, err
 			}
 		}

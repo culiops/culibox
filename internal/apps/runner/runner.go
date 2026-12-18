@@ -124,7 +124,7 @@ func New(cfg Config) *Runner {
 // Request asks for one run.
 type Request struct {
 	InstanceID string
-	Trigger    string    // schedule | now | catch_up
+	Trigger    string    // schedule | now | catch_up | trial (store.TriggerTrial)
 	Slot       time.Time // the schedule slot it is for; zero for a run now
 }
 
@@ -158,7 +158,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	now := r.cfg.Now()
 	row := store.Run{
 		ID: newRunID(), InstanceID: in.ID, Trigger: req.Trigger, Slot: req.Slot,
-		State: store.StateRunning, AppVersion: app.Version, CreatedAt: now, StartedAt: now,
+		State: store.StateRunning, AppVersion: app.Version, NeedsHash: in.NeedsHash, CreatedAt: now, StartedAt: now,
 	}
 	// The claim, before anything else: a crash from here on leaves a running
 	// row that blocks the next run until the boot sweep ends it (§8 layer 6).
@@ -429,7 +429,8 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	}
 	res, err := x.r.code.Run(x.ctx, CodeStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
-		PaidSoFar: soFar, Charged: x.charged, Hosts: x.hosts[st.ID], AWS: x.aws[st.ID], Containment: x.containment,
+		PaidSoFar: soFar, Charged: x.charged, Trial: x.row.Trigger == store.TriggerTrial,
+		Hosts: x.hosts[st.ID], AWS: x.aws[st.ID], Containment: x.containment,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n

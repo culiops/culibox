@@ -213,10 +213,18 @@ func appsWiring(d appsDeps) appsParts {
 	return p
 }
 
-// appsApprovalGate is the scheduler's gate hook for the E5 trial and approval
-// (plan §8 amendment A2). Open until E5 fills it.
-func appsApprovalGate(*apps.Service) schedule.Gate {
-	return func(store.Instance) (bool, string) { return true, "" }
+// appsApprovalGate is the scheduler's E5 gate (plan §8 amendment A2): an
+// instance runs on its schedule or by Run now only while its approved trial's
+// needs hash is the live one (apps.ApprovalGate). It reads the project through
+// the one adapter (R13) but without the headless token check: the gate runs
+// under the scheduler's lock, the token is in no needs hash (it only decides
+// an unmet need, which the runner checks itself), and a secret store read has
+// no place under that lock. What it still reads is the live project and its
+// bindings (in memory) and, for an sso_direct connection, its account from the
+// host's AWS config files (local, no network, bounded by the runner's
+// accountReadTimeout).
+func appsApprovalGate(pj appsProjects) schedule.Gate {
+	return apps.ApprovalGate(appsProject(pj, nil))
 }
 
 // appsScheduleConfig is the scheduler's config. Resume is the new-month end of
@@ -228,7 +236,7 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		App:    d.catalog.Get,
 		Resume: svc.ResumeIfNewMonth,
 		Audit:  d.audit,
-		Gate:   appsApprovalGate(svc),
+		Gate:   appsApprovalGate(d.projects),
 		// The sign-in ahead of a slot (E4): the lead time is the setting, the
 		// connections are the instance's own from the live project, and the
 		// renew is the SDK's refresh of the host's cached SSO token.

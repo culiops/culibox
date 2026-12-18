@@ -40,6 +40,10 @@ const (
 	ClassSkippedPaused = "skipped_paused"
 
 	crashReason = "CuliBox stopped during the run"
+
+	// TriggerTrial is the trigger of a supervised trial run (E5, plan §8 A2):
+	// a real run with every fence, before the person approves the instance.
+	TriggerTrial = "trial"
 )
 
 var (
@@ -270,10 +274,21 @@ type Instance struct {
 	ScheduleHHMM              string
 	CeilingOverride           string // JSON object
 	CreatedAt                 time.Time
+	// ApprovedHash is the needs hash a person approved a trial run under (E5,
+	// plan §8 A2), and ApprovedTrialRun that run's id; both "" while the
+	// instance is in trial. Read-only here: InsertInstance and UpdateInstance
+	// never write them (a new instance always starts in trial); SetApproval,
+	// ClearApproval, SetPausedClearingApproval and Confirmed.CarryApproval do.
+	ApprovedHash     string
+	ApprovedTrialRun string
 }
 
+// instanceCols are the columns InsertInstance writes; instanceRead adds the
+// approval, which only its own setters write.
 const instanceCols = `id, project, app, version, state_version, enabled, paused, pause_reason,
   confirmed_needs, needs_hash, params, picks, sources_on, acks, schedule_hhmm, ceiling_override, created_at`
+
+const instanceRead = instanceCols + `, approved_hash, approved_trial_run`
 
 type scanner interface{ Scan(...any) error }
 
@@ -281,11 +296,13 @@ func scanInstance(r scanner) (Instance, error) {
 	var in Instance
 	var enabled int
 	var created int64
+	var trialRun sql.NullString
 	err := r.Scan(&in.ID, &in.Project, &in.App, &in.Version, &in.StateVersion, &enabled, &in.Paused,
 		&in.PauseReason, &in.ConfirmedNeeds, &in.NeedsHash, &in.Params, &in.Picks, &in.SourcesOn, &in.Acks,
-		&in.ScheduleHHMM, &in.CeilingOverride, &created)
+		&in.ScheduleHHMM, &in.CeilingOverride, &created, &in.ApprovedHash, &trialRun)
 	in.Enabled = enabled != 0
 	in.CreatedAt = time.Unix(created, 0)
+	in.ApprovedTrialRun = trialRun.String
 	return in, err
 }
 
@@ -310,7 +327,7 @@ func (s *Store) InsertInstance(in Instance) error {
 
 // GetInstance returns the instance with this id, or ErrNotFound.
 func (s *Store) GetInstance(id string) (Instance, error) {
-	in, err := scanInstance(s.db.QueryRow(`SELECT `+instanceCols+` FROM instances WHERE id = ?`, id))
+	in, err := scanInstance(s.db.QueryRow(`SELECT `+instanceRead+` FROM instances WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Instance{}, ErrNotFound
 	}
@@ -319,7 +336,7 @@ func (s *Store) GetInstance(id string) (Instance, error) {
 
 // FindInstance returns the instance of app in project, or ErrNotFound.
 func (s *Store) FindInstance(project, app string) (Instance, error) {
-	in, err := scanInstance(s.db.QueryRow(`SELECT `+instanceCols+` FROM instances WHERE project = ? AND app = ?`, project, app))
+	in, err := scanInstance(s.db.QueryRow(`SELECT `+instanceRead+` FROM instances WHERE project = ? AND app = ?`, project, app))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Instance{}, ErrNotFound
 	}
@@ -328,7 +345,7 @@ func (s *Store) FindInstance(project, app string) (Instance, error) {
 
 // ListInstances returns every instance, ordered by project then app.
 func (s *Store) ListInstances() ([]Instance, error) {
-	rows, err := s.db.Query(`SELECT ` + instanceCols + ` FROM instances ORDER BY project, app`)
+	rows, err := s.db.Query(`SELECT ` + instanceRead + ` FROM instances ORDER BY project, app`)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +362,7 @@ func (s *Store) ListInstances() ([]Instance, error) {
 }
 
 // UpdateInstance rewrites every field of the instance with in.ID except its
-// creation time. ErrNotFound for an unknown id, ErrExists if the new (project,
+// creation time and its approval. ErrNotFound for an unknown id, ErrExists if the new (project,
 // app) belongs to another instance.
 func (s *Store) UpdateInstance(in Instance) error {
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
@@ -404,7 +421,7 @@ func (s *Store) DeleteInstance(id string) error {
 // stored as NULL (Slot, StartedAt, EndedAt) or the current time (CreatedAt).
 type Run struct {
 	ID, InstanceID string
-	Trigger        string // schedule | now | catch_up
+	Trigger        string // schedule | now | catch_up | trial
 	Slot           time.Time
 	State          string
 	Class, Reason  string
@@ -416,14 +433,17 @@ type Run struct {
 	CostUSD        float64
 	PaidRequests   string // JSON object
 	Tunnels        string // JSON object
-	CreatedAt      time.Time
-	StartedAt      time.Time
-	EndedAt        time.Time
-	Kept           bool
+	// NeedsHash is the instance's confirmed needs hash the run started under,
+	// set at insert and never updated: Approve binds a trial to it (E5).
+	NeedsHash string
+	CreatedAt time.Time
+	StartedAt time.Time
+	EndedAt   time.Time
+	Kept      bool
 }
 
 const runCols = `id, instance_id, trigger, slot, state, class, reason, app_version, prompt_versions, model,
-  agent_retries, check_result, cost_usd, paid_requests, tunnels, created_at, started_at, ended_at, kept`
+  agent_retries, check_result, cost_usd, paid_requests, tunnels, needs_hash, created_at, started_at, ended_at, kept`
 
 func scanRun(r scanner) (Run, error) {
 	var x Run
@@ -432,7 +452,7 @@ func scanRun(r scanner) (Run, error) {
 	var kept int
 	err := r.Scan(&x.ID, &x.InstanceID, &x.Trigger, &slot, &x.State, &x.Class, &x.Reason, &x.AppVersion,
 		&x.PromptVersions, &x.Model, &x.AgentRetries, &x.CheckResult, &x.CostUSD, &x.PaidRequests, &x.Tunnels,
-		&created, &started, &ended, &kept)
+		&x.NeedsHash, &created, &started, &ended, &kept)
 	x.Slot, x.StartedAt, x.EndedAt = fromUnix(slot), fromUnix(started), fromUnix(ended)
 	x.CreatedAt = time.Unix(created, 0)
 	x.Kept = kept != 0
@@ -463,10 +483,10 @@ func (s *Store) InsertRun(r Run) error {
 		if r.State == StateRunning && (enabled == 0 || paused != "") {
 			return ErrNotRunnable
 		}
-		_, err := tx.Exec(`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err := tx.Exec(`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.ID, r.InstanceID, r.Trigger, toUnix(r.Slot), r.State, r.Class, r.Reason, r.AppVersion,
 			orDefault(r.PromptVersions, "{}"), r.Model, r.AgentRetries, r.CheckResult, r.CostUSD,
-			orDefault(r.PaidRequests, "{}"), orDefault(r.Tunnels, "{}"), r.CreatedAt.Unix(),
+			orDefault(r.PaidRequests, "{}"), orDefault(r.Tunnels, "{}"), r.NeedsHash, r.CreatedAt.Unix(),
 			toUnix(r.StartedAt), toUnix(r.EndedAt), b2i(r.Kept))
 		return err
 	}))
@@ -474,8 +494,8 @@ func (s *Store) InsertRun(r Run) error {
 
 // UpdateRun rewrites the mutable fields of run r.ID: state, class, reason,
 // prompt versions, model, retries, check result, cost, paid requests, tunnels,
-// started, ended and kept. The instance, trigger, slot, app version and creation
-// time are fixed at insert. ErrNotFound for an unknown id; ErrBusy if it sets
+// started, ended and kept. The instance, trigger, slot, app version, needs hash
+// and creation time are fixed at insert. ErrNotFound for an unknown id; ErrBusy if it sets
 // state running while another run of the instance is running. A caller must not
 // move an ended run back to running.
 func (s *Store) UpdateRun(r Run) error {
@@ -638,22 +658,28 @@ func (s *Store) ListSteps(runID string) ([]Step, error) {
 // ---- ledger ----
 
 // AddLedger adds requests and usd to the (instance, month, source) row,
-// creating it if needed, in one transaction. month is "2006-01".
+// creating it if needed, in one transaction. month is "2006-01". A trial
+// run's charge goes through AddTrialLedger.
 func (s *Store) AddLedger(instanceID, month, source string, requests int, usd float64) error {
+	return s.addLedger(instanceID, month, source, requests, usd, false)
+}
+
+func (s *Store) addLedger(instanceID, month, source string, requests int, usd float64, trial bool) error {
 	return s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO ledger (instance_id, month, source, requests, usd) VALUES (?,?,?,?,?)
-  ON CONFLICT(instance_id, month, source) DO UPDATE SET requests = requests + excluded.requests, usd = usd + excluded.usd`,
-			instanceID, month, source, requests, usd)
+		_, err := tx.Exec(`INSERT INTO ledger (instance_id, month, source, requests, usd, trial) VALUES (?,?,?,?,?,?)
+  ON CONFLICT(instance_id, month, source, trial) DO UPDATE SET requests = requests + excluded.requests, usd = usd + excluded.usd`,
+			instanceID, month, source, requests, usd, b2i(trial))
 		return err
 	})
 }
 
 // HasLedger reports whether the instance's source has a ledger row in any
-// month: a request of it was paid for, so a run is no longer its first (R14
-// backfill).
+// month from a run that was not a trial: a request of it was paid for, so a
+// run is no longer its first (R14 backfill). A trial's charges never count
+// (plan §8 A2: the first approved run with a paid charge uses the backfill).
 func (s *Store) HasLedger(instanceID, source string) (bool, error) {
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM ledger WHERE instance_id = ? AND source = ?`, instanceID, source).Scan(&n)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM ledger WHERE instance_id = ? AND source = ? AND trial = 0`, instanceID, source).Scan(&n)
 	return n > 0, err
 }
 
@@ -756,11 +782,17 @@ type Confirmed struct {
 	ClearPaused    string
 	// Enabled, when set, also turns the instance on or off in the same write.
 	Enabled *bool
+	// CarryApproval: an upgrade that asks for nothing new keeps the approval
+	// (plan §8 A3). An approval of the hash being replaced moves to NeedsHash
+	// in the same write; any other approval stays as it is. Without it the
+	// approval is never touched, so a new hash no longer matches it.
+	CarryApproval bool
 }
 
 // SetConfirmed rewrites the confirmed columns (version, confirmed_needs,
-// needs_hash, params, picks, sources_on, acks), the pause it is told to clear and, if
-// Enabled is set, the switch, and nothing else. ErrNotFound for an
+// needs_hash, params, picks, sources_on, acks), the pause it is told to clear,
+// if Enabled is set the switch, and with CarryApproval the approval of the
+// replaced hash, and nothing else. ErrNotFound for an
 // unknown id.
 func (s *Store) SetConfirmed(id string, c Confirmed) error {
 	return s.tx(func(tx *sql.Tx) error {
@@ -768,12 +800,16 @@ func (s *Store) SetConfirmed(id string, c Confirmed) error {
 		if c.Enabled != nil {
 			enabled = b2i(*c.Enabled)
 		}
+		// Every right-hand side reads the row as it was before this UPDATE, so
+		// needs_hash in the approval's CASE is the hash being replaced.
 		res, err := tx.Exec(`UPDATE instances SET version = ?, confirmed_needs = ?, needs_hash = ?,
   params = ?, picks = ?, sources_on = ?, acks = ?, enabled = COALESCE(?, enabled),
   paused = CASE WHEN ? <> '' AND paused = ? THEN '' ELSE paused END,
-  pause_reason = CASE WHEN ? <> '' AND paused = ? THEN '' ELSE pause_reason END
+  pause_reason = CASE WHEN ? <> '' AND paused = ? THEN '' ELSE pause_reason END,
+  approved_hash = CASE WHEN ? AND approved_hash <> '' AND approved_hash = needs_hash THEN ? ELSE approved_hash END
   WHERE id = ?`, c.Version, c.ConfirmedNeeds, c.NeedsHash, orDefault(c.Params, "{}"), orDefault(c.Picks, "{}"),
-			orDefault(c.SourcesOn, "[]"), orDefault(c.Acks, "{}"), enabled, c.ClearPaused, c.ClearPaused, c.ClearPaused, c.ClearPaused, id)
+			orDefault(c.SourcesOn, "[]"), orDefault(c.Acks, "{}"), enabled, c.ClearPaused, c.ClearPaused, c.ClearPaused, c.ClearPaused,
+			b2i(c.CarryApproval), c.NeedsHash, id)
 		if err != nil {
 			return err
 		}
@@ -875,4 +911,61 @@ func (s *Store) RunningRuns() ([]Run, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ---- trial and approval (E5) ----
+
+// SetApproval stores the approval of a trial: approvedHash and trialRun, only
+// while the instance is still at version with needs hash approvedHash and is
+// not waiting for a reconfirm, and reports whether it did. Anything else
+// changed since the caller checked is (false, nil), as is an unknown id.
+func (s *Store) SetApproval(id, version, approvedHash, trialRun string) (bool, error) {
+	if approvedHash == "" || trialRun == "" {
+		return false, nil
+	}
+	var done bool
+	err := s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET approved_hash = ?, approved_trial_run = ?
+  WHERE id = ? AND version = ? AND needs_hash = ? AND paused <> 'need_reconfirm'`, approvedHash, trialRun, id, version, approvedHash)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		done = n > 0
+		return err
+	})
+	return done, err
+}
+
+// ClearApproval sends the instance back to trial. ErrNotFound for an unknown
+// id.
+func (s *Store) ClearApproval(id string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET approved_hash = '', approved_trial_run = NULL WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
+// SetPausedClearingApproval sets the pause and its reason and clears the
+// approval in one write: a growth sends the instance back to trial (plan §8
+// A3). ErrNotFound for an unknown id.
+func (s *Store) SetPausedClearingApproval(id, paused, reason string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ?, approved_hash = '', approved_trial_run = NULL
+  WHERE id = ?`, paused, reason, id)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
+// AddTrialLedger is AddLedger for a charge of a trial run: it counts toward
+// the month (MonthUSD) but not toward HasLedger, so a trial never uses up the
+// backfill (plan §8 A2).
+func (s *Store) AddTrialLedger(instanceID, month, source string, requests int, usd float64) error {
+	return s.addLedger(instanceID, month, source, requests, usd, true)
 }

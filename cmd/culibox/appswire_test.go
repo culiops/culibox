@@ -342,7 +342,7 @@ func enableFixture(t *testing.T, svc *apps.Service) store.Instance {
 }
 
 // The scheduler is wired with the engine's store, runner, catalog and audit,
-// the E5 gate hook (open until E5), and the new-month resume: without Resume a
+// the E5 approval gate, and the new-month resume: without Resume a
 // budget_ceiling pause never clears.
 func TestAppsScheduleConfig(t *testing.T) {
 	d, _, au := appsTestDeps(t)
@@ -362,8 +362,23 @@ func TestAppsScheduleConfig(t *testing.T) {
 	if cfg.Gate == nil {
 		t.Fatal("no gate hook")
 	}
-	if ok, why := cfg.Gate(in); !ok {
-		t.Fatalf("the gate is closed before E5: %s", why)
+	// E5: a new instance is in trial; approved for its hash, the gate opens.
+	// The gate reads the project without the headless token (it runs under the
+	// scheduler's lock): the hash it works out must still be the one Enable
+	// stored with the token read (deps' headless says the account has one).
+	if ok, why := cfg.Gate(in); ok || why != apps.ReasonWaitingApproval {
+		t.Fatalf("gate of a new instance = %v %q; want closed, waiting for the trial", ok, why)
+	}
+	if done, err := eng.Store.SetApproval(in.ID, in.Version, in.NeedsHash, "0123456789abcdef"); err != nil || !done {
+		t.Fatalf("SetApproval: %v %v", done, err)
+	}
+	approved, _ := eng.Store.GetInstance(in.ID)
+	if ok, why := cfg.Gate(approved); !ok {
+		t.Fatalf("gate of an approved instance closed: %s", why)
+	}
+	var ref *schedule.Refused
+	if err := eng.Sched.RunNow(in.ID, "web"); errors.As(err, &ref) && ref.Reason == apps.ReasonWaitingApproval {
+		t.Fatalf("the engine's scheduler refused an approved Run now: %v", err)
 	}
 	// A ceiling pause from an earlier month ends on the resume.
 	if err := eng.Store.SetPaused(in.ID, apps.PausedBudgetCeiling, "monthly limit reached"); err != nil {

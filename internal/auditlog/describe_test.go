@@ -1077,6 +1077,8 @@ func TestDescribeAppRows(t *testing.T) {
 		{"app_resumed", "infra-prod/cost-watch", "a new month started", "Resumed app cost-watch in project infra-prod · a new month started"},
 		{"app_run_now", "infra-prod/cost-watch", "refused: Run now is limited to 3 runs a day, and today's are used; the schedule still runs", "Run now of app cost-watch in project infra-prod · refused: Run now is limited to 3 runs a day, and today's are used; the schedule still runs"},
 		{"app_sign_in_needed", "infra-prod/cost-watch", "Sign in before Monday 07:00 (AWS connection sbx)", "Sign-in needed for app cost-watch in project infra-prod · Sign in before Monday 07:00 (AWS connection sbx)"},
+		{"app_approved", "infra-prod/cost-watch", "trial run 0123456789abcdef · needs 9eb26ab97851", "Approved the trial of app cost-watch in project infra-prod · trial run 0123456789abcdef · needs 9eb26ab97851"},
+		{"app_run_trial", "infra-prod/cost-watch", "started · 1 of 3 today", "Run trial of app cost-watch in project infra-prod · started · 1 of 3 today"},
 	} {
 		got := describe(rawRow{src: srcCred, a: c.action, b: "app", c: c.name, d: "web", e: c.detail})
 		if got.What != c.want {

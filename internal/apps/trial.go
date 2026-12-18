@@ -1,0 +1,212 @@
+package apps
+
+// The supervised trial and its approval (E5, plan §8 amendment A2/A3,
+// founder 2026-12-18). Every new instance starts in trial: no schedule slot
+// runs and Run now is refused until the person runs one trial (a real run,
+// every fence, no backfill) and approves what it did. The approval is the
+// needs hash it was given under plus the trial run's id. The scheduler's
+// gate (ApprovalGate) compares it with the live needs hash, the same one the
+// runner checks before every step (LiveNeeds), so anything that changes what
+// the app may do closes the gate by itself. A growth also clears the stored
+// approval (pauseLocked), so a later shrink back does not reopen an old one;
+// an upgrade that asks for nothing new carries it (upgradeLocked).
+
+import (
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/store"
+)
+
+const (
+	// ActionApproved is the person approving a trial run (power confirm,
+	// browserOnly in the API): the detail names the run and the hash.
+	ActionApproved = "app_approved"
+	// ActionRunTrial is a Run trial click, started or refused (the scheduler
+	// writes it, the same way as app_run_now).
+	ActionRunTrial = "app_run_trial"
+
+	// ReasonWaitingApproval is the gate's words: the card's state and the
+	// refusal of a Run now while the instance is in trial.
+	ReasonWaitingApproval = "Waiting for your trial and approval"
+)
+
+var (
+	// ErrNotTrialRun: the run to approve is not a trial run of this instance.
+	ErrNotTrialRun = errors.New("that run is not a trial run of this app")
+	// ErrTrialIncomplete: the trial did not end with every step started, so it
+	// measured nothing to approve (the card offers Run trial again).
+	ErrTrialIncomplete = errors.New("that trial did not run every step, so there is nothing to approve: run the trial again")
+	// ErrTrialOutdated: the trial ran under another version or another
+	// confirm than the instance has now.
+	ErrTrialOutdated = errors.New("that trial ran before this app or what it asks for changed: run a new trial")
+	// ErrApproveReconfirm: the instance waits for a reconfirm; that comes first,
+	// then a new trial.
+	ErrApproveReconfirm = errors.New("confirm what the new version asks for first, then run a new trial")
+)
+
+// approvableClasses are the step failure classes a trial may end with and
+// still be approved: the agent's answer failed its checks (check_failed, and
+// the shape failures that lead to it, D9) while every step still ran. They
+// are the runner's words (runner.ClassCheckFailed, ClassSchemaInvalid,
+// ClassMissingFile); a runner test pins them.
+var approvableClasses = []string{"check_failed", "schema_invalid", "missing_file"}
+
+// ApprovableClasses returns approvableClasses (for the runner's pin test).
+func ApprovableClasses() []string { return slices.Clone(approvableClasses) }
+
+// ApprovalGate is the scheduler's gate (schedule.Gate): open only for an
+// instance whose stored approval is the live needs hash. It closes only on a
+// definite answer: no approval, or a live hash that differs. When the live
+// hash cannot be worked out (the project is gone or unreadable, the stored
+// choices cannot be read) it stays open: the runner refuses that run anyway,
+// with its own words. project is the one project adapter (R13); the gate
+// reads nothing else, never calls back into the scheduler and takes no lock
+// of the Service, so it is safe under the scheduler's lock.
+func ApprovalGate(project func(string) (needs.Project, error)) func(store.Instance) (bool, string) {
+	return func(in store.Instance) (bool, string) {
+		if in.ApprovedHash == "" {
+			return false, ReasonWaitingApproval
+		}
+		live, err := liveHash(in, project)
+		if err != nil {
+			return true, ""
+		}
+		if subtle.ConstantTimeCompare([]byte(live), []byte(in.ApprovedHash)) != 1 {
+			return false, ReasonWaitingApproval
+		}
+		return true, ""
+	}
+}
+
+// liveHash is the NeedsHash of the instance's confirmed choices against the
+// project as it is now (LiveNeeds).
+func liveHash(in store.Instance, project func(string) (needs.Project, error)) (string, error) {
+	if project == nil {
+		return "", errors.New("apps: no project reader")
+	}
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		return "", err
+	}
+	p, err := project(in.Project)
+	if err != nil {
+		return "", err
+	}
+	res, _, err := LiveNeeds(m, p, in)
+	if err != nil {
+		return "", err
+	}
+	return res.NeedsHash, nil
+}
+
+// Approve approves a trial run of the project's app: from now on its
+// schedule and Run now may run, as long as the live needs hash stays
+// shownHash. It refuses, changing nothing, unless all of these hold:
+//   - trialRun is a run of this instance with trigger trial (ErrNotTrialRun);
+//   - it ran at the instance's version and under its confirmed needs hash
+//     (ErrTrialOutdated);
+//   - it ended with every step started: succeeded, or check_failed with every
+//     step run (ErrTrialIncomplete);
+//   - the instance is not waiting for a reconfirm (ErrApproveReconfirm);
+//   - shownHash is the live needs hash now, and that is the confirmed one
+//     (ErrNeedsChanged).
+//
+// The app_approved audit row (run id and hash) is written first; if that
+// fails nothing is approved. browserOnly is the API's job (slice F).
+func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, err := s.find(project, app)
+	if err != nil {
+		return err
+	}
+	if in.Paused == PausedNeedReconfirm {
+		return ErrApproveReconfirm
+	}
+	run, err := s.cfg.Store.GetRun(trialRun)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (run.InstanceID != in.ID || run.Trigger != store.TriggerTrial)) {
+		return ErrNotTrialRun
+	}
+	if err != nil {
+		return err
+	}
+	if run.AppVersion != in.Version || run.NeedsHash == "" ||
+		subtle.ConstantTimeCompare([]byte(run.NeedsHash), []byte(in.NeedsHash)) != 1 {
+		return ErrTrialOutdated
+	}
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		return err
+	}
+	if ok, err := s.trialComplete(run, m.Steps); err != nil {
+		return err
+	} else if !ok {
+		return ErrTrialIncomplete
+	}
+	p, err := s.project(in.Project)
+	if err != nil {
+		return err
+	}
+	res, same, err := LiveNeeds(m, p, in)
+	if err != nil {
+		return err
+	}
+	if !same || shownHash == "" || subtle.ConstantTimeCompare([]byte(shownHash), []byte(res.NeedsHash)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(shownHash), []byte(run.NeedsHash)) != 1 {
+		return ErrNeedsChanged
+	}
+	if err := s.record(ActionApproved, project, app, actor, "trial run "+run.ID+" · needs "+res.NeedsHash); err != nil {
+		return fmt.Errorf("apps: the audit row could not be written, so nothing was approved: %w", err)
+	}
+	done, err := s.cfg.Store.SetApproval(in.ID, in.Version, res.NeedsHash, run.ID)
+	if err != nil {
+		return err
+	}
+	if !done {
+		return ErrNeedsChanged
+	}
+	return nil
+}
+
+// trialComplete says whether a trial run ended with every step started:
+// the run succeeded, or failed only because an agent's answer failed its
+// checks (check_failed, D9: the rest of the run still runs), every step of
+// the manifest has a row, and every row ran (succeeded, skipped by its
+// `when`, or failed only its checks). A crash, need_unmet, auth, quota,
+// budget_hit or any step that did not run measured nothing.
+func (s *Service) trialComplete(run store.Run, steps []manifest.Step) (bool, error) {
+	switch {
+	case run.State == store.StateSucceeded:
+	case run.State == store.StateFailed && run.Class == "check_failed":
+	default:
+		return false, nil
+	}
+	rows, err := s.cfg.Store.ListSteps(run.ID)
+	if err != nil {
+		return false, err
+	}
+	ran := map[string]bool{}
+	for _, r := range rows {
+		switch r.State {
+		case store.StateSucceeded, store.StateSkipped:
+		case store.StateFailed:
+			if !slices.Contains(approvableClasses, r.Class) {
+				return false, nil
+			}
+		default: // running, not_run
+			return false, nil
+		}
+		ran[r.Step] = true
+	}
+	for _, st := range steps {
+		if !ran[st.ID] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
