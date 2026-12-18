@@ -1036,25 +1036,46 @@ func (s *Service) Delete(project, app, factsToken, actor string) error {
 
 // removeInstanceDir removes an instance folder with its store marker
 // (InstanceMarker) last: every other entry first, through an os.Root on the
-// folder, then the marker, then the folder. A delete that stops halfway (an
-// entry that cannot go, a crash) keeps the marker, so the next start's sweep
-// finishes it. A folder that is not there is nothing to remove; a link is
-// removed, never followed.
+// folder opened from an os.Root on its parent, then the marker, then the
+// folder. A delete that stops halfway (an entry that cannot go, a crash)
+// keeps the marker, so the next start's sweep finishes it. A folder that is
+// not there is nothing to remove; a link is removed, never followed, also
+// when it is swapped in after the check.
 func removeInstanceDir(dir string) error {
-	fi, err := os.Lstat(dir)
+	parent, id := filepath.Split(dir)
+	apps, err := os.OpenRoot(parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer apps.Close()
+	fi, err := apps.Lstat(id)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	case err != nil:
 		return err
 	case !fi.IsDir():
-		return os.Remove(dir)
+		return apps.Remove(id)
 	}
-	root, err := os.OpenRoot(dir)
+	if instanceDirOpenHook != nil {
+		instanceDirOpenHook(id)
+	}
+	// Opened through the apps root, with a trailing slash: a link that
+	// leaves the apps folder is refused and a FIFO fails as not a folder
+	// instead of blocking the open. A link to another app's folder would
+	// still be followed, so the opened folder must be the one checked above.
+	root, err := apps.OpenRoot(id + "/")
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	if got, err := root.Stat("."); err != nil {
+		return err
+	} else if !os.SameFile(fi, got) {
+		return fmt.Errorf("apps: %s changed while it was being removed; nothing in it was removed", dir)
+	}
 	d, err := root.Open(".")
 	if err != nil {
 		return err
@@ -1079,8 +1100,13 @@ func removeInstanceDir(dir string) error {
 	if err := root.Remove(InstanceMarker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return os.Remove(dir)
+	// Removed by name through the apps root: never through a link put there.
+	return apps.Remove(id)
 }
+
+// instanceDirOpenHook, when set (tests only), runs between the check of an
+// instance folder and its open.
+var instanceDirOpenHook func(id string)
 
 // CheckProjectDelete is the project delete guard: ErrProjectHasApps while the
 // project has an app instance, turned on or off (its data and history live

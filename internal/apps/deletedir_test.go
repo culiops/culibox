@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // Slice E round 3, M2: a delete that stops halfway (here a folder it cannot
@@ -82,5 +84,71 @@ func TestRemoveInstanceDirNeverFollowsALink(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
 		t.Fatalf("removed through the link: %v", err)
+	}
+}
+
+// Slice E round 4: a folder swapped for a link (or a FIFO) between the
+// check and the open is never followed: the other app's folder it points at
+// keeps everything, and nothing hangs.
+func TestRemoveInstanceDirRefusesASwapAfterTheCheck(t *testing.T) {
+	for _, tc := range []struct{ name, kind string }{
+		{"link to a sibling", "sibling"},
+		{"link outside", "outside"},
+		{"fifo", "fifo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			apps := filepath.Join(base, "apps")
+			dir := filepath.Join(apps, "0123456789abcdef")
+			sib := filepath.Join(apps, "fedcba9876543210")
+			outside := filepath.Join(base, "outside")
+			for _, d := range []string{dir, sib, outside} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, f := range []string{"keep", InstanceMarker} {
+					if err := os.WriteFile(filepath.Join(d, f), []byte("x"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			instanceDirOpenHook = func(string) {
+				instanceDirOpenHook = nil
+				if err := os.Rename(dir, filepath.Join(base, "moved")); err != nil {
+					t.Error(err)
+					return
+				}
+				var err error
+				switch tc.kind {
+				case "sibling":
+					err = os.Symlink(filepath.Base(sib), dir)
+				case "outside":
+					err = os.Symlink("../outside", dir)
+				case "fifo":
+					err = syscall.Mkfifo(dir, 0o600)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			t.Cleanup(func() { instanceDirOpenHook = nil })
+			done := make(chan error, 1)
+			go func() { done <- removeInstanceDir(dir) }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("removeInstanceDir = nil; want the swap refused")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("removeInstanceDir hangs on the swap")
+			}
+			for _, d := range []string{sib, outside} {
+				for _, f := range []string{"keep", InstanceMarker} {
+					if _, err := os.Lstat(filepath.Join(d, f)); err != nil {
+						t.Fatalf("%s removed through the swap: %v", filepath.Join(d, f), err)
+					}
+				}
+			}
+		})
 	}
 }
