@@ -64,6 +64,36 @@ func AllowRules(rootRel string, rewrite func(string) string) []Rule {
 			CheckNew: newFolder(d),
 		})
 	}
+	// The apps store (apps engine, phase 1): every start opens it, which makes
+	// the folder and its SQLite file. Only the folder and the database files
+	// are expected: the test never enables an app, so no instance folder
+	// (apps/**) may appear.
+	rules = append(rules, Rule{
+		Pattern:  p("apps"),
+		Why:      "apps engine (phase 1): the apps store, created at start",
+		AllowNew: true,
+		CheckNew: func(a *Entry) error {
+			if a.Type != "dir" || a.Mode.Perm() != 0o700 {
+				return fmt.Errorf("apps is %q mode %v, want a folder with mode 0700", a.Type, a.Mode.Perm())
+			}
+			return nil
+		},
+	})
+	for _, s := range []string{"", "-wal", "-shm"} {
+		name := "apps/apps.db" + s
+		rules = append(rules, Rule{
+			Pattern:     p(name),
+			Why:         "apps engine (phase 1): the apps store, created at start",
+			AllowNew:    true,
+			AllowVanish: s != "",
+			CheckNew: func(a *Entry) error {
+				if a.Type != "file" || a.Mode.Perm() != 0o600 {
+					return fmt.Errorf("%s is %q mode %v, want a regular file with mode 0600", name, a.Type, a.Mode.Perm())
+				}
+				return nil
+			},
+		})
+	}
 	// Library slice 2 (B5): the first start of a build with the trimmed
 	// bundle records once which of the host's skills, MCP servers and plugins
 	// no longer come along (names only, host-only); the default account's
