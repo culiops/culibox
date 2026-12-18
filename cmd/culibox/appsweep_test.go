@@ -174,9 +174,20 @@ func TestSweepAppFolders(t *testing.T) {
 	if err := os.Symlink(outside, linked); err != nil {
 		t.Fatal(err)
 	}
-	sweepAppFolders(d.dataDir, eng.Store, t.Logf)
+	logs := &logRec{}
+	sweepAppFolders(d.dataDir, eng.Store, logs.logf)
 	if present(orphan) {
 		t.Error("an instance folder with no row, made under this store, is left")
+	}
+	// The kept line says what was found.
+	for _, c := range []struct{ name, why string }{
+		{"00000000000000e3", "no marker for this apps.db"},
+		{"00000000000000e4", "made by another apps.db"},
+		{"00000000000000e5", "no marker for this apps.db"},
+	} {
+		if !logs.has(c.name + " kept: " + c.why + "; delete it by hand if you no longer need it") {
+			t.Errorf("%s: no %q line in\n%s", c.name, c.why, strings.Join(logs.lines, "\n"))
+		}
 	}
 	for _, p := range []string{live, other, linked, unmarked, foreign, linkMark, filepath.Join(outside, "keep"), filepath.Join(appsDir, "apps.db")} {
 		if !present(p) {
@@ -342,7 +353,7 @@ func TestStartAppsNeverSweepsFoldersOlderThanTheStore(t *testing.T) {
 				if !present(filepath.Join(kept, "state.db")) {
 					t.Fatalf("boot %d removed an instance folder older than the store", boot)
 				}
-				if n := logs.count("00000000000000e1 kept: older than apps.db; delete it by hand if you no longer need it"); n != boot {
+				if n := logs.count("00000000000000e1 kept: no marker for this apps.db; delete it by hand if you no longer need it"); n != boot {
 					t.Fatalf("boot %d: the kept folder is logged %d times, want once per boot:\n%s", boot, n, strings.Join(logs.lines, "\n"))
 				}
 			}

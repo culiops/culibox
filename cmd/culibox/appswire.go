@@ -673,11 +673,11 @@ func sweepStepSockets(stateRoot string, list func(context.Context) ([]box.BoxInf
 // request, so no Enable can be between its insert and its folder.
 //
 // Only a folder made under this store is one whose row a delete removed: its
-// marker (apps.InstanceMarker, written at Enable) holds this store's id. A
-// folder with no marker, another store's, or one that cannot be read is older
-// than apps.db (it was missing, empty, a link to nothing, or moved aside, and
-// Open made a new store): it is kept and logged at every start, never removed
-// (slice E re-review N1).
+// marker (apps.InstanceMarker, written at Enable and removed last by Delete)
+// holds this store's id. A folder with no readable marker (an earlier build,
+// or apps.db was missing, empty, a link to nothing, or moved aside, so Open
+// made a new store) or another store's marker is kept and logged at every
+// start, saying which, never removed (slice E re-review N1).
 func sweepAppFolders(dataDir string, st *store.Store, logf func(string, ...any)) {
 	root, err := os.OpenRoot(filepath.Join(dataDir, "apps"))
 	if err != nil {
@@ -713,8 +713,12 @@ func sweepAppFolders(dataDir string, st *store.Store, logf func(string, ...any))
 		if idErr != nil {
 			continue
 		}
-		if folderStoreID(root, name) != storeID {
-			logf("apps: instance folder %s kept: older than apps.db; delete it by hand if you no longer need it", name)
+		switch mark := folderStoreID(root, name); {
+		case mark == "":
+			logf("apps: instance folder %s kept: no marker for this apps.db; delete it by hand if you no longer need it", name)
+			continue
+		case mark != storeID:
+			logf("apps: instance folder %s kept: made by another apps.db; delete it by hand if you no longer need it", name)
 			continue
 		}
 		if err := root.RemoveAll(name); err != nil {
