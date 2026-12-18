@@ -35,6 +35,12 @@ const (
 	// ReasonWaitingApproval is the gate's words: the card's state and the
 	// refusal of a Run now while the instance is in trial.
 	ReasonWaitingApproval = "Waiting for your trial and approval"
+
+	// ReasonChangedSinceApproval is the gate's words for an instance whose
+	// approval matches its confirm while the project now gives another needs
+	// hash: the fix is a new trial (whose first step asks for the reconfirm),
+	// not the trial the person already did (slice E review m2).
+	ReasonChangedSinceApproval = "This project changed since you approved the app: run a new trial to see what it does now"
 )
 
 var (
@@ -97,8 +103,8 @@ func LiveApproval(project func(string) (needs.Project, error)) func(store.Instan
 // ApprovalDecision is the scheduler's gate (schedule.Gate): open only for an
 // instance approved for its confirmed needs hash, while the live hash is that
 // one. It closes on a definite answer only: a Hold (with its own words, not
-// the trial's), no approval or one of another confirm, or a live hash that
-// differs. A live hash that cannot be worked out leaves it open: the runner
+// the trial's), no approval or one of another confirm (the trial's words), or
+// a live hash that differs (ReasonChangedSinceApproval). A live hash that cannot be worked out leaves it open: the runner
 // refuses that run with its own words. It reads nothing, so it is safe under
 // the scheduler's lock.
 func ApprovalDecision(in store.Instance, lv Live) (bool, string) {
@@ -109,7 +115,7 @@ func ApprovalDecision(in store.Instance, lv Live) (bool, string) {
 		return false, ReasonWaitingApproval
 	}
 	if lv.Hash != "" && subtle.ConstantTimeCompare([]byte(lv.Hash), []byte(in.ApprovedHash)) != 1 {
-		return false, ReasonWaitingApproval
+		return false, ReasonChangedSinceApproval
 	}
 	return true, ""
 }

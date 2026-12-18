@@ -328,7 +328,7 @@ func TestApprovalGateOpensUnlessDefinite(t *testing.T) {
 	saved := r.proj
 	r.proj.AWSConnections = []needs.AWSConn{{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "210987654321", Region: "us-east-1"}}
 	r.pmu.Unlock()
-	if ok, why := g(in); ok || why != ReasonWaitingApproval {
+	if ok, why := g(in); ok || why != ReasonChangedSinceApproval {
 		t.Fatalf("live hash changed: %v %q", ok, why)
 	}
 	r.pmu.Lock()
@@ -513,7 +513,7 @@ func TestApprovalDecision(t *testing.T) {
 	}{
 		{"approved, live is the approved", "h1", Live{Hash: "h1"}, true, ""},
 		{"approved, live unknown", "h1", Live{}, true, ""},
-		{"approved, live another", "h1", Live{Hash: "h2"}, false, ReasonWaitingApproval},
+		{"approved, live another", "h1", Live{Hash: "h2"}, false, ReasonChangedSinceApproval},
 		{"never approved", "", Live{Hash: "h1"}, false, ReasonWaitingApproval},
 		{"never approved, live unknown", "", Live{}, false, ReasonWaitingApproval},
 		{"approved for a replaced confirm", "h0", Live{Hash: "h0"}, false, ReasonWaitingApproval},
@@ -529,6 +529,25 @@ func TestApprovalDecision(t *testing.T) {
 	// An empty hash is never an approval, even when every hash is empty.
 	if open, _ := ApprovalDecision(store.Instance{}, Live{}); open {
 		t.Error("empty hashes: open")
+	}
+}
+
+// Slice E review m2: an approved instance whose project changed since (the
+// live hash differs from the approved one, which is still its confirm) waits
+// with its own words, not the trial's: the person did approve, and the fix is
+// a new trial. An approval of a replaced confirm is still "waiting for your
+// trial" (the confirm changed, so no approval applies).
+func TestApprovalDecisionProjectChangedSinceApproval(t *testing.T) {
+	if ReasonChangedSinceApproval != "This project changed since you approved the app: run a new trial to see what it does now" {
+		t.Fatalf("the words are %q", ReasonChangedSinceApproval)
+	}
+	in := store.Instance{NeedsHash: "h1", ApprovedHash: "h1"}
+	if open, why := ApprovalDecision(in, Live{Hash: "h2"}); open || why != ReasonChangedSinceApproval {
+		t.Fatalf("approved, project changed: %v %q", open, why)
+	}
+	in.ApprovedHash = "h0"
+	if open, why := ApprovalDecision(in, Live{Hash: "h2"}); open || why != ReasonWaitingApproval {
+		t.Fatalf("approval of a replaced confirm, project changed: %v %q", open, why)
 	}
 }
 
