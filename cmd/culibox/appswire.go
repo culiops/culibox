@@ -57,14 +57,15 @@ const (
 var errNoBoxLayer = errors.New("the box layer is not available, so app steps cannot run")
 
 // appsProjects is what the engine reads of the projects: the live merged
-// project (config seeds and the stored ones), its bindings resolved against
-// the host's current connections, and the project delete guard.
-// *web.ProfileManager is the real one; its Get and DraftBindings take its lock,
-// and it calls the delete guard with that lock held, which is what makes
-// Enable's project re-check (apps.Service.Enable) close the delete race.
+// project (config seeds and the stored ones) with its bindings resolved
+// against the host's current connections, in one read, and the project delete
+// guard. *web.ProfileManager is the real one; GetWithBindings takes its lock
+// once (a save in between cannot pair one version of the project with
+// another's bindings), and it calls the delete guard with that lock held,
+// which is what makes Enable's project re-check (apps.Service.Enable) close
+// the delete race.
 type appsProjects interface {
-	Get(name string) (config.AgentConfig, bool)
-	DraftBindings(p config.AgentConfig) config.Bindings
+	GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool)
 	SetDeleteGuard(f func(name string) error)
 }
 
@@ -78,11 +79,10 @@ type appsProjects interface {
 // (launcher.HeadlessAuth).
 func appsProject(pj appsProjects, headless func(project string) error) func(string) (needs.Project, error) {
 	return func(name string) (needs.Project, error) {
-		p, ok := pj.Get(name)
+		p, bs, ok := pj.GetWithBindings(name)
 		if !ok {
 			return needs.Project{}, apps.ErrNoProject
 		}
-		bs := pj.DraftBindings(p)
 		out := needs.Project{Account: p.Account}
 		for _, c := range bs.AWSConns {
 			out.AWSConnections = append(out.AWSConnections, appsNeedsConn(c))
@@ -119,11 +119,11 @@ func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
 // from the live config.
 func appsConns(pj appsProjects) func(string) ([]config.AWSConnection, error) {
 	return func(name string) ([]config.AWSConnection, error) {
-		p, ok := pj.Get(name)
+		_, bs, ok := pj.GetWithBindings(name)
 		if !ok {
 			return nil, apps.ErrNoProject
 		}
-		return pj.DraftBindings(p).AWSConns, nil
+		return bs.AWSConns, nil
 	}
 }
 

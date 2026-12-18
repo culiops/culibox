@@ -28,7 +28,8 @@ import (
 
 // fakeAppsProjects is the project store as the apps engine reads it: a fixed
 // set of projects, their named connections from the host list (as
-// ProfileManager.DraftBindings resolves them) and the delete guard it is given.
+// ProfileManager.GetWithBindings resolves them) and the delete guard it is
+// given.
 type fakeAppsProjects struct {
 	mu       sync.Mutex
 	projects map[string]config.AgentConfig
@@ -36,23 +37,20 @@ type fakeAppsProjects struct {
 	guard    func(string) error
 }
 
-func (f *fakeAppsProjects) Get(name string) (config.AgentConfig, bool) {
+func (f *fakeAppsProjects) GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p, ok := f.projects[name]
-	return p, ok
-}
-
-func (f *fakeAppsProjects) DraftBindings(p config.AgentConfig) config.Bindings {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	if !ok {
+		return config.AgentConfig{}, config.Bindings{}, false
+	}
 	bs := config.Bindings{AWS: p.AWS, GitHub: p.GitHub, EgressAllow: p.EgressAllow, EgressOpen: p.EgressOpen}
 	for _, n := range p.AWSConnections {
 		if c, ok := config.AWSConnByName(f.conns, n); ok {
 			bs.AWSConns = append(bs.AWSConns, c)
 		}
 	}
-	return bs
+	return p, bs, true
 }
 
 func (f *fakeAppsProjects) SetDeleteGuard(g func(string) error) {
@@ -142,7 +140,8 @@ func TestAppsProjectCeilingAndAccount(t *testing.T) {
 		t.Fatalf("unbound: %+v, %v", p, err)
 	}
 	p, err = project("bound")
-	wantAllow := egress.Effective(pj.DraftBindings(pj.projects["bound"]))
+	_, boundBs, _ := pj.GetWithBindings("bound")
+	wantAllow := egress.Effective(boundBs)
 	if err != nil || p.EffectiveEgress.Open || !slices.Equal(p.EffectiveEgress.Allow, wantAllow) || p.AccountHasToken {
 		t.Fatalf("bound: %+v, %v (want allow %v)", p, err, wantAllow)
 	}
