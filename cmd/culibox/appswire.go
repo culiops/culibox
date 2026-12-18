@@ -373,6 +373,17 @@ func startApps(d appsDeps) *appsEngine {
 				logf("apps: the app_paused row of instance %s could not be written: %v", id, err)
 			}
 		}
+		// One that was paused already is not paused again, but the spend
+		// it could not count stays on record when that pause ends by itself.
+		for _, id := range o.Unreadable {
+			if slices.Contains(o.Paused, id) {
+				continue
+			}
+			logf("apps: instance %s: a paid step cut off when CuliBox stopped had limits that could not be read from apps.db, so what it spent is not counted (the app was paused already)", id)
+			if err := e.Svc.RecordUncountedSpend(id); err != nil {
+				logf("apps: the app_paid_uncounted row of instance %s could not be written: %v", id, err)
+			}
+		}
 	}
 	if err := e.Svc.OnCatalogLoad(); err != nil {
 		logf("apps: comparing the app instances with the catalog: %v", err)

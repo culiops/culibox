@@ -234,8 +234,8 @@ func TestOrphanUnreadableCapsPausesOnlyItsInstance(t *testing.T) {
 	if err != nil || res.Ended != 3 {
 		t.Fatalf("MarkOrphansCrashedReport = %+v, %v; want 3 runs ended", res, err)
 	}
-	if len(res.Paused) != 1 || res.Paused[0] != "i1" {
-		t.Fatalf("paused %v, want only i1", res.Paused)
+	if len(res.Paused) != 1 || res.Paused[0] != "i1" || len(res.Unreadable) != 1 || res.Unreadable[0] != "i1" {
+		t.Fatalf("paused %v, unreadable %v; want only i1 in both", res.Paused, res.Unreadable)
 	}
 	for _, id := range []string{"bad", "between", "good"} {
 		if r, _ := s.GetRun(id); r.State != StateFailed || r.Class != ClassCrash {
@@ -276,8 +276,8 @@ func TestOrphanUnreadableCapsKeepsAnEarlierPause(t *testing.T) {
 	s.db.Exec(`UPDATE steps SET paid_caps = '[' WHERE run_id = 'bad'`)
 	s.SetPaused("i1", "budget_ceiling", "limit")
 	res, err := s.MarkOrphansCrashedReport(jan2)
-	if err != nil || res.Ended != 1 || len(res.Paused) != 0 {
-		t.Fatalf("= %+v %v", res, err)
+	if err != nil || res.Ended != 1 || len(res.Paused) != 0 || len(res.Unreadable) != 1 || res.Unreadable[0] != "i1" {
+		t.Fatalf("= %+v %v; want i1 unreadable but not paused by the sweep", res, err)
 	}
 	if in, _ := s.GetInstance("i1"); in.Paused != "budget_ceiling" || in.PauseReason != "limit" {
 		t.Fatalf("earlier pause replaced: %q %q", in.Paused, in.PauseReason)

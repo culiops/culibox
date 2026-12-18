@@ -65,6 +65,9 @@ const (
 	// ActionSignInNeeded is the scheduler noting, once per slot, that the cloud
 	// sign-in will not carry the next run (the detail has the words).
 	ActionSignInNeeded = "app_sign_in_needed"
+	// ActionPaidUncounted records an interrupted paid step whose spend could
+	// not be counted, on an instance that was paused already (boot sweep).
+	ActionPaidUncounted = "app_paid_uncounted"
 
 	// PausedNeedReconfirm is the pause an upgrade that asks for more causes.
 	PausedNeedReconfirm = "need_reconfirm"
@@ -206,6 +209,20 @@ func (s *Service) markInstanceDir(id string) error {
 	}
 	defer root.Close()
 	return root.WriteFile(InstanceMarker, []byte(storeID), 0o600)
+}
+
+// RecordUncountedSpend writes the app_paid_uncounted row of an instance
+// whose interrupted paid step had caps the boot's orphan sweep could not read
+// while the instance was paused already, so nothing paused it for that: the
+// uncounted spend stays on record when that pause ends by itself.
+// store.ErrNotFound for an unknown id.
+func (s *Service) RecordUncountedSpend(id string) error {
+	in, err := s.cfg.Store.GetInstance(id)
+	if err != nil {
+		return err
+	}
+	return s.record(ActionPaidUncounted, in.Project, in.App, systemActor,
+		"a paid step cut off when CuliBox stopped had limits that could not be read from apps.db, so what it spent is not counted; paused already ("+in.Paused+")")
 }
 
 // RecordOrphanPause writes the app_paused row of an instance the boot's

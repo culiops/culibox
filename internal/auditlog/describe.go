@@ -1065,6 +1065,8 @@ func appParts(r rawRow) []Part {
 		head = "Approved the trial of app " // the detail names the trial run and the needs hash
 	case "app_sign_in_needed":
 		head = "Sign-in needed for app " // the scheduler, once per slot
+	case "app_paid_uncounted":
+		head = "Paid requests not counted for app " // the boot sweep, an interrupted paid step of a paused app
 	default:
 		return nil
 	}

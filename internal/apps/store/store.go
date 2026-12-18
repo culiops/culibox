@@ -714,6 +714,9 @@ const pausedNeedReconfirm = "need_reconfirm"
 type Orphans struct {
 	Ended  int
 	Paused []string
+	// Unreadable is every instance with an interrupted paid step whose caps
+	// could not be read, paused by this sweep (Paused) or already paused.
+	Unreadable []string
 }
 
 // MarkOrphansCrashed is MarkOrphansCrashedReport's count of ended runs.
@@ -758,6 +761,7 @@ func (s *Store) MarkOrphansCrashedReport(now time.Time) (Orphans, error) {
 			return err
 		}
 		out.Ended = int(c)
+		out.Unreadable = unread
 		for _, id := range unread {
 			res, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ? WHERE id = ? AND paused = ''`,
 				pausedNeedReconfirm, ReasonPaidCapsUnreadable, id)

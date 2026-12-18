@@ -770,6 +770,48 @@ func TestStartAppsAuditsAnUnreadableCapsPause(t *testing.T) {
 	}
 }
 
+// Slice E round 3: unreadable caps on an instance that was paused already
+// pause nothing, but are logged and audited (app_paid_uncounted), so the
+// uncounted spend is on record when that pause ends by itself.
+func TestStartAppsRecordsUncountedSpendOfAPausedApp(t *testing.T) {
+	d, _, au := appsTestDeps(t)
+	logs := &logRec{}
+	d.logf = logs.logf
+	eng := startApps(d)
+	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	if err := eng.Store.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning,
+		AppVersion: in.Version, NeedsHash: in.NeedsHash}); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Store.InsertStep(store.Step{RunID: "aaaaaaaaaaaaaaa1", Step: "collect", Attempt: 1, State: store.StateRunning,
+		PaidCaps: &store.PaidCaps{Sources: []store.PaidCap{{Source: "ce", Cap: 5, USDPerRequest: 0.01}}}}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Store.SetPaused(in.ID, apps.PausedBudgetCeiling, "limit")
+	eng.Begin()
+	eng.Wait(5 * time.Second)
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(d.dataDir, "apps", "apps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE steps SET paid_caps = '{bad' WHERE run_id = 'aaaaaaaaaaaaaaa1'`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	eng = startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	if got, _ := eng.Store.GetInstance(in.ID); got.Paused != apps.PausedBudgetCeiling {
+		t.Fatalf("paused %q, want the earlier budget_ceiling kept", got.Paused)
+	}
+	if rows := au.rowsOf(apps.ActionPaidUncounted); len(rows) != 1 || !strings.Contains(rows[0], "paused already (budget_ceiling)") {
+		t.Fatalf("app_paid_uncounted rows %v", rows)
+	}
+	if !logs.has(in.ID + ": a paid step cut off when CuliBox stopped had limits that could not be read") {
+		t.Fatalf("not logged:\n%s", strings.Join(logs.lines, "\n"))
+	}
+}
+
 // bumpAppsSchema makes the apps store at path look like a newer CuliBox's.
 func bumpAppsSchema(t *testing.T, path string) {
 	t.Helper()
