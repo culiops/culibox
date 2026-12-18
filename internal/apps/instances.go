@@ -56,6 +56,9 @@ const (
 	ActionDelete       = "app_delete"
 	ActionCeilingRaise = "app_ceiling_raise"
 	ActionPaused       = "app_paused"
+	// ActionRunNow is a Run now click, started or refused (the scheduler
+	// writes it; the detail says which).
+	ActionRunNow = "app_run_now"
 
 	// PausedNeedReconfirm is the pause an upgrade that asks for more causes.
 	PausedNeedReconfirm = "need_reconfirm"

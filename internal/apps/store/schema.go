@@ -33,6 +33,7 @@ CREATE TABLE instances (
   acks TEXT NOT NULL DEFAULT '{}',            -- connection -> accepted full-access acknowledgement digest
   schedule_hhmm TEXT NOT NULL,
   ceiling_override TEXT NOT NULL DEFAULT '{}',
+  quiet_slot INTEGER NOT NULL DEFAULT 0,      -- latest schedule slot that passed with no row (turned off, not approved)
   created_at INTEGER NOT NULL,
   UNIQUE(project, app)
 );

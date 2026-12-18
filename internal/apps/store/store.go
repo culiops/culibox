@@ -809,3 +809,49 @@ func (s *Store) SetCeilingOverride(id, month string, usd float64) error {
 		return err
 	})
 }
+
+// ---- schedule slots ----
+
+// SetClock replaces the store's clock: RunsToday's "today" and the creation
+// time of a row inserted without one. nil restores time.Now. Call it before
+// the store is shared; a scheduler on another clock than the store would count
+// Run now against another day.
+func (s *Store) SetClock(now func() time.Time) {
+	if now == nil {
+		now = time.Now
+	}
+	s.now = now
+}
+
+// LastSlot is the latest schedule slot the instance already has an answer for:
+// a run or a skipped row recorded for it, or a quiet slot (NoteQuietSlot).
+// Zero when there is none. ErrNotFound for an unknown instance. The scheduler
+// starts from it after a restart, so only slots after it can be missed.
+func (s *Store) LastSlot(instanceID string) (time.Time, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT MAX(quiet_slot, IFNULL((SELECT MAX(slot) FROM runs WHERE instance_id = ?), 0))
+  FROM instances WHERE id = ?`, instanceID, instanceID).Scan(&n)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return time.Time{}, ErrNotFound
+	case err != nil:
+		return time.Time{}, err
+	case n <= 0:
+		return time.Time{}, nil
+	}
+	return time.Unix(n, 0), nil
+}
+
+// NoteQuietSlot records that the schedule slot passed while the instance was
+// turned off or waiting for its approval, which writes no row: after a restart
+// that slot is not missed. It only moves forward. ErrNotFound for an unknown
+// instance.
+func (s *Store) NoteQuietSlot(instanceID string, slot time.Time) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET quiet_slot = MAX(quiet_slot, ?) WHERE id = ?`, slot.Unix(), instanceID)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
