@@ -134,3 +134,41 @@ func TestCheckedSharedFilesDefaultsAndMissing(t *testing.T) {
 		t.Fatalf("default credentials a FIFO: %v", r.err)
 	}
 }
+
+// E5 re-review: a file the host user cannot open (EACCES: a root-owned
+// ~/.aws/credentials, say) is left out, as the SDK's loader skips any file it
+// cannot open, so the rest still resolves. Only a file that is not regular or
+// is too big stays an error.
+func TestCheckedSharedFilesSkipsAnUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file with no permission")
+	}
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config")
+	creds := filepath.Join(dir, "credentials")
+	if err := os.WriteFile(cfg, []byte("[default]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(creds, []byte("[default]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(creds, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", cfg)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", creds)
+	r := checkedWithin(t)
+	if r.err != nil || len(r.cfgs) != 1 || r.cfgs[0] != cfg || r.creds == nil || len(r.creds) != 0 {
+		t.Fatalf("an unreadable credentials file: %#v %#v, %v; want the config, no credentials, no error", r.cfgs, r.creds, r.err)
+	}
+	// The other way round: an unreadable config is left out too.
+	if err := os.Chmod(creds, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg, 0); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkedWithin(t); r.err != nil || len(r.cfgs) != 0 || r.cfgs == nil || len(r.creds) != 1 {
+		t.Fatalf("an unreadable config file: %#v %#v, %v", r.cfgs, r.creds, r.err)
+	}
+}

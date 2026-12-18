@@ -6,7 +6,6 @@ package awshost
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -58,9 +57,10 @@ var ErrTooBig = errors.New("too big")
 // (the apps scheduler's gate among them). Each path, the variable's or the
 // SDK's default under the home folder, is opened without blocking and kept
 // only as a regular file (OpenRegular, which follows a symlink as the SDK
-// does) of at most maxConfigBytes; it is never read here. A missing file is
-// left out, as the SDK skips one. Any other file is an error (ErrNotRegular,
-// ErrTooBig). The lists are never nil: the SDK adds its default paths only to
+// does) of at most maxConfigBytes; it is never read here. A file that is
+// missing or cannot be opened (no permission) is left out, as the SDK's loader
+// skips any file it cannot open. A file that is not regular or is too big is
+// an error (ErrNotRegular, ErrTooBig). The lists are never nil: the SDK adds its default paths only to
 // a nil list, and those would not have been checked.
 //
 // The SDK takes paths, not bytes, so it opens each path again after this
@@ -87,16 +87,19 @@ func checkFiles(paths []string) ([]string, error) {
 	out := []string{}
 	for _, p := range paths {
 		f, err := OpenRegular(p)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+		if errors.Is(err, ErrNotRegular) {
+			return nil, fmt.Errorf("the AWS file %s: %w", p, err)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("the AWS file %s: %w", p, err)
+			// Missing, or not openable (EACCES: a root-owned credentials file):
+			// the SDK's loader skips any file it cannot open and reads the rest,
+			// so the check does too. Left out, it is never opened by the SDK.
+			continue
 		}
 		fi, err := f.Stat()
 		f.Close()
 		if err != nil {
-			return nil, fmt.Errorf("the AWS file %s: %w", p, err)
+			continue
 		}
 		if fi.Size() > maxConfigBytes {
 			return nil, fmt.Errorf("the AWS file %s: %w", p, ErrTooBig)

@@ -242,3 +242,19 @@ func TestAssumeRoleMintInputHasNoMode(t *testing.T) {
 		t.Fatalf("status %d input %+v", w.Code, fm.calls[0])
 	}
 }
+
+// E5 re-review: a credentials file the host user cannot open (a root-owned
+// ~/.aws/credentials) does not stop the account read: the SDK skips a file it
+// cannot open, and so does the check before it.
+func TestSSOAccountOfWithAnUnreadableCredentialsFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file with no permission")
+	}
+	ssoDirectFiles(t)
+	if err := os.Chmod(os.Getenv("AWS_SHARED_CREDENTIALS_FILE"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := SSOAccountOf(context.Background(), "sso-ro"); err != nil || got != "123456789012" {
+		t.Fatalf("SSOAccountOf = %q, %v; want the account with the credentials file unreadable", got, err)
+	}
+}
