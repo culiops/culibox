@@ -395,7 +395,7 @@ func TestValidateAcceptsTypicalRequestsAtTheRunCap(t *testing.T) {
 func TestValidateAcceptsWildcardHostAndOtherTools(t *testing.T) {
 	m, files := loadFixture(t)
 	demo := m.Sources["demo"]
-	demo.Egress = []string{"*.amazonaws.com", "api.example.org"}
+	demo.Egress = []string{"*.example.com", "api.example.org"}
 	m.Sources["demo"] = demo
 	files["scripts/report.sh"] = &fstest.MapFile{Data: []byte("echo ok\n")}
 	files["scripts/q.sql"] = &fstest.MapFile{Data: []byte("select 1;\n")}
@@ -831,6 +831,36 @@ func TestValidateKeepsReadOnlySTSActions(t *testing.T) {
 		m.Sources["demo"].AWS.Actions[0] = a
 		if err := Validate(m, files); err != nil {
 			t.Errorf("%s: %v", a, err)
+		}
+	}
+}
+
+// A wildcard on or under a multi-tenant cloud suffix reaches hosts anyone can
+// own (a bucket, a function, a page): refused (m3). Exact hosts under those
+// suffixes, and wildcards elsewhere, stay.
+func TestValidateRefusesMultiTenantWildcards(t *testing.T) {
+	for _, h := range []string{
+		"*.amazonaws.com", "*.amazonaws.com.cn", "*.cloudfront.net", "*.s3.amazonaws.com", "*.googleapis.com",
+		"*.appspot.com", "*.windows.net", "*.azurewebsites.net", "*.cloudapp.net", "*.herokuapp.com", "*.github.io",
+		"*.pages.dev", "*.workers.dev", "*.vercel.app", "*.netlify.app", "*.firebaseapp.com", "*.web.app",
+		// Under a suffix: still anyone's bucket or blob.
+		"*.s3.us-east-1.amazonaws.com", "*.us-east-1.amazonaws.com", "*.blob.core.windows.net", "*.storage.googleapis.com",
+	} {
+		m, files := loadFixture(t)
+		m.Sources["demo"].Egress[0] = h
+		err := Validate(m, files)
+		if err == nil || !strings.Contains(err.Error(), "egress[0]") || !strings.Contains(err.Error(), "multi-tenant") {
+			t.Errorf("%s: Validate = %v, want refused as a multi-tenant wildcard", h, err)
+		}
+	}
+	for _, h := range []string{
+		"ce.us-east-1.amazonaws.com", "sts.amazonaws.com", "s3.amazonaws.com", "www.googleapis.com", "example.github.io",
+		"*.example.com", "*.api.example.net", "*.notamazonaws.com",
+	} {
+		m, files := loadFixture(t)
+		m.Sources["demo"].Egress[0] = h
+		if err := Validate(m, files); err != nil {
+			t.Errorf("%s: %v", h, err)
 		}
 	}
 }
