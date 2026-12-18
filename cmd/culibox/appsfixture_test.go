@@ -6,13 +6,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/library"
 )
 
@@ -37,6 +40,14 @@ sso_start_url = https://fixture.awsapps.com/start
 sso_role_name = Fixture
 `
 
+// markFixtureHome makes dir a fixture home, as the kit does before it starts the server.
+func markFixtureHome(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, fxHomeMarker), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // startFixture runs the engine the way serve does, with the fixture world.
 func startFixture(t *testing.T, dir string) (*appsEngine, appsDeps) {
 	t.Helper()
@@ -47,12 +58,13 @@ func startFixture(t *testing.T, dir string) (*appsEngine, appsDeps) {
 	t.Setenv("AWS_CONFIG_FILE", cfg)
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "none"))
 	prev := appsFixture
-	appsFixture = newAppsFixture(true)
+	appsFixture = newAppsFixture("1")
 	t.Cleanup(func() { appsFixture = prev })
 	d, _, _ := appsTestDeps(t)
 	if dir != "" {
 		d.dataDir = dir
 	}
+	markFixtureHome(t, d.dataDir)
 	eng := startApps(d)
 	t.Cleanup(func() { eng.Begin(); eng.Wait(5 * time.Second) })
 	return eng, d
@@ -205,9 +217,10 @@ func TestAppsFixtureStartsNothing(t *testing.T) {
 // The catalog-only mode seeds nothing and keeps the real projects.
 func TestAppsFixtureCatalogMode(t *testing.T) {
 	prev := appsFixture
-	appsFixture = newAppsFixture(false)
+	appsFixture = newAppsFixture("catalog")
 	defer func() { appsFixture = prev }()
 	d, _, _ := appsTestDeps(t)
+	markFixtureHome(t, d.dataDir)
 	eng := startApps(d)
 	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
 	if list, _ := eng.Store.ListInstances(); len(list) != 0 {
@@ -221,9 +234,11 @@ func TestAppsFixtureCatalogMode(t *testing.T) {
 // The Library page lists the apps of the same catalog the Apps block uses, so its "Turn on in" rows can be seen.
 func TestAppsFixtureLibraryListsTheFixtureApp(t *testing.T) {
 	prev := appsFixture
-	appsFixture = newAppsFixture(false)
+	appsFixture = newAppsFixture("catalog")
 	defer func() { appsFixture = prev }()
-	st, _, _, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
+	data := t.TempDir()
+	markFixtureHome(t, data)
+	st, _, _, err := newLibrary(data, t.TempDir(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,4 +248,123 @@ func TestAppsFixtureLibraryListsTheFixtureApp(t *testing.T) {
 		}
 	}
 	t.Fatal("the Library does not list the fixture app")
+}
+
+// Home guard: the fixture engages only in a data folder the kit marked (a regular file named apps-fixture-home). A tagged build with the
+// variable set against any other folder, a real user's home included, changes nothing there: no seed, no fixture catalog, no clock.
+func TestAppsFixtureRefusesAHomeWithoutTheMarker(t *testing.T) {
+	prev := appsFixture
+	appsFixture = newAppsFixture("1")
+	defer func() { appsFixture = prev }()
+	d, _, _ := appsTestDeps(t) // a fresh folder, no marker
+	realCatalog, realProjects := d.catalog, d.projects
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	if list, _ := eng.Store.ListInstances(); len(list) != 0 {
+		t.Fatalf("seeded %d instances into a folder with no marker", len(list))
+	}
+	if eng.Svc.Catalog() != realCatalog {
+		t.Error("the fixture catalog replaced the real one")
+	}
+	if eng.deps.projects != realProjects {
+		t.Error("the fixture's projects replaced the real ones")
+	}
+	// Nothing else was written: only what a normal start writes (no run folders, no fixture files).
+	if _, err := os.Stat(filepath.Join(d.dataDir, fxVMOffFile)); err == nil {
+		t.Error("a fixture file was written")
+	}
+	// The Library of that folder does not list the fixture app either.
+	st, _, _, err := newLibrary(d.dataDir, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range st.List() {
+		if e.Kind == library.KindApp && e.Name == "fixture" {
+			t.Error("the Library lists the fixture app in a folder with no marker")
+		}
+	}
+}
+
+// The marker is a plain file the kit wrote: not a folder, not a link (a link could point at a file in any folder).
+func TestAppsFixtureHomeMarkerIsAPlainFile(t *testing.T) {
+	root := t.TempDir()
+	cases := map[string]func(dir string){
+		"file":         func(dir string) { _ = os.WriteFile(filepath.Join(dir, fxHomeMarker), nil, 0o600) },
+		"folder":       func(dir string) { _ = os.Mkdir(filepath.Join(dir, fxHomeMarker), 0o700) },
+		"link to file": func(dir string) { _ = os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(dir, fxHomeMarker)) },
+		"none":         func(dir string) {},
+	}
+	if err := os.WriteFile(filepath.Join(root, "elsewhere"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"file": true}
+	for name, plant := range cases {
+		dir := t.TempDir()
+		plant(dir)
+		if got := fxIsHome(dir); got != want[name] {
+			t.Errorf("%s: fxIsHome = %v", name, got)
+		}
+	}
+	if fxIsHome(filepath.Join(root, "no", "such")) {
+		t.Error("a folder that is not there is a fixture home")
+	}
+}
+
+// F7 fix round 1: a second mode, "hosts", whose app declares a website that is not on the default allow-list, so the card's add_host
+// problem can be seen. Its own catalog and its own few projects: the main world keeps one app.
+func TestAppsFixtureHostsModeHasAnAddHostProblem(t *testing.T) {
+	prev := appsFixture
+	appsFixture = newAppsFixture("hosts")
+	defer func() { appsFixture = prev }()
+	d, _, _ := appsTestDeps(t)
+	markFixtureHome(t, d.dataDir)
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	live := func(project string) []needs.Unmet {
+		t.Helper()
+		in, err := eng.Store.FindInstance(project, "fixture")
+		if err != nil {
+			t.Fatalf("%s: %v", project, err)
+		}
+		m, err := apps.ConfirmedManifest(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := appsProject(eng.deps.projects, eng.deps.headless)(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, _, err := apps.LiveNeeds(m, p, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Unmet
+	}
+	const host = "api.ticketing.example.net"
+	lost := live("fx-host-lost")
+	if len(lost) != 1 || lost[0].Kind != needs.UnmetEgress || lost[0].Fix != needs.FixAddHost || lost[0].Host != host {
+		t.Fatalf("fx-host-lost: %+v, want one egress problem for %s with the add_host fix", lost, host)
+	}
+	if ok := live("fx-host-ok"); len(ok) != 0 {
+		t.Fatalf("fx-host-ok: %+v", ok)
+	}
+	if open := live("fx-host-open"); len(open) != 0 {
+		t.Fatalf("fx-host-open (no bindings, open egress): %+v", open)
+	}
+	// A project the app was never turned on in, whose connection lacks the host: the enable preview says so (the dialog's unmet list).
+	if _, err := eng.Store.FindInstance("fx-host-new", "fixture"); err == nil {
+		t.Fatal("fx-host-new has an instance")
+	}
+	// The host is outside the default allow-list (the whole point of the mode), and the app declares it.
+	if (needs.Egress{Allow: egress.DefaultAllow()}).Covers(host) {
+		t.Fatalf("%s is on the default allow-list", host)
+	}
+	app, ok := eng.Svc.Catalog().Get("fixture")
+	if !ok {
+		t.Fatal("no fixture app")
+	}
+	res, err := needs.Resolve(app.Manifest, needs.Project{EffectiveEgress: needs.Egress{Open: true}}, nil)
+	if err != nil || !slices.Contains(res.Hosts, host) {
+		t.Fatalf("the hosts app does not declare the host: %v %+v", err, res)
+	}
 }

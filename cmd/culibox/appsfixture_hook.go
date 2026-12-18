@@ -26,8 +26,9 @@ type appsFixtureHooks struct {
 	// names, the clock.
 	Web func(w *web.AppsEngine)
 	// Catalog is the catalog the Library page lists its apps from, the one the
-	// Apps block uses.
-	Catalog func() *catalog.Catalog
+	// Apps block uses, for the data folder given; nil when the fixture does not
+	// engage there.
+	Catalog func(dataDir string) *catalog.Catalog
 }
 
 var appsFixture *appsFixtureHooks

@@ -78,7 +78,9 @@ func newLibrary(dataDir, stateRoot string, audit library.AuditFunc, imageServers
 	}
 	apps := catalog.Default()
 	if appsFixture != nil && appsFixture.Catalog != nil {
-		apps = appsFixture.Catalog()
+		if c := appsFixture.Catalog(abs); c != nil {
+			apps = c
+		}
 	}
 	st.SetCatalog(libraryApps(apps))
 	st.SetLogf(log.Printf)

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,13 +24,21 @@ func TestNormalBuildHasNoAppsFixture(t *testing.T) {
 }
 
 func TestOnlyTaggedFilesNameTheAppsFixture(t *testing.T) {
+	// Every Go file under cmd and internal, at any depth (a glob stopped at three levels).
 	var files []string
-	for _, pat := range []string{"*.go", "../../internal/*/*.go", "../../internal/*/*/*.go"} {
-		m, err := filepath.Glob(pat)
+	for _, root := range []string{"../../cmd", "../../internal"} {
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() && strings.HasSuffix(p, ".go") {
+				files = append(files, p)
+			}
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, m...)
 	}
 	if len(files) < 100 {
 		t.Fatalf("only %d source files found: the glob is wrong", len(files))

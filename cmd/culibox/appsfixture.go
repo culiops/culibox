@@ -12,6 +12,10 @@ package main
 //	                              card state) and an apps.db seeded through the engine's own
 //	                              store and service
 //	CULIBOX_APPS_FIXTURE=catalog  the fixture catalog app only; the projects are the real ones
+//	CULIBOX_APPS_FIXTURE=hosts    a small world whose app also reaches a website outside the default
+//	                              allow-list (the card's add_host problem)
+//
+// The fixture engages only in a data folder holding the apps-fixture-home file (fxHomeMarker), which the kit writes.
 //
 // The scheduler is built but never started, so nothing runs, no slot fires and
 // no AWS call is made. The clock is a fixed Monday morning that moves forward
@@ -24,6 +28,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,10 +48,8 @@ const appsFixtureEnv = "CULIBOX_APPS_FIXTURE"
 
 func init() {
 	switch os.Getenv(appsFixtureEnv) {
-	case "1":
-		appsFixture = newAppsFixture(true)
-	case "catalog":
-		appsFixture = newAppsFixture(false)
+	case "1", "catalog", "hosts":
+		appsFixture = newAppsFixture(os.Getenv(appsFixtureEnv))
 	}
 }
 
@@ -72,6 +75,17 @@ type fxTimer struct{ t *time.Timer }
 func (x fxTimer) C() <-chan time.Time { return x.t.C }
 func (x fxTimer) Stop() bool          { return x.t.Stop() }
 
+// fxHomeMarker is the file the kit writes into the data folder of its throwaway server. The fixture engages only where it is a plain
+// file: a tagged build with the variable set against any other folder (a real user's CULIBOX_HOME) seeds nothing, swaps nothing and writes
+// nothing there.
+const fxHomeMarker = "apps-fixture-home"
+
+// fxIsHome is whether dir is a fixture home: it holds the marker as a plain file (not a folder, not a link).
+func fxIsHome(dir string) bool {
+	fi, err := os.Lstat(filepath.Join(dir, fxHomeMarker))
+	return err == nil && fi.Mode().IsRegular()
+}
+
 // fxVMOffFile is the mark the kit creates to say the VM was stopped by hand.
 const fxVMOffFile = "apps-fixture-vm-off"
 
@@ -80,13 +94,33 @@ const fxVMOffFile = "apps-fixture-vm-off"
 // changes afterwards is what the adapter reads.
 var fxCurrent map[string]*fxProject
 
-func newAppsFixture(world bool) *appsFixtureHooks {
-	tbl := fxWorld()
+// newAppsFixture builds the hooks of a mode: "1" (the world), "hosts" (the small world of the add_host problem) or "catalog" (the fixture
+// catalog alone).
+func newAppsFixture(mode string) *appsFixtureHooks {
+	world := mode != "catalog"
+	list, cat := fxWorldList, catalog.FixtureCatalog
+	if mode == "hosts" {
+		list, cat = fxHostsList, catalog.FixtureHostsCatalog
+	}
+	projects := list()
+	tbl := fxTable(projects)
 	fxCurrent = tbl
+	// engaged is set by Deps (the first hook startApps calls) when the data folder is a fixture home; every other hook does nothing before.
+	engaged := false
 	h := &appsFixtureHooks{
-		Catalog: catalog.FixtureCatalog,
+		Catalog: func(dataDir string) *catalog.Catalog {
+			if !fxIsHome(dataDir) {
+				return nil
+			}
+			return cat()
+		},
 		Deps: func(d *appsDeps) {
-			d.catalog = catalog.FixtureCatalog()
+			if !fxIsHome(d.dataDir) {
+				log.Printf("apps fixture: refused: %s has no %s file, so it is not a fixture home; running as normal", d.dataDir, fxHomeMarker)
+				return
+			}
+			engaged = true
+			d.catalog = cat()
 			if !world {
 				return
 			}
@@ -100,6 +134,9 @@ func newAppsFixture(world bool) *appsFixtureHooks {
 			}
 		},
 		Sched: func(c *schedule.Config) {
+			if !engaged {
+				return
+			}
 			c.Clock = fxClock{}
 			c.Location = time.Local
 			if !world {
@@ -113,6 +150,9 @@ func newAppsFixture(world bool) *appsFixtureHooks {
 			}
 		},
 		Web: func(w *web.AppsEngine) {
+			if !engaged {
+				return
+			}
 			w.Now = fxNow
 			w.Location = time.Local
 			if !world {
@@ -134,11 +174,14 @@ func newAppsFixture(world bool) *appsFixtureHooks {
 			}
 		},
 		Seed: func(e *appsEngine) error {
+			if !engaged {
+				return nil
+			}
 			e.Store.SetClock(fxNow)
 			if !world {
 				return nil
 			}
-			return fxSeed(e, tbl)
+			return fxSeed(e, projects)
 		},
 	}
 	return h
@@ -149,10 +192,11 @@ func newAppsFixture(world bool) *appsFixtureHooks {
 // fxConn is one AWS connection of a fixture project.
 type fxConn struct {
 	name    string
-	direct  bool   // sso_direct
-	account string // assume_role: from the role; sso_direct: the profile's sso_account_id (the kit's AWS config)
-	profile string // sso_direct: the source profile
-	full    bool   // sso_direct: carries a full-access acknowledgement
+	direct  bool     // sso_direct
+	account string   // assume_role: from the role; sso_direct: the profile's sso_account_id (the kit's AWS config)
+	profile string   // sso_direct: the source profile
+	full    bool     // sso_direct: carries a full-access acknowledgement
+	hosts   []string // websites the connection allows beyond the AWS ones
 }
 
 // fxProject is what the adapter says of a fixture project.
@@ -217,10 +261,31 @@ func fxWorldList() []*fxProject {
 	}
 }
 
-// fxWorld is the world by name.
-func fxWorld() map[string]*fxProject {
+// fxHostsList is the world of the "hosts" mode: a project that lost the website the app needs after the app was approved (the card's
+// add_host problem), one that still has it, one with open egress (no bindings: nothing to add), and a project the app was never turned
+// on in whose connection lacks it.
+func fxHostsList() []*fxProject {
+	withHost := func(name, account string) fxConn {
+		c := roConn(name, account)
+		c.hosts = []string{fxTicketingHost}
+		return c
+	}
+	return []*fxProject{
+		{name: "fx-host-lost", conns: []fxConn{withHost("ro-main", "123456789012")}, seed: "approved-quiet",
+			late: func(p *fxProject) { p.conns[0].hosts = nil }},
+		{name: "fx-host-ok", conns: []fxConn{withHost("ro-main", "123456789012")}, seed: "approved-quiet"},
+		{name: "fx-host-open", seed: "approved-quiet"},
+		{name: "fx-host-new", conns: []fxConn{roConn("ro-main", "123456789012")}},
+	}
+}
+
+// fxTicketingHost is the website the "hosts" app reaches and the default allow-list does not hold.
+const fxTicketingHost = "api.ticketing.example.net"
+
+// fxTable is a list of projects by name.
+func fxTable(list []*fxProject) map[string]*fxProject {
 	out := map[string]*fxProject{}
-	for _, p := range fxWorldList() {
+	for _, p := range list {
 		out[p.name] = p
 	}
 	return out
@@ -252,7 +317,7 @@ func (f *fxProjects) GetWithBindings(name string) (config.AgentConfig, config.Bi
 func (c fxConn) config() config.AWSConnection {
 	cc := config.AWSConnection{Name: c.name}
 	cc.Region = "us-east-1"
-	cc.EgressAllow = fxHosts
+	cc.EgressAllow = append(append([]string{}, fxHosts...), c.hosts...)
 	if c.direct {
 		cc.Mode = config.AWSModeSSODirect
 		cc.SourceProfile = c.profile
@@ -305,17 +370,18 @@ type fx struct {
 	seq uint64
 }
 
-func fxSeed(e *appsEngine, world map[string]*fxProject) error {
+// fxSeed seeds the world (the same project values the adapter reads) when the store has no instance yet, then lets the projects move on.
+func fxSeed(e *appsEngine, world []*fxProject) error {
 	if e.Svc == nil || e.Store == nil {
 		return fmt.Errorf("the apps store is not open")
 	}
-	list, err := e.Store.ListInstances()
+	have, err := e.Store.ListInstances()
 	if err != nil {
 		return err
 	}
 	f := &fx{e: e, svc: e.Svc, st: e.Store, dir: e.deps.dataDir}
-	if len(list) == 0 {
-		for _, p := range fxWorldList() {
+	if len(have) == 0 {
+		for _, p := range world {
 			if p.seed == "" {
 				continue
 			}
