@@ -171,3 +171,30 @@ func TestAppsStepOutput(t *testing.T) {
 		t.Errorf("at the cap: %d, %d bytes", w.Code, w.Body.Len())
 	}
 }
+
+// m5 (slice F review): a report.md the runner is still copying is never served.
+// While a run is running its report is not offered or sent (the detail says
+// has_report false, the file route answers no_report, the same rule the card's
+// Latest report follows); once the run has ended both give it.
+func TestAppsReportWaitsForTheRunToEnd(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	live := g.trialRun(in, store.StateRunning, "", nil)
+	g.keep(in, live.ID, "report", "report.md", "# half a repo")
+	var d appRunDetail
+	g.decode(g.call("GET", "/api/projects/proj/apps/fixture/runs/"+live.ID, ""), &d)
+	if d.HasReport {
+		t.Fatalf("a running run offers its report: %+v", d)
+	}
+	w := g.call("GET", "/api/projects/proj/apps/fixture/runs/"+live.ID+"/report.md", "")
+	if code, _ := errCode(t, w); w.Code != 404 || code != "no_report" || strings.Contains(w.Body.String(), "half a repo") {
+		t.Fatalf("running run's report: %d %s", w.Code, w.Body)
+	}
+	done := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	g.keep(in, done.ID, "report", "report.md", "# whole report")
+	g.decode(g.call("GET", "/api/projects/proj/apps/fixture/runs/"+done.ID, ""), &d)
+	w = g.call("GET", "/api/projects/proj/apps/fixture/runs/"+done.ID+"/report.md", "")
+	if !d.HasReport || w.Code != 200 || w.Body.String() != "# whole report" {
+		t.Fatalf("ended run's report: %v %d %s", d.HasReport, w.Code, w.Body)
+	}
+}

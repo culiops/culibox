@@ -1208,11 +1208,23 @@ func (e *AppsEngine) pruneFindings(all []store.Instance) {
 	}
 }
 
+// appsReportPending: what a report request of a run that is still running is
+// told. The runner copies a step's report.md into the run folder in place when
+// the step ends, so a read during the run can see half of it. The run's report
+// is served once the run has ended, the rule the card's Latest report follows
+// too (reportRun).
+const appsReportPending = "this run is still running: its report is shown once it has ended"
+
 // report serves GET …/runs/{run}/report.md as text a page cannot run
-// (writeLibraryText's headers): the newest step of the run that kept one.
+// (writeLibraryText's headers): the newest step of the run that kept one. Not
+// while the run is running (appsReportPending).
 func (e *AppsEngine) report(w http.ResponseWriter, rt appsRoute) {
 	in, run, ok := e.ownRun(w, rt)
 	if !ok {
+		return
+	}
+	if run.State == store.StateRunning {
+		writeErrCode(w, http.StatusNotFound, appsReportPending, "no_report")
 		return
 	}
 	steps, err := e.Store.ListSteps(run.ID)
@@ -1590,7 +1602,9 @@ func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
 		}
 	}
 	d.Measured = e.measured(in, run, rows, m)
-	if root != nil {
+	// A run that is still running offers no report: the runner may be copying
+	// one (appsReportPending).
+	if root != nil && run.State != store.StateRunning {
 		for _, st := range stepIDs(rows) {
 			if f, err := state.OpenPlain(root, filepath.Join("runs", run.ID, st, "report.md"), state.MaxReportBytes); err == nil {
 				f.Close()
