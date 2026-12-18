@@ -494,7 +494,10 @@ const (
 	reasonMissed  = "missed: CuliBox was not running or the computer was asleep at this time"
 	reasonQueued  = "missed: two app runs were already running until the next slot came"
 	reasonStopped = "missed: CuliBox stopped before a run place was free"
-	reasonOverlap = "the previous run of this app was still running"
+	// reasonStoppedStarting: CuliBox stopped while the run was being readied,
+	// before its claim (the runner returned the cancelled context's error).
+	reasonStoppedStarting = "missed: CuliBox stopped before the run started"
+	reasonOverlap         = "the previous run of this app was still running"
 )
 
 // live answers the due slots of an instance that may run; s.mu held.
@@ -641,14 +644,22 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		return
 	}
 	log.Printf("apps: %s run of %s/%s not started: %v", j.trigger, in.Project, in.App, err)
+	// Halt cancelled the run while it was being readied: CuliBox stopped.
+	stopping := s.stopped && errors.Is(err, context.Canceled)
 	if manual(j.trigger) {
-		s.lostManual(in, j.trigger, err.Error())
+		why := err.Error()
+		if stopping {
+			why = "CuliBox stopped before the run started"
+		}
+		s.lostManual(in, j.trigger, why)
 		return
 	}
 	if j.trigger != TriggerSchedule {
 		return // a catch_up's slot already has its row
 	}
 	switch {
+	case stopping:
+		s.skipped(in, one(j.slot), store.ClassSkippedMissed, reasonStoppedStarting)
 	case errors.Is(err, store.ErrBusy):
 		s.skipped(in, one(j.slot), store.ClassSkippedOverlap, reasonOverlap)
 	case errors.Is(err, store.ErrNotRunnable) && in.Paused != "":

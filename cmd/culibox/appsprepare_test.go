@@ -77,6 +77,21 @@ func TestAppsReady(t *testing.T) {
 	}
 }
 
+// A run Halt cancelled while its box layer was being readied is refused
+// before its claim with the context's error: never a claimed row that then
+// crashes. That holds whether the prepare noticed the cancel or finished.
+func TestAppsReadyRefusesACancelledRun(t *testing.T) {
+	in := store.Instance{ID: "00000000000000f1", Project: "proj", App: "fixture"}
+	for _, prepErr := range []error{context.Canceled, nil, errors.New("the box VM did not start")} {
+		ctx, cancel := context.WithCancel(context.Background())
+		var lr logRec
+		err := appsReady(func(context.Context) (bool, error) { cancel(); return false, prepErr }, lr.logf)(ctx, in)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("prepare %v, then cancelled: Ready = %v; want context.Canceled", prepErr, err)
+		}
+	}
+}
+
 // macOS: the boot never starts the box VM (D3); a run that would start does,
 // through the box layer's Prepare path, and the log says so. A run that is
 // refused anyway (an unknown instance, a paused one, a project that is gone)

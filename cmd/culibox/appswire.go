@@ -705,6 +705,8 @@ func rootRealDir(root *os.Root, rel string) bool {
 //   - The VM restarting for a folder apply refuses the run before its claim:
 //     the scheduler records the slot as missed and a Run now as not started,
 //     never a claimed run that then fails.
+//   - A run cancelled meanwhile (Halt: CuliBox is stopping) is refused with
+//     the context's error, before its claim, whatever the prepare answered.
 //   - Any other failure is logged and the run goes on: the runner's fences
 //     then refuse its steps (need_unmet: the egress network cannot come up),
 //     so the run keeps its row and its reason.
@@ -715,7 +717,9 @@ func appsReady(prepare func(context.Context) (bool, error), logf func(string, ..
 			logf("apps: box VM started for an app run of %s/%s (instance %s)", in.Project, in.App, in.ID)
 		}
 		switch {
-		case err == nil || ctx.Err() != nil:
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err == nil:
 			return nil
 		case errors.Is(err, box.ErrVMRestarting):
 			return err
