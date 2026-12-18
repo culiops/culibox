@@ -623,8 +623,14 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 	// project is either still there, and every later delete sees the instance,
 	// or gone, and the instance is taken back.
 	if _, err := s.project(project); errors.Is(err, ErrNoProject) {
+		// It only tightens, so it goes ahead even when its row cannot be
+		// written; the log then does not end at app_enable.
+		aerr := s.record(ActionDelete, project, app, systemActor, "project deleted while turning on")
 		if derr := s.cfg.Store.DeleteInstance(id); derr != nil {
 			return store.Instance{}, fmt.Errorf("apps: the project was deleted while the app was turned on, and its new instance could not be removed: %w", derr)
+		}
+		if aerr != nil {
+			return store.Instance{}, fmt.Errorf("%w (its new instance was removed, but the audit row could not be written: %v)", err, aerr)
 		}
 		return store.Instance{}, err
 	}
@@ -1017,12 +1023,12 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	// What was confirmed cannot be read: nothing proves the new version asks for
 	// no more, so it waits for a confirm.
 	if perr != nil || needs.Grows(old, app.Manifest) {
-		return s.pauseLocked(in, "needs to be confirmed again: v"+app.Version+" asks for more", true)
+		return s.pauseLocked(in, "needs to be confirmed again: v"+app.Version+" asks for more", app.Version)
 	}
 	// A new setting without a default and without an answer cannot run: it waits.
 	params, perr := resolveParams(app.Manifest, in.Params, nil)
 	if perr != nil {
-		return s.pauseLocked(in, "needs a new setting answered: v"+app.Version, false)
+		return s.pauseLocked(in, "needs a new setting answered: v"+app.Version, "")
 	}
 	p, err := s.project(in.Project)
 	if err != nil {
@@ -1051,7 +1057,7 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		return err
 	}
 	if confirmed.NeedsHash != in.NeedsHash || turnsOnUnconfirmed(free, on) {
-		return s.pauseLocked(in, ReasonProjectChanged, false)
+		return s.pauseLocked(in, ReasonProjectChanged, "")
 	}
 	res, err := needs.ResolveConfirmedAcked(app.Manifest, p, picks, on, acks)
 	if err != nil {
@@ -1092,16 +1098,25 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 }
 
 // pauseLocked pauses the instance for a confirm (need_reconfirm), with an
-// app_paused audit row. growth (the new version asks for more) also sends it
-// back to trial: the approval is cleared in the same write (plan §8 A3), so a
-// later shrink back cannot reopen it. A pause only tightens, so it holds even
-// when its audit row cannot be written; that error is returned. Already
-// waiting: nothing but, on growth, the approval cleared.
-func (s *Service) pauseLocked(in store.Instance, reason string, growth bool) error {
+// app_paused audit row. A growth (grownTo is the new version, which asks for
+// more; "" for none) also sends it back to trial: the approval is cleared in
+// the same write (plan §8 A3), so a later shrink back cannot reopen it. A
+// pause only tightens, so it holds even when its audit row cannot be written;
+// that error is returned. Already waiting: nothing but, on growth, the
+// approval cleared, with its own app_paused row.
+func (s *Service) pauseLocked(in store.Instance, reason, grownTo string) error {
+	growth := grownTo != ""
 	if in.Paused == PausedNeedReconfirm {
 		// Already waiting; the Preview shows the latest version.
-		if growth && in.ApprovedHash != "" {
-			return s.cfg.Store.ClearApproval(in.ID)
+		if !growth || in.ApprovedHash == "" {
+			return nil
+		}
+		aerr := s.record(ActionPaused, in.Project, in.App, systemActor, "approval cleared: v"+grownTo+" asks for more")
+		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
+			return err
+		}
+		if aerr != nil {
+			return fmt.Errorf("the approval was cleared, but the audit row could not be written: %w", aerr)
 		}
 		return nil
 	}
