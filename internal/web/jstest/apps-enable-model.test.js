@@ -1,0 +1,297 @@
+"use strict";
+// appsenable.js (apps phase 1, task F3): the Turn on / confirm-again dialog as data. The summary, the needs hash, the full-access
+// state of each source and the open picks are the server's (POST …/preview, internal/web/apps_api.go appPreview); this model keeps the
+// person's picks, ticks and settings, and binds the confirm to the preview that was shown: the confirm posts exactly the picks and ticks
+// that preview was asked with, and its needs_hash, never a hash of an older preview.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const M = require("../static/appsenable.js");
+const { APPS_SSO_NOTE } = require("../static/appsmodel.js");
+
+const WARN = "Warning: the app's steps would get the full permission set of prod-admin, not limited to the declared actions, and run without anyone watching";
+const reply = (over) => Object.assign({
+  app: "cost-watch", version: "1.0.0", needs_hash: "h1",
+  summary: "Reads Cost Explorer of account 1234… · reaches ce.us-east-1.amazonaws.com and the Claude API · writes nothing · runs Mondays 07:00 (host time) under the default account · up to $0.50 a run in Cost Explorer fees, at most $5.00 a month · one agent run a week",
+  sources: [{ name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod", account_id: "123456789012", kind: "assume_role", narrowed: true, ack_required: false, acked: false }],
+  picks: [], unmet: [], actions: ["ce:GetCostAndUsage"], hosts: ["api.anthropic.com", "ce.us-east-1.amazonaws.com"], agent: true,
+  params: [], sso_connections: [], enabled: false,
+}, over);
+const ssoSource = (over) => Object.assign({ name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod-admin", account_id: "123456789012", kind: "sso_direct", narrowed: false, ack_required: true, acked: false }, over);
+const fresh = (over) => M.appsEnNew(Object.assign({ mode: "enable", project: "infra-prod", app: "cost-watch" }, over));
+// One preview round: ask, then the reply comes back for that ask.
+function round(st, r) {
+  const a = M.appsEnAsk(st);
+  assert.ok(M.appsEnTake(st, a.seq, a.body, r));
+  return a;
+}
+
+// ---- asking and binding ----------------------------------------------------------------------------------------------------------------
+
+test("the first preview asks with no pick and no tick: a full-access box is never pre-ticked", () => {
+  const st = fresh();
+  assert.deepStrictEqual(M.appsEnAsk(st).body, { picks: {}, acked: [] });
+  // Confirming again starts unticked too, whatever the instance accepted before: the person ticks it again.
+  assert.deepStrictEqual(M.appsEnAsk(fresh({ mode: "reconfirm" })).body, { picks: {}, acked: [] });
+});
+
+test("the confirm posts exactly the picks and ticks the shown preview was asked with, and its needs_hash", () => {
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource()], summary: "Reads x · " + WARN }));
+  M.appsEnTick(st, "prod-admin", true);
+  const a = M.appsEnAsk(st);
+  assert.deepStrictEqual(a.body, { picks: {}, acked: ["prod-admin"] });
+  M.appsEnTake(st, a.seq, a.body, reply({ needs_hash: "h2", sources: [ssoSource({ acked: true })] }));
+  assert.deepStrictEqual(M.appsEnReady(st), { ok: true, why: "" });
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, { weeks: 4 }), { picks: {}, acked: ["prod-admin"], params: { weeks: 4 }, needs_hash: "h2" });
+});
+
+test("a pick or tick not yet previewed keeps the confirm off: the hash on screen is not the one for what is ticked now", () => {
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource()] }));
+  assert.ok(M.appsEnReady(st).ok);
+  M.appsEnTick(st, "prod-admin", true);
+  assert.deepStrictEqual(M.appsEnReady(st), { ok: false, why: M.APPS_EN_READING });
+  M.appsEnTick(st, "prod-admin", false);
+  // Back to what was shown: the shown preview holds again.
+  assert.ok(M.appsEnReady(st).ok);
+});
+
+test("stale preview: an older answer that comes after a newer ask is dropped, and the confirm waits for the newest", () => {
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource()] }));
+  M.appsEnTick(st, "prod-admin", true);
+  const a1 = M.appsEnAsk(st);
+  M.appsEnTick(st, "prod-admin", false);
+  const a2 = M.appsEnAsk(st);
+  assert.ok(a2.seq > a1.seq);
+  // While the newest is out, the confirm is off even though the screen still shows an answer.
+  assert.deepStrictEqual(M.appsEnReady(st), { ok: false, why: M.APPS_EN_READING });
+  // The newest answers first; the older one comes late and is dropped.
+  assert.strictEqual(M.appsEnTake(st, a2.seq, a2.body, reply({ needs_hash: "h-untick", sources: [ssoSource()] })), true);
+  assert.strictEqual(M.appsEnTake(st, a1.seq, a1.body, reply({ needs_hash: "h-tick", sources: [ssoSource({ acked: true })] })), false);
+  assert.ok(M.appsEnReady(st).ok);
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: [], params: {}, needs_hash: "h-untick" });
+});
+
+test("stale preview: the older answer that comes while the newer is still out does not turn the confirm on", () => {
+  const st = fresh();
+  round(st, reply());
+  const a1 = M.appsEnAsk(st);
+  const a2 = M.appsEnAsk(st);
+  assert.strictEqual(M.appsEnTake(st, a1.seq, a1.body, reply({ needs_hash: "old" })), false);
+  assert.strictEqual(M.appsEnReady(st).ok, false);
+  M.appsEnTake(st, a2.seq, a2.body, reply({ needs_hash: "new" }));
+  assert.strictEqual(M.appsEnConfirmBody(st, {}).needs_hash, "new");
+});
+
+test("a failed preview: its words, no summary to confirm; an older failure after a newer ask is dropped", () => {
+  const st = fresh();
+  const a = M.appsEnAsk(st);
+  assert.strictEqual(M.appsEnFail(st, a.seq, "this project does not exist"), true);
+  assert.strictEqual(M.appsEnReady(st).ok, false);
+  assert.strictEqual(M.appsEnView(st).err, "this project does not exist");
+  const b = M.appsEnAsk(st);
+  const c = M.appsEnAsk(st);
+  assert.strictEqual(M.appsEnFail(st, b.seq, "late"), false);
+  M.appsEnTake(st, c.seq, c.body, reply());
+  assert.ok(M.appsEnReady(st).ok);
+});
+
+test("an open pick keeps the confirm off until a connection is chosen; the pick stays on screen to change it later", () => {
+  const st = fresh();
+  const picked = reply({ picks: [{ source: "aws", options: ["dev", "prod"] }], sources: [{ name: "aws", label: "AWS costs", on: true, aws: false, kind: "", narrowed: false, ack_required: false, acked: false }] });
+  round(st, picked);
+  assert.deepStrictEqual(M.appsEnReady(st), { ok: false, why: "Choose an AWS connection first" });
+  let v = M.appsEnView(st);
+  assert.deepStrictEqual(v.picks, [{ source: "aws", label: "AWS connection for AWS costs", options: ["dev", "prod"], value: "" }]);
+  M.appsEnPick(st, "aws", "prod");
+  const a = M.appsEnAsk(st);
+  assert.deepStrictEqual(a.body, { picks: { aws: "prod" }, acked: [] });
+  M.appsEnTake(st, a.seq, a.body, reply({ needs_hash: "h-prod" }));
+  assert.ok(M.appsEnReady(st).ok);
+  v = M.appsEnView(st);
+  assert.deepStrictEqual(v.picks, [{ source: "aws", label: "AWS connection for AWS costs", options: ["dev", "prod"], value: "prod" }]);
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}).picks, { aws: "prod" });
+  // Choosing nothing again takes the pick out of what is asked.
+  M.appsEnPick(st, "aws", "");
+  assert.deepStrictEqual(M.appsEnAsk(st).body, { picks: {}, acked: [] });
+});
+
+test("posting: the confirm is off while the confirm is out", () => {
+  const st = fresh();
+  round(st, reply());
+  st.posting = true;
+  assert.strictEqual(M.appsEnReady(st).ok, false);
+});
+
+// ---- the view ----------------------------------------------------------------------------------------------------------------------------
+
+test("the summary is the server's, one line per part; the AWS actions are listed; enable says it starts with a trial", () => {
+  const st = fresh();
+  assert.strictEqual(M.appsEnView(st).wait, M.APPS_EN_READING, "nothing shown until the first preview answers");
+  round(st, reply());
+  const v = M.appsEnView(st);
+  assert.strictEqual(v.title, "Turn on cost-watch in infra-prod");
+  assert.strictEqual(v.confirmLabel, "Turn on");
+  assert.strictEqual(v.wait, "");
+  assert.deepStrictEqual(v.summary, [
+    "Reads Cost Explorer of account 1234…", "Reaches ce.us-east-1.amazonaws.com and the Claude API", "Writes nothing",
+    "Runs Mondays 07:00 (host time) under the default account", "Up to $0.50 a run in Cost Explorer fees, at most $5.00 a month", "One agent run a week",
+  ]);
+  assert.strictEqual(v.actions, "AWS actions: ce:GetCostAndUsage");
+  assert.strictEqual(v.note, M.APPS_EN_TRIAL_NOTE);
+  assert.deepStrictEqual(v.ack, []);
+  assert.strictEqual(v.sso, "");
+});
+
+test("confirm again: its own title and button, and the reason it waits", () => {
+  const st = fresh({ mode: "reconfirm", lead: "Needs to be confirmed again: v1.1.0 asks for more" });
+  round(st, reply());
+  const v = M.appsEnView(st);
+  assert.strictEqual(v.title, "Confirm cost-watch again");
+  assert.strictEqual(v.confirmLabel, "Confirm");
+  assert.strictEqual(v.lead, "Needs to be confirmed again: v1.1.0 asks for more");
+  assert.strictEqual(v.note, "");
+});
+
+test("A4: a full-access connection: the founder's warning moves from the summary to its box, the risk is named, the box is not ticked", () => {
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource()], summary: "Reads Cost Explorer of account 1234… (this connection cannot be limited to these actions) · writes nothing · " + WARN }));
+  const v = M.appsEnView(st);
+  assert.deepStrictEqual(v.summary, ["Reads Cost Explorer of account 1234… (this connection cannot be limited to these actions)", "Writes nothing"]);
+  assert.strictEqual(v.ack.length, 1);
+  const a = v.ack[0];
+  assert.strictEqual(a.connection, "prod-admin");
+  assert.strictEqual(a.warning, WARN);
+  assert.strictEqual(a.risk, M.APPS_EN_RISK);
+  assert.strictEqual(a.label, "Let cost-watch use the full access of prod-admin");
+  assert.strictEqual(a.checked, false);
+  assert.strictEqual(a.disabled, false);
+  assert.strictEqual(a.credsFirst, false);
+  assert.strictEqual(a.refused, "Not ticked: steps that use prod-admin are refused");
+  // Ticked and previewed: no refusal line.
+  M.appsEnTick(st, "prod-admin", true);
+  const b = M.appsEnAsk(st);
+  M.appsEnTake(st, b.seq, b.body, reply({ sources: [ssoSource({ acked: true })], summary: "writes nothing · " + WARN }));
+  const w = M.appsEnView(st).ack[0];
+  assert.strictEqual(w.checked, true);
+  assert.strictEqual(w.refused, "");
+});
+
+test("A4: a warning the summary does not carry still gets plain words naming the risk", () => {
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource()], summary: "writes nothing" }));
+  const a = M.appsEnView(st).ack[0];
+  assert.match(a.warning, /full permission set of prod-admin/);
+  assert.match(a.warning, /not limited to/);
+});
+
+test("A4: no Credentials acknowledgement yet: the box is off, unticked, and points to Credentials first", () => {
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource({ ack_required: false })] }));
+  const a = M.appsEnView(st).ack[0];
+  assert.strictEqual(a.credsFirst, true);
+  assert.strictEqual(a.disabled, true);
+  assert.strictEqual(a.checked, false);
+  assert.strictEqual(a.link, M.APPS_EN_CREDS_FIRST);
+  assert.strictEqual(M.APPS_EN_CREDS_FIRST, "acknowledge on Credentials first");
+  assert.match(a.warning, /refused/);
+  // A tick sent for it anyway is not drawn as ticked.
+  M.appsEnTick(st, "prod-admin", true);
+  assert.strictEqual(M.appsEnView(st).ack[0].checked, false);
+});
+
+test("A4: one box per connection, even when two sources use it; an assume_role or an off source has none", () => {
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource(), ssoSource({ name: "aws2", label: "" }), { name: "gh", on: true, aws: false, narrowed: false, ack_required: false, acked: false },
+    { name: "aws3", on: true, aws: true, connection: "dev", kind: "assume_role", narrowed: true, ack_required: false, acked: false }] }));
+  assert.deepStrictEqual(M.appsEnView(st).ack.map((a) => a.connection), ["prod-admin"]);
+});
+
+test("the founder's SSO line shows when the preview names an SSO connection", () => {
+  const st = fresh();
+  round(st, reply({ sso_connections: ["prod"] }));
+  assert.strictEqual(M.appsEnView(st).sso, APPS_SSO_NOTE);
+});
+
+test("what is missing and what is off, in the server's words", () => {
+  const st = fresh();
+  round(st, reply({
+    sources: [{ name: "aws", label: "AWS costs", on: false, aws: false, narrowed: false, ack_required: false, acked: false }],
+    unmet: [{ kind: "egress", text: "this project does not allow ce.us-east-1.amazonaws.com", fix: "add_host", host: "ce.us-east-1.amazonaws.com" }],
+  }));
+  const v = M.appsEnView(st);
+  assert.deepStrictEqual(v.off, ["AWS costs: off, this project has no AWS connection for it"]);
+  assert.deepStrictEqual(v.unmet, ["This project does not allow ce.us-east-1.amazonaws.com"]);
+});
+
+// ---- settings ----------------------------------------------------------------------------------------------------------------------------
+
+test("settings: the stored value, else the default; typed values are kept; numbers are sent as numbers", () => {
+  const st = fresh();
+  round(st, reply({ params: [
+    { name: "weeks", type: "number", optional: false, default: 4, label: "Weeks of history" },
+    { name: "notify", type: "bool", optional: true, label: "" },
+    { name: "tag", type: "string", optional: true, value: "team-a" },
+  ] }));
+  let v = M.appsEnView(st);
+  assert.deepStrictEqual(v.params.map((p) => [p.name, p.label, p.type, p.value]), [["weeks", "Weeks of history", "number", 4], ["notify", "notify", "bool", false], ["tag", "tag", "string", "team-a"]]);
+  M.appsEnParam(st, "weeks", "6");
+  M.appsEnParam(st, "notify", true);
+  v = M.appsEnView(st);
+  assert.deepStrictEqual(v.params.map((p) => p.value), ["6", true, "team-a"]);
+  assert.deepStrictEqual(M.appsEnParamValues(st), { params: { weeks: 6, notify: true, tag: "team-a" }, err: "" });
+  // A cleared field is not sent: the server keeps the stored value or the default, or says it needs one.
+  M.appsEnParam(st, "tag", "");
+  assert.deepStrictEqual(M.appsEnParamValues(st).params, { weeks: 6, notify: true });
+  M.appsEnParam(st, "weeks", "six");
+  assert.deepStrictEqual(M.appsEnParamValues(st), { params: null, err: "Weeks of history must be a number" });
+});
+
+// ---- the Library's way in when no project fits -------------------------------------------------------------------------------------------
+
+const catApp = (over) => Object.assign({ app: "cost-watch", sources: [{ name: "aws", aws_actions: ["ce:GetCostAndUsage"], egress: [] }] }, over);
+
+test("no project has an AWS connection: offer a project for the app, named after it, with the one connection Credentials has", () => {
+  const f = M.appsEnFit(catApp(), [{ name: "web", aws_connections: [] }, { name: "docs" }], [{ name: "prod", mode: "" }]);
+  assert.deepStrictEqual(f, { offer: true, conn: "prod" });
+  assert.deepStrictEqual(M.appsEnSeed("cost-watch", f.conn), { name: "cost-watch", aws_connections: ["prod"], note: "For the app cost-watch, with the AWS connection prod." });
+  // sso_direct fits too.
+  assert.deepStrictEqual(M.appsEnFit(catApp(), [], [{ name: "me", mode: "sso_direct" }]), { offer: true, conn: "me" });
+});
+
+test("several connections in Credentials, or none: no connection is filled in", () => {
+  assert.deepStrictEqual(M.appsEnFit(catApp(), [], [{ name: "a" }, { name: "b", mode: "sso_direct" }]), { offer: true, conn: "" });
+  assert.deepStrictEqual(M.appsEnFit(catApp(), [], []), { offer: true, conn: "" });
+  assert.deepStrictEqual(M.appsEnSeed("cost-watch", ""), { name: "cost-watch", aws_connections: [], note: "For the app cost-watch." });
+});
+
+test("a project with an AWS connection fits, and an app that needs no AWS fits every project: nothing is offered", () => {
+  assert.deepStrictEqual(M.appsEnFit(catApp(), [{ name: "infra", aws_connections: ["prod"] }], [{ name: "prod" }]), { offer: false, conn: "" });
+  assert.deepStrictEqual(M.appsEnFit(catApp({ sources: [{ name: "gh", aws_actions: [], egress: ["api.github.com"] }] }), [], []), { offer: false, conn: "" });
+  assert.deepStrictEqual(M.appsEnFit(null, [], []), { offer: false, conn: "" });
+});
+
+// ---- words and the page -------------------------------------------------------------------------------------------------------------------
+
+test("the words say project, never profile", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "static", "appsenable.js"), "utf8");
+  const strings = src.match(/"(?:[^"\\]|\\.)*"/g) || [];
+  assert.deepStrictEqual(strings.filter((s) => /profile/i.test(s)), []);
+});
+
+test("appsenable.js defines its names as page globals in a context with no require and no module", () => {
+  const ctx = vm.createContext({});
+  new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "appsmodel.js"), "utf8")).runInContext(ctx);
+  new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "appsenable.js"), "utf8")).runInContext(ctx);
+  for (const n of ["appsEnNew", "appsEnAsk", "appsEnTake", "appsEnFail", "appsEnReady", "appsEnConfirmBody", "appsEnView", "appsEnTick", "appsEnPick", "appsEnParam", "appsEnParamValues", "appsEnFit", "appsEnSeed"]) {
+    assert.strictEqual(new vm.Script("typeof " + n).runInContext(ctx), "function", n);
+  }
+  // The SSO line is appsmodel.js's own constant, read bare.
+  const st = new vm.Script('const s = appsEnNew({mode: "enable", project: "p", app: "a"}); const a = appsEnAsk(s); appsEnTake(s, a.seq, a.body, {needs_hash: "h", summary: "", sources: [], picks: [], unmet: [], actions: [], params: [], sso_connections: ["x"]}); appsEnView(s).sso').runInContext(ctx);
+  assert.strictEqual(st, APPS_SSO_NOTE);
+});

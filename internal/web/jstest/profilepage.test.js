@@ -6535,6 +6535,44 @@ test("with no Template to copy, Create makes a blank Claude Code project on box 
   assert.deepStrictEqual(t.box.posts, [{ name: "culilab-assets", bin: "claude", base: "inherit", runtime: "box", default_cwd: FOLDER, schema: "sch-1" }]);
 });
 
+// Apps phase 1 (F3): the Library's "Create a project for this app" opens this page seeded from the app's needs, then goes back to the app's
+// Turn on dialog with the new project's name.
+test("New project for an app: the app's name and its one AWS connection; Create calls back with the project's name, once", async () => {
+  const t = page();
+  await t.box.pfvShow("aws-ops");
+  const done = [];
+  const seed = { name: "cost-watch", aws_connections: ["prod-read"], note: "For the app cost-watch, with the AWS connection prod-read.", after: (n) => done.push(n) };
+  assert.strictEqual(await t.box.pfvNew(seed), true);
+  assert.strictEqual(t.run("pfvState").page, "new");
+  assert.deepStrictEqual(texts(rootOf(t), "page-desc"), ["For the app cost-watch, with the AWS connection prod-read."]);
+  pickFolder(t);
+  assert.strictEqual(nameLink(t).textContent, "cost-watch", "the app's name, not the folder's");
+  await btn(t, "Create").click();
+  assert.strictEqual(t.box.posts.length, 1);
+  assert.strictEqual(t.box.posts[0].name, "cost-watch");
+  assert.deepStrictEqual(t.box.posts[0].aws_connections, ["prod-read"]);
+  assert.strictEqual(t.box.posts[0].default_cwd, FOLDER);
+  assert.strictEqual(t.box.posts[0].runtime, "box");
+  assert.deepStrictEqual(done, ["cost-watch"]);
+  assert.strictEqual(t.run("pfvState").name, "cost-watch");
+  // The seed is used once: the next New project is a plain one.
+  await t.box.pfvNew();
+  assert.deepStrictEqual(texts(rootOf(t), "page-desc"), []);
+  pickFolder(t);
+  assert.strictEqual(nameLink(t).textContent, "culilab-assets");
+  await btn(t, "Create").click();
+  assert.deepStrictEqual(done, ["cost-watch"]);
+  assert.strictEqual(t.box.posts[1].aws_connections, undefined);
+});
+
+test("New project for an app while the New project page is already open: the page starts again with the seed", async () => {
+  const t = await newPage();
+  assert.strictEqual(await t.box.pfvNew({ name: "cost-watch", aws_connections: [], note: "For the app cost-watch.", after: () => {} }), true);
+  assert.deepStrictEqual(texts(rootOf(t), "page-desc"), ["For the app cost-watch."]);
+  pickFolder(t);
+  assert.strictEqual(nameLink(t).textContent, "cost-watch");
+});
+
 test("a Template that cannot be read leaves the page as it was and says so at the top", async () => {
   const t = await newPage();
   t.box.getFail = apiErr(500, { error: "boom" });

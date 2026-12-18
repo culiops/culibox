@@ -1,0 +1,241 @@
+"use strict";
+
+// The Turn on dialog of an app as data (apps phase 1, task F3), and its "confirm again" form. What the app reaches, its actions, caps and
+// schedule, the needs hash, each source's full-access state and the picks still open are the server's (POST /api/projects/{p}/apps/{app}/
+// preview, internal/web/apps_api.go appPreview). This file keeps what the person does in the dialog (the connection picks, the full-access
+// ticks, the settings) and binds the one confirm to the preview that was shown:
+//   - every pick or tick asks for a new preview (appsEnAsk); only the answer to the newest ask is taken (appsEnTake), so an older answer that
+//     comes late never replaces it;
+//   - the confirm is off while an ask is out, or when what is picked and ticked now is not what the shown preview was asked with (appsEnReady);
+//   - the confirm posts exactly that preview's picks and ticks and its needs_hash (appsEnConfirmBody). The server checks the hash again.
+// A4 (plan §8, founder 2026-12-18): a full-access sso_direct connection is refused for the app's steps until the person ticks its box, per
+// connection and per instance; the box is never ticked for them. With no acknowledgement on Credentials yet, the box is off and points there.
+// pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE and appsUp are read bare.
+
+const APPS_EN_READING = "Reading what it asks for…";
+const APPS_EN_TRIAL_NOTE = "It starts with a trial: nothing runs on its schedule until you run a trial and approve what it did.";
+const APPS_EN_RISK = "The risk is yours.";
+const APPS_EN_CREDS_FIRST = "acknowledge on Credentials first";
+const APPS_EN_PICK_FIRST = "Choose an AWS connection first";
+const APPS_EN_POSTING = "Saving…";
+// The server joins the summary's parts with this (internal/apps/needs/summary.go summarize).
+const APPS_EN_SEP = " · ";
+const APPS_EN_WARN_PREFIX = "Warning: ";
+
+const appsEnStr = (v) => (typeof v === "string" ? v : "");
+const appsEnArr = (v) => (Array.isArray(v) ? v : []);
+const appsEnCap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+
+// appsEnNew: a dialog for o.mode ("enable" | "reconfirm") of o.app in o.project. o.lead: why a confirm-again is asked (the card's words).
+function appsEnNew(o) {
+  const x = o && typeof o === "object" ? o : {};
+  return {
+    mode: x.mode === "reconfirm" ? "reconfirm" : "enable", project: appsEnStr(x.project), app: appsEnStr(x.app), lead: appsEnStr(x.lead),
+    picks: {}, pickOptions: {}, acked: [], params: {}, seq: 0, inflight: false, shown: null, err: "", posting: false,
+  };
+}
+
+// appsEnBody: what a preview is asked with now: the chosen connections and the ticks, in a fixed order.
+function appsEnBody(st) {
+  const picks = {};
+  for (const k of Object.keys(st.picks).sort()) if (appsEnStr(st.picks[k]) !== "") picks[k] = st.picks[k];
+  return { picks, acked: [...new Set(st.acked)].sort() };
+}
+
+const appsEnSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// appsEnAsk: a new preview is asked: {seq, body}. Every earlier ask is stale from now on.
+function appsEnAsk(st) {
+  st.seq += 1;
+  st.inflight = true;
+  return { seq: st.seq, body: appsEnBody(st) };
+}
+
+// appsEnTake: the answer to ask `seq`, asked with `body`. Taken only when it is the newest ask; true when taken.
+function appsEnTake(st, seq, body, reply) {
+  if (seq !== st.seq) return false;
+  st.inflight = false;
+  const r = reply && typeof reply === "object" ? reply : {};
+  // A refusal's words stay with the new summary (a confirm refused because the summary changed reads it again): the person's next pick or
+  // tick clears them.
+  st.shown = { body: JSON.parse(JSON.stringify(body)), reply: r };
+  // A pick stays on screen once asked, so the person can change it after choosing (the server then has no pick open for it).
+  for (const p of appsEnArr(r.picks)) {
+    if (p && appsEnStr(p.source) !== "") st.pickOptions[p.source] = appsEnArr(p.options).filter((n) => typeof n === "string" && n !== "");
+  }
+  return true;
+}
+
+// appsEnFail: ask `seq` was refused with `msg`. Only the newest counts; nothing is left to confirm.
+function appsEnFail(st, seq, msg) {
+  if (seq !== st.seq) return false;
+  st.inflight = false;
+  st.shown = null;
+  st.err = appsEnStr(msg);
+  return true;
+}
+
+function appsEnTick(st, connection, on) {
+  st.err = "";
+  st.acked = st.acked.filter((c) => c !== connection);
+  if (on) st.acked.push(connection);
+}
+
+function appsEnPick(st, source, connection) {
+  st.err = "";
+  if (appsEnStr(connection) === "") delete st.picks[source];
+  else st.picks[source] = connection;
+}
+
+function appsEnParam(st, name, value) {
+  st.params[name] = value;
+}
+
+// appsEnReady: {ok, why}: may the confirm be pressed now. Never on a preview that is not the one for what is picked and ticked now.
+function appsEnReady(st) {
+  if (st.posting) return { ok: false, why: APPS_EN_POSTING };
+  if (!st.shown || st.inflight || !appsEnSame(st.shown.body, appsEnBody(st))) return { ok: false, why: APPS_EN_READING };
+  const r = st.shown.reply;
+  if (appsEnStr(r.needs_hash) === "") return { ok: false, why: APPS_EN_READING };
+  if (appsEnArr(r.picks).length > 0) return { ok: false, why: APPS_EN_PICK_FIRST };
+  return { ok: true, why: "" };
+}
+
+// appsEnConfirmBody: the enable / reconfirm body: the shown preview's own picks and ticks, its needs_hash, and the settings.
+function appsEnConfirmBody(st, params) {
+  const b = st.shown.body;
+  return { picks: Object.assign({}, b.picks), acked: b.acked.slice(), params: params || {}, needs_hash: appsEnStr(st.shown.reply.needs_hash) };
+}
+
+// appsEnParamFields: the settings the dialog asks for, with what each holds now: typed, else stored, else the default.
+function appsEnParamFields(st, r) {
+  return appsEnArr(r.params).filter((p) => p && appsEnStr(p.name) !== "").map((p) => {
+    const type = appsEnStr(p.type);
+    let value;
+    if (Object.prototype.hasOwnProperty.call(st.params, p.name)) value = st.params[p.name];
+    else if (p.value !== undefined && p.value !== null) value = p.value;
+    else if (p.default !== undefined && p.default !== null) value = p.default;
+    else value = type === "bool" ? false : "";
+    return { name: p.name, label: appsEnStr(p.label) || p.name, type, optional: p.optional === true, value };
+  });
+}
+
+// appsEnParamValues: {params, err}: the settings to send. A cleared field is not sent (the server keeps what it has, uses the default, or
+// says the setting needs a value); a number field that is not a number is refused here.
+function appsEnParamValues(st) {
+  const r = st.shown ? st.shown.reply : {};
+  const out = {};
+  for (const f of appsEnParamFields(st, r)) {
+    const v = f.value;
+    if (f.type === "bool") { out[f.name] = v === true; continue; }
+    if (v === "" || v === null || v === undefined) continue;
+    if (f.type === "number") {
+      const n = typeof v === "number" ? v : Number(String(v).trim());
+      if (String(v).trim() === "" || !isFinite(n)) return { params: null, err: f.label + " must be a number" };
+      out[f.name] = n;
+      continue;
+    }
+    out[f.name] = String(v);
+  }
+  return { params: out, err: "" };
+}
+
+// appsEnAck: the A4 box of each full-access sso_direct connection a source that is on uses, once per connection.
+function appsEnAck(st, r, segs) {
+  const out = [];
+  const seen = new Set();
+  for (const s of appsEnArr(r.sources)) {
+    if (!s || s.on !== true || s.aws !== true || s.kind !== "sso_direct") continue;
+    const conn = appsEnStr(s.connection);
+    if (conn === "" || seen.has(conn)) continue;
+    seen.add(conn);
+    if (s.ack_required === true) {
+      // The founder's warning is the summary's own part for this connection; it is shown here, by its box, instead of in the list.
+      const at = segs.findIndex((g) => g.startsWith(APPS_EN_WARN_PREFIX) && g.includes(" of " + conn + ","));
+      const warning = at >= 0 ? segs.splice(at, 1)[0]
+        : "Full access: the app's steps would get the full permission set of " + conn + ", not limited to the declared actions, and run without anyone watching";
+      out.push({
+        connection: conn, warning, risk: APPS_EN_RISK, label: "Let " + st.app + " use the full access of " + conn,
+        checked: st.acked.includes(conn), disabled: false, credsFirst: false, link: "",
+        refused: s.acked === true ? "" : "Not ticked: steps that use " + conn + " are refused",
+      });
+    } else {
+      // No acknowledgement on Credentials: nothing is known to be wider than read-only, so the steps' credentials are checked at each run,
+      // and a wider permission set is refused there. The app's own box can only follow the Credentials one.
+      out.push({
+        connection: conn,
+        warning: conn + " signs in with your own AWS access. If that access is wider than read-only, steps that use it are refused until you acknowledge it on Credentials and tick this box.",
+        risk: "", label: "Let " + st.app + " use the full access of " + conn,
+        checked: false, disabled: true, credsFirst: true, link: APPS_EN_CREDS_FIRST, refused: "",
+      });
+    }
+  }
+  return out;
+}
+
+// appsEnView: everything the dialog draws.
+//   -> {title, confirmLabel, lead, wait, summary: [line], actions, ack: [box], off: [line], unmet: [line], sso, picks: [field], params: [field],
+//       note, ready: {ok, why}, err}
+function appsEnView(st) {
+  const r = st.shown ? st.shown.reply : null;
+  const enable = st.mode === "enable";
+  const v = {
+    title: enable ? "Turn on " + st.app + " in " + st.project : "Confirm " + st.app + " again",
+    confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, wait: r ? "" : st.err ? "" : APPS_EN_READING,
+    summary: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], note: enable ? APPS_EN_TRIAL_NOTE : "",
+    ready: appsEnReady(st), err: st.err,
+  };
+  if (!r) return v;
+  const segs = appsEnStr(r.summary).split(APPS_EN_SEP).map((s) => s.trim()).filter(Boolean);
+  v.ack = appsEnAck(st, r, segs);
+  v.summary = segs.map(appsEnCap);
+  const actions = appsEnArr(r.actions).filter((a) => typeof a === "string" && a !== "");
+  if (actions.length) v.actions = "AWS actions: " + actions.join(", ");
+  const labelOf = {};
+  for (const s of appsEnArr(r.sources)) {
+    if (!s || appsEnStr(s.name) === "") continue;
+    labelOf[s.name] = appsEnStr(s.label) || s.name;
+    if (s.on !== true) v.off.push(labelOf[s.name] + ": off, this project has no AWS connection for it");
+  }
+  v.unmet = appsEnArr(r.unmet).filter((u) => u && appsEnStr(u.text) !== "").map((u) => appsEnCap(u.text));
+  if (appsEnArr(r.sso_connections).length > 0) v.sso = APPS_SSO_NOTE;
+  v.picks = Object.keys(st.pickOptions).sort().map((source) => ({
+    source, label: "AWS connection for " + (labelOf[source] || source), options: st.pickOptions[source].slice(), value: appsEnStr(st.picks[source]),
+  }));
+  v.params = appsEnParamFields(st, r);
+  return v;
+}
+
+// --- the Library's way in when no project fits ---------------------------------------------------------------------------------------------
+
+// appsEnFit: should the Library offer "Create a project for this app"? catalogApp is a GET /api/apps entry, projects the GET /api/profiles rows,
+// conns the Credentials AWS connections (/api/meta aws_connections). Offered when the app has a source that asks for AWS and no project has
+// an AWS connection (a source the project cannot serve is off, spec §5.2). conn: the one connection that could serve it, "" for none or
+// several (the person adds one on the project page).
+function appsEnFit(catalogApp, projects, conns) {
+  const a = catalogApp && typeof catalogApp === "object" ? catalogApp : null;
+  const needsAWS = !!a && appsEnArr(a.sources).some((s) => s && appsEnArr(s.aws_actions).length > 0);
+  if (!needsAWS) return { offer: false, conn: "" };
+  const fits = appsEnArr(projects).some((p) => p && appsEnArr(p.aws_connections).length > 0);
+  if (fits) return { offer: false, conn: "" };
+  const usable = appsEnArr(conns).filter((c) => c && appsEnStr(c.name) !== "" && (appsEnStr(c.mode) === "" || c.mode === "sso_direct"));
+  return { offer: true, conn: usable.length === 1 ? usable[0].name : "" };
+}
+
+// appsEnSeed: what the New project page starts with for the app (pfv-new.js pfvNew's seed).
+function appsEnSeed(app, conn) {
+  return {
+    name: app, aws_connections: conn ? [conn] : [],
+    note: "For the app " + app + (conn ? ", with the AWS connection " + conn : "") + ".",
+  };
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  // Under node the SSO line is appsmodel.js's (the page reads it bare).
+  if (typeof APPS_SSO_NOTE === "undefined") globalThis.APPS_SSO_NOTE = require("./appsmodel.js").APPS_SSO_NOTE;
+  module.exports = {
+    appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,
+    appsEnParamValues, appsEnFit, appsEnSeed,
+    APPS_EN_READING, APPS_EN_TRIAL_NOTE, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
+  };
+}

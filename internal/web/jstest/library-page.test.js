@@ -455,6 +455,32 @@ test("an app row's action is a link to the project's Apps block; no View, no Rem
   assert.deepStrictEqual(opened, ["weekly:infra-prod"]);
 });
 
+// Apps phase 1 (F3): when no project fits the app, its row also offers "Create a project for this app" (pfv-appsenable.js decides, from the
+// catalog, which the Library reads before it draws an app row).
+test("an app row gets F3's Create a project for this app after its link, once the catalog is read", async () => {
+  const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
+  const order = [];
+  let catalog = null;
+  const p = page({
+    api: async () => { order.push("library"); return { entries: [app] }; },
+    pfappLoadCatalog: async () => { order.push("catalog"); catalog = [{ app: "weekly" }]; },
+    pfappenLibraryOffer: (e) => {
+      order.push("offer:" + e.name + ":" + (catalog ? "read" : "unread"));
+      const b = p.doc.createElement("button");
+      b.className = "link";
+      b.textContent = "Create a project for this app";
+      return b;
+    },
+  });
+  await p.lex("loadLibrary")();
+  assert.deepStrictEqual(order, ["library", "catalog", "offer:weekly:read"]);
+  const row = p.body.querySelectorAll("section.sec")[3].querySelectorAll("tbody.crow")[0];
+  assert.deepStrictEqual(row.querySelectorAll("button").map((b) => b.textContent), ["Turn on from the project's Apps block", "Create a project for this app"]);
+  // With no app in the Library, the catalog is not asked for.
+  const q = page({ api: async () => ({ entries: [] }), pfappLoadCatalog: async () => { throw new Error("not asked"); } });
+  await q.lex("loadLibrary")();
+});
+
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Task 19: the add, view and remove dialogs (mocks D2a, D2b).

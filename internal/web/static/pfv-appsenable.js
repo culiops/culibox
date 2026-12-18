@@ -1,0 +1,317 @@
+"use strict";
+
+// The Turn on dialog of an app (apps phase 1, task F3), index.html's #app-enable-modal, and its "confirm again" form. One dialog for both:
+//   - Turn on (pfv-apps.js's "enable" hook, the Apps block's "Not on" rows, and the Library's "Create a project for this app" once the
+//     project is made) posts POST …/enable;
+//   - confirm again (pfv-apps.js's "confirm" hook: a need_reconfirm card's "Review and confirm", a gone connection's "Choose a connection")
+//     posts POST …/reconfirm.
+// It draws the server's preview (POST …/preview with the picks and ticks): the summary, the AWS actions, the sources that are off, what is
+// missing, the founder's SSO line, at most two fields (a connection to pick, the app's settings), the A4 box of each full-access
+// connection, and one confirm. Every pick or tick asks the preview again; the confirm is off until the answer for what is picked and ticked
+// now is on screen, and posts that answer's needs_hash with exactly those picks and ticks (appsenable.js). A refusal's words are drawn as text
+// in the dialog. Done: the dialog closes and the Apps block is read again (pfappReload), so the card shows the trial state the server gives.
+//
+// A modal of its own (not a panel in the card): the cards are drawn again on every poll and POST, which would take the keyboard out of a
+// field or box mid-choice; and askDialog closes on its OK, so it cannot hold a summary that changes under a tick.
+//
+// Classic script: every top-level name starts with pfappen/PFAPPEN_. appsenable.js (appsEn*) and appsmodel.js are read bare; so are, at call
+// time, pfv-apps.js's pfappRegisterHook, pfappReload and pfappCatalog, profilepage.js's pfvOnPage and pfvLeaveGuard, pfv-new.js's pfvNew,
+// shell.js's openSettings and app.js's api, profiles and awscEntries.
+
+const PFAPPEN_ID = "app-enable-modal";
+const PFAPPEN_CREATE = "Create a project for this app";
+
+// pfappenSt: the open dialog's state (appsEnNew), null while it is closed. An answer for a state that is no longer this one draws nothing.
+let pfappenSt = null;
+
+const pfappenPath = (project, app, op) => "/api/projects/" + encodeURIComponent(project) + "/apps/" + encodeURIComponent(app) + "/" + op;
+const pfappenPost = (body) => ({ method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+function pfappenMk(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+// pfappenErr: a refusal in the server's words; a failure with no answer says what could not be done.
+function pfappenErr(e, what) {
+  const msg = e && e.message ? String(e.message) : "";
+  if (e && e.status) return msg;
+  return what + (msg ? ": " + msg : "");
+}
+
+// pfappenWire: once per page: closing the dialog (Esc, ✕, Cancel, the backdrop, done) ends its state; the confirm button confirms.
+function pfappenWire(d) {
+  if (d.__pfappenWired) return;
+  d.__pfappenWired = true;
+  d.addEventListener("close", () => { pfappenSt = null; });
+  const go = document.getElementById("appen-go");
+  if (go) go.onclick = () => pfappenGo();
+}
+
+// pfappenOpen: the dialog for mode ("enable" | "reconfirm") of app in project; lead is why a confirm-again is asked. true when shown.
+function pfappenOpen(mode, project, app, lead) {
+  if (typeof document === "undefined" || typeof api !== "function") return false;
+  const d = document.getElementById(PFAPPEN_ID);
+  if (!d || typeof project !== "string" || project === "" || typeof app !== "string" || app === "") return false;
+  pfappenWire(d);
+  pfappenSt = appsEnNew({ mode, project, app, lead });
+  pfappenPaint();
+  if (!d.open) d.showModal();
+  pfappenPreview();
+  return true;
+}
+
+// pfappenPreview: ask the preview for what is picked and ticked now. Only the newest ask's answer is drawn (appsEnTake / appsEnFail).
+async function pfappenPreview() {
+  const st = pfappenSt;
+  if (!st) return;
+  const a = appsEnAsk(st);
+  pfappenPaint();
+  let reply = null;
+  let err = null;
+  try {
+    reply = await api(pfappenPath(st.project, st.app, "preview"), pfappenPost(a.body));
+  } catch (e) {
+    err = pfappenErr(e, "Could not read what this app asks for");
+  }
+  if (pfappenSt !== st) return;
+  const took = err === null ? appsEnTake(st, a.seq, a.body, reply) : appsEnFail(st, a.seq, err);
+  if (took) pfappenPaint();
+}
+
+// pfappenGo: the one confirm. Only on the preview that is on screen for what is picked and ticked now (appsEnReady); it posts that
+// preview's picks, ticks and needs_hash, and the settings.
+async function pfappenGo() {
+  const st = pfappenSt;
+  if (!st || !appsEnReady(st).ok) return;
+  const pv = appsEnParamValues(st);
+  if (pv.err) {
+    st.err = pv.err;
+    pfappenPaint();
+    return;
+  }
+  const body = appsEnConfirmBody(st, pv.params);
+  st.posting = true;
+  st.err = "";
+  pfappenPaint();
+  try {
+    await api(pfappenPath(st.project, st.app, st.mode === "reconfirm" ? "reconfirm" : "enable"), pfappenPost(body));
+  } catch (e) {
+    st.posting = false;
+    if (pfappenSt !== st) return;
+    st.err = pfappenErr(e, st.mode === "reconfirm" ? "The app could not be confirmed" : "The app could not be turned on");
+    // What it asks for changed under the dialog, or a connection is still to be chosen: read it again; the words stay with the new summary.
+    if (e && (e.code === "needs_changed" || e.code === "needs_pick")) pfappenPreview();
+    else pfappenPaint();
+    return;
+  }
+  st.posting = false;
+  if (typeof pfappReload === "function") pfappReload(st.project);
+  if (pfappenSt === st) {
+    const d = document.getElementById(PFAPPEN_ID);
+    if (d && d.open) d.close();
+  }
+}
+
+// pfappenToCreds: the A4 box cannot be ticked before Credentials holds the connection's acknowledgement: leave the dialog for Credentials ›
+// AWS (the desktop page asks first when a block holds changes, as its own links do).
+async function pfappenToCreds() {
+  const d = document.getElementById(PFAPPEN_ID);
+  if (d && d.open) d.close();
+  if (typeof pfvOnPage === "function" && pfvOnPage() && typeof pfvLeaveGuard === "function" && !(await pfvLeaveGuard("leave"))) return;
+  if (typeof openSettings === "function") openSettings("creds", "aws");
+}
+
+// --- drawing -------------------------------------------------------------------------------------------------------------------------------
+
+function pfappenPick(st, f) {
+  const wrap = pfappenMk("div", "field appen-pick");
+  const id = "appen-pick-" + f.source;
+  const lab = pfappenMk("label", "field-label", f.label);
+  lab.setAttribute("for", id);
+  const sel = pfappenMk("select", "input");
+  sel.id = id;
+  sel.dataset.k = "pick:" + f.source;
+  const none = pfappenMk("option", null, "Choose a connection");
+  none.value = "";
+  sel.append(none);
+  for (const n of f.options) {
+    const o = pfappenMk("option", null, n);
+    o.value = n;
+    sel.append(o);
+  }
+  sel.value = f.value;
+  sel.onchange = () => {
+    appsEnPick(st, f.source, sel.value);
+    pfappenPreview();
+  };
+  wrap.append(lab, sel);
+  return wrap;
+}
+
+function pfappenAck(st, a) {
+  const box = pfappenMk("div", "banner is-needs appen-ack");
+  box.dataset.connection = a.connection;
+  box.append(pfappenMk("p", "appen-warn t-sm", a.warning));
+  if (a.risk) box.append(pfappenMk("p", "appen-risk t-sm", a.risk));
+  const row = pfappenMk("label", "check appen-tick");
+  const cb = pfappenMk("input", "check-box");
+  cb.type = "checkbox";
+  cb.dataset.k = "ack:" + a.connection;
+  cb.checked = a.checked;
+  cb.disabled = a.disabled;
+  cb.onchange = () => {
+    appsEnTick(st, a.connection, cb.checked === true);
+    pfappenPreview();
+  };
+  row.append(cb, pfappenMk("span", "t-sm", a.label));
+  box.append(row);
+  if (a.credsFirst) {
+    const link = pfappenMk("button", "link", a.link);
+    link.type = "button";
+    link.dataset.k = "creds:" + a.connection;
+    link.onclick = () => pfappenToCreds();
+    const p = pfappenMk("p", "appen-creds t-sm");
+    p.append(link);
+    box.append(p);
+  }
+  if (a.refused) box.append(pfappenMk("p", "appen-refused c-red t-sm", a.refused));
+  return box;
+}
+
+function pfappenParam(st, f) {
+  if (f.type === "bool") {
+    const row = pfappenMk("label", "check appen-param");
+    const cb = pfappenMk("input", "check-box");
+    cb.type = "checkbox";
+    cb.dataset.k = "param:" + f.name;
+    cb.checked = f.value === true;
+    cb.onchange = () => appsEnParam(st, f.name, cb.checked === true);
+    row.append(cb, pfappenMk("span", "t-sm", f.label));
+    return row;
+  }
+  const wrap = pfappenMk("div", "field appen-param");
+  const id = "appen-param-" + f.name;
+  const lab = pfappenMk("label", "field-label", f.label);
+  lab.setAttribute("for", id);
+  const input = pfappenMk("input", "input");
+  input.type = "text";
+  input.id = id;
+  input.dataset.k = "param:" + f.name;
+  if (f.type === "number") input.setAttribute("inputmode", "decimal");
+  input.setAttribute("autocomplete", "off");
+  input.setAttribute("spellcheck", "false");
+  input.value = f.value === null || f.value === undefined ? "" : String(f.value);
+  // A setting is sent with the confirm; it is not part of what the preview shows, so typing asks nothing.
+  input.oninput = () => appsEnParam(st, f.name, input.value);
+  wrap.append(lab, input);
+  return wrap;
+}
+
+// pfappenPaint: draw the dialog from its state. The control that had the keyboard has it again after the draw (the same data-k).
+function pfappenPaint() {
+  const st = pfappenSt;
+  if (!st || typeof document === "undefined") return;
+  const v = appsEnView(st);
+  const title = document.getElementById("appen-title");
+  if (title) title.textContent = v.title;
+  const go = document.getElementById("appen-go");
+  if (go) {
+    go.textContent = v.confirmLabel;
+    go.disabled = !v.ready.ok;
+    if (v.ready.ok) go.removeAttribute("title");
+    else go.setAttribute("title", v.ready.why);
+  }
+  const host = document.getElementById("appen-body");
+  if (!host) return;
+  const at = document.activeElement;
+  const key = at && at.dataset && typeof host.contains === "function" && host.contains(at) ? at.dataset.k || "" : "";
+  const kids = [];
+  if (v.lead) kids.push(pfappenMk("p", "appen-lead c-amber t-sm", v.lead));
+  if (v.wait) kids.push(pfappenMk("p", "appen-wait muted t-sm", v.wait));
+  if (v.summary.length) {
+    const ul = pfappenMk("ul", "appen-sum t-sm");
+    for (const line of v.summary) ul.append(pfappenMk("li", null, line));
+    kids.push(ul);
+  }
+  if (v.actions) kids.push(pfappenMk("p", "appen-actions muted t-sm", v.actions));
+  for (const line of v.off) kids.push(pfappenMk("p", "appen-off muted t-sm", line));
+  if (v.unmet.length) {
+    const box = pfappenMk("div", "appen-unmet");
+    box.append(pfappenMk("p", "appen-unmet-h t-sm", "Before it can run:"));
+    const ul = pfappenMk("ul", "t-sm");
+    for (const line of v.unmet) ul.append(pfappenMk("li", "c-amber", line));
+    box.append(ul);
+    kids.push(box);
+  }
+  for (const f of v.picks) kids.push(pfappenPick(st, f));
+  for (const a of v.ack) kids.push(pfappenAck(st, a));
+  for (const f of v.params) kids.push(pfappenParam(st, f));
+  if (v.sso) kids.push(pfappenMk("p", "appen-sso muted t-sm", v.sso));
+  if (v.note && v.summary.length) kids.push(pfappenMk("p", "appen-note muted t-sm", v.note));
+  if (!v.ready.ok && !v.wait && v.ready.why) {
+    const why = pfappenMk("p", "appen-why muted t-sm", v.ready.why);
+    why.setAttribute("role", "status");
+    kids.push(why);
+  }
+  if (v.err) {
+    const err = pfappenMk("p", "dlg-err", v.err);
+    err.setAttribute("role", "alert");
+    kids.push(err);
+  }
+  host.replaceChildren(...kids);
+  if (key) {
+    const again = pfappenFind(host, key);
+    if (again && typeof again.focus === "function") again.focus();
+  }
+}
+
+function pfappenFind(root, key) {
+  for (const c of Array.from(root.children || [])) {
+    if (c.dataset && c.dataset.k === key) return c;
+    const deeper = pfappenFind(c, key);
+    if (deeper) return deeper;
+  }
+  return null;
+}
+
+// --- the Library's way in when no project fits --------------------------------------------------------------------------------------------
+
+// pfappenLibraryOffer: the Library app row's "Create a project for this app", or null: only for an app that is on nowhere and asks for AWS
+// when no project has an AWS connection (appsEnFit), and only once the catalog is read (librarypage.js loadLibrary reads it first).
+function pfappenLibraryOffer(entry) {
+  if (!entry || entry.kind !== "app" || typeof entry.name !== "string" || entry.name === "") return null;
+  if (Array.isArray(entry.on_in) && entry.on_in.length > 0) return null;
+  const cat = typeof pfappCatalog !== "undefined" && Array.isArray(pfappCatalog) ? pfappCatalog : null;
+  if (!cat) return null;
+  const fit = appsEnFit(cat.find((a) => a && a.app === entry.name), typeof profiles !== "undefined" ? profiles : [],
+    typeof awscEntries !== "undefined" ? awscEntries : []);
+  if (!fit.offer) return null;
+  const b = pfappenMk("button", "link", PFAPPEN_CREATE);
+  b.type = "button";
+  b.onclick = () => pfappenCreateProject(entry.name, fit.conn);
+  return b;
+}
+
+// pfappenCreateProject: the New project page, seeded with the app's name and the one AWS connection that fits; once it is created, this
+// dialog opens on it.
+async function pfappenCreateProject(app, conn) {
+  if (typeof openSettings === "function") openSettings("manage");
+  if (typeof pfvNew !== "function") return false;
+  const seed = Object.assign(appsEnSeed(app, conn), { after: (name) => pfappenOpen("enable", name, app, "") });
+  return pfvNew(seed);
+}
+
+// The hooks pfv-apps.js draws the buttons for. A problem's own words lead a confirm-again; one that repeats the card's state line was blanked
+// by the card model, so the state line leads then.
+if (typeof pfappRegisterHook === "function") {
+  pfappRegisterHook("enable", (project, app) => pfappenOpen("enable", project, app, ""));
+  pfappRegisterHook("confirm", (card, problem) => {
+    const c = card && typeof card === "object" ? card : {};
+    const said = problem && typeof problem.text === "string" ? problem.text : "";
+    const state = typeof c.state_text === "string" ? c.state_text : "";
+    return pfappenOpen("reconfirm", c.project, c.app, said || (state ? state.charAt(0).toUpperCase() + state.slice(1) : ""));
+  });
+}

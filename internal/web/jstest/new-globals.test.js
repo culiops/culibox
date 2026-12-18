@@ -72,6 +72,11 @@ const NEW_GLOBALS = {
     appsTrialAsk: "function", appsMoney: "function", appsHostTime: "function", APPS_SSO_NOTE: "string", APPS_VM_OFF_TEXT: "string", APPS_MIGRATION_NOTE: "string" },
   // F2: profilepage.js (pfvInputs, pfvDrawBlock, pfvShow), app.js's editProfile and librarypage.js call these bare; F3/F4 register their hooks.
   "pfv-apps.js": { pfappInput: "function", pfappReload: "function", pfappDrawRead: "function", pfappRepaint: "function", pfappRegisterHook: "function", pfappOpenFromLibrary: "function" },
+  // F3: pfv-appsenable.js reads the dialog's model bare; librarypage.js calls pfappenLibraryOffer bare; pfv-apps.js's hooks open pfappenOpen.
+  "appsenable.js": { appsEnNew: "function", appsEnAsk: "function", appsEnTake: "function", appsEnFail: "function", appsEnReady: "function",
+    appsEnConfirmBody: "function", appsEnView: "function", appsEnTick: "function", appsEnPick: "function", appsEnParam: "function",
+    appsEnParamValues: "function", appsEnFit: "function", appsEnSeed: "function" },
+  "pfv-appsenable.js": { pfappenOpen: "function", pfappenLibraryOffer: "function" },
 };
 
 // A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).

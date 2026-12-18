@@ -3184,6 +3184,17 @@
     .desk-oneclick-sel { flex: 1 1 140px; min-width: 0; }
     .desk-oneclick-gap { flex: 1 1 100%; margin: 0; font-size: 12px; line-height: 1.5; color: var(--warn); }
     .desk-oneclick-gap[hidden] { display: none; }
+    /* Turn on an app (apps phase 1, F3; pfv-appsenable.js): the generic dialog chrome, as wide as a phone allows, its body scrolling
+       between the head and the foot. The parts are the kit's (.field, .input, .check, .banner.is-needs); only the spacing is set here. */
+    #app-enable-modal { width: 520px; max-width: calc(100vw - 24px); max-height: calc(100vh - 40px); }
+    #app-enable-modal[open] { display: flex; flex-direction: column; }
+    #app-enable-modal #appen-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #app-enable-modal .dbd.pad > * { margin: 0 0 12px; overflow-wrap: anywhere; }
+    #app-enable-modal .dbd.pad > *:last-child { margin-bottom: 0; }
+    #app-enable-modal ul { margin: 0; padding-left: 18px; line-height: 1.5; }
+    #app-enable-modal .banner { gap: 8px; }
+    #app-enable-modal .banner > p { margin: 0; }
+    #app-enable-modal .field { display: flex; flex-direction: column; gap: 6px; }
     #desk-modal { width: 460px; max-width: calc(100vw - 24px); }
     #desk-modal #desk-text { margin: 0 0 12px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
     #desk-modal #desk-path-row { margin: 0 0 10px; }

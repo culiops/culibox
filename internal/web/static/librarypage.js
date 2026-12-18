@@ -148,6 +148,9 @@ function libpRow(r, kind) {
     go.type = "button";
     go.onclick = () => { if (typeof pfappOpenFromLibrary === "function") pfappOpenFromLibrary(entry); };
     wrap.appendChild(go);
+    // When no project fits the app, also a new project made for it (pfv-appsenable.js, apps phase 1 F3).
+    const make = typeof pfappenLibraryOffer === "function" ? pfappenLibraryOffer(entry) : null;
+    if (make) wrap.appendChild(make);
   }
   act.appendChild(wrap);
   if (upd && upd.action) act.appendChild(libpUpdateButton(upd.action, entry));
@@ -240,6 +243,13 @@ async function loadLibrary() {
     done();
   }
   if (seq !== libLoadSeq) return;
+  // An app row asks whether any project fits the app (pfappenLibraryOffer), which reads the apps catalog: read it first, once a page load
+  // (pfv-apps.js; a failure leaves it unread and the row offers nothing).
+  const hasApp = view && Array.isArray(view.entries) && view.entries.some((e) => e && e.kind === "app");
+  if (hasApp && typeof pfappLoadCatalog === "function") {
+    await pfappLoadCatalog();
+    if (seq !== libLoadSeq) return;
+  }
   renderLibrary(view);
   // The nav item's count comes from the same answer, so it goes away by itself after an update (libraryupdates.js loads after this file).
   if (typeof libuSetCount === "function") libuSetCount(view && view.updates);
