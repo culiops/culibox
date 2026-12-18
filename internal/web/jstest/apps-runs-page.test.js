@@ -1059,6 +1059,51 @@ test("switching to another step while Open session is under way does not lose th
   assert.strictEqual(byCls(t.body, "apprun-err")[0].textContent, err.message);
 });
 
+test("a refusal belongs to the step it was asked on: another openable step's panel does not carry it", async () => {
+  const err = Object.assign(new Error("this conversation was not kept"), { status: 404 });
+  const d = OPENABLE();
+  d.steps.push({ step: "review", attempt: 1, kind: "agent", state: "succeeded", class: "ok", can_open: true });
+  d.map.push({ id: "review", kind: "agent", inputs: ["think"], files: [], state: "succeeded", class: "ok" });
+  const t = await openDetail({ detail: d, texts: Object.assign(openTexts(), { [P + "/runs/fedcba9876543210/output/review"]: textRes("{}") }), postFail: err });
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-err")[0].textContent, err.message);
+  node(t, "review").click();
+  await tick();
+  assert.ok(btn(byCls(t.body, "apprun-panel")[0], "Open session"), "review is openable too");
+  assert.strictEqual(byCls(t.body, "apprun-err").length, 0, "think's refusal is not review's");
+});
+
+test("an answer for a run that is no longer on screen draws nothing on the run that is", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const other = RUN({ id: "0123456789abcdef" });
+  const t = await openRuns({ detail: OPENABLE(), texts: openTexts(), runsPages: { "": { runs: [RUN(), other] } } });
+  byCls(t.body, "apprun-run")[0].click();
+  await tick();
+  t.box.api = ((orig) => async (p, opt) => {
+    if (opt && opt.method === "POST") { await gate; throw Object.assign(new Error("late for the first run"), { status: 409 }); }
+    return orig(p, opt);
+  })(t.box.api);
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  // The person goes to another run of the same page while the first answer is awaited.
+  btn(t.body, "All runs").click();
+  await tick();
+  byCls(t.body, "apprun-run")[1].click();
+  await tick();
+  node(t, "think").click();
+  await tick();
+  release();
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-err").length, 0);
+  assert.strictEqual(btn(byCls(t.body, "apprun-panel")[0], "Open session").disabled, false);
+});
+
 test("apprun.js and apprunmodel.js write no markup: no innerHTML, outerHTML, insertAdjacentHTML, DOMParser, document.write or fragment from a string", () => {
   for (const f of ["apprun.js", "apprunmodel.js"]) {
     const src = stripComments(read(f));
