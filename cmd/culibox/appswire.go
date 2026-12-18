@@ -359,10 +359,20 @@ func startApps(d appsDeps) *appsEngine {
 		close(e.done)
 		return e
 	}
-	if n, err := st.MarkOrphansCrashed(time.Now()); err != nil {
+	if o, err := st.MarkOrphansCrashedReport(time.Now()); err != nil {
 		logf("apps: ending the runs a stopped CuliBox left running: %v", err)
-	} else if n > 0 {
-		logf("apps: %d run(s) a stopped CuliBox left running ended as crashed", n)
+	} else {
+		if o.Ended > 0 {
+			logf("apps: %d run(s) a stopped CuliBox left running ended as crashed", o.Ended)
+		}
+		// An interrupted paid step whose caps could not be read: its
+		// instance waits for the person's confirm (fail closed).
+		for _, id := range o.Paused {
+			logf("apps: instance %s paused: %s", id, store.ReasonPaidCapsUnreadable)
+			if err := e.Svc.RecordOrphanPause(id); err != nil {
+				logf("apps: the app_paused row of instance %s could not be written: %v", id, err)
+			}
+		}
 	}
 	if err := e.Svc.OnCatalogLoad(); err != nil {
 		logf("apps: comparing the app instances with the catalog: %v", err)

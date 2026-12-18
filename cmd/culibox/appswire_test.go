@@ -722,6 +722,54 @@ func dropAppsColumn(t *testing.T, path, table, col string) {
 	}
 }
 
+// Slice E re-review doubt 2: an orphaned paid step whose caps cannot be read
+// pauses only its instance at the next start, with an app_paused row; the
+// run still ends.
+func TestStartAppsAuditsAnUnreadableCapsPause(t *testing.T) {
+	d, _, au := appsTestDeps(t)
+	eng := startApps(d)
+	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	if err := eng.Store.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning,
+		AppVersion: in.Version, NeedsHash: in.NeedsHash}); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Store.InsertStep(store.Step{RunID: "aaaaaaaaaaaaaaa1", Step: "collect", Attempt: 1, State: store.StateRunning,
+		PaidCaps: &store.PaidCaps{Sources: []store.PaidCap{{Source: "ce", Cap: 5, USDPerRequest: 0.01}}}}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Begin()
+	eng.Wait(5 * time.Second)
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(d.dataDir, "apps", "apps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE steps SET paid_caps = '{bad' WHERE run_id = 'aaaaaaaaaaaaaaa1'`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	eng = startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	if r, _ := eng.Store.GetRun("aaaaaaaaaaaaaaa1"); r.State != store.StateFailed {
+		t.Fatalf("run %+v not ended", r)
+	}
+	got, _ := eng.Store.GetInstance(in.ID)
+	if got.Paused != apps.PausedNeedReconfirm || got.PauseReason != store.ReasonPaidCapsUnreadable {
+		t.Fatalf("paused %q %q", got.Paused, got.PauseReason)
+	}
+	au.mu.Lock()
+	defer au.mu.Unlock()
+	found := false
+	for _, e := range au.rows {
+		if e.Action == apps.ActionPaused && e.Name == "proj/fixture" && e.Detail == store.ReasonPaidCapsUnreadable {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no app_paused row: %+v", au.rows)
+	}
+}
+
 // bumpAppsSchema makes the apps store at path look like a newer CuliBox's.
 func bumpAppsSchema(t *testing.T, path string) {
 	t.Helper()

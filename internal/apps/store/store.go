@@ -699,23 +699,48 @@ func (s *Store) RunsToday(instanceID, trigger string, loc *time.Location) (int, 
 	return n, err
 }
 
-// MarkOrphansCrashed ends every run still marked running, and its running
-// steps, as failed with class crash: no run can be live in a process that has
-// just started, so those belong to a CuliBox that stopped mid-run (a crash, a
-// kill, or a shutdown that stopped waiting for the engine). It returns how
-// many runs it ended.
+// ReasonPaidCapsUnreadable is the pause reason (need_reconfirm) of an
+// instance whose paid step a stopped CuliBox left running with caps that
+// cannot be read: what it spent is not counted, so it runs again only after
+// the person confirms. OnCatalogLoad never clears it by itself.
+const ReasonPaidCapsUnreadable = "needs to be confirmed again: a paid step was cut off when CuliBox stopped, and its paid-request limits could not be read from apps.db, so what it spent is not counted"
+
+// pausedNeedReconfirm is the instances.paused value of a confirm wait (the
+// apps package's PausedNeedReconfirm).
+const pausedNeedReconfirm = "need_reconfirm"
+
+// Orphans is what MarkOrphansCrashedReport did: the runs it ended, and the
+// instances it paused (ReasonPaidCapsUnreadable).
+type Orphans struct {
+	Ended  int
+	Paused []string
+}
+
+// MarkOrphansCrashed is MarkOrphansCrashedReport's count of ended runs.
+func (s *Store) MarkOrphansCrashed(now time.Time) (int, error) {
+	o, err := s.MarkOrphansCrashedReport(now)
+	return o.Ended, err
+}
+
+// MarkOrphansCrashedReport ends every run still marked running, and its
+// running steps, as failed with class crash: no run can be live in a process
+// that has just started, so those belong to a CuliBox that stopped mid-run (a
+// crash, a kill, or a shutdown that stopped waiting for the engine).
 //
 // A running step that still has its paid caps was never settled, so its count
 // is unreadable: each source is charged its whole cap (R14: a crash must not
 // undercount the ceiling) in the same transaction, to the month the step
 // started in, on the trial ledger for a trial run. A cap of 0 never started,
-// so it makes no row. Caps that cannot be read fail the sweep (nothing is
-// ended; the runs stay running, so their instances cannot claim a run) rather
-// than charge nothing.
-func (s *Store) MarkOrphansCrashed(now time.Time) (int, error) {
-	var n int
+// so it makes no row. Caps that cannot be read (only a hand edit or damage)
+// fail closed for that row alone: nothing can be charged, so its instance is
+// paused need_reconfirm with ReasonPaidCapsUnreadable, unless it is paused
+// already; every run still ends.
+func (s *Store) MarkOrphansCrashedReport(now time.Time) (Orphans, error) {
+	var out Orphans
 	err := s.tx(func(tx *sql.Tx) error {
-		if err := chargeOrphans(tx, now); err != nil {
+		out = Orphans{}
+		unread, err := chargeOrphans(tx, now)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE steps SET state = ?, class = ?, reason = ?, ended_at = ?
@@ -729,20 +754,36 @@ func (s *Store) MarkOrphansCrashed(now time.Time) (int, error) {
 			return err
 		}
 		c, err := res.RowsAffected()
-		n = int(c)
-		return err
+		if err != nil {
+			return err
+		}
+		out.Ended = int(c)
+		for _, id := range unread {
+			res, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ? WHERE id = ? AND paused = ''`,
+				pausedNeedReconfirm, ReasonPaidCapsUnreadable, id)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n > 0 {
+				out.Paused = append(out.Paused, id)
+			}
+		}
+		return nil
 	})
-	return n, err
+	return out, err
 }
 
 // chargeOrphans charges the caps of every running step of a running run that
-// was never settled (MarkOrphansCrashed).
-func chargeOrphans(tx *sql.Tx, now time.Time) error {
-	rows, err := tx.Query(`SELECT r.instance_id, s.run_id, s.step, s.attempt, s.started_at, s.paid_caps
+// was never settled (MarkOrphansCrashedReport), and returns the instances
+// whose caps could not be read, each once.
+func chargeOrphans(tx *sql.Tx, now time.Time) ([]string, error) {
+	rows, err := tx.Query(`SELECT r.instance_id, s.started_at, s.paid_caps
   FROM steps s JOIN runs r ON r.id = s.run_id
   WHERE s.state = 'running' AND r.state = 'running' AND s.paid_caps <> ''`)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	type orphan struct {
 		instance string
@@ -750,18 +791,20 @@ func chargeOrphans(tx *sql.Tx, now time.Time) error {
 		caps     *PaidCaps
 	}
 	var list []orphan
+	var unread []string
 	for rows.Next() {
 		var o orphan
-		var run, step, text string
-		var attempt int
+		var text string
 		var started sql.NullInt64
-		if err := rows.Scan(&o.instance, &run, &step, &attempt, &started, &text); err != nil {
+		if err := rows.Scan(&o.instance, &started, &text); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		if o.caps, err = capsOf(text); err != nil {
-			rows.Close()
-			return fmt.Errorf("step %s/%s/%d: %w", run, step, attempt, err)
+			if !slices.Contains(unread, o.instance) {
+				unread = append(unread, o.instance)
+			}
+			continue
 		}
 		at := now
 		if started.Valid {
@@ -775,7 +818,7 @@ func chargeOrphans(tx *sql.Tx, now time.Time) error {
 		err = cerr
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, o := range list {
 		for _, c := range o.caps.Sources {
@@ -783,11 +826,11 @@ func chargeOrphans(tx *sql.Tx, now time.Time) error {
 				continue
 			}
 			if err := addLedgerTx(tx, o.instance, o.month, c.Source, c.Cap, float64(c.Cap)*c.USDPerRequest, o.caps.Trial); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return unread, nil
 }
 
 // ---- steps ----
@@ -808,8 +851,8 @@ type Step struct {
 	StartedAt      time.Time
 	EndedAt        time.Time
 	// PaidCaps is what the step may be charged (R14), written with the row
-	// before its box starts; nil when it has no paid source or was settled
-	// (ChargeStep). A step a stopped CuliBox left running is charged these
+	// before its box starts; nil when it has no paid source, was settled
+	// (ChargeStep), or its column cannot be read. A step a stopped CuliBox left running is charged these
 	// caps at the next start (MarkOrphansCrashed). UpdateStep never writes it.
 	PaidCaps *PaidCaps
 }
@@ -927,10 +970,10 @@ func (s *Store) ListSteps(runID string) ([]Step, error) {
 			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended, &caps); err != nil {
 			return nil, err
 		}
-		var err error
-		if st.PaidCaps, err = capsOf(caps); err != nil {
-			return nil, err
-		}
+		// Caps that cannot be read (a hand edit) are unknown, not an error:
+		// the run's other steps stay readable; the boot sweep reads the
+		// column itself.
+		st.PaidCaps, _ = capsOf(caps)
 		st.NotNarrowed = narrowed == 0
 		st.StartedAt, st.EndedAt = fromUnix(started), fromUnix(ended)
 		out = append(out, st)

@@ -206,21 +206,80 @@ func TestOrphanChargeOnlyForRunningRuns(t *testing.T) {
 	}
 }
 
-// Caps that cannot be read are never taken for "nothing to charge": the sweep
-// fails and ends nothing, so the run stays running and its instance cannot
-// claim another run.
-func TestOrphanUnreadableCapsFailTheSweep(t *testing.T) {
+// Slice E re-review (doubt 2, N3): caps that cannot be read (only a hand
+// edit or damage makes them) fail closed for that row alone. Its step and run
+// end crashed with no charge (nothing readable to charge), and its instance is
+// paused for a confirm with a reason that says so, unless another pause is
+// there already; every other left-over run ends as usual. ListSteps still
+// reads the run, the bad caps as unknown (nil).
+func TestOrphanUnreadableCapsPausesOnlyItsInstance(t *testing.T) {
 	s, _ := openTemp(t)
 	insertApproved(t, s, inst("i1", "p", "a"))
-	s.InsertRun(Run{ID: "orphan", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
-	s.InsertStep(Step{RunID: "orphan", Step: "two", Attempt: 1, State: StateRunning, StartedAt: dec17})
-	if _, err := s.db.Exec(`UPDATE steps SET paid_caps = '{not json' WHERE run_id = 'orphan'`); err != nil {
+	insertApproved(t, s, inst("i2", "p", "b"))
+	insertApproved(t, s, inst("i3", "p", "c"))
+	s.InsertRun(Run{ID: "bad", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
+	s.InsertStep(Step{RunID: "bad", Step: "two", Attempt: 1, State: StateRunning, StartedAt: dec17,
+		PaidCaps: &PaidCaps{Sources: []PaidCap{{Source: "ce", Cap: 5, USDPerRequest: 0.01}}}})
+	if _, err := s.db.Exec(`UPDATE steps SET paid_caps = '{not json' WHERE run_id = 'bad'`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.MarkOrphansCrashed(jan2); err == nil || n != 0 {
-		t.Fatalf("MarkOrphansCrashed = %d, %v; want an error", n, err)
+	// An unrelated run between two steps, and a readable orphan.
+	s.InsertRun(Run{ID: "between", InstanceID: "i2", Trigger: "schedule", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
+	s.InsertStep(Step{RunID: "between", Step: "one", Attempt: 1, State: StateSucceeded})
+	s.InsertRun(Run{ID: "good", InstanceID: "i3", Trigger: "schedule", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
+	s.InsertStep(Step{RunID: "good", Step: "two", Attempt: 1, State: StateRunning, StartedAt: dec17,
+		PaidCaps: &PaidCaps{Sources: []PaidCap{{Source: "ce", Cap: 5, USDPerRequest: 0.01}}}})
+
+	res, err := s.MarkOrphansCrashedReport(jan2)
+	if err != nil || res.Ended != 3 {
+		t.Fatalf("MarkOrphansCrashedReport = %+v, %v; want 3 runs ended", res, err)
 	}
-	if r, _ := s.GetRun("orphan"); r.State != StateRunning {
-		t.Fatalf("run %+v ended although its charge was not made", r)
+	if len(res.Paused) != 1 || res.Paused[0] != "i1" {
+		t.Fatalf("paused %v, want only i1", res.Paused)
+	}
+	for _, id := range []string{"bad", "between", "good"} {
+		if r, _ := s.GetRun(id); r.State != StateFailed || r.Class != ClassCrash {
+			t.Errorf("run %s = %s/%s, want failed/crash", id, r.State, r.Class)
+		}
+	}
+	in1, _ := s.GetInstance("i1")
+	if in1.Paused != "need_reconfirm" || in1.PauseReason != ReasonPaidCapsUnreadable {
+		t.Fatalf("i1 paused %q %q", in1.Paused, in1.PauseReason)
+	}
+	for _, id := range []string{"i2", "i3"} {
+		if in, _ := s.GetInstance(id); in.Paused != "" {
+			t.Errorf("%s paused %q", id, in.Paused)
+		}
+	}
+	if usd, _ := s.MonthUSD("i1", "2026-12"); usd != 0 {
+		t.Errorf("i1 charged %v from caps it could not read", usd)
+	}
+	if usd, _ := s.MonthUSD("i3", "2026-12"); !near(usd, 0.05) {
+		t.Errorf("i3 month %v, want its cap 0.05", usd)
+	}
+	steps, err := s.ListSteps("bad")
+	if err != nil || len(steps) != 1 || steps[0].PaidCaps != nil || steps[0].State != StateFailed {
+		t.Fatalf("ListSteps(bad) = %+v, %v; want the step, ended, caps unknown", steps, err)
+	}
+	// The next start finds nothing.
+	if n, err := s.MarkOrphansCrashed(jan2); err != nil || n != 0 {
+		t.Fatalf("second sweep = %d %v", n, err)
+	}
+}
+
+// A pause that is already there stays (the same rule as SetPausedIfClear).
+func TestOrphanUnreadableCapsKeepsAnEarlierPause(t *testing.T) {
+	s, _ := openTemp(t)
+	insertApproved(t, s, inst("i1", "p", "a"))
+	s.InsertRun(Run{ID: "bad", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
+	s.InsertStep(Step{RunID: "bad", Step: "two", Attempt: 1, State: StateRunning, StartedAt: dec17})
+	s.db.Exec(`UPDATE steps SET paid_caps = '[' WHERE run_id = 'bad'`)
+	s.SetPaused("i1", "budget_ceiling", "limit")
+	res, err := s.MarkOrphansCrashedReport(jan2)
+	if err != nil || res.Ended != 1 || len(res.Paused) != 0 {
+		t.Fatalf("= %+v %v", res, err)
+	}
+	if in, _ := s.GetInstance("i1"); in.Paused != "budget_ceiling" || in.PauseReason != "limit" {
+		t.Fatalf("earlier pause replaced: %q %q", in.Paused, in.PauseReason)
 	}
 }

@@ -207,6 +207,17 @@ func (s *Service) markInstanceDir(id string) error {
 	return root.WriteFile(InstanceMarker, []byte(storeID), 0o600)
 }
 
+// RecordOrphanPause writes the app_paused row of an instance the boot's
+// orphan sweep paused (store.ReasonPaidCapsUnreadable). store.ErrNotFound
+// for an unknown id.
+func (s *Service) RecordOrphanPause(id string) error {
+	in, err := s.cfg.Store.GetInstance(id)
+	if err != nil {
+		return err
+	}
+	return s.record(ActionPaused, in.Project, in.App, systemActor, store.ReasonPaidCapsUnreadable)
+}
+
 func auditName(project, app string) string { return project + "/" + app }
 
 // record writes one audit row; a failure is returned as it is.
@@ -1118,6 +1129,11 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	// migration (E5 carry). That one's app_resumed row is written first; if
 	// it fails the instance stays paused at its old version.
 	clear := PausedNeedReconfirm
+	if in.PauseReason == store.ReasonPaidCapsUnreadable {
+		// What an interrupted paid step spent is not counted: only the
+		// person's confirm ends that wait.
+		clear = ""
+	}
 	if in.Paused == PausedMigrationFailed {
 		if err := s.record(ActionResumed, in.Project, in.App, systemActor,
 			"v"+app.Version+" is a new version of the app: its state migration runs again at the next run"); err != nil {
