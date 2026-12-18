@@ -115,6 +115,10 @@ type AppsEngine struct {
 	Location *time.Location
 	// Now is the clock; nil = time.Now.
 	Now func() time.Time
+	// OpenSession starts the interactive session of Open session (F6) over
+	// the fresh copy of a run's conversation the request carries. Nil: the
+	// button is not offered and the endpoint answers "not available".
+	OpenSession func(ctx context.Context, req AppOpenRequest) (any, error)
 
 	vm       vmStateCache
 	refuseMu sync.Mutex
@@ -158,7 +162,7 @@ type appsRoute struct {
 }
 
 // parseAppsRoute splits
-// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /output/{step}]]]].
+// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /output/{step} | /steps/{step}/open]]]].
 // A project name has no "/". The app and the step must be names, the run 16 hex.
 func parseAppsRoute(path string) (appsRoute, bool) {
 	rest, ok := strings.CutPrefix(path, "/api/projects/")
@@ -173,6 +177,13 @@ func parseAppsRoute(path string) (appsRoute, bool) {
 	switch len(parts) {
 	case 2:
 		return rt, true
+	case 8:
+		// …/runs/{run}/steps/{step}/open (F6)
+		if parts[3] != "runs" || !appRunRe.MatchString(parts[4]) || parts[5] != "steps" ||
+			!appNameRe.MatchString(parts[6]) || parts[7] != appsOpenOp {
+			return appsRoute{}, false
+		}
+		rt.app, rt.op, rt.run, rt.step = parts[2], appsOpenOp, parts[4], parts[6]
 	case 7:
 		if parts[5] != "output" || !appNameRe.MatchString(parts[6]) {
 			return appsRoute{}, false
@@ -294,7 +305,13 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
 		what, ok := appsPostOps[rt.op]
-		if !ok || rt.run != "" {
+		if rt.op == appsOpenOp {
+			// Only the run-step route is an open; /apps/{app}/open is not.
+			what, ok = appsOpenWhat, rt.run != "" && rt.step != ""
+		} else if rt.run != "" {
+			ok = false
+		}
+		if !ok {
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}
@@ -427,6 +444,9 @@ func decodeAppsBody(w http.ResponseWriter, r *http.Request, v any) bool {
 func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) {
 	svc := e.Svc
 	switch rt.op {
+	case appsOpenOp:
+		e.openSession(w, r, rt)
+		return
 	case "preview":
 		var req struct {
 			Picks map[string]string `json:"picks"`
@@ -1383,6 +1403,10 @@ type appStepView struct {
 	Narrowed     bool    `json:"narrowed"`
 	Started      string  `json:"started,omitempty"`
 	Ended        string  `json:"ended,omitempty"`
+	// CanOpen: the page may offer Open session on this row (F6): the last
+	// attempt of a finished agent step that has a conversation id, with the
+	// session layer there to open it.
+	CanOpen bool `json:"can_open"`
 }
 
 type appMapStep struct {
@@ -1495,14 +1519,22 @@ func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
 		DeclaredIsCurrent: run.NeedsHash != "" && run.NeedsHash == in.NeedsHash}
 	last := map[string]store.Step{}
 	for _, st := range rows {
+		last[st.Step] = st
+	}
+	for _, st := range rows {
 		v := appStepView{Step: st.Step, Attempt: st.Attempt, Kind: kind[st.Step], State: st.State, Class: st.Class,
 			Reason: st.Reason, CostUSD: st.CostUSD, PaidRequests: st.PaidRequests, Narrowed: !st.NotNarrowed,
 			Started: rfc(st.StartedAt), Ended: rfc(st.EndedAt)}
 		if st.State == store.StateSkipped {
 			v.Text = AppsSkippedStepText
 		}
+		// Only the last attempt's conversation is the one the run keeps at the
+		// top of the step folder (the endpoint opens that one). A step the
+		// manifest does not have is refused by the endpoint too.
+		if l, ok := lastAttempt(rows, st.Step); ok && l.Attempt == st.Attempt && (m == nil || v.Kind != "") {
+			v.CanOpen = e.canOpen(st, v.Kind)
+		}
 		d.Steps = append(d.Steps, v)
-		last[st.Step] = st
 	}
 	if m != nil {
 		for _, st := range m.Steps {

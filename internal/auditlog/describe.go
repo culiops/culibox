@@ -1070,6 +1070,8 @@ func appParts(r rawRow) []Part {
 		head = "Paid requests not counted for app " // the boot sweep, an interrupted paid step of a paused app
 	case "app_schedule":
 		head = "Changed the run time of app " // the detail is "<old> to <new>"
+	case "app_open_session":
+		head = "Open session from a run of app " // the detail names the step and run, and says if it did not start
 	case "app_refused":
 		head = "Refused a change to app " // the API: not from this page's signed-in browser; the detail says what and why
 	default:

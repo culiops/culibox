@@ -178,6 +178,10 @@ var oneWordRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 // an injected flag such as "-p" or "--dangerously-skip-permissions".
 var resumeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
 
+// ValidResumeID reports whether s is a session id Build accepts for
+// SpawnSpec.Resume, so a caller can refuse before it prepares anything.
+func ValidResumeID(s string) bool { return resumeIDRe.MatchString(s) }
+
 // ValidatePrompt accepts a first message: non-empty once trimmed, at most
 // maxPromptBytes, valid UTF-8, no control characters except newline and tab,
 // no Unicode format characters (bidi overrides, zero-width joiners, …,

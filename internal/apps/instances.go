@@ -68,6 +68,9 @@ const (
 	// ActionSchedule is the person changing the time of day of an app's
 	// schedule (R16); the detail is "<old> to <new>".
 	ActionSchedule = "app_schedule"
+	// ActionOpenSession is a click on Open session of a run's agent step (F6);
+	// the detail names the step and run, and says so when the session did not start.
+	ActionOpenSession = "app_open_session"
 	// ActionPaidUncounted records an interrupted paid step whose spend could
 	// not be counted, on an instance that was paused already (boot sweep).
 	ActionPaidUncounted = "app_paid_uncounted"
