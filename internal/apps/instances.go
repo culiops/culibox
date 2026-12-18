@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"math"
 	"os"
@@ -1010,10 +1011,58 @@ func (s *Service) Delete(project, app, factsToken, actor string) error {
 	if err := s.cfg.Store.DeleteInstance(in.ID); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := removeInstanceDir(dir); err != nil {
 		return fmt.Errorf("apps: the app was deleted but its folder could not be fully removed: %w", err)
 	}
 	return nil
+}
+
+// removeInstanceDir removes an instance folder with its store marker
+// (InstanceMarker) last: every other entry first, through an os.Root on the
+// folder, then the marker, then the folder. A delete that stops halfway (an
+// entry that cannot go, a crash) keeps the marker, so the next start's sweep
+// finishes it. A folder that is not there is nothing to remove; a link is
+// removed, never followed.
+func removeInstanceDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !fi.IsDir():
+		return os.Remove(dir)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	ents, err := d.ReadDir(-1)
+	d.Close()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range ents {
+		if e.Name() == InstanceMarker {
+			continue
+		}
+		if err := root.RemoveAll(e.Name()); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...) // the marker stays
+	}
+	if err := root.Remove(InstanceMarker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return os.Remove(dir)
 }
 
 // CheckProjectDelete is the project delete guard: ErrProjectHasApps while the

@@ -349,3 +349,40 @@ func TestStartAppsNeverSweepsFoldersOlderThanTheStore(t *testing.T) {
 		})
 	}
 }
+
+// Slice E round 3, M2: a delete that stopped halfway keeps the folder's
+// marker, so the next start finishes it (here once the folder that could not
+// be emptied is unlocked).
+func TestStartAppsFinishesAHalfDoneDelete(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the folder mode")
+	}
+	d, _, _ := appsTestDeps(t)
+	eng := startApps(d)
+	in := enableFixture(t, eng.Svc)
+	dir := filepath.Join(d.dataDir, "apps", in.ID)
+	locked := filepath.Join(dir, "runs", "0000000000000001")
+	mkdirAll(t, locked)
+	writeFile(t, filepath.Join(locked, "report.md"), "x")
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	_, token, err := eng.Svc.DeleteFacts("proj", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Svc.Delete("proj", "fixture", token, "web"); err == nil {
+		t.Fatal("Delete of a folder that cannot be emptied = nil")
+	}
+	eng.Begin()
+	eng.Wait(5 * time.Second)
+	if err := os.Chmod(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	eng = startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	if present(dir) {
+		t.Fatal("the next start did not finish the half-done delete")
+	}
+}
