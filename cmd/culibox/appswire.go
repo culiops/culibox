@@ -332,13 +332,18 @@ func startApps(d appsDeps) *appsEngine {
 		}
 	}
 	db := filepath.Join(d.dataDir, "apps", "apps.db")
+	// Open makes an empty store when the file is not there (a restore that
+	// left it out, a broken store moved aside): then every instance folder
+	// has no row, and the boot sweep must not take that for "deleted".
+	_, lerr := os.Lstat(db)
+	storeIsNew := errors.Is(lerr, os.ErrNotExist)
 	st, err := store.Open(db)
 	newer := errors.Is(err, datacompat.ErrNewer)
 	if err != nil && !newer {
 		logf("apps: the apps store cannot be opened (%v); apps do not run and projects cannot be deleted until it is fixed", err)
-		// The fix named is the check and the restart, never moving the store
-		// aside: the next start would sweep every instance folder as one with
-		// no row (sweepAppFolders).
+		// The fix named is the check and the restart. A store moved aside
+		// instead is safe too: the next start makes a new one and keeps every
+		// instance folder (sweepAppFolders with storeIsNew).
 		d.projects.SetDeleteGuard(func(string) error {
 			return fmt.Errorf("the apps store cannot be read (%v), so whether this project has apps is not known; nothing was deleted. Check that %s is a file CuliBox can read and write, then restart CuliBox", err, db)
 		})
@@ -396,7 +401,7 @@ func startApps(d appsDeps) *appsEngine {
 			return cli.ListBoxes(ctx, stepbox.LabelStep)
 		}, logf)
 	}
-	sweepAppFolders(d.dataDir, st, logf)
+	sweepAppFolders(d.dataDir, st, storeIsNew, logf)
 	e.Sched = schedule.New(appsScheduleConfig(st, e.runner, e.Svc, d))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -660,7 +665,11 @@ func sweepStepSockets(stateRoot string, list func(context.Context) ([]box.BoxInf
 // os.Root on <data>/apps. Real folders only; the store's own files
 // (apps.db*) and every other name stay. Called before the service takes a
 // request, so no Enable can be between its insert and its folder.
-func sweepAppFolders(dataDir string, st *store.Store, logf func(string, ...any)) {
+//
+// storeIsNew: apps.db was not there at this start, so the store is empty and
+// no row proves a folder deleted. Every such folder is kept and logged (it
+// holds an app's own state and run history); the next start sweeps as usual.
+func sweepAppFolders(dataDir string, st *store.Store, storeIsNew bool, logf func(string, ...any)) {
 	root, err := os.OpenRoot(filepath.Join(dataDir, "apps"))
 	if err != nil {
 		return
@@ -686,6 +695,10 @@ func sweepAppFolders(dataDir string, st *store.Store, logf func(string, ...any))
 			if err != nil {
 				logf("apps: instance folder %s kept: %v", name, err)
 			}
+			continue
+		}
+		if storeIsNew {
+			logf("apps: instance folder %s kept: apps.db was missing at this start, so a new empty store was made and whether the folder belongs to an app is not known", name)
 			continue
 		}
 		if err := root.RemoveAll(name); err != nil {

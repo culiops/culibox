@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,7 +159,7 @@ func TestSweepAppFolders(t *testing.T) {
 	if err := os.Symlink(outside, linked); err != nil {
 		t.Fatal(err)
 	}
-	sweepAppFolders(d.dataDir, eng.Store, t.Logf)
+	sweepAppFolders(d.dataDir, eng.Store, false, t.Logf)
 	if present(orphan) {
 		t.Error("an instance folder with no row is left")
 	}
@@ -181,6 +183,12 @@ func TestStartAppsBootSweeps(t *testing.T) {
 	sock := filepath.Join(l.stateRoot, "broker", "b", "00000000000000a9")
 	orphan := filepath.Join(d.dataDir, "apps", "00000000000000e9")
 	mkdirAll(t, steps, sock, orphan)
+	// The store is there already (a new one keeps every instance folder).
+	st, err := store.Open(filepath.Join(d.dataDir, "apps", "apps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
 	eng := startApps(d)
 	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
 	for _, p := range []string{steps, sock, orphan} {
@@ -243,5 +251,43 @@ func TestVMGuardsCountRunningStepBoxes(t *testing.T) {
 	out.Reset()
 	if _, ok := noLiveBoxes(ctx, l, &out); ok || !strings.Contains(out.String(), "refusing") {
 		t.Fatalf("a failed step listing passed: %s", out.String())
+	}
+}
+
+// Slice E review m3: when apps.db is missing at start (a restore that left it
+// out, a broken store moved aside), Open makes an empty store, so every
+// instance folder has no row. That boot keeps them all and logs each one:
+// they hold each app's own state and run history. The next start, with the
+// store there, sweeps as usual.
+func TestStartAppsKeepsFoldersWhenTheStoreIsNew(t *testing.T) {
+	d, _, _ := appsTestDeps(t)
+	var mu sync.Mutex
+	var logs []string
+	d.logf = func(f string, a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logs = append(logs, fmt.Sprintf(f, a...))
+	}
+	kept := filepath.Join(d.dataDir, "apps", "00000000000000e1")
+	mkdirAll(t, filepath.Join(kept, "runs"))
+	writeFile(t, filepath.Join(kept, "state.db"), "x")
+
+	eng := startApps(d)
+	eng.Begin()
+	eng.Wait(5 * time.Second)
+	if !present(filepath.Join(kept, "state.db")) {
+		t.Fatal("a missing apps.db wiped an instance folder")
+	}
+	mu.Lock()
+	said := strings.Join(logs, "\n")
+	mu.Unlock()
+	if !strings.Contains(said, "00000000000000e1") || !strings.Contains(said, "kept") {
+		t.Fatalf("the kept folder is not logged:\n%s", said)
+	}
+
+	eng = startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	if present(kept) {
+		t.Fatal("with the store there, a folder with no row is still kept")
 	}
 }
