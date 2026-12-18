@@ -1124,3 +1124,47 @@ func TestReconfirmWithoutTheAckDropsIt(t *testing.T) {
 		t.Fatalf("acks after a Reconfirm without the tick: %s", got.Acks)
 	}
 }
+
+// LiveNeeds (I1): the instance's stored choices against the project as it is
+// now, and whether that is still what the person confirmed. The runner checks
+// it before every step; the approval check (E5) uses the same function.
+func TestLiveNeedsComparesWithTheConfirm(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, same, err := LiveNeeds(m, r.proj, in)
+	if err != nil || !same || res.NeedsHash != in.NeedsHash {
+		t.Fatalf("unchanged project: same %v, err %v", same, err)
+	}
+	for name, edit := range map[string]func(p *needs.Project){
+		"another account":       func(p *needs.Project) { p.AWSConnections[0].AccountID = "210987654321" },
+		"sso_direct":            func(p *needs.Project) { p.AWSConnections[0].Kind = needs.KindSSODirect },
+		"another agent account": func(p *needs.Project) { p.Account = "home" },
+	} {
+		p := r.proj
+		p.AWSConnections = append([]needs.AWSConn(nil), r.proj.AWSConnections...)
+		edit(&p)
+		if _, same, err := LiveNeeds(m, p, in); err != nil || same {
+			t.Errorf("%s: same %v, err %v; want a change", name, same, err)
+		}
+	}
+	bare := in
+	bare.NeedsHash = ""
+	if _, same, err := LiveNeeds(m, r.proj, bare); err != nil || same {
+		t.Errorf("no stored hash: same %v, err %v; want never the same", same, err)
+	}
+	for name, edit := range map[string]func(in *store.Instance){
+		"picks":      func(in *store.Instance) { in.Picks = `{"demo":` },
+		"sources on": func(in *store.Instance) { in.SourcesOn = `["demo"` },
+		"acks":       func(in *store.Instance) { in.Acks = `{"prod":` },
+	} {
+		bad := in
+		edit(&bad)
+		if _, same, err := LiveNeeds(m, r.proj, bad); !errors.Is(err, ErrStoredChoices) || same {
+			t.Errorf("%s unreadable: same %v, err %v; want ErrStoredChoices", name, same, err)
+		}
+	}
+}

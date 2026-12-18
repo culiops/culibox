@@ -230,6 +230,7 @@ func TestRunGivesOnlyTheAWSStepItsConnection(t *testing.T) {
 	for _, kind := range []string{needs.KindAssumeRole, needs.KindSSODirect} {
 		r := newRunRig(t)
 		r.project.AWSConnections[0].Kind = kind
+		r.confirm()
 		row := r.runNow()
 		wantRun(t, row, store.StateSucceeded, ClassOK)
 		gs := r.br.grantList()
@@ -310,7 +311,7 @@ func TestServiceBrokerResolvesTheProjectsConnection(t *testing.T) {
 }
 
 // setAcks stores the instance's own full-access acceptances, as slice F's
-// confirm with the box ticked does.
+// confirm with the box ticked does, with the NeedsHash that confirm stores.
 func setAcks(t *testing.T, r *runRig, acks string) {
 	t.Helper()
 	in, err := r.st.GetInstance(testInst)
@@ -321,6 +322,7 @@ func setAcks(t *testing.T, r *runRig, acks string) {
 		NeedsHash: in.NeedsHash, Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: acks}); err != nil {
 		t.Fatal(err)
 	}
+	r.confirm()
 }
 
 // A step on an sso_direct connection known to be wider than read-only carries

@@ -151,6 +151,7 @@ func newRunRig(t *testing.T) *runRig {
 	if err := st.InsertInstance(in); err != nil {
 		t.Fatal(err)
 	}
+	r.confirm()
 	r.box = &countingBox{fakeBox: &fakeBox{Runner: sb}}
 	r.box.run = r.dispatch
 	r.play = map[string]player{
@@ -257,6 +258,35 @@ func (r *runRig) reportPlayer() player {
 		r.out(f, "report.md", "# Fixture report\n\n"+headline+"\n")
 		r.out(f, "report.json", `{"readings":3}`)
 		return stepbox.Result{}, nil
+	}
+}
+
+// confirm stores, as the person's confirm does, the NeedsHash of what the
+// project gives the instance's stored picks and acceptances now, and ends a
+// need_reconfirm pause.
+func (r *runRig) confirm() {
+	r.t.Helper()
+	in := r.instance()
+	var picks, acks map[string]string
+	if err := json.Unmarshal([]byte(in.Picks), &picks); err != nil {
+		r.t.Fatal(err)
+	}
+	if in.Acks != "" {
+		if err := json.Unmarshal([]byte(in.Acks), &acks); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	r.mu.Lock()
+	p := r.project
+	r.mu.Unlock()
+	res, err := needs.ResolveAcked(r.app.Manifest, p, picks, acks)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.st.SetConfirmed(testInst, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds,
+		NeedsHash: res.NeedsHash, Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: in.Acks,
+		ClearPaused: apps.PausedNeedReconfirm}); err != nil {
+		r.t.Fatal(err)
 	}
 }
 
@@ -964,6 +994,61 @@ func TestStepNeedUnmetAtRunTime(t *testing.T) {
 	wantStep(t, r.steps(row.ID)["collect"], store.StateFailed, ClassNeedUnmet, "ce.us-east-1.amazonaws.com")
 	if len(r.calls) != 0 {
 		t.Fatalf("calls %v", r.calls)
+	}
+}
+
+// I1: a step mints and reaches hosts only for what the person confirmed. The
+// same connection name pointed at another account, or switched to
+// sso_direct, is not what was confirmed: the step is refused before any
+// principal or box, and the instance pauses need_reconfirm with an audit row.
+func TestProjectEditAfterConfirmPausesForReconfirm(t *testing.T) {
+	for name, edit := range map[string]func(c *needs.AWSConn){
+		"another account": func(c *needs.AWSConn) { c.AccountID = "210987654321" },
+		"sso_direct":      func(c *needs.AWSConn) { c.Kind = needs.KindSSODirect },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRunRig(t)
+			r.setProject(func(p *needs.Project) { edit(&p.AWSConnections[0]) })
+			row := r.runNow()
+			wantRun(t, row, store.StateFailed, ClassNeedUnmet)
+			wantStep(t, r.steps(row.ID)["collect"], store.StateFailed, ClassNeedUnmet, "changed since you confirmed")
+			if len(r.calls) != 0 || len(r.br.grantList()) != 0 || len(r.eg.grantList()) != 0 {
+				t.Fatalf("boxes %v, broker grants %+v, egress grants %+v; want none", r.calls, r.br.grantList(), r.eg.grantList())
+			}
+			in := r.instance()
+			if in.Paused != apps.PausedNeedReconfirm || !strings.Contains(in.PauseReason, "changed since you confirmed") {
+				t.Fatalf("paused %q (%q), want need_reconfirm", in.Paused, in.PauseReason)
+			}
+			if len(r.audit.rows) != 1 || r.audit.rows[0].Action != apps.ActionPaused || r.audit.rows[0].Name != "demo/fixture" {
+				t.Fatalf("audit %+v", r.audit.rows)
+			}
+			// Paused: the next run is refused at the claim.
+			if _, err := r.runner.Run(context.Background(), Request{InstanceID: testInst, Trigger: "now"}); !errors.Is(err, store.ErrNotRunnable) {
+				t.Fatalf("a run while paused: %v", err)
+			}
+			// Confirmed again on the edited project: it runs, with what was confirmed.
+			r.confirm()
+			wantRun(t, r.runNow(), store.StateSucceeded, ClassOK)
+			if g := r.br.grantList(); len(g) != 1 || g[0].AWS[0].Connection != "main" {
+				t.Fatalf("broker grants %+v", g)
+			}
+		})
+	}
+}
+
+// I1: a project that still gives what was confirmed runs, unpaused.
+func TestUnchangedProjectStillRuns(t *testing.T) {
+	r := newRunRig(t)
+	// Edits outside what the confirm covers (the ceiling, the token) are not a change.
+	r.setProject(func(p *needs.Project) {
+		p.EffectiveEgress = needs.Egress{Allow: []string{"api.anthropic.com", "ce.us-east-1.amazonaws.com", "sts.us-east-1.amazonaws.com"}}
+	})
+	wantRun(t, r.runNow(), store.StateSucceeded, ClassOK)
+	if in := r.instance(); in.Paused != "" || len(r.audit.rows) != 0 {
+		t.Fatalf("paused %q, audit %+v", in.Paused, r.audit.rows)
+	}
+	if g := r.br.grantList(); len(g) != 1 || g[0].AWS[0].Connection != "main" || !g[0].AWS[0].Narrowed {
+		t.Fatalf("broker grants %+v", g)
 	}
 }
 

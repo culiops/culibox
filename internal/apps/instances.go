@@ -89,7 +89,15 @@ var (
 	ErrBadMonth        = errors.New("the limit can only be raised for the current month")
 	ErrNoCeiling       = errors.New("this app has no paid API turned on, so it has no monthly limit to raise")
 	ErrProjectHasApps  = errors.New("this project still has apps (turned on or off): delete the project's apps first")
+	// ErrStoredChoices: an instance's stored choices (picks, sources on, its
+	// own full-access acceptances) are not readable. Never read as "none".
+	ErrStoredChoices = errors.New("the stored choices could not be read")
 )
+
+// ReasonProjectChanged is the need_reconfirm pause reason when the project no
+// longer gives what the person confirmed (a connection moved to another
+// account or kind, another agent account).
+const ReasonProjectChanged = "needs to be confirmed again: what this project provides changed since you confirmed"
 
 // Recorder writes the audit rows. *broker.Audit satisfies it; the error is
 // returned so a confirm can fail closed.
@@ -188,6 +196,38 @@ func ConfirmedManifest(in store.Instance) (*manifest.Manifest, error) {
 		return nil, fmt.Errorf("apps: no confirmed needs are stored for %s/%s", in.Project, in.App)
 	}
 	return &m, nil
+}
+
+// LiveNeeds resolves the instance's confirmed choices (picks, sources on, its
+// own full-access acceptances) on m, the manifest of the confirmed version,
+// against p, the project as it is now. same says whether that is still what
+// the person confirmed: its NeedsHash equals the stored one. The same
+// connection name pointed at another account or switched to another kind,
+// another agent account, or another acknowledgement all give another hash, so
+// a project edit never widens an app without a confirm (I1). An empty stored
+// hash is never the same. Unreadable stored choices are an error wrapping
+// ErrStoredChoices, never "none".
+func LiveNeeds(m *manifest.Manifest, p needs.Project, in store.Instance) (res *needs.Resolution, same bool, err error) {
+	var picks map[string]string
+	if err := json.Unmarshal([]byte(in.Picks), &picks); err != nil {
+		return nil, false, fmt.Errorf("%w: picks: %v", ErrStoredChoices, err)
+	}
+	var on []string
+	if err := json.Unmarshal([]byte(in.SourcesOn), &on); err != nil {
+		return nil, false, fmt.Errorf("%w: sources on: %v", ErrStoredChoices, err)
+	}
+	var acks map[string]string
+	if in.Acks != "" {
+		if err := json.Unmarshal([]byte(in.Acks), &acks); err != nil {
+			return nil, false, fmt.Errorf("%w: acks: %v", ErrStoredChoices, err)
+		}
+	}
+	res, err = needs.ResolveConfirmedAcked(m, p, picks, on, acks)
+	if err != nil {
+		return nil, false, err
+	}
+	same = in.NeedsHash != "" && subtle.ConstantTimeCompare([]byte(in.NeedsHash), []byte(res.NeedsHash)) == 1
+	return res, same, nil
 }
 
 func (s *Service) app(name string) (*catalog.App, error) {
@@ -808,7 +848,7 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		return err
 	}
 	if confirmed.NeedsHash != in.NeedsHash || turnsOnUnconfirmed(free, on) {
-		return s.pauseLocked(in, app, "needs to be confirmed again: what this project provides changed since you confirmed")
+		return s.pauseLocked(in, app, ReasonProjectChanged)
 	}
 	res, err := needs.ResolveConfirmedAcked(app.Manifest, p, picks, on, acks)
 	if err != nil {

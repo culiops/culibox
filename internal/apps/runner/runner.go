@@ -666,9 +666,9 @@ func (x *run) readKept(step string) ([]byte, error) {
 	return b, nil
 }
 
-// errChoices: the instance's stored choices (picks, sources on) are not
+// errChoices: the instance's stored choices (picks, sources on, acks) are not
 // readable JSON.
-var errChoices = errors.New("the stored choices could not be read")
+var errChoices = apps.ErrStoredChoices
 
 // unmet checks, just before the step, that the project still provides what
 // the person confirmed and this step uses. It returns the reason when not;
@@ -690,31 +690,30 @@ func (x *run) unmet(st manifest.Step) (string, []string, []StepAWS, error) {
 		return "", nil, nil, err
 	}
 	// Stored choices that cannot be read never fail open (no source, no cap).
-	var picks map[string]string
-	if err := json.Unmarshal([]byte(x.in.Picks), &picks); err != nil {
-		return "", nil, nil, fmt.Errorf("%w: picks: %v", errChoices, err)
+	res, same, err := apps.LiveNeeds(x.app.Manifest, p, x.in)
+	if err != nil {
+		return "", nil, nil, err
 	}
+	// The sources the person turned on, as stored: one whose connection is
+	// gone is still the step's, so its unmet stops the step.
 	var on []string
 	if err := json.Unmarshal([]byte(x.in.SourcesOn), &on); err != nil {
 		return "", nil, nil, fmt.Errorf("%w: sources on: %v", errChoices, err)
-	}
-	// The instance's own acceptances of full access; unreadable ones fail
-	// closed like the other choices (never read as "none" and run on).
-	var acks map[string]string
-	if x.in.Acks != "" {
-		if err := json.Unmarshal([]byte(x.in.Acks), &acks); err != nil {
-			return "", nil, nil, fmt.Errorf("%w: acks: %v", errChoices, err)
-		}
-	}
-	res, err := needs.ResolveConfirmedAcked(x.app.Manifest, p, picks, on, acks)
-	if err != nil {
-		return "", nil, nil, err
 	}
 	used := stepSources(st, on)
 	for _, u := range res.Unmet {
 		if unmetFor(x.app.Manifest, st, used, u) {
 			return u.Text, nil, nil, nil
 		}
+	}
+	// Met, but not what the person confirmed (I1): the same connection name
+	// now on another account or kind would mint what nobody confirmed. The
+	// manifest is the confirmed version (Run refuses another), so the hashes
+	// compare. Nothing is minted and no box starts; the instance waits for a
+	// confirm.
+	if !same {
+		x.pause(apps.PausedNeedReconfirm, apps.ReasonProjectChanged)
+		return apps.ReasonProjectChanged, nil, nil, nil
 	}
 	var hosts []string
 	for _, s := range used {
