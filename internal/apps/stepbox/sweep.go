@@ -40,11 +40,32 @@ const (
 // read are kept. One deadline bounds the whole sweep. It returns how many it
 // removed (a removal that failed is not counted).
 func (r *Runner) Sweep(ctx context.Context) (int, error) {
+	return r.sweep(ctx, sweepKind{label: LabelStep, what: "step box", runningAge: sweepRunningAge}, false)
+}
+
+// SweepOpen is Sweep's mirror for the boxes of "Open session" (LabelOpen, never
+// LabelStep, so neither sweep ever lists the other's). A live open box is
+// removed by its own session at OpenMaxTime, so a running one older than twice
+// that has lost its session (CuliBox crashed or was killed). With all (the boot
+// sweep, run after the session layer has dropped every open session: none
+// survives a restart) every open box of this instance goes, whatever its age.
+func (r *Runner) SweepOpen(ctx context.Context, all bool) (int, error) {
+	return r.sweep(ctx, sweepKind{label: LabelOpen, what: "open box", runningAge: 2 * OpenMaxTime}, all)
+}
+
+// sweepKind is what one sweep selects: the label that marks its boxes, how it
+// names them in the log, and how old a running one must be to be a leftover.
+type sweepKind struct {
+	label, what string
+	runningAge  time.Duration
+}
+
+func (r *Runner) sweep(ctx context.Context, k sweepKind, all bool) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	defer cancel()
 	out := &capWriter{max: maxSweepBytes}
 	args := append(slices.Clone(r.opts.DockerArgs), "ps", "-a",
-		"--filter", "label="+LabelStep,
+		"--filter", "label="+k.label,
 		"--filter", "label="+LabelOwner+"="+r.opts.Instance,
 		"--filter", "name=^"+NamePrefix,
 		"--format", psFormat)
@@ -72,11 +93,11 @@ func (r *Runner) Sweep(ctx context.Context) (int, error) {
 		age := now.Sub(created)
 		switch f[1] {
 		case "created", "exited", "dead":
-			if age < sweepGrace {
+			if !all && age < sweepGrace {
 				continue
 			}
 		case "running", "paused", "restarting":
-			if age < sweepRunningAge {
+			if !all && age < k.runningAge {
 				continue
 			}
 		default: // removing, or a state this build does not know
@@ -86,10 +107,10 @@ func (r *Runner) Sweep(ctx context.Context) (int, error) {
 			break // out of time: the rest wait for the next sweep
 		}
 		if err := r.remove(ctx, f[0]); err != nil {
-			log.Printf("stepbox: removing leftover step box %s: %v", f[0], err)
+			log.Printf("stepbox: removing leftover %s %s: %v", k.what, f[0], err)
 			continue
 		}
-		log.Printf("stepbox: removed leftover step box %s (%s, %s old)", f[0], f[1], age.Round(time.Second))
+		log.Printf("stepbox: removed leftover %s %s (%s, %s old)", k.what, f[0], f[1], age.Round(time.Second))
 		n++
 	}
 	return n, nil

@@ -117,37 +117,63 @@ func mountArg(m mount) string {
 // --rm removes the box when it ends; a box that did not end cleanly is removed
 // by name (Run) or by the sweep.
 func (r *Runner) runArgs(name, network, appInstance, memory string, mounts []mount, envNames []string, stdin bool, runtime string, argv []string) []string {
+	var tty []string
+	if stdin {
+		tty = []string{"-i"}
+	}
+	return r.boxArgs(boxRun{
+		name: name, network: network, memory: memory, mounts: mounts, envNames: envNames, runtime: runtime, argv: argv,
+		attach: tty, labelKey: LabelStep, appInstance: appInstance,
+	})
+}
+
+// boxRun is what one `docker run` of this package differs by: the step box's
+// (runArgs) and the interactive open box's (OpenArgs). Everything else, the
+// hardening included, is built once in boxArgs, so the two cannot drift.
+type boxRun struct {
+	name, network, memory, runtime string
+	mounts                         []mount
+	envNames                       []string
+	argv                           []string
+	// attach is the CLI's stdin and terminal flags: -i for a step that is fed,
+	// -i -t for an open session.
+	attach []string
+	// labelKey is the label that carries appInstance: LabelStep for a step box
+	// (what the step sweep selects), LabelOpen for an open box.
+	labelKey, appInstance string
+}
+
+// boxArgs is the `docker run` argv of one box, without the global docker flags.
+func (r *Runner) boxArgs(b boxRun) []string {
 	// --log-driver none: the daemon keeps no copy of the step's output (a
 	// json-file log would grow on the docker disk, shared with every box,
 	// while a runaway step prints); the runner reads it from the CLI.
 	args := []string{"run", "--rm", "--init", "--pull=never", "--log-driver", "none"}
-	if stdin {
-		args = append(args, "-i")
-	}
+	args = append(args, b.attach...)
 	args = append(args,
-		"--name", name,
-		"--label", LabelStep+"="+appInstance,
+		"--name", b.name,
+		"--label", b.labelKey+"="+b.appInstance,
 		"--label", LabelOwner+"="+r.opts.Instance,
-		"--network", network,
+		"--network", b.network,
 	)
 	for _, h := range r.opts.AddHosts {
 		args = append(args, "--add-host", h)
 	}
 	args = append(args, box.HardeningArgs(box.Hardening{
-		PidsLimit: r.opts.PidsLimit, TmpSize: r.opts.TmpSize, Memory: memory, CPUs: r.opts.CPUs,
+		PidsLimit: r.opts.PidsLimit, TmpSize: r.opts.TmpSize, Memory: b.memory, CPUs: r.opts.CPUs,
 	})...)
-	if runtime == box.RuntimeSysbox {
+	if b.runtime == box.RuntimeSysbox {
 		args = append(args, "--runtime="+box.RuntimeSysbox)
 	}
 	args = append(args, "-w", Workdir)
-	for _, m := range mounts {
+	for _, m := range b.mounts {
 		args = append(args, "--mount", mountArg(m))
 	}
-	for _, n := range envNames {
+	for _, n := range b.envNames {
 		args = append(args, "-e", n)
 	}
 	args = append(args, r.opts.Image)
-	return append(args, argv...)
+	return append(args, b.argv...)
 }
 
 // EnvAllow is every env name a step may get: an exact name, or a prefix

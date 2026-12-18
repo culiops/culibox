@@ -633,11 +633,8 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if f == nil {
 		return Result{}, errors.New("stepbox: no step folder")
 	}
-	if s.Network == "" {
-		return Result{}, ErrNoNetwork
-	}
-	if !networkRE.MatchString(s.Network) {
-		return Result{}, fmt.Errorf("stepbox: %q is not a docker network name", s.Network)
+	if err := checkNetwork(s.Network); err != nil {
+		return Result{}, err
 	}
 	if len(s.Argv) == 0 || !strings.HasPrefix(s.Argv[0], "/") {
 		return Result{}, errors.New("stepbox: the command must start with an absolute image path")
@@ -658,58 +655,19 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	} else if !IsName(name) {
 		return Result{}, fmt.Errorf("stepbox: %q is not a step box name", name)
 	}
-	// The waits before docker starts are bounded (StartWait): ErrBusy past
-	// the bound, the caller's own error when it stopped first.
-	wait := r.opts.StartWait
-	if wait <= 0 {
-		wait = DefaultStartWait
-	}
-	wctx, wcancel := context.WithTimeout(ctx, wait)
-	defer wcancel()
-	busy := func(err error) error {
-		if ctx.Err() == nil && errors.Is(wctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("stepbox: %w (%v)", ErrBusy, err)
-		}
-		return err
-	}
-	caPath := ""
-	if r.opts.CABundle != nil {
-		p, err := r.opts.CABundle(wctx)
-		if err != nil {
-			return Result{}, busy(fmt.Errorf("stepbox: the trust bundle: %w", err))
-		}
-		caPath = p
-	}
 	var brokerEnv []string
 	if s.Broker != nil {
 		brokerEnv = s.Broker.Env
 	}
-	names, env, err := stepEnv(s.Env, s.Egress, brokerEnv, caPath != "")
+	pl, err := r.plan(ctx, f, planInput{
+		env: s.Env, egress: s.Egress, brokerEnv: brokerEnv, homeExtra: s.Mounts,
+		mounts: func(caPath string) ([]mount, error) { return r.mounts(f, s.Mounts, brokerMs, caPath) },
+	})
 	if err != nil {
 		return Result{}, err
-	}
-	memory := box.DefaultMemory
-	if r.opts.MemoryCap != nil {
-		if memory, err = r.opts.MemoryCap(wctx); err != nil {
-			return Result{}, busy(fmt.Errorf("stepbox: the memory limit: %w", err))
-		}
-	}
-	if memory == "" || memory == box.MemoryMax || box.ValidateLimits(0, "", memory) != nil {
-		return Result{}, fmt.Errorf("stepbox: memory limit %q is not a size of at least 1g", memory)
-	}
-	mounts, err := r.mounts(f, s.Mounts, brokerMs, caPath)
-	if err != nil {
-		return Result{}, err
-	}
-	if err := f.homeMountpoints(s.Mounts); err != nil {
-		return Result{}, err
-	}
-	runtime := ""
-	if r.opts.Runtime != nil {
-		runtime = r.opts.Runtime()
 	}
 	args := append(slices.Clone(r.opts.DockerArgs),
-		r.runArgs(name, s.Network, f.spec.AppInstance, memory, mounts, names, s.Stdin != nil, runtime, s.Argv)...)
+		r.runArgs(name, s.Network, f.spec.AppInstance, pl.memory, pl.mounts, pl.names, s.Stdin != nil, pl.runtime, s.Argv)...)
 
 	timeout := s.Timeout
 	if timeout <= 0 || timeout > MaxStepTime {
@@ -754,7 +712,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		defer close(pollDone)
 		watchDisk(pollCtx, f, diskCap, diskPoll, func() { diskHit.Store(true); stop() })
 	}()
-	runErr := r.opts.Docker.Run(runCtx, args, env, s.Stdin, stdout, stderr)
+	runErr := r.opts.Docker.Run(runCtx, args, pl.env, s.Stdin, stdout, stderr)
 	pollStop()
 	<-pollDone
 	if pw != nil {
@@ -782,6 +740,93 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		r.removeFresh(ctx, name)
 	}
 	return res, nil
+}
+
+// checkNetwork refuses a box with no egress network (ErrNoNetwork) or a network
+// name that could read as a flag.
+func checkNetwork(n string) error {
+	if n == "" {
+		return ErrNoNetwork
+	}
+	if !networkRE.MatchString(n) {
+		return fmt.Errorf("stepbox: %q is not a docker network name", n)
+	}
+	return nil
+}
+
+// planInput is what differs between the boxes that share plan: Run's step box
+// and OpenArgs' interactive box.
+type planInput struct {
+	// env, egress and brokerEnv go through stepEnv as they are.
+	env, egress, brokerEnv []string
+	// homeExtra are the extra binds whose mountpoints are made in the box home
+	// (the conversations folder's is always made for an agent folder).
+	homeExtra []box.Mount
+	// mounts lists the box's binds once the trust bundle path is known ("" =
+	// none), already checked against the VM's shares.
+	mounts func(caPath string) ([]mount, error)
+}
+
+// startPlan is what a box needs from the layers below before docker runs.
+type startPlan struct {
+	names, env []string
+	memory     string
+	mounts     []mount
+	runtime    string
+}
+
+// plan is the part of Run before the docker CLI starts, shared by every box
+// this package makes: the waits (bounded by StartWait), the trust bundle, the
+// env (names for -e, values for the CLI), the memory limit, the binds, the
+// mountpoints in the box home and the runtime.
+func (r *Runner) plan(ctx context.Context, f *Folder, in planInput) (startPlan, error) {
+	// The waits before docker starts are bounded (StartWait): ErrBusy past
+	// the bound, the caller's own error when it stopped first.
+	wait := r.opts.StartWait
+	if wait <= 0 {
+		wait = DefaultStartWait
+	}
+	wctx, wcancel := context.WithTimeout(ctx, wait)
+	defer wcancel()
+	busy := func(err error) error {
+		if ctx.Err() == nil && errors.Is(wctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("stepbox: %w (%v)", ErrBusy, err)
+		}
+		return err
+	}
+	caPath := ""
+	if r.opts.CABundle != nil {
+		p, err := r.opts.CABundle(wctx)
+		if err != nil {
+			return startPlan{}, busy(fmt.Errorf("stepbox: the trust bundle: %w", err))
+		}
+		caPath = p
+	}
+	names, env, err := stepEnv(in.env, in.egress, in.brokerEnv, caPath != "")
+	if err != nil {
+		return startPlan{}, err
+	}
+	memory := box.DefaultMemory
+	if r.opts.MemoryCap != nil {
+		if memory, err = r.opts.MemoryCap(wctx); err != nil {
+			return startPlan{}, busy(fmt.Errorf("stepbox: the memory limit: %w", err))
+		}
+	}
+	if memory == "" || memory == box.MemoryMax || box.ValidateLimits(0, "", memory) != nil {
+		return startPlan{}, fmt.Errorf("stepbox: memory limit %q is not a size of at least 1g", memory)
+	}
+	mounts, err := in.mounts(caPath)
+	if err != nil {
+		return startPlan{}, err
+	}
+	if err := f.homeMountpoints(in.homeExtra); err != nil {
+		return startPlan{}, err
+	}
+	runtime := ""
+	if r.opts.Runtime != nil {
+		runtime = r.opts.Runtime()
+	}
+	return startPlan{names: names, env: env, memory: memory, mounts: mounts, runtime: runtime}, nil
 }
 
 // sizeWords writes a cap in whole GiB or MiB when it is one, else in bytes.
@@ -910,19 +955,28 @@ func (r *Runner) mounts(f *Folder, extra []box.Mount, brokerMs []mount, caPath s
 	if caPath != "" {
 		ms = append(ms, mount{caPath, extraca.ContainerBundle, true})
 	}
+	if err := r.checkMounts(ms); err != nil {
+		return nil, err
+	}
+	return ms, nil
+}
+
+// checkMounts refuses a bind whose paths are not safe in docker's --mount CSV,
+// or whose source is not in a folder the box VM shares (boxvm.DataMounts).
+func (r *Runner) checkMounts(ms []mount) error {
 	shares := boxvm.DataMounts(r.opts.DataDir)
 	for _, m := range ms {
 		if why := box.MountUnsafe(m.host); why != "" {
-			return nil, fmt.Errorf("stepbox: mount %s: %s", m.host, why)
+			return fmt.Errorf("stepbox: mount %s: %s", m.host, why)
 		}
 		if why := box.MountUnsafe(m.box); why != "" {
-			return nil, fmt.Errorf("stepbox: mount target %s: %s", m.box, why)
+			return fmt.Errorf("stepbox: mount target %s: %s", m.box, why)
 		}
 		if !filepath.IsAbs(m.host) || filepath.Clean(m.host) != m.host || !underShare(m.host, shares) {
-			return nil, fmt.Errorf("stepbox: mount %s is not in a folder the box VM shares", m.host)
+			return fmt.Errorf("stepbox: mount %s is not in a folder the box VM shares", m.host)
 		}
 	}
-	return ms, nil
+	return nil
 }
 
 func underShare(p string, shares []boxvm.Mount) bool {
@@ -1141,7 +1195,25 @@ func RemoveOpenFolder(dataDir, id string) error {
 // a file or any other name is never listed, so it never becomes a removal. A
 // missing folder is none; a .appsteps that is not a real folder is an error.
 func (r *Runner) LeftoverRuns() ([]string, error) {
-	root, err := os.OpenRoot(filepath.Join(r.opts.DataDir, shareDir))
+	return listSteps(r.opts.DataDir, func(name string) (string, bool) { return name, hex16RE.MatchString(name) })
+}
+
+// OpenFolders lists the per-open folders under .appsteps (<data>/boxstate), by
+// id: the names open-<16 lowercase hex> that are real folders. It is for the
+// boot sweep that removes the ones no session holds (RemoveOpenFolder). A link,
+// a file or any other name is never listed. A missing folder is none; a
+// .appsteps that is not a real folder is an error.
+func OpenFolders(dataDir string) ([]string, error) {
+	return listSteps(dataDir, func(name string) (string, bool) {
+		id, ok := strings.CutPrefix(name, openPrefix)
+		return id, ok && hex16RE.MatchString(id)
+	})
+}
+
+// listSteps lists the real folders of .appsteps that pick accepts, as the
+// string pick gives, sorted.
+func listSteps(dataDir string, pick func(name string) (string, bool)) ([]string, error) {
+	root, err := os.OpenRoot(filepath.Join(dataDir, shareDir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -1162,8 +1234,11 @@ func (r *Runner) LeftoverRuns() ([]string, error) {
 		ents, err := d.ReadDir(256)
 		for _, e := range ents {
 			// The entry's own type: a link is not a folder here.
-			if e.IsDir() && hex16RE.MatchString(e.Name()) {
-				out = append(out, e.Name())
+			if !e.IsDir() {
+				continue
+			}
+			if id, ok := pick(e.Name()); ok {
+				out = append(out, id)
 			}
 		}
 		if errors.Is(err, io.EOF) {
