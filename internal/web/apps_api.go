@@ -1782,6 +1782,10 @@ type appPreviewSource struct {
 	// digest, as the Credentials view shows it), when AckRequired: what a
 	// tick sends back in acked to count.
 	AckFP string `json:"ack_fp,omitempty"`
+	// AckWarning: the server's own full-access warning for the connection
+	// (needs.FullAccessWarning), when AckRequired. The summary holds the same
+	// words; the dialog shows them by the box.
+	AckWarning string `json:"ack_warning,omitempty"`
 }
 
 type appPick struct {
@@ -1817,9 +1821,13 @@ func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.R
 		Picks: []appPick{}, Unmet: []AppsProblem{}, Actions: append([]string{}, res.Actions...),
 		Hosts: append([]string{}, res.Hosts...), Agent: res.Agent, Params: []appParamView{}}
 	for _, st := range res.Sources {
-		v.Sources = append(v.Sources, appPreviewSource{Name: st.Name, Label: st.Label, On: st.On, AWS: st.AWS,
+		ps := appPreviewSource{Name: st.Name, Label: st.Label, On: st.On, AWS: st.AWS,
 			Connection: st.Connection, AccountID: st.AccountID, Kind: st.Kind, Narrowed: st.Narrowed,
-			AckRequired: st.AckRequired, Acked: st.Acked, AckFP: st.FullAccessAck})
+			AckRequired: st.AckRequired, Acked: st.Acked, AckFP: st.FullAccessAck}
+		if st.AckRequired {
+			ps.AckWarning = needs.FullAccessWarning(st.Connection)
+		}
+		v.Sources = append(v.Sources, ps)
 	}
 	for _, p := range res.Picks {
 		v.Picks = append(v.Picks, appPick{Source: p.Source, Options: append([]string{}, p.Options...)})

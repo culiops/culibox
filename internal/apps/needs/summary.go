@@ -122,14 +122,20 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	for _, st := range r.Sources {
 		if st.On && st.AckRequired && !slices.Contains(warned, st.Connection) {
 			warned = append(warned, st.Connection)
-			parts = append(parts, fmt.Sprintf(fullAccessWarning, st.Connection))
+			parts = append(parts, FullAccessWarning(st.Connection))
 		}
 	}
 	return strings.Join(parts, " · ")
 }
 
-// fullAccessWarning is the warning of an sso_direct connection known to be
-// wider than read-only (founder's words, D4 fix round 1).
+// FullAccessWarning is the warning of an sso_direct connection known to be
+// wider than read-only (founder's words, D4 fix round 1). The summary holds
+// it, and the web preview sends it on its own, so the dialog shows these
+// words beside the box and never rebuilds them.
+func FullAccessWarning(connection string) string {
+	return fmt.Sprintf(fullAccessWarning, connection)
+}
+
 const fullAccessWarning = "Warning: the app's steps would get the full permission set of %s, not limited to the declared actions, and run without anyone watching"
 
 // notNarrowed is the known limit of an sso_direct connection (§8 layer 2).

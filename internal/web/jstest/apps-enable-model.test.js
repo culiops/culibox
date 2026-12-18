@@ -276,12 +276,28 @@ test("A4: a full-access connection: the founder's warning moves from the summary
   assert.strictEqual(w.refused, "");
 });
 
-test("A4: a warning the summary does not carry still gets plain words naming the risk", () => {
+test("A4 (m6): a warning the summary does not carry is the server's own words, not a second wording", () => {
   const st = fresh();
   round(st, reply({ sources: [ssoSource()], summary: "writes nothing" }));
   const a = M.appsEnView(st).ack[0];
-  assert.match(a.warning, /full permission set of prod-admin/);
-  assert.match(a.warning, /not limited to/);
+  assert.strictEqual(a.warning, WARN);
+  assert.strictEqual(M.appsEnWarnText("prod-admin"), WARN);
+});
+
+test("A4 (m6): the server's ack_warning is the box's warning as it is, and the summary's copy of it is dropped, whatever the connection is called", () => {
+  const conn = "prod \u00b7 admin, ro"; // the summary's own " · " separator and the ", " the old match looked for
+  const w = M.appsEnWarnText(conn);
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource({ connection: conn, ack_warning: w })], summary: "Reads Cost Explorer \u00b7 writes nothing \u00b7 " + w }));
+  const v = M.appsEnView(st);
+  assert.strictEqual(v.ack[0].warning, w);
+  assert.deepStrictEqual(v.summary, ["Reads Cost Explorer", "Writes nothing"], "the warning is shown once, by its box");
+  // A server word that differs from the client template wins: the dialog shows what the server said.
+  const st2 = fresh();
+  round(st2, reply({ sources: [ssoSource({ ack_warning: "Warning: the server's other words for prod-admin" })], summary: "writes nothing \u00b7 Warning: the server's other words for prod-admin" }));
+  const v2 = M.appsEnView(st2);
+  assert.strictEqual(v2.ack[0].warning, "Warning: the server's other words for prod-admin");
+  assert.deepStrictEqual(v2.summary, ["Writes nothing"]);
 });
 
 test("A4: no Credentials acknowledgement yet: the box is off, unticked, and points to Credentials first", () => {

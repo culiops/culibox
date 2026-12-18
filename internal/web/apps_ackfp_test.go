@@ -1,6 +1,7 @@
 package web
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -53,5 +54,54 @@ func TestAppsAckFingerprint(t *testing.T) {
 	in, _ := g.st.FindInstance("proj", "fixture")
 	if strings.Contains(in.Acks, "sso") {
 		t.Fatalf("an old tick was stored: %s", in.Acks)
+	}
+}
+
+// m6 (slice F review): the preview carries the server's own full-access
+// warning for each source that needs the acknowledgement, so the dialog shows
+// the same words beside the box and never rebuilds them. A source that does not
+// need it carries none.
+func TestAppsPreviewCarriesTheFullAccessWarning(t *testing.T) {
+	g := newAppsRig(t)
+	g.pmu.Lock()
+	g.projs["proj"] = needs.Project{AWSConnections: []needs.AWSConn{{Name: "sso", Kind: needs.KindSSODirect,
+		AccountID: "111122223333", Region: "us-east-1", FullAccessAck: "dg1"}},
+		Account: "work", AccountHasToken: true, EffectiveEgress: needs.Egress{Open: true}}
+	g.pmu.Unlock()
+	var p appPreview
+	g.decode(g.call("POST", "/api/projects/proj/apps/fixture/preview", `{}`), &p)
+	s := p.Sources[0]
+	if !s.AckRequired || s.AckWarning != needs.FullAccessWarning("sso") {
+		t.Fatalf("ack_warning %q for %+v", s.AckWarning, s)
+	}
+	if !strings.Contains(p.Summary, s.AckWarning) {
+		t.Fatalf("the summary does not hold the same words:\n%s\nvs\n%s", p.Summary, s.AckWarning)
+	}
+	g.pmu.Lock()
+	g.projs["proj"] = needs.Project{AWSConnections: []needs.AWSConn{{Name: "sso", Kind: needs.KindSSODirect,
+		AccountID: "111122223333", Region: "us-east-1"}},
+		Account: "work", AccountHasToken: true, EffectiveEgress: needs.Egress{Open: true}}
+	g.pmu.Unlock()
+	var q appPreview
+	g.decode(g.call("POST", "/api/projects/proj/apps/fixture/preview", `{}`), &q)
+	if s := q.Sources[0]; s.AckRequired || s.AckWarning != "" {
+		t.Fatalf("no ack needed, no warning: %+v", s)
+	}
+}
+
+// m6: the dialog's own template for the warning (a reply that lacks ack_warning)
+// is the server's string, word for word, so no second wording can drift in.
+func TestAppsEnableJSWarningTemplateIsTheServers(t *testing.T) {
+	src, err := os.ReadFile("static/appsenable.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre, post, ok := strings.Cut(needs.FullAccessWarning("\x00"), "\x00")
+	if !ok {
+		t.Fatal("the server's warning has no connection slot")
+	}
+	want := `"` + pre + `" + conn + "` + post + `"`
+	if !strings.Contains(string(src), want) {
+		t.Fatalf("appsenable.js does not build the server's warning: want %s", want)
 	}
 }

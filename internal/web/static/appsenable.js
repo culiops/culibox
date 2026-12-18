@@ -22,7 +22,11 @@ const APPS_EN_PICK_FIRST = "Choose an AWS connection first";
 const APPS_EN_POSTING = "Saving…";
 // The server joins the summary's parts with this (internal/apps/needs/summary.go summarize).
 const APPS_EN_SEP = " · ";
-const APPS_EN_WARN_PREFIX = "Warning: ";
+// The founder's full-access warning is the server's (internal/apps/needs FullAccessWarning), sent as the source's ack_warning. This
+// template is only for a reply that lacks it; a Go test pins it to the server's string (apps_ackfp_test.go).
+function appsEnWarnText(conn) {
+  return "Warning: the app's steps would get the full permission set of " + conn + ", not limited to the declared actions, and run without anyone watching";
+}
 
 const appsEnStr = (v) => (typeof v === "string" ? v : "");
 const appsEnArr = (v) => (Array.isArray(v) ? v : []);
@@ -169,8 +173,9 @@ function appsEnParamValues(st) {
   return { params: out, err: "" };
 }
 
-// appsEnAck: the A4 box of each full-access sso_direct connection a source that is on uses, once per connection.
-function appsEnAck(st, r, segs) {
+// appsEnAck: the A4 box of each full-access sso_direct connection a source that is on uses, once per connection. `shown` collects the
+// warnings the boxes show, so the summary does not repeat them.
+function appsEnAck(st, r, shown) {
   const out = [];
   const seen = new Set();
   for (const s of appsEnArr(r.sources)) {
@@ -179,10 +184,9 @@ function appsEnAck(st, r, segs) {
     if (conn === "" || seen.has(conn)) continue;
     seen.add(conn);
     if (s.ack_required === true) {
-      // The founder's warning is the summary's own part for this connection; it is shown here, by its box, instead of in the list.
-      const at = segs.findIndex((g) => g.startsWith(APPS_EN_WARN_PREFIX) && g.includes(" of " + conn + ","));
-      const warning = at >= 0 ? segs.splice(at, 1)[0]
-        : "Full access: the app's steps would get the full permission set of " + conn + ", not limited to the declared actions, and run without anyone watching";
+      // The founder's warning is the server's, and the summary holds the same words; it is shown here, by its box, instead of in the list.
+      const warning = appsEnStr(s.ack_warning) || appsEnWarnText(conn);
+      shown.push(warning);
       out.push({
         connection: conn, warning, risk: APPS_EN_RISK, label: "Let " + st.app + " use the full access of " + conn,
         checked: Object.prototype.hasOwnProperty.call(st.acked, conn), disabled: false, credsFirst: false, link: "",
@@ -217,8 +221,12 @@ function appsEnView(st) {
     retry: !r && !st.inflight && st.err !== "",
   };
   if (!r) return v;
-  const segs = appsEnStr(r.summary).split(APPS_EN_SEP).map((s) => s.trim()).filter(Boolean);
-  v.ack = appsEnAck(st, r, segs);
+  const shown = [];
+  v.ack = appsEnAck(st, r, shown);
+  // Cut each shown warning out of the summary before it is split: a connection named with the separator would split its own warning.
+  let text = appsEnStr(r.summary);
+  for (const w of shown) text = text.replace(w, "");
+  const segs = text.split(APPS_EN_SEP).map((s) => s.trim()).filter(Boolean);
   v.summary = segs.map(appsEnCap);
   const actions = appsEnArr(r.actions).filter((a) => typeof a === "string" && a !== "");
   if (actions.length) v.actions = "AWS actions: " + actions.join(", ");
@@ -277,7 +285,7 @@ if (typeof module !== "undefined" && module.exports) {
   if (typeof APPS_SSO_NOTE === "undefined") globalThis.APPS_SSO_NOTE = require("./appsmodel.js").APPS_SSO_NOTE;
   module.exports = {
     appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,
-    appsEnParamValues, appsEnFit, appsEnSeed, appsEnStale,
+    appsEnParamValues, appsEnFit, appsEnSeed, appsEnStale, appsEnWarnText,
     APPS_EN_READING, APPS_EN_FAILED, APPS_EN_TRIAL_NOTE, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
   };
 }
