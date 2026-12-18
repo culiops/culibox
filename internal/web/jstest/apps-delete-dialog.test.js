@@ -31,7 +31,7 @@ function page(over) {
   dlg.open = false;
   dlg.showModal = () => { dlg.open = true; box.modals++; };
   dlg.close = () => { if (!dlg.open) return; dlg.open = false; dlg.dispatchEvent({ type: "close" }); };
-  const els = { "app-delete-modal": dlg, "appdel-title": mk("span"), "appdel-body": mk("div"), "appdel-go": mk("button") };
+  const els = { "app-delete-modal": dlg, "appdel-title": mk("span"), "appdel-body": mk("div"), "appdel-go": mk("button"), "appdel-x": mk("button"), "appdel-cancel": mk("button") };
   dom.getElementById = (id) => els[id] || null;
   dom.createElement = mk;
   dom.createTextNode = (t) => new Text(String(t));
@@ -49,6 +49,8 @@ function page(over) {
     },
     pfappRegisterHook: (name, fn) => { box.hooks[name] = fn; },
     pfappReload: (name) => { box.reloads.push(name); },
+    // pfv-apps.js's card state: the held project, and the refusals shown on a card.
+    pfappState: { name: "infra-prod" }, pfappUI: { errs: {} }, repaints: 0, pfappRepaint: () => { box.repaints++; },
   });
   box.globalThis = box;
   const ctx = vm.createContext(box);
@@ -145,7 +147,7 @@ test("Export is a plain download: an anchor to GET …/export is followed; nothi
   assert.deepStrictEqual(t.box.fetches, [], "never read through api()");
   assert.strictEqual(t.dlg.all("a", []).length, 0, "the anchor is gone after the click");
   assert.strictEqual(go(t).disabled, false, "Export pressed: Delete is on");
-  assert.match(texts(body(t), "appdel-exnote")[0], /culibox-app-cost-watch\.zip/);
+  assert.strictEqual(texts(body(t), "appdel-exnote")[0], "Export started: check your downloads for culibox-app-cost-watch.zip before you delete.");
 });
 
 test("Export waits for the facts: its button is off while they are read, so no stale export is taken", async () => {
@@ -274,4 +276,71 @@ test("pfv-appsdelete.js defines pfappdelOpen as a page global (vm, no require), 
   const t = page();
   assert.strictEqual(t.run("typeof pfappdelOpen"), "function");
   assert.strictEqual(t.run("typeof module + typeof require"), "undefinedundefined");
+});
+
+// F5 review: the dialog could be closed while the delete was out, and a later refusal was dropped with nothing on screen.
+test("Cancel and the x are off while the delete is out, and on again after a refusal", async () => {
+  let release;
+  const t = page({ postHold: new Promise((r) => { release = r; }) });
+  await open(t, FACTS);
+  await tickBoxSkip(t);
+  assert.strictEqual(t.els["appdel-x"].disabled, false);
+  assert.strictEqual(t.els["appdel-cancel"].disabled, false);
+  const p = go(t).onclick();
+  await tick();
+  assert.strictEqual(t.els["appdel-x"].disabled, true, "the x");
+  assert.strictEqual(t.els["appdel-cancel"].disabled, true, "Cancel");
+  release();
+  await p;
+  await tick();
+  const t2 = page({ postFail: apiErr("this app is running; wait for the run to end", 409, "busy") });
+  await open(t2, FACTS);
+  await tickBoxSkip(t2);
+  await press(t2);
+  assert.strictEqual(t2.els["appdel-x"].disabled, false, "back on after a refusal");
+  assert.strictEqual(t2.els["appdel-cancel"].disabled, false);
+});
+
+test("Esc (the dialog's cancel event) is refused while the delete is out, and allowed otherwise", async () => {
+  let release;
+  const t = page({ postHold: new Promise((r) => { release = r; }) });
+  await open(t, FACTS);
+  await tickBoxSkip(t);
+  assert.strictEqual(t.dlg.dispatchEvent({ type: "cancel" }), true, "allowed while nothing is out");
+  const p = go(t).onclick();
+  await tick();
+  assert.strictEqual(t.dlg.dispatchEvent({ type: "cancel" }), false, "refused while the delete is out");
+  release();
+  await p;
+});
+
+test("closed by another way (the backdrop) while the delete is out: a later refusal shows on the card, never silently", async () => {
+  let fail;
+  const t = page({ postHold: new Promise((_, rej) => { fail = rej; }) });
+  await open(t, FACTS);
+  await tickBoxSkip(t);
+  const p = go(t).onclick();
+  await tick();
+  t.dlg.close();
+  fail(apiErr("this app is running; wait for the run to end", 409, "busy"));
+  await p;
+  await tick();
+  assert.strictEqual(t.box.pfappUI.errs["cost-watch"], "this app is running; wait for the run to end");
+  assert.ok(t.box.repaints >= 1, "the card was drawn again");
+  assert.deepStrictEqual(t.box.reloads, ["infra-prod"], "and read again");
+});
+
+test("a refusal after the person moved to another project is not shown on that project's card", async () => {
+  let fail;
+  const t = page({ postHold: new Promise((_, rej) => { fail = rej; }) });
+  await open(t, FACTS);
+  await tickBoxSkip(t);
+  const p = go(t).onclick();
+  await tick();
+  t.dlg.close();
+  t.box.pfappState.name = "other-project";
+  fail(apiErr("this app is running; wait for the run to end", 409, "busy"));
+  await p;
+  await tick();
+  assert.deepStrictEqual(t.box.pfappUI.errs, {});
 });

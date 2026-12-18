@@ -125,12 +125,12 @@ function appsDelView(st) {
   const ready = appsDelReady(st);
   return {
     title: "Delete " + st.app + "?",
-    lead: "This deletes " + st.app + " from " + st.project + ": its run history, saved reports, saved data and paid-API spending record. It cannot be undone.",
+    lead: "This deletes " + st.app + " from " + st.project + ": its run history, saved reports, saved data, set-up and approval. It cannot be undone. This month's paid-API spending stays counted, so turning it on again starts a trial.",
     facts: st.facts ? appsDelFactLines(st.facts) : [],
     stays: "The project itself stays.",
     exportLabel: st.exported ? "Export again" : APPSDEL_EXPORT_LABEL,
     exportNote: st.exported
-      ? "The export is on its way: look for culibox-app-" + st.app + ".zip in your downloads."
+      ? "Export started: check your downloads for culibox-app-" + st.app + ".zip before you delete."
       : "The export is a zip of its saved data and its reports, to keep before you delete.",
     exported: st.exported,
     tick: { label: APPSDEL_TICK_LABEL, checked: st.skip },

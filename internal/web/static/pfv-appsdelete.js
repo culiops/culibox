@@ -34,6 +34,8 @@ function pfappdelWire(d) {
   if (d.__pfappdelWired) return;
   d.__pfappdelWired = true;
   d.addEventListener("close", () => { pfappdelSt = null; });
+  // Esc while the delete is out would hide its answer: it stays open until the server has answered.
+  d.addEventListener("cancel", (e) => { if (pfappdelSt && pfappdelSt.posting) e.preventDefault(); });
   const go = document.getElementById("appdel-go");
   if (go) go.onclick = () => pfappdelGo();
 }
@@ -96,7 +98,11 @@ async function pfappdelGo() {
   try {
     await api("/api/projects/" + encodeURIComponent(st.project) + "/apps/" + encodeURIComponent(st.app) + "/delete", pfappdelPost(appsDelConfirmBody(st)));
   } catch (e) {
-    if (pfappdelSt !== st) return;
+    if (pfappdelSt !== st) {
+      // The dialog was closed by a way that cannot be held back (the backdrop): the refusal is not dropped, it shows on the card.
+      pfappdelLate(st, e);
+      return;
+    }
     if (appsDelRefused(st, e) === "reread") pfappdelRead();
     else pfappdelPaint();
     return;
@@ -108,6 +114,17 @@ async function pfappdelGo() {
     const d = document.getElementById(PFAPPDEL_ID);
     if (d && d.open) d.close();
   }
+}
+
+// pfappdelLate: the delete failed after its dialog was closed. The words go on the app's card (as every refusal of a card does), when that
+// project is still the one on screen, and the block is read again.
+function pfappdelLate(st, e) {
+  appsDelRefused(st, e);
+  if (typeof pfappState !== "undefined" && pfappState.name === st.project && typeof pfappUI !== "undefined") {
+    pfappUI.errs[st.app] = st.err;
+    if (typeof pfappRepaint === "function") pfappRepaint();
+  }
+  if (typeof pfappReload === "function") pfappReload(st.project);
 }
 
 // --- drawing -----------------------------------------------------------------------------------------------------------------------------
@@ -134,6 +151,11 @@ function pfappdelPaint() {
     go.disabled = !v.ready.ok;
     if (v.ready.ok) go.removeAttribute("title");
     else go.setAttribute("title", v.ready.why);
+  }
+  // Closing is held back while the delete is out: its answer is shown here.
+  for (const id of ["appdel-x", "appdel-cancel"]) {
+    const b = document.getElementById(id);
+    if (b) b.disabled = st.posting;
   }
   const host = document.getElementById("appdel-body");
   if (!host) return;

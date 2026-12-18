@@ -111,7 +111,11 @@ test("the words say project, never profile, say it cannot be undone, and name wh
   assert.match(v.lead, /cannot be undone/);
   assert.match(v.lead, /infra-prod/);
   assert.match(v.lead, /run history/);
-  assert.match(v.lead, /spending record/);
+  assert.match(v.lead, /set-up and approval/);
+  // The month's paid-API money is not deleted with the app: the limit still holds, so the words say it stays counted.
+  assert.match(v.lead, /This month's paid-API spending stays counted/);
+  assert.match(v.lead, /turning it on again starts a trial/);
+  assert.doesNotMatch(v.lead, /spending record/);
   assert.match(v.stays, /project itself stays/);
   assert.strictEqual(v.exportLabel, "Export first");
   assert.strictEqual(v.tick.label, "Delete without exporting");
@@ -124,7 +128,7 @@ test("the Export line says what happened once pressed, and what it holds", () =>
   assert.strictEqual(M.appsDelView(st).exported, false);
   M.appsDelExported(st);
   assert.strictEqual(M.appsDelView(st).exported, true);
-  assert.match(M.appsDelView(st).exportNote, /culibox-app-cost-watch\.zip/);
+  assert.strictEqual(M.appsDelView(st).exportNote, "Export started: check your downloads for culibox-app-cost-watch.zip before you delete.");
 });
 
 test("after Export the button says Export again; the export of one set of facts is not the export of another", () => {
