@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/robfig/cron/v3"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -267,6 +268,10 @@ func (v *validator) sources() {
 			for i, a := range src.AWS.Actions {
 				if !actionRE.MatchString(a) {
 					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q must be one exact action like ce:GetCostAndUsage (no *)", a)
+				} else if awsscope.DeniedByScope(a) {
+					// The step's session policy keeps the project's fences (R1),
+					// which deny it: refuse at load, not AccessDenied at run time.
+					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q is denied to every app step by CuliBox's own AWS fences (secret and data reads, kms:Decrypt, S3 object reads)", a)
 				}
 			}
 		}

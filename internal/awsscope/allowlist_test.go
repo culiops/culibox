@@ -202,3 +202,67 @@ func TestAllowListFourActionsFit(t *testing.T) {
 		t.Fatalf("%d chars", len(p))
 	}
 }
+
+// With no s3_read the S3 object-read Deny covers every resource (Resource
+// "*", no NotResource): an app on a project with no s3_read reads no object
+// (D3 review m1).
+func TestAllowListS3DenyCoversEverythingWithoutS3Read(t *testing.T) {
+	for _, s3Read := range [][]string{nil, {}} {
+		p, err := AllowListPolicy("aws", []string{"ce:GetCostAndUsage"}, s3Read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d struct {
+			Statement []map[string]any
+		}
+		if err := json.Unmarshal([]byte(p), &d); err != nil {
+			t.Fatal(err)
+		}
+		if len(d.Statement) != 4 {
+			t.Fatalf("statements: %s", p)
+		}
+		s3 := d.Statement[1]
+		acts, _ := s3["Action"].([]any)
+		if s3["Effect"] != "Deny" || s3["Resource"] != "*" || s3["NotResource"] != nil ||
+			!slices.Contains(acts, any("s3:GetObject")) || !slices.Contains(acts, any(s3ExpressSession)) {
+			t.Fatalf("s3_read %v: S3 deny %v, want Resource \"*\" and no NotResource: %s", s3Read, s3, p)
+		}
+	}
+}
+
+// DeniedByScope names exactly the actions the allow-list policy's Deny blocks
+// carry, in any case, and nothing an app may declare.
+func TestDeniedByScopeIsTheDenyBlocks(t *testing.T) {
+	p, err := AllowListPolicy("aws", []string{"ce:GetCostAndUsage"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d struct{ Statement []map[string]any }
+	if err := json.Unmarshal([]byte(p), &d); err != nil {
+		t.Fatal(err)
+	}
+	var denied []string
+	for _, s := range d.Statement[1:] {
+		switch a := s["Action"].(type) {
+		case string:
+			denied = append(denied, a)
+		case []any:
+			for _, x := range a {
+				denied = append(denied, x.(string))
+			}
+		}
+	}
+	if len(denied) < 15 {
+		t.Fatalf("deny actions %q", denied)
+	}
+	for _, a := range denied {
+		if !DeniedByScope(a) || !DeniedByScope(strings.ToLower(a)) {
+			t.Errorf("DeniedByScope(%q) = false", a)
+		}
+	}
+	for _, a := range []string{"ce:GetCostAndUsage", "ce:GetTags", "s3:ListBucket", "kms:Encrypt", "sts:GetCallerIdentity", "s3:GetObjectTagging"} {
+		if DeniedByScope(a) {
+			t.Errorf("DeniedByScope(%q) = true", a)
+		}
+	}
+}

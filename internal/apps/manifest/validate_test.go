@@ -202,6 +202,26 @@ func TestValidate(t *testing.T) {
 		{"aws action no colon", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "GetCostAndUsage" }, []string{`source "demo"`, "aws.actions[0]"}},
 		{"aws action space", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "ce:Get Cost" }, []string{`source "demo"`, "aws.actions[0]"}},
 		{"aws no actions", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions = nil }, []string{`source "demo"`, "aws.actions"}},
+		// D3 review m2: an action the allow-list policy's Deny blocks (the
+		// investigate scope's) deny anyway fails at load, not at run time.
+		{"aws action data read", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[1] = "secretsmanager:GetSecretValue"
+		}, []string{`source "demo"`, "aws.actions[1]", "secretsmanager:GetSecretValue", "denied"}},
+		{"aws action ssm value", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "ssm:GetParametersByPath"
+		}, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action dynamodb item", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "dynamodb:Scan" }, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action kms decrypt", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "kms:Decrypt" }, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action s3 object read", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "s3:GetObject" }, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action s3 object version", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "s3:GetObjectVersion"
+		}, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action s3express session", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "s3express:CreateSession"
+		}, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action denied any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "secretsmanager:getSecretValue"
+		}, []string{`source "demo"`, "aws.actions[0]", "denied"}},
 		{"paid usd zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.USDPerRequest = 0 }, []string{`source "demo"`, "paid_api.usd_per_request"}},
 		{"paid run requests zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.PerRunRequests = 0 }, []string{`source "demo"`, "paid_api.per_run_requests"}},
 		{"paid month zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.PerMonthUSD = 0 }, []string{`source "demo"`, "paid_api.per_month_usd"}},
