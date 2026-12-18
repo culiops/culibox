@@ -111,6 +111,19 @@ func TestCopyKeptConvRefusesWhatIsNotPlain(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("aws_secret_access_key = x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// parentLink moves the folder at inst/<parts...> aside and puts a link to it in its place.
+	parentLink := func(parts ...string) func(t *testing.T, data string) {
+		return func(t *testing.T, data string) {
+			keptConvFile(t, data, "-work/a.jsonl", "a")
+			dir := filepath.Join(append([]string{data, "apps", openInst}, parts...)...)
+			if err := os.Rename(dir, dir+".real"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Base(dir)+".real", dir); err != nil { // relative: os.Root itself follows it inside the folder
+				t.Fatal(err)
+			}
+		}
+	}
 	cases := map[string]func(t *testing.T, data string){
 		"file link": func(t *testing.T, data string) {
 			p := keptConvFile(t, data, "-work/a.jsonl", "a")
@@ -137,13 +150,17 @@ func TestCopyKeptConvRefusesWhatIsNotPlain(t *testing.T) {
 				t.Skipf("no hard link across these folders: %v", err)
 			}
 		},
+		// F6 review m2: a link at any parent of conv/ is refused too (runs/, runs/<run>, runs/<run>/<step>).
+		"runs a link":        parentLink("runs"),
+		"run folder a link":  parentLink("runs", openRun),
+		"step folder a link": parentLink("runs", openRun, openStep),
 		"conv itself a link": func(t *testing.T, data string) {
 			keptConvFile(t, data, "-work/a.jsonl", "a")
 			conv := filepath.Join(data, "apps", openInst, "runs", openRun, openStep, "conv")
 			if err := os.Rename(conv, conv+".real"); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(conv+".real", conv); err != nil {
+			if err := os.Symlink(filepath.Base(conv)+".real", conv); err != nil {
 				t.Fatal(err)
 			}
 		},

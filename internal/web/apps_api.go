@@ -744,19 +744,21 @@ type appCard struct {
 	PauseReason string `json:"pause_reason,omitempty"`
 	Approved    bool   `json:"approved"`
 	// ApproveRun and NeedsHash are what Approve posts (waiting_approval).
-	ApproveRun     string           `json:"approve_run,omitempty"`
-	NeedsHash      string           `json:"needs_hash,omitempty"`
-	Running        *appRunView      `json:"running,omitempty"`
-	LastRun        *appRunView      `json:"last_run,omitempty"`
-	LastTrial      *appRunView      `json:"last_trial,omitempty"`
-	Problems       []AppsProblem    `json:"problems"`
-	SignIn         *appSignInView   `json:"sign_in,omitempty"`
-	RunNowLeft     *int             `json:"run_now_left"`
-	Budget         *appBudgetView   `json:"budget,omitempty"`
-	Schedule       *appScheduleView `json:"schedule,omitempty"`
-	OpenFindings   *int             `json:"open_findings"`
-	FindingsRun    string           `json:"findings_run,omitempty"`
-	SSOConnections []string         `json:"sso_connections"`
+	ApproveRun   string           `json:"approve_run,omitempty"`
+	NeedsHash    string           `json:"needs_hash,omitempty"`
+	Running      *appRunView      `json:"running,omitempty"`
+	LastRun      *appRunView      `json:"last_run,omitempty"`
+	LastTrial    *appRunView      `json:"last_trial,omitempty"`
+	Problems     []AppsProblem    `json:"problems"`
+	SignIn       *appSignInView   `json:"sign_in,omitempty"`
+	RunNowLeft   *int             `json:"run_now_left"`
+	Budget       *appBudgetView   `json:"budget,omitempty"`
+	Schedule     *appScheduleView `json:"schedule,omitempty"`
+	OpenFindings *int             `json:"open_findings"`
+	FindingsRun  string           `json:"findings_run,omitempty"`
+	// ReportRun is the newest ended run that kept a report.md (a plain file): the run the card's "Latest report" opens. None: absent.
+	ReportRun      string   `json:"report_run,omitempty"`
+	SSOConnections []string `json:"sso_connections"`
 }
 
 func rfc(t time.Time) string {
@@ -884,6 +886,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		}
 	}
 	c.OpenFindings, c.FindingsRun = e.findings(in, runs)
+	c.ReportRun = e.reportRun(in, runs)
 	if e.Sched != nil {
 		if n, err := e.Sched.RunNowLeft(in.ID); err == nil {
 			c.RunNowLeft = &n
@@ -1099,6 +1102,36 @@ func stepIDs(rows []store.Step) []string {
 		}
 	}
 	return out
+}
+
+// reportRun is the newest ended run (of the newest appsFindingsRuns) with a report.md in one of its steps, read the way the run's
+// detail reads it (state.OpenPlain: no link, a plain file, within the report cap). "" when there is none or the folder is not there.
+func (e *AppsEngine) reportRun(in store.Instance, runs []store.Run) string {
+	root, err := e.openInstanceRoot(in)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	looked := 0
+	for _, r := range runs {
+		if r.State == store.StateRunning || r.State == store.StateSkipped {
+			continue
+		}
+		if looked++; looked > appsFindingsRuns {
+			break
+		}
+		steps, err := e.Store.ListSteps(r.ID)
+		if err != nil {
+			continue
+		}
+		for _, st := range stepIDs(steps) {
+			if f, err := state.OpenPlain(root, filepath.Join("runs", r.ID, st, "report.md"), state.MaxReportBytes); err == nil {
+				f.Close()
+				return r.ID
+			}
+		}
+	}
+	return ""
 }
 
 // findings is the open-finding count of the newest report.json among the
@@ -1514,6 +1547,13 @@ func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
 			kind[st.ID] = st.Kind
 		}
 	}
+	// The instance folder is opened once: the conversation check of each step (convKept) and the report check below read it.
+	root, rerr := e.openInstanceRoot(in)
+	if rerr == nil {
+		defer root.Close()
+	} else {
+		root = nil
+	}
 	d := appRunDetail{Run: runView(run), NeedsHash: run.NeedsHash, Model: run.Model, Retries: run.AgentRetries,
 		Check: run.CheckResult, Steps: []appStepView{}, Map: []appMapStep{},
 		DeclaredIsCurrent: run.NeedsHash != "" && run.NeedsHash == in.NeedsHash}
@@ -1532,7 +1572,7 @@ func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
 		// top of the step folder (the endpoint opens that one). A step the
 		// manifest does not have is refused by the endpoint too.
 		if l, ok := lastAttempt(rows, st.Step); ok && l.Attempt == st.Attempt && (m == nil || v.Kind != "") {
-			v.CanOpen = e.canOpen(st, v.Kind)
+			v.CanOpen = e.canOpen(st, v.Kind, convKept(root, run.ID, st.Step))
 		}
 		d.Steps = append(d.Steps, v)
 	}
@@ -1550,7 +1590,7 @@ func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
 		}
 	}
 	d.Measured = e.measured(in, run, rows, m)
-	if root, err := e.openInstanceRoot(in); err == nil {
+	if root != nil {
 		for _, st := range stepIDs(rows) {
 			if f, err := state.OpenPlain(root, filepath.Join("runs", run.ID, st, "report.md"), state.MaxReportBytes); err == nil {
 				f.Close()
@@ -1558,7 +1598,6 @@ func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
 				break
 			}
 		}
-		root.Close()
 	}
 	writeJSON(w, http.StatusOK, d)
 }

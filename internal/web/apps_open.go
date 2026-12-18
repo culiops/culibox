@@ -17,6 +17,8 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/runner"
@@ -94,12 +96,25 @@ func openTooBigMsg() string {
 // canOpen is whether the page offers Open session on a step row: the session
 // layer is there and the step is a finished agent step with a conversation id
 // (the step rule the endpoint holds too).
-func (e *AppsEngine) canOpen(st store.Step, kind string) bool {
-	if e == nil || e.OpenSession == nil {
+//
+// kept is whether conv/ of the step is a folder in the instance folder (convKept): a step whose conversation was not kept (over a size
+// limit, or not kept safely) would only end in the endpoint's refusal.
+func (e *AppsEngine) canOpen(st store.Step, kind string, kept bool) bool {
+	if e == nil || e.OpenSession == nil || !kept {
 		return false
 	}
 	_, _, refused := openStepRefusal(st, kind)
 	return !refused
+}
+
+// convKept is whether runs/<run>/<step>/conv is a folder under root. A no-follow stat of the last component, not a copy: the endpoint
+// itself checks every level when it copies. root nil (no instance folder) is no.
+func convKept(root *os.Root, run, step string) bool {
+	if root == nil {
+		return false
+	}
+	fi, err := root.Lstat(filepath.Join("runs", run, step, "conv"))
+	return err == nil && fi.IsDir()
 }
 
 // openStepRefusal is the step-level rule of Open session, shared by the

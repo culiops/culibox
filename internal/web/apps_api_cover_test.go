@@ -320,3 +320,51 @@ func TestAppsRunDetailSaysWhetherDeclaredIsCurrent(t *testing.T) {
 		t.Fatalf("a run under older needs: %v", v)
 	}
 }
+
+// Spec 10.7 (controller ruling): the card says which run has the latest report, so its page can offer "Latest report". It is the newest
+// ended run that kept a report.md as a plain file; none, no field.
+func TestAppsCardNamesTheRunOfTheLatestReport(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	if c := g.card("proj"); c.ReportRun != "" {
+		t.Fatalf("no run yet: report_run %q", c.ReportRun)
+	}
+	older := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	if c := g.card("proj"); c.ReportRun != "" {
+		t.Fatalf("a run with no report.md: report_run %q", c.ReportRun)
+	}
+	g.keep(in, older.ID, "report", "report.md", "# Older")
+	if c := g.card("proj"); c.ReportRun != older.ID {
+		t.Fatalf("report_run %q, want %s", c.ReportRun, older.ID)
+	}
+	// A newer run without a report does not hide the older run's.
+	g.now = g.now.Add(time.Hour)
+	newer := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	if c := g.card("proj"); c.ReportRun != older.ID {
+		t.Fatalf("newer run without a report: report_run %q", c.ReportRun)
+	}
+	// The newest that has one wins.
+	g.keep(in, newer.ID, "report", "report.md", "# Newer")
+	if c := g.card("proj"); c.ReportRun != newer.ID {
+		t.Fatalf("report_run %q, want the newer %s", c.ReportRun, newer.ID)
+	}
+	// A report that is a link is no report.
+	if err := os.Remove(filepath.Join(g.data, "apps", in.ID, "runs", newer.ID, "report", "report.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../"+older.ID+"/report/report.md", filepath.Join(g.data, "apps", in.ID, "runs", newer.ID, "report", "report.md")); err != nil {
+		t.Fatal(err)
+	}
+	if c := g.card("proj"); c.ReportRun != older.ID {
+		t.Fatalf("a linked report: report_run %q", c.ReportRun)
+	}
+	// Retention took both folders: no report left.
+	for _, id := range []string{older.ID, newer.ID} {
+		if err := os.RemoveAll(filepath.Join(g.data, "apps", in.ID, "runs", id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := g.card("proj"); c.ReportRun != "" {
+		t.Fatalf("nothing kept: report_run %q", c.ReportRun)
+	}
+}

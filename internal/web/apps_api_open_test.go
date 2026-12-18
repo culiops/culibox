@@ -292,15 +292,13 @@ func TestAppsOpenSessionRefusals(t *testing.T) {
 			return std(o)
 		}, 422, "conv_unsafe", "not a plain file"},
 		{"conversation too big", func(o *openRig) string {
-			e, f, tot := runner.ConvCaps()
-			_ = e
-			_ = f
-			_ = tot
-			// A sparse file over the whole-conversation cap: the kept folder
+			// A sparse file one byte over the per-file cap: the kept folder
 			// never holds one (the runner refuses it), so a planted one is
-			// refused here too.
+			// refused here too. The entry and total caps are the runner's
+			// tests (TestCopyKeptConv...); the endpoint shares that code path.
+			_, perFile, _ := runner.ConvCaps()
 			p := o.plant("-work/big.jsonl", "")
-			if err := os.Truncate(p, 16<<20+1); err != nil {
+			if err := os.Truncate(p, perFile+1); err != nil {
 				o.t.Fatal(err)
 			}
 			return std(o)
@@ -521,5 +519,55 @@ func TestAppsRunDetailOffersOpenSession(t *testing.T) {
 	}
 	if got := detail(); got["think"][1] {
 		t.Error("Open session is offered with no session layer")
+	}
+}
+
+// F6 review m5: the button is offered only for a step whose conversation was kept (conv/ is a folder at the top of the step's folder). The
+// check is a no-follow stat, not a copy: a link in its place is not a folder.
+func TestAppsRunDetailDoesNotOfferOpenWithoutAKeptConversation(t *testing.T) {
+	o := newOpenRig(t)
+	offered := func() bool {
+		var d struct {
+			Steps []struct {
+				Step    string `json:"step"`
+				CanOpen bool   `json:"can_open"`
+			} `json:"steps"`
+		}
+		o.decode(o.call("GET", "/api/projects/proj/apps/fixture/runs/"+o.run.ID, ""), &d)
+		for _, s := range d.Steps {
+			if s.Step == "think" {
+				return s.CanOpen
+			}
+		}
+		t.Fatal("no think step")
+		return false
+	}
+	if !offered() {
+		t.Fatal("a kept conversation does not offer Open session")
+	}
+	// Over a size limit: the runner kept nothing at conv/.
+	if err := os.RemoveAll(o.conv); err != nil {
+		t.Fatal(err)
+	}
+	if offered() {
+		t.Error("Open session is offered for a conversation that was not kept")
+	}
+	// A link where the folder should be is not a kept conversation either.
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, o.conv); err != nil {
+		t.Fatal(err)
+	}
+	if offered() {
+		t.Error("Open session is offered over a link")
+	}
+	// A plain file is not a folder.
+	if err := os.Remove(o.conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(o.conv, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if offered() {
+		t.Error("Open session is offered over a plain file")
 	}
 }
