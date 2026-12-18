@@ -104,13 +104,14 @@ type fakeRunner struct {
 	reqs    []runner.Request
 	block   chan struct{} // nil: runs end at once
 	err     error         // returned before the claim, like runner's refusals
+	late    error         // returned after the claim with the row, like runner's store failures
 	started chan runner.Request
 }
 
 func (f *fakeRunner) Run(ctx context.Context, req runner.Request) (store.Run, error) {
 	f.mu.Lock()
 	f.reqs = append(f.reqs, req)
-	err, block := f.err, f.block
+	err, block, late := f.err, f.block, f.late
 	f.mu.Unlock()
 	if err != nil {
 		return store.Run{}, err
@@ -131,6 +132,9 @@ func (f *fakeRunner) Run(ctx context.Context, req runner.Request) (store.Run, er
 	row.State, row.EndedAt = store.StateSucceeded, f.clock.Now()
 	if ctx.Err() != nil {
 		row.State, row.Class, row.Reason = store.StateFailed, store.ClassCrash, "CuliBox stopped"
+	}
+	if late != nil {
+		return row, late
 	}
 	return row, f.st.UpdateRun(row)
 }
@@ -178,6 +182,8 @@ type rig struct {
 	app   *catalog.App
 	sch   *Scheduler
 	gate  Gate
+	loc   *time.Location // the host zone, ict unless a test sets it
+	hhmm  string         // the time of day addInstance stores, "07:00" unless set
 }
 
 func fixtureApp(cron, missed string) *catalog.App {
@@ -199,7 +205,7 @@ func newRig(t *testing.T, missed string, start time.Time) *rig {
 	st.SetClock(clock.Now)
 	r := &rig{t: t, st: st, clock: clock, audit: &fakeAudit{},
 		run: &fakeRunner{st: st, clock: clock, started: make(chan runner.Request, 64)},
-		app: fixtureApp("0 7 * * 1", missed)}
+		app: fixtureApp("0 7 * * 1", missed), loc: ict, hhmm: "07:00"}
 	r.sch = r.newScheduler(Config{})
 	return r
 }
@@ -223,7 +229,7 @@ func (r *rig) newScheduler(cfg Config) *Scheduler {
 		cfg.Clock = r.clock
 	}
 	if cfg.Location == nil {
-		cfg.Location = ict
+		cfg.Location = r.loc
 	}
 	if cfg.Gate == nil {
 		cfg.Gate = func(in store.Instance) (bool, string) {
@@ -241,7 +247,7 @@ func (r *rig) newScheduler(cfg Config) *Scheduler {
 func (r *rig) addInstance(id, project string, created time.Time) store.Instance {
 	r.t.Helper()
 	in := store.Instance{ID: id, Project: project, App: "cost", Version: "1.0.0", Enabled: true,
-		ConfirmedNeeds: "{}", NeedsHash: "h", ScheduleHHMM: "07:00", CreatedAt: created}
+		ConfirmedNeeds: "{}", NeedsHash: "h", ScheduleHHMM: r.hhmm, CreatedAt: created}
 	if err := r.st.InsertInstance(in); err != nil {
 		r.t.Fatal(err)
 	}

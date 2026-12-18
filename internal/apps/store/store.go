@@ -35,6 +35,9 @@ const (
 	ClassSkippedMissed  = "skipped_missed"
 	ClassSkippedOverlap = "skipped_overlap"
 	ClassSkippedReconf  = "skipped_reconfirm"
+	// ClassSkippedPaused: a slot of an instance paused for something other
+	// than a reconfirm (budget_ceiling, migration_failed).
+	ClassSkippedPaused = "skipped_paused"
 
 	crashReason = "CuliBox stopped during the run"
 )

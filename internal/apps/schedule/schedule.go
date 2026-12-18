@@ -44,11 +44,6 @@ const (
 	TriggerCatchUp  = "catch_up"
 )
 
-// ClassSkippedPaused is the class of a slot skipped because the instance is
-// paused for something other than a reconfirm (budget_ceiling,
-// migration_failed). A need_reconfirm pause records store.ClassSkippedReconf.
-const ClassSkippedPaused = "skipped_paused"
-
 const (
 	// DefaultMaxRuns is how many runs may run at once across every instance.
 	DefaultMaxRuns = 2
@@ -67,12 +62,20 @@ const (
 	// spinning.
 	pollMax = time.Minute
 	pollMin = time.Second
-	// maxSlotsPerLook bounds the slots counted in one look at an instance (a
-	// one-minute cron after a year down is 525600); past it the oldest are
-	// dropped from the count.
-	maxSlotsPerLook = 1_000_000
 
 	auditKind = "app"
+	// systemActor is the actor of a row CuliBox writes itself.
+	systemActor = "culibox"
+)
+
+// One look at an instance walks every slot of the last lookBack one by one
+// (at most 8784 at the once-an-hour minimum the manifest allows), so the
+// newest slot is always found and caught up once. Slots older than that are
+// only counted for the summary row, and at most maxSlotsPerLook of them; past
+// that the summary says "more". Variables so a test can shrink them.
+var (
+	lookBack        = 366 * 24 * time.Hour
+	maxSlotsPerLook = 1_000_000
 )
 
 // Store is what the scheduler needs of the apps store. *store.Store is the
@@ -235,32 +238,77 @@ func NextSlot(sch manifest.Schedule, hhmm string, after time.Time, loc *time.Loc
 	if err != nil {
 		return time.Time{}, err
 	}
-	return c.Next(after.In(loc)), nil
+	return nextAfter(c, after, loc), nil
 }
 
-// due is the slots in (base, now]: how many, the first, and the newest few.
+// wallKey is t's wall clock in loc to the minute.
+func wallKey(t time.Time, loc *time.Location) string { return t.In(loc).Format("2006-01-02 15:04") }
+
+// nextAfter is c.Next(t) on loc's wall clock, skipping a slot whose wall
+// clock (to the minute) is t's: when the clock falls back, robfig gives 01:30
+// EDT and then 01:30 EST, and that is one slot, not two.
+func nextAfter(c cron.Schedule, t time.Time, loc *time.Location) time.Time {
+	prev := wallKey(t, loc)
+	n := c.Next(t.In(loc))
+	for !n.IsZero() && wallKey(n, loc) == prev {
+		n = c.Next(n)
+	}
+	return n
+}
+
+// due is the slots in (base, now]: how many were counted, the first, and the
+// newest few. more: older slots went past maxSlotsPerLook and were not all
+// counted. seenTo is how far the slots are answered (the newest slot, or the
+// start of the look-back window when it is later).
 type due struct {
 	n      int
 	first  time.Time
 	newest []time.Time // the last maxRows+2 at most, oldest first
+	more   bool
+	seenTo time.Time
+}
+
+func (d *due) add(t time.Time) {
+	if d.n == 0 {
+		d.first = t
+	}
+	d.n++
+	d.newest = append(d.newest, t)
+	if len(d.newest) > maxRows+2 {
+		d.newest = d.newest[1:]
+	}
 }
 
 func dueSlots(c cron.Schedule, base, now time.Time, loc *time.Location) due {
 	var d due
-	t := base.In(loc)
-	for i := 0; i < maxSlotsPerLook; i++ {
-		t = c.Next(t)
-		if t.IsZero() || t.After(now) {
+	t := base
+	if cut := now.Add(-lookBack); cut.After(base) {
+		for {
+			n := nextAfter(c, t, loc)
+			if n.IsZero() || n.After(cut) {
+				break
+			}
+			if d.n >= maxSlotsPerLook {
+				d.more, t = true, cut
+				break
+			}
+			d.add(n)
+			t = n
+		}
+	}
+	for {
+		n := nextAfter(c, t, loc)
+		if n.IsZero() || n.After(now) {
 			break
 		}
-		if d.n == 0 {
-			d.first = t
-		}
-		d.n++
-		d.newest = append(d.newest, t)
-		if len(d.newest) > maxRows+2 {
-			d.newest = d.newest[1:]
-		}
+		d.add(n)
+		t = n
+	}
+	if d.n > 0 {
+		d.seenTo = d.newest[len(d.newest)-1]
+	}
+	if d.more && t.After(d.seenTo) {
+		d.seenTo = t // no slot in the window: never walk the uncounted ones again
 	}
 	return d
 }
@@ -318,25 +366,28 @@ func (s *Scheduler) look(in store.Instance, now time.Time) (next time.Time) {
 			base = last
 		}
 	}
-	next = c.Next(now.In(s.loc))
+	next = nextAfter(c, now, s.loc)
 	d := dueSlots(c, base, now, s.loc)
 	if d.n == 0 {
 		s.last[in.ID] = base
 		return next
 	}
 	newest := d.newest[len(d.newest)-1]
-	s.last[in.ID] = newest
+	s.last[in.ID] = d.seenTo
 	if !in.Enabled {
 		s.quiet(in, newest)
 		return next
 	}
-	if ok, _ := s.cfg.Gate(in); !ok {
-		s.quiet(in, newest)
-		return next
-	}
+	// A pause is recorded even before approval (spec §5.2 "never silent"); only
+	// an unpaused instance the gate keeps closed stays quiet. Run now checks in
+	// the same order.
 	if in.Paused != "" {
 		class, reason := pausedRow(in)
 		s.skipped(in, d, class, reason)
+		return next
+	}
+	if ok, _ := s.cfg.Gate(in); !ok {
+		s.quiet(in, newest)
 		return next
 	}
 	s.live(in, app.Manifest.Schedule.Missed, d, now)
@@ -360,7 +411,7 @@ func pausedRow(in store.Instance) (class, reason string) {
 	if why == "" {
 		why = in.Paused
 	}
-	return ClassSkippedPaused, "paused: " + why
+	return store.ClassSkippedPaused, "paused: " + why
 }
 
 const (
@@ -406,7 +457,7 @@ func (s *Scheduler) live(in store.Instance, missedPolicy string, d due, now time
 }
 
 func dropNewest(d due) due {
-	out := due{n: d.n - 1, first: d.first, newest: d.newest[:len(d.newest)-1]}
+	out := due{n: d.n - 1, first: d.first, newest: d.newest[:len(d.newest)-1], more: d.more, seenTo: d.seenTo}
 	if out.n == 0 {
 		out.first = time.Time{}
 	}
@@ -426,7 +477,13 @@ func (s *Scheduler) skipped(in store.Instance, d due, class, reason string) {
 	if len(rows) > maxRows {
 		rows = rows[len(rows)-maxRows:]
 	}
-	if older := d.n - len(rows); older > 0 {
+	switch older := d.n - len(rows); {
+	case d.more:
+		// Too many old slots to count: the summary has no slot of its own.
+		why := fmt.Sprintf("%s (and more earlier slots of the same kind since %s, not listed one by one)",
+			reason, d.first.In(s.loc).Format("2006-01-02 15:04"))
+		s.insertSkipped(in, time.Time{}, class, why, now)
+	case older > 0:
 		last := d.newest[len(d.newest)-len(rows)-1]
 		why := fmt.Sprintf("%s (and %d earlier slots of the same kind, %s to %s, not listed one by one)",
 			reason, older, d.first.In(s.loc).Format("2006-01-02 15:04"), last.In(s.loc).Format("2006-01-02 15:04"))
@@ -480,14 +537,20 @@ func (s *Scheduler) dispatch() {
 
 func (s *Scheduler) run(j *job) {
 	defer s.runWG.Done()
-	_, err := s.cfg.Runner.Run(s.ctx, runner.Request{InstanceID: j.instanceID, Trigger: j.trigger, Slot: j.slot})
+	row, err := s.cfg.Runner.Run(s.ctx, runner.Request{InstanceID: j.instanceID, Trigger: j.trigger, Slot: j.slot})
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.active--
 	if s.pending[j.instanceID] == j {
 		delete(s.pending, j.instanceID)
 	}
-	if err != nil {
+	switch {
+	case err == nil:
+	case row.ID != "":
+		// After the claim: the run has its row (ended by the runner as far as the
+		// store let it), so the slot needs no other.
+		log.Printf("apps: %s run %s of %s: %v", j.trigger, row.ID, j.instanceID, err)
+	default:
 		s.refusedByRunner(j, err)
 	}
 	s.dispatch()
@@ -502,8 +565,12 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		return
 	}
 	log.Printf("apps: %s run of %s/%s not started: %v", j.trigger, in.Project, in.App, err)
+	if j.trigger == TriggerNow {
+		s.lostRunNow(in, err.Error())
+		return
+	}
 	if j.trigger != TriggerSchedule {
-		return // a run now has no slot; a catch_up's slot already has its row
+		return // a catch_up's slot already has its row
 	}
 	switch {
 	case errors.Is(err, store.ErrBusy):
@@ -520,6 +587,14 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 }
 
 // ---- Run now ----
+
+// lostRunNow writes the second app_run_now row of an accepted Run now that
+// never started, so the started row is not left alone; s.mu held.
+func (s *Scheduler) lostRunNow(in store.Instance, reason string) {
+	if err := s.audit(in, systemActor, "not started: "+reason); err != nil {
+		log.Printf("apps: Run now of %s/%s not started (%s); the audit row could not be written: %v", in.Project, in.App, reason, err)
+	}
+}
 
 // RunNow starts one run of the instance now, or queues it for a free place.
 // It is refused up front, with an audited app_run_now row, when the
@@ -632,7 +707,7 @@ func (s *Scheduler) loop() {
 }
 
 // Stop stops the ticker, records each queued slot as skipped_missed (a queued
-// Run now is dropped and logged), cancels the running runs (the runner ends
+// Run now gets a "not started" app_run_now row), cancels the running runs (the runner ends
 // them failed/crash "CuliBox stopped") and waits until the ticker and every
 // run have returned. Call it before the box layer, broker and egress stop.
 // Safe to call more than once.
@@ -642,12 +717,18 @@ func (s *Scheduler) Stop() {
 		s.stopped = true
 		for _, j := range s.queue {
 			delete(s.pending, j.instanceID)
-			if j.trigger != TriggerSchedule {
-				log.Printf("apps: a queued %s run of %s was dropped: CuliBox is stopping", j.trigger, j.instanceID)
+			in, err := s.cfg.Store.GetInstance(j.instanceID)
+			if err != nil {
+				log.Printf("apps: a queued %s run of %s was dropped: %v", j.trigger, j.instanceID, err)
 				continue
 			}
-			if in, err := s.cfg.Store.GetInstance(j.instanceID); err == nil {
+			switch j.trigger {
+			case TriggerSchedule:
 				s.skipped(in, one(j.slot), store.ClassSkippedMissed, reasonStopped)
+			case TriggerNow:
+				s.lostRunNow(in, "CuliBox stopped before a run place was free")
+			default: // a catch_up's slot already has its row
+				log.Printf("apps: a queued %s run of %s/%s was dropped: CuliBox is stopping", j.trigger, in.Project, in.App)
 			}
 		}
 		s.queue = nil

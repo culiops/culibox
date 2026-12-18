@@ -337,6 +337,11 @@ func TestValidate(t *testing.T) {
 		{"cron tz prefix", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Default = "CRON_TZ=Asia/Tokyo 0 7 * * 1" }, []string{"schedule.default"}},
 		{"cron out of range", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Default = "61 7 * * 1" }, []string{"schedule.default"}},
 		{"cron empty", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Default = "" }, []string{"schedule.default"}},
+		// At most once an hour: the minute is one number.
+		{"cron every 15 min", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Default = "*/15 7 * * 1" }, []string{"schedule.default", "once an hour"}},
+		{"cron two minutes", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Default = "0,30 7 * * 1" }, []string{"schedule.default", "once an hour"}},
+		{"cron every minute", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Default = "* 7 * * 1" }, []string{"schedule.default", "once an hour"}},
+		{"cron minute range", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Default = "0-1 7 * * 1" }, []string{"schedule.default", "once an hour"}},
 		{"missed bad", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Missed = "run_all" }, []string{"schedule.missed", "run_all"}},
 		{"missed empty", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Missed = "" }, []string{"schedule.missed"}},
 		{"timezone project", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Schedule.Timezone = "project" }, []string{"schedule.timezone", "host"}},
@@ -867,6 +872,18 @@ func TestValidateRefusesMultiTenantWildcards(t *testing.T) {
 		m.Sources["demo"].Egress[0] = h
 		if err := Validate(m, files); err != nil {
 			t.Errorf("%s: %v", h, err)
+		}
+	}
+}
+
+// Once an hour is the most often an app may run: a single minute with any
+// hour, day or weekday field is fine.
+func TestValidateAcceptsHourlyCron(t *testing.T) {
+	for _, line := range []string{"5 * * * *", "0 */6 * * *", "00 7 * * 1-5", "59 23 1 * *"} {
+		m, files := loadFixture(t)
+		m.Schedule.Default = line
+		if err := Validate(m, files); err != nil {
+			t.Errorf("%q: %v", line, err)
 		}
 	}
 }

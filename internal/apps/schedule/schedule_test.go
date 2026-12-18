@@ -273,10 +273,6 @@ func TestRunNowLimitThreeADay(t *testing.T) {
 	if strings.HasPrefix(ev[0].Detail, "refused") {
 		t.Fatalf("started detail %q", ev[0].Detail)
 	}
-	// Scheduled and caught-up runs do not use the Run now allowance.
-	if _, err := r.st.RunsToday(in.ID, TriggerNow, ict); err != nil {
-		t.Fatal(err)
-	}
 	// Midnight on the host's clock gives three more.
 	r.clock.set(time.Date(2026, 12, 18, 0, 0, 1, 0, ict))
 	if err := r.sch.RunNow(in.ID, "web"); err != nil {
@@ -339,7 +335,7 @@ func TestPausedRecordsSkippedReconfirm(t *testing.T) {
 	in2 := r2.addInstance("aaaaaaaaaaaaaaa2", "p", mon7.Add(-24*time.Hour))
 	r2.st.SetPaused(in2.ID, apps.PausedBudgetCeiling, "the monthly limit is reached")
 	r2.sch.tick()
-	if got := byClass(r2.runs(in2.ID), ClassSkippedPaused); len(got) != 1 {
+	if got := byClass(r2.runs(in2.ID), store.ClassSkippedPaused); len(got) != 1 {
 		t.Fatalf("budget pause rows %+v", r2.runs(in2.ID))
 	}
 	if len(r.run.requests())+len(r2.run.requests()) != 0 {
