@@ -10,6 +10,7 @@ package runner
 // and a code step with no AWS source, never get one.
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/apps/stepbox"
+	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 )
@@ -32,6 +34,10 @@ type StepAWS struct {
 	// Ack is the digest of the connection's full-access acknowledgement the
 	// app instance accepted for it (needs: SourceState.Acked), "" for none.
 	Ack string
+	// AccountID is the AWS account the step's needs resolved the connection
+	// to (the one the person confirmed): the grant refuses a connection that
+	// points at another one by then.
+	AccountID string
 }
 
 // BrokerGrant is what one code step's broker principal may mint.
@@ -64,6 +70,8 @@ const reasonNoBroker = "the credential broker is not available"
 type serviceBroker struct {
 	h     broker.Hooks
 	conns func(project string) ([]config.AWSConnection, error)
+	// accountOf is the account a connection mints for now (liveAccount).
+	accountOf func(config.AWSConnection) (string, error)
 }
 
 // NewServiceBroker is the StepBroker of a running broker (its hooks) and the
@@ -73,19 +81,18 @@ func NewServiceBroker(h broker.Hooks, conns func(project string) ([]config.AWSCo
 	if h.B == nil || conns == nil {
 		return nil
 	}
-	return &serviceBroker{h: h, conns: conns}
+	return &serviceBroker{h: h, conns: conns, accountOf: liveAccount}
 }
 
 // StepAccess resolves each connection by name in the project's config, read
-// now. A connection that is gone, or whose kind is not the one the step's
-// needs were resolved with (so its row would say narrowed when it is not), is
-// refused.
+// now. A connection that is gone, or whose kind or account is not the one the
+// step's needs were resolved with, is refused (stepConns).
 func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) {
 	all, err := s.conns(g.Project)
 	if err != nil {
 		return stepbox.BrokerAccess{}, err
 	}
-	scs, err := stepConns(all, g.AWS)
+	scs, err := stepConns(all, g.AWS, s.accountOf)
 	if err != nil {
 		return stepbox.BrokerAccess{}, err
 	}
@@ -99,10 +106,11 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 func (s *serviceBroker) EndStep(id string) { s.h.EndStep(id) }
 
 // stepConns resolves each of a step's connections by name in all (the
-// project's connections now). A connection that is gone, or whose kind is not
+// project's connections now). A connection that is gone, whose kind is not
 // the one the step's needs were resolved with (so its row would say narrowed
-// when it is not), is refused.
-func stepConns(all []config.AWSConnection, aws []StepAWS) ([]broker.StepConn, error) {
+// when it is not), or whose account (accountOf) is not the confirmed one, is
+// refused.
+func stepConns(all []config.AWSConnection, aws []StepAWS, accountOf func(config.AWSConnection) (string, error)) ([]broker.StepConn, error) {
 	var scs []broker.StepConn
 	for _, a := range aws {
 		c, ok := config.AWSConnByName(all, a.Connection)
@@ -111,6 +119,16 @@ func stepConns(all []config.AWSConnection, aws []StepAWS) ([]broker.StepConn, er
 		}
 		if c.SSODirect() == a.Narrowed {
 			return nil, fmt.Errorf("runner: the AWS connection %q changed kind since the step's needs were read", a.Connection)
+		}
+		// The account too (I1/N1): the needs were checked against the
+		// confirmed hash on an earlier read of the project, and the
+		// connection may point elsewhere by now (a checker's retry reuses
+		// that read minutes later).
+		if a.AccountID == "" {
+			return nil, fmt.Errorf("runner: the AWS connection %q has no confirmed account", a.Connection)
+		}
+		if acct, err := accountOf(c); err != nil || acct != a.AccountID {
+			return nil, fmt.Errorf("runner: the AWS connection %q now points at another AWS account than the one confirmed for this app, or its account cannot be read", a.Connection)
 		}
 		sc := broker.StepConn{Conn: c, Actions: slices.Clone(a.Actions)}
 		// The instance's acceptance holds only for the acknowledgement it
@@ -123,6 +141,25 @@ func stepConns(all []config.AWSConnection, aws []StepAWS) ([]broker.StepConn, er
 	}
 	return scs, nil
 }
+
+// liveAccount is the AWS account a connection mints for now: its role's on
+// assume_role, its source profile's sso_account_id on sso_direct (read from
+// the host's AWS files, as the broker's read-only gate reads it).
+func liveAccount(c config.AWSConnection) (string, error) {
+	if !c.SSODirect() {
+		if a := awsscope.AccountOf(c.RoleARN); a != "" {
+			return a, nil
+		}
+		return "", fmt.Errorf("runner: the AWS connection %q names no account in its role", c.Name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), accountReadTimeout)
+	defer cancel()
+	return broker.SSOAccountOf(ctx, c.SourceProfile)
+}
+
+// accountReadTimeout bounds reading an sso_direct connection's account from
+// the host's AWS files.
+const accountReadTimeout = 2 * time.Second
 
 // errNoBroker: the runner was given no broker.
 var errNoBroker = errors.New("runner: no credential broker")
@@ -142,7 +179,7 @@ func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Durati
 	id = "step-" + strings.TrimPrefix(boxName, stepbox.NamePrefix)
 	aws := make([]StepAWS, len(cs.AWS))
 	for i, a := range cs.AWS {
-		aws[i] = StepAWS{Connection: a.Connection, Actions: slices.Clone(a.Actions), Narrowed: a.Narrowed, Ack: a.Ack}
+		aws[i] = StepAWS{Connection: a.Connection, Actions: slices.Clone(a.Actions), Narrowed: a.Narrowed, Ack: a.Ack, AccountID: a.AccountID}
 	}
 	access, err := e.broker.StepAccess(BrokerGrant{ID: id, Box: boxName, Instance: cs.Instance.ID,
 		Project: cs.Instance.Project, AWS: aws, TTL: stepTTL(limit)})

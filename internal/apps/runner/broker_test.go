@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
@@ -25,7 +27,7 @@ import (
 // gets the broker's way to it; the principal is ended after the box is gone,
 // on every path. An agent step, or a code step with no AWS source, never.
 
-var demoAWS = []StepAWS{{Connection: "main", Actions: []string{"ce:GetCostAndUsage", "ce:GetTags"}, Narrowed: true}}
+var demoAWS = []StepAWS{{Connection: "main", Actions: []string{"ce:GetCostAndUsage", "ce:GetTags"}, Narrowed: true, AccountID: "123456789012"}}
 
 // brokerSeen is what the fake box saw of a step's broker principal while it ran.
 type brokerSeen struct {
@@ -90,7 +92,7 @@ func TestCodeStepWithAWSGetsItsOwnBrokerPrincipal(t *testing.T) {
 }
 
 func equalAWS(a, b StepAWS) bool {
-	return a.Connection == b.Connection && a.Narrowed == b.Narrowed && slices.Equal(a.Actions, b.Actions)
+	return a.Connection == b.Connection && a.Narrowed == b.Narrowed && slices.Equal(a.Actions, b.Actions) && a.AccountID == b.AccountID
 }
 
 // sso_direct mints with no session policy (§8 layer 2 known limit): the step
@@ -234,7 +236,7 @@ func TestRunGivesOnlyTheAWSStepItsConnection(t *testing.T) {
 		row := r.runNow()
 		wantRun(t, row, store.StateSucceeded, ClassOK)
 		gs := r.br.grantList()
-		want := []StepAWS{{Connection: "main", Actions: []string{"ce:GetCostAndUsage", "ce:GetTags"}, Narrowed: kind == needs.KindAssumeRole}}
+		want := []StepAWS{{Connection: "main", Actions: []string{"ce:GetCostAndUsage", "ce:GetTags"}, Narrowed: kind == needs.KindAssumeRole, AccountID: "123456789012"}}
 		if len(gs) != 1 || !slices.EqualFunc(gs[0].AWS, want, equalAWS) || gs[0].Project != "demo" || gs[0].Instance != testInst {
 			t.Fatalf("%s: broker grants %+v, want one for collect with %+v", kind, gs, want)
 		}
@@ -376,9 +378,9 @@ func TestStepConnsPassTheAcceptedAckOnly(t *testing.T) {
 	all := []config.AWSConnection{sso, other, main}
 	acts := []string{"ce:GetTags"}
 	scs, err := stepConns(all, []StepAWS{
-		{Connection: "sso", Actions: acts, Ack: ack.Digest()},
-		{Connection: "sso2", Actions: acts},
-	})
+		{Connection: "sso", Actions: acts, Ack: ack.Digest(), AccountID: "123456789012"},
+		{Connection: "sso2", Actions: acts, AccountID: "123456789012"},
+	}, sameAccount)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,11 +394,127 @@ func TestStepConnsPassTheAcceptedAckOnly(t *testing.T) {
 	// An acknowledgement given again since the confirm is another set: none.
 	again := awsprobe.NewAck(res, "alice", at.Add(time.Hour))
 	sso.FullAccessAck = &again
-	if scs, err := stepConns([]config.AWSConnection{sso}, []StepAWS{{Connection: "sso", Actions: acts, Ack: ack.Digest()}}); err != nil || scs[0].Ack != nil {
+	if scs, err := stepConns([]config.AWSConnection{sso}, []StepAWS{{Connection: "sso", Actions: acts, Ack: ack.Digest(), AccountID: "123456789012"}}, sameAccount); err != nil || scs[0].Ack != nil {
 		t.Fatalf("a re-given acknowledgement was passed: %+v %v", scs, err)
 	}
 	// Never on a narrowed connection.
-	if scs, err := stepConns(all, []StepAWS{{Connection: "main", Actions: acts, Narrowed: true, Ack: ack.Digest()}}); err != nil || scs[0].Ack != nil {
+	if scs, err := stepConns(all, []StepAWS{{Connection: "main", Actions: acts, Narrowed: true, Ack: ack.Digest(), AccountID: "123456789012"}}, sameAccount); err != nil || scs[0].Ack != nil {
 		t.Fatalf("assume_role got an ack: %+v %v", scs, err)
 	}
+}
+
+// sameAccount is a live-account reader that never touches the host's AWS
+// files: every connection is in the fixtures' account.
+func sameAccount(config.AWSConnection) (string, error) { return "123456789012", nil }
+
+// N1: the grant re-reads the connection, so it refuses one that points at
+// another account than the step's needs were resolved (and confirmed) with,
+// on either kind, and one whose account cannot be read or was never known.
+func TestStepConnsRefuseAnotherAccount(t *testing.T) {
+	main := config.AWSConnection{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p",
+		RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}}
+	sso := config.AWSConnection{Name: "sso", AWSBinding: config.AWSBinding{SourceProfile: "p", Region: "us-east-1", Mode: config.AWSModeSSODirect}}
+	acts := []string{"ce:GetTags"}
+	moved := func(config.AWSConnection) (string, error) { return "210987654321", nil }
+	// An error is a refusal whatever string comes with it.
+	unreadable := func(config.AWSConnection) (string, error) { return "123456789012", errors.New("no sso_account_id") }
+	// Unknown on both sides is not a match.
+	unknown := func(config.AWSConnection) (string, error) { return "", nil }
+	for name, tc := range map[string]struct {
+		c       config.AWSConnection
+		aws     StepAWS
+		account func(config.AWSConnection) (string, error)
+	}{
+		"assume_role moved": {main, StepAWS{Connection: "main", Actions: acts, Narrowed: true, AccountID: "123456789012"}, moved},
+		"sso_direct moved":  {sso, StepAWS{Connection: "sso", Actions: acts, AccountID: "123456789012"}, moved},
+		"unreadable":        {sso, StepAWS{Connection: "sso", Actions: acts, AccountID: "123456789012"}, unreadable},
+		"never known":       {main, StepAWS{Connection: "main", Actions: acts, Narrowed: true}, unknown},
+	} {
+		if scs, err := stepConns([]config.AWSConnection{tc.c}, []StepAWS{tc.aws}, tc.account); err == nil || scs != nil {
+			t.Errorf("%s: stepConns = %+v, %v; want refused", name, scs, err)
+		}
+	}
+	if _, err := stepConns([]config.AWSConnection{main}, []StepAWS{{Connection: "main", Actions: acts, Narrowed: true, AccountID: "123456789012"}}, sameAccount); err != nil {
+		t.Fatalf("the confirmed account: %v", err)
+	}
+	// The real reader: an assume_role connection's account is its role's.
+	if a, err := liveAccount(main); err != nil || a != "123456789012" {
+		t.Fatalf("liveAccount = %q, %v", a, err)
+	}
+}
+
+// N1: a connection repointed to another account after the step's needs were
+// checked (unmet) and before its grant is refused at the grant, on the first
+// attempt and on the checker's retry (which reuses the first check's
+// connections): no broker principal, so nothing can mint, and no box.
+func TestStepRefusedWhenTheConnectionMovesBeforeTheGrant(t *testing.T) {
+	newBroker := func(t *testing.T, account *atomic.Value) (StepBroker, *broker.Broker) {
+		root, err := os.MkdirTemp("/tmp", "n1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(root) })
+		b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, nil, nil)
+		h := broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}}
+		sb := NewServiceBroker(h, func(string) ([]config.AWSConnection, error) {
+			// The project's config as the grant reads it: the needs (the
+			// rig's project) still say 123456789012.
+			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p",
+				RoleARN: "arn:aws:iam::" + account.Load().(string) + ":role/agentbox-agent", Region: "us-east-1"}}}, nil
+		})
+		return sb, b
+	}
+	t.Run("first attempt", func(t *testing.T) {
+		r := newRunRig(t)
+		var account atomic.Value
+		account.Store("210987654321")
+		sb, _ := newBroker(t, &account)
+		cfg := r.runner.cfg
+		cfg.Broker = sb
+		r.runner = New(cfg)
+		row := r.runNow()
+		if row.State != store.StateFailed {
+			t.Fatalf("run %s/%s", row.State, row.Class)
+		}
+		if st := r.steps(row.ID)["collect"]; len(st) == 0 || st[len(st)-1].State != store.StateFailed {
+			t.Fatalf("collect rows %+v", st)
+		}
+		if r.callsOf("collect") != 0 {
+			t.Fatalf("calls %v: the box ran", r.calls)
+		}
+		if r.eg.liveCount() != 0 {
+			t.Fatal("the egress principal outlived the refusal")
+		}
+	})
+	t.Run("checker retry", func(t *testing.T) {
+		r := newRunRig(t)
+		var account atomic.Value
+		account.Store("123456789012")
+		sb, _ := newBroker(t, &account)
+		cfg := r.runner.cfg
+		cfg.Broker = sb
+		r.runner = New(cfg)
+		// The checker uses the AWS source too, so its retry needs a grant.
+		r.withSteps(func(st *manifest.Step) {
+			if st.ID == "check" {
+				st.Sources = "demo"
+			}
+		})
+		checks := r.verdicts(`{"check":"retry","message":"again"}`, `{"check":"pass","message":""}`)
+		r.play["check"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			// Repointed after the first check ran, before the retry's grant.
+			account.Store("210987654321")
+			return checks(f, s)
+		}
+		row := r.runNow()
+		if row.State != store.StateFailed {
+			t.Fatalf("run %s/%s (%s)", row.State, row.Class, row.Reason)
+		}
+		if r.callsOf("collect") != 1 || r.callsOf("think") != 2 || r.callsOf("check") != 1 {
+			t.Fatalf("calls %v: the retry's checker must be refused before its box", r.calls)
+		}
+		if st := r.steps(row.ID)["check"]; len(st) != 2 || st[1].State != store.StateFailed {
+			t.Fatalf("check rows %+v", st)
+		}
+	})
 }

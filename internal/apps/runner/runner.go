@@ -741,7 +741,7 @@ func stepAWS(m *manifest.Manifest, res *needs.Resolution, used []string) []StepA
 		}
 		a := byConn[ss.Connection]
 		if a == nil {
-			a = &StepAWS{Connection: ss.Connection, Narrowed: true}
+			a = &StepAWS{Connection: ss.Connection, Narrowed: true, AccountID: ss.AccountID}
 			byConn[ss.Connection] = a
 		}
 		a.Narrowed = a.Narrowed && ss.Narrowed
