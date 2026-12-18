@@ -377,9 +377,12 @@ func (e *AppsEngine) refusal(r *http.Request, rt appsRoute, what string) {
 
 // ---- requests ----
 
+// appsConfirmReq: acked maps each ticked full-access connection to the
+// acknowledgement it was ticked for (the preview's ack_fp); a tick counts only
+// for the connection's current one (apps tickedAcks).
 type appsConfirmReq struct {
 	Picks     map[string]string `json:"picks"`
-	Acked     []string          `json:"acked"`
+	Acked     map[string]string `json:"acked"`
 	Params    map[string]any    `json:"params"`
 	NeedsHash string            `json:"needs_hash"`
 }
@@ -410,7 +413,7 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 	case "preview":
 		var req struct {
 			Picks map[string]string `json:"picks"`
-			Acked []string          `json:"acked"`
+			Acked map[string]string `json:"acked"`
 		}
 		if !decodeAppsBody(w, r, &req) {
 			return
@@ -1628,6 +1631,10 @@ type appPreviewSource struct {
 	Narrowed    bool   `json:"narrowed"`
 	AckRequired bool   `json:"ack_required"`
 	Acked       bool   `json:"acked"`
+	// AckFP: the connection's current full-access acknowledgement (its
+	// digest, as the Credentials view shows it), when AckRequired: what a
+	// tick sends back in acked to count.
+	AckFP string `json:"ack_fp,omitempty"`
 }
 
 type appPick struct {
@@ -1665,7 +1672,7 @@ func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.R
 	for _, st := range res.Sources {
 		v.Sources = append(v.Sources, appPreviewSource{Name: st.Name, Label: st.Label, On: st.On, AWS: st.AWS,
 			Connection: st.Connection, AccountID: st.AccountID, Kind: st.Kind, Narrowed: st.Narrowed,
-			AckRequired: st.AckRequired, Acked: st.Acked})
+			AckRequired: st.AckRequired, Acked: st.Acked, AckFP: st.FullAccessAck})
 	}
 	for _, p := range res.Picks {
 		v.Picks = append(v.Picks, appPick{Source: p.Source, Options: append([]string{}, p.Options...)})

@@ -21,7 +21,7 @@ const reply = (over) => Object.assign({
   sources: [{ name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod", account_id: "123456789012", kind: "assume_role", narrowed: true, ack_required: false, acked: false }],
   picks: [], unmet: [], actions: ["ce:GetCostAndUsage"], hosts: ["ce.us-east-1.amazonaws.com"], agent: true, params: [], sso_connections: [], enabled: false,
 }, over);
-const ssoSource = (over) => Object.assign({ name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod-admin", account_id: "123456789012", kind: "sso_direct", narrowed: false, ack_required: true, acked: false }, over);
+const ssoSource = (over) => Object.assign({ name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod-admin", account_id: "123456789012", kind: "sso_direct", narrowed: false, ack_required: true, acked: false, ack_fp: "fp1" }, over);
 const apiErr = (msg, status, code) => Object.assign(new Error(msg), { status, code, body: { error: msg, code } });
 
 function page(over) {
@@ -86,7 +86,7 @@ test("Turn on: the dialog opens and asks the preview with no pick and no tick, f
   assert.strictEqual(p.opt.method, "POST");
   assert.strictEqual(p.opt.credentials, "same-origin");
   assert.strictEqual(p.opt.headers["Content-Type"], "application/json");
-  assert.deepStrictEqual(p.body, { picks: {}, acked: [] });
+  assert.deepStrictEqual(p.body, { picks: {}, acked: {} });
   assert.strictEqual(go(t).disabled, true);
   assert.strictEqual(go(t).textContent, "Turn on");
   assert.deepStrictEqual(texts(body(t), "appen-wait"), ["Reading what it asks for…"]);
@@ -113,7 +113,7 @@ test("Turn on: the summary, the AWS actions and the trial line; one confirm post
   assert.strictEqual(post.path, "/api/projects/infra-prod/apps/cost-watch/enable");
   assert.strictEqual(post.opt.method, "POST");
   assert.strictEqual(post.opt.credentials, "same-origin");
-  assert.deepStrictEqual(post.body, { picks: {}, acked: [], params: {}, needs_hash: "h1" });
+  assert.deepStrictEqual(post.body, { picks: {}, acked: {}, params: {}, needs_hash: "h1" });
   assert.strictEqual(t.dlg.open, false, "done: the dialog closes");
   assert.deepStrictEqual(t.box.reloads, ["infra-prod"], "the card is read again: it shows the trial state the server gives");
 });
@@ -144,7 +144,7 @@ test("A4: ticking asks the preview again with the tick; Turn on waits for that a
   box.onchange({ target: box });
   await tick();
   assert.strictEqual(t.box.previews.length, 2);
-  assert.deepStrictEqual(t.box.previews[1].body, { picks: {}, acked: ["prod-admin"] });
+  assert.deepStrictEqual(t.box.previews[1].body, { picks: {}, acked: { "prod-admin": "fp1" } });
   assert.strictEqual(go(t).disabled, true, "the shown hash is not the one for the tick");
   await press(t);
   assert.deepStrictEqual(t.box.posts, []);
@@ -153,7 +153,7 @@ test("A4: ticking asks the preview again with the tick; Turn on waits for that a
   assert.deepStrictEqual(texts(body(t), "appen-refused"), []);
   assert.strictEqual(go(t).disabled, false);
   await press(t);
-  assert.deepStrictEqual(t.box.posts[0].body, { picks: {}, acked: ["prod-admin"], params: {}, needs_hash: "h-ticked" });
+  assert.deepStrictEqual(t.box.posts[0].body, { picks: {}, acked: { "prod-admin": "fp1" }, params: {}, needs_hash: "h-ticked" });
 });
 
 test("stale preview: tick then untick; the older answer lands last and is dropped; Turn on posts the newest hash and no tick", async () => {
@@ -164,13 +164,13 @@ test("stale preview: tick then untick; the older answer lands last and is droppe
   await tick();
   flip(false);
   await tick();
-  assert.deepStrictEqual(t.box.previews.map((p) => p.body.acked), [[], ["prod-admin"], []]);
+  assert.deepStrictEqual(t.box.previews.map((p) => p.body.acked), [{}, { "prod-admin": "fp1" }, {}]);
   await answer(t, 2, reply({ needs_hash: "h-untick", sources: [ssoSource()] }));
   await answer(t, 1, reply({ needs_hash: "h-tick", sources: [ssoSource({ acked: true })] }));
   assert.strictEqual(checkbox(t, "prod-admin").checked, false);
   assert.deepStrictEqual(texts(body(t), "appen-refused"), ["Not ticked: steps that use prod-admin are refused"], "the late answer drew nothing");
   await press(t);
-  assert.deepStrictEqual(t.box.posts.map((p) => p.body), [{ picks: {}, acked: [], params: {}, needs_hash: "h-untick" }]);
+  assert.deepStrictEqual(t.box.posts.map((p) => p.body), [{ picks: {}, acked: {}, params: {}, needs_hash: "h-untick" }]);
 });
 
 test("stale preview: while the newest ask is out, an older answer does not turn Turn on back on", async () => {
@@ -224,11 +224,11 @@ test("a connection to choose: Turn on is off until one is chosen; the choice ask
   s.value = "prod";
   s.onchange({ target: s });
   await tick();
-  assert.deepStrictEqual(t.box.previews[1].body, { picks: { aws: "prod" }, acked: [] });
+  assert.deepStrictEqual(t.box.previews[1].body, { picks: { aws: "prod" }, acked: {} });
   await answer(t, 1, reply({ needs_hash: "h-prod" }));
   assert.strictEqual(select(t, "aws").value, "prod");
   await press(t);
-  assert.deepStrictEqual(t.box.posts[0].body, { picks: { aws: "prod" }, acked: [], params: {}, needs_hash: "h-prod" });
+  assert.deepStrictEqual(t.box.posts[0].body, { picks: { aws: "prod" }, acked: {}, params: {}, needs_hash: "h-prod" });
 });
 
 test("confirm again (F2's confirm hook): its title, the card's reason, and the reconfirm POST", async () => {
@@ -243,7 +243,7 @@ test("confirm again (F2's confirm hook): its title, the card's reason, and the r
   assert.strictEqual(go(t).textContent, "Confirm");
   await press(t);
   assert.strictEqual(t.box.posts[0].path, "/api/projects/infra-prod/apps/cost-watch/reconfirm");
-  assert.deepStrictEqual(t.box.posts[0].body, { picks: {}, acked: [], params: {}, needs_hash: "h-re" });
+  assert.deepStrictEqual(t.box.posts[0].body, { picks: {}, acked: {}, params: {}, needs_hash: "h-re" });
   assert.deepStrictEqual(t.box.reloads, ["infra-prod"]);
 });
 
@@ -305,7 +305,7 @@ test("a failed preview: Try again asks the preview again; the words go and Readi
   retry.onclick();
   await tick();
   assert.strictEqual(t.box.previews.length, 2);
-  assert.deepStrictEqual(t.box.previews[1].body, { picks: {}, acked: [] });
+  assert.deepStrictEqual(t.box.previews[1].body, { picks: {}, acked: {} });
   assert.deepStrictEqual(texts(body(t), "dlg-err"), []);
   assert.deepStrictEqual(texts(body(t), "appen-wait"), ["Reading what it asks for…"]);
   assert.ok(!body(t).all("button", []).some((b) => b.dataset.k === "retry"));
@@ -323,7 +323,7 @@ test("A4: the Credentials acknowledgement goes while ticked: the tick is dropped
   await tick();
   await answer(t, 1, reply({ needs_hash: "h-gone", sources: [ssoSource({ ack_required: false })] }));
   assert.strictEqual(t.box.previews.length, 3, "asked again without the tick");
-  assert.deepStrictEqual(t.box.previews[2].body, { picks: {}, acked: [] });
+  assert.deepStrictEqual(t.box.previews[2].body, { picks: {}, acked: {} });
   assert.strictEqual(go(t).disabled, true);
   await answer(t, 2, reply({ needs_hash: "h-off", sources: [ssoSource({ ack_required: false })] }));
   assert.strictEqual(checkbox(t, "prod-admin").disabled, true);
@@ -336,7 +336,31 @@ test("A4: the Credentials acknowledgement goes while ticked: the tick is dropped
   assert.strictEqual(checkbox(t, "prod-admin").checked, false);
   assert.strictEqual(t.box.previews.length, 4);
   await press(t);
-  assert.deepStrictEqual(t.box.posts[0].body, { picks: {}, acked: [], params: {}, needs_hash: "h-back" });
+  assert.deepStrictEqual(t.box.posts[0].body, { picks: {}, acked: {}, params: {}, needs_hash: "h-back" });
+});
+
+// F3 fix round 2 (item 1): the reviewer's path. Ticked against fp1; Credentials acknowledges again (fp2); the confirm is refused
+// (needs_changed) and read again with the fp1 tick; that answer names fp2: the tick is dropped, the box is unticked, and the next confirm
+// posts no tick.
+test("A4: a new acknowledgement while the dialog is open: the refused confirm reads again and the box comes back unticked", async () => {
+  const t = page();
+  await turnOn(t, reply({ sources: [ssoSource()], summary: "writes nothing · " + WARN }));
+  const box = checkbox(t, "prod-admin");
+  box.checked = true;
+  box.onchange({ target: box });
+  await tick();
+  await answer(t, 1, reply({ needs_hash: "h-fp1", sources: [ssoSource({ acked: true })], summary: "writes nothing · " + WARN }));
+  t.box.postFail = apiErr("what this app asks for has changed since you looked at it", 409, "needs_changed");
+  await press(t);
+  assert.deepStrictEqual(t.box.posts[0].body.acked, { "prod-admin": "fp1" });
+  assert.deepStrictEqual(t.box.previews[2].body.acked, { "prod-admin": "fp1" });
+  await answer(t, 2, reply({ needs_hash: "h-fp2-stale", sources: [ssoSource({ ack_fp: "fp2" })], summary: "writes nothing · " + WARN }));
+  assert.deepStrictEqual(t.box.previews[3].body.acked, {}, "asked again without the old tick");
+  await answer(t, 3, reply({ needs_hash: "h-fp2", sources: [ssoSource({ ack_fp: "fp2" })], summary: "writes nothing · " + WARN }));
+  assert.strictEqual(checkbox(t, "prod-admin").checked, false);
+  t.box.postFail = null;
+  await press(t);
+  assert.deepStrictEqual(t.box.posts[1].body, { picks: {}, acked: {}, params: {}, needs_hash: "h-fp2" });
 });
 
 test("closed while a preview is out: the late answer draws nothing and a new Turn on starts clean", async () => {
@@ -349,7 +373,7 @@ test("closed while a preview is out: the late answer draws nothing and a new Tur
   t.box.hooks.enable("infra-prod", "tag-audit");
   await tick();
   assert.strictEqual(t.els["appen-title"].textContent, "Turn on tag-audit in infra-prod");
-  assert.deepStrictEqual(t.box.previews[1].body, { picks: {}, acked: [] });
+  assert.deepStrictEqual(t.box.previews[1].body, { picks: {}, acked: {} });
 });
 
 test("settings: the default is filled in, typed values are posted, a number must be a number", async () => {

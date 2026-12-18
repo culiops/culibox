@@ -145,11 +145,17 @@ func (g *appsRig) decode(w *httptest.ResponseRecorder, v any) {
 	}
 }
 
+// preview asks the fixture's preview in project; acked are connection,
+// ack_fp pairs.
 func (g *appsRig) preview(project string, acked ...string) appPreview {
 	g.t.Helper()
 	body := `{}`
 	if len(acked) > 0 {
-		b, _ := json.Marshal(map[string]any{"acked": acked})
+		m := map[string]string{}
+		for i := 0; i+1 < len(acked); i += 2 {
+			m[acked[i]] = acked[i+1]
+		}
+		b, _ := json.Marshal(map[string]any{"acked": m})
 		body = string(b)
 	}
 	var v appPreview
@@ -380,7 +386,7 @@ func TestAppsPreviewHasNoSideEffect(t *testing.T) {
 	// With an instance: the preview reads its stored values, changes nothing.
 	in := g.enable("proj")
 	rows := len(g.rec.events)
-	g.call("POST", "/api/projects/proj/apps/fixture/preview", `{"picks":{"demo":"prod"},"acked":["prod"]}`)
+	g.call("POST", "/api/projects/proj/apps/fixture/preview", `{"picks":{"demo":"prod"},"acked":{"prod":"x"}}`)
 	after, _ := g.st.GetInstance(in.ID)
 	if after != in || len(g.rec.events) != rows {
 		t.Fatalf("preview changed the instance or wrote a row:\n%+v\n%+v", in, after)
@@ -401,7 +407,7 @@ func TestAppsEnableBoundToShownHash(t *testing.T) {
 		AccountID: "111122223333", Region: "us-east-1", FullAccessAck: "ack-digest-1"}},
 		Account: "work", AccountHasToken: true, EffectiveEgress: needs.Egress{Open: true}}
 	g.pmu.Unlock()
-	plain, ticked := g.preview("proj"), g.preview("proj", "sso")
+	plain, ticked := g.preview("proj"), g.preview("proj", "sso", "ack-digest-1")
 	if plain.NeedsHash == ticked.NeedsHash || !ticked.Sources[0].AckRequired || !ticked.Sources[0].Acked || plain.Sources[0].Acked {
 		t.Fatalf("the tick is not in the preview: %+v / %+v", plain.Sources, ticked.Sources)
 	}
@@ -410,7 +416,7 @@ func TestAppsEnableBoundToShownHash(t *testing.T) {
 		"empty hash":                   `{"needs_hash":""}`,
 		"another hash":                 `{"needs_hash":"` + strings.Repeat("0", 64) + `"}`,
 		"the ticked hash, no tick":     `{"needs_hash":"` + ticked.NeedsHash + `"}`,
-		"the plain hash with the tick": `{"needs_hash":"` + plain.NeedsHash + `","acked":["sso"]}`,
+		"the plain hash with the tick": `{"needs_hash":"` + plain.NeedsHash + `","acked":{"sso":"ack-digest-1"}}`,
 	} {
 		w := g.call("POST", "/api/projects/proj/apps/fixture/enable", body)
 		if code, _ := errCode(t, w); w.Code != 409 || code != "needs_changed" {
@@ -420,7 +426,7 @@ func TestAppsEnableBoundToShownHash(t *testing.T) {
 	if list, _ := g.st.ListInstances(); len(list) != 0 {
 		t.Fatalf("a refused enable made an instance")
 	}
-	w := g.call("POST", "/api/projects/proj/apps/fixture/enable", `{"needs_hash":"`+ticked.NeedsHash+`","acked":["sso"],"params":{"window_days":14}}`)
+	w := g.call("POST", "/api/projects/proj/apps/fixture/enable", `{"needs_hash":"`+ticked.NeedsHash+`","acked":{"sso":"ack-digest-1"},"params":{"window_days":14}}`)
 	var v struct{ App appCard }
 	g.decode(w, &v)
 	if v.App.State != "trial" || v.App.StateText != apps.ReasonWaitingApproval || !v.App.Enabled {
@@ -438,7 +444,7 @@ func TestAppsEnableBoundToShownHash(t *testing.T) {
 	}
 
 	// Reconfirm: only while waiting, bound the same way.
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+ticked.NeedsHash+`","acked":["sso"]}`); w.Code != 409 {
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+ticked.NeedsHash+`","acked":{"sso":"ack-digest-1"}}`); w.Code != 409 {
 		t.Fatalf("reconfirm while not waiting: %d %s", w.Code, w.Body)
 	}
 	if err := g.st.SetPaused(in.ID, apps.PausedNeedReconfirm, "asks for more"); err != nil {
@@ -453,7 +459,7 @@ func TestAppsEnableBoundToShownHash(t *testing.T) {
 			t.Errorf("reconfirm %s: %d %s", body, w.Code, w.Body)
 		}
 	}
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+ticked.NeedsHash+`","acked":["sso"]}`); w.Code != 200 {
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+ticked.NeedsHash+`","acked":{"sso":"ack-digest-1"}}`); w.Code != 200 {
 		t.Fatalf("reconfirm: %d %s", w.Code, w.Body)
 	}
 	if got, _ := g.st.GetInstance(in.ID); got.Paused != "" {

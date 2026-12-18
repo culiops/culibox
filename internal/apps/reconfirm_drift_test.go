@@ -194,7 +194,7 @@ func TestReconfirmRefusesAnUnreadAccount(t *testing.T) {
 
 // reconfirmShown is the dialog: a preview with picks and ticks, then a
 // reconfirm of exactly what it showed. The audit is emptied first.
-func (r *rig) reconfirmShown(t *testing.T, picks map[string]string, acked []string) *needs.Resolution {
+func (r *rig) reconfirmShown(t *testing.T, picks map[string]string, acked map[string]string) *needs.Resolution {
 	t.Helper()
 	res, err := r.svc.PreviewAcked("proj", "fixture", picks, acked)
 	if err != nil {
@@ -240,7 +240,7 @@ func TestReconfirmToFullAccessClearsApproval(t *testing.T) {
 	in := r.enable(t, "proj")
 	r.approve(t, in)
 	r.setConns(ssoConn("dg1"))
-	r.reconfirmShown(t, nil, []string{"prod"})
+	r.reconfirmShown(t, nil, map[string]string{"prod": "dg1"})
 	got := r.get(t, in.ID)
 	if !strings.Contains(got.Acks, "dg1") {
 		t.Fatalf("acks %s", got.Acks)
@@ -253,17 +253,17 @@ func TestReconfirmToFullAccessClearsApproval(t *testing.T) {
 func TestReconfirmNewFullAccessDigestClearsApproval(t *testing.T) {
 	r := newRig(t, fixtureCatalog(t, nil))
 	r.setConns(ssoConn("dg1"))
-	res, err := r.svc.PreviewAcked("proj", "fixture", nil, []string{"prod"})
+	res, err := r.svc.PreviewAcked("proj", "fixture", nil, map[string]string{"prod": "dg1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, err := r.svc.EnableAcked("proj", "fixture", nil, []string{"prod"}, nil, res.NeedsHash, "web")
+	in, err := r.svc.EnableAcked("proj", "fixture", nil, map[string]string{"prod": "dg1"}, nil, res.NeedsHash, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.approve(t, in)
 	r.setConns(ssoConn("dg2"))
-	r.reconfirmShown(t, nil, []string{"prod"})
+	r.reconfirmShown(t, nil, map[string]string{"prod": "dg2"})
 	r.backToTrial(t, r.get(t, in.ID), "")
 }
 
@@ -273,10 +273,10 @@ func TestReconfirmNewFullAccessDigestClearsApproval(t *testing.T) {
 func TestReconfirmAckChangeClearsApproval(t *testing.T) {
 	for _, c := range []struct {
 		name        string
-		before, now []string
+		before, now map[string]string
 	}{
-		{"ack added", nil, []string{"prod"}},
-		{"ack removed", []string{"prod"}, nil},
+		{"ack added", nil, map[string]string{"prod": "dg1"}},
+		{"ack removed", map[string]string{"prod": "dg1"}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t, fixtureCatalog(t, nil))

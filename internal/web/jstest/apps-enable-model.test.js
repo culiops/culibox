@@ -20,7 +20,7 @@ const reply = (over) => Object.assign({
   picks: [], unmet: [], actions: ["ce:GetCostAndUsage"], hosts: ["api.anthropic.com", "ce.us-east-1.amazonaws.com"], agent: true,
   params: [], sso_connections: [], enabled: false,
 }, over);
-const ssoSource = (over) => Object.assign({ name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod-admin", account_id: "123456789012", kind: "sso_direct", narrowed: false, ack_required: true, acked: false }, over);
+const ssoSource = (over) => Object.assign({ name: "aws", label: "AWS costs", on: true, aws: true, connection: "prod-admin", account_id: "123456789012", kind: "sso_direct", narrowed: false, ack_required: true, acked: false, ack_fp: "fp1" }, over);
 const fresh = (over) => M.appsEnNew(Object.assign({ mode: "enable", project: "infra-prod", app: "cost-watch" }, over));
 // One preview round: ask, then the reply comes back for that ask.
 function round(st, r) {
@@ -33,9 +33,9 @@ function round(st, r) {
 
 test("the first preview asks with no pick and no tick: a full-access box is never pre-ticked", () => {
   const st = fresh();
-  assert.deepStrictEqual(M.appsEnAsk(st).body, { picks: {}, acked: [] });
+  assert.deepStrictEqual(M.appsEnAsk(st).body, { picks: {}, acked: {} });
   // Confirming again starts unticked too, whatever the instance accepted before: the person ticks it again.
-  assert.deepStrictEqual(M.appsEnAsk(fresh({ mode: "reconfirm" })).body, { picks: {}, acked: [] });
+  assert.deepStrictEqual(M.appsEnAsk(fresh({ mode: "reconfirm" })).body, { picks: {}, acked: {} });
 });
 
 test("the confirm posts exactly the picks and ticks the shown preview was asked with, and its needs_hash", () => {
@@ -43,10 +43,10 @@ test("the confirm posts exactly the picks and ticks the shown preview was asked 
   round(st, reply({ sources: [ssoSource()], summary: "Reads x · " + WARN }));
   M.appsEnTick(st, "prod-admin", true);
   const a = M.appsEnAsk(st);
-  assert.deepStrictEqual(a.body, { picks: {}, acked: ["prod-admin"] });
+  assert.deepStrictEqual(a.body, { picks: {}, acked: { "prod-admin": "fp1" } });
   M.appsEnTake(st, a.seq, a.body, reply({ needs_hash: "h2", sources: [ssoSource({ acked: true })] }));
   assert.deepStrictEqual(M.appsEnReady(st), { ok: true, why: "" });
-  assert.deepStrictEqual(M.appsEnConfirmBody(st, { weeks: 4 }), { picks: {}, acked: ["prod-admin"], params: { weeks: 4 }, needs_hash: "h2" });
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, { weeks: 4 }), { picks: {}, acked: { "prod-admin": "fp1" }, params: { weeks: 4 }, needs_hash: "h2" });
 });
 
 test("a pick or tick not yet previewed keeps the confirm off: the hash on screen is not the one for what is ticked now", () => {
@@ -74,7 +74,7 @@ test("stale preview: an older answer that comes after a newer ask is dropped, an
   assert.strictEqual(M.appsEnTake(st, a2.seq, a2.body, reply({ needs_hash: "h-untick", sources: [ssoSource()] })), true);
   assert.strictEqual(M.appsEnTake(st, a1.seq, a1.body, reply({ needs_hash: "h-tick", sources: [ssoSource({ acked: true })] })), false);
   assert.ok(M.appsEnReady(st).ok);
-  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: [], params: {}, needs_hash: "h-untick" });
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}), { picks: {}, acked: {}, params: {}, needs_hash: "h-untick" });
 });
 
 test("stale preview: the older answer that comes while the newer is still out does not turn the confirm on", () => {
@@ -135,13 +135,13 @@ test("A4: a tick for a connection that no longer asks for one is dropped; when i
   round(st, reply({ sources: [ssoSource()] }));
   M.appsEnTick(st, "prod-admin", true);
   const a = M.appsEnAsk(st);
-  assert.deepStrictEqual(a.body.acked, ["prod-admin"]);
+  assert.deepStrictEqual(a.body.acked, { "prod-admin": "fp1" });
   // Credentials' acknowledgement was taken away meanwhile.
   assert.strictEqual(M.appsEnTake(st, a.seq, a.body, reply({ sources: [ssoSource({ ack_required: false })] })), true);
-  assert.deepStrictEqual(st.acked, []);
+  assert.deepStrictEqual(st.acked, {});
   assert.strictEqual(M.appsEnStale(st), true, "what is ticked now is not what was shown: ask again");
   const b = M.appsEnAsk(st);
-  assert.deepStrictEqual(b.body.acked, []);
+  assert.deepStrictEqual(b.body.acked, {});
   M.appsEnTake(st, b.seq, b.body, reply({ sources: [ssoSource({ ack_required: false })] }));
   assert.strictEqual(M.appsEnStale(st), false);
   // It comes back, acknowledged again on Credentials: unticked.
@@ -153,7 +153,7 @@ test("A4: a tick for a connection that no longer asks for one is dropped; when i
   M.appsEnTick(st, "prod-admin", true);
   const d = M.appsEnAsk(st);
   M.appsEnTake(st, d.seq, d.body, reply({ sources: [ssoSource({ acked: true })] }));
-  assert.deepStrictEqual(st.acked, ["prod-admin"]);
+  assert.deepStrictEqual(st.acked, { "prod-admin": "fp1" });
   assert.strictEqual(M.appsEnStale(st), false);
   // While an ask is out it is not stale: its answer is coming.
   M.appsEnTick(st, "prod-admin", false);
@@ -162,7 +162,37 @@ test("A4: a tick for a connection that no longer asks for one is dropped; when i
   M.appsEnTick(st, "prod-admin", true);
   const e = M.appsEnAsk(st);
   M.appsEnTake(st, e.seq, e.body, reply({ sources: [ssoSource({ on: false })] }));
-  assert.deepStrictEqual(st.acked, []);
+  assert.deepStrictEqual(st.acked, {});
+});
+
+// F3 fix round 2 (item 1): a tick carries the acknowledgement it was given for (the preview's ack_fp). An answer that names another one
+// (Credentials acknowledged again while the dialog was open) drops the tick: the box is drawn unticked, and the dialog asks again.
+test("A4: a tick names its acknowledgement; a new acknowledgement drops it and the box is unticked", () => {
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource()] }));
+  M.appsEnTick(st, "prod-admin", true);
+  const a = M.appsEnAsk(st);
+  assert.deepStrictEqual(a.body.acked, { "prod-admin": "fp1" });
+  M.appsEnTake(st, a.seq, a.body, reply({ needs_hash: "h-fp1", sources: [ssoSource({ acked: true })] }));
+  assert.deepStrictEqual(M.appsEnConfirmBody(st, {}).acked, { "prod-admin": "fp1" });
+  // The confirm was refused (needs_changed) and read again with the same tick: the answer names fp2.
+  const b = M.appsEnAsk(st);
+  assert.deepStrictEqual(b.body.acked, { "prod-admin": "fp1" });
+  M.appsEnTake(st, b.seq, b.body, reply({ needs_hash: "h-fp2", sources: [ssoSource({ ack_fp: "fp2" })] }));
+  assert.deepStrictEqual(st.acked, {});
+  assert.strictEqual(M.appsEnStale(st), true);
+  assert.strictEqual(M.appsEnView(st).ack[0].checked, false);
+  assert.strictEqual(M.appsEnReady(st).ok, false);
+  // Ticked again, for fp2.
+  const c = M.appsEnAsk(st);
+  M.appsEnTake(st, c.seq, c.body, reply({ needs_hash: "h-fp2-plain", sources: [ssoSource({ ack_fp: "fp2" })] }));
+  M.appsEnTick(st, "prod-admin", true);
+  assert.deepStrictEqual(M.appsEnAsk(st).body.acked, { "prod-admin": "fp2" });
+  // A box with no acknowledgement named cannot be ticked.
+  const d = fresh();
+  round(d, reply({ sources: [ssoSource({ ack_fp: undefined })] }));
+  M.appsEnTick(d, "prod-admin", true);
+  assert.deepStrictEqual(M.appsEnAsk(d).body.acked, {});
 });
 
 test("an open pick keeps the confirm off until a connection is chosen; the pick stays on screen to change it later", () => {
@@ -174,7 +204,7 @@ test("an open pick keeps the confirm off until a connection is chosen; the pick 
   assert.deepStrictEqual(v.picks, [{ source: "aws", label: "AWS connection for AWS costs", options: ["dev", "prod"], value: "" }]);
   M.appsEnPick(st, "aws", "prod");
   const a = M.appsEnAsk(st);
-  assert.deepStrictEqual(a.body, { picks: { aws: "prod" }, acked: [] });
+  assert.deepStrictEqual(a.body, { picks: { aws: "prod" }, acked: {} });
   M.appsEnTake(st, a.seq, a.body, reply({ needs_hash: "h-prod" }));
   assert.ok(M.appsEnReady(st).ok);
   v = M.appsEnView(st);
@@ -182,7 +212,7 @@ test("an open pick keeps the confirm off until a connection is chosen; the pick 
   assert.deepStrictEqual(M.appsEnConfirmBody(st, {}).picks, { aws: "prod" });
   // Choosing nothing again takes the pick out of what is asked.
   M.appsEnPick(st, "aws", "");
-  assert.deepStrictEqual(M.appsEnAsk(st).body, { picks: {}, acked: [] });
+  assert.deepStrictEqual(M.appsEnAsk(st).body, { picks: {}, acked: {} });
 });
 
 test("posting: the confirm is off while the confirm is out", () => {

@@ -378,7 +378,7 @@ func TestConfirmHashesTheFullAccessAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticked, err := r.svc.PreviewAcked("proj", "fixture", nil, []string{"sso"})
+	ticked, err := r.svc.PreviewAcked("proj", "fixture", nil, map[string]string{"sso": "d1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,14 +387,14 @@ func TestConfirmHashesTheFullAccessAck(t *testing.T) {
 	}
 	// A tick for a connection with no acknowledgement, or one the project does
 	// not have, covers nothing.
-	if odd, _ := r.svc.PreviewAcked("proj", "fixture", nil, []string{"nope", "prod"}); odd.NeedsHash != plain.NeedsHash {
+	if odd, _ := r.svc.PreviewAcked("proj", "fixture", nil, map[string]string{"nope": "d1", "prod": "d1"}); odd.NeedsHash != plain.NeedsHash {
 		t.Fatal("a tick on nothing changed the hash")
 	}
 	// The confirm is bound to the ticks shown.
 	if _, err := r.svc.EnableAcked("proj", "fixture", nil, nil, nil, ticked.NeedsHash, "web"); !errors.Is(err, ErrNeedsChanged) {
 		t.Fatalf("enable without the tick shown: %v", err)
 	}
-	in, err := r.svc.EnableAcked("proj", "fixture", nil, []string{"sso"}, nil, ticked.NeedsHash, "web")
+	in, err := r.svc.EnableAcked("proj", "fixture", nil, map[string]string{"sso": "d1"}, nil, ticked.NeedsHash, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,11 +433,11 @@ func TestConfirmHashesTheFullAccessAck(t *testing.T) {
 	if err := r.svc.OnCatalogLoad(); err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.svc.PreviewAcked("proj", "fixture", nil, []string{"sso"})
+	res, err := r.svc.PreviewAcked("proj", "fixture", nil, map[string]string{"sso": "d1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.svc.ReconfirmAcked("proj", "fixture", nil, []string{"sso"}, nil, res.NeedsHash, "web"); err != nil {
+	if err := r.svc.ReconfirmAcked("proj", "fixture", nil, map[string]string{"sso": "d1"}, nil, res.NeedsHash, "web"); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.get(t, in.ID); got.Acks != `{"sso":"d1"}` || got.NeedsHash != res.NeedsHash {

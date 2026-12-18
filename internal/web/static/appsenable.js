@@ -33,15 +33,18 @@ function appsEnNew(o) {
   const x = o && typeof o === "object" ? o : {};
   return {
     mode: x.mode === "reconfirm" ? "reconfirm" : "enable", project: appsEnStr(x.project), app: appsEnStr(x.app), lead: appsEnStr(x.lead),
-    picks: {}, pickOptions: {}, acked: [], params: {}, seq: 0, inflight: false, shown: null, err: "", posting: false,
+    picks: {}, pickOptions: {}, acked: {}, params: {}, seq: 0, inflight: false, shown: null, err: "", posting: false,
   };
 }
 
-// appsEnBody: what a preview is asked with now: the chosen connections and the ticks, in a fixed order.
+// appsEnBody: what a preview is asked with now: the chosen connections and the ticks, in a fixed order. A tick is connection -> the
+// acknowledgement it was given for (the preview's ack_fp): the server counts it only for the connection's current one.
 function appsEnBody(st) {
   const picks = {};
   for (const k of Object.keys(st.picks).sort()) if (appsEnStr(st.picks[k]) !== "") picks[k] = st.picks[k];
-  return { picks, acked: [...new Set(st.acked)].sort() };
+  const acked = {};
+  for (const k of Object.keys(st.acked).sort()) acked[k] = st.acked[k];
+  return { picks, acked };
 }
 
 const appsEnSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -62,13 +65,11 @@ function appsEnTake(st, seq, body, reply) {
   // tick clears them.
   st.shown = { body: JSON.parse(JSON.stringify(body)), reply: r };
   // A4: a tick holds only for a connection the answer still asks a tick for (its source is on and Credentials holds its full-access
-  // acknowledgement). One whose acknowledgement went is dropped, so a new acknowledgement is never taken on the old tick: its box comes
-  // back unticked. What is ticked is then not what was shown: appsEnStale, and the dialog asks again.
-  const asks = new Set();
-  for (const s of appsEnArr(r.sources)) {
-    if (s && s.on === true && s.ack_required === true && appsEnStr(s.connection) !== "") asks.add(s.connection);
-  }
-  st.acked = st.acked.filter((c) => asks.has(c));
+  // acknowledgement) and for the acknowledgement it was given for (ack_fp). One whose acknowledgement went or was given again is dropped,
+  // so a new acknowledgement is never taken on an old tick: its box comes back unticked. What is ticked is then not what was shown:
+  // appsEnStale, and the dialog asks again.
+  const fps = appsEnFps(r);
+  for (const c of Object.keys(st.acked)) if (fps[c] !== st.acked[c]) delete st.acked[c];
   // A pick stays on screen once asked, so the person can change it after choosing (the server then has no pick open for it).
   for (const p of appsEnArr(r.picks)) {
     if (p && appsEnStr(p.source) !== "") st.pickOptions[p.source] = appsEnArr(p.options).filter((n) => typeof n === "string" && n !== "");
@@ -90,10 +91,22 @@ function appsEnStale(st) {
   return !!st.shown && !st.inflight && !appsEnSame(st.shown.body, appsEnBody(st));
 }
 
+// appsEnFps: connection -> ack_fp of each source that is on and asks a tick (ack_required), in reply r ("" when none is named: such a box
+// cannot be ticked, appsEnTick).
+function appsEnFps(r) {
+  const out = {};
+  for (const s of appsEnArr(r && r.sources)) {
+    if (s && s.on === true && s.ack_required === true && appsEnStr(s.connection) !== "") out[s.connection] = appsEnStr(s.ack_fp);
+  }
+  return out;
+}
+
+// appsEnTick: tick or untick a connection's box, for the acknowledgement the answer on screen names. With none named it cannot be ticked.
 function appsEnTick(st, connection, on) {
   st.err = "";
-  st.acked = st.acked.filter((c) => c !== connection);
-  if (on) st.acked.push(connection);
+  delete st.acked[connection];
+  const fp = appsEnFps(st.shown && st.shown.reply)[connection];
+  if (on && fp) st.acked[connection] = fp;
 }
 
 function appsEnPick(st, source, connection) {
@@ -120,7 +133,7 @@ function appsEnReady(st) {
 // appsEnConfirmBody: the enable / reconfirm body: the shown preview's own picks and ticks, its needs_hash, and the settings.
 function appsEnConfirmBody(st, params) {
   const b = st.shown.body;
-  return { picks: Object.assign({}, b.picks), acked: b.acked.slice(), params: params || {}, needs_hash: appsEnStr(st.shown.reply.needs_hash) };
+  return { picks: Object.assign({}, b.picks), acked: Object.assign({}, b.acked), params: params || {}, needs_hash: appsEnStr(st.shown.reply.needs_hash) };
 }
 
 // appsEnParamFields: the settings the dialog asks for, with what each holds now: typed, else stored, else the default.
@@ -172,7 +185,7 @@ function appsEnAck(st, r, segs) {
         : "Full access: the app's steps would get the full permission set of " + conn + ", not limited to the declared actions, and run without anyone watching";
       out.push({
         connection: conn, warning, risk: APPS_EN_RISK, label: "Let " + st.app + " use the full access of " + conn,
-        checked: st.acked.includes(conn), disabled: false, credsFirst: false, link: "",
+        checked: Object.prototype.hasOwnProperty.call(st.acked, conn), disabled: false, credsFirst: false, link: "",
         refused: s.acked === true ? "" : "Not ticked: steps that use " + conn + " are refused",
       });
     } else {

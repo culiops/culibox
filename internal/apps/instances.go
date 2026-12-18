@@ -391,7 +391,7 @@ type resolved struct {
 // resolve resolves the app's needs against the project, with the stored
 // choices of an existing instance under the new picks, and the full-access
 // acceptances the person ticked (acked: connection names).
-func (s *Service) resolve(project, appName string, picks map[string]string, acked []string) (*resolved, error) {
+func (s *Service) resolve(project, appName string, picks map[string]string, acked map[string]string) (*resolved, error) {
 	app, err := s.app(appName)
 	if err != nil {
 		return nil, err
@@ -419,13 +419,14 @@ func (s *Service) Preview(project, app string, picks map[string]string) (*needs.
 
 // PreviewAcked resolves what app would ask for in project with these picks (on
 // top of the choices already confirmed, if the instance exists) and the
-// full-access acceptances the person ticked: acked names the sso_direct
-// connections whose warning (SourceState.AckRequired) the person accepted for
-// this app; a name with no acknowledgement in the project covers nothing. Its
+// full-access acceptances the person ticked: acked maps each sso_direct
+// connection whose warning (SourceState.AckRequired) the person accepted for
+// this app to the acknowledgement it was shown (SourceState.FullAccessAck, the
+// API's ack_fp); a tick counts only for the current one (tickedAcks). Its
 // NeedsHash, which covers the ticks, is what EnableAcked and ReconfirmAcked
 // bind to; they must be given the same ticks (slice D carry: the hash a
 // confirm stores is resolved with the acks it stores).
-func (s *Service) PreviewAcked(project, app string, picks map[string]string, acked []string) (*needs.Resolution, error) {
+func (s *Service) PreviewAcked(project, app string, picks map[string]string, acked map[string]string) (*needs.Resolution, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.resolve(project, app, picks, acked)
@@ -488,13 +489,16 @@ func acksJSON(res *needs.Resolution) string {
 	return string(b)
 }
 
-// tickedAcks maps each ticked connection to its current full-access
-// acknowledgement digest in the project. A name the project does not have, or
-// one with no acknowledgement, is left out (it covers nothing). nil for none.
-func tickedAcks(p needs.Project, acked []string) map[string]string {
+// tickedAcks keeps the ticks that hold now: acked maps a connection to the
+// full-access acknowledgement digest the person ticked it for (the preview's
+// ack_fp), and a tick counts only while that is the connection's current
+// acknowledgement in the project. A later acknowledgement is never taken on
+// an older tick (F3 fix round 2); a name the project does not have, or one
+// with no acknowledgement, covers nothing. nil for none.
+func tickedAcks(p needs.Project, acked map[string]string) map[string]string {
 	var out map[string]string
 	for _, c := range p.AWSConnections {
-		if c.FullAccessAck != "" && slices.Contains(acked, c.Name) {
+		if fp, ok := acked[c.Name]; ok && c.FullAccessAck != "" && fp == c.FullAccessAck {
 			if out == nil {
 				out = map[string]string{}
 			}
@@ -702,7 +706,7 @@ func (s *Service) Enable(project, app string, picks map[string]string, params ma
 // instance starts in trial (E5); one turned on again keeps its approval only
 // while the hash is the approved one. The audit row is written first; if that
 // fails nothing changes.
-func (s *Service) EnableAcked(project, app string, picks map[string]string, acked []string, params map[string]any, shownNeedsHash, actor string) (store.Instance, error) {
+func (s *Service) EnableAcked(project, app string, picks map[string]string, acked map[string]string, params map[string]any, shownNeedsHash, actor string) (store.Instance, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.resolve(project, app, picks, acked)
@@ -923,7 +927,7 @@ func projectSideSame(live *needs.Resolution, liveSame bool, next *needs.Resoluti
 // for no more than was confirmed (needs.Grows) and the project side is what
 // was confirmed (projectSideSame); anything else clears it, so the instance
 // is in trial again.
-func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, acked []string, params map[string]any, shownNeedsHash, actor string) error {
+func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, acked map[string]string, params map[string]any, shownNeedsHash, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	in, err := s.find(project, app)
