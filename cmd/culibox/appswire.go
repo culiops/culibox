@@ -214,7 +214,7 @@ func appsWiring(d appsDeps) appsParts {
 		DataDir: d.dataDir,
 	}
 	if d.layer != nil {
-		p.run.Ready = appsReady(d.layer.appsPrepare, d.logf)
+		p.run.Ready = appsReady(d.layer.appsPrepare, d.layer.vmOffByHand, d.logf)
 	}
 	return p
 }
@@ -301,6 +301,8 @@ type appsEngine struct {
 
 	runner schedule.Runner
 	logf   func(string, ...any)
+	// vmOff is the box layer's vmOffByHand (VMOffByHand); nil without one.
+	vmOff  func(context.Context) bool
 	closed atomic.Bool // Wait closed the store
 	ticker func(time.Duration) (<-chan time.Time, func())
 	cancel context.CancelFunc // the background passes
@@ -341,6 +343,9 @@ func startApps(d appsDeps) *appsEngine {
 		return e
 	}
 	e.Store = st
+	if d.layer != nil {
+		e.vmOff = d.layer.vmOffByHand
+	}
 	parts := appsWiring(d)
 	parts.svc.Store = st
 	e.Svc = apps.New(parts.svc)
@@ -690,6 +695,14 @@ func sweepAppFolders(dataDir string, st *store.Store, logf func(string, ...any))
 
 var hex16 = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
+// manualRunWords names a run the person asked for, as the UI's button does.
+func manualRunWords(trigger string) string {
+	if trigger == schedule.TriggerTrial {
+		return "Run trial"
+	}
+	return "Run now"
+}
+
 // rootRealDir reports whether rel (in root) is a folder and not a link.
 func rootRealDir(root *os.Root, rel string) bool {
 	fi, err := root.Lstat(rel)
@@ -705,15 +718,31 @@ func rootRealDir(root *os.Root, rel string) bool {
 //   - The VM restarting for a folder apply refuses the run before its claim:
 //     the scheduler records the slot as missed and a Run now as not started,
 //     never a claimed run that then fails.
+//   - A scheduled run (schedule, catch_up) while the person has the box VM
+//     stopped by hand (offByHand, F5) is refused with runner.ErrVMOff and the
+//     VM is not started: the scheduler records the slot skipped_vm_off. A
+//     Run now or Run trial still starts it (the person pressed the button)
+//     and the mark stays: a run the person asked for is not the person
+//     starting the VM. The log says so.
 //   - A run cancelled meanwhile (Halt: CuliBox is stopping) is refused with
 //     the context's error, before its claim, whatever the prepare answered.
 //   - Any other failure is logged and the run goes on: the runner's fences
 //     then refuse its steps (need_unmet: the egress network cannot come up),
 //     so the run keeps its row and its reason.
-func appsReady(prepare func(context.Context) (bool, error), logf func(string, ...any)) func(context.Context, store.Instance) error {
-	return func(ctx context.Context, in store.Instance) error {
+func appsReady(prepare func(context.Context) (bool, error), offByHand func(context.Context) bool, logf func(string, ...any)) func(context.Context, store.Instance, string) error {
+	return func(ctx context.Context, in store.Instance, trigger string) error {
+		asked := trigger == schedule.TriggerNow || trigger == schedule.TriggerTrial
+		offByHandNow := offByHand != nil && offByHand(ctx)
+		if offByHandNow && !asked {
+			logf("apps: a %s run of %s/%s (instance %s) was not started: the box VM was stopped by hand, and a scheduled run does not start it", trigger, in.Project, in.App, in.ID)
+			return runner.ErrVMOff
+		}
 		started, err := prepare(ctx)
-		if started {
+		switch {
+		case started && offByHandNow:
+			logf("apps: box VM started for a %s of %s/%s (instance %s); it was stopped by hand, and that mark stays (a run you ask for does not clear it)",
+				manualRunWords(trigger), in.Project, in.App, in.ID)
+		case started:
 			logf("apps: box VM started for an app run of %s/%s (instance %s)", in.Project, in.App, in.ID)
 		}
 		switch {

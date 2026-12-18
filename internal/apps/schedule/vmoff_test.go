@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -55,5 +56,51 @@ func TestRunCancelledBeforeItsClaimSaysCuliBoxStopped(t *testing.T) {
 	last := ev[len(ev)-1]
 	if last.Action != apps.ActionRunNow || !strings.HasPrefix(last.Detail, "not started: ") || !strings.Contains(last.Detail, "CuliBox stopped") || strings.Contains(last.Detail, "context canceled") {
 		t.Fatalf("audit %+v; want a \"not started\" row saying CuliBox stopped", ev)
+	}
+}
+
+// F5: the person stopped the box VM by hand, so the runner refuses a
+// scheduled run before its claim (runner.ErrVMOff) and the VM is not
+// started. The slot gets one skipped row that says so, and the next look does
+// not try that slot again.
+func TestScheduledSlotSkippedWhileTheVMIsOffByHand(t *testing.T) {
+	r := newRig(t, "catch_up_once", mon7)
+	in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
+	r.run.err = fmt.Errorf("the box VM: %w", runner.ErrVMOff)
+	r.sch.tick()
+	r.sch.runWG.Wait()
+	rows := r.runs(in.ID)
+	if len(rows) != 1 {
+		t.Fatalf("rows %+v; want one skipped row", rows)
+	}
+	got := rows[0]
+	if got.State != store.StateSkipped || got.Class != store.ClassSkippedVMOff || got.Trigger != TriggerSchedule ||
+		!got.Slot.Equal(mon7) || !strings.HasPrefix(got.Reason, "box VM is off") {
+		t.Fatalf("row %+v; want skipped/%s for the slot, reason \"box VM is off…\"", got, store.ClassSkippedVMOff)
+	}
+	r.sch.tick()
+	r.sch.runWG.Wait()
+	if n := len(r.run.requests()); n != 1 || len(r.runs(in.ID)) != 1 {
+		t.Fatalf("the slot was tried again: %d request(s), rows %+v", n, r.runs(in.ID))
+	}
+}
+
+// A catch_up run refused because the VM is off by hand gets its own row (the
+// missed slot already has its skipped_missed row): the card shows why the
+// catch-up did not run.
+func TestCatchUpSkippedWhileTheVMIsOffByHand(t *testing.T) {
+	r := newRig(t, "catch_up_once", mon7.Add(2*time.Hour))
+	in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
+	r.run.err = runner.ErrVMOff
+	r.sch.tick()
+	r.sch.runWG.Wait()
+	if req := r.run.requests(); len(req) != 1 || req[0].Trigger != TriggerCatchUp {
+		t.Fatalf("requests %+v; want one catch_up", req)
+	}
+	rows := r.runs(in.ID)
+	missed, off := byClass(rows, store.ClassSkippedMissed), byClass(rows, store.ClassSkippedVMOff)
+	if len(rows) != 2 || len(missed) != 1 || len(off) != 1 || off[0].Trigger != TriggerCatchUp || !off[0].Slot.Equal(mon7) ||
+		!strings.HasPrefix(off[0].Reason, "box VM is off") {
+		t.Fatalf("rows %+v; want the missed row and one catch_up skipped_vm_off row", rows)
 	}
 }

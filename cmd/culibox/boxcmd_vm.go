@@ -167,6 +167,11 @@ func noLiveBoxes(ctx context.Context, l *boxLayer, w io.Writer) (vmRunning, ok b
 // -force, a VM that reads as not running is left alone: colima status exits
 // non-zero for more than a stopped VM, and stopping on that reading could end
 // live sessions with nothing checked.
+//
+// Past its guard, a stop is the person's word that the VM stays off: it marks
+// the VM stopped by hand (F5), before colima stops it, so scheduled app runs
+// do not start it again; a VM already stopped is marked too. Starting the VM
+// by hand clears the mark.
 func boxStopVM(ctx context.Context, force bool, l *boxLayer, w io.Writer) int {
 	if !force {
 		running, ok := noLiveBoxes(ctx, l, w)
@@ -174,16 +179,27 @@ func boxStopVM(ctx context.Context, force bool, l *boxLayer, w io.Writer) int {
 			return 1
 		}
 		if !running {
+			markStoppedByHand(l, w)
 			fmt.Fprintln(w, "box VM is not running; nothing to stop (use -force to stop it anyway)")
 			return 0
 		}
 	}
+	markStoppedByHand(l, w)
 	if err := l.vm.Stop(ctx); err != nil {
 		fmt.Fprintf(w, "FAIL box VM stop: %v\n", err)
 		return 1
 	}
 	fmt.Fprintln(w, "box VM stopped")
 	return 0
+}
+
+// markStoppedByHand marks the VM stopped by hand for box stop; a mark that
+// cannot be written is a warning (the VM still stops; scheduled app runs may
+// then start it).
+func markStoppedByHand(l *boxLayer, w io.Writer) {
+	if err := l.setVMStoppedByHand(true); err != nil {
+		fmt.Fprintf(w, "WARN %v: scheduled app runs may start the box VM again\n", err)
+	}
 }
 
 // boxSetupVM provisions and starts the VM, builds the image, proves the
@@ -247,6 +263,8 @@ func boxSetupVM(ctx context.Context, a cliArgs, cfg config.Config, l *boxLayer, 
 		fmt.Fprintf(w, "FAIL box VM: %v\n", err)
 		return 1
 	}
+	// The person started the VM: scheduled app runs may start it again (F5).
+	l.vmStartedByHand()
 	st, err := l.vm.Status(ctx)
 	if err != nil || !st.Running {
 		fmt.Fprintf(w, "FAIL box VM: not running after start (%v)\n", err)

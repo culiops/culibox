@@ -498,6 +498,9 @@ const (
 	// before its claim (the runner returned the cancelled context's error).
 	reasonStoppedStarting = "missed: CuliBox stopped before the run started"
 	reasonOverlap         = "the previous run of this app was still running"
+	// reasonVMOff: the person stopped the box VM by hand, and a scheduled run
+	// does not start it (F5; runner.ErrVMOff). Run now still does.
+	reasonVMOff = "box VM is off: it was stopped by hand, and scheduled runs do not start it (Run now does)"
 )
 
 // live answers the due slots of an instance that may run; s.mu held.
@@ -561,20 +564,20 @@ func (s *Scheduler) skipped(in store.Instance, d due, class, reason string) {
 		// Too many old slots to count: the summary has no slot of its own.
 		why := fmt.Sprintf("%s (and more earlier slots of the same kind since %s, not listed one by one)",
 			reason, d.first.In(s.loc).Format("2006-01-02 15:04"))
-		s.insertSkipped(in, time.Time{}, class, why, now)
+		s.insertSkipped(in, TriggerSchedule, time.Time{}, class, why, now)
 	case older > 0:
 		last := d.newest[len(d.newest)-len(rows)-1]
 		why := fmt.Sprintf("%s (and %d earlier slots of the same kind, %s to %s, not listed one by one)",
 			reason, older, d.first.In(s.loc).Format("2006-01-02 15:04"), last.In(s.loc).Format("2006-01-02 15:04"))
-		s.insertSkipped(in, last, class, why, now)
+		s.insertSkipped(in, TriggerSchedule, last, class, why, now)
 	}
 	for _, slot := range rows {
-		s.insertSkipped(in, slot, class, reason, now)
+		s.insertSkipped(in, TriggerSchedule, slot, class, reason, now)
 	}
 }
 
-func (s *Scheduler) insertSkipped(in store.Instance, slot time.Time, class, reason string, now time.Time) {
-	err := s.cfg.Store.InsertRun(store.Run{ID: newID(), InstanceID: in.ID, Trigger: TriggerSchedule, Slot: slot,
+func (s *Scheduler) insertSkipped(in store.Instance, trigger string, slot time.Time, class, reason string, now time.Time) {
+	err := s.cfg.Store.InsertRun(store.Run{ID: newID(), InstanceID: in.ID, Trigger: trigger, Slot: slot,
 		State: store.StateSkipped, Class: class, Reason: reason, AppVersion: in.Version, CreatedAt: now})
 	if err != nil {
 		log.Printf("apps: schedule of %s/%s: recording a skipped slot: %v", in.Project, in.App, err)
@@ -652,6 +655,12 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 			why = "CuliBox stopped before the run started"
 		}
 		s.lostManual(in, j.trigger, why)
+		return
+	}
+	if errors.Is(err, runner.ErrVMOff) {
+		// A catch_up's slot has its missed row already; this row says why its
+		// catch-up did not run either, so it carries the catch_up trigger.
+		s.insertSkipped(in, j.trigger, j.slot, store.ClassSkippedVMOff, reasonVMOff, s.cfg.Clock.Now())
 		return
 	}
 	if j.trigger != TriggerSchedule {

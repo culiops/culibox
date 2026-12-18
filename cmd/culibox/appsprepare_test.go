@@ -67,7 +67,7 @@ func TestAppsReady(t *testing.T) {
 		{name: "not ready", err: errors.New("the box VM did not start"), log: "readying the box layer for a run of proj/fixture: the box VM did not start"},
 	} {
 		var lr logRec
-		err := appsReady(func(context.Context) (bool, error) { return c.started, c.err }, lr.logf)(context.Background(), in)
+		err := appsReady(func(context.Context) (bool, error) { return c.started, c.err }, nil, lr.logf)(context.Background(), in, "now")
 		if c.refuse != (err != nil) || (c.refuse && !errors.Is(err, box.ErrVMRestarting)) {
 			t.Errorf("%s: Ready = %v, refuse %v", c.name, err, c.refuse)
 		}
@@ -85,7 +85,7 @@ func TestAppsReadyRefusesACancelledRun(t *testing.T) {
 	for _, prepErr := range []error{context.Canceled, nil, errors.New("the box VM did not start")} {
 		ctx, cancel := context.WithCancel(context.Background())
 		var lr logRec
-		err := appsReady(func(context.Context) (bool, error) { cancel(); return false, prepErr }, lr.logf)(ctx, in)
+		err := appsReady(func(context.Context) (bool, error) { cancel(); return false, prepErr }, nil, lr.logf)(ctx, in, "schedule")
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("prepare %v, then cancelled: Ready = %v; want context.Canceled", prepErr, err)
 		}

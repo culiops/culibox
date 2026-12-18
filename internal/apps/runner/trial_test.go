@@ -101,7 +101,7 @@ func TestApprovableClassesAreTheRunnersCheckClasses(t *testing.T) {
 func TestRunClaimNeedsTheApproval(t *testing.T) {
 	r := newTrialRig(t)
 	readied := 0
-	r.runner.cfg.Ready = func(context.Context, store.Instance) error { readied++; return nil }
+	r.runner.cfg.Ready = func(context.Context, store.Instance, string) error { readied++; return nil }
 	ctx := context.Background()
 	refused := func(trigger string, want error) {
 		t.Helper()

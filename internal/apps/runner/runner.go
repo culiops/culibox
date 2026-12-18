@@ -78,9 +78,11 @@ type Config struct {
 	// Ready readies the box layer for a run (cmd/culibox: on macOS the box VM
 	// is started). It is asked before the claim, and only for a run that would
 	// start: after the refusals above, for an instance turned on and not
-	// paused whose project exists. Its error refuses the run with no row. nil:
-	// nothing to ready.
-	Ready func(ctx context.Context, in store.Instance) error
+	// paused whose project exists. trigger is the run's (Request.Trigger): a
+	// scheduled run (schedule, catch_up) does not start a box VM the person
+	// stopped by hand, and is refused with ErrVMOff (F5). Its error refuses
+	// the run with no row. nil: nothing to ready.
+	Ready func(ctx context.Context, in store.Instance, trigger string) error
 }
 
 var (
@@ -94,6 +96,13 @@ var ErrVersion = errors.New("runner: the app's version is not the one confirmed 
 
 // ErrNoApp: the catalog has no app of the instance's name; no run is claimed.
 var ErrNoApp = errors.New("runner: the app is not in the catalog")
+
+// ErrVMOff: the person stopped the box VM by hand and it is still off, so a
+// scheduled run (schedule or catch_up) does not start it (founder decision
+// F5). Config.Ready returns it; no run is claimed, and the scheduler records
+// the slot skipped (store.ClassSkippedVMOff). A Run now or Run trial still
+// starts the VM: the person pressed the button.
+var ErrVMOff = errors.New("box VM is off")
 
 // systemActor is the actor of the audit rows CuliBox writes itself; auditKind
 // is the kind of an app's rows (as internal/apps writes them).
@@ -241,7 +250,7 @@ func (r *Runner) ready(ctx context.Context, in store.Instance, trigger, hash str
 	if _, err := r.cfg.Project(in.Project); errors.Is(err, apps.ErrNoProject) {
 		return nil
 	}
-	return r.cfg.Ready(ctx, in)
+	return r.cfg.Ready(ctx, in, trigger)
 }
 
 // stepEnd is how a step ended, as the run sees it.

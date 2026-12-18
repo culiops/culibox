@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -17,13 +18,14 @@ import (
 // gone. It comes before the claim, and its error refuses the run with no row.
 func TestRunReadiesOnlyARunThatWouldStart(t *testing.T) {
 	r := newRunRig(t)
-	var readied []string
+	var readied, triggers []string
 	var rowsAtReady int
 	var readyErr error
-	r.runner.cfg.Ready = func(_ context.Context, in store.Instance) error {
+	r.runner.cfg.Ready = func(_ context.Context, in store.Instance, trigger string) error {
 		rows, _ := r.st.ListRuns(in.ID, 0)
 		rowsAtReady = len(rows)
 		readied = append(readied, in.ID)
+		triggers = append(triggers, trigger)
 		return readyErr
 	}
 	ctx := context.Background()
@@ -67,14 +69,34 @@ func TestRunReadiesOnlyARunThatWouldStart(t *testing.T) {
 	if rows, _ := r.st.ListRuns(testInst, 0); len(rows) != 0 || len(r.calls) != 0 {
 		t.Fatalf("after Ready refused: rows %v calls %v", rows, r.calls)
 	}
-	readied, readyErr = nil, nil
+	readied, triggers, readyErr = nil, nil, nil
 
-	// A run that starts: readied once, before its claim.
+	// A run that starts: readied once, before its claim, told its trigger
+	// (F5: a scheduled run does not start a box VM stopped by hand).
 	r.runNow()
-	if !slices.Equal(readied, []string{testInst}) || rowsAtReady != 0 {
-		t.Fatalf("readied %v with %d row(s) at the time; want once, before the claim", readied, rowsAtReady)
+	if !slices.Equal(readied, []string{testInst}) || rowsAtReady != 0 || !slices.Equal(triggers, []string{"now"}) {
+		t.Fatalf("readied %v (triggers %v) with %d row(s) at the time; want once, for now, before the claim", readied, triggers, rowsAtReady)
 	}
-	readied = nil
+	readied, triggers = nil, nil
+	if _, err := r.runner.Run(ctx, Request{InstanceID: testInst, Trigger: "schedule"}); err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
+	if !slices.Equal(triggers, []string{"schedule"}) {
+		t.Fatalf("a scheduled run readied with triggers %v", triggers)
+	}
+	readied, triggers = nil, nil
+
+	// F5: Ready's ErrVMOff refuses the run before its claim like any other
+	// refusal; the scheduler records the slot.
+	before, _ := r.st.ListRuns(testInst, 0)
+	readyErr = fmt.Errorf("the box VM: %w", ErrVMOff)
+	if row, err := r.runner.Run(ctx, Request{InstanceID: testInst, Trigger: "schedule"}); !errors.Is(err, ErrVMOff) || row.ID != "" {
+		t.Fatalf("VM off: %+v, %v", row, err)
+	}
+	if after, _ := r.st.ListRuns(testInst, 0); len(after) != len(before) {
+		t.Fatalf("a run was claimed with the VM off: %d row(s), %d before", len(after), len(before))
+	}
+	readied, triggers, readyErr = nil, nil, nil
 
 	// The project is gone: the run is claimed and refused need_unmet by its
 	// steps, as before; the box layer is not readied for it.

@@ -486,8 +486,14 @@ func imageNext(err error, image string) error {
 // main.go's http.Server sets no WriteTimeout and the UI's spawn POST has no
 // deadline, so the spawn simply takes longer and no "starting the box VM"
 // state is needed in the UI (spec §3.6).
+//
+// A boxed spawn is the person's: when it starts the VM, the "stopped by
+// hand" mark is cleared (F5; an app run's appsPrepare leaves it).
 func (l *boxLayer) prepare(ctx context.Context) error {
-	_, err := l.prepareVM(ctx)
+	started, err := l.prepareVM(ctx)
+	if started {
+		l.vmStartedByHand()
+	}
 	return err
 }
 

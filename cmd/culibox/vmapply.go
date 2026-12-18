@@ -499,6 +499,9 @@ func (c *layerVMControl) Apply(ctx context.Context, step func(name, state, sub s
 	if err != nil {
 		return err
 	}
+	// The apply started the VM at the person's word: no longer stopped by
+	// hand (F5).
+	c.l.vmStartedByHand()
 	step("check", "running", "")
 	if err := c.l.checkAfterApply(ctx); err != nil {
 		step("check", "failed", "")

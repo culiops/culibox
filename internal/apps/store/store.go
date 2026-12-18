@@ -38,6 +38,9 @@ const (
 	// ClassSkippedPaused: a slot of an instance paused for something other
 	// than a reconfirm (budget_ceiling, migration_failed).
 	ClassSkippedPaused = "skipped_paused"
+	// ClassSkippedVMOff: a scheduled slot (or its catch_up) while the person
+	// has the box VM stopped by hand; the run did not start it (F5).
+	ClassSkippedVMOff = "skipped_vm_off"
 
 	crashReason = "CuliBox stopped during the run"
 
