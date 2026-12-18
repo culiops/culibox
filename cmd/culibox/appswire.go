@@ -332,18 +332,13 @@ func startApps(d appsDeps) *appsEngine {
 		}
 	}
 	db := filepath.Join(d.dataDir, "apps", "apps.db")
-	// Open makes an empty store when the file is not there (a restore that
-	// left it out, a broken store moved aside): then every instance folder
-	// has no row, and the boot sweep must not take that for "deleted".
-	_, lerr := os.Lstat(db)
-	storeIsNew := errors.Is(lerr, os.ErrNotExist)
 	st, err := store.Open(db)
 	newer := errors.Is(err, datacompat.ErrNewer)
 	if err != nil && !newer {
 		logf("apps: the apps store cannot be opened (%v); apps do not run and projects cannot be deleted until it is fixed", err)
-		// The fix named is the check and the restart. A store moved aside
-		// instead is safe too: the next start makes a new one and keeps every
-		// instance folder (sweepAppFolders with storeIsNew).
+		// The fix named is the check and the restart. Moving a store aside is
+		// safe: the next start makes one with a new id, and sweepAppFolders
+		// never removes a folder made under another store.
 		d.projects.SetDeleteGuard(func(string) error {
 			return fmt.Errorf("the apps store cannot be read (%v), so whether this project has apps is not known; nothing was deleted. Check that %s is a file CuliBox can read and write, then restart CuliBox", err, db)
 		})
@@ -401,7 +396,7 @@ func startApps(d appsDeps) *appsEngine {
 			return cli.ListBoxes(ctx, stepbox.LabelStep)
 		}, logf)
 	}
-	sweepAppFolders(d.dataDir, st, storeIsNew, logf)
+	sweepAppFolders(d.dataDir, st, logf)
 	e.Sched = schedule.New(appsScheduleConfig(st, e.runner, e.Svc, d))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -666,10 +661,13 @@ func sweepStepSockets(stateRoot string, list func(context.Context) ([]box.BoxInf
 // (apps.db*) and every other name stay. Called before the service takes a
 // request, so no Enable can be between its insert and its folder.
 //
-// storeIsNew: apps.db was not there at this start, so the store is empty and
-// no row proves a folder deleted. Every such folder is kept and logged (it
-// holds an app's own state and run history); the next start sweeps as usual.
-func sweepAppFolders(dataDir string, st *store.Store, storeIsNew bool, logf func(string, ...any)) {
+// Only a folder made under this store is one whose row a delete removed: its
+// marker (apps.InstanceMarker, written at Enable) holds this store's id. A
+// folder with no marker, another store's, or one that cannot be read is older
+// than apps.db (it was missing, empty, a link to nothing, or moved aside, and
+// Open made a new store): it is kept and logged at every start, never removed
+// (slice E re-review N1).
+func sweepAppFolders(dataDir string, st *store.Store, logf func(string, ...any)) {
 	root, err := os.OpenRoot(filepath.Join(dataDir, "apps"))
 	if err != nil {
 		return
@@ -685,6 +683,10 @@ func sweepAppFolders(dataDir string, st *store.Store, storeIsNew bool, logf func
 		logf("apps: listing the instance folders: %v", err)
 		return
 	}
+	storeID, idErr := st.StoreID()
+	if idErr != nil {
+		logf("apps: instance folders with no instance are kept: %v", idErr)
+	}
 	for _, e := range ents {
 		name := e.Name()
 		if !e.IsDir() || !hex16.MatchString(name) || !rootRealDir(root, name) {
@@ -697,8 +699,11 @@ func sweepAppFolders(dataDir string, st *store.Store, storeIsNew bool, logf func
 			}
 			continue
 		}
-		if storeIsNew {
-			logf("apps: instance folder %s kept: apps.db was missing at this start, so a new empty store was made and whether the folder belongs to an app is not known", name)
+		if idErr != nil {
+			continue
+		}
+		if folderStoreID(root, name) != storeID {
+			logf("apps: instance folder %s kept: older than apps.db; delete it by hand if you no longer need it", name)
 			continue
 		}
 		if err := root.RemoveAll(name); err != nil {
@@ -707,6 +712,22 @@ func sweepAppFolders(dataDir string, st *store.Store, storeIsNew bool, logf func
 		}
 		logf("apps: removed the instance folder %s, which has no instance (a delete that did not finish)", name)
 	}
+}
+
+// folderStoreID reads the store id in an instance folder's marker, or ""
+// when it is not a regular file of at most 64 bytes (a link is never
+// followed) or cannot be read.
+func folderStoreID(root *os.Root, name string) string {
+	rel := filepath.Join(name, apps.InstanceMarker)
+	fi, err := root.Lstat(rel)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 64 {
+		return ""
+	}
+	b, err := root.ReadFile(rel)
+	if err != nil || len(b) > 64 {
+		return ""
+	}
+	return string(b)
 }
 
 var hex16 = regexp.MustCompile(`^[0-9a-f]{16}$`)

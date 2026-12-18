@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -174,6 +175,37 @@ func InstanceDir(dataDir, id string) (string, error) {
 }
 
 func (s *Service) instanceDir(id string) (string, error) { return InstanceDir(s.cfg.DataDir, id) }
+
+// InstanceMarker is the file in an instance folder that holds the id of the
+// apps store the instance was made under (store.StoreID). The boot sweep
+// removes a folder that has no instance row only when its marker names the
+// current store: a folder made under another store (apps.db missing, empty,
+// a link to nothing, or moved aside) is never taken for a deleted instance.
+// Instance folders are host-only (no VM share holds <data>/apps), so no box
+// can write one.
+const InstanceMarker = ".culibox-store"
+
+// markInstanceDir makes the instance folder (0700) and writes its marker,
+// through an os.Root on the folder.
+func (s *Service) markInstanceDir(id string) error {
+	dir, err := s.instanceDir(id)
+	if err != nil {
+		return err
+	}
+	storeID, err := s.cfg.Store.StoreID()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.WriteFile(InstanceMarker, []byte(storeID), 0o600)
+}
 
 func auditName(project, app string) string { return project + "/" + app }
 
@@ -634,6 +666,11 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 			return store.Instance{}, fmt.Errorf("%w (its new instance was removed, but the audit row could not be written: %v)", err, aerr)
 		}
 		return store.Instance{}, err
+	}
+	// Its folder and marker, once the instance stays (the take-back above
+	// leaves no folder). A failure only means a later sweep keeps the folder.
+	if err := s.markInstanceDir(id); err != nil {
+		log.Printf("apps: marking the folder of the new instance %s: %v", id, err)
 	}
 	return s.cfg.Store.GetInstance(id)
 }

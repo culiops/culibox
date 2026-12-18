@@ -6,7 +6,9 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -168,7 +170,8 @@ func columnsOf(db *sql.DB) (map[string][]string, error) {
 // this build reads (slice E review m4): schema v1 grew in place before
 // release, so a store an earlier build made says version 1 and would fail
 // every read with "no such column". Moving the file aside is safe: the next
-// start makes a new store and keeps every instance folder.
+// start makes a new store with a new id, and the boot sweep never removes a
+// folder made under another store.
 func checkColumns(db *sql.DB, path string) error {
 	want, err := wantColumns()
 	if err != nil {
@@ -189,7 +192,7 @@ func checkColumns(db *sql.DB, path string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: %s was made by an earlier CuliBox build and lacks %s. Stop CuliBox, move it aside with its -wal and -shm files, then start CuliBox again: it makes a new apps store and keeps the app folders",
+	return fmt.Errorf("%w: %s was made by an earlier CuliBox build and lacks %s. Stop CuliBox, move it aside with its -wal and -shm files, then start CuliBox again: it makes a new apps store, and the app folders it had are kept (the log lists them; delete them by hand if you no longer need them)",
 		ErrMissingColumns, path, strings.Join(missing, ", "))
 }
 
@@ -240,6 +243,16 @@ func (s *Store) migrate() error {
 	if _, err := tx.Exec(schemaV1); err != nil {
 		return fmt.Errorf("apps schema: %w", err)
 	}
+	// The store's own id, made with its schema: an instance folder carries the
+	// id of the store it was made under, so a folder older than this store is
+	// never taken for one whose row a delete removed (slice E re-review N1).
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('store_id', ?)`, hex.EncodeToString(raw[:])); err != nil {
+		return fmt.Errorf("apps store id: %w", err)
+	}
 	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
 	}
@@ -254,6 +267,21 @@ func tighten(path string) {
 			_ = os.Chmod(f, 0o600)
 		}
 	}
+}
+
+// StoreID is the store's own id, made when Open made its schema: a new file
+// (missing, 0 bytes, or a link to nothing) gets a new one. An error when it
+// cannot be read, never "".
+func (s *Store) StoreID() (string, error) {
+	var id string
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'store_id'`).Scan(&id)
+	if err == nil && id == "" {
+		err = errors.New("apps store: the store id is empty")
+	}
+	if err != nil {
+		return "", fmt.Errorf("apps store: read the store id: %w", err)
+	}
+	return id, nil
 }
 
 // ReadOnly reports whether the file came from a newer CuliBox, so every write

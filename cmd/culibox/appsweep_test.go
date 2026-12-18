@@ -2,19 +2,20 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/config"
 )
 
 func mkdirAll(t *testing.T, paths ...string) {
@@ -146,27 +147,63 @@ func TestSweepStepSockets(t *testing.T) {
 // delete that stopped after the row went) is removed; the store's own files,
 // an instance that has a row, other names and links stay.
 func TestSweepAppFolders(t *testing.T) {
-	d, _, _ := appsTestDeps(t)
+	d, pj, _ := appsTestDeps(t)
+	pj.projects["other"] = config.AgentConfig{Name: "other", AWSConnections: []string{"main"}}
 	eng := startApps(d)
 	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
 	in := enableFixture(t, eng.Svc)
+	// A real orphan: an instance made under this store whose delete stopped
+	// after its row went (its folder has this store's marker).
+	gone := enableFixtureIn(t, eng.Svc, "other")
+	if err := eng.Store.DeleteInstance(gone.ID); err != nil {
+		t.Fatal(err)
+	}
 	appsDir := filepath.Join(d.dataDir, "apps")
-	live, orphan, other, linked := filepath.Join(appsDir, in.ID), filepath.Join(appsDir, "00000000000000e1"), filepath.Join(appsDir, "notes"), filepath.Join(appsDir, "00000000000000e2")
+	live, orphan, other, linked := filepath.Join(appsDir, in.ID), filepath.Join(appsDir, gone.ID), filepath.Join(appsDir, "notes"), filepath.Join(appsDir, "00000000000000e2")
+	// Folders with no row that this store did not make: no marker, another
+	// store's marker, a marker that is a link to this store's.
+	unmarked, foreign, linkMark := filepath.Join(appsDir, "00000000000000e3"), filepath.Join(appsDir, "00000000000000e4"), filepath.Join(appsDir, "00000000000000e5")
 	outside := t.TempDir()
-	mkdirAll(t, filepath.Join(live, "runs"), filepath.Join(orphan, "runs", "00000000000000a1"), other)
+	mkdirAll(t, filepath.Join(live, "runs"), filepath.Join(orphan, "runs", "00000000000000a1"), other, unmarked, foreign, linkMark)
 	writeFile(t, filepath.Join(orphan, "state.db"), "x")
 	writeFile(t, filepath.Join(outside, "keep"), "x")
+	writeFile(t, filepath.Join(foreign, apps.InstanceMarker), "0123456789abcdef0123456789abcdef")
+	if err := os.Symlink(filepath.Join("..", in.ID, apps.InstanceMarker), filepath.Join(linkMark, apps.InstanceMarker)); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(outside, linked); err != nil {
 		t.Fatal(err)
 	}
-	sweepAppFolders(d.dataDir, eng.Store, false, t.Logf)
+	sweepAppFolders(d.dataDir, eng.Store, t.Logf)
 	if present(orphan) {
-		t.Error("an instance folder with no row is left")
+		t.Error("an instance folder with no row, made under this store, is left")
 	}
-	for _, p := range []string{live, other, linked, filepath.Join(outside, "keep"), filepath.Join(appsDir, "apps.db")} {
+	for _, p := range []string{live, other, linked, unmarked, foreign, linkMark, filepath.Join(outside, "keep"), filepath.Join(appsDir, "apps.db")} {
 		if !present(p) {
 			t.Errorf("removed %s", p)
 		}
+	}
+}
+
+// A store whose id cannot be read sweeps nothing: an unmarked folder with no
+// row is never taken for one this store made.
+func TestSweepAppFoldersWithoutAStoreID(t *testing.T) {
+	d, _, _ := appsTestDeps(t)
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	unmarked := filepath.Join(d.dataDir, "apps", "00000000000000e3")
+	mkdirAll(t, unmarked)
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(d.dataDir, "apps", "apps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM meta`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	sweepAppFolders(d.dataDir, eng.Store, t.Logf)
+	if !present(unmarked) {
+		t.Fatal("swept with no store id")
 	}
 }
 
@@ -183,12 +220,17 @@ func TestStartAppsBootSweeps(t *testing.T) {
 	sock := filepath.Join(l.stateRoot, "broker", "b", "00000000000000a9")
 	orphan := filepath.Join(d.dataDir, "apps", "00000000000000e9")
 	mkdirAll(t, steps, sock, orphan)
-	// The store is there already (a new one keeps every instance folder).
+	// The store is there already, and the orphan folder was made under it.
 	st, err := store.Open(filepath.Join(d.dataDir, "apps", "apps.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	sid, err := st.StoreID()
+	if err != nil {
+		t.Fatal(err)
+	}
 	st.Close()
+	writeFile(t, filepath.Join(orphan, apps.InstanceMarker), sid)
 	eng := startApps(d)
 	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
 	for _, p := range []string{steps, sock, orphan} {
@@ -254,40 +296,56 @@ func TestVMGuardsCountRunningStepBoxes(t *testing.T) {
 	}
 }
 
-// Slice E review m3: when apps.db is missing at start (a restore that left it
-// out, a broken store moved aside), Open makes an empty store, so every
-// instance folder has no row. That boot keeps them all and logs each one:
-// they hold each app's own state and run history. The next start, with the
-// store there, sweeps as usual.
-func TestStartAppsKeepsFoldersWhenTheStoreIsNew(t *testing.T) {
-	d, _, _ := appsTestDeps(t)
-	var mu sync.Mutex
-	var logs []string
-	d.logf = func(f string, a ...any) {
-		mu.Lock()
-		defer mu.Unlock()
-		logs = append(logs, fmt.Sprintf(f, a...))
+// count is how many log lines hold sub.
+func (l *logRec) count(sub string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, s := range l.lines {
+		if strings.Contains(s, sub) {
+			n++
+		}
 	}
-	kept := filepath.Join(d.dataDir, "apps", "00000000000000e1")
-	mkdirAll(t, filepath.Join(kept, "runs"))
-	writeFile(t, filepath.Join(kept, "state.db"), "x")
+	return n
+}
 
-	eng := startApps(d)
-	eng.Begin()
-	eng.Wait(5 * time.Second)
-	if !present(filepath.Join(kept, "state.db")) {
-		t.Fatal("a missing apps.db wiped an instance folder")
-	}
-	mu.Lock()
-	said := strings.Join(logs, "\n")
-	mu.Unlock()
-	if !strings.Contains(said, "00000000000000e1") || !strings.Contains(said, "kept") {
-		t.Fatalf("the kept folder is not logged:\n%s", said)
-	}
-
-	eng = startApps(d)
-	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
-	if present(kept) {
-		t.Fatal("with the store there, a folder with no row is still kept")
+// Slice E review m3 and re-review N1: an instance folder made under another
+// store is never swept. When apps.db is missing, empty (0 bytes) or a link to
+// nothing, Open makes a new store with a new id, so every folder there is
+// older than it: each is kept and logged at every start, never removed at the
+// next one.
+func TestStartAppsNeverSweepsFoldersOlderThanTheStore(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, db string)
+	}{
+		{"missing", func(*testing.T, string) {}},
+		{"zero bytes", func(t *testing.T, db string) { writeFile(t, db, "") }},
+		{"dangling link", func(t *testing.T, db string) {
+			if err := os.Symlink(filepath.Join(t.TempDir(), "gone.db"), db); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, _, _ := appsTestDeps(t)
+			logs := &logRec{}
+			d.logf = logs.logf
+			kept := filepath.Join(d.dataDir, "apps", "00000000000000e1")
+			mkdirAll(t, filepath.Join(kept, "runs"))
+			writeFile(t, filepath.Join(kept, "state.db"), "x")
+			c.setup(t, filepath.Join(d.dataDir, "apps", "apps.db"))
+			for boot := 1; boot <= 2; boot++ {
+				eng := startApps(d)
+				eng.Begin()
+				eng.Wait(5 * time.Second)
+				if !present(filepath.Join(kept, "state.db")) {
+					t.Fatalf("boot %d removed an instance folder older than the store", boot)
+				}
+				if n := logs.count("00000000000000e1 kept: older than apps.db; delete it by hand if you no longer need it"); n != boot {
+					t.Fatalf("boot %d: the kept folder is logged %d times, want once per boot:\n%s", boot, n, strings.Join(logs.lines, "\n"))
+				}
+			}
+		})
 	}
 }

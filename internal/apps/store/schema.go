@@ -86,6 +86,7 @@ CREATE TABLE ledger (
   trial INTEGER NOT NULL DEFAULT 0,           -- 1: charged by a trial run, which never uses up the backfill (E5)
   PRIMARY KEY(instance_id, month, source, trial)
 );
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); -- store_id: random, made with the schema (Store.StoreID)
 CREATE INDEX runs_by_instance ON runs(instance_id, created_at);
 CREATE UNIQUE INDEX runs_one_running ON runs(instance_id) WHERE state = 'running';
 `

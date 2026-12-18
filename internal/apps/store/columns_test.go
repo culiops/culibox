@@ -56,6 +56,7 @@ func TestOpenRefusesAStoreMissingAColumn(t *testing.T) {
 		{"trial INTEGER NOT NULL DEFAULT 0,", "ledger.trial"},
 		{"approved_hash TEXT", "instances.approved_hash"},
 		{"needs_hash TEXT NOT NULL DEFAULT '',", "runs.needs_hash"},
+		{"CREATE TABLE meta", "meta.key"},
 	} {
 		path := writeV1Without(t, c.drop)
 		s, err := Open(path)
@@ -69,7 +70,7 @@ func TestOpenRefusesAStoreMissingAColumn(t *testing.T) {
 		msg := err.Error()
 		t.Logf("%s missing: %v", c.col, err)
 		if !errors.Is(err, ErrMissingColumns) || !strings.Contains(msg, path) || !strings.Contains(msg, c.col) ||
-			!strings.Contains(msg, "move it aside") {
+			!strings.Contains(msg, "move it aside") || !strings.Contains(msg, "the app folders it had are kept") {
 			t.Errorf("%s missing: Open = %v; want ErrMissingColumns naming the file, the column and the fix", c.col, err)
 		}
 	}

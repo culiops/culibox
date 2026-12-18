@@ -346,11 +346,17 @@ func (r *recAudit) actions() []string {
 
 func enableFixture(t *testing.T, svc *apps.Service) store.Instance {
 	t.Helper()
-	res, err := svc.Preview("proj", "fixture", nil)
+	return enableFixtureIn(t, svc, "proj")
+}
+
+// enableFixtureIn turns the fixture app on in project.
+func enableFixtureIn(t *testing.T, svc *apps.Service, project string) store.Instance {
+	t.Helper()
+	res, err := svc.Preview(project, "fixture", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, err := svc.Enable("proj", "fixture", nil, nil, res.NeedsHash, "web")
+	in, err := svc.Enable(project, "fixture", nil, nil, res.NeedsHash, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
