@@ -84,7 +84,8 @@ type appsProjects interface {
 // aws binding is not one); the egress ceiling is the proxy's own rule
 // (policyFor: unbound or egress_open is open, else egress.Effective);
 // headless says whether the project's account can run an agent unattended
-// (launcher.HeadlessAuth).
+// (launcher.HeadlessReady: HeadlessAuth's rules as a presence check, so the
+// cards and the Library's fits decrypt nothing).
 func appsProject(pj appsProjects, headless func(project string) error) func(string) (needs.Project, error) {
 	return func(name string) (needs.Project, error) {
 		p, bs, ok := pj.GetWithBindings(name)
@@ -185,7 +186,7 @@ type appsDeps struct {
 	egress   *egressService
 	broker   *brokerService
 	projects appsProjects
-	headless func(project string) error // launcher.HeadlessAuth, error only
+	headless func(project string) error // launcher.HeadlessReady: a presence check, nothing decrypted
 	auth     runner.AgentAuth           // the launcher
 	audit    apps.Recorder
 	catalog  *catalog.Catalog

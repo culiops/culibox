@@ -1082,7 +1082,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	appsEng := startApps(appsDeps{
 		cfg: cfg, dataDir: dataDir, layer: layer, egress: egressSvc, broker: brokerSvc,
 		projects: pm,
-		headless: func(project string) error { _, err := lnch.HeadlessAuth(project); return err },
+		headless: lnch.HeadlessReady,
 		auth:     lnch, audit: storeAudit, catalog: catalog.Default(), logf: log.Printf,
 	})
 

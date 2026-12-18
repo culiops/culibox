@@ -34,7 +34,8 @@ func TestServeWiresTheAppsEngine(t *testing.T) {
 		{"egress", `\begress:\s*egressSvc,`},
 		{"broker", `\bbroker:\s*brokerSvc,`},
 		{"projects", `\bprojects:\s*pm,`},
-		{"headless", `\bheadless:\s*func\(project string\) error \{ _, err := lnch\.HeadlessAuth\(project\); return err \},`},
+		// A presence check (F3 fix round 1, M4): the cards and GET /api/apps read it per project; nothing is decrypted.
+		{"headless", `\bheadless:\s*lnch\.HeadlessReady,`},
 		{"auth", `\bauth:\s*lnch,`},
 		{"audit", `\baudit:\s*storeAudit,`},
 		{"catalog", `\bcatalog:\s*catalog\.Default\(\),`},

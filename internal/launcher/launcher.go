@@ -395,7 +395,13 @@ func (l *AgentLauncher) SetAccountTokenStore(r SecretResolver) {
 // TokenID, the encrypted store directly. A chain error is returned as is, so a
 // locked store source is never masked by the fallback.
 func (l *AgentLauncher) resolveAccountToken(a account.Account) (string, bool, error) {
-	v, ok, err := l.secrets.Resolve(a.TokenSecret)
+	return l.readAccountToken(a, resolveValue)
+}
+
+// readAccountToken is resolveAccountToken with read doing the reading (a
+// value, or HeadlessReady's presence check).
+func (l *AgentLauncher) readAccountToken(a account.Account, read tokenRead) (string, bool, error) {
+	v, ok, err := read(l.secrets, a.TokenSecret)
 	if err != nil || ok {
 		return v, ok, err
 	}
@@ -405,7 +411,7 @@ func (l *AgentLauncher) resolveAccountToken(a account.Account) (string, bool, er
 	if st == nil || !a.OwnsStoreToken() {
 		return "", false, nil
 	}
-	return st.Resolve(a.TokenSecret)
+	return read(st, a.TokenSecret)
 }
 
 // AccountFor resolves which account a spawn runs under: the spawn override,

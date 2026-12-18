@@ -6,6 +6,9 @@ import (
 	"slices"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/credref"
+	"github.com/culiops/culibox/internal/secretchain"
+	"github.com/culiops/culibox/internal/secretstore"
 )
 
 // This file is the launcher's `headless` capability (one-agent rule: a named
@@ -34,46 +37,94 @@ func Headless(bin string) bool { return IsClaudeBin(bin) }
 // a step. No token is ErrNoHeadlessToken; a locked or unavailable store is
 // ErrStoreLocked / ErrStoreUnavailable, as in Build.
 func (l *AgentLauncher) HeadlessAuth(project string) ([]string, error) {
+	v, err := l.headlessToken(project, resolveValue)
+	if err != nil {
+		return nil, err
+	}
+	return []string{account.TokenEnv + "=" + v}, nil
+}
+
+// HeadlessReady is HeadlessAuth's answer without the token: nil when an
+// unattended agent step of the project would get one. It asks the secret
+// sources whether the token is there (secretchain.Chain.Check) and decrypts
+// nothing, so a read that runs often (the apps cards, the Library's fits)
+// costs no store decrypt. A resolver that cannot answer that is read by value.
+func (l *AgentLauncher) HeadlessReady(project string) error {
+	_, err := l.headlessToken(project, checkPresent)
+	return err
+}
+
+// secretPresence is the optional part of a SecretResolver that says whether a
+// name resolves without reading it (secretchain.Chain.Check).
+type secretPresence interface {
+	Check(name string) (secretchain.Presence, error)
+}
+
+// tokenRead reads one secret for headlessToken: its value (or, for a presence
+// check, a stand-in), whether it is there, and the source's error.
+type tokenRead func(r SecretResolver, name string) (string, bool, error)
+
+func resolveValue(r SecretResolver, name string) (string, bool, error) { return r.Resolve(name) }
+
+func checkPresent(r SecretResolver, name string) (string, bool, error) {
+	pc, ok := r.(secretPresence)
+	if !ok {
+		return r.Resolve(name)
+	}
+	p, err := pc.Check(name)
+	switch {
+	case err != nil:
+		return "", false, err
+	case p == secretchain.StoredLocked:
+		return "", false, credref.ErrLocked
+	case p == secretchain.StoredUnavailable:
+		return "", false, &secretstore.UnavailableError{Kind: secretstore.KindAccess, Reason: "the store's key could not be read"}
+	}
+	return "present", p == secretchain.Present, nil
+}
+
+// headlessToken is HeadlessAuth's rules with read doing the reading.
+func (l *AgentLauncher) headlessToken(project string, read tokenRead) (string, error) {
 	cfg, ok := l.agent(project)
 	if !ok {
-		return nil, fmt.Errorf("%w %q", ErrUnknownAgent, project)
+		return "", fmt.Errorf("%w %q", ErrUnknownAgent, project)
 	}
 	if !Headless(cfg.Bin) {
-		return nil, ErrNoHeadless
+		return "", ErrNoHeadless
 	}
 	acct, err := l.AccountFor(SpawnSpec{Agent: project})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	var v string
 	var have bool
 	switch {
 	case acct.IsDefault:
 		if !slices.Contains(cfg.Secrets, account.TokenEnv) {
-			return nil, ErrNoHeadlessToken
+			return "", ErrNoHeadlessToken
 		}
-		v, have, err = l.secrets.Resolve(account.TokenEnv)
+		v, have, err = read(l.secrets, account.TokenEnv)
 		if err != nil {
 			if locked := storeLocked(account.TokenEnv, err); locked != nil {
-				return nil, locked
+				return "", locked
 			}
-			return nil, fmt.Errorf("launcher: project %q: resolving %s: %w", project, account.TokenEnv, err)
+			return "", fmt.Errorf("launcher: project %q: resolving %s: %w", project, account.TokenEnv, err)
 		}
 	case acct.Provider == account.ProviderCodex:
-		return nil, ErrNoHeadless
+		return "", ErrNoHeadless
 	case acct.TokenSecret == "":
-		return nil, ErrNoHeadlessToken
+		return "", ErrNoHeadlessToken
 	default:
-		v, have, err = l.resolveAccountToken(acct.Account)
+		v, have, err = l.readAccountToken(acct.Account, read)
 		if err != nil {
 			if locked := storeLocked(acct.TokenSecret, err); locked != nil {
-				return nil, locked
+				return "", locked
 			}
-			return nil, fmt.Errorf("launcher: account %q: resolving token secret %s: %w", acct.Name, acct.TokenSecret, err)
+			return "", fmt.Errorf("launcher: account %q: resolving token secret %s: %w", acct.Name, acct.TokenSecret, err)
 		}
 	}
 	if !have || v == "" {
-		return nil, ErrNoHeadlessToken
+		return "", ErrNoHeadlessToken
 	}
-	return []string{account.TokenEnv + "=" + v}, nil
+	return v, nil
 }

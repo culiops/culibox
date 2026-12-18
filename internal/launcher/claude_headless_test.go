@@ -8,6 +8,7 @@ import (
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
+	"github.com/culiops/culibox/internal/secretchain"
 )
 
 func TestHeadlessCapability(t *testing.T) {
@@ -121,5 +122,76 @@ func TestHeadlessAuthAccountGone(t *testing.T) {
 	l.SetAccounts(fakeAccounts{})
 	if _, err := l.HeadlessAuth("p"); !errors.Is(err, account.ErrUnknown) {
 		t.Fatalf("err %v, want account.ErrUnknown", err)
+	}
+}
+
+// checkResolver answers presence (secretchain.Chain.Check) and fails the test
+// when a value is read: HeadlessReady must never decrypt a token.
+type checkResolver struct {
+	t    *testing.T
+	pres map[string]secretchain.Presence
+	err  error
+}
+
+func (c checkResolver) Resolve(name string) (string, bool, error) {
+	c.t.Errorf("Resolve(%q): a value was read", name)
+	return "", false, nil
+}
+
+func (c checkResolver) Check(name string) (secretchain.Presence, error) {
+	return c.pres[name], c.err
+}
+
+// F3 fix round 1 (M4): the card and the Library's fits ask whether the
+// project's account has a token for unattended runs on every read; that is a
+// presence check, by HeadlessAuth's rules, that decrypts nothing.
+func TestHeadlessReadyChecksPresenceOnly(t *testing.T) {
+	tok := account.TokenID("work")
+	acct := workAcct("/d")
+	acct.TokenSecret = tok
+	named := func(chain, store checkResolver) *AgentLauncher {
+		l := New([]config.AgentConfig{headlessProject("work")}, chain, nil)
+		l.SetAccounts(fakeAccounts{"work": acct})
+		l.SetAccountTokenStore(store)
+		return l
+	}
+	none := checkResolver{t: t}
+	// The account's own pasted token, in the store.
+	if err := named(none, checkResolver{t: t, pres: map[string]secretchain.Presence{tok: secretchain.Present}}).HeadlessReady("p"); err != nil {
+		t.Fatalf("store token: %v", err)
+	}
+	// From the secret_sources chain.
+	if err := named(checkResolver{t: t, pres: map[string]secretchain.Presence{tok: secretchain.Present}}, none).HeadlessReady("p"); err != nil {
+		t.Fatalf("chain token: %v", err)
+	}
+	if err := named(none, none).HeadlessReady("p"); !errors.Is(err, ErrNoHeadlessToken) {
+		t.Fatalf("no token: %v", err)
+	}
+	if err := named(none, checkResolver{t: t, pres: map[string]secretchain.Presence{tok: secretchain.StoredLocked}}).HeadlessReady("p"); !errors.Is(err, ErrStoreLocked) {
+		t.Fatalf("locked: %v", err)
+	}
+	if err := named(none, checkResolver{t: t, pres: map[string]secretchain.Presence{tok: secretchain.StoredUnavailable}}).HeadlessReady("p"); !errors.Is(err, ErrStoreUnavailable) {
+		t.Fatalf("unavailable: %v", err)
+	}
+	if err := named(none, checkResolver{t: t, err: errors.New("boom")}).HeadlessReady("p"); err == nil || errors.Is(err, ErrNoHeadlessToken) {
+		t.Fatalf("a failing check: %v", err)
+	}
+	// The default account: only the project's own secret counts.
+	l := New([]config.AgentConfig{headlessProject("", account.TokenEnv)}, checkResolver{t: t, pres: map[string]secretchain.Presence{account.TokenEnv: secretchain.Present}}, nil)
+	if err := l.HeadlessReady("p"); err != nil {
+		t.Fatalf("default account: %v", err)
+	}
+	l = New([]config.AgentConfig{headlessProject("")}, checkResolver{t: t, pres: map[string]secretchain.Presence{account.TokenEnv: secretchain.Present}}, nil)
+	if err := l.HeadlessReady("p"); !errors.Is(err, ErrNoHeadlessToken) {
+		t.Fatalf("default account without the secret: %v", err)
+	}
+	// The same refusals as HeadlessAuth.
+	if err := l.HeadlessReady("nope"); !errors.Is(err, ErrUnknownAgent) {
+		t.Fatalf("unknown project: %v", err)
+	}
+	// A resolver with no presence answer (no Check) still works, by value.
+	l = New([]config.AgentConfig{headlessProject("", account.TokenEnv)}, fakeResolver{vals: map[string]string{account.TokenEnv: "sk"}}, nil)
+	if err := l.HeadlessReady("p"); err != nil {
+		t.Fatalf("plain resolver: %v", err)
 	}
 }
