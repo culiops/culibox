@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/catalog"
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/runner"
@@ -193,9 +194,13 @@ type rig struct {
 	audit *fakeAudit
 	app   *catalog.App
 	sch   *Scheduler
-	gate  Gate
-	loc   *time.Location // the host zone, ict unless a test sets it
-	hhmm  string         // the time of day addInstance stores, "07:00" unless set
+	// gate, when set, is the whole gate (the live half reads nothing);
+	// live and decide, when set, are its two halves (Config.Live, Gate).
+	gate   func(store.Instance) (bool, string)
+	live   func(store.Instance) apps.Live
+	decide Gate
+	loc    *time.Location // the host zone, ict unless a test sets it
+	hhmm   string         // the time of day addInstance stores, "07:00" unless set
 }
 
 func fixtureApp(cron, missed string) *catalog.App {
@@ -243,8 +248,19 @@ func (r *rig) newScheduler(cfg Config) *Scheduler {
 	if cfg.Location == nil {
 		cfg.Location = r.loc
 	}
+	if cfg.Live == nil {
+		cfg.Live = func(in store.Instance) apps.Live {
+			if r.live == nil {
+				return apps.Live{}
+			}
+			return r.live(in)
+		}
+	}
 	if cfg.Gate == nil {
-		cfg.Gate = func(in store.Instance) (bool, string) {
+		cfg.Gate = func(in store.Instance, lv apps.Live) (bool, string) {
+			if r.decide != nil {
+				return r.decide(in, lv)
+			}
 			if r.gate == nil {
 				return true, ""
 			}

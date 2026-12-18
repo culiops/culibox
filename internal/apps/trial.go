@@ -5,9 +5,11 @@ package apps
 // runs and Run now is refused until the person runs one trial (a real run,
 // every fence, no backfill) and approves what it did. The approval is the
 // needs hash it was given under plus the trial run's id. The scheduler's
-// gate (ApprovalGate) compares it with the live needs hash, the same one the
-// runner checks before every step (LiveNeeds), so anything that changes what
-// the app may do closes the gate by itself. A growth also clears the stored
+// gate (LiveApproval read outside its lock, ApprovalDecision under it)
+// compares it with the live needs hash, the same one the runner checks before
+// every step (LiveNeeds), so anything that changes what the app may do closes
+// the gate by itself; the run's claim checks the stored approval again
+// (store.ApprovalRefusal). A growth also clears the stored
 // approval (pauseLocked), so a later shrink back does not reopen an old one;
 // an upgrade that asks for nothing new carries it (upgradeLocked).
 
@@ -59,49 +61,84 @@ var approvableClasses = []string{"check_failed", "schema_invalid", "missing_file
 // ApprovableClasses returns approvableClasses (for the runner's pin test).
 func ApprovableClasses() []string { return slices.Clone(approvableClasses) }
 
-// ApprovalGate is the scheduler's gate (schedule.Gate): open only for an
-// instance whose stored approval is the live needs hash. It closes only on a
-// definite answer: no approval, or a live hash that differs. When the live
-// hash cannot be worked out (the project is gone or unreadable, the stored
-// choices cannot be read) it stays open: the runner refuses that run anyway,
-// with its own words. project is the one project adapter (R13); the gate
-// reads nothing else, never calls back into the scheduler and takes no lock
-// of the Service, so it is safe under the scheduler's lock.
-func ApprovalGate(project func(string) (needs.Project, error)) func(store.Instance) (bool, string) {
-	return func(in store.Instance) (bool, string) {
-		if in.ApprovedHash == "" {
-			return false, ReasonWaitingApproval
-		}
-		live, err := liveHash(in, project)
+// Live is what the approval gate needs from the live project. LiveApproval
+// reads it (I/O: the project, and for an sso_direct connection its account
+// from the host's AWS files), so the scheduler gets it without its lock;
+// ApprovalDecision only compares, under the lock.
+type Live struct {
+	// Hash is the live needs hash; "" when it cannot be worked out (the
+	// project is gone or unreadable, the stored choices cannot be read).
+	Hash string
+	// Hold is why the instance cannot run whatever its approval: the words of
+	// an sso_direct account that cannot be read (needs.UnmetAccountUnread).
+	Hold string
+}
+
+// LiveApproval reads an instance's Live through project, the one project
+// adapter (R13). It never calls back into the scheduler and takes no lock of
+// the Service.
+func LiveApproval(project func(string) (needs.Project, error)) func(store.Instance) Live {
+	return func(in store.Instance) Live {
+		res, err := liveResolution(in, project)
 		if err != nil {
-			return true, ""
+			return Live{}
 		}
-		if subtle.ConstantTimeCompare([]byte(live), []byte(in.ApprovedHash)) != 1 {
-			return false, ReasonWaitingApproval
+		lv := Live{Hash: res.NeedsHash}
+		for _, u := range res.Unmet {
+			if u.Kind == needs.UnmetAccountUnread {
+				lv.Hold = u.Text
+				break
+			}
 		}
-		return true, ""
+		return lv
 	}
 }
 
-// liveHash is the NeedsHash of the instance's confirmed choices against the
-// project as it is now (LiveNeeds).
-func liveHash(in store.Instance, project func(string) (needs.Project, error)) (string, error) {
+// ApprovalDecision is the scheduler's gate (schedule.Gate): open only for an
+// instance approved for its confirmed needs hash, while the live hash is that
+// one. It closes on a definite answer only: a Hold (with its own words, not
+// the trial's), no approval or one of another confirm, or a live hash that
+// differs. A live hash that cannot be worked out leaves it open: the runner
+// refuses that run with its own words. It reads nothing, so it is safe under
+// the scheduler's lock.
+func ApprovalDecision(in store.Instance, lv Live) (bool, string) {
+	if lv.Hold != "" {
+		return false, lv.Hold
+	}
+	if in.ApprovedHash == "" || subtle.ConstantTimeCompare([]byte(in.ApprovedHash), []byte(in.NeedsHash)) != 1 {
+		return false, ReasonWaitingApproval
+	}
+	if lv.Hash != "" && subtle.ConstantTimeCompare([]byte(lv.Hash), []byte(in.ApprovedHash)) != 1 {
+		return false, ReasonWaitingApproval
+	}
+	return true, ""
+}
+
+// ApprovalGate is LiveApproval and ApprovalDecision together, for a caller
+// that holds no lock (the card, tests).
+func ApprovalGate(project func(string) (needs.Project, error)) func(store.Instance) (bool, string) {
+	live := LiveApproval(project)
+	return func(in store.Instance) (bool, string) {
+		return ApprovalDecision(in, live(in))
+	}
+}
+
+// liveResolution is the resolution of the instance's confirmed choices
+// against the project as it is now (LiveNeeds).
+func liveResolution(in store.Instance, project func(string) (needs.Project, error)) (*needs.Resolution, error) {
 	if project == nil {
-		return "", errors.New("apps: no project reader")
+		return nil, errors.New("apps: no project reader")
 	}
 	m, err := ConfirmedManifest(in)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	p, err := project(in.Project)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	res, _, err := LiveNeeds(m, p, in)
-	if err != nil {
-		return "", err
-	}
-	return res.NeedsHash, nil
+	return res, err
 }
 
 // Approve approves a trial run of the project's app: from now on its

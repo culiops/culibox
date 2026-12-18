@@ -211,7 +211,9 @@ func ConnAccount(c config.AWSConnection) (string, error) {
 }
 
 // accountReadTimeout bounds reading an sso_direct connection's account from
-// the host's AWS files.
+// the host's AWS files where the SDK honours a context. The SDK's file open
+// does not; what keeps that from hanging is that it is only given regular
+// files of a bounded size (awshost.CheckedSharedFiles).
 const accountReadTimeout = 2 * time.Second
 
 // errNoBroker: the runner was given no broker.

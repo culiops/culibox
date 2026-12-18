@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/config"
 )
 
 // trialRig is the rig with the real E5 gate (apps.ApprovalGate) over a
@@ -32,7 +34,7 @@ func newTrialRig(t *testing.T, start time.Time) *trialRig {
 		defer tr.mu.Unlock()
 		return tr.proj, nil
 	}
-	tr.gate = apps.ApprovalGate(project)
+	tr.live, tr.decide = apps.LiveApproval(project), apps.ApprovalDecision
 	tr.run.live = func(in store.Instance) string {
 		p, _ := project(in.Project)
 		res, _, err := apps.LiveNeeds(tr.app.Manifest, p, in)
@@ -343,4 +345,103 @@ func TestQueuedRunRechecksTheApproval(t *testing.T) {
 			}
 		})
 	}
+}
+
+// E5 fix round 1, Important 2 (b): the gate's live half reads the project
+// (for an sso_direct account, the host's AWS files), so the scheduler calls
+// it without its lock. A read that hangs holds up only its own caller: Halt,
+// which takes the lock, still finishes. Before, the read ran under the lock
+// and Halt waited for it.
+func TestGateReadsTheProjectOutsideTheLock(t *testing.T) {
+	for _, path := range []string{"tick", "RunNow", "CheckSignIns"} {
+		t.Run(path, func(t *testing.T) {
+			tr := newTrialRig(t, mon7.Add(-time.Minute))
+			tr.sch = tr.newScheduler(Config{
+				SignInConns: func(store.Instance) ([]config.AWSConnection, error) { return nil, nil },
+			})
+			a := tr.addConfirmed("aaaaaaaaaaaaaaa1", mon7.Add(-24*time.Hour))
+			tr.approve(a)
+			entered, release := make(chan struct{}, 8), make(chan struct{})
+			inner := tr.live
+			tr.live = func(in store.Instance) apps.Live {
+				entered <- struct{}{}
+				<-release
+				return inner(in)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				switch path {
+				case "tick":
+					tr.clock.set(mon7)
+					tr.sch.tick()
+				case "RunNow":
+					tr.sch.RunNow(a.ID, "web")
+				case "CheckSignIns":
+					tr.sch.CheckSignIns(context.Background())
+				}
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the live half was never asked")
+			}
+			halted := make(chan struct{})
+			go func() { tr.sch.Halt(); close(halted) }()
+			select {
+			case <-halted:
+			case <-time.After(2 * time.Second):
+				close(release)
+				t.Fatal("Halt waited for a project read: it ran under the scheduler's lock")
+			}
+			close(release)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s did not return", path)
+			}
+			tr.noStart() // halted: nothing starts after the read
+		})
+	}
+}
+
+// Minor 1: an instance whose sso_direct account cannot be read is held, with
+// those words (not the trial's): Run now and Run trial are both refused with
+// them, and its slots run nothing.
+func TestHeldInstanceIsRefusedWithTheHoldWords(t *testing.T) {
+	const hold = "Can't read the AWS account for prod; check the AWS config"
+	tr := newTrialRig(t, mon7.Add(-time.Minute))
+	in := tr.addConfirmed("aaaaaaaaaaaaaaa1", mon7.Add(-24*time.Hour))
+	tr.live = func(store.Instance) apps.Live { return apps.Live{Hold: hold} }
+	var ref *Refused
+	if err := tr.sch.RunTrial(in.ID, "web"); !errors.As(err, &ref) || ref.Reason != hold {
+		t.Fatalf("trial: %v; want refused with %q", err, hold)
+	}
+	tr.approve(in)
+	if err := tr.sch.RunNow(in.ID, "web"); !errors.As(err, &ref) || ref.Reason != hold {
+		t.Fatalf("Run now: %v; want refused with %q", err, hold)
+	}
+	tr.clock.set(mon7)
+	tr.sch.tick()
+	tr.noStart()
+}
+
+// The live half is read before the lock, so manualRun reads the instance
+// again under it: a turn-off that lands during the read is seen.
+func TestRunNowRereadsTheInstanceAfterTheLiveRead(t *testing.T) {
+	tr := newTrialRig(t, mon7.Add(-time.Minute))
+	in := tr.addConfirmed("aaaaaaaaaaaaaaa1", mon7.Add(-24*time.Hour))
+	tr.approve(in)
+	inner := tr.live
+	tr.live = func(x store.Instance) apps.Live {
+		if err := tr.st.SetEnabled(x.ID, false); err != nil {
+			t.Error(err)
+		}
+		return inner(x)
+	}
+	var ref *Refused
+	if err := tr.sch.RunNow(in.ID, "web"); !errors.As(err, &ref) || !strings.Contains(ref.Reason, "turned off") {
+		t.Fatalf("Run now: %v; want refused as turned off", err)
+	}
+	tr.noStart()
 }

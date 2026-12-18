@@ -15,9 +15,10 @@ package schedule
 //     the host's token cache and that record. Nothing is stored, so a sign-in
 //     that is fresh again clears it with no step of its own.
 //
-// Neither holds the scheduler's lock while it reads the host's AWS files or
-// calls the renew: it takes a snapshot under the lock, works outside, and
-// writes the record back.
+// Neither holds the scheduler's lock while it reads the host's AWS files
+// (the sign-in, the gate's live half) or calls the renew: it reads those
+// first or takes a snapshot under the lock, works outside, and writes the
+// record back.
 
 import (
 	"context"
@@ -88,7 +89,8 @@ func (s *Scheduler) readSignIn(ctx context.Context, c config.AWSConnection, now 
 
 // signInSlot is the instance's next slot when it is within the lead time and
 // the instance is one that will run at it: on, not paused, its gate open.
-// It reads the record too. The gate is called with s.mu held (its contract).
+// It reads the record too. The gate's live half (Config.Live, which reads
+// the host's AWS files) is read before s.mu; the gate decides under it.
 func (s *Scheduler) signInSlot(in store.Instance, now time.Time) (slot time.Time, rec signInRec, ok bool) {
 	if !in.Enabled || in.Paused != "" {
 		return
@@ -101,12 +103,13 @@ func (s *Scheduler) signInSlot(in store.Instance, now time.Time) (slot time.Time
 	if err != nil || slot.IsZero() || slot.Sub(now) > s.signInLead() {
 		return time.Time{}, signInRec{}, false
 	}
+	lv := s.cfg.Live(in)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
 		return time.Time{}, signInRec{}, false
 	}
-	if open, _ := s.cfg.Gate(in); !open {
+	if open, _ := s.cfg.Gate(in, lv); !open {
 		return time.Time{}, signInRec{}, false
 	}
 	if r := s.signIns[in.ID]; r.slot.Equal(slot) {

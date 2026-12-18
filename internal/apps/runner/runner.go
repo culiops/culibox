@@ -844,9 +844,14 @@ func stepSources(st manifest.Step, on []string) []string {
 	return nil
 }
 
-// unmetFor says whether u stops this step.
+// unmetFor says whether u stops this step. An unread account stops every
+// step: the needs hash then differs from the confirmed one, so a step that
+// went on would pause the instance for a reconfirm, which a config fix alone
+// would never end (E5 fix round 1).
 func unmetFor(m *manifest.Manifest, st manifest.Step, used []string, u needs.Unmet) bool {
 	switch u.Kind {
+	case needs.UnmetAccountUnread:
+		return true
 	case needs.UnmetAccount:
 		return st.Kind == "agent"
 	case needs.UnmetConnection:

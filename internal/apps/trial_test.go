@@ -496,3 +496,74 @@ func TestCatalogVersionClearsMigrationFailed(t *testing.T) {
 		t.Fatalf("growing new version: paused %q", got.Paused)
 	}
 }
+
+// E5 fix round 1, Important 2 (b): the gate is two halves. LiveApproval reads
+// the live project (the host's AWS files for an sso_direct account), so the
+// scheduler calls it without its lock; ApprovalDecision only compares, under
+// the lock. ApprovalGate is the two together.
+func TestApprovalDecision(t *testing.T) {
+	in := store.Instance{NeedsHash: "h1", ApprovedHash: "h1"}
+	const hold = "Can't read the AWS account for prod; check the AWS config"
+	for _, c := range []struct {
+		name     string
+		approved string
+		lv       Live
+		open     bool
+		why      string
+	}{
+		{"approved, live is the approved", "h1", Live{Hash: "h1"}, true, ""},
+		{"approved, live unknown", "h1", Live{}, true, ""},
+		{"approved, live another", "h1", Live{Hash: "h2"}, false, ReasonWaitingApproval},
+		{"never approved", "", Live{Hash: "h1"}, false, ReasonWaitingApproval},
+		{"never approved, live unknown", "", Live{}, false, ReasonWaitingApproval},
+		{"approved for a replaced confirm", "h0", Live{Hash: "h0"}, false, ReasonWaitingApproval},
+		{"approved, an account unread", "h1", Live{Hash: "h2", Hold: hold}, false, hold},
+		{"never approved, an account unread", "", Live{Hold: hold}, false, hold},
+	} {
+		x := in
+		x.ApprovedHash = c.approved
+		if open, why := ApprovalDecision(x, c.lv); open != c.open || why != c.why {
+			t.Errorf("%s: %v %q; want %v %q", c.name, open, why, c.open, c.why)
+		}
+	}
+	// An empty hash is never an approval, even when every hash is empty.
+	if open, _ := ApprovalDecision(store.Instance{}, Live{}); open {
+		t.Error("empty hashes: open")
+	}
+}
+
+// LiveApproval gives the live hash, or "" when it cannot be worked out, and
+// the words of an sso_direct account that cannot be read (Minor 1): that is
+// not "Waiting for your trial and approval", approved or not.
+func TestLiveApprovalHoldsAnUnreadAccount(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	live := LiveApproval(r.svc.cfg.Project)
+	if lv := live(in); lv.Hash != in.NeedsHash || lv.Hold != "" {
+		t.Fatalf("live %+v; want the confirmed hash %q", lv, in.NeedsHash)
+	}
+	r.approve(t, in)
+	in = r.get(t, in.ID)
+	r.pmu.Lock()
+	saved := r.proj
+	conns := append([]needs.AWSConn(nil), r.proj.AWSConnections...)
+	for i := range conns {
+		conns[i].Kind, conns[i].AccountID, conns[i].AccountUnknown = needs.KindSSODirect, "", true
+	}
+	r.proj.AWSConnections = conns
+	r.pmu.Unlock()
+	lv := live(in)
+	if !strings.HasPrefix(lv.Hold, "Can't read the AWS account for ") || !strings.HasSuffix(lv.Hold, "; check the AWS config") {
+		t.Fatalf("hold %q", lv.Hold)
+	}
+	if ok, why := r.gate()(in); ok || why != lv.Hold {
+		t.Fatalf("gate %v %q; want closed with %q", ok, why, lv.Hold)
+	}
+	r.pmu.Lock()
+	r.proj = saved
+	r.known["proj"] = false
+	r.pmu.Unlock()
+	if lv := live(in); lv != (Live{}) {
+		t.Fatalf("project gone: %+v; want nothing known", lv)
+	}
+}

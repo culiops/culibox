@@ -103,8 +103,10 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 
 // appsNeedsConn is one connection as needs sees it. AccountID is
 // runner.ConnAccount's, the derivation the step grant compares with (N1): any
-// other one would refuse every AWS step. "" when it cannot be read. The
-// full-access acknowledgement's digest is set only for sso_direct (D4).
+// other one would refuse every AWS step. "" when it cannot be read; for an
+// sso_direct connection (its account comes from the host's AWS config) that
+// is AccountUnknown too, which needs turns into an unmet with its own words.
+// The full-access acknowledgement's digest is set only for sso_direct (D4).
 func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
 	n := needs.AWSConn{Name: c.Name, Kind: needs.KindAssumeRole, Region: c.Region}
 	if c.SSODirect() {
@@ -113,8 +115,12 @@ func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
 			n.FullAccessAck = c.FullAccessAck.Digest()
 		}
 	}
-	if id, err := runner.ConnAccount(c); err == nil {
+	id, err := runner.ConnAccount(c)
+	switch {
+	case err == nil:
 		n.AccountID = id
+	case c.SSODirect():
+		n.AccountUnknown = true
 	}
 	return n
 }
@@ -213,18 +219,19 @@ func appsWiring(d appsDeps) appsParts {
 	return p
 }
 
-// appsApprovalGate is the scheduler's E5 gate (plan §8 amendment A2): an
-// instance runs on its schedule or by Run now only while its approved trial's
-// needs hash is the live one (apps.ApprovalGate). It reads the project through
-// the one adapter (R13) but without the headless token check: the gate runs
-// under the scheduler's lock, the token is in no needs hash (it only decides
-// an unmet need, which the runner checks itself), and a secret store read has
-// no place under that lock. What it still reads is the live project and its
-// bindings (in memory) and, for an sso_direct connection, its account from the
-// host's AWS config files (local, no network, bounded by the runner's
-// accountReadTimeout).
-func appsApprovalGate(pj appsProjects) schedule.Gate {
-	return apps.ApprovalGate(appsProject(pj, nil))
+// appsApprovalLive is the live half of the scheduler's E5 gate (plan §8
+// amendment A2; apps.LiveApproval): the live needs hash, and the words of an
+// sso_direct account that cannot be read. It reads the project through the
+// one adapter (R13) but without the headless token check (the token is in no
+// needs hash; it only decides an unmet need, which the runner checks
+// itself). It reads the live project and its bindings (in memory) and, for an
+// sso_direct connection, its account from the host's AWS config files: local,
+// no network, and only from regular files of a bounded size
+// (awshost.CheckedSharedFiles), so a FIFO there is an unread account, not a
+// hang. The scheduler calls it without its lock; apps.ApprovalDecision, the
+// gate itself, only compares under it.
+func appsApprovalLive(pj appsProjects) func(store.Instance) apps.Live {
+	return apps.LiveApproval(appsProject(pj, nil))
 }
 
 // appsScheduleConfig is the scheduler's config. Resume is the new-month end of
@@ -236,7 +243,8 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		App:    d.catalog.Get,
 		Resume: svc.ResumeIfNewMonth,
 		Audit:  d.audit,
-		Gate:   appsApprovalGate(d.projects),
+		Live:   appsApprovalLive(d.projects),
+		Gate:   apps.ApprovalDecision,
 		// The sign-in ahead of a slot (E4): the lead time is the setting, the
 		// connections are the instance's own from the live project, and the
 		// renew is the SDK's refresh of the host's cached SSO token.

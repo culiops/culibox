@@ -110,6 +110,22 @@ func TestAppsProjectAccountIDLikeTheRunner(t *testing.T) {
 		if live, err := runner.ConnAccount(c); err != nil || live != got {
 			t.Errorf("%s: adapter %q, runner %q (%v)", c.Name, got, live, err)
 		}
+		if appsNeedsConn(c).AccountUnknown {
+			t.Errorf("%s: account read, but marked unknown", c.Name)
+		}
+	}
+	// E5 fix round 1, Minor 1: an sso_direct account that cannot be read is
+	// marked so (needs makes it an unmet with its own words), not left as an
+	// empty account.
+	unread := config.AWSConnection{Name: "sso-gone", AWSBinding: config.AWSBinding{SourceProfile: "no-such-profile", Region: "eu-west-1", Mode: config.AWSModeSSODirect}}
+	if n := appsNeedsConn(unread); !n.AccountUnknown || n.AccountID != "" {
+		t.Fatalf("unreadable sso_direct account: %+v", n)
+	}
+	// An assume_role account comes from CuliBox's own role ARN, not the AWS
+	// config: one that names none is not "check the AWS config".
+	noAccount := config.AWSConnection{Name: "role-x", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam:::role/x", Region: "us-east-1"}}
+	if n := appsNeedsConn(noAccount); n.AccountUnknown || n.AccountID != "" {
+		t.Fatalf("assume_role without an account: %+v", n)
 	}
 }
 
@@ -373,21 +389,24 @@ func TestAppsScheduleConfig(t *testing.T) {
 	if a, ok := cfg.App("fixture"); !ok || a.Name != "fixture" {
 		t.Fatalf("App(fixture) = %v, %v", a, ok)
 	}
-	if cfg.Gate == nil {
+	if cfg.Gate == nil || cfg.Live == nil {
 		t.Fatal("no gate hook")
 	}
 	// E5: a new instance is in trial; approved for its hash, the gate opens.
-	// The gate reads the project without the headless token (it runs under the
-	// scheduler's lock): the hash it works out must still be the one Enable
-	// stored with the token read (deps' headless says the account has one).
-	if ok, why := cfg.Gate(in); ok || why != apps.ReasonWaitingApproval {
+	// The live half reads the project without the headless token: the hash
+	// it works out must still be the one Enable stored with the token read
+	// (deps' headless says the account has one).
+	if lv := cfg.Live(in); lv.Hash != in.NeedsHash || lv.Hold != "" {
+		t.Fatalf("live %+v; want the confirmed hash %q", lv, in.NeedsHash)
+	}
+	if ok, why := cfg.Gate(in, cfg.Live(in)); ok || why != apps.ReasonWaitingApproval {
 		t.Fatalf("gate of a new instance = %v %q; want closed, waiting for the trial", ok, why)
 	}
 	if done, err := eng.Store.SetApproval(in.ID, in.Version, in.NeedsHash, "0123456789abcdef"); err != nil || !done {
 		t.Fatalf("SetApproval: %v %v", done, err)
 	}
 	approved, _ := eng.Store.GetInstance(in.ID)
-	if ok, why := cfg.Gate(approved); !ok {
+	if ok, why := cfg.Gate(approved, cfg.Live(approved)); !ok {
 		t.Fatalf("gate of an approved instance closed: %s", why)
 	}
 	var ref *schedule.Refused

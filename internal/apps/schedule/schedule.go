@@ -112,11 +112,13 @@ type Timer interface {
 	Stop() bool
 }
 
-// Gate says whether an instance may run (E5: trial and approval). ok false:
-// its slots run nothing and record no row, Run now is refused with reason,
-// and Run trial is allowed; ok true: Run trial is refused. It is called with
-// the scheduler's lock held: it must not call back into the Scheduler.
-type Gate func(in store.Instance) (ok bool, reason string)
+// Gate says whether an instance may run (E5: trial and approval), from the
+// instance and what Config.Live read of its project (apps.ApprovalDecision).
+// ok false: its slots run nothing and record no row, Run now is refused with
+// reason, and Run trial is allowed (unless lv.Hold); ok true: Run trial is
+// refused. It is called with the scheduler's lock held: it must not read
+// files, block or call back into the Scheduler.
+type Gate func(in store.Instance, lv apps.Live) (ok bool, reason string)
 
 // Config wires a Scheduler.
 type Config struct {
@@ -133,6 +135,12 @@ type Config struct {
 	// Audit writes the app_run_now rows. nil: every Run now is refused (a
 	// started one must be recorded first).
 	Audit apps.Recorder
+	// Live reads what the gate needs from the live project
+	// (apps.LiveApproval). It reads the host's AWS files for an sso_direct
+	// account, so it is never called with the scheduler's lock held: its
+	// answer is read first and Gate decides under the lock. nil: nothing is
+	// known (apps.Live{}).
+	Live func(store.Instance) apps.Live
 	// Gate is asked before a slot runs and before a Run now. nil: always open.
 	Gate Gate
 	// Clock nil = the real clock. Location nil = time.Local, the host's zone
@@ -196,8 +204,11 @@ func New(cfg Config) *Scheduler {
 	if cfg.Clock == nil {
 		cfg.Clock = realClock{}
 	}
+	if cfg.Live == nil {
+		cfg.Live = func(store.Instance) apps.Live { return apps.Live{} }
+	}
 	if cfg.Gate == nil {
-		cfg.Gate = func(store.Instance) (bool, string) { return true, "" }
+		cfg.Gate = func(store.Instance, apps.Live) (bool, string) { return true, "" }
 	}
 	if cfg.MaxRuns <= 0 {
 		cfg.MaxRuns = DefaultMaxRuns
@@ -341,6 +352,7 @@ func dueSlots(c cron.Schedule, base, now time.Time, loc *time.Location) due {
 // tick looks at every instance once and returns the earliest next slot (zero
 // when there is none).
 func (s *Scheduler) tick() time.Time {
+	lives := s.lives()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
@@ -356,7 +368,7 @@ func (s *Scheduler) tick() time.Time {
 	seen := map[string]bool{}
 	for _, in := range list {
 		seen[in.ID] = true
-		if n := s.look(in, now); !n.IsZero() && (next.IsZero() || n.Before(next)) {
+		if n := s.look(in, now, lives[in.ID]); !n.IsZero() && (next.IsZero() || n.Before(next)) {
 			next = n
 		}
 	}
@@ -368,8 +380,32 @@ func (s *Scheduler) tick() time.Time {
 	return next
 }
 
-// look answers the slots of one instance that are due by now; s.mu held.
-func (s *Scheduler) look(in store.Instance, now time.Time) (next time.Time) {
+// lives reads Config.Live of every instance that is on, without s.mu (it
+// reads the host's AWS files). An instance added since is looked at with
+// nothing known (apps.Live{}); the claim and the runner still check it.
+func (s *Scheduler) lives() map[string]apps.Live {
+	s.mu.Lock()
+	stopped := s.stopped
+	s.mu.Unlock()
+	if stopped {
+		return nil
+	}
+	list, err := s.cfg.Store.ListInstances()
+	if err != nil {
+		return nil // tick logs it under the lock
+	}
+	out := map[string]apps.Live{}
+	for _, in := range list {
+		if in.Enabled {
+			out[in.ID] = s.cfg.Live(in)
+		}
+	}
+	return out
+}
+
+// look answers the slots of one instance that are due by now; lv is what
+// Config.Live read of it before s.mu was taken; s.mu held.
+func (s *Scheduler) look(in store.Instance, now time.Time, lv apps.Live) (next time.Time) {
 	app, ok := s.cfg.App(in.App)
 	if !ok || app.Manifest == nil {
 		return time.Time{} // not in the catalog (the card says so); its slots wait
@@ -412,7 +448,7 @@ func (s *Scheduler) look(in store.Instance, now time.Time) (next time.Time) {
 		s.skipped(in, d, class, reason)
 		return next
 	}
-	if ok, _ := s.cfg.Gate(in); !ok {
+	if ok, _ := s.cfg.Gate(in, lv); !ok {
 		s.quiet(in, newest)
 		return next
 	}
@@ -676,8 +712,9 @@ func (s *Scheduler) RunNow(instanceID, actor string) error {
 // RunTrial starts the supervised trial run of an instance (plan §8 A2): a
 // real run with trigger trial, which the runner gives no backfill. It is
 // allowed only while the instance is in trial (the gate is closed: never
-// approved, or approved for another live needs hash) and goes through the
-// same checks as Run now otherwise: turned off, paused (with the pause's
+// approved, or approved for another live needs hash) and not held (an
+// sso_direct account that cannot be read refuses it, as it refuses Run now,
+// with those words), and goes through the same checks as Run now otherwise: turned off, paused (with the pause's
 // words), already running or waiting, and the daily allowance it shares with
 // Run now. Audited like Run now, as app_run_trial. store.ErrNotFound for an
 // unknown instance.
@@ -686,10 +723,15 @@ func (s *Scheduler) RunTrial(instanceID, actor string) error {
 }
 
 func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// The gate's live half reads the host's AWS files: before the lock.
 	in, err := s.cfg.Store.GetInstance(instanceID)
 	if err != nil {
+		return err
+	}
+	lv := s.cfg.Live(in)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if in, err = s.cfg.Store.GetInstance(instanceID); err != nil {
 		return err
 	}
 	refuse := func(reason string) error {
@@ -709,7 +751,9 @@ func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 		_, why := pausedRow(in)
 		return refuse("this app is " + why)
 	}
-	switch open, why := s.cfg.Gate(in); {
+	switch open, why := s.cfg.Gate(in, lv); {
+	case lv.Hold != "":
+		return refuse(lv.Hold) // not runnable at all, trial or not (an unread account)
 	case trigger == TriggerTrial && open:
 		return refuse(reasonApproved)
 	case trigger != TriggerTrial && !open:

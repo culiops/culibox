@@ -158,3 +158,43 @@ func TestTrialRunsUnderTheLiveHash(t *testing.T) {
 		t.Fatalf("paused %q, want need_reconfirm", in.Paused)
 	}
 }
+
+// E5 fix round 1, Minor 1: the account of an sso_direct connection that could
+// not be read stops the run, fail closed, with words that send the person to
+// the AWS config. It is need_unmet, which heals itself once the account reads
+// again: no reconfirm pause, no new trial. It stops a step that does not use
+// the connection too: that one would go on to the confirmed-hash check and
+// pause the instance for a reconfirm.
+func TestUnreadAccountStopsTheRunWithoutAPause(t *testing.T) {
+	for _, collectUses := range []string{"demo", "none"} {
+		t.Run("collect uses "+collectUses, func(t *testing.T) {
+			r := newRunRig(t)
+			r.app.Manifest.Steps[0].Sources = collectUses
+			r.setProject(func(p *needs.Project) {
+				c := &p.AWSConnections[0]
+				c.Kind = needs.KindSSODirect
+			})
+			r.confirm() // confirmed and approved on the sso_direct connection
+			r.setProject(func(p *needs.Project) {
+				c := &p.AWSConnections[0]
+				c.AccountID, c.AccountUnknown = "", true
+			})
+			row := r.runNow()
+			wantRun(t, row, store.StateFailed, ClassNeedUnmet)
+			wantStep(t, r.steps(row.ID)["collect"], store.StateFailed, ClassNeedUnmet, "Can't read the AWS account for main; check the AWS config")
+			if len(r.calls) != 0 || len(r.br.grantList()) != 0 {
+				t.Fatalf("boxes %v, grants %+v; want none", r.calls, r.br.grantList())
+			}
+			if in := r.instance(); in.Paused != "" || in.ApprovedHash == "" {
+				t.Fatalf("paused %q, approval %q; want neither paused nor sent back to trial", in.Paused, in.ApprovedHash)
+			}
+			r.setProject(func(p *needs.Project) {
+				c := &p.AWSConnections[0]
+				c.AccountID, c.AccountUnknown = "123456789012", false
+			})
+			if collectUses == "demo" {
+				wantRun(t, r.runNow(), store.StateSucceeded, ClassOK)
+			}
+		})
+	}
+}

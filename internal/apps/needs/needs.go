@@ -40,11 +40,15 @@ const (
 	UnmetEgress     = "egress"
 	UnmetAccount    = "account"
 	UnmetConnection = "connection"
+	// UnmetAccountUnread: the AWS account of an sso_direct connection a source
+	// uses could not be read from the host's AWS config (AWSConn.AccountUnknown).
+	UnmetAccountUnread = "account_unread"
 
 	FixAddHost          = "add_host"          // add Host to this project's allowed hosts
 	FixOpenAccounts     = "open_accounts"     // open Accounts to give this project's account a token
 	FixChooseConnection = "choose_connection" // the confirmed connection is gone, others exist
 	FixAddConnection    = "add_connection"    // the project has no AWS connection left
+	FixCheckAWSConfig   = "check_aws_config"  // the host's AWS config does not give the connection's account
 )
 
 // AWSConn is one named AWS connection of the project, as config has it. The
@@ -60,6 +64,11 @@ type AWSConn struct {
 	// connection, "" for none. One that is set says the permission set is
 	// known to be wider than read-only.
 	FullAccessAck string
+	// AccountUnknown says the account could not be read (an sso_direct
+	// connection whose source profile the host's AWS config does not give);
+	// AccountID is then "". A source that uses it is unmet
+	// (UnmetAccountUnread), so it fails closed with its own words.
+	AccountUnknown bool
 }
 
 // Egress is the project's egress ceiling, by the proxy's own rule (R13): an
@@ -147,7 +156,7 @@ type Pick struct {
 
 // Unmet is one thing the project does not provide.
 type Unmet struct {
-	Kind       string // UnmetEgress | UnmetAccount | UnmetConnection
+	Kind       string // UnmetEgress | UnmetAccount | UnmetConnection | UnmetAccountUnread
 	Source     string // the source that asks, "" for the agent step
 	Host       string // egress
 	Connection string // connection: the name that is gone
@@ -292,6 +301,10 @@ func resolveAWSSource(st SourceState, name string, eligible []AWSConn, choice st
 		options[i] = c.Name
 	}
 	fill := func(c AWSConn) SourceState {
+		if c.AccountUnknown {
+			r.Unmet = append(r.Unmet, Unmet{Kind: UnmetAccountUnread, Source: name, Connection: c.Name, Fix: FixCheckAWSConfig,
+				Text: "Can't read the AWS account for " + c.Name + "; check the AWS config"})
+		}
 		st.On, st.AWS = true, true
 		st.Connection, st.AccountID, st.Kind = c.Name, c.AccountID, c.Kind
 		st.Narrowed = c.Kind == KindAssumeRole
