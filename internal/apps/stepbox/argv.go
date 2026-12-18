@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -153,7 +154,8 @@ func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNa
 // ending in "*" (the name must be longer than the prefix). It is an
 // allow-list, not a strip list: the engine sets a step's env itself, so a
 // name not on it is a mistake and refuses the step. Tasks that hand a step a
-// new name add it here (C3/C4/D2). HOME and PATH are deliberately absent: the
+// new name add it here (C3/C4); the egress layer's own env comes through
+// Step.Egress, not this list (D2). HOME and PATH are deliberately absent: the
 // image sets both, and in the docker CLI's env (where the values travel) they
 // would steer the CLI itself (its contexts under $HOME/.docker, its helpers on
 // PATH). The CA names are absent too: Run alone sets them, to the mounted
@@ -183,12 +185,30 @@ func envAllowed(n string) bool {
 	return false
 }
 
+// egressEnvRefused reports why a name of Step.Egress is refused, or "". The
+// egress list is not bound by EnvAllow (the egress layer decides its names),
+// but its values reach the docker CLI's env like every other: HOME, PATH and
+// DOCKER_* would steer the CLI itself (its daemon, contexts and helpers), and
+// the trust names are Run's alone.
+func egressEnvRefused(n string) string {
+	switch {
+	case !envNameRE.MatchString(n):
+		return "is not an env name"
+	case n == "HOME" || n == "PATH" || strings.HasPrefix(n, "DOCKER_"):
+		return "would steer the docker CLI"
+	case slices.Contains(extraca.DeniedEnvNames, n):
+		return "is a trust bundle name"
+	}
+	return ""
+}
+
 // stepEnv checks env (NAME=VALUE) for a step: the CA names are dropped and
 // then set to the mounted bundle when ca is on; every other name must be on
-// EnvAllow, or the step is refused. It returns the sorted unique names (for
+// EnvAllow, or the step is refused. The egress entries follow, each name
+// checked by egressEnvRefused only. It returns the sorted unique names (for
 // -e) and the NAME=VALUE list for the docker CLI's env (a later value of a name
-// wins, as in exec).
-func stepEnv(env []string, ca bool) (names, values []string, err error) {
+// wins, as in exec, so an egress value wins over a step one).
+func stepEnv(env, egress []string, ca bool) (names, values []string, err error) {
 	denied := map[string]bool{}
 	for _, n := range extraca.DeniedEnvNames {
 		denied[n] = true
@@ -204,6 +224,20 @@ func stepEnv(env []string, ca bool) (names, values []string, err error) {
 		}
 		if !envAllowed(n) {
 			return nil, nil, fmt.Errorf("step env name %q is not on the step allow-list", n)
+		}
+		values = append(values, kv)
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, kv := range egress {
+		n, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			return nil, nil, fmt.Errorf("step egress env entry is not NAME=VALUE")
+		}
+		if why := egressEnvRefused(n); why != "" {
+			return nil, nil, fmt.Errorf("step egress env name %q %s", n, why)
 		}
 		values = append(values, kv)
 		if !seen[n] {

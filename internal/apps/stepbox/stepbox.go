@@ -141,8 +141,11 @@ type Options struct {
 	// every mount source must lie in a folder the box VM shares
 	// (boxvm.DataMounts), on both OSes.
 	DataDir string
-	// Network is the egress network every step box joins; "" refuses every
-	// step (ErrNoNetwork). AddHosts are --add-host values. Slice D fills both.
+	// Network is the egress network every step box joins (the egress
+	// service's Network(), as session boxes get it); "" refuses every step
+	// (ErrNoNetwork). AddHosts are --add-host values, the session boxes' own
+	// (box.Egress.AddHosts, none today). The step's proxy env and principal
+	// come per step (Step.Egress, internal/apps/runner).
 	Network  string
 	AddHosts []string
 	// PidsLimit, TmpSize and CPUs are the session boxes' caps (box_pids_limit,
@@ -483,6 +486,23 @@ func openFolders(root *os.Root, rel string) {
 
 // Step is what to run in a prepared folder.
 type Step struct {
+	// Name is the step box's name, made by NewName before the run so the
+	// step's egress principal can be bound to it first (D2); "" = a fresh one.
+	// Anything that is not a step box name refuses the step.
+	Name string
+	// Egress is the egress layer's env for the step's own principal
+	// (egress.Service.StepEnv): passed to the box whole, whatever names it
+	// holds, so a switch the proxy layer adds (NODE_USE_ENV_PROXY) needs no
+	// list here; EnvAllow binds only Env. It comes after Env, so its value of
+	// a name wins. Like Env, names go into argv and values into the docker
+	// CLI's env, so a name that steers the CLI or the trust bundle refuses the
+	// step (egressEnvRefused). nil = the step reaches nothing outside its box.
+	// The docker CLI sees these names too: over a unix socket (Linux, the
+	// colima context on macOS) it ignores them; a tcp+TLS DOCKER_HOST not in
+	// NO_PROXY would take the CLI through the proxy, which refuses the step's
+	// credential from the host's address (it is bound to the box), so the step
+	// fails, never leaks.
+	Egress []string
 	// Argv is the command in the box: an absolute image path, then its words
 	// (CommandArgv for a code step).
 	Argv []string
@@ -553,6 +573,12 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if len(s.Mounts) > 0 && !f.spec.Agent {
 		return Result{}, errors.New("stepbox: only an agent step takes extra mounts")
 	}
+	name := s.Name
+	if name == "" {
+		name = newName()
+	} else if !IsName(name) {
+		return Result{}, fmt.Errorf("stepbox: %q is not a step box name", name)
+	}
 	caPath := ""
 	if r.opts.CABundle != nil {
 		p, err := r.opts.CABundle(ctx)
@@ -561,7 +587,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		}
 		caPath = p
 	}
-	names, env, err := stepEnv(s.Env, caPath != "")
+	names, env, err := stepEnv(s.Env, s.Egress, caPath != "")
 	if err != nil {
 		return Result{}, err
 	}
@@ -585,7 +611,6 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if r.opts.Runtime != nil {
 		runtime = r.opts.Runtime()
 	}
-	name := newName()
 	args := append(slices.Clone(r.opts.DockerArgs),
 		r.runArgs(name, f.spec.AppInstance, memory, mounts, names, s.Stdin != nil, runtime, s.Argv)...)
 
@@ -887,6 +912,10 @@ func (r *Runner) remove(ctx context.Context, name string) error {
 	args := append(slices.Clone(r.opts.DockerArgs), "rm", "-f", name)
 	return r.opts.Docker.Run(ctx, args, nil, nil, io.Discard, io.Discard)
 }
+
+// NewName returns a fresh step box name, ab-step-<16 hex> (IsName), for a
+// caller that must bind something to the box before it runs (Step.Name).
+func NewName() string { return newName() }
 
 func newName() string {
 	var b [8]byte

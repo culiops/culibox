@@ -58,6 +58,10 @@ type Config struct {
 	Store RunStore
 	// Auth is the launcher's headless capability (agent steps).
 	Auth AgentAuth
+	// Egress gives each step box its own egress principal
+	// (NewServiceEgress). nil: no egress service, so every step is refused
+	// as need_unmet (R23).
+	Egress StepEgress
 	// App returns the catalog's app of this name.
 	App func(name string) (*catalog.App, bool)
 	// Project returns what a project allows now (the one adapter in
@@ -103,7 +107,7 @@ func New(cfg Config) *Runner {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	code := NewCodeExecutor(cfg.Box, cfg.Store, cfg.DataDir, cfg.Now)
+	code := NewCodeExecutor(cfg.Box, cfg.Store, cfg.Egress, cfg.DataDir, cfg.Now)
 	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth)}
 }
 
@@ -152,6 +156,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 		ends: map[string]stepEnd{}, attempts: map[string]int{}, schemas: map[string]*SchemaCache{}, retried: map[string]bool{},
 		lastRow: map[string]store.Step{},
 		paid:    map[string]int{}, prompts: map[string]string{},
+		hosts: map[string][]string{}, tunnels: map[string]int{},
 	}
 	fatal := x.steps()
 	if err := r.cfg.Box.RemoveRun(row.ID); err != nil {
@@ -202,6 +207,8 @@ type run struct {
 	charged  map[string]bool         // paid sources with a ledger row at run start (R14)
 	lastRow  map[string]store.Step   // by agent step, its last attempt's row
 	paid     map[string]int          // by source, what the run was charged (R14)
+	hosts    map[string][]string     // by code step, the hosts its principal allows (D2)
+	tunnels  map[string]int          // by host, the tunnels of every step principal (D16)
 	prompts  map[string]string       // by agent step, sha256[:12] of its prompt file
 	schemas  map[string]*SchemaCache // by agent step, its output schema compiled once
 	models   []string
@@ -330,7 +337,8 @@ func (x *run) step(st manifest.Step) error {
 			return x.record(st, store.StateSkipped, "", why)
 		}
 	}
-	if reason, err := x.unmet(st); err != nil {
+	reason, hosts, err := x.unmet(st)
+	if err != nil {
 		log.Printf("apps: run %s: reading the project for step %s: %v", x.row.ID, st.ID, err)
 		why := "this project's settings could not be read"
 		if errors.Is(err, errChoices) {
@@ -342,6 +350,7 @@ func (x *run) step(st manifest.Step) error {
 		x.fail(st.ID, ClassNeedUnmet, reason)
 		return x.record(st, store.StateFailed, ClassNeedUnmet, reason)
 	}
+	x.hosts[st.ID] = hosts
 	// Dependants see only inputs that finished: a skipped step left nothing and
 	// an answer the checks refused is not handed on (§6.3, the code-only part).
 	st.Inputs = slices.DeleteFunc(slices.Clone(st.Inputs), func(d string) bool { return !x.ends[d].hasOutput() })
@@ -382,10 +391,13 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	}
 	res, err := x.r.code.Run(x.ctx, CodeStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
-		PaidSoFar: soFar, Charged: x.charged,
+		PaidSoFar: soFar, Charged: x.charged, Hosts: x.hosts[st.ID],
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
+	}
+	for h, n := range res.Tunnels {
+		x.tunnels[h] += n
 	}
 	if res.CeilingReached {
 		x.pause(apps.PausedBudgetCeiling, "this month's paid-API limit is reached")
@@ -478,6 +490,9 @@ func (x *run) runAgent(st manifest.Step, msg string) (Outcome, error) {
 	})
 	x.cost += res.CostUSD
 	x.lastRow[st.ID] = res.row
+	for h, n := range res.Tunnels {
+		x.tunnels[h] += n
+	}
 	// The manifest's model, else the one the stream named (the account's
 	// default), else "default" (§7.1: a run is compared by its model).
 	model := st.Model
@@ -649,38 +664,51 @@ func (x *run) readKept(step string) ([]byte, error) {
 var errChoices = errors.New("the stored choices could not be read")
 
 // unmet checks, just before the step, that the project still provides what
-// the person confirmed and this step uses. It returns the reason when not.
-func (x *run) unmet(st manifest.Step) (string, error) {
+// the person confirmed and this step uses. It returns the reason when not;
+// else, for a code step, the hosts its box may reach (D2): the declared hosts
+// of the sources it uses, each covered by the project's ceiling (an uncovered
+// one is already a reason). An agent step's hosts are the agent API's, which
+// its executor takes itself.
+func (x *run) unmet(st manifest.Step) (string, []string, error) {
 	if x.r.cfg.Project == nil {
-		return "", errors.New("no project reader")
+		return "", nil, errors.New("no project reader")
 	}
 	p, err := x.r.cfg.Project(x.in.Project)
 	if errors.Is(err, apps.ErrNoProject) {
-		return "this project no longer exists", nil
+		return "this project no longer exists", nil, nil
 	}
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	// Stored choices that cannot be read never fail open (no source, no cap).
 	var picks map[string]string
 	if err := json.Unmarshal([]byte(x.in.Picks), &picks); err != nil {
-		return "", fmt.Errorf("%w: picks: %v", errChoices, err)
+		return "", nil, fmt.Errorf("%w: picks: %v", errChoices, err)
 	}
 	var on []string
 	if err := json.Unmarshal([]byte(x.in.SourcesOn), &on); err != nil {
-		return "", fmt.Errorf("%w: sources on: %v", errChoices, err)
+		return "", nil, fmt.Errorf("%w: sources on: %v", errChoices, err)
 	}
 	res, err := needs.ResolveConfirmed(x.app.Manifest, p, picks, on)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	used := stepSources(st, on)
 	for _, u := range res.Unmet {
 		if unmetFor(x.app.Manifest, st, used, u) {
-			return u.Text, nil
+			return u.Text, nil, nil
 		}
 	}
-	return "", nil
+	var hosts []string
+	for _, s := range used {
+		for _, h := range x.app.Manifest.Sources[s].Egress {
+			if p.EffectiveEgress.Covers(h) && !slices.Contains(hosts, h) {
+				hosts = append(hosts, h)
+			}
+		}
+	}
+	slices.Sort(hosts)
+	return "", hosts, nil
 }
 
 // stepSources is the sources a code step uses: those the person turned on that
@@ -785,6 +813,9 @@ func (x *run) end(fatal error) {
 	}
 	if b, err := json.Marshal(x.paid); err == nil {
 		row.PaidRequests = string(b)
+	}
+	if b, err := json.Marshal(x.tunnels); err == nil {
+		row.Tunnels = string(b)
 	}
 	switch {
 	case fatal != nil:

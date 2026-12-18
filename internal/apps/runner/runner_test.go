@@ -94,6 +94,7 @@ type runRig struct {
 	inst    string // instance folder
 	st      *store.Store
 	box     *countingBox
+	eg      *fakeEgress
 	auth    *fakeAuth
 	audit   *fakeRecorder
 	app     *catalog.App
@@ -163,8 +164,9 @@ func newRunRig(t *testing.T) *runRig {
 		"check":  r.verdicts(`{"check":"pass","message":""}`),
 		"report": r.reportPlayer(),
 	}
+	r.eg = newFakeEgress()
 	r.runner = New(Config{
-		Box: r.box, Store: st, Auth: r.auth, Audit: r.audit, DataDir: data,
+		Box: r.box, Store: st, Auth: r.auth, Egress: r.eg, Audit: r.audit, DataDir: data,
 		App: func(name string) (*catalog.App, bool) {
 			if name != app.Manifest.App {
 				return nil, false
