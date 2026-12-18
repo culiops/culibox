@@ -33,11 +33,13 @@ func ValidAllowAction(a string) error {
 const IdentityRule = "in identity services (IAM, IAM Identity Center, Identity Store, Organizations, Roles Anywhere, Cognito) an app step may only read (Get, List and Describe actions, none that hands out a credential or token), and in sts only sts:GetCallerIdentity and sts:GetAccessKeyInfo: anything else starts an AWS session that does not keep the step's action limits, or leaves a credential or a permission the step's session policy and lifetime do not bound"
 
 // identityServices are the IAM action prefixes of the services that hold
-// identities, credentials and permissions. A step reads them only: a write
+// identities, credentials and permissions (sso-oauth is IAM Identity Center
+// OIDC: CreateToken*, RegisterClient and StartDeviceAuthorization hand out
+// tokens or client secrets, and it has no Get action that does). A step reads them only: a write
 // (a key, a password, a trust, a boundary removed, an account assignment)
 // outlives the step and is not bounded by its session policy.
 var identityServices = map[string]bool{
-	"iam": true, "sso": true, "sso-directory": true, "identitystore": true, "organizations": true,
+	"iam": true, "sso": true, "sso-directory": true, "sso-oauth": true, "identitystore": true, "organizations": true,
 	"rolesanywhere": true, "cognito-idp": true, "cognito-identity": true, "cognito-sync": true,
 }
 

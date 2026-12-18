@@ -296,6 +296,7 @@ func TestAddStepRefusesIdentityWrites(t *testing.T) {
 		"sts:DecodeAuthorizationMessage", "iam:GenerateCredentialReport", "iam:SimulatePrincipalPolicy",
 		"cognito-identity:GetCredentialsForIdentity", "cognito-identity:GetOpenIdToken",
 		"cognito-identity:GetOpenIdTokenForDeveloperIdentity", "cognito-idp:GetTokensFromRefreshToken", "sso:GetRoleCredentials",
+		"sso-oauth:CreateToken", "sso-oauth:CreateTokenWithIAM", "sso-oauth:RegisterClient", "sso-oauth:StartDeviceAuthorization",
 	} {
 		for _, v := range []string{a, strings.ToLower(a)} {
 			for _, c := range []config.AWSConnection{connA(), sso} {

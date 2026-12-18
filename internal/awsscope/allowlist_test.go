@@ -292,6 +292,7 @@ var identityRefused = []string{
 	// Get-named, but hand out credentials or tokens (refused by name).
 	"cognito-identity:GetCredentialsForIdentity", "cognito-identity:GetOpenIdToken",
 	"cognito-identity:GetOpenIdTokenForDeveloperIdentity", "cognito-idp:GetTokensFromRefreshToken", "sso:GetRoleCredentials",
+	"sso-oauth:CreateToken", "sso-oauth:CreateTokenWithIAM", "sso-oauth:RegisterClient", "sso-oauth:StartDeviceAuthorization",
 	// Reads not named Get/List/Describe.
 	"iam:GenerateCredentialReport", "iam:GenerateServiceLastAccessedDetails",
 	"iam:SimulatePrincipalPolicy", "iam:SimulateCustomPolicy",
