@@ -356,13 +356,14 @@ function pfappFixButton(c, p, phone, busy) {
 
 // pfappAddHost: the editor takes the host as a new unsaved row (ask = pfvAllowHost on the page, pfPhoneAllowHost on the phone). A project that
 // cannot be edited (from config.json, or a built-in template) is refused by the editor without a word on screen, so the card says why and
-// points to Duplicate. The other answers need none here: "added" and "present" show the row, a refusal over unsaved changes shows the page's own.
+// points to Duplicate, on its refusal line. The other answers need none here: "added" and "present" show the row, a refusal over unsaved changes shows the page's own.
 async function pfappAddHost(c, host, ask) {
   const said = await ask(c.project, host);
   if (said === "added" || said === "present") return said;
   const list = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
   const why = appsAddHostLocked(list.find((p) => p && p.name === c.project) || null, host);
-  if (why && typeof showToast === "function") showToast(why);
+  // On the card, in the refusal's place (a toast sits behind the phone's editor): it stays until the next change on this card.
+  if (why) { pfappUI.errs[c.app] = why; pfappRepaint(); }
   return said;
 }
 

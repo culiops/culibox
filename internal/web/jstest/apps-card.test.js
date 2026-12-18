@@ -518,7 +518,9 @@ test("Add to Websites on a project from config.json: when the editor refuses, th
   const t = await show({ appsList: list(c), profiles: [row({ editable: false, source: "config" })], pfvAllowHost: async () => "refused" });
   btn(cardOf(t, "cost-watch"), "Add to Websites").click();
   await tick();
-  assert.deepStrictEqual(t.box.toasts, [["infra-prod is set in config.json: add api.example.net to its egress_allow there, or Duplicate it to change it.", ""]]);
+  const why = "infra-prod is set in config.json: add api.example.net to its egress_allow there, or Duplicate it to change it.";
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), [why], "on the card, where a refusal's words go");
+  assert.deepStrictEqual(t.box.toasts, [], "not a toast: the phone's editor covers it");
   assert.deepStrictEqual(t.box.puts, []);
 });
 
@@ -528,7 +530,7 @@ test("Add to Websites on an editable project: the row opens and the card says no
     const t = await show({ appsList: list(c), pfvAllowHost: async () => said });
     btn(cardOf(t, "cost-watch"), "Add to Websites").click();
     await tick();
-    assert.deepStrictEqual(t.box.toasts, [], said);
+    assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), [], said);
   }
 });
 
@@ -539,7 +541,7 @@ test("phone: Add to Websites on a locked project says the same why", async () =>
   await tick();
   btn(t.els["pf-apps-list"], "Add to Websites").click();
   await tick();
-  assert.deepStrictEqual(t.box.toasts, [["infra-prod is set in config.json: add api.example.net to its egress_allow there, or Duplicate it to change it.", ""]]);
+  assert.deepStrictEqual(texts(byCls(t.els["pf-apps-list"], "pfapp-app")[0], "pfv-ferr"), ["infra-prod is set in config.json: add api.example.net to its egress_allow there, or Duplicate it to change it."]);
 });
 
 test("need_reconfirm: Review and confirm calls F3's confirm hook with the card; without the hook there is no button", async () => {
