@@ -846,18 +846,24 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 	case err != nil:
 		c.Problems = append(c.Problems, AppsProblem{Kind: "stored_choices", Text: apps.ErrStoredChoices.Error()})
 	default:
-		res, _, err := apps.LiveNeeds(m, p, in)
+		res, same, err := apps.LiveNeeds(m, p, in)
 		if err != nil {
 			c.Problems = append(c.Problems, AppsProblem{Kind: "stored_choices", Text: apps.ErrStoredChoices.Error()})
 			break
 		}
 		lv.Hash = res.NeedsHash
+		confirm := in.Paused == apps.PausedNeedReconfirm
 		for _, u := range res.Unmet {
 			if u.Kind == needs.UnmetAccountUnread && lv.Hold == "" {
 				lv.Hold = u.Text
 			}
+			confirm = confirm || u.Fix == needs.FixChooseConnection
 			c.Problems = append(c.Problems, AppsProblem{Kind: u.Kind, Text: u.Text, Fix: u.Fix,
 				Source: u.Source, Host: u.Host, Connection: u.Connection})
+		}
+		// Reconfirm takes a drifted instance too: offer it exactly then, once.
+		if !confirm && apps.ReconfirmWaits(in, res, same) {
+			c.Problems = append(c.Problems, AppsProblem{Kind: "drifted", Text: appsDriftedText, Fix: "reconfirm"})
 		}
 		c.SSOConnections = e.ssoConns(ctx, in.Project, res)
 	}
@@ -910,6 +916,10 @@ func pauseWords(in store.Instance) string {
 	}
 	return "Paused"
 }
+
+// appsDriftedText is the card line of an instance whose live needs moved off
+// what was confirmed, without a pause.
+const appsDriftedText = "This project changed since you confirmed the app: confirm what it asks for now"
 
 func pauseProblem(in store.Instance, b *appBudgetView) AppsProblem {
 	pr := AppsProblem{Kind: in.Paused, Text: pauseWords(in)}

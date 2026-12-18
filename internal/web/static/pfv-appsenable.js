@@ -3,7 +3,7 @@
 // The Turn on dialog of an app (apps phase 1, task F3), index.html's #app-enable-modal, and its "confirm again" form. One dialog for both:
 //   - Turn on (pfv-apps.js's "enable" hook, the Apps block's "Not on" rows, and the Library's "Create a project for this app" once the
 //     project is made) posts POST …/enable;
-//   - confirm again (pfv-apps.js's "confirm" hook: a need_reconfirm card's "Review and confirm", a gone connection's "Choose a connection")
+//   - confirm again (pfv-apps.js's "confirm" hook: a need_reconfirm or drifted card's "Review and confirm", a gone connection's "Choose a connection")
 //     posts POST …/reconfirm.
 // It draws the server's preview (POST …/preview with the picks and ticks): the summary, the AWS actions, the sources that are off, what is
 // missing, the founder's SSO line, at most two fields (a connection to pick, the app's settings), the A4 box of each full-access

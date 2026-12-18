@@ -804,12 +804,64 @@ func (s *Service) Reconfirm(project, app string, picks map[string]string, params
 	return s.ReconfirmAcked(project, app, picks, nil, params, shownNeedsHash, actor)
 }
 
-// ReconfirmAcked confirms what an upgrade asks for. The instance must be
-// waiting (paused need_reconfirm); acked are the full-access ticks and
-// shownNeedsHash binds the confirm to the PreviewAcked the person saw with
-// them. params carries the answer to a setting the new version added and the
-// instance has no value for (nil when there is none). The approval is not
-// carried: when the hash changes the instance is in trial again (E5).
+// ReconfirmWaits says whether Reconfirm accepts the instance: it is paused
+// for a confirm (need_reconfirm), or it drifted. live and same are LiveNeeds'
+// answer (live nil when it could not be worked out): drifted is a live needs
+// hash other than the confirmed one, for example a connection that is gone
+// or that reaches another account. An sso_direct account that cannot be read
+// is not drift: its hash differs only because the account is unknown, and the
+// fix is the host's AWS config, not a confirm (the card's check_aws_config).
+// The card offers its confirm exactly when this is true.
+func ReconfirmWaits(in store.Instance, live *needs.Resolution, same bool) bool {
+	if in.Paused == PausedNeedReconfirm {
+		return true
+	}
+	if live == nil || same {
+		return false
+	}
+	for _, u := range live.Unmet {
+		if u.Kind == needs.UnmetAccountUnread {
+			return false
+		}
+	}
+	return true
+}
+
+// live is LiveNeeds of the instance against its project as it is now, for
+// ReconfirmWaits. Stored needs or choices that cannot be read give nil (the
+// card says they cannot be read); a project that cannot be read is an error.
+func (s *Service) live(in store.Instance) (*needs.Resolution, bool, error) {
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		return nil, false, nil
+	}
+	p, err := s.project(in.Project)
+	if err != nil {
+		return nil, false, err
+	}
+	res, same, err := LiveNeeds(m, p, in)
+	if err != nil {
+		return nil, false, nil
+	}
+	return res, same, nil
+}
+
+// grows says whether app asks for more than what was confirmed for in
+// (needs.Grows); confirmed needs that cannot be read count as more, since
+// nothing proves they do not. The upgrade path and Reconfirm share it.
+func grows(in store.Instance, app *catalog.App) bool {
+	old, err := ConfirmedManifest(in)
+	return err != nil || needs.Grows(old, app.Manifest)
+}
+
+// ReconfirmAcked confirms what the instance asks for now. The instance must
+// be waiting for it (ReconfirmWaits: paused need_reconfirm, or drifted); acked
+// are the full-access ticks and shownNeedsHash binds the confirm to the
+// PreviewAcked the person saw with them. params carries the answer to a
+// setting the new version added and the instance has no value for (nil when
+// there is none). The approval follows the upgrade path's rule (plan §8 A3):
+// when the app asks for more than was confirmed the approval is cleared and
+// the instance is in trial again; otherwise it moves to the new hash.
 func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, acked []string, params map[string]any, shownNeedsHash, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -818,7 +870,13 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 		return err
 	}
 	if in.Paused != PausedNeedReconfirm {
-		return ErrNotPaused
+		live, same, err := s.live(in)
+		if err != nil {
+			return err
+		}
+		if !ReconfirmWaits(in, live, same) {
+			return ErrNotPaused
+		}
 	}
 	r, err := s.resolve(project, app, picks, acked)
 	if err != nil {
@@ -836,9 +894,26 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 		return err
 	}
 	c.ClearPaused = PausedNeedReconfirm
+	grew := grows(in, r.app)
+	c.CarryApproval = !grew
 	detail := "v" + in.Version + " to v" + r.app.Version + " · " + needsDetail(r.app.Version, r.res)
+	// The approval's fate goes first: the detail is cut to the row's size.
+	if in.ApprovedHash != "" {
+		if grew {
+			detail = "back to trial: it asks for more · " + detail
+		} else {
+			detail = "approval kept · " + detail
+		}
+	}
 	if err := s.record(ActionReconfirm, project, app, actor, detail); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+	}
+	// Clearing the approval only tightens, so it goes first: if the confirm
+	// cannot be stored after it, the instance is in trial at its old needs.
+	if grew && in.ApprovedHash != "" {
+		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
+			return err
+		}
 	}
 	return s.cfg.Store.SetConfirmed(in.ID, c)
 }
@@ -1238,10 +1313,10 @@ func (s *Service) OnCatalogLoad() error {
 }
 
 func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
-	old, perr := ConfirmedManifest(in)
+	old, _ := ConfirmedManifest(in)
 	// What was confirmed cannot be read: nothing proves the new version asks for
 	// no more, so it waits for a confirm.
-	if perr != nil || needs.Grows(old, app.Manifest) {
+	if grows(in, app) {
 		return s.pauseLocked(in, "needs to be confirmed again: v"+app.Version+" asks for more", app.Version)
 	}
 	// A new setting without a default and without an answer cannot run: it waits.
