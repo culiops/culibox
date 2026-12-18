@@ -4175,6 +4175,17 @@
   #page-host > #settings-modal.as-page #pfv .lib-tok-list { display: grid; gap: 4px; min-width: 0; }
   #page-host > #settings-modal.as-page #pfv .lib-tokrow { display: grid; gap: 0; }
   #page-host > #settings-modal.as-page #pfv .lib-tokrow .lib-need { margin-left: 22px; }
+  /* Apps block (apps phase 1, F2; pfv-apps.js): one card per app, a hairline between them (kit .card-row). The head wraps (name, state chip,
+     version), each line is 12/18 (kit .t-sm), the amber lines are the Library's amber, and the buttons sit in a wrapping row (kit .banner-acts),
+     so a narrow page stacks them instead of pushing them off the edge. Layout only: no new look. */
+  #page-host > #settings-modal.as-page #pfv .pfapp-list { display: grid; min-width: 0; }
+  #page-host > #settings-modal.as-page #pfv .pfapp-app { display: grid; gap: 4px; min-width: 0; padding: 10px 0; }
+  #page-host > #settings-modal.as-page #pfv .pfapp-app:first-child { padding-top: 0; }
+  #page-host > #settings-modal.as-page #pfv .pfapp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+  #page-host > #settings-modal.as-page #pfv .pfapp-app p { margin: 0; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfapp-warn { color: var(--amber); }
+  #page-host > #settings-modal.as-page #pfv .pfapp-acts { margin-top: 4px; }
+  #page-host > #settings-modal.as-page #pfv .pfapp-approve { display: grid; gap: 4px; margin-top: 4px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
   #page-host > #settings-modal.as-page #pfv .pfv-consq { max-width: 440px; margin-top: 12px; font-size: var(--t-md); }
   /* The critical-rm in-place warning (app.css .warnbox: danger tokens), set in the page's measure and type. */
   #page-host > #settings-modal.as-page #pfv .warnbox { max-width: 440px; margin-top: 8px; font-size: var(--t-sm); line-height: var(--lh-sm); border-radius: var(--r-ctl); overflow-wrap: anywhere; }

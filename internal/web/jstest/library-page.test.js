@@ -434,8 +434,25 @@ test("an app of the catalog is a read-only row in an Apps table, drawn only when
   assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "apps"]);
   const rows = secs[3].querySelectorAll("tbody.crow");
   assert.strictEqual(rows.length, 1);
-  assert.strictEqual(rows[0].querySelectorAll("button").length, 0, "no View, no Remove");
   assert.ok(rows[0].textContent.includes("weekly") && rows[0].textContent.includes("Turn on from the project's Apps block"));
+});
+
+// Task F2: the app row's words are the way to the Apps block (pfv-apps.js pfappOpenFromLibrary), with the entry it is on in; its On cell
+// is where the app is on, which the server reads from the app instances (an app is never a pick).
+test("an app row's action is a link to the project's Apps block; no View, no Remove", async () => {
+  const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: ["infra-prod"] };
+  const opened = [];
+  const p = page({ api: async () => ({ entries: [app] }), pfappOpenFromLibrary: (e) => { opened.push(e.name + ":" + e.on_in.join(",")); return Promise.resolve("opened"); } });
+  await p.lex("loadLibrary")();
+  const row = p.body.querySelectorAll("section.sec")[3].querySelectorAll("tbody.crow")[0];
+  const btns = row.querySelectorAll("button");
+  assert.strictEqual(btns.length, 1, "the link only: no View, no Remove");
+  assert.strictEqual(btns[0].textContent, "Turn on from the project's Apps block");
+  assert.strictEqual(btns[0].className, "link");
+  assert.strictEqual(btns[0].type, "button");
+  assert.ok(row.textContent.includes("infra-prod"), "the On cell names the project the app is on");
+  btns[0].click();
+  assert.deepStrictEqual(opened, ["weekly:infra-prod"]);
 });
 
 

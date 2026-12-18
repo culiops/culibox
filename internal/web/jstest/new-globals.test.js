@@ -67,6 +67,11 @@ const NEW_GLOBALS = {
   // #424: steerrail.js's dropsRow reads accessmodel.js's mcpLineText bare; safetyhome.js's image home calls imagebanner.js's imageBannerUndismiss bare.
   "imagebanner.js": { imageBannerUndismiss: "function", imageBannerSync: "function", imageBannerModel: "function" },
   "safetyhome.js": { SAFETY_STATES: "object", openSafetyHome: "function", safetyHomeLink: "function" },
+  // Apps phase 1 (F2): pfv-apps.js draws the card from these; F3/F4 read the words bare.
+  "appsmodel.js": { appsCardModel: "function", appsBlockModel: "function", appsRunWords: "function", appsTrialLines: "function", appsTrialFallback: "function",
+    appsTrialAsk: "function", appsMoney: "function", appsHostTime: "function", APPS_SSO_NOTE: "string", APPS_VM_OFF_TEXT: "string", APPS_MIGRATION_NOTE: "string" },
+  // F2: profilepage.js (pfvInputs, pfvDrawBlock, pfvShow), app.js's editProfile and librarypage.js call these bare; F3/F4 register their hooks.
+  "pfv-apps.js": { pfappInput: "function", pfappReload: "function", pfappDrawRead: "function", pfappRepaint: "function", pfappRegisterHook: "function", pfappOpenFromLibrary: "function" },
 };
 
 // A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).

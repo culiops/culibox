@@ -728,6 +728,32 @@ func (e *AppsEngine) list(w http.ResponseWriter, r *http.Request, project string
 	writeJSON(w, http.StatusOK, out)
 }
 
+// onIn maps each app ("app/<name>", the Library's key) to the sorted names of
+// the projects where it is turned on, from the instances (the Library's On
+// cell of an app; an app is never a project pick). Nil when the engine is not
+// there or its store cannot be read.
+func (e *AppsEngine) onIn() map[string][]string {
+	if !e.available() {
+		return nil
+	}
+	all, err := e.Store.ListInstances()
+	if err != nil {
+		log.Printf("apps: listing instances for the library: %v", err)
+		return nil
+	}
+	out := map[string][]string{}
+	for _, in := range all {
+		if in.Enabled {
+			k := "app/" + in.App
+			out[k] = append(out[k], in.Project)
+		}
+	}
+	for _, names := range out {
+		sort.Strings(names)
+	}
+	return out
+}
+
 // one serves GET /api/projects/{p}/apps/{app}: one card.
 func (e *AppsEngine) one(w http.ResponseWriter, r *http.Request, rt appsRoute) {
 	e.writeCard(w, r, rt, http.StatusOK)

@@ -6514,6 +6514,8 @@ async function editProfile(name) {
   try { fillForm(await api("/api/profiles/" + encodeURIComponent(name))); openSettings("manage"); }
   catch (e) { setDialogError("settings-modal", "Load failed: " + e.message); loaded = false; }
   renderProfileList();
+  // The phone editor's Apps block (pfv-apps.js), read for this project.
+  if (loaded && typeof pfappReload === "function") pfappReload(name);
   return loaded;
 }
 // pfPhoneAllowHost: the phone's "Open <project> with <host> filled in" (#409, as pfvAllowHost on the desktop page): the project's editor

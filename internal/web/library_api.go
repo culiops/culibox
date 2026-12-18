@@ -289,10 +289,17 @@ func (s *Server) libraryListView() map[string]any {
 	if s.Profiles != nil {
 		on = s.Profiles.LibraryOn()
 	}
+	// An app is never a pick: where it is on is its instances (task F2).
+	appsOn := s.Apps.onIn()
 	entries := s.Library.List()
 	rows := make([]libraryEntryView, 0, len(entries))
 	for _, e := range entries {
-		rows = append(rows, libraryView(e, on[string(e.Kind)+"/"+e.Name]))
+		k := string(e.Kind) + "/" + e.Name
+		if e.Kind == library.KindApp {
+			rows = append(rows, libraryView(e, appsOn[k]))
+			continue
+		}
+		rows = append(rows, libraryView(e, on[k]))
 	}
 	out := map[string]any{"entries": rows}
 	if s.LibraryUpdates != nil {

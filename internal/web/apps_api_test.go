@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/library"
 )
 
 // appsFixture loads the fixture app of the catalog package's testdata.
@@ -992,5 +994,53 @@ func TestAppsWordsSayProject(t *testing.T) {
 			!strings.Contains(line, "SignInProfile") && !strings.Contains(line, "source_profile") {
 			t.Errorf("line %d says profile: %s", i+1, line)
 		}
+	}
+}
+
+// Task F2 (A4 carry): the Library's On cell of an app lists the projects
+// where the app is turned on, read from the app instances, not from project
+// picks (an app is never a pick). A turned-off instance is not "on"; with no
+// apps engine an app is on nowhere.
+func TestLibraryAppOnInReadsInstances(t *testing.T) {
+	g := newAppsRig(t)
+	g.s.Library = &fakeLibrary{entries: []library.Entry{
+		{Name: "fixture", Kind: library.KindApp, Origin: library.OriginShipped, Source: library.Source{Type: library.SourceBuiltin}},
+		{Name: "other-app", Kind: library.KindApp, Origin: library.OriginShipped, Source: library.Source{Type: library.SourceBuiltin}},
+	}}
+	onIn := func() map[string][]string {
+		t.Helper()
+		w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "http://"+host, credCookie))
+		if w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		var got struct {
+			Entries []struct {
+				Name string   `json:"name"`
+				OnIn []string `json:"on_in"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string][]string{}
+		for _, e := range got.Entries {
+			out[e.Name] = e.OnIn
+		}
+		return out
+	}
+	g.enable("proj")
+	g.enable("other")
+	if got := onIn(); !reflect.DeepEqual(got, map[string][]string{"fixture": {"other", "proj"}, "other-app": {}}) {
+		t.Fatalf("on_in %v", got)
+	}
+	if w := g.call("POST", "/api/projects/other/apps/fixture/disable", `{}`); w.Code != 200 {
+		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	}
+	if got := onIn(); !reflect.DeepEqual(got["fixture"], []string{"proj"}) {
+		t.Fatalf("a turned-off instance is not on: %v", got)
+	}
+	g.s.Apps = nil
+	if got := onIn(); len(got["fixture"]) != 0 {
+		t.Fatalf("no apps engine: on nowhere, got %v", got)
 	}
 }

@@ -141,8 +141,14 @@ function libpRow(r, kind) {
   const act = libpEl("td", "ctab-act");
   const wrap = libpEl("div", "ent-act");
   for (const a of r.actions) wrap.appendChild(libpActionButton(a, entry));
-  // An app row has no button: its action is the words that say where it is turned on.
-  if (kind === "app") wrap.appendChild(libpEl("span", "c-sub", r.note));
+  // An app row has no View or Remove: its action is the words that say where it is turned on, as the link that goes there (the Apps block of
+  // the first project it is on, pfv-apps.js pfappOpenFromLibrary).
+  if (kind === "app") {
+    const go = libpEl("button", "link", r.note);
+    go.type = "button";
+    go.onclick = () => { if (typeof pfappOpenFromLibrary === "function") pfappOpenFromLibrary(entry); };
+    wrap.appendChild(go);
+  }
   act.appendChild(wrap);
   if (upd && upd.action) act.appendChild(libpUpdateButton(upd.action, entry));
   tr.appendChild(act);
