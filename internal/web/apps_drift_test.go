@@ -1,10 +1,12 @@
 package web
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/store"
 )
 
 // Controller ruling (F3): the card offers a confirm exactly when Reconfirm
@@ -89,5 +91,40 @@ func TestAppsReconfirmTakesADriftedInstance(t *testing.T) {
 	}
 	if in, _ := g.st.FindInstance("proj", "fixture"); in.NeedsHash != pv.NeedsHash {
 		t.Fatalf("stored %q, want %q", in.NeedsHash, pv.NeedsHash)
+	}
+}
+
+// F3 fix round 1 (I1): an approved instance that drifted says to review and
+// confirm (its state line, and the confirm's own problem with the same words,
+// which the card model folds into the state line); after the confirm it is
+// back to trial and says so.
+func TestAppsCardDriftedApprovedSaysConfirmThenTrial(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+run.ID+`","needs_hash":"`+in.NeedsHash+`"}`); w.Code != 200 {
+		t.Fatalf("approve: %d %s", w.Code, w.Body)
+	}
+	g.setConns("proj", needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "210987654321", Region: "us-east-1"})
+	c := g.card("proj")
+	if c.StateText != apps.ReasonChangedSinceApproval || !strings.Contains(c.StateText, "review and confirm") {
+		t.Fatalf("drifted state %q", c.StateText)
+	}
+	var drifted []AppsProblem
+	for _, p := range c.Problems {
+		if p.Kind == "drifted" {
+			drifted = append(drifted, p)
+		}
+	}
+	if len(drifted) != 1 || drifted[0].Fix != "reconfirm" || drifted[0].Text != c.StateText {
+		t.Fatalf("drifted problems %+v (state %q)", drifted, c.StateText)
+	}
+	pv := g.preview("proj")
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+pv.NeedsHash+`"}`); w.Code != 200 {
+		t.Fatalf("reconfirm: %d %s", w.Code, w.Body)
+	}
+	c = g.card("proj")
+	if c.StateText != apps.ReasonWaitingApproval || c.Approved || len(confirmFixes(c)) != 0 {
+		t.Fatalf("after the confirm: %+v", c)
 	}
 }

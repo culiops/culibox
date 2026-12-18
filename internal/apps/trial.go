@@ -38,9 +38,10 @@ const (
 
 	// ReasonChangedSinceApproval is the gate's words for an instance whose
 	// approval matches its confirm while the project now gives another needs
-	// hash: the fix is a new trial (whose first step asks for the reconfirm),
-	// not the trial the person already did (slice E review m2).
-	ReasonChangedSinceApproval = "This project changed since you approved the app: run a new trial to see what it does now"
+	// hash (slice E review m2): the fix is the card's confirm (Reconfirm takes
+	// a drifted instance), which sends it back to trial (F3 fix round 1, C1);
+	// the trial's words (ReasonWaitingApproval) come after that confirm.
+	ReasonChangedSinceApproval = "This project changed since you approved the app: review and confirm what it uses now"
 )
 
 var (

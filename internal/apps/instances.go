@@ -385,6 +385,7 @@ type resolved struct {
 	res      *needs.Resolution
 	existing *store.Instance
 	picks    map[string]string
+	p        needs.Project // the project read res was resolved against
 }
 
 // resolve resolves the app's needs against the project, with the stored
@@ -408,7 +409,7 @@ func (s *Service) resolve(project, appName string, picks map[string]string, acke
 	if err != nil {
 		return nil, err
 	}
-	return &resolved{app: app, res: res, existing: existing, picks: ch}, nil
+	return &resolved{app: app, res: res, existing: existing, picks: ch, p: p}, nil
 }
 
 // Preview is PreviewAcked with no full-access tick.
@@ -854,14 +855,74 @@ func grows(in store.Instance, app *catalog.App) bool {
 	return err != nil || needs.Grows(old, app.Manifest)
 }
 
+// sourceSide is the project side of one source that is on: what the project,
+// not the app, decides about it.
+type sourceSide struct {
+	conn, account, kind string
+	ackRequired, acked  bool
+}
+
+// projectSide maps each source of r that is on to its project side.
+func projectSide(r *needs.Resolution) map[string]sourceSide {
+	out := map[string]sourceSide{}
+	for _, st := range r.Sources {
+		if st.On {
+			out[st.Name] = sourceSide{conn: st.Connection, account: st.AccountID, kind: st.Kind, ackRequired: st.AckRequired, acked: st.Acked}
+		}
+	}
+	return out
+}
+
+func hasSource(r *needs.Resolution, name string) bool {
+	for _, st := range r.Sources {
+		if st.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// projectSideSame is the one rule every confirm that may carry an approval
+// uses (F3 fix round 1, C1): next keeps the project side that was confirmed.
+// live is the confirmed manifest and choices resolved against the same
+// project read next was resolved against (LiveNeeds), and liveSame whether
+// that is still the confirmed hash. The hash covers each source's account,
+// connection kind, full-access acknowledgement digest and tick, and the agent
+// account, so liveSame says the project did not move under the confirmed
+// choices; the digest and the agent account are then the same for next too
+// (one project read), so they are compared there. Then every source that is
+// on must have the same side in next:
+// another connection, account or kind, a new acknowledgement, a tick added or
+// taken away, a source turned on or off (wider or narrower) all differ. Only a
+// source the new version added or dropped is the manifest's (needs.Grows).
+func projectSideSame(live *needs.Resolution, liveSame bool, next *needs.Resolution) bool {
+	if live == nil || next == nil || !liveSame {
+		return false
+	}
+	a, b := projectSide(live), projectSide(next)
+	for name, x := range a {
+		y, ok := b[name]
+		if ok && x != y || !ok && hasSource(next, name) {
+			return false
+		}
+	}
+	for name := range b {
+		if _, ok := a[name]; !ok && hasSource(live, name) {
+			return false
+		}
+	}
+	return true
+}
+
 // ReconfirmAcked confirms what the instance asks for now. The instance must
 // be waiting for it (ReconfirmWaits: paused need_reconfirm, or drifted); acked
 // are the full-access ticks and shownNeedsHash binds the confirm to the
 // PreviewAcked the person saw with them. params carries the answer to a
 // setting the new version added and the instance has no value for (nil when
-// there is none). The approval follows the upgrade path's rule (plan §8 A3):
-// when the app asks for more than was confirmed the approval is cleared and
-// the instance is in trial again; otherwise it moves to the new hash.
+// there is none). The approval moves to the new hash only when the app asks
+// for no more than was confirmed (needs.Grows) and the project side is what
+// was confirmed (projectSideSame); anything else clears it, so the instance
+// is in trial again.
 func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, acked []string, params map[string]any, shownNeedsHash, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -895,14 +956,31 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 	}
 	c.ClearPaused = PausedNeedReconfirm
 	grew := grows(in, r.app)
-	c.CarryApproval = !grew
-	detail := "v" + in.Version + " to v" + r.app.Version + " · " + needsDetail(r.app.Version, r.res)
+	var live *needs.Resolution
+	same := false
+	if old, err := ConfirmedManifest(in); err == nil {
+		// Unreadable stored choices: nil, so nothing proves the side is the same.
+		live, same, _ = LiveNeeds(old, r.p, in)
+	}
+	carry := !grew && projectSideSame(live, same, r.res)
+	c.CarryApproval = carry
+	what := "v" + in.Version + " to v" + r.app.Version
+	if in.Version == r.app.Version {
+		what = "v" + in.Version + " confirmed again"
+		if !same {
+			what = "project changed"
+		}
+	}
+	detail := what + " · " + needsDetail(r.app.Version, r.res)
 	// The approval's fate goes first: the detail is cut to the row's size.
 	if in.ApprovedHash != "" {
-		if grew {
-			detail = "back to trial: it asks for more · " + detail
-		} else {
+		switch {
+		case carry:
 			detail = "approval kept · " + detail
+		case grew:
+			detail = "back to trial: it asks for more · " + detail
+		default:
+			detail = "back to trial: what it uses changed · " + detail
 		}
 	}
 	if err := s.record(ActionReconfirm, project, app, actor, detail); err != nil {
@@ -910,7 +988,7 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 	}
 	// Clearing the approval only tightens, so it goes first: if the confirm
 	// cannot be stored after it, the instance is in trial at its old needs.
-	if grew && in.ApprovedHash != "" {
+	if !carry && in.ApprovedHash != "" {
 		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
 			return err
 		}
@@ -1390,9 +1468,10 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		Version: app.Version, ConfirmedNeeds: string(b), NeedsHash: res.NeedsHash,
 		Params: params, Picks: picksJSON, SourcesOn: onJSON, Acks: acksJSON(res),
 		ClearPaused: clear,
-		// It asks for nothing new: the approval moves to the new hash (plan §8
-		// A3). One cleared by a growth stays cleared.
-		CarryApproval: true,
+		// It asks for nothing new and the project side is what was confirmed
+		// (checked above; projectSideSame is the shared rule): the approval
+		// moves to the new hash (plan §8 A3). One cleared stays cleared.
+		CarryApproval: projectSideSame(confirmed, confirmed.NeedsHash == in.NeedsHash, res),
 	})
 }
 

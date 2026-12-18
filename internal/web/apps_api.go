@@ -905,6 +905,15 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 	}
 	open, why := apps.ApprovalDecision(in, lv)
 	c.Approved = open
+	// An approved instance that drifted: its state line already says to
+	// confirm, so the confirm's problem says the same (the card folds it in).
+	if why == apps.ReasonChangedSinceApproval {
+		for i := range c.Problems {
+			if c.Problems[i].Kind == "drifted" {
+				c.Problems[i].Text = why
+			}
+		}
+	}
 	switch {
 	case !in.Enabled:
 		c.State, c.StateText = "off", "Turned off: it does not run until you turn it on again"

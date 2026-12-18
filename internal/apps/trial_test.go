@@ -540,7 +540,10 @@ func TestApprovalDecision(t *testing.T) {
 // a new trial. An approval of a replaced confirm is still "waiting for your
 // trial" (the confirm changed, so no approval applies).
 func TestApprovalDecisionProjectChangedSinceApproval(t *testing.T) {
-	if ReasonChangedSinceApproval != "This project changed since you approved the app: run a new trial to see what it does now" {
+	// F3 fix round 1 (I1): the fix is the confirm on the card (Reconfirm takes
+	// a drifted instance), which then sends it back to trial; the trial's words
+	// (ReasonWaitingApproval) come after that confirm.
+	if ReasonChangedSinceApproval != "This project changed since you approved the app: review and confirm what it uses now" {
 		t.Fatalf("the words are %q", ReasonChangedSinceApproval)
 	}
 	in := store.Instance{NeedsHash: "h1", ApprovedHash: "h1"}
