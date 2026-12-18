@@ -70,7 +70,7 @@ const reasonNoBroker = "the credential broker is not available"
 type serviceBroker struct {
 	h     broker.Hooks
 	conns func(project string) ([]config.AWSConnection, error)
-	// accountOf is the account a connection mints for now (liveAccount).
+	// accountOf is the account a connection mints for now (ConnAccount).
 	accountOf func(config.AWSConnection) (string, error)
 }
 
@@ -81,7 +81,7 @@ func NewServiceBroker(h broker.Hooks, conns func(project string) ([]config.AWSCo
 	if h.B == nil || conns == nil {
 		return nil
 	}
-	return &serviceBroker{h: h, conns: conns, accountOf: liveAccount}
+	return &serviceBroker{h: h, conns: conns, accountOf: ConnAccount}
 }
 
 // StepAccess resolves each connection by name in the project's config, read
@@ -142,10 +142,14 @@ func stepConns(all []config.AWSConnection, aws []StepAWS, accountOf func(config.
 	return scs, nil
 }
 
-// liveAccount is the AWS account a connection mints for now: its role's on
+// ConnAccount is the AWS account a connection mints for now: its role's on
 // assume_role, its source profile's sso_account_id on sso_direct (read from
-// the host's AWS files, as the broker's read-only gate reads it).
-func liveAccount(c config.AWSConnection) (string, error) {
+// the host's AWS files, as the broker's read-only gate reads it). The needs
+// adapter (cmd/culibox) fills needs.AWSConn.AccountID with it too, so the
+// account a person confirms and the one a step's grant checks (stepConns) come
+// from one derivation (N1); a second one that drifted would refuse every AWS
+// step.
+func ConnAccount(c config.AWSConnection) (string, error) {
 	if !c.SSODirect() {
 		if a := awsscope.AccountOf(c.RoleARN); a != "" {
 			return a, nil

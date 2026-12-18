@@ -380,6 +380,16 @@ type shutdownSteps struct {
 	// and closes its audit store. Nil when egress control is not running. It runs
 	// before the broker: a tunnel in flight is not worth keeping once we drain.
 	StopEgress func(context.Context)
+	// StopApps starts the apps engine's stop (appsEngine.Begin) and returns at
+	// once: no slot or Run now starts a step box from here on, and the running
+	// steps are cancelled (their boxes removed, their runs ended failed/crash
+	// "CuliBox stopped"). It runs right after BeginShutdown, so the egress
+	// drain does not wait for step tunnels. WaitApps waits for that stop
+	// (bounded) and closes the apps store; it runs before StopEgress and
+	// StopBroker, which a step's cleanup still needs (RemoveStep, EndStep).
+	// Nil when the apps engine did not start.
+	StopApps func()
+	WaitApps func()
 	// StopBroker stops the credential broker and closes its audit store. Nil when
 	// the broker is not running (no containment layer, or it could not listen).
 	StopBroker   func(context.Context)
@@ -407,6 +417,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.BeginShutdown != nil {
 		s.BeginShutdown()
+	}
+	if s.StopApps != nil {
+		s.StopApps()
 	}
 	if s.DrainEgress != nil {
 		bound := s.DrainBound
@@ -447,6 +460,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopLibrary != nil {
 		s.StopLibrary()
+	}
+	if s.WaitApps != nil {
+		s.WaitApps()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

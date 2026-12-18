@@ -1,0 +1,582 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/runner"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/awsprobe"
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/egress"
+)
+
+// fakeAppsProjects is the project store as the apps engine reads it: a fixed
+// set of projects, their named connections from the host list (as
+// ProfileManager.DraftBindings resolves them) and the delete guard it is given.
+type fakeAppsProjects struct {
+	mu       sync.Mutex
+	projects map[string]config.AgentConfig
+	conns    []config.AWSConnection
+	guard    func(string) error
+}
+
+func (f *fakeAppsProjects) Get(name string) (config.AgentConfig, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.projects[name]
+	return p, ok
+}
+
+func (f *fakeAppsProjects) DraftBindings(p config.AgentConfig) config.Bindings {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	bs := config.Bindings{AWS: p.AWS, GitHub: p.GitHub, EgressAllow: p.EgressAllow, EgressOpen: p.EgressOpen}
+	for _, n := range p.AWSConnections {
+		if c, ok := config.AWSConnByName(f.conns, n); ok {
+			bs.AWSConns = append(bs.AWSConns, c)
+		}
+	}
+	return bs
+}
+
+func (f *fakeAppsProjects) SetDeleteGuard(g func(string) error) {
+	f.mu.Lock()
+	f.guard = g
+	f.mu.Unlock()
+}
+
+func testAck() *awsprobe.Ack {
+	return &awsprobe.Ack{State: awsprobe.GateNotReadOnly, Caller: "arn:aws:sts::210987654321:assumed-role/Admin/me", Refused: []string{"s3:putobject"}, At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+}
+
+// N1 (slice D): the adapter sets AWSConn.AccountID exactly as the runner's
+// grant check reads it (runner.ConnAccount): the role ARN's account for
+// assume_role, the source profile's sso_account_id (host AWS files) for
+// sso_direct. Any other derivation makes every AWS step refused, because the
+// grant compares the two. FullAccessAck is the Credentials ack's digest, and
+// only on sso_direct (D4).
+func TestAppsProjectAccountIDLikeTheRunner(t *testing.T) {
+	awsCfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(awsCfg, []byte("[profile sso-p]\nsso_account_id = 210987654321\nsso_role_name = ReadOnly\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\nregion = us-east-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", awsCfg)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "none"))
+	ack := testAck()
+	pj := &fakeAppsProjects{
+		projects: map[string]config.AgentConfig{"proj": {Name: "proj", Account: "work", AWSConnections: []string{"main", "sso", "sso-acked", "gone"}}},
+		conns: []config.AWSConnection{
+			{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}},
+			{Name: "sso", AWSBinding: config.AWSBinding{SourceProfile: "sso-p", Region: "eu-west-1", Mode: config.AWSModeSSODirect}},
+			{Name: "sso-acked", AWSBinding: config.AWSBinding{SourceProfile: "sso-p", Region: "eu-west-1", Mode: config.AWSModeSSODirect}, FullAccessAck: ack},
+			// An ack on an assume_role connection is not the sso_direct full-access one.
+			{Name: "role-acked", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::111122223333:role/x", Region: "us-east-1"}, FullAccessAck: ack},
+		},
+	}
+	p, err := appsProject(pj, func(string) error { return nil })("proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []needs.AWSConn{
+		{Name: "main", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1"},
+		{Name: "sso", Kind: needs.KindSSODirect, AccountID: "210987654321", Region: "eu-west-1"},
+		{Name: "sso-acked", Kind: needs.KindSSODirect, AccountID: "210987654321", Region: "eu-west-1", FullAccessAck: ack.Digest()},
+	}
+	if !slices.Equal(p.AWSConnections, want) {
+		t.Fatalf("connections:\n got %+v\nwant %+v", p.AWSConnections, want)
+	}
+	pj.projects["proj"] = config.AgentConfig{Name: "proj", AWSConnections: []string{"role-acked"}}
+	p, err = appsProject(pj, func(string) error { return nil })("proj")
+	if err != nil || len(p.AWSConnections) != 1 || p.AWSConnections[0].FullAccessAck != "" || p.AWSConnections[0].AccountID != "111122223333" {
+		t.Fatalf("assume_role with an ack: %+v, %v", p.AWSConnections, err)
+	}
+	// The same derivation the grant uses: they agree on every connection.
+	for _, c := range pj.conns {
+		got := appsNeedsConn(c).AccountID
+		if live, err := runner.ConnAccount(c); err != nil || live != got {
+			t.Errorf("%s: adapter %q, runner %q (%v)", c.Name, got, live, err)
+		}
+	}
+}
+
+// R13: the egress ceiling is the proxy's own rule (policyFor): an unbound
+// project or one with egress_open is open; otherwise the allowlist is
+// egress.Effective of its bindings. A legacy inline aws binding is not a
+// connection. Account and the headless token come from the project and the
+// launcher.
+func TestAppsProjectCeilingAndAccount(t *testing.T) {
+	pj := &fakeAppsProjects{
+		projects: map[string]config.AgentConfig{
+			"open":   {Name: "open", Account: "work"},
+			"bound":  {Name: "bound", AWSConnections: []string{"main"}, EgressAllow: []string{"api.example.com"}},
+			"opened": {Name: "opened", AWSConnections: []string{"main"}, EgressOpen: true},
+			"inline": {Name: "inline", AWS: &config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/x", Region: "us-east-1", EgressAllow: []string{"inline.example.com"}}},
+		},
+		conns: []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/x", Region: "us-east-1", EgressAllow: []string{"conn.example.com"}}}},
+	}
+	tokens := map[string]bool{"open": true}
+	project := appsProject(pj, func(name string) error {
+		if tokens[name] {
+			return nil
+		}
+		return errors.New("no token")
+	})
+	p, err := project("open")
+	if err != nil || !p.EffectiveEgress.Open || p.Account != "work" || !p.AccountHasToken || len(p.AWSConnections) != 0 {
+		t.Fatalf("unbound: %+v, %v", p, err)
+	}
+	p, err = project("bound")
+	wantAllow := egress.Effective(pj.DraftBindings(pj.projects["bound"]))
+	if err != nil || p.EffectiveEgress.Open || !slices.Equal(p.EffectiveEgress.Allow, wantAllow) || p.AccountHasToken {
+		t.Fatalf("bound: %+v, %v (want allow %v)", p, err, wantAllow)
+	}
+	if !slices.Contains(p.EffectiveEgress.Allow, "api.example.com") || !slices.Contains(p.EffectiveEgress.Allow, "conn.example.com") {
+		t.Errorf("bound allow %v lacks the project's or the connection's hosts", p.EffectiveEgress.Allow)
+	}
+	if p, err = project("opened"); err != nil || !p.EffectiveEgress.Open {
+		t.Fatalf("egress_open: %+v, %v", p, err)
+	}
+	p, err = project("inline")
+	if err != nil || len(p.AWSConnections) != 0 || p.EffectiveEgress.Open || !slices.Contains(p.EffectiveEgress.Allow, "inline.example.com") {
+		t.Fatalf("inline binding: %+v, %v", p, err)
+	}
+	// No launcher: no token.
+	if p, _ := appsProject(pj, nil)("open"); p.AccountHasToken {
+		t.Error("a nil headless check counts as a token")
+	}
+}
+
+// A project that is gone (a config seed removed, a deleted project) is
+// apps.ErrNoProject for the Service and the runner alike, and the broker's
+// connection reader refuses it too.
+func TestAppsProjectMissing(t *testing.T) {
+	pj := &fakeAppsProjects{projects: map[string]config.AgentConfig{"proj": {Name: "proj", AWSConnections: []string{"main"}}},
+		conns: []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/x", Region: "us-east-1"}}}}
+	if _, err := appsProject(pj, nil)("gone"); !errors.Is(err, apps.ErrNoProject) {
+		t.Fatalf("project: %v", err)
+	}
+	if _, err := appsConns(pj)("gone"); !errors.Is(err, apps.ErrNoProject) {
+		t.Fatalf("conns: %v", err)
+	}
+	cs, err := appsConns(pj)("proj")
+	if err != nil || len(cs) != 1 || cs[0].Name != "main" {
+		t.Fatalf("conns of proj: %+v, %v", cs, err)
+	}
+}
+
+// The step box runs on the box layer's own docker, image, caps and trust
+// bundle, and its folders live under the same state root the broker serves
+// from: on macOS the symlink-resolved VM root, not the data dir as typed, or
+// every AWS step is refused (its broker mounts would not lie under the
+// root).
+func TestAppsStepOptionsFromTheBoxLayer(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "data")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	ca := writeTestCA(t, "Corp Root", time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	cfg := config.Config{DockerBin: "/bin/sh", ColimaBin: "/bin/sh", BoxImage: "img:pinned", BoxPidsLimit: 300, BoxTmpSize: "2g", BoxCPUs: 1.5, ExtraCACerts: []string{ca}, BoxMemory: "3g"}
+	l, err := newBoxLayer(cfg, link, link, "darwin", &fakeColima{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.stateRoot == link {
+		t.Fatalf("the darwin state root is not resolved: %s", l.stateRoot)
+	}
+	// The image the layer probes with, whatever the config says.
+	l.image = "img:layer"
+	o := appsStepOptions(l, nil, cfg, link)
+	if o.DataDir != l.stateRoot {
+		t.Errorf("DataDir = %q, want the broker's state root %q", o.DataDir, l.stateRoot)
+	}
+	if o.Image != l.image {
+		t.Errorf("Image = %q, want the image stepVerify probes with (%q)", o.Image, l.image)
+	}
+	if o.DockerBin != l.dockerBin || !slices.Equal(o.DockerArgs, l.dockerArgs) || len(o.DockerArgs) == 0 {
+		t.Errorf("docker = %q %v, want %q %v", o.DockerBin, o.DockerArgs, l.dockerBin, l.dockerArgs)
+	}
+	if o.Instance != cfg.BoxInstance() || o.PidsLimit != 300 || o.TmpSize != "2g" || o.CPUs != 1.5 {
+		t.Errorf("caps: %+v", o)
+	}
+	ctx := context.Background()
+	if o.MemoryCap == nil || o.Runtime == nil || o.CABundle == nil {
+		t.Fatalf("box manager hooks missing: memory %v runtime %v ca %v", o.MemoryCap != nil, o.Runtime != nil, o.CABundle != nil)
+	}
+	gm, gerr := o.MemoryCap(ctx)
+	wm, werr := l.boxes.MemoryCap(ctx)
+	if gm != wm || (gerr == nil) != (werr == nil) || gm != "3g" {
+		t.Errorf("MemoryCap = %q, %v; box layer %q, %v", gm, gerr, wm, werr)
+	}
+	if o.Runtime() != l.boxes.Runtime() {
+		t.Errorf("Runtime = %q, box layer %q", o.Runtime(), l.boxes.Runtime())
+	}
+	// With extra CAs configured the box layer's bundle needs the image (no
+	// docker here), so both fail the same way; an "off" bundle would be "", nil.
+	gc, gerr := o.CABundle(ctx)
+	wc, werr := l.boxes.CABundle(ctx)
+	if gc != wc || gerr == nil || werr == nil || gerr.Error() != werr.Error() {
+		t.Errorf("CABundle = %q, %v; box layer %q, %v", gc, gerr, wc, werr)
+	}
+	// No layer: a folder root that exists, and nothing that reaches docker
+	// (the runner refuses every step without egress first).
+	o = appsStepOptions(nil, nil, cfg, real)
+	if o.DataDir != real || o.Image != "img:pinned" || o.Instance != cfg.BoxInstance() {
+		t.Errorf("without a layer: %+v", o)
+	}
+}
+
+// Every step box passes the session containment check (layer.stepVerify)
+// before it joins the egress network: the runner's egress seam is wired with
+// it. Without the egress service there is no seam, and every step is refused.
+func TestAppsEgressRunsTheStepCheck(t *testing.T) {
+	l, svc, _ := recheckBox(t, "darwin")
+	probes := 0
+	l.egressProbe = func(ctx context.Context, _ *egress.Proxy, name string, _ egress.ProbeTarget, exec egress.ExecInput) error {
+		probes++
+		if !strings.HasPrefix(name, stepCheckBase+"-recheck-") {
+			t.Errorf("probe principal %q is not a step check container", name)
+		}
+		return errors.New("probe refused")
+	}
+	eg := appsEgress(l, svc)
+	if eg == nil {
+		t.Fatal("no egress seam with a running egress service")
+	}
+	err := eg.Verify(context.Background())
+	if probes != 1 {
+		t.Fatalf("the step check ran %d probes, want 1 (err %v)", probes, err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "probe refused") {
+		t.Fatalf("Verify = %v, want the probe's refusal", err)
+	}
+	if appsEgress(l, nil) != nil || appsEgress(nil, svc) != nil {
+		t.Error("a seam without an egress service or a box layer")
+	}
+}
+
+// The broker seam exists only with a running broker; without it every AWS
+// step is refused (need_unmet), never run without credentials fences.
+func TestAppsBrokerOnlyWithTheBroker(t *testing.T) {
+	pj := &fakeAppsProjects{projects: map[string]config.AgentConfig{}}
+	if appsBroker(nil, pj) != nil {
+		t.Fatal("a broker seam without a broker")
+	}
+	b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, nil, nil)
+	if appsBroker(&brokerService{Hooks: broker.Hooks{B: b, StateRoot: t.TempDir()}}, pj) == nil {
+		t.Fatal("no broker seam with a running broker")
+	}
+}
+
+// appsTestDeps is a full set of engine dependencies without a box layer,
+// egress or broker, the fixture catalog and one project "proj".
+func appsTestDeps(t *testing.T) (appsDeps, *fakeAppsProjects, *recAudit) {
+	t.Helper()
+	pj := &fakeAppsProjects{
+		projects: map[string]config.AgentConfig{"proj": {Name: "proj", AWSConnections: []string{"main"}}},
+		conns:    []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/x", Region: "us-east-1", EgressAllow: []string{"ce.us-east-1.amazonaws.com", "sts.us-east-1.amazonaws.com"}}}},
+	}
+	au := &recAudit{}
+	return appsDeps{
+		cfg:      config.Config{},
+		dataDir:  t.TempDir(),
+		projects: pj,
+		headless: func(string) error { return nil },
+		auth:     fakeHeadless{},
+		audit:    au,
+		catalog:  catalog.New(os.DirFS("../../internal/apps/catalog/testdata")),
+		logf:     t.Logf,
+	}, pj, au
+}
+
+// fakeHeadless is the launcher's headless capability with a token.
+type fakeHeadless struct{}
+
+func (fakeHeadless) HeadlessAuth(string) ([]string, error) {
+	return []string{"CLAUDE_CODE_OAUTH_TOKEN=x"}, nil
+}
+
+// recAudit records audit rows.
+type recAudit struct {
+	mu   sync.Mutex
+	rows []broker.CredEvent
+}
+
+func (r *recAudit) RecordCred(e broker.CredEvent) error {
+	r.mu.Lock()
+	r.rows = append(r.rows, e)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *recAudit) actions() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, e := range r.rows {
+		out = append(out, e.Action)
+	}
+	return out
+}
+
+func enableFixture(t *testing.T, svc *apps.Service) store.Instance {
+	t.Helper()
+	res, err := svc.Preview("proj", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := svc.Enable("proj", "fixture", nil, nil, res.NeedsHash, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// The scheduler is wired with the engine's store, runner, catalog and audit,
+// the E5 gate hook (open until E5), and the new-month resume: without Resume a
+// budget_ceiling pause never clears.
+func TestAppsScheduleConfig(t *testing.T) {
+	d, _, au := appsTestDeps(t)
+	eng := startApps(d)
+	t.Cleanup(func() { eng.Begin(); eng.Wait(5 * time.Second) })
+	if eng.Svc == nil || eng.Sched == nil || eng.Store == nil {
+		t.Fatalf("engine: %+v", eng)
+	}
+	in := enableFixture(t, eng.Svc)
+	cfg := appsScheduleConfig(eng.Store, eng.runner, eng.Svc, d)
+	if cfg.Store == nil || cfg.Runner == nil || cfg.Audit == nil || cfg.App == nil {
+		t.Fatalf("scheduler config: %+v", cfg)
+	}
+	if a, ok := cfg.App("fixture"); !ok || a.Name != "fixture" {
+		t.Fatalf("App(fixture) = %v, %v", a, ok)
+	}
+	if cfg.Gate == nil {
+		t.Fatal("no gate hook")
+	}
+	if ok, why := cfg.Gate(in); !ok {
+		t.Fatalf("the gate is closed before E5: %s", why)
+	}
+	// A ceiling pause from an earlier month ends on the resume.
+	if err := eng.Store.SetPaused(in.ID, apps.PausedBudgetCeiling, "monthly limit reached"); err != nil {
+		t.Fatal(err)
+	}
+	paused, _ := eng.Store.GetInstance(in.ID)
+	if cfg.Resume == nil {
+		t.Fatal("no new-month resume: a budget_ceiling pause would never clear")
+	}
+	after, err := cfg.Resume(paused, time.Now())
+	if err != nil || after.Paused != "" {
+		t.Fatalf("Resume = %+v, %v; want the pause cleared", after, err)
+	}
+	if !slices.Contains(au.actions(), apps.ActionResumed) {
+		t.Errorf("audit %v lacks %s", au.actions(), apps.ActionResumed)
+	}
+}
+
+// With no box layer, egress or broker the engine still starts (the console
+// keeps working); the runner has no egress and no broker seam, so every step
+// is refused need_unmet and nothing reaches docker unfenced.
+func TestStartAppsWithoutDependencies(t *testing.T) {
+	d, _, _ := appsTestDeps(t)
+	parts := appsWiring(d)
+	if parts.run.Egress != nil || parts.run.Broker != nil {
+		t.Fatalf("seams without services: egress %v broker %v", parts.run.Egress, parts.run.Broker)
+	}
+	if parts.run.Project == nil || parts.run.Auth == nil || parts.run.App == nil || parts.run.Audit == nil || parts.run.DataDir != d.dataDir {
+		t.Fatalf("runner config: %+v", parts.run)
+	}
+	if parts.svc.Project == nil || parts.svc.Audit == nil || parts.svc.DataDir != d.dataDir || parts.svc.Catalog != d.catalog {
+		t.Fatalf("service config: %+v", parts.svc)
+	}
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	if eng.Svc == nil || eng.Sched == nil {
+		t.Fatalf("engine did not start: %+v", eng)
+	}
+}
+
+// Boot: runs a stopped CuliBox left running are ended failed/crash before the
+// scheduler starts (a running row would block every new claim); the project
+// delete guard is installed; the run retention sweep runs at start.
+func TestStartAppsBoot(t *testing.T) {
+	d, pj, _ := appsTestDeps(t)
+	// A first start makes the store and an instance with two runs.
+	eng := startApps(d)
+	in := enableFixture(t, eng.Svc)
+	old := time.Now().AddDate(0, 0, -200)
+	for _, r := range []store.Run{
+		{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning, AppVersion: "1.0.0", CreatedAt: time.Now(), StartedAt: time.Now()},
+		{ID: "aaaaaaaaaaaaaaa2", InstanceID: in.ID, Trigger: "schedule", State: store.StateSucceeded, AppVersion: "1.0.0", CreatedAt: old, StartedAt: old, EndedAt: old},
+	} {
+		if err := eng.Store.InsertRun(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldDir := filepath.Join(d.dataDir, "apps", in.ID, "runs", "aaaaaaaaaaaaaaa2")
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	eng.Begin()
+	eng.Wait(5 * time.Second)
+
+	pj.SetDeleteGuard(nil)
+	eng = startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	r, err := eng.Store.GetRun("aaaaaaaaaaaaaaa1")
+	if err != nil || r.State != store.StateFailed || r.Class != store.ClassCrash {
+		t.Fatalf("orphaned run: %+v, %v; want failed/crash", r, err)
+	}
+	if pj.guard == nil {
+		t.Fatal("no project delete guard")
+	}
+	if err := pj.guard("proj"); !errors.Is(err, apps.ErrProjectHasApps) {
+		t.Fatalf("guard(proj) = %v", err)
+	}
+	if err := pj.guard("other"); err != nil {
+		t.Fatalf("guard(other) = %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Lstat(oldDir); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the retention sweep did not remove a 200-day-old run folder at start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// An apps store that cannot be opened leaves no engine, and the delete guard
+// refuses every project delete with the reason (fail closed: whether a project
+// has apps cannot be read). A store from a newer CuliBox is opened read-only:
+// the guard still reads it, and nothing runs.
+func TestStartAppsStoreProblems(t *testing.T) {
+	d, pj, _ := appsTestDeps(t)
+	if err := os.MkdirAll(filepath.Join(d.dataDir, "apps", "apps.db"), 0o700); err != nil { // a folder where the file belongs
+		t.Fatal(err)
+	}
+	eng := startApps(d)
+	if eng.Svc != nil || eng.Sched != nil {
+		t.Fatalf("an engine on a broken store: %+v", eng)
+	}
+	eng.Begin()
+	eng.Wait(time.Second)
+	if pj.guard == nil {
+		t.Fatal("no guard")
+	}
+	if err := pj.guard("proj"); err == nil || !strings.Contains(err.Error(), "apps") {
+		t.Fatalf("guard = %v, want a refusal naming the apps store", err)
+	}
+
+	d2, pj2, _ := appsTestDeps(t)
+	eng2 := startApps(d2)
+	enableFixture(t, eng2.Svc)
+	eng2.Begin()
+	eng2.Wait(5 * time.Second)
+	bumpAppsSchema(t, filepath.Join(d2.dataDir, "apps", "apps.db"))
+	eng2 = startApps(d2)
+	defer func() { eng2.Begin(); eng2.Wait(time.Second) }()
+	if eng2.Svc == nil || eng2.Sched != nil {
+		t.Fatalf("newer store: svc %v sched %v; want reads only", eng2.Svc != nil, eng2.Sched != nil)
+	}
+	if err := pj2.guard("proj"); !errors.Is(err, apps.ErrProjectHasApps) {
+		t.Fatalf("guard on the read-only store = %v", err)
+	}
+}
+
+// TestAppsStopsBeforeBoxLayer: the apps engine stops before the services its
+// steps use. Its stop starts right after BeginShutdown, so no new step box
+// starts during the egress drain and the drain does not wait for step
+// tunnels; it is waited for (bounded) after the other background jobs and
+// before egress (RemoveStep needs the proxy) and the broker (EndStep needs the
+// broker). There is no box layer stop step: egress and broker are what a
+// step's cleanup needs (R19).
+func TestAppsStopsBeforeBoxLayer(t *testing.T) {
+	var steps []string
+	stop := make(chan os.Signal, 1)
+	stop <- syscall.SIGTERM
+	awaitShutdown(stop, shutdownSteps{
+		BeginShutdown: func() { steps = append(steps, "begin") },
+		StopApps:      func() { steps = append(steps, "apps-stop") },
+		DrainEgress:   func(context.Context) { steps = append(steps, "drain") },
+		DetachAll:     func() int { steps = append(steps, "detach"); return 0 },
+		StopAnalytics: func() {},
+		StopLibrary:   func() { steps = append(steps, "library") },
+		WaitApps:      func() { steps = append(steps, "apps-wait") },
+		StopEgress:    func(context.Context) { steps = append(steps, "egress") },
+		StopBroker:    func(context.Context) { steps = append(steps, "broker") },
+		ShutdownHTTP:  func(context.Context) error { steps = append(steps, "http"); return nil },
+	}, func(string, ...any) {})
+	if got := strings.Join(steps, ","); got != "begin,apps-stop,drain,detach,library,apps-wait,egress,broker,http" {
+		t.Errorf("steps = %s", got)
+	}
+}
+
+// The broker order pin on its own: with no egress, the apps wait still comes
+// before the broker stops.
+func TestAwaitShutdown_WaitsForAppsBeforeTheBroker(t *testing.T) {
+	var steps []string
+	stop := make(chan os.Signal, 1)
+	stop <- syscall.SIGTERM
+	awaitShutdown(stop, shutdownSteps{
+		DetachAll:     func() int { return 0 },
+		StopAnalytics: func() {},
+		StopApps:      func() { steps = append(steps, "apps-stop") },
+		WaitApps:      func() { steps = append(steps, "apps-wait") },
+		StopBroker:    func(context.Context) { steps = append(steps, "broker") },
+		ShutdownHTTP:  func(context.Context) error { steps = append(steps, "http"); return nil },
+	}, func(string, ...any) {})
+	if got := strings.Join(steps, ","); got != "apps-stop,apps-wait,broker,http" {
+		t.Errorf("steps = %s", got)
+	}
+}
+
+// The engine's stop: Begin returns at once, Wait is bounded and closes the
+// store only once the scheduler and the background passes have returned.
+func TestAppsEngineStop(t *testing.T) {
+	d, _, _ := appsTestDeps(t)
+	eng := startApps(d)
+	start := time.Now()
+	eng.Begin()
+	if time.Since(start) > time.Second {
+		t.Fatal("Begin blocks")
+	}
+	eng.Wait(5 * time.Second)
+	if _, err := eng.Store.ListInstances(); err == nil {
+		t.Fatal("the store is still open after Wait")
+	}
+	// Twice is harmless; a nil engine too.
+	eng.Begin()
+	eng.Wait(time.Second)
+	var none *appsEngine
+	none.Begin()
+	none.Wait(time.Second)
+}
+
+// bumpAppsSchema makes the apps store at path look like a newer CuliBox's.
+func bumpAppsSchema(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`PRAGMA user_version = 99`); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -580,6 +580,17 @@ func (s *Service) Enable(project, app string, picks map[string]string, params ma
 	if err := s.cfg.Store.InsertInstance(in); err != nil {
 		return store.Instance{}, err
 	}
+	// A project delete between the project check above and this insert saw no
+	// instance and went through (its guard, CheckProjectDelete, runs under the
+	// project store's lock, which Project takes too). Asked again now, the
+	// project is either still there, and every later delete sees the instance,
+	// or gone, and the instance is taken back.
+	if _, err := s.project(project); errors.Is(err, ErrNoProject) {
+		if derr := s.cfg.Store.DeleteInstance(id); derr != nil {
+			return store.Instance{}, fmt.Errorf("apps: the project was deleted while the app was turned on, and its new instance could not be removed: %w", derr)
+		}
+		return store.Instance{}, err
+	}
 	return s.cfg.Store.GetInstance(id)
 }
 

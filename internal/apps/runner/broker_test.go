@@ -438,8 +438,8 @@ func TestStepConnsRefuseAnotherAccount(t *testing.T) {
 		t.Fatalf("the confirmed account: %v", err)
 	}
 	// The real reader: an assume_role connection's account is its role's.
-	if a, err := liveAccount(main); err != nil || a != "123456789012" {
-		t.Fatalf("liveAccount = %q, %v", a, err)
+	if a, err := ConnAccount(main); err != nil || a != "123456789012" {
+		t.Fatalf("ConnAccount = %q, %v", a, err)
 	}
 }
 
