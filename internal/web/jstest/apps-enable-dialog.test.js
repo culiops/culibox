@@ -288,6 +288,57 @@ test("a refused preview: its words, nothing to confirm", async () => {
   assert.strictEqual(go(t).disabled, true);
 });
 
+// F3 fix round 1 (M1).
+test("a failed preview: Try again asks the preview again; the words go and Reading… shows while it is out", async () => {
+  const t = page();
+  await turnOn(t);
+  t.box.previews[0].rej(new Error("offline"));
+  await tick();
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), ["Could not read what this app asks for: offline"]);
+  assert.deepStrictEqual(texts(body(t), "appen-why"), [], "the error and Try again say it");
+  assert.strictEqual(go(t).getAttribute("title"), "Nothing to confirm until it is read: try again");
+  assert.ok(!/Reading/.test(body(t).textContent), body(t).textContent);
+  const retry = body(t).all("button", []).find((b) => b.dataset.k === "retry");
+  assert.ok(retry, "Try again");
+  assert.strictEqual(retry.textContent, "Try again");
+  assert.strictEqual(retry.type, "button");
+  retry.onclick();
+  await tick();
+  assert.strictEqual(t.box.previews.length, 2);
+  assert.deepStrictEqual(t.box.previews[1].body, { picks: {}, acked: [] });
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), []);
+  assert.deepStrictEqual(texts(body(t), "appen-wait"), ["Reading what it asks for…"]);
+  assert.ok(!body(t).all("button", []).some((b) => b.dataset.k === "retry"));
+  await answer(t, 1, reply());
+  assert.strictEqual(go(t).disabled, false);
+});
+
+// F3 fix round 1 (M2).
+test("A4: the Credentials acknowledgement goes while ticked: the tick is dropped and asked again; back again, the box is unticked", async () => {
+  const t = page();
+  await turnOn(t, reply({ sources: [ssoSource()], summary: "writes nothing · " + WARN }));
+  const box = checkbox(t, "prod-admin");
+  box.checked = true;
+  box.onchange({ target: box });
+  await tick();
+  await answer(t, 1, reply({ needs_hash: "h-gone", sources: [ssoSource({ ack_required: false })] }));
+  assert.strictEqual(t.box.previews.length, 3, "asked again without the tick");
+  assert.deepStrictEqual(t.box.previews[2].body, { picks: {}, acked: [] });
+  assert.strictEqual(go(t).disabled, true);
+  await answer(t, 2, reply({ needs_hash: "h-off", sources: [ssoSource({ ack_required: false })] }));
+  assert.strictEqual(checkbox(t, "prod-admin").disabled, true);
+  assert.strictEqual(checkbox(t, "prod-admin").checked, false);
+  // The acknowledgement is back (a new one): the next answer draws the box enabled and unticked.
+  t.run("pfappenPreview")();
+  await tick();
+  await answer(t, 3, reply({ needs_hash: "h-back", sources: [ssoSource()], summary: "writes nothing · " + WARN }));
+  assert.strictEqual(checkbox(t, "prod-admin").disabled, false);
+  assert.strictEqual(checkbox(t, "prod-admin").checked, false);
+  assert.strictEqual(t.box.previews.length, 4);
+  await press(t);
+  assert.deepStrictEqual(t.box.posts[0].body, { picks: {}, acked: [], params: {}, needs_hash: "h-back" });
+});
+
 test("closed while a preview is out: the late answer draws nothing and a new Turn on starts clean", async () => {
   const t = page();
   await turnOn(t);

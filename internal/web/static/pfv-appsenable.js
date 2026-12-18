@@ -78,7 +78,18 @@ async function pfappenPreview() {
   }
   if (pfappenSt !== st) return;
   const took = err === null ? appsEnTake(st, a.seq, a.body, reply) : appsEnFail(st, a.seq, err);
-  if (took) pfappenPaint();
+  if (!took) return;
+  // A tick the answer dropped (appsEnTake, A4): ask again with what is ticked now.
+  if (appsEnStale(st)) return pfappenPreview();
+  pfappenPaint();
+}
+
+// pfappenRetry: Try again after a failed preview: its words go, and it is read again.
+function pfappenRetry() {
+  const st = pfappenSt;
+  if (!st) return;
+  st.err = "";
+  pfappenPreview();
 }
 
 // pfappenGo: the one confirm. Only on the preview that is on screen for what is picked and ticked now (appsEnReady); it posts that
@@ -251,7 +262,8 @@ function pfappenPaint() {
   for (const f of v.params) kids.push(pfappenParam(st, f));
   if (v.sso) kids.push(pfappenMk("p", "appen-sso muted t-sm", v.sso));
   if (v.note && v.summary.length) kids.push(pfappenMk("p", "appen-note muted t-sm", v.note));
-  if (!v.ready.ok && !v.wait && v.ready.why) {
+  // After a failed preview the error and Try again say it; the reason stays on the button's title.
+  if (!v.ready.ok && !v.wait && !v.retry && v.ready.why) {
     const why = pfappenMk("p", "appen-why muted t-sm", v.ready.why);
     why.setAttribute("role", "status");
     kids.push(why);
@@ -260,6 +272,13 @@ function pfappenPaint() {
     const err = pfappenMk("p", "dlg-err", v.err);
     err.setAttribute("role", "alert");
     kids.push(err);
+  }
+  if (v.retry) {
+    const again = pfappenMk("button", "btn btn-sm", "Try again");
+    again.type = "button";
+    again.dataset.k = "retry";
+    again.onclick = () => pfappenRetry();
+    kids.push(again);
   }
   host.replaceChildren(...kids);
   if (key) {

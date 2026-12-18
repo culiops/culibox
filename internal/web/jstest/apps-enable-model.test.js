@@ -101,6 +101,70 @@ test("a failed preview: its words, no summary to confirm; an older failure after
   assert.ok(M.appsEnReady(st).ok);
 });
 
+// F3 fix round 1 (M1): after a failed preview nothing is being read: the confirm's reason says so (not "Reading…"), and the view offers
+// Try again; while a new ask is out, it is "Reading…" again with no Try again.
+test("a failed preview: the confirm says to read it again, not that it is reading; Try again is offered until a new ask is out", () => {
+  const st = fresh();
+  const a = M.appsEnAsk(st);
+  M.appsEnFail(st, a.seq, "Could not read what this app asks for: offline");
+  assert.deepStrictEqual(M.appsEnReady(st), { ok: false, why: M.APPS_EN_FAILED });
+  assert.notStrictEqual(M.APPS_EN_FAILED, M.APPS_EN_READING);
+  let v = M.appsEnView(st);
+  assert.strictEqual(v.retry, true);
+  assert.strictEqual(v.wait, "");
+  M.appsEnAsk(st);
+  v = M.appsEnView(st);
+  assert.strictEqual(v.retry, false);
+  assert.strictEqual(M.appsEnReady(st).why, M.APPS_EN_READING);
+  // A refused confirm with a summary on screen: its words, no Try again (the summary is there to confirm).
+  const shown = fresh();
+  round(shown, reply());
+  shown.err = "the summary changed";
+  assert.strictEqual(M.appsEnView(shown).retry, false);
+  // Before the first answer (nothing failed): Reading…, no Try again.
+  const f = fresh();
+  assert.strictEqual(M.appsEnView(f).retry, false);
+  assert.strictEqual(M.appsEnReady(f).why, M.APPS_EN_READING);
+});
+
+// F3 fix round 1 (M2): a tick is kept only for a connection the answer still asks a tick for (ack_required). One whose Credentials
+// acknowledgement went away loses it, so when the acknowledgement comes back (a new one) its box is drawn unticked; the dialog then asks
+// again with what is ticked now (appsEnTake says so).
+test("A4: a tick for a connection that no longer asks for one is dropped; when it asks again the box is unticked", () => {
+  const st = fresh();
+  round(st, reply({ sources: [ssoSource()] }));
+  M.appsEnTick(st, "prod-admin", true);
+  const a = M.appsEnAsk(st);
+  assert.deepStrictEqual(a.body.acked, ["prod-admin"]);
+  // Credentials' acknowledgement was taken away meanwhile.
+  assert.strictEqual(M.appsEnTake(st, a.seq, a.body, reply({ sources: [ssoSource({ ack_required: false })] })), true);
+  assert.deepStrictEqual(st.acked, []);
+  assert.strictEqual(M.appsEnStale(st), true, "what is ticked now is not what was shown: ask again");
+  const b = M.appsEnAsk(st);
+  assert.deepStrictEqual(b.body.acked, []);
+  M.appsEnTake(st, b.seq, b.body, reply({ sources: [ssoSource({ ack_required: false })] }));
+  assert.strictEqual(M.appsEnStale(st), false);
+  // It comes back, acknowledged again on Credentials: unticked.
+  const c = M.appsEnAsk(st);
+  M.appsEnTake(st, c.seq, c.body, reply({ sources: [ssoSource()] }));
+  assert.strictEqual(M.appsEnView(st).ack[0].checked, false);
+  assert.strictEqual(M.appsEnView(st).ack[0].disabled, false);
+  // A tick for a connection the answer still asks one for stays; an off source's is dropped.
+  M.appsEnTick(st, "prod-admin", true);
+  const d = M.appsEnAsk(st);
+  M.appsEnTake(st, d.seq, d.body, reply({ sources: [ssoSource({ acked: true })] }));
+  assert.deepStrictEqual(st.acked, ["prod-admin"]);
+  assert.strictEqual(M.appsEnStale(st), false);
+  // While an ask is out it is not stale: its answer is coming.
+  M.appsEnTick(st, "prod-admin", false);
+  M.appsEnAsk(st);
+  assert.strictEqual(M.appsEnStale(st), false);
+  M.appsEnTick(st, "prod-admin", true);
+  const e = M.appsEnAsk(st);
+  M.appsEnTake(st, e.seq, e.body, reply({ sources: [ssoSource({ on: false })] }));
+  assert.deepStrictEqual(st.acked, []);
+});
+
 test("an open pick keeps the confirm off until a connection is chosen; the pick stays on screen to change it later", () => {
   const st = fresh();
   const picked = reply({ picks: [{ source: "aws", options: ["dev", "prod"] }], sources: [{ name: "aws", label: "AWS costs", on: true, aws: false, kind: "", narrowed: false, ack_required: false, acked: false }] });
@@ -301,7 +365,7 @@ test("appsenable.js defines its names as page globals in a context with no requi
   const ctx = vm.createContext({});
   new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "appsmodel.js"), "utf8")).runInContext(ctx);
   new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", "appsenable.js"), "utf8")).runInContext(ctx);
-  for (const n of ["appsEnNew", "appsEnAsk", "appsEnTake", "appsEnFail", "appsEnReady", "appsEnConfirmBody", "appsEnView", "appsEnTick", "appsEnPick", "appsEnParam", "appsEnParamValues", "appsEnFit", "appsEnSeed"]) {
+  for (const n of ["appsEnNew", "appsEnAsk", "appsEnTake", "appsEnFail", "appsEnReady", "appsEnConfirmBody", "appsEnView", "appsEnTick", "appsEnPick", "appsEnParam", "appsEnParamValues", "appsEnFit", "appsEnSeed", "appsEnStale"]) {
     assert.strictEqual(new vm.Script("typeof " + n).runInContext(ctx), "function", n);
   }
   // The SSO line is appsmodel.js's own constant, read bare.

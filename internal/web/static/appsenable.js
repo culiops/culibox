@@ -13,6 +13,8 @@
 // pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE and appsUp are read bare.
 
 const APPS_EN_READING = "Reading what it asks for…";
+// After a preview that failed nothing is being read: the confirm waits for Try again (F3 fix round 1, M1).
+const APPS_EN_FAILED = "Nothing to confirm until it is read: try again";
 const APPS_EN_TRIAL_NOTE = "It starts with a trial: nothing runs on its schedule until you run a trial and approve what it did.";
 const APPS_EN_RISK = "The risk is yours.";
 const APPS_EN_CREDS_FIRST = "acknowledge on Credentials first";
@@ -59,6 +61,14 @@ function appsEnTake(st, seq, body, reply) {
   // A refusal's words stay with the new summary (a confirm refused because the summary changed reads it again): the person's next pick or
   // tick clears them.
   st.shown = { body: JSON.parse(JSON.stringify(body)), reply: r };
+  // A4: a tick holds only for a connection the answer still asks a tick for (its source is on and Credentials holds its full-access
+  // acknowledgement). One whose acknowledgement went is dropped, so a new acknowledgement is never taken on the old tick: its box comes
+  // back unticked. What is ticked is then not what was shown: appsEnStale, and the dialog asks again.
+  const asks = new Set();
+  for (const s of appsEnArr(r.sources)) {
+    if (s && s.on === true && s.ack_required === true && appsEnStr(s.connection) !== "") asks.add(s.connection);
+  }
+  st.acked = st.acked.filter((c) => asks.has(c));
   // A pick stays on screen once asked, so the person can change it after choosing (the server then has no pick open for it).
   for (const p of appsEnArr(r.picks)) {
     if (p && appsEnStr(p.source) !== "") st.pickOptions[p.source] = appsEnArr(p.options).filter((n) => typeof n === "string" && n !== "");
@@ -73,6 +83,11 @@ function appsEnFail(st, seq, msg) {
   st.shown = null;
   st.err = appsEnStr(msg);
   return true;
+}
+
+// appsEnStale: the answer on screen is not the one for what is picked and ticked now (a tick appsEnTake dropped): ask again.
+function appsEnStale(st) {
+  return !!st.shown && !st.inflight && !appsEnSame(st.shown.body, appsEnBody(st));
 }
 
 function appsEnTick(st, connection, on) {
@@ -94,6 +109,7 @@ function appsEnParam(st, name, value) {
 // appsEnReady: {ok, why}: may the confirm be pressed now. Never on a preview that is not the one for what is picked and ticked now.
 function appsEnReady(st) {
   if (st.posting) return { ok: false, why: APPS_EN_POSTING };
+  if (!st.shown && !st.inflight && st.err) return { ok: false, why: APPS_EN_FAILED };
   if (!st.shown || st.inflight || !appsEnSame(st.shown.body, appsEnBody(st))) return { ok: false, why: APPS_EN_READING };
   const r = st.shown.reply;
   if (appsEnStr(r.needs_hash) === "") return { ok: false, why: APPS_EN_READING };
@@ -184,6 +200,8 @@ function appsEnView(st) {
     confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, wait: r ? "" : st.err ? "" : APPS_EN_READING,
     summary: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], note: enable ? APPS_EN_TRIAL_NOTE : "",
     ready: appsEnReady(st), err: st.err,
+    // Try again: the last preview failed and none is out.
+    retry: !r && !st.inflight && st.err !== "",
   };
   if (!r) return v;
   const segs = appsEnStr(r.summary).split(APPS_EN_SEP).map((s) => s.trim()).filter(Boolean);
@@ -246,7 +264,7 @@ if (typeof module !== "undefined" && module.exports) {
   if (typeof APPS_SSO_NOTE === "undefined") globalThis.APPS_SSO_NOTE = require("./appsmodel.js").APPS_SSO_NOTE;
   module.exports = {
     appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,
-    appsEnParamValues, appsEnFit, appsEnSeed,
-    APPS_EN_READING, APPS_EN_TRIAL_NOTE, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
+    appsEnParamValues, appsEnFit, appsEnSeed, appsEnStale,
+    APPS_EN_READING, APPS_EN_FAILED, APPS_EN_TRIAL_NOTE, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
   };
 }
