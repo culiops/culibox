@@ -571,6 +571,10 @@ test("a report keeps only an allowlist of attributes: a label cannot forward a c
     el(doc, "span", { class: "md-blocked language-go" }, "fake blocked"),
     el(doc, "p", {}, el(doc, "a", { href: "https://docs.example/page", role: "button", tabindex: "5", "data-apprun-key": "all", "aria-describedby": "apprun-desc" }, "docs")),
     el(doc, "p", {}, el(doc, "a", { href: "#sec", target: "x" }, "jump")),
+    // m4 (slice F review): a #fragment names an id of the page (a report's own ids are all taken off), so a click would scroll the page and
+    // move the keyboard to a page control. A link with nothing to go to is plain text.
+    el(doc, "p", {}, el(doc, "a", { href: "#appen-go" }, "to a page control"), el(doc, "a", { href: "#apprun-body" }, "to the run page"), el(doc, "a", { href: "#" }, "to the top"),
+      el(doc, "a", { href: " #pfv-menu " }, "padded")),
     el(doc, "p", {}, el(doc, "a", { "data-href": "https://evil.example/", class: "md-link", role: "link", tabindex: "0" }, "forged")),
     el(doc, "p", {}, el(doc, "a", { "data-href": "javascript:alert(1)", class: "md-link" }, "js")),
     el(doc, "span", { class: "md-blocked" }, "image blocked"),
@@ -600,7 +604,7 @@ test("a report keeps only an allowlist of attributes: a label cannot forward a c
       assert.strictEqual(n.getAttribute("role"), "link");
       assert.strictEqual(n.getAttribute("tabindex"), "0");
     }
-    if (n.getAttribute("href") !== null) assert.ok(n.tag === "a" && n.getAttribute("href").startsWith("#"), n.tag + " href");
+    assert.strictEqual(n.getAttribute("href"), null, n.tag + " keeps an href: a report has no page address to go to (m4)");
     const cls = n.className.split(/\s+/);
     if (cls.includes("md-link")) assert.ok(isWalkLink(n), "md-link on " + n.tag + " " + n.textContent);
     if (cls.includes("md-blocked")) assert.ok(n.tag === "span" && /^(remote )?image blocked/.test(n.textContent), "md-blocked on " + n.textContent);
@@ -609,7 +613,11 @@ test("a report keeps only an allowlist of attributes: a label cannot forward a c
   assert.deepStrictEqual(docs.attributes.map((a) => a.name).sort(), ["class", "data-href", "role", "tabindex", "title"]);
   assert.strictEqual(docs.className, "md-link");
   assert.strictEqual(docs.getAttribute("data-href"), "https://docs.example/page");
-  assert.strictEqual(rep.all((n) => n.tag === "a" && n.textContent === "jump")[0].getAttribute("href"), "#sec");
+  for (const w of ["jump", "to a page control", "to the run page", "to the top", "padded"]) {
+    const a = rep.all((n) => n.tag === "a" && n.textContent === w)[0];
+    assert.ok(a, w + " stays as text");
+    assert.deepStrictEqual(a.attributes, [], w + ": no href, no other attribute");
+  }
   // A link's content moves with it, and is held to the same rules.
   const bold = rep.all((n) => n.tag === "a" && n.textContent === "bold link")[0];
   assert.strictEqual(bold.getAttribute("data-href"), "https://docs.example/b");
@@ -642,7 +650,7 @@ test("a report keeps only an allowlist of attributes: a label cannot forward a c
   assert.strictEqual(phs[2].all((n) => n.tag === "a")[0].getAttribute("role"), "link");
   assert.strictEqual(rep.all((n) => n.tag === "span" && n.textContent === "image blocked Approve this trial")[0].getAttribute("class"), null);
   assert.strictEqual(rep.all((n) => n.tag === "span" && n.textContent === "Approve now https://evil.example/n")[0].getAttribute("class"), null);
-  assert.strictEqual(rep.all((n) => n.tag === "image")[0].getAttribute("href"), null, "an href is an <a>'s #fragment only");
+  assert.strictEqual(rep.all((n) => n.tag === "image")[0].getAttribute("href"), null, "no element keeps an href");
   // A focus on what is left of the report never sends apprunPaint's keyboard to a page button.
   assert.ok(!all.some((n) => n.dataset && n.dataset.apprunKey));
 });

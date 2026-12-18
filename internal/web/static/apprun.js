@@ -346,9 +346,10 @@ function apprunReportNode(text) {
 // What a report may carry, after DOMPurify (3.1.6 keeps class, id, role, aria-*, data-*, popover, label and its for, button, ... by
 // default, and MD_PURIFY takes few of them off) and the walk. A report is written by a step box and drawn on the page where Approve is,
 // which on the desktop is a non-modal page with the rest of the app live behind it. So what is kept is an allowlist, not a denylist:
-//  - attributes: only APPRUN_REPORT_KEEP (a table's spans, a list's start, a language, a tooltip, an image's alt) and an <a>'s href when
-//    it is a #fragment (all the walk leaves). Everything else goes, on every element, SVG too: an id or a class of the page's would pass
-//    for the page (.vt-menu is fixed and above it), aria-* and for point at the page's controls, data-apprun-key would steer
+//  - attributes: only APPRUN_REPORT_KEEP (a table's spans, a list's start, a language, a tooltip, an image's alt). Everything else goes,
+//    an <a>'s #fragment href too (the only href the walk leaves): the report's own ids are taken off, so a fragment can only name an id of
+//    the page, and a click would scroll to it and move the keyboard to it. This holds on every element, SVG too: an id or a class of the
+//    page's would pass for the page (.vt-menu is fixed and above it), aria-* and for point at the page's controls, data-apprun-key would steer
 //    apprunPaint's keyboard to a page button, role, tabindex and hidden change what the page's order and its reader say;
 //  - links: an <a> with a data-href (the walk's gated link, or one the report wrote to look like it: the two cannot be told apart) is
 //    made again, a new <a> with the same content gated by mdsafe.js's own mdGate, once: so every link left is a real gated link (it asks
@@ -411,7 +412,6 @@ function apprunTame(root) {
       .filter((c) => /^language-[\w+#.-]+$/.test(c) || (c === "md-blocked" && tag === "span" && apprunPlaceholder(el)));
     for (const a of Array.from(el.attributes)) {
       if (APPRUN_REPORT_KEEP.has(a.name)) continue;
-      if (a.name === "href" && tag === "a" && /^#/.test(String(a.value).trim())) continue;
       el.removeAttribute(a.name);
     }
     if (cls.length) el.setAttribute("class", cls.join(" "));
