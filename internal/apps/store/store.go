@@ -10,9 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/culiops/culibox/internal/datacompat"
@@ -66,6 +69,9 @@ var (
 	// ErrAlreadyApproved: a trial cannot start because the instance is already
 	// approved for the needs hash it would run under (E5).
 	ErrAlreadyApproved = errors.New("apps store: the instance's trial is already approved")
+	// ErrMissingColumns: the file is at this schema version but lacks columns
+	// this build reads (schema v1 grew in place before release).
+	ErrMissingColumns = errors.New("apps store: the file lacks columns this CuliBox reads")
 )
 
 // Store is an open apps.db. It is safe for concurrent use.
@@ -116,8 +122,75 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := checkColumns(db, path); err != nil {
+		db.Close()
+		return nil, err
+	}
 	tighten(path)
 	return s, nil
+}
+
+// wantColumns is every column of schemaV1, by table, read once from an
+// in-memory database made from it: the schema text is the one list.
+var wantColumns = sync.OnceValues(func() (map[string][]string, error) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1) // one in-memory database
+	if _, err := db.Exec(schemaV1); err != nil {
+		return nil, err
+	}
+	return columnsOf(db)
+})
+
+// columnsOf reads the columns of every table in db.
+func columnsOf(db *sql.DB) (map[string][]string, error) {
+	rows, err := db.Query(`SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p
+  WHERE m.type = 'table' ORDER BY m.name, p.cid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var table, col string
+		if err := rows.Scan(&table, &col); err != nil {
+			return nil, err
+		}
+		out[table] = append(out[table], col)
+	}
+	return out, rows.Err()
+}
+
+// checkColumns refuses a file at this schema version that lacks a column
+// this build reads (slice E review m4): schema v1 grew in place before
+// release, so a store an earlier build made says version 1 and would fail
+// every read with "no such column". Moving the file aside is safe: the next
+// start makes a new store and keeps every instance folder.
+func checkColumns(db *sql.DB, path string) error {
+	want, err := wantColumns()
+	if err != nil {
+		return fmt.Errorf("apps schema columns: %w", err)
+	}
+	have, err := columnsOf(db)
+	if err != nil {
+		return fmt.Errorf("read the columns of %s: %w", path, err)
+	}
+	var missing []string
+	for _, table := range slices.Sorted(maps.Keys(want)) {
+		for _, col := range want[table] {
+			if !slices.Contains(have[table], col) {
+				missing = append(missing, table+"."+col)
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s was made by an earlier CuliBox build and lacks %s. Stop CuliBox, move it aside with its -wal and -shm files, then start CuliBox again: it makes a new apps store and keeps the app folders",
+		ErrMissingColumns, path, strings.Join(missing, ", "))
 }
 
 // dsnPath escapes the characters that would end the path part of a file: URI.
