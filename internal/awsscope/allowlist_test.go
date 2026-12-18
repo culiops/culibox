@@ -1,0 +1,204 @@
+package awsscope
+
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type allowDoc struct {
+	Version   string
+	Statement []stmt
+}
+
+func parseAllow(t *testing.T, p string) allowDoc {
+	t.Helper()
+	var d allowDoc
+	if err := json.Unmarshal([]byte(p), &d); err != nil {
+		t.Fatalf("not JSON: %v: %s", err, p)
+	}
+	return d
+}
+
+// The allow-list is one Allow with the declared actions on "*", and then the
+// same Deny blocks the investigate scope emits, so an app never exceeds its
+// project's fences (R1/RC2). The Deny statements are compared with the
+// investigate scope's own, not re-typed.
+func TestAllowListPolicyExactActionsAndKeepsInvestigateDenies(t *testing.T) {
+	s3Read := []string{"culishop-tfstate", "culishop-logs/AWSLogs/"}
+	p, err := AllowListPolicy("aws", []string{"ce:GetCostAndUsage", "ce:GetDimensionValues"}, s3Read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(p, "\n ") {
+		t.Fatalf("policy not compact: %s", p)
+	}
+	d := parseAllow(t, p)
+	if d.Version != "2012-10-17" || len(d.Statement) != 4 {
+		t.Fatalf("want an Allow and the three investigate Deny blocks: %s", p)
+	}
+	var allow struct {
+		Effect   string
+		Action   []string
+		Resource string
+	}
+	raw, _ := json.Marshal(d.Statement[0])
+	if err := json.Unmarshal(raw, &allow); err != nil {
+		t.Fatal(err)
+	}
+	if allow.Effect != "Allow" || allow.Resource != "*" ||
+		!reflect.DeepEqual(allow.Action, []string{"ce:GetCostAndUsage", "ce:GetDimensionValues"}) {
+		t.Fatalf("allow statement: %+v in %s", allow, p)
+	}
+	// The Deny blocks are exactly the investigate scope's, in order.
+	inv, err := SessionPolicy("aws", s3Read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invDoc := parseAllow(t, inv)
+	if !reflect.DeepEqual(d.Statement[1:], invDoc.Statement[1:]) {
+		t.Fatalf("deny blocks differ from the investigate scope:\n got %s\nwant %s", p, inv)
+	}
+	for _, want := range []string{`"s3:GetObject"`, `"secretsmanager:GetSecretValue"`, `"kms:ViaService":"s3.*.amazonaws.com"`, `"NotResource":["arn:aws:s3:::culishop-tfstate/*"`} {
+		if !strings.Contains(p, want) {
+			t.Errorf("policy lacks %s: %s", want, p)
+		}
+	}
+	// Only one Allow, and it never carries "*".
+	for i, s := range d.Statement[1:] {
+		if s.Effect != "Deny" {
+			t.Errorf("statement %d is %s, want Deny", i+1, s.Effect)
+		}
+	}
+	if strings.Contains(p, `"Action":"*"`) {
+		t.Fatalf("an Allow of every action: %s", p)
+	}
+}
+
+func TestAllowListOrdersAndDedupesActions(t *testing.T) {
+	a, err := AllowListPolicy("aws", []string{"s3:ListBucket", "ce:GetCostAndUsage", "s3:ListBucket"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := AllowListPolicy("aws", []string{"ce:GetCostAndUsage", "s3:ListBucket"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a != b {
+		t.Fatalf("the same set must give the same text:\n%s\n%s", a, b)
+	}
+	if !strings.Contains(a, `"Action":["ce:GetCostAndUsage","s3:ListBucket"]`) {
+		t.Fatalf("actions not sorted and unique: %s", a)
+	}
+}
+
+func TestAllowListDoesNotChangeItsInput(t *testing.T) {
+	in := []string{"s3:ListBucket", "ce:GetCostAndUsage"}
+	if _, err := AllowListPolicy("aws", in, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(in, []string{"s3:ListBucket", "ce:GetCostAndUsage"}) {
+		t.Fatalf("input reordered: %v", in)
+	}
+}
+
+func TestAllowListRefusesWildcards(t *testing.T) {
+	bad := []string{
+		"*", "ce:*", "s3:Get*", "s3:?etObject", "*:GetObject", "ce:Get*Usage", "ce:GetCostAndUsage*",
+		"", " ", "ce:GetCostAndUsage ", " ce:GetCostAndUsage", "ce: GetCostAndUsage", "ce:Get CostAndUsage",
+		"ce", "ce:", ":GetCostAndUsage", "ce:Get:Cost", "ce:GetCostAndUsage\n", "ce:Get\tCost",
+		"CE:Get*", "ec2:Describe${aws:username}", "ce:Get/Cost",
+	}
+	for _, a := range bad {
+		for _, list := range [][]string{{a}, {"ce:GetCostAndUsage", a}} {
+			if p, err := AllowListPolicy("aws", list, nil); err == nil {
+				t.Errorf("%q accepted: %s", a, p)
+			} else if !strings.Contains(err.Error(), "allow-list") {
+				t.Errorf("%q: error does not name the allow-list: %v", a, err)
+			}
+		}
+	}
+	if p, err := AllowListPolicy("aws", nil, nil); err == nil {
+		t.Errorf("no action accepted: %s", p)
+	}
+	if p, err := AllowListPolicy("aws", []string{}, nil); err == nil {
+		t.Errorf("empty list accepted: %s", p)
+	}
+	for _, ok := range []string{"ce:GetCostAndUsage", "s3:ListBucket", "ec2:DescribeInstances", "cost-optimization-hub:ListRecommendations"} {
+		if _, err := AllowListPolicy("aws", []string{ok}, nil); err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+		}
+	}
+	// A refusal names the action, so the manifest author sees which one.
+	_, err := AllowListPolicy("aws", []string{"ce:GetCostAndUsage", "s3:Get*"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "s3:Get*") {
+		t.Fatalf("error must name the action: %v", err)
+	}
+}
+
+func TestAllowListRefusesBadPartition(t *testing.T) {
+	for _, part := range []string{"", "aws:s3:::*", "*", "AWS", "aws\n"} {
+		if p, err := AllowListPolicy(part, []string{"ce:GetCostAndUsage"}, nil); err == nil {
+			t.Errorf("partition %q accepted: %s", part, p)
+		}
+	}
+}
+
+func TestAllowListRefusesBadS3Entry(t *testing.T) {
+	if p, err := AllowListPolicy("aws", []string{"ce:GetCostAndUsage"}, []string{"bad*"}); err == nil {
+		t.Fatalf("invalid s3_read entry accepted: %s", p)
+	}
+}
+
+// An over-size policy gets its own text: it names the app's actions and the
+// limit, and does not talk about the s3_read allowlist alone.
+func TestAllowListSizeCheck(t *testing.T) {
+	var many []string
+	for i := 0; i < 120; i++ {
+		many = append(many, "ec2:DescribeThing"+strings.Repeat("X", 5)+string(rune('A'+i%26))+string(rune('a'+i/26)))
+	}
+	_, err := AllowListPolicy("aws", many, nil)
+	if err == nil {
+		t.Fatal("an over-size policy was accepted")
+	}
+	msg := err.Error()
+	for _, want := range []string{"allow-list", "2048", "120 action", "fewer"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(msg, "the s3_read allowlist makes") || strings.Contains(msg, "the elevated") {
+		t.Errorf("error uses the investigate wording: %v", err)
+	}
+	// The same size problem arrives from the s3_read side: the fixed Deny
+	// blocks and a long s3_read take room from the actions.
+	var buckets []string
+	for i := 0; i < 40; i++ {
+		buckets = append(buckets, "bucket-number-"+strings.Repeat("x", 20)+"/prefix/")
+	}
+	if _, err := AllowListPolicy("aws", []string{"ce:GetCostAndUsage"}, buckets); err == nil || !strings.Contains(err.Error(), "allow-list") {
+		t.Fatalf("a long s3_read must refuse with the allow-list text: %v", err)
+	}
+	// Just under the limit works: the check is on length, not on count.
+	p, err := AllowListPolicy("aws", many[:20], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p) > MaxPolicyChars {
+		t.Fatalf("accepted %d chars", len(p))
+	}
+}
+
+// How many typical actions fit beside the fixed Deny blocks (H2 measures the
+// real PackedPolicySize on the host).
+func TestAllowListFourActionsFit(t *testing.T) {
+	p, err := AllowListPolicy("aws", []string{"ce:GetCostAndUsage", "ce:GetDimensionValues", "ce:GetTags", "ce:GetCostForecast"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p) > MaxPolicyChars {
+		t.Fatalf("%d chars", len(p))
+	}
+}

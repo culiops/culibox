@@ -207,6 +207,9 @@ func marshalPolicy(st []statement, what string) (string, error) {
 		return "", err
 	}
 	if len(b) > MaxPolicyChars {
+		if what == allowListWhat {
+			return "", &allowSizeError{n: len(b)}
+		}
 		if what == "elevated session policy" {
 			return "", &sizeError{n: len(b)}
 		}
