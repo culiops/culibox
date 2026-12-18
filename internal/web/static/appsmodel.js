@@ -130,9 +130,11 @@ function appsActions(c) {
 // appsProblem: one problem as {kind, text, fix, note}. text is "" when it would repeat the state line (a paused or held card's words).
 function appsProblem(p, c) {
   const kind = appsStr(p.kind);
-  const text = appsUp(appsStr(p.text));
-  const out = { kind, text: text === appsUp(appsStr(c.state_text)) ? "" : text, fix: null, note: "" };
   const fix = appsStr(p.fix);
+  // The server's words for a lost connection end "...: choose another"; the card's button says "Choose a connection" right after them, so the
+  // card leaves those two words off (the enable dialog's lead keeps the server's line whole).
+  const text = appsUp(fix === "choose_connection" ? appsStr(p.text).replace(/:\s*choose another\s*$/i, "") : appsStr(p.text));
+  const out = { kind, text: text === appsUp(appsStr(c.state_text)) ? "" : text, fix: null, note: "" };
   if (fix === "raise_ceiling") {
     const b = c.budget && typeof c.budget === "object" ? c.budget : null;
     // The amount is the server's (Budget.RaiseToUSD); with none to read there is no button rather than a guess.
@@ -152,14 +154,20 @@ function appsProblem(p, c) {
 }
 
 // appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the sign-in flow is the desktop's), now (ms, for the token's end)}.
-//   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text}], time, signIn, problems, actions}
+//   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text}], time, signIn, problems, actions, reportRun}
+// A card with any problem has no run button (Run trial, Run now, Approve): every problem the server puts on a card is one that makes the
+// run end need_unmet, pause for a reconfirm, or be refused, so the problem's fix is the card's one way forward. reportRun is the run the
+// card's "Latest report" opens ("" when no run kept a report).
 function appsCardModel(card, o) {
   const c = card && typeof card === "object" ? card : {};
   const x = o || {};
   const state = appsStr(c.state);
   const lines = [];
   const sch = c.schedule && typeof c.schedule === "object" ? c.schedule : null;
-  if (state === "approved" && sch && appsHostTime(sch.next)) {
+  // A card with a problem cannot run: a run of it ends need_unmet, pauses for a reconfirm, or is refused (see appsActions). It promises
+  // no next run either; the problem's line and its one fix are the card's way forward.
+  const hasProblem = (Array.isArray(c.problems) ? c.problems : []).some((p) => p && typeof p === "object");
+  if (state === "approved" && !hasProblem && sch && appsHostTime(sch.next)) {
     lines.push({ kind: "next", text: "Next run: " + appsHostTime(sch.next) + (appsStr(sch.zone) ? " (" + sch.zone + ")" : "") });
   }
   // F5: scheduled runs are skipped while the person has the VM off; only an approved instance runs on its schedule.
@@ -189,7 +197,7 @@ function appsCardModel(card, o) {
   return {
     app: appsStr(c.app), project: appsStr(c.project), version: appsStr(c.version), summary: appsStr(c.summary),
     state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText: appsUp(appsStr(c.state_text)),
-    lines, time, signIn, problems, actions: appsActions(c),
+    lines, time, signIn, problems, actions: problems.length ? [] : appsActions(c), reportRun: appsStr(c.report_run),
   };
 }
 

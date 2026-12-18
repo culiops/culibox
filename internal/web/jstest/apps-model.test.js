@@ -332,3 +332,68 @@ test("appsmodel.js and pfv-apps.js define their names as page globals in a conte
   const out = vm.runInContext(`JSON.stringify(appsCardModel(${JSON.stringify(card({ state: "approved", approved: true }))}, {}).actions.map((a) => a.id))`, ctx);
   assert.deepStrictEqual(JSON.parse(out), ["run"]);
 });
+
+// ---- F7 fix round 1: a card does not offer an action the engine will refuse or pause --------------------------------------------------
+// Basis (measured in the code): a trial of a drifted instance pauses on its first step for a reconfirm (runner.go trialHash); a run whose
+// need is unmet ends need_unmet at its first step (runner.go unmet); Approve of a trial under changed needs is refused (Service.approveChecks).
+
+const DRIFT = { kind: "drifted", text: "This project changed since you confirmed the app: confirm what it asks for now", fix: "reconfirm" };
+const NO_TOKEN = { kind: "account", text: "this project's account has no token for unattended runs", fix: "open_accounts" };
+
+test("reconfirm needed: Review and confirm is the only action; Run trial is not offered", () => {
+  const m = model(card({ problems: [DRIFT] }));
+  assert.deepStrictEqual(acts(m), []);
+  assert.deepStrictEqual(fixes(m), [["drifted", "confirm"]]);
+  assert.strictEqual(m.problems[0].fix.label, "Review and confirm");
+});
+
+test("an approved card whose need is unmet offers no Run now and shows no next run", () => {
+  const c = card({ state: "approved", state_text: "Approved: it runs on its schedule, and Run now works", approved: true, problems: [NO_TOKEN] });
+  const m = model(c);
+  assert.deepStrictEqual(acts(m), []);
+  assert.ok(!m.lines.some((l) => l.kind === "next"), "no next run is promised while it cannot run");
+  assert.deepStrictEqual(fixes(m), [["account", "open_accounts"]]);
+  // The same card with no problem keeps both.
+  const ok = model(Object.assign({}, c, { problems: [] }));
+  assert.deepStrictEqual(acts(ok), [["run", "Run now (3 left today)", false]]);
+  assert.ok(ok.lines.some((l) => l.kind === "next"));
+});
+
+test("waiting_approval with a problem offers no Approve", () => {
+  const m = model(card({ state: "waiting_approval", approve_run: "fedcba9876543210", needs_hash: "h1", problems: [DRIFT] }));
+  assert.deepStrictEqual(acts(m), []);
+});
+
+test("a problem hides the run buttons whatever its kind: a lost connection, a missing host, a stored-choices fault, an app the build lacks", () => {
+  for (const p of [
+    { kind: "connection", text: "x", fix: "add_connection" },
+    { kind: "egress", text: "x", fix: "add_host", host: "example.net" },
+    { kind: "stored_choices", text: "x" },
+    { kind: "app_missing", text: "x" },
+    { kind: "project_unreadable", text: "x" },
+  ]) {
+    assert.deepStrictEqual(acts(model(card({ problems: [p] }))), [], p.kind);
+    assert.deepStrictEqual(acts(model(card({ state: "approved", approved: true, problems: [p] }))), [], p.kind);
+  }
+});
+
+test("a sign-in line is not a problem: Run now stays", () => {
+  const m = model(card({ state: "approved", approved: true, sign_in: { text: "Sign in before Mon 07:00", fix: "sso_login", source_profile: "p", until: "2026-12-21T02:00:00+07:00" } }));
+  assert.deepStrictEqual(acts(m), [["run", "Run now (3 left today)", false]]);
+});
+
+test("choose another connection: the problem's words do not say 'choose another' beside the Choose a connection button", () => {
+  const p = { kind: "connection", text: "the AWS connection ro-main is no longer in this project: choose another", fix: "choose_connection", connection: "ro-main" };
+  const m = model(card({ problems: [p] }));
+  assert.strictEqual(m.problems[0].text, "The AWS connection ro-main is no longer in this project");
+  assert.strictEqual(m.problems[0].fix.label, "Choose a connection");
+  // Only that fix: another problem that happens to end the same way keeps the server's words.
+  const o = model(card({ problems: [{ kind: "x", text: "something: choose another", fix: "open_accounts" }] }));
+  assert.strictEqual(o.problems[0].text, "Something: choose another");
+});
+
+test("the latest report: the model names the run when the server does, and not otherwise", () => {
+  assert.strictEqual(model(card({ report_run: "0123456789abcdef" })).reportRun, "0123456789abcdef");
+  assert.strictEqual(model(card()).reportRun, "");
+  assert.strictEqual(model(card({ report_run: 7 })).reportRun, "");
+});

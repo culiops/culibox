@@ -12,7 +12,7 @@
 // new row (pfvAllowHost; Save writes the project with its rev), Accounts and Credentials are Settings tabs, Sign in is credentials.js's SSO
 // flow. Opening F3's confirm (reconfirm, another connection), F3's Turn on and F4's run detail go through hooks those tasks register
 // (pfappRegisterHook); until one is registered its button is not drawn, the card says the screen is not built yet and the console
-// names the hook once (pfappNoHook). F4's run history (hook runs) is a way in, not a fix: without it the card simply has no button.
+// names the hook once (pfappNoHook). F4's run history (hook runs) and Latest report (hook report) are ways in, not fixes: without them the card simply has no button.
 //
 // Classic script: every top-level name starts with pfapp/PFAPP_ (pfa/PFA_ is pfv-advanced.js's). profilepage.js's helpers (pfvMk, pfvOnPage, pfvState, pfvRefresh,
 // pfvAllowHost, pfvOpenAdd, pfvOpenAccessFor, pfvLeaveGuard, pfvLeaving, pfvShow), credentials.js's (setDisabledReason, ssoSourceStart,
@@ -22,7 +22,7 @@
 // A running app, or one just asked to run, is read again this often; "just asked" lasts PFAPP_WATCH_MS (the run may not show at once).
 const PFAPP_POLL_MS = 4000;
 const PFAPP_WATCH_MS = 30000;
-const PFAPP_HOOK_NAMES = ["confirm", "enable", "runDetail", "runs", "delete"];
+const PFAPP_HOOK_NAMES = ["confirm", "enable", "runDetail", "runs", "report", "delete"];
 
 // pfappState: the project whose apps are held, and the last list answer for it ({apps, vm_off_by_hand, vm_off_text} or {error}); null until read.
 const pfappState = { name: "", list: null };
@@ -234,11 +234,22 @@ function pfappCard(c, m, phone) {
   if (v.stateText) el.append(pfvMk("p", "pfapp-state t-sm", v.stateText));
   for (const l of v.lines) el.append(pfvMk("p", l.kind === "vm" ? "pfapp-warn t-sm" : "pfapp-line t-sm muted", l.text));
   // F4: the runs of an app that has run at least once (its trial counts).
-  if (pfappHooks.runs && ((c.last_run && typeof c.last_run === "object") || (c.last_trial && typeof c.last_trial === "object"))) {
+  const hasRuns = !!(pfappHooks.runs && ((c.last_run && typeof c.last_run === "object") || (c.last_trial && typeof c.last_trial === "object")));
+  // Spec 10.7: "Latest report" opens the run page of the newest run that kept one, at its report. Not drawn here: the page is the one
+  // renderer of a report (apprun.js). A read, so it is offered on a card with a problem too.
+  const hasReport = !!(pfappHooks.report && v.reportRun);
+  if (hasRuns || hasReport) {
     const runs = pfvMk("p", "pfapp-runs t-sm");
-    const b = pfappBtn("Run history", "btn btn-ghost btn-sm", () => pfappHooks.runs(c));
-    b.setAttribute("aria-label", "Run history of " + v.app);
-    runs.append(b);
+    if (hasRuns) {
+      const b = pfappBtn("Run history", "btn btn-ghost btn-sm", () => pfappHooks.runs(c));
+      b.setAttribute("aria-label", "Run history of " + v.app);
+      runs.append(b);
+    }
+    if (hasReport) {
+      const r = pfappBtn("Latest report", "btn btn-ghost btn-sm", () => pfappHooks.report(c, v.reportRun));
+      r.setAttribute("aria-label", "Latest report of " + v.app);
+      runs.append(r);
+    }
     el.append(runs);
   }
   if (v.time) {

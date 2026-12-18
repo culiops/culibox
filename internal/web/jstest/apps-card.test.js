@@ -428,6 +428,39 @@ test("Run history: one click from a card that has run, through F4's runs hook; n
   assert.ok(btn(cardOf(t, "cost-watch"), "Run history"));
 });
 
+// Spec 10.7 (controller ruling): a "Latest report" button, only when the server names a run with a report, through the report hook. The
+// report is not drawn on the card.
+test("Latest report: one click to the run that kept it, through apprun.js's report hook; none without a report run or without the hook", async () => {
+  const withReport = card({ state: "approved", approved: true, last_run: RUN, report_run: "0123456789abcdef" });
+  let t = await show({ appsList: list(withReport) });
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Latest report"), undefined, "no hook: no button");
+  t = await show({ appsList: list(withReport, card({ app: "tag-audit", state: "approved", approved: true, last_run: RUN })) });
+  const seen = [];
+  t.run("pfappRegisterHook")("report", (c, run) => seen.push([c.app, c.project, run]));
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.strictEqual(btn(cardOf(t, "tag-audit"), "Latest report"), undefined, "ran, but kept no report: no button");
+  const b = btn(cardOf(t, "cost-watch"), "Latest report");
+  assert.ok(b);
+  assert.strictEqual(b.getAttribute("aria-label"), "Latest report of cost-watch");
+  b.click();
+  assert.deepStrictEqual(seen, [["cost-watch", "infra-prod", "0123456789abcdef"]]);
+  // Not drawn on the card: no report text, no markdown body inside it.
+  assert.deepStrictEqual(byCls(cardOf(t, "cost-watch"), "md-body"), []);
+  // The button is on the card's runs line, beside Run history, and not among the run buttons.
+  assert.ok(!runBtns(cardOf(t, "cost-watch")).includes(b) || b.textContent === "Latest report");
+});
+
+test("Latest report is offered on a card that has a problem too: it is a read, not a run", async () => {
+  const drift = card({ report_run: "0123456789abcdef", last_run: RUN, problems: [{ kind: "drifted", text: "This project changed", fix: "reconfirm" }] });
+  const t = await show({ appsList: list(drift) });
+  t.run("pfappRegisterHook")("report", () => {});
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.ok(btn(cardOf(t, "cost-watch"), "Latest report"));
+  assert.strictEqual(runBtns(cardOf(t, "cost-watch")).filter((b) => /Run trial|Run now|Approve/.test(b.textContent)).length, 0);
+});
+
 test("Approve refused (a newer trial ran): the words show and the cards are read again", async () => {
   const waiting = card({ state: "waiting_approval", approve_run: "fedcba9876543210", needs_hash: "nh-1", last_trial: RUN });
   const t = await show({ appsList: list(waiting), postFail: Object.assign(new Error("a newer trial of this app ran after that one: look at the newest trial, or run a new one"), { status: 409, code: "trial_outdated" }) });

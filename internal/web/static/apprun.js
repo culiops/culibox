@@ -32,7 +32,9 @@ const APPRUN_CURSOR_GONE = "Older runs were removed; Read again";
 //   hist {rows, next, loaded, loading, err}, run (the run id on screen), detail, detailErr, node (the step tapped),
 //   outputs (step -> {state, text, msg}), report (null | {state: "loading" | "ok" | "big" | "err", node, msg}), approving, approveErr,
 //   pollTimer (the one planned read of a running run, null when none), polling (that read is under way),
-//   opening (the step whose Open session is under way, "" when none), openErr ({step, msg} of the last refusal, null when none).
+//   opening (the step whose Open session is under way, "" when none) and openingRun (its run): one open at a time, kept across a trip to
+//   another run and back (F6 review m4); openErr ({step, msg} of the last refusal, null when none);
+//   wantReport (Latest report: scroll to the report and focus it once it is drawn).
 let apprunSt = null;
 
 // A running run is read again this often while its page is on screen in a shown tab (the Apps card's pace, pfv-apps.js PFAPP_POLL_MS).
@@ -83,8 +85,9 @@ function apprunWire(d) {
   if (back) back.onclick = () => apprunBack();
 }
 
-// apprunOpen: the page for card's app, on run (its detail) or, with none, on its history. true when shown.
-function apprunOpen(card, run) {
+// apprunOpen: the page for card's app, on run (its detail) or, with none, on its history. true when shown. opts.focus "report" (the card's
+// Latest report): once the run's report is drawn (or told not to be), the page scrolls to it and the keyboard goes to it, once.
+function apprunOpen(card, run, opts) {
   if (typeof document === "undefined" || typeof api !== "function") return false;
   const c = card && typeof card === "object" ? card : {};
   const d = document.getElementById(APPRUN_ID);
@@ -94,7 +97,7 @@ function apprunOpen(card, run) {
   apprunSt = {
     project: c.project, app: c.app, card: c, view: "history", hist: { rows: [], next: "", loaded: false, loading: false, err: "" },
     run: "", detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approving: false, approveErr: "",
-    pollTimer: null, polling: false, opening: "", openErr: null,
+    pollTimer: null, polling: false, opening: "", openingRun: "", openErr: null, wantReport: !!(opts && opts.focus === "report"),
   };
   if (typeof openDialog === "function") openDialog(APPRUN_ID);
   else if (!d.open && typeof d.showModal === "function") d.showModal();
@@ -182,7 +185,7 @@ async function apprunShowRun(run) {
   const st = apprunSt;
   if (!st) return;
   apprunStopPoll(st);
-  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", opening: "", openErr: null });
+  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", openErr: null });
   apprunPaint();
   let d;
   try {
@@ -450,6 +453,7 @@ async function apprunOpenSession(step) {
   if (!st || !st.detail || st.opening) return;
   const run = st.run;
   st.opening = step;
+  st.openingRun = run;
   st.openErr = null;
   apprunPaint();
   let s;
@@ -461,14 +465,17 @@ async function apprunOpenSession(step) {
       throw new Error("The session started, but this page was not told which one; look for it in the session list");
     }
   } catch (e) {
-    if (st !== apprunSt || st.run !== run) return;
+    if (st !== apprunSt) return;
+    // The open is over: another may be asked. Its refusal is drawn only for the run it was asked on.
     st.opening = "";
-    st.openErr = { step, msg: apprunErr(e, "The session could not be opened") };
+    st.openingRun = "";
+    if (st.run === run) st.openErr = { step, msg: apprunErr(e, "The session could not be opened") };
     apprunPaint();
     return;
   }
-  if (st === apprunSt && st.run === run) {
+  if (st === apprunSt) {
     st.opening = "";
+    st.openingRun = "";
     apprunPaint();
   }
   try {
@@ -525,6 +532,20 @@ function apprunPaint() {
     if (String(again.localName || again.tagName).toLowerCase() !== "button") again.setAttribute("tabindex", "-1");
   }
   if (again && typeof again.focus === "function") again.focus();
+  apprunFocusReport(st);
+}
+
+// apprunFocusReport: Latest report's way in: once, when the run's report is settled (drawn, too large, unreadable) or the run has none, the page
+// scrolls to the report and the keyboard goes there. Not while it is still being read, and never again after it has been done.
+function apprunFocusReport(st) {
+  if (!st.wantReport || st.view !== "detail" || !st.detail) return;
+  if (st.detail.has_report === true && (!st.report || st.report.state === "loading")) return;
+  st.wantReport = false;
+  if (st.detail.has_report !== true) return;
+  const sec = st.reportSec;
+  if (!sec) return;
+  if (typeof sec.scrollIntoView === "function") sec.scrollIntoView({ block: "start" });
+  if (typeof sec.focus === "function") sec.focus({ preventScroll: true });
 }
 
 function apprunTools(...btns) {
@@ -659,10 +680,10 @@ function apprunOpenBox(st, n) {
   box.append(apprunMk("p", "apprun-line t-sm muted", "Opens what the agent saw in this step as a session you can read and carry on. The session has no access to AWS and reaches only the agent's own service."));
   const acts = apprunMk("div", "banner-acts");
   const go = apprunBtn("Open session", "btn btn-sm", () => apprunOpenSession(n.id), "open:" + n.id);
-  go.disabled = st.opening !== "";
+  go.disabled = st.opening !== ""; // one open at a time, on any run of this page
   acts.append(go);
   box.append(acts);
-  if (st.opening === n.id) box.append(apprunMk("p", "apprun-wait t-sm muted", "Starting the session…"));
+  if (st.opening === n.id && st.openingRun === st.run) box.append(apprunMk("p", "apprun-wait t-sm muted", "Starting the session…"));
   if (st.openErr && st.openErr.step === n.id) box.append(apprunAlert(st.openErr.msg));
   return box;
 }
@@ -694,6 +715,8 @@ function apprunMeasures(d) {
 
 function apprunReportSection(st, d) {
   const sec = apprunSection("apprun-report-sec", "Report");
+  sec.setAttribute("tabindex", "-1"); // Latest report puts the keyboard here (apprunFocusReport)
+  st.reportSec = sec;
   const r = st.report;
   if (d.has_report !== true) { sec.append(apprunMk("p", "t-sm muted", "This run kept no report")); return sec; }
   if (!r || r.state === "loading") sec.append(apprunMk("p", "apprun-wait t-sm muted", "Reading the report…"));
@@ -713,4 +736,5 @@ function apprunReportSection(st, d) {
 if (typeof pfappRegisterHook === "function") {
   pfappRegisterHook("runDetail", (card, run) => apprunOpen(card, run));
   pfappRegisterHook("runs", (card) => apprunOpen(card, ""));
+  pfappRegisterHook("report", (card, run) => apprunOpen(card, run, { focus: "report" }));
 }

@@ -77,6 +77,7 @@ class Node {
   addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
   fire(t, init) { const ev = Object.assign({ type: t, preventDefault() { this.defaultPrevented = true; } }, init); for (const fn of this.listeners[t] || []) fn(ev); return ev; }
   focus() { this.ownerDocument.activeElement = this; }
+  scrollIntoView(o) { (this.ownerDocument.scrolled = this.ownerDocument.scrolled || []).push([this, o]); }
   click() { if (this.disabled || this.getAttribute("aria-disabled") === "true") return; if (this.onclick) this.onclick({ target: this }); this.fire("click"); }
   showModal() { this.open = true; }
   close() { if (!this.open) return; this.open = false; this.fire("close"); }
@@ -1098,10 +1099,102 @@ test("an answer for a run that is no longer on screen draws nothing on the run t
   await tick();
   node(t, "think").click();
   await tick();
+  // F6 review m4: the first open is still out, so the button of the same step on the other run is held too (one open at a time)...
+  assert.strictEqual(btn(byCls(t.body, "apprun-panel")[0], "Open session").disabled, true);
+  assert.ok(!/Starting/.test(byCls(t.body, "apprun-panel")[0].textContent), "...and does not claim to start this run's");
   release();
   await tick();
   assert.strictEqual(byCls(t.body, "apprun-err").length, 0);
+  // ...and once the answer is in, it works again.
   assert.strictEqual(btn(byCls(t.body, "apprun-panel")[0], "Open session").disabled, false);
+});
+
+test("F6 m4: leaving a run while Open session is under way and coming back does not allow a second open", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const spy = openSpies();
+  const t = await openRuns({ detail: OPENABLE(), texts: openTexts(), runsPages: { "": { runs: [RUN()] } }, refreshSessions: spy.refreshSessions, openTerminal: spy.openTerminal });
+  byCls(t.body, "apprun-run")[0].click();
+  await tick();
+  t.box.api = ((orig) => async (p, opt) => {
+    if (opt && opt.method === "POST") { t.box.posts.push({ path: p, opt }); await gate; return { id: "claude-3", name: "think" }; }
+    return orig(p, opt);
+  })(t.box.api);
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1);
+  // Away to the history and back to the same run.
+  btn(t.body, "All runs").click();
+  await tick();
+  byCls(t.body, "apprun-run")[0].click();
+  await tick();
+  node(t, "think").click();
+  await tick();
+  const b = openBtn(t);
+  assert.strictEqual(b.disabled, true, "the open is still under way");
+  assert.ok(/Starting/.test(byCls(t.body, "apprun-panel")[0].textContent), "and the step it is for says so");
+  b.click();
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1, "no second session");
+  release();
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1);
+  assert.strictEqual(spy.calls.length, 2);
+  assert.strictEqual(openBtn(t).disabled, false, "free again once the answer is in");
+});
+
+// ---- Latest report (spec 10.7, controller ruling) -------------------------------------------------------------------------------------
+
+test("the report hook opens the run on its report: the section is scrolled to and has the keyboard once the report is drawn", async () => {
+  const t = page({ texts: { [P + "/runs/fedcba9876543210/report.md"]: textRes("# Findings\n\nSpend is flat.") } });
+  assert.strictEqual(typeof t.box.hooks.report, "function");
+  t.box.hooks.report(t.box.card, "fedcba9876543210");
+  await tick();
+  const sec = byCls(t.body, "apprun-report-sec")[0];
+  assert.ok(sec, "the report section is on the page");
+  assert.strictEqual(sec.getAttribute("tabindex"), "-1", "it can take the keyboard");
+  assert.strictEqual(t.doc.activeElement, sec, "the keyboard is on the report");
+  assert.ok((t.doc.scrolled || []).some(([n]) => n === sec), "the report is scrolled to");
+  assert.ok(byCls(sec, "apprun-report").length === 1, "drawn by F4's renderer");
+  assert.strictEqual(t.box.sanitized.length, 1, "through DOMPurify, once");
+});
+
+test("the report is not focused before it is drawn (loading), and a later repaint does not steal the keyboard again", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const t = page({ texts: { [P + "/runs/fedcba9876543210/report.md"]: () => gate.then(() => textRes("# Findings")) } });
+  t.box.hooks.report(t.box.card, "fedcba9876543210");
+  await tick();
+  assert.ok(/Reading the report/.test(t.body.textContent));
+  assert.strictEqual((t.doc.scrolled || []).length, 0, "nothing to scroll to yet");
+  release();
+  await tick();
+  const sec = byCls(t.body, "apprun-report-sec")[0];
+  assert.strictEqual(t.doc.activeElement, sec);
+  // The person moves on to a step's node; a later paint keeps what the person did.
+  node(t, "think").click();
+  await tick();
+  assert.notStrictEqual(t.doc.activeElement, byCls(t.body, "apprun-report-sec")[0], "the new paint does not take the keyboard to the report again");
+  assert.strictEqual((t.doc.scrolled || []).length, 1, "scrolled once");
+});
+
+test("a report too large, or not readable, is still where the keyboard goes; a run with no report gets no focus move", async () => {
+  let t = page({ texts: { [P + "/runs/fedcba9876543210/report.md"]: textRes("x", { status: 422 }) } });
+  t.box.hooks.report(t.box.card, "fedcba9876543210");
+  await tick();
+  assert.strictEqual(t.doc.activeElement, byCls(t.body, "apprun-report-sec")[0]);
+  t = page({ detail: DETAIL({ has_report: false }) });
+  t.box.hooks.report(t.box.card, "fedcba9876543210");
+  await tick();
+  assert.ok(/kept no report/.test(t.body.textContent));
+  assert.strictEqual((t.doc.scrolled || []).length, 0);
+  // Opening a run in the ordinary way never moves the keyboard to the report.
+  t = page({ texts: { [P + "/runs/fedcba9876543210/report.md"]: textRes("# Findings") } });
+  t.box.hooks.runDetail(t.box.card, "fedcba9876543210");
+  await tick();
+  assert.strictEqual((t.doc.scrolled || []).length, 0);
 });
 
 test("apprun.js and apprunmodel.js write no markup: no innerHTML, outerHTML, insertAdjacentHTML, DOMParser, document.write or fragment from a string", () => {
