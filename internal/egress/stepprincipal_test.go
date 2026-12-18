@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	stepID  = "step-0123456789abcdef"
-	stepID2 = "step-fedcba9876543210"
-	stepBox = "ab-step-0123456789abcdef"
+	stepID   = "step-0123456789abcdef"
+	stepID2  = "step-fedcba9876543210"
+	stepBox  = "ab-step-0123456789abcdef"
+	stepBox2 = "ab-step-fedcba9876543210"
 )
 
 // stepHarness is boundHarness (source check on, every test connection from
@@ -93,6 +94,10 @@ func TestStepGrantRefusals(t *testing.T) {
 		"ip literal":    func(g *StepGrant) { g.Hosts = []string{"93.184.215.14"} },
 		"not normal":    func(g *StepGrant) { g.Hosts = []string{"CE.us-east-1.amazonaws.com"} },
 		"no box":        func(g *StepGrant) { g.Box = "" },
+		"session box":   func(g *StepGrant) { g.Box = "ab-box-1" },
+		"another step":  func(g *StepGrant) { g.Box = stepBox2 },
+		"not a box":     func(g *StepGrant) { g.Box = "ab-step-0123" },
+		"bare hex box":  func(g *StepGrant) { g.Box = "0123456789abcdef" },
 		"no ttl":        func(g *StepGrant) { g.TTL = 0 },
 		"session id":    func(g *StepGrant) { g.ID = "claude-1" },
 		"short id":      func(g *StepGrant) { g.ID = "step-0123" },
@@ -149,7 +154,8 @@ func TestAgentPrincipalAPIOnly(t *testing.T) {
 // be granted again only as a new principal with a new password. A principal
 // never removed stops working at its TTL.
 func TestStepPrincipalExpires(t *testing.T) {
-	h, _, clk := stepHarness(t)
+	h, ips, clk := stepHarness(t)
+	ips.set(stepBox2, "127.0.0.1")
 	pass := addStep(t, h.p, stepID, stepBox, "ce.us-east-1.amazonaws.com")
 	code, c := h.connect(t, "ce.us-east-1.amazonaws.com:443", stepID, pass)
 	if code != 200 {
@@ -179,7 +185,7 @@ func TestStepPrincipalExpires(t *testing.T) {
 	}
 
 	// The TTL backstop: never removed, refused once it has passed.
-	passTTL, err := h.p.AddStep(StepGrant{ID: stepID2, Box: stepBox, Hosts: []string{"ce.us-east-1.amazonaws.com"}, TTL: time.Minute})
+	passTTL, err := h.p.AddStep(StepGrant{ID: stepID2, Box: stepBox2, Hosts: []string{"ce.us-east-1.amazonaws.com"}, TTL: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +442,7 @@ func TestRemoveStepWaitsForATTLRetiredStep(t *testing.T) {
 		t.Fatalf("status %d", code)
 	}
 	clk.advance(2 * time.Minute)
-	addStep(t, h.p, stepID2, stepBox, "ce.us-east-1.amazonaws.com") // sweeps the expired step
+	addStep(t, h.p, stepID2, stepBox2, "ce.us-east-1.amazonaws.com") // sweeps the expired step
 	assertClosedByServer(t, c)
 	if _, err := h.p.AddStep(StepGrant{ID: stepID, Box: stepBox, Hosts: []string{"ce.us-east-1.amazonaws.com"}, TTL: time.Minute}); err == nil {
 		t.Fatal("the id of a retired step whose tunnel is not audited yet was granted again")

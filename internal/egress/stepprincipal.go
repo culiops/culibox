@@ -16,8 +16,10 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
+	boxpkg "github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/hostmatch"
 	"github.com/culiops/culibox/internal/sesstoken"
 )
@@ -70,14 +72,16 @@ type stepPrincipal struct {
 
 // AddStep registers a step principal and returns its password (random, 64
 // hex). It refuses a grant that is not fully specified (an id of the step
-// form, a box, at least one valid host pattern, a TTL) and an id that is
-// already live. The hosts are copied: the caller's slice cannot widen it later.
+// form, its own step box with the id's hex, at least one valid host pattern,
+// a TTL) and an id that is already live. The hosts are copied: the caller's slice cannot widen it later.
 func (p *Proxy) AddStep(g StepGrant) (string, error) {
 	if !IsStepID(g.ID) {
 		return "", fmt.Errorf("egress: %q is not a step principal id", g.ID)
 	}
-	if g.Box == "" {
-		return "", errors.New("egress: a step principal needs its box")
+	// Its own step box only (as the broker's AddStep): a session box, or
+	// another step's, never holds a step credential.
+	if !boxpkg.IsStepName(g.Box) || strings.TrimPrefix(g.Box, boxpkg.StepNamePrefix) != strings.TrimPrefix(g.ID, "step-") {
+		return "", fmt.Errorf("egress: step %s must run in its own step box, not %q", g.ID, g.Box)
 	}
 	if g.TTL <= 0 {
 		return "", errors.New("egress: a step principal needs a lifetime")
