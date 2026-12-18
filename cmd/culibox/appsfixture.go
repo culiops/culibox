@@ -152,8 +152,6 @@ type fxConn struct {
 	account string // assume_role: from the role; sso_direct: the profile's sso_account_id (the kit's AWS config)
 	profile string // sso_direct: the source profile
 	full    bool   // sso_direct: carries a full-access acknowledgement
-	// noEgress: the connection adds no hosts to the project's allowed ones.
-	noEgress bool
 }
 
 // fxProject is what the adapter says of a fixture project.
@@ -184,10 +182,11 @@ func fxWorldList() []*fxProject {
 		{name: "fx-bare-full", conns: []fxConn{{name: "sso-full", direct: true, profile: "fx-full", account: "111122223333", full: true}}},
 		{name: "fx-bare-noack", conns: []fxConn{{name: "sso-open", direct: true, profile: "fx-open", account: "444455556666"}}},
 		{name: "fx-bare-two", conns: []fxConn{roConn("ro-main", "123456789012"), roConn("ro-other", "210987654321")}},
-		{name: "fx-bare-unmet", conns: []fxConn{{name: "ro-main", account: "123456789012", noEgress: true}}, noToken: true},
+		{name: "fx-bare-unmet", conns: []fxConn{roConn("ro-main", "123456789012")}, noToken: true},
 		{name: "fx-bare-noconn"},
 		// One project per card state.
 		{name: "fx-trial", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "trial"},
+		{name: "fx-trial-sso", conns: []fxConn{roConn("sso-trial", "210987654321")}, seed: "trial"},
 		{name: "fx-waiting", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "waiting"},
 		{name: "fx-approved", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved"},
 		{name: "fx-signin", conns: []fxConn{roConn("sso-out", "111122223333")}, seed: "approved-quiet"},
@@ -199,10 +198,20 @@ func fxWorldList() []*fxProject {
 			late: func(p *fxProject) { p.conns = []fxConn{roConn("ro-main", "210987654321")} }},
 		{name: "fx-unread", conns: []fxConn{{name: "sso-main", direct: true, profile: "fx-unread", account: "111122223333"}}, seed: "approved-quiet",
 			late: func(p *fxProject) { p.conns[0].profile = "fx-no-such-profile" }},
+		// What the project lost after the app was approved: a website and the agent's token,
+		// the connection it had (another one is left), every connection.
+		{name: "fx-unmet", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved-quiet",
+			late: func(p *fxProject) { p.noToken = true }},
+		{name: "fx-choose", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved-quiet",
+			late: func(p *fxProject) { p.conns = []fxConn{roConn("ro-other", "210987654321")} }},
+		{name: "fx-noaccess", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved-quiet",
+			late: func(p *fxProject) { p.conns = nil }},
 		{name: "fx-off", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "off"},
 		{name: "fx-gone", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved-quiet",
 			late: func(p *fxProject) { p.gone = true }},
 		{name: "fx-full", conns: []fxConn{{name: "sso-full", direct: true, profile: "fx-full", account: "111122223333", full: true}}, seed: "full"},
+		{name: "fx-hostile-ov", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "hostile-ov"},
+		{name: "fx-hostile-lf", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "hostile-lf"},
 		{name: "fx-hostile", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "hostile"},
 	}
 }
@@ -242,9 +251,7 @@ func (f *fxProjects) GetWithBindings(name string) (config.AgentConfig, config.Bi
 func (c fxConn) config() config.AWSConnection {
 	cc := config.AWSConnection{Name: c.name}
 	cc.Region = "us-east-1"
-	if !c.noEgress {
-		cc.EgressAllow = fxHosts
-	}
+	cc.EgressAllow = fxHosts
 	if c.direct {
 		cc.Mode = config.AWSModeSSODirect
 		cc.SourceProfile = c.profile
@@ -412,6 +419,14 @@ func (f *fx) seedKind(p *fxProject, in store.Instance) error {
 		return f.svc.Disable(p.name, "fixture", "fixture")
 	case "hostile":
 		return f.hostile(in)
+	case "hostile-ov", "hostile-lf":
+		// A trial that waits for Approve, whose report attacks the page that holds the Approve button.
+		md := fxOverlayReport
+		if p.seed == "hostile-lf" {
+			md = fxLabelReport
+		}
+		r := f.trialRun(in, fxBase.Add(-2*time.Hour), "step-fxplain", false)
+		f.files(in, r, map[string]map[string][]byte{"report": {"report.md": []byte(md)}})
 	}
 	return nil
 }
@@ -489,6 +504,21 @@ func (f *fx) run(in store.Instance, r fxRun) store.Run {
 	if err := f.st.InsertRun(row); err != nil {
 		f.fail(fmt.Errorf("run: %w", err))
 		return row
+	}
+	// What the paid steps spent is on the month's ledger, a trial's apart.
+	if r.state != store.StateSkipped {
+		for src, n := range r.paid {
+			usd := float64(n) * 0.01
+			var err error
+			if r.trigger == "trial" {
+				err = f.st.AddTrialLedger(in.ID, r.at.Format("2006-01"), src, n, usd)
+			} else {
+				err = f.st.AddLedger(in.ID, r.at.Format("2006-01"), src, n, usd)
+			}
+			if err != nil {
+				f.fail(fmt.Errorf("ledger: %w", err))
+			}
+		}
 	}
 	for _, s := range r.steps {
 		if s.attempt == 0 {
@@ -589,12 +619,16 @@ func (f *fx) history(in store.Instance) error {
 		}
 	}
 	fail := func(cls, reason, step string) fxRun {
-		steps := []fxStep{{id: "collect", state: store.StateSucceeded, paid: 6}, {id: "think", state: store.StateNotRun},
+		steps := []fxStep{{id: "collect", state: store.StateSucceeded, class: "ok", paid: 6}, {id: "think", state: store.StateNotRun},
 			{id: "check", state: store.StateNotRun}, {id: "report", state: store.StateNotRun}}
 		for i := range steps {
 			if steps[i].id == step { // the step that failed
 				steps[i] = fxStep{id: step, state: store.StateFailed, class: cls, reason: reason}
 			}
+		}
+		if step == "collect" { // the first step failed: the others have no row at all ("Did not start")
+			steps = steps[:0:0]
+			steps = append(steps, fxStep{id: "collect", state: store.StateFailed, class: cls, reason: reason})
 		}
 		return fxRun{trigger: "schedule", state: store.StateFailed, class: cls, reason: reason, steps: steps}
 	}
@@ -623,17 +657,21 @@ func (f *fx) history(in store.Instance) error {
 		paid: map[string]int{"demo": 6}, tunnels: map[string]int{"ce.us-east-1.amazonaws.com": 11, "api.anthropic.com": 9},
 		steps: []fxStep{
 			{id: "collect", state: store.StateSucceeded, paid: 6, principal: "step-fxplain"},
-			{id: "think", state: store.StateSucceeded, cost: 0.42, attempt: 1},
+			{id: "think", state: store.StateSucceeded, class: "ok", cost: 0.42, attempt: 1},
 			{id: "check", state: store.StateFailed, class: "check_failed", reason: "the checker said the answer is wrong", attempt: 1},
-			{id: "think", state: store.StateSucceeded, cost: 0.42, attempt: 2},
+			{id: "think", state: store.StateSucceeded, class: "ok", cost: 0.42, attempt: 2},
 			{id: "check", state: store.StateFailed, class: "check_failed", reason: "the checker said the answer is wrong", attempt: 2},
-			{id: "report", state: store.StateSucceeded},
+			{id: "report", state: store.StateSucceeded, class: "ok"},
 		}})
 	fl := f.okFiles("The checker rejected this headline.")
 	fl["report"]["report.md"] = []byte("# Weekly check (not verified)\n\n**The checker rejected the agent's answer twice**, so the figures below are the raw readings only.\n\n" +
 		"| Item | Count |\n|---|---|\n| Resources read | 14 |\n| Untagged | 2 |\n\n- Raw readings are in the kept data.\n")
 	fl["check"]["output.json"] = []byte(`{"ok": false, "why": "headline contradicts the readings"}`)
 	f.files(in, bad, fl)
+	// Nothing to think about: the agent step's condition was false, so it and the check did not run.
+	f.run(in, fxRun{trigger: "now", state: store.StateSucceeded, at: at(28), paid: map[string]int{"demo": 6}, steps: []fxStep{
+		{id: "collect", state: store.StateSucceeded, class: "ok", paid: 6}, {id: "think", state: store.StateSkipped},
+		{id: "check", state: store.StateSkipped}, {id: "report", state: store.StateSucceeded, class: "ok"}}})
 	// The newest: a good run with its report, a "now" run.
 	r := f.run(in, fxRun{trigger: "now", state: store.StateSucceeded, at: at(26), cost: 0.43, paid: map[string]int{"demo": 6},
 		tunnels: map[string]int{"ce.us-east-1.amazonaws.com": 12, "api.anthropic.com": 5}, steps: okSteps("step-fxplain", false)})

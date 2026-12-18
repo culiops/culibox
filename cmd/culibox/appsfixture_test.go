@@ -58,7 +58,7 @@ func startFixture(t *testing.T, dir string) (*appsEngine, appsDeps) {
 }
 
 func TestAppsFixtureSeedsEveryCardState(t *testing.T) {
-	eng, _ := startFixture(t, "")
+	eng, deps := startFixture(t, "")
 	if eng.Svc == nil {
 		t.Fatal("no service")
 	}
@@ -98,8 +98,24 @@ func TestAppsFixtureSeedsEveryCardState(t *testing.T) {
 	if _, err := eng.Svc.Approvable("fx-waiting", "fixture", tr.ID); err != nil || in.ApprovedHash != "" {
 		t.Errorf("fx-waiting: approvable %v, approved %q", err, in.ApprovedHash)
 	}
+	// The hostile reports sit on a trial that waits for Approve, so the check sees the Approve box beside them.
+	for p, want := range map[string]string{"fx-hostile-ov": "Overlay attempt", "fx-hostile-lf": "Label attempt"} {
+		in := byProject(p)
+		tr, err := eng.Store.LatestTrial(in.ID)
+		if err != nil {
+			t.Fatalf("%s trial: %v", p, err)
+		}
+		if _, err := eng.Svc.Approvable(p, "fixture", tr.ID); err != nil || in.ApprovedHash != "" {
+			t.Errorf("%s: approvable %v, approved %q", p, err, in.ApprovedHash)
+		}
+		root, _ := apps.InstanceDir(deps.dataDir, in.ID)
+		b, err := os.ReadFile(filepath.Join(root, "runs", tr.ID, "report", "report.md"))
+		if err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("%s: trial report %q (%v)", p, b, err)
+		}
+	}
 	// Approved ones carry the hash they were approved under.
-	for _, p := range []string{"fx-approved", "fx-signin", "fx-running", "fx-drift", "fx-unread", "fx-gone", "fx-hostile"} {
+	for _, p := range []string{"fx-approved", "fx-signin", "fx-running", "fx-drift", "fx-unread", "fx-gone", "fx-hostile", "fx-unmet", "fx-choose", "fx-noaccess"} {
 		in := byProject(p)
 		if in.ApprovedHash == "" || in.ApprovedHash != in.NeedsHash || !in.Enabled {
 			t.Errorf("%s is not approved: %+v", p, in)
