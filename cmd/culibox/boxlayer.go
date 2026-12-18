@@ -350,10 +350,19 @@ func (l *boxLayer) options(cfg config.Config) box.Options {
 	return o
 }
 
-// prepareHook is the layer's Prepare, for a boxed spawn (box.Options.Prepare)
-// and an app run (preparedRunner) alike. darwin: prepare starts the VM,
-// adopts the legacy default, then checks the image. Linux: prepareLinux, the
-// daemon and image checks.
+// appsPrepare is prepareHook for an app run (appsReady): the same checks, and
+// whether this call started the box VM (never on Linux, which has none).
+func (l *boxLayer) appsPrepare(ctx context.Context) (bool, error) {
+	if l.vm == nil {
+		return false, l.prepareLinux(ctx)
+	}
+	return l.prepareVM(ctx)
+}
+
+// prepareHook is the layer's Prepare for a boxed spawn (box.Options.Prepare).
+// darwin: prepare starts the VM, adopts the legacy default, then checks the
+// image. Linux: prepareLinux, the daemon and image checks. An app run uses
+// the same through appsPrepare.
 func (l *boxLayer) prepareHook() func(context.Context) error {
 	if l.vm == nil {
 		return l.prepareLinux
@@ -463,15 +472,22 @@ func imageNext(err error, image string) error {
 // deadline, so the spawn simply takes longer and no "starting the box VM"
 // state is needed in the UI (spec §3.6).
 func (l *boxLayer) prepare(ctx context.Context) error {
+	_, err := l.prepareVM(ctx)
+	return err
+}
+
+// prepareVM is prepare, and also says whether this call started the box VM
+// (an app run logs it).
+func (l *boxLayer) prepareVM(ctx context.Context) (started bool, err error) {
 	if l.ctl != nil && l.ctl.Applying() {
-		return box.ErrVMRestarting
+		return started, box.ErrVMRestarting
 	}
 	vctx, vcancel := context.WithTimeout(ctx, prepareVMTimeout)
-	started, err := l.vm.EnsureRunning(vctx)
+	started, err = l.vm.EnsureRunning(vctx)
 	vcancel()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return box.WithNext(fmt.Errorf("%w: the box VM did not answer within %s; check `culibox box status`",
+			return started, box.WithNext(fmt.Errorf("%w: the box VM did not answer within %s; check `culibox box status`",
 				box.ErrBoxUnavailable, prepareVMTimeout), box.NextRetry)
 		}
 		if errors.Is(err, boxvm.ErrStartFailed) {
@@ -482,15 +498,15 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 			log.Printf("box VM: %v", err)
 			if errors.Is(err, boxvm.ErrVMDiskShrink) {
 				// A destructive fix CuliBox never runs for the user (#389).
-				return box.WithNextCommand(fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrVMDiskShrink), "culibox box setup -recreate -force")
+				return started, box.WithNextCommand(fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrVMDiskShrink), "culibox box setup -recreate -force")
 			}
-			return box.WithNext(fmt.Errorf("%w: the box VM did not start (CuliBox's log has the reason); check `culibox box status` and `culibox doctor`", box.ErrBoxUnavailable), box.NextRetry)
+			return started, box.WithNext(fmt.Errorf("%w: the box VM did not start (CuliBox's log has the reason); check `culibox box status` and `culibox doctor`", box.ErrBoxUnavailable), box.NextRetry)
 		}
 		refusal := fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
 		if errors.Is(err, boxvm.ErrNotSetUp) {
-			return box.WithNext(refusal, box.NextSetupImage)
+			return started, box.WithNext(refusal, box.NextSetupImage)
 		}
-		return refusal
+		return started, refusal
 	}
 	if started {
 		// Every box in a freshly started VM is a leftover from before it
@@ -505,28 +521,28 @@ func (l *boxLayer) prepare(ctx context.Context) error {
 			// The error carries its own fix (upgrade colima, recreate); doctor
 			// would only repeat it (#368).
 			log.Printf("box VM folders: %v", err)
-			return box.WithNextCommand(fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrColimaCacheMount), "brew upgrade colima")
+			return started, box.WithNextCommand(fmt.Errorf("%w: %w", box.ErrBoxUnavailable, boxvm.ErrColimaCacheMount), "brew upgrade colima")
 		}
 		if err != nil {
-			return box.WithNext(fmt.Errorf("%w: the box VM's folders do not match its folder list (%v); run `culibox doctor`", box.ErrBoxUnavailable, err), box.NextVMFolders)
+			return started, box.WithNext(fmt.Errorf("%w: the box VM's folders do not match its folder list (%v); run `culibox doctor`", box.ErrBoxUnavailable, err), box.NextVMFolders)
 		}
 	}
 	ictx, cancel := context.WithTimeout(ctx, imageCheckTimeout)
 	defer cancel()
 	arch, err := l.img.ServerArch(ictx)
 	if err != nil {
-		return fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
+		return started, fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
 	}
 	l.adoptImage(ictx)
 	st, err := l.img.Inspect(ictx, l.image)
 	if err != nil {
-		return fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
+		return started, fmt.Errorf("%w: %v", box.ErrBoxUnavailable, err)
 	}
 	// A stale image (older Dockerfile) only warns in doctor and still runs.
 	if fatal, msg := st.CheckFor(l.image, arch); fatal {
-		return imageNext(fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg), l.image)
+		return started, imageNext(fmt.Errorf("%w: %s", box.ErrBoxUnavailable, msg), l.image)
 	}
-	return nil
+	return started, nil
 }
 
 // verify proves a new box cannot reach the Mac's loopback services, by running

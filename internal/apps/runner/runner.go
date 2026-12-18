@@ -75,6 +75,12 @@ type Config struct {
 	Audit   apps.Recorder
 	DataDir string
 	Now     func() time.Time // nil = time.Now
+	// Ready readies the box layer for a run (cmd/culibox: on macOS the box VM
+	// is started). It is asked before the claim, and only for a run that would
+	// start: after the refusals above, for an instance turned on and not
+	// paused whose project exists. Its error refuses the run with no row. nil:
+	// nothing to ready.
+	Ready func(ctx context.Context, in store.Instance) error
 }
 
 var (
@@ -125,8 +131,9 @@ type Request struct {
 // Run claims a run of the instance and runs it to its end. Before the claim
 // it refuses an unknown instance (store.ErrNotFound), one turned off or paused
 // (store.ErrNotRunnable), one that already has a running run (store.ErrBusy),
-// an app the catalog no longer has (ErrNoApp) and a version that is not the
-// confirmed one (ErrVersion); none of those leaves a row. After the claim the
+// an app the catalog no longer has (ErrNoApp), a version that is not the
+// confirmed one (ErrVersion) and a box layer that cannot be readied
+// (Config.Ready's error); none of those leaves a row. After the claim the
 // run always ends in the store, and the ended row is returned. The error is
 // then only the store failing; the run failing is the row's state and class.
 func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
@@ -143,6 +150,9 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	}
 	instDir, err := apps.InstanceDir(r.cfg.DataDir, in.ID)
 	if err != nil {
+		return store.Run{}, err
+	}
+	if err := r.ready(ctx, in); err != nil {
 		return store.Run{}, err
 	}
 	now := r.cfg.Now()
@@ -184,6 +194,20 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 		return x.row, err
 	}
 	return got, nil
+}
+
+// ready asks Config.Ready for a run that would start. A run the claim
+// refuses (turned off, paused) or whose steps are all refused (the project is
+// gone) does not ready the box layer: on macOS that would start the box VM
+// for nothing. The store has the last word at the claim either way.
+func (r *Runner) ready(ctx context.Context, in store.Instance) error {
+	if r.cfg.Ready == nil || !in.Enabled || in.Paused != "" {
+		return nil
+	}
+	if _, err := r.cfg.Project(in.Project); errors.Is(err, apps.ErrNoProject) {
+		return nil
+	}
+	return r.cfg.Ready(ctx, in)
 }
 
 // stepEnd is how a step ended, as the run sees it.

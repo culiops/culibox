@@ -203,6 +203,9 @@ func appsWiring(d appsDeps) appsParts {
 		Audit:   d.audit,
 		DataDir: d.dataDir,
 	}
+	if d.layer != nil {
+		p.run.Ready = appsReady(d.layer.appsPrepare, d.logf)
+	}
 	return p
 }
 
@@ -306,7 +309,7 @@ func startApps(d appsDeps) *appsEngine {
 			sb = nil
 		} else {
 			parts.run.Box, parts.run.Store = sb, st
-			e.runner = preparedRunner{inner: runner.New(parts.run), prepare: d.layer.prepareHook(), logf: logf}
+			e.runner = runner.New(parts.run)
 		}
 	}
 	// Leftovers of a CuliBox that stopped mid-run, before any new run can make
@@ -596,22 +599,31 @@ func rootRealDir(root *os.Root, rel string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// preparedRunner readies the box layer before each run, through the Prepare
-// hook a boxed spawn uses (boxLayer.prepareHook): on macOS it starts the box
-// VM, which the boot never does (D3), and checks the image; on Linux the
-// docker daemon and image checks. A failure is logged and the run goes on:
-// the runner's own fences then refuse its steps (need_unmet, the egress
-// network cannot come up), so the run keeps its row and its reason. Every run
-// goes through the scheduler, whose runner this is.
-type preparedRunner struct {
-	inner   schedule.Runner
-	prepare func(context.Context) error
-	logf    func(string, ...any)
-}
-
-func (p preparedRunner) Run(ctx context.Context, req runner.Request) (store.Run, error) {
-	if err := p.prepare(ctx); err != nil && ctx.Err() == nil {
-		p.logf("apps: readying the box layer for a run of %s: %v (its steps are refused until it is ready)", req.InstanceID, err)
+// appsReady is the runner's Ready: the box layer readied for a run that would
+// start (runner.Config.Ready), through the Prepare path a boxed spawn uses (on
+// macOS the box VM is started, which the boot never does, D3, and the image
+// checked; on Linux the docker daemon and image checks).
+//   - A VM this call started is logged with the run's instance (the run id is
+//     made at the claim, after this).
+//   - The VM restarting for a folder apply refuses the run before its claim:
+//     the scheduler records the slot as missed and a Run now as not started,
+//     never a claimed run that then fails.
+//   - Any other failure is logged and the run goes on: the runner's fences
+//     then refuse its steps (need_unmet: the egress network cannot come up),
+//     so the run keeps its row and its reason.
+func appsReady(prepare func(context.Context) (bool, error), logf func(string, ...any)) func(context.Context, store.Instance) error {
+	return func(ctx context.Context, in store.Instance) error {
+		started, err := prepare(ctx)
+		if started {
+			logf("apps: box VM started for an app run of %s/%s (instance %s)", in.Project, in.App, in.ID)
+		}
+		switch {
+		case err == nil || ctx.Err() != nil:
+			return nil
+		case errors.Is(err, box.ErrVMRestarting):
+			return err
+		}
+		logf("apps: readying the box layer for a run of %s/%s: %v (its steps are refused until it is ready)", in.Project, in.App, err)
+		return nil
 	}
-	return p.inner.Run(ctx, req)
 }
