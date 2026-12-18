@@ -1,0 +1,970 @@
+package web
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/runner"
+	"github.com/culiops/culibox/internal/apps/schedule"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
+)
+
+// appsFixture loads the fixture app of the catalog package's testdata.
+func appsFixture(t *testing.T) *catalog.Catalog {
+	t.Helper()
+	root := fstest.MapFS{}
+	src := os.DirFS("../apps/catalog/testdata/fixture")
+	err := fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := fs.ReadFile(src, p)
+		root["fixture/"+p] = &fstest.MapFile{Data: b}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := catalog.New(root)
+	if errs := c.Errors(); len(errs) != 0 {
+		t.Fatalf("fixture catalog: %v", errs)
+	}
+	return c
+}
+
+// appsRunner refuses every run before its claim (no step runs in these
+// tests); it records what it was asked.
+type appsRunner struct {
+	mu   sync.Mutex
+	reqs []runner.Request
+}
+
+func (f *appsRunner) Run(_ context.Context, req runner.Request) (store.Run, error) {
+	f.mu.Lock()
+	f.reqs = append(f.reqs, req)
+	f.mu.Unlock()
+	return store.Run{}, errors.New("no runs in the web tests")
+}
+
+type appsRig struct {
+	t     *testing.T
+	s     *Server
+	e     *AppsEngine
+	st    *store.Store
+	rec   *fakeCredRec
+	data  string
+	now   time.Time
+	pmu   sync.Mutex
+	projs map[string]needs.Project
+	mints []broker.Row
+}
+
+func newAppsRig(t *testing.T) *appsRig {
+	t.Helper()
+	data := t.TempDir()
+	st, err := store.Open(filepath.Join(data, "apps", "apps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	g := &appsRig{t: t, st: st, rec: &fakeCredRec{}, data: data, now: time.Now()}
+	conn := needs.AWSConn{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1"}
+	base := needs.Project{AWSConnections: []needs.AWSConn{conn}, Account: "work", AccountHasToken: true,
+		EffectiveEgress: needs.Egress{Open: true}}
+	g.projs = map[string]needs.Project{"proj": base, "other": base}
+	project := func(name string) (needs.Project, error) {
+		g.pmu.Lock()
+		defer g.pmu.Unlock()
+		p, ok := g.projs[name]
+		if !ok {
+			return needs.Project{}, apps.ErrNoProject
+		}
+		return p, nil
+	}
+	cat := appsFixture(t)
+	svc := apps.New(apps.Config{Store: st, Catalog: cat, DataDir: data, Audit: g.rec, Project: project})
+	sch := schedule.New(schedule.Config{Store: st, Runner: &appsRunner{}, App: cat.Get, Audit: g.rec,
+		Live: apps.LiveApproval(project), Gate: apps.ApprovalDecision, Resume: svc.ResumeIfNewMonth})
+	t.Cleanup(sch.Stop)
+	g.e = &AppsEngine{Svc: svc, Sched: sch, Store: st, DataDir: data, Audit: g.rec, Project: project,
+		Now: func() time.Time { return g.now },
+		StepMints: func(actor string, from, to time.Time, limit int) ([]broker.Row, error) {
+			var out []broker.Row
+			for _, r := range g.mints {
+				if r.Profile == actor && !r.Time.Before(from) && !r.Time.After(to) {
+					out = append(out, r)
+				}
+			}
+			return out, nil
+		}}
+	g.s = &Server{Apps: g.e}
+	return g
+}
+
+// call sends a request through the routing handler as the signed-in browser
+// of this page (cookie, same origin), unless kind says otherwise.
+func (g *appsRig) call(method, path, body string) *httptest.ResponseRecorder {
+	return g.callAs(method, path, body, credCookie, "http://"+host)
+}
+
+func (g *appsRig) callAs(method, path, body string, kind credKind, origin string) *httptest.ResponseRecorder {
+	h := g.s.handleProjectApps
+	if path == "/api/apps" {
+		h = g.s.handleAppsCatalog
+	}
+	return do(h, storeReq(method, path, body, origin, kind))
+}
+
+func (g *appsRig) decode(w *httptest.ResponseRecorder, v any) {
+	g.t.Helper()
+	if w.Code/100 != 2 {
+		g.t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), v); err != nil {
+		g.t.Fatalf("%v: %s", err, w.Body)
+	}
+}
+
+func (g *appsRig) preview(project string, acked ...string) appPreview {
+	g.t.Helper()
+	body := `{}`
+	if len(acked) > 0 {
+		b, _ := json.Marshal(map[string]any{"acked": acked})
+		body = string(b)
+	}
+	var v appPreview
+	g.decode(g.call("POST", "/api/projects/"+project+"/apps/fixture/preview", body), &v)
+	return v
+}
+
+// enable turns the fixture on in project through the API.
+func (g *appsRig) enable(project string) store.Instance {
+	g.t.Helper()
+	v := g.preview(project)
+	w := g.call("POST", "/api/projects/"+project+"/apps/fixture/enable", `{"needs_hash":"`+v.NeedsHash+`"}`)
+	if w.Code != 200 {
+		g.t.Fatalf("enable: %d %s", w.Code, w.Body)
+	}
+	in, err := g.st.FindInstance(project, "fixture")
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return in
+}
+
+// trialRun records an ended trial run of in with every step's row (state
+// "succeeded" unless rows says otherwise, "" = no row).
+func (g *appsRig) trialRun(in store.Instance, state, class string, rows map[string]string) store.Run {
+	g.t.Helper()
+	t0 := g.now.Add(-time.Hour)
+	run := store.Run{ID: newAppsID(g.t), InstanceID: in.ID, Trigger: store.TriggerTrial, State: state, Class: class,
+		AppVersion: in.Version, NeedsHash: in.NeedsHash, CreatedAt: t0, StartedAt: t0, EndedAt: t0.Add(10 * time.Minute),
+		CostUSD: 0.42, PaidRequests: `{"demo":6}`, Tunnels: `{"ce.us-east-1.amazonaws.com":3,"api.anthropic.com":2}`}
+	if state == store.StateRunning {
+		run.EndedAt = time.Time{}
+	}
+	if err := g.st.InsertRun(run); err != nil {
+		g.t.Fatal(err)
+	}
+	for _, s := range []string{"collect", "think", "check", "report"} {
+		sc, ok := rows[s]
+		if !ok {
+			sc = "succeeded/ok"
+		}
+		if sc == "" {
+			continue
+		}
+		st, cl, _ := strings.Cut(sc, "/")
+		row := store.Step{RunID: run.ID, Step: s, Attempt: 1, State: st, Class: cl, StartedAt: t0, EndedAt: t0.Add(time.Minute)}
+		if s == "collect" {
+			row.PaidRequests, row.NotNarrowed = 6, true
+		}
+		if s == "think" {
+			row.CostUSD = 0.42
+		}
+		if err := g.st.InsertStep(row); err != nil {
+			g.t.Fatal(err)
+		}
+	}
+	return run
+}
+
+func newAppsID(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 8)
+	f, err := os.Open("/dev/urandom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	const hexd = "0123456789abcdef"
+	out := make([]byte, 16)
+	for i, c := range b {
+		out[2*i], out[2*i+1] = hexd[c>>4], hexd[c&15]
+	}
+	return string(out)
+}
+
+// keep writes runs/<run>/<step>/<name> of an instance, as the runner keeps it.
+func (g *appsRig) keep(in store.Instance, run, step, name, body string) string {
+	g.t.Helper()
+	dir := filepath.Join(g.data, "apps", in.ID, "runs", run, step)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		g.t.Fatal(err)
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+	return p
+}
+
+func (g *appsRig) card(project string) appCard {
+	g.t.Helper()
+	var v struct {
+		Apps []appCard `json:"apps"`
+	}
+	g.decode(g.call("GET", "/api/projects/"+project+"/apps", ""), &v)
+	if len(v.Apps) != 1 {
+		g.t.Fatalf("cards %+v", v.Apps)
+	}
+	return v.Apps[0]
+}
+
+func (g *appsRig) auditActions() []string { return g.rec.actions() }
+
+// appsPosts are every state-changing POST, with a body that would be valid.
+var appsPosts = []string{"preview", "enable", "reconfirm", "disable", "run", "trial", "approve", "ceiling", "schedule", "delete"}
+
+// Controller resolution 1 (R17): every POST is browserOnly. A bearer
+// request is refused before it reaches the engine, and the refusal is
+// audited (app_refused). One subtest per POST.
+func TestAppsBearerRefusedOnEveryPost(t *testing.T) {
+	for _, op := range appsPosts {
+		t.Run(op, func(t *testing.T) {
+			g := newAppsRig(t)
+			in := g.enable("proj")
+			before := len(g.rec.events)
+			body := `{"needs_hash":"` + in.NeedsHash + `"}`
+			switch op {
+			case "preview", "disable", "run", "trial":
+				body = `{}`
+			case "approve":
+				body = `{"run":"0123456789abcdef","needs_hash":"` + in.NeedsHash + `"}`
+			case "ceiling":
+				body = `{"month":"` + g.now.Format("2006-01") + `","usd":10}`
+			case "schedule":
+				body = `{"hhmm":"08:30"}`
+			case "delete":
+				body = `{"facts_token":"x"}`
+			}
+			path := "/api/projects/proj/apps/fixture/" + op
+			w := g.callAs("POST", path, body, credBearer, "http://"+host)
+			if w.Code != 403 {
+				t.Fatalf("bearer: %d %s", w.Code, w.Body)
+			}
+			if _, msg := errCode(t, w); msg != appsBrowserOnlyMsg {
+				t.Fatalf("message %q", msg)
+			}
+			got := g.rec.events[before:]
+			if len(got) != 1 || got[0].Action != "app_refused" || got[0].Kind != "app" || got[0].Name != "proj/fixture" ||
+				got[0].Actor != "bearer" || !strings.Contains(got[0].Detail, appsPostOps[op]) {
+				t.Fatalf("refusal rows %+v", got)
+			}
+			// A cookie from another origin, or with no Origin, is refused too.
+			g.now = g.now.Add(2 * appsRefuseEvery)
+			for _, origin := range []string{"https://evil.example", ""} {
+				if w := g.callAs("POST", path, body, credCookie, origin); w.Code != 403 {
+					t.Fatalf("cookie from %q: %d %s", origin, w.Code, w.Body)
+				}
+			}
+			after, err := g.st.FindInstance("proj", "fixture")
+			if err != nil || after.Enabled != in.Enabled || after.ScheduleHHMM != in.ScheduleHHMM ||
+				after.CeilingOverride != in.CeilingOverride || after.ApprovedHash != "" {
+				t.Fatalf("a refused POST changed the instance: %+v, %v", after, err)
+			}
+			for _, a := range g.auditActions()[before:] {
+				if a != "app_refused" {
+					t.Fatalf("a refused POST reached the engine: %v", g.auditActions()[before:])
+				}
+			}
+		})
+	}
+}
+
+// The refusal rows are throttled per app and credential kind, and a name
+// that is neither on nor in the catalog for an existing project writes none.
+func TestAppsRefusalRowsBounded(t *testing.T) {
+	g := newAppsRig(t)
+	g.enable("proj")
+	before := len(g.rec.events)
+	for i := 0; i < 5; i++ {
+		g.callAs("POST", "/api/projects/proj/apps/fixture/run", `{}`, credBearer, "http://"+host)
+	}
+	g.callAs("POST", "/api/projects/nope/apps/fixture/run", `{}`, credBearer, "http://"+host)
+	g.callAs("POST", "/api/projects/proj/apps/made-up/run", `{}`, credBearer, "http://"+host)
+	if n := len(g.rec.events) - before; n != 1 {
+		t.Fatalf("refusal rows %d; want 1", n)
+	}
+	g.now = g.now.Add(appsRefuseEvery)
+	g.callAs("POST", "/api/projects/proj/apps/fixture/run", `{}`, credBearer, "http://"+host)
+	if n := len(g.rec.events) - before; n != 2 {
+		t.Fatalf("refusal rows after a second %d; want 2", n)
+	}
+}
+
+// GETs are for the signed-in browser only (R17).
+func TestAppsGetsAreCookieOnly(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	for _, p := range []string{"/api/apps", "/api/projects/proj/apps", "/api/projects/proj/apps/fixture",
+		"/api/projects/proj/apps/fixture/runs", "/api/projects/proj/apps/fixture/runs/" + run.ID,
+		"/api/projects/proj/apps/fixture/runs/" + run.ID + "/report.md", "/api/projects/proj/apps/fixture/export",
+		"/api/projects/proj/apps/fixture/delete-facts"} {
+		if w := g.callAs("GET", p, "", credBearer, ""); w.Code != 403 {
+			t.Errorf("bearer GET %s: %d", p, w.Code)
+		}
+		if w := g.callAs("GET", p, "", credCookie, "https://evil.example"); w.Code != 403 {
+			t.Errorf("cross-origin GET %s: %d", p, w.Code)
+		}
+	}
+}
+
+// Controller resolution 2: preview never writes, whatever it is asked.
+func TestAppsPreviewHasNoSideEffect(t *testing.T) {
+	g := newAppsRig(t)
+	for i := 0; i < 2; i++ {
+		v := g.preview("proj")
+		if v.NeedsHash == "" || v.Summary == "" || v.Version != "1.0.0" || len(v.Sources) != 1 || !v.Sources[0].On ||
+			v.Sources[0].Connection != "prod" || len(v.Params) != 2 || v.Schedule == nil || v.Schedule.HHMM != "07:00" {
+			t.Fatalf("preview %+v", v)
+		}
+	}
+	if list, _ := g.st.ListInstances(); len(list) != 0 || len(g.rec.events) != 0 {
+		t.Fatalf("preview wrote: %d instances, rows %v", len(list), g.auditActions())
+	}
+	if _, err := os.Stat(filepath.Join(g.data, "apps")); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(filepath.Join(g.data, "apps"))
+	for _, e := range ents {
+		if e.IsDir() {
+			t.Fatalf("preview made a folder %s", e.Name())
+		}
+	}
+	// With an instance: the preview reads its stored values, changes nothing.
+	in := g.enable("proj")
+	rows := len(g.rec.events)
+	g.call("POST", "/api/projects/proj/apps/fixture/preview", `{"picks":{"demo":"prod"},"acked":["prod"]}`)
+	after, _ := g.st.GetInstance(in.ID)
+	if after != in || len(g.rec.events) != rows {
+		t.Fatalf("preview changed the instance or wrote a row:\n%+v\n%+v", in, after)
+	}
+	// An unknown app is a 404.
+	if w := g.call("POST", "/api/projects/proj/apps/nope/preview", `{}`); w.Code != 404 {
+		t.Fatalf("unknown app preview: %d", w.Code)
+	}
+}
+
+// Controller resolution 2: enable and reconfirm are bound to the needs hash
+// the preview showed with the same full-access ticks (the "what was shown"
+// binding, like /answer's command hash).
+func TestAppsEnableBoundToShownHash(t *testing.T) {
+	g := newAppsRig(t)
+	g.pmu.Lock()
+	g.projs["proj"] = needs.Project{AWSConnections: []needs.AWSConn{{Name: "sso", Kind: needs.KindSSODirect,
+		AccountID: "111122223333", Region: "us-east-1", FullAccessAck: "ack-digest-1"}},
+		Account: "work", AccountHasToken: true, EffectiveEgress: needs.Egress{Open: true}}
+	g.pmu.Unlock()
+	plain, ticked := g.preview("proj"), g.preview("proj", "sso")
+	if plain.NeedsHash == ticked.NeedsHash || !ticked.Sources[0].AckRequired || !ticked.Sources[0].Acked || plain.Sources[0].Acked {
+		t.Fatalf("the tick is not in the preview: %+v / %+v", plain.Sources, ticked.Sources)
+	}
+	for name, body := range map[string]string{
+		"no hash":                      `{}`,
+		"empty hash":                   `{"needs_hash":""}`,
+		"another hash":                 `{"needs_hash":"` + strings.Repeat("0", 64) + `"}`,
+		"the ticked hash, no tick":     `{"needs_hash":"` + ticked.NeedsHash + `"}`,
+		"the plain hash with the tick": `{"needs_hash":"` + plain.NeedsHash + `","acked":["sso"]}`,
+	} {
+		w := g.call("POST", "/api/projects/proj/apps/fixture/enable", body)
+		if code, _ := errCode(t, w); w.Code != 409 || code != "needs_changed" {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if list, _ := g.st.ListInstances(); len(list) != 0 {
+		t.Fatalf("a refused enable made an instance")
+	}
+	w := g.call("POST", "/api/projects/proj/apps/fixture/enable", `{"needs_hash":"`+ticked.NeedsHash+`","acked":["sso"],"params":{"window_days":14}}`)
+	var v struct{ App appCard }
+	g.decode(w, &v)
+	if v.App.State != "trial" || v.App.StateText != apps.ReasonWaitingApproval || !v.App.Enabled {
+		t.Fatalf("card after enable %+v", v.App)
+	}
+	in, _ := g.st.FindInstance("proj", "fixture")
+	if in.NeedsHash != ticked.NeedsHash || !strings.Contains(in.Acks, "sso") || !strings.Contains(in.Params, "14") {
+		t.Fatalf("stored %+v", in)
+	}
+	// Bad bodies.
+	for _, body := range []string{`{"needs_hash":1}`, `{"extra":1}`, `{} {}`, strings.Repeat(" ", appsBodyMax+1) + "{}"} {
+		if w := g.call("POST", "/api/projects/proj/apps/fixture/disable", body); w.Code != 400 {
+			t.Errorf("body %.20q: %d", body, w.Code)
+		}
+	}
+
+	// Reconfirm: only while waiting, bound the same way.
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+ticked.NeedsHash+`","acked":["sso"]}`); w.Code != 409 {
+		t.Fatalf("reconfirm while not waiting: %d %s", w.Code, w.Body)
+	}
+	if err := g.st.SetPaused(in.ID, apps.PausedNeedReconfirm, "asks for more"); err != nil {
+		t.Fatal(err)
+	}
+	if c := g.card("proj"); c.State != "paused" || len(c.Problems) == 0 || c.Problems[0].Fix != "reconfirm" {
+		t.Fatalf("waiting card %+v", c)
+	}
+	for _, body := range []string{`{}`, `{"needs_hash":"` + ticked.NeedsHash + `"}`} {
+		w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", body)
+		if code, _ := errCode(t, w); w.Code != 409 || code != "needs_changed" {
+			t.Errorf("reconfirm %s: %d %s", body, w.Code, w.Body)
+		}
+	}
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+ticked.NeedsHash+`","acked":["sso"]}`); w.Code != 200 {
+		t.Fatalf("reconfirm: %d %s", w.Code, w.Body)
+	}
+	if got, _ := g.st.GetInstance(in.ID); got.Paused != "" {
+		t.Fatalf("still paused %q", got.Paused)
+	}
+}
+
+// Controller resolution 3: the card offers Approve only for a trial
+// Approvable accepts; approve posts that run and hash, and every refusal has
+// a person's words and a status.
+func TestAppsApproveTrial(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	other := g.enable("other")
+	if c := g.card("proj"); c.State != "trial" || c.ApproveRun != "" || c.StateText != apps.ReasonWaitingApproval {
+		t.Fatalf("new card %+v", c)
+	}
+	bad := g.trialRun(in, store.StateFailed, "crash", map[string]string{"collect": "failed/crash", "think": "not_run/",
+		"check": "not_run/", "report": "not_run/"})
+	if c := g.card("proj"); c.State != "trial" || c.ApproveRun != "" || c.LastTrial == nil || c.LastTrial.ID != bad.ID {
+		t.Fatalf("card after a crashed trial %+v", c)
+	}
+	post := func(run, hash string) *httptest.ResponseRecorder {
+		return g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+run+`","needs_hash":"`+hash+`"}`)
+	}
+	for name, c := range map[string]struct {
+		run, hash, code string
+		status          int
+	}{
+		"incomplete":           {bad.ID, in.NeedsHash, "trial_incomplete", 409},
+		"another project's":    {g.trialRun(other, store.StateSucceeded, "ok", nil).ID, other.NeedsHash, "not_trial_run", 404},
+		"not a run id":         {"../../x", in.NeedsHash, "not_trial_run", 404},
+		"unknown":              {"0123456789abcdef", in.NeedsHash, "not_trial_run", 404},
+		"no hash (good trial)": {"", "", "not_trial_run", 404},
+	} {
+		w := post(c.run, c.hash)
+		if code, msg := errCode(t, w); w.Code != c.status || code != c.code || msg == "" {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	good := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	c := g.card("proj")
+	if c.State != "waiting_approval" || c.ApproveRun != good.ID || c.NeedsHash != in.NeedsHash || c.Approved {
+		t.Fatalf("card after a good trial %+v", c)
+	}
+	for _, h := range []string{"", strings.Repeat("0", 64), in.NeedsHash[:12]} {
+		w := post(good.ID, h)
+		if code, _ := errCode(t, w); w.Code != 409 || code != "needs_changed" {
+			t.Errorf("hash %q: %d %s", h, w.Code, w.Body)
+		}
+	}
+	if got, _ := g.st.GetInstance(in.ID); got.ApprovedHash != "" {
+		t.Fatal("a refused approve approved")
+	}
+	before := len(g.rec.events)
+	w := post(c.ApproveRun, c.NeedsHash)
+	var v struct{ App appCard }
+	g.decode(w, &v)
+	if v.App.State != "approved" || !v.App.Approved {
+		t.Fatalf("card after approve %+v", v.App)
+	}
+	if acts := g.auditActions()[before:]; len(acts) != 1 || acts[0] != "app_approved" {
+		t.Fatalf("audit %v", acts)
+	}
+}
+
+// Controller resolution 4: the card's state follows the E5 order, with the
+// problems derived on read, the runs left, the budget's raise amount, the
+// sign-in and VM lines and the open findings.
+func TestAppsCardStates(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	c := g.card("proj")
+	if c.App != "fixture" || c.Version != "1.0.0" || !c.InCatalog || c.RunNowLeft == nil || *c.RunNowLeft != 3 ||
+		c.Budget == nil || c.Budget.RaiseToUSD != 10 || c.Budget.BaseUSD != 5 || c.Budget.CanRaise ||
+		c.Schedule == nil || !c.Schedule.TimeEditable || c.Schedule.HHMM != "07:00" || c.Schedule.Next == "" ||
+		c.OpenFindings == nil || *c.OpenFindings != 0 || len(c.Problems) != 0 || c.SSOConnections == nil {
+		t.Fatalf("new card %+v", c)
+	}
+	// An unmet need is a problem with its fix, and it clears by itself.
+	g.pmu.Lock()
+	p := g.projs["proj"]
+	g.projs["proj"] = needs.Project{AWSConnections: p.AWSConnections, Account: "work", AccountHasToken: false,
+		EffectiveEgress: needs.Egress{Allow: []string{"api.anthropic.com"}}}
+	g.pmu.Unlock()
+	c = g.card("proj")
+	fixes := map[string]bool{}
+	for _, pr := range c.Problems {
+		fixes[pr.Fix] = pr.Text != ""
+	}
+	if !fixes[needs.FixAddHost] || !fixes[needs.FixOpenAccounts] {
+		t.Fatalf("problems %+v", c.Problems)
+	}
+	g.pmu.Lock()
+	g.projs["proj"] = p
+	g.pmu.Unlock()
+	if c = g.card("proj"); len(c.Problems) != 0 {
+		t.Fatalf("problems did not clear: %+v", c.Problems)
+	}
+	// Running wins over the trial state.
+	running := g.trialRun(in, store.StateRunning, "", map[string]string{"think": "", "check": "", "report": ""})
+	if c = g.card("proj"); c.State != "running" || c.Running == nil || c.Running.ID != running.ID || c.StateText != "Running its trial" {
+		t.Fatalf("running card %+v", c)
+	}
+	running.State, running.Class, running.EndedAt = store.StateFailed, "crash", g.now
+	if err := g.st.UpdateRun(running); err != nil {
+		t.Fatal(err)
+	}
+	// The newest report.json gives the open-finding count.
+	good := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	g.keep(in, good.ID, "report", "report.json", `{"findings":[{"a":1},{"a":2},{"a":3}]}`)
+	if c = g.card("proj"); c.OpenFindings == nil || *c.OpenFindings != 3 || c.FindingsRun != good.ID || c.State != "waiting_approval" {
+		t.Fatalf("findings card %+v", c)
+	}
+	// Approved, then a project change sends it back to trial with its words.
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+good.ID+`","needs_hash":"`+in.NeedsHash+`"}`); w.Code != 200 {
+		t.Fatalf("approve: %d %s", w.Code, w.Body)
+	}
+	if c = g.card("proj"); c.State != "approved" {
+		t.Fatalf("approved card %+v", c)
+	}
+	g.pmu.Lock()
+	g.projs["proj"] = needs.Project{AWSConnections: []needs.AWSConn{{Name: "prod", Kind: needs.KindAssumeRole,
+		AccountID: "210987654321", Region: "us-east-1"}}, Account: "work", AccountHasToken: true, EffectiveEgress: needs.Egress{Open: true}}
+	g.pmu.Unlock()
+	if c = g.card("proj"); c.State != "trial" || c.StateText != apps.ReasonChangedSinceApproval || c.Approved {
+		t.Fatalf("project changed card %+v", c)
+	}
+	// Held: an sso_direct account that cannot be read.
+	g.pmu.Lock()
+	g.projs["proj"] = needs.Project{AWSConnections: []needs.AWSConn{{Name: "prod", Kind: needs.KindSSODirect,
+		AccountUnknown: true, Region: "us-east-1"}}, Account: "work", AccountHasToken: true, EffectiveEgress: needs.Egress{Open: true}}
+	g.pmu.Unlock()
+	if c = g.card("proj"); c.State != "held" || !strings.Contains(c.StateText, "Can't read the AWS account") {
+		t.Fatalf("held card %+v", c)
+	}
+	g.pmu.Lock()
+	g.projs["proj"] = p
+	g.pmu.Unlock()
+	// Paused at the monthly limit: the raise is offered with RaiseToUSD.
+	if err := g.st.SetPaused(in.ID, apps.PausedBudgetCeiling, ""); err != nil {
+		t.Fatal(err)
+	}
+	if c = g.card("proj"); c.State != "paused" || c.Budget == nil || !c.Budget.CanRaise || c.Problems[0].Fix != "raise_ceiling" {
+		t.Fatalf("budget card %+v", c)
+	}
+	if err := g.st.SetPaused(in.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Turned off.
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/disable", ``); w.Code != 200 {
+		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	}
+	if c = g.card("proj"); c.State != "off" || c.Enabled {
+		t.Fatalf("off card %+v", c)
+	}
+	// The project is gone: its own card.
+	g.pmu.Lock()
+	delete(g.projs, "proj")
+	g.pmu.Unlock()
+	var v struct {
+		Apps           []appCard
+		ProjectMissing bool `json:"project_missing"`
+	}
+	g.decode(g.call("GET", "/api/projects/proj/apps", ""), &v)
+	if len(v.Apps) != 1 || v.Apps[0].State != "project_missing" || !v.ProjectMissing {
+		t.Fatalf("project missing %+v", v)
+	}
+}
+
+// The VM line (F5) comes from VMOffByHand through the /api/vm-state cache.
+func TestAppsVMOffByHandCached(t *testing.T) {
+	g := newAppsRig(t)
+	g.enable("proj")
+	calls := 0
+	g.e.VMOffByHand = func(context.Context) bool { calls++; return true }
+	for i := 0; i < 3; i++ {
+		var v struct {
+			Off  bool   `json:"vm_off_by_hand"`
+			Text string `json:"vm_off_text"`
+		}
+		g.decode(g.call("GET", "/api/projects/proj/apps", ""), &v)
+		if !v.Off || v.Text != AppsVMOffText {
+			t.Fatalf("vm line %+v", v)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("VMOffByHand asked %d times; want 1 (cached)", calls)
+	}
+}
+
+// Controller resolution 10: a run named in the URL must belong to the
+// project's instance of the app. Another project's run is "no such run".
+func TestAppsRunOwnership(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	other := g.enable("other")
+	mine := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	theirs := g.trialRun(other, store.StateSucceeded, "ok", nil)
+	g.keep(other, theirs.ID, "report", "report.md", "# their report")
+	for _, p := range []string{"/runs/" + theirs.ID, "/runs/" + theirs.ID + "/report.md", "/runs/0123456789abcdef"} {
+		w := g.call("GET", "/api/projects/proj/apps/fixture"+p, "")
+		if code, _ := errCode(t, w); w.Code != 404 || code != "no_run" || strings.Contains(w.Body.String(), "their report") {
+			t.Errorf("%s: %d %s", p, w.Code, w.Body)
+		}
+	}
+	if w := g.call("GET", "/api/projects/proj/apps/fixture/runs/"+mine.ID, ""); w.Code != 200 {
+		t.Fatalf("own run: %d %s", w.Code, w.Body)
+	}
+	// Paths that are not a run id or not this layout are not found.
+	for _, p := range []string{"/runs/../../other/apps/fixture", "/runs/" + mine.ID + "/state.db", "/runs/" + mine.ID + "/x/report.md",
+		"/runs/" + strings.ToUpper(mine.ID), "/nope"} {
+		if w := g.call("GET", "/api/projects/proj/apps/fixture"+p, ""); w.Code != 404 {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	// The history lists only the instance's own runs.
+	var v struct{ Runs []appRunView }
+	g.decode(g.call("GET", "/api/projects/proj/apps/fixture/runs", ""), &v)
+	if len(v.Runs) != 1 || v.Runs[0].ID != mine.ID {
+		t.Fatalf("runs %+v", v.Runs)
+	}
+}
+
+// Controller resolution 5: the run detail has the steps (a when-false step
+// says so), the map, and the trial measurements next to what the app
+// declares.
+func TestAppsRunDetailMeasurements(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	run := g.trialRun(in, store.StateSucceeded, "ok", map[string]string{"think": "skipped/", "check": "skipped/"})
+	t0 := run.StartedAt
+	g.mints = []broker.Row{
+		{Time: t0.Add(time.Minute), SessionID: "step-1111111111111111", Profile: broker.StepActor(in.ID), Entry: "prod",
+			AccountID: "123456789012", RoleARN: "arn:aws:iam::123456789012:role/reader", Outcome: broker.OutcomeMinted},
+		{Time: t0.Add(2 * time.Minute), SessionID: "step-1111111111111111", Profile: broker.StepActor(in.ID), Entry: "prod",
+			AccountID: "123456789012", RoleARN: "arn:aws:iam::123456789012:role/reader", Outcome: broker.OutcomeMinted},
+		{Time: t0.Add(-time.Hour), SessionID: "step-2222222222222222", Profile: broker.StepActor(in.ID), Entry: "prod",
+			Outcome: broker.OutcomeMinted}, // before the run
+	}
+	g.keep(in, run.ID, "report", "report.md", "# report")
+	var d appRunDetail
+	g.decode(g.call("GET", "/api/projects/proj/apps/fixture/runs/"+run.ID, ""), &d)
+	if d.Run.ID != run.ID || d.Run.Trigger != "trial" || d.NeedsHash != in.NeedsHash || len(d.Steps) != 4 || !d.HasReport {
+		t.Fatalf("detail %+v", d)
+	}
+	for _, s := range d.Steps {
+		switch s.Step {
+		case "think", "check":
+			if s.Text != AppsSkippedStepText || s.State != "skipped" {
+				t.Errorf("skipped step %+v", s)
+			}
+		case "collect":
+			if s.Narrowed || s.PaidRequests != 6 || s.Kind != "code" {
+				t.Errorf("collect %+v", s)
+			}
+		}
+	}
+	if len(d.Map) != 4 || d.Map[1].ID != "think" || d.Map[1].When != "collect.count > 0" || d.Map[1].Text != AppsSkippedStepText ||
+		d.Map[3].Files[0] != "report.md" || d.Map[3].State != "succeeded" {
+		t.Fatalf("map %+v", d.Map)
+	}
+	m := d.Measured
+	if m.HostsReached["ce.us-east-1.amazonaws.com"] != 3 || len(m.DeclaredHosts) != 3 || m.AgentCostUSD != 0.42 || m.AgentBudgetUSD != 1.5 ||
+		len(m.NotNarrowed) != 1 || m.NotNarrowed[0] != "collect" || len(m.Paid) != 1 || m.Paid[0].Requests != 6 ||
+		m.Paid[0].ChargedUSD != 0.06 || m.Paid[0].PerRunRequests != 20 || m.ChargedUSD != 0.06 ||
+		len(m.DeclaredActions["demo"]) != 2 || m.Ledger == nil {
+		t.Fatalf("measured %+v", m)
+	}
+	if len(m.Mints) != 1 || m.Mints[0].Count != 2 || m.Mints[0].Connection != "prod" || m.Mints[0].Outcome != "minted" {
+		t.Fatalf("mints %+v", m.Mints)
+	}
+	// Mints unknown without the audit reader: null, not an empty list.
+	g.e.StepMints = nil
+	var raw struct {
+		Measured map[string]any `json:"measured"`
+	}
+	g.decode(g.call("GET", "/api/projects/proj/apps/fixture/runs/"+run.ID, ""), &raw)
+	if v, ok := raw.Measured["mints"]; !ok || v != nil {
+		t.Fatalf("mints without a reader: %v", raw.Measured["mints"])
+	}
+}
+
+// Controller resolutions 6 and 7: report.md is served as text a page cannot
+// run, and only a plain file with one link within the cap is read; the
+// findings count reads report.json the same way.
+func TestAppsReportServedSafely(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	if w := g.call("GET", "/api/projects/proj/apps/fixture/runs/"+run.ID+"/report.md", ""); w.Code != 404 {
+		t.Fatalf("no report: %d", w.Code)
+	}
+	p := g.keep(in, run.ID, "report", "report.md", "<script>alert(1)</script>")
+	w := g.call("GET", "/api/projects/proj/apps/fixture/runs/"+run.ID+"/report.md", "")
+	h := w.Header()
+	if w.Code != 200 || w.Body.String() != "<script>alert(1)</script>" || h.Get("Content-Security-Policy") != "sandbox" ||
+		h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-store" ||
+		!strings.HasPrefix(h.Get("Content-Type"), "text/plain") {
+		t.Fatalf("report: %d %v %q", w.Code, h, w.Body)
+	}
+	secret := filepath.Join(t.TempDir(), "credentials")
+	if err := os.WriteFile(secret, []byte("aws_secret_access_key = x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A link planted where the report goes is never followed.
+	os.Remove(p)
+	if err := os.Symlink(secret, p); err != nil {
+		t.Fatal(err)
+	}
+	w = g.call("GET", "/api/projects/proj/apps/fixture/runs/"+run.ID+"/report.md", "")
+	if w.Code == 200 || strings.Contains(w.Body.String(), "aws_secret") {
+		t.Fatalf("followed a link: %d %s", w.Code, w.Body)
+	}
+	// A hard link to a host file is refused too.
+	os.Remove(p)
+	if err := os.Link(secret, p); err != nil {
+		t.Fatal(err)
+	}
+	w = g.call("GET", "/api/projects/proj/apps/fixture/runs/"+run.ID+"/report.md", "")
+	if w.Code == 200 || strings.Contains(w.Body.String(), "aws_secret") {
+		t.Fatalf("read a hard link: %d %s", w.Code, w.Body)
+	}
+	// A linked report.json makes the count unknown, never read.
+	j := g.keep(in, run.ID, "report", "report.json", "x")
+	os.Remove(j)
+	if err := os.Symlink(secret, j); err != nil {
+		t.Fatal(err)
+	}
+	if c := g.card("proj"); c.OpenFindings != nil {
+		t.Fatalf("findings through a link: %v", *c.OpenFindings)
+	}
+	// One over the cap is unknown too.
+	os.Remove(j)
+	g.keep(in, run.ID, "report", "report.json", `{"findings":[`+strings.Repeat(`1,`, appsFindingsMax/2)+`1]}`)
+	if c := g.card("proj"); c.OpenFindings != nil {
+		t.Fatalf("findings over the cap: %v", *c.OpenFindings)
+	}
+}
+
+// Controller resolution 8: with no engine, or an engine whose store did not
+// open, every apps endpoint answers the one "apps unavailable" error.
+func TestAppsUnavailableWithoutEngine(t *testing.T) {
+	for name, e := range map[string]*AppsEngine{"nil": nil, "no service": {}, "no store": {Svc: apps.New(apps.Config{})}} {
+		s := &Server{Apps: e}
+		gets := []string{"/api/apps", "/api/projects/proj/apps", "/api/projects/proj/apps/fixture",
+			"/api/projects/proj/apps/fixture/runs", "/api/projects/proj/apps/fixture/runs/0123456789abcdef",
+			"/api/projects/proj/apps/fixture/runs/0123456789abcdef/report.md", "/api/projects/proj/apps/fixture/export",
+			"/api/projects/proj/apps/fixture/delete-facts"}
+		for _, p := range gets {
+			h := s.handleProjectApps
+			if p == "/api/apps" {
+				h = s.handleAppsCatalog
+			}
+			w := do(h, storeReq("GET", p, "", "", credCookie))
+			if code, msg := errCode(t, w); w.Code != 503 || code != "apps_unavailable" || msg != appsUnavailableMsg {
+				t.Errorf("%s: GET %s: %d %s", name, p, w.Code, w.Body)
+			}
+		}
+		for _, op := range appsPosts {
+			w := do(s.handleProjectApps, storeReq("POST", "/api/projects/proj/apps/fixture/"+op, `{}`, "http://"+host, credCookie))
+			if code, _ := errCode(t, w); w.Code != 503 || code != "apps_unavailable" {
+				t.Errorf("%s: POST %s: %d %s", name, op, w.Code, w.Body)
+			}
+			// A bearer is still refused (and nothing is audited: no recorder).
+			if w := do(s.handleProjectApps, storeReq("POST", "/api/projects/proj/apps/fixture/"+op, `{}`, "http://"+host, credBearer)); w.Code != 403 {
+				t.Errorf("%s: bearer POST %s: %d", name, op, w.Code)
+			}
+		}
+	}
+	// No scheduler (a newer CuliBox's store): the runs and the time answer it.
+	g := newAppsRig(t)
+	g.enable("proj")
+	g.e.Sched = nil
+	for _, op := range []string{"run", "trial", "schedule"} {
+		body := `{}`
+		if op == "schedule" {
+			body = `{"hhmm":"08:30"}`
+		}
+		if w := g.call("POST", "/api/projects/proj/apps/fixture/"+op, body); w.Code != 503 {
+			t.Errorf("no scheduler: %s: %d %s", op, w.Code, w.Body)
+		}
+	}
+	if c := g.card("proj"); c.RunNowLeft != nil {
+		t.Fatalf("runs left without a scheduler: %v", *c.RunNowLeft)
+	}
+}
+
+// Run trial starts in trial; Run now is refused there with the gate's words.
+func TestAppsRunNowAndTrial(t *testing.T) {
+	g := newAppsRig(t)
+	g.enable("proj")
+	w := g.call("POST", "/api/projects/proj/apps/fixture/run", `{}`)
+	if code, msg := errCode(t, w); w.Code != 409 || code != "refused" || msg != apps.ReasonWaitingApproval {
+		t.Fatalf("Run now in trial: %d %s", w.Code, w.Body)
+	}
+	w = g.call("POST", "/api/projects/proj/apps/fixture/trial", ``)
+	if w.Code != 202 {
+		t.Fatalf("Run trial: %d %s", w.Code, w.Body)
+	}
+	var v struct{ App appCard }
+	g.decode(w, &v)
+	if v.App.App != "fixture" {
+		t.Fatalf("card %+v", v.App)
+	}
+	if w := g.call("POST", "/api/projects/proj/apps/nope/trial", ``); w.Code != 404 {
+		t.Fatalf("unknown app: %d", w.Code)
+	}
+}
+
+// Controller resolution 9 (R16): the time change goes through the
+// scheduler's Retime (quiet slot + forget) and the service's audited write.
+func TestAppsScheduleTime(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	for _, bad := range []string{`{"hhmm":"7:00"}`, `{"hhmm":"25:00"}`, `{}`} {
+		w := g.call("POST", "/api/projects/proj/apps/fixture/schedule", bad)
+		if code, _ := errCode(t, w); w.Code != 422 || code != "bad_time" {
+			t.Errorf("%s: %d %s", bad, w.Code, w.Body)
+		}
+	}
+	before := len(g.rec.events)
+	var v struct{ App appCard }
+	g.decode(g.call("POST", "/api/projects/proj/apps/fixture/schedule", `{"hhmm":"08:30"}`), &v)
+	if v.App.Schedule == nil || v.App.Schedule.HHMM != "08:30" || v.App.Schedule.Cron != "30 8 * * 1" {
+		t.Fatalf("schedule %+v", v.App.Schedule)
+	}
+	if acts := g.auditActions()[before:]; len(acts) != 1 || acts[0] != "app_schedule" {
+		t.Fatalf("audit %v", acts)
+	}
+	if last, err := g.st.LastSlot(in.ID); err != nil || last.IsZero() {
+		t.Fatalf("no quiet slot noted: %v %v", last, err)
+	}
+}
+
+// Raise, delete facts + delete, and export.
+func TestAppsCeilingDeleteExport(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	month := g.now.Format("2006-01")
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/ceiling", `{"month":"`+month+`","usd":10}`); w.Code != 409 {
+		t.Fatalf("raise with room left: %d %s", w.Code, w.Body)
+	}
+	if err := g.st.AddLedger(in.ID, month, "demo", 500, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.st.SetPaused(in.ID, apps.PausedBudgetCeiling, ""); err != nil {
+		t.Fatal(err)
+	}
+	c := g.card("proj")
+	w := g.call("POST", "/api/projects/proj/apps/fixture/ceiling", `{"month":"`+month+`","usd":`+jsonNum(c.Budget.RaiseToUSD)+`}`)
+	if w.Code != 200 {
+		t.Fatalf("raise: %d %s", w.Code, w.Body)
+	}
+	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	g.keep(in, run.ID, "report", "report.md", "# r")
+	zw := g.call("GET", "/api/projects/proj/apps/fixture/export", "")
+	if zw.Code != 200 || zw.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("export: %d %v", zw.Code, zw.Header())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zw.Body.Bytes()), int64(zw.Body.Len()))
+	if err != nil || len(zr.File) != 1 || !strings.HasSuffix(zr.File[0].Name, "report.md") {
+		t.Fatalf("zip %v %v", err, zr)
+	}
+	var f struct {
+		Runs  int    `json:"runs"`
+		Token string `json:"facts_token"`
+	}
+	g.decode(g.call("GET", "/api/projects/proj/apps/fixture/delete-facts", ""), &f)
+	if f.Runs != 1 || f.Token == "" {
+		t.Fatalf("facts %+v", f)
+	}
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/delete", `{"facts_token":"x"}`); w.Code != 409 {
+		t.Fatalf("delete with another token: %d", w.Code)
+	}
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/delete", `{"facts_token":"`+f.Token+`"}`); w.Code != 200 {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	if _, err := g.st.GetInstance(in.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("still there: %v", err)
+	}
+	if w := g.call("GET", "/api/projects/proj/apps/fixture", ""); w.Code != 404 {
+		t.Fatalf("card after delete: %d", w.Code)
+	}
+}
+
+func jsonNum(f float64) string {
+	b, _ := json.Marshal(f)
+	return string(b)
+}
+
+// GET /api/apps lists the catalog.
+func TestAppsCatalog(t *testing.T) {
+	g := newAppsRig(t)
+	var v struct{ Apps []appCatalogView }
+	g.decode(g.call("GET", "/api/apps", ""), &v)
+	if len(v.Apps) != 1 || v.Apps[0].App != "fixture" || len(v.Apps[0].Steps) != 4 || len(v.Apps[0].Sources) != 1 ||
+		v.Apps[0].Sources[0].PaidAPI == nil || v.Apps[0].Schedule.HHMM != "07:00" {
+		t.Fatalf("catalog %+v", v.Apps)
+	}
+	if w := g.call("POST", "/api/apps", ""); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/apps: %d", w.Code)
+	}
+}
+
+// Every API text a person reads says "project", never "profile".
+func TestAppsWordsSayProject(t *testing.T) {
+	src, err := os.ReadFile("apps_api.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, line := range strings.Split(string(src), "\n") {
+		if strings.Contains(line, `"`) && strings.Contains(strings.ToLower(line), "profile") &&
+			!strings.Contains(line, "SignInProfile") && !strings.Contains(line, "source_profile") {
+			t.Errorf("line %d says profile: %s", i+1, line)
+		}
+	}
+}

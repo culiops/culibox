@@ -66,4 +66,8 @@ func TestServeWiresTheAppsEngine(t *testing.T) {
 			}
 		}
 	}
+	// The apps API (slice F1) is handed the engine, after it started.
+	if k := regexp.MustCompile(`(?m)^\s*srv\.Apps = appsWeb\(appsEng, storeAudit\.StepRows\)$`).FindStringIndex(src); k == nil || k[0] < i {
+		t.Error("main.go does not hand the apps engine to the web API (srv.Apps = appsWeb(appsEng, storeAudit.StepRows)) after startApps")
+	}
 }

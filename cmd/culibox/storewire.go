@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/secretstore"
@@ -47,6 +48,22 @@ func (l *lazyAudit) RecordCred(e broker.CredEvent) error {
 		l.a = a
 	}
 	return l.a.RecordCred(e)
+}
+
+// StepRows reads the credential rows of an app instance's step principals
+// (broker.Audit.StepRows: the apps API's trial measurements), opening
+// audit.db on the first use the same way RecordStore does.
+func (l *lazyAudit) StepRows(actor string, from, to time.Time, limit int) ([]broker.Row, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.a == nil {
+		a, err := broker.OpenAudit(l.path)
+		if err != nil {
+			return nil, fmt.Errorf("audit store: %w", err)
+		}
+		l.a = a
+	}
+	return l.a.StepRows(actor, from, to, limit)
 }
 
 func (l *lazyAudit) Close() error {

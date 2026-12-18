@@ -969,3 +969,50 @@ func TestAppsEngineBeginStopsRunsAtOnce(t *testing.T) {
 		t.Fatalf("%d run(s) reached the runner after Begin returned", got)
 	}
 }
+
+// Slice F1: the web API gets the engine's handles, the one project adapter,
+// the VM-off mark, the step credential rows and the SSO names. An engine
+// whose store did not open gives the API no service, so every apps endpoint
+// answers "apps unavailable".
+func TestAppsWebFromTheEngine(t *testing.T) {
+	d, pj, _ := appsTestDeps(t)
+	mints := func(string, time.Time, time.Time, int) ([]broker.Row, error) { return nil, nil }
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	w := appsWeb(eng, mints)
+	if w.Svc != eng.Svc || w.Sched != eng.Sched || w.Store != eng.Store || w.DataDir != d.dataDir ||
+		w.Audit == nil || w.Project == nil || w.VMOffByHand == nil || w.StepMints == nil || w.SSOConns == nil {
+		t.Fatalf("web engine %+v", w)
+	}
+	if w.VMOffByHand(context.Background()) {
+		t.Fatal("VM off by hand without a box layer")
+	}
+	if _, err := w.Project("proj"); err != nil {
+		t.Fatalf("project adapter: %v", err)
+	}
+	if _, err := w.Project("gone"); !errors.Is(err, apps.ErrNoProject) {
+		t.Fatalf("missing project: %v", err)
+	}
+	// SSO: an sso_direct connection is one; an assume_role one whose source
+	// profile is not an SSO one is not.
+	pj.mu.Lock()
+	pj.conns = append(pj.conns, config.AWSConnection{Name: "sso", AWSBinding: config.AWSBinding{SourceProfile: "sso-p", Region: "eu-west-1", Mode: config.AWSModeSSODirect}})
+	pj.projects["proj"] = config.AgentConfig{Name: "proj", AWSConnections: []string{"main", "sso"}}
+	pj.mu.Unlock()
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "none"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "none"))
+	if got := w.SSOConns("proj", []string{"main", "sso", "nope"}); !slices.Equal(got, []string{"sso"}) {
+		t.Fatalf("SSO connections %v", got)
+	}
+
+	d2, _, _ := appsTestDeps(t)
+	if err := os.MkdirAll(filepath.Join(d2.dataDir, "apps", "apps.db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	broken := startApps(d2)
+	broken.Begin()
+	broken.Wait(time.Second)
+	if w := appsWeb(broken, mints); w.Svc != nil || w.Store != nil || w.Sched != nil {
+		t.Fatalf("web engine on a broken store %+v", w)
+	}
+}

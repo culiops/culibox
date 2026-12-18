@@ -188,6 +188,11 @@ type Server struct {
 	// the confirm dialog (#348). Nil → no /api/link-trust route.
 	LinkTrust LinkTrust
 
+	// Apps is the apps engine behind /api/apps and /api/projects/{p}/apps
+	// (slice F1). The routes always exist: nil, or an engine without its
+	// store, answers every apps endpoint with "apps unavailable".
+	Apps *AppsEngine
+
 	// Library is the CuliBox Library behind /api/library. Nil → no library
 	// routes. Never a typed nil.
 	Library LibraryService
@@ -411,6 +416,8 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("/api/clone-review/", s.handleCloneReview)
 	protected.HandleFunc("/api/profiles", s.handleProfiles)
 	protected.HandleFunc("/api/profiles/", s.handleProfile)
+	protected.HandleFunc("/api/apps", s.handleAppsCatalog)
+	protected.HandleFunc("/api/projects/", s.handleProjectApps)
 	if s.Library != nil {
 		protected.HandleFunc("/api/library", s.handleLibrary)
 		protected.HandleFunc("/api/library/", s.handleLibrarySub)

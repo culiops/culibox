@@ -1,0 +1,1533 @@
+package web
+
+// The apps API (slice F1): the catalog, a project's app instances as cards,
+// the enable / reconfirm summary (preview) and every power confirm of an app
+// (enable, reconfirm, turn off, Run now, Run trial, approve, raise the
+// monthly limit, change the run time, delete), the export and delete facts,
+// and the run history with each run's steps, map, trial measurements and
+// report.
+//
+// Rules (plan §4 F1, §8, rulings R11/R16/R17, controller resolutions):
+//   - GETs are for the signed-in browser only (cookie + same origin); every
+//     POST is browserOnly (cookie + strict same origin) and a refusal is
+//     audited (app_refused, throttled), because each is a power confirm (§11).
+//   - A confirm is bound to what was shown: enable and reconfirm post the
+//     needs hash of the preview with the same full-access ticks, approve
+//     posts the trial run and the hash the card showed, delete posts the
+//     facts token, the limit raise posts the amount shown.
+//   - A run, step or app named in the URL must belong to the project's
+//     instance; another project's run is "no such run".
+//   - Every file read from an instance or run folder goes through an os.Root
+//     with no link followed, one hard link, a size cap (state.OpenPlain): the
+//     run folders hold what step boxes (and the macOS VM) wrote.
+//   - No engine (the apps store could not be opened): every endpoint answers
+//     the one "apps unavailable" error.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/schedule"
+	"github.com/culiops/culibox/internal/apps/state"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/datacompat"
+)
+
+const (
+	appsUnavailableMsg = "apps are not available: the apps store could not be opened (the CuliBox log says why)"
+	appsBrowserOnlyMsg = "changing an app needs this page's signed-in browser session"
+	appsReadOnlyMsg    = "apps are read from the web UI"
+	appsFailedMsg      = "the app could not be changed; the CuliBox log has the reason"
+	appsNoRunMsg       = "no such run of this app"
+	// AppsVMOffText is the card's line for a box VM the person stopped by
+	// hand (founder F5).
+	AppsVMOffText = "Box VM is off: scheduled runs are skipped"
+	// AppsSkippedStepText is a step whose `when` was false (slice E m1).
+	AppsSkippedStepText = "did not run: its condition was false"
+
+	appsBodyMax      = 16 << 10
+	appsFindingsMax  = 4 << 20 // report.json read for the open-finding count
+	appsRunsDefault  = 50
+	appsRunsMax      = 200
+	appsFindingsRuns = 20  // ended runs looked at for the newest report.json
+	appsMintsMax     = 500 // credential rows read for one run
+	appsRefuseEvery  = time.Second
+	appsActor        = storeActor
+	appsRefusedKind  = "app"
+	appsRefusedWhat  = "app_refused"
+)
+
+var (
+	appNameRe = regexp.MustCompile(manifest.NamePattern)
+	appRunRe  = regexp.MustCompile(`^[0-9a-f]{16}$`)
+)
+
+// AppsEngine is the apps engine the API calls; cmd/culibox fills it from the
+// running engine. Svc or Store nil (the apps store could not be opened):
+// every apps endpoint answers "apps unavailable". Sched nil (a newer
+// CuliBox's store, read only): Run now, Run trial and the time change answer
+// it too, and the cards have no runs-left count.
+type AppsEngine struct {
+	Svc     *apps.Service
+	Sched   *schedule.Scheduler
+	Store   *store.Store
+	DataDir string
+	// Audit records the refusals (app_refused); the confirms are audited by
+	// the engine itself. Nil: refusals are not recorded.
+	Audit apps.Recorder
+	// Project is the one project adapter (R13), with the headless token read:
+	// the card's problems and gate. Nil: every project reads as missing.
+	Project func(string) (needs.Project, error)
+	// VMOffByHand is appsEngine.VMOffByHand (founder F5), served cached like
+	// /api/vm-state. Nil: never off.
+	VMOffByHand func(context.Context) bool
+	// StepMints reads the credential rows of an instance's step principals in
+	// a time range (broker.Audit.StepRows). Nil: the minted credentials are
+	// unknown.
+	StepMints func(actor string, from, to time.Time, limit int) ([]broker.Row, error)
+	// SSOConns names those of the project's connections that sign in through
+	// IAM Identity Center (the founder's F2 line). Nil: none known.
+	SSOConns func(project string, conns []string) []string
+	// Location is the host zone the schedule runs in (D7); nil = time.Local.
+	Location *time.Location
+	// Now is the clock; nil = time.Now.
+	Now func() time.Time
+
+	vm       vmStateCache
+	refuseMu sync.Mutex
+	refused  map[string]time.Time
+	pruned   time.Time
+}
+
+func (e *AppsEngine) available() bool { return e != nil && e.Svc != nil && e.Store != nil }
+
+func (e *AppsEngine) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
+}
+
+func (e *AppsEngine) loc() *time.Location {
+	if e.Location != nil {
+		return e.Location
+	}
+	return time.Local
+}
+
+// appsRoute is one path under /api/projects/{project}/apps.
+type appsRoute struct {
+	project, app, op, run, file string
+}
+
+// parseAppsRoute splits /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md]]]].
+// A project name has no "/". The app must be an app name, the run 16 hex.
+func parseAppsRoute(path string) (appsRoute, bool) {
+	rest, ok := strings.CutPrefix(path, "/api/projects/")
+	if !ok {
+		return appsRoute{}, false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 || parts[0] == "" || len(parts[0]) > 128 || parts[1] != "apps" {
+		return appsRoute{}, false
+	}
+	rt := appsRoute{project: parts[0]}
+	switch len(parts) {
+	case 2:
+		return rt, true
+	case 6:
+		if parts[5] != "report.md" {
+			return appsRoute{}, false
+		}
+		rt.file = parts[5]
+		fallthrough
+	case 5:
+		if parts[3] != "runs" || !appRunRe.MatchString(parts[4]) {
+			return appsRoute{}, false
+		}
+		rt.run = parts[4]
+		fallthrough
+	case 4:
+		rt.op = parts[3]
+		if rt.op == "" {
+			return appsRoute{}, false
+		}
+		fallthrough
+	case 3:
+		rt.app = parts[2]
+	default:
+		return appsRoute{}, false
+	}
+	if !appNameRe.MatchString(rt.app) {
+		return appsRoute{}, false
+	}
+	return rt, true
+}
+
+// appsPostOps are the POSTs, with the words of their refusal row.
+var appsPostOps = map[string]string{
+	"preview":   "look at what it asks for",
+	"enable":    "turn on",
+	"reconfirm": "confirm the new needs",
+	"disable":   "turn off",
+	"run":       "Run now",
+	"trial":     "Run trial",
+	"approve":   "approve the trial",
+	"ceiling":   "raise the monthly limit",
+	"schedule":  "change the run time",
+	"delete":    "delete with its data",
+}
+
+// appsGetOps are the GETs below an app.
+var appsGetOps = map[string]bool{"": true, "runs": true, "export": true, "delete-facts": true}
+
+// handleAppsCatalog serves GET /api/apps: the apps this CuliBox has.
+func (s *Server) handleAppsCatalog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if credKindOf(r) != credCookie || !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, appsReadOnlyMsg)
+		return
+	}
+	e := s.Apps
+	if !e.available() {
+		writeErrCode(w, http.StatusServiceUnavailable, appsUnavailableMsg, "apps_unavailable")
+		return
+	}
+	out := []appCatalogView{}
+	if cat := e.Svc.Catalog(); cat != nil {
+		list, _ := cat.List() // a broken app folder is left out (the log has it)
+		for _, a := range list {
+			out = append(out, catalogView(a.Name, a.Version, a.Manifest, e.loc(), e.now()))
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
+}
+
+// handleProjectApps serves everything under /api/projects/{p}/apps.
+func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
+	rt, ok := parseAppsRoute(r.URL.Path)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	e := s.Apps
+	switch r.Method {
+	case http.MethodPost:
+		what, ok := appsPostOps[rt.op]
+		if !ok || rt.run != "" {
+			writeErr(w, http.StatusNotFound, "not found")
+			return
+		}
+		if credKindOf(r) != credCookie || !strictSameOrigin(r) {
+			e.refusal(r, rt, what)
+			writeErr(w, http.StatusForbidden, appsBrowserOnlyMsg)
+			return
+		}
+	case http.MethodGet:
+		if (rt.run == "" && !appsGetOps[rt.op]) || (rt.run != "" && rt.op != "runs") || (rt.app == "" && rt.op != "") {
+			writeErr(w, http.StatusNotFound, "not found")
+			return
+		}
+		if credKindOf(r) != credCookie || !sameOrigin(r) {
+			writeErr(w, http.StatusForbidden, appsReadOnlyMsg)
+			return
+		}
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !e.available() {
+		writeErrCode(w, http.StatusServiceUnavailable, appsUnavailableMsg, "apps_unavailable")
+		return
+	}
+	if r.Method == http.MethodPost {
+		e.post(w, r, rt)
+		return
+	}
+	switch {
+	case rt.app == "":
+		e.list(w, r, rt.project)
+	case rt.file != "":
+		e.report(w, rt)
+	case rt.run != "":
+		e.runDetail(w, rt)
+	case rt.op == "runs":
+		e.runs(w, r, rt)
+	case rt.op == "export":
+		e.export(w, rt)
+	case rt.op == "delete-facts":
+		e.deleteFacts(w, rt)
+	default:
+		e.one(w, r, rt)
+	}
+}
+
+// refusal records a POST that was not from this page's signed-in browser,
+// at most once a second per app and credential kind, and only for an app
+// that is on in the project or one the catalog has for a project that
+// exists, so a caller making up names cannot grow the audit store.
+func (e *AppsEngine) refusal(r *http.Request, rt appsRoute, what string) {
+	if e == nil || e.Audit == nil || !e.available() || rt.app == "" {
+		return
+	}
+	if _, err := e.Store.FindInstance(rt.project, rt.app); err != nil {
+		cat := e.Svc.Catalog()
+		if cat == nil {
+			return
+		}
+		if _, ok := cat.Get(rt.app); !ok || e.Project == nil {
+			return
+		}
+		if _, err := e.Project(rt.project); err != nil {
+			return
+		}
+	}
+	cred := credName(r)
+	key := rt.project + "/" + rt.app + "|" + cred
+	now := e.now()
+	e.refuseMu.Lock()
+	if e.refused == nil {
+		e.refused = map[string]time.Time{}
+	}
+	if now.Sub(e.pruned) >= appsRefuseEvery {
+		e.pruned = now
+		for k, t := range e.refused {
+			if now.Sub(t) >= appsRefuseEvery {
+				delete(e.refused, k)
+			}
+		}
+	}
+	if t, ok := e.refused[key]; ok && now.Sub(t) < appsRefuseEvery {
+		e.refuseMu.Unlock()
+		return
+	}
+	e.refused[key] = now
+	e.refuseMu.Unlock()
+	if err := e.Audit.RecordCred(broker.CredEvent{Action: appsRefusedWhat, Kind: appsRefusedKind,
+		Name: rt.project + "/" + rt.app, Actor: cred,
+		Detail: what + ": not from this page's signed-in browser session"}); err != nil {
+		log.Printf("apps: the refusal row could not be written: %v", err)
+	}
+}
+
+// ---- requests ----
+
+type appsConfirmReq struct {
+	Picks     map[string]string `json:"picks"`
+	Acked     []string          `json:"acked"`
+	Params    map[string]any    `json:"params"`
+	NeedsHash string            `json:"needs_hash"`
+}
+
+// decodeAppsBody decodes one JSON object of at most appsBodyMax bytes with no
+// unknown field. An empty body is {} (the POSTs that carry nothing).
+func decodeAppsBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, appsBodyMax))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return false
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		raw = []byte("{}")
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil || dec.Decode(&json.RawMessage{}) != io.EOF {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return false
+	}
+	return true
+}
+
+func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) {
+	svc := e.Svc
+	switch rt.op {
+	case "preview":
+		var req struct {
+			Picks map[string]string `json:"picks"`
+			Acked []string          `json:"acked"`
+		}
+		if !decodeAppsBody(w, r, &req) {
+			return
+		}
+		res, err := svc.PreviewAcked(rt.project, rt.app, req.Picks, req.Acked)
+		if err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, e.previewView(rt, res))
+		return
+	case "enable", "reconfirm":
+		var req appsConfirmReq
+		if !decodeAppsBody(w, r, &req) {
+			return
+		}
+		var err error
+		if rt.op == "enable" {
+			_, err = svc.EnableAcked(rt.project, rt.app, req.Picks, req.Acked, req.Params, req.NeedsHash, appsActor)
+		} else {
+			err = svc.ReconfirmAcked(rt.project, rt.app, req.Picks, req.Acked, req.Params, req.NeedsHash, appsActor)
+		}
+		if err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+	case "disable":
+		if !decodeAppsBody(w, r, &struct{}{}) {
+			return
+		}
+		if err := svc.Disable(rt.project, rt.app, appsActor); err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+	case "run", "trial":
+		if !decodeAppsBody(w, r, &struct{}{}) {
+			return
+		}
+		if e.Sched == nil {
+			writeErrCode(w, http.StatusServiceUnavailable, appsUnavailableMsg, "apps_unavailable")
+			return
+		}
+		in, err := e.instance(rt)
+		if err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+		if rt.op == "run" {
+			err = e.Sched.RunNow(in.ID, appsActor)
+		} else {
+			err = e.Sched.RunTrial(in.ID, appsActor)
+		}
+		if err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+		e.writeCard(w, r, rt, http.StatusAccepted)
+		return
+	case "approve":
+		var req struct {
+			Run       string `json:"run"`
+			NeedsHash string `json:"needs_hash"`
+		}
+		if !decodeAppsBody(w, r, &req) {
+			return
+		}
+		if !appRunRe.MatchString(req.Run) {
+			writeAppsErr(w, apps.ErrNotTrialRun)
+			return
+		}
+		if err := svc.Approve(rt.project, rt.app, req.Run, req.NeedsHash, appsActor); err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+	case "ceiling":
+		var req struct {
+			Month string  `json:"month"`
+			USD   float64 `json:"usd"`
+		}
+		if !decodeAppsBody(w, r, &req) {
+			return
+		}
+		if err := svc.RaiseCeiling(rt.project, rt.app, req.Month, req.USD, appsActor); err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+	case "schedule":
+		var req struct {
+			HHMM string `json:"hhmm"`
+		}
+		if !decodeAppsBody(w, r, &req) {
+			return
+		}
+		if e.Sched == nil {
+			writeErrCode(w, http.StatusServiceUnavailable, appsUnavailableMsg, "apps_unavailable")
+			return
+		}
+		in, err := e.instance(rt)
+		if err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+		// Under the scheduler's lock, with its quiet-slot note and forget
+		// (R16, E1 carry), so the change never runs a slot twice in a day.
+		err = e.Sched.Retime(in.ID, func() error {
+			_, err := svc.SetScheduleTime(rt.project, rt.app, req.HHMM, appsActor)
+			return err
+		})
+		if err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+	case "delete":
+		var req struct {
+			FactsToken string `json:"facts_token"`
+		}
+		if !decodeAppsBody(w, r, &req) {
+			return
+		}
+		if err := svc.Delete(rt.project, rt.app, req.FactsToken, appsActor); err != nil {
+			writeAppsErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+		return
+	}
+	e.writeCard(w, r, rt, http.StatusOK)
+}
+
+// writeCard answers a POST with the app's card as it is now.
+func (e *AppsEngine) writeCard(w http.ResponseWriter, r *http.Request, rt appsRoute, status int) {
+	in, err := e.instance(rt)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	p, perr := e.project(rt.project)
+	writeJSON(w, status, map[string]any{"app": e.card(r.Context(), in, p, perr)})
+}
+
+// writeAppsErr maps an engine error to the coded reply the page acts on. The
+// engine's errors are words a person reads; anything else is one fixed line
+// (the text can name a path), logged.
+func writeAppsErr(w http.ResponseWriter, err error) {
+	var ref *schedule.Refused
+	type code struct {
+		target error
+		status int
+		code   string
+	}
+	if errors.As(err, &ref) {
+		writeErrCode(w, http.StatusConflict, ref.Reason, "refused")
+		return
+	}
+	for _, c := range []code{
+		{apps.ErrNoProject, http.StatusNotFound, "project_missing"},
+		{apps.ErrNoSuchApp, http.StatusNotFound, "no_such_app"},
+		{apps.ErrNoInstance, http.StatusNotFound, "not_on"},
+		{apps.ErrNotTrialRun, http.StatusNotFound, "not_trial_run"},
+		{apps.ErrNeedsChanged, http.StatusConflict, "needs_changed"},
+		{apps.ErrNeedsPick, http.StatusUnprocessableEntity, "needs_pick"},
+		{apps.ErrAlreadyEnabled, http.StatusConflict, "already_on"},
+		{apps.ErrBadParam, http.StatusUnprocessableEntity, "bad_param"},
+		{apps.ErrNotPaused, http.StatusConflict, "not_waiting"},
+		{apps.ErrFactsChanged, http.StatusConflict, "facts_changed"},
+		{apps.ErrCeilingMismatch, http.StatusConflict, "ceiling_changed"},
+		{apps.ErrBadMonth, http.StatusConflict, "bad_month"},
+		{apps.ErrNoCeiling, http.StatusConflict, "no_ceiling"},
+		{apps.ErrNothingToRaise, http.StatusConflict, "nothing_to_raise"},
+		{apps.ErrCeilingAlreadyRaised, http.StatusConflict, "already_raised"},
+		{apps.ErrTrialIncomplete, http.StatusConflict, "trial_incomplete"},
+		{apps.ErrTrialOutdated, http.StatusConflict, "trial_outdated"},
+		{apps.ErrApproveReconfirm, http.StatusConflict, "reconfirm_first"},
+		{apps.ErrBadTime, http.StatusUnprocessableEntity, "bad_time"},
+		{apps.ErrTimeFixed, http.StatusConflict, "time_fixed"},
+	} {
+		if errors.Is(err, c.target) {
+			msg := c.target.Error()
+			if c.target == apps.ErrBadParam {
+				msg = err.Error() // names the setting the request sent
+			}
+			writeErrCode(w, c.status, msg, c.code)
+			return
+		}
+	}
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeErrCode(w, http.StatusNotFound, apps.ErrNoInstance.Error(), "not_on")
+	case errors.Is(err, store.ErrBusy):
+		writeErrCode(w, http.StatusConflict, "this app is running; wait for the run to end", "busy")
+	case errors.Is(err, datacompat.ErrNewer):
+		writeErrCode(w, http.StatusConflict, "a newer CuliBox made the apps store, so apps can be looked at but not changed", "read_only")
+	case errors.Is(err, apps.ErrStoredChoices):
+		log.Printf("apps: %v", err)
+		writeErrCode(w, http.StatusInternalServerError, apps.ErrStoredChoices.Error()+" (the CuliBox log has the reason)", "stored_choices")
+	default:
+		log.Printf("apps: %v", err)
+		writeErrCode(w, http.StatusInternalServerError, appsFailedMsg, "failed")
+	}
+}
+
+// instance is the project's instance of the route's app (ErrNoInstance).
+func (e *AppsEngine) instance(rt appsRoute) (store.Instance, error) {
+	in, err := e.Store.FindInstance(rt.project, rt.app)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Instance{}, apps.ErrNoInstance
+	}
+	return in, err
+}
+
+func (e *AppsEngine) project(name string) (needs.Project, error) {
+	if e.Project == nil {
+		return needs.Project{}, apps.ErrNoProject
+	}
+	return e.Project(name)
+}
+
+// ---- views ----
+
+// AppsProblem is one thing in the way of an app, with the fix the card
+// offers (a needs.Fix* kind, "reconfirm", "raise_ceiling", or none).
+type AppsProblem struct {
+	Kind       string `json:"kind"`
+	Text       string `json:"text"`
+	Fix        string `json:"fix,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Host       string `json:"host,omitempty"`
+	Connection string `json:"connection,omitempty"`
+}
+
+type appSignInView struct {
+	Text          string   `json:"text"`
+	Fix           string   `json:"fix"`
+	SourceProfile string   `json:"source_profile"`
+	Slot          string   `json:"slot,omitempty"`
+	Until         string   `json:"until,omitempty"`
+	Connections   []string `json:"connections"`
+}
+
+type appBudgetView struct {
+	Month      string  `json:"month"`
+	SpentUSD   float64 `json:"spent_usd"`
+	CeilingUSD float64 `json:"ceiling_usd"`
+	BaseUSD    float64 `json:"base_usd"`
+	RaiseToUSD float64 `json:"raise_to_usd"`
+	Raised     bool    `json:"raised"`
+	// CanRaise: the app is paused at its monthly limit and this month was not
+	// raised yet (the raise is once a month).
+	CanRaise bool `json:"can_raise"`
+}
+
+type appScheduleView struct {
+	Cron         string `json:"cron"`    // the line it runs on
+	Default      string `json:"default"` // the manifest's
+	HHMM         string `json:"hhmm"`    // its time of day, "" when it has none
+	TimeEditable bool   `json:"time_editable"`
+	Missed       string `json:"missed"`
+	Next         string `json:"next,omitempty"` // RFC 3339, host offset
+	Zone         string `json:"zone"`           // the host zone's abbreviation at Next
+}
+
+type appRunView struct {
+	ID         string  `json:"id"`
+	Trigger    string  `json:"trigger"`
+	State      string  `json:"state"`
+	Class      string  `json:"class,omitempty"`
+	Reason     string  `json:"reason,omitempty"`
+	Slot       string  `json:"slot,omitempty"`
+	Created    string  `json:"created"`
+	Started    string  `json:"started,omitempty"`
+	Ended      string  `json:"ended,omitempty"`
+	AppVersion string  `json:"app_version,omitempty"`
+	CostUSD    float64 `json:"cost_usd"`
+}
+
+// appCard is one instance on the project page (F2 reads it).
+type appCard struct {
+	App            string `json:"app"`
+	Project        string `json:"project"`
+	Version        string `json:"version"`
+	CatalogVersion string `json:"catalog_version,omitempty"`
+	InCatalog      bool   `json:"in_catalog"`
+	Summary        string `json:"summary,omitempty"`
+	Enabled        bool   `json:"enabled"`
+	// State, in the E5 card order: project_missing, off, paused, running,
+	// held, approved, waiting_approval, trial. StateText is its words.
+	State       string `json:"state"`
+	StateText   string `json:"state_text"`
+	Paused      string `json:"paused,omitempty"`
+	PauseReason string `json:"pause_reason,omitempty"`
+	Approved    bool   `json:"approved"`
+	// ApproveRun and NeedsHash are what Approve posts (waiting_approval).
+	ApproveRun     string           `json:"approve_run,omitempty"`
+	NeedsHash      string           `json:"needs_hash,omitempty"`
+	Running        *appRunView      `json:"running,omitempty"`
+	LastRun        *appRunView      `json:"last_run,omitempty"`
+	LastTrial      *appRunView      `json:"last_trial,omitempty"`
+	Problems       []AppsProblem    `json:"problems"`
+	SignIn         *appSignInView   `json:"sign_in,omitempty"`
+	RunNowLeft     *int             `json:"run_now_left"`
+	Budget         *appBudgetView   `json:"budget,omitempty"`
+	Schedule       *appScheduleView `json:"schedule,omitempty"`
+	OpenFindings   *int             `json:"open_findings"`
+	FindingsRun    string           `json:"findings_run,omitempty"`
+	SSOConnections []string         `json:"sso_connections"`
+}
+
+func rfc(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Format(time.RFC3339)
+}
+
+func runView(r store.Run) *appRunView {
+	return &appRunView{ID: r.ID, Trigger: r.Trigger, State: r.State, Class: r.Class, Reason: r.Reason,
+		Slot: rfc(r.Slot), Created: rfc(r.CreatedAt), Started: rfc(r.StartedAt), Ended: rfc(r.EndedAt),
+		AppVersion: r.AppVersion, CostUSD: r.CostUSD}
+}
+
+// list serves GET /api/projects/{p}/apps: the project's instances as cards.
+func (e *AppsEngine) list(w http.ResponseWriter, r *http.Request, project string) {
+	all, err := e.Store.ListInstances()
+	if err != nil {
+		log.Printf("apps: listing instances: %v", err)
+		writeErrCode(w, http.StatusInternalServerError, "the apps could not be read; the CuliBox log has the reason", "failed")
+		return
+	}
+	p, perr := e.project(project)
+	cards := []appCard{}
+	for _, in := range all {
+		if in.Project == project {
+			cards = append(cards, e.card(r.Context(), in, p, perr))
+		}
+	}
+	out := map[string]any{"apps": cards, "project_missing": errors.Is(perr, apps.ErrNoProject),
+		"vm_off_by_hand": false}
+	if off, ok := e.vmOff(r.Context()); !ok {
+		return // the client is gone
+	} else if off {
+		out["vm_off_by_hand"], out["vm_off_text"] = true, AppsVMOffText
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// one serves GET /api/projects/{p}/apps/{app}: one card.
+func (e *AppsEngine) one(w http.ResponseWriter, r *http.Request, rt appsRoute) {
+	e.writeCard(w, r, rt, http.StatusOK)
+}
+
+// vmOff is VMOffByHand through the /api/vm-state cache; ok false when the
+// client went away first.
+func (e *AppsEngine) vmOff(ctx context.Context) (bool, bool) {
+	if e.VMOffByHand == nil {
+		return false, true
+	}
+	v, ok := e.vm.get(ctx, func(ctx context.Context) string {
+		if e.VMOffByHand(ctx) {
+			return "off"
+		}
+		return ""
+	})
+	return v == "off", ok
+}
+
+// card builds an instance's card. p and perr are its project, read once.
+func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Project, perr error) appCard {
+	c := appCard{App: in.App, Project: in.Project, Version: in.Version, Enabled: in.Enabled,
+		Paused: in.Paused, PauseReason: in.PauseReason, Problems: []AppsProblem{}, SSOConnections: []string{}}
+	cat := e.Svc.Catalog()
+	if cat != nil {
+		if a, ok := cat.Get(in.App); ok {
+			c.InCatalog, c.CatalogVersion, c.Summary = true, a.Version, a.Manifest.Summary
+			c.Schedule = scheduleView(a.Manifest.Schedule, in.ScheduleHHMM, e.loc(), e.now())
+		}
+	}
+	runs, err := e.Store.ListRuns(in.ID, appsRunsDefault)
+	if err != nil {
+		log.Printf("apps: runs of %s/%s: %v", in.Project, in.App, err)
+	}
+	var trial *store.Run
+	for i := range runs {
+		r := runs[i]
+		if i == 0 {
+			c.LastRun = runView(r)
+		}
+		if r.State == store.StateRunning && c.Running == nil {
+			c.Running = runView(r)
+		}
+		if r.Trigger == store.TriggerTrial && trial == nil {
+			trial = &runs[i]
+			c.LastTrial = runView(r)
+		}
+	}
+	c.OpenFindings, c.FindingsRun = e.findings(in, runs)
+	if e.Sched != nil {
+		if n, err := e.Sched.RunNowLeft(in.ID); err == nil {
+			c.RunNowLeft = &n
+		}
+	}
+	if b, err := e.Svc.Budget(in.Project, in.App); err == nil && b.HasCeiling {
+		c.Budget = &appBudgetView{Month: b.Month, SpentUSD: b.SpentUSD, CeilingUSD: b.CeilingUSD, BaseUSD: b.BaseUSD,
+			RaiseToUSD: b.RaiseToUSD, Raised: b.Raised, CanRaise: in.Paused == apps.PausedBudgetCeiling && !b.Raised}
+	}
+	if !c.InCatalog {
+		c.Problems = append(c.Problems, AppsProblem{Kind: "app_missing",
+			Text: "This CuliBox no longer has this app, so it does not run; delete it to remove its data"})
+	}
+	if errors.Is(perr, apps.ErrNoProject) {
+		c.State = "project_missing"
+		c.StateText = "The project of this app no longer exists, so it does not run; delete the app to remove its data"
+		return c
+	}
+	if in.Paused != "" {
+		c.Problems = append(c.Problems, pauseProblem(in, c.Budget))
+	}
+	// The live needs (R12: problems are derived on read, so they clear by
+	// themselves) and the E5 gate.
+	var lv apps.Live
+	switch m, err := apps.ConfirmedManifest(in); {
+	case perr != nil:
+		log.Printf("apps: project of %s/%s: %v", in.Project, in.App, perr)
+		c.Problems = append(c.Problems, AppsProblem{Kind: "project_unreadable",
+			Text: "The project of this app could not be read; the CuliBox log has the reason"})
+	case err != nil:
+		c.Problems = append(c.Problems, AppsProblem{Kind: "stored_choices", Text: apps.ErrStoredChoices.Error()})
+	default:
+		res, _, err := apps.LiveNeeds(m, p, in)
+		if err != nil {
+			c.Problems = append(c.Problems, AppsProblem{Kind: "stored_choices", Text: apps.ErrStoredChoices.Error()})
+			break
+		}
+		lv.Hash = res.NeedsHash
+		for _, u := range res.Unmet {
+			if u.Kind == needs.UnmetAccountUnread && lv.Hold == "" {
+				lv.Hold = u.Text
+			}
+			c.Problems = append(c.Problems, AppsProblem{Kind: u.Kind, Text: u.Text, Fix: u.Fix,
+				Source: u.Source, Host: u.Host, Connection: u.Connection})
+		}
+		c.SSOConnections = e.ssoConns(in.Project, res)
+	}
+	if e.Sched != nil && in.Enabled && in.Paused == "" {
+		if pr, ok := e.Sched.SignInProblem(in.ID); ok {
+			c.SignIn = &appSignInView{Text: pr.Text, Fix: pr.Fix, SourceProfile: pr.SignInProfile,
+				Slot: rfc(pr.Slot), Until: rfc(pr.Until), Connections: pr.Connections}
+		}
+	}
+	open, why := apps.ApprovalDecision(in, lv)
+	c.Approved = open
+	switch {
+	case !in.Enabled:
+		c.State, c.StateText = "off", "Turned off: it does not run until you turn it on again"
+	case in.Paused != "":
+		c.State, c.StateText = "paused", pauseWords(in)
+	case c.Running != nil:
+		c.State, c.StateText = "running", "Running now"
+		if c.Running.Trigger == store.TriggerTrial {
+			c.StateText = "Running its trial"
+		}
+	case lv.Hold != "":
+		c.State, c.StateText = "held", lv.Hold
+	case open:
+		c.State, c.StateText = "approved", "Approved: it runs on its schedule, and Run now works"
+	default:
+		c.State, c.StateText = "trial", why
+		if trial != nil && trial.State != store.StateRunning {
+			if hash, err := e.Svc.Approvable(in.Project, in.App, trial.ID); err == nil {
+				c.State, c.StateText = "waiting_approval", "Your trial ran: look at what it did, then approve it"
+				c.ApproveRun, c.NeedsHash = trial.ID, hash
+			}
+		}
+	}
+	return c
+}
+
+// pauseWords are the card's words for a paused instance.
+func pauseWords(in store.Instance) string {
+	if in.PauseReason != "" {
+		return "Paused: " + in.PauseReason
+	}
+	switch in.Paused {
+	case apps.PausedNeedReconfirm:
+		return "Paused: confirm what this app asks for now"
+	case apps.PausedBudgetCeiling:
+		return "Paused: this month's paid-API limit is reached"
+	case apps.PausedMigrationFailed:
+		return "Paused: its data could not be moved to the new version; it runs again with the next version"
+	}
+	return "Paused"
+}
+
+func pauseProblem(in store.Instance, b *appBudgetView) AppsProblem {
+	pr := AppsProblem{Kind: in.Paused, Text: pauseWords(in)}
+	switch in.Paused {
+	case apps.PausedNeedReconfirm:
+		pr.Fix = "reconfirm"
+	case apps.PausedBudgetCeiling:
+		if b != nil && b.CanRaise {
+			pr.Fix = "raise_ceiling"
+		}
+	}
+	return pr
+}
+
+// ssoConns names the connections of res that sign in through IAM Identity
+// Center.
+func (e *AppsEngine) ssoConns(project string, res *needs.Resolution) []string {
+	out := []string{}
+	if e.SSOConns == nil || res == nil {
+		return out
+	}
+	var names []string
+	for _, st := range res.Sources {
+		if st.On && st.AWS && !slices.Contains(names, st.Connection) {
+			names = append(names, st.Connection)
+		}
+	}
+	if len(names) == 0 {
+		return out
+	}
+	if got := e.SSOConns(project, names); got != nil {
+		out = got
+	}
+	return out
+}
+
+func scheduleView(sch manifest.Schedule, hhmm string, loc *time.Location, now time.Time) *appScheduleView {
+	v := &appScheduleView{Cron: schedule.CronLine(sch.Default, hhmm), Default: sch.Default, Missed: sch.Missed}
+	if def := apps.ScheduleTime(sch.Default); def != "" {
+		v.TimeEditable, v.HHMM = true, def
+		if hhmm != "" {
+			v.HHMM = hhmm
+		}
+	}
+	if next, err := schedule.NextSlot(sch, hhmm, now, loc); err == nil && !next.IsZero() {
+		v.Next, v.Zone = rfc(next.In(loc)), next.In(loc).Format("MST")
+	}
+	return v
+}
+
+// ---- files ----
+
+// openInstanceRoot opens the instance folder through its id (16 hex, never a
+// path from the request). A folder that is not there is fs.ErrNotExist.
+func (e *AppsEngine) openInstanceRoot(in store.Instance) (*os.Root, error) {
+	dir, err := apps.InstanceDir(e.DataDir, in.ID)
+	if err != nil {
+		return nil, err
+	}
+	return os.OpenRoot(dir)
+}
+
+// readRunFile reads runs/<run>/<step>/<name> under root through the safe
+// open (R11): no link followed, a regular file with one hard link, at most
+// max bytes (state.ErrTooLarge past it, also when it grew). Run folders hold
+// what step boxes and the macOS VM wrote.
+func readRunFile(root *os.Root, run, step, name string, max int64) ([]byte, error) {
+	if !appRunRe.MatchString(run) || !appNameRe.MatchString(step) {
+		return nil, fs.ErrNotExist
+	}
+	f, err := state.OpenPlain(root, filepath.Join("runs", run, step, name), max)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, state.ErrTooLarge
+	}
+	return b, nil
+}
+
+// stepIDs are the distinct step ids of a run's rows, last added first.
+func stepIDs(rows []store.Step) []string {
+	var out []string
+	for i := len(rows) - 1; i >= 0; i-- {
+		if !slices.Contains(out, rows[i].Step) {
+			out = append(out, rows[i].Step)
+		}
+	}
+	return out
+}
+
+// findings is the open-finding count of the newest report.json among the
+// instance's ended runs: the length of its "findings" list. No report.json
+// at all is 0; one that cannot be read safely or parsed is unknown (nil).
+func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string) {
+	zero := 0
+	root, err := e.openInstanceRoot(in)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &zero, ""
+	}
+	if err != nil {
+		return nil, ""
+	}
+	defer root.Close()
+	looked := 0
+	for _, r := range runs {
+		if r.State == store.StateRunning || r.State == store.StateSkipped {
+			continue
+		}
+		if looked++; looked > appsFindingsRuns {
+			break
+		}
+		steps, err := e.Store.ListSteps(r.ID)
+		if err != nil {
+			return nil, r.ID
+		}
+		for _, st := range stepIDs(steps) {
+			b, err := readRunFile(root, r.ID, st, "report.json", appsFindingsMax)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, r.ID
+			}
+			var doc struct {
+				Findings []json.RawMessage `json:"findings"`
+			}
+			if json.Unmarshal(b, &doc) != nil {
+				return nil, r.ID
+			}
+			n := len(doc.Findings)
+			return &n, r.ID
+		}
+	}
+	return &zero, ""
+}
+
+// report serves GET …/runs/{run}/report.md as text a page cannot run
+// (writeLibraryText's headers): the newest step of the run that kept one.
+func (e *AppsEngine) report(w http.ResponseWriter, rt appsRoute) {
+	in, run, ok := e.ownRun(w, rt)
+	if !ok {
+		return
+	}
+	steps, err := e.Store.ListSteps(run.ID)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	root, err := e.openInstanceRoot(in)
+	if err == nil {
+		defer root.Close()
+		for _, st := range stepIDs(steps) {
+			b, err := readRunFile(root, run.ID, st, "report.md", state.MaxReportBytes)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				log.Printf("apps: report of run %s: %v", run.ID, err)
+				writeErrCode(w, http.StatusUnprocessableEntity, "this run's report could not be read safely (a link, not a plain file, or too large)", "report_unsafe")
+				return
+			}
+			writeLibraryText(w, b)
+			return
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		writeAppsErr(w, err)
+		return
+	}
+	writeErrCode(w, http.StatusNotFound, "this run has no report", "no_report")
+}
+
+// ownRun is the route's run, only when it belongs to the project's instance
+// of the route's app (another project's run is "no such run").
+func (e *AppsEngine) ownRun(w http.ResponseWriter, rt appsRoute) (store.Instance, store.Run, bool) {
+	in, err := e.instance(rt)
+	if err != nil {
+		writeAppsErr(w, err)
+		return in, store.Run{}, false
+	}
+	run, err := e.Store.GetRun(rt.run)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && run.InstanceID != in.ID) {
+		writeErrCode(w, http.StatusNotFound, appsNoRunMsg, "no_run")
+		return in, run, false
+	}
+	if err != nil {
+		writeAppsErr(w, err)
+		return in, run, false
+	}
+	return in, run, true
+}
+
+// export serves GET …/export: a zip of state.db and the kept reports
+// (state.Export, every file through the safe open).
+func (e *AppsEngine) export(w http.ResponseWriter, rt appsRoute) {
+	in, err := e.instance(rt)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	dir, err := apps.InstanceDir(e.DataDir, in.ID)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	lw := &lazyZipWriter{w: w, name: "culibox-app-" + in.App + ".zip"}
+	if _, err := state.Export(lw, dir); err != nil {
+		log.Printf("apps: export of %s/%s: %v", in.Project, in.App, err)
+		if !lw.started {
+			writeErrCode(w, http.StatusInternalServerError, "the export could not be made; the CuliBox log has the reason", "failed")
+		}
+		return
+	}
+	if !lw.started {
+		lw.head()
+	}
+}
+
+// lazyZipWriter sends the zip headers with the first byte, so an export that
+// fails before it can still answer with an error.
+type lazyZipWriter struct {
+	w       http.ResponseWriter
+	name    string
+	started bool
+}
+
+func (l *lazyZipWriter) head() {
+	l.started = true
+	h := l.w.Header()
+	h.Set("Content-Type", "application/zip")
+	h.Set("Content-Disposition", `attachment; filename="`+l.name+`"`)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	l.w.WriteHeader(http.StatusOK)
+}
+
+func (l *lazyZipWriter) Write(p []byte) (int, error) {
+	if !l.started {
+		l.head()
+	}
+	return l.w.Write(p)
+}
+
+// deleteFacts serves GET …/delete-facts: the numbers the delete warning shows
+// and the token the delete posts back.
+func (e *AppsEngine) deleteFacts(w http.ResponseWriter, rt appsRoute) {
+	f, token, err := e.Svc.DeleteFacts(rt.project, rt.app)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": f.Runs, "first_run": rfc(f.FirstRun), "last_run": rfc(f.LastRun),
+		"reports": f.Reports, "state_bytes": f.StateBytes, "facts_token": token})
+}
+
+// runs serves GET …/runs[?limit=n]: the run history, newest first, skipped
+// slots included.
+func (e *AppsEngine) runs(w http.ResponseWriter, r *http.Request, rt appsRoute) {
+	in, err := e.instance(rt)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	limit := appsRunsDefault
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			writeErr(w, http.StatusBadRequest, "bad limit")
+			return
+		}
+		limit = min(n, appsRunsMax)
+	}
+	list, err := e.Store.ListRuns(in.ID, limit)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	out := []*appRunView{}
+	for _, x := range list {
+		out = append(out, runView(x))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": out})
+}
+
+// ---- run detail ----
+
+type appStepView struct {
+	Step         string  `json:"step"`
+	Attempt      int     `json:"attempt"`
+	Kind         string  `json:"kind,omitempty"`
+	State        string  `json:"state"`
+	Class        string  `json:"class,omitempty"`
+	Reason       string  `json:"reason,omitempty"`
+	Text         string  `json:"text,omitempty"` // AppsSkippedStepText for a `when` that was false
+	CostUSD      float64 `json:"cost_usd"`
+	PaidRequests int     `json:"paid_requests"`
+	Narrowed     bool    `json:"narrowed"`
+	Started      string  `json:"started,omitempty"`
+	Ended        string  `json:"ended,omitempty"`
+}
+
+type appMapStep struct {
+	ID      string   `json:"id"`
+	Kind    string   `json:"kind"`
+	Inputs  []string `json:"inputs"`
+	When    string   `json:"when,omitempty"`
+	Sources string   `json:"sources,omitempty"`
+	Files   []string `json:"files"`
+	// State is the step's last attempt in this run ("" when it has no row).
+	State string `json:"state"`
+	Class string `json:"class,omitempty"`
+	Text  string `json:"text,omitempty"`
+}
+
+type appPaidView struct {
+	Source         string  `json:"source"`
+	Name           string  `json:"name"`
+	Requests       int     `json:"requests"`
+	ChargedUSD     float64 `json:"charged_usd"`
+	USDPerRequest  float64 `json:"usd_per_request"`
+	PerRunRequests int     `json:"per_run_requests"`
+	PerMonthUSD    float64 `json:"per_month_usd"`
+}
+
+type appMintView struct {
+	Connection string `json:"connection"`
+	Outcome    string `json:"outcome"`
+	AccountID  string `json:"account_id,omitempty"`
+	RoleARN    string `json:"role_arn,omitempty"`
+	FullAccess bool   `json:"full_access"`
+	Count      int    `json:"count"`
+}
+
+// appMeasured is what a run really did next to what the app declares (plan
+// §8 A2, F4): the trial card's measurements.
+type appMeasured struct {
+	HostsReached    map[string]int      `json:"hosts_reached"` // D16 tunnel counts by host
+	DeclaredHosts   []string            `json:"declared_hosts"`
+	Paid            []appPaidView       `json:"paid"`
+	ChargedUSD      float64             `json:"charged_usd"`
+	Ledger          *appBudgetView      `json:"ledger,omitempty"` // this month's paid-API money, trials included
+	AgentCostUSD    float64             `json:"agent_cost_usd"`
+	AgentBudgetUSD  float64             `json:"agent_budget_usd"` // the agent steps' own caps, together
+	NotNarrowed     []string            `json:"not_narrowed"`     // steps whose AWS credentials were not limited
+	DeclaredActions map[string][]string `json:"declared_actions"` // AWS actions by source
+	// Mints are the credentials the run's step principals were minted or
+	// refused (broker audit), by connection and outcome; nil when unknown.
+	Mints []appMintView `json:"mints"`
+}
+
+type appRunDetail struct {
+	Run       *appRunView   `json:"run"`
+	NeedsHash string        `json:"needs_hash,omitempty"`
+	Model     string        `json:"model,omitempty"`
+	Retries   int           `json:"agent_retries"`
+	Check     string        `json:"check_result,omitempty"`
+	Steps     []appStepView `json:"steps"`
+	Map       []appMapStep  `json:"map"`
+	Measured  appMeasured   `json:"measured"`
+	HasReport bool          `json:"has_report"`
+}
+
+// runManifest is the manifest the run ran: the confirmed one when the
+// versions match, else the catalog's of that version, else nil.
+func (e *AppsEngine) runManifest(in store.Instance, run store.Run) *manifest.Manifest {
+	if run.AppVersion == in.Version {
+		if m, err := apps.ConfirmedManifest(in); err == nil {
+			return m
+		}
+	}
+	if cat := e.Svc.Catalog(); cat != nil {
+		if a, ok := cat.Get(in.App); ok && a.Version == run.AppVersion {
+			return a.Manifest
+		}
+	}
+	return nil
+}
+
+// runDetail serves GET …/runs/{run}: the steps, classes, reasons, cost, the
+// map and the measurements. Reasons are the runner's words; a recreate
+// command lives only in the log (Outcome.Err).
+func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
+	in, run, ok := e.ownRun(w, rt)
+	if !ok {
+		return
+	}
+	rows, err := e.Store.ListSteps(run.ID)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	m := e.runManifest(in, run)
+	kind := map[string]string{}
+	if m != nil {
+		for _, st := range m.Steps {
+			kind[st.ID] = st.Kind
+		}
+	}
+	d := appRunDetail{Run: runView(run), NeedsHash: run.NeedsHash, Model: run.Model, Retries: run.AgentRetries,
+		Check: run.CheckResult, Steps: []appStepView{}, Map: []appMapStep{}}
+	last := map[string]store.Step{}
+	for _, st := range rows {
+		v := appStepView{Step: st.Step, Attempt: st.Attempt, Kind: kind[st.Step], State: st.State, Class: st.Class,
+			Reason: st.Reason, CostUSD: st.CostUSD, PaidRequests: st.PaidRequests, Narrowed: !st.NotNarrowed,
+			Started: rfc(st.StartedAt), Ended: rfc(st.EndedAt)}
+		if st.State == store.StateSkipped {
+			v.Text = AppsSkippedStepText
+		}
+		d.Steps = append(d.Steps, v)
+		last[st.Step] = st
+	}
+	if m != nil {
+		for _, st := range m.Steps {
+			ms := appMapStep{ID: st.ID, Kind: st.Kind, Inputs: append([]string{}, st.Inputs...), When: st.When,
+				Sources: st.Sources, Files: append([]string{}, st.Files...)}
+			if row, ok := last[st.ID]; ok {
+				ms.State, ms.Class = row.State, row.Class
+				if row.State == store.StateSkipped {
+					ms.Text = AppsSkippedStepText
+				}
+			}
+			d.Map = append(d.Map, ms)
+		}
+	}
+	d.Measured = e.measured(in, run, rows, m)
+	if root, err := e.openInstanceRoot(in); err == nil {
+		for _, st := range stepIDs(rows) {
+			if f, err := state.OpenPlain(root, filepath.Join("runs", run.ID, st, "report.md"), state.MaxReportBytes); err == nil {
+				f.Close()
+				d.HasReport = true
+				break
+			}
+		}
+		root.Close()
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (e *AppsEngine) measured(in store.Instance, run store.Run, rows []store.Step, m *manifest.Manifest) appMeasured {
+	ms := appMeasured{HostsReached: map[string]int{}, DeclaredHosts: []string{}, Paid: []appPaidView{},
+		NotNarrowed: []string{}, DeclaredActions: map[string][]string{}, AgentCostUSD: run.CostUSD}
+	_ = json.Unmarshal([]byte(run.Tunnels), &ms.HostsReached)
+	if ms.HostsReached == nil {
+		ms.HostsReached = map[string]int{}
+	}
+	paid := map[string]int{}
+	_ = json.Unmarshal([]byte(run.PaidRequests), &paid)
+	for _, st := range rows {
+		if st.NotNarrowed && !slices.Contains(ms.NotNarrowed, st.Step) {
+			ms.NotNarrowed = append(ms.NotNarrowed, st.Step)
+		}
+	}
+	if m != nil {
+		var on []string
+		_ = json.Unmarshal([]byte(in.SourcesOn), &on)
+		hosts := map[string]bool{}
+		for _, name := range on {
+			src, ok := m.Sources[name]
+			if !ok {
+				continue
+			}
+			for _, h := range src.Egress {
+				hosts[h] = true
+			}
+			if src.AWS != nil {
+				ms.DeclaredActions[name] = append([]string{}, src.AWS.Actions...)
+			}
+			if pa := src.PaidAPI; pa != nil {
+				n := paid[name]
+				usd := math.Round(float64(n)*pa.USDPerRequest*1e6) / 1e6
+				ms.Paid = append(ms.Paid, appPaidView{Source: name, Name: pa.Name, Requests: n, ChargedUSD: usd,
+					USDPerRequest: pa.USDPerRequest, PerRunRequests: pa.PerRunRequests, PerMonthUSD: pa.PerMonthUSD})
+				ms.ChargedUSD += usd
+			}
+		}
+		for _, st := range m.Steps {
+			if st.Kind == "agent" {
+				ms.AgentBudgetUSD += st.Limits.USD
+				for _, h := range needs.AgentHosts {
+					hosts[h] = true
+				}
+			}
+		}
+		for h := range hosts {
+			ms.DeclaredHosts = append(ms.DeclaredHosts, h)
+		}
+		sort.Strings(ms.DeclaredHosts)
+		sort.Slice(ms.Paid, func(i, j int) bool { return ms.Paid[i].Source < ms.Paid[j].Source })
+	}
+	if b, err := e.Svc.Budget(in.Project, in.App); err == nil && b.HasCeiling {
+		ms.Ledger = &appBudgetView{Month: b.Month, SpentUSD: b.SpentUSD, CeilingUSD: b.CeilingUSD, BaseUSD: b.BaseUSD,
+			RaiseToUSD: b.RaiseToUSD, Raised: b.Raised, CanRaise: in.Paused == apps.PausedBudgetCeiling && !b.Raised}
+	}
+	ms.Mints = e.mints(in, run)
+	return ms
+}
+
+// mints are the credential rows of the instance's step principals while the
+// run ran (one instance runs one run at a time, so the time range is the
+// run's), grouped by connection, outcome and full access; nil when unknown.
+func (e *AppsEngine) mints(in store.Instance, run store.Run) []appMintView {
+	if e.StepMints == nil || run.StartedAt.IsZero() {
+		if e.StepMints != nil {
+			return []appMintView{}
+		}
+		return nil
+	}
+	end := run.EndedAt
+	if end.IsZero() {
+		end = e.now()
+	}
+	rows, err := e.StepMints(broker.StepActor(in.ID), run.StartedAt, end, appsMintsMax)
+	if err != nil {
+		log.Printf("apps: credentials of run %s: %v", run.ID, err)
+		return nil
+	}
+	out := []appMintView{}
+	idx := map[string]int{}
+	for _, r := range rows {
+		full := r.FullAccess != ""
+		key := fmt.Sprintf("%s|%s|%s|%s|%t", r.Entry, r.Outcome, r.AccountID, r.RoleARN, full)
+		if i, ok := idx[key]; ok {
+			out[i].Count++
+			continue
+		}
+		idx[key] = len(out)
+		out = append(out, appMintView{Connection: r.Entry, Outcome: string(r.Outcome), AccountID: r.AccountID,
+			RoleARN: r.RoleARN, FullAccess: full, Count: 1})
+	}
+	return out
+}
+
+// ---- catalog and preview ----
+
+type appParamView struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Optional bool   `json:"optional"`
+	Default  any    `json:"default,omitempty"`
+	Label    string `json:"label,omitempty"`
+	Value    any    `json:"value,omitempty"` // the instance's stored value
+}
+
+type appSourceView struct {
+	Name    string       `json:"name"`
+	Label   string       `json:"label,omitempty"`
+	Actions []string     `json:"aws_actions"`
+	Egress  []string     `json:"egress"`
+	PaidAPI *appPaidView `json:"paid_api,omitempty"`
+}
+
+type appCatalogView struct {
+	App      string           `json:"app"`
+	Version  string           `json:"version"`
+	Summary  string           `json:"summary"`
+	Schedule *appScheduleView `json:"schedule"`
+	Sources  []appSourceView  `json:"sources"`
+	Steps    []appMapStep     `json:"steps"`
+	Params   []appParamView   `json:"params"`
+}
+
+func paramsView(m *manifest.Manifest, stored string) []appParamView {
+	have := map[string]any{}
+	_ = json.Unmarshal([]byte(stored), &have)
+	out := []appParamView{}
+	for name, p := range m.Params {
+		out = append(out, appParamView{Name: name, Type: p.Type, Optional: p.Optional, Default: p.Default,
+			Label: p.Label, Value: have[name]})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func catalogView(name, version string, m *manifest.Manifest, loc *time.Location, now time.Time) appCatalogView {
+	v := appCatalogView{App: name, Version: version, Summary: m.Summary, Schedule: scheduleView(m.Schedule, "", loc, now),
+		Sources: []appSourceView{}, Steps: []appMapStep{}, Params: paramsView(m, "")}
+	for n, src := range m.Sources {
+		sv := appSourceView{Name: n, Label: src.Label, Actions: []string{}, Egress: append([]string{}, src.Egress...)}
+		if src.AWS != nil {
+			sv.Actions = append(sv.Actions, src.AWS.Actions...)
+		}
+		if pa := src.PaidAPI; pa != nil {
+			sv.PaidAPI = &appPaidView{Source: n, Name: pa.Name, USDPerRequest: pa.USDPerRequest,
+				PerRunRequests: pa.PerRunRequests, PerMonthUSD: pa.PerMonthUSD}
+		}
+		v.Sources = append(v.Sources, sv)
+	}
+	sort.Slice(v.Sources, func(i, j int) bool { return v.Sources[i].Name < v.Sources[j].Name })
+	for _, st := range m.Steps {
+		v.Steps = append(v.Steps, appMapStep{ID: st.ID, Kind: st.Kind, Inputs: append([]string{}, st.Inputs...),
+			When: st.When, Sources: st.Sources, Files: append([]string{}, st.Files...)})
+	}
+	return v
+}
+
+type appPreviewSource struct {
+	Name        string `json:"name"`
+	Label       string `json:"label,omitempty"`
+	On          bool   `json:"on"`
+	AWS         bool   `json:"aws"`
+	Connection  string `json:"connection,omitempty"`
+	AccountID   string `json:"account_id,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Narrowed    bool   `json:"narrowed"`
+	AckRequired bool   `json:"ack_required"`
+	Acked       bool   `json:"acked"`
+}
+
+type appPick struct {
+	Source  string   `json:"source"`
+	Options []string `json:"options"`
+}
+
+// appPreview is the enable / reconfirm summary (F3 reads it). NeedsHash is
+// what enable or reconfirm posts back, with the same acked ticks.
+type appPreview struct {
+	App            string             `json:"app"`
+	Version        string             `json:"version"`
+	NeedsHash      string             `json:"needs_hash"`
+	Summary        string             `json:"summary"`
+	Sources        []appPreviewSource `json:"sources"`
+	Picks          []appPick          `json:"picks"`
+	Unmet          []AppsProblem      `json:"unmet"`
+	Actions        []string           `json:"actions"`
+	Hosts          []string           `json:"hosts"`
+	Agent          bool               `json:"agent"`
+	Params         []appParamView     `json:"params"`
+	Schedule       *appScheduleView   `json:"schedule,omitempty"`
+	SSOConnections []string           `json:"sso_connections"`
+	// Instance says whether the app is on or waiting in this project.
+	Enabled bool   `json:"enabled"`
+	Paused  string `json:"paused,omitempty"`
+}
+
+// previewView is the preview reply. It reads (the instance's stored values),
+// never writes.
+func (e *AppsEngine) previewView(rt appsRoute, res *needs.Resolution) appPreview {
+	v := appPreview{App: rt.app, NeedsHash: res.NeedsHash, Summary: res.Summary, Sources: []appPreviewSource{},
+		Picks: []appPick{}, Unmet: []AppsProblem{}, Actions: append([]string{}, res.Actions...),
+		Hosts: append([]string{}, res.Hosts...), Agent: res.Agent, Params: []appParamView{}}
+	for _, st := range res.Sources {
+		v.Sources = append(v.Sources, appPreviewSource{Name: st.Name, Label: st.Label, On: st.On, AWS: st.AWS,
+			Connection: st.Connection, AccountID: st.AccountID, Kind: st.Kind, Narrowed: st.Narrowed,
+			AckRequired: st.AckRequired, Acked: st.Acked})
+	}
+	for _, p := range res.Picks {
+		v.Picks = append(v.Picks, appPick{Source: p.Source, Options: append([]string{}, p.Options...)})
+	}
+	for _, u := range res.Unmet {
+		v.Unmet = append(v.Unmet, AppsProblem{Kind: u.Kind, Text: u.Text, Fix: u.Fix, Source: u.Source,
+			Host: u.Host, Connection: u.Connection})
+	}
+	stored, hhmm := "", ""
+	if in, err := e.Store.FindInstance(rt.project, rt.app); err == nil {
+		stored, hhmm, v.Enabled, v.Paused = in.Params, in.ScheduleHHMM, in.Enabled, in.Paused
+	}
+	if cat := e.Svc.Catalog(); cat != nil {
+		if a, ok := cat.Get(rt.app); ok {
+			v.Version = a.Version
+			v.Params = paramsView(a.Manifest, stored)
+			v.Schedule = scheduleView(a.Manifest.Schedule, hhmm, e.loc(), e.now())
+		}
+	}
+	v.SSOConnections = e.ssoConns(rt.project, res)
+	return v
+}
