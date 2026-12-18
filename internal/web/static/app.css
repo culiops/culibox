@@ -3195,6 +3195,16 @@
     #app-enable-modal .banner { gap: 8px; }
     #app-enable-modal .banner > p { margin: 0; }
     #app-enable-modal .field { display: flex; flex-direction: column; gap: 6px; }
+    /* Delete an app (apps phase 1, F5; pfv-appsdelete.js): the same chrome as Turn on, as wide as a phone allows, its body scrolling between
+       the head and the foot. Delete is the kit's red button (.btn.dgr) in the foot; Export is the one filled button of the body. */
+    #app-delete-modal { width: 520px; max-width: calc(100vw - 24px); max-height: calc(100vh - 40px); }
+    #app-delete-modal[open] { display: flex; flex-direction: column; }
+    #app-delete-modal #appdel-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #app-delete-modal .dbd.pad > * { margin: 0 0 12px; overflow-wrap: anywhere; }
+    #app-delete-modal .dbd.pad > *:last-child { margin-bottom: 0; }
+    #app-delete-modal ul { margin: 0; padding-left: 18px; line-height: 1.5; }
+    #app-delete-modal .appdel-export { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+    #app-delete-modal .appdel-export > p { margin: 0; }
     #desk-modal { width: 460px; max-width: calc(100vw - 24px); }
     #desk-modal #desk-text { margin: 0 0 12px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
     #desk-modal #desk-path-row { margin: 0 0 10px; }

@@ -696,3 +696,56 @@ test("the Library's app row opens the Apps block of the project it is on (deskto
   await q.box.pfappOpenFromLibrary({ kind: "app", name: "cost-watch", on_in: [] });
   assert.ok(q.calls.includes("openSettings:manage"));
 });
+
+// F5: Delete is the card's quiet last line, through F5's delete hook (pfv-appsdelete.js); without the hook, no button. It is never in the
+// actions row that holds Run trial, Approve or Run now, so a hurried click on a run button cannot land on it.
+test("Delete…: a quiet button of its own on every card, apart from the run buttons, through F5's delete hook; none without the hook", async () => {
+  const cards = [card(), card({ app: "a-approved", state: "approved", approved: true }), card({ app: "a-running", state: "running" }), card({ app: "an-off", state: "off", enabled: false }),
+    card({ app: "a-missing", state: "project_missing" })];
+  let t = await show({ appsList: list(...cards) });
+  for (const c of cards) assert.strictEqual(btn(cardOf(t, c.app), "Delete…"), undefined, "no hook: no button");
+  t = await show({ appsList: list(...cards) });
+  const seen = [];
+  t.run("pfappRegisterHook")("delete", (c) => seen.push([c.app, c.project]));
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  for (const c of cards) {
+    const el = cardOf(t, c.app);
+    const b = btn(el, "Delete…");
+    assert.ok(b, c.app + " has Delete…");
+    assert.strictEqual(b.getAttribute("aria-label"), "Delete " + c.app);
+    assert.strictEqual(b.type, "button");
+    // Not in the run buttons' row, nor on the line of any other control.
+    for (const acts of byCls(el, "pfapp-acts")) assert.ok(!acts.contains(b), "not in the actions row");
+    assert.ok(byCls(el, "pfapp-del")[0].contains(b), "on its own line");
+    assert.deepStrictEqual(byCls(el, "pfapp-del")[0].children.length, 1, "alone on it");
+    assert.ok(!/delete/i.test(runBtns(el).filter((x) => x !== b).map((x) => x.textContent).join(" ")), "no other button says delete");
+  }
+  btn(cardOf(t, "a-running"), "Delete…").click();
+  assert.deepStrictEqual(seen, [["a-running", "infra-prod"]], "the hook gets the card");
+});
+
+test("Delete…: it is the last thing on the card, after the run button and a refusal's words, and a busy card does not open it", async () => {
+  const t = await show({ appsList: list(card({ state: "approved", approved: true })) });
+  const seen = [];
+  t.run("pfappRegisterHook")("delete", (c) => seen.push(c.app));
+  t.box.postFail = Object.assign(new Error("the app is running"), { status: 409 });
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  btn(cardOf(t, "cost-watch"), "Run now (3 left today)").click();
+  await tick();
+  const el = cardOf(t, "cost-watch");
+  const kids = el.children;
+  assert.ok(byCls(el, "pfv-ferr").length === 1);
+  assert.strictEqual(kids[kids.length - 1], byCls(el, "pfapp-del")[0], "last child");
+  assert.ok(kids.indexOf(byCls(el, "pfv-ferr")[0]) < kids.indexOf(byCls(el, "pfapp-del")[0]));
+  // While a POST of the card is out, the button is off (the busy guard of every control of the card).
+  let release;
+  t.box.postHold = new Promise((r) => { release = r; });
+  t.box.postFail = null;
+  btn(cardOf(t, "cost-watch"), "Run now (3 left today)").click();
+  await tick();
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Delete…").disabled, true);
+  release();
+  await tick();
+});

@@ -22,7 +22,7 @@
 // A running app, or one just asked to run, is read again this often; "just asked" lasts PFAPP_WATCH_MS (the run may not show at once).
 const PFAPP_POLL_MS = 4000;
 const PFAPP_WATCH_MS = 30000;
-const PFAPP_HOOK_NAMES = ["confirm", "enable", "runDetail", "runs"];
+const PFAPP_HOOK_NAMES = ["confirm", "enable", "runDetail", "runs", "delete"];
 
 // pfappState: the project whose apps are held, and the last list answer for it ({apps, vm_off_by_hand, vm_off_text} or {error}); null until read.
 const pfappState = { name: "", list: null };
@@ -40,7 +40,7 @@ let pfappWatchUntil = 0;
 // Approve panel: {app, run, hash, lines}, lines null while the trial is read), sso (profile -> the sign-in flow's state for ssoFlowNodes).
 const pfappUI = { busy: {}, errs: {}, approve: null, sso: new Map(), ssoStarting: new Set(), ssoTimers: new Set() };
 // The hooks later tasks fill: confirm(card, problem) opens F3's reconfirm / choose-a-connection dialog, enable(project, app) F3's Turn on,
-// runDetail(card, run) F4's run detail, runs(card) F4's run history (apprun.js).
+// runDetail(card, run) F4's run detail, runs(card) F4's run history (apprun.js), delete(card) F5's export-and-delete dialog (pfv-appsdelete.js).
 const pfappHooks = {};
 // The hooks already said to be missing on the console (once each, pfappNoHook).
 const pfappHookWarned = new Set();
@@ -278,6 +278,15 @@ function pfappCard(c, m, phone) {
     const p = pfvMk("p", "pfv-ferr", err);
     p.setAttribute("role", "alert");
     el.append(p);
+  }
+  // F5: Delete is the card's last, quiet line: apart from the run buttons, never in their row. The dialog it opens has the export first.
+  if (pfappHooks.delete) {
+    const del = pfvMk("p", "pfapp-del t-sm");
+    const b = pfappBtn("Delete…", "btn btn-ghost btn-sm", () => pfappHooks.delete(c));
+    b.setAttribute("aria-label", "Delete " + v.app);
+    b.disabled = busy;
+    del.append(b);
+    el.append(del);
   }
   return el;
 }

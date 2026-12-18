@@ -357,6 +357,7 @@
   #pf-apps-block .pfapp-app p { margin: 0; overflow-wrap: anywhere; }
   #pf-apps-block .pfapp-warn { color: var(--warn); }
   #pf-apps-block .pfapp-acts { margin-top: 4px; }
+  #pf-apps-block .pfapp-app p.pfapp-del { margin-top: 8px; }
   #pf-apps-block .pfapp-app .btn { min-height: var(--tap); }
   #pf-apps-block .pfapp-approve { display: grid; gap: 4px; margin-top: 4px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
   /* app.css's phone `.chip` (the terminal chip bar's: 44px tall, bordered) is not scoped to #term-chips, so it reaches the kit chip too; the

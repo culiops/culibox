@@ -82,6 +82,11 @@ const NEW_GLOBALS = {
     appRunHistory: "function", appRunRow: "function", appRunDuration: "function", appRunNodes: "function", appRunMeasures: "function", appRunHead: "function",
     appRunCanApprove: "function", appRunOutputText: "function" },
   "apprun.js": { apprunOpen: "function" },
+  // F5: pfv-appsdelete.js reads the dialog's model bare; pfv-apps.js's delete hook opens pfappdelOpen.
+  "appsdelete.js": { appsDelNew: "function", appsDelAsk: "function", appsDelTake: "function", appsDelFail: "function", appsDelReady: "function",
+    appsDelView: "function", appsDelExported: "function", appsDelSkip: "function", appsDelConfirmBody: "function", appsDelRefused: "function",
+    appsDelExportPath: "function", appsDelBytes: "function" },
+  "pfv-appsdelete.js": { pfappdelOpen: "function" },
 };
 
 // A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).
