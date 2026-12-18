@@ -222,6 +222,27 @@ func TestValidate(t *testing.T) {
 		{"aws action denied any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
 			m.Sources["demo"].AWS.Actions[0] = "secretsmanager:getSecretValue"
 		}, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action assume role", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:AssumeRole"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action assume role web identity", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:AssumeRoleWithWebIdentity"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action assume role saml", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:AssumeRoleWithSAML"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action assume role any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:assumeRole"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action assume root", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:AssumeRoot"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action federation token", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:GetFederationToken"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action federation token any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:getFederationToken"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
 		{"paid usd zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.USDPerRequest = 0 }, []string{`source "demo"`, "paid_api.usd_per_request"}},
 		{"paid run requests zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.PerRunRequests = 0 }, []string{`source "demo"`, "paid_api.per_run_requests"}},
 		{"paid month zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.PerMonthUSD = 0 }, []string{`source "demo"`, "paid_api.per_month_usd"}},
@@ -712,6 +733,17 @@ func TestValidModel(t *testing.T) {
 	for m, want := range map[string]bool{"sonnet": true, "claude-sonnet-4-5[1m]": true, "": false, "-x": false, "Sonnet": false, "a_b": false} {
 		if got := ValidModel(m); got != want {
 			t.Errorf("ValidModel(%q) = %v, want %v", m, got, want)
+		}
+	}
+}
+
+// Only the session-starting sts calls are refused: the read-only ones stay.
+func TestValidateKeepsReadOnlySTSActions(t *testing.T) {
+	for _, a := range []string{"sts:GetCallerIdentity", "sts:GetAccessKeyInfo"} {
+		m, files := loadFixture(t)
+		m.Sources["demo"].AWS.Actions[0] = a
+		if err := Validate(m, files); err != nil {
+			t.Errorf("%s: %v", a, err)
 		}
 	}
 }
