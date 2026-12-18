@@ -293,7 +293,7 @@ func startApps(d appsDeps) *appsEngine {
 			sb = nil
 		} else {
 			parts.run.Box, parts.run.Store = sb, st
-			e.runner = runner.New(parts.run)
+			e.runner = preparedRunner{inner: runner.New(parts.run), prepare: d.layer.prepareHook(), logf: logf}
 		}
 	}
 	// Leftovers of a CuliBox that stopped mid-run, before any new run can make
@@ -577,4 +577,24 @@ var hex16 = regexp.MustCompile(`^[0-9a-f]{16}$`)
 func rootRealDir(root *os.Root, rel string) bool {
 	fi, err := root.Lstat(rel)
 	return err == nil && fi.IsDir()
+}
+
+// preparedRunner readies the box layer before each run, through the Prepare
+// hook a boxed spawn uses (boxLayer.prepareHook): on macOS it starts the box
+// VM, which the boot never does (D3), and checks the image; on Linux the
+// docker daemon and image checks. A failure is logged and the run goes on:
+// the runner's own fences then refuse its steps (need_unmet, the egress
+// network cannot come up), so the run keeps its row and its reason. Every run
+// goes through the scheduler, whose runner this is.
+type preparedRunner struct {
+	inner   schedule.Runner
+	prepare func(context.Context) error
+	logf    func(string, ...any)
+}
+
+func (p preparedRunner) Run(ctx context.Context, req runner.Request) (store.Run, error) {
+	if err := p.prepare(ctx); err != nil && ctx.Err() == nil {
+		p.logf("apps: readying the box layer for a run of %s: %v (its steps are refused until it is ready)", req.InstanceID, err)
+	}
+	return p.inner.Run(ctx, req)
 }

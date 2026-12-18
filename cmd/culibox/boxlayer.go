@@ -325,12 +325,8 @@ func (l *boxLayer) options(cfg config.Config) box.Options {
 			return (*f)(broker.CredEvent{Action: action, Kind: "box", Name: name, Actor: actor, Detail: detail})
 		},
 	}
-	if l.vm == nil {
-		o.Prepare = l.prepareLinux
-	} else {
-		// darwin: its prepare starts the VM, adopts the legacy default, then
-		// checks the image; the Linux hook (prepareLinux) is not set here.
-		o.Prepare = l.prepare
+	o.Prepare = l.prepareHook()
+	if l.vm != nil {
 		// EgressAll (above) fences every box, so the manager checks them with
 		// Egress.Verify and Egress.Recheck instead; this hook is not reached for a
 		// box today, which is why Options.Recheck has no implementation here (#441).
@@ -352,6 +348,17 @@ func (l *boxLayer) options(cfg config.Config) box.Options {
 		o.Reachable = l.vm.Running
 	}
 	return o
+}
+
+// prepareHook is the layer's Prepare, for a boxed spawn (box.Options.Prepare)
+// and an app run (preparedRunner) alike. darwin: prepare starts the VM,
+// adopts the legacy default, then checks the image. Linux: prepareLinux, the
+// daemon and image checks.
+func (l *boxLayer) prepareHook() func(context.Context) error {
+	if l.vm == nil {
+		return l.prepareLinux
+	}
+	return l.prepare
 }
 
 // prober is the config bundle's MCP probe, on the same daemon as the boxes.
