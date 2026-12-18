@@ -670,6 +670,57 @@ func (l *boxLayer) refusal(err error) error {
 	return refusal
 }
 
+// stepCheckBase is the name the throwaway containers of stepVerify are named
+// after (recheckName adds "-recheck-<8 hex>"). It is not a box name, so no
+// CuliBox pass that selects by name (the step sweep's ab-step-<16 hex>, the box
+// names) ever matches it, and the containers carry no label.
+const stepCheckBase = "ab-stepcheck"
+
+// stepVerify is the containment check of app step boxes (apps D2, I1), handed
+// to runner.NewServiceEgress (E3 wiring): the check every new session box
+// passes (egressCheck: the egress probe, and on darwin the loopback check),
+// run before a run's first step box joins the egress network. A step box runs
+// one command and exits, so nothing is exec'd into it: as in egressRecheck,
+// each check runs in its own throwaway container of the box image on the
+// egress network step boxes join, with the --add-host entries they get. A
+// refusal is the session path's (refusal: ErrBoxUnavailable and the darwin
+// recreate hint).
+func (l *boxLayer) stepVerify(svc *egress.Service, addHosts []string) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+		defer cancel()
+		return l.throwawayCheck(ctx, svc, stepCheckBase, addHosts)
+	}
+}
+
+// throwawayCheck runs egressCheck with the probe and (darwin) the loopback
+// check each in a fresh throwaway container of the box image on the egress
+// network, named after base (recheckName), as the probe user from /. The
+// proxy's probe principal is minted for the probe container's name.
+func (l *boxLayer) throwawayCheck(ctx context.Context, svc *egress.Service, base string, addHosts []string) error {
+	network := svc.Network()
+	opts := func(stdin bool) (boxvm.ThrowawayOpts, error) {
+		tn, err := recheckName(base)
+		if err != nil {
+			return boxvm.ThrowawayOpts{}, err
+		}
+		return boxvm.ThrowawayOpts{Name: tn, Network: network, AddHosts: addHosts, User: box.ProbeUser(), Stdin: stdin}, nil
+	}
+	po, err := opts(true)
+	if err != nil {
+		return l.refusal(err)
+	}
+	exec := boxvm.ThrowawayRun(l.cli, l.image, po)
+	node := func(ctx context.Context, script string) (string, error) {
+		no, err := opts(false) // a fresh container for the loopback check
+		if err != nil {
+			return "", err
+		}
+		return boxvm.ThrowawayRun(l.cli, l.image, no)(ctx, script, "")
+	}
+	return l.egressCheck(ctx, svc, po.Name, exec, node)
+}
+
 // egressRecheck is box.Egress.Recheck: the check of a box that is found already
 // running and was not checked by this process (after a CuliBox restart, or a
 // failed removal). The agent's own processes may be alive in it, and they share
@@ -691,30 +742,10 @@ func (l *boxLayer) egressRecheck(svc *egress.Service, addHosts []string) func(ct
 	return func(ctx context.Context, name string) error {
 		ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 		defer cancel()
-		network := svc.Network()
-		if err := l.checkBoxNetwork(ctx, name, network); err != nil {
+		if err := l.checkBoxNetwork(ctx, name, svc.Network()); err != nil {
 			return l.refusal(err)
 		}
-		opts := func(stdin bool) (boxvm.ThrowawayOpts, error) {
-			tn, err := recheckName(name)
-			if err != nil {
-				return boxvm.ThrowawayOpts{}, err
-			}
-			return boxvm.ThrowawayOpts{Name: tn, Network: network, AddHosts: addHosts, User: box.ProbeUser(), Stdin: stdin}, nil
-		}
-		po, err := opts(true)
-		if err != nil {
-			return l.refusal(err)
-		}
-		exec := boxvm.ThrowawayRun(l.cli, l.image, po)
-		node := func(ctx context.Context, script string) (string, error) {
-			no, err := opts(false) // a fresh container for the loopback check
-			if err != nil {
-				return "", err
-			}
-			return boxvm.ThrowawayRun(l.cli, l.image, no)(ctx, script, "")
-		}
-		return l.egressCheck(ctx, svc, po.Name, exec, node)
+		return l.throwawayCheck(ctx, svc, name, addHosts)
 	}
 }
 

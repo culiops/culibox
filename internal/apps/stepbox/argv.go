@@ -116,7 +116,7 @@ func mountArg(m mount) string {
 // through its env, never argv, which ps shows to every user of the host).
 // --rm removes the box when it ends; a box that did not end cleanly is removed
 // by name (Run) or by the sweep.
-func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNames []string, stdin bool, runtime string, argv []string) []string {
+func (r *Runner) runArgs(name, network, appInstance, memory string, mounts []mount, envNames []string, stdin bool, runtime string, argv []string) []string {
 	// --log-driver none: the daemon keeps no copy of the step's output (a
 	// json-file log would grow on the docker disk, shared with every box,
 	// while a runaway step prints); the runner reads it from the CLI.
@@ -128,7 +128,7 @@ func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNa
 		"--name", name,
 		"--label", LabelStep+"="+appInstance,
 		"--label", LabelOwner+"="+r.opts.Instance,
-		"--network", r.opts.Network,
+		"--network", network,
 	)
 	for _, h := range r.opts.AddHosts {
 		args = append(args, "--add-host", h)
@@ -154,8 +154,9 @@ func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNa
 // ending in "*" (the name must be longer than the prefix). It is an
 // allow-list, not a strip list: the engine sets a step's env itself, so a
 // name not on it is a mistake and refuses the step. Tasks that hand a step a
-// new name add it here (C3/C4); the egress layer's own env comes through
-// Step.Egress, not this list (D2). HOME and PATH are deliberately absent: the
+// new name add it here (C3/C4). Proxy settings are deliberately absent: the
+// egress layer's env, the proxy of the step's own principal, comes only
+// through Step.Egress (D2). HOME and PATH are deliberately absent: the
 // image sets both, and in the docker CLI's env (where the values travel) they
 // would steer the CLI itself (its contexts under $HOME/.docker, its helpers on
 // PATH). The CA names are absent too: Run alone sets them, to the mounted
@@ -163,7 +164,6 @@ func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNa
 var EnvAllow = append([]string{
 	"APP_PARAM_*", "APP_PAID_*",
 	"LANG", "LC_*", "TZ",
-	"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
 }, claudeEnv...)
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

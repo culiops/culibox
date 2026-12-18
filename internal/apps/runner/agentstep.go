@@ -114,6 +114,9 @@ type AgentStep struct {
 	// Schema, when set, holds the step's compiled output schema across its
 	// attempts (the run keeps one per step); nil compiles it for this attempt.
 	Schema *SchemaCache
+	// Containment is the run's one containment check (I1); nil checks for
+	// this step alone.
+	Containment *ContainmentCheck
 }
 
 // AgentStepResult is how one agent step ended.
@@ -289,13 +292,14 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	timeout := time.Duration(as.Step.Limits.Minutes) * time.Minute
 	// Its own principal, whose allowlist is only the agent API hosts (D15,
 	// host row H1), bound to the box's name before the box runs (D2).
-	sn, refused, ok := e.openNet(ctx, slices.Clone(needs.AgentHosts), timeout)
+	sn, refused, ok := e.openNet(ctx, slices.Clone(needs.AgentHosts), timeout, as.Containment)
 	if !ok {
 		result.Outcome = refused
 		return result
 	}
 	var parsed AgentResult
 	res, runErr := e.box.Run(ctx, folder, stepbox.Step{
+		Network: sn.network,
 		Name:    sn.name,
 		Argv:    headlessArgv(sid, schema.Bytes(), as.Step.Limits.USD, as.Step.Model),
 		Env:     headlessEnv(authEnv),
@@ -309,6 +313,9 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	if runErr != nil {
 		if errors.Is(runErr, stepbox.ErrNoNetwork) {
 			return fail(ClassNeedUnmet, reasonNoBoxLayer, runErr)
+		}
+		if errors.Is(runErr, stepbox.ErrBusy) {
+			return fail(ClassCrash, stepbox.ErrBusy.Error(), runErr)
 		}
 		return fail(ClassCrash, "the step could not be started", runErr)
 	}

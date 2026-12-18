@@ -156,7 +156,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 		ends: map[string]stepEnd{}, attempts: map[string]int{}, schemas: map[string]*SchemaCache{}, retried: map[string]bool{},
 		lastRow: map[string]store.Step{},
 		paid:    map[string]int{}, prompts: map[string]string{},
-		hosts: map[string][]string{}, tunnels: map[string]int{},
+		hosts: map[string][]string{}, tunnels: map[string]int{}, containment: &ContainmentCheck{},
 	}
 	fatal := x.steps()
 	if err := r.cfg.Box.RemoveRun(row.ID); err != nil {
@@ -202,19 +202,21 @@ type run struct {
 	instDir string
 
 	ends     map[string]stepEnd
-	attempts map[string]int          // by step id, the last attempt number used
-	retried  map[string]bool         // agent steps that used their one retry (D9)
-	charged  map[string]bool         // paid sources with a ledger row at run start (R14)
-	lastRow  map[string]store.Step   // by agent step, its last attempt's row
-	paid     map[string]int          // by source, what the run was charged (R14)
-	hosts    map[string][]string     // by code step, the hosts its principal allows (D2)
-	tunnels  map[string]int          // by host, the tunnels of every step principal (D16)
-	prompts  map[string]string       // by agent step, sha256[:12] of its prompt file
-	schemas  map[string]*SchemaCache // by agent step, its output schema compiled once
-	models   []string
-	cost     float64
-	retries  int
-	check    string
+	attempts map[string]int        // by step id, the last attempt number used
+	retried  map[string]bool       // agent steps that used their one retry (D9)
+	charged  map[string]bool       // paid sources with a ledger row at run start (R14)
+	lastRow  map[string]store.Step // by agent step, its last attempt's row
+	paid     map[string]int        // by source, what the run was charged (R14)
+	hosts    map[string][]string   // by code step, the hosts its principal allows (D2)
+	tunnels  map[string]int        // by host, the tunnels of every step principal (D16)
+	// containment is the run's one containment check (I1).
+	containment *ContainmentCheck
+	prompts     map[string]string       // by agent step, sha256[:12] of its prompt file
+	schemas     map[string]*SchemaCache // by agent step, its output schema compiled once
+	models      []string
+	cost        float64
+	retries     int
+	check       string
 
 	failStep, failReason string
 	failClass            Class
@@ -391,7 +393,7 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	}
 	res, err := x.r.code.Run(x.ctx, CodeStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
-		PaidSoFar: soFar, Charged: x.charged, Hosts: x.hosts[st.ID],
+		PaidSoFar: soFar, Charged: x.charged, Hosts: x.hosts[st.ID], Containment: x.containment,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
@@ -486,7 +488,7 @@ func (x *run) runAgent(st manifest.Step, msg string) (Outcome, error) {
 	}
 	res, err := x.r.agent.Run(x.ctx, AgentStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID], RetryMessage: msg,
-		Schema: x.schemas[st.ID],
+		Schema: x.schemas[st.ID], Containment: x.containment,
 	})
 	x.cost += res.CostUSD
 	x.lastRow[st.ID] = res.row

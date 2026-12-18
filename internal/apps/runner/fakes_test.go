@@ -66,6 +66,8 @@ type fakeEgress struct {
 	removed map[string]egress.StepGrant
 
 	readyErr, addErr, envErr, removeErr, countsErr error
+	verifyErr                                      error
+	verifies                                       int // Verify calls
 }
 
 func newFakeEgress() *fakeEgress {
@@ -81,6 +83,25 @@ func (f *fakeEgress) Ready(ctx context.Context) error {
 	defer f.mu.Unlock()
 	f.log("ready")
 	return f.readyErr
+}
+
+// testNetwork is the egress network the fake reports.
+const testNetwork = "agent-box-egress-test"
+
+func (f *fakeEgress) Network() string { return testNetwork }
+
+func (f *fakeEgress) Verify(ctx context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log("verify")
+	f.verifies++
+	return f.verifyErr
+}
+
+func (f *fakeEgress) verifyCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.verifies
 }
 
 func (f *fakeEgress) AddStep(g egress.StepGrant) (string, error) {

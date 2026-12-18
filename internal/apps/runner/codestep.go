@@ -118,6 +118,9 @@ type CodeStep struct {
 	// whole allowlist): the declared hosts of the sources it uses, as the run
 	// resolved them against the project. None = no principal, no egress.
 	Hosts []string
+	// Containment is the run's one containment check (I1); nil checks for
+	// this step alone.
+	Containment *ContainmentCheck
 }
 
 // CodeResult is how one code step ended.
@@ -414,17 +417,20 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		timeout = time.Duration(cs.Step.Limits.Minutes) * time.Minute
 	}
 	// Its own principal, bound to the box's name before the box runs (D2).
-	sn, refused, ok := e.openNet(ctx, cs.Hosts, timeout)
+	sn, refused, ok := e.openNet(ctx, cs.Hosts, timeout, cs.Containment)
 	if !ok {
 		return CodeResult{Outcome: refused}, nil // nothing ran, so nothing is charged
 	}
-	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Name: sn.name, Argv: argv, Env: env, Egress: sn.env, Timeout: timeout})
+	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env, Timeout: timeout})
 	// The box is gone once Run returns (docker run --rm, or removed by name).
 	tunnels := e.closeNet(ctx, sn)
 	if runErr != nil {
 		// Refused before any box started: nothing ran, so nothing is charged.
 		if errors.Is(runErr, stepbox.ErrNoNetwork) {
 			return CodeResult{Outcome: Outcome{Class: ClassNeedUnmet, Reason: reasonNoBoxLayer, Err: runErr}}, nil
+		}
+		if errors.Is(runErr, stepbox.ErrBusy) {
+			return crash(stepbox.ErrBusy.Error(), runErr)
 		}
 		return crash("the step could not be started", runErr)
 	}

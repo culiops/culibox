@@ -2,9 +2,11 @@ package stepbox_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/extraca"
@@ -28,7 +30,7 @@ func TestRunUsesTheGivenName(t *testing.T) {
 	if other := stepbox.NewName(); other == name {
 		t.Fatalf("NewName gave %q twice", name)
 	}
-	res, err := r.Run(context.Background(), fo, stepbox.Step{Name: name, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}})
+	res, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Name: name, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +39,7 @@ func TestRunUsesTheGivenName(t *testing.T) {
 	}
 	for _, bad := range []string{"ab-box-0123456789abcdef", "ab-step-0123", "ab-step-0123456789ABCDEF", "--rm"} {
 		before := len(f.byCmd("run"))
-		if _, err := r.Run(context.Background(), fo, stepbox.Step{Name: bad, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err == nil {
+		if _, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Name: bad, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err == nil {
 			t.Errorf("name %q: want the step refused", bad)
 		}
 		if len(f.byCmd("run")) != before {
@@ -73,7 +75,7 @@ func TestEgressEnvPassesThrough(t *testing.T) {
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CHECKPOINT_DISABLE=1",
 		"NODE_USE_ENV_PROXY=1", "SOME_LATER_PROXY_SWITCH=1",
 	}
-	f, err := run(stepbox.Step{Env: []string{"APP_PARAM_X=1", "HTTPS_PROXY=http://wrong"}, Egress: eg})
+	f, err := run(stepbox.Step{Network: testNet, Env: []string{"APP_PARAM_X=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=0"}, Egress: eg})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,16 +108,95 @@ func TestEgressEnvPassesThrough(t *testing.T) {
 		}
 	}
 
-	// Step.Env is still the strict list: an egress-only name there is refused.
-	if f, err := run(stepbox.Step{Env: []string{"NODE_USE_ENV_PROXY=1"}}); err == nil || len(f.byCmd("run")) != 0 {
-		t.Errorf("NODE_USE_ENV_PROXY in Step.Env: err %v; want the step refused", err)
+	// Step.Env is still the strict list: a proxy name there is refused, so the
+	// proxy env comes only from the egress layer.
+	for _, kv := range []string{"NODE_USE_ENV_PROXY=1", "HTTPS_PROXY=http://wrong", "no_proxy=*"} {
+		if f, err := run(stepbox.Step{Network: testNet, Env: []string{kv}}); err == nil || len(f.byCmd("run")) != 0 {
+			t.Errorf("%s in Step.Env: err %v; want the step refused", kv, err)
+		}
 	}
 	// Names that steer the docker CLI or the trust bundle, or that are not
 	// NAME=VALUE, are refused in Step.Egress too.
 	for _, kv := range []string{"HOME=/h", "PATH=/p", "DOCKER_HOST=tcp://x:2376", "DOCKER_CONFIG=/c",
 		"DOCKER_CONTEXT=x", extraca.EnvNames[0] + "=/evil.pem", "SSL_CERT_DIR=/evil", "bad name=1", "NOEQUALS", "=x"} {
-		if f, err := run(stepbox.Step{Egress: []string{kv}}); err == nil || len(f.byCmd("run")) != 0 {
+		if f, err := run(stepbox.Step{Network: testNet, Egress: []string{kv}}); err == nil || len(f.byCmd("run")) != 0 {
 			t.Errorf("Step.Egress %q: err %v; want the step refused", kv, err)
+		}
+	}
+}
+
+// M3: the network a step box joins is the step's (Step.Network, the egress
+// layer's own name, passed per step by the runner), so the network the egress
+// layer made ready and the one the box joins are one value. There is no
+// runner-wide network to disagree with it. No network refuses the step
+// (ErrNoNetwork) and a name docker could read as a flag is refused, both before
+// docker runs.
+func TestRunJoinsTheStepNetwork(t *testing.T) {
+	f := &fakeDocker{}
+	r, _ := newRunner(t, f, nil)
+	fo, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := []string{"/usr/bin/python3", "app/scripts/collect.py"}
+	if _, err := r.Run(context.Background(), fo, stepbox.Step{Network: "agent-box-egress-other", Argv: argv}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pairValues(f.byCmd("run")[0].args, "--network"); !slices.Equal(got, []string{"agent-box-egress-other"}) {
+		t.Fatalf("--network %q, want the step's", got)
+	}
+	if _, err := r.Run(context.Background(), fo, stepbox.Step{Argv: argv}); !errors.Is(err, stepbox.ErrNoNetwork) {
+		t.Fatalf("no network: err %v, want ErrNoNetwork", err)
+	}
+	for _, bad := range []string{"-x", "--network=host", "a b", "host\n", "a,b"} {
+		if _, err := r.Run(context.Background(), fo, stepbox.Step{Network: bad, Argv: argv}); err == nil {
+			t.Errorf("network %q: want the step refused", bad)
+		}
+	}
+	if n := len(f.byCmd("run")); n != 1 {
+		t.Fatalf("%d docker runs, want only the good one", n)
+	}
+}
+
+// M2: what Run waits for before docker starts the box (the trust bundle, which
+// waits for the box layer's operations, and the memory limit) is bounded by
+// StartWait, so the step principal's TTL, which started before Run, always
+// covers it. Past the bound the step is refused as ErrBusy; a caller that
+// stops is not "busy".
+func TestStartWaitsAreBounded(t *testing.T) {
+	block := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	for name, edit := range map[string]func(o *stepbox.Options){
+		"trust bundle": func(o *stepbox.Options) {
+			o.CABundle = func(ctx context.Context) (string, error) { return "", block(ctx) }
+		},
+		"memory limit": func(o *stepbox.Options) {
+			o.MemoryCap = func(ctx context.Context) (string, error) { return "", block(ctx) }
+		},
+	} {
+		f := &fakeDocker{}
+		r, _ := newRunner(t, f, func(o *stepbox.Options) {
+			o.StartWait = 50 * time.Millisecond
+			edit(o)
+		})
+		fo, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		_, err = r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}})
+		if !errors.Is(err, stepbox.ErrBusy) || time.Since(start) > 5*time.Second || len(f.byCmd("run")) != 0 {
+			t.Errorf("%s: err %v after %v, runs %d; want ErrBusy at the bound and no box", name, err, time.Since(start), len(f.byCmd("run")))
+		}
+		// The caller stopping is the caller's, not a busy box layer.
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { time.Sleep(10 * time.Millisecond); cancel() }()
+		r2, _ := newRunner(t, &fakeDocker{}, func(o *stepbox.Options) { o.StartWait = time.Minute; edit(o) })
+		fo2, err := r2.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r2.Run(ctx, fo2, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err == nil || errors.Is(err, stepbox.ErrBusy) {
+			t.Errorf("%s: a stopped caller gave %v, want an error that is not ErrBusy", name, err)
 		}
 	}
 }

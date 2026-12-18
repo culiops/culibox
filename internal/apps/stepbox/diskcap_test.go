@@ -35,7 +35,7 @@ func runDisk(t *testing.T, r *stepbox.Runner, fo *stepbox.Folder, timeout time.D
 	if timeout == 0 {
 		timeout = 2 * time.Second // a failing test must not wait an hour
 	}
-	res, err := r.Run(context.Background(), fo, stepbox.Step{
+	res, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet,
 		Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: timeout,
 	})
 	if err != nil {
@@ -172,7 +172,7 @@ func TestDiskCapPollerNeverLeaks(t *testing.T) {
 		if how == "timeout" {
 			timeout = 30 * time.Millisecond
 		}
-		step := stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: timeout}
+		step := stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: timeout}
 		if how == "refused" {
 			step.Argv = []string{"relative"} // refused before any box
 		}
@@ -204,7 +204,7 @@ func settledGoroutines() int {
 // such type, counts as started: the whole cap is charged, never less (os/exec
 // returns ctx.Err() when the CLI exits 0 just as the context is cancelled).
 func TestNeverStartedComesOnlyFromTheTypedError(t *testing.T) {
-	step := stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: 2 * time.Second}
+	step := stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: 2 * time.Second}
 	cases := []struct {
 		name    string
 		cancel  bool
@@ -259,7 +259,7 @@ func realExecRunner(t *testing.T, bin string) (*stepbox.Runner, *stepbox.Folder)
 	return r, fo
 }
 
-var execStep = stepbox.Step{Argv: []string{"/usr/bin/python3", "x"}, Timeout: 10 * time.Second}
+var execStep = stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "x"}, Timeout: 10 * time.Second}
 
 // The real wrapper: a context already done starts nothing, and says so.
 func TestNeverStartedWithTheRealExec(t *testing.T) {
