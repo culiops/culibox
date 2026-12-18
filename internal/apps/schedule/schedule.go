@@ -650,7 +650,7 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 	// Halt cancelled the run while it was being readied: CuliBox stopped.
 	stopping := s.stopped && errors.Is(err, context.Canceled)
 	if manual(j.trigger) {
-		why := err.Error()
+		why := notStartedWords(in, err)
 		if stopping {
 			why = "CuliBox stopped before the run started"
 		}
@@ -704,6 +704,40 @@ func manualWords(trigger string) string {
 		return "Run trial"
 	}
 	return "Run now"
+}
+
+// internalPrefixes are the package prefixes of the store's and the runner's
+// errors, which are not the person's words.
+var internalPrefixes = strings.NewReplacer("apps store: ", "", "runner: ", "")
+
+// notStartedWords is why the runner refused an accepted Run now or Run trial
+// before its claim, in the words an up-front refusal (manualRun's refuse)
+// uses for the same reason; in is the instance as read after the refusal.
+// Another error keeps its text without the internal prefixes (slice E review
+// m7); the log has the error as it was.
+func notStartedWords(in store.Instance, err error) string {
+	switch {
+	case errors.Is(err, store.ErrNotRunnable) && !in.Enabled:
+		return "this app is turned off in this project"
+	case errors.Is(err, store.ErrNotRunnable) && in.Paused != "":
+		_, why := pausedRow(in)
+		return "this app is " + why
+	case errors.Is(err, store.ErrNotRunnable):
+		return "this app was turned off or paused before the run started"
+	case errors.Is(err, store.ErrNotApproved):
+		return apps.ReasonWaitingApproval
+	case errors.Is(err, store.ErrAlreadyApproved):
+		return reasonApproved
+	case errors.Is(err, store.ErrBusy):
+		return "this app is already running"
+	case errors.Is(err, runner.ErrNoApp):
+		return "the app is no longer in the catalog"
+	case errors.Is(err, runner.ErrVersion):
+		return "the app's version is not the one confirmed for this project"
+	case errors.Is(err, runner.ErrVMOff):
+		return reasonVMOff
+	}
+	return internalPrefixes.Replace(err.Error())
 }
 
 // lostManual writes the second row of an accepted Run now or Run trial that
