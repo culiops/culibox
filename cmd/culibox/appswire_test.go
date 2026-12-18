@@ -341,6 +341,20 @@ func enableFixture(t *testing.T, svc *apps.Service) store.Instance {
 	return in
 }
 
+// approveFixture approves the instance's trial for its confirmed needs hash
+// (E5), so a run that is not a trial passes the claim.
+func approveFixture(t *testing.T, st *store.Store, in store.Instance) store.Instance {
+	t.Helper()
+	if done, err := st.SetApproval(in.ID, in.Version, in.NeedsHash, "0123456789abcdef"); err != nil || !done {
+		t.Fatalf("SetApproval: %v, %v", done, err)
+	}
+	got, err := st.GetInstance(in.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
 // The scheduler is wired with the engine's store, runner, catalog and audit,
 // the E5 approval gate, and the new-month resume: without Resume a
 // budget_ceiling pause never clears.
@@ -481,10 +495,10 @@ func TestStartAppsBoot(t *testing.T) {
 	d, pj, _ := appsTestDeps(t)
 	// A first start makes the store and an instance with two runs.
 	eng := startApps(d)
-	in := enableFixture(t, eng.Svc)
+	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
 	old := time.Now().AddDate(0, 0, -200)
 	for _, r := range []store.Run{
-		{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning, AppVersion: "1.0.0", CreatedAt: time.Now(), StartedAt: time.Now()},
+		{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning, AppVersion: "1.0.0", NeedsHash: in.NeedsHash, CreatedAt: time.Now(), StartedAt: time.Now()},
 		{ID: "aaaaaaaaaaaaaaa2", InstanceID: in.ID, Trigger: "schedule", State: store.StateSucceeded, AppVersion: "1.0.0", CreatedAt: old, StartedAt: old, EndedAt: old},
 	} {
 		if err := eng.Store.InsertRun(r); err != nil {

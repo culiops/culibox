@@ -31,6 +31,18 @@ func inst(id, project, app string) Instance {
 	}
 }
 
+// insertApproved adds the instance approved for its needs hash (E5), so a run
+// that is not a trial may claim it under that hash.
+func insertApproved(t *testing.T, s *Store, in Instance) {
+	t.Helper()
+	if err := s.InsertInstance(in); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.SetApproval(in.ID, in.Version, in.NeedsHash, "trial-"+in.ID); !ok || err != nil {
+		t.Fatalf("SetApproval(%s) = %v %v", in.ID, ok, err)
+	}
+}
+
 func tableNames(t *testing.T, db *sql.DB) map[string]bool {
 	t.Helper()
 	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table'`)
@@ -294,8 +306,8 @@ func TestDeleteInstanceRemovesItsRows(t *testing.T) {
 
 func TestDeleteInstanceRefusedWhileRunning(t *testing.T) {
 	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "p", "a"))
-	s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1"})
+	insertApproved(t, s, inst("i1", "p", "a"))
+	s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
 	if err := s.DeleteInstance("i1"); !errors.Is(err, ErrBusy) {
 		t.Errorf("delete while running err = %v, want ErrBusy", err)
 	}
@@ -306,10 +318,10 @@ func TestDeleteInstanceRefusedWhileRunning(t *testing.T) {
 
 func TestInsertRunIsTheClaim(t *testing.T) {
 	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "p", "a"))
-	s.InsertInstance(inst("i2", "p", "b"))
+	insertApproved(t, s, inst("i1", "p", "a"))
+	insertApproved(t, s, inst("i2", "p", "b"))
 	run := func(id, inst string) Run {
-		return Run{ID: id, InstanceID: inst, Trigger: "schedule", State: StateRunning, AppVersion: "1"}
+		return Run{ID: id, InstanceID: inst, Trigger: "schedule", State: StateRunning, AppVersion: "1", NeedsHash: "h1"}
 	}
 	if err := s.InsertRun(run("r1", "i1")); err != nil {
 		t.Fatal(err)
@@ -347,7 +359,7 @@ func TestInsertRunIsTheClaim(t *testing.T) {
 
 func TestInsertRunClaimIsAtomicUnderRace(t *testing.T) {
 	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "p", "a"))
+	insertApproved(t, s, inst("i1", "p", "a"))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	won, busy := 0, 0
@@ -355,7 +367,7 @@ func TestInsertRunClaimIsAtomicUnderRace(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			err := s.InsertRun(Run{ID: "r" + string(rune('a'+i)), InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1"})
+			err := s.InsertRun(Run{ID: "r" + string(rune('a'+i)), InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -376,10 +388,10 @@ func TestInsertRunClaimIsAtomicUnderRace(t *testing.T) {
 
 func TestRunRoundTripAndUpdate(t *testing.T) {
 	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "p", "a"))
+	insertApproved(t, s, inst("i1", "p", "a"))
 	r := Run{
 		ID: "r1", InstanceID: "i1", Trigger: "catch_up", Slot: time.Unix(1_700_000_000, 0),
-		State: StateRunning, AppVersion: "1.0.0", CreatedAt: time.Unix(1_700_000_010, 0),
+		State: StateRunning, AppVersion: "1.0.0", NeedsHash: "h1", CreatedAt: time.Unix(1_700_000_010, 0),
 		StartedAt: time.Unix(1_700_000_011, 0),
 	}
 	if err := s.InsertRun(r); err != nil {
@@ -415,7 +427,7 @@ func TestRunRoundTripAndUpdate(t *testing.T) {
 		t.Errorf("GetRun missing err = %v", err)
 	}
 	// Slot is optional.
-	s.InsertRun(Run{ID: "r2", InstanceID: "i1", Trigger: "now", State: StateSucceeded, AppVersion: "1"})
+	s.InsertRun(Run{ID: "r2", InstanceID: "i1", Trigger: "now", State: StateSucceeded, AppVersion: "1", NeedsHash: "h1"})
 	g2, _ := s.GetRun("r2")
 	if !g2.Slot.IsZero() {
 		t.Errorf("Slot = %v, want zero", g2.Slot)
@@ -443,8 +455,8 @@ func TestListRunsNewestFirst(t *testing.T) {
 
 func TestStepsRoundTrip(t *testing.T) {
 	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "p", "a"))
-	s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1"})
+	insertApproved(t, s, inst("i1", "p", "a"))
+	s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
 	a := Step{RunID: "r1", Step: "fetch", Attempt: 1, State: StateRunning, StartedAt: time.Unix(1_700_000_001, 0)}
 	b := Step{RunID: "r1", Step: "fetch", Attempt: 2, State: StateRunning, NotNarrowed: true}
 	if err := s.InsertStep(a); err != nil {
@@ -581,12 +593,12 @@ func TestRunsToday(t *testing.T) {
 
 func TestMarkOrphansCrashed(t *testing.T) {
 	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "p", "a"))
-	s.InsertInstance(inst("i2", "p", "b"))
-	s.InsertRun(Run{ID: "orphan", InstanceID: "i1", Trigger: "schedule", State: StateRunning, AppVersion: "1"})
+	insertApproved(t, s, inst("i1", "p", "a"))
+	insertApproved(t, s, inst("i2", "p", "b"))
+	s.InsertRun(Run{ID: "orphan", InstanceID: "i1", Trigger: "schedule", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
 	s.InsertStep(Step{RunID: "orphan", Step: "one", Attempt: 1, State: StateSucceeded})
 	s.InsertStep(Step{RunID: "orphan", Step: "two", Attempt: 1, State: StateRunning})
-	s.InsertRun(Run{ID: "done", InstanceID: "i2", Trigger: "now", State: StateSucceeded, AppVersion: "1"})
+	s.InsertRun(Run{ID: "done", InstanceID: "i2", Trigger: "now", State: StateSucceeded, AppVersion: "1", NeedsHash: "h1"})
 	now := time.Unix(1_700_001_000, 0)
 	n, err := s.MarkOrphansCrashed(now)
 	if err != nil || n != 1 {
@@ -605,7 +617,7 @@ func TestMarkOrphansCrashed(t *testing.T) {
 		t.Errorf("steps = %+v", steps)
 	}
 	// The instance can be claimed again, and a second sweep finds nothing.
-	if err := s.InsertRun(Run{ID: "next", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1"}); err != nil {
+	if err := s.InsertRun(Run{ID: "next", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1", NeedsHash: "h1"}); err != nil {
 		t.Errorf("claim after sweep: %v", err)
 	}
 	s.UpdateRun(Run{ID: "next", InstanceID: "i1", State: StateSucceeded})

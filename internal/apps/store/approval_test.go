@@ -163,3 +163,81 @@ func TestTrialLedgerKeepsTheBackfill(t *testing.T) {
 		t.Fatalf("month %v, want 0.06", usd)
 	}
 }
+
+// Fix round 1, Important 1: the claim itself checks the approval, in the same
+// write transaction, so a run queued while approved never starts once the
+// approval is gone or the confirm changed. A run (any trigger but trial) needs
+// approved_hash = needs_hash = the hash it started under; a trial is refused
+// when the instance is already approved for that hash.
+func TestClaimChecksTheApproval(t *testing.T) {
+	s, _ := openTemp(t)
+	in := inst("i1", "proj", "app") // needs hash h1
+	s.InsertInstance(in)
+	n := 0
+	claim := func(trigger, hash string) error {
+		n++
+		r := Run{ID: "r" + string(rune('a'+n)), InstanceID: "i1", Trigger: trigger, State: StateRunning, AppVersion: "1.0.0", NeedsHash: hash}
+		err := s.InsertRun(r)
+		if err == nil {
+			r.State = StateSucceeded
+			if uerr := s.UpdateRun(r); uerr != nil {
+				t.Fatal(uerr)
+			}
+		}
+		return err
+	}
+	for _, trig := range []string{"now", "schedule", "catch_up"} {
+		if err := claim(trig, "h1"); err != ErrNotApproved {
+			t.Errorf("%s, never approved: %v; want ErrNotApproved", trig, err)
+		}
+	}
+	// A trial of an instance in trial is claimed.
+	if err := claim(TriggerTrial, "h1"); err != nil {
+		t.Fatalf("trial in trial: %v", err)
+	}
+	s.SetApproval("i1", "1.0.0", "h1", "rb")
+	if err := claim("now", "h1"); err != nil {
+		t.Fatalf("approved: %v", err)
+	}
+	if err := claim("now", "h0"); err != ErrNotApproved {
+		t.Errorf("started under another hash: %v", err)
+	}
+	if err := claim(TriggerTrial, "h1"); err != ErrAlreadyApproved {
+		t.Errorf("trial of an approved hash: %v; want ErrAlreadyApproved", err)
+	}
+	// A trial of needs that are not the confirmed ones (the project changed
+	// since) is not a trial of the approved hash.
+	if err := claim(TriggerTrial, "live-other"); err != nil {
+		t.Errorf("trial under other live needs: %v", err)
+	}
+	// The confirm changed while a run waited: the approval is of the old hash.
+	s.SetConfirmed("i1", Confirmed{Version: "1.0.0", ConfirmedNeeds: "{}", NeedsHash: "h2"})
+	if err := claim("now", "h2"); err != ErrNotApproved {
+		t.Errorf("approval of a replaced hash: %v", err)
+	}
+	if err := claim(TriggerTrial, "h2"); err != nil {
+		t.Errorf("trial after the confirm changed: %v", err)
+	}
+	s.SetApproval("i1", "1.0.0", "h2", "rx")
+	s.ClearApproval("i1")
+	if err := claim("schedule", "h2"); err != ErrNotApproved {
+		t.Errorf("approval cleared: %v", err)
+	}
+	// Rows that do not claim (a skipped slot) need no approval.
+	if err := s.InsertRun(Run{ID: "skip", InstanceID: "i1", Trigger: "schedule", State: StateSkipped, AppVersion: "1.0.0"}); err != nil {
+		t.Fatalf("skipped row: %v", err)
+	}
+	// Turned off or paused stays ErrNotRunnable, before the approval.
+	s.SetEnabled("i1", false)
+	if err := claim(TriggerTrial, "h2"); err != ErrNotRunnable {
+		t.Errorf("off: %v", err)
+	}
+
+	// An empty hash is never an approval, even when every hash is empty.
+	bare := inst("i2", "proj", "bare")
+	bare.NeedsHash = ""
+	s.InsertInstance(bare)
+	if err := s.InsertRun(Run{ID: "e1", InstanceID: "i2", Trigger: "now", State: StateRunning, AppVersion: "1.0.0"}); err != ErrNotApproved {
+		t.Errorf("empty hashes: %v; want ErrNotApproved", err)
+	}
+}

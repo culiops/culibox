@@ -288,6 +288,10 @@ func (r *runRig) confirm() {
 		ClearPaused: apps.PausedNeedReconfirm}); err != nil {
 		r.t.Fatal(err)
 	}
+	// The person approves what they confirmed (E5): most tests run "now".
+	if ok, err := r.st.SetApproval(testInst, in.Version, res.NeedsHash, "trial-run"); !ok || err != nil {
+		r.t.Fatalf("SetApproval = %v %v", ok, err)
+	}
 }
 
 func (r *runRig) setProject(fn func(p *needs.Project)) {
@@ -1108,6 +1112,7 @@ func TestUnreadableStoredChoicesCrash(t *testing.T) {
 			if err := r.st.SetConfirmed(testInst, c); err != nil {
 				t.Fatal(err)
 			}
+			r.approve()
 			row := r.runNow()
 			wantRun(t, row, store.StateFailed, ClassCrash)
 			wantStep(t, r.steps(row.ID)["collect"], store.StateFailed, ClassCrash, "")

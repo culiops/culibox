@@ -6,13 +6,13 @@ import "testing"
 // (a skipped slot written while a run goes on is newer, and not running).
 func TestRunningRuns(t *testing.T) {
 	s, _ := openTemp(t)
-	s.InsertInstance(inst("i1", "p", "a"))
-	s.InsertInstance(inst("i2", "p", "b"))
-	s.InsertInstance(inst("i3", "q", "a"))
-	s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: "schedule", State: StateRunning, AppVersion: "1"})
-	s.InsertRun(Run{ID: "s1", InstanceID: "i1", Trigger: "schedule", State: StateSkipped, Class: ClassSkippedOverlap, AppVersion: "1"})
-	s.InsertRun(Run{ID: "d2", InstanceID: "i2", Trigger: "now", State: StateSucceeded, AppVersion: "1"})
-	s.InsertRun(Run{ID: "r3", InstanceID: "i3", Trigger: "now", State: StateRunning, AppVersion: "1"})
+	insertApproved(t, s, inst("i1", "p", "a"))
+	insertApproved(t, s, inst("i2", "p", "b"))
+	insertApproved(t, s, inst("i3", "q", "a"))
+	s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: "schedule", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
+	s.InsertRun(Run{ID: "s1", InstanceID: "i1", Trigger: "schedule", State: StateSkipped, Class: ClassSkippedOverlap, AppVersion: "1", NeedsHash: "h1"})
+	s.InsertRun(Run{ID: "d2", InstanceID: "i2", Trigger: "now", State: StateSucceeded, AppVersion: "1", NeedsHash: "h1"})
+	s.InsertRun(Run{ID: "r3", InstanceID: "i3", Trigger: "now", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
 	got, err := s.RunningRuns()
 	if err != nil {
 		t.Fatal(err)

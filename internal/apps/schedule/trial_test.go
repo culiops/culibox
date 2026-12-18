@@ -27,11 +27,20 @@ func newTrialRig(t *testing.T, start time.Time) *trialRig {
 	tr := &trialRig{rig: newRig(t, "catch_up_once", start), proj: needs.Project{Account: "work", EffectiveEgress: needs.Egress{Open: true}}}
 	// One agent step, so the project's agent account is in the needs hash.
 	tr.app.Manifest.Steps = []manifest.Step{{ID: "think", Kind: "agent"}}
-	tr.gate = apps.ApprovalGate(func(string) (needs.Project, error) {
+	project := func(string) (needs.Project, error) {
 		tr.mu.Lock()
 		defer tr.mu.Unlock()
 		return tr.proj, nil
-	})
+	}
+	tr.gate = apps.ApprovalGate(project)
+	tr.run.live = func(in store.Instance) string {
+		p, _ := project(in.Project)
+		res, _, err := apps.LiveNeeds(tr.app.Manifest, p, in)
+		if err != nil {
+			return in.NeedsHash
+		}
+		return res.NeedsHash
+	}
 	return tr
 }
 
@@ -279,5 +288,59 @@ func TestLostTrialAudited(t *testing.T) {
 			t.Fatalf("audit %+v", ev)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Fix round 1, Important 1: a run queued while the instance was approved is
+// checked again at its claim, in the claim's own write: once the approval is
+// gone it never starts. A queued Run now ends as a lost Run now (audited); a
+// queued schedule slot stays quiet, as the closed gate would have left it.
+func TestQueuedRunRechecksTheApproval(t *testing.T) {
+	for _, trigger := range []string{TriggerNow, TriggerSchedule} {
+		t.Run(trigger, func(t *testing.T) {
+			tr := newTrialRig(t, mon7.Add(-time.Minute))
+			tr.sch = tr.newScheduler(Config{MaxRuns: 2})
+			ins := []store.Instance{
+				tr.addConfirmed("aaaaaaaaaaaaaaa1", mon7.Add(-24*time.Hour)),
+				tr.addConfirmed("aaaaaaaaaaaaaaa2", mon7.Add(-24*time.Hour)),
+				tr.addConfirmed("aaaaaaaaaaaaaaa3", mon7.Add(-24*time.Hour)),
+			}
+			for _, in := range ins {
+				tr.approve(in)
+			}
+			c := ins[2]
+			tr.run.block = make(chan struct{})
+			if trigger == TriggerNow {
+				for _, in := range ins {
+					if err := tr.sch.RunNow(in.ID, "web"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				tr.clock.set(mon7)
+				tr.sch.tick()
+			}
+			tr.waitStarted()
+			tr.waitStarted()
+			tr.noStart() // the third waits for a place
+			// A growth and reconfirm while it waits: the approval is gone.
+			if err := tr.st.ClearApproval(c.ID); err != nil {
+				t.Fatal(err)
+			}
+			close(tr.run.block)
+			tr.sch.runWG.Wait()
+			for _, r := range tr.runs(c.ID) {
+				t.Errorf("a row for the unapproved instance: %+v", r)
+			}
+			var lost bool
+			for _, e := range tr.audit.events() {
+				if e.Name == "p-3/cost" && e.Action == apps.ActionRunNow && strings.HasPrefix(e.Detail, "not started: ") {
+					lost = true
+				}
+			}
+			if lost != (trigger == TriggerNow) {
+				t.Fatalf("lost Run now row %v; audit %+v", lost, tr.audit.events())
+			}
+		})
 	}
 }

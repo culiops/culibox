@@ -108,7 +108,8 @@ func TestAppsRunStartsTheVM(t *testing.T) {
 	if starts() != 0 {
 		t.Fatal("the boot started the box VM")
 	}
-	in := enableFixture(t, eng.Svc)
+	// Approved (E5): an instance in trial gets no Run now at the claim.
+	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
 	ctx := context.Background()
 	if _, err := eng.runner.Run(ctx, runner.Request{InstanceID: "00000000000000f1", Trigger: "now"}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("unknown instance: %v", err)
@@ -137,10 +138,6 @@ func TestAppsRunStartsTheVM(t *testing.T) {
 	}
 
 	// The VM is restarting for a folder apply: the Run now is not started.
-	// (Approved first: an instance in trial gets no Run now, E5.)
-	if done, err := eng.Store.SetApproval(in.ID, in.Version, in.NeedsHash, "0123456789abcdef"); err != nil || !done {
-		t.Fatalf("SetApproval: %v, %v", done, err)
-	}
 	ctl := newLayerVMControl(l, nil)
 	ctl.applying.Store(true)
 	before, _ := eng.Store.ListRuns(in.ID, 0)

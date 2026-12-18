@@ -6,7 +6,7 @@ import (
 )
 
 func claim(id, instance, state string) Run {
-	return Run{ID: id, InstanceID: instance, Trigger: "schedule", State: state, AppVersion: "1"}
+	return Run{ID: id, InstanceID: instance, Trigger: "schedule", State: state, AppVersion: "1", NeedsHash: "h1"}
 }
 
 // A run claims only an instance that exists, is on and is not paused: a run
@@ -56,7 +56,7 @@ func TestInsertRunningClaimsOnlyALiveInstance(t *testing.T) {
 	}
 
 	// A live instance claims as before.
-	s.InsertInstance(inst("live", "proj", "live"))
+	insertApproved(t, s, inst("live", "proj", "live"))
 	if err := s.InsertRun(claim("rl", "live", StateRunning)); err != nil {
 		t.Errorf("live instance: %v", err)
 	}

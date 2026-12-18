@@ -487,7 +487,10 @@ func TestDeleteNeedsFactsConfirm(t *testing.T) {
 func TestDeleteRefusedWhileRunning(t *testing.T) {
 	r := newRig(t, fixtureCatalog(t, nil))
 	in := r.enable(t, "proj")
-	r.st.InsertRun(store.Run{ID: "live", InstanceID: in.ID, Trigger: "now", State: store.StateRunning, AppVersion: "1.0.0", StartedAt: testNow})
+	if err := r.st.InsertRun(store.Run{ID: "live", InstanceID: in.ID, Trigger: store.TriggerTrial, State: store.StateRunning,
+		AppVersion: "1.0.0", NeedsHash: in.NeedsHash, StartedAt: testNow}); err != nil {
+		t.Fatal(err)
+	}
 	_, token, err := r.svc.DeleteFacts("proj", "fixture")
 	if err != nil {
 		t.Fatal(err)

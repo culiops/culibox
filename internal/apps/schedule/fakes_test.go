@@ -106,6 +106,9 @@ type fakeRunner struct {
 	err     error         // returned before the claim, like runner's refusals
 	late    error         // returned after the claim with the row, like runner's store failures
 	started chan runner.Request
+	// live, when set, is the live needs hash a trial runs under (the runner
+	// works it out from the project); nil: the instance's stored hash.
+	live func(store.Instance) string
 }
 
 func (f *fakeRunner) Run(ctx context.Context, req runner.Request) (store.Run, error) {
@@ -117,8 +120,17 @@ func (f *fakeRunner) Run(ctx context.Context, req runner.Request) (store.Run, er
 		return store.Run{}, err
 	}
 	now := f.clock.Now()
+	// The run's needs hash, as the runner's: the instance's, and for a trial
+	// the live one.
+	var hash string
+	if in, err := f.st.GetInstance(req.InstanceID); err == nil {
+		hash = in.NeedsHash
+		if req.Trigger == TriggerTrial && f.live != nil {
+			hash = f.live(in)
+		}
+	}
 	row := store.Run{ID: hexID(), InstanceID: req.InstanceID, Trigger: req.Trigger, Slot: req.Slot,
-		State: store.StateRunning, AppVersion: "1.0.0", CreatedAt: now, StartedAt: now}
+		State: store.StateRunning, AppVersion: "1.0.0", NeedsHash: hash, CreatedAt: now, StartedAt: now}
 	if err := f.st.InsertRun(row); err != nil {
 		return store.Run{}, err
 	}
@@ -251,6 +263,12 @@ func (r *rig) addInstance(id, project string, created time.Time) store.Instance 
 	if err := r.st.InsertInstance(in); err != nil {
 		r.t.Fatal(err)
 	}
+	// Approved after its trial (E5), so its runs pass the claim; the rig's
+	// gate is open unless a test sets one.
+	if ok, err := r.st.SetApproval(id, in.Version, in.NeedsHash, "0123456789abcdef"); !ok || err != nil {
+		r.t.Fatalf("SetApproval = %v %v", ok, err)
+	}
+	in, _ = r.st.GetInstance(id)
 	return in
 }
 

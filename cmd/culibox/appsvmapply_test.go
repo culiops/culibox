@@ -28,10 +28,10 @@ func TestVMApplyNamesRunningAppSteps(t *testing.T) {
 	if got := ctl.RunningBoxed(); !slices.Equal(got, []string{"infra"}) {
 		t.Fatalf("no app run: RunningBoxed = %v", got)
 	}
-	in := enableFixture(t, eng.Svc)
+	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
 	now := time.Now()
 	if err := eng.Store.InsertRun(store.Run{ID: "aaaaaaaaaaaaaab1", InstanceID: in.ID, Trigger: "now", State: store.StateRunning,
-		AppVersion: "1.0.0", CreatedAt: now, StartedAt: now}); err != nil {
+		AppVersion: "1.0.0", NeedsHash: in.NeedsHash, CreatedAt: now, StartedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	if got := ctl.RunningBoxed(); !slices.Equal(got, []string{"infra", "app run proj/fixture"}) {

@@ -152,13 +152,17 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	if err != nil {
 		return store.Run{}, err
 	}
-	if err := r.ready(ctx, in); err != nil {
+	hash := in.NeedsHash
+	if req.Trigger == store.TriggerTrial {
+		hash = r.trialHash(in, app)
+	}
+	if err := r.ready(ctx, in, req.Trigger, hash); err != nil {
 		return store.Run{}, err
 	}
 	now := r.cfg.Now()
 	row := store.Run{
 		ID: newRunID(), InstanceID: in.ID, Trigger: req.Trigger, Slot: req.Slot,
-		State: store.StateRunning, AppVersion: app.Version, NeedsHash: in.NeedsHash, CreatedAt: now, StartedAt: now,
+		State: store.StateRunning, AppVersion: app.Version, NeedsHash: hash, CreatedAt: now, StartedAt: now,
 	}
 	// The claim, before anything else: a crash from here on leaves a running
 	// row that blocks the next run until the boot sweep ends it (§8 layer 6).
@@ -196,12 +200,42 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	return got, nil
 }
 
+// trialHash is the needs hash a trial runs under: the live one, the
+// instance's confirmed choices against the project as it is now (E5). The
+// scheduler allows a trial while the gate is closed, which includes an
+// approved instance whose project changed since; that trial is claimed under
+// the live hash (not the approved one) and its first step pauses the
+// instance for a reconfirm. When the live hash cannot be worked out the
+// stored one is used: the claim and the steps decide.
+func (r *Runner) trialHash(in store.Instance, app *catalog.App) string {
+	if r.cfg.Project == nil {
+		return in.NeedsHash
+	}
+	p, err := r.cfg.Project(in.Project)
+	if err != nil {
+		return in.NeedsHash
+	}
+	res, _, err := apps.LiveNeeds(app.Manifest, p, in)
+	if err != nil {
+		return in.NeedsHash
+	}
+	return res.NeedsHash
+}
+
 // ready asks Config.Ready for a run that would start. A run the claim
-// refuses (turned off, paused) or whose steps are all refused (the project is
-// gone) does not ready the box layer: on macOS that would start the box VM
-// for nothing. The store has the last word at the claim either way.
-func (r *Runner) ready(ctx context.Context, in store.Instance) error {
-	if r.cfg.Ready == nil || !in.Enabled || in.Paused != "" {
+// refuses (turned off, paused, not approved for hash, or a trial of an
+// approved hash) or whose steps are all refused (the project is gone) does
+// not ready the box layer: on macOS that would start the box VM for nothing.
+// It returns the claim's approval refusal itself, with no row. The store has
+// the last word at the claim either way.
+func (r *Runner) ready(ctx context.Context, in store.Instance, trigger, hash string) error {
+	if !in.Enabled || in.Paused != "" {
+		return nil
+	}
+	if err := store.ApprovalRefusal(trigger, hash, in.ApprovedHash, in.NeedsHash); err != nil {
+		return err
+	}
+	if r.cfg.Ready == nil {
 		return nil
 	}
 	if _, err := r.cfg.Project(in.Project); errors.Is(err, apps.ErrNoProject) {

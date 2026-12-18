@@ -57,6 +57,12 @@ var (
 	// ErrNotRunnable: a run cannot start because the instance is turned off or
 	// paused.
 	ErrNotRunnable = errors.New("apps store: the instance is turned off or paused")
+	// ErrNotApproved: a run (not a trial) cannot start because the instance is
+	// not approved for the needs hash it would run under (E5).
+	ErrNotApproved = errors.New("apps store: the instance is waiting for its trial and approval")
+	// ErrAlreadyApproved: a trial cannot start because the instance is already
+	// approved for the needs hash it would run under (E5).
+	ErrAlreadyApproved = errors.New("apps store: the instance's trial is already approved")
 )
 
 // Store is an open apps.db. It is safe for concurrent use.
@@ -459,10 +465,29 @@ func scanRun(r scanner) (Run, error) {
 	return x, err
 }
 
+// ApprovalRefusal is the claim's approval rule (E5) for a run with trigger
+// and needs hash runHash, on an instance with these approved_hash and
+// needs_hash: a run that is not a trial needs the instance approved for
+// exactly runHash (ErrNotApproved); a trial is refused when it is
+// (ErrAlreadyApproved). InsertRun applies it in the claim; the runner asks it
+// first so a refused run never readies the box layer.
+func ApprovalRefusal(trigger, runHash, approved, needsHash string) error {
+	approvedFor := approved != "" && approved == needsHash && needsHash == runHash
+	if trigger == TriggerTrial && approvedFor {
+		return ErrAlreadyApproved
+	}
+	if trigger != TriggerTrial && !approvedFor {
+		return ErrNotApproved
+	}
+	return nil
+}
+
 // InsertRun adds a run. The instance must exist (ErrNotFound). With State
 // running it is the claim: ErrNotRunnable if the instance is turned off or
-// paused, ErrBusy if the instance already has a running run (one run at a time per instance, spec §8
-// layer 6). Rows in any other state, such as a skipped slot, never claim.
+// paused; ErrNotApproved for a run that is not a trial unless the instance is
+// approved for its needs hash (approved_hash = needs_hash = r.NeedsHash, E5);
+// ErrAlreadyApproved for a trial when it is; ErrBusy if the instance already
+// has a running run (one run at a time per instance, spec §8 layer 6). Rows in any other state, such as a skipped slot, never claim.
 // ErrExists for a duplicate id.
 func (s *Store) InsertRun(r Run) error {
 	if r.CreatedAt.IsZero() {
@@ -473,15 +498,24 @@ func (s *Store) InsertRun(r Run) error {
 		// lock from BEGIN), so a delete, a turn-off or a pause that already
 		// happened is seen, and one that comes next waits for this insert.
 		var enabled int
-		var paused string
-		switch err := tx.QueryRow(`SELECT enabled, paused FROM instances WHERE id = ?`, r.InstanceID).Scan(&enabled, &paused); {
+		var paused, approved, needsHash string
+		switch err := tx.QueryRow(`SELECT enabled, paused, approved_hash, needs_hash FROM instances WHERE id = ?`, r.InstanceID).
+			Scan(&enabled, &paused, &approved, &needsHash); {
 		case errors.Is(err, sql.ErrNoRows):
 			return ErrNotFound
 		case err != nil:
 			return err
 		}
-		if r.State == StateRunning && (enabled == 0 || paused != "") {
-			return ErrNotRunnable
+		if r.State == StateRunning {
+			if enabled == 0 || paused != "" {
+				return ErrNotRunnable
+			}
+			// E5: read in the claim's own transaction, so a run queued while
+			// the instance was approved is refused once the approval is gone or
+			// the confirm changed.
+			if err := ApprovalRefusal(r.Trigger, r.NeedsHash, approved, needsHash); err != nil {
+				return err
+			}
 		}
 		_, err := tx.Exec(`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.ID, r.InstanceID, r.Trigger, toUnix(r.Slot), r.State, r.Class, r.Reason, r.AppVersion,
