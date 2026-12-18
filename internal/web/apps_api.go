@@ -130,6 +130,55 @@ type AppsEngine struct {
 	// list drops the instances it no longer has.
 	findMu    sync.Mutex
 	findCache map[string]findingsHit
+
+	// absent is, per instance and ended run, which of report.md and
+	// report.json no step of the run kept (the absentMD / absentJSON bits).
+	// The card is read every 4 s while a run is in progress, and a run with no
+	// report would walk its steps and folders each time (slice F review m3).
+	// A run's files are all kept before it ends and only go away later, so
+	// "none" stands. Only a clean "not there" is remembered, never a link, a
+	// too-large file or a read error, and never a run that is running.
+	absentMu sync.Mutex
+	absent   map[string]map[string]uint8
+}
+
+const (
+	absentMD   uint8 = 1 << iota // no step of the run kept a report.md
+	absentJSON                   // no step of the run kept a report.json
+)
+
+// appsRunScanHook, when set by a test, is called each time the card's reads
+// walk an ended run's steps for a file (its name).
+var appsRunScanHook func(run, name string)
+
+func (e *AppsEngine) isAbsent(inst, run string, bit uint8) bool {
+	e.absentMu.Lock()
+	defer e.absentMu.Unlock()
+	return e.absent[inst][run]&bit != 0
+}
+
+func (e *AppsEngine) markAbsent(inst, run string, bit uint8) {
+	e.absentMu.Lock()
+	defer e.absentMu.Unlock()
+	if e.absent == nil {
+		e.absent = map[string]map[string]uint8{}
+	}
+	if e.absent[inst] == nil {
+		e.absent[inst] = map[string]uint8{}
+	}
+	e.absent[inst][run] |= bit
+}
+
+// forgetAbsent drops what is remembered of runs the instance's list no longer
+// has (retention removed them), so the memory stays as small as the list.
+func (e *AppsEngine) forgetAbsent(inst string, runs []store.Run) {
+	e.absentMu.Lock()
+	defer e.absentMu.Unlock()
+	for id := range e.absent[inst] {
+		if !slices.ContainsFunc(runs, func(r store.Run) bool { return r.ID == id }) {
+			delete(e.absent[inst], id)
+		}
+	}
 }
 
 // findingsHit is a parsed report.json: its run, step and count.
@@ -885,6 +934,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 			c.LastTrial = runView(r)
 		}
 	}
+	e.forgetAbsent(in.ID, runs)
 	c.OpenFindings, c.FindingsRun = e.findings(in, runs)
 	c.ReportRun = e.reportRun(in, runs)
 	if e.Sched != nil {
@@ -1120,15 +1170,27 @@ func (e *AppsEngine) reportRun(in store.Instance, runs []store.Run) string {
 		if looked++; looked > appsFindingsRuns {
 			break
 		}
+		if e.isAbsent(in.ID, r.ID, absentMD) {
+			continue
+		}
+		if appsRunScanHook != nil {
+			appsRunScanHook(r.ID, "report.md")
+		}
 		steps, err := e.Store.ListSteps(r.ID)
 		if err != nil {
 			continue
 		}
+		clean := true // every step answered "not there"
 		for _, st := range stepIDs(steps) {
-			if f, err := state.OpenPlain(root, filepath.Join("runs", r.ID, st, "report.md"), state.MaxReportBytes); err == nil {
+			f, err := state.OpenPlain(root, filepath.Join("runs", r.ID, st, "report.md"), state.MaxReportBytes)
+			if err == nil {
 				f.Close()
 				return r.ID
 			}
+			clean = clean && errors.Is(err, fs.ErrNotExist)
+		}
+		if clean {
+			e.markAbsent(in.ID, r.ID, absentMD)
 		}
 	}
 	return ""
@@ -1166,6 +1228,12 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 				return &n, r.ID
 			}
 		}
+		if e.isAbsent(in.ID, r.ID, absentJSON) {
+			continue
+		}
+		if appsRunScanHook != nil {
+			appsRunScanHook(r.ID, "report.json")
+		}
 		steps, err := e.Store.ListSteps(r.ID)
 		if err != nil {
 			return nil, r.ID
@@ -1193,17 +1261,25 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 			e.findMu.Unlock()
 			return &n, r.ID
 		}
+		e.markAbsent(in.ID, r.ID, absentJSON) // every step said "not there" (any other answer returned above)
 	}
 	return &zero, ""
 }
 
-// pruneFindings drops the cached counts of instances no longer there.
+// pruneFindings drops the cached counts, and what is remembered of runs without a report, of instances no longer there.
 func (e *AppsEngine) pruneFindings(all []store.Instance) {
 	e.findMu.Lock()
 	defer e.findMu.Unlock()
 	for id := range e.findCache {
 		if !slices.ContainsFunc(all, func(in store.Instance) bool { return in.ID == id }) {
 			delete(e.findCache, id)
+		}
+	}
+	e.absentMu.Lock()
+	defer e.absentMu.Unlock()
+	for id := range e.absent {
+		if !slices.ContainsFunc(all, func(in store.Instance) bool { return in.ID == id }) {
+			delete(e.absent, id)
 		}
 	}
 }

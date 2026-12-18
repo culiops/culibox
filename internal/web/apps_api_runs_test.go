@@ -198,3 +198,82 @@ func TestAppsReportWaitsForTheRunToEnd(t *testing.T) {
 		t.Fatalf("ended run's report: %v %d %s", d.HasReport, w.Code, w.Body)
 	}
 }
+
+// m3 (slice F review): the card is read again every 4 s while a run is in
+// progress, so an ended run known to keep no report is not looked at again:
+// its files were all kept before it ended, and they only go away later.
+func TestAppsCardRemembersEndedRunsWithoutAReport(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	var scans []string
+	appsRunScanHook = func(run, name string) { scans = append(scans, name) }
+	t.Cleanup(func() { appsRunScanHook = nil })
+	add := func(state string, report bool) store.Run {
+		run := g.trialRun(in, state, "ok", nil)
+		if report {
+			g.keep(in, run.ID, "report", "report.md", "# r")
+			g.keep(in, run.ID, "report", "report.json", `{"findings":[{}]}`)
+		}
+		return run
+	}
+	for i := 0; i < 5; i++ {
+		add(store.StateSucceeded, false)
+	}
+	if c := g.card("proj"); c.ReportRun != "" || c.OpenFindings == nil || *c.OpenFindings != 0 {
+		t.Fatalf("no report: %+v", c)
+	}
+	first := len(scans)
+	if first != 10 { // five runs, once for report.md and once for report.json
+		t.Fatalf("first read scanned %d times: %v", first, scans)
+	}
+	g.card("proj")
+	g.card("proj")
+	if len(scans) != first {
+		t.Fatalf("the runs without a report were scanned again: %d -> %d", first, len(scans))
+	}
+	// A run that is still running is never remembered (it has no files yet) and costs no scan.
+	live := add(store.StateRunning, false)
+	g.card("proj")
+	if len(scans) != first {
+		t.Fatalf("a running run was scanned: %v", scans[first:])
+	}
+	_ = live
+	// A newer ended run is scanned once; one that kept a report is found, every time.
+	withReport := add(store.StateSucceeded, true)
+	for i := 0; i < 3; i++ {
+		c := g.card("proj")
+		if c.ReportRun != withReport.ID || c.FindingsRun != withReport.ID || c.OpenFindings == nil || *c.OpenFindings != 1 {
+			t.Fatalf("read %d: report_run %q findings_run %q findings %v", i, c.ReportRun, c.FindingsRun, c.OpenFindings)
+		}
+	}
+	for _, n := range scans[first:] {
+		if n != "report.md" && n != "report.json" {
+			t.Fatalf("scan of %q", n)
+		}
+	}
+}
+
+// m3: only a clean "not there" is remembered. A report.md that is a link (not
+// read) is looked at again, so it is found once it is a plain file.
+func TestAppsCardDoesNotRememberAnUnsafeReport(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	p := g.keep(in, run.ID, "report", "report.md", "x")
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(target, []byte("# r"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(p)
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+	if c := g.card("proj"); c.ReportRun != "" {
+		t.Fatalf("a linked report was offered: %q", c.ReportRun)
+	}
+	os.Remove(p)
+	g.keep(in, run.ID, "report", "report.md", "# r")
+	if c := g.card("proj"); c.ReportRun != run.ID {
+		t.Fatalf("a plain report was not found after a link was: %q", c.ReportRun)
+	}
+}
