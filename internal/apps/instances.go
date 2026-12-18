@@ -653,12 +653,7 @@ func (s *Service) RaiseCeiling(project, app, month string, usd float64, actor st
 	}
 	var on []string
 	_ = json.Unmarshal([]byte(in.SourcesOn), &on)
-	total := 0.0
-	for _, n := range on {
-		if pa := m.Sources[n].PaidAPI; pa != nil {
-			total += pa.PerMonthUSD
-		}
-	}
+	total, _ := MonthCeiling(m, on, "", month)
 	if !(total > 0) {
 		return ErrNoCeiling
 	}
@@ -674,6 +669,69 @@ func (s *Service) RaiseCeiling(project, app, month string, usd float64, actor st
 	}
 	_, err = s.cfg.Store.ClearPaused(in.ID, PausedBudgetCeiling)
 	return err
+}
+
+// MonthCeiling is the paid-API ceiling of a month ("2006-01"): base is the
+// total of per_month_usd of the paid sources that are on, effective is what
+// holds that month, the month's raised ceiling (override is the instance's
+// ceiling_override JSON) when it has one above zero, else base. An override that
+// cannot be read never raises. The runner's caps, RaiseCeiling and the card all
+// read the ceiling here.
+func MonthCeiling(m *manifest.Manifest, sourcesOn []string, override, month string) (base, effective float64) {
+	for _, n := range sourcesOn {
+		if pa := m.Sources[n].PaidAPI; pa != nil {
+			base += pa.PerMonthUSD
+		}
+	}
+	raised := map[string]float64{}
+	_ = json.Unmarshal([]byte(override), &raised)
+	if v := raised[month]; v > 0 {
+		return base, v
+	}
+	return base, base
+}
+
+// Budget is a paid app's money for this month, for the card.
+type Budget struct {
+	Month      string  // "2006-01"
+	HasCeiling bool    // a paid source is on; false: nothing below applies
+	SpentUSD   float64 // the ledger's total for the month, all sources
+	CeilingUSD float64 // what holds this month: the manifest's, or the raised one
+	BaseUSD    float64 // the manifest's
+	RaiseToUSD float64 // what "raise for this month" sets: twice BaseUSD
+	Raised     bool    // this month's ceiling was raised
+}
+
+// Budget returns this month's paid-API numbers of the project's app. The pause
+// class is the instance's own Paused (PausedBudgetCeiling at the ceiling).
+func (s *Service) Budget(project, app string) (Budget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, err := s.find(project, app)
+	if err != nil {
+		return Budget{}, err
+	}
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		return Budget{}, err
+	}
+	var on []string
+	if err := json.Unmarshal([]byte(in.SourcesOn), &on); err != nil {
+		return Budget{}, fmt.Errorf("%w: sources on: %v", ErrStoredChoices, err)
+	}
+	month := s.cfg.Now().Format("2006-01")
+	base, eff := MonthCeiling(m, on, in.CeilingOverride, month)
+	b := Budget{Month: month}
+	if !(base > 0) {
+		return b, nil
+	}
+	spent, err := s.cfg.Store.MonthUSD(in.ID, month)
+	if err != nil {
+		return Budget{}, err
+	}
+	b.HasCeiling, b.SpentUSD, b.CeilingUSD, b.BaseUSD, b.RaiseToUSD = true, spent, eff, base, 2*base
+	b.Raised = eff != base
+	return b, nil
 }
 
 // DeleteFacts gathers the numbers the delete warning shows and a token that is

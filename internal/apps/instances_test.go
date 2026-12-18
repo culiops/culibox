@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
@@ -1166,5 +1167,88 @@ func TestLiveNeedsComparesWithTheConfirm(t *testing.T) {
 		if _, same, err := LiveNeeds(m, r.proj, bad); !errors.Is(err, ErrStoredChoices) || same {
 			t.Errorf("%s unreadable: same %v, err %v; want ErrStoredChoices", name, same, err)
 		}
+	}
+}
+
+// Slice F's card needs the month's money in one call: what is spent, the
+// ceiling that holds this month (raised or not), and what "raise" would set.
+// The pause class is the instance's own Paused.
+func TestBudgetExposesWhatTheCardNeeds(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	month := testNow.Format("2006-01")
+
+	near := func(got, want float64) bool { return got > want-1e-6 && got < want+1e-6 }
+	b, err := r.svc.Budget("proj", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Month != month || !b.HasCeiling || !near(b.SpentUSD, 0) || !near(b.CeilingUSD, 5) || !near(b.BaseUSD, 5) || !near(b.RaiseToUSD, 10) || b.Raised {
+		t.Fatalf("fresh: %+v", b)
+	}
+
+	r.st.AddLedger(in.ID, month, "demo", 500, 5)
+	r.st.AddLedger(in.ID, "2026-11", "demo", 7, 0.07) // another month is not this month's spend
+	r.st.SetPaused(in.ID, PausedBudgetCeiling, "this month's paid-API limit is reached")
+	b, _ = r.svc.Budget("proj", "fixture")
+	if !near(b.SpentUSD, 5) || !near(b.CeilingUSD, 5) || b.Raised {
+		t.Fatalf("at the ceiling: %+v", b)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != PausedBudgetCeiling {
+		t.Fatalf("pause class %q", got.Paused)
+	}
+
+	// The raise is what the card's button sends: the ceiling is now the raised one.
+	if err := r.svc.RaiseCeiling("proj", "fixture", month, b.RaiseToUSD, "web"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = r.svc.Budget("proj", "fixture")
+	if !near(b.CeilingUSD, 10) || !near(b.BaseUSD, 5) || !near(b.RaiseToUSD, 10) || !b.Raised || !near(b.SpentUSD, 5) {
+		t.Fatalf("after the raise: %+v", b)
+	}
+
+	// An override of an earlier month is not this month's.
+	r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash, SourcesOn: in.SourcesOn})
+	r.st.SetCeilingOverride(in.ID, "2026-11", 20)
+	got, _ := r.st.GetInstance(in.ID)
+	if got.CeilingOverride != `{"2026-11":20,"2026-12":10}` {
+		t.Fatalf("override %s", got.CeilingOverride)
+	}
+	// With no paid source on, there is no ceiling to show.
+	r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash, SourcesOn: "[]"})
+	if b, err := r.svc.Budget("proj", "fixture"); err != nil || b.HasCeiling || b.CeilingUSD != 0 || b.RaiseToUSD != 0 {
+		t.Fatalf("no paid source: %+v, %v", b, err)
+	}
+	if _, err := r.svc.Budget("proj", "nothing"); !errors.Is(err, ErrNoInstance) {
+		t.Fatalf("unknown app: %v", err)
+	}
+}
+
+func TestMonthCeiling(t *testing.T) {
+	m := &manifest.Manifest{Sources: map[string]manifest.Source{
+		"a": {PaidAPI: &manifest.PaidAPI{PerMonthUSD: 5}},
+		"b": {PaidAPI: &manifest.PaidAPI{PerMonthUSD: 3}},
+		"c": {},
+	}}
+	for _, c := range []struct {
+		name           string
+		on             []string
+		override       string
+		base, effectiv float64
+	}{
+		{"sum of the sources that are on", []string{"a", "b", "c"}, "{}", 8, 8},
+		{"a source that is off adds nothing", []string{"a"}, "{}", 5, 5},
+		{"this month's override", []string{"a"}, `{"2026-12":10}`, 5, 10},
+		{"another month's override", []string{"a"}, `{"2026-11":10}`, 5, 5},
+		{"unreadable override never raises", []string{"a"}, `{`, 5, 5},
+		{"a non-positive override never lowers", []string{"a"}, `{"2026-12":-1}`, 5, 5},
+		{"no paid source", []string{"c"}, "{}", 0, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			base, eff := MonthCeiling(m, c.on, c.override, "2026-12")
+			if base != c.base || eff != c.effectiv {
+				t.Fatalf("base %v, effective %v; want %v, %v", base, eff, c.base, c.effectiv)
+			}
+		})
 	}
 }

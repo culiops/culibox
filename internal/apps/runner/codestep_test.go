@@ -1374,3 +1374,166 @@ func TestCodeStepUnreadableSourcesOnCrash(t *testing.T) {
 		t.Fatalf("step row %+v", row)
 	}
 }
+
+// ledgerRows reads the ledger of the rig's instance straight from apps.db:
+// "month/source" to requests and usd.
+func (r *rig) ledgerRows() map[string][2]float64 {
+	r.t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(r.data, "apps", "apps.db")+"?mode=ro")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT month, source, requests, usd FROM ledger WHERE instance_id = ?`, testInst)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string][2]float64{}
+	for rows.Next() {
+		var month, source string
+		var n, usd float64
+		if err := rows.Scan(&month, &source, &n, &usd); err != nil {
+			r.t.Fatal(err)
+		}
+		out[month+"/"+source] = [2]float64{n, usd}
+	}
+	return out
+}
+
+// withSecondPaidSource gives the rig's app a second paid source ("lens", $0.05 a
+// request) that the collect step also uses, and turns it on for the instance.
+func (r *rig) withSecondPaidSource() {
+	r.t.Helper()
+	m := *r.app.Manifest
+	m.Sources = map[string]manifest.Source{}
+	for k, v := range r.app.Manifest.Sources {
+		m.Sources[k] = v
+	}
+	m.Sources["lens"] = manifest.Source{Label: "Lens", PaidAPI: &manifest.PaidAPI{
+		Name: "Lens API", USDPerRequest: 0.05, PerRunRequests: 10, PerMonthUSD: 3, BackfillRequests: 10}}
+	app := *r.app
+	app.Manifest = &m
+	r.app = &app
+	r.instr.SourcesOn = `["demo","lens"]`
+	m.Steps = slices.Clone(m.Steps)
+	for i := range m.Steps {
+		if m.Steps[i].ID == "collect" {
+			m.Steps[i].Sources = "all"
+		}
+	}
+}
+
+// §8 layer 5: the ledger is one row per (instance, month, source), each
+// charged at its own source's price and added to, never replaced.
+func TestLedgerAddsPerSource(t *testing.T) {
+	r := newRig(t)
+	r.withSecondPaidSource()
+	r.st.AddLedger(testInst, "2026-12", "lens", 1, 0.05) // an earlier run's lens charge
+	out := `{"paid":{"demo":3,"lens":2}}`
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		writeDB(t, filepath.Join(f.Dir(), "state", "state.db"), "x")
+		r.writeOut(f, "output.json", out)
+		return stepbox.Result{}, nil
+	}
+	r.run("collect")
+	want := map[string][2]float64{
+		"2026-11/demo": {0, 0},
+		"2026-12/demo": {3, 0.03},
+		"2026-12/lens": {3, 0.15}, // 1 before + 2 now, 5 cents each
+	}
+	got := r.ledgerRows()
+	for k, w := range want {
+		g := got[k]
+		if g[0] != w[0] || g[1] < w[1]-1e-9 || g[1] > w[1]+1e-9 {
+			t.Fatalf("%s: requests %v, usd %v; want %v, %v (ledger %v)", k, g[0], g[1], w[0], w[1], got)
+		}
+	}
+	// A second step adds to the same rows and makes no new ones.
+	out = `{"paid":{"demo":4}}`
+	cs := r.cs("collect")
+	cs.Attempt = 2
+	r.runCS(cs)
+	got = r.ledgerRows()
+	if g := got["2026-12/demo"]; g[0] != 7 || g[1] < 0.0699 || g[1] > 0.0701 {
+		t.Fatalf("demo after a second charge: %v", g)
+	}
+	if g := got["2026-12/lens"]; g[0] != 3 || g[1] < 0.1499 || g[1] > 0.1501 {
+		t.Fatalf("lens changed by a step that did not use it: %v", g)
+	}
+	if len(got) != 3 {
+		t.Fatalf("ledger %v, want 3 rows", got)
+	}
+	// The month's total is the sum over the sources; another month is apart.
+	if usd, _ := r.st.MonthUSD(testInst, "2026-12"); usd < 0.2199 || usd > 0.2201 {
+		t.Fatalf("month total %v, want 0.22", usd)
+	}
+	if usd, _ := r.st.MonthUSD(testInst, "2027-01"); usd != 0 {
+		t.Fatalf("next month total %v", usd)
+	}
+}
+
+// §8 layer 5 "raise to $1 for this month": a month's override is the ceiling of
+// that month only. With the ledger at the manifest's $5 the step does not start;
+// with December raised to $10 it does, with a cap that ends where the raised
+// ceiling does; in January the manifest's ceiling is back.
+func TestCeilingOverrideOnlyThisMonth(t *testing.T) {
+	collect := func(r *rig, month string, spent float64) (CodeResult, []string) {
+		t.Helper()
+		var caps []string
+		r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			caps = append(caps, envOf(s)["APP_PAID_DEMO_PER_RUN"])
+			writeDB(t, filepath.Join(f.Dir(), "state", "state.db"), "x")
+			return stepbox.Result{}, nil
+		}
+		r.st.AddLedger(testInst, month, "demo", int(spent*100+0.5), spent)
+		return r.run("collect"), caps
+	}
+	at := func(r *rig, y int, mo time.Month) {
+		r.exec = NewCodeExecutor(r.box, r.st, r.eg, r.data, func() time.Time { return time.Date(y, mo, 17, 9, 0, 0, 0, time.UTC) })
+		r.exec.broker = r.br
+	}
+	t.Run("at the manifest ceiling the step does not start", func(t *testing.T) {
+		r := newRig(t)
+		res, caps := collect(r, "2026-12", 5)
+		if res.Outcome.Class != ClassBudgetHit || !res.CeilingReached || len(caps) != 0 {
+			t.Fatalf("outcome %+v, reached %v, caps %v", res.Outcome, res.CeilingReached, caps)
+		}
+	})
+	t.Run("this month's raise lets the step start and ends where it ends", func(t *testing.T) {
+		r := newRig(t)
+		r.instr.CeilingOverride = `{"2026-12":10}`
+		res, caps := collect(r, "2026-12", 5)
+		if !res.Outcome.OK() || res.CeilingReached || len(caps) != 1 || caps[0] != "20" {
+			t.Fatalf("outcome %+v, reached %v, caps %v; want a run with the per-run cap", res.Outcome, res.CeilingReached, caps)
+		}
+		// $9.95 spent of the raised $10: 5 requests left.
+		r = newRig(t)
+		r.instr.CeilingOverride = `{"2026-12":10}`
+		if _, caps := collect(r, "2026-12", 9.95); len(caps) != 1 || caps[0] != "5" {
+			t.Fatalf("caps %v, want 5", caps)
+		}
+		// The raised ceiling is reached like any other.
+		r = newRig(t)
+		r.instr.CeilingOverride = `{"2026-12":10}`
+		if res, caps := collect(r, "2026-12", 10); res.Outcome.Class != ClassBudgetHit || !res.CeilingReached || len(caps) != 0 {
+			t.Fatalf("outcome %+v, caps %v", res.Outcome, caps)
+		}
+	})
+	t.Run("another month has the manifest's ceiling again", func(t *testing.T) {
+		r := newRig(t)
+		r.instr.CeilingOverride = `{"2026-12":10}`
+		at(r, 2027, time.January)
+		res, caps := collect(r, "2027-01", 5)
+		if res.Outcome.Class != ClassBudgetHit || !res.CeilingReached || len(caps) != 0 {
+			t.Fatalf("January with December's override: outcome %+v, caps %v", res.Outcome, caps)
+		}
+		// And the month before it is no more raised than the next.
+		r = newRig(t)
+		r.instr.CeilingOverride = `{"2026-12":10}`
+		at(r, 2026, time.November)
+		if res, _ := collect(r, "2026-11", 5); res.Outcome.Class != ClassBudgetHit {
+			t.Fatalf("November with December's override: %+v", res.Outcome)
+		}
+	})
+}

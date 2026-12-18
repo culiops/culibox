@@ -249,17 +249,7 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, fl
 	}
 	sort.Strings(want)
 	month := now.Format("2006-01")
-	ceiling := 0.0
-	for _, n := range on {
-		if pa := m.Sources[n].PaidAPI; pa != nil {
-			ceiling += pa.PerMonthUSD
-		}
-	}
-	override := map[string]float64{}
-	_ = json.Unmarshal([]byte(cs.Instance.CeilingOverride), &override)
-	if v := override[month]; v > 0 {
-		ceiling = v
-	}
+	_, ceiling := apps.MonthCeiling(m, on, cs.Instance.CeilingOverride, month)
 
 	var out []paidSource
 	var spent float64

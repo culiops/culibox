@@ -176,7 +176,14 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	if fatal != nil {
 		return x.row, fatal
 	}
-	return r.cfg.Store.GetRun(x.row.ID)
+	// The row is in the store already; when only the read-back fails the
+	// caller still gets the ended row, never an empty one it would take for a
+	// refusal before the claim.
+	got, err := r.cfg.Store.GetRun(x.row.ID)
+	if err != nil {
+		return x.row, err
+	}
+	return got, nil
 }
 
 // stepEnd is how a step ended, as the run sees it.
