@@ -1039,6 +1039,12 @@ func TestLibraryAppOnInReadsInstances(t *testing.T) {
 	if got := onIn(); !reflect.DeepEqual(got["fixture"], []string{"proj"}) {
 		t.Fatalf("a turned-off instance is not on: %v", got)
 	}
+	// A project that no longer exists is not listed: its instance stays (the card says project_missing) but the app is on nowhere there.
+	g.enable("other")
+	delete(g.projs, "other")
+	if got := onIn(); !reflect.DeepEqual(got["fixture"], []string{"proj"}) {
+		t.Fatalf("a deleted project is not listed: %v", got)
+	}
 	g.s.Apps = nil
 	if got := onIn(); len(got["fixture"]) != 0 {
 		t.Fatalf("no apps engine: on nowhere, got %v", got)

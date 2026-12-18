@@ -11,7 +11,8 @@
 // (after a confirm; the amount is the server's). The fixes reuse what the page has: Add to Websites is the Access block with the host in a
 // new row (pfvAllowHost; Save writes the project with its rev), Accounts and Credentials are Settings tabs, Sign in is credentials.js's SSO
 // flow. Opening F3's confirm (reconfirm, another connection), F3's Turn on and F4's run detail go through hooks those tasks register
-// (pfappRegisterHook); until one is registered its button is not drawn.
+// (pfappRegisterHook); until one is registered its button is not drawn, the card says the screen is not built yet and the console
+// names the hook once (pfappNoHook).
 //
 // Classic script: every top-level name starts with pfapp/PFAPP_ (pfa/PFA_ is pfv-advanced.js's). profilepage.js's helpers (pfvMk, pfvOnPage, pfvState, pfvRefresh,
 // pfvAllowHost, pfvOpenAdd, pfvOpenAccessFor, pfvLeaveGuard, pfvLeaving, pfvShow), credentials.js's (setDisabledReason, ssoSourceStart,
@@ -32,6 +33,8 @@ let pfappSeq = 0;
 // pfappGen moves on when another project is held: a sign-in watch or a detail read of the last one never writes into this one.
 let pfappGen = 0;
 let pfappPollPlanned = false;
+// pfappPollTimer: the planned read's timer, cleared when another project is held (pfappReset) so that one's poll can be planned.
+let pfappPollTimer = null;
 let pfappWatchUntil = 0;
 // What the person is doing on the cards: busy (app -> the POST in flight), errs (app -> the last refusal's words), approve (the open
 // Approve panel: {app, run, hash, lines}, lines null while the trial is read), sso (profile -> the sign-in flow's state for ssoFlowNodes).
@@ -39,11 +42,23 @@ const pfappUI = { busy: {}, errs: {}, approve: null, sso: new Map(), ssoStarting
 // The hooks later tasks fill: confirm(card, problem) opens F3's reconfirm / choose-a-connection dialog, enable(project, app) F3's Turn on,
 // runDetail(card, run) F4's run detail.
 const pfappHooks = {};
+// The hooks already said to be missing on the console (once each, pfappNoHook).
+const pfappHookWarned = new Set();
+const PFAPP_NOHOOK_TEXT = "This needs a screen that is not built yet";
 
 function pfappRegisterHook(name, fn) {
   if (!PFAPP_HOOK_NAMES.includes(name)) throw new Error("unknown apps hook: " + name);
   if (pfappHooks[name]) throw new Error("apps hook registered twice: " + name);
   pfappHooks[name] = fn;
+}
+
+// pfappNoHook: a fix or a step needs a hook no task has registered yet: a short line on the card, and one console line per hook.
+function pfappNoHook(name) {
+  if (!pfappHookWarned.has(name)) {
+    pfappHookWarned.add(name);
+    if (typeof console !== "undefined" && typeof console.warn === "function") console.warn('apps: no "' + name + '" hook is registered, so this fix has no button');
+  }
+  return pfvMk("p", "pfapp-nohook t-sm muted", PFAPP_NOHOOK_TEXT);
 }
 
 const pfappPath = (project, app) => "/api/projects/" + encodeURIComponent(project) + "/apps" + (app ? "/" + encodeURIComponent(app) : "");
@@ -62,6 +77,9 @@ function pfappReset(name) {
   if (typeof clearInterval === "function") for (const id of pfappUI.ssoTimers) clearInterval(id);
   pfappUI.ssoTimers.clear();
   pfappWatchUntil = 0;
+  if (pfappPollTimer !== null) clearTimeout(pfappPollTimer);
+  pfappPollTimer = null;
+  pfappPollPlanned = false;
 }
 
 function pfappModel() {
@@ -105,8 +123,9 @@ async function pfappReload(name) {
   pfappPlan(name);
 }
 
-// pfappOnScreen: the project's apps are on screen: its desktop page, or the phone's editor of it.
+// pfappOnScreen: the project's apps are on screen: its desktop page, or the phone's editor of it, in a tab that is shown.
 function pfappOnScreen(name) {
+  if (typeof document !== "undefined" && document.hidden) return false;
   if (pfappDesk()) return typeof pfvState !== "undefined" && pfvState.name === name;
   return typeof selectedProfile === "string" && selectedProfile === name;
 }
@@ -117,11 +136,19 @@ function pfappPlan(name) {
   const list = pfappState.list && Array.isArray(pfappState.list.apps) ? pfappState.list.apps : [];
   if (!list.some((c) => c && c.state === "running") && Date.now() >= pfappWatchUntil) return;
   pfappPollPlanned = true;
-  setTimeout(() => {
+  pfappPollTimer = setTimeout(() => {
     pfappPollPlanned = false;
+    pfappPollTimer = null;
     if (pfappState.name !== name || !pfappOnScreen(name)) return;
     pfappReload(name);
   }, PFAPP_POLL_MS);
+}
+
+// A hidden tab is not polled (pfappOnScreen); shown again, the held project's cards are read at once, which plans the poll again.
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && pfappState.name !== "" && pfappOnScreen(pfappState.name)) pfappReload(pfappState.name);
+  });
 }
 
 // pfappPut: a card a POST answered with takes the place of the held one.
@@ -186,7 +213,7 @@ function pfappNotOn(a) {
     const acts = pfvMk("div", "pfapp-acts banner-acts");
     acts.append(pfappBtn("Turn on", "btn btn-sm", () => pfappHooks.enable(pfappState.name, a.app)));
     el.append(acts);
-  }
+  } else el.append(pfappNoHook("enable"));
   return el;
 }
 
@@ -220,6 +247,7 @@ function pfappCard(c, m, phone) {
       if (fix) line.append(p.text ? " " : "", fix);
       el.append(line);
     }
+    if (p.fix && p.fix.id === "confirm" && !pfappHooks.confirm) el.append(pfappNoHook("confirm"));
     if (p.note) el.append(pfvMk("p", "pfapp-note t-sm muted", p.note));
   }
   const open = pfappUI.approve && pfappUI.approve.app === v.app && v.actions.some((a) => a.id === "approve" && a.run === pfappUI.approve.run) ? pfappUI.approve : null;
@@ -381,6 +409,7 @@ function pfappApprovePanel(c, open, busy) {
   acts.append(yes, no);
   if (pfappHooks.runDetail) acts.append(pfappBtn("See the whole run", "btn btn-ghost btn-sm", () => pfappHooks.runDetail(c, open.run)));
   panel.append(acts);
+  if (!pfappHooks.runDetail) panel.append(pfappNoHook("runDetail"));
   return panel;
 }
 

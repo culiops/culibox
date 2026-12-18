@@ -123,11 +123,17 @@ test("budget_ceiling: raise to the server's RaiseToUSD, never a made-up amount; 
   assert.deepStrictEqual(fixes(nobudget), [["budget_ceiling", null]]);
 });
 
-test("migration_failed: the words 'Fixed in the next CuliBox release', no button", () => {
+test("migration_failed: one line that says the next release fixes it, no button", () => {
   const m = model(card({ state: "paused", paused: "migration_failed", state_text: "Paused: its data could not be moved to the new version; it runs again with the next version",
     problems: [{ kind: "migration_failed", text: "Paused: its data could not be moved to the new version; it runs again with the next version" }] }));
   assert.deepStrictEqual(fixes(m), [["migration_failed", null]]);
-  assert.strictEqual(m.problems[0].note, "Fixed in the next CuliBox release");
+  // The fallback pause words already say the next version fixes it: one line, not two that say the same.
+  assert.ok(/next version/.test(m.stateText));
+  assert.strictEqual(m.problems[0].note, "");
+  // The real pause words name the cause, not the fix: then the plan's line says what fixes it.
+  const real = model(card({ state: "paused", paused: "migration_failed", state_text: "Paused: the state migration to v1.1.0 failed: the step exited with code 1",
+    problems: [{ kind: "migration_failed", text: "Paused: the state migration to v1.1.0 failed: the step exited with code 1" }] }));
+  assert.strictEqual(real.problems[0].note, "Fixed in the next CuliBox release");
   // Whatever fix a server names with it, a failed migration has no button: only the next release fixes it.
   const named = model(card({ state: "paused", paused: "migration_failed", state_text: "x", problems: [{ kind: "migration_failed", text: "x", fix: "reconfirm" }] }));
   assert.deepStrictEqual(fixes(named), [["migration_failed", null]]);
@@ -201,6 +207,16 @@ test("the last result in plain words, skipped_paused and skipped_vm_off included
   assert.strictEqual(last({ trigger: "schedule", state: "failed", class: "something_new" }), "Last run, Fri 18 Dec 14:09: failed");
   // A running last run is the state line already.
   assert.ok(!model(card({ state: "running", last_run: run({ state: "running", class: "", ended: "" }) })).lines.some((l) => l.kind === "last"));
+});
+
+test("auth: the run's own reason when it is not an AWS one (the agent account); the AWS words when it is, or when there is none", () => {
+  const w = (reason) => M.appsRunWords({ state: "failed", class: "auth", reason });
+  assert.strictEqual(w("step think: the agent account is not signed in"), "stopped, step think: the agent account is not signed in");
+  assert.strictEqual(w('step collect: the AWS sign-in of connection "prod" has expired: sign in again, then the next run will work'), "stopped, the AWS sign-in had ended");
+  assert.strictEqual(w(""), "stopped, the AWS sign-in had ended");
+  assert.strictEqual(w(undefined), "stopped, the AWS sign-in had ended");
+  // Another class keeps its own words whatever its reason.
+  assert.strictEqual(M.appsRunWords({ state: "failed", class: "crash", reason: "step a: boom" }), M.appsRunWords({ state: "failed", class: "crash" }));
 });
 
 test("appsRunWords knows every class the runner and the scheduler write", () => {

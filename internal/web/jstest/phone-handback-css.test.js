@@ -231,6 +231,7 @@ test("every rule that restyles a kit button as an inline link is heavier than th
     [desk, "#page-host > #settings-modal.as-page #library .ctab .c-sub .link"], // Library 1c: Go back to the previous version in a row's Name cell (the kit's .link at the sub-line's font)
     [desk, "#health .hl-v .hl-lib-link"], // Library 1c: Open Library in the Health tab's Library row (the kit's .link at the row's font)
     [phone, "#health .hl-v .hl-lib-link"], // and the phone's rule that hides it (a link to a tab the phone does not have)
+    [phone, "#pf-apps-block .chip"], // Apps F2: the phone Apps block's state chip, restored as the Library block's is (next row)
     [phone, "#pf-lib-block .chip"], // Library 1a: the phone block's chip, restored from app.css's phone `.chip` (the terminal chip bar's 44px bordered one), which is not scoped
   ];
   for (const [css, sel] of places) {
@@ -306,4 +307,13 @@ test("phone.css and desktop.css style the Changes section (#426): rows that wrap
   }
   assert.strictEqual(declared(phone, "#handback-modal .hb-open", "min-height"), "var(--tap)", "a changed file is a button with the tap floor");
   assert.strictEqual(declared(phone, "#handback-modal .hb-csub", "overflow-wrap"), "anywhere");
+});
+
+test("the phone Apps block's chip undoes app.css's phone .chip the same way the Library block's does (Apps F2)", () => {
+  // app.css's phone `.chip` (min-height var(--tap), a border) is the terminal chip bar's and is not scoped: each block's chip restores it.
+  const props = ["display", "align-items", "min-height", "height", "padding", "border", "border-radius", "font-size", "line-height"];
+  for (const p of props) {
+    assert.notStrictEqual(declared(phone, "#pf-lib-block .chip", p), null, "the Library rule sets " + p);
+    assert.strictEqual(declared(phone, "#pf-apps-block .chip", p), declared(phone, "#pf-lib-block .chip", p), p);
+  }
 });

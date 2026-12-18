@@ -101,14 +101,19 @@ function page(over, o) {
     getElementById: (id) => els[id] || els["pfv-in"].all((n) => n.id === id)[0] || null,
     listeners: {}, addEventListener(ev, fn) { (dom.listeners[ev] = dom.listeners[ev] || []).push(fn); },
     get activeElement() { return Node.focused || null; },
+    hidden: false,
   };
   Node.focused = null;
   Node.scrolled = [];
   const box = Object.assign({
-    document: dom, console, Promise, JSON, Date, Math, Array, Object, Set, Map, String, Number, clearTimeout,
-    // Timers are recorded, never run by themselves: a test fires the poll it wants (box.fire()).
-    timers: [], setTimeout: (fn, ms) => { box.timers.push({ fn, ms }); return box.timers.length; },
+    document: dom, Promise, JSON, Date, Math, Array, Object, Set, Map, String, Number,
+    console: { log: console.log, error: console.error, info: console.info, debug: console.debug, warn: (...a) => { box.warns.push(a.join(" ")); } },
+    // Timers are recorded, never run by themselves: a test fires the ones planned so far (box.fire()). clearTimeout takes one off the list.
+    timers: [], timerN: 0,
+    setTimeout: (fn, ms) => { const id = ++box.timerN; box.timers.push({ id, fn, ms }); return id; },
+    clearTimeout: (id) => { box.timers = box.timers.filter((x) => x.id !== id); },
     fire: () => { const t = box.timers.splice(0); t.forEach((x) => x.fn()); },
+    warns: [],
     window: { HOME_DIR: "/home/agent" }, cloneUnavailable: "", pageLeaveHook: null,
     profiles: [row()], profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: [],
@@ -237,6 +242,8 @@ test("a catalog app that is not on is listed; Turn on is F3's (no button until i
   assert.ok(sec, "the block shows for a catalog app");
   assert.deepStrictEqual(texts(sec, "pfapp-noton-name"), ["tag-audit"]);
   assert.strictEqual(buttons(sec).length, 0);
+  assert.deepStrictEqual(texts(sec, "pfapp-nohook"), ["This needs a screen that is not built yet"]);
+  assert.deepStrictEqual(t.box.warns.filter((w) => /hook/.test(w)), ['apps: no "enable" hook is registered, so this fix has no button']);
   const seen = [];
   t.run("pfappRegisterHook")("enable", (project, app) => seen.push([project, app]));
   t.run("pfappRepaint")();
@@ -362,6 +369,9 @@ test("Approve: a detail that cannot be read falls back to the card's own summary
   btn(cardOf(t, "cost-watch"), "Approve").click();
   await tick();
   assert.deepStrictEqual(texts(byCls(cardOf(t, "cost-watch"), "pfapp-approve")[0], "pfapp-measure"), ["Outcome: finished", "Agent: $0.42"]);
+  // No run detail page yet (F4): the panel says so instead of hiding it.
+  assert.deepStrictEqual(texts(byCls(cardOf(t, "cost-watch"), "pfapp-approve")[0], "pfapp-nohook"), ["This needs a screen that is not built yet"]);
+  assert.ok(t.box.warns.includes('apps: no "runDetail" hook is registered, so this fix has no button'));
   btn(cardOf(t, "cost-watch"), "Cancel").click();
   assert.strictEqual(byCls(cardOf(t, "cost-watch"), "pfapp-approve").length, 0);
   assert.deepStrictEqual(t.box.posts, []);
@@ -374,6 +384,7 @@ test("Approve: F4's run detail is one click away when its hook is there", async 
   t.run("pfappRegisterHook")("runDetail", (c, run) => seen.push([c.app, run]));
   btn(cardOf(t, "cost-watch"), "Approve").click();
   await tick();
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-nohook"), []);
   btn(cardOf(t, "cost-watch"), "See the whole run").click();
   assert.deepStrictEqual(seen, [["cost-watch", "fedcba9876543210"]]);
 });
@@ -435,9 +446,15 @@ test("need_reconfirm: Review and confirm calls F3's confirm hook with the card; 
     problems: [{ kind: "need_reconfirm", text: "Paused: confirm what this app asks for now", fix: "reconfirm" }] });
   const t = await show({ appsList: list(paused) });
   assert.strictEqual(btn(cardOf(t, "cost-watch"), "Review and confirm"), undefined);
+  // A missing hook is never silent: the card says so, and the console says which hook, once.
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-nohook"), ["This needs a screen that is not built yet"]);
+  t.run("pfappRepaint")();
+  t.run("pfappRepaint")();
+  assert.deepStrictEqual(t.box.warns.filter((w) => /hook/.test(w)), ['apps: no "confirm" hook is registered, so this fix has no button']);
   const seen = [];
   t.run("pfappRegisterHook")("confirm", (c, p) => seen.push([c.app, p.kind]));
   t.run("pfappRepaint")();
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-nohook"), []);
   btn(cardOf(t, "cost-watch"), "Review and confirm").click();
   assert.deepStrictEqual(seen, [["cost-watch", "need_reconfirm"]]);
   // The pause words are the state line, said once.
@@ -479,13 +496,17 @@ test("R16: Change time asks for HH:MM and posts it to …/schedule; Cancel posts
   assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), ["the time must be HH:MM, 00:00 to 23:59"]);
 });
 
-test("migration_failed: 'Fixed in the next CuliBox release', no button", async () => {
+test("migration_failed: one line that says the next release fixes it, no button", async () => {
   const paused = card({ state: "paused", paused: "migration_failed", state_text: "Paused: its data could not be moved to the new version; it runs again with the next version",
     problems: [{ kind: "migration_failed", text: "Paused: its data could not be moved to the new version; it runs again with the next version" }] });
   const t = await show({ appsList: list(paused) });
   const c = cardOf(t, "cost-watch");
-  assert.deepStrictEqual(texts(c, "pfapp-note"), ["Fixed in the next CuliBox release"]);
+  // The fallback pause words already say the next version fixes it: no second line saying the same.
+  assert.deepStrictEqual(texts(c, "pfapp-note"), []);
   assert.deepStrictEqual(buttons(c).map((b) => b.textContent), ["Change time"], "no fix button: only the run time's own control");
+  const real = await show({ appsList: list(card({ state: "paused", paused: "migration_failed", state_text: "Paused: the state migration to v1.1.0 failed: the step exited with code 1",
+    problems: [{ kind: "migration_failed", text: "Paused: the state migration to v1.1.0 failed: the step exited with code 1" }] })) });
+  assert.deepStrictEqual(texts(cardOf(real, "cost-watch"), "pfapp-note"), ["Fixed in the next CuliBox release"]);
 });
 
 test("app_missing and project_missing: words only", async () => {
@@ -555,6 +576,39 @@ test("a running card is read again until it ends; another project on screen stop
   t.box.fire();
   await tick();
   assert.strictEqual(t.box.gets.length, n);
+});
+
+test("switching project with a read planned: the new project's running card is read again (the old plan goes)", async () => {
+  const running = (project) => card({ project, state: "running", state_text: "Running now", running: Object.assign({}, RUN, { state: "running" }) });
+  const t = await show({ appsList: list(running("infra-prod")) });
+  assert.strictEqual(t.box.timers.length, 1);
+  t.box.appsList = list(running("infra-b"));
+  t.run("pfvState").name = "infra-b";
+  await t.box.pfappReload("infra-b");
+  await tick();
+  assert.strictEqual(t.box.timers.length, 1, "one read planned, for infra-b");
+  const reads = () => t.box.gets.filter(([p]) => p === "/api/projects/infra-b/apps").length;
+  const before = reads();
+  t.box.fire();
+  await tick();
+  assert.strictEqual(reads(), before + 1, "infra-b was read again");
+});
+
+test("a hidden tab is not polled; the read comes back when the tab is shown again", async () => {
+  const running = card({ state: "running", state_text: "Running now", running: Object.assign({}, RUN, { state: "running" }) });
+  const t = await show({ appsList: list(running) });
+  const doc = t.box.document;
+  doc.hidden = true;
+  const n = t.box.gets.length;
+  t.box.fire();
+  await tick();
+  assert.strictEqual(t.box.gets.length, n, "nothing read while hidden");
+  assert.strictEqual(t.box.timers.length, 0, "and nothing planned");
+  doc.hidden = false;
+  for (const f of doc.listeners.visibilitychange || []) f();
+  await tick();
+  assert.ok(t.box.gets.length > n, "read on showing the tab");
+  assert.strictEqual(t.box.timers.length, 1, "and the poll is back while it runs");
 });
 
 test("after Run now the cards are read again for a while even before the run shows", async () => {

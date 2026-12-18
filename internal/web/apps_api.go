@@ -730,8 +730,9 @@ func (e *AppsEngine) list(w http.ResponseWriter, r *http.Request, project string
 
 // onIn maps each app ("app/<name>", the Library's key) to the sorted names of
 // the projects where it is turned on, from the instances (the Library's On
-// cell of an app; an app is never a project pick). Nil when the engine is not
-// there or its store cannot be read.
+// cell of an app; an app is never a project pick). A project that no longer
+// exists is left out (its card says project_missing). Nil when the engine is
+// not there or its store cannot be read.
 func (e *AppsEngine) onIn() map[string][]string {
 	if !e.available() {
 		return nil
@@ -741,9 +742,18 @@ func (e *AppsEngine) onIn() map[string][]string {
 		log.Printf("apps: listing instances for the library: %v", err)
 		return nil
 	}
+	gone := map[string]bool{}
+	missing := func(project string) bool {
+		if v, ok := gone[project]; ok {
+			return v
+		}
+		_, perr := e.project(project)
+		gone[project] = errors.Is(perr, apps.ErrNoProject)
+		return gone[project]
+	}
 	out := map[string][]string{}
 	for _, in := range all {
-		if in.Enabled {
+		if in.Enabled && !missing(in.Project) {
 			k := "app/" + in.App
 			out[k] = append(out[k], in.Project)
 		}

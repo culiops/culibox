@@ -17,6 +17,7 @@ const APPS_SSO_NOTE = "Unattended runs need your AWS sign-in to still be live. T
 const APPS_VM_OFF_TEXT = "Box VM is off: scheduled runs are skipped";
 // A migration that failed is fixed by the next release (controller resolution 2).
 const APPS_MIGRATION_NOTE = "Fixed in the next CuliBox release";
+const APPS_NEXT_RELEASE_RE = /\bnext (?:CuliBox )?(?:release|version)\b/i;
 const APPS_NONE_LEFT_WHY = "No runs left today: the limit counts Run now and Run trial together";
 
 const APPS_CHIP = {
@@ -86,6 +87,10 @@ function appsRunWords(run) {
   if (!run || typeof run !== "object") return "";
   const st = appsStr(run.state);
   if (st === "running") return APPS_STATE_WORDS.running;
+  // An auth stop is not always the AWS sign-in: the runner also writes "the agent account is not signed in" (runner/success.go). The
+  // run's own reason says which; the AWS words stay for an AWS reason (runner/broker.go) or none.
+  const reason = appsStr(run.reason).trim();
+  if (appsStr(run.class) === "auth" && reason !== "" && !/\bAWS\b/.test(reason)) return "stopped, " + reason;
   return APPS_CLASS_WORDS[appsStr(run.class)] || APPS_STATE_WORDS[st] || st;
 }
 
@@ -137,7 +142,12 @@ function appsProblem(p, c) {
     if (fix === "add_host") out.fix.host = appsStr(p.host);
     if (p.connection) out.fix.connection = appsStr(p.connection);
   }
-  if (kind === "migration_failed") { out.fix = null; out.note = APPS_MIGRATION_NOTE; }
+  // A failed migration has no fix but the next release. Its line is said once: the server's words when they already say the next
+  // version does it (the fallback pause words), else the plan's note under the cause the server names.
+  if (kind === "migration_failed") {
+    out.fix = null;
+    out.note = APPS_NEXT_RELEASE_RE.test(text) || APPS_NEXT_RELEASE_RE.test(appsStr(c.state_text)) ? "" : APPS_MIGRATION_NOTE;
+  }
   return out;
 }
 
