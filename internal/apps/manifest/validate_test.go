@@ -243,6 +243,63 @@ func TestValidate(t *testing.T) {
 		{"aws action federation token any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
 			m.Sources["demo"].AWS.Actions[0] = "sts:getFederationToken"
 		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action iam CreateAccessKey", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateAccessKey"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam CreateLoginProfile", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateLoginProfile"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam UpdateLoginProfile", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:UpdateLoginProfile"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam CreateServiceSpecificCredential", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateServiceSpecificCredential"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam PutRolePolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:PutRolePolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam AttachRolePolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:AttachRolePolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam UpdateAssumeRolePolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:UpdateAssumeRolePolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam PutUserPolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:PutUserPolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam AttachUserPolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:AttachUserPolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam CreatePolicyVersion", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreatePolicyVersion"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam SetDefaultPolicyVersion", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:SetDefaultPolicyVersion"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam PassRole", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:PassRole"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam CreateRole", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateRole"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam CreateUser", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateUser"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam AddUserToGroup", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:AddUserToGroup"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam PutGroupPolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:PutGroupPolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam AttachGroupPolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:AttachGroupPolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam UpdateAccessKey", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:UpdateAccessKey"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
+		{"aws action iam any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:passrole"
+		}, []string{`source "demo"`, "aws.actions[0]", "not bounded"}},
 		{"paid usd zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.USDPerRequest = 0 }, []string{`source "demo"`, "paid_api.usd_per_request"}},
 		{"paid run requests zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.PerRunRequests = 0 }, []string{`source "demo"`, "paid_api.per_run_requests"}},
 		{"paid month zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.PerMonthUSD = 0 }, []string{`source "demo"`, "paid_api.per_month_usd"}},
@@ -737,9 +794,10 @@ func TestValidModel(t *testing.T) {
 	}
 }
 
-// Only the session-starting sts calls are refused: the read-only ones stay.
+// Only the session-starting sts calls and the IAM grants are refused: the
+// read-only ones stay.
 func TestValidateKeepsReadOnlySTSActions(t *testing.T) {
-	for _, a := range []string{"sts:GetCallerIdentity", "sts:GetAccessKeyInfo"} {
+	for _, a := range []string{"sts:GetCallerIdentity", "sts:GetAccessKeyInfo", "iam:GetRole", "iam:ListRoles", "iam:ListAccessKeys"} {
 		m, files := loadFixture(t)
 		m.Sources["demo"].AWS.Actions[0] = a
 		if err := Validate(m, files); err != nil {
