@@ -618,7 +618,13 @@ func (anyBox) SourceOK(context.Context, string, netip.Addr) bool { return true }
 // connection as waiting on a human sign-in; the step then ends as auth, not
 // crash, and nothing retries.
 func TestStepSignedOutDuringTheRunIsAuthNoLoop(t *testing.T) {
-	run := func(t *testing.T, mintErr error) (row store.Run, r *runRig, m *failMinter, h broker.Hooks, stepID string, status int) {
+	// play is what the step's box returns after its mint; cancel, when set,
+	// is called there too (CuliBox stopping mid-step).
+	type stepEnding struct {
+		res    stepbox.Result
+		cancel bool
+	}
+	runAs := func(t *testing.T, mintErr error, end stepEnding) (row store.Run, r *runRig, m *failMinter, h broker.Hooks, stepID string, status int) {
 		root, err := os.MkdirTemp("/tmp", "e4m")
 		if err != nil {
 			t.Fatal(err)
@@ -636,6 +642,8 @@ func TestStepSignedOutDuringTheRunIsAuthNoLoop(t *testing.T) {
 		sb.signIn = func(context.Context, config.AWSConnection, time.Time) broker.SignIn {
 			return broker.SignIn{State: broker.SignInRenewable, Until: time.Now().Add(-time.Hour), Refreshable: true}
 		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		r = newRunRig(t)
 		cfg := r.runner.cfg
 		cfg.Broker = sb
@@ -649,10 +657,19 @@ func TestStepSignedOutDuringTheRunIsAuthNoLoop(t *testing.T) {
 			w := httptest.NewRecorder()
 			b.Handler().ServeHTTP(w, req)
 			status = w.Code
-			return stepbox.Result{ExitCode: 1}, nil // the step's tool gave up on the 5xx
+			if end.cancel {
+				cancel()
+			}
+			return end.res, nil
 		}
-		row = r.runNow()
+		row, err = r.runner.Run(ctx, Request{InstanceID: testInst, Trigger: "now"})
+		if err != nil && row.ID == "" {
+			t.Fatalf("Run: %v", err)
+		}
 		return row, r, m, h, stepID, status
+	}
+	run := func(t *testing.T, mintErr error) (store.Run, *runRig, *failMinter, broker.Hooks, string, int) {
+		return runAs(t, mintErr, stepEnding{res: stepbox.Result{ExitCode: 1}}) // the step's tool gave up on the 5xx
 	}
 	t.Run("the broker marks the connection signed out", func(t *testing.T) {
 		row, r, m, h, stepID, status := run(t, broker.ErrSSOExpired)
@@ -675,6 +692,25 @@ func TestStepSignedOutDuringTheRunIsAuthNoLoop(t *testing.T) {
 		// The flag was read before the principal ended; ending it forgot it.
 		if cs := h.AWSConnState(stepID); len(cs) != 0 {
 			t.Fatalf("the broker still flags %v after the step", cs)
+		}
+	})
+	// R19: a step CuliBox itself stopped is not a refused answer, so a
+	// signed-out connection does not turn it into auth: the stop (Stopped),
+	// and any failure while the run's context is cancelled.
+	t.Run("a step CuliBox stopped stays a crash", func(t *testing.T) {
+		row, r, _, _, _, _ := runAs(t, broker.ErrSSOExpired, stepEnding{
+			res: stepbox.Result{ExitCode: -1, Fail: stepbox.FailCrash, Reason: "CuliBox stopped the step", Stopped: true}})
+		got := r.steps(row.ID)["collect"]
+		if len(got) != 1 || got[0].Class != string(ClassCrash) || got[0].Reason != "CuliBox stopped the step" {
+			t.Fatalf("collect rows %+v; want one crash row with the stop's reason", got)
+		}
+	})
+	t.Run("a step that failed while the run was cancelled stays as it failed", func(t *testing.T) {
+		row, r, _, _, _, _ := runAs(t, broker.ErrSSOExpired, stepEnding{
+			res: stepbox.Result{ExitCode: -1, Fail: stepbox.FailTimeout, Reason: "the step ran past its time limit"}, cancel: true})
+		got := r.steps(row.ID)["collect"]
+		if len(got) != 1 || got[0].Class == string(ClassAuth) {
+			t.Fatalf("collect rows %+v; want one row, not auth", got)
 		}
 	})
 	t.Run("another mint failure stays a crash", func(t *testing.T) {

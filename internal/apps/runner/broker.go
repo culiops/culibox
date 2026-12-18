@@ -275,7 +275,9 @@ func (e *CodeExecutor) closeBroker(id string) (signedOut []string) {
 // one that reads as renewable and cannot be (an ended IAM Identity Center
 // session still leaves a refresh token). The step's own failure is what the
 // person would otherwise see, a crash. A budget stop, a need that is unmet and
-// a failure that is not the tool giving up stay as they are.
+// a failure that is not the tool giving up stay as they are. The caller does
+// not ask for a step CuliBox stopped (stepbox.Result.Stopped, or the run's
+// context cancelled): under R19 a stop is not a refused answer.
 func signedOutOutcome(o Outcome, signedOut []string) Outcome {
 	if o.OK() || len(signedOut) == 0 {
 		return o

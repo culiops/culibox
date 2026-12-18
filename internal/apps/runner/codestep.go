@@ -480,7 +480,10 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		}
 	} else {
 		result.Paid, result.Outcome, ledgerErr = e.settlePaid(cs, now, srcs, out, result.Outcome)
-		if ledgerErr == nil {
+		// A step CuliBox itself stopped (res.Stopped, or the run's context
+		// cancelled) is not a refused answer (R19): it keeps its own class even
+		// with a connection signed out.
+		if ledgerErr == nil && !res.Stopped && ctx.Err() == nil {
 			result.Outcome = signedOutOutcome(result.Outcome, signedOut)
 		}
 	}
