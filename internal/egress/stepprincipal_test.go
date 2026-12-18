@@ -13,10 +13,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
-
-	"github.com/culiops/culibox/internal/apps/needs"
 )
 
 const (
@@ -126,14 +125,12 @@ func TestStepGrantRefusals(t *testing.T) {
 	}
 }
 
-// An agent step's principal reaches the agent API hosts (needs.AgentHosts, H1:
+// An agent step's principal reaches the agent API hosts (the caller passes
+// needs.AgentHosts, pinned to this list by needs' TestAgentHostsIsTheClaudeAPIOnly; H1:
 // api.anthropic.com) and nothing else: no cloud API, no registry, no GitHub.
 func TestAgentPrincipalAPIOnly(t *testing.T) {
-	if !slices.Equal(needs.AgentHosts, []string{"api.anthropic.com"}) {
-		t.Fatalf("needs.AgentHosts = %v; H1 says api.anthropic.com only", needs.AgentHosts)
-	}
 	h, _, _ := stepHarness(t)
-	pass := addStep(t, h.p, stepID, stepBox, slices.Clone(needs.AgentHosts)...)
+	pass := addStep(t, h.p, stepID, stepBox, "api.anthropic.com")
 	code, c := h.connect(t, "api.anthropic.com:443", stepID, pass)
 	if code != 200 {
 		t.Fatalf("agent API: status %d", code)
@@ -414,5 +411,70 @@ func TestStepEnvCarriesTheStepCredential(t *testing.T) {
 	}
 	if _, err := s.StepEnv(context.Background(), "claude-1", "x"); err == nil {
 		t.Fatal("StepEnv accepted a non-step id")
+	}
+}
+
+// A principal retired by its TTL (here: swept by another AddStep) stays
+// registered, flagged removed, until its tunnels are audited: RemoveStep still
+// waits for them, and its id cannot be granted again meanwhile.
+func TestRemoveStepWaitsForATTLRetiredStep(t *testing.T) {
+	block := make(chan struct{})
+	rec := &blockingRec{block: block}
+	ips := &boxIPs{ips: map[string]netip.Addr{}}
+	ips.set(stepBox, "127.0.0.1")
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	h := newHarness(t, nil, func(o *Options) { o.Audit = rec; o.BoxAddr = ips.resolve; o.Now = clk.now })
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(block) }) }
+	t.Cleanup(unblock) // runs before the harness's Close, which waits for the blocked handler
+	pass, err := h.p.AddStep(StepGrant{ID: stepID, Box: stepBox, Hosts: []string{"ce.us-east-1.amazonaws.com"}, TTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, c := h.connect(t, "ce.us-east-1.amazonaws.com:443", stepID, pass)
+	if code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	clk.advance(2 * time.Minute)
+	addStep(t, h.p, stepID2, stepBox, "ce.us-east-1.amazonaws.com") // sweeps the expired step
+	assertClosedByServer(t, c)
+	if _, err := h.p.AddStep(StepGrant{ID: stepID, Box: stepBox, Hosts: []string{"ce.us-east-1.amazonaws.com"}, TTL: time.Minute}); err == nil {
+		t.Fatal("the id of a retired step whose tunnel is not audited yet was granted again")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := h.p.RemoveStep(ctx, stepID); err == nil {
+		t.Fatal("RemoveStep returned nil while the TTL-retired step's tunnel was still being audited")
+	}
+	unblock()
+	if err := h.p.RemoveStep(context.Background(), stepID); err != nil {
+		t.Fatalf("RemoveStep after the audit: %v", err)
+	}
+	if _, err := h.p.AddStep(StepGrant{ID: stepID, Box: stepBox, Hosts: []string{"ce.us-east-1.amazonaws.com"}, TTL: time.Minute}); err != nil {
+		t.Fatalf("regrant after the retired step is gone: %v", err)
+	}
+}
+
+// The TTL closes the tunnels a never-removed principal still holds, not only
+// its later CONNECTs.
+func TestStepTTLClosesOpenTunnels(t *testing.T) {
+	ips := &boxIPs{ips: map[string]netip.Addr{}}
+	ips.set(stepBox, "127.0.0.1")
+	h := newHarness(t, nil, func(o *Options) { o.BoxAddr = ips.resolve })
+	pass, err := h.p.AddStep(StepGrant{ID: stepID, Box: stepBox, Hosts: []string{"ce.us-east-1.amazonaws.com"}, TTL: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, c := h.connect(t, "ce.us-east-1.amazonaws.com:443", stepID, pass)
+	if code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	echoRoundTrip(t, c, "before")
+	assertClosedByServer(t, c) // within 2 s; the TTL is 300 ms
+	waitFor(t, "the tunnel's row", func() bool {
+		return slices.ContainsFunc(h.rows.all(), func(r Row) bool { return r.Outcome == OutcomeAllowed && r.SessionID == stepID })
+	})
+	if err := h.p.RemoveStep(context.Background(), stepID); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -54,11 +54,14 @@ func NewStepID() string {
 }
 
 // stepPrincipal is one registered step. Every field after allow is guarded by
-// the proxy's mu.
+// the proxy's mu. A removed principal stays in Proxy.steps until its last
+// tunnel is audited (stepGoneLocked deletes it), so RemoveStep can still wait
+// for it and its id is not granted again meanwhile.
 type stepPrincipal struct {
 	id, box, pass string
 	allow         []string
 	expires       time.Time
+	ttl           *time.Timer // closes its tunnels at expiry; stopped when it is removed
 	removed       bool
 	tunnels       int           // tunnels registered and not yet audited
 	gone          chan struct{} // closed once removed and tunnels is 0
@@ -98,13 +101,20 @@ func (p *Proxy) AddStep(g StepGrant) (string, error) {
 			ts = append(ts, p.retireStepLocked(old)...)
 		}
 	}
-	if _, live := p.steps[g.ID]; live {
+	if _, held := p.steps[g.ID]; held { // live, or removed with a tunnel not audited yet
 		p.mu.Unlock()
 		closeAll(ts)
-		return "", fmt.Errorf("egress: step principal %s is already registered", g.ID)
+		return "", fmt.Errorf("egress: step principal %s is still registered", g.ID)
 	}
 	sp.expires = now.Add(g.TTL)
 	p.steps[g.ID] = sp
+	// The TTL also ends the tunnels it still holds, not only later CONNECTs.
+	sp.ttl = time.AfterFunc(g.TTL, func() {
+		p.mu.Lock()
+		ts := p.retireStepLocked(sp)
+		p.mu.Unlock()
+		closeAll(ts)
+	})
 	// A step box is new: never trust an address cached under its name.
 	p.dropBoxLocked(g.Box)
 	p.mu.Unlock()
@@ -135,16 +145,18 @@ func (p *Proxy) RemoveStep(ctx context.Context, id string) error {
 	}
 }
 
-// retireStepLocked unregisters sp and returns its tunnels for the caller to
-// close once p.mu is released. Callers hold p.mu.
+// retireStepLocked flags sp removed (its credential is refused from now on)
+// and returns its tunnels for the caller to close once p.mu is released. sp
+// leaves Proxy.steps when its last tunnel is audited (stepGoneLocked). Callers
+// hold p.mu.
 func (p *Proxy) retireStepLocked(sp *stepPrincipal) []*tunnel {
-	if p.steps[sp.id] == sp {
-		delete(p.steps, sp.id)
-	}
 	if sp.removed {
 		return nil
 	}
 	sp.removed = true
+	if sp.ttl != nil {
+		sp.ttl.Stop()
+	}
 	p.dropBoxLocked(sp.box)
 	var ts []*tunnel
 	for t := range p.tunnels {
@@ -156,11 +168,15 @@ func (p *Proxy) retireStepLocked(sp *stepPrincipal) []*tunnel {
 	return ts
 }
 
-// stepGoneLocked closes sp.gone once sp is removed and holds no tunnel.
+// stepGoneLocked closes sp.gone and unregisters sp once it is removed and
+// holds no tunnel that is not audited yet.
 func (p *Proxy) stepGoneLocked(sp *stepPrincipal) {
 	if sp.removed && sp.tunnels == 0 && !sp.goneClosed {
 		sp.goneClosed = true
 		close(sp.gone)
+		if p.steps[sp.id] == sp {
+			delete(p.steps, sp.id)
+		}
 	}
 }
 
