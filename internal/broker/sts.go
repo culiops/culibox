@@ -164,9 +164,15 @@ func SSOAccountOf(ctx context.Context, profile string) (string, error) {
 }
 
 // loadProfile reads one profile from the host's shared config files, as the
-// SDK resolves it, without touching the network.
+// SDK resolves it, without touching the network. The SDK's loader ignores ctx
+// and opens the files with a plain open(2), so it gets only the files
+// CheckedSharedFiles found to be regular and bounded: a FIFO there is an
+// error, not a hang.
 func loadProfile(ctx context.Context, profile string) (awsconfig.SharedConfig, error) {
-	cfgs, creds := awshost.SharedFiles()
+	cfgs, creds, err := awshost.CheckedSharedFiles()
+	if err != nil {
+		return awsconfig.SharedConfig{}, err
+	}
 	return awsconfig.LoadSharedConfigProfile(ctx, profile, func(o *awsconfig.LoadSharedConfigOptions) {
 		o.ConfigFiles, o.CredentialsFiles = cfgs, creds
 	})
