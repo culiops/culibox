@@ -289,6 +289,9 @@ var identityRefused = []string{
 	"sts:AssumeRole", "sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML", "sts:AssumeRoot",
 	"sts:GetFederationToken", "sts:GetSessionToken", "sts:GetWebIdentityToken", "sts:GetServiceBearerToken",
 	"sts:DecodeAuthorizationMessage", "sts:TagSession", "sts:SetSourceIdentity",
+	// Get-named, but hand out credentials or tokens (refused by name).
+	"cognito-identity:GetCredentialsForIdentity", "cognito-identity:GetOpenIdToken",
+	"cognito-identity:GetOpenIdTokenForDeveloperIdentity", "cognito-idp:GetTokensFromRefreshToken", "sso:GetRoleCredentials",
 	// Reads not named Get/List/Describe.
 	"iam:GenerateCredentialReport", "iam:GenerateServiceLastAccessedDetails",
 	"iam:SimulatePrincipalPolicy", "iam:SimulateCustomPolicy",
@@ -302,6 +305,7 @@ var identityAllowed = []string{
 	"organizations:ListAccounts", "organizations:DescribeOrganization",
 	"sso:ListPermissionSets", "sso:DescribePermissionSet", "identitystore:DescribeUser",
 	"cognito-idp:ListUserPools", "rolesanywhere:ListTrustAnchors",
+	"cognito-identity:DescribeIdentityPool", "cognito-identity:ListIdentityPools", "sso:GetPermissionSet",
 	"ce:GetCostAndUsage", "ce:GetTags", "ce:GetCostForecast", "ec2:DescribeInstances",
 }
 

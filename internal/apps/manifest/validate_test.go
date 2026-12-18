@@ -811,6 +811,8 @@ func TestValidateRefusesIdentityWrites(t *testing.T) {
 		"sts:AssumeRole", "sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML", "sts:AssumeRoot",
 		"sts:GetFederationToken", "sts:GetSessionToken", "sts:GetWebIdentityToken", "sts:GetServiceBearerToken",
 		"sts:DecodeAuthorizationMessage", "iam:GenerateCredentialReport", "iam:SimulatePrincipalPolicy",
+		"cognito-identity:GetCredentialsForIdentity", "cognito-identity:GetOpenIdToken",
+		"cognito-identity:GetOpenIdTokenForDeveloperIdentity", "cognito-idp:GetTokensFromRefreshToken", "sso:GetRoleCredentials",
 	} {
 		for _, v := range []string{a, strings.ToLower(a)} {
 			m, files := loadFixture(t)
