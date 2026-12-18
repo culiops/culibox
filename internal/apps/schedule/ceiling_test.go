@@ -1,12 +1,15 @@
 package schedule
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/store"
 )
 
@@ -84,4 +87,116 @@ func TestRunRefusedWhenMonthAtCeiling(t *testing.T) {
 		}
 		r.sch.runWG.Wait()
 	})
+}
+
+// ceilingInstance is an instance of the rig whose confirmed needs carry a paid
+// source of $5 a month at 1 cent a request, December's ledger at that ceiling,
+// and a budget_ceiling pause (the runner's, set in December).
+func (r *rig) ceilingInstance(kind string) store.Instance {
+	r.t.Helper()
+	in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
+	needs, err := json.Marshal(&manifest.Manifest{App: "cost", Version: "1.0.0", Sources: map[string]manifest.Source{
+		"demo": {PaidAPI: &manifest.PaidAPI{Name: "Demo API", USDPerRequest: 0.01, PerRunRequests: 20, PerMonthUSD: 5, BackfillRequests: 100}}}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.st.SetConfirmed(in.ID, store.Confirmed{Version: "1.0.0", ConfirmedNeeds: string(needs), NeedsHash: "h", SourcesOn: `["demo"]`}); err != nil {
+		r.t.Fatal(err)
+	}
+	r.st.AddLedger(in.ID, "2026-12", "demo", 500, 5)
+	r.st.SetPaused(in.ID, kind, ceilingReason)
+	got, _ := r.st.GetInstance(in.ID)
+	return got
+}
+
+// withResume is a scheduler that ends a budget_ceiling pause in a new month,
+// through the service, as cmd/culibox wires it.
+func (r *rig) withResume() *Scheduler {
+	svc := apps.New(apps.Config{Store: r.st, Audit: r.audit})
+	return r.newScheduler(Config{Resume: svc.ResumeIfNewMonth})
+}
+
+var jan4 = time.Date(2027, 1, 4, 7, 0, 0, 0, ict) // the first Monday slot of January
+
+// The ceiling is the month's: December's slots after it was reached are
+// recorded as skipped_paused, and the first slot of January runs, with the
+// resume audited.
+func TestNewMonthEndsTheCeilingPause(t *testing.T) {
+	r := newRig(t, "catch_up_once", mon7.Add(7*24*time.Hour+time.Minute))
+	in := r.ceilingInstance(apps.PausedBudgetCeiling)
+	r.sch = r.withResume()
+	for _, d := range []int{14, 21, 28} {
+		r.clock.set(time.Date(2026, 12, d, 7, 1, 0, 0, ict))
+		r.sch.tick()
+		r.noStart()
+	}
+	if got := byClass(r.runs(in.ID), store.ClassSkippedPaused); len(got) != 4 {
+		t.Fatalf("December rows %+v; want a skipped_paused for each of Dec 7, 14, 21 and 28", r.runs(in.ID))
+	}
+	if len(r.audit.events()) != 0 {
+		t.Fatalf("audit %+v in December", r.audit.events())
+	}
+	r.clock.set(jan4.Add(time.Minute))
+	r.sch.tick()
+	if req := r.waitStarted(); req.Trigger != TriggerSchedule || !req.Slot.Equal(jan4) {
+		t.Fatalf("request %+v; want the Jan 4 slot", req)
+	}
+	r.sch.runWG.Wait()
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != "" {
+		t.Fatalf("still paused: %+v", got)
+	}
+	ev := r.audit.events()
+	if len(ev) != 1 || ev[0].Action != apps.ActionResumed || ev[0].Detail != "a new month started" || ev[0].Name != "p/cost" {
+		t.Fatalf("audit %+v; want one app_resumed", ev)
+	}
+}
+
+// Run now in a new month goes through; in the month of the ceiling it does not.
+func TestRunNowAfterANewMonth(t *testing.T) {
+	r := newRig(t, "catch_up_once", mon7.Add(time.Hour))
+	in := r.ceilingInstance(apps.PausedBudgetCeiling)
+	s := r.withResume()
+	var ref *Refused
+	if err := s.RunNow(in.ID, "web"); !errors.As(err, &ref) || !strings.Contains(ref.Reason, ceilingReason) {
+		t.Fatalf("December: %v; want a refusal that says why", err)
+	}
+	r.clock.set(jan4.Add(time.Hour))
+	if err := s.RunNow(in.ID, "web"); err != nil {
+		t.Fatalf("January: %v", err)
+	}
+	if req := r.waitStarted(); req.Trigger != TriggerNow {
+		t.Fatalf("request %+v", req)
+	}
+	s.runWG.Wait()
+	var acts []string
+	for _, e := range r.audit.events() {
+		acts = append(acts, e.Action)
+	}
+	if want := []string{apps.ActionRunNow, apps.ActionResumed, apps.ActionRunNow}; !slices.Equal(acts, want) {
+		t.Fatalf("audit %v; want %v", acts, want)
+	}
+}
+
+// No other pause is the month's: a reconfirm waits for the person, in any month.
+func TestNewMonthLeavesOtherPausesAlone(t *testing.T) {
+	r := newRig(t, "catch_up_once", jan4.Add(time.Minute))
+	in := r.ceilingInstance(apps.PausedNeedReconfirm)
+	s := r.withResume()
+	s.tick()
+	r.noStart()
+	if got := byClass(r.runs(in.ID), store.ClassSkippedReconf); len(got) == 0 {
+		t.Fatalf("rows %+v; want skipped_reconfirm", r.runs(in.ID))
+	}
+	var ref *Refused
+	if err := s.RunNow(in.ID, "web"); !errors.As(err, &ref) {
+		t.Fatalf("run now: %v", err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Paused != apps.PausedNeedReconfirm {
+		t.Fatalf("pause %q", got.Paused)
+	}
+	for _, e := range r.audit.events() {
+		if e.Action == apps.ActionResumed {
+			t.Fatalf("audit %+v", e)
+		}
+	}
 }

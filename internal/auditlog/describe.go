@@ -1055,6 +1055,8 @@ func appParts(r rawRow) []Part {
 		head = "Raised the paid-API ceiling of app "
 	case "app_paused":
 		head = "Paused app "
+	case "app_resumed":
+		head = "Resumed app "
 	case "app_run_now":
 		head = "Run now of app " // the detail says started or refused
 	default:

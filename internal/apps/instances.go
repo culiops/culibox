@@ -56,6 +56,7 @@ const (
 	ActionDelete       = "app_delete"
 	ActionCeilingRaise = "app_ceiling_raise"
 	ActionPaused       = "app_paused"
+	ActionResumed      = "app_resumed"
 	// ActionRunNow is a Run now click, started or refused (the scheduler
 	// writes it; the detail says which).
 	ActionRunNow = "app_run_now"
@@ -91,7 +92,12 @@ var (
 	ErrCeilingMismatch = errors.New("the new monthly limit is not the one that was shown; nothing was saved")
 	ErrBadMonth        = errors.New("the limit can only be raised for the current month")
 	ErrNoCeiling       = errors.New("this app has no paid API turned on, so it has no monthly limit to raise")
-	ErrProjectHasApps  = errors.New("this project still has apps (turned on or off): delete the project's apps first")
+	// ErrNothingToRaise: this month still has room for a request, so the limit
+	// needs no raise. ErrCeilingAlreadyRaised: it was raised for this month and
+	// is reached again; the raise is once a month.
+	ErrNothingToRaise       = errors.New("this app has not reached its monthly limit, so there is nothing to raise")
+	ErrCeilingAlreadyRaised = errors.New("the monthly limit was already raised for this month")
+	ErrProjectHasApps       = errors.New("this project still has apps (turned on or off): delete the project's apps first")
 	// ErrStoredChoices: an instance's stored choices (picks, sources on, its
 	// own full-access acceptances) are not readable. Never read as "none".
 	ErrStoredChoices = errors.New("the stored choices could not be read")
@@ -661,6 +667,17 @@ func (s *Service) RaiseCeiling(project, app, month string, usd float64, actor st
 	if math.Abs(usd-want) > 0.005 {
 		return ErrCeilingMismatch
 	}
+	_, eff := MonthCeiling(m, on, in.CeilingOverride, month)
+	if eff > total+0.005 {
+		return ErrCeilingAlreadyRaised
+	}
+	spent, err := s.cfg.Store.MonthUSD(in.ID, month)
+	if err != nil {
+		return err
+	}
+	if monthRoom(m, on, eff, spent) {
+		return ErrNothingToRaise
+	}
 	if err := s.record(ActionCeilingRaise, project, app, actor, fmt.Sprintf("%s to $%.2f", month, want)); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
 	}
@@ -691,6 +708,65 @@ func MonthCeiling(m *manifest.Manifest, sourcesOn []string, override, month stri
 	return base, base
 }
 
+// monthRoom says whether the month still has room for a request of the
+// cheapest priced source that is on, the way the runner's cap works it out
+// (a month with less than one request of room starts no paid step).
+func monthRoom(m *manifest.Manifest, sourcesOn []string, ceiling, spent float64) bool {
+	price := 0.0
+	for _, n := range sourcesOn {
+		if pa := m.Sources[n].PaidAPI; pa != nil && pa.USDPerRequest > 0 && (price == 0 || pa.USDPerRequest < price) {
+			price = pa.USDPerRequest
+		}
+	}
+	return price > 0 && math.Floor((ceiling-spent)/price+1e-6) >= 1
+}
+
+// ResumeIfNewMonth ends a budget_ceiling pause once the month of now has room
+// again: the ceiling is a month's (spec §8 layer 5), so a new month starts with
+// its own. It clears only that pause (ClearPaused, and only while it is still
+// that one), with an app_resumed audit row; no other pause is touched. The
+// pause stays while the month of now has less than one request of room. It
+// returns the instance as it is after; the audit failing leaves it paused.
+func (s *Service) ResumeIfNewMonth(in store.Instance, now time.Time) (store.Instance, error) {
+	if in.Paused != PausedBudgetCeiling {
+		return in, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.cfg.Store.GetInstance(in.ID)
+	if err != nil {
+		return in, err
+	}
+	if cur.Paused != PausedBudgetCeiling {
+		return cur, nil // changed since the caller read it
+	}
+	m, err := ConfirmedManifest(cur)
+	if err != nil {
+		return cur, err
+	}
+	var on []string
+	if err := json.Unmarshal([]byte(cur.SourcesOn), &on); err != nil {
+		return cur, fmt.Errorf("%w: sources on: %v", ErrStoredChoices, err)
+	}
+	month := now.Format("2006-01")
+	if base, ceiling := MonthCeiling(m, on, cur.CeilingOverride, month); base > 0 {
+		spent, err := s.cfg.Store.MonthUSD(cur.ID, month)
+		if err != nil {
+			return cur, err
+		}
+		if !monthRoom(m, on, ceiling, spent) {
+			return cur, nil
+		}
+	}
+	if err := s.record(ActionResumed, cur.Project, cur.App, systemActor, "a new month started"); err != nil {
+		return cur, fmt.Errorf("apps: the audit row could not be written, so the app stays paused: %w", err)
+	}
+	if _, err := s.cfg.Store.ClearPaused(cur.ID, PausedBudgetCeiling); err != nil {
+		return cur, err
+	}
+	return s.cfg.Store.GetInstance(cur.ID)
+}
+
 // Budget is a paid app's money for this month, for the card.
 type Budget struct {
 	Month      string  // "2006-01"
@@ -698,8 +774,12 @@ type Budget struct {
 	SpentUSD   float64 // the ledger's total for the month, all sources
 	CeilingUSD float64 // what holds this month: the manifest's, or the raised one
 	BaseUSD    float64 // the manifest's
-	RaiseToUSD float64 // what "raise for this month" sets: twice BaseUSD
-	Raised     bool    // this month's ceiling was raised
+	// RaiseToUSD is always twice BaseUSD, raised or not. The raise is once a
+	// month: the card must not offer the button when Raised is true (a second
+	// raise is refused with ErrCeilingAlreadyRaised), nor when the app is not
+	// paused for the ceiling.
+	RaiseToUSD float64
+	Raised     bool // this month's ceiling is above the manifest's
 }
 
 // Budget returns this month's paid-API numbers of the project's app. The pause
@@ -730,7 +810,7 @@ func (s *Service) Budget(project, app string) (Budget, error) {
 		return Budget{}, err
 	}
 	b.HasCeiling, b.SpentUSD, b.CeilingUSD, b.BaseUSD, b.RaiseToUSD = true, spent, eff, base, 2*base
-	b.Raised = eff != base
+	b.Raised = eff > base+1e-9
 	return b, nil
 }
 

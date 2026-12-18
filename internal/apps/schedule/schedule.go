@@ -119,6 +119,11 @@ type Config struct {
 	// App returns the catalog's app of this name (the same function the runner
 	// gets).
 	App func(name string) (*catalog.App, bool)
+	// Resume ends a budget_ceiling pause when a new month has room
+	// (apps.Service.ResumeIfNewMonth); it is asked before a pause is read, in a
+	// slot's look and in Run now, and returns the instance as it is after. nil:
+	// the pause only ends by a raise. An error leaves the instance as it was.
+	Resume func(store.Instance, time.Time) (store.Instance, error)
 	// Audit writes the app_run_now rows. nil: every Run now is refused (a
 	// started one must be recorded first).
 	Audit apps.Recorder
@@ -378,6 +383,7 @@ func (s *Scheduler) look(in store.Instance, now time.Time) (next time.Time) {
 		s.quiet(in, newest)
 		return next
 	}
+	in = s.resumed(in, now)
 	// A pause is recorded even before approval (spec §5.2 "never silent"); only
 	// an unpaused instance the gate keeps closed stays quiet. Run now checks in
 	// the same order.
@@ -392,6 +398,20 @@ func (s *Scheduler) look(in store.Instance, now time.Time) (next time.Time) {
 	}
 	s.live(in, app.Manifest.Schedule.Missed, d, now)
 	return next
+}
+
+// resumed gives the instance a new month's chance to end its budget_ceiling
+// pause before anything reads the pause; s.mu held.
+func (s *Scheduler) resumed(in store.Instance, now time.Time) store.Instance {
+	if s.cfg.Resume == nil || in.Paused != apps.PausedBudgetCeiling {
+		return in
+	}
+	got, err := s.cfg.Resume(in, now)
+	if err != nil {
+		log.Printf("apps: %s/%s: ending the monthly pause: %v", in.Project, in.App, err)
+		return in
+	}
+	return got
 }
 
 func (s *Scheduler) quiet(in store.Instance, slot time.Time) {
@@ -621,6 +641,7 @@ func (s *Scheduler) RunNow(instanceID, actor string) error {
 	if !in.Enabled {
 		return refuse("this app is turned off in this project")
 	}
+	in = s.resumed(in, s.cfg.Clock.Now())
 	if in.Paused != "" {
 		_, why := pausedRow(in)
 		return refuse("this app is " + why)

@@ -1074,6 +1074,7 @@ func TestDescribeAppRows(t *testing.T) {
 		{"app_delete", "infra-prod/cost-watch", "3 runs, 2 reports", "Deleted app cost-watch in project infra-prod with its data · 3 runs, 2 reports"},
 		{"app_ceiling_raise", "infra-prod/cost-watch", "2026-12 to $10.00", "Raised the paid-API ceiling of app cost-watch in project infra-prod · 2026-12 to $10.00"},
 		{"app_paused", "infra-prod/cost-watch", "needs to be confirmed again: v1.1.0 asks for more", "Paused app cost-watch in project infra-prod · needs to be confirmed again: v1.1.0 asks for more"},
+		{"app_resumed", "infra-prod/cost-watch", "a new month started", "Resumed app cost-watch in project infra-prod · a new month started"},
 		{"app_run_now", "infra-prod/cost-watch", "refused: Run now is limited to 3 runs a day, and today's are used; the schedule still runs", "Run now of app cost-watch in project infra-prod · refused: Run now is limited to 3 runs a day, and today's are used; the schedule still runs"},
 	} {
 		got := describe(rawRow{src: srcCred, a: c.action, b: "app", c: c.name, d: "web", e: c.detail})
