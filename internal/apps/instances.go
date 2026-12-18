@@ -741,6 +741,14 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 		c.ClearPaused = PausedNeedReconfirm
 		on := true
 		c.Enabled = &on
+		// An approval of another hash does not cover this confirm: it is
+		// cleared, so a later return to that hash cannot bring it back (F3 fix
+		// round 2). Under the same hash it holds as it is.
+		if a := r.existing.ApprovedHash; a != "" && a != c.NeedsHash {
+			if err := s.cfg.Store.ClearApproval(id); err != nil {
+				return store.Instance{}, err
+			}
+		}
 		if err := s.cfg.Store.SetConfirmed(id, c); err != nil {
 			return store.Instance{}, err
 		}
@@ -962,25 +970,36 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 	grew := grows(in, r.app)
 	var live *needs.Resolution
 	same := false
-	if old, err := ConfirmedManifest(in); err == nil {
-		// Unreadable stored choices: nil, so nothing proves the side is the same.
-		live, same, _ = LiveNeeds(old, r.p, in)
+	// unread names what could not be read of what was confirmed: then nothing
+	// proves the project side is the same, and the audit says so (not
+	// "project changed").
+	unread := ""
+	if old, err := ConfirmedManifest(in); err != nil {
+		unread = "its confirmed needs could not be read"
+	} else if live, same, err = LiveNeeds(old, r.p, in); err != nil {
+		live, same, unread = nil, false, "its stored choices could not be read"
 	}
-	carry := !grew && projectSideSame(live, same, r.res)
+	carry := unread == "" && !grew && projectSideSame(live, same, r.res)
 	c.CarryApproval = carry
 	what := "v" + in.Version + " to v" + r.app.Version
 	if in.Version == r.app.Version {
 		what = "v" + in.Version + " confirmed again"
-		if !same {
+		if !same && unread == "" {
 			what = "project changed"
 		}
 	}
 	detail := what + " · " + needsDetail(r.app.Version, r.res)
-	// The approval's fate goes first: the detail is cut to the row's size.
-	if in.ApprovedHash != "" {
+	// Only an approval of the confirm being replaced is one (an older one
+	// covers nothing; SetConfirmed's carry moves only that one), so only it is
+	// "kept" or sent back to trial. The approval's fate goes first: the detail
+	// is cut to the row's size.
+	approved := in.ApprovedHash != "" && in.ApprovedHash == in.NeedsHash
+	if approved {
 		switch {
 		case carry:
 			detail = "approval kept · " + detail
+		case unread != "":
+			detail = "back to trial: " + unread + " · " + detail
 		case grew:
 			detail = "back to trial: it asks for more · " + detail
 		default:
@@ -992,7 +1011,8 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 	}
 	// Clearing the approval only tightens, so it goes first: if the confirm
 	// cannot be stored after it, the instance is in trial at its old needs.
-	if !carry && in.ApprovedHash != "" {
+	// An older approval is cleared too, so it cannot come back.
+	if in.ApprovedHash != "" && (!carry || !approved) {
 		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
 			return err
 		}
@@ -1410,14 +1430,18 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	if err != nil {
 		return err
 	}
+	// Stored choices that cannot be read are none here (picks: the default
+	// choice; sources on: none, so the hash differs and it waits; acks: none,
+	// the same), and the approval is not carried over them: nothing shows the
+	// upgraded instance runs what was approved (F3 fix round 2, as Reconfirm).
 	var picks map[string]string
-	_ = json.Unmarshal([]byte(in.Picks), &picks)
+	readable := json.Unmarshal([]byte(in.Picks), &picks) == nil
 	var on []string
-	_ = json.Unmarshal([]byte(in.SourcesOn), &on)
-	// The instance's own full-access acceptances are choices behind its hash
-	// too; unreadable ones are none (the hash then differs and it waits).
+	readable = json.Unmarshal([]byte(in.SourcesOn), &on) == nil && readable
 	var acks map[string]string
-	_ = json.Unmarshal([]byte(in.Acks), &acks)
+	if in.Acks != "" {
+		readable = json.Unmarshal([]byte(in.Acks), &acks) == nil && readable
+	}
 	// The hash stored with the upgrade must be one the person could have seen.
 	// The confirmed manifest against the project as it is now must still give the
 	// confirmed hash (same connections, accounts, kinds), and no source that was
@@ -1448,8 +1472,22 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	if app.Version == in.Version {
 		detail = "back to v" + app.Version + ", the version that was confirmed"
 	}
+	carry := readable && projectSideSame(confirmed, confirmed.NeedsHash == in.NeedsHash, res)
+	approved := in.ApprovedHash != "" && in.ApprovedHash == in.NeedsHash
+	if approved && !carry {
+		why := "what it uses changed"
+		if !readable {
+			why = "its stored choices could not be read"
+		}
+		detail = "back to trial: " + why + " · " + detail
+	}
 	if err := s.record(ActionUpgrade, in.Project, in.App, systemActor, detail); err != nil {
 		return fmt.Errorf("the audit row could not be written, so nothing was changed: %w", err)
+	}
+	if approved && !carry {
+		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
+			return err
+		}
 	}
 	// A catalog that is back to what was confirmed ends a wait it caused; a
 	// new version ends a migration_failed pause, since it may fix the
@@ -1475,7 +1513,7 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		// It asks for nothing new and the project side is what was confirmed
 		// (checked above; projectSideSame is the shared rule): the approval
 		// moves to the new hash (plan §8 A3). One cleared stays cleared.
-		CarryApproval: projectSideSame(confirmed, confirmed.NeedsHash == in.NeedsHash, res),
+		CarryApproval: carry,
 	})
 }
 
