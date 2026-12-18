@@ -876,6 +876,189 @@ test("a running run is read again every 4 s while it is on screen; it stops when
 
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/ \/\/ .*$/gm, "");
 
+// ---- Open session (task F6) ----------------------------------------------------------------------------------------------------------
+
+const OPEN_PATH = P + "/runs/fedcba9876543210/steps/think/open";
+// The detail with Open session offered on think's last attempt (as the server does for a finished agent step with a conversation).
+const OPENABLE = (over) => {
+  const d = DETAIL(Object.assign({ has_report: false }, over)); // no report to read: the page's only errors are Open session's own
+  d.steps.forEach((s) => { s.can_open = s.step === "think" && s.attempt === 2; });
+  return d;
+};
+// think's output is read when its panel opens; with one kept, the page's only errors are Open session's own.
+const openTexts = () => ({ [P + "/runs/fedcba9876543210/output/think"]: textRes("{}"), [P + "/runs/fedcba9876543210/output/collect"]: textRes("{}") });
+const openSpies = () => {
+  const calls = [];
+  return { calls, refreshSessions: async () => { calls.push("refresh"); }, openTerminal: (id, name) => { calls.push(["terminal", id, name]); } };
+};
+const openBtn = (t) => btn(byCls(t.body, "apprun-panel")[0] || t.body, "Open session");
+
+test("Open session is offered on a finished agent step's panel only, never on code steps, skipped rows or when the server does not offer it", async () => {
+  let t = await openDetail({ detail: OPENABLE() });
+  for (const step of ["collect", "think", "check"]) {
+    node(t, step).click();
+    await tick();
+    const has = !!btn(byCls(t.body, "apprun-panel")[0], "Open session");
+    assert.strictEqual(has, step === "think", step);
+  }
+  // The server does not offer it (no session layer, an older server, no conversation): no button at all.
+  t = await openDetail({ detail: DETAIL() });
+  node(t, "think").click();
+  await tick();
+  assert.strictEqual(openBtn(t), undefined);
+  assert.strictEqual(byCls(t.body, "apprun-panel").length, 1);
+});
+
+test("Open session uses kit classes and says what it does and that it has no AWS access", async () => {
+  const t = await openDetail({ detail: OPENABLE() });
+  node(t, "think").click();
+  await tick();
+  const b = openBtn(t);
+  assert.ok(b);
+  assert.ok(hasCls("btn")(b) && hasCls("btn-sm")(b), b.className);
+  const panel = byCls(t.body, "apprun-panel")[0];
+  assert.ok(/AWS/.test(panel.textContent) && /no access/i.test(panel.textContent), panel.textContent);
+  assert.ok(!/profile/i.test(panel.textContent), "the word is project");
+});
+
+test("Open session posts once from this page's session, then shows the new session the way the other start buttons do", async () => {
+  const spy = openSpies();
+  const t = await openDetail({ detail: OPENABLE(), postReply: { id: "claude-3", name: "think" }, refreshSessions: spy.refreshSessions, openTerminal: spy.openTerminal });
+  node(t, "think").click();
+  await tick();
+  const b = openBtn(t);
+  b.click();
+  b.click(); // a second tap while the first is under way is nothing
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1);
+  assert.strictEqual(t.box.posts[0].path, OPEN_PATH);
+  assert.strictEqual(t.box.posts[0].opt.method, "POST");
+  assert.strictEqual(t.box.posts[0].opt.credentials, "same-origin");
+  assert.strictEqual(t.box.posts[0].opt.body, "{}");
+  // The session list is read first (the strip knows the session), then its pane opens.
+  assert.deepStrictEqual(spy.calls, ["refresh", ["terminal", "claude-3", "think"]]);
+});
+
+test("Open session is disabled while it is under way, and says it is starting", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const spy = openSpies();
+  const t = await openDetail({ detail: OPENABLE(), refreshSessions: spy.refreshSessions, openTerminal: spy.openTerminal });
+  t.box.api = ((orig) => async (p, opt) => {
+    if (opt && opt.method === "POST") { t.box.posts.push({ path: p, opt }); await gate; return { id: "claude-3", name: "think" }; }
+    return orig(p, opt);
+  })(t.box.api);
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  const panel = byCls(t.body, "apprun-panel")[0];
+  assert.strictEqual(btn(panel, "Open session").disabled, true);
+  assert.ok(/Starting/.test(panel.textContent), panel.textContent);
+  release();
+  await tick();
+  assert.strictEqual(spy.calls.length, 2);
+});
+
+test("a refusal is said in the server's words next to the step, nothing opens, and the button works again", async () => {
+  const spy = openSpies();
+  const err = Object.assign(new Error("this conversation is too large to open (more than 500 files, or a file over 16 MiB, or more than 32 MiB together)"), { status: 422, code: "conv_too_big" });
+  const t = await openDetail({ detail: OPENABLE(), texts: openTexts(), postFail: err, refreshSessions: spy.refreshSessions, openTerminal: spy.openTerminal });
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  const panel = byCls(t.body, "apprun-panel")[0];
+  const alert = byCls(panel, "apprun-err")[0];
+  assert.ok(alert, "the refusal is inside the step's panel");
+  assert.strictEqual(alert.textContent, err.message);
+  assert.strictEqual(alert.getAttribute("role"), "alert");
+  assert.deepStrictEqual(spy.calls, []);
+  assert.strictEqual(btn(panel, "Open session").disabled, false);
+  // Another step's panel does not carry it, and a later try clears it.
+  t.box.postFail = null;
+  t.box.postReply = { id: "claude-4", name: "think" };
+  btn(panel, "Open session").click();
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-err").length, 0);
+  assert.deepStrictEqual(spy.calls, ["refresh", ["terminal", "claude-4", "think"]]);
+});
+
+test("a failure with no words from the server says what could not be done", async () => {
+  const t = await openDetail({ detail: OPENABLE(), postFail: Object.assign(new Error("the session could not be started; the CuliBox log has the reason"), { status: 500 }) });
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  const alert = byCls(t.body, "apprun-err")[0];
+  assert.strictEqual(alert.textContent, "The session could not be opened: the session could not be started; the CuliBox log has the reason");
+});
+
+test("an answer with no session in it is an error, not a blank pane", async () => {
+  const spy = openSpies();
+  const t = await openDetail({ detail: OPENABLE(), postReply: {}, refreshSessions: spy.refreshSessions, openTerminal: spy.openTerminal });
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  assert.deepStrictEqual(spy.calls, []);
+  assert.ok(byCls(t.body, "apprun-err")[0].textContent.includes("session"));
+});
+
+test("a session that started while the run page was closed still opens, and an error draws nothing on the closed page", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const spy = openSpies();
+  let t = await openDetail({ detail: OPENABLE(), refreshSessions: spy.refreshSessions, openTerminal: spy.openTerminal });
+  t.box.api = ((orig) => async (p, opt) => {
+    if (opt && opt.method === "POST") { await gate; return { id: "claude-5", name: "think" }; }
+    return orig(p, opt);
+  })(t.box.api);
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  t.els["app-runs-page"].close();
+  t.els["app-runs-page"].fire("close");
+  release();
+  await tick();
+  assert.deepStrictEqual(spy.calls, ["refresh", ["terminal", "claude-5", "think"]]);
+  // An error after the page closed is not drawn (and does not throw).
+  let release2;
+  const gate2 = new Promise((r) => { release2 = r; });
+  t = await openDetail({ detail: OPENABLE(), texts: openTexts() });
+  t.box.api = ((orig) => async (p, opt) => {
+    if (opt && opt.method === "POST") { await gate2; throw Object.assign(new Error("late"), { status: 409 }); }
+    return orig(p, opt);
+  })(t.box.api);
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  t.els["app-runs-page"].close();
+  t.els["app-runs-page"].fire("close");
+  release2();
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-err").length, 0);
+});
+
+test("switching to another step while Open session is under way does not lose the answer: its error shows on that step's panel", async () => {
+  const err = Object.assign(new Error("this step is still running; open its conversation when it has ended"), { status: 409 });
+  const d = OPENABLE();
+  d.steps.push({ step: "collect", attempt: 2, kind: "code", state: "succeeded", class: "ok", can_open: false });
+  const t = await openDetail({ detail: d, texts: openTexts(), postFail: err });
+  node(t, "think").click();
+  await tick();
+  openBtn(t).click();
+  await tick();
+  node(t, "collect").click();
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-err").length, 0, "another step's panel carries no error of think's");
+  node(t, "think").click();
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-err")[0].textContent, err.message);
+});
+
 test("apprun.js and apprunmodel.js write no markup: no innerHTML, outerHTML, insertAdjacentHTML, DOMParser, document.write or fragment from a string", () => {
   for (const f of ["apprun.js", "apprunmodel.js"]) {
     const src = stripComments(read(f));

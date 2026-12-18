@@ -49,6 +49,11 @@ function appRunOutputPath(project, app, run, step) {
   return appRunDetailPath(project, app, run) + "/output/" + encodeURIComponent(appRunStr(step));
 }
 
+// appRunOpenPath: POST here opens a step's conversation as a session (task F6).
+function appRunOpenPath(project, app, run, step) {
+  return appRunDetailPath(project, app, run) + "/steps/" + encodeURIComponent(appRunStr(step)) + "/open";
+}
+
 // appRunHistory: the rows read so far with one more page appended ({runs, next?}); a run already listed is kept once. next is the
 // cursor of the page after, "" when the reply names none (the last page).
 function appRunHistory(prev, reply) {
@@ -136,6 +141,9 @@ function appRunNodes(detail) {
     const cost = tries.reduce((n, s) => n + appRunNum(s.cost_usd), 0);
     const kind = appRunStr(x.kind) || (last ? appRunStr(last.kind) : "");
     return {
+      // Open session: the server says, for the step's last attempt, whether it can be opened (a finished agent step with a
+      // conversation, the session layer there to open it). An earlier attempt's own flag is never read.
+      canOpen: !!last && last.can_open === true,
       id: x.id, kind, kindWord: APP_RUN_KINDS[kind] || appRunUp(kind),
       words: appRunStepWords(now), tone: appRunTone(now), ran,
       cost: ran ? appsMoney(cost) : "",
@@ -249,7 +257,7 @@ function appRunOutputText(text) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    appRunListPath, appRunDetailPath, appRunReportPath, appRunOutputPath, appRunHistory, appRunRow, appRunDuration, appRunNodes,
+    appRunListPath, appRunOpenPath, appRunDetailPath, appRunReportPath, appRunOutputPath, appRunHistory, appRunRow, appRunDuration, appRunNodes,
     appRunMeasures, appRunHead, appRunCanApprove, appRunOutputText, APP_RUN_PAGE, APP_RUN_REPORT_MAX, APP_RUN_OUTPUT_MAX,
   };
 }

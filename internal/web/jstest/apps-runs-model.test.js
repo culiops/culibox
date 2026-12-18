@@ -265,3 +265,33 @@ test("a step's output: JSON is shown indented, anything else as it came", () => 
   assert.strictEqual(m("appRunOutputText", '{"count":3,"items":["a"]}'), '{\n  "count": 3,\n  "items": [\n    "a"\n  ]\n}');
   assert.strictEqual(m("appRunOutputText", "<img src=x onerror=alert(1)>"), "<img src=x onerror=alert(1)>");
 });
+
+// ---- Open session (task F6) ----------------------------------------------------------------------------------------------------------
+
+test("appRunOpenPath is the run's step open route, with every part escaped", () => {
+  assert.strictEqual(m("appRunOpenPath", "infra-prod", "cost-watch", "fedcba9876543210", "think"),
+    "/api/projects/infra-prod/apps/cost-watch/runs/fedcba9876543210/steps/think/open");
+  assert.strictEqual(m("appRunOpenPath", "a/b", "c d", "fedcba9876543210", "x/y"),
+    "/api/projects/a%2Fb/apps/c%20d/runs/fedcba9876543210/steps/x%2Fy/open");
+});
+
+test("a step node offers Open session only from its last attempt's can_open", () => {
+  const withOpen = (flags) => {
+    const d = DETAIL();
+    d.steps.forEach((s) => { s.can_open = (flags[s.step + "/" + s.attempt] === true); });
+    return m("appRunNodes", d);
+  };
+  let nodes = withOpen({ "think/2": true });
+  assert.deepStrictEqual(nodes.map((n) => [n.id, n.canOpen]), [["collect", false], ["think", true], ["check", false], ["report", false]]);
+  // The server says an attempt before the last one cannot be opened: the node does not offer it.
+  nodes = withOpen({ "think/1": true });
+  assert.strictEqual(nodes.find((n) => n.id === "think").canOpen, false);
+  // A server that does not know the field (an older one) offers nothing.
+  const d = DETAIL();
+  d.steps.forEach((s) => { delete s.can_open; });
+  assert.ok(m("appRunNodes", d).every((n) => n.canOpen === false));
+  // Only the boolean true counts.
+  const e = DETAIL();
+  e.steps.forEach((s) => { s.can_open = s.step === "think" ? "yes" : 1; });
+  assert.ok(m("appRunNodes", e).every((n) => n.canOpen === false));
+});

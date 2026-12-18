@@ -31,7 +31,8 @@ const APPRUN_CURSOR_GONE = "Older runs were removed; Read again";
 //   project, app, card (the latest card read: Approve), view ("history" | "detail"),
 //   hist {rows, next, loaded, loading, err}, run (the run id on screen), detail, detailErr, node (the step tapped),
 //   outputs (step -> {state, text, msg}), report (null | {state: "loading" | "ok" | "big" | "err", node, msg}), approving, approveErr,
-//   pollTimer (the one planned read of a running run, null when none), polling (that read is under way).
+//   pollTimer (the one planned read of a running run, null when none), polling (that read is under way),
+//   opening (the step whose Open session is under way, "" when none), openErr ({step, msg} of the last refusal, null when none).
 let apprunSt = null;
 
 // A running run is read again this often while its page is on screen in a shown tab (the Apps card's pace, pfv-apps.js PFAPP_POLL_MS).
@@ -93,7 +94,7 @@ function apprunOpen(card, run) {
   apprunSt = {
     project: c.project, app: c.app, card: c, view: "history", hist: { rows: [], next: "", loaded: false, loading: false, err: "" },
     run: "", detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approving: false, approveErr: "",
-    pollTimer: null, polling: false,
+    pollTimer: null, polling: false, opening: "", openErr: null,
   };
   if (typeof openDialog === "function") openDialog(APPRUN_ID);
   else if (!d.open && typeof d.showModal === "function") d.showModal();
@@ -181,7 +182,7 @@ async function apprunShowRun(run) {
   const st = apprunSt;
   if (!st) return;
   apprunStopPoll(st);
-  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "" });
+  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", opening: "", openErr: null });
   apprunPaint();
   let d;
   try {
@@ -440,6 +441,42 @@ async function apprunOutput(st, run, step) {
   apprunPaint();
 }
 
+// apprunOpenSession: Open session on a step (task F6): the server starts an interactive session over a copy of the step's
+// conversation, from this page's signed-in session. Done: the session list is read (the strip knows the new session) and its pane opens
+// (openTerminal closes this page, as every other start does). A refusal stays beside the step in the server's words. The session exists
+// once the server has answered, so it opens even when this page was closed meanwhile; an error is drawn only while the page is on screen.
+async function apprunOpenSession(step) {
+  const st = apprunSt;
+  if (!st || !st.detail || st.opening) return;
+  const run = st.run;
+  st.opening = step;
+  st.openErr = null;
+  apprunPaint();
+  let s;
+  try {
+    s = await api(appRunOpenPath(st.project, st.app, run, step), {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    if (!s || typeof s !== "object" || typeof s.id !== "string" || s.id === "") {
+      throw new Error("The session started, but this page was not told which one; look for it in the session list");
+    }
+  } catch (e) {
+    if (st !== apprunSt || st.run !== run) return;
+    st.opening = "";
+    st.openErr = { step, msg: apprunErr(e, "The session could not be opened") };
+    apprunPaint();
+    return;
+  }
+  if (st === apprunSt && st.run === run) {
+    st.opening = "";
+    apprunPaint();
+  }
+  try {
+    if (typeof refreshSessions === "function") await refreshSessions();
+  } catch (_) { /* the pane opens from the answer; the strip catches up on its next read */ }
+  if (typeof openTerminal === "function") openTerminal(s.id, typeof s.name === "string" && s.name !== "" ? s.name : s.id);
+}
+
 // apprunApprove: Approve from the run page: exactly the card's run and hash, from this page's signed-in session. Done: back to the card,
 // which the server now says is approved. A refusal's words stay here.
 async function apprunApprove() {
@@ -605,6 +642,7 @@ function apprunPanel(st, n) {
   if (n.paid > 0) line("Paid requests: " + n.paid, "apprun-line t-sm muted");
   if (n.notNarrowed) line("Its AWS credentials were not limited to the declared actions", "apprun-line apprun-warn t-sm");
   if (n.ran) line([n.cost && "Cost " + n.cost, n.duration && "took " + n.duration].filter(Boolean).join(", "), "apprun-line t-sm muted");
+  if (n.canOpen) p.append(apprunOpenBox(st, n));
   p.append(apprunMk("h4", "apprun-h4", "Output"));
   if (!n.ran) { line("No output: this step did not run", "apprun-line t-sm muted"); return p; }
   const o = st.outputs.get(n.id);
@@ -613,6 +651,20 @@ function apprunPanel(st, n) {
   else if (o.state === "err") p.append(apprunAlert(o.msg));
   else p.append(apprunMk("pre", "apprun-out apprun-pre", o.text));
   return p;
+}
+
+// apprunOpenBox: Open session on a step's panel, with what it is and what it can reach, and its refusal when the last try had one.
+function apprunOpenBox(st, n) {
+  const box = apprunMk("div", "apprun-open");
+  box.append(apprunMk("p", "apprun-line t-sm muted", "Opens what the agent saw in this step as a session you can read and carry on. The session has no access to AWS and reaches only the agent's own service."));
+  const acts = apprunMk("div", "banner-acts");
+  const go = apprunBtn("Open session", "btn btn-sm", () => apprunOpenSession(n.id), "open:" + n.id);
+  go.disabled = st.opening !== "";
+  acts.append(go);
+  box.append(acts);
+  if (st.opening === n.id) box.append(apprunMk("p", "apprun-wait t-sm muted", "Starting the session…"));
+  if (st.openErr && st.openErr.step === n.id) box.append(apprunAlert(st.openErr.msg));
+  return box;
 }
 
 // apprunMeasures: what the run really did next to what the app declares (apprunmodel.js appRunMeasures).
