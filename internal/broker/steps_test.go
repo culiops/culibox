@@ -275,6 +275,49 @@ func TestAddStepRefusesABadGrant(t *testing.T) {
 	}
 }
 
+// The identity class rule (awsscope.IdentityActionAllowed) holds at the
+// broker too: a grant that never went through the manifest check is refused,
+// on an assume_role and on an sso_direct connection (I2).
+func TestAddStepRefusesIdentityWrites(t *testing.T) {
+	ssoDirectFiles(t)
+	b, fm, _, _ := setup(t, nil)
+	sso := config.AWSConnection{Name: "ro", AWSBinding: *ssoDirectBinding()}
+	for _, a := range []string{
+		"iam:UploadSSHPublicKey", "iam:ResetServiceSpecificCredential", "iam:UploadSigningCertificate",
+		"iam:DeleteRolePermissionsBoundary", "iam:PutRolePermissionsBoundary", "iam:DetachRolePolicy", "iam:DeleteRolePolicy",
+		"iam:CreateOpenIDConnectProvider", "iam:CreateSAMLProvider", "iam:CreateVirtualMFADevice", "iam:EnableMFADevice",
+		"sso:CreateAccountAssignment", "sso:PutInlinePolicyToPermissionSet", "identitystore:CreateGroupMembership",
+		"organizations:CreateAccount", "organizations:AttachPolicy", "organizations:InviteAccountToOrganization",
+		"sso-directory:CreateUser", "rolesanywhere:CreateTrustAnchor", "cognito-idp:AdminSetUserPassword",
+		"cognito-identity:SetIdentityPoolRoles", "cognito-sync:SetIdentityPoolConfiguration",
+		"iam:CreateAccessKey", "iam:PassRole", "iam:PutRolePolicy", "iam:CreatePolicyVersion",
+		"sts:AssumeRole", "sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML", "sts:AssumeRoot",
+		"sts:GetFederationToken", "sts:GetSessionToken", "sts:GetWebIdentityToken", "sts:GetServiceBearerToken",
+		"sts:DecodeAuthorizationMessage", "iam:GenerateCredentialReport", "iam:SimulatePrincipalPolicy",
+	} {
+		for _, v := range []string{a, strings.ToLower(a)} {
+			for _, c := range []config.AWSConnection{connA(), sso} {
+				g := stepGrant(StepConn{Conn: c, Actions: []string{"ce:GetCostAndUsage", v}})
+				tok, err := b.AddStep(g)
+				if err == nil || tok != "" || !strings.Contains(err.Error(), "may only read") {
+					t.Errorf("%s on %s: AddStep = %q, %v; want refused by the identity rule", v, c.Name, tok, err)
+				}
+				if err == nil {
+					b.RemoveStep(stepID)
+				}
+			}
+		}
+	}
+	if fm.callCount() != 0 {
+		t.Fatalf("%d mints", fm.callCount())
+	}
+	// The reads and the two sts calls are still granted.
+	tok := addStep(t, b, stepGrant(StepConn{Conn: connA(), Actions: []string{"ce:GetCostAndUsage", "sts:GetCallerIdentity", "iam:ListRoles"}}))
+	if w := stepCall(b, tok, "a"); w.Code != 200 {
+		t.Fatalf("a read-only grant: %d %s", w.Code, w.Body)
+	}
+}
+
 func manyActions(n int) []string {
 	out := make([]string, n)
 	for i := range out {

@@ -98,8 +98,9 @@ func StepActor(instanceID string) string { return "app:" + instanceID }
 // AddStep registers a step principal and returns its bearer token. It refuses
 // a grant that is not fully specified (an id of the step form, its own box,
 // an instance id, at least one valid connection, each at most once, with valid
-// exact actions, a TTL), an assume_role connection whose allow-list policy
-// cannot be built (too large, a bad s3_read entry), and an id that is live.
+// exact actions, a TTL), an action the identity class rule refuses
+// (awsscope.IdentityActionAllowed), an assume_role connection whose allow-list
+// policy cannot be built (too large, a bad s3_read entry), and an id that is live.
 func (b *Broker) AddStep(g StepGrant) (string, error) {
 	if !stepIDRe.MatchString(g.ID) {
 		return "", fmt.Errorf("broker: %q is not a step principal id", g.ID)
@@ -131,6 +132,11 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		for _, a := range sc.Actions {
 			if err := awsscope.ValidAllowAction(a); err != nil {
 				return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
+			}
+			// The manifest check refuses these too; the grant does not rely
+			// on every manifest having passed it.
+			if !awsscope.IdentityActionAllowed(a) {
+				return "", fmt.Errorf("broker: step connection %q: %q is refused: %s", c.Name, a, awsscope.IdentityRule)
 			}
 		}
 		if !c.SSODirect() {

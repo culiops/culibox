@@ -28,6 +28,46 @@ func ValidAllowAction(a string) error {
 	return nil
 }
 
+// IdentityRule says, in plain words, what IdentityActionAllowed refuses. The
+// app manifest check and the broker word their refusal with it.
+const IdentityRule = "in identity services (IAM, IAM Identity Center, Identity Store, Organizations, Roles Anywhere, Cognito) an app step may only read (Get, List and Describe actions), and in sts only sts:GetCallerIdentity and sts:GetAccessKeyInfo: anything else starts an AWS session that does not keep the step's action limits, or leaves a credential or a permission the step's session policy and lifetime do not bound"
+
+// identityServices are the IAM action prefixes of the services that hold
+// identities, credentials and permissions. A step reads them only: a write
+// (a key, a password, a trust, a boundary removed, an account assignment)
+// outlives the step and is not bounded by its session policy.
+var identityServices = map[string]bool{
+	"iam": true, "sso": true, "sso-directory": true, "identitystore": true, "organizations": true,
+	"rolesanywhere": true, "cognito-idp": true, "cognito-identity": true, "cognito-sync": true,
+}
+
+// stsAllowed is all of sts a step may declare (lowercase). It is exact, not
+// Get*: sts:GetFederationToken, GetSessionToken, GetWebIdentityToken and
+// GetServiceBearerToken all hand out a token or a session of their own.
+var stsAllowed = map[string]bool{"sts:getcalleridentity": true, "sts:getaccesskeyinfo": true}
+
+// IdentityActionAllowed is the identity class rule for an app step's declared
+// action (I2): in identityServices only an action whose name starts with Get,
+// List or Describe, in sts exactly GetCallerIdentity and GetAccessKeyInfo, any
+// other service as before (the allow-list and the Deny blocks bound it). It
+// matches in any case, as IAM does. A string that is not "service:Action" is
+// refused. The app manifest check and broker.AddStep both call it, so a grant
+// that never went through the manifest check is refused too.
+func IdentityActionAllowed(action string) bool {
+	a := strings.ToLower(action)
+	svc, name, ok := strings.Cut(a, ":")
+	if !ok || svc == "" || name == "" {
+		return false
+	}
+	if svc == "sts" {
+		return stsAllowed[a]
+	}
+	if !identityServices[svc] {
+		return true
+	}
+	return strings.HasPrefix(name, "get") || strings.HasPrefix(name, "list") || strings.HasPrefix(name, "describe")
+}
+
 // allowSizeError is an allow-list policy over STS's limit. AllowListPolicy
 // fills actions so the text names what the app declared.
 type allowSizeError struct {

@@ -266,3 +266,65 @@ func TestDeniedByScopeIsTheDenyBlocks(t *testing.T) {
 		}
 	}
 }
+
+// identityRefused is every identity-service action the class rule must refuse
+// (I2): the slice D review's examples, the role-chaining and token calls, the
+// af28da2e list, and reads not named Get/List/Describe (refused by design;
+// add them explicitly if an app ever needs one).
+var identityRefused = []string{
+	// Long-lived credentials and widened roles the review found past the list.
+	"iam:UploadSSHPublicKey", "iam:ResetServiceSpecificCredential", "iam:UploadSigningCertificate",
+	"iam:DeleteRolePermissionsBoundary", "iam:PutRolePermissionsBoundary", "iam:DetachRolePolicy", "iam:DeleteRolePolicy",
+	"iam:CreateOpenIDConnectProvider", "iam:CreateSAMLProvider", "iam:CreateVirtualMFADevice", "iam:EnableMFADevice",
+	"sso:CreateAccountAssignment", "sso:PutInlinePolicyToPermissionSet", "identitystore:CreateGroupMembership",
+	"organizations:CreateAccount", "organizations:AttachPolicy", "organizations:InviteAccountToOrganization",
+	"sso-directory:CreateUser", "rolesanywhere:CreateTrustAnchor", "rolesanywhere:CreateProfile",
+	"cognito-idp:AdminSetUserPassword", "cognito-identity:SetIdentityPoolRoles", "cognito-sync:SetIdentityPoolConfiguration",
+	// The af28da2e list.
+	"iam:CreateAccessKey", "iam:UpdateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile",
+	"iam:CreateServiceSpecificCredential", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:UpdateAssumeRolePolicy",
+	"iam:PutUserPolicy", "iam:AttachUserPolicy", "iam:PutGroupPolicy", "iam:AttachGroupPolicy", "iam:AddUserToGroup",
+	"iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:PassRole", "iam:CreateRole", "iam:CreateUser",
+	// sts is exact: nothing but GetCallerIdentity and GetAccessKeyInfo.
+	"sts:AssumeRole", "sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML", "sts:AssumeRoot",
+	"sts:GetFederationToken", "sts:GetSessionToken", "sts:GetWebIdentityToken", "sts:GetServiceBearerToken",
+	"sts:DecodeAuthorizationMessage", "sts:TagSession", "sts:SetSourceIdentity",
+	// Reads not named Get/List/Describe.
+	"iam:GenerateCredentialReport", "iam:GenerateServiceLastAccessedDetails",
+	"iam:SimulatePrincipalPolicy", "iam:SimulateCustomPolicy",
+}
+
+// identityAllowed: reads in the identity services, the two sts calls, and
+// every other service (bounded by the allow-list, not by this rule).
+var identityAllowed = []string{
+	"sts:GetCallerIdentity", "sts:GetAccessKeyInfo",
+	"iam:GetRole", "iam:ListRoles", "iam:ListAccessKeys", "iam:GetCredentialReport",
+	"organizations:ListAccounts", "organizations:DescribeOrganization",
+	"sso:ListPermissionSets", "sso:DescribePermissionSet", "identitystore:DescribeUser",
+	"cognito-idp:ListUserPools", "rolesanywhere:ListTrustAnchors",
+	"ce:GetCostAndUsage", "ce:GetTags", "ce:GetCostForecast", "ec2:DescribeInstances",
+}
+
+// In identity services a step may only read (Get, List, Describe), and in sts
+// only GetCallerIdentity and GetAccessKeyInfo, in any case (I2).
+func TestIdentityActionAllowed(t *testing.T) {
+	for _, a := range identityRefused {
+		for _, v := range []string{a, strings.ToLower(a), strings.ToUpper(a[:1]) + a[1:]} {
+			if IdentityActionAllowed(v) {
+				t.Errorf("IdentityActionAllowed(%q) = true, want refused", v)
+			}
+		}
+	}
+	for _, a := range identityAllowed {
+		for _, v := range []string{a, strings.ToLower(a)} {
+			if !IdentityActionAllowed(v) {
+				t.Errorf("IdentityActionAllowed(%q) = false, want allowed", v)
+			}
+		}
+	}
+	for _, a := range []string{"", "iam", "GetRole", "sts"} {
+		if IdentityActionAllowed(a) {
+			t.Errorf("IdentityActionAllowed(%q) = true; a string that is not an action fails closed", a)
+		}
+	}
+}

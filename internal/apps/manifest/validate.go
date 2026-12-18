@@ -272,14 +272,10 @@ func (v *validator) sources() {
 					// The step's session policy keeps the project's fences (R1),
 					// which deny it: refuse at load, not AccessDenied at run time.
 					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q is denied to every app step by CuliBox's own AWS fences (secret and data reads, kms:Decrypt, S3 object reads)", a)
-				} else if startsSession(a) {
-					// A session it starts does not inherit the step's session
-					// policy, so it would step around the allow-list.
-					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q is refused for every app step: the AWS session it starts does not keep the step's action limits (sts:AssumeRole*, sts:AssumeRoot, sts:GetFederationToken)", a)
-				} else if grantsIAM(a) {
-					// What it creates outlives the step and is not limited by
-					// its session policy.
-					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q is refused for every app step: what it grants (long-lived credentials, or role, user and group permissions) is not bounded by the step's session policy or lifetime", a)
+				} else if !awsscope.IdentityActionAllowed(a) {
+					// What it starts or grants is not bounded by the step's
+					// session policy or lifetime (the broker refuses it too).
+					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q is refused for every app step: %s", a, awsscope.IdentityRule)
 				}
 			}
 		}
@@ -823,30 +819,3 @@ func CompileSchema(data []byte) (*jsonschema.Schema, error) {
 	}
 	return c.Compile(loc)
 }
-
-// startsSession reports whether action starts a new AWS session that does not
-// carry the caller's session policy: every sts:AssumeRole variant,
-// sts:AssumeRoot and sts:GetFederationToken (any case, as IAM matches).
-// sts:GetSessionToken is left out: AWS refuses it to a role session, which is
-// all a step ever holds.
-func startsSession(action string) bool {
-	a := strings.ToLower(action)
-	return strings.HasPrefix(a, "sts:assumerole") || a == "sts:assumeroot" || a == "sts:getfederationtoken"
-}
-
-// iamGrants are the IAM actions that create long-lived credentials or change
-// what a role, user or group may do (lowercase). A step's session policy and
-// lifetime bound the step's own credential, not what these leave behind.
-var iamGrants = map[string]bool{
-	"iam:createaccesskey": true, "iam:updateaccesskey": true,
-	"iam:createloginprofile": true, "iam:updateloginprofile": true,
-	"iam:createservicespecificcredential": true,
-	"iam:putrolepolicy":                   true, "iam:attachrolepolicy": true, "iam:updateassumerolepolicy": true,
-	"iam:putuserpolicy": true, "iam:attachuserpolicy": true,
-	"iam:putgrouppolicy": true, "iam:attachgrouppolicy": true, "iam:addusertogroup": true,
-	"iam:createpolicyversion": true, "iam:setdefaultpolicyversion": true,
-	"iam:passrole": true, "iam:createrole": true, "iam:createuser": true,
-}
-
-// grantsIAM reports an action in iamGrants, in any case (as IAM matches).
-func grantsIAM(action string) bool { return iamGrants[strings.ToLower(action)] }
