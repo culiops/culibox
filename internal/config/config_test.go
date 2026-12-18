@@ -794,7 +794,7 @@ func TestAppsRunRetentionDays(t *testing.T) {
 }
 
 // apps_sign_in_lead_hours is a pointer like apps_run_retention_days: unset →
-// 12 hours, explicit 0 → no check ahead of a run, range 0-168.
+// 12 hours, explicit 0 → no check ahead of a run, range 0-144.
 func TestAppsSignInLead(t *testing.T) {
 	iptr := func(n int) *int { return &n }
 	if got := (Config{}).AppsSignInLead(); got != 12*time.Hour {
@@ -807,14 +807,14 @@ func TestAppsSignInLead(t *testing.T) {
 		t.Errorf("30 = %v", got)
 	}
 	base := Config{BindAddr: "127.0.0.1:8080", Agents: []AgentConfig{{Name: "a", Bin: "a"}}}
-	for _, ok := range []int{0, 1, 168} {
+	for _, ok := range []int{0, 1, 144} {
 		c := base
 		c.AppsSignInLeadHours = iptr(ok)
 		if err := c.Validate(); err != nil {
 			t.Errorf("%d should validate: %v", ok, err)
 		}
 	}
-	for _, bad := range []int{-1, 169} {
+	for _, bad := range []int{-1, 145, 168} {
 		c := base
 		c.AppsSignInLeadHours = iptr(bad)
 		err := c.Validate()

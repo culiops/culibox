@@ -14,6 +14,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -59,6 +60,10 @@ type StepBroker interface {
 	// EndStep ends the principal and releases what StepAccess took; once the
 	// box is gone.
 	EndStep(id string)
+	// SignedOut names, sorted, the connections the broker flagged as waiting on a
+	// sign-in because a mint of this principal found the host's SSO login over.
+	// Read it after the box is gone and before EndStep, which forgets it.
+	SignedOut(id string) []string
 }
 
 // reasonNoBroker is the need_unmet reason of an AWS step refused because no
@@ -111,6 +116,12 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 
 func (s *serviceBroker) EndStep(id string) { s.h.EndStep(id) }
 
+// SignedOut is the broker's own record for the principal (Hooks.AWSConnState).
+func (s *serviceBroker) SignedOut(id string) []string {
+	names := slices.Sorted(maps.Keys(s.h.AWSConnState(id)))
+	return names
+}
+
 // SignedOutError: a connection the step needs has a host sign-in that has
 // lapsed (E4). The run ends auth at this step, with no retry: another attempt
 // meets the same token. The person signs in on the Credentials screen.
@@ -130,12 +141,7 @@ const signInReadTimeout = 2 * time.Second
 func (s *serviceBroker) signedIn(scs []broker.StepConn) error {
 	read := s.signIn
 	if read == nil {
-		read = func(ctx context.Context, c config.AWSConnection, now time.Time) broker.SignIn {
-			if c.SSODirect() {
-				return broker.SignInOfDirect(ctx, c.SourceProfile, now)
-			}
-			return broker.SignInOf(ctx, c.SourceProfile, now)
-		}
+		read = broker.SignInOfConn
 	}
 	for _, sc := range scs {
 		ctx, cancel := context.WithTimeout(context.Background(), signInReadTimeout)
@@ -234,18 +240,49 @@ func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Durati
 		var out *SignedOutError
 		if errors.As(err, &out) {
 			// The person's sign-in lapsed: an auth failure, never retried (E4).
-			return nil, "", Outcome{Class: ClassAuth, Reason: fmt.Sprintf("the AWS sign-in of connection %q has expired: sign in again, then the next run will work", out.Connection), Err: err}, false
+			return nil, "", Outcome{Class: ClassAuth, Reason: signedOutReason(out.Connection), Err: err}, false
 		}
 		return nil, "", Outcome{Class: ClassCrash, Reason: "the step's AWS access could not be set up", Err: err}, false
 	}
 	return &access, id, Outcome{}, true
 }
 
-// closeBroker ends a step's broker principal once its box is gone.
-func (e *CodeExecutor) closeBroker(id string) {
-	if id != "" {
-		e.broker.EndStep(id)
+// signedOutReason is the step's words when an AWS connection's sign-in is over.
+func signedOutReason(conns ...string) string {
+	q := make([]string, len(conns))
+	for i, c := range conns {
+		q[i] = fmt.Sprintf("%q", c)
 	}
+	return fmt.Sprintf("the AWS sign-in of connection %s has expired: sign in again, then the next run will work", strings.Join(q, ", "))
+}
+
+// closeBroker ends a step's broker principal once its box is gone, and returns
+// the connections the broker found signed out while the step ran (read before
+// the principal is forgotten).
+func (e *CodeExecutor) closeBroker(id string) (signedOut []string) {
+	if id == "" {
+		return nil
+	}
+	signedOut = e.broker.SignedOut(id)
+	e.broker.EndStep(id)
+	return signedOut
+}
+
+// signedOutOutcome turns the failure of a step into auth when the broker found
+// a connection of its principal signed out: a sign-in that ended mid-step, or
+// one that reads as renewable and cannot be (an ended IAM Identity Center
+// session still leaves a refresh token). The step's own failure is what the
+// person would otherwise see, a crash. A budget stop, a need that is unmet and
+// a failure that is not the tool giving up stay as they are.
+func signedOutOutcome(o Outcome, signedOut []string) Outcome {
+	if o.OK() || len(signedOut) == 0 {
+		return o
+	}
+	switch o.Class {
+	case ClassCrash, ClassTimeout, ClassMissingFile:
+		return Outcome{Class: ClassAuth, Reason: signedOutReason(signedOut...), Err: o.Err}
+	}
+	return o
 }
 
 // notNarrowed: some connection the step may mint for cannot be limited to its

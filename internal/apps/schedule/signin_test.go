@@ -124,7 +124,7 @@ func TestPreCheckRenewableRenews(t *testing.T) {
 	r, g := signRig(t, broker.SignIn{State: broker.SignInRenewable, Until: mon7.Add(-20 * time.Hour)})
 	// A renewed token lasts about 8 hours: it ends before the slot, and is
 	// still not a problem, because the SDK renews it again at the run.
-	g.afterOK = &broker.SignIn{State: broker.SignedIn, Until: mon7.Add(-2 * time.Hour)}
+	g.afterOK = &broker.SignIn{State: broker.SignedIn, Until: mon7.Add(-2 * time.Hour), Refreshable: true}
 	r.sch.CheckSignIns(context.Background())
 	if got := g.renewals(); len(got) != 1 || got[0] != "sbx" {
 		t.Fatalf("renewed %v; want [sbx]", got)
@@ -199,7 +199,77 @@ func TestProblemClearsWhenSignedIn(t *testing.T) {
 	if _, ok := r.sch.SignInProblem(signInID); !ok {
 		t.Fatal("no problem to clear")
 	}
+	// A fresh `aws sso login` lasts about 8 hours: it ends before the slot, but
+	// its refresh token lets the SDK renew it at the run, so the person is signed in.
+	g.set("sbx", broker.SignIn{State: broker.SignedIn, Until: mon7.Add(-2 * time.Hour), Refreshable: true})
+	if p, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatalf("problem %+v after signing in", p)
+	}
+	// and one that lasts through the slot is fine with no refresh material.
 	g.set("sbx", signedUntil(mon7.Add(2*time.Hour)))
+	if p, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatalf("problem %+v after signing in through the slot", p)
+	}
+}
+
+// A sign-in that ends before the slot but can be refreshed is no problem, and
+// writes no audit row; the same without refresh material is one. This is the
+// usual state of a person who is active (the minter refreshed their token).
+func TestSignedInRefreshableIsNotAProblem(t *testing.T) {
+	r, g := signRig(t, broker.SignIn{State: broker.SignedIn, Until: mon7.Add(-3 * time.Hour), Refreshable: true})
+	r.sch.CheckSignIns(context.Background())
+	if p, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatalf("problem %+v for a refreshable sign-in", p)
+	}
+	if ev := signAudits(r); len(ev) != 0 {
+		t.Fatalf("audit %+v; want none", ev)
+	}
+	if got := g.renewals(); len(got) != 0 {
+		t.Fatalf("renewed %v; a signed-in token is not renewed ahead", got)
+	}
+	g.set("sbx", broker.SignIn{State: broker.SignedIn, Until: mon7.Add(-3 * time.Hour)})
+	if _, ok := r.sch.SignInProblem(signInID); !ok {
+		t.Fatal("a sign-in that ends before the slot with nothing to refresh it is a problem")
+	}
+}
+
+// A failed renew counts only for the token it was tried on: a new sign-in (a
+// different expiry) ends it, so the card does not keep a problem the person
+// has already fixed. One connection's failed renew does not mark another's.
+func TestRenewFailureEndsWithANewSignIn(t *testing.T) {
+	r := newRig(t, "skip", mon7.Add(-10*time.Hour))
+	r.addInstance(signInID, "p", mon7.Add(-6*24*time.Hour))
+	u1 := mon7.Add(-20 * time.Hour)
+	g := &signs{state: map[string]broker.SignIn{
+		"a": {State: broker.SignInRenewable, Until: u1, Refreshable: true},
+		"b": {State: broker.SignInRenewable, Until: u1, Refreshable: true},
+	}, conns: []config.AWSConnection{conn("a", "host-a"), conn("b", "host-b")}}
+	cfg := g.config(r)
+	failA := func(_ context.Context, c config.AWSConnection) error {
+		if c.Name == "a" {
+			return errors.New("network down")
+		}
+		return nil // renewed; the cache read again still says renewable on the same token
+	}
+	cfg.SignInRenew = failA
+	r.sch = r.newScheduler(cfg)
+	r.sch.CheckSignIns(context.Background())
+	p, ok := r.sch.SignInProblem(signInID)
+	if !ok || len(p.Connections) != 1 || p.Connections[0] != "a" {
+		t.Fatalf("problem %+v ok=%v; want a problem for connection a only (b's renew worked)", p, ok)
+	}
+	// Signed in again (a new token, expired again by the time it is read, so still
+	// renewable but with another expiry): the failure of the old one is not held against it.
+	g.set("a", broker.SignIn{State: broker.SignInRenewable, Until: u1.Add(time.Hour), Refreshable: true})
+	if p, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatalf("problem %+v after a new sign-in", p)
+	}
+	// And a signed-in one clears it too.
+	g.set("a", broker.SignIn{State: broker.SignInRenewable, Until: u1, Refreshable: true})
+	if _, ok := r.sch.SignInProblem(signInID); !ok {
+		t.Fatal("the same token that failed to renew is a problem again")
+	}
+	g.set("a", broker.SignIn{State: broker.SignedIn, Until: mon7.Add(-1 * time.Hour), Refreshable: true})
 	if p, ok := r.sch.SignInProblem(signInID); ok {
 		t.Fatalf("problem %+v after signing in", p)
 	}
@@ -342,5 +412,30 @@ func waitFor(t *testing.T, c <-chan struct{}, msg string) {
 	case <-c:
 	case <-time.After(3 * time.Second):
 		t.Fatal(msg)
+	}
+}
+
+// With no read seam the scheduler reads the host's own files, and an
+// sso_direct connection is judged the stricter way (SignInOfDirect): its
+// source profile must itself be an IAM Identity Center one. The same profile
+// as an assume_role connection is judged by the profile it signs in with.
+func TestReadSignInDefaultUsesTheDirectReadForSSODirect(t *testing.T) {
+	hostSSO(t)
+	r := newRig(t, "skip", mon7)
+	asRole := conn("c", "role")
+	direct := conn("c", "role")
+	direct.Mode = config.AWSModeSSODirect
+	now := time.Now()
+	if st := r.sch.readSignIn(context.Background(), asRole, now); st.State != broker.SignInExpired {
+		t.Fatalf("assume_role over an SSO source profile: %v; want expired (the source's sign-in)", st)
+	}
+	if st := r.sch.readSignIn(context.Background(), direct, now); st.State != broker.SignInNotSSO {
+		t.Fatalf("sso_direct on an assume-role profile: %v; want not_sso (the direct read)", st)
+	}
+	// A pure SSO profile is the same either way.
+	pure := conn("c", "dev")
+	pure.Mode = config.AWSModeSSODirect
+	if st := r.sch.readSignIn(context.Background(), pure, now); st.State != broker.SignInExpired {
+		t.Fatalf("sso_direct on the SSO profile: %v; want expired", st)
 	}
 }

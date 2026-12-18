@@ -39,6 +39,13 @@ func renewSSO(ctx context.Context, profile string, newClient func(region string)
 	if err != nil {
 		return fmt.Errorf("renew: %w", err)
 	}
+	// The SDK reads the file with os.ReadFile: it blocks on a FIFO and ignores
+	// the context. Only a regular file, not a link, goes to it.
+	f, err := openCacheFile(path, true)
+	if err != nil {
+		return fmt.Errorf("renew: the token cache is not a regular file: %w", err)
+	}
+	f.Close()
 	p := ssocreds.NewSSOTokenProvider(newClient(sc.SSOSession.SSORegion), path)
 	if _, err := p.RetrieveBearerToken(ctx); err != nil {
 		return fmt.Errorf("renew: %w", err)

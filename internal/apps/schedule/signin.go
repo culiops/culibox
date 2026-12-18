@@ -63,9 +63,11 @@ type Problem struct {
 
 // signInRec is what the pre-check did for one slot of one instance.
 type signInRec struct {
-	slot        time.Time
-	renewFailed bool // a renew was tried for this slot and failed
-	renewedOK   bool // a renew worked for this slot (the SDK has what it needs to renew again)
+	slot time.Time
+	// failed: the connections whose renew was tried for this slot and failed,
+	// each with the token expiry it was tried on. It holds only against that
+	// token: a new sign-in has another expiry and ends it.
+	failed map[string]time.Time
 }
 
 func (s *Scheduler) signInLead() time.Duration {
@@ -78,13 +80,10 @@ func (s *Scheduler) signInLead() time.Duration {
 func (s *Scheduler) signInOn() bool { return s.cfg.SignInConns != nil && s.cfg.SignInLead >= 0 }
 
 func (s *Scheduler) readSignIn(ctx context.Context, c config.AWSConnection, now time.Time) broker.SignIn {
-	switch {
-	case s.cfg.SignInRead != nil:
+	if s.cfg.SignInRead != nil {
 		return s.cfg.SignInRead(ctx, c, now)
-	case c.SSODirect():
-		return broker.SignInOfDirect(ctx, c.SourceProfile, now)
 	}
-	return broker.SignInOf(ctx, c.SourceProfile, now)
+	return broker.SignInOfConn(ctx, c, now)
 }
 
 // signInSlot is the instance's next slot when it is within the lead time and
@@ -116,18 +115,19 @@ func (s *Scheduler) signInSlot(in store.Instance, now time.Time) (slot time.Time
 	return slot, rec, true
 }
 
-// signInVerdict judges one connection's state against the slot. renewable:
-// the sign-in is expired but the SDK can refresh it (and nothing says it
-// cannot). A token that is still good at the slot is fine; one we renewed for
-// this slot is fine too, since the SDK renews it again at the run.
-func signInVerdict(st broker.SignIn, slot time.Time, rec signInRec) bool {
+// signInVerdict judges one connection's state against the slot. A token that
+// is good at the slot is fine; so is one the SDK can refresh when it lapses
+// (Refreshable, valid or expired), unless a renew just failed on this very
+// token. NotSSO has no sign-in to be out of.
+func signInVerdict(name string, st broker.SignIn, slot time.Time, rec signInRec) bool {
 	switch st.State {
 	case broker.SignInNotSSO:
 		return true
 	case broker.SignedIn:
-		return !st.Until.Before(slot) || rec.renewedOK
+		return !st.Until.Before(slot) || st.Refreshable
 	case broker.SignInRenewable:
-		return !rec.renewFailed
+		u, failed := rec.failed[name]
+		return !(failed && u.Equal(st.Until))
 	}
 	return false
 }
@@ -137,7 +137,7 @@ func (s *Scheduler) problemOf(conns []config.AWSConnection, states []broker.Sign
 	var p Problem
 	idx := make([]int, 0, len(conns))
 	for i := range conns {
-		if !signInVerdict(states[i], slot, rec) {
+		if !signInVerdict(conns[i].Name, states[i], slot, rec) {
 			idx = append(idx, i)
 		}
 	}
@@ -162,8 +162,8 @@ func (s *Scheduler) problemOf(conns []config.AWSConnection, states []broker.Sign
 // SignInProblem is the sign-in problem of the instance now, derived from a
 // fresh read of the host's token cache: the instance will run at its next slot,
 // that slot is within the lead time, and a connection it uses is not signed in
-// through it. A renewable sign-in counts as signed in unless the pre-check's
-// renew for this slot failed. Nothing is stored, so it clears the moment the
+// through it. A sign-in the SDK can refresh counts as signed in unless the
+// pre-check's renew failed on that very token. Nothing is stored, so it clears the moment the
 // sign-in is fresh. The card (slice F) calls it.
 func (s *Scheduler) SignInProblem(instanceID string) (Problem, bool) {
 	if !s.signInOn() {
@@ -233,9 +233,10 @@ func (s *Scheduler) checkSignIn(ctx context.Context, in store.Instance) {
 		cancel()
 		if err != nil {
 			log.Printf("apps: renewing the sign-in of connection %s for %s/%s: %v", c.Name, in.Project, in.App, err)
-			rec.renewFailed = true
-		} else {
-			rec.renewedOK = true
+			if rec.failed == nil {
+				rec.failed = map[string]time.Time{}
+			}
+			rec.failed[c.Name] = states[i].Until
 		}
 	}
 	if p, bad := s.problemOf(conns, states, slot, rec); bad {

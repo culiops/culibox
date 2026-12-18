@@ -426,7 +426,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
 		Broker: ba, Timeout: timeout})
 	// The box is gone once Run returns (docker run --rm, or removed by name).
-	e.closeBroker(brokerID)
+	signedOut := e.closeBroker(brokerID)
 	tunnels := e.closeNet(ctx, sn)
 	if runErr != nil {
 		// Refused before any box started: nothing ran, so nothing is charged.
@@ -471,6 +471,9 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		}
 	} else {
 		result.Paid, result.Outcome, ledgerErr = e.settlePaid(cs, now, srcs, out, result.Outcome)
+		if ledgerErr == nil {
+			result.Outcome = signedOutOutcome(result.Outcome, signedOut)
+		}
 	}
 	if ledgerErr != nil {
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the paid-request count could not be recorded", Err: ledgerErr}

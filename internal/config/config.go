@@ -292,7 +292,7 @@ type Config struct {
 	// sign-in is looked at (renewed when it can be, else the app card says
 	// "Sign in before ..."). A pointer like AppsRunRetentionDays: unset → 12,
 	// explicit 0 → no check ahead (the run itself still fails as an auth
-	// failure when the sign-in has lapsed). Range 0-168. An SSO sign-in
+	// failure when the sign-in has lapsed). Range 0-144. An SSO sign-in
 	// lasts about 8 hours, less than the default lead (founder call F2).
 	AppsSignInLeadHours *int `json:"apps_sign_in_lead_hours,omitempty"`
 
@@ -462,8 +462,10 @@ func (c Config) AppsRetentionDays() int {
 // unset (spec §14a).
 const DefaultAppsSignInLeadHours = 12
 
-// MaxAppsSignInLeadHours is the largest apps_sign_in_lead_hours (one week).
-const MaxAppsSignInLeadHours = 168
+// MaxAppsSignInLeadHours is the largest apps_sign_in_lead_hours: under seven
+// days, so the weekday in "Sign in before Monday 07:00" never names a day a
+// week away.
+const MaxAppsSignInLeadHours = 144
 
 // AppsSignInLead is how long before a scheduled app run its sign-in is looked
 // at: unset → 12 hours; 0 → a negative duration, which the scheduler reads as

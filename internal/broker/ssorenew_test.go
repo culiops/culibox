@@ -3,7 +3,10 @@ package broker
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -107,5 +110,48 @@ func TestRenewSSOFollowsTheSourceProfile(t *testing.T) {
 	f := &fakeOIDC{}
 	if err := renewSSO(context.Background(), "role", f.client); err != nil || f.calls != 1 {
 		t.Fatalf("err=%v calls=%d", err, f.calls)
+	}
+}
+
+// The SDK reads the cache with os.ReadFile, which blocks on a FIFO for ever and
+// ignores the context; the scheduler's loop (and its Stop) would hang behind
+// it. The cache path is checked first: only a regular file, never a link.
+func TestRenewSSORefusesANonRegularCache(t *testing.T) {
+	for name, plant := range map[string]func(t *testing.T, path string){
+		"fifo": func(t *testing.T, path string) {
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"symlink": func(t *testing.T, path string) {
+			real := filepath.Join(filepath.Dir(path), "real.json")
+			if err := os.WriteFile(real, []byte(tokenJSON(time.Now().Add(-time.Hour), refreshable)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(real, path); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"directory": func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := ssoFixture(t, cfgSession)
+			plant(t, cachePath(dir, "corp"))
+			f := &fakeOIDC{}
+			done := make(chan error, 1)
+			go func() { done <- renewSSO(context.Background(), "dev", f.client) }()
+			select {
+			case err := <-done:
+				if err == nil || f.calls != 0 {
+					t.Fatalf("err=%v calls=%d; want a refusal and no call", err, f.calls)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("renew hung on the cache path")
+			}
+		})
 	}
 }
