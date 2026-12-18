@@ -249,7 +249,7 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 		// without the instance's a permission set that is not read-only is
 		// refused, through the gate's own refusal and audit.
 		var ack *awsprobe.Ack
-		step := &ssoStep{credsAck: cloneAck(c.FullAccessAck)}
+		step := &ssoStep{credsAck: cloneAck(c.FullAccessAck), sp: sp}
 		if a := sp.acks[c.Name]; a != nil {
 			ack, step.ackNote = cloneAck(a), "app acknowledgement "+a.Digest()[:12]+": "
 		}

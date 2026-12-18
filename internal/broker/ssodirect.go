@@ -55,6 +55,7 @@ type ssoOutcome struct {
 	creds  Creds
 	status int
 	msg    string
+	row    Row // the minted row, when status is 200
 }
 
 // boxPending answers a request that ended before its flight did.
@@ -130,12 +131,24 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 // counted, only while the flight is still registered (a Forget of the session
 // removes it); either way every waiting request gets the outcome. The cache
 // write and the removal from the table are one critical section, so a request
-// either joins the flight or finds the cached credential.
+// either joins the flight or finds the cached credential. A step's credential
+// whose principal was removed during the flight is neither cached nor handed
+// out, and is audited as such, like the assume_role path (serveStep).
 func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) {
 	defer b.ssoWG.Done()
 	out := b.mintAndGate(fk.ck, agent, fk.scope, bnd, ack, step, now)
 	b.mu.Lock()
-	if b.ssoFlights[fk] == f {
+	var gone *Row
+	if step != nil && out.status == http.StatusOK && b.stepOf(fk.ck.sid) != step.sp {
+		// RemoveStep won (it unregisters, then forgets): nothing leaves.
+		if b.ssoFlights[fk] == f {
+			delete(b.ssoFlights, fk)
+		}
+		bad := out.row
+		bad.Outcome, bad.Expires, bad.Error = OutcomeSTSError, time.Time{}, whyStepGoneMint
+		gone = &bad
+		out = ssoOutcome{status: http.StatusForbidden, msg: stepDeniedReply}
+	} else if b.ssoFlights[fk] == f {
 		delete(b.ssoFlights, fk)
 		if out.status == http.StatusOK {
 			b.cache[fk.ck] = cached{creds: out.creds, nonce: fk.nonce, scopeKey: fk.scope}
@@ -147,6 +160,9 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd c
 	}
 	f.res = out
 	b.mu.Unlock()
+	if gone != nil {
+		b.record(*gone)
+	}
 	close(f.done)
 }
 
@@ -249,7 +265,7 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 		return ssoOutcome{status: http.StatusServiceUnavailable,
 			msg: "CuliBox could not audit this credential, so it was not issued; retry shortly"}
 	}
-	return ssoOutcome{status: http.StatusOK, creds: c} // no base-role re-probe: there is no agent role to probe
+	return ssoOutcome{status: http.StatusOK, creds: c, row: row} // no base-role re-probe: there is no agent role to probe
 }
 
 // refuse audits a refused flight (Stats.LastError and the row carry hostMsg)
@@ -295,6 +311,9 @@ type ssoStep struct {
 	// granted (nil: none). Never used to admit: only to tell the person
 	// which fix applies.
 	credsAck *awsprobe.Ack
+	// sp is the principal the flight mints for: a flight that ends after it
+	// is no longer the registered one hands nothing out.
+	sp *stepPrincipal
 }
 
 // tier is the tier a step's rows carry themselves ("" for a session: the

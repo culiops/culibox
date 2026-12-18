@@ -508,6 +508,36 @@ func TestStepMintRacingRemoval(t *testing.T) {
 	}
 }
 
+// The sso_direct counterpart (m1): a principal removed while its flight is
+// minting gets nothing either. The permission-set credential is not handed to
+// the waiting request or cached, and the audit says why.
+func TestStepSSODirectMintRacingRemoval(t *testing.T) {
+	ssoDirectFiles(t)
+	b, fm, rec, now := setup(t, nil)
+	fm.exp = func(MintInput) time.Time { return now.Add(time.Hour) }
+	b.SetGate((&fakeGate{results: []awsprobe.GateResult{readOnly()}}).fn)
+	sso := config.AWSConnection{Name: "ro", AWSBinding: *ssoDirectBinding()}
+	tok := addStep(t, b, stepGrant(StepConn{Conn: sso, Actions: stepActions}))
+	fm.hook = func(MintInput) { b.RemoveStep(stepID) }
+	w := stepCall(b, tok, "ro")
+	if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "ASIA") {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if fm.callCount() != 1 {
+		t.Fatalf("%d mints, want the one in flight", fm.callCount())
+	}
+	b.mu.Lock()
+	_, cachedIt := b.cache[connKey{stepID, "ro"}]
+	b.mu.Unlock()
+	if cachedIt {
+		t.Fatal("a credential minted for a removed principal was cached")
+	}
+	if r := lastRow(rec); r.Outcome != OutcomeSTSError || r.Error != whyStepGoneMint || !r.Expires.IsZero() ||
+		r.Tier != TierBox || r.Mode != config.AWSModeSSODirect || r.SessionID != stepID || r.Entry != "ro" {
+		t.Fatalf("last row %+v", r)
+	}
+}
+
 // A non-sso_direct connection never mints without the step's allow-list: a
 // principal whose policy is missing or empty is refused, audited, fail-closed.
 func TestStepMintRefusesWithoutAPolicy(t *testing.T) {
