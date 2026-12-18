@@ -38,17 +38,19 @@ const (
 	// every such box.
 	sharedRel      = "broker/sock"
 	sharedSockName = "broker.sock"
-	// The per-box layout is <stateRoot>/broker/b/<12 hex>/s: as short as the
-	// shared socket's path (also 24 bytes after the state root), so a state root
-	// that worked before the per-box sockets still works.
+	// The per-box layout is <stateRoot>/broker/b/<12 hex>/s for a session box:
+	// as short as the shared socket's path (also 24 bytes after the state root).
+	// A step box's dir is keyed on its full 16 hex, 28 bytes after the root, and
+	// the boot check (longestBoxSock) holds the root to that.
 	boxesRel    = box.BrokerDirRel
 	boxSockName = "s"
 )
 
 // longestBoxSock is the per-box socket path of the longest possible name, so a
-// state root that cannot hold one is refused at startup.
+// state root that cannot hold one is refused at startup. The longest is a step
+// box's dir, keyed on its full 16 hex (a session box's on 12).
 func longestBoxSock(stateRoot string) string {
-	return filepath.Join(stateRoot, filepath.FromSlash(boxesRel), "000000000000", boxSockName)
+	return filepath.Join(stateRoot, filepath.FromSlash(boxesRel), "0000000000000000", boxSockName)
 }
 
 // The presenter of a request is the box it came from, learned from the

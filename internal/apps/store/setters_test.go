@@ -14,6 +14,7 @@ func TestSettersChangeOnlyTheirOwnColumns(t *testing.T) {
 	base := inst("i1", "proj", "app")
 	base.CeilingOverride = "{}"
 	base.Params, base.Picks, base.SourcesOn = `{"a":1}`, `{"demo":"conn"}`, `["demo"]`
+	base.Acks = `{"sso":"d1"}`
 	if err := s.InsertInstance(base); err != nil {
 		t.Fatal(err)
 	}
@@ -46,12 +47,13 @@ func TestSettersChangeOnlyTheirOwnColumns(t *testing.T) {
 	// SetConfirmed rewrites what the person confirmed and nothing else: not the
 	// enabled flag, the schedule time, the ceiling override or the creation time.
 	c := Confirmed{Version: "1.1.0", ConfirmedNeeds: `{"v":2}`, NeedsHash: "h2", Params: `{"a":2}`,
-		Picks: `{"demo":"other"}`, SourcesOn: `["demo","more"]`}
+		Picks: `{"demo":"other"}`, SourcesOn: `["demo","more"]`, Acks: `{"sso":"d2"}`}
 	if err := s.SetConfirmed("i1", c); err != nil {
 		t.Fatal(err)
 	}
 	want.Version, want.ConfirmedNeeds, want.NeedsHash = "1.1.0", `{"v":2}`, "h2"
 	want.Params, want.Picks, want.SourcesOn = `{"a":2}`, `{"demo":"other"}`, `["demo","more"]`
+	want.Acks = `{"sso":"d2"}`
 	if got, _ := s.GetInstance("i1"); got != want {
 		t.Fatalf("SetConfirmed:\n got %+v\nwant %+v", got, want)
 	}
@@ -189,6 +191,7 @@ func TestSetStateVersionChangesOnlyItsColumn(t *testing.T) {
 	base := inst("i1", "proj", "app")
 	base.Paused, base.PauseReason = "need_reconfirm", "asks for more"
 	base.CeilingOverride, base.Params, base.Picks, base.SourcesOn = "{}", `{"a":1}`, `{"demo":"conn"}`, `["demo"]`
+	base.Acks = `{"sso":"d1"}`
 	if err := s.InsertInstance(base); err != nil {
 		t.Fatal(err)
 	}

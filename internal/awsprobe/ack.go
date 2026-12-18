@@ -1,6 +1,9 @@
 package awsprobe
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -369,4 +372,19 @@ func AdmitSSO(res GateResult, ack *Ack) Admission {
 		adm.Stale = true
 	}
 	return adm
+}
+
+// Digest is a fingerprint of the whole acknowledgement (what it covers, who
+// gave it and when). An app instance's own acknowledgement of a connection
+// stores the digest of the connection's acknowledgement it accepted, so a
+// later acknowledgement of a wider set is never accepted for it unseen.
+func (a Ack) Digest() string {
+	b, err := json.Marshal(a)
+	if err != nil {
+		// Strings, a time and string slices: cannot fail. A digest of nothing
+		// would match no acceptance.
+		panic("awsprobe: encoding an acknowledgement: " + err.Error())
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }

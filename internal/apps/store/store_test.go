@@ -205,6 +205,7 @@ func TestInstanceCRUD(t *testing.T) {
 	in.Params = `{"a":1}`
 	in.Picks = `{"aws":"main"}`
 	in.SourcesOn = `["aws"]`
+	in.Acks = `{"sso":"d1"}`
 	in.CeilingOverride = `{"month":"2026-12"}`
 	if err := s.InsertInstance(in); err != nil {
 		t.Fatal(err)
@@ -231,7 +232,7 @@ func TestInstanceCRUD(t *testing.T) {
 	bare := inst("i2", "proj", "app2")
 	s.InsertInstance(bare)
 	g2, _ := s.GetInstance("i2")
-	if g2.Params != "{}" || g2.Picks != "{}" || g2.SourcesOn != "[]" || g2.CeilingOverride != "{}" {
+	if g2.Params != "{}" || g2.Picks != "{}" || g2.SourcesOn != "[]" || g2.CeilingOverride != "{}" || g2.Acks != "{}" {
 		t.Errorf("defaults: %+v", g2)
 	}
 

@@ -371,3 +371,26 @@ func TestAckValidateRejectsFormatCharacters(t *testing.T) {
 		}
 	}
 }
+
+// Digest fingerprints the whole acknowledgement: an app instance that accepted
+// one never accepts another (wider, or given again) unseen.
+func TestAckDigest(t *testing.T) {
+	at := time.Unix(1700000000, 0).UTC()
+	a := NewAck(nro("r", "s3:Put*"), "alice", at)
+	d := a.Digest()
+	if len(d) != 64 || strings.Trim(d, "0123456789abcdef") != "" {
+		t.Fatalf("digest %q, want 64 lowercase hex", d)
+	}
+	if NewAck(nro("r", "s3:Put*"), "alice", at).Digest() != d {
+		t.Fatal("the same acknowledgement must give the same digest")
+	}
+	for name, b := range map[string]Ack{
+		"wider":       NewAck(nro("r", "s3:Put*", "iam:Create*"), "alice", at),
+		"another one": NewAck(nro("r", "s3:Put*"), "alice", at.Add(time.Second)),
+		"other actor": NewAck(nro("r", "s3:Put*"), "bob", at),
+	} {
+		if b.Digest() == d {
+			t.Errorf("%s: same digest", name)
+		}
+	}
+}

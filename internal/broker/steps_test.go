@@ -459,8 +459,65 @@ func TestStepMintRacingRemoval(t *testing.T) {
 	if cachedIt {
 		t.Fatal("a credential minted for a removed principal was cached")
 	}
-	if r := lastRow(rec); r.Outcome != OutcomeSTSError || r.Error != whyStepGoneMint || !r.Expires.IsZero() {
+	// Written after the removal, so the tier comes from the row itself.
+	if r := lastRow(rec); r.Outcome != OutcomeSTSError || r.Error != whyStepGoneMint || !r.Expires.IsZero() || r.Tier != TierBox {
 		t.Fatalf("last row %+v", r)
+	}
+}
+
+// A non-sso_direct connection never mints without the step's allow-list: a
+// principal whose policy is missing or empty is refused, audited, fail-closed.
+func TestStepMintRefusesWithoutAPolicy(t *testing.T) {
+	for name, edit := range map[string]func(p map[string]string){
+		"missing": func(p map[string]string) { delete(p, "a") },
+		"empty":   func(p map[string]string) { p["a"] = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, fm, rec, _ := setup(t, nil)
+			tok := addStep(t, b, stepGrant(StepConn{Conn: connA(), Actions: stepActions}))
+			edit(b.stepOf(stepID).policy)
+			w := stepCall(b, tok, "a")
+			var body struct{ Error string }
+			decode(t, w, &body)
+			if w.Code != http.StatusForbidden || body.Error != stepDeniedReply || fm.callCount() != 0 {
+				t.Fatalf("status %d body %s, %d mints; want refused before any mint", w.Code, w.Body, fm.callCount())
+			}
+			r := lastRow(rec)
+			if r.Outcome != OutcomeDeniedScope || r.Error != whyStepNoPolicy || r.SessionID != stepID ||
+				r.Profile != "app:"+stepInst || r.Tier != TierBox || r.Entry != "a" {
+				t.Fatalf("row %+v", r)
+			}
+		})
+	}
+}
+
+// An unattended step never uses the Credentials screen's full-access
+// acknowledgement (made for interactive sessions): without the instance's own
+// (StepConn.Ack), a not-read-only permission set is refused.
+func TestStepSSODirectIgnoresTheFullAccessAck(t *testing.T) {
+	ssoDirectFiles(t)
+	b, fm, rec, now := setup(t, nil)
+	fm.exp = func(MintInput) time.Time { return now.Add(time.Hour) }
+	res := wideResult("s3:Put*")
+	b.SetGate((&fakeGate{results: []awsprobe.GateResult{res}}).fn)
+	sso := config.AWSConnection{Name: "ro", AWSBinding: *ssoDirectBinding()}
+	a := awsprobe.NewAck(res, "alice", time.Unix(1700000000, 0).UTC())
+	sso.FullAccessAck = &a
+	tok := addStep(t, b, stepGrant(StepConn{Conn: sso, Actions: stepActions}))
+	w := stepCall(b, tok, "ro")
+	if w.Code == 200 || strings.Contains(w.Body.String(), "ASIAFAKE") {
+		t.Fatalf("status %d: %s; an acknowledged full-access set must not reach a step", w.Code, w.Body)
+	}
+	r := lastRow(rec)
+	if r.Outcome != OutcomeDeniedNotReadOnly || r.SessionID != stepID || r.Profile != "app:"+stepInst ||
+		r.Entry != "ro" || r.FullAccess != "" {
+		t.Fatalf("row %+v", r)
+	}
+	b.mu.Lock()
+	n := len(b.cache)
+	b.mu.Unlock()
+	if n != 0 {
+		t.Fatal("a refused credential was cached")
 	}
 }
 
@@ -489,5 +546,79 @@ func TestOtherRoutesLeaveALiveStepsStateAlone(t *testing.T) {
 	b.mu.Unlock()
 	if n != 1 {
 		t.Fatalf("the step's mint bucket holds %d, want its one mint", n)
+	}
+}
+
+// Every row serveStep writes names its tier itself, without the recorder's
+// lookup (which loses the step once RemoveStep runs, even mid-request).
+func TestStepRowsCarryTheirOwnTier(t *testing.T) {
+	b, _, rec, _ := setup(t, nil)
+	b.rec = rec // the bare recorder: no lookup stamps a tier
+	tok := addStep(t, b, stepGrant(StepConn{Conn: connA(), Actions: stepActions}))
+	stepCall(b, b.Token(stepID, "0123456789abcdef0123456789abcdef"), "a") // another grant's nonce
+	stepCall(b, tok, "b")                                                 // not its connection
+	stepCall(b, tok, "a")                                                 // minted
+	rec.mu.Lock()
+	rows := append([]Row(nil), rec.rows...)
+	rec.mu.Unlock()
+	want := []Outcome{OutcomeDeniedSession, OutcomeDeniedScope, OutcomeMinted}
+	if len(rows) != len(want) {
+		t.Fatalf("rows %+v; want %v", rows, want)
+	}
+	for i, r := range rows {
+		if r.Outcome != want[i] || r.Tier != TierBox {
+			t.Errorf("row %d: outcome %s tier %q; want %s, tier box", i, r.Outcome, r.Tier, want[i])
+		}
+	}
+}
+
+// wideSSOConn is an sso_direct connection whose permission set the gate finds
+// wider than read-only, acknowledged on the Credentials screen.
+func wideSSOConn(name string, res awsprobe.GateResult) (config.AWSConnection, *awsprobe.Ack) {
+	c := config.AWSConnection{Name: name, AWSBinding: *ssoDirectBinding()}
+	a := awsprobe.NewAck(res, "alice", time.Unix(1700000000, 0).UTC())
+	c.FullAccessAck = &a
+	return c, &a
+}
+
+// With the instance's own acceptance the step mints (unnarrowed), and the
+// audit row says it was the app's acknowledgement; it covers only the
+// connection it was given for.
+func TestStepSSODirectMintsUnderTheInstancesAck(t *testing.T) {
+	ssoDirectFiles(t)
+	b, fm, rec, now := setup(t, nil)
+	fm.exp = func(MintInput) time.Time { return now.Add(time.Hour) }
+	res := wideResult("s3:Put*")
+	b.SetGate((&fakeGate{results: []awsprobe.GateResult{res, res}}).fn)
+	a, ack := wideSSOConn("ro", res)
+	other, _ := wideSSOConn("ro2", res)
+	tok := addStep(t, b, stepGrant(StepConn{Conn: a, Actions: stepActions, Ack: ack}, StepConn{Conn: other, Actions: stepActions}))
+	w := stepCall(b, tok, "ro")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "ASIAFAKE") {
+		t.Fatalf("acked: status %d: %s", w.Code, w.Body)
+	}
+	r := lastRow(rec)
+	if r.Outcome != OutcomeMinted || r.Profile != "app:"+stepInst || r.Entry != "ro" ||
+		!strings.HasPrefix(r.FullAccess, "app acknowledgement "+ack.Digest()[:12]+": ") || !strings.Contains(r.FullAccess, "s3:Put*") {
+		t.Fatalf("minted row %+v", r)
+	}
+	if fm.calls[0].Policy != "" {
+		t.Fatalf("sso_direct mint carried a policy: %+v", fm.calls[0])
+	}
+	w = stepCall(b, tok, "ro2")
+	if w.Code == 200 || strings.Contains(w.Body.String(), "ASIAFAKE") {
+		t.Fatalf("an ack for ro covered ro2: status %d: %s", w.Code, w.Body)
+	}
+	if r := lastRow(rec); r.Outcome != OutcomeDeniedNotReadOnly || r.Entry != "ro2" || r.FullAccess != "" {
+		t.Fatalf("ro2 row %+v", r)
+	}
+}
+
+// An acknowledgement belongs to an sso_direct connection only.
+func TestAddStepRefusesAnAckOnANarrowedConnection(t *testing.T) {
+	b, _, _, _ := setup(t, nil)
+	_, ack := wideSSOConn("x", wideResult("s3:Put*"))
+	if tok, err := b.AddStep(stepGrant(StepConn{Conn: connA(), Actions: stepActions, Ack: ack})); err == nil || tok != "" {
+		t.Fatalf("AddStep = %q, %v; want refused", tok, err)
 	}
 }

@@ -1057,3 +1057,70 @@ func TestEnableParamsAreBoundedText(t *testing.T) {
 		t.Errorf("a 1024-byte setting was refused: %v", err)
 	}
 }
+
+// The instance's own full-access acceptance (slice F stores it with a confirm)
+// is one of the choices behind its hash: an upgrade that asks for nothing new
+// keeps it and the hash it binds, and does not pause.
+func TestUpgradeKeepsTheInstancesFullAccessAck(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	r.proj.AWSConnections = []needs.AWSConn{{Name: "sso", Kind: needs.KindSSODirect, AccountID: "123456789012", Region: "us-east-1", FullAccessAck: "d1"}}
+	in := r.enable(t, "proj")
+	if in.Acks != "{}" {
+		t.Fatalf("Enable stored acks %s; nothing accepts one yet", in.Acks)
+	}
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acks := map[string]string{"sso": "d1"}
+	acked, err := needs.ResolveConfirmedAcked(m, r.proj, map[string]string{"demo": "sso"}, []string{"demo"}, acks)
+	if err != nil || !acked.Sources[0].Acked {
+		t.Fatalf("acked resolution %+v %v", acked, err)
+	}
+	if err := r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds,
+		NeedsHash: acked.NeedsHash, Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: `{"sso":"d1"}`}); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.SetCatalog(moved(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.Paused != "" || got.Version != "1.0.1" || got.Acks != `{"sso":"d1"}` {
+		t.Fatalf("after an upgrade asking for nothing new: %+v", got)
+	}
+	nm, _ := ConfirmedManifest(got)
+	want, _ := needs.ResolveConfirmedAcked(nm, r.proj, map[string]string{"demo": "sso"}, []string{"demo"}, acks)
+	if got.NeedsHash != want.NeedsHash {
+		t.Errorf("needs hash %s, the acked resolution gives %s", got.NeedsHash, want.NeedsHash)
+	}
+}
+
+// Until a confirm carries the person's tick (slice F), Reconfirm keeps no
+// earlier acceptance: a step on a wider-than-read-only set stays refused.
+func TestReconfirmWithoutTheAckDropsIt(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	r.proj.AWSConnections = []needs.AWSConn{{Name: "sso", Kind: needs.KindSSODirect, AccountID: "123456789012", Region: "us-east-1", FullAccessAck: "d1"}}
+	in := r.enable(t, "proj")
+	if err := r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds,
+		NeedsHash: in.NeedsHash, Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: `{"sso":"d1"}`}); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.SetCatalog(growing(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.svc.Preview("proj", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Sources[0].AckRequired || res.Sources[0].Acked {
+		t.Fatalf("preview source %+v; want the ack asked again", res.Sources[0])
+	}
+	if err := r.svc.Reconfirm("proj", "fixture", nil, nil, res.NeedsHash, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Acks != "{}" {
+		t.Fatalf("acks after a Reconfirm without the tick: %s", got.Acks)
+	}
+}

@@ -10,6 +10,7 @@ package runner
 // and a code step with no AWS source, never get one.
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"slices"
@@ -28,6 +29,9 @@ type StepAWS struct {
 	Connection string
 	Actions    []string
 	Narrowed   bool
+	// Ack is the digest of the connection's full-access acknowledgement the
+	// app instance accepted for it (needs: SourceState.Acked), "" for none.
+	Ack string
 }
 
 // BrokerGrant is what one code step's broker principal may mint.
@@ -81,16 +85,9 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 	if err != nil {
 		return stepbox.BrokerAccess{}, err
 	}
-	var scs []broker.StepConn
-	for _, a := range g.AWS {
-		c, ok := config.AWSConnByName(all, a.Connection)
-		if !ok {
-			return stepbox.BrokerAccess{}, fmt.Errorf("runner: the AWS connection %q is no longer in this project", a.Connection)
-		}
-		if c.SSODirect() == a.Narrowed {
-			return stepbox.BrokerAccess{}, fmt.Errorf("runner: the AWS connection %q changed kind since the step's needs were read", a.Connection)
-		}
-		scs = append(scs, broker.StepConn{Conn: c, Actions: slices.Clone(a.Actions)})
+	scs, err := stepConns(all, g.AWS)
+	if err != nil {
+		return stepbox.BrokerAccess{}, err
 	}
 	ms, env, err := s.h.StepAccess(broker.StepGrant{ID: g.ID, Box: g.Box, Instance: g.Instance, Conns: scs, TTL: g.TTL})
 	if err != nil {
@@ -100,6 +97,32 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 }
 
 func (s *serviceBroker) EndStep(id string) { s.h.EndStep(id) }
+
+// stepConns resolves each of a step's connections by name in all (the
+// project's connections now). A connection that is gone, or whose kind is not
+// the one the step's needs were resolved with (so its row would say narrowed
+// when it is not), is refused.
+func stepConns(all []config.AWSConnection, aws []StepAWS) ([]broker.StepConn, error) {
+	var scs []broker.StepConn
+	for _, a := range aws {
+		c, ok := config.AWSConnByName(all, a.Connection)
+		if !ok {
+			return nil, fmt.Errorf("runner: the AWS connection %q is no longer in this project", a.Connection)
+		}
+		if c.SSODirect() == a.Narrowed {
+			return nil, fmt.Errorf("runner: the AWS connection %q changed kind since the step's needs were read", a.Connection)
+		}
+		sc := broker.StepConn{Conn: c, Actions: slices.Clone(a.Actions)}
+		// The instance's acceptance holds only for the acknowledgement it
+		// accepted: one given since (a wider set, or the same again) is not it.
+		// c is AWSConnByName's deep copy, so its acknowledgement is the grant's own.
+		if fa := c.FullAccessAck; a.Ack != "" && c.SSODirect() && fa != nil && subtle.ConstantTimeCompare([]byte(fa.Digest()), []byte(a.Ack)) == 1 {
+			sc.Ack = fa
+		}
+		scs = append(scs, sc)
+	}
+	return scs, nil
+}
 
 // errNoBroker: the runner was given no broker.
 var errNoBroker = errors.New("runner: no credential broker")
@@ -119,7 +142,7 @@ func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Durati
 	id = "step-" + strings.TrimPrefix(boxName, stepbox.NamePrefix)
 	aws := make([]StepAWS, len(cs.AWS))
 	for i, a := range cs.AWS {
-		aws[i] = StepAWS{Connection: a.Connection, Actions: slices.Clone(a.Actions), Narrowed: a.Narrowed}
+		aws[i] = StepAWS{Connection: a.Connection, Actions: slices.Clone(a.Actions), Narrowed: a.Narrowed, Ack: a.Ack}
 	}
 	access, err := e.broker.StepAccess(BrokerGrant{ID: id, Box: boxName, Instance: cs.Instance.ID,
 		Project: cs.Instance.Project, AWS: aws, TTL: stepTTL(limit)})

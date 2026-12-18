@@ -698,7 +698,15 @@ func (x *run) unmet(st manifest.Step) (string, []string, []StepAWS, error) {
 	if err := json.Unmarshal([]byte(x.in.SourcesOn), &on); err != nil {
 		return "", nil, nil, fmt.Errorf("%w: sources on: %v", errChoices, err)
 	}
-	res, err := needs.ResolveConfirmed(x.app.Manifest, p, picks, on)
+	// The instance's own acceptances of full access; unreadable ones fail
+	// closed like the other choices (never read as "none" and run on).
+	var acks map[string]string
+	if x.in.Acks != "" {
+		if err := json.Unmarshal([]byte(x.in.Acks), &acks); err != nil {
+			return "", nil, nil, fmt.Errorf("%w: acks: %v", errChoices, err)
+		}
+	}
+	res, err := needs.ResolveConfirmedAcked(x.app.Manifest, p, picks, on, acks)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -738,6 +746,9 @@ func stepAWS(m *manifest.Manifest, res *needs.Resolution, used []string) []StepA
 			byConn[ss.Connection] = a
 		}
 		a.Narrowed = a.Narrowed && ss.Narrowed
+		if ss.Acked {
+			a.Ack = res.Acks[ss.Connection] // one connection, one acknowledgement
+		}
 		a.Actions = append(a.Actions, src.AWS.Actions...)
 	}
 	var out []StepAWS

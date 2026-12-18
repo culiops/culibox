@@ -115,8 +115,22 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	default:
 		parts = append(parts, fmt.Sprintf("%d agent runs %s", n, per))
 	}
+
+	// One warning per connection known to be wider than read-only, accepted
+	// or not: it is what the instance's own acknowledgement accepts.
+	var warned []string
+	for _, st := range r.Sources {
+		if st.On && st.AckRequired && !slices.Contains(warned, st.Connection) {
+			warned = append(warned, st.Connection)
+			parts = append(parts, fmt.Sprintf(fullAccessWarning, st.Connection))
+		}
+	}
 	return strings.Join(parts, " · ")
 }
+
+// fullAccessWarning is the warning of an sso_direct connection known to be
+// wider than read-only (founder's words, D4 fix round 1).
+const fullAccessWarning = "Warning: the app's steps would get the full permission set of %s, not limited to the declared actions, and run without anyone watching"
 
 // notNarrowed is the known limit of an sso_direct connection (§8 layer 2).
 const notNarrowed = "(this connection cannot be limited to these actions)"

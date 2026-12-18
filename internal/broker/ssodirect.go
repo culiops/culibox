@@ -74,8 +74,12 @@ const boxPending = "CuliBox is still checking that this connection's SSO permiss
 // then ssoGateTimeout) and leaves the flight table when it ends; a passing
 // credential is cached first, so a retry after a dropped request is served
 // from the cache.
+//
+// ackNote starts the minted row's FullAccess when the credential leaves under
+// ack: which acknowledgement it was ("" for a session's own, the Credentials
+// screen's; an app step names the instance's).
 func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, nonce string, ck connKey, scope string,
-	bnd config.AWSBinding, ack *awsprobe.Ack, now time.Time) {
+	bnd config.AWSBinding, ack *awsprobe.Ack, ackNote string, now time.Time) {
 	fk := ssoFlightKey{ck, nonce, scope}
 	b.mu.Lock()
 	if c, ok := b.cache[ck]; ok && c.nonce == nonce && c.scopeKey == scope && c.creds.Expiration.Sub(now) > refreshMargin {
@@ -101,7 +105,7 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 		f = &ssoFlight{done: make(chan struct{})}
 		b.ssoFlights[fk] = f
 		b.ssoWG.Add(1) // under mu while !probeClosing: StopProbes' Wait sees it
-		go b.runSSOFlight(fk, f, agent, bnd, ack, now)
+		go b.runSSOFlight(fk, f, agent, bnd, ack, ackNote, now)
 	}
 	f.waiters++
 	b.mu.Unlock()
@@ -128,9 +132,9 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 // removes it); either way every waiting request gets the outcome. The cache
 // write and the removal from the table are one critical section, so a request
 // either joins the flight or finds the cached credential.
-func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd config.AWSBinding, ack *awsprobe.Ack, now time.Time) {
+func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd config.AWSBinding, ack *awsprobe.Ack, ackNote string, now time.Time) {
 	defer b.ssoWG.Done()
-	out := b.mintAndGate(fk.ck, agent, fk.scope, bnd, ack, now)
+	out := b.mintAndGate(fk.ck, agent, fk.scope, bnd, ack, ackNote, now)
 	b.mu.Lock()
 	if b.ssoFlights[fk] == f {
 		delete(b.ssoFlights, fk)
@@ -151,7 +155,7 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd c
 // contexts of its own (never the request's). Every refusal is audited here;
 // the minted row is written only after the gate passed, and a credential
 // whose row cannot be written is withheld.
-func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBinding, ack *awsprobe.Ack, now time.Time) ssoOutcome {
+func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBinding, ack *awsprobe.Ack, ackNote string, now time.Time) ssoOutcome {
 	row := Row{Time: now, SessionID: ck.sid, Profile: agent, ScopeHash: scope, Entry: ck.conn, Mode: config.AWSModeSSODirect}
 	// Read from the host file, so every row of a mint names the account; a
 	// failure refuses below, once the mint has said what is wrong with the profile.
@@ -221,7 +225,7 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 		return b.refuse(row, OutcomeDeniedNotReadOnly, status, boxMsg, hostMsg)
 	}
 	if adm.UnderAck {
-		row.FullAccess = gateRefusal(res) // bounded by maxGateErrLen; the outcome stays minted
+		row.FullAccess = ackNote + gateRefusal(res) // bounded by maxGateErrLen (the note fits the row's slack); the outcome stays minted
 	}
 
 	row.Outcome, row.Expires = OutcomeMinted, c.Expiration

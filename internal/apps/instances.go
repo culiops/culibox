@@ -314,7 +314,7 @@ func (r *resolved) confirmedColumns(params string) (store.Confirmed, error) {
 	}
 	pb, ob := picksAndOn(r.res)
 	return store.Confirmed{Version: r.app.Version, ConfirmedNeeds: string(b), NeedsHash: r.res.NeedsHash,
-		Params: params, Picks: pb, SourcesOn: ob}, nil
+		Params: params, Picks: pb, SourcesOn: ob, Acks: acksJSON(r.res)}, nil
 }
 
 // picksAndOn is what a resolution stores: the connection of each AWS source that
@@ -333,6 +333,20 @@ func picksAndOn(res *needs.Resolution) (picks, on string) {
 	pb, _ := json.Marshal(p)
 	ob, _ := json.Marshal(o)
 	return string(pb), string(ob)
+}
+
+// acksJSON is the instance's full-access acceptances a resolution holds (JSON
+// object, connection to acknowledgement digest). A person's Preview, Enable and
+// Reconfirm resolve with none until slice F carries the person's tick, so they
+// store none: an earlier acceptance is never kept by a confirm that did not
+// show it.
+func acksJSON(res *needs.Resolution) string {
+	a := res.Acks
+	if a == nil {
+		a = map[string]string{}
+	}
+	b, _ := json.Marshal(a)
+	return string(b)
 }
 
 // turnsOnUnconfirmed reports whether res has a source on that was not in the
@@ -775,13 +789,17 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	_ = json.Unmarshal([]byte(in.Picks), &picks)
 	var on []string
 	_ = json.Unmarshal([]byte(in.SourcesOn), &on)
+	// The instance's own full-access acceptances are choices behind its hash
+	// too; unreadable ones are none (the hash then differs and it waits).
+	var acks map[string]string
+	_ = json.Unmarshal([]byte(in.Acks), &acks)
 	// The hash stored with the upgrade must be one the person could have seen.
 	// The confirmed manifest against the project as it is now must still give the
 	// confirmed hash (same connections, accounts, kinds), and no source that was
 	// off may have become possible: either one means the project is not what was
 	// confirmed, so the upgrade waits for a confirm instead of recording a hash
 	// for needs nobody saw.
-	confirmed, err := needs.ResolveConfirmed(old, p, picks, on)
+	confirmed, err := needs.ResolveConfirmedAcked(old, p, picks, on, acks)
 	if err != nil {
 		return err
 	}
@@ -792,7 +810,7 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	if confirmed.NeedsHash != in.NeedsHash || turnsOnUnconfirmed(free, on) {
 		return s.pauseLocked(in, app, "needs to be confirmed again: what this project provides changed since you confirmed")
 	}
-	res, err := needs.ResolveConfirmed(app.Manifest, p, picks, on)
+	res, err := needs.ResolveConfirmedAcked(app.Manifest, p, picks, on, acks)
 	if err != nil {
 		return err
 	}
@@ -810,7 +828,7 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	}
 	return s.cfg.Store.SetConfirmed(in.ID, store.Confirmed{
 		Version: app.Version, ConfirmedNeeds: string(b), NeedsHash: res.NeedsHash,
-		Params: params, Picks: picksJSON, SourcesOn: onJSON,
+		Params: params, Picks: picksJSON, SourcesOn: onJSON, Acks: acksJSON(res),
 		// A catalog that is back to what was confirmed ends a wait it caused.
 		ClearPaused: PausedNeedReconfirm,
 	})

@@ -1015,6 +1015,7 @@ func TestUnreadableStoredChoicesCrash(t *testing.T) {
 	for name, c := range map[string]store.Confirmed{
 		"picks":      {Picks: `{"demo":`, SourcesOn: `["demo"]`},
 		"sources on": {Picks: `{"demo":"main"}`, SourcesOn: `["demo"`},
+		"acks":       {Picks: `{"demo":"main"}`, SourcesOn: `["demo"]`, Acks: `{"main":`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRunRig(t)

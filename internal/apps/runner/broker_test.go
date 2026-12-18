@@ -13,6 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
@@ -305,5 +306,95 @@ func TestServiceBrokerResolvesTheProjectsConnection(t *testing.T) {
 		if want := map[string]string{"gone": "no longer in this project", "kind not as seen": "changed kind"}[name]; err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: StepAccess error %v, want %q", name, err, want)
 		}
+	}
+}
+
+// setAcks stores the instance's own full-access acceptances, as slice F's
+// confirm with the box ticked does.
+func setAcks(t *testing.T, r *runRig, acks string) {
+	t.Helper()
+	in, err := r.st.GetInstance(testInst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.SetConfirmed(testInst, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds,
+		NeedsHash: in.NeedsHash, Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: acks}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A step on an sso_direct connection known to be wider than read-only carries
+// the instance's own acceptance of it, and only for that connection and that
+// acknowledgement; without one the grant has none (the broker refuses the
+// set at mint time).
+func TestAWSStepCarriesOnlyTheInstancesOwnAck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		acks, want string
+	}{
+		"acked":            {`{"main":"d1"}`, "d1"},
+		"no ack":           {`{}`, ""},
+		"other connection": {`{"side":"d1"}`, ""},
+		"older digest":     {`{"main":"d0"}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRunRig(t)
+			r.project.AWSConnections[0].Kind = needs.KindSSODirect
+			r.project.AWSConnections[0].FullAccessAck = "d1"
+			setAcks(t, r, tc.acks)
+			row := r.runNow()
+			wantRun(t, row, store.StateSucceeded, ClassOK)
+			gs := r.br.grantList()
+			if len(gs) != 1 || len(gs[0].AWS) != 1 || gs[0].AWS[0].Ack != tc.want || gs[0].AWS[0].Narrowed {
+				t.Fatalf("grants %+v; want one sso_direct grant with ack %q", gs, tc.want)
+			}
+			steps, _ := r.st.ListSteps(row.ID)
+			for _, s := range steps {
+				if s.Step == "collect" && !s.NotNarrowed {
+					t.Errorf("collect row narrowed: %+v", s)
+				}
+			}
+		})
+	}
+}
+
+// The seam hands the broker the connection's acknowledgement only when it is
+// the one the instance accepted, and only on sso_direct.
+func TestStepConnsPassTheAcceptedAckOnly(t *testing.T) {
+	at := time.Unix(1700000000, 0).UTC()
+	res := awsprobe.GateResult{State: awsprobe.GateNotReadOnly, Caller: "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_0123456789abcdef",
+		Refused: []awsprobe.Verdict{{Pattern: "s3:Put*", Why: "w"}}}
+	ack := awsprobe.NewAck(res, "alice", at)
+	sso := config.AWSConnection{Name: "sso", AWSBinding: config.AWSBinding{SourceProfile: "p", Region: "us-east-1", Mode: config.AWSModeSSODirect}}
+	sso.FullAccessAck = &ack
+	other := sso
+	other.Name = "sso2"
+	main := config.AWSConnection{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p",
+		RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}}
+	main.FullAccessAck = &ack // never set on assume_role by config; even so, never passed
+	all := []config.AWSConnection{sso, other, main}
+	acts := []string{"ce:GetTags"}
+	scs, err := stepConns(all, []StepAWS{
+		{Connection: "sso", Actions: acts, Ack: ack.Digest()},
+		{Connection: "sso2", Actions: acts},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scs[0].Ack == nil || scs[0].Ack.Digest() != ack.Digest() || scs[1].Ack != nil {
+		t.Fatalf("acks %+v %+v; want the accepted one on sso only", scs[0].Ack, scs[1].Ack)
+	}
+	scs[0].Ack.Refused[0] = "changed"
+	if sso.FullAccessAck.Refused[0] != "s3:put*" {
+		t.Fatal("the grant's ack must be a copy")
+	}
+	// An acknowledgement given again since the confirm is another set: none.
+	again := awsprobe.NewAck(res, "alice", at.Add(time.Hour))
+	sso.FullAccessAck = &again
+	if scs, err := stepConns([]config.AWSConnection{sso}, []StepAWS{{Connection: "sso", Actions: acts, Ack: ack.Digest()}}); err != nil || scs[0].Ack != nil {
+		t.Fatalf("a re-given acknowledgement was passed: %+v %v", scs, err)
+	}
+	// Never on a narrowed connection.
+	if scs, err := stepConns(all, []StepAWS{{Connection: "main", Actions: acts, Narrowed: true, Ack: ack.Digest()}}); err != nil || scs[0].Ack != nil {
+		t.Fatalf("assume_role got an ack: %+v %v", scs, err)
 	}
 }

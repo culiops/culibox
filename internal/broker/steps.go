@@ -53,13 +53,19 @@ type StepGrant struct {
 type StepConn struct {
 	Conn    config.AWSConnection
 	Actions []string
+	// Ack is the app instance's own acceptance of the full access of an
+	// sso_direct connection: the connection's acknowledgement the instance
+	// accepted when it was enabled or reconfirmed. nil: none, and a permission
+	// set that is not read-only is refused. Never set for another kind.
+	Ack *awsprobe.Ack
 }
 
 // stepPrincipal is one registered step. It never changes after AddStep.
 type stepPrincipal struct {
 	id, box, nonce, actor string
-	conns                 []config.AWSConnection // as granted; a step never elevates (serveStep never reads Elevate)
-	policy                map[string]string      // per assume_role connection, its allow-list policy
+	conns                 []config.AWSConnection   // as granted; a step never elevates (serveStep never reads Elevate)
+	policy                map[string]string        // per assume_role connection, its allow-list policy
+	acks                  map[string]*awsprobe.Ack // per sso_direct connection, the instance's acceptance (none: absent)
 	expires               time.Time
 }
 
@@ -81,6 +87,9 @@ const stepDeniedReply = "this app step has no live AWS access from this box"
 const (
 	whyNoStep       = "no live app step principal"
 	whyStepGoneMint = "the app step ended during the mint; the credential was not issued"
+	// whyStepNoPolicy: a narrowed connection of a step has no allow-list (never
+	// expected; AddStep builds one for each). Refused rather than minted without.
+	whyStepNoPolicy = "the app step has no session policy for this connection; no credential was issued"
 )
 
 // StepActor is the audit actor of an app instance's step credentials.
@@ -130,6 +139,17 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 				return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
 			}
 			sp.policy[c.Name] = p
+		}
+		if sc.Ack != nil {
+			if !c.SSODirect() {
+				return "", fmt.Errorf("broker: step connection %q is narrowed; a full-access acknowledgement is for sso_direct only", c.Name)
+			}
+			a := *sc.Ack
+			a.Refused, a.MissingPerms = slices.Clone(a.Refused), slices.Clone(a.MissingPerms)
+			if sp.acks == nil {
+				sp.acks = map[string]*awsprobe.Ack{}
+			}
+			sp.acks[c.Name] = &a
 		}
 		c.S3Read = slices.Clone(c.S3Read) // the policy above is built from it; the caller's slice cannot change it
 		sp.conns = append(sp.conns, c)
@@ -193,7 +213,7 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 		return false
 	}
 	deny := func(o Outcome, why string) {
-		b.recordDenied(Row{Time: now, SessionID: sid, Profile: sp.actor, Outcome: o, Error: why})
+		b.recordDenied(Row{Time: now, SessionID: sid, Profile: sp.actor, Tier: TierBox, Outcome: o, Error: why})
 		replyErr(w, http.StatusForbidden, stepDeniedReply)
 	}
 	switch {
@@ -213,24 +233,40 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	}
 	c, boxMsg, entry, why := resolveConn(sp.conns, name)
 	if why != "" {
-		b.recordDenied(Row{Time: now, SessionID: sid, Profile: sp.actor, Outcome: OutcomeDeniedScope, Error: why,
+		b.recordDenied(Row{Time: now, SessionID: sid, Profile: sp.actor, Tier: TierBox, Outcome: OutcomeDeniedScope, Error: why,
 			Entry: entry, ScopeHash: config.AWSConnsHash(sp.conns)})
 		replyErr(w, http.StatusForbidden, boxMsg)
 		return true
 	}
 	bnd, scope, ck := c.AWSBinding, c.DefHash(), connKey{sid, c.Name}
 	if bnd.SSODirect() {
+		// Only the instance's own acceptance (founder 2026-12-18, F3): the
+		// Credentials screen's acknowledgement covers interactive sessions, so
+		// without the instance's a permission set that is not read-only is
+		// refused, through the gate's own refusal and audit.
 		var ack *awsprobe.Ack
-		if c.FullAccessAck != nil {
-			a := *c.FullAccessAck
-			a.Refused, a.MissingPerms = slices.Clone(a.Refused), slices.Clone(a.MissingPerms)
-			ack = &a
+		note := ""
+		if a := sp.acks[c.Name]; a != nil {
+			cp := *a
+			cp.Refused, cp.MissingPerms = slices.Clone(a.Refused), slices.Clone(a.MissingPerms)
+			ack, note = &cp, "app acknowledgement "+a.Digest()[:12]+": "
 		}
-		b.serveSSODirect(w, r, sp.actor, nonce, ck, scope, bnd, ack, now)
+		b.serveSSODirect(w, r, sp.actor, nonce, ck, scope, bnd, ack, note, now)
 		return true
 	}
-	base := Row{Time: now, SessionID: sid, Profile: sp.actor, AccountID: awsscope.AccountOf(bnd.RoleARN),
+	// The tier is on the row itself: a row written after RemoveStep (the
+	// recorder's lookup no longer knows the step) still says box.
+	base := Row{Time: now, SessionID: sid, Profile: sp.actor, Tier: TierBox, AccountID: awsscope.AccountOf(bnd.RoleARN),
 		RoleARN: bnd.RoleARN, SourceIdentity: awsscope.SessionName(sid), ScopeHash: scope, Entry: c.Name}
+	// Fail closed: outside sso_direct a step never mints without its allow-list.
+	policy := sp.policy[c.Name]
+	if policy == "" {
+		row := base
+		row.Outcome, row.Error = OutcomeDeniedScope, whyStepNoPolicy
+		b.recordDenied(row)
+		replyErr(w, http.StatusForbidden, stepDeniedReply)
+		return true
+	}
 
 	b.mu.Lock()
 	if hit, ok := b.cache[ck]; ok && hit.nonce == nonce && hit.scopeKey == scope && hit.creds.Expiration.Sub(now) > refreshMargin {
@@ -250,7 +286,7 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	b.mu.Unlock()
 
 	creds, err := b.minter.Mint(r.Context(), MintInput{SourceProfile: bnd.SourceProfile, Region: bnd.Region,
-		RoleARN: bnd.RoleARN, SessionName: base.SourceIdentity, Policy: sp.policy[c.Name], Duration: credTTL})
+		RoleARN: bnd.RoleARN, SessionName: base.SourceIdentity, Policy: policy, Duration: credTTL})
 	if errors.Is(err, ErrSSOExpired) {
 		b.failSSOExpired(w, base, ck, bnd.SourceProfile, err, now)
 		return true

@@ -263,13 +263,14 @@ type Instance struct {
 	Params                    string // JSON object
 	Picks                     string // JSON object: source -> connection name
 	SourcesOn                 string // JSON array
+	Acks                      string // JSON object: connection -> accepted acknowledgement digest
 	ScheduleHHMM              string
 	CeilingOverride           string // JSON object
 	CreatedAt                 time.Time
 }
 
 const instanceCols = `id, project, app, version, state_version, enabled, paused, pause_reason,
-  confirmed_needs, needs_hash, params, picks, sources_on, schedule_hhmm, ceiling_override, created_at`
+  confirmed_needs, needs_hash, params, picks, sources_on, acks, schedule_hhmm, ceiling_override, created_at`
 
 type scanner interface{ Scan(...any) error }
 
@@ -278,7 +279,7 @@ func scanInstance(r scanner) (Instance, error) {
 	var enabled int
 	var created int64
 	err := r.Scan(&in.ID, &in.Project, &in.App, &in.Version, &in.StateVersion, &enabled, &in.Paused,
-		&in.PauseReason, &in.ConfirmedNeeds, &in.NeedsHash, &in.Params, &in.Picks, &in.SourcesOn,
+		&in.PauseReason, &in.ConfirmedNeeds, &in.NeedsHash, &in.Params, &in.Picks, &in.SourcesOn, &in.Acks,
 		&in.ScheduleHHMM, &in.CeilingOverride, &created)
 	in.Enabled = enabled != 0
 	in.CreatedAt = time.Unix(created, 0)
@@ -289,7 +290,7 @@ func (in Instance) args() []any {
 	created := in.CreatedAt
 	return []any{in.ID, in.Project, in.App, in.Version, in.StateVersion, b2i(in.Enabled), in.Paused,
 		in.PauseReason, in.ConfirmedNeeds, in.NeedsHash, orDefault(in.Params, "{}"), orDefault(in.Picks, "{}"),
-		orDefault(in.SourcesOn, "[]"), in.ScheduleHHMM, orDefault(in.CeilingOverride, "{}"), created.Unix()}
+		orDefault(in.SourcesOn, "[]"), orDefault(in.Acks, "{}"), in.ScheduleHHMM, orDefault(in.CeilingOverride, "{}"), created.Unix()}
 }
 
 // InsertInstance adds an instance. ErrExists when the id or the (project, app)
@@ -299,7 +300,7 @@ func (s *Store) InsertInstance(in Instance) error {
 		in.CreatedAt = s.now()
 	}
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO instances (`+instanceCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.args()...)
+		_, err := tx.Exec(`INSERT INTO instances (`+instanceCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.args()...)
 		return err
 	}))
 }
@@ -348,7 +349,7 @@ func (s *Store) UpdateInstance(in Instance) error {
 		a := in.args()
 		// SET columns in table order, then the id; created_at (last) is left alone.
 		res, err := tx.Exec(`UPDATE instances SET project=?, app=?, version=?, state_version=?, enabled=?, paused=?,
-  pause_reason=?, confirmed_needs=?, needs_hash=?, params=?, picks=?, sources_on=?, schedule_hhmm=?, ceiling_override=?
+  pause_reason=?, confirmed_needs=?, needs_hash=?, params=?, picks=?, sources_on=?, acks=?, schedule_hhmm=?, ceiling_override=?
   WHERE id = ?`, append(a[1:len(a)-1:len(a)-1], in.ID)...)
 		if err != nil {
 			return err
@@ -748,13 +749,14 @@ type Confirmed struct {
 	Params         string // JSON object, "" = {}
 	Picks          string // JSON object, "" = {}
 	SourcesOn      string // JSON array, "" = []
+	Acks           string // JSON object, "" = {}
 	ClearPaused    string
 	// Enabled, when set, also turns the instance on or off in the same write.
 	Enabled *bool
 }
 
 // SetConfirmed rewrites the confirmed columns (version, confirmed_needs,
-// needs_hash, params, picks, sources_on), the pause it is told to clear and, if
+// needs_hash, params, picks, sources_on, acks), the pause it is told to clear and, if
 // Enabled is set, the switch, and nothing else. ErrNotFound for an
 // unknown id.
 func (s *Store) SetConfirmed(id string, c Confirmed) error {
@@ -764,11 +766,11 @@ func (s *Store) SetConfirmed(id string, c Confirmed) error {
 			enabled = b2i(*c.Enabled)
 		}
 		res, err := tx.Exec(`UPDATE instances SET version = ?, confirmed_needs = ?, needs_hash = ?,
-  params = ?, picks = ?, sources_on = ?, enabled = COALESCE(?, enabled),
+  params = ?, picks = ?, sources_on = ?, acks = ?, enabled = COALESCE(?, enabled),
   paused = CASE WHEN ? <> '' AND paused = ? THEN '' ELSE paused END,
   pause_reason = CASE WHEN ? <> '' AND paused = ? THEN '' ELSE pause_reason END
   WHERE id = ?`, c.Version, c.ConfirmedNeeds, c.NeedsHash, orDefault(c.Params, "{}"), orDefault(c.Picks, "{}"),
-			orDefault(c.SourcesOn, "[]"), enabled, c.ClearPaused, c.ClearPaused, c.ClearPaused, c.ClearPaused, id)
+			orDefault(c.SourcesOn, "[]"), orDefault(c.Acks, "{}"), enabled, c.ClearPaused, c.ClearPaused, c.ClearPaused, c.ClearPaused, id)
 		if err != nil {
 			return err
 		}
