@@ -13,7 +13,9 @@
 //
 // Every server string goes on the page as text (textContent). report.md is written by a step box, so it is untrusted: it becomes DOM only
 // through mdRenderFragment (mdsafe.js: marked, DOMPurify with MD_PURIFY, then the walk that loads nothing remote and gates every link). A
-// relative image has no file to come from (apprunNoFile), so the walk draws its placeholder. A report over APP_RUN_REPORT_MAX is not
+// relative image has no file to come from (apprunNoFile), so the walk draws its placeholder. Then, still in the fragment, apprunTame takes
+// off what would let the report pass for the page or reach a file: every image, picture, video and audio (a placeholder), the page's
+// classes, ids, popovers and styles, and any control (its words stay, as text). A report over APP_RUN_REPORT_MAX is not
 // read past that size, nor drawn: a download link takes its place (the server sends it with CSP sandbox). A step's output.json is shown
 // as text in a <pre>. The recreate command of a failed step lives only in the log (Outcome.Err): a step shows its reason, nothing to copy.
 //
@@ -23,12 +25,17 @@
 
 const APPRUN_ID = "app-runs-page";
 const APPRUN_TOO_LARGE = "This report is too large to show here.";
+const APPRUN_CURSOR_GONE = "Older runs were removed; Read again";
 
 // apprunSt: the open page's state, null while it is closed. Every answer checks it is still the state it was asked for.
 //   project, app, card (the latest card read: Approve), view ("history" | "detail"),
 //   hist {rows, next, loaded, loading, err}, run (the run id on screen), detail, detailErr, node (the step tapped),
-//   outputs (step -> {state, text, msg}), report (null | {state: "loading" | "ok" | "big" | "err", node, msg}), approving, approveErr.
+//   outputs (step -> {state, text, msg}), report (null | {state: "loading" | "ok" | "big" | "err", node, msg}), approving, approveErr,
+//   pollTimer (the one planned read of a running run, null when none), polling (that read is under way).
 let apprunSt = null;
+
+// A running run is read again this often while its page is on screen in a shown tab (the Apps card's pace, pfv-apps.js PFAPP_POLL_MS).
+const APPRUN_POLL_MS = 4000;
 
 // apprunNoFile: where a relative image of the report is read from: nowhere (an app's report has no files beside it here).
 const apprunNoFile = () => "";
@@ -43,6 +50,8 @@ function apprunMk(tag, cls, text) {
 // apprunKeyed: the buttons of the paint under way by their key, so a repaint (every answer and tap draws the view again) gives the
 // keyboard back to the button that had it: the same step of the map, Show more, a run row.
 let apprunKeyed = new Map();
+// apprunLastRow: the last row of the history the paint under way drew (where the keyboard goes when Show more is gone).
+let apprunLastRow = null;
 
 function apprunBtn(label, cls, go, key) {
   const b = apprunMk("button", cls, label);
@@ -68,7 +77,7 @@ const apprunAsk = (path) => api(path, { credentials: "same-origin" });
 function apprunWire(d) {
   if (d.__apprunWired) return;
   d.__apprunWired = true;
-  d.addEventListener("close", () => { apprunSt = null; });
+  d.addEventListener("close", () => { apprunStopPoll(apprunSt); apprunSt = null; });
   const back = document.getElementById("apprun-back");
   if (back) back.onclick = () => apprunBack();
 }
@@ -80,9 +89,11 @@ function apprunOpen(card, run) {
   const d = document.getElementById(APPRUN_ID);
   if (!d || typeof c.project !== "string" || c.project === "" || typeof c.app !== "string" || c.app === "") return false;
   apprunWire(d);
+  apprunStopPoll(apprunSt);
   apprunSt = {
     project: c.project, app: c.app, card: c, view: "history", hist: { rows: [], next: "", loaded: false, loading: false, err: "" },
     run: "", detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approving: false, approveErr: "",
+    pollTimer: null, polling: false,
   };
   if (typeof openDialog === "function") openDialog(APPRUN_ID);
   else if (!d.open && typeof d.showModal === "function") d.showModal();
@@ -122,6 +133,7 @@ function apprunBack() {
 function apprunShowHistory() {
   const st = apprunSt;
   if (!st) return;
+  apprunStopPoll(st);
   st.view = "history";
   apprunPaint();
   if (!st.hist.loaded) apprunMore();
@@ -144,7 +156,11 @@ async function apprunMore() {
     h.loaded = true;
   } catch (e) {
     if (st !== apprunSt) return;
-    h.err = apprunErr(e, "The runs could not be read");
+    // The run the cursor names is gone (retention): asking with it again would only be refused again.
+    if (h.loaded && e && e.code === "no_run") {
+      h.next = "";
+      h.err = APPRUN_CURSOR_GONE;
+    } else h.err = apprunErr(e, "The runs could not be read");
   }
   h.loading = false;
   apprunPaint();
@@ -164,6 +180,7 @@ function apprunAgain() {
 async function apprunShowRun(run) {
   const st = apprunSt;
   if (!st) return;
+  apprunStopPoll(st);
   Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "" });
   apprunPaint();
   let d;
@@ -179,6 +196,74 @@ async function apprunShowRun(run) {
   st.detail = d;
   if (d.has_report === true) apprunReport(st, run);
   apprunPaint();
+  apprunPlan(st);
+}
+
+// --- a running run is read again ---------------------------------------------------------------------------------------------------------
+
+function apprunRunning(st) {
+  return !!(st && st.view === "detail" && st.detail && st.detail.run && st.detail.run.state === "running");
+}
+
+// apprunOnScreen: the run page is open, in a tab that is shown, and no other page has taken its place.
+function apprunOnScreen() {
+  if (typeof document === "undefined" || document.hidden) return false;
+  const d = document.getElementById(APPRUN_ID);
+  if (!d || !d.open) return false;
+  const cur = typeof currentPage === "function" ? currentPage() : "";
+  return cur === "" || cur === APPRUN_ID;
+}
+
+function apprunStopPoll(st) {
+  if (!st || st.pollTimer === null || st.pollTimer === undefined) return;
+  if (typeof clearTimeout === "function") clearTimeout(st.pollTimer);
+  st.pollTimer = null;
+}
+
+// apprunPlan: one read in APPRUN_POLL_MS while the run on screen is running. Never two planned, never one while a read is under way.
+function apprunPlan(st) {
+  if (st !== apprunSt || st.pollTimer !== null || st.polling || !apprunRunning(st) || !apprunOnScreen() || typeof setTimeout !== "function") return;
+  const run = st.run;
+  st.pollTimer = setTimeout(() => {
+    st.pollTimer = null;
+    if (st !== apprunSt || st.run !== run || !apprunRunning(st) || !apprunOnScreen()) return;
+    apprunRefresh(st, run);
+  }, APPRUN_POLL_MS);
+}
+
+// apprunRefresh: the running run read again in place (the open step and the outputs read stay). Once it has ended the card is read again,
+// as Approve may now be offered, and its report is read.
+async function apprunRefresh(st, run) {
+  if (st.polling) return;
+  apprunStopPoll(st);
+  st.polling = true;
+  let d = null;
+  try {
+    d = await apprunAsk(appRunDetailPath(st.project, st.app, run));
+  } catch (_) { /* the run on screen stands; the next read tries again */ }
+  st.polling = false;
+  if (st !== apprunSt || st.run !== run || st.view !== "detail") return;
+  if (d && typeof d === "object") {
+    st.detail = d;
+    if (!apprunRunning(st)) {
+      apprunCardRead(st);
+      if (d.has_report === true && !st.report) apprunReport(st, run);
+    }
+    const n = st.node ? appRunNodes(d).find((x) => x.id === st.node) : null;
+    if (n && n.ran && !st.outputs.has(n.id)) apprunOutput(st, run, n.id);
+  }
+  apprunPaint();
+  apprunPlan(st);
+}
+
+// A hidden tab is not polled; shown again, the running run on screen is read at once, which plans the poll again.
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", () => {
+    const st = apprunSt;
+    if (!st) return;
+    if (document.hidden) { apprunStopPoll(st); return; }
+    if (apprunRunning(st) && apprunOnScreen()) apprunRefresh(st, st.run);
+  });
 }
 
 // apprunFetchText: GET a text the server sends as text a page cannot run (report.md, a step's output.json), reading at most max bytes:
@@ -247,9 +332,51 @@ function apprunReportNode(text) {
       frag = null;
     }
   }
-  if (frag) wrap.appendChild(frag);
-  else wrap.append(apprunMk("p", "apprun-note t-sm muted", "Shown as plain text: the report could not be drawn."), apprunMk("pre", "apprun-pre", text));
+  if (frag) {
+    apprunTame(frag);
+    wrap.appendChild(frag);
+  } else wrap.append(apprunMk("p", "apprun-note t-sm muted", "Shown as plain text: the report could not be drawn."), apprunMk("pre", "apprun-pre", text));
   return wrap;
+}
+
+// What a report may not carry, even after DOMPurify (3.1.6 keeps class, id, popover and button by default, and MD_PURIFY does not take
+// them off) and the walk. A report is written by a step box and is drawn on the page where Approve is:
+//  - the page's own classes (.vt-menu is fixed, opaque and above the page; .rail is a full-height panel) would let it draw a box that
+//    passes for the page's, over the measurements or Approve; only the walk's and the code blocks' classes stay;
+//  - an id would match the page's ids (getElementById would find the report's); a name, a popover or a form attribute ties it to
+//    controls; style is CSS (MD_PURIFY drops it too); autofocus, accesskey and contenteditable take the keyboard;
+//  - a control (a button, a form, a field, a dialog) or a details that is open by itself would act or float as the page's: its words
+//    are kept, as text;
+//  - an image, a picture, a video or an audio: a report has no files beside it, and what is left after the walk is CuliBox's own read
+//    route (a file of this machine) or an inline picture (a picture of a button): a placeholder.
+const APPRUN_REPORT_ATTRS = ["id", "name", "popover", "popovertarget", "popovertargetaction", "form", "formaction", "style", "autofocus", "accesskey", "contenteditable"];
+const APPRUN_REPORT_CONTROLS = new Set(["button", "form", "input", "dialog", "select", "textarea"]);
+const APPRUN_REPORT_MEDIA = new Map([["img", "image"], ["picture", "image"], ["video", "video"], ["audio", "audio"], ["source", "media"]]);
+
+const apprunReportClass = (c) => c === "md-link" || c === "md-blocked" || /^language-[\w+#.-]+$/.test(c);
+
+// apprunTame: the rules above, on the fragment, before it is put on the page (an image adopted into the page would load).
+function apprunTame(root) {
+  const doc = root.ownerDocument || document;
+  for (const el of Array.from(root.querySelectorAll("*"))) {
+    if (!root.contains(el)) continue; // inside something already replaced
+    const tag = String(el.localName || el.tagName).toLowerCase();
+    if (APPRUN_REPORT_MEDIA.has(tag)) {
+      const span = doc.createElement("span");
+      span.className = "md-blocked";
+      span.textContent = APPRUN_REPORT_MEDIA.get(tag) + " blocked";
+      el.replaceWith(span);
+      continue;
+    }
+    if (APPRUN_REPORT_CONTROLS.has(tag) || (tag === "details" && el.hasAttribute("open"))) {
+      el.replaceWith(doc.createTextNode(el.textContent));
+      continue;
+    }
+    for (const a of APPRUN_REPORT_ATTRS) el.removeAttribute(a);
+    const cls = String(el.getAttribute("class") || "").split(/\s+/).filter(apprunReportClass);
+    if (cls.length) el.setAttribute("class", cls.join(" "));
+    else el.removeAttribute("class");
+  }
 }
 
 // apprunSelect: a tap on a step of the map: its panel opens (or closes when it was open), and its output is read once.
@@ -317,8 +444,14 @@ function apprunPaint() {
   const had = document.activeElement;
   const key = had && had !== body && body.contains(had) && had.dataset ? had.dataset.apprunKey || "" : "";
   apprunKeyed = new Map();
+  apprunLastRow = null;
   body.replaceChildren(...(st.view === "detail" ? apprunDetailNodes(st) : apprunHistoryNodes(st)));
-  const again = key ? apprunKeyed.get(key) : null;
+  let again = key ? apprunKeyed.get(key) : null;
+  // Show more is gone (the last page, or the cursor's run removed): the keyboard goes to the last run of the list, not to the page.
+  if (!again && key === "more" && apprunLastRow) {
+    again = apprunLastRow;
+    if (String(again.localName || again.tagName).toLowerCase() !== "button") again.setAttribute("tabindex", "-1");
+  }
   if (again && typeof again.focus === "function") again.focus();
 }
 
@@ -351,6 +484,7 @@ function apprunHistoryNodes(st) {
     if (meta) row.append(apprunMk("span", "apprun-run-meta t-sm muted", meta));
     li.append(row);
     list.append(li);
+    apprunLastRow = row;
   }
   if (h.rows.length) out.push(list);
   if (h.next) {
@@ -370,9 +504,10 @@ function apprunDetailNodes(st) {
   const head = apprunMk("div", "apprun-head");
   for (const l of appRunHead(d, st.app).lines) head.append(apprunMk("p", "apprun-line t-sm", l));
   out.push(head);
-  if (appRunCanApprove(st.card, st.run)) out.push(apprunApproveBox(st));
+  // The evidence first (what ran, what it reached and spent), then Approve (plan section 8 A2), then the report a step wrote.
   out.push(apprunMapSection(st, d));
   out.push(apprunMeasures(d));
+  if (appRunCanApprove(st.card, st.run)) out.push(apprunApproveBox(st));
   out.push(apprunReportSection(st, d));
   return out;
 }

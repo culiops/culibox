@@ -151,12 +151,19 @@ function page(over, o) {
   Object.assign(doc, {
     createElement: (t) => new Node(t, doc), createTextNode: (t) => new Text(t),
     getElementById: (id) => els[id] || null,
-    addEventListener() {},
+    hidden: false, listeners: {},
+    addEventListener(t, fn) { (doc.listeners[t] = doc.listeners[t] || []).push(fn); },
+    fire(t) { for (const fn of doc.listeners[t] || []) fn({ type: t }); },
   });
+  // Timers as the page sets them: held until a test fires them (fireTimers), so a poll is seen planned, fired and cleared.
+  const timers = new Map();
+  let timerSeq = 0;
   const box = Object.assign({
     document: doc, Promise, JSON, Date, Math, Array, Object, Set, Map, String, Number, Error, Uint8Array, TextDecoder, isFinite, isNaN, encodeURIComponent,
     console: { log() {}, warn() {}, error() {} },
-    marked, gets: [], posts: [], fetches: [], opened: [], back: [], reloads: [], hooks: {},
+    marked, gets: [], posts: [], fetches: [], opened: [], back: [], reloads: [], hooks: {}, timers, apiThrow: null,
+    setTimeout: (fn, ms) => { timerSeq++; timers.set(timerSeq, { fn, ms }); return timerSeq; },
+    clearTimeout: (id) => { timers.delete(id); },
     detail: DETAIL(), runsPages: { "": { runs: [RUN()] } }, card: CARD(), apiFail: null, postFail: null, postReply: null,
     texts: {}, // path -> textRes
     page: opts.phone ? "" : "app-runs-page",
@@ -169,6 +176,7 @@ function page(over, o) {
       if (method === "POST") { box.posts.push({ path: p, opt }); if (box.postFail) throw box.postFail; return box.postReply; }
       box.gets.push([p, opt]);
       if (box.apiFail && box.apiFail.test(p)) throw Object.assign(new Error("the server said no"), { status: 500 });
+      if (box.apiThrow) { const e = box.apiThrow(p); if (e) throw e; }
       if (p === P) return { app: box.card };
       const m = /^\/api\/projects\/infra-prod\/apps\/cost-watch\/runs\?limit=50(?:&before=([0-9a-f]+))?$/.exec(p);
       if (m) return JSON.parse(JSON.stringify(box.runsPages[m[1] || ""] || { runs: [] }));
@@ -190,7 +198,8 @@ function page(over, o) {
   box.globalThis = box;
   const ctx = vm.createContext(box);
   for (const f of ["appsmodel.js", "apprunmodel.js", "mdsafe.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
-  return { box, els, body: els["apprun-body"], run: (code) => new vm.Script(code).runInContext(ctx) };
+  const fireTimers = () => { const due = [...timers.values()]; timers.clear(); for (const t of due) t.fn(); };
+  return { box, els, doc, body: els["apprun-body"], fireTimers, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 function el(doc, tag, attrs, ...kids) {
   const n = new Node(tag, doc);
@@ -492,6 +501,78 @@ test("a report the server will not serve says why, with no link; a run with no r
   assert.ok(!t.box.fetches.some(([p]) => p.endsWith("report.md")));
 });
 
+// The top ancestor of n: the fragment while the report is still being made, the page once it is drawn.
+const topOf = (n) => { let x = n; while (x.parentNode) x = x.parentNode; return x; };
+// watchReplace: records, for each element the page replaces or removes, what tree it sat in at that moment.
+const watchReplace = (n, seen) => {
+  const rw = n.replaceWith.bind(n);
+  const rm = n.remove.bind(n);
+  let inner = false; // the fake replaceWith removes through remove(): one record per replacement
+  n.replaceWith = (x) => { seen.push(topOf(n).localName); inner = true; rw(x); inner = false; };
+  n.remove = () => { if (n.parentNode && !inner) seen.push(topOf(n).localName); rm(); };
+  return n;
+};
+const REPORT_ATTRS = ["id", "name", "popover", "popovertarget", "popovertargetaction", "form", "formaction", "style", "autofocus", "accesskey", "contenteditable"];
+
+test("a report cannot pass for the page: page classes, ids, popovers, styles and controls are taken off before it reaches the page", async () => {
+  const rp = P + "/runs/fedcba9876543210/report.md";
+  const seen = [];
+  // What DOMPurify 3.1.6 with MD_PURIFY keeps by default (class, id, popover, popovertarget, button, dialog, details) and what the page
+  // must still not take from a report: a fake "What the trial did" box in the page's own fixed menu style, a full-height rail, a fake
+  // Approve button that opens a popover.
+  const purifyMake = (_html, doc) => frag(doc,
+    el(doc, "div", { class: "vt-menu apprun-measures", id: "pfv", style: "position:fixed;inset:0" }, el(doc, "p", {}, "What the trial did")),
+    el(doc, "div", { class: "rail", id: "apprun-body" }, "rail"),
+    el(doc, "div", { popover: "auto", id: "fake" }, "popped"),
+    el(doc, "span", { popovertarget: "fake", popovertargetaction: "toggle", form: "f", formaction: "/api/x" }, "a span that names the popover"),
+    watchReplace(el(doc, "button", { popovertarget: "fake", popovertargetaction: "show", class: "btn btn-primary" }, "Approve this trial"), seen),
+    el(doc, "p", {}, el(doc, "a", { href: "https://docs.example/page", class: "vt-menu", name: "top" }, "docs")),
+    el(doc, "pre", {}, el(doc, "code", { class: "language-go hljs vt-menu" }, "x := 1")),
+    el(doc, "div", {}, el(doc, "input", { name: "q", form: "f", formaction: "/api/x" })),
+    el(doc, "form", { id: "f" }, "form text"),
+    el(doc, "dialog", { open: "" }, "a dialog"),
+    el(doc, "select", {}, el(doc, "option", {}, "pick")),
+    el(doc, "textarea", {}, "typed"),
+    el(doc, "details", { open: "" }, el(doc, "summary", {}, "opened"), "inside"),
+    el(doc, "details", {}, el(doc, "summary", {}, "closed"), "folded"),
+    el(doc, "p", { autofocus: "", accesskey: "a", contenteditable: "true" }, "plain"),
+  );
+  const t = await openDetail({ texts: { [rp]: textRes("# r\n") }, purifyMake });
+  const rep = byCls(t.body, "apprun-report")[0];
+  const all = rep.all(() => true);
+  for (const n of all) for (const a of REPORT_ATTRS) assert.strictEqual(n.getAttribute(a), null, n.tag + " keeps " + a);
+  for (const n of all) {
+    for (const c of n.className.split(/\s+/).filter(Boolean)) assert.ok(c === "md-link" || c === "md-blocked" || c.startsWith("language-"), n.tag + " keeps class " + c);
+  }
+  assert.deepStrictEqual(rep.all((n) => ["button", "form", "input", "dialog", "select", "textarea", "option"].includes(n.tag)).map((n) => n.tag), []);
+  assert.deepStrictEqual(rep.all((n) => n.tag === "details").map((n) => n.textContent), ["closedfolded"], "an open details is text; a closed one stays");
+  // The words stay, as text: nothing of the report is lost, it just cannot act.
+  for (const w of ["What the trial did", "Approve this trial", "form text", "a dialog", "pick", "typed", "openedinside", "plain"]) assert.ok(rep.textContent.includes(w), w);
+  assert.strictEqual(btn(t.body, "Approve this trial"), undefined, "no Approve button on a page whose card waits on nothing");
+  // The allowed classes stay.
+  assert.strictEqual(rep.all((n) => n.tag === "a")[0].className, "md-link");
+  assert.strictEqual(rep.all((n) => n.tag === "code")[0].className, "language-go");
+  // All of it happened in the fragment, before the report was on the page.
+  assert.deepStrictEqual(seen, ["#fragment"]);
+});
+
+test("a report shows no media at all: images, pictures, video and audio from CuliBox's own read routes or inline are placeholders", async () => {
+  const rp = P + "/runs/fedcba9876543210/report.md";
+  const seen = [];
+  const purifyMake = (_html, doc) => frag(doc,
+    el(doc, "p", {}, watchReplace(el(doc, "img", { src: "/api/fs/read?path=%2Fhome%2Fu%2F.ssh%2Fid.png", alt: "k" }), seen)),
+    el(doc, "p", {}, el(doc, "img", { src: "data:image/png;base64,iVBORw0KGgo=" })),
+    el(doc, "picture", {}, el(doc, "source", { type: "image/png" }), el(doc, "img", { src: "/api/sessions/abc/boxfile?p=x.png" })),
+    el(doc, "video", { src: "/api/fs/read?path=v.mp4" }, el(doc, "source", { src: "/api/fs/read?path=v.webm" })),
+    el(doc, "audio", { src: "/api/profiles/p/kept/file?p=a.mp3" }),
+  );
+  const t = await openDetail({ texts: { [rp]: textRes("# r\n") }, purifyMake });
+  const rep = byCls(t.body, "apprun-report")[0];
+  assert.deepStrictEqual(rep.all((n) => ["img", "picture", "video", "audio", "source"].includes(n.tag)).map((n) => n.tag), []);
+  assert.deepStrictEqual(texts(rep, "md-blocked"), ["image blocked", "image blocked", "image blocked", "video blocked", "audio blocked"]);
+  assert.deepStrictEqual(seen, ["#fragment"], "replaced before the report was on the page");
+});
+
 // ---- approve, back, text -----------------------------------------------------------------------------------------------------------------
 
 test("the trial the card waits on can be approved here: it posts exactly the card's run and hash, then goes back to the card", async () => {
@@ -577,6 +658,132 @@ test("an answer for a page that was closed draws nothing", async () => {
 
 // ---- source pins ------------------------------------------------------------------------------------------------------------------------
 
+test("the Approve box comes after the evidence: the step map and what the trial did are drawn before it", async () => {
+  const card = CARD({ state: "waiting_approval", approve_run: "fedcba9876543210", needs_hash: "h1" });
+  const t = await openDetail({ card });
+  const order = t.body.children.map((n) => n.className.split(" ").find((c) => ["apprun-steps", "apprun-measures", "apprun-approve", "apprun-report-sec"].includes(c))).filter(Boolean);
+  assert.deepStrictEqual(order, ["apprun-steps", "apprun-measures", "apprun-approve", "apprun-report-sec"]);
+});
+
+test("Show more after retention removed the cursor run: it stops asking, says so, and Read again starts over", async () => {
+  const first = { runs: Array.from({ length: 50 }, (_, i) => RUN({ id: "10000000000000" + String(i).padStart(2, "0") })), next: "1000000000000049" };
+  const gone = Object.assign(new Error("no such run"), { status: 404, code: "no_run" });
+  const t = await openRuns({ runsPages: { "": first }, apiThrow: (p) => (p.includes("before=") ? gone : null) });
+  btn(t.body, "Show more").click();
+  await tick();
+  assert.deepStrictEqual(texts(t.body, "apprun-err"), ["Older runs were removed; Read again"]);
+  assert.ok(!btn(t.body, "Show more"), "no Show more that would ask the same again");
+  assert.strictEqual(byCls(t.body, "apprun-run").length, 50, "the runs already read stay");
+  btn(t.body, "Read again").click();
+  await tick();
+  const asked = t.box.gets.filter(([p]) => p.includes("/runs?")).map(([p]) => p);
+  assert.deepStrictEqual(asked, [P + "/runs?limit=50", P + "/runs?limit=50&before=1000000000000049", P + "/runs?limit=50"]);
+  assert.deepStrictEqual(texts(t.body, "apprun-err"), []);
+  assert.ok(btn(t.body, "Show more"), "read from the start, the next page is offered again");
+  // Any other failure keeps the cursor: Show more can try again.
+  const t2 = await openRuns({ runsPages: { "": first }, apiThrow: (p) => (p.includes("before=") ? Object.assign(new Error("busy"), { status: 503 }) : null) });
+  btn(t2.body, "Show more").click();
+  await tick();
+  assert.ok(btn(t2.body, "Show more"));
+});
+
+test("when Show more goes away, the keyboard moves to the last run of the list, not to the page", async () => {
+  const first = { runs: Array.from({ length: 50 }, (_, i) => RUN({ id: "10000000000000" + String(i).padStart(2, "0") })), next: "1000000000000049" };
+  let t = await openRuns({ runsPages: { "": first, "1000000000000049": { runs: [RUN({ id: "0fffffffffffffff" })] } } });
+  btn(t.body, "Show more").focus();
+  btn(t.body, "Show more").click();
+  await tick();
+  assert.ok(!btn(t.body, "Show more"));
+  const rows = byCls(t.body, "apprun-run");
+  assert.strictEqual(t.doc.activeElement, rows[rows.length - 1]);
+  // A last row that is a skipped slot (not a button) is focused all the same.
+  const slot = { id: "0ffffffffffffffe", trigger: "schedule", state: "skipped", class: "skipped_paused", slot: "2026-12-07T07:00:00+07:00", created: "2026-12-07T07:00:01+07:00", cost_usd: 0 };
+  t = await openRuns({ runsPages: { "": first, "1000000000000049": { runs: [slot] } } });
+  btn(t.body, "Show more").focus();
+  btn(t.body, "Show more").click();
+  await tick();
+  const last = byCls(t.body, "apprun-run").pop();
+  assert.strictEqual(last.tag, "div");
+  assert.strictEqual(t.doc.activeElement, last);
+  assert.strictEqual(last.getAttribute("tabindex"), "-1");
+});
+
+test("a running run is read again every 4 s while it is on screen; it stops when the run ends, the page changes or the tab is hidden", async () => {
+  const running = DETAIL({ run: RUN({ state: "running", class: "", ended: "" }), has_report: false });
+  const reads = (t) => t.box.gets.filter(([p]) => p === P + "/runs/fedcba9876543210").length;
+  let t = await openDetail({ detail: running });
+  assert.deepStrictEqual([...t.box.timers.values()].map((x) => x.ms), [4000], "one poll planned");
+  t.fireTimers();
+  await tick();
+  assert.strictEqual(reads(t), 2);
+  assert.strictEqual(t.box.timers.size, 1, "planned again, once");
+  // The run ends: read once more, the card is read again (Approve may now be offered), and no poll is planned.
+  const cards = t.box.gets.filter(([p]) => p === P).length;
+  t.box.detail = DETAIL();
+  t.fireTimers();
+  await tick();
+  assert.strictEqual(reads(t), 3);
+  assert.strictEqual(t.box.timers.size, 0);
+  assert.strictEqual(t.box.gets.filter(([p]) => p === P).length, cards + 1);
+  assert.deepStrictEqual(texts(t.body, "apprun-node-state"), ["Finished", "Finished", "did not run: its condition was false"]);
+
+  // A hidden tab: the poll is cleared; shown again, read at once and planned again, never twice.
+  t = await openDetail({ detail: running });
+  t.doc.hidden = true;
+  t.doc.fire("visibilitychange");
+  assert.strictEqual(t.box.timers.size, 0);
+  t.fireTimers();
+  t.doc.hidden = false;
+  t.doc.fire("visibilitychange");
+  t.doc.fire("visibilitychange");
+  await tick();
+  assert.strictEqual(reads(t), 2, "one read for the tab shown again, not one per event");
+  assert.strictEqual(t.box.timers.size, 1);
+
+  // The page changes: All runs, another run, or the page closed. No timer is left behind.
+  t = await openDetail({ detail: running });
+  btn(t.body, "All runs").click();
+  await tick();
+  assert.strictEqual(t.box.timers.size, 0);
+  t = await openDetail({ detail: running });
+  t.els["app-runs-page"].close();
+  assert.strictEqual(t.box.timers.size, 0);
+  t = await openDetail({ detail: running });
+  t.box.hooks.runDetail(t.box.card, "fedcba9876543210");
+  await tick();
+  assert.strictEqual(t.box.timers.size, 1, "opened again: the old poll is gone, one new one");
+  // A timer that fires once the page is no longer on screen reads nothing and plans nothing.
+  let before = reads(t);
+  t.box.page = "project-page";
+  t.fireTimers();
+  await tick();
+  assert.strictEqual(t.box.timers.size, 0);
+  assert.strictEqual(reads(t), before, "nothing read for a page no longer on screen");
+
+  // A read that comes back after the tab was hidden plans nothing.
+  t = await openDetail({ detail: running });
+  t.fireTimers();
+  t.doc.hidden = true;
+  t.doc.fire("visibilitychange");
+  await tick();
+  assert.strictEqual(reads(t), 2);
+  assert.strictEqual(t.box.timers.size, 0, "hidden when its answer came: no poll");
+
+  // Read again while a poll read is under way: both answers land, one poll is planned.
+  t = await openDetail({ detail: running });
+  t.fireTimers();
+  btn(t.body, "Read again").click();
+  await tick();
+  assert.strictEqual(reads(t), 3);
+  assert.strictEqual(t.box.timers.size, 1, "one poll, not one per answer");
+
+  // A run that is not running, and the history, are never polled.
+  t = await openDetail();
+  assert.strictEqual(t.box.timers.size, 0);
+  t = await openRuns({ runsPages: { "": { runs: [RUN({ state: "running", ended: "" })] } } });
+  assert.strictEqual(t.box.timers.size, 0);
+});
+
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/ \/\/ .*$/gm, "");
 
 test("apprun.js and apprunmodel.js write no markup: no innerHTML, outerHTML, insertAdjacentHTML, DOMParser, document.write or fragment from a string", () => {
@@ -632,7 +839,11 @@ test("the map runs across on the desktop and down on the phone, with no fixed wi
   }
   // The phone modal fills the screen, the report scrolls sideways (a huge table) instead of widening the page.
   assert.match(phone.find((r) => r.sel === "#app-runs-page").decl, /width: 100%; max-width: 100%;/);
-  assert.match(base.find((r) => r.sel === "#app-runs-page .apprun-report").decl, /overflow-x: auto;/);
+  const rep = base.find((r) => r.sel === "#app-runs-page .apprun-report").decl;
+  // A fixed or absolute element a report could still carry stays inside the report's box and is clipped there (contain: paint makes the
+  // box the containing block of fixed children too), above nothing of the page.
+  for (const d of ["contain: paint;", "position: relative;", "isolation: isolate;", "overflow: auto;"]) assert.ok(rep.includes(d), d + " in " + rep);
+  for (const r of base.concat(phone)) if (/\.apprun-report\b/.test(r.sel)) assert.ok(!/overflow(?:-x|-y)?:\s*visible|contain:\s*none|position:\s*static/.test(r.decl), r.sel);
   assert.match(base.find((r) => r.sel === "#app-runs-page .apprun-pre").decl, /white-space: pre-wrap; overflow-wrap: anywhere;/);
 });
 

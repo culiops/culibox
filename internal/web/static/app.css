@@ -3263,5 +3263,6 @@
     #app-runs-page .apprun-panel { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
     #app-runs-page .apprun-pre { margin: 0; max-height: 24em; overflow: auto; padding: 8px 10px; background: var(--bg); border-radius: var(--r-ctl); font-family: var(--font-mono); font-size: var(--t-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
     #app-runs-page .apprun-approve { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
-    #app-runs-page .apprun-report { max-width: none; padding: 0; overflow-x: auto; }
+    /* contain: paint makes the report the containing block of anything fixed or absolute it still carries, and clips it to its box. */
+    #app-runs-page .apprun-report { max-width: none; padding: 0; overflow: auto; contain: paint; position: relative; isolation: isolate; }
     #app-runs-page .apprun-big { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
