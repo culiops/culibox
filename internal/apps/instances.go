@@ -60,6 +60,9 @@ const (
 	// ActionRunNow is a Run now click, started or refused (the scheduler
 	// writes it; the detail says which).
 	ActionRunNow = "app_run_now"
+	// ActionSignInNeeded is the scheduler noting, once per slot, that the cloud
+	// sign-in will not carry the next run (the detail has the words).
+	ActionSignInNeeded = "app_sign_in_needed"
 
 	// PausedNeedReconfirm is the pause an upgrade that asks for more causes.
 	PausedNeedReconfirm = "need_reconfirm"

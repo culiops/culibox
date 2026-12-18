@@ -1059,6 +1059,8 @@ func appParts(r rawRow) []Part {
 		head = "Resumed app "
 	case "app_run_now":
 		head = "Run now of app " // the detail says started or refused
+	case "app_sign_in_needed":
+		head = "Sign-in needed for app " // the scheduler, once per slot
 	default:
 		return nil
 	}

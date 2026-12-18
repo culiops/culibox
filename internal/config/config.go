@@ -288,6 +288,14 @@ type Config struct {
 	// Range 0-36500.
 	AppsRunRetentionDays *int `json:"apps_run_retention_days,omitempty"`
 
+	// AppsSignInLeadHours is how many hours before a scheduled app run its AWS
+	// sign-in is looked at (renewed when it can be, else the app card says
+	// "Sign in before ..."). A pointer like AppsRunRetentionDays: unset → 12,
+	// explicit 0 → no check ahead (the run itself still fails as an auth
+	// failure when the sign-in has lapsed). Range 0-168. An SSO sign-in
+	// lasts about 8 hours, less than the default lead (founder call F2).
+	AppsSignInLeadHours *int `json:"apps_sign_in_lead_hours,omitempty"`
+
 	// ExtraCACerts are PEM files of CA certificates every box trusts on top of
 	// the image's own (a corporate TLS-inspection root). Operator-only: there is
 	// no per-profile equivalent. Read at daemon start.
@@ -450,6 +458,27 @@ func (c Config) AppsRetentionDays() int {
 	return *c.AppsRunRetentionDays
 }
 
+// DefaultAppsSignInLeadHours is the lead time when apps_sign_in_lead_hours is
+// unset (spec §14a).
+const DefaultAppsSignInLeadHours = 12
+
+// MaxAppsSignInLeadHours is the largest apps_sign_in_lead_hours (one week).
+const MaxAppsSignInLeadHours = 168
+
+// AppsSignInLead is how long before a scheduled app run its sign-in is looked
+// at: unset → 12 hours; 0 → a negative duration, which the scheduler reads as
+// "never look ahead".
+func (c Config) AppsSignInLead() time.Duration {
+	h := DefaultAppsSignInLeadHours
+	if c.AppsSignInLeadHours != nil {
+		h = *c.AppsSignInLeadHours
+	}
+	if h == 0 {
+		return -1
+	}
+	return time.Duration(h) * time.Hour
+}
+
 // Load reads and parses a JSON config file.
 func Load(path string) (Config, error) {
 	b, err := os.ReadFile(path)
@@ -567,6 +596,9 @@ func (c Config) validateInto(tolerate func(UndefinedRefError) bool, tolerated *[
 	}
 	if d := c.AppsRetentionDays(); d < 0 || d > MaxAppsRetentionDays {
 		return fmt.Errorf("config: apps_run_retention_days %d out of range (0 = keep forever, max %d)", d, MaxAppsRetentionDays)
+	}
+	if c.AppsSignInLeadHours != nil && (*c.AppsSignInLeadHours < 0 || *c.AppsSignInLeadHours > MaxAppsSignInLeadHours) {
+		return fmt.Errorf("config: apps_sign_in_lead_hours %d out of range (0 = no check ahead, max %d)", *c.AppsSignInLeadHours, MaxAppsSignInLeadHours)
 	}
 	if c.EgressPortOrDefault() == c.BrokerPortOrDefault() {
 		return fmt.Errorf("config: egress_port %d must differ from broker_port", c.EgressPortOrDefault())

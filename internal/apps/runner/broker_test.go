@@ -518,3 +518,70 @@ func TestStepRefusedWhenTheConnectionMovesBeforeTheGrant(t *testing.T) {
 		}
 	})
 }
+
+// A step that needs a connection whose host sign-in has lapsed is an auth
+// failure at the grant, before its box runs: the person is asked to sign in,
+// and nothing retries (a retry would only meet the same expired token). A
+// sign-in the SDK can renew (renewable), a good one and a connection that is
+// not an SSO one start normally.
+func TestRunTimeExpiredIsAuthNoLoop(t *testing.T) {
+	newRig := func(t *testing.T, state broker.SignIn, asks *atomic.Int32) *runRig {
+		root, err := os.MkdirTemp("/tmp", "e4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(root) })
+		b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, nil, nil)
+		h := broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}}
+		sb := NewServiceBroker(h, func(string) ([]config.AWSConnection, error) {
+			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "host-main",
+				RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}}}, nil
+		}).(*serviceBroker)
+		sb.signIn = func(_ context.Context, c config.AWSConnection, _ time.Time) broker.SignIn {
+			if c.SourceProfile != "host-main" {
+				t.Errorf("sign-in read for profile %q, want the connection's source profile", c.SourceProfile)
+			}
+			asks.Add(1)
+			return state
+		}
+		r := newRunRig(t)
+		cfg := r.runner.cfg
+		cfg.Broker = sb
+		r.runner = New(cfg)
+		return r
+	}
+	for _, st := range []broker.SignIn{{State: broker.SignInExpired}, {State: broker.SignInNever}} {
+		t.Run(string(st.State), func(t *testing.T) {
+			var asks atomic.Int32
+			r := newRig(t, st, &asks)
+			row := r.runNow()
+			if row.State != store.StateFailed || row.Class != string(ClassAuth) {
+				t.Fatalf("run %s/%s (%s); want failed/auth", row.State, row.Class, row.Reason)
+			}
+			collect := r.steps(row.ID)["collect"]
+			if len(collect) != 1 || collect[0].State != store.StateFailed || collect[0].Class != string(ClassAuth) ||
+				!strings.Contains(collect[0].Reason, "sign in") || !strings.Contains(collect[0].Reason, `"main"`) {
+				t.Fatalf("collect rows %+v; want one failed/auth row that asks to sign in", collect)
+			}
+			if r.callsOf("collect") != 0 || r.callsOf("think") != 0 {
+				t.Fatalf("calls %v: a box ran", r.calls)
+			}
+			if asks.Load() != 1 {
+				t.Fatalf("sign-in read %d times; want once, no loop", asks.Load())
+			}
+			if r.eg.liveCount() != 0 {
+				t.Fatal("the egress principal outlived the refusal")
+			}
+		})
+	}
+	for _, st := range []broker.SignIn{{State: broker.SignInRenewable}, {State: broker.SignedIn, Until: time.Now().Add(time.Hour)}, {State: broker.SignInNotSSO}} {
+		t.Run("starts on "+string(st.State), func(t *testing.T) {
+			var asks atomic.Int32
+			r := newRig(t, st, &asks)
+			row := r.runNow()
+			if r.callsOf("collect") != 1 {
+				t.Fatalf("run %s/%s (%s) calls %v; want the step to start", row.State, row.Class, row.Reason, r.calls)
+			}
+		})
+	}
+}

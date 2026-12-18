@@ -21,6 +21,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
@@ -227,6 +229,49 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		Resume: svc.ResumeIfNewMonth,
 		Audit:  d.audit,
 		Gate:   appsApprovalGate(svc),
+		// The sign-in ahead of a slot (E4): the lead time is the setting, the
+		// connections are the instance's own from the live project, and the
+		// renew is the SDK's refresh of the host's cached SSO token.
+		SignInLead:  d.cfg.AppsSignInLead(),
+		SignInConns: appsSignInConns(appsProject(d.projects, d.headless), appsConns(d.projects)),
+		SignInRenew: func(ctx context.Context, c config.AWSConnection) error {
+			return broker.RenewSSO(ctx, c.SourceProfile)
+		},
+	}
+}
+
+// appsSignInConns returns the AWS connections an instance's next run uses: the
+// ones its confirmed choices bind (needs.ResolveConfirmedAcked, as the runner
+// resolves them), read from the live project and its live connections. A
+// project that is gone is apps.ErrNoProject.
+func appsSignInConns(project func(string) (needs.Project, error), conns func(string) ([]config.AWSConnection, error)) func(store.Instance) ([]config.AWSConnection, error) {
+	return func(in store.Instance) ([]config.AWSConnection, error) {
+		m, err := apps.ConfirmedManifest(in)
+		if err != nil {
+			return nil, err
+		}
+		p, err := project(in.Project)
+		if err != nil {
+			return nil, err
+		}
+		res, _, err := apps.LiveNeeds(m, p, in)
+		if err != nil {
+			return nil, err
+		}
+		all, err := conns(in.Project)
+		if err != nil {
+			return nil, err
+		}
+		var out []config.AWSConnection
+		for _, st := range res.Sources {
+			if !st.On || !st.AWS {
+				continue
+			}
+			if c, ok := config.AWSConnByName(all, st.Connection); ok && !slices.ContainsFunc(out, func(o config.AWSConnection) bool { return o.Name == c.Name }) {
+				out = append(out, c)
+			}
+		}
+		return out, nil
 	}
 }
 

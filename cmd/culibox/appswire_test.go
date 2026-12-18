@@ -382,6 +382,54 @@ func TestAppsScheduleConfig(t *testing.T) {
 	}
 }
 
+// E4: the scheduler checks the sign-in ahead of a slot. The lead time is the
+// apps_sign_in_lead_hours setting (0 turns it off), the connections are the
+// ones the instance's confirmed choices bind, read from the live project (a
+// connection since removed is not one), and the renew is set. The renew itself
+// is an AWS call and is never made here.
+func TestAppsScheduleConfigSignIn(t *testing.T) {
+	d, pj, _ := appsTestDeps(t)
+	six := 6
+	d.cfg.AppsSignInLeadHours = &six
+	eng := startApps(d)
+	t.Cleanup(func() { eng.Begin(); eng.Wait(5 * time.Second) })
+	in := enableFixture(t, eng.Svc)
+	cfg := appsScheduleConfig(eng.Store, eng.runner, eng.Svc, d)
+	if cfg.SignInLead != 6*time.Hour {
+		t.Fatalf("SignInLead = %v, want the setting (6h)", cfg.SignInLead)
+	}
+	if cfg.SignInConns == nil || cfg.SignInRenew == nil {
+		t.Fatalf("sign-in seams: conns %v renew %v", cfg.SignInConns != nil, cfg.SignInRenew != nil)
+	}
+	// A second connection added to the project since is not one the app uses.
+	pj.mu.Lock()
+	pj.conns = append(pj.conns, config.AWSConnection{Name: "extra", AWSBinding: config.AWSBinding{SourceProfile: "q", RoleARN: "arn:aws:iam::210987654321:role/x", Region: "us-east-1"}})
+	pj.projects["proj"] = config.AgentConfig{Name: "proj", AWSConnections: []string{"main", "extra"}}
+	pj.mu.Unlock()
+	got, err := cfg.SignInConns(in)
+	if err != nil || len(got) != 1 || got[0].Name != "main" || got[0].SourceProfile != "p" {
+		t.Fatalf("SignInConns = %+v, %v; want the project's connection main", got, err)
+	}
+	// Off: the setting 0.
+	zero := 0
+	d.cfg.AppsSignInLeadHours = &zero
+	if off := appsScheduleConfig(eng.Store, eng.runner, eng.Svc, d); off.SignInLead >= 0 {
+		t.Fatalf("lead 0 = %v; want negative (off)", off.SignInLead)
+	}
+	// The default is 12 hours.
+	d.cfg.AppsSignInLeadHours = nil
+	if def := appsScheduleConfig(eng.Store, eng.runner, eng.Svc, d); def.SignInLead != 12*time.Hour {
+		t.Fatalf("default lead = %v", def.SignInLead)
+	}
+	// A project that is gone is apps.ErrNoProject, which the pre-check skips quietly.
+	pj.mu.Lock()
+	delete(pj.projects, "proj")
+	pj.mu.Unlock()
+	if _, err := cfg.SignInConns(in); !errors.Is(err, apps.ErrNoProject) {
+		t.Fatalf("SignInConns with the project gone: %v; want ErrNoProject", err)
+	}
+}
+
 // With no box layer, egress or broker the engine still starts (the console
 // keeps working); the runner has no egress and no broker seam, so every step
 // is refused need_unmet and nothing reaches docker unfenced.

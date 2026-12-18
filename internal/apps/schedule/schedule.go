@@ -35,6 +35,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
 )
 
 // Triggers of the runs the scheduler asks for (runs.trigger).
@@ -136,6 +137,19 @@ type Config struct {
 	// MaxRuns 0 = DefaultMaxRuns; RunNowPerDay 0 = DefaultRunNowPerDay.
 	MaxRuns      int
 	RunNowPerDay int
+
+	// The sign-in check ahead of a slot (E4). SignInConns returns the AWS
+	// connections an instance's next run will use, as the project has them now;
+	// nil: no check. SignInLead is how far ahead of its slot an instance is
+	// looked at (0 = DefaultSignInLead, negative = never). SignInRead reads one
+	// connection's sign-in (nil = broker.SignInOf, or SignInOfDirect for an
+	// sso_direct one); SignInRenew refreshes an expired but renewable one
+	// (nil: nothing is renewed ahead; the SDK still renews at the run). None of
+	// them is called with the scheduler's lock held.
+	SignInLead  time.Duration
+	SignInConns func(store.Instance) ([]config.AWSConnection, error)
+	SignInRead  func(ctx context.Context, c config.AWSConnection, now time.Time) broker.SignIn
+	SignInRenew func(ctx context.Context, c config.AWSConnection) error
 }
 
 // Refused is a Run now that was not started; Reason is the person's words.
@@ -163,6 +177,7 @@ type Scheduler struct {
 	pending map[string]*job      // by instance, its queued or running run
 	queue   []*job               // waiting for a free place, oldest first
 	active  int                  // runs started and not returned
+	signIns map[string]signInRec // by instance, what the sign-in pre-check did for its next slot
 	started bool                 // Start was called
 	stopped bool
 
@@ -191,7 +206,7 @@ func New(cfg Config) *Scheduler {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{cfg: cfg, loc: loc, ctx: ctx, cancel: cancel,
-		last: map[string]time.Time{}, pending: map[string]*job{}}
+		last: map[string]time.Time{}, pending: map[string]*job{}, signIns: map[string]signInRec{}}
 }
 
 // ---- slots ----
@@ -705,6 +720,10 @@ func (s *Scheduler) Start() {
 	s.started = true
 	s.loopWG.Add(1)
 	go s.loop()
+	if s.signInOn() {
+		s.loopWG.Add(1)
+		go s.signInLoop()
+	}
 }
 
 func (s *Scheduler) loop() {

@@ -1,0 +1,346 @@
+package schedule
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
+)
+
+const signInID = "aaaaaaaaaaaaaaa1"
+
+// signs is the fake host sign-in: what each connection reads as, and the
+// renewals asked for. Nothing here calls AWS.
+type signs struct {
+	mu       sync.Mutex
+	state    map[string]broker.SignIn // by connection name
+	renewed  []string
+	renewErr error
+	reads    int
+	hold     chan struct{} // renew blocks on it when set
+	inRenew  chan struct{} // one value when a renew started
+	conns    []config.AWSConnection
+	afterOK  *broker.SignIn // what a worked renew leaves in the cache
+}
+
+func (g *signs) set(name string, s broker.SignIn) {
+	g.mu.Lock()
+	g.state[name] = s
+	g.mu.Unlock()
+}
+
+func (g *signs) config(r *rig) Config {
+	return Config{
+		SignInConns: func(store.Instance) ([]config.AWSConnection, error) { return g.conns, nil },
+		SignInRead: func(_ context.Context, c config.AWSConnection, _ time.Time) broker.SignIn {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.reads++
+			return g.state[c.Name]
+		},
+		SignInRenew: func(_ context.Context, c config.AWSConnection) error {
+			if g.inRenew != nil {
+				g.inRenew <- struct{}{}
+			}
+			if g.hold != nil {
+				<-g.hold
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.renewed = append(g.renewed, c.Name)
+			if g.renewErr == nil && g.afterOK != nil {
+				g.state[c.Name] = *g.afterOK
+			}
+			return g.renewErr
+		},
+	}
+}
+
+func (g *signs) renewals() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.renewed...)
+}
+
+func conn(name, profile string) config.AWSConnection {
+	return config.AWSConnection{Name: name, AWSBinding: config.AWSBinding{SourceProfile: profile}}
+}
+
+// signRig is a rig 10 hours before Monday 07:00 with one instance and one
+// connection "sbx" whose source profile is "host-sbx".
+func signRig(t *testing.T, st broker.SignIn) (*rig, *signs) {
+	t.Helper()
+	r := newRig(t, "skip", mon7.Add(-10*time.Hour))
+	r.addInstance(signInID, "p", mon7.Add(-6*24*time.Hour))
+	g := &signs{state: map[string]broker.SignIn{"sbx": st}, conns: []config.AWSConnection{conn("sbx", "host-sbx")}}
+	r.sch = r.newScheduler(g.config(r))
+	return r, g
+}
+
+func signedUntil(t time.Time) broker.SignIn { return broker.SignIn{State: broker.SignedIn, Until: t} }
+
+func signAudits(r *rig) []broker.CredEvent {
+	var out []broker.CredEvent
+	for _, e := range r.audit.events() {
+		if e.Action == apps.ActionSignInNeeded {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// A connection signed in through the slot needs nothing: no renew, no
+// problem, no audit row.
+func TestPreCheckSignedInNoop(t *testing.T) {
+	r, g := signRig(t, signedUntil(mon7.Add(time.Hour)))
+	r.sch.CheckSignIns(context.Background())
+	if got := g.renewals(); len(got) != 0 {
+		t.Fatalf("renewed %v; want nothing", got)
+	}
+	if p, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatalf("problem %+v; want none", p)
+	}
+	if ev := signAudits(r); len(ev) != 0 {
+		t.Fatalf("audit %+v; want none", ev)
+	}
+	// A connection that is not an SSO one has no sign-in to be out of.
+	g.set("sbx", broker.SignIn{State: broker.SignInNotSSO})
+	r.sch.CheckSignIns(context.Background())
+	if _, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatal("a not-SSO connection is a problem")
+	}
+}
+
+// A renewable (expired, refreshable) sign-in is renewed ahead, once per slot,
+// through the injected renew func; when it works there is no problem.
+func TestPreCheckRenewableRenews(t *testing.T) {
+	r, g := signRig(t, broker.SignIn{State: broker.SignInRenewable, Until: mon7.Add(-20 * time.Hour)})
+	// A renewed token lasts about 8 hours: it ends before the slot, and is
+	// still not a problem, because the SDK renews it again at the run.
+	g.afterOK = &broker.SignIn{State: broker.SignedIn, Until: mon7.Add(-2 * time.Hour)}
+	r.sch.CheckSignIns(context.Background())
+	if got := g.renewals(); len(got) != 1 || got[0] != "sbx" {
+		t.Fatalf("renewed %v; want [sbx]", got)
+	}
+	if p, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatalf("a renewed sign-in is a problem: %+v", p)
+	}
+	r.sch.CheckSignIns(context.Background())
+	r.sch.CheckSignIns(context.Background())
+	if got := g.renewals(); len(got) != 1 {
+		t.Fatalf("renewed %v; want one renew per slot", got)
+	}
+	if ev := signAudits(r); len(ev) != 0 {
+		t.Fatalf("audit %+v; a renewable sign-in needs no row", ev)
+	}
+}
+
+// A renew that fails is a problem for that slot, with the same words.
+func TestPreCheckRenewFailureSetsProblem(t *testing.T) {
+	r, g := signRig(t, broker.SignIn{State: broker.SignInRenewable, Until: mon7.Add(-20 * time.Hour)})
+	g.renewErr = errors.New("invalid_grant")
+	r.sch.CheckSignIns(context.Background())
+	p, ok := r.sch.SignInProblem(signInID)
+	if !ok || p.Text != "Sign in before Monday 07:00" {
+		t.Fatalf("problem %+v ok=%v; want the sign-in problem", p, ok)
+	}
+	if len(signAudits(r)) != 1 {
+		t.Fatalf("audit %+v; want one row", signAudits(r))
+	}
+}
+
+// An expired sign-in sets the instance problem: "Sign in before Monday 07:00"
+// (the slot, in the host zone), the existing sso-login fix, the connection and
+// the token's expiry; one audit row per slot, however often it is checked.
+func TestPreCheckExpiredSetsProblem(t *testing.T) {
+	until := mon7.Add(-30 * time.Hour)
+	r, g := signRig(t, broker.SignIn{State: broker.SignInExpired, Until: until})
+	r.sch.CheckSignIns(context.Background())
+	p, ok := r.sch.SignInProblem(signInID)
+	if !ok {
+		t.Fatal("no problem for an expired sign-in")
+	}
+	if p.Text != "Sign in before Monday 07:00" || p.Fix != FixSSOLogin || p.SignInProfile != "host-sbx" ||
+		!p.Slot.Equal(mon7) || !p.Until.Equal(until) || len(p.Connections) != 1 || p.Connections[0] != "sbx" {
+		t.Fatalf("problem %+v", p)
+	}
+	if got := g.renewals(); len(got) != 0 {
+		t.Fatalf("an expired sign-in was renewed: %v", got)
+	}
+	r.sch.CheckSignIns(context.Background())
+	ev := signAudits(r)
+	if len(ev) != 1 || ev[0].Name != "p/cost" || ev[0].Kind != "app" || ev[0].Actor != "culibox" ||
+		!strings.Contains(ev[0].Detail, "Sign in before Monday 07:00") {
+		t.Fatalf("audit %+v; want one app_sign_in_needed row for p/cost", ev)
+	}
+	// Every other state that is not a usable sign-in is the same problem; a
+	// sign-in that ends before the slot is too.
+	for _, st := range []broker.SignIn{{State: broker.SignInNever}, {State: broker.SignInUnknown},
+		{State: broker.SignInIncomplete}, {State: broker.SignInNoProfile}, signedUntil(mon7.Add(-time.Minute))} {
+		g.set("sbx", st)
+		if _, ok := r.sch.SignInProblem(signInID); !ok {
+			t.Errorf("state %v: no problem", st)
+		}
+	}
+}
+
+// The problem is derived each time it is read: once the sign-in is fresh the
+// same instance has none, with no clearing step.
+func TestProblemClearsWhenSignedIn(t *testing.T) {
+	r, g := signRig(t, broker.SignIn{State: broker.SignInExpired})
+	r.sch.CheckSignIns(context.Background())
+	if _, ok := r.sch.SignInProblem(signInID); !ok {
+		t.Fatal("no problem to clear")
+	}
+	g.set("sbx", signedUntil(mon7.Add(2*time.Hour)))
+	if p, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatalf("problem %+v after signing in", p)
+	}
+}
+
+// A slot beyond the lead time is not looked at, and neither is an instance
+// that is off, paused, or whose lead is turned off.
+func TestPreCheckOnlyWithinLeadOfLiveInstance(t *testing.T) {
+	r, g := signRig(t, broker.SignIn{State: broker.SignInExpired})
+	r.clock.set(mon7.Add(-13 * time.Hour))
+	r.sch.CheckSignIns(context.Background())
+	if _, ok := r.sch.SignInProblem(signInID); ok || g.reads != 0 || len(signAudits(r)) != 0 {
+		t.Fatalf("13 h ahead of a 12 h lead: reads=%d audit=%+v", g.reads, signAudits(r))
+	}
+	r.clock.set(mon7.Add(-11 * time.Hour))
+	if _, ok := r.sch.SignInProblem(signInID); !ok {
+		t.Fatal("11 h ahead: want the problem")
+	}
+
+	// off
+	if err := r.st.SetEnabled(signInID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatal("a turned off instance has a sign-in problem")
+	}
+	if err := r.st.SetEnabled(signInID, true); err != nil {
+		t.Fatal(err)
+	}
+	// its gate closed (not approved): its slots run nothing, so nothing to sign in for
+	r.gate = func(store.Instance) (bool, string) { return false, "closed" }
+	if _, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatal("an instance whose gate is closed has a sign-in problem")
+	}
+	r.gate = nil
+	// paused
+	if _, err := r.st.SetPausedIfClear(signInID, apps.PausedNeedReconfirm, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.sch.SignInProblem(signInID); ok {
+		t.Fatal("a paused instance has a sign-in problem")
+	}
+}
+
+func TestPreCheckLeadSettingAndOff(t *testing.T) {
+	r := newRig(t, "skip", mon7.Add(-5*time.Hour))
+	r.addInstance(signInID, "p", mon7.Add(-6*24*time.Hour))
+	g := &signs{state: map[string]broker.SignIn{"sbx": {State: broker.SignInExpired}}, conns: []config.AWSConnection{conn("sbx", "h")}}
+	cfg := g.config(r)
+	cfg.SignInLead = 4 * time.Hour
+	s := r.newScheduler(cfg)
+	s.CheckSignIns(context.Background())
+	if _, ok := s.SignInProblem(signInID); ok || g.reads != 0 {
+		t.Fatal("5 h ahead of a 4 h lead was looked at")
+	}
+	r.clock.set(mon7.Add(-3 * time.Hour))
+	if _, ok := s.SignInProblem(signInID); !ok {
+		t.Fatal("3 h ahead of a 4 h lead: want the problem")
+	}
+	cfg.SignInLead = -1
+	off := r.newScheduler(cfg)
+	off.CheckSignIns(context.Background())
+	if _, ok := off.SignInProblem(signInID); ok {
+		t.Fatal("a negative lead still checks")
+	}
+}
+
+// The renew call (a network call) runs with the scheduler's lock free: Run now
+// and a tick are not held up behind it.
+func TestPreCheckHoldsNoLockDuringRenew(t *testing.T) {
+	r, g := signRig(t, broker.SignIn{State: broker.SignInRenewable})
+	g.hold, g.inRenew = make(chan struct{}), make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() { r.sch.CheckSignIns(context.Background()); close(done) }()
+	waitFor(t, g.inRenew, "the renew never started")
+	locked := make(chan struct{})
+	go func() {
+		r.sch.mu.Lock()
+		r.sch.mu.Unlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the scheduler lock was held during the renew")
+	}
+	close(g.hold)
+	waitFor(t, done, "the check never returned")
+}
+
+// The reads of the host's files (conns, read) are outside the lock too.
+func TestPreCheckHoldsNoLockDuringRead(t *testing.T) {
+	r := newRig(t, "skip", mon7.Add(-10*time.Hour))
+	r.addInstance(signInID, "p", mon7.Add(-6*24*time.Hour))
+	in, release := make(chan struct{}, 1), make(chan struct{})
+	r.sch = r.newScheduler(Config{
+		SignInConns: func(store.Instance) ([]config.AWSConnection, error) {
+			return []config.AWSConnection{conn("sbx", "h")}, nil
+		},
+		SignInRead: func(context.Context, config.AWSConnection, time.Time) broker.SignIn {
+			in <- struct{}{}
+			<-release
+			return broker.SignIn{State: broker.SignInExpired}
+		},
+	})
+	done := make(chan struct{})
+	go func() { r.sch.CheckSignIns(context.Background()); close(done) }()
+	waitFor(t, in, "the read never started")
+	locked := make(chan struct{})
+	go func() {
+		r.sch.mu.Lock()
+		r.sch.mu.Unlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the scheduler lock was held during the read")
+	}
+	close(release)
+	waitFor(t, done, "the check never returned")
+}
+
+// The loop the scheduler owns runs the check without being asked.
+func TestPreCheckLoopRuns(t *testing.T) {
+	r, _ := signRig(t, broker.SignIn{State: broker.SignInExpired})
+	r.sch.Start()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(signAudits(r)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the scheduler's own loop never checked the sign-in")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitFor(t *testing.T, c <-chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(3 * time.Second):
+		t.Fatal(msg)
+	}
+}

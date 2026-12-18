@@ -792,3 +792,38 @@ func TestAppsRunRetentionDays(t *testing.T) {
 		t.Errorf("explicit 0 from JSON: %+v, %v", c.AppsRunRetentionDays, err)
 	}
 }
+
+// apps_sign_in_lead_hours is a pointer like apps_run_retention_days: unset →
+// 12 hours, explicit 0 → no check ahead of a run, range 0-168.
+func TestAppsSignInLead(t *testing.T) {
+	iptr := func(n int) *int { return &n }
+	if got := (Config{}).AppsSignInLead(); got != 12*time.Hour {
+		t.Errorf("unset = %v, want 12h", got)
+	}
+	if got := (Config{AppsSignInLeadHours: iptr(0)}).AppsSignInLead(); got >= 0 {
+		t.Errorf("explicit 0 = %v, want negative (off)", got)
+	}
+	if got := (Config{AppsSignInLeadHours: iptr(30)}).AppsSignInLead(); got != 30*time.Hour {
+		t.Errorf("30 = %v", got)
+	}
+	base := Config{BindAddr: "127.0.0.1:8080", Agents: []AgentConfig{{Name: "a", Bin: "a"}}}
+	for _, ok := range []int{0, 1, 168} {
+		c := base
+		c.AppsSignInLeadHours = iptr(ok)
+		if err := c.Validate(); err != nil {
+			t.Errorf("%d should validate: %v", ok, err)
+		}
+	}
+	for _, bad := range []int{-1, 169} {
+		c := base
+		c.AppsSignInLeadHours = iptr(bad)
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "apps_sign_in_lead_hours") {
+			t.Errorf("%d: err = %v, want apps_sign_in_lead_hours out of range", bad, err)
+		}
+	}
+	c, err := Load(writeTemp(t, `{"bind_addr":"127.0.0.1:8080","agents":[{"name":"a","bin":"a"}],"apps_sign_in_lead_hours":6}`))
+	if err != nil || c.AppsSignInLead() != 6*time.Hour {
+		t.Fatalf("load: %v %v", c.AppsSignInLead(), err)
+	}
+}

@@ -72,6 +72,9 @@ type serviceBroker struct {
 	conns func(project string) ([]config.AWSConnection, error)
 	// accountOf is the account a connection mints for now (ConnAccount).
 	accountOf func(config.AWSConnection) (string, error)
+	// signIn reads a connection's host sign-in (a local read of the token
+	// cache, no network); a seam for tests.
+	signIn func(ctx context.Context, c config.AWSConnection, now time.Time) broker.SignIn
 }
 
 // NewServiceBroker is the StepBroker of a running broker (its hooks) and the
@@ -96,6 +99,9 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 	if err != nil {
 		return stepbox.BrokerAccess{}, err
 	}
+	if err := s.signedIn(scs); err != nil {
+		return stepbox.BrokerAccess{}, err
+	}
 	ms, env, err := s.h.StepAccess(broker.StepGrant{ID: g.ID, Box: g.Box, Instance: g.Instance, Conns: scs, TTL: g.TTL})
 	if err != nil {
 		return stepbox.BrokerAccess{}, err
@@ -104,6 +110,43 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 }
 
 func (s *serviceBroker) EndStep(id string) { s.h.EndStep(id) }
+
+// SignedOutError: a connection the step needs has a host sign-in that has
+// lapsed (E4). The run ends auth at this step, with no retry: another attempt
+// meets the same token. The person signs in on the Credentials screen.
+type SignedOutError struct{ Connection string }
+
+func (e *SignedOutError) Error() string {
+	return fmt.Sprintf("runner: the AWS sign-in of connection %q has expired", e.Connection)
+}
+
+// signInReadTimeout bounds the local read of one connection's token cache.
+const signInReadTimeout = 2 * time.Second
+
+// signedIn refuses a grant for a connection whose sign-in is expired (cannot be
+// renewed) or was never made. A renewable one passes: the SDK refreshes it when
+// the mint asks. Anything it cannot tell (an unreadable cache, a profile the
+// config lacks) passes too, so the mint says what is wrong.
+func (s *serviceBroker) signedIn(scs []broker.StepConn) error {
+	read := s.signIn
+	if read == nil {
+		read = func(ctx context.Context, c config.AWSConnection, now time.Time) broker.SignIn {
+			if c.SSODirect() {
+				return broker.SignInOfDirect(ctx, c.SourceProfile, now)
+			}
+			return broker.SignInOf(ctx, c.SourceProfile, now)
+		}
+	}
+	for _, sc := range scs {
+		ctx, cancel := context.WithTimeout(context.Background(), signInReadTimeout)
+		st := read(ctx, sc.Conn, time.Now())
+		cancel()
+		if st.State == broker.SignInExpired || st.State == broker.SignInNever {
+			return &SignedOutError{Connection: sc.Conn.Name}
+		}
+	}
+	return nil
+}
 
 // stepConns resolves each of a step's connections by name in all (the
 // project's connections now). A connection that is gone, whose kind is not
@@ -188,6 +231,11 @@ func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Durati
 	access, err := e.broker.StepAccess(BrokerGrant{ID: id, Box: boxName, Instance: cs.Instance.ID,
 		Project: cs.Instance.Project, AWS: aws, TTL: stepTTL(limit)})
 	if err != nil {
+		var out *SignedOutError
+		if errors.As(err, &out) {
+			// The person's sign-in lapsed: an auth failure, never retried (E4).
+			return nil, "", Outcome{Class: ClassAuth, Reason: fmt.Sprintf("the AWS sign-in of connection %q has expired: sign in again, then the next run will work", out.Connection), Err: err}, false
+		}
 		return nil, "", Outcome{Class: ClassCrash, Reason: "the step's AWS access could not be set up", Err: err}, false
 	}
 	return &access, id, Outcome{}, true
