@@ -813,6 +813,8 @@ func TestValidateRefusesIdentityWrites(t *testing.T) {
 		"sts:DecodeAuthorizationMessage", "iam:GenerateCredentialReport", "iam:SimulatePrincipalPolicy",
 		"cognito-identity:GetCredentialsForIdentity", "cognito-identity:GetOpenIdToken",
 		"cognito-identity:GetOpenIdTokenForDeveloperIdentity", "cognito-idp:GetTokensFromRefreshToken", "sso:GetRoleCredentials",
+		"cognito-idp:DescribeUserPoolClient", "cognito-idp:DescribeIdentityProvider",
+		"cognito-idp:GetIdentityProviderByIdentifier", "cognito-idp:ListUserPoolClientSecrets",
 		"sso-oauth:CreateToken", "sso-oauth:CreateTokenWithIAM", "sso-oauth:RegisterClient", "sso-oauth:StartDeviceAuthorization",
 	} {
 		for _, v := range []string{a, strings.ToLower(a)} {

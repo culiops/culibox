@@ -292,6 +292,9 @@ var identityRefused = []string{
 	// Get-named, but hand out credentials or tokens (refused by name).
 	"cognito-identity:GetCredentialsForIdentity", "cognito-identity:GetOpenIdToken",
 	"cognito-identity:GetOpenIdTokenForDeveloperIdentity", "cognito-idp:GetTokensFromRefreshToken", "sso:GetRoleCredentials",
+	// Describe/Get/List-named, but return a client secret (refused by name).
+	"cognito-idp:DescribeUserPoolClient", "cognito-idp:DescribeIdentityProvider",
+	"cognito-idp:GetIdentityProviderByIdentifier", "cognito-idp:ListUserPoolClientSecrets",
 	"sso-oauth:CreateToken", "sso-oauth:CreateTokenWithIAM", "sso-oauth:RegisterClient", "sso-oauth:StartDeviceAuthorization",
 	// Reads not named Get/List/Describe.
 	"iam:GenerateCredentialReport", "iam:GenerateServiceLastAccessedDetails",
@@ -307,6 +310,7 @@ var identityAllowed = []string{
 	"sso:ListPermissionSets", "sso:DescribePermissionSet", "identitystore:DescribeUser",
 	"cognito-idp:ListUserPools", "rolesanywhere:ListTrustAnchors",
 	"cognito-identity:DescribeIdentityPool", "cognito-identity:ListIdentityPools", "sso:GetPermissionSet",
+	"cognito-idp:DescribeUserPool", "cognito-idp:ListUserPoolClients", "cognito-idp:ListIdentityProviders",
 	"ce:GetCostAndUsage", "ce:GetTags", "ce:GetCostForecast", "ec2:DescribeInstances",
 }
 

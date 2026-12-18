@@ -30,7 +30,7 @@ func ValidAllowAction(a string) error {
 
 // IdentityRule says, in plain words, what IdentityActionAllowed refuses. The
 // app manifest check and the broker word their refusal with it.
-const IdentityRule = "in identity services (IAM, IAM Identity Center, Identity Store, Organizations, Roles Anywhere, Cognito) an app step may only read (Get, List and Describe actions, none that hands out a credential or token), and in sts only sts:GetCallerIdentity and sts:GetAccessKeyInfo: anything else starts an AWS session that does not keep the step's action limits, or leaves a credential or a permission the step's session policy and lifetime do not bound"
+const IdentityRule = "in identity services (IAM, IAM Identity Center, Identity Store, Organizations, Roles Anywhere, Cognito) an app step may only read (Get, List and Describe actions, none that hands out a credential, token or secret), and in sts only sts:GetCallerIdentity and sts:GetAccessKeyInfo: anything else starts an AWS session that does not keep the step's action limits, or leaves a credential or a permission the step's session policy and lifetime do not bound"
 
 // identityServices are the IAM action prefixes of the services that hold
 // identities, credentials and permissions (sso-oauth is IAM Identity Center
@@ -48,9 +48,9 @@ var identityServices = map[string]bool{
 // GetServiceBearerToken all hand out a token or a session of their own.
 var stsAllowed = map[string]bool{"sts:getcalleridentity": true, "sts:getaccesskeyinfo": true}
 
-// identityCredentialGets are the Get-named actions in identityServices that
-// hand out a credential or a token rather than read (lowercase), refused by
-// name:
+// identitySecretReads are the actions in identityServices that the
+// Get/List/Describe prefix admits but that hand out a credential, a token or
+// a secret rather than read (lowercase), refused by name:
 //   - cognito-identity:GetCredentialsForIdentity: AWS credentials of an
 //     identity pool's role;
 //   - cognito-identity:GetOpenIdToken: an OpenID token for an identity, which
@@ -59,19 +59,27 @@ var stsAllowed = map[string]bool{"sts:getcalleridentity": true, "sts:getaccesske
 //     identity the caller names (IAM-signed, the developer back end's call);
 //   - cognito-idp:GetTokensFromRefreshToken: new user pool tokens;
 //   - sso:GetRoleCredentials: the IAM Identity Center portal's credentials of
-//     an account role.
-var identityCredentialGets = map[string]bool{
+//     an account role;
+//   - cognito-idp:DescribeUserPoolClient: the app client's ClientSecret;
+//   - cognito-idp:DescribeIdentityProvider and GetIdentityProviderByIdentifier:
+//     the provider's details, with an OIDC or social provider's client_secret;
+//   - cognito-idp:ListUserPoolClientSecrets: an app client's secrets.
+var identitySecretReads = map[string]bool{
 	"cognito-identity:getcredentialsforidentity":          true,
 	"cognito-identity:getopenidtoken":                     true,
 	"cognito-identity:getopenidtokenfordeveloperidentity": true,
 	"cognito-idp:gettokensfromrefreshtoken":               true,
 	"sso:getrolecredentials":                              true,
+	"cognito-idp:describeuserpoolclient":                  true,
+	"cognito-idp:describeidentityprovider":                true,
+	"cognito-idp:getidentityproviderbyidentifier":         true,
+	"cognito-idp:listuserpoolclientsecrets":               true,
 }
 
 // IdentityActionAllowed is the identity class rule for an app step's declared
 // action (I2): in identityServices only an action whose name starts with Get,
-// List or Describe and that hands out no credential or token
-// (identityCredentialGets), in sts exactly GetCallerIdentity and GetAccessKeyInfo, any
+// List or Describe and that hands out no credential, token or secret
+// (identitySecretReads), in sts exactly GetCallerIdentity and GetAccessKeyInfo, any
 // other service as before (the allow-list and the Deny blocks bound it). It
 // matches in any case, as IAM does. A string that is not "service:Action" is
 // refused. The app manifest check and broker.AddStep both call it, so a grant
@@ -88,7 +96,7 @@ func IdentityActionAllowed(action string) bool {
 	if !identityServices[svc] {
 		return true
 	}
-	if identityCredentialGets[a] {
+	if identitySecretReads[a] {
 		return false
 	}
 	return strings.HasPrefix(name, "get") || strings.HasPrefix(name, "list") || strings.HasPrefix(name, "describe")
