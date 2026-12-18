@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,7 +117,15 @@ func TestRenewSSOFollowsTheSourceProfile(t *testing.T) {
 // The SDK reads the cache with os.ReadFile, which blocks on a FIFO for ever and
 // ignores the context; the scheduler's loop (and its Stop) would hang behind
 // it. The cache path is checked first: only a regular file, never a link.
+//
+// The refusal says what was found there (E4 review: "not a regular file"
+// read oddly for a link).
 func TestRenewSSORefusesANonRegularCache(t *testing.T) {
+	words := map[string]string{
+		"fifo":      "the token cache is a pipe, not a file",
+		"symlink":   "the token cache is a link, not a file",
+		"directory": "the token cache is a folder, not a file",
+	}
 	for name, plant := range map[string]func(t *testing.T, path string){
 		"fifo": func(t *testing.T, path string) {
 			if err := syscall.Mkfifo(path, 0o600); err != nil {
@@ -149,9 +158,22 @@ func TestRenewSSORefusesANonRegularCache(t *testing.T) {
 				if err == nil || f.calls != 0 {
 					t.Fatalf("err=%v calls=%d; want a refusal and no call", err, f.calls)
 				}
+				if !strings.Contains(err.Error(), words[name]) {
+					t.Fatalf("err=%v; want it to say %q", err, words[name])
+				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("renew hung on the cache path")
 			}
 		})
+	}
+}
+
+// No cache file at all: the person has not signed in, said plainly.
+func TestRenewSSOWithNoCacheSaysSo(t *testing.T) {
+	ssoFixture(t, cfgSession)
+	f := &fakeOIDC{}
+	err := renewSSO(context.Background(), "dev", f.client)
+	if err == nil || f.calls != 0 || !strings.Contains(err.Error(), "there is no token cache") || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err=%v calls=%d; want \"there is no token cache\" wrapping ErrNotExist", err, f.calls)
 	}
 }
