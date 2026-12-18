@@ -567,3 +567,52 @@ func TestLiveApprovalHoldsAnUnreadAccount(t *testing.T) {
 		t.Fatalf("project gone: %+v; want nothing known", lv)
 	}
 }
+
+// E5 fix round 1, Minor 4: a new catalog version ends a migration_failed
+// pause only when the upgrade to it is written. One that fails (here the
+// project cannot be read) leaves the instance paused at its old version, with
+// no app_resumed row: before, the pause was cleared first and the instance
+// was left unpaused at the version whose migration failed. The approval of an
+// upgrade that asks for nothing new is carried as before.
+func TestMigrationPauseEndsOnlyWithTheUpgrade(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	r.approve(t, in)
+	r.st.SetPaused(in.ID, PausedMigrationFailed, "the state migration to v1.0.0 failed")
+	r.svc.SetCatalog(moved(t))
+	r.au.events = nil
+	r.pmu.Lock()
+	r.known["proj"] = false
+	r.pmu.Unlock()
+	if err := r.svc.OnCatalogLoad(); err == nil {
+		t.Fatal("no error with the project unreadable")
+	}
+	got := r.get(t, in.ID)
+	if got.Paused != PausedMigrationFailed || got.Version != "1.0.0" {
+		t.Fatalf("failed upgrade: paused %q at v%s; want migration_failed at v1.0.0", got.Paused, got.Version)
+	}
+	for _, e := range r.au.events {
+		if e.Action == ActionResumed || e.Action == ActionUpgrade {
+			t.Fatalf("a failed upgrade wrote %s: %+v", e.Action, e)
+		}
+	}
+	// The upgrade's own audit row cannot be written: still paused.
+	r.pmu.Lock()
+	r.known["proj"] = true
+	r.pmu.Unlock()
+	r.au.failOn = ActionUpgrade
+	if err := r.svc.OnCatalogLoad(); err == nil {
+		t.Fatal("no error with the audit down")
+	}
+	if got := r.get(t, in.ID); got.Paused != PausedMigrationFailed || got.Version != "1.0.0" {
+		t.Fatalf("upgrade audit down: %+v", got)
+	}
+	r.au.failOn = ""
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	got = r.get(t, in.ID)
+	if got.Paused != "" || got.PauseReason != "" || got.Version != "1.0.1" || got.ApprovedHash != got.NeedsHash {
+		t.Fatalf("upgraded: %+v", got)
+	}
+}

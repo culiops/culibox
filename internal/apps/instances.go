@@ -982,8 +982,9 @@ func (s *Service) CheckProjectDelete(project string) error {
 // load and not at run time, and goes back to trial (its approval is cleared);
 // one that asks for the same or less is updated to the new version with an
 // app_upgrade audit row and keeps its approval. A new version also ends a
-// migration_failed pause (app_resumed): the new version's migration runs at the
-// next run. An app no longer in the catalog and an instance already at the
+// migration_failed pause (app_resumed), in the upgrade's own write: the new
+// version's migration runs at the next run. An upgrade that fails or waits for
+// a confirm leaves that pause or replaces it with need_reconfirm. An app no longer in the catalog and an instance already at the
 // catalog version are left alone. Errors are collected per instance; the rest
 // are still handled.
 func (s *Service) OnCatalogLoad() error {
@@ -998,13 +999,6 @@ func (s *Service) OnCatalogLoad() error {
 		app, err := s.app(in.App)
 		if err != nil {
 			continue
-		}
-		if in.Paused == PausedMigrationFailed && app.Version != in.Version {
-			if err := s.endMigrationPauseLocked(in, app); err != nil {
-				errs = append(errs, fmt.Errorf("%s/%s: %w", in.Project, in.App, err))
-				continue
-			}
-			in.Paused, in.PauseReason = "", ""
 		}
 		// An instance at the catalog's version is left alone, unless it is waiting
 		// for a confirm: the catalog may be back at the version that was confirmed.
@@ -1075,11 +1069,22 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	if err := s.record(ActionUpgrade, in.Project, in.App, systemActor, detail); err != nil {
 		return fmt.Errorf("the audit row could not be written, so nothing was changed: %w", err)
 	}
+	// A catalog that is back to what was confirmed ends a wait it caused; a
+	// new version ends a migration_failed pause, since it may fix the
+	// migration (E5 carry). That one's app_resumed row is written first; if
+	// it fails the instance stays paused at its old version.
+	clear := PausedNeedReconfirm
+	if in.Paused == PausedMigrationFailed {
+		if err := s.record(ActionResumed, in.Project, in.App, systemActor,
+			"v"+app.Version+" is a new version of the app: its state migration runs again at the next run"); err != nil {
+			return fmt.Errorf("the audit row could not be written, so the app stays paused: %w", err)
+		}
+		clear = PausedMigrationFailed
+	}
 	return s.cfg.Store.SetConfirmed(in.ID, store.Confirmed{
 		Version: app.Version, ConfirmedNeeds: string(b), NeedsHash: res.NeedsHash,
 		Params: params, Picks: picksJSON, SourcesOn: onJSON, Acks: acksJSON(res),
-		// A catalog that is back to what was confirmed ends a wait it caused.
-		ClearPaused: PausedNeedReconfirm,
+		ClearPaused: clear,
 		// It asks for nothing new: the approval moves to the new hash (plan §8
 		// A3). One cleared by a growth stays cleared.
 		CarryApproval: true,
@@ -1112,17 +1117,4 @@ func (s *Service) pauseLocked(in store.Instance, reason string, growth bool) err
 		return fmt.Errorf("the app was paused, but the audit row could not be written: %w", aerr)
 	}
 	return nil
-}
-
-// endMigrationPauseLocked ends a migration_failed pause because the catalog has
-// a new version of the app, which may fix the migration (E5 carry): the next
-// run migrates to it. The app_resumed row is written first; if that fails the
-// instance stays paused. Only that pause is cleared (ClearPaused).
-func (s *Service) endMigrationPauseLocked(in store.Instance, app *catalog.App) error {
-	if err := s.record(ActionResumed, in.Project, in.App, systemActor,
-		"v"+app.Version+" is a new version of the app: its state migration runs again at the next run"); err != nil {
-		return fmt.Errorf("the audit row could not be written, so the app stays paused: %w", err)
-	}
-	_, err := s.cfg.Store.ClearPaused(in.ID, PausedMigrationFailed)
-	return err
 }
