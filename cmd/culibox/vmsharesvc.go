@@ -35,8 +35,10 @@ type vmControl interface {
 	// Apply stops the VM, rewrites its folders and starts it, then runs the
 	// post-start checks. It reports each step as it goes.
 	Apply(ctx context.Context, step func(name, state, sub string)) error
-	// RunningBoxed names the live boxed sessions; RunningCwds are their working
-	// folders (what a folder row counts).
+	// RunningBoxed names what a VM restart would end: the live boxed sessions
+	// and the app runs in progress ("app run <project>/<app>", or "app step
+	// <project>/<app>/<step>" while a step runs).
+	// RunningCwds are the sessions' working folders (what a folder row counts).
 	RunningBoxed() []string
 	RunningCwds() []string
 	// Applying is true while an Apply is in flight: spawns wait it out.
