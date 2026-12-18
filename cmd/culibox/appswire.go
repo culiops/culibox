@@ -47,7 +47,10 @@ import (
 // the bound only matters when docker hangs. It is short because the darwin
 // shutdown has about 20 s in all before launchd's SIGKILL (egressDrainBound).
 // Past it serve goes on: the runs are ended crashed at the next start
-// (MarkOrphansCrashed) and their boxes swept.
+// (MarkOrphansCrashed) and their boxes swept, and a paid step that was not
+// settled yet is charged its whole cap then (R14). A run that settles in the
+// time left before the process exits clears its caps in the same write as its
+// charge (store.ChargeStep), so it is never charged twice.
 const appsStopWait = 5 * time.Second
 
 // appsRetentionEvery is how often the run-folder retention runs and

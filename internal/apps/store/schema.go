@@ -72,6 +72,7 @@ CREATE TABLE steps (
   cost_usd REAL NOT NULL DEFAULT 0,
   paid_requests INTEGER NOT NULL DEFAULT 0,
   narrowed INTEGER NOT NULL DEFAULT 1,        -- 1: AWS credentials narrowed by an Allow-list policy; 0: sso_direct, not narrowable
+  paid_caps TEXT NOT NULL DEFAULT '',         -- JSON PaidCaps the step started with; '' = no paid source, or settled (R14)
   started_at INTEGER,
   ended_at INTEGER,
   PRIMARY KEY(run_id, step, attempt)

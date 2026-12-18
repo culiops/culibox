@@ -600,11 +600,23 @@ func (s *Store) RunsToday(instanceID, trigger string, loc *time.Location) (int, 
 
 // MarkOrphansCrashed ends every run still marked running, and its running
 // steps, as failed with class crash: no run can be live in a process that has
-// just started, so those belong to a CuliBox that stopped mid-run. It returns
-// how many runs it ended.
+// just started, so those belong to a CuliBox that stopped mid-run (a crash, a
+// kill, or a shutdown that stopped waiting for the engine). It returns how
+// many runs it ended.
+//
+// A running step that still has its paid caps was never settled, so its count
+// is unreadable: each source is charged its whole cap (R14: a crash must not
+// undercount the ceiling) in the same transaction, to the month the step
+// started in, on the trial ledger for a trial run. A cap of 0 never started,
+// so it makes no row. Caps that cannot be read fail the sweep (nothing is
+// ended; the runs stay running, so their instances cannot claim a run) rather
+// than charge nothing.
 func (s *Store) MarkOrphansCrashed(now time.Time) (int, error) {
 	var n int
 	err := s.tx(func(tx *sql.Tx) error {
+		if err := chargeOrphans(tx, now); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE steps SET state = ?, class = ?, reason = ?, ended_at = ?
   WHERE state = 'running' AND run_id IN (SELECT id FROM runs WHERE state = 'running')`,
 			StateFailed, ClassCrash, crashReason, now.Unix()); err != nil {
@@ -620,6 +632,61 @@ func (s *Store) MarkOrphansCrashed(now time.Time) (int, error) {
 		return err
 	})
 	return n, err
+}
+
+// chargeOrphans charges the caps of every running step of a running run that
+// was never settled (MarkOrphansCrashed).
+func chargeOrphans(tx *sql.Tx, now time.Time) error {
+	rows, err := tx.Query(`SELECT r.instance_id, s.run_id, s.step, s.attempt, s.started_at, s.paid_caps
+  FROM steps s JOIN runs r ON r.id = s.run_id
+  WHERE s.state = 'running' AND r.state = 'running' AND s.paid_caps <> ''`)
+	if err != nil {
+		return err
+	}
+	type orphan struct {
+		instance string
+		month    string
+		caps     *PaidCaps
+	}
+	var list []orphan
+	for rows.Next() {
+		var o orphan
+		var run, step, text string
+		var attempt int
+		var started sql.NullInt64
+		if err := rows.Scan(&o.instance, &run, &step, &attempt, &started, &text); err != nil {
+			rows.Close()
+			return err
+		}
+		if o.caps, err = capsOf(text); err != nil {
+			rows.Close()
+			return fmt.Errorf("step %s/%s/%d: %w", run, step, attempt, err)
+		}
+		at := now
+		if started.Valid {
+			at = time.Unix(started.Int64, 0)
+		}
+		o.month = at.Format("2006-01")
+		list = append(list, o)
+	}
+	err = rows.Err()
+	if cerr := rows.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	for _, o := range list {
+		for _, c := range o.caps.Sources {
+			if c.Cap <= 0 {
+				continue
+			}
+			if err := addLedgerTx(tx, o.instance, o.month, c.Source, c.Cap, float64(c.Cap)*c.USDPerRequest, o.caps.Trial); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ---- steps ----
@@ -639,18 +706,91 @@ type Step struct {
 	NotNarrowed    bool
 	StartedAt      time.Time
 	EndedAt        time.Time
+	// PaidCaps is what the step may be charged (R14), written with the row
+	// before its box starts; nil when it has no paid source or was settled
+	// (ChargeStep). A step a stopped CuliBox left running is charged these
+	// caps at the next start (MarkOrphansCrashed). UpdateStep never writes it.
+	PaidCaps *PaidCaps
 }
 
-const stepCols = `run_id, step, attempt, state, class, reason, agent_session_id, cost_usd, paid_requests, narrowed, started_at, ended_at`
+// PaidCaps is what a code step started with of each paid source, and whether
+// its run is a trial, so a step whose end CuliBox never saw is still charged.
+type PaidCaps struct {
+	Trial   bool      `json:"trial"`
+	Sources []PaidCap `json:"sources"`
+}
+
+// PaidCap is one paid source's request cap for a step and its price.
+type PaidCap struct {
+	Source        string  `json:"source"`
+	Cap           int     `json:"cap"`
+	USDPerRequest float64 `json:"usd_per_request"`
+}
+
+// Charge is one paid source's charge of a settled step.
+type Charge struct {
+	Source   string
+	Requests int
+	USD      float64
+}
+
+const stepCols = `run_id, step, attempt, state, class, reason, agent_session_id, cost_usd, paid_requests, narrowed, started_at, ended_at, paid_caps`
+
+func capsText(c *PaidCaps) (string, error) {
+	if c == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(c)
+	return string(b), err
+}
+
+func capsOf(text string) (*PaidCaps, error) {
+	if text == "" {
+		return nil, nil
+	}
+	var c PaidCaps
+	if err := json.Unmarshal([]byte(text), &c); err != nil {
+		return nil, fmt.Errorf("apps store: a step's paid caps are not JSON: %w", err)
+	}
+	return &c, nil
+}
 
 // InsertStep adds a step attempt. ErrExists for a duplicate (run, step, attempt).
 func (s *Store) InsertStep(st Step) error {
+	caps, err := capsText(st.PaidCaps)
+	if err != nil {
+		return err
+	}
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			st.RunID, st.Step, st.Attempt, st.State, st.Class, st.Reason, st.AgentSessionID, st.CostUSD,
-			st.PaidRequests, b2i(!st.NotNarrowed), toUnix(st.StartedAt), toUnix(st.EndedAt))
+			st.PaidRequests, b2i(!st.NotNarrowed), toUnix(st.StartedAt), toUnix(st.EndedAt), caps)
 		return err
 	}))
+}
+
+// ChargeStep settles a step's paid requests (R14): each charge is added to
+// the ledger of instanceID in month ("2006-01"), the trial ledger when trial,
+// and the step's caps are cleared, in one transaction, so a CuliBox that stops
+// after it is not charged the caps a second time at the next start. A step
+// with no charge (it reported 0) is settled the same way. ErrNotFound for an
+// unknown step key; nothing is charged then.
+func (s *Store) ChargeStep(runID, step string, attempt int, instanceID, month string, trial bool, charges []Charge) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE steps SET paid_caps = '' WHERE run_id = ? AND step = ? AND attempt = ?`, runID, step, attempt)
+		if err != nil {
+			return err
+		}
+		if err := needOne(res); err != nil {
+			return err
+		}
+		for _, c := range charges {
+			if err := addLedgerTx(tx, instanceID, month, c.Source, c.Requests, c.USD, trial); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // UpdateStep rewrites the mutable fields of the step attempt named by its key:
@@ -681,8 +821,13 @@ func (s *Store) ListSteps(runID string) ([]Step, error) {
 		var st Step
 		var narrowed int
 		var started, ended sql.NullInt64
+		var caps string
 		if err := rows.Scan(&st.RunID, &st.Step, &st.Attempt, &st.State, &st.Class, &st.Reason, &st.AgentSessionID,
-			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended); err != nil {
+			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended, &caps); err != nil {
+			return nil, err
+		}
+		var err error
+		if st.PaidCaps, err = capsOf(caps); err != nil {
 			return nil, err
 		}
 		st.NotNarrowed = narrowed == 0
@@ -703,11 +848,15 @@ func (s *Store) AddLedger(instanceID, month, source string, requests int, usd fl
 
 func (s *Store) addLedger(instanceID, month, source string, requests int, usd float64, trial bool) error {
 	return s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO ledger (instance_id, month, source, requests, usd, trial) VALUES (?,?,?,?,?,?)
-  ON CONFLICT(instance_id, month, source, trial) DO UPDATE SET requests = requests + excluded.requests, usd = usd + excluded.usd`,
-			instanceID, month, source, requests, usd, b2i(trial))
-		return err
+		return addLedgerTx(tx, instanceID, month, source, requests, usd, trial)
 	})
+}
+
+func addLedgerTx(tx *sql.Tx, instanceID, month, source string, requests int, usd float64, trial bool) error {
+	_, err := tx.Exec(`INSERT INTO ledger (instance_id, month, source, requests, usd, trial) VALUES (?,?,?,?,?,?)
+  ON CONFLICT(instance_id, month, source, trial) DO UPDATE SET requests = requests + excluded.requests, usd = usd + excluded.usd`,
+		instanceID, month, source, requests, usd, b2i(trial))
+	return err
 }
 
 // HasLedger reports whether the instance's source has a ledger row in any

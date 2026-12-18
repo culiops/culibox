@@ -524,6 +524,14 @@ func TestStartAppsBoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Its paid step was running when CuliBox stopped (killed, or the 5 s
+	// shutdown bound ran out): the next start charges its whole cap (R14,
+	// slice E review I1).
+	stepAt := time.Now()
+	if err := eng.Store.InsertStep(store.Step{RunID: "aaaaaaaaaaaaaaa1", Step: "collect", Attempt: 1, State: store.StateRunning, StartedAt: stepAt,
+		PaidCaps: &store.PaidCaps{Sources: []store.PaidCap{{Source: "ce", Cap: 50, USDPerRequest: 0.01}}}}); err != nil {
+		t.Fatal(err)
+	}
 	oldDir := filepath.Join(d.dataDir, "apps", in.ID, "runs", "aaaaaaaaaaaaaaa2")
 	if err := os.MkdirAll(oldDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -537,6 +545,9 @@ func TestStartAppsBoot(t *testing.T) {
 	r, err := eng.Store.GetRun("aaaaaaaaaaaaaaa1")
 	if err != nil || r.State != store.StateFailed || r.Class != store.ClassCrash {
 		t.Fatalf("orphaned run: %+v, %v; want failed/crash", r, err)
+	}
+	if usd, err := eng.Store.MonthUSD(in.ID, stepAt.Format("2006-01")); err != nil || usd < 0.4999 || usd > 0.5001 {
+		t.Fatalf("month total after the boot = %v, %v; want the orphaned step's whole cap 0.50", usd, err)
 	}
 	if pj.guard == nil {
 		t.Fatal("no project delete guard")

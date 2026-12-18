@@ -43,8 +43,9 @@ type StepBox interface {
 type StepStore interface {
 	InsertStep(store.Step) error
 	UpdateStep(store.Step) error
-	AddLedger(instanceID, month, source string, requests int, usd float64) error
-	AddTrialLedger(instanceID, month, source string, requests int, usd float64) error
+	// ChargeStep settles a step: its charges and the end of its caps in one
+	// write, so the boot sweep never charges a settled step again.
+	ChargeStep(runID, step string, attempt int, instanceID, month string, trial bool, charges []store.Charge) error
 	MonthUSD(instanceID, month string) (float64, error)
 	HasLedger(instanceID, source string) (bool, error)
 }
@@ -178,8 +179,11 @@ func (e *CodeExecutor) Run(ctx context.Context, cs CodeStep) (CodeResult, error)
 	if err != nil && !errors.Is(err, errChoices) {
 		return CodeResult{}, err
 	}
+	// The caps go into the row before anything can start (R14): a CuliBox
+	// that stops before the step is settled is charged them at its next start
+	// (store.MarkOrphansCrashed).
 	row := store.Step{RunID: cs.RunID, Step: cs.Step.ID, Attempt: cs.Attempt, State: store.StateRunning, StartedAt: now,
-		NotNarrowed: notNarrowed(cs.AWS)}
+		NotNarrowed: notNarrowed(cs.AWS), PaidCaps: paidCaps(srcs, cs.Trial)}
 	if err := e.store.InsertStep(row); err != nil {
 		return CodeResult{}, err
 	}
@@ -225,6 +229,18 @@ type paidSource struct {
 	// monthLeft is the requests this month's ceiling still allows; 0 means
 	// the ceiling, not the run's cap, is what stops the step.
 	monthLeft int
+}
+
+// paidCaps is what the step row keeps of its paid sources; nil with none.
+func paidCaps(srcs []paidSource, trial bool) *store.PaidCaps {
+	if len(srcs) == 0 {
+		return nil
+	}
+	c := &store.PaidCaps{Trial: trial}
+	for _, s := range srcs {
+		c.Sources = append(c.Sources, store.PaidCap{Source: s.name, Cap: s.cap, USDPerRequest: s.price})
+	}
+	return c
 }
 
 // paidSources works out which paid sources the step gets and each one's cap
@@ -646,20 +662,17 @@ func (e *CodeExecutor) settlePaid(cs CodeStep, now time.Time, srcs []paidSource,
 	}
 	// Only a paid request makes a ledger row: a step that reported 0 leaves
 	// the source's backfill as it was (R14, round 2 ruling). A failed step
-	// with no readable count was charged its whole cap above.
-	month := now.Format("2006-01")
+	// with no readable count was charged its whole cap above. The step's caps
+	// end in the same write (even with nothing charged), so the boot sweep
+	// never charges it again; a trial's go to the trial ledger.
+	var charges []store.Charge
 	for _, s := range srcs {
 		if n := paid[s.name]; n > 0 {
-			add := e.store.AddLedger
-			if cs.Trial {
-				add = e.store.AddTrialLedger
-			}
-			if err := add(cs.Instance.ID, month, s.name, n, float64(n)*s.price); err != nil {
-				return paid, o, err
-			}
+			charges = append(charges, store.Charge{Source: s.name, Requests: n, USD: float64(n) * s.price})
 		}
 	}
-	return paid, o, nil
+	err := e.store.ChargeStep(cs.RunID, cs.Step.ID, cs.Attempt, cs.Instance.ID, now.Format("2006-01"), cs.Trial, charges)
+	return paid, o, err
 }
 
 // readPaid parses out/output.json's {"paid": {"<source>": N}}. counts holds
