@@ -622,3 +622,90 @@ func TestAddStepRefusesAnAckOnANarrowedConnection(t *testing.T) {
 		t.Fatalf("AddStep = %q, %v; want refused", tok, err)
 	}
 }
+
+// A refused app step is told what fixes it for the app: reconfirm the app on
+// the project page (its own acceptance is missing or old), or acknowledge on
+// the Credentials screen first and then reconfirm the app (no acknowledgement
+// covers the set). Never "acknowledge again on Credentials" alone, which lapses
+// every app's acceptance of the connection.
+func TestStepSSODirectRefusalSaysReconfirmTheApp(t *testing.T) {
+	narrow, wide := wideResult("s3:Put*"), wideResult("s3:Put*", "iam:Create*")
+	for name, tc := range map[string]struct {
+		credsAck *awsprobe.GateResult // what the Credentials screen acknowledged (nil: none)
+		stepAck  bool                 // the instance accepted that acknowledgement
+		now      awsprobe.GateResult
+		box      string
+		host     string
+	}{
+		"app has not accepted":       {&narrow, false, narrow, boxStepNeedsAppAck, stepAppAckPrefix},
+		"no credentials ack":         {nil, false, narrow, boxStepNeedsCredsAck, stepCredsAckPrefix},
+		"set wider than both":        {&narrow, true, wide, boxStepNeedsCredsAck, stepCredsAckPrefix},
+		"set wider than credentials": {&narrow, false, wide, boxStepNeedsCredsAck, stepCredsAckPrefix},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ssoDirectFiles(t)
+			b, fm, rec, now := setup(t, nil)
+			fm.exp = func(MintInput) time.Time { return now.Add(time.Hour) }
+			b.SetGate((&fakeGate{results: []awsprobe.GateResult{tc.now}}).fn)
+			c := config.AWSConnection{Name: "ro", AWSBinding: *ssoDirectBinding()}
+			sc := StepConn{Conn: c, Actions: stepActions}
+			if tc.credsAck != nil {
+				var ack *awsprobe.Ack
+				sc.Conn, ack = wideSSOConn("ro", *tc.credsAck)
+				if tc.stepAck {
+					sc.Ack = ack
+				}
+			}
+			tok := addStep(t, b, stepGrant(sc))
+			w := stepCall(b, tok, "ro")
+			var body struct{ Error string }
+			decode(t, w, &body)
+			if w.Code != http.StatusForbidden || body.Error != tc.box {
+				t.Fatalf("status %d body %q; want 403 %q", w.Code, body.Error, tc.box)
+			}
+			r := lastRow(rec)
+			if r.Outcome != OutcomeDeniedNotReadOnly || !strings.HasPrefix(r.Error, tc.host) || r.Tier != TierBox {
+				t.Fatalf("row %+v; want error starting %q, tier box", r, tc.host)
+			}
+			for _, s := range []string{body.Error, r.Error} {
+				if strings.Contains(s, "acknowledge again") || !strings.Contains(s, "reconfirm the app on the project page") {
+					t.Errorf("%q: must send the person to reconfirm the app, never to re-acknowledge alone", s)
+				}
+			}
+		})
+	}
+}
+
+// The rows mintAndGate and the sso_direct rate limit write for a step carry
+// their tier themselves (the recorder's lookup loses a removed step).
+func TestStepSSODirectRowsCarryTheirOwnTier(t *testing.T) {
+	ssoDirectFiles(t)
+	b, fm, rec, now := setup(t, nil)
+	b.rec = rec // the bare recorder: no lookup stamps a tier
+	fm.exp = func(MintInput) time.Time { return now.Add(time.Hour) }
+	b.SetGate((&fakeGate{results: []awsprobe.GateResult{readOnly()}}).fn)
+	c := config.AWSConnection{Name: "ro", AWSBinding: *ssoDirectBinding()}
+	tok := addStep(t, b, stepGrant(StepConn{Conn: c, Actions: stepActions}))
+	stepCall(b, tok, "ro") // minted
+	b.mu.Lock()
+	b.cache = map[connKey]cached{}
+	b.mu.Unlock()
+	for i := 0; i < mintsPerMinute; i++ { // refused (the gate has no more answers), then rate-limited
+		stepCall(b, tok, "ro")
+	}
+	rec.mu.Lock()
+	rows := append([]Row(nil), rec.rows...)
+	rec.mu.Unlock()
+	seen := map[Outcome]bool{}
+	for i, r := range rows {
+		seen[r.Outcome] = true
+		if r.Tier != TierBox {
+			t.Errorf("row %d (%s) tier %q, want box", i, r.Outcome, r.Tier)
+		}
+	}
+	for _, o := range []Outcome{OutcomeMinted, OutcomeDeniedNotReadOnly, OutcomeRateLimited} {
+		if !seen[o] {
+			t.Errorf("no %s row in %+v", o, rows)
+		}
+	}
+}

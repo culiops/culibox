@@ -464,7 +464,7 @@ func (b *Broker) serveCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	ck := connKey{sid, conn}
 	if bnd.SSODirect() { // its own path (ssodirect.go): no AssumeRole, no session policy, the gate on every mint
-		b.serveSSODirect(w, r, sv.Agent, nonce, ck, scope, bnd, ack, "", now)
+		b.serveSSODirect(w, r, sv.Agent, nonce, ck, scope, bnd, ack, nil, now)
 		return
 	}
 	base := Row{Time: now, SessionID: sid, Profile: sv.Agent, AccountID: awsscope.AccountOf(bnd.RoleARN),

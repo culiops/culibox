@@ -144,12 +144,10 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 			if !c.SSODirect() {
 				return "", fmt.Errorf("broker: step connection %q is narrowed; a full-access acknowledgement is for sso_direct only", c.Name)
 			}
-			a := *sc.Ack
-			a.Refused, a.MissingPerms = slices.Clone(a.Refused), slices.Clone(a.MissingPerms)
 			if sp.acks == nil {
 				sp.acks = map[string]*awsprobe.Ack{}
 			}
-			sp.acks[c.Name] = &a
+			sp.acks[c.Name] = cloneAck(sc.Ack)
 		}
 		c.S3Read = slices.Clone(c.S3Read) // the policy above is built from it; the caller's slice cannot change it
 		sp.conns = append(sp.conns, c)
@@ -245,13 +243,11 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 		// without the instance's a permission set that is not read-only is
 		// refused, through the gate's own refusal and audit.
 		var ack *awsprobe.Ack
-		note := ""
+		step := &ssoStep{credsAck: cloneAck(c.FullAccessAck)}
 		if a := sp.acks[c.Name]; a != nil {
-			cp := *a
-			cp.Refused, cp.MissingPerms = slices.Clone(a.Refused), slices.Clone(a.MissingPerms)
-			ack, note = &cp, "app acknowledgement "+a.Digest()[:12]+": "
+			ack, step.ackNote = cloneAck(a), "app acknowledgement "+a.Digest()[:12]+": "
 		}
-		b.serveSSODirect(w, r, sp.actor, nonce, ck, scope, bnd, ack, note, now)
+		b.serveSSODirect(w, r, sp.actor, nonce, ck, scope, bnd, ack, step, now)
 		return true
 	}
 	// The tier is on the row itself: a row written after RemoveStep (the
@@ -410,4 +406,14 @@ func ensureStepFiles(stateRoot string, bs config.Bindings) (string, error) {
 		}
 	}
 	return filepath.Join(stateRoot, rel), nil
+}
+
+// cloneAck is a copy of a that shares nothing with it (nil for nil).
+func cloneAck(a *awsprobe.Ack) *awsprobe.Ack {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	cp.Refused, cp.MissingPerms = slices.Clone(a.Refused), slices.Clone(a.MissingPerms)
+	return &cp
 }
