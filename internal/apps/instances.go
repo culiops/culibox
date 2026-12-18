@@ -1057,7 +1057,9 @@ func (s *Service) OnCatalogLoad() error {
 		}
 		// An instance at the catalog's version is left alone, unless it is waiting
 		// for a confirm: the catalog may be back at the version that was confirmed.
-		if app.Version == in.Version && in.Paused != PausedNeedReconfirm {
+		// A wait for uncounted paid spend is the person's to end, never the
+		// catalog's: at the same version there is nothing to do or record.
+		if app.Version == in.Version && (in.Paused != PausedNeedReconfirm || in.PauseReason == store.ReasonPaidCapsUnreadable) {
 			continue
 		}
 		if err := s.upgradeLocked(in, app); err != nil {
