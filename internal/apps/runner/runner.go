@@ -62,6 +62,9 @@ type Config struct {
 	// (NewServiceEgress). nil: no egress service, so every step is refused
 	// as need_unmet (R23).
 	Egress StepEgress
+	// Broker gives each code step that uses AWS its own broker principal
+	// (NewServiceBroker, D4). nil: every such step is refused as need_unmet.
+	Broker StepBroker
 	// App returns the catalog's app of this name.
 	App func(name string) (*catalog.App, bool)
 	// Project returns what a project allows now (the one adapter in
@@ -108,6 +111,7 @@ func New(cfg Config) *Runner {
 		cfg.Now = time.Now
 	}
 	code := NewCodeExecutor(cfg.Box, cfg.Store, cfg.Egress, cfg.DataDir, cfg.Now)
+	code.broker = cfg.Broker
 	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth)}
 }
 
@@ -156,7 +160,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 		ends: map[string]stepEnd{}, attempts: map[string]int{}, schemas: map[string]*SchemaCache{}, retried: map[string]bool{},
 		lastRow: map[string]store.Step{},
 		paid:    map[string]int{}, prompts: map[string]string{},
-		hosts: map[string][]string{}, tunnels: map[string]int{}, containment: &ContainmentCheck{},
+		hosts: map[string][]string{}, aws: map[string][]StepAWS{}, tunnels: map[string]int{}, containment: &ContainmentCheck{},
 	}
 	fatal := x.steps()
 	if err := r.cfg.Box.RemoveRun(row.ID); err != nil {
@@ -208,6 +212,7 @@ type run struct {
 	lastRow  map[string]store.Step // by agent step, its last attempt's row
 	paid     map[string]int        // by source, what the run was charged (R14)
 	hosts    map[string][]string   // by code step, the hosts its principal allows (D2)
+	aws      map[string][]StepAWS  // by code step, what its broker principal may mint (D4)
 	tunnels  map[string]int        // by host, the tunnels of every step principal (D16)
 	// containment is the run's one containment check (I1).
 	containment *ContainmentCheck
@@ -339,7 +344,7 @@ func (x *run) step(st manifest.Step) error {
 			return x.record(st, store.StateSkipped, "", why)
 		}
 	}
-	reason, hosts, err := x.unmet(st)
+	reason, hosts, aws, err := x.unmet(st)
 	if err != nil {
 		log.Printf("apps: run %s: reading the project for step %s: %v", x.row.ID, st.ID, err)
 		why := "this project's settings could not be read"
@@ -352,7 +357,7 @@ func (x *run) step(st manifest.Step) error {
 		x.fail(st.ID, ClassNeedUnmet, reason)
 		return x.record(st, store.StateFailed, ClassNeedUnmet, reason)
 	}
-	x.hosts[st.ID] = hosts
+	x.hosts[st.ID], x.aws[st.ID] = hosts, aws
 	// Dependants see only inputs that finished: a skipped step left nothing and
 	// an answer the checks refused is not handed on (§6.3, the code-only part).
 	st.Inputs = slices.DeleteFunc(slices.Clone(st.Inputs), func(d string) bool { return !x.ends[d].hasOutput() })
@@ -393,7 +398,7 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	}
 	res, err := x.r.code.Run(x.ctx, CodeStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
-		PaidSoFar: soFar, Charged: x.charged, Hosts: x.hosts[st.ID], Containment: x.containment,
+		PaidSoFar: soFar, Charged: x.charged, Hosts: x.hosts[st.ID], AWS: x.aws[st.ID], Containment: x.containment,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
@@ -669,36 +674,38 @@ var errChoices = errors.New("the stored choices could not be read")
 // the person confirmed and this step uses. It returns the reason when not;
 // else, for a code step, the hosts its box may reach (D2): the declared hosts
 // of the sources it uses, each covered by the project's ceiling (an uncovered
-// one is already a reason). An agent step's hosts are the agent API's, which
-// its executor takes itself.
-func (x *run) unmet(st manifest.Step) (string, []string, error) {
+// one is already a reason), and what its broker principal may mint (D4): each
+// connection those sources resolved to, with their declared actions. An agent
+// step's hosts are the agent API's, which its executor takes itself; it never
+// gets AWS.
+func (x *run) unmet(st manifest.Step) (string, []string, []StepAWS, error) {
 	if x.r.cfg.Project == nil {
-		return "", nil, errors.New("no project reader")
+		return "", nil, nil, errors.New("no project reader")
 	}
 	p, err := x.r.cfg.Project(x.in.Project)
 	if errors.Is(err, apps.ErrNoProject) {
-		return "this project no longer exists", nil, nil
+		return "this project no longer exists", nil, nil, nil
 	}
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	// Stored choices that cannot be read never fail open (no source, no cap).
 	var picks map[string]string
 	if err := json.Unmarshal([]byte(x.in.Picks), &picks); err != nil {
-		return "", nil, fmt.Errorf("%w: picks: %v", errChoices, err)
+		return "", nil, nil, fmt.Errorf("%w: picks: %v", errChoices, err)
 	}
 	var on []string
 	if err := json.Unmarshal([]byte(x.in.SourcesOn), &on); err != nil {
-		return "", nil, fmt.Errorf("%w: sources on: %v", errChoices, err)
+		return "", nil, nil, fmt.Errorf("%w: sources on: %v", errChoices, err)
 	}
 	res, err := needs.ResolveConfirmed(x.app.Manifest, p, picks, on)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	used := stepSources(st, on)
 	for _, u := range res.Unmet {
 		if unmetFor(x.app.Manifest, st, used, u) {
-			return u.Text, nil, nil
+			return u.Text, nil, nil, nil
 		}
 	}
 	var hosts []string
@@ -710,7 +717,37 @@ func (x *run) unmet(st manifest.Step) (string, []string, error) {
 		}
 	}
 	slices.Sort(hosts)
-	return "", hosts, nil
+	return "", hosts, stepAWS(x.app.Manifest, res, used), nil
+}
+
+// stepAWS is what a code step's broker principal may mint: for each source it
+// uses that is on with an AWS connection, that connection and the source's
+// declared actions, merged per connection (sorted, once each) and sorted by
+// connection name. A source with a pick still open has no connection yet and
+// adds nothing.
+func stepAWS(m *manifest.Manifest, res *needs.Resolution, used []string) []StepAWS {
+	byConn := map[string]*StepAWS{}
+	for _, ss := range res.Sources {
+		src := m.Sources[ss.Name]
+		if !ss.On || !ss.AWS || ss.Connection == "" || src.AWS == nil || !slices.Contains(used, ss.Name) {
+			continue
+		}
+		a := byConn[ss.Connection]
+		if a == nil {
+			a = &StepAWS{Connection: ss.Connection, Narrowed: true}
+			byConn[ss.Connection] = a
+		}
+		a.Narrowed = a.Narrowed && ss.Narrowed
+		a.Actions = append(a.Actions, src.AWS.Actions...)
+	}
+	var out []StepAWS
+	for _, a := range byConn {
+		slices.Sort(a.Actions)
+		a.Actions = slices.Compact(a.Actions)
+		out = append(out, *a)
+	}
+	slices.SortFunc(out, func(a, b StepAWS) int { return strings.Compare(a.Connection, b.Connection) })
+	return out
 }
 
 // stepSources is the sources a code step uses: those the person turned on that

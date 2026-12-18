@@ -139,12 +139,28 @@ func (s *BoxSockets) Start(serve func(net.Listener)) {
 	s.mu.Unlock()
 }
 
+// sockDirName is the per-box directory name of boxName, or "" when the name
+// is neither a session box's nor an app step box's (R2). A session box keeps
+// the last 12 hex (box.BrokerDir); a step box has its whole 16 hex, so it
+// never shares a directory with a session box. Only a checked name becomes a
+// path component.
+func sockDirName(boxName string) string {
+	switch {
+	case box.IsBoxName(boxName):
+		return boxName[len(boxName)-12:]
+	case box.IsStepName(boxName):
+		return boxName[len(box.StepNamePrefix):]
+	}
+	return ""
+}
+
 // Acquire takes a reference on box's socket and returns the directory mount a
 // box gets (read-only, at SockBoxDir). The first reference creates the
-// listener. On error no reference is held. The name must be a box name before
-// it becomes a path component.
+// listener. On error no reference is held. The name must be a session box or
+// an app step box name before it becomes a path component.
 func (s *BoxSockets) Acquire(boxName string) (box.Mount, error) {
-	if !box.IsBoxName(boxName) {
+	dirName := sockDirName(boxName)
+	if dirName == "" {
 		return box.Mount{}, fmt.Errorf("broker: %q is not a box name", boxName)
 	}
 	s.mu.Lock()
@@ -159,7 +175,7 @@ func (s *BoxSockets) Acquire(boxName string) (box.Mount, error) {
 		bs.refs++
 		return box.Mount{Host: bs.dir, Box: SockBoxDir}, nil
 	}
-	l, dir, err := listenSocket(s.stateRoot, boxesRel+"/"+boxName[len(boxName)-12:], boxSockName, maxSockPath)
+	l, dir, err := listenSocket(s.stateRoot, boxesRel+"/"+dirName, boxSockName, maxSockPath)
 	if err != nil {
 		return box.Mount{}, err
 	}
@@ -178,7 +194,11 @@ func (s *BoxSockets) Acquire(boxName string) (box.Mount, error) {
 // socket file) and the DIRECTORY STAYS: a box that is still running mounts it,
 // and a recreated directory would not be visible through that bind mount. The
 // next Acquire for the same box binds a new socket in the same directory.
-// A box with no references is a no-op.
+// A box with no references is a no-op. An app step box is the exception: its
+// last reference is dropped once the box is gone (the runner releases after
+// docker run --rm returned) and a step name is never used again, so its empty
+// directory is removed too, through an os.Root on the state root (never
+// RemoveAll: anything left in it keeps it).
 func (s *BoxSockets) Release(boxName string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -191,6 +211,23 @@ func (s *BoxSockets) Release(boxName string) {
 	}
 	_ = bs.l.Close()
 	delete(s.socks, boxName)
+	if box.IsStepName(boxName) {
+		s.removeStepDir(boxName)
+	}
+}
+
+// removeStepDir removes a released step box's socket directory, which the
+// listener's Close left empty. A failure is logged: the directory is empty
+// and keyed on a name never used again.
+func (s *BoxSockets) removeStepDir(boxName string) {
+	root, err := os.OpenRoot(s.stateRoot)
+	if err == nil {
+		err = root.Remove(path.Join(boxesRel, sockDirName(boxName)))
+		root.Close()
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.logf("broker: removing the socket directory of step box %s: %v", boxName, err)
+	}
 }
 
 // Close closes every listener; later Acquires fail.

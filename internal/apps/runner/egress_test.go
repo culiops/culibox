@@ -56,11 +56,14 @@ func proxyUser(t *testing.T, env []string) (string, string) {
 	return "", ""
 }
 
-// noBrokerOrAWS fails when a step carries a broker socket mount, the broker's
-// token or any AWS env (D2: neither step kind gets the broker yet; D4 adds the
-// socket for code steps only).
+// noBrokerOrAWS fails when a step carries the broker (BrokerAccess), a broker
+// socket mount, the broker's token or any AWS env: an agent step never does,
+// nor a code step that uses no AWS source (D4).
 func noBrokerOrAWS(t *testing.T, s stepbox.Step) {
 	t.Helper()
+	if s.Broker != nil {
+		t.Errorf("the step has the credential broker: %+v", s.Broker)
+	}
 	for _, m := range s.Mounts {
 		if m.Box == broker.SockBoxDir || strings.HasPrefix(m.Box, broker.SockBoxDir+"/") ||
 			strings.HasPrefix(broker.SockBoxDir, m.Box+"/") {

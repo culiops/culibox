@@ -237,6 +237,9 @@ type Broker struct {
 	baseCtx      context.Context
 	baseCancel   context.CancelFunc
 	guardTimeout time.Duration // bound of the grant/extend check; New sets guardrailGrantTimeout, tests shrink it
+
+	// App step principals (steps.go), under their own lock.
+	steps stepRegistry
 }
 
 // deniedKey scopes the audit throttle: sid is the MAC-verified session id, or
@@ -278,7 +281,7 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 	b.started = b.now()
 	b.appr, _ = rec.(ApprovalRecorder)
 	b.mcpRec, _ = rec.(MCPRecorder)
-	b.rec = tierRecorder{Recorder: rec, lookup: lookup} // after appr: the approval recorder is the caller's own
+	b.rec = tierRecorder{Recorder: rec, lookup: lookup, step: b.stepTier} // after appr: the approval recorder is the caller's own
 	return b
 }
 
@@ -314,6 +317,12 @@ func (b *Broker) ConnStats(sessionID string) map[string]Stats {
 // thing does: the expiry of write credentials the session was given, which
 // WriteHold keeps answering for until they have expired (#333).
 func (b *Broker) Forget(sessionID string) {
+	// A live app step principal is not a session: the routes that refuse its
+	// token and forget a gone session must not reset its mint bucket or cache.
+	// RemoveStep unregisters it first, then forgets.
+	if b.stepOf(sessionID) != nil {
+		return
+	}
 	b.mu.Lock()
 	for k := range b.cache {
 		if k.sid == sessionID {
@@ -398,6 +407,9 @@ func (b *Broker) serveCredentials(w http.ResponseWriter, r *http.Request) {
 	if !hasBearer || !ok {
 		b.recordDenied(Row{Time: now, Outcome: OutcomeDeniedToken}) // the claimed id is unverified: never stored
 		replyErr(w, http.StatusUnauthorized, "not a CuliBox session")
+		return
+	}
+	if b.serveStep(w, r, sid, nonce, now) { // an app step's own principal (steps.go)
 		return
 	}
 	sv, found := b.lookup(sid)

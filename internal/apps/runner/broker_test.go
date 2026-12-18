@@ -1,0 +1,309 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/stepbox"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
+)
+
+// D4: a code step that uses AWS gets a broker principal of its own, made
+// before its box runs, bound to its box name (step-<the box's hex>), for the
+// connection(s) its sources resolved to and their declared actions; the box
+// gets the broker's way to it; the principal is ended after the box is gone,
+// on every path. An agent step, or a code step with no AWS source, never.
+
+var demoAWS = []StepAWS{{Connection: "main", Actions: []string{"ce:GetCostAndUsage", "ce:GetTags"}, Narrowed: true}}
+
+// brokerSeen is what the fake box saw of a step's broker principal while it ran.
+type brokerSeen struct {
+	step  stepbox.Step
+	grant BrokerGrant
+	bound bool
+}
+
+func watchBroker(br *fakeBroker, b *fakeBox, play func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error)) *[]brokerSeen {
+	var out []brokerSeen
+	b.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		g, ok := br.boundTo(s.Name)
+		out = append(out, brokerSeen{step: s, grant: g, bound: ok})
+		return play(f, s)
+	}
+	return &out
+}
+
+func TestCodeStepWithAWSGetsItsOwnBrokerPrincipal(t *testing.T) {
+	r := newRig(t)
+	runs := watchBroker(r.br, r.box, func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		writeDB(t, f.Dir()+"/state/state.db", "collect")
+		return stepbox.Result{Name: s.Name}, nil
+	})
+	cs := r.cs("collect")
+	cs.Hosts, cs.AWS = slices.Clone(demoHosts), slices.Clone(demoAWS)
+	res := r.runCS(cs)
+	if !res.Outcome.OK() {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	if len(*runs) != 1 || !(*runs)[0].bound {
+		t.Fatalf("no broker principal bound while the step ran: %+v (calls %q)", *runs, r.br.callList())
+	}
+	got := (*runs)[0]
+	g := got.grant
+	if want := "step-" + strings.TrimPrefix(got.step.Name, stepbox.NamePrefix); g.ID != want || g.Box != got.step.Name {
+		t.Errorf("grant id %q box %q, want %q bound to %q", g.ID, g.Box, want, got.step.Name)
+	}
+	// One id for the box, its egress principal and its broker principal.
+	if eg := r.eg.grantList(); len(eg) != 1 || eg[0].ID != g.ID {
+		t.Errorf("egress principal %+v, want the broker's id %s", eg, g.ID)
+	}
+	if g.Instance != testInst || g.Project != "demo" || !slices.EqualFunc(g.AWS, demoAWS, equalAWS) {
+		t.Errorf("grant %+v", g)
+	}
+	if limit := time.Duration(cs.Step.Limits.Minutes) * time.Minute; g.TTL <= limit || g.TTL > limit+time.Hour {
+		t.Errorf("grant TTL %v, want past the step's %v limit", g.TTL, limit)
+	}
+	if want := fakeAccess(g.ID); got.step.Broker == nil || !slices.Equal(got.step.Broker.Mounts, want.Mounts) ||
+		!slices.Equal(got.step.Broker.Env, want.Env) {
+		t.Errorf("the box's broker access %+v, want %+v", got.step.Broker, want)
+	}
+	if r.br.liveCount() != 0 {
+		t.Error("the broker principal is still live after the step")
+	}
+	if calls := r.br.callList(); !slices.Equal(calls, []string{"access " + g.ID, "end " + g.ID}) {
+		t.Errorf("broker calls %q", calls)
+	}
+	if row := r.stepRow("collect"); row.NotNarrowed {
+		t.Errorf("step row %+v: an assume_role step is narrowed", row)
+	}
+}
+
+func equalAWS(a, b StepAWS) bool {
+	return a.Connection == b.Connection && a.Narrowed == b.Narrowed && slices.Equal(a.Actions, b.Actions)
+}
+
+// sso_direct mints with no session policy (§8 layer 2 known limit): the step
+// row says so (narrowed = 0).
+func TestCodeStepSSODirectIsNotNarrowed(t *testing.T) {
+	r := newRig(t)
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		writeDB(t, f.Dir()+"/state/state.db", "collect")
+		return stepbox.Result{}, nil
+	}
+	cs := r.cs("collect")
+	cs.Hosts = slices.Clone(demoHosts)
+	cs.AWS = []StepAWS{{Connection: "ro", Actions: []string{"ce:GetCostAndUsage"}, Narrowed: false}}
+	if res := r.runCS(cs); !res.Outcome.OK() {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	if row := r.stepRow("collect"); !row.NotNarrowed {
+		t.Fatalf("step row %+v, want not narrowed", row)
+	}
+	// A step that never ran keeps the flag too: the row says what it was granted.
+	r2 := newNoEgressRig(t)
+	r2.exec.broker = r2.br
+	cs2 := r2.cs("collect")
+	cs2.AWS = cs.AWS
+	r2.runCS(cs2)
+	if row := r2.stepRow("collect"); !row.NotNarrowed {
+		t.Fatalf("refused step row %+v, want not narrowed", row)
+	}
+}
+
+func TestCodeStepWithoutAWSHasNoBroker(t *testing.T) {
+	r := newRig(t)
+	runs := watchBroker(r.br, r.box, func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		return stepbox.Result{}, nil
+	})
+	cs := r.cs("report")
+	cs.Hosts = slices.Clone(demoHosts) // hosts alone are not AWS
+	r.runCS(cs)
+	if len(*runs) != 1 {
+		t.Fatalf("box ran %d times", len(*runs))
+	}
+	noBrokerOrAWS(t, (*runs)[0].step)
+	if calls := r.br.callList(); len(calls) != 0 {
+		t.Fatalf("broker calls %q for a step with no AWS source", calls)
+	}
+}
+
+// No broker: an AWS step is refused as need_unmet before its box runs, and
+// nothing is charged; a principal the broker refuses is a crash. Either way the
+// step's egress principal is removed again.
+func TestAWSStepRefusedWithoutBroker(t *testing.T) {
+	for name, edit := range map[string]func(r *rig){
+		"no broker":      func(r *rig) { r.exec.broker = nil },
+		"grant refused":  func(r *rig) { r.br.accessErr = errors.New("broker: step connection \"main\": policy too large") },
+		"typed nil seam": func(r *rig) { r.exec.broker = NewServiceBroker(broker.Hooks{}, nil) },
+	} {
+		r := newRig(t)
+		edit(r)
+		ran := false
+		r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			ran = true
+			return stepbox.Result{}, nil
+		}
+		cs := r.cs("collect")
+		cs.Hosts, cs.AWS = slices.Clone(demoHosts), slices.Clone(demoAWS)
+		res := r.runCS(cs)
+		want := ClassNeedUnmet
+		if name == "grant refused" {
+			want = ClassCrash
+		}
+		if res.Outcome.Class != want || ran || len(res.Paid) != 0 {
+			t.Errorf("%s: outcome %+v, ran %v, paid %v; want %s, no run, no charge", name, res.Outcome, ran, res.Paid, want)
+		}
+		if want == ClassNeedUnmet && res.Outcome.Reason != reasonNoBroker {
+			t.Errorf("%s: reason %q, want %q", name, res.Outcome.Reason, reasonNoBroker)
+		}
+		if r.eg.liveCount() != 0 || r.br.liveCount() != 0 {
+			t.Errorf("%s: egress live %d, broker live %d after a refusal", name, r.eg.liveCount(), r.br.liveCount())
+		}
+	}
+}
+
+// Whatever way the box run fails, the broker principal is ended after.
+func TestBrokerPrincipalGoneWhenTheBoxFails(t *testing.T) {
+	for name, play := range map[string]func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error){
+		"crash": func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{Name: s.Name, ExitCode: -1, Fail: stepbox.FailCrash, Reason: "the step box did not run to its end"}, nil
+		},
+		"never started": func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{Name: s.Name, ExitCode: -1, Fail: stepbox.FailCrash, NeverStarted: true, Err: stepbox.ErrNotStarted}, nil
+		},
+		"timeout": func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{Name: s.Name, ExitCode: -1, Fail: stepbox.FailTimeout}, nil
+		},
+		"exit 1": func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{Name: s.Name, ExitCode: 1}, nil
+		},
+		"error return": func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{}, errors.New("stepbox: broker mount target is not allowed")
+		},
+		"no network": func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{}, stepbox.ErrNoNetwork
+		},
+	} {
+		r := newRig(t)
+		r.box.run = play
+		cs := r.cs("collect")
+		cs.Hosts, cs.AWS = slices.Clone(demoHosts), slices.Clone(demoAWS)
+		if res := r.runCS(cs); res.Outcome.OK() {
+			t.Errorf("%s: outcome ok", name)
+		}
+		if len(r.br.grantList()) != 1 || r.br.liveCount() != 0 {
+			t.Errorf("%s: broker live %d of %d; want it ended", name, r.br.liveCount(), len(r.br.grantList()))
+		}
+	}
+	// A run CuliBox stops mid-step ends it too.
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		cancel()
+		return stepbox.Result{Name: s.Name, ExitCode: -1, Fail: stepbox.FailCrash, Stopped: true}, nil
+	}
+	cs := r.cs("collect")
+	cs.Hosts, cs.AWS = slices.Clone(demoHosts), slices.Clone(demoAWS)
+	if _, err := r.exec.Run(ctx, cs); err != nil {
+		t.Fatal(err)
+	}
+	if r.br.liveCount() != 0 {
+		t.Error("stopped: the broker principal outlived the step")
+	}
+}
+
+// A run hands the code step that uses the AWS source its connection and the
+// source's actions; no other step (the agent, the checker, the report) gets a
+// broker principal. sso_direct is not narrowed in the step row.
+func TestRunGivesOnlyTheAWSStepItsConnection(t *testing.T) {
+	for _, kind := range []string{needs.KindAssumeRole, needs.KindSSODirect} {
+		r := newRunRig(t)
+		r.project.AWSConnections[0].Kind = kind
+		row := r.runNow()
+		wantRun(t, row, store.StateSucceeded, ClassOK)
+		gs := r.br.grantList()
+		want := []StepAWS{{Connection: "main", Actions: []string{"ce:GetCostAndUsage", "ce:GetTags"}, Narrowed: kind == needs.KindAssumeRole}}
+		if len(gs) != 1 || !slices.EqualFunc(gs[0].AWS, want, equalAWS) || gs[0].Project != "demo" || gs[0].Instance != testInst {
+			t.Fatalf("%s: broker grants %+v, want one for collect with %+v", kind, gs, want)
+		}
+		if eg := r.eg.grantList(); len(eg) == 0 || eg[0].ID != gs[0].ID {
+			t.Fatalf("%s: the broker principal %s is not collect's egress principal %+v", kind, gs[0].ID, eg)
+		}
+		if r.br.liveCount() != 0 {
+			t.Fatalf("%s: a broker principal outlived the run", kind)
+		}
+		steps, err := r.st.ListSteps(row.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range steps {
+			if wantNot := s.Step == "collect" && kind == needs.KindSSODirect; s.NotNarrowed != wantNot {
+				t.Errorf("%s: step %s NotNarrowed %v, want %v", kind, s.Step, s.NotNarrowed, wantNot)
+			}
+		}
+	}
+}
+
+// The real seam resolves the connection by name from the project's config now,
+// refuses one that is gone or whose kind is not the one the needs saw, and
+// hands the box the broker's way to the step's principal.
+func TestServiceBrokerResolvesTheProjectsConnection(t *testing.T) {
+	if NewServiceBroker(broker.Hooks{}, func(string) ([]config.AWSConnection, error) { return nil, nil }) != nil {
+		t.Fatal("a seam with no broker must be nil")
+	}
+	root, err := os.MkdirTemp("/tmp", "d4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, nil, nil)
+	h := broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}}
+	main := config.AWSConnection{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p",
+		RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "us-east-1"}}
+	var asked []string
+	sb := NewServiceBroker(h, func(project string) ([]config.AWSConnection, error) {
+		asked = append(asked, project)
+		return []config.AWSConnection{main}, nil
+	})
+	const name = "ab-step-cdef0123456789ab"
+	g := BrokerGrant{ID: "step-cdef0123456789ab", Box: name, Instance: testInst, Project: "demo", AWS: demoAWS, TTL: time.Minute}
+	ba, err := sb.StepAccess(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.EndStep(g.ID)
+	if !slices.Equal(asked, []string{"demo"}) {
+		t.Errorf("connections read for %q, want the step's project", asked)
+	}
+	dir := filepath.Join(root, "broker", "binding-"+config.Bindings{AWSConns: []config.AWSConnection{main}}.Hash())
+	if !slices.Equal(ba.Mounts, []box.Mount{{Host: dir, Box: broker.BoxDir}}) {
+		t.Errorf("mounts %+v", ba.Mounts)
+	}
+	if !slices.ContainsFunc(ba.Env, func(kv string) bool { return strings.HasPrefix(kv, broker.TokenEnv+"=step-cdef0123456789ab.") }) {
+		t.Errorf("env %q lacks the step's token", ba.Env)
+	}
+	for name, aws := range map[string][]StepAWS{
+		"gone":             {{Connection: "other", Actions: demoAWS[0].Actions, Narrowed: true}},
+		"kind not as seen": {{Connection: "main", Actions: demoAWS[0].Actions, Narrowed: false}},
+	} {
+		g2 := g
+		g2.ID, g2.Box, g2.AWS = "step-0000000000000001", "ab-step-0000000000000001", aws
+		_, err := sb.StepAccess(g2)
+		if err == nil {
+			sb.EndStep(g2.ID)
+		}
+		if want := map[string]string{"gone": "no longer in this project", "kind not as seen": "changed kind"}[name]; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: StepAccess error %v, want %q", name, err, want)
+		}
+	}
+}

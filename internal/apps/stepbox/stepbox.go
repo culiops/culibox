@@ -36,6 +36,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/extraca"
 )
 
@@ -538,6 +539,54 @@ type Step struct {
 	Mounts []box.Mount
 	// Timeout is the step's limit; 0 or more than MaxStepTime = MaxStepTime.
 	Timeout time.Duration
+	// Broker is a code step's way to the credential broker (D4), what the
+	// broker's StepAccess gave the step's own principal; nil = none. An agent
+	// step never takes one.
+	Broker *BrokerAccess
+}
+
+// BrokerAccess is a code step's way to the credential broker (D4).
+type BrokerAccess struct {
+	// Mounts are read-only binds from inside the data root's broker folder
+	// (which the macOS VM shares read-only), each to one of BrokerTargets:
+	// the connections' binding dir at broker.BoxDir and, on Linux, the box's
+	// own socket dir at broker.SockBoxDir. Anything else refuses the step.
+	Mounts []box.Mount
+	// Env points the AWS tools at the broker with the step's token. Only
+	// BrokerEnvNames pass; like Env, the values travel only in the docker
+	// CLI's env, never in argv.
+	Env []string
+}
+
+// BrokerTargets are the only in-box paths a BrokerAccess mount may land on.
+var BrokerTargets = []string{broker.BoxDir, broker.SockBoxDir}
+
+// BrokerEnvNames are the only names a BrokerAccess env may set: what
+// broker.BoxEnv sets for AWS connections, and the token.
+var BrokerEnvNames = []string{"AWS_CONFIG_FILE", "AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION",
+	"AGENTBOX_BROKER", broker.TokenEnv, "TF_CLI_ARGS_plan"}
+
+// brokerMounts checks a BrokerAccess's binds: each from inside
+// <data>/broker/ (never the folder itself), clean and absolute, each to its
+// own one of BrokerTargets.
+func (r *Runner) brokerMounts(ba *BrokerAccess) ([]mount, error) {
+	if ba == nil {
+		return nil, nil
+	}
+	src := filepath.Join(r.opts.DataDir, "broker") + string(filepath.Separator)
+	var out []mount
+	seen := map[string]bool{}
+	for _, m := range ba.Mounts {
+		if !filepath.IsAbs(m.Host) || filepath.Clean(m.Host) != m.Host || !strings.HasPrefix(m.Host, src) {
+			return nil, fmt.Errorf("stepbox: broker mount %s must come from inside the broker data folder", m.Host)
+		}
+		if !slices.Contains(BrokerTargets, m.Box) || seen[m.Box] {
+			return nil, fmt.Errorf("stepbox: broker mount target %q is not one of %q, once each", m.Box, BrokerTargets)
+		}
+		seen[m.Box] = true
+		out = append(out, mount{m.Host, m.Box, true})
+	}
+	return out, nil
 }
 
 // Result is how one step box ended.
@@ -594,6 +643,13 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if len(s.Mounts) > 0 && !f.spec.Agent {
 		return Result{}, errors.New("stepbox: only an agent step takes extra mounts")
 	}
+	if s.Broker != nil && f.spec.Agent {
+		return Result{}, errors.New("stepbox: an agent step never gets the credential broker")
+	}
+	brokerMs, err := r.brokerMounts(s.Broker)
+	if err != nil {
+		return Result{}, err
+	}
 	name := s.Name
 	if name == "" {
 		name = newName()
@@ -622,7 +678,11 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		}
 		caPath = p
 	}
-	names, env, err := stepEnv(s.Env, s.Egress, caPath != "")
+	var brokerEnv []string
+	if s.Broker != nil {
+		brokerEnv = s.Broker.Env
+	}
+	names, env, err := stepEnv(s.Env, s.Egress, brokerEnv, caPath != "")
 	if err != nil {
 		return Result{}, err
 	}
@@ -635,7 +695,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if memory == "" || memory == box.MemoryMax || box.ValidateLimits(0, "", memory) != nil {
 		return Result{}, fmt.Errorf("stepbox: memory limit %q is not a size of at least 1g", memory)
 	}
-	mounts, err := r.mounts(f, s.Mounts, caPath)
+	mounts, err := r.mounts(f, s.Mounts, brokerMs, caPath)
 	if err != nil {
 		return Result{}, err
 	}
@@ -813,7 +873,7 @@ func folderOver(ctx context.Context, base, rel string, limit int64) bool {
 // box VM shares (on macOS nothing else exists in the VM; on Linux it keeps a
 // step from ever mounting a host folder outside the data root), and every
 // path must be safe in docker's --mount CSV.
-func (r *Runner) mounts(f *Folder, extra []box.Mount, caPath string) ([]mount, error) {
+func (r *Runner) mounts(f *Folder, extra []box.Mount, brokerMs []mount, caPath string) ([]mount, error) {
 	dir := f.Dir()
 	ms := []mount{{filepath.Join(dir, "app"), AppDir, true}}
 	for _, dep := range f.inputs {
@@ -844,6 +904,7 @@ func (r *Runner) mounts(f *Folder, extra []box.Mount, caPath string) ([]mount, e
 		}
 		ms = append(ms, mount{m.Host, m.Box, true})
 	}
+	ms = append(ms, brokerMs...) // checked by brokerMounts: read-only, from the broker folder
 	if caPath != "" {
 		ms = append(ms, mount{caPath, extraca.ContainerBundle, true})
 	}

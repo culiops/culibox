@@ -10,6 +10,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/culiops/culibox/internal/apps/stepbox"
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/egress"
 )
 
@@ -198,4 +201,73 @@ func (f *fakeEgress) grantList() []egress.StepGrant {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.grants)
+}
+
+// fakeBroker plays the credential broker's step principals (StepBroker): it
+// keeps the live grants and logs every call in order.
+type fakeBroker struct {
+	mu        sync.Mutex
+	calls     []string // "access <id>", "end <id>"
+	live      map[string]BrokerGrant
+	grants    []BrokerGrant
+	accessErr error
+}
+
+func newFakeBroker() *fakeBroker { return &fakeBroker{live: map[string]BrokerGrant{}} }
+
+// fakeAccess is what the fake hands a step for its principal.
+func fakeAccess(id string) stepbox.BrokerAccess {
+	return stepbox.BrokerAccess{
+		Mounts: []box.Mount{{Host: "/data/broker/binding-0123456789ab", Box: broker.BoxDir}},
+		Env:    []string{"AWS_CONFIG_FILE=" + broker.BoxDir + "/aws-config", broker.TokenEnv + "=tok-" + id},
+	}
+}
+
+func (f *fakeBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "access "+g.ID)
+	if f.accessErr != nil {
+		return stepbox.BrokerAccess{}, f.accessErr
+	}
+	g.AWS = slices.Clone(g.AWS)
+	f.live[g.ID] = g
+	f.grants = append(f.grants, g)
+	return fakeAccess(g.ID), nil
+}
+
+func (f *fakeBroker) EndStep(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "end "+id)
+	delete(f.live, id)
+}
+
+func (f *fakeBroker) boundTo(name string) (BrokerGrant, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, g := range f.live {
+		if g.Box == name {
+			return g, true
+		}
+	}
+	return BrokerGrant{}, false
+}
+
+func (f *fakeBroker) liveCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.live)
+}
+
+func (f *fakeBroker) grantList() []BrokerGrant {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.grants)
+}
+
+func (f *fakeBroker) callList() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
 }

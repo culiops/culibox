@@ -1,0 +1,143 @@
+package runner
+
+// This file gives a code step that uses AWS a credential broker principal of
+// its own (D4): before the box runs, a principal bound to the box's name
+// (step-<the box's hex>, the id of its egress principal too) that may mint
+// only for the connection(s) the step's sources resolved to, with the
+// allow-list policy of the actions those sources declare; the box gets the
+// broker's way to it (its socket on Linux, its token, the AWS tools' config);
+// after the box is gone the principal is ended, on every path. An agent step,
+// and a code step with no AWS source, never get one.
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/culiops/culibox/internal/apps/stepbox"
+	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
+)
+
+// StepAWS is one AWS connection a code step's sources resolved to in its
+// project, the actions those sources declare, and whether the connection can
+// be narrowed to them (false: sso_direct, §8 layer 2 known limit).
+type StepAWS struct {
+	Connection string
+	Actions    []string
+	Narrowed   bool
+}
+
+// BrokerGrant is what one code step's broker principal may mint.
+type BrokerGrant struct {
+	ID       string // step-<16 hex>, the box name's hex
+	Box      string // ab-step-<16 hex>
+	Instance string // the app instance id: the audit actor app:<id>
+	Project  string // whose connections the AWS names are
+	AWS      []StepAWS
+	TTL      time.Duration
+}
+
+// StepBroker is what a code step that uses AWS needs of the credential
+// broker. NewServiceBroker is the real one.
+type StepBroker interface {
+	// StepAccess registers the step's principal and returns the box's way to
+	// it. On error nothing is held.
+	StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error)
+	// EndStep ends the principal and releases what StepAccess took; once the
+	// box is gone.
+	EndStep(id string)
+}
+
+// reasonNoBroker is the need_unmet reason of an AWS step refused because no
+// credential broker is running.
+const reasonNoBroker = "the credential broker is not available"
+
+// serviceBroker is StepBroker over the running broker's hooks and the reader
+// of a project's AWS connections as its config defines them now.
+type serviceBroker struct {
+	h     broker.Hooks
+	conns func(project string) ([]config.AWSConnection, error)
+}
+
+// NewServiceBroker is the StepBroker of a running broker (its hooks) and the
+// reader of a project's named AWS connections (conns). nil when either is
+// missing: then every step that uses AWS is refused.
+func NewServiceBroker(h broker.Hooks, conns func(project string) ([]config.AWSConnection, error)) StepBroker {
+	if h.B == nil || conns == nil {
+		return nil
+	}
+	return &serviceBroker{h: h, conns: conns}
+}
+
+// StepAccess resolves each connection by name in the project's config, read
+// now. A connection that is gone, or whose kind is not the one the step's
+// needs were resolved with (so its row would say narrowed when it is not), is
+// refused.
+func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) {
+	all, err := s.conns(g.Project)
+	if err != nil {
+		return stepbox.BrokerAccess{}, err
+	}
+	var scs []broker.StepConn
+	for _, a := range g.AWS {
+		c, ok := config.AWSConnByName(all, a.Connection)
+		if !ok {
+			return stepbox.BrokerAccess{}, fmt.Errorf("runner: the AWS connection %q is no longer in this project", a.Connection)
+		}
+		if c.SSODirect() == a.Narrowed {
+			return stepbox.BrokerAccess{}, fmt.Errorf("runner: the AWS connection %q changed kind since the step's needs were read", a.Connection)
+		}
+		scs = append(scs, broker.StepConn{Conn: c, Actions: slices.Clone(a.Actions)})
+	}
+	ms, env, err := s.h.StepAccess(broker.StepGrant{ID: g.ID, Box: g.Box, Instance: g.Instance, Conns: scs, TTL: g.TTL})
+	if err != nil {
+		return stepbox.BrokerAccess{}, err
+	}
+	return stepbox.BrokerAccess{Mounts: ms, Env: env}, nil
+}
+
+func (s *serviceBroker) EndStep(id string) { s.h.EndStep(id) }
+
+// errNoBroker: the runner was given no broker.
+var errNoBroker = errors.New("runner: no credential broker")
+
+// openBroker gives a code step that uses AWS its broker principal, bound to
+// the box name the step will run under, with a TTL of the step's limit plus
+// grantGrace (the egress principal's). id is "" when the step uses no AWS
+// (nothing to end). ok is false when the step must not start: need_unmet
+// with no broker, crash when the broker refuses the grant.
+func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Duration) (ba *stepbox.BrokerAccess, id string, o Outcome, ok bool) {
+	if len(cs.AWS) == 0 {
+		return nil, "", Outcome{}, true
+	}
+	if e.broker == nil {
+		return nil, "", Outcome{Class: ClassNeedUnmet, Reason: reasonNoBroker, Err: errNoBroker}, false
+	}
+	id = "step-" + strings.TrimPrefix(boxName, stepbox.NamePrefix)
+	aws := make([]StepAWS, len(cs.AWS))
+	for i, a := range cs.AWS {
+		aws[i] = StepAWS{Connection: a.Connection, Actions: slices.Clone(a.Actions), Narrowed: a.Narrowed}
+	}
+	access, err := e.broker.StepAccess(BrokerGrant{ID: id, Box: boxName, Instance: cs.Instance.ID,
+		Project: cs.Instance.Project, AWS: aws, TTL: stepTTL(limit)})
+	if err != nil {
+		return nil, "", Outcome{Class: ClassCrash, Reason: "the step's AWS access could not be set up", Err: err}, false
+	}
+	return &access, id, Outcome{}, true
+}
+
+// closeBroker ends a step's broker principal once its box is gone.
+func (e *CodeExecutor) closeBroker(id string) {
+	if id != "" {
+		e.broker.EndStep(id)
+	}
+}
+
+// notNarrowed: some connection the step may mint for cannot be limited to its
+// actions (the step row's narrowed = 0).
+func notNarrowed(aws []StepAWS) bool {
+	return slices.ContainsFunc(aws, func(a StepAWS) bool { return !a.Narrowed })
+}

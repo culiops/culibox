@@ -95,6 +95,7 @@ type runRig struct {
 	st      *store.Store
 	box     *countingBox
 	eg      *fakeEgress
+	br      *fakeBroker
 	auth    *fakeAuth
 	audit   *fakeRecorder
 	app     *catalog.App
@@ -165,8 +166,9 @@ func newRunRig(t *testing.T) *runRig {
 		"report": r.reportPlayer(),
 	}
 	r.eg = newFakeEgress()
+	r.br = newFakeBroker()
 	r.runner = New(Config{
-		Box: r.box, Store: st, Auth: r.auth, Egress: r.eg, Audit: r.audit, DataDir: data,
+		Box: r.box, Store: st, Auth: r.auth, Egress: r.eg, Broker: r.br, Audit: r.audit, DataDir: data,
 		App: func(name string) (*catalog.App, bool) {
 			if name != app.Manifest.App {
 				return nil, false

@@ -75,6 +75,7 @@ type CodeExecutor struct {
 	box     StepBox
 	store   StepStore
 	egress  StepEgress
+	broker  StepBroker
 	dataDir string
 	now     func() time.Time
 	locks   instanceLocks
@@ -121,6 +122,10 @@ type CodeStep struct {
 	// Containment is the run's one containment check (I1); nil checks for
 	// this step alone.
 	Containment *ContainmentCheck
+	// AWS is what the step's broker principal may mint (D4): the
+	// connection(s) its sources resolved to and their declared actions. None
+	// = no broker principal, no AWS credentials.
+	AWS []StepAWS
 }
 
 // CodeResult is how one code step ended.
@@ -167,7 +172,8 @@ func (e *CodeExecutor) Run(ctx context.Context, cs CodeStep) (CodeResult, error)
 	if err != nil && !errors.Is(err, errChoices) {
 		return CodeResult{}, err
 	}
-	row := store.Step{RunID: cs.RunID, Step: cs.Step.ID, Attempt: cs.Attempt, State: store.StateRunning, StartedAt: now}
+	row := store.Step{RunID: cs.RunID, Step: cs.Step.ID, Attempt: cs.Attempt, State: store.StateRunning, StartedAt: now,
+		NotNarrowed: notNarrowed(cs.AWS)}
 	if err := e.store.InsertStep(row); err != nil {
 		return CodeResult{}, err
 	}
@@ -421,8 +427,16 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	if !ok {
 		return CodeResult{Outcome: refused}, nil // nothing ran, so nothing is charged
 	}
-	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env, Timeout: timeout})
+	// And its own broker principal when it uses AWS, bound to the same name (D4).
+	ba, brokerID, refused, ok := e.openBroker(cs, sn.name, timeout)
+	if !ok {
+		e.closeNet(ctx, sn)
+		return CodeResult{Outcome: refused}, nil // nothing ran, so nothing is charged
+	}
+	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
+		Broker: ba, Timeout: timeout})
 	// The box is gone once Run returns (docker run --rm, or removed by name).
+	e.closeBroker(brokerID)
 	tunnels := e.closeNet(ctx, sn)
 	if runErr != nil {
 		// Refused before any box started: nothing ran, so nothing is charged.

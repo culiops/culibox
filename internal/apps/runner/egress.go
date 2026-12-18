@@ -190,13 +190,10 @@ func (e *CodeExecutor) openNet(ctx context.Context, hosts []string, limit time.D
 		// joins the egress network, which Ready made sure exists.
 		return n, Outcome{}, true
 	}
-	if limit <= 0 || limit > stepbox.MaxStepTime {
-		limit = stepbox.MaxStepTime // what the step box itself applies
-	}
 	// The principal shares the box name's hex: one id for the box, its egress
 	// audit rows and (D4) its broker principal.
 	id := "step-" + strings.TrimPrefix(n.name, stepbox.NamePrefix)
-	pass, err := e.egress.AddStep(egress.StepGrant{ID: id, Box: n.name, Hosts: slices.Clone(hosts), TTL: limit + grantGrace})
+	pass, err := e.egress.AddStep(egress.StepGrant{ID: id, Box: n.name, Hosts: slices.Clone(hosts), TTL: stepTTL(limit)})
 	if err != nil {
 		return stepNet{}, Outcome{Class: ClassCrash, Reason: "the step's network access could not be set up", Err: err}, false
 	}
@@ -208,6 +205,16 @@ func (e *CodeExecutor) openNet(ctx context.Context, hosts []string, limit time.D
 	}
 	n.env = env
 	return n, Outcome{}, true
+}
+
+// stepTTL is a step principal's lifetime (egress and broker): the step's
+// limit as the step box applies it (0 or more than MaxStepTime is
+// MaxStepTime), plus grantGrace.
+func stepTTL(limit time.Duration) time.Duration {
+	if limit <= 0 || limit > stepbox.MaxStepTime {
+		limit = stepbox.MaxStepTime // what the step box itself applies
+	}
+	return limit + grantGrace
 }
 
 // closeNet removes a step's principal, once its box is gone, on a fresh

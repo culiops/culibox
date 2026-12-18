@@ -64,15 +64,15 @@ const (
 // box as an idle session box or read it as a box holding every folder (the same
 // reason box.LabelCAScratch is its own key).
 const (
-	NamePrefix = "ab-step-"
+	NamePrefix = box.StepNamePrefix
 	LabelStep  = "culibox.app-step"
 	LabelOwner = "culibox.app-step.instance"
 )
 
-var nameRE = regexp.MustCompile(`^` + NamePrefix + `[0-9a-f]{16}$`)
-
-// IsName reports whether s is a step box name this package makes.
-func IsName(s string) bool { return nameRE.MatchString(s) }
+// IsName reports whether s is a step box name this package makes: the box
+// layer's own check (box.IsStepName), so the broker's per-box socket takes
+// the same names (R2).
+func IsName(s string) bool { return box.IsStepName(s) }
 
 // CommandArgv is a code step's (or a migrate) command as the step box runs it:
 // the tool by its image path (manifest.ResolveArgv) and its one app file under
@@ -208,7 +208,7 @@ func egressEnvRefused(n string) string {
 // checked by egressEnvRefused only. It returns the sorted unique names (for
 // -e) and the NAME=VALUE list for the docker CLI's env (a later value of a name
 // wins, as in exec, so an egress value wins over a step one).
-func stepEnv(env, egress []string, ca bool) (names, values []string, err error) {
+func stepEnv(env, egress, brokerEnv []string, ca bool) (names, values []string, err error) {
 	denied := map[string]bool{}
 	for _, n := range extraca.DeniedEnvNames {
 		denied[n] = true
@@ -238,6 +238,17 @@ func stepEnv(env, egress []string, ca bool) (names, values []string, err error) 
 		}
 		if why := egressEnvRefused(n); why != "" {
 			return nil, nil, fmt.Errorf("step egress env name %q %s", n, why)
+		}
+		values = append(values, kv)
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, kv := range brokerEnv {
+		n, _, ok := strings.Cut(kv, "=")
+		if !ok || !slices.Contains(BrokerEnvNames, n) {
+			return nil, nil, fmt.Errorf("step broker env entry %q is not one of %q", n, BrokerEnvNames)
 		}
 		values = append(values, kv)
 		if !seen[n] {

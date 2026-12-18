@@ -1,0 +1,377 @@
+package broker
+
+// App step principals (apps D15, D4). An app's code step that uses AWS runs in
+// a throwaway step box with a broker principal of its own: id step-<16 hex>
+// (the same id as its egress principal), honoured only from its box
+// (ab-step-<same hex>), only on /v1/credentials, only for the connection(s)
+// its sources resolved to, and only with the allow-list session policy of the
+// actions those sources declare (awsscope.AllowListPolicy, D3). An sso_direct
+// connection cannot carry a session policy: it mints the permission set's own
+// credentials through the same read-only gate a session gets, and the step
+// row says it was not narrowed. An agent step never has a principal, so no
+// token of a step id mints anything without one. The principal is removed
+// when the step ends (RemoveStep); its TTL is the backstop.
+
+import (
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/culiops/culibox/internal/awsprobe"
+	"github.com/culiops/culibox/internal/awsscope"
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/config"
+)
+
+// StepGrant is what one app code step's box may mint.
+type StepGrant struct {
+	// ID is step-<16 hex>: the token's session id, and the session id of the
+	// step's audit rows. The egress principal of the step has the same id.
+	ID string
+	// Box is the step box's name, ab-step-<the same 16 hex>: a token is
+	// honoured only when presented from it.
+	Box string
+	// Instance is the app instance id (16 hex); the audit rows name the actor
+	// app:<Instance>.
+	Instance string
+	// Conns are the connections the step's sources resolved to in its project,
+	// each with the actions those sources declare. Nothing else can be minted.
+	Conns []StepConn
+	// TTL is the backstop: a principal never removed stops minting after it.
+	TTL time.Duration
+}
+
+// StepConn is one connection a step may mint for, and its declared actions.
+type StepConn struct {
+	Conn    config.AWSConnection
+	Actions []string
+}
+
+// stepPrincipal is one registered step. It never changes after AddStep.
+type stepPrincipal struct {
+	id, box, nonce, actor string
+	conns                 []config.AWSConnection // as granted; a step never elevates (serveStep never reads Elevate)
+	policy                map[string]string      // per assume_role connection, its allow-list policy
+	expires               time.Time
+}
+
+// stepRegistry holds the live step principals under its own lock (never held
+// while b.mu is taken; b.mu may be held while it is taken).
+type stepRegistry struct {
+	mu    sync.Mutex
+	steps map[string]*stepPrincipal
+}
+
+var stepIDRe = regexp.MustCompile(`^step-[0-9a-f]{16}$`)
+var instanceIDRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// stepDeniedReply is the one 403 text a refused step request gets, whatever
+// the reason (no oracle to the box).
+const stepDeniedReply = "this app step has no live AWS access from this box"
+
+// Audit reasons of refused step requests.
+const (
+	whyNoStep       = "no live app step principal"
+	whyStepGoneMint = "the app step ended during the mint; the credential was not issued"
+)
+
+// StepActor is the audit actor of an app instance's step credentials.
+func StepActor(instanceID string) string { return "app:" + instanceID }
+
+// AddStep registers a step principal and returns its bearer token. It refuses
+// a grant that is not fully specified (an id of the step form, its own box,
+// an instance id, at least one valid connection, each at most once, with valid
+// exact actions, a TTL), an assume_role connection whose allow-list policy
+// cannot be built (too large, a bad s3_read entry), and an id that is live.
+func (b *Broker) AddStep(g StepGrant) (string, error) {
+	if !stepIDRe.MatchString(g.ID) {
+		return "", fmt.Errorf("broker: %q is not a step principal id", g.ID)
+	}
+	if !box.IsStepName(g.Box) || strings.TrimPrefix(g.Box, box.StepNamePrefix) != strings.TrimPrefix(g.ID, "step-") {
+		return "", fmt.Errorf("broker: step %s must run in its own step box, not %q", g.ID, g.Box)
+	}
+	if !instanceIDRe.MatchString(g.Instance) {
+		return "", fmt.Errorf("broker: %q is not an app instance id", g.Instance)
+	}
+	if g.TTL <= 0 {
+		return "", errors.New("broker: a step principal needs a lifetime")
+	}
+	if len(g.Conns) == 0 {
+		return "", errors.New("broker: a step principal needs a connection")
+	}
+	sp := &stepPrincipal{id: g.ID, box: g.Box, nonce: NewNonce(), actor: StepActor(g.Instance), policy: map[string]string{}}
+	for _, sc := range g.Conns {
+		c := sc.Conn
+		if err := c.Validate(); err != nil {
+			return "", fmt.Errorf("broker: step connection: %w", err)
+		}
+		if slices.ContainsFunc(sp.conns, func(o config.AWSConnection) bool { return o.Name == c.Name }) {
+			return "", fmt.Errorf("broker: step connection %q is granted twice", c.Name)
+		}
+		if len(sc.Actions) == 0 {
+			return "", fmt.Errorf("broker: step connection %q has no action", c.Name)
+		}
+		for _, a := range sc.Actions {
+			if err := awsscope.ValidAllowAction(a); err != nil {
+				return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
+			}
+		}
+		if !c.SSODirect() {
+			p, err := awsscope.AllowListPolicy(awsscope.PartitionOf(c.RoleARN), sc.Actions, c.S3Read)
+			if err != nil {
+				return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
+			}
+			sp.policy[c.Name] = p
+		}
+		c.S3Read = slices.Clone(c.S3Read) // the policy above is built from it; the caller's slice cannot change it
+		sp.conns = append(sp.conns, c)
+	}
+	now := b.now()
+	sp.expires = now.Add(g.TTL)
+	var gone []string
+	b.steps.mu.Lock()
+	if b.steps.steps == nil {
+		b.steps.steps = map[string]*stepPrincipal{}
+	}
+	for id, old := range b.steps.steps {
+		if !now.Before(old.expires) {
+			delete(b.steps.steps, id)
+			gone = append(gone, id)
+		}
+	}
+	_, held := b.steps.steps[g.ID]
+	if !held {
+		b.steps.steps[g.ID] = sp
+	}
+	b.steps.mu.Unlock()
+	for _, id := range gone {
+		b.Forget(id)
+	}
+	if held {
+		return "", fmt.Errorf("broker: step principal %s is still registered", g.ID)
+	}
+	return b.Token(g.ID, sp.nonce), nil
+}
+
+// RemoveStep ends step principal id: its token mints nothing from now on and
+// its cached credentials go. An id that is not registered is a no-op.
+// Credentials already handed out stay valid until they expire (STS cannot
+// revoke them); the step box that held them is gone by then.
+func (b *Broker) RemoveStep(id string) {
+	b.steps.mu.Lock()
+	_, ok := b.steps.steps[id]
+	delete(b.steps.steps, id)
+	b.steps.mu.Unlock()
+	if ok {
+		b.Forget(id)
+	}
+}
+
+// stepOf is the registered principal of id, or nil.
+func (b *Broker) stepOf(id string) *stepPrincipal {
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	return b.steps.steps[id]
+}
+
+// serveStep answers /v1/credentials for a registered step principal; handled
+// is false when sid is none (the session path answers, and refuses a step id
+// it does not know). The step is judged first (live, this grant's nonce, its
+// own box), then the connection (one of its own), then it mints like a
+// session's base role, with the step's allow-list policy.
+func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce string, now time.Time) (handled bool) {
+	sp := b.stepOf(sid)
+	if sp == nil {
+		return false
+	}
+	deny := func(o Outcome, why string) {
+		b.recordDenied(Row{Time: now, SessionID: sid, Profile: sp.actor, Outcome: o, Error: why})
+		replyErr(w, http.StatusForbidden, stepDeniedReply)
+	}
+	switch {
+	case !now.Before(sp.expires):
+		deny(OutcomeDeniedSession, whyNoStep)
+		return true
+	case subtle.ConstantTimeCompare([]byte(nonce), []byte(sp.nonce)) != 1:
+		deny(OutcomeDeniedSession, "nonce mismatch")
+		return true
+	case !b.fromBox(r, sp.box):
+		deny(OutcomeDeniedBox, whyOtherBox)
+		return true
+	}
+	name, ok := readConnName(w, r)
+	if !ok {
+		return true
+	}
+	c, boxMsg, entry, why := resolveConn(sp.conns, name)
+	if why != "" {
+		b.recordDenied(Row{Time: now, SessionID: sid, Profile: sp.actor, Outcome: OutcomeDeniedScope, Error: why,
+			Entry: entry, ScopeHash: config.AWSConnsHash(sp.conns)})
+		replyErr(w, http.StatusForbidden, boxMsg)
+		return true
+	}
+	bnd, scope, ck := c.AWSBinding, c.DefHash(), connKey{sid, c.Name}
+	if bnd.SSODirect() {
+		var ack *awsprobe.Ack
+		if c.FullAccessAck != nil {
+			a := *c.FullAccessAck
+			a.Refused, a.MissingPerms = slices.Clone(a.Refused), slices.Clone(a.MissingPerms)
+			ack = &a
+		}
+		b.serveSSODirect(w, r, sp.actor, nonce, ck, scope, bnd, ack, now)
+		return true
+	}
+	base := Row{Time: now, SessionID: sid, Profile: sp.actor, AccountID: awsscope.AccountOf(bnd.RoleARN),
+		RoleARN: bnd.RoleARN, SourceIdentity: awsscope.SessionName(sid), ScopeHash: scope, Entry: c.Name}
+
+	b.mu.Lock()
+	if hit, ok := b.cache[ck]; ok && hit.nonce == nonce && hit.scopeKey == scope && hit.creds.Expiration.Sub(now) > refreshMargin {
+		b.eachStatsLocked(ck, func(st *Stats) { st.CacheHits++ })
+		b.mu.Unlock()
+		writeCreds(w, hit.creds)
+		return true
+	}
+	if !b.allowMintLocked(ck, now) {
+		b.mu.Unlock()
+		row := base
+		row.Outcome = OutcomeRateLimited
+		b.recordDenied(row)
+		replyErr(w, http.StatusTooManyRequests, fmt.Sprintf("more than %d credential mints in a minute; slow down", mintsPerMinute))
+		return true
+	}
+	b.mu.Unlock()
+
+	creds, err := b.minter.Mint(r.Context(), MintInput{SourceProfile: bnd.SourceProfile, Region: bnd.Region,
+		RoleARN: bnd.RoleARN, SessionName: base.SourceIdentity, Policy: sp.policy[c.Name], Duration: credTTL})
+	if errors.Is(err, ErrSSOExpired) {
+		b.failSSOExpired(w, base, ck, bnd.SourceProfile, err, now)
+		return true
+	}
+	if err != nil {
+		code, detail := "MintFailed", err.Error()
+		var me *MintError
+		if errors.As(err, &me) {
+			code, detail = me.Code, me.Detail
+		}
+		code = safeCode(code)
+		b.failSplit(w, base, OutcomeSTSError, http.StatusBadGateway,
+			fmt.Sprintf("STS AssumeRole failed: %s — %s", code, stsHint(code)),
+			"AssumeRole failed: "+code+": "+sanitize(detail))
+		return true
+	}
+	key := b.SourceKeyOf(bnd.SourceProfile)
+	b.mu.Lock()
+	if _, bad := b.ssoBad[key]; bad { // STS accepted this sign-in, so every session waiting on it can retry
+		b.clearSSOLocked(key)
+	}
+	b.mu.Unlock()
+	// The minted row is written before the credential leaves, as for a
+	// session: a credential with no audit row is never handed out or cached.
+	row := base
+	row.Outcome, row.Expires = OutcomeMinted, creds.Expiration
+	if err := b.rec.Record(row); err != nil {
+		log.Printf("broker: audit write failed (%v); credential for %s withheld", err, sid) // identifiers only
+		replyErr(w, http.StatusServiceUnavailable, "CuliBox could not audit this credential, so it was not issued; retry shortly")
+		return true
+	}
+	b.mu.Lock()
+	// Still the live principal: a RemoveStep during the mint wins (it forgets
+	// the cache after it unregisters, so nothing cached here outlives it).
+	if b.stepOf(sid) != sp {
+		b.mu.Unlock()
+		bad := row
+		bad.Outcome, bad.Expires, bad.Error = OutcomeSTSError, time.Time{}, whyStepGoneMint
+		b.record(bad)
+		replyErr(w, http.StatusForbidden, stepDeniedReply)
+		return true
+	}
+	b.cache[ck] = cached{creds: creds, nonce: nonce, scopeKey: scope}
+	b.eachStatsLocked(ck, func(st *Stats) {
+		st.Mints++
+		st.LastMint, st.LastError = now, ""
+	})
+	b.mu.Unlock()
+	writeCreds(w, creds)
+	return true
+}
+
+// stepTier is the tier of an audit row of a registered step: a step box.
+func (b *Broker) stepTier(sid string) string {
+	if b.stepOf(sid) != nil {
+		return TierBox
+	}
+	return ""
+}
+
+// StepAccess registers step g's broker principal and prepares what its box
+// needs: the connections' aws-config and credential helper in their binding
+// dir (mounted read-only at BoxDir), the box's own socket on Linux (at
+// SockBoxDir; darwin identifies the box by its address on the egress network,
+// as for a session box), and the env that points the AWS tools at the broker
+// with the step's token. Every call that returns a nil error is paired with
+// one EndStep; on error nothing is held.
+func (h Hooks) StepAccess(g StepGrant) (mounts []box.Mount, env []string, err error) {
+	tok, err := h.B.AddStep(g)
+	if err != nil {
+		return nil, nil, err
+	}
+	conns := make([]config.AWSConnection, len(g.Conns))
+	for i, sc := range g.Conns {
+		conns[i] = sc.Conn
+	}
+	bs := config.Bindings{AWSConns: conns}
+	dir, err := ensureStepFiles(h.StateRoot, bs)
+	if err != nil {
+		h.B.RemoveStep(g.ID)
+		return nil, nil, err
+	}
+	sock, err := h.AcquireBox(g.Box)
+	if err != nil {
+		h.B.RemoveStep(g.ID)
+		return nil, nil, err
+	}
+	mounts = append([]box.Mount{{Host: dir, Box: BoxDir}}, sock...)
+	return mounts, append(BoxEnv(bs, h.EP.BoxURL), TokenEnv+"="+tok), nil
+}
+
+// EndStep removes step id's principal and releases its box's socket. Call it
+// once the box is gone.
+func (h Hooks) EndStep(id string) {
+	h.B.RemoveStep(id)
+	if hex, ok := strings.CutPrefix(id, "step-"); ok && stepIDRe.MatchString(id) {
+		h.ReleaseBox(box.StepNamePrefix + hex)
+	}
+}
+
+// ensureStepFiles writes the files a step box's AWS tools need into the
+// connections' binding dir, <stateRoot>/broker/binding-<hash> (the dir a
+// session with the same connections mounts, under the broker folder the macOS
+// VM shares read-only): the credential helper and the aws-config, whose
+// content is a function of the connections alone. The listing files
+// (aws.json, the env script) are left as they are: they carry a session's own
+// base-role checks, which a step must not overwrite. Through os.Root, like
+// every binding dir write.
+func ensureStepFiles(stateRoot string, bs config.Bindings) (string, error) {
+	root, rel, err := openBindingDir(stateRoot, bs)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	for _, f := range bindingFiles(bs, nil, "node "+BoxDir+"/agentbox-cred.js") {
+		if f.name != "agentbox-cred.js" && f.name != "aws-config" {
+			continue
+		}
+		if err := replaceFile(root, rel, f.name, f.data); err != nil {
+			return "", fmt.Errorf("broker: writing %s: %w", f.name, err)
+		}
+	}
+	return filepath.Join(stateRoot, rel), nil
+}
