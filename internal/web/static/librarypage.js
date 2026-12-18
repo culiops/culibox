@@ -144,6 +144,7 @@ function libpRow(r, kind) {
   // An app row has no View or Remove: its action is the words that say where it is turned on, as the link that goes there (the Apps block of
   // the first project it is on, pfv-apps.js pfappOpenFromLibrary).
   if (kind === "app") {
+    wrap.classList.add("lib-act-app"); // its links stack and wrap inside the Actions column (desktop.css)
     const go = libpEl("button", "link", r.note);
     go.type = "button";
     go.onclick = () => { if (typeof pfappOpenFromLibrary === "function") pfappOpenFromLibrary(entry); };

@@ -481,6 +481,31 @@ test("an app row gets F3's Create a project for this app after its link, once th
   await q.lex("loadLibrary")();
 });
 
+// F7 visual check: an app row holds up to five links ("Turn on from...", three "Turn on in <project>", "and N more"). In the 20% nowrap actions
+// cell they ran out of it over the name column; an app row's actions stack and wrap instead.
+test("an app row's actions are a stacking group that may wrap; the desktop CSS gives that group a column", async () => {
+  const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
+  const mcp = { name: "grafana", kind: "mcp", origin: "shipped", description: "Dashboards", source: { type: "image" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
+  const p = page({ api: async () => ({ entries: [app, mcp] }), pfappLoadCatalog: async () => {} });
+  await p.lex("loadLibrary")();
+  const act = (g) => p.body.querySelectorAll("section.sec")[g].querySelectorAll("tbody.crow")[0].querySelectorAll(".ent-act")[0];
+  assert.ok(String(act(3).className).split(" ").includes("lib-act-app"), "the app row's group is marked");
+  assert.ok(!String(act(0).className).split(" ").includes("lib-act-app"), "an MCP row's is not");
+  const L = P + " #library";
+  const g = decls(DESK, L + " .ctab .ent-act.lib-act-app");
+  assert.strictEqual(g.get("flex-direction"), "column");
+  assert.strictEqual(g.get("align-items"), "flex-end");
+  assert.strictEqual(g.get("white-space"), "normal");
+  const fits = decls(DESK, L + " .ctab .ent-act.lib-act-app .appen-fits");
+  assert.strictEqual(fits.get("display"), "flex");
+  assert.strictEqual(fits.get("flex-direction"), "column");
+  assert.strictEqual(fits.get("align-items"), "flex-end");
+  const link = decls(DESK, L + " .ctab .ent-act.lib-act-app .link");
+  assert.strictEqual(link.get("white-space"), "normal");
+  assert.strictEqual(link.get("text-align"), "right");
+  assert.ok(DESK.indexOf(L + " .ctab .ent-act.lib-act-app") > DESK.indexOf("@media (min-width: 701px)"), "inside the desktop block");
+});
+
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Task 19: the add, view and remove dialogs (mocks D2a, D2b).

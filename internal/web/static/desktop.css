@@ -3095,6 +3095,10 @@
   #page-host > #settings-modal.as-page #library .sec { display: flex; flex-direction: column; min-width: 0; }
   #page-host > #settings-modal.as-page #library .ent-act { display: flex; align-self: start; }
   #page-host > #settings-modal.as-page #library .ent-act:empty { display: none; }
+  /* An app row holds up to five links; in the nowrap Actions column they ran out of it over the name. They stack, right-aligned, and wrap. */
+  #page-host > #settings-modal.as-page #library .ctab .ent-act.lib-act-app { flex-direction: column; align-items: flex-end; white-space: normal; }
+  #page-host > #settings-modal.as-page #library .ctab .ent-act.lib-act-app .appen-fits { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  #page-host > #settings-modal.as-page #library .ctab .ent-act.lib-act-app .link { white-space: normal; text-align: right; }
   #page-host > #settings-modal.as-page #library .ctab col:nth-child(1) { width: 30%; }
   #page-host > #settings-modal.as-page #library .ctab col:nth-child(2) { width: 15.5%; }
   #page-host > #settings-modal.as-page #library .ctab col:nth-child(3) { width: 12.5%; }
