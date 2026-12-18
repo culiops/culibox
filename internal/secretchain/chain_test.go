@@ -248,3 +248,31 @@ func TestStoredOutsideSources(t *testing.T) {
 		t.Fatal("nil chain: want false")
 	}
 }
+
+// F3 fix round 2 (item 5): CheckFilled is Check for a value that is used
+// (launcher.HeadlessReady): a source that has the name with an empty value is
+// Absent, and it still wins over the sources after it, as in Resolve (whose
+// answer is then ""). A store entry stays presence-only.
+func TestCheckFilledEmptyValueIsAbsent(t *testing.T) {
+	t.Setenv("E", "")
+	t.Setenv("F", "plaintext")
+	c, err := New([]config.SecretSource{envSrc, storeSrc}, probeStore{t: t, ids: []string{"E", "S"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.Check("E"); got != Present {
+		t.Fatalf("Check(E) = %v, want Present (unchanged)", got)
+	}
+	if got, err := c.CheckFilled("E"); got != Absent || err != nil {
+		t.Fatalf("CheckFilled(E) = %v %v, want Absent (the empty env value wins over the store)", got, err)
+	}
+	if got, _ := c.CheckFilled("F"); got != Present {
+		t.Fatalf("CheckFilled(F) = %v, want Present", got)
+	}
+	if got, _ := c.CheckFilled("S"); got != Present {
+		t.Fatalf("CheckFilled(S) = %v, want Present (presence only)", got)
+	}
+	if got, _ := c.CheckFilled("NOPE"); got != Absent {
+		t.Fatalf("CheckFilled(NOPE) = %v", got)
+	}
+}

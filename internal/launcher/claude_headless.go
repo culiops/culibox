@@ -55,9 +55,10 @@ func (l *AgentLauncher) HeadlessReady(project string) error {
 }
 
 // secretPresence is the optional part of a SecretResolver that says whether a
-// name resolves without reading it (secretchain.Chain.Check).
+// name resolves to a value without reading a stored one
+// (secretchain.Chain.CheckFilled: an empty env or file value is absent).
 type secretPresence interface {
-	Check(name string) (secretchain.Presence, error)
+	CheckFilled(name string) (secretchain.Presence, error)
 }
 
 // tokenRead reads one secret for headlessToken: its value (or, for a presence
@@ -71,7 +72,7 @@ func checkPresent(r SecretResolver, name string) (string, bool, error) {
 	if !ok {
 		return r.Resolve(name)
 	}
-	p, err := pc.Check(name)
+	p, err := pc.CheckFilled(name)
 	switch {
 	case err != nil:
 		return "", false, err

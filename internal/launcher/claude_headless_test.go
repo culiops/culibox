@@ -138,7 +138,7 @@ func (c checkResolver) Resolve(name string) (string, bool, error) {
 	return "", false, nil
 }
 
-func (c checkResolver) Check(name string) (secretchain.Presence, error) {
+func (c checkResolver) CheckFilled(name string) (secretchain.Presence, error) {
 	return c.pres[name], c.err
 }
 
@@ -193,5 +193,26 @@ func TestHeadlessReadyChecksPresenceOnly(t *testing.T) {
 	l = New([]config.AgentConfig{headlessProject("", account.TokenEnv)}, fakeResolver{vals: map[string]string{account.TokenEnv: "sk"}}, nil)
 	if err := l.HeadlessReady("p"); err != nil {
 		t.Fatalf("plain resolver: %v", err)
+	}
+}
+
+// F3 fix round 2 (item 5): a token named in the env with an empty value is
+// no token (HeadlessAuth says ErrNoHeadlessToken for it too).
+func TestHeadlessReadyEmptyEnvTokenIsAbsent(t *testing.T) {
+	chain, err := secretchain.New([]config.SecretSource{{Type: "env"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(account.TokenEnv, "")
+	l := New([]config.AgentConfig{headlessProject("", account.TokenEnv)}, chain, nil)
+	if err := l.HeadlessReady("p"); !errors.Is(err, ErrNoHeadlessToken) {
+		t.Fatalf("empty env token: %v", err)
+	}
+	if _, err := l.HeadlessAuth("p"); !errors.Is(err, ErrNoHeadlessToken) {
+		t.Fatalf("HeadlessAuth on the empty env token: %v", err)
+	}
+	t.Setenv(account.TokenEnv, "sk-env")
+	if err := l.HeadlessReady("p"); err != nil {
+		t.Fatalf("env token: %v", err)
 	}
 }
