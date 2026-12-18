@@ -598,8 +598,29 @@ func TestStartAppsStoreProblems(t *testing.T) {
 	// says to move the store aside: the next start would then sweep every
 	// instance folder as one with no row.
 	db := filepath.Join(d.dataDir, "apps", "apps.db")
-	if err := pj.guard("proj"); err == nil || !strings.Contains(err.Error(), "Check that "+db+" is a file CuliBox can read and write, then restart CuliBox") {
+	guardFix := "Check that " + db + " is a file CuliBox can read and write; if the error says it lacks columns, stop CuliBox and move it aside with its -wal and -shm files. Then restart CuliBox"
+	if err := pj.guard("proj"); err == nil || !strings.Contains(err.Error(), guardFix) {
 		t.Fatalf("guard = %v, want a refusal naming the file to check", err)
+	}
+
+	// Slice E re-review N2: a store an earlier build made (a column is
+	// missing) gets the same refusal, which covers its fix too.
+	d3, pj3, _ := appsTestDeps(t)
+	eng3 := startApps(d3)
+	eng3.Begin()
+	eng3.Wait(5 * time.Second)
+	db3 := filepath.Join(d3.dataDir, "apps", "apps.db")
+	dropAppsColumn(t, db3, "steps", "paid_caps")
+	pj3.SetDeleteGuard(nil)
+	eng3 = startApps(d3)
+	eng3.Begin()
+	eng3.Wait(time.Second)
+	if eng3.Svc != nil {
+		t.Fatal("an engine on a store missing a column")
+	}
+	if err := pj3.guard("proj"); err == nil || !strings.Contains(err.Error(), "lacks steps.paid_caps") ||
+		!strings.Contains(err.Error(), "Check that "+db3+" is a file CuliBox can read and write; if the error says it lacks columns, stop CuliBox and move it aside") {
+		t.Fatalf("guard on a store missing a column = %v", err)
 	}
 
 	d2, pj2, _ := appsTestDeps(t)
@@ -685,6 +706,20 @@ func TestAppsEngineStop(t *testing.T) {
 	var none *appsEngine
 	none.Begin()
 	none.Wait(time.Second)
+}
+
+// dropAppsColumn removes a column from the apps store at path, as a store an
+// earlier build made lacks it.
+func dropAppsColumn(t *testing.T, path, table, col string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`ALTER TABLE ` + table + ` DROP COLUMN ` + col); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // bumpAppsSchema makes the apps store at path look like a newer CuliBox's.

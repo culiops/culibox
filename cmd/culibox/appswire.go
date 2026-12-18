@@ -336,11 +336,12 @@ func startApps(d appsDeps) *appsEngine {
 	newer := errors.Is(err, datacompat.ErrNewer)
 	if err != nil && !newer {
 		logf("apps: the apps store cannot be opened (%v); apps do not run and projects cannot be deleted until it is fixed", err)
-		// The fix named is the check and the restart. Moving a store aside is
-		// safe: the next start makes one with a new id, and sweepAppFolders
-		// never removes a folder made under another store.
+		// The fix named covers a file CuliBox cannot read or write and a
+		// store an earlier build made (ErrMissingColumns). Moving a store
+		// aside is safe: the next start makes one with a new id, and
+		// sweepAppFolders never removes a folder made under another store.
 		d.projects.SetDeleteGuard(func(string) error {
-			return fmt.Errorf("the apps store cannot be read (%v), so whether this project has apps is not known; nothing was deleted. Check that %s is a file CuliBox can read and write, then restart CuliBox", err, db)
+			return fmt.Errorf("the apps store cannot be read (%v), so whether this project has apps is not known; nothing was deleted. Check that %s is a file CuliBox can read and write; if the error says it lacks columns, stop CuliBox and move it aside with its -wal and -shm files. Then restart CuliBox", err, db)
 		})
 		close(e.done)
 		return e
