@@ -65,6 +65,9 @@ const (
 	// ActionSignInNeeded is the scheduler noting, once per slot, that the cloud
 	// sign-in will not carry the next run (the detail has the words).
 	ActionSignInNeeded = "app_sign_in_needed"
+	// ActionSchedule is the person changing the time of day of an app's
+	// schedule (R16); the detail is "<old> to <new>".
+	ActionSchedule = "app_schedule"
 	// ActionPaidUncounted records an interrupted paid step whose spend could
 	// not be counted, on an instance that was paused already (boot sweep).
 	ActionPaidUncounted = "app_paid_uncounted"
@@ -106,6 +109,11 @@ var (
 	ErrNothingToRaise       = errors.New("this app has not reached its monthly limit, so there is nothing to raise")
 	ErrCeilingAlreadyRaised = errors.New("the monthly limit was already raised for this month")
 	ErrProjectHasApps       = errors.New("this project still has apps (turned on or off): delete the project's apps first")
+	// ErrBadTime: a time of day that is not "HH:MM" from 00:00 to 23:59.
+	ErrBadTime = errors.New("the time must be HH:MM, from 00:00 to 23:59")
+	// ErrTimeFixed: the app's schedule has no single time of day (its cron's
+	// minute or hour is not one number), so there is no time to change.
+	ErrTimeFixed = errors.New("this app's schedule has no single time of day, so its time cannot be changed")
 	// ErrStoredChoices: an instance's stored choices (picks, sources on, its
 	// own full-access acceptances) are not readable. Never read as "none".
 	ErrStoredChoices = errors.New("the stored choices could not be read")
@@ -148,6 +156,13 @@ func New(cfg Config) *Service {
 		cfg.Now = time.Now
 	}
 	return &Service{cfg: cfg, cat: cfg.Catalog}
+}
+
+// Catalog returns the catalog the service reads now (SetCatalog replaces it).
+func (s *Service) Catalog() *catalog.Catalog {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cat
 }
 
 // SetCatalog replaces the catalog. Call OnCatalogLoad after it.
@@ -535,6 +550,67 @@ func scheduleHHMM(cron string) string {
 		return ""
 	}
 	return fmt.Sprintf("%02d:%02d", h, m)
+}
+
+// ScheduleTime is the time of day ("HH:MM") of a cron whose minute and hour
+// are single numbers, "" when it has none (SetScheduleTime refuses those).
+func ScheduleTime(cron string) string { return scheduleHHMM(cron) }
+
+// validHHMM says whether hhmm is "HH:MM", two digits each, 00:00 to 23:59.
+func validHHMM(hhmm string) bool {
+	if len(hhmm) != 5 || hhmm[2] != ':' {
+		return false
+	}
+	for _, i := range []int{0, 1, 3, 4} {
+		if hhmm[i] < '0' || hhmm[i] > '9' {
+			return false
+		}
+	}
+	h, _ := strconv.Atoi(hhmm[:2])
+	m, _ := strconv.Atoi(hhmm[3:])
+	return h <= 23 && m <= 59
+}
+
+// SetScheduleTime changes the time of day the app runs at in project (R16,
+// spec §10.8: the person changes only the time), to hhmm ("HH:MM", host
+// time). It is refused with ErrTimeFixed when the catalog app's cron has no
+// single minute and hour, and with ErrBadTime for anything but HH:MM. The time
+// is in no needs hash, so the approval stays. The same time again writes
+// nothing. The audit row is written first; if that fails nothing changes.
+// The caller tells the scheduler (schedule.Scheduler.Retime), which keeps a
+// change from running a slot twice in a day or catching one up at once.
+func (s *Service) SetScheduleTime(project, app, hhmm, actor string) (store.Instance, error) {
+	if !validHHMM(hhmm) {
+		return store.Instance{}, ErrBadTime
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, err := s.find(project, app)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	a, err := s.app(in.App)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	def := scheduleHHMM(a.Manifest.Schedule.Default)
+	if def == "" {
+		return store.Instance{}, ErrTimeFixed
+	}
+	old := in.ScheduleHHMM
+	if old == "" {
+		old = def
+	}
+	if in.ScheduleHHMM == hhmm {
+		return in, nil
+	}
+	if err := s.record(ActionSchedule, project, app, actor, old+" to "+hhmm); err != nil {
+		return store.Instance{}, fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+	}
+	if err := s.cfg.Store.SetScheduleHHMM(in.ID, hhmm); err != nil {
+		return store.Instance{}, err
+	}
+	return s.cfg.Store.GetInstance(in.ID)
 }
 
 // singleNumber parses 1-2 digits no larger than max.

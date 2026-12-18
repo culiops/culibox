@@ -1054,6 +1054,18 @@ func (s *Store) SetPaused(id, paused, reason string) error {
 	})
 }
 
+// SetScheduleHHMM sets the instance's time of day ("HH:MM", R16; the caller
+// checks the form). ErrNotFound for an unknown id.
+func (s *Store) SetScheduleHHMM(id, hhmm string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET schedule_hhmm = ? WHERE id = ?`, hhmm, id)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
 // SetStateVersion records the app version the instance's state file was last
 // migrated to (D12). ErrNotFound for an unknown id.
 func (s *Store) SetStateVersion(id, version string) error {
