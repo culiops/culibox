@@ -733,7 +733,17 @@ func (s *Scheduler) loop() {
 // run have returned. Call it before the box layer, broker and egress stop.
 // Safe to call more than once.
 func (s *Scheduler) Stop() {
+	s.Halt()
+	s.loopWG.Wait()
+	s.runWG.Wait()
+}
+
+// Halt is Stop without the wait: when it returns no run starts any more, a
+// Run now is refused, the queued slots are recorded and the running runs are
+// cancelled. Stop after it only waits. Safe to call more than once.
+func (s *Scheduler) Halt() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !s.stopped {
 		s.stopped = true
 		for _, j := range s.queue {
@@ -755,9 +765,6 @@ func (s *Scheduler) Stop() {
 		s.queue = nil
 		s.cancel()
 	}
-	s.mu.Unlock()
-	s.loopWG.Wait()
-	s.runWG.Wait()
 }
 
 func newID() string {

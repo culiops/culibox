@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/catalog"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/runner"
+	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/broker"
@@ -480,8 +482,12 @@ func TestStartAppsStoreProblems(t *testing.T) {
 	if pj.guard == nil {
 		t.Fatal("no guard")
 	}
-	if err := pj.guard("proj"); err == nil || !strings.Contains(err.Error(), "apps") {
-		t.Fatalf("guard = %v, want a refusal naming the apps store", err)
+	// The refusal names the fix: the file to check, and the restart. It never
+	// says to move the store aside: the next start would then sweep every
+	// instance folder as one with no row.
+	db := filepath.Join(d.dataDir, "apps", "apps.db")
+	if err := pj.guard("proj"); err == nil || !strings.Contains(err.Error(), "Check that "+db+" is a file CuliBox can read and write, then restart CuliBox") {
+		t.Fatalf("guard = %v, want a refusal naming the file to check", err)
 	}
 
 	d2, pj2, _ := appsTestDeps(t)
@@ -579,5 +585,107 @@ func bumpAppsSchema(t *testing.T, path string) {
 	defer db.Close()
 	if _, err := db.Exec(`PRAGMA user_version = 99`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// fakeTickers hands startApps tickers the test fires, and records the period
+// each was asked for.
+type fakeTickers struct {
+	mu      sync.Mutex
+	periods []time.Duration
+	chans   []chan time.Time
+}
+
+func (f *fakeTickers) new(d time.Duration) (<-chan time.Time, func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := make(chan time.Time)
+	f.periods, f.chans = append(f.periods, d), append(f.chans, c)
+	return c, func() {}
+}
+
+// asked waits until n tickers were made (each after its pass at start).
+func (f *fakeTickers) asked(t *testing.T, n int) []time.Duration {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.mu.Lock()
+		got := slices.Clone(f.periods)
+		f.mu.Unlock()
+		if len(got) >= n {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("tickers made: %v, want %d", got, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The run retention runs at start and then once a day: a run folder that ages
+// past the retention while CuliBox runs goes at the next daily pass.
+func TestAppsRetentionRunsDaily(t *testing.T) {
+	d, _, _ := appsTestDeps(t)
+	ft := &fakeTickers{}
+	d.ticker = ft.new
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	// No box layer: the retention is the only periodic pass.
+	if got := ft.asked(t, 1); !slices.Equal(got, []time.Duration{24 * time.Hour}) {
+		t.Fatalf("periodic passes every %v, want the retention once a day", got)
+	}
+	// The start pass is done (its ticker is made after it); a folder that is
+	// old now goes at the next tick.
+	in := enableFixture(t, eng.Svc)
+	old := time.Now().AddDate(0, 0, -200)
+	if err := eng.Store.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaa3", InstanceID: in.ID, Trigger: "schedule", State: store.StateSucceeded,
+		AppVersion: "1.0.0", CreatedAt: old, StartedAt: old, EndedAt: old}); err != nil {
+		t.Fatal(err)
+	}
+	oldDir := filepath.Join(d.dataDir, "apps", in.ID, "runs", "aaaaaaaaaaaaaaa3")
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ft.chans[0] <- time.Now()
+	deadline := time.Now().Add(5 * time.Second)
+	for present(oldDir) {
+		if time.Now().After(deadline) {
+			t.Fatal("the daily retention pass did not remove a 200-day-old run folder")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// countRunner counts the runs it is asked for and refuses each before its
+// claim.
+type countRunner struct{ n *atomic.Int32 }
+
+func (c countRunner) Run(context.Context, runner.Request) (store.Run, error) {
+	c.n.Add(1)
+	return store.Run{}, errors.New("refused")
+}
+
+// When Begin returns, no run starts any more: a Run now asked for right
+// after it is refused and nothing reaches the runner. (Begin used to stop the
+// scheduler in a goroutine, so a dispatch could start a run in between.)
+func TestAppsEngineBeginStopsRunsAtOnce(t *testing.T) {
+	d, _, _ := appsTestDeps(t)
+	base := startApps(d)
+	defer func() { base.Begin(); base.Wait(5 * time.Second) }()
+	in := enableFixture(t, base.Svc)
+	var n atomic.Int32
+	for i := range 20 {
+		e := &appsEngine{logf: t.Logf, done: make(chan struct{}),
+			Sched: schedule.New(appsScheduleConfig(base.Store, countRunner{&n}, base.Svc, d))}
+		_, e.cancel = context.WithCancel(context.Background())
+		e.Begin()
+		var ref *schedule.Refused
+		if err := e.Sched.RunNow(in.ID, "web"); !errors.As(err, &ref) {
+			t.Fatalf("try %d: Run now right after Begin = %v, want refused", i, err)
+		}
+		e.Wait(5 * time.Second)
+	}
+	if got := n.Load(); got != 0 {
+		t.Fatalf("%d run(s) reached the runner after Begin returned", got)
 	}
 }

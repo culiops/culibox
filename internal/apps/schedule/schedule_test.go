@@ -455,3 +455,36 @@ func TestStartStopLeavesNothing(t *testing.T) {
 }
 
 var _ Runner = (*runner.Runner)(nil)
+
+// Halt is Stop's first half, done before it returns: no run starts after it
+// (a Run now is refused, nothing queued is dispatched) and the running runs
+// are cancelled; Stop then only waits. The apps engine halts in its shutdown
+// step and waits later, so nothing starts in between.
+func TestHaltStopsDispatchAtOnce(t *testing.T) {
+	r := newRig(t, "catch_up_once", mon7.Add(-time.Hour))
+	in := r.addInstance("aaaaaaaaaaaaaaa1", "p1", mon7.Add(-24*time.Hour))
+	r.run.block = make(chan struct{}) // only the cancel ends it
+	// A failing test must not hang in the rig's Stop: the release runs first.
+	t.Cleanup(func() { close(r.run.block) })
+	if err := r.sch.RunNow(in.ID, "web"); err != nil {
+		t.Fatal(err)
+	}
+	r.waitStarted()
+	r.sch.Halt()
+	var ref *Refused
+	if err := r.sch.RunNow(in.ID, "web"); !errors.As(err, &ref) || ref.Reason != "CuliBox is stopping" {
+		t.Fatalf("Run now after Halt: %v", err)
+	}
+	r.noStart()
+	done := make(chan struct{})
+	go func() { r.sch.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop after Halt did not return: the running run was not cancelled")
+	}
+	rows := r.runs(in.ID)
+	if len(rows) != 1 || rows[0].State != store.StateFailed || rows[0].Class != store.ClassCrash {
+		t.Fatalf("runs after Halt and Stop: %+v", rows)
+	}
+}

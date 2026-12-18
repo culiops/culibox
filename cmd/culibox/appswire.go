@@ -176,6 +176,8 @@ type appsDeps struct {
 	audit    apps.Recorder
 	catalog  *catalog.Catalog
 	logf     func(string, ...any)
+	// ticker makes the periodic passes' tickers (tests); nil = time.NewTicker.
+	ticker func(time.Duration) (<-chan time.Time, func())
 }
 
 // appsParts are the configs the engine is built from (tests read them).
@@ -233,6 +235,7 @@ type appsEngine struct {
 
 	runner schedule.Runner
 	logf   func(string, ...any)
+	ticker func(time.Duration) (<-chan time.Time, func())
 	cancel context.CancelFunc // the background passes
 	bg     sync.WaitGroup
 	once   sync.Once
@@ -249,13 +252,23 @@ type appsEngine struct {
 // cannot be read).
 func startApps(d appsDeps) *appsEngine {
 	logf := d.logf
-	e := &appsEngine{logf: logf, done: make(chan struct{})}
-	st, err := store.Open(filepath.Join(d.dataDir, "apps", "apps.db"))
+	e := &appsEngine{logf: logf, done: make(chan struct{}), ticker: d.ticker}
+	if e.ticker == nil {
+		e.ticker = func(p time.Duration) (<-chan time.Time, func()) {
+			t := time.NewTicker(p)
+			return t.C, t.Stop
+		}
+	}
+	db := filepath.Join(d.dataDir, "apps", "apps.db")
+	st, err := store.Open(db)
 	newer := errors.Is(err, datacompat.ErrNewer)
 	if err != nil && !newer {
 		logf("apps: the apps store cannot be opened (%v); apps do not run and projects cannot be deleted until it is fixed", err)
+		// The fix named is the check and the restart, never moving the store
+		// aside: the next start would sweep every instance folder as one with
+		// no row (sweepAppFolders).
 		d.projects.SetDeleteGuard(func(string) error {
-			return fmt.Errorf("the apps store cannot be read (%v), so whether this project has apps is not known; nothing was deleted", err)
+			return fmt.Errorf("the apps store cannot be read (%v), so whether this project has apps is not known; nothing was deleted. Check that %s is a file CuliBox can read and write, then restart CuliBox", err, db)
 		})
 		close(e.done)
 		return e
@@ -349,13 +362,13 @@ func startApps(d appsDeps) *appsEngine {
 // every runs pass now and then every period until ctx ends.
 func (e *appsEngine) every(ctx context.Context, period time.Duration, pass func()) {
 	pass()
-	t := time.NewTicker(period)
-	defer t.Stop()
+	c, stop := e.ticker(period)
+	defer stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-c:
 			pass()
 		}
 	}
@@ -377,9 +390,10 @@ func (e *appsEngine) retention(ctx context.Context, st *store.Store, dataDir str
 	}
 }
 
-// Begin starts the stop and returns at once: the scheduler stops (no new
-// run; the running ones are cancelled) and the background passes end. Safe
-// to call more than once.
+// Begin stops the engine without waiting: when it returns no run starts any
+// more (the scheduler is halted, a Run now is refused) and the running runs
+// and the background passes are cancelled; what they still do is waited for
+// in a goroutine (Wait). Safe to call more than once.
 func (e *appsEngine) Begin() {
 	if e == nil {
 		return
@@ -388,13 +402,16 @@ func (e *appsEngine) Begin() {
 		if e.Sched == nil && e.cancel == nil {
 			return // done is closed already
 		}
+		if e.Sched != nil {
+			e.Sched.Halt()
+		}
+		if e.cancel != nil {
+			e.cancel()
+		}
 		go func() {
 			defer close(e.done)
 			if e.Sched != nil {
 				e.Sched.Stop()
-			}
-			if e.cancel != nil {
-				e.cancel()
 			}
 			e.bg.Wait()
 		}()
