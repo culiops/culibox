@@ -319,6 +319,7 @@ var multiTenantSuffixes = []string{
 	"googleapis.com", "appspot.com", "firebaseapp.com", "web.app",
 	"windows.net", "azurewebsites.net", "cloudapp.net",
 	"herokuapp.com", "github.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app",
+	"r2.dev", "azureedge.net",
 }
 
 // multiTenantBase reports whether a wildcard's base (what follows "*.") is a

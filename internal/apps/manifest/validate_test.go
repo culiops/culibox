@@ -848,6 +848,7 @@ func TestValidateRefusesMultiTenantWildcards(t *testing.T) {
 		"*.amazonaws.com", "*.amazonaws.com.cn", "*.cloudfront.net", "*.s3.amazonaws.com", "*.googleapis.com",
 		"*.appspot.com", "*.windows.net", "*.azurewebsites.net", "*.cloudapp.net", "*.herokuapp.com", "*.github.io",
 		"*.pages.dev", "*.workers.dev", "*.vercel.app", "*.netlify.app", "*.firebaseapp.com", "*.web.app",
+		"*.r2.dev", "*.azureedge.net",
 		// Under a suffix: still anyone's bucket or blob.
 		"*.s3.us-east-1.amazonaws.com", "*.us-east-1.amazonaws.com", "*.blob.core.windows.net", "*.storage.googleapis.com",
 	} {
