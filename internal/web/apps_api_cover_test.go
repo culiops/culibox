@@ -329,21 +329,28 @@ func TestAppsCardNamesTheRunOfTheLatestReport(t *testing.T) {
 	if c := g.card("proj"); c.ReportRun != "" {
 		t.Fatalf("no run yet: report_run %q", c.ReportRun)
 	}
-	older := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	// A run's files are all kept before it ends (the card remembers an ended run
+	// that kept no report), so each run gets its report, or none, before its
+	// first read.
+	bare := g.trialRun(in, store.StateSucceeded, "ok", nil)
 	if c := g.card("proj"); c.ReportRun != "" {
 		t.Fatalf("a run with no report.md: report_run %q", c.ReportRun)
 	}
+	g.now = g.now.Add(time.Hour)
+	older := g.trialRun(in, store.StateSucceeded, "ok", nil)
 	g.keep(in, older.ID, "report", "report.md", "# Older")
 	if c := g.card("proj"); c.ReportRun != older.ID {
 		t.Fatalf("report_run %q, want %s", c.ReportRun, older.ID)
 	}
 	// A newer run without a report does not hide the older run's.
 	g.now = g.now.Add(time.Hour)
-	newer := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	g.trialRun(in, store.StateSucceeded, "ok", nil)
 	if c := g.card("proj"); c.ReportRun != older.ID {
 		t.Fatalf("newer run without a report: report_run %q", c.ReportRun)
 	}
 	// The newest that has one wins.
+	g.now = g.now.Add(time.Hour)
+	newer := g.trialRun(in, store.StateSucceeded, "ok", nil)
 	g.keep(in, newer.ID, "report", "report.md", "# Newer")
 	if c := g.card("proj"); c.ReportRun != newer.ID {
 		t.Fatalf("report_run %q, want the newer %s", c.ReportRun, newer.ID)
@@ -359,7 +366,7 @@ func TestAppsCardNamesTheRunOfTheLatestReport(t *testing.T) {
 		t.Fatalf("a linked report: report_run %q", c.ReportRun)
 	}
 	// Retention took both folders: no report left.
-	for _, id := range []string{older.ID, newer.ID} {
+	for _, id := range []string{older.ID, newer.ID, bare.ID} {
 		if err := os.RemoveAll(filepath.Join(g.data, "apps", in.ID, "runs", id)); err != nil {
 			t.Fatal(err)
 		}
