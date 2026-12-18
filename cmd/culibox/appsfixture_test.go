@@ -13,6 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
 )
 
 // fxAWSConfig is the host AWS config the fixture's sso_direct connections read
@@ -215,4 +216,21 @@ func TestAppsFixtureCatalogMode(t *testing.T) {
 	if _, ok := eng.Svc.Catalog().Get("fixture"); !ok {
 		t.Fatal("no fixture app")
 	}
+}
+
+// The Library page lists the apps of the same catalog the Apps block uses, so its "Turn on in" rows can be seen.
+func TestAppsFixtureLibraryListsTheFixtureApp(t *testing.T) {
+	prev := appsFixture
+	appsFixture = newAppsFixture(false)
+	defer func() { appsFixture = prev }()
+	st, _, _, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range st.List() {
+		if e.Kind == library.KindApp && e.Name == "fixture" {
+			return
+		}
+	}
+	t.Fatal("the Library does not list the fixture app")
 }

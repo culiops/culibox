@@ -84,6 +84,7 @@ func newAppsFixture(world bool) *appsFixtureHooks {
 	tbl := fxWorld()
 	fxCurrent = tbl
 	h := &appsFixtureHooks{
+		Catalog: catalog.FixtureCatalog,
 		Deps: func(d *appsDeps) {
 			d.catalog = catalog.FixtureCatalog()
 			if !world {

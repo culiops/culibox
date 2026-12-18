@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/culiops/culibox/internal/apps/catalog"
 	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/web"
 )
@@ -24,6 +25,9 @@ type appsFixtureHooks struct {
 	// Web sets the web side: the VM-off mark, the credential rows, the SSO
 	// names, the clock.
 	Web func(w *web.AppsEngine)
+	// Catalog is the catalog the Library page lists its apps from, the one the
+	// Apps block uses.
+	Catalog func() *catalog.Catalog
 }
 
 var appsFixture *appsFixtureHooks
