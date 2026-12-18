@@ -680,7 +680,7 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		s.quiet(in, j.slot) // back in trial since: the closed gate's quiet slot (E5)
 	default:
 		// ErrNoApp, ErrVersion, the store failing: the slot ends with no run.
-		s.skipped(in, one(j.slot), store.ClassSkippedMissed, "missed: the run could not start: "+err.Error())
+		s.skipped(in, one(j.slot), store.ClassSkippedMissed, "missed: the run could not start: "+notStartedWords(in, err))
 	}
 }
 

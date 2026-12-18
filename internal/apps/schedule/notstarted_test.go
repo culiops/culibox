@@ -71,3 +71,27 @@ func TestRunNowNotStartedHasNoInternalPrefix(t *testing.T) {
 		t.Fatalf("audit %+v", ev)
 	}
 }
+
+// Slice E re-review: a scheduled slot the runner refused before its claim
+// records its missed row in the person's words too (the row reaches the
+// card), never with the "runner:" or "apps store:" prefix.
+func TestScheduledMissedRowHasNoInternalPrefix(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{runner.ErrNoApp, "missed: the run could not start: the app is no longer in the catalog"},
+		{runner.ErrVersion, "missed: the run could not start: the app's version is not the one confirmed for this project"},
+		{fmt.Errorf("claim: %w", errors.New("apps store: disk I/O error")), "missed: the run could not start: claim: disk I/O error"},
+	} {
+		r := newRig(t, "catch_up_once", mon7) // on time: a schedule run
+		in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
+		r.run.err = c.err
+		r.sch.tick()
+		r.sch.runWG.Wait()
+		missed := byClass(r.runs(in.ID), store.ClassSkippedMissed)
+		if len(missed) != 1 || missed[0].Reason != c.want {
+			t.Fatalf("%v: rows %+v; want one skipped_missed %q", c.err, r.runs(in.ID), c.want)
+		}
+	}
+}
