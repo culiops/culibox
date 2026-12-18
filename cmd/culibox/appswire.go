@@ -500,11 +500,15 @@ func startApps(d appsDeps) *appsEngine {
 	e.Sched = schedule.New(sc)
 	if appsFixture != nil {
 		// The fixture: seeded, never started. No slot, pass or run happens.
-		// Begin ends it (Sched is set), and that closes e.done.
-		if err := appsFixture.Seed(e); err != nil {
+		// Begin ends it (Sched is set), and that closes e.done. A data folder
+		// that is not a fixture home is not seeded and starts as normal.
+		engaged, err := appsFixture.Seed(e)
+		if err != nil {
 			logf("apps fixture: %v", err)
 		}
-		return e
+		if engaged {
+			return e
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

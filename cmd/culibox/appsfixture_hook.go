@@ -19,9 +19,11 @@ type appsFixtureHooks struct {
 	// Sched sets the scheduler's clock and its sign-in read.
 	Sched func(c *schedule.Config)
 	// Seed fills the apps store through the service and the store, once the
-	// engine is built. The scheduler is not started and no background pass
-	// runs, so nothing in a fixture build can start a step.
-	Seed func(e *appsEngine) error
+	// engine is built. It answers whether the fixture engaged for this data
+	// folder: if so, the scheduler is not started and no background pass runs,
+	// so nothing in a fixture build can start a step; if not (a folder with no
+	// marker), nothing was seeded and the engine starts as in a normal build.
+	Seed func(e *appsEngine) (engaged bool, err error)
 	// Web sets the web side: the VM-off mark, the credential rows, the SSO
 	// names, the clock.
 	Web func(w *web.AppsEngine)

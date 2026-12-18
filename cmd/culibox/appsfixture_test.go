@@ -75,6 +75,10 @@ func TestAppsFixtureSeedsEveryCardState(t *testing.T) {
 	if eng.Svc == nil {
 		t.Fatal("no service")
 	}
+	// A fixture home is seeded and never started: no background pass, so no step can run.
+	if eng.cancel != nil {
+		t.Fatal("the engine of a fixture home was started")
+	}
 	if a, ok := eng.Svc.Catalog().Get("fixture"); !ok || a.Version == "" {
 		t.Fatal("the fixture catalog has no fixture app")
 	}
@@ -265,6 +269,10 @@ func TestAppsFixtureRefusesAHomeWithoutTheMarker(t *testing.T) {
 	}
 	if eng.Svc.Catalog() != realCatalog {
 		t.Error("the fixture catalog replaced the real one")
+	}
+	// "running as normal" is true: the background passes were started (a fixture home never starts them).
+	if eng.cancel == nil {
+		t.Error("the engine of a folder with no marker was not started: the log says it runs as normal")
 	}
 	if eng.deps.projects != realProjects {
 		t.Error("the fixture's projects replaced the real ones")

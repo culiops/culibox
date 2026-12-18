@@ -173,15 +173,15 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 				return out
 			}
 		},
-		Seed: func(e *appsEngine) error {
+		Seed: func(e *appsEngine) (bool, error) {
 			if !engaged {
-				return nil
+				return false, nil
 			}
 			e.Store.SetClock(fxNow)
 			if !world {
-				return nil
+				return true, nil
 			}
-			return fxSeed(e, projects)
+			return true, fxSeed(e, projects)
 		},
 	}
 	return h
