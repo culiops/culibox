@@ -231,11 +231,41 @@ func (s *Server) handleAppsCatalog(w http.ResponseWriter, r *http.Request) {
 	out := []appCatalogView{}
 	if cat := e.Svc.Catalog(); cat != nil {
 		list, _ := cat.List() // a broken app folder is left out (the log has it)
+		projs := s.appsProjects()
 		for _, a := range list {
-			out = append(out, catalogView(a.Name, a.Version, a.Manifest, e.loc(), e.now()))
+			v := catalogView(a.Name, a.Version, a.Manifest, e.loc(), e.now())
+			for _, pj := range projs {
+				if apps.Fits(a.Manifest, pj.p) {
+					v.Fits = append(v.Fits, pj.name)
+				}
+			}
+			out = append(out, v)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
+}
+
+// namedProject is one project as the apps engine reads it.
+type namedProject struct {
+	name string
+	p    needs.Project
+}
+
+// appsProjects reads every project once, sorted by name, for the catalog's
+// fits: the engine's own adapter (local reads only, no AWS call). A project it
+// cannot read is left out.
+func (s *Server) appsProjects() []namedProject {
+	if s.Profiles == nil {
+		return nil
+	}
+	var out []namedProject
+	for _, c := range s.Profiles.All() {
+		if p, err := s.Apps.project(c.Name); err == nil {
+			out = append(out, namedProject{name: c.Name, p: p})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
 }
 
 // handleProjectApps serves everything under /api/projects/{p}/apps.
@@ -1540,6 +1570,8 @@ type appCatalogView struct {
 	Sources  []appSourceView  `json:"sources"`
 	Steps    []appMapStep     `json:"steps"`
 	Params   []appParamView   `json:"params"`
+	// Fits: the projects where the app's needs can be met (apps.Fits), sorted.
+	Fits []string `json:"fits"`
 }
 
 func paramsView(m *manifest.Manifest, stored string) []appParamView {
@@ -1556,7 +1588,7 @@ func paramsView(m *manifest.Manifest, stored string) []appParamView {
 
 func catalogView(name, version string, m *manifest.Manifest, loc *time.Location, now time.Time) appCatalogView {
 	v := appCatalogView{App: name, Version: version, Summary: m.Summary, Schedule: scheduleView(m.Schedule, "", loc, now),
-		Sources: []appSourceView{}, Steps: []appMapStep{}, Params: paramsView(m, "")}
+		Sources: []appSourceView{}, Steps: []appMapStep{}, Params: paramsView(m, ""), Fits: []string{}}
 	for n, src := range m.Sources {
 		sv := appSourceView{Name: n, Label: src.Label, Actions: []string{}, Egress: append([]string{}, src.Egress...)}
 		if src.AWS != nil {

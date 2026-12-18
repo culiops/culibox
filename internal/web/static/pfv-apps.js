@@ -92,8 +92,10 @@ function pfappInput() {
   return { show: pfappModel().show };
 }
 
-function pfappLoadCatalog() {
-  if (pfappCatalog !== null) return Promise.resolve();
+// pfappLoadCatalog: read GET /api/apps once; force reads it again (the Library: which projects an app fits moves with them). A failed
+// read keeps what was read.
+function pfappLoadCatalog(force) {
+  if (pfappCatalog !== null && force !== true) return Promise.resolve();
   if (!pfappCatalogAsk) {
     pfappCatalogAsk = api("/api/apps", { credentials: "same-origin" }).then((v) => {
       pfappCatalog = v && Array.isArray(v.apps) ? v.apps.filter((a) => a && typeof a === "object") : [];

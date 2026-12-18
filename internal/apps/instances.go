@@ -1432,3 +1432,25 @@ func (s *Service) pauseLocked(in store.Instance, reason, grownTo string) error {
 	}
 	return nil
 }
+
+// Fits says whether the project can run app m as it stands: preview's
+// resolver with no picks has nothing unmet (connections, websites, the agent
+// account), and an app that reads AWS has at least one AWS source on (a
+// source waiting for a pick is on). Local reads only (p is already read).
+func Fits(m *manifest.Manifest, p needs.Project) bool {
+	if m == nil {
+		return false
+	}
+	res, err := needs.Resolve(m, p, nil)
+	if err != nil || len(res.Unmet) > 0 {
+		return false
+	}
+	reads, on := false, false
+	for _, st := range res.Sources {
+		if m.Sources[st.Name].AWS != nil {
+			reads = true
+			on = on || st.On
+		}
+	}
+	return !reads || on
+}

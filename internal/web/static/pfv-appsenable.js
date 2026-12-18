@@ -277,22 +277,40 @@ function pfappenFind(root, key) {
   return null;
 }
 
-// --- the Library's way in when no project fits --------------------------------------------------------------------------------------------
+// --- the Library's way in: the projects the app fits ------------------------------------------------------------------------------------
 
-// pfappenLibraryOffer: the Library app row's "Create a project for this app", or null: only for an app that is on nowhere and asks for AWS
-// when no project has an AWS connection (appsEnFit), and only once the catalog is read (librarypage.js loadLibrary reads it first).
+// pfappenLibraryOffer: the Library app row's way to turn the app on, or null, once the catalog is read (librarypage.js loadLibrary reads it
+// first): "Turn on in <project>" for each project the app fits and is not on (appsEnFit, from the server's fits), else, when no project fits
+// and it is on nowhere, "Create a project for this app".
 function pfappenLibraryOffer(entry) {
   if (!entry || entry.kind !== "app" || typeof entry.name !== "string" || entry.name === "") return null;
-  if (Array.isArray(entry.on_in) && entry.on_in.length > 0) return null;
   const cat = typeof pfappCatalog !== "undefined" && Array.isArray(pfappCatalog) ? pfappCatalog : null;
   if (!cat) return null;
-  const fit = appsEnFit(cat.find((a) => a && a.app === entry.name), typeof profiles !== "undefined" ? profiles : [],
-    typeof awscEntries !== "undefined" ? awscEntries : []);
-  if (!fit.offer) return null;
-  const b = pfappenMk("button", "link", PFAPPEN_CREATE);
-  b.type = "button";
-  b.onclick = () => pfappenCreateProject(entry.name, fit.conn);
-  return b;
+  const fit = appsEnFit(cat.find((a) => a && a.app === entry.name), entry.on_in, typeof awscEntries !== "undefined" ? awscEntries : []);
+  if (fit.create) {
+    const b = pfappenMk("button", "link", PFAPPEN_CREATE);
+    b.type = "button";
+    b.onclick = () => pfappenCreateProject(entry.name, fit.conn);
+    return b;
+  }
+  if (fit.turnOn.length === 0) return null;
+  const wrap = pfappenMk("span", "appen-fits", "");
+  for (const project of fit.turnOn) {
+    const b = pfappenMk("button", "link", "Turn on in " + project);
+    b.type = "button";
+    b.onclick = () => pfappenTurnOnIn(project, entry.name);
+    wrap.appendChild(b);
+  }
+  if (fit.more > 0) wrap.appendChild(pfappenMk("span", "muted", "and " + fit.more + " more"));
+  return wrap;
+}
+
+// pfappenTurnOnIn: the project's page at its Apps block (pfv-apps.js pfappOpenFromLibrary), then this dialog on it. A page that was not
+// shown (the person kept unsaved changes) opens no dialog.
+async function pfappenTurnOnIn(project, app) {
+  if (typeof pfappOpenFromLibrary !== "function") return false;
+  if ((await pfappOpenFromLibrary({ on_in: [project] })) !== "opened") return false;
+  return pfappenOpen("enable", project, app, "");
 }
 
 // pfappenCreateProject: the New project page, seeded with the app's name and the one AWS connection that fits; once it is created, this

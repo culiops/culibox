@@ -236,6 +236,21 @@ test("apps unavailable: the block says so in the server's words", async () => {
   assert.deepStrictEqual(texts(apps(t), "pfapp-unavail"), ["Apps are not available: the apps store could not be opened (the CuliBox log says why)"]);
 });
 
+test("the catalog is read once; a forced read asks again and replaces it, and a failed one keeps what was read", async () => {
+  const t = page({ catalog: [{ app: "a", fits: [] }] });
+  await t.run("pfappLoadCatalog")();
+  await t.run("pfappLoadCatalog")();
+  assert.strictEqual(t.box.gets.filter((g) => g[0] === "/api/apps").length, 1);
+  t.box.catalog = [{ app: "a", fits: ["infra-prod"] }];
+  await t.run("pfappLoadCatalog")(true);
+  assert.strictEqual(t.box.gets.filter((g) => g[0] === "/api/apps").length, 2);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.run("pfappCatalog"))), [{ app: "a", fits: ["infra-prod"] }]);
+  const api = t.box.api;
+  t.box.api = async (p, o) => { if (p === "/api/apps") throw new Error("down"); return api(p, o); };
+  await t.run("pfappLoadCatalog")(true);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.run("pfappCatalog"))), [{ app: "a", fits: ["infra-prod"] }]);
+});
+
 test("a catalog app that is not on is listed; Turn on is F3's (no button until its hook is there)", async () => {
   const t = await show({ catalog: [{ app: "tag-audit", summary: "Find untagged resources", version: "1.0.0" }] });
   const sec = apps(t);

@@ -252,28 +252,41 @@ test("settings: the stored value, else the default; typed values are kept; numbe
   assert.deepStrictEqual(M.appsEnParamValues(st), { params: null, err: "Weeks of history must be a number" });
 });
 
-// ---- the Library's way in when no project fits -------------------------------------------------------------------------------------------
+// ---- the Library's way in: the projects the app fits (GET /api/apps fits, the server's resolver) -------------------------------------------
 
-const catApp = (over) => Object.assign({ app: "cost-watch", sources: [{ name: "aws", aws_actions: ["ce:GetCostAndUsage"], egress: [] }] }, over);
+const catApp = (over) => Object.assign({ app: "cost-watch", sources: [{ name: "aws", aws_actions: ["ce:GetCostAndUsage"], egress: [] }], fits: [] }, over);
+const NONE = { create: false, turnOn: [], more: 0, conn: "" };
 
-test("no project has an AWS connection: offer a project for the app, named after it, with the one connection Credentials has", () => {
-  const f = M.appsEnFit(catApp(), [{ name: "web", aws_connections: [] }, { name: "docs" }], [{ name: "prod", mode: "" }]);
-  assert.deepStrictEqual(f, { offer: true, conn: "prod" });
+test("no project fits: offer a project for the app, named after it, with the one connection Credentials has", () => {
+  const f = M.appsEnFit(catApp(), [], [{ name: "prod", mode: "" }]);
+  assert.deepStrictEqual(f, { create: true, turnOn: [], more: 0, conn: "prod" });
   assert.deepStrictEqual(M.appsEnSeed("cost-watch", f.conn), { name: "cost-watch", aws_connections: ["prod"], note: "For the app cost-watch, with the AWS connection prod." });
-  // sso_direct fits too.
-  assert.deepStrictEqual(M.appsEnFit(catApp(), [], [{ name: "me", mode: "sso_direct" }]), { offer: true, conn: "me" });
+  // sso_direct can serve it too; a kind the engine does not know cannot.
+  assert.strictEqual(M.appsEnFit(catApp(), [], [{ name: "me", mode: "sso_direct" }]).conn, "me");
+  assert.strictEqual(M.appsEnFit(catApp(), [], [{ name: "x", mode: "static_keys" }]).conn, "");
+  // A catalog entry from an older server (no fits) reads as none.
+  assert.strictEqual(M.appsEnFit(catApp({ fits: undefined }), [], []).create, true);
 });
 
-test("several connections in Credentials, or none: no connection is filled in", () => {
-  assert.deepStrictEqual(M.appsEnFit(catApp(), [], [{ name: "a" }, { name: "b", mode: "sso_direct" }]), { offer: true, conn: "" });
-  assert.deepStrictEqual(M.appsEnFit(catApp(), [], []), { offer: true, conn: "" });
+test("several connections in Credentials, none, or an app that reads no AWS: no connection is filled in", () => {
+  assert.deepStrictEqual(M.appsEnFit(catApp(), [], [{ name: "a" }, { name: "b", mode: "sso_direct" }]), { create: true, turnOn: [], more: 0, conn: "" });
+  assert.deepStrictEqual(M.appsEnFit(catApp(), [], []), { create: true, turnOn: [], more: 0, conn: "" });
+  const web = catApp({ sources: [{ name: "gh", aws_actions: [], egress: ["api.github.com"] }] });
+  assert.deepStrictEqual(M.appsEnFit(web, [], [{ name: "prod" }]), { create: true, turnOn: [], more: 0, conn: "" });
   assert.deepStrictEqual(M.appsEnSeed("cost-watch", ""), { name: "cost-watch", aws_connections: [], note: "For the app cost-watch." });
 });
 
-test("a project with an AWS connection fits, and an app that needs no AWS fits every project: nothing is offered", () => {
-  assert.deepStrictEqual(M.appsEnFit(catApp(), [{ name: "infra", aws_connections: ["prod"] }], [{ name: "prod" }]), { offer: false, conn: "" });
-  assert.deepStrictEqual(M.appsEnFit(catApp({ sources: [{ name: "gh", aws_actions: [], egress: ["api.github.com"] }] }), [], []), { offer: false, conn: "" });
-  assert.deepStrictEqual(M.appsEnFit(null, [], []), { offer: false, conn: "" });
+test("projects fit: Turn on in each (three at most, then a count), never Create", () => {
+  assert.deepStrictEqual(M.appsEnFit(catApp({ fits: ["infra"] }), [], [{ name: "prod" }]), { create: false, turnOn: ["infra"], more: 0, conn: "" });
+  assert.deepStrictEqual(M.appsEnFit(catApp({ fits: ["a", "b", "c", "d", "e"] }), [], []), { create: false, turnOn: ["a", "b", "c"], more: 2, conn: "" });
+  assert.deepStrictEqual(M.appsEnFit(catApp({ fits: ["a", 7, "", null, "b"] }), [], []), { create: false, turnOn: ["a", "b"], more: 0, conn: "" });
+});
+
+test("on somewhere: no Create; Turn on only in the other projects it fits", () => {
+  assert.deepStrictEqual(M.appsEnFit(catApp({ fits: ["infra", "web"] }), ["infra"], []), { create: false, turnOn: ["web"], more: 0, conn: "" });
+  assert.deepStrictEqual(M.appsEnFit(catApp({ fits: ["infra"] }), ["infra"], []), NONE);
+  assert.deepStrictEqual(M.appsEnFit(catApp(), ["old"], []), NONE);
+  assert.deepStrictEqual(M.appsEnFit(null, [], []), NONE);
 });
 
 // ---- words and the page -------------------------------------------------------------------------------------------------------------------

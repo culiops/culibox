@@ -463,7 +463,7 @@ test("an app row gets F3's Create a project for this app after its link, once th
   let catalog = null;
   const p = page({
     api: async () => { order.push("library"); return { entries: [app] }; },
-    pfappLoadCatalog: async () => { order.push("catalog"); catalog = [{ app: "weekly" }]; },
+    pfappLoadCatalog: async (force) => { order.push("catalog" + (force === true ? ":fresh" : "")); catalog = [{ app: "weekly" }]; },
     pfappenLibraryOffer: (e) => {
       order.push("offer:" + e.name + ":" + (catalog ? "read" : "unread"));
       const b = p.doc.createElement("button");
@@ -473,7 +473,7 @@ test("an app row gets F3's Create a project for this app after its link, once th
     },
   });
   await p.lex("loadLibrary")();
-  assert.deepStrictEqual(order, ["library", "catalog", "offer:weekly:read"]);
+  assert.deepStrictEqual(order, ["library", "catalog:fresh", "offer:weekly:read"], "read fresh each time: which projects fit moves with them");
   const row = p.body.querySelectorAll("section.sec")[3].querySelectorAll("tbody.crow")[0];
   assert.deepStrictEqual(row.querySelectorAll("button").map((b) => b.textContent), ["Turn on from the project's Apps block", "Create a project for this app"]);
   // With no app in the Library, the catalog is not asked for.

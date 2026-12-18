@@ -334,11 +334,12 @@ test("a tick keeps the keyboard on the box after the dialog is drawn again", asy
 
 // ---- the Library's way in when no project fits -------------------------------------------------------------------------------------------
 
-const CAT = [{ app: "cost-watch", summary: "Weekly cost findings", sources: [{ name: "aws", aws_actions: ["ce:GetCostAndUsage"], egress: [] }] }];
+const CAT = [{ app: "cost-watch", summary: "Weekly cost findings", sources: [{ name: "aws", aws_actions: ["ce:GetCostAndUsage"], egress: [] }], fits: [] }];
 const ENTRY = { name: "cost-watch", kind: "app", on_in: [] };
+const catFits = (fits) => [Object.assign({}, CAT[0], { fits })];
 
-test("Library: no project has an AWS connection: Create a project for this app opens New project seeded, then this dialog on it", async () => {
-  const t = page({ pfappCatalog: CAT, profiles: [{ name: "web", aws_connections: [] }], awscEntries: [{ name: "prod", mode: "" }] });
+test("Library: no project fits: Create a project for this app opens New project seeded, then this dialog on it", async () => {
+  const t = page({ pfappCatalog: CAT, awscEntries: [{ name: "prod", mode: "" }] });
   const b = t.run("pfappenLibraryOffer")(ENTRY);
   assert.ok(b);
   assert.strictEqual(b.textContent, "Create a project for this app");
@@ -358,11 +359,39 @@ test("Library: no project has an AWS connection: Create a project for this app o
   assert.strictEqual(t.box.previews[0].path, "/api/projects/cost-watch-2/apps/cost-watch/preview");
 });
 
-test("Library: nothing is offered when a project fits, when the app is on somewhere, or before the catalog is read", () => {
-  const fits = page({ pfappCatalog: CAT, profiles: [{ name: "infra", aws_connections: ["prod"] }] });
-  assert.strictEqual(fits.run("pfappenLibraryOffer")(ENTRY), null);
-  const on = page({ pfappCatalog: CAT });
+test("Library: projects fit: Turn on in <project> opens that project's Apps block, then this dialog on it", async () => {
+  const opened = [];
+  const t = page({ pfappCatalog: catFits(["infra", "web"]), pfappOpenFromLibrary: async (e) => { opened.push(JSON.parse(JSON.stringify(e))); return "opened"; } });
+  const n = t.run("pfappenLibraryOffer")(ENTRY);
+  assert.ok(n);
+  const bs = n.all("button", []);
+  assert.deepStrictEqual(bs.map((b) => [b.textContent, b.className, b.type]), [["Turn on in infra", "link", "button"], ["Turn on in web", "link", "button"]]);
+  assert.ok(!/Create a project|more/.test(n.textContent), n.textContent);
+  await bs[1].onclick();
+  await tick();
+  assert.deepStrictEqual(opened, [{ on_in: ["web"] }]);
+  assert.strictEqual(t.dlg.open, true);
+  assert.strictEqual(t.els["appen-title"].textContent, "Turn on cost-watch in web");
+  assert.strictEqual(t.box.previews[0].path, "/api/projects/web/apps/cost-watch/preview");
+  // The project page could not be shown (a leave refused): no dialog.
+  const r = page({ pfappCatalog: catFits(["infra"]), pfappOpenFromLibrary: async () => "refused" });
+  await r.run("pfappenLibraryOffer")(ENTRY).all("button", [])[0].onclick();
+  await tick();
+  assert.strictEqual(r.dlg.open, false);
+});
+
+test("Library: more than three projects fit: three links and how many more", () => {
+  const t = page({ pfappCatalog: catFits(["a", "b", "c", "d"]) });
+  const n = t.run("pfappenLibraryOffer")(ENTRY);
+  assert.deepStrictEqual(n.all("button", []).map((b) => b.textContent), ["Turn on in a", "Turn on in b", "Turn on in c"]);
+  assert.ok(n.textContent.endsWith("and 1 more"), n.textContent);
+});
+
+test("Library: nothing is offered when the app is on in every project it fits, before the catalog is read, or for another kind", () => {
+  const on = page({ pfappCatalog: catFits(["infra"]) });
   assert.strictEqual(on.run("pfappenLibraryOffer")(Object.assign({}, ENTRY, { on_in: ["infra"] })), null);
+  const onNoFit = page({ pfappCatalog: CAT });
+  assert.strictEqual(onNoFit.run("pfappenLibraryOffer")(Object.assign({}, ENTRY, { on_in: ["old"] })), null);
   const unread = page({ pfappCatalog: null });
   assert.strictEqual(unread.run("pfappenLibraryOffer")(ENTRY), null);
   const other = page({ pfappCatalog: CAT });

@@ -206,20 +206,31 @@ function appsEnView(st) {
   return v;
 }
 
-// --- the Library's way in when no project fits ---------------------------------------------------------------------------------------------
+// --- the Library's way in: the projects the app fits ------------------------------------------------------------------------------------
 
-// appsEnFit: should the Library offer "Create a project for this app"? catalogApp is a GET /api/apps entry, projects the GET /api/profiles rows,
-// conns the Credentials AWS connections (/api/meta aws_connections). Offered when the app has a source that asks for AWS and no project has
-// an AWS connection (a source the project cannot serve is off, spec §5.2). conn: the one connection that could serve it, "" for none or
-// several (the person adds one on the project page).
-function appsEnFit(catalogApp, projects, conns) {
+// APPS_EN_FIT_MAX: how many "Turn on in <project>" links an app row shows; the rest are a count.
+const APPS_EN_FIT_MAX = 3;
+
+// appsEnFit: what the Library offers for an app. catalogApp is a GET /api/apps entry: its fits are the projects where the app's needs can
+// be met (the server's resolver, preview's, with no pick). onIn: the projects it is on. conns: the Credentials AWS connections (/api/meta
+// aws_connections). turnOn: the projects it fits and is not on yet (APPS_EN_FIT_MAX at most, more: how many are left out); create: no
+// project fits and it is on nowhere, so "Create a project for this app", with conn the one connection that could serve an app that reads
+// AWS ("" for none or several: the person adds one on the project page).
+function appsEnFit(catalogApp, onIn, conns) {
+  const out = { create: false, turnOn: [], more: 0, conn: "" };
   const a = catalogApp && typeof catalogApp === "object" ? catalogApp : null;
-  const needsAWS = !!a && appsEnArr(a.sources).some((s) => s && appsEnArr(s.aws_actions).length > 0);
-  if (!needsAWS) return { offer: false, conn: "" };
-  const fits = appsEnArr(projects).some((p) => p && appsEnArr(p.aws_connections).length > 0);
-  if (fits) return { offer: false, conn: "" };
+  if (!a) return out;
+  const on = appsEnArr(onIn);
+  const fits = appsEnArr(a.fits).filter((n) => typeof n === "string" && n !== "");
+  const free = fits.filter((n) => !on.includes(n));
+  out.turnOn = free.slice(0, APPS_EN_FIT_MAX);
+  out.more = free.length - out.turnOn.length;
+  if (fits.length > 0 || on.length > 0) return out;
+  out.create = true;
+  const readsAWS = appsEnArr(a.sources).some((s) => s && appsEnArr(s.aws_actions).length > 0);
   const usable = appsEnArr(conns).filter((c) => c && appsEnStr(c.name) !== "" && (appsEnStr(c.mode) === "" || c.mode === "sso_direct"));
-  return { offer: true, conn: usable.length === 1 ? usable[0].name : "" };
+  if (readsAWS && usable.length === 1) out.conn = usable[0].name;
+  return out;
 }
 
 // appsEnSeed: what the New project page starts with for the app (pfv-new.js pfvNew's seed).
