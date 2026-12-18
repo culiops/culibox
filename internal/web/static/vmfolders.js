@@ -146,11 +146,11 @@ function vmfStrip(view, n) {
   return null;
 }
 
-// vmfPendingNote: the line under a pending strip. With none running the sentence is M9.6's own "No box sessions are running."
+// vmfPendingNote: the line under a pending strip. With none running the sentence is M9.6's "No box sessions or app runs are running." (the server's list names app runs too).
 function vmfPendingNote(view) {
   const n = (view.running_boxed || []).length;
-  const tail = n === 0 ? "No box sessions are running." :
-    "The " + (n === 1 ? "1 session running in a box ends" : n + " sessions running in boxes end") + "; host sessions keep running.";
+  const tail = n === 0 ? "No box sessions or app runs are running." :
+    "The " + (n === 1 ? "1 session or app run running in a box ends" : n + " sessions or app runs running in boxes end") + "; host sessions keep running.";
   return "Applying restarts the box VM, about 20 s. " + tail;
 }
 

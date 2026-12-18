@@ -410,7 +410,7 @@ func TestApplyJobStepsAndFailure(t *testing.T) {
 	if strings.Join(got, ",") != "done,failed,not_run" || j.Error != "The VM did not start within 2 minutes." || j.Detail == "" || j.State != "failed" {
 		t.Fatalf("%+v", j)
 	}
-	if j.Steps[0].Sub != "No box sessions were running" {
+	if j.Steps[0].Sub != "No box sessions or app runs were running" {
 		t.Fatalf("sub %q", j.Steps[0].Sub)
 	}
 	f.ctl.failStart = errors.New("boom")

@@ -30,11 +30,11 @@ const (
 	subCheck = "The firewall and folder checks that run after every start"
 )
 
-// endedLine is the stop step's text: which sessions the stop ends.
+// endedLine is the stop step's text: which sessions and app runs the stop ends.
 func endedLine(names []string) string {
 	switch len(names) {
 	case 0:
-		return "No box sessions were running"
+		return "No box sessions or app runs were running"
 	case 1:
 		return names[0] + " ended"
 	}

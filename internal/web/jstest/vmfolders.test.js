@@ -69,7 +69,7 @@ const PENDING = {
 test("M9.3 pending: strip without a dot, only the non-zero parts, the Apply button, the sessions line", () => {
   const m = vmfModel(PENDING);
   assert.deepStrictEqual(m.strip, { dot: false, status: "Changes not applied yet", detail: "1 added, 1 removed. The box VM still sees the old list.", action: "Apply (restart box VM)" });
-  assert.strictEqual(m.note, "Applying restarts the box VM, about 20 s. The 2 sessions running in boxes end; host sessions keep running.");
+  assert.strictEqual(m.note, "Applying restarts the box VM, about 20 s. The 2 sessions or app runs running in boxes end; host sessions keep running.");
   const [, added, removed] = m.rows;
   assert.strictEqual(added.chip, "Added · not applied");
   assert.strictEqual(removed.chip, "Removed · not applied");
@@ -109,8 +109,8 @@ test("a data folder and list changes together: the parts, then the one extra sen
 
 test("the sessions line with none running says so; with one it is singular", () => {
   const n = (names) => vmfModel(Object.assign({}, PENDING, { running_boxed: names })).note;
-  assert.strictEqual(n([]), "Applying restarts the box VM, about 20 s. No box sessions are running.");
-  assert.strictEqual(n(["a"]), "Applying restarts the box VM, about 20 s. The 1 session running in a box ends; host sessions keep running.");
+  assert.strictEqual(n([]), "Applying restarts the box VM, about 20 s. No box sessions or app runs are running.");
+  assert.strictEqual(n(["a"]), "Applying restarts the box VM, about 20 s. The 1 session or app run running in a box ends; host sessions keep running.");
 });
 
 test("while the VM restarts the header Add folder waits and the helper is gone (M9.7)", () => {
