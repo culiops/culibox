@@ -497,10 +497,21 @@ func needOne(res sql.Result) error {
 	return nil
 }
 
-// DeleteInstance removes the instance with its runs, steps and ledger rows.
-// ErrBusy while it has a running run, ErrNotFound for an unknown id.
-func (s *Store) DeleteInstance(id string) error {
+// DeleteInstance removes the instance with its runs and steps. Its ledger is the person's money limit, so it is not simply dropped:
+// the rows of month ("2006-01", the month of the caller's clock, the one the ledger is written and read in) are kept under the app's own
+// key, goneKey(project, app), and MonthUSD adds them to the spending of the next instance of the same app in the same project, so
+// deleting an app and turning it on again does not reset the month's paid-API ceiling. Several deletes in a month add up in the same
+// rows (a trial row stays a trial row). The older months go, the instance's own and the kept ones of this app. month "" keeps nothing
+// (the take-back of an instance just made). ErrBusy while it has a running run, ErrNotFound for an unknown id.
+func (s *Store) DeleteInstance(id, month string) error {
 	return s.tx(func(tx *sql.Tx) error {
+		var project, app string
+		if err := tx.QueryRow(`SELECT project, app FROM instances WHERE id = ?`, id).Scan(&project, &app); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
 		var running int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM runs WHERE instance_id = ? AND state = 'running'`, id).Scan(&running); err != nil {
 			return err
@@ -514,8 +525,25 @@ func (s *Store) DeleteInstance(id string) error {
 		if _, err := tx.Exec(`DELETE FROM runs WHERE instance_id = ?`, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ?`, id); err != nil {
-			return err
+		gone := goneKey(project, app)
+		if month == "" {
+			if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ?`, id); err != nil {
+				return err
+			}
+		} else {
+			// The kept rows of earlier months are no longer this month's spend.
+			if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ? AND month <> ?`, gone, month); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO ledger (instance_id, month, source, requests, usd, trial)
+  SELECT ?, month, source, requests, usd, trial FROM ledger WHERE instance_id = ? AND month = ? AND true
+  ON CONFLICT(instance_id, month, source, trial) DO UPDATE SET requests = requests + excluded.requests, usd = usd + excluded.usd`,
+				gone, id, month); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ?`, id); err != nil {
+				return err
+			}
 		}
 		res, err := tx.Exec(`DELETE FROM instances WHERE id = ?`, id)
 		if err != nil {
@@ -524,6 +552,10 @@ func (s *Store) DeleteInstance(id string) error {
 		return needOne(res)
 	})
 }
+
+// goneKey is the ledger key of the spending a deleted app left in a month: it belongs to the project and app, not to an instance id
+// (a new Enable makes a new id). The same text is built in SQL by MonthUSD.
+func goneKey(project, app string) string { return "gone:" + project + "/" + app }
 
 // ---- runs ----
 
@@ -1083,10 +1115,14 @@ func (s *Store) HasLedger(instanceID, source string) (bool, error) {
 }
 
 // MonthUSD is the total usd the ledger holds for the instance in month
-// ("2006-01"), across sources. 0 when there is nothing.
+// ("2006-01"), across sources, trial or not, with what an earlier instance of
+// the same project and app spent in that month before it was deleted (see
+// DeleteInstance). Every reader of the month's total (the ceiling check, the
+// pause, the card) goes through here. 0 when there is nothing.
 func (s *Store) MonthUSD(instanceID, month string) (float64, error) {
 	var usd float64
-	err := s.db.QueryRow(`SELECT COALESCE(SUM(usd), 0) FROM ledger WHERE instance_id = ? AND month = ?`, instanceID, month).Scan(&usd)
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(usd), 0) FROM ledger WHERE month = ? AND
+  (instance_id = ? OR instance_id = (SELECT 'gone:' || project || '/' || app FROM instances WHERE id = ?))`, month, instanceID, instanceID).Scan(&usd)
 	return usd, err
 }
 

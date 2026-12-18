@@ -1056,3 +1056,33 @@ func TestLibraryAppOnInReadsInstances(t *testing.T) {
 		t.Fatalf("no apps engine: on nowhere, got %v", got)
 	}
 }
+
+// An anchor click that downloads the export is a plain navigation (F5): the browser sends the cookie and Sec-Fetch-Site: same-origin
+// (or none for a typed address), and no Origin header. It must get the zip with its attachment headers; a cross-site one must not.
+func TestAppsExportByAnAnchorClick(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
+	g.keep(in, run.ID, "report", "report.md", "# r")
+	get := func(site string) *httptest.ResponseRecorder {
+		r := storeReq("GET", "/api/projects/proj/apps/fixture/export", "", "", credCookie)
+		if site != "" {
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+		return do(g.s.handleProjectApps, r)
+	}
+	for _, site := range []string{"same-origin", "none", ""} {
+		w := get(site)
+		if h := w.Header(); w.Code != 200 || h.Get("Content-Type") != "application/zip" ||
+			h.Get("Content-Disposition") != `attachment; filename="culibox-app-fixture.zip"` ||
+			h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-store" {
+			t.Fatalf("Sec-Fetch-Site %q: %d %v", site, w.Code, w.Header())
+		}
+		if _, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len())); err != nil {
+			t.Fatalf("Sec-Fetch-Site %q: not a zip: %v", site, err)
+		}
+	}
+	if w := get("cross-site"); w.Code == 200 {
+		t.Fatalf("a cross-site export was served: %d", w.Code)
+	}
+}

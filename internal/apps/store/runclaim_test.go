@@ -70,7 +70,7 @@ func TestInsertRunningClaimsOnlyALiveInstance(t *testing.T) {
 func TestInsertRunAfterDeleteInstanceIsRefused(t *testing.T) {
 	s, _ := openTemp(t)
 	s.InsertInstance(inst("i1", "proj", "app"))
-	if err := s.DeleteInstance("i1"); err != nil {
+	if err := s.DeleteInstance("i1", "2026-12"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.InsertRun(claim("r1", "i1", StateRunning)); !errors.Is(err, ErrNotFound) {

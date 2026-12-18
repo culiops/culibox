@@ -286,21 +286,22 @@ func TestDeleteInstanceRemovesItsRows(t *testing.T) {
 	s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: "now", State: StateSucceeded, AppVersion: "1"})
 	s.InsertStep(Step{RunID: "r1", Step: "s", Attempt: 1, State: StateSucceeded})
 	s.AddLedger("i1", "2026-12", "ce", 1, 0.01)
+	s.AddLedger("i1", "2026-11", "ce", 1, 0.01) // an older month goes with it; this month's is kept (ledgercarry_test.go)
 	s.InsertRun(Run{ID: "r2", InstanceID: "i2", Trigger: "now", State: StateSucceeded, AppVersion: "1"})
-	if err := s.DeleteInstance("i1"); err != nil {
+	if err := s.DeleteInstance("i1", "2026-12"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetInstance("i1"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("i1 still there: %v", err)
 	}
-	for table, want := range map[string]int{"runs": 1, "steps": 0, "ledger": 0} {
+	for table, want := range map[string]int{"runs": 1, "steps": 0, "ledger": 1} {
 		var n int
 		s.db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n)
 		if n != want {
 			t.Errorf("%s rows = %d, want %d", table, n, want)
 		}
 	}
-	if err := s.DeleteInstance("i1"); !errors.Is(err, ErrNotFound) {
+	if err := s.DeleteInstance("i1", "2026-12"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("second delete err = %v", err)
 	}
 }
@@ -309,7 +310,7 @@ func TestDeleteInstanceRefusedWhileRunning(t *testing.T) {
 	s, _ := openTemp(t)
 	insertApproved(t, s, inst("i1", "p", "a"))
 	s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: "now", State: StateRunning, AppVersion: "1", NeedsHash: "h1"})
-	if err := s.DeleteInstance("i1"); !errors.Is(err, ErrBusy) {
+	if err := s.DeleteInstance("i1", "2026-12"); !errors.Is(err, ErrBusy) {
 		t.Errorf("delete while running err = %v, want ErrBusy", err)
 	}
 	if _, err := s.GetInstance("i1"); err != nil {

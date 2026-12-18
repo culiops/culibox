@@ -260,7 +260,7 @@ func TestAppsFindingsCached(t *testing.T) {
 	if n > 1 {
 		t.Fatalf("cache entries %d", n)
 	}
-	if err := g.st.DeleteInstance(in.ID); err != nil {
+	if err := g.st.DeleteInstance(in.ID, "2026-12"); err != nil {
 		t.Fatal(err)
 	}
 	g.call("GET", "/api/projects/proj/apps", "")

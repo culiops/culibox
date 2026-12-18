@@ -777,7 +777,7 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 		// written. The row comes once the delete is done, so the log does not
 		// end at app_enable and never claims a delete that failed (Delete
 		// writes nothing after a failed delete either).
-		if derr := s.cfg.Store.DeleteInstance(id); derr != nil {
+		if derr := s.cfg.Store.DeleteInstance(id, ""); derr != nil {
 			return store.Instance{}, fmt.Errorf("apps: the project was deleted while the app was turned on, and its new instance could not be removed: %w", derr)
 		}
 		if aerr := s.record(ActionDelete, project, app, systemActor, "project deleted while turning on"); aerr != nil {
@@ -1278,7 +1278,7 @@ func (s *Service) Delete(project, app, factsToken, actor string) error {
 	if err := s.record(ActionDelete, project, app, actor, detail); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was deleted: %w", err)
 	}
-	if err := s.cfg.Store.DeleteInstance(in.ID); err != nil {
+	if err := s.cfg.Store.DeleteInstance(in.ID, s.cfg.Now().Format("2006-01")); err != nil {
 		return err
 	}
 	if err := removeInstanceDir(dir); err != nil {
