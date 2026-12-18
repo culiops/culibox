@@ -807,7 +807,50 @@ func TestStartAppsRecordsUncountedSpendOfAPausedApp(t *testing.T) {
 	if rows := au.rowsOf(apps.ActionPaidUncounted); len(rows) != 1 || !strings.Contains(rows[0], "paused already (budget_ceiling)") {
 		t.Fatalf("app_paid_uncounted rows %v", rows)
 	}
-	if !logs.has(in.ID + ": a paid step cut off when CuliBox stopped had limits that could not be read") {
+	if !logs.has(in.ID+": a paid step cut off when CuliBox stopped had limits that could not be read") ||
+		!logs.has("is not counted (the app was paused already)") || logs.has("no longer in apps.db") {
+		t.Fatalf("not logged as paused already:\n%s", strings.Join(logs.lines, "\n"))
+	}
+}
+
+// Slice E round 4: an unreadable cut-off step whose app instance row is gone
+// is logged as such, not as "paused already", and writes no row.
+func TestStartAppsLogsUncountedSpendOfAGoneInstance(t *testing.T) {
+	d, _, au := appsTestDeps(t)
+	logs := &logRec{}
+	d.logf = logs.logf
+	eng := startApps(d)
+	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	if err := eng.Store.InsertRun(store.Run{ID: "aaaaaaaaaaaaaaa1", InstanceID: in.ID, Trigger: "schedule", State: store.StateRunning,
+		AppVersion: in.Version, NeedsHash: in.NeedsHash}); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Store.InsertStep(store.Step{RunID: "aaaaaaaaaaaaaaa1", Step: "collect", Attempt: 1, State: store.StateRunning,
+		PaidCaps: &store.PaidCaps{Sources: []store.PaidCap{{Source: "ce", Cap: 5, USDPerRequest: 0.01}}}}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Begin()
+	eng.Wait(5 * time.Second)
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(d.dataDir, "apps", "apps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`UPDATE steps SET paid_caps = '{bad' WHERE run_id = 'aaaaaaaaaaaaaaa1'`, `DELETE FROM instances WHERE id = '` + in.ID + `'`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	eng = startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	if rows := au.rowsOf(apps.ActionPaidUncounted); len(rows) != 0 {
+		t.Fatalf("app_paid_uncounted rows %v; want none for a gone instance", rows)
+	}
+	if logs.has("paused already") || logs.has("could not be written") {
+		t.Fatalf("logged as paused already or as a write failure:\n%s", strings.Join(logs.lines, "\n"))
+	}
+	if !logs.has(in.ID + ": a paid step cut off when CuliBox stopped had limits that could not be read from apps.db, so what it spent is not counted; the app instance is no longer in apps.db, so there is no app to pause or record it on") {
 		t.Fatalf("not logged:\n%s", strings.Join(logs.lines, "\n"))
 	}
 }

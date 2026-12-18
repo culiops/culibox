@@ -375,12 +375,19 @@ func startApps(d appsDeps) *appsEngine {
 		}
 		// One that was paused already is not paused again, but the spend
 		// it could not count stays on record when that pause ends by itself.
+		// One whose instance row is gone has no app to pause or record on.
 		for _, id := range o.Unreadable {
 			if slices.Contains(o.Paused, id) {
 				continue
 			}
-			logf("apps: instance %s: a paid step cut off when CuliBox stopped had limits that could not be read from apps.db, so what it spent is not counted (the app was paused already)", id)
-			if err := e.Svc.RecordUncountedSpend(id); err != nil {
+			const uncounted = "apps: instance %s: a paid step cut off when CuliBox stopped had limits that could not be read from apps.db, so what it spent is not counted"
+			err := e.Svc.RecordUncountedSpend(id)
+			if errors.Is(err, store.ErrNotFound) {
+				logf(uncounted+"; the app instance is no longer in apps.db, so there is no app to pause or record it on", id)
+				continue
+			}
+			logf(uncounted+" (the app was paused already)", id)
+			if err != nil {
 				logf("apps: the app_paid_uncounted row of instance %s could not be written: %v", id, err)
 			}
 		}
