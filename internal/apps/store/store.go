@@ -683,6 +683,42 @@ func (s *Store) ListRuns(instanceID string, limit int) ([]Run, error) {
 	return out, rows.Err()
 }
 
+// ListRunsBefore is the next page of ListRuns: at most limit runs of the
+// instance that come after the run `before` in ListRuns' order (newest
+// first). ErrNotFound when `before` is not a run of this instance.
+func (s *Store) ListRunsBefore(instanceID, before string, limit int) ([]Run, error) {
+	var at int64
+	var row int64
+	err := s.db.QueryRow(`SELECT created_at, rowid FROM runs WHERE id = ? AND instance_id = ?`, before, instanceID).Scan(&at, &row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	q := `SELECT ` + runCols + ` FROM runs WHERE instance_id = ? AND (created_at < ? OR (created_at = ? AND rowid < ?))
+  ORDER BY created_at DESC, rowid DESC`
+	args := []any{instanceID, at, at, row}
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // LatestTrial returns the newest trial run of an instance, in ListRuns'
 // order, whatever its state (ErrNotFound without one).
 func (s *Store) LatestTrial(instanceID string) (Run, error) {

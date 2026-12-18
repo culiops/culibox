@@ -1,0 +1,646 @@
+"use strict";
+// apprun.js (apps phase 1, task F4): the run history page and the run detail page of an app (#app-runs-page, a page of pagehost.js on
+// the desktop, a modal on the phone). The scripts run in a vm context with NO require (as the browser runs them): appsmodel.js,
+// apprunmodel.js, the REAL mdsafe.js and apprun.js, with the REAL vendored marked. DOMPurify cannot run in node (no DOM parser here), so a
+// stand-in records what it is handed and gives back, per test, a fragment of what DOMPurify could leave; the walk (mdsafe.js) then runs
+// on it for real. That the real DOMPurify leaves nothing that loads or runs is the browser check's (F7, carried in the task report).
+//
+// The fake elements are built for both halves: what apprun.js touches (text, class, children, click) and what mdsafe.js's walk touches
+// (attributes in order, localName, replaceWith, before, querySelectorAll("*")). Writing innerHTML, outerHTML or insertAdjacentHTML on any
+// of them throws: no text of the report, or of any server field, may become markup except through mdRenderFragment.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const STATIC = path.join(__dirname, "..", "static");
+const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
+const marked = require("../static/vendor/marked.min.js");
+
+class Text {
+  constructor(t) { this.text = String(t); this.parentNode = null; this.localName = "#text"; }
+  get textContent() { return this.text; }
+  remove() { if (this.parentNode) { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; } }
+}
+class Node {
+  constructor(tag, doc) {
+    this.localName = tag; this.ownerDocument = doc; this.attributes = []; this.children = []; this.parentNode = null; this.own = "";
+    this.listeners = {}; this.hidden = false; this.disabled = false; this.dataset = {}; this.open = false;
+  }
+  get tag() { return this.localName; }
+  get className() { return this.getAttribute("class") || ""; }
+  set className(v) { this.setAttribute("class", v); }
+  get id() { return this.getAttribute("id") || ""; }
+  set id(v) { this.setAttribute("id", v); }
+  get type() { return this.getAttribute("type") || ""; }
+  set type(v) { this.setAttribute("type", v); }
+  get href() { return this.getAttribute("href") || ""; }
+  set href(v) { this.setAttribute("href", v); }
+  get download() { return this.getAttribute("download") || ""; }
+  set download(v) { this.setAttribute("download", v); }
+  set innerHTML(v) { throw new Error("innerHTML written: " + String(v).slice(0, 80)); }
+  get innerHTML() { throw new Error("innerHTML read"); }
+  set outerHTML(v) { throw new Error("outerHTML written"); }
+  insertAdjacentHTML() { throw new Error("insertAdjacentHTML called"); }
+  get textContent() { return this.own + this.children.map((c) => c.textContent).join(""); }
+  set textContent(v) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this.own = String(v); }
+  getAttribute(n) { const a = this.attributes.find((x) => x.name === n); return a ? a.value : null; }
+  hasAttribute(n) { return this.getAttribute(n) !== null; }
+  setAttribute(n, v) { const a = this.attributes.find((x) => x.name === n); if (a) a.value = String(v); else this.attributes.push({ name: n, value: String(v) }); }
+  removeAttribute(n) { this.attributes = this.attributes.filter((x) => x.name !== n); }
+  appendChild(c) {
+    if (typeof c === "string") c = new Text(c);
+    if (c.localName === "#fragment") { for (const k of c.children.slice()) this.appendChild(k); return c; }
+    if (c.parentNode) c.remove();
+    c.parentNode = this;
+    this.children.push(c);
+    return c;
+  }
+  append(...cs) { for (const c of cs) this.appendChild(c); }
+  replaceChildren(...cs) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this.own = ""; this.append(...cs); }
+  remove() { if (this.parentNode) { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; } }
+  replaceWith(n) { const p = this.parentNode; const i = p.children.indexOf(this); this.remove(); if (n.parentNode) n.remove(); n.parentNode = p; p.children.splice(i, 0, n); }
+  before(n) { const p = this.parentNode; const i = p.children.indexOf(this); if (n.parentNode) n.remove(); n.parentNode = p; p.children.splice(i, 0, n); }
+  contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
+  // Elements in document order, as an array: apprun.js must not rely on that (a browser gives a NodeList), so it only ever reads them
+  // through Array.from. Only "*" is asked here (mdsafe.js's walk).
+  querySelectorAll(sel) {
+    assert.strictEqual(sel, "*", "only the walk's selector");
+    const out = [];
+    const visit = (n) => { for (const c of n.children) { if (c instanceof Node) { out.push(c); visit(c); } } };
+    visit(this);
+    return out;
+  }
+  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+  fire(t, init) { const ev = Object.assign({ type: t, preventDefault() { this.defaultPrevented = true; } }, init); for (const fn of this.listeners[t] || []) fn(ev); return ev; }
+  focus() { this.ownerDocument.activeElement = this; }
+  click() { if (this.disabled || this.getAttribute("aria-disabled") === "true") return; if (this.onclick) this.onclick({ target: this }); this.fire("click"); }
+  showModal() { this.open = true; }
+  close() { if (!this.open) return; this.open = false; this.fire("close"); }
+  all(pred, out = []) { for (const c of this.children) { if (!(c instanceof Node)) continue; if (pred(c)) out.push(c); c.all(pred, out); } return out; }
+}
+const hasCls = (cls) => (n) => n.className.split(/\s+/).includes(cls);
+const byCls = (root, cls) => root.all(hasCls(cls));
+const texts = (root, cls) => byCls(root, cls).map((n) => n.textContent);
+const btn = (root, label) => root.all((n) => n.tag === "button" && n.textContent.trim() === label)[0];
+const tick = async (n) => { for (let i = 0; i < (n || 6); i++) await new Promise((r) => setImmediate(r)); };
+
+const P = "/api/projects/infra-prod/apps/cost-watch";
+const RUN = (over) => Object.assign({ id: "fedcba9876543210", trigger: "trial", state: "succeeded", class: "ok",
+  created: "2026-12-18T14:00:00+07:00", started: "2026-12-18T14:00:05+07:00", ended: "2026-12-18T14:09:35+07:00", cost_usd: 0.42 }, over);
+const DETAIL = (over) => Object.assign({
+  run: RUN(), agent_retries: 0, check_result: "pass", has_report: true, declared_is_current: true,
+  steps: [
+    { step: "collect", attempt: 1, kind: "code", state: "succeeded", class: "ok", cost_usd: 0, paid_requests: 6, narrowed: true,
+      started: "2026-12-18T14:00:05+07:00", ended: "2026-12-18T14:01:05+07:00" },
+    { step: "think", attempt: 1, kind: "agent", state: "failed", class: "schema_invalid", reason: "the answer did not match its schema", cost_usd: 0.2, narrowed: true,
+      started: "2026-12-18T14:01:05+07:00", ended: "2026-12-18T14:04:05+07:00" },
+    { step: "think", attempt: 2, kind: "agent", state: "succeeded", class: "ok", cost_usd: 0.22, narrowed: true,
+      started: "2026-12-18T14:04:05+07:00", ended: "2026-12-18T14:08:05+07:00" },
+    { step: "check", attempt: 1, kind: "code", state: "skipped", text: "did not run: its condition was false", cost_usd: 0, narrowed: true },
+  ],
+  map: [
+    { id: "collect", kind: "code", inputs: [], files: [], state: "succeeded", class: "ok" },
+    { id: "think", kind: "agent", inputs: ["collect"], files: [], state: "succeeded", class: "ok" },
+    { id: "check", kind: "code", inputs: ["think"], when: "think.count > 0", files: [], state: "skipped", text: "did not run: its condition was false" },
+  ],
+  measured: {
+    hosts_reached: { "api.anthropic.com": 2 }, declared_hosts: ["api.anthropic.com"], paid: [], charged_usd: 0, agent_cost_usd: 0.42, agent_budget_usd: 1,
+    not_narrowed: [], declared_actions: { demo: ["ce:GetCostAndUsage"] },
+    mints: [{ connection: "prod", outcome: "minted", account_id: "123456789012", role_arn: "arn:aws:iam::123456789012:role/reader", full_access: false, count: 2 }],
+    mints_truncated: false,
+  },
+}, over);
+const CARD = (over) => Object.assign({ app: "cost-watch", project: "infra-prod", state: "trial", state_text: "Waiting for your trial and approval", problems: [] }, over);
+
+// A text response as fetch gives it: chunks through body.getReader, or only text() when chunks is null.
+function textRes(body, o) {
+  const opt = o || {};
+  const status = opt.status || 200;
+  const bytes = Buffer.from(String(body), "utf8");
+  const res = {
+    ok: status >= 200 && status < 300, status, statusText: "x",
+    headers: { get: (k) => (k === "Content-Length" && opt.length !== undefined ? String(opt.length) : null) },
+    json: async () => JSON.parse(String(body)),
+    text: async () => String(body),
+    cancelled: false,
+  };
+  if (opt.chunks !== null) {
+    const size = opt.chunk || 65536;
+    let at = 0;
+    res.body = {
+      getReader: () => ({
+        read: async () => { if (at >= bytes.length) return { done: true }; const v = new Uint8Array(bytes.subarray(at, at + size)); at += size; res.read = at; return { done: false, value: v }; },
+        cancel: () => { res.cancelled = true; return Promise.resolve(); },
+      }),
+      cancel: () => { res.cancelled = true; return Promise.resolve(); },
+    };
+  }
+  return res;
+}
+
+function page(over, o) {
+  const opts = o || {};
+  const doc = {};
+  const els = {};
+  for (const [id, tag] of [["app-runs-page", "dialog"], ["apprun-title", "h1"], ["apprun-desc", "p"], ["apprun-body", "div"], ["apprun-back", "button"]]) {
+    els[id] = new Node(tag, doc);
+    els[id].id = id;
+  }
+  Object.assign(doc, {
+    createElement: (t) => new Node(t, doc), createTextNode: (t) => new Text(t),
+    getElementById: (id) => els[id] || null,
+    addEventListener() {},
+  });
+  const box = Object.assign({
+    document: doc, Promise, JSON, Date, Math, Array, Object, Set, Map, String, Number, Error, Uint8Array, TextDecoder, isFinite, isNaN, encodeURIComponent,
+    console: { log() {}, warn() {}, error() {} },
+    marked, gets: [], posts: [], fetches: [], opened: [], back: [], reloads: [], hooks: {},
+    detail: DETAIL(), runsPages: { "": { runs: [RUN()] } }, card: CARD(), apiFail: null, postFail: null, postReply: null,
+    texts: {}, // path -> textRes
+    page: opts.phone ? "" : "app-runs-page",
+    sanitized: [],
+    // DOMPurify's stand-in: records what it is handed (the HTML marked made, and the config) and gives back the test's fragment.
+    purifyMake: null,
+    DOMPurify: { sanitize: (html, cfg) => { box.sanitized.push({ html, cfg }); return box.purifyMake ? box.purifyMake(html, doc) : frag(doc, el(doc, "p", {}, "rendered")); } },
+    api: async (p, opt) => {
+      const method = (opt && opt.method) || "GET";
+      if (method === "POST") { box.posts.push({ path: p, opt }); if (box.postFail) throw box.postFail; return box.postReply; }
+      box.gets.push([p, opt]);
+      if (box.apiFail && box.apiFail.test(p)) throw Object.assign(new Error("the server said no"), { status: 500 });
+      if (p === P) return { app: box.card };
+      const m = /^\/api\/projects\/infra-prod\/apps\/cost-watch\/runs\?limit=50(?:&before=([0-9a-f]+))?$/.exec(p);
+      if (m) return JSON.parse(JSON.stringify(box.runsPages[m[1] || ""] || { runs: [] }));
+      if (/\/runs\/[0-9a-f]{16}$/.test(p)) return JSON.parse(JSON.stringify(box.detail));
+      throw new Error("unexpected GET " + p);
+    },
+    fetch: async (p, opt) => {
+      box.fetches.push([p, opt]);
+      const r = box.texts[p];
+      if (!r) return textRes(JSON.stringify({ error: "this step kept no output", code: "no_output" }), { status: 404 });
+      return typeof r === "function" ? r() : r;
+    },
+    openDialog: (id) => { box.opened.push(id); els[id].open = true; return els[id]; },
+    currentPage: () => (els["app-runs-page"].open ? box.page : ""),
+    pfappRegisterHook: (name, fn) => { box.hooks[name] = fn; },
+    pfappOpenFromLibrary: async (entry) => { box.back.push(entry); els["app-runs-page"].close(); return "opened"; },
+    pfappReload: (name) => { box.reloads.push(name); },
+  }, over);
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  for (const f of ["appsmodel.js", "apprunmodel.js", "mdsafe.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  return { box, els, body: els["apprun-body"], run: (code) => new vm.Script(code).runInContext(ctx) };
+}
+function el(doc, tag, attrs, ...kids) {
+  const n = new Node(tag, doc);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+  for (const k of kids) n.append(k);
+  return n;
+}
+function frag(doc, ...kids) { const f = new Node("#fragment", doc); f.append(...kids); return f; }
+
+const openDetail = async (over, o) => { const t = page(over, o); t.box.hooks.runDetail(t.box.card, "fedcba9876543210"); await tick(); return t; };
+const openRuns = async (over, o) => { const t = page(over, o); t.box.hooks.runs(t.box.card); await tick(); return t; };
+const node = (t, step) => t.body.all((n) => n.tag === "button" && n.dataset.step === step)[0];
+
+// ---- hooks and the page -------------------------------------------------------------------------------------------------------------
+
+test("apprun.js registers the runDetail and runs hooks of the Apps card; runDetail opens the page on that run", async () => {
+  const t = page();
+  assert.strictEqual(typeof t.box.hooks.runDetail, "function");
+  assert.strictEqual(typeof t.box.hooks.runs, "function");
+  t.box.hooks.runDetail(CARD(), "fedcba9876543210");
+  await tick();
+  assert.deepStrictEqual(t.box.opened, ["app-runs-page"]);
+  assert.ok(t.box.gets.some(([p]) => p === P + "/runs/fedcba9876543210"), "the run is read");
+  assert.ok(t.box.gets.some(([p]) => p === P), "the card is read again, for Approve");
+  for (const [, opt] of t.box.gets) assert.strictEqual(opt && opt.credentials, "same-origin");
+  assert.strictEqual(t.els["apprun-title"].textContent, "Trial of cost-watch, Fri 18 Dec 14:00");
+  assert.strictEqual(t.els["apprun-desc"].textContent, "Project infra-prod. Times are host time.");
+});
+
+test("the real pfv-apps.js takes both hooks (runs is a hook name it knows)", () => {
+  const box = { document: { addEventListener() {} }, console, Set, Map, Object, Array, String, JSON, Promise, Date, Math, Error };
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  for (const f of ["appsmodel.js", "pfv-apps.js", "apprunmodel.js", "mdsafe.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  assert.strictEqual(new vm.Script('typeof pfappHooks.runDetail + " " + typeof pfappHooks.runs').runInContext(ctx), "function function");
+});
+
+// ---- history --------------------------------------------------------------------------------------------------------------------------
+
+test("the history: newest first as the server lists them, in plain words, with skipped_paused and skipped_vm_off said", async () => {
+  const t = await openRuns({ runsPages: { "": { runs: [
+    RUN({ id: "a000000000000001", trigger: "now" }),
+    { id: "a000000000000002", trigger: "schedule", state: "skipped", class: "skipped_vm_off", slot: "2026-12-14T07:00:00+07:00", created: "2026-12-14T07:00:01+07:00", cost_usd: 0 },
+    { id: "a000000000000003", trigger: "schedule", state: "skipped", class: "skipped_paused", slot: "2026-12-07T07:00:00+07:00", created: "2026-12-07T07:00:01+07:00", cost_usd: 0 },
+    RUN({ id: "a000000000000004", state: "failed", class: "crash", reason: "step collect exited 2" }),
+  ] } } });
+  assert.strictEqual(t.els["apprun-title"].textContent, "Runs of cost-watch");
+  assert.deepStrictEqual(t.box.gets.filter(([p]) => p.includes("/runs?")).map(([p]) => p), [P + "/runs?limit=50"]);
+  const rows = byCls(t.body, "apprun-run");
+  assert.strictEqual(rows.length, 4);
+  assert.deepStrictEqual(texts(rows[0], "apprun-run-when"), ["Fri 18 Dec 14:00 · Run now"]);
+  assert.deepStrictEqual(texts(rows[0], "apprun-run-out"), ["Finished"]);
+  assert.deepStrictEqual(texts(rows[0], "apprun-run-meta"), ["9 min 30 s · Agent cost $0.42"]);
+  assert.deepStrictEqual(texts(rows[1], "apprun-run-out"), ["Skipped, the box VM was off"]);
+  assert.deepStrictEqual(texts(rows[1], "apprun-run-when"), ["Mon 14 Dec 07:00 · Scheduled"]);
+  assert.deepStrictEqual(texts(rows[2], "apprun-run-out"), ["Skipped, the app was paused"]);
+  assert.deepStrictEqual(texts(rows[3], "apprun-run-reason"), ["step collect exited 2"]);
+  // A skipped slot has no detail: it is not a button.
+  assert.deepStrictEqual(rows.map((r) => r.tag), ["button", "div", "div", "button"]);
+  assert.ok(!btn(t.body, "Show more"), "no next cursor: no Show more");
+});
+
+test("Show more reads the next page with the before cursor, appends it, and is gone on the last page; one read at a time", async () => {
+  const first = { runs: Array.from({ length: 50 }, (_, i) => RUN({ id: "10000000000000" + String(i).padStart(2, "0") })), next: "1000000000000049" };
+  const t = await openRuns({ runsPages: { "": first, "1000000000000049": { runs: [RUN({ id: "0fffffffffffffff" })] } } });
+  assert.strictEqual(byCls(t.body, "apprun-run").length, 50);
+  const more = btn(t.body, "Show more");
+  assert.ok(more);
+  more.click();
+  more.click(); // a second press while the first is reading asks nothing more
+  await tick();
+  const asked = t.box.gets.filter(([p]) => p.includes("/runs?")).map(([p]) => p);
+  assert.deepStrictEqual(asked, [P + "/runs?limit=50", P + "/runs?limit=50&before=1000000000000049"]);
+  assert.strictEqual(byCls(t.body, "apprun-run").length, 51);
+  assert.ok(!btn(t.body, "Show more"));
+});
+
+test("a history row opens its run; All runs goes back to the list already read (not read again)", async () => {
+  const t = await openRuns();
+  byCls(t.body, "apprun-run")[0].click();
+  await tick();
+  assert.ok(t.box.gets.some(([p]) => p === P + "/runs/fedcba9876543210"));
+  assert.ok(byCls(t.body, "apprun-map").length === 1, "the detail is drawn");
+  btn(t.body, "All runs").click();
+  await tick();
+  assert.strictEqual(t.box.gets.filter(([p]) => p.includes("/runs?")).length, 1);
+  assert.strictEqual(byCls(t.body, "apprun-run").length, 1);
+});
+
+test("a history that cannot be read says so in the server's words; no runs says so", async () => {
+  let t = await openRuns({ apiFail: /\/runs\?/ });
+  assert.deepStrictEqual(texts(t.body, "apprun-err"), ["The runs could not be read: the server said no"]);
+  t = await openRuns({ runsPages: { "": { runs: [] } } });
+  assert.deepStrictEqual(texts(t.body, "apprun-empty"), ["No runs yet"]);
+});
+
+// ---- detail: the map --------------------------------------------------------------------------------------------------------------------
+
+test("the map: one node per step in order, each with its state, class, cost and duration", async () => {
+  const t = await openDetail();
+  const map = byCls(t.body, "apprun-map")[0];
+  assert.strictEqual(map.tag, "ol");
+  const nodes = map.all((n) => n.tag === "button");
+  assert.deepStrictEqual(nodes.map((n) => n.dataset.step), ["collect", "think", "check"]);
+  assert.deepStrictEqual(texts(map, "apprun-node-state"), ["Finished", "Finished", "did not run: its condition was false"]);
+  assert.deepStrictEqual(texts(map, "apprun-node-meta"), ["$0.00 · 1 min", "$0.42 · 7 min"]);
+  assert.deepStrictEqual(texts(map, "apprun-node-kind"), ["Code", "Agent", "Code"]);
+  assert.ok(nodes.every((n) => n.getAttribute("aria-pressed") === "false"));
+});
+
+test("tapping a node shows its reason and its output (read once, drawn as text); tapping it again closes it", async () => {
+  const out = P + "/runs/fedcba9876543210/output/think";
+  const t = await openDetail({ texts: { [out]: textRes('{"count":2,"note":"<img src=x onerror=alert(1)>"}') } });
+  node(t, "think").click();
+  await tick();
+  assert.strictEqual(node(t, "think").getAttribute("aria-pressed"), "true");
+  const panel = byCls(t.body, "apprun-panel")[0];
+  assert.ok(panel.textContent.includes("Attempt 1: Failed, the agent's answer had the wrong shape"), panel.textContent);
+  assert.ok(panel.textContent.includes("Reason: the answer did not match its schema"));
+  assert.ok(panel.textContent.includes("Attempt 2: Finished"));
+  assert.ok(panel.textContent.includes("Takes the output of collect"));
+  const pre = byCls(panel, "apprun-out")[0];
+  assert.strictEqual(pre.tag, "pre");
+  assert.strictEqual(pre.textContent, '{\n  "count": 2,\n  "note": "<img src=x onerror=alert(1)>"\n}');
+  assert.strictEqual(pre.children.length, 0, "the output is one text, no element");
+  assert.strictEqual(t.body.all((n) => n.tag === "img").length, 0);
+  assert.deepStrictEqual(t.box.fetches.filter(([p]) => p === out).map(([, o]) => o.credentials), ["same-origin"]);
+  // Closed and opened again: the output is not read twice.
+  node(t, "think").click();
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-panel").length, 0);
+  node(t, "think").click();
+  await tick();
+  assert.strictEqual(t.box.fetches.filter(([p]) => p === out).length, 1);
+});
+
+test("a repaint keeps the keyboard where it was: the tapped step, Show more, a run row", async () => {
+  const out = P + "/runs/fedcba9876543210/output/think";
+  const t = await openDetail({ texts: { [out]: textRes("{}") } });
+  node(t, "think").focus();
+  node(t, "think").click();
+  await tick();
+  assert.strictEqual(t.box.document.activeElement, node(t, "think"), "the new button of the same step has the focus");
+  assert.strictEqual(t.box.document.activeElement.getAttribute("aria-pressed"), "true");
+  const first = { runs: [RUN({ id: "1000000000000001" })], next: "1000000000000001" };
+  const h = await openRuns({ runsPages: { "": first, "1000000000000001": { runs: [RUN({ id: "1000000000000000" })], next: "1000000000000000" } } });
+  btn(h.body, "Show more").focus();
+  btn(h.body, "Show more").click();
+  await tick();
+  assert.strictEqual(h.box.document.activeElement, btn(h.body, "Show more"));
+});
+
+test("a step whose condition was false says so and asks for no output; a step that kept none says so", async () => {
+  const t = await openDetail();
+  node(t, "check").click();
+  await tick();
+  const panel = byCls(t.body, "apprun-panel")[0];
+  assert.ok(panel.textContent.includes("did not run: its condition was false"));
+  assert.ok(panel.textContent.includes("Runs when think.count > 0"));
+  assert.ok(panel.textContent.includes("No output: this step did not run"));
+  assert.ok(!t.box.fetches.some(([p]) => p.includes("/output/")));
+  node(t, "collect").click();
+  await tick();
+  assert.ok(byCls(t.body, "apprun-panel")[0].textContent.includes("This step kept no output"));
+});
+
+// ---- detail: the measurements -------------------------------------------------------------------------------------------------------
+
+test("the trial's measurements are drawn next to the declared ones: websites, credentials issued (never 'actions used'), money, agent budget", async () => {
+  const t = await openDetail();
+  const ms = byCls(t.body, "apprun-measures")[0];
+  assert.deepStrictEqual(texts(ms, "apprun-h2"), ["What the trial did"]);
+  assert.deepStrictEqual(texts(ms, "apprun-h3"), ["Websites", "AWS credentials issued", "Declared AWS actions", "Money charged", "Agent budget"]);
+  const all = ms.textContent;
+  assert.ok(all.includes("api.anthropic.com: declared, reached 2 times"));
+  assert.ok(all.includes("prod: 2 issued (role arn:aws:iam::123456789012:role/reader, account 123456789012)"));
+  assert.ok(all.includes("It does not count the AWS calls made with it."));
+  assert.ok(all.includes("demo: ce:GetCostAndUsage"));
+  assert.ok(all.includes("$0.42 used of $1.00 declared"));
+  assert.ok(!/actions? used/i.test(all), all);
+  assert.ok(!all.includes("Declared values are for today's settings"));
+});
+
+test("declared values of today and a cut credential list are said", async () => {
+  const d = DETAIL({ declared_is_current: false });
+  d.measured.mints_truncated = true;
+  const t = await openDetail({ detail: d });
+  const ms = byCls(t.body, "apprun-measures")[0];
+  assert.deepStrictEqual(texts(ms, "apprun-note-warn"), ["Declared values are for today's settings", "The list is cut: only the first credential records of this run were counted."]);
+});
+
+// ---- detail: the report -----------------------------------------------------------------------------------------------------------------
+
+test("report.md is read as text and drawn ONLY through mdRenderFragment: marked's HTML goes to DOMPurify with MD_PURIFY, as a fragment", async () => {
+  const rp = P + "/runs/fedcba9876543210/report.md";
+  const md = "# Findings\n\n<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n[click](javascript:alert(1))\n";
+  const t = await openDetail({ texts: { [rp]: textRes(md) } });
+  assert.deepStrictEqual(t.box.fetches.filter(([p]) => p === rp).map(([, o]) => o.credentials), ["same-origin"]);
+  assert.strictEqual(t.box.sanitized.length, 1);
+  const { html, cfg } = t.box.sanitized[0];
+  marked.setOptions({ breaks: false, gfm: true });
+  assert.strictEqual(html, marked.parse(md), "the sanitizer gets exactly what marked made of the report");
+  assert.strictEqual(cfg.RETURN_DOM_FRAGMENT, true);
+  for (const tag of ["script", "style", "iframe", "object", "embed", "form"]) assert.ok(cfg.FORBID_TAGS.includes(tag), tag);
+  assert.ok(cfg.FORBID_ATTR.includes("style"));
+  const rep = byCls(t.body, "apprun-report")[0];
+  assert.ok(rep.className.split(" ").includes("md-body"));
+  assert.strictEqual(rep.textContent, "rendered", "what the sanitizer gave back, and nothing else");
+  assert.ok(!t.body.textContent.includes("<script>"), "the raw report is not on the page");
+});
+
+test("hostile reports: a remote image, an onerror image, a relative image, raw HTML and a javascript: link load and run nothing", async () => {
+  const rp = P + "/runs/fedcba9876543210/report.md";
+  // What DOMPurify could leave of the report (it drops script and on* itself; the walk is what stands behind it).
+  const purifyMake = (_html, doc) => frag(doc,
+    el(doc, "p", {}, el(doc, "img", { src: "https://evil.example/beacon.png", alt: "b" })),
+    el(doc, "p", {}, el(doc, "img", { src: "x" })),
+    el(doc, "p", {}, el(doc, "img", { src: "chart.png" })),
+    el(doc, "p", {}, el(doc, "a", { href: "javascript:alert(1)" }, "click")),
+    el(doc, "p", {}, el(doc, "a", { href: "data:text/html,<script>alert(1)</script>" }, "data")),
+    el(doc, "p", {}, el(doc, "a", { href: "https://docs.example/page" }, "docs")),
+    el(doc, "div", { "data-raw": "1" }, el(doc, "svg", {}, el(doc, "image", { href: "https://evil.example/s.png" }))),
+  );
+  const t = await openDetail({ texts: { [rp]: textRes("# r\n") }, purifyMake });
+  const rep = byCls(t.body, "apprun-report")[0];
+  const imgs = rep.all((n) => n.tag === "img");
+  assert.strictEqual(imgs.length, 0, "every image that is not inline data is a placeholder");
+  assert.deepStrictEqual(texts(rep, "md-blocked").map((s) => s.split(" https")[0]), ["remote image blocked", "image blocked", "image blocked"]);
+  const links = rep.all((n) => n.tag === "a" && !n.parentNode.className.includes("md-blocked"));
+  assert.deepStrictEqual(links.map((a) => [a.textContent, a.getAttribute("href")]), [["click", null], ["data", null], ["docs", null]]);
+  // The ordinary link is gated: its address waits in data-href for the link gate to ask.
+  assert.strictEqual(links[2].getAttribute("data-href"), "https://docs.example/page");
+  assert.strictEqual(rep.all((n) => n.tag === "image")[0].getAttribute("href"), null);
+});
+
+test("a huge table renders inside the report's scroller; deep nesting does not break the page (drawn, or shown as text)", async () => {
+  const rp = P + "/runs/fedcba9876543210/report.md";
+  const table = "| a | b |\n|---|---|\n" + "| 1 | 2 |\n".repeat(5000);
+  let t = await openDetail({ texts: { [rp]: textRes(table) } });
+  assert.ok(t.box.sanitized[0].html.includes("<table>"));
+  assert.strictEqual(byCls(t.body, "apprun-report").length, 1);
+  const deep = ">".repeat(4000) + " deep\n" + "- ".repeat(2000) + "x\n";
+  t = await openDetail({ texts: { [rp]: textRes(deep) } });
+  const rep = byCls(t.body, "apprun-report")[0];
+  assert.ok(rep, "the report section is there");
+  // The real marked runs out of stack on this (measured: RangeError at 4000 levels); the page shows the text as text instead.
+  assert.deepStrictEqual(texts(rep, "apprun-note"), ["Shown as plain text: the report could not be drawn."]);
+  assert.strictEqual(rep.all((n) => n.tag === "pre")[0].textContent, deep);
+  assert.strictEqual(t.box.sanitized.length, 0);
+});
+
+test("when the markup cannot be made, the report is shown as plain text, as text", async () => {
+  const rp = P + "/runs/fedcba9876543210/report.md";
+  const t = await openDetail({ texts: { [rp]: textRes("<img src=x onerror=alert(1)> **x**") }, purifyMake: () => { throw new Error("no"); } });
+  const rep = byCls(t.body, "apprun-report")[0];
+  const pre = rep.all((n) => n.tag === "pre")[0];
+  assert.strictEqual(pre.textContent, "<img src=x onerror=alert(1)> **x**");
+  assert.strictEqual(pre.children.length, 0);
+  assert.strictEqual(rep.all((n) => n.tag === "img").length, 0);
+  assert.deepStrictEqual(texts(rep, "apprun-note"), ["Shown as plain text: the report could not be drawn."]);
+});
+
+test("a report over the size the page draws: never rendered, never read past the cap, a download link instead", async () => {
+  const rp = P + "/runs/fedcba9876543210/report.md";
+  const max = 256 * 1024;
+  // Streamed: the read stops one chunk past the cap and the rest is cancelled.
+  const big = textRes("x".repeat(max * 4), { chunk: 65536 });
+  let t = await openDetail({ texts: { [rp]: big } });
+  assert.strictEqual(t.box.sanitized.length, 0, "nothing was rendered");
+  assert.ok(big.cancelled, "the rest of the body was cancelled");
+  assert.ok(big.read <= max + 65536, "read " + big.read);
+  const line = byCls(t.body, "apprun-big")[0];
+  assert.strictEqual(line.textContent.split("Download")[0], "This report is too large to show here. ");
+  const a = line.all((n) => n.tag === "a")[0];
+  assert.strictEqual(a.getAttribute("href"), rp);
+  assert.strictEqual(a.getAttribute("download"), "report.md");
+  // Exactly at the cap it is drawn.
+  t = await openDetail({ texts: { [rp]: textRes("x".repeat(max)) } });
+  assert.strictEqual(t.box.sanitized.length, 1);
+  // A Content-Length over the cap is not read at all.
+  const told = textRes("x", { length: max + 1 });
+  t = await openDetail({ texts: { [rp]: told } });
+  assert.strictEqual(t.box.sanitized.length, 0);
+  assert.ok(told.cancelled);
+  // Without a body stream the text is measured after the read.
+  t = await openDetail({ texts: { [rp]: textRes("x".repeat(max + 1), { chunks: null }) } });
+  assert.strictEqual(t.box.sanitized.length, 0);
+  assert.strictEqual(byCls(t.body, "apprun-big").length, 1);
+});
+
+test("a report the server will not serve says why, with no link; a run with no report says so and reads nothing", async () => {
+  const rp = P + "/runs/fedcba9876543210/report.md";
+  let t = await openDetail({ texts: { [rp]: textRes(JSON.stringify({ error: "this run's report could not be read safely (a link, not a plain file, or too large)", code: "report_unsafe" }), { status: 422 }) } });
+  const sec = byCls(t.body, "apprun-report-sec")[0];
+  assert.ok(sec.textContent.includes("this run's report could not be read safely"));
+  assert.strictEqual(sec.all((n) => n.tag === "a").length, 0);
+  t = await openDetail({ detail: DETAIL({ has_report: false }) });
+  assert.ok(byCls(t.body, "apprun-report-sec")[0].textContent.includes("This run kept no report"));
+  assert.ok(!t.box.fetches.some(([p]) => p.endsWith("report.md")));
+});
+
+// ---- approve, back, text -----------------------------------------------------------------------------------------------------------------
+
+test("the trial the card waits on can be approved here: it posts exactly the card's run and hash, then goes back to the card", async () => {
+  const card = CARD({ state: "waiting_approval", approve_run: "fedcba9876543210", needs_hash: "h1" });
+  const t = await openDetail({ card, postReply: { app: CARD({ state: "approved" }) } });
+  const yes = btn(t.body, "Approve this trial");
+  assert.ok(yes);
+  yes.click();
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1);
+  assert.strictEqual(t.box.posts[0].path, P + "/approve");
+  assert.deepStrictEqual(JSON.parse(t.box.posts[0].opt.body), { run: "fedcba9876543210", needs_hash: "h1" });
+  assert.strictEqual(t.box.posts[0].opt.credentials, "same-origin");
+  // Desktop: the page gives way to the project's Apps block.
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.box.back)), [{ on_in: ["infra-prod"] }]);
+  assert.strictEqual(t.els["app-runs-page"].open, false);
+});
+
+test("approve on the phone closes the run page over the project editor and reads the cards again; a refusal stays on the page", async () => {
+  const card = CARD({ state: "waiting_approval", approve_run: "fedcba9876543210", needs_hash: "h1" });
+  let t = await openDetail({ card }, { phone: true });
+  btn(t.body, "Approve this trial").click();
+  await tick();
+  assert.strictEqual(t.els["app-runs-page"].open, false);
+  assert.deepStrictEqual(t.box.reloads, ["infra-prod"]);
+  assert.deepStrictEqual(t.box.back, []);
+  t = await openDetail({ card, postFail: Object.assign(new Error("a newer trial of this app ran after that one"), { status: 409 }) });
+  btn(t.body, "Approve this trial").click();
+  await tick();
+  const err = byCls(t.body, "apprun-err")[0];
+  assert.strictEqual(err.textContent, "a newer trial of this app ran after that one");
+  assert.strictEqual(err.getAttribute("role"), "alert");
+  assert.strictEqual(t.els["app-runs-page"].open, true);
+});
+
+test("no Approve for a run the card is not waiting on", async () => {
+  let t = await openDetail({ card: CARD({ state: "waiting_approval", approve_run: "0123456789abcdef", needs_hash: "h1" }) });
+  assert.ok(!btn(t.body, "Approve this trial"));
+  t = await openDetail({ card: CARD({ state: "approved" }) });
+  assert.ok(!btn(t.body, "Approve this trial"));
+});
+
+test("Back to the app: the desktop opens the project's Apps block; the phone closes the run page", async () => {
+  let t = await openRuns();
+  t.els["apprun-back"].click();
+  await tick();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.box.back)), [{ on_in: ["infra-prod"] }]);
+  t = await openRuns({}, { phone: true });
+  t.els["apprun-back"].click();
+  await tick();
+  assert.strictEqual(t.els["app-runs-page"].open, false);
+  assert.deepStrictEqual(t.box.reloads, ["infra-prod"]);
+});
+
+test("every server string is drawn as text: hostile reasons, names and connections make no element", async () => {
+  const x = "<img src=x onerror=alert(1)>";
+  const d = DETAIL({ run: RUN({ state: "failed", class: "crash", reason: x }) });
+  d.steps[0] = Object.assign({}, d.steps[0], { state: "failed", class: "crash", reason: x });
+  d.map[0] = Object.assign({}, d.map[0], { state: "failed", class: "crash" });
+  d.measured.mints = [{ connection: x, outcome: "minted", full_access: true, count: 1 }];
+  d.measured.hosts_reached = { [x]: 1 };
+  d.measured.declared_actions = { [x]: [x] };
+  const t = await openDetail({ detail: d, texts: {} });
+  node(t, "collect").click();
+  await tick();
+  assert.strictEqual(t.body.all((n) => n.tag === "img").length, 0);
+  assert.ok(t.body.textContent.split(x).length > 5, "the strings are on the page, as text");
+});
+
+test("an answer for a page that was closed draws nothing", async () => {
+  const t = page();
+  let release;
+  t.box.api = async (p) => { t.box.gets.push([p]); await new Promise((r) => { release = r; }); return JSON.parse(JSON.stringify(DETAIL())); };
+  t.box.hooks.runDetail(CARD(), "fedcba9876543210");
+  await tick();
+  t.els["app-runs-page"].close();
+  const before = t.body.children.length;
+  release();
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-map").length, 0);
+  assert.ok(t.body.children.length <= before);
+});
+
+// ---- source pins ------------------------------------------------------------------------------------------------------------------------
+
+const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/ \/\/ .*$/gm, "");
+
+test("apprun.js and apprunmodel.js write no markup: no innerHTML, outerHTML, insertAdjacentHTML, DOMParser, document.write or fragment from a string", () => {
+  for (const f of ["apprun.js", "apprunmodel.js"]) {
+    const src = stripComments(read(f));
+    for (const bad of [/\.innerHTML\b/, /\.outerHTML\b/, /insertAdjacentHTML/, /DOMParser/, /document\.write/, /createContextualFragment/, /\.sanitize\(/, /marked\.parse\(/]) {
+      assert.ok(!bad.test(src), f + " must not use " + bad);
+    }
+  }
+});
+
+test("the report reaches the page only through mdRenderFragment, with the page's marked and DOMPurify, and no remote image route", () => {
+  const src = stripComments(read("apprun.js"));
+  assert.strictEqual(src.split("mdRenderFragment(").length - 1, 1, "one call");
+  assert.match(src, /mdRenderFragment\(text, \{ marked, purify: DOMPurify, hljs: null, rewrite: apprunNoFile, where: "report\.md" \}\)/);
+  assert.match(src, /const apprunNoFile = \(\) => "";/);
+});
+
+test("index.html: the run page is a page dialog with its head, Back and Esc, and its scripts load after mdsafe.js and pfv-apps.js", () => {
+  const html = read("index.html");
+  assert.match(html, /<dialog id="app-runs-page" aria-labelledby="apprun-title">/);
+  assert.match(html, /<h1 class="page-title" id="apprun-title">/);
+  assert.match(html, /<button class="btn" id="apprun-back" type="button">Back to the app<\/button>/);
+  assert.match(html, /data-close="app-runs-page"/);
+  const at = (f) => html.indexOf('<script src="/' + f + '">');
+  for (const f of ["mdsafe.js", "pfv-apps.js", "apprunmodel.js", "apprun.js"]) assert.ok(at(f) > 0, f);
+  assert.ok(at("apprunmodel.js") > at("appsmodel.js") && at("apprun.js") > at("apprunmodel.js") && at("apprun.js") > at("pfv-apps.js") && at("apprun.js") > at("mdsafe.js"));
+});
+
+// ---- CSS ---------------------------------------------------------------------------------------------------------------------------------
+
+// The rules of the run page in one sheet: selector -> declarations (comments dropped, media blocks flattened).
+function rulesOf(file) {
+  const css = read(file).replace(/\/\*[\s\S]*?\*\//g, "");
+  const out = [];
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) out.push({ sel: m[1].trim(), decl: m[2].trim() });
+  return out.filter((r) => /#app-runs-page/.test(r.sel));
+}
+
+test("the map runs across on the desktop and down on the phone, with no fixed width anywhere on the run page's parts", () => {
+  const base = rulesOf("app.css");
+  const phone = rulesOf("phone.css");
+  const map = (rules) => rules.find((r) => r.sel === "#app-runs-page .apprun-map");
+  assert.match(map(base).decl, /display: flex; flex-direction: row;/);
+  assert.match(map(base).decl, /overflow-x: auto;/);
+  assert.match(map(phone).decl, /flex-direction: column;/);
+  assert.match(phone.find((r) => r.sel === "#app-runs-page .apprun-step + .apprun-step::before").decl, /content: "\\2193";/);
+  assert.match(base.find((r) => r.sel === "#app-runs-page .apprun-step + .apprun-step::before").decl, /content: "\\2192";/);
+  // The parts take their words' width: no px width on any run-page part (the modal's own size is the dialog's).
+  for (const r of base.concat(phone, rulesOf("desktop.css"))) {
+    if (r.sel === "#app-runs-page") continue;
+    assert.ok(!/(?:^|[;\s])(?:min-)?width:\s*\d+px/.test(r.decl), r.sel + " { " + r.decl + " }");
+  }
+  // The phone modal fills the screen, the report scrolls sideways (a huge table) instead of widening the page.
+  assert.match(phone.find((r) => r.sel === "#app-runs-page").decl, /width: 100%; max-width: 100%;/);
+  assert.match(base.find((r) => r.sel === "#app-runs-page .apprun-report").decl, /overflow-x: auto;/);
+  assert.match(base.find((r) => r.sel === "#app-runs-page .apprun-pre").decl, /white-space: pre-wrap; overflow-wrap: anywhere;/);
+});
+
+test("phone.css keeps the run page's rules inside its one phone block, at the tap height", () => {
+  const css = read("phone.css");
+  const open = css.indexOf("@media (max-width: 700px) {");
+  assert.ok(open >= 0 && css.indexOf("#app-runs-page") > open);
+  const phone = rulesOf("phone.css");
+  assert.match(phone.find((r) => r.sel === "#app-runs-page .apprun-node").decl, /min-height: var\(--tap\);/);
+  assert.match(phone.find((r) => r.sel === "#app-runs-page .apprun-run").decl, /min-height: var\(--tap\);/);
+});

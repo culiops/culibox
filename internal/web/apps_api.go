@@ -71,10 +71,13 @@ const (
 	appsRunsMax      = 200
 	appsFindingsRuns = 20  // ended runs looked at for the newest report.json
 	appsMintsMax     = 500 // credential rows read for one run
-	appsRefuseEvery  = time.Second
-	appsActor        = storeActor
-	appsRefusedKind  = "app"
-	appsRefusedWhat  = "app_refused"
+	// appsOutputMax is the most of a step's output.json served: the runner
+	// keeps no more (runner.MaxOutputJSON, pinned by TestAppsStepOutput).
+	appsOutputMax   = 1 << 20
+	appsRefuseEvery = time.Second
+	appsActor       = storeActor
+	appsRefusedKind = "app"
+	appsRefusedWhat = "app_refused"
 )
 
 var (
@@ -150,10 +153,13 @@ func (e *AppsEngine) loc() *time.Location {
 // appsRoute is one path under /api/projects/{project}/apps.
 type appsRoute struct {
 	project, app, op, run, file string
+	// step is the step of …/runs/{run}/output/{step} (file "output.json").
+	step string
 }
 
-// parseAppsRoute splits /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md]]]].
-// A project name has no "/". The app must be an app name, the run 16 hex.
+// parseAppsRoute splits
+// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /output/{step}]]]].
+// A project name has no "/". The app and the step must be names, the run 16 hex.
 func parseAppsRoute(path string) (appsRoute, bool) {
 	rest, ok := strings.CutPrefix(path, "/api/projects/")
 	if !ok {
@@ -167,6 +173,15 @@ func parseAppsRoute(path string) (appsRoute, bool) {
 	switch len(parts) {
 	case 2:
 		return rt, true
+	case 7:
+		if parts[5] != "output" || !appNameRe.MatchString(parts[6]) {
+			return appsRoute{}, false
+		}
+		rt.file, rt.step = "output.json", parts[6]
+		if parts[3] != "runs" || !appRunRe.MatchString(parts[4]) {
+			return appsRoute{}, false
+		}
+		rt.run, rt.op, rt.app = parts[4], parts[3], parts[2]
 	case 6:
 		if parts[5] != "report.md" {
 			return appsRoute{}, false
@@ -312,6 +327,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case rt.app == "":
 		e.list(w, r, rt.project)
+	case rt.step != "":
+		e.output(w, rt)
 	case rt.file != "":
 		e.report(w, rt)
 	case rt.run != "":
@@ -1180,6 +1197,42 @@ func (e *AppsEngine) report(w http.ResponseWriter, rt appsRoute) {
 	writeErrCode(w, http.StatusNotFound, "this run has no report", "no_report")
 }
 
+// output serves GET …/runs/{run}/output/{step}: the step's kept
+// output.json as text a page cannot run (writeLibraryText's headers), through
+// the safe open, at most appsOutputMax (task F4: a map node's output).
+func (e *AppsEngine) output(w http.ResponseWriter, rt appsRoute) {
+	in, run, ok := e.ownRun(w, rt)
+	if !ok {
+		return
+	}
+	root, err := e.openInstanceRoot(in)
+	if errors.Is(err, fs.ErrNotExist) {
+		writeErrCode(w, http.StatusNotFound, "this step kept no output", "no_output")
+		return
+	}
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	defer root.Close()
+	f, err := openRunFile(root, run.ID, rt.step, "output.json", appsOutputMax)
+	if errors.Is(err, fs.ErrNotExist) {
+		writeErrCode(w, http.StatusNotFound, "this step kept no output", "no_output")
+		return
+	}
+	if err != nil {
+		log.Printf("apps: output of step %s of run %s: %v", rt.step, run.ID, err)
+		writeErrCode(w, http.StatusUnprocessableEntity, "this step's output could not be read safely (a link, not a plain file, or too large)", "output_unsafe")
+		return
+	}
+	defer f.Close()
+	setLibraryTextHeaders(w.Header())
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, io.LimitReader(f, appsOutputMax)); err != nil {
+		log.Printf("apps: sending the output of step %s of run %s: %v", rt.step, run.ID, err)
+	}
+}
+
 // ownRun is the route's run, only when it belongs to the project's instance
 // of the route's app (another project's run is "no such run").
 func (e *AppsEngine) ownRun(w http.ResponseWriter, rt appsRoute) (store.Instance, store.Run, bool) {
@@ -1263,8 +1316,10 @@ func (e *AppsEngine) deleteFacts(w http.ResponseWriter, rt appsRoute) {
 		"reports": f.Reports, "state_bytes": f.StateBytes, "facts_token": token})
 }
 
-// runs serves GET …/runs[?limit=n]: the run history, newest first, skipped
-// slots included.
+// runs serves GET …/runs[?limit=n][&before=run]: the run history, newest
+// first, skipped slots included, a page at a time. before is the last run of
+// the page before (one of this instance's runs); the reply's next is the
+// cursor of the page after, set only when there are more runs (task F4).
 func (e *AppsEngine) runs(w http.ResponseWriter, r *http.Request, rt appsRoute) {
 	in, err := e.instance(rt)
 	if err != nil {
@@ -1280,16 +1335,37 @@ func (e *AppsEngine) runs(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 		}
 		limit = min(n, appsRunsMax)
 	}
-	list, err := e.Store.ListRuns(in.ID, limit)
+	before := r.URL.Query().Get("before")
+	if before != "" && !appRunRe.MatchString(before) {
+		writeErr(w, http.StatusBadRequest, "bad before")
+		return
+	}
+	// One more than the page: whether there is a page after it.
+	var list []store.Run
+	if before == "" {
+		list, err = e.Store.ListRuns(in.ID, limit+1)
+	} else {
+		list, err = e.Store.ListRunsBefore(in.ID, before, limit+1)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeErrCode(w, http.StatusNotFound, appsNoRunMsg, "no_run")
+		return
+	}
 	if err != nil {
 		writeAppsErr(w, err)
 		return
+	}
+	reply := map[string]any{}
+	if len(list) > limit {
+		list = list[:limit]
+		reply["next"] = list[limit-1].ID
 	}
 	out := []*appRunView{}
 	for _, x := range list {
 		out = append(out, runView(x))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": out})
+	reply["runs"] = out
+	writeJSON(w, http.StatusOK, reply)
 }
 
 // ---- run detail ----

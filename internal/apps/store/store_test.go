@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -641,5 +642,60 @@ func TestHasLedgerPerSource(t *testing.T) {
 	}
 	if ok, _ := s.HasLedger("i1", "other"); ok {
 		t.Fatal("another instance's row counted")
+	}
+}
+
+// ListRunsBefore pages the history in ListRuns' order: the runs after the
+// cursor run (older, or as old and inserted earlier), never the cursor itself,
+// and only for a cursor run of the same instance (task F4).
+func TestListRunsBefore(t *testing.T) {
+	s, _ := openTemp(t)
+	s.InsertInstance(inst("i1", "p", "a"))
+	s.InsertInstance(inst("i2", "p", "b"))
+	// r2 and r3 share a created_at: rowid breaks the tie, as in ListRuns.
+	at := []int64{0, 1, 1, 2, 3}
+	for i, id := range []string{"r1", "r2", "r3", "r4", "r5"} {
+		s.InsertRun(Run{ID: id, InstanceID: "i1", Trigger: "now", State: StateSucceeded, AppVersion: "1",
+			CreatedAt: time.Unix(1_700_000_000+at[i], 0)})
+	}
+	s.InsertRun(Run{ID: "x", InstanceID: "i2", Trigger: "now", State: StateSucceeded, AppVersion: "1",
+		CreatedAt: time.Unix(1_700_000_001, 0)})
+	all, _ := s.ListRuns("i1", 0)
+	var want []string
+	for _, r := range all {
+		want = append(want, r.ID)
+	}
+	// Every page size, so a page ends inside the tie too (size 1 and 3 cut between r3 and r2).
+	for size := 1; size <= 3; size++ {
+		var got []string
+		cursor := ""
+		for range 10 {
+			var page []Run
+			var err error
+			if cursor == "" {
+				page, err = s.ListRuns("i1", size)
+			} else {
+				page, err = s.ListRunsBefore("i1", cursor, size)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page) == 0 {
+				break
+			}
+			for _, r := range page {
+				got = append(got, r.ID)
+			}
+			cursor = page[len(page)-1].ID
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("pages of %d: %v; ListRuns %v", size, got, want)
+		}
+	}
+	if _, err := s.ListRunsBefore("i1", "x", 2); !errors.Is(err, ErrNotFound) {
+		t.Errorf("another instance's run as the cursor: %v", err)
+	}
+	if _, err := s.ListRunsBefore("i1", "none", 2); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such cursor run: %v", err)
 	}
 }

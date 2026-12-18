@@ -830,7 +830,7 @@ func TestAppsUnavailableWithoutEngine(t *testing.T) {
 		gets := []string{"/api/apps", "/api/projects/proj/apps", "/api/projects/proj/apps/fixture",
 			"/api/projects/proj/apps/fixture/runs", "/api/projects/proj/apps/fixture/runs/0123456789abcdef",
 			"/api/projects/proj/apps/fixture/runs/0123456789abcdef/report.md", "/api/projects/proj/apps/fixture/export",
-			"/api/projects/proj/apps/fixture/delete-facts"}
+			"/api/projects/proj/apps/fixture/delete-facts", "/api/projects/proj/apps/fixture/runs/0123456789abcdef/output/collect"}
 		for _, p := range gets {
 			h := s.handleProjectApps
 			if p == "/api/apps" {

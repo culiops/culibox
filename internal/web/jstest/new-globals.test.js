@@ -77,6 +77,11 @@ const NEW_GLOBALS = {
     appsEnConfirmBody: "function", appsEnView: "function", appsEnTick: "function", appsEnPick: "function", appsEnParam: "function",
     appsEnParamValues: "function", appsEnFit: "function", appsEnSeed: "function" },
   "pfv-appsenable.js": { pfappenOpen: "function", pfappenLibraryOffer: "function" },
+  // F4: apprun.js reads the run model bare; pfv-apps.js's runDetail and runs hooks open apprunOpen.
+  "apprunmodel.js": { appRunListPath: "function", appRunDetailPath: "function", appRunReportPath: "function", appRunOutputPath: "function", appRunPath: "function",
+    appRunHistory: "function", appRunRow: "function", appRunDuration: "function", appRunNodes: "function", appRunMeasures: "function", appRunHead: "function",
+    appRunCanApprove: "function", appRunOutputText: "function" },
+  "apprun.js": { apprunOpen: "function" },
 };
 
 // A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).

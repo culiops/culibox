@@ -4186,6 +4186,9 @@
   #page-host > #settings-modal.as-page #pfv .pfapp-warn { color: var(--amber); }
   #page-host > #settings-modal.as-page #pfv .pfapp-acts { margin-top: 4px; }
   #page-host > #settings-modal.as-page #pfv .pfapp-approve { display: grid; gap: 4px; margin-top: 4px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+  /* An app's run page (apps phase 1, F4) as a page: #page-host > dialog.as-page fills the host; the head takes the pages' padding (the
+     Audit and Analytics heads'), the body keeps app.css's. */
+  #page-host > #app-runs-page.as-page > .page-head { padding: var(--sp-6) var(--sp-8) var(--sp-3); }
   #page-host > #settings-modal.as-page #pfv .pfv-consq { max-width: 440px; margin-top: 12px; font-size: var(--t-md); }
   /* The critical-rm in-place warning (app.css .warnbox: danger tokens), set in the page's measure and type. */
   #page-host > #settings-modal.as-page #pfv .warnbox { max-width: 440px; margin-top: 8px; font-size: var(--t-sm); line-height: var(--lh-sm); border-radius: var(--r-ctl); overflow-wrap: anywhere; }

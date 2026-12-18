@@ -404,6 +404,30 @@ test("Approve: F4's run detail is one click away when its hook is there", async 
   assert.deepStrictEqual(seen, [["cost-watch", "fedcba9876543210"]]);
 });
 
+// F4: a card that has run has a way to its run history once apprun.js has registered the runs hook; without the hook, no button.
+test("Run history: one click from a card that has run, through F4's runs hook; none before a first run or without the hook", async () => {
+  const ran = card({ state: "approved", approved: true, last_run: RUN });
+  let t = await show({ appsList: list(ran, card({ app: "tag-audit" })) });
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Run history"), undefined, "no hook: no button");
+  t = await show({ appsList: list(ran, card({ app: "tag-audit" })) });
+  const seen = [];
+  t.run("pfappRegisterHook")("runs", (c) => seen.push(c.app));
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.strictEqual(btn(cardOf(t, "tag-audit"), "Run history"), undefined, "never ran: nothing to list");
+  const b = btn(cardOf(t, "cost-watch"), "Run history");
+  assert.ok(b);
+  assert.strictEqual(b.getAttribute("aria-label"), "Run history of cost-watch");
+  b.click();
+  assert.deepStrictEqual(seen, ["cost-watch"]);
+  // A card whose only run so far is its trial has a history too.
+  t = await show({ appsList: list(card({ state: "waiting_approval", last_trial: RUN })) });
+  t.run("pfappRegisterHook")("runs", () => {});
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.ok(btn(cardOf(t, "cost-watch"), "Run history"));
+});
+
 test("Approve refused (a newer trial ran): the words show and the cards are read again", async () => {
   const waiting = card({ state: "waiting_approval", approve_run: "fedcba9876543210", needs_hash: "nh-1", last_trial: RUN });
   const t = await show({ appsList: list(waiting), postFail: Object.assign(new Error("a newer trial of this app ran after that one: look at the newest trial, or run a new one"), { status: 409, code: "trial_outdated" }) });

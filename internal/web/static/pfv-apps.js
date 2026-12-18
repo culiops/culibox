@@ -12,7 +12,7 @@
 // new row (pfvAllowHost; Save writes the project with its rev), Accounts and Credentials are Settings tabs, Sign in is credentials.js's SSO
 // flow. Opening F3's confirm (reconfirm, another connection), F3's Turn on and F4's run detail go through hooks those tasks register
 // (pfappRegisterHook); until one is registered its button is not drawn, the card says the screen is not built yet and the console
-// names the hook once (pfappNoHook).
+// names the hook once (pfappNoHook). F4's run history (hook runs) is a way in, not a fix: without it the card simply has no button.
 //
 // Classic script: every top-level name starts with pfapp/PFAPP_ (pfa/PFA_ is pfv-advanced.js's). profilepage.js's helpers (pfvMk, pfvOnPage, pfvState, pfvRefresh,
 // pfvAllowHost, pfvOpenAdd, pfvOpenAccessFor, pfvLeaveGuard, pfvLeaving, pfvShow), credentials.js's (setDisabledReason, ssoSourceStart,
@@ -22,7 +22,7 @@
 // A running app, or one just asked to run, is read again this often; "just asked" lasts PFAPP_WATCH_MS (the run may not show at once).
 const PFAPP_POLL_MS = 4000;
 const PFAPP_WATCH_MS = 30000;
-const PFAPP_HOOK_NAMES = ["confirm", "enable", "runDetail"];
+const PFAPP_HOOK_NAMES = ["confirm", "enable", "runDetail", "runs"];
 
 // pfappState: the project whose apps are held, and the last list answer for it ({apps, vm_off_by_hand, vm_off_text} or {error}); null until read.
 const pfappState = { name: "", list: null };
@@ -40,7 +40,7 @@ let pfappWatchUntil = 0;
 // Approve panel: {app, run, hash, lines}, lines null while the trial is read), sso (profile -> the sign-in flow's state for ssoFlowNodes).
 const pfappUI = { busy: {}, errs: {}, approve: null, sso: new Map(), ssoStarting: new Set(), ssoTimers: new Set() };
 // The hooks later tasks fill: confirm(card, problem) opens F3's reconfirm / choose-a-connection dialog, enable(project, app) F3's Turn on,
-// runDetail(card, run) F4's run detail.
+// runDetail(card, run) F4's run detail, runs(card) F4's run history (apprun.js).
 const pfappHooks = {};
 // The hooks already said to be missing on the console (once each, pfappNoHook).
 const pfappHookWarned = new Set();
@@ -233,6 +233,14 @@ function pfappCard(c, m, phone) {
   if (v.summary) el.append(pfvMk("p", "pfapp-sum t-sm muted", v.summary));
   if (v.stateText) el.append(pfvMk("p", "pfapp-state t-sm", v.stateText));
   for (const l of v.lines) el.append(pfvMk("p", l.kind === "vm" ? "pfapp-warn t-sm" : "pfapp-line t-sm muted", l.text));
+  // F4: the runs of an app that has run at least once (its trial counts).
+  if (pfappHooks.runs && ((c.last_run && typeof c.last_run === "object") || (c.last_trial && typeof c.last_trial === "object"))) {
+    const runs = pfvMk("p", "pfapp-runs t-sm");
+    const b = pfappBtn("Run history", "btn btn-ghost btn-sm", () => pfappHooks.runs(c));
+    b.setAttribute("aria-label", "Run history of " + v.app);
+    runs.append(b);
+    el.append(runs);
+  }
   if (v.time) {
     const line = pfvMk("p", "pfapp-time t-sm muted", v.time.text);
     const b = pfappBtn("Change time", "btn btn-ghost btn-sm", () => pfappRetime(c, v.time.hhmm));

@@ -1,0 +1,494 @@
+"use strict";
+
+// An app's runs (apps phase 1, task F4): index.html's #app-runs-page, a page of pagehost.js on the desktop and a modal on the phone (over
+// the project editor). Two views of one app instance:
+//   - the history: its runs newest first, a page at a time (GET …/runs with the API's limit and its before cursor; Show more asks for
+//     the next page, never for everything); skipped slots are rows in plain words with nothing to open;
+//   - one run: its head, the step map (an ordered list, across on the desktop and down on the phone; a tap on a step shows its
+//     attempts, their reasons and its output.json), what the run really did next to what the app declares (apprunmodel.js
+//     appRunMeasures: websites, AWS credentials issued, money, agent budget), its report.md, and Approve when it is the trial the card
+//     waits on (posts exactly the card's run and hash, then goes back to the card).
+// The Apps card opens it through pfv-apps.js's hooks: runDetail(card, run) ("See the whole run" in the Approve panel) and runs(card)
+// (the card's "Run history").
+//
+// Every server string goes on the page as text (textContent). report.md is written by a step box, so it is untrusted: it becomes DOM only
+// through mdRenderFragment (mdsafe.js: marked, DOMPurify with MD_PURIFY, then the walk that loads nothing remote and gates every link). A
+// relative image has no file to come from (apprunNoFile), so the walk draws its placeholder. A report over APP_RUN_REPORT_MAX is not
+// read past that size, nor drawn: a download link takes its place (the server sends it with CSP sandbox). A step's output.json is shown
+// as text in a <pre>. The recreate command of a failed step lives only in the log (Outcome.Err): a step shows its reason, nothing to copy.
+//
+// Classic script: every top-level name starts with apprun/APPRUN_ (apprunmodel.js's are appRun/APP_RUN_). Read bare at call time:
+// apprunmodel.js, appsmodel.js, mdsafe.js's mdRenderFragment, the vendored marked and DOMPurify, app.js's api and sysNoteSignedOut,
+// shell.js's openDialog, pagehost.js's currentPage and pfv-apps.js's pfappRegisterHook, pfappOpenFromLibrary and pfappReload.
+
+const APPRUN_ID = "app-runs-page";
+const APPRUN_TOO_LARGE = "This report is too large to show here.";
+
+// apprunSt: the open page's state, null while it is closed. Every answer checks it is still the state it was asked for.
+//   project, app, card (the latest card read: Approve), view ("history" | "detail"),
+//   hist {rows, next, loaded, loading, err}, run (the run id on screen), detail, detailErr, node (the step tapped),
+//   outputs (step -> {state, text, msg}), report (null | {state: "loading" | "ok" | "big" | "err", node, msg}), approving, approveErr.
+let apprunSt = null;
+
+// apprunNoFile: where a relative image of the report is read from: nowhere (an app's report has no files beside it here).
+const apprunNoFile = () => "";
+
+function apprunMk(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+// apprunKeyed: the buttons of the paint under way by their key, so a repaint (every answer and tap draws the view again) gives the
+// keyboard back to the button that had it: the same step of the map, Show more, a run row.
+let apprunKeyed = new Map();
+
+function apprunBtn(label, cls, go, key) {
+  const b = apprunMk("button", cls, label);
+  b.type = "button";
+  b.onclick = () => go();
+  if (key) {
+    b.dataset.apprunKey = key;
+    apprunKeyed.set(key, b);
+  }
+  return b;
+}
+
+// apprunErr: a refusal in the server's words; a failure with no answer says what could not be done.
+function apprunErr(e, what) {
+  const msg = e && e.message ? String(e.message) : "";
+  if (e && e.status && e.status < 500) return msg;
+  return what + (msg ? ": " + msg : "");
+}
+
+const apprunAsk = (path) => api(path, { credentials: "same-origin" });
+
+// apprunWire: once per page: closing the page (Esc, ✕, another page, the phone's Back) ends its state; Back goes to the card.
+function apprunWire(d) {
+  if (d.__apprunWired) return;
+  d.__apprunWired = true;
+  d.addEventListener("close", () => { apprunSt = null; });
+  const back = document.getElementById("apprun-back");
+  if (back) back.onclick = () => apprunBack();
+}
+
+// apprunOpen: the page for card's app, on run (its detail) or, with none, on its history. true when shown.
+function apprunOpen(card, run) {
+  if (typeof document === "undefined" || typeof api !== "function") return false;
+  const c = card && typeof card === "object" ? card : {};
+  const d = document.getElementById(APPRUN_ID);
+  if (!d || typeof c.project !== "string" || c.project === "" || typeof c.app !== "string" || c.app === "") return false;
+  apprunWire(d);
+  apprunSt = {
+    project: c.project, app: c.app, card: c, view: "history", hist: { rows: [], next: "", loaded: false, loading: false, err: "" },
+    run: "", detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approving: false, approveErr: "",
+  };
+  if (typeof openDialog === "function") openDialog(APPRUN_ID);
+  else if (!d.open && typeof d.showModal === "function") d.showModal();
+  apprunCardRead(apprunSt);
+  if (typeof run === "string" && run !== "") apprunShowRun(run);
+  else apprunShowHistory();
+  return true;
+}
+
+// apprunCardRead: the card as it is now (Approve is offered only for the trial it waits on). A failure keeps the card it was opened with.
+async function apprunCardRead(st) {
+  try {
+    const r = await apprunAsk(appRunPath(st.project, st.app, ""));
+    if (st !== apprunSt || !r || !r.app || typeof r.app !== "object") return;
+    st.card = r.app;
+    apprunPaint();
+  } catch (_) { /* the card it was opened with stands */ }
+}
+
+// apprunBack: back to the app's card: on the desktop the project's page at its Apps block (this page gives way to it); on the phone the
+// run page closes over the project editor, whose cards are read again.
+function apprunBack() {
+  const st = apprunSt;
+  if (!st) return;
+  const desk = typeof currentPage === "function" && currentPage() === APPRUN_ID;
+  if (desk && typeof pfappOpenFromLibrary === "function") {
+    pfappOpenFromLibrary({ on_in: [st.project] });
+    return;
+  }
+  const d = document.getElementById(APPRUN_ID);
+  if (d && d.open) d.close();
+  if (typeof pfappReload === "function") pfappReload(st.project);
+}
+
+// --- reading -----------------------------------------------------------------------------------------------------------------------------
+
+function apprunShowHistory() {
+  const st = apprunSt;
+  if (!st) return;
+  st.view = "history";
+  apprunPaint();
+  if (!st.hist.loaded) apprunMore();
+}
+
+// apprunMore: the next page of the history (the first one when none was read). One read at a time.
+async function apprunMore() {
+  const st = apprunSt;
+  if (!st || st.hist.loading) return;
+  const h = st.hist;
+  h.loading = true;
+  h.err = "";
+  apprunPaint();
+  try {
+    const r = await apprunAsk(appRunListPath(st.project, st.app, h.loaded ? h.next : ""));
+    if (st !== apprunSt) return;
+    const got = appRunHistory(h, r);
+    h.rows = got.rows;
+    h.next = got.next;
+    h.loaded = true;
+  } catch (e) {
+    if (st !== apprunSt) return;
+    h.err = apprunErr(e, "The runs could not be read");
+  }
+  h.loading = false;
+  apprunPaint();
+}
+
+// apprunAgain: Read again: the view on screen from the start.
+function apprunAgain() {
+  const st = apprunSt;
+  if (!st) return;
+  apprunCardRead(st);
+  if (st.view === "detail") { apprunShowRun(st.run); return; }
+  if (st.hist.loading) return;
+  st.hist = { rows: [], next: "", loaded: false, loading: false, err: "" };
+  apprunMore();
+}
+
+async function apprunShowRun(run) {
+  const st = apprunSt;
+  if (!st) return;
+  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "" });
+  apprunPaint();
+  let d;
+  try {
+    d = await apprunAsk(appRunDetailPath(st.project, st.app, run));
+  } catch (e) {
+    if (st !== apprunSt || st.run !== run) return;
+    st.detailErr = apprunErr(e, "The run could not be read");
+    apprunPaint();
+    return;
+  }
+  if (st !== apprunSt || st.run !== run || !d || typeof d !== "object") return;
+  st.detail = d;
+  if (d.has_report === true) apprunReport(st, run);
+  apprunPaint();
+}
+
+// apprunFetchText: GET a text the server sends as text a page cannot run (report.md, a step's output.json), reading at most max bytes:
+// {text}, or {tooLarge: true} once more than max came (the rest is cancelled, never read). A refusal throws as api() does.
+async function apprunFetchText(path, max) {
+  const res = await fetch(path, { credentials: "same-origin" });
+  if (res.status === 401 && typeof sysNoteSignedOut === "function") sysNoteSignedOut();
+  if (!res.ok) {
+    let msg = res.statusText || "";
+    let code = "";
+    try { const b = await res.json(); msg = (b && b.error) || msg; code = (b && b.code) || ""; } catch (_) { /* no JSON body */ }
+    throw Object.assign(new Error(msg), { status: res.status, code });
+  }
+  const drop = () => { if (res.body && typeof res.body.cancel === "function") res.body.cancel().catch(() => {}); };
+  const told = Number(res.headers && typeof res.headers.get === "function" ? res.headers.get("Content-Length") : NaN);
+  if (told > max) { drop(); return { tooLarge: true }; }
+  if (res.body && typeof res.body.getReader === "function" && typeof TextDecoder === "function") {
+    const rd = res.body.getReader();
+    const dec = new TextDecoder();
+    let n = 0;
+    let text = "";
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      n += value.byteLength;
+      if (n > max) {
+        try { rd.cancel().catch(() => {}); } catch (_) { /* gone already */ }
+        return { tooLarge: true };
+      }
+      text += dec.decode(value, { stream: true });
+    }
+    return { text: text + dec.decode() };
+  }
+  const text = await res.text();
+  return text.length > max ? { tooLarge: true } : { text };
+}
+
+// apprunReport: read the run's report.md and make its DOM once (apprunReportNode); a repaint moves the same node.
+async function apprunReport(st, run) {
+  st.report = { state: "loading" };
+  let r;
+  try {
+    r = await apprunFetchText(appRunReportPath(st.project, st.app, run), APP_RUN_REPORT_MAX);
+  } catch (e) {
+    if (st !== apprunSt || st.run !== run) return;
+    st.report = { state: "err", msg: apprunErr(e, "The report could not be read") };
+    apprunPaint();
+    return;
+  }
+  if (st !== apprunSt || st.run !== run) return;
+  st.report = r.tooLarge ? { state: "big" } : { state: "ok", node: apprunReportNode(r.text) };
+  apprunPaint();
+}
+
+// apprunReportNode: report.md as the page shows it. The text becomes DOM in one place only, mdRenderFragment (mdsafe.js): marked, then
+// DOMPurify with MD_PURIFY, then the walk. Without the libraries, or when the markup cannot be made (a document nested deeper than marked
+// can follow), the text is shown as text.
+function apprunReportNode(text) {
+  const wrap = apprunMk("div", "md-body apprun-report");
+  let frag = null;
+  if (typeof mdRenderFragment === "function" && typeof marked !== "undefined" && marked && typeof marked.parse === "function" &&
+    typeof DOMPurify !== "undefined" && DOMPurify) {
+    try {
+      frag = mdRenderFragment(text, { marked, purify: DOMPurify, hljs: null, rewrite: apprunNoFile, where: "report.md" });
+    } catch (_) {
+      frag = null;
+    }
+  }
+  if (frag) wrap.appendChild(frag);
+  else wrap.append(apprunMk("p", "apprun-note t-sm muted", "Shown as plain text: the report could not be drawn."), apprunMk("pre", "apprun-pre", text));
+  return wrap;
+}
+
+// apprunSelect: a tap on a step of the map: its panel opens (or closes when it was open), and its output is read once.
+function apprunSelect(step) {
+  const st = apprunSt;
+  if (!st || !st.detail) return;
+  st.node = st.node === step ? "" : step;
+  apprunPaint();
+  if (st.node === "" || st.outputs.has(step)) return;
+  const n = appRunNodes(st.detail).find((x) => x.id === step);
+  if (!n || !n.ran) return;
+  apprunOutput(st, st.run, step);
+}
+
+async function apprunOutput(st, run, step) {
+  st.outputs.set(step, { state: "loading" });
+  let v;
+  try {
+    const r = await apprunFetchText(appRunOutputPath(st.project, st.app, run, step), APP_RUN_OUTPUT_MAX);
+    v = r.tooLarge ? { state: "err", msg: "This step's output is too large to show here." } : { state: "ok", text: appRunOutputText(r.text) };
+  } catch (e) {
+    v = e && e.code === "no_output" ? { state: "none" } : { state: "err", msg: apprunErr(e, "The output could not be read") };
+  }
+  if (st !== apprunSt || st.run !== run) return;
+  st.outputs.set(step, v);
+  apprunPaint();
+}
+
+// apprunApprove: Approve from the run page: exactly the card's run and hash, from this page's signed-in session. Done: back to the card,
+// which the server now says is approved. A refusal's words stay here.
+async function apprunApprove() {
+  const st = apprunSt;
+  if (!st || st.approving || !appRunCanApprove(st.card, st.run)) return;
+  st.approving = true;
+  st.approveErr = "";
+  apprunPaint();
+  try {
+    await api(appRunPath(st.project, st.app, "/approve"), {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run: st.run, needs_hash: st.card.needs_hash }),
+    });
+  } catch (e) {
+    if (st !== apprunSt) return;
+    st.approving = false;
+    st.approveErr = apprunErr(e, "The trial could not be approved");
+    apprunPaint();
+    apprunCardRead(st);
+    return;
+  }
+  if (st !== apprunSt) return;
+  st.approving = false;
+  apprunBack();
+}
+
+// --- drawing -----------------------------------------------------------------------------------------------------------------------------
+
+function apprunPaint() {
+  const st = apprunSt;
+  const body = document.getElementById("apprun-body");
+  if (!st || !body) return;
+  const title = document.getElementById("apprun-title");
+  const desc = document.getElementById("apprun-desc");
+  if (title) title.textContent = st.view === "detail" && st.detail ? appRunHead(st.detail, st.app).title : (st.view === "detail" ? "Run of " : "Runs of ") + st.app;
+  if (desc) desc.textContent = "Project " + st.project + ". Times are host time.";
+  const had = document.activeElement;
+  const key = had && had !== body && body.contains(had) && had.dataset ? had.dataset.apprunKey || "" : "";
+  apprunKeyed = new Map();
+  body.replaceChildren(...(st.view === "detail" ? apprunDetailNodes(st) : apprunHistoryNodes(st)));
+  const again = key ? apprunKeyed.get(key) : null;
+  if (again && typeof again.focus === "function") again.focus();
+}
+
+function apprunTools(...btns) {
+  const bar = apprunMk("div", "apprun-tools banner-acts");
+  bar.append(...btns);
+  return bar;
+}
+
+function apprunAlert(text) {
+  const p = apprunMk("p", "apprun-err pfv-ferr", text);
+  p.setAttribute("role", "alert");
+  return p;
+}
+
+function apprunHistoryNodes(st) {
+  const h = st.hist;
+  const out = [apprunTools(apprunBtn("Read again", "btn btn-sm", () => apprunAgain(), "again"))];
+  if (h.err) out.push(apprunAlert(h.err));
+  if (!h.loaded && h.loading) out.push(apprunMk("p", "apprun-wait t-sm muted", "Reading the runs…"));
+  else if (h.loaded && !h.rows.length) out.push(apprunMk("p", "apprun-empty t-sm muted", "No runs yet"));
+  const list = apprunMk("ul", "apprun-runs");
+  for (const run of h.rows) {
+    const r = appRunRow(run);
+    const li = apprunMk("li", "apprun-runs-item");
+    const row = r.open ? apprunBtn("", "apprun-run apprun-t-" + r.tone, () => apprunShowRun(r.id), "run:" + r.id) : apprunMk("div", "apprun-run apprun-t-" + r.tone);
+    row.append(apprunMk("span", "apprun-run-when", r.when + " · " + r.trigger), apprunMk("span", "apprun-run-out", r.outcome));
+    if (r.reason) row.append(apprunMk("span", "apprun-run-reason t-sm muted", r.reason));
+    const meta = [r.duration, r.cost].filter(Boolean).join(" · ");
+    if (meta) row.append(apprunMk("span", "apprun-run-meta t-sm muted", meta));
+    li.append(row);
+    list.append(li);
+  }
+  if (h.rows.length) out.push(list);
+  if (h.next) {
+    // aria-disabled, not disabled, while the page is read: it keeps the keyboard (apprunMore reads one page at a time anyway).
+    const more = apprunBtn("Show more", "btn btn-sm apprun-more", () => apprunMore(), "more");
+    if (h.loading) more.setAttribute("aria-disabled", "true");
+    out.push(more);
+  }
+  return out;
+}
+
+function apprunDetailNodes(st) {
+  const out = [apprunTools(apprunBtn("All runs", "btn btn-sm", () => apprunShowHistory(), "all"), apprunBtn("Read again", "btn btn-sm", () => apprunAgain(), "again"))];
+  if (st.detailErr) { out.push(apprunAlert(st.detailErr)); return out; }
+  if (!st.detail) { out.push(apprunMk("p", "apprun-wait t-sm muted", "Reading the run…")); return out; }
+  const d = st.detail;
+  const head = apprunMk("div", "apprun-head");
+  for (const l of appRunHead(d, st.app).lines) head.append(apprunMk("p", "apprun-line t-sm", l));
+  out.push(head);
+  if (appRunCanApprove(st.card, st.run)) out.push(apprunApproveBox(st));
+  out.push(apprunMapSection(st, d));
+  out.push(apprunMeasures(d));
+  out.push(apprunReportSection(st, d));
+  return out;
+}
+
+function apprunApproveBox(st) {
+  const box = apprunMk("div", "apprun-approve");
+  box.append(apprunMk("p", "t-sm", "This is the trial the app waits on. Approving lets it run on its schedule and with Run now, inside the same limits."));
+  const acts = apprunMk("div", "banner-acts");
+  const yes = apprunBtn("Approve this trial", "btn btn-sm btn-primary", () => apprunApprove());
+  yes.disabled = st.approving;
+  acts.append(yes);
+  box.append(acts);
+  if (st.approveErr) box.append(apprunAlert(st.approveErr));
+  return box;
+}
+
+function apprunSection(cls, title) {
+  const sec = apprunMk("section", "apprun-sec " + cls);
+  sec.append(apprunMk("h2", "apprun-h2", title));
+  return sec;
+}
+
+function apprunMapSection(st, d) {
+  const sec = apprunSection("apprun-steps", "Steps");
+  const nodes = appRunNodes(d);
+  if (!nodes.length) { sec.append(apprunMk("p", "t-sm muted", "This run has no steps.")); return sec; }
+  const ol = apprunMk("ol", "apprun-map");
+  ol.setAttribute("aria-label", "The steps of this run, in order");
+  for (const n of nodes) {
+    const li = apprunMk("li", "apprun-step");
+    const b = apprunBtn("", "apprun-node apprun-t-" + n.tone, () => apprunSelect(n.id), "step:" + n.id);
+    b.dataset.step = n.id;
+    b.setAttribute("aria-pressed", st.node === n.id ? "true" : "false");
+    b.append(apprunMk("span", "apprun-node-name mono", n.id), apprunMk("span", "apprun-node-kind t-sm muted", n.kindWord), apprunMk("span", "apprun-node-state t-sm", n.words));
+    const meta = [n.cost, n.duration].filter(Boolean).join(" · ");
+    if (meta) b.append(apprunMk("span", "apprun-node-meta t-sm muted", meta));
+    li.append(b);
+    ol.append(li);
+  }
+  sec.append(ol);
+  const open = nodes.find((n) => n.id === st.node);
+  if (open) sec.append(apprunPanel(st, open));
+  return sec;
+}
+
+// apprunPanel: a tapped step: how it ended, each attempt and its reason, what the manifest says of it, its cost, and its output.
+function apprunPanel(st, n) {
+  const p = apprunMk("section", "apprun-panel");
+  p.setAttribute("aria-label", "Step " + n.id);
+  p.append(apprunMk("h3", "apprun-h3", n.id + " (" + (n.kindWord || "step").toLowerCase() + " step)"));
+  const line = (text, cls) => p.append(apprunMk("p", cls || "apprun-line t-sm", text));
+  line(n.words);
+  for (const a of n.attempts) {
+    if (n.attempts.length > 1) line("Attempt " + a.n + ": " + a.words + " (" + a.cost + ")");
+    if (a.reason) line("Reason: " + a.reason);
+  }
+  if (n.when) line("Runs when " + n.when, "apprun-line t-sm muted");
+  if (n.inputs.length) line("Takes the output of " + n.inputs.join(", "), "apprun-line t-sm muted");
+  if (n.files.length) line("Writes " + n.files.join(", "), "apprun-line t-sm muted");
+  if (n.paid > 0) line("Paid requests: " + n.paid, "apprun-line t-sm muted");
+  if (n.notNarrowed) line("Its AWS credentials were not limited to the declared actions", "apprun-line apprun-warn t-sm");
+  if (n.ran) line([n.cost && "Cost " + n.cost, n.duration && "took " + n.duration].filter(Boolean).join(", "), "apprun-line t-sm muted");
+  p.append(apprunMk("h4", "apprun-h4", "Output"));
+  if (!n.ran) { line("No output: this step did not run", "apprun-line t-sm muted"); return p; }
+  const o = st.outputs.get(n.id);
+  if (!o || o.state === "loading") line("Reading its output…", "apprun-wait t-sm muted");
+  else if (o.state === "none") line("This step kept no output", "apprun-line t-sm muted");
+  else if (o.state === "err") p.append(apprunAlert(o.msg));
+  else p.append(apprunMk("pre", "apprun-out apprun-pre", o.text));
+  return p;
+}
+
+// apprunMeasures: what the run really did next to what the app declares (apprunmodel.js appRunMeasures).
+function apprunMeasures(d) {
+  const v = appRunMeasures(d);
+  const sec = apprunSection("apprun-measures", v.title);
+  const warn = (text) => sec.append(apprunMk("p", "apprun-note-warn apprun-warn t-sm", text));
+  for (const n of v.notes) warn(n);
+  const group = (title, lines, lead) => {
+    sec.append(apprunMk("h3", "apprun-h3", title));
+    if (lead) sec.append(apprunMk("p", "apprun-line t-sm muted", lead));
+    const ul = apprunMk("ul", "apprun-list");
+    for (const l of lines) ul.append(apprunMk("li", "t-sm", l));
+    sec.append(ul);
+  };
+  group("Websites", v.hosts.rows, v.hosts.line);
+  if (v.hosts.extra) warn("A website it reached is not one the app declares");
+  group(v.mints.title, v.mints.rows, v.mints.note);
+  if (v.mints.cut) warn(v.mints.cut);
+  group("Declared AWS actions", v.actions);
+  for (const l of v.loose) warn(l);
+  group("Money charged", v.money);
+  sec.append(apprunMk("h3", "apprun-h3", "Agent budget"));
+  sec.append(apprunMk("p", "apprun-line t-sm", v.agent));
+  return sec;
+}
+
+function apprunReportSection(st, d) {
+  const sec = apprunSection("apprun-report-sec", "Report");
+  const r = st.report;
+  if (d.has_report !== true) { sec.append(apprunMk("p", "t-sm muted", "This run kept no report")); return sec; }
+  if (!r || r.state === "loading") sec.append(apprunMk("p", "apprun-wait t-sm muted", "Reading the report…"));
+  else if (r.state === "err") sec.append(apprunAlert(r.msg));
+  else if (r.state === "big") {
+    const p = apprunMk("p", "apprun-big t-sm", APPRUN_TOO_LARGE + " ");
+    const a = apprunMk("a", "btn btn-sm", "Download report.md");
+    a.setAttribute("href", appRunReportPath(st.project, st.app, st.run));
+    a.setAttribute("download", "report.md");
+    p.append(a);
+    sec.append(p);
+  } else sec.append(r.node);
+  return sec;
+}
+
+// The Apps card's ways in (pfv-apps.js draws their buttons once these are registered).
+if (typeof pfappRegisterHook === "function") {
+  pfappRegisterHook("runDetail", (card, run) => apprunOpen(card, run));
+  pfappRegisterHook("runs", (card) => apprunOpen(card, ""));
+}

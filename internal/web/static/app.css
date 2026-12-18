@@ -3221,3 +3221,47 @@
     /* The rail row's link (steerrail.js kvRow, "Open Access", #424): the last block inside the row's value, right-aligned like it, so the row keeps the label
        beside the value. `.kv .v .btn.kv-home` is (0,4,0): the kit's .btn / .btn-sm (0,1,0, loaded after this file) set display, centring, no-wrap and min-height. */
     .kv .v .btn.kv-home { display: flex; margin-left: auto; justify-content: flex-end; height: auto; min-height: 0; padding: 0; border: 0; text-align: right; white-space: normal; }
+    /* An app's runs (apps phase 1, F4; apprun.js): its history and one run, in #app-runs-page. The desktop page (desktop.css, pagehost.js)
+       and the phone's modal (phone.css) share these; the id leads every selector so the kit's rules, which load after this file, stay
+       under them. No part has a fixed width: the map runs across here and down on the phone, each node as wide as its words (at most
+       26ch here), and the report scrolls sideways inside its own box (a wide table) instead of widening the page. Tones mark the left edge
+       of a run or a step: ok, warn (finished, the check failed), bad, run (still going), skip (skipped or did not start). */
+    #app-runs-page { width: 960px; height: 88vh; }
+    #app-runs-page[open] { display: flex; flex-direction: column; }
+    #app-runs-page > .page-head { flex: none; flex-wrap: wrap; }
+    #app-runs-page > .page-head .page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    #app-runs-page .apprun-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 14px; padding: 0 32px 24px; }
+    #app-runs-page .apprun-scroll > * { flex: none; min-width: 0; margin: 0; }
+    #app-runs-page .apprun-scroll p { margin: 0; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-tools { margin: 0; }
+    #app-runs-page .apprun-head { display: grid; gap: 2px; }
+    #app-runs-page .apprun-sec { display: grid; gap: 6px; min-width: 0; }
+    #app-runs-page .apprun-h2 { margin: 6px 0 0; font-size: var(--t-md); font-weight: 600; }
+    #app-runs-page .apprun-h3 { margin: 6px 0 0; font-size: var(--t-sm); font-weight: 600; }
+    #app-runs-page .apprun-h4 { margin: 6px 0 0; font-size: var(--t-sm); font-weight: 500; color: var(--muted); }
+    #app-runs-page .apprun-list { margin: 0; padding-left: 18px; display: grid; gap: 2px; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-warn { color: var(--amber); }
+    #app-runs-page .apprun-err { color: var(--red); overflow-wrap: anywhere; }
+    #app-runs-page .apprun-runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+    #app-runs-page .apprun-run { box-sizing: border-box; display: grid; gap: 2px; width: 100%; min-width: 0; padding: 8px 12px; border: 0; border-radius: var(--r-ctl); background: var(--raise); color: var(--fg); font: inherit; text-align: left; overflow-wrap: anywhere; box-shadow: inset 3px 0 0 var(--line); }
+    #app-runs-page button.apprun-run { cursor: pointer; }
+    #app-runs-page button.apprun-run:hover { background: var(--hover); }
+    #app-runs-page .apprun-run-when { font-weight: 500; }
+    #app-runs-page .apprun-more { align-self: flex-start; }
+    #app-runs-page .apprun-t-ok { box-shadow: inset 3px 0 0 var(--ok); }
+    #app-runs-page .apprun-t-warn { box-shadow: inset 3px 0 0 var(--amber); }
+    #app-runs-page .apprun-t-bad { box-shadow: inset 3px 0 0 var(--red); }
+    #app-runs-page .apprun-t-run { box-shadow: inset 3px 0 0 var(--accent); }
+    #app-runs-page .apprun-t-skip { box-shadow: inset 3px 0 0 var(--line); }
+    #app-runs-page .apprun-map { list-style: none; margin: 0; padding: 4px 0 8px; display: flex; flex-direction: row; align-items: stretch; overflow-x: auto; }
+    #app-runs-page .apprun-step { display: flex; align-items: stretch; flex: none; min-width: 0; }
+    #app-runs-page .apprun-step + .apprun-step::before { content: "\2192"; align-self: center; padding: 0 8px; color: var(--muted); }
+    #app-runs-page .apprun-node { box-sizing: border-box; display: grid; align-content: start; gap: 2px; min-width: 0; max-width: 26ch; padding: 8px 12px; border: 0; border-radius: var(--r-ctl); background: var(--raise); color: var(--fg); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-node:hover { background: var(--hover); }
+    #app-runs-page .apprun-node[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+    #app-runs-page .apprun-node-name { font-weight: 600; }
+    #app-runs-page .apprun-panel { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+    #app-runs-page .apprun-pre { margin: 0; max-height: 24em; overflow: auto; padding: 8px 10px; background: var(--bg); border-radius: var(--r-ctl); font-family: var(--font-mono); font-size: var(--t-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-approve { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+    #app-runs-page .apprun-report { max-width: none; padding: 0; overflow-x: auto; }
+    #app-runs-page .apprun-big { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
