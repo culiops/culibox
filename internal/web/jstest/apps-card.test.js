@@ -513,6 +513,35 @@ test("add_connection opens the Access block's picker", async () => {
   assert.strictEqual(t.run("pfvState.openBlock"), "access");
 });
 
+test("Add to Websites on a project from config.json: when the editor refuses, the card says why and points to Duplicate; nothing is saved", async () => {
+  const c = card({ problems: [{ kind: "egress", text: "this project does not allow api.example.net", fix: "add_host", host: "api.example.net" }] });
+  const t = await show({ appsList: list(c), profiles: [row({ editable: false, source: "config" })], pfvAllowHost: async () => "refused" });
+  btn(cardOf(t, "cost-watch"), "Add to Websites").click();
+  await tick();
+  assert.deepStrictEqual(t.box.toasts, [["infra-prod is set in config.json: add api.example.net to its egress_allow there, or Duplicate it to change it.", ""]]);
+  assert.deepStrictEqual(t.box.puts, []);
+});
+
+test("Add to Websites on an editable project: the row opens and the card says nothing more; a refusal that is not a lock says nothing here", async () => {
+  const c = card({ problems: [{ kind: "egress", text: "this project does not allow api.example.net", fix: "add_host", host: "api.example.net" }] });
+  for (const said of ["added", "present", "refused", "unavailable"]) {
+    const t = await show({ appsList: list(c), pfvAllowHost: async () => said });
+    btn(cardOf(t, "cost-watch"), "Add to Websites").click();
+    await tick();
+    assert.deepStrictEqual(t.box.toasts, [], said);
+  }
+});
+
+test("phone: Add to Websites on a locked project says the same why", async () => {
+  const c = card({ problems: [{ kind: "egress", text: "x", fix: "add_host", host: "api.example.net" }] });
+  const t = page({ appsList: list(c), profiles: [row({ editable: false, source: "config" })], pfPhoneAllowHost: async () => "unavailable" }, { phone: true });
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  btn(t.els["pf-apps-list"], "Add to Websites").click();
+  await tick();
+  assert.deepStrictEqual(t.box.toasts, [["infra-prod is set in config.json: add api.example.net to its egress_allow there, or Duplicate it to change it.", ""]]);
+});
+
 test("need_reconfirm: Review and confirm calls F3's confirm hook with the card; without the hook there is no button", async () => {
   const paused = card({ state: "paused", paused: "need_reconfirm", state_text: "Paused: confirm what this app asks for now",
     problems: [{ kind: "need_reconfirm", text: "Paused: confirm what this app asks for now", fix: "reconfirm" }] });

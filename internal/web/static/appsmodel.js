@@ -128,12 +128,17 @@ function appsActions(c) {
 }
 
 // appsProblem: one problem as {kind, text, fix, note}. text is "" when it would repeat the state line (a paused or held card's words).
-function appsProblem(p, c) {
+function appsProblem(p, c, phone) {
   const kind = appsStr(p.kind);
   const fix = appsStr(p.fix);
   // The server's words for a lost connection end "...: choose another"; the card's button says "Choose a connection" right after them, so the
   // card leaves those two words off (the enable dialog's lead keeps the server's line whole).
-  const text = appsUp(fix === "choose_connection" ? appsStr(p.text).replace(/:\s*choose another\s*$/i, "") : appsStr(p.text));
+  let text = appsStr(p.text);
+  if (fix === "choose_connection") text = text.replace(/:\s*choose another\s*$/i, "");
+  // The server's words for a connection with no other end "...and it has no other": the desktop's "Add AWS access" button finishes the
+  // sentence. The phone has no such button, so its line ends itself and says where to add one (as the Library's phone lines do).
+  if (fix === "add_connection" && phone === true) text = text.replace(/,?\s*and it has no other\s*$/i, ", and it has no other connection. Add one on a computer in Settings, Projects, Access.");
+  text = appsUp(text);
   const out = { kind, text: text === appsUp(appsStr(c.state_text)) ? "" : text, fix: null, note: "" };
   if (fix === "raise_ceiling") {
     const b = c.budget && typeof c.budget === "object" ? c.budget : null;
@@ -157,7 +162,8 @@ function appsProblem(p, c) {
 //   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text}], time, signIn, problems, actions, reportRun}
 // A card with any problem has no run button (Run trial, Run now, Approve): every problem the server puts on a card is one that makes the
 // run end need_unmet, pause for a reconfirm, or be refused, so the problem's fix is the card's one way forward. reportRun is the run the
-// card's "Latest report" opens ("" when no run kept a report).
+// card's "Latest report" opens ("" when no run kept a report). The approved card's line "Approved: ... Run now works" is not shown while
+// a problem hides the run buttons (its words are the server's and stay as they are; the chip still says Approved).
 function appsCardModel(card, o) {
   const c = card && typeof card === "object" ? card : {};
   const x = o || {};
@@ -187,7 +193,7 @@ function appsCardModel(card, o) {
     const profile = appsStr(si.source_profile);
     signIn = { text: si.text, until, profile, button: x.phone !== true && si.fix === "sso_login" && profile !== "" };
   }
-  const problems = (Array.isArray(c.problems) ? c.problems : []).filter((p) => p && typeof p === "object").map((p) => appsProblem(p, c));
+  const problems = (Array.isArray(c.problems) ? c.problems : []).filter((p) => p && typeof p === "object").map((p) => appsProblem(p, c, x.phone));
   // R16: the run time and its one control, when the app's schedule has a single time of day (schedule.time_editable); the server moves the
   // schedule (Scheduler.Retime). Not for an instance that is off or whose project is gone.
   let time = null;
@@ -196,7 +202,7 @@ function appsCardModel(card, o) {
   }
   return {
     app: appsStr(c.app), project: appsStr(c.project), version: appsStr(c.version), summary: appsStr(c.summary),
-    state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText: appsUp(appsStr(c.state_text)),
+    state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText: state === "approved" && problems.length ? "" : appsUp(appsStr(c.state_text)),
     lines, time, signIn, problems, actions: problems.length ? [] : appsActions(c), reportRun: appsStr(c.report_run),
   };
 }
@@ -256,9 +262,19 @@ function appsTrialAsk(card) {
   };
 }
 
+// appsAddHostLocked: the words for an "Add to Websites" the editor refused because the project cannot be edited ("" when it can, or
+// when there is no record). A project from config.json: the Access tab's line for it (accessmodel.js) with the editor's way out, Duplicate
+// (PFV_CONFIG_NOTE says the same on its page). Any other read-only project (a built-in template): the editor's own lock sentence
+// (PF_LOCK_TEXT).
+function appsAddHostLocked(profile, host) {
+  if (!profile || typeof profile !== "object" || profile.editable !== false) return "";
+  if (profile.source === "config") return appsStr(profile.name) + " is set in config.json: add " + appsStr(host) + " to its egress_allow there, or Duplicate it to change it.";
+  return "Built-in template \u2014 read only. Duplicate it to make one you own.";
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsMoney, appsHostTime,
+    appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsMoney, appsHostTime,
     APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE,
   };
 }

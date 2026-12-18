@@ -329,8 +329,8 @@ function pfappFixButton(c, p, phone, busy) {
   let go = null;
   switch (f.id) {
     case "add_host":
-      if (phone) { if (typeof pfPhoneAllowHost === "function") go = () => pfPhoneAllowHost(c.project, f.host); }
-      else if (typeof pfvAllowHost === "function") go = () => pfvAllowHost(c.project, f.host);
+      if (phone) { if (typeof pfPhoneAllowHost === "function") go = () => pfappAddHost(c, f.host, pfPhoneAllowHost); }
+      else if (typeof pfvAllowHost === "function") go = () => pfappAddHost(c, f.host, pfvAllowHost);
       break;
     case "open_accounts":
       go = () => pfappLeaveTo("accounts", phone);
@@ -352,6 +352,18 @@ function pfappFixButton(c, p, phone, busy) {
   const b = pfappBtn(f.label, "btn btn-sm", go);
   b.disabled = busy;
   return b;
+}
+
+// pfappAddHost: the editor takes the host as a new unsaved row (ask = pfvAllowHost on the page, pfPhoneAllowHost on the phone). A project that
+// cannot be edited (from config.json, or a built-in template) is refused by the editor without a word on screen, so the card says why and
+// points to Duplicate. The other answers need none here: "added" and "present" show the row, a refusal over unsaved changes shows the page's own.
+async function pfappAddHost(c, host, ask) {
+  const said = await ask(c.project, host);
+  if (said === "added" || said === "present") return said;
+  const list = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
+  const why = appsAddHostLocked(list.find((p) => p && p.name === c.project) || null, host);
+  if (why && typeof showToast === "function") showToast(why);
+  return said;
 }
 
 // pfappLeaveTo: a Settings tab. The desktop page asks first when a block holds changes (as its own Manage link does).

@@ -377,6 +377,48 @@ test("a problem hides the run buttons whatever its kind: a lost connection, a mi
   }
 });
 
+test("the approved line (\"Run now works\") is not shown while a problem hides the run buttons; its words are not changed", () => {
+  const words = "Approved: it runs on its schedule, and Run now works";
+  const calm = model(card({ state: "approved", approved: true, state_text: words }));
+  assert.strictEqual(calm.stateText, words);
+  const p = model(card({ state: "approved", approved: true, state_text: words, problems: [{ kind: "egress", text: "x", fix: "add_host", host: "example.net" }] }));
+  assert.strictEqual(p.stateText, "");
+  assert.deepStrictEqual(acts(p), []);
+  assert.strictEqual(p.chip, calm.chip, "the chip stays: only the line that promises a run goes");
+  // A sign-in line is not a problem: the promise holds, the line stays.
+  const s = model(card({ state: "approved", approved: true, state_text: words, sign_in: { text: "Sign in before Mon 07:00", fix: "sso_login", source_profile: "p", until: "2026-12-21T02:00:00+07:00" } }));
+  assert.strictEqual(s.stateText, words);
+  // Other states keep their line: a paused card's line is the reason itself.
+  const paused = model(card({ state: "paused", state_text: "Paused: this month's paid-API limit is reached", problems: [{ kind: "budget_ceiling", text: "Paused: this month's paid-API limit is reached" }] }));
+  assert.match(paused.stateText, /^Paused/);
+});
+
+test("phone: a lost connection with no other ends its sentence itself (the Add AWS access button is the desktop's); desktop words unchanged", () => {
+  const server = "the AWS connection prod is no longer in this project, and it has no other";
+  const p = { kind: "connection", text: server, fix: "add_connection", connection: "prod" };
+  const desk = model(card({ problems: [p] })).problems[0];
+  assert.strictEqual(desk.text, "The AWS connection prod is no longer in this project, and it has no other");
+  assert.strictEqual(desk.fix.id, "add_connection");
+  const ph = model(card({ problems: [p] }), { phone: true }).problems[0];
+  assert.strictEqual(ph.text, "The AWS connection prod is no longer in this project, and it has no other connection. Add one on a computer in Settings, Projects, Access.");
+  // Only that sentence: another problem's words are not touched on the phone.
+  const other = model(card({ problems: [{ kind: "egress", text: "this project does not allow x.example.net", fix: "add_host", host: "x.example.net" }] }), { phone: true }).problems[0];
+  assert.strictEqual(other.text, "This project does not allow x.example.net");
+  // A server text that is already whole is left as it is.
+  const whole = model(card({ problems: [{ kind: "connection", text: "the AWS connection prod is gone", fix: "add_connection", connection: "prod" }] }), { phone: true }).problems[0];
+  assert.strictEqual(whole.text, "The AWS connection prod is gone");
+});
+
+test("Add to Websites on a project that cannot be edited: why, and Duplicate (the Access tab's config.json words, the editor's lock words)", () => {
+  assert.strictEqual(M.appsAddHostLocked({ name: "infra-prod", editable: false, source: "config" }, "api.example.net"),
+    "infra-prod is set in config.json: add api.example.net to its egress_allow there, or Duplicate it to change it.");
+  assert.strictEqual(M.appsAddHostLocked({ name: "claude", editable: false, source: "builtin" }, "api.example.net"),
+    "Built-in template — read only. Duplicate it to make one you own.");
+  assert.strictEqual(M.appsAddHostLocked({ name: "infra-prod", editable: true, source: "runtime" }, "api.example.net"), "");
+  assert.strictEqual(M.appsAddHostLocked(null, "api.example.net"), "");
+  assert.strictEqual(M.appsAddHostLocked(undefined, ""), "");
+});
+
 test("a sign-in line is not a problem: Run now stays", () => {
   const m = model(card({ state: "approved", approved: true, sign_in: { text: "Sign in before Mon 07:00", fix: "sso_login", source_profile: "p", until: "2026-12-21T02:00:00+07:00" } }));
   assert.deepStrictEqual(acts(m), [["run", "Run now (3 left today)", false]]);
