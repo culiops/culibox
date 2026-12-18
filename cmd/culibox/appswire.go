@@ -21,7 +21,9 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/apps"
@@ -238,6 +240,7 @@ type appsEngine struct {
 
 	runner schedule.Runner
 	logf   func(string, ...any)
+	closed atomic.Bool // Wait closed the store
 	ticker func(time.Duration) (<-chan time.Time, func())
 	cancel context.CancelFunc // the background passes
 	bg     sync.WaitGroup
@@ -316,6 +319,8 @@ func startApps(d appsDeps) *appsEngine {
 	// its own: step folders of runs not running, step socket dirs no step box
 	// holds, instance folders with no row.
 	if sb != nil {
+		// A VM folder apply ends the step boxes: it names the runs in progress.
+		d.layer.setAppRuns(e.runningNames)
 		sweepAppSteps(st, sb, logf)
 		cli := d.layer.cli
 		sweepStepSockets(d.layer.stateRoot, func(ctx context.Context) ([]box.BoxInfo, error) {
@@ -435,8 +440,39 @@ func (e *appsEngine) Wait(bound time.Duration) {
 		return
 	}
 	if e.Store != nil {
+		e.closed.Store(true)
 		_ = e.Store.Close()
 	}
+}
+
+// runningNames names the runs in progress, as a VM restart's confirm and
+// audit row list what it ends: "app step <project>/<app>/<step>", or "app run
+// <project>/<app>" between two steps. A store that cannot be read is named
+// too, never taken for "nothing runs"; a stopped engine names none.
+func (e *appsEngine) runningNames() []string {
+	runs, err := e.Store.RunningRuns()
+	if err != nil {
+		if e.closed.Load() {
+			return nil // stopped: the store is closed
+		}
+		return []string{"app runs (the apps store cannot be read)"}
+	}
+	var out []string
+	for _, r := range runs {
+		name := "app run " + r.InstanceID
+		if in, err := e.Store.GetInstance(r.InstanceID); err == nil {
+			name = "app run " + in.Project + "/" + in.App
+		}
+		steps, _ := e.Store.ListSteps(r.ID)
+		for i := len(steps) - 1; i >= 0; i-- {
+			if steps[i].State == store.StateRunning {
+				name = "app step " + strings.TrimPrefix(name, "app run ") + "/" + steps[i].Step
+				break
+			}
+		}
+		out = append(out, name)
+	}
+	return out
 }
 
 // refusingRunner refuses every run before its claim (the scheduler records a

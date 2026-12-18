@@ -858,3 +858,21 @@ func (s *Store) NoteQuietSlot(instanceID string, slot time.Time) error {
 		return needOne(res)
 	})
 }
+
+// RunningRuns returns the runs in progress, of every instance, oldest first.
+func (s *Store) RunningRuns() ([]Run, error) {
+	rows, err := s.db.Query(`SELECT `+runCols+` FROM runs WHERE state = ? ORDER BY created_at, rowid`, StateRunning)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

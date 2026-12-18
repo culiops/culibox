@@ -116,6 +116,9 @@ type boxLayer struct {
 	// memory here), and any change to colima.yaml (an apply, from any process)
 	// makes it unverified again. Until verified, every spawn runs the check.
 	foldersOK atomic.Pointer[yamlStamp]
+	// appRuns names the app runs in progress (the apps engine sets it): a VM
+	// restart ends their step boxes, so the folder apply names them.
+	appRuns atomic.Pointer[func() []string]
 	// sweepLocksNoBoxes is boxes.SweepGuardLocksNoBoxes; a test replaces it.
 	sweepLocksNoBoxes func()
 	// adoptMu guards adoptDone: set once the daemon has given a definitive
@@ -348,6 +351,18 @@ func (l *boxLayer) options(cfg config.Config) box.Options {
 		o.Reachable = l.vm.Running
 	}
 	return o
+}
+
+// setAppRuns hands the layer the apps engine's names of its runs in progress.
+func (l *boxLayer) setAppRuns(f func() []string) { l.appRuns.Store(&f) }
+
+// runningAppRuns names the app runs in progress; none before the engine set
+// its reader.
+func (l *boxLayer) runningAppRuns() []string {
+	if f := l.appRuns.Load(); f != nil {
+		return (*f)()
+	}
+	return nil
 }
 
 // appsPrepare is prepareHook for an app run (appsReady): the same checks, and
