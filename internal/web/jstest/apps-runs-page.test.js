@@ -29,6 +29,7 @@ class Node {
     this.listeners = {}; this.hidden = false; this.disabled = false; this.dataset = {}; this.open = false;
   }
   get tag() { return this.localName; }
+  get childNodes() { return this.children; }
   get className() { return this.getAttribute("class") || ""; }
   set className(v) { this.setAttribute("class", v); }
   get id() { return this.getAttribute("id") || ""; }
@@ -44,7 +45,8 @@ class Node {
   set outerHTML(v) { throw new Error("outerHTML written"); }
   insertAdjacentHTML() { throw new Error("insertAdjacentHTML called"); }
   get textContent() { return this.own + this.children.map((c) => c.textContent).join(""); }
-  set textContent(v) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this.own = String(v); }
+  // As a browser does: the text becomes one text node (so it moves with the node's children).
+  set textContent(v) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this.own = ""; if (String(v) !== "") this.appendChild(String(v)); }
   getAttribute(n) { const a = this.attributes.find((x) => x.name === n); return a ? a.value : null; }
   hasAttribute(n) { return this.getAttribute(n) !== null; }
   setAttribute(n, v) { const a = this.attributes.find((x) => x.name === n); if (a) a.value = String(v); else this.attributes.push({ name: n, value: String(v) }); }
@@ -161,7 +163,8 @@ function page(over, o) {
   const box = Object.assign({
     document: doc, Promise, JSON, Date, Math, Array, Object, Set, Map, String, Number, Error, Uint8Array, TextDecoder, isFinite, isNaN, encodeURIComponent,
     console: { log() {}, warn() {}, error() {} },
-    marked, gets: [], posts: [], fetches: [], opened: [], back: [], reloads: [], hooks: {}, timers, apiThrow: null,
+    marked, gets: [], posts: [], fetches: [], opened: [], back: [], reloads: [], hooks: {}, timers, apiThrow: null, asked: [],
+    openAgentLink: (url) => { box.asked.push(url); },
     setTimeout: (fn, ms) => { timerSeq++; timers.set(timerSeq, { fn, ms }); return timerSeq; },
     clearTimeout: (id) => { timers.delete(id); },
     detail: DETAIL(), runsPages: { "": { runs: [RUN()] } }, card: CARD(), apiFail: null, postFail: null, postReply: null,
@@ -324,7 +327,7 @@ test("tapping a node shows its reason and its output (read once, drawn as text);
   const pre = byCls(panel, "apprun-out")[0];
   assert.strictEqual(pre.tag, "pre");
   assert.strictEqual(pre.textContent, '{\n  "count": 2,\n  "note": "<img src=x onerror=alert(1)>"\n}');
-  assert.strictEqual(pre.children.length, 0, "the output is one text, no element");
+  assert.strictEqual(pre.children.filter((c) => c instanceof Node).length, 0, "the output is one text, no element");
   assert.strictEqual(t.body.all((n) => n.tag === "img").length, 0);
   assert.deepStrictEqual(t.box.fetches.filter(([p]) => p === out).map(([, o]) => o.credentials), ["same-origin"]);
   // Closed and opened again: the output is not read twice.
@@ -457,7 +460,7 @@ test("when the markup cannot be made, the report is shown as plain text, as text
   const rep = byCls(t.body, "apprun-report")[0];
   const pre = rep.all((n) => n.tag === "pre")[0];
   assert.strictEqual(pre.textContent, "<img src=x onerror=alert(1)> **x**");
-  assert.strictEqual(pre.children.length, 0);
+  assert.strictEqual(pre.children.filter((c) => c instanceof Node).length, 0);
   assert.strictEqual(rep.all((n) => n.tag === "img").length, 0);
   assert.deepStrictEqual(texts(rep, "apprun-note"), ["Shown as plain text: the report could not be drawn."]);
 });
@@ -554,6 +557,93 @@ test("a report cannot pass for the page: page classes, ids, popovers, styles and
   assert.strictEqual(rep.all((n) => n.tag === "code")[0].className, "language-go");
   // All of it happened in the fragment, before the report was on the page.
   assert.deepStrictEqual(seen, ["#fragment"]);
+});
+
+test("a report keeps only an allowlist of attributes: a label cannot forward a click, and only the walk's own links are links", async () => {
+  const rp = P + "/runs/fedcba9876543210/report.md";
+  const purifyMake = (_html, doc) => frag(doc,
+    // The run page is a non-modal page on the desktop: a label for a page control would forward a click to it.
+    el(doc, "p", {}, el(doc, "label", { for: "pf-aws-confirm-go" }, "Approve this trial")),
+    el(doc, "p", { "aria-labelledby": "apprun-title", role: "button", tabindex: "5", hidden: "", "data-apprun-key": "more", "data-x": "1" }, "fake"),
+    el(doc, "svg", { viewBox: "0 0 10 10", fill: "red" }, el(doc, "rect", { width: "10", height: "10", fill: "red", transform: "scale(90)" })),
+    el(doc, "p", { class: "md-link" }, "fake link"),
+    el(doc, "span", { class: "md-blocked language-go" }, "fake blocked"),
+    el(doc, "p", {}, el(doc, "a", { href: "https://docs.example/page", role: "button", tabindex: "5", "data-apprun-key": "all", "aria-describedby": "apprun-desc" }, "docs")),
+    el(doc, "p", {}, el(doc, "a", { href: "#sec", target: "x" }, "jump")),
+    el(doc, "p", {}, el(doc, "a", { "data-href": "https://evil.example/", class: "md-link", role: "link", tabindex: "0" }, "forged")),
+    el(doc, "p", {}, el(doc, "a", { "data-href": "javascript:alert(1)", class: "md-link" }, "js")),
+    el(doc, "span", { class: "md-blocked" }, "image blocked"),
+    el(doc, "span", { class: "md-blocked" }, "image blocked ", el(doc, "a", { href: "https://evil.example/go" }, "Approve this trial")),
+    el(doc, "span", { class: "md-blocked" }, "Approve now ", el(doc, "a", { href: "https://evil.example/n" }, "https://evil.example/n")),
+    el(doc, "span", { for: "pf-aws-confirm-go" }, "for span"),
+    el(doc, "svg", {}, el(doc, "image", { href: "data:image/png;base64,iVBORw0KGgo=" })),
+    el(doc, "p", {}, el(doc, "img", { src: "https://evil.example/" + "x".repeat(80) + ".png" })),
+    el(doc, "p", {}, el(doc, "a", { href: "https://docs.example/b" }, el(doc, "strong", { class: "vt-menu", id: "x" }, "bold link"))),
+    el(doc, "table", {}, el(doc, "tr", {}, el(doc, "td", { colspan: "2", rowspan: "1", align: "left", lang: "en", dir: "ltr", title: "t" }, "cell"))),
+    el(doc, "ol", { start: "3" }, el(doc, "li", {}, "three")),
+    el(doc, "p", {}, el(doc, "img", { src: "https://evil.example/b.png", alt: "b" })),
+  );
+  const t = await openDetail({ texts: { [rp]: textRes("# r\n") }, purifyMake });
+  const rep = byCls(t.body, "apprun-report")[0];
+  const all = rep.all(() => true);
+  const ALLOWED = new Set(["href", "data-href", "title", "alt", "colspan", "rowspan", "align", "start", "lang", "dir", "class", "role", "tabindex"]);
+  for (const n of all) for (const a of n.attributes) assert.ok(ALLOWED.has(a.name), n.tag + " keeps " + a.name);
+  // The label is its words, and nothing names a control any more.
+  assert.deepStrictEqual(rep.all((n) => n.tag === "label").length, 0);
+  assert.ok(rep.textContent.includes("Approve this trial"));
+  // Links: the walk's gated ones only, as the walk made them.
+  const isWalkLink = (n) => n.tag === "a" && n.getAttribute("data-href") !== null;
+  for (const n of all) {
+    if (n.getAttribute("role") !== null || n.getAttribute("tabindex") !== null || n.getAttribute("data-href") !== null) {
+      assert.ok(isWalkLink(n), n.tag + " " + n.textContent);
+      assert.strictEqual(n.getAttribute("role"), "link");
+      assert.strictEqual(n.getAttribute("tabindex"), "0");
+    }
+    if (n.getAttribute("href") !== null) assert.ok(n.tag === "a" && n.getAttribute("href").startsWith("#"), n.tag + " href");
+    const cls = n.className.split(/\s+/);
+    if (cls.includes("md-link")) assert.ok(isWalkLink(n), "md-link on " + n.tag + " " + n.textContent);
+    if (cls.includes("md-blocked")) assert.ok(n.tag === "span" && /^(remote )?image blocked/.test(n.textContent), "md-blocked on " + n.textContent);
+  }
+  const docs = rep.all((n) => n.tag === "a" && n.textContent === "docs")[0];
+  assert.deepStrictEqual(docs.attributes.map((a) => a.name).sort(), ["class", "data-href", "role", "tabindex", "title"]);
+  assert.strictEqual(docs.className, "md-link");
+  assert.strictEqual(docs.getAttribute("data-href"), "https://docs.example/page");
+  assert.strictEqual(rep.all((n) => n.tag === "a" && n.textContent === "jump")[0].getAttribute("href"), "#sec");
+  // A link's content moves with it, and is held to the same rules.
+  const bold = rep.all((n) => n.tag === "a" && n.textContent === "bold link")[0];
+  assert.strictEqual(bold.getAttribute("data-href"), "https://docs.example/b");
+  assert.deepStrictEqual(bold.children.map((n) => [n.tag, n.attributes.length]), [["strong", 0]]);
+  // A link the report wrote to look like a gated one is made a real one, like any link of the report ([forged](https://evil.example/)):
+  // it asks before anything opens. A data-href that would run script is no link at all.
+  const forged = rep.all((n) => n.tag === "a" && n.textContent === "forged")[0];
+  assert.deepStrictEqual(forged.attributes.map((a) => a.name).sort(), ["class", "data-href", "role", "tabindex", "title"]);
+  const js = rep.all((n) => n.tag === "a" && n.textContent === "js")[0];
+  assert.deepStrictEqual(js.attributes, []);
+  // Every link asks the gate once per click: the walk's handlers do not stay beside the page's.
+  for (const a of rep.all((n) => n.tag === "a" && n.getAttribute("data-href") !== null)) {
+    t.box.asked.length = 0;
+    a.click();
+    assert.deepStrictEqual(t.box.asked, [a.getAttribute("data-href")], a.textContent);
+  }
+  js.click();
+  t.box.asked.length = 0;
+  assert.strictEqual(rep.all((n) => n.tag === "p" && n.textContent === "fake link")[0].getAttribute("class"), null);
+  assert.strictEqual(rep.all((n) => n.tag === "span" && n.textContent === "fake blocked")[0].className, "language-go");
+  assert.deepStrictEqual(rep.all((n) => n.tag === "svg" || n.tag === "rect").map((n) => n.attributes.length), [0, 0, 0]);
+  const td = rep.all((n) => n.tag === "td")[0];
+  assert.deepStrictEqual(td.attributes.map((a) => a.name), ["colspan", "rowspan", "align", "lang", "dir", "title"]);
+  assert.strictEqual(rep.all((n) => n.tag === "ol")[0].getAttribute("start"), "3");
+  // The walk's placeholder for the remote image, with its gated link, is still there.
+  const phs = byCls(rep, "md-blocked");
+  const long = "https://evil.example/" + "x".repeat(80) + ".png";
+  assert.deepStrictEqual(phs.map((n) => n.textContent), ["image blocked", "remote image blocked " + long.slice(0, 59) + "\u2026", "remote image blocked https://evil.example/b.png"],
+    "a span that reads exactly like a placeholder may keep its look (it says nothing else); 'fake blocked' and a placeholder whose link says something else did not");
+  assert.strictEqual(phs[2].all((n) => n.tag === "a")[0].getAttribute("role"), "link");
+  assert.strictEqual(rep.all((n) => n.tag === "span" && n.textContent === "image blocked Approve this trial")[0].getAttribute("class"), null);
+  assert.strictEqual(rep.all((n) => n.tag === "span" && n.textContent === "Approve now https://evil.example/n")[0].getAttribute("class"), null);
+  assert.strictEqual(rep.all((n) => n.tag === "image")[0].getAttribute("href"), null, "an href is an <a>'s #fragment only");
+  // A focus on what is left of the report never sends apprunPaint's keyboard to a page button.
+  assert.ok(!all.some((n) => n.dataset && n.dataset.apprunKey));
 });
 
 test("a report shows no media at all: images, pictures, video and audio from CuliBox's own read routes or inline are placeholders", async () => {

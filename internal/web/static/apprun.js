@@ -13,9 +13,9 @@
 //
 // Every server string goes on the page as text (textContent). report.md is written by a step box, so it is untrusted: it becomes DOM only
 // through mdRenderFragment (mdsafe.js: marked, DOMPurify with MD_PURIFY, then the walk that loads nothing remote and gates every link). A
-// relative image has no file to come from (apprunNoFile), so the walk draws its placeholder. Then, still in the fragment, apprunTame takes
-// off what would let the report pass for the page or reach a file: every image, picture, video and audio (a placeholder), the page's
-// classes, ids, popovers and styles, and any control (its words stay, as text). A report over APP_RUN_REPORT_MAX is not
+// relative image has no file to come from (apprunNoFile), so the walk draws its placeholder. After the walk, still in the fragment,
+// apprunTame keeps only an allowlist of attributes and classes, gates every link once, and leaves no control or media (its words stay,
+// as text), so the report cannot pass for the page, act on it, or reach a file. A report over APP_RUN_REPORT_MAX is not
 // read past that size, nor drawn: a download link takes its place (the server sends it with CSP sandbox). A step's output.json is shown
 // as text in a <pre>. The recreate command of a failed step lives only in the log (Outcome.Err): a step shows its reason, nothing to copy.
 //
@@ -339,28 +339,58 @@ function apprunReportNode(text) {
   return wrap;
 }
 
-// What a report may not carry, even after DOMPurify (3.1.6 keeps class, id, popover and button by default, and MD_PURIFY does not take
-// them off) and the walk. A report is written by a step box and is drawn on the page where Approve is:
-//  - the page's own classes (.vt-menu is fixed, opaque and above the page; .rail is a full-height panel) would let it draw a box that
-//    passes for the page's, over the measurements or Approve; only the walk's and the code blocks' classes stay;
-//  - an id would match the page's ids (getElementById would find the report's); a name, a popover or a form attribute ties it to
-//    controls; style is CSS (MD_PURIFY drops it too); autofocus, accesskey and contenteditable take the keyboard;
-//  - a control (a button, a form, a field, a dialog) or a details that is open by itself would act or float as the page's: its words
-//    are kept, as text;
+// What a report may carry, after DOMPurify (3.1.6 keeps class, id, role, aria-*, data-*, popover, label and its for, button, ... by
+// default, and MD_PURIFY takes few of them off) and the walk. A report is written by a step box and drawn on the page where Approve is,
+// which on the desktop is a non-modal page with the rest of the app live behind it. So what is kept is an allowlist, not a denylist:
+//  - attributes: only APPRUN_REPORT_KEEP (a table's spans, a list's start, a language, a tooltip, an image's alt) and an <a>'s href when
+//    it is a #fragment (all the walk leaves). Everything else goes, on every element, SVG too: an id or a class of the page's would pass
+//    for the page (.vt-menu is fixed and above it), aria-* and for point at the page's controls, data-apprun-key would steer
+//    apprunPaint's keyboard to a page button, role, tabindex and hidden change what the page's order and its reader say;
+//  - links: an <a> with a data-href (the walk's gated link, or one the report wrote to look like it: the two cannot be told apart) is
+//    made again, a new <a> with the same content gated by mdsafe.js's own mdGate, once: so every link left is a real gated link (it asks
+//    before anything opens, like any link of the report) and is the only element with md-link, data-href, role and tabindex. One whose
+//    address would run script is left a plain <a>;
+//  - classes: language-* (a code block's fence), md-link only as mdGate gives it, md-blocked only on a placeholder: a <span> that says
+//    what was blocked and holds at most its link;
+//  - a control (a button, a label, a form, a field, a dialog) or a details that is open by itself would act or float as the page's (a
+//    label forwards a click to the page control its for names): its words are kept, as text;
 //  - an image, a picture, a video or an audio: a report has no files beside it, and what is left after the walk is CuliBox's own read
 //    route (a file of this machine) or an inline picture (a picture of a button): a placeholder.
-const APPRUN_REPORT_ATTRS = ["id", "name", "popover", "popovertarget", "popovertargetaction", "form", "formaction", "style", "autofocus", "accesskey", "contenteditable"];
-const APPRUN_REPORT_CONTROLS = new Set(["button", "form", "input", "dialog", "select", "textarea"]);
+const APPRUN_REPORT_KEEP = new Set(["title", "alt", "colspan", "rowspan", "align", "start", "lang", "dir"]);
+const APPRUN_REPORT_CONTROLS = new Set(["button", "label", "form", "input", "dialog", "select", "textarea"]);
 const APPRUN_REPORT_MEDIA = new Map([["img", "image"], ["picture", "image"], ["video", "video"], ["audio", "audio"], ["source", "media"]]);
+const APPRUN_BLOCKED_TEXT = /^(?:remote )?(?:image|video|audio|media) blocked$/;
 
-const apprunReportClass = (c) => c === "md-link" || c === "md-blocked" || /^language-[\w+#.-]+$/.test(c);
+const apprunTag = (el) => String(el.localName || el.tagName).toLowerCase();
 
-// apprunTame: the rules above, on the fragment, before it is put on the page (an image adopted into the page would load).
+// apprunPlaceholder: whether a <span class="md-blocked"> is one as mdsafe.js's mdPlaceholder makes it: its words say what was blocked,
+// followed at most by one link whose words are its own address (cut at 59 characters and an ellipsis, as mdPlaceholder cuts it).
+function apprunPlaceholder(el) {
+  const kids = Array.from(el.querySelectorAll("*"));
+  const text = String(el.textContent);
+  if (!kids.length) return APPRUN_BLOCKED_TEXT.test(text);
+  if (kids.length !== 1 || apprunTag(kids[0]) !== "a") return false;
+  const link = String(kids[0].textContent);
+  const url = String(kids[0].getAttribute("data-href") || "");
+  if (url === "" || (link !== url && !(url.length > 60 && link === url.slice(0, 59) + "\u2026"))) return false;
+  return text.endsWith(" " + link) && APPRUN_BLOCKED_TEXT.test(text.slice(0, text.length - link.length - 1));
+}
+
+// apprunRelink: a new <a> in place of el, with el's content, gated once by mdGate (or left plain when its address would run script).
+function apprunRelink(doc, el) {
+  const url = el.getAttribute("data-href");
+  const a = doc.createElement("a");
+  a.append(...Array.from(el.childNodes));
+  el.replaceWith(a);
+  if (typeof mdGate === "function" && typeof mdUnsafeLink === "function" && !mdUnsafeLink(url)) mdGate(a, url, "report.md");
+}
+
+// apprunTame: the rules above, on the fragment, after the walk and before it is put on the page (an image adopted into the page would load).
 function apprunTame(root) {
   const doc = root.ownerDocument || document;
   for (const el of Array.from(root.querySelectorAll("*"))) {
     if (!root.contains(el)) continue; // inside something already replaced
-    const tag = String(el.localName || el.tagName).toLowerCase();
+    const tag = apprunTag(el);
     if (APPRUN_REPORT_MEDIA.has(tag)) {
       const span = doc.createElement("span");
       span.className = "md-blocked";
@@ -372,10 +402,15 @@ function apprunTame(root) {
       el.replaceWith(doc.createTextNode(el.textContent));
       continue;
     }
-    for (const a of APPRUN_REPORT_ATTRS) el.removeAttribute(a);
-    const cls = String(el.getAttribute("class") || "").split(/\s+/).filter(apprunReportClass);
+    if (tag === "a" && el.hasAttribute("data-href")) { apprunRelink(doc, el); continue; } // its content is walked below, in its new place
+    const cls = String(el.getAttribute("class") || "").split(/\s+/).filter(Boolean)
+      .filter((c) => /^language-[\w+#.-]+$/.test(c) || (c === "md-blocked" && tag === "span" && apprunPlaceholder(el)));
+    for (const a of Array.from(el.attributes)) {
+      if (APPRUN_REPORT_KEEP.has(a.name)) continue;
+      if (a.name === "href" && tag === "a" && /^#/.test(String(a.value).trim())) continue;
+      el.removeAttribute(a.name);
+    }
     if (cls.length) el.setAttribute("class", cls.join(" "));
-    else el.removeAttribute("class");
   }
 }
 
