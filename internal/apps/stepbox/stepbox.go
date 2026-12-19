@@ -1113,10 +1113,16 @@ func NewName() string { return newName() }
 
 func newName() string {
 	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic("stepbox: crypto/rand: " + err.Error())
+	for {
+		if _, err := rand.Read(b[:]); err != nil {
+			panic("stepbox: crypto/rand: " + err.Error())
+		}
+		// The leading byte of an Open session's id is reserved to it
+		// (OpenIDMark): a step never takes it.
+		if b[0] != openIDByte {
+			return NamePrefix + hex.EncodeToString(b[:])
+		}
 	}
-	return NamePrefix + hex.EncodeToString(b[:])
 }
 
 // exitCode is the exit status err carries: 0 for nil, -1 when there is none
@@ -1189,6 +1195,15 @@ func openDir(root *os.Root, rel string) (*os.File, error) {
 // removes one whose session may be live.
 const openPrefix = "open-"
 
+// OpenIDMark is the two hex digits every Open session id starts with, and no
+// step box name ever does. The Open session's egress principal is
+// step-<its id> like a step's, so the leading byte is how the Audit page
+// words its rows as an Open session's rather than an unattended step's (the
+// page repeats the mark; a test pins both). 7 random bytes remain: 56 bits.
+const OpenIDMark = "0f"
+
+const openIDByte = 0x0f
+
 // NewOpenFolder makes the folder one "Open session" gets its copy of a run's
 // conversation in: <data>/boxstate/.appsteps/open-<id>/ (0700), beside the step
 // folders (R3, D14). On macOS that is the one data folder the box VM shares
@@ -1200,6 +1215,7 @@ func NewOpenFolder(dataDir string) (id, dir string, err error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", "", err
 	}
+	b[0] = openIDByte
 	id = hex.EncodeToString(b[:])
 	base := filepath.Join(dataDir, shareDir)
 	if err := os.MkdirAll(base, 0o700); err != nil {

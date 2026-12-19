@@ -900,3 +900,25 @@ func TestWatchOpenDiskStopsWithItsContext(t *testing.T) {
 	// A bad id is not watched: it returns at once and calls nothing.
 	r.WatchOpenDisk(context.Background(), "../x", func() { t.Error("over called for a bad id") })
 }
+
+// Final review B m5: the Audit page tells an Open session's network rows from
+// an unattended step's by the id alone, so the two never share a leading
+// byte: an open id always starts with OpenIDMark, a step box name never does.
+func TestOpenIDsCarryTheReservedMarkAndStepNamesNeverDo(t *testing.T) {
+	data := t.TempDir()
+	for i := 0; i < 50; i++ {
+		id, _, err := stepbox.NewOpenFolder(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(id, stepbox.OpenIDMark) || len(id) != 16 {
+			t.Fatalf("open id %q lacks the mark %q", id, stepbox.OpenIDMark)
+		}
+	}
+	for i := 0; i < 20000; i++ {
+		name := stepbox.NewName()
+		if strings.HasPrefix(strings.TrimPrefix(name, stepbox.NamePrefix), stepbox.OpenIDMark) {
+			t.Fatalf("step box name %q carries the Open session mark", name)
+		}
+	}
+}

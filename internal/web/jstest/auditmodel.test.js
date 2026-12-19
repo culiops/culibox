@@ -158,6 +158,16 @@ test("auditRowView: a settings row 'created' by you is neutral; sign-in and stor
   assert.strictEqual(auditRowView(ev({ kind: "store" }), {}).kind, "Store");
 });
 
+test("final review B m5: an Open session's principal id reads as an Open session, not as an app step", () => {
+  // The Open session's ids carry the reserved leading byte 0f (stepbox.OpenIDMark); a step's never do.
+  const id = "step-0f23456789abcdef";
+  assert.strictEqual(auditSessionLabel(id, {}), "Open session · 23456789");
+  assert.strictEqual(auditRowView(ev({ kind: "egress", session: id }), {}).session, "Open session · 23456789");
+  assert.strictEqual(auditSessionLabel("step-0f23456789abcdef0", {}), "step-0f23456789abcdef0");
+  assert.strictEqual(auditSessionLabel("step-1f23456789abcdef", {}), "app step · 1f234567");
+  assert.strictEqual(auditSessionLabel(id, { [id]: "named" }), "named");
+});
+
 test("m2 (carry-F): an app step's principal id reads as an app step, not as a raw session id", () => {
   const id = "step-0123456789abcdef";
   assert.strictEqual(auditSessionLabel(id, {}), "app step · 01234567");
