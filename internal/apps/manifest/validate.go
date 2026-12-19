@@ -840,9 +840,11 @@ func (denyLoader) Load(url string) (any, error) {
 
 // CompileSchema compiles an agent step's output schema as JSON Schema draft-07
 // unless it declares its own $schema (Validate allows draft-07 only), the
-// dialect the agent CLI reads, so this check and the agent agree. It reads
-// nothing but data: $ref to another document is refused. The runner
-// uses it too, to check structured output before anything relies on it (D6).
+// dialect the agent CLI reads, so this check and the agent agree (patterns go
+// through jsRegexpEngine). It reads nothing but data: $ref to another document
+// is refused. It does not bound the schema's cost: Validate does (see
+// schemadialect.go), and the runner compiles only a schema Validate passed. The
+// runner uses it to check structured output before anything relies on it (D6).
 func CompileSchema(data []byte) (*jsonschema.Schema, error) {
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
@@ -851,6 +853,7 @@ func CompileSchema(data []byte) (*jsonschema.Schema, error) {
 	c := jsonschema.NewCompiler()
 	c.UseLoader(denyLoader{})
 	c.DefaultDraft(jsonschema.Draft7)
+	c.UseRegexpEngine(jsRegexpEngine) // ., \s and \S match what the agent's JavaScript matches
 	const loc = "app:///output-schema.json"
 	if err := c.AddResource(loc, doc); err != nil {
 		return nil, err

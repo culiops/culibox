@@ -66,7 +66,7 @@ func TestSchemaDialectRefusals(t *testing.T) {
 		{"nested $schema not a string", `{"items":{"$schema":1}}`, []string{`"$schema"`, "/items", "remove the"}},
 		{"not an object true", `true`, []string{"JSON object"}},
 		{"not an object list", `[]`, []string{"JSON object"}},
-		{"remote ref", `{"$ref":"https://example.com/s.json"}`, []string{"self-contained"}},
+		{"remote ref", `{"$ref":"https://example.com/s.json"}`, []string{"a $ref may point only at an entry of the top-level definitions"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -101,7 +101,6 @@ func TestSchemaDialectFirstProblemOnly(t *testing.T) {
 // The whole draft-07 vocabulary in one schema passes Validate and compiles.
 const draft07Everything = `{
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "http://example.com/root.json",
   "$comment": "c", "title": "t", "description": "d", "default": {}, "examples": [{}],
   "readOnly": true, "writeOnly": false,
   "type": "object",
@@ -272,8 +271,6 @@ func TestSchemaDialectStructureRefusals(t *testing.T) {
 		`{"enum":[null]}`,
 		`{"properties":{"if":{"type":"string"},"then":{},"enum":{"type":"array"}}}`, // names, not keywords
 		`{"default":{"if":1,"then":2,"enum":[]}}`,
-		`{"properties":{"a":{"$ref":"#/default"}},"default":{"x":1}}`,
-		`{"properties":{"a":{"type":"string"},"b":{"$ref":"#/properties/a"}}}`,
 		`{"type":"string","minLength":5,"maxLength":2,"format":"bogus"}`,
 	} {
 		if got := validateWithSchema(t, ok); got != "" {
@@ -294,7 +291,7 @@ func TestSchemaDialectPatternRefusals(t *testing.T) {
 		{`(?i)abc`, `(?i`}, {`(?P<n>x)`, `(?P`}, {`(?=a)`, `(?=`}, {`(?!a)`, `(?!`}, {`(?<=a)b`, `(?<`}, {`(?<n>x)`, `(?<`},
 		{`\pL`, `\p`}, {`a\z`, `\z`}, {`a\Z`, `\Z`}, {`\_`, `\_`}, {`^a\-b$`, `\-`}, {`\x{41}`, `\x{`}, {`\Qa\E`, `\Q`}, {`\Aabc`, `\A`},
 		{`[[:alpha:]]`, `[`}, {`a]`, `]`}, {`]`, `]`}, {`{`, `{`}, {`a{2`, `{`}, {`a{,3}`, `{`}, {`a}`, `}`}, {`\8`, `\8`}, {`\1`, `\1`},
-		{`\cA`, `\c`}, {`\u0041`, `\u`}, {`\x4`, `\x`}, {`\p{Letter}`, `\p{`}, {`\pL`, `\p`}, {`a\`, `\`},
+		{`\cA`, `\c`}, {`\u0041`, `\u`}, {`\x4`, `\x`}, {`\pL`, `\p`}, {`a\`, `\`},
 		{`[a`, `[`}, {`[]a]`, `[`}, {`[^]a]`, `[`}, {`[a\b]`, `\b`}, {`[\_]`, `\_`}, {`[a[b]`, `[`}, {`[\cA]`, `\c`},
 		{`^*`, `^*`}, {`$+`, `$+`}, {`\b?`, `\b?`},
 	}
@@ -384,7 +381,8 @@ func TestSchemaDialectRefSiblings(t *testing.T) {
 		t.Error("the maxLength beside the $ref in the allOf form is not enforced")
 	}
 	for _, ok := range []string{
-		`{"definitions":{"s":{}},"properties":{"a":{"$ref":"#/definitions/s","$comment":"c","title":"t","description":"d","default":"x","examples":["y"],"readOnly":true,"writeOnly":false,"$schema":"http://json-schema.org/draft-07/schema#","$id":"http://example.com/a","definitions":{},"$defs":{}}}}`,
+		`{"definitions":{"s":{}},"properties":{"a":{"$ref":"#/definitions/s","$comment":"c","title":"t","description":"d","default":"x","examples":["y"],"readOnly":true,"writeOnly":false,"$schema":"http://json-schema.org/draft-07/schema#"}}}`,
+		`{"definitions":{"s":{}},"$defs":{},"$ref":"#/definitions/s","$schema":"http://json-schema.org/draft-07/schema#"}`,
 	} {
 		if got := validateWithSchema(t, ok); got != "" {
 			t.Errorf("annotations beside $ref refused: %s", got)
@@ -422,9 +420,92 @@ func TestSchemaDialectFailsClosed(t *testing.T) {
 	}
 }
 
-// Item 5: the engine's output check expands every $ref, so a schema whose
-// expansion is huge is refused, in time linear in the schema.
-func TestSchemaDialectRefExpansionBound(t *testing.T) {
+// Fix wave 2, A: a deliberately small reference dialect. $id is refused, and a
+// $ref may point only at an entry of the top-level definitions (or $defs) that
+// exists; the references among definitions have no cycle.
+func TestSchemaRefDialectRefusals(t *testing.T) {
+	const refWords = "a $ref may point only at an entry of the top-level definitions (or $defs), like #/definitions/name"
+	defs := `"definitions":{"a":{"type":"string"},"a/b":{"type":"string"}}`
+	cases := []struct {
+		name, schema string
+		want         []string
+	}{
+		{"$id at the root", `{"$id":"http://x.test/s.json"}`, []string{`"$id"`, "the top level", `remove "$id": the agent and the engine resolve it differently`}},
+		{"$id nested", `{"properties":{"a":{"$id":"http://x.test/a.json"}}}`, []string{`"$id"`, "/properties/a", `remove "$id"`}},
+		{"$id anchor", `{"definitions":{"d1":{"$id":"#d1","type":"string"}}}`, []string{`"$id"`, "/definitions/d1"}},
+		{"ref to #", `{"properties":{"a":{"$ref":"#"}}}`, []string{"/properties/a", refWords}},
+		{"ref to a property", `{"properties":{"a":{"type":"string"},"b":{"$ref":"#/properties/a"}}}`, []string{refWords}},
+		{"ref into default", `{"properties":{"a":{"$ref":"#/default"}},"default":{"x":1}}`, []string{refWords}},
+		{"ref into enum", `{"properties":{"a":{"$ref":"#/enum/0"}},"enum":[{"foo":1}]}`, []string{refWords}},
+		{"ref below a definition", `{` + defs + `,"properties":{"a":{"$ref":"#/definitions/a/properties/b"}}}`, []string{refWords}},
+		{"ref to an anchor", `{` + defs + `,"properties":{"a":{"$ref":"#a"}}}`, []string{refWords}},
+		{"ref to a URL", `{"properties":{"a":{"$ref":"http://x.test/s.json#/definitions/a"}}}`, []string{refWords}},
+		{"ref to a missing definition", `{` + defs + `,"properties":{"a":{"$ref":"#/definitions/nope"}}}`, []string{"/properties/a", refWords}},
+		{"ref to a missing $defs entry", `{"properties":{"a":{"$ref":"#/$defs/nope"}}}`, []string{refWords}},
+		{"ref to the wrong holder", `{` + defs + `,"properties":{"a":{"$ref":"#/$defs/a"}}}`, []string{refWords}},
+		{"nested definitions", `{"properties":{"a":{"definitions":{"x":{}}}}}`, []string{`"definitions"`, "/properties/a", "put definitions at the top level"}},
+		{"nested $defs", `{"items":{"$defs":{"x":{}}}}`, []string{`"$defs"`, "/items", "put definitions at the top level"}},
+		{"a definition refers to itself", `{"definitions":{"a":{"type":"array","items":{"$ref":"#/definitions/a"}}}}`, []string{`"a"`, "a $ref may not lead back to the definition it is in; write the shape out to a fixed depth"}},
+		{"two definitions refer to each other", `{"definitions":{"a":{"$ref":"#/definitions/b"},"b":{"items":{"$ref":"#/definitions/a"}}}}`, []string{"a $ref may not lead back to the definition it is in"}},
+		{"a cycle through $defs", `{"definitions":{"a":{"allOf":[{"$ref":"#/$defs/b"}]}},"$defs":{"b":{"not":{"$ref":"#/definitions/a"}}}}`, []string{"a $ref may not lead back"}},
+		// The re-review's measured bypasses.
+		{"recursive items with two $ref #", `{"type":"array","items":{"allOf":[{"$ref":"#"},{"$ref":"#"}]}}`, []string{refWords}},
+		{"anchor chain", `{"definitions":{"d0":{"$id":"#d0"},"d1":{"$id":"#d1","allOf":[{"$ref":"#d0"},{"$ref":"#d0"}]}}}`, []string{`"$id"`}},
+		{"ref through a nested $id", `{"definitions":{"d0":{"type":"integer"}},"properties":{"x":{"$id":"http://x.test/s.json","allOf":[{"$ref":"#/definitions/d0"}]}}}`, []string{`"$id"`}},
+		{"ref to a URL with a base", `{"definitions":{"d0":{"type":"integer"}},"allOf":[{"$ref":"http://x.test/s.json#/definitions/d0"}]}`, []string{refWords}},
+		{"ref into default with junk", `{"properties":{"a":{"$ref":"#/default"}},"default":{"foo":1,"pattern":"(?i)a","prefixItems":[],"if":{}}}`, []string{refWords}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := validateWithSchema(t, c.schema)
+			if got == "" {
+				t.Fatalf("Validate accepted %s", c.schema)
+			}
+			for _, w := range append([]string{`step "think"`, "output_schema"}, c.want...) {
+				if !strings.Contains(got, w) {
+					t.Errorf("error lacks %q:\n%s", w, got)
+				}
+			}
+		})
+	}
+	for _, ok := range []string{
+		`{"definitions":{"a":{"type":"string"}},"properties":{"x":{"$ref":"#/definitions/a"},"y":{"$ref":"#/definitions/a"}}}`,
+		`{"$defs":{"b":{"type":"integer"}},"properties":{"x":{"$ref":"#/$defs/b"}}}`,
+		`{"definitions":{"a/b":{"type":"string"},"c~d":{"type":"string"}},"properties":{"x":{"$ref":"#/definitions/a~1b"},"y":{"$ref":"#/definitions/c~0d"}}}`,
+		// a few shared definitions, one referring to another (a DAG)
+		`{"definitions":{"id":{"type":"string","pattern":"^[a-z]+$"},"pair":{"type":"object","properties":{"a":{"$ref":"#/definitions/id"},"b":{"$ref":"#/definitions/id"}}},"list":{"type":"array","items":{"$ref":"#/definitions/pair"}}},"type":"object","properties":{"l":{"$ref":"#/definitions/list"},"p":{"$ref":"#/definitions/pair"}}}`,
+		`{"definitions":{"a":{"type":"string"}},"$ref":"#/definitions/a"}`,
+		`{"properties":{"id":{"type":"string"},"$id":{"type":"string"}},"default":{"$id":"x","$ref":"#"},"required":["$id"]}`,
+	} {
+		if got := validateWithSchema(t, ok); got != "" {
+			t.Errorf("Validate refused %s: %s", ok, got)
+		}
+	}
+}
+
+// Every definition is a schema position: the dialect checks reach inside it.
+func TestSchemaDefinitionsAreWalked(t *testing.T) {
+	for _, holder := range []string{"definitions", "$defs"} {
+		for name, in := range map[string]string{
+			"prefixItems": `{"prefixItems":[]}`,
+			"lone if":     `{"if":{}}`,
+			"bad pattern": `{"pattern":"(?i)a"}`,
+			"ref sibling": `{"$ref":"#/` + holder + `/ok","maxLength":3}`,
+			"2020 schema": `{"$schema":"https://json-schema.org/draft/2020-12/schema"}`,
+		} {
+			got := validateWithSchema(t, `{"`+holder+`":{"ok":{"type":"string"},"bad":`+in+`}}`)
+			if got == "" || !strings.Contains(got, "/"+holder+"/bad") && name != "2020 schema" {
+				t.Errorf("%s in %s: %q", name, holder, got)
+			}
+		}
+	}
+}
+
+// Nothing a hostile schema holds can make Validate slow: the data under default
+// is not compiled, the depth is bounded, refs are acyclic and the expansion is
+// counted.
+func TestSchemaValidateIsFast(t *testing.T) {
+	deep := strings.Repeat(`{"not":`, 3000) + `{}` + strings.Repeat(`}`, 3000)
 	chain := func(k int) string {
 		var b strings.Builder
 		b.WriteString(`{"definitions":{"d0":{"type":"integer"}`)
@@ -434,27 +515,176 @@ func TestSchemaDialectRefExpansionBound(t *testing.T) {
 		fmt.Fprintf(&b, `},"allOf":[{"$ref":"#/definitions/d%d"}]}`, k)
 		return b.String()
 	}
-	start := time.Now()
-	for _, k := range []int{20, 40, 300} {
-		got := validateWithSchema(t, chain(k))
-		if !strings.Contains(got, "expands to more than 10000 parts through $ref") {
-			t.Errorf("k=%d: %s", k, got)
+	long := func(k int) string { // one reference each: linear, not exponential
+		var b strings.Builder
+		b.WriteString(`{"definitions":{"d0":{"type":"integer"}`)
+		for i := 1; i <= k; i++ {
+			fmt.Fprintf(&b, `,"d%d":{"allOf":[{"$ref":"#/definitions/d%d"}]}`, i, i-1)
 		}
+		fmt.Fprintf(&b, `},"allOf":[{"$ref":"#/definitions/d%d"}]}`, k)
+		return b.String()
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("the refusals took %v", d)
+	cases := []struct {
+		name, schema, want string
+	}{
+		{"3000 levels under default, referenced", `{"properties":{"a":{"$ref":"#/default"}},"default":` + deep + `}`, "a $ref may point only at"},
+		{"3000 levels under default, not referenced", `{"type":"object","default":` + deep + `}`, ""},
+		{"3000 levels in a definition", `{"definitions":{"a":` + deep + `}}`, "64 levels"},
+		{"2^20 chain", chain(20), "expands to more than 10000 parts through $ref"},
+		{"2^300 chain", chain(300), "expands to more than 10000 parts through $ref"},
+		{"a long acyclic chain refers once each", long(150), ""},
+		{"a longer one, still linear", long(1000), ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			start := time.Now()
+			got := validateWithSchema(t, c.schema)
+			if d := time.Since(start); d > time.Second {
+				t.Errorf("Validate took %v", d)
+			}
+			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
 	}
 	if got := validateWithSchema(t, chain(5)); got != "" {
 		t.Errorf("a small chain refused: %s", got)
 	}
-	// Recursion: a tree node with children is bounded by the data's depth.
-	for _, s := range []string{
-		`{"type":"object","properties":{"name":{"type":"string"},"children":{"type":"array","items":{"$ref":"#"}}}}`,
-		`{"definitions":{"n":{"type":"object","properties":{"kids":{"type":"array","items":{"$ref":"#/definitions/n"}},"more":{"type":"array","items":{"$ref":"#/definitions/n"}}}}},"$ref":"#/definitions/n"}`,
-		`{"definitions":{"a":{"allOf":[{"$ref":"#/definitions/b"},{"$ref":"#/definitions/b"}]},"b":{"anyOf":[{"$ref":"#/definitions/a"},{"type":"null"}]}},"$ref":"#/definitions/a"}`,
-	} {
-		if got := validateWithSchema(t, s); got != "" {
-			t.Errorf("a recursive schema refused: %s\n%s", s, got)
+}
+
+// Fix wave 2, B: more of the pattern grammar. A class escape is not a range
+// end; \p names are the General_Category names both engines know.
+func TestSchemaPatternRangesAndProperties(t *testing.T) {
+	const rangeFix = "put the - first or last in the class, or escape it as \\-"
+	for _, pat := range []string{`[\w-.]`, `[\d-z]`, `[a-\d]`, `[\p{L}-z]`, `[\s-a]`, `[\W-a]`, `[a-\p{L}]`, `^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$`} {
+		got := validateWithSchema(t, patternSchema(pat))
+		if !strings.Contains(got, rangeFix) || !strings.Contains(got, "pattern at /properties/x uses") {
+			t.Errorf("%q: %s", pat, got)
 		}
+	}
+	const catFix = "L Lu Ll Lt Lm Lo M Mn Mc Me N Nd Nl No P Pc Pd Ps Pe Pi Pf Po S Sm Sc Sk So Z Zs Zl Zp C Cc Cf Co Cs"
+	for _, pat := range []string{`\p{Yi}`, `\P{yi}`, `[\p{Yi}]`, `\p{l}`, `\p{lu}`, `\p{Greek}`, `\p{Letter}`, `\P{Lowercase_Letter}`, `\p{LC}`, `\p{Cn}`, `\p{}`} {
+		got := validateWithSchema(t, patternSchema(pat))
+		if !strings.Contains(got, catFix) || !strings.Contains(got, "case-sensitive") {
+			t.Errorf("%q: %s", pat, got)
+		}
+	}
+	for _, name := range strings.Fields(catFix) {
+		for _, pat := range []string{`\p{` + name + `}`, `\P{` + name + `}`, `[\p{` + name + `}x]`} {
+			if got := validateWithSchema(t, patternSchema(pat)); got != "" {
+				t.Errorf("%q refused: %s", pat, got)
+			}
+		}
+	}
+	// What JavaScript accepts (measured with node, u flag): a class escape next to a literal -.
+	for _, pat := range []string{`[\w-]`, `[-\w]`, `[a-z\d-]`, `[\-\w]`, `[a-z-\d]`, `[\w.-]+@[\w.-]+`, `[+-]`, `[a-z0-9_-]`, `[\s-]`} {
+		if got := validateWithSchema(t, patternSchema(pat)); got != "" {
+			t.Errorf("%q refused: %s", pat, got)
+		}
+	}
+	// \S inside a class is read differently by the two engines.
+	for _, pat := range []string{`[\S]`, `[^\S]`, `[a\S]`} {
+		got := validateWithSchema(t, patternSchema(pat))
+		if !strings.Contains(got, `\S inside a [...] class is read differently; use a negated class instead`) {
+			t.Errorf("%q: %s", pat, got)
+		}
+	}
+	for _, pat := range []string{`\S+`, `[^\s]`, `[\s,]`, `^\s*$`, `.`, `[.]`} {
+		if got := validateWithSchema(t, patternSchema(pat)); got != "" {
+			t.Errorf("%q refused: %s", pat, got)
+		}
+	}
+}
+
+// jsSpace is what JavaScript's \s matches, measured on Node 24 with
+// /^\s$/u.test(String.fromCodePoint(c)) over 0..0x10FFFF on 2026-12-19.
+var jsSpace = [][2]rune{{0x9, 0xd}, {0x20, 0x20}, {0xa0, 0xa0}, {0x1680, 0x1680}, {0x2000, 0x200a}, {0x2028, 0x2029}, {0x202f, 0x202f}, {0x205f, 0x205f}, {0x3000, 0x3000}, {0xfeff, 0xfeff}}
+
+func isJSSpace(r rune) bool {
+	for _, p := range jsSpace {
+		if r >= p[0] && r <= p[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// The engine's check reads ., \s and \S the JavaScript way.
+func TestCompileSchemaReadsPatternsLikeJavaScript(t *testing.T) {
+	match := func(pat, s string) bool {
+		t.Helper()
+		sch, err := CompileSchema([]byte(patternSchema(pat)))
+		if err != nil {
+			t.Fatalf("pattern %q: %v", pat, err)
+		}
+		return sch.Validate(map[string]any{"x": s}) == nil
+	}
+	for _, c := range []struct {
+		pat, s string
+		want   bool
+	}{
+		{`^\S+$`, "ab", true}, {`^\S+$`, "a b", false}, {`^\S+$`, "a\u00a0b", false}, {`^\S+$`, "a\ufeffb", false},
+		{`^\S+$`, "a\u2028b", false}, {`^\S+$`, "a\u3000b", false}, {`^\S+$`, "a\u200bb", true}, // U+200B is not JS whitespace
+		{`^.$`, "a", true}, {`^.$`, "\r", false}, {`^.$`, "\n", false}, {`^.$`, "\u2028", false}, {`^.$`, "\u2029", false},
+		{`^.$`, "é", true}, {`^.$`, "\u0085", true}, {`^.$`, "😀", true},
+		{`^.+$`, "a\rb", false}, {`^.+$`, "a b", true},
+		{`^\s$`, "\u00a0", true}, {`^\s$`, "\ufeff", true}, {`^\s$`, "\u3000", true}, {`^\s$`, "a", false}, {`^\s$`, "\u200b", false},
+		{`^[\s,]+$`, "a", false}, {`^[\s,]+$`, ", \u00a0,", true}, {`^[^\s]+$`, "a b", false}, {`^[^\s]+$`, "a\u00a0", false},
+		{`^[.]$`, "a", false}, {`^[.]$`, ".", true},
+		{`^[\w.-]+@[\w.-]+$`, "a.b@c-d.e", true}, {`^\d+(\.\d+)?$`, "12.5", true}, {`^\p{Lu}\p{Ll}+$`, "Éa", true},
+		{`^[a-z\-]+$`, "a-b", true}, {`\x41`, "xAx", true}, {`^\s*$`, "", true},
+	} {
+		if got := match(c.pat, c.s); got != c.want {
+			t.Errorf("pattern %q on %q: matched=%v, want %v", c.pat, c.s, got, c.want)
+		}
+	}
+	// \s over the whole code space against the measured set, outside and inside a class.
+	for _, pat := range []string{`^\s$`, `^[\s]$`, `^[a\s]$`} {
+		sch, err := CompileSchema([]byte(patternSchema(pat)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for r := rune(0); r < 0x20000; r++ {
+			if r >= 0xd800 && r < 0xe000 {
+				continue
+			}
+			want := isJSSpace(r) || (pat == `^[a\s]$` && r == 'a')
+			if got := sch.Validate(map[string]any{"x": string(r)}) == nil; got != want {
+				t.Fatalf("pattern %q on U+%04X: matched=%v, want %v", pat, r, got, want)
+			}
+		}
+	}
+	// \S is the complement.
+	sch, err := CompileSchema([]byte(patternSchema(`^\S$`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for r := rune(0); r < 0x20000; r++ {
+		if r >= 0xd800 && r < 0xe000 {
+			continue
+		}
+		if got := sch.Validate(map[string]any{"x": string(r)}) == nil; got == isJSSpace(r) {
+			t.Fatalf(`\S on U+%04X: matched=%v`, r, got)
+		}
+	}
+	// patternProperties keys go through the same engine.
+	pp, err := CompileSchema([]byte(`{"type":"object","patternProperties":{"^\\S+$":{"type":"string"}},"additionalProperties":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pp.Validate(map[string]any{"ab": "x"}) != nil || pp.Validate(map[string]any{"a\u00a0b": "x"}) == nil {
+		t.Error("a patternProperties key is not read the JavaScript way")
+	}
+}
+
+// format "regex" would be checked on the agent's output strings by the engine
+// with the translating compiler and by the agent with JavaScript: refused.
+func TestSchemaFormatRegexRefused(t *testing.T) {
+	got := validateWithSchema(t, `{"type":"object","properties":{"x":{"type":"string","format":"regex"}}}`)
+	if !strings.Contains(got, `"format"`) || !strings.Contains(got, "/properties/x") || !strings.Contains(got, "regex") {
+		t.Errorf("got %q", got)
+	}
+	if got := validateWithSchema(t, `{"type":"object","properties":{"x":{"type":"string","format":"email"}}}`); got != "" {
+		t.Errorf("format email refused: %s", got)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -31,12 +30,19 @@ const (
 	schemaDraft7NoHash = "http://json-schema.org/draft-07/schema"
 )
 
-// What is bounded, and how, so a hostile file cannot stall CuliBox: the 64 KiB
-// cap on the file; maxSchemaDepth on how deep the walk follows nested schemas;
-// and maxExpandedParts on what the engine's own output check (D6) has to read,
-// which grows with every $ref it follows (a chain of definitions that each refer
-// to the previous one twice doubles at each step), so Validate counts the
-// expansion and refuses a schema above the bound.
+// What is bounded, and how, so a hostile file cannot make CuliBox spend more
+// than a bounded time on it:
+//   - the file is at most 64 KiB (MaxSchemaBytes);
+//   - the walk goes at most maxSchemaDepth levels deep;
+//   - $id is refused and a $ref may point only at a top-level definition, the
+//     references among definitions have no cycle, so the engine's output check
+//     reads a finite tree;
+//   - that tree has at most maxExpandedParts parts once every $ref is expanded.
+//
+// The engine's output check (D6) then costs a time polynomial in the size of the
+// agent's output (at most the tree's parts times the output's), not in the
+// schema's shape. Data keywords (default, enum, const, examples) are never read
+// as a schema, since no $ref can point into them.
 const (
 	maxSchemaDepth   = 64
 	maxExpandedParts = 10000
@@ -47,8 +53,12 @@ const (
 // draft-07 the engine ignores every other sibling while the agent applies it.
 var refSiblingOK = map[string]bool{
 	"$comment": true, "title": true, "description": true, "definitions": true, "$defs": true,
-	"$schema": true, "$id": true, "default": true, "examples": true, "readOnly": true, "writeOnly": true,
+	"$schema": true, "default": true, "examples": true, "readOnly": true, "writeOnly": true,
 }
+
+// defHolders are the two keywords whose entries a $ref may point at. They are
+// read at the top level only.
+var defHolders = []string{"definitions", "$defs"}
 
 // schemaKeywords is the draft-07 vocabulary the CLI accepts, plus $schema
 // (its value is checked at every schema position) and $defs. deprecated, contentSchema, $vocabulary and
@@ -96,7 +106,10 @@ func schemaDialectProblem(data []byte) string {
 	if why := dollarSchemaProblem(root, ""); why != "" {
 		return why
 	}
-	if why := walkSchema(root, "", 0); why != "" {
+	if why := walkSchema(root, root, "", 0); why != "" {
+		return why
+	}
+	if why := refCycleProblem(root); why != "" {
 		return why
 	}
 	if schemaExpandedSize(root) > maxExpandedParts {
@@ -163,7 +176,7 @@ func draftName(v any) string {
 // walkSchema checks the keywords of one schema position and then every
 // sub-schema position inside it, in sorted order so the first problem is the
 // same each time. at is the JSON pointer of this position.
-func walkSchema(s any, at string, depth int) string {
+func walkSchema(root map[string]any, s any, at string, depth int) string {
 	obj, ok := s.(map[string]any)
 	if !ok {
 		return "" // true / false, or a position the schema keywords do not make a schema (the compiler reports it)
@@ -183,11 +196,11 @@ func walkSchema(s any, at string, depth int) string {
 				k, pointerOrTop(at))
 		}
 	}
-	if why := structureProblem(obj, keys, at); why != "" {
+	if why := structureProblem(root, obj, keys, at); why != "" {
 		return why
 	}
 	for _, c := range schemaChildren(obj, keys, at) {
-		if why := walkSchema(c.node, c.at, depth+1); why != "" {
+		if why := walkSchema(root, c.node, c.at, depth+1); why != "" {
 			return why
 		}
 	}
@@ -195,11 +208,27 @@ func walkSchema(s any, at string, depth int) string {
 }
 
 // structureProblem refuses the forms the agent's strict check refuses and the
-// engine's compiler takes: a lone if, then or else, additionalItems beside
-// items that is not a list, an empty enum, keywords beside a $ref, and a
-// pattern the two engines would read differently.
-func structureProblem(obj map[string]any, keys []string, at string) string {
-	if _, has := obj["$ref"]; has {
+// engine's compiler takes, or reads differently: $id, definitions below the top
+// level, a $ref that is not a top-level definition, a lone if, then or else,
+// additionalItems beside items that is not a list, an empty enum, format regex,
+// keywords beside a $ref, and a pattern the two engines would read differently.
+func structureProblem(root, obj map[string]any, keys []string, at string) string {
+	if _, has := obj["$id"]; has {
+		return fmt.Sprintf("has \"$id\" at %s: remove \"$id\": the agent and the engine resolve it differently", pointerOrTop(at))
+	}
+	if at != "" {
+		for _, h := range defHolders {
+			if _, has := obj[h]; has {
+				return fmt.Sprintf("has %q at %s: put definitions at the top level (a $ref can point only at the top-level ones)", h, at)
+			}
+		}
+	}
+	if ref, has := obj["$ref"]; has {
+		if s, isStr := ref.(string); isStr {
+			if _, ok := refTarget(root, s); !ok {
+				return fmt.Sprintf("has the $ref %q at %s: a $ref may point only at an entry of the top-level definitions (or $defs), like #/definitions/name", s, pointerOrTop(at))
+			}
+		}
 		for _, k := range keys {
 			if k != "$ref" && !refSiblingOK[k] {
 				return fmt.Sprintf("has %q beside \"$ref\" at %s, which the engine ignores and the agent applies: put $ref and the other keywords in an allOf",
@@ -223,18 +252,21 @@ func structureProblem(obj map[string]any, keys []string, at string) string {
 			return fmt.Sprintf("has \"additionalItems\" at %s, which only works with items as an array, and the agent refuses it otherwise: remove it or make items an array", pointerOrTop(at))
 		}
 	}
+	if f, ok := obj["format"].(string); ok && f == "regex" {
+		return fmt.Sprintf("has \"format\": \"regex\" at %s: the agent checks it as JavaScript and the engine as Go, so they would accept different strings: remove it (use \"pattern\" for the shape)", pointerOrTop(at))
+	}
 	if list, ok := obj["enum"].([]any); ok && len(list) == 0 {
 		return fmt.Sprintf("has an empty \"enum\" at %s, which the agent refuses: list at least one value, or remove it", pointerOrTop(at))
 	}
 	if p, ok := obj["pattern"].(string); ok {
-		if frag, bad := patternProblem(p); bad {
-			return patternWords(pointerOrTop(at), frag)
+		if _, iss := translatePattern(p); iss != nil {
+			return iss.words(pointerOrTop(at))
 		}
 	}
 	if m, ok := obj["patternProperties"].(map[string]any); ok {
 		for _, name := range sortedKeys(m) {
-			if frag, bad := patternProblem(name); bad {
-				return patternWords(at+"/patternProperties/"+escapePointer(name), frag)
+			if _, iss := translatePattern(name); iss != nil {
+				return iss.words(at + "/patternProperties/" + escapePointer(name))
 			}
 		}
 	}
@@ -293,90 +325,153 @@ func schemaChildren(obj map[string]any, keys []string, at string) []schemaChild 
 	return out
 }
 
+// refKey names one top-level definition: its holder and its name.
+type refKey struct{ holder, name string }
+
+// refTarget reads a $ref value: it must be #/definitions/<name> or
+// #/$defs/<name>, <name> one JSON-pointer segment, naming an entry that exists
+// in that top-level holder.
+func refTarget(root map[string]any, ref string) (refKey, bool) {
+	for _, h := range defHolders {
+		rest, ok := strings.CutPrefix(ref, "#/"+h+"/")
+		if !ok {
+			continue
+		}
+		rest, err := url.PathUnescape(rest)
+		if err != nil || strings.Contains(rest, "/") {
+			return refKey{}, false
+		}
+		name := strings.ReplaceAll(strings.ReplaceAll(rest, "~1", "/"), "~0", "~")
+		if m, ok := root[h].(map[string]any); ok {
+			if _, has := m[name]; has {
+				return refKey{h, name}, true
+			}
+		}
+		return refKey{}, false
+	}
+	return refKey{}, false
+}
+
+// definitions returns the entries of the top-level holders in a fixed order.
+func definitions(root map[string]any) []refKey {
+	var out []refKey
+	for _, h := range defHolders {
+		if m, ok := root[h].(map[string]any); ok {
+			for _, n := range sortedKeys(m) {
+				out = append(out, refKey{h, n})
+			}
+		}
+	}
+	return out
+}
+
+// walkEvaluated calls fn for the node and every schema position below it that
+// the engine evaluates: the definition holders are not entered (an entry is
+// read only through a $ref that names it).
+func walkEvaluated(node any, at string, fn func(obj map[string]any)) {
+	obj, ok := node.(map[string]any)
+	if !ok {
+		return
+	}
+	fn(obj)
+	for _, c := range schemaChildren(obj, sortedKeys(obj), at) {
+		if strings.HasPrefix(c.at, at+"/definitions/") || strings.HasPrefix(c.at, at+"/$defs/") {
+			continue
+		}
+		walkEvaluated(c.node, c.at, fn)
+	}
+}
+
+// refsOf lists the definitions a schema node refers to, directly or in the
+// sub-schemas it evaluates.
+func refsOf(root map[string]any, node any, at string) []refKey {
+	var out []refKey
+	walkEvaluated(node, at, func(obj map[string]any) {
+		if s, ok := obj["$ref"].(string); ok {
+			if k, ok := refTarget(root, s); ok {
+				out = append(out, k)
+			}
+		}
+	})
+	return out
+}
+
+// refCycleProblem refuses a definition that reaches itself through $ref,
+// directly or through others: the engine's check would descend for as long as
+// the data does, with fan-out at every turn.
+func refCycleProblem(root map[string]any) string {
+	state := map[refKey]int{} // 1 = on the path, 2 = done
+	var visit func(k refKey) string
+	visit = func(k refKey) string {
+		switch state[k] {
+		case 1:
+			return fmt.Sprintf("has the definition %q (at /%s/%s) reach itself: a $ref may not lead back to the definition it is in; write the shape out to a fixed depth",
+				k.name, k.holder, escapePointer(k.name))
+		case 2:
+			return ""
+		}
+		state[k] = 1
+		node := root[k.holder].(map[string]any)[k.name]
+		for _, next := range refsOf(root, node, "/"+k.holder+"/"+escapePointer(k.name)) {
+			if why := visit(next); why != "" {
+				return why
+			}
+		}
+		state[k] = 2
+		return ""
+	}
+	// The root's own references cannot close a cycle: nothing refers to the root.
+	for _, k := range definitions(root) {
+		if why := visit(k); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
 // schemaExpandedSize is how many schema positions the engine's output check has
-// to read: every position of the tree, with each local $ref counted as the size
-// of its target (once per target pointer: memoized, so the time is linear in the
-// schema). A $ref to itself or to an ancestor on the current path counts 1: the
-// data's own depth bounds that recursion. The count stops growing just past
-// maxExpandedParts, so the numbers cannot overflow.
+// to read: the root and every position below it that is evaluated, with each
+// $ref counted as the size of its definition (once per definition: memoized, so
+// the time is linear in the schema). The references have no cycle by now
+// (refCycleProblem). The count stops growing just past maxExpandedParts, so the
+// numbers cannot overflow.
 func schemaExpandedSize(root map[string]any) int {
-	memo := map[string]int{}
-	onPath := map[string]bool{}
+	memo := map[refKey]int{}
 	const limit = maxExpandedParts + 1
 	add := func(a, b int) int { return min(a+b, limit) }
 	var size func(node any, at string) int
+	var defSize func(k refKey) int
 	size = func(node any, at string) int {
-		if n, ok := memo[at]; ok {
-			return n
-		}
-		if onPath[at] {
-			return 1
-		}
 		obj, ok := node.(map[string]any)
 		if !ok {
 			return 1
 		}
-		onPath[at] = true
 		n := 1
-		if ref, ok := obj["$ref"].(string); ok {
-			if target, tat, found := resolveLocalRef(root, ref); found {
-				n = add(n, size(target, tat))
+		if s, ok := obj["$ref"].(string); ok {
+			if k, ok := refTarget(root, s); ok {
+				n = add(n, defSize(k))
 			}
 		}
 		for _, c := range schemaChildren(obj, sortedKeys(obj), at) {
+			if strings.HasPrefix(c.at, at+"/definitions/") || strings.HasPrefix(c.at, at+"/$defs/") {
+				continue
+			}
 			n = add(n, size(c.node, c.at))
 			if n >= limit {
 				break
 			}
 		}
-		delete(onPath, at)
-		memo[at] = n
+		return n
+	}
+	defSize = func(k refKey) int {
+		if n, ok := memo[k]; ok {
+			return n
+		}
+		n := size(root[k.holder].(map[string]any)[k.name], "/"+k.holder+"/"+escapePointer(k.name))
+		memo[k] = n
 		return n
 	}
 	return size(root, "")
-}
-
-// resolveLocalRef finds the node a "#..." reference points at, and its
-// canonical JSON pointer; found is false for anything else (the compiler says
-// why).
-func resolveLocalRef(root map[string]any, ref string) (node any, at string, found bool) {
-	frag, ok := strings.CutPrefix(ref, "#")
-	if !ok {
-		return nil, "", false
-	}
-	frag, err := url.PathUnescape(frag)
-	if err != nil {
-		return nil, "", false
-	}
-	node = root
-	if frag == "" {
-		return node, "", true
-	}
-	rest, ok := strings.CutPrefix(frag, "/")
-	if !ok {
-		return nil, "", false
-	}
-	for _, tok := range strings.Split(rest, "/") {
-		tok = strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
-		switch cur := node.(type) {
-		case map[string]any:
-			v, has := cur[tok]
-			if !has {
-				return nil, "", false
-			}
-			node = v
-		case []any:
-			i, err := strconv.Atoi(tok)
-			if err != nil || i < 0 || i >= len(cur) {
-				return nil, "", false
-			}
-			node = cur[i]
-		default:
-			return nil, "", false
-		}
-		at += "/" + escapePointer(tok)
-	}
-	return node, at, true
 }
 
 func pointerOrTop(p string) string {
