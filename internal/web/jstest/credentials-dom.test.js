@@ -4464,6 +4464,58 @@ test("kinds edit: a 422 that asked for no Cloud ID does not advise delete and ad
   }
 });
 
+// #460: the lines sit at the bottom of a tall form; the first one is brought into view once per reply.
+async function withScrollLog(fn) {
+  const log = [];
+  Node.prototype.scrollIntoView = function (o) { log.push([this.className, this.textContent, JSON.parse(JSON.stringify(o))]); };
+  try { await fn(log); } finally { delete Node.prototype.scrollIntoView; }
+}
+
+test("kinds: a 422 with detect scrolls its first outcome line into view, once", async () => {
+  await withScrollLog(async (log) => {
+    const { opts } = await atlForm(noKind422);
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.deepStrictEqual(log, [["hint warnline", "Atlassian refused this email and token on the site and on api.atlassian.com", { block: "nearest" }]]);
+  });
+});
+
+test("kinds: a held save with a warning scrolls its first line into view, once", async () => {
+  await withScrollLog(async (log) => {
+    const { opts } = await atlForm(() => ({ names: ["atlassian"], warnings: ["Careful."] }));
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.deepStrictEqual(log, [["hint warnline", "Saved atlassian.", { block: "nearest" }]]);
+  });
+});
+
+test("kinds edit: a 422 with detect and a held save each scroll their first line into view", async () => {
+  await withScrollLog(async (log) => {
+    const { p } = atlEdit(() => Promise.reject(refusal("x", 422, { error: "x", detect: { outcomes: ["Atlassian refused this email and token on acme.atlassian.net"], ask: [] } })));
+    await runSave(p);
+    assert.deepStrictEqual(log.map((x) => x[1]), ["Atlassian refused this email and token on acme.atlassian.net"]);
+  });
+  await withScrollLog(async (log) => {
+    const { p } = atlEdit(() => ({ names: ["atl"], kind_changed: "Classic → Jira scoped" }));
+    await runSave(p);
+    assert.deepStrictEqual(log.map((x) => x[1]), ["Token kind changed: Classic → Jira scoped"]);
+  });
+});
+
+test("kinds: a plain successful save with no notices scrolls nothing, and neither does a form with no scrollIntoView", async () => {
+  await withScrollLog(async (log) => {
+    const { opts, events } = await atlForm(() => ({ names: ["atlassian"], kind: "classic" }));
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+    assert.deepStrictEqual(log, []);
+  });
+  const { opts } = await atlForm(noKind422); // the fake DOM has no scrollIntoView here: no throw
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.ok(lineTexts(opts.host, "warnline").length > 0);
+});
+
 test("kinds: a 201 saved as a kind other than the first says which, from the form's own labels, and holds the form", async () => {
   const { opts, events } = await atlForm(() => ({ names: ["atlassian"], kind: "jira-scoped" }));
   btnIn(opts.foot, "Save").onclick();
