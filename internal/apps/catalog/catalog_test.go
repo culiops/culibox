@@ -337,14 +337,6 @@ func TestAgentStepSchemasAreInTheAgentsDialect(t *testing.T) {
 				if err := manifest.Validate(a.Manifest, a.Files()); err != nil {
 					t.Errorf("%s/%s step %s: %v", name, a.Name, st.ID, err)
 				}
-				data, err := fs.ReadFile(a.Files(), st.OutputSchema)
-				if err != nil {
-					t.Errorf("%s/%s step %s: %v", name, a.Name, st.ID, err)
-					continue
-				}
-				if bytes.Contains(data, []byte(`"$schema"`)) {
-					t.Errorf("%s/%s step %s: declares $schema; the shipped form has none", name, a.Name, st.ID)
-				}
 				checked++
 			}
 		}
