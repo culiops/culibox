@@ -41,6 +41,8 @@ import (
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -115,6 +117,7 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			return cat()
 		},
 		Deps: func(d *appsDeps) {
+			fxSessions = d.sessions // the real session layer, for the fixture's live Open session (fxOpen)
 			if !fxIsHome(d.dataDir) {
 				log.Printf("apps fixture: refused: %s has no %s file, so it is not a fixture home; running as normal", d.dataDir, fxHomeMarker)
 				return
@@ -163,6 +166,7 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 				return err == nil
 			}
 			w.StepMints = fxMints
+			w.OpenSession = fxOpen(w.DataDir)
 			w.SSOConns = func(_ context.Context, _ string, names []string) []string {
 				out := []string{}
 				for _, n := range names {
@@ -647,6 +651,10 @@ func (f *fx) files(in store.Instance, r store.Run, files map[string]map[string][
 			return
 		}
 		for name, b := range fl {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(d, name)), 0o700); err != nil {
+				f.fail(err)
+				return
+			}
 			if err := os.WriteFile(filepath.Join(d, name), b, 0o600); err != nil {
 				f.fail(err)
 				return
@@ -658,8 +666,10 @@ func (f *fx) files(in store.Instance, r store.Run, files map[string]map[string][
 func (f *fx) okFiles(headline string) map[string]map[string][]byte {
 	return map[string]map[string][]byte{
 		"collect": {"output.json": []byte(`{"count": 14, "window_days": 30}`)},
-		"think":   {"output.json": []byte(`{"headline": "` + headline + `", "notes": ["Spend is flat week on week.", "Two untagged resources."]}`)},
-		"check":   {"output.json": []byte(`{"ok": true}`)},
+		"think": {"output.json": []byte(`{"headline": "` + headline + `", "notes": ["Spend is flat week on week.", "Two untagged resources."]}`),
+			// The conversation the step kept (Open session reads it): a folder, as the runner keeps it.
+			"conv/-work/11111111-2222-4333-8444-555555555555.jsonl": []byte(`{"type":"user","message":"What changed this week?"}` + "\n")},
+		"check": {"output.json": []byte(`{"ok": true}`)},
 		"report": {"report.md": []byte("# Weekly check\n\n" + headline + "\n\n" +
 			"| Item | Count |\n|---|---|\n| Resources read | 14 |\n| Untagged | 2 |\n\n" +
 			"- Spend is flat week on week.\n- Two untagged resources.\n\n" +
@@ -824,4 +834,44 @@ func fxBigTable() string {
 		fmt.Fprintf(&b, "| %d | %d | row %d of a long table |\n", i, i*7, i)
 	}
 	return b.String()
+}
+
+// ---- Open session (slice 1g, T5) ----
+
+// fxSessions is the session layer Deps was handed (*session.Manager), for the live Open session below.
+var fxSessions openSessions
+
+const (
+	// fxOpenLive: while this file is in the data folder, Open session starts a REAL session through the session layer on a throwaway
+	// process (a shell that prints a line and sleeps): the session list then carries a real row with app_open. Without it the click is
+	// refused after fxOpenWait, in the words the runner uses for a project whose account has no token (there is no Docker here, so no box
+	// can start).
+	fxOpenLive = "apps-fixture-open-live"
+	fxOpenWait = 4 * time.Second
+)
+
+// fxOpen is the fixture's OpenSession. It runs behind the real endpoint, which has vetted the step and made the copy of the conversation.
+func fxOpen(dataDir string) func(context.Context, web.AppOpenRequest) (any, error) {
+	return func(ctx context.Context, req web.AppOpenRequest) (any, error) {
+		if _, err := os.Lstat(filepath.Join(dataDir, fxOpenLive)); err != nil {
+			select { // "Starting the session…" shows while it waits
+			case <-time.After(fxOpenWait):
+			case <-ctx.Done():
+			}
+			return nil, &web.AppOpenRefused{Reason: launcher.ErrNoHeadlessToken.Error(), Code: "need_unmet"}
+		}
+		if fxSessions == nil || req.Copy == nil {
+			return nil, fmt.Errorf("apps fixture: no session layer")
+		}
+		sess, err := fxSessions.SpawnAppOpen(session.AppOpenSpec{
+			Project: req.Project, Name: fmt.Sprintf("%s · %s · run %s", req.App, req.Step, shortID(req.Run)),
+			Argv:   []string{"/bin/sh", "-c", `printf 'Open session fixture: there is no box here.\r\n'; exec sleep 3600`},
+			Record: session.AppOpenRecord{Instance: req.Instance, Run: req.Run, Step: req.Step, OpenID: req.Copy.ID, Box: "ab-step-" + req.Copy.ID},
+			End:    func() { _ = req.Copy.Remove() },
+		})
+		if err != nil {
+			return nil, err
+		}
+		return sess.Info(), nil
+	}
 }
