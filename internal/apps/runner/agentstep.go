@@ -36,6 +36,23 @@ import (
 	"github.com/culiops/culibox/internal/launcher"
 )
 
+// authFailure is how HeadlessAuth's error reads: the class of the outcome and
+// the words (a person reads them as they are). A step and an Open session of
+// the project say the same thing.
+func authFailure(err error) (Class, string) {
+	switch {
+	case errors.Is(err, launcher.ErrNoHeadlessToken):
+		return ClassNeedUnmet, launcher.ErrNoHeadlessToken.Error()
+	case errors.Is(err, launcher.ErrNoHeadless):
+		return ClassNeedUnmet, launcher.ErrNoHeadless.Error()
+	case errors.Is(err, launcher.ErrStoreLocked), errors.Is(err, launcher.ErrStoreUnavailable):
+		return ClassNeedUnmet, "the credential store is locked or not available"
+	case errors.Is(err, account.ErrUnknown):
+		return ClassNeedUnmet, "this project's account no longer exists: choose one for the project, or add it again in Accounts"
+	}
+	return ClassCrash, "the agent account's token could not be read"
+}
+
 // AgentAuth is the launcher's `headless` capability: the env an unattended
 // step of the project signs in with, only the account's token (R7).
 // *launcher.AgentLauncher is the real one.
@@ -203,17 +220,9 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	}
 
 	authEnv, err := a.auth.HeadlessAuth(as.Instance.Project)
-	switch {
-	case errors.Is(err, launcher.ErrNoHeadlessToken):
-		return fail(ClassNeedUnmet, launcher.ErrNoHeadlessToken.Error(), err)
-	case errors.Is(err, launcher.ErrNoHeadless):
-		return fail(ClassNeedUnmet, launcher.ErrNoHeadless.Error(), err)
-	case errors.Is(err, launcher.ErrStoreLocked), errors.Is(err, launcher.ErrStoreUnavailable):
-		return fail(ClassNeedUnmet, "the credential store is locked or not available", err)
-	case errors.Is(err, account.ErrUnknown):
-		return fail(ClassNeedUnmet, "this project's account no longer exists: choose one for the project, or add it again in Accounts", err)
-	case err != nil:
-		return fail(ClassCrash, "the agent account's token could not be read", err)
+	if err != nil {
+		class, reason := authFailure(err)
+		return fail(class, reason, err)
 	}
 	token = tokenOf(authEnv)
 

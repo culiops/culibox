@@ -175,6 +175,13 @@ func containmentRefused(err error) Outcome {
 // again. The check runs before the principal is made, so its time is never
 // taken from the principal's TTL.
 func (e *CodeExecutor) openNet(ctx context.Context, hosts []string, limit time.Duration, cc *ContainmentCheck) (n stepNet, o Outcome, ok bool) {
+	return e.openNetAs(ctx, stepbox.NewName(), hosts, stepTTL(limit), cc)
+}
+
+// openNetAs is openNet for a box whose name the caller already has (an Open
+// session's box is named after its folder: ab-step-<folder id>) and whose
+// principal's lifetime is ttl as it stands.
+func (e *CodeExecutor) openNetAs(ctx context.Context, name string, hosts []string, ttl time.Duration, cc *ContainmentCheck) (n stepNet, o Outcome, ok bool) {
 	if e.egress == nil {
 		return stepNet{}, Outcome{Class: ClassNeedUnmet, Reason: reasonNoBoxLayer, Err: errNoEgress}, false
 	}
@@ -184,7 +191,7 @@ func (e *CodeExecutor) openNet(ctx context.Context, hosts []string, limit time.D
 	if err := cc.check(ctx, e.egress); err != nil {
 		return stepNet{}, containmentRefused(err), false
 	}
-	n.name, n.network = stepbox.NewName(), e.egress.Network()
+	n.name, n.network = name, e.egress.Network()
 	if len(hosts) == 0 {
 		// No principal and no proxy env: the box reaches nothing, but it still
 		// joins the egress network, which Ready made sure exists.
@@ -193,7 +200,7 @@ func (e *CodeExecutor) openNet(ctx context.Context, hosts []string, limit time.D
 	// The principal shares the box name's hex: one id for the box, its egress
 	// audit rows and (D4) its broker principal.
 	id := principalID(n.name)
-	pass, err := e.egress.AddStep(egress.StepGrant{ID: id, Box: n.name, Hosts: slices.Clone(hosts), TTL: stepTTL(limit)})
+	pass, err := e.egress.AddStep(egress.StepGrant{ID: id, Box: n.name, Hosts: slices.Clone(hosts), TTL: ttl})
 	if err != nil {
 		return stepNet{}, Outcome{Class: ClassCrash, Reason: "the step's network access could not be set up", Err: err}, false
 	}

@@ -634,3 +634,72 @@ func TestOpenFoldersListsOnlyOpen(t *testing.T) {
 		t.Fatalf("LeftoverRuns = %v, %v", runs, err)
 	}
 }
+
+// A conv/ that is a link (or a file) is never mounted: the open folder's
+// conversation copy must be a real folder PrepareOpen can trust.
+func TestPrepareOpenRefusesALinkedConv(t *testing.T) {
+	_, data := newRunner(t, &fakeDocker{}, nil)
+	cfg := stepbox.OpenConfig{Agent: map[string][]byte{"settings.json": []byte(`{}`), "mcp.json": []byte(`{"mcpServers":{}}`)}}
+	outside := t.TempDir()
+	for name, mk := range map[string]func(dir string) error{
+		"symlink": func(dir string) error { return os.Symlink(outside, filepath.Join(dir, "conv")) },
+		"file":    func(dir string) error { return os.WriteFile(filepath.Join(dir, "conv"), nil, 0o600) },
+	} {
+		id, dir, err := stepbox.NewOpenFolder(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mk(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := stepbox.PrepareOpen(data, id, cfg); err == nil {
+			t.Errorf("%s: PrepareOpen accepted a conv/ that is not a real folder", name)
+		}
+		for _, n := range []string{"home", "agent"} {
+			if _, err := os.Lstat(filepath.Join(dir, n)); err == nil {
+				t.Errorf("%s: %s/ was made beside a refused conv/", name, n)
+			}
+		}
+		if ents, _ := os.ReadDir(outside); len(ents) != 0 {
+			t.Errorf("%s: something was written through the link: %v", name, ents)
+		}
+	}
+}
+
+// RemoveBox is the end of an open box: docker rm -f of its name on a fresh
+// context (the session's own is done), refusing any name that is not a step
+// box's, so it can never take a session box or someone else's.
+func TestRemoveBoxForceRemovesByNameOnAFreshContext(t *testing.T) {
+	f := &fakeDocker{}
+	r, _, _ := openRunner(t, f, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.RemoveBox(ctx, "ab-step-00ff00ff00ff00ff"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 1 {
+		t.Fatalf("calls = %v", f.calls)
+	}
+	c := f.calls[0]
+	want := []string{"--context", "colima-agent-box", "rm", "-f", "ab-step-00ff00ff00ff00ff"}
+	if !slices.Equal(c.args, want) {
+		t.Errorf("args = %v, want %v", c.args, want)
+	}
+	if c.ctxErr != nil || c.deadline.IsZero() {
+		t.Errorf("not a fresh bounded context: err %v, deadline %v", c.ctxErr, c.deadline)
+	}
+	for _, name := range []string{"", "ab-0123456789ab", "-f", "ab-step-xyz", "ab-step-00ff00ff00ff00ff --all", "other"} {
+		if err := r.RemoveBox(context.Background(), name); err == nil {
+			t.Errorf("RemoveBox(%q) accepted", name)
+		}
+	}
+	if len(f.calls) != 1 {
+		t.Errorf("a refused name reached docker: %v", f.calls[1:])
+	}
+	// A failure of docker is the caller's to know.
+	f2 := &fakeDocker{rm: func(string) error { return exitErr{1} }}
+	r2, _, _ := openRunner(t, f2, nil)
+	if err := r2.RemoveBox(context.Background(), "ab-step-00ff00ff00ff00ff"); err == nil {
+		t.Error("a failed rm was reported as removed")
+	}
+}

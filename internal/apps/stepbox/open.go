@@ -204,3 +204,18 @@ func (r *Runner) OpenArgs(ctx context.Context, o OpenBox) (argv, env []string, e
 	}))
 	return argv, append(os.Environ(), pl.env...), nil
 }
+
+// RemoveBox force-removes the open box called name (docker rm -f) on a fresh
+// context bounded by 30 s: the session's own is done by then, and killing the
+// docker CLI does not end the box. A box that is already gone is not an error.
+// Only a step box's name (IsName) is accepted, so this can never take a session
+// box or a name that reads as a flag. The error is docker's, for a caller that
+// must know (OpenBox.Close reports it); the sweep catches what a failure leaves.
+func (r *Runner) RemoveBox(ctx context.Context, name string) error {
+	if !IsName(name) {
+		return fmt.Errorf("stepbox: %q is not an open box's name", name)
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
+	defer cancel()
+	return r.remove(rctx, name)
+}
