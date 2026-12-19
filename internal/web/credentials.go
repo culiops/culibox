@@ -70,6 +70,10 @@ var (
 	ErrMCPOnWeb = errors.New("an mcp server can only be defined in config.json")
 )
 
+// ErrCredChanged: the entry changed while a slow step (detecting a token's
+// kind) ran, so what that step found no longer fits it.
+var ErrCredChanged = errors.New("changed while it was being checked; try again")
+
 // ErrCredReadOnly refuses every credentials write while credentials.json, as it
 // was when CuliBox started, had content this build cannot read: a save would
 // drop that content. The text is the banner the screen shows.
@@ -305,6 +309,32 @@ func (c *CredentialManager) presence(kind, name string, create bool) error {
 		return fmt.Errorf("%s %q is %w", kindLabel[kind], name, ErrCredNotFound)
 	}
 	return nil
+}
+
+// CheckNewTokenName is the name part of a token create, for a caller that does
+// something slow before PutTokens: nil when name is a valid token name that is
+// free (neither in the file nor a seed), else the error PutTokens would give.
+func (c *CredentialManager) CheckNewTokenName(name string) error {
+	if !config.ValidTokenName(name) {
+		return fmt.Errorf("token name %q: %w", name, errBadTokenName)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.presence(credfile.KindToken, name, true)
+}
+
+// errBadTokenName is the name rule of config.ValidTokenName in words.
+var errBadTokenName = errors.New("must be lowercase letters, digits and - (at most 63, starting with a letter or digit)")
+
+// TokenEntry is a copy of the token the credentials file holds under name (not
+// a seed from config.json).
+func (c *CredentialManager) TokenEntry(name string) (config.StaticToken, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if j := c.fileIndex(credfile.KindToken, name); j >= 0 {
+		return c.file.StaticTokens[j].Clone(), true
+	}
+	return config.StaticToken{}, false
 }
 
 // cloneFile is a copy of the file whose lists can be changed without touching

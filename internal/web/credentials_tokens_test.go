@@ -1179,6 +1179,13 @@ func (d *detectStub) probes() []detectReq {
 	return out
 }
 
+// requests is a copy of the recorded requests, read under the lock.
+func (d *detectStub) requests() []detectReq {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.reqs)
+}
+
 func (d *detectStub) count() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1349,7 +1356,7 @@ func TestFromTemplateManualKindSkipsProbes(t *testing.T) {
 		t.Fatalf("got %d %s", code, raw)
 	}
 	if len(d.probes()) != 0 || d.count() != 1 {
-		t.Fatalf("requests: %+v, want only the lookup", d.reqs)
+		t.Fatalf("requests: %+v, want only the lookup", d.requests())
 	}
 	if got := a.fx.file(t).StaticTokens[0]; got.Kind != "confluence-scoped" || got.ConfigEnv["CONFLUENCE_URL"] != "https://api.atlassian.com/ex/confluence/"+testCloudID+"/wiki" {
 		t.Fatalf("saved: %+v", got)
@@ -1361,7 +1368,7 @@ func TestFromTemplateManualKindSkipsProbes(t *testing.T) {
 		t.Fatalf("typed: %d %s", code, raw)
 	}
 	if d2.count() != 0 {
-		t.Fatalf("a typed value was looked up: %+v", d2.reqs)
+		t.Fatalf("a typed value was looked up: %+v", d2.requests())
 	}
 }
 
@@ -1396,9 +1403,42 @@ func TestFromTemplateDetectNeedsAnEmailBeforeAnyRequest(t *testing.T) {
 		t.Fatalf("got %d %s", code, raw)
 	}
 	if d.count() != 0 {
-		t.Fatalf("requests were made: %+v", d.reqs)
+		t.Fatalf("requests were made: %+v", d.requests())
 	}
 	a.nothingSaved(t)
+}
+
+// A name that cannot be saved is refused before any lookup or probe is sent.
+func TestFromTemplateNameRefusedBeforeAnyRequest(t *testing.T) {
+	a := newTokenRoutes(t)
+	d := a.stubDetect(t, atlassianAnswers("acme.atlassian.net/rest/api/2/myself"))
+	if code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok-1")); code != 201 {
+		t.Fatalf("setup: %d %s", code, raw)
+	}
+	before := d.count()
+	for _, c := range []struct {
+		name string
+		want int
+		kind string // "" detects; a named kind skips the probes but may look up
+	}{
+		{"atl", 409, ""}, {"atl", 409, "jira-scoped"},
+		{"Bad Name", 400, ""}, {"Bad Name", 400, "jira-scoped"}, {"-x", 400, ""}, {strings.Repeat("a", 64), 400, ""},
+	} {
+		fields := atlassianFields()
+		if c.kind != "" {
+			fields["kind"] = c.kind
+		}
+		code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", c.name, fields, "tok-2"))
+		if code != c.want {
+			t.Fatalf("%q kind %q: got %d %s, want %d", c.name, c.kind, code, raw, c.want)
+		}
+		if n := d.count(); n != before {
+			t.Fatalf("%q kind %q: %d requests were made after the name was refused: %+v", c.name, c.kind, n-before, d.requests()[before:])
+		}
+	}
+	if got := a.fx.file(t).StaticTokens; len(got) != 1 {
+		t.Fatalf("saved: %+v", got)
+	}
 }
 
 func TestFromTemplateSentryWarning(t *testing.T) {

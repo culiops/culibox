@@ -248,10 +248,11 @@ func checkHosts(out []config.StaticToken) error {
 // RecoverFields is the inverse of BuildRecipe's field reading: the answers
 // that would rebuild t from the recipe, for the edit form. Per field it takes
 // the config value of the first row that is exactly the field's value (the
-// fields' own rows first, then the kinds' in order; a url comes back in the
-// httpsBase form), so a token made before a row existed (Atlassian before
-// ATLASSIAN_SITE_URL) is still read from another row. For a recipe with kinds
-// it adds "kind", the token's kind id (the first kind's id for the default "").
+// fields' own rows first, then the rows of the token's own kind; a url comes
+// back in the httpsBase form), so a token made before a row existed (Atlassian
+// before ATLASSIAN_SITE_URL) is still read from another row of its kind. For a
+// recipe with kinds it adds "kind", the token's kind id (the first kind's id
+// for the default "").
 func RecoverFields(r config.TokenRecipe, t config.StaticToken) map[string]string {
 	out := map[string]string{}
 	for _, f := range r.Fields {
@@ -261,7 +262,9 @@ func RecoverFields(r config.TokenRecipe, t config.StaticToken) map[string]string
 				envs = append(envs, c.Env)
 			}
 		}
-		for _, k := range r.Kinds {
+		// Only the token's own kind: another kind's row names another thing
+		// (a scoped token's JIRA_URL is api.atlassian.com, not its site).
+		if k, ok := r.Kind(t.Kind); ok {
 			for _, c := range k.Config {
 				if len(c.Parts) == 1 && c.Parts[0].Field == f.Key {
 					envs = append(envs, c.Env)

@@ -225,6 +225,14 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 	var warnings []string
 	var kindID string
 	if rc != nil {
+		if len(rc.recipe.Kinds) > 0 {
+			// Before any lookup or probe: a name that cannot be saved (malformed,
+			// taken, a seed) must not cost the provider a request.
+			if err := s.Creds.CheckNewTokenName(req.Name); err != nil {
+				writeCredErr(w, err)
+				return
+			}
+		}
 		var ok bool
 		if fields, kindID, ok = s.kindStep(w, r, req, rc); !ok {
 			return

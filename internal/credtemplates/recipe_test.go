@@ -250,6 +250,14 @@ func TestRecoverFields(t *testing.T) {
 			t.Errorf("%s: got %v want %v", c.name, got, c.want)
 		}
 	}
+	// Only the token's own kind's rows are read: a scoped token with no
+	// ATLASSIAN_SITE_URL must not "recover" api.atlassian.com as its site from a
+	// classic row, so it recovers no site (and the edit makes no detection).
+	scoped := config.StaticToken{Kind: "jira-scoped", ConfigEnv: map[string]string{
+		"JIRA_URL": "https://api.atlassian.com/ex/jira/x", "JIRA_USERNAME": "j@b.c"}}
+	if got, want := RecoverFields(r, scoped), map[string]string{"email": "j@b.c", "kind": "jira-scoped"}; !maps.Equal(got, want) {
+		t.Errorf("scoped without a site row: got %v want %v", got, want)
+	}
 	// A recipe without kinds recovers no kind.
 	g := library.ShippedRecipes()["grafana"].Recipe
 	got := RecoverFields(g, config.StaticToken{ConfigEnv: map[string]string{"GRAFANA_URL": "https://g.grafana.net"}})
