@@ -77,6 +77,14 @@ func TestValidate(t *testing.T) {
 
 		// steps: ids, order, when
 		{"step id duplicate", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Steps[3].ID = "collect" }, []string{`step "collect"`, "id", "twice"}},
+		{"agent answer tested by a when before its checker", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			r := step(t, m, "report")
+			r.Inputs, r.When = []string{"collect"}, "think.count > 0"
+		}, []string{`step "report"`, "when", "think", "check"}},
+		{"agent answer read before its checker", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			step(t, m, "report").Inputs = []string{"collect", "think"}
+		}, []string{`step "report"`, "inputs", "think", "check"}},
+		{"step id reserved for the migration", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Steps[0].ID = MigrateStepID }, []string{`step "migrate"`, "id", "reserved"}},
 		{"step id bad", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Steps[0].ID = "Collect.1" }, []string{"steps[0]", "id"}},
 		{"step kind unknown", func(t *testing.T, m *Manifest, f fstest.MapFS) { step(t, m, "collect").Kind = "shell" }, []string{`step "collect"`, "kind", "shell"}},
 		{"input unknown", func(t *testing.T, m *Manifest, f fstest.MapFS) { step(t, m, "think").Inputs = []string{"nope"} }, []string{`step "think"`, "inputs", "nope"}},
@@ -127,6 +135,9 @@ func TestValidate(t *testing.T) {
 		{"files escape", func(t *testing.T, m *Manifest, f fstest.MapFS) { step(t, m, "report").Files = []string{"../x"} }, []string{`step "report"`, "files[0]", "../x"}},
 		{"files absolute", func(t *testing.T, m *Manifest, f fstest.MapFS) { step(t, m, "report").Files = []string{"/etc/x"} }, []string{`step "report"`, "files[0]"}},
 		{"files empty", func(t *testing.T, m *Manifest, f fstest.MapFS) { step(t, m, "report").Files = []string{""} }, []string{`step "report"`, "files[0]"}},
+		{"files twice", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			step(t, m, "report").Files = []string{"report.md", "report.json", "report.md"}
+		}, []string{`step "report"`, "files[2]", "report.md", "twice"}},
 
 		// state.migrate is a code step
 		{"migrate tool", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.State.Migrate[0] = "sqlite3" }, []string{"state.migrate[0]", "sqlite3"}},
@@ -625,6 +636,10 @@ func TestValidateParamsAndSummary(t *testing.T) {
 		{"default string for bool", func(m *Manifest) { m.Params["n"] = Param{Type: "bool", Default: "true", Label: "x"} }, []string{`param "n"`, "default", "bool"}},
 		{"default list", func(m *Manifest) { m.Params["n"] = Param{Type: "string", Default: []any{"a"}, Label: "x"} }, []string{`param "n"`, "default"}},
 		{"label too long", func(m *Manifest) { m.Params["n"] = Param{Type: "bool", Optional: true, Label: long(81)} }, []string{`param "n"`, "label", "80"}},
+		{"two names, one env name", func(m *Manifest) {
+			m.Params["a-b"] = Param{Type: "string", Optional: true, Label: "x"}
+			m.Params["a_b"] = Param{Type: "string", Optional: true, Label: "x"}
+		}, []string{"param", `"a_b"`, `"a-b"`, "APP_PARAM_A_B"}},
 		{"summary empty", func(m *Manifest) { m.Summary = "" }, []string{"summary"}},
 		{"summary blank", func(m *Manifest) { m.Summary = "  \n " }, []string{"summary"}},
 		{"summary too long", func(m *Manifest) { m.Summary = long(301) }, []string{"summary", "300"}},
@@ -650,5 +665,33 @@ func TestValidateParamsAndSummary(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The output schema travels in the agent's argv, where Linux allows 128 KiB
+// per argument: the manifest caps it at 64 KiB, so an oversized schema fails
+// when the app loads, not when a run starts.
+func TestSchemaCapIs64KiB(t *testing.T) {
+	schema := func(n int) []byte {
+		head := `{"description": "`
+		return []byte(head + strings.Repeat("x", n-len(head)-2) + `"}`)
+	}
+	m, files := loadFixture(t)
+	files["schemas/think.json"] = &fstest.MapFile{Data: schema(64 << 10)}
+	if err := Validate(m, files); err != nil {
+		t.Fatalf("a 64 KiB schema was refused: %v", err)
+	}
+	files["schemas/think.json"] = &fstest.MapFile{Data: schema(64<<10 + 1)}
+	err := Validate(m, files)
+	if err == nil || !strings.Contains(err.Error(), "too big (over 64 KiB)") {
+		t.Fatalf("a schema over 64 KiB: %v", err)
+	}
+}
+
+func TestValidModel(t *testing.T) {
+	for m, want := range map[string]bool{"sonnet": true, "claude-sonnet-4-5[1m]": true, "": false, "-x": false, "Sonnet": false, "a_b": false} {
+		if got := ValidModel(m); got != want {
+			t.Errorf("ValidModel(%q) = %v, want %v", m, got, want)
+		}
 	}
 }

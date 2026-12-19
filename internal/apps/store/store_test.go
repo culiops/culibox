@@ -612,3 +612,21 @@ func TestMarkOrphansCrashed(t *testing.T) {
 		t.Errorf("second sweep = %d", n)
 	}
 }
+
+// HasLedger says whether a paid source of an instance was ever charged (any
+// month): R14's "first run" is per source, until its first ledger row.
+func TestHasLedgerPerSource(t *testing.T) {
+	s, _ := openTemp(t)
+	s.InsertInstance(inst("i1", "proj", "a"))
+	if ok, err := s.HasLedger("i1", "demo"); err != nil || ok {
+		t.Fatalf("empty: %v, %v", ok, err)
+	}
+	s.AddLedger("i1", "2026-11", "demo", 0, 0)
+	s.AddLedger("i2", "2026-12", "other", 4, 0.04)
+	if ok, _ := s.HasLedger("i1", "demo"); !ok {
+		t.Fatal("a row of an earlier month (even of 0 requests) counts")
+	}
+	if ok, _ := s.HasLedger("i1", "other"); ok {
+		t.Fatal("another instance's row counted")
+	}
+}

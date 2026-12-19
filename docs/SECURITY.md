@@ -128,6 +128,7 @@ CuliBox starts shells and agents on your machine, so authentication is never opt
 - Notes a boxed agent saves in its memory are added to the host's memory for that repo automatically, by design, and host sessions, which are not contained, load that index at start. A box steered by untrusted content can therefore place text that host sessions read as memory. Every note brought home is an audit row (`memory_home`). Set `bundle_source: "off"` and no memory crosses at all. See [Clone mode](CLONE-MODE.md#memory-and-docs-come-home).
 - Box-written docs are copied into gitignored paths of `clone_of` automatically. Host agents read them when pointed there. Nothing is copied over a host-written file, into a tracked path, or into a path host tools load by themselves, and every run is an audit row (`docs_home`).
 - Claude Code is the supported agent.
+- An app's agent step signs in with the project account's token. CuliBox takes that token out of what it keeps of the step (the saved stream and conversation) and keeps nothing of a step whose answer or output files hold it, but it matches only the literal token: a copy the agent encoded (base64, split, escaped) gets past it.
 
 
 <a id="host-services"></a>

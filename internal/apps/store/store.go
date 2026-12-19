@@ -27,6 +27,9 @@ const (
 	StateSucceeded = "succeeded"
 	StateFailed    = "failed"
 	StateSkipped   = "skipped"
+	// StateNotRun is a step that did not start because an input step did not
+	// finish (or the run stopped first); skipped is a step whose `when` was false.
+	StateNotRun = "not_run"
 
 	ClassCrash          = "crash"
 	ClassSkippedMissed  = "skipped_missed"
@@ -641,6 +644,15 @@ func (s *Store) AddLedger(instanceID, month, source string, requests int, usd fl
 	})
 }
 
+// HasLedger reports whether the instance's source has a ledger row in any
+// month: a request of it was paid for, so a run is no longer its first (R14
+// backfill).
+func (s *Store) HasLedger(instanceID, source string) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM ledger WHERE instance_id = ? AND source = ?`, instanceID, source).Scan(&n)
+	return n > 0, err
+}
+
 // MonthUSD is the total usd the ledger holds for the instance in month
 // ("2006-01"), across sources. 0 when there is nothing.
 func (s *Store) MonthUSD(instanceID, month string) (float64, error) {
@@ -676,6 +688,36 @@ func (s *Store) SetPaused(id, paused, reason string) error {
 		}
 		return needOne(res)
 	})
+}
+
+// SetStateVersion records the app version the instance's state file was last
+// migrated to (D12). ErrNotFound for an unknown id.
+func (s *Store) SetStateVersion(id, version string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET state_version = ? WHERE id = ?`, version, id)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
+// SetPausedIfClear sets the pause and its reason only while the instance is
+// not paused, and reports whether it did. A pause that is already there stays
+// (the runner's budget_ceiling must never replace need_reconfirm, or raising
+// the ceiling would skip the confirm); an unknown id is (false, nil).
+func (s *Store) SetPausedIfClear(id, paused, reason string) (bool, error) {
+	var done bool
+	err := s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ? WHERE id = ? AND paused = ''`, paused, reason, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		done = n > 0
+		return err
+	})
+	return done, err
 }
 
 // ClearPaused clears the pause only while it is still ifPaused, and reports

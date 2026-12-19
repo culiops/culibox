@@ -61,6 +61,9 @@ const (
 	PausedNeedReconfirm = "need_reconfirm"
 	// PausedBudgetCeiling is the pause the runner sets at the monthly ceiling.
 	PausedBudgetCeiling = "budget_ceiling"
+	// PausedMigrationFailed is the pause the runner sets when the app's state
+	// migration fails (D12).
+	PausedMigrationFailed = "migration_failed"
 
 	maxAuditDetail = 200 // the audit keeps 200 bytes of a detail
 

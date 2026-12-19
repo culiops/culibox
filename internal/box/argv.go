@@ -47,13 +47,6 @@ var hostOnlyEnv = map[string]bool{
 // memory is the resolved --memory value (see memoryCap), never "" or "max".
 // No kept folders (nil) leaves the output exactly as it was before them.
 func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusive bool, caBundle, memory, conv string, kept []Mount) []string {
-	pids, tmpSize := m.opts.PidsLimit, m.opts.TmpSize
-	if pids == 0 {
-		pids = DefaultPidsLimit
-	}
-	if tmpSize == "" {
-		tmpSize = DefaultTmpSize
-	}
 	args := []string{
 		// --pull=never: a missing (e.g. deleted pinned) image must fail the spawn,
 		// not be fetched from Docker Hub under the same repo name.
@@ -63,15 +56,9 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 		"--label", LabelInstance + "=" + m.opts.Instance,
 		"--label", LabelClaims + "=1",
 		"--label", LabelIdentity + "=1",
-		"--cap-drop=ALL",
-		"--security-opt", "no-new-privileges",
-		"--read-only",
-		"--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=" + tmpSize,
-		"--pids-limit", strconv.Itoa(pids),
-		// --memory-swap equal to --memory: no swap beyond the cap, so a box over
-		// it is OOM-killed rather than swapping the host.
-		"--memory", memory, "--memory-swap", memory,
-		"--user", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
+	}
+	args = append(args, HardeningArgs(Hardening{PidsLimit: m.opts.PidsLimit, TmpSize: m.opts.TmpSize, Memory: memory, CPUs: m.opts.CPUs})...)
+	args = append(args,
 		"--mount", bindMount(cwd, cwd, false),
 		// The WHOLE home, not just ~/.claude. Claude Code's primary state file is
 		// $HOME/.claude.json, which sits beside that directory — with only
@@ -82,7 +69,7 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 		// the image's mcp.json). Writable, and outside the home on purpose: the
 		// host serves this one directory to the UI, never the home.
 		"--mount", bindMount(OutputDir(m.opts.StateRoot, boxName), PlaywrightOutBox, false),
-	}
+	)
 	if conv != "" {
 		// Nested in the home's mount: docker mounts the shallower destination
 		// first, so this one covers the home's projects dir. Writable: Claude Code
@@ -98,10 +85,6 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 	// hold (#400); extraRO is already after fillMountIDs. Always, "[]" with none:
 	// a box without it is an older CuliBox's.
 	args = append(args, "--label", LabelFileIDs+"="+encodeFileIDs(extraRO))
-	// No box_cpus, no flag: the box can use every core docker has.
-	if m.opts.CPUs > 0 {
-		args = append(args, "--cpus", strconv.FormatFloat(m.opts.CPUs, 'f', -1, 64))
-	}
 	if exclusive {
 		args = append(args, "--label", LabelExclusive+"=1")
 	}
@@ -138,6 +121,59 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 	// and mounts, so no existing box is recreated by it.
 	return append(args, m.opts.Image, "/bin/sleep", "infinity")
 }
+
+// Hardening is the resource caps of a container that runs agent or app code.
+// Zero values take the defaults (DefaultPidsLimit, DefaultTmpSize,
+// DefaultMemory).
+type Hardening struct {
+	PidsLimit int
+	TmpSize   string
+	Memory    string  // a resolved --memory value (see memoryCap), never "max"
+	CPUs      float64 // --cpus; 0 = no cap, no flag
+}
+
+// HardeningArgs is the hardening every container that runs agent or app code
+// gets: no capabilities and no way to gain privileges, a read-only root with a
+// size-capped /tmp, a process cap, a memory cap with no swap beyond it, and the
+// host user (BoxUser). Session boxes (runArgs) and app step boxes
+// (internal/apps/stepbox) both take it from here, so a step box is never
+// weaker than a session box (R4). The flags come out in this fixed order,
+// --cpus last (box_cpus; none at 0).
+func HardeningArgs(h Hardening) []string {
+	pids, tmpSize, memory := h.PidsLimit, h.TmpSize, h.Memory
+	if pids == 0 {
+		pids = DefaultPidsLimit
+	}
+	if tmpSize == "" {
+		tmpSize = DefaultTmpSize
+	}
+	if memory == "" {
+		memory = DefaultMemory
+	}
+	args := []string{
+		"--cap-drop=ALL",
+		"--security-opt", "no-new-privileges",
+		"--read-only",
+		"--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=" + tmpSize,
+		"--pids-limit", strconv.Itoa(pids),
+		// --memory-swap equal to --memory: no swap beyond the cap, so a box over
+		// it is OOM-killed rather than swapping the host.
+		"--memory", memory, "--memory-swap", memory,
+		"--user", BoxUser(),
+	}
+	// No box_cpus, no flag: the box can use every core docker has.
+	if h.CPUs > 0 {
+		args = append(args, "--cpus", strconv.FormatFloat(h.CPUs, 'f', -1, 64))
+	}
+	return args
+}
+
+// BoxUser is the uid:gid every box runs as: the host user's own. On Linux the
+// box then reads and writes the host folders it mounts as their owner, so they
+// stay 0700/0600. On macOS the box VM's user carries the same uid, and the
+// virtiofs shares show the Mac files with it (the box homes under boxstate are
+// 0700 and work there).
+func BoxUser() string { return strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()) }
 
 // InBoxNode is the box image's node, by absolute path. CuliBox runs it inside a
 // box for the egress probe and the darwin loopback check, and trusts what it

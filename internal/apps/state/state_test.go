@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"io/fs"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -841,5 +842,47 @@ func TestExportTempFileStaysInTheInstanceFolder(t *testing.T) {
 	}
 	if _, err := os.Lstat(leftover); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("leftover temp not swept: %v", err)
+	}
+}
+
+// OpenPlain is the checked read the runner uses on a step's out/ folder: a
+// regular file with one link, no link followed, no FIFO opened, a size cap.
+func TestOpenPlainRefusesWhatIsNotAPlainFile(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	os.WriteFile(filepath.Join(dir, "ok"), []byte("fine"), 0o600)
+	os.Symlink(outside, filepath.Join(dir, "link"))
+	syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600)
+	if err := os.Link(outside, filepath.Join(dir, "hard")); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "big"), make([]byte, 20), 0o600)
+
+	f, err := OpenPlain(root, "ok", 100)
+	if err != nil {
+		t.Fatalf("ok file: %v", err)
+	}
+	f.Close()
+	for _, n := range []string{"link", "fifo", "hard"} {
+		if f, err := OpenPlain(root, n, 100); !errors.Is(err, ErrNotRegular) {
+			if f != nil {
+				f.Close()
+			}
+			t.Fatalf("%s: err = %v, want ErrNotRegular", n, err)
+		}
+	}
+	if _, err := OpenPlain(root, "big", 10); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("big: err = %v, want ErrTooLarge", err)
+	}
+	if _, err := OpenPlain(root, "nope", 10); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("nope: err = %v, want ErrNotExist", err)
 	}
 }

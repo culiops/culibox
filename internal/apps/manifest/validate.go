@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -22,8 +23,15 @@ import (
 // the same rule as a Library entry name (internal/library/entry.go).
 const NamePattern = "^[a-z0-9][a-z0-9_-]{0,62}$"
 
-// MaxSchemaBytes is the largest output schema Validate reads.
-const MaxSchemaBytes = 256 << 10
+// MigrateStepID is the id of the engine's own migration step (D12): the step
+// that runs state.migrate first in a run. Its rows and run folder use the id,
+// so no app step may take it.
+const MigrateStepID = "migrate"
+
+// MaxSchemaBytes is the largest output schema Validate reads. The schema goes
+// into the agent's argv, where Linux allows 128 KiB per argument, so an
+// oversized one fails when the app loads (the runner keeps its own backstop).
+const MaxSchemaBytes = 64 << 10
 
 var (
 	nameRE    = regexp.MustCompile(NamePattern)
@@ -34,6 +42,10 @@ var (
 	// with a dash, so it is never a flag after --model.
 	modelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.\[\]-]{0,63}$`)
 )
+
+// ValidModel reports whether s has the shape of an agent step's model. The
+// runner uses it on the model a stream names, which the agent can forge.
+func ValidModel(s string) bool { return modelRE.MatchString(s) }
 
 // Bounds on what the enable dialog and the Library show.
 const (
@@ -174,9 +186,18 @@ func (v *validator) params() {
 	}
 	sort.Strings(names)
 	var req []string
+	envOf := map[string]string{} // APP_PARAM_ spelling -> the first param that has it
 	for _, name := range names {
 		p := v.m.Params[name]
 		where := fmt.Sprintf("param %q", name)
+		// A step gets each param as APP_PARAM_<NAME>, upper case with - as _, so
+		// two names that spell the same would overwrite each other.
+		env := "APP_PARAM_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+		if first, dup := envOf[env]; dup {
+			v.add(where, "name", "becomes %s, the same as param %q: rename one", env, first)
+		} else {
+			envOf[env] = name
+		}
 		if !nameRE.MatchString(name) {
 			v.add(where, "name", "must be 1-63 lowercase letters, digits, - or _, starting with a letter or digit")
 		}
@@ -330,6 +351,9 @@ func (v *validator) steps() {
 			if seen[s.ID] {
 				v.add(where, "id", "%q is used twice; step ids must be unique", s.ID)
 			}
+			if s.ID == MigrateStepID {
+				v.add(where, "id", "%q is reserved for the engine's state migration step", s.ID)
+			}
 			seen[s.ID] = true
 		} else {
 			v.add(where, "id", "%q must be 1-63 lowercase letters, digits, - or _", s.ID)
@@ -363,10 +387,14 @@ func (v *validator) steps() {
 				v.add(where, "when", "%q: %q %s", s.When, w.Step, why)
 			}
 		}
+		seenFile := map[string]bool{}
 		for k, f := range s.Files {
 			if why := checkOutName(f); why != "" {
 				v.add(where, fmt.Sprintf("files[%d]", k), "%q %s", f, why)
+			} else if seenFile[f] {
+				v.add(where, fmt.Sprintf("files[%d]", k), "%q is listed twice", f)
 			}
+			seenFile[f] = true
 		}
 
 		switch s.Kind {
@@ -390,6 +418,45 @@ func (v *validator) steps() {
 				v.add(where, "retry_agent.step", "%q %s", r.Step, why)
 			} else if kind[r.Step] != "agent" {
 				v.add(where, "retry_agent.step", "%q must be an agent step", r.Step)
+			}
+		}
+	}
+	v.readAfterChecker()
+}
+
+// readAfterChecker: a step that takes a checked agent step as input, or names
+// it in its `when`, must also take its checker as input, so it runs after the
+// checker's one retry (D9) and never uses an answer the retry replaced.
+func (v *validator) readAfterChecker() {
+	checkers := map[string][]string{} // agent step -> its checkers
+	for _, s := range v.m.Steps {
+		if s.RetryAgent != nil {
+			checkers[s.RetryAgent.Step] = append(checkers[s.RetryAgent.Step], s.ID)
+		}
+	}
+	for i, s := range v.m.Steps {
+		where := fmt.Sprintf("steps[%d]", i)
+		if nameRE.MatchString(s.ID) {
+			where = fmt.Sprintf("step %q", s.ID)
+		}
+		for k, in := range s.Inputs {
+			for _, c := range checkers[in] {
+				if c != s.ID && !slices.Contains(s.Inputs, c) {
+					v.add(where, fmt.Sprintf("inputs[%d]", k), "%q is checked by %q: take %q as an input too, so this step runs after the check", in, c, c)
+				}
+			}
+		}
+		// A `when` reads the agent's answer too (D10).
+		if s.When == "" {
+			continue
+		}
+		w, err := ParseWhen(s.When)
+		if err != nil {
+			continue // reported by steps()
+		}
+		for _, c := range checkers[w.Step] {
+			if c != s.ID && !slices.Contains(s.Inputs, c) {
+				v.add(where, "when", "%q reads %q, which is checked by %q: take %q as an input too, so this step runs after the check", s.When, w.Step, c, c)
 			}
 		}
 	}
@@ -572,6 +639,41 @@ func (v *validator) argv(where, field string, argv []string) {
 	case "duckdb":
 		v.duckdb(where, field, argv, refuse)
 	}
+}
+
+// ScriptIndex is the index of the one word of a command that names an app
+// file, or -1 when there is none: the script after a python3 or bash tool and
+// its allowed options (and bash's "-o pipefail"), or the file after duckdb's
+// -f. It walks the command the way Validate does, so for a valid command it is
+// the word Validate checked as an app file; every other word is data. The step
+// box mounts the app files apart from the run's folders and rewrites only this
+// word (internal/apps/stepbox, CommandArgv).
+func ScriptIndex(argv []string) int {
+	if len(argv) == 0 {
+		return -1
+	}
+	tool := argv[0]
+	switch tool {
+	case "python3", "bash":
+		for i := 1; i < len(argv); i++ {
+			switch {
+			case toolOptions[tool][argv[i]]:
+			case tool == "bash" && argv[i] == "-o" && i+1 < len(argv) && argv[i+1] == "pipefail":
+				i++
+			case strings.HasPrefix(argv[i], "-"):
+				return -1
+			default:
+				return i
+			}
+		}
+	case "duckdb":
+		for i := 1; i+1 < len(argv); i++ {
+			if argv[i] == "-f" {
+				return i + 1
+			}
+		}
+	}
+	return -1
 }
 
 // scriptFile checks the script of a command: an app file under dir with ext.

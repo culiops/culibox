@@ -578,6 +578,10 @@ func dirNames(r *os.Root) ([]string, error) {
 	return names, nil
 }
 
+// OpenStepRoot is openStepRoot for the step box runner (internal/apps/stepbox),
+// which makes the rest of the step folder through the same checked descent.
+func OpenStepRoot(base, rel string) (*os.Root, error) { return openStepRoot(base, rel) }
+
 // openStepRoot opens the step state folder rel under base. base is the share
 // root <data>/boxstate: the VM shares it read-write on macOS, but its parent is
 // host-only, so it is the first folder the box cannot replace. Everything below
@@ -651,6 +655,25 @@ func openRegular(r *os.Root, name string, max int64) (*os.File, int64, error) {
 		return nil, 0, fmt.Errorf("%s is %d bytes, over %d: %w", name, st.Size(), max, ErrTooLarge)
 	}
 	return f, st.Size(), nil
+}
+
+// OpenPlain opens name in r for reading by the runner, for files a step box
+// (or the macOS VM) wrote: the checks of the state commit's own reads. Lstat
+// must say regular file, the open is O_NOFOLLOW|O_NONBLOCK, what opened must
+// be the file Lstat'd, the size is within max (ErrTooLarge) and the file has
+// exactly one hard link, so a link to a host file the box could reach is never
+// read (ErrNotRegular). A missing file wraps fs.ErrNotExist. name may have
+// folders; os.Root keeps the whole path inside r.
+func OpenPlain(r *os.Root, name string, max int64) (*os.File, error) {
+	f, _, err := openRegular(r, name, max)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || linkCount(st) != 1 {
+		f.Close()
+		return nil, fmt.Errorf("%s has more than one hard link: %w", name, ErrNotRegular)
+	}
+	return f, nil
 }
 
 // copyCapped copies src to dst and fails with ErrTooLarge if src yields more

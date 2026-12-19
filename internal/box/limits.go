@@ -119,6 +119,11 @@ func (m *Manager) memoryCap(ctx context.Context) (string, error) {
 	return strconv.FormatInt(mib, 10) + "m", nil
 }
 
+// MemoryCap is memoryCap for a caller outside this package: the --memory
+// value a new session box gets now (never "" or "max"), which the app step
+// boxes take too (internal/apps/stepbox), so they share the session limit.
+func (m *Manager) MemoryCap(ctx context.Context) (string, error) { return m.memoryCap(ctx) }
+
 // dockerMemTotal is the docker daemon's MemTotal in bytes, cached once read.
 func (m *Manager) dockerMemTotal(ctx context.Context) (int64, error) {
 	m.mu.Lock()
