@@ -204,11 +204,13 @@ function appsCardModel(card, o) {
   // A card with a problem cannot run: a run of it ends need_unmet, pauses for a reconfirm, or is refused (see appsActions). It promises
   // no next run either; the problem's line and its one fix are the card's way forward.
   const hasProblem = (Array.isArray(c.problems) ? c.problems : []).some((p) => p && typeof p === "object");
-  if (state === "approved" && !hasProblem && sch && appsHostTime(sch.next)) {
+  // A read-only store runs nothing: no next run is promised and no VM-off line says a schedule is skipped, and the approved card's
+  // "it runs on its schedule, and Run now works" is left out (the chip still says Approved; the list's note says why nothing runs).
+  if (state === "approved" && !hasProblem && !readOnly && sch && appsHostTime(sch.next)) {
     lines.push({ kind: "next", text: "Next run: " + appsHostTime(sch.next) + (appsStr(sch.zone) ? " (" + sch.zone + ")" : "") });
   }
   // F5: scheduled runs are skipped while the person has the VM off; only an approved instance runs on its schedule.
-  if (state === "approved" && x.vmOff === true) lines.push({ kind: "vm", text: appsStr(x.vmOffText) || APPS_VM_OFF_TEXT });
+  if (state === "approved" && !readOnly && x.vmOff === true) lines.push({ kind: "vm", text: appsStr(x.vmOffText) || APPS_VM_OFF_TEXT });
   if (c.last_run && typeof c.last_run === "object" && c.last_run.state !== "running") lines.push({ kind: "last", text: appsRunLine(c.last_run) });
   if (c.open_findings === null) lines.push({ kind: "findings", text: "The last report could not be read" });
   else if (typeof c.open_findings === "number" && c.open_findings > 0) lines.push({ kind: "findings", text: c.open_findings + (c.open_findings === 1 ? " open finding" : " open findings") });
@@ -233,7 +235,7 @@ function appsCardModel(card, o) {
   }
   return {
     app: appsStr(c.app), project: appsStr(c.project), version: appsStr(c.version), summary: appsStr(c.summary),
-    state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText: state === "approved" && problems.length ? "" : appsUp(appsStr(c.state_text)),
+    state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText: state === "approved" && (problems.length || readOnly) ? "" : appsUp(appsStr(c.state_text)),
     lines, time, signIn, problems, actions: problems.length || readOnly ? [] : appsActions(c), reportRun: appsStr(c.report_run),
     power: readOnly ? null : appsPower(c),
     // Delete the server would refuse (a run going: busy; the store read-only) is drawn off, with the reason.

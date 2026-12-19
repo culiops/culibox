@@ -492,3 +492,17 @@ test("the latest report: the model names the run when the server does, and not o
   assert.strictEqual(model(card()).reportRun, "");
   assert.strictEqual(model(card({ report_run: 7 })).reportRun, "");
 });
+
+test("final re-review N3: a read-only approved card promises no schedule, no next run and no Run now", () => {
+  const ap = card({ state: "approved", approved: true, state_text: "Approved: it runs on its schedule, and Run now works" });
+  const open = model(ap);
+  assert.ok(open.lines.some((l) => l.kind === "next"), "a writable card keeps its next run");
+  assert.strictEqual(open.stateText, "Approved: it runs on its schedule, and Run now works");
+  const ro = model(ap, { readOnly: true, vmOff: true });
+  assert.ok(!ro.lines.some((l) => l.kind === "next" || l.kind === "vm"), "no next run and no skipped-schedule line while nothing can run");
+  assert.strictEqual(ro.stateText, "", "the sentence about the schedule and Run now is not shown");
+  assert.strictEqual(ro.chip, "Approved");
+  assert.deepStrictEqual(ro.actions, []);
+  // A state whose server words promise nothing about running keeps them.
+  assert.strictEqual(model(card({ state: "off", enabled: false, state_text: "Off: nothing runs" }), { readOnly: true }).stateText, "Off: nothing runs");
+});
