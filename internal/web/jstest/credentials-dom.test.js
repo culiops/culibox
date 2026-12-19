@@ -4184,9 +4184,10 @@ const kindSelect = (root) => root.querySelectorAll("select")[0];
 const posts = (p) => p.calls.filter((c) => c.method === "POST");
 
 // An Atlassian form in a host, filled in; `post` answers the from-template POST.
-async function atlForm(post, { entry } = {}) {
+async function atlForm(post, { entry, framed } = {}) {
   const p = page({ tab: true });
   const { opts, events } = hostOpts();
+  if (framed) opts.head = new Node("div"); // the drawer: its refused-Save line is in the foot
   const base = credReply({ names: ["atlassian"], templates: [atlTpl] });
   p.box.reply = (path, o) => (path === "/api/credentials/tokens/from-template" ? post(o) : base(path));
   if (entry) opts.entry = { name: "atlassian", form: atlTpl };
@@ -4258,12 +4259,21 @@ test("kinds: a 422 shows each outcome line, asks for the cloud ID, leaves the ki
   assert.ok(sel.children.some((o) => o.textContent === "Choose…" && o.value === ""), "the empty choice is an option");
   assert.strictEqual(btnIn(opts.foot, "Save").disabled, false);
   assert.deepStrictEqual(events, []);
+  assert.ok(opts.host.textContent.includes("Could not find the token kind; see above."), "a pointer in the form's error line");
+  assert.ok(!opts.host.textContent.includes("paste the token again"));
   // Save again without choosing: refused on the page, nothing is sent.
-  fieldIn(opts.host, "ct-atlassian-v0").value = "tok-1";
+  assert.strictEqual(fieldIn(opts.host, "ct-atlassian-v0").value, "tok-1", "the pasted token is still in its input after a failed detection");
   btnIn(opts.foot, "Save").onclick();
   await settle();
   assert.strictEqual(posts(p).length, 1, "no second request");
   assert.ok(opts.host.textContent.includes("Choose the kind of token first."), "the refusal is said");
+});
+
+test("kinds: in the drawer a 422 also writes the pointer in the footer message", async () => {
+  const { opts } = await atlForm(noKind422, { framed: true });
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.ok(opts.foot.textContent.includes("Could not find the token kind; see above."));
 });
 
 test("kinds: after a 422 the user picks a scoped kind and the body carries kind and cloud_id", async () => {
@@ -4274,12 +4284,13 @@ test("kinds: after a 422 the user picks a scoped kind and the body carries kind 
   const sel = kindSelect(opts.host);
   sel.value = "jira-scoped"; sel.onchange();
   fieldIn(opts.host, "ct-atlassian-cloud_id").value = " c-123 ";
-  fieldIn(opts.host, "ct-atlassian-v0").value = "tok-1";
   btnIn(opts.foot, "Save").onclick();
   await settle();
   assert.strictEqual(posts(p).length, 2);
   assert.strictEqual(posts(p)[1].body.fields.kind, "jira-scoped");
   assert.strictEqual(posts(p)[1].body.fields.cloud_id, "c-123");
+  assert.deepStrictEqual(posts(p)[1].body.values, ["tok-1"], "the kept token is what is sent again");
+  assert.strictEqual(fieldIn(opts.host, "ct-atlassian-v0").value, "", "and it is cleared after the success");
   assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
   assert.ok(!opts.host.textContent.includes("Atlassian refused"), "the old outcome lines went with the retry");
 });
@@ -4292,7 +4303,6 @@ test("kinds: a classic choice after a 422 still sends the asked cloud ID, as the
   const sel = kindSelect(opts.host);
   sel.value = "classic"; sel.onchange();
   fieldIn(opts.host, "ct-atlassian-cloud_id").value = "c-9";
-  fieldIn(opts.host, "ct-atlassian-v0").value = "tok-1";
   btnIn(opts.foot, "Save").onclick();
   await settle();
   assert.deepStrictEqual([posts(p)[1].body.fields.kind, posts(p)[1].body.fields.cloud_id], ["classic", "c-9"]);
@@ -4307,6 +4317,10 @@ test("kinds: a 201 with warnings keeps the form open with each warning line and 
   assert.deepStrictEqual(lines.filter((t) => t.startsWith("This is an") || t === "Second line."), ["This is an organization token: it cannot read issues.", "Second line."]);
   assert.ok(opts.host.textContent.includes("Saved atlassian."), "the token is said to be saved");
   assert.strictEqual(btnIn(opts.foot, "Save"), undefined, "Save is Done now");
+  assert.strictEqual(btnIn(opts.foot, "Cancel"), undefined, "Cancel reads Close: nothing suggests the save can be undone");
+  assert.ok(btnIn(opts.foot, "Close"));
+  const inputs = [...opts.host.querySelectorAll("input"), ...opts.host.querySelectorAll("select"), ...opts.host.querySelectorAll("textarea")];
+  assert.ok(inputs.length >= 5 && inputs.every((x) => x.disabled), "every field is locked while the form waits for Done");
   assert.strictEqual(fieldIn(opts.host, "ct-atlassian-v0").value, "", "the value is cleared");
   assert.ok(opts.host.querySelectorAll("button").filter((x) => x.className.split(" ").includes("tile")).every((x) => x.disabled), "the provider tiles are off while the form waits for Done");
   btnIn(opts.foot, "Done").onclick();
@@ -4318,9 +4332,29 @@ test("kinds: leaving a form held for its warnings still reports the saved name",
   const { opts, events } = await atlForm(() => ({ names: ["atlassian"], warnings: ["Careful."] }));
   btnIn(opts.foot, "Save").onclick();
   await settle();
-  btnIn(opts.foot, "Cancel").onclick();
+  btnIn(opts.foot, "Close").onclick();
   await settle();
   assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+});
+
+test("kinds: the pasted token stays in its input only after a failed detection; a 400, a 500, a network error and a 201 clear it, and no form state holds it", async () => {
+  const cases = [
+    ["400", () => Promise.reject(refusal("that name is reserved", 400, { error: "that name is reserved" })), false],
+    ["500", () => Promise.reject(refusal("could not check the token kind", 500, { error: "could not check the token kind" })), false],
+    ["network", () => Promise.reject(new Error("Failed to fetch")), false],
+    ["422 without detect", () => Promise.reject(refusal("x", 422, { error: "x" })), false],
+    ["201", () => ({ names: ["atlassian"] }), false],
+    ["201 with warnings", () => ({ names: ["atlassian"], warnings: ["Careful."] }), false],
+    ["422 with detect", noKind422, true],
+  ];
+  for (const [what, post, kept] of cases) {
+    const { p, opts } = await atlForm(post);
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.strictEqual(fieldIn(opts.host, "ct-atlassian-v0") ? fieldIn(opts.host, "ct-atlassian-v0").value : "", kept ? "tok-1" : "", what);
+    const state = JSON.stringify(p.box.credState());
+    assert.ok(!state.includes("tok-1"), what + ": the form state never holds the token");
+  }
 });
 
 test("kinds: a 201 with no warnings closes as before", async () => {
@@ -4395,6 +4429,9 @@ test("kinds edit: progress while the new value is checked, then the kind-changed
   assert.ok(body.textContent.includes("Careful."));
   assert.strictEqual(p.byId["cred-form-save"].textContent, "Done");
   assert.strictEqual(p.byId["cred-form-save"].disabled, false);
+  assert.strictEqual(p.byId["cred-form-cancel"].textContent, "Close");
+  const inputs = [...body.querySelectorAll("input"), ...body.querySelectorAll("textarea")];
+  assert.ok(inputs.length >= 3 && inputs.every((x) => x.disabled), "the edit fields are locked while the form waits for Done");
   assert.strictEqual(fieldIn(body, "cte-value").value, "", "the value is cleared");
 });
 
@@ -4407,6 +4444,8 @@ test("kinds edit: a 422 shows the outcome lines and the delete-and-add line, and
   assert.ok(lines.includes("To use this token as a different kind on this site, delete it and add it again."));
   assert.strictEqual(fieldIn(body, "ct-atlassian-cloud_id"), undefined);
   assert.strictEqual(body.querySelectorAll("select").length, 0, "no kind choice on an edit");
+  assert.ok(body.textContent.includes("Could not check the new token; see above."), "the pointer in the error line");
+  assert.strictEqual(fieldIn(body, "cte-value").value, "", "an edit never keeps the value");
   assert.strictEqual(p.byId["cred-form-save"].disabled, false);
 });
 

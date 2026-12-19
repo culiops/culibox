@@ -986,7 +986,11 @@ function awsErrText(e) {
 
 // Keys that carry a secret on its way to the server. They are stripped from
 // anything this module keeps (credKeep): a value lives in the input that holds
-// it until the request is sent, then in neither.
+// it until the request is sent, then in neither. One exception, on purpose: a token
+// add whose detection found no kind (422 with `detect`) leaves the pasted value in its
+// own password input, because the provider shows an API token only once and the user
+// has to pick the kind and save again. It is copied nowhere, and it is cleared on a
+// success, on every other error, and with the form.
 const CRED_SECRET_KEYS = ["values", "value", "private_key_value", "passphrase", "key"];
 
 // ghKeyID: the store id a pasted GitHub App key is saved under, as the server
@@ -3903,8 +3907,9 @@ function credUseNodes(entry, st) {
 //   GitHub App:  name, client ID, the private key (pasted, or a file path under Advanced)
 //   value:       an id and a value (Set), or the value alone (Replace)
 // A value is typed into a password field, read once when Save is pressed, sent,
-// and the field is emptied whatever the answer was. credForm (see credKeep) never
-// holds one; a value sits in its input and in the one request body, nowhere else.
+// and the field is emptied whatever the answer was, except after a token add whose kind
+// detection failed (see CRED_SECRET_KEYS). credForm (see credKeep) never holds one; a value
+// sits in its input and in the one request body, nowhere else.
 
 let credTemplates = null;
 let credFormSubmit = null;
@@ -4232,6 +4237,8 @@ function credOpenForm(meta, crumbText, nodes, submit, opts) {
   } else {
     const save = document.getElementById("cred-form-save");
     if (save) { save.textContent = meta.saveLabel || "Save"; save.disabled = false; }
+    const cancel = document.getElementById("cred-form-cancel");
+    if (cancel) cancel.textContent = "Cancel";
     credFormFoot(true);
   }
   if (host.parentElement) host.parentElement.scrollTop = 0;
@@ -4333,7 +4340,10 @@ function credSeg(fd, labelId, onChange) {
 
 const CRED_CHECKING = "Checking the token\u2026";
 const CRED_PICK_KIND = "Choose the kind of token first.";
-const CRED_PICK_KIND_LINE = "Choose the kind of token, paste the token again and save.";
+const CRED_PICK_KIND_LINE = "Choose the kind of token and save again.";
+const CRED_NO_KIND_FOOT = "Could not find the token kind; see above.";
+const CRED_EDIT_NO_KIND_FOOT = "Could not check the new token; see above.";
+const CRED_CLOSE = "Close";
 const CRED_KIND_CHOOSE = "Choose\u2026";
 const CRED_EDIT_OTHER_KIND = "To use this token as a different kind on this site, delete it and add it again.";
 const CRED_KIND_CHANGED = "Token kind changed: ";
@@ -4367,10 +4377,14 @@ function credErrDetect(e) {
 // credHold: after a save that has something to say (warnings, a changed kind) the form stays open with those lines and its
 // Save button reads Done: the token is saved already, so the next press only leaves, reporting what was saved. Leaving any
 // other way (Cancel, Esc) reports it too (credFormHeld). `made` is what the submit returns on leaving.
-function credHold(made, label) {
+// Nothing under `roots` can be edited meanwhile (an edit would be dropped by Done) and Cancel reads Close: the save cannot be undone here.
+function credHold(made, roots, label) {
   credFormHeld = made;
   const save = credSaveBtn();
   if (save) save.textContent = label || "Done";
+  const cancel = credFormOpts ? (credFormBtns && credFormBtns.cancel) : document.getElementById("cred-form-cancel");
+  if (cancel) cancel.textContent = CRED_CLOSE;
+  for (const root of roots || []) for (const el of Array.from(root.querySelectorAll("input, select, textarea, button"))) el.disabled = true;
 }
 
 function credTokenDetails(t, taken, opts) {
@@ -4570,18 +4584,20 @@ async function credTokenAdd(group, startID, opts) {
     // No choice is not Detect: after a failed detection the user picks the kind, and a Save without one says so.
     if (det.kinded && body.fields[CRED_KIND_KEY] === "") { credFormErr(CRED_PICK_KIND); return false; }
     let res = null;
+    // A failed detection keeps the pasted token in its input (the provider shows it only once); nothing else does.
+    let keep = false;
     det.notes.clear();
     if (det.kinded) det.notes.progress(true);
     try {
       res = await credSend("POST", "/api/credentials/tokens/from-template", body);
     } catch (e) {
       const d = credErrDetect(e);
-      if (d) det.detectFailed(d);
+      if (d) { keep = true; det.detectFailed(d); credFormErr(CRED_NO_KIND_FOOT); }
       else credFormErr(credErrText(e, "token"));
       return false;
     } finally {
       det.notes.progress(false);
-      det.clearValues();
+      if (!keep) det.clearValues();
       body.values.fill("");
     }
     const made = { names: (res && res.names) || [], kind: "token" };
@@ -4589,9 +4605,8 @@ async function credTokenAdd(group, startID, opts) {
     if (!warnings.length) return made;
     // The token is saved; its warnings are read before the form goes (no dialog, no countdown).
     det.notes.set(["Saved " + made.names.join(", ") + ".", ...warnings]);
-    credHold(made);
-    // Another provider's form would answer the Done press with this token's names.
-    for (const [, b] of tileBtns) b.disabled = true;
+    // The provider tiles too: another provider's form would answer the Done press with this token's names.
+    credHold(made, [tilesSec, det.node]);
     return false;
   }, opts);
   select(start);
@@ -4656,7 +4671,7 @@ function credTokenEdit(entry) {
     } catch (e) {
       // A refused check says each line; PUT takes no fields, so no input is asked for here, only the way to another kind.
       const d = credErrDetect(e);
-      if (d) notes.set([...d.outcomes, CRED_EDIT_OTHER_KIND]);
+      if (d) { notes.set([...d.outcomes, CRED_EDIT_OTHER_KIND]); credFormErr(CRED_EDIT_NO_KIND_FOOT); }
       else credFormErr(credErrText(e, "token"));
       return false;
     } finally {
@@ -4669,7 +4684,7 @@ function credTokenEdit(entry) {
     if (res && Array.isArray(res.warnings)) lines.push(...res.warnings.filter((w) => typeof w === "string" && w));
     if (!lines.length) return true;
     notes.set(lines);
-    credHold(true);
+    credHold(true, [sec]);
     return false;
   });
 }
