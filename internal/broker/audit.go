@@ -388,7 +388,9 @@ const (
 	CredSessionEndNotHome = "session_end_not_home"
 	// CredDetected records one request made to find a token's kind: a lookup
 	// of a public value or a probe (Detail "<step> kind=<k> host=<h>
-	// <status|class>"). Never the token or a response body (#460).
+	// <status|class>"), or one wrong-kind warning shown on a saved token
+	// (Detail "warning prefix=<recipe prefix>", no request behind it). Never
+	// the token or a response body (#460).
 	CredDetected = "detected"
 )
 
