@@ -445,6 +445,7 @@ func startApps(d appsDeps) *appsEngine {
 		d.projects.SetDeleteGuard(func(string) error {
 			return fmt.Errorf("the apps store cannot be read (%v), so whether this project has apps is not known; nothing was deleted. Check that %s is a file CuliBox can read and write; if the error says it lacks columns, stop CuliBox and move it aside with its -wal and -shm files. Then restart CuliBox", err, db)
 		})
+		sweepOpensWithoutStore(d)
 		close(e.done)
 		return e
 	}
@@ -458,6 +459,7 @@ func startApps(d appsDeps) *appsEngine {
 	d.projects.SetDeleteGuard(e.Svc.CheckProjectDelete)
 	if newer {
 		logf("apps: %v; apps are shown but do not run", err)
+		sweepOpensWithoutStore(d)
 		close(e.done)
 		return e
 	}
@@ -574,6 +576,23 @@ func startApps(d appsDeps) *appsEngine {
 	}()
 	e.Sched.Start()
 	return e
+}
+
+// sweepOpensWithoutStore is the boot sweep of Open session boxes and copies for
+// an engine that has no working store (it cannot be opened, or a newer CuliBox
+// made it): the sweep reads only docker and the data folder, so a box a crash
+// left, which holds the agent account's token in its environment, does not
+// wait until the store is fixed. Nothing else of the engine runs.
+func sweepOpensWithoutStore(d appsDeps) {
+	if d.layer == nil {
+		return
+	}
+	sb, err := stepbox.New(appsStepOptions(d.layer, d.egress, d.cfg))
+	if err != nil {
+		d.logf("apps: the Open session boxes a stopped CuliBox left cannot be swept: %v", err)
+		return
+	}
+	sweepAppOpens(context.Background(), sb, d.opens, d.logf)
 }
 
 // every runs pass now and then every period until ctx ends.

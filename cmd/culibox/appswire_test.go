@@ -19,6 +19,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/schedule"
+	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/broker"
@@ -636,6 +637,46 @@ func TestStartAppsStoreProblems(t *testing.T) {
 	}
 	if err := pj2.guard("proj"); !errors.Is(err, apps.ErrProjectHasApps) {
 		t.Fatalf("guard on the read-only store = %v", err)
+	}
+}
+
+// Final review C M1: the crash sweep of Open sessions (their boxes and open-*
+// copies) needs no store, so a store that cannot be opened, or one a newer
+// CuliBox made, does not leave the box a crash left running with the account
+// token in its environment.
+func TestStartAppsSweepsOpenSessionsWhenTheStoreIsBroken(t *testing.T) {
+	for _, c := range []string{"unreadable", "newer"} {
+		t.Run(c, func(t *testing.T) {
+			d, _, _ := appsTestDeps(t)
+			l, fc, fd := darwinLayer(t, false)
+			fc.running = true
+			d.layer = l
+			d.dataDir = l.dataDir
+			db := filepath.Join(d.dataDir, "apps", "apps.db")
+			if c == "unreadable" {
+				if err := os.MkdirAll(db, 0o700); err != nil { // a folder where the file belongs
+					t.Fatal(err)
+				}
+			} else {
+				eng := startApps(d)
+				eng.Begin()
+				eng.Wait(5 * time.Second)
+				bumpAppsSchema(t, db)
+			}
+			_, dir, err := stepbox.NewOpenFolder(l.stateRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mkdirAll(t, filepath.Join(dir, "conv"), filepath.Join(dir, "home"))
+			eng := startApps(d)
+			defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+			if present(dir) {
+				t.Errorf("the open folder %s is left with a store that cannot run", dir)
+			}
+			if !strings.Contains(fd.log(), "label="+stepbox.LabelOpen) {
+				t.Errorf("no Open session box listing:\n%s", fd.log())
+			}
+		})
 	}
 }
 
