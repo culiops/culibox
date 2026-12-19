@@ -144,9 +144,18 @@ func TestRecipeVocabularyUsed(t *testing.T) {
 	}
 }
 
+// recipeEntry is an added entry with a plain recipe written inline here (one
+// secret variable and one url field that opens its host). It borrows nothing
+// from the shipped data, so it stays valid whatever the shipped recipes gain.
 func recipeEntry(name string) Entry {
 	e := mcpEntry(name)
-	r := ShippedRecipes()["grafana"].Recipe
+	r := config.TokenRecipe{
+		Value: config.RecipeValue{Label: "Service account token", Env: []string{"GX_SERVICE_ACCOUNT_TOKEN"}},
+		Fields: []config.RecipeField{
+			{Key: "url", Label: "Stack URL", Name: "stack URL", Kind: config.RecipeURL,
+				Hosts: true, Config: []config.RecipeConfig{{Env: "GX_URL"}}},
+		},
+	}
 	e.Needs = Needs{Provider: "gx", ProviderLabel: "GX", Recipe: &r}
 	return e
 }
@@ -299,7 +308,7 @@ func TestRecipeShippedOnlyKeysRefusedOnAddedEntry(t *testing.T) {
 	if err := kindsEntry("atl").Validate(); err != nil {
 		t.Fatalf("the shipped control entry: %v", err)
 	}
-	// Each case starts from the valid grafana recipe (valid on an added entry)
+	// Each case starts from recipeEntry's plain recipe (valid on an added entry)
 	// and adds one key, so the key alone is what is refused.
 	cases := map[string]func(r *config.TokenRecipe){
 		"kinds":   func(r *config.TokenRecipe) { *r = *kindsEntry("x").Needs.Recipe },

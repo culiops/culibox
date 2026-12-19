@@ -1048,6 +1048,7 @@ func (e Entry) clone() Entry {
 		e.Previous = &p
 	}
 	e.Needs.Hosts = slices.Clone(e.Needs.Hosts)
+	e.Needs.LeaveOut = slices.Clone(e.Needs.LeaveOut)
 	if e.Needs.Recipe != nil {
 		r := e.Needs.Recipe.Clone()
 		e.Needs.Recipe = &r

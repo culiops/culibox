@@ -901,6 +901,22 @@ func TestCloneDeepCopiesReady(t *testing.T) {
 	}
 }
 
+// A shipped entry goes through clone too (Shipped, Get, List): its leave-outs
+// are not shared with the package-level data.
+func TestCloneDeepCopiesLeaveOut(t *testing.T) {
+	e := kindsEntry("atl")
+	e.Needs.LeaveOut = []KindLeaveOut{{Kind: "confluence-scoped", Reason: "not served"}}
+	c := e.clone()
+	c.Needs.LeaveOut[0].Reason = "changed"
+	c.Needs.LeaveOut = append(c.Needs.LeaveOut, KindLeaveOut{Kind: "x", Reason: "y"})
+	if got := e.Needs.LeaveOut; len(got) != 1 || got[0].Reason != "not served" {
+		t.Errorf("clone shares Needs.LeaveOut with the original: %+v", got)
+	}
+	if c := mcpEntry("plain").clone(); c.Needs.LeaveOut != nil {
+		t.Errorf("clone invented %+v", c.Needs.LeaveOut)
+	}
+}
+
 func TestStoreAddSetsSeenAndSince(t *testing.T) {
 	ts := newTestStore(t)
 	if err := ts.Add(skillEntry("x", 'a'), ts.stage(t, "a"), "web"); err != nil {
