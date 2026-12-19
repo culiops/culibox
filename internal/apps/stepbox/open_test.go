@@ -438,9 +438,9 @@ func TestStepSweepLeavesOpenBox(t *testing.T) {
 	}
 	// The mirror: the open sweep removes the open box and leaves a real step box.
 	d.add(stepName, "running", 5*time.Hour, map[string]string{stepbox.LabelStep: appInst, stepbox.LabelOwner: "PROD"})
-	n, err = r.SweepOpen(context.Background(), true)
+	n, err = r.SweepOpenFolders(context.Background(), []string{id})
 	if err != nil || n != 1 {
-		t.Fatalf("SweepOpen = %d, %v; want 1 (the open box)", n, err)
+		t.Fatalf("SweepOpenFolders = %d, %v; want 1 (the open box)", n, err)
 	}
 	if got := d.removed(); !slices.Equal(got, []string{openName, stepName}) && !slices.Equal(got, []string{stepName, openName}) {
 		t.Fatalf("removed %q", got)
@@ -450,10 +450,12 @@ func TestStepSweepLeavesOpenBox(t *testing.T) {
 	}
 }
 
-// With all (the boot sweep) every open box of this instance goes, young or
-// running, and nothing else: not another instance's, not a step box, not a box
-// with no label.
-func TestSweepOpenBootRemovesAll(t *testing.T) {
+// The boot sweep (SweepOpenFolders) removes the open boxes of this instance
+// whose folder is in this data root, young or running, and nothing else: not a
+// box of this owner label whose folder is not here (DEV and PROD share one
+// daemon, and env_label may be unset on both: it is the other CuliBox's), not
+// another instance's, not a step box, not a box with no label.
+func TestSweepOpenBootRemovesOnlyBoxesWithAFolder(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	d := &labelDocker{now: now}
 	open := func(owner string) map[string]string {
@@ -462,6 +464,7 @@ func TestSweepOpenBootRemovesAll(t *testing.T) {
 	d.add("ab-step-00000000000000d1", "running", time.Second, open("PROD"))
 	d.add("ab-step-00000000000000d2", "created", time.Second, open("PROD"))
 	d.add("ab-step-00000000000000d3", "exited", time.Hour, open("PROD"))
+	d.add("ab-step-00000000000000d7", "running", 3*time.Hour, open("PROD")) // same owner label, no folder here
 	d.add("ab-step-00000000000000d4", "running", time.Second, open("DEV"))
 	d.add("ab-step-00000000000000d5", "running", 3*time.Hour, map[string]string{stepbox.LabelStep: openAppInst, stepbox.LabelOwner: "PROD"})
 	d.add("ab-step-00000000000000d6", "running", 3*time.Hour, nil)
@@ -471,17 +474,26 @@ func TestSweepOpenBootRemovesAll(t *testing.T) {
 		o.Instance = "PROD"
 		o.Now = func() time.Time { return now }
 	})
-	n, err := r.SweepOpen(context.Background(), true)
+	// Folders for d1..d3, and for d4..d6 and the session box (their label or
+	// owner keeps them out anyway); none for d7.
+	ids := []string{"00000000000000d1", "00000000000000d2", "00000000000000d3", "00000000000000d4", "00000000000000d5", "00000000000000d6", "0123456789ab"}
+	n, err := r.SweepOpenFolders(context.Background(), ids)
 	if err != nil || n != 3 {
-		t.Fatalf("SweepOpen(all) = %d, %v; want 3", n, err)
+		t.Fatalf("SweepOpenFolders = %d, %v; want 3", n, err)
 	}
 	want := []string{"ab-step-00000000000000d1", "ab-step-00000000000000d2", "ab-step-00000000000000d3"}
 	if got := d.removed(); !slices.Equal(got, want) {
 		t.Fatalf("removed %q, want %q", got, want)
 	}
+	// No folders at all: no box of this owner is removed, and docker is not asked.
+	f := &fakeDocker{}
+	r2, _ := newRunner(t, f, func(o *stepbox.Options) { o.Instance = "PROD" })
+	if n, err := r2.SweepOpenFolders(context.Background(), nil); n != 0 || err != nil || len(f.all()) != 0 {
+		t.Errorf("no folders: %d, %v, %d docker call(s)", n, err, len(f.all()))
+	}
 }
 
-// Without all (the periodic sweep) a live open box is left until twice its time
+// The periodic sweep (SweepOpen) leaves a live open box is left until twice its time
 // limit, and a stopped one until the grace; young ones stay.
 func TestSweepOpenAge(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
@@ -498,7 +510,7 @@ func TestSweepOpenAge(t *testing.T) {
 		o.Instance = "PROD"
 		o.Now = func() time.Time { return now }
 	})
-	n, err := r.SweepOpen(context.Background(), false)
+	n, err := r.SweepOpen(context.Background())
 	if err != nil || n != 2 {
 		t.Fatalf("SweepOpen = %d, %v; want 2", n, err)
 	}
@@ -511,7 +523,7 @@ func TestSweepOpenAge(t *testing.T) {
 func TestSweepOpenListsByOpenLabelAndOwner(t *testing.T) {
 	f := &fakeDocker{}
 	r, _ := newRunner(t, f, func(o *stepbox.Options) { o.Instance = "PROD" })
-	if _, err := r.SweepOpen(context.Background(), true); err != nil {
+	if _, err := r.SweepOpen(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	filters := pairValues(f.byCmd("ps")[0].args, "--filter")

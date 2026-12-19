@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,11 +35,23 @@ type openDocker struct {
 func (d *openDocker) Run(_ context.Context, args, _ []string, _ io.Reader, stdout, _ io.Writer) error {
 	d.mu.Lock()
 	d.args = append(d.args, slices.Clone(args))
+	if slices.Contains(args, "rm") { // a removed box is gone from the next listing
+		name := args[len(args)-1]
+		var keep []string
+		for _, row := range strings.SplitAfter(d.boxes, "\n") {
+			if row != "" && !strings.HasPrefix(row, name+"\t") {
+				keep = append(keep, row)
+			}
+		}
+		d.boxes = strings.Join(keep, "")
+	}
 	d.mu.Unlock()
 	if slices.Contains(args, "ps") {
 		if d.psErr != nil {
 			return d.psErr
 		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
 		// The label filter is the real docker's job; the fake honours the one
 		// that tells the two kinds apart.
 		switch {
@@ -81,33 +94,73 @@ func psRow(name, state string, created time.Time) string {
 	return name + "\t" + state + "\t" + created.Format(psTimeLayout) + "\n"
 }
 
-// fakeOpens is the session layer's side: a live set, and an EndAppOpens that
-// notes what the engine's gate said when it ran.
+// fakeOpens is the session layer's side. EndAppOpens ends every live session
+// (they leave the live set, as a real End removes them) and records which, in
+// order; onEnd runs at the start of each call.
 type fakeOpens struct {
-	mu     sync.Mutex
-	live   map[string]bool
-	ended  []string // actors
-	onEnd  func()
-	events *[]string
+	mu    sync.Mutex
+	live  map[string]bool
+	ended []string // session ids, in the order they were ended
+	calls int      // EndAppOpens calls
+	onEnd func()
 }
 
 func (f *fakeOpens) LiveAppOpens() map[string]bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.live
+	return maps.Clone(f.live)
+}
+
+func (f *fakeOpens) start(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.live == nil {
+		f.live = map[string]bool{}
+	}
+	f.live[id] = true
 }
 
 func (f *fakeOpens) EndAppOpens(actor string) int {
-	if f.onEnd != nil {
-		f.onEnd()
+	f.mu.Lock()
+	f.calls++
+	onEnd := f.onEnd
+	f.mu.Unlock()
+	if actor != "culibox" {
+		panic("EndAppOpens by " + actor)
+	}
+	if onEnd != nil {
+		onEnd()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.ended = append(f.ended, actor)
-	if f.events != nil {
-		*f.events = append(*f.events, "end-opens")
+	ids := slices.Sorted(maps.Keys(f.live))
+	f.ended = append(f.ended, ids...)
+	clear(f.live)
+	return len(ids)
+}
+
+func (f *fakeOpens) endedIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.ended)
+}
+
+func (f *fakeOpens) endCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// eventually polls cond for up to 5 s.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return len(f.live)
 }
 
 func newOpenSweepRunner(t *testing.T, d stepbox.Docker, now time.Time) (*stepbox.Runner, string) {
@@ -128,11 +181,16 @@ func newOpenSweepRunner(t *testing.T, d stepbox.Docker, now time.Time) (*stepbox
 // followed out.
 func TestBootSweepRemovesOpenFoldersAndBoxes(t *testing.T) {
 	now := time.Now()
-	box1, box2 := "ab-step-00000000000000b1", "ab-step-00000000000000b2"
-	d := &openDocker{boxes: psRow(box1, "running", now.Add(-time.Minute)) + psRow(box2, "exited", now.Add(-time.Second))}
+	d := &openDocker{}
 	sb, state := newOpenSweepRunner(t, d, now)
 	id1, dir1, _ := stepbox.NewOpenFolder(state)
 	id2, dir2, _ := stepbox.NewOpenFolder(state)
+	box1, box2 := "ab-step-"+id1, "ab-step-"+id2
+	// Two of ours, and two whose folder is not here: the other CuliBox's live
+	// box (same owner label), and one named like the link below.
+	foreign, foreignLinked := "ab-step-00000000000000f9", "ab-step-00000000000000c3"
+	d.boxes = psRow(box1, "running", now.Add(-time.Minute)) + psRow(box2, "exited", now.Add(-time.Second)) +
+		psRow(foreign, "running", now.Add(-time.Minute)) + psRow(foreignLinked, "running", now.Add(-time.Minute))
 	for _, dir := range []string{dir1, dir2} {
 		mkdirAll(t, filepath.Join(dir, "conv", "sub"), filepath.Join(dir, "home"))
 	}
@@ -156,7 +214,7 @@ func TestBootSweepRemovesOpenFoldersAndBoxes(t *testing.T) {
 	sweepAppOpens(context.Background(), sb, &fakeOpens{}, t.Logf)
 
 	if got := d.removed(); !slices.Equal(got, []string{box1, box2}) {
-		t.Errorf("removed boxes %v, want both open boxes (a fresh one too: no session survives a restart)", got)
+		t.Errorf("removed boxes %v, want both of this root's open boxes (a fresh one too: no session survives a restart) and not %s or %s (no folder here)", got, foreign, foreignLinked)
 	}
 	for _, id := range []string{id1, id2} {
 		if present(filepath.Join(steps, "open-"+id)) {
@@ -176,6 +234,46 @@ func TestBootSweepRemovesOpenFoldersAndBoxes(t *testing.T) {
 	if len(ls) != 1 || !slices.Contains(ls[0], "label="+stepbox.LabelOpen) ||
 		!slices.Contains(ls[0], "label="+stepbox.LabelOwner+"=TEST") {
 		t.Errorf("listings %v", ls)
+	}
+}
+
+// DEV and PROD share one docker daemon, and env_label may be unset on both, so
+// both own the label "default". Each one's boot sweep removes the boxes whose
+// open folder is in its own data root and leaves the other's, live ones.
+func TestBootSweepKeepsAnotherCuliBoxsBoxes(t *testing.T) {
+	now := time.Now()
+	d := &openDocker{} // the one daemon
+	mk := func() (*stepbox.Runner, string, string) {
+		state := t.TempDir()
+		sb, err := stepbox.New(stepbox.Options{Docker: d, DockerBin: "/bin/false", DataDir: state, Image: "img:test", Instance: "default",
+			Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _, err := stepbox.NewOpenFolder(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sb, state, id
+	}
+	sbA, stateA, idA := mk()
+	sbB, stateB, idB := mk()
+	d.boxes = psRow("ab-step-"+idA, "running", now.Add(-time.Minute)) + psRow("ab-step-"+idB, "running", now.Add(-time.Minute))
+	folder := func(state, id string) string { return filepath.Join(state, "boxstate", ".appsteps", "open-"+id) }
+
+	sweepAppOpens(context.Background(), sbA, nil, t.Logf)
+	if got := d.removed(); !slices.Equal(got, []string{"ab-step-" + idA}) {
+		t.Fatalf("A's boot sweep removed %v, want only its own box", got)
+	}
+	if present(folder(stateA, idA)) || !present(folder(stateB, idB)) {
+		t.Error("A's boot sweep: its own folder must go and B's must stay")
+	}
+	sweepAppOpens(context.Background(), sbB, nil, t.Logf)
+	if got := d.removed(); !slices.Equal(got, []string{"ab-step-" + idA, "ab-step-" + idB}) {
+		t.Fatalf("after B's boot sweep removed %v", got)
+	}
+	if present(folder(stateB, idB)) {
+		t.Error("B's folder is left")
 	}
 }
 
@@ -293,61 +391,122 @@ func TestPeriodicSweepLogsAFailureOnce(t *testing.T) {
 	}
 }
 
-// Graceful stop, step 1: once Begin returns, a new Open session is refused with
-// words a person reads. An open that was admitted before it holds the stop: the
-// sessions are ended only after it is done, so the one it makes is ended too.
-func TestStopRefusesNewOpensThenEndsTheRest(t *testing.T) {
+// Graceful stop in two passes. Begin refuses new Open sessions (the gate), ends
+// the live ones at once without waiting for an open that is being made, then
+// waits for those opens and ends anything they made.
+//
+// One slow open does not delay the others: the live session is ended while the
+// open is still in flight.
+func TestStopEndsLiveOnesWithoutWaitingForASlowOpen(t *testing.T) {
 	d, _, _ := appsTestDeps(t)
-	var events []string
-	var evMu sync.Mutex
-	add := func(s string) { evMu.Lock(); events = append(events, s); evMu.Unlock() }
-	opens := &fakeOpens{live: map[string]bool{"x": true}}
+	opens := &fakeOpens{live: map[string]bool{"a": true}}
 	d.opens = opens
 	eng := startApps(d)
-
-	release, err := eng.admitOpen()
-	if err != nil {
-		t.Fatalf("admit before the stop: %v", err)
-	}
-	opens.onEnd = func() { add("end-opens") }
+	inFlight, release := make(chan struct{}), make(chan struct{})
+	opened := make(chan error, 1)
+	go func() {
+		opened <- eng.withOpenAdmitted(func() error {
+			close(inFlight)
+			<-release        // a macOS VM start, say
+			opens.start("b") // the session this open makes
+			return nil
+		})
+	}()
+	<-inFlight
 	eng.Begin()
-	if _, err := eng.admitOpen(); !errors.Is(err, errOpensStopped) {
-		t.Fatalf("admit after Begin returned = %v, want errOpensStopped", err)
+	eventually(t, "the live session to be ended while the open is in flight", func() bool {
+		return slices.Equal(opens.endedIDs(), []string{"a"})
+	})
+	select {
+	case err := <-opened:
+		t.Fatalf("the open returned early: %v", err)
+	default:
+	}
+	// The open ends, and what it made is ended by the second pass.
+	close(release)
+	if err := <-opened; err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait(5 * time.Second)
+	if got := opens.endedIDs(); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("ended %v, want a (first pass) then b (made by the open that finished during the wait)", got)
+	}
+}
+
+// With no open in flight, nothing waits: the sessions are ended and the stop is
+// done. And an open that never returns (a seam that hung) is waited for only up
+// to the bound, so the engine still finishes its stop.
+func TestStopWaitForOpensIsBounded(t *testing.T) {
+	d, _, _ := appsTestDeps(t)
+	opens := &fakeOpens{live: map[string]bool{"a": true}}
+	d.opens = opens
+	eng := startApps(d)
+	eng.openWait = 50 * time.Millisecond
+	hold := make(chan struct{})
+	defer close(hold)
+	inFlight := make(chan struct{})
+	go eng.withOpenAdmitted(func() error { close(inFlight); <-hold; return nil })
+	<-inFlight
+	eng.Begin()
+	done := make(chan struct{})
+	go func() { eng.Wait(5 * time.Second); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stop waited for an open that never returned")
+	}
+	if got := opens.endedIDs(); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("ended %v", got)
+	}
+}
+
+// The gate is one helper, so the release cannot be forgotten: it refuses once
+// the stop has begun (without running the function), and until then it runs the
+// function and releases when it returns, whatever it returns or panics.
+func TestWithOpenAdmittedRefusesAfterStopBegins(t *testing.T) {
+	d, _, _ := appsTestDeps(t)
+	opens := &fakeOpens{}
+	d.opens = opens
+	eng := startApps(d)
+	want := errors.New("the seam's own error")
+	if err := eng.withOpenAdmitted(func() error { return want }); !errors.Is(err, want) {
+		t.Fatalf("before the stop: %v, want the function's error back", err)
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_ = eng.withOpenAdmitted(func() error { panic("seam bug") })
+	}()
+	eng.openWait = time.Minute // a missed release would hold the stop for this long
+	start := time.Now()
+	eng.Begin()
+	eng.Wait(10 * time.Second)
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("the stop waited %s: an open's release was missed", time.Since(start))
+	}
+	ran := false
+	err := eng.withOpenAdmitted(func() error { ran = true; return nil })
+	if !errors.Is(err, errOpensStopped) || ran {
+		t.Fatalf("after Begin: err %v, ran %v; want errOpensStopped and no call", err, ran)
 	}
 	for _, w := range []string{"CuliBox is stopping", "open it again"} {
 		if !strings.Contains(errOpensStopped.Error(), w) {
 			t.Errorf("refusal %q lacks %q", errOpensStopped, w)
 		}
 	}
-	// The admitted open is still in flight: nothing has been ended yet.
-	time.Sleep(100 * time.Millisecond)
-	evMu.Lock()
-	if len(events) != 0 {
-		t.Errorf("sessions ended while an open was in flight: %v", events)
+	if opens.endCalls() != 2 {
+		t.Errorf("EndAppOpens ran %d times, want 2 (two passes)", opens.endCalls())
 	}
-	evMu.Unlock()
-	add("open-done")
-	release()
-	eng.Wait(5 * time.Second)
-	evMu.Lock()
-	defer evMu.Unlock()
-	if !slices.Equal(events, []string{"open-done", "end-opens"}) {
-		t.Fatalf("events = %v, want the in-flight open done, then the sessions ended", events)
-	}
-	if !slices.Equal(opens.ended, []string{"culibox"}) {
-		t.Errorf("EndAppOpens actors = %v", opens.ended)
-	}
-	// Begin twice ends them once.
+	// Begin twice stops once.
 	eng.Begin()
 	eng.Wait(time.Second)
-	if len(opens.ended) != 1 {
-		t.Errorf("EndAppOpens ran %d times", len(opens.ended))
+	if opens.endCalls() != 2 {
+		t.Errorf("a second Begin ran EndAppOpens again: %d", opens.endCalls())
 	}
 }
 
-// Graceful stop, step 2, in the real shutdown: the Open sessions are ended
-// before egress stops (their End removes the principal through the proxy), and
-// while they are ended the gate already refuses a new one.
+// Graceful stop in the real shutdown: the Open sessions are ended before egress
+// stops (their End removes the principal through the proxy), and while they are
+// ended the gate already refuses a new one.
 func TestStopEndsOpenSessions(t *testing.T) {
 	d, _, _ := appsTestDeps(t)
 	var steps []string
@@ -357,11 +516,13 @@ func TestStopEndsOpenSessions(t *testing.T) {
 	d.opens = opens
 	eng := startApps(d)
 	opens.onEnd = func() {
-		if _, err := eng.admitOpen(); !errors.Is(err, errOpensStopped) {
+		if err := eng.withOpenAdmitted(func() error { return nil }); !errors.Is(err, errOpensStopped) {
 			t.Errorf("a new open was admitted while the sessions are being ended: %v", err)
 		}
-		time.Sleep(150 * time.Millisecond) // a docker rm -f
-		add("end-opens")
+		if len(opens.LiveAppOpens()) > 0 {
+			time.Sleep(150 * time.Millisecond) // a docker rm -f
+			add("end-opens")
+		}
 	}
 	stop := make(chan os.Signal, 1)
 	stop <- syscall.SIGTERM
@@ -389,8 +550,8 @@ func TestStopWithoutASessionLayer(t *testing.T) {
 	eng := startApps(d)
 	eng.Begin()
 	eng.Wait(5 * time.Second)
-	if _, err := eng.admitOpen(); !errors.Is(err, errOpensStopped) {
-		t.Errorf("admit after a stop = %v", err)
+	if err := eng.withOpenAdmitted(func() error { return nil }); !errors.Is(err, errOpensStopped) {
+		t.Errorf("an open after a stop = %v", err)
 	}
 }
 

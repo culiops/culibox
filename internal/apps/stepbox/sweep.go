@@ -40,17 +40,36 @@ const (
 // read are kept. One deadline bounds the whole sweep. It returns how many it
 // removed (a removal that failed is not counted).
 func (r *Runner) Sweep(ctx context.Context) (int, error) {
-	return r.sweep(ctx, sweepKind{label: LabelStep, what: "step box", runningAge: sweepRunningAge}, false)
+	return r.sweep(ctx, sweepKind{label: LabelStep, what: "step box", runningAge: sweepRunningAge}, false, nil)
 }
 
 // SweepOpen is Sweep's mirror for the boxes of "Open session" (LabelOpen, never
-// LabelStep, so neither sweep ever lists the other's). A live open box is
-// removed by its own session at OpenMaxTime, so a running one older than twice
-// that has lost its session (CuliBox crashed or was killed). With all (the boot
-// sweep, run after the session layer has dropped every open session: none
-// survives a restart) every open box of this instance goes, whatever its age.
-func (r *Runner) SweepOpen(ctx context.Context, all bool) (int, error) {
-	return r.sweep(ctx, sweepKind{label: LabelOpen, what: "open box", runningAge: 2 * OpenMaxTime}, all)
+// LabelStep, so neither sweep ever lists the other's): the periodic sweep. A
+// live open box is removed by its own session at OpenMaxTime, so a running one
+// older than twice that has lost its session (CuliBox crashed or was killed); a
+// stopped one goes past sweepGrace. The age is what keeps another CuliBox's
+// live box out of it when two share the owner label.
+func (r *Runner) SweepOpen(ctx context.Context) (int, error) {
+	return r.sweep(ctx, sweepKind{label: LabelOpen, what: "open box", runningAge: 2 * OpenMaxTime}, false, nil)
+}
+
+// SweepOpenFolders is the boot sweep of open boxes, run after the session layer
+// has dropped every open session (none survives a restart): every open box of
+// this instance goes, whatever its age, but only one whose id is in ids, the
+// open folders of this data root (OpenFolders). DEV and PROD share one docker
+// daemon, and env_label may be unset on both (the same owner label), so a box
+// whose folder is not here is the other CuliBox's, and a live one of it. A box
+// of ours always has its folder: Close removes the box first. No ids, no
+// docker call.
+func (r *Runner) SweepOpenFolders(ctx context.Context, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	only := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		only[NamePrefix+id] = true
+	}
+	return r.sweep(ctx, sweepKind{label: LabelOpen, what: "open box", runningAge: 2 * OpenMaxTime}, true, only)
 }
 
 // sweepKind is what one sweep selects: the label that marks its boxes, how it
@@ -60,7 +79,8 @@ type sweepKind struct {
 	runningAge  time.Duration
 }
 
-func (r *Runner) sweep(ctx context.Context, k sweepKind, all bool) (int, error) {
+// only, when not nil, limits the sweep to the box names in it.
+func (r *Runner) sweep(ctx context.Context, k sweepKind, all bool, only map[string]bool) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	defer cancel()
 	out := &capWriter{max: maxSweepBytes}
@@ -83,7 +103,7 @@ func (r *Runner) sweep(ctx context.Context, k sweepKind, all bool) (int, error) 
 	n := 0
 	for _, line := range strings.Split(text, "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) != 3 || !IsName(f[0]) {
+		if len(f) != 3 || !IsName(f[0]) || (only != nil && !only[f[0]]) {
 			continue
 		}
 		created, err := time.Parse(psTime, f[2])

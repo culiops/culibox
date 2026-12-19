@@ -387,6 +387,7 @@ type appsEngine struct {
 	openMu      sync.Mutex
 	openStopped bool
 	openFlight  sync.WaitGroup // admitted opens not yet done
+	openWait    time.Duration  // how long endOpens waits for them; 0 = appsStopWait
 }
 
 // startApps opens the apps store and starts the engine. Before the scheduler
@@ -721,7 +722,7 @@ type appOpens interface {
 // openSweeper is the step box runner's side of the open sweeps
 // (*stepbox.Runner).
 type openSweeper interface {
-	SweepOpen(ctx context.Context, all bool) (int, error)
+	SweepOpenFolders(ctx context.Context, ids []string) (int, error)
 	LeftoverOpens() ([]string, error)
 	RemoveOpen(id string) error
 }
@@ -733,10 +734,18 @@ const appsOpenBootWait = 20 * time.Second
 
 // sweepAppOpens is the boot sweep of Open sessions (slice 1g §4.2). None
 // survives a restart (its principal's password lived in the last process), so
-// what a crash left is removed whole: every open box of this owner, whatever
-// its age, and every open-<16 hex> folder (the copy of the conversation and the
-// fresh home), by the runner's no-follow removal. Run folders and every other
-// name are not its business (sweepAppSteps takes the run folders).
+// what a crash left is removed whole: every open box of this owner whose
+// open-<16 hex> folder is in this data root, whatever its age, and then every
+// such folder (the copy of the conversation and the fresh home), by the
+// runner's no-follow removal. Run folders and every other name are not its
+// business (sweepAppSteps takes the run folders).
+//
+// A box with no folder here is not removed: DEV and PROD share one docker
+// daemon and env_label may be unset on both (the same owner label), so it is
+// the other CuliBox's, and perhaps live. The folders are listed first and
+// removed last, so the check reads them before they go. What this leaves (a box
+// whose removal failed at its End and whose folder went) the periodic age sweep
+// takes after twice OpenMaxTime.
 //
 // It must run after the session layer has dropped every Open session
 // (mgr.Reconcile), for it removes boxes no session holds. That order is by
@@ -749,17 +758,16 @@ func sweepAppOpens(ctx context.Context, sb openSweeper, opens appOpens, logf fun
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, appsOpenBootWait)
-	defer cancel()
-	if n, err := sb.SweepOpen(ctx, true); err != nil {
-		logf("apps: sweeping the boxes of Open sessions a stopped CuliBox left: %v", err)
-	} else if n > 0 {
-		logf("apps: removed %d Open session box(es) a stopped CuliBox left", n)
-	}
 	ids, err := sb.LeftoverOpens()
 	if err != nil {
 		logf("apps: listing the folders of Open sessions a stopped CuliBox left: %v", err)
-		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, appsOpenBootWait)
+	defer cancel()
+	if n, err := sb.SweepOpenFolders(sctx, ids); err != nil {
+		logf("apps: sweeping the boxes of Open sessions a stopped CuliBox left: %v", err)
+	} else if n > 0 {
+		logf("apps: removed %d Open session box(es) a stopped CuliBox left", n)
 	}
 	n := 0
 	for _, id := range ids {
@@ -777,7 +785,7 @@ func sweepAppOpens(ctx context.Context, sb openSweeper, opens appOpens, logf fun
 // boxSweeper is both periodic sweeps of the step box runner.
 type boxSweeper interface {
 	Sweep(ctx context.Context) (int, error)
-	SweepOpen(ctx context.Context, all bool) (int, error)
+	SweepOpen(ctx context.Context) (int, error)
 }
 
 // sweepAppBoxes is one periodic pass: the step boxes and, next to them, the
@@ -802,40 +810,61 @@ func sweepAppBoxes(ctx context.Context, sb boxSweeper, said, saidOpen *logOnChan
 		}
 	}
 	pass("step box(es)", said, func() (int, error) { return sb.Sweep(ctx) })
-	pass("Open session box(es)", saidOpen, func() (int, error) { return sb.SweepOpen(ctx, false) })
+	pass("Open session box(es)", saidOpen, func() (int, error) { return sb.SweepOpen(ctx) })
 }
 
 // errOpensStopped refuses an Open session once CuliBox has begun to stop.
 var errOpensStopped = errors.New("CuliBox is stopping, so a session cannot be opened now; open it again when CuliBox is back")
 
-// admitOpen is the gate of the seam that starts an Open session (slice 1g T5):
-// it refuses with errOpensStopped once the stop has begun, and otherwise holds
-// the stop until release is called, so a session being made when the stop
-// begins is ended with the others rather than outliving the proxy. The seam
-// holds it from before its egress principal is made until the session is
-// listed (or the start failed). release is safe to call more than once.
-func (e *appsEngine) admitOpen() (release func(), err error) {
+// withOpenAdmitted is the gate of the seam that starts an Open session (slice
+// 1g T5), and the only way through it: it refuses with errOpensStopped once the
+// stop has begun, without calling fn; otherwise it runs fn and releases the
+// gate when fn returns (or panics), so no caller can forget the release. While
+// fn runs, the stop waits for it (endOpens' second pass), so a session made
+// while the stop begins is ended with the others rather than outliving the
+// proxy. The seam runs everything from before its egress principal is made
+// until the session is listed (or the start failed and cleaned up) inside fn.
+func (e *appsEngine) withOpenAdmitted(fn func() error) error {
 	e.openMu.Lock()
-	defer e.openMu.Unlock()
 	if e.openStopped {
-		return nil, errOpensStopped
+		e.openMu.Unlock()
+		return errOpensStopped
 	}
 	e.openFlight.Add(1)
-	var once sync.Once
-	return func() { once.Do(e.openFlight.Done) }, nil
+	e.openMu.Unlock()
+	defer e.openFlight.Done()
+	return fn()
 }
 
-// endOpens is the graceful stop of Open sessions. Begin has refused new ones;
-// it waits for those being started, then ends each live one through the session
-// layer (KillAs, which runs the session's End: box, principal, copy), so the
-// principal is removed while egress still runs (StopEgress comes after
-// WaitApps). End never calls KillAs for its own session.
+// endOpens is the graceful stop of Open sessions, in two passes. Begin has
+// refused new ones. First it ends each live one through the session layer
+// (KillAs, which runs the session's End: box, principal, copy) at once, so a
+// slow open that is still being made delays none of them. Then it waits for
+// the opens in flight (up to e.openWait, appsStopWait by default, so a seam
+// that hangs cannot hold the stop), and ends again whatever they made. All of
+// it is waited for by Wait, before egress stops (StopEgress comes after
+// WaitApps), so the principal is removed while the proxy runs. End never
+// calls KillAs for its own session.
 func (e *appsEngine) endOpens() {
-	e.openFlight.Wait()
 	if e.opens == nil {
 		return
 	}
-	if n := e.opens.EndAppOpens("culibox"); n > 0 {
+	n := e.opens.EndAppOpens("culibox")
+	flight := make(chan struct{})
+	go func() { e.openFlight.Wait(); close(flight) }()
+	wait := e.openWait
+	if wait <= 0 {
+		wait = appsStopWait
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-flight:
+	case <-t.C:
+		e.logf("apps: an Open session was still being started %s after the stop began; the ones that exist are ended and the rest is swept at the next start", wait)
+	}
+	n += e.opens.EndAppOpens("culibox")
+	if n > 0 {
 		e.logf("apps: ended %d Open session(s): CuliBox is stopping", n)
 	}
 }
