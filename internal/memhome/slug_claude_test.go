@@ -92,6 +92,29 @@ func TestClaudeProjectRootSymlinkedParent(t *testing.T) {
 	}
 }
 
+// #462: a worktree whose .git file names its admin dir through a symlink (the
+// way a macOS temp path runs through /var → /private/var) still gets the main
+// tree's resolved path, the same one the main tree itself gets.
+func TestClaudeProjectRootWorktreeGitdirThroughSymlink(t *testing.T) {
+	base, main := mainRepo(t)
+	wt := filepath.Join(base, "wt")
+	gitIn(t, main, "worktree", "add", "-q", wt)
+	lnk := filepath.Join(realTemp(t), "lnk")
+	if err := os.Symlink(base, lnk); err != nil {
+		t.Fatal(err)
+	}
+	line := "gitdir: " + filepath.Join(lnk, "main", ".git", "worktrees", "wt") + "\n"
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ClaudeProjectRoot(wt); got != main {
+		t.Fatalf("got %q want %q", got, main)
+	}
+	if got := ClaudeProjectRoot(main); got != main {
+		t.Fatalf("main tree: got %q want %q", got, main)
+	}
+}
+
 func TestClaudeProjectRootGitfileWithoutCommondir(t *testing.T) {
 	base := realTemp(t)
 	proj := filepath.Join(base, "proj")
