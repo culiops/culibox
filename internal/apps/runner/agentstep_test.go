@@ -921,3 +921,87 @@ func TestAgentConvOverCapKeepsNothingAndKeepsClass(t *testing.T) {
 		})
 	}
 }
+
+// The host saw "no result line" with no cause: the CLI refused the schema,
+// exited 1, and said so on stderr. The reason now carries the end of stderr,
+// with the token taken out, and the same words are in the stored step row.
+func TestAgentNoResultReasonHoldsStderrTail(t *testing.T) {
+	cliMsg := `Error: --json-schema is not a valid JSON Schema: strict mode: unknown keyword: "foo"`
+	run := func(a *agentRig, stderr string, cut bool) AgentStepResult {
+		a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{ExitCode: 1, Stderr: stderr, StderrCut: cut}, nil
+		}
+		return a.runAgent(a.as(1, ""))
+	}
+
+	t.Run("the CLI's message", func(t *testing.T) {
+		a := newAgentRig(t)
+		res := run(a, cliMsg+"\n", false)
+		want := noResultReason + "; its last error output: " + cliMsg
+		if res.Outcome.Class != ClassCrash || res.Outcome.Reason != want {
+			t.Fatalf("outcome %+v, want reason %q", res.Outcome, want)
+		}
+		if row := a.stepRow("think"); row.Reason != want {
+			t.Fatalf("step row reason %q", row.Reason)
+		}
+	})
+	t.Run("the token never shows", func(t *testing.T) {
+		a := newAgentRig(t)
+		res := run(a, "starting\nusing "+testToken+" to log in\n"+cliMsg+"\n"+testToken+"\n", false)
+		if res.Outcome.Class != ClassCrash || !strings.Contains(res.Outcome.Reason, "using [redacted] to log in") ||
+			!strings.Contains(res.Outcome.Reason, cliMsg) {
+			t.Fatalf("outcome %+v", res.Outcome)
+		}
+		row := a.stepRow("think")
+		for _, s := range []string{res.Outcome.Reason, row.Reason} {
+			if strings.Contains(s, testToken) {
+				t.Fatalf("token in %q", s)
+			}
+		}
+	})
+	t.Run("the token half cut by the stepbox window goes with its line", func(t *testing.T) {
+		a := newAgentRig(t)
+		res := run(a, testToken[5:]+" and the rest\n"+cliMsg+"\n", true)
+		if got := res.Outcome.Reason; got != noResultReason+"; its last error output: "+cliMsg {
+			t.Fatalf("reason %q", got)
+		}
+	})
+	t.Run("empty stderr: the reason is unchanged", func(t *testing.T) {
+		a := newAgentRig(t)
+		res := run(a, "", false)
+		if res.Outcome.Class != ClassCrash || res.Outcome.Reason != noResultReason {
+			t.Fatalf("outcome %+v", res.Outcome)
+		}
+	})
+	t.Run("a long stderr is cut to the tail", func(t *testing.T) {
+		a := newAgentRig(t)
+		res := run(a, strings.Repeat("noise noise noise\n", 4000)+cliMsg+"\n", true)
+		tail, ok := strings.CutPrefix(res.Outcome.Reason, noResultReason+"; its last error output: ")
+		if !ok || len(tail) > maxStderrTail || !strings.HasSuffix(tail, cliMsg) {
+			t.Fatalf("reason %q", res.Outcome.Reason)
+		}
+	})
+	// Only the no-result-line crash gets the tail: the other reasons stay as
+	// they are, whatever the box printed on stderr.
+	t.Run("other reasons carry no tail", func(t *testing.T) {
+		a := newAgentRig(t)
+		a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{Fail: stepbox.FailCrash, Reason: "CuliBox stopped the step", Stopped: true, ExitCode: -1, Stderr: "Error: x\n"}, nil
+		}
+		if res := a.runAgent(a.as(1, "")); res.Outcome.Reason != "CuliBox stopped the step" {
+			t.Fatalf("stepbox crash: %+v", res.Outcome)
+		}
+		a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{Stdout: []byte(stream(sessionOf(s), goodOutput, 0.1)), ExitCode: 3, Stderr: "Error: x\n"}, nil
+		}
+		if res := a.runAgent(a.as(2, "")); res.Outcome.Reason != "the agent exited with code 3" {
+			t.Fatalf("exit code: %+v", res.Outcome)
+		}
+		a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			return stepbox.Result{Stdout: []byte("{\"type\":\"result\",\"is_error\":\"yes\"}\n"), Stderr: "Error: x\n"}, nil
+		}
+		if res := a.runAgent(a.as(3, "")); res.Outcome.Reason != "the agent's final result line is malformed" {
+			t.Fatalf("stream error: %+v", res.Outcome)
+		}
+	})
+}

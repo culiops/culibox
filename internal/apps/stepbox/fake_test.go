@@ -34,8 +34,10 @@ type fakeDocker struct {
 	mu    sync.Mutex
 	calls []call
 	run   func(ctx context.Context, stdout io.Writer) error
-	ps    string
-	rm    func(name string) error
+	// stderr, when set, is what `docker run` writes to its stderr before run.
+	stderr func(w io.Writer)
+	ps     string
+	rm     func(name string) error
 }
 
 func (f *fakeDocker) Run(ctx context.Context, args, env []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -50,6 +52,9 @@ func (f *fakeDocker) Run(ctx context.Context, args, env []string, stdin io.Reade
 	f.mu.Unlock()
 	switch sub(args) {
 	case "run":
+		if f.stderr != nil {
+			f.stderr(stderr)
+		}
 		if f.run != nil {
 			return f.run(ctx, stdout)
 		}

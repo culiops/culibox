@@ -355,6 +355,12 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 			cache = &SchemaCache{}
 		}
 		result.Outcome = classifyAgent(parsed, cache, rawSchema, as.Step.Files, out)
+		// An agent that ended with no result line says why on stderr (the CLI
+		// refusing a schema exits 1 with empty stdout): the end of it, with the
+		// token out, goes into that one reason. No other reason gets it.
+		if result.Outcome.Class == ClassCrash && result.Outcome.Reason == noResultReason {
+			result.Outcome.Reason = withStderrTail(noResultReason, res, token)
+		}
 	}
 	if result.Outcome.OK() && token != "" && bytes.Contains(parsed.StructuredOutput, []byte(token)) {
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's output holds the account token, so it is not kept"}

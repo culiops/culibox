@@ -52,7 +52,7 @@ const (
 	MaxStdout = 32 << 20
 	// StdoutMarker ends a kept stdout that was cut at MaxStdout.
 	StdoutMarker = "\n[culibox: the step printed more than 32 MiB; the rest was not kept]\n"
-	// maxStderr bounds the docker CLI's stderr kept for the log.
+	// maxStderr bounds the stderr kept (its last bytes, see tailWriter).
 	maxStderr = 64 << 10
 
 	// MaxStepTime is the longest a step may run: the 60 minute ceiling of a
@@ -636,9 +636,12 @@ type Result struct {
 	// Stderr is the attached step's own stderr (docker run passes the box's
 	// stderr through) plus the docker CLI's messages, capped. It is app or agent
 	// output, as untrusted as stdout: never log it raw and never show it as
-	// CuliBox's words. Err is the CLI's error, for the log.
-	Stderr string
-	Err    error
+	// CuliBox's words. Err is the CLI's error, for the log. Stderr holds the
+	// LAST maxStderr bytes (the cause of an exit is at the end) and StderrCut
+	// says earlier bytes were dropped, so it can start mid-line or mid-rune.
+	Stderr    string
+	StderrCut bool
+	Err       error
 }
 
 // Run runs one step box in f and waits for it. The error is set only when no
@@ -713,7 +716,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		}()
 		stdout = io.MultiWriter(kept, pw)
 	}
-	stderr := &capWriter{max: maxStderr}
+	stderr := &tailWriter{max: maxStderr}
 	// The disk poller ends with the step on every way out (pollCtx is cancelled
 	// below, and by runCtx), and Run waits for it.
 	diskCap, diskPoll := r.opts.DiskCap, r.opts.DiskPoll
@@ -745,7 +748,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	// NeverStarted only from the typed error, never from "context done and no
 	// exit status": every other path counts as started (fail closed).
 	res := Result{Name: name, NeverStarted: errors.Is(runErr, ErrNotStarted), ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
-		Stderr: string(stderr.b), Err: runErr}
+		Stderr: string(stderr.b), StderrCut: stderr.cut, Err: runErr}
 	switch {
 	case diskOver(diskHit.Load()) == overBytes:
 		res.Fail, res.Reason = FailCrash, "the step wrote more than "+sizeWords(diskCap)
@@ -1177,6 +1180,32 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	}
 	w.b = append(w.b, p...)
 	return len(p), nil
+}
+
+// tailWriter keeps the last max bytes and accepts (drops) the rest: for
+// stderr, whose last lines hold the cause of an exit. cut is set at the first
+// byte dropped. The window can start in the middle of a line or a rune.
+type tailWriter struct {
+	max int
+	b   []byte
+	cut bool
+}
+
+func (w *tailWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if n >= w.max {
+		if n > w.max {
+			w.cut = true
+		}
+		w.b = append(w.b[:0], p[n-max(w.max, 0):]...)
+		return n, nil
+	}
+	if over := len(w.b) + n - w.max; over > 0 {
+		w.cut = true
+		w.b = append(w.b[:0], w.b[over:]...)
+	}
+	w.b = append(w.b, p...)
+	return n, nil
 }
 
 // bytes is the kept output, with StdoutMarker after a cut.
