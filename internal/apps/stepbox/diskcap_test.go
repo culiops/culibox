@@ -111,6 +111,35 @@ func TestDiskCapStopsAStepThatMakesTooManyEntries(t *testing.T) {
 	}
 }
 
+// Final re-review N2: a chain of folders nested past the depth limit stops the step, with a reason, without the walk stalling.
+func TestDiskCapStopsAStepThatNestsFoldersTooDeep(t *testing.T) {
+	var fo *stepbox.Folder
+	f := &fakeDocker{}
+	f.run = func(ctx context.Context, _ io.Writer) error {
+		d := filepath.Join(fo.Dir(), "home")
+		for i := 0; i < stepbox.DefaultDiskDepth+10; i++ {
+			d = filepath.Join(d, "d")
+			if err := os.Mkdir(d, 0o700); err != nil {
+				t.Error(err)
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return exitErr{-1}
+		case <-time.After(10 * time.Second):
+			t.Error("the step was never stopped")
+			return nil
+		}
+	}
+	var r *stepbox.Runner
+	r, fo = diskRunner(t, f, 1<<30)
+	res := runDisk(t, r, fo, 0)
+	if want := fmt.Sprintf("the step nested folders more than %d deep", stepbox.DefaultDiskDepth); res.Fail != stepbox.FailCrash || res.Reason != want {
+		t.Fatalf("res %+v, want the reason %q", res, want)
+	}
+}
+
 // What a step may make is bounded by a default that is far past any real step
 // (an agent step's conversation is capped at 500 entries, a library plugin at
 // 4000 files) and well under what the 4 GiB byte cap would allow as inodes

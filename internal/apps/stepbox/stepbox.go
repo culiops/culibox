@@ -71,6 +71,13 @@ const (
 	// is capped at 500 entries, a library plugin at 4000 files) and about 40%
 	// of the ~260 000 inodes a 4 GiB cap would leave at ext4's 16 KiB per inode.
 	DefaultDiskEntries = 100_000
+	// DefaultDiskDepth is how deep a step's folders may nest while it runs.
+	// Real outputs are shallow (a node_modules tree is about 15 to 30 levels
+	// deep, a Python site-packages fewer), and the walk opens each folder by
+	// its path from the top, so a chain of d folders costs more than d squared
+	// (measured: 14 s at 1000 deep, 103 s at 2100, long enough to blind both
+	// caps). 128 is far past any real output and well under PATH_MAX (4096).
+	DefaultDiskDepth = 128
 	// DefaultStartWait is Options.StartWait's default.
 	DefaultStartWait = 2 * time.Minute
 	// removeTimeout bounds the rm -f of a box whose run was cut short.
@@ -725,7 +732,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	pollDone := make(chan struct{})
 	go func() {
 		defer close(pollDone)
-		watchDisk(pollCtx, f.base, f.rel, diskCap, diskEntries, diskPoll, func(v diskOver) { diskHit.Store(int32(v)); stop() })
+		watchDisk(pollCtx, f.base, f.rel, diskCap, diskEntries, DefaultDiskDepth, diskPoll, func(v diskOver) { diskHit.Store(int32(v)); stop() })
 	}()
 	runErr := r.opts.Docker.Run(runCtx, args, pl.env, s.Stdin, stdout, stderr)
 	pollStop()
@@ -744,6 +751,8 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		res.Fail, res.Reason = FailCrash, "the step wrote more than "+sizeWords(diskCap)
 	case diskOver(diskHit.Load()) == overEntries:
 		res.Fail, res.Reason = FailCrash, fmt.Sprintf("the step made more than %d files and folders", diskEntries)
+	case diskOver(diskHit.Load()) == overDepth:
+		res.Fail, res.Reason = FailCrash, fmt.Sprintf("the step nested folders more than %d deep", DefaultDiskDepth)
 	case errors.Is(limitCtx.Err(), context.DeadlineExceeded): // the step's limit or the caller's deadline
 		res.Fail, res.Reason = FailTimeout, "the step ran past its time limit"
 	case ctx.Err() != nil:
@@ -864,12 +873,14 @@ const (
 	overNone diskOver = iota
 	overBytes
 	overEntries
+	overDepth
 )
 
 // watchDisk measures the folder at rel (in base) every poll until ctx ends,
 // and calls over once, then returns, when it holds more than limit bytes or
-// more than entries files, folders and links.
-func watchDisk(ctx context.Context, base, rel string, limit int64, entries int, poll time.Duration, over func(diskOver)) {
+// more than entries files, folders and links, or nests folders deeper than
+// depth.
+func watchDisk(ctx context.Context, base, rel string, limit int64, entries, depth int, poll time.Duration, over func(diskOver)) {
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	for {
@@ -878,7 +889,7 @@ func watchDisk(ctx context.Context, base, rel string, limit int64, entries int, 
 			return
 		case <-t.C:
 		}
-		if v := folderOver(ctx, base, rel, limit, entries); v != overNone {
+		if v := folderOver(ctx, base, rel, limit, entries, depth); v != overNone {
 			over(v)
 			return
 		}
@@ -893,8 +904,10 @@ func watchDisk(ctx context.Context, base, rel string, limit int64, entries int, 
 // entry, not for its target), and stops walking once either limit is passed,
 // so a tree of millions of entries costs a bounded walk. A folder the step
 // made unreadable is opened to 0700 first: its content counts. Whatever
-// cannot be read is not counted.
-func folderOver(ctx context.Context, base, rel string, limit int64, entries int) diskOver {
+// cannot be read is not counted. A folder nested more than maxDepth levels
+// below rel is over the limit at once, unopened (the walk would stall on a deep
+// chain, so stopping early counts as over).
+func folderOver(ctx context.Context, base, rel string, limit int64, entries, maxDepth int) diskOver {
 	root, err := os.OpenRoot(base)
 	if err != nil {
 		return overNone
@@ -903,10 +916,14 @@ func folderOver(ctx context.Context, base, rel string, limit int64, entries int)
 	var total int64
 	var count int
 	var verdict diskOver
-	var walk func(dir string) bool
-	walk = func(dir string) bool {
+	var walk func(dir string, depth int) bool
+	walk = func(dir string, depth int) bool {
 		if ctx.Err() != nil {
 			return false
+		}
+		if depth > maxDepth {
+			verdict = overDepth
+			return true
 		}
 		d, err := openDir(root, dir)
 		if errors.Is(err, fs.ErrPermission) {
@@ -945,13 +962,13 @@ func folderOver(ctx context.Context, base, rel string, limit int64, entries int)
 		}
 		d.Close() // before the descent: a deep tree holds one handle at a time
 		for _, n := range subs {
-			if walk(filepath.Join(dir, n)) {
+			if walk(filepath.Join(dir, n), depth+1) {
 				return true
 			}
 		}
 		return false
 	}
-	if walk(rel) {
+	if walk(rel, 0) {
 		return verdict
 	}
 	return overNone
