@@ -1054,3 +1054,17 @@ func TestTemplatesWhen(t *testing.T) {
 		t.Errorf("grafana url when = %v", w)
 	}
 }
+
+// #460: the kind is something the shipped recipe sets, so a client cannot change
+// it on an edit (it decides what a box gets and the credentials.json version).
+func TestSameProviderFieldsCoversKind(t *testing.T) {
+	a := config.StaticToken{Name: "a", Template: "", Provider: "p", Env: []string{"A"}}
+	b := a
+	if !sameProviderFields(a, b) {
+		t.Fatal("identical entries differ")
+	}
+	b.Kind = "scoped"
+	if sameProviderFields(a, b) {
+		t.Error("a changed Kind passes sameProviderFields")
+	}
+}

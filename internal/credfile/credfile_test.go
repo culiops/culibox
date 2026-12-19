@@ -430,25 +430,124 @@ func TestWriteVersion(t *testing.T) {
 
 func TestRewriteKeepsFutureVersion(t *testing.T) {
 	old := FormatVersion
-	FormatVersion = 3
+	FormatVersion = 2
 	defer func() { FormatVersion = old }()
 	dir := t.TempDir()
-	if err := Save(dir, File{StaticTokens: []config.StaticToken{tok("a", storeRef("a"))}}); err != nil {
+	scoped := tok("a", storeRef("a"))
+	scoped.Kind = "scoped"
+	if err := Save(dir, File{StaticTokens: []config.StaticToken{scoped}}); err != nil {
 		t.Fatal(err)
 	}
 	f, bad, err := Load(dir)
-	if bad || err != nil || f.Version != 3 {
-		t.Fatalf("Load = %+v bad %v err %v, want version 3", f, bad, err)
+	if bad || err != nil || f.Version != 2 {
+		t.Fatalf("Load = %+v bad %v err %v, want version 2", f, bad, err)
 	}
 	if err := Save(dir, f); err != nil {
 		t.Fatal(err)
 	}
-	if f, _, _ = Load(dir); f.Version != 3 {
+	if f, _, _ = Load(dir); f.Version != 2 {
 		t.Errorf("rewrite changed the version to %d", f.Version)
 	}
-	FormatVersion = 1 // an older build now reads the version-3 file
+	FormatVersion = 1 // an older build now reads the version-2 file
 	if f, bad, err = Load(dir); !bad || !errors.Is(err, datacompat.ErrNewer) || len(f.StaticTokens) != 0 {
 		t.Errorf("older build: Load = %+v bad %v err %v", f, bad, err)
+	}
+}
+
+// #460: the version is what the content needs, not what the build could write.
+// A file with no scoped token stays at version 1 (no key), so a rollback keeps it.
+func TestSaveWritesNoVersionWithoutKinds(t *testing.T) {
+	dir := t.TempDir()
+	if err := Save(dir, File{StaticTokens: []config.StaticToken{tok("a", storeRef("a"))}}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(Path(dir))
+	if strings.Contains(string(b), `"version"`) || strings.Contains(string(b), `"kind"`) {
+		t.Errorf("a file without kinds carries a version or kind key: %s", b)
+	}
+}
+
+func TestSaveWritesVersion2WithAKind(t *testing.T) {
+	dir := t.TempDir()
+	scoped := tok("b", storeRef("b"))
+	scoped.Kind = "scoped"
+	if err := Save(dir, File{StaticTokens: []config.StaticToken{tok("a", storeRef("a")), scoped}}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(Path(dir))
+	if !strings.Contains(string(b), `"version": 2`) || !strings.Contains(string(b), `"kind": "scoped"`) {
+		t.Errorf("version 2 file lacks the version or the kind: %s", b)
+	}
+	f, bad, err := Load(dir)
+	if bad || err != nil || f.Version != 2 || len(f.StaticTokens) != 2 || f.StaticTokens[1].Kind != "scoped" {
+		t.Fatalf("Load = %+v bad %v err %v", f, bad, err)
+	}
+	// Removing the scoped token takes the file back to version 1.
+	f.StaticTokens = f.StaticTokens[:1]
+	if err := Save(dir, f); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(Path(dir)); strings.Contains(string(b), `"version"`) {
+		t.Errorf("file without a kind kept the version key: %s", b)
+	}
+}
+
+func TestNeededVersion(t *testing.T) {
+	plain := tok("a", storeRef("a"))
+	scoped := tok("b", storeRef("b"))
+	scoped.Kind = "scoped"
+	for _, c := range []struct {
+		name string
+		f    File
+		want int
+	}{
+		{"empty", File{}, 1},
+		{"classic only", File{StaticTokens: []config.StaticToken{plain}}, 1},
+		{"one kind", File{StaticTokens: []config.StaticToken{plain, scoped}}, 2},
+	} {
+		if got := c.f.neededVersion(); got != c.want {
+			t.Errorf("%s: neededVersion = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// #460 rollback: a build that knows only version 1 loads no entry of a file
+// holding a scoped token (it fails closed, with datacompat's message).
+func TestVersion2FileLoadsNothingInAVersion1Build(t *testing.T) {
+	dir := t.TempDir()
+	scoped := tok("a", storeRef("a"))
+	scoped.Kind = "scoped"
+	if err := Save(dir, File{StaticTokens: []config.StaticToken{scoped, tok("b", storeRef("b"))}}); err != nil {
+		t.Fatal(err)
+	}
+	old := FormatVersion
+	FormatVersion = 1
+	defer func() { FormatVersion = old }()
+	f, bad, err := Load(dir)
+	if !bad || !errors.Is(err, datacompat.ErrNewer) || len(f.StaticTokens) != 0 {
+		t.Fatalf("Load = %+v bad %v err %v, want bad, ErrNewer and no entry", f, bad, err)
+	}
+	merged, _, _ := Merge(config.Config{}, f)
+	if len(merged.StaticTokens) != 0 {
+		t.Errorf("Merge activated %v", tokenNames(merged.StaticTokens))
+	}
+}
+
+func TestLoadRefusesVersion3(t *testing.T) {
+	dir := t.TempDir()
+	body := `{"version":3,` + oneToken + `}`
+	if err := os.WriteFile(Path(dir), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, bad, err := Load(dir)
+	if !bad || !errors.Is(err, datacompat.ErrNewer) || len(f.StaticTokens) != 0 {
+		t.Fatalf("Load = %+v bad %v err %v, want bad, ErrNewer and no entry", f, bad, err)
+	}
+}
+
+func TestFormatVersionIsTwo(t *testing.T) {
+	if FormatVersion != 2 {
+		t.Fatalf("FormatVersion = %d, want 2 (a token kind decides an MCP leave-out)", FormatVersion)
 	}
 }
 

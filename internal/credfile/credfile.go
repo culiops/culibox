@@ -37,8 +37,25 @@ import (
 // from before this rule can still read the file after a rollback; only a later
 // version is written out (writeVersion). See docs/UPGRADING.md.
 //
+// Version 2 (#460): a static token's "kind" decides which Library MCP server a
+// box leaves out, so a file holding one is written as 2 and only then
+// (neededVersion). An older build loads no entry of such a file.
+//
 // It is a var only so a test can raise it.
-var FormatVersion = 1
+var FormatVersion = 2
+
+// neededVersion is the lowest format version that holds f without losing a
+// restriction: 2 when some static token has a kind, else 1. Save writes this,
+// not FormatVersion, so a file with no scoped token stays readable by a build
+// from before version 2, and removing the last one takes the file back to 1.
+func (f File) neededVersion() int {
+	for _, t := range f.StaticTokens {
+		if t.Kind != "" {
+			return 2
+		}
+	}
+	return 1
+}
 
 // writeVersion is what Save puts in the file for format version v: nothing for
 // version 1 (see FormatVersion), v itself for a later one.
@@ -252,7 +269,7 @@ func Save(dataDir string, f File) error {
 	if cur, _, _ := Load(dataDir); cur.CanSave() != nil {
 		return cur.CanSave()
 	}
-	f.Version = writeVersion(FormatVersion) // Load refused anything newer above
+	f.Version = writeVersion(f.neededVersion()) // Load refused anything newer above
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err

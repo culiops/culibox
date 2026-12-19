@@ -588,7 +588,7 @@ func errTemplateLocked(name, template string) error {
 // sameProviderFields reports whether a and b agree on everything a template
 // sets. nil and empty lists are the same.
 func sameProviderFields(a, b config.StaticToken) bool {
-	return a.Template == b.Template && a.Provider == b.Provider &&
+	return a.Template == b.Template && a.Provider == b.Provider && a.Kind == b.Kind &&
 		slices.Equal(a.Env, b.Env) && maps.Equal(a.ConfigEnv, b.ConfigEnv) &&
 		slices.Equal(a.Egress, b.Egress) && a.MCP == nil && b.MCP == nil
 }
