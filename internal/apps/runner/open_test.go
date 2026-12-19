@@ -338,13 +338,15 @@ func TestOpenRefusedOnContainment(t *testing.T) {
 	}
 }
 
-func TestOpenAuthErrorsAreWordedLikeAStep(t *testing.T) {
+// The words of a step ("for unattended runs") do not fit a session a person is sitting in: the
+// no-token case says what the interactive start says, and the rest keep a step's words.
+func TestOpenAuthErrorsAreWordedForASession(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		want string
 	}{
-		{launcher.ErrNoHeadlessToken, launcher.ErrNoHeadlessToken.Error()},
-		{launcher.ErrNoHeadless, launcher.ErrNoHeadless.Error()},
+		{launcher.ErrNoHeadlessToken, launcher.ErrAccountNoToken.Error()},
+		{launcher.ErrNoHeadless, "this project's agent cannot open a session"},
 		{launcher.ErrStoreLocked, "the credential store is locked or not available"},
 	} {
 		r := newOpenRig(t, nil)
@@ -353,6 +355,9 @@ func TestOpenAuthErrorsAreWordedLikeAStep(t *testing.T) {
 		var ref *OpenRefused
 		if !errors.As(err, &ref) || ref.Reason != tc.want || ref.Code != "need_unmet" {
 			t.Errorf("%v: err = %v", tc.err, err)
+		}
+		if strings.Contains(ref.Reason, "unattended") {
+			t.Errorf("%v: %q speaks of unattended runs", tc.err, ref.Reason)
 		}
 		if len(r.eg.callList()) != 0 {
 			t.Errorf("%v: egress used before the token was known: %v", tc.err, r.eg.callList())

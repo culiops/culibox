@@ -17,6 +17,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/launcher"
 )
 
 // OpenRefused is a refusal of PrepareOpen whose words a person reads as they
@@ -146,6 +147,13 @@ func (a *AgentExecutor) PrepareOpen(ctx context.Context, req OpenRequest) (*Open
 	if err != nil {
 		class, reason := authFailure(err)
 		if class == ClassNeedUnmet {
+			// A step's words say "unattended"; a person is sitting in this one.
+			switch {
+			case errors.Is(err, launcher.ErrNoHeadlessToken):
+				reason = launcher.ErrAccountNoToken.Error()
+			case errors.Is(err, launcher.ErrNoHeadless):
+				reason = "this project's agent cannot open a session"
+			}
 			return nil, &OpenRefused{Reason: reason, Code: "need_unmet", Err: err}
 		}
 		return nil, fmt.Errorf("runner: %s: %w", reason, err)
