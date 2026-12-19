@@ -543,9 +543,10 @@ func startApps(d appsDeps) *appsEngine {
 	}
 	e.Sched = schedule.New(sc)
 	if appsFixture != nil {
-		// The fixture: seeded, never started. No slot, pass or run happens.
+		// The fixture world: seeded, never started. No slot, pass or run happens.
 		// Begin ends it (Sched is set), and that closes e.done. A data folder
-		// that is not a fixture home is not seeded and starts as normal.
+		// that is not a fixture home, and the catalog mode (which swaps only the
+		// catalog), are not seeded and start as normal.
 		engaged, err := appsFixture.Seed(e)
 		if err != nil {
 			logf("apps fixture: %v", err)
