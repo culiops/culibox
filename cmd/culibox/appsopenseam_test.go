@@ -323,7 +323,7 @@ func TestOpenSeamDiskCapEndsTheSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := infoOf(t, v).ID
-	<-ready
+	awaitSeam(t, ready, "the disk watch to start", seamWait)
 	over()
 	eventually(t, "the session to end over the disk cap", func() bool { return r.gone(id) })
 	eventually(t, "the box to be removed", func() bool { c, _ := r.boxes.counts(); return c == 1 })
@@ -393,7 +393,7 @@ func TestOpenSeamHoldsTheGateAcrossTheSpawn(t *testing.T) {
 	}
 	opened := make(chan error, 1)
 	go func() { _, err := r.open(); opened <- err }()
-	<-entered
+	awaitSeam(t, entered, "the open to reach prepare", seamWait)
 	r.eng.Begin()
 	// A second open after the stop began is refused and prepares nothing.
 	_, err := r.eng.openSession(context.Background(), r.req())
@@ -402,7 +402,7 @@ func TestOpenSeamHoldsTheGateAcrossTheSpawn(t *testing.T) {
 		t.Fatalf("an open after the stop began: err %v, prepared %d", err, r.boxes.prepCalls)
 	}
 	close(release)
-	if err := <-opened; err != nil {
+	if err := awaitSeam(t, opened, "the open to finish after the stop began", seamWait); err != nil {
 		t.Fatal(err)
 	}
 	r.eng.Wait(10 * time.Second)

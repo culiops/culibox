@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -157,9 +159,51 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	deadline := time.Now().Add(5 * time.Second)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
+			t.Fatalf("%s", stuckMessage(what, 5*time.Second))
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// seamWait bounds the wait of a test for something the code under test does on
+// its own goroutine. The rare 10 minute hang of the OpenSeam tests (final
+// review C M5) named no line: a wait that ends in a failure with every
+// goroutine's stack names where it stuck.
+const seamWait = 10 * time.Second
+
+// stuckMessage is what a failed wait reports: what was awaited and every
+// goroutine's stack at that moment.
+func stuckMessage(what string, wait time.Duration) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "timed out after %s waiting for %s; goroutines:\n", wait, what)
+	pprof.Lookup("goroutine").WriteTo(&b, 2)
+	return b.String()
+}
+
+// awaitSeam receives from ch, or fails the test with stuckMessage after wait.
+func awaitSeam[T any](t *testing.T, ch <-chan T, what string, wait time.Duration) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(wait):
+		t.Fatalf("%s", stuckMessage(what, wait))
+		panic("unreachable")
+	}
+}
+
+// A wait that never ends fails with the goroutine dump instead of hanging.
+func TestAwaitSeamFailsWithAGoroutineDump(t *testing.T) {
+	msg := stuckMessage("the thing", time.Second)
+	for _, want := range []string{"waiting for the thing", "goroutine ", "TestAwaitSeamFailsWithAGoroutineDump"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the message lacks %q:\n%.300s", want, msg)
+		}
+	}
+	ch := make(chan int, 1)
+	ch <- 7
+	if got := awaitSeam(t, ch, "a ready value", time.Second); got != 7 {
+		t.Errorf("got %d", got)
 	}
 }
 
