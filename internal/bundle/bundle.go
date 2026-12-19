@@ -105,7 +105,8 @@ type Drop struct {
 	Provider string `json:"provider,omitempty"`
 	// Entry is set on every Library drop: the Library entry the drop is about.
 	// Name is the server's name, which differs from Entry when an entry has
-	// one server per chosen token. Token is set only on CodeTokenStale and
+	// one server per chosen token. Token is set only on CodeTokenStale,
+	// CodeTokenKind (one server per chosen token) and
 	// CodeNameTooLong: the token entry's name, never a value.
 	Entry string `json:"entry,omitempty"`
 	Token string `json:"token,omitempty"`

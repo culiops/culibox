@@ -57,6 +57,25 @@ func TestMetaStaticTokensNoReferences(t *testing.T) {
 	}
 }
 
+// #460: the token's kind reaches the page (the Library's leave-out by kind reads it); a classic token has none.
+func TestMetaStaticTokensCarryKind(t *testing.T) {
+	pm := NewProfileManager([]config.AgentConfig{{Name: "zsh", Bin: "/usr/bin/zsh"}}, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	pm.SetStaticTokens([]config.StaticToken{
+		{Name: "atl-c", Provider: "atlassian", Kind: "confluence-scoped", Env: []string{"CONFLUENCE_API_TOKEN"}},
+		{Name: "atl", Provider: "atlassian", Env: []string{"JIRA_API_TOKEN"}},
+	})
+	list, _ := metaGet(t, &Server{AllowedHosts: []string{"example.com"}, Profiles: pm})["static_tokens"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("static_tokens = %v", list)
+	}
+	if k := list[0].(map[string]any)["kind"]; k != "confluence-scoped" {
+		t.Fatalf("kind = %v", k)
+	}
+	if k, has := list[1].(map[string]any)["kind"]; has {
+		t.Fatalf("a classic token carries kind %v", k)
+	}
+}
+
 func tokenInfoAdapter(t *testing.T, info map[string]session.Info) (AWSStatusAdapter, *broker.Audit) {
 	t.Helper()
 	a, err := broker.OpenAudit(filepath.Join(t.TempDir(), "audit.db"))

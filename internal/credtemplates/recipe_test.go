@@ -324,3 +324,51 @@ func TestShippedRecipeWarningsAndHints(t *testing.T) {
 		}
 	}
 }
+
+// #460: tokens BuildRecipe makes, composed by the engine: a jira-scoped one starts the Atlassian server holding only JIRA_* and the site
+// (nothing in compose filters env: it is the token's own), a confluence-scoped one is left out with the entry's reason, a classic one starts.
+func TestComposeBuiltAtlassianTokens(t *testing.T) {
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	site := "https://a.atlassian.net"
+	var entry library.Entry
+	for _, e := range library.Shipped() {
+		if e.Name == "atlassian" {
+			entry = e
+		}
+	}
+	build := func(kind string) config.StaticToken {
+		f := map[string]string{"url": site, "email": "a@b.c", "kind": kind, "cloud_id": id}
+		toks, err := buildAtlassian(t, f)
+		if err != nil || len(toks) != 1 {
+			t.Fatalf("%s: %v %v", kind, toks, err)
+		}
+		toks[0].Name = "atl-" + kind
+		return toks[0]
+	}
+	resolve := func(tok config.StaticToken) library.SessionSet {
+		return library.Resolve([]library.Entry{entry}, []config.LibraryPick{{Kind: "mcp", Name: "atlassian"}}, []config.StaticToken{tok},
+			func(library.Kind, string, string) (string, error) { return "", errors.New("no") }, "agentbox-env", library.ResolveEnv{})
+	}
+	j := build("jira-scoped")
+	if got := resolve(j); len(got.Drops) != 0 || len(got.MCP) != 1 || got.MCP[0].Token != j.Name {
+		t.Fatalf("jira-scoped: %+v", got)
+	}
+	for _, v := range j.Env {
+		if v != "JIRA_API_TOKEN" {
+			t.Errorf("jira-scoped env %v", j.Env)
+		}
+	}
+	for k := range j.ConfigEnv {
+		if k != "JIRA_URL" && k != "JIRA_USERNAME" && k != "ATLASSIAN_SITE_URL" {
+			t.Errorf("jira-scoped config %v", j.ConfigEnv)
+		}
+	}
+	c := build("confluence-scoped")
+	got := resolve(c)
+	if len(got.MCP) != 0 || len(got.Drops) != 1 || got.Drops[0].Code != "token_kind" || got.Drops[0].Reason != entry.Needs.LeaveOut[0].Reason {
+		t.Fatalf("confluence-scoped: %+v", got)
+	}
+	if got := resolve(build("classic")); len(got.Drops) != 0 || len(got.MCP) != 1 {
+		t.Fatalf("classic: %+v", got)
+	}
+}

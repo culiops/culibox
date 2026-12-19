@@ -227,6 +227,9 @@ const ACC_TOKEN_CHOICE_LINE = (provider, host) => "choose which " + (provider ? 
 // #448: a saved token is no longer in the project. The preview carries no token name (the row is named by its server name), so the line says
 // "a chosen token"; the project page, where the pick is, shows which one.
 const ACC_TOKEN_STALE_LINE = "a chosen token is no longer in this project";
+// #460: the token is of a kind the entry cannot use. The words are the entry's own (the row's `reason`, a shipped entry's fixed text); this
+// line stands in for a server that sends none.
+const ACC_TOKEN_KIND_LINE = "its token is of a kind this server cannot use";
 // #448: the two reasons Go gives a server whose name cannot be used (library.ReasonNameClash, ReasonNameTooLongFmt without the name).
 const ACC_NAME_CLASH_LINE = "another library server has this name";
 const ACC_NAME_TOO_LONG_LINE = "name too long, rename the token";
@@ -262,6 +265,7 @@ function mcpLineText(it, listed) {
     case "store_locked": return name + " \u2014 " + ACC_STORE_LOCKED_LINE;
     case "token_choice": return name + " \u2014 " + ACC_TOKEN_CHOICE_LINE(it.provider, host);
     case "token_stale": return name + " \u2014 " + ACC_TOKEN_STALE_LINE;
+    case "token_kind": return name + " \u2014 " + (it.reason || ACC_TOKEN_KIND_LINE);
     case "name_clash": return name + " \u2014 " + ACC_NAME_CLASH_LINE;
     case "name_too_long": return name + " \u2014 " + (it.plugin ? ACC_PLUGIN_NAME_TOO_LONG_LINE : ACC_NAME_TOO_LONG_LINE);
     case "plugin_token": return name + " \u2014 " + (host ? ACC_PLUGIN_NEEDS_TOKEN_FOR(host) : ACC_PLUGIN_NEEDS_TOKEN_LINE);
@@ -304,7 +308,8 @@ function mcpLeftOutLines(items, p, project) {
     const listed = d.code === "not_allowed" && host !== "" && accListed(p, host);
     const entry = typeof d.entry === "string" ? d.entry : "";
     const shown = accPluginServer(d);
-    const it = { name: shown !== "" ? shown : d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true || shown !== "" };
+    const it = { name: shown !== "" ? shown : d.name, host, port: Number(d.port) || 0, code: d.code, provider: typeof d.provider === "string" ? d.provider : "", plugin: d.plugin === true || shown !== "",
+      reason: d.code === "token_kind" && typeof d.reason === "string" ? d.reason : "" };
     return {
       name: it.name, host, port: it.port, code: it.code, provider: it.provider, entry, text: mcpLineText(it, listed), listed,
       // #448: a saved token that is no longer in the project, or a choice still to make, has one fix, the ticks of the project's Library

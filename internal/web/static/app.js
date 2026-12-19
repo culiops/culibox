@@ -5612,7 +5612,7 @@ function syncLibBlock() {
       // A plugin has only the Websites line of each remote server's host (libProblems), in the same words, and no token ticks.
       const draft = Object.assign({ tokens_chosen: pick.tokens || [] }, base);
       // A stale token's line sits by its own tick; the rest are the entry's line.
-      const probs = libProblems(r.entry, draft, stEntries).filter((q) => q.code !== "token_stale");
+      const probs = libProblems(r.entry, draft, stEntries).filter((q) => q.code !== "token_stale" && !(q.code === "token_kind" && q.token));
       // An MCP entry has one such line at most; a plugin has one per host of its remote servers.
       want = probs.map(libPhoneProblemText).filter((t) => t !== "");
       group = libTokenGroup(r.entry, draft, stEntries);

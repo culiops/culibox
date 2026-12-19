@@ -310,7 +310,17 @@ function libTokenCands(entry, draft, tokensMeta) {
   const provider = libStr(entry.provider);
   if (provider === "") return [];
   const bound = libList(draft && typeof draft === "object" ? draft.tokens : []);
-  return meta.filter((t) => t.provider === provider && bound.includes(t.name)).map((t) => t.name);
+  return meta.filter((t) => t.provider === provider && bound.includes(t.name) && libKindLeftOut(entry, t) === "").map((t) => t.name);
+}
+
+// libKindLeftOut (#460): the entry's reason for leaving out a token of this kind ("" when it does not). The entry's `leave_out` is
+// [{kind, reason}] (a shipped entry's; /api/library); only an exact match of a token meta's non-empty `kind` counts, so the first kind
+// (no `kind`) and a kind the entry does not name are never left out. Go: library.Needs.leaveOutReason.
+function libKindLeftOut(entry, tokenMeta) {
+  const kind = tokenMeta && typeof tokenMeta === "object" ? libStr(tokenMeta.kind) : "";
+  if (kind === "" || !entry || !Array.isArray(entry.leave_out)) return "";
+  const row = entry.leave_out.find((r) => r && typeof r === "object" && libStr(r.kind) === kind);
+  return row ? libStr(row.reason) : "";
 }
 
 // libProblems: what stops a ticked entry from loading in a box of this project, as lines to draw under its tick. A line with
@@ -319,7 +329,9 @@ function libTokenCands(entry, draft, tokensMeta) {
 //   draft        the project as the page has it (its view, or the form's draft): tokens (names), egress_allow, binding_hosts and
 //                the credential fields accHoldsCredentials reads; plus `tokens_chosen`, the names chosen for this entry (an array; [] for none)
 //   tokensMeta   /api/meta static_tokens: [{name, provider, label, hosts: [{host, port, private}]}]
-//   -> [] | [{code: "credential" | "token_choice" | "token_stale" | "not_allowed", text, action?, host?, token?}]
+//   -> [] | [{code: "credential" | "token_choice" | "token_stale" | "token_kind" | "not_allowed", text, action?, host?, token?}]
+//   token_kind (#460): a token of the project's is of a kind the entry leaves out; text is the entry's own reason. With a token, it sits
+//   by that token's tick as a stale line does; without one, it is the entry's line, in place of "needs a token" (no candidate is left).
 //   An entry that needs a token (auth "bearer") with no choice has one problem at most, {code: "credential", host, text, action: "Credentials"} (libBearerProblem):
 //   text is the whole sentence (the phone shows it alone); the page draws it without its last word and then the action as the link.
 //   token is set when the entry's own token entry is gone (LIB_ADD_NAMED_TOKEN_FOR), or on a token_stale line, which names the saved token.
@@ -351,15 +363,24 @@ function libProblems(entry, draft, tokensMeta) {
   if (provider !== "") {
     const label = libStr(entry.provider_label) || provider;
     const cands = libTokenCands(entry, p, tokensMeta);
-    const needs = { code: "credential", text: libNeedsToken(label), action: LIB_ACTION_CREDENTIAL };
+    // #460: a bound token of a kind the entry leaves out (libKindLeftOut) is no candidate. With none left, the entry's own reason is
+    // the line (Go: CodeTokenKind), in place of "needs a token", when a token was bound and left out.
+    const metaOf = (n) => (Array.isArray(tokensMeta) ? tokensMeta : []).find((t) => t && t.name === n && t.provider === provider);
+    const bound = libList(p.tokens);
+    const firstOut = bound.map((n) => libKindLeftOut(entry, metaOf(n))).find((r) => r !== "") || "";
+    const needs = firstOut !== "" && cands.length === 0 ? { code: "token_kind", text: firstOut } : { code: "credential", text: libNeedsToken(label), action: LIB_ACTION_CREDENTIAL };
     const choose = { code: "token_choice", text: LIB_TOKEN_CHOICE_PROBLEM(label) };
-    const stale = saved.filter((n) => !cands.includes(n)).map((n) => ({ code: "token_stale", token: n, text: LIB_TOKEN_STALE_LINE(n) }));
+    // A saved name that is no candidate: left out by its kind (its own reason, by its tick) or no longer in the project.
+    const stale = saved.filter((n) => !cands.includes(n)).map((n) => {
+      const why = bound.includes(n) ? libKindLeftOut(entry, metaOf(n)) : "";
+      return why !== "" ? { code: "token_kind", token: n, text: why } : { code: "token_stale", token: n, text: LIB_TOKEN_STALE_LINE(n) };
+    });
     if (saved.length === 0) return cands.length === 0 ? [needs] : cands.length === 1 ? [] : [choose];
     // Some saved tokens still load: only the stale ones are told, and the rest start.
     if (stale.length < saved.length) return stale;
     // Every saved token is stale. Never a silent pick: with none to choose from the user adds one, else chooses again (Go drops it as
-    // token_choice whatever the count).
-    if (cands.length === 0) return [needs].concat(stale);
+    // token_choice whatever the count). When a saved token was left out by its kind, its own line by its tick says so: not said twice.
+    if (cands.length === 0) return needs.code === "token_kind" && stale.some((q) => q.code === "token_kind") ? stale : [needs].concat(stale);
     return [cands.length > 1 ? choose : { code: "token_choice", text: LIB_TOKEN_CHOOSE_ONE(label) }].concat(stale);
   }
   if (src.type === "url") {
@@ -405,7 +426,8 @@ function libTokenGroup(entry, draft, tokensMeta) {
   const p = draft && typeof draft === "object" ? draft : {};
   const saved = libList(p.tokens_chosen);
   const cands = libTokenCands(entry, p, tokensMeta);
-  const stale = libProblems(entry, p, tokensMeta).filter((q) => q.code === "token_stale");
+  // A saved name that is no candidate keeps its row, ticked, with its line: no longer in the project, or left out by its kind (#460).
+  const stale = libProblems(entry, p, tokensMeta).filter((q) => (q.code === "token_stale" || q.code === "token_kind") && libStr(q.token) !== "");
   if (cands.length < 2 && !stale.length) return null;
   const bearer = entry.auth === "bearer";
   const dflt = bearer && typeof entry.token === "string" && cands.includes(entry.token) ? [entry.token] : [];
@@ -470,6 +492,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
     libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, LIB_APP_TURN_ON, libRowVersion, libScriptChip, libPluginChip, libPluginManifest, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
-    LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext,
+    LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libKindLeftOut, libTokenGroup, libTokenNext,
   };
 }

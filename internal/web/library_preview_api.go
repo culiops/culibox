@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/session"
 )
 
@@ -28,6 +29,10 @@ type libraryLeftOutView struct {
 	Port      int    `json:"port,omitempty"`
 	Allowable bool   `json:"allowable,omitempty"`
 	Provider  string `json:"provider,omitempty"`
+	// Reason is the entry's own words, sent only for bundle.CodeTokenKind: a
+	// shipped entry's fixed text (the CLI route), the one reason a line cannot
+	// word by its code alone. Every other code is worded by the page.
+	Reason string `json:"reason,omitempty"`
 	// Plugin is true for a server a plugin brings that was left out when the
 	// session was composed (kind stays "mcp", entry is the plugin): it is that
 	// plugin's, not a stand-alone pick.
@@ -147,9 +152,13 @@ func newLibraryPreviewView(pv session.LibraryPreview) libraryPreviewView {
 		if d.Code == "" {
 			continue
 		}
-		out.LeftOut = append(out.LeftOut, libraryLeftOutView{Name: d.Name, Entry: d.Entry, Kind: d.Kind, Code: d.Code,
+		v := libraryLeftOutView{Name: d.Name, Entry: d.Entry, Kind: d.Kind, Code: d.Code,
 			Host: d.Host, Port: d.Port, Allowable: d.Allowable, Provider: d.Provider,
-			Plugin: d.Kind == "mcp" && pv.OwnsServer(d.Name, d.Entry)})
+			Plugin: d.Kind == "mcp" && pv.OwnsServer(d.Name, d.Entry)}
+		if d.Code == bundle.CodeTokenKind {
+			v.Reason = d.Reason
+		}
+		out.LeftOut = append(out.LeftOut, v)
 	}
 	return out
 }

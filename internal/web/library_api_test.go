@@ -329,6 +329,21 @@ func TestLibraryAPIList(t *testing.T) {
 
 }
 
+// #460: an entry that leaves a token kind out says so on the wire, with its words; one that leaves none says nothing.
+func TestLibraryViewCarriesLeaveOut(t *testing.T) {
+	e := library.Entry{Name: "atlassian", Kind: library.KindMCP, Origin: library.OriginShipped, Source: library.Source{Type: "image"},
+		Needs: library.Needs{Provider: "atlassian", ProviderLabel: "Atlassian",
+			LeaveOut: []library.KindLeaveOut{{Kind: "confluence-scoped", Reason: "use the CLI: agentbox-env"}}}}
+	b, err := json.Marshal(libraryView(e, nil))
+	if err != nil || !strings.Contains(string(b), `"leave_out":[{"kind":"confluence-scoped","reason":"use the CLI: agentbox-env"}]`) {
+		t.Fatalf("%v %s", err, b)
+	}
+	e.Needs.LeaveOut = nil
+	if b, _ := json.Marshal(libraryView(e, nil)); strings.Contains(string(b), "leave_out") {
+		t.Fatalf("%s", b)
+	}
+}
+
 func decodeAny(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
 	var m map[string]any

@@ -170,6 +170,21 @@ type KindLeaveOut struct {
 	Reason string `json:"reason"`
 }
 
+// leaveOutReason is the entry's reason for leaving out a token of this kind.
+// Only an exact match counts: the empty kind (the recipe's first) and a kind
+// the entry does not name are never left out.
+func (n Needs) leaveOutReason(kind string) (string, bool) {
+	if kind == "" {
+		return "", false
+	}
+	for _, lo := range n.LeaveOut {
+		if lo.Kind == kind {
+			return lo.Reason, true
+		}
+	}
+	return "", false
+}
+
 // VarMap maps an environment variable an MCP server wants to the credential
 // fields it can come from.
 type VarMap struct {

@@ -210,6 +210,23 @@ func TestLibraryPreviewPluginServerCodes(t *testing.T) {
 	}
 }
 
+// #460: a server left out for its token's kind carries the entry's own words (a shipped entry's fixed text, so no secret can be in it);
+// every other code still sends none.
+func TestLibraryPreviewTokenKindSendsItsReason(t *testing.T) {
+	pv := session.LibraryPreview{LeftOut: []bundle.Drop{
+		{Kind: "mcp", Name: "atlassian", Entry: "atlassian", Code: bundle.CodeTokenKind, Provider: "Atlassian", Reason: "use the CLI: agentbox-env"},
+		{Kind: "mcp", Name: "grafana", Entry: "grafana", Code: bundle.CodeCredential, Provider: "Grafana", Reason: "needs a Grafana token"},
+	}}
+	var calls []string
+	body := strings.TrimSpace(mcpLeftOutGet(libraryPreviewServer(t, pv, &calls), "lib/library").Body.String())
+	if !strings.Contains(body, `"code":"token_kind","provider":"Atlassian","reason":"use the CLI: agentbox-env"`) {
+		t.Fatalf("no reason on the token_kind row: %s", body)
+	}
+	if strings.Contains(body, "needs a Grafana token") {
+		t.Fatalf("another code sends its reason: %s", body)
+	}
+}
+
 // A server a plugin brings that was left out at compose time is a kind "mcp"
 // row (the compose rules name it so); plugin:true says it is the plugin's. A
 // stand-alone entry's row, even of the same name, is not marked.
