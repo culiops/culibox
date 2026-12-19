@@ -960,8 +960,10 @@ func TestRunPausesWhenAPaidChargeCannotBeWritten(t *testing.T) {
 	if err == nil || row.State != store.StateFailed {
 		t.Fatalf("run %+v, %v: want a failed run with the store error", row, err)
 	}
-	if in := r.instance(); in.Paused != apps.PausedBudgetCeiling || !strings.Contains(in.PauseReason, "could not be counted") {
-		t.Fatalf("paused %q (%q), want a pause that says the count is missing", in.Paused, in.PauseReason)
+	// A confirm wait, not a budget_ceiling pause: the month has room (the uncharged step is what it lacks), so the scheduler's new-month
+	// resume would end a ceiling pause at the next slot. Only the person's confirm ends this one (final re-review N1).
+	if in := r.instance(); in.Paused != apps.PausedNeedReconfirm || in.PauseReason != store.ReasonPaidUncountedPause {
+		t.Fatalf("paused %q (%q), want the need_reconfirm pause for an uncounted paid step", in.Paused, in.PauseReason)
 	}
 	if len(r.audit.rows) != 1 || r.audit.rows[0].Action != apps.ActionPaused {
 		t.Fatalf("audit %+v", r.audit.rows)

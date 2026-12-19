@@ -685,6 +685,35 @@ func TestAppsPreviewOfAnOffAppSaysWhatTurnOnKeeps(t *testing.T) {
 	}
 }
 
+// Final re-review N1: the card of an app paused for an uncounted paid step says so in readable words and offers the one action the server
+// accepts, the confirm; "Raise the limit" is not offered (the server would refuse it: the month has room).
+func TestAppsCardOfTheUncountedPause(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	if err := g.st.SetPaused(in.ID, apps.PausedNeedReconfirm, store.ReasonPaidUncountedPause); err != nil {
+		t.Fatal(err)
+	}
+	c := g.card("proj")
+	if c.State != "paused" || !strings.Contains(c.StateText, "paid step's requests could not be recorded") || len(c.Problems) == 0 {
+		t.Fatalf("card %+v", c)
+	}
+	for _, p := range c.Problems {
+		if p.Fix == "raise_ceiling" {
+			t.Fatalf("offers Raise the limit: %+v", c.Problems)
+		}
+	}
+	if c.Problems[0].Fix != "reconfirm" {
+		t.Fatalf("problems %+v; want the confirm", c.Problems)
+	}
+	v := g.preview("proj")
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+v.NeedsHash+`"}`); w.Code != 200 {
+		t.Fatalf("reconfirm: %d %s", w.Code, w.Body)
+	}
+	if got, _ := g.st.GetInstance(in.ID); got.Paused != "" {
+		t.Fatalf("still paused %q", got.Paused)
+	}
+}
+
 // Final review B m3: the list says when the apps cannot be changed (no
 // scheduler, as with a store a newer CuliBox made), so the page draws no
 // button the server would refuse.

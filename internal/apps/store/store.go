@@ -784,6 +784,19 @@ func (s *Store) RunsToday(instanceID, trigger string, loc *time.Location) (int, 
 // the person confirms. OnCatalogLoad never clears it by itself.
 const ReasonPaidCapsUnreadable = "needs to be confirmed again: a paid step was cut off when CuliBox stopped, and its paid-request limits could not be read from apps.db, so what it spent is not counted"
 
+// ReasonPaidUncountedPause is the pause reason (need_reconfirm) of an instance
+// whose paid step ran but whose charge could not be written. The month has
+// room (that step is what the ledger lacks), so a budget_ceiling pause would be
+// cleared by the next slot's new-month resume; this one holds until the
+// person confirms. OnCatalogLoad never clears it by itself (HoldsForPerson).
+const ReasonPaidUncountedPause = "needs to be confirmed again: a paid step's requests could not be recorded, so this month's paid-API total may be short; they are counted when CuliBox next starts"
+
+// HoldsForPerson says whether a need_reconfirm pause with this reason ends
+// only by the person's confirm, never by a catalog load or an upgrade.
+func HoldsForPerson(reason string) bool {
+	return reason == ReasonPaidCapsUnreadable || reason == ReasonPaidUncountedPause
+}
+
 // ReasonPaidUncounted is the reason of a step that ran and used its paid
 // source but whose charge could not be written (R14). Its row ends failed
 // with class crash, caps still set: the next start's sweep charges the caps
