@@ -130,6 +130,12 @@ func New(cfg Config) *Runner {
 	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth)}
 }
 
+// PrepareOpen readies an Open session over a copy of an agent step's kept
+// conversation (AgentExecutor.PrepareOpen). It runs no step and claims no run.
+func (r *Runner) PrepareOpen(ctx context.Context, req OpenRequest) (*OpenBox, error) {
+	return r.agent.PrepareOpen(ctx, req)
+}
+
 // Request asks for one run.
 type Request struct {
 	InstanceID string

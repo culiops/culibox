@@ -516,3 +516,84 @@ func TestOpenNeverBroker(t *testing.T) {
 		t.Errorf("mount targets = %v, want %v", dsts, want)
 	}
 }
+
+// Slice 1g, T5. The open folder has one root: the copy's, which made it. An
+// executor built over another data root (two sources for one path, T2 Minor 4)
+// still readies the folder the copy lives in, never one elsewhere.
+func TestOpenFolderRootIsTheCopys(t *testing.T) {
+	r := newOpenRig(t, nil)
+	elsewhere := t.TempDir()
+	r.agent.e.dataDir = elsewhere
+	b, err := r.agent.PrepareOpen(context.Background(), r.req(""))
+	if err != nil {
+		t.Fatalf("PrepareOpen with another executor root: %v", err)
+	}
+	dir := filepath.Dir(r.copy.Dir)
+	for _, n := range []string{"home", "agent"} {
+		if !exists(filepath.Join(dir, n)) {
+			t.Errorf("%s/ was not made in the copy's folder", n)
+		}
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Errorf("something was made under the executor's own root: %v", entries)
+	}
+	_ = b.Close()
+}
+
+// A session that never started: Abandon removes the box and the principal and
+// leaves the copy to its owner (the endpoint removes it); a later Close does
+// nothing more, and Abandon after Close does nothing either.
+func TestOpenAbandonKeepsTheCopyAndIsOnce(t *testing.T) {
+	r := newOpenRig(t, nil)
+	b := r.open("")
+	dir := filepath.Dir(r.copy.Dir)
+	if err := b.Abandon(); err != nil {
+		t.Fatal(err)
+	}
+	box := "ab-step-" + r.copy.ID
+	want := []string{
+		"rmbox " + box + " folder=true principal=true",
+		"rmstep step-" + r.copy.ID + " folder=true",
+	}
+	if got := r.events.list(); !slices.Equal(got, want) {
+		t.Fatalf("events = %v\nwant %v", got, want)
+	}
+	if !exists(dir) {
+		t.Error("Abandon removed the copy, which the caller owns")
+	}
+	_ = b.Abandon()
+	_ = b.Close()
+	if got := r.events.list(); len(got) != 2 {
+		t.Errorf("a later Close or Abandon ran again: %v", got)
+	}
+	if !exists(dir) {
+		t.Error("a Close after Abandon removed the copy (the first end decides)")
+	}
+}
+
+// The caller's context ends in the middle of the open (the browser went away
+// after the principal was made): the open fails, and the principal is still
+// removed (closeNet runs on a context that outlives the caller's).
+func TestOpenCancelledMidOpenRemovesThePrincipal(t *testing.T) {
+	r := newOpenRig(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	r.eg.onEnv = cancel // the principal exists; the caller goes away
+	b, err := r.agent.PrepareOpen(ctx, r.req(""))
+	if err == nil || b != nil {
+		t.Fatalf("PrepareOpen = %v, %v; want an error after the caller's context ended", b, err)
+	}
+	if r.eg.liveCount() != 0 {
+		t.Error("the principal is still live")
+	}
+	if !slices.Contains(r.eg.callList(), "remove step-"+r.copy.ID) {
+		t.Errorf("calls = %v, want the principal removed", r.eg.callList())
+	}
+	for _, ev := range r.events.list() {
+		if strings.HasPrefix(ev, "rmbox") {
+			t.Errorf("docker was called for a box that never started: %v", ev)
+		}
+	}
+	if !exists(filepath.Dir(r.copy.Dir)) {
+		t.Error("PrepareOpen removed the copy, which the caller owns")
+	}
+}

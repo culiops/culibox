@@ -51,7 +51,8 @@ type OpenRequest struct {
 	// Model is the step's model, "" for the account's default.
 	Model string
 	// Copy is the fresh copy of the kept conversation (CopyKeptConv). Its id
-	// names the box and the principal. PrepareOpen never removes it: on an
+	// names the box and the principal, and its data root is the open folder's
+	// one root (the executor's own is not used for it). PrepareOpen never removes it: on an
 	// error the caller does (RemoveOpenFolder is idempotent); after a success
 	// OpenBox.Close does.
 	Copy *OpenCopy
@@ -84,7 +85,15 @@ type OpenBox struct {
 // it only when it ends; then the principal (its tunnels are counted), then the
 // copy the box had mounted. A step that fails does not stop the next: the error
 // is reported, and the sweep catches the box.
-func (b *OpenBox) Close() error {
+func (b *OpenBox) Close() error { return b.end(true) }
+
+// Abandon is Close for a session that never started: the box and the principal
+// go, in the same order, but the copy stays, because its owner (the endpoint
+// that made it) removes it on the error it is given. It is the same one end as
+// Close: whichever comes first decides, and the other does nothing.
+func (b *OpenBox) Abandon() error { return b.end(false) }
+
+func (b *OpenBox) end(withCopy bool) error {
 	b.once.Do(func() {
 		ctx := context.Background()
 		var errs []error
@@ -92,16 +101,18 @@ func (b *OpenBox) Close() error {
 			errs = append(errs, fmt.Errorf("removing the open box: %w", err))
 		}
 		b.e.e.closeNet(ctx, b.net)
-		if err := b.copy.Remove(); err != nil {
-			errs = append(errs, fmt.Errorf("removing the open folder: %w", err))
+		if withCopy {
+			if err := b.copy.Remove(); err != nil {
+				errs = append(errs, fmt.Errorf("removing the open folder: %w", err))
+			}
 		}
 		b.err = errors.Join(errs...)
 	})
 	return b.err
 }
 
-// PrepareOpen readies an Open session. In order: the account's token (the
-// agent step's: only CLAUDE_CODE_OAUTH_TOKEN and the traffic switch), the
+// PrepareOpen readies an Open session. In order: the account's token (taken as
+// an agent step takes it: only the token and the traffic switch get through), the
 // egress layer up (Ready), the containment check (Verify), a principal whose
 // allowlist is exactly the agent's hosts (AddStep) bound to the box's name, its
 // env (StepEnv), the open folder's home and config (stepbox.PrepareOpen), and
@@ -154,7 +165,7 @@ func (a *AgentExecutor) PrepareOpen(ctx context.Context, req OpenRequest) (*Open
 		e.closeNet(ctx, sn)
 		return nil, redactedErr{err: err, token: token}
 	}
-	if err := stepbox.PrepareOpen(e.dataDir, req.Copy.ID, stepbox.OpenConfig{Agent: cfg}); err != nil {
+	if err := stepbox.PrepareOpen(req.Copy.dataDir, req.Copy.ID, stepbox.OpenConfig{Agent: cfg}); err != nil {
 		return fail(fmt.Errorf("runner: preparing the open folder: %w", err))
 	}
 	argv, env, err := runner.OpenArgs(ctx, stepbox.OpenBox{
@@ -164,6 +175,9 @@ func (a *AgentExecutor) PrepareOpen(ctx context.Context, req OpenRequest) (*Open
 	})
 	if err != nil {
 		return fail(fmt.Errorf("runner: the session's box could not be made: %w", err))
+	}
+	if err := ctx.Err(); err != nil { // the caller went away while it was readied: no session is started for nobody
+		return fail(fmt.Errorf("runner: the open was cancelled: %w", err))
 	}
 	return &OpenBox{
 		ID: req.Copy.ID, Name: name, Principal: sn.id,

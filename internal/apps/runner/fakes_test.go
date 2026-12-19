@@ -70,7 +70,8 @@ type fakeEgress struct {
 
 	readyErr, addErr, envErr, removeErr, countsErr error
 	verifyErr                                      error
-	verifies                                       int // Verify calls
+	verifies                                       int    // Verify calls
+	onEnv                                          func() // runs inside StepEnv (a test ends the caller's context there)
 }
 
 func newFakeEgress() *fakeEgress {
@@ -127,6 +128,9 @@ func (f *fakeEgress) StepEnv(ctx context.Context, id, pass string) ([]string, er
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log("env " + id)
+	if f.onEnv != nil {
+		f.onEnv()
+	}
 	if f.envErr != nil {
 		return nil, f.envErr
 	}
