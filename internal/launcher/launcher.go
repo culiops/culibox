@@ -1379,6 +1379,21 @@ func (l *AgentLauncher) baseEnv(policy string) map[string]string {
 	return curatedBase() // clean and login both start here
 }
 
+// CuratedEnv is the curated base a boxed session's command runs under (the
+// same curatedBase Build composes a boxed spawn from), as NAME=value sorted by
+// name. A caller that starts a boxed process without Build (an app's Open
+// session) uses it, so the daemon's own environment stays out of its abduco
+// server and docker CLI exactly as it stays out of a boxed session's.
+func CuratedEnv() []string {
+	base := curatedBase()
+	out := make([]string, 0, len(base))
+	for k, v := range base {
+		out = append(out, k+"="+v)
+	}
+	slices.Sort(out)
+	return out
+}
+
 func curatedBase() map[string]string {
 	out := map[string]string{}
 	for _, k := range cleanBaseVars {

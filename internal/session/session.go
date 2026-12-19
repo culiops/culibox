@@ -1213,6 +1213,12 @@ type Session struct {
 	releaseOnce sync.Once
 	// hostReleaseOnce is releaseOnce for a HostBroker session's socket and dir.
 	hostReleaseOnce sync.Once
+	// appOpen marks an app's Open session (appopen.go); nil for every other
+	// session. appOpenEnd is its End, run once through appOpenOnce
+	// (releaseAppOpen). Set before publication and never mutated.
+	appOpen     *AppOpenRecord
+	appOpenEnd  func()
+	appOpenOnce sync.Once
 
 	cmd  *exec.Cmd
 	ptmx *os.File
@@ -1763,6 +1769,9 @@ func (s *Session) Info() Info {
 	}
 	in.Reopening, in.ReopenErr = s.reopening, s.reopenErr
 	in.Egress = EgressMode(s.EgressNonce != "", s.Bindings().Any() && !s.egressLocked().applied.Open)
+	if s.appOpen != nil { // G4: its own step principal, the agent's hosts only (the apps layer's grant)
+		in.Egress = EgressMode(true, true)
+	}
 	in.EgressChange = s.egressChangeLocked()
 	in.BundleDrops = slices.Clone(s.BundleDrops)
 	in.HostDropped = slices.Clone(s.HostDropped)
@@ -4303,6 +4312,7 @@ func (m *Manager) watchRetention(id string, sess *Session) {
 			// and stop the box under a session we intend to recover.
 			m.releaseSessionBox(sess) // announces the exit scan first (handbackBegin), whichever path releases
 			m.releaseSessionHost(sess)
+			m.releaseAppOpen(sess)
 			m.brokerRevoke(sess)
 			// The box's meet no longer counts this session (#95): a widening
 			// it held back applies now, not after the retention.
@@ -4336,6 +4346,9 @@ func (m *Manager) watchRetention(id string, sess *Session) {
 			})
 		case <-sess.detachedCh: // agent alive, pipe lost → keep listed for restart recovery
 			sess.takeHandbackEnd()() // a Kill racing the detach may have announced a scan that will not run
+			if sess.appOpen != nil { // G6: a restart cannot recover an app's Open session, so it ends now
+				_ = m.KillAs(id, "culibox")
+			}
 			return
 		}
 		select {
@@ -4467,6 +4480,9 @@ func (m *Manager) List() []Info {
 			i.RestartBlocked = m.restartBlockedLocked(s)
 			i.AgentPrompt = launcher.AcceptsPrompt(s.Bin)
 			i.Resumable = i.Exited && resumeFor(s.Runtime, s.Bin, s.claudeSID(), s.Exclusive) != ""
+			if s.appOpen != nil { // G3: no Restart, no resume (restartCounted refuses it)
+				i.RestartBlocked, i.Resumable = ErrNotRestartable.Error(), false
+			}
 			if costSrc != nil && i.Claude {
 				ids, complete := s.conversations()
 				histories[i.ID] = history{ids, complete}
@@ -4767,6 +4783,7 @@ func (m *Manager) removeSession(id string, s *Session) {
 	// (both here and there) still counts exactly one release.
 	m.releaseSessionBox(s)
 	m.releaseSessionHost(s)
+	m.releaseAppOpen(s)
 }
 
 // Reconcile rebuilds the registry from surviving abduco sessions after a daemon
@@ -4811,6 +4828,7 @@ func (m *Manager) Reconcile() error {
 		// comes back below as a stopped or ended row (a reboot killed its agent).
 		meta = sc.all()
 	}
+	aliveIDs = m.endAppOpenRecords(sc, meta, aliveSet, aliveIDs) // G5: an app's Open session never comes back
 
 	// Adopt every surviving box BEFORE attaching anything. Attaching can fail,
 	// and Reconcile deliberately leaves such an abduco session running for a

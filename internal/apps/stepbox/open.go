@@ -153,7 +153,10 @@ func (f *Folder) writeHomeState() error {
 // fresh), conv/ (the conversation copy, at the session layout's path), agent/
 // (the pinned config, read-only) and the trust bundle. No app, in, state, out
 // or broker bind exists. The values of Env and Egress go only into the returned
-// env (the CLI's own plus the values), as Exec.Run builds it; argv has names.
+// env, which is those values and nothing else; argv has names. The session layer
+// runs the CLI under the curated base a boxed session gets (launcher.CuratedEnv)
+// plus this env, so the daemon's own environment never sits in the long-lived
+// abduco server and CLI (HOME, on that base, finds the colima context).
 //
 // It makes the mountpoints in the home (so docker does not make them as root).
 // The folder must have been through PrepareOpen. The caller runs the argv under
@@ -202,7 +205,7 @@ func (r *Runner) OpenArgs(ctx context.Context, o OpenBox) (argv, env []string, e
 		mounts: pl.mounts, envNames: pl.names, argv: o.Argv,
 		attach: []string{"-i", "-t"}, labelKey: LabelOpen, appInstance: o.AppInstance,
 	}))
-	return argv, append(os.Environ(), pl.env...), nil
+	return argv, slices.Clone(pl.env), nil
 }
 
 // RemoveBox force-removes the open box called name (docker rm -f) on a fresh

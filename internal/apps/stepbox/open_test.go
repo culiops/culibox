@@ -246,9 +246,15 @@ func TestOpenArgsEnvByNameOnly(t *testing.T) {
 			t.Errorf("value %q is not in the docker CLI's env", kv)
 		}
 	}
-	// The CLI's own env stays (HOME finds the colima context on macOS).
-	if len(os.Environ()) > 0 && len(env) < len(os.Environ()) {
-		t.Errorf("env %d entries, want os.Environ() plus the values", len(env))
+	// Only the values: the daemon's own env is not handed on (the session
+	// layer adds the curated base a boxed session gets, HOME included).
+	t.Setenv("CULIBOX_T3_DAEMON_ONLY", "x")
+	_, env = openArgs(t, r, openBox(id))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(names, name) {
+			t.Errorf("env holds %q, which is no -e name of the box", kv)
+		}
 	}
 	// Names off the allow-list refuse the box, as they refuse a step.
 	bad := openBox(id)

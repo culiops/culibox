@@ -66,8 +66,8 @@ type OpenBox struct {
 	// Name is the box's name and Principal its egress principal's id.
 	Name, Principal string
 	// Argv is the whole docker CLI argv (the absolute docker binary first) and
-	// Env the CLI's env (its own plus the values of the -e names). Values are
-	// never in Argv.
+	// Env the values of its -e names (NAME=value), never in Argv; the session
+	// layer adds the curated base the CLI runs under (session.AppOpenSpec.Env).
 	Argv, Env []string
 
 	e    *AgentExecutor
