@@ -1,6 +1,7 @@
 package credtemplates
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -283,7 +284,7 @@ func TestAtlassianLabels(t *testing.T) {
 		if tpl.ID != "atlassian" {
 			continue
 		}
-		if len(tpl.Fields) != 2 || tpl.Fields[0].Label != "Site address (https://your-site.atlassian.net)" ||
+		if len(tpl.Fields) != 4 || tpl.Fields[0].Label != "Site address (https://your-site.atlassian.net)" ||
 			tpl.Fields[1].Label != "Email" || !slices.Equal(tpl.Values, []string{"API token"}) {
 			t.Errorf("labels: %+v %v", tpl.Fields, tpl.Values)
 		}
@@ -316,6 +317,94 @@ func TestAtlassianRejectsBadInput(t *testing.T) {
 		f["kind"] = "classic" // the kind is not what these inputs get wrong
 		if _, err := Build("atlassian", "atl", "", false, f); err == nil {
 			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func formOf(t *testing.T, id string) Template {
+	t.Helper()
+	for _, tpl := range All() {
+		if tpl.ID == id {
+			return tpl
+		}
+	}
+	t.Fatalf("no %s template", id)
+	return Template{}
+}
+
+func TestRecipeFormKinds(t *testing.T) {
+	tpl := formOf(t, "atlassian")
+	var keys []string
+	for _, f := range tpl.Fields {
+		keys = append(keys, f.Key)
+	}
+	if !slices.Equal(keys, []string{"url", "email", "kind", "cloud_id"}) {
+		t.Fatalf("field order: %v", keys)
+	}
+	kind := tpl.Fields[2]
+	if kind.Label != "Token kind" || kind.Kind != "select" || kind.When != nil {
+		t.Errorf("kind field: %+v", kind)
+	}
+	wantOpts := []Option{{"detect", "Detect"}, {"classic", "Classic API token"},
+		{"jira-scoped", "Scoped API token for Jira"}, {"confluence-scoped", "Scoped API token for Confluence"}}
+	if !slices.Equal(kind.Options, wantOpts) {
+		t.Errorf("kind options: %+v", kind.Options)
+	}
+	cid := tpl.Fields[3]
+	if cid.Kind != "text" || cid.Label != "Cloud ID (from https://<site>/_edge/tenant_info)" || len(cid.Options) != 0 {
+		t.Errorf("cloud_id field: %+v", cid)
+	}
+	if cid.When == nil || cid.When.Key != "kind" || !slices.Equal(cid.When.Values, []string{"jira-scoped", "confluence-scoped"}) {
+		t.Errorf("cloud_id when: %+v", cid.When)
+	}
+	if !strings.HasPrefix(tpl.ValueHint, "Scoped tokens are recommended.") {
+		t.Errorf("value hint: %q", tpl.ValueHint)
+	}
+	// The recipe's own fields stay as they were, with no kind condition.
+	if tpl.Fields[0].When != nil || tpl.Fields[1].When != nil {
+		t.Errorf("recipe fields gained a condition: %+v %+v", tpl.Fields[0], tpl.Fields[1])
+	}
+}
+
+func TestRecipeFormHints(t *testing.T) {
+	r := config.TokenRecipe{
+		Value:  config.RecipeValue{Label: "Token", Env: []string{"X_TOKEN"}, Hint: "paste it"},
+		Fields: []config.RecipeField{{Key: "url", Label: "Site", Kind: config.RecipeURL, Hint: "with https"}, {Key: "org", Label: "Org", Kind: config.RecipeText}},
+	}
+	tpl := RecipeForm(r, "", "x", "X")
+	if tpl.ValueHint != "paste it" || tpl.Fields[0].Hint != "with https" || tpl.Fields[1].Hint != "" {
+		t.Errorf("hints: %q %+v", tpl.ValueHint, tpl.Fields)
+	}
+	b, err := json.Marshal(RecipeForm(config.TokenRecipe{Value: config.RecipeValue{Label: "T"}, Fields: []config.RecipeField{{Key: "a", Label: "A", Kind: config.RecipeText}}}, "", "x", "X"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "hint") {
+		t.Errorf("empty hints must drop out of the JSON: %s", b)
+	}
+	b, _ = json.Marshal(tpl)
+	if !strings.Contains(string(b), `"value_hint":"paste it"`) || !strings.Contains(string(b), `"hint":"with https"`) {
+		t.Errorf("hint JSON: %s", b)
+	}
+}
+
+// Sentry and Grafana have no kinds: their forms are what they were, plus the
+// value hint.
+func TestRecipeFormWithoutKindsHasNoKindField(t *testing.T) {
+	for _, id := range []string{"sentry", "grafana"} {
+		tpl := formOf(t, id)
+		for _, f := range tpl.Fields {
+			if f.Key == "kind" || f.Key == "cloud_id" {
+				t.Errorf("%s gained field %q", id, f.Key)
+			}
+		}
+		if tpl.ValueHint == "" {
+			t.Errorf("%s has no value hint", id)
+		}
+		if id == "grafana" {
+			if len(tpl.Fields) != 1 || tpl.Fields[0].Key != "url" {
+				t.Errorf("grafana fields: %+v", tpl.Fields)
+			}
 		}
 	}
 }

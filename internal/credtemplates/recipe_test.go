@@ -55,8 +55,14 @@ func TestRecipeTilesAreDerived(t *testing.T) {
 		if len(tile.Values) != 1 || tile.Values[0] != sr.Recipe.Value.Label {
 			t.Errorf("%s: values %v, want the recipe's value label", id, tile.Values)
 		}
-		if len(tile.Fields) != len(sr.Recipe.Fields) {
-			t.Fatalf("%s: %d fields, want %d", id, len(tile.Fields), len(sr.Recipe.Fields))
+		// A recipe with kinds adds the kind select and a field per lookup after
+		// the recipe's own fields (TestRecipeFormKinds); the rest are one to one.
+		wantFields := len(sr.Recipe.Fields)
+		if len(sr.Recipe.Kinds) > 0 {
+			wantFields += 1 + len(sr.Recipe.Lookups)
+		}
+		if len(tile.Fields) != wantFields {
+			t.Fatalf("%s: %d fields, want %d", id, len(tile.Fields), wantFields)
 		}
 		for i, f := range sr.Recipe.Fields {
 			kind := f.Kind
@@ -82,8 +88,9 @@ func TestRecipePlainRefusalExample(t *testing.T) {
 
 // The tiles as the Go literals of base bbbca25b had them (catalog.go before
 // #448). A label typo in the shipped recipes shows here; comparing a tile with
-// the recipe it came from would not. The one addition is the sentry url's `when`
-// (the form used to hard-code it by id).
+// the recipe it came from would not. The additions are the sentry url's `when`
+// (the form used to hard-code it by id) and, with #460, the value hint of each
+// tile and the atlassian kind select and cloud ID field.
 func TestRecipeTilesMatchTheOldLiterals(t *testing.T) {
 	type opt = Option
 	type fld = Field
@@ -91,18 +98,23 @@ func TestRecipeTilesMatchTheOldLiterals(t *testing.T) {
 		provider, label string
 		values          []string
 		fields          []fld
+		valueHint       string
 	}{
 		"sentry": {"sentry", "Sentry", []string{"Auth token"}, []fld{
 			{Key: "region", Label: "Region", Kind: "select", Options: []opt{{"us", "US (us.sentry.io)"}, {"eu", "EU (de.sentry.io)"}, {"self", "Self-hosted"}}},
 			{Key: "url", Label: "Self-hosted URL (https://sentry.example.com)", Kind: "url", When: &Cond{Key: "region", Values: []string{"self"}}},
-		}},
+		}, library.ShippedRecipes()["sentry"].Recipe.Value.Hint},
 		"grafana": {"grafana", "Grafana", []string{"Service account token"}, []fld{
 			{Key: "url", Label: "Stack URL (https://<stack>.grafana.net)", Kind: "url"},
-		}},
+		}, library.ShippedRecipes()["grafana"].Recipe.Value.Hint},
 		"atlassian": {"atlassian", "Atlassian", []string{"API token"}, []fld{
 			{Key: "url", Label: "Site address (https://your-site.atlassian.net)", Kind: "url"},
 			{Key: "email", Label: "Email", Kind: "text"},
-		}},
+			{Key: "kind", Label: "Token kind", Kind: "select", Options: []opt{{"detect", "Detect"}, {"classic", "Classic API token"},
+				{"jira-scoped", "Scoped API token for Jira"}, {"confluence-scoped", "Scoped API token for Confluence"}}},
+			{Key: "cloud_id", Label: "Cloud ID (from https://<site>/_edge/tenant_info)", Kind: "text",
+				When: &Cond{Key: "kind", Values: []string{"jira-scoped", "confluence-scoped"}}},
+		}, library.ShippedRecipes()["atlassian"].Recipe.Value.Hint},
 	}
 	for id, w := range want {
 		var tile Template
@@ -112,7 +124,7 @@ func TestRecipeTilesMatchTheOldLiterals(t *testing.T) {
 			}
 		}
 		got, _ := json.Marshal(tile)
-		exp, _ := json.Marshal(Template{ID: id, Provider: w.provider, Label: w.label, Group: "tokens", Values: w.values, Fields: w.fields})
+		exp, _ := json.Marshal(Template{ID: id, Provider: w.provider, Label: w.label, Group: "tokens", Values: w.values, Fields: w.fields, ValueHint: w.valueHint})
 		if string(got) != string(exp) {
 			t.Errorf("%s tile:\n got  %s\n want %s", id, got, exp)
 		}

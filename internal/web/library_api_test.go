@@ -1564,3 +1564,34 @@ func TestLibraryAPIListsACatalogAppReadOnly(t *testing.T) {
 		t.Errorf("an app has no update: %d %s", w.Code, w.Body)
 	}
 }
+
+// The Library token step and the Credentials tile are one form, so a recipe
+// with kinds shows the kind select, the cloud ID field and the hints in both
+// (#460).
+func TestLibraryEntryViewTokenFormHasKinds(t *testing.T) {
+	var atl library.Entry
+	for _, e := range library.Shipped() {
+		if e.Name == "atlassian" {
+			atl = e
+		}
+	}
+	v := libraryView(atl, nil)
+	if v.TokenForm == nil {
+		t.Fatal("shipped atlassian has no token_form")
+	}
+	var tile credtemplates.Template
+	for _, c := range credtemplates.All() {
+		if c.ID == "atlassian" {
+			tile = c
+		}
+	}
+	if !reflect.DeepEqual(*v.TokenForm, tile) {
+		t.Fatalf("token_form differs from the tile:\n got %+v\nwant %+v", v.TokenForm, tile)
+	}
+	b, _ := json.Marshal(v)
+	for _, want := range []string{`"key":"kind"`, `"value":"detect"`, `"key":"cloud_id"`, `"when":{"key":"kind","values":["jira-scoped","confluence-scoped"]}`, `"value_hint":`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("token_form lacks %s: %s", want, b)
+		}
+	}
+}
