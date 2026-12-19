@@ -585,6 +585,9 @@ func errTemplateLocked(name, template string) error {
 	return fmt.Errorf("token %q was created from the %s template: only its label, description, prod flag and value can change; delete it and create it again to change anything else", name, template)
 }
 
+// errKindIsServerSet refuses a client-sent token kind (#460).
+var errKindIsServerSet = errors.New("a token's kind is set by CuliBox when it is made from a recipe; it cannot be sent or changed here")
+
 // sameProviderFields reports whether a and b agree on everything a template
 // sets. nil and empty lists are the same.
 func sameProviderFields(a, b config.StaticToken) bool {
@@ -645,6 +648,9 @@ func (c *CredentialManager) PutTokens(entries []config.StaticToken, values map[s
 			own = old.Value
 			if old.Template != e.Template || (old.Template != "" && !sameProviderFields(*old, e)) {
 				return errTemplateLocked(e.Name, old.Template)
+			}
+			if old.Kind != e.Kind {
+				return fmt.Errorf("token %q: %w", e.Name, errKindIsServerSet)
 			}
 			if e.Value == (config.KeyRef{}) {
 				e.Value = old.Value // an edit that names no value keeps the reference

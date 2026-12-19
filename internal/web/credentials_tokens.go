@@ -129,6 +129,13 @@ func (s *Server) credTokenSave(w http.ResponseWriter, r *http.Request, name stri
 		return
 	}
 	entry := req.Entry
+	if create && entry.Kind != "" {
+		// The kind is set by CuliBox from a shipped recipe, never by a client
+		// (#460): on a hand-made token it means nothing and would put the
+		// credentials file at version 2. An edit is checked in PutTokens.
+		writeErr(w, http.StatusBadRequest, errKindIsServerSet.Error())
+		return
+	}
 	if !create {
 		if entry.Name == "" {
 			entry.Name = name

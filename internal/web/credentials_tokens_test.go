@@ -1068,3 +1068,74 @@ func TestSameProviderFieldsCoversKind(t *testing.T) {
 		t.Error("a changed Kind passes sameProviderFields")
 	}
 }
+
+// #460: only the server sets a token's kind. A client cannot send one on a
+// hand-made create (it would put the credentials file at version 2 for nothing)
+// or change it on an edit; sending the saved kind back unchanged still works.
+func TestClientCannotSetTokenKind(t *testing.T) {
+	a := newTokenRoutes(t)
+	e := tok("hand", "HAND_TOKEN")
+	e.Kind = "scoped"
+	code, _, raw := a.call("POST", pathTokens, jsonBody(t, map[string]any{"entry": e, "value": "v"}))
+	if code != 400 || !strings.Contains(raw, "kind") {
+		t.Fatalf("create with a kind: %d %s", code, raw)
+	}
+	if len(a.fx.vals.m) != 0 || len(a.fx.file(t).StaticTokens) != 0 {
+		t.Fatalf("a refused create left something: %v", a.fx.vals.m)
+	}
+
+	e.Kind = ""
+	if code, _, raw := a.call("POST", pathTokens, jsonBody(t, map[string]any{"entry": e, "value": "v"})); code != 201 {
+		t.Fatalf("create without a kind: %d %s", code, raw)
+	}
+	cur := a.fx.file(t).StaticTokens[0]
+	bad := cur.Clone()
+	bad.Kind = "scoped"
+	if code, _, raw := a.call("PUT", pathTokens+"/hand", jsonBody(t, map[string]any{"entry": bad})); code != 400 || !strings.Contains(raw, "kind") {
+		t.Fatalf("edit that sets a kind: %d %s", code, raw)
+	}
+	if b, _ := os.ReadFile(credfile.Path(a.fx.dir)); strings.Contains(string(b), `"version"`) || strings.Contains(string(b), `"kind"`) {
+		t.Fatalf("a refused edit changed the file: %s", b)
+	}
+	// An edit that sends the saved kind back unchanged is fine.
+	ok := cur.Clone()
+	ok.Label = "renamed"
+	if code, _, raw := a.call("PUT", pathTokens+"/hand", jsonBody(t, map[string]any{"entry": ok})); code != 200 {
+		t.Fatalf("edit with the saved kind: %d %s", code, raw)
+	}
+}
+
+// A token that already has a kind (made by the server) keeps it across an edit
+// that sends it back, and refuses an edit that changes or drops it.
+func TestSavedTokenKindIsKeptOrRefused(t *testing.T) {
+	a := newTokenRoutes(t)
+	seed := tok("sc", "SC_TOKEN")
+	seed.Kind = "scoped"
+	// The server-built path (no client body) keeps the kind it was given.
+	if err := a.fx.cm.PutTokens([]config.StaticToken{seed}, map[string][]byte{"sc": []byte("v")}, true); err != nil {
+		t.Fatal(err)
+	}
+	seed = a.fx.file(t).StaticTokens[0]
+	if seed.Kind != "scoped" {
+		t.Fatalf("saved kind = %q", seed.Kind)
+	}
+
+	ok := seed.Clone()
+	ok.Label = "kept"
+	if code, _, raw := a.call("PUT", pathTokens+"/sc", jsonBody(t, map[string]any{"entry": ok})); code != 200 {
+		t.Fatalf("edit with the saved kind: %d %s", code, raw)
+	}
+	if got := a.fx.file(t).StaticTokens[0].Kind; got != "scoped" {
+		t.Fatalf("kind after the edit = %q", got)
+	}
+	for name, kind := range map[string]string{"dropped": "", "changed": "other"} {
+		bad := seed.Clone()
+		bad.Kind = kind
+		if code, _, raw := a.call("PUT", pathTokens+"/sc", jsonBody(t, map[string]any{"entry": bad})); code != 400 {
+			t.Errorf("%s: %d %s", name, code, raw)
+		}
+	}
+	if got := a.fx.file(t).StaticTokens[0].Kind; got != "scoped" {
+		t.Fatalf("kind after refused edits = %q", got)
+	}
+}

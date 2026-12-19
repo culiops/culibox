@@ -106,7 +106,7 @@ Limits:
 
 ## A scoped token makes credentials.json version 2
 
-From this version a static token records which kind it was made as, and `credentials.json` is written as format version 2 while at least one token has a kind other than the default one (a scoped token). Every other file stays at version 1, without a `version` key, so a rollback keeps it. An older build loads no credentials from a version 2 file (the Credentials screen goes read-only, and the message names the file and the version) until you remove the scoped tokens in this build, which writes the file as version 1 again, or upgrade again. Nothing in the file is lost: the older build never rewrites it.
+From this version a static token records which kind it was made as, and `credentials.json` is written as format version 2 while at least one token has a kind other than the default one (a scoped token). A `credentials.json` without scoped tokens stays at version 1, without a `version` key, so a rollback keeps it. An older build loads nothing from a version 2 file: not the tokens, and not the AWS connections or GitHub Apps in the same file either, so none of them reaches a box. The Credentials screen goes read-only, and the message names the file and the version. This lasts until you remove the scoped tokens in this build, which writes the file as version 1 again, or upgrade again. Nothing in the file is lost: the older build never rewrites it.
 
 ## Library skills carry the `culibox-library:` prefix
 

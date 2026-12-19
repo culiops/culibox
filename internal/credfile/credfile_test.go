@@ -430,7 +430,6 @@ func TestWriteVersion(t *testing.T) {
 
 func TestRewriteKeepsFutureVersion(t *testing.T) {
 	old := FormatVersion
-	FormatVersion = 2
 	defer func() { FormatVersion = old }()
 	dir := t.TempDir()
 	scoped := tok("a", storeRef("a"))
@@ -545,9 +544,16 @@ func TestLoadRefusesVersion3(t *testing.T) {
 	}
 }
 
-func TestFormatVersionIsTwo(t *testing.T) {
-	if FormatVersion != 2 {
-		t.Fatalf("FormatVersion = %d, want 2 (a token kind decides an MCP leave-out)", FormatVersion)
+// The RULE at FormatVersion: a bump alone does nothing, because Save writes
+// neededVersion. This builds a file that uses every version-raising feature; add
+// each new one here. It fails when FormatVersion is raised without neededVersion
+// learning the new key (or the other way round).
+func TestNeededVersionReachesFormatVersion(t *testing.T) {
+	scoped := tok("a", storeRef("a"))
+	scoped.Kind = "scoped" // version 2 (#460)
+	all := File{StaticTokens: []config.StaticToken{scoped}}
+	if got := all.neededVersion(); got != FormatVersion {
+		t.Errorf("a file using every version-raising feature needs version %d, FormatVersion is %d: teach neededVersion the new key (see the RULE at FormatVersion)", got, FormatVersion)
 	}
 }
 
