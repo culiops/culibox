@@ -519,6 +519,13 @@ func (r TokenRecipe) validateKinds(keys map[string]*RecipeField, fieldConfig map
 	if keys[RecipeKindKey] != nil {
 		return bad("field key %q is reserved for the kind", RecipeKindKey)
 	}
+	// Hosts come only from the kinds (Hosts, FieldHosts): a field that opened
+	// its host for every kind would give a scoped token the site's egress.
+	for _, f := range r.Fields {
+		if f.Hosts {
+			return bad("field %q sets hosts: a recipe with kinds takes its hosts from the kinds only", f.Key)
+		}
+	}
 	for i, k := range r.Kinds {
 		if !recipeKindIDRe.MatchString(k.ID) || k.ID == RecipeKindDetect {
 			return bad("kind id %q must be lowercase letters, digits, _ and -, and not %q", k.ID, RecipeKindDetect)

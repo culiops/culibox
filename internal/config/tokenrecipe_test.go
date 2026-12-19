@@ -184,6 +184,7 @@ func TestRecipeKindsRefusals(t *testing.T) {
 			r.Fields = append(r.Fields, RecipeField{Key: "region", Label: "Region", Name: "region", Kind: "select",
 				Options: []RecipeOption{{Value: "a", Label: "A", Hosts: []string{"a.example.com"}}}})
 		}},
+		{"a url field that sets hosts", func(r *TokenRecipe) { r.Fields[0].Hosts = true }},
 		{"a field keyed kind", func(r *TokenRecipe) { r.Fields[1].Key = "kind" }},
 		{"a kind with no label", func(r *TokenRecipe) { r.Kinds[1].Label = "" }},
 		{"a kind with no env", func(r *TokenRecipe) { r.Kinds[1].Env = nil }},
