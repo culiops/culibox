@@ -1084,7 +1084,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		projects: pm,
 		headless: lnch.HeadlessReady,
 		auth:     lnch, audit: storeAudit, catalog: catalog.Default(), logf: log.Printf,
-		opens: mgr, // after mgr.Reconcile, which dropped every Open session
+		opens: mgr, sessions: mgr, // after mgr.Reconcile, which dropped every Open session
 	})
 
 	rateLimitsFile := cfg.RateLimitsFile

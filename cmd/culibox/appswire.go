@@ -195,6 +195,9 @@ type appsDeps struct {
 	// live ones the sweep must not take, and the ending of them at a stop. nil
 	// = no session layer (tests): none is live, and none is ended.
 	opens appOpens
+	// sessions starts and ends an Open session (*session.Manager); nil = the
+	// page cannot offer Open session.
+	sessions openSessions
 	// ticker makes the periodic passes' tickers (tests); nil = time.NewTicker.
 	ticker func(time.Duration) (<-chan time.Time, func())
 }
@@ -317,6 +320,9 @@ func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit in
 	if e.Svc != nil {
 		w.Store = e.Store
 	}
+	if e.openWired() {
+		w.OpenSession = e.openSession // the page offers Open session only when it can start
+	}
 	if appsFixture != nil {
 		appsFixture.Web(w) // nil in every normal build (appsfixture_hook.go)
 	}
@@ -382,12 +388,23 @@ type appsEngine struct {
 	done   chan struct{} // closed when the scheduler and the passes returned
 
 	// opens ends the Open sessions at a stop; the gate keeps a new one from
-	// starting once the stop has begun (admitOpen, stopOpens).
+	// starting once the stop has begun (withOpenAdmitted, endOpens).
 	opens       appOpens
 	openMu      sync.Mutex
 	openStopped bool
 	openFlight  sync.WaitGroup // admitted opens not yet done
 	openWait    time.Duration  // how long endOpens waits for them; 0 = appsStopWait
+
+	// The seam that starts an Open session (appsopenseam.go): the runner's
+	// part, the session layer, the open folder's disk watch, and the limits it
+	// starts for each session (openGo counts their goroutines). openMax is the
+	// time limit (0 = stepbox.OpenMaxTime). nil parts = no seam: the page is
+	// never told it may offer Open session.
+	openPrep openPrepare
+	openSess openSessions
+	openDisk openDiskWatch
+	openMax  time.Duration
+	openGo   sync.WaitGroup
 }
 
 // startApps opens the apps store and starts the engine. Before the scheduler
@@ -404,6 +421,9 @@ func startApps(d appsDeps) *appsEngine {
 	}
 	logf := d.logf
 	e := &appsEngine{logf: logf, done: make(chan struct{}), ticker: d.ticker, deps: d, opens: d.opens}
+	if d.sessions != nil {
+		e.openSess = d.sessions
+	}
 	if e.ticker == nil {
 		e.ticker = func(p time.Duration) (<-chan time.Time, func()) {
 			t := time.NewTicker(p)
@@ -489,7 +509,11 @@ func startApps(d appsDeps) *appsEngine {
 			sb = nil
 		} else {
 			parts.run.Box, parts.run.Store = sb, st
-			e.runner = runner.New(parts.run)
+			rn := runner.New(parts.run)
+			e.runner = rn
+			// Open session runs over the same step box runner, the real one
+			// (a box layer without OpenArgs would refuse every open).
+			e.openPrep, e.openDisk = realPrepare(rn), sb.WatchOpenDisk
 		}
 	}
 	// Leftovers of a CuliBox that stopped mid-run, before any new run can make
@@ -584,7 +608,7 @@ func (e *appsEngine) retention(ctx context.Context, st *store.Store, dataDir str
 // more (the scheduler is halted, a Run now is refused) and the running runs
 // and the background passes are cancelled; what they still do is waited for
 // in a goroutine (Wait). Safe to call more than once. It also stops new Open
-// sessions (admitOpen refuses from the moment Begin returns), and the goroutine
+// sessions (withOpenAdmitted refuses from the moment Begin returns), and the goroutine
 // ends the live ones (endOpens) before Wait reports the engine stopped, so they
 // are gone before egress stops.
 func (e *appsEngine) Begin() {
