@@ -20,9 +20,9 @@ Some services have no short-lived credential to mint: Grafana service-account to
 
 What detection does, in order:
 
-1. For a site ending in `.atlassian.net`, it reads the Cloud ID from `https://<site>/_edge/tenant_info`. That request carries no token. For any other site address the form asks for the Cloud ID when you choose a scoped kind by hand.
+1. For a site ending in `.atlassian.net`, it reads the Cloud ID from `https://<site>/_edge/tenant_info`. That request carries no token. The form asks you for the Cloud ID instead when the site is not on `.atlassian.net`, when that lookup fails, or after a failed Detect, once you choose a scoped kind by hand.
 2. It tries the token: as a classic token at your site (`/rest/api/2/myself`, then `/wiki/rest/api/user/current`), then as a Jira-scoped token and a Confluence-scoped token through `api.atlassian.com`. The first request that succeeds decides the kind.
-3. If none succeeds, nothing is saved. The form says what each try came back with, one line each, and you choose the kind yourself and save again.
+3. If none succeeds, nothing is saved. The form says what the tries came back with, one line for each kind of answer (a 401 from every host is one line). The token stays in its field: you choose the kind yourself, enter the Cloud ID if the form asks for it, and save again. A kind you choose by hand is saved without the token being tried.
 
 Every one of these requests is limited the same way:
 
@@ -36,18 +36,19 @@ Every one of these requests is limited the same way:
 What a saved token carries:
 
 - Every new Atlassian token also sets `ATLASSIAN_SITE_URL` to your site address. `CONFLUENCE_URL` always ends in `/wiki`.
-- A scoped token opens `api.atlassian.com` for the boxes that bind it. Every Atlassian customer shares that host, so it is the same kind of opening as `sentry.io` or `api.github.com`: the box can reach the host, and the token decides which site it can read (see [Security](SECURITY.md#known-limits)).
-- A Jira-scoped token starts the Library Atlassian server with the Jira tools only.
-- A Confluence-scoped token leaves the Library Atlassian server out, and the start note says so: `mcp-atlassian` cannot read Confluence with a scoped token. Use the CLI instead, with the `CONFLUENCE_URL` the token sets:
+- A scoped token opens `api.atlassian.com` for the boxes that bind it. Every Atlassian customer shares that host, so it is the same kind of opening as `sentry.io` or `api.github.com`. It cuts both ways. A scoped token gives an agent less power over your data than a classic one, which has your whole account's power. But the box's proxy filters by hostname only, so a box bound to a scoped token can reach `api.atlassian.com` for any site, and anything the agent carries or is fed (a prompt injection, for example) can use it to send data to someone else's Atlassian. A classic token on `your-site.atlassian.net` opens only your site. See [Security](SECURITY.md#known-limits).
+- A Jira-scoped token starts the Library Atlassian server with the Jira tools only (not measured with a real token).
+- A Confluence-scoped token leaves the Library Atlassian server out, and the start note says so: `mcp-atlassian` cannot read Confluence with a scoped token (from its code, not measured with a real token). Use the CLI instead, with the `CONFLUENCE_URL` the token sets:
 
 ```text
-agentbox-env confluence-scoped -- sh -c 'curl -s -u "$CONFLUENCE_USERNAME:$CONFLUENCE_API_TOKEN" "$CONFLUENCE_URL/rest/api/search?cql=type=page"'
+agentbox-env confluence-prod -- sh -c 'curl -sf -u "$CONFLUENCE_USERNAME:$CONFLUENCE_API_TOKEN" "$CONFLUENCE_URL/rest/api/search?cql=type=page"'
 ```
 
-Replacing a token's value (Edit, **Replace the value**) runs detection again. If the new value is of another kind, it is saved as that kind and the form says so in one line. A classic token on a custom domain cannot become a scoped one this way, because the edit has no Cloud ID field: delete the token and add it again.
+The search path `/rest/api/search` through the gateway with a scoped token is from Atlassian's documentation and has not been measured with a real token.
+
+Replacing a token's value (Edit, **Replace the value**) runs detection again for a token made from the Atlassian template; a token made before templates existed is edited with no check. If the new value is of another kind, it is saved as that kind and the form says so in one line. If the check fails, the old value is kept. A classic token on a custom domain cannot become a scoped one this way, because the edit has no Cloud ID field: delete the token and add it again.
 
 Two other providers warn at save, from the token's first characters only: a Sentry organization token (`sntrys_`, it can do CI work only and cannot read issues) and a Grafana Cloud access policy token (`glc_`, the Grafana server needs a service account token, `glsa_`). They are saved, with the warning shown.
-
 
 An entry can also be declared in `config.json`, which is read at daemon start, so adding or editing one needs a restart. The Credentials screen lists it as defined in `config.json` and does not edit or delete it. This is the only way to use a token file, the daemon's environment, an MCP server or a private egress host. Put the token in a file owned by the user that runs CuliBox, a regular file (not a symlink) with mode `0600` or tighter, in the daemon's own environment, or in the store. The full entry:
 
