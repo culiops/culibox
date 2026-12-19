@@ -787,3 +787,41 @@ func TestAppOpenInfoMarksTheKind(t *testing.T) {
 		t.Fatalf("listed AppOpen: open %v, ordinary %v", byID[s.ID].AppOpen, byID[o.ID].AppOpen)
 	}
 }
+
+// The page groups rows by workspace_root, so an Open session carries its project's
+// folder for display only (G5 review, Important 1). Cwd stays empty: the boxed-workspace
+// registry reads Cwd, so nothing is seeded, and the sidecar holds no root (the record is
+// dropped at boot).
+func TestSpawnAppOpenDisplaysItsProjectsWorkspaceRoot(t *testing.T) {
+	m, _, path := appOpenManager(t, fakeLauncher{}, time.Minute)
+	spec := appOpenSpec("proj", func() {})
+	spec.WorkspaceRoot = "/home/u/work/proj"
+	s, err := m.SpawnAppOpen(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in Info
+	for _, i := range m.List() {
+		if i.ID == s.ID {
+			in = i
+		}
+	}
+	if in.WorkspaceRoot != "/home/u/work/proj" || s.Info().WorkspaceRoot != "/home/u/work/proj" {
+		t.Errorf("workspace_root = %q, want the project's folder", in.WorkspaceRoot)
+	}
+	if in.Cwd != "" {
+		t.Errorf("cwd = %q, want none", in.Cwd)
+	}
+	if got := m.BoxedCwds(); len(got) != 0 {
+		t.Errorf("BoxedCwds = %v: the boxed-workspace registry would be seeded", got)
+	}
+	rec := readSidecarJSON(t, path)[s.ID]
+	if _, has := rec["workspace_root"]; has {
+		t.Errorf("sidecar record holds workspace_root: %v", rec)
+	}
+	// Without one (a project with no repo) it is empty, as an ordinary session's is.
+	s2, err := m.SpawnAppOpen(appOpenSpec("proj", func() {}))
+	if err != nil || s2.Info().WorkspaceRoot != "" {
+		t.Errorf("no root given: %v, %q", err, s2.Info().WorkspaceRoot)
+	}
+}

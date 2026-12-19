@@ -47,6 +47,11 @@ type AppOpenSpec struct {
 	Name string
 	// Account is the agent account, for display only.
 	Account string
+	// WorkspaceRoot is the folder the page groups the row under (Info.WorkspaceRoot),
+	// the project's own, as an ordinary session of it gets. Display only: Cwd stays
+	// empty (BoxedCwds reads Cwd, and the boxed-workspace registry must not be seeded),
+	// and it is not persisted (the record is dropped at boot).
+	WorkspaceRoot string
 	// Argv is the whole docker CLI argv, the absolute docker binary first.
 	Argv []string
 	// Env is the values of the argv's -e names (NAME=value), never in Argv.
@@ -101,6 +106,7 @@ func (m *Manager) SpawnAppOpen(spec AppOpenSpec) (*Session, error) {
 	sess.Runtime = config.RuntimeBox
 	sess.Bin = appOpenAgentBin
 	sess.Account = spec.Account
+	sess.WorkspaceRoot = spec.WorkspaceRoot
 	sess.onSubmitted = m.submittedHook(id)
 	sess.agentKind = isAgentBin(appOpenAgentBin) // before publication: no reader can see sess yet
 	sess.appOpen = &rec
