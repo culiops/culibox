@@ -748,7 +748,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	// NeverStarted only from the typed error, never from "context done and no
 	// exit status": every other path counts as started (fail closed).
 	res := Result{Name: name, NeverStarted: errors.Is(runErr, ErrNotStarted), ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
-		Stderr: string(stderr.b), StderrCut: stderr.cut, Err: runErr}
+		Stderr: string(stderr.tail()), StderrCut: stderr.wasCut(), Err: runErr}
 	switch {
 	case diskOver(diskHit.Load()) == overBytes:
 		res.Fail, res.Reason = FailCrash, "the step wrote more than "+sizeWords(diskCap)
@@ -1183,30 +1183,45 @@ func (w *capWriter) Write(p []byte) (int, error) {
 }
 
 // tailWriter keeps the last max bytes and accepts (drops) the rest: for
-// stderr, whose last lines hold the cause of an exit. cut is set at the first
-// byte dropped. The window can start in the middle of a line or a rune.
+// stderr, whose last lines hold the cause of an exit. The window can start in
+// the middle of a line or a rune. The buffer grows to 2*max and is shifted
+// once then, so a step that writes a byte at a time does not copy the window
+// on every write. Read the kept bytes with tail and the cut with wasCut.
 type tailWriter struct {
 	max int
-	b   []byte
-	cut bool
+	buf []byte
+	cut bool // bytes were dropped by a shift or a window-sized write
 }
 
 func (w *tailWriter) Write(p []byte) (int, error) {
 	n := len(p)
 	if n >= w.max {
-		if n > w.max {
+		// The write alone fills the window: whatever was kept is dropped.
+		if n > w.max || len(w.buf) > 0 {
 			w.cut = true
 		}
-		w.b = append(w.b[:0], p[n-max(w.max, 0):]...)
+		w.buf = append(w.buf[:0], p[n-max(w.max, 0):]...)
 		return n, nil
 	}
-	if over := len(w.b) + n - w.max; over > 0 {
+	w.buf = append(w.buf, p...)
+	if len(w.buf) > 2*w.max {
 		w.cut = true
-		w.b = append(w.b[:0], w.b[over:]...)
+		w.buf = w.buf[:copy(w.buf, w.buf[len(w.buf)-w.max:])]
 	}
-	w.b = append(w.b, p...)
 	return n, nil
 }
+
+// tail is the last max bytes written (all of them when fewer came). It is
+// valid until the next Write.
+func (w *tailWriter) tail() []byte {
+	if len(w.buf) > w.max {
+		return w.buf[len(w.buf)-w.max:]
+	}
+	return w.buf
+}
+
+// wasCut says bytes before tail were dropped.
+func (w *tailWriter) wasCut() bool { return w.cut || len(w.buf) > w.max }
 
 // bytes is the kept output, with StdoutMarker after a cut.
 func (w *capWriter) bytes() []byte {

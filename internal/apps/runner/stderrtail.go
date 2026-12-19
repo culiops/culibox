@@ -20,8 +20,9 @@ const maxStderrTail = 400
 const tailJoin = " | "
 
 // ansiRE matches the terminal escapes: CSI (colour, cursor), OSC (title) and
-// the two-byte forms.
-var ansiRE = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)?|\x1b[@-Z\\\\-_]")
+// the two-byte forms. An OSC that never ends stops at its line, so it cannot
+// eat the lines after it.
+var ansiRE = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b\n\r]*(?:\x07|\x1b\\\\)?|\x1b[@-Z\\\\-_]")
 
 // withStderrTail adds the last of the agent's stderr to a reason, as
 // "<reason>; its last error output: <tail>". It adds nothing when the tail is
@@ -58,7 +59,7 @@ func stderrTail(stderr string, cut bool, token string, max int) string {
 	}
 	stderr = ansiRE.ReplaceAllString(strings.ToValidUTF8(stderr, "�"), "")
 	var lines []string
-	for _, l := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' }) {
+	for _, l := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' || r == '\u0085' }) {
 		l = strings.TrimSpace(strings.Map(func(r rune) rune {
 			switch {
 			case r == '\t':

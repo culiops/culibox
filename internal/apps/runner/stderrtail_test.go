@@ -37,6 +37,11 @@ func TestStderrTail(t *testing.T) {
 		{"trimmed", "  a  \n\t b \n", false, "a | b"},
 		{"ANSI colour and cursor codes removed", "\x1b[31mError:\x1b[0m bad \x1b[2K\x1b[1G thing\n", false, "Error: bad  thing"},
 		{"OSC title removed", "\x1b]0;title\x07Error: x\n", false, "Error: x"},
+		// An escape that never ends must not eat the lines after it.
+		{"unterminated OSC stops at its line", "\x1b]0;title\nError: the real cause\n", false, "Error: the real cause"},
+		{"unterminated OSC at the end of the text", "Error: a\n\x1b]0;title", false, "Error: a"},
+		{"OSC ended by ST removed", "\x1b]0;title\x1b\\Error: x\n", false, "Error: x"},
+		{"line and paragraph separators break lines", "a\u2028b\u2029c\u0085d\n", false, "a | b | c | d"},
 		{"control characters removed", "a\x00b\x07c\x7fd\u009be\n", false, "abcde"},
 		{"bidi override removed", "ok \u202eevil\n", false, "ok evil"},
 		{"invalid UTF-8 replaced", "a\xffb\n", false, "a�b"},
@@ -122,6 +127,15 @@ func TestStderrTailBounded(t *testing.T) {
 	got = stderrTail("Error: "+strings.Repeat("a", 1000)+" THE-END\n", false, "", 400)
 	if len(got) != 400 || !strings.HasSuffix(got, "THE-END") {
 		t.Fatalf("%d bytes: %q", len(got), got)
+	}
+	// The same long line with a real token in it, the 400-byte cut walking
+	// through the token (and through its replacement): no piece of it shows.
+	for tail := 0; tail <= 450; tail++ {
+		line := "Error: " + strings.Repeat("a", 700) + " " + tailTok + " " + strings.Repeat("b", tail) + "\n"
+		got := stderrTail(line, false, tailTok, 400)
+		if leaks(got, tailTok) || len(got) > 400 || got == "" {
+			t.Fatalf("tail %d: %d bytes: %q", tail, len(got), got)
+		}
 	}
 	// Over the stepbox cap (64 KiB of noise ahead): still the end.
 	got = stderrTail(strings.Repeat("noise\n", 20000)+"Error: end\n", true, "", 400)
