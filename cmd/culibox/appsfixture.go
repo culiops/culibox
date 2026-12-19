@@ -858,7 +858,7 @@ func fxOpen(dataDir string) func(context.Context, web.AppOpenRequest) (any, erro
 			case <-time.After(fxOpenWait):
 			case <-ctx.Done():
 			}
-			return nil, &web.AppOpenRefused{Reason: launcher.ErrNoHeadlessToken.Error(), Code: "need_unmet"}
+			return nil, &web.AppOpenRefused{Reason: launcher.ErrAccountNoToken.Error(), Code: "need_unmet"}
 		}
 		if fxSessions == nil || req.Copy == nil {
 			return nil, fmt.Errorf("apps fixture: no session layer")
