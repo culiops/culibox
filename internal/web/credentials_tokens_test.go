@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1551,4 +1552,329 @@ func TestFromEntryDetects(t *testing.T) {
 		t.Fatalf("got %d %s", code, raw)
 	}
 	b.nothingSaved(t)
+}
+
+// ---- #460: replacing a token's value finds its kind again ----
+
+const (
+	classicOK = "acme.atlassian.net/rest/api/2/myself"
+	jiraOK    = "api.atlassian.com/ex/jira/" + testCloudID + "/rest/api/2/myself"
+)
+
+// atlassianToken creates the token "atl" as the kind the stub answers for and
+// returns its saved entry.
+func (a *tokenRoutes) atlassianToken(t *testing.T, ok string) config.StaticToken {
+	t.Helper()
+	a.stubDetect(t, atlassianAnswers(ok))
+	if code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok-1")); code != 201 {
+		t.Fatalf("create: %d %s", code, raw)
+	}
+	return a.fx.file(t).StaticTokens[0]
+}
+
+func (a *tokenRoutes) edit(t *testing.T, e config.StaticToken, value any) (int, map[string]any, string) {
+	t.Helper()
+	body := map[string]any{"entry": e}
+	if value != nil {
+		body["value"] = value
+	}
+	return a.call("PUT", pathTokens+"/"+e.Name, jsonBody(t, body))
+}
+
+// untouched fails unless the saved entry and value are exactly what they were.
+func (a *tokenRoutes) untouched(t *testing.T, want config.StaticToken, value string) {
+	t.Helper()
+	got := a.fx.file(t).StaticTokens
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("the entry changed:\n got %+v\nwant %+v", got, want)
+	}
+	if string(a.fx.vals.m[want.Name]) != value {
+		t.Fatalf("the value changed: %q, want %q", a.fx.vals.m[want.Name], value)
+	}
+}
+
+func TestEditSameKindKeeps(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	d := a.stubDetect(t, atlassianAnswers(classicOK))
+	e := cur.Clone()
+	e.Label, e.Prod, e.Description = "Work", true, "rotated"
+	code, m, raw := a.edit(t, e, "tok-2")
+	if code != 200 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if _, has := m["kind_changed"]; has {
+		t.Fatalf("the kind did not change: %s", raw)
+	}
+	got := a.fx.file(t).StaticTokens[0]
+	want := cur.Clone()
+	want.Label, want.Prod, want.Description = "Work", true, "rotated"
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+	if string(a.fx.vals.m["atl"]) != "tok-2" {
+		t.Fatalf("value %q", a.fx.vals.m["atl"])
+	}
+	p := d.probes()
+	if len(p) == 0 || p[0].Auth != basic(testEmail, "tok-2") {
+		t.Fatalf("the new value was not what was probed: %+v", p)
+	}
+	if strings.Contains(raw, "tok-2") {
+		t.Fatalf("the reply carries the value: %s", raw)
+	}
+}
+
+func TestEditSwitchesClassicToScoped(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	rec := a.fx.rec // the manager's and the detector's recorder
+	before := len(rec.events)
+	a.stubDetect(t, atlassianAnswers(jiraOK))
+	e := cur.Clone()
+	e.Label, e.Prod, e.Description = "Work", true, "rotated"
+	code, m, raw := a.edit(t, e, "tok-2")
+	if code != 200 || m["kind_changed"] != "Classic API token → Scoped API token for Jira" {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if names, _ := m["names"].([]any); len(names) != 1 || names[0] != "atl" {
+		t.Fatalf("names: %s", raw)
+	}
+	got := a.fx.file(t).StaticTokens
+	if len(got) != 1 {
+		t.Fatalf("saved: %+v", got)
+	}
+	g := got[0]
+	if g.Name != "atl" || g.Kind != "jira-scoped" || g.Template != "atlassian" || g.Provider != "atlassian" ||
+		g.Label != "Work" || !g.Prod || g.Description != "rotated" || g.Value != cur.Value {
+		t.Fatalf("saved %+v", g)
+	}
+	if !slices.Equal(g.Env, []string{"JIRA_API_TOKEN"}) || len(g.Egress) != 1 || g.Egress[0].Host != "api.atlassian.com" {
+		t.Fatalf("env/egress %v %v", g.Env, g.Egress)
+	}
+	wantCfg := map[string]string{"ATLASSIAN_SITE_URL": testSite, "JIRA_USERNAME": testEmail,
+		"JIRA_URL": "https://api.atlassian.com/ex/jira/" + testCloudID}
+	if !maps.Equal(g.ConfigEnv, wantCfg) {
+		t.Fatalf("config %v, want %v", g.ConfigEnv, wantCfg)
+	}
+	if string(a.fx.vals.m["atl"]) != "tok-2" {
+		t.Fatalf("value %q", a.fx.vals.m["atl"])
+	}
+	// One update row for the save, and no value anywhere in the audit.
+	var updates int
+	for _, ev := range rec.events[before:] {
+		if ev.Action == broker.CredUpdated && ev.Name == "atl" {
+			updates++
+		}
+		if strings.Contains(ev.Detail, "tok-") {
+			t.Fatalf("audit carries a value: %+v", ev)
+		}
+	}
+	if updates != 1 {
+		t.Fatalf("update rows = %d: %+v", updates, rec.events)
+	}
+	if strings.Contains(raw, "tok-2") {
+		t.Fatalf("the reply carries the value: %s", raw)
+	}
+	// credentials.json is at version 2 now that a token has a kind.
+	if b := a.fx.fileBytes(t); !strings.Contains(b, `"jira-scoped"`) || !strings.Contains(b, `"version": 2`) && !strings.Contains(b, `"version":2`) {
+		t.Fatalf("file: %s", b)
+	}
+}
+
+func TestEditSwitchesScopedToClassic(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, jiraOK)
+	if cur.Kind != "jira-scoped" {
+		t.Fatalf("setup: %+v", cur)
+	}
+	a.stubDetect(t, atlassianAnswers(classicOK))
+	code, m, raw := a.edit(t, cur, "tok-2")
+	if code != 200 || m["kind_changed"] != "Scoped API token for Jira → Classic API token" {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	g := a.fx.file(t).StaticTokens[0]
+	if g.Kind != "" || !slices.Equal(g.Env, []string{"JIRA_API_TOKEN", "CONFLUENCE_API_TOKEN"}) ||
+		g.ConfigEnv["CONFLUENCE_URL"] != testSite+"/wiki" || g.ConfigEnv["JIRA_URL"] != testSite ||
+		g.Egress[0].Host != "acme.atlassian.net" {
+		t.Fatalf("saved %+v", g)
+	}
+}
+
+func TestEditDetectFailsKeepsOldValue(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	d := a.stubDetect(t, func(host, path string) (int, string) {
+		if path == "/_edge/tenant_info" {
+			return 200, `{"cloudId":"` + testCloudID + `"}`
+		}
+		return 401, "body must never be shown"
+	})
+	e := cur.Clone()
+	e.Label = "changed label"
+	code, m, raw := a.edit(t, e, "tok-bad")
+	if code != 422 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	det, _ := m["detect"].(map[string]any)
+	outs, _ := det["outcomes"].([]any)
+	if len(outs) == 0 || m["error"] != outs[0] {
+		t.Fatalf("shape: %s", raw)
+	}
+	if strings.Contains(raw, "tok-bad") || strings.Contains(raw, "must never be shown") {
+		t.Fatalf("the reply carries a value or a body: %s", raw)
+	}
+	a.untouched(t, cur, "tok-1")
+	if len(d.probes()) != 4 { // every kind was tried
+		t.Fatalf("probes: %v", d.probes())
+	}
+}
+
+func TestEditPreRecipeTokenNoDetection(t *testing.T) {
+	// No site and no email on record: edited as before, with no request.
+	for name, seed := range map[string]config.StaticToken{
+		"classic with no rows": {Name: "atl", Provider: "atlassian", Template: "atlassian", Env: []string{"JIRA_API_TOKEN"},
+			Egress: []config.TokenEgress{{Host: "acme.atlassian.net"}}},
+		// A scoped token without ATLASSIAN_SITE_URL has no site: its own kind's
+		// rows hold only api.atlassian.com, which is not one.
+		"scoped without a site row": {Name: "atl", Provider: "atlassian", Template: "atlassian", Kind: "jira-scoped",
+			Env: []string{"JIRA_API_TOKEN"}, Egress: []config.TokenEgress{{Host: "api.atlassian.com"}},
+			ConfigEnv: map[string]string{"JIRA_URL": "https://api.atlassian.com/ex/jira/" + testCloudID, "JIRA_USERNAME": testEmail}},
+	} {
+		a := newTokenRoutes(t)
+		if err := a.fx.cm.PutTokens([]config.StaticToken{seed}, map[string][]byte{"atl": []byte("old")}, true); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		d := a.stubDetect(t, atlassianAnswers(classicOK))
+		cur := a.fx.file(t).StaticTokens[0]
+		e := cur.Clone()
+		e.Label = "renamed"
+		if code, _, raw := a.edit(t, e, "new"); code != 200 {
+			t.Fatalf("%s: %d %s", name, code, raw)
+		}
+		if d.count() != 0 {
+			t.Fatalf("%s: requests were made: %+v", name, d.requests())
+		}
+		got := a.fx.file(t).StaticTokens[0]
+		want := cur.Clone()
+		want.Label = "renamed"
+		if !reflect.DeepEqual(got, want) || string(a.fx.vals.m["atl"]) != "new" {
+			t.Fatalf("%s: got %+v value %q", name, got, a.fx.vals.m["atl"])
+		}
+	}
+}
+
+func TestEditLabelOnlyMakesNoRequest(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	d := a.stubDetect(t, atlassianAnswers(classicOK))
+	e := cur.Clone()
+	e.Label = "Work"
+	if code, _, raw := a.edit(t, e, nil); code != 200 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if d.count() != 0 {
+		t.Fatalf("requests were made: %+v", d.requests())
+	}
+	if string(a.fx.vals.m["atl"]) != "tok-1" || a.fx.file(t).StaticTokens[0].Label != "Work" {
+		t.Fatal("a label-only edit changed the value or lost the label")
+	}
+}
+
+func TestEditClientProviderChangeStillLocked(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	d := a.stubDetect(t, atlassianAnswers(jiraOK))
+	for name, mut := range map[string]func(*config.StaticToken){
+		"env":      func(e *config.StaticToken) { e.Env = []string{"OTHER_TOKEN"} },
+		"config":   func(e *config.StaticToken) { e.ConfigEnv = map[string]string{"JIRA_URL": "https://evil.example"} },
+		"egress":   func(e *config.StaticToken) { e.Egress = append(e.Egress, config.TokenEgress{Host: "evil.example"}) },
+		"provider": func(e *config.StaticToken) { e.Provider = "other" },
+		"template": func(e *config.StaticToken) { e.Template = "sentry" },
+		"kind":     func(e *config.StaticToken) { e.Kind = "jira-scoped" },
+	} {
+		bad := cur.Clone()
+		mut(&bad)
+		for _, value := range []any{nil, "tok-2"} {
+			code, _, raw := a.edit(t, bad, value)
+			if code != 400 {
+				t.Errorf("%s (value %v): %d %s", name, value, code, raw)
+			}
+		}
+	}
+	if d.count() != 0 {
+		t.Fatalf("a refused edit made requests: %+v", d.requests())
+	}
+	a.untouched(t, cur, "tok-1")
+	// The rebuild is not reachable by naming the kind in the body either.
+	hand := cur.Clone()
+	hand.Kind = "jira-scoped"
+	hand.Env, hand.Egress = []string{"JIRA_API_TOKEN"}, []config.TokenEgress{{Host: "api.atlassian.com"}}
+	if code, _, raw := a.edit(t, hand, "tok-2"); code != 400 {
+		t.Fatalf("hand-built scoped edit: %d %s", code, raw)
+	}
+	a.untouched(t, cur, "tok-1")
+}
+
+func TestEditDetectAuditFailureKeepsEverything(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	a.srv.CredAudit = failDetectedRec{a.fx.rec}
+	d := a.stubDetect(t, atlassianAnswers(jiraOK))
+	code, _, raw := a.edit(t, cur, "tok-2")
+	if code != 500 || strings.Contains(raw, "disk full") || strings.Contains(raw, "tok-2") {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if len(d.probes()) != 0 {
+		t.Fatalf("a probe was made after the lookup could not be audited: %v", d.probes())
+	}
+	a.untouched(t, cur, "tok-1")
+}
+
+func TestEditWithoutADetectorClientIs500(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	a.srv.TokenDetect = tokendetect.Detector{}
+	if code, _, raw := a.edit(t, cur, "tok-2"); code != 500 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	a.untouched(t, cur, "tok-1")
+}
+
+func TestEditPrefixWarning(t *testing.T) {
+	a := newTokenRoutes(t)
+	if code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("sentry", "sen", map[string]string{"region": "eu"}, "sntryu_abc")); code != 201 {
+		t.Fatalf("create: %d %s", code, raw)
+	}
+	cur := a.fx.file(t).StaticTokens[0]
+	code, m, raw := a.edit(t, cur, "sntrys_abc")
+	if code != 200 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	w, _ := m["warnings"].([]any)
+	if len(w) != 1 || !strings.Contains(w[0].(string), "organization token") || strings.Contains(raw, "sntrys_abc") {
+		t.Fatalf("warnings: %s", raw)
+	}
+	if string(a.fx.vals.m["sen"]) != "sntrys_abc" {
+		t.Fatalf("a warning must not refuse the value: %v", a.fx.vals.m)
+	}
+	// No warning, none in the reply.
+	if code, m, raw := a.edit(t, cur, "sntryu_def"); code != 200 || m["warnings"] != nil {
+		t.Fatalf("got %d %s", code, raw)
+	}
+}
+
+func TestEditRefusesAValueBeforeAnyRequest(t *testing.T) {
+	a := newTokenRoutes(t)
+	cur := a.atlassianToken(t, classicOK)
+	d := a.stubDetect(t, atlassianAnswers(jiraOK))
+	if code, _, raw := a.edit(t, cur, ""); code != 400 {
+		t.Fatalf("empty: %d %s", code, raw)
+	}
+	if code, _, raw := a.edit(t, cur, strings.Repeat("x", secretstore.MaxValueBytes+1)); code != 413 {
+		t.Fatalf("large: %d %s", code, raw)
+	}
+	if d.count() != 0 {
+		t.Fatalf("requests were made: %+v", d.requests())
+	}
+	a.untouched(t, cur, "tok-1")
 }
