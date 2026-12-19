@@ -247,6 +247,59 @@ test("project_missing: the server's words, no button, no lines that call for an 
   assert.strictEqual(m.stateText, "The project of this app no longer exists, so it does not run; delete the app to remove its data");
 });
 
+// ---- final review B: Turn off / Turn on, and no button the server refuses --------------------------------------------------------------
+
+test("B-I1: an enabled card can be turned off; an off card can be turned on; a card whose project is gone has neither", () => {
+  for (const state of ["trial", "waiting_approval", "approved", "running", "paused", "held"]) {
+    assert.deepStrictEqual(model(card({ state, state_text: "x" })).power, { id: "off", label: "Turn off" }, state);
+  }
+  assert.deepStrictEqual(model(card({ state: "off", enabled: false, state_text: "Off" })).power, { id: "on", label: "Turn on" });
+  assert.strictEqual(model(card({ state: "project_missing", state_text: "x" })).power, null);
+  // A problem does not hide it: turning an app off is the way out of a problem the person does not want to fix.
+  assert.deepStrictEqual(model(card({ state: "approved", approved: true, problems: [DRIFT] })).power, { id: "off", label: "Turn off" });
+});
+
+test("B-I1: the Turn off confirm says what stays and what a run in progress does", () => {
+  const plain = M.appsOffAsk(card());
+  assert.strictEqual(plain.title, "Turn off cost-watch?");
+  assert.strictEqual(plain.confirmLabel, "Turn off");
+  assert.ok(/data, runs and settings stay/.test(plain.body), plain.body);
+  assert.ok(/on again/.test(plain.body) && /where it stopped/.test(plain.body), plain.body);
+  assert.deepStrictEqual(plain.notes, []);
+  const live = M.appsOffAsk(card({ state: "running", running: run({ state: "running" }) }));
+  assert.deepStrictEqual(live.notes, ["The run in progress finishes; nothing starts after it."]);
+});
+
+test("B-m3: a card with the apps store read-only has no run button, no time change, no Turn off or on", () => {
+  for (const state of ["trial", "approved", "waiting_approval"]) {
+    const m = model(card({ state, approve_run: "0123456789abcdef", needs_hash: "h" }), { readOnly: true });
+    assert.deepStrictEqual([m.actions, m.time, m.power], [[], null, null], state);
+  }
+  assert.strictEqual(model(card({ state: "off", enabled: false }), { readOnly: true }).power, null);
+  // The same cards with the store writable keep their buttons.
+  assert.ok(model(card({ state: "approved", approved: true })).actions.length === 1);
+  assert.ok(model(card()).time !== null);
+});
+
+test("B-m3: Delete is off while a run is running, and while the store is read-only, each with its reason", () => {
+  const free = model(card({ state: "approved", approved: true }));
+  assert.deepStrictEqual(free.del, { off: false, why: "" });
+  const running = model(card({ state: "running", running: run({ state: "running" }) }));
+  assert.deepStrictEqual(running.del, { off: true, why: "This app is running; wait for the run to end" });
+  // A paused card with a run still going is running too (the engine's busy check is on the run).
+  const paused = model(card({ state: "paused", running: run({ state: "running" }) }));
+  assert.strictEqual(paused.del.off, true);
+  const ro = model(card(), { readOnly: true });
+  assert.deepStrictEqual(ro.del, { off: true, why: M.APPS_READ_ONLY_TEXT });
+});
+
+test("B-m3: the block says when apps can be looked at but not changed", () => {
+  assert.strictEqual(M.appsBlockModel({ apps: [card()], read_only: true }, []).readOnly, true);
+  assert.strictEqual(M.appsBlockModel({ apps: [card()], read_only: false }, []).readOnly, false);
+  assert.strictEqual(M.appsBlockModel({ apps: [card()] }, []).readOnly, false);
+  assert.strictEqual(M.APPS_READ_ONLY_TEXT, "A newer CuliBox made the apps store, so apps can be looked at but not changed");
+});
+
 // ---- the block, the catalog, the trial summary ---------------------------------------------------------------------------------------
 
 test("appsBlockModel: shown with cards, with a catalog app, or when apps are unavailable; hidden otherwise", () => {
@@ -324,7 +377,7 @@ test("appsmodel.js and pfv-apps.js define their names as page globals in a conte
   const ctx = vm.createContext({});
   for (const f of ["appsmodel.js", "pfv-apps.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "../static", f), "utf8"), { filename: f }).runInContext(ctx);
   assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
-  for (const n of ["appsCardModel", "appsBlockModel", "appsRunWords", "appsTrialLines", "appsTrialFallback", "appsTrialAsk", "appsMoney", "appsHostTime",
+  for (const n of ["appsCardModel", "appsBlockModel", "appsRunWords", "appsTrialLines", "appsTrialFallback", "appsTrialAsk", "appsOffAsk", "appsMoney", "appsHostTime",
     "pfappInput", "pfappReload", "pfappDrawRead", "pfappRepaint", "pfappRegisterHook", "pfappOpenFromLibrary"]) {
     assert.strictEqual(vm.runInContext("typeof " + n, ctx), "function", n);
   }

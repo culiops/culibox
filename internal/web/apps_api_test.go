@@ -651,6 +651,40 @@ func TestAppsVMOffByHandCached(t *testing.T) {
 	}
 }
 
+// Final review B I1: the preview of an app that was turned off says so, and whether turning it on again keeps its approval (the same needs
+// hash), so the Turn on dialog does not promise a trial it will not ask for, or an approval it will not keep.
+func TestAppsPreviewOfAnOffAppSaysWhatTurnOnKeeps(t *testing.T) {
+	g := newAppsRig(t)
+	if v := g.preview("proj"); v.Existing || v.KeepsApproval {
+		t.Fatalf("a new app: existing %v keeps %v", v.Existing, v.KeepsApproval)
+	}
+	in := g.enable("proj")
+	if v := g.preview("proj"); !v.Existing || !v.Enabled || v.KeepsApproval {
+		t.Fatalf("a trial app: %+v", v)
+	}
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/disable", ``); w.Code != 200 {
+		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	}
+	if v := g.preview("proj"); !v.Existing || v.Enabled || v.KeepsApproval {
+		t.Fatalf("off, never approved: %+v", v)
+	}
+	if ok, err := g.st.SetApproval(in.ID, in.Version, in.NeedsHash, "trial-run"); !ok || err != nil {
+		t.Fatalf("SetApproval = %v %v", ok, err)
+	}
+	if v := g.preview("proj"); !v.Existing || v.Enabled || !v.KeepsApproval {
+		t.Fatalf("off, approved, nothing changed: %+v", v)
+	}
+	// The project changed under it (another account): the approval would be cleared.
+	g.pmu.Lock()
+	p := g.projs["proj"]
+	p.AWSConnections = []needs.AWSConn{{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "210987654321", Region: "us-east-1"}}
+	g.projs["proj"] = p
+	g.pmu.Unlock()
+	if v := g.preview("proj"); !v.Existing || v.KeepsApproval {
+		t.Fatalf("off, approved, needs changed: %+v", v)
+	}
+}
+
 // Final review B m3: the list says when the apps cannot be changed (no
 // scheduler, as with a store a newer CuliBox made), so the page draws no
 // button the server would refuse.

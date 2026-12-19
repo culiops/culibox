@@ -1911,6 +1911,11 @@ type appPreview struct {
 	// Instance says whether the app is on or waiting in this project.
 	Enabled bool   `json:"enabled"`
 	Paused  string `json:"paused,omitempty"`
+	// Existing: the project has an instance of the app (turned off, when Enabled is false); turning it on again continues it. KeepsApproval:
+	// it was approved for exactly these needs (NeedsHash), so turning it on again keeps the approval; any other needs clear it
+	// (Service.EnableAcked), and it starts with a trial again.
+	Existing      bool `json:"existing"`
+	KeepsApproval bool `json:"keeps_approval"`
 }
 
 // previewView is the preview reply. It reads (the instance's stored values),
@@ -1938,6 +1943,7 @@ func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.R
 	stored, hhmm := "", ""
 	if in, err := e.Store.FindInstance(rt.project, rt.app); err == nil {
 		stored, hhmm, v.Enabled, v.Paused = in.Params, in.ScheduleHHMM, in.Enabled, in.Paused
+		v.Existing, v.KeepsApproval = true, in.ApprovedHash != "" && in.ApprovedHash == res.NeedsHash
 	}
 	if cat := e.Svc.Catalog(); cat != nil {
 		if a, ok := cat.Get(rt.app); ok {

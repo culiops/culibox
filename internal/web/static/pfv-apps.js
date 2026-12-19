@@ -125,11 +125,15 @@ async function pfappReload(name) {
   pfappPlan(name);
 }
 
-// pfappOnScreen: the project's apps are on screen: its desktop page, or the phone's editor of it, in a tab that is shown.
+// pfappOnScreen: the project's apps are on screen: its desktop page, or the editor of it (the phone's, and the desktop's legacy one), in a tab
+// that is shown. selectedProfile is never reset when the editor goes, so the editor counts only while the Settings dialog is open and
+// drilled into a project (app.js editProfile adds "editing", the Back button removes it): a closed editor is not polled.
 function pfappOnScreen(name) {
   if (typeof document !== "undefined" && document.hidden) return false;
   if (pfappDesk()) return typeof pfvState !== "undefined" && pfvState.name === name;
-  return typeof selectedProfile === "string" && selectedProfile === name;
+  if (typeof selectedProfile !== "string" || selectedProfile !== name) return false;
+  const dlg = typeof document !== "undefined" ? document.getElementById("settings-modal") : null;
+  return !!dlg && dlg.open === true && dlg.classList.contains("editing");
 }
 
 // pfappPlan: read again in a while when an app is running, or was just asked to run. One read planned at a time.
@@ -191,6 +195,8 @@ function pfappPaint(host, phone) {
   const m = pfappModel();
   const kids = [];
   if (m.unavailable) kids.push(pfvMk("p", "pfapp-unavail pfapp-warn t-sm", m.unavailable));
+  // A store a newer CuliBox made: said once, and no card draws a button the server would refuse.
+  if (m.readOnly && m.cards.length) kids.push(pfvMk("p", "pfapp-readonly pfapp-warn t-sm", APPS_READ_ONLY_TEXT));
   for (const c of m.cards) kids.push(pfappCard(c, m, phone));
   for (const a of m.notOn) kids.push(pfappNotOn(a));
   host.replaceChildren(...kids);
@@ -222,7 +228,7 @@ function pfappNotOn(a) {
 // pfappCard: one app's card: name, state chip and version; its words; the lines; the sign-in line; a line per problem with its one fix;
 // the one run button of its state; the Approve panel when open; the last refusal.
 function pfappCard(c, m, phone) {
-  const v = appsCardModel(c, { vmOff: m.vmOff, vmOffText: m.vmOffText, phone, now: Date.now() });
+  const v = appsCardModel(c, { vmOff: m.vmOff, vmOffText: m.vmOffText, phone, now: Date.now(), readOnly: m.readOnly });
   const busy = !!pfappUI.busy[v.app];
   const el = pfvMk("div", "pfapp-app card-row");
   el.dataset.app = v.app;
@@ -273,7 +279,9 @@ function pfappCard(c, m, phone) {
   }
   const open = pfappUI.approve && pfappUI.approve.app === v.app && v.actions.some((a) => a.id === "approve" && a.run === pfappUI.approve.run) ? pfappUI.approve : null;
   const shown = v.actions.filter((a) => !(open && a.id === "approve"));
-  if (shown.length) {
+  // Turn off / Turn on (final review B I1): on an off card, Turn on is its one button (F3's dialog; the hook's own refusal-free path).
+  const power = v.power && (v.power.id === "off" || pfappHooks.enable) ? v.power : null;
+  if (shown.length || power) {
     const acts = pfvMk("div", "pfapp-acts banner-acts");
     for (const a of shown) {
       const b = pfappBtn(a.label, "btn btn-sm" + (a.id === "run" ? "" : " btn-primary"), () => pfappAct(c, a));
@@ -281,8 +289,15 @@ function pfappCard(c, m, phone) {
       b.disabled = busy;
       acts.append(b);
     }
+    if (power) {
+      const b = pfappBtn(power.label, power.id === "on" ? "btn btn-sm" : "btn btn-ghost btn-sm", () => pfappPower(c, power));
+      b.setAttribute("aria-label", power.label + " " + v.app);
+      b.disabled = busy;
+      acts.append(b);
+    }
     el.append(acts);
   }
+  if (v.power && v.power.id === "on" && !pfappHooks.enable) el.append(pfappNoHook("enable"));
   if (open) el.append(pfappApprovePanel(c, open, busy));
   const err = pfappUI.errs[v.app];
   if (err) {
@@ -295,9 +310,14 @@ function pfappCard(c, m, phone) {
     const del = pfvMk("p", "pfapp-del t-sm");
     const b = pfappBtn("Delete…", "btn btn-ghost btn-sm", () => pfappHooks.delete(c));
     b.setAttribute("aria-label", "Delete " + v.app);
+    // A delete the server would refuse (a run going, the store read-only) is drawn off, and the reason is on the card itself: a title is
+    // not seen on a phone. (setDisabledReason first: it clears .disabled, which the busy guard sets after it.)
+    if (v.del.off) setDisabledReason(b, true, v.del.why, true);
     b.disabled = busy;
     del.append(b);
     el.append(del);
+    // (A read-only store has its one line at the top of the block already.)
+    if (v.del.off && !m.readOnly) el.append(pfvMk("p", "pfapp-delwhy t-sm muted", v.del.why));
   }
   return el;
 }
@@ -380,6 +400,19 @@ function pfappAddConnection(c) {
 }
 
 // --- the actions -------------------------------------------------------------------------------------------------------------------------
+
+// pfappPower: Turn off asks first (what stays, what a run in progress does), then POSTs …/disable; Turn on is F3's dialog, the same one a
+// "Not on" app opens: it shows what the app asks for now, and an off app comes back with its data and, under the same needs, its approval.
+async function pfappPower(c, p) {
+  if (pfappUI.busy[c.app]) return;
+  if (p.id === "on") {
+    if (pfappHooks.enable) pfappHooks.enable(c.project, c.app);
+    return;
+  }
+  if (!(await askConfirm(appsOffAsk(c)))) return;
+  pfappUI.approve = null;
+  pfappPost(c, "disable", {});
+}
 
 async function pfappAct(c, a) {
   if (pfappUI.busy[c.app]) return;

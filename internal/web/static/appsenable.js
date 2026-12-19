@@ -16,6 +16,10 @@ const APPS_EN_READING = "Reading what it asks for…";
 // After a preview that failed nothing is being read: the confirm waits for Try again (F3 fix round 1, M1).
 const APPS_EN_FAILED = "Nothing to confirm until it is read: try again";
 const APPS_EN_TRIAL_NOTE = "It starts with a trial: nothing runs on its schedule until you run a trial and approve what it did.";
+// Turning on an app that was turned off continues it (its data and history are kept). It keeps its approval only for the needs it was approved
+// for (preview.keeps_approval); any other needs, or none ever approved, start with a trial again.
+const APPS_EN_KEEPS_NOTE = "It continues where it stopped: its data and history are kept, and it keeps your approval, so it runs on its schedule again.";
+const APPS_EN_AGAIN_NOTE = "It continues where it stopped: its data and history are kept. It starts with a trial: nothing runs on its schedule until you run a trial and approve what it did.";
 const APPS_EN_RISK = "The risk is yours.";
 const APPS_EN_CREDS_FIRST = "acknowledge on Credentials first";
 const APPS_EN_PICK_FIRST = "Choose an AWS connection first";
@@ -215,12 +219,13 @@ function appsEnView(st) {
   const v = {
     title: enable ? "Turn on " + st.app + " in " + st.project : "Confirm " + st.app + " again",
     confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, wait: r ? "" : st.err ? "" : APPS_EN_READING,
-    summary: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], note: enable ? APPS_EN_TRIAL_NOTE : "",
+    summary: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], note: "",
     ready: appsEnReady(st), err: st.err,
     // Try again: the last preview failed and none is out.
     retry: !r && !st.inflight && st.err !== "",
   };
   if (!r) return v;
+  if (enable) v.note = r.existing === true && r.enabled !== true ? (r.keeps_approval === true ? APPS_EN_KEEPS_NOTE : APPS_EN_AGAIN_NOTE) : APPS_EN_TRIAL_NOTE;
   const shown = [];
   v.ack = appsEnAck(st, r, shown);
   // Cut each shown warning out of the summary before it is split: a connection named with the separator would split its own warning.
@@ -286,6 +291,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,
     appsEnParamValues, appsEnFit, appsEnSeed, appsEnStale, appsEnWarnText,
-    APPS_EN_READING, APPS_EN_FAILED, APPS_EN_TRIAL_NOTE, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
+    APPS_EN_READING, APPS_EN_FAILED, APPS_EN_TRIAL_NOTE, APPS_EN_KEEPS_NOTE, APPS_EN_AGAIN_NOTE, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
   };
 }

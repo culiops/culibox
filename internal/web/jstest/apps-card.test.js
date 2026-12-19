@@ -65,7 +65,8 @@ const texts = (root, cls) => byCls(root, cls).map((n) => n.textContent);
 const buttons = (root) => root.all((n) => n.tag === "button");
 const btn = (root, label) => buttons(root).find((b) => b.textContent.trim() === label);
 // The run buttons of a card: its actions row (the run time's Change time is a control of its own line).
-const runBtns = (c) => buttons(c).filter((b) => b.textContent !== "Change time");
+// (Turn off / Turn on are the card's power control, not a run button.)
+const runBtns = (c) => buttons(c).filter((b) => !["Change time", "Turn off", "Turn on"].includes(b.textContent));
 
 const ACCT = require("../static/accounts.js");
 const PENDING = require("../static/pending.js");
@@ -96,6 +97,8 @@ function page(over, o) {
   const els = { "pf-navlist": new Node("div"), "pfv-in": new Node("div"), "settings-modal": new Node("dialog"), "pf-apps-block": new Node("div"), "pf-apps-list": new Node("div") };
   els["pf-apps-block"].hidden = true;
   if (!opts.phone) els["settings-modal"].classList.add("as-page");
+  // The phone's editor is on screen: the Settings dialog is open and drilled into the project (app.js editProfile: class "editing").
+  if (opts.phone) { els["settings-modal"].open = true; els["settings-modal"].classList.add("editing"); }
   const dom = {
     createElement: (t) => new Node(t), createElementNS: (_ns, t) => new Node(t), createTextNode: (t) => new Text(t),
     getElementById: (id) => els[id] || els["pfv-in"].all((n) => n.id === id)[0] || null,
@@ -606,7 +609,7 @@ test("migration_failed: one line that says the next release fixes it, no button"
   const c = cardOf(t, "cost-watch");
   // The fallback pause words already say the next version fixes it: no second line saying the same.
   assert.deepStrictEqual(texts(c, "pfapp-note"), []);
-  assert.deepStrictEqual(buttons(c).map((b) => b.textContent), ["Change time"], "no fix button: only the run time's own control");
+  assert.deepStrictEqual(runBtns(c).concat(buttons(c).filter((b) => b.textContent === "Change time")).map((b) => b.textContent), ["Change time"], "no fix button: only the run time's own control");
   const real = await show({ appsList: list(card({ state: "paused", paused: "migration_failed", state_text: "Paused: the state migration to v1.1.0 failed: the step exited with code 1",
     problems: [{ kind: "migration_failed", text: "Paused: the state migration to v1.1.0 failed: the step exited with code 1" }] })) });
   assert.deepStrictEqual(texts(cardOf(real, "cost-watch"), "pfapp-note"), ["Fixed in the next CuliBox release"]);
@@ -785,8 +788,9 @@ test("Delete…: a quiet button of its own on every card, apart from the run but
     assert.deepStrictEqual(byCls(el, "pfapp-del")[0].children.length, 1, "alone on it");
     assert.ok(!/delete/i.test(runBtns(el).filter((x) => x !== b).map((x) => x.textContent).join(" ")), "no other button says delete");
   }
-  btn(cardOf(t, "a-running"), "Delete…").click();
-  assert.deepStrictEqual(seen, [["a-running", "infra-prod"]], "the hook gets the card");
+  // (A running card's Delete is drawn off: see "Delete is off while a run is running" below.)
+  btn(cardOf(t, "a-approved"), "Delete…").click();
+  assert.deepStrictEqual(seen, [["a-approved", "infra-prod"]], "the hook gets the card");
 });
 
 test("Delete…: it is the last thing on the card, after the run button and a refusal's words, and a busy card does not open it", async () => {
@@ -812,4 +816,146 @@ test("Delete…: it is the last thing on the card, after the run button and a re
   assert.strictEqual(btn(cardOf(t, "cost-watch"), "Delete…").disabled, true);
   release();
   await tick();
+});
+
+// ---- final review B: Turn off, Turn on, and no button the server refuses ---------------------------------------------------------------
+
+test("B-I1: Turn off asks first, then POSTs …/disable from the signed-in page and draws the off card it gets back", async () => {
+  const off = card({ state: "off", enabled: false, state_text: "Off: nothing runs; its data is kept", run_now_left: 3 });
+  const t = await show({ appsList: list(card({ state: "approved", approved: true })), postReply: { app: off } });
+  t.run("pfappRegisterHook")("enable", () => {});
+  const b = btn(cardOf(t, "cost-watch"), "Turn off");
+  assert.ok(b, "an approved card has Turn off");
+  assert.strictEqual(b.getAttribute("aria-label"), "Turn off cost-watch");
+  b.click();
+  await tick();
+  assert.strictEqual(t.box.asked.length, 1);
+  assert.strictEqual(t.box.asked[0].title, "Turn off cost-watch?");
+  assert.strictEqual(t.box.asked[0].confirmLabel, "Turn off");
+  assert.deepStrictEqual(postsOf(t), [["/api/projects/infra-prod/apps/cost-watch/disable", "POST", "same-origin", "application/json", "{}"]]);
+  const c = cardOf(t, "cost-watch");
+  assert.deepStrictEqual(texts(c, "chip").filter((x) => x === "Off"), ["Off"]);
+  assert.ok(btn(c, "Turn on"), "the card it got back offers Turn on");
+  assert.strictEqual(btn(c, "Turn off"), undefined);
+});
+
+test("B-I1: a Turn off that is not confirmed posts nothing; a refusal's words stay on the card", async () => {
+  const t = await show({ appsList: list(card({ state: "approved", approved: true })), answer: false });
+  btn(cardOf(t, "cost-watch"), "Turn off").click();
+  await tick();
+  assert.deepStrictEqual(t.box.posts, []);
+  t.box.answer = true;
+  t.box.postFail = Object.assign(new Error("the audit row could not be written, so nothing was changed"), { status: 500 });
+  btn(cardOf(t, "cost-watch"), "Turn off").click();
+  await tick();
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), ["the audit row could not be written, so nothing was changed"]);
+});
+
+test("B-I1: Turn off is on every enabled card, a problem or a run in progress included, with the run's note", async () => {
+  const running = card({ app: "a-run", state: "running", state_text: "Running", running: Object.assign({}, RUN, { state: "running" }) });
+  const sick = card({ app: "a-sick", state: "approved", approved: true, problems: [{ kind: "account", text: "no token", fix: "open_accounts" }] });
+  const t = await show({ appsList: list(running, sick) });
+  assert.ok(btn(cardOf(t, "a-run"), "Turn off"));
+  assert.ok(btn(cardOf(t, "a-sick"), "Turn off"));
+  btn(cardOf(t, "a-run"), "Turn off").click();
+  await tick();
+  assert.deepStrictEqual(Array.from(t.box.asked[0].notes), ["The run in progress finishes; nothing starts after it."]);
+});
+
+test("B-I1: an off card has Turn on, which opens F3's Turn on dialog for this project and app; no hook, no button", async () => {
+  const offCard = card({ state: "off", enabled: false, state_text: "Off: nothing runs; its data is kept" });
+  const t = await show({ appsList: list(offCard) });
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Turn on"), undefined, "no hook: no button");
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-nohook"), ["This needs a screen that is not built yet"]);
+  const seen = [];
+  t.run("pfappRegisterHook")("enable", (project, app) => seen.push([project, app]));
+  t.run("pfappRepaint")();
+  btn(cardOf(t, "cost-watch"), "Turn on").click();
+  assert.deepStrictEqual(seen, [["infra-prod", "cost-watch"]]);
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Turn off"), undefined);
+});
+
+test("B-m3: with the apps store read-only the block says so, and no card has a run, time, Turn off or Turn on button", async () => {
+  const cards = [card(), card({ app: "a-approved", state: "approved", approved: true }), card({ app: "an-off", state: "off", enabled: false, state_text: "Off" })];
+  const t = await show({ appsList: Object.assign(list(...cards), { read_only: true }) });
+  t.run("pfappRegisterHook")("enable", () => {});
+  t.run("pfappRegisterHook")("delete", () => {});
+  t.run("pfappRepaint")();
+  assert.deepStrictEqual(texts(apps(t), "pfapp-readonly"), ["A newer CuliBox made the apps store, so apps can be looked at but not changed"]);
+  for (const c of cards) {
+    const labels = buttons(cardOf(t, c.app)).map((b) => b.textContent);
+    for (const bad of ["Run trial (3 left today)", "Run now (3 left today)", "Change time", "Turn off", "Turn on", "Approve"]) assert.ok(!labels.includes(bad), c.app + " offers " + bad);
+    const del = btn(cardOf(t, c.app), "Delete…");
+    assert.strictEqual(del.getAttribute("aria-disabled"), "true", c.app + ": Delete is off");
+    assert.deepStrictEqual(texts(cardOf(t, c.app), "pfapp-delwhy"), [], "the block's one line says it; the card does not repeat it");
+  }
+  // A writable store says nothing and keeps its buttons.
+  t.box.appsList = list(...cards);
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.deepStrictEqual(texts(apps(t), "pfapp-readonly"), []);
+  assert.ok(btn(cardOf(t, "a-approved"), "Run now (3 left today)"));
+});
+
+test("B-m3: Delete is off while a run is running and says why on the card; the hook is not called", async () => {
+  const running = card({ state: "running", state_text: "Running", running: Object.assign({}, RUN, { state: "running" }) });
+  const t = await show({ appsList: list(running, card({ app: "idle", state: "approved", approved: true })) });
+  const seen = [];
+  t.run("pfappRegisterHook")("delete", (c) => seen.push(c.app));
+  t.run("pfappRepaint")();
+  const b = btn(cardOf(t, "cost-watch"), "Delete…");
+  assert.strictEqual(b.getAttribute("aria-disabled"), "true");
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-delwhy"), ["This app is running; wait for the run to end"]);
+  b.click();
+  assert.deepStrictEqual(seen, []);
+  assert.strictEqual(btn(cardOf(t, "idle"), "Delete…").getAttribute("aria-disabled"), null);
+  assert.deepStrictEqual(texts(cardOf(t, "idle"), "pfapp-delwhy"), []);
+  btn(cardOf(t, "idle"), "Delete…").click();
+  assert.deepStrictEqual(seen, ["idle"]);
+});
+
+// B-m2: the card poll follows the apps being on screen. The phone's editor (and the desktop's legacy editor, after Edit) is on screen
+// while the Settings dialog is open and drilled into the project; closing the dialog or going back to the list ends the poll.
+test("B-m2: the poll stops when the phone's project editor is closed, or left by Back", async () => {
+  const running = card({ state: "running", state_text: "Running", running: Object.assign({}, RUN, { state: "running" }) });
+  const t = page({ appsList: list(running), selectedProfile: "infra-prod" }, { phone: true });
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.strictEqual(t.box.timers.length, 1, "polling while the editor is open");
+  const reads = () => t.box.gets.filter(([p]) => p === "/api/projects/infra-prod/apps").length;
+  let n = reads();
+  t.box.fire();
+  await tick();
+  assert.strictEqual(reads(), n + 1, "read again while the editor is open");
+  assert.strictEqual(t.box.timers.length, 1);
+  // The dialog is closed (Esc): the planned read does nothing and plans nothing.
+  t.els["settings-modal"].open = false;
+  n = reads();
+  t.box.fire();
+  await tick();
+  assert.strictEqual(reads(), n, "nothing read after the editor closed");
+  assert.strictEqual(t.box.timers.length, 0, "and nothing planned");
+  // Back to the list inside the open dialog (the class "editing" goes).
+  t.els["settings-modal"].open = true;
+  await t.box.pfappReload("infra-prod");
+  await tick();
+  assert.strictEqual(t.box.timers.length, 1);
+  t.els["settings-modal"].classList.remove("editing");
+  n = reads();
+  t.box.fire();
+  await tick();
+  assert.strictEqual(reads(), n, "nothing read after Back");
+  assert.strictEqual(t.box.timers.length, 0);
+});
+
+test("B-m2: on the desktop, a project's page closed (the dialog's as-page gone, the dialog shut) is not polled either", async () => {
+  const running = card({ state: "running", state_text: "Running", running: Object.assign({}, RUN, { state: "running" }) });
+  const t = await show({ appsList: list(running), selectedProfile: "infra-prod" });
+  assert.strictEqual(t.box.timers.length, 1);
+  t.els["settings-modal"].classList.remove("as-page"); // the page was closed; a stale selectedProfile is left behind
+  const n = t.box.gets.length;
+  t.box.fire();
+  await tick();
+  assert.strictEqual(t.box.gets.length, n, "nothing read once the page is closed");
+  assert.strictEqual(t.box.timers.length, 0);
 });
