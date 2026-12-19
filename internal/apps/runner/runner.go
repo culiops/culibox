@@ -490,6 +490,9 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	if res.CeilingReached {
 		x.pause(apps.PausedBudgetCeiling, "this month's paid-API limit is reached")
 	}
+	if res.Uncounted {
+		x.pause(apps.PausedBudgetCeiling, "a paid step's requests could not be counted, so the month's paid-API total may be short; they are counted at the next CuliBox start")
+	}
 	if !res.Outcome.OK() && res.Outcome.Err != nil {
 		log.Printf("apps: run %s: step %s: %s: %v", x.row.ID, st.ID, res.Outcome.Reason, res.Outcome.Err)
 	}

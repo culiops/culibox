@@ -686,6 +686,43 @@ func TestCodeStepFailedPaidChargeUsesRemainingCap(t *testing.T) {
 	}
 }
 
+// failCharge is a store whose ChargeStep write fails (a disk or busy error).
+type failCharge struct{ StepStore }
+
+func (failCharge) ChargeStep(string, string, int, string, string, bool, []store.Charge) error {
+	return errors.New("probe: disk I/O error")
+}
+
+// Final review A m1 (R14): a paid step whose ledger write fails must not go
+// uncharged and unpaused. The step row ends with store.ReasonPaidUncounted and
+// its caps kept, so the next start's sweep charges them; the result says the
+// count is missing, so the run pauses the instance now.
+func TestCodeStepFailedChargeIsSweptAndFlagged(t *testing.T) {
+	r := newRig(t)
+	r.exec.store = failCharge{r.st}
+	r.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		return stepbox.Result{ExitCode: 1}, nil
+	}
+	res, err := r.exec.Run(context.Background(), r.cs("collect"))
+	if err == nil {
+		t.Fatal("Run = nil error, want the ledger error")
+	}
+	if !res.Uncounted || res.Outcome.Class != ClassCrash || res.Outcome.Reason != store.ReasonPaidUncounted {
+		t.Fatalf("result = %+v, want Uncounted and a crash with ReasonPaidUncounted", res)
+	}
+	row := r.stepRow("collect")
+	if row.State != store.StateFailed || row.Reason != store.ReasonPaidUncounted || row.PaidCaps == nil {
+		t.Fatalf("step row = %+v, want failed, uncounted, caps kept", row)
+	}
+	if _, err := r.st.MarkOrphansCrashedReport(r.now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	usd, _ := r.st.MonthUSD(testInst, "2026-12")
+	if want := float64(row.PaidCaps.Sources[0].Cap) * 0.01; want == 0 || usd < want-1e-9 || usd > want+1e-9 {
+		t.Fatalf("after the sweep MonthUSD = %v, want the step's whole cap %v", usd, want)
+	}
+}
+
 func TestCodeStepMovesOnlyDeclaredOutputs(t *testing.T) {
 	r := newRig(t)
 	r.earlier("collect", map[string]string{"output.json": `{"count":3}`})

@@ -150,6 +150,10 @@ type CodeResult struct {
 	// the step (a paid source had nothing left, so it did not start) or by its
 	// own charge. The run pauses the instance (§8 layer 5).
 	CeilingReached bool
+	// Uncounted: the step used a paid source and its charge could not be
+	// written. Nothing counts it until the next start's sweep charges its
+	// caps, so the run pauses the instance now (R14: fail closed).
+	Uncounted bool
 	// Tunnels is the step principal's allowed tunnels per host, read from the
 	// egress audit after its box was removed (D16); nil when it had none.
 	Tunnels map[string]int
@@ -216,6 +220,7 @@ func (e *CodeExecutor) Run(ctx context.Context, cs CodeStep) (CodeResult, error)
 		row.State = store.StateSucceeded
 	}
 	row.PaidRequests, row.EndedAt = paid, e.now()
+	res.Uncounted = ledgerErr != nil
 	if err := e.store.UpdateStep(row); err != nil && ledgerErr == nil {
 		ledgerErr = err
 	}
@@ -512,7 +517,9 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		}
 	}
 	if ledgerErr != nil {
-		result.Outcome = Outcome{Class: ClassCrash, Reason: "the paid-request count could not be recorded", Err: ledgerErr}
+		// The step row ends with this reason and its caps still set, which is
+		// what the next start's sweep charges (store.ReasonPaidUncounted).
+		result.Outcome = Outcome{Class: ClassCrash, Reason: store.ReasonPaidUncounted, Err: ledgerErr}
 	}
 
 	// Success keeps every declared file and output.json (the attempt started
