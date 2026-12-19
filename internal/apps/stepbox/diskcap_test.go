@@ -73,6 +73,54 @@ func TestDiskCapStopsTheStep(t *testing.T) {
 	}
 }
 
+// Final review A m2: bytes are not the only way to fill the data disk. Empty
+// files, folders and links cost no bytes here but use up inodes, and a walk
+// over millions of them costs the host every poll. The step is stopped past
+// Options.DiskEntries files, folders and links together, and says so.
+func TestDiskCapStopsAStepThatMakesTooManyEntries(t *testing.T) {
+	var fo *stepbox.Folder
+	f := &fakeDocker{}
+	f.run = func(ctx context.Context, _ io.Writer) error {
+		d := filepath.Join(fo.Dir(), "home", "many")
+		os.MkdirAll(d, 0o700)
+		for i := 0; i < 400; i++ { // all empty: no bytes at all
+			os.WriteFile(filepath.Join(d, fmt.Sprintf("f%03d", i)), nil, 0o600)
+		}
+		select {
+		case <-ctx.Done():
+			return exitErr{-1}
+		case <-time.After(10 * time.Second):
+			t.Error("the step was never stopped")
+			return nil
+		}
+	}
+	r, _ := newRunner(t, f, func(o *stepbox.Options) {
+		o.DiskCap, o.DiskPoll, o.DiskEntries = 1<<30, 5*time.Millisecond, 300
+	})
+	var err error
+	fo, err = r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles(), State: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := runDisk(t, r, fo, 0)
+	if res.Fail != stepbox.FailCrash || res.Reason != "the step made more than 300 files and folders" || res.Stopped {
+		t.Fatalf("res %+v", res)
+	}
+	if rms := f.byCmd("rm"); len(rms) != 1 {
+		t.Fatalf("the box must be removed by name: %v", rms)
+	}
+}
+
+// What a step may make is bounded by a default that is far past any real step
+// (an agent step's conversation is capped at 500 entries, a library plugin at
+// 4000 files) and well under what the 4 GiB byte cap would allow as inodes
+// (about 260 000 at ext4's default 16 KiB per inode).
+func TestDiskEntriesDefault(t *testing.T) {
+	if got := stepbox.DefaultDiskEntries; got != 100_000 {
+		t.Fatalf("default entry cap %d", got)
+	}
+}
+
 func TestDiskCapReasonInGiB(t *testing.T) {
 	var fo *stepbox.Folder
 	f := &fakeDocker{}

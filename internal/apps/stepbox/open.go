@@ -277,5 +277,10 @@ func (r *Runner) WatchOpenDisk(ctx context.Context, id string, over func()) {
 	if poll <= 0 {
 		poll = DefaultDiskPoll
 	}
-	watchDisk(ctx, openFolder(r.opts.DataDir, id), capBytes, poll, over)
+	entries := r.opts.DiskEntries
+	if entries <= 0 {
+		entries = DefaultDiskEntries
+	}
+	f := openFolder(r.opts.DataDir, id)
+	watchDisk(ctx, f.base, f.rel, capBytes, entries, poll, func(diskOver) { over() })
 }

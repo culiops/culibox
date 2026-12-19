@@ -49,7 +49,7 @@ func fifoIn(t *testing.T) (base, rel string) {
 func TestFolderOverDoesNotBlockOnAFifoWhereAFolderWas(t *testing.T) {
 	base, rel := fifoIn(t)
 	within(t, "folderOver", func() {
-		if folderOver(context.Background(), base, rel, 10) {
+		if folderOver(context.Background(), base, rel, 10, 1000) != overNone {
 			t.Error("a FIFO has no bytes")
 		}
 	})

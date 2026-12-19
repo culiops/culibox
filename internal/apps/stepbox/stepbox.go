@@ -64,6 +64,13 @@ const (
 	// is how often it is measured.
 	DefaultDiskCap  int64 = 4 << 30
 	DefaultDiskPoll       = 5 * time.Second
+	// DefaultDiskEntries is how many files, folders and links together a
+	// step's folder may hold: bytes are not the only way to fill the data disk
+	// (empty files use inodes, and a walk over millions of them costs the host
+	// every poll). It is far past any real step (an agent step's conversation
+	// is capped at 500 entries, a library plugin at 4000 files) and about 40%
+	// of the ~260 000 inodes a 4 GiB cap would leave at ext4's 16 KiB per inode.
+	DefaultDiskEntries = 100_000
 	// DefaultStartWait is Options.StartWait's default.
 	DefaultStartWait = 2 * time.Minute
 	// removeTimeout bounds the rm -f of a box whose run was cut short.
@@ -180,6 +187,9 @@ type Options struct {
 	// both small.
 	DiskCap  int64
 	DiskPoll time.Duration
+	// DiskEntries is how many files, folders and links a step's folder may
+	// hold while it runs (0 = DefaultDiskEntries).
+	DiskEntries int
 	// StartWait bounds what Run waits for before docker starts the box: the
 	// trust bundle (box.Manager.CABundle waits for the box layer's own
 	// operations) and the memory limit. Past it the step is refused with
@@ -706,12 +716,16 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if diskPoll <= 0 {
 		diskPoll = DefaultDiskPoll
 	}
-	var diskHit atomic.Bool
+	diskEntries := r.opts.DiskEntries
+	if diskEntries <= 0 {
+		diskEntries = DefaultDiskEntries
+	}
+	var diskHit atomic.Int32
 	pollCtx, pollStop := context.WithCancel(runCtx)
 	pollDone := make(chan struct{})
 	go func() {
 		defer close(pollDone)
-		watchDisk(pollCtx, f, diskCap, diskPoll, func() { diskHit.Store(true); stop() })
+		watchDisk(pollCtx, f.base, f.rel, diskCap, diskEntries, diskPoll, func(v diskOver) { diskHit.Store(int32(v)); stop() })
 	}()
 	runErr := r.opts.Docker.Run(runCtx, args, pl.env, s.Stdin, stdout, stderr)
 	pollStop()
@@ -726,8 +740,10 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	res := Result{Name: name, NeverStarted: errors.Is(runErr, ErrNotStarted), ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
 		Stderr: string(stderr.b), Err: runErr}
 	switch {
-	case diskHit.Load():
+	case diskOver(diskHit.Load()) == overBytes:
 		res.Fail, res.Reason = FailCrash, "the step wrote more than "+sizeWords(diskCap)
+	case diskOver(diskHit.Load()) == overEntries:
+		res.Fail, res.Reason = FailCrash, fmt.Sprintf("the step made more than %d files and folders", diskEntries)
 	case errors.Is(limitCtx.Err(), context.DeadlineExceeded): // the step's limit or the caller's deadline
 		res.Fail, res.Reason = FailTimeout, "the step ran past its time limit"
 	case ctx.Err() != nil:
@@ -737,7 +753,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	case res.ExitCode == -1:
 		res.Fail, res.Reason = FailCrash, "the step box did not run to its end"
 	}
-	if runCtx.Err() != nil || res.ExitCode != 0 || kept.cut || diskHit.Load() {
+	if runCtx.Err() != nil || res.ExitCode != 0 || kept.cut || diskHit.Load() != 0 {
 		r.removeFresh(ctx, name)
 	}
 	return res, nil
@@ -841,9 +857,19 @@ func sizeWords(n int64) string {
 	return fmt.Sprintf("%d bytes", n)
 }
 
-// watchDisk measures the step folder every poll until ctx ends, and calls over
-// once, then returns, when it holds more than limit bytes.
-func watchDisk(ctx context.Context, f *Folder, limit int64, poll time.Duration, over func()) {
+// diskOver says which limit a folder crossed.
+type diskOver int
+
+const (
+	overNone diskOver = iota
+	overBytes
+	overEntries
+)
+
+// watchDisk measures the folder at rel (in base) every poll until ctx ends,
+// and calls over once, then returns, when it holds more than limit bytes or
+// more than entries files, folders and links.
+func watchDisk(ctx context.Context, base, rel string, limit int64, entries int, poll time.Duration, over func(diskOver)) {
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	for {
@@ -852,25 +878,31 @@ func watchDisk(ctx context.Context, f *Folder, limit int64, poll time.Duration, 
 			return
 		case <-t.C:
 		}
-		if folderOver(ctx, f.base, f.rel, limit) {
-			over()
+		if v := folderOver(ctx, base, rel, limit, entries); v != overNone {
+			over(v)
 			return
 		}
 	}
 }
 
-// folderOver reports whether the regular files under rel (in base) add up to
-// more than limit bytes. It walks through an os.Root on base and never follows
-// a link (a link is not counted), and stops counting once the limit is passed.
-// A folder the step made unreadable is opened to 0700 first: its content
-// counts. Whatever cannot be read is not counted.
-func folderOver(ctx context.Context, base, rel string, limit int64) bool {
+// folderOver reports which limit the folder at rel (in base) is over, if any:
+// the regular files add up to more than limit bytes, or it holds more than
+// entries files, folders and links together (every directory entry counts,
+// empty files and links too, which cost no bytes but use up inodes). It walks
+// through an os.Root on base and never follows a link (a link is counted as an
+// entry, not for its target), and stops walking once either limit is passed,
+// so a tree of millions of entries costs a bounded walk. A folder the step
+// made unreadable is opened to 0700 first: its content counts. Whatever
+// cannot be read is not counted.
+func folderOver(ctx context.Context, base, rel string, limit int64, entries int) diskOver {
 	root, err := os.OpenRoot(base)
 	if err != nil {
-		return false
+		return overNone
 	}
 	defer root.Close()
 	var total int64
+	var count int
+	var verdict diskOver
 	var walk func(dir string) bool
 	walk = func(dir string) bool {
 		if ctx.Err() != nil {
@@ -889,6 +921,11 @@ func folderOver(ctx context.Context, base, rel string, limit int64) bool {
 		for {
 			ents, rerr := d.ReadDir(256)
 			for _, e := range ents {
+				if count++; count > entries {
+					d.Close()
+					verdict = overEntries
+					return true
+				}
 				switch {
 				case e.IsDir():
 					subs = append(subs, e.Name())
@@ -896,6 +933,7 @@ func folderOver(ctx context.Context, base, rel string, limit int64) bool {
 					if info, ierr := e.Info(); ierr == nil {
 						if total += info.Size(); total > limit {
 							d.Close()
+							verdict = overBytes
 							return true
 						}
 					}
@@ -913,7 +951,10 @@ func folderOver(ctx context.Context, base, rel string, limit int64) bool {
 		}
 		return false
 	}
-	return walk(rel)
+	if walk(rel) {
+		return verdict
+	}
+	return overNone
 }
 
 // mounts lists the step box's binds: the step folder's pieces, then the extra
