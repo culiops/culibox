@@ -825,7 +825,7 @@ func (v *validator) checkSchema(p string) string {
 		return "is not a JSON Schema the agent accepts: " + why
 	}
 	if _, err := CompileSchema(data); err != nil {
-		return fmt.Sprintf("is not a usable JSON Schema: %v", err)
+		return fmt.Sprintf("is not a valid draft-07 JSON Schema (the agent and the engine both read draft-07): %v", err)
 	}
 	return ""
 }

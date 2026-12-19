@@ -3,8 +3,12 @@ package manifest
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -27,9 +31,24 @@ const (
 	schemaDraft7NoHash = "http://json-schema.org/draft-07/schema"
 )
 
-// maxSchemaDepth bounds how deep the walk follows nested schemas, so a hostile
-// file cannot stall it (the 64 KiB cap bounds the rest).
-const maxSchemaDepth = 64
+// What is bounded, and how, so a hostile file cannot stall CuliBox: the 64 KiB
+// cap on the file; maxSchemaDepth on how deep the walk follows nested schemas;
+// and maxExpandedParts on what the engine's own output check (D6) has to read,
+// which grows with every $ref it follows (a chain of definitions that each refer
+// to the previous one twice doubles at each step), so Validate counts the
+// expansion and refuses a schema above the bound.
+const (
+	maxSchemaDepth   = 64
+	maxExpandedParts = 10000
+)
+
+// refSiblingOK are the keywords that may sit beside a $ref: annotations and
+// holders of definitions, which the check does not apply to the data. Under
+// draft-07 the engine ignores every other sibling while the agent applies it.
+var refSiblingOK = map[string]bool{
+	"$comment": true, "title": true, "description": true, "definitions": true, "$defs": true,
+	"$schema": true, "$id": true, "default": true, "examples": true, "readOnly": true, "writeOnly": true,
+}
 
 // schemaKeywords is the draft-07 vocabulary the CLI accepts, plus $schema
 // (its value is checked at every schema position) and $defs. deprecated, contentSchema, $vocabulary and
@@ -56,13 +75,17 @@ var (
 )
 
 // schemaDialectProblem returns what is wrong with the schema's dialect, or ""
-// when it is draft-07 or the document is not JSON at all (CompileSchema says
-// that). It names the first problem only, and the fix.
+// when it is draft-07. It fails closed: a document it cannot read is a problem,
+// never "no problem". It names the first problem only, and the fix.
 func schemaDialectProblem(data []byte) string {
 	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber() // a number out of float64 range is still a number, as CompileSchema reads it
 	var doc any
 	if err := dec.Decode(&doc); err != nil {
-		return ""
+		return fmt.Sprintf("is not valid JSON: %v", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "is not valid JSON: there is more after the first value"
 	}
 	root, ok := doc.(map[string]any)
 	if !ok {
@@ -73,7 +96,13 @@ func schemaDialectProblem(data []byte) string {
 	if why := dollarSchemaProblem(root, ""); why != "" {
 		return why
 	}
-	return walkSchema(root, "", 0)
+	if why := walkSchema(root, "", 0); why != "" {
+		return why
+	}
+	if schemaExpandedSize(root) > maxExpandedParts {
+		return fmt.Sprintf("expands to more than %d parts through $ref; the engine checks the agent's answer against every part. Make definitions refer to each other fewer times, or flatten them", maxExpandedParts)
+	}
+	return ""
 }
 
 // dollarSchemaProblem refuses a "$schema" at this schema position unless it is
@@ -102,7 +131,7 @@ func jsonKind(v any) string {
 		return "null"
 	case bool:
 		return "true or false"
-	case float64:
+	case float64, json.Number:
 		return "a number"
 	case string:
 		return "a string"
@@ -147,15 +176,93 @@ func walkSchema(s any, at string, depth int) string {
 			return why
 		}
 	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := sortedKeys(obj)
 	for _, k := range keys {
 		if !schemaKeywords[k] {
 			return fmt.Sprintf("uses %q at %s, which the agent's draft-07 check does not know: use only draft-07 keywords (items as an array for tuples, dependencies for dependentRequired)",
 				k, pointerOrTop(at))
+		}
+	}
+	if why := structureProblem(obj, keys, at); why != "" {
+		return why
+	}
+	for _, c := range schemaChildren(obj, keys, at) {
+		if why := walkSchema(c.node, c.at, depth+1); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// structureProblem refuses the forms the agent's strict check refuses and the
+// engine's compiler takes: a lone if, then or else, additionalItems beside
+// items that is not a list, an empty enum, keywords beside a $ref, and a
+// pattern the two engines would read differently.
+func structureProblem(obj map[string]any, keys []string, at string) string {
+	if _, has := obj["$ref"]; has {
+		for _, k := range keys {
+			if k != "$ref" && !refSiblingOK[k] {
+				return fmt.Sprintf("has %q beside \"$ref\" at %s, which the engine ignores and the agent applies: put $ref and the other keywords in an allOf",
+					k, pointerOrTop(at))
+			}
+		}
+	}
+	_, hasIf := obj["if"]
+	_, hasThen := obj["then"]
+	_, hasElse := obj["else"]
+	switch {
+	case hasIf && !hasThen && !hasElse:
+		return fmt.Sprintf("has \"if\" with no \"then\" or \"else\" at %s, which the agent refuses: add a then or else, or remove the if", pointerOrTop(at))
+	case hasThen && !hasIf:
+		return fmt.Sprintf("has \"then\" with no \"if\" at %s, which the agent refuses: add an if, or remove the then", pointerOrTop(at))
+	case hasElse && !hasIf:
+		return fmt.Sprintf("has \"else\" with no \"if\" at %s, which the agent refuses: add an if, or remove the else", pointerOrTop(at))
+	}
+	if _, has := obj["additionalItems"]; has {
+		if _, isList := obj["items"].([]any); !isList {
+			return fmt.Sprintf("has \"additionalItems\" at %s, which only works with items as an array, and the agent refuses it otherwise: remove it or make items an array", pointerOrTop(at))
+		}
+	}
+	if list, ok := obj["enum"].([]any); ok && len(list) == 0 {
+		return fmt.Sprintf("has an empty \"enum\" at %s, which the agent refuses: list at least one value, or remove it", pointerOrTop(at))
+	}
+	if p, ok := obj["pattern"].(string); ok {
+		if frag, bad := patternProblem(p); bad {
+			return patternWords(pointerOrTop(at), frag)
+		}
+	}
+	if m, ok := obj["patternProperties"].(map[string]any); ok {
+		for _, name := range sortedKeys(m) {
+			if frag, bad := patternProblem(name); bad {
+				return patternWords(at+"/patternProperties/"+escapePointer(name), frag)
+			}
+		}
+	}
+	return ""
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// schemaChild is one sub-schema position: its JSON pointer and its value.
+type schemaChild struct {
+	at   string
+	node any
+}
+
+// schemaChildren lists the sub-schema positions inside one schema, in sorted
+// order. Every keyword that holds data is skipped.
+func schemaChildren(obj map[string]any, keys []string, at string) []schemaChild {
+	var out []schemaChild
+	list := func(l []any, child string) {
+		for i, e := range l {
+			out = append(out, schemaChild{fmt.Sprintf("%s/%d", child, i), e})
 		}
 	}
 	for _, k := range keys {
@@ -163,51 +270,113 @@ func walkSchema(s any, at string, depth int) string {
 		child := at + "/" + escapePointer(k)
 		switch {
 		case schemaOne[k]:
-			if why := walkSchema(v, child, depth+1); why != "" {
-				return why
-			}
+			out = append(out, schemaChild{child, v})
 		case k == "items":
-			if list, ok := v.([]any); ok {
-				if why := walkList(list, child, depth); why != "" {
-					return why
-				}
-			} else if why := walkSchema(v, child, depth+1); why != "" {
-				return why
+			if l, ok := v.([]any); ok {
+				list(l, child)
+			} else {
+				out = append(out, schemaChild{child, v})
 			}
 		case schemaList[k]:
-			if list, ok := v.([]any); ok {
-				if why := walkList(list, child, depth); why != "" {
-					return why
-				}
+			if l, ok := v.([]any); ok {
+				list(l, child)
 			}
 		case schemaMap[k] || k == "dependencies":
-			m, ok := v.(map[string]any)
-			if !ok {
-				continue
-			}
-			names := make([]string, 0, len(m))
-			for n := range m {
-				names = append(names, n)
-			}
-			sort.Strings(names)
-			for _, n := range names {
+			if m, ok := v.(map[string]any); ok {
 				// a dependencies value that is a list is property names, not a schema
-				if why := walkSchema(m[n], child+"/"+escapePointer(n), depth+1); why != "" {
-					return why
+				for _, n := range sortedKeys(m) {
+					out = append(out, schemaChild{child + "/" + escapePointer(n), m[n]})
 				}
 			}
 		}
 	}
-	return ""
+	return out
 }
 
-func walkList(list []any, at string, depth int) string {
-	for i, e := range list {
-		if why := walkSchema(e, fmt.Sprintf("%s/%d", at, i), depth+1); why != "" {
-			return why
+// schemaExpandedSize is how many schema positions the engine's output check has
+// to read: every position of the tree, with each local $ref counted as the size
+// of its target (once per target pointer: memoized, so the time is linear in the
+// schema). A $ref to itself or to an ancestor on the current path counts 1: the
+// data's own depth bounds that recursion. The count stops growing just past
+// maxExpandedParts, so the numbers cannot overflow.
+func schemaExpandedSize(root map[string]any) int {
+	memo := map[string]int{}
+	onPath := map[string]bool{}
+	const limit = maxExpandedParts + 1
+	add := func(a, b int) int { return min(a+b, limit) }
+	var size func(node any, at string) int
+	size = func(node any, at string) int {
+		if n, ok := memo[at]; ok {
+			return n
 		}
+		if onPath[at] {
+			return 1
+		}
+		obj, ok := node.(map[string]any)
+		if !ok {
+			return 1
+		}
+		onPath[at] = true
+		n := 1
+		if ref, ok := obj["$ref"].(string); ok {
+			if target, tat, found := resolveLocalRef(root, ref); found {
+				n = add(n, size(target, tat))
+			}
+		}
+		for _, c := range schemaChildren(obj, sortedKeys(obj), at) {
+			n = add(n, size(c.node, c.at))
+			if n >= limit {
+				break
+			}
+		}
+		delete(onPath, at)
+		memo[at] = n
+		return n
 	}
-	return ""
+	return size(root, "")
+}
+
+// resolveLocalRef finds the node a "#..." reference points at, and its
+// canonical JSON pointer; found is false for anything else (the compiler says
+// why).
+func resolveLocalRef(root map[string]any, ref string) (node any, at string, found bool) {
+	frag, ok := strings.CutPrefix(ref, "#")
+	if !ok {
+		return nil, "", false
+	}
+	frag, err := url.PathUnescape(frag)
+	if err != nil {
+		return nil, "", false
+	}
+	node = root
+	if frag == "" {
+		return node, "", true
+	}
+	rest, ok := strings.CutPrefix(frag, "/")
+	if !ok {
+		return nil, "", false
+	}
+	for _, tok := range strings.Split(rest, "/") {
+		tok = strings.ReplaceAll(strings.ReplaceAll(tok, "~1", "/"), "~0", "~")
+		switch cur := node.(type) {
+		case map[string]any:
+			v, has := cur[tok]
+			if !has {
+				return nil, "", false
+			}
+			node = v
+		case []any:
+			i, err := strconv.Atoi(tok)
+			if err != nil || i < 0 || i >= len(cur) {
+				return nil, "", false
+			}
+			node = cur[i]
+		default:
+			return nil, "", false
+		}
+		at += "/" + escapePointer(tok)
+	}
+	return node, at, true
 }
 
 func pointerOrTop(p string) string {
