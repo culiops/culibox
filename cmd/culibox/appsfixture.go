@@ -129,6 +129,7 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			}
 			real := d.projects
 			d.projects = &fxProjects{real: real, byName: tbl}
+			fxOpenProjects = real // the config's profile of the same name carries the default folder; the fixture's table does not
 			d.headless = func(project string) error {
 				if p, ok := tbl[project]; ok && p.noToken {
 					return fmt.Errorf("fixture: the project's account has no token")
@@ -841,6 +842,9 @@ func fxBigTable() string {
 // fxSessions is the session layer Deps was handed (*session.Manager), for the live Open session below.
 var fxSessions openSessions
 
+// fxOpenProjects is the real project store (config profiles), for the live Open session's workspace root.
+var fxOpenProjects appsProjects
+
 const (
 	// fxOpenLive: while this file is in the data folder, Open session starts a REAL session through the session layer on a throwaway
 	// process (a shell that prints a line and sleeps): the session list then carries a real row with app_open. Without it the click is
@@ -863,8 +867,14 @@ func fxOpen(dataDir string) func(context.Context, web.AppOpenRequest) (any, erro
 		if fxSessions == nil || req.Copy == nil {
 			return nil, fmt.Errorf("apps fixture: no session layer")
 		}
+		root := ""
+		if fxOpenProjects != nil { // as the real seam: the project's own folder, display only
+			if p, _, ok := fxOpenProjects.GetWithBindings(req.Project); ok {
+				root = workspaceRootOfProject(p)
+			}
+		}
 		sess, err := fxSessions.SpawnAppOpen(session.AppOpenSpec{
-			Project: req.Project, Name: fmt.Sprintf("%s · %s · run %s", req.App, req.Step, shortID(req.Run)),
+			Project: req.Project, WorkspaceRoot: root, Name: fmt.Sprintf("%s · %s · run %s", req.App, req.Step, shortID(req.Run)),
 			Argv:   []string{"/bin/sh", "-c", `printf 'Open session fixture: there is no box here.\r\n'; exec sleep 3600`},
 			Record: session.AppOpenRecord{Instance: req.Instance, Run: req.Run, Step: req.Step, OpenID: req.Copy.ID, Box: "ab-step-" + req.Copy.ID},
 			End:    func() { _ = req.Copy.Remove() },
