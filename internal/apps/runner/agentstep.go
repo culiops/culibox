@@ -359,7 +359,7 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		// refusing a schema exits 1 with empty stdout): the end of it, with the
 		// token out, goes into that one reason. No other reason gets it.
 		if result.Outcome.Class == ClassCrash && result.Outcome.Reason == noResultReason {
-			result.Outcome.Reason = withStderrTail(noResultReason, res, token)
+			result.Outcome.Reason = withStderrTail(noResultReason, res, token, sn.env)
 		}
 	}
 	if result.Outcome.OK() && token != "" && bytes.Contains(parsed.StructuredOutput, []byte(token)) {

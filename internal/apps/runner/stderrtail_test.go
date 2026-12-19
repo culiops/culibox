@@ -168,14 +168,54 @@ func TestStderrTailRuneAtTheCut(t *testing.T) {
 // A reason that carries a tail names it, and only when there is one.
 func TestWithStderrTail(t *testing.T) {
 	const base = noResultReason
-	if got := withStderrTail(base, stepbox.Result{}, ""); got != base {
+	if got := withStderrTail(base, stepbox.Result{}, "", nil); got != base {
 		t.Fatalf("no stderr: %q", got)
 	}
-	if got := withStderrTail(base, stepbox.Result{Stderr: " \n\x1b[0m\n"}, ""); got != base {
+	if got := withStderrTail(base, stepbox.Result{Stderr: " \n\x1b[0m\n"}, "", nil); got != base {
 		t.Fatalf("blank stderr: %q", got)
 	}
-	got := withStderrTail(base, stepbox.Result{Stderr: "Error: boom\n"}, "")
+	got := withStderrTail(base, stepbox.Result{Stderr: "Error: boom\n"}, "", nil)
 	if got != base+"; its last error output: Error: boom" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// The window cut may land in a line that any of the splitter's separators ends:
+// the broken first line goes up to the first separator of any kind.
+func TestStderrTailCutDropsToAnySeparator(t *testing.T) {
+	for _, sep := range []string{"\r", " ", " ", "\u0085", "\n"} {
+		got := stderrTail("ken-half 123"+sep+"Error: the cause"+sep, true, "", 400)
+		if got != "Error: the cause" {
+			t.Fatalf("separator %q: got %q", sep, got)
+		}
+	}
+	if got := stderrTail("ken-half 123\rstill no newline", true, "", 400); got != "still no newline" {
+		t.Fatalf("\\r only: got %q", got)
+	}
+	if got := stderrTail("ken-half 123", true, "", 400); got != "" {
+		t.Fatalf("no separator at all: got %q", got)
+	}
+}
+
+// The step's egress proxy URL carries the step principal's password: if the CLI
+// prints it, neither the whole URL nor the password reaches the reason.
+func TestWithStderrTailTakesTheProxyCredentialsOut(t *testing.T) {
+	const pass = "pw-Zk39sQ81xYtLmN"
+	const proxy = "http://step-ab12:" + pass + "@10.0.0.5:3128"
+	env := []string{"HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy, "NO_PROXY=localhost", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
+	stderr := "Error: connect failed via " + proxy + "\nproxy password " + pass + " refused\nError: end\n"
+	got := withStderrTail(noResultReason, stepbox.Result{Stderr: stderr}, "", env)
+	for _, bad := range []string{pass, proxy, "step-ab12:"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("the reason shows %q: %q", bad, got)
+		}
+	}
+	if !strings.Contains(got, "Error: end") || !strings.Contains(got, "connect failed via [redacted]") {
+		t.Fatalf("got %q", got)
+	}
+	// a password inside a cut window straddling is whole-line dropped; a token still goes too
+	got = withStderrTail(noResultReason, stepbox.Result{Stderr: "tok " + tailTok + " " + pass + "\n"}, tailTok, env)
+	if strings.Contains(got, pass) || strings.Contains(got, tailTok) {
 		t.Fatalf("got %q", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -964,6 +965,33 @@ func TestAgentNoResultReasonHoldsStderrTail(t *testing.T) {
 		res := run(a, testToken[5:]+" and the rest\n"+cliMsg+"\n", true)
 		if got := res.Outcome.Reason; got != noResultReason+"; its last error output: "+cliMsg {
 			t.Fatalf("reason %q", got)
+		}
+	})
+	t.Run("the step's proxy credentials never show", func(t *testing.T) {
+		a := newAgentRig(t)
+		var proxy string
+		a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			for _, kv := range s.Egress {
+				if v, ok := strings.CutPrefix(kv, "HTTPS_PROXY="); ok {
+					proxy = v
+				}
+			}
+			return stepbox.Result{ExitCode: 1, Stderr: "Error: cannot reach " + proxy + "\n" + cliMsg + "\n"}, nil
+		}
+		res := a.runAgent(a.as(1, ""))
+		if proxy == "" || !strings.Contains(proxy, "@") {
+			t.Fatalf("the box got no proxy URL: %q", proxy)
+		}
+		pu, err := url.Parse(proxy)
+		if err != nil || pu.User == nil {
+			t.Fatalf("proxy %q: %v", proxy, err)
+		}
+		pass, _ := pu.User.Password()
+		row := a.stepRow("think")
+		for _, s := range []string{res.Outcome.Reason, row.Reason} {
+			if strings.Contains(s, pass) || strings.Contains(s, proxy) || !strings.Contains(s, "cannot reach [redacted]") || !strings.Contains(s, cliMsg) {
+				t.Fatalf("reason %q (pass %q)", s, pass)
+			}
 		}
 	})
 	t.Run("empty stderr: the reason is unchanged", func(t *testing.T) {

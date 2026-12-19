@@ -1,7 +1,10 @@
 package runner
 
 import (
+	"net/url"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -24,24 +27,56 @@ const tailJoin = " | "
 // eat the lines after it.
 var ansiRE = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b\n\r]*(?:\x07|\x1b\\\\)?|\x1b[@-Z\\\\-_]")
 
+// isLineSep is every character that ends a line of the tail.
+func isLineSep(r rune) bool {
+	return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' || r == '\u0085'
+}
+
 // withStderrTail adds the last of the agent's stderr to a reason, as
 // "<reason>; its last error output: <tail>". It adds nothing when the tail is
 // empty. The tail is the agent's text, not CuliBox's: the token is already
-// out of it.
-func withStderrTail(reason string, res stepbox.Result, token string) string {
-	tail := stderrTail(res.Stderr, res.StderrCut, token, maxStderrTail)
+// out of it, and so are the step's egress proxy credentials (env is the step's
+// proxy env, whose URLs carry the step principal's password).
+func withStderrTail(reason string, res stepbox.Result, token string, env []string) string {
+	tail := stderrTail(res.Stderr, res.StderrCut, token, maxStderrTail, proxySecrets(env)...)
 	if tail == "" {
 		return reason
 	}
 	return reason + "; its last error output: " + tail
 }
 
+// proxySecrets are the parts of a step's proxy env that must not be shown: the
+// whole URL of every env value that carries a password, the password as it is
+// written in the URL, and the password decoded.
+func proxySecrets(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		_, v, ok := strings.Cut(kv, "=")
+		if !ok || !strings.Contains(v, "://") {
+			continue
+		}
+		u, err := url.Parse(v)
+		if err != nil || u.User == nil {
+			continue
+		}
+		pass, has := u.User.Password()
+		if !has || pass == "" {
+			continue
+		}
+		out = append(out, v, pass)
+		if _, raw, ok := strings.Cut(u.User.String(), ":"); ok && raw != pass {
+			out = append(out, raw) // the password as the URL spells it (percent-encoded)
+		}
+	}
+	return out
+}
+
 // stderrTail is the end of stderr as one safe line, at most max bytes. cut says
 // stderr is itself only the end of a longer stream (stepbox kept its last
 // bytes), so its first line may be broken.
 //
-//   - A cut first line is dropped (a token cut in half by the window goes with
-//     its broken line).
+//   - A cut first line is dropped, up to the first line separator of any kind (a
+//     token cut in half by the window goes with its broken line).
 //   - Escapes and control characters are removed, bytes that are not UTF-8
 //     become U+FFFD, and the lines are trimmed and joined with " | ".
 //   - The token is taken out, every whole copy, BEFORE the tail is shortened,
@@ -49,17 +84,24 @@ func withStderrTail(reason string, res stepbox.Result, token string) string {
 //     removed, so a token split by escape codes is found too.
 //   - The tail is whole lines from the end, never a line broken by the cut; a
 //     last line longer than max is kept by its last max bytes, from a rune start.
-func stderrTail(stderr string, cut bool, token string, max int) string {
+func stderrTail(stderr string, cut bool, token string, max int, extra ...string) string {
 	if cut {
-		_, rest, ok := strings.Cut(stderr, "\n")
-		if !ok {
+		i := strings.IndexFunc(stderr, isLineSep)
+		if i < 0 {
 			return ""
 		}
-		stderr = rest
+		_, w := utf8.DecodeRuneInString(stderr[i:])
+		stderr = stderr[i+w:]
 	}
+	// Longest first, so a whole URL goes before the password inside it.
+	secrets := slices.Clone(extra)
+	if token != "" {
+		secrets = append(secrets, token)
+	}
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
 	stderr = ansiRE.ReplaceAllString(strings.ToValidUTF8(stderr, "�"), "")
 	var lines []string
-	for _, l := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' || r == '\u0085' }) {
+	for _, l := range strings.FieldsFunc(stderr, isLineSep) {
 		l = strings.TrimSpace(strings.Map(func(r rune) rune {
 			switch {
 			case r == '\t':
@@ -69,8 +111,8 @@ func stderrTail(stderr string, cut bool, token string, max int) string {
 			}
 			return r
 		}, l))
-		if token != "" {
-			l = string(redact([]byte(l), token))
+		for _, sec := range secrets {
+			l = string(redact([]byte(l), sec))
 		}
 		if l != "" {
 			lines = append(lines, l)
