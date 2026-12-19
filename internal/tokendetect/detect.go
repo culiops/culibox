@@ -438,7 +438,8 @@ func lookupNoun(label string) string {
 }
 
 // PrefixWarnings returns the warning of each recipe warning whose prefix the
-// secret, trimmed as it is stored, starts with. It sends nothing.
+// secret, with surrounding space ignored, starts with. It sends nothing and
+// never refuses or changes the value.
 func PrefixWarnings(r config.TokenRecipe, secret []byte) []string {
 	s := strings.TrimSpace(string(secret))
 	var out []string

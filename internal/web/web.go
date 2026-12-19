@@ -22,6 +22,7 @@ import (
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
+	"github.com/culiops/culibox/internal/tokendetect"
 	"github.com/culiops/culibox/internal/wsroots"
 )
 
@@ -298,6 +299,11 @@ type Server struct {
 	SecretSources []config.SecretSource
 	CredAWS       AWSCredService
 	CredAudit     CredRecorder
+	// TokenDetect finds the kind of a token made from a recipe with kinds
+	// (#460). Only its Client is read: the create route sets Record for each
+	// request, so every lookup and probe is audited under the token's name.
+	// A nil Client answers a create that needs detection with 500.
+	TokenDetect tokendetect.Detector
 	// linkAnswers bounds the link-answer audit rows (#427); the zero value works.
 	linkAnswers linkAnswerWindow
 	credLimit   callLimiter

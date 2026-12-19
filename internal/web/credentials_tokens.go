@@ -5,16 +5,20 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/credtemplates"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/tokendetect"
 )
 
 // These routes are the first the web has that accept secret values. A value
@@ -164,11 +168,21 @@ func (s *Server) credTokenSave(w http.ResponseWriter, r *http.Request, name stri
 }
 
 func writeSaved(w http.ResponseWriter, create bool, names ...string) {
+	writeSavedWith(w, create, nil, names...)
+}
+
+// writeSavedWith is writeSaved plus the extra keys of a token made from a
+// recipe: "warnings" and "kind" (#460).
+func writeSavedWith(w http.ResponseWriter, create bool, extra map[string]any, names ...string) {
 	code := http.StatusOK
 	if create {
 		code = http.StatusCreated
 	}
-	writeJSON(w, code, map[string]any{"names": names})
+	body := map[string]any{"names": names}
+	for k, v := range extra {
+		body[k] = v
+	}
+	writeJSON(w, code, body)
 }
 
 // fromTemplateReq is the body of a token created from a catalog template, or
@@ -202,11 +216,28 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "give either a template or a library entry")
 		return
 	}
+	rc, err := s.recipeOf(req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	fields := req.Fields
+	var warnings []string
+	var kindID string
+	if rc != nil {
+		var ok bool
+		if fields, kindID, ok = s.kindStep(w, r, req, rc); !ok {
+			return
+		}
+		if len(req.Values) == 1 {
+			warnings = tokendetect.PrefixWarnings(rc.recipe, req.Values[0])
+		}
+	}
 	var entries []config.StaticToken
-	var err error
-	if req.Entry != "" {
-		entries, err = s.buildFromEntry(req)
-	} else {
+	switch {
+	case rc != nil:
+		entries, err = credtemplates.BuildRecipe(rc.recipe, rc.provider, rc.label, rc.tile, req.Name, req.Label, req.Prod, fields)
+	default:
 		entries, err = credtemplates.Build(req.Template, req.Name, req.Label, req.Prod, req.Fields)
 	}
 	if err != nil {
@@ -232,13 +263,34 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 	for i, e := range entries {
 		names[i] = e.Name
 	}
-	writeSaved(w, true, names...)
+	extra := map[string]any{}
+	if len(warnings) > 0 {
+		extra["warnings"] = warnings
+	}
+	if kindID != "" {
+		extra["kind"] = kindID
+	}
+	writeSavedWith(w, true, extra, names...)
 }
 
-// buildFromEntry makes the token a Library MCP entry's recipe describes. The
-// entry gives the provider and its label; Template on the made token is the id
-// of the Credentials tile derived from that entry, or "".
-func (s *Server) buildFromEntry(req fromTemplateReq) ([]config.StaticToken, error) {
+// recipeUse is a token recipe with what BuildRecipe takes besides it.
+type recipeUse struct {
+	recipe          config.TokenRecipe
+	provider, label string
+	tile            string // the Credentials tile id recorded as the token's Template, or ""
+}
+
+// recipeOf is the recipe a create from a Library entry or a recipe tile uses,
+// or nil when the request is for another template (which has no recipe). An
+// entry that cannot make a token is an error.
+func (s *Server) recipeOf(req fromTemplateReq) (*recipeUse, error) {
+	if req.Entry == "" {
+		sr, ok := library.ShippedRecipes()[req.Template]
+		if !ok {
+			return nil, nil
+		}
+		return &recipeUse{recipe: sr.Recipe, provider: sr.Provider, label: sr.Label, tile: req.Template}, nil
+	}
 	if s.Library == nil {
 		return nil, errors.New("the library is not available")
 	}
@@ -249,10 +301,160 @@ func (s *Server) buildFromEntry(req fromTemplateReq) ([]config.StaticToken, erro
 		if e.Needs.Recipe == nil || e.Needs.Provider == "" {
 			return nil, fmt.Errorf("%q does not make a token here", req.Entry)
 		}
-		return credtemplates.BuildRecipe(*e.Needs.Recipe, e.Needs.Provider, e.Needs.ProviderLabel,
-			credtemplates.TileID(e.Name, e.Needs.Provider), req.Name, req.Label, req.Prod, req.Fields)
+		return &recipeUse{recipe: *e.Needs.Recipe, provider: e.Needs.Provider, label: e.Needs.ProviderLabel,
+			tile: credtemplates.TileID(e.Name, e.Needs.Provider)}, nil
 	}
 	return nil, fmt.Errorf("%q is not in the library", req.Entry)
+}
+
+// kindStep settles the kind of a token made from a recipe with kinds, before
+// BuildRecipe runs. It returns the fields to build with (kind and lookup values
+// filled in) and the kind id; ok is false once it has answered.
+//
+// Kind "" or "detect": every field but the lookups is checked first (a missing
+// email is the usual 400, with no request made), then tokendetect looks up the
+// values and probes each kind with the value exactly as it will be stored (the
+// store keeps the bytes as sent: valueCheck only refuses empty and oversize).
+// No kind answering is 422 and nothing is saved. A chosen kind: only the lookup
+// values it uses that are missing are looked up (the token is not sent); one
+// still missing, or typed and not fitting, is BuildRecipe's 400 on that key.
+func (s *Server) kindStep(w http.ResponseWriter, r *http.Request, req fromTemplateReq, rc *recipeUse) (map[string]string, string, bool) {
+	if len(rc.recipe.Kinds) == 0 {
+		return req.Fields, "", true
+	}
+	fields := maps.Clone(req.Fields)
+	if fields == nil {
+		fields = map[string]string{}
+	}
+	id := strings.TrimSpace(fields[config.RecipeKindKey])
+	if id != "" && id != config.RecipeKindDetect {
+		if k, ok := rc.recipe.Kind(id); ok {
+			if !s.fillLookups(w, r, req.Name, rc, k, fields) {
+				return nil, "", false
+			}
+		}
+		return fields, id, true
+	}
+
+	// Detect. The values are checked before anything is sent.
+	if len(req.Values) != 1 {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("this template needs 1 value(s), got %d", len(req.Values)))
+		return nil, "", false
+	}
+	if !valueCheck(w, req.Values[0]) {
+		return nil, "", false
+	}
+	probe := maps.Clone(fields)
+	probe[config.RecipeKindKey] = rc.recipe.Kinds[0].ID
+	if _, err := credtemplates.BuildRecipe(rc.recipe, rc.provider, rc.label, rc.tile, req.Name, req.Label, req.Prod, probe); err != nil {
+		var fe *config.FieldError
+		// A lookup value is what detection is for.
+		if !errors.As(err, &fe) || !slices.ContainsFunc(rc.recipe.Lookups, func(l config.RecipeLookup) bool { return l.Key == fe.Path }) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return nil, "", false
+		}
+	}
+	d, ok := s.detector(w, req.Name)
+	if !ok {
+		return nil, "", false
+	}
+	res, err := d.Detect(r.Context(), rc.recipe, rc.label, fields, req.Values[0])
+	if err != nil {
+		s.detectFailed(w, err)
+		return nil, "", false
+	}
+	if res.Kind == "" {
+		lines := []string{}
+		for _, o := range res.Outcomes {
+			if o.Line != "" {
+				lines = append(lines, o.Line)
+			}
+		}
+		first := "could not tell which kind of token this is; choose the kind yourself"
+		if len(lines) > 0 {
+			first = lines[0]
+		}
+		det := map[string]any{"outcomes": lines}
+		if len(res.Ask) > 0 {
+			det["ask"] = res.Ask
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": first, "detect": det})
+		return nil, "", false
+	}
+	fields[config.RecipeKindKey] = res.Kind
+	for k, v := range res.Values {
+		fields[k] = v
+	}
+	return fields, res.Kind, true
+}
+
+// fillLookups reads the lookup values the chosen kind's config uses and that
+// the form left empty, from the provider (no token is sent). A value it cannot
+// read stays empty, and BuildRecipe refuses it on its key.
+func (s *Server) fillLookups(w http.ResponseWriter, r *http.Request, name string, rc *recipeUse, k config.RecipeKind, fields map[string]string) bool {
+	var need []config.RecipeLookup
+	for _, l := range rc.recipe.Lookups {
+		used := slices.ContainsFunc(k.Config, func(c config.RecipeKindConfig) bool {
+			return slices.ContainsFunc(c.Parts, func(p config.RecipePart) bool { return p.Lookup == l.Key })
+		})
+		if used && strings.TrimSpace(fields[l.Key]) == "" {
+			need = append(need, l)
+		}
+	}
+	if len(need) == 0 {
+		return true
+	}
+	d, ok := s.detector(w, name)
+	if !ok {
+		return false
+	}
+	only := rc.recipe
+	only.Lookups = need
+	values, _, _, err := d.Lookups(r.Context(), only, fields)
+	if err != nil {
+		s.detectFailed(w, err)
+		return false
+	}
+	for _, l := range need {
+		if v := values[l.Key]; v != "" {
+			fields[l.Key] = v
+		}
+	}
+	return true
+}
+
+// detector is the Server's Detector with every request audited under the
+// token's name. A Detector with no client answers 500.
+func (s *Server) detector(w http.ResponseWriter, name string) (tokendetect.Detector, bool) {
+	d := s.TokenDetect
+	if d.Client == nil {
+		log.Printf("credentials: token detection has no client")
+		writeErr(w, http.StatusInternalServerError, "could not check the token kind")
+		return d, false
+	}
+	d.Record = func(row tokendetect.Row) error {
+		if s.CredAudit == nil {
+			return errors.New("no audit recorder is wired")
+		}
+		res := row.ErrClass
+		if res == "" {
+			res = strconv.Itoa(row.Status)
+		}
+		return s.CredAudit.RecordCred(broker.CredEvent{Action: broker.CredDetected, Kind: credfile.KindToken, Name: name,
+			Actor: storeActor, Detail: fmt.Sprintf("%s kind=%s host=%s %s", row.Step, row.Kind, row.Host, res)})
+	}
+	return d, true
+}
+
+// detectFailed answers a detection that could not finish: nothing was saved.
+// The error text is logged without the value (tokendetect never puts one in).
+func (s *Server) detectFailed(w http.ResponseWriter, err error) {
+	log.Printf("credentials: token detection: %v", err)
+	if errors.Is(err, tokendetect.ErrAudit) {
+		writeErr(w, http.StatusInternalServerError, ErrCredPersist.Error())
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, "could not check the token kind")
 }
 
 // handleCredGitHubApps serves /api/credentials/github-apps and {name} under it.

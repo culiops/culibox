@@ -3,24 +3,33 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/credtemplates"
+	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/tokendetect"
 )
 
 const (
@@ -1138,4 +1147,368 @@ func TestSavedTokenKindIsKeptOrRefused(t *testing.T) {
 	if got := a.fx.file(t).StaticTokens[0].Kind; got != "scoped" {
 		t.Fatalf("kind after refused edits = %q", got)
 	}
+}
+
+// ---- #460: the create path finds a token's kind first ----
+
+const (
+	testCloudID = "0123abcd-0123-0123-0123-0123456789ab"
+	testSite    = "https://acme.atlassian.net"
+	testEmail   = "me@example.com"
+)
+
+// detectStub is a TLS server every pinned detection client dials, whatever the
+// host. It records each request and answers from handler.
+type detectStub struct {
+	mu      sync.Mutex
+	reqs    []detectReq
+	handler func(host, path string) (int, string)
+}
+
+type detectReq struct{ Host, Path, Auth string }
+
+func (d *detectStub) probes() []detectReq {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []detectReq
+	for _, r := range d.reqs {
+		if r.Auth != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (d *detectStub) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.reqs)
+}
+
+// stubDetect wires a Detector into the routes' Server over a TLS test server.
+func (a *tokenRoutes) stubDetect(t *testing.T, h func(host, path string) (int, string)) *detectStub {
+	t.Helper()
+	d := &detectStub{handler: h}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		d.reqs = append(d.reqs, detectReq{r.Host, r.URL.Path, r.Header.Get("Authorization")})
+		d.mu.Unlock()
+		code, body := d.handler(r.Host, r.URL.Path)
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	dialer := egress.PinnedDialer{
+		Resolve: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+		HostAddrs: func() ([]netip.Addr, error) { return nil, nil },
+		Dial: func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		},
+	}
+	a.srv.TokenDetect = tokendetect.Detector{Client: func(host string) *http.Client {
+		c := egress.PinnedClient(host, dialer, 5*time.Second)
+		c.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: pool, ServerName: "example.com"}
+		return c
+	}}
+	return d
+}
+
+// atlassianAnswers answers like Atlassian: the tenant lookup with testCloudID,
+// 200 for the paths in ok (host+path) and 401 for everything else.
+func atlassianAnswers(ok ...string) func(host, path string) (int, string) {
+	return func(host, path string) (int, string) {
+		if path == "/_edge/tenant_info" {
+			return 200, `{"cloudId":"` + testCloudID + `"}`
+		}
+		if slices.Contains(ok, host+path) {
+			return 200, `{}`
+		}
+		return 401, `body must never be shown`
+	}
+}
+
+func basic(user, secret string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+secret))
+}
+
+func atlassianFields(extra ...string) map[string]string {
+	f := map[string]string{"url": testSite, "email": testEmail}
+	for i := 0; i+1 < len(extra); i += 2 {
+		f[extra[i]] = extra[i+1]
+	}
+	return f
+}
+
+func (a *tokenRoutes) nothingSaved(t *testing.T) {
+	t.Helper()
+	if n := len(a.fx.file(t).StaticTokens); n != 0 || len(a.fx.vals.m) != 0 {
+		t.Fatalf("something was saved: %d entries, values %v", n, a.fx.vals.m)
+	}
+}
+
+func TestFromTemplateDetectsScoped(t *testing.T) {
+	a := newTokenRoutes(t)
+	d := a.stubDetect(t, atlassianAnswers("api.atlassian.com/ex/jira/"+testCloudID+"/rest/api/2/myself"))
+	code, m, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok-1"))
+	if code != 201 || m["kind"] != "jira-scoped" {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	got := a.fx.file(t).StaticTokens
+	if len(got) != 1 || got[0].Kind != "jira-scoped" {
+		t.Fatalf("saved: %+v", got)
+	}
+	var hosts []string
+	for _, e := range got[0].Egress {
+		hosts = append(hosts, e.Host)
+	}
+	if !slices.Equal(hosts, []string{"api.atlassian.com"}) {
+		t.Fatalf("egress = %v", hosts)
+	}
+	if got[0].ConfigEnv["JIRA_URL"] != "https://api.atlassian.com/ex/jira/"+testCloudID {
+		t.Fatalf("config = %v", got[0].ConfigEnv)
+	}
+	if string(a.fx.vals.m["atl"]) != "tok-1" {
+		t.Fatalf("store: %v", a.fx.vals.m)
+	}
+	for _, p := range d.probes() {
+		if p.Auth != basic(testEmail, "tok-1") {
+			t.Fatalf("probe header %q", p.Auth)
+		}
+	}
+	if strings.Contains(raw, "tok-1") || strings.Contains(raw, "must never be shown") {
+		t.Fatalf("the reply carries a value or a body: %s", raw)
+	}
+}
+
+func TestFromTemplateDetectAudited(t *testing.T) {
+	a := newTokenRoutes(t)
+	rec := &fakeCredRec{}
+	a.srv.CredAudit = rec
+	a.stubDetect(t, atlassianAnswers("acme.atlassian.net/rest/api/2/myself"))
+	if code, m, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok-1")); code != 201 || m["kind"] != "classic" {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	var details []string
+	for _, e := range rec.events {
+		if e.Action != broker.CredDetected || e.Kind != "token" || e.Name != "atl" || e.Actor != storeActor {
+			t.Fatalf("event %+v", e)
+		}
+		details = append(details, e.Detail)
+	}
+	want := []string{"lookup kind= host=acme.atlassian.net 200", "probe kind=classic host=acme.atlassian.net 200"}
+	if !slices.Equal(details, want) {
+		t.Fatalf("details = %q, want %q", details, want)
+	}
+	for _, d := range details {
+		if strings.Contains(d, "tok-1") {
+			t.Fatal("the audit carries the value")
+		}
+	}
+	// Classic is saved as the empty kind.
+	if got := a.fx.file(t).StaticTokens; len(got) != 1 || got[0].Kind != "" {
+		t.Fatalf("saved: %+v", got)
+	}
+}
+
+func TestFromTemplateDetectFails422(t *testing.T) {
+	a := newTokenRoutes(t)
+	d := a.stubDetect(t, func(host, path string) (int, string) {
+		if path == "/_edge/tenant_info" {
+			return 404, ""
+		}
+		return 401, "body"
+	})
+	code, m, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok-1"))
+	if code != 422 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	det, _ := m["detect"].(map[string]any)
+	outs, _ := det["outcomes"].([]any)
+	ask, _ := det["ask"].([]any)
+	if len(outs) == 0 || m["error"] != outs[0] || len(ask) != 1 || ask[0] != "cloud_id" {
+		t.Fatalf("shape: %s", raw)
+	}
+	if strings.Contains(raw, "tok-1") || strings.Contains(raw, "body") {
+		t.Fatalf("the reply carries a value or a body: %s", raw)
+	}
+	a.nothingSaved(t)
+	if len(d.probes()) != 2 { // classic's two probes; the scoped kinds need cloud_id
+		t.Fatalf("probes: %v", d.probes())
+	}
+}
+
+func TestFromTemplateManualKindSkipsProbes(t *testing.T) {
+	a := newTokenRoutes(t)
+	d := a.stubDetect(t, atlassianAnswers())
+	code, m, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields("kind", "confluence-scoped"), "tok-1"))
+	if code != 201 || m["kind"] != "confluence-scoped" {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if len(d.probes()) != 0 || d.count() != 1 {
+		t.Fatalf("requests: %+v, want only the lookup", d.reqs)
+	}
+	if got := a.fx.file(t).StaticTokens[0]; got.Kind != "confluence-scoped" || got.ConfigEnv["CONFLUENCE_URL"] != "https://api.atlassian.com/ex/confluence/"+testCloudID+"/wiki" {
+		t.Fatalf("saved: %+v", got)
+	}
+	// A typed cloud ID is used and nothing is looked up.
+	a2 := newTokenRoutes(t)
+	d2 := a2.stubDetect(t, atlassianAnswers())
+	if code, _, raw := a2.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields("kind", "jira-scoped", "cloud_id", testCloudID), "tok-1")); code != 201 {
+		t.Fatalf("typed: %d %s", code, raw)
+	}
+	if d2.count() != 0 {
+		t.Fatalf("a typed value was looked up: %+v", d2.reqs)
+	}
+}
+
+func TestFromTemplateManualKindMissingLookupRefused(t *testing.T) {
+	a := newTokenRoutes(t)
+	d := a.stubDetect(t, func(host, path string) (int, string) { return 404, "" })
+	code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields("kind", "jira-scoped"), "tok-1"))
+	if code != 400 || !strings.Contains(raw, "Cloud ID") {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if len(d.probes()) != 0 {
+		t.Fatalf("probes: %v", d.probes())
+	}
+	a.nothingSaved(t)
+	// A typed value that does not fit is refused the same way, and no request is made.
+	for _, bad := range []string{"../x", "abc/def", testCloudID + "?x=1"} {
+		a2 := newTokenRoutes(t)
+		d2 := a2.stubDetect(t, atlassianAnswers())
+		code, _, raw := a2.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields("kind", "jira-scoped", "cloud_id", bad), "tok-1"))
+		if code != 400 || !strings.Contains(raw, "Cloud ID") || d2.count() != 0 {
+			t.Fatalf("%q: %d %s (%d requests)", bad, code, raw, d2.count())
+		}
+		a2.nothingSaved(t)
+	}
+}
+
+func TestFromTemplateDetectNeedsAnEmailBeforeAnyRequest(t *testing.T) {
+	a := newTokenRoutes(t)
+	d := a.stubDetect(t, atlassianAnswers("acme.atlassian.net/rest/api/2/myself"))
+	code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", map[string]string{"url": testSite}, "tok-1"))
+	if code != 400 || !strings.Contains(raw, "email") {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if d.count() != 0 {
+		t.Fatalf("requests were made: %+v", d.reqs)
+	}
+	a.nothingSaved(t)
+}
+
+func TestFromTemplateSentryWarning(t *testing.T) {
+	a := newTokenRoutes(t)
+	code, m, raw := a.call("POST", pathTokens+"/from-template", fromTpl("sentry", "sen", map[string]string{"region": "eu"}, "sntrys_abc"))
+	if code != 201 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	w, _ := m["warnings"].([]any)
+	if len(w) != 1 || !strings.Contains(w[0].(string), "organization token") {
+		t.Fatalf("warnings: %s", raw)
+	}
+	if _, has := m["kind"]; has {
+		t.Fatalf("a recipe without kinds replied with a kind: %s", raw)
+	}
+	if strings.Contains(raw, "sntrys_abc") {
+		t.Fatalf("the reply carries the value: %s", raw)
+	}
+	// A token that earns no warning gets none, and the saved value is kept.
+	code, m, raw = a.call("POST", pathTokens+"/from-template", fromTpl("sentry", "sen2", map[string]string{"region": "eu"}, "sntryu_abc"))
+	if _, has := m["warnings"]; code != 201 || has {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if string(a.fx.vals.m["sen"]) != "sntrys_abc" {
+		t.Fatalf("a warning must not refuse or change the value: %v", a.fx.vals.m)
+	}
+}
+
+// The probe is made with exactly the bytes that are stored: a value pasted with
+// a trailing newline is stored verbatim (TestTrailingNewlineVerbatim), so it is
+// probed verbatim.
+func TestFromTemplateProbeSendsStoredBytes(t *testing.T) {
+	a := newTokenRoutes(t)
+	d := a.stubDetect(t, atlassianAnswers("acme.atlassian.net/rest/api/2/myself"))
+	code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok\n"))
+	if code != 201 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	stored := string(a.fx.vals.m["atl"])
+	if stored != "tok\n" {
+		t.Fatalf("stored %q", stored)
+	}
+	p := d.probes()
+	if len(p) == 0 || p[0].Auth != basic(testEmail, stored) {
+		t.Fatalf("probes %+v, want the header for %q", p, stored)
+	}
+}
+
+// failDetectedRec fails the detection rows only, so the save itself would work.
+type failDetectedRec struct{ inner *fakeCredRec }
+
+func (f failDetectedRec) RecordCred(e broker.CredEvent) error {
+	if e.Action == broker.CredDetected {
+		return errors.New("audit disk full")
+	}
+	return f.inner.RecordCred(e)
+}
+
+func TestFromTemplateAuditFailureSavesNothing(t *testing.T) {
+	a := newTokenRoutes(t)
+	a.srv.CredAudit = failDetectedRec{a.fx.rec}
+	d := a.stubDetect(t, atlassianAnswers("acme.atlassian.net/rest/api/2/myself"))
+	code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok-1"))
+	if code != 500 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if strings.Contains(raw, "disk full") || strings.Contains(raw, "tok-1") {
+		t.Fatalf("the reply says too much: %s", raw)
+	}
+	a.nothingSaved(t)
+	if len(d.probes()) != 0 {
+		t.Fatalf("a probe was made after the lookup could not be audited: %v", d.probes())
+	}
+	// No recorder at all fails closed too.
+	b := newTokenRoutes(t)
+	b.srv.CredAudit = nil
+	b.stubDetect(t, atlassianAnswers("acme.atlassian.net/rest/api/2/myself"))
+	if code, _, raw := b.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok-1")); code != 500 {
+		t.Fatalf("no recorder: %d %s", code, raw)
+	}
+	b.nothingSaved(t)
+}
+
+func TestFromTemplateDetectWithoutAClientIs500(t *testing.T) {
+	a := newTokenRoutes(t)
+	code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", atlassianFields(), "tok-1"))
+	if code != 500 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	a.nothingSaved(t)
+}
+
+func TestFromEntryDetects(t *testing.T) {
+	a := newTokenRoutes(t)
+	a.srv.Library = shippedLibrary()
+	a.stubDetect(t, atlassianAnswers("api.atlassian.com/ex/confluence/"+testCloudID+"/wiki/api/v2/pages"))
+	code, m, raw := a.call("POST", pathTokens+"/from-template", fromEntry("atlassian", "", "atl", atlassianFields(), "tok-1"))
+	if code != 201 || m["kind"] != "confluence-scoped" {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if got := a.fx.file(t).StaticTokens; len(got) != 1 || got[0].Kind != "confluence-scoped" || got[0].Template != "atlassian" {
+		t.Fatalf("saved: %+v", got)
+	}
+	// Refusal shape on the entry path too.
+	b := newTokenRoutes(t)
+	b.srv.Library = shippedLibrary()
+	b.stubDetect(t, atlassianAnswers())
+	code, m, raw = b.call("POST", pathTokens+"/from-template", fromEntry("atlassian", "", "atl", atlassianFields(), "tok-1"))
+	if _, has := m["detect"]; code != 422 || !has {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	b.nothingSaved(t)
 }
