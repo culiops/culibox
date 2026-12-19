@@ -215,8 +215,11 @@ func Build(id, name, label string, prod bool, fields map[string]string) ([]confi
 	if !ok {
 		return nil, fmt.Errorf("unknown template %q", id)
 	}
+	// A recipe tile also takes the answers its recipe reads that the tile's form
+	// does not list: the kind and each lookup's value (#460).
+	sr, isRecipe := recipes[id]
 	for k := range fields {
-		if !slices.ContainsFunc(t.Fields, func(f Field) bool { return f.Key == k }) {
+		if !slices.ContainsFunc(t.Fields, func(f Field) bool { return f.Key == k }) && !(isRecipe && knownAnswer(sr.Recipe, k)) {
 			return nil, fmt.Errorf("template %s has no field %q", id, k)
 		}
 	}
@@ -237,8 +240,7 @@ func Build(id, name, label string, prod bool, fields map[string]string) ([]confi
 	case "other":
 		out, err = buildOther(base, name, fields)
 	default:
-		sr, ok := recipes[id]
-		if !ok {
+		if !isRecipe {
 			return nil, fmt.Errorf("template %q has no builder", id)
 		}
 		// The tile's own label and prod flag are the caller's: BuildRecipe

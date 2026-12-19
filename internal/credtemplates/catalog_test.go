@@ -14,7 +14,7 @@ var sample = map[string]map[string]string{
 	"grafana":    {"url": "https://acme.grafana.net"},
 	"datadog":    {"site": "datadoghq.eu"},
 	"pagerduty":  {"region": "eu"},
-	"atlassian":  {"url": "https://acme.atlassian.net", "email": "a@b.c"},
+	"atlassian":  {"url": "https://acme.atlassian.net", "email": "a@b.c", "kind": "classic"},
 	"github-pat": {},
 	"other":      {"provider": "acme", "env": "ACME_TOKEN, ACME_ORG", "hosts": "api.acme.example, eu.acme.example:8443"},
 }
@@ -80,7 +80,9 @@ func TestTemplateFieldsAreDeclared(t *testing.T) {
 		}
 		if _, ok := sample[tpl.ID]; ok {
 			for k := range sample[tpl.ID] {
-				if !slices.ContainsFunc(tpl.Fields, func(f Field) bool { return f.Key == k }) {
+				// "kind" is answered, not drawn: the form of a recipe with kinds
+				// does not list it (#460).
+				if k != "kind" && !slices.ContainsFunc(tpl.Fields, func(f Field) bool { return f.Key == k }) {
 					t.Errorf("%s: sample field %q is not declared", tpl.ID, k)
 				}
 			}
@@ -244,7 +246,7 @@ func TestBuildRejectsBadInput(t *testing.T) {
 }
 
 func TestAtlassianBuilds(t *testing.T) {
-	got, err := Build("atlassian", "atl", "", false, map[string]string{"url": "https://Acme.Atlassian.net/", "email": " a@b.c "})
+	got, err := Build("atlassian", "atl", "", false, map[string]string{"url": "https://Acme.Atlassian.net/", "email": " a@b.c ", "kind": "classic"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,6 +263,7 @@ func TestAtlassianBuilds(t *testing.T) {
 	want := map[string]string{
 		"JIRA_URL": "https://acme.atlassian.net", "JIRA_USERNAME": "a@b.c",
 		"CONFLUENCE_URL": "https://acme.atlassian.net/wiki", "CONFLUENCE_USERNAME": "a@b.c",
+		"ATLASSIAN_SITE_URL": "https://acme.atlassian.net",
 	}
 	if len(e.ConfigEnv) != len(want) {
 		t.Errorf("config_env: %v", e.ConfigEnv)
@@ -310,6 +313,7 @@ func TestAtlassianRejectsBadInput(t *testing.T) {
 		"too long":     {"url": ok, "email": long},
 		"missing keys": {},
 	} {
+		f["kind"] = "classic" // the kind is not what these inputs get wrong
 		if _, err := Build("atlassian", "atl", "", false, f); err == nil {
 			t.Errorf("%s: no error", name)
 		}

@@ -2,8 +2,12 @@ package credtemplates
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
 	"testing"
 
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
 )
 
@@ -70,7 +74,7 @@ func TestRecipeTilesAreDerived(t *testing.T) {
 func TestRecipePlainRefusalExample(t *testing.T) {
 	sr := library.ShippedRecipes()["atlassian"]
 	_, err := BuildRecipe(sr.Recipe, sr.Provider, sr.Label, "atlassian", "t", "", false,
-		map[string]string{"url": "https://a.atlassian.net/x", "email": "a@b.c"})
+		map[string]string{"url": "https://a.atlassian.net/x", "email": "a@b.c", "kind": "classic"})
 	if err == nil || err.Error() != "site address: use the plain address, such as https://your-site.atlassian.net" {
 		t.Fatalf("got %v", err)
 	}
@@ -127,6 +131,153 @@ func TestTileID(t *testing.T) {
 	} {
 		if got := TileID(c.entry, c.provider); got != c.want {
 			t.Errorf("TileID(%q, %q) = %q, want %q", c.entry, c.provider, got, c.want)
+		}
+	}
+}
+
+func atlassian(t *testing.T) library.ShippedRecipe {
+	t.Helper()
+	return library.ShippedRecipes()["atlassian"]
+}
+
+func buildAtlassian(t *testing.T, fields map[string]string) ([]config.StaticToken, error) {
+	t.Helper()
+	sr := atlassian(t)
+	return BuildRecipe(sr.Recipe, sr.Provider, sr.Label, "atlassian", "tok", "", false, fields)
+}
+
+func TestBuildRecipeAtlassianKinds(t *testing.T) {
+	const id = "01234567-89ab-cdef-0123-456789abcdef"
+	site := "https://a.atlassian.net"
+	cases := []struct {
+		name     string
+		fields   map[string]string
+		env      []string
+		config   map[string]string
+		egress   []config.TokenEgress
+		wantKind string
+	}{
+		{"classic", map[string]string{"url": site, "email": "a@b.c", "kind": "classic"},
+			[]string{"JIRA_API_TOKEN", "CONFLUENCE_API_TOKEN"},
+			map[string]string{"JIRA_URL": site, "CONFLUENCE_URL": site + "/wiki", "JIRA_USERNAME": "a@b.c",
+				"CONFLUENCE_USERNAME": "a@b.c", "ATLASSIAN_SITE_URL": site},
+			[]config.TokenEgress{{Host: "a.atlassian.net"}}, ""},
+		{"jira-scoped", map[string]string{"url": site + "/", "email": "a@b.c", "kind": "jira-scoped", "cloud_id": id},
+			[]string{"JIRA_API_TOKEN"},
+			map[string]string{"JIRA_URL": "https://api.atlassian.com/ex/jira/" + id, "JIRA_USERNAME": "a@b.c", "ATLASSIAN_SITE_URL": site},
+			[]config.TokenEgress{{Host: "api.atlassian.com"}}, "jira-scoped"},
+		{"confluence-scoped", map[string]string{"url": site, "email": "a@b.c", "kind": "confluence-scoped", "cloud_id": id},
+			[]string{"CONFLUENCE_API_TOKEN"},
+			map[string]string{"CONFLUENCE_URL": "https://api.atlassian.com/ex/confluence/" + id + "/wiki", "CONFLUENCE_USERNAME": "a@b.c", "ATLASSIAN_SITE_URL": site},
+			[]config.TokenEgress{{Host: "api.atlassian.com"}}, "confluence-scoped"},
+	}
+	for _, c := range cases {
+		toks, err := buildAtlassian(t, c.fields)
+		if err != nil || len(toks) != 1 {
+			t.Fatalf("%s: %v %v", c.name, toks, err)
+		}
+		g := toks[0]
+		if !slices.Equal(g.Env, c.env) || !maps.Equal(g.ConfigEnv, c.config) || !slices.Equal(g.Egress, c.egress) || g.Kind != c.wantKind {
+			t.Errorf("%s: got env %v config %v egress %v kind %q", c.name, g.Env, g.ConfigEnv, g.Egress, g.Kind)
+		}
+	}
+}
+
+func TestBuildRecipeKindRefusals(t *testing.T) {
+	site := "https://a.atlassian.net"
+	good := "01234567-89ab-cdef-0123-456789abcdef"
+	for _, c := range []struct {
+		name, wantKey string
+		fields        map[string]string
+	}{
+		{"missing kind", "kind", map[string]string{"url": site, "email": "a@b.c"}},
+		{"detect", "kind", map[string]string{"url": site, "email": "a@b.c", "kind": "detect"}},
+		{"unknown kind", "kind", map[string]string{"url": site, "email": "a@b.c", "kind": "moon"}},
+		{"scoped without cloud id", "cloud_id", map[string]string{"url": site, "email": "a@b.c", "kind": "jira-scoped"}},
+		{"dot dot", "cloud_id", map[string]string{"url": site, "email": "a@b.c", "kind": "jira-scoped", "cloud_id": "../x"}},
+		{"slash", "cloud_id", map[string]string{"url": site, "email": "a@b.c", "kind": "confluence-scoped", "cloud_id": "a/b"}},
+		{"query", "cloud_id", map[string]string{"url": site, "email": "a@b.c", "kind": "jira-scoped", "cloud_id": good + "?x=1"}},
+		{"too short", "cloud_id", map[string]string{"url": site, "email": "a@b.c", "kind": "jira-scoped", "cloud_id": "abc"}},
+	} {
+		_, err := buildAtlassian(t, c.fields)
+		var fe *config.FieldError
+		if !errors.As(err, &fe) || fe.Path != c.wantKey {
+			t.Errorf("%s: got %v, want a refusal on %q", c.name, err, c.wantKey)
+		}
+	}
+	// A classic token ignores a stray cloud id: it is not read.
+	if _, err := buildAtlassian(t, map[string]string{"url": site, "email": "a@b.c", "kind": "classic", "cloud_id": "../x"}); err != nil {
+		t.Errorf("classic with an unused cloud_id: %v", err)
+	}
+}
+
+// A Match like ^a|b$ is anchored as a whole, not branch by branch.
+func TestBuildRecipeMatchIsAnchoredAsAWhole(t *testing.T) {
+	sr := atlassian(t)
+	r := sr.Recipe.Clone()
+	r.Lookups[0].Match = `^a|b$` // read bare, "axyz" would match its first branch
+	_, err := BuildRecipe(r, sr.Provider, sr.Label, "atlassian", "tok", "", false,
+		map[string]string{"url": "https://a.atlassian.net", "email": "a@b.c", "kind": "jira-scoped", "cloud_id": "axyz"})
+	var fe *config.FieldError
+	if !errors.As(err, &fe) || fe.Path != "cloud_id" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRecoverFields(t *testing.T) {
+	r := atlassian(t).Recipe
+	site := "https://a.atlassian.net"
+	cases := []struct {
+		name string
+		tok  config.StaticToken
+		want map[string]string
+	}{
+		{"new classic", config.StaticToken{ConfigEnv: map[string]string{"ATLASSIAN_SITE_URL": site, "JIRA_URL": site,
+			"CONFLUENCE_URL": site + "/wiki", "JIRA_USERNAME": "a@b.c", "CONFLUENCE_USERNAME": "a@b.c"}},
+			map[string]string{"url": site, "email": "a@b.c", "kind": "classic"}},
+		{"old classic", config.StaticToken{ConfigEnv: map[string]string{"JIRA_URL": site + "/",
+			"CONFLUENCE_URL": site + "/wiki", "JIRA_USERNAME": "a@b.c", "CONFLUENCE_USERNAME": "a@b.c"}},
+			map[string]string{"url": site, "email": "a@b.c", "kind": "classic"}},
+		{"jira scoped", config.StaticToken{Kind: "jira-scoped", ConfigEnv: map[string]string{"ATLASSIAN_SITE_URL": site,
+			"JIRA_URL": "https://api.atlassian.com/ex/jira/x", "JIRA_USERNAME": "j@b.c"}},
+			map[string]string{"url": site, "email": "j@b.c", "kind": "jira-scoped"}},
+		{"confluence scoped", config.StaticToken{Kind: "confluence-scoped", ConfigEnv: map[string]string{"ATLASSIAN_SITE_URL": site,
+			"CONFLUENCE_URL": "https://api.atlassian.com/ex/confluence/x/wiki", "CONFLUENCE_USERNAME": "c@b.c"}},
+			map[string]string{"url": site, "email": "c@b.c", "kind": "confluence-scoped"}},
+	}
+	for _, c := range cases {
+		if got := RecoverFields(r, c.tok); !maps.Equal(got, c.want) {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+	// A recipe without kinds recovers no kind.
+	g := library.ShippedRecipes()["grafana"].Recipe
+	got := RecoverFields(g, config.StaticToken{ConfigEnv: map[string]string{"GRAFANA_URL": "https://g.grafana.net"}})
+	if !maps.Equal(got, map[string]string{"url": "https://g.grafana.net"}) {
+		t.Errorf("grafana: %v", got)
+	}
+}
+
+func TestShippedRecipeWarningsAndHints(t *testing.T) {
+	sr := library.ShippedRecipes()
+	for id, prefix := range map[string]string{"sentry": "sntrys_", "grafana": "glc_"} {
+		r := sr[id].Recipe
+		if len(r.Warnings) != 1 || r.Warnings[0].Prefix != prefix || r.Warnings[0].Warning == "" {
+			t.Errorf("%s: warnings %+v", id, r.Warnings)
+		}
+		if err := r.Validate(); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	a := sr["atlassian"].Recipe
+	if len(a.Kinds) != 3 || a.Kinds[0].ID != "classic" || len(a.Lookups) != 1 {
+		t.Fatalf("atlassian kinds/lookups: %+v", a)
+	}
+	for _, k := range a.Kinds {
+		for _, p := range k.Probes {
+			if p.User != "email" {
+				t.Errorf("%s: probe user %q", k.ID, p.User)
+			}
 		}
 	}
 }

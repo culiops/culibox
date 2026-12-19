@@ -122,11 +122,6 @@ func TestRecipeVocabularyUsed(t *testing.T) {
 			if f.Kind == "email" {
 				used["email"] = true
 			}
-			for _, c := range f.Config {
-				if c.Suffix != "" {
-					used["suffix"] = true
-				}
-			}
 			for _, o := range f.Options {
 				if len(o.Needs) > 0 {
 					used["needs"] = true
@@ -137,7 +132,29 @@ func TestRecipeVocabularyUsed(t *testing.T) {
 			}
 		}
 	}
-	for _, k := range []string{"plain", "hosts", "needs", "option hosts", "suffix", "email"} {
+	// The Atlassian recipe builds its URLs from kind config parts, so no shipped
+	// recipe uses a field config suffix any more (#460); the vocabulary stays.
+	for _, sr := range ShippedRecipes() {
+		r := sr.Recipe
+		if len(r.Kinds) > 0 {
+			used["kinds"] = true
+		}
+		if len(r.Lookups) > 0 {
+			used["lookups"] = true
+		}
+		if len(r.Warnings) > 0 {
+			used["warnings"] = true
+		}
+		if r.Value.Hint != "" {
+			used["hint"] = true
+		}
+		for _, k := range r.Kinds {
+			if len(k.Probes) > 0 {
+				used["probes"] = true
+			}
+		}
+	}
+	for _, k := range []string{"plain", "hosts", "needs", "option hosts", "email", "kinds", "lookups", "warnings", "hint", "probes"} {
 		if !used[k] {
 			t.Errorf("no shipped recipe uses %s", k)
 		}

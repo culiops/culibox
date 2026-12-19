@@ -225,6 +225,9 @@ func (e StaticToken) Validate() error {
 	if e.Provider != "" && !tokenProviderRe.MatchString(e.Provider) {
 		return f("provider", "%q must be lowercase letters, digits and - (at most 32)", e.Provider)
 	}
+	if e.Kind != "" && !recipeKindIDRe.MatchString(e.Kind) {
+		return f("kind", "%q must be lowercase letters, digits, _ and - (at most 32, starting with a letter)", e.Kind)
+	}
 	if len(e.Label) > maxTokenLabel || hasControl(e.Label) {
 		return f("label", "at most %d characters, no control characters", maxTokenLabel)
 	}

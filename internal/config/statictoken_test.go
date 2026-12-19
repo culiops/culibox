@@ -656,3 +656,23 @@ func TestStaticTokenCloneKind(t *testing.T) {
 		t.Error("DefHash ignores Kind: a kind change would not re-bind a running box")
 	}
 }
+
+// #460: a kind is the shape of a recipe kind id; anything else is refused.
+func TestStaticTokenValidateKind(t *testing.T) {
+	ok := StaticToken{Name: "a", Value: KeyRef{Type: "store", ID: "a"}, Env: []string{"A_TOKEN"},
+		Egress: []TokenEgress{{Host: "api.example.com"}}}
+	for _, k := range []string{"", "classic", "jira-scoped", "confluence-scoped", "a_b"} {
+		e := ok
+		e.Kind = k
+		if err := e.Validate(); err != nil {
+			t.Errorf("kind %q: %v", k, err)
+		}
+	}
+	for _, k := range []string{"Classic", "1x", "-x", "a b", "a/b", "a\nb", "a?b", strings.Repeat("a", 33)} {
+		e := ok
+		e.Kind = k
+		if err := e.Validate(); err == nil || !strings.Contains(err.Error(), ".kind") {
+			t.Errorf("kind %q: got %v, want a refusal on kind", k, err)
+		}
+	}
+}

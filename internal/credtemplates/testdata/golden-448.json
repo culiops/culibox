@@ -17,6 +17,7 @@
           "CONFLUENCE_API_TOKEN"
         ],
         "config_env": {
+          "ATLASSIAN_SITE_URL": "https://a.atlassian.net",
           "CONFLUENCE_URL": "https://a.atlassian.net/wiki",
           "CONFLUENCE_USERNAME": "a@b.c",
           "JIRA_URL": "https://a.atlassian.net",
@@ -54,6 +55,7 @@
           "CONFLUENCE_API_TOKEN"
         ],
         "config_env": {
+          "ATLASSIAN_SITE_URL": "https://a.atlassian.net",
           "CONFLUENCE_URL": "https://a.atlassian.net/wiki",
           "CONFLUENCE_USERNAME": "a@b.c",
           "JIRA_URL": "https://a.atlassian.net",
