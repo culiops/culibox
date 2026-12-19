@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/secretchain"
@@ -165,6 +166,8 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusNotFound, "no such editable profile")
 			case errors.Is(err, ErrDeskBuiltin):
 				writeErrCode(w, http.StatusConflict, err.Error(), "desk_builtin")
+			case errors.Is(err, apps.ErrProjectHasApps):
+				writeErrCode(w, http.StatusConflict, err.Error(), "project_has_apps")
 			case errors.Is(err, errDeleteRevRequired):
 				writeErrCode(w, http.StatusPreconditionRequired, deleteRevRequiredMsg, "rev_required")
 			case errors.Is(err, ErrProfileChanged):

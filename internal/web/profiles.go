@@ -236,6 +236,11 @@ type ProfileManager struct {
 	// accounts validates a profile's agent account on save; nil = only the
 	// default account exists. Spawn-time checkAccount stays the authority.
 	accounts launcher.AccountResolver
+	// deleteGuard refuses a delete (any error) before anything is written; the
+	// apps service sets it so a project that still has apps is not deleted
+	// (apps.ErrProjectHasApps). A func, so this package's store layer imports
+	// nothing of apps. nil = no guard.
+	deleteGuard func(name string) error
 	// cloneCheck is the disk-side check of a clone profile's repo (clone.CheckOf,
 	// wired at boot); nil = pure validation only. Spawn re-checks.
 	cloneCheck func(config.Clone) error
@@ -1618,6 +1623,15 @@ func (m *ProfileManager) checkAccount(p config.AgentConfig) error {
 	return nil
 }
 
+// SetDeleteGuard installs the check Remove and Delete run before deleting a
+// project: a non-nil error refuses the delete and nothing is written. Wired at
+// boot with the apps service's CheckProjectDelete.
+func (m *ProfileManager) SetDeleteGuard(f func(name string) error) {
+	m.mu.Lock()
+	m.deleteGuard = f
+	m.mu.Unlock()
+}
+
 // Delete removes a runtime profile (config seeds are not deletable → ErrNotFound)
 // with no revision check, like Save: for tests and callers that really mean
 // "whatever is there". The API goes through Remove.
@@ -1647,6 +1661,14 @@ func (m *ProfileManager) remove(name string, rev *string) error {
 		}
 		if cur, ok := m.getLocked(name); !ok || profileRev(cur) != *rev {
 			return ErrProfileChanged
+		}
+	}
+	// A config seed is not deleted: removing its stored override reverts it to
+	// the seed, and the project (with its apps) stays. Only a runtime project
+	// that really goes away is guarded.
+	if _, isSeed := m.seeds[name]; !isSeed && m.deleteGuard != nil {
+		if err := m.deleteGuard(name); err != nil {
+			return err
 		}
 	}
 	if err := m.recordLocked("deleted", name, ""); err != nil {

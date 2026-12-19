@@ -1,0 +1,84 @@
+package store
+
+// schemaVersion is the PRAGMA user_version this code writes. A file with a
+// higher one was written by a newer CuliBox and is opened read-only.
+const schemaVersion = 1
+
+// schemaV1 is the whole of apps.db at version 1. Times are unix seconds. The
+// JSON columns hold JSON text the store does not interpret.
+//
+// There is deliberately no problems table and no run-now log (ruling R12):
+// need_reconfirm, migration_failed and budget_ceiling live in instances.paused,
+// the rest are derived when a card is read, a skipped schedule slot is a runs
+// row (state 'skipped'), and run-now counts come from runs (RunsToday).
+//
+// runs_one_running is the claim of InsertRun: at most one running run per
+// instance (spec §8 layer 6), enforced by the database so two writers cannot
+// both pass a check-then-insert.
+const schemaV1 = `
+CREATE TABLE instances (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  app TEXT NOT NULL,
+  version TEXT NOT NULL,
+  state_version TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL,
+  paused TEXT NOT NULL DEFAULT '',            -- '' | need_reconfirm | migration_failed | budget_ceiling
+  pause_reason TEXT NOT NULL DEFAULT '',
+  confirmed_needs TEXT NOT NULL,
+  needs_hash TEXT NOT NULL,
+  params TEXT NOT NULL DEFAULT '{}',
+  picks TEXT NOT NULL DEFAULT '{}',           -- source -> connection name
+  sources_on TEXT NOT NULL DEFAULT '[]',
+  schedule_hhmm TEXT NOT NULL,
+  ceiling_override TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  UNIQUE(project, app)
+);
+CREATE TABLE runs (
+  id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL,
+  trigger TEXT NOT NULL,                      -- schedule | now | catch_up
+  slot INTEGER,
+  state TEXT NOT NULL,                        -- running | succeeded | failed | skipped | ...
+  class TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  app_version TEXT NOT NULL,
+  prompt_versions TEXT NOT NULL DEFAULT '{}',
+  model TEXT NOT NULL DEFAULT '',
+  agent_retries INTEGER NOT NULL DEFAULT 0,
+  check_result TEXT NOT NULL DEFAULT '',
+  cost_usd REAL NOT NULL DEFAULT 0,
+  paid_requests TEXT NOT NULL DEFAULT '{}',
+  tunnels TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  ended_at INTEGER,
+  kept INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE steps (
+  run_id TEXT NOT NULL,
+  step TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  class TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  agent_session_id TEXT NOT NULL DEFAULT '',
+  cost_usd REAL NOT NULL DEFAULT 0,
+  paid_requests INTEGER NOT NULL DEFAULT 0,
+  narrowed INTEGER NOT NULL DEFAULT 1,        -- 1: AWS credentials narrowed by an Allow-list policy; 0: sso_direct, not narrowable
+  started_at INTEGER,
+  ended_at INTEGER,
+  PRIMARY KEY(run_id, step, attempt)
+);
+CREATE TABLE ledger (
+  instance_id TEXT NOT NULL,
+  month TEXT NOT NULL,                        -- 2006-01
+  source TEXT NOT NULL,
+  requests INTEGER NOT NULL,
+  usd REAL NOT NULL,
+  PRIMARY KEY(instance_id, month, source)
+);
+CREATE INDEX runs_by_instance ON runs(instance_id, created_at);
+CREATE UNIQUE INDEX runs_one_running ON runs(instance_id) WHERE state = 'running';
+`

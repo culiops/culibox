@@ -1060,3 +1060,38 @@ func TestDescribeLibrarySwitch(t *testing.T) {
 		}
 	}
 }
+
+// TestDescribeAppRows pins the lines of the apps lifecycle rows (kind app, name
+// "<project>/<app>"), written as apps.Service writes them.
+func TestDescribeAppRows(t *testing.T) {
+	for _, c := range []struct {
+		action, name, detail, want string
+	}{
+		{"app_enable", "infra-prod/cost-watch", "v1.0.0 · needs 0123456789ab · conn prod (1234…)", "Turned on app cost-watch in project infra-prod · v1.0.0 · needs 0123456789ab · conn prod (1234…)"},
+		{"app_reconfirm", "infra-prod/cost-watch", "v1.0.0 to v1.1.0", "Confirmed the new needs of app cost-watch in project infra-prod · v1.0.0 to v1.1.0"},
+		{"app_upgrade", "infra-prod/cost-watch", "v1.0.0 to v1.0.1", "Upgraded app cost-watch in project infra-prod · v1.0.0 to v1.0.1"},
+		{"app_disable", "infra-prod/cost-watch", "", "Turned off app cost-watch in project infra-prod"},
+		{"app_delete", "infra-prod/cost-watch", "3 runs, 2 reports", "Deleted app cost-watch in project infra-prod with its data · 3 runs, 2 reports"},
+		{"app_ceiling_raise", "infra-prod/cost-watch", "2026-12 to $10.00", "Raised the paid-API ceiling of app cost-watch in project infra-prod · 2026-12 to $10.00"},
+		{"app_paused", "infra-prod/cost-watch", "needs to be confirmed again: v1.1.0 asks for more", "Paused app cost-watch in project infra-prod · needs to be confirmed again: v1.1.0 asks for more"},
+	} {
+		got := describe(rawRow{src: srcCred, a: c.action, b: "app", c: c.name, d: "web", e: c.detail})
+		if got.What != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.action, got.What, c.want)
+		}
+		if got.Kind != KindSettings || got.Actor != "you" {
+			t.Errorf("%s: kind %q actor %q", c.action, got.Kind, got.Actor)
+		}
+		if len(got.Parts) < 3 || !got.Parts[1].ID || got.Parts[1].Text != "cost-watch" {
+			t.Errorf("%s: parts %+v", c.action, got.Parts)
+		}
+	}
+	// A name without a project reads as the app alone, and an unknown action
+	// falls back to the generic line.
+	if got := describe(rawRow{src: srcCred, a: "app_disable", b: "app", c: "solo", d: "web"}); got.What != "Turned off app solo" {
+		t.Errorf("no project: %q", got.What)
+	}
+	if got := describe(rawRow{src: srcCred, a: "app_run_now", b: "app", c: "p/a", d: "web"}); !strings.Contains(got.What, "p/a") {
+		t.Errorf("unknown action: %q", got.What)
+	}
+}
