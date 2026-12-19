@@ -785,3 +785,44 @@ func TestRemoveFolderWithNoPermissions(t *testing.T) {
 		t.Fatalf("a link target had its mode changed: %v %v", st, err)
 	}
 }
+
+// The step's stderr is kept from its end, not its start: the cause of an exit
+// is the last thing the CLI says. StderrCut says that bytes were dropped.
+func TestStderrKeepsTheTail(t *testing.T) {
+	run := func(t *testing.T, write func(w io.Writer)) stepbox.Result {
+		t.Helper()
+		f := &fakeDocker{stderr: write, run: func(ctx context.Context, w io.Writer) error { return exitErr{1} }}
+		r, _ := newRunner(t, f, nil)
+		fo, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	t.Run("under the cap", func(t *testing.T) {
+		res := run(t, func(w io.Writer) { io.WriteString(w, "Error: boom\n") })
+		if res.Stderr != "Error: boom\n" || res.StderrCut {
+			t.Fatalf("Stderr %q cut %v", res.Stderr, res.StderrCut)
+		}
+	})
+	t.Run("over the cap", func(t *testing.T) {
+		const first, last = "FIRST-LINE-NOISE\n", "Error: the real cause\n"
+		res := run(t, func(w io.Writer) {
+			io.WriteString(w, first)
+			for range 3 * (64 << 10) / 1024 {
+				io.WriteString(w, strings.Repeat("n", 1023)+"\n")
+			}
+			io.WriteString(w, last)
+		})
+		if !res.StderrCut || len(res.Stderr) != 64<<10 {
+			t.Fatalf("cut %v, %d bytes kept", res.StderrCut, len(res.Stderr))
+		}
+		if !strings.HasSuffix(res.Stderr, last) || strings.Contains(res.Stderr, "FIRST-LINE") {
+			t.Fatalf("kept the start, not the end: ...%q", res.Stderr[len(res.Stderr)-40:])
+		}
+	})
+}

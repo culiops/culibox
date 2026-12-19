@@ -821,8 +821,11 @@ func (v *validator) checkSchema(p string) string {
 	if len(data) > MaxSchemaBytes {
 		return fmt.Sprintf("is too big (over %d KiB)", MaxSchemaBytes>>10)
 	}
+	if why := schemaDialectProblem(data); why != "" {
+		return "is not a JSON Schema the agent accepts: " + why
+	}
 	if _, err := CompileSchema(data); err != nil {
-		return fmt.Sprintf("is not a usable JSON Schema: %v", err)
+		return fmt.Sprintf("is not a valid draft-07 JSON Schema (the agent and the engine both read draft-07): %v", err)
 	}
 	return ""
 }
@@ -835,9 +838,14 @@ func (denyLoader) Load(url string) (any, error) {
 	return nil, fmt.Errorf("a schema must be self-contained; it may not refer to %s", url)
 }
 
-// CompileSchema compiles an agent step's output schema (JSON Schema 2020-12).
-// It reads nothing but data: $ref to another document is refused. The runner
-// uses it too, to check structured output before anything relies on it (D6).
+// CompileSchema compiles an agent step's output schema as JSON Schema draft-07
+// unless it declares its own $schema (Validate allows draft-07 only), the
+// dialect the agent CLI reads, so this check and the agent agree (patterns go
+// through jsRegexpEngine). It reads nothing but data: $ref to another document
+// is refused. It does not bound the schema's cost: Validate bounds some of it
+// (see schemadialect.go, which also says what is not bounded), and the runner
+// compiles only a schema Validate passed. The runner uses it to check structured
+// output before anything relies on it (D6).
 func CompileSchema(data []byte) (*jsonschema.Schema, error) {
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
@@ -845,6 +853,8 @@ func CompileSchema(data []byte) (*jsonschema.Schema, error) {
 	}
 	c := jsonschema.NewCompiler()
 	c.UseLoader(denyLoader{})
+	c.DefaultDraft(jsonschema.Draft7)
+	c.UseRegexpEngine(jsRegexpEngine) // ., \s and \S match what the agent's JavaScript matches
 	const loc = "app:///output-schema.json"
 	if err := c.AddResource(loc, doc); err != nil {
 		return nil, err

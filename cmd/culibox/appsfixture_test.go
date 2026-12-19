@@ -13,10 +13,12 @@ import (
 
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/web"
 )
 
 // fxAWSConfig is the host AWS config the fixture's sso_direct connections read
@@ -232,6 +234,38 @@ func TestAppsFixtureCatalogMode(t *testing.T) {
 	}
 	if _, ok := eng.Svc.Catalog().Get("fixture"); !ok {
 		t.Fatal("no fixture app")
+	}
+	// The catalog is the only fixture effect: the engine starts as in a normal build (the step-box sweep,
+	// retention, the scheduler), so a Run now or a schedule slot really runs.
+	if eng.cancel == nil {
+		t.Fatal("the engine of the catalog mode was not started")
+	}
+}
+
+// The catalog mode runs on the real clock and the real web side: only the world and hosts modes
+// move the clock to the fixture Monday morning.
+func TestAppsFixtureCatalogModeKeepsTheRealClock(t *testing.T) {
+	h := newAppsFixture("catalog")
+	d, _, _ := appsTestDeps(t)
+	markFixtureHome(t, d.dataDir)
+	h.Deps(&d)
+	var sc schedule.Config
+	h.Sched(&sc)
+	if sc.Clock != nil || sc.Location != nil || sc.SignInRead != nil {
+		t.Errorf("the catalog mode set the scheduler's clock or sign-in read: %+v", sc)
+	}
+	w := &web.AppsEngine{}
+	h.Web(w)
+	if w.Now != nil || w.Location != nil || w.VMOffByHand != nil || w.StepMints != nil || w.OpenSession != nil || w.SSOConns != nil {
+		t.Error("the catalog mode changed the web side")
+	}
+	// The world mode still moves the clock, so the two are told apart.
+	hw := newAppsFixture("1")
+	hw.Deps(&d)
+	var scw schedule.Config
+	hw.Sched(&scw)
+	if scw.Clock == nil {
+		t.Error("the world mode lost its fixture clock")
 	}
 }
 

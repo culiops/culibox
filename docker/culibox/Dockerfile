@@ -1060,6 +1060,8 @@ RUN printf '%s\n' '#!/bin/sh' \
 # never lands in a layer.
 # To bump: re-read `npm view @anthropic-ai/claude-code dist-tags`, change
 # CLAUDE_CODE_VERSION to `stable`, rebuild.
+# Also re-measure what `claude --json-schema` accepts and compare it with the
+# allow-list in internal/apps/manifest/schemadialect.go (measured on 2.1.345).
 # Last of the pins on purpose: it is bumped most often (npm stable moves about
 # weekly), and every layer after a changed one is rebuilt and re-pulled. Here a
 # bump costs its own layer only; first in the tail it rebuilt ~1.2 GB.

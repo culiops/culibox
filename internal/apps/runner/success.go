@@ -112,7 +112,7 @@ func classifyAgent(res AgentResult, cache *SchemaCache, schemaJSON []byte, files
 	case res.StreamError != "":
 		return Outcome{Class: ClassCrash, Reason: res.StreamError}
 	case !res.HasResult:
-		return Outcome{Class: ClassCrash, Reason: "no result line: the agent ended without a final result"}
+		return Outcome{Class: ClassCrash, Reason: noResultReason}
 	case res.Auth:
 		return Outcome{Class: ClassAuth, Reason: "the agent account is not signed in"}
 	case res.Quota && res.QuotaByCode:

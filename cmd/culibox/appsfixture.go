@@ -11,15 +11,18 @@ package main
 //	CULIBOX_APPS_FIXTURE=1        the fixture catalog app, a world of projects (one per
 //	                              card state) and an apps.db seeded through the engine's own
 //	                              store and service
-//	CULIBOX_APPS_FIXTURE=catalog  the fixture catalog app only; the projects are the real ones
+//	CULIBOX_APPS_FIXTURE=catalog  the fixture catalog app only; the projects are the real ones, and
+//	                              the engine starts as in a normal build, on the real clock (a Run now
+//	                              or a schedule slot really runs; the H3 host recipe)
 //	CULIBOX_APPS_FIXTURE=hosts    a small world whose app also reaches a website outside the default
 //	                              allow-list (the card's add_host problem)
 //
 // The fixture engages only in a data folder holding the apps-fixture-home file (fxHomeMarker), which the kit writes.
 //
-// The scheduler is built but never started, so nothing runs, no slot fires and
-// no AWS call is made. The clock is a fixed Monday morning that moves forward
-// with real time, so "Sign in before Monday 07:00" is within the lead time.
+// In the world and hosts modes the scheduler is built but never started, so nothing runs, no slot
+// fires and no AWS call is made (their rows are fake). The clock is a fixed Monday morning that
+// moves forward with real time, so "Sign in before Monday 07:00" is within the lead time. The
+// catalog mode does neither: it swaps the catalog and nothing else.
 // The box VM is "stopped by hand" while <data root>/apps-fixture-vm-off exists.
 //
 // Every account id here is a documented made-up one.
@@ -97,7 +100,7 @@ const fxVMOffFile = "apps-fixture-vm-off"
 var fxCurrent map[string]*fxProject
 
 // newAppsFixture builds the hooks of a mode: "1" (the world), "hosts" (the small world of the add_host problem) or "catalog" (the fixture
-// catalog alone).
+// catalog alone: it swaps only the catalog, so the engine starts and runs for real).
 func newAppsFixture(mode string) *appsFixtureHooks {
 	world := mode != "catalog"
 	list, cat := fxWorldList, catalog.FixtureCatalog
@@ -138,14 +141,11 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			}
 		},
 		Sched: func(c *schedule.Config) {
-			if !engaged {
+			if !engaged || !world { // the catalog mode keeps the real clock
 				return
 			}
 			c.Clock = fxClock{}
 			c.Location = time.Local
-			if !world {
-				return
-			}
 			c.SignInRead = func(_ context.Context, cn config.AWSConnection, now time.Time) broker.SignIn {
 				if strings.HasSuffix(cn.Name, "-out") {
 					return broker.SignIn{State: broker.SignInExpired, Until: now.Add(-3 * time.Hour)}
@@ -154,14 +154,11 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			}
 		},
 		Web: func(w *web.AppsEngine) {
-			if !engaged {
+			if !engaged || !world { // the catalog mode keeps the real clock and the real web side
 				return
 			}
 			w.Now = fxNow
 			w.Location = time.Local
-			if !world {
-				return
-			}
 			w.VMOffByHand = func(context.Context) bool {
 				_, err := os.Stat(filepath.Join(w.DataDir, fxVMOffFile))
 				return err == nil
@@ -179,13 +176,12 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			}
 		},
 		Seed: func(e *appsEngine) (bool, error) {
-			if !engaged {
+			// The catalog mode seeds nothing and is not engaged for the start: startApps runs its normal start
+			// (sweeps, retention, the scheduler) on the real clock, so a run really happens (the H3 recipe).
+			if !engaged || !world {
 				return false, nil
 			}
 			e.Store.SetClock(fxNow)
-			if !world {
-				return true, nil
-			}
 			return true, fxSeed(e, projects)
 		},
 	}
