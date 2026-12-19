@@ -2,16 +2,13 @@ package stepbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/culiops/culibox/internal/apps/state"
@@ -81,7 +78,7 @@ func openFolder(dataDir, id string) *Folder {
 // PrepareOpen makes home/ and agent/ in the folder NewOpenFolder made for id,
 // which must already hold conv/, the copy of the conversation (the runner's
 // CopyKeptConv). agent/ gets cfg.Agent (0600, created once, no link followed)
-// and home/ gets .claude.json: onboarding done, a theme, and /work trusted.
+// and home/ gets the agent CLI's first-run state (writeHomeState in agent_claude.go: onboarding done, a theme, and /work trusted).
 // Without those a fresh home shows the onboarding wizard and then the trust
 // dialog, whose default is "No, exit". Trusting /work is safe because the
 // pinned command line uses --setting-sources user, which keeps the folder's own
@@ -119,32 +116,6 @@ func PrepareOpen(dataDir, id string, cfg OpenConfig) error {
 		}
 	}
 	return f.writeHomeState()
-}
-
-// writeHomeState writes the first-run state of Claude Code into the home.
-func (f *Folder) writeHomeState() error {
-	body, err := json.Marshal(map[string]any{
-		"hasCompletedOnboarding": true,
-		"theme":                  "dark",
-		"projects":               map[string]any{Workdir: map[string]any{"hasTrustDialogAccepted": true}},
-	})
-	if err != nil {
-		return err
-	}
-	home, err := state.OpenStepRoot(f.base, filepath.Join(f.rel, "home"))
-	if err != nil {
-		return err
-	}
-	defer home.Close()
-	out, err := home.OpenFile(".claude.json", os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return fmt.Errorf("stepbox: seeding the agent state: %w", err)
-	}
-	if _, err := out.Write(append(body, '\n')); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
 }
 
 // OpenArgs is the whole docker CLI argv of an open box, and the env of that CLI:
