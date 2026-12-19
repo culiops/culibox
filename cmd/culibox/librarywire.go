@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/apps/catalog"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/clone"
@@ -36,6 +37,25 @@ const (
 	librarySweepEvery = 5 * time.Minute
 )
 
+// libraryApps is the catalog's apps as the Library lists them (read-only
+// entries of kind app). The Library package does not import the catalog; this
+// is the one place the two meet. A nil catalog lists none; a folder that did
+// not load is not an app (catalog.List returns the good ones with its error,
+// which the apps screen shows, not the Library).
+func libraryApps(c *catalog.Catalog) func() []library.CatalogApp {
+	return func() []library.CatalogApp {
+		if c == nil {
+			return nil
+		}
+		apps, _ := c.List()
+		var out []library.CatalogApp
+		for _, a := range apps {
+			out = append(out, library.CatalogApp{Name: a.Name, Summary: a.Manifest.Summary, Version: a.Version})
+		}
+		return out
+	}
+}
+
 // newLibrary opens the Library on the data dir (made absolute here) and builds
 // the service and the per-session folders' root. imageServers names the MCP
 // servers the box image declares (their names are reserved); nil names none.
@@ -56,6 +76,7 @@ func newLibrary(dataDir, stateRoot string, audit library.AuditFunc, imageServers
 	if imageServers != nil {
 		st.SetImageServers(imageServers)
 	}
+	st.SetCatalog(libraryApps(catalog.Default()))
 	st.SetLogf(log.Printf)
 	// A host without git, or a fetch folder that cannot be made, turns off only
 	// adding skills from a repository (Fetcher.Skills answers ErrFetchOff):

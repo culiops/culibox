@@ -29,10 +29,19 @@ const (
 	// KindPlugin is a plugin: a folder of skills, commands, agents, hooks and
 	// servers, stored like a skill version.
 	KindPlugin Kind = "plugin"
+	// KindApp is an app of the catalog shipped inside CuliBox. It is listed
+	// read-only, is never added, removed or picked as a Library entry (a project
+	// turns an app on from its Apps block), and is never composed into a session.
+	KindApp Kind = "app"
 )
 
+// Kinds is every kind this build handles. internal/config keeps its own list of
+// the kinds a project may pick (config.LibraryPickKinds) and TestKindListsAgree
+// pins the two together: every kind here is one of those or is KindApp.
+func Kinds() []Kind { return []Kind{KindMCP, KindSkill, KindPlugin, KindApp} }
+
 // Known reports whether k is a kind this build handles.
-func (k Kind) Known() bool { return k == KindMCP || k == KindSkill || k == KindPlugin }
+func (k Kind) Known() bool { return slices.Contains(Kinds(), k) }
 
 const (
 	// OriginShipped marks an entry compiled into CuliBox.
@@ -73,7 +82,8 @@ type Entry struct {
 }
 
 // Source says where an entry's content comes from. Type is "image" (inside
-// the box image), "git", "url" or "host". "host" is a skill or a plugin copied
+// the box image), "git", "url", "host" or "builtin" (an app of the catalog
+// shipped inside CuliBox; no other kind has it). "host" is a skill or a plugin copied
 // from this machine's own setup (slice 2 Part B): Path is then display text
 // only, "~/..." under the user's home, and is never used to read again; the
 // copy is pinned by Version.Commit, a content digest (see HostDigest). A host
@@ -242,8 +252,21 @@ func (e Entry) Validate() error {
 		if e.Source.Type != "image" && e.Source.Type != "url" {
 			return fmt.Errorf("library: an mcp entry cannot have a %q source", e.Source.Type)
 		}
+	case KindApp:
+		if e.Source.Type != SourceBuiltin {
+			return fmt.Errorf("library: an app cannot have a %q source", e.Source.Type)
+		}
+		if e.Origin != OriginShipped {
+			return errors.New("library: an app is shipped with CuliBox, it is never added")
+		}
 	}
 	switch e.Source.Type {
+	case SourceBuiltin:
+		// Only an app has this source (the switch on the kind above refuses it
+		// for every other kind). It names no address.
+		if s := e.Source; s.Repo != "" || s.URL != "" || s.Command != "" || len(s.Args) > 0 || s.Path != "" || s.Follows != nil {
+			return errors.New("library: a builtin source has no address")
+		}
 	case "url":
 		u, err := url.Parse(e.Source.URL)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
@@ -269,6 +292,10 @@ func (e Entry) Validate() error {
 
 // SourceHost is the Source.Type of a skill or plugin copied from this machine.
 const SourceHost = "host"
+
+// SourceBuiltin is the Source.Type of an app of the catalog shipped inside
+// CuliBox: valid for kind app only, and for no other kind.
+const SourceBuiltin = "builtin"
 
 // MaxHostPath bounds Source.Path of a host source, in bytes.
 const MaxHostPath = 512

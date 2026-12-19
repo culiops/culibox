@@ -51,6 +51,9 @@ const LIB_LIVE_SERVICE = "live service";
 const LIB_COPIED = (date) => "copied " + date; // Q3: the Version cell of a skill or plugin copied from this machine
 const LIB_EVERY_BOX = "every box";
 const LIB_NO_PROJECT = "no project";
+// An app of the catalog is listed read-only (kind "app"): it is not a pick, so its row has no View or Remove; the words say where it is
+// turned on (the project's Apps block, a later slice).
+const LIB_APP_TURN_ON = "Turn on from the project's Apps block";
 const LIB_ACTION_CREDENTIAL = "Add access";
 const LIB_ACTION_WEBSITES = "Add to Websites";
 
@@ -158,8 +161,9 @@ function libPluginManifest(e) {
 }
 
 // libRowsFor: the rows of one table, in the entries' order.
-//   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin"
-//   -> [{name, sub, subMono, chip, from, version, versionMono, versionMuted, on, onMuted, actions}]
+//   entries: the /api/library entries; kind: "mcp" | "skill" | "plugin" | "app"
+//   -> [{name, sub, subMono, chip, from, version, versionMono, versionMuted, on, onMuted, actions}]; an app's row also has `note`
+//   (LIB_APP_TURN_ON), the words of its action, and no action buttons
 function libRowsFor(entries, kind) {
   const list = Array.isArray(entries) ? entries : [];
   return list.filter((e) => e && typeof e === "object" && e.kind === kind && libStr(e.name) !== "").map((e) => {
@@ -172,11 +176,16 @@ function libRowsFor(entries, kind) {
     let actions = [];
     // View: a skill's SKILL.md, a plugin's plugin.json (an optional file: the list says whether it is there, plugin.manifest).
     if (!shipped) actions = kind === "skill" || (kind === "plugin" && libPluginManifest(e)) ? ["view", "remove"] : ["remove"];
-    // A plugin's chip says it has hooks (P25); a skill's says it runs scripts.
-    const chip = kind === "plugin" ? libPluginChip(e) : libScriptChip(Number(e.scripts));
-    return Object.assign({ name: e.name }, libRowSub(e), {
+    // A plugin's chip says it has hooks (P25); a skill's (and an MCP row's) says it runs scripts; an app row has none.
+    let chip = "";
+    if (kind === "plugin") chip = libPluginChip(e);
+    else if (kind !== "app") chip = libScriptChip(Number(e.scripts));
+    const row = Object.assign({ name: e.name }, libRowSub(e), {
       chip, from: shipped ? LIB_FROM_SHIPPED : LIB_FROM_ADDED,
     }, libRowVersion(e), { on, onMuted, actions });
+    // An app is read-only here: no View, no Remove (a catalog app is shipped, so `actions` is already empty); its action is words.
+    if (kind === "app") row.note = LIB_APP_TURN_ON;
+    return row;
   });
 }
 
@@ -459,7 +468,7 @@ function libTokenStep(res) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     libTokenStep, LIB_ASKS_TOKEN, LIB_TOKEN_STAYS, LIB_SENDS_TOKEN, LIB_ADD_TOKEN_LEAD, LIB_CREDENTIALS_LINK, LIB_ADD_TOKEN_FOR,
-    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, libRowVersion, libScriptChip, libPluginChip, libPluginManifest, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
+    libEntryHost, LIB_ADD_NAMED_TOKEN_LEAD, LIB_ADD_NAMED_TOKEN_FOR, libBearerProblem, libBearerHosts, libThrough, libRowsFor, LIB_APP_TURN_ON, libRowVersion, libScriptChip, libPluginChip, libPluginManifest, libCount, libReachValue, libProblems, libAttention, libPhoneProblemText,
     LIB_TOKEN_LABEL, LIB_TOKEN_ONE, LIB_TOKEN_CHOICE_PROBLEM, LIB_TOKEN_CHOOSE_ONE, LIB_BEARER_TOKEN_CHOICE, LIB_TOKEN_STALE_LINE, LIB_LAST_TOKEN_REASON, LIB_MAX_TOKENS, LIB_TOKEN_CAP_REASON, libTokenOff, LIB_CHOOSE_TOKENS, libSendsBearerTo, libTokenCands, libTokenGroup, libTokenNext,
   };
 }

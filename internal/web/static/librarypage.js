@@ -25,6 +25,10 @@ const LIB_GROUPS = [
   { key: "plugins", title: "Plugins", glyph: "plug", kind: "plugin" },
 ];
 
+// The Apps table of the catalog's apps, drawn after the three above and only when the Library lists an app (phase 1 ships none): its
+// rows are read-only (librarymodel.js libRowsFor, kind "app").
+const LIB_APPS_GROUP = { key: "apps", title: "Apps", glyph: "layout-grid", kind: "app" };
+
 function libpEl(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -137,6 +141,8 @@ function libpRow(r, kind) {
   const act = libpEl("td", "ctab-act");
   const wrap = libpEl("div", "ent-act");
   for (const a of r.actions) wrap.appendChild(libpActionButton(a, entry));
+  // An app row has no button: its action is the words that say where it is turned on.
+  if (kind === "app") wrap.appendChild(libpEl("span", "c-sub", r.note));
   act.appendChild(wrap);
   if (upd && upd.action) act.appendChild(libpUpdateButton(upd.action, entry));
   tr.appendChild(act);
@@ -195,6 +201,8 @@ function renderLibrary(view) {
   const up = libState.updates;
   const notes = { mcp: up ? libuMcpHeadLine() : "", skills: libuOffLine(up) };
   const nodes = LIB_GROUPS.map((g) => libpSection(g, libRowsFor(libState.entries, g.kind), notes[g.key]));
+  const appRows = libRowsFor(libState.entries, LIB_APPS_GROUP.kind);
+  if (appRows.length) nodes.push(libpSection(LIB_APPS_GROUP, appRows, ""));
   body.replaceChildren(...nodes);
   // The head was painted before the answer came: draw it again when the answer changes whether its second button is there.
   if (libState.fromHost !== hadHostButton && typeof paintSettingsHead === "function") paintSettingsHead("library");
@@ -714,5 +722,5 @@ async function libpAddStart() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { LIB_COLUMNS, LIB_GROUPS };
+  module.exports = { LIB_COLUMNS, LIB_GROUPS, LIB_APPS_GROUP };
 }

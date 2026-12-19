@@ -49,10 +49,15 @@ var FormatVersion = 5
 
 // maxPerKind is how many added entries kind k can hold.
 func maxPerKind(k Kind) int {
-	if k == KindPlugin {
+	switch k {
+	case KindPlugin:
 		return maxPlugins
+	case KindApp:
+		return 0 // an app is never added
+	case KindMCP, KindSkill:
+		return MaxPerKind
 	}
-	return MaxPerKind
+	return 0 // a kind this build does not know holds nothing
 }
 
 var (
@@ -107,6 +112,7 @@ type Store struct {
 	audit        AuditFunc
 	now          func() time.Time
 	imageServers func() []string
+	catalog      []Entry              // built once by SetCatalog; read-only
 	logf         func(string, ...any) // SetLogf; nil logs nothing
 	added        []Entry              // sorted by kind, then name
 	kept         []json.RawMessage    // rows left out of added, written back untouched
@@ -148,6 +154,34 @@ func (s *Store) SetImageServers(f func() []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.imageServers = f
+}
+
+// CatalogApp is one app of the catalog shipped inside CuliBox, as the Library
+// lists it. The catalog package (internal/apps/catalog) is not imported here:
+// the wiring in cmd/culibox turns its apps into these.
+type CatalogApp struct {
+	Name, Summary, Version string
+}
+
+// SetCatalog sets the func that lists the apps shipped inside CuliBox. Each is
+// listed as a read-only entry of kind app, source builtin, origin shipped (it
+// cannot be removed). A row whose name or shape no entry may have is left out.
+// The func is called once, here: the catalog does not change at run time. The
+// default (nil) lists no app.
+func (s *Store) SetCatalog(f func() []CatalogApp) {
+	var entries []Entry
+	if f != nil {
+		for _, a := range f() {
+			e := Entry{Name: a.Name, Kind: KindApp, Origin: OriginShipped, Description: a.Summary,
+				Source: Source{Type: SourceBuiltin}, Version: Version{Label: a.Version}}
+			if e.Validate() == nil {
+				entries = append(entries, e)
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.catalog = entries
 }
 
 // SetLogf sets where the store logs what it cannot return to its caller: a
@@ -401,12 +435,16 @@ func shippedNames() []string {
 	return out
 }
 
-// List is every entry: the shipped ones in table order, then the added ones
-// sorted by kind, then name. The entries are copies.
+// List is every entry: the shipped ones in table order, then the catalog's
+// apps (read-only, see SetCatalog), then the added ones sorted by kind, then
+// name. The entries are copies.
 func (s *Store) List() []Entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := Shipped()
+	for _, e := range s.catalog {
+		out = append(out, e.clone())
+	}
 	for _, e := range s.added {
 		out = append(out, e.clone())
 	}
@@ -424,6 +462,11 @@ func (s *Store) get(k Kind, name string) (Entry, bool) {
 	for _, e := range Shipped() {
 		if e.Kind == k && e.Name == name {
 			return e, true
+		}
+	}
+	for _, e := range s.catalog {
+		if e.Kind == k && e.Name == name {
+			return e.clone(), true
 		}
 	}
 	for _, e := range s.added {
@@ -499,6 +542,10 @@ func (s *Store) Add(e Entry, filesDir, actor string) error {
 		if filesDir != "" {
 			return errors.New("library: an MCP entry holds no files")
 		}
+	case KindApp:
+		// Validate refuses an added app above; this arm keeps the switch
+		// explicit for every kind: an app comes from the catalog, never an Add.
+		return errors.New("library: an app is shipped with CuliBox, it is never added")
 	}
 	if e.Kind == KindMCP && slices.Contains(s.reserved(), e.Name) || e.Kind == KindPlugin && !pluginNameOK(e.Name) {
 		return fmt.Errorf("%w: %s", ErrReserved, e.Name)
@@ -568,6 +615,11 @@ func (s *Store) Remove(k Kind, name, actor string) error {
 	}
 	for _, sh := range shipped {
 		if sh.Kind == k && sh.Name == name {
+			return fmt.Errorf("%w: %s", ErrShipped, name)
+		}
+	}
+	for _, ca := range s.catalog {
+		if ca.Kind == k && ca.Name == name {
 			return fmt.Errorf("%w: %s", ErrShipped, name)
 		}
 	}

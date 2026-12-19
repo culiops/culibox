@@ -1539,3 +1539,28 @@ func TestLibraryListPluginHookEventsOnce(t *testing.T) {
 		t.Fatalf("%s", w.Body)
 	}
 }
+
+// Task A4: an app of the catalog is listed as a read-only entry (kind app,
+// source builtin, origin shipped); the page cannot remove it, and no route
+// offers an update of it (Service.File and VersionDir refuse the kind in internal/library).
+func TestLibraryAPIListsACatalogAppReadOnly(t *testing.T) {
+	g := newLibRig(t)
+	g.withStore(t)
+	g.lib.st.SetCatalog(func() []library.CatalogApp {
+		return []library.CatalogApp{{Name: "weekly", Summary: "A weekly report", Version: "1.0.0"}}
+	})
+	w := do(g.s.handleLibrary, storeReq("GET", "/api/library", "", "", credBearer))
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(w.Body.String(), `"name":"weekly","kind":"app","origin":"shipped","description":"A weekly report","source":{"type":"builtin"},"version":{"label":"1.0.0"}`) {
+		t.Fatalf("the app row: %s", w.Body)
+	}
+	w = g.call("DELETE", "/api/library/entries/app/weekly", "")
+	if code, msg := libErr(t, w); w.Code != 403 || code != "shipped" || msg != libShippedMsg {
+		t.Fatalf("remove an app: %d %s", w.Code, w.Body)
+	}
+	if w = g.call("GET", "/api/library/entries/app/weekly/update", ""); w.Code != 404 {
+		t.Errorf("an app has no update: %d %s", w.Code, w.Body)
+	}
+}

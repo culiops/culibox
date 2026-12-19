@@ -1,0 +1,129 @@
+// Package manifest defines an app's app.yaml and reads it strictly: unknown
+// fields are refused, a command is an argv list (never a shell string) and the
+// file has a size cap. Parse only decodes; checking the values (validate.go)
+// is a separate step so a caller can tell "unreadable" from "not allowed".
+package manifest
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// MaxBytes is the largest app.yaml Parse reads (64 KiB). The check runs
+// before any decode so a hostile file cannot make the parser allocate.
+const MaxBytes = 64 << 10
+
+// Manifest is one app's app.yaml.
+type Manifest struct {
+	App       string            `yaml:"app"`
+	Version   string            `yaml:"version"` // semver x.y.z
+	Summary   string            `yaml:"summary"`
+	Workspace string            `yaml:"workspace"` // v1: "none" only (D11)
+	Schedule  Schedule          `yaml:"schedule"`
+	Params    map[string]Param  `yaml:"params"`  // at most 2 shown at enable
+	State     StateSpec         `yaml:"state"`   // migrate argv (D12)
+	Sources   map[string]Source `yaml:"sources"` // optional groups
+	Steps     []Step            `yaml:"steps"`
+}
+
+// Schedule is when the app runs by itself.
+type Schedule struct {
+	Default  string `yaml:"default"`  // cron, 5 fields (D5)
+	Timezone string `yaml:"timezone"` // "host" (D7)
+	Missed   string `yaml:"missed"`   // catch_up_once | skip
+}
+
+// Param is one setting the person may change when turning the app on.
+type Param struct {
+	Type     string `yaml:"type"`
+	Optional bool   `yaml:"optional"`
+	Default  any    `yaml:"default"`
+	Label    string `yaml:"label"`
+}
+
+// StateSpec names how the app upgrades its own state file.
+type StateSpec struct {
+	Migrate []string `yaml:"migrate"`
+}
+
+// Source is a group of needs a step may ask for by name.
+type Source struct {
+	Label   string   `yaml:"label"`
+	AWS     *AWSNeed `yaml:"aws"`
+	Egress  []string `yaml:"egress"`
+	PaidAPI *PaidAPI `yaml:"paid_api"`
+}
+
+// AWSNeed lists the exact AWS actions a source uses.
+type AWSNeed struct {
+	Actions []string `yaml:"actions"`
+}
+
+// PaidAPI declares a paid API and the caps on it.
+type PaidAPI struct {
+	Name             string  `yaml:"name"`            // shown: "Cost Explorer API"
+	USDPerRequest    float64 `yaml:"usd_per_request"` // D8
+	PerRunRequests   int     `yaml:"per_run_requests"`
+	PerMonthUSD      float64 `yaml:"per_month_usd"`
+	BackfillRequests int     `yaml:"backfill_requests"`
+	TypicalRequests  int     `yaml:"typical_requests"` // optional, R15: expected requests a run
+}
+
+// Step is one code or agent step of the chain.
+type Step struct {
+	ID           string   `yaml:"id"`
+	Kind         string   `yaml:"kind"`    // code | agent
+	Command      []string `yaml:"command"` // code only; an argv list, never a string
+	Inputs       []string `yaml:"inputs"`
+	When         string   `yaml:"when"`          // D10
+	Sources      string   `yaml:"sources"`       // all | none | <name>
+	State        string   `yaml:"state"`         // none | read | write
+	Files        []string `yaml:"files"`         // declared files in out/
+	Prompt       string   `yaml:"prompt"`        // agent only, app-relative path
+	OutputSchema string   `yaml:"output_schema"` // required for agent steps
+	Model        string   `yaml:"model"`
+	Limits       Limits   `yaml:"limits"`
+	RetryAgent   *Retry   `yaml:"retry_agent"` // checker step (D9)
+}
+
+// Limits bound one step.
+type Limits struct {
+	USD     float64 `yaml:"usd"`
+	Minutes int     `yaml:"minutes"`
+}
+
+// Retry names the agent step a checker may send back once (D9).
+type Retry struct {
+	Step string `yaml:"step"`
+	Max  int    `yaml:"max"`
+}
+
+// Parse reads one app.yaml. It refuses a file over MaxBytes before decoding,
+// an empty file, a second YAML document, and any field the types above do not
+// declare. It does not check values; see Validate.
+func Parse(data []byte) (*Manifest, error) {
+	if len(data) > MaxBytes {
+		return nil, fmt.Errorf("app.yaml is %d bytes, over the %d KiB limit", len(data), MaxBytes>>10)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	var m Manifest
+	if err := dec.Decode(&m); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, errors.New("app.yaml is empty")
+		}
+		return nil, fmt.Errorf("app.yaml: %w", err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, fmt.Errorf("app.yaml: %w", err)
+		}
+		return nil, errors.New("app.yaml must hold one document")
+	}
+	return &m, nil
+}
