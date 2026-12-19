@@ -710,3 +710,12 @@ func (r TokenRecipe) validateLookups(keys map[string]*RecipeField) error {
 	}
 	return nil
 }
+
+// Accepts reports whether v, trimmed, fits the lookup's Match as a whole. The
+// pattern is wrapped so that an alternation cannot escape the anchors. A value
+// is used (in a URL path, in a config row) only after this says yes, whether it
+// was read from the provider or typed.
+func (l RecipeLookup) Accepts(v string) bool {
+	re, err := regexp.Compile(`^(?:` + l.Match + `)$`)
+	return err == nil && re.MatchString(strings.TrimSpace(v))
+}

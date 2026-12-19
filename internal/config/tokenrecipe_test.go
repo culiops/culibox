@@ -355,3 +355,20 @@ func TestRecipeHasShippedOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestRecipeLookupAccepts(t *testing.T) {
+	l := RecipeLookup{Match: "[0-9a-f]{4}"}
+	for v, want := range map[string]bool{"0a1f": true, "  0a1f\n": true, "0a1f/..": false, "../0a1f": false, "0A1F": false, "": false, "0a1f0a1f": false} {
+		if got := l.Accepts(v); got != want {
+			t.Errorf("Accepts(%q) = %v, want %v", v, got, want)
+		}
+	}
+	// An alternation cannot escape the anchors.
+	alt := RecipeLookup{Match: "aa|bb"}
+	if alt.Accepts("aa/../x") || alt.Accepts("x/bb") || !alt.Accepts("bb") {
+		t.Error("alternation escaped the anchors")
+	}
+	if (RecipeLookup{Match: "("}).Accepts("x") {
+		t.Error("an invalid pattern accepted a value")
+	}
+}

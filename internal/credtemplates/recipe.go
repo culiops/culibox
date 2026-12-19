@@ -3,7 +3,6 @@ package credtemplates
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -181,8 +180,7 @@ func lookupValue(r config.TokenRecipe, key, val string) (string, error) {
 	}
 	l := r.Lookups[i]
 	val = strings.TrimSpace(val)
-	re, err := regexp.Compile(`^(?:` + l.Match + `)$`)
-	if err != nil || !re.MatchString(val) {
+	if !l.Accepts(val) {
 		return "", refuseKey(key, lookupName(l.Label), errors.New("enter the "+l.Label))
 	}
 	return val, nil
