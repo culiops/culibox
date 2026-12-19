@@ -1845,3 +1845,43 @@ func TestStoreAddHostPinning(t *testing.T) {
 		t.Error("a host mcp entry was added")
 	}
 }
+
+// A library.json row an older or edited file carries with the shipped-only
+// recipe keys is not trusted: the file is reported damaged, and it never
+// loads as an entry that could send a secret to a host the row names.
+func TestLibraryJSONWithKindsRefused(t *testing.T) {
+	for name, mutate := range map[string]func(e *Entry){
+		"kinds":    func(e *Entry) { e.Origin = OriginAdded },
+		"leaveout": func(e *Entry) { e.Origin = OriginAdded },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := kindsEntry("atl")
+			mutate(&e)
+			if name == "leaveout" {
+				e.Needs.LeaveOut = []KindLeaveOut{{Kind: "confluence-scoped", Reason: "not served"}}
+			}
+			row, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := t.TempDir()
+			lib := filepath.Join(data, DirName)
+			if err := os.MkdirAll(lib, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(lib, FileName), []byte(`{"version":3,"entries":[`+string(row)+`]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := Open(data, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(s.LoadErr(), ErrCorrupt) {
+				t.Fatalf("LoadErr = %v, want ErrCorrupt", s.LoadErr())
+			}
+			if _, ok := s.Get(KindMCP, "atl"); ok {
+				t.Error("the row loaded")
+			}
+		})
+	}
+}

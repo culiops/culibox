@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/culiops/culibox/internal/config"
@@ -248,5 +249,149 @@ func TestRecipeJSONKeys(t *testing.T) {
 	var back config.TokenRecipe
 	if err := json.Unmarshal(b, &back); err != nil || back.Validate() != nil {
 		t.Errorf("round trip: %v / %v", err, back.Validate())
+	}
+}
+
+// kindsEntry is a shipped-origin mcp entry whose recipe has kinds, one lookup,
+// a prefix warning and hints: the shape Task 3 ships for Atlassian, built
+// inline here so the guard is tested without the shipped data.
+func kindsEntry(name string) Entry {
+	const gw = "https://api.atlassian.com/ex/"
+	part := func(text, field, lookup string) config.RecipePart {
+		return config.RecipePart{Text: text, Field: field, Lookup: lookup}
+	}
+	r := config.TokenRecipe{
+		Value: config.RecipeValue{Label: "API token", Env: []string{"JIRA_API_TOKEN", "CONFLUENCE_API_TOKEN"}, Hint: "Read scopes"},
+		Fields: []config.RecipeField{
+			{Key: "url", Label: "Site address", Name: "site address", Kind: "url", Plain: true,
+				Config: []config.RecipeConfig{{Env: "ATLASSIAN_SITE_URL"}}},
+			{Key: "email", Label: "Email", Name: "email", Kind: "email", Hint: "The account email"},
+		},
+		Kinds: []config.RecipeKind{
+			{ID: "classic", Label: "Classic", Env: []string{"JIRA_API_TOKEN", "CONFLUENCE_API_TOKEN"},
+				Config: []config.RecipeKindConfig{
+					{Env: "JIRA_URL", Parts: []config.RecipePart{part("", "url", "")}},
+					{Env: "JIRA_USERNAME", Parts: []config.RecipePart{part("", "email", "")}},
+				},
+				FieldHosts: []string{"url"},
+				Probes:     []config.RecipeProbe{{URL: []config.RecipePart{part("", "url", ""), part("/rest/api/2/myself", "", "")}, User: "email"}}},
+			{ID: "confluence-scoped", Label: "Confluence scoped", Env: []string{"CONFLUENCE_API_TOKEN"},
+				Config: []config.RecipeKindConfig{
+					{Env: "CONFLUENCE_URL", Parts: []config.RecipePart{part(gw+"confluence/", "", ""), part("", "", "cloud_id"), part("/wiki", "", "")}},
+					{Env: "CONFLUENCE_USERNAME", Parts: []config.RecipePart{part("", "email", "")}},
+				},
+				Hosts:  []string{"api.atlassian.com"},
+				Probes: []config.RecipeProbe{{URL: []config.RecipePart{part(gw+"confluence/", "", ""), part("", "", "cloud_id"), part("/wiki/api/v2/pages?limit=1", "", "")}, User: "email"}}},
+		},
+		Lookups: []config.RecipeLookup{{Key: "cloud_id", Label: "Cloud ID", Field: "url", Path: "/_edge/tenant_info", JSON: "cloudId",
+			Match: `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, HostSuffixes: []string{".atlassian.net"}}},
+		Warnings: []config.RecipeWarning{{Prefix: "sntrys_", Warning: "This is an organization token."}},
+	}
+	e := mcpEntry(name)
+	e.Origin = OriginShipped
+	e.Needs = Needs{Provider: "atl", ProviderLabel: "Atlassian", Recipe: &r}
+	return e
+}
+
+// The new recipe keys are for a shipped entry only: the same recipe is valid
+// on a shipped entry and refused on one a user added.
+func TestRecipeShippedOnlyKeysRefusedOnAddedEntry(t *testing.T) {
+	if err := kindsEntry("atl").Validate(); err != nil {
+		t.Fatalf("the shipped control entry: %v", err)
+	}
+	// Each case starts from the valid grafana recipe (valid on an added entry)
+	// and adds one key, so the key alone is what is refused.
+	cases := map[string]func(r *config.TokenRecipe){
+		"kinds":   func(r *config.TokenRecipe) { *r = *kindsEntry("x").Needs.Recipe },
+		"lookups": func(r *config.TokenRecipe) { r.Lookups = kindsEntry("x").Needs.Recipe.Lookups },
+		"warnings": func(r *config.TokenRecipe) {
+			r.Warnings = []config.RecipeWarning{{Prefix: "sntrys_", Warning: "An organization token."}}
+		},
+		"a value hint": func(r *config.TokenRecipe) { r.Value.Hint = "a hint" },
+		"a field hint": func(r *config.TokenRecipe) { r.Fields[0].Hint = "a hint" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := recipeEntry("gx")
+			r := *e.Needs.Recipe
+			r.Fields = append([]config.RecipeField(nil), r.Fields...)
+			mutate(&r)
+			e.Needs.Recipe = &r
+			if !r.HasShippedOnly() {
+				t.Fatalf("the case does not use a shipped-only key")
+			}
+			err := e.Validate()
+			if err == nil || !strings.Contains(err.Error(), "shipped") {
+				t.Fatalf("added entry Validate = %v, want a refusal that says shipped only", err)
+			}
+		})
+	}
+	// An added entry with a plain recipe is still accepted.
+	if err := recipeEntry("gx").Validate(); err != nil {
+		t.Errorf("a plain recipe on an added entry: %v", err)
+	}
+}
+
+func TestFormatVersionStaysFive(t *testing.T) {
+	if FormatVersion != 5 {
+		t.Fatalf("FormatVersion = %d, want 5 (the new recipe keys are shipped-only and live in code)", FormatVersion)
+	}
+}
+
+func TestLeaveOutValidation(t *testing.T) {
+	with := func(lo ...KindLeaveOut) Entry {
+		e := kindsEntry("atl")
+		e.Needs.LeaveOut = lo
+		return e
+	}
+	ok := KindLeaveOut{Kind: "confluence-scoped", Reason: "The atlassian server does not serve a Confluence-only token."}
+	if err := with(ok).Validate(); err != nil {
+		t.Fatalf("a valid leave-out: %v", err)
+	}
+	// It survives a round trip through JSON under its key.
+	b, err := json.Marshal(with(ok).Needs)
+	if err != nil || !strings.Contains(string(b), `"leave_out":[{"kind":"confluence-scoped"`) {
+		t.Errorf("Needs JSON = %s (%v), want a leave_out key", b, err)
+	}
+	if b, _ := json.Marshal(kindsEntry("atl").Needs); strings.Contains(string(b), "leave_out") {
+		t.Errorf("an empty leave-out is written: %s", b)
+	}
+
+	bad := map[string]Entry{
+		"the first (default) kind": with(KindLeaveOut{Kind: "classic", Reason: "x"}),
+		"a kind the recipe lacks":  with(KindLeaveOut{Kind: "nope", Reason: "x"}),
+		"an empty kind":            with(KindLeaveOut{Kind: "", Reason: "x"}),
+		"an empty reason":          with(KindLeaveOut{Kind: "confluence-scoped"}),
+		"a 201-character reason":   with(KindLeaveOut{Kind: "confluence-scoped", Reason: strings.Repeat("a", 201)}),
+		"a control character":      with(KindLeaveOut{Kind: "confluence-scoped", Reason: "line\nbreak"}),
+		"the same kind twice":      with(ok, ok),
+	}
+	for name, e := range bad {
+		if err := e.Validate(); err == nil {
+			t.Errorf("%s: Validate = nil, want a refusal", name)
+		}
+	}
+	if err := with(KindLeaveOut{Kind: "confluence-scoped", Reason: strings.Repeat("a", 200)}).Validate(); err != nil {
+		t.Errorf("a 200-character reason: %v", err)
+	}
+
+	// Never on an added entry, whatever the recipe.
+	added := with(ok)
+	added.Origin = OriginAdded
+	if err := added.Validate(); err == nil {
+		t.Error("a leave-out on an added entry was accepted")
+	}
+	// Not without a recipe with kinds to name.
+	none := mcpEntry("plain")
+	none.Origin = OriginShipped
+	none.Needs.LeaveOut = []KindLeaveOut{ok}
+	if err := none.Validate(); err == nil {
+		t.Error("a leave-out on an entry with no recipe was accepted")
+	}
+	noKinds := recipeEntry("gx")
+	noKinds.Origin = OriginShipped
+	noKinds.Needs.LeaveOut = []KindLeaveOut{ok}
+	if err := noKinds.Validate(); err == nil {
+		t.Error("a leave-out on a recipe with no kinds was accepted")
 	}
 }
