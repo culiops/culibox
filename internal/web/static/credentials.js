@@ -4360,11 +4360,11 @@ function credNotes() {
   lines.setAttribute("role", "status");
   const node = credEl("div", "fcol full");
   node.append(prog, lines);
-  // The lines sit under a tall form, below the fold: the first one is brought into view, once per reply.
+  // The lines sit under a tall form, below the fold: the first one is brought into view, once per reply. Centred, not "nearest": at the bottom edge the sticky footer would cover it.
   const set = (list) => {
     lines.replaceChildren(...list.filter((x) => x).map((x) => credEl("p", "hint warnline", x)));
     const first = Array.from(lines.children)[0];
-    if (first && typeof first.scrollIntoView === "function") first.scrollIntoView({ block: "nearest" });
+    if (first && typeof first.scrollIntoView === "function") first.scrollIntoView({ block: "center" });
   };
   return {
     node,

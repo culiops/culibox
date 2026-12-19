@@ -4476,7 +4476,7 @@ test("kinds: a 422 with detect scrolls its first outcome line into view, once", 
     const { opts } = await atlForm(noKind422);
     btnIn(opts.foot, "Save").onclick();
     await settle();
-    assert.deepStrictEqual(log, [["hint warnline", "Atlassian refused this email and token on the site and on api.atlassian.com", { block: "nearest" }]]);
+    assert.deepStrictEqual(log, [["hint warnline", "Atlassian refused this email and token on the site and on api.atlassian.com", { block: "center" }]]);
   });
 });
 
@@ -4485,7 +4485,7 @@ test("kinds: a held save with a warning scrolls its first line into view, once",
     const { opts } = await atlForm(() => ({ names: ["atlassian"], warnings: ["Careful."] }));
     btnIn(opts.foot, "Save").onclick();
     await settle();
-    assert.deepStrictEqual(log, [["hint warnline", "Saved atlassian.", { block: "nearest" }]]);
+    assert.deepStrictEqual(log, [["hint warnline", "Saved atlassian.", { block: "center" }]]);
   });
 });
 
