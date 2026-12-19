@@ -1040,8 +1040,9 @@ function fromTemplateBody(t, form, entry) {
   for (const fd of f.fields) {
     let v = given[fd.key];
     if (fd.kind === "select") {
-      if (fd.key === CRED_KIND_KEY && v === "") v = "";
-      else if (!fd.options.some((o) => o.value === v)) v = fd.def;
+      // The kind select's empty value stays empty: the user has not chosen (the caller refuses it).
+      const keepEmpty = fd.key === CRED_KIND_KEY && v === "";
+      if (!keepEmpty && !fd.options.some((o) => o.value === v)) v = fd.def;
     } else {
       v = v == null ? "" : String(v).trim();
     }
@@ -4501,6 +4502,14 @@ function credTokenDetails(t, taken, opts) {
     node: sec,
     kinded: tf.kinded,
     notes,
+    // savedAs: "Saved as <label>." for the kind a save found, unless it is the recipe's first kind (the usual one).
+    // The words come from the form's own kind choices, never from the server's text.
+    savedAs: (id) => {
+      const kf = tf.fields.find((f) => f.key === CRED_KIND_KEY);
+      const real = kf ? kf.options.slice(1) : []; // the first option is Detect
+      const o = real.find((x) => x.value === id);
+      return o && o !== real[0] ? "Saved as " + o.label + "." : "";
+    },
     ready: () => credStoreReady(),
     collect: () => ({
       name: nm.inp.value, label: lb.inp.value, prod: prod.cb.checked,
@@ -4602,9 +4611,11 @@ async function credTokenAdd(group, startID, opts) {
     }
     const made = { names: (res && res.names) || [], kind: "token" };
     const warnings = res && Array.isArray(res.warnings) ? res.warnings.filter((w) => typeof w === "string" && w) : [];
-    if (!warnings.length) return made;
-    // The token is saved; its warnings are read before the form goes (no dialog, no countdown).
-    det.notes.set(["Saved " + made.names.join(", ") + ".", ...warnings]);
+    // Said only after a Detect: a kind the user chose by hand needs no telling.
+    const savedAs = det.kinded && body.fields[CRED_KIND_KEY] === "detect" && res && typeof res.kind === "string" ? det.savedAs(res.kind) : "";
+    if (!warnings.length && !savedAs) return made;
+    // The token is saved; what it has to say (the kind found, its warnings) is read before the form goes (no dialog, no countdown).
+    det.notes.set(["Saved " + made.names.join(", ") + ".", savedAs, ...warnings]);
     // The provider tiles too: another provider's form would answer the Done press with this token's names.
     credHold(made, [tilesSec, det.node]);
     return false;
@@ -4671,7 +4682,9 @@ function credTokenEdit(entry) {
     } catch (e) {
       // A refused check says each line; PUT takes no fields, so no input is asked for here, only the way to another kind.
       const d = credErrDetect(e);
-      if (d) { notes.set([...d.outcomes, CRED_EDIT_OTHER_KIND]); credFormErr(CRED_EDIT_NO_KIND_FOOT); }
+      // The delete-and-add way out is advised only when a scoped kind could not be tried for want of a Cloud ID (the server
+      // asked for one); a wrong value, a missing scope or an outage leave the stored token as it was, and it still works.
+      if (d) { notes.set(d.ask.length > 0 ? [...d.outcomes, CRED_EDIT_OTHER_KIND] : d.outcomes); credFormErr(CRED_EDIT_NO_KIND_FOOT); }
       else credFormErr(credErrText(e, "token"));
       return false;
     } finally {

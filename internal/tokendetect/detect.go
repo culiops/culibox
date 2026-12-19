@@ -110,7 +110,9 @@ func (d Detector) Lookups(ctx context.Context, r config.TokenRecipe, fields map[
 			if l.Accepts(v) {
 				values[l.Key] = v
 			} else {
+				// No request was made, so the line has no Row. It never quotes v.
 				ask = append(ask, l.Key)
+				out = append(out, Outcome{Line: "the " + lookupNoun(l.Label) + " you entered does not look right"})
 			}
 			continue
 		}
@@ -441,11 +443,30 @@ func lookupNoun(label string) string {
 // secret, with surrounding space ignored, starts with. It sends nothing and
 // never refuses or changes the value.
 func PrefixWarnings(r config.TokenRecipe, secret []byte) []string {
-	s := strings.TrimSpace(string(secret))
 	var out []string
-	for _, w := range r.Warnings {
+	for _, i := range warnedAt(r, secret) {
+		out = append(out, r.Warnings[i].Warning)
+	}
+	return out
+}
+
+// WarnedPrefixes returns the prefix of each recipe warning that PrefixWarnings
+// would return, in the same order. A prefix is the recipe's own public text,
+// never part of the secret beyond what the recipe names, so it may be audited.
+func WarnedPrefixes(r config.TokenRecipe, secret []byte) []string {
+	var out []string
+	for _, i := range warnedAt(r, secret) {
+		out = append(out, r.Warnings[i].Prefix)
+	}
+	return out
+}
+
+func warnedAt(r config.TokenRecipe, secret []byte) []int {
+	s := strings.TrimSpace(string(secret))
+	var out []int
+	for i, w := range r.Warnings {
 		if strings.HasPrefix(s, w.Prefix) {
-			out = append(out, w.Warning)
+			out = append(out, i)
 		}
 	}
 	return out

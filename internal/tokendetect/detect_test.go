@@ -495,6 +495,45 @@ func TestLookupSendsNoAuth(t *testing.T) {
 	}
 }
 
+// A Cloud ID typed by the user that does not fit the lookup's pattern is asked
+// for again, with a line that says so (the user would otherwise read only that
+// the provider refused the token). The line never echoes the typed value.
+func TestTypedLookupValueThatDoesNotFitSaysSo(t *testing.T) {
+	const typed = "TYPED-bad-value-123"
+	e := newEnv(t, router(nil, tenantOK))
+	f := testFields()
+	f["url"] = "https://wiki.corp.example.com"
+	f["cid"] = typed
+	vals, ask, out, err := e.detector().Lookups(context.Background(), testRecipe(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vals) != 0 || !slices.Equal(ask, []string{"cid"}) {
+		t.Fatalf("vals %v ask %v", vals, ask)
+	}
+	if len(out) != 1 || out[0].Line != "the Cloud ID you entered does not look right" || out[0].Row != (tokendetect.Row{}) {
+		t.Fatalf("out %+v", out)
+	}
+	e = newEnv(t, router(map[string]int{"wiki.corp.example.com/a/one": 401, "wiki.corp.example.com/a/two": 401}, tenantOK))
+	res, err := e.detector().Detect(context.Background(), testRecipe(), "Prov", f, []byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := lines(res)
+	if !slices.Contains(got, "the Cloud ID you entered does not look right") {
+		t.Fatalf("lines %q", got)
+	}
+	for _, l := range got {
+		if strings.Contains(l, typed) {
+			t.Fatalf("a line echoes the typed value: %q", l)
+		}
+	}
+	if len(e.rows) != 2 || len(e.reqs) != 2 {
+		// the two alpha probes only: the typed value made no lookup request
+		t.Fatalf("rows %+v reqs %v", e.rows, e.reqs)
+	}
+}
+
 func TestLookupSuffixMismatchAsks(t *testing.T) {
 	e := newEnv(t, router(nil, tenantOK))
 	for _, site := range []string{"https://wiki.corp.example.com", "https://example.org", "https://evilexample.org", "https://acme.example.org.evil.com", "https://acme.example.org:8443"} {

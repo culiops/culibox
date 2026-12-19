@@ -4449,6 +4449,63 @@ test("kinds edit: a 422 shows the outcome lines and the delete-and-add line, and
   assert.strictEqual(p.byId["cred-form-save"].disabled, false);
 });
 
+test("kinds edit: a 422 that asked for no Cloud ID does not advise delete and add (the stored token still works)", async () => {
+  for (const detect of [
+    { outcomes: ["Atlassian refused this email and token on acme.atlassian.net"] },
+    { outcomes: ["Atlassian refused this email and token on acme.atlassian.net"], ask: [] },
+    { outcomes: ["the token is valid but lacks a read scope: add read:jira-work"], ask: [] },
+  ]) {
+    const { p, body } = atlEdit(() => Promise.reject(refusal("x", 422, { error: "x", detect })));
+    await runSave(p);
+    const lines = lineTexts(body, "warnline");
+    assert.deepStrictEqual(lines, detect.outcomes, "only the server's outcome lines");
+    assert.ok(!body.textContent.includes("delete it and add it again"));
+    assert.ok(body.textContent.includes("Could not check the new token; see above."));
+  }
+});
+
+test("kinds: a 201 saved as a kind other than the first says which, from the form's own labels, and holds the form", async () => {
+  const { opts, events } = await atlForm(() => ({ names: ["atlassian"], kind: "jira-scoped" }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [], "the form is still open");
+  const lines = lineTexts(opts.host, "warnline");
+  assert.deepStrictEqual(lines, ["Saved atlassian.", "Saved as Jira scoped."]);
+  assert.ok(btnIn(opts.foot, "Done"));
+  btnIn(opts.foot, "Done").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+});
+
+test("kinds: a 201 saved as the first kind, an unknown kind or none says nothing extra and closes", async () => {
+  for (const kind of ["classic", "no-such-kind", "<b>x</b>", undefined]) {
+    const { opts, events } = await atlForm(() => ({ names: ["atlassian"], kind }));
+    btnIn(opts.foot, "Save").onclick();
+    await settle();
+    assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]], "kind " + kind);
+  }
+});
+
+test("kinds: a kind the user chose by hand after a failed detection is not announced again", async () => {
+  let n = 0;
+  const { opts, events } = await atlForm(() => (++n === 1 ? noKind422() : { names: ["atlassian"], kind: "jira-scoped" }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  const sel = kindSelect(opts.host);
+  sel.value = "jira-scoped"; sel.onchange();
+  fieldIn(opts.host, "ct-atlassian-cloud_id").value = "c-123";
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.deepStrictEqual(events, [["created", ["atlassian"], "token"], ["close"]]);
+});
+
+test("kinds: the kind line comes before the warnings, as text", async () => {
+  const { opts } = await atlForm(() => ({ names: ["atlassian"], kind: "confluence-scoped", warnings: ["Careful."] }));
+  btnIn(opts.foot, "Save").onclick();
+  await settle();
+  assert.deepStrictEqual(lineTexts(opts.host, "warnline"), ["Saved atlassian.", "Saved as Confluence scoped.", "Careful."]);
+});
+
 test("kinds edit: an edit with no new value shows no progress line", async () => {
   const d = later();
   const { p, body } = atlEdit(() => d.promise);

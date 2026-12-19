@@ -20,7 +20,7 @@ Some services have no short-lived credential to mint: Grafana service-account to
 
 What detection does, in order:
 
-1. For a site ending in `.atlassian.net`, it reads the Cloud ID from `https://<site>/_edge/tenant_info`. That request carries no token. The form asks you for the Cloud ID instead when the site is not on `.atlassian.net`, when that lookup fails, or after a failed Detect, once you choose a scoped kind by hand.
+1. For a site ending in `.atlassian.net`, it reads the Cloud ID from `https://<site>/_edge/tenant_info`. That request carries no token. The form does not ask for a Cloud ID at the start. It shows the field only after a Detect that had no Cloud ID to try the scoped kinds with (the site is not on `.atlassian.net`, or the lookup failed), or when you choose a scoped kind by hand.
 2. It tries the token: as a classic token at your site (`/rest/api/2/myself`, then `/wiki/rest/api/user/current`), then as a Jira-scoped token and a Confluence-scoped token through `api.atlassian.com`. The first request that succeeds decides the kind.
 3. If none succeeds, nothing is saved. The form says what the tries came back with, one line for each kind of answer (a 401 from every host is one line). The token stays in its field: you choose the kind yourself, enter the Cloud ID if the form asks for it, and save again. A kind you choose by hand is saved without the token being tried.
 
@@ -44,7 +44,7 @@ What a saved token carries:
 agentbox-env confluence-prod -- sh -c 'curl -sf -u "$CONFLUENCE_USERNAME:$CONFLUENCE_API_TOKEN" "$CONFLUENCE_URL/rest/api/search?cql=type=page"'
 ```
 
-The search path `/rest/api/search` through the gateway with a scoped token is from Atlassian's documentation and has not been measured with a real token.
+The search path `/rest/api/search` through the gateway with a scoped token comes from earlier use of a scoped token and from an issue table in the `mcp-atlassian` project's public tracker. It has not been measured here with a real token.
 
 Replacing a token's value (Edit, **Replace the value**) runs detection again for a token made from the Atlassian template; a token made before templates existed is edited with no check. If the new value is of another kind, it is saved as that kind and the form says so in one line. If the check fails, the old value is kept. A classic token on a custom domain cannot become a scoped one this way, because the edit has no Cloud ID field: delete the token and add it again.
 

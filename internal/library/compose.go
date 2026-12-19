@@ -205,12 +205,12 @@ func Resolve(entries []Entry, picks []config.LibraryPick, bound []config.StaticT
 			kept = append(kept, srv)
 		}
 		set.MCP = kept
-		// A server left out as stale or too long still holds its name. If a later
+		// A server left out as stale, too long or of a kind the entry cannot use still holds its name. If a later
 		// entry took it, the name would change meaning between sessions: this
 		// entry's server would lose it back once its token is bound again. A
 		// server of this pick's own is checked before, so the two never clash here.
 		for _, d := range set.Drops[dropsFrom:] {
-			if d.Code == bundle.CodeTokenStale || d.Code == bundle.CodeNameTooLong {
+			if d.Code == bundle.CodeTokenStale || d.Code == bundle.CodeNameTooLong || d.Code == bundle.CodeTokenKind {
 				seen[d.Name] = true
 			}
 		}

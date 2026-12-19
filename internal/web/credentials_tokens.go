@@ -161,9 +161,10 @@ func (s *Server) credTokenSave(w http.ResponseWriter, r *http.Request, name stri
 		values[entry.Name] = *req.Value
 	}
 	var extra map[string]any
+	var warned []string
 	if !create && req.Value != nil {
 		var done bool
-		if done, extra = s.editRecipeValue(w, r, entry, *req.Value); done {
+		if done, extra, warned = s.editRecipeValue(w, r, entry, *req.Value); done {
 			return
 		}
 	}
@@ -171,6 +172,7 @@ func (s *Server) credTokenSave(w http.ResponseWriter, r *http.Request, name stri
 		writeCredErr(w, err)
 		return
 	}
+	s.auditWarned(entry.Name, warned)
 	writeSavedWith(w, create, extra, entry.Name)
 }
 
@@ -229,7 +231,7 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields := req.Fields
-	var warnings []string
+	var warnings, warned []string
 	var kindID string
 	if rc != nil {
 		if len(rc.recipe.Kinds) > 0 {
@@ -246,6 +248,7 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(req.Values) == 1 {
 			warnings = tokendetect.PrefixWarnings(rc.recipe, req.Values[0])
+			warned = tokendetect.WarnedPrefixes(rc.recipe, req.Values[0])
 		}
 	}
 	var entries []config.StaticToken
@@ -278,6 +281,7 @@ func (s *Server) credTokenFromTemplate(w http.ResponseWriter, r *http.Request) {
 	for i, e := range entries {
 		names[i] = e.Name
 	}
+	s.auditWarned(names[0], warned)
 	extra := map[string]any{}
 	if len(warnings) > 0 {
 		extra["warnings"] = warnings
@@ -432,7 +436,8 @@ func probeFields(r config.TokenRecipe) []string {
 
 // editRecipeValue is the part of replacing a token's value (PUT with a value)
 // that is about its recipe (#460). done is true once it has answered. extra is
-// what a save adds to its reply (prefix warnings).
+// what a save adds to its reply (prefix warnings); warned are the prefixes of
+// those warnings, for the audit once the save has succeeded.
 //
 // Only a token made from a shipped recipe is looked at. A recipe with kinds
 // re-runs detection with the new value, but only when every field the probes
@@ -444,49 +449,50 @@ func probeFields(r config.TokenRecipe) []string {
 //   - another: the entry is rebuilt from the recipe with the new kind and saved
 //     through ReplaceRecipeToken, the reply says so;
 //   - none: 422 as on create, the old value and entry are kept.
-func (s *Server) editRecipeValue(w http.ResponseWriter, r *http.Request, entry config.StaticToken, value []byte) (done bool, extra map[string]any) {
+func (s *Server) editRecipeValue(w http.ResponseWriter, r *http.Request, entry config.StaticToken, value []byte) (done bool, extra map[string]any, warned []string) {
 	old, ok := s.Creds.TokenEntry(entry.Name)
 	if !ok || old.Template == "" {
-		return false, nil
+		return false, nil, nil
 	}
 	sr, ok := library.ShippedRecipes()[old.Template]
 	if !ok || sr.Provider != old.Provider {
-		return false, nil
+		return false, nil, nil
 	}
 	if err := checkTokenEdit(&old, entry); err != nil {
 		writeCredErr(w, err)
-		return true, nil
+		return true, nil, nil
 	}
 	if warn := tokendetect.PrefixWarnings(sr.Recipe, value); len(warn) > 0 {
 		extra = map[string]any{"warnings": warn}
+		warned = tokendetect.WarnedPrefixes(sr.Recipe, value)
 	}
 	oldKind, ok := sr.Recipe.Kind(old.Kind)
 	if !ok {
-		return false, extra // no kinds, or a kind this recipe no longer knows
+		return false, extra, warned // no kinds, or a kind this recipe no longer knows
 	}
 	fields := credtemplates.RecoverFields(sr.Recipe, old)
 	for _, key := range probeFields(sr.Recipe) {
 		if strings.TrimSpace(fields[key]) == "" {
-			return false, extra
+			return false, extra, warned
 		}
 	}
 	delete(fields, config.RecipeKindKey)
 
 	d, ok := s.detector(w, old.Name)
 	if !ok {
-		return true, nil
+		return true, nil, nil
 	}
 	res, err := d.Detect(r.Context(), sr.Recipe, sr.Label, fields, value)
 	if err != nil {
 		s.detectFailed(w, err)
-		return true, nil
+		return true, nil, nil
 	}
 	if res.Kind == "" {
 		writeNoKind(w, res)
-		return true, nil
+		return true, nil, nil
 	}
 	if res.Kind == oldKind.ID {
-		return false, extra
+		return false, extra, warned
 	}
 	fields[config.RecipeKindKey] = res.Kind
 	for k, v := range res.Values {
@@ -495,20 +501,21 @@ func (s *Server) editRecipeValue(w http.ResponseWriter, r *http.Request, entry c
 	built, err := credtemplates.BuildRecipe(sr.Recipe, sr.Provider, sr.Label, old.Template, old.Name, entry.Label, entry.Prod, fields)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
-		return true, nil
+		return true, nil, nil
 	}
 	built[0].Description = entry.Description
 	if err := s.Creds.ReplaceRecipeToken(old, built[0], value); err != nil {
 		writeCredErr(w, err)
-		return true, nil
+		return true, nil, nil
 	}
 	newKind, _ := sr.Recipe.Kind(res.Kind)
 	if extra == nil {
 		extra = map[string]any{}
 	}
 	extra["kind_changed"] = oldKind.Label + " → " + newKind.Label
+	s.auditWarned(old.Name, warned)
 	writeSavedWith(w, false, extra, old.Name)
-	return true, nil
+	return true, nil, nil
 }
 
 // fillLookups reads the lookup values the chosen kind's config uses and that
@@ -567,6 +574,25 @@ func (s *Server) detector(w http.ResponseWriter, name string) (tokendetect.Detec
 			Actor: storeActor, Detail: fmt.Sprintf("%s kind=%s host=%s %s", row.Step, row.Kind, row.Host, res)})
 	}
 	return d, true
+}
+
+// auditWarned records one row for each prefix warning a saved token earned
+// (#460 spec 5.7: warnings shown are counted from the audit). It is called after
+// the save succeeded, so a refused save counts nothing. Detail carries the
+// recipe's public prefix, never the value. The token is already saved: a row
+// that cannot be written is logged (without the value) and the request goes on.
+func (s *Server) auditWarned(name string, prefixes []string) {
+	for _, p := range prefixes {
+		if s.CredAudit == nil {
+			log.Printf("credentials: no audit recorder is wired; a token warning was not recorded")
+			return
+		}
+		err := s.CredAudit.RecordCred(broker.CredEvent{Action: broker.CredDetected, Kind: credfile.KindToken, Name: name,
+			Actor: storeActor, Detail: "warning prefix=" + p})
+		if err != nil {
+			log.Printf("credentials: audit of a token warning: %v", err)
+		}
+	}
 }
 
 // detectFailed answers a detection that could not finish: nothing was saved.

@@ -1169,6 +1169,29 @@ func TestComposeScopedPairStartsJira(t *testing.T) {
 	}
 }
 
+// A server left out for its token's kind still holds its name, like a stale or
+// too long one: a later entry must not take it, or it would lose it back once
+// the token is replaced.
+func TestComposeKindDropKeepsItsName(t *testing.T) {
+	toks := []config.StaticToken{atlTok("atl-c", "confluence-scoped"), atlTok("atl-j", "jira-scoped"), tok("o", "other")}
+	held, _ := ServerName("atlassian", []string{"atl-c", "atl-j"}, "atl-c")
+	added := Entry{Name: held, Kind: KindMCP, Origin: OriginAdded,
+		Source: Source{Type: "image", Command: "other-mcp"},
+		Needs:  Needs{Provider: "other", ProviderLabel: "Other"}}
+	picks := []config.LibraryPick{multiPick("atlassian", "atl-c", "atl-j"), multiPick(held)}
+	got := Resolve(append(Shipped(), added), picks, toks, noVersions, "agentbox-env", ResolveEnv{})
+	if gs := serverNames(got); !reflect.DeepEqual(gs, []string{"atlassian-atl-j"}) {
+		t.Fatalf("servers = %v", gs)
+	}
+	var codes []string
+	for _, d := range got.Drops {
+		codes = append(codes, d.Code)
+	}
+	if want := []string{bundle.CodeTokenKind, bundle.CodeNameClash}; !reflect.DeepEqual(codes, want) {
+		t.Fatalf("drops = %+v", got.Drops)
+	}
+}
+
 func TestComposeClassicUnchanged(t *testing.T) {
 	toks := []config.StaticToken{atlTok("atl", ""), atlTok("atl-c", "confluence-scoped")}
 	got := Resolve(Shipped(), []config.LibraryPick{mcpPick("atlassian", "")}, toks, noVersions, "agentbox-env", ResolveEnv{})

@@ -1959,3 +1959,91 @@ func TestEditClassicOnCustomDomainToScopedAsksForCloudID(t *testing.T) {
 	}
 	a.untouched(t, cur, "tok-1")
 }
+
+// warnRows are the audit rows that count a prefix warning (#460 spec 5.7).
+func warnRows(rec *fakeCredRec) []broker.CredEvent {
+	var out []broker.CredEvent
+	for _, e := range rec.events {
+		if e.Action == broker.CredDetected && strings.HasPrefix(e.Detail, "warning ") {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestWarningAuditedOnCreate(t *testing.T) {
+	a := newTokenRoutes(t)
+	rec := &fakeCredRec{}
+	a.srv.CredAudit = rec
+	sen := map[string]string{"region": "eu"}
+	if code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("sentry", "sen", sen, "sntrys_abc")); code != 201 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	rows := warnRows(rec)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rec.events)
+	}
+	e := rows[0]
+	if e.Kind != "token" || e.Name != "sen" || e.Actor != storeActor || e.Detail != "warning prefix=sntrys_" {
+		t.Fatalf("row = %+v", e)
+	}
+	if strings.Contains(e.Detail, "abc") {
+		t.Fatalf("the row carries the value: %q", e.Detail)
+	}
+	// A save without a warning leaves no row.
+	if code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("sentry", "sen2", sen, "sntryu_abc")); code != 201 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if len(warnRows(rec)) != 1 {
+		t.Fatalf("rows = %+v", rec.events)
+	}
+	// A refused save (the name is taken) leaves none.
+	if code, _, _ := a.call("POST", pathTokens+"/from-template", fromTpl("sentry", "sen", sen, "sntrys_def")); code == 201 {
+		t.Fatal("the second save of a name was not refused")
+	}
+	if len(warnRows(rec)) != 1 {
+		t.Fatalf("a refused save left a row: %+v", rec.events)
+	}
+}
+
+func TestWarningAuditedOnEdit(t *testing.T) {
+	a := newTokenRoutes(t)
+	rec := &fakeCredRec{}
+	a.srv.CredAudit = rec
+	if code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("sentry", "sen", map[string]string{"region": "eu"}, "sntryu_abc")); code != 201 {
+		t.Fatalf("create: %d %s", code, raw)
+	}
+	cur := a.fx.file(t).StaticTokens[0]
+	if code, _, raw := a.edit(t, cur, "sntrys_abc"); code != 200 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	rows := warnRows(rec)
+	if len(rows) != 1 || rows[0].Name != "sen" || rows[0].Detail != "warning prefix=sntrys_" {
+		t.Fatalf("rows = %+v", rec.events)
+	}
+	// An edit with no warning, and one the store refuses, add none.
+	if code, _, raw := a.edit(t, cur, "sntryu_def"); code != 200 {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	bad := cur
+	bad.Provider = "other"
+	if code, _, _ := a.edit(t, bad, "sntrys_ghi"); code == 200 {
+		t.Fatal("an edit of the provider was not refused")
+	}
+	if len(warnRows(rec)) != 1 {
+		t.Fatalf("rows = %+v", rec.events)
+	}
+}
+
+// The token is saved, so a row that cannot be written does not fail the save.
+func TestWarningAuditFailureKeepsTheSave(t *testing.T) {
+	a := newTokenRoutes(t)
+	a.srv.CredAudit = failDetectedRec{a.fx.rec}
+	code, m, raw := a.call("POST", pathTokens+"/from-template", fromTpl("sentry", "sen", map[string]string{"region": "eu"}, "sntrys_abc"))
+	if code != 201 || m["warnings"] == nil {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	if string(a.fx.vals.m["sen"]) != "sntrys_abc" {
+		t.Fatalf("not saved: %v", a.fx.vals.m)
+	}
+}
