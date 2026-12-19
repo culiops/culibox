@@ -117,7 +117,8 @@ function menuItems(s, opts) {
   if (v.exited && !v.restart_blocked && v.app_open !== true) items.push({ id: "restart", label: v.resumable ? "Restart (resume conversation)" : "Restart", danger: false });
   // A clone's work can be brought home on request; the card only exists in a box.
   if (v.clone_of && v.runtime === "box") items.push({ id: "bringhome", label: "Bring work home now", danger: false });
-  items.push({ id: "duplicate", label: "Duplicate…", danger: false });
+  // Not for an Open session: a duplicate is an ordinary project session, which may hold the access the Open session promises it lacks.
+  if (v.app_open !== true) items.push({ id: "duplicate", label: "Duplicate…", danger: false });
   items.push({ id: "end", label: "End session…", danger: true });
   if (opts && opts.nested) return items.filter((m) => NESTED_SHELL_ACTIONS.indexOf(m.id) >= 0);
   return items;

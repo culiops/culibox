@@ -842,3 +842,17 @@ test("menuItems: an app_open row has no Restart, ended or not, with or without r
   assert.ok(menuItems({ ...plain, app_open: "yes" }).some((i) => i.id === "restart"));
   assert.ok(menuItems({ ...plain, app_open: false }).some((i) => i.id === "restart"));
 });
+
+// Slice 1g, G5 review: Duplicate… of an Open session starts an ordinary project session, which can have the access the Open
+// session promises it lacks, so the row does not offer it (End and Rename stay). Only a real true marks the kind.
+test("menuItems: an app_open row has no Duplicate, live or ended; an ordinary row keeps it", () => {
+  const ids = (s) => menuItems(s).map((i) => i.id);
+  for (const over of [{ status: "live", exited: false }, { status: "exited", exited: true }]) {
+    const open = { claude: true, app_open: true, ...over };
+    assert.ok(!ids(open).includes("duplicate"), JSON.stringify(over));
+    assert.ok(!paletteActionItems(open).some((i) => i.id === "duplicate"), "the palette follows the menu");
+    assert.ok(ids(open).includes("end") && ids(open).includes("rename"));
+    assert.ok(ids({ claude: true, ...over }).includes("duplicate"));
+    assert.ok(ids({ claude: true, app_open: "yes", ...over }).includes("duplicate"));
+  }
+});
