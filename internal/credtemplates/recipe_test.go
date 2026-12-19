@@ -258,6 +258,29 @@ func TestRecoverFields(t *testing.T) {
 	if got, want := RecoverFields(r, scoped), map[string]string{"email": "j@b.c", "kind": "jira-scoped"}; !maps.Equal(got, want) {
 		t.Errorf("scoped without a site row: got %v want %v", got, want)
 	}
+	// The looked-up cloud ID is read back from the token's own kind's row, and
+	// only when it fits the lookup (it ends up in a URL path).
+	const id = "0123abcd-0123-0123-0123-0123456789ab"
+	withID := config.StaticToken{Kind: "jira-scoped", ConfigEnv: map[string]string{"ATLASSIAN_SITE_URL": site,
+		"JIRA_URL": "https://api.atlassian.com/ex/jira/" + id, "JIRA_USERNAME": "j@b.c"}}
+	if got, want := RecoverFields(r, withID), map[string]string{"url": site, "email": "j@b.c", "kind": "jira-scoped", "cloud_id": id}; !maps.Equal(got, want) {
+		t.Errorf("scoped with a cloud id: got %v want %v", got, want)
+	}
+	conf := config.StaticToken{Kind: "confluence-scoped", ConfigEnv: map[string]string{"CONFLUENCE_URL": "https://api.atlassian.com/ex/confluence/" + id + "/wiki"}}
+	if got := RecoverFields(r, conf); got["cloud_id"] != id {
+		t.Errorf("confluence scoped: %v", got)
+	}
+	for _, bad := range []string{"https://api.atlassian.com/ex/jira/../x", "https://api.atlassian.com/ex/jira/" + id + "/x", "https://evil.example/" + id, "https://api.atlassian.com/ex/jira/" + id + "?a=b"} {
+		tampered := withID.Clone()
+		tampered.ConfigEnv["JIRA_URL"] = bad
+		if got := RecoverFields(r, tampered); got["cloud_id"] != "" {
+			t.Errorf("tampered %q recovered %q", bad, got["cloud_id"])
+		}
+	}
+	// A classic token has no row holding a cloud ID.
+	if got := RecoverFields(r, config.StaticToken{ConfigEnv: map[string]string{"JIRA_URL": site}}); got["cloud_id"] != "" {
+		t.Errorf("classic: %v", got)
+	}
 	// A recipe without kinds recovers no kind.
 	g := library.ShippedRecipes()["grafana"].Recipe
 	got := RecoverFields(g, config.StaticToken{ConfigEnv: map[string]string{"GRAFANA_URL": "https://g.grafana.net"}})

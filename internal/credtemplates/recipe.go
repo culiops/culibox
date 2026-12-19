@@ -252,7 +252,8 @@ func checkHosts(out []config.StaticToken) error {
 // back in the httpsBase form), so a token made before a row existed (Atlassian
 // before ATLASSIAN_SITE_URL) is still read from another row of its kind. For a
 // recipe with kinds it adds "kind", the token's kind id (the first kind's id
-// for the default "").
+// for the default ""), and for each lookup of the recipe the value the token's own
+// kind stored for it (see recoverLookup).
 func RecoverFields(r config.TokenRecipe, t config.StaticToken) map[string]string {
 	out := map[string]string{}
 	for _, f := range r.Fields {
@@ -290,7 +291,48 @@ func RecoverFields(r config.TokenRecipe, t config.StaticToken) map[string]string
 	if len(r.Kinds) > 0 {
 		if k, ok := r.Kind(t.Kind); ok {
 			out[config.RecipeKindKey] = k.ID
+			for _, l := range r.Lookups {
+				if v, ok := recoverLookup(l, k, t); ok {
+					out[l.Key] = v
+				}
+			}
 		}
 	}
 	return out
+}
+
+// recoverLookup reads back a lookup value the token's own kind put in a config
+// row: a row whose parts are some text, then exactly that lookup, then some
+// text. If the stored value starts and ends with that text, the middle is the
+// candidate, kept only if the lookup accepts it (it goes into a URL path, so a
+// tampered row yields nothing).
+func recoverLookup(l config.RecipeLookup, k config.RecipeKind, t config.StaticToken) (string, bool) {
+	for _, c := range k.Config {
+		var lead, trail strings.Builder
+		seen, plain := false, true
+		for _, p := range c.Parts {
+			switch {
+			case p.Field != "" || (p.Lookup != "" && p.Lookup != l.Key) || (p.Lookup != "" && seen):
+				plain = false
+			case p.Lookup != "":
+				seen = true
+			case seen:
+				trail.WriteString(p.Text)
+			default:
+				lead.WriteString(p.Text)
+			}
+		}
+		v, has := t.ConfigEnv[c.Env]
+		if !plain || !seen || !has {
+			continue
+		}
+		mid, ok := strings.CutPrefix(v, lead.String())
+		if ok {
+			mid, ok = strings.CutSuffix(mid, trail.String())
+		}
+		if ok && l.Accepts(mid) {
+			return strings.TrimSpace(mid), true
+		}
+	}
+	return "", false
 }

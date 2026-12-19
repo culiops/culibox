@@ -1878,3 +1878,84 @@ func TestEditRefusesAValueBeforeAnyRequest(t *testing.T) {
 	}
 	a.untouched(t, cur, "tok-1")
 }
+
+// A scoped token on a custom domain (the cloud ID typed at create) is rotated:
+// the cloud ID is read back from the token's own config, so nothing is asked
+// for and no lookup is made.
+func TestEditRecoversTheStoredCloudID(t *testing.T) {
+	for name, site := range map[string]string{"custom domain": "https://jira.example.com", "atlassian.net": testSite} {
+		a := newTokenRoutes(t)
+		a.stubDetect(t, atlassianAnswers())
+		fields := atlassianFields("kind", "jira-scoped", "cloud_id", testCloudID)
+		fields["url"] = site
+		if code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", fields, "tok-1")); code != 201 {
+			t.Fatalf("%s create: %d %s", name, code, raw)
+		}
+		cur := a.fx.file(t).StaticTokens[0]
+		d := a.stubDetect(t, atlassianAnswers(jiraOK))
+		code, m, raw := a.edit(t, cur, "tok-2")
+		if code != 200 || m["kind_changed"] != nil {
+			t.Fatalf("%s: got %d %s", name, code, raw)
+		}
+		var sawJira bool
+		for _, r := range d.requests() {
+			if r.Path == "/_edge/tenant_info" {
+				t.Fatalf("%s: a lookup was made: %+v", name, d.requests())
+			}
+			if r.Host == "api.atlassian.com" {
+				sawJira = sawJira || r.Path == "/ex/jira/"+testCloudID+"/rest/api/2/myself"
+			}
+		}
+		if !sawJira {
+			t.Fatalf("%s: no probe of the jira path: %+v", name, d.requests())
+		}
+		want := cur.Clone()
+		if got := a.fx.file(t).StaticTokens[0]; !reflect.DeepEqual(got, want) || string(a.fx.vals.m["atl"]) != "tok-2" {
+			t.Fatalf("%s: got %+v value %q", name, got, a.fx.vals.m["atl"])
+		}
+	}
+}
+
+// The switch from one scoped kind to the other on the same site reuses the
+// stored cloud ID.
+func TestEditScopedSwitchReusesCloudID(t *testing.T) {
+	a := newTokenRoutes(t)
+	a.stubDetect(t, atlassianAnswers())
+	fields := atlassianFields("kind", "jira-scoped", "cloud_id", testCloudID)
+	fields["url"] = "https://jira.example.com"
+	if code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", fields, "tok-1")); code != 201 {
+		t.Fatalf("create: %d %s", code, raw)
+	}
+	cur := a.fx.file(t).StaticTokens[0]
+	a.stubDetect(t, atlassianAnswers("api.atlassian.com/ex/confluence/"+testCloudID+"/wiki/api/v2/pages"))
+	code, m, raw := a.edit(t, cur, "tok-2")
+	if code != 200 || m["kind_changed"] != "Scoped API token for Jira → Scoped API token for Confluence" {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	g := a.fx.file(t).StaticTokens[0]
+	if g.Kind != "confluence-scoped" || g.ConfigEnv["CONFLUENCE_URL"] != "https://api.atlassian.com/ex/confluence/"+testCloudID+"/wiki" {
+		t.Fatalf("saved %+v", g)
+	}
+}
+
+// The limit that stays: a classic token on a custom domain has no cloud ID on
+// record, so a scoped replacement cannot be told apart and is refused with the
+// cloud ID asked for. The old value is kept.
+func TestEditClassicOnCustomDomainToScopedAsksForCloudID(t *testing.T) {
+	a := newTokenRoutes(t)
+	a.stubDetect(t, atlassianAnswers("jira.example.com/rest/api/2/myself"))
+	fields := atlassianFields()
+	fields["url"] = "https://jira.example.com"
+	if code, _, raw := a.call("POST", pathTokens+"/from-template", fromTpl("atlassian", "atl", fields, "tok-1")); code != 201 {
+		t.Fatalf("create: %d %s", code, raw)
+	}
+	cur := a.fx.file(t).StaticTokens[0]
+	a.stubDetect(t, atlassianAnswers(jiraOK))
+	code, m, raw := a.edit(t, cur, "tok-2")
+	det, _ := m["detect"].(map[string]any)
+	ask, _ := det["ask"].([]any)
+	if code != 422 || len(ask) != 1 || ask[0] != "cloud_id" {
+		t.Fatalf("got %d %s", code, raw)
+	}
+	a.untouched(t, cur, "tok-1")
+}
