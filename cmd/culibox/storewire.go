@@ -49,6 +49,22 @@ func (l *lazyAudit) RecordCred(e broker.CredEvent) error {
 	return l.a.RecordCred(e)
 }
 
+// StepRows reads the credential rows of the named step principals of an app
+// instance (broker.Audit.StepRows: the apps API's trial measurements), opening
+// audit.db on the first use the same way RecordStore does.
+func (l *lazyAudit) StepRows(actor string, sessions []string, limit int) ([]broker.Row, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.a == nil {
+		a, err := broker.OpenAudit(l.path)
+		if err != nil {
+			return nil, fmt.Errorf("audit store: %w", err)
+		}
+		l.a = a
+	}
+	return l.a.StepRows(actor, sessions, limit)
+}
+
 func (l *lazyAudit) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

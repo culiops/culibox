@@ -642,8 +642,8 @@ function pfvLibraryBlock(x, view, doc, edit) {
 //           shows it ("" for a template); tier the stored tier every save writes (pfvTierOf), never drawn as a chip.
 //   note    the quiet line of a profile defined in config.json (or Desk's), else ""
 //   came    the project has a private copy: the page has a Came home tab
-//   blocks  [folder, access, library, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
-//           given x.library (pfvLibraryBlock):
+//   blocks  [folder, access, library, apps, login, more], each {id, label, lines, rows, edit, add, count, note}; library only for a box project
+//           given x.library (pfvLibraryBlock); apps only when x.apps.show (pfv-apps.js pfappInput), drawn by pfv-apps.js:
 //     folder  lines: "<folder> · git repo", "New session opens on: …", then what boxes on this machine allow (tone "error", toneAt:
 //             the red line); rows: the Not home and Merge rows of a private copy, notHome {label, title, name, bring} or null,
 //             flagged {text, sel} or null
@@ -704,6 +704,10 @@ function pfvReadView(o) {
 
   const moreRows = pfvMoreRows(view, doc, a, x);
   const library = tier === "box" ? pfvLibraryBlock(x, view, doc, edit) : null;
+  // The Apps block (pfv-apps.js, apps phase 1): read-only here (R18), every project whatever its runtime (app steps always run in boxes),
+  // and only when x.apps says there is something to show (an app of the project, a catalog app, or apps that cannot be read).
+  const apps = x.apps && typeof x.apps === "object" && x.apps.show === true
+    ? { id: "apps", label: "Apps", edit: false, add: "", lines: [], rows: [], count: 0, note: "" } : null;
 
   const more = {
     id: "more", label: "More settings", edit, add: "", rows: moreRows, count: moreRows.length, note: "",
@@ -714,7 +718,7 @@ function pfvReadView(o) {
     header: { name: view.name || doc.name || "", folder: folder ? short(folder) : "", tier, readOnly, source: view.source || "", ...(desk ? { desk: true } : {}) },
     note: readOnly ? PFV_CONFIG_NOTE : desk ? pfvDep("dkLockModel", "./desk.js")(view).note : "",
     came: cloneOf !== "",
-    blocks: [folderBlock, access, ...(library ? [library] : []), login, more],
+    blocks: [folderBlock, access, ...(library ? [library] : []), ...(apps ? [apps] : []), login, more],
   };
 }
 

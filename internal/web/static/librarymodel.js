@@ -52,7 +52,8 @@ const LIB_COPIED = (date) => "copied " + date; // Q3: the Version cell of a skil
 const LIB_EVERY_BOX = "every box";
 const LIB_NO_PROJECT = "no project";
 // An app of the catalog is listed read-only (kind "app"): it is not a pick, so its row has no View or Remove; the words say where it is
-// turned on (the project's Apps block, a later slice).
+// turned on, as a link to the project's Apps block (librarypage.js). Its On cell is on_in, which the server fills from the app instances
+// (library_api.go), never from picks.
 const LIB_APP_TURN_ON = "Turn on from the project's Apps block";
 const LIB_ACTION_CREDENTIAL = "Add access";
 const LIB_ACTION_WEBSITES = "Add to Websites";

@@ -155,7 +155,7 @@ func TestSweepAppFolders(t *testing.T) {
 	// A real orphan: an instance made under this store whose delete stopped
 	// after its row went (its folder has this store's marker).
 	gone := enableFixtureIn(t, eng.Svc, "other")
-	if err := eng.Store.DeleteInstance(gone.ID); err != nil {
+	if err := eng.Store.DeleteInstance(gone.ID, "2026-12"); err != nil {
 		t.Fatal(err)
 	}
 	appsDir := filepath.Join(d.dataDir, "apps")

@@ -28,6 +28,9 @@
   "comment_vm_folders": "macOS only: the box VM shares only the folders listed in vm-shares.json in the data root, which CuliBox writes. It is not a config key. Manage it in Settings > VM folders or with: culibox box share list|add <dir> [-ro]|rm <dir>|apply.",
   "box_idle_ttl_seconds": 900,
   "audit_egress_retention_days": 90,
+  "comment_apps": "Apps: apps_run_retention_days is how many days a run keeps its report and files (0 = forever); apps_sign_in_lead_hours is how many hours before a scheduled run its AWS sign-in is looked at (0-144, 0 = off).",
+  "apps_run_retention_days": 90,
+  "apps_sign_in_lead_hours": 12,
   "docker_bin": "docker",
 
   "comment_bundle": "What a contained session may see of your agent configuration. Sourced by allowlist only: CLAUDE.md, skills/, agents/, commands/, plus a filtered settings.json and the MCP servers that can actually run inside the image. Credentials, history and transcripts are never copied. Empty = auto-detect ($CLAUDE_CONFIG_DIR, else ~/.claude); 'off' disables bundling.",

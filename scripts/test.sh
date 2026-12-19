@@ -86,6 +86,10 @@ stage_darwin_uidemo() {
   CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
   go vet -tags uidemo ./cmd/culibox
   go test -tags uidemo -run UIDemo ./cmd/culibox
+  # The apps visual-check fixture (task F7): built only with this tag, never in a release.
+  go vet -tags appsfixture ./cmd/culibox ./internal/apps/catalog
+  go test -tags appsfixture -run AppsFixture ./cmd/culibox
+  CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet -tags appsfixture ./cmd/culibox
   CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet -tags uidemo ./cmd/culibox
   CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/culibox
 }

@@ -67,6 +67,26 @@ const NEW_GLOBALS = {
   // #424: steerrail.js's dropsRow reads accessmodel.js's mcpLineText bare; safetyhome.js's image home calls imagebanner.js's imageBannerUndismiss bare.
   "imagebanner.js": { imageBannerUndismiss: "function", imageBannerSync: "function", imageBannerModel: "function" },
   "safetyhome.js": { SAFETY_STATES: "object", openSafetyHome: "function", safetyHomeLink: "function" },
+  // Apps phase 1 (F2): pfv-apps.js draws the card from these; F3/F4 read the words bare.
+  "appsmodel.js": { appsCardModel: "function", appsBlockModel: "function", appsRunWords: "function", appsTrialLines: "function", appsTrialFallback: "function",
+    appsTrialAsk: "function", appsMoney: "function", appsHostTime: "function", APPS_SSO_NOTE: "string", APPS_VM_OFF_TEXT: "string", APPS_MIGRATION_NOTE: "string" },
+  // F2: profilepage.js (pfvInputs, pfvDrawBlock, pfvShow), app.js's editProfile and librarypage.js call these bare; F3/F4 register their hooks.
+  "pfv-apps.js": { pfappInput: "function", pfappReload: "function", pfappDrawRead: "function", pfappRepaint: "function", pfappRegisterHook: "function", pfappOpenFromLibrary: "function" },
+  // F3: pfv-appsenable.js reads the dialog's model bare; librarypage.js calls pfappenLibraryOffer bare; pfv-apps.js's hooks open pfappenOpen.
+  "appsenable.js": { appsEnNew: "function", appsEnAsk: "function", appsEnTake: "function", appsEnFail: "function", appsEnReady: "function",
+    appsEnConfirmBody: "function", appsEnView: "function", appsEnTick: "function", appsEnPick: "function", appsEnParam: "function",
+    appsEnParamValues: "function", appsEnFit: "function", appsEnSeed: "function" },
+  "pfv-appsenable.js": { pfappenOpen: "function", pfappenLibraryOffer: "function" },
+  // F4: apprun.js reads the run model bare; pfv-apps.js's runDetail and runs hooks open apprunOpen.
+  "apprunmodel.js": { appRunListPath: "function", appRunDetailPath: "function", appRunReportPath: "function", appRunOutputPath: "function", appRunPath: "function",
+    appRunHistory: "function", appRunRow: "function", appRunDuration: "function", appRunNodes: "function", appRunMeasures: "function", appRunHead: "function",
+    appRunCanApprove: "function", appRunOutputText: "function" },
+  "apprun.js": { apprunOpen: "function" },
+  // F5: pfv-appsdelete.js reads the dialog's model bare; pfv-apps.js's delete hook opens pfappdelOpen.
+  "appsdelete.js": { appsDelNew: "function", appsDelAsk: "function", appsDelTake: "function", appsDelFail: "function", appsDelReady: "function",
+    appsDelView: "function", appsDelExported: "function", appsDelSkip: "function", appsDelConfirmBody: "function", appsDelRefused: "function",
+    appsDelExportPath: "function", appsDelBytes: "function" },
+  "pfv-appsdelete.js": { pfappdelOpen: "function" },
 };
 
 // A script's bare top-level dependency the page has before it runs: accesstab.js registers its pane view in app.js's table (line 977).

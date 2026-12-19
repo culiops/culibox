@@ -191,22 +191,23 @@ func TestApproveBoundToHash(t *testing.T) {
 	r.pmu.Lock()
 	r.proj = saved
 	r.pmu.Unlock()
-	// A trial that ran under another confirm or another version is not this one.
-	old := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
+	// A trial that ran under another confirm or another version is not this
+	// one (each the newest trial when asked about: not ErrTrialNotNewest).
 	stale := store.Run{ID: newHex(t), InstanceID: in.ID, Trigger: store.TriggerTrial, State: store.StateSucceeded, Class: "ok",
 		AppVersion: in.Version, NeedsHash: "an-older-hash", CreatedAt: testNow}
 	r.st.InsertRun(stale)
 	for _, s := range fixtureSteps {
 		r.st.InsertStep(store.Step{RunID: stale.ID, Step: s, Attempt: 1, State: store.StateSucceeded, Class: "ok"})
 	}
-	if err := r.svc.Approve("proj", "fixture", stale.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) {
+	if err := r.svc.Approve("proj", "fixture", stale.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) || errors.Is(err, ErrTrialNotNewest) {
 		t.Errorf("trial under another hash: %v", err)
 	}
+	old := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
 	if err := r.st.SetConfirmed(in.ID, store.Confirmed{Version: "0.9.0", ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash,
 		Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: in.Acks}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.svc.Approve("proj", "fixture", old.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) {
+	if err := r.svc.Approve("proj", "fixture", old.ID, in.NeedsHash, "web"); !errors.Is(err, ErrTrialOutdated) || errors.Is(err, ErrTrialNotNewest) {
 		t.Errorf("trial at another version: %v", err)
 	}
 	r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash,
@@ -221,6 +222,7 @@ func TestApproveBoundToHash(t *testing.T) {
 		t.Fatalf("refusals approved %q or wrote audit rows %v", got.ApprovedHash, r.au.actions())
 	}
 	// The audit row first: when it cannot be written nothing is approved.
+	run = r.trialRun(t, in, store.StateSucceeded, "ok", nil) // the newest trial again
 	r.au.failOn = ActionApproved
 	if err := r.svc.Approve("proj", "fixture", run.ID, in.NeedsHash, "web"); err == nil {
 		t.Fatal("approved with the audit down")
@@ -376,7 +378,7 @@ func TestConfirmHashesTheFullAccessAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticked, err := r.svc.PreviewAcked("proj", "fixture", nil, []string{"sso"})
+	ticked, err := r.svc.PreviewAcked("proj", "fixture", nil, map[string]string{"sso": "d1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,14 +387,14 @@ func TestConfirmHashesTheFullAccessAck(t *testing.T) {
 	}
 	// A tick for a connection with no acknowledgement, or one the project does
 	// not have, covers nothing.
-	if odd, _ := r.svc.PreviewAcked("proj", "fixture", nil, []string{"nope", "prod"}); odd.NeedsHash != plain.NeedsHash {
+	if odd, _ := r.svc.PreviewAcked("proj", "fixture", nil, map[string]string{"nope": "d1", "prod": "d1"}); odd.NeedsHash != plain.NeedsHash {
 		t.Fatal("a tick on nothing changed the hash")
 	}
 	// The confirm is bound to the ticks shown.
 	if _, err := r.svc.EnableAcked("proj", "fixture", nil, nil, nil, ticked.NeedsHash, "web"); !errors.Is(err, ErrNeedsChanged) {
 		t.Fatalf("enable without the tick shown: %v", err)
 	}
-	in, err := r.svc.EnableAcked("proj", "fixture", nil, []string{"sso"}, nil, ticked.NeedsHash, "web")
+	in, err := r.svc.EnableAcked("proj", "fixture", nil, map[string]string{"sso": "d1"}, nil, ticked.NeedsHash, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,11 +433,11 @@ func TestConfirmHashesTheFullAccessAck(t *testing.T) {
 	if err := r.svc.OnCatalogLoad(); err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.svc.PreviewAcked("proj", "fixture", nil, []string{"sso"})
+	res, err := r.svc.PreviewAcked("proj", "fixture", nil, map[string]string{"sso": "d1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.svc.ReconfirmAcked("proj", "fixture", nil, []string{"sso"}, nil, res.NeedsHash, "web"); err != nil {
+	if err := r.svc.ReconfirmAcked("proj", "fixture", nil, map[string]string{"sso": "d1"}, nil, res.NeedsHash, "web"); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.get(t, in.ID); got.Acks != `{"sso":"d1"}` || got.NeedsHash != res.NeedsHash {
@@ -538,7 +540,10 @@ func TestApprovalDecision(t *testing.T) {
 // a new trial. An approval of a replaced confirm is still "waiting for your
 // trial" (the confirm changed, so no approval applies).
 func TestApprovalDecisionProjectChangedSinceApproval(t *testing.T) {
-	if ReasonChangedSinceApproval != "This project changed since you approved the app: run a new trial to see what it does now" {
+	// F3 fix round 1 (I1): the fix is the confirm on the card (Reconfirm takes
+	// a drifted instance), which then sends it back to trial; the trial's words
+	// (ReasonWaitingApproval) come after that confirm.
+	if ReasonChangedSinceApproval != "This project changed since you approved the app: review and confirm what it uses now" {
 		t.Fatalf("the words are %q", ReasonChangedSinceApproval)
 	}
 	in := store.Instance{NeedsHash: "h1", ApprovedHash: "h1"}

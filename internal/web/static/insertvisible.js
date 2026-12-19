@@ -33,7 +33,7 @@
 // inactive stacked tab are the same `front` as on a desktop. Only the Terminal screen's focused cell and its active
 // terminal pass.
 
-const INSERT_PAGE_NAMES = { "settings-modal": "Settings", "analytics-modal": "Analytics", "audit-page": "Audit" };
+const INSERT_PAGE_NAMES = { "settings-modal": "Settings", "analytics-modal": "Analytics", "audit-page": "Audit", "app-runs-page": "App runs" };
 
 // insertVisible -> {ok, reason}. `reason` is the sentence a toast shows, empty when ok. It is fail-closed: it answers ok
 // only when every field above says so explicitly (hidden false, page "", full false, paneShown true, laidOut true,

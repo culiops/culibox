@@ -447,8 +447,10 @@ func (r *Runner) RemoveRun(runID string) error {
 // removeRel removes rel (always under .appsteps, built from checked ids) under
 // the share root, through an os.Root, so a link a box or the VM planted in the
 // folder is removed, never followed.
-func (r *Runner) removeRel(rel string) error {
-	root, err := os.OpenRoot(filepath.Join(r.opts.DataDir, shareDir))
+func (r *Runner) removeRel(rel string) error { return removeRelUnder(r.opts.DataDir, rel) }
+
+func removeRelUnder(dataDir, rel string) error {
+	root, err := os.OpenRoot(filepath.Join(dataDir, shareDir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -1084,6 +1086,53 @@ func openDir(root *os.Root, rel string) (*os.File, error) {
 		return nil, &fs.PathError{Op: "open", Path: rel, Err: errors.New("not the real folder it was listed as")}
 	}
 	return f, nil
+}
+
+// openPrefix names the per-open folders of F6 under .appsteps. It is never a
+// run id (16 hex), so LeftoverRuns does not list one and the boot sweep never
+// removes one whose session may be live.
+const openPrefix = "open-"
+
+// NewOpenFolder makes the folder one "Open session" gets its copy of a run's
+// conversation in: <data>/boxstate/.appsteps/open-<id>/ (0700), beside the step
+// folders (R3, D14). On macOS that is the one data folder the box VM shares
+// read-write (boxvm.DataMounts), so the same path serves both systems; the VM
+// can write it, so a caller reads nothing back from it. id is 16 random hex.
+// The caller owns the folder and ends it with RemoveOpenFolder.
+func NewOpenFolder(dataDir string) (id, dir string, err error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", "", err
+	}
+	id = hex.EncodeToString(b[:])
+	base := filepath.Join(dataDir, shareDir)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", "", err
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return "", "", err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(stepsDir, 0o700); err != nil {
+		return "", "", fmt.Errorf("stepbox: making the steps folder: %w", err)
+	}
+	rel := filepath.Join(stepsDir, openPrefix+id)
+	if err := root.Mkdir(rel, 0o700); err != nil {
+		return "", "", fmt.Errorf("stepbox: making the open folder: %w", err)
+	}
+	return id, filepath.Join(base, rel), nil
+}
+
+// RemoveOpenFolder removes the folder NewOpenFolder made for id, the way a step
+// folder is removed (a link inside is removed, never followed; a folder the
+// session made unreadable does not stop it). An id that is not 16 hex is
+// refused; a folder that is not there is not an error.
+func RemoveOpenFolder(dataDir, id string) error {
+	if !hex16RE.MatchString(id) {
+		return fmt.Errorf("stepbox: bad open folder id %q", id)
+	}
+	return removeRelUnder(dataDir, filepath.Join(stepsDir, openPrefix+id))
 }
 
 // LeftoverRuns lists the run folders under .appsteps (<data>/boxstate), for

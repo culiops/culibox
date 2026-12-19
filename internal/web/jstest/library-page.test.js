@@ -434,8 +434,76 @@ test("an app of the catalog is a read-only row in an Apps table, drawn only when
   assert.deepStrictEqual(secs.map((s) => s.getAttribute("data-group")), ["mcp", "skills", "plugins", "apps"]);
   const rows = secs[3].querySelectorAll("tbody.crow");
   assert.strictEqual(rows.length, 1);
-  assert.strictEqual(rows[0].querySelectorAll("button").length, 0, "no View, no Remove");
   assert.ok(rows[0].textContent.includes("weekly") && rows[0].textContent.includes("Turn on from the project's Apps block"));
+});
+
+// Task F2: the app row's words are the way to the Apps block (pfv-apps.js pfappOpenFromLibrary), with the entry it is on in; its On cell
+// is where the app is on, which the server reads from the app instances (an app is never a pick).
+test("an app row's action is a link to the project's Apps block; no View, no Remove", async () => {
+  const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: ["infra-prod"] };
+  const opened = [];
+  const p = page({ api: async () => ({ entries: [app] }), pfappOpenFromLibrary: (e) => { opened.push(e.name + ":" + e.on_in.join(",")); return Promise.resolve("opened"); } });
+  await p.lex("loadLibrary")();
+  const row = p.body.querySelectorAll("section.sec")[3].querySelectorAll("tbody.crow")[0];
+  const btns = row.querySelectorAll("button");
+  assert.strictEqual(btns.length, 1, "the link only: no View, no Remove");
+  assert.strictEqual(btns[0].textContent, "Turn on from the project's Apps block");
+  assert.strictEqual(btns[0].className, "link");
+  assert.strictEqual(btns[0].type, "button");
+  assert.ok(row.textContent.includes("infra-prod"), "the On cell names the project the app is on");
+  btns[0].click();
+  assert.deepStrictEqual(opened, ["weekly:infra-prod"]);
+});
+
+// Apps phase 1 (F3): when no project fits the app, its row also offers "Create a project for this app" (pfv-appsenable.js decides, from the
+// catalog, which the Library reads before it draws an app row).
+test("an app row gets F3's Create a project for this app after its link, once the catalog is read", async () => {
+  const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
+  const order = [];
+  let catalog = null;
+  const p = page({
+    api: async () => { order.push("library"); return { entries: [app] }; },
+    pfappLoadCatalog: async (force) => { order.push("catalog" + (force === true ? ":fresh" : "")); catalog = [{ app: "weekly" }]; },
+    pfappenLibraryOffer: (e) => {
+      order.push("offer:" + e.name + ":" + (catalog ? "read" : "unread"));
+      const b = p.doc.createElement("button");
+      b.className = "link";
+      b.textContent = "Create a project for this app";
+      return b;
+    },
+  });
+  await p.lex("loadLibrary")();
+  assert.deepStrictEqual(order, ["library", "catalog:fresh", "offer:weekly:read"], "read fresh each time: which projects fit moves with them");
+  const row = p.body.querySelectorAll("section.sec")[3].querySelectorAll("tbody.crow")[0];
+  assert.deepStrictEqual(row.querySelectorAll("button").map((b) => b.textContent), ["Turn on from the project's Apps block", "Create a project for this app"]);
+  // With no app in the Library, the catalog is not asked for.
+  const q = page({ api: async () => ({ entries: [] }), pfappLoadCatalog: async () => { throw new Error("not asked"); } });
+  await q.lex("loadLibrary")();
+});
+
+// F7 visual check: an app row holds up to five links ("Turn on from...", three "Turn on in <project>", "and N more"). In the 20% nowrap actions
+// cell they ran out of it over the name column; an app row's actions stack and wrap instead.
+test("an app row's actions are a stacking group that may wrap; the desktop CSS gives that group a column", async () => {
+  const app = { name: "weekly", kind: "app", origin: "shipped", description: "A weekly report", source: { type: "builtin" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
+  const mcp = { name: "grafana", kind: "mcp", origin: "shipped", description: "Dashboards", source: { type: "image" }, version: { label: "1.0.0" }, scripts: 0, extra: [], on_in: [] };
+  const p = page({ api: async () => ({ entries: [app, mcp] }), pfappLoadCatalog: async () => {} });
+  await p.lex("loadLibrary")();
+  const act = (g) => p.body.querySelectorAll("section.sec")[g].querySelectorAll("tbody.crow")[0].querySelectorAll(".ent-act")[0];
+  assert.ok(String(act(3).className).split(" ").includes("lib-act-app"), "the app row's group is marked");
+  assert.ok(!String(act(0).className).split(" ").includes("lib-act-app"), "an MCP row's is not");
+  const L = P + " #library";
+  const g = decls(DESK, L + " .ctab .ent-act.lib-act-app");
+  assert.strictEqual(g.get("flex-direction"), "column");
+  assert.strictEqual(g.get("align-items"), "flex-end");
+  assert.strictEqual(g.get("white-space"), "normal");
+  const fits = decls(DESK, L + " .ctab .ent-act.lib-act-app .appen-fits");
+  assert.strictEqual(fits.get("display"), "flex");
+  assert.strictEqual(fits.get("flex-direction"), "column");
+  assert.strictEqual(fits.get("align-items"), "flex-end");
+  const link = decls(DESK, L + " .ctab .ent-act.lib-act-app .link");
+  assert.strictEqual(link.get("white-space"), "normal");
+  assert.strictEqual(link.get("text-align"), "right");
+  assert.ok(DESK.indexOf(L + " .ctab .ent-act.lib-act-app") > DESK.indexOf("@media (min-width: 701px)"), "inside the desktop block");
 });
 
 

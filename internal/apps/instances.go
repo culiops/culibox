@@ -65,6 +65,12 @@ const (
 	// ActionSignInNeeded is the scheduler noting, once per slot, that the cloud
 	// sign-in will not carry the next run (the detail has the words).
 	ActionSignInNeeded = "app_sign_in_needed"
+	// ActionSchedule is the person changing the time of day of an app's
+	// schedule (R16); the detail is "<old> to <new>".
+	ActionSchedule = "app_schedule"
+	// ActionOpenSession is a click on Open session of a run's agent step (F6);
+	// the detail names the step and run, and says so when the session did not start.
+	ActionOpenSession = "app_open_session"
 	// ActionPaidUncounted records an interrupted paid step whose spend could
 	// not be counted, on an instance that was paused already (boot sweep).
 	ActionPaidUncounted = "app_paid_uncounted"
@@ -106,6 +112,11 @@ var (
 	ErrNothingToRaise       = errors.New("this app has not reached its monthly limit, so there is nothing to raise")
 	ErrCeilingAlreadyRaised = errors.New("the monthly limit was already raised for this month")
 	ErrProjectHasApps       = errors.New("this project still has apps (turned on or off): delete the project's apps first")
+	// ErrBadTime: a time of day that is not "HH:MM" from 00:00 to 23:59.
+	ErrBadTime = errors.New("the time must be HH:MM, from 00:00 to 23:59")
+	// ErrTimeFixed: the app's schedule has no single time of day (its cron's
+	// minute or hour is not one number), so there is no time to change.
+	ErrTimeFixed = errors.New("this app's schedule has no single time of day, so its time cannot be changed")
 	// ErrStoredChoices: an instance's stored choices (picks, sources on, its
 	// own full-access acceptances) are not readable. Never read as "none".
 	ErrStoredChoices = errors.New("the stored choices could not be read")
@@ -148,6 +159,13 @@ func New(cfg Config) *Service {
 		cfg.Now = time.Now
 	}
 	return &Service{cfg: cfg, cat: cfg.Catalog}
+}
+
+// Catalog returns the catalog the service reads now (SetCatalog replaces it).
+func (s *Service) Catalog() *catalog.Catalog {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cat
 }
 
 // SetCatalog replaces the catalog. Call OnCatalogLoad after it.
@@ -370,12 +388,13 @@ type resolved struct {
 	res      *needs.Resolution
 	existing *store.Instance
 	picks    map[string]string
+	p        needs.Project // the project read res was resolved against
 }
 
 // resolve resolves the app's needs against the project, with the stored
 // choices of an existing instance under the new picks, and the full-access
 // acceptances the person ticked (acked: connection names).
-func (s *Service) resolve(project, appName string, picks map[string]string, acked []string) (*resolved, error) {
+func (s *Service) resolve(project, appName string, picks map[string]string, acked map[string]string) (*resolved, error) {
 	app, err := s.app(appName)
 	if err != nil {
 		return nil, err
@@ -393,7 +412,7 @@ func (s *Service) resolve(project, appName string, picks map[string]string, acke
 	if err != nil {
 		return nil, err
 	}
-	return &resolved{app: app, res: res, existing: existing, picks: ch}, nil
+	return &resolved{app: app, res: res, existing: existing, picks: ch, p: p}, nil
 }
 
 // Preview is PreviewAcked with no full-access tick.
@@ -403,13 +422,14 @@ func (s *Service) Preview(project, app string, picks map[string]string) (*needs.
 
 // PreviewAcked resolves what app would ask for in project with these picks (on
 // top of the choices already confirmed, if the instance exists) and the
-// full-access acceptances the person ticked: acked names the sso_direct
-// connections whose warning (SourceState.AckRequired) the person accepted for
-// this app; a name with no acknowledgement in the project covers nothing. Its
+// full-access acceptances the person ticked: acked maps each sso_direct
+// connection whose warning (SourceState.AckRequired) the person accepted for
+// this app to the acknowledgement it was shown (SourceState.FullAccessAck, the
+// API's ack_fp); a tick counts only for the current one (tickedAcks). Its
 // NeedsHash, which covers the ticks, is what EnableAcked and ReconfirmAcked
 // bind to; they must be given the same ticks (slice D carry: the hash a
 // confirm stores is resolved with the acks it stores).
-func (s *Service) PreviewAcked(project, app string, picks map[string]string, acked []string) (*needs.Resolution, error) {
+func (s *Service) PreviewAcked(project, app string, picks map[string]string, acked map[string]string) (*needs.Resolution, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.resolve(project, app, picks, acked)
@@ -472,13 +492,16 @@ func acksJSON(res *needs.Resolution) string {
 	return string(b)
 }
 
-// tickedAcks maps each ticked connection to its current full-access
-// acknowledgement digest in the project. A name the project does not have, or
-// one with no acknowledgement, is left out (it covers nothing). nil for none.
-func tickedAcks(p needs.Project, acked []string) map[string]string {
+// tickedAcks keeps the ticks that hold now: acked maps a connection to the
+// full-access acknowledgement digest the person ticked it for (the preview's
+// ack_fp), and a tick counts only while that is the connection's current
+// acknowledgement in the project. A later acknowledgement is never taken on
+// an older tick (F3 fix round 2); a name the project does not have, or one
+// with no acknowledgement, covers nothing. nil for none.
+func tickedAcks(p needs.Project, acked map[string]string) map[string]string {
 	var out map[string]string
 	for _, c := range p.AWSConnections {
-		if c.FullAccessAck != "" && slices.Contains(acked, c.Name) {
+		if fp, ok := acked[c.Name]; ok && c.FullAccessAck != "" && fp == c.FullAccessAck {
 			if out == nil {
 				out = map[string]string{}
 			}
@@ -535,6 +558,67 @@ func scheduleHHMM(cron string) string {
 		return ""
 	}
 	return fmt.Sprintf("%02d:%02d", h, m)
+}
+
+// ScheduleTime is the time of day ("HH:MM") of a cron whose minute and hour
+// are single numbers, "" when it has none (SetScheduleTime refuses those).
+func ScheduleTime(cron string) string { return scheduleHHMM(cron) }
+
+// validHHMM says whether hhmm is "HH:MM", two digits each, 00:00 to 23:59.
+func validHHMM(hhmm string) bool {
+	if len(hhmm) != 5 || hhmm[2] != ':' {
+		return false
+	}
+	for _, i := range []int{0, 1, 3, 4} {
+		if hhmm[i] < '0' || hhmm[i] > '9' {
+			return false
+		}
+	}
+	h, _ := strconv.Atoi(hhmm[:2])
+	m, _ := strconv.Atoi(hhmm[3:])
+	return h <= 23 && m <= 59
+}
+
+// SetScheduleTime changes the time of day the app runs at in project (R16,
+// spec §10.8: the person changes only the time), to hhmm ("HH:MM", host
+// time). It is refused with ErrTimeFixed when the catalog app's cron has no
+// single minute and hour, and with ErrBadTime for anything but HH:MM. The time
+// is in no needs hash, so the approval stays. The same time again writes
+// nothing. The audit row is written first; if that fails nothing changes.
+// The caller tells the scheduler (schedule.Scheduler.Retime), which keeps a
+// change from running a slot twice in a day or catching one up at once.
+func (s *Service) SetScheduleTime(project, app, hhmm, actor string) (store.Instance, error) {
+	if !validHHMM(hhmm) {
+		return store.Instance{}, ErrBadTime
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, err := s.find(project, app)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	a, err := s.app(in.App)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	def := scheduleHHMM(a.Manifest.Schedule.Default)
+	if def == "" {
+		return store.Instance{}, ErrTimeFixed
+	}
+	old := in.ScheduleHHMM
+	if old == "" {
+		old = def
+	}
+	if in.ScheduleHHMM == hhmm {
+		return in, nil
+	}
+	if err := s.record(ActionSchedule, project, app, actor, old+" to "+hhmm); err != nil {
+		return store.Instance{}, fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+	}
+	if err := s.cfg.Store.SetScheduleHHMM(in.ID, hhmm); err != nil {
+		return store.Instance{}, err
+	}
+	return s.cfg.Store.GetInstance(in.ID)
 }
 
 // singleNumber parses 1-2 digits no larger than max.
@@ -625,7 +709,7 @@ func (s *Service) Enable(project, app string, picks map[string]string, params ma
 // instance starts in trial (E5); one turned on again keeps its approval only
 // while the hash is the approved one. The audit row is written first; if that
 // fails nothing changes.
-func (s *Service) EnableAcked(project, app string, picks map[string]string, acked []string, params map[string]any, shownNeedsHash, actor string) (store.Instance, error) {
+func (s *Service) EnableAcked(project, app string, picks map[string]string, acked map[string]string, params map[string]any, shownNeedsHash, actor string) (store.Instance, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.resolve(project, app, picks, acked)
@@ -660,6 +744,14 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 		c.ClearPaused = PausedNeedReconfirm
 		on := true
 		c.Enabled = &on
+		// An approval of another hash does not cover this confirm: it is
+		// cleared, so a later return to that hash cannot bring it back (F3 fix
+		// round 2). Under the same hash it holds as it is.
+		if a := r.existing.ApprovedHash; a != "" && a != c.NeedsHash {
+			if err := s.cfg.Store.ClearApproval(id); err != nil {
+				return store.Instance{}, err
+			}
+		}
 		if err := s.cfg.Store.SetConfirmed(id, c); err != nil {
 			return store.Instance{}, err
 		}
@@ -688,7 +780,7 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 		// written. The row comes once the delete is done, so the log does not
 		// end at app_enable and never claims a delete that failed (Delete
 		// writes nothing after a failed delete either).
-		if derr := s.cfg.Store.DeleteInstance(id); derr != nil {
+		if derr := s.cfg.Store.DeleteInstance(id, ""); derr != nil {
 			return store.Instance{}, fmt.Errorf("apps: the project was deleted while the app was turned on, and its new instance could not be removed: %w", derr)
 		}
 		if aerr := s.record(ActionDelete, project, app, systemActor, "project deleted while turning on"); aerr != nil {
@@ -728,13 +820,125 @@ func (s *Service) Reconfirm(project, app string, picks map[string]string, params
 	return s.ReconfirmAcked(project, app, picks, nil, params, shownNeedsHash, actor)
 }
 
-// ReconfirmAcked confirms what an upgrade asks for. The instance must be
-// waiting (paused need_reconfirm); acked are the full-access ticks and
-// shownNeedsHash binds the confirm to the PreviewAcked the person saw with
-// them. params carries the answer to a setting the new version added and the
-// instance has no value for (nil when there is none). The approval is not
-// carried: when the hash changes the instance is in trial again (E5).
-func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, acked []string, params map[string]any, shownNeedsHash, actor string) error {
+// ReconfirmWaits says whether Reconfirm accepts the instance: it is paused
+// for a confirm (need_reconfirm), or it drifted. live and same are LiveNeeds'
+// answer (live nil when it could not be worked out): drifted is a live needs
+// hash other than the confirmed one, for example a connection that is gone
+// or that reaches another account. An sso_direct account that cannot be read
+// is not drift: its hash differs only because the account is unknown, and the
+// fix is the host's AWS config, not a confirm (the card's check_aws_config).
+// The card offers its confirm exactly when this is true.
+func ReconfirmWaits(in store.Instance, live *needs.Resolution, same bool) bool {
+	if in.Paused == PausedNeedReconfirm {
+		return true
+	}
+	if live == nil || same {
+		return false
+	}
+	for _, u := range live.Unmet {
+		if u.Kind == needs.UnmetAccountUnread {
+			return false
+		}
+	}
+	return true
+}
+
+// live is LiveNeeds of the instance against its project as it is now, for
+// ReconfirmWaits. Stored needs or choices that cannot be read give nil (the
+// card says they cannot be read); a project that cannot be read is an error.
+func (s *Service) live(in store.Instance) (*needs.Resolution, bool, error) {
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		return nil, false, nil
+	}
+	p, err := s.project(in.Project)
+	if err != nil {
+		return nil, false, err
+	}
+	res, same, err := LiveNeeds(m, p, in)
+	if err != nil {
+		return nil, false, nil
+	}
+	return res, same, nil
+}
+
+// grows says whether app asks for more than what was confirmed for in
+// (needs.Grows); confirmed needs that cannot be read count as more, since
+// nothing proves they do not. The upgrade path and Reconfirm share it.
+func grows(in store.Instance, app *catalog.App) bool {
+	old, err := ConfirmedManifest(in)
+	return err != nil || needs.Grows(old, app.Manifest)
+}
+
+// sourceSide is the project side of one source that is on: what the project,
+// not the app, decides about it.
+type sourceSide struct {
+	conn, account, kind string
+	ackRequired, acked  bool
+}
+
+// projectSide maps each source of r that is on to its project side.
+func projectSide(r *needs.Resolution) map[string]sourceSide {
+	out := map[string]sourceSide{}
+	for _, st := range r.Sources {
+		if st.On {
+			out[st.Name] = sourceSide{conn: st.Connection, account: st.AccountID, kind: st.Kind, ackRequired: st.AckRequired, acked: st.Acked}
+		}
+	}
+	return out
+}
+
+func hasSource(r *needs.Resolution, name string) bool {
+	for _, st := range r.Sources {
+		if st.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// projectSideSame is the one rule every confirm that may carry an approval
+// uses (F3 fix round 1, C1): next keeps the project side that was confirmed.
+// live is the confirmed manifest and choices resolved against the same
+// project read next was resolved against (LiveNeeds), and liveSame whether
+// that is still the confirmed hash. The hash covers each source's account,
+// connection kind, full-access acknowledgement digest and tick, and the agent
+// account, so liveSame says the project did not move under the confirmed
+// choices; the digest and the agent account are then the same for next too
+// (one project read), so they are compared there. Then every source that is
+// on must have the same side in next:
+// another connection, account or kind, a new acknowledgement, a tick added or
+// taken away, a source turned on or off (wider or narrower) all differ. Only a
+// source the new version added or dropped is the manifest's (needs.Grows).
+func projectSideSame(live *needs.Resolution, liveSame bool, next *needs.Resolution) bool {
+	if live == nil || next == nil || !liveSame {
+		return false
+	}
+	a, b := projectSide(live), projectSide(next)
+	for name, x := range a {
+		y, ok := b[name]
+		if ok && x != y || !ok && hasSource(next, name) {
+			return false
+		}
+	}
+	for name := range b {
+		if _, ok := a[name]; !ok && hasSource(live, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// ReconfirmAcked confirms what the instance asks for now. The instance must
+// be waiting for it (ReconfirmWaits: paused need_reconfirm, or drifted); acked
+// are the full-access ticks and shownNeedsHash binds the confirm to the
+// PreviewAcked the person saw with them. params carries the answer to a
+// setting the new version added and the instance has no value for (nil when
+// there is none). The approval moves to the new hash only when the app asks
+// for no more than was confirmed (needs.Grows) and the project side is what
+// was confirmed (projectSideSame); anything else clears it, so the instance
+// is in trial again.
+func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, acked map[string]string, params map[string]any, shownNeedsHash, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	in, err := s.find(project, app)
@@ -742,7 +946,13 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 		return err
 	}
 	if in.Paused != PausedNeedReconfirm {
-		return ErrNotPaused
+		live, same, err := s.live(in)
+		if err != nil {
+			return err
+		}
+		if !ReconfirmWaits(in, live, same) {
+			return ErrNotPaused
+		}
 	}
 	r, err := s.resolve(project, app, picks, acked)
 	if err != nil {
@@ -760,9 +970,55 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 		return err
 	}
 	c.ClearPaused = PausedNeedReconfirm
-	detail := "v" + in.Version + " to v" + r.app.Version + " · " + needsDetail(r.app.Version, r.res)
+	grew := grows(in, r.app)
+	var live *needs.Resolution
+	same := false
+	// unread names what could not be read of what was confirmed: then nothing
+	// proves the project side is the same, and the audit says so (not
+	// "project changed").
+	unread := ""
+	if old, err := ConfirmedManifest(in); err != nil {
+		unread = "its confirmed needs could not be read"
+	} else if live, same, err = LiveNeeds(old, r.p, in); err != nil {
+		live, same, unread = nil, false, "its stored choices could not be read"
+	}
+	carry := unread == "" && !grew && projectSideSame(live, same, r.res)
+	c.CarryApproval = carry
+	what := "v" + in.Version + " to v" + r.app.Version
+	if in.Version == r.app.Version {
+		what = "v" + in.Version + " confirmed again"
+		if !same && unread == "" {
+			what = "project changed"
+		}
+	}
+	detail := what + " · " + needsDetail(r.app.Version, r.res)
+	// Only an approval of the confirm being replaced is one (an older one
+	// covers nothing; SetConfirmed's carry moves only that one), so only it is
+	// "kept" or sent back to trial. The approval's fate goes first: the detail
+	// is cut to the row's size.
+	approved := in.ApprovedHash != "" && in.ApprovedHash == in.NeedsHash
+	if approved {
+		switch {
+		case carry:
+			detail = "approval kept · " + detail
+		case unread != "":
+			detail = "back to trial: " + unread + " · " + detail
+		case grew:
+			detail = "back to trial: it asks for more · " + detail
+		default:
+			detail = "back to trial: what it uses changed · " + detail
+		}
+	}
 	if err := s.record(ActionReconfirm, project, app, actor, detail); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+	}
+	// Clearing the approval only tightens, so it goes first: if the confirm
+	// cannot be stored after it, the instance is in trial at its old needs.
+	// An older approval is cleared too, so it cannot come back.
+	if in.ApprovedHash != "" && (!carry || !approved) {
+		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
+			return err
+		}
 	}
 	return s.cfg.Store.SetConfirmed(in.ID, c)
 }
@@ -1025,7 +1281,7 @@ func (s *Service) Delete(project, app, factsToken, actor string) error {
 	if err := s.record(ActionDelete, project, app, actor, detail); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was deleted: %w", err)
 	}
-	if err := s.cfg.Store.DeleteInstance(in.ID); err != nil {
+	if err := s.cfg.Store.DeleteInstance(in.ID, s.cfg.Now().Format("2006-01")); err != nil {
 		return err
 	}
 	if err := removeInstanceDir(dir); err != nil {
@@ -1162,10 +1418,10 @@ func (s *Service) OnCatalogLoad() error {
 }
 
 func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
-	old, perr := ConfirmedManifest(in)
+	old, _ := ConfirmedManifest(in)
 	// What was confirmed cannot be read: nothing proves the new version asks for
 	// no more, so it waits for a confirm.
-	if perr != nil || needs.Grows(old, app.Manifest) {
+	if grows(in, app) {
 		return s.pauseLocked(in, "needs to be confirmed again: v"+app.Version+" asks for more", app.Version)
 	}
 	// A new setting without a default and without an answer cannot run: it waits.
@@ -1177,14 +1433,18 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	if err != nil {
 		return err
 	}
+	// Stored choices that cannot be read are none here (picks: the default
+	// choice; sources on: none, so the hash differs and it waits; acks: none,
+	// the same), and the approval is not carried over them: nothing shows the
+	// upgraded instance runs what was approved (F3 fix round 2, as Reconfirm).
 	var picks map[string]string
-	_ = json.Unmarshal([]byte(in.Picks), &picks)
+	readable := json.Unmarshal([]byte(in.Picks), &picks) == nil
 	var on []string
-	_ = json.Unmarshal([]byte(in.SourcesOn), &on)
-	// The instance's own full-access acceptances are choices behind its hash
-	// too; unreadable ones are none (the hash then differs and it waits).
+	readable = json.Unmarshal([]byte(in.SourcesOn), &on) == nil && readable
 	var acks map[string]string
-	_ = json.Unmarshal([]byte(in.Acks), &acks)
+	if in.Acks != "" {
+		readable = json.Unmarshal([]byte(in.Acks), &acks) == nil && readable
+	}
 	// The hash stored with the upgrade must be one the person could have seen.
 	// The confirmed manifest against the project as it is now must still give the
 	// confirmed hash (same connections, accounts, kinds), and no source that was
@@ -1215,8 +1475,22 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	if app.Version == in.Version {
 		detail = "back to v" + app.Version + ", the version that was confirmed"
 	}
+	carry := readable && projectSideSame(confirmed, confirmed.NeedsHash == in.NeedsHash, res)
+	approved := in.ApprovedHash != "" && in.ApprovedHash == in.NeedsHash
+	if approved && !carry {
+		why := "what it uses changed"
+		if !readable {
+			why = "its stored choices could not be read"
+		}
+		detail = "back to trial: " + why + " · " + detail
+	}
 	if err := s.record(ActionUpgrade, in.Project, in.App, systemActor, detail); err != nil {
 		return fmt.Errorf("the audit row could not be written, so nothing was changed: %w", err)
+	}
+	if approved && !carry {
+		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
+			return err
+		}
 	}
 	// A catalog that is back to what was confirmed ends a wait it caused; a
 	// new version ends a migration_failed pause, since it may fix the
@@ -1239,9 +1513,10 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		Version: app.Version, ConfirmedNeeds: string(b), NeedsHash: res.NeedsHash,
 		Params: params, Picks: picksJSON, SourcesOn: onJSON, Acks: acksJSON(res),
 		ClearPaused: clear,
-		// It asks for nothing new: the approval moves to the new hash (plan §8
-		// A3). One cleared by a growth stays cleared.
-		CarryApproval: true,
+		// It asks for nothing new and the project side is what was confirmed
+		// (checked above; projectSideSame is the shared rule): the approval
+		// moves to the new hash (plan §8 A3). One cleared stays cleared.
+		CarryApproval: carry,
 	})
 }
 
@@ -1280,4 +1555,26 @@ func (s *Service) pauseLocked(in store.Instance, reason, grownTo string) error {
 		return fmt.Errorf("the app was paused, but the audit row could not be written: %w", aerr)
 	}
 	return nil
+}
+
+// Fits says whether the project can run app m as it stands: preview's
+// resolver with no picks has nothing unmet (connections, websites, the agent
+// account), and an app that reads AWS has at least one AWS source on (a
+// source waiting for a pick is on). Local reads only (p is already read).
+func Fits(m *manifest.Manifest, p needs.Project) bool {
+	if m == nil {
+		return false
+	}
+	res, err := needs.Resolve(m, p, nil)
+	if err != nil || len(res.Unmet) > 0 {
+		return false
+	}
+	reads, on := false, false
+	for _, st := range res.Sources {
+		if m.Sources[st.Name].AWS != nil {
+			reads = true
+			on = on || st.On
+		}
+	}
+	return !reads || on
 }

@@ -386,3 +386,18 @@ func TestDroppedOptionsSortedAndCapped(t *testing.T) {
 		t.Fatalf("long key not truncated to %d bytes: %v", maxDroppedKeyBytes, long)
 	}
 }
+
+// ValidResumeID is the check Build applies to a resume id, for a caller that
+// wants to refuse before it prepares anything (apps F6).
+func TestValidResumeID(t *testing.T) {
+	for _, ok := range []string{"6f1c2d3e-4a5b-4c6d-8e7f-0123456789ab", "a", "0"} {
+		if !ValidResumeID(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, bad := range []string{"", "-p", "--dangerously-skip-permissions", "a b", "a/b", "a;b", strings.Repeat("a", 129)} {
+		if ValidResumeID(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

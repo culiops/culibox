@@ -289,10 +289,17 @@ func (s *Server) libraryListView() map[string]any {
 	if s.Profiles != nil {
 		on = s.Profiles.LibraryOn()
 	}
+	// An app is never a pick: where it is on is its instances (task F2).
+	appsOn := s.Apps.onIn()
 	entries := s.Library.List()
 	rows := make([]libraryEntryView, 0, len(entries))
 	for _, e := range entries {
-		rows = append(rows, libraryView(e, on[string(e.Kind)+"/"+e.Name]))
+		k := string(e.Kind) + "/" + e.Name
+		if e.Kind == library.KindApp {
+			rows = append(rows, libraryView(e, appsOn[k]))
+			continue
+		}
+		rows = append(rows, libraryView(e, on[k]))
 	}
 	out := map[string]any{"entries": rows}
 	if s.LibraryUpdates != nil {
@@ -560,12 +567,18 @@ func (s *Server) handleLibraryStagedFile(w http.ResponseWriter, r *http.Request,
 // writeLibraryText sends a library file as plain text. nosniff keeps a browser
 // from reading a script or a page out of it.
 func writeLibraryText(w http.ResponseWriter, b []byte) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "sandbox")
-	w.Header().Set("Cache-Control", "no-store")
+	setLibraryTextHeaders(w.Header())
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
+}
+
+// setLibraryTextHeaders are writeLibraryText's headers, for a reply that
+// streams its text (the apps API's report.md).
+func setLibraryTextHeaders(h http.Header) {
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "sandbox")
+	h.Set("Cache-Control", "no-store")
 }
 
 // writeLibraryErr maps a service error to the coded reply the page acts on.

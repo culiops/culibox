@@ -1032,7 +1032,8 @@ const appKind = "app"
 
 // appParts: "Turned on app cost-watch in project infra-prod · v1.0.0 · ...", and
 // the same shape for confirm, upgrade, turn off, delete, ceiling raise, pause,
-// Run now, Run trial and the approval of a trial.
+// Run now, Run trial, the approval of a trial, a changed run time and a change
+// the API refused.
 // nil for any other row (an app action this build does not know falls back to
 // the generic line).
 func appParts(r rawRow) []Part {
@@ -1067,6 +1068,12 @@ func appParts(r rawRow) []Part {
 		head = "Sign-in needed for app " // the scheduler, once per slot
 	case "app_paid_uncounted":
 		head = "Paid requests not counted for app " // the boot sweep, an interrupted paid step of a paused app
+	case "app_schedule":
+		head = "Changed the run time of app " // the detail is "<old> to <new>"
+	case "app_open_session":
+		head = "Open session from a run of app " // the detail names the step and run, and says if it did not start
+	case "app_refused":
+		head = "Refused a change to app " // the API: not from this page's signed-in browser; the detail says what and why
 	default:
 		return nil
 	}

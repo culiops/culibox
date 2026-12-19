@@ -1082,11 +1082,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// may be nil, and then the steps that need it are refused), and once the
 	// project manager holds the host's connections (live.Apply). It installs
 	// the project delete guard before the server takes a request. The web API
-	// (slice F1) takes appsEng.Svc and appsEng.Sched from here.
+	// (slice F1) gets the engine and its deps through appsWeb, below.
 	appsEng := startApps(appsDeps{
 		cfg: cfg, dataDir: dataDir, layer: layer, egress: egressSvc, broker: brokerSvc,
 		projects: pm,
-		headless: func(project string) error { _, err := lnch.HeadlessAuth(project); return err },
+		headless: lnch.HeadlessReady,
 		auth:     lnch, audit: storeAudit, catalog: catalog.Default(), logf: log.Printf,
 	})
 
@@ -1245,6 +1245,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Version: version,
 		Commit:  buildCommit(),
 	}
+	// The apps API (slice F1): its routes always exist; an engine whose store
+	// did not open answers every apps endpoint with "apps unavailable".
+	srv.Apps = appsWeb(appsEng, storeAudit.StepRows)
 	// The Library routes exist only with a store; nil leaves them unregistered.
 	if libStore != nil {
 		srv.Library = libraryService{st: libStore, svc: libSvc}

@@ -7,7 +7,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { auditQuery, auditCsvHref, auditRowView, auditKpis, auditFootText, auditPolicyText, auditWhatRuns } =
+const { auditQuery, auditCsvHref, auditRowView, auditKpis, auditFootText, auditPolicyText, auditWhatRuns, auditSessionLabel } =
   require("../static/auditmodel.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -156,6 +156,27 @@ test("auditRowView: a settings row 'created' by you is neutral; sign-in and stor
   assert.strictEqual(v.tone, "");
   assert.strictEqual(auditRowView(ev({ kind: "signin" }), {}).kind, "Sign-in");
   assert.strictEqual(auditRowView(ev({ kind: "store" }), {}).kind, "Store");
+});
+
+test("m2 (carry-F): an app step's principal id reads as an app step, not as a raw session id", () => {
+  const id = "step-0123456789abcdef";
+  assert.strictEqual(auditSessionLabel(id, {}), "app step · 01234567");
+  assert.strictEqual(auditRowView(ev({ kind: "egress", session: id }), {}).session, "app step · 01234567");
+  // Two steps stay apart in the filter list: the label keeps the id's first 8 hex.
+  assert.notStrictEqual(auditSessionLabel("step-fedcba9876543210", {}), auditSessionLabel(id, {}));
+  // A live name still wins (the id is a session's, never a step's, when the page knows a name).
+  assert.strictEqual(auditSessionLabel(id, { [id]: "named" }), "named");
+  // Only the exact principal shape is an app step: a session called step-… of another shape is shown as it is.
+  for (const odd of ["step-xyz", "step-0123456789abcdef0", "xstep-0123456789abcdef", "step-0123456789ABCDEF", "step-"]) {
+    assert.strictEqual(auditSessionLabel(odd, {}), odd);
+  }
+  assert.strictEqual(auditSessionLabel("", {}), "—");
+  assert.strictEqual(auditSessionLabel(undefined, {}), "—");
+  assert.strictEqual(auditSessionLabel("constructor", {}), "constructor");
+});
+
+test("m2: the page words the step ids in the session filter as it does in the rows", () => {
+  assert.match(read("auditpage.js"), /textContent: auditSessionLabel\(id, names\)/);
 });
 
 test("auditRowView: an unknown session shows its id, none shows an em dash", () => {

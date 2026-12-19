@@ -497,10 +497,21 @@ func needOne(res sql.Result) error {
 	return nil
 }
 
-// DeleteInstance removes the instance with its runs, steps and ledger rows.
-// ErrBusy while it has a running run, ErrNotFound for an unknown id.
-func (s *Store) DeleteInstance(id string) error {
+// DeleteInstance removes the instance with its runs and steps. Its ledger is the person's money limit, so it is not simply dropped:
+// the rows of month ("2006-01", the month of the caller's clock, the one the ledger is written and read in) are kept under the app's own
+// key, goneKey(project, app), and MonthUSD adds them to the spending of the next instance of the same app in the same project, so
+// deleting an app and turning it on again does not reset the month's paid-API ceiling. Several deletes in a month add up in the same
+// rows (a trial row stays a trial row). The older months go, the instance's own and the kept ones of this app. month "" keeps nothing
+// (the take-back of an instance just made). ErrBusy while it has a running run, ErrNotFound for an unknown id.
+func (s *Store) DeleteInstance(id, month string) error {
 	return s.tx(func(tx *sql.Tx) error {
+		var project, app string
+		if err := tx.QueryRow(`SELECT project, app FROM instances WHERE id = ?`, id).Scan(&project, &app); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
 		var running int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM runs WHERE instance_id = ? AND state = 'running'`, id).Scan(&running); err != nil {
 			return err
@@ -514,8 +525,25 @@ func (s *Store) DeleteInstance(id string) error {
 		if _, err := tx.Exec(`DELETE FROM runs WHERE instance_id = ?`, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ?`, id); err != nil {
-			return err
+		gone := goneKey(project, app)
+		if month == "" {
+			if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ?`, id); err != nil {
+				return err
+			}
+		} else {
+			// The kept rows of earlier months are no longer this month's spend.
+			if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ? AND month <> ?`, gone, month); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO ledger (instance_id, month, source, requests, usd, trial)
+  SELECT ?, month, source, requests, usd, trial FROM ledger WHERE instance_id = ? AND month = ? AND true
+  ON CONFLICT(instance_id, month, source, trial) DO UPDATE SET requests = requests + excluded.requests, usd = usd + excluded.usd`,
+				gone, id, month); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ?`, id); err != nil {
+				return err
+			}
 		}
 		res, err := tx.Exec(`DELETE FROM instances WHERE id = ?`, id)
 		if err != nil {
@@ -524,6 +552,10 @@ func (s *Store) DeleteInstance(id string) error {
 		return needOne(res)
 	})
 }
+
+// goneKey is the ledger key of the spending a deleted app left in a month: it belongs to the project and app, not to an instance id
+// (a new Enable makes a new id). The same text is built in SQL by MonthUSD.
+func goneKey(project, app string) string { return "gone:" + project + "/" + app }
 
 // ---- runs ----
 
@@ -681,6 +713,53 @@ func (s *Store) ListRuns(instanceID string, limit int) ([]Run, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ListRunsBefore is the next page of ListRuns: at most limit runs of the
+// instance that come after the run `before` in ListRuns' order (newest
+// first). ErrNotFound when `before` is not a run of this instance.
+func (s *Store) ListRunsBefore(instanceID, before string, limit int) ([]Run, error) {
+	var at int64
+	var row int64
+	err := s.db.QueryRow(`SELECT created_at, rowid FROM runs WHERE id = ? AND instance_id = ?`, before, instanceID).Scan(&at, &row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	q := `SELECT ` + runCols + ` FROM runs WHERE instance_id = ? AND (created_at < ? OR (created_at = ? AND rowid < ?))
+  ORDER BY created_at DESC, rowid DESC`
+	args := []any{instanceID, at, at, row}
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// LatestTrial returns the newest trial run of an instance, in ListRuns'
+// order, whatever its state (ErrNotFound without one).
+func (s *Store) LatestTrial(instanceID string) (Run, error) {
+	r, err := scanRun(s.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE instance_id = ? AND trigger = ?
+  ORDER BY created_at DESC, rowid DESC LIMIT 1`, instanceID, TriggerTrial))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Run{}, ErrNotFound
+	}
+	return r, err
 }
 
 // RunsToday counts the runs of instanceID with this trigger created since
@@ -859,6 +938,12 @@ type Step struct {
 	// (ChargeStep), or its column cannot be read. A step a stopped CuliBox left running is charged these
 	// caps at the next start (MarkOrphansCrashed). UpdateStep never writes it.
 	PaidCaps *PaidCaps
+	// Principal is the step's box principal (step-<hex>: its egress and
+	// broker session), set before the box runs (SetStepPrincipal); "" for a
+	// step that never got that far, or an agent step. A run's minted
+	// credentials are the broker rows of its steps' principals (F1 review
+	// m4). UpdateStep never writes it.
+	Principal string
 }
 
 // PaidCaps is what a code step started with of each paid source, and whether
@@ -882,7 +967,7 @@ type Charge struct {
 	USD      float64
 }
 
-const stepCols = `run_id, step, attempt, state, class, reason, agent_session_id, cost_usd, paid_requests, narrowed, started_at, ended_at, paid_caps`
+const stepCols = `run_id, step, attempt, state, class, reason, agent_session_id, cost_usd, paid_requests, narrowed, started_at, ended_at, paid_caps, principal`
 
 func capsText(c *PaidCaps) (string, error) {
 	if c == nil {
@@ -910,11 +995,23 @@ func (s *Store) InsertStep(st Step) error {
 		return err
 	}
 	return mapWrite(s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		_, err := tx.Exec(`INSERT INTO steps (`+stepCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			st.RunID, st.Step, st.Attempt, st.State, st.Class, st.Reason, st.AgentSessionID, st.CostUSD,
-			st.PaidRequests, b2i(!st.NotNarrowed), toUnix(st.StartedAt), toUnix(st.EndedAt), caps)
+			st.PaidRequests, b2i(!st.NotNarrowed), toUnix(st.StartedAt), toUnix(st.EndedAt), caps, st.Principal)
 		return err
 	}))
+}
+
+// SetStepPrincipal records the principal id of a step attempt's box, before
+// the box runs. ErrNotFound for an unknown step key.
+func (s *Store) SetStepPrincipal(runID, step string, attempt int, principal string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE steps SET principal = ? WHERE run_id = ? AND step = ? AND attempt = ?`, principal, runID, step, attempt)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
 }
 
 // ChargeStep settles a step's paid requests (R14): each charge is added to
@@ -971,7 +1068,7 @@ func (s *Store) ListSteps(runID string) ([]Step, error) {
 		var started, ended sql.NullInt64
 		var caps string
 		if err := rows.Scan(&st.RunID, &st.Step, &st.Attempt, &st.State, &st.Class, &st.Reason, &st.AgentSessionID,
-			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended, &caps); err != nil {
+			&st.CostUSD, &st.PaidRequests, &narrowed, &started, &ended, &caps, &st.Principal); err != nil {
 			return nil, err
 		}
 		// Caps that cannot be read (a hand edit) are unknown, not an error:
@@ -1018,10 +1115,14 @@ func (s *Store) HasLedger(instanceID, source string) (bool, error) {
 }
 
 // MonthUSD is the total usd the ledger holds for the instance in month
-// ("2006-01"), across sources. 0 when there is nothing.
+// ("2006-01"), across sources, trial or not, with what an earlier instance of
+// the same project and app spent in that month before it was deleted (see
+// DeleteInstance). Every reader of the month's total (the ceiling check, the
+// pause, the card) goes through here. 0 when there is nothing.
 func (s *Store) MonthUSD(instanceID, month string) (float64, error) {
 	var usd float64
-	err := s.db.QueryRow(`SELECT COALESCE(SUM(usd), 0) FROM ledger WHERE instance_id = ? AND month = ?`, instanceID, month).Scan(&usd)
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(usd), 0) FROM ledger WHERE month = ? AND
+  (instance_id = ? OR instance_id = (SELECT 'gone:' || project || '/' || app FROM instances WHERE id = ?))`, month, instanceID, instanceID).Scan(&usd)
 	return usd, err
 }
 
@@ -1047,6 +1148,18 @@ func (s *Store) SetEnabled(id string, enabled bool) error {
 func (s *Store) SetPaused(id, paused, reason string) error {
 	return s.tx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE instances SET paused = ?, pause_reason = ? WHERE id = ?`, paused, reason, id)
+		if err != nil {
+			return err
+		}
+		return needOne(res)
+	})
+}
+
+// SetScheduleHHMM sets the instance's time of day ("HH:MM", R16; the caller
+// checks the form). ErrNotFound for an unknown id.
+func (s *Store) SetScheduleHHMM(id, hhmm string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE instances SET schedule_hhmm = ? WHERE id = ?`, hhmm, id)
 		if err != nil {
 			return err
 		}

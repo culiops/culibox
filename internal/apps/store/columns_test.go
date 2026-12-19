@@ -53,6 +53,7 @@ func writeV1Without(t *testing.T, drop string) string {
 func TestOpenRefusesAStoreMissingAColumn(t *testing.T) {
 	for _, c := range []struct{ drop, col string }{
 		{"paid_caps TEXT", "steps.paid_caps"},
+		{"principal TEXT", "steps.principal"},
 		{"trial INTEGER NOT NULL DEFAULT 0,", "ledger.trial"},
 		{"approved_hash TEXT", "instances.approved_hash"},
 		{"needs_hash TEXT NOT NULL DEFAULT '',", "runs.needs_hash"},

@@ -51,6 +51,9 @@ const pfnFolderKey = (copy) => (copy ? "clone_of" : "default_cwd");
 // offers on its own, so a pick that is the same as it is no change.
 function pfnValues(c) {
   const src = pfvState.page === "dup" ? pfvState.src : null;
+  // A New project for an app (pfvNew's seed) starts with the app's name as the user's own: the folder does not rename it.
+  const seed = pfnSeed();
+  if (!src && seed && seed.name) return { name: seed.name, nameSet: true, tier: "box", folder: "", dflt: "box" };
   if (!src) return { name: "", nameSet: false, tier: "box", folder: "", dflt: "box" };
   const d = src.doc;
   const copy = pfnIsCopy(d);
@@ -60,6 +63,10 @@ function pfnValues(c) {
 }
 
 // pfnNameIsTyped: the name is the user's own: typed, and not blank. Every Duplicate name is (nameSet is true there).
+// pfnSeed: what the New project page was opened with for an app (apps phase 1, F3: the Library's "Create a project for this app"):
+// {name, aws_connections, note, after(name)}, else null. Used by one New project only: Create clears it.
+const pfnSeed = () => (pfvState.page === "new" && pfvState.seed && typeof pfvState.seed === "object" ? pfvState.seed : null);
+
 const pfnNameIsTyped = (v) => v.nameSet === true && v.name.trim() !== "";
 
 // pfnSettled: the values as they count when a change is looked for: the tier only when it is not the page's own, and the name of a
@@ -330,8 +337,9 @@ function pfnDraw(rec, c) {
   h1.setAttribute("title", headline); // ellipsizes in a narrow window: the whole of it is one hover away
   title.append(h1);
   main.append(title);
-  // New project is one field and says nothing under its title (mock-D8); a copy says what it is.
+  // New project is one field and says nothing under its title (mock-D8); a copy says what it is, and so does one made for an app.
   if (dup) main.append(pfvMk("p", "page-desc", "A new project with the same settings as " + src.name + ". Give it a name and check the rest."));
+  else if (pfnSeed() && typeof pfnSeed().note === "string" && pfnSeed().note !== "") main.append(pfvMk("p", "page-desc", pfnSeed().note));
   // The head ends as every Settings head does, Esc ✕ (the page has no other way to close, and the first-run New profile page is the only page
   // there is); it has no action of its own (Create is in the card's foot), so there is no divider before it.
   const acts = pfvMk("div", "page-actions");
@@ -450,12 +458,19 @@ function pfnNewDoc(srcDoc, name, folder) {
 async function pfnProjectDoc(rec, name) {
   const v = rec.values;
   const from = pfNewSource(typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [], pfnHome());
+  let doc;
   if (from === null) {
-    const blank = pfvNewDoc({ name, tier: "box", cwd: v.folder, boxAvailable: true });
-    blank.runtime = "box";
-    return blank;
+    doc = pfvNewDoc({ name, tier: "box", cwd: v.folder, boxAvailable: true });
+    doc.runtime = "box";
+  } else doc = pfnNewDoc(await api("/api/profiles/" + encodeURIComponent(from)), name, v.folder);
+  // A project for an app gets the AWS connection the app's needs found (the seed's), beside any the Template has.
+  const seed = pfnSeed();
+  const conns = seed && Array.isArray(seed.aws_connections) ? seed.aws_connections.filter((n) => typeof n === "string" && n !== "") : [];
+  if (conns.length) {
+    const have = Array.isArray(doc.aws_connections) ? doc.aws_connections : [];
+    doc.aws_connections = have.concat(conns.filter((n) => !have.includes(n)));
   }
-  return pfnNewDoc(await api("/api/profiles/" + encodeURIComponent(from)), name, v.folder);
+  return doc;
 }
 
 // pfnCreate: Create / Create copy. Resolves true when the profile was written. One at a time: a second click while one is on its
@@ -529,9 +544,11 @@ async function pfnCreateRun(rec) {
   await loadProfiles(false);
   if (pfvState.edits.draft !== rec) return true; // the user moved on: nothing here to draw
   const warnings = pfvWarnLines(created);
+  const seed = isNew ? pfnSeed() : null;
   pfvDropEdits();
   pfvState.page = "";
   pfvState.src = null;
+  pfvState.seed = null;
   pfvState.created = name;
   pfvState.createdBy = src ? "dup" : "new";
   await pfvShow(name);
@@ -539,6 +556,8 @@ async function pfnCreateRun(rec) {
     pfvState.warnings = warnings;
     pfvRender();
   }
+  // Made for an app: back to its Turn on dialog, on the new project.
+  if (seed && typeof seed.after === "function" && pfvState.name === name) seed.after(name);
   return true;
 }
 
@@ -547,12 +566,12 @@ async function pfnCreateRun(rec) {
 // pfnOpen: show the page. The way out of whatever was on screen has been asked about (pfvLeaving) by now; an older
 // pfvShow that is still loading must not draw over this (pfvPageGen), nor an older fetch (pfvSeq). back is where Cancel goes,
 // read before that way out ended what was on screen.
-function pfnOpen(kind, src, back) {
+function pfnOpen(kind, src, back, seed) {
   pfvPageGen++;
   pfvSeq++;
   pfvDropEdits();
   pfvClearSaved();
-  Object.assign(pfvState, { page: kind, src, back, name: "", doc: null, view: null, errors: [], warnings: [], created: "" });
+  Object.assign(pfvState, { page: kind, src, back, seed: seed || null, name: "", doc: null, view: null, errors: [], warnings: [], created: "" });
   pfvState.edits.draft = pfvNewEdit("draft", false);
   pfvSyncOpen();
   pfvRenderNav();
@@ -562,10 +581,13 @@ function pfnOpen(kind, src, back) {
 }
 
 // pfvNew: "+ New profile" (the nav, the old button's entry points): the New profile page. Asks first when the page holds
-// changes, as every way out does; the page it is already on is left as it is.
-async function pfvNew() {
+// changes, as every way out does; the page it is already on is left as it is. seed (apps phase 1, F3: a project for an app): the name and
+// AWS connections it starts with, a line under the title, and after(name), called once the project is created; with a seed the page
+// starts again even when it is open.
+async function pfvNew(seed) {
   if (!pfvOnPage()) return false;
-  if (pfvState.page === "new") {
+  const s = seed && typeof seed === "object" && typeof seed.name === "string" ? seed : null;
+  if (pfvState.page === "new" && !s) {
     pfvFocusBlock("draft");
     return true;
   }
@@ -573,7 +595,7 @@ async function pfvNew() {
   const back = pfvState.name || (pfvState.page ? pfvState.back : "");
   const go = pfvLeaving();
   if (go !== true && !(await go)) return false;
-  return pfnOpen("new", null, back);
+  return pfnOpen("new", null, back, s);
 }
 
 // pfvDuplicate: Duplicate: the New profile page filled in from the profile on screen. A config.json profile copies the same way:

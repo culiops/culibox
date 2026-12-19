@@ -63,6 +63,20 @@ function audTime(ts) {
   return p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
 }
 
+// AUD_STEP_ID: the session id an app step's egress rows and credential mints carry (internal/egress NewStepID: "step-" and 16
+// hex). The page cannot name the project, app and step from it (the step may be gone), so it says what the id is.
+const AUD_STEP_ID = /^step-([0-9a-f]{16})$/;
+
+// auditSessionLabel: how a session id reads in the Session column and the session filter. A live session name first; then an
+// app step's principal id as "app step · <first 8 hex>" (the 8 keep two steps apart); any other id as it is; none is a dash.
+function auditSessionLabel(id, names) {
+  const s = id ? String(id) : "";
+  if (!s) return "\u2014";
+  if (names && Object.prototype.hasOwnProperty.call(names, s) && names[s]) return names[s];
+  const m = AUD_STEP_ID.exec(s);
+  return m ? "app step \u00b7 " + m[1].slice(0, 8) : s;
+}
+
 // auditRowView: one table row. `names` maps a session id to its live name.
 // tone is the colour role of the Outcome: an elevation that opened or was
 // extended is red; a real error (the Access view's table plus the proxy's dial
@@ -82,8 +96,6 @@ function auditRowView(ev, names) {
   let outcome = o.replace(/_/g, " ");
   if (e.actor) outcome += " · " + e.actor;
   if (Number.isFinite(e.count) && e.count > 1) outcome += " ×" + e.count;
-  const id = e.session ? String(e.session) : "";
-  const known = id && names && Object.prototype.hasOwnProperty.call(names, id) ? names[id] : "";
   // The Outcome glyph pairs with the colour: a check where the tone is ok, an x where it is bad, a ban on a refusal. A granted
   // or extended elevation is red because it is a live write, not an error, so it gets none (G2 left-out l); every other
   // neutral outcome (created, unlocked, dropped, allowed_private ...) gets none too.
@@ -97,7 +109,7 @@ function auditRowView(ev, names) {
   const kindIcon = e.kind === "credential" ? m.iconOf(m.ICON_CRED_PROVIDER, e.provider, "key-round") : m.iconOf(m.ICON_AUDIT_KIND, e.kind);
   return {
     time: audTime(e.ts),
-    session: known || id || "—",
+    session: auditSessionLabel(e.session, names),
     kind: AUD_KINDS[e.kind] || String(e.kind || ""),
     what: String(e.what || ""),
     reason: e.reason ? String(e.reason) : "",
@@ -147,5 +159,5 @@ function auditPolicyText(days) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { auditQuery, auditCsvHref, auditRowView, auditKpis, auditFootText, auditPolicyText, auditWhatRuns };
+  module.exports = { auditQuery, auditCsvHref, auditRowView, auditKpis, auditFootText, auditPolicyText, auditWhatRuns, auditSessionLabel };
 }

@@ -70,7 +70,7 @@ function auPaintSessions() {
   if (auState.session && !ids.includes(auState.session)) ids.unshift(auState.session);
   const opts = [Object.assign(document.createElement("option"), { value: "", textContent: "All sessions" })];
   for (const id of ids) {
-    opts.push(Object.assign(document.createElement("option"), { value: id, textContent: names[id] || id }));
+    opts.push(Object.assign(document.createElement("option"), { value: id, textContent: auditSessionLabel(id, names) }));
   }
   sel.replaceChildren(...opts);
   sel.value = auState.session;

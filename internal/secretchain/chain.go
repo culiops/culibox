@@ -114,11 +114,26 @@ func (c *Chain) Resolve(name string) (string, bool, error) {
 // order and the lock rule are Resolve's: the first source that has the name
 // wins, and a locked store that holds it is StoredLocked, never Absent.
 func (c *Chain) Check(name string) (Presence, error) {
+	return c.check(name, false)
+}
+
+// CheckFilled is Check for a value that is used, not only named: a non-store
+// source that has name with an empty value answers Absent, and, as in
+// Resolve, it is still the answer (the sources after it are not asked). A
+// store entry is presence-only, as in Check: its value is never read.
+func (c *Chain) CheckFilled(name string) (Presence, error) {
+	return c.check(name, true)
+}
+
+func (c *Chain) check(name string, filled bool) (Presence, error) {
 	for _, s := range c.steps {
 		if s.res != nil {
-			_, ok, err := s.res.Resolve(name)
+			v, ok, err := s.res.Resolve(name)
 			if err != nil {
 				return Absent, err
+			}
+			if ok && filled && v == "" {
+				return Absent, nil
 			}
 			if ok {
 				return Present, nil

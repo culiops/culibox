@@ -111,9 +111,9 @@ const tickRow = (p, name, on) => {
   cb.dispatchEvent({ type: "change" });
 };
 
-test("the Library block follows Websites in the phone editor's markup, with the label span and the list", () => {
+test("the Library block follows Websites in the phone editor's markup, with the label span and the list (the Apps block, F2, after it)", () => {
   const ped = HTML.slice(HTML.indexOf('<div class="ped">'), HTML.indexOf('<div class="dbd pad" id="settings"'));
-  assert.match(ped, /id="pf-net-block"[\s\S]*?<\/p>\s*<\/div>\s*<div id="pf-lib-block">\s*<span class="flab">Library<\/span>\s*<div id="pf-lib-list"><\/div>\s*<\/div>\s*<div id="pf-options">/);
+  assert.match(ped, /id="pf-net-block"[\s\S]*?<\/p>\s*<\/div>\s*<div id="pf-lib-block">\s*<span class="flab">Library<\/span>\s*<div id="pf-lib-list"><\/div>\s*<\/div>\s*<div id="pf-apps-block" hidden>\s*<span class="flab">Apps<\/span>\s*<div id="pf-apps-list" class="pfapp-list"><\/div>\s*<\/div>\s*<div id="pf-options">/);
 });
 
 test("a saved project draws the P1 rows: MCP servers then Skills, the chip inline after the name, the problem line under it", async () => {

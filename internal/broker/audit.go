@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/culiops/culibox/internal/secretstore"
@@ -617,6 +618,24 @@ func (a *Audit) CountMinted(sessionID string, sinceTS int64) (int, error) {
 	err := a.db.QueryRow(`SELECT COUNT(*) FROM credential_audit WHERE session_id = ? AND ts >= ?
 		AND outcome IN ('minted','fetched')`, sessionID, sinceTS).Scan(&n)
 	return n, err
+}
+
+// StepRows returns up to limit credential rows of the named step principals
+// of an app instance (sessions: the session ids a run's step rows recorded,
+// step-<16 hex>; profile actor, StepActor), oldest first: the credentials a
+// run's steps were minted or refused. No session reads nothing.
+func (a *Audit) StepRows(actor string, sessions []string, limit int) ([]Row, error) {
+	if len(sessions) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(sessions)+2)
+	for _, s := range sessions {
+		args = append(args, s)
+	}
+	args = append(args, actor, limit)
+	return a.queryRows(`SELECT `+auditCols+`
+		FROM credential_audit WHERE session_id IN (?`+strings.Repeat(",?", len(sessions)-1)+`) AND profile = ?
+		ORDER BY ts, id LIMIT ?`, args...)
 }
 
 func (a *Audit) queryRows(query string, args ...any) ([]Row, error) {

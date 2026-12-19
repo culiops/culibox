@@ -38,9 +38,10 @@ const (
 
 	// ReasonChangedSinceApproval is the gate's words for an instance whose
 	// approval matches its confirm while the project now gives another needs
-	// hash: the fix is a new trial (whose first step asks for the reconfirm),
-	// not the trial the person already did (slice E review m2).
-	ReasonChangedSinceApproval = "This project changed since you approved the app: run a new trial to see what it does now"
+	// hash (slice E review m2): the fix is the card's confirm (Reconfirm takes
+	// a drifted instance), which sends it back to trial (F3 fix round 1, C1);
+	// the trial's words (ReasonWaitingApproval) come after that confirm.
+	ReasonChangedSinceApproval = "This project changed since you approved the app: review and confirm what it uses now"
 )
 
 var (
@@ -55,7 +56,19 @@ var (
 	// ErrApproveReconfirm: the instance waits for a reconfirm; that comes first,
 	// then a new trial.
 	ErrApproveReconfirm = errors.New("confirm what the new version asks for first, then run a new trial")
+	// ErrTrialNotNewest: a newer trial of the instance ran (or runs) after
+	// this one; only the newest trial can be approved, since that is what the
+	// person looks at (F1 review m1). It is an ErrTrialOutdated.
+	ErrTrialNotNewest error = trialNotNewest{}
 )
+
+type trialNotNewest struct{}
+
+func (trialNotNewest) Error() string {
+	return "a newer trial of this app ran after that one: look at the newest trial, or run a new one"
+}
+
+func (trialNotNewest) Is(target error) bool { return target == ErrTrialOutdated }
 
 // approvableClasses are the step failure classes a trial may end with and
 // still be approved: the agent's answer failed its checks (check_failed, and
@@ -164,49 +177,17 @@ func liveResolution(in store.Instance, project func(string) (needs.Project, erro
 func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	in, err := s.find(project, app)
+	in, run, live, err := s.approveChecks(project, app, trialRun)
 	if err != nil {
 		return err
 	}
-	if in.Paused == PausedNeedReconfirm {
-		return ErrApproveReconfirm
-	}
-	run, err := s.cfg.Store.GetRun(trialRun)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && (run.InstanceID != in.ID || run.Trigger != store.TriggerTrial)) {
-		return ErrNotTrialRun
-	}
-	if err != nil {
-		return err
-	}
-	if run.AppVersion != in.Version || run.NeedsHash == "" ||
-		subtle.ConstantTimeCompare([]byte(run.NeedsHash), []byte(in.NeedsHash)) != 1 {
-		return ErrTrialOutdated
-	}
-	m, err := ConfirmedManifest(in)
-	if err != nil {
-		return err
-	}
-	if ok, err := s.trialComplete(run, m.Steps); err != nil {
-		return err
-	} else if !ok {
-		return ErrTrialIncomplete
-	}
-	p, err := s.project(in.Project)
-	if err != nil {
-		return err
-	}
-	res, same, err := LiveNeeds(m, p, in)
-	if err != nil {
-		return err
-	}
-	if !same || shownHash == "" || subtle.ConstantTimeCompare([]byte(shownHash), []byte(res.NeedsHash)) != 1 ||
-		subtle.ConstantTimeCompare([]byte(shownHash), []byte(run.NeedsHash)) != 1 {
+	if shownHash == "" || subtle.ConstantTimeCompare([]byte(shownHash), []byte(live)) != 1 {
 		return ErrNeedsChanged
 	}
-	if err := s.record(ActionApproved, project, app, actor, "trial run "+run.ID+" · needs "+res.NeedsHash); err != nil {
+	if err := s.record(ActionApproved, project, app, actor, "trial run "+run.ID+" · needs "+live); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was approved: %w", err)
 	}
-	done, err := s.cfg.Store.SetApproval(in.ID, in.Version, res.NeedsHash, run.ID)
+	done, err := s.cfg.Store.SetApproval(in.ID, in.Version, live, run.ID)
 	if err != nil {
 		return err
 	}
@@ -214,6 +195,73 @@ func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error
 		return ErrNeedsChanged
 	}
 	return nil
+}
+
+// Approvable runs Approve's checks on trialRun without a shown hash and
+// writes nothing: no audit row, no approval. It returns the needs hash an
+// Approve of that run must be posted with (the live one, which is then the
+// confirmed one and the run's), or the error Approve would give. The card and
+// the API ask it (slice F1), so the UI never copies the trial-complete rule.
+func (s *Service) Approvable(project, app, trialRun string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _, live, err := s.approveChecks(project, app, trialRun)
+	if err != nil {
+		return "", err
+	}
+	return live, nil
+}
+
+// approveChecks is every check of Approve but the shown hash, s.mu held: the
+// instance, the trial run, and live, the live needs hash, which equals the
+// confirmed one and the run's.
+func (s *Service) approveChecks(project, app, trialRun string) (in store.Instance, run store.Run, live string, err error) {
+	in, err = s.find(project, app)
+	if err != nil {
+		return in, run, "", err
+	}
+	if in.Paused == PausedNeedReconfirm {
+		return in, run, "", ErrApproveReconfirm
+	}
+	run, err = s.cfg.Store.GetRun(trialRun)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (run.InstanceID != in.ID || run.Trigger != store.TriggerTrial)) {
+		return in, run, "", ErrNotTrialRun
+	}
+	if err != nil {
+		return in, run, "", err
+	}
+	// Only the newest trial: a newer one, crashed or still running, is what
+	// the card shows (F1 review m1).
+	if latest, err := s.cfg.Store.LatestTrial(in.ID); err != nil {
+		return in, run, "", err
+	} else if latest.ID != run.ID {
+		return in, run, "", ErrTrialNotNewest
+	}
+	if run.AppVersion != in.Version || run.NeedsHash == "" ||
+		subtle.ConstantTimeCompare([]byte(run.NeedsHash), []byte(in.NeedsHash)) != 1 {
+		return in, run, "", ErrTrialOutdated
+	}
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		return in, run, "", err
+	}
+	if ok, err := s.trialComplete(run, m.Steps); err != nil {
+		return in, run, "", err
+	} else if !ok {
+		return in, run, "", ErrTrialIncomplete
+	}
+	p, err := s.project(in.Project)
+	if err != nil {
+		return in, run, "", err
+	}
+	res, same, err := LiveNeeds(m, p, in)
+	if err != nil {
+		return in, run, "", err
+	}
+	if !same || subtle.ConstantTimeCompare([]byte(res.NeedsHash), []byte(run.NeedsHash)) != 1 {
+		return in, run, "", ErrNeedsChanged
+	}
+	return in, run, res.NeedsHash, nil
 }
 
 // trialComplete says whether a trial run ended with every step started:

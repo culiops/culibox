@@ -10,7 +10,7 @@ package main
 // without the egress service the runner gets no egress seam and refuses every
 // step (need_unmet, R23); without the broker it gets no broker seam and
 // refuses every step that uses AWS; without a box layer it gets neither, so
-// nothing reaches docker. The web API (slice F1) picks up the engine's Svc and
+// nothing reaches docker. The web API (slice F1) gets the engine's Svc and
 // Sched from serve (appsEng in main.go).
 
 import (
@@ -39,6 +39,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/web"
 )
 
 // appsStopWait bounds how long shutdown waits for the apps engine after the
@@ -83,7 +84,8 @@ type appsProjects interface {
 // aws binding is not one); the egress ceiling is the proxy's own rule
 // (policyFor: unbound or egress_open is open, else egress.Effective);
 // headless says whether the project's account can run an agent unattended
-// (launcher.HeadlessAuth).
+// (launcher.HeadlessReady: HeadlessAuth's rules as a presence check, so the
+// cards and the Library's fits decrypt nothing).
 func appsProject(pj appsProjects, headless func(project string) error) func(string) (needs.Project, error) {
 	return func(name string) (needs.Project, error) {
 		p, bs, ok := pj.GetWithBindings(name)
@@ -184,7 +186,7 @@ type appsDeps struct {
 	egress   *egressService
 	broker   *brokerService
 	projects appsProjects
-	headless func(project string) error // launcher.HeadlessAuth, error only
+	headless func(project string) error // launcher.HeadlessReady: a presence check, nothing decrypted
 	auth     runner.AgentAuth           // the launcher
 	audit    apps.Recorder
 	catalog  *catalog.Catalog
@@ -294,6 +296,66 @@ func appsSignInConns(project func(string) (needs.Project, error), conns func(str
 	}
 }
 
+// appsWeb is the apps API's view of the engine (slice F1): its handles (nil
+// when the store could not be opened, and then every apps endpoint answers
+// "apps unavailable"), the one project adapter with the headless token read
+// (R13; the card's problems), the VM-off mark (F5), the credential rows of
+// the step principals (mints, broker.Audit.StepRows) and the names of the
+// connections that sign in through IAM Identity Center (founder F2 line).
+func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit int) ([]broker.Row, error)) *web.AppsEngine {
+	if e == nil {
+		return &web.AppsEngine{}
+	}
+	d := e.deps
+	w := &web.AppsEngine{DataDir: d.dataDir, Audit: d.audit, Project: appsProject(d.projects, d.headless),
+		StepMints: mints, SSOConns: appsSSOConns(appsConns(d.projects), broker.SignInOfConn)}
+	w.Svc, w.Sched, w.VMOffByHand = e.Svc, e.Sched, e.VMOffByHand
+	if e.Svc != nil {
+		w.Store = e.Store
+	}
+	if appsFixture != nil {
+		appsFixture.Web(w) // nil in every normal build (appsfixture_hook.go)
+	}
+	return w
+}
+
+// appsSSOReadTimeout bounds one connection's local sign-in read for the card.
+const appsSSOReadTimeout = 2 * time.Second
+
+// appsSSOConns names, of the given connections of a project, those that sign
+// in through IAM Identity Center: every sso_direct one, and an assume_role
+// one whose source profile is an SSO one (a local read of the host's AWS
+// files, no network), each read on the request's context (ctx) and bounded
+// by appsSSOReadTimeout. A connection the project does not have is left out.
+func appsSSOConns(conns func(string) ([]config.AWSConnection, error), signIn func(context.Context, config.AWSConnection, time.Time) broker.SignIn) func(context.Context, string, []string) []string {
+	return func(rctx context.Context, project string, names []string) []string {
+		all, err := conns(project)
+		if err != nil {
+			return nil
+		}
+		out := []string{}
+		for _, n := range names {
+			c, ok := config.AWSConnByName(all, n)
+			if !ok {
+				continue
+			}
+			if c.SSODirect() {
+				out = append(out, n)
+				continue
+			}
+			ctx, cancel := context.WithTimeout(rctx, appsSSOReadTimeout)
+			st := signIn(ctx, c, time.Now())
+			cancel()
+			switch st.State {
+			case broker.SignInNotSSO, broker.SignInNoProfile, broker.SignInUnknown:
+			default:
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+}
+
 // appsEngine is the running engine. Svc and Sched are what the web API
 // (slice F1) uses; Sched is nil when the store is read-only (a newer
 // CuliBox's) or nothing could be built. A nil engine stops as a no-op.
@@ -304,6 +366,8 @@ type appsEngine struct {
 
 	runner schedule.Runner
 	logf   func(string, ...any)
+	// deps is what startApps was handed; appsWeb builds the web API from it.
+	deps appsDeps
 	// vmOff is the box layer's vmOffByHand (VMOffByHand); nil without one.
 	vmOff  func(context.Context) bool
 	closed atomic.Bool // Wait closed the store
@@ -323,8 +387,11 @@ type appsEngine struct {
 // refuses every project delete with the reason (whether a project has apps
 // cannot be read).
 func startApps(d appsDeps) *appsEngine {
+	if appsFixture != nil {
+		appsFixture.Deps(&d) // nil in every normal build (appsfixture_hook.go)
+	}
 	logf := d.logf
-	e := &appsEngine{logf: logf, done: make(chan struct{}), ticker: d.ticker}
+	e := &appsEngine{logf: logf, done: make(chan struct{}), ticker: d.ticker, deps: d}
 	if e.ticker == nil {
 		e.ticker = func(p time.Duration) (<-chan time.Time, func()) {
 			t := time.NewTicker(p)
@@ -426,7 +493,23 @@ func startApps(d appsDeps) *appsEngine {
 		}, logf)
 	}
 	sweepAppFolders(d.dataDir, st, logf)
-	e.Sched = schedule.New(appsScheduleConfig(st, e.runner, e.Svc, d))
+	sc := appsScheduleConfig(st, e.runner, e.Svc, d)
+	if appsFixture != nil {
+		appsFixture.Sched(&sc)
+	}
+	e.Sched = schedule.New(sc)
+	if appsFixture != nil {
+		// The fixture: seeded, never started. No slot, pass or run happens.
+		// Begin ends it (Sched is set), and that closes e.done. A data folder
+		// that is not a fixture home is not seeded and starts as normal.
+		engaged, err := appsFixture.Seed(e)
+		if err != nil {
+			logf("apps fixture: %v", err)
+		}
+		if engaged {
+			return e
+		}
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel

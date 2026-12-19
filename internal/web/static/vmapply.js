@@ -23,15 +23,15 @@ function vmaFmt(ms) {
   return Math.floor(s / 60) + " m " + (s % 60) + " s";
 }
 
-// vmApplyConfirmCopy(names): the M9.6 body and notes for the sessions running in boxes (names of the sessions the stop ends).
-// A single session is new copy (the plural sentence says "1 sessions"); none running has its own first line.
+// vmApplyConfirmCopy(names): the M9.6 body and notes for what runs in boxes (names of what the stop ends: sessions, and app runs
+// named "app step <project>/<app>/<step>"). A single one is new copy (the plural sentence says "1 sessions"); none running has its own first line.
 function vmApplyConfirmCopy(names) {
   const list = (names || []).slice();
   let body;
-  if (list.length === 0) body = "No box sessions are running.";
+  if (list.length === 0) body = "No box sessions or app runs are running.";
   else {
     const who = list.length === 1 ? list[0] : list.slice(0, -1).join(", ") + " and " + list[list.length - 1];
-    body = list.length === 1 ? "1 session is running in a box; it will end: " + who + "." : list.length + " sessions are running in boxes; they will end: " + who + ".";
+    body = list.length === 1 ? "1 session or app run is running in a box; it will end: " + who + "." : list.length + " sessions or app runs are running in boxes; they will end: " + who + ".";
   }
   return {
     title: "Restart the box VM?",

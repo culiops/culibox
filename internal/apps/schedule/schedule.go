@@ -967,3 +967,71 @@ type realTimer struct{ t *time.Timer }
 
 func (r realTimer) C() <-chan time.Time { return r.t.C }
 func (r realTimer) Stop() bool          { return r.t.Stop() }
+
+// Retime changes an instance's time of day (R16): save writes the new time
+// (apps.Service.SetScheduleTime, which audits it) and runs under the
+// scheduler's lock, so no look sees the new time with the old start point.
+// After a save that worked the scheduler forgets the start point it kept in
+// memory and notes a quiet slot (E1 carry), so the change never runs a slot
+// twice in a day and never catches up at once a time already past today:
+//   - when the day of the next slot at the new time already had its slot at
+//     the old time answered (a run, a skipped row, a slot passed while off),
+//     that next slot is the quiet one: no second run that day;
+//   - otherwise now is: the next slot at the new time runs, and a new time
+//     earlier than now today is not caught up.
+//
+// A failed save changes nothing and is returned. A quiet slot that cannot be
+// noted is logged (the time is changed; at worst one extra run).
+func (s *Scheduler) Retime(instanceID string, save func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before, err := s.cfg.Store.GetInstance(instanceID)
+	if err != nil {
+		return err
+	}
+	if err := save(); err != nil {
+		return err
+	}
+	delete(s.last, instanceID)
+	delete(s.signIns, instanceID)
+	in, err := s.cfg.Store.GetInstance(instanceID)
+	if err != nil {
+		log.Printf("apps: schedule of %s: reading it after its time changed: %v", instanceID, err)
+		return nil
+	}
+	now := s.cfg.Clock.Now()
+	quiet := now
+	if app, ok := s.cfg.App(in.App); ok && app.Manifest != nil {
+		if next, ok := s.answeredDay(app.Manifest.Schedule, before.ScheduleHHMM, in, now); ok {
+			quiet = next
+		}
+	}
+	if err := s.cfg.Store.NoteQuietSlot(in.ID, quiet); err != nil {
+		log.Printf("apps: schedule of %s/%s: noting the time change: %v", in.Project, in.App, err)
+	}
+	return nil
+}
+
+// answeredDay returns the next slot of in at its (new) time after now, and
+// whether the slot of the old time of day oldHHMM on that same day is already
+// answered (LastSlot at or after it); s.mu held.
+func (s *Scheduler) answeredDay(sch manifest.Schedule, oldHHMM string, in store.Instance, now time.Time) (time.Time, bool) {
+	next, err := NextSlot(sch, in.ScheduleHHMM, now, s.loc)
+	if err != nil || next.IsZero() {
+		return time.Time{}, false
+	}
+	y, m, d := next.In(s.loc).Date()
+	dayStart := time.Date(y, m, d, 0, 0, 0, 0, s.loc)
+	old, err := NextSlot(sch, oldHHMM, dayStart.Add(-time.Nanosecond), s.loc)
+	if err != nil || old.IsZero() {
+		return time.Time{}, false
+	}
+	if oy, om, od := old.In(s.loc).Date(); oy != y || om != m || od != d {
+		return time.Time{}, false // the old time has no slot that day
+	}
+	last, err := s.cfg.Store.LastSlot(in.ID)
+	if err != nil || last.Before(old) {
+		return time.Time{}, false
+	}
+	return next, true
+}

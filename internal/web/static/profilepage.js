@@ -160,6 +160,8 @@ function pfvInputs() {
     replies: globalThis.repliesEnabled === true && !!pfvState.view && profOffersReplies(pfvState.view),
     // The Library block's inputs (pfv-library.js): the library's entries, fetched once when the Library tab has not loaded them.
     library: typeof pflInput === "function" ? pflInput() : undefined,
+    // The Apps block's input (pfv-apps.js): whether the project has one to show. The cards themselves are painted in place by pfv-apps.js.
+    apps: typeof pfappInput === "function" ? pfappInput() : undefined,
   };
 }
 
@@ -738,7 +740,7 @@ function pfvDrawBlock(b, known) {
   if (rec) return pfvDrawEditBlock(b, rec, known);
   const sec = pfvMk("section", "pfv-block");
   sec.dataset.block = b.id;
-  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : pfvDrawBody(b, known);
+  const body = b.id === "access" ? pfvDrawAccess(b, known) : b.id === "more" ? pfvDrawMore(b, known) : b.id === "library" ? pflDrawRead(b, known) : b.id === "apps" ? pfappDrawRead(b) : pfvDrawBody(b, known);
   sec.append(pfvDrawLabel(b), body, pfvDrawAct(b));
   return sec;
 }
@@ -1002,6 +1004,8 @@ async function pfvShow(name) {
   else pfvRender();
   keptReload(pick);
   cameHomeReload(pick);
+  // The project's app cards (pfv-apps.js): read on every show, so a run that ended elsewhere is seen.
+  if (typeof pfappReload === "function") pfappReload(pick);
 }
 
 // pfvNextAfter: the profile to show once `name` is gone: the one after it in list order,

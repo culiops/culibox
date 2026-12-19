@@ -134,6 +134,9 @@ run v1.2.3 "$tmp/o5b" "$tmp/a5"
 n=$(grep -cF -- "-X main.channel=release" "$GO_ARGV" || true)
 if [ "$n" = 4 ]; then pass "all four builds carry -X main.channel=release"; else fail "$n of 4 builds carry the channel marker"; fi
 
+# 5c. No release build names a build tag: the uidemo and appsfixture tags are for UI checks only.
+if grep -qF -- "-tags" "$GO_ARGV"; then fail "a release build names a build tag"; else pass "no release build names a build tag"; fi
+
 # 6. The box image ref (#335): baked when given, validated before anything is written.
 ref=ghcr.io/culiops/culibox@sha256:$(printf 'a%.0s' $(seq 64))
 flag="-X github.com/culiops/culibox/docker/culibox.published=$ref"

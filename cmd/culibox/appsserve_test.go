@@ -34,7 +34,8 @@ func TestServeWiresTheAppsEngine(t *testing.T) {
 		{"egress", `\begress:\s*egressSvc,`},
 		{"broker", `\bbroker:\s*brokerSvc,`},
 		{"projects", `\bprojects:\s*pm,`},
-		{"headless", `\bheadless:\s*func\(project string\) error \{ _, err := lnch\.HeadlessAuth\(project\); return err \},`},
+		// A presence check (F3 fix round 1, M4): the cards and GET /api/apps read it per project; nothing is decrypted.
+		{"headless", `\bheadless:\s*lnch\.HeadlessReady,`},
 		{"auth", `\bauth:\s*lnch,`},
 		{"audit", `\baudit:\s*storeAudit,`},
 		{"catalog", `\bcatalog:\s*catalog\.Default\(\),`},
@@ -65,5 +66,9 @@ func TestServeWiresTheAppsEngine(t *testing.T) {
 				t.Errorf("%s is set after startApps (main.go offset %d)", v, k[0])
 			}
 		}
+	}
+	// The apps API (slice F1) is handed the engine, after it started.
+	if k := regexp.MustCompile(`(?m)^\s*srv\.Apps = appsWeb\(appsEng, storeAudit\.StepRows\)$`).FindStringIndex(src); k == nil || k[0] < i {
+		t.Error("main.go does not hand the apps engine to the web API (srv.Apps = appsWeb(appsEng, storeAudit.StepRows)) after startApps")
 	}
 }

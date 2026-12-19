@@ -51,7 +51,9 @@ func watchBroker(br *fakeBroker, b *fakeBox, play func(f *stepbox.Folder, s step
 
 func TestCodeStepWithAWSGetsItsOwnBrokerPrincipal(t *testing.T) {
 	r := newRig(t)
+	var rowWhileRunning string
 	runs := watchBroker(r.br, r.box, func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		rowWhileRunning = r.stepRow("collect").Principal
 		writeDB(t, f.Dir()+"/state/state.db", "collect")
 		return stepbox.Result{Name: s.Name}, nil
 	})
@@ -91,6 +93,11 @@ func TestCodeStepWithAWSGetsItsOwnBrokerPrincipal(t *testing.T) {
 	}
 	if row := r.stepRow("collect"); row.NotNarrowed {
 		t.Errorf("step row %+v: an assume_role step is narrowed", row)
+	}
+	// F1 review m4: the row names the principal, before the box ran, so the
+	// run's minted credentials are found by their session.
+	if row := r.stepRow("collect"); rowWhileRunning != g.ID || row.Principal != g.ID {
+		t.Errorf("step row principal %q (while running %q), want %s", row.Principal, rowWhileRunning, g.ID)
 	}
 }
 

@@ -76,7 +76,13 @@ func newLibrary(dataDir, stateRoot string, audit library.AuditFunc, imageServers
 	if imageServers != nil {
 		st.SetImageServers(imageServers)
 	}
-	st.SetCatalog(libraryApps(catalog.Default()))
+	apps := catalog.Default()
+	if appsFixture != nil && appsFixture.Catalog != nil {
+		if c := appsFixture.Catalog(abs); c != nil {
+			apps = c
+		}
+	}
+	st.SetCatalog(libraryApps(apps))
 	st.SetLogf(log.Printf)
 	// A host without git, or a fetch folder that cannot be made, turns off only
 	// adding skills from a repository (Fetcher.Skills answers ErrFetchOff):

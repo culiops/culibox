@@ -33,20 +33,26 @@ test("vmaFmt: seconds, then minutes and seconds", () => {
   assert.strictEqual(A.vmaFmt(-5), "0 s");
 });
 
+test("m1 (carry-F): an app run in progress is named as an app run, not only a session", () => {
+  const c = A.vmApplyConfirmCopy(["culibox", "app step proj/app/collect"]);
+  assert.strictEqual(c.body, "2 sessions or app runs are running in boxes; they will end: culibox and app step proj/app/collect.");
+  assert.strictEqual(A.vmApplyConfirmCopy(["app step proj/app/collect"]).body, "1 session or app run is running in a box; it will end: app step proj/app/collect.");
+});
+
 test("M9.6 confirm copy: two sessions, one, none", () => {
   const c = A.vmApplyConfirmCopy(["culibox", "infra-audit"]);
   assert.strictEqual(c.title, "Restart the box VM?");
-  assert.strictEqual(c.body, "2 sessions are running in boxes; they will end: culibox and infra-audit.");
+  assert.strictEqual(c.body, "2 sessions or app runs are running in boxes; they will end: culibox and infra-audit.");
   assert.deepStrictEqual(c.notes, [
     ["The VM comes back with the new folder list in about 20 seconds. Your images are kept. Files in the workspaces are not touched."],
     ["Host sessions keep running. New box sessions are refused until the VM is back."],
   ]);
   assert.strictEqual(c.confirmLabel, "Restart box VM");
   assert.strictEqual(c.hint, "Esc to cancel");
-  assert.strictEqual(A.vmApplyConfirmCopy(["a", "b", "c"]).body, "3 sessions are running in boxes; they will end: a, b and c.");
-  assert.strictEqual(A.vmApplyConfirmCopy(["culibox"]).body, "1 session is running in a box; it will end: culibox.");
-  assert.strictEqual(A.vmApplyConfirmCopy([]).body, "No box sessions are running.");
-  assert.strictEqual(A.vmApplyConfirmCopy(undefined).body, "No box sessions are running.");
+  assert.strictEqual(A.vmApplyConfirmCopy(["a", "b", "c"]).body, "3 sessions or app runs are running in boxes; they will end: a, b and c.");
+  assert.strictEqual(A.vmApplyConfirmCopy(["culibox"]).body, "1 session or app run is running in a box; it will end: culibox.");
+  assert.strictEqual(A.vmApplyConfirmCopy([]).body, "No box sessions or app runs are running.");
+  assert.strictEqual(A.vmApplyConfirmCopy(undefined).body, "No box sessions or app runs are running.");
 });
 
 test("banner model: running, failed, done, none", () => {

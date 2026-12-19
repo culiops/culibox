@@ -141,8 +141,18 @@ function libpRow(r, kind) {
   const act = libpEl("td", "ctab-act");
   const wrap = libpEl("div", "ent-act");
   for (const a of r.actions) wrap.appendChild(libpActionButton(a, entry));
-  // An app row has no button: its action is the words that say where it is turned on.
-  if (kind === "app") wrap.appendChild(libpEl("span", "c-sub", r.note));
+  // An app row has no View or Remove: its action is the words that say where it is turned on, as the link that goes there (the Apps block of
+  // the first project it is on, pfv-apps.js pfappOpenFromLibrary).
+  if (kind === "app") {
+    wrap.classList.add("lib-act-app"); // its links stack and wrap inside the Actions column (desktop.css)
+    const go = libpEl("button", "link", r.note);
+    go.type = "button";
+    go.onclick = () => { if (typeof pfappOpenFromLibrary === "function") pfappOpenFromLibrary(entry); };
+    wrap.appendChild(go);
+    // Then Turn on in each project the app fits, or a new project made for it when none does (pfv-appsenable.js, apps phase 1 F3).
+    const make = typeof pfappenLibraryOffer === "function" ? pfappenLibraryOffer(entry) : null;
+    if (make) wrap.appendChild(make);
+  }
   act.appendChild(wrap);
   if (upd && upd.action) act.appendChild(libpUpdateButton(upd.action, entry));
   tr.appendChild(act);
@@ -234,6 +244,13 @@ async function loadLibrary() {
     done();
   }
   if (seq !== libLoadSeq) return;
+  // An app row offers the projects the app fits (pfappenLibraryOffer), from the apps catalog: read it first, fresh each time (they move
+  // with the projects; pfv-apps.js; a failure keeps the last read, or leaves it unread and the row offers nothing).
+  const hasApp = view && Array.isArray(view.entries) && view.entries.some((e) => e && e.kind === "app");
+  if (hasApp && typeof pfappLoadCatalog === "function") {
+    await pfappLoadCatalog(true);
+    if (seq !== libLoadSeq) return;
+  }
   renderLibrary(view);
   // The nav item's count comes from the same answer, so it goes away by itself after an update (libraryupdates.js loads after this file).
   if (typeof libuSetCount === "function") libuSetCount(view && view.updates);

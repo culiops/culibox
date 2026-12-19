@@ -73,6 +73,7 @@ CREATE TABLE steps (
   paid_requests INTEGER NOT NULL DEFAULT 0,
   narrowed INTEGER NOT NULL DEFAULT 1,        -- 1: AWS credentials narrowed by an Allow-list policy; 0: sso_direct, not narrowable
   paid_caps TEXT NOT NULL DEFAULT '',         -- JSON PaidCaps the step started with; '' = no paid source, or settled (R14)
+  principal TEXT NOT NULL DEFAULT '',         -- step-<hex>: its box's egress and broker principal, set before the box runs; '' = none
   started_at INTEGER,
   ended_at INTEGER,
   PRIMARY KEY(run_id, step, attempt)

@@ -241,3 +241,68 @@ func TestClaimChecksTheApproval(t *testing.T) {
 		t.Errorf("empty hashes: %v; want ErrNotApproved", err)
 	}
 }
+
+// LatestTrial is the newest trial run of an instance (the order of
+// ListRuns: created, then insertion), whatever its state; other triggers and
+// other instances do not count. ErrNotFound without one.
+func TestLatestTrial(t *testing.T) {
+	s, _ := openTemp(t)
+	for _, id := range []string{"i1", "i2"} {
+		if err := s.InsertInstance(inst(id, "proj-"+id, "app")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.LatestTrial("i1"); err != ErrNotFound {
+		t.Fatalf("no trial: %v", err)
+	}
+	t0 := time.Unix(1_800_000_000, 0)
+	for _, r := range []Run{
+		{ID: "r1", InstanceID: "i1", Trigger: TriggerTrial, State: StateSucceeded, CreatedAt: t0},
+		{ID: "r2", InstanceID: "i1", Trigger: TriggerTrial, State: StateFailed, CreatedAt: t0}, // same second, inserted later
+		{ID: "r3", InstanceID: "i1", Trigger: "now", State: StateSucceeded, CreatedAt: t0.Add(time.Hour)},
+		{ID: "r4", InstanceID: "i2", Trigger: TriggerTrial, State: StateSucceeded, CreatedAt: t0.Add(2 * time.Hour)},
+	} {
+		if err := s.InsertRun(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, err := s.LatestTrial("i1"); err != nil || r.ID != "r2" {
+		t.Fatalf("latest trial of i1: %+v %v", r, err)
+	}
+}
+
+// F1 review m4: a step row keeps its principal id (step-<hex>, the egress
+// and broker principal of its box), set before the box runs, so a run's
+// minted credentials are found by session, not by time. InsertStep writes
+// it, UpdateStep leaves it, SetStepPrincipal sets it (ErrNotFound for an
+// unknown step key).
+func TestStepPrincipal(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.InsertInstance(inst("i1", "proj", "app")); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_800_000_000, 0)
+	if err := s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: TriggerTrial, State: StateRunning, CreatedAt: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertStep(Step{RunID: "r1", Step: "collect", Attempt: 1, State: StateRunning, Principal: "step-1111111111111111"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertStep(Step{RunID: "r1", Step: "think", Attempt: 1, State: StateRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStepPrincipal("r1", "think", 1, "step-2222222222222222"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetStepPrincipal("r1", "nope", 1, "step-3333333333333333"); err != ErrNotFound {
+		t.Fatalf("unknown step: %v", err)
+	}
+	if err := s.UpdateStep(Step{RunID: "r1", Step: "collect", Attempt: 1, State: StateSucceeded}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListSteps("r1")
+	if err != nil || len(got) != 2 || got[0].Principal != "step-1111111111111111" || got[1].Principal != "step-2222222222222222" ||
+		got[0].State != StateSucceeded {
+		t.Fatalf("steps %+v %v", got, err)
+	}
+}

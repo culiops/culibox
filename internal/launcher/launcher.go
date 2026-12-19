@@ -178,6 +178,10 @@ var oneWordRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 // an injected flag such as "-p" or "--dangerously-skip-permissions".
 var resumeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
 
+// ValidResumeID reports whether s is a session id Build accepts for
+// SpawnSpec.Resume, so a caller can refuse before it prepares anything.
+func ValidResumeID(s string) bool { return resumeIDRe.MatchString(s) }
+
 // ValidatePrompt accepts a first message: non-empty once trimmed, at most
 // maxPromptBytes, valid UTF-8, no control characters except newline and tab,
 // no Unicode format characters (bidi overrides, zero-width joiners, …,
@@ -413,7 +417,13 @@ func (l *AgentLauncher) SetAccountTokenStore(r SecretResolver) {
 // TokenID, the encrypted store directly. A chain error is returned as is, so a
 // locked store source is never masked by the fallback.
 func (l *AgentLauncher) resolveAccountToken(a account.Account) (string, bool, error) {
-	v, ok, err := l.secrets.Resolve(a.TokenSecret)
+	return l.readAccountToken(a, resolveValue)
+}
+
+// readAccountToken is resolveAccountToken with read doing the reading (a
+// value, or HeadlessReady's presence check).
+func (l *AgentLauncher) readAccountToken(a account.Account, read tokenRead) (string, bool, error) {
+	v, ok, err := read(l.secrets, a.TokenSecret)
 	if err != nil || ok {
 		return v, ok, err
 	}
@@ -423,7 +433,7 @@ func (l *AgentLauncher) resolveAccountToken(a account.Account) (string, bool, er
 	if st == nil || !a.OwnsStoreToken() {
 		return "", false, nil
 	}
-	return st.Resolve(a.TokenSecret)
+	return read(st, a.TokenSecret)
 }
 
 // AccountFor resolves which account a spawn runs under: the spawn override,

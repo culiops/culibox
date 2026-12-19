@@ -146,6 +146,9 @@ type SourceState struct {
 	// acknowledgement.
 	AckRequired bool
 	Acked       bool
+	// FullAccessAck is the digest of the connection's current full-access
+	// acknowledgement, when AckRequired: the one a tick must name to count.
+	FullAccessAck string
 }
 
 // Pick asks the person to choose one connection for a source.
@@ -311,6 +314,9 @@ func resolveAWSSource(st SourceState, name string, eligible []AWSConn, choice st
 		// Known wider than read-only: the instance must accept it on its own,
 		// and only the connection's current acknowledgement counts.
 		st.AckRequired = c.Kind == KindSSODirect && c.FullAccessAck != ""
+		if st.AckRequired {
+			st.FullAccessAck = c.FullAccessAck
+		}
 		if st.AckRequired && acks[c.Name] == c.FullAccessAck {
 			st.Acked = true
 			if r.Acks == nil {
