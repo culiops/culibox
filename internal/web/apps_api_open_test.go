@@ -525,6 +525,41 @@ func TestAppsRunDetailOffersOpenSession(t *testing.T) {
 	}
 }
 
+// Final review B m3: the button is not offered for a project whose agent
+// account has no saved sign-in (the click would only be refused in words). The
+// check is the presence check the cards use (project.AccountHasToken), so
+// nothing is decrypted to draw a row.
+func TestAppsRunDetailDoesNotOfferOpenWithoutASavedToken(t *testing.T) {
+	o := newOpenRig(t)
+	offered := func() bool {
+		var d struct {
+			Steps []struct {
+				Step    string `json:"step"`
+				CanOpen bool   `json:"can_open"`
+			} `json:"steps"`
+		}
+		o.decode(o.call("GET", "/api/projects/proj/apps/fixture/runs/"+o.run.ID, ""), &d)
+		for _, s := range d.Steps {
+			if s.Step == "think" {
+				return s.CanOpen
+			}
+		}
+		t.Fatal("no think step")
+		return false
+	}
+	if !offered() {
+		t.Fatal("a project with a saved token does not offer Open session")
+	}
+	o.pmu.Lock()
+	p := o.projs["proj"]
+	p.AccountHasToken = false
+	o.projs["proj"] = p
+	o.pmu.Unlock()
+	if offered() {
+		t.Error("Open session is offered with no saved token")
+	}
+}
+
 // F6 review m5: the button is offered only for a step whose conversation was kept (conv/ is a folder at the top of the step's folder). The
 // check is a no-follow stat, not a copy: a link in its place is not a folder.
 func TestAppsRunDetailDoesNotOfferOpenWithoutAKeptConversation(t *testing.T) {

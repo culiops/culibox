@@ -651,6 +651,31 @@ func TestAppsVMOffByHandCached(t *testing.T) {
 	}
 }
 
+// Final review B m3: the list says when the apps cannot be changed (no
+// scheduler, as with a store a newer CuliBox made), so the page draws no
+// button the server would refuse.
+func TestAppsListSaysWhenAppsAreReadOnly(t *testing.T) {
+	g := newAppsRig(t)
+	g.enable("proj")
+	read := func() bool {
+		var v struct {
+			ReadOnly *bool `json:"read_only"`
+		}
+		g.decode(g.call("GET", "/api/projects/proj/apps", ""), &v)
+		if v.ReadOnly == nil {
+			t.Fatal("the list has no read_only")
+		}
+		return *v.ReadOnly
+	}
+	if read() {
+		t.Error("a working engine is read_only")
+	}
+	g.e.Sched = nil
+	if !read() {
+		t.Error("an engine with no scheduler is not read_only")
+	}
+}
+
 // Controller resolution 10: a run named in the URL must belong to the
 // project's instance of the app. Another project's run is "no such run".
 func TestAppsRunOwnership(t *testing.T) {

@@ -839,8 +839,10 @@ func (e *AppsEngine) list(w http.ResponseWriter, r *http.Request, project string
 			cards = append(cards, e.card(r.Context(), in, p, perr))
 		}
 	}
+	// read_only: nothing can be changed or run (a store a newer CuliBox made
+	// has no scheduler): the card draws no button the server would refuse.
 	out := map[string]any{"apps": cards, "project_missing": errors.Is(perr, apps.ErrNoProject),
-		"vm_off_by_hand": false}
+		"vm_off_by_hand": false, "read_only": e.Sched == nil || e.Store.ReadOnly()}
 	if off, ok := e.vmOff(r.Context()); !ok {
 		return // the client is gone
 	} else if off {
@@ -1116,8 +1118,10 @@ func (e *AppsEngine) openInstanceRoot(in store.Instance) (*os.Root, error) {
 
 // readRunFile reads runs/<run>/<step>/<name> under root through the safe
 // open (R11): no link followed, a regular file with one hard link, at most
-// max bytes (state.ErrTooLarge past it, also when it grew). Run folders hold
-// what step boxes and the macOS VM wrote.
+// max bytes (state.ErrTooLarge past it, also when it grew). Run folders are
+// host-only: CuliBox copies a step's kept files there itself (keep), so no box
+// and no VM writes them. The safe open is still the rule, for a file that was
+// damaged or replaced afterwards.
 func readRunFile(root *os.Root, run, step, name string, max int64) ([]byte, error) {
 	f, err := openRunFile(root, run, step, name, max)
 	if err != nil {
@@ -1642,6 +1646,11 @@ func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
 	} else {
 		root = nil
 	}
+	// Open session needs the project's agent account to hold a saved sign-in:
+	// the cards' presence check, nothing decrypted. A project that cannot be
+	// read offers none (the endpoint refuses it too).
+	proj, perr := e.project(in.Project)
+	tokened := perr == nil && proj.AccountHasToken
 	d := appRunDetail{Run: runView(run), NeedsHash: run.NeedsHash, Model: run.Model, Retries: run.AgentRetries,
 		Check: run.CheckResult, Steps: []appStepView{}, Map: []appMapStep{},
 		DeclaredIsCurrent: run.NeedsHash != "" && run.NeedsHash == in.NeedsHash}
@@ -1660,7 +1669,7 @@ func (e *AppsEngine) runDetail(w http.ResponseWriter, rt appsRoute) {
 		// top of the step folder (the endpoint opens that one). A step the
 		// manifest does not have is refused by the endpoint too.
 		if l, ok := lastAttempt(rows, st.Step); ok && l.Attempt == st.Attempt && (m == nil || v.Kind != "") {
-			v.CanOpen = e.canOpen(st, v.Kind, convKept(root, run.ID, st.Step))
+			v.CanOpen = tokened && e.canOpen(st, v.Kind, convKept(root, run.ID, st.Step))
 		}
 		d.Steps = append(d.Steps, v)
 	}
