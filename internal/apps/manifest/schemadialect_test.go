@@ -58,6 +58,9 @@ func TestSchemaDialectRefusals(t *testing.T) {
 		{"nested in dependencies", `{"dependencies":{"a":{"foo":1}}}`, []string{`"foo"`, "/dependencies/a"}},
 		{"nested in if then else", `{"if":{},"then":{},"else":{"foo":1}}`, []string{`"foo"`, "/else"}},
 		{"pointer escapes", `{"properties":{"a/b~c":{"foo":1}}}`, []string{`"foo"`, "/properties/a~1b~0c"}},
+		{"nested $schema 2020-12", `{"type":"object","properties":{"x":{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"http://example.com/x","type":"string"}}}`, []string{`"$schema"`, "/properties/x", "draft 2020-12", "remove the", "http://json-schema.org/draft-07/schema#"}},
+		{"nested $schema x", `{"definitions":{"a":{"$schema":"x"}}}`, []string{`"$schema"`, "/definitions/a", `"x"`, "remove the"}},
+		{"nested $schema not a string", `{"items":{"$schema":1}}`, []string{`"$schema"`, "/items", "remove the"}},
 		{"not an object true", `true`, []string{"JSON object"}},
 		{"not an object list", `[]`, []string{"JSON object"}},
 		{"remote ref", `{"$ref":"https://example.com/s.json"}`, []string{"self-contained"}},
@@ -132,6 +135,8 @@ func TestSchemaDialectAcceptsWholeDraft07(t *testing.T) {
 		t.Fatalf("CompileSchema: %v", err)
 	}
 	for _, s := range []string{
+		`{"properties":{"x":{"$schema":"http://json-schema.org/draft-07/schema#","type":"string"}}}`,
+		`{"definitions":{"a":{"$schema":"http://json-schema.org/draft-07/schema"}}}`,
 		`{"$schema":"http://json-schema.org/draft-07/schema"}`,
 		`{"type":"object"}`,
 		`{}`,

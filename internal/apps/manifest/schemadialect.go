@@ -32,7 +32,7 @@ const (
 const maxSchemaDepth = 64
 
 // schemaKeywords is the draft-07 vocabulary the CLI accepts, plus $schema
-// (checked at the top) and $defs. deprecated, contentSchema, $vocabulary and
+// (its value is checked at every schema position) and $defs. deprecated, contentSchema, $vocabulary and
 // nullable are accepted by the CLI but are 2019+ or Ajv-only words with no
 // shared meaning, so they are left out on purpose.
 var schemaKeywords = map[string]bool{
@@ -68,13 +68,32 @@ func schemaDialectProblem(data []byte) string {
 	if !ok {
 		return fmt.Sprintf("must be a JSON object (a schema), not %s", jsonKind(doc))
 	}
-	if v, has := root["$schema"]; has {
-		if s, _ := v.(string); s != schemaDraft7 && s != schemaDraft7NoHash {
-			return fmt.Sprintf("%q is %s; the agent reads JSON Schema draft-07: remove the \"$schema\" line or use %s",
-				"$schema", draftName(v), schemaDraft7)
-		}
+	// The top-level $schema is checked first, so it is the first problem; a
+	// nested one is checked at its position in walkSchema.
+	if why := dollarSchemaProblem(root, ""); why != "" {
+		return why
 	}
 	return walkSchema(root, "", 0)
+}
+
+// dollarSchemaProblem refuses a "$schema" at this schema position unless it is
+// one of the two draft-07 spellings. A nested value the agent ignores would
+// still make the Go compiler load it (or switch dialect for that subtree), so
+// the engine and the agent could read the schema differently.
+func dollarSchemaProblem(obj map[string]any, at string) string {
+	v, has := obj["$schema"]
+	if !has {
+		return ""
+	}
+	if s, _ := v.(string); s == schemaDraft7 || s == schemaDraft7NoHash {
+		return ""
+	}
+	if at == "" {
+		return fmt.Sprintf("%q is %s; the agent reads JSON Schema draft-07: remove the \"$schema\" line or use %s",
+			"$schema", draftName(v), schemaDraft7)
+	}
+	return fmt.Sprintf("%q at %s is %s; the agent reads JSON Schema draft-07: remove the \"$schema\" line there (only the top level needs one) or use %s",
+		"$schema", at, draftName(v), schemaDraft7)
 }
 
 func jsonKind(v any) string {
@@ -122,6 +141,11 @@ func walkSchema(s any, at string, depth int) string {
 	}
 	if depth > maxSchemaDepth {
 		return fmt.Sprintf("is nested more than %d levels deep (at %s): flatten it with definitions and $ref", maxSchemaDepth, pointerOrTop(at))
+	}
+	if at != "" {
+		if why := dollarSchemaProblem(obj, at); why != "" {
+			return why
+		}
 	}
 	keys := make([]string, 0, len(obj))
 	for k := range obj {
