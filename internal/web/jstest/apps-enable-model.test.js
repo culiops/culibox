@@ -242,6 +242,22 @@ test("the summary is the server's, one line per part; the AWS actions are listed
   assert.strictEqual(v.sso, "");
 });
 
+test("final review B I1: turning on an app that was off says it continues, and whether its approval is kept", () => {
+  const view = (over) => { const st = fresh(); round(st, reply(over)); return M.appsEnView(st); };
+  // Never on before: a trial, as ever.
+  assert.strictEqual(view({ existing: false }).note, M.APPS_EN_TRIAL_NOTE);
+  assert.strictEqual(view({}).note, M.APPS_EN_TRIAL_NOTE, "an older server that sends no existing flag");
+  // Off, and approved for exactly these needs: continues, approval kept (no trial promised).
+  assert.strictEqual(view({ existing: true, enabled: false, keeps_approval: true }).note, M.APPS_EN_KEEPS_NOTE);
+  assert.ok(/data and history are kept/.test(M.APPS_EN_KEEPS_NOTE) && /keeps your approval/.test(M.APPS_EN_KEEPS_NOTE) && !/trial/.test(M.APPS_EN_KEEPS_NOTE));
+  // Off, and not approved for these needs (never approved, or the needs changed): continues, but starts with a trial.
+  const again = view({ existing: true, enabled: false, keeps_approval: false }).note;
+  assert.strictEqual(again, M.APPS_EN_AGAIN_NOTE);
+  assert.ok(/data and history are kept/.test(again) && /trial/.test(again));
+  // Nothing is claimed before the preview is read.
+  assert.strictEqual(M.appsEnView(fresh()).note, "");
+});
+
 test("confirm again: its own title and button, and the reason it waits", () => {
   const st = fresh({ mode: "reconfirm", lead: "Needs to be confirmed again: v1.1.0 asks for more" });
   round(st, reply());

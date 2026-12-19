@@ -823,3 +823,36 @@ test("phoneStatusWord: a stopped phone row says stopped, reopening while reopene
   assert.strictEqual(phoneStatusWord({ activity: "working" }, "working"), "working");
   assert.strictEqual(phoneStatusWord(null, ""), "");
 });
+
+// Slice 1g: an Open session from an app run has no Restart (it cannot come back: its principal lived in the
+// CuliBox process that made it). The server marks the row restart_blocked and app_open; the menu and the
+// palette hold to either one alone, so a row from a server that sent only the flag still offers nothing to refuse.
+test("menuItems: an app_open row has no Restart, ended or not, with or without restart_blocked; End stays", () => {
+  for (const over of [{ app_open: true }, { app_open: true, restart_blocked: "cannot be restarted" }]) {
+    const ended = { claude: true, exited: true, status: "exited", resumable: true, ...over };
+    assert.ok(!menuItems(ended).some((i) => i.id === "restart"), JSON.stringify(over));
+    assert.ok(!paletteActionItems(ended).some((i) => i.id === "restart"), JSON.stringify(over));
+    assert.ok(menuItems(ended).some((i) => i.id === "end"));
+  }
+  const live = { claude: true, exited: false, status: "live", app_open: true };
+  assert.ok(!menuItems(live).some((i) => i.id === "restart"));
+  // Control: an ordinary ended row keeps it, and only a real true marks the kind.
+  const plain = { claude: true, exited: true, status: "exited" };
+  assert.ok(menuItems(plain).some((i) => i.id === "restart"));
+  assert.ok(menuItems({ ...plain, app_open: "yes" }).some((i) => i.id === "restart"));
+  assert.ok(menuItems({ ...plain, app_open: false }).some((i) => i.id === "restart"));
+});
+
+// Slice 1g, G5 review: Duplicate… of an Open session starts an ordinary project session, which can have the access the Open
+// session promises it lacks, so the row does not offer it (End and Rename stay). Only a real true marks the kind.
+test("menuItems: an app_open row has no Duplicate, live or ended; an ordinary row keeps it", () => {
+  const ids = (s) => menuItems(s).map((i) => i.id);
+  for (const over of [{ status: "live", exited: false }, { status: "exited", exited: true }]) {
+    const open = { claude: true, app_open: true, ...over };
+    assert.ok(!ids(open).includes("duplicate"), JSON.stringify(over));
+    assert.ok(!paletteActionItems(open).some((i) => i.id === "duplicate"), "the palette follows the menu");
+    assert.ok(ids(open).includes("end") && ids(open).includes("rename"));
+    assert.ok(ids({ claude: true, ...over }).includes("duplicate"));
+    assert.ok(ids({ claude: true, app_open: "yes", ...over }).includes("duplicate"));
+  }
+});

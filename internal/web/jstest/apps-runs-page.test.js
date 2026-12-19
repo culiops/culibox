@@ -1274,3 +1274,21 @@ test("phone.css keeps the run page's rules inside its one phone block, at the ta
   assert.match(phone.find((r) => r.sel === "#app-runs-page .apprun-node").decl, /min-height: var\(--tap\);/);
   assert.match(phone.find((r) => r.sel === "#app-runs-page .apprun-run").decl, /min-height: var\(--tap\);/);
 });
+
+// Slice 1g, T5. On the phone this page is a dialog over the project editor, not a page, so openTerminal's page close (closePageHolds: "always
+// so on a phone" means nothing to close) does not reach it, and the session's pane would open behind it. The page closes itself first there;
+// on the desktop it is a page, which openTerminal closes, so nothing here closes it.
+test("Open session on the phone closes the run dialog and the editor under it before the pane opens; on the desktop the page is left to openTerminal", async () => {
+  for (const phone of [true, false]) {
+    const seen = [], closed = [];
+    const t = await openDetail({ detail: OPENABLE(), postReply: { id: "claude-3", name: "think" }, refreshSessions: async () => {},
+      closeDialog: (id) => { closed.push(id); },
+      openTerminal: (id) => { seen.push([id, t.els["app-runs-page"].open, closed.slice()]); } }, { phone });
+    node(t, "think").click();
+    await tick();
+    openBtn(t).click();
+    await tick();
+    assert.deepStrictEqual(seen, [["claude-3", !phone, phone ? ["settings-modal"] : []]],
+      phone ? "phone: the run dialog and the editor under it are shut when the pane opens" : "desktop: the page is still open for openTerminal to close, and Settings is not touched");
+  }
+});

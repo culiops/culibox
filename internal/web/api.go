@@ -553,6 +553,11 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// appOpenNoShellMsg refuses "+ Shell" on an app's Open session (or a row under
+// one): it runs in its own box with no folder of the user's, so a shell
+// "beside" it would be a box over no folder, listed as if it were in the open box.
+const appOpenNoShellMsg = "an Open session from an app run has no shell: it runs in its own box, with no folder of yours"
+
 // handleSpawnShell serves POST /api/sessions/{id}/shell: a quick shell in the
 // parent's working directory and tier, recorded as the parent's companion. The
 // body is ignored, so cwd, tier and parent can only come from the server's own
@@ -581,6 +586,10 @@ func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID 
 	target, ok := byID[targetID]
 	if !ok {
 		writeErr(w, http.StatusNotFound, "no such session")
+		return
+	}
+	if target.AppOpen || byID[target.ParentID].AppOpen { // the only writer of ParentID: no shell under an Open session
+		writeErrCode(w, http.StatusConflict, appOpenNoShellMsg, "app_open")
 		return
 	}
 	parent, linked := target, true
@@ -944,6 +953,8 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, err.Error())
 		case errors.Is(err, session.ErrParentStopped):
 			writeErrCode(w, http.StatusConflict, err.Error(), "parent_stopped")
+		case errors.Is(err, session.ErrNotRestartable):
+			writeErrCode(w, http.StatusConflict, err.Error(), "not_restartable")
 		default:
 			// The restarted session's profile name, so a needs_copy suggestion is
 			// <home>/box-clones/<profile>; the label is the fallback.

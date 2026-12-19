@@ -172,6 +172,9 @@ type sessionMeta struct {
 	// StoppedAt is when the session was found stopped (its agent gone with the
 	// machine, not ended by the user or by itself). Set by Reconcile.
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+	// AppOpen marks an app's Open session (appopen.go). Such a record is never
+	// restartable: Reconcile ends the session and drops the record.
+	AppOpen *AppOpenRecord `json:"app_open,omitempty"`
 }
 
 // sidecar is a tiny JSON store (id -> sessionMeta) written atomically. It carries

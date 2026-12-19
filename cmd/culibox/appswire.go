@@ -191,6 +191,13 @@ type appsDeps struct {
 	audit    apps.Recorder
 	catalog  *catalog.Catalog
 	logf     func(string, ...any)
+	// opens is the session layer's side of Open session (*session.Manager): the
+	// live ones the sweep must not take, and the ending of them at a stop. nil
+	// = no session layer (tests): none is live, and none is ended.
+	opens appOpens
+	// sessions starts and ends an Open session (*session.Manager); nil = the
+	// page cannot offer Open session.
+	sessions openSessions
 	// ticker makes the periodic passes' tickers (tests); nil = time.NewTicker.
 	ticker func(time.Duration) (<-chan time.Time, func())
 }
@@ -313,6 +320,9 @@ func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit in
 	if e.Svc != nil {
 		w.Store = e.Store
 	}
+	if e.openWired() {
+		w.OpenSession = e.openSession // the page offers Open session only when it can start
+	}
 	if appsFixture != nil {
 		appsFixture.Web(w) // nil in every normal build (appsfixture_hook.go)
 	}
@@ -376,6 +386,28 @@ type appsEngine struct {
 	bg     sync.WaitGroup
 	once   sync.Once
 	done   chan struct{} // closed when the scheduler and the passes returned
+
+	// opens ends the Open sessions at a stop; the gate keeps a new one from
+	// starting once the stop has begun (withOpenAdmitted, endOpens).
+	opens       appOpens
+	openMu      sync.Mutex
+	openStopped bool
+	openFlight  sync.WaitGroup // admitted opens not yet done
+	openWait    time.Duration  // how long endOpens waits for them; 0 = appsStopWait
+
+	// The seam that starts an Open session (appsopenseam.go): the runner's
+	// part, the session layer, the open folder's disk watch, and the limits it
+	// starts for each session (openGo counts their goroutines). openMax is the
+	// time limit (0 = stepbox.OpenMaxTime). nil parts = no seam: the page is
+	// never told it may offer Open session.
+	openPrep openPrepare
+	// openReady readies the box layer before an Open session is prepared (the run's
+	// Config.Ready: appsReady over the layer's prepare); nil without a box layer.
+	openReady func(ctx context.Context, in store.Instance, trigger string) error
+	openSess  openSessions
+	openDisk  openDiskWatch
+	openMax   time.Duration
+	openGo    sync.WaitGroup
 }
 
 // startApps opens the apps store and starts the engine. Before the scheduler
@@ -391,7 +423,10 @@ func startApps(d appsDeps) *appsEngine {
 		appsFixture.Deps(&d) // nil in every normal build (appsfixture_hook.go)
 	}
 	logf := d.logf
-	e := &appsEngine{logf: logf, done: make(chan struct{}), ticker: d.ticker, deps: d}
+	e := &appsEngine{logf: logf, done: make(chan struct{}), ticker: d.ticker, deps: d, opens: d.opens}
+	if d.sessions != nil {
+		e.openSess = d.sessions
+	}
 	if e.ticker == nil {
 		e.ticker = func(p time.Duration) (<-chan time.Time, func()) {
 			t := time.NewTicker(p)
@@ -410,6 +445,7 @@ func startApps(d appsDeps) *appsEngine {
 		d.projects.SetDeleteGuard(func(string) error {
 			return fmt.Errorf("the apps store cannot be read (%v), so whether this project has apps is not known; nothing was deleted. Check that %s is a file CuliBox can read and write; if the error says it lacks columns, stop CuliBox and move it aside with its -wal and -shm files. Then restart CuliBox", err, db)
 		})
+		sweepOpensWithoutStore(d)
 		close(e.done)
 		return e
 	}
@@ -423,6 +459,7 @@ func startApps(d appsDeps) *appsEngine {
 	d.projects.SetDeleteGuard(e.Svc.CheckProjectDelete)
 	if newer {
 		logf("apps: %v; apps are shown but do not run", err)
+		sweepOpensWithoutStore(d)
 		close(e.done)
 		return e
 	}
@@ -477,7 +514,11 @@ func startApps(d appsDeps) *appsEngine {
 			sb = nil
 		} else {
 			parts.run.Box, parts.run.Store = sb, st
-			e.runner = runner.New(parts.run)
+			rn := runner.New(parts.run)
+			e.runner = rn
+			// Open session runs over the same step box runner, the real one
+			// (a box layer without OpenArgs would refuse every open).
+			e.openPrep, e.openDisk, e.openReady = realPrepare(rn), sb.WatchOpenDisk, parts.run.Ready
 		}
 	}
 	// Leftovers of a CuliBox that stopped mid-run, before any new run can make
@@ -487,6 +528,9 @@ func startApps(d appsDeps) *appsEngine {
 		// A VM folder apply ends the step boxes: it names the runs in progress.
 		d.layer.setAppRuns(e.runningNames)
 		sweepAppSteps(st, sb, logf)
+		// The boxes and copies of Open sessions a crash left (mgr.Reconcile
+		// has dropped every session of the last process by now).
+		sweepAppOpens(context.Background(), sb, d.opens, logf)
 		cli := d.layer.cli
 		sweepStepSockets(d.layer.stateRoot, func(ctx context.Context) ([]box.BoxInfo, error) {
 			return cli.ListBoxes(ctx, stepbox.LabelStep)
@@ -517,25 +561,11 @@ func startApps(d appsDeps) *appsEngine {
 		// Step boxes left by a crash: this instance's, by label, at start and
 		// then periodically (a running orphan goes only once it is older than
 		// twice the longest step limit, so a boot-only sweep would miss it).
-		var said logOnChange
+		var said, saidOpen logOnChange
 		e.bg.Add(1)
 		go func() {
 			defer e.bg.Done()
-			e.every(ctx, appsStepSweepEvery, func() {
-				n, err := sb.Sweep(ctx)
-				switch {
-				case err != nil && ctx.Err() != nil:
-				case err != nil:
-					if said.changed(err.Error()) {
-						logf("apps: sweeping leftover step boxes: %v", err)
-					}
-				case n > 0:
-					said.changed("")
-					logf("apps: removed %d leftover step box(es)", n)
-				default:
-					said.changed("")
-				}
-			})
+			e.every(ctx, appsStepSweepEvery, func() { sweepAppBoxes(ctx, sb, &said, &saidOpen, logf) })
 		}()
 	}
 	days := d.cfg.AppsRetentionDays()
@@ -546,6 +576,23 @@ func startApps(d appsDeps) *appsEngine {
 	}()
 	e.Sched.Start()
 	return e
+}
+
+// sweepOpensWithoutStore is the boot sweep of Open session boxes and copies for
+// an engine that has no working store (it cannot be opened, or a newer CuliBox
+// made it): the sweep reads only docker and the data folder, so a box a crash
+// left, which holds the agent account's token in its environment, does not
+// wait until the store is fixed. Nothing else of the engine runs.
+func sweepOpensWithoutStore(d appsDeps) {
+	if d.layer == nil {
+		return
+	}
+	sb, err := stepbox.New(appsStepOptions(d.layer, d.egress, d.cfg))
+	if err != nil {
+		d.logf("apps: the Open session boxes a stopped CuliBox left cannot be swept: %v", err)
+		return
+	}
+	sweepAppOpens(context.Background(), sb, d.opens, d.logf)
 }
 
 // every runs pass now and then every period until ctx ends.
@@ -582,12 +629,20 @@ func (e *appsEngine) retention(ctx context.Context, st *store.Store, dataDir str
 // Begin stops the engine without waiting: when it returns no run starts any
 // more (the scheduler is halted, a Run now is refused) and the running runs
 // and the background passes are cancelled; what they still do is waited for
-// in a goroutine (Wait). Safe to call more than once.
+// in a goroutine (Wait). Safe to call more than once. It also stops new Open
+// sessions (withOpenAdmitted refuses from the moment Begin returns), and the goroutine
+// ends the live ones (endOpens) before Wait reports the engine stopped, so they
+// are gone before egress stops.
 func (e *appsEngine) Begin() {
 	if e == nil {
 		return
 	}
 	e.once.Do(func() {
+		// First, no new Open session; then (in the goroutine, once the ones
+		// being started are done) the live ones are ended.
+		e.openMu.Lock()
+		e.openStopped = true
+		e.openMu.Unlock()
 		if e.Sched == nil && e.cancel == nil {
 			return // done is closed already
 		}
@@ -599,10 +654,13 @@ func (e *appsEngine) Begin() {
 		}
 		go func() {
 			defer close(e.done)
+			var ending sync.WaitGroup
+			ending.Go(e.endOpens)
 			if e.Sched != nil {
 				e.Sched.Stop()
 			}
 			e.bg.Wait()
+			ending.Wait()
 		}()
 	})
 }
@@ -696,6 +754,164 @@ func sweepAppSteps(st *store.Store, sb *stepbox.Runner, logf func(string, ...any
 	}
 	if n > 0 {
 		logf("apps: removed the leftover step folders of %d run(s)", n)
+	}
+}
+
+// appOpens is what the engine needs of the session layer for Open session
+// (*session.Manager): the OpenIDs of the sessions it lists (live, or ended and
+// still retained), and the ending of every one of them.
+type appOpens interface {
+	LiveAppOpens() map[string]bool
+	EndAppOpens(actor string) int
+}
+
+// openSweeper is the step box runner's side of the open sweeps
+// (*stepbox.Runner).
+type openSweeper interface {
+	SweepOpenFolders(ctx context.Context, ids []string) (int, error)
+	LeftoverOpens() ([]string, error)
+	RemoveOpen(id string) error
+}
+
+// appsOpenBootWait bounds the boot sweep's docker listing and removals, so a
+// hung docker cannot hold serve's start; what it leaves the periodic sweep
+// (and the next start) takes.
+const appsOpenBootWait = 20 * time.Second
+
+// sweepAppOpens is the boot sweep of Open sessions (slice 1g §4.2). None
+// survives a restart (its principal's password lived in the last process), so
+// what a crash left is removed whole: every open box of this owner whose
+// open-<16 hex> folder is in this data root, whatever its age, and then every
+// such folder (the copy of the conversation and the fresh home), by the
+// runner's no-follow removal. Run folders and every other name are not its
+// business (sweepAppSteps takes the run folders).
+//
+// A box with no folder here is not removed: DEV and PROD share one docker
+// daemon and env_label may be unset on both (the same owner label), so it is
+// the other CuliBox's, and perhaps live. The folders are listed first and
+// removed last, so the check reads them before they go. What this leaves (a box
+// whose removal failed at its End and whose folder went) the periodic age sweep
+// takes after twice OpenMaxTime.
+//
+// It must run after the session layer has dropped every Open session
+// (mgr.Reconcile), for it removes boxes no session holds. That order is by
+// construction (main.go) and a guard here: if any session is live it removes
+// nothing, boxes or folders, and says so.
+func sweepAppOpens(ctx context.Context, sb openSweeper, opens appOpens, logf func(string, ...any)) {
+	if opens != nil {
+		if live := opens.LiveAppOpens(); len(live) > 0 {
+			logf("apps: %d Open session(s) are live at the boot sweep of Open session boxes, so it removed nothing (it runs after the session layer dropped them); the periodic sweep goes on", len(live))
+			return
+		}
+	}
+	ids, err := sb.LeftoverOpens()
+	if err != nil {
+		logf("apps: listing the folders of Open sessions a stopped CuliBox left: %v", err)
+	}
+	sctx, cancel := context.WithTimeout(ctx, appsOpenBootWait)
+	defer cancel()
+	if n, err := sb.SweepOpenFolders(sctx, ids); err != nil {
+		logf("apps: sweeping the boxes of Open sessions a stopped CuliBox left: %v", err)
+	} else if n > 0 {
+		logf("apps: removed %d Open session box(es) a stopped CuliBox left", n)
+	}
+	n := 0
+	for _, id := range ids {
+		if err := sb.RemoveOpen(id); err != nil {
+			logf("apps: removing the leftover folder of Open session %s: %v", id, err)
+			continue
+		}
+		n++
+	}
+	if n > 0 {
+		logf("apps: removed the leftover folders of %d Open session(s)", n)
+	}
+}
+
+// boxSweeper is both periodic sweeps of the step box runner.
+type boxSweeper interface {
+	Sweep(ctx context.Context) (int, error)
+	SweepOpen(ctx context.Context) (int, error)
+}
+
+// sweepAppBoxes is one periodic pass: the step boxes and, next to them, the
+// open boxes of Open sessions, each by its own label (SweepOpen removes a
+// running one only past twice OpenMaxTime: a live session ends itself at
+// OpenMaxTime). It removes no folder: the folders are the boot sweep's, and a
+// live session's folder is in use. A failure is logged when it changes.
+func sweepAppBoxes(ctx context.Context, sb boxSweeper, said, saidOpen *logOnChange, logf func(string, ...any)) {
+	pass := func(what string, seen *logOnChange, sweep func() (int, error)) {
+		n, err := sweep()
+		switch {
+		case err != nil && ctx.Err() != nil:
+		case err != nil:
+			if seen.changed(err.Error()) {
+				logf("apps: sweeping leftover %s: %v", what, err)
+			}
+		case n > 0:
+			seen.changed("")
+			logf("apps: removed %d leftover %s", n, what)
+		default:
+			seen.changed("")
+		}
+	}
+	pass("step box(es)", said, func() (int, error) { return sb.Sweep(ctx) })
+	pass("Open session box(es)", saidOpen, func() (int, error) { return sb.SweepOpen(ctx) })
+}
+
+// errOpensStopped refuses an Open session once CuliBox has begun to stop.
+var errOpensStopped = errors.New("CuliBox is stopping, so a session cannot be opened now; open it again when CuliBox is back")
+
+// withOpenAdmitted is the gate of the seam that starts an Open session (slice
+// 1g T5), and the only way through it: it refuses with errOpensStopped once the
+// stop has begun, without calling fn; otherwise it runs fn and releases the
+// gate when fn returns (or panics), so no caller can forget the release. While
+// fn runs, the stop waits for it (endOpens' second pass), so a session made
+// while the stop begins is ended with the others rather than outliving the
+// proxy. The seam runs everything from before its egress principal is made
+// until the session is listed (or the start failed and cleaned up) inside fn.
+func (e *appsEngine) withOpenAdmitted(fn func() error) error {
+	e.openMu.Lock()
+	if e.openStopped {
+		e.openMu.Unlock()
+		return errOpensStopped
+	}
+	e.openFlight.Add(1)
+	e.openMu.Unlock()
+	defer e.openFlight.Done()
+	return fn()
+}
+
+// endOpens is the graceful stop of Open sessions, in two passes. Begin has
+// refused new ones. First it ends each live one through the session layer
+// (KillAs, which runs the session's End: box, principal, copy) at once, so a
+// slow open that is still being made delays none of them. Then it waits for
+// the opens in flight (up to e.openWait, appsStopWait by default, so a seam
+// that hangs cannot hold the stop), and ends again whatever they made. All of
+// it is waited for by Wait, before egress stops (StopEgress comes after
+// WaitApps), so the principal is removed while the proxy runs. End never
+// calls KillAs for its own session.
+func (e *appsEngine) endOpens() {
+	if e.opens == nil {
+		return
+	}
+	n := e.opens.EndAppOpens("culibox")
+	flight := make(chan struct{})
+	go func() { e.openFlight.Wait(); close(flight) }()
+	wait := e.openWait
+	if wait <= 0 {
+		wait = appsStopWait
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-flight:
+	case <-t.C:
+		e.logf("apps: an Open session was still being started %s after the stop began; the ones that exist are ended and the rest is swept at the next start", wait)
+	}
+	n += e.opens.EndAppOpens("culibox")
+	if n > 0 {
+		e.logf("apps: ended %d Open session(s): CuliBox is stopping", n)
 	}
 }
 

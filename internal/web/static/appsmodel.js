@@ -18,6 +18,10 @@ const APPS_VM_OFF_TEXT = "Box VM is off: scheduled runs are skipped";
 // A migration that failed is fixed by the next release (controller resolution 2).
 const APPS_MIGRATION_NOTE = "Fixed in the next CuliBox release";
 const APPS_NEXT_RELEASE_RE = /\bnext (?:CuliBox )?(?:release|version)\b/i;
+// The store a newer CuliBox made: the server's own words (apps_api.go, code read_only), said once on the block; every power button waits.
+const APPS_READ_ONLY_TEXT = "A newer CuliBox made the apps store, so apps can be looked at but not changed";
+// Delete while a run is going: the server's refusal (code busy), said before the click.
+const APPS_RUNNING_WHY = "This app is running; wait for the run to end";
 const APPS_NONE_LEFT_WHY = "No runs left today: the limit counts Run now and Run trial together";
 
 const APPS_CHIP = {
@@ -127,6 +131,31 @@ function appsActions(c) {
   return [];
 }
 
+// appsPower: the card's Turn off / Turn on (POST …/disable, or F3's Turn on dialog). An instance that is off is turned on again from its
+// card (its data kept: it was never taken out of the list); one whose project is gone has neither (nothing could run, the card's way out is
+// Delete). A problem does not hide it: turning an app off is also the way out of one the person does not want to fix.
+function appsPower(c) {
+  if (c.state === "off") return { id: "on", label: "Turn on" };
+  if (c.state === "project_missing" || c.enabled === false) return null;
+  return { id: "off", label: "Turn off" };
+}
+
+// appsRunning: a run is going now (the engine's busy check is on the run, whatever the card's state says first).
+function appsRunning(c) {
+  return c.state === "running" || !!(c.running && typeof c.running === "object" && c.running.state === "running");
+}
+
+// appsOffAsk: the Turn off confirm (askConfirm's options). Turning off stops future runs only: a run in progress is left to finish.
+function appsOffAsk(card) {
+  const c = card && typeof card === "object" ? card : {};
+  return {
+    title: "Turn off " + appsStr(c.app) + "?",
+    body: "It stops running on its schedule, and Run now stops working. Its data, runs and settings stay. Turning it on again asks you to confirm what it needs, and it continues where it stopped.",
+    notes: appsRunning(c) ? ["The run in progress finishes; nothing starts after it."] : [],
+    confirmLabel: "Turn off",
+  };
+}
+
 // appsProblem: one problem as {kind, text, fix, note}. text is "" when it would repeat the state line (a paused or held card's words).
 function appsProblem(p, c, phone) {
   const kind = appsStr(p.kind);
@@ -159,7 +188,8 @@ function appsProblem(p, c, phone) {
 }
 
 // appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the sign-in flow is the desktop's), now (ms, for the token's end)}.
-//   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text}], time, signIn, problems, actions, reportRun}
+//   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text}], time, signIn, problems, actions, reportRun, power, del}
+// o.readOnly (the list's read_only): the apps store cannot be changed, so no run button, no time change and no Turn off/on is offered.
 // A card with any problem has no run button (Run trial, Run now, Approve): every problem the server puts on a card is one that makes the
 // run end need_unmet, pause for a reconfirm, or be refused, so the problem's fix is the card's one way forward. reportRun is the run the
 // card's "Latest report" opens ("" when no run kept a report). The approved card's line "Approved: ... Run now works" is not shown while
@@ -167,17 +197,20 @@ function appsProblem(p, c, phone) {
 function appsCardModel(card, o) {
   const c = card && typeof card === "object" ? card : {};
   const x = o || {};
+  const readOnly = x.readOnly === true;
   const state = appsStr(c.state);
   const lines = [];
   const sch = c.schedule && typeof c.schedule === "object" ? c.schedule : null;
   // A card with a problem cannot run: a run of it ends need_unmet, pauses for a reconfirm, or is refused (see appsActions). It promises
   // no next run either; the problem's line and its one fix are the card's way forward.
   const hasProblem = (Array.isArray(c.problems) ? c.problems : []).some((p) => p && typeof p === "object");
-  if (state === "approved" && !hasProblem && sch && appsHostTime(sch.next)) {
+  // A read-only store runs nothing: no next run is promised and no VM-off line says a schedule is skipped, and the approved card's
+  // "it runs on its schedule, and Run now works" is left out (the chip still says Approved; the list's note says why nothing runs).
+  if (state === "approved" && !hasProblem && !readOnly && sch && appsHostTime(sch.next)) {
     lines.push({ kind: "next", text: "Next run: " + appsHostTime(sch.next) + (appsStr(sch.zone) ? " (" + sch.zone + ")" : "") });
   }
   // F5: scheduled runs are skipped while the person has the VM off; only an approved instance runs on its schedule.
-  if (state === "approved" && x.vmOff === true) lines.push({ kind: "vm", text: appsStr(x.vmOffText) || APPS_VM_OFF_TEXT });
+  if (state === "approved" && !readOnly && x.vmOff === true) lines.push({ kind: "vm", text: appsStr(x.vmOffText) || APPS_VM_OFF_TEXT });
   if (c.last_run && typeof c.last_run === "object" && c.last_run.state !== "running") lines.push({ kind: "last", text: appsRunLine(c.last_run) });
   if (c.open_findings === null) lines.push({ kind: "findings", text: "The last report could not be read" });
   else if (typeof c.open_findings === "number" && c.open_findings > 0) lines.push({ kind: "findings", text: c.open_findings + (c.open_findings === 1 ? " open finding" : " open findings") });
@@ -197,18 +230,21 @@ function appsCardModel(card, o) {
   // R16: the run time and its one control, when the app's schedule has a single time of day (schedule.time_editable); the server moves the
   // schedule (Scheduler.Retime). Not for an instance that is off or whose project is gone.
   let time = null;
-  if (sch && sch.time_editable === true && /^\d{2}:\d{2}$/.test(appsStr(sch.hhmm)) && state !== "off" && state !== "project_missing") {
+  if (!readOnly && sch && sch.time_editable === true && /^\d{2}:\d{2}$/.test(appsStr(sch.hhmm)) && state !== "off" && state !== "project_missing") {
     time = { text: "Runs at " + sch.hhmm + " host time" + (appsStr(sch.zone) ? " (" + sch.zone + ")" : ""), hhmm: sch.hhmm, editable: true };
   }
   return {
     app: appsStr(c.app), project: appsStr(c.project), version: appsStr(c.version), summary: appsStr(c.summary),
-    state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText: state === "approved" && problems.length ? "" : appsUp(appsStr(c.state_text)),
-    lines, time, signIn, problems, actions: problems.length ? [] : appsActions(c), reportRun: appsStr(c.report_run),
+    state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText: state === "approved" && (problems.length || readOnly) ? "" : appsUp(appsStr(c.state_text)),
+    lines, time, signIn, problems, actions: problems.length || readOnly ? [] : appsActions(c), reportRun: appsStr(c.report_run),
+    power: readOnly ? null : appsPower(c),
+    // Delete the server would refuse (a run going: busy; the store read-only) is drawn off, with the reason.
+    del: readOnly ? { off: true, why: APPS_READ_ONLY_TEXT } : appsRunning(c) ? { off: true, why: APPS_RUNNING_WHY } : { off: false, why: "" },
   };
 }
 
 // appsBlockModel: the block from the list reply (or {error} when it failed) and the catalog (GET /api/apps, null until read).
-//   -> {show, unavailable, cards, notOn: [{app, summary}], vmOff, vmOffText}
+//   -> {show, unavailable, cards, notOn: [{app, summary}], vmOff, vmOffText, readOnly}
 // The block shows when the project has an app, the catalog has one to turn on, or apps cannot be read: phase 1 ships no app, so a
 // project page does not grow an empty Apps block.
 function appsBlockModel(list, catalog) {
@@ -220,7 +256,7 @@ function appsBlockModel(list, catalog) {
     .map((a) => ({ app: a.app, summary: appsStr(a.summary) }));
   return {
     show: unavailable !== "" || cards.length > 0 || notOn.length > 0, unavailable, cards, notOn,
-    vmOff: !!(l && l.vm_off_by_hand === true), vmOffText: l ? appsStr(l.vm_off_text) : "",
+    vmOff: !!(l && l.vm_off_by_hand === true), vmOffText: l ? appsStr(l.vm_off_text) : "", readOnly: !!(l && l.read_only === true),
   };
 }
 
@@ -274,7 +310,7 @@ function appsAddHostLocked(profile, host) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsMoney, appsHostTime,
-    APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE,
+    appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsOffAsk, appsMoney, appsHostTime,
+    APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE, APPS_READ_ONLY_TEXT,
   };
 }

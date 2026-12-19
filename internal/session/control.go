@@ -128,6 +128,9 @@ func (m *Manager) restartCounted(id, parentOverride, actor string) (*Session, ca
 	if s == nil {
 		return nil, carried{}, ErrNoSession
 	}
+	if s.appOpen != nil { // G3: its box and principal are gone; it is opened again from the run
+		return nil, carried{}, ErrNotRestartable
+	}
 	s.mu.Lock()
 	switch {
 	case s.status != statusExited:

@@ -784,6 +784,25 @@ func (s *Store) RunsToday(instanceID, trigger string, loc *time.Location) (int, 
 // the person confirms. OnCatalogLoad never clears it by itself.
 const ReasonPaidCapsUnreadable = "needs to be confirmed again: a paid step was cut off when CuliBox stopped, and its paid-request limits could not be read from apps.db, so what it spent is not counted"
 
+// ReasonPaidUncountedPause is the pause reason (need_reconfirm) of an instance
+// whose paid step ran but whose charge could not be written. The month has
+// room (that step is what the ledger lacks), so a budget_ceiling pause would be
+// cleared by the next slot's new-month resume; this one holds until the
+// person confirms. OnCatalogLoad never clears it by itself (HoldsForPerson).
+const ReasonPaidUncountedPause = "needs to be confirmed again: a paid step's requests could not be recorded, so this month's paid-API total may be short; they are counted when CuliBox next starts"
+
+// HoldsForPerson says whether a need_reconfirm pause with this reason ends
+// only by the person's confirm, never by a catalog load or an upgrade.
+func HoldsForPerson(reason string) bool {
+	return reason == ReasonPaidCapsUnreadable || reason == ReasonPaidUncountedPause
+}
+
+// ReasonPaidUncounted is the reason of a step that ran and used its paid
+// source but whose charge could not be written (R14). Its row ends failed
+// with class crash, caps still set: the next start's sweep charges the caps
+// (chargeOrphans) and clears them.
+const ReasonPaidUncounted = "the paid-request count could not be recorded"
+
 // pausedNeedReconfirm is the instances.paused value of a confirm wait (the
 // apps package's PausedNeedReconfirm).
 const pausedNeedReconfirm = "need_reconfirm"
@@ -859,12 +878,15 @@ func (s *Store) MarkOrphansCrashedReport(now time.Time) (Orphans, error) {
 }
 
 // chargeOrphans charges the caps of every running step of a running run that
-// was never settled (MarkOrphansCrashedReport), and returns the instances
-// whose caps could not be read, each once.
+// was never settled, and of every step that ended with ReasonPaidUncounted
+// (its charge write failed: the caps are still set, and are cleared here), and
+// returns the instances whose caps could not be read, each once
+// (MarkOrphansCrashedReport).
 func chargeOrphans(tx *sql.Tx, now time.Time) ([]string, error) {
+	const uncounted = `s.state = 'failed' AND s.class = 'crash' AND s.reason = ?`
 	rows, err := tx.Query(`SELECT r.instance_id, s.started_at, s.paid_caps
   FROM steps s JOIN runs r ON r.id = s.run_id
-  WHERE s.state = 'running' AND r.state = 'running' AND s.paid_caps <> ''`)
+  WHERE s.paid_caps <> '' AND ((s.state = 'running' AND r.state = 'running') OR (`+uncounted+`))`, ReasonPaidUncounted)
 	if err != nil {
 		return nil, err
 	}
@@ -912,6 +934,11 @@ func chargeOrphans(tx *sql.Tx, now time.Time) ([]string, error) {
 				return nil, err
 			}
 		}
+	}
+	// An uncounted step is settled now (a running one ends crashed, caps and
+	// all, right after): its caps go, so a later start never charges it twice.
+	if _, err := tx.Exec(`UPDATE steps AS s SET paid_caps = '' WHERE paid_caps <> '' AND `+uncounted, ReasonPaidUncounted); err != nil {
+		return nil, err
 	}
 	return unread, nil
 }

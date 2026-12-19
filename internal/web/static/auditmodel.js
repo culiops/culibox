@@ -66,6 +66,9 @@ function audTime(ts) {
 // AUD_STEP_ID: the session id an app step's egress rows and credential mints carry (internal/egress NewStepID: "step-" and 16
 // hex). The page cannot name the project, app and step from it (the step may be gone), so it says what the id is.
 const AUD_STEP_ID = /^step-([0-9a-f]{16})$/;
+// An Open session's principal is step-<its id> too; its ids start with the reserved byte 0f (stepbox.OpenIDMark) that no
+// step's ever does, so a row of an interactive session is not worded as an unattended step's.
+const AUD_OPEN_MARK = "0f";
 
 // auditSessionLabel: how a session id reads in the Session column and the session filter. A live session name first; then an
 // app step's principal id as "app step · <first 8 hex>" (the 8 keep two steps apart); any other id as it is; none is a dash.
@@ -74,6 +77,7 @@ function auditSessionLabel(id, names) {
   if (!s) return "\u2014";
   if (names && Object.prototype.hasOwnProperty.call(names, s) && names[s]) return names[s];
   const m = AUD_STEP_ID.exec(s);
+  if (m && m[1].startsWith(AUD_OPEN_MARK)) return "Open session \u00b7 " + m[1].slice(2, 10);
   return m ? "app step \u00b7 " + m[1].slice(0, 8) : s;
 }
 

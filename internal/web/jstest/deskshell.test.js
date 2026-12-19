@@ -1397,3 +1397,31 @@ test("the group's + opens New session with the folder's profile and the folder, 
   assert.ok(m, "the + handler");
   assert.match(m[1], /openSpawnDialog\(deskGroupProfile\(lastSessions, it\.path, profiles, window\.shellProfile \|\| ""\) \|\| null, \{ cwd: it\.path, source: "group" \}\)/);
 });
+
+// Slice 1g: canShell is whether the pane offers + Shell. An Open session from an app run has no companion shell.
+test("paneHeaderModel.canShell: false only for an app_open session, wide or narrow", () => {
+  const s = (over) => ({ id: "s1", name: "x", activity: "working", runtime: "box", ...over });
+  for (const narrow of [false, true]) {
+    assert.strictEqual(d.paneHeaderModel({ tab: null, session: s({ app_open: true }), nowMs: 0, boxRuntime: "runc", narrow }).canShell, false);
+    assert.strictEqual(d.paneHeaderModel({ tab: null, session: s(), nowMs: 0, boxRuntime: "runc", narrow }).canShell, true);
+    assert.strictEqual(d.paneHeaderModel({ tab: null, session: s({ app_open: "yes" }), nowMs: 0, boxRuntime: "runc", narrow }).canShell, true);
+    assert.strictEqual(d.paneHeaderModel({ tab: null, session: null, nowMs: 0, boxRuntime: "runc", narrow }).canShell, true);
+  }
+  assert.strictEqual(d.paneHeaderModel({ tab: { kind: "viewer", path: "/a/b.md" }, session: null, nowMs: 0, boxRuntime: "runc", narrow: false }).canShell, true);
+});
+
+// Slice 1g, G5 review: an Open session carries its project's workspace_root, so the sidebar and the phone list
+// group it with the project's ordinary sessions, not under Other; the group's + still opens the project.
+test("an app_open row with its project's workspace_root groups with an ordinary row of it, and Other keeps only rootless rows", () => {
+  const root = "/home/u/work/proj";
+  const ordinary = { id: "proj-1", name: "main", agent: "proj", activity: "idle", runtime: "box", workspace_root: root, created: "2026-12-19T01:00:00Z" };
+  const open = { id: "proj-2", name: "fixture · think · run f7a00000", agent: "proj", activity: "idle", runtime: "box", workspace_root: root, app_open: true, created: "2026-12-19T02:00:00Z" };
+  const rootless = { id: "x-1", name: "x", agent: "x", activity: "idle", runtime: "box", created: "2026-12-19T00:00:00Z" };
+  const g = d.deskGroups([ordinary, open, rootless]);
+  assert.deepEqual(g.map((x) => [x.key, x.sessions.map((s) => s.id).sort()]), [[root, ["proj-1", "proj-2"]], ["", ["x-1"]]]);
+  assert.equal(g[0].label, "proj");
+  assert.equal(d.deskGroupProfile([ordinary, open], root, [{ name: "proj" }], ""), "proj");
+  // Without the root (a project with no repo, as for its ordinary sessions) it stays in Other.
+  const bare = d.deskGroups([{ ...open, workspace_root: undefined }]);
+  assert.deepEqual(bare.map((x) => x.key), [""]);
+});

@@ -283,3 +283,62 @@ func TestOrphanUnreadableCapsKeepsAnEarlierPause(t *testing.T) {
 		t.Fatalf("earlier pause replaced: %q %q", in.Paused, in.PauseReason)
 	}
 }
+
+// Final review A m1 (R14): a paid step whose ChargeStep write failed ended
+// failed with crash and ReasonPaidUncounted, caps still set. The next start
+// charges those caps (to the month the step started in, to the trial ledger
+// for a trial) and clears them, so a second start does not charge again. A
+// failed step with any other reason (a box that never started) keeps its
+// caps uncharged: nothing ran.
+func TestOrphanSweepChargesAStepWhoseChargeFailed(t *testing.T) {
+	s, _ := openTemp(t)
+	insertApproved(t, s, inst("i1", "p", "a"))
+	s.InsertRun(Run{ID: "ended", InstanceID: "i1", Trigger: "schedule", State: StateFailed, AppVersion: "1", NeedsHash: "h1"})
+	caps := &PaidCaps{Sources: []PaidCap{{Source: "ce", Cap: 20, USDPerRequest: 0.01}}}
+	s.InsertStep(Step{RunID: "ended", Step: "uncounted", Attempt: 1, State: StateRunning, StartedAt: dec17, PaidCaps: caps})
+	if err := s.UpdateStep(Step{RunID: "ended", Step: "uncounted", Attempt: 1, State: StateFailed, Class: ClassCrash,
+		Reason: ReasonPaidUncounted, StartedAt: dec17, EndedAt: dec17}); err != nil {
+		t.Fatal(err)
+	}
+	s.InsertStep(Step{RunID: "ended", Step: "neverran", Attempt: 1, State: StateRunning, StartedAt: dec17, PaidCaps: caps})
+	if err := s.UpdateStep(Step{RunID: "ended", Step: "neverran", Attempt: 1, State: StateFailed, Class: ClassCrash,
+		Reason: "the step could not be started", StartedAt: dec17, EndedAt: dec17}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkOrphansCrashed(jan2); err != nil {
+		t.Fatal(err)
+	}
+	if req, usd, ok := ledgerRow(t, s, "i1", "2026-12", "ce", false); !ok || req != 20 || !near(usd, 0.20) {
+		t.Fatalf("ledger = %d %v %v, want the uncounted step's 20 requests, $0.20 (not the never-ran step's)", req, usd, ok)
+	}
+	if _, err := s.MarkOrphansCrashed(jan2); err != nil {
+		t.Fatal(err)
+	}
+	if usd, _ := s.MonthUSD("i1", "2026-12"); !near(usd, 0.20) {
+		t.Fatalf("MonthUSD after a second start = %v, want still 0.20", usd)
+	}
+	steps, _ := s.ListSteps("ended")
+	for _, st := range steps {
+		if st.Step == "uncounted" && st.PaidCaps != nil {
+			t.Fatalf("the charged step still has caps %+v", st.PaidCaps)
+		}
+	}
+}
+
+func TestOrphanSweepChargesAnUncountedTrialStepToTheTrialLedger(t *testing.T) {
+	s, _ := openTemp(t)
+	s.InsertInstance(inst("i1", "p", "a"))
+	s.InsertRun(Run{ID: "trial", InstanceID: "i1", Trigger: TriggerTrial, State: StateFailed, AppVersion: "1", NeedsHash: "h1"})
+	caps := &PaidCaps{Trial: true, Sources: []PaidCap{{Source: "ce", Cap: 5, USDPerRequest: 0.01}}}
+	s.InsertStep(Step{RunID: "trial", Step: "c", Attempt: 1, State: StateRunning, StartedAt: dec17, PaidCaps: caps})
+	s.UpdateStep(Step{RunID: "trial", Step: "c", Attempt: 1, State: StateFailed, Class: ClassCrash, Reason: ReasonPaidUncounted, StartedAt: dec17})
+	if _, err := s.MarkOrphansCrashed(jan2); err != nil {
+		t.Fatal(err)
+	}
+	if req, _, ok := ledgerRow(t, s, "i1", "2026-12", "ce", true); !ok || req != 5 {
+		t.Fatalf("trial ledger = %d %v, want 5", req, ok)
+	}
+	if _, _, ok := ledgerRow(t, s, "i1", "2026-12", "ce", false); ok {
+		t.Fatal("a trial's uncounted step charged the normal ledger")
+	}
+}

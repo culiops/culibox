@@ -348,6 +348,9 @@ func (m *Manager) locate(id string) located {
 	if s == nil || !isClaudeBin(bin) {
 		return located{}
 	}
+	if s.appOpen != nil { // G2: its conversation is in its box's copy, never the host's ~/.claude
+		return located{}
+	}
 	l := located{claude: true, created: created, cwd: cwd, boxed: box != ""}
 	// The .claude dir this session's registry and transcripts live in: the
 	// default ~/.claude, an agent account's config dir (host tier only), or

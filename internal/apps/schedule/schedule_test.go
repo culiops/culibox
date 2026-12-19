@@ -343,6 +343,30 @@ func TestPausedRecordsSkippedReconfirm(t *testing.T) {
 	}
 }
 
+// Final re-review N1: the pause after a paid step whose charge could not be
+// written stays through the next slots and a Run now (each slot a
+// skipped_reconfirm row), and the scheduler writes no app_resumed row for it.
+func TestUncountedPauseSurvivesSlotsAndRunNow(t *testing.T) {
+	r := newRig(t, "catch_up_once", mon7.Add(week+time.Hour))
+	in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
+	if err := r.st.SetPaused(in.ID, apps.PausedNeedReconfirm, store.ReasonPaidUncountedPause); err != nil {
+		t.Fatal(err)
+	}
+	r.sch.tick()
+	r.noStart()
+	var ref *Refused
+	if err := r.sch.RunNow(in.ID, "web"); !errors.As(err, &ref) {
+		t.Fatalf("run now while paused: %v", err)
+	}
+	cur, err := r.st.GetInstance(in.ID)
+	if err != nil || cur.Paused != apps.PausedNeedReconfirm || cur.PauseReason != store.ReasonPaidUncountedPause {
+		t.Fatalf("instance %+v %v: the pause must hold", cur, err)
+	}
+	if got := byClass(r.runs(in.ID), store.ClassSkippedReconf); len(got) != 2 {
+		t.Fatalf("rows %+v; want skipped_reconfirm for both slots", r.runs(in.ID))
+	}
+}
+
 // The E5 gate: an instance not approved yet runs no slot and records no row
 // for it, and Run now is refused with the gate's words, audited. Its locked
 // slots are not "missed" once it opens, also after a restart.

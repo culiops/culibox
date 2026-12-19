@@ -93,6 +93,34 @@ func TestBuild_CleanExcludesDaemonSecrets(t *testing.T) {
 	}
 }
 
+// CuratedEnv is the base a boxed Build composes from, nothing more: an Open
+// session's abduco server gets the same base as a boxed session's.
+func TestCuratedEnvIsTheBoxedBase(t *testing.T) {
+	t.Setenv("HOME", "/home/x")
+	t.Setenv("LC_TIME", "C")
+	t.Setenv("DECOY_SECRET", "leaked")
+	env := CuratedEnv()
+	m := envMap(env)
+	if m["PATH"] == "" || m["HOME"] != "/home/x" || m["LC_TIME"] != "C" {
+		t.Fatalf("curated base missing PATH/HOME/LC_*: %v", m)
+	}
+	if _, ok := m["DECOY_SECRET"]; ok {
+		t.Fatal("CuratedEnv LEAKED a daemon variable")
+	}
+	if !slices.IsSorted(env) {
+		t.Fatalf("not sorted: %q", env)
+	}
+	base := curatedBase()
+	if len(base) != len(env) {
+		t.Fatalf("CuratedEnv %q is not curatedBase %v", env, base)
+	}
+	for k, v := range base {
+		if m[k] != v {
+			t.Fatalf("%s = %q, curatedBase says %q", k, m[k], v)
+		}
+	}
+}
+
 func TestBuild_ResolvesBinAgainstComposedPath(t *testing.T) {
 	// A tool that exists ONLY on the agent's composed PATH, not the daemon's.
 	dir := t.TempDir()

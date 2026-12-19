@@ -64,6 +64,20 @@ const (
 	// is how often it is measured.
 	DefaultDiskCap  int64 = 4 << 30
 	DefaultDiskPoll       = 5 * time.Second
+	// DefaultDiskEntries is how many files, folders and links together a
+	// step's folder may hold: bytes are not the only way to fill the data disk
+	// (empty files use inodes, and a walk over millions of them costs the host
+	// every poll). It is far past any real step (an agent step's conversation
+	// is capped at 500 entries, a library plugin at 4000 files) and about 40%
+	// of the ~260 000 inodes a 4 GiB cap would leave at ext4's 16 KiB per inode.
+	DefaultDiskEntries = 100_000
+	// DefaultDiskDepth is how deep a step's folders may nest while it runs.
+	// Real outputs are shallow (a node_modules tree is about 15 to 30 levels
+	// deep, a Python site-packages fewer), and the walk opens each folder by
+	// its path from the top, so a chain of d folders costs more than d squared
+	// (measured: 14 s at 1000 deep, 103 s at 2100, long enough to blind both
+	// caps). 128 is far past any real output and well under PATH_MAX (4096).
+	DefaultDiskDepth = 128
 	// DefaultStartWait is Options.StartWait's default.
 	DefaultStartWait = 2 * time.Minute
 	// removeTimeout bounds the rm -f of a box whose run was cut short.
@@ -139,7 +153,8 @@ type Options struct {
 	Docker    Docker
 	DockerBin string
 	// DockerArgs are global docker flags put before every call (on macOS
-	// `--context colima-agent-box`), the box layer's own (box.Options.DockerArgs).
+	// `--host unix://<VM>/docker.sock --config <dir>`, boxvm.Config.DockerArgs),
+	// the box layer's own (box.Options.DockerArgs).
 	DockerArgs []string
 	Image      string
 	// Instance is this CuliBox's instance (box.Options.Instance), on LabelOwner.
@@ -179,6 +194,9 @@ type Options struct {
 	// both small.
 	DiskCap  int64
 	DiskPoll time.Duration
+	// DiskEntries is how many files, folders and links a step's folder may
+	// hold while it runs (0 = DefaultDiskEntries).
+	DiskEntries int
 	// StartWait bounds what Run waits for before docker starts the box: the
 	// trust bundle (box.Manager.CABundle waits for the box layer's own
 	// operations) and the memory limit. Past it the step is refused with
@@ -519,7 +537,7 @@ type Step struct {
 	// CLI's env, so a name that steers the CLI or the trust bundle refuses the
 	// step (egressEnvRefused). nil = the step reaches nothing outside its box.
 	// The docker CLI sees these names too: over a unix socket (Linux, the
-	// colima context on macOS) it ignores them; a tcp+TLS DOCKER_HOST not in
+	// box VM's socket on macOS) it ignores them; a tcp+TLS DOCKER_HOST not in
 	// NO_PROXY would take the CLI through the proxy, which refuses the step's
 	// credential from the host's address (it is bound to the box), so the step
 	// fails, never leaks.
@@ -633,11 +651,8 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if f == nil {
 		return Result{}, errors.New("stepbox: no step folder")
 	}
-	if s.Network == "" {
-		return Result{}, ErrNoNetwork
-	}
-	if !networkRE.MatchString(s.Network) {
-		return Result{}, fmt.Errorf("stepbox: %q is not a docker network name", s.Network)
+	if err := checkNetwork(s.Network); err != nil {
+		return Result{}, err
 	}
 	if len(s.Argv) == 0 || !strings.HasPrefix(s.Argv[0], "/") {
 		return Result{}, errors.New("stepbox: the command must start with an absolute image path")
@@ -658,58 +673,19 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	} else if !IsName(name) {
 		return Result{}, fmt.Errorf("stepbox: %q is not a step box name", name)
 	}
-	// The waits before docker starts are bounded (StartWait): ErrBusy past
-	// the bound, the caller's own error when it stopped first.
-	wait := r.opts.StartWait
-	if wait <= 0 {
-		wait = DefaultStartWait
-	}
-	wctx, wcancel := context.WithTimeout(ctx, wait)
-	defer wcancel()
-	busy := func(err error) error {
-		if ctx.Err() == nil && errors.Is(wctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("stepbox: %w (%v)", ErrBusy, err)
-		}
-		return err
-	}
-	caPath := ""
-	if r.opts.CABundle != nil {
-		p, err := r.opts.CABundle(wctx)
-		if err != nil {
-			return Result{}, busy(fmt.Errorf("stepbox: the trust bundle: %w", err))
-		}
-		caPath = p
-	}
 	var brokerEnv []string
 	if s.Broker != nil {
 		brokerEnv = s.Broker.Env
 	}
-	names, env, err := stepEnv(s.Env, s.Egress, brokerEnv, caPath != "")
+	pl, err := r.plan(ctx, f, planInput{
+		env: s.Env, egress: s.Egress, brokerEnv: brokerEnv, homeExtra: s.Mounts,
+		mounts: func(caPath string) ([]mount, error) { return r.mounts(f, s.Mounts, brokerMs, caPath) },
+	})
 	if err != nil {
 		return Result{}, err
-	}
-	memory := box.DefaultMemory
-	if r.opts.MemoryCap != nil {
-		if memory, err = r.opts.MemoryCap(wctx); err != nil {
-			return Result{}, busy(fmt.Errorf("stepbox: the memory limit: %w", err))
-		}
-	}
-	if memory == "" || memory == box.MemoryMax || box.ValidateLimits(0, "", memory) != nil {
-		return Result{}, fmt.Errorf("stepbox: memory limit %q is not a size of at least 1g", memory)
-	}
-	mounts, err := r.mounts(f, s.Mounts, brokerMs, caPath)
-	if err != nil {
-		return Result{}, err
-	}
-	if err := f.homeMountpoints(s.Mounts); err != nil {
-		return Result{}, err
-	}
-	runtime := ""
-	if r.opts.Runtime != nil {
-		runtime = r.opts.Runtime()
 	}
 	args := append(slices.Clone(r.opts.DockerArgs),
-		r.runArgs(name, s.Network, f.spec.AppInstance, memory, mounts, names, s.Stdin != nil, runtime, s.Argv)...)
+		r.runArgs(name, s.Network, f.spec.AppInstance, pl.memory, pl.mounts, pl.names, s.Stdin != nil, pl.runtime, s.Argv)...)
 
 	timeout := s.Timeout
 	if timeout <= 0 || timeout > MaxStepTime {
@@ -747,14 +723,18 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if diskPoll <= 0 {
 		diskPoll = DefaultDiskPoll
 	}
-	var diskHit atomic.Bool
+	diskEntries := r.opts.DiskEntries
+	if diskEntries <= 0 {
+		diskEntries = DefaultDiskEntries
+	}
+	var diskHit atomic.Int32
 	pollCtx, pollStop := context.WithCancel(runCtx)
 	pollDone := make(chan struct{})
 	go func() {
 		defer close(pollDone)
-		watchDisk(pollCtx, f, diskCap, diskPoll, func() { diskHit.Store(true); stop() })
+		watchDisk(pollCtx, f.base, f.rel, diskCap, diskEntries, DefaultDiskDepth, diskPoll, func(v diskOver) { diskHit.Store(int32(v)); stop() })
 	}()
-	runErr := r.opts.Docker.Run(runCtx, args, env, s.Stdin, stdout, stderr)
+	runErr := r.opts.Docker.Run(runCtx, args, pl.env, s.Stdin, stdout, stderr)
 	pollStop()
 	<-pollDone
 	if pw != nil {
@@ -767,8 +747,12 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	res := Result{Name: name, NeverStarted: errors.Is(runErr, ErrNotStarted), ExitCode: exitCode(runErr), Stdout: kept.bytes(), Truncated: kept.cut,
 		Stderr: string(stderr.b), Err: runErr}
 	switch {
-	case diskHit.Load():
+	case diskOver(diskHit.Load()) == overBytes:
 		res.Fail, res.Reason = FailCrash, "the step wrote more than "+sizeWords(diskCap)
+	case diskOver(diskHit.Load()) == overEntries:
+		res.Fail, res.Reason = FailCrash, fmt.Sprintf("the step made more than %d files and folders", diskEntries)
+	case diskOver(diskHit.Load()) == overDepth:
+		res.Fail, res.Reason = FailCrash, fmt.Sprintf("the step nested folders more than %d deep", DefaultDiskDepth)
 	case errors.Is(limitCtx.Err(), context.DeadlineExceeded): // the step's limit or the caller's deadline
 		res.Fail, res.Reason = FailTimeout, "the step ran past its time limit"
 	case ctx.Err() != nil:
@@ -778,10 +762,97 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	case res.ExitCode == -1:
 		res.Fail, res.Reason = FailCrash, "the step box did not run to its end"
 	}
-	if runCtx.Err() != nil || res.ExitCode != 0 || kept.cut || diskHit.Load() {
+	if runCtx.Err() != nil || res.ExitCode != 0 || kept.cut || diskHit.Load() != 0 {
 		r.removeFresh(ctx, name)
 	}
 	return res, nil
+}
+
+// checkNetwork refuses a box with no egress network (ErrNoNetwork) or a network
+// name that could read as a flag.
+func checkNetwork(n string) error {
+	if n == "" {
+		return ErrNoNetwork
+	}
+	if !networkRE.MatchString(n) {
+		return fmt.Errorf("stepbox: %q is not a docker network name", n)
+	}
+	return nil
+}
+
+// planInput is what differs between the boxes that share plan: Run's step box
+// and OpenArgs' interactive box.
+type planInput struct {
+	// env, egress and brokerEnv go through stepEnv as they are.
+	env, egress, brokerEnv []string
+	// homeExtra are the extra binds whose mountpoints are made in the box home
+	// (the conversations folder's is always made for an agent folder).
+	homeExtra []box.Mount
+	// mounts lists the box's binds once the trust bundle path is known ("" =
+	// none), already checked against the VM's shares.
+	mounts func(caPath string) ([]mount, error)
+}
+
+// startPlan is what a box needs from the layers below before docker runs.
+type startPlan struct {
+	names, env []string
+	memory     string
+	mounts     []mount
+	runtime    string
+}
+
+// plan is the part of Run before the docker CLI starts, shared by every box
+// this package makes: the waits (bounded by StartWait), the trust bundle, the
+// env (names for -e, values for the CLI), the memory limit, the binds, the
+// mountpoints in the box home and the runtime.
+func (r *Runner) plan(ctx context.Context, f *Folder, in planInput) (startPlan, error) {
+	// The waits before docker starts are bounded (StartWait): ErrBusy past
+	// the bound, the caller's own error when it stopped first.
+	wait := r.opts.StartWait
+	if wait <= 0 {
+		wait = DefaultStartWait
+	}
+	wctx, wcancel := context.WithTimeout(ctx, wait)
+	defer wcancel()
+	busy := func(err error) error {
+		if ctx.Err() == nil && errors.Is(wctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("stepbox: %w (%v)", ErrBusy, err)
+		}
+		return err
+	}
+	caPath := ""
+	if r.opts.CABundle != nil {
+		p, err := r.opts.CABundle(wctx)
+		if err != nil {
+			return startPlan{}, busy(fmt.Errorf("stepbox: the trust bundle: %w", err))
+		}
+		caPath = p
+	}
+	names, env, err := stepEnv(in.env, in.egress, in.brokerEnv, caPath != "")
+	if err != nil {
+		return startPlan{}, err
+	}
+	memory := box.DefaultMemory
+	if r.opts.MemoryCap != nil {
+		if memory, err = r.opts.MemoryCap(wctx); err != nil {
+			return startPlan{}, busy(fmt.Errorf("stepbox: the memory limit: %w", err))
+		}
+	}
+	if memory == "" || memory == box.MemoryMax || box.ValidateLimits(0, "", memory) != nil {
+		return startPlan{}, fmt.Errorf("stepbox: memory limit %q is not a size of at least 1g", memory)
+	}
+	mounts, err := in.mounts(caPath)
+	if err != nil {
+		return startPlan{}, err
+	}
+	if err := f.homeMountpoints(in.homeExtra); err != nil {
+		return startPlan{}, err
+	}
+	runtime := ""
+	if r.opts.Runtime != nil {
+		runtime = r.opts.Runtime()
+	}
+	return startPlan{names: names, env: env, memory: memory, mounts: mounts, runtime: runtime}, nil
 }
 
 // sizeWords writes a cap in whole GiB or MiB when it is one, else in bytes.
@@ -795,9 +866,21 @@ func sizeWords(n int64) string {
 	return fmt.Sprintf("%d bytes", n)
 }
 
-// watchDisk measures the step folder every poll until ctx ends, and calls over
-// once, then returns, when it holds more than limit bytes.
-func watchDisk(ctx context.Context, f *Folder, limit int64, poll time.Duration, over func()) {
+// diskOver says which limit a folder crossed.
+type diskOver int
+
+const (
+	overNone diskOver = iota
+	overBytes
+	overEntries
+	overDepth
+)
+
+// watchDisk measures the folder at rel (in base) every poll until ctx ends,
+// and calls over once, then returns, when it holds more than limit bytes or
+// more than entries files, folders and links, or nests folders deeper than
+// depth.
+func watchDisk(ctx context.Context, base, rel string, limit int64, entries, depth int, poll time.Duration, over func(diskOver)) {
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	for {
@@ -806,29 +889,41 @@ func watchDisk(ctx context.Context, f *Folder, limit int64, poll time.Duration, 
 			return
 		case <-t.C:
 		}
-		if folderOver(ctx, f.base, f.rel, limit) {
-			over()
+		if v := folderOver(ctx, base, rel, limit, entries, depth); v != overNone {
+			over(v)
 			return
 		}
 	}
 }
 
-// folderOver reports whether the regular files under rel (in base) add up to
-// more than limit bytes. It walks through an os.Root on base and never follows
-// a link (a link is not counted), and stops counting once the limit is passed.
-// A folder the step made unreadable is opened to 0700 first: its content
-// counts. Whatever cannot be read is not counted.
-func folderOver(ctx context.Context, base, rel string, limit int64) bool {
+// folderOver reports which limit the folder at rel (in base) is over, if any:
+// the regular files add up to more than limit bytes, or it holds more than
+// entries files, folders and links together (every directory entry counts,
+// empty files and links too, which cost no bytes but use up inodes). It walks
+// through an os.Root on base and never follows a link (a link is counted as an
+// entry, not for its target), and stops walking once either limit is passed,
+// so a tree of millions of entries costs a bounded walk. A folder the step
+// made unreadable is opened to 0700 first: its content counts. Whatever
+// cannot be read is not counted. A folder nested more than maxDepth levels
+// below rel is over the limit at once, unopened (the walk would stall on a deep
+// chain, so stopping early counts as over).
+func folderOver(ctx context.Context, base, rel string, limit int64, entries, maxDepth int) diskOver {
 	root, err := os.OpenRoot(base)
 	if err != nil {
-		return false
+		return overNone
 	}
 	defer root.Close()
 	var total int64
-	var walk func(dir string) bool
-	walk = func(dir string) bool {
+	var count int
+	var verdict diskOver
+	var walk func(dir string, depth int) bool
+	walk = func(dir string, depth int) bool {
 		if ctx.Err() != nil {
 			return false
+		}
+		if depth > maxDepth {
+			verdict = overDepth
+			return true
 		}
 		d, err := openDir(root, dir)
 		if errors.Is(err, fs.ErrPermission) {
@@ -843,6 +938,11 @@ func folderOver(ctx context.Context, base, rel string, limit int64) bool {
 		for {
 			ents, rerr := d.ReadDir(256)
 			for _, e := range ents {
+				if count++; count > entries {
+					d.Close()
+					verdict = overEntries
+					return true
+				}
 				switch {
 				case e.IsDir():
 					subs = append(subs, e.Name())
@@ -850,6 +950,7 @@ func folderOver(ctx context.Context, base, rel string, limit int64) bool {
 					if info, ierr := e.Info(); ierr == nil {
 						if total += info.Size(); total > limit {
 							d.Close()
+							verdict = overBytes
 							return true
 						}
 					}
@@ -861,13 +962,16 @@ func folderOver(ctx context.Context, base, rel string, limit int64) bool {
 		}
 		d.Close() // before the descent: a deep tree holds one handle at a time
 		for _, n := range subs {
-			if walk(filepath.Join(dir, n)) {
+			if walk(filepath.Join(dir, n), depth+1) {
 				return true
 			}
 		}
 		return false
 	}
-	return walk(rel)
+	if walk(rel, 0) {
+		return verdict
+	}
+	return overNone
 }
 
 // mounts lists the step box's binds: the step folder's pieces, then the extra
@@ -910,19 +1014,28 @@ func (r *Runner) mounts(f *Folder, extra []box.Mount, brokerMs []mount, caPath s
 	if caPath != "" {
 		ms = append(ms, mount{caPath, extraca.ContainerBundle, true})
 	}
+	if err := r.checkMounts(ms); err != nil {
+		return nil, err
+	}
+	return ms, nil
+}
+
+// checkMounts refuses a bind whose paths are not safe in docker's --mount CSV,
+// or whose source is not in a folder the box VM shares (boxvm.DataMounts).
+func (r *Runner) checkMounts(ms []mount) error {
 	shares := boxvm.DataMounts(r.opts.DataDir)
 	for _, m := range ms {
 		if why := box.MountUnsafe(m.host); why != "" {
-			return nil, fmt.Errorf("stepbox: mount %s: %s", m.host, why)
+			return fmt.Errorf("stepbox: mount %s: %s", m.host, why)
 		}
 		if why := box.MountUnsafe(m.box); why != "" {
-			return nil, fmt.Errorf("stepbox: mount target %s: %s", m.box, why)
+			return fmt.Errorf("stepbox: mount target %s: %s", m.box, why)
 		}
 		if !filepath.IsAbs(m.host) || filepath.Clean(m.host) != m.host || !underShare(m.host, shares) {
-			return nil, fmt.Errorf("stepbox: mount %s is not in a folder the box VM shares", m.host)
+			return fmt.Errorf("stepbox: mount %s is not in a folder the box VM shares", m.host)
 		}
 	}
-	return ms, nil
+	return nil
 }
 
 func underShare(p string, shares []boxvm.Mount) bool {
@@ -1017,10 +1130,16 @@ func NewName() string { return newName() }
 
 func newName() string {
 	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic("stepbox: crypto/rand: " + err.Error())
+	for {
+		if _, err := rand.Read(b[:]); err != nil {
+			panic("stepbox: crypto/rand: " + err.Error())
+		}
+		// The leading byte of an Open session's id is reserved to it
+		// (OpenIDMark): a step never takes it.
+		if b[0] != openIDByte {
+			return NamePrefix + hex.EncodeToString(b[:])
+		}
 	}
-	return NamePrefix + hex.EncodeToString(b[:])
 }
 
 // exitCode is the exit status err carries: 0 for nil, -1 when there is none
@@ -1093,6 +1212,15 @@ func openDir(root *os.Root, rel string) (*os.File, error) {
 // removes one whose session may be live.
 const openPrefix = "open-"
 
+// OpenIDMark is the two hex digits every Open session id starts with, and no
+// step box name ever does. The Open session's egress principal is
+// step-<its id> like a step's, so the leading byte is how the Audit page
+// words its rows as an Open session's rather than an unattended step's (the
+// page repeats the mark; a test pins both). 7 random bytes remain: 56 bits.
+const OpenIDMark = "0f"
+
+const openIDByte = 0x0f
+
 // NewOpenFolder makes the folder one "Open session" gets its copy of a run's
 // conversation in: <data>/boxstate/.appsteps/open-<id>/ (0700), beside the step
 // folders (R3, D14). On macOS that is the one data folder the box VM shares
@@ -1104,6 +1232,7 @@ func NewOpenFolder(dataDir string) (id, dir string, err error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", "", err
 	}
+	b[0] = openIDByte
 	id = hex.EncodeToString(b[:])
 	base := filepath.Join(dataDir, shareDir)
 	if err := os.MkdirAll(base, 0o700); err != nil {
@@ -1141,7 +1270,25 @@ func RemoveOpenFolder(dataDir, id string) error {
 // a file or any other name is never listed, so it never becomes a removal. A
 // missing folder is none; a .appsteps that is not a real folder is an error.
 func (r *Runner) LeftoverRuns() ([]string, error) {
-	root, err := os.OpenRoot(filepath.Join(r.opts.DataDir, shareDir))
+	return listSteps(r.opts.DataDir, func(name string) (string, bool) { return name, hex16RE.MatchString(name) })
+}
+
+// OpenFolders lists the per-open folders under .appsteps (<data>/boxstate), by
+// id: the names open-<16 lowercase hex> that are real folders. It is for the
+// boot sweep that removes the ones no session holds (RemoveOpenFolder). A link,
+// a file or any other name is never listed. A missing folder is none; a
+// .appsteps that is not a real folder is an error.
+func OpenFolders(dataDir string) ([]string, error) {
+	return listSteps(dataDir, func(name string) (string, bool) {
+		id, ok := strings.CutPrefix(name, openPrefix)
+		return id, ok && hex16RE.MatchString(id)
+	})
+}
+
+// listSteps lists the real folders of .appsteps that pick accepts, as the
+// string pick gives, sorted.
+func listSteps(dataDir string, pick func(name string) (string, bool)) ([]string, error) {
+	root, err := os.OpenRoot(filepath.Join(dataDir, shareDir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -1162,8 +1309,11 @@ func (r *Runner) LeftoverRuns() ([]string, error) {
 		ents, err := d.ReadDir(256)
 		for _, e := range ents {
 			// The entry's own type: a link is not a folder here.
-			if e.IsDir() && hex16RE.MatchString(e.Name()) {
-				out = append(out, e.Name())
+			if !e.IsDir() {
+				continue
+			}
+			if id, ok := pick(e.Name()); ok {
+				out = append(out, id)
 			}
 		}
 		if errors.Is(err, io.EOF) {

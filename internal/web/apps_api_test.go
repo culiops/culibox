@@ -651,6 +651,94 @@ func TestAppsVMOffByHandCached(t *testing.T) {
 	}
 }
 
+// Final review B I1: the preview of an app that was turned off says so, and whether turning it on again keeps its approval (the same needs
+// hash), so the Turn on dialog does not promise a trial it will not ask for, or an approval it will not keep.
+func TestAppsPreviewOfAnOffAppSaysWhatTurnOnKeeps(t *testing.T) {
+	g := newAppsRig(t)
+	if v := g.preview("proj"); v.Existing || v.KeepsApproval {
+		t.Fatalf("a new app: existing %v keeps %v", v.Existing, v.KeepsApproval)
+	}
+	in := g.enable("proj")
+	if v := g.preview("proj"); !v.Existing || !v.Enabled || v.KeepsApproval {
+		t.Fatalf("a trial app: %+v", v)
+	}
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/disable", ``); w.Code != 200 {
+		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	}
+	if v := g.preview("proj"); !v.Existing || v.Enabled || v.KeepsApproval {
+		t.Fatalf("off, never approved: %+v", v)
+	}
+	if ok, err := g.st.SetApproval(in.ID, in.Version, in.NeedsHash, "trial-run"); !ok || err != nil {
+		t.Fatalf("SetApproval = %v %v", ok, err)
+	}
+	if v := g.preview("proj"); !v.Existing || v.Enabled || !v.KeepsApproval {
+		t.Fatalf("off, approved, nothing changed: %+v", v)
+	}
+	// The project changed under it (another account): the approval would be cleared.
+	g.pmu.Lock()
+	p := g.projs["proj"]
+	p.AWSConnections = []needs.AWSConn{{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "210987654321", Region: "us-east-1"}}
+	g.projs["proj"] = p
+	g.pmu.Unlock()
+	if v := g.preview("proj"); !v.Existing || v.KeepsApproval {
+		t.Fatalf("off, approved, needs changed: %+v", v)
+	}
+}
+
+// Final re-review N1: the card of an app paused for an uncounted paid step says so in readable words and offers the one action the server
+// accepts, the confirm; "Raise the limit" is not offered (the server would refuse it: the month has room).
+func TestAppsCardOfTheUncountedPause(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	if err := g.st.SetPaused(in.ID, apps.PausedNeedReconfirm, store.ReasonPaidUncountedPause); err != nil {
+		t.Fatal(err)
+	}
+	c := g.card("proj")
+	if c.State != "paused" || !strings.Contains(c.StateText, "paid step's requests could not be recorded") || len(c.Problems) == 0 {
+		t.Fatalf("card %+v", c)
+	}
+	for _, p := range c.Problems {
+		if p.Fix == "raise_ceiling" {
+			t.Fatalf("offers Raise the limit: %+v", c.Problems)
+		}
+	}
+	if c.Problems[0].Fix != "reconfirm" {
+		t.Fatalf("problems %+v; want the confirm", c.Problems)
+	}
+	v := g.preview("proj")
+	if w := g.call("POST", "/api/projects/proj/apps/fixture/reconfirm", `{"needs_hash":"`+v.NeedsHash+`"}`); w.Code != 200 {
+		t.Fatalf("reconfirm: %d %s", w.Code, w.Body)
+	}
+	if got, _ := g.st.GetInstance(in.ID); got.Paused != "" {
+		t.Fatalf("still paused %q", got.Paused)
+	}
+}
+
+// Final review B m3: the list says when the apps cannot be changed (no
+// scheduler, as with a store a newer CuliBox made), so the page draws no
+// button the server would refuse.
+func TestAppsListSaysWhenAppsAreReadOnly(t *testing.T) {
+	g := newAppsRig(t)
+	g.enable("proj")
+	read := func() bool {
+		var v struct {
+			ReadOnly *bool `json:"read_only"`
+		}
+		g.decode(g.call("GET", "/api/projects/proj/apps", ""), &v)
+		if v.ReadOnly == nil {
+			t.Fatal("the list has no read_only")
+		}
+		return *v.ReadOnly
+	}
+	if read() {
+		t.Error("a working engine is read_only")
+	}
+	g.e.Sched = nil
+	if !read() {
+		t.Error("an engine with no scheduler is not read_only")
+	}
+}
+
 // Controller resolution 10: a run named in the URL must belong to the
 // project's instance of the app. Another project's run is "no such run".
 func TestAppsRunOwnership(t *testing.T) {

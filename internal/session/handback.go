@@ -90,6 +90,9 @@ func handbackEligible(h HandbackHooks, sess *Session) bool {
 	if h == nil || sess.Runtime != config.RuntimeBox || sess.CloneOf != "" {
 		return false
 	}
+	if sess.appOpen != nil { // G1: an app's Open session has no folder of the user's in its box
+		return false
+	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	return sess.ParentID == ""

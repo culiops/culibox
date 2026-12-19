@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/launcher"
 )
 
 // Task F6: POST …/runs/{run}/steps/{step}/open opens an agent step's
@@ -522,6 +525,41 @@ func TestAppsRunDetailOffersOpenSession(t *testing.T) {
 	}
 }
 
+// Final review B m3: the button is not offered for a project whose agent
+// account has no saved sign-in (the click would only be refused in words). The
+// check is the presence check the cards use (project.AccountHasToken), so
+// nothing is decrypted to draw a row.
+func TestAppsRunDetailDoesNotOfferOpenWithoutASavedToken(t *testing.T) {
+	o := newOpenRig(t)
+	offered := func() bool {
+		var d struct {
+			Steps []struct {
+				Step    string `json:"step"`
+				CanOpen bool   `json:"can_open"`
+			} `json:"steps"`
+		}
+		o.decode(o.call("GET", "/api/projects/proj/apps/fixture/runs/"+o.run.ID, ""), &d)
+		for _, s := range d.Steps {
+			if s.Step == "think" {
+				return s.CanOpen
+			}
+		}
+		t.Fatal("no think step")
+		return false
+	}
+	if !offered() {
+		t.Fatal("a project with a saved token does not offer Open session")
+	}
+	o.pmu.Lock()
+	p := o.projs["proj"]
+	p.AccountHasToken = false
+	o.projs["proj"] = p
+	o.pmu.Unlock()
+	if offered() {
+		t.Error("Open session is offered with no saved token")
+	}
+}
+
 // F6 review m5: the button is offered only for a step whose conversation was kept (conv/ is a folder at the top of the step's folder). The
 // check is a no-follow stat, not a copy: a link in its place is not a folder.
 func TestAppsRunDetailDoesNotOfferOpenWithoutAKeptConversation(t *testing.T) {
@@ -569,5 +607,46 @@ func TestAppsRunDetailDoesNotOfferOpenWithoutAKeptConversation(t *testing.T) {
 	}
 	if offered() {
 		t.Error("Open session is offered over a plain file")
+	}
+}
+
+// Slice 1g, T5: the seam is told the step's model (the manifest's, "" when the
+// manifest does not name one) and is handed the copy itself, which holds the
+// open folder's one root.
+func TestAppsOpenSessionPassesTheStepModelAndCopy(t *testing.T) {
+	o := newOpenRig(t)
+	if w := o.call("POST", o.path("think"), ""); w.Code != 201 {
+		t.Fatalf("open: %d %s", w.Code, w.Body)
+	}
+	r := o.fake.reqs[0]
+	if r.Model != "sonnet" {
+		t.Errorf("model %q, want the manifest's sonnet", r.Model)
+	}
+	if r.Copy == nil || r.Copy.Dir != r.ConvDir || r.Copy.ID == "" || !strings.HasSuffix(filepath.Dir(r.ConvDir), "open-"+r.Copy.ID) {
+		t.Errorf("copy %+v for conv dir %q", r.Copy, r.ConvDir)
+	}
+}
+
+// OpenSpawnRefusal words a spawn error as writeSpawnErr does: the classified
+// refusals keep their words and code, an unclassified one gets the scrubbed
+// reason; a plain error is no refusal. The words never carry a token.
+func TestOpenSpawnRefusalWords(t *testing.T) {
+	if got := OpenSpawnRefusal(nil); got != nil {
+		t.Fatalf("nil error: %+v", got)
+	}
+	ref := OpenSpawnRefusal(fmt.Errorf("start: %w", launcher.ErrAccountNoToken))
+	if ref == nil || ref.Code != "account_no_token" || ref.Reason != launcher.ErrAccountNoToken.Error() {
+		t.Fatalf("no token: %+v", ref)
+	}
+	ref = OpenSpawnRefusal(fmt.Errorf("abduco: could not create the session; token=sk-ant-abcdef0123456789abcdef"))
+	if ref == nil || ref.Code != spawnFailedCode || !strings.HasPrefix(ref.Reason, spawnFailedPrefix) {
+		t.Fatalf("unclassified: %+v", ref)
+	}
+	if strings.Contains(ref.Reason, "sk-ant-abcdef0123456789abcdef") {
+		t.Errorf("the token is in the words: %q", ref.Reason)
+	}
+	ref = OpenSpawnRefusal(fmt.Errorf("x: %w", box.ErrBoxUnavailable))
+	if ref == nil || ref.Code != "box_unavailable" {
+		t.Fatalf("containment: %+v", ref)
 	}
 }

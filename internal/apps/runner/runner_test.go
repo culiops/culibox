@@ -950,6 +950,26 @@ func TestRunPausesWhenAChargeReachesTheCeiling(t *testing.T) {
 	}
 }
 
+// Final review A m1: the step that used its paid source but whose charge could
+// not be written pauses the instance in the same run (fail closed, R14), with
+// its audit row; the sweep charges the step at the next start.
+func TestRunPausesWhenAPaidChargeCannotBeWritten(t *testing.T) {
+	r := newRunRig(t)
+	r.runner.code.store = failCharge{r.st}
+	row, err := r.runner.Run(context.Background(), Request{InstanceID: testInst, Trigger: "now"})
+	if err == nil || row.State != store.StateFailed {
+		t.Fatalf("run %+v, %v: want a failed run with the store error", row, err)
+	}
+	// A confirm wait, not a budget_ceiling pause: the month has room (the uncharged step is what it lacks), so the scheduler's new-month
+	// resume would end a ceiling pause at the next slot. Only the person's confirm ends this one (final re-review N1).
+	if in := r.instance(); in.Paused != apps.PausedNeedReconfirm || in.PauseReason != store.ReasonPaidUncountedPause {
+		t.Fatalf("paused %q (%q), want the need_reconfirm pause for an uncounted paid step", in.Paused, in.PauseReason)
+	}
+	if len(r.audit.rows) != 1 || r.audit.rows[0].Action != apps.ActionPaused {
+		t.Fatalf("audit %+v", r.audit.rows)
+	}
+}
+
 // A need the person confirmed that is gone at run time fails its step as
 // need_unmet before any box starts. It is no pause: the next run after the
 // project provides it again just works (the card derives the problem, R12).

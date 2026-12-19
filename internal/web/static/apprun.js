@@ -481,6 +481,14 @@ async function apprunOpenSession(step) {
   try {
     if (typeof refreshSessions === "function") await refreshSessions();
   } catch (_) { /* the pane opens from the answer; the strip catches up on its next read */ }
+  // On the phone this page is a dialog over the project editor (Settings, a modal too), not a page: openTerminal closes a page
+  // (closePageHolds) but not a dialog, so the pane would open behind them. Both shut first there (the editor keeps its form, as
+  // openReviewFile leaves it); on the desktop this is the page, which openTerminal closes.
+  const d = document.getElementById(APPRUN_ID);
+  if (d && d.open && !(typeof currentPage === "function" && currentPage() === APPRUN_ID)) {
+    d.close();
+    if (typeof closeDialog === "function") closeDialog("settings-modal");
+  }
   if (typeof openTerminal === "function") openTerminal(s.id, typeof s.name === "string" && s.name !== "" ? s.name : s.id);
 }
 

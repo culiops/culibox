@@ -1407,7 +1407,7 @@ func (s *Service) OnCatalogLoad() error {
 		// for a confirm: the catalog may be back at the version that was confirmed.
 		// A wait for uncounted paid spend is the person's to end, never the
 		// catalog's: at the same version there is nothing to do or record.
-		if app.Version == in.Version && (in.Paused != PausedNeedReconfirm || in.PauseReason == store.ReasonPaidCapsUnreadable) {
+		if app.Version == in.Version && (in.Paused != PausedNeedReconfirm || store.HoldsForPerson(in.PauseReason)) {
 			continue
 		}
 		if err := s.upgradeLocked(in, app); err != nil {
@@ -1497,7 +1497,7 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	// migration (E5 carry). That one's app_resumed row is written first; if
 	// it fails the instance stays paused at its old version.
 	clear := PausedNeedReconfirm
-	if in.PauseReason == store.ReasonPaidCapsUnreadable {
+	if store.HoldsForPerson(in.PauseReason) {
 		// What an interrupted paid step spent is not counted: only the
 		// person's confirm ends that wait.
 		clear = ""

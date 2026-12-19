@@ -130,6 +130,12 @@ func New(cfg Config) *Runner {
 	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth)}
 }
 
+// PrepareOpen readies an Open session over a copy of an agent step's kept
+// conversation (AgentExecutor.PrepareOpen). It runs no step and claims no run.
+func (r *Runner) PrepareOpen(ctx context.Context, req OpenRequest) (*OpenBox, error) {
+	return r.agent.PrepareOpen(ctx, req)
+}
+
 // Request asks for one run.
 type Request struct {
 	InstanceID string
@@ -483,6 +489,9 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	}
 	if res.CeilingReached {
 		x.pause(apps.PausedBudgetCeiling, "this month's paid-API limit is reached")
+	}
+	if res.Uncounted {
+		x.pause(apps.PausedNeedReconfirm, store.ReasonPaidUncountedPause)
 	}
 	if !res.Outcome.OK() && res.Outcome.Err != nil {
 		log.Printf("apps: run %s: step %s: %s: %v", x.row.ID, st.ID, res.Outcome.Reason, res.Outcome.Err)
