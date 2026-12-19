@@ -98,7 +98,7 @@ func TestDarwinDockerArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Run(context.Background(), fo, stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: 10 * time.Millisecond}); err != nil {
+	if _, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: 10 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Sweep(context.Background()); err != nil {

@@ -21,7 +21,7 @@ func TestNewValidatesLimits(t *testing.T) {
 		"cpus":      func(o *stepbox.Options) { o.CPUs = -1 },
 		"cpus frac": func(o *stepbox.Options) { o.CPUs = 0.001 },
 	} {
-		o := stepbox.Options{Docker: &fakeDocker{}, Image: "img", Instance: "TEST", DataDir: t.TempDir(), Network: "n"}
+		o := stepbox.Options{Docker: &fakeDocker{}, Image: "img", Instance: "TEST", DataDir: t.TempDir()}
 		edit(&o)
 		if _, err := stepbox.New(o); err == nil {
 			t.Errorf("%s: New accepted %+v", name, o)
@@ -42,7 +42,7 @@ func TestMemoryFromTheBoxLayer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.Run(context.Background(), fo, stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err == nil || len(f.byCmd("run")) != 0 {
+		if _, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err == nil || len(f.byCmd("run")) != 0 {
 			t.Errorf("memory %q: err %v, runs %d; want refused", bad, err, len(f.byCmd("run")))
 		}
 	}
@@ -52,7 +52,7 @@ func TestMemoryFromTheBoxLayer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Run(context.Background(), fo, stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err != nil {
+	if _, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := pairValues(f.byCmd("run")[0].args, "--memory"); !slices.Equal(got, []string{box.DefaultMemory}) {
@@ -72,13 +72,17 @@ func TestEnvAllowList(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = r.Run(context.Background(), fo, stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Env: env})
+		_, err = r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Env: env})
 		return f, err
 	}
 	for _, kv := range []string{
 		"PYTHONPATH=/evil", "PYTHONSTARTUP=/evil.py", "PYTHONHOME=/evil", "BASH_ENV=/evil.sh", "ENV=/evil.sh",
 		"LD_PRELOAD=/evil.so", "NODE_OPTIONS=--require=/evil", "PERL5OPT=-Mevil", "BASH_FUNC_x%%=() { :; }",
 		"HOME=/host/home", "PATH=/host/bin", "DOCKER_HOST=tcp://evil", "FOO=bar", "APP_PARAM_=x", "LC_=x",
+		// Proxy settings come only from the egress layer, through Step.Egress
+		// (D2 fix round 1, M4): never through the step's own env.
+		"HTTPS_PROXY=http://p", "HTTP_PROXY=http://p", "NO_PROXY=x", "https_proxy=http://p", "http_proxy=http://p", "no_proxy=x",
+		"NODE_USE_ENV_PROXY=1", "ALL_PROXY=http://p",
 	} {
 		if f, err := run(kv); err == nil || len(f.byCmd("run")) != 0 {
 			t.Errorf("%q: err %v; want the step refused", kv, err)
@@ -86,7 +90,6 @@ func TestEnvAllowList(t *testing.T) {
 	}
 	ok := []string{
 		"APP_PARAM_WINDOW_DAYS=30", "APP_PAID_DEMO_PER_RUN=20", "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC",
-		"HTTPS_PROXY=http://p", "HTTP_PROXY=http://p", "NO_PROXY=x", "https_proxy=http://p", "http_proxy=http://p", "no_proxy=x",
 		"CLAUDE_CODE_OAUTH_TOKEN=t", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 	}
 	f, err := run(ok...)
@@ -135,7 +138,7 @@ func TestExtraMountRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = r.Run(context.Background(), fo, stepbox.Step{Argv: []string{"/usr/local/bin/claude"}, Mounts: []box.Mount{m}})
+		_, err = r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/local/bin/claude"}, Mounts: []box.Mount{m}})
 		return err
 	}
 	for _, m := range []box.Mount{

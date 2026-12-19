@@ -670,3 +670,59 @@ func TestWrapDropsTrustDirEnvOnAndOff(t *testing.T) {
 		})
 	}
 }
+
+// CABundle is the trust bundle for a container started outside this package
+// (an app step box): the same file a session box mounts, "" with no extra CAs
+// (and no docker call), and the spawn's refusal when the configured CAs could
+// not be loaded, so a step never runs without the operator's trust.
+func TestCABundleForStepBoxes(t *testing.T) {
+	t.Run("off", func(t *testing.T) {
+		m, f := newTestManagerWithFake(t)
+		f.runHook = func(args []string) (string, bool, error) {
+			t.Errorf("no docker call with CAs off: %v", args)
+			return "", true, nil
+		}
+		if p, err := m.CABundle(context.Background()); p != "" || err != nil {
+			t.Fatalf("CABundle = %q, %v; want \"\", nil", p, err)
+		}
+	})
+	t.Run("on", func(t *testing.T) {
+		set := testCASet(t, "Corp Inspection Root")
+		m, f := newCAManager(t, set, nil)
+		d := &caDocker{imageID: "sha256:" + strings.Repeat("a", 64), base: []byte(fakeBase)}
+		d.serve(f)
+		p, err := m.CABundle(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := m.caBundle(context.Background())
+		if err != nil || p != want || p == "" {
+			t.Fatalf("CABundle = %q, want the session bundle %q (%v)", p, want, err)
+		}
+	})
+	t.Run("load error", func(t *testing.T) {
+		cause := errors.New("/etc/ca.pem: no such file")
+		m, f := newCAManager(t, extraca.Set{}, cause)
+		f.runHook = func(args []string) (string, bool, error) {
+			t.Errorf("no docker call when the CAs could not be loaded: %v", args)
+			return "", true, nil
+		}
+		p, err := m.CABundle(context.Background())
+		if !errors.Is(err, ErrBoxUnavailable) || p != "" {
+			t.Fatalf("CABundle = %q, %v; want ErrBoxUnavailable", p, err)
+		}
+	})
+	t.Run("waits for the box operations, bounded by ctx", func(t *testing.T) {
+		set := testCASet(t, "Corp Inspection Root")
+		m, f := newCAManager(t, set, nil)
+		(&caDocker{imageID: "sha256:" + strings.Repeat("a", 64), base: []byte(fakeBase)}).serve(f)
+		m.opMu.Lock()
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, err := m.CABundle(ctx)
+		m.opMu.Unlock()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("CABundle with opMu held = %v; want the ctx's deadline", err)
+		}
+	})
+}

@@ -200,3 +200,21 @@ func (m *Manager) extractBaseBundle(ctx context.Context, root *os.Root, imageID 
 	}
 	return b, nil
 }
+
+// CABundle is caBundle for a container this package does not start (an app
+// step box, internal/apps/stepbox), under opMu like a spawn: "" when no extra
+// CAs are configured (no docker call), and the spawn's refusal when they
+// could not be loaded.
+func (m *Manager) CABundle(ctx context.Context) (string, error) {
+	if m.opts.ExtraCAErr != nil {
+		return "", fmt.Errorf("%w: extra_ca_certs: %v", ErrBoxUnavailable, m.opts.ExtraCAErr)
+	}
+	if m.opts.ExtraCA.Empty() {
+		return "", nil
+	}
+	if err := m.lockOp(ctx); err != nil {
+		return "", err
+	}
+	defer m.opMu.Unlock()
+	return m.caBundle(ctx)
+}

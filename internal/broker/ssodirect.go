@@ -55,6 +55,7 @@ type ssoOutcome struct {
 	creds  Creds
 	status int
 	msg    string
+	row    Row // the minted row, when status is 200
 }
 
 // boxPending answers a request that ended before its flight did.
@@ -74,8 +75,11 @@ const boxPending = "CuliBox is still checking that this connection's SSO permiss
 // then ssoGateTimeout) and leaves the flight table when it ends; a passing
 // credential is cached first, so a retry after a dropped request is served
 // from the cache.
+//
+// step is nil for a session; for an app step it says what its rows and
+// refusals need (see ssoStep).
 func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, nonce string, ck connKey, scope string,
-	bnd config.AWSBinding, ack *awsprobe.Ack, now time.Time) {
+	bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) {
 	fk := ssoFlightKey{ck, nonce, scope}
 	b.mu.Lock()
 	if c, ok := b.cache[ck]; ok && c.nonce == nonce && c.scopeKey == scope && c.creds.Expiration.Sub(now) > refreshMargin {
@@ -93,7 +97,7 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 		}
 		if !b.allowMintLocked(ck, now) {
 			b.mu.Unlock()
-			b.recordDenied(Row{Time: now, SessionID: ck.sid, Profile: agent, ScopeHash: scope, Entry: ck.conn,
+			b.recordDenied(Row{Time: now, SessionID: ck.sid, Profile: agent, Tier: step.tier(), ScopeHash: scope, Entry: ck.conn,
 				Mode: config.AWSModeSSODirect, Outcome: OutcomeRateLimited})
 			replyErr(w, http.StatusTooManyRequests, fmt.Sprintf("more than %d credential mints in a minute; slow down", mintsPerMinute))
 			return
@@ -101,7 +105,7 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 		f = &ssoFlight{done: make(chan struct{})}
 		b.ssoFlights[fk] = f
 		b.ssoWG.Add(1) // under mu while !probeClosing: StopProbes' Wait sees it
-		go b.runSSOFlight(fk, f, agent, bnd, ack, now)
+		go b.runSSOFlight(fk, f, agent, bnd, ack, step, now)
 	}
 	f.waiters++
 	b.mu.Unlock()
@@ -127,12 +131,24 @@ func (b *Broker) serveSSODirect(w http.ResponseWriter, r *http.Request, agent, n
 // counted, only while the flight is still registered (a Forget of the session
 // removes it); either way every waiting request gets the outcome. The cache
 // write and the removal from the table are one critical section, so a request
-// either joins the flight or finds the cached credential.
-func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd config.AWSBinding, ack *awsprobe.Ack, now time.Time) {
+// either joins the flight or finds the cached credential. A step's credential
+// whose principal was removed during the flight is neither cached nor handed
+// out, and is audited as such, like the assume_role path (serveStep).
+func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) {
 	defer b.ssoWG.Done()
-	out := b.mintAndGate(fk.ck, agent, fk.scope, bnd, ack, now)
+	out := b.mintAndGate(fk.ck, agent, fk.scope, bnd, ack, step, now)
 	b.mu.Lock()
-	if b.ssoFlights[fk] == f {
+	var gone *Row
+	if step != nil && out.status == http.StatusOK && b.stepOf(fk.ck.sid) != step.sp {
+		// RemoveStep won (it unregisters, then forgets): nothing leaves.
+		if b.ssoFlights[fk] == f {
+			delete(b.ssoFlights, fk)
+		}
+		bad := out.row
+		bad.Outcome, bad.Expires, bad.Error = OutcomeSTSError, time.Time{}, whyStepGoneMint
+		gone = &bad
+		out = ssoOutcome{status: http.StatusForbidden, msg: stepDeniedReply}
+	} else if b.ssoFlights[fk] == f {
 		delete(b.ssoFlights, fk)
 		if out.status == http.StatusOK {
 			b.cache[fk.ck] = cached{creds: out.creds, nonce: fk.nonce, scopeKey: fk.scope}
@@ -144,6 +160,9 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd c
 	}
 	f.res = out
 	b.mu.Unlock()
+	if gone != nil {
+		b.record(*gone)
+	}
 	close(f.done)
 }
 
@@ -151,8 +170,8 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent string, bnd c
 // contexts of its own (never the request's). Every refusal is audited here;
 // the minted row is written only after the gate passed, and a credential
 // whose row cannot be written is withheld.
-func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBinding, ack *awsprobe.Ack, now time.Time) ssoOutcome {
-	row := Row{Time: now, SessionID: ck.sid, Profile: agent, ScopeHash: scope, Entry: ck.conn, Mode: config.AWSModeSSODirect}
+func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBinding, ack *awsprobe.Ack, step *ssoStep, now time.Time) ssoOutcome {
+	row := Row{Time: now, SessionID: ck.sid, Profile: agent, Tier: step.tier(), ScopeHash: scope, Entry: ck.conn, Mode: config.AWSModeSSODirect}
 	// Read from the host file, so every row of a mint names the account; a
 	// failure refuses below, once the mint has said what is wrong with the profile.
 	account, accErr := SSOAccountOf(context.Background(), bnd.SourceProfile)
@@ -210,7 +229,20 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 		hostMsg := gateRefusal(res)
 		// Only a named connection can carry an acknowledgement; the legacy
 		// inline binding never can, so it gets no acknowledge hint.
-		if ck.conn != "" && (adm.Stale || adm.Eligible) {
+		switch {
+		case ck.conn == "" || !(adm.Stale || adm.Eligible):
+		case step != nil:
+			// An app step: what fixes it is the app's own acceptance, given
+			// by reconfirming the app; re-acknowledging on the Credentials
+			// screen alone would lapse every app's acceptance of the
+			// connection and fix none.
+			status = http.StatusForbidden
+			if step.credsAck != nil && awsprobe.AdmitSSO(res, step.credsAck).OK {
+				boxMsg, hostMsg = boxStepNeedsAppAck, stepAppAckPrefix+hostMsg
+			} else {
+				boxMsg, hostMsg = boxStepNeedsCredsAck, stepCredsAckPrefix+hostMsg
+			}
+		default:
 			status, boxMsg = http.StatusForbidden, boxNeedsAck
 			if adm.Stale {
 				hostMsg = ackStalePrefix + hostMsg
@@ -221,7 +253,7 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 		return b.refuse(row, OutcomeDeniedNotReadOnly, status, boxMsg, hostMsg)
 	}
 	if adm.UnderAck {
-		row.FullAccess = gateRefusal(res) // bounded by maxGateErrLen; the outcome stays minted
+		row.FullAccess = step.note() + gateRefusal(res) // bounded by maxGateErrLen (the note fits the row's slack); the outcome stays minted
 	}
 
 	row.Outcome, row.Expires = OutcomeMinted, c.Expiration
@@ -233,7 +265,7 @@ func (b *Broker) mintAndGate(ck connKey, agent, scope string, bnd config.AWSBind
 		return ssoOutcome{status: http.StatusServiceUnavailable,
 			msg: "CuliBox could not audit this credential, so it was not issued; retry shortly"}
 	}
-	return ssoOutcome{status: http.StatusOK, creds: c} // no base-role re-probe: there is no agent role to probe
+	return ssoOutcome{status: http.StatusOK, creds: c, row: row} // no base-role re-probe: there is no agent role to probe
 }
 
 // refuse audits a refused flight (Stats.LastError and the row carry hostMsg)
@@ -253,6 +285,53 @@ const (
 		awsprobe.AckSeedHint + "); see the CuliBox audit log on the host"
 	boxNotSSO = "CuliBox refused: this connection's source profile is not usable for the SSO role directly (it needs an sso_account_id); see the CuliBox audit log on the host"
 )
+
+// An app step's refusals for a permission set an acknowledgement could
+// cover. Static, like the session ones.
+const (
+	// The connection's acknowledgement covers the set; this app has not
+	// accepted it (or accepted an earlier one).
+	boxStepNeedsAppAck = "CuliBox refused: this connection's SSO permission set is not read-only and this app has not accepted its full access; reconfirm the app on the project page to accept it; see the CuliBox audit log on the host"
+	stepAppAckPrefix   = "not accepted by this app, reconfirm the app on the project page to accept its full access: "
+	// No acknowledgement covers the set: none yet, or the set is wider than
+	// the one acknowledged.
+	boxStepNeedsCredsAck = "CuliBox refused: this connection's SSO permission set is not read-only and no full-access acknowledgement covers it; acknowledge it on the host's Credentials screen (" +
+		awsprobe.AckSeedHint + "), then reconfirm the app on the project page; see the CuliBox audit log on the host"
+	stepCredsAckPrefix = "no full-access acknowledgement covers it, acknowledge it on the Credentials screen (" + awsprobe.AckSeedHint + "), then reconfirm the app on the project page: "
+)
+
+// ssoStep is what an sso_direct flight of an app step carries; nil for a
+// session.
+type ssoStep struct {
+	// ackNote starts the minted row's FullAccess when the credential leaves
+	// under the instance's own acceptance ("app acknowledgement <digest>: ");
+	// "" when there is none.
+	ackNote string
+	// credsAck is the connection's Credentials-screen acknowledgement as
+	// granted (nil: none). Never used to admit: only to tell the person
+	// which fix applies.
+	credsAck *awsprobe.Ack
+	// sp is the principal the flight mints for: a flight that ends after it
+	// is no longer the registered one hands nothing out.
+	sp *stepPrincipal
+}
+
+// tier is the tier a step's rows carry themselves ("" for a session: the
+// recorder's lookup fills it).
+func (s *ssoStep) tier() string {
+	if s == nil {
+		return ""
+	}
+	return TierBox
+}
+
+// note starts a minted row's FullAccess under the instance's acceptance.
+func (s *ssoStep) note() string {
+	if s == nil {
+		return ""
+	}
+	return s.ackNote
+}
 
 // Host-side prefixes of a refusal an acknowledgement could (not) cover.
 const (

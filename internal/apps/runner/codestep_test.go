@@ -67,6 +67,8 @@ type rig struct {
 	data  string
 	inst  string // instance folder
 	box   *fakeBox
+	eg    *fakeEgress
+	br    *fakeBroker
 	st    *store.Store
 	exec  *CodeExecutor
 	app   *catalog.App
@@ -120,7 +122,10 @@ func newFirstRig(t *testing.T) *rig {
 	}
 	b := &fakeBox{Runner: sb}
 	r := &rig{t: t, data: data, inst: filepath.Join(data, "apps", testInst), box: b, st: st, app: app, now: now, instr: in}
-	r.exec = NewCodeExecutor(b, st, data, func() time.Time { return now })
+	r.eg = newFakeEgress()
+	r.exec = NewCodeExecutor(b, st, r.eg, data, func() time.Time { return now })
+	r.br = newFakeBroker()
+	r.exec.broker = r.br
 	b.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) { return stepbox.Result{}, nil }
 	return r
 }

@@ -588,3 +588,24 @@ func (m *Manager) pruneOrphanMarkers() []error {
 	}
 	return errs
 }
+
+// IsStepName reports whether s is an app step box name (apps D13, R2):
+// "ab-step-" plus 16 lowercase hex digits. It is never a session box name
+// (IsBoxName), so reclaim, list and sweep code that selects session boxes
+// never takes a step box for one. Like IsBoxName, it is the check a name
+// passes before it becomes a path component on the host.
+func IsStepName(s string) bool {
+	h, ok := strings.CutPrefix(s, StepNamePrefix)
+	if !ok || len(h) != 16 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		if c := h[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// StepNamePrefix is the prefix of every app step box name (IsStepName).
+const StepNamePrefix = "ab-step-"

@@ -81,7 +81,7 @@ func TestArgvShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	argv := []string{"/usr/local/bin/claude", "-p", "--model", "sonnet"}
-	res, err := r.Run(context.Background(), fo, stepbox.Step{
+	res, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet,
 		Argv: argv,
 		Env: []string{
 			"APP_PARAM_NOTE=sekret-value", "CLAUDE_CODE_OAUTH_TOKEN=tok-sekret",
@@ -214,7 +214,7 @@ func TestArgvShapeCodeStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Run(context.Background(), fo, stepbox.Step{
+	if _, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet,
 		Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"},
 	}); err != nil {
 		t.Fatal(err)
@@ -235,7 +235,7 @@ func TestArgvShapeCodeStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.Run(context.Background(), fo2, stepbox.Step{
+	_, err = r.Run(context.Background(), fo2, stepbox.Step{Network: testNet,
 		Argv:   []string{"/usr/bin/python3", "app/scripts/collect.py"},
 		Mounts: []box.Mount{{Host: fo2.Dir(), Box: "/x"}},
 	})
@@ -247,7 +247,7 @@ func TestArgvShapeCodeStep(t *testing.T) {
 // No egress network, no step: it must never run on the default bridge.
 func TestNoNetworkRefused(t *testing.T) {
 	f := &fakeDocker{}
-	r, _ := newRunner(t, f, func(o *stepbox.Options) { o.Network = "" })
+	r, _ := newRunner(t, f, nil)
 	fo, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestMountOutsideSharesRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	outside := t.TempDir()
-	_, err = r.Run(context.Background(), fo, stepbox.Step{
+	_, err = r.Run(context.Background(), fo, stepbox.Step{Network: testNet,
 		Argv:   []string{"/usr/local/bin/claude"},
 		Mounts: []box.Mount{{Host: outside, Box: "/home/agent/x"}},
 	})
@@ -293,7 +293,7 @@ func TestTimeoutRemoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.Run(context.Background(), fo, stepbox.Step{
+	res, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet,
 		Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}, Timeout: 30 * time.Millisecond,
 	})
 	if err != nil {
@@ -324,7 +324,7 @@ func TestCallerDeadlineIsTimeout(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	res, err := r.Run(ctx, fo, stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}})
+	res, err := r.Run(ctx, fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}})
 	if err != nil || res.Fail != stepbox.FailTimeout || res.Stopped {
 		t.Fatalf("res %+v err %v, want timeout, not stopped", res, err)
 	}
@@ -346,7 +346,7 @@ func TestCancelRemoves(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, cancel)
-	res, err := r.Run(ctx, fo, stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}})
+	res, err := r.Run(ctx, fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestExitCodeAndStdout(t *testing.T) {
 		t.Fatal(err)
 	}
 	var live bytes.Buffer
-	res, err := r.Run(context.Background(), fo, stepbox.Step{
+	res, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet,
 		Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"},
 		Live: func(rd io.Reader) { _, _ = io.Copy(&live, rd) },
 	})
@@ -395,7 +395,7 @@ func TestExitCodeAndStdout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, err := r2.Run(context.Background(), fo2, stepbox.Step{Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err != nil || res.ExitCode != 0 || res.Fail != "" {
+	if res, err := r2.Run(context.Background(), fo2, stepbox.Step{Network: testNet, Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"}}); err != nil || res.ExitCode != 0 || res.Fail != "" {
 		t.Fatalf("exit 0: %+v %v", res, err)
 	}
 	if len(f2.byCmd("rm")) != 0 {
@@ -429,7 +429,7 @@ func TestStdoutCapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var seen int64
-	res, err := r.Run(context.Background(), fo, stepbox.Step{
+	res, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet,
 		Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"},
 		Live: func(rd io.Reader) { seen, _ = io.Copy(io.Discard, rd) },
 	})
@@ -472,7 +472,7 @@ func TestLiveReaderMayStopEarly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.Run(context.Background(), fo, stepbox.Step{
+	res, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet,
 		Argv: []string{"/usr/bin/python3", "app/scripts/collect.py"},
 		Live: func(rd io.Reader) { _, _ = rd.Read(make([]byte, 10)) },
 	})
@@ -568,7 +568,7 @@ func TestStepFolderOwnerAndModes(t *testing.T) {
 			t.Errorf("%s: %v %v, want 0700", d, st, err)
 		}
 	}
-	if _, err := r.Run(context.Background(), fo, stepbox.Step{Argv: []string{"/usr/local/bin/claude"}}); err != nil {
+	if _, err := r.Run(context.Background(), fo, stepbox.Step{Network: testNet, Argv: []string{"/usr/local/bin/claude"}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := pairValues(f.byCmd("run")[0].args, "--user"); !slices.Equal(got, []string{box.BoxUser()}) {

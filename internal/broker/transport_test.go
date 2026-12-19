@@ -57,11 +57,12 @@ func TestListenLinuxUnixSocket(t *testing.T) {
 	ep2.Listener.Close()
 }
 
-// 84 + 24 = 108: the per-box socket path would not fit in sun_path. Startup
+// 80 + 28 = 108: a step box's socket path (<root>/broker/b/<16 hex>/s) would
+// not fit in sun_path, though a session box's (80 + 24 = 104) would. Startup
 // refuses (fail closed, clear error) instead of listening on a shared socket
 // only: a bound session would then get no credentials at all, silently.
 func TestListenLinuxRefusesAStateRootTooLongForPerBoxSockets(t *testing.T) {
-	root := rootOfLen(t, 84)
+	root := rootOfLen(t, 80)
 	ep, err := Listen("linux", root, 9071, proxyline.Key{})
 	if err == nil {
 		ep.Listener.Close()
@@ -76,12 +77,12 @@ func TestListenLinuxRefusesAStateRootTooLongForPerBoxSockets(t *testing.T) {
 	// One byte shorter fits, on Linux: darwin's sun_path is 104 bytes and its
 	// broker listens on TCP (transport.go), so the Linux layout cannot bind there.
 	if runtime.GOOS != "linux" {
-		t.Log("skip the 83 byte bind: sun_path is shorter on " + runtime.GOOS + " and the per-box sockets are Linux-only")
+		t.Log("skip the 79 byte bind: sun_path is shorter on " + runtime.GOOS + " and the per-box sockets are Linux-only")
 		return
 	}
-	ok, err := Listen("linux", rootOfLen(t, 83), 9071, proxyline.Key{})
+	ok, err := Listen("linux", rootOfLen(t, 79), 9071, proxyline.Key{})
 	if err != nil {
-		t.Fatalf("an 83 byte state root must work: %v", err)
+		t.Fatalf("a 79 byte state root must work: %v", err)
 	}
 	ok.Listener.Close()
 }

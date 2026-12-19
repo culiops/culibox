@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -63,15 +64,15 @@ const (
 // box as an idle session box or read it as a box holding every folder (the same
 // reason box.LabelCAScratch is its own key).
 const (
-	NamePrefix = "ab-step-"
+	NamePrefix = box.StepNamePrefix
 	LabelStep  = "culibox.app-step"
 	LabelOwner = "culibox.app-step.instance"
 )
 
-var nameRE = regexp.MustCompile(`^` + NamePrefix + `[0-9a-f]{16}$`)
-
-// IsName reports whether s is a step box name this package makes.
-func IsName(s string) bool { return nameRE.MatchString(s) }
+// IsName reports whether s is a step box name this package makes: the box
+// layer's own check (box.IsStepName), so the broker's per-box socket takes
+// the same names (R2).
+func IsName(s string) bool { return box.IsStepName(s) }
 
 // CommandArgv is a code step's (or a migrate) command as the step box runs it:
 // the tool by its image path (manifest.ResolveArgv) and its one app file under
@@ -115,7 +116,7 @@ func mountArg(m mount) string {
 // through its env, never argv, which ps shows to every user of the host).
 // --rm removes the box when it ends; a box that did not end cleanly is removed
 // by name (Run) or by the sweep.
-func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNames []string, stdin bool, runtime string, argv []string) []string {
+func (r *Runner) runArgs(name, network, appInstance, memory string, mounts []mount, envNames []string, stdin bool, runtime string, argv []string) []string {
 	// --log-driver none: the daemon keeps no copy of the step's output (a
 	// json-file log would grow on the docker disk, shared with every box,
 	// while a runaway step prints); the runner reads it from the CLI.
@@ -127,7 +128,7 @@ func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNa
 		"--name", name,
 		"--label", LabelStep+"="+appInstance,
 		"--label", LabelOwner+"="+r.opts.Instance,
-		"--network", r.opts.Network,
+		"--network", network,
 	)
 	for _, h := range r.opts.AddHosts {
 		args = append(args, "--add-host", h)
@@ -153,7 +154,9 @@ func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNa
 // ending in "*" (the name must be longer than the prefix). It is an
 // allow-list, not a strip list: the engine sets a step's env itself, so a
 // name not on it is a mistake and refuses the step. Tasks that hand a step a
-// new name add it here (C3/C4/D2). HOME and PATH are deliberately absent: the
+// new name add it here (C3/C4). Proxy settings are deliberately absent: the
+// egress layer's env, the proxy of the step's own principal, comes only
+// through Step.Egress (D2). HOME and PATH are deliberately absent: the
 // image sets both, and in the docker CLI's env (where the values travel) they
 // would steer the CLI itself (its contexts under $HOME/.docker, its helpers on
 // PATH). The CA names are absent too: Run alone sets them, to the mounted
@@ -161,7 +164,6 @@ func (r *Runner) runArgs(name, appInstance, memory string, mounts []mount, envNa
 var EnvAllow = append([]string{
 	"APP_PARAM_*", "APP_PAID_*",
 	"LANG", "LC_*", "TZ",
-	"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
 }, claudeEnv...)
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -183,12 +185,30 @@ func envAllowed(n string) bool {
 	return false
 }
 
+// egressEnvRefused reports why a name of Step.Egress is refused, or "". The
+// egress list is not bound by EnvAllow (the egress layer decides its names),
+// but its values reach the docker CLI's env like every other: HOME, PATH and
+// DOCKER_* would steer the CLI itself (its daemon, contexts and helpers), and
+// the trust names are Run's alone.
+func egressEnvRefused(n string) string {
+	switch {
+	case !envNameRE.MatchString(n):
+		return "is not an env name"
+	case n == "HOME" || n == "PATH" || strings.HasPrefix(n, "DOCKER_"):
+		return "would steer the docker CLI"
+	case slices.Contains(extraca.DeniedEnvNames, n):
+		return "is a trust bundle name"
+	}
+	return ""
+}
+
 // stepEnv checks env (NAME=VALUE) for a step: the CA names are dropped and
 // then set to the mounted bundle when ca is on; every other name must be on
-// EnvAllow, or the step is refused. It returns the sorted unique names (for
+// EnvAllow, or the step is refused. The egress entries follow, each name
+// checked by egressEnvRefused only. It returns the sorted unique names (for
 // -e) and the NAME=VALUE list for the docker CLI's env (a later value of a name
-// wins, as in exec).
-func stepEnv(env []string, ca bool) (names, values []string, err error) {
+// wins, as in exec, so an egress value wins over a step one).
+func stepEnv(env, egress, brokerEnv []string, ca bool) (names, values []string, err error) {
 	denied := map[string]bool{}
 	for _, n := range extraca.DeniedEnvNames {
 		denied[n] = true
@@ -204,6 +224,31 @@ func stepEnv(env []string, ca bool) (names, values []string, err error) {
 		}
 		if !envAllowed(n) {
 			return nil, nil, fmt.Errorf("step env name %q is not on the step allow-list", n)
+		}
+		values = append(values, kv)
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, kv := range egress {
+		n, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			return nil, nil, fmt.Errorf("step egress env entry is not NAME=VALUE")
+		}
+		if why := egressEnvRefused(n); why != "" {
+			return nil, nil, fmt.Errorf("step egress env name %q %s", n, why)
+		}
+		values = append(values, kv)
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, kv := range brokerEnv {
+		n, _, ok := strings.Cut(kv, "=")
+		if !ok || !slices.Contains(BrokerEnvNames, n) {
+			return nil, nil, fmt.Errorf("step broker env entry %q is not one of %q", n, BrokerEnvNames)
 		}
 		values = append(values, kv)
 		if !seen[n] {

@@ -675,9 +675,13 @@ func (a *Audit) SessionIDs() ([]string, error) {
 type tierRecorder struct {
 	Recorder
 	lookup Lookup
+	step   func(sid string) string // an app step principal's tier ("" when sid is none)
 }
 
 func (t tierRecorder) Record(r Row) error {
+	if r.Tier == "" && r.SessionID != "" && t.step != nil {
+		r.Tier = t.step(r.SessionID)
+	}
 	if r.Tier == "" && r.SessionID != "" && t.lookup != nil {
 		if sv, ok := t.lookup(r.SessionID); ok {
 			switch {

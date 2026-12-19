@@ -93,6 +93,7 @@ func sub(args []string) string {
 }
 
 const (
+	testNet = "agent-box-egress-test"
 	runID   = "0123456789abcdef"
 	appInst = "fedcba9876543210"
 )
@@ -105,7 +106,6 @@ func newRunner(t *testing.T, f *fakeDocker, edit func(*stepbox.Options)) (*stepb
 		Image:    "culiops/agent-box:base",
 		Instance: "TEST",
 		DataDir:  data,
-		Network:  "agent-box-egress-test",
 		Now:      time.Now,
 	}
 	if edit != nil {

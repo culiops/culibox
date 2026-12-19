@@ -577,3 +577,64 @@ func TestPerBoxSocketLogsOnceWhenTheCapIsHit(t *testing.T) {
 		t.Fatalf("log = %q, want it once per box", l)
 	}
 }
+
+// stepBx is an app step box (apps D13). R2: it gets its own per-box socket,
+// in a directory keyed on its whole 16 hex, so it never shares one with a
+// session box whose 12 hex it ends with.
+const stepBx = "ab-step-cdef0123456789ab"
+
+func TestAcquireTakesAStepBoxByItsWholeHex(t *testing.T) {
+	root := shortDir(t)
+	s, log := startedBoxSockets(t, root)
+	m, err := s.Acquire(stepBx)
+	if err != nil {
+		t.Fatalf("Acquire(%q): %v", stepBx, err)
+	}
+	dir := filepath.Join(root, "broker", "b", "cdef0123456789ab")
+	if want := (box.Mount{Host: dir, Box: SockBoxDir}); m != want {
+		t.Fatalf("mount = %+v, want %+v", m, want)
+	}
+	// The session box whose name ends in the same 12 hex keeps its own socket.
+	ms, err := s.Acquire(bx)
+	if err != nil || ms.Host == m.Host {
+		t.Fatalf("session box mount %+v, %v; want its own directory, not %s", ms, err, m.Host)
+	}
+	if body, err := getOver(filepath.Join(dir, "s")); err != nil || body != stepBx {
+		t.Fatalf("GET over the step box's socket = %q, %v; want the step box name", body, err)
+	}
+	if log.count() != 2 {
+		t.Fatalf("serve called %d times, want 2", log.count())
+	}
+	for _, bad := range []string{"ab-step-cdef0123456789a", "ab-step-cdef0123456789abc", "ab-step-CDEF0123456789AB",
+		"ab-step-../../../../etc/x", "ab-step-cdef0123456789ab/x"} {
+		if m, err := s.Acquire(bad); err == nil {
+			t.Errorf("Acquire(%q) = %+v, want an error", bad, m)
+		}
+	}
+}
+
+// A step box is gone when its socket is released (the runner releases it
+// after docker run --rm returned) and its name is never used again, so the
+// last release removes its directory too; a session box's stays.
+func TestReleaseOfAStepBoxRemovesItsDirectory(t *testing.T) {
+	root := shortDir(t)
+	s, _ := startedBoxSockets(t, root)
+	for _, n := range []string{stepBx, stepBx, bx} {
+		if _, err := s.Acquire(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(root, "broker", "b", "cdef0123456789ab")
+	s.Release(stepBx)
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("the step box's directory went while a reference is held: %v", err)
+	}
+	s.Release(stepBx)
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("step box directory after the last release: %v, want it gone", err)
+	}
+	s.Release(bx)
+	if fi, err := os.Stat(filepath.Dir(perBoxSock(root, bx))); err != nil || !fi.IsDir() {
+		t.Fatalf("the session box's directory must stay: %v", err)
+	}
+}

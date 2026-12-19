@@ -162,6 +162,30 @@ func DataReadDenies() []string { return slices.Clone(dataReadDenies) }
 // S3ExpressReadOnlySessionObjectAccess); action name from AWS's catalog.
 const s3ExpressSession = "s3express:CreateSession"
 
+// s3ObjectReadDenies are the S3 object reads the investigate scope denies
+// outside s3_read, and directory bucket sessions everywhere.
+var s3ObjectReadDenies = []string{"s3:GetObject", "s3:GetObjectVersion", s3ExpressSession}
+
+// kmsDecrypt is denied unless S3 asks for it (kms:ViaService).
+const kmsDecrypt = "kms:Decrypt"
+
+// DeniedByScope reports whether the investigate scope's Deny blocks, which
+// the allow-list session policy of an app step keeps (R1), name action (AWS
+// action names are case-insensitive): the data reads, kms:Decrypt, the S3
+// object reads and s3express:CreateSession. An app that declares one would
+// get AccessDenied at run time for most or all resources, so the manifest
+// check refuses it at load (D3 review m2).
+func DeniedByScope(action string) bool {
+	for _, list := range [][]string{dataReadDenies, s3ObjectReadDenies, {kmsDecrypt}} {
+		for _, d := range list {
+			if strings.EqualFold(d, action) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // investigateStatements are the "investigate" scope's statements, in order:
 // Allow *, then S3 object reads outside the allowlist (directory bucket
 // sessions everywhere), secret/parameter values, DynamoDB items, and KMS
@@ -170,7 +194,7 @@ func investigateStatements(partition string, s3Read []string) ([]statement, erro
 	if !partitionRe.MatchString(partition) {
 		return nil, fmt.Errorf("session policy: partition %q is not aws, aws-cn or aws-us-gov", partition)
 	}
-	s3 := statement{Effect: "Deny", Action: []string{"s3:GetObject", "s3:GetObjectVersion", s3ExpressSession}}
+	s3 := statement{Effect: "Deny", Action: slices.Clone(s3ObjectReadDenies)}
 	if len(s3Read) == 0 {
 		s3.Resource = "*"
 	}
@@ -190,7 +214,7 @@ func investigateStatements(partition string, s3Read []string) ([]statement, erro
 		{Effect: "Allow", Action: "*", Resource: "*"},
 		s3,
 		{Effect: "Deny", Action: dataReadDenies, Resource: "*"},
-		{Effect: "Deny", Action: "kms:Decrypt", Resource: "*",
+		{Effect: "Deny", Action: kmsDecrypt, Resource: "*",
 			Condition: map[string]any{"StringNotLike": map[string]string{"kms:ViaService": "s3.*.amazonaws.com"}}},
 	}, nil
 }
@@ -207,6 +231,9 @@ func marshalPolicy(st []statement, what string) (string, error) {
 		return "", err
 	}
 	if len(b) > MaxPolicyChars {
+		if what == allowListWhat {
+			return "", &allowSizeError{n: len(b)}
+		}
 		if what == "elevated session policy" {
 			return "", &sizeError{n: len(b)}
 		}

@@ -202,6 +202,104 @@ func TestValidate(t *testing.T) {
 		{"aws action no colon", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "GetCostAndUsage" }, []string{`source "demo"`, "aws.actions[0]"}},
 		{"aws action space", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "ce:Get Cost" }, []string{`source "demo"`, "aws.actions[0]"}},
 		{"aws no actions", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions = nil }, []string{`source "demo"`, "aws.actions"}},
+		// D3 review m2: an action the allow-list policy's Deny blocks (the
+		// investigate scope's) deny anyway fails at load, not at run time.
+		{"aws action data read", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[1] = "secretsmanager:GetSecretValue"
+		}, []string{`source "demo"`, "aws.actions[1]", "secretsmanager:GetSecretValue", "denied"}},
+		{"aws action ssm value", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "ssm:GetParametersByPath"
+		}, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action dynamodb item", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "dynamodb:Scan" }, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action kms decrypt", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "kms:Decrypt" }, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action s3 object read", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].AWS.Actions[0] = "s3:GetObject" }, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action s3 object version", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "s3:GetObjectVersion"
+		}, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action s3express session", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "s3express:CreateSession"
+		}, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action denied any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "secretsmanager:getSecretValue"
+		}, []string{`source "demo"`, "aws.actions[0]", "denied"}},
+		{"aws action assume role", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:AssumeRole"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action assume role web identity", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:AssumeRoleWithWebIdentity"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action assume role saml", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:AssumeRoleWithSAML"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action assume role any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:assumeRole"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action assume root", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:AssumeRoot"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action federation token", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:GetFederationToken"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action federation token any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "sts:getFederationToken"
+		}, []string{`source "demo"`, "aws.actions[0]", "action limits"}},
+		{"aws action iam CreateAccessKey", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateAccessKey"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam CreateLoginProfile", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateLoginProfile"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam UpdateLoginProfile", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:UpdateLoginProfile"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam CreateServiceSpecificCredential", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateServiceSpecificCredential"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam PutRolePolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:PutRolePolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam AttachRolePolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:AttachRolePolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam UpdateAssumeRolePolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:UpdateAssumeRolePolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam PutUserPolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:PutUserPolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam AttachUserPolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:AttachUserPolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam CreatePolicyVersion", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreatePolicyVersion"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam SetDefaultPolicyVersion", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:SetDefaultPolicyVersion"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam PassRole", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:PassRole"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam CreateRole", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateRole"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam CreateUser", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:CreateUser"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam AddUserToGroup", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:AddUserToGroup"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam PutGroupPolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:PutGroupPolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam AttachGroupPolicy", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:AttachGroupPolicy"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam UpdateAccessKey", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:UpdateAccessKey"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
+		{"aws action iam any case", func(t *testing.T, m *Manifest, f fstest.MapFS) {
+			m.Sources["demo"].AWS.Actions[0] = "iam:passrole"
+		}, []string{`source "demo"`, "aws.actions[0]", "do not bound"}},
 		{"paid usd zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.USDPerRequest = 0 }, []string{`source "demo"`, "paid_api.usd_per_request"}},
 		{"paid run requests zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.PerRunRequests = 0 }, []string{`source "demo"`, "paid_api.per_run_requests"}},
 		{"paid month zero", func(t *testing.T, m *Manifest, f fstest.MapFS) { m.Sources["demo"].PaidAPI.PerMonthUSD = 0 }, []string{`source "demo"`, "paid_api.per_month_usd"}},
@@ -297,7 +395,7 @@ func TestValidateAcceptsTypicalRequestsAtTheRunCap(t *testing.T) {
 func TestValidateAcceptsWildcardHostAndOtherTools(t *testing.T) {
 	m, files := loadFixture(t)
 	demo := m.Sources["demo"]
-	demo.Egress = []string{"*.amazonaws.com", "api.example.org"}
+	demo.Egress = []string{"*.example.com", "api.example.org"}
 	m.Sources["demo"] = demo
 	files["scripts/report.sh"] = &fstest.MapFile{Data: []byte("echo ok\n")}
 	files["scripts/q.sql"] = &fstest.MapFile{Data: []byte("select 1;\n")}
@@ -692,6 +790,83 @@ func TestValidModel(t *testing.T) {
 	for m, want := range map[string]bool{"sonnet": true, "claude-sonnet-4-5[1m]": true, "": false, "-x": false, "Sonnet": false, "a_b": false} {
 		if got := ValidModel(m); got != want {
 			t.Errorf("ValidModel(%q) = %v, want %v", m, got, want)
+		}
+	}
+}
+
+// The identity class rule (awsscope.IdentityActionAllowed) refuses, at load,
+// every write in an identity service and all of sts but two calls, in any
+// case (I2): the slice D review's examples, the role-chaining and token
+// calls, the af28da2e list, and reads not named Get/List/Describe.
+func TestValidateRefusesIdentityWrites(t *testing.T) {
+	for _, a := range []string{
+		"iam:UploadSSHPublicKey", "iam:ResetServiceSpecificCredential", "iam:UploadSigningCertificate",
+		"iam:DeleteRolePermissionsBoundary", "iam:PutRolePermissionsBoundary", "iam:DetachRolePolicy", "iam:DeleteRolePolicy",
+		"iam:CreateOpenIDConnectProvider", "iam:CreateSAMLProvider", "iam:CreateVirtualMFADevice", "iam:EnableMFADevice",
+		"sso:CreateAccountAssignment", "sso:PutInlinePolicyToPermissionSet", "identitystore:CreateGroupMembership",
+		"organizations:CreateAccount", "organizations:AttachPolicy", "organizations:InviteAccountToOrganization",
+		"sso-directory:CreateUser", "rolesanywhere:CreateTrustAnchor", "cognito-idp:AdminSetUserPassword",
+		"cognito-identity:SetIdentityPoolRoles", "cognito-sync:SetIdentityPoolConfiguration",
+		"iam:CreateAccessKey", "iam:PassRole", "iam:PutRolePolicy", "iam:CreatePolicyVersion",
+		"sts:AssumeRole", "sts:AssumeRoleWithWebIdentity", "sts:AssumeRoleWithSAML", "sts:AssumeRoot",
+		"sts:GetFederationToken", "sts:GetSessionToken", "sts:GetWebIdentityToken", "sts:GetServiceBearerToken",
+		"sts:DecodeAuthorizationMessage", "iam:GenerateCredentialReport", "iam:SimulatePrincipalPolicy",
+		"cognito-identity:GetCredentialsForIdentity", "cognito-identity:GetOpenIdToken",
+		"cognito-identity:GetOpenIdTokenForDeveloperIdentity", "cognito-idp:GetTokensFromRefreshToken", "sso:GetRoleCredentials",
+		"cognito-idp:DescribeUserPoolClient", "cognito-idp:DescribeIdentityProvider",
+		"cognito-idp:GetIdentityProviderByIdentifier", "cognito-idp:ListUserPoolClientSecrets",
+		"sso-oauth:CreateToken", "sso-oauth:CreateTokenWithIAM", "sso-oauth:RegisterClient", "sso-oauth:StartDeviceAuthorization",
+	} {
+		for _, v := range []string{a, strings.ToLower(a)} {
+			m, files := loadFixture(t)
+			m.Sources["demo"].AWS.Actions[0] = v
+			err := Validate(m, files)
+			if err == nil || !strings.Contains(err.Error(), "aws.actions[0]") || !strings.Contains(err.Error(), "may only read") {
+				t.Errorf("%s: Validate = %v, want refused by the identity rule", v, err)
+			}
+		}
+	}
+}
+
+// The identity reads and the two sts calls stay, and so does Cost Explorer.
+func TestValidateKeepsReadOnlySTSActions(t *testing.T) {
+	for _, a := range []string{"sts:GetCallerIdentity", "sts:GetAccessKeyInfo", "iam:GetRole", "iam:ListRoles", "iam:ListAccessKeys",
+		"organizations:ListAccounts", "organizations:DescribeOrganization", "ce:GetCostAndUsage", "ce:GetCostForecast"} {
+		m, files := loadFixture(t)
+		m.Sources["demo"].AWS.Actions[0] = a
+		if err := Validate(m, files); err != nil {
+			t.Errorf("%s: %v", a, err)
+		}
+	}
+}
+
+// A wildcard on or under a multi-tenant cloud suffix reaches hosts anyone can
+// own (a bucket, a function, a page): refused (m3). Exact hosts under those
+// suffixes, and wildcards elsewhere, stay.
+func TestValidateRefusesMultiTenantWildcards(t *testing.T) {
+	for _, h := range []string{
+		"*.amazonaws.com", "*.amazonaws.com.cn", "*.cloudfront.net", "*.s3.amazonaws.com", "*.googleapis.com",
+		"*.appspot.com", "*.windows.net", "*.azurewebsites.net", "*.cloudapp.net", "*.herokuapp.com", "*.github.io",
+		"*.pages.dev", "*.workers.dev", "*.vercel.app", "*.netlify.app", "*.firebaseapp.com", "*.web.app",
+		"*.r2.dev", "*.azureedge.net",
+		// Under a suffix: still anyone's bucket or blob.
+		"*.s3.us-east-1.amazonaws.com", "*.us-east-1.amazonaws.com", "*.blob.core.windows.net", "*.storage.googleapis.com",
+	} {
+		m, files := loadFixture(t)
+		m.Sources["demo"].Egress[0] = h
+		err := Validate(m, files)
+		if err == nil || !strings.Contains(err.Error(), "egress[0]") || !strings.Contains(err.Error(), "multi-tenant") {
+			t.Errorf("%s: Validate = %v, want refused as a multi-tenant wildcard", h, err)
+		}
+	}
+	for _, h := range []string{
+		"ce.us-east-1.amazonaws.com", "sts.amazonaws.com", "s3.amazonaws.com", "www.googleapis.com", "example.github.io",
+		"*.example.com", "*.api.example.net", "*.notamazonaws.com",
+	} {
+		m, files := loadFixture(t)
+		m.Sources["demo"].Egress[0] = h
+		if err := Validate(m, files); err != nil {
+			t.Errorf("%s: %v", h, err)
 		}
 	}
 }

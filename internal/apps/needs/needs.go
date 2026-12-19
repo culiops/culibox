@@ -55,6 +55,11 @@ type AWSConn struct {
 	Kind      string // KindAssumeRole | KindSSODirect
 	AccountID string // 12 digits
 	Region    string
+	// FullAccessAck is the digest (awsprobe.Ack.Digest) of the full-access
+	// acknowledgement the Credentials screen holds for an sso_direct
+	// connection, "" for none. One that is set says the permission set is
+	// known to be wider than read-only.
+	FullAccessAck string
 }
 
 // Egress is the project's egress ceiling, by the proxy's own rule (R13): an
@@ -125,6 +130,13 @@ type SourceState struct {
 	// for sso_direct (§8 layer 2 known limit). Meaningful when AWS is true:
 	// "not narrowed" is AWS && !Narrowed.
 	Narrowed bool
+	// AckRequired: the source's sso_direct connection is known to be wider
+	// than read-only (it has a full-access acknowledgement), so the app's
+	// unattended steps get it only if this instance accepts that, on its own
+	// (the UI's checkbox). Acked: it does, for the connection's current
+	// acknowledgement.
+	AckRequired bool
+	Acked       bool
 }
 
 // Pick asks the person to choose one connection for a source.
@@ -152,6 +164,10 @@ type Resolution struct {
 	Hosts   []string // hosts reached (sources that are on, plus AgentHosts), sorted
 	Agent   bool     // the app has an agent step
 	Summary string   // what the person confirms
+	// Acks is the instance's acceptances that hold now: connection name to
+	// the digest of the connection's full-access acknowledgement, for each
+	// source that is Acked. What a confirm stores.
+	Acks map[string]string
 	// NeedsHash is the sha256 (hex) of a canonical encoding of what Summary
 	// shows. The confirm stores it; a later resolution with another hash means
 	// the app is asking for something that was not confirmed.
@@ -163,7 +179,14 @@ type Resolution struct {
 // for nothing. It never changes m, and the same inputs give the same output.
 // A nil manifest is an error.
 func Resolve(m *manifest.Manifest, p Project, choices map[string]string) (*Resolution, error) {
-	return resolve(m, p, choices, nil)
+	return resolve(m, p, choices, nil, nil)
+}
+
+// ResolveAcked is Resolve with the instance's own full-access acceptances:
+// acks maps a connection name to the digest of the connection's
+// acknowledgement the person accepted for this app (nil: none).
+func ResolveAcked(m *manifest.Manifest, p Project, choices, acks map[string]string) (*Resolution, error) {
+	return resolve(m, p, choices, nil, acks)
 }
 
 // ResolveConfirmed is Resolve with every source not named in on forced off, so
@@ -176,11 +199,21 @@ func ResolveConfirmed(m *manifest.Manifest, p Project, choices map[string]string
 	for _, n := range on {
 		only[n] = true
 	}
-	return resolve(m, p, choices, only)
+	return resolve(m, p, choices, only, nil)
+}
+
+// ResolveConfirmedAcked is ResolveConfirmed with the instance's acceptances
+// (see ResolveAcked).
+func ResolveConfirmedAcked(m *manifest.Manifest, p Project, choices map[string]string, on []string, acks map[string]string) (*Resolution, error) {
+	only := make(map[string]bool, len(on))
+	for _, n := range on {
+		only[n] = true
+	}
+	return resolve(m, p, choices, only, acks)
 }
 
 // resolve is Resolve; a non-nil only forces off every source it does not name.
-func resolve(m *manifest.Manifest, p Project, choices map[string]string, only map[string]bool) (*Resolution, error) {
+func resolve(m *manifest.Manifest, p Project, choices map[string]string, only map[string]bool, acks map[string]string) (*Resolution, error) {
 	if m == nil {
 		return nil, errors.New("needs: no manifest to resolve")
 	}
@@ -204,7 +237,7 @@ func resolve(m *manifest.Manifest, p Project, choices map[string]string, only ma
 		} else if src.AWS == nil {
 			st.On = true
 		} else {
-			st = resolveAWSSource(st, name, eligible, choices[name], r)
+			st = resolveAWSSource(st, name, eligible, choices[name], acks, r)
 		}
 		r.Sources = append(r.Sources, st)
 		if !st.On {
@@ -253,7 +286,7 @@ func resolve(m *manifest.Manifest, p Project, choices map[string]string, only ma
 }
 
 // resolveAWSSource fills one source that asks for AWS access.
-func resolveAWSSource(st SourceState, name string, eligible []AWSConn, choice string, r *Resolution) SourceState {
+func resolveAWSSource(st SourceState, name string, eligible []AWSConn, choice string, acks map[string]string, r *Resolution) SourceState {
 	options := make([]string, len(eligible))
 	for i, c := range eligible {
 		options[i] = c.Name
@@ -262,6 +295,16 @@ func resolveAWSSource(st SourceState, name string, eligible []AWSConn, choice st
 		st.On, st.AWS = true, true
 		st.Connection, st.AccountID, st.Kind = c.Name, c.AccountID, c.Kind
 		st.Narrowed = c.Kind == KindAssumeRole
+		// Known wider than read-only: the instance must accept it on its own,
+		// and only the connection's current acknowledgement counts.
+		st.AckRequired = c.Kind == KindSSODirect && c.FullAccessAck != ""
+		if st.AckRequired && acks[c.Name] == c.FullAccessAck {
+			st.Acked = true
+			if r.Acks == nil {
+				r.Acks = map[string]string{}
+			}
+			r.Acks[c.Name] = c.FullAccessAck
+		}
 		return st
 	}
 	if choice != "" {
@@ -344,6 +387,11 @@ type hashSource struct {
 	Actions []string  `json:"actions,omitempty"`
 	Hosts   []string  `json:"hosts,omitempty"`
 	Paid    *hashPaid `json:"paid,omitempty"`
+	// FullAccess and Acked: the warning the summary shows (the connection's
+	// acknowledgement it is about) and whether the instance accepted it.
+	// Empty for every other source, so their hashes are as before.
+	FullAccess string `json:"full_access,omitempty"`
+	Acked      bool   `json:"acked,omitempty"`
 }
 
 type hashPaid struct {
@@ -372,6 +420,14 @@ func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
 				hs.Actions = sortedUnique(src.AWS.Actions)
 			}
 			hs.Hosts = sortedUnique(src.Egress)
+			if st.AckRequired {
+				for _, c := range p.AWSConnections {
+					if c.Name == st.Connection {
+						hs.FullAccess = c.FullAccessAck
+					}
+				}
+				hs.Acked = st.Acked
+			}
 			if pa := src.PaidAPI; pa != nil {
 				hs.Paid = &hashPaid{Name: pa.Name, USDPer: pa.USDPerRequest, PerRun: pa.PerRunRequests, PerMonth: pa.PerMonthUSD, Typical: pa.TypicalRequests, Backfill: pa.BackfillRequests}
 			}

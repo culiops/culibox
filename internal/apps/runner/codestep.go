@@ -74,18 +74,21 @@ var (
 type CodeExecutor struct {
 	box     StepBox
 	store   StepStore
+	egress  StepEgress
+	broker  StepBroker
 	dataDir string
 	now     func() time.Time
 	locks   instanceLocks
 }
 
-// NewCodeExecutor returns an executor over a step box runner and the store.
-// dataDir is the data root; now nil = time.Now.
-func NewCodeExecutor(b StepBox, s StepStore, dataDir string, now func() time.Time) *CodeExecutor {
+// NewCodeExecutor returns an executor over a step box runner, the store and
+// the egress layer (nil: every step is refused, R23). dataDir is the data
+// root; now nil = time.Now.
+func NewCodeExecutor(b StepBox, s StepStore, eg StepEgress, dataDir string, now func() time.Time) *CodeExecutor {
 	if now == nil {
 		now = time.Now
 	}
-	return &CodeExecutor{box: b, store: s, dataDir: dataDir, now: now}
+	return &CodeExecutor{box: b, store: s, egress: eg, dataDir: dataDir, now: now}
 }
 
 // CodeStep is one code step to run.
@@ -112,6 +115,17 @@ type CodeStep struct {
 	// backfill cap for the whole run, however many of the run's steps use it.
 	// nil (a caller outside a run) reads the ledger now.
 	Charged map[string]bool
+	// Hosts is everything the step's box may reach (its egress principal's
+	// whole allowlist): the declared hosts of the sources it uses, as the run
+	// resolved them against the project. None = no principal, no egress.
+	Hosts []string
+	// Containment is the run's one containment check (I1); nil checks for
+	// this step alone.
+	Containment *ContainmentCheck
+	// AWS is what the step's broker principal may mint (D4): the
+	// connection(s) its sources resolved to and their declared actions. None
+	// = no broker principal, no AWS credentials.
+	AWS []StepAWS
 }
 
 // CodeResult is how one code step ended.
@@ -127,6 +141,9 @@ type CodeResult struct {
 	// the step (a paid source had nothing left, so it did not start) or by its
 	// own charge. The run pauses the instance (§8 layer 5).
 	CeilingReached bool
+	// Tunnels is the step principal's allowed tunnels per host, read from the
+	// egress audit after its box was removed (D16); nil when it had none.
+	Tunnels map[string]int
 }
 
 // Run runs one code step and records it. The error is for what the caller must
@@ -155,7 +172,8 @@ func (e *CodeExecutor) Run(ctx context.Context, cs CodeStep) (CodeResult, error)
 	if err != nil && !errors.Is(err, errChoices) {
 		return CodeResult{}, err
 	}
-	row := store.Step{RunID: cs.RunID, Step: cs.Step.ID, Attempt: cs.Attempt, State: store.StateRunning, StartedAt: now}
+	row := store.Step{RunID: cs.RunID, Step: cs.Step.ID, Attempt: cs.Attempt, State: store.StateRunning, StartedAt: now,
+		NotNarrowed: notNarrowed(cs.AWS)}
 	if err := e.store.InsertStep(row); err != nil {
 		return CodeResult{}, err
 	}
@@ -404,11 +422,29 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	if cs.Step.Limits.Minutes > 0 {
 		timeout = time.Duration(cs.Step.Limits.Minutes) * time.Minute
 	}
-	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Argv: argv, Env: env, Timeout: timeout})
+	// Its own principal, bound to the box's name before the box runs (D2).
+	sn, refused, ok := e.openNet(ctx, cs.Hosts, timeout, cs.Containment)
+	if !ok {
+		return CodeResult{Outcome: refused}, nil // nothing ran, so nothing is charged
+	}
+	// And its own broker principal when it uses AWS, bound to the same name (D4).
+	ba, brokerID, refused, ok := e.openBroker(cs, sn.name, timeout)
+	if !ok {
+		e.closeNet(ctx, sn)
+		return CodeResult{Outcome: refused}, nil // nothing ran, so nothing is charged
+	}
+	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
+		Broker: ba, Timeout: timeout})
+	// The box is gone once Run returns (docker run --rm, or removed by name).
+	e.closeBroker(brokerID)
+	tunnels := e.closeNet(ctx, sn)
 	if runErr != nil {
 		// Refused before any box started: nothing ran, so nothing is charged.
 		if errors.Is(runErr, stepbox.ErrNoNetwork) {
-			return CodeResult{Outcome: Outcome{Class: ClassNeedUnmet, Reason: "the box layer is not available", Err: runErr}}, nil
+			return CodeResult{Outcome: Outcome{Class: ClassNeedUnmet, Reason: reasonNoBoxLayer, Err: runErr}}, nil
+		}
+		if errors.Is(runErr, stepbox.ErrBusy) {
+			return crash(stepbox.ErrBusy.Error(), runErr)
 		}
 		return crash("the step could not be started", runErr)
 	}
@@ -432,7 +468,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	default:
 		o = ClassifyCode(res.ExitCode, false, cs.Step.Files, out)
 	}
-	result := CodeResult{Outcome: o, Stdout: res.Stdout}
+	result := CodeResult{Outcome: o, Stdout: res.Stdout, Tunnels: tunnels}
 
 	var ledgerErr error
 	if res.NeverStarted {

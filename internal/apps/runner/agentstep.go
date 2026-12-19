@@ -29,6 +29,7 @@ import (
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/catalog"
 	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
@@ -113,6 +114,9 @@ type AgentStep struct {
 	// Schema, when set, holds the step's compiled output schema across its
 	// attempts (the run keeps one per step); nil compiles it for this attempt.
 	Schema *SchemaCache
+	// Containment is the run's one containment check (I1); nil checks for
+	// this step alone.
+	Containment *ContainmentCheck
 }
 
 // AgentStepResult is how one agent step ended.
@@ -124,6 +128,8 @@ type AgentStepResult struct {
 	CostUSD   float64
 	// Model is the model the agent's stream says it ran with ("" if none).
 	Model string
+	// Tunnels is the step principal's allowed tunnels per host (D16).
+	Tunnels map[string]int
 	// row is the attempt's step row as recorded, for a caller that must
 	// correct it (the run, when CuliBox stops at the retry decision).
 	row store.Step
@@ -284,17 +290,32 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 
 	// 0 or more than the ceiling is the step box's MaxStepTime.
 	timeout := time.Duration(as.Step.Limits.Minutes) * time.Minute
+	// Its own principal, whose allowlist is only the agent API hosts (D15,
+	// host row H1), bound to the box's name before the box runs (D2).
+	sn, refused, ok := e.openNet(ctx, slices.Clone(needs.AgentHosts), timeout, as.Containment)
+	if !ok {
+		result.Outcome = refused
+		return result
+	}
 	var parsed AgentResult
 	res, runErr := e.box.Run(ctx, folder, stepbox.Step{
+		Network: sn.network,
+		Name:    sn.name,
 		Argv:    headlessArgv(sid, schema.Bytes(), as.Step.Limits.USD, as.Step.Model),
 		Env:     headlessEnv(authEnv),
+		Egress:  sn.env,
 		Stdin:   strings.NewReader(text),
 		Live:    func(r io.Reader) { parsed = parseHeadlessStream(r) },
 		Timeout: timeout,
 	})
+	// The box is gone once Run returns (docker run --rm, or removed by name).
+	result.Tunnels = e.closeNet(ctx, sn)
 	if runErr != nil {
 		if errors.Is(runErr, stepbox.ErrNoNetwork) {
-			return fail(ClassNeedUnmet, "the box layer is not available", runErr)
+			return fail(ClassNeedUnmet, reasonNoBoxLayer, runErr)
+		}
+		if errors.Is(runErr, stepbox.ErrBusy) {
+			return fail(ClassCrash, stepbox.ErrBusy.Error(), runErr)
 		}
 		return fail(ClassCrash, "the step could not be started", runErr)
 	}

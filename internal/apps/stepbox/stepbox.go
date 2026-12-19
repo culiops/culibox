@@ -36,6 +36,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxvm"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/extraca"
 )
 
@@ -63,6 +64,8 @@ const (
 	// is how often it is measured.
 	DefaultDiskCap  int64 = 4 << 30
 	DefaultDiskPoll       = 5 * time.Second
+	// DefaultStartWait is Options.StartWait's default.
+	DefaultStartWait = 2 * time.Minute
 	// removeTimeout bounds the rm -f of a box whose run was cut short.
 	removeTimeout = 30 * time.Second
 	// waitDelay is how long the docker CLI's pipes may outlive it (a helper
@@ -80,9 +83,13 @@ const (
 	FailCrash   Fail = "crash"
 )
 
-// ErrNoNetwork: no egress network is set, so no step runs (R23): a step box is
-// never started on the default bridge.
+// ErrNoNetwork: the step has no egress network, so it does not run (R23): a
+// step box is never started on the default bridge.
 var ErrNoNetwork = errors.New("the box layer's egress network is not available")
+
+// ErrBusy: what Run waits for before docker starts (the trust bundle, the
+// memory limit) did not answer within StartWait; no box was started.
+var ErrBusy = errors.New("the box layer is busy")
 
 // ErrNotStarted is what a Docker returns when the docker CLI was not started:
 // the context was already done, or the process could not be started. Nothing
@@ -141,9 +148,10 @@ type Options struct {
 	// every mount source must lie in a folder the box VM shares
 	// (boxvm.DataMounts), on both OSes.
 	DataDir string
-	// Network is the egress network every step box joins; "" refuses every
-	// step (ErrNoNetwork). AddHosts are --add-host values. Slice D fills both.
-	Network  string
+	// AddHosts are --add-host values, the session boxes' own
+	// (box.Egress.AddHosts, none today). The network a box joins, its proxy
+	// env and its principal come per step (Step.Network, Step.Egress, from
+	// internal/apps/runner's egress seam).
 	AddHosts []string
 	// PidsLimit, TmpSize and CPUs are the session boxes' caps (box_pids_limit,
 	// box_tmp_size, box_cpus; zero values take the box defaults), checked by
@@ -171,6 +179,13 @@ type Options struct {
 	// both small.
 	DiskCap  int64
 	DiskPoll time.Duration
+	// StartWait bounds what Run waits for before docker starts the box: the
+	// trust bundle (box.Manager.CABundle waits for the box layer's own
+	// operations) and the memory limit. Past it the step is refused with
+	// ErrBusy. It keeps the time between the runner registering the step's
+	// egress principal and the start of the step's own limit bounded, so the
+	// principal's TTL covers it. 0 = DefaultStartWait.
+	StartWait time.Duration
 }
 
 // Runner prepares step folders and runs step boxes.
@@ -253,8 +268,10 @@ func (f *Folder) OutDir() string  { return filepath.Join(f.Dir(), "out") }
 func (f *Folder) ConvDir() string { return filepath.Join(f.Dir(), "conv") }
 
 var (
-	hex16RE = regexp.MustCompile(`^[0-9a-f]{16}$`)
-	idRE    = regexp.MustCompile(manifest.NamePattern)
+	// networkRE is a docker network name; it can never read as a flag.
+	networkRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	hex16RE   = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	idRE      = regexp.MustCompile(manifest.NamePattern)
 )
 
 // Prepare makes the step folder <data>/boxstate/.appsteps/<run>/<step>/ with
@@ -483,6 +500,28 @@ func openFolders(root *os.Root, rel string) {
 
 // Step is what to run in a prepared folder.
 type Step struct {
+	// Network is the egress network the box joins: the egress layer's own
+	// name (StepEgress.Network), passed per step so the network the egress
+	// layer made ready and checked is the one the box joins. "" refuses the
+	// step (ErrNoNetwork): a step box never starts on the default bridge.
+	Network string
+	// Name is the step box's name, made by NewName before the run so the
+	// step's egress principal can be bound to it first (D2); "" = a fresh one.
+	// Anything that is not a step box name refuses the step.
+	Name string
+	// Egress is the egress layer's env for the step's own principal
+	// (egress.Service.StepEnv): passed to the box whole, whatever names it
+	// holds, so a switch the proxy layer adds (NODE_USE_ENV_PROXY) needs no
+	// list here; EnvAllow binds only Env. It comes after Env, so its value of
+	// a name wins. Like Env, names go into argv and values into the docker
+	// CLI's env, so a name that steers the CLI or the trust bundle refuses the
+	// step (egressEnvRefused). nil = the step reaches nothing outside its box.
+	// The docker CLI sees these names too: over a unix socket (Linux, the
+	// colima context on macOS) it ignores them; a tcp+TLS DOCKER_HOST not in
+	// NO_PROXY would take the CLI through the proxy, which refuses the step's
+	// credential from the host's address (it is bound to the box), so the step
+	// fails, never leaks.
+	Egress []string
 	// Argv is the command in the box: an absolute image path, then its words
 	// (CommandArgv for a code step).
 	Argv []string
@@ -500,6 +539,54 @@ type Step struct {
 	Mounts []box.Mount
 	// Timeout is the step's limit; 0 or more than MaxStepTime = MaxStepTime.
 	Timeout time.Duration
+	// Broker is a code step's way to the credential broker (D4), what the
+	// broker's StepAccess gave the step's own principal; nil = none. An agent
+	// step never takes one.
+	Broker *BrokerAccess
+}
+
+// BrokerAccess is a code step's way to the credential broker (D4).
+type BrokerAccess struct {
+	// Mounts are read-only binds from inside the data root's broker folder
+	// (which the macOS VM shares read-only), each to one of BrokerTargets:
+	// the connections' binding dir at broker.BoxDir and, on Linux, the box's
+	// own socket dir at broker.SockBoxDir. Anything else refuses the step.
+	Mounts []box.Mount
+	// Env points the AWS tools at the broker with the step's token. Only
+	// BrokerEnvNames pass; like Env, the values travel only in the docker
+	// CLI's env, never in argv.
+	Env []string
+}
+
+// BrokerTargets are the only in-box paths a BrokerAccess mount may land on.
+var BrokerTargets = []string{broker.BoxDir, broker.SockBoxDir}
+
+// BrokerEnvNames are the only names a BrokerAccess env may set: what
+// broker.BoxEnv sets for AWS connections, and the token.
+var BrokerEnvNames = []string{"AWS_CONFIG_FILE", "AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION",
+	"AGENTBOX_BROKER", broker.TokenEnv, "TF_CLI_ARGS_plan"}
+
+// brokerMounts checks a BrokerAccess's binds: each from inside
+// <data>/broker/ (never the folder itself), clean and absolute, each to its
+// own one of BrokerTargets.
+func (r *Runner) brokerMounts(ba *BrokerAccess) ([]mount, error) {
+	if ba == nil {
+		return nil, nil
+	}
+	src := filepath.Join(r.opts.DataDir, "broker") + string(filepath.Separator)
+	var out []mount
+	seen := map[string]bool{}
+	for _, m := range ba.Mounts {
+		if !filepath.IsAbs(m.Host) || filepath.Clean(m.Host) != m.Host || !strings.HasPrefix(m.Host, src) {
+			return nil, fmt.Errorf("stepbox: broker mount %s must come from inside the broker data folder", m.Host)
+		}
+		if !slices.Contains(BrokerTargets, m.Box) || seen[m.Box] {
+			return nil, fmt.Errorf("stepbox: broker mount target %q is not one of %q, once each", m.Box, BrokerTargets)
+		}
+		seen[m.Box] = true
+		out = append(out, mount{m.Host, m.Box, true})
+	}
+	return out, nil
 }
 
 // Result is how one step box ended.
@@ -544,8 +631,11 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if f == nil {
 		return Result{}, errors.New("stepbox: no step folder")
 	}
-	if r.opts.Network == "" {
+	if s.Network == "" {
 		return Result{}, ErrNoNetwork
+	}
+	if !networkRE.MatchString(s.Network) {
+		return Result{}, fmt.Errorf("stepbox: %q is not a docker network name", s.Network)
 	}
 	if len(s.Argv) == 0 || !strings.HasPrefix(s.Argv[0], "/") {
 		return Result{}, errors.New("stepbox: the command must start with an absolute image path")
@@ -553,28 +643,59 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if len(s.Mounts) > 0 && !f.spec.Agent {
 		return Result{}, errors.New("stepbox: only an agent step takes extra mounts")
 	}
+	if s.Broker != nil && f.spec.Agent {
+		return Result{}, errors.New("stepbox: an agent step never gets the credential broker")
+	}
+	brokerMs, err := r.brokerMounts(s.Broker)
+	if err != nil {
+		return Result{}, err
+	}
+	name := s.Name
+	if name == "" {
+		name = newName()
+	} else if !IsName(name) {
+		return Result{}, fmt.Errorf("stepbox: %q is not a step box name", name)
+	}
+	// The waits before docker starts are bounded (StartWait): ErrBusy past
+	// the bound, the caller's own error when it stopped first.
+	wait := r.opts.StartWait
+	if wait <= 0 {
+		wait = DefaultStartWait
+	}
+	wctx, wcancel := context.WithTimeout(ctx, wait)
+	defer wcancel()
+	busy := func(err error) error {
+		if ctx.Err() == nil && errors.Is(wctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("stepbox: %w (%v)", ErrBusy, err)
+		}
+		return err
+	}
 	caPath := ""
 	if r.opts.CABundle != nil {
-		p, err := r.opts.CABundle(ctx)
+		p, err := r.opts.CABundle(wctx)
 		if err != nil {
-			return Result{}, fmt.Errorf("stepbox: the trust bundle: %w", err)
+			return Result{}, busy(fmt.Errorf("stepbox: the trust bundle: %w", err))
 		}
 		caPath = p
 	}
-	names, env, err := stepEnv(s.Env, caPath != "")
+	var brokerEnv []string
+	if s.Broker != nil {
+		brokerEnv = s.Broker.Env
+	}
+	names, env, err := stepEnv(s.Env, s.Egress, brokerEnv, caPath != "")
 	if err != nil {
 		return Result{}, err
 	}
 	memory := box.DefaultMemory
 	if r.opts.MemoryCap != nil {
-		if memory, err = r.opts.MemoryCap(ctx); err != nil {
-			return Result{}, fmt.Errorf("stepbox: the memory limit: %w", err)
+		if memory, err = r.opts.MemoryCap(wctx); err != nil {
+			return Result{}, busy(fmt.Errorf("stepbox: the memory limit: %w", err))
 		}
 	}
 	if memory == "" || memory == box.MemoryMax || box.ValidateLimits(0, "", memory) != nil {
 		return Result{}, fmt.Errorf("stepbox: memory limit %q is not a size of at least 1g", memory)
 	}
-	mounts, err := r.mounts(f, s.Mounts, caPath)
+	mounts, err := r.mounts(f, s.Mounts, brokerMs, caPath)
 	if err != nil {
 		return Result{}, err
 	}
@@ -585,9 +706,8 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if r.opts.Runtime != nil {
 		runtime = r.opts.Runtime()
 	}
-	name := newName()
 	args := append(slices.Clone(r.opts.DockerArgs),
-		r.runArgs(name, f.spec.AppInstance, memory, mounts, names, s.Stdin != nil, runtime, s.Argv)...)
+		r.runArgs(name, s.Network, f.spec.AppInstance, memory, mounts, names, s.Stdin != nil, runtime, s.Argv)...)
 
 	timeout := s.Timeout
 	if timeout <= 0 || timeout > MaxStepTime {
@@ -753,7 +873,7 @@ func folderOver(ctx context.Context, base, rel string, limit int64) bool {
 // box VM shares (on macOS nothing else exists in the VM; on Linux it keeps a
 // step from ever mounting a host folder outside the data root), and every
 // path must be safe in docker's --mount CSV.
-func (r *Runner) mounts(f *Folder, extra []box.Mount, caPath string) ([]mount, error) {
+func (r *Runner) mounts(f *Folder, extra []box.Mount, brokerMs []mount, caPath string) ([]mount, error) {
 	dir := f.Dir()
 	ms := []mount{{filepath.Join(dir, "app"), AppDir, true}}
 	for _, dep := range f.inputs {
@@ -784,6 +904,7 @@ func (r *Runner) mounts(f *Folder, extra []box.Mount, caPath string) ([]mount, e
 		}
 		ms = append(ms, mount{m.Host, m.Box, true})
 	}
+	ms = append(ms, brokerMs...) // checked by brokerMounts: read-only, from the broker folder
 	if caPath != "" {
 		ms = append(ms, mount{caPath, extraca.ContainerBundle, true})
 	}
@@ -887,6 +1008,10 @@ func (r *Runner) remove(ctx context.Context, name string) error {
 	args := append(slices.Clone(r.opts.DockerArgs), "rm", "-f", name)
 	return r.opts.Docker.Run(ctx, args, nil, nil, io.Discard, io.Discard)
 }
+
+// NewName returns a fresh step box name, ab-step-<16 hex> (IsName), for a
+// caller that must bind something to the box before it runs (Step.Name).
+func NewName() string { return newName() }
 
 func newName() string {
 	var b [8]byte

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/robfig/cron/v3"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -267,6 +268,14 @@ func (v *validator) sources() {
 			for i, a := range src.AWS.Actions {
 				if !actionRE.MatchString(a) {
 					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q must be one exact action like ce:GetCostAndUsage (no *)", a)
+				} else if awsscope.DeniedByScope(a) {
+					// The step's session policy keeps the project's fences (R1),
+					// which deny it: refuse at load, not AccessDenied at run time.
+					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q is denied to every app step by CuliBox's own AWS fences (secret and data reads, kms:Decrypt, S3 object reads)", a)
+				} else if !awsscope.IdentityActionAllowed(a) {
+					// What it starts or grants is not bounded by the step's
+					// session policy or lifetime (the broker refuses it too).
+					v.add(where, fmt.Sprintf("aws.actions[%d]", i), "%q is refused for every app step: %s", a, awsscope.IdentityRule)
 				}
 			}
 		}
@@ -300,6 +309,30 @@ func (v *validator) sources() {
 
 func positive(x float64) bool { return x > 0 && !math.IsInf(x, 0) }
 
+// multiTenantSuffixes are cloud host suffixes under which anyone can own a
+// name (a bucket, a function, a page, a storage account). A step's egress is
+// exact hosts: a wildcard on or under one of these would reach hosts of the
+// app's choosing, for example an S3 bucket it writes to (m3). Exact hosts under
+// them stay allowed. The one list of them.
+var multiTenantSuffixes = []string{
+	"amazonaws.com", "amazonaws.com.cn", "cloudfront.net", "s3.amazonaws.com",
+	"googleapis.com", "appspot.com", "firebaseapp.com", "web.app",
+	"windows.net", "azurewebsites.net", "cloudapp.net",
+	"herokuapp.com", "github.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app",
+	"r2.dev", "azureedge.net",
+}
+
+// multiTenantBase reports whether a wildcard's base (what follows "*.") is a
+// multi-tenant suffix or a name under one.
+func multiTenantBase(base string) bool {
+	for _, s := range multiTenantSuffixes {
+		if base == s || strings.HasSuffix(base, "."+s) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkHost returns why an egress entry is refused, or "".
 func checkHost(h string) string {
 	const form = "must be a host name like api.example.com, or one leading *. label like *.example.com (lowercase, no port, no IP address, no path)"
@@ -325,6 +358,9 @@ func checkHost(h string) string {
 	// A last label with no letter is a number: an IPv4 spelling such as 127.1.
 	if !strings.ContainsAny(labels[len(labels)-1], "abcdefghijklmnopqrstuvwxyz") {
 		return form
+	}
+	if base != h && multiTenantBase(base) {
+		return "is a wildcard on a multi-tenant cloud domain, where anyone can own a name: list the exact hosts instead"
 	}
 	return ""
 }

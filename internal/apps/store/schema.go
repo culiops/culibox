@@ -30,6 +30,7 @@ CREATE TABLE instances (
   params TEXT NOT NULL DEFAULT '{}',
   picks TEXT NOT NULL DEFAULT '{}',           -- source -> connection name
   sources_on TEXT NOT NULL DEFAULT '[]',
+  acks TEXT NOT NULL DEFAULT '{}',            -- connection -> accepted full-access acknowledgement digest
   schedule_hhmm TEXT NOT NULL,
   ceiling_override TEXT NOT NULL DEFAULT '{}',
   created_at INTEGER NOT NULL,

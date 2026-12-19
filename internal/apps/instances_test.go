@@ -1057,3 +1057,114 @@ func TestEnableParamsAreBoundedText(t *testing.T) {
 		t.Errorf("a 1024-byte setting was refused: %v", err)
 	}
 }
+
+// The instance's own full-access acceptance (slice F stores it with a confirm)
+// is one of the choices behind its hash: an upgrade that asks for nothing new
+// keeps it and the hash it binds, and does not pause.
+func TestUpgradeKeepsTheInstancesFullAccessAck(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	r.proj.AWSConnections = []needs.AWSConn{{Name: "sso", Kind: needs.KindSSODirect, AccountID: "123456789012", Region: "us-east-1", FullAccessAck: "d1"}}
+	in := r.enable(t, "proj")
+	if in.Acks != "{}" {
+		t.Fatalf("Enable stored acks %s; nothing accepts one yet", in.Acks)
+	}
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acks := map[string]string{"sso": "d1"}
+	acked, err := needs.ResolveConfirmedAcked(m, r.proj, map[string]string{"demo": "sso"}, []string{"demo"}, acks)
+	if err != nil || !acked.Sources[0].Acked {
+		t.Fatalf("acked resolution %+v %v", acked, err)
+	}
+	if err := r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds,
+		NeedsHash: acked.NeedsHash, Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: `{"sso":"d1"}`}); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.SetCatalog(moved(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.st.GetInstance(in.ID)
+	if got.Paused != "" || got.Version != "1.0.1" || got.Acks != `{"sso":"d1"}` {
+		t.Fatalf("after an upgrade asking for nothing new: %+v", got)
+	}
+	nm, _ := ConfirmedManifest(got)
+	want, _ := needs.ResolveConfirmedAcked(nm, r.proj, map[string]string{"demo": "sso"}, []string{"demo"}, acks)
+	if got.NeedsHash != want.NeedsHash {
+		t.Errorf("needs hash %s, the acked resolution gives %s", got.NeedsHash, want.NeedsHash)
+	}
+}
+
+// Until a confirm carries the person's tick (slice F), Reconfirm keeps no
+// earlier acceptance: a step on a wider-than-read-only set stays refused.
+func TestReconfirmWithoutTheAckDropsIt(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	r.proj.AWSConnections = []needs.AWSConn{{Name: "sso", Kind: needs.KindSSODirect, AccountID: "123456789012", Region: "us-east-1", FullAccessAck: "d1"}}
+	in := r.enable(t, "proj")
+	if err := r.st.SetConfirmed(in.ID, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds,
+		NeedsHash: in.NeedsHash, Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: `{"sso":"d1"}`}); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.SetCatalog(growing(t))
+	if err := r.svc.OnCatalogLoad(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.svc.Preview("proj", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Sources[0].AckRequired || res.Sources[0].Acked {
+		t.Fatalf("preview source %+v; want the ack asked again", res.Sources[0])
+	}
+	if err := r.svc.Reconfirm("proj", "fixture", nil, nil, res.NeedsHash, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.st.GetInstance(in.ID); got.Acks != "{}" {
+		t.Fatalf("acks after a Reconfirm without the tick: %s", got.Acks)
+	}
+}
+
+// LiveNeeds (I1): the instance's stored choices against the project as it is
+// now, and whether that is still what the person confirmed. The runner checks
+// it before every step; the approval check (E5) uses the same function.
+func TestLiveNeedsComparesWithTheConfirm(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in := r.enable(t, "proj")
+	m, err := ConfirmedManifest(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, same, err := LiveNeeds(m, r.proj, in)
+	if err != nil || !same || res.NeedsHash != in.NeedsHash {
+		t.Fatalf("unchanged project: same %v, err %v", same, err)
+	}
+	for name, edit := range map[string]func(p *needs.Project){
+		"another account":       func(p *needs.Project) { p.AWSConnections[0].AccountID = "210987654321" },
+		"sso_direct":            func(p *needs.Project) { p.AWSConnections[0].Kind = needs.KindSSODirect },
+		"another agent account": func(p *needs.Project) { p.Account = "home" },
+	} {
+		p := r.proj
+		p.AWSConnections = append([]needs.AWSConn(nil), r.proj.AWSConnections...)
+		edit(&p)
+		if _, same, err := LiveNeeds(m, p, in); err != nil || same {
+			t.Errorf("%s: same %v, err %v; want a change", name, same, err)
+		}
+	}
+	bare := in
+	bare.NeedsHash = ""
+	if _, same, err := LiveNeeds(m, r.proj, bare); err != nil || same {
+		t.Errorf("no stored hash: same %v, err %v; want never the same", same, err)
+	}
+	for name, edit := range map[string]func(in *store.Instance){
+		"picks":      func(in *store.Instance) { in.Picks = `{"demo":` },
+		"sources on": func(in *store.Instance) { in.SourcesOn = `["demo"` },
+		"acks":       func(in *store.Instance) { in.Acks = `{"prod":` },
+	} {
+		bad := in
+		edit(&bad)
+		if _, same, err := LiveNeeds(m, r.proj, bad); !errors.Is(err, ErrStoredChoices) || same {
+			t.Errorf("%s unreadable: same %v, err %v; want ErrStoredChoices", name, same, err)
+		}
+	}
+}

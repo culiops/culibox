@@ -135,6 +135,7 @@ type Proxy struct {
 	stats       map[string]*Stats
 	epoch       map[string]uint64 // bumped by Forget: a request authenticated before it can no longer open a tunnel or count
 	probes      map[string]*probePrincipal
+	steps       map[string]*stepPrincipal // step principals by id (stepprincipal.go)
 	denied      map[deniedKey]*deniedState
 	lastPrune   time.Time
 	addrs       *boxaddr.Cache    // box name → its address on the egress network (own lock; may be shared)
@@ -143,6 +144,7 @@ type Proxy struct {
 
 type tunnel struct {
 	sid        string
+	step       *stepPrincipal // the step principal that opened it; nil for a session or probe
 	client, up net.Conn
 	once       sync.Once
 	// host, port and viaPrivate are what the tunnel was opened to, so a policy
@@ -215,7 +217,7 @@ func New(o Options) *Proxy {
 		o.Global = defaultGlobal
 	}
 	p := &Proxy{o: o, open: map[string]int{}, tunnels: map[*tunnel]struct{}{}, stats: map[string]*Stats{}, epoch: map[string]uint64{},
-		probes: map[string]*probePrincipal{}, denied: map[deniedKey]*deniedState{},
+		probes: map[string]*probePrincipal{}, steps: map[string]*stepPrincipal{}, denied: map[deniedKey]*deniedState{},
 		sidBox: map[string]string{}}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	if p.addrs = o.BoxAddrs; p.addrs == nil {
@@ -442,7 +444,14 @@ func (p *Proxy) currentPolicy(id string) (pol policy, live bool) {
 }
 
 // stillHolds re-reads t's session policy and reports whether it still admits t.
+// A step tunnel holds while its principal is live (its hosts never change).
 func (p *Proxy) stillHolds(t *tunnel) bool {
+	if t.step != nil {
+		p.mu.Lock()
+		live := p.stepLiveLocked(t.step)
+		p.mu.Unlock()
+		return live && policy{allow: t.step.allow}.holds(t.host, t.port, t.viaPrivate)
+	}
 	pol, live := p.currentPolicy(t.sid)
 	return live && pol.holds(t.host, t.port, t.viaPrivate)
 }
@@ -485,13 +494,14 @@ func (p *Proxy) ProbeCredential(box string) (user, pass string, done func() Prob
 	}
 }
 
-// principal is an authenticated caller: a session or a probe principal.
+// principal is an authenticated caller: a session, a probe or a step principal.
 type principal struct {
 	policy
-	sid   string // MAC-verified session id; "" for a probe principal
+	sid   string // MAC-verified session id; "" for a probe or step principal
 	box   string
 	key   string // cap and throttle key
 	probe *probePrincipal
+	step  *stepPrincipal
 	user  string
 	epoch uint64 // p.epoch[sid] when authenticated
 }
@@ -661,7 +671,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A principal is good only from its own box. Anything else is answered
 	// exactly as a bad or stale credential: nothing says the token was valid.
 	if !p.boxSourceAllowed(r.Context(), pr.box, r.RemoteAddr) {
-		if pr.probe != nil {
+		if pr.probe != nil || pr.step != nil {
 			p.refuse(w, http.StatusProxyAuthRequired, row, OutcomeBadAuth, "")
 			return
 		}
@@ -677,6 +687,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.mu.Unlock()
 	}
 	row.SessionID, row.Box = pr.sid, pr.box
+	if pr.step != nil {
+		row.SessionID = pr.step.id // its rows are the step's tunnel count (TunnelCounts)
+	}
 
 	name, ok := hostmatch.Normalize(host)
 	if ok {
@@ -766,7 +779,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	begin := time.Now()
 	conn.SetDeadline(time.Time{}) // the server's header deadline would otherwise kill the tunnel
-	t := &tunnel{sid: pr.sid, client: conn, up: up, host: name, port: portN, viaPrivate: viaPrivate}
+	t := &tunnel{sid: pr.sid, step: pr.step, client: conn, up: up, host: name, port: portN, viaPrivate: viaPrivate}
 	t.last.Store(time.Now().UnixNano())
 	if err := p.register(t, pr); err != nil {
 		conn.SetWriteDeadline(time.Now().Add(time.Second))
@@ -784,6 +797,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		t.close()
 		p.mu.Lock()
 		delete(p.tunnels, t)
+		if t.step != nil { // audited by now: the row is written before this runs
+			t.step.tunnels--
+			p.stepGoneLocked(t.step)
+		}
 		p.mu.Unlock()
 	}()
 	// The policy may have narrowed while this request resolved and dialled
@@ -883,6 +900,9 @@ func (p *Proxy) authenticate(h http.Header) (principal, authVerdict) {
 			return principal{}, authBad
 		}
 		return principal{policy: policy{allow: []string{p.o.ProbeHost}}, box: pp.box, key: "probe:" + user, probe: pp, user: user}, authOK
+	}
+	if IsStepID(user) {
+		return p.authenticateStep(user, pass)
 	}
 	sid, nonce, ok := sesstoken.Parse(sesstoken.DomainEgress, p.o.Secret, pass)
 	if !ok {
@@ -1027,15 +1047,22 @@ func (p *Proxy) release(key string) {
 	p.wg.Done()
 }
 
-// register makes t closable by Close and Forget. errClosed: the proxy is
-// closing; errRevoked: the session was forgotten after it authenticated.
+// register makes t closable by Close and Forget (RemoveStep for a step).
+// errClosed: the proxy is closing; errRevoked: the session was forgotten, or
+// the step removed or expired, after it authenticated.
 func (p *Proxy) register(t *tunnel, pr principal) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return errClosed
 	}
-	if pr.probe == nil && !p.currentLocked(pr) {
+	switch {
+	case pr.step != nil:
+		if !p.stepLiveLocked(pr.step) {
+			return errRevoked
+		}
+		pr.step.tunnels++
+	case pr.probe == nil && !p.currentLocked(pr):
 		return errRevoked
 	}
 	p.tunnels[t] = struct{}{}

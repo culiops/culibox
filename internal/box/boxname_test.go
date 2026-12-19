@@ -75,3 +75,24 @@ func TestIsBoxName(t *testing.T) {
 		}
 	}
 }
+
+// A step box (apps D13) has its own name form, ab-step-<16 hex>, which is never
+// a session box name: reclaim and list code select only IsBoxName names (R2).
+func TestIsStepName(t *testing.T) {
+	const step = "ab-step-0123456789abcdef"
+	if !IsStepName(step) {
+		t.Errorf("IsStepName(%q) = false", step)
+	}
+	if IsBoxName(step) || isBoxName(step) {
+		t.Errorf("a step box name %q reads as a session box name", step)
+	}
+	for _, bad := range []string{
+		"", "ab-step-0123456789abcde", "ab-step-0123456789abcdef0", "ab-step-0123456789ABCDEF",
+		"ab-box-0123456789ab", "../ab-step-0123456789abcdef", "ab-step-0123456789abcdef/x", "ab-step-0123456789abcdeg",
+		"xab-step-0123456789abcdef", "ab-step-../../../../etc/x",
+	} {
+		if IsStepName(bad) {
+			t.Errorf("IsStepName(%q) = true", bad)
+		}
+	}
+}
