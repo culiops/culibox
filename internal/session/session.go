@@ -806,6 +806,9 @@ type Info struct {
 	// is stopped too: it comes back with the parent, so the page offers no
 	// restart of its own. Filled only in List.
 	RestartBlocked string `json:"restart_blocked,omitempty"`
+	// AppOpen marks an app's Open session (appopen.go): a prebuilt box with no
+	// folder of the user's, no Restart and no companion shell.
+	AppOpen bool `json:"app_open,omitempty"`
 	// Reopening marks a stopped session queued by "Reopen all" that has not had
 	// its turn end yet. ReopenErr is why its last reopen failed (the row stays
 	// stopped): the raw spawn error, which can name a secret or a path, so it is
@@ -1772,6 +1775,7 @@ func (s *Session) Info() Info {
 	if s.appOpen != nil { // G4: its own step principal, the agent's hosts only (the apps layer's grant)
 		in.Egress = EgressMode(true, true)
 	}
+	in.AppOpen = s.appOpen != nil
 	in.EgressChange = s.egressChangeLocked()
 	in.BundleDrops = slices.Clone(s.BundleDrops)
 	in.HostDropped = slices.Clone(s.HostDropped)

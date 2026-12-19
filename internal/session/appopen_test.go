@@ -768,3 +768,22 @@ func TestSpawnAppOpenNeverCallsBuildOrBoxes(t *testing.T) {
 		t.Fatalf("ending called %v", got)
 	}
 }
+
+func TestAppOpenInfoMarksTheKind(t *testing.T) {
+	m, _, _ := appOpenManager(t, fakeLauncher{}, time.Minute)
+	s, err := m.SpawnAppOpen(appOpenSpec("proj", func() {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := m.Spawn(launcher.SpawnSpec{Agent: "proj"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Info().AppOpen || o.Info().AppOpen {
+		t.Fatalf("Info().AppOpen: open %v, ordinary %v", s.Info().AppOpen, o.Info().AppOpen)
+	}
+	byID := infoByID(m)
+	if !byID[s.ID].AppOpen || byID[o.ID].AppOpen {
+		t.Fatalf("listed AppOpen: open %v, ordinary %v", byID[s.ID].AppOpen, byID[o.ID].AppOpen)
+	}
+}

@@ -146,8 +146,8 @@ func (f *Folder) writeHomeState() error {
 }
 
 // OpenArgs is the whole docker CLI argv of an open box, and the env of that CLI:
-// argv[0] is the absolute docker binary, then the global flags (the colima
-// context on macOS), then `run` as the step box makes it (boxArgs: the same
+// argv[0] is the absolute docker binary, then the global flags (on macOS
+// `--host unix://<VM>/docker.sock --config <dir>`, boxvm.Config.DockerArgs), then `run` as the step box makes it (boxArgs: the same
 // hardening call, network, hosts and runtime) with -i -t, LabelOpen instead of
 // LabelStep, and only these binds: the open folder's home/ (the box's home,
 // fresh), conv/ (the conversation copy, at the session layout's path), agent/
@@ -156,7 +156,8 @@ func (f *Folder) writeHomeState() error {
 // env, which is those values and nothing else; argv has names. The session layer
 // runs the CLI under the curated base a boxed session gets (launcher.CuratedEnv)
 // plus this env, so the daemon's own environment never sits in the long-lived
-// abduco server and CLI (HOME, on that base, finds the colima context).
+// abduco server and CLI. The CLI reaches the daemon through the global flags
+// in argv, never through its env (no DOCKER_HOST, DOCKER_CONTEXT or HOME needed).
 //
 // It makes the mountpoints in the home (so docker does not make them as root).
 // The folder must have been through PrepareOpen. The caller runs the argv under

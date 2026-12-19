@@ -139,7 +139,8 @@ type Options struct {
 	Docker    Docker
 	DockerBin string
 	// DockerArgs are global docker flags put before every call (on macOS
-	// `--context colima-agent-box`), the box layer's own (box.Options.DockerArgs).
+	// `--host unix://<VM>/docker.sock --config <dir>`, boxvm.Config.DockerArgs),
+	// the box layer's own (box.Options.DockerArgs).
 	DockerArgs []string
 	Image      string
 	// Instance is this CuliBox's instance (box.Options.Instance), on LabelOwner.
@@ -519,7 +520,7 @@ type Step struct {
 	// CLI's env, so a name that steers the CLI or the trust bundle refuses the
 	// step (egressEnvRefused). nil = the step reaches nothing outside its box.
 	// The docker CLI sees these names too: over a unix socket (Linux, the
-	// colima context on macOS) it ignores them; a tcp+TLS DOCKER_HOST not in
+	// box VM's socket on macOS) it ignores them; a tcp+TLS DOCKER_HOST not in
 	// NO_PROXY would take the CLI through the proxy, which refuses the step's
 	// credential from the host's address (it is bound to the box), so the step
 	// fails, never leaks.
