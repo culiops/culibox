@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/culiops/culibox/internal/apps/manifest"
 )
 
 func TestCatalogEmptyShipsNothing(t *testing.T) {
@@ -308,5 +310,46 @@ func TestBrokenAppDoesNotHideOthers(t *testing.T) {
 func TestDefaultIsCached(t *testing.T) {
 	if Default() != Default() {
 		t.Fatal("Default returned two catalogs")
+	}
+}
+
+// Every agent step's output schema of every catalog that ships or is embedded
+// passes Validate, so it is in the dialect the agent CLI reads (draft-07, #461).
+// The fixture catalogs are behind the appsfixture tag, so their folders are read
+// from disk by path; Default() is the shipped catalog.
+func TestAgentStepSchemasAreInTheAgentsDialect(t *testing.T) {
+	roots := map[string]*Catalog{
+		"shipped":      Default(),
+		"fixture":      New(os.DirFS("testdata")),
+		"fixturehosts": New(os.DirFS("fixturehosts")),
+	}
+	checked := 0
+	for name, c := range roots {
+		if errs := c.Errors(); len(errs) != 0 {
+			t.Errorf("%s: apps did not load: %v", name, errs)
+		}
+		apps, _ := c.List()
+		for _, a := range apps {
+			for _, st := range a.Manifest.Steps {
+				if st.Kind != "agent" {
+					continue
+				}
+				if err := manifest.Validate(a.Manifest, a.Files()); err != nil {
+					t.Errorf("%s/%s step %s: %v", name, a.Name, st.ID, err)
+				}
+				data, err := fs.ReadFile(a.Files(), st.OutputSchema)
+				if err != nil {
+					t.Errorf("%s/%s step %s: %v", name, a.Name, st.ID, err)
+					continue
+				}
+				if bytes.Contains(data, []byte(`"$schema"`)) {
+					t.Errorf("%s/%s step %s: declares $schema; the shipped form has none", name, a.Name, st.ID)
+				}
+				checked++
+			}
+		}
+	}
+	if checked < 2 {
+		t.Errorf("checked %d agent step schemas, want both fixture apps' (2 at least)", checked)
 	}
 }
