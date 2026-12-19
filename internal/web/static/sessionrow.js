@@ -113,7 +113,8 @@ function menuItems(s, opts) {
   }
   // A stopped shell whose parent is stopped too has no Restart of its own: it comes back with its parent (the
   // server refuses it with 409 parent_stopped). End still works.
-  if (v.exited && !v.restart_blocked) items.push({ id: "restart", label: v.resumable ? "Restart (resume conversation)" : "Restart", danger: false });
+  // An Open session from an app run (app_open) cannot come back, so it never offers Restart; the server marks it restart_blocked too.
+  if (v.exited && !v.restart_blocked && v.app_open !== true) items.push({ id: "restart", label: v.resumable ? "Restart (resume conversation)" : "Restart", danger: false });
   // A clone's work can be brought home on request; the card only exists in a box.
   if (v.clone_of && v.runtime === "box") items.push({ id: "bringhome", label: "Bring work home now", danger: false });
   items.push({ id: "duplicate", label: "Duplicate…", danger: false });

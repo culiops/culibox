@@ -493,9 +493,11 @@ function modelLabel(id) {
 // that unit only.
 function paneHeaderModel({ tab, session, nowMs, boxRuntime, narrow }) {
   if (tab && tab.kind === "viewer") {
-    return { dot: null, elevated: false, name: deskBaseName(tab.path || tab.name), chips: [], model: null, modelTitle: null, effort: null, folder: null, folderTitle: null, ctx: null, cost: null };
+    return { dot: null, elevated: false, canShell: true, name: deskBaseName(tab.path || tab.name), chips: [], model: null, modelTitle: null, effort: null, folder: null, folderTitle: null, ctx: null, cost: null };
   }
   const s = session || null;
+  // An Open session from an app run has no companion shell (the server refuses one), so its pane offers no + Shell.
+  const canShell = !(s && s.app_open === true);
   const name = (s && (s.name || s.id)) || (tab && tab.name) || "";
   const dot = s ? deskDot(s) : null;
   // The dot's red ring (the kit's .dot.is-elevated, as the sidebar row's dot): tabs.js adds the class while a window is open.
@@ -516,12 +518,12 @@ function paneHeaderModel({ tab, session, nowMs, boxRuntime, narrow }) {
     // One chip at most: the write window if there is one, else containment. A
     // read credential is not worth the room.
     const w = chips.find((c) => c.tone === "write");
-    return { dot, elevated, name, chips: w ? [w] : cont ? [cont] : [], model: null, modelTitle: null, effort: null, folder: null, folderTitle: null, ctx: null, cost: null };
+    return { dot, elevated, canShell, name, chips: w ? [w] : cont ? [cont] : [], model: null, modelTitle: null, effort: null, folder: null, folderTitle: null, ctx: null, cost: null };
   }
   const u = tab && typeof tab.usage === "function" ? tab.usage() : null;
   const folder = headerFolder(u, s);
   return {
-    dot, elevated, name, chips,
+    dot, elevated, canShell, name, chips,
     model: u ? modelLabel(u.model) : null,
     // The model's hover title also carries the effort and the full folder path, so both stay reachable
     // when the wrap has pushed their own units off the line: `<raw id> · effort high · /home/u/w448`.

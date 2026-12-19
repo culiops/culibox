@@ -470,3 +470,27 @@ test("every icon-only control has an aria-label", () => {
     }
   }
 });
+
+// Slice 1g: an Open session from an app run has no companion shell (the server refuses one with 409
+// app_open), so no pane of it offers + Shell; every other pane is as it was.
+test("+ Shell is hidden on a pane of an app_open session, and only there", () => {
+  const open = header({ session: { id: "s1", name: "app - think", activity: "working", runtime: "box", app_open: true } });
+  assert.strictEqual(open.byClass("ph-shell")[0].hidden, true, "an Open session's pane has no + Shell");
+  const narrow = header({ narrow: true, session: { id: "s1", name: "app - think", activity: "working", runtime: "box", app_open: true } });
+  assert.strictEqual(narrow.byClass("ph-shell")[0].hidden, true, "narrow too");
+  assert.strictEqual(header().byClass("ph-shell")[0].hidden, false, "an ordinary session keeps it");
+  const notTrue = header({ session: { id: "s1", name: "x", activity: "working", runtime: "box", app_open: "yes" } });
+  assert.strictEqual(notTrue.byClass("ph-shell")[0].hidden, false, "only a real true marks the kind");
+  assert.strictEqual(header({ files: true, session: null, usage: null }).byClass("ph-shell")[0].hidden, false, "a pane of files is not an Open session");
+});
+
+// The phone's strip keeps its own +sh button (renderBar); it holds to the same fact. renderBar is not cut out
+// by this harness, so the rule is pinned in its source: the button's hidden flag reads the session's app_open.
+test("the strip's +sh reads app_open of the pane's session", () => {
+  const src = methodSrc(TAB_SRC, "renderBar");
+  const at = src.indexOf('className = "cell-sh"');
+  assert.ok(at > 0, "renderBar builds the +sh button");
+  const rule = src.slice(at, src.indexOf("sh.onclick", at));
+  assert.match(rule, /sh\.hidden = [^;]*app_open/, "hidden depends on app_open");
+  assert.match(rule, /window\.shellProfile/, "and still on there being a shell template");
+});

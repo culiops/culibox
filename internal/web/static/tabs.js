@@ -1000,7 +1000,10 @@ class Cell {
     sh.className = "cell-sh"; sh.textContent = "+sh";
     sh.title = "New shell beside this session, same directory and tier (" + shortcutHint("shell.below", IS_MAC) + ")";
     sh.setAttribute("aria-label", "New shell beside this session");
-    sh.hidden = !window.shellProfile; // no detected shell → no quick shell
+    // No detected shell → no quick shell; an Open session from an app run has none either (the server refuses it).
+    const shTerm = cellTerminal(this);
+    const shSession = shTerm ? (lastSessions || []).find((x) => x.id === shTerm.id) : null;
+    sh.hidden = !window.shellProfile || !!(shSession && shSession.app_open === true);
     // spawnShellIn disables the button while in flight (and shows a bare "…" if
     // it is slow, to keep the chip its size), so the ignored second click is
     // visible, not silent.
@@ -1262,7 +1265,7 @@ class Cell {
     sh.setAttribute("aria-label", "Shell");
     sh.className = "btn btn-ghost btn-sm ph-shell";
     sh.title = "New shell for this session, same directory and tier, docked below by default (" + shortcutHint("shell.below", IS_MAC) + ")";
-    sh.hidden = !window.shellProfile; // no detected shell → no quick shell
+    sh.hidden = !window.shellProfile || !m.canShell; // no detected shell → no quick shell; an Open session has none either
     sh.onclick = (e) => {
       e.stopPropagation();
       // Docks at the session's kept side ("below" only for its first dock): the

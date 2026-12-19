@@ -1397,3 +1397,15 @@ test("the group's + opens New session with the folder's profile and the folder, 
   assert.ok(m, "the + handler");
   assert.match(m[1], /openSpawnDialog\(deskGroupProfile\(lastSessions, it\.path, profiles, window\.shellProfile \|\| ""\) \|\| null, \{ cwd: it\.path, source: "group" \}\)/);
 });
+
+// Slice 1g: canShell is whether the pane offers + Shell. An Open session from an app run has no companion shell.
+test("paneHeaderModel.canShell: false only for an app_open session, wide or narrow", () => {
+  const s = (over) => ({ id: "s1", name: "x", activity: "working", runtime: "box", ...over });
+  for (const narrow of [false, true]) {
+    assert.strictEqual(d.paneHeaderModel({ tab: null, session: s({ app_open: true }), nowMs: 0, boxRuntime: "runc", narrow }).canShell, false);
+    assert.strictEqual(d.paneHeaderModel({ tab: null, session: s(), nowMs: 0, boxRuntime: "runc", narrow }).canShell, true);
+    assert.strictEqual(d.paneHeaderModel({ tab: null, session: s({ app_open: "yes" }), nowMs: 0, boxRuntime: "runc", narrow }).canShell, true);
+    assert.strictEqual(d.paneHeaderModel({ tab: null, session: null, nowMs: 0, boxRuntime: "runc", narrow }).canShell, true);
+  }
+  assert.strictEqual(d.paneHeaderModel({ tab: { kind: "viewer", path: "/a/b.md" }, session: null, nowMs: 0, boxRuntime: "runc", narrow: false }).canShell, true);
+});

@@ -266,7 +266,8 @@ function paletteCommands(mac) {
   if (typeof dkModelNow === "function" && dkReady) cmds.push(...paletteDeskCommand(dkModelNow(), () => deskClick()));
   cmds.push(...paletteProfileSpawns(profiles, openSpawnDialog));
   cmds.push({ kind: "new", label: "New session…", hint: "", run: () => openSpawnDialog() });
-  if (window.shellProfile) {
+  const shellFor = palFocusedSession(); // an Open session from an app run has no companion shell (the server refuses one)
+  if (window.shellProfile && !(shellFor && shellFor.app_open === true)) {
     const deskShell = !(typeof mobileActive === "function" && mobileActive(window.innerWidth));
     cmds.push(...paletteShellSpawn(mac, deskShell, (placement) => spawnShellIn(focusedCell, placement)));
   }

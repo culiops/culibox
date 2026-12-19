@@ -823,3 +823,22 @@ test("phoneStatusWord: a stopped phone row says stopped, reopening while reopene
   assert.strictEqual(phoneStatusWord({ activity: "working" }, "working"), "working");
   assert.strictEqual(phoneStatusWord(null, ""), "");
 });
+
+// Slice 1g: an Open session from an app run has no Restart (it cannot come back: its principal lived in the
+// CuliBox process that made it). The server marks the row restart_blocked and app_open; the menu and the
+// palette hold to either one alone, so a row from a server that sent only the flag still offers nothing to refuse.
+test("menuItems: an app_open row has no Restart, ended or not, with or without restart_blocked; End stays", () => {
+  for (const over of [{ app_open: true }, { app_open: true, restart_blocked: "cannot be restarted" }]) {
+    const ended = { claude: true, exited: true, status: "exited", resumable: true, ...over };
+    assert.ok(!menuItems(ended).some((i) => i.id === "restart"), JSON.stringify(over));
+    assert.ok(!paletteActionItems(ended).some((i) => i.id === "restart"), JSON.stringify(over));
+    assert.ok(menuItems(ended).some((i) => i.id === "end"));
+  }
+  const live = { claude: true, exited: false, status: "live", app_open: true };
+  assert.ok(!menuItems(live).some((i) => i.id === "restart"));
+  // Control: an ordinary ended row keeps it, and only a real true marks the kind.
+  const plain = { claude: true, exited: true, status: "exited" };
+  assert.ok(menuItems(plain).some((i) => i.id === "restart"));
+  assert.ok(menuItems({ ...plain, app_open: "yes" }).some((i) => i.id === "restart"));
+  assert.ok(menuItems({ ...plain, app_open: false }).some((i) => i.id === "restart"));
+});
