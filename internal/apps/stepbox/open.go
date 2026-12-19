@@ -259,3 +259,23 @@ func (r *Runner) LeftoverOpens() ([]string, error) { return OpenFolders(r.opts.D
 // RemoveOpen removes the open folder of id under this runner's data root
 // (RemoveOpenFolder: through an os.Root, never following a link).
 func (r *Runner) RemoveOpen(id string) error { return RemoveOpenFolder(r.opts.DataDir, id) }
+
+// WatchOpenDisk measures the open folder of id every poll (Options.DiskPoll)
+// until ctx ends, and calls over once, then returns, when it holds more than
+// Options.DiskCap bytes: the cap a step's folder is held to, because a person's
+// session can fill the folder as an agent step can. It blocks; the caller runs
+// it in a goroutine and cancels ctx when the session ends. A bad id is not
+// watched.
+func (r *Runner) WatchOpenDisk(ctx context.Context, id string, over func()) {
+	if !hex16RE.MatchString(id) {
+		return
+	}
+	capBytes, poll := r.opts.DiskCap, r.opts.DiskPoll
+	if capBytes <= 0 {
+		capBytes = DefaultDiskCap
+	}
+	if poll <= 0 {
+		poll = DefaultDiskPoll
+	}
+	watchDisk(ctx, openFolder(r.opts.DataDir, id), capBytes, poll, over)
+}

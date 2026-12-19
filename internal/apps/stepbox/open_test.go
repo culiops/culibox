@@ -829,3 +829,74 @@ func TestRunnerListsAndRemovesOpenFolders(t *testing.T) {
 		t.Errorf("a folder already gone is not an error: %v", err)
 	}
 }
+
+// Slice 1g, T5: the disk watch of a live Open session. It measures the open
+// folder every poll, calls over once when it holds more than the cap, and stops
+// when its context ends.
+func TestWatchOpenDiskCallsOverOnceAndStops(t *testing.T) {
+	r, data := newRunner(t, &fakeDocker{}, func(o *stepbox.Options) {
+		o.DiskCap, o.DiskPoll = 1000, 5*time.Millisecond
+	})
+	id, dir, err := stepbox.NewOpenFolder(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "home"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var overs sync.WaitGroup
+	hits := make(chan struct{}, 4)
+	overs.Add(1)
+	go func() {
+		defer overs.Done()
+		r.WatchOpenDisk(context.Background(), id, func() { hits <- struct{}{} })
+	}()
+	select {
+	case <-hits:
+		t.Fatal("over was called with an empty folder")
+	case <-time.After(60 * time.Millisecond):
+	}
+	if err := os.WriteFile(filepath.Join(dir, "home", "big"), make([]byte, 2000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-hits:
+	case <-time.After(3 * time.Second):
+		t.Fatal("over was not called with a folder over the cap")
+	}
+	done := make(chan struct{})
+	go func() { overs.Wait(); close(done) }()
+	select {
+	case <-done: // it returns after the one call
+	case <-time.After(3 * time.Second):
+		t.Fatal("the watch kept running after it called over")
+	}
+	if len(hits) != 0 {
+		t.Errorf("over was called %d more time(s)", len(hits))
+	}
+}
+
+func TestWatchOpenDiskStopsWithItsContext(t *testing.T) {
+	r, data := newRunner(t, &fakeDocker{}, func(o *stepbox.Options) {
+		o.DiskCap, o.DiskPoll = 1000, 5*time.Millisecond
+	})
+	id, _, err := stepbox.NewOpenFolder(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		r.WatchOpenDisk(ctx, id, func() { t.Error("over called") })
+		close(done)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the watch did not stop when its context ended")
+	}
+	// A bad id is not watched: it returns at once and calls nothing.
+	r.WatchOpenDisk(context.Background(), "../x", func() { t.Error("over called for a bad id") })
+}
