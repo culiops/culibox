@@ -4,14 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/culiops/culibox/internal/apps/runner"
+	"github.com/culiops/culibox/internal/apps/schedule"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/gitrepo"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/web"
@@ -270,7 +277,11 @@ func TestOpenSeamNoDoubleRelease(t *testing.T) {
 		go func() { defer wg.Done(); _ = r2.mgr.KillAs(id, "culibox"); r2.mgr.EndAppOpens("culibox") }()
 	}
 	wg.Wait()
-	time.Sleep(50 * time.Millisecond)
+	// Every caller has returned and End ran inside them, so a second release would
+	// already have happened; wait for the session to be gone and its watchers to
+	// return instead of sleeping.
+	eventually(t, "the session to leave the list", func() bool { return r2.gone(id) })
+	waitWatchers(t, r2.eng)
 	if c, a := r2.boxes.counts(); c != 1 || a != 0 {
 		t.Fatalf("ended session: close %d abandon %d, want 1 and 0", c, a)
 	}
@@ -366,6 +377,11 @@ func TestOpenSeamKillAcceptsNotFound(t *testing.T) {
 // The gate: an open that is being made when the stop begins is waited for, and
 // the session it makes is ended by the stop's second pass; one that comes after
 // the stop began is refused in words and prepares nothing.
+//
+// The test blocks inside openPrep, so it pins the gate across the prepare step.
+// The spawn runs inside the same withOpenAdmitted call as the prepare
+// (openSession wraps startOpen whole), so the gate covers it by structure, not
+// by a second blocking point.
 func TestOpenSeamHoldsTheGateAcrossTheSpawn(t *testing.T) {
 	r := newSeamRig(t)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -434,5 +450,108 @@ func waitWatchers(t *testing.T, e *appsEngine) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the timer or the disk watch of a session is still running")
+	}
+}
+
+// The box layer is readied before anything is prepared, as a Run now readies it (on macOS this
+// starts a stopped VM: a person pressed the button; on Linux the daemon and image checks). A
+// failure that readying reports (the VM restarting) is a refusal in words, and nothing is
+// prepared; one it only logs (appsReady's rule) goes on to the runner's own fences.
+func TestOpenSeamReadiesTheBoxLayerFirst(t *testing.T) {
+	r := newSeamRig(t)
+	var order []string
+	var asked []string
+	r.eng.openReady = func(_ context.Context, in store.Instance, trigger string) error {
+		order = append(order, "ready")
+		asked = append(asked, in.ID+"/"+in.Project+"/"+trigger)
+		return nil
+	}
+	prep := r.boxes.prepare
+	r.eng.openPrep = func(ctx context.Context, req runner.OpenRequest) (*openPrepared, error) {
+		order = append(order, "prepare")
+		return prep(ctx, req)
+	}
+	if _, err := r.open(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(order, []string{"ready", "prepare"}) {
+		t.Fatalf("order = %v", order)
+	}
+	if !slices.Equal(asked, []string{"00ff00ff00ff00ff/proj/" + schedule.TriggerNow}) {
+		t.Errorf("ready was asked %v: a person pressed the button", asked)
+	}
+}
+
+func TestOpenSeamRefusesWhenTheBoxLayerIsNotReady(t *testing.T) {
+	r := newSeamRig(t)
+	r.eng.openReady = func(context.Context, store.Instance, string) error {
+		return fmt.Errorf("readying: %w", box.ErrVMRestarting)
+	}
+	_, err := r.open()
+	var ref *web.AppOpenRefused
+	if !errors.As(err, &ref) || ref.Code != "vm_restarting" || ref.Reason == "" {
+		t.Fatalf("err = %v, want a refusal in the VM restarting words", err)
+	}
+	if r.boxes.prepCalls != 0 || len(r.mgr.List()) != 0 {
+		t.Errorf("prepared %d, sessions %d: nothing may start", r.boxes.prepCalls, len(r.mgr.List()))
+	}
+	// The caller going away is not worded: the endpoint's fixed line, and nothing started.
+	r2 := newSeamRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	r2.eng.openReady = func(c context.Context, _ store.Instance, _ string) error { cancel(); return c.Err() }
+	_, err = r2.eng.openSession(ctx, r2.req())
+	if err == nil || errors.As(err, &ref) || r2.boxes.prepCalls != 0 {
+		t.Errorf("a cancelled ready: err %v, prepared %d", err, r2.boxes.prepCalls)
+	}
+}
+
+// After the stop began, the gate refuses before anything is readied: no VM is started for it.
+func TestOpenSeamDoesNotReadyAfterTheStopBegan(t *testing.T) {
+	r := newSeamRig(t)
+	calls := 0
+	r.eng.openReady = func(context.Context, store.Instance, string) error { calls++; return nil }
+	r.eng.Begin()
+	if _, err := r.open(); err == nil || calls != 0 || r.boxes.prepCalls != 0 {
+		t.Fatalf("err %v, ready %d, prepared %d", err, calls, r.boxes.prepCalls)
+	}
+}
+
+// The row is listed under the project the way an ordinary session of it is: by the repository of
+// the project's default folder (or its clone source). Display only: no cwd, so the boxed-workspace
+// registry is not seeded.
+func TestOpenSeamListsUnderTheProjectsWorkspace(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(repo, "svc")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	for name, tc := range map[string]struct {
+		cfg  config.AgentConfig
+		want string
+	}{
+		"default folder in a repo": {config.AgentConfig{Name: "proj", DefaultCwd: sub}, gitrepo.Normalize(repo)},
+		"clone profile":            {config.AgentConfig{Name: "proj", DefaultCwd: sub, CloneOf: src}, gitrepo.Normalize(src)},
+		"no folder":                {config.AgentConfig{Name: "proj"}, ""},
+	} {
+		r := newSeamRig(t)
+		pj := r.eng.deps.projects.(*fakeAppsProjects)
+		pj.mu.Lock()
+		pj.projects["proj"] = tc.cfg
+		pj.mu.Unlock()
+		v, err := r.open()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		in := infoOf(t, v)
+		if in.WorkspaceRoot != tc.want || in.Cwd != "" {
+			t.Errorf("%s: workspace_root %q cwd %q, want %q and none", name, in.WorkspaceRoot, in.Cwd, tc.want)
+		}
+		if got := r.mgr.BoxedCwds(); len(got) != 0 {
+			t.Errorf("%s: BoxedCwds = %v", name, got)
+		}
 	}
 }

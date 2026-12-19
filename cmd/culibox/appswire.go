@@ -401,10 +401,13 @@ type appsEngine struct {
 	// time limit (0 = stepbox.OpenMaxTime). nil parts = no seam: the page is
 	// never told it may offer Open session.
 	openPrep openPrepare
-	openSess openSessions
-	openDisk openDiskWatch
-	openMax  time.Duration
-	openGo   sync.WaitGroup
+	// openReady readies the box layer before an Open session is prepared (the run's
+	// Config.Ready: appsReady over the layer's prepare); nil without a box layer.
+	openReady func(ctx context.Context, in store.Instance, trigger string) error
+	openSess  openSessions
+	openDisk  openDiskWatch
+	openMax   time.Duration
+	openGo    sync.WaitGroup
 }
 
 // startApps opens the apps store and starts the engine. Before the scheduler
@@ -513,7 +516,7 @@ func startApps(d appsDeps) *appsEngine {
 			e.runner = rn
 			// Open session runs over the same step box runner, the real one
 			// (a box layer without OpenArgs would refuse every open).
-			e.openPrep, e.openDisk = realPrepare(rn), sb.WatchOpenDisk
+			e.openPrep, e.openDisk, e.openReady = realPrepare(rn), sb.WatchOpenDisk, parts.run.Ready
 		}
 	}
 	// Leftovers of a CuliBox that stopped mid-run, before any new run can make

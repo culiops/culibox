@@ -15,8 +15,11 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/apps/runner"
+	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/gitrepo"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/web"
 )
@@ -95,8 +98,23 @@ func (e *appsEngine) openSession(ctx context.Context, req web.AppOpenRequest) (a
 // the session's limits. On a refusal nothing is left but the copy, which the
 // endpoint removes.
 func (e *appsEngine) startOpen(ctx context.Context, req web.AppOpenRequest) (session.Info, error) {
+	in := store.Instance{ID: req.Instance, Project: req.Project, App: req.App}
+	// The box layer is readied first, as a Run now readies it: on macOS this starts a stopped
+	// VM (a person pressed the button, so the F5 off-by-hand mark does not stop it), on Linux it
+	// runs the daemon and image checks. What it reports (the VM restarting) is a refusal in
+	// words; the caller going away is not; anything else it only logged, and the runner's own
+	// fences refuse in words next (box_unavailable).
+	if e.openReady != nil {
+		if err := e.openReady(ctx, in, schedule.TriggerNow); err != nil {
+			if ctx.Err() != nil {
+				return session.Info{}, err
+			}
+			e.logf("apps: readying the box layer for an Open session of run %s step %s: %v", shortID(req.Run), req.Step, err)
+			return session.Info{}, web.OpenSpawnRefusal(err)
+		}
+	}
 	ob, err := e.openPrep(ctx, runner.OpenRequest{
-		Instance:  store.Instance{ID: req.Instance, Project: req.Project, App: req.App},
+		Instance:  in,
 		SessionID: req.SessionID, Model: req.Model, Copy: req.Copy,
 	})
 	if err != nil {
@@ -116,11 +134,12 @@ func (e *appsEngine) startOpen(ctx context.Context, req web.AppOpenRequest) (ses
 			e.logf("apps: ending the Open session of run %s step %s: %v", shortID(req.Run), req.Step, err)
 		}
 	}
+	acct, root := e.openProject(req.Project)
 	sess, err := e.openSess.SpawnAppOpen(session.AppOpenSpec{
 		Project: req.Project,
 		Name:    fmt.Sprintf("%s · %s · run %s", req.App, req.Step, shortID(req.Run)),
-		Account: e.openAccount(req.Project),
-		Argv:    ob.Argv, Env: ob.Env,
+		Account: acct, WorkspaceRoot: root,
+		Argv: ob.Argv, Env: ob.Env,
 		Record: session.AppOpenRecord{Instance: req.Instance, Run: req.Run, Step: req.Step, OpenID: ob.ID, Box: ob.Name},
 		End:    end,
 	})
@@ -172,16 +191,26 @@ func (e *appsEngine) killOpen(sid, why string) {
 	}
 }
 
-// openAccount is the agent account of the project, for the row (display only;
-// the token itself comes from the launcher, PrepareOpen).
-func (e *appsEngine) openAccount(project string) string {
+// openProject is the project's agent account and the folder the page lists its sessions under
+// (both display only). The folder is the one an ordinary session of the project gets
+// (session.workspaceRootOf): its clone source, else the repository holding its default folder;
+// "" when there is none, as for an ordinary session.
+func (e *appsEngine) openProject(project string) (account, root string) {
 	if e.deps.projects == nil {
-		return ""
+		return "", ""
 	}
-	if p, _, ok := e.deps.projects.GetWithBindings(project); ok {
-		return p.Account
+	p, _, ok := e.deps.projects.GetWithBindings(project)
+	if !ok {
+		return "", ""
 	}
-	return ""
+	return p.Account, workspaceRootOfProject(p)
+}
+
+func workspaceRootOfProject(p config.AgentConfig) string {
+	if p.CloneOf != "" {
+		return gitrepo.Normalize(p.CloneOf)
+	}
+	return gitrepo.WorkspaceRoot(p.DefaultCwd)
 }
 
 // shortID is the first 8 characters of a run id, for the session's name.
