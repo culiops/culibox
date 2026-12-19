@@ -17,8 +17,8 @@ import (
 // accepts only the grammar below, which both read the same way, and the engine
 // compiles it through translatePattern, which makes the three tokens Go reads
 // differently (., \s, \S) match what JavaScript matches. The Go compile still
-// runs afterwards and refuses what RE2 does not take (lookahead, \cA,
-// A), so a pattern must pass both.
+// runs afterwards and refuses what RE2 does not take (lookahead, \cA, \u0041),
+// so a pattern must pass both.
 //
 // Outside a class: a character that is not a syntax character is a literal;
 // ^ $ . | are themselves; ( is followed by ?: or by anything but ?; a

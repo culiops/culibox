@@ -30,19 +30,23 @@ const (
 	schemaDraft7NoHash = "http://json-schema.org/draft-07/schema"
 )
 
-// What is bounded, and how, so a hostile file cannot make CuliBox spend more
-// than a bounded time on it:
+// What Validate bounds, and what it does not.
+//
+// Bounded:
 //   - the file is at most 64 KiB (MaxSchemaBytes);
-//   - the walk goes at most maxSchemaDepth levels deep;
-//   - $id is refused and a $ref may point only at a top-level definition, the
-//     references among definitions have no cycle, so the engine's output check
-//     reads a finite tree;
+//   - the walk goes at most maxSchemaDepth levels deep (data keywords such as
+//     default, enum, const and examples are never read as a schema, since no
+//     $ref can point into them);
+//   - $id is refused and a $ref may point only at a top-level definition, and
+//     the references among definitions have no cycle, so the engine's output
+//     check reads a finite tree;
 //   - that tree has at most maxExpandedParts parts once every $ref is expanded.
 //
-// The engine's output check (D6) then costs a time polynomial in the size of the
-// agent's output (at most the tree's parts times the output's), not in the
-// schema's shape. Data keywords (default, enum, const, examples) are never read
-// as a schema, since no $ref can point into them.
+// Not bounded (pre-existing, to be bounded before third-party apps are allowed,
+// F4): the compiled size of a pattern, the length of an enum, and a wide anyOf
+// or oneOf, each of which multiplies with the size of the agent's output. A
+// hostile app author can therefore make the engine's output check (D6) slow.
+// Until F4 the catalog is embedded and trusted, so this is accepted.
 const (
 	maxSchemaDepth   = 64
 	maxExpandedParts = 10000

@@ -217,7 +217,7 @@ func TestCompileSchemaFormatUnderDraft07(t *testing.T) {
 	}
 }
 
-// A hostile file cannot stall the walk: deep nesting is refused at a bound.
+// The walk is depth-bounded: deep nesting is refused at 64 levels.
 func TestSchemaDialectDepthBound(t *testing.T) {
 	deep := func(n int) string {
 		return strings.Repeat(`{"not":`, n) + `{}` + strings.Repeat(`}`, n)
@@ -501,9 +501,36 @@ func TestSchemaDefinitionsAreWalked(t *testing.T) {
 	}
 }
 
-// Nothing a hostile schema holds can make Validate slow: the data under default
-// is not compiled, the depth is bounded, refs are acyclic and the expansion is
-// counted.
+// validateWithin is validateWithSchema with a deadline: a Validate that does not
+// return in time fails the test (its goroutine is left behind).
+func validateWithin(t *testing.T, schema string, limit time.Duration) string {
+	t.Helper()
+	m, files := loadFixture(t)
+	files["schemas/think.json"] = &fstest.MapFile{Data: []byte(schema)}
+	done := make(chan string, 1)
+	go func() {
+		if err := Validate(m, files); err != nil {
+			done <- err.Error()
+			return
+		}
+		done <- ""
+	}()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(limit):
+		t.Fatalf("Validate did not return within %v", limit)
+		return ""
+	}
+}
+
+// What Validate bounds (see the comment above maxSchemaDepth): the walk depth,
+// the data keywords it never reads as a schema, acyclic refs to top-level
+// definitions and the 10,000 expanded parts. It does NOT bound a pattern's
+// compiled size, an enum's length or a wide anyOf (F4). The exponential cases
+// below took 20+ s before the bounds and never end without them, so each
+// Validate call gets a generous deadline (a loaded machine under -race is
+// slower, but not 100x) and a call that does not return fails the test.
 func TestSchemaValidateIsFast(t *testing.T) {
 	deep := strings.Repeat(`{"not":`, 3000) + `{}` + strings.Repeat(`}`, 3000)
 	chain := func(k int) string {
@@ -537,11 +564,7 @@ func TestSchemaValidateIsFast(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			start := time.Now()
-			got := validateWithSchema(t, c.schema)
-			if d := time.Since(start); d > time.Second {
-				t.Errorf("Validate took %v", d)
-			}
+			got := validateWithin(t, c.schema, 10*time.Second)
 			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}

@@ -842,9 +842,10 @@ func (denyLoader) Load(url string) (any, error) {
 // unless it declares its own $schema (Validate allows draft-07 only), the
 // dialect the agent CLI reads, so this check and the agent agree (patterns go
 // through jsRegexpEngine). It reads nothing but data: $ref to another document
-// is refused. It does not bound the schema's cost: Validate does (see
-// schemadialect.go), and the runner compiles only a schema Validate passed. The
-// runner uses it to check structured output before anything relies on it (D6).
+// is refused. It does not bound the schema's cost: Validate bounds some of it
+// (see schemadialect.go, which also says what is not bounded), and the runner
+// compiles only a schema Validate passed. The runner uses it to check structured
+// output before anything relies on it (D6).
 func CompileSchema(data []byte) (*jsonschema.Schema, error) {
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
