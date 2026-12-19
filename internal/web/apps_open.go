@@ -53,6 +53,12 @@ type AppOpenRequest struct {
 	// the project's ConversationsKey folder. Its contents are plain files the
 	// session may change.
 	ConvDir string
+	// Copy is the copy itself (ConvDir is its Dir): the session layer's box is
+	// named by its id and prepared under its data root, and ends it with the box.
+	Copy *runner.OpenCopy
+	// Model is the step's model from the manifest, "" for the account's own
+	// default: the session continues the conversation on the model it ran on.
+	Model string
 	// Cwd is the working folder the conversation was made in (stepbox.Workdir):
 	// Claude Code names a conversation's folder after it, so a session opened
 	// anywhere else cannot find it.
@@ -73,6 +79,21 @@ type AppOpenRefused struct {
 }
 
 func (e *AppOpenRefused) Error() string { return e.Reason }
+
+// OpenSpawnRefusal words an error of starting the session's process as
+// writeSpawnErr words a spawn's: a classified refusal keeps its fixed words and
+// code, any other gets the scrubbed one-line reason (no token, no path of a
+// secret). The caller logs the full error. nil for nil.
+func OpenSpawnRefusal(err error) *AppOpenRefused {
+	if err == nil {
+		return nil
+	}
+	_, msg, code := classifySpawnErr(err)
+	if code == spawnFailedCode {
+		msg = spawnFailedPrefix + spawnReason(err)
+	}
+	return &AppOpenRefused{Reason: msg, Code: code}
+}
 
 // openText are the person-readable refusals of the endpoint.
 const (
@@ -170,11 +191,11 @@ func (e *AppsEngine) openSession(w http.ResponseWriter, r *http.Request, rt apps
 		writeErrCode(w, http.StatusNotFound, openNoStepMsg, "no_step")
 		return
 	}
-	kind := ""
+	kind, model := "", ""
 	if m := e.runManifest(in, run); m != nil {
 		for _, ms := range m.Steps {
 			if ms.ID == rt.step {
-				kind = ms.Kind
+				kind, model = ms.Kind, ms.Model
 			}
 		}
 		if kind == "" {
@@ -227,7 +248,7 @@ func (e *AppsEngine) openSession(w http.ResponseWriter, r *http.Request, rt apps
 	}
 	res, err := e.OpenSession(r.Context(), AppOpenRequest{
 		Project: rt.project, App: rt.app, Instance: in.ID, Run: run.ID, Step: rt.step,
-		SessionID: st.AgentSessionID, ConvDir: cp.Dir, Cwd: stepbox.Workdir, Release: cp.Remove,
+		SessionID: st.AgentSessionID, ConvDir: cp.Dir, Copy: cp, Model: model, Cwd: stepbox.Workdir, Release: cp.Remove,
 	})
 	if err != nil {
 		if rerr := cp.Remove(); rerr != nil {
